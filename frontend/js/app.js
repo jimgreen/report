@@ -139,8 +139,8 @@ async function runSmartGenerate(kind, datasetCode, title = "") {
       await switchView("reportDesigner");
       await reportDesigner.populateSelector(created.id);
     } else {
-      await switchView("biDesigner");
-      await biDesigner.populateSelector(created.id);
+      await switchView("screenDesigner");
+      await screenDesigner.populateSelector(created.id);
     }
     showToast(`${created.name}`, "ok");
   } catch (err) { showToast(err.message, "danger"); }
@@ -239,7 +239,7 @@ function openCreateModal(kind) {
       await loadAllMeta();
       if (isReport) { await switchView("reportDesigner"); await reportDesigner.populateSelector(created.id); }
       else if (isDoc) { await switchView("docDesigner"); await docDesigner.init(created.id); }
-      else { await switchView("biDesigner"); await biDesigner.populateSelector(created.id); }
+      else { await switchView("screenDesigner"); await screenDesigner.populateSelector(created.id); }
       showToast(t("msg.saved"), "ok");
     } catch (err) { showToast(err.message, "danger"); }
   });
@@ -504,7 +504,7 @@ const reportDesigner = new SheetDesigner({
   closeModal,
 });
 
-const biDesigner = new ScreenDesigner({
+const screenDesigner = new ScreenDesigner({
   getDatasets: () => state.datasets,
   getDashboards: () => state.dashboards,
   getReports: () => state.reports,
@@ -628,7 +628,7 @@ function renderWorkspaceTable() {
       if (act === "design") {
         if (tab === "reports") { await switchView("reportDesigner"); await reportDesigner.populateSelector(id); }
         else if (tab === "documents") { await switchView("docDesigner"); await docDesigner.init(id); }
-        else { await switchView("biDesigner"); await biDesigner.populateSelector(id); }
+        else { await switchView("screenDesigner"); await screenDesigner.populateSelector(id); }
       } else if (act === "preview") {
         await switchView("preview");
         if (tab === "reports") await previewUI.openReport(id);
@@ -674,10 +674,10 @@ async function switchView(viewName) {
     reportDesigner.init();
     if (!reportDesigner.report) await reportDesigner.populateSelector();
     else reportDesigner.renderDatasetTree();
-  } else if (viewName === "biDesigner") {
-    biDesigner.init();
-    if (!biDesigner.dashboard) await biDesigner.populateSelector();
-    else biDesigner.renderAll();
+  } else if (viewName === "screenDesigner") {
+    screenDesigner.init();
+    if (!screenDesigner.dashboard) await screenDesigner.populateSelector();
+    else screenDesigner.renderAll();
   } else if (viewName === "docDesigner") {
     await docDesigner.init();
   } else if (viewName === "dataCenter") {
@@ -700,7 +700,7 @@ function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", safeTheme);
   document.documentElement.setAttribute("data-color-scheme", DARK_THEMES.has(safeTheme) ? "dark" : "light");
   localStorage.setItem("report_theme", safeTheme);
-  if (state.activeView === "biDesigner" && biDesigner.dashboard) biDesigner.renderCanvas();
+  if (state.activeView === "screenDesigner" && screenDesigner.dashboard) screenDesigner.renderCanvas();
   if (state.activeView === "preview") previewUI.rerender();
   window.dispatchEvent(new CustomEvent("report:theme-changed", { detail: { theme: safeTheme } }));
 }
@@ -810,8 +810,8 @@ function initScadaShellControls() {
       localStorage.setItem(M_KEY, mode);
       localStorage.setItem(H_KEY, hidden ? "1" : "0");
 
-      if (state.activeView === "biDesigner" && biDesigner.dashboard && biDesigner.zoomMode === "fit") {
-        requestAnimationFrame(() => biDesigner.applyCanvasScale());
+      if (state.activeView === "screenDesigner" && screenDesigner.dashboard && screenDesigner.zoomMode === "fit") {
+        requestAnimationFrame(() => screenDesigner.applyCanvasScale());
       }
     };
     applyState();
@@ -916,7 +916,7 @@ function initScadaShellControls() {
 
 /**
  * V5.4 编辑器通用左右栏显隐/拖拽调宽 + 鼠标滚轮缩放与页面漫游（Pan）统一控制器
- * 自动赋能：报表设计器 (#rptDesignerShell)、文档设计器 (#docDesignerShell)、大屏 (#biDesignerShell)
+ * 自动赋能：报表设计器 (#rptDesignerShell)、文档设计器 (#docDesignerShell)、大屏 (#screenDesignerShell)
  */
 function initDesignerPanelsAndViewport() {
   const configs = [
@@ -974,14 +974,14 @@ function initDesignerPanelsAndViewport() {
     },
     {
       key: "bi",
-      shellId: "biDesignerShell",
+      shellId: "screenDesignerShell",
       chkLeftId: "",
       chkRightId: "",
       viewportId: "biStageWrap",
-      getZoom: () => Number(biDesigner.zoomScale || 1),
+      getZoom: () => Number(screenDesigner.zoomScale || 1),
       setZoom: (z) => {
-        biDesigner.zoomMode = String(z);
-        biDesigner.zoomScale = z;
+        screenDesigner.zoomMode = String(z);
+        screenDesigner.zoomScale = z;
         const sel = document.getElementById("biZoomSelect");
         if (sel) {
           let opt = [...sel.options].find((o) => Math.abs(Number(o.value) - z) < 0.01);
@@ -1217,7 +1217,7 @@ function initDesignerPanelsAndViewport() {
 function rerenderActiveForLang() {
   renderWorkspaceTable();
   if (state.activeView === "reportDesigner" && reportDesigner.report) reportDesigner.renderAll();
-  if (state.activeView === "biDesigner" && biDesigner.dashboard) biDesigner.renderAll();
+  if (state.activeView === "screenDesigner" && screenDesigner.dashboard) screenDesigner.renderAll();
   if (state.activeView === "docDesigner" && docDesigner.config) docDesigner.renderAll();
   if (state.activeView === "dataCenter") dataCenterUI.render();
   if (state.activeView === "ops") opsUI.render();
@@ -1288,14 +1288,14 @@ async function bootstrap() {
 
   document.getElementById("btnBiNew")?.addEventListener("click", () => openCreateModal("dashboard"));
   document.getElementById("btnBiDelete")?.addEventListener("click", () => {
-    const dash = biDesigner.dashboard;
+    const dash = screenDesigner.dashboard;
     if (!dash) return;
     confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: dash.name }), async () => {
       await api.deleteDashboard(dash.id);
-      biDesigner.dashboard = null;
+      screenDesigner.dashboard = null;
       showToast(t("msg.deleted"), "ok");
       await loadAllMeta();
-      await biDesigner.populateSelector(state.dashboards[0]?.id);
+      await screenDesigner.populateSelector(state.dashboards[0]?.id);
     });
   });
 
@@ -1354,7 +1354,7 @@ async function bootstrap() {
         } else if (kind === "dashboard") {
           created = await api.importDashboard(payload);
           await loadAllMeta();
-          await biDesigner.populateSelector(created.id);
+          await screenDesigner.populateSelector(created.id);
         } else {
           created = await api.importDocument(payload);
           await loadAllMeta();
@@ -1494,20 +1494,20 @@ async function bootstrap() {
     );
   };
   bindDirtySwitchGuard("rptSelector", () => reportDesigner, () => reportDesigner.report?.id, () => reportDesigner.report?.name, (id) => reportDesigner.loadReport(id));
-  bindDirtySwitchGuard("biSelector", () => biDesigner, () => biDesigner.dashboard?.id, () => biDesigner.dashboard?.name, (id) => biDesigner.loadDashboard(id));
+  bindDirtySwitchGuard("biSelector", () => screenDesigner, () => screenDesigner.dashboard?.id, () => screenDesigner.dashboard?.name, (id) => screenDesigner.loadDashboard(id));
   bindDirtySwitchGuard("docSelector", () => docDesigner, () => docDesigner.currentDoc?.id, () => docDesigner.currentDoc?.name, (id) => docDesigner.loadDocument(id));
 
   // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步
   const refreshDirtyDots = () => {
     document.getElementById("btnRptSave")?.classList.toggle("is-dirty", Boolean(reportDesigner.report && reportDesigner.hasUnsavedChanges?.()));
-    document.getElementById("btnBiSave")?.classList.toggle("is-dirty", Boolean(biDesigner.dashboard && biDesigner.hasUnsavedChanges?.()));
+    document.getElementById("btnBiSave")?.classList.toggle("is-dirty", Boolean(screenDesigner.dashboard && screenDesigner.hasUnsavedChanges?.()));
     document.getElementById("btnDocSave")?.classList.toggle("is-dirty", Boolean(docDesigner.currentDoc && docDesigner.hasUnsavedChanges?.(true)));
   };
   setInterval(refreshDirtyDots, 700);
   window.addEventListener("beforeunload", (e) => {
     const dirty =
       (state.activeView === "reportDesigner" && reportDesigner.hasUnsavedChanges?.()) ||
-      (state.activeView === "biDesigner" && biDesigner.hasUnsavedChanges?.()) ||
+      (state.activeView === "screenDesigner" && screenDesigner.hasUnsavedChanges?.()) ||
       (state.activeView === "docDesigner" && docDesigner.hasUnsavedChanges?.(true));
     if (dirty) {
       e.preventDefault();
@@ -1532,10 +1532,10 @@ async function bootstrap() {
           handleEditorF5Refresh(reportDesigner, reportDesigner.report.name);
           return;
         }
-        if (state.activeView === "biDesigner" && biDesigner.dashboard) {
+        if (state.activeView === "screenDesigner" && screenDesigner.dashboard) {
           e.preventDefault();
           e.stopPropagation();
-          handleEditorF5Refresh(biDesigner, biDesigner.dashboard.name);
+          handleEditorF5Refresh(screenDesigner, screenDesigner.dashboard.name);
           return;
         }
       }
@@ -1550,10 +1550,10 @@ async function bootstrap() {
         const inlineEd = document.querySelector(".grid-inline-editor");
         if (inlineEd) inlineEd.blur();
         reportDesigner.save();
-      } else if (state.activeView === "biDesigner" && biDesigner.dashboard) {
+      } else if (state.activeView === "screenDesigner" && screenDesigner.dashboard) {
         e.preventDefault();
         e.stopPropagation();
-        biDesigner.save();
+        screenDesigner.save();
       }
     },
     true

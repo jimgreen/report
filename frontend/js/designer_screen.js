@@ -299,7 +299,7 @@ export class ScreenDesigner {
 
     // 快捷键支持（撤销/重做/复刻/方向键微调）
     window.addEventListener("keydown", (e) => {
-      const panel = document.getElementById("view-biDesigner");
+      const panel = document.getElementById("view-screenDesigner");
       if (!panel || !panel.classList.contains("active") || !this.dashboard) return;
       const tag = (document.activeElement && document.activeElement.tagName) || "";
       if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.activeElement?.isContentEditable) return;
@@ -370,7 +370,7 @@ export class ScreenDesigner {
 
     // 全局原生 paste 监听：支持大屏 <-> 大屏（跨模板/跨分页/跨标签页）、表单 -> 大屏、文档 -> 大屏全对象无损粘贴
     window.addEventListener("paste", (e) => {
-      const panel = document.getElementById("view-biDesigner");
+      const panel = document.getElementById("view-screenDesigner");
       if (!panel || !panel.classList.contains("active") || !this.dashboard) return;
       const tag = (document.activeElement && document.activeElement.tagName) || "";
       if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.activeElement?.isContentEditable) return;
