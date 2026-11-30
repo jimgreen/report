@@ -5509,3 +5509,55 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
 }
 .doc-drag-drop-line::before { left: -4px; }
 .doc-drag-drop-line::after { right: -4px; }
+
+/* 文档浮动对象拖移与缩放智能辅助线与等距微标签 */
+.doc-snap-guides-layer {
+  position: absolute;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 260;
+  overflow: visible;
+}
+.doc-snap-line {
+  position: absolute;
+  pointer-events: none;
+}
+.doc-snap-line.is-v {
+  width: 0;
+  border-left: 1px solid #EC4899;
+}
+.doc-snap-line.is-h {
+  height: 0;
+  border-top: 1px solid #EC4899;
+}
+.doc-snap-line.is-page.is-v {
+  border-left: 1px dashed #10B981;
+}
+.doc-snap-line.is-page.is-h {
+  border-top: 1px dashed #10B981;
+}
+.doc-snap-line.is-gap.is-v {
+  border-left: 1px dashed #F59E0B;
+}
+.doc-snap-line.is-gap.is-h {
+  border-top: 1px dashed #F59E0B;
+}
+.doc-snap-badge {
+  position: absolute;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 1.25;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #FFFFFF;
+  background: #EC4899;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+}
+.doc-snap-badge.is-page {
+  background: #10B981;
+}
+.doc-snap-badge.is-gap {
+  background: #D97706;
+}

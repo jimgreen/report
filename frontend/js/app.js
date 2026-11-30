@@ -1432,10 +1432,6 @@ async function bootstrap() {
       if (state.activeView === "docDesigner" && docDesigner.currentDoc) {
         e.preventDefault();
         e.stopPropagation();
-        const act = document.activeElement;
-        if (act && act.closest?.("td[data-stbl-id], .doc-textbox-ed, .doc-shape-lbl, .doc-editable")) {
-          act.dispatchEvent(new Event("input", { bubbles: true }));
-        }
         docDesigner.save();
       } else if (state.activeView === "reportDesigner" && reportDesigner.report) {
         e.preventDefault();

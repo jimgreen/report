@@ -13,6 +13,7 @@ import {
   TH_CLIP_RPT_TAG,
   encodeThClip,
   decodeThClipFromHtml,
+  readCrossTemplateClip,
   parseHtmlTableToGrid,
   parseTsvWithQuotes,
   extractCssClassRules,
@@ -393,7 +394,21 @@ export class ReportDesigner {
         e.preventDefault(); this.toggleStyle("underline"); return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && !inInput) {
+        const wHit = this._getSelectedReportWidget();
+        if (wHit) {
+          e.preventDefault();
+          this._pasteReportWidgetObject(wHit.ch);
+          return;
+        }
         e.preventDefault(); this._fillDownShortcut(); return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "c" || e.key.toLowerCase() === "x") && !inInput && !document.activeElement?.isContentEditable) {
+        const wHit = this._getSelectedReportWidget();
+        if (wHit) {
+          e.preventDefault();
+          this.copySelection(e.key.toLowerCase() === "x", null);
+          return;
+        }
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r" && !inInput) {
         e.preventDefault(); this._fillRightShortcut(); return;
@@ -1330,7 +1345,10 @@ export class ReportDesigner {
       const y = Number(ch.y ?? 48);
       const isCleanObj = ["image", "textbox", "stamp", "shape"].includes(ch.type);
       const card = document.createElement("div");
-      card.className = `widget-overlay-card mode-${mode}${isCleanObj ? " is-clean-object" : ""}${ch.type === "textbox" ? " is-textbox-obj" : ""}`;
+      card.className = `widget-overlay-card mode-${mode}${isCleanObj ? " is-clean-object" : ""}${ch.type === "textbox" ? " is-textbox-obj" : ""}${this._pendingSelectWidgetId && ch.id === this._pendingSelectWidgetId ? " selected" : ""}`;
+      if (this._pendingSelectWidgetId && ch.id === this._pendingSelectWidgetId) {
+        this._pendingSelectWidgetId = null;
+      }
       card.dataset.rwIdx = String(idx);
       card.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;`;
       const pills = [
@@ -1785,9 +1803,114 @@ export class ReportDesigner {
     };
   }
 
-  /** 全量复制/剪切选区：单元格值、公式、样式、扩展属性、合并单元格与内嵌/浮动图表图片控件 + 同步系统剪贴板 */
+  /** 获取当前选中的悬浮/沉底图表、图片、文本框、印章等对象 */
+  _getSelectedReportWidget() {
+    if (!this.sheet || !Array.isArray(this.sheet.charts)) return null;
+    const vp = document.getElementById("rptGridViewport");
+    const selCard = vp?.querySelector(".widget-overlay-card.selected[data-rw-idx], .float-back-handle.selected[data-rw-idx]");
+    if (!selCard) return null;
+    const idx = Number(selCard.dataset.rwIdx);
+    if (idx < 0 || idx >= this.sheet.charts.length) return null;
+    return { ch: this.sheet.charts[idx], idx };
+  }
+
+  /** 将单个表单对象（悬浮/沉底或内嵌）粘贴到当前表单（同模板自动偏移防重叠，跨模板直接还原并选中） */
+  _pasteReportWidgetObject(chartObj) {
+    if (!this.sheet || !chartObj) return false;
+    this.snapshot();
+    this.sheet.charts = this.sheet.charts || [];
+    const copy = JSON.parse(JSON.stringify(chartObj));
+    delete copy._relR;
+    delete copy._relC;
+    copy.id = `ch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+
+    const isInline = !copy.layoutMode || copy.layoutMode === "inline";
+    if (isInline) {
+      const { r1, c1 } = this.normSel;
+      const master = this._resolveMasterCell(r1, c1);
+      copy.cellRow = master.r;
+      copy.cellCol = master.c;
+      delete copy.x;
+      delete copy.y;
+      this._removeInlineWidgetsAtCell(master.r, master.c);
+      this.sheet.rowHeights = this.sheet.rowHeights || {};
+      if (Number(this.sheet.rowHeights[String(master.r)] || 26) < 120) {
+        this.sheet.rowHeights[String(master.r)] = Math.min(260, Math.max(140, Number(copy.height || 160)));
+      }
+    } else {
+      let nx = Number(copy.x ?? 60);
+      let ny = Number(copy.y ?? 48);
+      // 若同模板已有坐标重叠的同类悬浮对象，自动阶梯偏移 (+24, +24) 方便连续 Ctrl+V
+      while (this.sheet.charts.some((c) => c.layoutMode && c.layoutMode !== "inline" && Math.abs(Number(c.x ?? 0) - nx) < 12 && Math.abs(Number(c.y ?? 0) - ny) < 12)) {
+        nx += 24;
+        ny += 24;
+      }
+      copy.x = nx;
+      copy.y = ny;
+      delete copy.cellRow;
+      delete copy.cellCol;
+      this._pendingSelectWidgetId = copy.id;
+    }
+
+    this.sheet.charts.push(copy);
+    this.renderGrid();
+    this.renderLiveWidgetsPreview();
+    this.renderInspector();
+    showToast(`已粘贴对象「${copy.title || copy.type}」`, "ok");
+    return true;
+  }
+
+  /** 全量复制/剪切选区或选中对象：悬浮/内嵌控件、单元格值、公式、样式、扩展属性、合并单元格 + 跨模板共享与系统剪贴板 */
   async copySelection(isCut = false, nativeEvent = null) {
     if (!this.sheet) return;
+
+    // 0. 优先检测当前显式选中的表单悬浮/沉底对象（图表/图片/文本框/印章/形状等）
+    const wHit = this._getSelectedReportWidget();
+    if (wHit) {
+      const chCopy = JSON.parse(JSON.stringify(wHit.ch));
+      const title = chCopy.title || chCopy.type || "对象";
+      const plainText = `[表单对象: ${title}]`;
+      const clipObj = {
+        kind: "widget",
+        chart: chCopy,
+        title,
+        plainText,
+        sheetName: this.sheet.name || "",
+      };
+      this.clipboard = clipObj;
+      const marker = encodeThClip(TH_CLIP_RPT_TAG, clipObj);
+      const fullHtml = wrapCfHtml(`${marker}<span>${plainText.replace(/</g, "&lt;")}</span>`);
+
+      if (nativeEvent && nativeEvent.clipboardData) {
+        nativeEvent.preventDefault();
+        nativeEvent.clipboardData.setData("text/html", fullHtml);
+        nativeEvent.clipboardData.setData("text/plain", plainText);
+      } else if (navigator.clipboard && window.ClipboardItem) {
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "text/html": new Blob([fullHtml], { type: "text/html" }),
+              "text/plain": new Blob([plainText], { type: "text/plain" }),
+            }),
+          ]);
+        } catch {
+          await navigator.clipboard.writeText(plainText).catch(() => {});
+        }
+      } else {
+        await navigator.clipboard?.writeText(plainText).catch(() => {});
+      }
+
+      if (isCut) {
+        this.snapshot();
+        this.sheet.charts.splice(wHit.idx, 1);
+        this.renderGrid();
+        this.renderLiveWidgetsPreview();
+        this.renderInspector();
+      }
+      showToast(`${t(isCut ? "ctx.cut" : "ctx.copy")}对象「${title}」（支持跨模板粘贴）`, "ok");
+      return;
+    }
+
     const { r1, c1, r2, c2 } = this.normSel;
     const rows = r2 - r1 + 1;
     const cols = c2 - c1 + 1;
@@ -1857,6 +1980,7 @@ export class ReportDesigner {
     this.clipboard = clipObj;
 
     const ser = this._serializeSelectionToHtmlAndTsv(r1, c1, r2, c2, relMerges);
+    clipObj.plainText = ser.tsv;
     const marker = encodeThClip(TH_CLIP_RPT_TAG, clipObj);
     const fullHtml = wrapCfHtml(`${marker}${ser.html}`);
 
@@ -2037,8 +2161,22 @@ export class ReportDesigner {
       return;
     }
 
-    // 2. Report 报表结构化数据（同表或跨报表 100% 还原单元格/格式/公式/合并/控件）
-    const rptClip = decodeThClipFromHtml(htmlStr, TH_CLIP_RPT_TAG);
+    // 2. Report 表单结构化数据（同模板/跨模板/跨标签页 100% 还原悬浮/内嵌对象、单元格、格式、公式与合并）
+    const crossMem = readCrossTemplateClip();
+    let rptClip = decodeThClipFromHtml(htmlStr, TH_CLIP_RPT_TAG);
+    if (!rptClip && crossMem && crossMem.tag === TH_CLIP_RPT_TAG && crossMem.payload) {
+      const clipTxt = String(plainStr || "").trim();
+      const memTxt = String(crossMem.payload.plainText || crossMem.payload.title || "").trim();
+      if (!htmlStr || !/<(table|img|p|div|h[1-6]|li)\b/i.test(htmlStr)) {
+        if (!clipTxt || clipTxt === memTxt || (crossMem.payload.kind === "widget" && Date.now() - Number(crossMem.ts || 0) < 30_000)) {
+          rptClip = crossMem.payload;
+        }
+      }
+    }
+    if (rptClip && rptClip.kind === "widget" && rptClip.chart) {
+      this._pasteReportWidgetObject(rptClip.chart);
+      return;
+    }
     if (rptClip && Array.isArray(rptClip.matrix)) {
       // 若和当前内存 clipboard 为同一次剪切，沿用 cutBounds 完成剪切清除
       if (this.clipboard?.cutBounds && this.clipboard.srcR1 === rptClip.srcR1 && this.clipboard.srcC1 === rptClip.srcC1) {
@@ -2048,8 +2186,18 @@ export class ReportDesigner {
       return;
     }
 
-    // 3. Report 文档结构化数据（从文档设计器粘贴表格、图片、图表或带格式段落进报表！）
-    const docClip = decodeThClipFromHtml(htmlStr, TH_CLIP_DOC_TAG);
+    // 3. Report 文档结构化数据（跨模板从文档设计器粘贴表格、图片、图表、文本框、形状或带格式段落进表单！）
+    let docClip = decodeThClipFromHtml(htmlStr, TH_CLIP_DOC_TAG);
+    if (!docClip && crossMem && crossMem.tag === TH_CLIP_DOC_TAG && crossMem.payload) {
+      const clipTxt = String(plainStr || "").trim();
+      const memTxt = String(crossMem.payload.text || "").trim();
+      const hasObjBlocks = Array.isArray(crossMem.payload.blocks) && crossMem.payload.blocks.some((b) => ["table", "chart", "textbox", "shape", "report"].includes(b.type));
+      if (!htmlStr || !/<(table|img|p|div|h[1-6]|li)\b/i.test(htmlStr)) {
+        if (!clipTxt || clipTxt === memTxt || (hasObjBlocks && Date.now() - Number(crossMem.ts || 0) < 30_000)) {
+          docClip = crossMem.payload;
+        }
+      }
+    }
     if (docClip && Array.isArray(docClip.blocks) && docClip.blocks.length) {
       this.snapshot();
       this.sheet.cells = this.sheet.cells || {};
@@ -2072,24 +2220,54 @@ export class ReportDesigner {
           curR += g.rows;
         } else if (b.type === "chart") {
           this.sheet.charts = this.sheet.charts || [];
-          this.sheet.charts.push({
+          const isFloat = b.layoutMode === "float_front" || b.layoutMode === "float_back";
+          const newCh = {
             id: `ch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 4)}`,
             type: b.chartType || "bar",
             title: b.title || "可视化控件",
-            layoutMode: "inline",
-            cellRow: curR,
-            cellCol: c1,
+            layoutMode: isFloat ? b.layoutMode : "inline",
+            ...(isFloat ? { x: Number(b.x ?? 60), y: Number(b.y ?? 48), w: Number(b.w || 320) } : { cellRow: curR, cellCol: c1 }),
             datasetCode: b.datasetCode || "",
             xField: b.xField || "",
             yField: b.yField || "",
             yField2: b.yField2 || "",
             valueField: b.valueField || b.yField || "",
-            style: b.style || {},
-            height: b.height || 160,
-          });
-          this.sheet.rowHeights = this.sheet.rowHeights || {};
-          if (Number(this.sheet.rowHeights[String(curR)] || 26) < 120) this.sheet.rowHeights[String(curR)] = 160;
-          curR += 1;
+            style: structuredClone(b.style || {}),
+            height: Number(b.height || 160),
+          };
+          this.sheet.charts.push(newCh);
+          if (isFloat) {
+            this._pendingSelectWidgetId = newCh.id;
+          } else {
+            this.sheet.rowHeights = this.sheet.rowHeights || {};
+            if (Number(this.sheet.rowHeights[String(curR)] || 26) < 120) this.sheet.rowHeights[String(curR)] = 160;
+            curR += 1;
+          }
+        } else if (b.type === "textbox" || b.type === "shape") {
+          this.sheet.charts = this.sheet.charts || [];
+          const newCh = {
+            id: `ch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 4)}`,
+            type: b.type,
+            title: b.type === "textbox" ? "文本框" : (b.shapeType || "形状"),
+            layoutMode: b.layoutMode === "float_back" ? "float_back" : "float_front",
+            x: Number(b.x ?? 60),
+            y: Number(b.y ?? 48),
+            w: Number(b.w || (b.type === "textbox" ? 260 : 180)),
+            height: Number(b.height || (b.type === "textbox" ? 90 : 76)),
+            datasetCode: "",
+            style: {
+              text: b.text || "",
+              shapeType: b.shapeType || "rect",
+              bg: b.bg || (b.type === "textbox" ? "#F8FAFC" : "#EFF6FF"),
+              color: b.color || "#0F172A",
+              borderColor: b.borderColor || "#2563EB",
+              borderWidth: b.borderWidth ?? 1.5,
+              borderStyle: b.borderStyle || "solid",
+              fontSize: b.fontSize || 13,
+            },
+          };
+          this.sheet.charts.push(newCh);
+          this._pendingSelectWidgetId = newCh.id;
         } else if (b.text != null) {
           if (curR >= (this.sheet.rows || 14)) this.sheet.rows = curR + 1;
           const st = {};
@@ -2188,11 +2366,15 @@ export class ReportDesigner {
       }
     }
 
-    // 6. 兜底：若系统剪贴板为空则回退内存剪贴板
+    // 6. 兜底：若系统剪贴板为空则回退内存/跨模板剪贴板
+    if (this.clipboard?.kind === "widget" && this.clipboard.chart) {
+      this._pasteReportWidgetObject(this.clipboard.chart);
+      return;
+    }
     if (this.clipboard) this._applyStructuredRangePaste(this.clipboard, mode);
   }
 
-  /** 右键/Ribbon 按钮触发粘贴（优先读取系统剪贴板并统一防 WPS 快照图劫持，支持外部仅粘贴值/样式） */
+  /** 右键/Ribbon 按钮触发粘贴（优先读取系统剪贴板并统一防 WPS 快照图劫持，支持跨模板对象与外部仅粘贴值/样式） */
   async pasteSelection(mode = "all") {
     if (!this.sheet) return;
     if (navigator.clipboard?.read) {
@@ -2219,9 +2401,23 @@ export class ReportDesigner {
         // 非 HTTPS 或浏览器权限限制时安全回退
       }
     }
-    const mem = window.__reportClipboard;
+    const mem = readCrossTemplateClip();
+    if (mem && mem.tag === TH_CLIP_RPT_TAG && mem.payload) {
+      if (mem.payload.kind === "widget" && mem.payload.chart) {
+        this._pasteReportWidgetObject(mem.payload.chart);
+        return;
+      }
+      if (Array.isArray(mem.payload.matrix)) {
+        this._applyStructuredRangePaste(mem.payload, mode);
+        return;
+      }
+    }
     if (mem && mem.tag === TH_CLIP_DOC_TAG && mem.payload) {
       this._handleReportRichPaste({ items: [], files: [], getData: (tp) => (tp === "text/html" ? encodeThClip(TH_CLIP_DOC_TAG, mem.payload) : "") }, mode);
+      return;
+    }
+    if (this.clipboard?.kind === "widget" && this.clipboard.chart) {
+      this._pasteReportWidgetObject(this.clipboard.chart);
       return;
     }
     if (this.clipboard) {
@@ -9604,6 +9800,13 @@ export class ReportDesigner {
 
   async save() {
     if (!this.report) return;
+    // 保存前先提交当前正在编辑的单元格内联输入框或公式栏，避免点击「保存」按钮漏掉最后一个单元格修改
+    const inlineEd = document.querySelector(".grid-inline-editor");
+    if (inlineEd) {
+      try { inlineEd.blur(); } catch { /* ignore */ }
+    } else if (document.activeElement?.id === "rptFormulaInput") {
+      try { document.activeElement.dispatchEvent(new Event("change", { bubbles: true })); } catch { /* ignore */ }
+    }
     try {
       const updated = await api.updateReport(this.report.id, {
         name: this.report.name,
