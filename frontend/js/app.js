@@ -4,10 +4,10 @@
  */
 
 import { api, showToast } from "./api.js";
-import { BiDesigner } from "./designer_screen.js";
+import { ScreenDesigner } from "./designer_screen.js";
 import { DataCenterUI } from "./datasource_ui.js";
 import { DocDesigner } from "./designer_doc.js";
-import { ReportDesigner } from "./designer_report.js";
+import { SheetDesigner } from "./designer_sheet.js";
 import { applyI18nDOM, getLang, setLang, t } from "./i18n.js";
 import { OpsUI } from "./ops_ui.js";
 import { PreviewUI } from "./preview_ui.js";
@@ -486,7 +486,7 @@ async function openExportTemplateModal({ payload, defaultFilename = "template.js
 
 const previewUI = new PreviewUI({ onShare: openShareModal, openModal, closeModal });
 
-const reportDesigner = new ReportDesigner({
+const reportDesigner = new SheetDesigner({
   getDatasets: () => state.datasets,
   getReports: () => state.reports,
   getDictionaries: () => state.dictionaries,
@@ -504,7 +504,7 @@ const reportDesigner = new ReportDesigner({
   closeModal,
 });
 
-const biDesigner = new BiDesigner({
+const biDesigner = new ScreenDesigner({
   getDatasets: () => state.datasets,
   getDashboards: () => state.dashboards,
   getReports: () => state.reports,

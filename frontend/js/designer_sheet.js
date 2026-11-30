@@ -52,7 +52,7 @@ function fromA1(addr) {
   return { r: Math.max(0, Number(m[2]) - 1), c: Math.max(0, c - 1) };
 }
 
-export class ReportDesigner {
+export class SheetDesigner {
   constructor(ctx) {
     this.ctx = ctx; // { getDatasets, getReports, getDictionaries, refreshDatasets, onSaved, onPreviewReport, onShare }
     this.report = null;
@@ -10653,3 +10653,5 @@ export class ReportDesigner {
     }
   }
 }
+
+export { SheetDesigner as ReportDesigner };

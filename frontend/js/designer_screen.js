@@ -26,7 +26,7 @@ import { t } from "./i18n.js";
 
 const RESIZE_DIRS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
-export class BiDesigner {
+export class ScreenDesigner {
   constructor(ctx) {
     this.ctx = ctx; // { getDatasets, getDashboards, confirmDanger, onSaved, onPreviewDashboard, onShare }
     this.dashboard = null;
@@ -1499,5 +1499,3 @@ export class BiDesigner {
     }
   }
 }
-
-export { BiDesigner as ScreenDesigner };
