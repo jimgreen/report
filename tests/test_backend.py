@@ -2782,3 +2782,221 @@ def test_phase4_template_gallery_fonts_and_ai_generate(client: TestClient) -> No
     assert "kpi_monthly" in data["plan"]["dataset_codes"]
 
 
+def test_phase_a_master_detail_excel_import_mask_audit_recycle(client: TestClient) -> None:
+    """第 A 期：主子表联动单事务填报、Excel/CSV 批导填报解析、字段脱敏、操作审计日志与软删除回收站。"""
+    import base64
+    import sqlite3
+    from backend.db import get_sample_db_path
+    from backend.services.auth_service import sign_session
+
+    # 1. 在样例库创建临时主子表，验证单事务原子写回与主表主键自动回填外键
+    with sqlite3.connect(str(get_sample_db_path())) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS md_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, order_no TEXT, customer TEXT)")
+        conn.execute("CREATE TABLE IF NOT EXISTS md_items (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER, sku TEXT, qty INTEGER)")
+
+    md_res = client.post(
+        "/api/writeback/master-detail",
+        json={
+            "master": {"table": "md_orders", "pk_field": "id", "action": "insert", "record": {"order_no": "SO-2026-01", "customer": "华东电网"}},
+            "details": [
+                {
+                    "table": "md_items",
+                    "fk_field": "order_id",
+                    "pk_field": "id",
+                    "inserts": [{"sku": "DEV-A", "qty": 3}, {"sku": "DEV-B", "qty": 5}],
+                }
+            ],
+        },
+    )
+    assert md_res.status_code == 200
+    md_body = md_res.json()
+    assert md_body["ok"] is True and md_body["master_pk"] > 0 and md_body["details"][0]["inserted"] == 2
+    with sqlite3.connect(str(get_sample_db_path())) as conn:
+        cnt = conn.execute("SELECT COUNT(1) FROM md_items WHERE order_id = ?", (md_body["master_pk"],)).fetchone()[0]
+        assert cnt == 2
+
+    # 2. Excel/CSV 批量导入填报解析
+    csv_bytes = "id,sku,qty\n1,DEV-A,9\n,DEV-C,12\n".encode("utf-8")
+    rpts = client.get("/api/reports").json()
+    imp = client.post(
+        f"/api/reports/{rpts[0]['id']}/fill-import-excel",
+        json={
+            "filename": "batch_fill.csv",
+            "content_base64": base64.b64encode(csv_bytes).decode(),
+            "editable_fields": ["sku", "qty"],
+            "pk_field": "id",
+        },
+    )
+    assert imp.status_code == 200
+    imp_data = imp.json()
+    assert len(imp_data["changes"]) == 2 and len(imp_data["inserts"]) == 1
+    assert imp_data["changes"][0]["pkValue"] == "1" and imp_data["inserts"][0]["sku"] == "DEV-C"
+
+    # 3. 零 SQL 字段脱敏（非 admin 查看脱敏值，admin 查看明文）
+    ds_res = client.post(
+        "/api/datasets",
+        json={
+            "name": "客户脱敏测试",
+            "code": "ds_mask_test",
+            "type": "json",
+            "query_text": '[{"phone":"13812345678","idcard":"310101199001011234","name":"张三丰","email":"zhang@example.com"}]',
+            "field_meta": {
+                "phone": {"label": "手机", "maskRule": "phone"},
+                "idcard": {"label": "身份证", "maskRule": "idcard"},
+                "name": {"label": "姓名", "maskRule": "name"},
+                "email": {"label": "邮箱", "maskRule": "email"},
+            },
+        },
+    )
+    assert ds_res.status_code == 200
+    viewer_tok = sign_session("v_user", "viewer", "default")
+    q_viewer = client.post("/api/datasets/code/ds_mask_test/query", headers={"X-Access-Token": viewer_tok}, json={})
+    assert q_viewer.status_code == 200
+    vr = q_viewer.json()["rows"][0]
+    assert vr["phone"] == "138****5678" and vr["idcard"].startswith("3101") and "****" in vr["idcard"]
+    assert vr["name"].startswith("张") and "*" in vr["name"] and "@" in vr["email"]
+
+    q_admin = client.post("/api/datasets/code/ds_mask_test/query", json={})
+    assert q_admin.status_code == 200 and q_admin.json()["rows"][0]["phone"] == "13812345678"
+
+    # 4. 审计日志记录与 CSV 导出
+    logs = client.get("/api/audit-logs?limit=20").json()
+    assert len(logs) >= 1 and any("/api/datasets" in x["path"] for x in logs)
+    csv_exp = client.get("/api/audit-logs/export")
+    assert csv_exp.status_code == 200 and "text/csv" in csv_exp.headers["content-type"]
+
+    # 5. 模板软删除 -> 回收站可见 -> 还原恢复 -> 再次删除并清空回收站
+    new_rpt = client.post(
+        "/api/reports",
+        json={"name": "回收站测试报表", "code": "rpt_recycle_test", "category": "test", "config": {"sheets": [{"name": "S1", "rows": 2, "cols": 2, "cells": {}}]}},
+    ).json()
+    rid = new_rpt["id"]
+    assert client.delete(f"/api/reports/{rid}").status_code == 200
+    assert not any(r["id"] == rid for r in client.get("/api/reports").json())
+    rec = client.get("/api/recycle-bin").json()
+    assert any(x["target_type"] == "report" and x["target_id"] == rid for x in rec)
+    assert client.post(f"/api/recycle-bin/report/{rid}/restore").status_code == 200
+    assert any(r["id"] == rid for r in client.get("/api/reports").json())
+    assert client.delete(f"/api/reports/{rid}").status_code == 200
+    empt = client.delete("/api/recycle-bin")
+    assert empt.status_code == 200 and empt.json()["purged"] >= 1
+
+
+def test_phase_b_window_functions_page_subtotal_and_procedure(client: TestClient) -> None:
+    """第 B 期：零 SQL 窗口分析算子、固定行页小计与存储过程数据集。"""
+    from backend.services.datasource_service import _apply_computed_columns
+    from backend.services.report_engine import render_report
+
+    # 1. 窗口算子：RUNNING_SUM / PCT_TOTAL / RANK / MOM / YOY
+    rows = [
+        {"m": "2025-01", "val": 100},
+        {"m": "2025-02", "val": 150},
+        {"m": "2025-03", "val": 250},
+    ]
+    _, out = _apply_computed_columns(
+        ["m", "val"],
+        rows,
+        [
+            {"name": "cum", "expr": "RUNNING_SUM(val)"},
+            {"name": "pct", "expr": "PCT_TOTAL(val)"},
+            {"name": "rk", "expr": "RANK(val)"},
+            {"name": "mom", "expr": "MOM(val)"},
+        ],
+    )
+    assert [r["cum"] for r in out] == [100.0, 250.0, 500.0]
+    assert out[0]["pct"] == 20.0 and out[2]["pct"] == 50.0
+    assert [r["rk"] for r in out] == [3, 2, 1]
+    assert out[0]["mom"] == 0.0 and out[1]["mom"] == 50.0
+
+    # 2. 套打固定行页小计（pageSubtotal）
+    cfg = {
+        "sheets": [
+            {
+                "name": "单据套打",
+                "rows": 3,
+                "cols": 2,
+                "fixedRowsPerPage": 2,
+                "pageSubtotal": True,
+                "cells": {
+                    "0,0": {"value": "区域", "style": {"bold": True}},
+                    "0,1": {"value": "金额", "style": {"bold": True}},
+                    "1,0": {"value": "#{region_summary.region}", "style": {}},
+                    "1,1": {"value": "#{region_summary.total_amount}", "style": {}},
+                },
+            }
+        ]
+    }
+    rd = render_report(cfg, runtime_params={})
+    sh0 = rd["sheets"][0]
+    assert len(sh0.get("subtotalRows") or []) >= 1
+    sub_r = sh0["subtotalRows"][0]
+    assert "小计" in str(sh0["cells"][f"{sub_r},0"]["display"])
+
+    # 3. 存储过程数据集安全白名单校验与 SQLite 明确提示
+    src_id = client.get("/api/datasources").json()[0]["id"]
+    bad_proc = client.post(
+        "/api/datasets/preview",
+        json={"datasource_id": src_id, "type": "procedure", "query_text": "DROP TABLE sales_records"},
+    )
+    assert bad_proc.status_code == 400
+    sqlite_proc = client.post(
+        "/api/datasets/preview",
+        json={"datasource_id": src_id, "type": "procedure", "query_text": "CALL sp_sales_summary()"},
+    )
+    assert sqlite_proc.status_code == 400 and "SQLite" in sqlite_proc.json()["detail"]
+
+
+def test_phase_c_cron_mail_attachment_and_silent_print_ticket(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """第 C 期：5 段 CRON 解析、SMTP 真附件邮件分发与无预览静默直连打印票据 API。"""
+    from datetime import datetime
+    from pathlib import Path
+    from backend.services import scheduler_service
+
+    # 1. 零依赖 5 段 CRON 匹配校验
+    assert scheduler_service.cron_matches("30 8 * * 1-5", datetime(2026, 12, 1, 8, 30)) is True  # 周二
+    assert scheduler_service.cron_matches("30 8 * * 1-5", datetime(2026, 12, 5, 8, 30)) is False  # 周六
+    assert scheduler_service.cron_matches("*/15 * * * *", datetime(2026, 12, 1, 9, 45)) is True
+    assert scheduler_service.cron_matches("*/15 * * * *", datetime(2026, 12, 1, 9, 46)) is False
+
+    # 2. 定时任务保存 cron_expr / mail_to 并触发带附件的邮件分发
+    sent_calls: list[dict] = []
+
+    def _fake_smtp(to_addrs: str, subject: str, body: str, attachment_path: Path | None = None) -> str:
+        sent_calls.append({"to_addrs": to_addrs, "subject": subject, "attachment": str(attachment_path) if attachment_path else ""})
+        return "SMTP 模拟发送成功"
+
+    monkeypatch.setattr(scheduler_service, "_send_smtp_optional", _fake_smtp)
+    rpts = client.get("/api/reports").json()
+    job = client.post(
+        "/api/jobs",
+        json={
+            "name": "晨会CRON邮件附件任务",
+            "job_type": "snapshot",
+            "target_id": rpts[0]["id"],
+            "interval_minutes": 1440,
+            "cron_expr": "0 8 * * 1-5",
+            "mail_to": "ops@example.com,lead@example.com",
+            "export_format": "xlsx",
+            "enabled": True,
+        },
+    )
+    assert job.status_code == 200
+    jdata = job.json()
+    assert jdata["cron_expr"] == "0 8 * * 1-5" and jdata["mail_to"] == "ops@example.com,lead@example.com"
+    run_res = client.post(f"/api/jobs/{jdata['id']}/run")
+    assert run_res.status_code == 200 and run_res.json()["status"] == "ok"
+    assert len(sent_calls) == 1
+    assert sent_calls[0]["to_addrs"] == "ops@example.com,lead@example.com"
+    assert sent_calls[0]["attachment"].endswith(".xlsx") and Path(sent_calls[0]["attachment"]).exists()
+
+    # 3. 静默直连打印票据签发与 PDF 字节流直出
+    tk_res = client.post("/api/print/ticket", json={"target_type": "report", "target_id": rpts[0]["id"], "params": {}})
+    assert tk_res.status_code == 200
+    tk_body = tk_res.json()
+    assert tk_body["ok"] is True and tk_body["url_path"].startswith("/api/print/ticket/")
+    pdf_res = client.get(tk_body["url_path"])
+    assert pdf_res.status_code == 200 and pdf_res.content.startswith(b"%PDF-")
+    assert client.get("/api/print/ticket/nonexistent_ticket_xyz").status_code == 404
+
+
+

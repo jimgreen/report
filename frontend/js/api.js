@@ -303,6 +303,30 @@ export const api = {
   aiGenerateTemplate: (prompt, target_type = "auto") =>
     request("/api/smart/ai-generate", { method: "POST", body: JSON.stringify({ prompt, target_type }) }),
 
+  // 主子表填报、Excel 批导填报、回收站、审计日志与静默打印票据
+  submitMasterDetailWriteback: (payload) =>
+    request("/api/writeback/master-detail", { method: "POST", body: JSON.stringify(payload) }),
+  async fillImportExcel(reportId, file, editable_fields = [], pk_field = "id") {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 0x8000) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+    return request(`/api/reports/${reportId}/fill-import-excel`, {
+      method: "POST",
+      body: JSON.stringify({ filename: file.name, content_base64: btoa(chunks.join("")), editable_fields, pk_field }),
+    });
+  },
+  listRecycleBin: () => request("/api/recycle-bin"),
+  restoreRecycleItem: (targetType, targetId) =>
+    request(`/api/recycle-bin/${encodeURIComponent(targetType)}/${targetId}/restore`, { method: "POST" }),
+  purgeRecycleItem: (targetType, targetId) =>
+    request(`/api/recycle-bin/${encodeURIComponent(targetType)}/${targetId}`, { method: "DELETE" }),
+  emptyRecycleBin: () => request("/api/recycle-bin", { method: "DELETE" }),
+  listAuditLogs: (limit = 80, keyword = "") =>
+    request(`/api/audit-logs?limit=${limit}${keyword ? `&keyword=${encodeURIComponent(keyword)}` : ""}`),
+  createPrintTicket: (target_type, target_id, params = {}) =>
+    request("/api/print/ticket", { method: "POST", body: JSON.stringify({ target_type, target_id, params }) }),
+
   // 服务器多级文件树浏览与模板导出保存
   listFsRoots: () => request("/api/fs/roots"),
   listFsTree: (path = "", ext = "", dirsOnly = false) =>

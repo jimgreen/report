@@ -632,11 +632,12 @@ def _render_standard_sheet(
                     cur_row += 1
 
             # 套打固定行数自动补空行（如每页固定 8 行，数据 5 行则自动补 3 行带边框空行）
-            if fixed_rows_per_page > 0:
+            eff_fixed = int(fixed_rows_per_page or sheet.get("fixedRowsPerPage") or 0)
+            if eff_fixed > 0:
                 actual_cnt = cur_row - start_r
-                rem = actual_cnt % fixed_rows_per_page
+                rem = actual_cnt % eff_fixed
                 if rem != 0:
-                    pad_cnt = fixed_rows_per_page - rem
+                    pad_cnt = eff_fixed - rem
                     for _ in range(pad_cnt):
                         new_row_heights[str(cur_row)] = rh
                         for c in range(max_c + 1):
@@ -646,6 +647,35 @@ def _render_standard_sheet(
                             st.pop("iconSet", None)
                             new_cells[f"{cur_row},{c}"] = {"value": "", "style": st}
                         cur_row += 1
+
+                # 可选打印页小计：对每页数据块追加页内小计行
+                if sheet.get("pageSubtotal"):
+                    data_end_row = cur_row
+                    pg_start = start_r
+                    pg_idx = 0
+                    while pg_start < data_end_row:
+                        pg_end = min(pg_start + eff_fixed - 1, data_end_row - 1)
+                        pg_idx += 1
+                        new_row_heights[str(cur_row)] = rh
+                        subtotal_rows.add(cur_row)
+                        for c in range(max_c + 1):
+                            if c == 0:
+                                new_cells[f"{cur_row},{c}"] = {
+                                    "value": f"第{pg_idx}页小计",
+                                    "style": {"bold": True, "bg": "#FEF9C3", "align": "center", "border": True},
+                                }
+                            else:
+                                nums = [
+                                    to_number((new_cells.get(f"{rr},{c}") or {}).get("value"))
+                                    for rr in range(pg_start, pg_end + 1)
+                                ]
+                                valid_nums = [x for x in nums if x is not None]
+                                new_cells[f"{cur_row},{c}"] = {
+                                    "value": round(sum(valid_nums), 2) if valid_nums else "",
+                                    "style": {"bold": True, "bg": "#FEF9C3", "align": "right" if valid_nums else "center", "border": True},
+                                }
+                        cur_row += 1
+                        pg_start = pg_end + 1
 
             row_map[r] = (start_r, cur_row - 1)
         else:

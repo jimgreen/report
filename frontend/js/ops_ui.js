@@ -17,17 +17,21 @@ export class OpsUI {
     this.users = [];
     this.fonts = [];
     this.geoMaps = [];
+    this.auditLogs = [];
+    this.recycleItems = [];
   }
 
   async refresh() {
     try {
-      const [jobs, runs, diag, users, fonts, geoMaps] = await Promise.all([
+      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems] = await Promise.all([
         api.listJobs(),
         api.listJobRuns(),
         api.diagnostics(),
         api.listUsers(),
         api.listFonts().catch(() => []),
         api.listGeoMaps().catch(() => []),
+        api.listAuditLogs(50).catch(() => []),
+        api.listRecycleBin().catch(() => []),
       ]);
       this.jobs = jobs;
       this.runs = runs;
@@ -35,6 +39,8 @@ export class OpsUI {
       this.users = users;
       this.fonts = fonts || [];
       this.geoMaps = geoMaps || [];
+      this.auditLogs = auditLogs || [];
+      this.recycleItems = recycleItems || [];
       this.render();
     } catch (err) {
       showToast(err.message, "danger");
@@ -128,7 +134,7 @@ export class OpsUI {
                   <tr>
                     <td style="font-weight:600;overflow:hidden;text-overflow:ellipsis;" title="${j.name} (${j.last_run_at || "未运行"})">${j.name}</td>
                     <td><span class="badge ${j.job_type === "alert" ? "badge-warn" : j.job_type === "doc_snapshot" ? "badge-ok" : "badge-accent"}">${j.job_type === "doc_snapshot" ? (j.export_format || "docx").toUpperCase() : j.job_type.toUpperCase()}</span></td>
-                    <td class="mono">${j.interval_minutes}m</td>
+                    <td class="mono">${j.cron_expr ? j.cron_expr : `${j.interval_minutes}m`}</td>
                     <td><span class="badge ${j.last_status === "error" ? "badge-danger" : j.last_status === "alert" ? "badge-warn" : "badge-ok"}">${j.last_status || "IDLE"}</span></td>
                     <td>
                       <span class="row-actions">
@@ -200,6 +206,50 @@ export class OpsUI {
               <div id="opsGeoBox" style="display:flex;flex-wrap:wrap;gap:4px;">
                 ${this.geoMaps.length ? this.geoMaps.map((m) => `<span class="badge badge-accent">${m.name} (${m.code}) <button type="button" class="btn btn-xs btn-ghost" data-mdel="${m.code}" style="padding:0 3px;color:var(--danger);">✕</button></span>`).join("") : `<span style="font-size:11.5px;color:var(--text-tertiary);">离线地图：—</span>`}
               </div>
+            </div>
+          </div>
+
+          <div class="panel" style="flex: 1;">
+            <div class="panel-head">
+              <h2 class="panel-title">操作审计日志 (${this.auditLogs.length})</h2>
+              <a class="btn btn-xs" href="/api/audit-logs/export" download>导出 CSV</a>
+            </div>
+            <div class="table-wrap" style="max-height:140px;">
+              <table class="data-table" style="table-layout:fixed;">
+                <thead><tr><th style="width:68px;">用户</th><th style="width:52px;">动作</th><th>路径</th><th style="width:44px;">码</th></tr></thead>
+                <tbody id="opsAuditBody">${this.auditLogs.slice(0, 30).map((a) => `
+                  <tr>
+                    <td class="mono" style="overflow:hidden;text-overflow:ellipsis;">${a.username || "—"}</td>
+                    <td><span class="badge ${a.method === "DELETE" ? "badge-danger" : "badge-accent"}">${a.method}</span></td>
+                    <td class="mono" style="overflow:hidden;text-overflow:ellipsis;" title="${a.path} (${a.created_at})">${a.path}</td>
+                    <td class="num mono">${a.status_code}</td>
+                  </tr>
+                `).join("") || `<tr><td colspan="4" class="empty-cell">—</td></tr>`}</tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" style="flex: 1;">
+            <div class="panel-head">
+              <h2 class="panel-title">模板回收站 (${this.recycleItems.length})</h2>
+              <button class="btn btn-xs btn-danger" id="btnOpsEmptyRecycle" ${this.recycleItems.length ? "" : "disabled"}>清空回收站</button>
+            </div>
+            <div class="table-wrap" style="max-height:130px;">
+              <table class="data-table" style="table-layout:fixed;">
+                <thead><tr><th style="width:64px;">类型</th><th>名称</th><th style="width:96px;">操作</th></tr></thead>
+                <tbody id="opsRecycleBody">${this.recycleItems.map((it) => `
+                  <tr>
+                    <td><span class="badge">${it.target_type}</span></td>
+                    <td style="overflow:hidden;text-overflow:ellipsis;" title="${it.code} (${it.deleted_at})">${it.name}</td>
+                    <td>
+                      <span class="row-actions">
+                        <button class="btn btn-xs btn-primary" data-rec-restore="${it.target_type}:${it.target_id}">还原</button>
+                        <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-rec-purge="${it.target_type}:${it.target_id}">销毁</button>
+                      </span>
+                    </td>
+                  </tr>
+                `).join("") || `<tr><td colspan="3" class="empty-cell">—</td></tr>`}</tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -299,6 +349,36 @@ export class OpsUI {
         });
       });
     });
+
+    root.querySelectorAll("[data-rec-restore]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const [tp, tid] = btn.dataset.recRestore.split(":");
+        try {
+          await api.restoreRecycleItem(tp, Number(tid));
+          showToast("已从回收站还原模板", "ok");
+          await this.refresh();
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+
+    root.querySelectorAll("[data-rec-purge]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [tp, tid] = btn.dataset.recPurge.split(":");
+        this.ctx.confirmDanger("彻底销毁模板", `彻底销毁 ${tp} #${tid}？此操作不可恢复。`, async () => {
+          await api.purgeRecycleItem(tp, Number(tid));
+          showToast("已彻底销毁", "ok");
+          await this.refresh();
+        });
+      });
+    });
+
+    document.getElementById("btnOpsEmptyRecycle")?.addEventListener("click", () => {
+      this.ctx.confirmDanger("清空回收站", `确认彻底清空全部 ${this.recycleItems.length} 项回收站模板？此操作不可恢复。`, async () => {
+        await api.emptyRecycleBin();
+        showToast("回收站已清空", "ok");
+        await this.refresh();
+      });
+    });
   }
 
   openCreateJobModal() {
@@ -321,6 +401,8 @@ export class OpsUI {
           <label>Dataset</label>
           <select class="ctrl-select" id="jbDs">${datasets.map((d) => `<option value="${d.code}">${d.name}</option>`).join("")}</select>
           <label>Interval(m)</label><input type="number" class="ctrl-input mono" id="jbIntv" value="1440" min="1" />
+          <label>CRON(选填)</label><input class="ctrl-input mono" id="jbCron" placeholder="0 8 * * 1-5 (5段，优先于间隔)" />
+          <label>邮件附件收件人</label><input class="ctrl-input" id="jbMailTo" placeholder="ops@example.com,boss@example.com" />
           <label>Format</label>
           <select class="ctrl-select" id="jbFmt">
             <option value="docx">docx (Word)</option>
@@ -370,6 +452,8 @@ export class OpsUI {
           target_id: Number(document.getElementById("jbTarget").value) || 0,
           dataset_code: document.getElementById("jbDs").value,
           interval_minutes: Number(document.getElementById("jbIntv").value) || 60,
+          cron_expr: document.getElementById("jbCron")?.value.trim() || "",
+          mail_to: document.getElementById("jbMailTo")?.value.trim() || "",
           export_format: document.getElementById("jbFmt").value,
           alert_field: document.getElementById("jbField").value.trim(),
           alert_op: document.getElementById("jbOp").value,

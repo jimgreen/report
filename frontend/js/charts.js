@@ -1578,6 +1578,35 @@ function renderStatusLampWidget(container, widget, rows) {
 /** 全平台公用可视化组件目录（20 种全离线组件，大屏 / 表单 / 文档单一真源） */
 export const SHARED_BI_WIDGET_TYPES = UNIVERSAL_WIDGET_LIBRARY;
 
+/** 评估大屏组件级阈值条件预警规则，返回最高命中的告警级别与文案 */
+export function evaluateWidgetAlerts(widget, rows) {
+  const rules = Array.isArray(widget?.alertRules) ? widget.alertRules : [];
+  if (!rules.length || !Array.isArray(rows) || !rows.length) return null;
+  let best = null;
+  for (const r of rules) {
+    const f = String(r.field || "").trim();
+    const op = String(r.op || "gt").toLowerCase();
+    const thr = Number(r.value);
+    if (!f || !Number.isFinite(thr)) continue;
+    const hit = rows.some((row) => {
+      const v = toNum(row[f]);
+      if (op === "gt" || op === ">") return v > thr;
+      if (op === "gte" || op === ">=") return v >= thr;
+      if (op === "lt" || op === "<") return v < thr;
+      if (op === "lte" || op === "<=") return v <= thr;
+      if (op === "eq" || op === "==") return Math.abs(v - thr) < 1e-6;
+      return false;
+    });
+    if (hit) {
+      const lv = r.level === "warn" ? "warn" : "crit";
+      if (!best || (best.level === "warn" && lv === "crit")) {
+        best = { level: lv, label: r.label || `${f} ${op} ${thr}` };
+      }
+    }
+  }
+  return best;
+}
+
 /** 统一渲染入口：支持 20 种全离线 BI 公用组件 + 跨模板文本框/形状/印章对象 */
 export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
   const pal = readThemePalette();

@@ -46,6 +46,7 @@ from backend.services.cache_service import query_cache
 from backend.services.datasource_service import (
     SUPPORTED_DATASOURCE_TYPES,
     WritebackValidationError,
+    apply_master_detail_writeback,
     apply_writeback_updates,
     execute_dataset_by_code,
     execute_dataset_by_record,
@@ -56,6 +57,7 @@ from backend.services.datasource_service import (
     infer_field_meta,
     inspect_datasource_schema,
     list_supported_datasource_types,
+    parse_excel_for_fill_import,
     resolve_dictionary,
     test_datasource_connection,
 )
@@ -110,19 +112,25 @@ from backend.services.template_hub import install_gallery_template, list_templat
 router = APIRouter(prefix="/api", tags=["Report"])
 
 
-def _saas_where_clause() -> tuple[str, tuple[Any, ...]]:
-    """根据 REPORT_SAAS_MODE 返回列表查询的租户/创建人隔离 WHERE 子句（默认 none 不限制）。"""
+def _saas_where_clause(exclude_deleted: bool = False) -> tuple[str, tuple[Any, ...]]:
+    """根据 REPORT_SAAS_MODE 与软删除标记返回列表查询 WHERE 子句。"""
+    conds: list[str] = []
+    params: list[Any] = []
+    if exclude_deleted:
+        conds.append("deleted_at = ''")
     mode = get_saas_mode()
-    if mode == "none":
+    if mode != "none":
+        uctx = get_current_user_ctx()
+        if uctx.get("role") != "admin":
+            if mode == "tenant":
+                conds.append("tenant_id = ?")
+                params.append(uctx.get("tenant_id") or "default")
+            elif mode == "owner":
+                conds.append("owner_id = ?")
+                params.append(uctx.get("username") or "anonymous")
+    if not conds:
         return "", ()
-    uctx = get_current_user_ctx()
-    if uctx.get("role") == "admin":
-        return "", ()
-    if mode == "tenant":
-        return " WHERE tenant_id = ?", (uctx.get("tenant_id") or "default",)
-    if mode == "owner":
-        return " WHERE owner_id = ?", (uctx.get("username") or "anonymous",)
-    return "", ()
+    return " WHERE " + " AND ".join(conds), tuple(params)
 
 
 def require_admin_in_prod(authorization: str | None = Header(default=None)) -> None:
@@ -424,7 +432,7 @@ class DatasetPayload(BaseModel):
     datasource_id: int | None = None
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64, pattern="^[a-zA-Z_][a-zA-Z0-9_]*$")
-    type: str = Field(..., pattern="^(sql|mongodb|redis|milvus|api|json|csv|efile|excel)$")
+    type: str = Field(..., pattern="^(sql|procedure|mongodb|redis|milvus|api|json|csv|efile|excel)$")
     query_text: str = ""
     params: list[dict[str, Any]] = Field(default_factory=list)
     fields: list[str] = Field(default_factory=list)
@@ -664,12 +672,33 @@ class JobPayload(BaseModel):
     target_id: int = 0
     dataset_code: str = ""
     interval_minutes: int = Field(60, ge=1, le=43200)
+    cron_expr: str = ""
+    mail_to: str = ""
     export_format: str = Field("xlsx", pattern="^(xlsx|html|docx|doc|wps|pdf)$")
     webhook_url: str = ""
     alert_field: str = ""
     alert_op: str = "gt"
     alert_threshold: float = 0.0
     enabled: bool = True
+
+
+class MasterDetailWritebackPayload(BaseModel):
+    master: dict[str, Any]
+    details: list[dict[str, Any]] = Field(default_factory=list)
+    datasource_id: int | None = None
+
+
+class FillExcelImportPayload(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=200)
+    content_base64: str = Field(..., min_length=1)
+    editable_fields: list[str] = Field(default_factory=list)
+    pk_field: str = "id"
+
+
+class PrintTicketPayload(BaseModel):
+    target_type: str = Field(..., pattern="^(report|document)$")
+    target_id: int
+    params: dict[str, Any] = Field(default_factory=dict)
 
 
 class LoginPayload(BaseModel):
@@ -1162,13 +1191,13 @@ def create_job(payload: JobPayload) -> dict[str, Any]:
         cur = conn.execute(
             """
             INSERT INTO scheduled_jobs (
-                name, job_type, target_id, dataset_code, interval_minutes, export_format,
+                name, job_type, target_id, dataset_code, interval_minutes, cron_expr, mail_to, export_format,
                 webhook_url, alert_field, alert_op, alert_threshold, enabled, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.name, payload.job_type, payload.target_id, payload.dataset_code,
-                payload.interval_minutes, payload.export_format, payload.webhook_url,
+                payload.interval_minutes, payload.cron_expr.strip(), payload.mail_to.strip(), payload.export_format, payload.webhook_url,
                 payload.alert_field, payload.alert_op, payload.alert_threshold,
                 1 if payload.enabled else 0, ts, ts,
             ),
@@ -1778,7 +1807,7 @@ def get_dictionary_items(code: str) -> dict[str, Any]:
 
 @router.get("/reports")
 def list_reports() -> list[dict[str, Any]]:
-    where_sql, params = _saas_where_clause()
+    where_sql, params = _saas_where_clause(exclude_deleted=True)
     with get_meta_conn() as conn:
         rows = conn.execute(f"SELECT * FROM reports{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
     return [_serialize_report(r, include_config=False) for r in rows]
@@ -1787,7 +1816,7 @@ def list_reports() -> list[dict[str, Any]]:
 @router.get("/reports/code/{code}")
 def get_report_by_code(code: str) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM reports WHERE code = ?", (code,)).fetchone()
+        row = conn.execute("SELECT * FROM reports WHERE code = ? AND deleted_at = ''", (code,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail=f"报表 '{code}' 不存在")
     return _serialize_report(row, include_config=True)
@@ -1796,7 +1825,7 @@ def get_report_by_code(code: str) -> dict[str, Any]:
 @router.get("/reports/{report_id}")
 def get_report(report_id: int) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="报表不存在")
     return _serialize_report(row, include_config=True)
@@ -1947,12 +1976,12 @@ def clone_report(report_id: int) -> dict[str, Any]:
 
 @router.delete("/reports/{report_id}")
 def delete_report(report_id: int) -> dict[str, Any]:
+    ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
+        cur = conn.execute("UPDATE reports SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, report_id))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="报表不存在")
-        conn.execute("DELETE FROM versions WHERE target_type = 'report' AND target_id = ?", (report_id,))
-    return {"ok": True}
+    return {"ok": True, "recycled": True}
 
 
 @router.post("/reports/{report_id}/render")
@@ -2858,3 +2887,167 @@ def smart_ai_generate_template(payload: AiGeneratePayload) -> dict[str, Any]:
         return {"ok": True, "plan": plan, "result": res}
     res = smart_create_document(SmartGeneratePayload(dataset_code=codes[0], title=title, style=style, dataset_codes=codes))
     return {"ok": True, "plan": plan, "result": res}
+
+
+# ======================== 主子表写回、Excel批导、回收站、审计日志与静默打印票据 ========================
+
+
+@router.post("/writeback/master-detail")
+def submit_master_detail_writeback(payload: MasterDetailWritebackPayload) -> dict[str, Any]:
+    """主子表联动单事务写回接口（自动回填主表主键到子表外键）。"""
+    try:
+        return apply_master_detail_writeback(payload.master, payload.details, datasource_id=payload.datasource_id)
+    except WritebackValidationError as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "errors": exc.errors}) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/reports/{report_id}/fill-import-excel")
+def fill_import_excel_endpoint(report_id: int, payload: FillExcelImportPayload) -> dict[str, Any]:
+    """解析上传的 Excel/CSV 文件为填报表批量修改/新增队列。"""
+    try:
+        raw = base64.b64decode(payload.content_base64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="文件 Base64 解码失败") from exc
+    if len(raw) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="文件大小不得超过 15MB")
+    try:
+        return parse_excel_for_fill_import(payload.filename, raw, payload.editable_fields, pk_field=payload.pk_field)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+_RECYCLE_TABLE_MAP = {"report": "reports", "dashboard": "dashboards", "document": "documents", "portal": "portals"}
+
+
+@router.get("/recycle-bin")
+def list_recycle_bin() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    with get_meta_conn() as conn:
+        for ttype, tbl in _RECYCLE_TABLE_MAP.items():
+            rows = conn.execute(f"SELECT id, name, code, deleted_at FROM {tbl} WHERE deleted_at != '' ORDER BY deleted_at DESC").fetchall()
+            for r in rows:
+                items.append({"target_type": ttype, "target_id": r["id"], "name": r["name"], "code": r["code"], "deleted_at": r["deleted_at"]})
+    items.sort(key=lambda x: x["deleted_at"], reverse=True)
+    return items
+
+
+@router.post("/recycle-bin/{target_type}/{target_id}/restore")
+def restore_from_recycle_bin(target_type: str, target_id: int) -> dict[str, Any]:
+    tbl = _RECYCLE_TABLE_MAP.get(target_type)
+    if not tbl:
+        raise HTTPException(status_code=400, detail="不支持的回收站对象类型")
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        cur = conn.execute(f"UPDATE {tbl} SET deleted_at = '', updated_at = ? WHERE id = ? AND deleted_at != ''", (ts, target_id))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="回收站中未找到该记录")
+    return {"ok": True, "target_type": target_type, "target_id": target_id}
+
+
+@router.delete("/recycle-bin/{target_type}/{target_id}")
+def purge_recycle_item(target_type: str, target_id: int) -> dict[str, Any]:
+    tbl = _RECYCLE_TABLE_MAP.get(target_type)
+    if not tbl:
+        raise HTTPException(status_code=400, detail="不支持的回收站对象类型")
+    with get_meta_conn() as conn:
+        cur = conn.execute(f"DELETE FROM {tbl} WHERE id = ? AND deleted_at != ''", (target_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="回收站中未找到该记录")
+        conn.execute("DELETE FROM versions WHERE target_type = ? AND target_id = ?", (target_type, target_id))
+    return {"ok": True}
+
+
+@router.delete("/recycle-bin")
+def empty_recycle_bin() -> dict[str, Any]:
+    purged = 0
+    with get_meta_conn() as conn:
+        for ttype, tbl in _RECYCLE_TABLE_MAP.items():
+            cur = conn.execute(f"DELETE FROM {tbl} WHERE deleted_at != ''")
+            purged += cur.rowcount
+    return {"ok": True, "purged": purged}
+
+
+@router.get("/audit-logs")
+def list_audit_logs(limit: int = Query(100, ge=1, le=500), keyword: str = Query("")) -> list[dict[str, Any]]:
+    kw = keyword.strip()
+    with get_meta_conn() as conn:
+        if kw:
+            like = f"%{kw}%"
+            rows = conn.execute(
+                "SELECT * FROM audit_logs WHERE username LIKE ? OR path LIKE ? OR summary LIKE ? ORDER BY id DESC LIMIT ?",
+                (like, like, like, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/audit-logs/export")
+def export_audit_logs_csv() -> Response:
+    import csv as _csv
+
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT id, created_at, username, role, tenant_id, method, path, status_code, client_ip FROM audit_logs ORDER BY id DESC LIMIT 1000").fetchall()
+    buf = io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow(["ID", "时间", "用户", "角色", "租户", "方法", "接口路径", "状态码", "客户端IP"])
+    for r in rows:
+        writer.writerow([r["id"], r["created_at"], r["username"], r["role"], r["tenant_id"], r["method"], r["path"], r["status_code"], r["client_ip"]])
+    content = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=audit_logs.csv"},
+    )
+
+
+_PRINT_TICKETS: dict[str, dict[str, Any]] = {}
+
+
+@router.post("/print/ticket")
+def create_silent_print_ticket(payload: PrintTicketPayload) -> dict[str, Any]:
+    """签发短期防篡改静默直连打印票据（有效期 120 秒，供本地 print_bridge.py 拉取 PDF 送印）。"""
+    import time as _t
+
+    now_ts = _t.time()
+    # 顺带清理过期票据
+    for k in [tk for tk, v in _PRINT_TICKETS.items() if v["exp"] < now_ts]:
+        _PRINT_TICKETS.pop(k, None)
+    tk = secrets.token_urlsafe(18)
+    _PRINT_TICKETS[tk] = {
+        "target_type": payload.target_type,
+        "target_id": payload.target_id,
+        "params": payload.params or {},
+        "exp": now_ts + 120.0,
+    }
+    return {"ok": True, "ticket": tk, "url_path": f"/api/print/ticket/{tk}", "expires_in": 120}
+
+
+@router.get("/print/ticket/{ticket}")
+def download_silent_print_pdf(ticket: str) -> Response:
+    """凭短期打印票据输出 PDF 字节流供本地静默打印代理直出。"""
+    import time as _t
+
+    info = _PRINT_TICKETS.get(ticket)
+    if not info or info["exp"] < _t.time():
+        _PRINT_TICKETS.pop(ticket, None)
+        raise HTTPException(status_code=404, detail="打印票据不存在或已过期")
+    tt = info["target_type"]
+    tid = int(info["target_id"])
+    params = info["params"]
+    with get_meta_conn() as conn:
+        if tt == "report":
+            row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (tid,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="报表不存在")
+            rendered = render_report(json.loads(row["config_json"] or "{}"), runtime_params=params)
+            pdf_bytes = export_report_to_pdf(rendered, title=row["name"])
+        else:
+            row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (tid,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="文档不存在")
+            rendered = render_document(json.loads(row["config_json"] or "{}"), runtime_params=params)
+            pdf_bytes = export_document_to_pdf(rendered, title=row["name"])
+    return Response(content=pdf_bytes, media_type="application/pdf")

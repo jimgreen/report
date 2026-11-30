@@ -6452,3 +6452,51 @@ body.mobile-mode .preview-table th:first-child {
   cursor: pointer;
 }
 .carousel-dot.active { background: var(--accent); }
+
+/* ======================== 大屏组件级条件预警动效与 12 列自由栅格仪表盘 ======================== */
+@keyframes biAlertPulseWarn {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.55); }
+  50% { box-shadow: 0 0 12px 3px rgba(245, 158, 11, 0.85); }
+}
+@keyframes biAlertPulseCrit {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.7); }
+  50% { box-shadow: 0 0 14px 4px rgba(239, 68, 68, 0.95); }
+}
+.bi-widget.bi-alert-warn {
+  border-color: #F59E0B !important;
+  animation: biAlertPulseWarn 1.8s ease-in-out infinite;
+}
+.bi-widget.bi-alert-crit {
+  border-color: #EF4444 !important;
+  animation: biAlertPulseCrit 1.1s ease-in-out infinite;
+}
+.bi-alert-pill {
+  position: absolute;
+  top: 4px;
+  right: 18px;
+  z-index: 7;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background: #EF4444;
+  pointer-events: none;
+}
+.bi-alert-pill.is-warn { background: #D97706; }
+.bi-canvas.bi-grid12 {
+  width: 100% !important;
+  height: auto !important;
+  transform: none !important;
+  display: grid !important;
+  grid-template-columns: repeat(12, minmax(0, 1fr)) !important;
+  gap: 10px !important;
+  padding: 10px !important;
+}
+.bi-canvas.bi-grid12 .bi-widget {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  width: 100% !important;
+  min-height: 180px;
+}

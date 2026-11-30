@@ -43,26 +43,89 @@ def _send_webhook(url: str, title: str, content: str) -> str:
         return f"Webhook HTTP {resp.status_code}"
 
 
-def _send_smtp_optional(to_addr: str, subject: str, body: str) -> str:
-    """当环境变量配置了 REPORT_SMTP_HOST 时通过标准 smtplib 发送邮件。"""
+def _cron_field_matches(field: str, value: int, min_v: int, max_v: int) -> bool:
+    """解析单个 CRON 字段（支持 `*`、`*/n`、`a-b`、`a,b,c`）。"""
+    f = (field or "*").strip()
+    if f == "*":
+        return True
+    for part in f.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        step = 1
+        if "/" in part:
+            base, step_s = part.split("/", 1)
+            if not step_s.isdigit() or int(step_s) <= 0:
+                continue
+            step = int(step_s)
+        else:
+            base = part
+        if base == "*":
+            if (value - min_v) % step == 0:
+                return True
+        elif "-" in base:
+            lo_s, hi_s = base.split("-", 1)
+            if lo_s.isdigit() and hi_s.isdigit():
+                lo, hi = int(lo_s), int(hi_s)
+                if lo <= value <= hi and (value - lo) % step == 0:
+                    return True
+        elif base.isdigit():
+            if value == int(base):
+                return True
+    return False
+
+
+def cron_matches(expr: str, dt: datetime) -> bool:
+    """零依赖 5 段标准 CRON 表达式匹配（分 时 日 月 周，周 0/7 均为周日）。"""
+    parts = (expr or "").strip().split()
+    if len(parts) != 5:
+        return False
+    # Python weekday(): Monday=0..Sunday=6 -> CRON: Sunday=0, Monday=1..Saturday=6
+    cron_dow = (dt.weekday() + 1) % 7
+    dow_ok = _cron_field_matches(parts[4], cron_dow, 0, 7) or (cron_dow == 0 and _cron_field_matches(parts[4], 7, 0, 7))
+    return (
+        _cron_field_matches(parts[0], dt.minute, 0, 59)
+        and _cron_field_matches(parts[1], dt.hour, 0, 23)
+        and _cron_field_matches(parts[2], dt.day, 1, 31)
+        and _cron_field_matches(parts[3], dt.month, 1, 12)
+        and dow_ok
+    )
+
+
+def _send_smtp_optional(
+    to_addr: str,
+    subject: str,
+    body: str,
+    attachment_path: Any = None,
+) -> str:
+    """当环境变量配置了 REPORT_SMTP_HOST 时通过标准 smtplib 发送邮件（支持多收件人与真文件附件）。"""
+    import mimetypes
     import os
+    from pathlib import Path
 
     host = os.environ.get("REPORT_SMTP_HOST", "").strip()
-    if not host or not to_addr:
+    recipients = [x.strip() for x in str(to_addr or "").split(",") if x.strip()]
+    if not host or not recipients:
         return ""
     port = int(os.environ.get("REPORT_SMTP_PORT", "25"))
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = os.environ.get("REPORT_SMTP_FROM", "report@localhost")
-    msg["To"] = to_addr
+    msg["To"] = ", ".join(recipients)
     msg.set_content(body)
+    if attachment_path:
+        p = Path(attachment_path)
+        if p.exists() and p.is_file():
+            ctype, _ = mimetypes.guess_type(str(p))
+            maintype, subtype = (ctype.split("/", 1) if ctype and "/" in ctype else ("application", "octet-stream"))
+            msg.add_attachment(p.read_bytes(), maintype=maintype, subtype=subtype, filename=p.name)
     with smtplib.SMTP(host, port, timeout=8) as s:
         user = os.environ.get("REPORT_SMTP_USER", "")
         pwd = os.environ.get("REPORT_SMTP_PASS", "")
         if user and pwd:
             s.login(user, pwd)
         s.send_message(msg)
-    return "SMTP sent"
+    return f"SMTP sent ({len(recipients)}人)"
 
 
 def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
@@ -122,6 +185,9 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
             messages.append(f"已定时输出文档 {fname}")
             if job["webhook_url"]:
                 messages.append(_send_webhook(job["webhook_url"], f"定时文档 · {doc['name']}", f"文档已生成：{fname}"))
+            mail_to = job["mail_to"] if "mail_to" in job.keys() else ""
+            if mail_to:
+                messages.append(_send_smtp_optional(mail_to, f"[Report] 定时文档 · {doc['name']}", f"附件为系统自动生成的文档：{fname}", attachment_path=snap_dir / fname))
         else:
             # 报表定时渲染并归档快照
             with get_meta_conn() as conn:
@@ -143,6 +209,9 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
             messages.append(f"已归档快照 {fname}")
             if job["webhook_url"]:
                 messages.append(_send_webhook(job["webhook_url"], f"定时报表 · {rpt['name']}", f"快照已生成：{fname}"))
+            mail_to = job["mail_to"] if "mail_to" in job.keys() else ""
+            if mail_to:
+                messages.append(_send_smtp_optional(mail_to, f"[Report] 定时报表 · {rpt['name']}", f"附件为系统自动归档的报表：{fname}", attachment_path=snap_dir / fname))
     except Exception as exc:
         status = "error"
         messages.append(str(exc))
@@ -179,8 +248,15 @@ async def scheduler_loop(stop_event: asyncio.Event) -> None:
             now_dt = datetime.now(timezone.utc).astimezone()
             for j in jobs:
                 interval = max(1, int(j["interval_minutes"] or 60))
+                cron_expr = (j["cron_expr"] if "cron_expr" in j.keys() else "") or ""
                 should_run = False
-                if not j["last_run_at"]:
+                if cron_expr.strip():
+                    if cron_matches(cron_expr, now_dt):
+                        # 同一分钟不重复执行
+                        last_min = str(j["last_run_at"] or "")[:16]
+                        cur_min = now_dt.strftime("%Y-%m-%d %H:%M")
+                        should_run = last_min != cur_min
+                elif not j["last_run_at"]:
                     should_run = False  # 首次新建不抢跑，等待用户手动触发或到期
                 else:
                     try:

@@ -773,6 +773,7 @@ export class DataCenterUI {
           <input class="ctrl-input mono" id="dsCode" value="${d.code || ""}" style="width:108px;" placeholder="code" />
           <select class="ctrl-select" id="dsType" style="width:94px;">
             <option value="sql" ${d.type === "sql" ? "selected" : ""}>SQL</option>
+            <option value="procedure" ${d.type === "procedure" ? "selected" : ""}>存储过程</option>
             <option value="mongodb" ${d.type === "mongodb" ? "selected" : ""}>MongoDB</option>
             <option value="redis" ${d.type === "redis" ? "selected" : ""}>Redis</option>
             <option value="milvus" ${d.type === "milvus" ? "selected" : ""}>Milvus</option>
@@ -849,22 +850,23 @@ export class DataCenterUI {
           <table class="data-table meta-inline-table">
             <thead>
               <tr>
-                <th style="width:120px;">物理列</th>
-                <th style="width:110px;">中文名</th>
-                <th style="width:80px;">角色</th>
-                <th style="width:78px;">聚合</th>
-                <th style="width:88px;">格式</th>
-                <th style="width:66px;">单位</th>
+                <th style="width:110px;">物理列</th>
+                <th style="width:100px;">中文名</th>
+                <th style="width:74px;">角色</th>
+                <th style="width:72px;">聚合</th>
+                <th style="width:82px;">格式</th>
+                <th style="width:56px;">单位</th>
+                <th style="width:78px;">脱敏</th>
               </tr>
             </thead>
             <tbody id="dsFieldMetaBody">
               ${(() => {
                 const flds = d.fields || [];
                 const fm = (d.field_meta = d.field_meta || {});
-                if (!flds.length) return `<tr><td colspan="6" class="empty-cell">—</td></tr>`;
+                if (!flds.length) return `<tr><td colspan="7" class="empty-cell">—</td></tr>`;
                 const escA = (s) => String(s ?? "").replace(/"/g, "&quot;");
                 return flds.map((fn) => {
-                  const m = fm[fn] || { label: fn, role: "dim", agg: "sum", format: "text", unit: "" };
+                  const m = fm[fn] || { label: fn, role: "dim", agg: "sum", format: "text", unit: "", maskRule: "none" };
                   return `<tr data-fm-field="${escA(fn)}">
                     <td class="mono" style="font-size:11.5px;">${escA(fn)}</td>
                     <td class="meta-cell-edit"><input data-fm-k="label" value="${escA(m.label || fn)}" /></td>
@@ -872,6 +874,7 @@ export class DataCenterUI {
                     <td class="meta-cell-edit"><select data-fm-k="agg">${[["sum","SUM"],["avg","AVG"],["count","COUNT"],["max","MAX"],["min","MIN"]].map(([v,l]) => `<option value="${v}" ${(m.agg||"sum")===v?"selected":""}>${l}</option>`).join("")}</select></td>
                     <td class="meta-cell-edit"><select data-fm-k="format">${[["text","文本"],["number0","整数"],["number1","1位小数"],["number2","2位小数"],["currency","金额"],["percent","百分比"]].map(([v,l]) => `<option value="${v}" ${(m.format||"text")===v?"selected":""}>${l}</option>`).join("")}</select></td>
                     <td class="meta-cell-edit"><input data-fm-k="unit" value="${escA(m.unit || "")}" placeholder="—" /></td>
+                    <td class="meta-cell-edit"><select data-fm-k="maskRule">${[["none","无"],["phone","手机"],["idcard","身份证"],["name","姓名"],["email","邮箱"],["bankcard","银行卡"]].map(([v,l]) => `<option value="${v}" ${(m.maskRule||"none")===v?"selected":""}>${l}</option>`).join("")}</select></td>
                   </tr>`;
                 }).join("");
               })()}

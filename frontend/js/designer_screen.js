@@ -2337,8 +2337,9 @@ export class ScreenDesigner {
           <div class="prop-grid">
             <label>布局模式</label>
             <select class="ctrl-select" id="biCanvasLayout">
-              <option value="fixed" ${(canvasCfg.layoutMode || "fixed") !== "responsive" ? "selected" : ""}>固定像素大屏</option>
+              <option value="fixed" ${(canvasCfg.layoutMode || "fixed") === "fixed" ? "selected" : ""}>固定像素大屏</option>
               <option value="responsive" ${canvasCfg.layoutMode === "responsive" ? "selected" : ""}>流式自适应看板</option>
+              <option value="grid12" ${canvasCfg.layoutMode === "grid12" ? "selected" : ""}>12列自由栅格</option>
             </select>
             <label>${t("bi.prop.canvasSize")}</label>
             <div class="prop-row2">
@@ -2528,6 +2529,10 @@ export class ScreenDesigner {
             </select>
             <button type="button" class="btn btn-xs" id="btnBiSyncFromRpt" title="从上游表单同步最新图表配置与数据源">同步</button>
           </div>
+          <label>阈值预警动效</label>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <button type="button" class="btn btn-xs" id="btnBiWidgetAlertRules">预警规则 (${(w.alertRules || []).length})</button>
+          </div>
         </div>
       </div>
     `;
@@ -2537,6 +2542,51 @@ export class ScreenDesigner {
     bindVal("biWLinkTargets", (v) => { dc.linkTargets = v.split(",").map((s) => s.trim()).filter(Boolean); });
     bindVal("biWRefreshSec", (v) => { w.refreshSec = Number(v) || 0; });
     bindVal("biWSourceRpt", (v) => { w.sourceReportId = Number(v) || 0; });
+    document.getElementById("btnBiWidgetAlertRules")?.addEventListener("click", () => {
+      const rules = Array.isArray(w.alertRules) ? [...w.alertRules] : [];
+      const first = rules[0] || { field: dc.valueField || dc.yField || "", op: "gt", threshold: 80, level: "warn", label: "超阈值" };
+      this.ctx.openModal(
+        `组件预警规则 · ${w.title || w.id}`,
+        `<div class="prop-grid" style="grid-template-columns:76px 1fr;">
+          <label>监控字段</label><input class="ctrl-input mono" id="alFld" value="${first.field || ""}" placeholder="字段名(留空自动取指标)" />
+          <label>比较条件</label>
+          <div class="prop-row2">
+            <select class="ctrl-select" id="alOp">
+              <option value="gt" ${first.op === "gt" ? "selected" : ""}>&gt;</option>
+              <option value="gte" ${first.op === "gte" ? "selected" : ""}>&gt;=</option>
+              <option value="lt" ${first.op === "lt" ? "selected" : ""}>&lt;</option>
+              <option value="lte" ${first.op === "lte" ? "selected" : ""}>&lt;=</option>
+            </select>
+            <input type="number" class="ctrl-input mono" id="alThr" value="${first.threshold ?? 80}" />
+          </div>
+          <label>告警级别</label>
+          <select class="ctrl-select" id="alLvl">
+            <option value="warn" ${first.level !== "critical" ? "selected" : ""}>警告 (橙色呼吸)</option>
+            <option value="critical" ${first.level === "critical" ? "selected" : ""}>严重 (红色呼吸)</option>
+          </select>
+          <label>角标文案</label><input class="ctrl-input" id="alLbl" value="${first.label || "告警"}" />
+        </div>`,
+        `<button class="btn" id="mdlAlClear">清空</button><button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlAlOk">${t("act.confirm")}</button>`
+      );
+      document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlAlClear").addEventListener("click", () => {
+        w.alertRules = [];
+        this.ctx.closeModal();
+        this.renderInspector();
+      });
+      document.getElementById("mdlAlOk").addEventListener("click", () => {
+        w.alertRules = [{
+          field: document.getElementById("alFld").value.trim(),
+          op: document.getElementById("alOp").value,
+          threshold: Number(document.getElementById("alThr").value) || 0,
+          level: document.getElementById("alLvl").value,
+          label: document.getElementById("alLbl").value.trim() || "告警",
+        }];
+        this.ctx.closeModal();
+        this.renderInspector();
+        showToast("已更新组件预警规则", "ok");
+      });
+    });
     document.getElementById("btnBiSyncFromRpt")?.addEventListener("click", async () => {
       const rptId = Number(w.sourceReportId || 0);
       if (!rptId) { showToast("请先选择一个上游表单模板", "info"); return; }

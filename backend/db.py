@@ -238,6 +238,19 @@ def init_meta_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL DEFAULT 'anonymous',
+                role TEXT NOT NULL DEFAULT 'viewer',
+                tenant_id TEXT NOT NULL DEFAULT 'default',
+                method TEXT NOT NULL,
+                path TEXT NOT NULL,
+                status_code INTEGER NOT NULL DEFAULT 200,
+                summary TEXT NOT NULL DEFAULT '',
+                client_ip TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_datasets_code ON datasets(code);
             CREATE INDEX IF NOT EXISTS idx_reports_code ON reports(code);
             CREATE INDEX IF NOT EXISTS idx_dashboards_code ON dashboards(code);
@@ -245,6 +258,7 @@ def init_meta_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_dictionaries_code ON dictionaries(code);
             CREATE INDEX IF NOT EXISTS idx_portals_code ON portals(code);
             CREATE INDEX IF NOT EXISTS idx_geo_maps_code ON geo_maps(code);
+            CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC, id DESC);
             CREATE INDEX IF NOT EXISTS idx_share_token ON share_links(token);
             CREATE INDEX IF NOT EXISTS idx_versions_target ON versions(target_type, target_id, version_no DESC);
             CREATE INDEX IF NOT EXISTS idx_job_runs_job ON job_runs(job_id, id DESC);
@@ -258,9 +272,13 @@ def init_meta_db() -> None:
         _ensure_column(conn, "datasets", "field_meta_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "datasets", "model_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "users", "tenant_id", "TEXT NOT NULL DEFAULT 'default'")
+        _ensure_column(conn, "scheduled_jobs", "cron_expr", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "scheduled_jobs", "mail_to", "TEXT NOT NULL DEFAULT ''")
         for _tbl in ("datasources", "datasets", "reports", "dashboards", "documents", "portals"):
             _ensure_column(conn, _tbl, "tenant_id", "TEXT NOT NULL DEFAULT 'default'")
             _ensure_column(conn, _tbl, "owner_id", "TEXT NOT NULL DEFAULT 'admin'")
+        for _soft_tbl in ("reports", "dashboards", "documents", "portals"):
+            _ensure_column(conn, _soft_tbl, "deleted_at", "TEXT NOT NULL DEFAULT ''")
 
 
 def init_sample_business_db() -> None:

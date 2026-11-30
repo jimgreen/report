@@ -687,11 +687,15 @@ def _eval_computed_expr(expr: str, row: dict[str, Any]) -> Any:
     return round(_visit(tree), 4)
 
 
+_WIN_FN_RE = re.compile(r"^\s*(RUNNING_SUM|PCT_TOTAL|RANK|MOM|YOY)\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*$", re.IGNORECASE)
+
+
 def _apply_computed_columns(
     fields: list[str],
     rows: list[dict[str, Any]],
     computed_cols: list[dict[str, Any]],
 ) -> tuple[list[str], list[dict[str, Any]]]:
+    """计算单行四则派生列与零 SQL 窗口分析算子（RUNNING_SUM / PCT_TOTAL / RANK / MOM / YOY）。"""
     if not computed_cols:
         return fields, rows
     out_fields = list(fields)
@@ -703,15 +707,106 @@ def _apply_computed_columns(
             valid.append((cname, cexpr))
             if cname not in out_fields:
                 out_fields.append(cname)
-    if not valid:
-        return fields, rows
-    for row in rows:
-        for cname, cexpr in valid:
-            try:
-                row[cname] = _eval_computed_expr(cexpr, row)
-            except Exception:
-                row[cname] = 0.0
+    if not valid or not rows:
+        return out_fields, rows
+
+    def _fnum(v: Any) -> float:
+        try:
+            return float(str(v).replace(",", ""))
+        except (TypeError, ValueError):
+            return 0.0
+
+    for cname, cexpr in valid:
+        wm = _WIN_FN_RE.match(cexpr)
+        if wm:
+            wfn = wm.group(1).upper()
+            src_col = wm.group(2)
+            vals = [_fnum(r.get(src_col)) for r in rows]
+            if wfn == "RUNNING_SUM":
+                acc = 0.0
+                for r, v in zip(rows, vals):
+                    acc += v
+                    r[cname] = round(acc, 2)
+            elif wfn == "PCT_TOTAL":
+                tot = sum(vals)
+                for r, v in zip(rows, vals):
+                    r[cname] = round((v / tot) * 100.0, 2) if abs(tot) > 1e-12 else 0.0
+            elif wfn == "RANK":
+                order = sorted(vals, reverse=True)
+                for r, v in zip(rows, vals):
+                    r[cname] = order.index(v) + 1
+            elif wfn == "MOM":
+                for idx, (r, v) in enumerate(zip(rows, vals)):
+                    if idx == 0 or abs(vals[idx - 1]) < 1e-12:
+                        r[cname] = 0.0
+                    else:
+                        r[cname] = round(((v - vals[idx - 1]) / abs(vals[idx - 1])) * 100.0, 2)
+            elif wfn == "YOY":
+                lag = 12 if len(vals) > 12 else max(1, len(vals) // 2)
+                for idx, (r, v) in enumerate(zip(rows, vals)):
+                    if idx < lag or abs(vals[idx - lag]) < 1e-12:
+                        r[cname] = 0.0
+                    else:
+                        r[cname] = round(((v - vals[idx - lag]) / abs(vals[idx - lag])) * 100.0, 2)
+        else:
+            for row in rows:
+                try:
+                    row[cname] = _eval_computed_expr(cexpr, row)
+                except Exception:
+                    row[cname] = 0.0
     return out_fields, rows
+
+
+def _mask_value(val: Any, rule: str) -> Any:
+    """按脱敏规则对敏感字段值做不可逆展示脱敏。"""
+    if val is None or not rule or rule == "none":
+        return val
+    s = str(val)
+    if not s:
+        return val
+    r = rule.lower()
+    if r == "phone":
+        return f"{s[:3]}****{s[-4:]}" if len(s) >= 7 else f"{s[:1]}***"
+    if r == "idcard":
+        return f"{s[:6]}********{s[-4:]}" if len(s) >= 12 else f"{s[:2]}****{s[-2:]}"
+    if r == "bankcard":
+        return f"{s[:4]} **** **** {s[-4:]}" if len(s) >= 10 else f"****{s[-4:]}"
+    if r == "email" and "@" in s:
+        local, dom = s.split("@", 1)
+        return f"{local[:2]}***@{dom}"
+    if r == "name":
+        return f"{s[0]}{'*' * max(1, len(s) - 1)}"
+    return s
+
+
+def _apply_field_masking(
+    rows: list[dict[str, Any]],
+    field_meta: dict[str, Any] | None,
+    force_mask: bool = False,
+) -> list[dict[str, Any]]:
+    """根据 field_meta.maskRule 对非管理员角色或强制脱敏请求自动脱敏返回行。"""
+    if not rows or not isinstance(field_meta, dict):
+        return rows
+    rules = {
+        k: str((v or {}).get("maskRule") or "none").strip().lower()
+        for k, v in field_meta.items()
+        if isinstance(v, dict) and str((v or {}).get("maskRule") or "none").strip().lower() not in ("", "none")
+    }
+    if not rules:
+        return rows
+    from backend.services.auth_service import get_current_user_ctx
+
+    uctx = get_current_user_ctx()
+    if not force_mask and uctx.get("role") == "admin":
+        return rows
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        nr = dict(r)
+        for col, mrule in rules.items():
+            if col in nr:
+                nr[col] = _mask_value(nr[col], mrule)
+        out.append(nr)
+    return out
 
 
 def _resolve_protocol(ds_type: str, config: dict[str, Any]) -> str:
@@ -1931,21 +2026,59 @@ def execute_dataset_by_record(
             truncated = len(all_r) > limit
             fields, rows = _apply_computed_columns(fields, all_r[:limit], computed_cols)
             return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
+        if effective_kind == "procedure":
+            q_call = query_text.strip().rstrip(";")
+            if not re.match(r"^CALL\s+[a-zA-Z_][a-zA-Z0-9_\.]*\s*\(.*\)$", q_call, re.IGNORECASE):
+                raise ValueError("存储过程仅允许单条 CALL proc_name(...) 安全调用")
+            if src_type not in EXTERNAL_SQL_TYPES:
+                raise ValueError("当前 SQLite 数据源不支持存储过程，请绑定 MySQL/PostgreSQL/Oracle/MSSQL/达梦等外部数据源")
+            sql_p, bound_p = normalize_sql_and_params(q_call, param_defs, runtime_params)
+            pool_key, econn, protocol, driver_name = ext_conn_pool.acquire(src_type, source_cfg)
+            healthy = True
+            try:
+                cur = econn.cursor()
+                pos_vals: list[Any] = []
+                ph = "?" if (protocol in ("duckdb", "dm") or (protocol == "mssql" and driver_name == "pyodbc")) else "%s"
+                pos_sql = COLON_PARAM_RE.sub(lambda m: (pos_vals.append(bound_p.get(m.group(1), "")) or ph), sql_p)
+                cur.execute(pos_sql, tuple(pos_vals))
+                fields = [d[0] for d in (cur.description or [])]
+                raw_rows = cur.fetchmany(limit + 1)
+                rows = [{f: _to_json_safe(v) for f, v in zip(fields, r)} for r in raw_rows[:limit]]
+                truncated = len(raw_rows) > limit
+                cur.close()
+            except Exception:
+                healthy = False
+                raise
+            finally:
+                ext_conn_pool.release(pool_key, econn, protocol, driver_name, healthy=healthy)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
         raise ValueError(f"暂不支持的数据集类型: {ds_type}")
 
+    raw_fmeta = json.loads(dataset_row.get("field_meta_json") or "{}") if dataset_row.get("field_meta_json") else {}
+    force_mask = str((runtime_params or {}).get("__force_mask") or "") in ("1", "true", "True")
+
+    def _compute_with_mask() -> dict[str, Any]:
+        res = _compute()
+        if raw_fmeta:
+            res = {**res, "rows": _apply_field_masking(res.get("rows") or [], raw_fmeta, force_mask=force_mask)}
+        return res
+
     if use_cache and cache_ttl > 0:
+        from backend.services.auth_service import get_current_user_ctx
+        role_tag = "masked" if (force_mask or get_current_user_ctx().get("role") != "admin") else "raw"
         cache_key = query_cache.make_key(
             f"ds:{ds_code}",
-            {"q": query_text, "p": runtime_params or {}, "lim": limit, "sc": source_cfg.get("path", source_cfg.get("host", "")), "cc": computed_cols},
+            {"q": query_text, "p": runtime_params or {}, "lim": limit, "sc": source_cfg.get("path", source_cfg.get("host", "")), "cc": computed_cols, "mk": role_tag},
         )
-        hit, result = query_cache.singleflight(cache_key, _compute, ttl_sec=cache_ttl)
+        hit, result = query_cache.singleflight(cache_key, _compute_with_mask, ttl_sec=cache_ttl)
         elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
         query_cache.record_elapsed(elapsed)
         if not hit:
             _QUERY_LOG.append({"code": ds_code, "rows": result["total"], "elapsed_ms": elapsed, "at": now_iso()})
         return {**result, "cached": hit, "elapsed_ms": elapsed}
 
-    result = _compute()
+    result = _compute_with_mask()
     elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
     query_cache.record_elapsed(elapsed)
     _QUERY_LOG.append({"code": ds_code, "rows": result["total"], "elapsed_ms": elapsed, "at": now_iso()})
@@ -2564,4 +2697,151 @@ def import_uploaded_file_as_dataset(
         "config": {"cacheTtl": 30},
         "table_name": tbl_name,
         "imported_rows": len(batch),
+    }
+
+
+def apply_master_detail_writeback(
+    master: dict[str, Any],
+    details: list[dict[str, Any]],
+    datasource_id: int | None = None,
+) -> dict[str, Any]:
+    """主子表联动单事务写回：先写主表获取主键值，再自动回填外键批量写子表并触发实时广播。"""
+    m_table = str(master.get("table") or "").strip()
+    m_pk = str(master.get("pk_field") or "id").strip()
+    m_record = master.get("record") if isinstance(master.get("record"), dict) else {}
+    m_pk_val = master.get("pk_value")
+    if not IDENT_RE.match(m_table) or not IDENT_RE.match(m_pk):
+        raise ValueError("主表名或主键字段非法")
+
+    src_cfg: dict[str, Any] = {}
+    if datasource_id:
+        with get_meta_conn() as mconn:
+            r = mconn.execute("SELECT config_json FROM datasources WHERE id = ?", (datasource_id,)).fetchone()
+            if r:
+                src_cfg = _resolve_env_placeholders(json.loads(r["config_json"] or "{}"))
+    target_path = _resolve_sqlite_path(src_cfg.get("path", "")) if src_cfg.get("path") else get_sample_db_path()
+
+    touched_tables: set[str] = {m_table}
+    detail_summary: list[dict[str, Any]] = []
+    conn = sqlite3.connect(str(target_path), timeout=15.0)
+    try:
+        m_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{m_table}")').fetchall()}
+        if not m_cols or m_pk not in m_cols:
+            raise ValueError(f"主表 '{m_table}' 或主键 '{m_pk}' 不存在")
+
+        if m_pk_val is not None and str(m_pk_val) != "":
+            upd_cols = [k for k in m_record.keys() if k in m_cols and k != m_pk]
+            if upd_cols:
+                set_sql = ", ".join(f'"{c}" = ?' for c in upd_cols)
+                conn.execute(f'UPDATE "{m_table}" SET {set_sql} WHERE "{m_pk}" = ?', [m_record[c] for c in upd_cols] + [m_pk_val])
+            resolved_pk = m_pk_val
+        else:
+            ins_cols = [k for k in m_record.keys() if k in m_cols and k != m_pk]
+            if not ins_cols:
+                raise ValueError("主表新增记录缺少有效字段")
+            col_sql = ", ".join(f'"{c}"' for c in ins_cols)
+            ph_sql = ", ".join("?" for _ in ins_cols)
+            cur = conn.execute(f'INSERT INTO "{m_table}" ({col_sql}) VALUES ({ph_sql})', [m_record[c] for c in ins_cols])
+            resolved_pk = cur.lastrowid
+
+        for d_spec in details or []:
+            d_tbl = str(d_spec.get("table") or "").strip()
+            d_pk = str(d_spec.get("pk_field") or "id").strip()
+            fk_field = str(d_spec.get("fk_field") or "").strip()
+            if not (IDENT_RE.match(d_tbl) and IDENT_RE.match(d_pk)):
+                continue
+            d_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{d_tbl}")').fetchall()}
+            if not d_cols or d_pk not in d_cols:
+                raise ValueError(f"子表 '{d_tbl}' 或主键 '{d_pk}' 不存在")
+            touched_tables.add(d_tbl)
+            d_ins, d_upd, d_del = 0, 0, 0
+            for ch in d_spec.get("changes") or []:
+                fld = str(ch.get("field") or "")
+                pv = ch.get("pkValue")
+                if fld in d_cols and fld != d_pk and pv is not None:
+                    c2 = conn.execute(f'UPDATE "{d_tbl}" SET "{fld}" = ? WHERE "{d_pk}" = ?', (ch.get("value"), pv))
+                    d_upd += c2.rowcount
+            for row_obj in d_spec.get("inserts") or []:
+                if not isinstance(row_obj, dict):
+                    continue
+                rec = dict(row_obj)
+                if fk_field and fk_field in d_cols:
+                    rec[fk_field] = resolved_pk
+                cols = [k for k in rec.keys() if k in d_cols and k != d_pk]
+                if not cols:
+                    continue
+                c2 = conn.execute(
+                    f'INSERT INTO "{d_tbl}" ({", ".join(f"\"{c}\"" for c in cols)}) VALUES ({", ".join("?" for _ in cols)})',
+                    [rec[c] for c in cols],
+                )
+                d_ins += c2.rowcount
+            for pv in d_spec.get("deletes") or []:
+                if pv is not None:
+                    c2 = conn.execute(f'DELETE FROM "{d_tbl}" WHERE "{d_pk}" = ?', (pv,))
+                    d_del += c2.rowcount
+            detail_summary.append({"table": d_tbl, "inserted": d_ins, "updated": d_upd, "deleted": d_del})
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    query_cache.invalidate_prefix()
+    try:
+        from backend.services.realtime_service import realtime_hub
+        for tb in touched_tables:
+            realtime_hub.publish_by_table(tb, datasource_id=datasource_id, reason="writeback_master_detail")
+    except Exception:
+        pass
+    return {"ok": True, "master_table": m_table, "master_pk": resolved_pk, "details": detail_summary}
+
+
+def parse_excel_for_fill_import(
+    filename: str,
+    raw_bytes: bytes,
+    editable_fields: list[str],
+    pk_field: str = "id",
+) -> dict[str, Any]:
+    """解析上传的 Excel/CSV 文件为填报批量新增/修改记录，供在线填报界面校验与提交。"""
+    ext = Path(filename or "").suffix.lower()
+    if ext == ".csv":
+        txt = raw_bytes.decode("utf-8-sig", errors="replace")
+        reader = csv.DictReader(io.StringIO(txt))
+        headers = [str(h or "").strip() for h in (reader.fieldnames or []) if str(h or "").strip()]
+        rows = [dict(r) for r in reader]
+    elif ext in (".xlsx", ".xlsm"):
+        parsed = parse_excel_bytes(raw_bytes)
+        tables = parsed.get("tables") or []
+        if not tables:
+            raise ValueError("Excel 文件中未发现有效工作表数据")
+        headers = list(tables[0].get("fields") or [])
+        rows = list(tables[0].get("rows") or [])
+    else:
+        raise ValueError(f"填报批量导入仅支持 .xlsx/.csv 文件，收到: {ext}")
+
+    allowed = set(editable_fields or headers)
+    matched_cols = [h for h in headers if h in allowed]
+    unmatched_cols = [h for h in headers if h not in allowed and h != pk_field]
+    changes: list[dict[str, Any]] = []
+    inserts: list[dict[str, Any]] = []
+    for r in rows[:2000]:
+        pk_v = r.get(pk_field)
+        if pk_v not in (None, ""):
+            for col in matched_cols:
+                if col == pk_field:
+                    continue
+                changes.append({"pkValue": pk_v, "field": col, "value": r.get(col)})
+        else:
+            rec = {col: r.get(col) for col in matched_cols if col != pk_field}
+            if any(v not in (None, "") for v in rec.values()):
+                inserts.append(rec)
+    return {
+        "ok": True,
+        "total_rows": len(rows),
+        "matched_columns": matched_cols,
+        "unmatched_columns": unmatched_cols,
+        "changes": changes,
+        "inserts": inserts,
     }

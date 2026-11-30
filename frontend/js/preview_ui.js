@@ -5,7 +5,7 @@
  */
 
 import { api, showToast } from "./api.js";
-import { exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
+import { evaluateWidgetAlerts, exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
 import { t } from "./i18n.js";
 
 export class PreviewUI {
@@ -459,7 +459,7 @@ export class PreviewUI {
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
       ${this._renderRealtimeControlHtml()}
-      ${hasWriteback ? `<button class="btn" id="btnAddFillRow">+新增行</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
+      ${hasWriteback ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button><button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入Excel</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
       <button class="btn ${this.autoFilterEnabled ? "btn-active" : ""}" id="btnPrevAutoFilter" title="开启 / 关闭表头交互筛选与排序">筛选${hasAfActive ? " ●" : ""}</button>
       ${hasAfActive ? `<button class="btn btn-ghost" id="btnPrevClearFilter" title="清除全部筛选与排序">清筛选</button>` : ""}
       <button class="btn" id="btnExpXlsx">${t("act.exportXlsx")}</button>
@@ -470,6 +470,7 @@ export class PreviewUI {
       <button class="btn" id="btnExpHtml">${t("act.exportHtml")}</button>
       <button class="btn" id="btnExpRptPng">PNG</button>
       ${!isShare ? `<button class="btn" id="btnPrevShare">${t("act.share")}</button>` : ""}
+      <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
       <button class="btn btn-primary" id="btnPrintReport">${t("act.print")}</button>
     `;
     this._bindRealtimeControl();
@@ -513,8 +514,24 @@ export class PreviewUI {
       if (exportReportPaperPng(paper, `${(r.report && r.report.name) || "report"}.png`)) showToast(t("msg.exported"), "ok");
     });
     document.getElementById("btnPrintReport").addEventListener("click", () => window.print());
+    document.getElementById("btnSilentPrint")?.addEventListener("click", () => this._triggerSilentPrint("report"));
     document.getElementById("btnPrevShare")?.addEventListener("click", () => {
       if (this.ctx.onShare) this.ctx.onShare("report", this.targetId);
+    });
+    const fillImpInp = document.getElementById("fillImportFileInp");
+    document.getElementById("btnFillImportExcel")?.addEventListener("click", () => fillImpInp?.click());
+    fillImpInp?.addEventListener("change", async () => {
+      const file = fillImpInp.files?.[0];
+      fillImpInp.value = "";
+      if (!file || !sheet.writeback) return;
+      try {
+        const res = await api.fillImportExcel(this.targetId, file, sheet.writeback.editableFields || [], sheet.writeback.pkField || "id");
+        const total = (res.changes?.length || 0) + (res.inserts?.length || 0);
+        if (!total) { showToast("未解析到可写回数据行", "warn"); return; }
+        const wb = await api.submitWriteback(sheet.writeback.table, sheet.writeback.pkField || "id", res.changes || [], res.inserts || [], []);
+        showToast(`Excel 批导完成：更新 ${wb.updated} 行，新增 ${wb.inserted} 行`, "ok");
+        await this.runReport();
+      } catch (err) { showToast(err.message, "danger"); }
     });
     document.getElementById("btnAddFillRow")?.addEventListener("click", () => {
       if (!sheet.writeback || !this.ctx.openModal) return;
@@ -1083,7 +1100,9 @@ export class PreviewUI {
     ].filter(Boolean).join(";");
 
     const isResp = c.layoutMode === "responsive";
-    box.innerHTML = `<div class="bi-canvas ${isResp ? "bi-responsive-grid" : ""}" id="previewBiCanvas" data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isResp ? "" : `width:${c.width}px;height:${c.height}px;transform:scale(${scale});`}${bgCss};">${wmHtml}</div>`;
+    const isGrid12 = c.layoutMode === "grid12";
+    const modeCls = isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "";
+    box.innerHTML = `<div class="bi-canvas ${modeCls}" id="previewBiCanvas" data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isResp || isGrid12 ? "" : `width:${c.width}px;height:${c.height}px;transform:scale(${scale});`}${bgCss};">${wmHtml}</div>`;
     const canvas = document.getElementById("previewBiCanvas");
 
     const linkHandler = async (srcWidget, val) => {
@@ -1137,9 +1156,20 @@ export class PreviewUI {
         el.style.width = `${w.w}px`;
         el.style.height = `${w.h}px`;
         el.style.zIndex = String(w.zIndex || 1);
-        if (isResp) {
+        if (isResp || isGrid12) {
           const spanCols = Math.max(3, Math.min(12, Math.round((w.w / (c.width || 1280)) * 12)));
           el.style.gridColumn = `span ${spanCols}`;
+        }
+
+        const dsCode = (w.dataConfig || {}).datasetCode || "";
+        const dsRows = (this.dashboardData[dsCode] && this.dashboardData[dsCode].rows) || [];
+        const alertHit = evaluateWidgetAlerts(w, dsRows);
+        if (alertHit) {
+          el.classList.add(alertHit.level === "critical" ? "bi-alert-crit" : "bi-alert-warn");
+          const pill = document.createElement("span");
+          pill.className = `bi-alert-pill ${alertHit.level === "critical" ? "crit" : "warn"}`;
+          pill.textContent = `${alertHit.label} ${alertHit.value}`;
+          el.appendChild(pill);
         }
 
         const body = document.createElement("div");
@@ -1214,6 +1244,7 @@ export class PreviewUI {
       <button class="btn" id="btnExpPdf">PDF</button>
       <button class="btn" id="btnExpDocHtml">HTML</button>
       ${!isShare ? `<button class="btn" id="btnPrevDocShare">${t("act.share")}</button>` : ""}
+      <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
       <button class="btn" id="btnPrintDoc">${t("act.print")}</button>
     `;
     this._bindRealtimeControl();
@@ -1239,6 +1270,7 @@ export class PreviewUI {
     document.getElementById("btnExpPdf").addEventListener("click", () => doExport("pdf"));
     document.getElementById("btnExpDocHtml").addEventListener("click", () => doExport("html"));
     document.getElementById("btnPrintDoc").addEventListener("click", () => window.print());
+    document.getElementById("btnSilentPrint")?.addEventListener("click", () => this._triggerSilentPrint("document"));
     document.getElementById("btnPrevDocShare")?.addEventListener("click", () => {
       if (this.ctx.onShare) this.ctx.onShare("document", this.targetId);
     });
@@ -1960,6 +1992,44 @@ export class PreviewUI {
       if (txt) txt.textContent = `实时 ${nowStr}`;
     } catch { /* ignore transient refresh errors */ } finally {
       this._rtBusy = false;
+    }
+  }
+
+  /** 无预览静默直连打印：先向后端签发短期 PDF 票据，再送达本地打印桥 (127.0.0.1:18099) */
+  async _triggerSilentPrint(targetType) {
+    try {
+      const tk = await api.createPrintTicket(targetType, this.targetId, this.runtimeParams || {});
+      const pdfRel = tk.url_path || tk.pdf_url || "";
+      const absPdfUrl = `${window.location.origin}${pdfRel}`;
+      const title = document.getElementById("previewTitle")?.textContent || "report";
+      try {
+        const res = await fetch("http://127.0.0.1:18099/print", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pdf_url: absPdfUrl, title }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast("已静默送达本地打印桥", "ok");
+        return;
+      } catch {
+        if (this.ctx.openModal) {
+          this.ctx.openModal(
+            "本地直连打印桥未启动",
+            `<div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
+              <div>请在本机终端启动轻量打印桥后再点击「直连打印」：</div>
+              <pre class="mono" style="margin:0;padding:8px;background:var(--bg-subtle);border-radius:4px;">python tools/print_bridge.py</pre>
+              <div>或直接打开本次已签发的矢量 PDF 票据：</div>
+              <a class="btn btn-primary" href="${pdfRel}" target="_blank" style="align-self:flex-start;">打开 PDF 票据</a>
+            </div>`,
+            `<button class="btn" id="mdlSpClose">${t("act.cancel")}</button>`
+          );
+          document.getElementById("mdlSpClose")?.addEventListener("click", this.ctx.closeModal);
+        } else {
+          window.open(pdfRel, "_blank");
+        }
+      }
+    } catch (err) {
+      showToast(err.message, "danger");
     }
   }
 }

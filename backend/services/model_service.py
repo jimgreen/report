@@ -29,6 +29,7 @@ def normalize_field_meta(raw: Any) -> dict[str, dict[str, Any]]:
             "unit": str(v.get("unit") or "").strip(),
             "dictCode": str(v.get("dictCode") or "").strip(),
             "filterType": str(v.get("filterType") or "select").strip(),
+            "maskRule": str(v.get("maskRule") or "none").strip(),
         }
     return out
 
