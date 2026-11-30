@@ -35,7 +35,9 @@ from backend.db import (
 )
 from backend.services.auth_service import (
     authenticate_user,
+    get_current_user_ctx,
     get_runtime_mode,
+    get_saas_mode,
     hash_password,
     verify_password,
     verify_session,
@@ -43,6 +45,7 @@ from backend.services.auth_service import (
 from backend.services.cache_service import query_cache
 from backend.services.datasource_service import (
     SUPPORTED_DATASOURCE_TYPES,
+    WritebackValidationError,
     apply_writeback_updates,
     execute_dataset_by_code,
     execute_dataset_by_record,
@@ -91,9 +94,10 @@ from backend.services.realtime_service import (
     realtime_hub,
     rebind_template_dataset,
 )
-from backend.services.report_engine import render_report
+from backend.services.report_engine import render_report, resolve_report_params
 from backend.services.scheduler_service import run_scheduled_job_now
 from backend.services.smart_generator import (
+    ai_generate_template_plan,
     ai_suggest_sql,
     build_visual_sql,
     generate_smart_dashboard_config,
@@ -101,8 +105,24 @@ from backend.services.smart_generator import (
     generate_smart_report_config,
     generate_smart_suite,
 )
+from backend.services.template_hub import install_gallery_template, list_template_gallery
 
 router = APIRouter(prefix="/api", tags=["Report"])
+
+
+def _saas_where_clause() -> tuple[str, tuple[Any, ...]]:
+    """根据 REPORT_SAAS_MODE 返回列表查询的租户/创建人隔离 WHERE 子句（默认 none 不限制）。"""
+    mode = get_saas_mode()
+    if mode == "none":
+        return "", ()
+    uctx = get_current_user_ctx()
+    if uctx.get("role") == "admin":
+        return "", ()
+    if mode == "tenant":
+        return " WHERE tenant_id = ?", (uctx.get("tenant_id") or "default",)
+    if mode == "owner":
+        return " WHERE owner_id = ?", (uctx.get("username") or "anonymous",)
+    return "", ()
 
 
 def require_admin_in_prod(authorization: str | None = Header(default=None)) -> None:
@@ -602,6 +622,40 @@ class WritebackPayload(BaseModel):
     changes: list[dict[str, Any]] = Field(default_factory=list)
     inserts: list[dict[str, Any]] = Field(default_factory=list)
     deletes: list[Any] = Field(default_factory=list)
+    datasource_id: int | None = None
+    handler_type: str = "sql"
+    api_config: dict[str, Any] | None = None
+    field_rules: dict[str, Any] | None = None
+
+
+class PortalPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    code: str = Field(..., min_length=1, max_length=64)
+    layout: str = Field("sidebar", pattern="^(sidebar|tabs)$")
+    nav_items: list[dict[str, Any]] = Field(default_factory=list)
+    description: str = ""
+
+
+class GeoMapPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    code: str = Field(..., min_length=1, max_length=64, pattern="^[a-zA-Z0-9_\\-]+$")
+    parent_code: str = "china"
+    geojson: Any
+
+
+class FontUploadPayload(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=160)
+    content_base64: str = Field(..., min_length=1)
+
+
+class AiGeneratePayload(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=500)
+    target_type: str = Field("auto", pattern="^(auto|report|dashboard|document|suite)$")
+
+
+class GalleryInstallPayload(BaseModel):
+    title: str = ""
+    dataset_code: str = ""
 
 
 class JobPayload(BaseModel):
@@ -1080,7 +1134,13 @@ def submit_writeback(payload: WritebackPayload) -> dict[str, Any]:
             payload.changes,
             inserts=payload.inserts,
             deletes=payload.deletes,
+            datasource_id=payload.datasource_id,
+            handler_type=payload.handler_type,
+            api_config=payload.api_config,
+            field_rules=payload.field_rules,
         )
+    except WritebackValidationError as exc:
+        raise HTTPException(status_code=422, detail={"message": str(exc), "errors": exc.errors}) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1718,8 +1778,9 @@ def get_dictionary_items(code: str) -> dict[str, Any]:
 
 @router.get("/reports")
 def list_reports() -> list[dict[str, Any]]:
+    where_sql, params = _saas_where_clause()
     with get_meta_conn() as conn:
-        rows = conn.execute("SELECT * FROM reports ORDER BY updated_at DESC, id DESC").fetchall()
+        rows = conn.execute(f"SELECT * FROM reports{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
     return [_serialize_report(r, include_config=False) for r in rows]
 
 
@@ -2573,3 +2634,227 @@ def realtime_stats() -> dict[str, Any]:
     stats["pool"] = ext_conn_pool.stats()
     stats["cache"] = query_cache.stats()
     return stats
+
+
+# ======================== 级联参数、企业数据门户、离线地图、模板中心、字体与 AI 生成 ========================
+
+
+@router.post("/reports/{report_id}/param-options")
+def get_report_cascade_param_options(report_id: int, payload: ReportRenderPayload) -> dict[str, Any]:
+    """根据当前父参数值动态刷新报表的级联查询参数下拉选项。"""
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT config_json FROM reports WHERE id = ?", (report_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="报表不存在")
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    return {"params": resolve_report_params(cfg, runtime_params=payload.params)}
+
+
+def _serialize_portal(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "code": row["code"],
+        "layout": row["layout"] or "sidebar",
+        "nav_items": json.loads(row["nav_items_json"] or "[]"),
+        "description": row["description"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+@router.get("/portals")
+def list_portals() -> list[dict[str, Any]]:
+    where_sql, params = _saas_where_clause()
+    with get_meta_conn() as conn:
+        rows = conn.execute(f"SELECT * FROM portals{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
+    return [_serialize_portal(r) for r in rows]
+
+
+@router.get("/portals/{portal_id}")
+def get_portal(portal_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM portals WHERE id = ?", (portal_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="门户不存在")
+    return _serialize_portal(row)
+
+
+@router.post("/portals")
+def create_portal(payload: PortalPayload) -> dict[str, Any]:
+    ts = now_iso()
+    uctx = get_current_user_ctx()
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO portals (name, code, layout, nav_items_json, description, tenant_id, owner_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.name, payload.code, payload.layout,
+                    json.dumps(payload.nav_items, ensure_ascii=False),
+                    payload.description, uctx.get("tenant_id", "default"), uctx.get("username", "admin"), ts, ts,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"门户编码 '{payload.code}' 已存在") from exc
+        row = conn.execute("SELECT * FROM portals WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_portal(row)
+
+
+@router.put("/portals/{portal_id}")
+def update_portal(portal_id: int, payload: PortalPayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "UPDATE portals SET name = ?, code = ?, layout = ?, nav_items_json = ?, description = ?, updated_at = ? WHERE id = ?",
+                (payload.name, payload.code, payload.layout, json.dumps(payload.nav_items, ensure_ascii=False), payload.description, ts, portal_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"门户编码 '{payload.code}' 已存在") from exc
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="门户不存在")
+        row = conn.execute("SELECT * FROM portals WHERE id = ?", (portal_id,)).fetchone()
+    return _serialize_portal(row)
+
+
+@router.delete("/portals/{portal_id}")
+def delete_portal(portal_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM portals WHERE id = ?", (portal_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="门户不存在")
+    return {"ok": True}
+
+
+@router.get("/geo-maps")
+def list_geo_maps() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT id, name, code, parent_code, created_at FROM geo_maps ORDER BY id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/geo-maps/{code}")
+def get_geo_map(code: str) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM geo_maps WHERE code = ?", (code,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="离线地图不存在")
+    return {
+        "id": row["id"], "name": row["name"], "code": row["code"],
+        "parent_code": row["parent_code"], "geojson": json.loads(row["geojson_text"] or "{}"),
+        "created_at": row["created_at"],
+    }
+
+
+@router.post("/geo-maps")
+def save_geo_map(payload: GeoMapPayload) -> dict[str, Any]:
+    ts = now_iso()
+    gtxt = payload.geojson if isinstance(payload.geojson, str) else json.dumps(payload.geojson, ensure_ascii=False)
+    try:
+        parsed = json.loads(gtxt)
+        if not isinstance(parsed, dict):
+            raise ValueError("GeoJSON 必须为 JSON 对象")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"无效的 GeoJSON: {exc}") from exc
+    with get_meta_conn() as conn:
+        exist = conn.execute("SELECT id FROM geo_maps WHERE code = ?", (payload.code,)).fetchone()
+        if exist:
+            conn.execute("UPDATE geo_maps SET name = ?, parent_code = ?, geojson_text = ? WHERE id = ?", (payload.name, payload.parent_code, gtxt, exist["id"]))
+            mid = exist["id"]
+        else:
+            cur = conn.execute(
+                "INSERT INTO geo_maps (name, code, parent_code, geojson_text, created_at) VALUES (?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.parent_code, gtxt, ts),
+            )
+            mid = cur.lastrowid
+    return {"ok": True, "id": mid, "code": payload.code, "name": payload.name}
+
+
+@router.delete("/geo-maps/{code}")
+def delete_geo_map(code: str) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM geo_maps WHERE code = ?", (code,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="离线地图不存在")
+    return {"ok": True}
+
+
+@router.get("/templates/gallery")
+def get_template_gallery() -> list[dict[str, Any]]:
+    return list_template_gallery()
+
+
+@router.post("/templates/gallery/{key}/install")
+def install_template_from_gallery(key: str, payload: GalleryInstallPayload) -> dict[str, Any]:
+    try:
+        return install_gallery_template(key, title=payload.title, dataset_code=payload.dataset_code)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/fonts")
+def list_custom_fonts() -> list[dict[str, Any]]:
+    fdir = get_data_dir() / "fonts"
+    fdir.mkdir(parents=True, exist_ok=True)
+    items: list[dict[str, Any]] = []
+    for p in sorted(fdir.iterdir()):
+        if p.is_file() and p.suffix.lower() in (".ttf", ".otf", ".ttc", ".woff2"):
+            st = p.stat()
+            items.append({"filename": p.name, "size_kb": round(st.st_size / 1024.0, 1)})
+    return items
+
+
+@router.post("/fonts/upload")
+def upload_custom_font(payload: FontUploadPayload) -> dict[str, Any]:
+    fname = Path(payload.filename.strip()).name
+    ext = Path(fname).suffix.lower()
+    if ext not in (".ttf", ".otf", ".ttc", ".woff2"):
+        raise HTTPException(status_code=400, detail="仅支持 .ttf / .otf / .ttc / .woff2 字体文件")
+    try:
+        raw = base64.b64decode(payload.content_base64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="字体 Base64 解码失败") from exc
+    if len(raw) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="字体文件不得超过 25MB")
+    fdir = get_data_dir() / "fonts"
+    fdir.mkdir(parents=True, exist_ok=True)
+    target = fdir / fname
+    target.write_bytes(raw)
+    return {"ok": True, "filename": fname, "size_kb": round(len(raw) / 1024.0, 1)}
+
+
+@router.delete("/fonts/{filename}")
+def delete_custom_font(filename: str) -> dict[str, Any]:
+    fname = Path(filename).name
+    target = get_data_dir() / "fonts" / fname
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="字体文件不存在")
+    target.unlink()
+    return {"ok": True}
+
+
+@router.post("/smart/ai-generate")
+def smart_ai_generate_template(payload: AiGeneratePayload) -> dict[str, Any]:
+    """AI 一句话自动规划并生成表单 / 大屏 / 文档或三端套件。"""
+    try:
+        plan = ai_generate_template_plan(payload.prompt, target_type=payload.target_type)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    tt = plan["target_type"]
+    codes = plan["dataset_codes"]
+    style = plan["style"]
+    title = plan["title"]
+    if tt == "suite":
+        res = smart_create_suite(SmartSuitePayload(dataset_codes=codes, title=title, scenario=style or "business"))
+        return {"ok": True, "plan": plan, "result": res}
+    if tt == "report":
+        res = smart_create_report(SmartGeneratePayload(dataset_code=codes[0], title=title, style=style, dataset_codes=codes))
+        return {"ok": True, "plan": plan, "result": res}
+    if tt == "dashboard":
+        res = smart_create_dashboard(SmartGeneratePayload(dataset_code=codes[0], title=title, style=style, dataset_codes=codes))
+        return {"ok": True, "plan": plan, "result": res}
+    res = smart_create_document(SmartGeneratePayload(dataset_code=codes[0], title=title, style=style, dataset_codes=codes))
+    return {"ok": True, "plan": plan, "result": res}

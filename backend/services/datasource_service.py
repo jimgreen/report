@@ -533,19 +533,31 @@ def validate_readonly_sql(sql: str) -> None:
         raise ValueError("检测到非只读 SQL 关键字，已拦截执行")
 
 
+_MACRO_IN_RE = re.compile(r"#\{\s*(in|inNum)\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*\}")
+_MACRO_LIKE_RE = re.compile(r"#\{\s*like\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*\}")
+_MACRO_CONCAT_RE = re.compile(r"#\{\s*concat\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*,\s*(['\"])(.*?)\2\s*\)\s*\}")
+
+
 def normalize_sql_and_params(
     sql: str,
     param_defs: list[dict[str, Any]],
     runtime_params: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    normalized = HASH_PARAM_RE.sub(r":\1", sql.strip().rstrip(";"))
+    raw_sql = sql.strip().rstrip(";")
     today = date.today()
-    # 内置动态时间上下文变量
+    from backend.services.auth_service import get_current_user_ctx
+
+    uctx = get_current_user_ctx()
+    # 内置动态时间与只读用户/多租户系统上下文变量
     defaults: dict[str, Any] = {
         "_today": today.strftime("%Y-%m-%d"),
         "_month_start": today.strftime("%Y-%m-01"),
         "_year": str(today.year),
         "_now": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "sys_user": uctx.get("username", "anonymous"),
+        "sys_role": uctx.get("role", "viewer"),
+        "sys_tenant": uctx.get("tenant_id", "default"),
+        "sys_lang": uctx.get("lang", "zh-CN"),
     }
     for p in param_defs or []:
         pname = p.get("name")
@@ -556,7 +568,7 @@ def normalize_sql_and_params(
     multi_lists: dict[str, list[str]] = {}
     if runtime_params:
         for k, v in runtime_params.items():
-            if v is None:
+            if v is None or k == "__filters":
                 continue
             if isinstance(v, list):
                 cleaned = [str(x).strip() for x in v if str(x).strip() != ""]
@@ -575,6 +587,57 @@ def normalize_sql_and_params(
                     parts = [x.strip() for x in sv.split(",") if x.strip()]
                     if len(parts) > 1:
                         multi_lists[k] = parts
+
+    macro_idx = 0
+
+    def _expand_in_macro(m: re.Match[str]) -> str:
+        nonlocal macro_idx
+        kind, pname = m.group(1), m.group(2)
+        vals = multi_lists.get(pname)
+        if not vals:
+            raw_v = str(bound.get(pname, "")).strip()
+            vals = [x.strip() for x in raw_v.split(",") if x.strip()] if raw_v else []
+        if not vals:
+            mk = f"_m_{macro_idx}"
+            macro_idx += 1
+            bound[mk] = -999999999 if kind == "inNum" else "__EMPTY__"
+            return f":{mk}"
+        phs: list[str] = []
+        for item in vals[:100]:
+            mk = f"_m_{macro_idx}"
+            macro_idx += 1
+            if kind == "inNum":
+                try:
+                    bound[mk] = float(item) if "." in item else int(item)
+                except ValueError:
+                    bound[mk] = 0
+            else:
+                bound[mk] = item
+            phs.append(f":{mk}")
+        return ", ".join(phs)
+
+    def _expand_like_macro(m: re.Match[str]) -> str:
+        nonlocal macro_idx
+        pname = m.group(1)
+        val = str(bound.get(pname, "")).strip()
+        mk = f"_m_{macro_idx}"
+        macro_idx += 1
+        bound[mk] = f"%{val}%"
+        return f":{mk}"
+
+    def _expand_concat_macro(m: re.Match[str]) -> str:
+        nonlocal macro_idx
+        pname, suffix = m.group(1), m.group(3)
+        val = str(bound.get(pname, "")).strip()
+        mk = f"_m_{macro_idx}"
+        macro_idx += 1
+        bound[mk] = f"{val}{suffix}" if val else ""
+        return f":{mk}"
+
+    normalized = _MACRO_IN_RE.sub(_expand_in_macro, raw_sql)
+    normalized = _MACRO_LIKE_RE.sub(_expand_like_macro, normalized)
+    normalized = _MACRO_CONCAT_RE.sub(_expand_concat_macro, normalized)
+    normalized = HASH_PARAM_RE.sub(r":\1", normalized)
 
     # 对 SQL 中的 `IN (:param)` 自动安全展开为多参数绑定 `IN (:param__0, :param__1)`
     for k, vals in multi_lists.items():
@@ -2118,70 +2181,248 @@ def resolve_dictionary(code: str) -> dict[str, Any]:
     return {"code": code, "name": row["name"], "items": items, "map": {str(it.get("value", "")): it for it in items}}
 
 
+class WritebackValidationError(ValueError):
+    """填报数据服务端校验失败（携带字段级定位明细列表，供前端逐格标红）。"""
+
+    def __init__(self, errors: list[dict[str, Any]]) -> None:
+        self.errors = errors
+        msg = "; ".join(f"{e.get('field', '')}: {e.get('message', '')}" for e in errors[:5]) or "数据校验失败"
+        super().__init__(msg)
+
+
+def _validate_writeback_payload(
+    changes: list[dict[str, Any]],
+    inserts: list[dict[str, Any]],
+    field_rules: dict[str, Any] | None,
+    unique_checker: Any = None,
+) -> None:
+    """对填报修改与新增行执行必填(required)、正则(regex)、数值范围(min/max)及库内唯一性(unique)校验。"""
+    rules = field_rules if isinstance(field_rules, dict) else {}
+    if not rules:
+        return
+    errors: list[dict[str, Any]] = []
+
+    def _check_one(field: str, val: Any, row_key: Any = None, pk_val: Any = None) -> None:
+        rule = rules.get(field)
+        if not isinstance(rule, dict):
+            return
+        sval = "" if val is None else str(val).strip()
+        if rule.get("required") and not sval:
+            errors.append({"rowKey": row_key, "field": field, "message": "不能为空"})
+            return
+        if not sval:
+            return
+        pat = str(rule.get("regex") or "").strip()
+        if pat:
+            try:
+                if not re.fullmatch(pat, sval):
+                    errors.append({"rowKey": row_key, "field": field, "message": str(rule.get("regexMsg") or "格式不符合要求")})
+            except re.error:
+                pass
+        if rule.get("min") is not None or rule.get("max") is not None:
+            try:
+                num = float(sval.replace(",", ""))
+                if rule.get("min") is not None and num < float(rule["min"]):
+                    errors.append({"rowKey": row_key, "field": field, "message": f"不能小于 {rule['min']}"})
+                if rule.get("max") is not None and num > float(rule["max"]):
+                    errors.append({"rowKey": row_key, "field": field, "message": f"不能大于 {rule['max']}"})
+            except ValueError:
+                errors.append({"rowKey": row_key, "field": field, "message": "必须为有效数字"})
+        if rule.get("unique") and callable(unique_checker):
+            if unique_checker(field, val, pk_val):
+                errors.append({"rowKey": row_key, "field": field, "message": f"值 '{sval}' 已存在（不允许重复）"})
+
+    for item in changes:
+        _check_one(str(item.get("field") or ""), item.get("value"), row_key=item.get("pkValue"), pk_val=item.get("pkValue"))
+    for idx, rec in enumerate(inserts):
+        if not isinstance(rec, dict):
+            continue
+        for f in set(rules.keys()) | set(rec.keys()):
+            _check_one(f, rec.get(f), row_key=f"insert_{idx}", pk_val=None)
+
+    if errors:
+        raise WritebackValidationError(errors)
+
+
 def apply_writeback_updates(
     table: str,
     pk_field: str,
     changes: list[dict[str, Any]],
     inserts: list[dict[str, Any]] | None = None,
     deletes: list[Any] | None = None,
+    datasource_id: int | None = None,
+    handler_type: str = "sql",
+    api_config: dict[str, Any] | None = None,
+    field_rules: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """受控 Web 填报写回：支持原子批量更新(UPDATE)、新增行(INSERT)与删除行(DELETE)并失效缓存。"""
-    if not IDENT_RE.match(table) or not IDENT_RE.match(pk_field):
-        raise ValueError("非法的写回表名或主键字段")
+    """受控 Web 填报写回：支持多源 SQLite/外部 SQL 事务写回、API 处理器转发与字段级校验并触发实时广播。"""
     inserts = inserts or []
     deletes = deletes or []
     if not changes and not inserts and not deletes:
         return {"updated": 0, "inserted": 0, "deleted": 0}
 
-    sample_path = get_sample_db_path()
-    conn = sqlite3.connect(str(sample_path), timeout=15.0)
-    try:
-        valid_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()}
-        if not valid_cols or pk_field not in valid_cols:
-            raise ValueError(f"目标表 '{table}' 或主键 '{pk_field}' 不存在")
+    htype = str(handler_type or "sql").strip().lower()
+    if htype == "api":
+        _validate_writeback_payload(changes, inserts, field_rules, unique_checker=None)
+        acfg = _resolve_env_placeholders(api_config or {})
+        url = str(acfg.get("url") or "").strip()
+        if not url:
+            raise ValueError("API 写回处理器缺少提交 URL")
+        method = str(acfg.get("method") or "POST").upper()
+        headers = acfg.get("headers") if isinstance(acfg.get("headers"), dict) else {}
+        body = {"table": table, "pk_field": pk_field, "changes": changes, "inserts": inserts, "deletes": deletes}
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.request(method, url, headers=headers, json=body)
+            resp.raise_for_status()
+            data = resp.json() if resp.content else {"ok": True}
+        if isinstance(data, dict) and data.get("ok") is False or (isinstance(data, dict) and data.get("success") is False):
+            raise ValueError(str(data.get("message") or "API 写回处理器返回失败"))
+        query_cache.invalidate_prefix()
+        try:
+            from backend.services.realtime_service import realtime_hub
+            realtime_hub.publish_by_table(table, datasource_id=datasource_id, reason="writeback_api")
+        except Exception:
+            pass
+        return {
+            "updated": len(changes),
+            "inserted": len(inserts),
+            "deleted": len(deletes),
+            "handler": "api",
+            "api_response": data,
+        }
 
-        updated = 0
-        for item in changes:
-            field = str(item.get("field") or "")
-            pk_val = item.get("pkValue")
-            new_val = item.get("value")
-            if field not in valid_cols or field == pk_field or pk_val is None:
-                continue
-            cur = conn.execute(f'UPDATE "{table}" SET "{field}" = ? WHERE "{pk_field}" = ?', (new_val, pk_val))
-            updated += cur.rowcount
+    if not IDENT_RE.match(table) or not IDENT_RE.match(pk_field):
+        raise ValueError("非法的写回表名或主键字段")
 
-        inserted = 0
-        for row_obj in inserts:
-            if not isinstance(row_obj, dict):
-                continue
-            cols = [k for k in row_obj.keys() if k in valid_cols and k != pk_field]
-            if not cols:
-                continue
-            vals = [row_obj[k] for k in cols]
-            col_sql = ", ".join(f'"{c}"' for c in cols)
-            ph_sql = ", ".join("?" for _ in cols)
-            cur = conn.execute(f'INSERT INTO "{table}" ({col_sql}) VALUES ({ph_sql})', vals)
-            inserted += cur.rowcount
+    src_row: dict[str, Any] | None = None
+    if datasource_id:
+        with get_meta_conn() as mconn:
+            r = mconn.execute("SELECT * FROM datasources WHERE id = ?", (datasource_id,)).fetchone()
+            if r:
+                src_row = dict(r)
+    src_type = str((src_row or {}).get("type") or "sqlite").lower()
+    src_cfg = _resolve_env_placeholders(json.loads((src_row or {}).get("config_json") or "{}")) if src_row else {}
 
-        deleted = 0
-        for pk_val in deletes:
-            if pk_val is None:
-                continue
-            cur = conn.execute(f'DELETE FROM "{table}" WHERE "{pk_field}" = ?', (pk_val,))
-            deleted += cur.rowcount
+    if src_row and src_type in EXTERNAL_SQL_TYPES:
+        pool_key, econn, protocol, driver_name = ext_conn_pool.acquire(src_type, src_cfg)
+        ph = "?" if (protocol in ("duckdb", "dm") or (protocol == "mssql" and driver_name == "pyodbc")) else "%s"
+        healthy = True
+        try:
+            def _ext_unique(field: str, val: Any, pk_val: Any) -> bool:
+                if not IDENT_RE.match(field):
+                    return False
+                cur_u = econn.cursor()
+                if pk_val is not None:
+                    cur_u.execute(f'SELECT 1 FROM "{table}" WHERE "{field}" = {ph} AND "{pk_field}" != {ph} LIMIT 1', (val, pk_val))
+                else:
+                    cur_u.execute(f'SELECT 1 FROM "{table}" WHERE "{field}" = {ph} LIMIT 1', (val,))
+                hit = cur_u.fetchone() is not None
+                cur_u.close()
+                return hit
 
-        conn.commit()
-    finally:
-        conn.close()
+            _validate_writeback_payload(changes, inserts, field_rules, unique_checker=_ext_unique)
+            cur = econn.cursor()
+            updated = 0
+            for item in changes:
+                field = str(item.get("field") or "")
+                pk_val = item.get("pkValue")
+                if not IDENT_RE.match(field) or field == pk_field or pk_val is None:
+                    continue
+                cur.execute(f'UPDATE "{table}" SET "{field}" = {ph} WHERE "{pk_field}" = {ph}', (item.get("value"), pk_val))
+                updated += max(0, cur.rowcount or 0)
+            inserted = 0
+            for row_obj in inserts:
+                if not isinstance(row_obj, dict):
+                    continue
+                cols = [k for k in row_obj.keys() if IDENT_RE.match(str(k)) and k != pk_field]
+                if not cols:
+                    continue
+                cur.execute(
+                    f'INSERT INTO "{table}" ({", ".join(f"\"{c}\"" for c in cols)}) VALUES ({", ".join(ph for _ in cols)})',
+                    tuple(row_obj[c] for c in cols),
+                )
+                inserted += max(0, cur.rowcount or 0)
+            deleted = 0
+            for pk_val in deletes:
+                if pk_val is None:
+                    continue
+                cur.execute(f'DELETE FROM "{table}" WHERE "{pk_field}" = {ph}', (pk_val,))
+                deleted += max(0, cur.rowcount or 0)
+            econn.commit()
+            cur.close()
+        except Exception:
+            healthy = False
+            try:
+                econn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            ext_conn_pool.release(pool_key, econn, protocol, driver_name, healthy=healthy)
+    else:
+        target_path = _resolve_sqlite_path(src_cfg.get("path", "")) if (src_row and src_cfg.get("path")) else get_sample_db_path()
+        conn = sqlite3.connect(str(target_path), timeout=15.0)
+        try:
+            valid_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()}
+            if not valid_cols or pk_field not in valid_cols:
+                raise ValueError(f"目标表 '{table}' 或主键 '{pk_field}' 不存在")
+
+            def _sqlite_unique(field: str, val: Any, pk_val: Any) -> bool:
+                if field not in valid_cols:
+                    return False
+                if pk_val is not None:
+                    row_u = conn.execute(
+                        f'SELECT 1 FROM "{table}" WHERE "{field}" = ? AND "{pk_field}" != ? LIMIT 1',
+                        (val, pk_val),
+                    ).fetchone()
+                else:
+                    row_u = conn.execute(f'SELECT 1 FROM "{table}" WHERE "{field}" = ? LIMIT 1', (val,)).fetchone()
+                return row_u is not None
+
+            _validate_writeback_payload(changes, inserts, field_rules, unique_checker=_sqlite_unique)
+
+            updated = 0
+            for item in changes:
+                field = str(item.get("field") or "")
+                pk_val = item.get("pkValue")
+                new_val = item.get("value")
+                if field not in valid_cols or field == pk_field or pk_val is None:
+                    continue
+                cur = conn.execute(f'UPDATE "{table}" SET "{field}" = ? WHERE "{pk_field}" = ?', (new_val, pk_val))
+                updated += cur.rowcount
+
+            inserted = 0
+            for row_obj in inserts:
+                if not isinstance(row_obj, dict):
+                    continue
+                cols = [k for k in row_obj.keys() if k in valid_cols and k != pk_field]
+                if not cols:
+                    continue
+                vals = [row_obj[k] for k in cols]
+                col_sql = ", ".join(f'"{c}"' for c in cols)
+                ph_sql = ", ".join("?" for _ in cols)
+                cur = conn.execute(f'INSERT INTO "{table}" ({col_sql}) VALUES ({ph_sql})', vals)
+                inserted += cur.rowcount
+
+            deleted = 0
+            for pk_val in deletes:
+                if pk_val is None:
+                    continue
+                cur = conn.execute(f'DELETE FROM "{table}" WHERE "{pk_field}" = ?', (pk_val,))
+                deleted += cur.rowcount
+
+            conn.commit()
+        finally:
+            conn.close()
 
     query_cache.invalidate_prefix()
     try:
         from backend.services.realtime_service import realtime_hub
 
-        realtime_hub.publish_by_table(table, reason="writeback")
+        realtime_hub.publish_by_table(table, datasource_id=datasource_id, reason="writeback")
     except Exception:
         pass
-    return {"updated": updated, "inserted": inserted, "deleted": deleted}
+    return {"updated": updated, "inserted": inserted, "deleted": deleted, "handler": "sql"}
 
 
 def _sanitize_ident(raw: str, fallback: str) -> str:

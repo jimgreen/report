@@ -32,6 +32,8 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "image", labelKey: "bi.w.image", fallback: "图片/Logo", w: 260, h: 160, height: 180, needsData: false },
   { type: "iframe", labelKey: "bi.w.iframe", fallback: "Iframe 嵌入", w: 420, h: 260, height: 240, needsData: false },
   { type: "status", labelKey: "bi.w.status", fallback: "状态指示灯", w: 320, h: 120, height: 130, needsData: true },
+  { type: "combo", labelKey: "bi.w.combo", fallback: "柱折双轴图", w: 460, h: 270, height: 230, needsData: true },
+  { type: "carousel_card", labelKey: "bi.w.carouselCard", fallback: "轮播指标卡", w: 340, h: 200, height: 180, needsData: true },
 ];
 
 const WIDGET_META_MAP = new Map(UNIVERSAL_WIDGET_LIBRARY.map((m) => [m.type, m]));

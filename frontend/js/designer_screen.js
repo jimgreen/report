@@ -807,9 +807,10 @@ export class ScreenDesigner {
     const datasets = this.ctx.getDatasets();
     const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
     const topBar = `
-      <div style="display:flex;gap:4px;margin-bottom:8px;">
+      <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-xs btn-primary" id="btnBiQuickImportTbl">+ 引表</button>
         <button type="button" class="btn btn-xs" id="btnBiRebindDs">换源</button>
+        <button type="button" class="btn btn-xs" id="btnBiEnhance" title="配置大屏自定义 CSS / JS 增强">增强</button>
       </div>`;
     if (!datasets.length) {
       box.innerHTML = `${topBar}<div class="empty-cell">—</div>`;
@@ -839,6 +840,29 @@ export class ScreenDesigner {
           this.dashboard.config = res.config;
           await this.refreshData();
         }
+      });
+    });
+    box.querySelector("#btnBiEnhance")?.addEventListener("click", () => {
+      if (!this.dashboard) return;
+      const enh = (this.dashboard.config.enhance = this.dashboard.config.enhance || { css: "", js: "" });
+      const escA = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      this.ctx.openModal(
+        "大屏 CSS / JS 增强配置",
+        `<div style="display:flex;flex-direction:column;gap:6px;">
+          <label style="font-size:12px;font-weight:600;">自定义 CSS</label>
+          <textarea class="ctrl-textarea mono" id="enhCssInp" rows="4" placeholder="#previewBiCanvas .bi-widget { border-radius: 8px; }">${escA(enh.css)}</textarea>
+          <label style="font-size:12px;font-weight:600;">运行态 JS 增强（可用 ctx.params / ctx.setParam / ctx.refresh / ctx.toast）</label>
+          <textarea class="ctrl-textarea mono" id="enhJsInp" rows="5" placeholder="// ctx.toast('大屏已加载', 'info');">${escA(enh.js)}</textarea>
+        </div>`,
+        `<button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlEnhSave">${t("act.confirm")}</button>`
+      );
+      document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlEnhSave").addEventListener("click", () => {
+        this.snapshot("更新增强脚本");
+        enh.css = document.getElementById("enhCssInp").value;
+        enh.js = document.getElementById("enhJsInp").value;
+        this.ctx.closeModal();
+        showToast("已更新增强脚本（请保存模板）", "ok");
       });
     });
     const hlBiWidgets = (dsCode, fName, on) => {

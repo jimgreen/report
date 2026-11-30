@@ -97,6 +97,87 @@ export class PreviewUI {
     await this.runDocument();
   }
 
+  /** 打开企业综合数据门户（聚合多个大屏/表单/文档，支持左侧导航菜单与顶部多标签页） */
+  async openPortal(portalId) {
+    this.stopTimers();
+    this.mode = "portal";
+    this.targetId = portalId;
+    try {
+      const portal = await api.getPortal(portalId);
+      document.getElementById("previewTypeBadge").textContent = "PORTAL";
+      document.getElementById("previewTitle").textContent = portal.name || "企业门户";
+      document.getElementById("previewParamsBar").innerHTML = "";
+      document.getElementById("previewExportBar").innerHTML = `
+        <button class="btn btn-xs ${document.body.classList.contains("mobile-mode") ? "btn-primary" : ""}" id="btnPreviewMobileToggle">移动视图</button>
+      `;
+      this._bindMobileToggle();
+      const items = portal.nav_items || [];
+      const box = document.getElementById("previewContainer");
+      if (!items.length) {
+        box.innerHTML = `<div class="empty-cell">该门户尚未配置聚合页面</div>`;
+        return;
+      }
+      const isTabs = portal.layout === "tabs";
+      let activeIdx = 0;
+      const paint = () => {
+        const cur = items[activeIdx] || items[0];
+        const src = `${window.location.origin}/?embed=1&embedType=${encodeURIComponent(cur.targetType)}&embedId=${cur.targetId}&hideToolbar=1${document.body.classList.contains("mobile-mode") ? "&mobile=1" : ""}`;
+        box.innerHTML = `
+          <div class="portal-shell ${isTabs ? "is-tabs" : ""}">
+            <div class="portal-nav">
+              ${items.map((it, i) => `<button type="button" class="portal-nav-btn ${i === activeIdx ? "active" : ""}" data-pni="${i}">${it.title || `#${it.targetId}`}</button>`).join("")}
+            </div>
+            <div class="portal-stage"><iframe src="${src}" allowfullscreen></iframe></div>
+          </div>`;
+        box.querySelectorAll("[data-pni]").forEach((btn) => {
+          btn.addEventListener("click", () => { activeIdx = Number(btn.dataset.pni); paint(); });
+        });
+      };
+      paint();
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  _bindMobileToggle() {
+    document.getElementById("btnPreviewMobileToggle")?.addEventListener("click", () => {
+      document.body.classList.toggle("mobile-mode");
+      this.rerender();
+    });
+  }
+
+  /** 安全注入模板级 CSS/JS 增强脚本（作用域样式 + 受控上下文钩子） */
+  _applyEnhance(cfg) {
+    document.getElementById("previewEnhanceStyle")?.remove();
+    const enh = cfg && typeof cfg.enhance === "object" ? cfg.enhance : null;
+    if (!enh) return;
+    if (enh.css && String(enh.css).trim()) {
+      const st = document.createElement("style");
+      st.id = "previewEnhanceStyle";
+      st.textContent = String(enh.css);
+      document.head.appendChild(st);
+    }
+    if (enh.js && String(enh.js).trim()) {
+      try {
+        const ctxObj = {
+          mode: this.mode,
+          targetId: this.targetId,
+          params: this.mode === "dashboard" ? this.linkParams : this.runtimeParams,
+          toast: (msg, lv = "info") => showToast(msg, lv),
+          refresh: () => (this.mode === "dashboard" ? this.runDashboard() : this.mode === "document" ? this.runDocument() : this.runReport()),
+          setParam: (k, v) => {
+            if (this.mode === "dashboard") { this.linkParams[k] = v; this.runDashboard(); }
+            else { this.runtimeParams[k] = v; this.mode === "document" ? this.runDocument() : this.runReport(); }
+          },
+        };
+        const fn = new Function("ctx", String(enh.js));
+        fn(ctxObj);
+      } catch (err) {
+        showToast(`JS 增强执行异常: ${err.message}`, "warn");
+      }
+    }
+  }
+
   async _goBackDrill() {
     const prev = this.drillStack.pop();
     if (!prev) return;
@@ -1676,6 +1757,7 @@ export class PreviewUI {
       : "";
     return `
       ${truncHtml}
+      <button type="button" class="btn btn-xs ${document.body.classList.contains("mobile-mode") ? "btn-primary" : ""}" id="btnPreviewMobileToggle" title="切换移动端 H5 自适应预览">移动视图</button>
       <span class="rt-status-pill ${cls}" id="rtStatusPill" title="数据库实时变更通道">
         <span class="rt-dot"></span>
         <span class="mono" id="rtSyncText">${statusTxt}</span>
@@ -1707,6 +1789,17 @@ export class PreviewUI {
       this._rtStale = false;
       this._handleRealtimeDatasetUpdate("*");
     });
+    this._bindMobileToggle();
+    const enhCfg = this.mode === "dashboard" ? this.dashboard?.config : (this.draftConfig || null);
+    if (enhCfg?.enhance) {
+      const sig = `${this.mode}:${this.targetId}:${enhCfg.enhance.js || ""}`;
+      if (this._lastEnhSig !== sig) {
+        this._lastEnhSig = sig;
+        this._applyEnhance(enhCfg);
+      } else if (enhCfg.enhance.css) {
+        this._applyEnhance({ enhance: { css: enhCfg.enhance.css, js: "" } });
+      }
+    }
   }
 
   /** 建立或复用单一 SSE 连接，并在切换为秒级轮询时平滑切换定时器 */

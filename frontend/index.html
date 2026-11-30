@@ -6,7 +6,7 @@
   <title>Report · 表单 · 大屏 · 文档设计平台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/css/themes.css?v=6.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=7.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=8.0" />
 </head>
 <body class="workbench">
   <div class="app-shell">
@@ -163,6 +163,7 @@
                 <button class="seg-btn active" data-ws-tab="reports" data-i18n="ws.tabReports">表单模板</button>
                 <button class="seg-btn" data-ws-tab="dashboards" data-i18n="ws.tabDashboards">大屏模板</button>
                 <button class="seg-btn" data-ws-tab="documents" data-i18n="ws.tabDocuments">文档模板</button>
+                <button class="seg-btn" data-ws-tab="portals">数据门户</button>
               </div>
               <input class="ctrl-input" id="wsSearch" style="width: 155px;" data-i18n-placeholder="ws.searchPlaceholder" placeholder="名称 / 编码筛选" />
             </div>
@@ -171,6 +172,8 @@
               <button class="btn btn-xs" id="btnWsClearCache" data-i18n="ws.clearCache">清缓存</button>
               <button class="btn btn-xs" id="btnWsImportJson" data-i18n="ws.importJson">导入模板</button>
               <button class="btn btn-xs" id="btnWsRefresh" data-i18n="act.refresh">刷新</button>
+              <button class="btn btn-xs" id="btnTemplateGallery">模板中心</button>
+              <button class="btn btn-xs" id="btnAiGenerate">AI 一句话生成</button>
               <button class="btn btn-xs" id="btnSmartReport" data-i18n="act.smartReport">智能建表单</button>
               <button class="btn btn-xs" id="btnSmartBi" data-i18n="act.smartBi">智能建大屏</button>
               <button class="btn btn-xs" id="btnSmartDoc">智能建文档</button>
@@ -206,7 +209,7 @@
             <div class="panel-head" style="gap:4px;">
               <div class="seg-group" id="rptLeftTabGroup" style="flex:1;">
                 <button type="button" class="seg-btn active" data-rpt-ltab="fields" style="flex:1;" data-i18n="rpt.datasets">字段</button>
-                <button type="button" class="seg-btn" data-rpt-ltab="widgets" style="flex:1;" data-i18n="bi.palette">组件库 (20)</button>
+                <button type="button" class="seg-btn" data-rpt-ltab="widgets" style="flex:1;" data-i18n="bi.palette">组件库 (22)</button>
               </div>
               <button type="button" class="btn btn-xs" id="btnRptRefreshDs" title="刷新数据集">↻</button>
             </div>
@@ -819,7 +822,7 @@
           <div class="panel">
             <div class="panel-head">
               <div class="seg-group" id="biLeftTabGroup" style="width:100%;">
-                <button type="button" class="seg-btn active" data-bi-ltab="comp" style="flex:1;" data-i18n="bi.palette">组件库 (20)</button>
+                <button type="button" class="seg-btn active" data-bi-ltab="comp" style="flex:1;" data-i18n="bi.palette">组件库 (22)</button>
                 <button type="button" class="seg-btn" data-bi-ltab="fields" style="flex:1;">数据字段</button>
               </div>
             </div>
@@ -934,7 +937,7 @@
             </div>
             <div class="side-scroll" id="docLeftBlocksPane">
               <div class="doc-palette-grid" id="docPaletteGrid"></div>
-              <div class="prop-title" style="margin:10px 0 6px;padding:0 2px;" data-i18n="bi.palette">公用组件库 (20)</div>
+              <div class="prop-title" style="margin:10px 0 6px;padding:0 2px;" data-i18n="bi.palette">公用组件库 (22)</div>
               <div class="doc-palette-grid" id="docWidgetPaletteGrid"></div>
             </div>
             <div class="side-scroll" id="docLeftFieldsPane" style="display:none;">
@@ -1652,6 +1655,6 @@
   </div>
 
   <div class="toast-stack" id="toastStack"></div>
-  <script type="module" src="/static/js/app.js?v=7.0"></script>
+  <script type="module" src="/static/js/app.js?v=8.0"></script>
 </body>
 </html>

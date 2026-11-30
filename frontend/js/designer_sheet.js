@@ -4944,6 +4944,7 @@ export class SheetDesigner {
         <button type="button" class="btn btn-xs btn-primary" id="btnRptQuickImportTbl" title="从数据源勾表直接生成数据集">+ 引表</button>
         <button type="button" class="btn btn-xs" id="btnRptRebindDs" title="一键切换当前表单绑定的数据集">换源</button>
         <button type="button" class="btn btn-xs ${this.liveDataPreviewMode ? "btn-active" : ""}" id="btnRptLiveDataToggle" title="设计态显示真实库数据预览">真数据</button>
+        <button type="button" class="btn btn-xs" id="btnRptEnhance" title="配置表单自定义 CSS / JS 增强">增强</button>
       </div>`;
     if (!datasets.length) {
       box.innerHTML = `${topActionsHtml}<div class="empty-cell">${t("msg.noData")}</div>`;
@@ -5052,6 +5053,29 @@ export class SheetDesigner {
     });
     box.querySelector("#btnRptLiveDataToggle")?.addEventListener("click", () => {
       this._toggleLiveDataPreview();
+    });
+    box.querySelector("#btnRptEnhance")?.addEventListener("click", () => {
+      if (!this.report) return;
+      const enh = (this.report.config.enhance = this.report.config.enhance || { css: "", js: "" });
+      const escA = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      this.ctx.openModal(
+        "表单 CSS / JS 增强配置",
+        `<div style="display:flex;flex-direction:column;gap:6px;">
+          <label style="font-size:12px;font-weight:600;">自定义 CSS</label>
+          <textarea class="ctrl-textarea mono" id="enhCssInp" rows="4" placeholder=".preview-table th { background: #1E3A8A; color: #fff; }">${escA(enh.css)}</textarea>
+          <label style="font-size:12px;font-weight:600;">运行态 JS 增强（可用 ctx.params / ctx.setParam / ctx.refresh / ctx.toast）</label>
+          <textarea class="ctrl-textarea mono" id="enhJsInp" rows="5" placeholder="// ctx.toast('表单已加载', 'info');">${escA(enh.js)}</textarea>
+        </div>`,
+        `<button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlEnhSave">${t("act.confirm")}</button>`
+      );
+      document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlEnhSave").addEventListener("click", () => {
+        this.snapshot();
+        enh.css = document.getElementById("enhCssInp").value;
+        enh.js = document.getElementById("enhJsInp").value;
+        this.ctx.closeModal();
+        showToast("已更新表单增强脚本（请保存）", "ok");
+      });
     });
   }
 

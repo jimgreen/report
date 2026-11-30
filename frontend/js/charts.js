@@ -963,14 +963,198 @@ function renderGeoMap(container, widget, rows, pal, opts) {
     tip.style.display = "none";
     draw(-1);
   });
+  // 地图下钻面包屑（点击节点下钻聚焦并可一键返回全国视图）
+  let drillRegion = widget._drillRegion || "";
+  const crumb = document.createElement("div");
+  crumb.className = "map-crumb-bar";
+  const syncCrumb = () => {
+    crumb.style.display = drillRegion ? "inline-flex" : "none";
+    crumb.textContent = drillRegion ? `全国 / ${drillRegion} ↩` : "";
+  };
+  crumb.title = "点击返回全国视图";
+  crumb.addEventListener("click", (e) => {
+    e.stopPropagation();
+    drillRegion = "";
+    widget._drillRegion = "";
+    syncCrumb();
+    draw(-1);
+    if (opts && opts.onLinkClick) opts.onLinkClick(widget, "");
+  });
+  container.style.position = "relative";
+  container.appendChild(crumb);
+  syncCrumb();
+
   canvas.addEventListener("click", (e) => {
-    if (!opts || !opts.onLinkClick) return;
     const r = canvas.getBoundingClientRect();
     const mx = ((e.clientX - r.left) / r.width) * w;
     const my = ((e.clientY - r.top) / r.height) * h;
     const idx = nodes.findIndex((n) => Math.hypot(n.px - mx, n.py - my) <= n.rad + 6);
-    if (idx >= 0) opts.onLinkClick(widget, nodes[idx].region);
+    if (idx >= 0) {
+      drillRegion = nodes[idx].region;
+      widget._drillRegion = drillRegion;
+      syncCrumb();
+      draw(idx);
+      if (opts && opts.onLinkClick) opts.onLinkClick(widget, nodes[idx].region);
+    }
   });
+}
+
+/* ==================== 10.5 柱折双 Y 轴组合图（combo） ==================== */
+function renderComboChart(container, widget, rows, pal, opts) {
+  const { canvas, ctx, tip, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const xField = dc.xField || "month";
+  const yField = dc.yField || "revenue";
+  const yField2 = dc.yField2 || "achieve_rate";
+  if (!rows.length) return;
+
+  const list = rows.slice(0, 16);
+  const padL = 46, padR = 44, padT = 24, padB = 28;
+  const cw = Math.max(40, w - padL - padR);
+  const ch = Math.max(40, h - padT - padB);
+  const v1s = list.map((r) => toNum(r[yField]));
+  const v2s = list.map((r) => toNum(r[yField2]));
+  const max1 = Math.max(...v1s, 1) * 1.15;
+  const max2 = Math.max(...v2s, 1) * 1.15;
+  const step = cw / Math.max(1, list.length);
+  const barW = Math.max(8, Math.min(28, step * 0.46));
+
+  const draw = (hi = -1) => {
+    ctx.clearRect(0, 0, w, h);
+    // 水平网格与左右双刻度
+    ctx.strokeStyle = pal.grid;
+    ctx.fillStyle = pal.muted;
+    ctx.font = "10px sans-serif";
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + (ch * i) / 4;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.textAlign = "right";
+      ctx.fillText(Math.round(max1 * (1 - i / 4)).toLocaleString(), padL - 5, y + 3);
+      ctx.textAlign = "left";
+      ctx.fillText(Math.round(max2 * (1 - i / 4)).toLocaleString(), w - padR + 5, y + 3);
+    }
+    // 顶部图例
+    ctx.fillStyle = pal.series[0];
+    ctx.fillRect(padL, 6, 10, 8);
+    ctx.fillStyle = pal.text;
+    ctx.textAlign = "left";
+    ctx.fillText(yField, padL + 14, 14);
+    ctx.fillStyle = pal.series[2] || "#D97706";
+    ctx.fillRect(padL + 96, 9, 12, 3);
+    ctx.fillStyle = pal.text;
+    ctx.fillText(yField2, padL + 112, 14);
+
+    // 左轴柱体
+    list.forEach((r, idx) => {
+      const cx = padL + step * idx + step / 2;
+      const bh = (v1s[idx] / max1) * ch;
+      const bx = cx - barW / 2;
+      const by = padT + ch - bh;
+      ctx.fillStyle = idx === hi ? pal.series[1] : pal.series[0];
+      ctx.fillRect(bx, by, barW, Math.max(1, bh));
+      ctx.fillStyle = pal.muted;
+      ctx.textAlign = "center";
+      ctx.fillText(String(r[xField] ?? "").slice(0, 8), cx, h - 10);
+    });
+
+    // 右轴折线
+    ctx.beginPath();
+    ctx.strokeStyle = pal.series[2] || "#D97706";
+    ctx.lineWidth = 2;
+    list.forEach((_, idx) => {
+      const cx = padL + step * idx + step / 2;
+      const py = padT + ch - (v2s[idx] / max2) * ch;
+      if (idx === 0) ctx.moveTo(cx, py);
+      else ctx.lineTo(cx, py);
+    });
+    ctx.stroke();
+    list.forEach((_, idx) => {
+      const cx = padL + step * idx + step / 2;
+      const py = padT + ch - (v2s[idx] / max2) * ch;
+      ctx.beginPath();
+      ctx.arc(cx, py, idx === hi ? 4.5 : 3, 0, Math.PI * 2);
+      ctx.fillStyle = pal.series[2] || "#D97706";
+      ctx.fill();
+    });
+  };
+  draw(-1);
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const idx = Math.floor((mx - padL) / step);
+    if (idx >= 0 && idx < list.length) {
+      draw(idx);
+      const row = list[idx];
+      positionTooltip(tip, mx, 30, w, h, `<strong>${row[xField] ?? ""}</strong><br>${yField}: ${v1s[idx].toLocaleString()}<br>${yField2}: ${v2s[idx].toLocaleString()}`);
+    } else {
+      tip.style.display = "none";
+      draw(-1);
+    }
+  });
+  canvas.addEventListener("mouseleave", () => { tip.style.display = "none"; draw(-1); });
+  canvas.addEventListener("click", (e) => {
+    if (!opts || !opts.onLinkClick) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const idx = Math.floor((mx - padL) / step);
+    if (idx >= 0 && idx < list.length) opts.onLinkClick(widget, String(list[idx][xField] ?? ""));
+  });
+}
+
+/* ==================== 10.6 指标轮播卡片（carousel_card） ==================== */
+function renderCarouselCard(container, widget, rows, pal) {
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const list = (rows || []).slice(0, 12);
+  if (!list.length) {
+    container.innerHTML = `<div class="empty-cell">—</div>`;
+    return;
+  }
+  const fields = Object.keys(list[0] || {});
+  const xField = dc.xField || fields[0] || "";
+  const yField = dc.yField || dc.valueField || fields[1] || fields[0] || "";
+  const yField2 = dc.yField2 || fields[2] || "";
+  let cur = 0;
+
+  const paint = () => {
+    const row = list[cur] || {};
+    const v1 = toNum(row[yField]);
+    const v2 = yField2 && row[yField2] !== undefined ? row[yField2] : "";
+    container.innerHTML = `
+      <div class="carousel-card-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;font-weight:600;color:${pal.text};">${String(row[xField] ?? "—").replace(/</g, "&lt;")}</span>
+          <span class="mono" style="font-size:11px;color:${pal.muted};">${cur + 1}/${list.length}</span>
+        </div>
+        <div class="mono" style="font-size:26px;font-weight:700;color:${pal.series[0]};letter-spacing:-0.5px;">
+          ${Number.isFinite(v1) ? v1.toLocaleString() : String(row[yField] ?? "—")}
+          <span style="font-size:12px;font-weight:500;color:${pal.muted};">${st.unit || ""}</span>
+        </div>
+        ${v2 !== "" ? `<div style="font-size:11.5px;color:${pal.muted};">${yField2}: <b class="mono" style="color:${pal.text};">${v2}</b></div>` : ""}
+        <div class="carousel-dots">
+          ${list.map((_, i) => `<span class="carousel-dot ${i === cur ? "active" : ""}" data-ci="${i}"></span>`).join("")}
+        </div>
+      </div>`;
+    container.querySelectorAll(".carousel-dot").forEach((dot) => {
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        cur = Number(dot.dataset.ci);
+        paint();
+      });
+    });
+  };
+  paint();
+  if (container._carouselTimer) clearInterval(container._carouselTimer);
+  if (list.length > 1) {
+    container._carouselTimer = setInterval(() => {
+      if (!document.body.contains(container)) { clearInterval(container._carouselTimer); return; }
+      cur = (cur + 1) % list.length;
+      paint();
+    }, 3500);
+  }
 }
 
 /* ==================== 11. 多指标进度排行条（新增） ==================== */
@@ -1420,6 +1604,8 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     case "wordcloud": return renderWordCloud(container, widget, rows, pal);
     case "progress": return renderProgressList(container, widget, rows, pal, opts);
     case "map": return renderGeoMap(container, widget, rows, pal, opts);
+    case "combo": return renderComboChart(container, widget, rows, pal, opts);
+    case "carousel_card": return renderCarouselCard(container, widget, rows, pal);
     case "table": return renderTableWidget(container, widget, rows);
     case "textbox": {
       const st = widget.style || {};

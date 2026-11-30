@@ -6189,6 +6189,7 @@ export class DocDesigner {
           <button type="button" class="btn btn-xs" id="btnDocRebindDs">换源</button>
           <button type="button" class="btn btn-xs" id="btnDocBindingOverview">绑定总览</button>
           <button type="button" class="btn btn-xs ${this.liveDataPreview ? "btn-active" : ""}" id="btnDocLiveDataToggle">真数据</button>
+          <button type="button" class="btn btn-xs" id="btnDocEnhance" title="配置文档自定义 CSS / JS 增强">增强</button>
         </div>`;
       tree.innerHTML = topActions + this.datasets
         .map((ds, dIdx) => {
@@ -6234,6 +6235,28 @@ export class DocDesigner {
       });
       tree.querySelector("#btnDocBindingOverview")?.addEventListener("click", () => this._openBindingOverviewModal());
       tree.querySelector("#btnDocLiveDataToggle")?.addEventListener("click", () => this._toggleDocLiveDataPreview());
+      tree.querySelector("#btnDocEnhance")?.addEventListener("click", () => {
+        if (!this.config) return;
+        const enh = (this.config.enhance = this.config.enhance || { css: "", js: "" });
+        this.openModal(
+          "文档 CSS / JS 增强配置",
+          `<div style="display:flex;flex-direction:column;gap:6px;">
+            <label style="font-size:12px;font-weight:600;">自定义 CSS</label>
+            <textarea class="ctrl-textarea mono" id="enhCssInp" rows="4" placeholder=".doc-paper { font-family: 'Microsoft YaHei'; }">${esc(enh.css || "")}</textarea>
+            <label style="font-size:12px;font-weight:600;">运行态 JS 增强（可用 ctx.params / ctx.refresh / ctx.toast）</label>
+            <textarea class="ctrl-textarea mono" id="enhJsInp" rows="5" placeholder="// ctx.toast('文档已渲染', 'info');">${esc(enh.js || "")}</textarea>
+          </div>`,
+          `<button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlEnhSave">${t("act.confirm")}</button>`
+        );
+        document.getElementById("mdlCancel").addEventListener("click", this.closeModal);
+        document.getElementById("mdlEnhSave").addEventListener("click", () => {
+          this._pushUndo();
+          enh.css = document.getElementById("enhCssInp").value;
+          enh.js = document.getElementById("enhJsInp").value;
+          this.closeModal();
+          showToast("已更新文档增强脚本（请保存）", "ok");
+        });
+      });
 
       const hlDocField = (dsCode, fName, on) => {
         const paper = document.getElementById("docCanvasPaper");

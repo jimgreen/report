@@ -679,3 +679,93 @@ def _offline_prompt_to_sql(prompt: str) -> str:
     if "区域" in p and ("汇总" in p or "统计" in p or "排行" in p):
         return "SELECT region, ROUND(SUM(amount), 2) AS total_amount, ROUND(SUM(profit), 2) AS total_profit, COUNT(*) AS order_cnt FROM sales_orders GROUP BY region ORDER BY total_amount DESC"
     return "SELECT order_no, order_date, quarter, region, category, product_name, quantity, amount, margin_pct, status FROM sales_orders ORDER BY order_date DESC LIMIT 50"
+
+
+def ai_generate_template_plan(prompt: str, target_type: str = "auto") -> dict[str, Any]:
+    """AI 一句话规划生成目标（支持可选 REPORT_AI_URL LLM 规划，未配置时基于数据集语义自动打分离线规划）。"""
+    text = (prompt or "").strip()
+    if not text:
+        raise ValueError("请输入生成描述")
+    with get_meta_conn() as conn:
+        ds_rows = [dict(r) for r in conn.execute("SELECT code, name, fields_json, field_meta_json FROM datasets ORDER BY id").fetchall()]
+    if not ds_rows:
+        raise ValueError("当前系统暂无可用数据集，请先创建数据集")
+
+    # 1. 推断目标类型
+    tt = (target_type or "auto").strip().lower()
+    if tt == "auto":
+        if any(k in text for k in ("三端", "套件", "全套", "联动")):
+            tt = "suite"
+        elif any(k in text for k in ("文档", "报告", "总结", "Word", "通知函", "信函")):
+            tt = "document"
+        elif any(k in text for k in ("大屏", "驾驶舱", "看板", "监控", "态势", "地图")):
+            tt = "dashboard"
+        else:
+            tt = "report"
+
+    # 2. 推断版式
+    style = ""
+    if tt == "report":
+        if any(k in text for k in ("填报", "录入", "编辑")):
+            style = "fill"
+        elif any(k in text for k in ("交叉", "透视", "二维")):
+            style = "crosstab"
+        elif any(k in text for k in ("套打", "单据", "发货", "快递")):
+            style = "slip"
+        else:
+            style = "summary"
+    elif tt == "dashboard":
+        if any(k in text for k in ("设备", "监控", "温度", "告警", "态势")):
+            style = "monitor"
+        elif any(k in text for k in ("地图", "地理", "区域分布", "全国")):
+            style = "geo"
+        else:
+            style = "overview"
+    elif tt == "document":
+        style = "letter" if any(k in text for k in ("通知", "信函", "合并", "回执")) else "report"
+    else:
+        style = "monitor" if any(k in text for k in ("设备", "监控")) else ("fill" if "填报" in text else "business")
+
+    # 3. 结合数据集名、编码及语义中文名打分挑选最匹配的数据集
+    scored: list[tuple[int, str]] = []
+    low_txt = text.lower()
+    for ds in ds_rows:
+        score = 0
+        code = ds["code"]
+        name = ds["name"] or ""
+        if code.lower() in low_txt:
+            score += 20
+        for kw in re.findall(r"[\u4e00-\u9fa5]{2,}|[a-z0-9_]{3,}", name.lower()):
+            if kw in low_txt:
+                score += 8
+        fm = json.loads(ds.get("field_meta_json") or "{}")
+        for f, m in (fm.items() if isinstance(fm, dict) else []):
+            lbl = str((m or {}).get("label") or "").lower()
+            if lbl and len(lbl) >= 2 and lbl in low_txt:
+                score += 5
+            if f.lower() in low_txt:
+                score += 4
+        # 领域词加权
+        if ("设备" in text or "温度" in text or "负载" in text) and "equip" in code:
+            score += 15
+        if ("预算" in text or "填报" in text) and "budget" in code:
+            score += 15
+        if ("漏斗" in text or "转化" in text) and "funnel" in code:
+            score += 15
+        if ("区域" in text or "地图" in text or "大区" in text) and ("region" in code or "geo" in code):
+            score += 15
+        if ("kpi" in low_txt or "月度" in text or "营收" in text or "趋势" in text) and "kpi" in code:
+            score += 15
+        if ("销售" in text or "订单" in text) and "sales" in code:
+            score += 12
+        scored.append((score, code))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    picked = [c for s, c in scored if s > 0][:2] or [ds_rows[0]["code"]]
+    title = text[:28].rstrip("。！？.,")
+    return {
+        "target_type": tt,
+        "dataset_codes": picked,
+        "style": style,
+        "title": title,
+        "mode": "offline",
+    }

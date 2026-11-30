@@ -256,9 +256,52 @@ export const api = {
   getVersionDetail: (versionId) => request(`/api/versions/detail/${versionId}`),
   restoreVersion: (versionId) => request(`/api/versions/${versionId}/restore`, { method: "POST" }),
 
-  // Web 数据填报写回（支持增/改/删）
-  submitWriteback: (table, pk_field, changes = [], inserts = [], deletes = []) =>
-    request("/api/writeback", { method: "POST", body: JSON.stringify({ table, pk_field, changes, inserts, deletes }) }),
+  // Web 数据填报写回（支持多源、API 处理器与字段校验）
+  submitWriteback: (table, pk_field, changes = [], inserts = [], deletes = [], extra = {}) =>
+    request("/api/writeback", { method: "POST", body: JSON.stringify({ table, pk_field, changes, inserts, deletes, ...extra }) }),
+  getReportParamOptions: (reportId, params = {}, config = null) =>
+    request(`/api/reports/${reportId}/param-options`, { method: "POST", body: JSON.stringify({ params, config }) }),
+
+  // 企业数据门户
+  listPortals: () => request("/api/portals"),
+  getPortal: (id) => request(`/api/portals/${id}`),
+  createPortal: (data) => request("/api/portals", { method: "POST", body: JSON.stringify(data) }),
+  updatePortal: (id, data) => request(`/api/portals/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  deletePortal: (id) => request(`/api/portals/${id}`, { method: "DELETE" }),
+
+  // 离线 GeoJSON 地图
+  listGeoMaps: () => request("/api/geo-maps"),
+  getGeoMap: (code) => request(`/api/geo-maps/${encodeURIComponent(code)}`),
+  saveGeoMap: (data) => request("/api/geo-maps", { method: "POST", body: JSON.stringify(data) }),
+  deleteGeoMap: (code) => request(`/api/geo-maps/${encodeURIComponent(code)}`, { method: "DELETE" }),
+
+  // 行业模板中心
+  listTemplateGallery: () => request("/api/templates/gallery"),
+  installGalleryTemplate: (key, title = "", dataset_code = "") =>
+    request(`/api/templates/gallery/${encodeURIComponent(key)}/install`, {
+      method: "POST",
+      body: JSON.stringify({ title, dataset_code }),
+    }),
+
+  // 自定义 PDF/文档字体管理
+  listFonts: () => request("/api/fonts"),
+  async uploadFont(file) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+    }
+    return request("/api/fonts/upload", {
+      method: "POST",
+      body: JSON.stringify({ filename: file.name, content_base64: btoa(chunks.join("")) }),
+    });
+  },
+  deleteFont: (filename) => request(`/api/fonts/${encodeURIComponent(filename)}`, { method: "DELETE" }),
+
+  // AI 一句话生成三端模板
+  aiGenerateTemplate: (prompt, target_type = "auto") =>
+    request("/api/smart/ai-generate", { method: "POST", body: JSON.stringify({ prompt, target_type }) }),
 
   // 服务器多级文件树浏览与模板导出保存
   listFsRoots: () => request("/api/fs/roots"),

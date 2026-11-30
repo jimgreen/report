@@ -79,11 +79,14 @@ function openShareModal(targetType, targetId) {
         document.getElementById("shWm").value
       );
       const fullUrl = `${window.location.origin}${share.url_path}`;
-      const iframeCode = `<iframe src="${fullUrl}" width="100%" height="720" frameborder="0"></iframe>`;
+      const embedUrl = `${window.location.origin}/?embed=1&embedType=${targetType}&embedId=${targetId}&hideToolbar=1`;
+      const iframeCode = `<iframe src="${embedUrl}" width="100%" height="720" frameborder="0"></iframe>`;
+      const sdkCode = `<script src="${window.location.origin}/static/js/report_embed_sdk.js"></script><script>ReportEmbed.mount("#box",{baseUrl:"${window.location.origin}",targetType:"${targetType}",targetId:${targetId},hideToolbar:true});</script>`;
       document.getElementById("shResultBox").innerHTML = `
-        <div class="prop-grid" style="grid-template-columns:60px 1fr;margin-top:6px;">
-          <label>URL</label><input class="ctrl-input mono" value="${fullUrl}" readonly />
+        <div class="prop-grid" style="grid-template-columns:64px 1fr;margin-top:6px;">
+          <label>分享URL</label><input class="ctrl-input mono" value="${fullUrl}" readonly />
           <label>iframe</label><input class="ctrl-input mono" value='${iframeCode}' readonly />
+          <label>JS SDK</label><input class="ctrl-input mono" value='${sdkCode.replace(/'/g, "&apos;")}' readonly />
         </div>
       `;
       await navigator.clipboard?.writeText(fullUrl).catch(() => {});
@@ -867,8 +870,8 @@ async function refreshAuthUI() {
 
 async function loadAllMeta() {
   try {
-    const [ov, reports, dashboards, documents, datasets, datasources, dictionaries] = await Promise.all([
-      api.overview(), api.listReports(), api.listDashboards(), api.listDocuments(), api.listDatasets(), api.listDatasources(), api.listDictionaries(),
+    const [ov, reports, dashboards, documents, datasets, datasources, dictionaries, portals] = await Promise.all([
+      api.overview(), api.listReports(), api.listDashboards(), api.listDocuments(), api.listDatasets(), api.listDatasources(), api.listDictionaries(), api.listPortals().catch(() => []),
     ]);
     state.reports = reports;
     state.dashboards = dashboards;
@@ -876,6 +879,7 @@ async function loadAllMeta() {
     state.datasets = datasets;
     state.datasources = datasources;
     state.dictionaries = dictionaries;
+    state.portals = portals || [];
 
     document.getElementById("kpiReports").textContent = String(ov.reports);
     document.getElementById("kpiDashboards").textContent = String(ov.dashboards);
@@ -892,14 +896,186 @@ async function loadAllMeta() {
   } catch (err) { showToast(err.message, "danger"); }
 }
 
+function openPortalEditorModal(existing = null) {
+  const p = existing || { name: "企业数据门户", code: `portal_${Date.now().toString(36).slice(-4)}`, layout: "sidebar", description: "", nav_items: [] };
+  const allTargets = [
+    ...state.dashboards.map((x) => ({ type: "dashboard", id: x.id, label: `[大屏] ${x.name}` })),
+    ...state.reports.map((x) => ({ type: "report", id: x.id, label: `[表单] ${x.name}` })),
+    ...state.documents.map((x) => ({ type: "document", id: x.id, label: `[文档] ${x.name}` })),
+  ];
+  const checkedSet = new Set((p.nav_items || []).map((it) => `${it.targetType}:${it.targetId}`));
+  openModal(
+    existing ? "编辑数据门户" : "新建数据门户",
+    `
+      <div class="prop-grid" style="grid-template-columns:76px 1fr;">
+        <label>名称</label><input class="ctrl-input" id="ptName" value="${p.name || ""}" />
+        <label>编码</label><input class="ctrl-input mono" id="ptCode" value="${p.code || ""}" />
+        <label>布局</label>
+        <select class="ctrl-select" id="ptLayout">
+          <option value="sidebar" ${p.layout === "sidebar" ? "selected" : ""}>左侧导航菜单</option>
+          <option value="tabs" ${p.layout === "tabs" ? "selected" : ""}>顶部多标签页</option>
+        </select>
+        <label>聚合页面</label>
+        <div style="max-height:170px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;padding:5px 7px;display:flex;flex-direction:column;gap:4px;">
+          ${allTargets.map((tg) => `<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" class="pt-nav-chk" data-tt="${tg.type}" data-tid="${tg.id}" data-title="${tg.label.replace(/^\[.*?\]\s*/, "")}" ${checkedSet.has(`${tg.type}:${tg.id}`) ? "checked" : ""} /><span>${tg.label}</span></label>`).join("")}
+        </div>
+        <label>说明</label><input class="ctrl-input" id="ptDesc" value="${p.description || ""}" />
+      </div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlPtSave">${t("act.save")}</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlPtSave").addEventListener("click", async () => {
+    const nav_items = Array.from(document.querySelectorAll(".pt-nav-chk:checked")).map((el) => ({
+      title: el.dataset.title,
+      targetType: el.dataset.tt,
+      targetId: Number(el.dataset.tid),
+    }));
+    const payload = {
+      name: document.getElementById("ptName").value.trim(),
+      code: document.getElementById("ptCode").value.trim(),
+      layout: document.getElementById("ptLayout").value,
+      description: document.getElementById("ptDesc").value.trim(),
+      nav_items,
+    };
+    try {
+      if (existing?.id) await api.updatePortal(existing.id, payload);
+      else await api.createPortal(payload);
+      closeModal();
+      showToast(t("msg.saved"), "ok");
+      await loadAllMeta();
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
+async function openTemplateGalleryModal() {
+  try {
+    const items = await api.listTemplateGallery();
+    openModal(
+      "行业模板中心（一键套用）",
+      `
+        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;max-height:380px;overflow:auto;">
+          ${items.map((it) => `
+            <div style="padding:10px;border:1px solid var(--border-subtle);border-radius:6px;display:flex;flex-direction:column;gap:6px;background:var(--bg-surface);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <b style="font-size:12.5px;">${it.name}</b>
+                <span class="badge badge-accent">${it.category}</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-secondary);flex:1;">${it.description}</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span class="mono" style="font-size:11px;color:var(--text-tertiary);">${it.target_type} · ${it.default_dataset}</span>
+                <button type="button" class="btn btn-xs btn-primary" data-gal-key="${it.key}">一键安装</button>
+              </div>
+            </div>`).join("")}
+        </div>
+      `,
+      `<button class="btn" id="mdlCancel">关闭</button>`,
+      { wide: true }
+    );
+    document.getElementById("mdlCancel").addEventListener("click", closeModal);
+    document.querySelectorAll("[data-gal-key]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await api.installGalleryTemplate(btn.dataset.galKey);
+          closeModal();
+          await loadAllMeta();
+          showToast(`已安装：${res.name}`, "ok");
+          if (res.target_type === "report") { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(res.id); }
+          else if (res.target_type === "dashboard") { await switchView("screenDesigner"); await screenDesigner.populateSelector(res.id); }
+          else { await switchView("docDesigner"); await docDesigner.populateSelector(res.id); }
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+  } catch (err) { showToast(err.message, "danger"); }
+}
+
+function openAiGenerateModal() {
+  openModal(
+    "AI 一句话生成（表单 / 大屏 / 文档 / 三端套件）",
+    `
+      <div class="prop-grid" style="grid-template-columns:76px 1fr;">
+        <label>目标类型</label>
+        <select class="ctrl-select" id="aiGenType">
+          <option value="auto">智能自动识别</option>
+          <option value="dashboard">BI 监控大屏</option>
+          <option value="report">分析/填报表单</option>
+          <option value="document">自动分析文档</option>
+          <option value="suite">三端协同套件</option>
+        </select>
+        <label>业务描述</label>
+        <textarea class="ctrl-textarea" id="aiGenPrompt" rows="3" placeholder="例：根据月度KPI和区域汇总生成一个经营监控大屏 / 生成一份部门预算在线填报表单 / 生成季度营收分析报告"></textarea>
+      </div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlAiGenOk">立即生成</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlAiGenOk").addEventListener("click", async () => {
+    const prompt = document.getElementById("aiGenPrompt").value.trim();
+    if (!prompt) { showToast("请输入业务描述", "warn"); return; }
+    const target_type = document.getElementById("aiGenType").value;
+    try {
+      const res = await api.aiGenerateTemplate(prompt, target_type);
+      closeModal();
+      await loadAllMeta();
+      const tt = res.plan?.target_type;
+      const obj = res.result;
+      showToast(`AI 已生成（${tt}）`, "ok");
+      if (tt === "report" && obj?.id) { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(obj.id); }
+      else if (tt === "dashboard" && obj?.id) { await switchView("screenDesigner"); await screenDesigner.populateSelector(obj.id); }
+      else if (tt === "document" && obj?.id) { await switchView("docDesigner"); await docDesigner.populateSelector(obj.id); }
+      else if (tt === "suite" && obj?.dashboard?.id) { await switchView("screenDesigner"); await screenDesigner.populateSelector(obj.dashboard.id); }
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
 function renderWorkspaceTable() {
   const tbody = document.getElementById("wsTableBody");
   const tab = state.wsTab;
   const kw = state.wsFilter.toLowerCase();
-  const rawList = tab === "reports" ? state.reports : tab === "documents" ? state.documents : state.dashboards;
+  const rawList = tab === "reports" ? state.reports : tab === "documents" ? state.documents : tab === "portals" ? (state.portals || []) : state.dashboards;
   const list = rawList.filter(
     (item) => !kw || item.name.toLowerCase().includes(kw) || item.code.toLowerCase().includes(kw)
   );
+  if (tab === "portals") {
+    const newRow = `<tr><td colspan="6" style="text-align:right;padding:4px 8px;"><button class="btn btn-xs btn-primary" id="btnNewPortalInline">+ 新建数据门户</button></td></tr>`;
+    tbody.innerHTML = newRow + (list.length ? list.map((item) => `
+      <tr>
+        <td style="font-weight:600;">${item.name}</td>
+        <td class="mono">${item.code}</td>
+        <td><span class="badge badge-accent">${item.layout === "tabs" ? "标签门户" : "菜单门户"}</span></td>
+        <td style="color:var(--text-secondary);">${item.description || `${(item.nav_items || []).length} 个聚合页`}</td>
+        <td class="mono" style="color:var(--text-secondary);">${item.updated_at}</td>
+        <td>
+          <span class="row-actions">
+            <button class="btn btn-xs btn-primary" data-pt-act="preview" data-id="${item.id}">打开门户</button>
+            <button class="btn btn-xs" data-pt-act="edit" data-id="${item.id}">编排</button>
+            <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-pt-act="delete" data-id="${item.id}">${t("act.delete")}</button>
+          </span>
+        </td>
+      </tr>`).join("") : `<tr><td colspan="6" class="empty-cell">${t("msg.noData")}</td></tr>`);
+    document.getElementById("btnNewPortalInline")?.addEventListener("click", () => openPortalEditorModal(null));
+    tbody.querySelectorAll("[data-pt-act]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.id);
+        const item = list.find((x) => x.id === id);
+        if (btn.dataset.ptAct === "preview") {
+          await switchView("preview");
+          await previewUI.openPortal(id);
+        } else if (btn.dataset.ptAct === "edit") {
+          openPortalEditorModal(item);
+        } else if (btn.dataset.ptAct === "delete") {
+          confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: item?.name || `#${id}` }), async () => {
+            await api.deletePortal(id);
+            showToast(t("msg.deleted"), "ok");
+            await loadAllMeta();
+          });
+        }
+      });
+    });
+    return;
+  }
   if (!list.length) { tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${t("msg.noData")}</td></tr>`; return; }
 
   tbody.innerHTML = list
@@ -1678,6 +1854,8 @@ async function bootstrap() {
   document.getElementById("btnSmartBi").addEventListener("click", () => openSmartModal("dashboard"));
   document.getElementById("btnSmartDoc")?.addEventListener("click", () => openSmartModal("document"));
   document.getElementById("btnSmartSuite")?.addEventListener("click", () => openSmartSuiteModal());
+  document.getElementById("btnTemplateGallery")?.addEventListener("click", () => openTemplateGalleryModal());
+  document.getElementById("btnAiGenerate")?.addEventListener("click", () => openAiGenerateModal());
   document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
   document.getElementById("btnAuthToggle").addEventListener("click", () => {
     if (state.user.authenticated) {
@@ -1705,8 +1883,47 @@ async function bootstrap() {
     } catch (err) { showToast(err.message, "danger"); }
   });
 
+  // 嵌入集成模式（?embed=1&embedType=...&embedId=...&hideToolbar=1&mobile=1&token=...&p_xxx=...）
+  const urlQs = new URLSearchParams(window.location.search);
+  const urlTok = urlQs.get("token");
+  if (urlTok) {
+    localStorage.setItem("report_token", urlTok);
+    await refreshAuthUI();
+  }
+  if (urlQs.get("mobile") === "1" || window.innerWidth < 768) {
+    document.body.classList.add("mobile-mode");
+  }
+  window.addEventListener("message", async (ev) => {
+    const d = ev.data;
+    if (!d || typeof d !== "object") return;
+    if (d.type === "report:setParams" && d.payload && previewUI) {
+      if (previewUI.mode === "report") { previewUI.runtimeParams = { ...previewUI.runtimeParams, ...d.payload }; await previewUI.runReport(); }
+      else if (previewUI.mode === "dashboard") { previewUI.linkParams = { ...previewUI.linkParams, ...d.payload }; await previewUI.runDashboard(); }
+      else if (previewUI.mode === "document") { previewUI.runtimeParams = { ...previewUI.runtimeParams, ...d.payload }; await previewUI.runDocument(); }
+    } else if (d.type === "report:refresh" && previewUI) {
+      if (previewUI.mode === "report") await previewUI.runReport();
+      else if (previewUI.mode === "dashboard") await previewUI.runDashboard();
+      else if (previewUI.mode === "document") await previewUI.runDocument();
+    }
+  });
+  if (urlQs.get("embed") === "1") {
+    document.body.classList.add("embed-mode");
+    if (urlQs.get("hideToolbar") === "1") document.body.classList.add("hide-toolbar");
+    const etype = urlQs.get("embedType") || "report";
+    const eid = Number(urlQs.get("embedId") || 0);
+    const initParams = {};
+    urlQs.forEach((v, k) => { if (k.startsWith("p_")) initParams[k.slice(2)] = v; });
+    await switchView("preview");
+    if (etype === "dashboard" && eid) await previewUI.openDashboard(eid, null, "");
+    else if (etype === "document" && eid) await previewUI.openDocument(eid, null, initParams, "");
+    else if (etype === "portal" && eid) await previewUI.openPortal(eid);
+    else if (eid) await previewUI.openReport(eid, null, initParams, "");
+    try { window.parent?.postMessage({ type: "report:ready", payload: { targetType: etype, targetId: eid } }, "*"); } catch { /* ignore */ }
+    return;
+  }
+
   // 只读安全分享链接检测（含密码解锁）
-  const shareToken = new URLSearchParams(window.location.search).get("share");
+  const shareToken = urlQs.get("share");
   if (shareToken) {
     try {
       const info = await api.inspectShare(shareToken);

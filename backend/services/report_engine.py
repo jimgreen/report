@@ -423,49 +423,60 @@ def _render_standard_sheet(
     r = 0
     while r <= max_r:
         rh = orig_row_heights.get(str(r), 26)
-        # 1) 主子表循环块多行整体展开（每条主表记录重复展开 startRow..endRow 区块并复制区内合并单元格）
+        # 1) 主子表循环块多行整体展开（支持 columns=1..4 横向分栏卡片循环打印并复制合并单元格）
         if r in loop_by_start:
             lb = loop_by_start[r]
             sr, er = int(lb["startRow"]), int(lb["endRow"])
             lb_ds = str(lb["datasetCode"])
-            lb_recs = list(datasets_data.get(lb_ds, []))
+            lb_recs = list(datasets_data.get(lb_ds, [])) or [{}]
             block_h = er - sr + 1
+            card_cols = max(1, min(4, int(lb.get("columns") or 1)))
+            c_start = int(lb.get("startCol", 0))
+            c_end = int(lb.get("endCol", max_c))
+            block_w = max(1, c_end - c_start + 1)
             block_start_out = cur_row
-            for rec in (lb_recs or [{}]):
+
+            for b_idx in range(0, len(lb_recs), card_cols):
+                batch_recs = lb_recs[b_idx : b_idx + card_cols]
                 base_r = cur_row
                 for off in range(block_h):
-                    orig_rr = sr + off
-                    out_rr = base_r + off
-                    new_row_heights[str(out_rr)] = orig_row_heights.get(str(orig_rr), 26)
-                    for c in range(max_c + 1):
-                        cell = orig_cells.get(f"{orig_rr},{c}")
-                        if not cell:
-                            continue
-                        raw_val = cell.get("value", "")
-                        val: Any = raw_val
-                        svg_html = ""
-                        if isinstance(raw_val, str):
-                            media = _resolve_media_expr(raw_val, datasets_data, rec)
-                            if media is not None:
-                                val, svg_html = media
-                            else:
-                                fm = BIND_FIELD_RE.fullmatch(raw_val.strip())
-                                if fm and fm.group(1) == lb_ds:
-                                    val = rec.get(fm.group(2), "")
-                                elif "#{" in raw_val:
-                                    val = BIND_FIELD_RE.sub(
-                                        lambda m: str(rec.get(m.group(2), "")) if m.group(1) == lb_ds else m.group(0),
-                                        raw_val,
-                                    )
-                        new_cells[f"{out_rr},{c}"] = {"value": val, "svg": svg_html, "style": copy.deepcopy(cell.get("style", {}))}
-                for m in orig_merges:
-                    if m["r1"] >= sr and m["r2"] <= er:
-                        new_merges.append({
-                            "r1": base_r + (m["r1"] - sr),
-                            "c1": m["c1"],
-                            "r2": base_r + (m["r2"] - sr),
-                            "c2": m["c2"],
-                        })
+                    new_row_heights[str(base_r + off)] = orig_row_heights.get(str(sr + off), 26)
+                for slot_i, rec in enumerate(batch_recs):
+                    col_shift = slot_i * block_w
+                    for off in range(block_h):
+                        orig_rr = sr + off
+                        out_rr = base_r + off
+                        for c in range(c_start, c_end + 1):
+                            cell = orig_cells.get(f"{orig_rr},{c}")
+                            if not cell:
+                                continue
+                            raw_val = cell.get("value", "")
+                            val: Any = raw_val
+                            svg_html = ""
+                            if isinstance(raw_val, str):
+                                media = _resolve_media_expr(raw_val, datasets_data, rec)
+                                if media is not None:
+                                    val, svg_html = media
+                                else:
+                                    fm = BIND_FIELD_RE.fullmatch(raw_val.strip())
+                                    if fm and fm.group(1) == lb_ds:
+                                        val = rec.get(fm.group(2), "")
+                                    elif "#{" in raw_val:
+                                        val = BIND_FIELD_RE.sub(
+                                            lambda m: str(rec.get(m.group(2), "")) if m.group(1) == lb_ds else m.group(0),
+                                            raw_val,
+                                        )
+                            out_c = c + col_shift
+                            max_c = max(max_c, out_c)
+                            new_cells[f"{out_rr},{out_c}"] = {"value": val, "svg": svg_html, "style": copy.deepcopy(cell.get("style", {}))}
+                    for m in orig_merges:
+                        if m["r1"] >= sr and m["r2"] <= er and m["c1"] >= c_start and m["c2"] <= c_end:
+                            new_merges.append({
+                                "r1": base_r + (m["r1"] - sr),
+                                "c1": m["c1"] + col_shift,
+                                "r2": base_r + (m["r2"] - sr),
+                                "c2": m["c2"] + col_shift,
+                            })
                 cur_row += block_h
             for rr in range(sr, er + 1):
                 row_map[rr] = (block_start_out, max(block_start_out, cur_row - 1))
@@ -1019,6 +1030,95 @@ def _finalize_sheet(
     }
 
 
+def _eval_hide_expr(expr: str, runtime_params: dict[str, Any] | None = None, row_vals: list[Any] | None = None) -> bool:
+    """安全求值动态隐藏行/列条件表达式，支持 `param.key == '1'`、`!= ''`、`SUM == 0` 等常见规则。"""
+    raw = str(expr or "").strip()
+    if not raw:
+        return False
+    rp = runtime_params or {}
+    # 替换 #{param.xxx} 或 param.xxx
+    def _sub_param(m: re.Match[str]) -> str:
+        val = str(rp.get(m.group(1), "")).replace("'", "")
+        return f"'{val}'"
+
+    norm = re.sub(r"#\{\s*param\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\}", _sub_param, raw)
+    norm = re.sub(r"\bparam\.([a-zA-Z_][a-zA-Z0-9_]*)\b", _sub_param, norm)
+    if row_vals is not None and "ROW_SUM" in norm.upper():
+        rsum = sum(to_number(v) or 0.0 for v in row_vals)
+        norm = re.sub(r"\bROW_SUM\b", str(rsum), norm, flags=re.IGNORECASE)
+    m = re.match(r"^\s*('[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?)\s*(==|!=|>=|<=|>|<)\s*('[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?)\s*$", norm)
+    if not m:
+        return norm.lower() in ("true", "1")
+    lhs_s, op, rhs_s = m.group(1), m.group(2), m.group(3)
+    def _parse(tok: str) -> Any:
+        if (tok.startswith("'") and tok.endswith("'")) or (tok.startswith('"') and tok.endswith('"')):
+            return tok[1:-1]
+        return float(tok)
+    lv, rv = _parse(lhs_s), _parse(rhs_s)
+    if isinstance(lv, float) and isinstance(rv, float):
+        a, b = lv, rv
+    else:
+        a, b = str(lv), str(rv)
+    if op == "==":
+        return a == b
+    if op == "!=":
+        return a != b
+    if op == ">":
+        return a > b
+    if op == ">=":
+        return a >= b
+    if op == "<":
+        return a < b
+    if op == "<=":
+        return a <= b
+    return False
+
+
+def resolve_report_params(
+    report_config: dict[str, Any],
+    runtime_params: dict[str, Any] | None = None,
+    dict_cache: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """解析报表查询参数选项（支持数据字典与基于父参数的级联数据集选项联动）。"""
+    rp = runtime_params or {}
+    dcache = dict_cache if dict_cache is not None else {}
+    resolved = copy.deepcopy(report_config.get("params") or [])
+    for p in resolved:
+        dcode = p.get("dictCode")
+        if dcode:
+            if dcode not in dcache:
+                dcache[dcode] = resolve_dictionary(dcode)
+            d_items = dcache[dcode].get("items") or []
+            if d_items:
+                p["options"] = [{"value": "", "label": ""}] + [
+                    {"value": str(it.get("value", "")), "label": str(it.get("label", it.get("value", "")))}
+                    for it in d_items
+                ]
+        ds_code = str(p.get("datasetCode") or "").strip()
+        if ds_code:
+            parent_param = str(p.get("parentParam") or "").strip()
+            parent_field = str(p.get("parentField") or parent_param).strip()
+            val_field = str(p.get("valueField") or p.get("name") or "").strip()
+            lbl_field = str(p.get("labelField") or val_field).strip()
+            q_params: dict[str, Any] = {}
+            if parent_param and rp.get(parent_param) not in (None, ""):
+                q_params[parent_field] = rp.get(parent_param)
+            try:
+                res = execute_dataset_by_code(ds_code, runtime_params=q_params, limit=500)
+                seen: set[str] = set()
+                opts = [{"value": "", "label": ""}]
+                for row in res.get("rows") or []:
+                    v = str(row.get(val_field, "")).strip()
+                    if not v or v in seen:
+                        continue
+                    seen.add(v)
+                    opts.append({"value": v, "label": str(row.get(lbl_field, v))})
+                p["options"] = opts
+            except Exception:
+                pass
+    return resolved
+
+
 def render_report(
     report_config: dict[str, Any],
     runtime_params: dict[str, Any] | None = None,
@@ -1067,20 +1167,43 @@ def render_report(
     ]
 
     dict_cache: dict[str, dict[str, Any]] = {}
-    resolved_params = copy.deepcopy(report_config.get("params") or [])
-    for p in resolved_params:
-        dcode = p.get("dictCode")
-        if dcode:
-            if dcode not in dict_cache:
-                dict_cache[dcode] = resolve_dictionary(dcode)
-            d_items = dict_cache[dcode].get("items") or []
-            if d_items:
-                p["options"] = [{"value": "", "label": ""}] + [
-                    {"value": str(it.get("value", "")), "label": str(it.get("label", it.get("value", "")))}
-                    for it in d_items
-                ]
+    resolved_params = resolve_report_params(report_config, runtime_params=runtime_params, dict_cache=dict_cache)
 
     named_ranges = report_config.get("namedRanges") if isinstance(report_config.get("namedRanges"), dict) else {}
+
+    def _apply_dynamic_hide_rules(sh_cfg: dict[str, Any], rsh: dict[str, Any]) -> None:
+        h_rows = set(rsh.get("hiddenRows") or [])
+        h_cols = set(rsh.get("hiddenCols") or [])
+        cells_map = rsh.get("cells") or {}
+        for rule in (sh_cfg.get("rowHideRules") or []):
+            if not isinstance(rule, dict):
+                continue
+            expr = str(rule.get("expr") or "").strip()
+            target_r = rule.get("row")
+            if target_r is not None and str(target_r).isdigit():
+                ri = int(target_r)
+                rvals = [cells_map.get(f"{ri},{ci}", {}).get("raw") for ci in range(int(rsh.get("cols") or 0))]
+                if _eval_hide_expr(expr, runtime_params, row_vals=rvals):
+                    h_rows.add(ri)
+            elif expr:
+                for ri in range(int(rsh.get("rows") or 0)):
+                    rvals = [cells_map.get(f"{ri},{ci}", {}).get("raw") for ci in range(int(rsh.get("cols") or 0))]
+                    if _eval_hide_expr(expr, runtime_params, row_vals=rvals):
+                        h_rows.add(ri)
+        for rule in (sh_cfg.get("colHideRules") or []):
+            if not isinstance(rule, dict):
+                continue
+            expr = str(rule.get("expr") or "").strip()
+            target_c = rule.get("col")
+            if target_c is not None and str(target_c).isdigit() and _eval_hide_expr(expr, runtime_params):
+                h_cols.add(int(target_c))
+        for k, orig_c in (sh_cfg.get("cells") or {}).items():
+            hexpr = str((orig_c or {}).get("hideExpr") or "").strip()
+            if hexpr and _eval_hide_expr(hexpr, runtime_params) and k in cells_map:
+                cells_map[k]["display"] = ""
+                cells_map[k]["hidden"] = True
+        rsh["hiddenRows"] = sorted(h_rows)
+        rsh["hiddenCols"] = sorted(h_cols)
 
     def _render_one(sh: dict[str, Any], other_getter: Any = None) -> dict[str, Any]:
         across_pos: tuple[int, int, str, str] | None = None
@@ -1091,8 +1214,11 @@ def render_report(
                 across_pos = (r, c, am.group(1), am.group(2))
                 break
         if across_pos:
-            return _render_crosstab_sheet(sh, datasets_data, across_pos, dict_cache, get_other_sheet_cell=other_getter, named_ranges=named_ranges)
-        return _render_standard_sheet(sh, datasets_data, dict_cache, fixed_rows, get_other_sheet_cell=other_getter, named_ranges=named_ranges)
+            out_sh = _render_crosstab_sheet(sh, datasets_data, across_pos, dict_cache, get_other_sheet_cell=other_getter, named_ranges=named_ranges)
+        else:
+            out_sh = _render_standard_sheet(sh, datasets_data, dict_cache, fixed_rows, get_other_sheet_cell=other_getter, named_ranges=named_ranges)
+        _apply_dynamic_hide_rules(sh, out_sh)
+        return out_sh
 
     rendered_sheets: list[dict[str, Any]] = [_render_one(sh, None) for sh in sheets_cfg]
 

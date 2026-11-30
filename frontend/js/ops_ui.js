@@ -15,20 +15,26 @@ export class OpsUI {
     this.runs = [];
     this.diag = null;
     this.users = [];
+    this.fonts = [];
+    this.geoMaps = [];
   }
 
   async refresh() {
     try {
-      const [jobs, runs, diag, users] = await Promise.all([
+      const [jobs, runs, diag, users, fonts, geoMaps] = await Promise.all([
         api.listJobs(),
         api.listJobRuns(),
         api.diagnostics(),
         api.listUsers(),
+        api.listFonts().catch(() => []),
+        api.listGeoMaps().catch(() => []),
       ]);
       this.jobs = jobs;
       this.runs = runs;
       this.diag = diag;
       this.users = users;
+      this.fonts = fonts || [];
+      this.geoMaps = geoMaps || [];
       this.render();
     } catch (err) {
       showToast(err.message, "danger");
@@ -177,6 +183,25 @@ export class OpsUI {
               </table>
             </div>
           </div>
+
+          <div class="panel" style="flex: 1;">
+            <div class="panel-head">
+              <h2 class="panel-title">自定义字体 (${this.fonts.length}) & 离线地图 (${this.geoMaps.length})</h2>
+              <div class="toolbar-inline">
+                <input type="file" id="opsFontFileInp" accept=".ttf,.otf,.ttc,.woff2" style="display:none;" />
+                <button class="btn btn-xs" id="btnOpsUploadFont">上传字体</button>
+                <button class="btn btn-xs btn-primary" id="btnOpsNewGeoMap">+ 离线地图</button>
+              </div>
+            </div>
+            <div style="padding:6px 8px;display:flex;flex-direction:column;gap:6px;overflow:auto;">
+              <div id="opsFontsBox" style="display:flex;flex-wrap:wrap;gap:4px;">
+                ${this.fonts.length ? this.fonts.map((f) => `<span class="badge">${f.filename} (${f.size_kb}KB) <button type="button" class="btn btn-xs btn-ghost" data-fdel="${f.filename}" style="padding:0 3px;color:var(--danger);">✕</button></span>`).join("") : `<span style="font-size:11.5px;color:var(--text-tertiary);">字体：使用系统默认中文字体</span>`}
+              </div>
+              <div id="opsGeoBox" style="display:flex;flex-wrap:wrap;gap:4px;">
+                ${this.geoMaps.length ? this.geoMaps.map((m) => `<span class="badge badge-accent">${m.name} (${m.code}) <button type="button" class="btn btn-xs btn-ghost" data-mdel="${m.code}" style="padding:0 3px;color:var(--danger);">✕</button></span>`).join("") : `<span style="font-size:11.5px;color:var(--text-tertiary);">离线地图：—</span>`}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     `;
@@ -184,6 +209,62 @@ export class OpsUI {
     document.getElementById("btnOpsRefresh").addEventListener("click", () => this.refresh());
     document.getElementById("btnNewJob").addEventListener("click", () => this.openCreateJobModal());
     document.getElementById("btnNewUser").addEventListener("click", () => this.openCreateUserModal());
+    const fontInp = document.getElementById("opsFontFileInp");
+    document.getElementById("btnOpsUploadFont")?.addEventListener("click", () => fontInp?.click());
+    fontInp?.addEventListener("change", async () => {
+      const f = fontInp.files?.[0];
+      fontInp.value = "";
+      if (!f) return;
+      try {
+        await api.uploadFont(f);
+        showToast(`已上传字体：${f.name}`, "ok");
+        await this.refresh();
+      } catch (err) { showToast(err.message, "danger"); }
+    });
+    document.getElementById("btnOpsNewGeoMap")?.addEventListener("click", () => {
+      this.ctx.openModal(
+        "新增离线 GeoJSON 地图",
+        `<div class="prop-grid" style="grid-template-columns:76px 1fr;">
+          <label>名称</label><input class="ctrl-input" id="gmName" placeholder="浙江省" />
+          <label>编码</label><input class="ctrl-input mono" id="gmCode" placeholder="zhejiang" />
+          <label>上级编码</label><input class="ctrl-input mono" id="gmParent" value="china" />
+          <label>GeoJSON</label><textarea class="ctrl-textarea mono" id="gmJson" rows="5">{"type":"FeatureCollection","features":[]}</textarea>
+        </div>`,
+        `<button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlGmOk">${t("act.confirm")}</button>`
+      );
+      document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlGmOk").addEventListener("click", async () => {
+        try {
+          await api.saveGeoMap({
+            name: document.getElementById("gmName").value.trim(),
+            code: document.getElementById("gmCode").value.trim(),
+            parent_code: document.getElementById("gmParent").value.trim() || "china",
+            geojson: document.getElementById("gmJson").value.trim(),
+          });
+          this.ctx.closeModal();
+          showToast("离线地图已保存", "ok");
+          await this.refresh();
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+    root.querySelectorAll("[data-fdel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const fn = btn.dataset.fdel;
+        this.ctx.confirmDanger("删除字体", `确认删除字体文件 ${fn}？`, async () => {
+          await api.deleteFont(fn);
+          await this.refresh();
+        });
+      });
+    });
+    root.querySelectorAll("[data-mdel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mc = btn.dataset.mdel;
+        this.ctx.confirmDanger("删除离线地图", `确认删除离线地图 ${mc}？`, async () => {
+          await api.deleteGeoMap(mc);
+          await this.refresh();
+        });
+      });
+    });
 
     root.querySelectorAll("[data-jrun]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -314,7 +395,7 @@ export class OpsUI {
           <label>Password</label><input type="password" class="ctrl-input" id="uPass" />
           <label>Name</label><input class="ctrl-input" id="uDisp" />
           <label>Role</label>
-          <select class="ctrl-select" id="uRole"><option value="viewer">viewer</option><option value="admin">admin</option></select>
+          <select class="ctrl-select" id="uRole"><option value="viewer">viewer (只读)</option><option value="designer">designer (设计员)</option><option value="dba">dba (数据源)</option><option value="admin">admin (管理员)</option></select>
         </div>
       `,
       `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>

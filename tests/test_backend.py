@@ -2608,3 +2608,177 @@ def test_smart_document_suite_and_dashboard_lazy_load(client: TestClient) -> Non
     rt_stats = client.get("/api/realtime/stats").json()
     assert "pool" in rt_stats and "cache" in rt_stats and "coalesced" in rt_stats["cache"]
 
+
+def test_phase1_enterprise_writeback_macros_and_dynamic_hide(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """第一期：验证服务端填报校验(422)、API写回处理器、SQL安全宏、动态隐藏行列、双栏卡片循环与级联参数。"""
+    import httpx
+    from backend.services.datasource_service import normalize_sql_and_params
+
+    # 1. SQL 安全宏 #{in(...)} / #{like(...)} / #{concat(...)}
+    sql_out, params_out = normalize_sql_and_params(
+        "SELECT * FROM sales_orders WHERE region IN (#{in(regions)}) AND product_name LIKE #{like(kw)} AND order_date >= #{concat(day, ' 00:00:00')}",
+        [],
+        {"regions": ["华东", "华北"], "kw": "云", "day": "2026-01-01"},
+    )
+    assert "IN (:_m_0, :_m_1)" in sql_out
+    assert params_out["_m_0"] == "华东" and params_out["_m_1"] == "华北"
+    assert params_out["_m_2"] == "%云%"
+    assert params_out["_m_3"] == "2026-01-01 00:00:00"
+
+    # 2. 服务端必填与数值范围校验返回 422 结构化错误
+    bad_wb = client.post(
+        "/api/writeback",
+        json={
+            "table": "budget_entries",
+            "pk_field": "id",
+            "changes": [{"pkValue": 1, "field": "budget_amount", "value": -50}],
+            "field_rules": {"budget_amount": {"required": True, "min": 0, "max": 1000000}},
+        },
+    )
+    assert bad_wb.status_code == 422
+    assert bad_wb.json()["detail"]["errors"][0]["field"] == "budget_amount"
+
+    # 3. API 写回处理器转发（mock httpx.Client.request）
+    class _FakeResp:
+        content = b'{"success": true}'
+        def raise_for_status(self) -> None:
+            return None
+        def json(self) -> dict[str, Any]:
+            return {"success": True}
+
+    orig_request = httpx.Client.request
+    def _mock_request(self: Any, method: str, url: Any, **kw: Any) -> Any:
+        if "erp.local" in str(url):
+            return _FakeResp()
+        return orig_request(self, method, url, **kw)
+
+    monkeypatch.setattr(httpx.Client, "request", _mock_request)
+    api_wb = client.post(
+        "/api/writeback",
+        json={
+            "table": "budget_entries",
+            "pk_field": "id",
+            "handler_type": "api",
+            "api_config": {"url": "http://erp.local/api/budget/save", "method": "POST"},
+            "changes": [{"pkValue": 1, "field": "budget_amount", "value": 888}],
+        },
+    )
+    assert api_wb.status_code == 200 and api_wb.json()["handler"] == "api"
+
+    # 4. 动态隐藏行/列 + 双栏卡片循环 + 级联参数
+    rpt = client.post(
+        "/api/reports",
+        json={
+            "name": "Phase1AdvRpt",
+            "code": "phase1_adv_rpt",
+            "config": {
+                "params": [
+                    {"name": "region", "label": "区域", "type": "select", "datasetCode": "sales", "valueField": "region", "labelField": "region"},
+                    {"name": "category", "label": "品类", "type": "select", "datasetCode": "sales", "parentParam": "region", "parentField": "region", "valueField": "category", "labelField": "category"},
+                ],
+                "sheets": [{
+                    "name": "卡片与动态隐藏",
+                    "rows": 6,
+                    "cols": 6,
+                    "rowHideRules": [{"row": 0, "expr": "param.hideTitle == '1'"}],
+                    "colHideRules": [{"col": 1, "expr": "param.hideCost == '1'"}],
+                    "loopBlocks": [{"startRow": 1, "endRow": 2, "startCol": 0, "endCol": 1, "columns": 2, "datasetCode": "kpi_monthly"}],
+                    "cells": {
+                        "0,0": {"value": "标题"},
+                        "1,0": {"value": "#{kpi_monthly.month}"},
+                        "1,1": {"value": "#{kpi_monthly.revenue}"},
+                    },
+                }],
+            },
+        },
+    ).json()
+    rend = client.post(f"/api/reports/{rpt['id']}/render", json={"params": {"hideTitle": "1", "hideCost": "1"}})
+    assert rend.status_code == 200
+    sh0 = rend.json()["sheets"][0]
+    assert 0 in sh0["hiddenRows"] and 1 in sh0["hiddenCols"]
+    assert sh0["cols"] >= 4  # 双栏横向展开 2*2=4 列
+
+    casc = client.post(f"/api/reports/{rpt['id']}/param-options", json={"params": {"region": "华东"}})
+    assert casc.status_code == 200 and len(casc.json()["params"]) == 2
+
+
+def test_phase2_portals_and_offline_geomaps(client: TestClient) -> None:
+    """第二期：验证预置企业门户、门户 CRUD 及离线 GeoJSON 地图存取。"""
+    pts = client.get("/api/portals").json()
+    assert any(p["code"] == "portal_exec_center" for p in pts)
+
+    created = client.post(
+        "/api/portals",
+        json={"name": "测试门户", "code": "portal_test_tmp", "layout": "tabs", "nav_items": [{"title": "主屏", "targetType": "dashboard", "targetId": 1}]},
+    )
+    assert created.status_code == 200
+    pid = created.json()["id"]
+    assert client.get(f"/api/portals/{pid}").json()["layout"] == "tabs"
+    assert client.delete(f"/api/portals/{pid}").status_code == 200
+
+    gms = client.get("/api/geo-maps").json()
+    assert any(m["code"] == "east_china" for m in gms)
+    save_gm = client.post(
+        "/api/geo-maps",
+        json={"name": "测试省", "code": "test_prov", "parent_code": "china", "geojson": {"type": "FeatureCollection", "features": []}},
+    )
+    assert save_gm.status_code == 200
+    assert client.get("/api/geo-maps/test_prov").json()["name"] == "测试省"
+    assert client.delete("/api/geo-maps/test_prov").status_code == 200
+
+
+def test_phase3_multitenant_sys_vars_and_embed_token(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """第三期：验证 4 段多租户令牌、:sys_user/:sys_tenant 自动注入 SQL 及 REPORT_SAAS_MODE=tenant 隔离。"""
+    from backend.services.auth_service import sign_session, verify_session
+
+    tok_a = sign_session("alice", "designer", "tenant_a")
+    tok_b = sign_session("bob", "designer", "tenant_b")
+    assert verify_session(tok_a)["tenant_id"] == "tenant_a"
+
+    # 通过 ?token= 免登执行含 :sys_user / :sys_tenant 的 SQL 预览
+    prev = client.post(
+        f"/api/datasets/preview?token={tok_a}",
+        json={"datasource_id": client.get("/api/datasources").json()[0]["id"], "type": "sql", "query_text": "SELECT :sys_user AS u, :sys_tenant AS t"},
+    )
+    assert prev.status_code == 200
+    row0 = prev.json()["rows"][0]
+    assert row0["u"] == "alice" and row0["t"] == "tenant_a"
+
+    # 开启按租户隔离：tenant_a 建的门户对 tenant_b 不可见
+    monkeypatch.setenv("REPORT_SAAS_MODE", "tenant")
+    p_a = client.post(
+        "/api/portals",
+        headers={"X-Access-Token": tok_a},
+        json={"name": "租户A门户", "code": "portal_ta_only", "layout": "sidebar", "nav_items": []},
+    )
+    assert p_a.status_code == 200
+    list_a = client.get("/api/portals", headers={"X-Access-Token": tok_a}).json()
+    list_b = client.get("/api/portals", headers={"X-Access-Token": tok_b}).json()
+    assert any(x["code"] == "portal_ta_only" for x in list_a)
+    assert not any(x["code"] == "portal_ta_only" for x in list_b)
+
+
+def test_phase4_template_gallery_fonts_and_ai_generate(client: TestClient) -> None:
+    """第四期：验证行业模板中心一键安装、自定义字体管理及 AI 一句话生成三端模板。"""
+    import base64
+
+    gal = client.get("/api/templates/gallery").json()
+    assert len(gal) >= 6
+    inst = client.post("/api/templates/gallery/bi_exec_combo/install", json={"title": "测试双轴驾驶舱"})
+    assert inst.status_code == 200 and inst.json()["target_type"] == "dashboard"
+    assert any(w["type"] == "combo" for w in inst.json()["config"]["widgets"])
+
+    # 字体上传、列表与删除
+    up = client.post("/api/fonts/upload", json={"filename": "test_custom.ttf", "content_base64": base64.b64encode(b"TTF_FAKE_BYTES").decode()})
+    assert up.status_code == 200
+    assert any(f["filename"] == "test_custom.ttf" for f in client.get("/api/fonts").json())
+    assert client.delete("/api/fonts/test_custom.ttf").status_code == 200
+
+    # AI 一句话生成（离线语义规划）
+    ai_res = client.post("/api/smart/ai-generate", json={"prompt": "根据月度KPI和营收趋势生成一个监控大屏", "target_type": "auto"})
+    assert ai_res.status_code == 200
+    data = ai_res.json()
+    assert data["ok"] is True and data["plan"]["target_type"] == "dashboard"
+    assert "kpi_monthly" in data["plan"]["dataset_codes"]
+
+

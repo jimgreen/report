@@ -212,6 +212,29 @@ def init_meta_db() -> None:
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'viewer',
                 display_name TEXT NOT NULL DEFAULT '',
+                tenant_id TEXT NOT NULL DEFAULT 'default',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS portals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                code TEXT NOT NULL UNIQUE,
+                layout TEXT NOT NULL DEFAULT 'sidebar',
+                nav_items_json TEXT NOT NULL DEFAULT '[]',
+                description TEXT NOT NULL DEFAULT '',
+                tenant_id TEXT NOT NULL DEFAULT 'default',
+                owner_id TEXT NOT NULL DEFAULT 'admin',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS geo_maps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                code TEXT NOT NULL UNIQUE,
+                parent_code TEXT NOT NULL DEFAULT '',
+                geojson_text TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
 
@@ -220,18 +243,24 @@ def init_meta_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_dashboards_code ON dashboards(code);
             CREATE INDEX IF NOT EXISTS idx_documents_code ON documents(code);
             CREATE INDEX IF NOT EXISTS idx_dictionaries_code ON dictionaries(code);
+            CREATE INDEX IF NOT EXISTS idx_portals_code ON portals(code);
+            CREATE INDEX IF NOT EXISTS idx_geo_maps_code ON geo_maps(code);
             CREATE INDEX IF NOT EXISTS idx_share_token ON share_links(token);
             CREATE INDEX IF NOT EXISTS idx_versions_target ON versions(target_type, target_id, version_no DESC);
             CREATE INDEX IF NOT EXISTS idx_job_runs_job ON job_runs(job_id, id DESC);
             """
         )
 
-        # 为 V2.0 旧表幂等补齐字段
+        # 为旧表幂等补齐字段
         _ensure_column(conn, "share_links", "password_hash", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "share_links", "watermark_text", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "datasets", "realtime_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "datasets", "field_meta_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "datasets", "model_json", "TEXT NOT NULL DEFAULT '{}'")
+        _ensure_column(conn, "users", "tenant_id", "TEXT NOT NULL DEFAULT 'default'")
+        for _tbl in ("datasources", "datasets", "reports", "dashboards", "documents", "portals"):
+            _ensure_column(conn, _tbl, "tenant_id", "TEXT NOT NULL DEFAULT 'default'")
+            _ensure_column(conn, _tbl, "owner_id", "TEXT NOT NULL DEFAULT 'admin'")
 
 
 def init_sample_business_db() -> None:

@@ -6319,3 +6319,136 @@ table.excel-grid td.grid-cell.has-formula-error::before {
   border: 1px solid var(--border-color);
   box-shadow: 0 8px 20px rgba(15, 23, 42, 0.18);
 }
+
+/* ======================== 嵌入模式、移动端 H5、企业门户、地图下钻与轮播卡 ======================== */
+body.embed-mode .workbench-topbar,
+body.embed-mode .workbench-sidebar,
+body.embed-mode #sidebarResizer,
+body.embed-mode #sidebarEdgeTrigger {
+  display: none !important;
+}
+body.embed-mode .app-shell {
+  grid-template-rows: 1fr !important;
+}
+body.embed-mode #workbenchShell,
+body.mobile-mode #workbenchShell {
+  grid-template-columns: 1fr !important;
+}
+body.embed-mode.hide-toolbar #view-preview > .panel > .panel-head {
+  display: none !important;
+}
+body.mobile-mode .workbench-sidebar,
+body.mobile-mode #sidebarResizer,
+body.mobile-mode #sidebarEdgeTrigger {
+  display: none !important;
+}
+body.mobile-mode #previewBiCanvas {
+  width: 100% !important;
+  height: auto !important;
+  transform: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 10px !important;
+  padding: 8px !important;
+}
+body.mobile-mode #previewBiCanvas .bi-widget {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  width: 100% !important;
+  min-height: 190px;
+}
+body.mobile-mode .preview-table td:first-child,
+body.mobile-mode .preview-table th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: var(--bg-surface);
+}
+.portal-shell {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-canvas);
+}
+.portal-shell.is-tabs {
+  flex-direction: column;
+}
+.portal-nav {
+  width: 190px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: auto;
+}
+.portal-shell.is-tabs .portal-nav {
+  width: 100%;
+  flex-direction: row;
+  border-right: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+}
+.portal-nav-btn {
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.portal-nav-btn:hover { background: var(--bg-subtle); }
+.portal-nav-btn.active { background: var(--accent); color: #FFFFFF; font-weight: 600; }
+.portal-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+.portal-stage iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+.map-crumb-bar {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #F8FAFC;
+  font-size: 11px;
+  cursor: pointer;
+}
+.carousel-card-box {
+  width: 100%;
+  height: 100%;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.carousel-dots {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+}
+.carousel-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-color);
+  cursor: pointer;
+}
+.carousel-dot.active { background: var(--accent); }

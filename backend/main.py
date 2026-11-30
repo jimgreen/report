@@ -15,7 +15,13 @@ from fastapi.staticfiles import StaticFiles
 from backend.api.routes import router as api_router
 from backend.db import init_meta_db, init_sample_business_db
 from backend.seed import seed_initial_data
-from backend.services.auth_service import ensure_default_users, get_runtime_mode, verify_session
+from backend.services.auth_service import (
+    ensure_default_users,
+    get_runtime_mode,
+    reset_current_user_ctx,
+    set_current_user_ctx,
+    verify_session,
+)
 from backend.services.realtime_service import realtime_hub
 from backend.services.scheduler_service import scheduler_loop
 
@@ -57,24 +63,45 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-_PROD_PUBLIC_POST_SUFFIXES = ("/render", "/export", "/query", "/data", "/preview", "/verify", "/auth/login", "/realtime/notify")
+_PROD_PUBLIC_POST_SUFFIXES = ("/render", "/export", "/query", "/data", "/preview", "/verify", "/auth/login", "/realtime/notify", "/param-options")
 
 
 @app.middleware("http")
 async def prod_rbac_guard(request: Request, call_next):
-    """在 REPORT_MODE=prod 生产模式下对全部非只读写接口强制校验 admin 角色；对前端页面与静态资源附加防缓存头。"""
-    if get_runtime_mode() == "prod" and request.method in ("POST", "PUT", "DELETE") and request.url.path.startswith("/api/"):
-        path = request.url.path
-        if not any(path.endswith(sfx) for sfx in _PROD_PUBLIC_POST_SUFFIXES):
-            token = (request.headers.get("authorization") or "").replace("Bearer ", "").strip()
-            sess = verify_session(token)
-            if not sess or sess.get("role") != "admin":
-                return JSONResponse(status_code=403, content={"detail": "生产只读模式：仅管理员可执行修改操作"})
-    response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"] = "no-cache"
-    return response
+    """每请求注入用户/租户上下文（支持 Bearer / X-Access-Token / ?token=）；生产模式校验角色；静态资源附防缓存头。"""
+    raw_tok = (
+        (request.headers.get("authorization") or "").replace("Bearer ", "").strip()
+        or (request.headers.get("x-access-token") or "").strip()
+        or (request.query_params.get("token") or "").strip()
+    )
+    sess = verify_session(raw_tok) if raw_tok else None
+    lang = (request.headers.get("accept-language") or "zh-CN").split(",")[0].strip() or "zh-CN"
+    ctx_tok = set_current_user_ctx({
+        "username": sess["username"] if sess else "anonymous",
+        "role": sess["role"] if sess else ("admin" if get_runtime_mode() != "prod" else "viewer"),
+        "tenant_id": sess.get("tenant_id", "default") if sess else "default",
+        "lang": lang,
+    })
+    try:
+        if get_runtime_mode() == "prod" and request.method in ("POST", "PUT", "DELETE") and request.url.path.startswith("/api/"):
+            path = request.url.path
+            if not any(path.endswith(sfx) for sfx in _PROD_PUBLIC_POST_SUFFIXES):
+                role = sess.get("role") if sess else ""
+                is_ds_path = path.startswith("/api/datasources")
+                allowed = (
+                    role == "admin"
+                    or (role == "dba" and is_ds_path)
+                    or (role == "designer" and not path.startswith("/api/users"))
+                )
+                if not sess or not allowed:
+                    return JSONResponse(status_code=403, content={"detail": "生产只读模式：当前角色无权执行修改操作"})
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        return response
+    finally:
+        reset_current_user_ctx(ctx_tok)
 
 
 app.add_middleware(GZipMiddleware, minimum_size=500)

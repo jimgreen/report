@@ -911,3 +911,44 @@ def seed_initial_data() -> None:
                         """,
                         ("每月经营分析报告自动输出(DOCX)", doc_row["id"], ts, ts),
                     )
+
+        # 幂等预置 1 套示范企业综合数据门户与 1 份离线华东区域 GeoJSON
+        if conn.execute("SELECT COUNT(*) FROM portals").fetchone()[0] == 0:
+            bi_row = conn.execute("SELECT id, name FROM dashboards ORDER BY id LIMIT 1").fetchone()
+            rpt_row = conn.execute("SELECT id, name FROM reports ORDER BY id LIMIT 1").fetchone()
+            doc_row = conn.execute("SELECT id, name FROM documents ORDER BY id LIMIT 1").fetchone()
+            nav_items: list[dict[str, Any]] = []
+            if bi_row:
+                nav_items.append({"title": bi_row["name"], "targetType": "dashboard", "targetId": bi_row["id"]})
+            if rpt_row:
+                nav_items.append({"title": rpt_row["name"], "targetType": "report", "targetId": rpt_row["id"]})
+            if doc_row:
+                nav_items.append({"title": doc_row["name"], "targetType": "document", "targetId": doc_row["id"]})
+            conn.execute(
+                """
+                INSERT INTO portals (name, code, layout, nav_items_json, description, created_at, updated_at)
+                VALUES (?, ?, 'sidebar', ?, ?, ?, ?)
+                """,
+                (
+                    "企业综合数据门户",
+                    "portal_exec_center",
+                    json.dumps(nav_items, ensure_ascii=False),
+                    "一站式聚合经营大屏、核心报表与自动分析文档",
+                    ts, ts,
+                ),
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM geo_maps").fetchone()[0] == 0:
+            sample_geo = {
+                "type": "FeatureCollection",
+                "features": [
+                    {"type": "Feature", "properties": {"name": "上海", "center": [121.47, 31.23]}, "geometry": {"type": "Point", "coordinates": [121.47, 31.23]}},
+                    {"type": "Feature", "properties": {"name": "杭州", "center": [120.15, 30.28]}, "geometry": {"type": "Point", "coordinates": [120.15, 30.28]}},
+                    {"type": "Feature", "properties": {"name": "南京", "center": [118.79, 32.06]}, "geometry": {"type": "Point", "coordinates": [118.79, 32.06]}},
+                    {"type": "Feature", "properties": {"name": "苏州", "center": [120.58, 31.30]}, "geometry": {"type": "Point", "coordinates": [120.58, 31.30]}},
+                ],
+            }
+            conn.execute(
+                "INSERT INTO geo_maps (name, code, parent_code, geojson_text, created_at) VALUES (?, ?, ?, ?, ?)",
+                ("华东重点城市", "east_china", "china", json.dumps(sample_geo, ensure_ascii=False), ts),
+            )
