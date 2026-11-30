@@ -1424,6 +1424,34 @@ async function bootstrap() {
     } catch (err) { showToast(err.message, "danger"); }
   }
 
+  // 全局捕获阶段拦截 Ctrl+S / Cmd+S：无论焦点在表格单元格编辑态、文本框还是输入框，均优先保存当前模板，绝不弹出浏览器保存网页对话框
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "s") return;
+      if (state.activeView === "docDesigner" && docDesigner.currentDoc) {
+        e.preventDefault();
+        e.stopPropagation();
+        const act = document.activeElement;
+        if (act && act.closest?.("td[data-stbl-id], .doc-textbox-ed, .doc-shape-lbl, .doc-editable")) {
+          act.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        docDesigner.save();
+      } else if (state.activeView === "reportDesigner" && reportDesigner.report) {
+        e.preventDefault();
+        e.stopPropagation();
+        const inlineEd = document.querySelector(".grid-inline-editor");
+        if (inlineEd) inlineEd.blur();
+        reportDesigner.save();
+      } else if (state.activeView === "biDesigner" && biDesigner.dashboard) {
+        e.preventDefault();
+        e.stopPropagation();
+        biDesigner.save();
+      }
+    },
+    true
+  );
+
   await refreshAuthUI();
   await loadAllMeta();
 }

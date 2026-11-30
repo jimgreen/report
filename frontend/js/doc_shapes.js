@@ -80,19 +80,23 @@ export function renderDocShapeSvg(opts = {}) {
   const stp = String(opts.shapeType || "rect");
   const w = Math.max(20, Number(opts.w || 180));
   const h = Math.max(16, Number(opts.h || opts.height || 76));
-  const fill = opts.bg || "#EFF6FF";
-  const stroke = opts.borderColor || "#2563EB";
-  const sw = Math.max(1, Number(opts.borderWidth ?? 2));
+  const rawBg = opts.bg === undefined ? "#EFF6FF" : String(opts.bg || "");
+  const fill = !rawBg || rawBg === "none" || rawBg === "transparent" ? "none" : rawBg;
   const bStyle = String(opts.borderStyle || "solid");
-  const dash = bStyle === "dashed" ? ' stroke-dasharray="6,4"' : bStyle === "dotted" ? ' stroke-dasharray="2,3"' : "";
+  const noStroke = bStyle === "none" || Number(opts.borderWidth) === 0 || opts.borderColor === "none" || opts.borderColor === "transparent";
+  const stroke = noStroke ? "none" : (opts.borderColor || "#2563EB");
+  const sw = noStroke ? 0 : Math.max(1, Number(opts.borderWidth ?? 2));
+  const dash = !noStroke && bStyle === "dashed" ? ' stroke-dasharray="6,4"' : !noStroke && bStyle === "dotted" ? ' stroke-dasharray="2,3"' : "";
   const col = opts.color || "#1E3A8A";
   const fsz = Number(opts.fontSize || 13);
   const rot = Number(opts.rotate || 0);
+  const opacity = opts.opacity != null ? Math.max(0.1, Math.min(1, Number(opts.opacity))) : 1;
   const isThumb = Boolean(opts.thumb);
   const showText = !isThumb && opts.showText !== false;
   const lineOnly = ["line", "line_arrow", "line_arrow_both", "elbow_arrow", "curve"].includes(stp);
 
-  const p = isThumb ? 2.5 : sw + 2;
+  // 描边严格贴合外框边缘，避免内缩形成双重外边框
+  const p = isThumb ? 2.5 : Math.max(0.5, sw / 2);
   const iw = Math.max(6, w - p * 2);
   const ih = Math.max(6, h - p * 2);
   const cx = w / 2;
@@ -199,7 +203,9 @@ export function renderDocShapeSvg(opts = {}) {
       ? `<text x="${cx}" y="${cy + fsz * 0.35}" text-anchor="middle" font-size="${fsz}" font-weight="600" fill="${col}">${escSvgText(opts.text)}</text>`
       : "";
   const rotStyle = rot ? `transform:rotate(${rot}deg);` : "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block;max-width:100%;${rotStyle}">${defs}${body}${textSvg}</svg>`;
+  const opStyle = opacity < 1 ? `opacity:${opacity};` : "";
+  const sizeAttr = isThumb ? `width="${w}" height="${h}"` : `class="doc-shape-svg" width="100%" height="100%" preserveAspectRatio="none"`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" ${sizeAttr} viewBox="0 0 ${w} ${h}" style="display:block;width:100%;height:100%;${opStyle}${rotStyle}">${defs}${body}${textSvg}</svg>`;
 }
 
 /** 生成 30 种形状分类可视化宫格 HTML（点击任意图标立即进入鼠标跟踪自由绘制模式） */

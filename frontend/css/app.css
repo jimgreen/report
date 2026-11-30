@@ -546,9 +546,11 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   stroke-linejoin: round;
 }
 .ctx-item:hover:not(:disabled),
-.ctx-sub-wrap:hover > .ctx-item { background: var(--bg-hover); color: var(--accent); }
+.ctx-sub-wrap:hover > .ctx-item,
+.ctx-sub:hover > .ctx-item { background: var(--bg-hover); color: var(--accent); }
 .ctx-item:hover:not(:disabled) .ctx-ico,
-.ctx-sub-wrap:hover > .ctx-item .ctx-ico { color: var(--accent); }
+.ctx-sub-wrap:hover > .ctx-item .ctx-ico,
+.ctx-sub:hover > .ctx-item .ctx-ico { color: var(--accent); }
 .ctx-item.danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
 .ctx-item.danger:hover:not(:disabled) .ctx-ico { color: var(--danger); }
 .ctx-item:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -556,7 +558,8 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 .ctx-arrow { font-size: 11px; color: var(--text-tertiary); margin-left: 4px; }
 .ctx-sep { height: 1px; background: var(--border-subtle); margin: 3px 6px; }
 
-.ctx-sub-wrap { position: relative; width: 100%; }
+.ctx-sub-wrap,
+.ctx-sub { position: relative; width: 100%; }
 .ctx-submenu {
   display: none;
   position: absolute;
@@ -575,8 +578,10 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   gap: 1px;
   z-index: 310;
 }
-.ctx-sub-wrap:hover > .ctx-submenu { display: flex; }
-.ctx-submenu.flip-left { left: auto; right: calc(100% - 2px); }
+.ctx-sub-wrap:hover > .ctx-submenu,
+.ctx-sub:hover > .ctx-submenu { display: flex; }
+.ctx-submenu.flip-left,
+.ctx-sub.flip-left > .ctx-submenu { left: auto; right: calc(100% - 2px); }
 .ctx-submenu.flip-up { top: auto; bottom: -5px; }
 
 /* WPS 列/行右键专属：行内计数插入行（左/右插入 N 列）与双操作并排行（列宽 | 最适合的列宽） */
@@ -4036,11 +4041,119 @@ body.share-mode .topbar-restore-pill {
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--bg-surface) 96%, transparent);
   border: 1px solid var(--border-color);
-  border-radius: 5px 5px 0 0;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.10);
+  border-radius: 3px 3px 0 0;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.10);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.14s ease;
+}
+.doc-stbl-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.doc-stbl-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.doc-stbl-sel-badge {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.doc-stbl-sel-badge:empty {
+  display: none;
+}
+.doc-stbl-wrap {
+  position: relative;
+  width: 100%;
+}
+.doc-stbl-corner-sel {
+  position: absolute;
+  left: -14px;
+  top: -12px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 3px 0 0 3px;
+  background: var(--bg-surface);
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 37;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.doc-atom-block.selected .doc-stbl-corner-sel,
+.doc-stbl-wrap:hover .doc-stbl-corner-sel {
+  opacity: 1;
+  pointer-events: auto;
+}
+.doc-stbl-corner-sel:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+/* 表格行选择热区（每行最左外缘，点击选整行、拖拽选多行） */
+.doc-stbl-row-sel {
+  position: absolute;
+  left: -11px;
+  top: 0;
+  bottom: 0;
+  width: 11px;
+  cursor: e-resize;
+  z-index: 8;
+  user-select: none;
+}
+.doc-stbl-row-sel:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.doc-stbl-row-sel:hover::after {
+  content: "▸";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 9px;
+  color: var(--accent);
+  line-height: 1;
+}
+/* 表格列选择热区（首行正上方外缘，严格避开顶部工具栏不遮挡，点击选整列、拖拽选多列） */
+.doc-stbl-col-sel {
+  position: absolute;
+  left: 2px;
+  right: 5px;
+  top: -12px;
+  height: 12px;
+  cursor: s-resize;
+  z-index: 36;
+  user-select: none;
+}
+.doc-stbl-col-sel:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.doc-stbl-col-sel:hover::after {
+  content: "▾";
+  position: absolute;
+  left: 50%;
+  top: -1px;
+  transform: translateX(-50%);
+  font-size: 9px;
+  color: var(--accent);
+  line-height: 1;
+}
+/* 表格选区高亮（单元格区域 / 整行 / 整列 / 整表） */
+.doc-preview-tbl td.is-stbl-sel {
+  background: color-mix(in srgb, var(--accent) 16%, transparent) !important;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .doc-atom-block.selected .doc-stbl-bar,
 .doc-atom-block:focus-within .doc-stbl-bar {
@@ -4200,7 +4313,8 @@ body.share-mode .topbar-restore-pill {
   align-items: center;
   justify-content: center;
 }
-.doc-shape-svg {
+.doc-shape-svg,
+.doc-shape-card > svg {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -5158,9 +5272,34 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
   border-color: var(--accent) !important;
   box-shadow: 0 0 0 1.5px var(--accent-ring);
 }
-/* 统一文档内图表/图片/报表/形状单边框：外层零内边距、内层无重复边框，边框紧贴对象本体 */
+/* 统一文档内图表/图片/表单/形状单边框：外层零内边距、内层无重复边框，边框紧贴对象本体 */
 .doc-word-surface > .doc-atom-block.is-single-frame-block {
   padding: 0;
+}
+/* 形状与文本框自带实体矢量/框线边框，外层原子容器彻底去边框去阴影，杜绝双外边框 */
+.doc-word-surface > .doc-atom-block.is-shape-block,
+.doc-word-surface > .doc-atom-block.is-shape-block:hover,
+.doc-word-surface > .doc-atom-block.is-shape-block.selected,
+.doc-word-surface > .doc-atom-block.is-shape-block.is-float-front:hover,
+.doc-word-surface > .doc-atom-block.is-shape-block.is-float-front.selected,
+.doc-word-surface > .doc-atom-block.is-textbox-block,
+.doc-word-surface > .doc-atom-block.is-textbox-block:hover,
+.doc-word-surface > .doc-atom-block.is-textbox-block.selected,
+.doc-word-surface > .doc-atom-block.is-textbox-block.is-float-front:hover,
+.doc-word-surface > .doc-atom-block.is-textbox-block.is-float-front.selected {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+}
+.doc-shape-card {
+  overflow: visible;
+}
+.doc-shape-lbl {
+  width: 100%;
+  padding: 4px 8px;
+  box-sizing: border-box;
+  word-break: break-word;
 }
 .doc-word-surface > .doc-atom-block.is-float-front {
   cursor: move;
