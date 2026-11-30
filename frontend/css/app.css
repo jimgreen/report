@@ -431,10 +431,41 @@ table.excel-grid th {
   border-right: 1px solid var(--grid-line); border-bottom: 1px solid var(--grid-line);
   text-align: center; vertical-align: middle; height: 22px; position: relative; box-sizing: border-box;
 }
-table.excel-grid th.col-hdr { position: sticky; top: 0; z-index: 7; cursor: pointer; border-top: 1px solid var(--grid-line); }
-table.excel-grid th.row-hdr { width: 36px; position: sticky; left: 0; z-index: 6; cursor: pointer; border-left: 1px solid var(--grid-line); }
-table.excel-grid th.corner-hdr { width: 36px; position: sticky; top: 0; left: 0; z-index: 9; border-top: 1px solid var(--grid-line); border-left: 1px solid var(--grid-line); }
+table.excel-grid th.col-hdr { position: sticky; top: 0; z-index: 14; cursor: pointer; border-top: 1px solid var(--grid-line); }
+table.excel-grid th.col-hdr.is-frozen-col {
+  z-index: 18;
+  background: color-mix(in srgb, #0284C7 18%, var(--bg-surface));
+  color: #0369A1;
+  box-shadow: inset 0 2px 0 #0284C7;
+}
+table.excel-grid th.row-hdr { width: 36px; position: sticky; left: 0; z-index: 14; cursor: pointer; border-left: 1px solid var(--grid-line); }
+table.excel-grid th.row-hdr.is-frozen-row {
+  z-index: 16;
+  background: color-mix(in srgb, #0284C7 18%, var(--bg-surface));
+  color: #0369A1;
+  box-shadow: inset 2px 0 0 #0284C7;
+}
+table.excel-grid th.corner-hdr { width: 36px; position: sticky; top: 0; left: 0; z-index: 20; border-top: 1px solid var(--grid-line); border-left: 1px solid var(--grid-line); }
 table.excel-grid th.hdr-active { background: color-mix(in srgb, var(--accent) 14%, var(--bg-surface)); color: var(--accent); }
+table.excel-grid th.col-hdr.is-frozen-col.hdr-active,
+table.excel-grid th.row-hdr.is-frozen-row.hdr-active {
+  background: color-mix(in srgb, #0284C7 26%, var(--bg-surface));
+  color: #0369A1;
+}
+table.excel-grid th.freeze-right,
+table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid #0284C7 !important; }
+table.excel-grid th.freeze-bottom,
+table.excel-grid td.grid-cell.freeze-bottom { border-bottom: 2px solid #0284C7 !important; }
+table.excel-grid td.grid-cell.is-frozen-col,
+table.excel-grid td.grid-cell.is-frozen-row {
+  position: sticky;
+  z-index: 12;
+  background-color: color-mix(in srgb, #0284C7 6%, var(--bg-elevated));
+}
+table.excel-grid td.grid-cell.is-frozen-col.is-frozen-row {
+  z-index: 15;
+  background-color: color-mix(in srgb, #0284C7 10%, var(--bg-elevated));
+}
 
 .col-resizer { position: absolute; top: 0; right: -2px; width: 5px; height: 100%; cursor: col-resize; }
 .row-resizer { position: absolute; left: 0; bottom: -2px; width: 100%; height: 5px; cursor: row-resize; }
@@ -469,7 +500,7 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 
 /* ================= 类 Excel 右键上下文菜单（支持紧凑二级级联子菜单） ================= */
 .ctx-menu {
-  position: fixed; z-index: 300; min-width: 204px; max-width: 268px;
+  position: fixed; z-index: 310; min-width: 204px; max-width: 268px;
   overflow: visible;
   background: var(--bg-surface); border: 1px solid var(--border-color);
   border-radius: 9px;
@@ -684,7 +715,7 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 /* WPS 风格联动悬浮迷你格式工具条 */
 .rpt-ctx-mini {
   position: fixed;
-  z-index: 301;
+  z-index: 300;
   width: 326px;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
@@ -2183,7 +2214,8 @@ tr.sticky-row td.sticky-col { z-index: 5; }
 
 .rpt-grid-stage {
   position: relative;
-  display: inline-block;
+  display: block;
+  width: max-content;
   min-width: 100%;
 }
 .rpt-grid-stage table.sheet-table {
@@ -2494,6 +2526,11 @@ td.has-cell-widget {
   flex-direction: column;
   overflow: hidden;
   background: var(--bg-surface);
+}
+.cell-widget-wrap.is-all-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 9999px rgba(37, 99, 235, 0.10);
 }
 .cell-widget-canvas-host {
   flex: 1;
@@ -5322,8 +5359,8 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
 /* 报表网格右下角拖拽增行 / 增列 / 同时增行增列手柄与实时预览虚线框 */
 .rpt-grid-table-wrap {
   position: relative;
-  display: inline-block;
-  vertical-align: top;
+  display: block;
+  width: max-content;
 }
 .rpt-grid-expand-handle {
   position: absolute;

@@ -1424,10 +1424,58 @@ async function bootstrap() {
     } catch (err) { showToast(err.message, "danger"); }
   }
 
-  // 全局捕获阶段拦截 Ctrl+S / Cmd+S：无论焦点在表格单元格编辑态、文本框还是输入框，均优先保存当前模板，绝不弹出浏览器保存网页对话框
+  // 全局捕获阶段拦截 Ctrl+S / Cmd+S（保存模板）与 F5（编辑器页面从数据库刷新模板，未保存修改弹窗确认）
+  const handleEditorF5Refresh = (editor, tplName) => {
+    if (!editor) return;
+    if (!editor.hasUnsavedChanges?.()) {
+      editor.reloadFromDb?.();
+      return;
+    }
+    const safeName = String(tplName || "当前模板").replace(/</g, "&lt;");
+    openModal(
+      "刷新模板确认",
+      `<p style="margin:0;line-height:1.6;">当前模板「<b>${safeName}</b>」存在未保存修改，从数据库刷新将覆盖本地改动。</p>`,
+      `<button type="button" class="btn" id="mdlF5Cancel">取消</button>
+       <button type="button" class="btn btn-danger" id="mdlF5Discard">不保存直接刷新</button>
+       <button type="button" class="btn btn-primary" id="mdlF5SaveReload">保存并刷新</button>`
+    );
+    document.getElementById("mdlF5Cancel")?.focus();
+    document.getElementById("mdlF5Cancel")?.addEventListener("click", closeModal);
+    document.getElementById("mdlF5Discard")?.addEventListener("click", async () => {
+      closeModal();
+      await editor.reloadFromDb?.();
+    });
+    document.getElementById("mdlF5SaveReload")?.addEventListener("click", async () => {
+      closeModal();
+      const ok = await editor.save?.();
+      if (ok !== false) await editor.reloadFromDb?.();
+    });
+  };
+
   window.addEventListener(
     "keydown",
     (e) => {
+      // 纯 F5：编辑器页面从数据库刷新当前模板，不触发浏览器整页刷新（Ctrl+F5 / Shift+F5 仍保留强刷）
+      if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+        if (state.activeView === "docDesigner" && docDesigner.currentDoc) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleEditorF5Refresh(docDesigner, docDesigner.currentDoc.name);
+          return;
+        }
+        if (state.activeView === "reportDesigner" && reportDesigner.report) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleEditorF5Refresh(reportDesigner, reportDesigner.report.name);
+          return;
+        }
+        if (state.activeView === "biDesigner" && biDesigner.dashboard) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleEditorF5Refresh(biDesigner, biDesigner.dashboard.name);
+          return;
+        }
+      }
       if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "s") return;
       if (state.activeView === "docDesigner" && docDesigner.currentDoc) {
         e.preventDefault();

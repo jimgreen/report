@@ -485,6 +485,11 @@ export class ReportDesigner {
         this._editCellComment(this.normSel.r1, this.normSel.c1);
       } else if (e.key === "Delete" || e.key === "Backspace") {
         if (document.activeElement?.isContentEditable) return;
+        if (this._allSheetSelected) {
+          e.preventDefault();
+          this.clearSelection("all");
+          return;
+        }
         const vp = document.getElementById("rptGridViewport");
         const selCard = vp?.querySelector(".widget-overlay-card.selected[data-rw-idx]");
         if (selCard && this.sheet && Array.isArray(this.sheet.charts)) {
@@ -503,9 +508,11 @@ export class ReportDesigner {
         this.clearSelection("value");
       } else if (e.key === "Enter" || e.key === "F2") {
         e.preventDefault();
+        this._clearAllSheetSelectedFlag();
         this.startInlineEdit(this.sel.r1, this.sel.c1, null);
       } else if (e.key === "Tab") {
         e.preventDefault();
+        this._clearAllSheetSelectedFlag();
         const maxC = (this.sheet.cols || 10) - 1;
         const nc = Math.max(0, Math.min(maxC, this.sel.c1 + (e.shiftKey ? -1 : 1)));
         this.extraSelections = [];
@@ -515,9 +522,11 @@ export class ReportDesigner {
         this.renderInspector();
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && !e.isComposing) {
         e.preventDefault();
+        this._clearAllSheetSelectedFlag();
         this.startInlineEdit(this.sel.r1, this.sel.c1, e.key);
       } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
         e.preventDefault();
+        this._clearAllSheetSelectedFlag();
         const maxR = (this.sheet.rows || 14) - 1;
         const maxC = (this.sheet.cols || 10) - 1;
         const dr = e.key === "ArrowUp" ? -1 : (e.key === "ArrowDown" ? 1 : 0);
@@ -674,15 +683,36 @@ export class ReportDesigner {
         };
       }
       this.activeSheetIdx = 0;
+      this._allSheetSelected = false;
       this.sel = { r1: 0, c1: 0, r2: 0, c2: 0 };
       this.undoStack = [];
       this.redoStack = [];
       document.getElementById("rptSelector").value = String(this.report.id);
       document.getElementById("rptNameInput").value = this.report.name;
       this.renderAll();
+      this._captureSavedSnapshot();
     } catch (err) {
       showToast(err.message, "danger");
     }
+  }
+
+  _captureSavedSnapshot() {
+    if (!this.report) { this._savedSnapshot = ""; return; }
+    this._savedSnapshot = JSON.stringify({ name: this.report.name || "", config: this.report.config || {} });
+  }
+
+  hasUnsavedChanges() {
+    if (!this.report) return false;
+    if (document.querySelector(".grid-inline-editor")) return true;
+    const curName = document.getElementById("rptNameInput")?.value ?? this.report.name ?? "";
+    const curSnap = JSON.stringify({ name: curName, config: this.report.config || {} });
+    return Boolean(this._savedSnapshot) && curSnap !== this._savedSnapshot;
+  }
+
+  async reloadFromDb() {
+    if (!this.report) return;
+    await this.loadReport(this.report.id);
+    showToast("已从数据库刷新表单模板", "ok");
   }
 
   renderAll() {
@@ -1094,6 +1124,8 @@ export class ReportDesigner {
 
     list.forEach(({ host, idx, ch }) => {
       if (!document.body.contains(host)) return;
+      const wrap = host.closest(".cell-widget-wrap");
+      if (wrap) wrap.classList.toggle("is-all-selected", Boolean(this._allSheetSelected));
       this._paintReportWidget(host, ch, idx);
 
       // 绑定 ResizeObserver：无论拖拽列宽、行高、右键设尺寸还是缩放，控件都随单元格自动缩放重绘
@@ -1355,11 +1387,14 @@ export class ReportDesigner {
     stage.querySelectorAll(".widget-overlay-card, .float-back-handle, .rpt-fb-resize-e, .rpt-fb-resize-s, .rpt-fb-resize-se").forEach((n) => n.remove());
     const zoom = this.zoom || 1;
 
-    // 点击空白网格时取消所有浮动对象选中态
+    // 点击空白网格或单张浮动对象时取消全选标记，点击空白网格同时取消所有浮动对象选中态
     if (!stage.dataset.ovDeselBound) {
       stage.dataset.ovDeselBound = "1";
       stage.addEventListener("mousedown", (ev) => {
-        if (!ev.target.closest(".widget-overlay-card, .float-back-handle, .rpt-fb-resize-e, .rpt-fb-resize-s, .rpt-fb-resize-se")) {
+        if (!ev.target.closest("th.corner-hdr")) {
+          this._clearAllSheetSelectedFlag();
+        }
+        if (!ev.target.closest(".widget-overlay-card, .float-back-handle, .rpt-fb-resize-e, .rpt-fb-resize-s, .rpt-fb-resize-se, th.corner-hdr")) {
           stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
         }
       });
@@ -1372,8 +1407,9 @@ export class ReportDesigner {
       const x = Number(ch.x ?? 60);
       const y = Number(ch.y ?? 48);
       const isCleanObj = ["image", "textbox", "stamp", "shape"].includes(ch.type);
+      const isSelNow = Boolean(this._allSheetSelected || (this._pendingSelectWidgetId && ch.id === this._pendingSelectWidgetId));
       const card = document.createElement("div");
-      card.className = `widget-overlay-card mode-${mode}${isCleanObj ? " is-clean-object" : ""}${ch.type === "textbox" ? " is-textbox-obj" : ""}${this._pendingSelectWidgetId && ch.id === this._pendingSelectWidgetId ? " selected" : ""}`;
+      card.className = `widget-overlay-card mode-${mode}${isCleanObj ? " is-clean-object" : ""}${ch.type === "textbox" ? " is-textbox-obj" : ""}${isSelNow ? " selected" : ""}`;
       if (this._pendingSelectWidgetId && ch.id === this._pendingSelectWidgetId) {
         this._pendingSelectWidgetId = null;
       }
@@ -1690,15 +1726,39 @@ export class ReportDesigner {
 
   /* ==================== 全选、全对象富剪贴板、格式刷与行列结构编辑 ==================== */
 
-  /** 全选当前工作表（覆盖全部单元格、合并单元格及表内全部嵌入/浮动图表与图片控件） */
+  /** 退出全选整表态并同步清除全选视觉高亮 */
+  _clearAllSheetSelectedFlag() {
+    if (!this._allSheetSelected) return;
+    this._allSheetSelected = false;
+    const vp = document.getElementById("rptGridViewport");
+    vp?.querySelectorAll(".cell-widget-wrap.is-all-selected").forEach((el) => el.classList.remove("is-all-selected"));
+  }
+
+  /** 将表单全选视觉高亮同步到全部内嵌对象与全部非嵌入悬浮/沉底对象 */
+  _syncAllSheetVisualSelection() {
+    const vp = document.getElementById("rptGridViewport");
+    if (!vp) return;
+    const on = Boolean(this._allSheetSelected);
+    vp.querySelectorAll(".cell-widget-wrap").forEach((el) => el.classList.toggle("is-all-selected", on));
+    if (on) {
+      vp.querySelectorAll(".widget-overlay-card, .float-back-handle").forEach((el) => el.classList.add("selected"));
+    }
+  }
+
+  /** 全选当前工作表（覆盖全部单元格、合并单元格及表内全部嵌入/非嵌入悬浮沉底对象） */
   selectAllSheet() {
     if (!this.sheet) return;
     const maxR = Math.max(0, (this.sheet.rows || 14) - 1);
     const maxC = Math.max(0, (this.sheet.cols || 10) - 1);
+    this.extraSelections = [];
     this.sel = { r1: 0, c1: 0, r2: maxR, c2: maxC };
+    this._allSheetSelected = true;
     this.renderGrid();
+    this._syncAllSheetVisualSelection();
     this.syncSelectionUI();
     this.renderInspector();
+    const objCnt = (this.sheet.charts || []).length;
+    showToast(objCnt ? `已全选当前表单全部单元格与 ${objCnt} 个对象` : "已全选当前表单", "info");
   }
 
   /** 按目标粘贴行列偏移自动重写公式中的相对单元格引用（如 =SUM(B2:B5) 右移一列变为 =SUM(C2:C5)） */
@@ -1831,13 +1891,13 @@ export class ReportDesigner {
     };
   }
 
-  /** 获取当前选中的悬浮/沉底图表、图片、文本框、印章等对象 */
+  /** 获取当前单选的悬浮/沉底图表、图片、文本框、印章等对象（全选整表态时返回 null 以走全表复制粘贴） */
   _getSelectedReportWidget() {
-    if (!this.sheet || !Array.isArray(this.sheet.charts)) return null;
+    if (!this.sheet || !Array.isArray(this.sheet.charts) || this._allSheetSelected) return null;
     const vp = document.getElementById("rptGridViewport");
-    const selCard = vp?.querySelector(".widget-overlay-card.selected[data-rw-idx], .float-back-handle.selected[data-rw-idx]");
-    if (!selCard) return null;
-    const idx = Number(selCard.dataset.rwIdx);
+    const selCards = vp ? [...vp.querySelectorAll(".widget-overlay-card.selected[data-rw-idx], .float-back-handle.selected[data-rw-idx]")] : [];
+    if (selCards.length !== 1) return null;
+    const idx = Number(selCards[0].dataset.rwIdx);
     if (idx < 0 || idx >= this.sheet.charts.length) return null;
     return { ch: this.sheet.charts[idx], idx };
   }
@@ -2500,7 +2560,8 @@ export class ReportDesigner {
   clearSelection(mode = "value") {
     if (!this.sheet || !this.sheet.cells) return;
     this.snapshot();
-    for (const box of this._allSelections()) {
+    const boxes = this._allSelections();
+    for (const box of boxes) {
       for (let r = box.r1; r <= box.r2; r++) {
         for (let c = box.c1; c <= box.c2; c++) {
           const key = `${r},${c}`;
@@ -2510,6 +2571,21 @@ export class ReportDesigner {
           else if (mode === "style") cell.style = {};
           else delete this.sheet.cells[key];
         }
+      }
+    }
+    if (mode !== "style" && Array.isArray(this.sheet.charts)) {
+      if (this._allSheetSelected) {
+        this.sheet.charts = [];
+        if (mode === "all") this.sheet.merges = [];
+        this._allSheetSelected = false;
+      } else {
+        this.sheet.charts = this.sheet.charts.filter((ch) => {
+          const isInline = !ch.layoutMode || ch.layoutMode === "inline";
+          if (!isInline || ch.cellRow == null || ch.cellCol == null) return true;
+          const cr = Number(ch.cellRow);
+          const cc = Number(ch.cellCol);
+          return !boxes.some((b) => cr >= b.r1 && cr <= b.r2 && cc >= b.c1 && cc <= b.c2);
+        });
       }
     }
     this.renderAll();
@@ -4187,12 +4263,12 @@ export class ReportDesigner {
           case "multiSort": this._openMultiSortModal(); break;
           case "freezeTopRow":
             this.snapshot();
-            this.sheet.freeze = { row: 1, col: 0 };
+            this.sheet.freeze = { row: 1, col: (this.sheet.freeze || {}).col || 0 };
             this.renderGrid(); this.syncSelectionUI();
             break;
           case "freezeFirstCol":
             this.snapshot();
-            this.sheet.freeze = { row: 0, col: 1 };
+            this.sheet.freeze = { row: (this.sheet.freeze || {}).row || 0, col: 1 };
             this.renderGrid(); this.syncSelectionUI();
             break;
           case "dedup": this._deduplicateSelection(); break;
@@ -4465,9 +4541,10 @@ export class ReportDesigner {
     const miniW = mini.offsetWidth || 326;
     const miniH = mini.offsetHeight || 92;
     const mLeft = Math.min(window.innerWidth - miniW - 8, Math.max(6, menuLeft));
-    let mTop = menuTop + menuH + 6;
-    if (mTop + miniH + 8 > window.innerHeight) {
-      mTop = Math.max(6, menuTop - miniH - 6);
+    // 优先停靠在主菜单正上方（对齐 Excel/WPS，避免与向下展开的二级子菜单重叠）；顶部空间不足时再落至下方
+    let mTop = menuTop - miniH - 6;
+    if (mTop < 8) {
+      mTop = Math.min(window.innerHeight - miniH - 8, menuTop + menuH + 6);
     }
     mini.style.left = `${mLeft}px`;
     mini.style.top = `${mTop}px`;
@@ -5648,16 +5725,26 @@ export class ReportDesigner {
       }
     });
 
-    let colgroupHtml = '<col style="width:36px;">';
-    let totalGridW = 36;
-    let colHead = '<th class="corner-hdr" title="全选工作表 (Ctrl+A)" style="cursor:pointer;font-size:10px;color:var(--text-tertiary);">◢</th>';
+    const ROW_HDR_W = 36;
+    const COL_HDR_H = 22;
+    let colgroupHtml = `<col style="width:${ROW_HDR_W}px;">`;
+    let totalGridW = ROW_HDR_W;
+    const colLefts = [];
     for (let c = 0; c < cols; c++) {
+      colLefts[c] = totalGridW;
       const w = Number(colWidths[String(c)] || 100);
       totalGridW += w;
       colgroupHtml += `<col data-col-idx="${c}" style="width:${w}px;">`;
+    }
+    let colHead = '<th class="corner-hdr" title="全选工作表 (Ctrl+A)" style="cursor:pointer;font-size:10px;color:var(--text-tertiary);">◢</th>';
+    for (let c = 0; c < cols; c++) {
+      const w = Number(colWidths[String(c)] || 100);
       const act = c >= cMin && c <= cMax ? " hdr-active" : "";
+      const isFzCol = freeze.col > 0 && c < freeze.col;
+      const fzColCls = `${isFzCol ? " is-frozen-col" : ""}${freeze.col > 0 && c === freeze.col - 1 ? " freeze-right" : ""}`;
+      const fzColStyle = isFzCol ? `left:${colLefts[c]}px;` : "";
       const hidTag = hiddenColSet.has(c) ? `<span style="color:var(--warn);font-size:9px;margin-left:2px;">隐</span>` : "";
-      colHead += `<th class="col-hdr mono${act}" style="width:${w}px;${hiddenColSet.has(c) ? "opacity:0.55;" : ""}" data-col="${c}">${colToLetters(c)}${hidTag}<span class="col-resizer" data-resize-col="${c}"></span></th>`;
+      colHead += `<th class="col-hdr mono${act}${fzColCls}" style="width:${w}px;${fzColStyle}${hiddenColSet.has(c) ? "opacity:0.55;" : ""}" data-col="${c}">${colToLetters(c)}${hidTag}<span class="col-resizer" data-resize-col="${c}"></span></th>`;
     }
 
     // 计算行折叠分组（rowGroups）与列头自动筛选（autoFilter）需要隐藏的行
@@ -5687,15 +5774,27 @@ export class ReportDesigner {
       }
     }
 
+    // 预计算每一行的精确顶偏移（含列头高度，用于冻结行 sticky top 像素级锁定）
+    const rowTops = [];
+    let cumRowTop = COL_HDR_H;
+    for (let r = 0; r < rows; r++) {
+      rowTops[r] = cumRowTop;
+      const isRowCollapsedPre = collapsedRowSet.has(r) || afHiddenRowSet.has(r);
+      if (!isRowCollapsedPre) cumRowTop += Number(rowHeights[String(r)] || 26);
+    }
+
     let bodyHtml = "";
     for (let r = 0; r < rows; r++) {
       const isRowCollapsed = collapsedRowSet.has(r) || afHiddenRowSet.has(r);
       const rh = Number(rowHeights[String(r)] || 26);
       const rAct = r >= rMin && r <= rMax ? " hdr-active" : "";
+      const isFzRow = freeze.row > 0 && r < freeze.row;
+      const fzRowCls = `${isFzRow ? " is-frozen-row" : ""}${freeze.row > 0 && r === freeze.row - 1 ? " freeze-bottom" : ""}`;
+      const fzRowStyle = isFzRow ? `top:${rowTops[r]}px;` : "";
       const hidRowTag = hiddenRowSet.has(r) ? `<span style="color:var(--warn);font-size:9px;">隐</span>` : "";
       const rgInfo = rgToggleMap.get(r);
       const rgBtn = rgInfo ? `<button type="button" class="rpt-rg-toggle" data-rg-toggle="${rgInfo.idx}" title="${rgInfo.collapsed ? "展开行组" : "折叠行组"}">${rgInfo.collapsed ? "+" : "−"}</button>` : "";
-      let rowCells = `<th class="row-hdr mono${rAct}" style="${hiddenRowSet.has(r) ? "opacity:0.55;" : ""}" data-row="${r}">${rgBtn}${r + 1}${hidRowTag}<span class="row-resizer" data-resize-row="${r}"></span></th>`;
+      let rowCells = `<th class="row-hdr mono${rAct}${fzRowCls}" style="${fzRowStyle}${hiddenRowSet.has(r) ? "opacity:0.55;" : ""}" data-row="${r}">${rgBtn}${r + 1}${hidRowTag}<span class="row-resizer" data-resize-row="${r}"></span></th>`;
       for (let c = 0; c < cols; c++) {
         const key = `${r},${c}`;
         if (covered.has(key)) continue;
@@ -5723,6 +5822,10 @@ export class ReportDesigner {
         // 仅在单元格真实右/底边界恰巧落在打印分界线时绘制虚线，避免跨越合并错位
         if (endC === breakCol) cls.push("page-break-right");
         if (endR === breakRow) cls.push("page-break-bottom");
+        const isCellFzRow = freeze.row > 0 && r < freeze.row && endR < freeze.row;
+        const isCellFzCol = freeze.col > 0 && c < freeze.col && endC < freeze.col;
+        if (isCellFzRow) cls.push("is-frozen-row");
+        if (isCellFzCol) cls.push("is-frozen-col");
         if (freeze.row > 0 && endR === freeze.row - 1) cls.push("freeze-bottom");
         if (freeze.col > 0 && endC === freeze.col - 1) cls.push("freeze-right");
         if (paBox && r >= paBox.r1 && r <= paBox.r2 && c >= paBox.c1 && c <= paBox.c2) {
@@ -5733,6 +5836,8 @@ export class ReportDesigner {
         }
 
         const css = [];
+        if (isCellFzRow) css.push(`top:${rowTops[r]}px`);
+        if (isCellFzCol) css.push(`left:${colLefts[c]}px`);
         if (st.bold) css.push("font-weight:700");
         if (st.italic) css.push("font-style:italic");
         if (st.fontFamily) css.push(`font-family:${st.fontFamily}`);
@@ -5836,7 +5941,7 @@ export class ReportDesigner {
       bodyHtml += `<tr class="${pbSet.has(r) ? "rpt-page-break-row" : ""}" style="height:${rh}px;${isRowCollapsed ? "display:none;" : ""}">${rowCells}</tr>`;
     }
 
-    const zoomCss = this.zoom && this.zoom !== 1 ? ` style="transform:scale(${this.zoom});transform-origin:top left;"` : "";
+    const zoomCss = this.zoom && this.zoom !== 1 ? ` style="zoom:${this.zoom};"` : "";
     vp.classList.toggle("rpt-eyecare", Boolean(this.eyeCareMode));
     vp.classList.toggle("rpt-pb-preview", Boolean(this.pageBreakPreviewMode));
     vp.innerHTML = `<div class="rpt-grid-stage ${hasBackWidget ? "has-back-widget" : ""}"${zoomCss}><div class="rpt-grid-table-wrap"><table class="excel-grid sheet-table" style="width:${totalGridW}px;"><colgroup>${colgroupHtml}</colgroup><thead><tr>${colHead}</tr></thead><tbody>${bodyHtml}</tbody></table><div class="rpt-grid-expand-handle" id="rptGridExpandHandle" title="向下拖拽增行 · 向右拖拽增列 · 向右下同时增行增列"></div></div></div>`;
@@ -5978,6 +6083,7 @@ export class ReportDesigner {
     // 单元格框选、格式刷应用与右键菜单（右键在已有选区内保持原选区不丢选）
     vp.querySelectorAll("td.grid-cell").forEach((td) => {
       td.addEventListener("mousedown", (e) => {
+        if (e.button === 0) this._clearAllSheetSelectedFlag();
         const r = Number(td.dataset.r);
         const c = Number(td.dataset.c);
         if (e.button === 2) {
@@ -7903,17 +8009,18 @@ export class ReportDesigner {
         else if (act === "sortModal") this._openMultiSortModal();
         else if (act === "freezeTopRow") {
           this.snapshot();
-          this.sheet.freeze = { row: 1, col: 0 };
+          this.sheet.freeze = { row: 1, col: (this.sheet.freeze || {}).col || 0 };
           this.renderGrid(); this.syncSelectionUI();
           showToast("已冻结首行", "ok");
         } else if (act === "freezeFirstCol") {
           this.snapshot();
-          this.sheet.freeze = { row: 0, col: 1 };
+          this.sheet.freeze = { row: (this.sheet.freeze || {}).row || 0, col: 1 };
           this.renderGrid(); this.syncSelectionUI();
           showToast("已冻结首列", "ok");
         } else if (act === "freezeCur") {
           this.snapshot();
-          this.sheet.freeze = { row: r1, col: c1 };
+          const prevF = this.sheet.freeze || { row: 0, col: 0 };
+          this.sheet.freeze = { row: r1 > 0 ? r1 : prevF.row || 0, col: c1 > 0 ? c1 : prevF.col || 0 };
           this.renderGrid(); this.syncSelectionUI();
           showToast(`已冻结至 ${toA1(r1, c1)}`, "ok");
         } else if (act === "unfreezeAll") {
@@ -9859,7 +9966,7 @@ export class ReportDesigner {
   }
 
   async save() {
-    if (!this.report) return;
+    if (!this.report) return false;
     // 保存前先提交当前正在编辑的单元格内联输入框或公式栏，避免点击「保存」按钮漏掉最后一个单元格修改
     const inlineEd = document.querySelector(".grid-inline-editor");
     if (inlineEd) {
@@ -9876,10 +9983,13 @@ export class ReportDesigner {
         config: this.report.config,
       });
       this.report = updated;
+      this._captureSavedSnapshot();
       showToast(t("msg.saved"), "ok");
       await this.ctx.onSaved();
+      return true;
     } catch (err) {
       showToast(err.message, "danger");
+      return false;
     }
   }
 }

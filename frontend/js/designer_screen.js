@@ -86,17 +86,39 @@ export class BiDesigner {
     this.renderAll();
   }
 
+  selectAllWidgets() {
+    if (!this.dashboard) return;
+    const vis = this.widgets.filter((w) => w.visible !== false);
+    this.multiSelected.clear();
+    vis.forEach((w) => this.multiSelected.add(w.id));
+    this.selectedId = vis.length ? vis[vis.length - 1].id : null;
+    this.renderCanvas();
+    this.renderLayers();
+    this.renderInspector();
+    if (vis.length) showToast(`已全选当前大屏全部 ${vis.length} 个元素`, "info");
+  }
+
   duplicateSelected() {
-    const w = this.selectedWidget;
-    if (!w) return;
+    const ids = new Set();
+    if (this.multiSelected.size) this.multiSelected.forEach((id) => ids.add(id));
+    if (this.selectedId) ids.add(this.selectedId);
+    const list = this.widgets.filter((w) => ids.has(w.id));
+    if (!list.length) return;
     this.snapshot();
-    const copy = JSON.parse(JSON.stringify(w));
-    copy.id = `w_${Date.now().toString(36)}`;
-    copy.x += 20;
-    copy.y += 20;
-    copy.zIndex = Math.max(...this.widgets.map((x) => x.zIndex || 1), 1) + 1;
-    this.widgets.push(copy);
-    this.selectedId = copy.id;
+    let maxZ = Math.max(...this.widgets.map((x) => x.zIndex || 1), 1);
+    const newIds = [];
+    list.forEach((w, i) => {
+      const copy = JSON.parse(JSON.stringify(w));
+      copy.id = `w_${Date.now().toString(36)}_${i}_${Math.random().toString(36).slice(2, 4)}`;
+      copy.x = (copy.x || 0) + 20;
+      copy.y = (copy.y || 0) + 20;
+      copy.zIndex = ++maxZ;
+      this.widgets.push(copy);
+      newIds.push(copy.id);
+    });
+    this.multiSelected.clear();
+    if (newIds.length > 1) newIds.forEach((id) => this.multiSelected.add(id));
+    this.selectedId = newIds[newIds.length - 1];
     this.renderAll();
   }
 
@@ -250,7 +272,11 @@ export class BiDesigner {
       const tag = (document.activeElement && document.activeElement.tagName) || "";
       if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.activeElement?.isContentEditable) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); this.undo(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        this.selectAllWidgets();
+      }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); this.undo(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); this.redo(); }
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace") && (this.selectedWidget || this.multiSelected.size)) {
         const targetIds = new Set();
@@ -291,13 +317,20 @@ export class BiDesigner {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") { e.preventDefault(); this.duplicateSelected(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); this.save(); }
       else if (e.key === "Escape") { this._hideBiContextMenu(); }
-      else if (this.selectedWidget && !this.selectedWidget.locked && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+      else if ((this.selectedWidget || this.multiSelected.size) && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+        const moveIds = new Set();
+        if (this.multiSelected.size) this.multiSelected.forEach((id) => moveIds.add(id));
+        if (this.selectedId) moveIds.add(this.selectedId);
+        const movables = this.widgets.filter((w) => moveIds.has(w.id) && !w.locked);
+        if (!movables.length) return;
         e.preventDefault();
         const step = e.shiftKey ? 1 : 10;
-        if (e.key === "ArrowUp") this.selectedWidget.y = Math.max(0, this.selectedWidget.y - step);
-        if (e.key === "ArrowDown") this.selectedWidget.y += step;
-        if (e.key === "ArrowLeft") this.selectedWidget.x = Math.max(0, this.selectedWidget.x - step);
-        if (e.key === "ArrowRight") this.selectedWidget.x += step;
+        movables.forEach((w) => {
+          if (e.key === "ArrowUp") w.y = Math.max(0, w.y - step);
+          if (e.key === "ArrowDown") w.y += step;
+          if (e.key === "ArrowLeft") w.x = Math.max(0, w.x - step);
+          if (e.key === "ArrowRight") w.x += step;
+        });
         this.renderCanvas();
         this.renderInspector();
       }
@@ -502,9 +535,28 @@ export class BiDesigner {
       document.getElementById("biSelector").value = String(this.dashboard.id);
       document.getElementById("biNameInput").value = this.dashboard.name;
       await this.refreshData();
+      this._captureSavedSnapshot();
     } catch (err) {
       showToast(err.message, "danger");
     }
+  }
+
+  _captureSavedSnapshot() {
+    if (!this.dashboard) { this._savedSnapshot = ""; return; }
+    this._savedSnapshot = JSON.stringify({ name: this.dashboard.name || "", config: this.dashboard.config || {} });
+  }
+
+  hasUnsavedChanges() {
+    if (!this.dashboard) return false;
+    const curName = document.getElementById("biNameInput")?.value ?? this.dashboard.name ?? "";
+    const curSnap = JSON.stringify({ name: curName, config: this.dashboard.config || {} });
+    return Boolean(this._savedSnapshot) && curSnap !== this._savedSnapshot;
+  }
+
+  async reloadFromDb() {
+    if (!this.dashboard) return;
+    await this.loadDashboard(this.dashboard.id);
+    showToast("已从数据库刷新大屏模板", "ok");
   }
 
   async refreshData() {
@@ -1103,7 +1155,7 @@ export class BiDesigner {
     box.innerHTML = this.widgets
       .map(
         (w) => `
-      <div class="layer-item ${w.id === this.selectedId ? "active" : ""}" data-wid="${w.id}">
+      <div class="layer-item ${w.id === this.selectedId || this.multiSelected.has(w.id) ? "active" : ""}" data-wid="${w.id}">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:${w.visible === false ? 0.45 : 1};" title="${w.title || w.type}">${w.title || w.type}</span>
         <span class="row-actions">
           <button class="btn btn-xs btn-ghost" data-w-lock="${w.id}" title="Lock">${w.locked ? "🔒" : "○"}</button>
@@ -1118,6 +1170,7 @@ export class BiDesigner {
     box.querySelectorAll(".layer-item").forEach((item) => {
       item.addEventListener("click", (e) => {
         if (e.target.closest("button")) return;
+        this.multiSelected.clear();
         this.selectedId = item.dataset.wid;
         this.renderCanvas();
         this.renderLayers();
@@ -1394,7 +1447,7 @@ export class BiDesigner {
   }
 
   async save() {
-    if (!this.dashboard) return;
+    if (!this.dashboard) return false;
     try {
       const updated = await api.updateDashboard(this.dashboard.id, {
         name: this.dashboard.name,
@@ -1404,10 +1457,13 @@ export class BiDesigner {
         config: this.dashboard.config,
       });
       this.dashboard = updated;
+      this._captureSavedSnapshot();
       showToast(t("msg.saved"), "ok");
       await this.ctx.onSaved();
+      return true;
     } catch (err) {
       showToast(err.message, "danger");
+      return false;
     }
   }
 }

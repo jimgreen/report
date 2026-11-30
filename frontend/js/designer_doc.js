@@ -696,6 +696,27 @@ export class DocDesigner {
     const nameInp = document.getElementById("docNameInput");
     if (nameInp) nameInp.value = doc.name;
     this.renderAll();
+    this._captureSavedSnapshot();
+  }
+
+  _captureSavedSnapshot() {
+    if (!this.currentDoc || !this.config) { this._savedSnapshot = ""; return; }
+    const name = document.getElementById("docNameInput")?.value.trim() || this.currentDoc.name || "";
+    this._savedSnapshot = JSON.stringify({ name, config: this.config });
+  }
+
+  hasUnsavedChanges() {
+    if (!this.currentDoc || !this.config) return false;
+    this._flushAllDomEditsToModel();
+    const name = document.getElementById("docNameInput")?.value.trim() || this.currentDoc.name || "";
+    const curSnap = JSON.stringify({ name, config: this.config });
+    return Boolean(this._savedSnapshot) && curSnap !== this._savedSnapshot;
+  }
+
+  async reloadFromDb() {
+    if (!this.currentDoc) return;
+    await this.loadDocument(this.currentDoc.id);
+    showToast("已从数据库刷新文档模板", "ok");
   }
 
   _normalizeConfig(raw) {
@@ -5660,7 +5681,7 @@ export class DocDesigner {
   }
 
   async save() {
-    if (!this.currentDoc || !this.config) return;
+    if (!this.currentDoc || !this.config) return false;
     this._flushAllDomEditsToModel();
     const name = document.getElementById("docNameInput")?.value.trim() || this.currentDoc.name;
     try {
@@ -5672,12 +5693,14 @@ export class DocDesigner {
         config: this.config,
       });
       this.currentDoc = updated;
+      this._captureSavedSnapshot();
       await this.reloadLists();
       const sel = document.getElementById("docSelector");
       if (sel) sel.value = String(updated.id);
       showToast(t("msg.saved"), "ok");
       this.onSaved?.();
-    } catch (err) { showToast(err.message, "danger"); }
+      return true;
+    } catch (err) { showToast(err.message, "danger"); return false; }
   }
 
   _renderSelector() {
