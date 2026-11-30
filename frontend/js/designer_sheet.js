@@ -509,6 +509,9 @@ export class SheetDesigner {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
         this.selectAllSheet();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        this._flashFillColumn();
       } else if ((e.ctrlKey || e.metaKey) && e.key === "1") {
         e.preventDefault();
         this._openCellFormatModal();
@@ -4246,6 +4249,7 @@ export class SheetDesigner {
         },
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
+        { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         {
           ico: "table",
           label: "分组、分页与冻结",
@@ -4293,6 +4297,7 @@ export class SheetDesigner {
         },
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
+        { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         {
           ico: "table",
           label: "排序、拆表与冻结",
@@ -4401,6 +4406,7 @@ export class SheetDesigner {
         { ico: "link", id: "openHyperlink", label: "超链接(H)...", kbd: "Ctrl+K" },
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
+        { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         {
           ico: "size",
           label: "行高与列宽",
@@ -4698,6 +4704,7 @@ export class SheetDesigner {
           case "exportSelPng": this._exportSelectionAsPng(); break;
           case "toggleAutoFilter": this._toggleAutoFilter(); break;
           case "openCellFormat": this._openCellFormatModal(); break;
+          case "openRichText": this._openCellRichTextModal(r1, c1); break;
           case "openHyperlink": this._openHyperlinkModal(); break;
           case "insRowColor":
             this.snapshot();
@@ -4955,6 +4962,7 @@ export class SheetDesigner {
     if (!this.sheet.cells) this.sheet.cells = {};
     const key = `${r},${c}`;
     const existing = this.sheet.cells[key] || { value: "", style: {} };
+    if (existing.value !== value) delete existing.richHtml;
     existing.value = value;
     this.sheet.cells[key] = existing;
   }
@@ -5031,13 +5039,14 @@ export class SheetDesigner {
     this.syncSelectionUI();
   }
 
-  /** 解析当前公式中的所有单元格/区域引用并高亮对应的彩色边框 */
+  /** 解析当前公式中的所有单元格/区域引用并高亮对应的彩色边框（含右下角可拖拽改范围手柄） */
   _clearFormulaRefHighlights() {
     const vp = document.getElementById("rptGridViewport");
     if (!vp) return;
     vp.querySelectorAll("td.grid-cell").forEach((td) => {
       for (let i = 0; i < 5; i++) td.classList.remove(`formula-ref-${i}`);
     });
+    vp.querySelectorAll(".rpt-fref-box").forEach((el) => el.remove());
   }
 
   _applyFormulaRefHighlights(formulaStr) {
@@ -5046,16 +5055,20 @@ export class SheetDesigner {
     if (!s.startsWith("=") || !this.sheet) return;
     const vp = document.getElementById("rptGridViewport");
     if (!vp) return;
+    const stage = vp.querySelector(".rpt-grid-stage");
+    const palette = ["#2563EB", "#DC2626", "#7C3AED", "#059669", "#D97706"];
     const re = /(?<![A-Za-z0-9_!])(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)/gi;
     const refs = [];
     let m;
     while ((m = re.exec(s)) !== null) {
-      const tok = m[1].replace(/\$/g, "").toUpperCase();
-      if (!refs.includes(tok)) refs.push(tok);
+      const rawTok = m[1];
+      const tok = rawTok.replace(/\$/g, "").toUpperCase();
+      if (!refs.some((x) => x.tok === tok)) refs.push({ rawTok, tok, start: m.index, end: m.index + rawTok.length });
     }
-    refs.forEach((tok, idx) => {
+    refs.forEach((entry, idx) => {
       const cls = `formula-ref-${idx % 5}`;
-      const [p1s, p2s] = tok.split(":");
+      const colHex = palette[idx % palette.length];
+      const [p1s, p2s] = entry.tok.split(":");
       const a = fromA1(p1s);
       const b = p2s ? fromA1(p2s) : a;
       if (!a || !b) return;
@@ -5065,6 +5078,74 @@ export class SheetDesigner {
         for (let cc = c1; cc <= c2; cc++) {
           vp.querySelector(`td.grid-cell[data-r="${rr}"][data-c="${cc}"]`)?.classList.add(cls);
         }
+      }
+      // 在网格上叠加精确彩框 + 右下角拖动手柄，直接拖拽即可扩展/收缩公式引用区域
+      const tlTd = vp.querySelector(`td.grid-cell[data-r="${r1}"][data-c="${c1}"]`);
+      const brTd = vp.querySelector(`td.grid-cell[data-r="${r2}"][data-c="${c2}"]`);
+      if (stage && tlTd && brTd) {
+        const sRect = stage.getBoundingClientRect();
+        const z = this.zoom || 1;
+        const tRect = tlTd.getBoundingClientRect();
+        const bRect = brTd.getBoundingClientRect();
+        const box = document.createElement("div");
+        box.className = "rpt-fref-box";
+        box.style.borderColor = colHex;
+        box.style.left = `${Math.round((tRect.left - sRect.left) / z)}px`;
+        box.style.top = `${Math.round((tRect.top - sRect.top) / z)}px`;
+        box.style.width = `${Math.max(12, Math.round((bRect.right - tRect.left) / z))}px`;
+        box.style.height = `${Math.max(12, Math.round((bRect.bottom - tRect.top) / z))}px`;
+        const hdl = document.createElement("div");
+        hdl.className = "rpt-fref-handle";
+        hdl.style.background = colHex;
+        hdl.title = "拖拽调整公式引用区域";
+        hdl.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this._formulaPicking = true;
+          const actInput = (this._activeFormulaInput && document.body.contains(this._activeFormulaInput))
+            ? this._activeFormulaInput
+            : document.getElementById("rptFormulaInput");
+          let curToken = entry.rawTok;
+          const onMove = (mv) => {
+            const under = document.elementFromPoint(mv.clientX, mv.clientY)?.closest?.("td.grid-cell");
+            if (!under || !actInput) return;
+            const hr = Number(under.dataset.r);
+            const hc = Number(under.dataset.c);
+            const nr1 = Math.min(r1, hr), nr2 = Math.max(r1, hr);
+            const nc1 = Math.min(c1, hc), nc2 = Math.max(c1, hc);
+            const nextTok = nr1 === nr2 && nc1 === nc2 ? toA1(nr1, nc1) : `${toA1(nr1, nc1)}:${toA1(nr2, nc2)}`;
+            if (nextTok === curToken) return;
+            const valNow = String(actInput.value || "");
+            const pos = valNow.toUpperCase().indexOf(curToken.toUpperCase());
+            if (pos >= 0) {
+              const updated = valNow.slice(0, pos) + nextTok + valNow.slice(pos + curToken.length);
+              curToken = nextTok;
+              actInput.value = updated;
+              const fBar = document.getElementById("rptFormulaInput");
+              if (fBar && fBar !== actInput) fBar.value = updated;
+              this._writeFormulaToOrigin(updated);
+              const nrBr = vp.querySelector(`td.grid-cell[data-r="${nr2}"][data-c="${nc2}"]`);
+              const nrTl = vp.querySelector(`td.grid-cell[data-r="${nr1}"][data-c="${nc1}"]`);
+              if (nrTl && nrBr) {
+                const rA = nrTl.getBoundingClientRect(), rB = nrBr.getBoundingClientRect();
+                box.style.left = `${Math.round((rA.left - sRect.left) / z)}px`;
+                box.style.top = `${Math.round((rA.top - sRect.top) / z)}px`;
+                box.style.width = `${Math.max(12, Math.round((rB.right - rA.left) / z))}px`;
+                box.style.height = `${Math.max(12, Math.round((rB.bottom - rA.top) / z))}px`;
+              }
+            }
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            this._formulaPicking = false;
+            if (actInput) this._applyFormulaRefHighlights(actInput.value);
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+        box.appendChild(hdl);
+        stage.appendChild(box);
       }
     });
   }
@@ -5830,31 +5911,358 @@ export class SheetDesigner {
     return null;
   }
 
-  /** 设计态实时匹配条件格式规则（对静态数字格即时染色预览） */
+  /** 清洗单元格局部富文本 HTML，仅保留安全内联格式标签 */
+  _sanitizeCellRichHtml(raw) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = String(raw || "");
+    const allow = new Set(["B", "STRONG", "I", "EM", "U", "S", "STRIKE", "SPAN", "SUP", "SUB", "BR", "FONT"]);
+    const walk = (node) => {
+      [...node.childNodes].forEach((ch) => {
+        if (ch.nodeType === 3) return;
+        if (ch.nodeType !== 1) { ch.remove(); return; }
+        if (!allow.has(ch.tagName)) {
+          while (ch.firstChild) node.insertBefore(ch.firstChild, ch);
+          ch.remove();
+          return;
+        }
+        [...ch.attributes].forEach((attr) => {
+          const nm = attr.name.toLowerCase();
+          if (nm === "style") {
+            const safeStyle = attr.value
+              .split(";")
+              .map((p) => p.trim())
+              .filter((p) => /^(color|background-color|background|font-weight|font-style|text-decoration|font-size)\s*:/i.test(p))
+              .join(";");
+            if (safeStyle) ch.setAttribute("style", safeStyle);
+            else ch.removeAttribute("style");
+          } else if (ch.tagName === "FONT" && nm === "color" && /^#[0-9a-f]{3,6}$/i.test(attr.value.trim())) {
+            // allow
+          } else {
+            ch.removeAttribute(attr.name);
+          }
+        });
+        walk(ch);
+      });
+    };
+    walk(tmp);
+    return tmp.innerHTML;
+  }
+
+  /** 单元格局部富文本编辑器（支持同格内部分文字加粗/斜体/标红/标蓝/荧光高亮/上下标） */
+  _openCellRichTextModal(r, c) {
+    if (!this.sheet) return;
+    if (this._isCellProtectedLocked(r, c)) {
+      showToast("当前单元格处于保护锁定状态", "info");
+      return;
+    }
+    const cell = this.getCell(r, c);
+    const old = document.getElementById("rptRichCellModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptRichCellModal";
+    mask.className = "modal-backdrop open";
+    const initHtml = cell.richHtml || String(cell.value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+    mask.innerHTML = `<div class="modal-card" style="width:460px;max-width:94vw;">
+      <div class="modal-head"><h3>局部富文本编辑 · ${toA1(r, c)}</h3><button type="button" class="btn btn-xs btn-ghost" id="rcClose">✕</button></div>
+      <div class="modal-body" style="display:grid;gap:8px;">
+        <div style="display:flex;flex-wrap:wrap;gap:4px;">
+          <button type="button" class="btn btn-xs" data-rc-cmd="bold" style="font-weight:700;">B</button>
+          <button type="button" class="btn btn-xs" data-rc-cmd="italic" style="font-style:italic;">I</button>
+          <button type="button" class="btn btn-xs" data-rc-cmd="underline" style="text-decoration:underline;">U</button>
+          <button type="button" class="btn btn-xs" data-rc-cmd="strikeThrough" style="text-decoration:line-through;">S</button>
+          <button type="button" class="btn btn-xs" data-rc-cmd="superscript">X²</button>
+          <button type="button" class="btn btn-xs" data-rc-cmd="subscript">X₂</button>
+          <button type="button" class="btn btn-xs" data-rc-color="#DC2626" style="color:#DC2626;font-weight:700;">红字</button>
+          <button type="button" class="btn btn-xs" data-rc-color="#2563EB" style="color:#2563EB;font-weight:700;">蓝字</button>
+          <button type="button" class="btn btn-xs" data-rc-color="#15803D" style="color:#15803D;font-weight:700;">绿字</button>
+          <button type="button" class="btn btn-xs" data-rc-bg="#FEF08A" style="background:#FEF08A;color:#854D0E;">黄底</button>
+          <button type="button" class="btn btn-xs" data-rc-cmd="removeFormat">清格式</button>
+        </div>
+        <div id="rcEditor" contenteditable="true" style="min-height:92px;max-height:220px;overflow:auto;padding:8px 10px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-surface);font-size:13px;line-height:1.5;outline:none;">${initHtml}</div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-xs" id="rcClearRich">还原纯文本</button>
+        <button type="button" class="btn btn-xs" id="rcCancel">取消</button>
+        <button type="button" class="btn btn-xs btn-primary" id="rcOk">确定应用</button>
+      </div>
+    </div>`;
+    document.body.appendChild(mask);
+    const ed = mask.querySelector("#rcEditor");
+    ed?.focus();
+    mask.querySelectorAll("[data-rc-cmd]").forEach((b) => {
+      b.onmousedown = (e) => e.preventDefault();
+      b.onclick = () => document.execCommand(b.dataset.rcCmd, false, null);
+    });
+    mask.querySelectorAll("[data-rc-color]").forEach((b) => {
+      b.onmousedown = (e) => e.preventDefault();
+      b.onclick = () => document.execCommand("foreColor", false, b.dataset.rcColor);
+    });
+    mask.querySelectorAll("[data-rc-bg]").forEach((b) => {
+      b.onmousedown = (e) => e.preventDefault();
+      b.onclick = () => { if (!document.execCommand("hiliteColor", false, b.dataset.rcBg)) document.execCommand("backColor", false, b.dataset.rcBg); };
+    });
+    const close = () => mask.remove();
+    mask.querySelector("#rcClose").onclick = close;
+    mask.querySelector("#rcCancel").onclick = close;
+    mask.querySelector("#rcClearRich").onclick = () => {
+      this.snapshot();
+      const target = this.getCell(r, c);
+      delete target.richHtml;
+      this.renderGrid();
+      close();
+      showToast("已还原为纯文本", "info");
+    };
+    mask.querySelector("#rcOk").onclick = () => {
+      this.snapshot();
+      const cleanHtml = this._sanitizeCellRichHtml(ed.innerHTML);
+      const plain = (ed.innerText || "").replace(/\r/g, "").replace(/\n$/, "");
+      this.sheet.cells = this.sheet.cells || {};
+      const target = this.sheet.cells[`${r},${c}`] || { value: "", style: {} };
+      target.value = plain;
+      if (/<(b|strong|i|em|u|s|strike|span|sup|sub|font)\b/i.test(cleanHtml)) {
+        target.richHtml = cleanHtml;
+      } else {
+        delete target.richHtml;
+      }
+      this.sheet.cells[`${r},${c}`] = target;
+      this.renderGrid();
+      this.syncSelectionUI();
+      close();
+      showToast("已保存单元格局部富文本", "ok");
+    };
+  }
+
+  /** Excel 同款 Ctrl+E 智能填充（Flash Fill）：按样例格对比左侧相邻列自动推断规律并批量填充整列 */
+  _flashFillColumn() {
+    if (!this.sheet) return;
+    const { r1, c1 } = this.normSel;
+    if (c1 <= 0) {
+      showToast("智能填充 (Ctrl+E) 需放在源数据列右侧，先在第一行填入样例后再按 Ctrl+E", "info");
+      return;
+    }
+    const rows = this.sheet.rows || 14;
+    const getV = (rr, cc) => String((this.sheet.cells || {})[`${rr},${cc}`]?.value ?? "").trim();
+    // 找当前格或上方最近的非空样例行
+    let sampleR = -1;
+    for (let rr = r1; rr >= 0; rr--) {
+      if (getV(rr, c1)) { sampleR = rr; break; }
+    }
+    if (sampleR < 0) {
+      showToast("请先在目标列填入 1 条样例（例如提取左侧编码前缀或拼接相邻列）再按 Ctrl+E", "info");
+      return;
+    }
+    const ex = getV(sampleR, c1);
+    const src1 = getV(sampleR, c1 - 1);
+    const src2 = c1 >= 2 ? getV(sampleR, c1 - 2) : "";
+    if (!src1) {
+      showToast("左侧相邻列样例行为空，无法推断规律", "info");
+      return;
+    }
+
+    let transform = null;
+    let desc = "";
+    // 1. 识别分隔符提取（如 "A-001" -> "A" 或 "001"）
+    for (const sep of ["-", "_", "/", " ", ":", "：", "（", "("]) {
+      const parts = src1.split(sep);
+      if (parts.length >= 2) {
+        const idx = parts.findIndex((p) => p.trim() === ex);
+        if (idx >= 0) {
+          transform = (a) => (a.split(sep)[idx] ?? "").trim();
+          desc = `按 "${sep}" 提取第 ${idx + 1} 段`;
+          break;
+        }
+      }
+    }
+    // 2. 识别左侧两列拼接（src2 + sep + src1 或 src1 + sep + src2）
+    if (!transform && src2) {
+      for (const sep of ["", "-", " ", "_", "/", "·"]) {
+        if (`${src2}${sep}${src1}` === ex) {
+          transform = (a, b) => `${b}${sep}${a}`;
+          desc = `拼接 ${colToLetters(c1 - 2)} 与 ${colToLetters(c1 - 1)} 列`;
+          break;
+        }
+        if (`${src1}${sep}${src2}` === ex) {
+          transform = (a, b) => `${a}${sep}${b}`;
+          desc = `拼接 ${colToLetters(c1 - 1)} 与 ${colToLetters(c1 - 2)} 列`;
+          break;
+        }
+      }
+    }
+    // 3. 识别大小写转换
+    if (!transform && ex === src1.toUpperCase() && ex !== src1) {
+      transform = (a) => a.toUpperCase();
+      desc = "转为全大写";
+    } else if (!transform && ex === src1.toLowerCase() && ex !== src1) {
+      transform = (a) => a.toLowerCase();
+      desc = "转为全小写";
+    }
+    // 4. 识别定长前缀/后缀提取或前后缀包裹
+    if (!transform && src1.startsWith(ex) && ex.length > 0 && ex.length < src1.length) {
+      const len = ex.length;
+      transform = (a) => a.slice(0, len);
+      desc = `提取前 ${len} 位`;
+    } else if (!transform && src1.endsWith(ex) && ex.length > 0 && ex.length < src1.length) {
+      const len = ex.length;
+      transform = (a) => a.slice(-len);
+      desc = `提取后 ${len} 位`;
+    } else if (!transform && ex.includes(src1)) {
+      const pIdx = ex.indexOf(src1);
+      const pfx = ex.slice(0, pIdx);
+      const sfx = ex.slice(pIdx + src1.length);
+      transform = (a) => `${pfx}${a}${sfx}`;
+      desc = "添加固定前后缀";
+    }
+
+    if (!transform) {
+      showToast("未能从当前样例推断出确定规律（支持分隔符拆分、两列拼接、前后缀提取/包裹与大小写）", "info");
+      return;
+    }
+
+    this.snapshot();
+    let filled = 0;
+    for (let rr = sampleR + 1; rr < rows; rr++) {
+      const a = getV(rr, c1 - 1);
+      const b = c1 >= 2 ? getV(rr, c1 - 2) : "";
+      if (!a) break;
+      if (this._isCellProtectedLocked(rr, c1)) continue;
+      this.setCellValue(rr, c1, transform(a, b));
+      filled++;
+    }
+    this.renderGrid();
+    this.syncSelectionUI();
+    showToast(`智能填充完成：${desc}（共填充 ${filled} 行）`, "ok");
+  }
+
+  /** 条件格式可视化规则管理器（查看/新增公式条件/上下排序/单条启停/删除） */
+  _openCondFormatManagerModal() {
+    if (!this.sheet) return;
+    this.sheet.conditionalFormats = this.sheet.conditionalFormats || [];
+    const old = document.getElementById("rptCfMgrModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptCfMgrModal";
+    mask.className = "modal-backdrop open";
+    const { r1, c1, r2, c2 } = this.normSel;
+    const defRange = `${toA1(r1, c1)}:${toA1(r2, c2)}`;
+
+    const renderBody = () => {
+      const rules = this.sheet.conditionalFormats;
+      const listHtml = rules.length
+        ? rules.map((cf, i) => `
+          <div style="display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:5px;background:var(--bg-surface);opacity:${cf.disabled ? 0.5 : 1};">
+            <input type="checkbox" data-cfm-en="${i}" ${cf.disabled ? "" : "checked"} title="启用/停用" />
+            <span class="mono" style="font-size:11.5px;min-width:68px;color:var(--accent);">${cf.range || ""}</span>
+            <span style="flex:1;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${cf.op || cf.operator || ">"} <b>${String(cf.value ?? "").replace(/</g, "&lt;")}</b></span>
+            <span style="width:18px;height:14px;border-radius:3px;border:1px solid var(--border-color);background:${cf.bg || "transparent"};color:${cf.color || "inherit"};font-size:10px;text-align:center;">A</span>
+            <button type="button" class="btn btn-xs btn-ghost" data-cfm-up="${i}" ${i === 0 ? "disabled" : ""} title="上移优先级">↑</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-cfm-dn="${i}" ${i === rules.length - 1 ? "disabled" : ""} title="下移优先级">↓</button>
+            <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-cfm-del="${i}" title="删除">✕</button>
+          </div>`).join("")
+        : `<div class="empty-tip" style="padding:12px 0;">暂无条件格式规则</div>`;
+      mask.innerHTML = `<div class="modal-card" style="width:560px;max-width:95vw;">
+        <div class="modal-head"><h3>条件格式规则管理器</h3><button type="button" class="btn btn-xs btn-ghost" id="cfmClose">✕</button></div>
+        <div class="modal-body" style="display:grid;gap:10px;">
+          <div style="display:grid;gap:5px;max-height:210px;overflow:auto;">${listHtml}</div>
+          <div style="border-top:1px solid var(--border-subtle);padding-top:8px;display:grid;grid-template-columns:86px 96px 1fr 44px 44px auto;gap:5px;align-items:center;">
+            <input class="ctrl-input mono" id="cfmRange" value="${defRange}" placeholder="A1:C10" />
+            <select class="ctrl-select" id="cfmOp">
+              <option value=">">大于 (&gt;)</option>
+              <option value=">=">大于等于 (&gt;=)</option>
+              <option value="<">小于 (&lt;)</option>
+              <option value="<=">小于等于 (&lt;=)</option>
+              <option value="=">等于 (=)</option>
+              <option value="contains">包含文本</option>
+              <option value="formula">自定义公式</option>
+            </select>
+            <input class="ctrl-input mono" id="cfmVal" placeholder="100 或 =C2>D2" />
+            <input type="color" id="cfmBg" value="#DCFCE7" title="底色" style="width:40px;height:24px;border:1px solid var(--border-color);" />
+            <input type="color" id="cfmFg" value="#15803D" title="字色" style="width:40px;height:24px;border:1px solid var(--border-color);" />
+            <button type="button" class="btn btn-xs btn-primary" id="cfmAdd">+ 添加</button>
+          </div>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn btn-xs btn-primary" id="cfmDone">完成</button></div>
+      </div>`;
+
+      mask.querySelector("#cfmClose").onclick = () => mask.remove();
+      mask.querySelector("#cfmDone").onclick = () => mask.remove();
+      mask.querySelectorAll("[data-cfm-en]").forEach((cb) => {
+        cb.onchange = () => { this.snapshot(); rules[Number(cb.dataset.cfmEn)].disabled = !cb.checked; this.renderGrid(); renderBody(); };
+      });
+      mask.querySelectorAll("[data-cfm-up]").forEach((b) => {
+        b.onclick = () => {
+          const i = Number(b.dataset.cfmUp);
+          if (i <= 0) return;
+          this.snapshot();
+          [rules[i - 1], rules[i]] = [rules[i], rules[i - 1]];
+          this.renderGrid(); renderBody();
+        };
+      });
+      mask.querySelectorAll("[data-cfm-dn]").forEach((b) => {
+        b.onclick = () => {
+          const i = Number(b.dataset.cfmDn);
+          if (i >= rules.length - 1) return;
+          this.snapshot();
+          [rules[i], rules[i + 1]] = [rules[i + 1], rules[i]];
+          this.renderGrid(); renderBody();
+        };
+      });
+      mask.querySelectorAll("[data-cfm-del]").forEach((b) => {
+        b.onclick = () => { this.snapshot(); rules.splice(Number(b.dataset.cfmDel), 1); this.renderGrid(); this.renderInspector(); renderBody(); };
+      });
+      mask.querySelector("#cfmAdd").onclick = () => {
+        const range = (mask.querySelector("#cfmRange")?.value || defRange).trim().toUpperCase();
+        const op = mask.querySelector("#cfmOp")?.value || ">";
+        const value = (mask.querySelector("#cfmVal")?.value || "").trim();
+        if (!value) { showToast("请输入阈值或公式条件", "info"); return; }
+        this.snapshot();
+        rules.push({ range, op, value, bg: mask.querySelector("#cfmBg")?.value || "#DCFCE7", color: mask.querySelector("#cfmFg")?.value || "#15803D" });
+        this.renderGrid();
+        this.renderInspector();
+        renderBody();
+      };
+    };
+    document.body.appendChild(mask);
+    renderBody();
+  }
+
+  /** 设计态实时匹配条件格式规则（支持数值比较、文本包含、单条启停与自定义公式条件如 =C2>D2） */
   _matchCondFormatDesign(r, c, rawVal) {
     const rules = this.sheet?.conditionalFormats || [];
     if (!rules.length) return null;
     const s = String(rawVal ?? "").trim();
-    if (!s || s.startsWith("#{")) return null;
+    if (s.startsWith("#{")) return null;
     const vn = Number(s.replace(/[,¥$￥%\s]/g, ""));
     for (const cf of rules) {
-      if (!cf.range) continue;
+      if (cf.disabled || !cf.range) continue;
       const [p1s, p2s] = String(cf.range).toUpperCase().split(":");
       const a = fromA1(p1s);
       const b = p2s ? fromA1(p2s) : a;
       if (!a || !b) continue;
-      if (r < Math.min(a.r, b.r) || r > Math.max(a.r, b.r) || c < Math.min(a.c, b.c) || c > Math.max(a.c, b.c)) continue;
+      const rMin = Math.min(a.r, b.r), rMax = Math.max(a.r, b.r);
+      const cMin = Math.min(a.c, b.c), cMax = Math.max(a.c, b.c);
+      if (r < rMin || r > rMax || c < cMin || c > cMax) continue;
       const op = String(cf.operator || cf.op || "").toLowerCase();
-      const tn = Number(cf.value);
       let ok = false;
-      if (op === "contains") ok = s.includes(String(cf.value ?? ""));
-      else if (Number.isFinite(vn) && Number.isFinite(tn)) {
-        if (op === "gt" || op === ">") ok = vn > tn;
-        else if (op === "gte" || op === ">=") ok = vn >= tn;
-        else if (op === "lt" || op === "<") ok = vn < tn;
-        else if (op === "lte" || op === "<=") ok = vn <= tn;
-        else if (op === "eq" || op === "=") ok = vn === tn;
-        else if (op === "neq" || op === "!=") ok = vn !== tn;
+      if (op === "formula") {
+        const rawExpr = String(cf.value || "").trim();
+        const expr = rawExpr.startsWith("=") ? rawExpr : `=${rawExpr}`;
+        const shifted = this._shiftFormulaRefs(expr, r - rMin, c - cMin);
+        const res = this._evalDesignStaticFormula(shifted);
+        ok = res === true || res === "TRUE" || (typeof res === "number" && res !== 0);
+      } else if (!s) {
+        continue;
+      } else if (op === "contains") {
+        ok = s.includes(String(cf.value ?? ""));
+      } else {
+        const tn = Number(cf.value);
+        if (Number.isFinite(vn) && Number.isFinite(tn)) {
+          if (op === "gt" || op === ">") ok = vn > tn;
+          else if (op === "gte" || op === ">=") ok = vn >= tn;
+          else if (op === "lt" || op === "<") ok = vn < tn;
+          else if (op === "lte" || op === "<=") ok = vn <= tn;
+          else if (op === "eq" || op === "=") ok = vn === tn;
+          else if (op === "neq" || op === "!=") ok = vn !== tn;
+        }
       }
       if (ok) return { bg: cf.bg || "", color: cf.color || "" };
     }
@@ -6301,7 +6709,9 @@ export class SheetDesigner {
           </div>`;
           rowCells += `<td class="${cls.join(" ")}" data-r="${r}" data-c="${c}"${spanAttrs} style="${css.join(";")}">${cwHtml}${handleHtml}</td>`;
         } else {
-          let innerTxt = dispStr.replace(/</g, "&lt;").replace(/\n/g, "<br>");
+          let innerTxt = (!isExpr && cell.richHtml)
+            ? this._sanitizeCellRichHtml(cell.richHtml)
+            : dispStr.replace(/</g, "&lt;").replace(/\n/g, "<br>");
           if (["90", "45", "-45"].includes(String(st.textRotate || ""))) {
             innerTxt = `<span style="display:inline-block;transform:rotate(${-Number(st.textRotate)}deg);">${innerTxt}</span>`;
           }
@@ -8358,6 +8768,7 @@ export class SheetDesigner {
         <button type="button" class="rib-pop-item" data-rpop-act="fillDown">向下填充 (Ctrl+D)</button>
         <button type="button" class="rib-pop-item" data-rpop-act="fillRight">向右填充 (Ctrl+R)</button>
         <button type="button" class="rib-pop-item" data-rpop-act="fillSeries">等差序列填充...</button>
+        <button type="button" class="rib-pop-item" style="border-top:1px solid var(--border-subtle);margin-top:2px;color:var(--accent);" data-rpop-act="flashFill">智能填充 (Ctrl+E)</button>
       </div>`;
     } else if (kind === "sort") {
       html = `<div class="rib-pop-list">
@@ -8427,7 +8838,8 @@ export class SheetDesigner {
         <button type="button" class="rib-pop-item" data-rpop-cf="databar">当前列数据条 (DataBar)</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="colorscale">当前列三色阶热力图 (红-黄-绿)</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="iconset">当前列红黄绿图标集</button>
-        <button type="button" class="rib-pop-item" style="border-top:1px solid var(--border-subtle);margin-top:2px;color:var(--danger);" data-rpop-cf="clear_vis">清除选区数据条/色阶/图标集</button>
+        <button type="button" class="rib-pop-item" style="border-top:1px solid var(--border-subtle);margin-top:2px;color:var(--accent);" data-rpop-cf="manage">管理条件格式规则 (含公式条件)...</button>
+        <button type="button" class="rib-pop-item" style="color:var(--danger);" data-rpop-cf="clear_vis">清除选区数据条/色阶/图标集</button>
       </div>`;
     } else if (kind === "tblstyle") {
       html = `<div class="rib-pop-list">
@@ -8548,6 +8960,7 @@ export class SheetDesigner {
         if (cf === "databar") this.applyStyle({ dataBar: true });
         else if (cf === "colorscale") this.applyStyle({ colorScale: true });
         else if (cf === "iconset") this.applyStyle({ iconSet: true });
+        else if (cf === "manage") this._openCondFormatManagerModal();
         else if (cf === "clear_vis") this.applyStyle({ dataBar: false, colorScale: false, iconSet: false });
         else {
           this.snapshot();
@@ -8662,6 +9075,7 @@ export class SheetDesigner {
         } else if (act === "fillDown") this._fillDownShortcut();
         else if (act === "fillRight") this._fillRightShortcut();
         else if (act === "fillSeries") this._fillArithmeticSeries();
+        else if (act === "flashFill") this._flashFillColumn();
         else if (act === "sortAsc") this.sortSelection(true, false);
         else if (act === "sortDesc") this.sortSelection(false, false);
         else if (act === "sortAscHdr") this.sortSelection(true, true);

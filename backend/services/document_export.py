@@ -531,8 +531,10 @@ def _ooxml_table_element(columns: list[str], rows: list[list[str]]) -> ET.Elemen
             f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "4", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": "CBD5E1"
         })
 
-    # 表头行
+    # 表头行（默认开启跨页重复表头 w:tblHeader）
     tr_h = ET.SubElement(tbl, f"{W_PREFIX}tr")
+    tr_h_pr = ET.SubElement(tr_h, f"{W_PREFIX}trPr")
+    ET.SubElement(tr_h_pr, f"{W_PREFIX}tblHeader")
     for col in columns:
         tc = ET.SubElement(tr_h, f"{W_PREFIX}tc")
         tc_pr = ET.SubElement(tc, f"{W_PREFIX}tcPr")
@@ -625,8 +627,20 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
         for c in range(cols_cnt):
             ET.SubElement(tbl_grid, f"{W_PREFIX}gridCol", {f"{W_PREFIX}w": str(col_w_dxa.get(c, 1650))})
 
+    repeat_header = bool(grid.get("repeatHeader", True))
+    raw_rh = grid.get("rowHeights") if isinstance(grid.get("rowHeights"), dict) else {}
     for r in range(rows_cnt):
         tr = ET.SubElement(tbl, f"{W_PREFIX}tr")
+        rh_px = raw_rh.get(str(r))
+        if (r == 0 and repeat_header) or rh_px:
+            tr_pr = ET.SubElement(tr, f"{W_PREFIX}trPr")
+            if r == 0 and repeat_header:
+                ET.SubElement(tr_pr, f"{W_PREFIX}tblHeader")
+            if rh_px:
+                try:
+                    ET.SubElement(tr_pr, f"{W_PREFIX}trHeight", {f"{W_PREFIX}val": str(max(240, int(round(float(rh_px) * 15)))), f"{W_PREFIX}hRule": "atLeast"})
+                except Exception:
+                    pass
         for c in range(cols_cnt):
             if (r, c) in h_skip:
                 continue

@@ -1515,9 +1515,72 @@ async function bootstrap() {
     }
   });
 
+  /** 三端统一快捷键速查浮层（Ctrl+/ 或顶栏 ? 按钮唤起） */
+  function openShortcutCheatSheet() {
+    const view = state.activeView;
+    const isSheet = view === "sheetDesigner";
+    const isScreen = view === "screenDesigner";
+    const title = isSheet ? "表单设计器 · 快捷键速查" : isScreen ? "大屏设计器 · 快捷键速查" : "文档设计器 · 快捷键速查";
+    const rows = isSheet
+      ? [
+          ["保存模板", "Ctrl + S"],
+          ["从数据库刷新模板", "F5"],
+          ["撤销 / 重做", "Ctrl + Z / Y"],
+          ["全选单元格与全部对象", "Ctrl + A"],
+          ["单元格内换行", "Alt + Enter"],
+          ["智能填充 (Flash Fill)", "Ctrl + E"],
+          ["切换显示公式原文", "Ctrl + ~"],
+          ["公式引用绝对/相对锁定", "F4"],
+          ["设置单元格格式", "Ctrl + 1"],
+          ["查找与替换", "Ctrl + F"],
+          ["悬浮对象微调 (10px / 1px)", "方向键 / Shift+方向键"],
+          ["拖拽取消吸附", "Alt + 拖拽"],
+        ]
+      : isScreen
+      ? [
+          ["保存大屏模板", "Ctrl + S"],
+          ["从数据库刷新模板", "F5"],
+          ["撤销 / 重做", "Ctrl + Z / Y"],
+          ["全选可见组件", "Ctrl + A"],
+          ["组件成组 / 解组", "Ctrl + G / Ctrl + Shift + G"],
+          ["空白处套索框选", "左键直接拖拽"],
+          ["平移画布", "Space + 拖拽 / 中键"],
+          ["滚轮缩放画布", "鼠标滚轮"],
+          ["就地复刻组件", "Ctrl + D"],
+          ["复制 / 剪切 / 粘贴", "Ctrl + C / X / V"],
+          ["组件位置微调 (10px / 1px)", "方向键 / Shift+方向键"],
+          ["取消菜单或样式刷", "Esc"],
+        ]
+      : [
+          ["保存文档模板", "Ctrl + S"],
+          ["从数据库刷新模板", "F5"],
+          ["撤销 / 重做", "Ctrl + Z / Y"],
+          ["全选文档 / 表格格内全选", "Ctrl + A"],
+          ["加粗 / 斜体 / 下划线", "Ctrl + B / I / U"],
+          ["查找与正则替换", "Ctrl + F"],
+          ["行首自动转标题", "# ~ #### + 空格"],
+          ["行首自动转列表", "1. / - + 空格"],
+          ["自动插入水平分隔线", "--- + Enter"],
+          ["表格跳格 / 末格自动增行", "Tab / Shift + Tab"],
+          ["取消格式刷 / 浮窗", "Esc"],
+          ["跨端复制粘贴对象", "Ctrl + C / V"],
+        ];
+    const html = `<div class="kbd-sheet-grid">${rows
+      .map(([lbl, k]) => `<div class="kbd-sheet-row"><span>${lbl}</span><span class="kbd-pill">${k}</span></div>`)
+      .join("")}</div>`;
+    openModal(title, html);
+  }
+  document.getElementById("btnKbdHelp")?.addEventListener("click", () => openShortcutCheatSheet());
+
   window.addEventListener(
     "keydown",
     (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "/" || e.code === "Slash")) {
+        e.preventDefault();
+        e.stopPropagation();
+        openShortcutCheatSheet();
+        return;
+      }
       // 纯 F5：编辑器页面从数据库刷新当前模板，不触发浏览器整页刷新（Ctrl+F5 / Shift+F5 仍保留强刷）
       if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
         if (state.activeView === "docDesigner" && docDesigner.currentDoc) {

@@ -957,10 +957,19 @@ export class DocDesigner {
         <button type="button" class="rib-pop-item" data-pop-pbdr="clear" style="border-top:1px solid var(--border-subtle);margin-top:2px;">清除边框与底纹</button>
       </div>`;
     } else if (kind === "styleSets") {
+      let customSets = [];
+      try { customSets = JSON.parse(localStorage.getItem("report_doc_custom_stylesets") || "[]"); } catch { customSets = []; }
+      const customHtml = customSets.map((cs, ci) =>
+        `<button type="button" class="rib-pop-item" data-pop-sset="custom:${ci}"><span>★ ${esc(cs.name)}</span></button>`
+      ).join("");
+      const autoNumOn = Boolean(this.config?.page?.autoHeadingNumber);
       html = `<div class="rib-pop-list">
         <button type="button" class="rib-pop-item" data-pop-sset="gov">标准公文（仿宋三号 · 2em首行缩进）</button>
         <button type="button" class="rib-pop-item" data-pop-sset="biz">现代商务（微软雅黑 · 紧凑蓝标题）</button>
         <button type="button" class="rib-pop-item" data-pop-sset="academic">学术论文（宋体小四 · 1.5倍行距）</button>
+        ${customHtml}
+        <button type="button" class="rib-pop-item" style="border-top:1px solid var(--border-subtle);margin-top:2px;color:var(--accent);" data-pop-sset="__save_custom">+ 保存当前文档样式为自定义集...</button>
+        <button type="button" class="rib-pop-item ${autoNumOn ? "active" : ""}" data-pop-sset="__toggle_autonum">${autoNumOn ? "✓ 关闭" : "开启"}多级标题自动编号 (1 / 1.1 / 1.1.1)</button>
       </div>`;
     } else if (kind === "wordart") {
       const waItems = [
@@ -1849,7 +1858,7 @@ export class DocDesigner {
       const frag = range.extractContents();
       const holder = document.createElement("div");
       holder.appendChild(frag);
-      holder.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer").forEach((n) => n.remove());
+      holder.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer, .doc-stbl-row-resizer").forEach((n) => n.remove());
       const plain = htmlToPlainText(sanitizeInlineRichNode(holder));
       const lines = plain.split("\n");
       const outFrag = document.createDocumentFragment();
@@ -2050,7 +2059,7 @@ export class DocDesigner {
     } else {
       const frag = range.extractContents();
       // 剔除意外带入的热区节点
-      frag.querySelectorAll?.(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer").forEach((n) => n.remove());
+      frag.querySelectorAll?.(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer, .doc-stbl-row-resizer").forEach((n) => n.remove());
       stripConflictingDescendantStyles(frag);
       const span = document.createElement("span");
       applyStyleProps(span);
@@ -2398,6 +2407,7 @@ export class DocDesigner {
         item("autoFit", "根据窗口自动调整"),
         sep,
         item("toggleHeaderRow", "首行标题底纹开关"),
+        item("toggleRepeatHeader", g.repeatHeader !== false ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
       ].join("")),
       sub("文字与边框底纹", [
         item("bold", "加粗 / 取消加粗"),
@@ -2827,6 +2837,9 @@ export class DocDesigner {
       for (let c = 0; c < g.cols; c++) g.colWidths[String(c)] = eachW;
     } else if (act === "distRows" || act === "autoFit") {
       delete g.colWidths;
+    } else if (act === "toggleRepeatHeader") {
+      g.repeatHeader = g.repeatHeader === false ? true : false;
+      showToast(g.repeatHeader ? "已开启跨页重复表头（打印与 Word 导出同步生效）" : "已关闭跨页重复表头", "ok");
     } else if (act === "toggleHeaderRow") {
       const hasHdr = Boolean(g.cells["0,0"]?.style?.bg);
       for (let c = 0; c < g.cols; c++) {
@@ -3499,6 +3512,7 @@ export class DocDesigner {
           }
         }
       });
+      let theadTr = "";
       let trs = "";
       for (let r = 0; r < gR; r++) {
         let tds = "";
@@ -3553,14 +3567,21 @@ export class DocDesigner {
           }
           const innerCell = useHtml ? cell.html : esc(rawTxt).replace(/\n/g, "<br>");
           const resizerHtml = editable && r === 0 ? `<span class="doc-stbl-col-resizer" data-stbl-resize-bid="${esc(blk.id)}" data-stbl-resize-col="${c}" contenteditable="false" title="拖拽调整列宽"></span>` : "";
+          const rowResizerHtml = editable && c === 0 ? `<span class="doc-stbl-row-resizer" data-stbl-rresize-bid="${esc(blk.id)}" data-stbl-rresize-row="${r}" contenteditable="false" title="拖拽调整行高"></span>` : "";
           const colSelHtml = editable && r === 0 ? `<span class="doc-stbl-col-sel" data-stbl-colsel-bid="${esc(blk.id)}" data-stbl-colsel="${c}" contenteditable="false" title="点击选中整列，拖动选多列"></span>` : "";
           const rowSelHtml = editable && c === 0 ? `<span class="doc-stbl-row-sel" data-stbl-rowsel-bid="${esc(blk.id)}" data-stbl-rowsel="${r}" contenteditable="false" title="点击选中整行，拖动选多行"></span>` : "";
           const posCss = editable && (r === 0 || c === 0) ? "position:relative;" : "";
           const selHit = editable && this._isStblCellInSel(blk.id, r, c, sp ? sp.rs : 1, sp ? sp.cs : 1);
           const tdCls = selHit ? ' class="is-stbl-sel"' : "";
-          tds += `<td${tdCls}${spAttr}${edAttr} style="${posCss}${css}">${rowSelHtml}${colSelHtml}${innerCell}${resizerHtml}</td>`;
+          tds += `<td${tdCls}${spAttr}${edAttr} style="${posCss}${css}">${rowSelHtml}${colSelHtml}${innerCell}${resizerHtml}${rowResizerHtml}</td>`;
         }
-        trs += `<tr>${tds}</tr>`;
+        const rhPx = g.rowHeights && g.rowHeights[String(r)] ? ` style="height:${Number(g.rowHeights[String(r)])}px;"` : "";
+        const rowHtml = `<tr data-stbl-row="${r}"${rhPx}>${tds}</tr>`;
+        if (r === 0 && g.repeatHeader !== false && g.rows > 1) {
+          theadTr = rowHtml;
+        } else {
+          trs += rowHtml;
+        }
       }
       const colWMap = g.colWidths || {};
       const colgroup = Object.keys(colWMap).length
@@ -3568,7 +3589,12 @@ export class DocDesigner {
         : "";
       const styleCls = g.tblStyle === "three_line" ? " is-three-line" : g.tblStyle === "borderless" ? " is-borderless" : "";
       const cornerHtml = editable ? `<button type="button" class="doc-stbl-corner-sel" data-stbl-all="${esc(blk.id)}" contenteditable="false" title="全选表格">⊞</button>` : "";
-      return `<div class="doc-stbl-wrap" data-stbl-wrap="${esc(blk.id)}">${cornerHtml}<table class="doc-preview-tbl${styleCls}" data-stbl-table="${esc(blk.id)}">${colgroup}<tbody>${trs}</tbody></table></div>`;
+      const quickAddHtml = editable
+        ? `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="row" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="left:-9px;bottom:-8px;" title="表尾快捷新增一行">+</button>` +
+          `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="col" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="right:-9px;top:-8px;" title="表右快捷新增一列">+</button>`
+        : "";
+      const theadHtml = theadTr ? `<thead>${theadTr}</thead>` : "";
+      return `<div class="doc-stbl-wrap" data-stbl-wrap="${esc(blk.id)}">${cornerHtml}${quickAddHtml}<table class="doc-preview-tbl${styleCls}" data-stbl-table="${esc(blk.id)}">${colgroup}${theadHtml}<tbody>${trs}</tbody></table></div>`;
     }
     const cols = blk.columns || [];
     const rows = blk.staticRows || [];
@@ -5912,7 +5938,7 @@ export class DocDesigner {
   _extractStblTdContent(td) {
     if (!td) return { text: "", html: "" };
     const clone = td.cloneNode(true);
-    clone.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer").forEach((n) => n.remove());
+    clone.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer, .doc-stbl-row-resizer").forEach((n) => n.remove());
     const cleanHtml = sanitizeInlineRichNode(clone).replace(/(?:<br\s*\/?>)+$/i, "");
     const text = htmlToPlainText(cleanHtml);
     const hasRichTag = INLINE_HTML_TAG_RE.test(cleanHtml);
@@ -6424,6 +6450,7 @@ export class DocDesigner {
         const dstIdx = blks.findIndex((b) => b.id === dstId);
         if (dstIdx >= 0) blks.splice(dstIdx, 0, ...moved);
         else blks.push(...moved);
+        if (this.config?.page?.autoHeadingNumber) this._recomputeAutoHeadingNumbers(false);
         this.renderStage();
         this._renderOutline();
         showToast("已调整章节顺序", "ok");
@@ -8288,6 +8315,50 @@ export class DocDesigner {
         window.addEventListener("mouseup", onUp);
       });
     });
+
+    // 7. 静态表格单行底边拖拽调整行高
+    stage.querySelectorAll("[data-stbl-rresize-row]").forEach((h) => {
+      h.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const bid = h.dataset.stblRresizeBid;
+        const rIdx = Number(h.dataset.stblRresizeRow);
+        const blk = this.config?.blocks?.find((b) => b.id === bid);
+        const tr = h.closest("tr");
+        if (!blk?.staticGrid || !tr) return;
+        this._pushUndo();
+        const startY = ev.clientY;
+        const startH = tr.getBoundingClientRect().height / (this.zoom || 1);
+        blk.staticGrid.rowHeights = blk.staticGrid.rowHeights || {};
+        const onMove = (mv) => {
+          const nh = Math.max(22, Math.min(360, Math.round(startH + (mv.clientY - startY) / (this.zoom || 1))));
+          blk.staticGrid.rowHeights[String(rIdx)] = nh;
+          tr.style.height = `${nh}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          this.renderStage();
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    });
+
+    // 8. 静态表格悬停快捷 + 按钮（表尾加行 / 表右加列）
+    stage.querySelectorAll("[data-stbl-qadd]").forEach((btn) => {
+      btn.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const bid = btn.dataset.stblQbid;
+        const kind = btn.dataset.stblQadd;
+        const blk = this.config?.blocks?.find((b) => b.id === bid);
+        if (!blk?.staticGrid) return;
+        const g = blk.staticGrid;
+        this._stblSel = { bid, r1: g.rows - 1, c1: g.cols - 1, r2: g.rows - 1, c2: g.cols - 1, mode: "cell" };
+        this._execStaticTableAction(bid, kind === "col" ? "addColRight" : "addRowBelow");
+      });
+    });
   }
 
   /** 打开文档审阅批注弹窗（支持查看、追加、删除批注） */
@@ -8459,6 +8530,42 @@ export class DocDesigner {
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
       });
+    });
+
+    // 标尺点击空白刻度区新增制表位（Tab Stops），双击标记移除
+    const trackEl = host.querySelector(".doc-ruler-track");
+    const renderTabStops = () => {
+      trackEl?.querySelectorAll(".doc-ruler-tabstop").forEach((n) => n.remove());
+      const stops = Array.isArray(pg.tabStops) ? pg.tabStops : [];
+      stops.forEach((mmVal, sIdx) => {
+        const px = Math.round(mmVal * 3.7795 * z);
+        if (px <= leftPx || px >= trackW - rightPx) return;
+        const mark = document.createElement("span");
+        mark.className = "doc-ruler-tabstop";
+        mark.style.left = `${px}px`;
+        mark.title = `制表位 ${mmVal}mm（双击删除）`;
+        mark.addEventListener("dblclick", (ev) => {
+          ev.stopPropagation();
+          pg.tabStops.splice(sIdx, 1);
+          renderTabStops();
+        });
+        trackEl?.appendChild(mark);
+      });
+    };
+    renderTabStops();
+    trackEl?.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-ruler-drag], .doc-ruler-tabstop")) return;
+      const rect = trackEl.getBoundingClientRect();
+      const relX = ev.clientX - rect.left;
+      if (relX <= leftPx + 4 || relX >= trackW - rightPx - 4) return;
+      const mmVal = Math.round(relX / (3.7795 * z));
+      pg.tabStops = Array.isArray(pg.tabStops) ? pg.tabStops : [];
+      if (!pg.tabStops.some((v) => Math.abs(v - mmVal) <= 2)) {
+        pg.tabStops.push(mmVal);
+        pg.tabStops.sort((a, b) => a - b);
+        renderTabStops();
+        showToast(`已在标尺 ${mmVal}mm 处添加制表位（双击可移除）`, "info");
+      }
     });
   }
 
@@ -9761,6 +9868,7 @@ export class DocDesigner {
           if (String((cells[`${r},${c}`] || {}).display ?? "").trim()) { usedR = Math.max(usedR, r + 1); usedC = Math.max(usedC, c + 1); }
         }
       }
+      let theadTr = "";
       let trs = "";
       for (let r = 0; r < Math.max(usedR, 1); r++) {
         let tds = "";
@@ -10787,8 +10895,81 @@ export class DocDesigner {
     else this._applyStyleToSelected({ paraBorder: kind, paraBorderColor: "#2563EB" });
   }
 
+  /** 多级标题自动大纲编号联动（1 / 1.1 / 1.1.1），支持启停与大纲拖拽后自动重算 */
+  _recomputeAutoHeadingNumbers(stripOnly = false) {
+    if (!this.config) return;
+    const counters = [0, 0, 0, 0];
+    const prefixRe = /^\d+(?:\.\d+)*\s+/;
+    (this.config.blocks || []).forEach((b) => {
+      if (b.type !== "heading") return;
+      const clean = String(b.text || "").replace(prefixRe, "");
+      if (stripOnly) {
+        b.text = clean;
+        delete b.html;
+        return;
+      }
+      const lvl = Math.max(1, Math.min(4, Number(b.level || 2))) - 1;
+      counters[lvl]++;
+      for (let i = lvl + 1; i < 4; i++) counters[i] = 0;
+      const numStr = counters.slice(0, lvl + 1).map((n) => Math.max(1, n)).join(".");
+      b.text = `${numStr} ${clean}`;
+      delete b.html;
+    });
+  }
+
   _applyDocumentStyleSet(preset) {
     if (!this.config) return;
+    if (preset === "__toggle_autonum") {
+      this._pushUndo();
+      this.config.page = this.config.page || {};
+      const nextOn = !this.config.page.autoHeadingNumber;
+      this.config.page.autoHeadingNumber = nextOn;
+      this._recomputeAutoHeadingNumbers(!nextOn);
+      this.renderAll();
+      showToast(nextOn ? "已开启多级标题自动编号 (1 / 1.1 / 1.1.1)" : "已关闭多级标题自动编号", "ok");
+      return;
+    }
+    if (preset === "__save_custom") {
+      const blocks = this.config.blocks || [];
+      const h1 = blocks.find((b) => b.type === "heading" && Number(b.level || 2) === 1) || {};
+      const h2 = blocks.find((b) => b.type === "heading" && Number(b.level || 2) >= 2) || {};
+      const p = blocks.find((b) => b.type === "paragraph") || {};
+      const pick = (src) => ({
+        fontFamily: src.fontFamily || "",
+        fontSize: src.fontSize || "",
+        color: src.color || "",
+        bold: Boolean(src.bold),
+        align: src.align || "",
+        lineHeight: src.lineHeight || "",
+        firstLineIndent: src.firstLineIndent || 0,
+        spaceAfter: src.spaceAfter || "",
+      });
+      const defaultName = `自定义样式 ${new Date().toLocaleTimeString().slice(0, 5)}`;
+      const name = window.prompt ? (window.prompt("请输入自定义样式集名称：", defaultName) || "").trim() : defaultName;
+      if (!name) return;
+      let list = [];
+      try { list = JSON.parse(localStorage.getItem("report_doc_custom_stylesets") || "[]"); } catch { list = []; }
+      list.push({ name, h1: pick(h1), h2: pick(h2), p: pick(p) });
+      localStorage.setItem("report_doc_custom_stylesets", JSON.stringify(list.slice(-12)));
+      showToast(`已保存自定义样式集「${name}」`, "ok");
+      return;
+    }
+    if (String(preset).startsWith("custom:")) {
+      const idx = Number(String(preset).slice(7));
+      let list = [];
+      try { list = JSON.parse(localStorage.getItem("report_doc_custom_stylesets") || "[]"); } catch { list = []; }
+      const cs = list[idx];
+      if (!cs) return;
+      this._pushUndo();
+      (this.config.blocks || []).forEach((b) => {
+        if (b.type === "heading" && Number(b.level || 2) === 1) Object.assign(b, cs.h1);
+        else if (b.type === "heading") Object.assign(b, cs.h2);
+        else if (b.type === "paragraph") Object.assign(b, cs.p);
+      });
+      this.renderAll();
+      showToast(`已套用自定义样式集「${cs.name}」`, "ok");
+      return;
+    }
     this._pushUndo();
     (this.config.blocks || []).forEach((b) => {
       if (preset === "gov") {

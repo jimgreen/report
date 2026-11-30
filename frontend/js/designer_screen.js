@@ -40,6 +40,11 @@ export class ScreenDesigner {
     this.panX = 0;
     this.panY = 0;
     this._spaceDown = false;
+    this.showRulers = true;
+    this.styleBrush = null;
+    this.mockPreviewMode = false;
+    this._carouselTimer = null;
+    this._layerFilterText = "";
     this.undoStack = [];
     this.redoStack = [];
     this._bound = false;
@@ -166,39 +171,90 @@ export class ScreenDesigner {
       }, { passive: false });
 
       stageWrap.addEventListener("mousedown", (e) => {
-        const isBlank = e.target.id === "biStageWrap" || e.target.id === "biCanvas";
-        const shouldPan = e.button === 1 || (e.button === 0 && (this._spaceDown || isBlank));
-        if (!shouldPan) return;
-        e.preventDefault();
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const origPanX = this.panX;
-        const origPanY = this.panY;
-        let moved = false;
-        stageWrap.classList.add("is-panning");
-
-        const onMove = (ev) => {
-          const dx = ev.clientX - startX;
-          const dy = ev.clientY - startY;
-          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
-          this.panX = origPanX + dx;
-          this.panY = origPanY + dy;
-          this.applyCanvasScale();
-        };
-        const onUp = () => {
-          stageWrap.classList.remove("is-panning");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          if (!moved && isBlank && e.button === 0) {
-            this.selectedId = null;
-            this.multiSelected.clear();
-            this.renderCanvas();
-            this.renderLayers();
-            this.renderInspector();
-          }
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
+        if (e.target.closest(".bi-ruler-h, .bi-ruler-v, .bi-ruler-corner, .bi-user-guide")) return;
+        const isBlank = e.target.id === "biStageWrap" || e.target.id === "biCanvas" || e.target.classList?.contains("bi-watermark-layer");
+        // Space+左键 或 鼠标中键 -> 平移画布；空白处左键直接拖拽 -> 套索框选（Rubber-band Selection）
+        const shouldPan = e.button === 1 || (e.button === 0 && this._spaceDown);
+        if (shouldPan) {
+          e.preventDefault();
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const origPanX = this.panX;
+          const origPanY = this.panY;
+          stageWrap.classList.add("is-panning");
+          const onMove = (ev) => {
+            this.panX = origPanX + (ev.clientX - startX);
+            this.panY = origPanY + (ev.clientY - startY);
+            this.applyCanvasScale();
+          };
+          const onUp = () => {
+            stageWrap.classList.remove("is-panning");
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+          return;
+        }
+        if (e.button === 0 && isBlank) {
+          e.preventDefault();
+          const stageRect = stageWrap.getBoundingClientRect();
+          const sx = e.clientX - stageRect.left;
+          const sy = e.clientY - stageRect.top;
+          let moved = false;
+          let boxEl = null;
+          const onMove = (ev) => {
+            const cx = ev.clientX - stageRect.left;
+            const cy = ev.clientY - stageRect.top;
+            if (!moved && Math.hypot(cx - sx, cy - sy) < 4) return;
+            moved = true;
+            if (!boxEl) {
+              boxEl = document.createElement("div");
+              boxEl.className = "bi-marquee-box";
+              stageWrap.appendChild(boxEl);
+            }
+            const l = Math.min(sx, cx), tTop = Math.min(sy, cy);
+            const bw = Math.abs(cx - sx), bh = Math.abs(cy - sy);
+            boxEl.style.left = `${l}px`;
+            boxEl.style.top = `${tTop}px`;
+            boxEl.style.width = `${bw}px`;
+            boxEl.style.height = `${bh}px`;
+          };
+          const onUp = (ev) => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            if (boxEl) {
+              const bx = boxEl.getBoundingClientRect();
+              boxEl.remove();
+              const hits = [];
+              document.querySelectorAll("#biCanvas .bi-widget[data-wid]").forEach((node) => {
+                const r = node.getBoundingClientRect();
+                const hit = !(r.right < bx.left || r.left > bx.right || r.bottom < bx.top || r.top > bx.bottom);
+                if (hit) hits.push(node.dataset.wid);
+              });
+              if (!ev.shiftKey) this.multiSelected.clear();
+              hits.forEach((id) => {
+                this.multiSelected.add(id);
+                const wObj = this.widgets.find((x) => x.id === id);
+                if (wObj?.groupId) {
+                  this.widgets.filter((x) => x.groupId === wObj.groupId).forEach((m) => this.multiSelected.add(m.id));
+                }
+              });
+              this.selectedId = hits[0] || null;
+              this.renderCanvas();
+              this.renderLayers();
+              this.renderInspector();
+            } else {
+              this.selectedId = null;
+              this.multiSelected.clear();
+              this.renderCanvas();
+              this.renderLayers();
+              this.renderInspector();
+            }
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        }
       });
     }
 
@@ -221,6 +277,38 @@ export class ScreenDesigner {
     document.getElementById("biSkeletonSelect").addEventListener("change", (e) => {
       if (e.target.value) this.applySkeleton(e.target.value);
       e.target.value = "";
+    });
+    document.getElementById("biThemePresetSelect")?.addEventListener("change", (e) => {
+      if (e.target.value) this.applyThemePreset(e.target.value);
+      e.target.value = "";
+    });
+    document.getElementById("btnBiGroup")?.addEventListener("click", () => this.groupSelected());
+    document.getElementById("btnBiUngroup")?.addEventListener("click", () => this.ungroupSelected());
+    document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
+      if (this.styleBrush) {
+        this._setStyleBrush(null);
+      } else {
+        const w = this.selectedWidget;
+        if (!w) { showToast("请先选中一个源组件再启用样式刷", "info"); return; }
+        this._setStyleBrush(w.style || {});
+        showToast("样式刷已启用：点击任意目标组件即可套用外观（Esc 取消）", "info");
+      }
+    });
+    document.getElementById("btnBiRulerToggle")?.addEventListener("click", (e) => {
+      this.showRulers = !this.showRulers;
+      e.currentTarget.classList.toggle("btn-active", this.showRulers);
+      this._renderBiRulers();
+    });
+    document.getElementById("btnBiMockData")?.addEventListener("click", (e) => {
+      this.mockPreviewMode = !this.mockPreviewMode;
+      e.currentTarget.classList.toggle("btn-active", this.mockPreviewMode);
+      this.renderCanvas();
+      showToast(this.mockPreviewMode ? "已开启模拟数据预览" : "已切回真实数据源", "info");
+    });
+    document.getElementById("btnBiCarouselToggle")?.addEventListener("click", () => this.toggleCarousel());
+    document.getElementById("biLayerFilter")?.addEventListener("input", (e) => {
+      this._layerFilterText = String(e.target.value || "").trim().toLowerCase();
+      this.renderLayers();
     });
     document.getElementById("btnBiVersions").addEventListener("click", () => {
       if (this.dashboard && this.ctx.onShowVersions) {
@@ -346,9 +434,13 @@ export class ScreenDesigner {
             this.pasteFromClipboard(null);
           }
         }, 40);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        if (e.shiftKey) this.ungroupSelected();
+        else this.groupSelected();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") { e.preventDefault(); this.duplicateSelected(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); this.save(); }
-      else if (e.key === "Escape") { this._hideBiContextMenu(); }
+      else if (e.key === "Escape") { this._hideBiContextMenu(); this._setStyleBrush(null); }
       else if ((this.selectedWidget || this.multiSelected.size) && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
         const moveIds = new Set();
         if (this.multiSelected.size) this.multiSelected.forEach((id) => moveIds.add(id));
@@ -693,21 +785,283 @@ export class ScreenDesigner {
     });
   }
 
+  /** 成组（Ctrl+G）：将当前选中的 2 个以上组件绑定为共享 groupId */
+  groupSelected() {
+    const ids = new Set(this.multiSelected);
+    if (this.selectedId) ids.add(this.selectedId);
+    const list = this.widgets.filter((w) => ids.has(w.id));
+    if (list.length < 2) {
+      showToast("请至少选中 2 个组件后再执行成组 (Ctrl+G)", "info");
+      return;
+    }
+    this.snapshot();
+    const gid = `grp_${Date.now().toString(36).slice(-5)}`;
+    list.forEach((w) => { w.groupId = gid; });
+    this.multiSelected = new Set(list.map((w) => w.id));
+    this.selectedId = list[0].id;
+    this.renderAll();
+    showToast(`已将 ${list.length} 个组件编为一组`, "ok");
+  }
+
+  /** 解组（Ctrl+Shift+G）：拆散当前选中组件所属分组 */
+  ungroupSelected() {
+    const ids = new Set(this.multiSelected);
+    if (this.selectedId) ids.add(this.selectedId);
+    const gids = new Set(this.widgets.filter((w) => ids.has(w.id) && w.groupId).map((w) => w.groupId));
+    if (!gids.size) {
+      showToast("当前选中组件未编组", "info");
+      return;
+    }
+    this.snapshot();
+    let cnt = 0;
+    this.widgets.forEach((w) => {
+      if (w.groupId && gids.has(w.groupId)) { delete w.groupId; cnt++; }
+    });
+    this.renderAll();
+    showToast(`已解组 ${cnt} 个组件`, "ok");
+  }
+
+  /** 设置/取消大屏组件外观样式刷 */
+  _setStyleBrush(stObj) {
+    this.styleBrush = stObj ? JSON.parse(JSON.stringify(stObj)) : null;
+    document.getElementById("btnBiStyleBrush")?.classList.toggle("btn-active", Boolean(this.styleBrush));
+    document.getElementById("biStageWrap")?.classList.toggle("is-style-brushing", Boolean(this.styleBrush));
+  }
+
+  /** 一键切换大屏全局配色预设（同步画布背景与全部组件风格/色板） */
+  applyThemePreset(presetKey) {
+    if (!this.dashboard) return;
+    const presets = {
+      deep_blue: { bg: "#0B1221", frame: "tech", color: "#38BDF8", accent: "#0EA5E9", textColor: "#E2E8F0", label: "深海科技蓝" },
+      carbon_amber: { bg: "#111318", frame: "tech", color: "#F59E0B", accent: "#D97706", textColor: "#FEF3C7", label: "碳黑琥珀金" },
+      cyber_cyan: { bg: "#04121A", frame: "tech", color: "#22D3EE", accent: "#06B6D4", textColor: "#CFFAFE", label: "赛博电光青" },
+      emerald_grid: { bg: "#061A14", frame: "tech", color: "#10B981", accent: "#059669", textColor: "#D1FAE5", label: "翠绿能源绿" },
+      clean_light: { bg: "#F8FAFC", frame: "", color: "#2563EB", accent: "#1D4ED8", textColor: "#0F172A", label: "极简商务白" },
+    };
+    const p = presets[presetKey];
+    if (!p) return;
+    this.snapshot();
+    this.dashboard.config.canvas = { ...(this.dashboard.config.canvas || { width: 1280, height: 740 }), bgColor: p.bg };
+    this.widgets.forEach((w) => {
+      w.style = { ...(w.style || {}), frame: p.frame, accentColor: p.accent, color: p.color, textColor: p.textColor };
+    });
+    this.renderAll();
+    showToast(`已切换大屏全局配色「${p.label}」`, "ok");
+  }
+
+  /** 多页自动轮播演示开关（按画布配置或默认 8 秒自动切换页面） */
+  toggleCarousel() {
+    const btn = document.getElementById("btnBiCarouselToggle");
+    if (this._carouselTimer) {
+      clearInterval(this._carouselTimer);
+      this._carouselTimer = null;
+      btn?.classList.remove("btn-active");
+      showToast("已停止大屏自动轮播", "info");
+      return;
+    }
+    if (this.pages.length < 2) {
+      showToast("当前大屏仅有 1 页，请先点击底部「+ 页」添加多页后再开启轮播", "info");
+      return;
+    }
+    const sec = Math.max(3, Number(this.dashboard?.config?.canvas?.carouselSec || 8));
+    btn?.classList.add("btn-active");
+    this._carouselTimer = setInterval(() => {
+      if (!document.getElementById("view-screenDesigner")?.classList.contains("active")) return;
+      this.activePageIdx = (this.activePageIdx + 1) % this.pages.length;
+      this.selectedId = null;
+      this.multiSelected.clear();
+      this.renderAll();
+    }, sec * 1000);
+    showToast(`已开启多页自动轮播（每 ${sec} 秒切换）`, "ok");
+  }
+
+  /** 生成有效数据集映射（开启模拟数据预览时自动给空数据源注入样例数据） */
+  _getEffectiveDatasetsMap() {
+    if (!this.mockPreviewMode) return this.datasetsMap || {};
+    const mockRows = [
+      { name: "华东", month: "01月", region: "华东", category: "能源", revenue: 420, value: 420, total_amount: 420, target: 380, achieve_rate: 88, count: 120 },
+      { name: "华北", month: "02月", region: "华北", category: "制造", revenue: 365, value: 365, total_amount: 365, target: 350, achieve_rate: 82, count: 96 },
+      { name: "华南", month: "03月", region: "华南", category: "政务", revenue: 510, value: 510, total_amount: 510, target: 460, achieve_rate: 94, count: 145 },
+      { name: "西南", month: "04月", region: "西南", category: "交通", revenue: 295, value: 295, total_amount: 295, target: 310, achieve_rate: 76, count: 78 },
+      { name: "西北", month: "05月", region: "西北", category: "金融", revenue: 468, value: 468, total_amount: 468, target: 420, achieve_rate: 91, count: 132 },
+    ];
+    const merged = { ...(this.datasetsMap || {}) };
+    this.widgets.forEach((w) => {
+      const code = w.dataConfig?.datasetCode || "__mock";
+      if (!merged[code] || !(merged[code].rows || []).length) {
+        merged[code] = { fields: Object.keys(mockRows[0]), rows: mockRows };
+      }
+    });
+    merged.__mock = { fields: Object.keys(mockRows[0]), rows: mockRows };
+    return merged;
+  }
+
+  /** 绘制大屏画布顶/左标尺，点击标尺新增可拖拽固定参考线 */
+  _renderBiRulers() {
+    const stage = document.getElementById("biStageWrap");
+    if (!stage) return;
+    stage.querySelectorAll(".bi-ruler-h, .bi-ruler-v, .bi-ruler-corner").forEach((el) => el.remove());
+    if (!this.showRulers || !this.dashboard) return;
+    const z = this.zoom || 0.6;
+    const cw = Number((this.dashboard.config.canvas || {}).width || 1280);
+    const ch = Number((this.dashboard.config.canvas || {}).height || 740);
+    const corner = document.createElement("div");
+    corner.className = "bi-ruler-corner mono";
+    corner.textContent = "px";
+    corner.title = "点击清除全部自定义参考线";
+    corner.addEventListener("click", () => {
+      if (!this.dashboard?.config) return;
+      this.dashboard.config.guides = { v: [], h: [] };
+      this._renderUserGuides(document.getElementById("biCanvas"));
+      showToast("已清除全部自定义参考线", "info");
+    });
+    const rh = document.createElement("div");
+    rh.className = "bi-ruler-h mono";
+    rh.title = "点击标尺新增垂直参考线（双击参考线移除）";
+    const step = z < 0.5 ? 200 : 100;
+    let hHtml = "";
+    for (let x = 0; x <= cw; x += step / 2) {
+      const px = Math.round(this.panX - 20 + x * z);
+      if (px < -10 || px > stage.clientWidth + 10) continue;
+      const major = x % step === 0;
+      hHtml += `<span class="bi-ruler-tick-h ${major ? "major" : ""}" style="left:${px}px;"></span>`;
+      if (major) hHtml += `<span class="bi-ruler-lbl-h" style="left:${px}px;">${x}</span>`;
+    }
+    rh.innerHTML = hHtml;
+    rh.addEventListener("click", (e) => {
+      const canvas = document.getElementById("biCanvas");
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const gx = Math.max(0, Math.min(cw, Math.round((e.clientX - rect.left) / (this.zoom || 1))));
+      this.dashboard.config.guides = this.dashboard.config.guides || { v: [], h: [] };
+      this.dashboard.config.guides.v.push(gx);
+      this._renderUserGuides(canvas);
+      showToast(`已添加垂直参考线 x=${gx}px（可拖动微调，双击移除）`, "info");
+    });
+
+    const rv = document.createElement("div");
+    rv.className = "bi-ruler-v mono";
+    rv.title = "点击标尺新增水平参考线（双击参考线移除）";
+    let vHtml = "";
+    for (let y = 0; y <= ch; y += step / 2) {
+      const py = Math.round(this.panY - 20 + y * z);
+      if (py < -10 || py > stage.clientHeight + 10) continue;
+      const major = y % step === 0;
+      vHtml += `<span class="bi-ruler-tick-v ${major ? "major" : ""}" style="top:${py}px;"></span>`;
+      if (major) vHtml += `<span class="bi-ruler-lbl-v" style="top:${py}px;">${y}</span>`;
+    }
+    rv.innerHTML = vHtml;
+    rv.addEventListener("click", (e) => {
+      const canvas = document.getElementById("biCanvas");
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const gy = Math.max(0, Math.min(ch, Math.round((e.clientY - rect.top) / (this.zoom || 1))));
+      this.dashboard.config.guides = this.dashboard.config.guides || { v: [], h: [] };
+      this.dashboard.config.guides.h.push(gy);
+      this._renderUserGuides(canvas);
+      showToast(`已添加水平参考线 y=${gy}px（可拖动微调，双击移除）`, "info");
+    });
+
+    stage.appendChild(corner);
+    stage.appendChild(rh);
+    stage.appendChild(rv);
+  }
+
+  /** 在画布内渲染可拖拽/双击删除的用户固定参考线 */
+  _renderUserGuides(canvas) {
+    if (!canvas || !this.dashboard?.config) return;
+    canvas.querySelectorAll(".bi-user-guide").forEach((el) => el.remove());
+    const guides = this.dashboard.config.guides || { v: [], h: [] };
+    (guides.v || []).forEach((gx, idx) => {
+      const line = document.createElement("div");
+      line.className = "bi-user-guide v";
+      line.style.left = `${gx}px`;
+      line.title = `垂直参考线 x=${gx}px（拖动微调 / 双击删除）`;
+      line.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const sx = e.clientX, ox = guides.v[idx];
+        const onMove = (mv) => {
+          const nv = Math.max(0, Math.round(ox + (mv.clientX - sx) / (this.zoom || 1)));
+          guides.v[idx] = nv;
+          line.style.left = `${nv}px`;
+        };
+        const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+      line.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        guides.v.splice(idx, 1);
+        this._renderUserGuides(canvas);
+      });
+      canvas.appendChild(line);
+    });
+    (guides.h || []).forEach((gy, idx) => {
+      const line = document.createElement("div");
+      line.className = "bi-user-guide h";
+      line.style.top = `${gy}px`;
+      line.title = `水平参考线 y=${gy}px（拖动微调 / 双击删除）`;
+      line.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const sy = e.clientY, oy = guides.h[idx];
+        const onMove = (mv) => {
+          const nv = Math.max(0, Math.round(oy + (mv.clientY - sy) / (this.zoom || 1)));
+          guides.h[idx] = nv;
+          line.style.top = `${nv}px`;
+        };
+        const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+      line.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        guides.h.splice(idx, 1);
+        this._renderUserGuides(canvas);
+      });
+      canvas.appendChild(line);
+    });
+  }
+
   alignSelected(mode) {
     const ids = this.multiSelected.size >= 2 ? [...this.multiSelected] : this.selectedId ? [this.selectedId] : [];
     const list = this.widgets.filter((w) => ids.includes(w.id) && !w.locked);
-    if (list.length < 2) return;
+    if (list.length < 2) {
+      showToast("请先多选至少 2 个组件（可空白处拖框或 Shift+点击）", "info");
+      return;
+    }
     this.snapshot();
     if (mode === "left") { const m = Math.min(...list.map((w) => w.x)); list.forEach((w) => (w.x = m)); }
-    else if (mode === "top") { const m = Math.min(...list.map((w) => w.y)); list.forEach((w) => (w.y = m)); }
-    else if (mode === "sameW") { const w0 = list[0].w; list.forEach((w) => (w.w = w0)); }
+    else if (mode === "right") { const m = Math.max(...list.map((w) => w.x + w.w)); list.forEach((w) => (w.x = Math.max(0, m - w.w))); }
+    else if (mode === "centerH") {
+      const minX = Math.min(...list.map((w) => w.x));
+      const maxR = Math.max(...list.map((w) => w.x + w.w));
+      const mid = (minX + maxR) / 2;
+      list.forEach((w) => (w.x = Math.max(0, Math.round(mid - w.w / 2))));
+    } else if (mode === "top") { const m = Math.min(...list.map((w) => w.y)); list.forEach((w) => (w.y = m)); }
+    else if (mode === "bottom") { const m = Math.max(...list.map((w) => w.y + w.h)); list.forEach((w) => (w.y = Math.max(0, m - w.h))); }
+    else if (mode === "centerV") {
+      const minY = Math.min(...list.map((w) => w.y));
+      const maxB = Math.max(...list.map((w) => w.y + w.h));
+      const mid = (minY + maxB) / 2;
+      list.forEach((w) => (w.y = Math.max(0, Math.round(mid - w.h / 2))));
+    } else if (mode === "sameW") { const w0 = list[0].w; list.forEach((w) => (w.w = w0)); }
     else if (mode === "sameH") { const h0 = list[0].h; list.forEach((w) => (w.h = h0)); }
     else if (mode === "distH" && list.length >= 3) {
       list.sort((a, b) => a.x - b.x);
-      const minX = list[0].x;
-      const maxX = list[list.length - 1].x;
-      const step = Math.round((maxX - minX) / (list.length - 1));
-      list.forEach((w, i) => (w.x = minX + i * step));
+      const totalW = list.reduce((acc, w) => acc + w.w, 0);
+      const span = (list[list.length - 1].x + list[list.length - 1].w) - list[0].x;
+      const gap = Math.round((span - totalW) / (list.length - 1));
+      let curX = list[0].x;
+      list.forEach((w) => { w.x = Math.max(0, curX); curX += w.w + gap; });
+    } else if (mode === "distV" && list.length >= 3) {
+      list.sort((a, b) => a.y - b.y);
+      const totalH = list.reduce((acc, w) => acc + w.h, 0);
+      const span = (list[list.length - 1].y + list[list.length - 1].h) - list[0].y;
+      const gap = Math.round((span - totalH) / (list.length - 1));
+      let curY = list[0].y;
+      list.forEach((w) => { w.y = Math.max(0, curY); curY += w.h + gap; });
     }
     this.renderAll();
   }
@@ -785,8 +1139,9 @@ export class ScreenDesigner {
         badge.className = "bi-zoom-badge mono";
         stage.appendChild(badge);
       }
-      badge.textContent = `${Math.round(this.zoom * 100)}% · 滚轮缩放 / 拖动平移`;
+      badge.textContent = `${Math.round(this.zoom * 100)}% · 滚轮缩放 / 拖框多选 / Space+拖平移`;
     }
+    this._renderBiRulers();
   }
 
   _clearSnapLines() {
@@ -800,8 +1155,19 @@ export class ScreenDesigner {
     let snapV = null;
     let snapH = null;
 
+    // 1. 吸附用户自定义参考线（优先）
+    const guides = this.dashboard?.config?.guides || { v: [], h: [] };
+    for (const gx of (guides.v || [])) {
+      if (Math.abs(nx - gx) <= threshold) { bestX = gx; snapV = gx; }
+      else if (Math.abs(nx + w.w - gx) <= threshold) { bestX = gx - w.w; snapV = gx; }
+    }
+    for (const gy of (guides.h || [])) {
+      if (Math.abs(ny - gy) <= threshold) { bestY = gy; snapH = gy; }
+      else if (Math.abs(ny + w.h - gy) <= threshold) { bestY = gy - w.h; snapH = gy; }
+    }
+
     for (const other of this.widgets) {
-      if (other.id === w.id || other.visible === false) continue;
+      if (other.id === w.id || other.visible === false || (w.groupId && other.groupId === w.groupId)) continue;
       // 左边对齐 / 右边对齐 / 中心对齐
       if (Math.abs(nx - other.x) <= threshold) { bestX = other.x; snapV = other.x; }
       else if (Math.abs(nx + w.w - (other.x + other.w)) <= threshold) { bestX = other.x + other.w - w.w; snapV = other.x + other.w; }
@@ -831,6 +1197,7 @@ export class ScreenDesigner {
     if (!this.dashboard) { canvas.innerHTML = ""; return; }
     this.applyCanvasScale();
     canvas.innerHTML = "";
+    this._renderUserGuides(canvas);
     const wmTxt = (this.dashboard.config.canvas || {}).watermarkText || "";
     if (wmTxt) {
       const wm = document.createElement("div");
@@ -845,6 +1212,7 @@ export class ScreenDesigner {
       this.linkParams[pName] = this.linkParams[pName] === val ? "" : val;
       await this.refreshData();
     };
+    const effDsMap = this._getEffectiveDatasetsMap();
 
     this.widgets
       .filter((w) => w.visible !== false)
@@ -854,7 +1222,7 @@ export class ScreenDesigner {
         const isMulti = this.multiSelected.has(w.id);
         const frameCls = (w.style || {}).frame === "tech" ? "frame-tech" : "";
         const isCleanMedia = ["image", "iframe"].includes(w.type);
-        el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${frameCls} ${isCleanMedia ? "is-clean-media" : ""}`;
+        el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${w.groupId ? "is-grouped" : ""} ${frameCls} ${isCleanMedia ? "is-clean-media" : ""}`;
         el.dataset.wid = w.id;
         el.style.left = `${w.x}px`;
         el.style.top = `${w.y}px`;
@@ -939,6 +1307,16 @@ export class ScreenDesigner {
 
         el.addEventListener("mousedown", (e) => {
           e.stopPropagation();
+          if (this.styleBrush) {
+            e.preventDefault();
+            this.snapshot();
+            w.style = { ...(w.style || {}), ...JSON.parse(JSON.stringify(this.styleBrush)) };
+            this._setStyleBrush(null);
+            this.selectedId = w.id;
+            this.renderAll();
+            showToast(`已将样式套用至「${w.title || w.type}」`, "ok");
+            return;
+          }
           if (e.shiftKey) {
             if (this.selectedId) this.multiSelected.add(this.selectedId);
             if (this.multiSelected.has(w.id)) this.multiSelected.delete(w.id);
@@ -947,6 +1325,20 @@ export class ScreenDesigner {
             this.renderCanvas();
             return;
           }
+          // 若点击已成组组件且未处于该组穿透态，联动选中整组方便整体移动
+          if (w.groupId && !(this._groupDrillId === w.id)) {
+            this._groupDrillId = null;
+            this.multiSelected = new Set(this.widgets.filter((it) => it.groupId === w.groupId).map((it) => it.id));
+            this.selectedId = w.id;
+            canvas.querySelectorAll(".bi-widget").forEach((n) => {
+              n.classList.toggle("selected", n.dataset.wid === w.id);
+              n.classList.toggle("multi-selected", this.multiSelected.has(n.dataset.wid));
+            });
+            this.renderLayers();
+            this.renderInspector();
+            return;
+          }
+          this._groupDrillId = null;
           this.multiSelected.clear();
           if (this.selectedId !== w.id) {
             this.selectedId = w.id;
@@ -957,10 +1349,29 @@ export class ScreenDesigner {
           }
         });
 
+        // 双击组内成员：穿透分组单选该成员精调
+        el.addEventListener("dblclick", (e) => {
+          if (!w.groupId) return;
+          e.stopPropagation();
+          this._groupDrillId = w.id;
+          this.multiSelected.clear();
+          this.selectedId = w.id;
+          canvas.querySelectorAll(".bi-widget").forEach((n) => {
+            n.classList.toggle("selected", n.dataset.wid === w.id);
+            n.classList.remove("multi-selected");
+          });
+          this.renderLayers();
+          this.renderInspector();
+          showToast("已穿透分组单选该组件", "info");
+        });
+
         canvas.appendChild(el);
         const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "fill" } } : w;
+        const widgetForRender = this.mockPreviewMode && !renderW.dataConfig?.datasetCode
+          ? { ...renderW, dataConfig: { ...(renderW.dataConfig || {}), datasetCode: "__mock", xField: renderW.dataConfig?.xField || "name", yField: renderW.dataConfig?.yField || "revenue", valueField: renderW.dataConfig?.valueField || "revenue" } }
+          : renderW;
         requestAnimationFrame(() =>
-          renderBiWidget(body, renderW, this.datasetsMap, { linkParams: this.linkParams, onLinkClick: linkHandler })
+          renderBiWidget(body, widgetForRender, effDsMap, { linkParams: this.linkParams, onLinkClick: linkHandler })
         );
       });
   }
@@ -1004,6 +1415,10 @@ export class ScreenDesigner {
       { id: "cut", label: "剪切组件", kbd: "Ctrl+X" },
       { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
+      { id: "brush", label: "复制外观样式刷" },
+      { sep: true },
+      { id: "group", label: "编组选中组件", kbd: "Ctrl+G" },
+      { id: "ungroup", label: "解散分组", kbd: "Ctrl+Shift+G" },
       { sep: true },
       { id: "top", label: "置于顶层" },
       { id: "bottom", label: "置于底层" },
@@ -1019,7 +1434,7 @@ export class ScreenDesigner {
       .join("");
     document.body.appendChild(menu);
     menu.style.left = `${Math.min(window.innerWidth - 200, Math.max(6, clientX))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 280, Math.max(6, clientY))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 360, Math.max(6, clientY))}px`;
 
     const closeOnOut = (ev) => {
       if (!menu.contains(ev.target)) {
@@ -1045,6 +1460,13 @@ export class ScreenDesigner {
         this.pasteFromClipboard(null);
       } else if (act === "dup") {
         this.duplicateSelected();
+      } else if (act === "brush") {
+        this._setStyleBrush(w.style || {});
+        showToast("样式刷已启用：点击目标组件应用外观", "info");
+      } else if (act === "group") {
+        this.groupSelected();
+      } else if (act === "ungroup") {
+        this.ungroupSelected();
       } else if (act === "top") {
         this.snapshot();
         w.zIndex = Math.max(...this.widgets.map((x) => x.zIndex || 1), 1) + 1;
@@ -1184,47 +1606,111 @@ export class ScreenDesigner {
       box.innerHTML = `<div style="color:var(--text-tertiary);font-size:12px;">${t("msg.noData")}</div>`;
       return;
     }
-    box.innerHTML = this.widgets
+    const q = this._layerFilterText || "";
+    const sorted = [...this.widgets]
+      .sort((a, b) => (b.zIndex || 0) - (a.zIndex || 0))
+      .filter((w) => !q || String(w.title || w.type || w.id).toLowerCase().includes(q));
+    if (!sorted.length) {
+      box.innerHTML = `<div style="color:var(--text-tertiary);font-size:12px;">无匹配图层</div>`;
+      return;
+    }
+    box.innerHTML = sorted
       .map(
         (w) => `
-      <div class="layer-item ${w.id === this.selectedId || this.multiSelected.has(w.id) ? "active" : ""}" data-wid="${w.id}">
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:${w.visible === false ? 0.45 : 1};" title="${w.title || w.type}">${w.title || w.type}</span>
+      <div class="layer-item ${w.id === this.selectedId || this.multiSelected.has(w.id) ? "active" : ""}" draggable="true" data-wid="${w.id}">
+        <span style="display:flex;align-items:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:${w.visible === false ? 0.42 : 1};" title="${w.title || w.type} (拖拽调整层级)">
+          ${w.groupId ? `<span class="layer-group-tag">G</span>` : ""}
+          <span style="overflow:hidden;text-overflow:ellipsis;">${w.title || w.type}</span>
+        </span>
         <span class="row-actions">
-          <button class="btn btn-xs btn-ghost" data-w-lock="${w.id}" title="Lock">${w.locked ? "🔒" : "○"}</button>
-          <button class="btn btn-xs btn-ghost" data-w-top="${w.id}" title="Top">↑</button>
-          <button class="btn btn-xs btn-ghost" data-w-del="${w.id}" title="Delete">✕</button>
+          <button class="btn btn-xs btn-ghost" data-w-vis="${w.id}" title="${w.visible === false ? "显示组件" : "隐藏组件"}">${w.visible === false ? "🙈" : "👁"}</button>
+          <button class="btn btn-xs btn-ghost" data-w-lock="${w.id}" title="${w.locked ? "解除锁定" : "锁定位置"}">${w.locked ? "🔒" : "○"}</button>
+          <button class="btn btn-xs btn-ghost" data-w-del="${w.id}" title="删除">✕</button>
         </span>
       </div>
     `
       )
       .join("");
 
+    let dragWid = null;
     box.querySelectorAll(".layer-item").forEach((item) => {
       item.addEventListener("click", (e) => {
         if (e.target.closest("button")) return;
-        this.multiSelected.clear();
-        this.selectedId = item.dataset.wid;
+        const wid = item.dataset.wid;
+        const wObj = this.widgets.find((x) => x.id === wid);
+        if (e.shiftKey) {
+          if (this.selectedId) this.multiSelected.add(this.selectedId);
+          if (this.multiSelected.has(wid)) this.multiSelected.delete(wid);
+          else this.multiSelected.add(wid);
+        } else if (wObj?.groupId) {
+          this.multiSelected = new Set(this.widgets.filter((x) => x.groupId === wObj.groupId).map((x) => x.id));
+        } else {
+          this.multiSelected.clear();
+        }
+        this.selectedId = wid;
         this.renderCanvas();
         this.renderLayers();
         this.renderInspector();
       });
-    });
-    box.querySelectorAll("[data-w-lock]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const w = this.widgets.find((x) => x.id === btn.dataset.wLock);
-        if (w) { w.locked = !w.locked; this.renderAll(); }
+      item.addEventListener("dragstart", (e) => {
+        dragWid = item.dataset.wid;
+        item.classList.add("is-dragging");
+        e.dataTransfer.effectAllowed = "move";
+      });
+      item.addEventListener("dragover", (e) => {
+        if (!dragWid || dragWid === item.dataset.wid) return;
+        e.preventDefault();
+        const r = item.getBoundingClientRect();
+        const topHalf = e.clientY < r.top + r.height / 2;
+        item.classList.toggle("drag-over-top", topHalf);
+        item.classList.toggle("drag-over-bottom", !topHalf);
+      });
+      item.addEventListener("dragleave", () => {
+        item.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+      item.addEventListener("drop", (e) => {
+        e.preventDefault();
+        item.classList.remove("drag-over-top", "drag-over-bottom");
+        const dstWid = item.dataset.wid;
+        if (!dragWid || dragWid === dstWid) return;
+        const r = item.getBoundingClientRect();
+        const topHalf = e.clientY < r.top + r.height / 2;
+        const order = [...this.widgets].sort((a, b) => (b.zIndex || 0) - (a.zIndex || 0));
+        const fromIdx = order.findIndex((x) => x.id === dragWid);
+        let toIdx = order.findIndex((x) => x.id === dstWid);
+        if (fromIdx < 0 || toIdx < 0) return;
+        this.snapshot();
+        const [moved] = order.splice(fromIdx, 1);
+        toIdx = order.findIndex((x) => x.id === dstWid);
+        order.splice(topHalf ? toIdx : toIdx + 1, 0, moved);
+        // 顶部图层 zIndex 最大
+        const total = order.length;
+        order.forEach((wItem, i) => { wItem.zIndex = total - i; });
+        dragWid = null;
+        this.renderCanvas();
+        this.renderLayers();
+      });
+      item.addEventListener("dragend", () => {
+        dragWid = null;
+        box.querySelectorAll(".layer-item").forEach((n) => n.classList.remove("is-dragging", "drag-over-top", "drag-over-bottom"));
       });
     });
-    box.querySelectorAll("[data-w-top]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const w = this.widgets.find((x) => x.id === btn.dataset.wTop);
-        if (!w) return;
-        w.zIndex = Math.max(...this.widgets.map((x) => x.zIndex || 1), 1) + 1;
-        this.renderCanvas();
+    box.querySelectorAll("[data-w-vis]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const w = this.widgets.find((x) => x.id === btn.dataset.wVis);
+        if (w) { this.snapshot(); w.visible = w.visible === false ? true : false; this.renderAll(); }
+      });
+    });
+    box.querySelectorAll("[data-w-lock]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const w = this.widgets.find((x) => x.id === btn.dataset.wLock);
+        if (w) { this.snapshot(); w.locked = !w.locked; this.renderAll(); }
       });
     });
     box.querySelectorAll("[data-w-del]").forEach((btn) => {
-      btn.addEventListener("click", () => this._deleteWidgetById(btn.dataset.wDel));
+      btn.addEventListener("click", (e) => { e.stopPropagation(); this._deleteWidgetById(btn.dataset.wDel); });
     });
   }
 
@@ -1412,9 +1898,59 @@ export class ScreenDesigner {
         <div class="prop-title">${t("bi.prop.dataset")}</div>
         ${dataSection}
       </div>
+
+      <div class="prop-section">
+        <div class="prop-title">交互联动与定时策略</div>
+        <div class="prop-grid">
+          <label>联动触发参数</label>
+          <input class="ctrl-input mono" id="biWLinkTrigger" value="${dc.linkParam || dc.paramName || ""}" placeholder="region" />
+          <label>联动目标组件</label>
+          <input class="ctrl-input mono" id="biWLinkTargets" value="${Array.isArray(dc.linkTargets) ? dc.linkTargets.join(",") : ""}" placeholder="留空联动全屏或填组件ID" />
+          <label>独立刷新(秒)</label>
+          <select class="ctrl-select" id="biWRefreshSec">
+            ${[0, 5, 10, 30, 60, 120].map((s) => `<option value="${s}" ${Number(w.refreshSec || 0) === s ? "selected" : ""}>${s === 0 ? "跟随大屏" : `${s}s`}</option>`).join("")}
+          </select>
+          <label>表单引用同步</label>
+          <div style="display:flex;gap:4px;">
+            <select class="ctrl-select" id="biWSourceRpt" style="flex:1;min-width:0;">
+              <option value="">— 无引用 —</option>
+              ${(this.ctx.getReports ? this.ctx.getReports() : []).map((r) => `<option value="${r.id}" ${Number(w.sourceReportId || 0) === r.id ? "selected" : ""}>${r.name}</option>`).join("")}
+            </select>
+            <button type="button" class="btn btn-xs" id="btnBiSyncFromRpt" title="从上游表单同步最新图表配置与数据源">同步</button>
+          </div>
+        </div>
+      </div>
     `;
 
     const bindVal = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("change", () => fn(el.value)); };
+    bindVal("biWLinkTrigger", (v) => { dc.linkParam = v.trim(); });
+    bindVal("biWLinkTargets", (v) => { dc.linkTargets = v.split(",").map((s) => s.trim()).filter(Boolean); });
+    bindVal("biWRefreshSec", (v) => { w.refreshSec = Number(v) || 0; });
+    bindVal("biWSourceRpt", (v) => { w.sourceReportId = Number(v) || 0; });
+    document.getElementById("btnBiSyncFromRpt")?.addEventListener("click", async () => {
+      const rptId = Number(w.sourceReportId || 0);
+      if (!rptId) { showToast("请先选择一个上游表单模板", "info"); return; }
+      try {
+        const rpt = await api.getReport(rptId);
+        const charts = (rpt?.config?.sheets || []).flatMap((sh) => sh.charts || []);
+        const hit = charts.find((c) => c.type === w.type) || charts[0];
+        if (!hit) { showToast("该表单中暂无可同步的图表组件", "info"); return; }
+        this.snapshot();
+        w.title = hit.title || w.title;
+        w.dataConfig = {
+          ...(w.dataConfig || {}),
+          datasetCode: hit.datasetCode || dc.datasetCode || "",
+          xField: hit.xField || dc.xField || "",
+          yField: hit.yField || dc.yField || "",
+          valueField: hit.valueField || dc.valueField || "",
+        };
+        if (hit.style) w.style = { ...(w.style || {}), ...hit.style };
+        await this.refreshData();
+        showToast(`已从表单「${rpt.name}」同步最新组件配置`, "ok");
+      } catch (err) {
+        showToast(err.message || "同步失败", "danger");
+      }
+    });
     bindVal("biWTitle", (v) => { w.title = v; this.renderCanvas(); this.renderLayers(); });
     bindVal("biWX", (v) => { w.x = Math.max(0, Number(v) || 0); this.renderCanvas(); });
     bindVal("biWY", (v) => { w.y = Math.max(0, Number(v) || 0); this.renderCanvas(); });

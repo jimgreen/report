@@ -918,6 +918,8 @@ def _finalize_sheet(
             cell_out["comment"] = str(cell["comment"])
         if cell.get("validation"):
             cell_out["validation"] = cell["validation"]
+        if cell.get("richHtml"):
+            cell_out["richHtml"] = str(cell["richHtml"])
 
         # 单元格数据条、三色阶热力图与趋势图标集计算
         if c in col_bounds and r not in subtotal_rows:

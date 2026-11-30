@@ -6,7 +6,7 @@
   <title>Report · 表单 · 大屏 · 文档设计平台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/css/themes.css?v=6.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=6.3" />
+  <link rel="stylesheet" href="/static/css/app.css?v=6.5" />
 </head>
 <body class="workbench">
   <div class="app-shell">
@@ -27,6 +27,7 @@
         <span id="connection" class="status ok" role="status" data-i18n="status.connected">SQLite3 已连接</span>
         <button class="btn btn-xs" id="btnAuthToggle" data-i18n="act.login">登录</button>
         <div class="ui-global-controls">
+          <button type="button" class="ui-fullscreen-toggle mono" id="btnKbdHelp" title="快捷键速查 (Ctrl+/)" aria-label="快捷键速查" style="font-weight:700;font-size:12px;">?</button>
           <button type="button" class="ui-fullscreen-toggle" id="btnTopbarHide" title="隐藏顶部导航栏" aria-label="隐藏顶部导航栏">
             <svg class="ui-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>
           </button>
@@ -814,7 +815,10 @@
             <div class="panel-head"><h2 class="panel-title" data-i18n="bi.palette">组件库 (20)</h2></div>
             <div class="side-scroll">
               <div class="palette-grid" id="biPaletteGrid"></div>
-              <div class="prop-title" style="margin-top:8px;" data-i18n="bi.layers">图层列表</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:8px;">
+                <div class="prop-title" style="margin:0;" data-i18n="bi.layers">图层列表</div>
+                <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:96px;font-size:11px;padding:0 5px;" placeholder="筛选图层..." />
+              </div>
               <div id="biLayerList"></div>
             </div>
           </div>
@@ -838,19 +842,43 @@
               </div>
             </div>
             <div class="rpt-toolbar">
-              <button class="btn btn-xs" id="btnBiUndo" title="Ctrl+Z">↶</button>
-              <button class="btn btn-xs" id="btnBiRedo" title="Ctrl+Y">↷</button>
+              <button class="btn btn-xs" id="btnBiUndo" title="撤销 (Ctrl+Z)">↶</button>
+              <button class="btn btn-xs" id="btnBiRedo" title="重做 (Ctrl+Y)">↷</button>
               <span class="tool-sep"></span>
-              <select class="ctrl-select" id="biZoomSelect" style="height:22px;width:64px;">
+              <select class="ctrl-select" id="biZoomSelect" style="height:22px;width:60px;" title="画布缩放">
                 <option value="fit" selected>Fit</option><option value="0.65">65%</option><option value="0.8">80%</option><option value="1">100%</option>
               </select>
-              <select class="ctrl-select" id="biAlignSelect" style="height:22px;width:74px;">
-                <option value="">Align</option><option value="left">Left</option><option value="top">Top</option>
-                <option value="sameW">SameW</option><option value="sameH">SameH</option><option value="distH">DistH</option>
+              <select class="ctrl-select" id="biAlignSelect" style="height:22px;width:78px;" title="多选对齐与等距分布">
+                <option value="">对齐分布</option>
+                <option value="left">左对齐</option>
+                <option value="centerH">水平居中</option>
+                <option value="right">右对齐</option>
+                <option value="top">顶对齐</option>
+                <option value="centerV">垂直居中</option>
+                <option value="bottom">底对齐</option>
+                <option value="distH">水平等距</option>
+                <option value="distV">垂直等距</option>
+                <option value="sameW">统一等宽</option>
+                <option value="sameH">统一等高</option>
               </select>
-              <select class="ctrl-select" id="biSkeletonSelect" style="height:22px;width:82px;">
-                <option value="">Layout</option><option value="kpi4_grid2x2">4KPI+2x2</option><option value="map_command">MapCmd</option>
+              <select class="ctrl-select" id="biSkeletonSelect" style="height:22px;width:76px;" title="快速套用大屏骨架">
+                <option value="">骨架布局</option><option value="kpi4_grid2x2">4KPI+2×2</option><option value="map_command">态势指挥</option>
               </select>
+              <select class="ctrl-select" id="biThemePresetSelect" style="height:22px;width:82px;" title="一键大屏全局配色换肤">
+                <option value="">配色换肤</option>
+                <option value="deep_blue">深海科技蓝</option>
+                <option value="carbon_amber">碳黑琥珀金</option>
+                <option value="cyber_cyan">赛博电光青</option>
+                <option value="emerald_grid">翠绿能源绿</option>
+                <option value="clean_light">极简商务白</option>
+              </select>
+              <span class="tool-sep"></span>
+              <button class="btn btn-xs" id="btnBiGroup" title="选中 2 个以上组件成组 (Ctrl+G)">成组</button>
+              <button class="btn btn-xs" id="btnBiUngroup" title="解组 (Ctrl+Shift+G)">解组</button>
+              <button class="btn btn-xs" id="btnBiStyleBrush" title="组件样式刷：复制外观一键刷给其他组件">样式刷</button>
+              <button class="btn btn-xs btn-active" id="btnBiRulerToggle" title="显示 / 隐藏画布标尺与参考线">标尺</button>
+              <button class="btn btn-xs" id="btnBiMockData" title="模拟数据预览（空数据源自动注入样例）">模拟数据</button>
+              <button class="btn btn-xs" id="btnBiCarouselToggle" title="多页自动轮播演示">轮播</button>
               <span class="tool-sep"></span>
               <button class="btn btn-xs" id="btnBiDup" data-i18n="bi.dup">复刻</button>
               <button class="btn btn-xs" id="btnBiRefreshData" data-i18n="act.refresh">刷新</button>
@@ -1591,6 +1619,6 @@
   </div>
 
   <div class="toast-stack" id="toastStack"></div>
-  <script type="module" src="/static/js/app.js?v=6.4"></script>
+  <script type="module" src="/static/js/app.js?v=6.5"></script>
 </body>
 </html>
