@@ -960,7 +960,7 @@ export class PreviewUI {
           const targetRpt = await api.getReportByCode(dc.drillReportCode);
           const pKey = dc.drillParamName || dc.linkParam || "region";
           this.drillStack.push({ mode: "dashboard", targetId: this.targetId, draftConfig: this.draftConfig, shareWatermark: this.shareWatermark });
-          showToast(`钻取报表：${targetRpt.name} (${pKey}=${val})`, "ok");
+          showToast(`钻取表单：${targetRpt.name} (${pKey}=${val})`, "ok");
           await this.openReport(targetRpt.id, null, val ? { [pKey]: val } : {}, "", { keepDrill: true });
           return;
         } catch (err) {
@@ -998,7 +998,7 @@ export class PreviewUI {
           head.style.cursor = "default";
           head.innerHTML = `<span class="bi-widget-title" style="overflow:hidden;text-overflow:ellipsis;">${w.title || ""}</span>
             <span class="widget-head-acts no-print">
-              ${(w.dataConfig || {}).drillReportCode ? `<button class="widget-mini-btn" data-act="drill" title="钻取明细报表">↗</button>` : ""}
+              ${(w.dataConfig || {}).drillReportCode ? `<button class="widget-mini-btn" data-act="drill" title="钻取明细表单">↗</button>` : ""}
               <button class="widget-mini-btn" data-act="data" title="View Data">⊞</button>
               <button class="widget-mini-btn" data-act="png" title="Export PNG">⤓</button>
             </span>`;

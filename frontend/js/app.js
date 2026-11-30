@@ -199,7 +199,7 @@ function openCreateModal(kind) {
   const isDoc = kind === "document";
   const defaultCode = `${isReport ? "rpt_" : isDoc ? "doc_" : "bi_"}${Date.now().toString(36).slice(-5)}`;
   const kindLabel = isReport ? t("ws.tabReports") : isDoc ? t("ws.tabDocuments") : t("ws.tabDashboards");
-  const defaultName = isReport ? "新业务报表" : isDoc ? "新文档分析报告" : "新监控大屏";
+  const defaultName = isReport ? "新业务表单" : isDoc ? "新文档分析报告" : "新监控大屏";
   const catOpts = isReport
     ? `<option value="summary">summary</option><option value="crosstab">crosstab</option><option value="print">print</option><option value="fill">fill</option>`
     : isDoc

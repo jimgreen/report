@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Report · 报表 · 大屏 · 文档设计平台</title>
+  <title>Report · 表单 · 大屏 · 文档设计平台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/css/themes.css?v=6.0" />
   <link rel="stylesheet" href="/static/css/app.css?v=6.0" />
@@ -19,7 +19,7 @@
         <span class="brand-icon" aria-hidden="true">R</span>
         <strong>
           <span class="brand-name-main" data-i18n="app.title">Report</span>
-          <span class="brand-sub" data-i18n="app.engine">报表 · 大屏 · 文档设计平台</span>
+          <span class="brand-sub" data-i18n="app.engine">表单 · 大屏 · 文档设计平台</span>
         </strong>
       </div>
 
@@ -107,7 +107,7 @@
           <div class="side-title" data-i18n="side.design">可视化设计</div>
           <button type="button" class="nav" data-view="reportDesigner">
             <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg></span>
-            <b data-i18n="nav.reportDesigner">报表设计器</b>
+            <b data-i18n="nav.reportDesigner">表单设计器</b>
           </button>
           <button type="button" class="nav" data-view="biDesigner">
             <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><path d="M3 17 8 11l4 4 5-7 4 4"/><path d="M3 20h18"/></svg></span>
@@ -136,7 +136,7 @@
       <!-- 视图 1：工作台 -->
       <section class="view-panel active" id="view-workspace">
         <div class="kpi-strip" id="overviewStrip">
-          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.reports">报表模板</span><span class="kpi-val mono" id="kpiReports">0</span></div>
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.reports">表单模板</span><span class="kpi-val mono" id="kpiReports">0</span></div>
           <span class="kpi-sep"></span>
           <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.dashboards">大屏模板</span><span class="kpi-val mono" id="kpiDashboards">0</span></div>
           <span class="kpi-sep"></span>
@@ -159,7 +159,7 @@
           <div class="panel-head">
             <div class="toolbar-inline">
               <div class="seg-group" id="wsTabGroup">
-                <button class="seg-btn active" data-ws-tab="reports" data-i18n="ws.tabReports">报表模板</button>
+                <button class="seg-btn active" data-ws-tab="reports" data-i18n="ws.tabReports">表单模板</button>
                 <button class="seg-btn" data-ws-tab="dashboards" data-i18n="ws.tabDashboards">大屏模板</button>
                 <button class="seg-btn" data-ws-tab="documents" data-i18n="ws.tabDocuments">文档模板</button>
               </div>
@@ -170,9 +170,9 @@
               <button class="btn btn-xs" id="btnWsClearCache" data-i18n="ws.clearCache">清缓存</button>
               <button class="btn btn-xs" id="btnWsImportJson" data-i18n="ws.importJson">导入模板</button>
               <button class="btn btn-xs" id="btnWsRefresh" data-i18n="act.refresh">刷新</button>
-              <button class="btn btn-xs" id="btnSmartReport" data-i18n="act.smartReport">智能建报表</button>
+              <button class="btn btn-xs" id="btnSmartReport" data-i18n="act.smartReport">智能建表单</button>
               <button class="btn btn-xs" id="btnSmartBi" data-i18n="act.smartBi">智能建大屏</button>
-              <button class="btn btn-xs btn-primary" id="btnNewReport" data-i18n="ws.newReport">新建报表</button>
+              <button class="btn btn-xs btn-primary" id="btnNewReport" data-i18n="ws.newReport">新建表单</button>
               <button class="btn btn-xs btn-primary" id="btnNewDashboard" data-i18n="ws.newDashboard">新建大屏</button>
               <button class="btn btn-xs btn-primary" id="btnNewDocument" data-i18n="ws.newDocument">新建文档</button>
             </div>
@@ -712,7 +712,7 @@
                     <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
                     <span>刷新控件</span>
                   </button>
-                  <button type="button" class="rib-big-btn" data-rrib-cmd="preview" title="打开报表运行预览">
+                  <button type="button" class="rib-big-btn" data-rrib-cmd="preview" title="打开表单运行预览">
                     <svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
                     <span>运行预览</span>
                   </button>
@@ -723,7 +723,7 @@
               <div class="doc-rib-band" data-rrib-pane="tpl">
                 <div class="rib-group">
                   <input type="file" id="rptExcelTplInput" accept=".xlsx,.xlsm,.xls" style="display:none;" />
-                  <button type="button" class="rib-big-btn is-primary" id="btnRptImportExcel" title="从 .xls / .xlsx 文件选择工作表导入为报表模板（保留公式、样式、合并单元格，支持二次加工绑数据源）">
+                  <button type="button" class="rib-big-btn is-primary" id="btnRptImportExcel" title="从 .xls / .xlsx 文件选择工作表导入为表单模板（保留公式、样式、合并单元格，支持二次加工绑数据源）">
                     <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13l4 4m0-4l-4 4"/></svg>
                     <span>导入 Excel</span>
                   </button>
@@ -739,8 +739,8 @@
                     <span>直出导出 ▾</span>
                   </button>
                   <div class="rib-stack">
-                    <button type="button" class="rib-sm-btn" id="btnRptLoadJson" title="从 JSON 文件导入报表模板"><span data-i18n="act.loadJson">导入 JSON</span></button>
-                    <button type="button" class="rib-sm-btn" id="btnRptExportCfg" title="导出报表模板为 JSON 文件"><span data-i18n="act.saveJson">导出 JSON</span></button>
+                    <button type="button" class="rib-sm-btn" id="btnRptLoadJson" title="从 JSON 文件导入表单模板"><span data-i18n="act.loadJson">导入 JSON</span></button>
+                    <button type="button" class="rib-sm-btn" id="btnRptExportCfg" title="导出表单模板为 JSON 文件"><span data-i18n="act.saveJson">导出 JSON</span></button>
                   </div>
                 </div>
                 <span class="rib-sep"></span>
@@ -1099,7 +1099,7 @@
                   </button>
                   <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rib-ins="table" title="插入绑定数据集的动态表格">动态表</button>
-                    <button type="button" class="rib-sm-btn" data-rib-ins="report" title="插入嵌入报表">嵌入报表</button>
+                    <button type="button" class="rib-sm-btn" data-rib-ins="report" title="插入嵌入表单">嵌入表单</button>
                   </div>
                   <button type="button" class="rib-big-btn" data-rib-cmd="insImageModal" title="从本机指定路径/文件选择图片转 Base64 保存，或插入网络图片/外部网页">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-6 6-3-3-4 4"/></svg>

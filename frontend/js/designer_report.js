@@ -99,7 +99,7 @@ export class ReportDesigner {
 
   undo() {
     if (!this.undoStack.length || !this.report) {
-      showToast("没有可撤销的报表修改", "info");
+      showToast("没有可撤销的表单修改", "info");
       return;
     }
     this.redoStack.push(JSON.stringify(this.report.config));
@@ -110,7 +110,7 @@ export class ReportDesigner {
 
   redo() {
     if (!this.redoStack.length || !this.report) {
-      showToast("没有可重做的报表修改", "info");
+      showToast("没有可重做的表单修改", "info");
       return;
     }
     this.undoStack.push(JSON.stringify(this.report.config));
@@ -561,8 +561,14 @@ export class ReportDesigner {
       true
     );
 
-    // 支持直接从本地文件夹拖拽图片到报表画布任意单元格，自动转 Base64 嵌入保存
+    // 支持直接从本地文件夹拖拽图片到表单画布任意单元格，自动转 Base64 嵌入保存
     const rptViewport = document.getElementById("rptGridViewport");
+    // 禁止网格内图片与控件触发浏览器原生拖图，避免拖出幽灵副本或误触发 drop
+    rptViewport?.addEventListener("dragstart", (e) => {
+      if (e.target?.closest?.(".cell-widget-wrap, .widget-overlay-card") || e.target?.tagName === "IMG") {
+        e.preventDefault();
+      }
+    });
     rptViewport?.addEventListener("dragover", (e) => {
       if (e.dataTransfer?.types?.includes("Files")) {
         e.preventDefault();
@@ -575,7 +581,7 @@ export class ReportDesigner {
       e.preventDefault();
       e.stopPropagation();
       // 若拖到具体单元格上则先将选区定位至该格
-      const td = e.target?.closest?.("td.cell-td[data-r][data-c]");
+      const td = e.target?.closest?.("td.grid-cell[data-r][data-c]");
       if (td) {
         const rr = Number(td.dataset.r);
         const cc = Number(td.dataset.c);
@@ -986,6 +992,18 @@ export class ReportDesigner {
     return { r, c, isMerged: false, merge: null };
   }
 
+  /** 移除同一主格内已存在的其他内嵌控件，确保单格（含合并格）严格只保留 1 个 inline 控件，杜绝浮上后露出底层残留副本 */
+  _removeInlineWidgetsAtCell(masterR, masterC, keepChart = null) {
+    if (!this.sheet || !Array.isArray(this.sheet.charts)) return;
+    this.sheet.charts = this.sheet.charts.filter((item) => {
+      if (keepChart && item === keepChart) return true;
+      if (item.layoutMode && item.layoutMode !== "inline") return true;
+      if (item.cellRow == null || item.cellCol == null) return true;
+      const m = this._resolveMasterCell(Number(item.cellRow), Number(item.cellCol));
+      return !(m.r === masterR && m.c === masterC);
+    });
+  }
+
   /** 根据浮层左上角 (x, y) 反算其正下方的单元格坐标（落入合并格自动归位主格） */
   _findCellAtOverlayPos(stage, x, y) {
     if (!stage) return this._resolveMasterCell(this.sel.r1, this.sel.c1);
@@ -1017,6 +1035,7 @@ export class ReportDesigner {
 
   /** 将单元格内嵌控件直接挂载到对应 <td> 并绑定 ResizeObserver 自动跟随单元格缩放 */
   async _mountGridCellWidgets(vp) {
+    const mountSeq = (this._cellMountSeq = (this._cellMountSeq || 0) + 1);
     if (this._cellResizeObservers) {
       this._cellResizeObservers.forEach((ro) => ro.disconnect());
     }
@@ -1028,6 +1047,7 @@ export class ReportDesigner {
 
     const list = hosts.map((host) => ({ host, idx: Number(host.dataset.cwHost), ch: charts[Number(host.dataset.cwHost)] })).filter((o) => o.ch);
     await this._ensureWidgetDatasets(list.map((o) => o.ch));
+    if (mountSeq !== this._cellMountSeq) return;
 
     list.forEach(({ host, idx, ch }) => {
       if (!document.body.contains(host)) return;
@@ -1064,19 +1084,38 @@ export class ReportDesigner {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         const idx = Number(btn.dataset.idx);
-        const ch = charts[idx];
+        const curCharts = this.sheet?.charts || [];
+        const ch = curCharts[idx];
         const nextMode = btn.dataset.cwLayer;
         if (!ch || nextMode === (ch.layoutMode || "inline")) return;
         this.snapshot();
-        // 从单元格原地浮起/沉下：精准继承该 <td> 的位置与宽高
+        // 从单元格原地浮起/沉下：精准继承该 <td> 相对于 .rpt-grid-stage 的位置与宽高
         const td = btn.closest("td.grid-cell");
+        const stage = vp.querySelector(".rpt-grid-stage");
         if (td && nextMode !== "inline") {
-          ch.x = Math.max(0, Math.round(td.offsetLeft));
-          ch.y = Math.max(0, Math.round(td.offsetTop));
-          ch.w = Math.max(180, Math.round(td.offsetWidth));
-          ch.height = Math.max(80, Math.round(td.offsetHeight));
+          const zoom = this.zoom || 1;
+          if (stage) {
+            const tr = td.getBoundingClientRect();
+            const sr = stage.getBoundingClientRect();
+            ch.x = Math.max(0, Math.round((tr.left - sr.left) / zoom));
+            ch.y = Math.max(0, Math.round((tr.top - sr.top) / zoom));
+          } else {
+            ch.x = Math.max(0, Math.round(td.offsetLeft));
+            ch.y = Math.max(0, Math.round(td.offsetTop));
+          }
+          ch.w = Math.max(120, Math.round(td.offsetWidth));
+          ch.height = Math.max(60, Math.round(td.offsetHeight));
         }
+        const prevMaster = ch.cellRow != null && ch.cellCol != null
+          ? this._resolveMasterCell(Number(ch.cellRow), Number(ch.cellCol))
+          : null;
         ch.layoutMode = nextMode;
+        if (nextMode !== "inline") {
+          delete ch.cellRow;
+          delete ch.cellCol;
+          // 清理同主格中可能残留的隐性重复 inline 副本，避免浮起后底下又显出一张旧图
+          if (prevMaster) this._removeInlineWidgetsAtCell(prevMaster.r, prevMaster.c, ch);
+        }
         this.renderGrid();
         this.renderLiveWidgetsPreview();
         this.renderInspector();
@@ -1088,7 +1127,8 @@ export class ReportDesigner {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         this.snapshot();
-        charts.splice(Number(btn.dataset.cwDel), 1);
+        const curCharts = this.sheet?.charts || [];
+        curCharts.splice(Number(btn.dataset.cwDel), 1);
         this.renderGrid();
         this.renderLiveWidgetsPreview();
         this.renderInspector();
@@ -1254,8 +1294,9 @@ export class ReportDesigner {
     });
   }
 
-  /** 在报表网格画布上挂载浮上 (float_front) / 沉下 (float_back) 控件，并绑定鼠标拖移与调大小 */
+  /** 在表单网格画布上挂载浮上 (float_front) / 沉下 (float_back) 控件，并绑定鼠标拖移与调大小 */
   async _mountGridOverlayWidgets(vp) {
+    const mountSeq = (this._ovMountSeq = (this._ovMountSeq || 0) + 1);
     const stage = vp.querySelector(".rpt-grid-stage");
     if (!stage || !this.sheet) return;
     const charts = this.sheet.charts || [];
@@ -1266,6 +1307,9 @@ export class ReportDesigner {
     if (!overlays.length) return;
 
     await this._ensureWidgetDatasets(overlays.map((o) => o.ch));
+    // 防止连续重绘导致的异步竞态双卡片挂载
+    if (mountSeq !== this._ovMountSeq || !document.body.contains(stage)) return;
+    stage.querySelectorAll(".widget-overlay-card, .float-back-handle, .rpt-fb-resize-e, .rpt-fb-resize-s, .rpt-fb-resize-se").forEach((n) => n.remove());
     const zoom = this.zoom || 1;
 
     // 点击空白网格时取消所有浮动对象选中态
@@ -1321,12 +1365,16 @@ export class ReportDesigner {
             const target = this._findCellAtOverlayPos(stage, Number(ch.x ?? 60), Number(ch.y ?? 48));
             ch.cellRow = target.r;
             ch.cellCol = target.c;
+            this._removeInlineWidgetsAtCell(target.r, target.c, ch);
             if (!target.isMerged) {
               this.sheet.rowHeights = this.sheet.rowHeights || {};
               if (Number(this.sheet.rowHeights[String(target.r)] || 26) < 100) {
                 this.sheet.rowHeights[String(target.r)] = Math.min(260, Math.max(140, Number(ch.height || 160)));
               }
             }
+          } else {
+            delete ch.cellRow;
+            delete ch.cellCol;
           }
           ch.layoutMode = nextMode;
           this.renderGrid();
@@ -1353,7 +1401,7 @@ export class ReportDesigner {
       const syncFloatBackHandles = (px, py, pw, ph) => {
         if (floatHandle) {
           floatHandle.style.left = `${px}px`;
-          floatHandle.style.top = `${Math.max(0, py - 24)}px`;
+          floatHandle.style.top = `${py}px`;
           floatHandle.style.width = `${pw}px`;
         }
         if (floatResizeEl) {
@@ -1374,7 +1422,7 @@ export class ReportDesigner {
       if (mode === "float_back") {
         floatHandle = document.createElement("div");
         floatHandle.className = "float-back-handle";
-        floatHandle.style.cssText = `left:${x}px;top:${Math.max(0, y - 24)}px;width:${w}px;`;
+        floatHandle.style.cssText = `left:${x}px;top:${y}px;width:${w}px;`;
         floatHandle.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">[沉底] ${(ch.title || ch.type).replace(/</g, "&lt;")}</span><span class="widget-layer-pills">${pills}${delBtn}</span>`;
         stage.appendChild(floatHandle);
         dragTargetEl = floatHandle;
@@ -1395,6 +1443,10 @@ export class ReportDesigner {
               const target = this._findCellAtOverlayPos(stage, Number(ch.x ?? 60), Number(ch.y ?? 48));
               ch.cellRow = target.r;
               ch.cellCol = target.c;
+              this._removeInlineWidgetsAtCell(target.r, target.c, ch);
+            } else {
+              delete ch.cellRow;
+              delete ch.cellCol;
             }
             ch.layoutMode = nextMode;
             this.renderGrid();
@@ -1567,6 +1619,7 @@ export class ReportDesigner {
         ch.layoutMode = "inline";
         ch.cellRow = master.r;
         ch.cellCol = master.c;
+        this._removeInlineWidgetsAtCell(master.r, master.c, ch);
         this.renderGrid();
         this.renderLiveWidgetsPreview();
         this.renderInspector();
@@ -1925,6 +1978,12 @@ export class ReportDesigner {
         if (ch._relR != null && ch._relC != null) {
           copy.cellRow = r1 + ch._relR;
           copy.cellCol = c1 + ch._relC;
+          if (!copy.layoutMode || copy.layoutMode === "inline") {
+            const m = this._resolveMasterCell(copy.cellRow, copy.cellCol);
+            copy.cellRow = m.r;
+            copy.cellCol = m.c;
+            this._removeInlineWidgetsAtCell(m.r, m.c);
+          }
         } else {
           copy.x = Number(copy.x ?? 60) + 16;
           copy.y = Number(copy.y ?? 48) + 16;
@@ -1956,6 +2015,7 @@ export class ReportDesigner {
         this.snapshot();
         this.sheet.charts = this.sheet.charts || [];
         const master = this._resolveMasterCell(r1, c1);
+        this._removeInlineWidgetsAtCell(master.r, master.c);
         this.sheet.charts.push({
           id: `img_${Date.now().toString(36)}`,
           type: "image",
@@ -5200,6 +5260,17 @@ export class ReportDesigner {
     this.snapshot();
     this.sheet.merges = (this.sheet.merges || []).filter((m) => m.r2 < r1 || m.r1 > r2 || m.c2 < c1 || m.c1 > c2);
     this.sheet.merges.push({ r1, c1, r2, c2 });
+    // 若合并区域内原有多个内嵌图片/图表，仅保留最后一个并归位主格，避免隐性堆叠
+    const inMergeInline = (this.sheet.charts || []).filter(
+      (ch) => (!ch.layoutMode || ch.layoutMode === "inline") && ch.cellRow != null && ch.cellCol != null &&
+        Number(ch.cellRow) >= r1 && Number(ch.cellRow) <= r2 && Number(ch.cellCol) >= c1 && Number(ch.cellCol) <= c2
+    );
+    if (inMergeInline.length > 0) {
+      const keep = inMergeInline[inMergeInline.length - 1];
+      keep.cellRow = r1;
+      keep.cellCol = c1;
+      this._removeInlineWidgetsAtCell(r1, c1, keep);
+    }
     this.renderGrid();
   }
 
@@ -6622,11 +6693,11 @@ export class ReportDesigner {
                 <select class="ctrl-select" id="xlImportTarget" style="width:100%;">
                   <option value="append">追加为新工作表 (Sheet)</option>
                   <option value="replace">覆盖当前工作表</option>
-                  <option value="new_report">新建独立报表</option>
+                  <option value="new_report">新建独立表单</option>
                 </select>
               </div>
               <div id="xlNewNameWrap" style="display:none;">
-                <label style="font-size:11px;color:var(--text-secondary);display:block;margin-bottom:3px;">新报表名称</label>
+                <label style="font-size:11px;color:var(--text-secondary);display:block;margin-bottom:3px;">新表单名称</label>
                 <input class="ctrl-input" id="xlNewReportName" value="${escH(file.name.replace(/\.[^.]+$/, ""))}" />
               </div>
             </div>
@@ -6635,7 +6706,7 @@ export class ReportDesigner {
 
       const footHtml = `
         <button type="button" class="btn" id="mdlXlCancel">${t("act.cancel")}</button>
-        <button type="button" class="btn btn-primary" id="mdlXlOk">导入到报表编辑器</button>`;
+        <button type="button" class="btn btn-primary" id="mdlXlOk">导入到表单编辑器</button>`;
 
       this.ctx.openModal(`导入 Excel 模板 · ${file.name}`, bodyHtml, footHtml, { wide: true });
 
@@ -6681,7 +6752,7 @@ export class ReportDesigner {
           if (mode === "new_report" && res.report) {
             await this.ctx.onSaved?.();
             await this.populateSelector(res.report.id);
-            showToast(`已创建报表「${res.report.name}」(${(res.sheets || []).length} 表)`, "ok");
+            showToast(`已创建表单「${res.report.name}」(${(res.sheets || []).length} 表)`, "ok");
             return;
           }
           if (!this.report?.config) return;
@@ -7111,7 +7182,7 @@ export class ReportDesigner {
         } else if (cmd === "setBgImage") {
           const pc = (this.report.config.printConfig = this.report.config.printConfig || {});
           openExternalResourceModal({
-            title: "设置报表套打背景底图（本地图转 Base64 保存）",
+            title: "设置表单套打背景底图（本地图转 Base64 保存）",
             allowIframe: false,
             allowLayout: false,
             allowClear: Boolean(pc.bgImageUrl),
@@ -8511,6 +8582,7 @@ export class ReportDesigner {
       }
     }
 
+    this._removeInlineWidgetsAtCell(master.r, master.c);
     this.sheet.charts.push({
       id: `rc_${Date.now().toString(36)}`,
       type: widgetType,
@@ -9466,6 +9538,7 @@ export class ReportDesigner {
       if (!master.isMerged && Number(this.sheet.rowHeights[String(master.r)] || 26) < 110) {
         this.sheet.rowHeights[String(master.r)] = isIframe ? 220 : 140;
       }
+      this._removeInlineWidgetsAtCell(master.r, master.c);
       this.sheet.charts.push({
         id: `res_${Date.now().toString(36)}`,
         type: isIframe ? "iframe" : "image",

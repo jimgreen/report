@@ -1226,24 +1226,24 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   position: absolute;
   left: -1px;
   right: -1px;
-  top: -25px;
+  top: -1px;
   height: 24px;
   padding: 0 6px;
   gap: 6px;
   z-index: 30;
   font-size: 11px;
   border: 1px solid var(--border-color);
-  border-radius: 5px 5px 0 0;
-  background: color-mix(in srgb, var(--bg-surface) 96%, transparent);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.10);
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.10);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.14s ease;
 }
-#biCanvas .bi-widget:hover > .bi-widget-head,
 #biCanvas .bi-widget.selected > .bi-widget-head {
   opacity: 1;
   pointer-events: auto;
+  border-color: var(--accent);
 }
 #biCanvas .bi-widget-head-ops {
   display: inline-flex;
@@ -1562,7 +1562,6 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
   gap: 3px;
   z-index: 4;
 }
-.doc-block:hover .doc-blk-actions,
 .doc-block.selected .doc-blk-actions { display: flex; }
 
 .doc-callout-box {
@@ -2046,10 +2045,9 @@ tr.sticky-row td.sticky-col { z-index: 5; }
   z-index: 36;
   height: 24px;
   padding: 0 6px;
-  border-radius: 5px 5px 0 0;
-  background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
   border: 1px dashed var(--accent);
-  border-bottom: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2058,7 +2056,7 @@ tr.sticky-row td.sticky-col { z-index: 5; }
   user-select: none;
   font-size: 11px;
   color: var(--accent);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.10);
   backdrop-filter: blur(4px);
   pointer-events: auto;
   box-sizing: border-box;
@@ -2171,11 +2169,8 @@ tr.sticky-row td.sticky-col { z-index: 5; }
 .doc-fb-frame .doc-fb-resize-e::after { width: 4px; height: 22px; }
 .doc-fb-frame .doc-fb-resize-s::after { width: 22px; height: 4px; }
 .doc-fb-frame.selected .doc-fb-resize,
-.doc-fb-frame.is-hover .doc-fb-resize,
 .doc-fb-frame.selected .doc-fb-resize-e,
-.doc-fb-frame.is-hover .doc-fb-resize-e,
-.doc-fb-frame.selected .doc-fb-resize-s,
-.doc-fb-frame.is-hover .doc-fb-resize-s {
+.doc-fb-frame.selected .doc-fb-resize-s {
   display: block;
 }
 
@@ -2242,13 +2237,13 @@ tr.sticky-row td.sticky-col { z-index: 5; }
   position: absolute;
   left: -1px;
   right: -1px;
-  top: -25px;
+  top: -1px;
   z-index: 34;
   height: 24px;
   border: 1px solid var(--border-color);
-  border-radius: 5px 5px 0 0;
-  background: color-mix(in srgb, var(--bg-surface) 96%, transparent);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.10);
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.10);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.14s ease;
@@ -2504,9 +2499,9 @@ td.has-cell-widget {
 }
 .cell-widget-hoverbar {
   position: absolute;
-  top: 2px;
-  right: 2px;
-  left: 2px;
+  top: 0;
+  right: 0;
+  left: 0;
   z-index: 12;
   display: flex;
   align-items: center;
@@ -2781,7 +2776,7 @@ tr.rpt-page-break-row td {
   left: 0;
   top: 2px;
 }
-/* 嵌入型原子对象（图表/报表/表格/KPI/封面等），独立于文本流外框控制 */
+/* 嵌入型原子对象（图表/表单/表格/KPI/封面等），独立于文本流外框控制，宽度永不超过页面版心边框 */
 .doc-word-surface > .doc-atom-block {
   position: relative;
   margin: 8px 0;
@@ -2790,6 +2785,8 @@ tr.rpt-page-break-row td {
   border-radius: 4px;
   user-select: none;
   cursor: pointer;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .doc-word-surface > .doc-atom-block:hover {
   border-color: var(--border-color);
@@ -2799,11 +2796,10 @@ tr.rpt-page-break-row td {
   box-shadow: 0 0 0 1.5px var(--accent-ring);
 }
 .doc-word-surface > .doc-atom-block .doc-blk-actions {
-  top: -22px;
+  top: 0;
   right: 0;
   z-index: 35;
 }
-.doc-word-surface > .doc-atom-block:hover .doc-blk-actions,
 .doc-word-surface > .doc-atom-block.selected .doc-blk-actions {
   display: flex;
 }
@@ -4028,7 +4024,7 @@ body.share-mode .topbar-restore-pill {
   position: absolute;
   left: 0;
   right: 0;
-  top: -27px;
+  top: 0;
   z-index: 34;
   height: 25px;
   padding: 0 6px;
@@ -4046,7 +4042,6 @@ body.share-mode .topbar-restore-pill {
   pointer-events: none;
   transition: opacity 0.14s ease;
 }
-.doc-atom-block:hover .doc-stbl-bar,
 .doc-atom-block.selected .doc-stbl-bar,
 .doc-atom-block:focus-within .doc-stbl-bar {
   opacity: 1;
@@ -5257,13 +5252,13 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
   position: absolute;
   left: 0;
   right: 0;
-  top: -25px;
+  top: 0;
   z-index: 34;
   gap: 6px;
   border: 1px solid var(--border-color);
-  border-radius: 5px 5px 0 0;
-  background: color-mix(in srgb, var(--bg-surface) 96%, transparent);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.10);
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.10);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.14s ease;
@@ -5294,7 +5289,7 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
   font-size: 11px;
   line-height: 1;
 }
-.doc-word-surface > .doc-atom-block:hover .widget-drag-bar,
+/* 操作栏与三向缩放手柄默认严格隐藏（连悬停也不弹出），点击对象任意位置选中后立刻浮现 */
 .doc-word-surface > .doc-atom-block.selected .widget-drag-bar,
 .doc-word-surface > .doc-atom-block:has(.word-layout-popover.open) .widget-drag-bar {
   opacity: 1;
@@ -5307,23 +5302,69 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
   pointer-events: none;
   transition: opacity 0.14s ease;
 }
-.doc-word-surface > .doc-atom-block:hover .widget-resize-handle,
 .doc-word-surface > .doc-atom-block.selected .widget-resize-handle,
-.doc-word-surface > .doc-atom-block:hover .widget-resize-e,
 .doc-word-surface > .doc-atom-block.selected .widget-resize-e,
-.doc-word-surface > .doc-atom-block:hover .widget-resize-s,
 .doc-word-surface > .doc-atom-block.selected .widget-resize-s {
   opacity: 1;
   pointer-events: auto;
 }
-/* 衬底对象的顶层手柄默认也隐身，鼠标移入或选中时立刻浮现 */
+/* 未选中的 iframe 对象透传点击，保证点击对象任意位置都能直接选中 */
+.doc-word-surface > .doc-atom-block:not(.selected) .doc-live-widget iframe {
+  pointer-events: none;
+}
+/* 选中态及展开布局浮窗时抬高整块层叠上下文，杜绝操作栏/弹出菜单被后续图片或浮动对象遮挡 */
+.doc-word-surface > .doc-atom-block.selected {
+  z-index: 40;
+}
+.doc-word-surface > .doc-atom-block.is-float-front.selected {
+  z-index: 45;
+}
+.doc-word-surface > .doc-atom-block:has(.word-layout-popover.open) {
+  z-index: 200 !important;
+}
+.doc-word-surface > .doc-atom-block:has(.word-layout-popover.open) .widget-drag-bar {
+  z-index: 210;
+}
+.word-layout-popover.open {
+  z-index: 220;
+}
+/* 衬底对象的顶层手柄默认严格隐藏且不拦点击，选中后浮现 */
 .doc-fb-handle {
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.14s ease;
 }
-.doc-fb-handle:hover,
 .doc-fb-handle.selected,
-.doc-fb-handle.is-hover,
 .doc-fb-handle:has(.word-layout-popover.open) {
   opacity: 1;
+  pointer-events: auto;
 }
+.doc-fb-handle:has(.word-layout-popover.open) {
+  z-index: 200;
+}
+/* 文档流内对象拖拽重排视觉反馈与蓝色插入引导线 */
+.doc-atom-block.is-flow-dragging {
+  opacity: 0.45;
+  outline: 1.5px dashed var(--accent);
+}
+.doc-drag-drop-line {
+  position: absolute;
+  height: 2.5px;
+  background: var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 60;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+.doc-drag-drop-line::before,
+.doc-drag-drop-line::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.doc-drag-drop-line::before { left: -4px; }
+.doc-drag-drop-line::after { right: -4px; }

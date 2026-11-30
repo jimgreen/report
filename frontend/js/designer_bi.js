@@ -1101,7 +1101,7 @@ export class BiDesigner {
           `
               : ""
           }
-          <label>钻取报表</label>
+          <label>钻取表单</label>
           <select class="ctrl-select" id="biWDrillRpt">
             <option value="">—</option>
             ${(this.ctx.getReports ? this.ctx.getReports() : []).map((r) => `<option value="${r.code}" ${dc.drillReportCode === r.code ? "selected" : ""}>${r.name}</option>`).join("")}

@@ -1344,8 +1344,8 @@ function renderImageWidget(container, widget) {
   const url = String(dc.url || st.url || "").trim();
   const fit = st.fit || "contain";
   container.innerHTML = url
-    ? `<img src="${url.replace(/"/g, "&quot;")}" alt="" style="width:100%;height:100%;object-fit:${fit};border-radius:4px;display:block;" />`
-    : `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">图片组件 · 请在右侧填写 URL</div>`;
+    ? `<img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="width:100%;height:100%;object-fit:${fit};border-radius:4px;display:block;user-select:none;-webkit-user-drag:none;" />`
+    : `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">未配置图片</div>`;
 }
 
 function renderIframeWidget(container, widget) {

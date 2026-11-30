@@ -232,7 +232,7 @@ export class OpsUI {
           <label>${t("col.type")}</label>
           <select class="ctrl-select" id="jbType">
             <option value="doc_snapshot">doc_snapshot (文档输出)</option>
-            <option value="snapshot">snapshot (报表快照)</option>
+            <option value="snapshot">snapshot (表单快照)</option>
             <option value="alert">alert (阈值告警)</option>
           </select>
           <label id="jbTargetLbl">Document</label>

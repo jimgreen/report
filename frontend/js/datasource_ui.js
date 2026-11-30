@@ -894,7 +894,7 @@ export class DataCenterUI {
     });
 
     document.getElementById("btnDsSmartRpt")?.addEventListener("click", () => {
-      if (this.ctx.onSmartGenerate) this.ctx.onSmartGenerate("report", d.code, `${d.name}报表`);
+      if (this.ctx.onSmartGenerate) this.ctx.onSmartGenerate("report", d.code, `${d.name}表单`);
     });
     document.getElementById("btnDsSmartBi")?.addEventListener("click", () => {
       if (this.ctx.onSmartGenerate) this.ctx.onSmartGenerate("dashboard", d.code, `${d.name}大屏`);
