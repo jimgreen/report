@@ -8,6 +8,13 @@
 
 import { api, showToast, openExternalResourceModal } from "./api.js";
 import { renderBiWidget, SHARED_BI_WIDGET_TYPES } from "./charts.js";
+import {
+  TH_CLIP_BI_TAG,
+  getDefaultWidgetStyle,
+  pickDefaultDatasetForWidget,
+  renderUniversalWidgetPalette,
+  toDocBlockFromBi,
+} from "./widget_library.js";
 import { DOC_SHAPE_FLAT, getShapeMeta, renderDocShapeSvg, buildShapePickerHtml, convertChineseScript } from "./doc_shapes.js";
 import { t } from "./i18n.js";
 
@@ -4394,6 +4401,26 @@ export class DocDesigner {
       }
     }
 
+    // 2.5 检测 Report 大屏公用组件结构化数据（跨模板从大屏设计器粘贴 1 个或多个公用组件到文档！）
+    let biClip = decodeThClipFromHtml(htmlStr, TH_CLIP_BI_TAG);
+    if (!biClip && crossMem && crossMem.tag === TH_CLIP_BI_TAG && crossMem.payload) {
+      const clipTxt = String(plainStr || "").trim();
+      const memTxt = String(crossMem.payload.plainText || crossMem.payload.title || "").trim();
+      if (!htmlStr || !/<(table|img|p|div|h[1-6]|li)\b/i.test(htmlStr)) {
+        if (!clipTxt || clipTxt === memTxt || Date.now() - Number(crossMem.ts || 0) < 30_000) {
+          biClip = crossMem.payload;
+        }
+      }
+    }
+    if (biClip && Array.isArray(biClip.widgets) && biClip.widgets.length) {
+      const docBlks = biClip.widgets.map((bw) => toDocBlockFromBi(bw)).filter(Boolean);
+      if (docBlks.length) {
+        this._insertBlocksAtSelection(docBlks);
+        showToast(`已跨模板粘贴 ${docBlks.length} 个公用组件`, "ok");
+        return;
+      }
+    }
+
     // 3. 检测 Report 表单结构化数据（支持跨模板粘贴表单单元格区域、表格或单个悬浮/内嵌图表/图片/文本框/形状对象！）
     let rptClip = decodeThClipFromHtml(htmlStr, TH_CLIP_RPT_TAG);
     if (!rptClip && crossMem && crossMem.tag === TH_CLIP_RPT_TAG && crossMem.payload) {
@@ -4595,6 +4622,13 @@ export class DocDesigner {
         this._insertBlocksAtSelection(mem.payload.blocks);
         return;
       }
+    }
+    if (mem && mem.tag === TH_CLIP_BI_TAG && mem.payload) {
+      this._handleDocRichPaste({
+        items: [], files: [],
+        getData: (tp) => (tp === "text/html" ? encodeThClip(TH_CLIP_BI_TAG, mem.payload) : ""),
+      });
+      return;
     }
     if (mem && mem.tag === TH_CLIP_RPT_TAG && mem.payload) {
       this._handleDocRichPaste({
@@ -5514,6 +5548,7 @@ export class DocDesigner {
           Boolean(e.clipboardData?.getData("application/x-report-doc")) ||
           Boolean(decodeThClipFromHtml(htmlS, TH_CLIP_DOC_TAG)?.blocks?.some((b) => !TEXT_FLOW_TYPES.has(b.type))) ||
           Boolean(decodeThClipFromHtml(htmlS, TH_CLIP_RPT_TAG)?.kind === "widget") ||
+          Boolean(decodeThClipFromHtml(htmlS, TH_CLIP_BI_TAG)?.widgets?.length) ||
           Boolean(
             crossMem?.tag === TH_CLIP_DOC_TAG &&
             crossMem?.payload?.blocks?.some((b) => !TEXT_FLOW_TYPES.has(b.type)) &&
@@ -5522,6 +5557,11 @@ export class DocDesigner {
           Boolean(
             crossMem?.tag === TH_CLIP_RPT_TAG &&
             crossMem?.payload?.kind === "widget" &&
+            (!plainS || plainS === String(crossMem.payload.plainText || crossMem.payload.title || "").trim() || Date.now() - Number(crossMem.ts || 0) < 30_000)
+          ) ||
+          Boolean(
+            crossMem?.tag === TH_CLIP_BI_TAG &&
+            crossMem?.payload?.widgets?.length &&
             (!plainS || plainS === String(crossMem.payload.plainText || crossMem.payload.title || "").trim() || Date.now() - Number(crossMem.ts || 0) < 30_000)
           );
         if (!hasDocObj) return;
@@ -5665,17 +5705,10 @@ export class DocDesigner {
 
     const wPal = document.getElementById("docWidgetPaletteGrid");
     if (wPal) {
-      wPal.innerHTML = SHARED_BI_WIDGET_TYPES.map(
-        (w) =>
-          `<button type="button" class="doc-pal-card" data-add-bi="${esc(w.type)}" title="${esc(t(w.labelKey) || w.fallback)}">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M6 16v-5M11 16V8M16 16v-3M20 16V5"/></svg>
-            <span>${esc(t(w.labelKey) || w.fallback)}</span>
-          </button>`
-      ).join("");
-      wPal.onclick = (e) => {
-        const btn = e.target.closest("[data-add-bi]");
-        if (btn) this._addBlock({ type: "chart", chartType: btn.dataset.addBi });
-      };
+      renderUniversalWidgetPalette(wPal, (wtype) => this._addBlock({ type: "chart", chartType: wtype }), {
+        itemClass: "doc-pal-card",
+        withIcon: true,
+      });
     }
 
     const tree = document.getElementById("docDatasetTree");
@@ -5768,17 +5801,10 @@ export class DocDesigner {
     } else if (spec.type === "chart") {
       const wType = spec.chartType || "bar";
       const meta = SHARED_BI_WIDGET_TYPES.find((w) => w.type === wType) || SHARED_BI_WIDGET_TYPES[0];
-      let targetDs = this.datasets.find((d) => d.code === "kpi_monthly") || this.datasets.find((d) => d.code === "region_summary") || firstDs;
-      if (wType === "map") targetDs = this.datasets.find((d) => d.code === "region_geo") || targetDs;
-      else if (wType === "funnel") targetDs = this.datasets.find((d) => d.code === "funnel_stage") || targetDs;
-      else if (wType === "status") targetDs = this.datasets.find((d) => d.code === "device_telemetry") || targetDs;
-      else if (wType === "bar" || wType === "pie" || wType === "progress") targetDs = this.datasets.find((d) => d.code === "region_summary") || targetDs;
+      const targetDs = pickDefaultDatasetForWidget(this.datasets, wType);
       const tf = targetDs?.fields || dsFields;
       const smart = pickSmartDatasetFields(targetDs, wType);
-      const st = {};
-      if (wType === "kpi") Object.assign(st, { agg: "sum", unit: "" });
-      if (wType === "gauge" || wType === "liquid") Object.assign(st, { agg: "avg", max: 100, unit: "%" });
-      if (wType === "marquee") Object.assign(st, { text: "实时数据运行正常 · Report 文档可视化控件" });
+      const st = getDefaultWidgetStyle(wType);
       if (spec.style && typeof spec.style === "object") Object.assign(st, spec.style);
       blk = {
         id,
@@ -7400,6 +7426,7 @@ export class DocDesigner {
           Boolean(ev.clipboardData?.getData("application/x-report-doc")) ||
           Boolean(decodeThClipFromHtml(htmlS, TH_CLIP_DOC_TAG)?.blocks?.some((b) => !TEXT_FLOW_TYPES.has(b.type))) ||
           Boolean(decodeThClipFromHtml(htmlS, TH_CLIP_RPT_TAG)?.kind === "widget") ||
+          Boolean(decodeThClipFromHtml(htmlS, TH_CLIP_BI_TAG)?.widgets?.length) ||
           Boolean(
             crossMem?.tag === TH_CLIP_DOC_TAG &&
             crossMem?.payload?.blocks?.some((b) => !TEXT_FLOW_TYPES.has(b.type)) &&
@@ -7408,6 +7435,11 @@ export class DocDesigner {
           Boolean(
             crossMem?.tag === TH_CLIP_RPT_TAG &&
             crossMem?.payload?.kind === "widget" &&
+            (!plainS || plainS === String(crossMem.payload.plainText || crossMem.payload.title || "").trim() || Date.now() - Number(crossMem.ts || 0) < 30_000)
+          ) ||
+          Boolean(
+            crossMem?.tag === TH_CLIP_BI_TAG &&
+            crossMem?.payload?.widgets?.length &&
             (!plainS || plainS === String(crossMem.payload.plainText || crossMem.payload.title || "").trim() || Date.now() - Number(crossMem.ts || 0) < 30_000)
           );
         ev.stopPropagation();

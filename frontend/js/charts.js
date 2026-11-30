@@ -3,6 +3,9 @@
  * 零 CDN 依赖，全量响应深浅主题变量，内置动态 Crosshair/Tooltip、点击联动回调、数字翻牌动效与滚屏表格。
  */
 
+import { UNIVERSAL_WIDGET_LIBRARY } from "./widget_library.js";
+import { renderDocShapeSvg } from "./doc_shapes.js";
+
 function readThemePalette() {
   const cs = getComputedStyle(document.documentElement);
   const v = (name, fb) => cs.getPropertyValue(name).trim() || fb;
@@ -1388,29 +1391,10 @@ function renderStatusLampWidget(container, widget, rows) {
   </div>`;
 }
 
-/** 报表设计器 / 文档设计器共享的大屏全量可视化控件目录（18 种离线控件） */
-export const SHARED_BI_WIDGET_TYPES = [
-  { type: "bar", labelKey: "bi.w.bar", fallback: "柱状图", height: 220, needsData: true },
-  { type: "line", labelKey: "bi.w.line", fallback: "折线图", height: 220, needsData: true },
-  { type: "pie", labelKey: "bi.w.pie", fallback: "环形图", height: 220, needsData: true },
-  { type: "gauge", labelKey: "bi.w.gauge", fallback: "仪表盘", height: 210, needsData: true },
-  { type: "radar", labelKey: "bi.w.radar", fallback: "雷达图", height: 220, needsData: true },
-  { type: "funnel", labelKey: "bi.w.funnel", fallback: "漏斗图", height: 220, needsData: true },
-  { type: "scatter", labelKey: "bi.w.scatter", fallback: "散点图", height: 220, needsData: true },
-  { type: "liquid", labelKey: "bi.w.liquid", fallback: "水球图", height: 200, needsData: true },
-  { type: "wordcloud", labelKey: "bi.w.wordcloud", fallback: "词云", height: 200, needsData: true },
-  { type: "progress", labelKey: "bi.w.progress", fallback: "进度排行", height: 210, needsData: true },
-  { type: "map", labelKey: "bi.w.map", fallback: "地理地图", height: 250, needsData: true },
-  { type: "kpi", labelKey: "bi.w.kpi", fallback: "KPI 翻牌", height: 120, needsData: true },
-  { type: "table", labelKey: "bi.w.table", fallback: "滚动表", height: 220, needsData: true },
-  { type: "status", labelKey: "bi.w.status", fallback: "状态指示灯", height: 130, needsData: true },
-  { type: "clock", labelKey: "bi.w.clock", fallback: "实时时钟", height: 96, needsData: false },
-  { type: "marquee", labelKey: "bi.w.marquee", fallback: "跑马灯", height: 64, needsData: false },
-  { type: "image", labelKey: "bi.w.image", fallback: "图片/Logo", height: 180, needsData: false },
-  { type: "iframe", labelKey: "bi.w.iframe", fallback: "Iframe 嵌入", height: 240, needsData: false },
-];
+/** 全平台公用可视化组件目录（20 种全离线组件，大屏 / 表单 / 文档单一真源） */
+export const SHARED_BI_WIDGET_TYPES = UNIVERSAL_WIDGET_LIBRARY;
 
-/** 统一渲染入口：支持 20 种全离线 BI 组件 */
+/** 统一渲染入口：支持 20 种全离线 BI 公用组件 + 跨模板文本框/形状/印章对象 */
 export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
   const pal = readThemePalette();
   const code = (widget.dataConfig || {}).datasetCode || "";
@@ -1437,6 +1421,38 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     case "progress": return renderProgressList(container, widget, rows, pal, opts);
     case "map": return renderGeoMap(container, widget, rows, pal, opts);
     case "table": return renderTableWidget(container, widget, rows);
+    case "textbox": {
+      const st = widget.style || {};
+      const txt = String(st.text ?? widget.title ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+      container.innerHTML = `<div style="width:100%;height:100%;padding:8px 10px;overflow:auto;background:${st.bg || "#F8FAFC"};color:${st.color || pal.text};border:${Number(st.borderWidth ?? 1.5)}px ${st.borderStyle || "solid"} ${st.borderColor || "#2563EB"};border-radius:4px;font-size:${Number(st.fontSize || 13)}px;line-height:1.5;">${txt || "—"}</div>`;
+      return;
+    }
+    case "stamp": {
+      const st = widget.style || {};
+      const txt = String(st.text ?? widget.title ?? "已审核").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      container.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;"><span style="padding:4px 14px;border:2px solid ${st.color || "#DC2626"};color:${st.color || "#DC2626"};border-radius:6px;font-weight:700;font-size:16px;transform:rotate(-8deg);">${txt}</span></div>`;
+      return;
+    }
+    case "shape": {
+      const st = widget.style || {};
+      const cw = Math.max(60, container.clientWidth || Number(widget.w || 180));
+      const ch = Math.max(36, container.clientHeight || Number(widget.h || 80));
+      const svg = renderDocShapeSvg({
+        shapeType: st.shapeType || "rect",
+        w: cw,
+        h: ch,
+        bg: st.bg ?? "#EFF6FF",
+        borderColor: st.borderColor ?? "#2563EB",
+        borderWidth: st.borderWidth ?? 2,
+        borderStyle: st.borderStyle || "solid",
+        color: st.color || "#1E3A8A",
+        text: st.text || "",
+        fontSize: st.fontSize || 13,
+        showText: true,
+      });
+      container.innerHTML = `<div style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;">${svg}</div>`;
+      return;
+    }
     default:
       container.innerHTML = '<div style="margin:auto;color:var(--text-tertiary);">—</div>';
   }

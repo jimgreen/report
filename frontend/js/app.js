@@ -4,7 +4,7 @@
  */
 
 import { api, showToast } from "./api.js";
-import { BiDesigner } from "./designer_bi.js";
+import { BiDesigner } from "./designer_screen.js";
 import { DataCenterUI } from "./datasource_ui.js";
 import { DocDesigner } from "./designer_doc.js";
 import { ReportDesigner } from "./designer_report.js";

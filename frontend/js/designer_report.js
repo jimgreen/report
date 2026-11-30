@@ -8,6 +8,13 @@
 import { api, showToast, openExternalResourceModal } from "./api.js";
 import { renderBiWidget, SHARED_BI_WIDGET_TYPES } from "./charts.js";
 import {
+  TH_CLIP_BI_TAG,
+  getDefaultWidgetStyle,
+  pickDefaultDatasetForWidget,
+  renderUniversalWidgetPalette,
+  toReportWidgetFromBi,
+} from "./widget_library.js";
+import {
   pickSmartDatasetFields,
   TH_CLIP_DOC_TAG,
   TH_CLIP_RPT_TAG,
@@ -177,6 +184,27 @@ export class ReportDesigner {
       const wType = e.target.value;
       e.target.value = "";
       if (wType) this.addEmbeddedChart(wType);
+    });
+
+    // 表单左栏「字段 / 公用组件库 (20)」页签切换与公用组件库面板渲染
+    const rptLTabGrp = document.getElementById("rptLeftTabGroup");
+    rptLTabGrp?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-rpt-ltab]");
+      if (!btn) return;
+      const tab = btn.dataset.rptLtab;
+      rptLTabGrp.querySelectorAll("[data-rpt-ltab]").forEach((b) => b.classList.toggle("active", b === btn));
+      const dsTree = document.getElementById("rptDatasetTree");
+      const wPane = document.getElementById("rptLeftWidgetsPane");
+      if (dsTree) dsTree.style.display = tab === "fields" ? "" : "none";
+      if (wPane) wPane.style.display = tab === "widgets" ? "" : "none";
+      if (tab === "widgets") {
+        renderUniversalWidgetPalette(document.getElementById("rptWidgetPaletteGrid"), (wtype) => this.addEmbeddedChart(wtype), {
+          itemClass: "palette-item",
+        });
+      }
+    });
+    renderUniversalWidgetPalette(document.getElementById("rptWidgetPaletteGrid"), (wtype) => this.addEmbeddedChart(wtype), {
+      itemClass: "palette-item",
     });
 
     // 格式与结构工具栏（完整类 Excel 顶栏）
@@ -2186,6 +2214,43 @@ export class ReportDesigner {
       return;
     }
 
+    // 2.5 Report 大屏公用组件结构化数据（跨模板从大屏设计器粘贴 1 个或多个公用组件到表单！）
+    let biClip = decodeThClipFromHtml(htmlStr, TH_CLIP_BI_TAG);
+    if (!biClip && crossMem && crossMem.tag === TH_CLIP_BI_TAG && crossMem.payload) {
+      const clipTxt = String(plainStr || "").trim();
+      const memTxt = String(crossMem.payload.plainText || crossMem.payload.title || "").trim();
+      if (!htmlStr || !/<(table|img|p|div|h[1-6]|li)\b/i.test(htmlStr)) {
+        if (!clipTxt || clipTxt === memTxt || Date.now() - Number(crossMem.ts || 0) < 30_000) {
+          biClip = crossMem.payload;
+        }
+      }
+    }
+    if (biClip && Array.isArray(biClip.widgets) && biClip.widgets.length) {
+      this.snapshot();
+      this.sheet.charts = this.sheet.charts || [];
+      let lastId = null;
+      biClip.widgets.forEach((bw, idx) => {
+        const ch = toReportWidgetFromBi(bw, {
+          layoutMode: "float_front",
+          x: 60 + idx * 28,
+          y: 48 + idx * 28,
+        });
+        if (!ch) return;
+        while (this.sheet.charts.some((c) => c.layoutMode && c.layoutMode !== "inline" && Math.abs(Number(c.x ?? 0) - ch.x) < 12 && Math.abs(Number(c.y ?? 0) - ch.y) < 12)) {
+          ch.x += 24;
+          ch.y += 24;
+        }
+        this.sheet.charts.push(ch);
+        lastId = ch.id;
+      });
+      if (lastId) this._pendingSelectWidgetId = lastId;
+      this.renderGrid();
+      this.renderLiveWidgetsPreview();
+      this.renderInspector();
+      showToast(`已跨模板粘贴 ${biClip.widgets.length} 个公用组件`, "ok");
+      return;
+    }
+
     // 3. Report 文档结构化数据（跨模板从文档设计器粘贴表格、图片、图表、文本框、形状或带格式段落进表单！）
     let docClip = decodeThClipFromHtml(htmlStr, TH_CLIP_DOC_TAG);
     if (!docClip && crossMem && crossMem.tag === TH_CLIP_DOC_TAG && crossMem.payload) {
@@ -2411,6 +2476,10 @@ export class ReportDesigner {
         this._applyStructuredRangePaste(mem.payload, mode);
         return;
       }
+    }
+    if (mem && mem.tag === TH_CLIP_BI_TAG && mem.payload) {
+      this._handleReportRichPaste({ items: [], files: [], getData: (tp) => (tp === "text/html" ? encodeThClip(TH_CLIP_BI_TAG, mem.payload) : "") }, mode);
+      return;
     }
     if (mem && mem.tag === TH_CLIP_DOC_TAG && mem.payload) {
       this._handleReportRichPaste({ items: [], files: [], getData: (tp) => (tp === "text/html" ? encodeThClip(TH_CLIP_DOC_TAG, mem.payload) : "") }, mode);
@@ -8737,20 +8806,11 @@ export class ReportDesigner {
     this.snapshot();
     const dsList = this.ctx.getDatasets();
     const meta = SHARED_BI_WIDGET_TYPES.find((w) => w.type === widgetType) || SHARED_BI_WIDGET_TYPES[0];
-    let ds = dsList.find((d) => d.code === "kpi_monthly") || dsList.find((d) => d.code === "region_summary") || dsList[0];
-    if (widgetType === "map") ds = dsList.find((d) => d.code === "region_geo") || ds;
-    else if (widgetType === "funnel") ds = dsList.find((d) => d.code === "funnel_stage") || ds;
-    else if (widgetType === "status") ds = dsList.find((d) => d.code === "device_telemetry") || ds;
-    else if (widgetType === "bar" || widgetType === "pie" || widgetType === "progress") ds = dsList.find((d) => d.code === "region_summary") || ds;
+    const ds = pickDefaultDatasetForWidget(dsList, widgetType);
     const fields = (ds && ds.fields) || [];
     const smart = pickSmartDatasetFields(ds, widgetType);
     if (!Array.isArray(this.sheet.charts)) this.sheet.charts = [];
-    const style = {};
-    if (widgetType === "kpi") Object.assign(style, { agg: "sum", unit: "" });
-    if (widgetType === "gauge" || widgetType === "liquid") Object.assign(style, { agg: "avg", max: 100, unit: "%" });
-    if (widgetType === "marquee") Object.assign(style, { text: "实时数据运行正常 · Report 嵌入式可视化控件" });
-    if (widgetType === "image") Object.assign(style, { url: "" });
-    if (widgetType === "iframe") Object.assign(style, { url: "" });
+    const style = getDefaultWidgetStyle(widgetType);
 
     // 默认直接嵌入当前选中单元格（如框选了多格且未合并，自动合并选区并铺满嵌入）
     const { r1, c1, r2, c2 } = this.normSel;

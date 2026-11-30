@@ -7,30 +7,22 @@
 
 import { api, showToast } from "./api.js";
 import { renderBiWidget } from "./charts.js";
+import {
+  UNIVERSAL_WIDGET_LIBRARY,
+  TH_CLIP_BI_TAG,
+  getUniversalWidgetMeta,
+  renderUniversalWidgetPalette,
+  toBiWidget,
+} from "./widget_library.js";
+import {
+  TH_CLIP_DOC_TAG,
+  TH_CLIP_RPT_TAG,
+  encodeThClip,
+  decodeThClipFromHtml,
+  readCrossTemplateClip,
+  wrapCfHtml,
+} from "./designer_doc.js";
 import { t } from "./i18n.js";
-
-const PALETTE_TYPES = [
-  { type: "title", key: "bi.w.title", w: 600, h: 42 },
-  { type: "kpi", key: "bi.w.kpi", w: 280, h: 88 },
-  { type: "line", key: "bi.w.line", w: 480, h: 260 },
-  { type: "bar", key: "bi.w.bar", w: 380, h: 260 },
-  { type: "pie", key: "bi.w.pie", w: 340, h: 260 },
-  { type: "gauge", key: "bi.w.gauge", w: 260, h: 260 },
-  { type: "radar", key: "bi.w.radar", w: 340, h: 260 },
-  { type: "table", key: "bi.w.table", w: 560, h: 260 },
-  { type: "funnel", key: "bi.w.funnel", w: 380, h: 270 },
-  { type: "scatter", key: "bi.w.scatter", w: 400, h: 270 },
-  { type: "liquid", key: "bi.w.liquid", w: 230, h: 250 },
-  { type: "wordcloud", key: "bi.w.wordcloud", w: 380, h: 260 },
-  { type: "progress", key: "bi.w.progress", w: 360, h: 260 },
-  { type: "map", key: "bi.w.map", w: 400, h: 270 },
-  { type: "clock", key: "bi.w.clock", w: 190, h: 42 },
-  { type: "marquee", key: "bi.w.marquee", w: 340, h: 42 },
-  { type: "filter", key: "bi.w.filter", w: 210, h: 42 },
-  { type: "image", key: "bi.w.image", w: 260, h: 160 },
-  { type: "iframe", key: "bi.w.iframe", w: 420, h: 260 },
-  { type: "status", key: "bi.w.status", w: 320, h: 120 },
-];
 
 const RESIZE_DIRS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
@@ -285,21 +277,17 @@ export class BiDesigner {
         if (removable.has(this.selectedId)) this.selectedId = (nextList[0] && nextList[0].id) || null;
         this.renderAll();
       }
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && this.selectedWidget) {
+      else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "c" || e.key.toLowerCase() === "x") && (this.selectedWidget || this.multiSelected.size)) {
         e.preventDefault();
-        this._biClipboard = JSON.parse(JSON.stringify(this.selectedWidget));
-        showToast(t("msg.copied"), "info");
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" && this._biClipboard) {
-        e.preventDefault();
-        this.snapshot();
-        const copy = JSON.parse(JSON.stringify(this._biClipboard));
-        copy.id = `w_${Date.now().toString(36)}`;
-        copy.x = (copy.x || 0) + 20;
-        copy.y = (copy.y || 0) + 20;
-        copy.zIndex = Math.max(...this.widgets.map((x) => x.zIndex || 1), 1) + 1;
-        this.widgets.push(copy);
-        this.selectedId = copy.id;
-        this.renderAll();
+        this.copySelectedWidgets(e.key.toLowerCase() === "x", null);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        // 优先让浏览器原生 paste 事件触发（可读取跨标签/系统剪贴板 HTML）；若焦点未触发 paste 则 40ms 自动兜底
+        const fireTs = Date.now();
+        setTimeout(() => {
+          if (Date.now() - (this._lastBiPasteTs || 0) > 120 && fireTs > (this._lastBiPasteTs || 0)) {
+            this.pasteFromClipboard(null);
+          }
+        }, 40);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") { e.preventDefault(); this.duplicateSelected(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); this.save(); }
       else if (e.key === "Escape") { this._hideBiContextMenu(); }
@@ -315,7 +303,178 @@ export class BiDesigner {
       }
     });
 
+    // 全局原生 paste 监听：支持大屏 <-> 大屏（跨模板/跨分页/跨标签页）、表单 -> 大屏、文档 -> 大屏全对象无损粘贴
+    window.addEventListener("paste", (e) => {
+      const panel = document.getElementById("view-biDesigner");
+      if (!panel || !panel.classList.contains("active") || !this.dashboard) return;
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.activeElement?.isContentEditable) return;
+      e.preventDefault();
+      this._lastBiPasteTs = Date.now();
+      this.pasteFromClipboard(e.clipboardData);
+    });
+
+    // 画布空白处右键菜单：快捷粘贴来自大屏 / 表单 / 文档的公用组件
+    document.getElementById("biStageWrap")?.addEventListener("contextmenu", (e) => {
+      if (e.target.closest(".bi-widget")) return;
+      if (!this.dashboard) return;
+      e.preventDefault();
+      this._showBiCanvasContextMenu(e.clientX, e.clientY);
+    });
+
     this.renderPalette();
+  }
+
+  /** 复制/剪切大屏当前选中的 1 个或多个公用组件，写入跨模板共享剪贴板与系统剪贴板 */
+  async copySelectedWidgets(isCut = false, nativeEvent = null) {
+    if (!this.dashboard) return false;
+    const ids = new Set();
+    if (this.multiSelected.size) this.multiSelected.forEach((id) => ids.add(id));
+    if (this.selectedId) ids.add(this.selectedId);
+    const list = this.widgets.filter((w) => ids.has(w.id));
+    if (!list.length) return false;
+
+    const cloned = list.map((w) => JSON.parse(JSON.stringify(w)));
+    const title = cloned.length === 1 ? (cloned[0].title || cloned[0].type) : `${cloned.length} 个大屏组件`;
+    const plainText = `[公用组件: ${title}]`;
+    const payload = { kind: "bi_widgets", widgets: cloned, title, plainText };
+    this._biClipboard = payload;
+    const marker = encodeThClip(TH_CLIP_BI_TAG, payload);
+    const fullHtml = wrapCfHtml(`${marker}<span>${plainText.replace(/</g, "&lt;")}</span>`);
+
+    if (nativeEvent && nativeEvent.clipboardData) {
+      nativeEvent.preventDefault();
+      nativeEvent.clipboardData.setData("text/html", fullHtml);
+      nativeEvent.clipboardData.setData("text/plain", plainText);
+    } else if (navigator.clipboard && window.ClipboardItem) {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([fullHtml], { type: "text/html" }),
+            "text/plain": new Blob([plainText], { type: "text/plain" }),
+          }),
+        ]);
+      } catch {
+        await navigator.clipboard.writeText(plainText).catch(() => {});
+      }
+    } else {
+      await navigator.clipboard?.writeText(plainText).catch(() => {});
+    }
+
+    if (isCut) {
+      const removable = new Set(list.filter((w) => !w.locked).map((w) => w.id));
+      if (removable.size) {
+        this.snapshot();
+        const pg = this.pages[this.activePageIdx];
+        const nextList = this.widgets.filter((w) => !removable.has(w.id));
+        if (pg) {
+          pg.widgets = nextList;
+          this.dashboard.config.widgets = pg.widgets;
+        } else {
+          this.dashboard.config.widgets = nextList;
+        }
+        removable.forEach((id) => this.multiSelected.delete(id));
+        if (removable.has(this.selectedId)) this.selectedId = (nextList[0] && nextList[0].id) || null;
+        this.renderAll();
+      }
+    }
+    showToast(`${t(isCut ? "ctx.cut" : "ctx.copy")}「${title}」（全模板通用粘贴）`, "ok");
+    return true;
+  }
+
+  /** 粘贴来自大屏（同模板/跨模板/跨分页/跨标签页）、表单设计器或文档设计器的公用组件 */
+  async pasteFromClipboard(clipboardData = null) {
+    if (!this.dashboard) return false;
+    let htmlStr = clipboardData?.getData?.("text/html") || "";
+    let plainStr = clipboardData?.getData?.("text/plain") || "";
+
+    if (!htmlStr && !plainStr && !clipboardData && navigator.clipboard?.read) {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          if (item.types.includes("text/html")) htmlStr = await (await item.getType("text/html")).text();
+          if (item.types.includes("text/plain")) plainStr = await (await item.getType("text/plain")).text();
+          if (htmlStr || plainStr) break;
+        }
+      } catch { /* ignore */ }
+    }
+
+    const crossMem = readCrossTemplateClip();
+    let biClip = decodeThClipFromHtml(htmlStr, TH_CLIP_BI_TAG);
+    let rptClip = decodeThClipFromHtml(htmlStr, TH_CLIP_RPT_TAG);
+    let docClip = decodeThClipFromHtml(htmlStr, TH_CLIP_DOC_TAG);
+
+    if (!biClip && !rptClip && !docClip && crossMem?.payload) {
+      const clipTxt = String(plainStr || "").trim();
+      const fresh = Date.now() - Number(crossMem.ts || 0) < 30_000;
+      if (crossMem.tag === TH_CLIP_BI_TAG) {
+        const memTxt = String(crossMem.payload.plainText || crossMem.payload.title || "").trim();
+        if (!clipTxt || clipTxt === memTxt || fresh) biClip = crossMem.payload;
+      } else if (crossMem.tag === TH_CLIP_RPT_TAG) {
+        const memTxt = String(crossMem.payload.plainText || crossMem.payload.title || "").trim();
+        if (!clipTxt || clipTxt === memTxt || (crossMem.payload.kind === "widget" && fresh)) rptClip = crossMem.payload;
+      } else if (crossMem.tag === TH_CLIP_DOC_TAG) {
+        const memTxt = String(crossMem.payload.text || "").trim();
+        if (!clipTxt || clipTxt === memTxt || fresh) docClip = crossMem.payload;
+      }
+    }
+    if (!biClip && !rptClip && !docClip && this._biClipboard?.widgets?.length) {
+      biClip = this._biClipboard;
+    }
+
+    let maxZ = Math.max(1, ...this.widgets.map((x) => Number(x.zIndex || 1)));
+    const incoming = [];
+    if (biClip && Array.isArray(biClip.widgets) && biClip.widgets.length) {
+      biClip.widgets.forEach((raw) => {
+        const w = toBiWidget(raw, { zIndex: ++maxZ });
+        if (w) incoming.push(w);
+      });
+    } else if (rptClip) {
+      if (rptClip.kind === "widget" && rptClip.chart) {
+        const w = toBiWidget(rptClip.chart, { zIndex: ++maxZ });
+        if (w) incoming.push(w);
+      } else if (Array.isArray(rptClip.charts) && rptClip.charts.length) {
+        rptClip.charts.forEach((ch) => {
+          const w = toBiWidget(ch, { zIndex: ++maxZ });
+          if (w) incoming.push(w);
+        });
+      }
+    } else if (docClip && Array.isArray(docClip.blocks) && docClip.blocks.length) {
+      docClip.blocks.forEach((b) => {
+        if (["chart", "textbox", "shape"].includes(b.type)) {
+          const w = toBiWidget(b, { zIndex: ++maxZ });
+          if (w) incoming.push(w);
+        }
+      });
+    }
+
+    if (!incoming.length) return false;
+    this.snapshot();
+    const newIds = [];
+    let needRefresh = false;
+    incoming.forEach((w, i) => {
+      // 同画布已有重叠坐标时自动阶梯偏移 (+24, +24)，跨模板粘贴则保留原坐标
+      let nx = Math.max(0, Number(w.x ?? 40 + i * 24));
+      let ny = Math.max(0, Number(w.y ?? 40 + i * 24));
+      while (this.widgets.some((ex) => Math.abs(Number(ex.x ?? 0) - nx) < 12 && Math.abs(Number(ex.y ?? 0) - ny) < 12)) {
+        nx += 24;
+        ny += 24;
+      }
+      w.x = nx;
+      w.y = ny;
+      const dsCode = w.dataConfig?.datasetCode;
+      if (dsCode && !this.datasetsMap[dsCode]) needRefresh = true;
+      this.widgets.push(w);
+      newIds.push(w.id);
+    });
+
+    this.multiSelected.clear();
+    if (newIds.length > 1) newIds.forEach((id) => this.multiSelected.add(id));
+    this.selectedId = newIds[newIds.length - 1];
+    if (needRefresh) await this.refreshData();
+    else this.renderAll();
+    showToast(`已粘贴 ${incoming.length} 个公用组件`, "ok");
+    return true;
   }
 
   async populateSelector(selectedId = null) {
@@ -361,18 +520,13 @@ export class BiDesigner {
 
   renderPalette() {
     const grid = document.getElementById("biPaletteGrid");
-    grid.innerHTML = PALETTE_TYPES.map(
-      (item) => `<button class="palette-item" data-wtype="${item.type}" title="${t(item.key)}">${t(item.key)}</button>`
-    ).join("");
-    grid.querySelectorAll(".palette-item").forEach((btn) => {
-      btn.addEventListener("click", () => this.addWidget(btn.dataset.wtype));
-    });
+    renderUniversalWidgetPalette(grid, (wtype) => this.addWidget(wtype), { itemClass: "palette-item" });
   }
 
   async addWidget(type) {
     if (!this.dashboard) return;
     this.snapshot();
-    const def = PALETTE_TYPES.find((p) => p.type === type) || { w: 360, h: 240, key: type };
+    const def = getUniversalWidgetMeta(type);
     const datasets = this.ctx.getDatasets();
     const pickDs = (pref) => datasets.find((d) => d.code === pref) || datasets[0];
     const defaultDs =
@@ -392,11 +546,11 @@ export class BiDesigner {
 
     const fields = (defaultDs && defaultDs.fields) || [];
     const offset = (this.widgets.length % 6) * 20;
-    const noDs = ["title", "clock", "marquee", "filter"].includes(type);
+    const noDs = ["title", "clock", "marquee", "filter", "image", "iframe"].includes(type);
     const w = {
       id: `w_${Date.now().toString(36)}`,
       type,
-      title: t(def.key),
+      title: t(def.labelKey) || def.fallback,
       x: 20 + offset,
       y: 20 + offset,
       w: def.w,
@@ -412,7 +566,7 @@ export class BiDesigner {
         yField2: type === "scatter" ? "new_customers" : "",
         valueField: type === "liquid" || type === "gauge" ? "achieve_rate" : fields[1] || fields[0] || "",
         columns: fields.slice(0, 6),
-        text: t(def.key),
+        text: t(def.labelKey) || def.fallback,
         paramName: "region",
         options: ["", "华东", "华北", "华南", "西南"],
       },
@@ -731,6 +885,31 @@ export class BiDesigner {
     document.getElementById("biContextMenu")?.remove();
   }
 
+  _showBiCanvasContextMenu(clientX, clientY) {
+    this._hideBiContextMenu();
+    const menu = document.createElement("div");
+    menu.id = "biContextMenu";
+    menu.className = "ctx-menu open";
+    menu.innerHTML = `<button class="ctx-item" data-bctx="paste"><span>粘贴组件</span><span class="ctx-kbd">Ctrl+V</span></button>`;
+    document.body.appendChild(menu);
+    menu.style.left = `${Math.min(window.innerWidth - 200, Math.max(6, clientX))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 100, Math.max(6, clientY))}px`;
+    const closeOnOut = (ev) => {
+      if (!menu.contains(ev.target)) {
+        this._hideBiContextMenu();
+        window.removeEventListener("mousedown", closeOnOut, true);
+      }
+    };
+    window.addEventListener("mousedown", closeOnOut, true);
+    menu.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-bctx]");
+      if (!btn) return;
+      this._hideBiContextMenu();
+      window.removeEventListener("mousedown", closeOnOut, true);
+      if (btn.dataset.bctx === "paste") this.pasteFromClipboard(null);
+    });
+  }
+
   _showBiContextMenu(clientX, clientY, w) {
     this._hideBiContextMenu();
     const menu = document.createElement("div");
@@ -738,7 +917,10 @@ export class BiDesigner {
     menu.className = "ctx-menu open";
     menu.innerHTML = [
       { id: "copy", label: "复制组件", kbd: "Ctrl+C" },
+      { id: "cut", label: "剪切组件", kbd: "Ctrl+X" },
+      { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
+      { sep: true },
       { id: "top", label: "置于顶层" },
       { id: "bottom", label: "置于底层" },
       { id: "lock", label: w.locked ? "解除锁定" : "锁定位置" },
@@ -753,7 +935,7 @@ export class BiDesigner {
       .join("");
     document.body.appendChild(menu);
     menu.style.left = `${Math.min(window.innerWidth - 200, Math.max(6, clientX))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 240, Math.max(6, clientY))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 280, Math.max(6, clientY))}px`;
 
     const closeOnOut = (ev) => {
       if (!menu.contains(ev.target)) {
@@ -770,8 +952,13 @@ export class BiDesigner {
       this._hideBiContextMenu();
       window.removeEventListener("mousedown", closeOnOut, true);
       if (act === "copy") {
-        this._biClipboard = JSON.parse(JSON.stringify(w));
-        showToast(t("msg.copied"), "info");
+        this.selectedId = w.id;
+        this.copySelectedWidgets(false, null);
+      } else if (act === "cut") {
+        this.selectedId = w.id;
+        this.copySelectedWidgets(true, null);
+      } else if (act === "paste") {
+        this.pasteFromClipboard(null);
       } else if (act === "dup") {
         this.duplicateSelected();
       } else if (act === "top") {
@@ -1224,3 +1411,5 @@ export class BiDesigner {
     }
   }
 }
+
+export { BiDesigner as ScreenDesigner };

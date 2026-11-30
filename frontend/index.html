@@ -200,11 +200,17 @@
       <section class="view-panel" id="view-reportDesigner">
         <div class="designer-shell" id="rptDesignerShell">
           <div class="panel rpt-left-panel" id="rptLeftPanel">
-            <div class="panel-head">
-              <h2 class="panel-title" data-i18n="rpt.datasets">数据集字段</h2>
-              <button class="btn btn-xs" id="btnRptRefreshDs" data-i18n="act.refresh">刷新</button>
+            <div class="panel-head" style="gap:4px;">
+              <div class="seg-group" id="rptLeftTabGroup" style="flex:1;">
+                <button type="button" class="seg-btn active" data-rpt-ltab="fields" style="flex:1;" data-i18n="rpt.datasets">字段</button>
+                <button type="button" class="seg-btn" data-rpt-ltab="widgets" style="flex:1;" data-i18n="bi.palette">组件库 (20)</button>
+              </div>
+              <button type="button" class="btn btn-xs" id="btnRptRefreshDs" title="刷新数据集">↻</button>
             </div>
             <div class="side-scroll" id="rptDatasetTree"></div>
+            <div class="side-scroll" id="rptLeftWidgetsPane" style="display:none;">
+              <div class="palette-grid" id="rptWidgetPaletteGrid"></div>
+            </div>
           </div>
 
           <div class="panel">
@@ -866,7 +872,7 @@
             </div>
             <div class="side-scroll" id="docLeftBlocksPane">
               <div class="doc-palette-grid" id="docPaletteGrid"></div>
-              <div class="prop-title" style="margin:10px 0 6px;padding:0 2px;" data-i18n="doc.biWidgets">可视化控件</div>
+              <div class="prop-title" style="margin:10px 0 6px;padding:0 2px;" data-i18n="bi.palette">公用组件库 (20)</div>
               <div class="doc-palette-grid" id="docWidgetPaletteGrid"></div>
             </div>
             <div class="side-scroll" id="docLeftFieldsPane" style="display:none;">
