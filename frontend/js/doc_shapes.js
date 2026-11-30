@@ -89,20 +89,27 @@ export function renderDocShapeSvg(opts = {}) {
   const dash = !noStroke && bStyle === "dashed" ? ' stroke-dasharray="6,4"' : !noStroke && bStyle === "dotted" ? ' stroke-dasharray="2,3"' : "";
   const col = opts.color || "#1E3A8A";
   const fsz = Number(opts.fontSize || 13);
-  const rot = Number(opts.rotate || 0);
+  const rot = ((Number(opts.rotate || 0) % 360) + 360) % 360;
   const opacity = opts.opacity != null ? Math.max(0.1, Math.min(1, Number(opts.opacity))) : 1;
   const isThumb = Boolean(opts.thumb);
   const showText = !isThumb && opts.showText !== false;
   const lineOnly = ["line", "line_arrow", "line_arrow_both", "elbow_arrow", "curve"].includes(stp);
 
+  // 在 SVG viewBox="0 0 w h" 内部完成旋转映射，保证任意角度下图形本体与外框/操作栏/缩放手柄严格对齐，绝不溢出
+  const isRightAngle = rot === 90 || rot === 270;
+  const dw = isRightAngle ? h : w;
+  const dh = isRightAngle ? w : h;
+
   // 描边严格贴合外框边缘，避免内缩形成双重外边框
   const p = isThumb ? 2.5 : Math.max(0.5, sw / 2);
-  const iw = Math.max(6, w - p * 2);
-  const ih = Math.max(6, h - p * 2);
-  const cx = w / 2;
-  const cy = h / 2;
+  const iw = Math.max(6, dw - p * 2);
+  const ih = Math.max(6, dh - p * 2);
+  const cx = dw / 2;
+  const cy = dh / 2;
+  const bw = dw;
+  const bh = dh;
 
-  const mid = `m_${stp}_${Math.round(w)}_${Math.round(h)}_${String(stroke).replace(/[^a-zA-Z0-9]/g, "")}`;
+  const mid = `m_${stp}_${Math.round(bw)}_${Math.round(bh)}_${rot}_${String(stroke).replace(/[^a-zA-Z0-9]/g, "")}`;
   let defs = "";
   if (stp === "line_arrow" || stp === "line_arrow_both" || stp === "elbow_arrow") {
     const ms = isThumb ? 6 : 9;
@@ -119,61 +126,61 @@ export function renderDocShapeSvg(opts = {}) {
   let body = "";
   const lsw = isThumb ? 1.8 : Math.max(2, sw);
   if (stp === "line") {
-    body = `<line x1="${p}" y1="${cy}" x2="${w - p}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash}/>`;
+    body = `<line x1="${p}" y1="${cy}" x2="${bw - p}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash}/>`;
   } else if (stp === "line_arrow") {
-    body = `<line x1="${p}" y1="${cy}" x2="${w - p - 3}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-end="url(#${mid})"/>`;
+    body = `<line x1="${p}" y1="${cy}" x2="${bw - p - 3}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-end="url(#${mid})"/>`;
   } else if (stp === "line_arrow_both") {
-    body = `<line x1="${p + 3}" y1="${cy}" x2="${w - p - 3}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-start="url(#${mid}_s)" marker-end="url(#${mid})"/>`;
+    body = `<line x1="${p + 3}" y1="${cy}" x2="${bw - p - 3}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-start="url(#${mid}_s)" marker-end="url(#${mid})"/>`;
   } else if (stp === "elbow_arrow") {
-    body = `<polyline points="${p},${p + 2} ${cx},${p + 2} ${cx},${h - p - 2} ${w - p - 3},${h - p - 2}" fill="none" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-end="url(#${mid})"/>`;
+    body = `<polyline points="${p},${p + 2} ${cx},${p + 2} ${cx},${bh - p - 2} ${bw - p - 3},${bh - p - 2}" fill="none" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-end="url(#${mid})"/>`;
   } else if (stp === "curve") {
-    body = `<path d="M${p},${h - p} Q${cx},${p - ih * 0.35} ${w - p},${p}" fill="none" stroke="${stroke}" stroke-width="${lsw}"${dash}/>`;
+    body = `<path d="M${p},${bh - p} Q${cx},${p - ih * 0.35} ${bw - p},${p}" fill="none" stroke="${stroke}" stroke-width="${lsw}"${dash}/>`;
   } else if (stp === "round_rect") {
     body = `<rect x="${p}" y="${p}" width="${iw}" height="${ih}" rx="${Math.min(16, ih * 0.28).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "ellipse") {
     body = `<ellipse cx="${cx}" cy="${cy}" rx="${iw / 2}" ry="${ih / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "triangle") {
-    body = `<polygon points="${cx},${p} ${w - p},${h - p} ${p},${h - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${cx},${p} ${bw - p},${bh - p} ${p},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "right_triangle") {
-    body = `<polygon points="${p},${p} ${w - p},${h - p} ${p},${h - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${p},${p} ${bw - p},${bh - p} ${p},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "diamond" || stp === "flow_decision") {
-    body = `<polygon points="${cx},${p} ${w - p},${cy} ${cx},${h - p} ${p},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${cx},${p} ${bw - p},${cy} ${cx},${bh - p} ${p},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "parallelogram" || stp === "flow_data") {
     const off = iw * 0.18;
-    body = `<polygon points="${p + off},${p} ${w - p},${p} ${w - p - off},${h - p} ${p},${h - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${p + off},${p} ${bw - p},${p} ${bw - p - off},${bh - p} ${p},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "trapezoid") {
     const off = iw * 0.16;
-    body = `<polygon points="${p + off},${p} ${w - p - off},${p} ${w - p},${h - p} ${p},${h - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${p + off},${p} ${bw - p - off},${p} ${bw - p},${bh - p} ${p},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "hexagon") {
     const off = iw * 0.2;
-    body = `<polygon points="${p + off},${p} ${w - p - off},${p} ${w - p},${cy} ${w - p - off},${h - p} ${p + off},${h - p} ${p},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${p + off},${p} ${bw - p - off},${p} ${bw - p},${cy} ${bw - p - off},${bh - p} ${p + off},${bh - p} ${p},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "arrow_right") {
-    body = `<polygon points="${p},${h * 0.28} ${w * 0.68},${h * 0.28} ${w * 0.68},${p} ${w - p},${cy} ${w * 0.68},${h - p} ${w * 0.68},${h * 0.72} ${p},${h * 0.72}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${p},${bh * 0.28} ${bw * 0.68},${bh * 0.28} ${bw * 0.68},${p} ${bw - p},${cy} ${bw * 0.68},${bh - p} ${bw * 0.68},${bh * 0.72} ${p},${bh * 0.72}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "arrow_left") {
-    body = `<polygon points="${w - p},${h * 0.28} ${w * 0.32},${h * 0.28} ${w * 0.32},${p} ${p},${cy} ${w * 0.32},${h - p} ${w * 0.32},${h * 0.72} ${w - p},${h * 0.72}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${bw - p},${bh * 0.28} ${bw * 0.32},${bh * 0.28} ${bw * 0.32},${p} ${p},${cy} ${bw * 0.32},${bh - p} ${bw * 0.32},${bh * 0.72} ${bw - p},${bh * 0.72}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "arrow_up") {
-    body = `<polygon points="${cx},${p} ${w - p},${h * 0.38} ${w * 0.68},${h * 0.38} ${w * 0.68},${h - p} ${w * 0.32},${h - p} ${w * 0.32},${h * 0.38} ${p},${h * 0.38}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${cx},${p} ${bw - p},${bh * 0.38} ${bw * 0.68},${bh * 0.38} ${bw * 0.68},${bh - p} ${bw * 0.32},${bh - p} ${bw * 0.32},${bh * 0.38} ${p},${bh * 0.38}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "arrow_down") {
-    body = `<polygon points="${w * 0.32},${p} ${w * 0.68},${p} ${w * 0.68},${h * 0.62} ${w - p},${h * 0.62} ${cx},${h - p} ${p},${h * 0.62} ${w * 0.32},${h * 0.62}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${bw * 0.32},${p} ${bw * 0.68},${p} ${bw * 0.68},${bh * 0.62} ${bw - p},${bh * 0.62} ${cx},${bh - p} ${p},${bh * 0.62} ${bw * 0.32},${bh * 0.62}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "arrow_both") {
-    body = `<polygon points="${p},${cy} ${w * 0.22},${p} ${w * 0.22},${h * 0.3} ${w * 0.78},${h * 0.3} ${w * 0.78},${p} ${w - p},${cy} ${w * 0.78},${h - p} ${w * 0.78},${h * 0.7} ${w * 0.22},${h * 0.7} ${w * 0.22},${h - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${p},${cy} ${bw * 0.22},${p} ${bw * 0.22},${bh * 0.3} ${bw * 0.78},${bh * 0.3} ${bw * 0.78},${p} ${bw - p},${cy} ${bw * 0.78},${bh - p} ${bw * 0.78},${bh * 0.7} ${bw * 0.22},${bh * 0.7} ${bw * 0.22},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "chevron") {
     const off = iw * 0.22;
-    body = `<polygon points="${p},${p} ${w - p - off},${p} ${w - p},${cy} ${w - p - off},${h - p} ${p},${h - p} ${p + off},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${p},${p} ${bw - p - off},${p} ${bw - p},${cy} ${bw - p - off},${bh - p} ${p},${bh - p} ${p + off},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "flow_terminator") {
     body = `<rect x="${p}" y="${p}" width="${iw}" height="${ih}" rx="${(ih / 2).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "flow_process") {
     body = `<rect x="${p}" y="${p}" width="${iw}" height="${ih}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
-      <line x1="${p + iw * 0.14}" y1="${p}" x2="${p + iw * 0.14}" y2="${h - p}" stroke="${stroke}" stroke-width="${sw}"/>
-      <line x1="${w - p - iw * 0.14}" y1="${p}" x2="${w - p - iw * 0.14}" y2="${h - p}" stroke="${stroke}" stroke-width="${sw}"/>`;
+      <line x1="${p + iw * 0.14}" y1="${p}" x2="${p + iw * 0.14}" y2="${bh - p}" stroke="${stroke}" stroke-width="${sw}"/>
+      <line x1="${bw - p - iw * 0.14}" y1="${p}" x2="${bw - p - iw * 0.14}" y2="${bh - p}" stroke="${stroke}" stroke-width="${sw}"/>`;
   } else if (stp === "cylinder") {
     const ry = Math.max(3, ih * 0.17);
-    body = `<path d="M${p},${p + ry} A${iw / 2},${ry} 0 0,1 ${w - p},${p + ry} L${w - p},${h - p - ry} A${iw / 2},${ry} 0 0,1 ${p},${h - p - ry} Z" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
+    body = `<path d="M${p},${p + ry} A${iw / 2},${ry} 0 0,1 ${bw - p},${p + ry} L${bw - p},${bh - p - ry} A${iw / 2},${ry} 0 0,1 ${p},${bh - p - ry} Z" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
       <ellipse cx="${cx}" cy="${p + ry}" rx="${iw / 2}" ry="${ry}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "callout_bubble") {
-    const bh = ih * 0.76;
-    const r = Math.min(8, bh * 0.22);
-    body = `<path d="M${p + r},${p} H${w - p - r} Q${w - p},${p} ${w - p},${p + r} V${p + bh - r} Q${w - p},${p + bh} ${w - p - r},${p + bh} H${p + iw * 0.36} L${p + iw * 0.18},${h - p} L${p + iw * 0.22},${p + bh} H${p + r} Q${p},${p + bh} ${p},${p + bh - r} V${p + r} Q${p},${p} ${p + r},${p} Z" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    const cbh = ih * 0.76;
+    const r = Math.min(8, cbh * 0.22);
+    body = `<path d="M${p + r},${p} H${bw - p - r} Q${bw - p},${p} ${bw - p},${p + r} V${p + cbh - r} Q${bw - p},${p + cbh} ${bw - p - r},${p + cbh} H${p + iw * 0.36} L${p + iw * 0.18},${bh - p} L${p + iw * 0.22},${p + cbh} H${p + r} Q${p},${p + cbh} ${p},${p + cbh - r} V${p + r} Q${p},${p} ${p + r},${p} Z" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "star5" || stp === "star8") {
     const nPts = stp === "star5" ? 5 : 8;
     const rxO = iw / 2;
@@ -191,21 +198,34 @@ export function renderDocShapeSvg(opts = {}) {
   } else if (stp === "cross") {
     const x1 = p + iw * 0.33, x2 = p + iw * 0.67;
     const y1 = p + ih * 0.33, y2 = p + ih * 0.67;
-    body = `<polygon points="${x1},${p} ${x2},${p} ${x2},${y1} ${w - p},${y1} ${w - p},${y2} ${x2},${y2} ${x2},${h - p} ${x1},${h - p} ${x1},${y2} ${p},${y2} ${p},${y1} ${x1},${y1}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${x1},${p} ${x2},${p} ${x2},${y1} ${bw - p},${y1} ${bw - p},${y2} ${x2},${y2} ${x2},${bh - p} ${x1},${bh - p} ${x1},${y2} ${p},${y2} ${p},${y1} ${x1},${y1}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else if (stp === "ribbon") {
-    body = `<polygon points="${p},${p} ${w - p},${p} ${w - p - iw * 0.08},${cy} ${w - p},${h - p} ${p},${h - p} ${p + iw * 0.08},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    body = `<polygon points="${p},${p} ${bw - p - iw * 0.08},${p} ${bw - p},${cy} ${bw - p - iw * 0.08},${bh - p} ${p},${bh - p} ${p + iw * 0.08},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   } else {
     body = `<rect x="${p}" y="${p}" width="${iw}" height="${ih}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
   }
 
+  // 在 viewBox 内通过 <g transform> 完成旋转（0/90/180/270 满铺无损，任意角度自动内切防出界）
+  let shapeGroup = body;
+  if (rot !== 0) {
+    let sc = 1;
+    if (rot % 90 !== 0) {
+      const rad = (rot * Math.PI) / 180;
+      const cos = Math.abs(Math.cos(rad));
+      const sin = Math.abs(Math.sin(rad));
+      sc = Math.min(w / (bw * cos + bh * sin), h / (bw * sin + bh * cos));
+    }
+    const scPart = sc < 0.999 ? ` scale(${sc.toFixed(4)})` : "";
+    shapeGroup = `<g transform="translate(${(w / 2).toFixed(2)}, ${(h / 2).toFixed(2)}) rotate(${rot})${scPart} translate(${(-bw / 2).toFixed(2)}, ${(-bh / 2).toFixed(2)})">${body}</g>`;
+  }
+
   const textSvg =
     showText && !lineOnly && opts.text
-      ? `<text x="${cx}" y="${cy + fsz * 0.35}" text-anchor="middle" font-size="${fsz}" font-weight="600" fill="${col}">${escSvgText(opts.text)}</text>`
+      ? `<text x="${w / 2}" y="${h / 2 + fsz * 0.35}" text-anchor="middle" font-size="${fsz}" font-weight="600" fill="${col}">${escSvgText(opts.text)}</text>`
       : "";
-  const rotStyle = rot ? `transform:rotate(${rot}deg);` : "";
   const opStyle = opacity < 1 ? `opacity:${opacity};` : "";
   const sizeAttr = isThumb ? `width="${w}" height="${h}"` : `class="doc-shape-svg" width="100%" height="100%" preserveAspectRatio="none"`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" ${sizeAttr} viewBox="0 0 ${w} ${h}" style="display:block;width:100%;height:100%;${opStyle}${rotStyle}">${defs}${body}${textSvg}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" ${sizeAttr} viewBox="0 0 ${w} ${h}" style="display:block;width:100%;height:100%;${opStyle}">${defs}${shapeGroup}${textSvg}</svg>`;
 }
 
 /** 生成 30 种形状分类可视化宫格 HTML（点击任意图标立即进入鼠标跟踪自由绘制模式） */

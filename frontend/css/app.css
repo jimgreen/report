@@ -424,22 +424,24 @@ table.data-table td.cell-edit input:invalid { box-shadow: inset 0 0 0 1.5px var(
 
 .sheet-viewport { flex: 1; min-height: 0; overflow: auto; background: var(--bg-canvas); position: relative; outline: none; }
 
-table.excel-grid { border-collapse: collapse; table-layout: fixed; background: var(--bg-elevated); user-select: none; }
+/* 采用 border-collapse: separate 彻底根治 Chromium 在横向滚动时 position: sticky 行号列偏移错位与缺边 Bug */
+table.excel-grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; background: var(--bg-elevated); user-select: none; }
 table.excel-grid th {
   background: var(--bg-subtle); color: var(--text-secondary); font-size: 11.5px; font-weight: 600;
-  border: 1px solid var(--grid-line); text-align: center; vertical-align: middle; height: 22px; position: relative;
+  border-right: 1px solid var(--grid-line); border-bottom: 1px solid var(--grid-line);
+  text-align: center; vertical-align: middle; height: 22px; position: relative; box-sizing: border-box;
 }
-table.excel-grid th.col-hdr { position: sticky; top: 0; z-index: 3; cursor: pointer; }
-table.excel-grid th.row-hdr { width: 36px; position: sticky; left: 0; z-index: 2; cursor: pointer; }
-table.excel-grid th.corner-hdr { width: 36px; position: sticky; top: 0; left: 0; z-index: 4; }
-table.excel-grid th.hdr-active { background: var(--accent-soft); color: var(--accent); }
+table.excel-grid th.col-hdr { position: sticky; top: 0; z-index: 7; cursor: pointer; border-top: 1px solid var(--grid-line); }
+table.excel-grid th.row-hdr { width: 36px; position: sticky; left: 0; z-index: 6; cursor: pointer; border-left: 1px solid var(--grid-line); }
+table.excel-grid th.corner-hdr { width: 36px; position: sticky; top: 0; left: 0; z-index: 9; border-top: 1px solid var(--grid-line); border-left: 1px solid var(--grid-line); }
+table.excel-grid th.hdr-active { background: color-mix(in srgb, var(--accent) 14%, var(--bg-surface)); color: var(--accent); }
 
 .col-resizer { position: absolute; top: 0; right: -2px; width: 5px; height: 100%; cursor: col-resize; }
 .row-resizer { position: absolute; left: 0; bottom: -2px; width: 100%; height: 5px; cursor: row-resize; }
 
 table.excel-grid td.grid-cell {
-  border: 1px solid var(--grid-line); padding: 2px 6px; font-size: 12.5px;
-  vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: cell; position: relative;
+  border-right: 1px solid var(--grid-line); border-bottom: 1px solid var(--grid-line); padding: 2px 6px; font-size: 12.5px;
+  vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: cell; position: relative; box-sizing: border-box;
 }
 table.excel-grid td.grid-cell.wrap-text { white-space: normal; word-break: break-word; }
 table.excel-grid td.grid-cell.selected { box-shadow: inset 0 0 0 2px var(--accent); z-index: 1; }
@@ -4150,10 +4152,9 @@ body.share-mode .topbar-restore-pill {
   color: var(--accent);
   line-height: 1;
 }
-/* 表格选区高亮（单元格区域 / 整行 / 整列 / 整表） */
+/* 表格选区高亮（采用半透明内叠色，避免遮盖单元格自身背景色，实现所见即所得调色） */
 .doc-preview-tbl td.is-stbl-sel {
-  background: color-mix(in srgb, var(--accent) 16%, transparent) !important;
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--accent), inset 0 0 0 9999px rgba(37, 99, 235, 0.14);
 }
 .doc-atom-block.selected .doc-stbl-bar,
 .doc-atom-block:focus-within .doc-stbl-bar {
@@ -5259,6 +5260,7 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
   background: transparent;
   border-color: transparent !important;
   box-shadow: none;
+  margin: 0 !important;
 }
 .doc-word-surface > .doc-atom-block.is-float-front:hover,
 .doc-word-surface > .doc-atom-block.is-float-front.selected {

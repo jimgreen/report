@@ -1650,12 +1650,172 @@ export class DocDesigner {
 
   _getActiveStyleObj() {
     if (!this.config) return null;
-    return this.selectedBlock;
+    const blk = this.selectedBlock;
+    if (blk?.type === "table" && blk.staticGrid) {
+      const sel = this._getStblNormSel(blk.id, blk.staticGrid);
+      return blk.staticGrid.cells?.[`${sel.r1},${sel.c1}`]?.style || {};
+    }
+    return blk;
   }
 
-  /** 对当前选区（支持局部词句、跨多段选区或折叠光标所在段）应用 Word 级格式 */
+  /** 对当前选区（支持表格全表/多行/多列/矩形区域/单格文字、段落局部词句或跨多段）应用 Word 级格式 */
   _applyStyleToSelected(patch) {
     if (!this.config) return;
+
+    // 0. 静态表格选区（全表 / 若干行 / 若干列 / 矩形单元格区域 / 单格）：所有字体、段落、背景、边框、清除格式均对全部选中单元格及文字生效
+    const curBlk = this.selectedBlock;
+    if (curBlk?.type === "table" && curBlk.staticGrid) {
+      const g = curBlk.staticGrid;
+      const hasStblTarget =
+        (this._stblSel && this._stblSel.bid === curBlk.id) ||
+        (this._activeStblCell && this._activeStblCell.bid === curBlk.id) ||
+        Boolean(document.getElementById("docStageViewport")?.querySelector(`.doc-atom-block.selected[data-blk-id="${CSS.escape(curBlk.id)}"]`));
+      if (hasStblTarget) {
+        const sel = this._stblSel?.bid === curBlk.id
+          ? this._getStblNormSel(curBlk.id, g)
+          : (this._activeStblCell?.bid === curBlk.id
+              ? this._getStblNormSel(curBlk.id, g)
+              : { r1: 0, c1: 0, r2: Math.max(0, g.rows - 1), c2: Math.max(0, g.cols - 1), mode: "table" });
+        const isMultiCell = sel.mode !== "cell" || sel.r1 !== sel.r2 || sel.c1 !== sel.c2;
+
+        // 单格内显式拖选了局部文字，或用户点击了上标/下标（sup/sub）：原地 execCommand 并持久化干净 cell.html
+        const actTd = document.activeElement?.closest?.(`td[data-stbl-id="${CSS.escape(curBlk.id)}"]`);
+        const winSel = window.getSelection();
+        const hasCellRange = Boolean(
+          actTd &&
+          winSel &&
+          winSel.rangeCount > 0 &&
+          actTd.contains(winSel.anchorNode) &&
+          actTd.contains(winSel.focusNode)
+        );
+        const hasPartialCellText = Boolean(
+          !isMultiCell &&
+          hasCellRange &&
+          !winSel.isCollapsed &&
+          winSel.toString().length < (actTd.innerText || "").trim().length
+        );
+        const isSupSub = "sup" in patch || "sub" in patch;
+        const inlineKeys = ["bold", "italic", "underline", "strike", "color", "bg", "fontFamily", "fontSize", "sup", "sub"];
+        const patchKeys = Object.keys(patch);
+        const isPureInline = patchKeys.length > 0 && patchKeys.every((k) => inlineKeys.includes(k));
+        if ((hasPartialCellText || (isSupSub && hasCellRange)) && isPureInline) {
+          this._pushUndo();
+          if ("bold" in patch) document.execCommand("bold", false, null);
+          if ("italic" in patch) document.execCommand("italic", false, null);
+          if ("underline" in patch) document.execCommand("underline", false, null);
+          if ("strike" in patch) document.execCommand("strikeThrough", false, null);
+          if ("sup" in patch) document.execCommand("superscript", false, null);
+          if ("sub" in patch) document.execCommand("subscript", false, null);
+          if ("color" in patch && patch.color) document.execCommand("foreColor", false, patch.color);
+          if ("bg" in patch && patch.bg) {
+            if (!document.execCommand("hiliteColor", false, patch.bg)) document.execCommand("backColor", false, patch.bg);
+          }
+          if ("fontFamily" in patch) document.execCommand("fontName", false, patch.fontFamily || "inherit");
+          if ("fontSize" in patch && patch.fontSize) {
+            document.execCommand("fontSize", false, "7");
+            const sz = Number(patch.fontSize) || 13.5;
+            actTd.querySelectorAll('font[size="7"]').forEach((fEl) => {
+              const sp = document.createElement("span");
+              sp.style.fontSize = `${sz}px`;
+              while (fEl.firstChild) sp.appendChild(fEl.firstChild);
+              fEl.replaceWith(sp);
+            });
+          }
+          const sr = Number(actTd.dataset.sr);
+          const sc = Number(actTd.dataset.sc);
+          const parsed = this._extractStblTdContent(actTd);
+          const k = `${sr},${sc}`;
+          const prev = g.cells[k] || { style: { border: true } };
+          const nextCell = { ...prev, display: parsed.text, value: parsed.text };
+          if (parsed.html) nextCell.html = parsed.html;
+          else delete nextCell.html;
+          g.cells[k] = nextCell;
+          this.syncToolbarUI();
+          return;
+        }
+
+        // 批量作用于选区内全部单元格及其内部全部文字（全表 / 多行 / 多列 / 矩形区域 / 整格）
+        this._pushUndo();
+        const fontResetKeys = ["bold", "italic", "underline", "underlineStyle", "strike", "doubleStrike", "color", "fontFamily", "fontSize", "textTransform", "textShadow", "letterSpacing"];
+        const touchesTextStyle = Boolean(patch.__clearFmt) || patchKeys.some((k) => fontResetKeys.includes(k));
+
+        for (let r = sel.r1; r <= sel.r2; r++) {
+          for (let c = sel.c1; c <= sel.c2; c++) {
+            const k = `${r},${c}`;
+            const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+            let st = patch.__clearFmt ? { border: true } : { ...(prev.style || { border: true }) };
+            if (!patch.__clearFmt) {
+              if ("bold" in patch) st.bold = Boolean(patch.bold);
+              if ("italic" in patch) st.italic = Boolean(patch.italic);
+              if ("underline" in patch) st.underline = Boolean(patch.underline);
+              if ("underlineStyle" in patch) {
+                st.underlineStyle = patch.underlineStyle;
+                st.underline = Boolean(patch.underlineStyle && patch.underlineStyle !== "none");
+              }
+              if ("strike" in patch) st.strike = Boolean(patch.strike);
+              if ("doubleStrike" in patch) st.doubleStrike = Boolean(patch.doubleStrike);
+              if ("color" in patch) st.color = patch.color || "";
+              if ("fontFamily" in patch) st.fontFamily = patch.fontFamily || "";
+              if ("fontSize" in patch) st.fontSize = patch.fontSize ? Number(patch.fontSize) : "";
+              if ("textTransform" in patch) st.textTransform = patch.textTransform || "";
+              if ("textShadow" in patch) st.textShadow = Boolean(patch.textShadow);
+              if ("letterSpacing" in patch) st.letterSpacing = Number(patch.letterSpacing || 0);
+              if ("bg" in patch) st.bg = patch.bg || "";
+              if ("paraBg" in patch) st.bg = patch.paraBg || "";
+              if ("align" in patch) st.align = patch.align || "";
+              if ("valign" in patch) st.valign = patch.valign || "";
+              if ("lineHeight" in patch) st.lineHeight = patch.lineHeight || "";
+              if ("indent" in patch) st.indent = Math.max(0, Math.min(6, Number(patch.indent || 0)));
+              if (typeof patch.indentDelta === "number") {
+                st.indent = Math.max(0, Math.min(6, Number(st.indent || 0) + patch.indentDelta));
+              }
+              if ("paraBorderColor" in patch) st.borderColor = patch.paraBorderColor || "";
+              if ("borderColor" in patch) st.borderColor = patch.borderColor || "";
+              if ("paraBorder" in patch) {
+                const pb = patch.paraBorder || "";
+                const bCol = patch.paraBorderColor || st.borderColor || "#334155";
+                st.borderColor = bCol;
+                delete st.borderTop; delete st.borderBottom; delete st.borderLeft; delete st.borderRight;
+                if (pb === "box") {
+                  st.borderTop = "solid"; st.borderBottom = "solid"; st.borderLeft = "solid"; st.borderRight = "solid";
+                } else if (pb === "bottom") {
+                  st.borderBottom = "thick";
+                } else if (pb === "left") {
+                  st.borderLeft = "thick";
+                } else if (pb === "top_bottom") {
+                  st.borderTop = "solid"; st.borderBottom = "solid";
+                } else if (pb === "none") {
+                  st.borderTop = "none"; st.borderBottom = "none"; st.borderLeft = "none"; st.borderRight = "none";
+                }
+              }
+              if ("borderTop" in patch) st.borderTop = patch.borderTop;
+              if ("borderBottom" in patch) st.borderBottom = patch.borderBottom;
+              if ("borderLeft" in patch) st.borderLeft = patch.borderLeft;
+              if ("borderRight" in patch) st.borderRight = patch.borderRight;
+            }
+            const nextCell = { ...prev, style: st };
+            // 清除旧粘贴残留的内联样式壳；但若单元格内含 <sup>/<sub> 上下标标签且非清除格式，则仅剥离冲突 span 保留上下标
+            if (touchesTextStyle) {
+              if (!patch.__clearFmt && nextCell.html && /<(sup|sub)\b/i.test(nextCell.html)) {
+                nextCell.html = String(nextCell.html).replace(/<\/?span\b[^>]*>/gi, "");
+              } else {
+                delete nextCell.html;
+              }
+            }
+            g.cells[k] = nextCell;
+          }
+        }
+        // 保留当前多格/行列/全表选区高亮，支持连续多次调整字体、背景、对齐与边框
+        if (isMultiCell || sel.mode === "table") {
+          this._stblSel = { bid: curBlk.id, r1: sel.r1, c1: sel.c1, r2: sel.r2, c2: sel.c2, mode: sel.mode };
+        }
+        this.renderStage();
+        this.syncToolbarUI();
+        this.renderProps();
+        return;
+      }
+    }
+
     const surface = this._getSurface();
     const rng = this._getActiveRangeInSurface();
     const hasExpandedTextSel = Boolean(surface && rng && !rng.collapsed);
@@ -2435,10 +2595,26 @@ export class DocDesigner {
         if (blk.borderStyle === "none") blk.borderStyle = "solid";
       } else if (act === "layout") {
         this._applyBlockLayoutMode(blk, extra, stage);
-      } else if (act === "rotateDelta") {
-        blk.rotate = (Number(blk.rotate || 0) + Number(extra) + 360) % 360;
-      } else if (act === "rotateSet") {
-        blk.rotate = Number(extra) || 0;
+      } else if (act === "rotateDelta" || act === "rotateSet") {
+        const prevRot = ((Number(blk.rotate || 0) % 360) + 360) % 360;
+        const nextRot = act === "rotateDelta" ? (prevRot + Number(extra) + 360) % 360 : ((Number(extra) || 0) % 360 + 360) % 360;
+        const prevVert = prevRot === 90 || prevRot === 270;
+        const nextVert = nextRot === 90 || nextRot === 270;
+        if (prevVert !== nextVert) {
+          const oldW = Number(blk.w || sMeta.defW || 180);
+          const oldH = Number(blk.height || sMeta.defH || 76);
+          const cx = Number(blk.x ?? 36) + oldW / 2;
+          const cy = Number(blk.y ?? 80) + oldH / 2;
+          blk.w = oldH;
+          blk.height = oldW;
+          if (blk.layoutMode === "float_front" || blk.layoutMode === "float_back") {
+            const cl = this._clampDocBlockBounds(blk, { x: Math.round(cx - blk.w / 2), y: Math.round(cy - blk.height / 2), w: blk.w, h: blk.height });
+            blk.x = cl.x;
+            blk.y = cl.y;
+            blk.w = cl.w;
+          }
+        }
+        blk.rotate = nextRot;
       }
       this.selectedBlockId = blk.id;
       this.renderStage();
@@ -2925,18 +3101,48 @@ export class DocDesigner {
           const st = cell.style || {};
           const sp = spanMap.get(k);
           const spAttr = sp ? `${sp.rs > 1 ? ` rowspan="${sp.rs}"` : ""}${sp.cs > 1 ? ` colspan="${sp.cs}"` : ""}` : "";
+          const decos = [];
+          if (st.underline || (st.underlineStyle && st.underlineStyle !== "none")) decos.push("underline");
+          if (st.strike || st.doubleStrike) decos.push("line-through");
+          const bCol = st.borderColor || "#334155";
+          const sideBorderCss = (side, val) => {
+            if (!val) return "";
+            if (val === "none") return `border-${side}:none !important`;
+            if (val === "thick") return `border-${side}:2px solid ${bCol} !important`;
+            if (val === "dashed") return `border-${side}:1px dashed ${bCol} !important`;
+            if (val === "double") return `border-${side}:3px double ${bCol} !important`;
+            return `border-${side}:1px solid ${bCol} !important`;
+          };
           const css = [
             st.bg ? `background:${st.bg}` : "",
             st.color ? `color:${st.color}` : "",
+            st.fontFamily ? `font-family:${st.fontFamily}` : "",
+            st.fontSize ? `font-size:${st.fontSize}px` : "",
             st.bold ? "font-weight:700" : "",
             st.italic ? "font-style:italic" : "",
+            decos.length ? `text-decoration:${decos.join(" ")}` : "",
+            st.doubleStrike && !st.underlineStyle ? "text-decoration-style:double" : (st.underlineStyle && ["double", "wavy", "dotted", "dashed"].includes(st.underlineStyle) ? `text-decoration-style:${st.underlineStyle}` : ""),
+            st.textTransform === "small-caps" ? "font-variant:small-caps" : (st.textTransform ? `text-transform:${st.textTransform}` : ""),
+            st.textShadow ? "text-shadow:1px 1px 2px rgba(15,23,42,0.32)" : "",
+            Number(st.letterSpacing || 0) !== 0 ? `letter-spacing:${Number(st.letterSpacing)}px` : "",
+            st.lineHeight ? `line-height:${st.lineHeight}` : "",
             st.align ? `text-align:${st.align}` : "",
             st.valign ? `vertical-align:${st.valign}` : "",
-            st.fontSize ? `font-size:${st.fontSize}px` : "",
+            Number(st.indent || 0) > 0 ? `padding-left:${8 + Number(st.indent) * 14}px` : "",
+            sideBorderCss("top", st.borderTop),
+            sideBorderCss("bottom", st.borderBottom),
+            sideBorderCss("left", st.borderLeft),
+            sideBorderCss("right", st.borderRight),
           ].filter(Boolean).join(";");
           const edAttr = editable ? ` contenteditable="true" spellcheck="false" data-stbl-id="${esc(blk.id)}" data-sr="${r}" data-sc="${c}" data-rs="${sp ? sp.rs : 1}" data-cs="${sp ? sp.cs : 1}"` : "";
           const rawTxt = String(cell.display ?? cell.value ?? "");
-          const innerCell = cell.html ? cell.html : esc(rawTxt).replace(/\n/g, "<br>");
+          // 仅当 cell.html 的纯文本与最新 display 一致时才沿用富文本，防止历史残留旧 html 盖掉用户新编辑内容
+          let useHtml = false;
+          if (cell.html) {
+            const plainHtml = String(cell.html).replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").trim();
+            useHtml = plainHtml === rawTxt.trim();
+          }
+          const innerCell = useHtml ? cell.html : esc(rawTxt).replace(/\n/g, "<br>");
           const resizerHtml = editable && r === 0 ? `<span class="doc-stbl-col-resizer" data-stbl-resize-bid="${esc(blk.id)}" data-stbl-resize-col="${c}" contenteditable="false" title="拖拽调整列宽"></span>` : "";
           const colSelHtml = editable && r === 0 ? `<span class="doc-stbl-col-sel" data-stbl-colsel-bid="${esc(blk.id)}" data-stbl-colsel="${c}" contenteditable="false" title="点击选中整列，拖动选多列"></span>` : "";
           const rowSelHtml = editable && c === 0 ? `<span class="doc-stbl-row-sel" data-stbl-rowsel-bid="${esc(blk.id)}" data-stbl-rowsel="${r}" contenteditable="false" title="点击选中整行，拖动选多行"></span>` : "";
@@ -4722,17 +4928,17 @@ export class DocDesigner {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b" && this.selectedBlock) {
         e.preventDefault();
-        this._applyStyleToSelected({ bold: !this.selectedBlock.bold });
+        this._applyStyleToSelected({ bold: !this._getActiveStyleObj()?.bold });
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "i" && this.selectedBlock) {
         e.preventDefault();
-        this._applyStyleToSelected({ italic: !this.selectedBlock.italic });
+        this._applyStyleToSelected({ italic: !this._getActiveStyleObj()?.italic });
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u" && this.selectedBlock) {
         e.preventDefault();
-        this._applyStyleToSelected({ underline: !this.selectedBlock.underline });
+        this._applyStyleToSelected({ underline: !this._getActiveStyleObj()?.underline });
         return;
       }
       const k = e.key.toLowerCase();
@@ -4878,8 +5084,51 @@ export class DocDesigner {
     });
   }
 
+  /** 从静态表格 <td> DOM 提取干净文本及行内富文本（保留 <sup>/<sub>/<b>/<i>/<u>/<s> 等，剔除行/列选热区与列宽条） */
+  _extractStblTdContent(td) {
+    if (!td) return { text: "", html: "" };
+    const clone = td.cloneNode(true);
+    clone.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer").forEach((n) => n.remove());
+    const text = (clone.innerText || clone.textContent || "").replace(/\r/g, "").replace(/\n$/, "");
+    const cleanHtml = sanitizeInlineRichNode(clone).replace(/<br\s*\/?>$/i, "").trim();
+    const hasRichTag = INLINE_HTML_TAG_RE.test(cleanHtml);
+    return { text, html: hasRichTag ? cleanHtml : "" };
+  }
+
+  /** 保存前将当前所有处于编辑态的单元格/文本框/形状/封面内容立即刷入 this.config.blocks */
+  _flushActiveInlineEdits() {
+    const stage = document.getElementById("docStageViewport");
+    if (!stage || !this.config) return;
+    const act = document.activeElement;
+    if (act && act.matches?.("td[data-stbl-id]")) {
+      const bid = act.dataset.stblId;
+      const sr = Number(act.dataset.sr);
+      const sc = Number(act.dataset.sc);
+      const blk = this.config.blocks.find((b) => b.id === bid);
+      if (blk?.staticGrid) {
+        const parsed = this._extractStblTdContent(act);
+        const k = `${sr},${sc}`;
+        const prev = blk.staticGrid.cells[k] || { style: { border: true } };
+        const nextCell = { ...prev, display: parsed.text, value: parsed.text };
+        if (parsed.html) nextCell.html = parsed.html;
+        else delete nextCell.html;
+        blk.staticGrid.cells[k] = nextCell;
+        if (sr === 0) {
+          blk.columns = Array.from({ length: blk.staticGrid.cols || 1 }, (_, ci) => blk.staticGrid.cells[`0,${ci}`]?.display || `列${ci + 1}`);
+        }
+      }
+    } else if (act && act.dataset?.editBox) {
+      const blk = this.config.blocks.find((b) => b.id === act.dataset.editBox);
+      if (blk) blk.text = (act.innerText || "").replace(/\r/g, "");
+    } else if (act && act.dataset?.editCover) {
+      const blk = this.config.blocks.find((b) => b.id === act.dataset.editCover);
+      if (blk && act.dataset.ck) blk[act.dataset.ck] = (act.innerText || "").replace(/\r/g, "");
+    }
+  }
+
   async save() {
     if (!this.currentDoc || !this.config) return;
+    this._flushActiveInlineEdits();
     const name = document.getElementById("docNameInput")?.value.trim() || this.currentDoc.name;
     try {
       const updated = await api.updateDocument(this.currentDoc.id, {
@@ -5603,21 +5852,34 @@ export class DocDesigner {
     const rawX = Number(override?.x !== undefined ? override.x : (blk?.x ?? 36));
     const x = Math.max(0, Math.min(Math.max(0, contentW - effW), Math.round(rawX)));
 
-    const rawY = Math.max(0, Math.round(Number(override?.y !== undefined ? override.y : (blk?.y ?? 80))));
+    // 允许浮动对象在纸张顶/底页眉页脚分隔线内充分利用全部白纸空间（消除顶部约 20px 人为死区），同时仍严守白纸边框不溢出
+    const pgCfg = this.config?.page || {};
+    const showHdr = Boolean(pgCfg.showHeader || this.hfEditMode);
+    const showFtr = Boolean(pgCfg.showFooter || this.hfEditMode);
+    const hdrFloor = showHdr ? (geo.m.hdrTopGapPx + 24) : 4;
+    const ftrCeil = showFtr ? (geo.m.ftrBottomGapPx + 24) : 4;
+    const topSlack = Math.max(0, Math.floor(geo.padTop - hdrFloor));
+    const botSlack = Math.max(0, Math.floor(geo.padBottom - ftrCeil));
+    const minLocalY = -topSlack;
+    const usableH = bodyH + topSlack + botSlack;
+    const maxLocalY = Math.max(minLocalY, bodyH + botSlack - Math.min(usableH, effH));
+
+    const rawY = Math.round(Number(override?.y !== undefined ? override.y : (blk?.y ?? 80)));
     const maxPageIdx = Math.max(0, totalPages - 1);
-    let pIdx = Math.min(maxPageIdx, Math.max(0, Math.floor(rawY / stride)));
-    const maxLocalY = Math.max(0, bodyH - effH);
+    let pIdx = rawY < minLocalY ? 0 : Math.min(maxPageIdx, Math.max(0, Math.floor((rawY + topSlack) / stride)));
     let localY = rawY - pIdx * stride;
-    if (localY > maxLocalY) {
+    if (localY < minLocalY) {
+      localY = minLocalY;
+    } else if (localY > maxLocalY) {
       const gapH = Math.max(0, stride - bodyH);
       if (pIdx < maxPageIdx && localY > bodyH + gapH * 0.45) {
         pIdx += 1;
-        localY = 0;
+        localY = minLocalY;
       } else {
         localY = maxLocalY;
       }
     }
-    const y = pIdx * stride + Math.max(0, Math.min(maxLocalY, Math.round(localY)));
+    const y = pIdx * stride + Math.max(minLocalY, Math.min(maxLocalY, Math.round(localY)));
     return { x, y, w: effW, h, contentW, bodyH, stride, totalPages, pageIdx: pIdx };
   }
 
@@ -6727,8 +6989,8 @@ export class DocDesigner {
 
       td.addEventListener("keydown", (ev) => {
         const k = ev.key.toLowerCase();
-        // 放行 Ctrl+S / Ctrl+Z / Ctrl+Y 交由全局保存与撤销栈处理
-        if ((ev.ctrlKey || ev.metaKey) && ["s", "z", "y"].includes(k)) return;
+        // 放行 Ctrl+S / Ctrl+Z / Ctrl+Y / Ctrl+B / Ctrl+I / Ctrl+U 交由全局保存、撤销与格式引擎处理
+        if ((ev.ctrlKey || ev.metaKey) && ["s", "z", "y", "b", "i", "u"].includes(k)) return;
         const s = this._stblSel && this._stblSel.bid === bid ? this._stblSel : null;
         const isMultiSel = Boolean(s && (s.mode !== "cell" || s.r1 !== s.r2 || s.c1 !== s.c2));
         if (isMultiSel && (ev.key === "Delete" || ev.key === "Backspace")) {
@@ -6803,20 +7065,32 @@ export class DocDesigner {
         document.execCommand("insertText", false, plain);
       });
 
-      td.addEventListener("input", (ev) => {
-        ev.stopPropagation();
-        this._scheduleTypingUndoSnapshot();
+      const syncTdToModel = () => {
         const blk = this.config?.blocks?.find((b) => b.id === bid);
         if (!blk || !blk.staticGrid) return;
-        const val = (td.innerText || "").replace(/\r/g, "").replace(/\n$/, "");
+        const parsed = this._extractStblTdContent(td);
         const k = `${sr},${sc}`;
         const prev = blk.staticGrid.cells[k] || { style: { border: true } };
-        blk.staticGrid.cells[k] = { ...prev, display: val, value: val };
+        const nextCell = { ...prev, display: parsed.text, value: parsed.text };
+        // 保留 <sup>/<sub>/行内样式等真实富文本，纯文本则清除历史旧 html
+        if (parsed.html) nextCell.html = parsed.html;
+        else delete nextCell.html;
+        blk.staticGrid.cells[k] = nextCell;
         if (sr === 0) {
           blk.columns = Array.from({ length: blk.staticGrid.cols || 1 }, (_, ci) => (blk.staticGrid.cells[`0,${ci}`]?.display) || `列${ci + 1}`);
         }
+      };
+
+      td.addEventListener("input", (ev) => {
+        ev.stopPropagation();
+        this._scheduleTypingUndoSnapshot();
+        syncTdToModel();
         this._schedulePaginationReflow();
         this._updateStatusBar();
+      });
+
+      td.addEventListener("blur", () => {
+        syncTdToModel();
       });
     });
 
