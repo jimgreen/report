@@ -467,7 +467,7 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 
 /* ================= 类 Excel 右键上下文菜单（支持紧凑二级级联子菜单） ================= */
 .ctx-menu {
-  position: fixed; z-index: 300; min-width: 196px; max-width: 248px;
+  position: fixed; z-index: 300; min-width: 204px; max-width: 268px;
   overflow: visible;
   background: var(--bg-surface); border: 1px solid var(--border-color);
   border-radius: 9px;
@@ -482,6 +482,9 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   padding: 2px 2px 5px;
   margin-bottom: 3px;
   border-bottom: 1px solid var(--border-subtle);
+}
+.ctx-quick-bar.is-3col {
+  grid-template-columns: repeat(3, 1fr);
 }
 .ctx-quick-btn {
   height: 28px;
@@ -575,6 +578,101 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 .ctx-sub-wrap:hover > .ctx-submenu { display: flex; }
 .ctx-submenu.flip-left { left: auto; right: calc(100% - 2px); }
 .ctx-submenu.flip-up { top: auto; bottom: -5px; }
+
+/* WPS 列/行右键专属：行内计数插入行（左/右插入 N 列）与双操作并排行（列宽 | 最适合的列宽） */
+.ctx-inline-num-row {
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.ctx-inline-num-row:hover {
+  background: var(--bg-hover);
+}
+.ctx-inline-num-trigger {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+.ctx-inline-num-row:hover .ctx-inline-num-trigger,
+.ctx-inline-num-row:hover .ctx-ico {
+  color: var(--accent);
+}
+.ctx-inline-num-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.ctx-inline-num-inp {
+  width: 44px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: center;
+  outline: none;
+}
+.ctx-inline-num-inp:focus {
+  border-color: var(--accent);
+}
+.ctx-inline-ok {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.ctx-inline-ok:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+.ctx-split-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+}
+.ctx-split-row > .ctx-item {
+  width: auto;
+  flex: 1;
+  min-width: 0;
+  padding: 0 7px;
+  gap: 5px;
+  justify-content: flex-start;
+}
+.ctx-split-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
 
 /* WPS 风格联动悬浮迷你格式工具条 */
 .rpt-ctx-mini {
@@ -698,6 +796,35 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 .rpt-mini-chip:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.rpt-ctx-mini.is-inline-mini {
+  width: auto;
+  min-width: 268px;
+}
+.rpt-sym-grid {
+  display: grid;
+  grid-template-columns: repeat(11, 1fr);
+  gap: 2px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-subtle);
+}
+.rpt-sym-btn {
+  height: 22px;
+  min-width: 22px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rpt-sym-btn:hover {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
