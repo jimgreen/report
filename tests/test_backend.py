@@ -2999,4 +2999,50 @@ def test_phase_c_cron_mail_attachment_and_silent_print_ticket(client: TestClient
     assert client.get("/api/print/ticket/nonexistent_ticket_xyz").status_code == 404
 
 
+def test_p0_p1_soft_delete_all_types_and_custom_fonts_html(client: TestClient) -> None:
+    """P0+P1 闭环：大屏/文档/门户全量软删除入回收站与还原、自定义字体读取与 HTML @font-face 注入。"""
+    import base64
+
+    # 1. 大屏、文档、门户均进入软删除回收站，且还原后重新可见
+    bi = client.post("/api/dashboards", json={"name": "回收大屏", "code": "bi_rec_t1", "category": "test", "config": {}}).json()
+    doc = client.post("/api/documents", json={"name": "回收文档", "code": "doc_rec_t1", "category": "test", "config": {}}).json()
+    pt = client.post("/api/portals", json={"name": "回收门户", "code": "pt_rec_t1", "layout": "sidebar", "nav_items": []}).json()
+
+    assert client.delete(f"/api/dashboards/{bi['id']}").status_code == 200
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 200
+    assert client.delete(f"/api/portals/{pt['id']}").status_code == 200
+
+    assert client.get(f"/api/dashboards/{bi['id']}").status_code == 404
+    assert client.get(f"/api/documents/{doc['id']}").status_code == 404
+    assert client.get(f"/api/portals/{pt['id']}").status_code == 404
+
+    rec = client.get("/api/recycle-bin").json()
+    rec_keys = {(x["target_type"], x["target_id"]) for x in rec}
+    assert ("dashboard", bi["id"]) in rec_keys
+    assert ("document", doc["id"]) in rec_keys
+    assert ("portal", pt["id"]) in rec_keys
+
+    assert client.post(f"/api/recycle-bin/dashboard/{bi['id']}/restore").status_code == 200
+    assert client.post(f"/api/recycle-bin/document/{doc['id']}/restore").status_code == 200
+    assert client.post(f"/api/recycle-bin/portal/{pt['id']}/restore").status_code == 200
+    assert client.get(f"/api/dashboards/{bi['id']}").status_code == 200
+    assert client.get(f"/api/documents/{doc['id']}").status_code == 200
+    assert client.get(f"/api/portals/{pt['id']}").status_code == 200
+
+    # 2. 自定义字体上传、GET /api/fonts/{filename} 下载、HTML 导出注入 @font-face
+    up = client.post("/api/fonts/upload", json={"filename": "CustomBrandFont.ttf", "content_base64": base64.b64encode(b"FAKE_TTF_DATA").decode()})
+    assert up.status_code == 200
+    flist = client.get("/api/fonts").json()
+    hit = next((f for f in flist if f["filename"] == "CustomBrandFont.ttf"), None)
+    assert hit is not None and hit["family"] == "CustomBrandFont" and hit["url"] == "/api/fonts/CustomBrandFont.ttf"
+    fget = client.get("/api/fonts/CustomBrandFont.ttf")
+    assert fget.status_code == 200 and fget.content == b"FAKE_TTF_DATA"
+
+    rpts = client.get("/api/reports").json()
+    exp_html = client.post(f"/api/reports/{rpts[0]['id']}/export", json={"format": "html", "params": {}})
+    assert exp_html.status_code == 200 and "@font-face" in exp_html.text and "CustomBrandFont" in exp_html.text
+    assert client.delete("/api/fonts/CustomBrandFont.ttf").status_code == 200
+
+
+
 

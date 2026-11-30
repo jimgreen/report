@@ -440,6 +440,33 @@ export class PreviewUI {
       this.runtimeParams = {};
       onReset();
     });
+
+    // 级联查询参数：当报表存在多个下拉参数时，切换任一下拉自动拉取最新级联候选集
+    const selectEls = [...pBar.querySelectorAll("select[data-rparam]")];
+    if (this.mode === "report" && selectEls.length >= 2 && this.targetId) {
+      selectEls.forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          const curP = { ...this.runtimeParams };
+          pBar.querySelectorAll("[data-rparam]").forEach((el) => { curP[el.dataset.rparam] = el.value; });
+          try {
+            const optRes = await api.getReportParamOptions(this.targetId, curP, this.draftConfig);
+            const optMap = (optRes && optRes.options) || {};
+            selectEls.forEach((targetSel) => {
+              const pname = targetSel.dataset.rparam;
+              if (pname === sel.dataset.rparam || !Array.isArray(optMap[pname])) return;
+              const prevVal = targetSel.value;
+              const meta = params.find((x) => x.name === pname) || {};
+              targetSel.innerHTML = optMap[pname]
+                .map((raw) => {
+                  const { v, l } = normOpt(raw);
+                  return `<option value="${v.replace(/"/g, "&quot;")}" ${v === prevVal ? "selected" : ""}>${v === "" ? `${meta.label || pname}: ${t("msg.all")}` : l}</option>`;
+                })
+                .join("");
+            });
+          } catch { /* ignore cascade errors */ }
+        });
+      });
+    }
   }
 
   renderReportView() {
@@ -455,11 +482,12 @@ export class PreviewUI {
     const hasWriteback = Boolean(sheet && sheet.writeback && sheet.writeback.enabled);
     const isShare = document.body.classList.contains("share-mode");
 
+    const hasMasterDetail = Boolean(hasWriteback && sheet.writeback.detailTable && sheet.writeback.detailFkField);
     const hasAfActive = this.afFilters.size > 0 || Boolean(this.afSort);
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
       ${this._renderRealtimeControlHtml()}
-      ${hasWriteback ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button><button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入Excel</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
+      ${hasWriteback ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button>${hasMasterDetail ? `<button class="btn" id="btnMasterDetailFill">主子表录入</button>` : ""}<button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入Excel</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
       <button class="btn ${this.autoFilterEnabled ? "btn-active" : ""}" id="btnPrevAutoFilter" title="开启 / 关闭表头交互筛选与排序">筛选${hasAfActive ? " ●" : ""}</button>
       ${hasAfActive ? `<button class="btn btn-ghost" id="btnPrevClearFilter" title="清除全部筛选与排序">清筛选</button>` : ""}
       <button class="btn" id="btnExpXlsx">${t("act.exportXlsx")}</button>
@@ -526,12 +554,102 @@ export class PreviewUI {
       if (!file || !sheet.writeback) return;
       try {
         const res = await api.fillImportExcel(this.targetId, file, sheet.writeback.editableFields || [], sheet.writeback.pkField || "id");
-        const total = (res.changes?.length || 0) + (res.inserts?.length || 0);
-        if (!total) { showToast("未解析到可写回数据行", "warn"); return; }
-        const wb = await api.submitWriteback(sheet.writeback.table, sheet.writeback.pkField || "id", res.changes || [], res.inserts || [], []);
-        showToast(`Excel 批导完成：更新 ${wb.updated} 行，新增 ${wb.inserted} 行`, "ok");
-        await this.runReport();
+        const chCnt = res.changes?.length || 0;
+        const insCnt = res.inserts?.length || 0;
+        if (!chCnt && !insCnt) { showToast("未解析到可写回数据行", "warn"); return; }
+        const sampleCols = (res.matched_columns || []).slice(0, 6);
+        const sampleRows = (res.inserts || []).slice(0, 8);
+        const doCommit = async () => {
+          const wb = await api.submitWriteback(sheet.writeback.table, sheet.writeback.pkField || "id", res.changes || [], res.inserts || [], []);
+          showToast(`Excel 批导完成：更新 ${wb.updated} 行，新增 ${wb.inserted} 行`, "ok");
+          await this.runReport();
+        };
+        if (this.ctx.openModal) {
+          this.ctx.openModal(
+            `Excel 批导写回确认 · ${file.name}`,
+            `<div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
+              <div>目标表：<strong class="mono">${sheet.writeback.table}</strong> · 匹配列：<span class="mono">${sampleCols.join(", ") || "—"}</span></div>
+              <div>将更新 <strong>${chCnt}</strong> 处单元格，新增 <strong>${insCnt}</strong> 条记录${(res.unmatched_columns || []).length ? `（忽略未匹配列：${res.unmatched_columns.join(", ")}）` : ""}。</div>
+              ${sampleRows.length && sampleCols.length ? `<div class="table-wrap" style="max-height:180px;border:1px solid var(--border-subtle);"><table class="data-table"><thead><tr>${sampleCols.map((c) => `<th class="mono">${c}</th>`).join("")}</tr></thead><tbody>${sampleRows.map((r) => `<tr>${sampleCols.map((c) => `<td>${String(r[c] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : ""}
+            </div>`,
+            `<button class="btn" id="mdlImpCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlImpOk">确认写回</button>`
+          );
+          document.getElementById("mdlImpCancel")?.addEventListener("click", this.ctx.closeModal);
+          document.getElementById("mdlImpOk")?.addEventListener("click", async () => {
+            this.ctx.closeModal();
+            try { await doCommit(); } catch (e) { showToast(e.message, "danger"); }
+          });
+        } else {
+          await doCommit();
+        }
       } catch (err) { showToast(err.message, "danger"); }
+    });
+    document.getElementById("btnMasterDetailFill")?.addEventListener("click", () => {
+      const wb = sheet.writeback;
+      if (!wb || !wb.detailTable || !this.ctx.openModal) return;
+      const mFields = wb.editableFields || [];
+      const dFields = (wb.detailFields && wb.detailFields.length) ? wb.detailFields : ["item_name", "qty"];
+      const detRows = [Object.fromEntries(dFields.map((f) => [f, ""]))];
+      const paintMd = () => {
+        this.ctx.openModal(
+          `主子表联动录入 · ${wb.table} + ${wb.detailTable}`,
+          `<div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="prop-title" style="margin:0;">主单 (${wb.table})</div>
+            <div class="prop-grid" style="grid-template-columns:96px 1fr;">
+              ${mFields.map((f) => `<label class="mono">${f}</label><input class="ctrl-input" data-md-mf="${f}" />`).join("")}
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span class="prop-title" style="margin:0;">子明细 (${wb.detailTable} · FK=${wb.detailFkField})</span>
+              <button type="button" class="btn btn-xs" id="btnMdAddDet">+明细行</button>
+            </div>
+            <div class="table-wrap" style="max-height:170px;border:1px solid var(--border-subtle);">
+              <table class="data-table meta-inline-table">
+                <thead><tr>${dFields.map((f) => `<th class="mono">${f}</th>`).join("")}<th style="width:32px;"></th></tr></thead>
+                <tbody id="mdDetBody">
+                  ${detRows.map((row, ri) => `<tr data-md-ri="${ri}">${dFields.map((f) => `<td class="meta-cell-edit"><input data-md-df="${f}" value="${String(row[f] ?? "").replace(/"/g, "&quot;")}" /></td>`).join("")}<td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-md-del="${ri}">✕</button></td></tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>`,
+          `<button class="btn" id="mdlMdCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlMdOk">单事务提交</button>`
+        );
+        const syncDet = () => {
+          document.querySelectorAll("#mdDetBody tr[data-md-ri]").forEach((tr) => {
+            const ri = Number(tr.dataset.mdRi);
+            tr.querySelectorAll("[data-md-df]").forEach((inp) => {
+              const v = inp.value.trim();
+              detRows[ri][inp.dataset.mdDf] = v !== "" && !Number.isNaN(Number(v)) ? Number(v) : v;
+            });
+          });
+        };
+        document.getElementById("btnMdAddDet")?.addEventListener("click", () => {
+          syncDet();
+          detRows.push(Object.fromEntries(dFields.map((f) => [f, ""])));
+          paintMd();
+        });
+        document.querySelectorAll("[data-md-del]").forEach((b) => {
+          b.addEventListener("click", () => { syncDet(); detRows.splice(Number(b.dataset.mdDel), 1); paintMd(); });
+        });
+        document.getElementById("mdlMdCancel")?.addEventListener("click", this.ctx.closeModal);
+        document.getElementById("mdlMdOk")?.addEventListener("click", async () => {
+          syncDet();
+          const mRec = {};
+          document.querySelectorAll("[data-md-mf]").forEach((inp) => {
+            const v = inp.value.trim();
+            mRec[inp.dataset.mdMf] = v !== "" && !Number.isNaN(Number(v)) ? Number(v) : v;
+          });
+          try {
+            const r = await api.submitMasterDetailWriteback({
+              master: { table: wb.table, pk_field: wb.pkField || "id", action: "insert", record: mRec },
+              details: [{ table: wb.detailTable, fk_field: wb.detailFkField, pk_field: "id", inserts: detRows.filter((row) => Object.values(row).some((x) => x !== "")) }],
+            });
+            this.ctx.closeModal();
+            showToast(`主子表已提交 (主ID=${r.master_pk}, 明细=${r.details?.[0]?.inserted || 0}行)`, "ok");
+            await this.runReport();
+          } catch (err) { showToast(err.message, "danger"); }
+        });
+      };
+      paintMd();
     });
     document.getElementById("btnAddFillRow")?.addEventListener("click", () => {
       if (!sheet.writeback || !this.ctx.openModal) return;
@@ -1157,7 +1275,7 @@ export class PreviewUI {
         el.style.height = `${w.h}px`;
         el.style.zIndex = String(w.zIndex || 1);
         if (isResp || isGrid12) {
-          const spanCols = Math.max(3, Math.min(12, Math.round((w.w / (c.width || 1280)) * 12)));
+          const spanCols = Number(w.colSpan || 0) || Math.max(3, Math.min(12, Math.round((w.w / (c.width || 1280)) * 12)));
           el.style.gridColumn = `span ${spanCols}`;
         }
 
@@ -1165,10 +1283,11 @@ export class PreviewUI {
         const dsRows = (this.dashboardData[dsCode] && this.dashboardData[dsCode].rows) || [];
         const alertHit = evaluateWidgetAlerts(w, dsRows);
         if (alertHit) {
-          el.classList.add(alertHit.level === "critical" ? "bi-alert-crit" : "bi-alert-warn");
+          const isCrit = alertHit.level === "crit" || alertHit.level === "critical";
+          el.classList.add(isCrit ? "bi-alert-crit" : "bi-alert-warn");
           const pill = document.createElement("span");
-          pill.className = `bi-alert-pill ${alertHit.level === "critical" ? "crit" : "warn"}`;
-          pill.textContent = `${alertHit.label} ${alertHit.value}`;
+          pill.className = `bi-alert-pill ${isCrit ? "crit" : "warn"}`;
+          pill.textContent = alertHit.value != null ? `${alertHit.label} (${alertHit.value})` : alertHit.label;
           el.appendChild(pill);
         }
 

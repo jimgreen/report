@@ -667,14 +667,17 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
             f'{f"<div class=ftr>{footer_txt}</div>" if footer_txt else ""}</section>'
         )
 
+    custom_font_css, custom_families = build_custom_fonts_css()
+    fam_prefix = "".join(f'"{f}", ' for f in custom_families)
     doc = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
 <title>{html.escape(title)}</title>
 <style>
+{custom_font_css}
 @page {{ size: {paper} {orient}; margin: {margin_mm}mm; }}
-body {{ font-family: "Microsoft YaHei", "Inter", system-ui, sans-serif; font-size: 12px; color: #0F172A; margin: 16px; background: #FFFFFF; }}
+body {{ font-family: {fam_prefix}"Microsoft YaHei", "Inter", system-ui, sans-serif; font-size: 12px; color: #0F172A; margin: 16px; background: #FFFFFF; }}
 .hdr, .ftr {{ font-size: 11px; color: #64748B; margin: 4px 0; }}
 .ftr {{ text-align: right; }}
 .sheet-stage {{ position: relative; display: inline-block; overflow: hidden; }}
@@ -688,6 +691,38 @@ td {{ padding: 4px 8px; vertical-align: middle; overflow: hidden; word-break: br
 <body>{"".join(tables_html)}</body>
 </html>"""
     return doc.encode("utf-8")
+
+
+def build_custom_fonts_css() -> tuple[str, list[str]]:
+    """扫描用户上传的自定义字体目录，生成可直接注入 HTML/打印导出的 @font-face CSS 与字体名列表。"""
+    import base64 as _b64
+    from backend.db import get_data_dir
+
+    fdir = get_data_dir() / "fonts"
+    if not fdir.exists():
+        return "", []
+    css_rules: list[str] = []
+    families: list[str] = []
+    fmt_map = {".ttf": ("font/ttf", "truetype"), ".otf": ("font/otf", "opentype"), ".woff2": ("font/woff2", "woff2"), ".ttc": ("font/collection", "truetype")}
+    for p in sorted(fdir.iterdir()):
+        ext = p.suffix.lower()
+        if not p.is_file() or ext not in fmt_map:
+            continue
+        fam = p.stem.replace("'", "").replace('"', "").strip()
+        if not fam:
+            continue
+        mime, fmt = fmt_map[ext]
+        try:
+            raw = p.read_bytes()
+            if len(raw) <= 4 * 1024 * 1024:
+                src = f"url('data:{mime};base64,{_b64.b64encode(raw).decode('ascii')}') format('{fmt}')"
+            else:
+                src = f"url('/api/fonts/{p.name}') format('{fmt}')"
+            css_rules.append(f"@font-face {{ font-family: '{fam}'; src: {src}; font-display: swap; }}")
+            families.append(fam)
+        except Exception:
+            continue
+    return "\n".join(css_rules), families
 
 
 def export_report_to_json(rendered: dict[str, Any]) -> bytes:

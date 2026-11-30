@@ -852,24 +852,63 @@ function renderWordCloud(container, widget, rows, pal) {
   });
 }
 
-/* ==================== 10. 离线大区气泡与飞线地图（新增，支持点击联动） ==================== */
+/* ==================== 10. 离线大区气泡与飞线地图（支持离线 GeoJSON 多边形与点击下钻） ==================== */
+const _GEOJSON_CACHE = new Map();
+
 function renderGeoMap(container, widget, rows, pal, opts) {
   const { canvas, ctx, tip, w, h } = setupCanvas(container);
   const dc = widget.dataConfig || {};
   if (!rows.length) return;
 
-  // 中国主要区域经纬度投影区间 (lon: 96..126, lat: 18..44)
+  const geoCode = String(dc.geoMapCode || "").trim();
+  let customGeo = geoCode && _GEOJSON_CACHE.has(geoCode) ? _GEOJSON_CACHE.get(geoCode) : null;
+  if (geoCode && !_GEOJSON_CACHE.has(geoCode)) {
+    _GEOJSON_CACHE.set(geoCode, null);
+    fetch(`/api/geo-maps/${encodeURIComponent(geoCode)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const gj = data && data.geojson && Array.isArray(data.geojson.features) && data.geojson.features.length ? data.geojson : null;
+        _GEOJSON_CACHE.set(geoCode, gj);
+        if (gj && container.isConnected) renderGeoMap(container, widget, rows, pal, opts);
+      })
+      .catch(() => {});
+  }
+
+  // 若绑定了有效离线 GeoJSON 矢量边界，动态计算包围盒投影；否则用内置中国区域投影
   const pad = 26;
-  const projX = (lon) => pad + ((lon - 97) / 29) * (w - pad * 2);
-  const projY = (lat) => h - pad - ((lat - 19) / 24) * (h - pad * 2);
+  let minLon = 97, maxLon = 126, minLat = 19, maxLat = 43;
+  const customRings = [];
+  if (customGeo && Array.isArray(customGeo.features)) {
+    let bMinX = Infinity, bMaxX = -Infinity, bMinY = Infinity, bMaxY = -Infinity;
+    const scanRing = (ring) => ring.forEach(([x, y]) => {
+      if (typeof x === "number" && typeof y === "number") {
+        bMinX = Math.min(bMinX, x); bMaxX = Math.max(bMaxX, x);
+        bMinY = Math.min(bMinY, y); bMaxY = Math.max(bMaxY, y);
+      }
+    });
+    customGeo.features.forEach((ft) => {
+      const g = ft.geometry || {};
+      const fname = String((ft.properties || {}).name || "");
+      if (g.type === "Polygon" && Array.isArray(g.coordinates)) {
+        g.coordinates.forEach((ring) => { scanRing(ring); customRings.push({ name: fname, ring }); });
+      } else if (g.type === "MultiPolygon" && Array.isArray(g.coordinates)) {
+        g.coordinates.forEach((poly) => poly.forEach((ring) => { scanRing(ring); customRings.push({ name: fname, ring }); }));
+      }
+    });
+    if (Number.isFinite(bMinX) && bMaxX > bMinX && bMaxY > bMinY) {
+      minLon = bMinX; maxLon = bMaxX; minLat = bMinY; maxLat = bMaxY;
+    }
+  }
+  const projX = (lon) => pad + ((lon - minLon) / Math.max(0.001, maxLon - minLon)) * (w - pad * 2);
+  const projY = (lat) => h - pad - ((lat - minLat) / Math.max(0.001, maxLat - minLat)) * (h - pad * 2);
   const maxVal = Math.max(...rows.map((r) => toNum(r[dc.yField || "revenue"])), 1);
 
   const nodes = rows.map((r, idx) => ({
     region: String(r.region || r[dc.xField || "city"] || ""),
     city: String(r.city || r.region || ""),
     val: toNum(r[dc.yField || "revenue"]),
-    px: projX(toNum(r.lon) || 110 + idx * 2),
-    py: projY(toNum(r.lat) || 30 + (idx % 3) * 3),
+    px: projX(toNum(r.lon) || (minLon + ((idx + 1) / (rows.length + 1)) * (maxLon - minLon))),
+    py: projY(toNum(r.lat) || (minLat + (((idx % 3) + 1) / 4) * (maxLat - minLat))),
     rad: 6 + (toNum(r[dc.yField || "revenue"]) / maxVal) * 11,
     color: pal.series[idx % pal.series.length],
   }));
@@ -892,18 +931,35 @@ function renderGeoMap(container, widget, rows, pal, opts) {
       ctx.stroke();
     }
 
-    // 简化的中国轮廓示意多边形（全离线零外链）
-    const outline = [
-      [100, 40], [116, 42], [124, 41], [122, 31], [118, 24], [110, 20], [100, 23], [98, 32],
-    ];
-    ctx.beginPath();
-    outline.forEach(([lon, lat], i) => (i === 0 ? ctx.moveTo(projX(lon), projY(lat)) : ctx.lineTo(projX(lon), projY(lat))));
-    ctx.closePath();
-    ctx.fillStyle = `${pal.accent}12`;
-    ctx.fill();
-    ctx.strokeStyle = `${pal.accent}55`;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
+    if (customRings.length) {
+      // 绘制用户上传的离线 GeoJSON 矢量行政区多边形
+      customRings.forEach(({ name, ring }, idx) => {
+        if (!ring.length) return;
+        ctx.beginPath();
+        ring.forEach(([lon, lat], i) => (i === 0 ? ctx.moveTo(projX(lon), projY(lat)) : ctx.lineTo(projX(lon), projY(lat))));
+        ctx.closePath();
+        const hitRow = rows.find((r) => name && String(r[dc.xField || "region"] || r.region || "").includes(name.slice(0, 2)));
+        const ratio = hitRow ? Math.min(1, toNum(hitRow[dc.yField || "revenue"]) / maxVal) : 0.15;
+        ctx.fillStyle = `${pal.series[idx % pal.series.length]}${Math.round(25 + ratio * 75).toString(16).padStart(2, "0")}`;
+        ctx.fill();
+        ctx.strokeStyle = `${pal.accent}88`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      });
+    } else {
+      // 简化的中国轮廓示意多边形（全离线零外链）
+      const outline = [
+        [100, 40], [116, 42], [124, 41], [122, 31], [118, 24], [110, 20], [100, 23], [98, 32],
+      ];
+      ctx.beginPath();
+      outline.forEach(([lon, lat], i) => (i === 0 ? ctx.moveTo(projX(lon), projY(lat)) : ctx.lineTo(projX(lon), projY(lat))));
+      ctx.closePath();
+      ctx.fillStyle = `${pal.accent}12`;
+      ctx.fill();
+      ctx.strokeStyle = `${pal.accent}55`;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
 
     // 飞线（从最高营收中心发散到各大区）
     if ((widget.style || {}).flyLines !== false && nodes.length > 1) {
@@ -1578,29 +1634,34 @@ function renderStatusLampWidget(container, widget, rows) {
 /** 全平台公用可视化组件目录（20 种全离线组件，大屏 / 表单 / 文档单一真源） */
 export const SHARED_BI_WIDGET_TYPES = UNIVERSAL_WIDGET_LIBRARY;
 
-/** 评估大屏组件级阈值条件预警规则，返回最高命中的告警级别与文案 */
+/** 评估大屏组件级阈值条件预警规则，返回最高命中的告警级别、文案与触发值 */
 export function evaluateWidgetAlerts(widget, rows) {
   const rules = Array.isArray(widget?.alertRules) ? widget.alertRules : [];
   if (!rules.length || !Array.isArray(rows) || !rows.length) return null;
+  const fallbackField = widget?.dataConfig?.valueField || widget?.dataConfig?.yField || "";
   let best = null;
   for (const r of rules) {
-    const f = String(r.field || "").trim();
+    const f = String(r.field || fallbackField || "").trim();
     const op = String(r.op || "gt").toLowerCase();
-    const thr = Number(r.value);
+    const rawThr = r.value !== undefined && r.value !== "" ? r.value : r.threshold;
+    const thr = Number(rawThr);
     if (!f || !Number.isFinite(thr)) continue;
-    const hit = rows.some((row) => {
+    let hitVal = null;
+    for (const row of rows) {
+      if (row[f] === undefined || row[f] === null || row[f] === "") continue;
       const v = toNum(row[f]);
-      if (op === "gt" || op === ">") return v > thr;
-      if (op === "gte" || op === ">=") return v >= thr;
-      if (op === "lt" || op === "<") return v < thr;
-      if (op === "lte" || op === "<=") return v <= thr;
-      if (op === "eq" || op === "==") return Math.abs(v - thr) < 1e-6;
-      return false;
-    });
-    if (hit) {
+      let ok = false;
+      if (op === "gt" || op === ">") ok = v > thr;
+      else if (op === "gte" || op === ">=") ok = v >= thr;
+      else if (op === "lt" || op === "<") ok = v < thr;
+      else if (op === "lte" || op === "<=") ok = v <= thr;
+      else if (op === "eq" || op === "==") ok = Math.abs(v - thr) < 1e-6;
+      if (ok) { hitVal = v; break; }
+    }
+    if (hitVal !== null) {
       const lv = r.level === "warn" ? "warn" : "crit";
       if (!best || (best.level === "warn" && lv === "crit")) {
-        best = { level: lv, label: r.label || `${f} ${op} ${thr}` };
+        best = { level: lv, label: r.label || `${f} ${op} ${thr}`, value: hitVal };
       }
     }
   }

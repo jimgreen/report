@@ -2522,14 +2522,18 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
     bdr_css = "border:1.5px solid #94A3B8;" if show_pg_bdr else ""
     cols_css = f"column-count:{cols_num};column-gap:24px;" if cols_num in (2, 3) else ""
     vdir_css = "writing-mode:vertical-rl;text-orientation:mixed;" if text_dir == "vertical" else ""
+    from backend.services.export_service import build_custom_fonts_css
+    custom_font_css, custom_families = build_custom_fonts_css()
+    fam_prefix = "".join(f'"{f}", ' for f in custom_families)
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"{ns_attr}>
 <head>
 <meta charset="UTF-8"/>
 <title>{html.escape(title)}</title>
 <style>
+{custom_font_css}
 @page {{ size: {page_size_css}; margin: {m_top}mm {m_right}mm {m_bottom}mm {m_left}mm; }}
-body {{ font-family: "Microsoft YaHei", "Segoe UI", sans-serif; color: #1E293B; background: #F1F5F9; margin: 0; padding: 20px; }}
+body {{ font-family: {fam_prefix}"Microsoft YaHei", "Segoe UI", sans-serif; color: #1E293B; background: #F1F5F9; margin: 0; padding: 20px; }}
 .sheet {{ max-width: {sheet_w_px}px; margin: 0 auto; background: {page_bg}; padding: {pad_css}; box-shadow: 0 2px 12px rgba(15,23,42,0.08); position: relative; box-sizing: border-box; {bdr_css} }}
 .hdr {{ display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding-bottom: 6px; margin-bottom: 18px; }}
 .ftr {{ display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding-top: 6px; margin-top: 24px; }}

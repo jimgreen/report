@@ -777,6 +777,7 @@ const screenDesigner = new ScreenDesigner({
   getDatasets: () => state.datasets,
   getDashboards: () => state.dashboards,
   getReports: () => state.reports,
+  getGeoMaps: () => state.geoMaps || [],
   confirmDanger,
   refreshDatasets: async () => { await loadAllMeta(); },
   onSaved: async () => {
@@ -868,10 +869,24 @@ async function refreshAuthUI() {
   } catch { /* ignore */ }
 }
 
+function syncCustomFontsStyle(fonts) {
+  let st = document.getElementById("customFontsStyle");
+  if (!st) {
+    st = document.createElement("style");
+    st.id = "customFontsStyle";
+    document.head.appendChild(st);
+  }
+  st.textContent = (fonts || [])
+    .filter((f) => f && f.family && f.url)
+    .map((f) => `@font-face { font-family: '${String(f.family).replace(/'/g, "")}'; src: url('${f.url}'); font-display: swap; }`)
+    .join("\n");
+}
+
 async function loadAllMeta() {
   try {
-    const [ov, reports, dashboards, documents, datasets, datasources, dictionaries, portals] = await Promise.all([
-      api.overview(), api.listReports(), api.listDashboards(), api.listDocuments(), api.listDatasets(), api.listDatasources(), api.listDictionaries(), api.listPortals().catch(() => []),
+    const [ov, reports, dashboards, documents, datasets, datasources, dictionaries, portals, geoMaps, fonts, recycleItems] = await Promise.all([
+      api.overview(), api.listReports(), api.listDashboards(), api.listDocuments(), api.listDatasets(), api.listDatasources(), api.listDictionaries(),
+      api.listPortals().catch(() => []), api.listGeoMaps().catch(() => []), api.listFonts().catch(() => []), api.listRecycleBin().catch(() => []),
     ]);
     state.reports = reports;
     state.dashboards = dashboards;
@@ -880,6 +895,15 @@ async function loadAllMeta() {
     state.datasources = datasources;
     state.dictionaries = dictionaries;
     state.portals = portals || [];
+    state.geoMaps = geoMaps || [];
+    state.fonts = fonts || [];
+    state.recycleItems = recycleItems || [];
+    syncCustomFontsStyle(state.fonts);
+    const recBtn = document.getElementById("btnWsRecycle");
+    if (recBtn) {
+      recBtn.textContent = state.recycleItems.length ? `回收站 (${state.recycleItems.length})` : "回收站";
+      recBtn.classList.toggle("btn-active", state.recycleItems.length > 0);
+    }
 
     document.getElementById("kpiReports").textContent = String(ov.reports);
     document.getElementById("kpiDashboards").textContent = String(ov.dashboards);
@@ -1744,6 +1768,71 @@ async function bootstrap() {
 
   document.getElementById("wsSearch").addEventListener("input", (e) => { state.wsFilter = e.target.value.trim(); renderWorkspaceTable(); });
   document.getElementById("btnWsRefresh").addEventListener("click", loadAllMeta);
+  document.getElementById("btnWsRecycle")?.addEventListener("click", async () => {
+    const paintRecycleModal = async () => {
+      const items = await api.listRecycleBin().catch(() => []);
+      state.recycleItems = items;
+      const recBtn = document.getElementById("btnWsRecycle");
+      if (recBtn) {
+        recBtn.textContent = items.length ? `回收站 (${items.length})` : "回收站";
+        recBtn.classList.toggle("btn-active", items.length > 0);
+      }
+      openModal(
+        `模板回收站 (${items.length})`,
+        `<div class="table-wrap" style="max-height:300px;border:1px solid var(--border-subtle);">
+          <table class="data-table">
+            <thead><tr><th style="width:78px;">类型</th><th>名称</th><th style="width:136px;">删除时间</th><th style="width:98px;">操作</th></tr></thead>
+            <tbody>${items.map((it) => `
+              <tr>
+                <td><span class="badge">${it.target_type}</span></td>
+                <td>${String(it.name || "").replace(/</g, "&lt;")}</td>
+                <td class="mono" style="font-size:11px;color:var(--text-secondary);">${it.deleted_at || "—"}</td>
+                <td>
+                  <span class="row-actions">
+                    <button class="btn btn-xs btn-primary" data-ws-rec-restore="${it.target_type}:${it.target_id}">还原</button>
+                    <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-ws-rec-purge="${it.target_type}:${it.target_id}">销毁</button>
+                  </span>
+                </td>
+              </tr>
+            `).join("") || `<tr><td colspan="4" class="empty-cell">回收站为空</td></tr>`}</tbody>
+          </table>
+        </div>`,
+        `${items.length ? `<button class="btn btn-danger" id="mdlWsRecEmpty">清空回收站</button>` : ""}<button class="btn" id="mdlWsRecClose">关闭</button>`
+      );
+      document.getElementById("mdlWsRecClose")?.addEventListener("click", closeModal);
+      document.getElementById("mdlWsRecEmpty")?.addEventListener("click", () => {
+        confirmDanger("清空回收站", `确认彻底清空全部 ${items.length} 项回收站模板？此操作不可恢复。`, async () => {
+          await api.emptyRecycleBin();
+          showToast("回收站已清空", "ok");
+          await loadAllMeta();
+          closeModal();
+        });
+      });
+      document.querySelectorAll("[data-ws-rec-restore]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const [tp, tid] = btn.dataset.wsRecRestore.split(":");
+          try {
+            await api.restoreRecycleItem(tp, Number(tid));
+            showToast("已还原模板", "ok");
+            await loadAllMeta();
+            await paintRecycleModal();
+          } catch (err) { showToast(err.message, "danger"); }
+        });
+      });
+      document.querySelectorAll("[data-ws-rec-purge]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [tp, tid] = btn.dataset.wsRecPurge.split(":");
+          confirmDanger("彻底销毁模板", `彻底销毁 ${tp} #${tid}？此操作不可恢复。`, async () => {
+            await api.purgeRecycleItem(tp, Number(tid));
+            showToast("已彻底销毁", "ok");
+            await loadAllMeta();
+            await paintRecycleModal();
+          });
+        });
+      });
+    };
+    await paintRecycleModal();
+  });
   document.getElementById("btnWsClearCache").addEventListener("click", async () => {
     await api.clearCache();
     showToast(t("msg.cacheCleared"), "ok");

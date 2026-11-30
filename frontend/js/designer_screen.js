@@ -1686,6 +1686,9 @@ export class ScreenDesigner {
     const canvas = document.getElementById("biCanvas");
     if (!this.dashboard) { canvas.innerHTML = ""; return; }
     this.applyCanvasScale();
+    const lMode = (this.dashboard.config.canvas || {}).layoutMode || "fixed";
+    canvas.classList.toggle("bi-grid12", lMode === "grid12");
+    canvas.classList.toggle("bi-responsive-grid", lMode === "responsive");
     canvas.innerHTML = "";
     this._renderUserGuides(canvas);
     const wmTxt = (this.dashboard.config.canvas || {}).watermarkText || "";
@@ -1738,9 +1741,16 @@ export class ScreenDesigner {
         el.style.width = `${w.w}px`;
         el.style.height = `${w.h}px`;
         el.style.zIndex = String(w.zIndex || 1);
-        if ((this.dashboard.config.canvas || {}).layoutMode === "responsive") {
-          const spanCols = Math.max(3, Math.min(12, Math.round((w.w / ((this.dashboard.config.canvas || {}).width || 1280)) * 12)));
+        if (["responsive", "grid12"].includes((this.dashboard.config.canvas || {}).layoutMode)) {
+          const spanCols = Number(w.colSpan || 0) || Math.max(3, Math.min(12, Math.round((w.w / ((this.dashboard.config.canvas || {}).width || 1280)) * 12)));
           el.style.gridColumn = `span ${spanCols}`;
+        }
+        if (Array.isArray(w.alertRules) && w.alertRules.length) {
+          const bell = document.createElement("span");
+          bell.className = "bi-alert-pill warn";
+          bell.style.fontSize = "9.5px";
+          bell.textContent = `🔔 ${w.alertRules.length}`;
+          el.appendChild(bell);
         }
         el.addEventListener("contextmenu", (e) => {
           e.preventDefault();
@@ -2424,13 +2434,15 @@ export class ScreenDesigner {
             ${datasets.map((d) => `<option value="${d.code}" ${d.code === dc.datasetCode ? "selected" : ""}>${d.name}</option>`).join("")}
           </select>
           ${
-            ["line", "bar", "pie", "radar", "funnel", "scatter", "wordcloud", "progress", "map", "status"].includes(w.type)
+            ["line", "bar", "pie", "radar", "funnel", "scatter", "wordcloud", "progress", "map", "status", "combo", "carousel_card"].includes(w.type)
               ? `
             <label>${t("bi.prop.xField")}</label>
             <select class="ctrl-select" id="biWXField">${fieldOptions(dc.xField)}</select>
             <label>${t("bi.prop.yField")}</label>
             <select class="ctrl-select" id="biWYField">${fieldOptions(dc.yField)}</select>
-            ${["line", "scatter"].includes(w.type) ? `<label>${t("bi.prop.yField2")}</label><select class="ctrl-select" id="biWYField2">${fieldOptions(dc.yField2, true)}</select>` : ""}
+            ${["line", "scatter", "combo"].includes(w.type) ? `<label>${t("bi.prop.yField2")}</label><select class="ctrl-select" id="biWYField2">${fieldOptions(dc.yField2, true)}</select>` : ""}
+            ${w.type === "carousel_card" ? `<label>${t("bi.prop.unit")}</label><input class="ctrl-input" id="biWUnit" value="${st.unit || ""}" />` : ""}
+            ${w.type === "map" ? `<label>离线地图</label><select class="ctrl-select" id="biWGeoCode"><option value="">内置中国轮廓</option>${(this.ctx.getGeoMaps ? this.ctx.getGeoMaps() : []).map((gm) => `<option value="${gm.code}" ${dc.geoMapCode === gm.code ? "selected" : ""}>${gm.name} (${gm.code})</option>`).join("")}</select>` : ""}
           `
               : ""
           }
@@ -2502,6 +2514,12 @@ export class ScreenDesigner {
             <option value="" ${st.frame !== "tech" ? "selected" : ""}>Default</option>
             <option value="tech" ${st.frame === "tech" ? "selected" : ""}>Tech Corners</option>
           </select>
+          ${["responsive", "grid12"].includes(canvasCfg.layoutMode) ? `
+          <label>栅格列宽</label>
+          <select class="ctrl-select" id="biWColSpan">
+            <option value="0" ${!w.colSpan ? "selected" : ""}>自动</option>
+            ${[3, 4, 6, 8, 12].map((n) => `<option value="${n}" ${Number(w.colSpan) === n ? "selected" : ""}>${n} / 12 列</option>`).join("")}
+          </select>` : ""}
         </div>
       </div>
 
@@ -2542,50 +2560,77 @@ export class ScreenDesigner {
     bindVal("biWLinkTargets", (v) => { dc.linkTargets = v.split(",").map((s) => s.trim()).filter(Boolean); });
     bindVal("biWRefreshSec", (v) => { w.refreshSec = Number(v) || 0; });
     bindVal("biWSourceRpt", (v) => { w.sourceReportId = Number(v) || 0; });
+    bindVal("biWColSpan", (v) => { w.colSpan = Number(v) || 0; this.renderCanvas(); });
+    bindVal("biWGeoCode", (v) => { dc.geoMapCode = v.trim(); this.renderCanvas(); });
     document.getElementById("btnBiWidgetAlertRules")?.addEventListener("click", () => {
-      const rules = Array.isArray(w.alertRules) ? [...w.alertRules] : [];
-      const first = rules[0] || { field: dc.valueField || dc.yField || "", op: "gt", threshold: 80, level: "warn", label: "超阈值" };
-      this.ctx.openModal(
-        `组件预警规则 · ${w.title || w.id}`,
-        `<div class="prop-grid" style="grid-template-columns:76px 1fr;">
-          <label>监控字段</label><input class="ctrl-input mono" id="alFld" value="${first.field || ""}" placeholder="字段名(留空自动取指标)" />
-          <label>比较条件</label>
-          <div class="prop-row2">
-            <select class="ctrl-select" id="alOp">
-              <option value="gt" ${first.op === "gt" ? "selected" : ""}>&gt;</option>
-              <option value="gte" ${first.op === "gte" ? "selected" : ""}>&gt;=</option>
-              <option value="lt" ${first.op === "lt" ? "selected" : ""}>&lt;</option>
-              <option value="lte" ${first.op === "lte" ? "selected" : ""}>&lt;=</option>
-            </select>
-            <input type="number" class="ctrl-input mono" id="alThr" value="${first.threshold ?? 80}" />
-          </div>
-          <label>告警级别</label>
-          <select class="ctrl-select" id="alLvl">
-            <option value="warn" ${first.level !== "critical" ? "selected" : ""}>警告 (橙色呼吸)</option>
-            <option value="critical" ${first.level === "critical" ? "selected" : ""}>严重 (红色呼吸)</option>
-          </select>
-          <label>角标文案</label><input class="ctrl-input" id="alLbl" value="${first.label || "告警"}" />
-        </div>`,
-        `<button class="btn" id="mdlAlClear">清空</button><button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlAlOk">${t("act.confirm")}</button>`
-      );
-      document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
-      document.getElementById("mdlAlClear").addEventListener("click", () => {
-        w.alertRules = [];
-        this.ctx.closeModal();
-        this.renderInspector();
-      });
-      document.getElementById("mdlAlOk").addEventListener("click", () => {
-        w.alertRules = [{
-          field: document.getElementById("alFld").value.trim(),
-          op: document.getElementById("alOp").value,
-          threshold: Number(document.getElementById("alThr").value) || 0,
-          level: document.getElementById("alLvl").value,
-          label: document.getElementById("alLbl").value.trim() || "告警",
-        }];
-        this.ctx.closeModal();
-        this.renderInspector();
-        showToast("已更新组件预警规则", "ok");
-      });
+      const defFld = dc.valueField || dc.yField || "";
+      const draftRules = (Array.isArray(w.alertRules) && w.alertRules.length ? w.alertRules : [
+        { field: defFld, op: "gt", value: 80, level: "warn", label: "警告" },
+      ]).map((r) => ({
+        field: r.field ?? defFld,
+        op: r.op || "gt",
+        value: r.value ?? r.threshold ?? 80,
+        level: r.level === "warn" ? "warn" : "crit",
+        label: r.label || "告警",
+      }));
+      const renderRows = () => draftRules.map((r, i) => `
+        <tr data-al-i="${i}">
+          <td class="meta-cell-edit"><input class="mono" data-ak="field" value="${String(r.field || "").replace(/"/g, "&quot;")}" placeholder="${defFld || "字段"}" /></td>
+          <td class="meta-cell-edit"><select data-ak="op">${[["gt",">"],["gte",">="],["lt","<"],["lte","<="],["eq","="]].map(([v,l]) => `<option value="${v}" ${r.op===v?"selected":""}>${l}</option>`).join("")}</select></td>
+          <td class="meta-cell-edit"><input type="number" class="mono" data-ak="value" value="${r.value}" /></td>
+          <td class="meta-cell-edit"><select data-ak="level"><option value="warn" ${r.level==="warn"?"selected":""}>警告</option><option value="crit" ${r.level!=="warn"?"selected":""}>严重</option></select></td>
+          <td class="meta-cell-edit"><input data-ak="label" value="${String(r.label || "").replace(/"/g, "&quot;")}" /></td>
+          <td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-al-del="${i}">✕</button></td>
+        </tr>`).join("");
+      const paintModal = () => {
+        this.ctx.openModal(
+          `多级预警规则 · ${w.title || w.id}`,
+          `<div style="display:flex;justify-content:flex-end;margin-bottom:6px;"><button type="button" class="btn btn-xs" id="btnAlAddRow">+ 添加级别</button></div>
+          <div class="table-wrap" style="max-height:240px;border:1px solid var(--border-subtle);">
+            <table class="data-table meta-inline-table">
+              <thead><tr><th style="width:92px;">字段</th><th style="width:52px;">条件</th><th style="width:74px;">阈值</th><th style="width:66px;">级别</th><th>角标</th><th style="width:32px;"></th></tr></thead>
+              <tbody id="biAlBody">${renderRows()}</tbody>
+            </table>
+          </div>`,
+          `<button class="btn" id="mdlAlClear">清空</button><button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlAlOk">${t("act.confirm")}</button>`
+        );
+        const syncDom = () => {
+          document.querySelectorAll("#biAlBody tr[data-al-i]").forEach((tr) => {
+            const idx = Number(tr.dataset.alI);
+            const item = draftRules[idx];
+            if (!item) return;
+            item.field = tr.querySelector('[data-ak="field"]')?.value.trim() || "";
+            item.op = tr.querySelector('[data-ak="op"]')?.value || "gt";
+            item.value = Number(tr.querySelector('[data-ak="value"]')?.value) || 0;
+            item.level = tr.querySelector('[data-ak="level"]')?.value || "warn";
+            item.label = tr.querySelector('[data-ak="label"]')?.value.trim() || "告警";
+          });
+        };
+        document.getElementById("btnAlAddRow")?.addEventListener("click", () => {
+          syncDom();
+          draftRules.push({ field: defFld, op: "gt", value: 95, level: "crit", label: "严重" });
+          paintModal();
+        });
+        document.querySelectorAll("[data-al-del]").forEach((btn) => {
+          btn.addEventListener("click", () => { syncDom(); draftRules.splice(Number(btn.dataset.alDel), 1); paintModal(); });
+        });
+        document.getElementById("mdlCancel")?.addEventListener("click", this.ctx.closeModal);
+        document.getElementById("mdlAlClear")?.addEventListener("click", () => {
+          w.alertRules = [];
+          this.ctx.closeModal();
+          this.renderCanvas();
+          this.renderInspector();
+        });
+        document.getElementById("mdlAlOk")?.addEventListener("click", () => {
+          syncDom();
+          w.alertRules = draftRules.filter((r) => Number.isFinite(Number(r.value)));
+          this.ctx.closeModal();
+          this.renderCanvas();
+          this.renderInspector();
+          showToast(`已保存 ${w.alertRules.length} 条组件预警规则`, "ok");
+        });
+      };
+      paintModal();
     });
     document.getElementById("btnBiSyncFromRpt")?.addEventListener("click", async () => {
       const rptId = Number(w.sourceReportId || 0);

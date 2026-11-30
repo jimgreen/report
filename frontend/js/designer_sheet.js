@@ -9594,6 +9594,11 @@ export class SheetDesigner {
           </select>
           <label>${t("rpt.fixedRows")}</label>
           <input type="number" class="ctrl-input mono" id="propFixedRows" value="${pc.fixedRowsPerPage ?? 0}" min="0" max="60" />
+          <label>套打页小计</label>
+          <select class="ctrl-select" id="propPageSubtotal">
+            <option value="0" ${!this.sheet.pageSubtotal ? "selected" : ""}>OFF</option>
+            <option value="1" ${this.sheet.pageSubtotal ? "selected" : ""}>ON</option>
+          </select>
           <label>重复表头行</label>
           <input type="number" class="ctrl-input mono" id="propRepeatHdr" value="${this.sheet.repeatHeaderRows ?? 0}" min="0" max="10" />
           <label>打印缩放</label>
@@ -9698,6 +9703,11 @@ export class SheetDesigner {
           <input class="ctrl-input mono" id="propWbPk" value="${(this.sheet.writeback && this.sheet.writeback.pkField) || "id"}" />
           <label>可填列</label>
           <input class="ctrl-input mono" id="propWbFields" value="${((this.sheet.writeback && this.sheet.writeback.editableFields) || []).join(",")}" placeholder="budget_amount,remark" />
+          <label>高级规则</label>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-xs" id="btnWbFieldRules">校验规则 (${Object.keys((this.sheet.writeback && this.sheet.writeback.fieldRules) || {}).length})</button>
+            <button type="button" class="btn btn-xs" id="btnWbMasterDetail">主子表${this.sheet.writeback && this.sheet.writeback.detailTable ? " ●" : ""}</button>
+          </div>
         </div>
       </div>
     `;
@@ -9881,6 +9891,7 @@ export class SheetDesigner {
     document.getElementById("propPrintMargin").addEventListener("change", (e) => { pc.marginMm = Number(e.target.value) || 10; });
     document.getElementById("propPrintBreak").addEventListener("change", (e) => { pc.showPageBreak = e.target.value === "1"; this.renderGrid(); });
     document.getElementById("propFixedRows").addEventListener("change", (e) => { pc.fixedRowsPerPage = Math.max(0, Number(e.target.value) || 0); });
+    document.getElementById("propPageSubtotal")?.addEventListener("change", (e) => { this.sheet.pageSubtotal = e.target.value === "1"; });
     document.getElementById("propRepeatHdr")?.addEventListener("change", (e) => { this.sheet.repeatHeaderRows = Math.max(0, Number(e.target.value) || 0); });
     document.getElementById("propFitWidth")?.addEventListener("change", (e) => { pc.fitToWidth = e.target.value === "1"; });
     document.getElementById("btnRptRefreshWidgets")?.addEventListener("click", () => {
@@ -9954,8 +9965,10 @@ export class SheetDesigner {
     });
 
     const syncWb = () => {
+      const prev = this.sheet.writeback || {};
       const en = document.getElementById("propWbEn").value === "1";
       this.sheet.writeback = {
+        ...prev,
         enabled: en,
         table: document.getElementById("propWbTable").value.trim(),
         pkField: document.getElementById("propWbPk").value.trim() || "id",
@@ -9964,6 +9977,80 @@ export class SheetDesigner {
     };
     ["propWbEn", "propWbTable", "propWbPk", "propWbFields"].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", syncWb);
+    });
+    document.getElementById("btnWbFieldRules")?.addEventListener("click", () => {
+      syncWb();
+      const wb = this.sheet.writeback;
+      const flds = wb.editableFields || [];
+      if (!flds.length) { showToast("请先在「可填列」填写至少一个字段名", "info"); return; }
+      const fr = (wb.fieldRules = wb.fieldRules || {});
+      const dicts = this.ctx.getDictionaries ? this.ctx.getDictionaries() : [];
+      this.ctx.openModal(
+        "填报字段校验规则",
+        `<div class="table-wrap" style="max-height:280px;border:1px solid var(--border-subtle);">
+          <table class="data-table meta-inline-table">
+            <thead><tr><th>字段</th><th style="width:46px;">必填</th><th style="width:74px;">最小值</th><th style="width:74px;">最大值</th><th style="width:110px;">下拉字典</th></tr></thead>
+            <tbody id="wbFrBody">
+              ${flds.map((f) => {
+                const r = fr[f] || {};
+                return `<tr data-wb-f="${f}">
+                  <td class="mono">${f}</td>
+                  <td style="text-align:center;"><input type="checkbox" data-fk="required" ${r.required ? "checked" : ""} /></td>
+                  <td class="meta-cell-edit"><input type="number" data-fk="min" value="${r.min ?? ""}" placeholder="—" /></td>
+                  <td class="meta-cell-edit"><input type="number" data-fk="max" value="${r.max ?? ""}" placeholder="—" /></td>
+                  <td class="meta-cell-edit"><select data-fk="dictCode"><option value="">—</option>${dicts.map((d) => `<option value="${d.code}" ${r.dictCode === d.code ? "selected" : ""}>${d.name}</option>`).join("")}</select></td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`,
+        `<button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlWbFrOk">${t("act.confirm")}</button>`
+      );
+      document.getElementById("mdlCancel")?.addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlWbFrOk")?.addEventListener("click", () => {
+        const nextRules = {};
+        document.querySelectorAll("#wbFrBody tr[data-wb-f]").forEach((tr) => {
+          const f = tr.dataset.wbF;
+          const req = tr.querySelector('[data-fk="required"]')?.checked || false;
+          const mn = tr.querySelector('[data-fk="min"]')?.value;
+          const mx = tr.querySelector('[data-fk="max"]')?.value;
+          const dc = tr.querySelector('[data-fk="dictCode"]')?.value || "";
+          if (req || mn !== "" || mx !== "" || dc) {
+            nextRules[f] = {
+              required: req,
+              ...(mn !== "" ? { min: Number(mn) } : {}),
+              ...(mx !== "" ? { max: Number(mx) } : {}),
+              ...(dc ? { dictCode: dc } : {}),
+            };
+          }
+        });
+        wb.fieldRules = nextRules;
+        this.ctx.closeModal();
+        this.renderInspector();
+        showToast("已更新填报校验规则", "ok");
+      });
+    });
+    document.getElementById("btnWbMasterDetail")?.addEventListener("click", () => {
+      syncWb();
+      const wb = this.sheet.writeback;
+      this.ctx.openModal(
+        "主子表联动单事务填报配置",
+        `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>关联子表</label><input class="ctrl-input mono" id="wbDetTbl" value="${wb.detailTable || ""}" placeholder="如 md_items（留空关闭）" />
+          <label>子表外键列</label><input class="ctrl-input mono" id="wbDetFk" value="${wb.detailFkField || ""}" placeholder="如 order_id" />
+          <label>子表可填列</label><input class="ctrl-input mono" id="wbDetFlds" value="${(wb.detailFields || []).join(",")}" placeholder="sku,qty,amount" />
+        </div>`,
+        `<button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlWbMdOk">${t("act.confirm")}</button>`
+      );
+      document.getElementById("mdlCancel")?.addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlWbMdOk")?.addEventListener("click", () => {
+        wb.detailTable = document.getElementById("wbDetTbl").value.trim();
+        wb.detailFkField = document.getElementById("wbDetFk").value.trim();
+        wb.detailFields = document.getElementById("wbDetFlds").value.split(",").map((s) => s.trim()).filter(Boolean);
+        this.ctx.closeModal();
+        this.renderInspector();
+        showToast(wb.detailTable ? `已配置主子表联动 -> ${wb.detailTable}` : "已关闭主子表联动", "ok");
+      });
     });
   }
 

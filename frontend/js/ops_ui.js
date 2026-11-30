@@ -1,8 +1,9 @@
 /**
- * Report V3.0 运维与调度中心模块：
- * - 定时报表快照归档与阈值告警任务管理（支持立即执行与下载归档文件）
- * - 系统诊断（内存占用、SQLite 体积、缓存命中率、慢查询 Top5 与一键备份 .db）
- * - 轻量 RBAC 用户管理
+ * Report V3.0 运维与调度中心模块（4 子标签高密度视图）：
+ * - jobs：定时归档/CRON/SMTP 邮件附件任务与运行快照
+ * - audit：操作审计日志（支持关键字检索与 CSV 导出）与四类模板回收站
+ * - users：轻量 RBAC 用户管理与慢查询诊断 Top5
+ * - assets：自定义字体管理与离线 GeoJSON 地图库
  */
 
 import { api, showToast } from "./api.js";
@@ -10,7 +11,9 @@ import { t } from "./i18n.js";
 
 export class OpsUI {
   constructor(ctx) {
-    this.ctx = ctx; // { getReports, getDatasets, confirmDanger, openModal, closeModal }
+    this.ctx = ctx; // { getReports, getDatasets, getDocuments, confirmDanger, openModal, closeModal }
+    this.activeTab = "jobs"; // jobs | audit | users | assets
+    this.auditKeyword = "";
     this.jobs = [];
     this.runs = [];
     this.diag = null;
@@ -30,7 +33,7 @@ export class OpsUI {
         api.listUsers(),
         api.listFonts().catch(() => []),
         api.listGeoMaps().catch(() => []),
-        api.listAuditLogs(50).catch(() => []),
+        api.listAuditLogs(80, this.auditKeyword).catch(() => []),
         api.listRecycleBin().catch(() => []),
       ]);
       this.jobs = jobs;
@@ -51,90 +54,41 @@ export class OpsUI {
     const root = document.getElementById("opsContainer");
     if (!root) return;
     const d = this.diag || { memory_mb: 0, meta_db_kb: 0, sample_db_kb: 0, snapshot_count: 0, mode: "dev", cache: {}, slow_queries: [] };
-
-    const jobsHtml = this.jobs
-      .map(
-        (j) => `
-      <tr>
-        <td style="font-weight:600;">${j.name}</td>
-        <td><span class="badge ${j.job_type === "alert" ? "badge-warn" : j.job_type === "doc_snapshot" ? "badge-ok" : "badge-accent"}">${j.job_type === "doc_snapshot" ? `DOC (${(j.export_format || "docx").toUpperCase()})` : j.job_type.toUpperCase()}</span></td>
-        <td class="mono">${j.interval_minutes}m</td>
-        <td><span class="badge ${j.last_status === "error" ? "badge-danger" : j.last_status === "alert" ? "badge-warn" : "badge-ok"}">${j.last_status || "IDLE"}</span></td>
-        <td class="mono" style="color:var(--text-secondary);">${j.last_run_at || "—"}</td>
-        <td>
-          <span class="row-actions">
-            <button class="btn btn-xs btn-primary" data-jrun="${j.id}">${t("ops.runNow")}</button>
-            <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-jdel="${j.id}">${t("act.delete")}</button>
-          </span>
-        </td>
-      </tr>
-    `
-      )
-      .join("");
-
-    const runsHtml = this.runs
-      .slice(0, 20)
-      .map(
-        (r) => `
-      <tr>
-        <td style="font-weight:600;">${r.job_name || `#${r.job_id}`}</td>
-        <td><span class="badge ${r.status === "error" ? "badge-danger" : r.status === "alert" ? "badge-warn" : "badge-ok"}">${r.status}</span></td>
-        <td title="${r.message}">${r.message || "—"}</td>
-        <td class="num mono">${r.elapsed_ms}ms</td>
-        <td>${r.artifact_file ? `<a class="btn btn-xs" href="/api/snapshots/${encodeURIComponent(r.artifact_file)}" target="_blank" title="${r.artifact_file}">⤓ ${r.artifact_file.split(".").pop()}</a>` : "—"}</td>
-      </tr>
-    `
-      )
-      .join("");
+    const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 
     const slowHtml = (d.slow_queries || [])
-      .map((q) => `<tr><td class="mono">${q.code}</td><td class="num mono">${q.rows}</td><td class="num mono">${q.elapsed_ms}ms</td><td class="mono">${q.at}</td></tr>`)
+      .map((q) => `<tr><td class="mono">${esc(q.code)}</td><td class="num mono">${q.rows}</td><td class="num mono">${q.elapsed_ms}ms</td><td class="mono">${esc(q.at)}</td></tr>`)
       .join("");
 
     const usersHtml = this.users
       .map(
         (u) => `
       <tr>
-        <td class="mono" style="font-weight:600;">${u.username}</td>
-        <td>${u.display_name || "—"}</td>
-        <td><span class="badge ${u.role === "admin" ? "badge-accent" : "badge-ok"}">${u.role}</span></td>
+        <td class="mono" style="font-weight:600;">${esc(u.username)}</td>
+        <td>${esc(u.display_name || "—")}</td>
+        <td><span class="badge ${u.role === "admin" ? "badge-accent" : "badge-ok"}">${esc(u.role)}</span></td>
         <td>${u.username !== "admin" ? `<button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-udel="${u.id}">${t("act.delete")}</button>` : "—"}</td>
-      </tr>
-    `
+      </tr>`
       )
       .join("");
 
-    root.innerHTML = `
-      <div class="kpi-strip">
-        <div class="kpi-item"><span class="kpi-label">RAM</span><span class="kpi-val mono">${d.memory_mb}</span><span class="kpi-unit">MB</span></div>
-        <span class="kpi-sep"></span>
-        <div class="kpi-item"><span class="kpi-label">Meta DB</span><span class="kpi-val mono">${d.meta_db_kb}</span><span class="kpi-unit">KB</span></div>
-        <span class="kpi-sep"></span>
-        <div class="kpi-item"><span class="kpi-label">Cache Hit</span><span class="kpi-val mono">${(d.cache && d.cache.hit_rate_pct) || 0}%</span></div>
-        <span class="kpi-sep"></span>
-        <div class="kpi-item"><span class="kpi-label">Snapshots</span><span class="kpi-val mono">${d.snapshot_count}</span></div>
-        <span class="kpi-sep"></span>
-        <div class="kpi-item"><span class="kpi-label">Mode</span><span class="badge badge-accent mono">${String(d.mode || "dev").toUpperCase()}</span></div>
-        <div style="flex:1;"></div>
-        <a class="btn btn-xs" href="/api/system/backup" download>${t("act.backup")}</a>
-        <button class="btn btn-xs" id="btnOpsRefresh">${t("act.refresh")}</button>
-      </div>
-
-      <div class="ops-grid">
-        <div class="ops-col">
-          <div class="panel" style="flex: 1;">
+    let bodyHtml = "";
+    if (this.activeTab === "jobs") {
+      bodyHtml = `
+        <div class="ops-grid">
+          <div class="panel" style="min-height:0;">
             <div class="panel-head">
-              <h2 class="panel-title">${t("ops.jobs")}</h2>
+              <h2 class="panel-title">${t("ops.jobs")} (${this.jobs.length})</h2>
               <button class="btn btn-xs btn-primary" id="btnNewJob">+${t("act.add")}</button>
             </div>
             <div class="table-wrap">
               <table class="data-table" style="table-layout:fixed;">
-                <thead><tr><th>${t("col.name")}</th><th style="width:74px;">${t("col.type")}</th><th style="width:46px;">Intv</th><th style="width:56px;">状态</th><th style="width:118px;">${t("col.actions")}</th></tr></thead>
+                <thead><tr><th>${t("col.name")}</th><th style="width:74px;">${t("col.type")}</th><th style="width:94px;">周期 / CRON</th><th style="width:56px;">状态</th><th style="width:118px;">${t("col.actions")}</th></tr></thead>
                 <tbody>${this.jobs.map((j) => `
                   <tr>
-                    <td style="font-weight:600;overflow:hidden;text-overflow:ellipsis;" title="${j.name} (${j.last_run_at || "未运行"})">${j.name}</td>
+                    <td style="font-weight:600;overflow:hidden;text-overflow:ellipsis;" title="${esc(j.name)} (${j.mail_to ? `邮件:${j.mail_to}` : "无邮件"})">${esc(j.name)}</td>
                     <td><span class="badge ${j.job_type === "alert" ? "badge-warn" : j.job_type === "doc_snapshot" ? "badge-ok" : "badge-accent"}">${j.job_type === "doc_snapshot" ? (j.export_format || "docx").toUpperCase() : j.job_type.toUpperCase()}</span></td>
-                    <td class="mono">${j.cron_expr ? j.cron_expr : `${j.interval_minutes}m`}</td>
+                    <td class="mono" title="${esc(j.cron_expr || `${j.interval_minutes}m`)}">${esc(j.cron_expr ? j.cron_expr : `${j.interval_minutes}m`)}</td>
                     <td><span class="badge ${j.last_status === "error" ? "badge-danger" : j.last_status === "alert" ? "badge-warn" : "badge-ok"}">${j.last_status || "IDLE"}</span></td>
                     <td>
                       <span class="row-actions">
@@ -148,26 +102,95 @@ export class OpsUI {
             </div>
           </div>
 
-          <div class="panel" style="flex: 1;">
-            <div class="panel-head"><h2 class="panel-title">${t("ops.runs")}</h2></div>
+          <div class="panel" style="min-height:0;">
+            <div class="panel-head"><h2 class="panel-title">${t("ops.runs")} (${this.runs.length})</h2></div>
             <div class="table-wrap">
               <table class="data-table" style="table-layout:fixed;">
-                <thead><tr><th style="width:32%;">Job</th><th style="width:52px;">状态</th><th>Detail</th><th style="width:68px;">快照</th></tr></thead>
-                <tbody>${this.runs.slice(0, 20).map((r) => `
+                <thead><tr><th style="width:28%;">Job</th><th style="width:56px;">状态</th><th>Detail</th><th style="width:74px;">快照</th></tr></thead>
+                <tbody>${this.runs.slice(0, 40).map((r) => `
                   <tr>
-                    <td style="font-weight:600;overflow:hidden;text-overflow:ellipsis;" title="${r.job_name || `#${r.job_id}`}">${r.job_name || `#${r.job_id}`}</td>
-                    <td><span class="badge ${r.status === "error" ? "badge-danger" : r.status === "alert" ? "badge-warn" : "badge-ok"}">${r.status}</span></td>
-                    <td style="overflow:hidden;text-overflow:ellipsis;" title="${r.message} (${r.elapsed_ms}ms)">${r.message || "—"}</td>
-                    <td>${r.artifact_file ? `<a class="btn btn-xs" href="/api/snapshots/${encodeURIComponent(r.artifact_file)}" target="_blank" title="${r.artifact_file}">⤓ ${r.artifact_file.split(".").pop()}</a>` : "—"}</td>
+                    <td style="font-weight:600;overflow:hidden;text-overflow:ellipsis;" title="${esc(r.job_name || `#${r.job_id}`)}">${esc(r.job_name || `#${r.job_id}`)}</td>
+                    <td><span class="badge ${r.status === "error" ? "badge-danger" : r.status === "alert" ? "badge-warn" : "badge-ok"}">${esc(r.status)}</span></td>
+                    <td style="overflow:hidden;text-overflow:ellipsis;" title="${esc(r.message)} (${r.elapsed_ms}ms)">${esc(r.message || "—")}</td>
+                    <td>${r.artifact_file ? `<a class="btn btn-xs" href="/api/snapshots/${encodeURIComponent(r.artifact_file)}" target="_blank" title="${esc(r.artifact_file)}">⤓ ${r.artifact_file.split(".").pop()}</a>` : "—"}</td>
                   </tr>
                 `).join("") || `<tr><td colspan="4" class="empty-cell">${t("msg.noData")}</td></tr>`}</tbody>
               </table>
             </div>
           </div>
         </div>
+      `;
+    } else if (this.activeTab === "audit") {
+      bodyHtml = `
+        <div class="ops-grid">
+          <div class="panel" style="min-height:0;">
+            <div class="panel-head">
+              <h2 class="panel-title">操作审计日志 (${this.auditLogs.length})</h2>
+              <div class="toolbar-inline">
+                <input class="ctrl-input" id="opsAuditSearch" value="${esc(this.auditKeyword)}" placeholder="用户 / 路径筛选..." style="width:150px;height:24px;" />
+                <button class="btn btn-xs" id="btnOpsAuditQuery">筛选</button>
+                <a class="btn btn-xs" href="/api/audit-logs/export" download>导出 CSV</a>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" style="table-layout:fixed;">
+                <thead><tr><th style="width:136px;">时间</th><th style="width:72px;">用户</th><th style="width:58px;">方法</th><th>接口路径</th><th style="width:48px;">状态</th></tr></thead>
+                <tbody id="opsAuditBody">${this.auditLogs.map((a) => `
+                  <tr>
+                    <td class="mono" style="font-size:11px;color:var(--text-secondary);">${esc(a.created_at)}</td>
+                    <td class="mono" style="overflow:hidden;text-overflow:ellipsis;">${esc(a.username || "—")}</td>
+                    <td><span class="badge ${a.method === "DELETE" ? "badge-danger" : "badge-accent"}">${esc(a.method)}</span></td>
+                    <td class="mono" style="overflow:hidden;text-overflow:ellipsis;" title="${esc(a.path)}">${esc(a.path)}</td>
+                    <td class="num mono">${a.status_code}</td>
+                  </tr>
+                `).join("") || `<tr><td colspan="5" class="empty-cell">—</td></tr>`}</tbody>
+              </table>
+            </div>
+          </div>
 
-        <div class="ops-col">
-          <div class="panel" style="flex: 1;">
+          <div class="panel" style="min-height:0;">
+            <div class="panel-head">
+              <h2 class="panel-title">模板回收站 (${this.recycleItems.length})</h2>
+              <button class="btn btn-xs btn-danger" id="btnOpsEmptyRecycle" ${this.recycleItems.length ? "" : "disabled"}>清空回收站</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" style="table-layout:fixed;">
+                <thead><tr><th style="width:74px;">类型</th><th>名称</th><th style="width:134px;">删除时间</th><th style="width:96px;">操作</th></tr></thead>
+                <tbody id="opsRecycleBody">${this.recycleItems.map((it) => `
+                  <tr>
+                    <td><span class="badge">${esc(it.target_type)}</span></td>
+                    <td style="overflow:hidden;text-overflow:ellipsis;" title="${esc(it.code)}">${esc(it.name)}</td>
+                    <td class="mono" style="font-size:11px;color:var(--text-secondary);">${esc(it.deleted_at)}</td>
+                    <td>
+                      <span class="row-actions">
+                        <button class="btn btn-xs btn-primary" data-rec-restore="${it.target_type}:${it.target_id}">还原</button>
+                        <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-rec-purge="${it.target_type}:${it.target_id}">销毁</button>
+                      </span>
+                    </td>
+                  </tr>
+                `).join("") || `<tr><td colspan="4" class="empty-cell">—</td></tr>`}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (this.activeTab === "users") {
+      bodyHtml = `
+        <div class="ops-grid">
+          <div class="panel" style="min-height:0;">
+            <div class="panel-head">
+              <h2 class="panel-title">${t("ops.users")} (${this.users.length})</h2>
+              <button class="btn btn-xs btn-primary" id="btnNewUser">+${t("act.add")}</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>User</th><th>Name</th><th style="width:86px;">Role</th><th style="width:68px;"></th></tr></thead>
+                <tbody>${usersHtml}</tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" style="min-height:0;">
             <div class="panel-head"><h2 class="panel-title">${t("ops.diag")}</h2></div>
             <div class="table-wrap">
               <table class="data-table">
@@ -176,89 +199,94 @@ export class OpsUI {
               </table>
             </div>
           </div>
-
-          <div class="panel" style="flex: 1;">
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="ops-grid">
+          <div class="panel" style="min-height:0;">
             <div class="panel-head">
-              <h2 class="panel-title">${t("ops.users")}</h2>
-              <button class="btn btn-xs btn-primary" id="btnNewUser">+${t("act.add")}</button>
+              <h2 class="panel-title">自定义字体库 (${this.fonts.length})</h2>
+              <div class="toolbar-inline">
+                <input type="file" id="opsFontFileInp" accept=".ttf,.otf,.ttc,.woff2" style="display:none;" />
+                <button class="btn btn-xs btn-primary" id="btnOpsUploadFont">+ 上传字体</button>
+              </div>
             </div>
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th>User</th><th>Name</th><th style="width:76px;">Role</th><th style="width:64px;"></th></tr></thead>
-                <tbody>${usersHtml}</tbody>
+                <thead><tr><th>字体文件</th><th>Family 名称</th><th class="num" style="width:82px;">体积</th><th style="width:72px;">操作</th></tr></thead>
+                <tbody id="opsFontsBox">${this.fonts.map((f) => `
+                  <tr>
+                    <td class="mono">${esc(f.filename)}</td>
+                    <td style="font-family:'${esc(f.family || "")}', sans-serif;">${esc(f.family || f.filename)}</td>
+                    <td class="num mono">${f.size_kb} KB</td>
+                    <td><button type="button" class="btn btn-xs btn-ghost" data-fdel="${esc(f.filename)}" style="color:var(--danger);">删除</button></td>
+                  </tr>
+                `).join("") || `<tr><td colspan="4" class="empty-cell">使用系统默认中文字体</td></tr>`}</tbody>
               </table>
             </div>
           </div>
 
-          <div class="panel" style="flex: 1;">
+          <div class="panel" style="min-height:0;">
             <div class="panel-head">
-              <h2 class="panel-title">自定义字体 (${this.fonts.length}) & 离线地图 (${this.geoMaps.length})</h2>
-              <div class="toolbar-inline">
-                <input type="file" id="opsFontFileInp" accept=".ttf,.otf,.ttc,.woff2" style="display:none;" />
-                <button class="btn btn-xs" id="btnOpsUploadFont">上传字体</button>
-                <button class="btn btn-xs btn-primary" id="btnOpsNewGeoMap">+ 离线地图</button>
-              </div>
+              <h2 class="panel-title">离线 GeoJSON 地图库 (${this.geoMaps.length})</h2>
+              <button class="btn btn-xs btn-primary" id="btnOpsNewGeoMap">+ 新增地图</button>
             </div>
-            <div style="padding:6px 8px;display:flex;flex-direction:column;gap:6px;overflow:auto;">
-              <div id="opsFontsBox" style="display:flex;flex-wrap:wrap;gap:4px;">
-                ${this.fonts.length ? this.fonts.map((f) => `<span class="badge">${f.filename} (${f.size_kb}KB) <button type="button" class="btn btn-xs btn-ghost" data-fdel="${f.filename}" style="padding:0 3px;color:var(--danger);">✕</button></span>`).join("") : `<span style="font-size:11.5px;color:var(--text-tertiary);">字体：使用系统默认中文字体</span>`}
-              </div>
-              <div id="opsGeoBox" style="display:flex;flex-wrap:wrap;gap:4px;">
-                ${this.geoMaps.length ? this.geoMaps.map((m) => `<span class="badge badge-accent">${m.name} (${m.code}) <button type="button" class="btn btn-xs btn-ghost" data-mdel="${m.code}" style="padding:0 3px;color:var(--danger);">✕</button></span>`).join("") : `<span style="font-size:11.5px;color:var(--text-tertiary);">离线地图：—</span>`}
-              </div>
-            </div>
-          </div>
-
-          <div class="panel" style="flex: 1;">
-            <div class="panel-head">
-              <h2 class="panel-title">操作审计日志 (${this.auditLogs.length})</h2>
-              <a class="btn btn-xs" href="/api/audit-logs/export" download>导出 CSV</a>
-            </div>
-            <div class="table-wrap" style="max-height:140px;">
-              <table class="data-table" style="table-layout:fixed;">
-                <thead><tr><th style="width:68px;">用户</th><th style="width:52px;">动作</th><th>路径</th><th style="width:44px;">码</th></tr></thead>
-                <tbody id="opsAuditBody">${this.auditLogs.slice(0, 30).map((a) => `
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>名称</th><th>编码</th><th>上级编码</th><th style="width:72px;">操作</th></tr></thead>
+                <tbody id="opsGeoBox">${this.geoMaps.map((m) => `
                   <tr>
-                    <td class="mono" style="overflow:hidden;text-overflow:ellipsis;">${a.username || "—"}</td>
-                    <td><span class="badge ${a.method === "DELETE" ? "badge-danger" : "badge-accent"}">${a.method}</span></td>
-                    <td class="mono" style="overflow:hidden;text-overflow:ellipsis;" title="${a.path} (${a.created_at})">${a.path}</td>
-                    <td class="num mono">${a.status_code}</td>
+                    <td style="font-weight:600;">${esc(m.name)}</td>
+                    <td class="mono">${esc(m.code)}</td>
+                    <td class="mono">${esc(m.parent_code || "china")}</td>
+                    <td><button type="button" class="btn btn-xs btn-ghost" data-mdel="${esc(m.code)}" style="color:var(--danger);">删除</button></td>
                   </tr>
                 `).join("") || `<tr><td colspan="4" class="empty-cell">—</td></tr>`}</tbody>
               </table>
             </div>
           </div>
-
-          <div class="panel" style="flex: 1;">
-            <div class="panel-head">
-              <h2 class="panel-title">模板回收站 (${this.recycleItems.length})</h2>
-              <button class="btn btn-xs btn-danger" id="btnOpsEmptyRecycle" ${this.recycleItems.length ? "" : "disabled"}>清空回收站</button>
-            </div>
-            <div class="table-wrap" style="max-height:130px;">
-              <table class="data-table" style="table-layout:fixed;">
-                <thead><tr><th style="width:64px;">类型</th><th>名称</th><th style="width:96px;">操作</th></tr></thead>
-                <tbody id="opsRecycleBody">${this.recycleItems.map((it) => `
-                  <tr>
-                    <td><span class="badge">${it.target_type}</span></td>
-                    <td style="overflow:hidden;text-overflow:ellipsis;" title="${it.code} (${it.deleted_at})">${it.name}</td>
-                    <td>
-                      <span class="row-actions">
-                        <button class="btn btn-xs btn-primary" data-rec-restore="${it.target_type}:${it.target_id}">还原</button>
-                        <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-rec-purge="${it.target_type}:${it.target_id}">销毁</button>
-                      </span>
-                    </td>
-                  </tr>
-                `).join("") || `<tr><td colspan="3" class="empty-cell">—</td></tr>`}</tbody>
-              </table>
-            </div>
-          </div>
         </div>
+      `;
+    }
+
+    root.innerHTML = `
+      <div class="kpi-strip">
+        <div class="seg-group" id="opsSubTabs">
+          <button type="button" class="seg-btn ${this.activeTab === "jobs" ? "active" : ""}" data-ops-tab="jobs">定时调度 (${this.jobs.length})</button>
+          <button type="button" class="seg-btn ${this.activeTab === "audit" ? "active" : ""}" data-ops-tab="audit">审计与回收站${this.recycleItems.length ? ` (${this.recycleItems.length})` : ""}</button>
+          <button type="button" class="seg-btn ${this.activeTab === "users" ? "active" : ""}" data-ops-tab="users">用户与诊断</button>
+          <button type="button" class="seg-btn ${this.activeTab === "assets" ? "active" : ""}" data-ops-tab="assets">字体与地图 (${this.fonts.length + this.geoMaps.length})</button>
+        </div>
+        <span class="kpi-sep"></span>
+        <div class="kpi-item"><span class="kpi-label">RAM</span><span class="kpi-val mono">${d.memory_mb}</span><span class="kpi-unit">MB</span></div>
+        <div class="kpi-item"><span class="kpi-label">DB</span><span class="kpi-val mono">${d.meta_db_kb}</span><span class="kpi-unit">KB</span></div>
+        <div class="kpi-item"><span class="kpi-label">Cache</span><span class="kpi-val mono">${(d.cache && d.cache.hit_rate_pct) || 0}%</span></div>
+        <div style="flex:1;"></div>
+        <a class="btn btn-xs" href="/api/system/backup" download>${t("act.backup")}</a>
+        <button class="btn btn-xs" id="btnOpsRefresh">${t("act.refresh")}</button>
       </div>
+      ${bodyHtml}
     `;
 
-    document.getElementById("btnOpsRefresh").addEventListener("click", () => this.refresh());
-    document.getElementById("btnNewJob").addEventListener("click", () => this.openCreateJobModal());
-    document.getElementById("btnNewUser").addEventListener("click", () => this.openCreateUserModal());
+    root.querySelectorAll("[data-ops-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.activeTab = btn.dataset.opsTab;
+        this.render();
+      });
+    });
+
+    document.getElementById("btnOpsRefresh")?.addEventListener("click", () => this.refresh());
+    document.getElementById("btnNewJob")?.addEventListener("click", () => this.openCreateJobModal());
+    document.getElementById("btnNewUser")?.addEventListener("click", () => this.openCreateUserModal());
+
+    const doAuditSearch = async () => {
+      this.auditKeyword = document.getElementById("opsAuditSearch")?.value.trim() || "";
+      await this.refresh();
+    };
+    document.getElementById("btnOpsAuditQuery")?.addEventListener("click", doAuditSearch);
+    document.getElementById("opsAuditSearch")?.addEventListener("keydown", (e) => { if (e.key === "Enter") doAuditSearch(); });
+
     const fontInp = document.getElementById("opsFontFileInp");
     document.getElementById("btnOpsUploadFont")?.addEventListener("click", () => fontInp?.click());
     fontInp?.addEventListener("change", async () => {
@@ -268,9 +296,11 @@ export class OpsUI {
       try {
         await api.uploadFont(f);
         showToast(`已上传字体：${f.name}`, "ok");
+        this.ctx.onFontsChanged?.();
         await this.refresh();
       } catch (err) { showToast(err.message, "danger"); }
     });
+
     document.getElementById("btnOpsNewGeoMap")?.addEventListener("click", () => {
       this.ctx.openModal(
         "新增离线 GeoJSON 地图",
@@ -293,15 +323,18 @@ export class OpsUI {
           });
           this.ctx.closeModal();
           showToast("离线地图已保存", "ok");
+          this.ctx.onGeoMapsChanged?.();
           await this.refresh();
         } catch (err) { showToast(err.message, "danger"); }
       });
     });
+
     root.querySelectorAll("[data-fdel]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const fn = btn.dataset.fdel;
         this.ctx.confirmDanger("删除字体", `确认删除字体文件 ${fn}？`, async () => {
           await api.deleteFont(fn);
+          this.ctx.onFontsChanged?.();
           await this.refresh();
         });
       });
@@ -311,6 +344,7 @@ export class OpsUI {
         const mc = btn.dataset.mdel;
         this.ctx.confirmDanger("删除离线地图", `确认删除离线地图 ${mc}？`, async () => {
           await api.deleteGeoMap(mc);
+          this.ctx.onGeoMapsChanged?.();
           await this.refresh();
         });
       });
@@ -322,12 +356,9 @@ export class OpsUI {
           const res = await api.runJobNow(Number(btn.dataset.jrun));
           showToast(`${res.status.toUpperCase()}: ${res.message}`, res.status === "error" ? "danger" : "ok");
           await this.refresh();
-        } catch (err) {
-          showToast(err.message, "danger");
-        }
+        } catch (err) { showToast(err.message, "danger"); }
       });
     });
-
     root.querySelectorAll("[data-jdel]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const jid = Number(btn.dataset.jdel);
@@ -338,7 +369,6 @@ export class OpsUI {
         });
       });
     });
-
     root.querySelectorAll("[data-udel]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const uid = Number(btn.dataset.udel);
@@ -349,33 +379,33 @@ export class OpsUI {
         });
       });
     });
-
     root.querySelectorAll("[data-rec-restore]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const [tp, tid] = btn.dataset.recRestore.split(":");
         try {
           await api.restoreRecycleItem(tp, Number(tid));
           showToast("已从回收站还原模板", "ok");
+          this.ctx.onRecycleChanged?.();
           await this.refresh();
         } catch (err) { showToast(err.message, "danger"); }
       });
     });
-
     root.querySelectorAll("[data-rec-purge]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const [tp, tid] = btn.dataset.recPurge.split(":");
         this.ctx.confirmDanger("彻底销毁模板", `彻底销毁 ${tp} #${tid}？此操作不可恢复。`, async () => {
           await api.purgeRecycleItem(tp, Number(tid));
           showToast("已彻底销毁", "ok");
+          this.ctx.onRecycleChanged?.();
           await this.refresh();
         });
       });
     });
-
     document.getElementById("btnOpsEmptyRecycle")?.addEventListener("click", () => {
       this.ctx.confirmDanger("清空回收站", `确认彻底清空全部 ${this.recycleItems.length} 项回收站模板？此操作不可恢复。`, async () => {
         await api.emptyRecycleBin();
         showToast("回收站已清空", "ok");
+        this.ctx.onRecycleChanged?.();
         await this.refresh();
       });
     });
@@ -388,7 +418,7 @@ export class OpsUI {
     this.ctx.openModal(
       t("ops.jobs"),
       `
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+        <div class="prop-grid" style="grid-template-columns:92px 1fr;">
           <label>${t("col.name")}</label><input class="ctrl-input" id="jbName" value="定时文档报告输出" />
           <label>${t("col.type")}</label>
           <select class="ctrl-select" id="jbType">
@@ -400,8 +430,17 @@ export class OpsUI {
           <select class="ctrl-select" id="jbTarget">${docs.map((d) => `<option value="${d.id}">${d.name}</option>`).join("")}</select>
           <label>Dataset</label>
           <select class="ctrl-select" id="jbDs">${datasets.map((d) => `<option value="${d.code}">${d.name}</option>`).join("")}</select>
+          <label>CRON 预设</label>
+          <select class="ctrl-select" id="jbCronPreset">
+            <option value="">按分钟间隔执行</option>
+            <option value="0 8 * * 1-5">工作日早 8:00 (0 8 * * 1-5)</option>
+            <option value="0 0 * * *">每日零点 (0 0 * * *)</option>
+            <option value="0 9 * * 1">每周一 9:00 (0 9 * * 1)</option>
+            <option value="0 * * * *">每小时整点 (0 * * * *)</option>
+            <option value="custom">自定义 5 段 CRON...</option>
+          </select>
+          <label>CRON 表达式</label><input class="ctrl-input mono" id="jbCron" placeholder="留空按间隔执行，如 0 8 * * 1-5" />
           <label>Interval(m)</label><input type="number" class="ctrl-input mono" id="jbIntv" value="1440" min="1" />
-          <label>CRON(选填)</label><input class="ctrl-input mono" id="jbCron" placeholder="0 8 * * 1-5 (5段，优先于间隔)" />
           <label>邮件附件收件人</label><input class="ctrl-input" id="jbMailTo" placeholder="ops@example.com,boss@example.com" />
           <label>Format</label>
           <select class="ctrl-select" id="jbFmt">
@@ -443,6 +482,14 @@ export class OpsUI {
     typeSel.addEventListener("change", syncJobTypeUI);
     syncJobTypeUI();
 
+    const cronPreset = document.getElementById("jbCronPreset");
+    const cronInp = document.getElementById("jbCron");
+    cronPreset?.addEventListener("change", () => {
+      const v = cronPreset.value;
+      if (v === "custom") { cronInp?.focus(); return; }
+      if (cronInp) cronInp.value = v;
+    });
+
     document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
     document.getElementById("mdlJobOk").addEventListener("click", async () => {
       try {
@@ -464,9 +511,7 @@ export class OpsUI {
         this.ctx.closeModal();
         showToast(t("msg.saved"), "ok");
         await this.refresh();
-      } catch (err) {
-        showToast(err.message, "danger");
-      }
+      } catch (err) { showToast(err.message, "danger"); }
     });
   }
 
@@ -497,9 +542,7 @@ export class OpsUI {
         this.ctx.closeModal();
         showToast(t("msg.saved"), "ok");
         await this.refresh();
-      } catch (err) {
-        showToast(err.message, "danger");
-      }
+      } catch (err) { showToast(err.message, "danger"); }
     });
   }
 }

@@ -798,6 +798,7 @@ export class DataCenterUI {
           <button class="btn btn-xs" id="btnDsErBuilder">多表ER</button>
           <button class="btn btn-xs" id="btnDsDriftCheck">断链体检</button>
           ${d.id ? `<button class="btn btn-xs" id="btnDsSmartRpt">${t("act.smartReport")}</button><button class="btn btn-xs" id="btnDsSmartBi">${t("act.smartBi")}</button><button class="btn btn-xs" id="btnDsSmartDoc">智能文档</button>` : ""}
+          <label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-secondary);cursor:pointer;white-space:nowrap;" title="按普通用户角色预览脱敏效果"><input type="checkbox" id="chkDsForceMask" ${this._forceMaskPreview ? "checked" : ""} />脱敏预览</label>
           <button class="btn btn-xs" id="btnDsRun">${t("act.run")}</button>
           <button class="btn btn-xs btn-primary" id="btnDsSave">${t("act.save")}</button>
           ${d.id ? `<button class="btn btn-xs btn-danger" id="btnDsDel">${t("act.delete")}</button>` : ""}
@@ -805,7 +806,14 @@ export class DataCenterUI {
       </div>
 
       <div class="ds-editor-split">
-        <div id="dsQuickTablesBar" style="display:none;flex-wrap:wrap;gap:4px;align-items:center;"></div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <div id="dsQuickTablesBar" style="display:none;flex-wrap:wrap;gap:4px;align-items:center;"></div>
+          <span style="margin-left:auto;display:inline-flex;gap:4px;align-items:center;font-size:11px;color:var(--text-tertiary);">
+            系统变量:
+            <button type="button" class="mini-tag mono" data-ds-sysvar=":sys_user" title="插入当前登录用户名变量">:sys_user</button>
+            <button type="button" class="mini-tag mono" data-ds-sysvar=":sys_tenant" title="插入当前租户编码变量">:sys_tenant</button>
+          </span>
+        </div>
         <textarea class="ctrl-textarea mono" id="dsQueryText" rows="4" placeholder="${QUERY_TEMPLATES[d.type] || t("dc.sqlPlaceholder")}">${d.query_text || ""}</textarea>
 
         <div class="toolbar-inline" style="gap:6px;flex-wrap:wrap;padding:5px 8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-subtle);">
@@ -877,6 +885,40 @@ export class DataCenterUI {
                     <td class="meta-cell-edit"><select data-fm-k="maskRule">${[["none","无"],["phone","手机"],["idcard","身份证"],["name","姓名"],["email","邮箱"],["bankcard","银行卡"]].map(([v,l]) => `<option value="${v}" ${(m.maskRule||"none")===v?"selected":""}>${l}</option>`).join("")}</select></td>
                   </tr>`;
                 }).join("");
+              })()}
+            </tbody>
+          </table>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <span class="prop-title" style="margin:0;">计算列 / 窗口算子 (${(cfg.computedColumns || []).length})</span>
+          <div class="toolbar-inline">
+            <select class="ctrl-select" id="selDsWinPreset" style="height:22px;width:152px;font-size:11px;">
+              <option value="">+ 窗口算子模板...</option>
+              <option value="RUNNING_SUM">RUNNING_SUM (累计求和)</option>
+              <option value="PCT_TOTAL">PCT_TOTAL (占比 %)</option>
+              <option value="RANK">RANK (降序排名)</option>
+              <option value="MOM">MOM (环比 %)</option>
+              <option value="YOY">YOY (同比 %)</option>
+            </select>
+            <button type="button" class="btn btn-xs" id="btnAddComputedCol">+计算列</button>
+          </div>
+        </div>
+        <div style="max-height:96px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;flex-shrink:0;">
+          <table class="data-table meta-inline-table">
+            <thead>
+              <tr><th style="width:120px;">新列名</th><th>计算表达式 (如 RUNNING_SUM(revenue) / a * b)</th><th style="width:36px;"></th></tr>
+            </thead>
+            <tbody id="dsComputedBody">
+              ${(() => {
+                const ccols = (cfg.computedColumns = Array.isArray(cfg.computedColumns) ? cfg.computedColumns : []);
+                if (!ccols.length) return `<tr><td colspan="3" class="empty-cell">—</td></tr>`;
+                const escA = (s) => String(s ?? "").replace(/"/g, "&quot;");
+                return ccols.map((c, idx) => `<tr data-cc-idx="${idx}">
+                  <td class="meta-cell-edit"><input class="mono" data-cck="name" value="${escA(c.name || "")}" placeholder="cum_val" /></td>
+                  <td class="meta-cell-edit"><input class="mono" data-cck="expr" value="${escA(c.expr || "")}" placeholder="RUNNING_SUM(amount)" /></td>
+                  <td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-cc-del="${idx}">✕</button></td>
+                </tr>`).join("");
               })()}
             </tbody>
           </table>
@@ -1236,13 +1278,71 @@ export class DataCenterUI {
       if (this.ctx.onSmartGenerate) this.ctx.onSmartGenerate("document", d.code, `${d.name}分析报告`);
     });
 
+    const syncComputedFromDom = () => {
+      const next = [];
+      document.querySelectorAll("#dsComputedBody tr[data-cc-idx]").forEach((tr) => {
+        const name = tr.querySelector('[data-cck="name"]')?.value.trim() || "";
+        const expr = tr.querySelector('[data-cck="expr"]')?.value.trim() || "";
+        if (name || expr) next.push({ name, expr });
+      });
+      cfg.computedColumns = next;
+    };
+    document.getElementById("dsComputedBody")?.addEventListener("change", syncComputedFromDom);
+    document.querySelectorAll("[data-cc-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncDs();
+        syncFieldMetaFromDom();
+        syncComputedFromDom();
+        cfg.computedColumns.splice(Number(btn.dataset.ccDel), 1);
+        this.renderEditor();
+      });
+    });
+    document.getElementById("btnAddComputedCol")?.addEventListener("click", () => {
+      syncDs();
+      syncFieldMetaFromDom();
+      syncComputedFromDom();
+      cfg.computedColumns = cfg.computedColumns || [];
+      cfg.computedColumns.push({ name: `calc_${cfg.computedColumns.length + 1}`, expr: "" });
+      this.renderEditor();
+    });
+    document.getElementById("selDsWinPreset")?.addEventListener("change", (e) => {
+      const fn = e.target.value;
+      if (!fn) return;
+      syncDs();
+      syncFieldMetaFromDom();
+      syncComputedFromDom();
+      const numCol = (d.fields || []).find((f) => (d.field_meta?.[f]?.role === "metric") || /(amount|revenue|val|qty|total|count|price|mw|load)/i.test(f)) || (d.fields || [])[1] || (d.fields || [])[0] || "amount";
+      cfg.computedColumns = cfg.computedColumns || [];
+      cfg.computedColumns.push({ name: `${fn.toLowerCase()}_${numCol}`, expr: `${fn}(${numCol})` });
+      this.renderEditor();
+    });
+    document.querySelectorAll("[data-ds-sysvar]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ta = document.getElementById("dsQueryText");
+        if (!ta) return;
+        const tok = btn.dataset.dsSysvar;
+        const s = ta.selectionStart ?? ta.value.length;
+        const ePos = ta.selectionEnd ?? ta.value.length;
+        ta.value = ta.value.slice(0, s) + tok + ta.value.slice(ePos);
+        ta.focus();
+        ta.selectionStart = ta.selectionEnd = s + tok.length;
+      });
+    });
+    document.getElementById("chkDsForceMask")?.addEventListener("change", (e) => {
+      this._forceMaskPreview = e.target.checked;
+    });
+
     document.getElementById("btnDsRun").addEventListener("click", async () => {
       syncDs();
       syncFieldMetaFromDom();
+      syncComputedFromDom();
+      const forceMask = Boolean(document.getElementById("chkDsForceMask")?.checked);
+      this._forceMaskPreview = forceMask;
       try {
         const res = await api.previewDataset({
           datasource_id: d.datasource_id, type: d.type, query_text: d.query_text,
-          params_def: d.params, runtime_params: {}, config: cfg, limit: 100,
+          params_def: d.params, runtime_params: forceMask ? { __force_mask: 1 } : {},
+          config: cfg, field_meta: d.field_meta || {}, limit: 100,
         });
         this.previewResult = res;
         if (res.fields && res.fields.length) d.fields = res.fields;
@@ -1253,6 +1353,7 @@ export class DataCenterUI {
     document.getElementById("btnDsSave").addEventListener("click", async () => {
       syncDs();
       syncFieldMetaFromDom();
+      syncComputedFromDom();
       try {
         const payload = {
           datasource_id: d.datasource_id, name: d.name, code: d.code, type: d.type, query_text: d.query_text,

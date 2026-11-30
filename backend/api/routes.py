@@ -479,6 +479,7 @@ class DatasetPreviewPayload(BaseModel):
     params_def: list[dict[str, Any]] = Field(default_factory=list)
     runtime_params: dict[str, Any] = Field(default_factory=dict)
     config: dict[str, Any] = Field(default_factory=dict)
+    field_meta: dict[str, Any] = Field(default_factory=dict)
     limit: int = 100
 
 
@@ -1697,6 +1698,7 @@ def preview_dataset(payload: DatasetPreviewPayload) -> dict[str, Any]:
         "code": "preview", "type": payload.type, "query_text": payload.query_text,
         "params_json": json.dumps(payload.params_def, ensure_ascii=False),
         "config_json": json.dumps(payload.config, ensure_ascii=False),
+        "field_meta_json": json.dumps(getattr(payload, "field_meta", None) or {}, ensure_ascii=False),
     }
     try:
         return execute_dataset_by_record(
@@ -2031,15 +2033,16 @@ def export_report_endpoint(report_id: int, payload: ReportExportPayload) -> Resp
 
 @router.get("/dashboards")
 def list_dashboards() -> list[dict[str, Any]]:
+    where_sql, params = _saas_where_clause(exclude_deleted=True)
     with get_meta_conn() as conn:
-        rows = conn.execute("SELECT * FROM dashboards ORDER BY updated_at DESC, id DESC").fetchall()
+        rows = conn.execute(f"SELECT * FROM dashboards{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
     return [_serialize_dashboard(r, include_config=False) for r in rows]
 
 
 @router.get("/dashboards/{dash_id}")
 def get_dashboard(dash_id: int) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (dash_id,)).fetchone()
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ? AND deleted_at = ''", (dash_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="大屏不存在")
     return _serialize_dashboard(row, include_config=True)
@@ -2118,12 +2121,12 @@ def clone_dashboard(dash_id: int) -> dict[str, Any]:
 
 @router.delete("/dashboards/{dash_id}")
 def delete_dashboard(dash_id: int) -> dict[str, Any]:
+    ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute("DELETE FROM dashboards WHERE id = ?", (dash_id,))
+        cur = conn.execute("UPDATE dashboards SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, dash_id))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="大屏不存在")
-        conn.execute("DELETE FROM versions WHERE target_type = 'dashboard' AND target_id = ?", (dash_id,))
-    return {"ok": True}
+    return {"ok": True, "soft_deleted": True}
 
 
 @router.post("/dashboards/{dash_id}/data")
@@ -2161,8 +2164,9 @@ def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[st
 
 @router.get("/documents")
 def list_documents() -> list[dict[str, Any]]:
+    where_sql, params = _saas_where_clause(exclude_deleted=True)
     with get_meta_conn() as conn:
-        rows = conn.execute("SELECT * FROM documents ORDER BY updated_at DESC, id DESC").fetchall()
+        rows = conn.execute(f"SELECT * FROM documents{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
     return [_serialize_document(r, include_config=False) for r in rows]
 
 
@@ -2181,7 +2185,7 @@ def download_sample_docx_template() -> Response:
 @router.get("/documents/{doc_id}")
 def get_document(doc_id: int) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
     return _serialize_document(row, include_config=True)
@@ -2274,12 +2278,12 @@ def clone_document(doc_id: int) -> dict[str, Any]:
 
 @router.delete("/documents/{doc_id}")
 def delete_document(doc_id: int) -> dict[str, Any]:
+    ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+        cur = conn.execute("UPDATE documents SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, doc_id))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="文档模板不存在")
-        conn.execute("DELETE FROM versions WHERE target_type = 'document' AND target_id = ?", (doc_id,))
-    return {"ok": True}
+    return {"ok": True, "soft_deleted": True}
 
 
 @router.post("/documents/resolve-clip-images")
@@ -2694,7 +2698,7 @@ def _serialize_portal(row: sqlite3.Row) -> dict[str, Any]:
 
 @router.get("/portals")
 def list_portals() -> list[dict[str, Any]]:
-    where_sql, params = _saas_where_clause()
+    where_sql, params = _saas_where_clause(exclude_deleted=True)
     with get_meta_conn() as conn:
         rows = conn.execute(f"SELECT * FROM portals{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
     return [_serialize_portal(r) for r in rows]
@@ -2703,7 +2707,7 @@ def list_portals() -> list[dict[str, Any]]:
 @router.get("/portals/{portal_id}")
 def get_portal(portal_id: int) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM portals WHERE id = ?", (portal_id,)).fetchone()
+        row = conn.execute("SELECT * FROM portals WHERE id = ? AND deleted_at = ''", (portal_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="门户不存在")
     return _serialize_portal(row)
@@ -2751,11 +2755,12 @@ def update_portal(portal_id: int, payload: PortalPayload) -> dict[str, Any]:
 
 @router.delete("/portals/{portal_id}")
 def delete_portal(portal_id: int) -> dict[str, Any]:
+    ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute("DELETE FROM portals WHERE id = ?", (portal_id,))
+        cur = conn.execute("UPDATE portals SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, portal_id))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="门户不存在")
-    return {"ok": True}
+    return {"ok": True, "soft_deleted": True}
 
 
 @router.get("/geo-maps")
@@ -2832,8 +2837,26 @@ def list_custom_fonts() -> list[dict[str, Any]]:
     for p in sorted(fdir.iterdir()):
         if p.is_file() and p.suffix.lower() in (".ttf", ".otf", ".ttc", ".woff2"):
             st = p.stat()
-            items.append({"filename": p.name, "size_kb": round(st.st_size / 1024.0, 1)})
+            items.append({
+                "filename": p.name,
+                "family": p.stem,
+                "url": f"/api/fonts/{quote(p.name)}",
+                "size_kb": round(st.st_size / 1024.0, 1),
+            })
     return items
+
+
+@router.get("/fonts/{filename}")
+def download_custom_font(filename: str) -> Response:
+    fname = Path(filename).name
+    ext = Path(fname).suffix.lower()
+    if ext not in (".ttf", ".otf", ".ttc", ".woff2"):
+        raise HTTPException(status_code=400, detail="不支持的字体格式")
+    target = get_data_dir() / "fonts" / fname
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="字体文件不存在")
+    mime_map = {".ttf": "font/ttf", ".otf": "font/otf", ".ttc": "font/collection", ".woff2": "font/woff2"}
+    return Response(content=target.read_bytes(), media_type=mime_map.get(ext, "application/octet-stream"))
 
 
 @router.post("/fonts/upload")
