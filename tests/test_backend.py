@@ -101,7 +101,7 @@ def test_dispatch_fixed_rows_pad_rmbupper_and_svg(client: TestClient) -> None:
 
 
 def test_smart_generators_and_visual_sql(client: TestClient) -> None:
-    """验证 5 秒一键智能生成报表/BI大屏、可视化 SQL 与离线 AI SQL 辅助。"""
+    """验证 5 秒一键智能生成报表/大屏、可视化 SQL 与离线 AI SQL 辅助。"""
     sr = client.post("/api/smart/report", json={"dataset_code": "sales", "title": "自动销售表"})
     assert sr.status_code == 200
     rpt = sr.json()
@@ -1935,7 +1935,7 @@ def test_v58_clip_local_images_and_report_print_outline_roundtrip(client):
     tmp_img.write_bytes(tiny_png)
     try:
         file_uri = tmp_img.as_uri()
-        bad_path = str(Path("d:/codex/report/run.py").resolve())
+        bad_path = str((Path(__file__).resolve().parent.parent / "run.py").resolve())
         res = client.post("/api/documents/resolve-clip-images", json={"paths": [file_uri, bad_path]})
         assert res.status_code == 200
         data = res.json()
@@ -2050,7 +2050,7 @@ def test_v59_local_image_base64_and_multiformat_exports(client):
         assert d_jpg["dataUrl"].startswith("data:image/jpeg;base64,")
 
         # 拒绝非图片后缀 (.py) 与不存在文件
-        r_bad_ext = client.post("/api/fs/read-image-base64", json={"path": str(Path("d:/codex/report/run.py").resolve())})
+        r_bad_ext = client.post("/api/fs/read-image-base64", json={"path": str((Path(__file__).resolve().parent.parent / "run.py").resolve())})
         assert r_bad_ext.status_code == 400
         r_missing = client.post("/api/fs/read-image-base64", json={"path": str(tmp_dir / "not_exists_999.png")})
         assert r_missing.status_code == 404

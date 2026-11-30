@@ -916,7 +916,7 @@ function initScadaShellControls() {
 
 /**
  * V5.4 编辑器通用左右栏显隐/拖拽调宽 + 鼠标滚轮缩放与页面漫游（Pan）统一控制器
- * 自动赋能：报表设计器 (#rptDesignerShell)、文档设计器 (#docDesignerShell)、BI 大屏 (#biDesignerShell)
+ * 自动赋能：报表设计器 (#rptDesignerShell)、文档设计器 (#docDesignerShell)、大屏 (#biDesignerShell)
  */
 function initDesignerPanelsAndViewport() {
   const configs = [

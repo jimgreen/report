@@ -1,4 +1,4 @@
-"""预置数据源、数据集、数据字典、报表模板与 BI 大屏种子数据模块（支持幂等升级）。"""
+"""预置数据源、数据集、数据字典、报表模板与 大屏种子数据模块（支持幂等升级）。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from backend.db import get_meta_conn, get_sample_db_path, now_iso
 
 
 def seed_initial_data() -> None:
-    """确保内置示例数据源、数据集、字典、报表模板与 BI 大屏就绪（幂等写入）。"""
+    """确保内置示例数据源、数据集、字典、报表模板与 大屏就绪（幂等写入）。"""
     with get_meta_conn() as conn:
         ts = now_iso()
         sample_db = str(get_sample_db_path())
@@ -617,7 +617,7 @@ def seed_initial_data() -> None:
                     (desc, json.dumps(cfg, ensure_ascii=False), code),
                 )
 
-        # 5. 预置 BI 大屏（两套：经营与设备联动总览 + 指挥中心全息战情大屏）
+        # 5. 预置 大屏（两套：经营与设备联动总览 + 指挥中心全息战情大屏）
         bi_ops_cfg = {
             "canvas": {"width": 1280, "height": 740, "gridSize": 10, "refreshSec": 0},
             "widgets": [

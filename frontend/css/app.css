@@ -531,7 +531,7 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 .prop-grid label { font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .prop-row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px; min-width: 0; }
 
-/* ================= BI 大屏设计器（磁吸参考线 + 8向缩放） ================= */
+/* ================= 大屏设计器（磁吸参考线 + 8向缩放） ================= */
 .bi-stage-wrap { flex: 1; min-height: 0; overflow: auto; background: var(--bg-canvas); padding: 10px; display: flex; justify-content: flex-start; align-items: flex-start; }
 
 .bi-canvas {

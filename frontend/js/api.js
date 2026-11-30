@@ -116,7 +116,7 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   },
 
-  // BI 大屏
+  // 大屏
   listDashboards: () => request("/api/dashboards"),
   getDashboard: (id) => request(`/api/dashboards/${id}`),
   createDashboard: (data) => request("/api/dashboards", { method: "POST", body: JSON.stringify(data) }),

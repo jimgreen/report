@@ -1171,7 +1171,7 @@ export function exportWidgetCanvasPng(container, filename = "chart.png") {
   return true;
 }
 
-/** 将整个 BI 大屏画布合成离线高清 PNG 一键导出（支持背景色、水印、卡片、Canvas 图表与文本 KPI） */
+/** 将整个 大屏画布合成离线高清 PNG 一键导出（支持背景色、水印、卡片、Canvas 图表与文本 KPI） */
 export function exportDashboardCanvasPng(canvasRootEl, filename = "dashboard.png") {
   if (!canvasRootEl) return false;
   const rect = canvasRootEl.getBoundingClientRect();

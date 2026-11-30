@@ -1,5 +1,5 @@
 """Report V3.0 REST API 路由：
-覆盖数据源(含多外部库)、数据集/上传、字典、报表/智能生成/版本/填报、BI大屏、定时调度/快照、分享密码、可选RBAC与系统诊断备份。
+覆盖数据源(含多外部库)、数据集/上传、字典、报表/智能生成/版本/填报、大屏、定时调度/快照、分享密码、可选RBAC与系统诊断备份。
 """
 
 from __future__ import annotations
@@ -1473,7 +1473,7 @@ def export_report_endpoint(report_id: int, payload: ReportExportPayload) -> Resp
     return Response(content=export_report_to_json(rendered), media_type="application/json; charset=utf-8", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.json"})
 
 
-# ======================== BI 大屏 API ========================
+# ======================== 大屏 API ========================
 
 
 @router.get("/dashboards")

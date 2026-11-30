@@ -1,7 +1,7 @@
 /**
  * Report V3.0 运行预览模块：
  * - 报表预览：支持查询、冻结表头、数据条/趋势图标、平铺防伪水印、页眉页脚、内嵌图表浮层、点击钻取与 Web 在线数据填报写回
- * - BI 大屏预览：支持多页自动轮播、点击联动传参、定时刷新、单图看底层数据、单图导出 PNG、全屏沉浸与只读分享
+ * - 大屏预览：支持多页自动轮播、点击联动传参、定时刷新、单图看底层数据、单图导出 PNG、全屏沉浸与只读分享
  */
 
 import { api, showToast } from "./api.js";
@@ -885,7 +885,7 @@ export class PreviewUI {
     const activePage = pages[this.biPageIdx] || pages[0];
     const activeLinks = Object.entries(this.linkParams).filter(([, v]) => v);
 
-    document.getElementById("previewTypeBadge").textContent = "BI SCREEN";
+    document.getElementById("previewTypeBadge").textContent = "SCREEN";
     document.getElementById("previewTitle").textContent = dash.name || "—";
 
     const pBar = document.getElementById("previewParamsBar");
