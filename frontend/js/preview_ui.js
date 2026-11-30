@@ -1080,21 +1080,55 @@ export class PreviewUI {
     const isLand = pg.orientation === "landscape";
     const chartQueue = [];
 
-    let olCounter = 0;
-    const mlCounters = [0, 0, 0];
+    const fmtOlLabel = (lvl, cnt) => {
+      const n = Math.max(1, Number(cnt || 1));
+      const mod = ((lvl % 3) + 3) % 3;
+      if (mod === 0) return `${n}. `;
+      if (mod === 1) {
+        let v = n;
+        let s = "";
+        while (v > 0) { v -= 1; s = String.fromCharCode(97 + (v % 26)) + s; v = Math.floor(v / 26); }
+        return `${s}. `;
+      }
+      const vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+      const syms = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"];
+      let rem = n;
+      let rom = "";
+      for (let i = 0; i < vals.length; i++) { while (rem >= vals[i]) { rom += syms[i]; rem -= vals[i]; } }
+      return `${rom || "i"}. `;
+    };
+    const fmtUlMark = (lvl) => `${["•", "◦", "▪"][((lvl % 3) + 3) % 3]} `;
+
+    const olCounters = [0, 0, 0, 0, 0, 0];
+    const mlCounters = [0, 0, 0, 0, 0, 0];
     let figCounter = 0;
     const blockItems = (doc.blocks || []).map((blk, idx) => {
-      if (blk.type === "paragraph" && blk.listType === "ol") olCounter++;
-      else olCounter = 0;
-      const curOlNo = olCounter;
+      let curOlPfx = "";
+      let curUlPfx = "";
+      if (blk.type === "paragraph" && blk.listType === "ol") {
+        const lvl = Math.max(0, Math.min(5, Number(blk.indent || 0)));
+        if (lvl === 0) {
+          if (Number(blk.olStart || 0) > 0) olCounters[0] = Number(blk.olStart) - 1;
+          else if (blk.olReset) olCounters[0] = 0;
+        }
+        olCounters[lvl] += 1;
+        for (let k = lvl + 1; k < 6; k++) olCounters[k] = 0;
+        curOlPfx = fmtOlLabel(lvl, olCounters[lvl]);
+      } else if (blk.type === "paragraph" && blk.listType === "ul") {
+        const lvl = Math.max(0, Math.min(5, Number(blk.indent || 0)));
+        curUlPfx = fmtUlMark(lvl);
+        olCounters.fill(0);
+      } else if (!(blk.type === "chart" && blk.chartType === "image")) {
+        olCounters.fill(0);
+      }
       let curMlPfx = "";
       if (blk.type === "paragraph" && blk.listType === "ml") {
-        const lvlIdx = Math.max(0, Math.min(2, Number(blk.indent || 0)));
+        const lvlIdx = Math.max(0, Math.min(5, Number(blk.indent || 0)));
         mlCounters[lvlIdx] += 1;
-        for (let k = lvlIdx + 1; k < 3; k++) mlCounters[k] = 0;
+        for (let k = lvlIdx + 1; k < 6; k++) mlCounters[k] = 0;
         curMlPfx = mlCounters.slice(0, lvlIdx + 1).map((n) => Math.max(1, n)).join(".") + ". ";
       } else if (blk.type === "heading") {
-        mlCounters[0] = 0; mlCounters[1] = 0; mlCounters[2] = 0;
+        mlCounters.fill(0);
       }
       const isFloat = (blk.type === "chart" || blk.isReport) && (blk.layoutMode === "float_front" || blk.layoutMode === "float_back");
       let html = "";
@@ -1177,7 +1211,7 @@ export class PreviewUI {
           const inner = blk.html ? blk.html : escH(blk.text);
           html = `<div style="${buildRichCss(blk, defSz)};margin:10px 0 4px;${bdr}">${inner}</div>`;
         } else if (blk.type === "paragraph") {
-          const listPfx = blk.listType === "ul" ? "• " : blk.listType === "ol" ? `${curOlNo}. ` : blk.listType === "ml" ? curMlPfx : "";
+          const listPfx = blk.listType === "ul" ? curUlPfx : blk.listType === "ol" ? curOlPfx : blk.listType === "ml" ? curMlPfx : "";
           const inner = blk.html ? `${escH(listPfx)}${blk.html}` : escH(listPfx + (blk.text || ""));
           html = `<p style="margin:4px 0;${buildRichCss(blk, 13.5)};">${inner || "&nbsp;"}</p>`;
         } else if (blk.type === "callout") {
@@ -1321,9 +1355,11 @@ export class PreviewUI {
     const wPx = mm2px(pwMm);
     const pageH = Math.max(520, mm2px(phMm));
     const contentW = Math.max(200, wPx - padLeft - padRight);
-    const bodyH = Math.max(160, pageH - padTop - padBottom);
     const hDist = Math.max(6, mm2px(Math.min(pg.marginTopMm ?? baseM, pg.headerDistanceMm ?? 12)));
     const fDist = Math.max(6, mm2px(Math.min(pg.marginBottomMm ?? baseM, pg.footerDistanceMm ?? 12)));
+    const effPadTop = pg.showHeader ? Math.max(padTop, hDist + 38) : padTop;
+    const effPadBottom = pg.showFooter ? Math.max(padBottom, fDist + 38) : padBottom;
+    const bodyH = Math.max(160, pageH - effPadTop - effPadBottom);
     const pStart = Math.max(1, Number(pg.pageNumberStart || 1));
 
     const hasHSlots = "headerLeft" in pg || "headerCenter" in pg || "headerRight" in pg;
@@ -1384,7 +1420,7 @@ export class PreviewUI {
         return;
       }
       const h = measuredH.get(i) || 22;
-      const effBodyH = curSectionLand !== isLand ? Math.max(160, wPx - padTop - padBottom) : bodyH;
+      const effBodyH = curSectionLand !== isLand ? Math.max(160, wPx - effPadTop - effPadBottom) : bodyH;
       if (curPage.length > 0 && curH + h > effBodyH + 1) {
         flushPage();
       }
@@ -1445,9 +1481,22 @@ export class PreviewUI {
           ${prevFtrHtml}
         </div>`;
       })
-      .join("");
+      .join(`<div class="doc-page-gap-toggle" data-tip="双击隐藏空白（合并页面）" title="双击隐藏空白（合并页面）"></div>`);
 
     stage.innerHTML = `<div class="doc-preview-pages">${pagesHtml}</div>`;
+    const previewPagesEl = stage.querySelector(".doc-preview-pages");
+    previewPagesEl?.querySelectorAll(".doc-page-gap-toggle").forEach((gapEl) => {
+      gapEl.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const isCompact = previewPagesEl.classList.toggle("is-compact-pages");
+        const nextTip = isCompact ? "双击显示空白（分割页面）" : "双击隐藏空白（合并页面）";
+        previewPagesEl.querySelectorAll(".doc-page-gap-toggle").forEach((g) => {
+          g.dataset.tip = nextTip;
+          g.title = nextTip;
+        });
+      });
+    });
 
     // 复用离线高精度大屏控件引擎绘制文档内嵌全量可视化控件
     requestAnimationFrame(() => {

@@ -947,7 +947,7 @@ function initDesignerPanelsAndViewport() {
       key: "doc",
       shellId: "docDesignerShell",
       chkLeftId: "chkDocToggleLeft",
-      chkRightId: "chkDocToggleRight",
+      chkRightId: "",
       viewportId: "docStageViewport",
       getZoom: () => docDesigner.zoom || 1,
       setZoom: (z) => {
@@ -1006,11 +1006,14 @@ function initDesignerPanelsAndViewport() {
     const shell = document.getElementById(cfg.shellId);
     if (!shell || shell.classList.contains("has-ds-resizers")) return;
     const cols = [...shell.children].filter((el) => el.classList.contains("panel"));
-    if (cols.length !== 3) return;
-    const [leftCol, centerCol, rightCol] = cols;
+    if (cols.length !== 2 && cols.length !== 3) return;
+    const leftCol = cols[0];
+    const centerCol = cols[1];
+    const rightCol = cols.length === 3 ? cols[2] : null;
     leftCol.classList.add("ds-left-col");
     centerCol.classList.add("ds-center-col");
-    rightCol.classList.add("ds-right-col");
+    if (rightCol) rightCol.classList.add("ds-right-col");
+    else shell.classList.add("no-right-col");
     shell.classList.add("has-ds-resizers");
 
     // 注入左右 6px 拖拽调宽分隔条（隐藏时自动切换为边缘展开把手）
@@ -1022,9 +1025,9 @@ function initDesignerPanelsAndViewport() {
       return r;
     };
     const leftRes = makeResizer("left");
-    const rightRes = makeResizer("right");
     shell.insertBefore(leftRes, centerCol);
-    shell.insertBefore(rightRes, rightCol);
+    const rightRes = rightCol ? makeResizer("right") : null;
+    if (rightRes && rightCol) shell.insertBefore(rightRes, rightCol);
 
     // 在左栏与右栏 panel-head 自动附加极简收起按钮
     const addCollapseBtn = (panel, side, onToggle) => {
@@ -1047,13 +1050,13 @@ function initDesignerPanelsAndViewport() {
     let leftW = Number(localStorage.getItem(LW_KEY)) || 236;
     let rightW = Number(localStorage.getItem(RW_KEY)) || 272;
     let hideL = localStorage.getItem(LH_KEY) === "1";
-    let hideR = localStorage.getItem(RH_KEY) === "1";
+    let hideR = rightCol ? localStorage.getItem(RH_KEY) === "1" : true;
 
     const applyPanels = () => {
       shell.style.setProperty("--ds-left-w", `${Math.max(156, Math.min(440, leftW))}px`);
       shell.style.setProperty("--ds-right-w", `${Math.max(180, Math.min(460, rightW))}px`);
       shell.classList.toggle("hide-left", hideL);
-      shell.classList.toggle("hide-right", hideR);
+      if (rightCol) shell.classList.toggle("hide-right", hideR);
       const cL = cfg.chkLeftId ? document.getElementById(cfg.chkLeftId) : null;
       const cR = cfg.chkRightId ? document.getElementById(cfg.chkRightId) : null;
       if (cL) cL.checked = !hideL;
@@ -1061,20 +1064,20 @@ function initDesignerPanelsAndViewport() {
       localStorage.setItem(LW_KEY, String(leftW));
       localStorage.setItem(RW_KEY, String(rightW));
       localStorage.setItem(LH_KEY, hideL ? "1" : "0");
-      localStorage.setItem(RH_KEY, hideR ? "1" : "0");
+      if (rightCol) localStorage.setItem(RH_KEY, hideR ? "1" : "0");
     };
     applyPanels();
 
     addCollapseBtn(leftCol, "left", (h) => { hideL = h; applyPanels(); });
-    addCollapseBtn(rightCol, "right", (h) => { hideR = h; applyPanels(); });
+    if (rightCol) addCollapseBtn(rightCol, "right", (h) => { hideR = h; applyPanels(); });
     leftRes.querySelector(".ds-edge-btn")?.addEventListener("click", (e) => { e.stopPropagation(); hideL = false; applyPanels(); });
-    rightRes.querySelector(".ds-edge-btn")?.addEventListener("click", (e) => { e.stopPropagation(); hideR = false; applyPanels(); });
+    rightRes?.querySelector(".ds-edge-btn")?.addEventListener("click", (e) => { e.stopPropagation(); hideR = false; applyPanels(); });
 
     // 与 Ribbon 视图页签复选框双向同步
     if (cfg.chkLeftId) {
       document.getElementById(cfg.chkLeftId)?.addEventListener("change", (e) => { hideL = !e.target.checked; applyPanels(); });
     }
-    if (cfg.chkRightId) {
+    if (cfg.chkRightId && rightCol) {
       document.getElementById(cfg.chkRightId)?.addEventListener("change", (e) => { hideR = !e.target.checked; applyPanels(); });
     }
 
@@ -1124,7 +1127,7 @@ function initDesignerPanelsAndViewport() {
       });
     };
     bindResizeDrag(leftRes, "left");
-    bindResizeDrag(rightRes, "right");
+    if (rightRes) bindResizeDrag(rightRes, "right");
 
     // 2. 视口鼠标滚轮缩放 + 页面漫游（中键拖拽 / Space+左键拖拽 / 漫游模式左键拖拽+直接滚轮缩放）
     const vp = document.getElementById(cfg.viewportId);

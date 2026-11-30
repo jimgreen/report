@@ -231,7 +231,7 @@ export const I18N_DICT = {
     "ws.tabDocuments": "文档模板",
     "ws.newDocument": "新建文档",
     "doc.palette": "文档块与字段",
-    "doc.props": "块与页面属性",
+    "doc.props": "块与参数属性",
     "doc.pageProps": "页面与页眉页脚",
     "doc.pageSetup": "页面设置",
     "doc.headerBtn": "页眉",

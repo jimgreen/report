@@ -543,6 +543,7 @@ export class DocDesigner {
     this.activeRibbonTab = "home";
     this._prevRibbonTab = "home";
     this.viewMode = "page"; // page | outline | web | dual
+    this.compactPages = false; // 双击页间空白切换：false=分割显示（标准页眉页脚），true=合并连页显示（隐藏空白）
     this.eyeCare = false;
     this.showMarks = false;
     this.showGridlines = false;
@@ -1014,6 +1015,7 @@ export class DocDesigner {
   /** 进入类 Word 页眉或页脚纸面直编模式（自动亮起顶部「页眉页脚」上下文页签） */
   _enterHfEditMode(zone = "header", focusSlotKey = "") {
     if (!this.config) return;
+    if (this.compactPages) this.compactPages = false;
     const pg = this.config.page;
     if (zone === "header" && !pg.showHeader) pg.showHeader = true;
     if (zone === "footer" && !pg.showFooter) pg.showFooter = true;
@@ -1726,8 +1728,13 @@ export class DocDesigner {
         if (!blk) return;
         const pCopy = { ...patch };
         if (typeof pCopy.indentDelta === "number") {
-          pCopy.indent = Math.max(0, Math.min(6, Number(blk.indent || 0) + pCopy.indentDelta));
+          const maxIndent = blk.listType ? 5 : 6;
+          pCopy.indent = Math.max(0, Math.min(maxIndent, Number(blk.indent || 0) + pCopy.indentDelta));
           delete pCopy.indentDelta;
+          if (blk.listType === "ol") {
+            delete blk.olStart;
+            delete blk.olReset;
+          }
         }
         Object.assign(blk, pCopy);
         if ("text" in pCopy) delete blk.html;
@@ -2195,6 +2202,8 @@ export class DocDesigner {
         const orig = blkMap.get(bid);
         if (!orig) return;
         const copy = structuredClone(orig);
+        delete copy.olStart;
+        delete copy.olReset;
         if (el.classList?.contains("doc-flow-node") && (idx === 0 || idx === hitChildren.length - 1)) {
           try {
             const sub = document.createRange();
@@ -2225,6 +2234,8 @@ export class DocDesigner {
     const blk = this.selectedBlock;
     if (!blk) return null;
     const copy = structuredClone(blk);
+    delete copy.olStart;
+    delete copy.olReset;
     const ser = this._serializeBlocksToHtmlAndText([copy]);
     return { kind: "blocks", blocks: [copy], html: ser.html, text: ser.text, singleId: blk.id };
   }
@@ -2260,6 +2271,27 @@ export class DocDesigner {
       this._deleteDocSelectedScope(payload);
     }
     showToast(isCut ? "已剪切（含格式与对象）" : t("msg.copied"), "ok");
+    return true;
+  }
+
+  /** 键盘 Delete/Backspace 删除当前高亮选中的非文本原子对象（处于对象内部可编辑文本区时放行） */
+  _tryDeleteSelectedAtomOnKey(e) {
+    if (!this.config || this.hfEditMode || this.locked) return false;
+    const active = document.activeElement;
+    if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) return false;
+    // 若焦点正位于文本框、形状标签、表格单元格、注释或艺术字内部输入文字，绝不拦截
+    if (active && active.closest?.(".doc-atom-block [contenteditable='true']")) return false;
+    const stage = document.getElementById("docStageViewport");
+    const selAtom = stage?.querySelector(".doc-atom-block.selected[data-blk-id], .doc-fb-frame.selected[data-blk-id]");
+    if (!selAtom) return false;
+    const bid = selAtom.dataset.blkId;
+    const idx = (this.config.blocks || []).findIndex((b) => b.id === bid);
+    if (idx < 0) return false;
+    const blk = this.config.blocks[idx];
+    if (!blk || TEXT_FLOW_TYPES.has(blk.type)) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    this._handleBlockAction("del", idx);
     return true;
   }
 
@@ -2351,14 +2383,19 @@ export class DocDesigner {
       const curBlk = curIdx >= 0 ? this.config.blocks[curIdx] : null;
       const curIsEmptyPara = Boolean(curBlk && curBlk.type === "paragraph" && !(curBlk.text || "").trim() && !curBlk.html);
 
+      let insertAt = this.config.blocks.length;
+      let insertedLen = clones.length;
+
       if (curIsEmptyPara) {
         // 1. 当前为空正文段：原地替换为粘贴块，避免产生多余空行
+        insertAt = curIdx;
         this.config.blocks.splice(curIdx, 1, ...clones);
       } else if (curIdx >= 0 && activeFlow && rng && TEXT_FLOW_TYPES.has(curBlk.type)) {
         const atStart = this._isCaretAtStartOf(activeFlow, rng);
         const atEnd = this._isCaretAtEndOf(activeFlow, rng);
         if (atStart) {
           // 2. 光标在非空段最开头：精确插在当前段之前
+          insertAt = curIdx;
           this.config.blocks.splice(curIdx, 0, ...clones);
         } else if (!atEnd) {
           // 3. 光标在段落文字中间：按光标位置拆成前半段 + 粘贴块 + 后半段
@@ -2385,15 +2422,60 @@ export class DocDesigner {
           else delete tailBlk.html;
 
           const toInsert = tailTxt || tailHtml ? [...clones, tailBlk] : clones;
+          insertAt = curIdx + 1;
+          insertedLen = toInsert.length;
           this.config.blocks.splice(curIdx + 1, 0, ...toInsert);
         } else {
           // 4. 光标在段尾：紧接当前段之后插入
+          insertAt = curIdx + 1;
           this.config.blocks.splice(curIdx + 1, 0, ...clones);
         }
       } else if (curIdx >= 0) {
+        insertAt = curIdx + 1;
         this.config.blocks.splice(curIdx + 1, 0, ...clones);
       } else {
+        insertAt = this.config.blocks.length;
         this.config.blocks.push(...clones);
+      }
+
+      // 连续有序列表粘贴归一化：自动续接前后相邻的有序列表编号，避免粘贴项把编号强行重置为 1. 或 2.
+      const isInlineImg = (b) => b && b.type === "chart" && b.chartType === "image";
+      let prevNonImg = null;
+      for (let pi = insertAt - 1; pi >= 0; pi--) {
+        if (!isInlineImg(this.config.blocks[pi])) {
+          prevNonImg = this.config.blocks[pi];
+          break;
+        }
+      }
+      if (prevNonImg && prevNonImg.listType === "ol") {
+        for (let k = insertAt; k < insertAt + insertedLen; k++) {
+          const b = this.config.blocks[k];
+          if (!b || isInlineImg(b)) continue;
+          if (b.listType === "ol") {
+            delete b.olStart;
+            delete b.olReset;
+          } else {
+            break;
+          }
+        }
+      }
+      let lastInsertedNonImg = null;
+      for (let k = insertAt + insertedLen - 1; k >= insertAt; k--) {
+        if (!isInlineImg(this.config.blocks[k])) {
+          lastInsertedNonImg = this.config.blocks[k];
+          break;
+        }
+      }
+      if (lastInsertedNonImg && lastInsertedNonImg.listType === "ol") {
+        for (let ni = insertAt + insertedLen; ni < this.config.blocks.length; ni++) {
+          const b = this.config.blocks[ni];
+          if (!b || isInlineImg(b)) continue;
+          if (b.listType === "ol") {
+            delete b.olStart;
+            delete b.olReset;
+          }
+          break;
+        }
       }
     }
 
@@ -3693,6 +3775,9 @@ export class DocDesigner {
         }
       }
       if (inEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName)) return;
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
+        if (this._tryDeleteSelectedAtomOnKey(e)) return;
+      }
       if ((e.ctrlKey || e.metaKey) && k === "a" && !this.hfEditMode) { e.preventDefault(); this._selectAllDocument(); }
       else if ((e.ctrlKey || e.metaKey) && k === "c") { e.preventDefault(); this._writeDocClipboard(false, null); }
       else if ((e.ctrlKey || e.metaKey) && k === "x") { e.preventDefault(); this._writeDocClipboard(true, null); }
@@ -4287,36 +4372,83 @@ export class DocDesigner {
     }
   }
 
-  /** 原地刷新当前编辑面上所有有序列表 (ol) 与多级编号 (ml) 的精确序号（跨章节/表格自动重置，插图保持连贯） */
+  /** Word 风格有序编号格式化：1级 1. / 2级 a. / 3级 i. 循环 */
+  _formatWordOlLabel(level, count) {
+    const n = Math.max(1, Number(count || 1));
+    const mod = ((level % 3) + 3) % 3;
+    if (mod === 0) return `${n}.`;
+    if (mod === 1) {
+      let v = n;
+      let s = "";
+      while (v > 0) {
+        v -= 1;
+        s = String.fromCharCode(97 + (v % 26)) + s;
+        v = Math.floor(v / 26);
+      }
+      return `${s}.`;
+    }
+    const vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+    const syms = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"];
+    let rem = n;
+    let rom = "";
+    for (let i = 0; i < vals.length; i++) {
+      while (rem >= vals[i]) {
+        rom += syms[i];
+        rem -= vals[i];
+      }
+    }
+    return `${rom || "i"}.`;
+  }
+
+  /** Word 风格无序项目符号：1级 • / 2级 ◦ / 3级 ▪ 循环 */
+  _formatWordUlMark(level) {
+    const marks = ["•", "◦", "▪"];
+    return marks[((level % 3) + 3) % 3];
+  }
+
+  /** 原地刷新当前编辑面上所有有序列表 (1. / a. / i.)、无序符号 (• / ◦ / ▪) 与多级编号 (1.1.) 的精确序号 */
   _refreshMultilevelNumbers(surface) {
     if (!surface || !this.config) return;
-    const mlCounters = [0, 0, 0];
-    let olCounter = 0;
+    const mlCounters = [0, 0, 0, 0, 0, 0];
+    const olCounters = [0, 0, 0, 0, 0, 0];
     const blkMap = new Map((this.config.blocks || []).map((b) => [b.id, b]));
     [...surface.children].forEach((el) => {
       const blk = blkMap.get(el.dataset?.blkId);
       if (!blk) return;
       if (blk.listType === "ol") {
-        if (Number(blk.olStart || 0) > 0) olCounter = Number(blk.olStart) - 1;
-        else if (blk.olReset) olCounter = 0;
-        olCounter += 1;
-        el.dataset.olNum = String(olCounter);
+        const lvl = Math.max(0, Math.min(5, Number(blk.indent || 0)));
+        if (lvl === 0) {
+          if (Number(blk.olStart || 0) > 0) olCounters[0] = Number(blk.olStart) - 1;
+          else if (blk.olReset) olCounters[0] = 0;
+        }
+        olCounters[lvl] += 1;
+        for (let k = lvl + 1; k < 6; k++) olCounters[k] = 0;
+        el.dataset.olNum = this._formatWordOlLabel(lvl, olCounters[lvl]);
         delete el.dataset.mlNum;
+        delete el.dataset.ulMark;
+      } else if (blk.listType === "ul") {
+        const lvl = Math.max(0, Math.min(5, Number(blk.indent || 0)));
+        el.dataset.ulMark = this._formatWordUlMark(lvl);
+        delete el.dataset.olNum;
+        delete el.dataset.mlNum;
+        olCounters.fill(0);
       } else if (blk.listType === "ml") {
-        const li = Math.max(0, Math.min(2, Number(blk.indent || 0)));
+        const li = Math.max(0, Math.min(5, Number(blk.indent || 0)));
         mlCounters[li] += 1;
-        for (let k = li + 1; k < 3; k++) mlCounters[k] = 0;
+        for (let k = li + 1; k < 6; k++) mlCounters[k] = 0;
         el.dataset.mlNum = mlCounters.slice(0, li + 1).map((n) => Math.max(1, n)).join(".") + ".";
         delete el.dataset.olNum;
-        olCounter = 0;
+        delete el.dataset.ulMark;
+        olCounters.fill(0);
       } else if (blk.type === "chart" && blk.chartType === "image") {
         // 列表项之间插入的说明截图不打断有序列表编号（与 Word 行为一致）
       } else {
         delete el.dataset.olNum;
         delete el.dataset.mlNum;
-        olCounter = 0;
+        delete el.dataset.ulMark;
+        olCounters.fill(0);
         if (blk.type === "heading") {
-          mlCounters[0] = 0; mlCounters[1] = 0; mlCounters[2] = 0;
+          mlCounters.fill(0);
         }
       }
     });
@@ -4334,9 +4466,16 @@ export class DocDesigner {
     } else {
       css.push(`line-height:${blk.lineHeight || 1.65}`);
     }
-    if (blk.indent) {
-      const basePad = blk.listType ? 22 : (blk.type === "callout" ? 12 : 0);
-      css.push(`padding-left:${Number(blk.indent) * 24 + basePad}px`);
+    const indentLvl = Math.max(0, Math.min(6, Number(blk.indent || 0)));
+    if (blk.listType) {
+      const listLvl = Math.min(5, indentLvl);
+      const listIndentPx = listLvl * 24;
+      css.push(`--list-indent:${listIndentPx}px`);
+      const basePad = blk.listType === "ml" ? (36 + Math.max(0, listLvl - 1) * 10) : (blk.listType === "ol" ? 26 : 22);
+      css.push(`padding-left:${listIndentPx + basePad}px`);
+    } else if (indentLvl > 0) {
+      const basePad = blk.type === "callout" ? 12 : 0;
+      css.push(`padding-left:${indentLvl * 24 + basePad}px`);
     }
     if (Number(blk.indentRight || 0) > 0) {
       css.push(`padding-right:${Math.round(Number(blk.indentRight) * 14)}px`);
@@ -4452,8 +4591,8 @@ export class DocDesigner {
       (b) => ["chart", "report", "textbox", "shape"].includes(b.type) && b.layoutMode === "float_back"
     );
 
-    const mlCounters = [0, 0, 0];
-    let olCounter = 0;
+    const mlCounters = [0, 0, 0, 0, 0, 0];
+    const olCounters = [0, 0, 0, 0, 0, 0];
     let figCounter = 0;
 
     const blocksHtml = this.config.blocks
@@ -4475,22 +4614,31 @@ export class DocDesigner {
           const listAttr = blk.listType ? ` data-list="${esc(blk.listType)}"` : "";
           let mlAttr = "";
           let olAttr = "";
+          let ulAttr = "";
           if (blk.listType === "ol") {
-            if (Number(blk.olStart || 0) > 0) olCounter = Number(blk.olStart) - 1;
-            else if (blk.olReset) olCounter = 0;
-            olCounter += 1;
-            olAttr = ` data-ol-num="${olCounter}"`;
+            const lvl = Math.max(0, Math.min(5, Number(blk.indent || 0)));
+            if (lvl === 0) {
+              if (Number(blk.olStart || 0) > 0) olCounters[0] = Number(blk.olStart) - 1;
+              else if (blk.olReset) olCounters[0] = 0;
+            }
+            olCounters[lvl] += 1;
+            for (let k = lvl + 1; k < 6; k++) olCounters[k] = 0;
+            olAttr = ` data-ol-num="${esc(this._formatWordOlLabel(lvl, olCounters[lvl]))}"`;
+          } else if (blk.listType === "ul") {
+            const lvl = Math.max(0, Math.min(5, Number(blk.indent || 0)));
+            ulAttr = ` data-ul-mark="${esc(this._formatWordUlMark(lvl))}"`;
+            olCounters.fill(0);
           } else if (blk.listType === "ml") {
-            const lvlIdx = Math.max(0, Math.min(2, Number(blk.indent || 0)));
+            const lvlIdx = Math.max(0, Math.min(5, Number(blk.indent || 0)));
             mlCounters[lvlIdx] += 1;
-            for (let k = lvlIdx + 1; k < 3; k++) mlCounters[k] = 0;
+            for (let k = lvlIdx + 1; k < 6; k++) mlCounters[k] = 0;
             const numTxt = mlCounters.slice(0, lvlIdx + 1).map((n) => Math.max(1, n)).join(".") + ".";
             mlAttr = ` data-ml-num="${numTxt}"`;
-            olCounter = 0;
+            olCounters.fill(0);
           } else {
-            olCounter = 0;
+            olCounters.fill(0);
             if (blk.type === "heading") {
-              mlCounters[0] = 0; mlCounters[1] = 0; mlCounters[2] = 0;
+              mlCounters.fill(0);
             }
           }
           const isEmpty = !(blk.text || "").length && !blk.html;
@@ -4499,17 +4647,26 @@ export class DocDesigner {
           const cmtAttr = cmtCnt > 0 ? ` data-cmt-cnt="${cmtCnt}" title="含 ${cmtCnt} 条审阅批注（点击审阅窗格查看）"` : "";
           const bmAttr = blk.bookmark ? ` data-bookmark="${esc(blk.bookmark)}"` : "";
           const contentHtml = blk.html ? blk.html : (blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>");
-          return `<${tag} class="${flowCls}" data-flow="1" data-blk-id="${esc(blk.id)}"${listAttr}${olAttr}${mlAttr}${emptyAttr}${cmtAttr}${bmAttr} style="${this._textBlockStyleCss(blk)}">${contentHtml}</${tag}>`;
+          return `<${tag} class="${flowCls}" data-flow="1" data-blk-id="${esc(blk.id)}"${listAttr}${olAttr}${ulAttr}${mlAttr}${emptyAttr}${cmtAttr}${bmAttr} style="${this._textBlockStyleCss(blk)}">${contentHtml}</${tag}>`;
         }
 
         // 非文本原子块：除列表项间的内嵌插图保持编号连续外，其余块（表格/分隔线/分页符等）重置有序列表编号
         if (!(blk.type === "chart" && blk.chartType === "image")) {
-          olCounter = 0;
+          olCounters.fill(0);
         }
 
         // 2. 非文本原子嵌入对象（可视化控件 / 嵌入报表 / 表格 / KPI / 条码 / 封面 / 目录 / 分页符 / 签批栏）
         const selCls = blk.id === this.selectedBlockId ? "selected" : "";
-        const actions = `<div class="doc-blk-actions">
+        const hasDragBar = ["report", "chart", "textbox", "shape"].includes(blk.type);
+        const inlineBarActs = `<span class="widget-drag-bar-acts">
+          <button type="button" class="btn btn-xs" data-blk-act="up" data-idx="${idx}" title="上移">↑</button>
+          <button type="button" class="btn btn-xs" data-blk-act="down" data-idx="${idx}" title="下移">↓</button>
+          <button type="button" class="btn btn-xs" data-blk-act="dup" data-idx="${idx}" title="复制">⧉</button>
+          <button type="button" class="btn btn-xs btn-danger" data-blk-act="del" data-idx="${idx}" title="删除">✕</button>
+        </span>`;
+        const actions = hasDragBar
+          ? ""
+          : `<div class="doc-blk-actions">
           <button type="button" class="btn btn-xs" data-blk-act="up" data-idx="${idx}" title="上移">↑</button>
           <button type="button" class="btn btn-xs" data-blk-act="down" data-idx="${idx}" title="下移">↓</button>
           <button type="button" class="btn btn-xs" data-blk-act="dup" data-idx="${idx}" title="复制">⧉</button>
@@ -4564,22 +4721,25 @@ export class DocDesigner {
         } else if (blk.type === "report") {
           const rptMeta = this.reports.find((r) => r.id === Number(blk.reportId) || (blk.reportCode && r.code === blk.reportCode));
           const boxCfg = this._computeWordBlockBox(blk);
-          wrapExtraCls = boxCfg.cls;
+          wrapExtraCls = `${boxCfg.cls} is-single-frame-block`;
           wrapExtraStyle = boxCfg.style;
           const isFloat = boxCfg.mode === "float_front" || boxCfg.mode === "float_back";
           const hCss = Number(blk.height || 0) > 0 ? `height:${Number(blk.height)}px;overflow:auto;` : "overflow-x:auto;";
-          inner = `<div class="doc-chart-placeholder" style="padding:0;overflow:visible;border:${isFloat ? "none" : "1px solid var(--border-color)"};">
+          inner = `<div class="doc-chart-placeholder" style="padding:0;overflow:visible;">
             <div class="widget-drag-bar" data-doc-wdrag="${idx}" style="cursor:${isFloat ? "move" : "default"};">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(blk.title || rptMeta?.name || "嵌入报表")} <span class="badge badge-ok">REPORT</span></span>
-              ${this._renderWordLayoutMenu(blk, idx)}
+              <span class="widget-drag-bar-title">${esc(blk.title || rptMeta?.name || "嵌入报表")} <span class="badge badge-ok">REPORT</span></span>
+              <span class="widget-drag-bar-right">${this._renderWordLayoutMenu(blk, idx)}${inlineBarActs}</span>
             </div>
             <div class="doc-live-report" data-live-report="${idx}" style="padding:6px;${hCss}"><span style="font-size:11px;color:var(--text-tertiary);">正在加载报表实时预览...</span></div>
-            <div class="widget-resize-handle" data-doc-wresize="${idx}" title="拖拽调节大小"></div>
+            <div class="widget-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" title="拖拽调节宽度"></div>
+            <div class="widget-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" title="拖拽调节高度"></div>
+            <div class="widget-resize-handle" data-doc-wresize="${idx}" data-resize-axis="se" title="拖拽调节大小"></div>
           </div>`;
         } else if (blk.type === "chart") {
           const wType = blk.chartType === "donut" ? "pie" : blk.chartType || "bar";
+          const isImg = wType === "image";
           const boxCfg = this._computeWordBlockBox(blk);
-          wrapExtraCls = boxCfg.cls;
+          wrapExtraCls = `${boxCfg.cls} is-single-frame-block${isImg ? " is-image-block" : ""}`;
           wrapExtraStyle = boxCfg.style;
           const isFloat = boxCfg.mode === "float_front" || boxCfg.mode === "float_back";
           const hPx = Number(blk.height || 220);
@@ -4587,39 +4747,59 @@ export class DocDesigner {
           const rotCss = rotDeg ? `transform:rotate(${rotDeg}deg);` : "";
           figCounter++;
           const capHtml = blk.autoCaption ? `<div class="doc-caption-line">图 ${figCounter} · ${esc(blk.title || "")}</div>` : "";
-          inner = `<div class="doc-chart-placeholder" style="padding:0;overflow:visible;border:${isFloat ? "none" : "1px solid var(--border-color)"};">
+          inner = `<div class="doc-chart-placeholder" style="padding:0;overflow:visible;">
             <div class="widget-drag-bar" data-doc-wdrag="${idx}" style="cursor:${isFloat ? "move" : "default"};">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(blk.title || "可视化控件")} <span class="badge badge-accent">${esc(wType.toUpperCase())}</span></span>
-              ${this._renderWordLayoutMenu(blk, idx)}
+              <span class="widget-drag-bar-title">${esc(blk.title || "可视化控件")} <span class="badge badge-accent">${esc(wType.toUpperCase())}</span></span>
+              <span class="widget-drag-bar-right">${this._renderWordLayoutMenu(blk, idx)}${inlineBarActs}</span>
             </div>
-            <div class="doc-live-widget" data-live-widget="${idx}" style="width:100%;height:${hPx}px;position:relative;padding:4px;overflow:hidden;${rotCss}"></div>
+            <div class="doc-live-widget" data-live-widget="${idx}" style="width:100%;height:${hPx}px;position:relative;padding:${isImg ? "0" : "4px"};overflow:hidden;${rotCss}"></div>
             ${capHtml}
-            <div class="widget-resize-handle" data-doc-wresize="${idx}" title="拖拽调节控件大小"></div>
+            <div class="widget-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" title="拖拽调节宽度"></div>
+            <div class="widget-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" title="拖拽调节高度"></div>
+            <div class="widget-resize-handle" data-doc-wresize="${idx}" data-resize-axis="se" title="拖拽调节控件大小"></div>
           </div>`;
         } else if (blk.type === "textbox") {
           const boxCfg = this._computeWordBlockBox(blk);
-          wrapExtraCls = boxCfg.cls;
-          wrapExtraStyle = boxCfg.style;
           const isFloat = boxCfg.mode === "float_front" || boxCfg.mode === "float_back";
+          const isWrap = boxCfg.mode === "wrap_left" || boxCfg.mode === "wrap_right";
           const wPx = Number(blk.w || 320);
           const hPx = Number(blk.height || 84);
+          wrapExtraCls = `${boxCfg.cls} is-textbox-block`;
+          if (isFloat) {
+            wrapExtraStyle = `left:${Number(blk.x ?? 36)}px;top:${Number(blk.y ?? 80)}px;width:${wPx}px;padding:0;`;
+          } else if (isWrap) {
+            wrapExtraStyle = `width:${wPx}px;max-width:100%;padding:0;`;
+          } else {
+            const alignMargin = blk.align === "center" ? "0 auto" : blk.align === "right" ? "0 0 0 auto" : "0";
+            wrapExtraStyle = `width:${wPx}px;max-width:100%;margin:${alignMargin};padding:0;`;
+          }
           const bdr = `${Number(blk.borderWidth ?? 1.5)}px ${blk.borderStyle || "solid"} ${blk.borderColor || "#2563EB"}`;
-          inner = `<div class="doc-textbox-card" style="position:relative;width:${isFloat ? "100%" : `${wPx}px`};max-width:100%;min-height:${hPx}px;background:${blk.bg || "#F8FAFC"};border:${bdr};color:${blk.color || "#0F172A"};text-align:${blk.align || "left"};margin:${!isFloat && blk.align === "center" ? "0 auto" : !isFloat && blk.align === "right" ? "0 0 0 auto" : "0"};padding:0;">
-            <div class="widget-drag-bar" data-doc-wdrag="${idx}" style="cursor:${isFloat ? "move" : "default"};padding:1px 6px;font-size:10.5px;">
-              <span>文本框</span>
-              ${this._renderWordLayoutMenu(blk, idx)}
+          inner = `<div class="doc-textbox-card" style="position:relative;width:100%;min-height:${hPx}px;background:${blk.bg || "#F8FAFC"};border:${bdr};color:${blk.color || "#0F172A"};text-align:${blk.align || "left"};padding:0;">
+            <div class="widget-drag-bar" data-doc-wdrag="${idx}" style="cursor:${isFloat ? "move" : "default"};padding:2px 6px;font-size:10.5px;">
+              <span class="widget-drag-bar-title">文本框</span>
+              <span class="widget-drag-bar-right">${this._renderWordLayoutMenu(blk, idx)}${inlineBarActs}</span>
             </div>
-            <div class="doc-textbox-ed" contenteditable="true" spellcheck="false" data-edit-box="${esc(blk.id)}" style="padding:8px 10px;min-height:${Math.max(40, hPx - 24)}px;">${esc(blk.text || "").replace(/\n/g, "<br>")}</div>
-            <div class="widget-resize-handle" data-doc-wresize="${idx}" title="拖拽调节大小"></div>
+            <div class="doc-textbox-ed" contenteditable="true" spellcheck="false" data-edit-box="${esc(blk.id)}" style="padding:8px 10px;min-height:${Math.max(40, hPx - 26)}px;">${esc(blk.text || "").replace(/\n/g, "<br>")}</div>
+            <div class="widget-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" title="拖拽调节宽度"></div>
+            <div class="widget-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" title="拖拽调节高度"></div>
+            <div class="widget-resize-handle" data-doc-wresize="${idx}" data-resize-axis="se" title="拖拽调节大小"></div>
           </div>`;
         } else if (blk.type === "shape") {
           const boxCfg = this._computeWordBlockBox(blk);
-          wrapExtraCls = boxCfg.cls;
-          wrapExtraStyle = boxCfg.style;
           const isFloat = boxCfg.mode === "float_front" || boxCfg.mode === "float_back";
+          const isWrap = boxCfg.mode === "wrap_left" || boxCfg.mode === "wrap_right";
           const sMeta = getShapeMeta(blk.shapeType || "rect");
           const wPx = Number(blk.w || sMeta.defW || 180);
           const hPx = Number(blk.height || sMeta.defH || 76);
+          wrapExtraCls = `${boxCfg.cls} is-single-frame-block`;
+          if (isFloat) {
+            wrapExtraStyle = `left:${Number(blk.x ?? 36)}px;top:${Number(blk.y ?? 80)}px;width:${wPx}px;padding:0;`;
+          } else if (isWrap) {
+            wrapExtraStyle = `width:${wPx}px;max-width:100%;padding:0;`;
+          } else {
+            const alignMargin = blk.align === "center" ? "0 auto" : blk.align === "right" ? "0 0 0 auto" : "0";
+            wrapExtraStyle = `width:${wPx}px;max-width:100%;margin:${alignMargin};padding:0;`;
+          }
           const svgHtml = renderDocShapeSvg({
             shapeType: sMeta.id,
             w: wPx,
@@ -4633,16 +4813,18 @@ export class DocDesigner {
             fontSize: blk.fontSize || 13,
             showText: false,
           });
-          inner = `<div style="position:relative;width:${isFloat ? "100%" : `${wPx}px`};max-width:100%;margin:${!isFloat && blk.align === "center" ? "0 auto" : !isFloat && blk.align === "right" ? "0 0 0 auto" : "0"};">
+          inner = `<div style="position:relative;width:100%;">
             <div class="widget-drag-bar" data-doc-wdrag="${idx}" style="cursor:${isFloat ? "move" : "default"};padding:1px 6px;font-size:10.5px;">
-              <span>${esc(sMeta.name)}</span>
-              ${this._renderWordLayoutMenu(blk, idx)}
+              <span class="widget-drag-bar-title">${esc(sMeta.name)}</span>
+              <span class="widget-drag-bar-right">${this._renderWordLayoutMenu(blk, idx)}${inlineBarActs}</span>
             </div>
             <div class="doc-shape-card" style="width:100%;height:${hPx}px;">
               ${svgHtml}
               ${!sMeta.lineOnly ? `<div class="doc-shape-lbl" contenteditable="true" spellcheck="false" data-edit-box="${esc(blk.id)}" style="color:${blk.color || "#1E3A8A"};font-size:${blk.fontSize || 13}px;">${esc(blk.text || "")}</div>` : ""}
             </div>
-            <div class="widget-resize-handle" data-doc-wresize="${idx}" title="拖拽调节大小"></div>
+            <div class="widget-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" title="拖拽调节宽度"></div>
+            <div class="widget-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" title="拖拽调节高度"></div>
+            <div class="widget-resize-handle" data-doc-wresize="${idx}" data-resize-axis="se" title="拖拽调节大小"></div>
           </div>`;
         } else if (blk.type === "wordart") {
           const waSz = Number(blk.fontSize || 30);
@@ -4726,7 +4908,9 @@ export class DocDesigner {
             : "可视化控件");
         return `
           <div class="doc-fb-frame ${isSel}" data-fb-frame="${idx}" data-blk-id="${esc(blk.id)}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;">
-            <div class="doc-fb-resize" data-doc-wresize="${idx}" data-fb-blk="${esc(blk.id)}" title="拖拽调节大小"></div>
+            <div class="doc-fb-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" data-fb-blk="${esc(blk.id)}" title="拖拽调节宽度"></div>
+            <div class="doc-fb-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" data-fb-blk="${esc(blk.id)}" title="拖拽调节高度"></div>
+            <div class="doc-fb-resize" data-doc-wresize="${idx}" data-resize-axis="se" data-fb-blk="${esc(blk.id)}" title="拖拽调节大小"></div>
           </div>
           <div class="doc-fb-handle ${isSel}" data-fb-handle="${idx}" data-doc-wdrag="${idx}" data-blk-id="${esc(blk.id)}" style="left:${x}px;top:${Math.max(0, y - 24)}px;width:${w}px;" title="拖动移动沉底对象，点击切换环绕模式">
             <span class="doc-fb-title"><span class="doc-fb-tag">衬底</span><span>${esc(label)}</span></span>
@@ -4738,13 +4922,15 @@ export class DocDesigner {
       })
       .join("");
 
+    const geo = this._getLayoutGeometry(pg);
     stage.innerHTML = `
       ${lockBanner}${drawBanner}
-      <div class="doc-pages-stage ${isLand ? "landscape" : ""} ${hasBackWidget ? "has-back-widget" : ""} ${editingHf ? "editing-hf" : ""}" style="width:${m.wPx}px;${zoomCss}">
+      <div class="doc-pages-stage ${isLand ? "landscape" : ""} ${hasBackWidget ? "has-back-widget" : ""} ${editingHf ? "editing-hf" : ""} ${this.compactPages ? "is-compact-pages" : ""}" style="width:${m.wPx}px;${zoomCss}">
         <div class="doc-pages-backdrop">${this._buildPageBackdropHtml(initPages, pg, m, editingHf)}</div>
-        <div class="doc-paper-body doc-word-surface doc-paged-surface ${colsCls} ${dirCls}" ${bodyEditableAttr} spellcheck="false" style="top:${m.padTopPx}px;left:${m.padLeftPx}px;right:${m.padRightPx}px;">${blocksHtml}</div>
-        ${floatBackOverlayHtml ? `<div class="doc-float-back-layer" style="top:${m.padTopPx}px;left:${m.padLeftPx}px;right:${m.padRightPx}px;">${floatBackOverlayHtml}</div>` : ""}
-        ${this.drawingShapeType ? `<div class="doc-shape-draw-layer" id="docShapeDrawLayer" style="top:${m.padTopPx}px;left:${m.padLeftPx}px;right:${m.padRightPx}px;"></div>` : ""}
+        <div class="doc-paper-body doc-word-surface doc-paged-surface ${colsCls} ${dirCls}" ${bodyEditableAttr} spellcheck="false" style="top:${geo.padTop}px;left:${m.padLeftPx}px;right:${m.padRightPx}px;">${blocksHtml}</div>
+        <div class="doc-page-gaps-layer">${this._buildPageGapOverlaysHtml(initPages, pg)}</div>
+        ${floatBackOverlayHtml ? `<div class="doc-float-back-layer" style="top:${geo.padTop}px;left:${m.padLeftPx}px;right:${m.padRightPx}px;">${floatBackOverlayHtml}</div>` : ""}
+        ${this.drawingShapeType ? `<div class="doc-shape-draw-layer" id="docShapeDrawLayer" style="top:${geo.padTop}px;left:${m.padLeftPx}px;right:${m.padRightPx}px;"></div>` : ""}
       </div>`;
 
     document.getElementById("btnUnlockBanner")?.addEventListener("click", () => {
@@ -5000,6 +5186,12 @@ export class DocDesigner {
         this._handleDocRichPaste(e.clipboardData);
       });
 
+      surface.addEventListener("mousedown", (e) => {
+        if (!e.target.closest(".doc-atom-block")) {
+          stage.querySelectorAll(".doc-atom-block.selected, .doc-fb-handle.selected, .doc-fb-frame.selected").forEach((n) => n.classList.remove("selected"));
+        }
+      });
+
       surface.addEventListener("keydown", (e) => {
         if (e.target !== surface && e.target.closest?.('[data-atom="1"]')) return;
         if (e.isComposing || e.keyCode === 229) return;
@@ -5017,11 +5209,16 @@ export class DocDesigner {
           this._deleteDocSelectedScope({ isAll: true });
           return;
         }
+
+        // 选中任意非文本原子对象（图片/图表/报表/形状/文本框/表格等）时按 Delete/Backspace 一键删除
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
+          if (this._tryDeleteSelectedAtomOnKey(e)) return;
+        }
         if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
           this._clearSelectAll();
         }
 
-        // 1. Tab / Shift+Tab（对齐 Word：跨段/段首/Shift+Tab 增减段落缩进；段中插入制表空格，绝不跳焦）
+        // 1. Tab / Shift+Tab（对齐 Word：列表项行头或选中多行按 Tab 降级为下一级编号并随动缩进，Shift+Tab 向上提级；段中插入制表空格，绝不跳焦）
         if (e.key === "Tab") {
           e.preventDefault();
           const rng = this._getActiveRangeInSurface();
@@ -5031,6 +5228,15 @@ export class DocDesigner {
             nodes.length > 1 ||
             (nodes.length === 1 && rng && rng.collapsed && this._isCaretAtStartOf(nodes[0], rng));
           if (isBlockIndent && nodes.length) {
+            // 若在 0 级空列表项按 Shift+Tab，直接退出列表；其余执行逐级升降缩进并即时重算多级编号
+            if (e.shiftKey && nodes.length === 1 && nodes[0].dataset.list) {
+              const curBlk = this.config.blocks.find((b) => b.id === nodes[0].dataset.blkId);
+              if (curBlk && Number(curBlk.indent || 0) === 0 && !this._extractCleanText(nodes[0]).trim()) {
+                this._applyStyleToSelected({ listType: "" });
+                this._refreshMultilevelNumbers(surface);
+                return;
+              }
+            }
             this._applyStyleToSelected({ indentDelta: e.shiftKey ? -1 : 1 });
             this._refreshMultilevelNumbers(surface);
           } else {
@@ -5042,16 +5248,21 @@ export class DocDesigner {
           return;
         }
 
-        // 2. Enter（对齐 Word：Shift+Enter 段内软换行；标题末尾 Enter 自动切回正文 <p>；空列表项 Enter 退出列表；普通段落原生精准拆段）
+        // 2. Enter（对齐 Word：Shift+Enter 段内软换行；空子列表项先向上提级，0 级空列表项退出列表；标题末尾 Enter 自动切回正文 <p>）
         if (e.key === "Enter" && !e.shiftKey) {
           const rng = this._getActiveRangeInSurface();
           const curFlow = this._findFlowNode(rng?.startContainer, surface);
           if (curFlow && rng && rng.collapsed) {
             const curTxt = this._extractCleanText(curFlow).trim();
-            // 空列表项按回车自动退出项目符号/编号列表
             if (curFlow.dataset.list && !curTxt) {
               e.preventDefault();
-              this._applyStyleToSelected({ listType: "" });
+              const curBlk = this.config.blocks.find((b) => b.id === curFlow.dataset.blkId);
+              if (curBlk && Number(curBlk.indent || 0) > 0) {
+                this._applyStyleToSelected({ indentDelta: -1 });
+                this._refreshMultilevelNumbers(surface);
+              } else {
+                this._applyStyleToSelected({ listType: "" });
+              }
               return;
             }
             // 标题（H1/H2/H3/H4）末尾按回车自动新建干净正文 <p>
@@ -5085,17 +5296,22 @@ export class DocDesigner {
           return;
         }
 
-        // 3. Backspace（对齐 Word：段首优先退列表、退缩进，其余原生跨段无缝合并）
+        // 3. Backspace（对齐 Word：子列表项行头优先向上提级，0 级列表项行头退出列表，其余原生跨段无缝合并）
         if (e.key === "Backspace") {
           const rng = this._getActiveRangeInSurface();
           const curFlow = this._findFlowNode(rng?.startContainer, surface);
           if (curFlow && rng && rng.collapsed && this._isCaretAtStartOf(curFlow, rng)) {
+            const curBlk = this.config.blocks.find((b) => b.id === curFlow.dataset.blkId);
             if (curFlow.dataset.list) {
               e.preventDefault();
-              this._applyStyleToSelected({ listType: "" });
+              if (curBlk && Number(curBlk.indent || 0) > 0) {
+                this._applyStyleToSelected({ indentDelta: -1 });
+                this._refreshMultilevelNumbers(surface);
+              } else {
+                this._applyStyleToSelected({ listType: "" });
+              }
               return;
             }
-            const curBlk = this.config.blocks.find((b) => b.id === curFlow.dataset.blkId);
             if (curBlk && Number(curBlk.indent || 0) > 0) {
               e.preventDefault();
               this._applyStyleToSelected({ indentDelta: -1 });
@@ -5157,9 +5373,27 @@ export class DocDesigner {
 
     this._updateStatusBar();
     this._renderRuler();
-    // 纸面实时渲染大屏可视化控件与嵌入报表，并在首帧与异步加载后自动按物理页高分页
+    // 纸面实时渲染大屏可视化控件与嵌入报表，并在首帧、图片异步加载及控件挂载后自动按物理页高分页
     this._reflowPagination(true);
-    this._mountLiveWidgetsAndReports(stage).then(() => this._schedulePaginationReflow());
+    this._bindStageImageReflow(stage);
+    this._mountLiveWidgetsAndReports(stage).then(() => {
+      this._bindStageImageReflow(stage);
+      this._schedulePaginationReflow();
+    });
+  }
+
+  /** 监听纸面内所有异步加载图片：图片解码撑开真实高度后立即重排分页，防止后续段落被挤进页脚或下一页页眉 */
+  _bindStageImageReflow(stage) {
+    if (!stage) return;
+    stage.querySelectorAll(".doc-paged-surface img").forEach((img) => {
+      if (img.dataset.reflowBound === "1") return;
+      img.dataset.reflowBound = "1";
+      if (!img.complete) {
+        const onDone = () => this._schedulePaginationReflow();
+        img.addEventListener("load", onDone, { once: true });
+        img.addEventListener("error", onDone, { once: true });
+      }
+    });
   }
 
   /** 绑定静态表格单元格直编（隔离外层 surface 事件、支持 Tab 跳转格与插删行列） */
@@ -5514,8 +5748,77 @@ export class DocDesigner {
     });
   }
 
+  /** 计算当前显示模式（分割分页 / 合并连页）下的纸张几何参数，确保正文严守页眉/页脚安全边界 */
+  _getLayoutGeometry(pg) {
+    const m = this._resolvePageMetrics(pg);
+    const editingHf = Boolean(this.hfEditMode);
+    // 页眉顶边距纸边 hdrTopGapPx，自身高约 28px，再留 10px 呼吸留白 => 顶部正文起点至少为 hdrTopGapPx + 38px
+    // 页脚底边距纸边 ftrBottomGapPx，自身高约 28px，再留 10px 呼吸留白 => 底部正文止点距纸底至少 ftrBottomGapPx + 38px
+    const showHeaderArea = Boolean(pg?.showHeader || editingHf);
+    const showFooterArea = Boolean(pg?.showFooter || editingHf);
+    const safeTop = showHeaderArea ? Math.max(m.padTopPx, m.hdrTopGapPx + 38) : m.padTopPx;
+    const safeBottom = showFooterArea ? Math.max(m.padBottomPx, m.ftrBottomGapPx + 38) : m.padBottomPx;
+    const bodyH = Math.max(140, m.minHPx - safeTop - safeBottom);
+    if (this.compactPages && !editingHf) {
+      const padTop = 6;
+      const padBottom = 6;
+      const pageH = bodyH + padTop + padBottom;
+      return {
+        m,
+        bodyH,
+        pageH,
+        pageGap: 0,
+        stride: pageH,
+        padTop,
+        padBottom,
+        sheetPadTop: padTop,
+        sheetPadBottom: padBottom,
+      };
+    }
+    const pageH = m.minHPx;
+    const pageGap = 20;
+    return {
+      m,
+      bodyH,
+      pageH,
+      pageGap,
+      stride: pageH + pageGap,
+      padTop: safeTop,
+      padBottom: safeBottom,
+      sheetPadTop: m.padTopPx,
+      sheetPadBottom: m.padBottomPx,
+    };
+  }
+
+  /** 双击两页纸之间的空白缝隙：在“合并连页显示（隐藏空白）”与“分割显示（显示空白）”间切换 */
+  _toggleCompactPages() {
+    const stage = document.getElementById("docStageViewport");
+    const prevScroll = stage ? stage.scrollTop : 0;
+    this.compactPages = !this.compactPages;
+    if (this.compactPages && this.hfEditMode) {
+      this._exitHfEditMode();
+    }
+    const pagesStage = stage?.querySelector(".doc-pages-stage");
+    if (pagesStage && this.config) {
+      const geo = this._getLayoutGeometry(this.config.page);
+      pagesStage.classList.toggle("is-compact-pages", this.compactPages);
+      const surface = pagesStage.querySelector(".doc-paged-surface");
+      if (surface) surface.style.top = `${geo.padTop}px`;
+      const fbLayer = pagesStage.querySelector(".doc-float-back-layer");
+      if (fbLayer) fbLayer.style.top = `${geo.padTop}px`;
+      const drawLayer = pagesStage.querySelector(".doc-shape-draw-layer");
+      if (drawLayer) drawLayer.style.top = `${geo.padTop}px`;
+      this._reflowPagination(true);
+    } else {
+      this.renderStage();
+    }
+    if (stage) stage.scrollTop = Math.max(0, prevScroll);
+    showToast(this.compactPages ? "已合并页面显示（双击分页线恢复分割）" : "已分割页面显示（双击页间缝隙合并）", "info");
+  }
+
   /** 生成 N 张严格按物理高度渲染的独立纸张背景 HTML（每页独立水印、页眉、页脚与动态页码 &P/&N） */
   _buildPageBackdropHtml(totalPages, pg, m, editingHf) {
+    const geo = this._getLayoutGeometry(pg);
     const startNo = Math.max(1, Number(pg.pageNumberStart || 1));
     const hdrDisplayRight = pg.headerRight || (!pg.headerLeft && !pg.headerCenter && !pg.headerText ? (this.currentDoc?.name || "") : "");
     const hfEditableAttr = editingHf ? 'contenteditable="true" spellcheck="false"' : "";
@@ -5523,10 +5826,12 @@ export class DocDesigner {
     const ftrCss = `font-size:${Number(pg.footerFontSize || 11)}px;color:${esc(pg.footerColor || "var(--text-tertiary)")};margin-bottom:-${Math.max(0, m.padBottomPx - m.ftrBottomGapPx)}px;`;
     const wmHtml = pg.watermarkText ? `<div class="doc-paper-wm"><span>${esc(pg.watermarkText)}</span></div>` : "";
     const bgCss = pg.pageBg ? `background:${pg.pageBg};` : "";
-    const sheetStyle = `width:${m.wPx}px;height:${m.minHPx}px;padding:${m.padTopPx}px ${m.padRightPx}px ${m.padBottomPx}px ${m.padLeftPx}px;${bgCss}`;
+    const sheetStyle = `width:${m.wPx}px;height:${geo.pageH}px;padding:${geo.sheetPadTop}px ${m.padRightPx}px ${geo.sheetPadBottom}px ${m.padLeftPx}px;${bgCss}`;
+    const gapTip = this.compactPages ? "双击显示空白（分割页面）" : "双击隐藏空白（合并页面）";
 
     const sheets = [];
-    for (let pi = 0; pi < Math.max(1, totalPages); pi++) {
+    const total = Math.max(1, totalPages);
+    for (let pi = 0; pi < total; pi++) {
       const curNo = startNo + pi;
       const fmtSlot = (raw) => {
         const s = String(raw || "");
@@ -5577,8 +5882,34 @@ export class DocDesigner {
     return sheets.join("");
   }
 
-  /** 为多页纸张背景上的全部页眉/页脚绑定双击直编与多页实时同步 */
+  /** 生成位于顶层（z-index: 35，高于正文层）的页间双击切换热区，支持双击两页中间任意位置合并/分割显示 */
+  _buildPageGapOverlaysHtml(totalPages, pg) {
+    const total = Math.max(1, totalPages);
+    if (total <= 1) return "";
+    const geo = this._getLayoutGeometry(pg);
+    const gapTip = this.compactPages ? "双击显示空白（分割页面）" : "双击隐藏空白（合并页面）";
+    const items = [];
+    for (let pi = 0; pi < total - 1; pi++) {
+      const gapTop = this.compactPages
+        ? (pi + 1) * geo.pageH - 5
+        : (pi + 1) * geo.pageH + pi * geo.pageGap;
+      const gapH = this.compactPages ? 10 : geo.pageGap;
+      items.push(
+        `<div class="doc-page-gap-toggle" data-gap-after="${pi}" data-tip="${gapTip}" title="${gapTip}" style="top:${gapTop}px;height:${gapH}px;"></div>`
+      );
+    }
+    return items.join("");
+  }
+
+  /** 为多页纸张背景上的页间缝隙与全部页眉/页脚绑定双击交互与多页实时同步 */
   _bindPageBackdropHfEvents(stage, editingHf) {
+    stage.querySelectorAll(".doc-page-gap-toggle").forEach((gapEl) => {
+      gapEl.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._toggleCompactPages();
+      });
+    });
     stage.querySelectorAll(".doc-hf-zone").forEach((zEl) => {
       zEl.addEventListener("dblclick", (ev) => {
         ev.stopPropagation();
@@ -5621,8 +5952,7 @@ export class DocDesigner {
   /** 根据块元素当前纵向坐标实时更新底栏所在页码 */
   _updateCurrentPageFromEl(el) {
     if (!el || !this.config) return;
-    const m = this._resolvePageMetrics(this.config.page);
-    const stride = m.minHPx + 20;
+    const { stride } = this._getLayoutGeometry(this.config.page);
     const nextPg = Math.min(Math.max(1, this._totalPages || 1), Math.max(1, Math.floor((el.offsetTop || 0) / stride) + 1));
     if (nextPg !== this._currentPageNum) {
       this._currentPageNum = nextPg;
@@ -5647,12 +5977,15 @@ export class DocDesigner {
     if (!pagesStage || !backdrop || !surface || !this.config) return;
 
     const pg = this.config.page;
-    const m = this._resolvePageMetrics(pg);
-    const pageH = m.minHPx;
-    const pageGap = 20;
-    const stride = pageH + pageGap;
-    const bodyH = Math.max(140, pageH - m.padTopPx - m.padBottomPx);
+    const { m, bodyH, pageH, pageGap, stride, padTop } = this._getLayoutGeometry(pg);
     const blkTypeMap = new Map((this.config.blocks || []).map((b) => [b.id, b.type]));
+
+    // 0. 同步正文容器及顶层浮层起点，确保页眉显隐/编辑态切换后始终避开页眉安全区
+    surface.style.top = `${padTop}px`;
+    const fbLayer = pagesStage.querySelector(".doc-float-back-layer");
+    if (fbLayer) fbLayer.style.top = `${padTop}px`;
+    const drawLayer = pagesStage.querySelector(".doc-shape-draw-layer");
+    if (drawLayer) drawLayer.style.top = `${padTop}px`;
 
     // 1. 清除上次分页附加的 margin-top 补偿
     const children = [...surface.children];
@@ -5663,7 +5996,23 @@ export class DocDesigner {
       }
     });
 
-    // 2. 逐块测量自然高度：超出本页版心底线或遇到分页符/封面时，精准推挤到下一页第一行
+    // 闭环推挤工具：叠加原 margin-top 并二次回读 offsetTop 补齐外边距塌陷残差，保证元素精准落于 targetTop
+    const pushToTop = (el, targetTop) => {
+      const curTop = el.offsetTop;
+      const need = targetTop - curTop;
+      if (need <= 0.5) return;
+      const baseMt = parseFloat(window.getComputedStyle(el).marginTop) || 0;
+      let nextMt = Math.ceil(baseMt + need);
+      el.style.marginTop = `${nextMt}px`;
+      el.dataset.pgPush = "1";
+      const residual = targetTop - el.offsetTop;
+      if (residual > 0.5) {
+        nextMt = Math.ceil(nextMt + residual);
+        el.style.marginTop = `${nextMt}px`;
+      }
+    };
+
+    // 2. 逐块测量自然高度：超出本页版心底线、落入页眉禁区或遇到分页符/封面时，精准推挤到下一页正文第一行
     let pageIdx = 0;
     let countOnPage = 0;
     let forceBreakBeforeNext = false;
@@ -5678,38 +6027,34 @@ export class DocDesigner {
         pageIdx++;
         countOnPage = 0;
         forceBreakBeforeNext = false;
-        const naturalTop = el.offsetTop;
-        const targetTop = pageIdx * stride;
-        const pushPx = Math.max(0, targetTop - naturalTop);
-        if (pushPx > 0) {
-          el.style.marginTop = `${pushPx}px`;
-          el.dataset.pgPush = "1";
-        }
+        pushToTop(el, pageIdx * stride);
+      }
+
+      // 保护：若前一块跨页/超界推进了 pageIdx，导致当前块起点落在上一页页脚、页缝或本页页眉禁区，强制推齐至本页正文顶线
+      const pageStart = pageIdx * stride;
+      if (el.offsetTop < pageStart - 0.5) {
+        pushToTop(el, pageStart);
+        countOnPage = 0;
       }
 
       const elTop = el.offsetTop;
       const elH = el.offsetHeight || 22;
       const pageBottom = pageIdx * stride + bodyH;
 
-      // 超出当前页物理高度限制（且非该页首个块）-> 自动顺滑翻到下一页顶部编辑
-      if (countOnPage > 0 && elTop + elH > pageBottom + 1) {
+      // 超出当前页物理版心底线（且非该页首个块）-> 自动顺滑推到下一页正文第一行，严禁压入页脚或下一页页眉
+      if (countOnPage > 0 && elTop + elH > pageBottom + 0.5) {
         pageIdx++;
         countOnPage = 0;
-        const targetTop = pageIdx * stride;
-        const pushPx = Math.max(0, targetTop - elTop);
-        if (pushPx > 0) {
-          el.style.marginTop = `${pushPx}px`;
-          el.dataset.pgPush = "1";
-        }
+        pushToTop(el, pageIdx * stride);
       }
 
       if (bid && bid === this.selectedBlockId) {
         curSelPage = pageIdx + 1;
       }
 
-      // 若单个超高元素本身跨越多页，自动推进 pageIdx 到其底边实际所在页
+      // 若单个超高元素本身跨越多页，推进 pageIdx 到其底边实际所在页（下个块将由上方 pageStart 保护精准避开页眉）
       const afterBottom = el.offsetTop + (el.offsetHeight || 22);
-      while (afterBottom > pageIdx * stride + bodyH + 1) {
+      while (afterBottom > pageIdx * stride + bodyH + 0.5) {
         pageIdx++;
       }
       countOnPage++;
@@ -5734,8 +6079,10 @@ export class DocDesigner {
     this._totalPages = totalPages;
     this._currentPageNum = Math.min(totalPages, Math.max(1, curSelPage));
 
-    if (forceRebuildBackdrop || backdrop.children.length !== totalPages || prevTotal !== totalPages) {
+    if (forceRebuildBackdrop || backdrop.querySelectorAll(".doc-page-sheet").length !== totalPages || prevTotal !== totalPages) {
       backdrop.innerHTML = this._buildPageBackdropHtml(totalPages, pg, m, Boolean(this.hfEditMode));
+      const gapsLayer = pagesStage.querySelector(".doc-page-gaps-layer");
+      if (gapsLayer) gapsLayer.innerHTML = this._buildPageGapOverlaysHtml(totalPages, pg);
       this._bindPageBackdropHfEvents(stage, Boolean(this.hfEditMode));
     }
     // 当打字或回车把当前编辑段自动推入下一页时，温和滚动使光标保持在可视区
@@ -5853,6 +6200,55 @@ export class DocDesigner {
     if (!paper) return;
     const zoom = this.zoom || 1;
 
+    // 0. 点击文档内任意原子对象（图片/图表/报表/形状/文本框/表格/KPI等）任意位置即刻选中并浮现操作栏；浮于上方对象可直接整卡拖动移动
+    stage.querySelectorAll(".doc-word-surface > .doc-atom-block[data-blk-id]").forEach((card) => {
+      card.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        const bid = card.dataset.blkId;
+        const blk = (this.config?.blocks || []).find((b) => b.id === bid);
+        if (!blk) return;
+        this._selectDocBlockVisual(stage, blk.id);
+        // 若点在按钮、浮窗、缩放手柄、顶栏或可编辑输入区，则交由其自身处理
+        if (
+          e.target.closest("button") ||
+          e.target.closest(".word-layout-popover") ||
+          e.target.closest("[data-doc-wresize]") ||
+          e.target.closest("[data-doc-wdrag]") ||
+          e.target.closest('[contenteditable="true"]')
+        ) {
+          return;
+        }
+        if (blk.layoutMode !== "float_front") return;
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const origX = Number(blk.x ?? 36);
+        const origY = Number(blk.y ?? 80);
+        let moved = false;
+        const onMove = (mv) => {
+          if (!moved) {
+            if (Math.hypot(mv.clientX - startX, mv.clientY - startY) < 3) return;
+            moved = true;
+            this._pushUndo();
+          }
+          const nx = Math.max(0, Math.round(origX + (mv.clientX - startX) / zoom));
+          const ny = Math.max(0, Math.round(origY + (mv.clientY - startY) / zoom));
+          blk.x = nx;
+          blk.y = ny;
+          card.style.left = `${nx}px`;
+          card.style.top = `${ny}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          if (moved) this.renderProps();
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    });
+
     // 1. 浮上 / 沉下控件顶栏（含顶层独立沉底手柄 .doc-fb-handle）拖动位置
     stage.querySelectorAll("[data-doc-wdrag]").forEach((bar) => {
       bar.addEventListener("mousedown", (e) => {
@@ -5910,10 +6306,13 @@ export class DocDesigner {
       hEl.addEventListener("mouseleave", () => fEl.classList.remove("is-hover"));
     });
 
-    // 2. 全 6 种 Word 布局通用：右下角拖拽手柄实时调节宽/高（同时支持底层卡片与顶层沉底缩放手柄）
+    // 2. 全 6 种 Word 布局通用：右侧调宽 / 下侧调高 / 右下角双向拖拽（同时支持底层卡片与顶层沉底缩放手柄）
     stage.querySelectorAll("[data-doc-wresize]").forEach((handle) => {
       handle.addEventListener("mousedown", (e) => {
         const idx = Number(handle.dataset.docWresize);
+        const axis = handle.dataset.resizeAxis || "se";
+        const resizeW = axis === "e" || axis === "se";
+        const resizeH = axis === "s" || axis === "se";
         const blk = this.config?.blocks?.[idx];
         const card =
           handle.closest(".doc-block") ||
@@ -5927,21 +6326,48 @@ export class DocDesigner {
         const startX = e.clientX;
         const startY = e.clientY;
         const origW = (blk.type === "textbox" || blk.type === "shape") ? Number(blk.w || host.getBoundingClientRect().width / zoom) : card.getBoundingClientRect().width / zoom;
-        const origH = Number(blk.height || host.offsetHeight || 160);
+        const renderedH = Math.round(host.getBoundingClientRect().height / zoom);
+        const origH = blk.type === "textbox" ? Math.max(Number(blk.height || 0), renderedH || 84) : Number(blk.height || renderedH || 160);
         const maxW = Math.max(260, (paper.getBoundingClientRect().width / zoom) - 24);
         let raf = 0;
 
         const rerenderSingle = () => {
+          if (blk.type === "shape") {
+            const sMeta = getShapeMeta(blk.shapeType || "rect");
+            const curW = Math.max(80, Number(blk.w || origW));
+            const curH = Math.max(36, Number(blk.height || origH));
+            const svgHtml = renderDocShapeSvg({
+              shapeType: sMeta.id,
+              w: curW,
+              h: curH,
+              bg: blk.bg || "#EFF6FF",
+              borderColor: blk.borderColor || "#2563EB",
+              borderWidth: blk.borderWidth ?? 2,
+              borderStyle: blk.borderStyle || "solid",
+              color: blk.color || "#1E3A8A",
+              rotate: blk.rotate || 0,
+              fontSize: blk.fontSize || 13,
+              showText: false,
+            });
+            const oldSvg = host.querySelector("svg");
+            if (oldSvg) {
+              const tmp = document.createElement("div");
+              tmp.innerHTML = svgHtml;
+              if (tmp.firstElementChild) oldSvg.replaceWith(tmp.firstElementChild);
+            }
+            return;
+          }
           if (blk.type !== "chart") return;
           const dsCode = blk.datasetCode || "__empty";
           const dsObj = this._dsDataCache.get(blk.datasetCode) || { fields: [], rows: [] };
+          const wStyle = blk.chartType === "image" ? { ...(blk.style || {}), fit: blk.style?.fit || "fill" } : blk.style || {};
           renderBiWidget(
             host,
             {
               id: blk.id,
               type: blk.chartType === "donut" ? "pie" : blk.chartType || "bar",
               title: blk.title || "",
-              style: blk.style || {},
+              style: wStyle,
               dataConfig: {
                 datasetCode: dsCode,
                 xField: blk.xField || "",
@@ -5959,23 +6385,28 @@ export class DocDesigner {
         const onMove = (mv) => {
           const minW = (blk.type === "textbox" || blk.type === "shape") ? 80 : 180;
           const minH = (blk.type === "textbox" || blk.type === "shape") ? 36 : 64;
-          const nw = Math.max(minW, Math.min(Math.round(maxW), Math.round(origW + (mv.clientX - startX) / zoom)));
-          const nh = Math.max(minH, Math.min(680, Math.round(origH + (mv.clientY - startY) / zoom)));
-          blk.w = nw;
-          blk.height = nh;
+          const nw = resizeW ? Math.max(minW, Math.min(Math.round(maxW), Math.round(origW + (mv.clientX - startX) / zoom))) : origW;
+          const nh = resizeH ? Math.max(minH, Math.min(680, Math.round(origH + (mv.clientY - startY) / zoom))) : origH;
+          if (resizeW) blk.w = nw;
+          if (resizeH) blk.height = nh;
           if (blk.type === "textbox" || blk.type === "shape") {
-            const boxWrap = host.parentElement;
-            if (blk.layoutMode === "float_front" || blk.layoutMode === "float_back") card.style.width = `${nw}px`;
-            else if (boxWrap) boxWrap.style.width = `${nw}px`;
-            if (blk.type === "textbox") host.style.minHeight = `${nh}px`;
-            else host.style.height = `${nh}px`;
+            if (resizeW) card.style.width = `${nw}px`;
+            if (resizeH) {
+              if (blk.type === "textbox") {
+                host.style.minHeight = `${nh}px`;
+                const ed = host.querySelector(".doc-textbox-ed");
+                if (ed) ed.style.minHeight = `${Math.max(40, nh - 26)}px`;
+              } else {
+                host.style.height = `${nh}px`;
+              }
+            }
           } else {
-            card.style.width = `${nw}px`;
-            host.style.height = `${nh}px`;
+            if (resizeW) card.style.width = `${nw}px`;
+            if (resizeH) host.style.height = `${nh}px`;
           }
-          if (blk.type === "report") host.style.overflow = "auto";
+          if (blk.type === "report" && resizeH) host.style.overflow = "auto";
           this._syncFloatBackOverlayRects(stage);
-          if (blk.type === "chart" && !raf) {
+          if ((blk.type === "chart" || blk.type === "shape") && !raf) {
             raf = requestAnimationFrame(() => {
               raf = 0;
               rerenderSingle();
@@ -6027,11 +6458,13 @@ export class DocDesigner {
       if (!blk) return;
       const dsCode = blk.datasetCode || "__empty";
       const dsObj = this._dsDataCache.get(blk.datasetCode) || { fields: [], rows: [] };
+      const isImg = blk.chartType === "image";
+      const wStyle = isImg ? { ...(blk.style || {}), fit: blk.style?.fit || "fill" } : blk.style || {};
       const widget = {
         id: blk.id,
         type: blk.chartType === "donut" ? "pie" : blk.chartType || "bar",
         title: blk.title || "",
-        style: blk.style || {},
+        style: wStyle,
         dataConfig: {
           datasetCode: dsCode,
           xField: blk.xField || "",
@@ -6042,6 +6475,28 @@ export class DocDesigner {
         },
       };
       renderBiWidget(host, widget, { [dsCode]: dsObj }, {});
+      // 图片块加载完成后，若未手动设定宽度，按原图自然宽高比精确贴合外框宽度，彻底消除左右空白
+      if (isImg) {
+        const imgEl = host.querySelector("img");
+        const card = host.closest(".doc-atom-block");
+        const syncImgTightBox = () => {
+          if (!imgEl || !card || !imgEl.naturalWidth || !imgEl.naturalHeight) return;
+          if (!blk.w || Number(blk.w) <= 0) {
+            const surface = stage.querySelector(".doc-paged-surface");
+            const maxW = Math.max(200, (surface?.clientWidth || 640) - 4);
+            const hPx = Number(blk.height || host.offsetHeight || 220);
+            const fitW = Math.max(80, Math.min(Math.round(maxW), Math.round((hPx * imgEl.naturalWidth) / imgEl.naturalHeight)));
+            blk.w = fitW;
+            card.style.width = `${fitW}px`;
+            this._syncFloatBackOverlayRects(stage);
+            this._schedulePaginationReflow();
+          }
+        };
+        if (imgEl) {
+          if (imgEl.complete && imgEl.naturalWidth) syncImgTightBox();
+          else imgEl.addEventListener("load", syncImgTightBox, { once: true });
+        }
+      }
     });
 
     // 2. 嵌入报表实时表格预览
@@ -6237,51 +6692,6 @@ export class DocDesigner {
       const blk = this.selectedBlock;
       if (blk) parts.push(this._buildBlockPropsHtml(blk));
     }
-
-    const pg = this.config.page;
-    const paperOpts = ["A4", "A3", "A5", "B5", "Letter", "Legal", "Custom"]
-      .map((k) => `<option value="${k}" ${pg.paper === k ? "selected" : ""}>${k === "Custom" ? "自定义" : k}</option>`)
-      .join("");
-    parts.push(`
-      <div class="prop-section">
-        <div class="prop-title" style="display:flex;justify-content:space-between;align-items:center;">
-          <span>${esc(t("doc.pageProps"))}</span>
-          <button type="button" class="btn btn-xs" id="btnDpOpenPageSetup">详细设置</button>
-        </div>
-        <div class="prop-row prop-row-2">
-          <div><label>纸张</label><select class="ctrl-select" id="dpPaper">${paperOpts}</select></div>
-          <div><label>方向</label><select class="ctrl-select" id="dpOrient"><option value="portrait" ${pg.orientation === "portrait" ? "selected" : ""}>纵向</option><option value="landscape" ${pg.orientation === "landscape" ? "selected" : ""}>横向</option></select></div>
-        </div>
-        <div class="ps-grid-4" style="margin-bottom:6px;">
-          <div><label>上(mm)</label><input type="number" class="ctrl-input mono" id="dpMT" value="${pg.marginTopMm}" min="5" max="60" /></div>
-          <div><label>下</label><input type="number" class="ctrl-input mono" id="dpMB" value="${pg.marginBottomMm}" min="5" max="60" /></div>
-          <div><label>左</label><input type="number" class="ctrl-input mono" id="dpML" value="${pg.marginLeftMm}" min="5" max="60" /></div>
-          <div><label>右</label><input type="number" class="ctrl-input mono" id="dpMR" value="${pg.marginRightMm}" min="5" max="60" /></div>
-        </div>
-        <div class="toolbar-inline" style="justify-content:space-between;margin-bottom:5px;">
-          <label class="chk-pill"><input type="checkbox" id="dpShowHdr" ${pg.showHeader ? "checked" : ""} /> 页眉</label>
-          <label class="chk-pill"><input type="checkbox" id="dpShowFtr" ${pg.showFooter ? "checked" : ""} /> 页脚</label>
-          <label class="chk-pill"><input type="checkbox" id="dpDiffFirst" ${pg.differentFirstPage ? "checked" : ""} /> 首页不同</label>
-        </div>
-        <div class="prop-row"><label>页眉（左 / 中 / 右）</label>
-          <div class="ps-grid-3">
-            <input class="ctrl-input" id="dp_headerLeft" value="${esc(pg.headerLeft || "")}" placeholder="左" />
-            <input class="ctrl-input" id="dp_headerCenter" value="${esc(pg.headerCenter || "")}" placeholder="中" />
-            <input class="ctrl-input" id="dp_headerRight" value="${esc(pg.headerRight || "")}" placeholder="右" />
-          </div>
-        </div>
-        <div class="prop-row"><label>页脚（左 / 中 / 右）</label>
-          <div class="ps-grid-3">
-            <input class="ctrl-input" id="dp_footerLeft" value="${esc(pg.footerLeft || "")}" placeholder="左" />
-            <input class="ctrl-input" id="dp_footerCenter" value="${esc(pg.footerCenter || "")}" placeholder="中" />
-            <input class="ctrl-input" id="dp_footerRight" value="${esc(pg.footerRight || "")}" placeholder="右" />
-          </div>
-        </div>
-        <div class="prop-row prop-row-2">
-          <div><label>分栏</label><select class="ctrl-select" id="dpCols"><option value="1" ${pg.columns !== 2 ? "selected" : ""}>单栏</option><option value="2" ${pg.columns === 2 ? "selected" : ""}>两栏</option></select></div>
-          <div><label>水印</label><input class="ctrl-input" id="dpWatermark" value="${esc(pg.watermarkText || "")}" /></div>
-        </div>
-      </div>`);
 
     // 文档运行查询参数配置（支持文本/下拉/多选/日期/日期范围）
     const dParams = this.config.params || [];
@@ -6564,7 +6974,6 @@ export class DocDesigner {
   }
 
   _bindPropInputs(box) {
-    const pg = this.config.page;
     const bindVal = (id, fn, rerenderProps = false) => {
       const el = box.querySelector(`#${id}`);
       if (!el) return;
@@ -6575,29 +6984,6 @@ export class DocDesigner {
         if (rerenderProps) this.renderProps();
       });
     };
-
-    box.querySelector("#btnDpOpenPageSetup")?.addEventListener("click", () => this._openPageSetupModal("paper"));
-    bindVal("dpPaper", (v) => (pg.paper = v));
-    bindVal("dpOrient", (v) => (pg.orientation = v));
-    bindVal("dpMT", (v) => { pg.marginTopMm = Math.max(5, Math.min(60, Number(v) || 18)); this._syncPageLegacyStrings(pg); });
-    bindVal("dpMB", (v) => { pg.marginBottomMm = Math.max(5, Math.min(60, Number(v) || 18)); this._syncPageLegacyStrings(pg); });
-    bindVal("dpML", (v) => { pg.marginLeftMm = Math.max(5, Math.min(60, Number(v) || 18)); this._syncPageLegacyStrings(pg); });
-    bindVal("dpMR", (v) => { pg.marginRightMm = Math.max(5, Math.min(60, Number(v) || 18)); this._syncPageLegacyStrings(pg); });
-    ["headerLeft", "headerCenter", "headerRight", "footerLeft", "footerCenter", "footerRight"].forEach((k) => {
-      bindVal(`dp_${k}`, (v) => { pg[k] = v; this._syncPageLegacyStrings(pg); });
-    });
-    const bindChk = (id, key) => {
-      box.querySelector(`#${id}`)?.addEventListener("change", (e) => {
-        this._pushUndo();
-        pg[key] = e.target.checked;
-        this.renderStage();
-      });
-    };
-    bindChk("dpShowHdr", "showHeader");
-    bindChk("dpShowFtr", "showFooter");
-    bindChk("dpDiffFirst", "differentFirstPage");
-    bindVal("dpCols", (v) => (pg.columns = Number(v) === 2 ? 2 : 1));
-    bindVal("dpWatermark", (v) => (pg.watermarkText = v));
 
     // 文档查询参数增删改
     box.querySelector("#btnDpAddParam")?.addEventListener("click", () => {

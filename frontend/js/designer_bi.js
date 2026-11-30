@@ -256,10 +256,35 @@ export class BiDesigner {
       const panel = document.getElementById("view-biDesigner");
       if (!panel || !panel.classList.contains("active") || !this.dashboard) return;
       const tag = (document.activeElement && document.activeElement.tagName) || "";
-      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.activeElement?.isContentEditable) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); this.undo(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); this.redo(); }
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace") && (this.selectedWidget || this.multiSelected.size)) {
+        const targetIds = new Set();
+        if (this.multiSelected.size) this.multiSelected.forEach((id) => targetIds.add(id));
+        if (this.selectedId) targetIds.add(this.selectedId);
+        const removable = new Set(
+          this.widgets.filter((w) => targetIds.has(w.id) && !w.locked).map((w) => w.id)
+        );
+        if (!removable.size) {
+          showToast("选中组件已锁定，无法删除", "info");
+          return;
+        }
+        e.preventDefault();
+        this.snapshot();
+        const pg = this.pages[this.activePageIdx];
+        const nextList = this.widgets.filter((w) => !removable.has(w.id));
+        if (pg) {
+          pg.widgets = nextList;
+          this.dashboard.config.widgets = pg.widgets;
+        } else {
+          this.dashboard.config.widgets = nextList;
+        }
+        removable.forEach((id) => this.multiSelected.delete(id));
+        if (removable.has(this.selectedId)) this.selectedId = (nextList[0] && nextList[0].id) || null;
+        this.renderAll();
+      }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && this.selectedWidget) {
         e.preventDefault();
         this._biClipboard = JSON.parse(JSON.stringify(this.selectedWidget));
@@ -590,7 +615,8 @@ export class BiDesigner {
         const el = document.createElement("div");
         const isMulti = this.multiSelected.has(w.id);
         const frameCls = (w.style || {}).frame === "tech" ? "frame-tech" : "";
-        el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${frameCls}`;
+        const isCleanMedia = ["image", "iframe"].includes(w.type);
+        el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${frameCls} ${isCleanMedia ? "is-clean-media" : ""}`;
         el.dataset.wid = w.id;
         el.style.left = `${w.x}px`;
         el.style.top = `${w.y}px`;
@@ -611,20 +637,57 @@ export class BiDesigner {
           this._showBiContextMenu(e.clientX, e.clientY, w);
         });
 
-        const compactBar = ["title", "clock", "marquee", "filter"].includes(w.type);
-        if (!compactBar) {
-          const head = document.createElement("div");
-          head.className = "bi-widget-head";
-          head.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${w.title || w.type}</span><span class="mono" style="font-size:10px;color:var(--text-tertiary);">${w.type.toUpperCase()}</span>`;
-          el.appendChild(head);
-          this._bindDrag(head, el, w);
-        } else {
-          this._bindDrag(el, el, w);
-        }
+        // 悬浮操作栏默认隐藏，悬停或选中时在组件正上方浮现（含复制/锁定/删除）
+        const head = document.createElement("div");
+        head.className = "bi-widget-head";
+        head.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;">${(w.title || w.type).replace(/</g, "&lt;")} <span class="mono" style="font-size:9.5px;color:var(--text-tertiary);font-weight:400;">${w.type.toUpperCase()}</span></span>
+          <span class="bi-widget-head-ops">
+            <button type="button" class="widget-mini-btn" data-bi-act="dup" title="复制组件">⧉</button>
+            <button type="button" class="widget-mini-btn" data-bi-act="lock" title="${w.locked ? "解除锁定" : "锁定位置"}">${w.locked ? "🔒" : "○"}</button>
+            <button type="button" class="widget-mini-btn" data-bi-act="del" title="删除组件" style="color:var(--danger);">✕</button>
+          </span>`;
+        head.querySelectorAll("[data-bi-act]").forEach((btn) => {
+          btn.addEventListener("mousedown", (e) => e.stopPropagation());
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const act = btn.dataset.biAct;
+            if (act === "dup") {
+              this.snapshot();
+              const copy = structuredClone(w);
+              copy.id = `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+              copy.x = (copy.x || 0) + 20;
+              copy.y = (copy.y || 0) + 20;
+              copy.zIndex = Math.max(0, ...this.widgets.map((it) => it.zIndex || 0)) + 1;
+              this.widgets.push(copy);
+              this.selectedId = copy.id;
+              this.renderAll();
+            } else if (act === "lock") {
+              this.snapshot();
+              w.locked = !w.locked;
+              this.renderAll();
+            } else if (act === "del") {
+              this.snapshot();
+              const pg = this.pages[this.activePageIdx];
+              if (pg) {
+                pg.widgets = (pg.widgets || []).filter((x) => x.id !== w.id);
+                this.dashboard.config.widgets = pg.widgets;
+              } else {
+                this.dashboard.config.widgets = this.widgets.filter((x) => x.id !== w.id);
+              }
+              this.multiSelected.delete(w.id);
+              if (this.selectedId === w.id) this.selectedId = (this.widgets[0] && this.widgets[0].id) || null;
+              this.renderAll();
+            }
+          });
+        });
+        el.appendChild(head);
 
         const body = document.createElement("div");
         body.className = "bi-widget-body";
         el.appendChild(body);
+
+        // 点击对象任意位置均可选中并直接拖拽移动
+        this._bindDrag(el, el, w);
 
         // 8 方向缩放控制点
         if (!w.locked) {
@@ -657,8 +720,9 @@ export class BiDesigner {
         });
 
         canvas.appendChild(el);
+        const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "fill" } } : w;
         requestAnimationFrame(() =>
-          renderBiWidget(body, w, this.datasetsMap, { linkParams: this.linkParams, onLinkClick: linkHandler })
+          renderBiWidget(body, renderW, this.datasetsMap, { linkParams: this.linkParams, onLinkClick: linkHandler })
         );
       });
   }
@@ -748,22 +812,26 @@ export class BiDesigner {
 
   _bindDrag(handle, el, w) {
     handle.addEventListener("mousedown", (e) => {
-      if (e.button !== 0 || w.locked || e.target.classList.contains("bi-handle") || e.target.tagName === "SELECT") return;
+      if (e.button !== 0 || w.locked || e.shiftKey) return;
+      if (e.target.closest("button, select, input, textarea, .bi-handle")) return;
       if ((this.dashboard.config.canvas || {}).layoutMode === "responsive") return;
-      e.stopPropagation();
-      this.selectedId = w.id;
-      this.snapshot();
       const sx = e.clientX, sy = e.clientY;
       const ox = w.x, oy = w.y;
-      // 若处于多选态，拖动同步平移所有已多选且未锁定组件
-      const isGroupDrag = this.multiSelected.size >= 2 && this.multiSelected.has(w.id);
+      let started = false;
+      let groupItems = [];
       const canvas = document.getElementById("biCanvas");
-      const groupItems = isGroupDrag
-        ? this.widgets
-            .filter((it) => it.id !== w.id && this.multiSelected.has(it.id) && !it.locked)
-            .map((it) => ({ item: it, ox: it.x, oy: it.y, node: canvas?.querySelector(`.bi-widget[data-wid="${it.id}"]`) }))
-        : [];
       const onMove = (ev) => {
+        if (!started) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 3) return;
+          started = true;
+          this.snapshot();
+          const isGroupDrag = this.multiSelected.size >= 2 && this.multiSelected.has(w.id);
+          groupItems = isGroupDrag
+            ? this.widgets
+                .filter((it) => it.id !== w.id && this.multiSelected.has(it.id) && !it.locked)
+                .map((it) => ({ item: it, ox: it.x, oy: it.y, node: canvas?.querySelector(`.bi-widget[data-wid="${it.id}"]`) }))
+            : [];
+        }
         const rawX = ox + (ev.clientX - sx) / this.zoom;
         const rawY = oy + (ev.clientY - sy) / this.zoom;
         const snapped = this._applySmartSnap(w, rawX, rawY);
@@ -786,7 +854,7 @@ export class BiDesigner {
         this._clearSnapLines();
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
-        this.renderInspector();
+        if (started) this.renderInspector();
       };
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup", onUp);
@@ -797,6 +865,13 @@ export class BiDesigner {
     handle.addEventListener("mousedown", (e) => {
       if (e.button !== 0 || w.locked) return;
       e.stopPropagation();
+      if (this.selectedId !== w.id) {
+        this.multiSelected.clear();
+        this.selectedId = w.id;
+        document.querySelectorAll("#biCanvas .bi-widget").forEach((n) => n.classList.remove("selected", "multi-selected"));
+        el.classList.add("selected");
+        this.renderLayers();
+      }
       this.snapshot();
       const sx = e.clientX, sy = e.clientY;
       const ox = w.x, oy = w.y, ow = w.w, oh = w.h;

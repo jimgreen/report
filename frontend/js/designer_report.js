@@ -432,6 +432,21 @@ export class ReportDesigner {
         e.preventDefault();
         this.selectAllSheet();
       } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (document.activeElement?.isContentEditable) return;
+        const vp = document.getElementById("rptGridViewport");
+        const selCard = vp?.querySelector(".widget-overlay-card.selected[data-rw-idx]");
+        if (selCard && this.sheet && Array.isArray(this.sheet.charts)) {
+          const idx = Number(selCard.dataset.rwIdx);
+          if (idx >= 0 && idx < this.sheet.charts.length) {
+            e.preventDefault();
+            this.snapshot();
+            this.sheet.charts.splice(idx, 1);
+            this.renderGrid();
+            this.renderLiveWidgetsPreview();
+            this.renderInspector();
+            return;
+          }
+        }
         e.preventDefault();
         this.clearSelection("value");
       } else if (e.key === "Enter" || e.key === "F2") {
@@ -928,13 +943,15 @@ export class ReportDesigner {
     }
     const dsCode = ch.datasetCode || "__empty";
     const dsObj = (this._dsCache && this._dsCache.get(ch.datasetCode)) || { fields: [], rows: [] };
+    const isImg = ch.type === "image";
+    const wStyle = isImg ? { ...(ch.style || {}), fit: ch.style?.fit || "fill" } : ch.style || {};
     renderBiWidget(
       host,
       {
         id: ch.id || `rlw_${idx}`,
         type: ch.type || "bar",
         title: ch.title || "",
-        style: ch.style || {},
+        style: wStyle,
         dataConfig: {
           datasetCode: dsCode,
           xField: ch.xField || "",
@@ -1048,7 +1065,7 @@ export class ReportDesigner {
           ch.x = Math.max(0, Math.round(td.offsetLeft));
           ch.y = Math.max(0, Math.round(td.offsetTop));
           ch.w = Math.max(180, Math.round(td.offsetWidth));
-          ch.height = Math.max(80, Math.round(td.offsetHeight - 26));
+          ch.height = Math.max(80, Math.round(td.offsetHeight));
         }
         ch.layoutMode = nextMode;
         this.renderGrid();
@@ -1070,6 +1087,164 @@ export class ReportDesigner {
     });
   }
 
+  /** 报表网格右下角拖拽手柄：向下/右/右下增行增列，向上/左/左上删行删列（沿真实网格线预览，松手生效并支持撤销） */
+  _bindGridExpandHandle(vp, curRows, curCols) {
+    const handle = vp?.querySelector("#rptGridExpandHandle");
+    const wrap = vp?.querySelector(".rpt-grid-table-wrap");
+    const tbl = wrap?.querySelector("table.sheet-table");
+    if (!handle || !wrap || !tbl || !this.sheet) return;
+    handle.title = "8 方向拖拽调整表格行列（向下/右增，向上/左删）";
+    handle.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const zoom = this.zoom || 1;
+      const sx = e.clientX;
+      const sy = e.clientY;
+      const baseW = tbl.offsetWidth;
+      const baseH = tbl.offsetHeight;
+      const rowStep = 26;
+      const colStep = 96;
+      const minRows = 3;
+      const minCols = 2;
+
+      // 采集当前每行底边与每列右边的真实像素位置，便于向上/向左拖拽精准贴合网格线
+      const tbodyRows = [...tbl.querySelectorAll("tbody > tr")];
+      const theadCols = [...tbl.querySelectorAll("thead > tr > th.col-hdr")];
+      const rowEdges = [tbodyRows[0] ? tbodyRows[0].offsetTop : 24];
+      tbodyRows.forEach((tr) => rowEdges.push(tr.offsetTop + tr.offsetHeight));
+      const colEdges = [theadCols[0] ? theadCols[0].offsetLeft : 38];
+      theadCols.forEach((th) => colEdges.push(th.offsetLeft + th.offsetWidth));
+
+      handle.classList.add("dragging");
+      const ghost = document.createElement("div");
+      ghost.className = "rpt-grid-expand-ghost";
+      ghost.style.width = `${baseW}px`;
+      ghost.style.height = `${baseH}px`;
+      wrap.appendChild(ghost);
+
+      const badge = document.createElement("div");
+      badge.className = "rpt-grid-expand-badge";
+      badge.style.display = "none";
+      document.body.appendChild(badge);
+
+      let targetRows = curRows;
+      let targetCols = curCols;
+
+      const onMove = (mv) => {
+        const dx = (mv.clientX - sx) / zoom;
+        const dy = (mv.clientY - sy) / zoom;
+
+        // 纵向：向下增行、向上删行
+        let ghostH = baseH;
+        if (dy > 14) {
+          const addR = Math.max(1, Math.round(dy / rowStep));
+          targetRows = Math.min(500, curRows + addR);
+          ghostH = baseH + (targetRows - curRows) * rowStep;
+        } else if (dy < -14 && curRows > minRows) {
+          const curY = baseH + dy;
+          let bestR = curRows;
+          for (let r = curRows - 1; r >= minRows; r--) {
+            const mid = ((rowEdges[r] ?? baseH) + (rowEdges[r + 1] ?? baseH)) / 2;
+            if (curY <= mid) bestR = r;
+          }
+          targetRows = Math.max(minRows, Math.min(curRows, bestR));
+          ghostH = rowEdges[targetRows] ?? Math.max(40, baseH + dy);
+        } else {
+          targetRows = curRows;
+        }
+
+        // 横向：向右增列、向左删列
+        let ghostW = baseW;
+        if (dx > 24) {
+          const addC = Math.max(1, Math.round(dx / colStep));
+          targetCols = Math.min(60, curCols + addC);
+          ghostW = baseW + (targetCols - curCols) * colStep;
+        } else if (dx < -24 && curCols > minCols) {
+          const curX = baseW + dx;
+          let bestC = curCols;
+          for (let c = curCols - 1; c >= minCols; c--) {
+            const mid = ((colEdges[c] ?? baseW) + (colEdges[c + 1] ?? baseW)) / 2;
+            if (curX <= mid) bestC = c;
+          }
+          targetCols = Math.max(minCols, Math.min(curCols, bestC));
+          ghostW = colEdges[targetCols] ?? Math.max(80, baseW + dx);
+        } else {
+          targetCols = curCols;
+        }
+
+        const dR = targetRows - curRows;
+        const dC = targetCols - curCols;
+        const isShrink = dR < 0 || dC < 0;
+
+        ghost.classList.toggle("is-shrink", isShrink);
+        ghost.style.width = `${Math.max(40, Math.round(ghostW))}px`;
+        ghost.style.height = `${Math.max(40, Math.round(ghostH))}px`;
+
+        if (dR !== 0 || dC !== 0) {
+          const parts = [];
+          if (dR > 0) parts.push(`+${dR} 行`);
+          else if (dR < 0) parts.push(`${dR} 行`);
+          if (dC > 0) parts.push(`+${dC} 列`);
+          else if (dC < 0) parts.push(`${dC} 列`);
+          badge.classList.toggle("is-shrink", isShrink);
+          badge.textContent = `${parts.join(" · ")}（共 ${targetRows}×${targetCols}）`;
+          badge.style.left = `${mv.clientX + 14}px`;
+          badge.style.top = `${mv.clientY + 14}px`;
+          badge.style.display = "block";
+        } else {
+          badge.style.display = "none";
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        handle.classList.remove("dragging");
+        ghost.remove();
+        badge.remove();
+        if (targetRows !== curRows || targetCols !== curCols) {
+          this.snapshot();
+          // 若删减了行或列，同步清理越界单元格与合并区域并修正当前选区
+          if (targetRows < curRows || targetCols < curCols) {
+            const cells = this.sheet.cells || {};
+            Object.keys(cells).forEach((k) => {
+              const [rStr, cStr] = k.split(",");
+              const r = Number(rStr);
+              const c = Number(cStr);
+              if (r >= targetRows || c >= targetCols) delete cells[k];
+            });
+            if (Array.isArray(this.sheet.merges)) {
+              this.sheet.merges = this.sheet.merges
+                .filter((m) => m.r1 < targetRows && m.c1 < targetCols)
+                .map((m) => ({
+                  r1: m.r1,
+                  c1: m.c1,
+                  r2: Math.min(m.r2, targetRows - 1),
+                  c2: Math.min(m.c2, targetCols - 1),
+                }))
+                .filter((m) => m.r2 > m.r1 || m.c2 > m.c1);
+            }
+          }
+          this.sheet.rows = targetRows;
+          this.sheet.cols = targetCols;
+          if (this.sel) {
+            this.sel.r1 = Math.min(this.sel.r1, targetRows - 1);
+            this.sel.r2 = Math.min(this.sel.r2, targetRows - 1);
+            this.sel.c1 = Math.min(this.sel.c1, targetCols - 1);
+            this.sel.c2 = Math.min(this.sel.c2, targetCols - 1);
+          }
+          this.renderGrid();
+          this.syncSelectionUI();
+          this.renderInspector();
+        }
+      };
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
   /** 在报表网格画布上挂载浮上 (float_front) / 沉下 (float_back) 控件，并绑定鼠标拖移与调大小 */
   async _mountGridOverlayWidgets(vp) {
     const stage = vp.querySelector(".rpt-grid-stage");
@@ -1078,11 +1253,21 @@ export class ReportDesigner {
     const overlays = charts
       .map((ch, idx) => ({ ch, idx }))
       .filter(({ ch }) => ch.layoutMode === "float_front" || ch.layoutMode === "float_back");
-    stage.querySelectorAll(".widget-overlay-card").forEach((n) => n.remove());
+    stage.querySelectorAll(".widget-overlay-card, .float-back-handle, .rpt-fb-resize-e, .rpt-fb-resize-s, .rpt-fb-resize-se").forEach((n) => n.remove());
     if (!overlays.length) return;
 
     await this._ensureWidgetDatasets(overlays.map((o) => o.ch));
     const zoom = this.zoom || 1;
+
+    // 点击空白网格时取消所有浮动对象选中态
+    if (!stage.dataset.ovDeselBound) {
+      stage.dataset.ovDeselBound = "1";
+      stage.addEventListener("mousedown", (ev) => {
+        if (!ev.target.closest(".widget-overlay-card, .float-back-handle, .rpt-fb-resize-e, .rpt-fb-resize-s, .rpt-fb-resize-se")) {
+          stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
+        }
+      });
+    }
 
     overlays.forEach(({ ch, idx }) => {
       const mode = ch.layoutMode || "float_front";
@@ -1090,9 +1275,11 @@ export class ReportDesigner {
       const h = Number(ch.height || 200);
       const x = Number(ch.x ?? 60);
       const y = Number(ch.y ?? 48);
+      const isCleanObj = ["image", "textbox", "stamp", "shape"].includes(ch.type);
       const card = document.createElement("div");
-      card.className = `widget-overlay-card mode-${mode}`;
-      card.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h + 26}px;`;
+      card.className = `widget-overlay-card mode-${mode}${isCleanObj ? " is-clean-object" : ""}${ch.type === "textbox" ? " is-textbox-obj" : ""}`;
+      card.dataset.rwIdx = String(idx);
+      card.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;`;
       const pills = [
         ["inline", "嵌入"],
         ["float_front", "浮上"],
@@ -1100,13 +1287,16 @@ export class ReportDesigner {
       ]
         .map(([m, lbl]) => `<button type="button" class="widget-layer-pill ${mode === m ? "active" : ""}" data-rw-layer="${m}">${lbl}</button>`)
         .join("");
+      const delBtn = `<button type="button" class="widget-layer-pill" data-rw-del="1" title="删除" style="color:var(--danger);border-color:rgba(239,68,68,0.35);">✕</button>`;
       card.innerHTML = `
         <div class="widget-drag-bar">
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">${(ch.title || ch.type).replace(/</g, "&lt;")}</span>
-          <span class="widget-layer-pills">${pills}</span>
+          <span class="widget-layer-pills">${pills}${delBtn}</span>
         </div>
-        <div class="rpt-ov-body" style="flex:1;width:100%;height:${h}px;position:relative;padding:4px;overflow:hidden;"></div>
-        <div class="widget-resize-handle" title="拖拽调节大小"></div>`;
+        <div class="rpt-ov-body" style="flex:1;width:100%;height:100%;position:relative;padding:${isCleanObj ? "0" : "4px"};overflow:hidden;cursor:${mode === "float_front" ? "move" : "default"};"></div>
+        <div class="widget-resize-e" data-resize-axis="e" title="拖拽调节宽度"></div>
+        <div class="widget-resize-s" data-resize-axis="s" title="拖拽调节高度"></div>
+        <div class="widget-resize-handle" data-resize-axis="se" title="拖拽调节大小"></div>`;
       stage.appendChild(card);
 
       const body = card.querySelector(".rpt-ov-body");
@@ -1136,15 +1326,47 @@ export class ReportDesigner {
         });
       });
 
-      // 沉底控件 (float_back) 在网格上方渲染独立可点选/拖拽浮标及顶层缩放手柄，彻底解决被网格遮挡无法操作的问题
-      let dragTargetEl = card.querySelector(".widget-drag-bar");
+      card.querySelector("[data-rw-del]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.snapshot();
+        charts.splice(idx, 1);
+        this.renderGrid();
+        this.renderLiveWidgetsPreview();
+        this.renderInspector();
+      });
+
+      // 沉底控件 (float_back) 在网格上方渲染独立可点选/拖拽浮标及顶层三向缩放手柄，彻底解决被网格遮挡无法操作的问题
+      let dragTargetEl = mode === "float_front" ? card : card.querySelector(".widget-drag-bar");
       let floatHandle = null;
       let floatResizeEl = null;
+      let floatResizeE = null;
+      let floatResizeS = null;
+      const syncFloatBackHandles = (px, py, pw, ph) => {
+        if (floatHandle) {
+          floatHandle.style.left = `${px}px`;
+          floatHandle.style.top = `${Math.max(0, py - 24)}px`;
+          floatHandle.style.width = `${pw}px`;
+        }
+        if (floatResizeEl) {
+          floatResizeEl.style.left = `${px + pw - 12}px`;
+          floatResizeEl.style.top = `${py + ph - 12}px`;
+        }
+        if (floatResizeE) {
+          floatResizeE.style.left = `${px + pw - 4}px`;
+          floatResizeE.style.top = `${py + 6}px`;
+          floatResizeE.style.height = `${Math.max(20, ph - 20)}px`;
+        }
+        if (floatResizeS) {
+          floatResizeS.style.left = `${px + 6}px`;
+          floatResizeS.style.top = `${py + ph - 4}px`;
+          floatResizeS.style.width = `${Math.max(24, pw - 20)}px`;
+        }
+      };
       if (mode === "float_back") {
         floatHandle = document.createElement("div");
         floatHandle.className = "float-back-handle";
-        floatHandle.style.cssText = `left:${x}px;top:${Math.max(0, y - 22)}px;width:${w}px;`;
-        floatHandle.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">[沉底] ${(ch.title || ch.type).replace(/</g, "&lt;")}</span><span class="widget-layer-pills">${pills}</span>`;
+        floatHandle.style.cssText = `left:${x}px;top:${Math.max(0, y - 24)}px;width:${w}px;`;
+        floatHandle.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">[沉底] ${(ch.title || ch.type).replace(/</g, "&lt;")}</span><span class="widget-layer-pills">${pills}${delBtn}</span>`;
         stage.appendChild(floatHandle);
         dragTargetEl = floatHandle;
         floatHandle.addEventListener("click", (e) => {
@@ -1171,17 +1393,44 @@ export class ReportDesigner {
             this.renderInspector();
           });
         });
-        // 同步在网格上方放一个顶层右下角缩放点，避免沉底卡片的缩放手柄被单元格挡住
+        floatHandle.querySelector("[data-rw-del]")?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.snapshot();
+          charts.splice(idx, 1);
+          this.renderGrid();
+          this.renderLiveWidgetsPreview();
+          this.renderInspector();
+        });
+        // 同步在网格上方放顶层右/下/右下三向缩放手柄，避免沉底卡片的缩放手柄被单元格挡住
+        floatResizeE = document.createElement("div");
+        floatResizeE.className = "rpt-fb-resize-e";
+        floatResizeE.dataset.resizeAxis = "e";
+        floatResizeE.title = "拖拽调节沉底控件宽度";
+        stage.appendChild(floatResizeE);
+
+        floatResizeS = document.createElement("div");
+        floatResizeS.className = "rpt-fb-resize-s";
+        floatResizeS.dataset.resizeAxis = "s";
+        floatResizeS.title = "拖拽调节沉底控件高度";
+        stage.appendChild(floatResizeS);
+
         floatResizeEl = document.createElement("div");
-        floatResizeEl.className = "widget-resize-handle";
+        floatResizeEl.className = "widget-resize-handle rpt-fb-resize-se";
+        floatResizeEl.dataset.resizeAxis = "se";
         floatResizeEl.title = "拖拽调节沉底控件大小";
-        floatResizeEl.style.cssText = `position:absolute;z-index:26;left:${x + w - 12}px;top:${y + h + 26 - 12}px;width:12px;height:12px;`;
+        floatResizeEl.style.cssText = `position:absolute;z-index:27;width:12px;height:12px;`;
         stage.appendChild(floatResizeEl);
+
+        syncFloatBackHandles(x, y, w, h);
       }
 
-      // 鼠标拖拽移动位置
+      // 鼠标拖拽移动位置（浮上对象可直接按住本体或操作栏拖动，点按钮/缩放手柄/可编辑文本框不拦截）
       dragTargetEl.addEventListener("mousedown", (e) => {
-        if (e.target.closest("button")) return;
+        if (
+          e.target.closest("button") ||
+          e.target.closest("[data-resize-axis]") ||
+          e.target.closest('[contenteditable="true"]')
+        ) return;
         e.preventDefault();
         e.stopPropagation();
         stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
@@ -1196,14 +1445,7 @@ export class ReportDesigner {
           ch.x = nx; ch.y = ny;
           card.style.left = `${nx}px`;
           card.style.top = `${ny}px`;
-          if (floatHandle) {
-            floatHandle.style.left = `${nx}px`;
-            floatHandle.style.top = `${Math.max(0, ny - 22)}px`;
-          }
-          if (floatResizeEl) {
-            floatResizeEl.style.left = `${nx + Number(ch.w || 360) - 12}px`;
-            floatResizeEl.style.top = `${ny + Number(ch.height || 200) + 26 - 12}px`;
-          }
+          syncFloatBackHandles(nx, ny, Number(ch.w || 360), Number(ch.height || 200));
         };
         const onUp = () => {
           window.removeEventListener("mousemove", onMove);
@@ -1214,28 +1456,34 @@ export class ReportDesigner {
         window.addEventListener("mouseup", onUp);
       });
 
-      // 右下角鼠标拖拽调节宽/高（同时支持本体手柄与沉底顶层手柄）
-      const bindRptResize = (handleEl) => {
+      // 右侧调宽 / 下侧调高 / 右下角双向拖拽（同时支持本体手柄与沉底顶层手柄）
+      const bindRptResize = (handleEl, axisOverride) => {
         if (!handleEl) return;
+        const axis = axisOverride || handleEl.dataset.resizeAxis || "se";
+        const resizeW = axis === "e" || axis === "se";
+        const resizeH = axis === "s" || axis === "se";
         handleEl.addEventListener("mousedown", (e) => {
           e.preventDefault();
           e.stopPropagation();
+          stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
+          card.classList.add("selected");
+          if (floatHandle) floatHandle.classList.add("selected");
           this.snapshot();
           const sx = e.clientX, sy = e.clientY;
           const ow = Number(ch.w || 360), oh = Number(ch.height || 200);
           let raf = 0;
           const onMove = (mv) => {
-            const nw = Math.max(180, Math.min(1100, Math.round(ow + (mv.clientX - sx) / zoom)));
-            const nh = Math.max(70, Math.min(640, Math.round(oh + (mv.clientY - sy) / zoom)));
-            ch.w = nw; ch.height = nh;
-            card.style.width = `${nw}px`;
-            card.style.height = `${nh + 26}px`;
-            body.style.height = `${nh}px`;
-            if (floatHandle) floatHandle.style.width = `${nw}px`;
-            if (floatResizeEl) {
-              floatResizeEl.style.left = `${Number(ch.x ?? 60) + nw - 12}px`;
-              floatResizeEl.style.top = `${Number(ch.y ?? 48) + nh + 26 - 12}px`;
+            const nw = resizeW ? Math.max(120, Math.min(1100, Math.round(ow + (mv.clientX - sx) / zoom))) : ow;
+            const nh = resizeH ? Math.max(48, Math.min(640, Math.round(oh + (mv.clientY - sy) / zoom))) : oh;
+            if (resizeW) {
+              ch.w = nw;
+              card.style.width = `${nw}px`;
             }
+            if (resizeH) {
+              ch.height = nh;
+              card.style.height = `${nh}px`;
+            }
+            syncFloatBackHandles(Number(ch.x ?? 60), Number(ch.y ?? 48), Number(ch.w || 360), Number(ch.height || 200));
             if (!raf) {
               raf = requestAnimationFrame(() => { raf = 0; this._paintReportWidget(body, ch, idx); });
             }
@@ -1250,8 +1498,12 @@ export class ReportDesigner {
           window.addEventListener("mouseup", onUp);
         });
       };
-      bindRptResize(card.querySelector(".widget-resize-handle"));
-      bindRptResize(floatResizeEl);
+      bindRptResize(card.querySelector(".widget-resize-e"), "e");
+      bindRptResize(card.querySelector(".widget-resize-s"), "s");
+      bindRptResize(card.querySelector(".widget-resize-handle"), "se");
+      bindRptResize(floatResizeE, "e");
+      bindRptResize(floatResizeS, "s");
+      bindRptResize(floatResizeEl, "se");
     });
   }
 
@@ -3772,8 +4024,8 @@ export class ReportDesigner {
       return;
     }
 
-    const rows = Math.max(12, this.sheet.rows || 14);
-    const cols = Math.max(8, this.sheet.cols || 10);
+    const rows = Math.max(3, this.sheet.rows || 14);
+    const cols = Math.max(2, this.sheet.cols || 10);
     const cells = this.sheet.cells || {};
     const merges = this.sheet.merges || [];
     const colWidths = this.sheet.colWidths || {};
@@ -4025,7 +4277,8 @@ export class ReportDesigner {
     const zoomCss = this.zoom && this.zoom !== 1 ? ` style="transform:scale(${this.zoom});transform-origin:top left;"` : "";
     vp.classList.toggle("rpt-eyecare", Boolean(this.eyeCareMode));
     vp.classList.toggle("rpt-pb-preview", Boolean(this.pageBreakPreviewMode));
-    vp.innerHTML = `<div class="rpt-grid-stage ${hasBackWidget ? "has-back-widget" : ""}"${zoomCss}><table class="excel-grid sheet-table" style="width:${totalGridW}px;"><colgroup>${colgroupHtml}</colgroup><thead><tr>${colHead}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`;
+    vp.innerHTML = `<div class="rpt-grid-stage ${hasBackWidget ? "has-back-widget" : ""}"${zoomCss}><div class="rpt-grid-table-wrap"><table class="excel-grid sheet-table" style="width:${totalGridW}px;"><colgroup>${colgroupHtml}</colgroup><thead><tr>${colHead}</tr></thead><tbody>${bodyHtml}</tbody></table><div class="rpt-grid-expand-handle" id="rptGridExpandHandle" title="向下拖拽增行 · 向右拖拽增列 · 向右下同时增行增列"></div></div></div>`;
+    this._bindGridExpandHandle(vp, rows, cols);
     this._mountGridCellWidgets(vp);
     this._mountGridOverlayWidgets(vp);
     if (this.pageBreakPreviewMode) this._renderPageBreakWatermarks(vp, breakRow, breakCol);
