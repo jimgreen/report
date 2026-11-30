@@ -1146,7 +1146,7 @@ export class DocDesigner {
   }
 
   /** 进入类 Word 页眉或页脚纸面直编模式（自动亮起顶部「页眉页脚」上下文页签） */
-  _enterHfEditMode(zone = "header", focusSlotKey = "") {
+  _enterHfEditMode(zone = "header", focusSlotKey = "", focusPageIdx = null) {
     if (!this.config) return;
     if (this.compactPages) this.compactPages = false;
     const pg = this.config.page;
@@ -1163,7 +1163,11 @@ export class DocDesigner {
     this.renderStage();
     this.renderProps();
     requestAnimationFrame(() => {
-      const slot = document.querySelector(`#docStageViewport [data-hf-slot="${this._activeHfKey}"]`);
+      const slot =
+        (focusPageIdx != null
+          ? document.querySelector(`#docStageViewport .doc-page-sheet[data-page-idx="${focusPageIdx}"] [data-hf-slot="${this._activeHfKey}"]`)
+          : null) ||
+        document.querySelector(`#docStageViewport [data-hf-slot="${this._activeHfKey}"]`);
       if (slot) {
         slot.focus();
         const sel = window.getSelection();
@@ -9020,20 +9024,51 @@ export class DocDesigner {
       zEl.addEventListener("dblclick", (ev) => {
         ev.stopPropagation();
         const zone = zEl.dataset.hfZone || "header";
+        if (editingHf) return; // 编辑态下允许双击框内文字正常选词
+        ev.preventDefault();
+        const sheetEl = zEl.closest(".doc-page-sheet");
+        const pageIdx = sheetEl ? Number(sheetEl.dataset.pageIdx) : null;
         const slotEl = ev.target.closest("[data-hf-slot]");
-        this._enterHfEditMode(zone, slotEl?.dataset.hfSlot || "");
+        this._enterHfEditMode(zone, slotEl?.dataset.hfSlot || "", Number.isFinite(pageIdx) ? pageIdx : null);
       });
     });
-    if (!editingHf) return;
-    stage.querySelector(".doc-paper-body")?.addEventListener("dblclick", (ev) => {
+
+    const paperBody = stage.querySelector(".doc-paper-body");
+    if (!editingHf) {
+      // 兜底：即使用户双击在正文透明层覆盖到的纸张上下留白页眉/页脚带（或页眉/页脚暂未显式显示），同样自动进入直编
+      paperBody?.addEventListener("dblclick", (ev) => {
+        if (ev.target?.closest?.('[data-atom="1"]')) return;
+        const geo = this._getLayoutGeometry(this.config?.page);
+        const topMarginBand = Math.max(24, geo.sheetPadTop || 56);
+        const botMarginBand = Math.max(24, geo.sheetPadBottom || 56);
+        const sheets = [...stage.querySelectorAll(".doc-page-sheet")];
+        for (const sh of sheets) {
+          const r = sh.getBoundingClientRect();
+          if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) continue;
+          const relY = ev.clientY - r.top;
+          const zone = relY <= topMarginBand ? "header" : (r.bottom - ev.clientY <= botMarginBand ? "footer" : "");
+          if (zone) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const pageIdx = Number(sh.dataset.pageIdx);
+            this._enterHfEditMode(zone, "", Number.isFinite(pageIdx) ? pageIdx : null);
+            return;
+          }
+        }
+      });
+      return;
+    }
+
+    paperBody?.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
       ev.stopPropagation();
       this._exitHfEditMode();
     });
     stage.querySelectorAll("[data-hf-slot]").forEach((sl) => {
-      const key = sl.dataset.hfSlot;
+      const key = sl.dataset.hfSlot || "";
       sl.addEventListener("focus", () => {
         this._activeHfKey = key;
-        this.hfEditMode = key.startsWith("header") ? "header" : "footer";
+        this.hfEditMode = /header/i.test(key) ? "header" : "footer";
         document.getElementById("btnDocEditHeader")?.classList.toggle("btn-active", this.hfEditMode === "header");
         document.getElementById("btnDocEditFooter")?.classList.toggle("btn-active", this.hfEditMode === "footer");
       });

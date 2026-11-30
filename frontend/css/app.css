@@ -3581,7 +3581,6 @@ tr.rpt-page-break-row td {
   flex-direction: column;
   gap: 20px;
   position: relative;
-  z-index: 1;
   pointer-events: none;
 }
 .doc-pages-stage.is-compact-pages .doc-pages-backdrop {

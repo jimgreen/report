@@ -264,7 +264,7 @@ async function openVersionsModal(targetType, targetId, onRestored) {
           openModal(
             `版本差异对比 (v${detail.version_no})`,
             buildVersionDiffHtml(targetType, detail, curCfg),
-            `<button class="btn" id="mdlDiffBack">返回版本列表</button><button class="btn btn-primary" id="mdlCancel">${t("act.close") || "关闭"}</button>`,
+            `<button class="btn" id="mdlDiffBack">返回版本列表</button><button class="btn btn-primary" id="mdlCancel">${t("act.cancel")}</button>`,
             { wide: true }
           );
           document.getElementById("mdlCancel")?.addEventListener("click", closeModal);
@@ -1685,7 +1685,7 @@ async function bootstrap() {
     }
 
     if (state.activeView === "sheetDesigner" && sheetDesigner.report?.id && !rDirty) {
-      const host = document.getElementById("view-sheetDesigner")?.querySelector(".designer-shell > .panel:nth-child(2)");
+      const host = document.getElementById("rptGridViewport")?.closest(".panel");
       maybeShowDraftRecoveryBanner("report", sheetDesigner.report.id, host, sheetDesigner.report.config, (cfg) => {
         sheetDesigner.snapshot?.("恢复本地草稿");
         sheetDesigner.report.config = structuredClone(cfg);
@@ -1693,7 +1693,7 @@ async function bootstrap() {
         sheetDesigner.renderAll();
       });
     } else if (state.activeView === "screenDesigner" && screenDesigner.dashboard?.id && !bDirty) {
-      const host = document.getElementById("view-screenDesigner")?.querySelector(".designer-shell > .panel:nth-child(2)");
+      const host = document.getElementById("biStageWrap")?.closest(".panel");
       maybeShowDraftRecoveryBanner("dashboard", screenDesigner.dashboard.id, host, screenDesigner.dashboard.config, (cfg) => {
         screenDesigner.snapshot?.("恢复本地草稿");
         screenDesigner.dashboard.config = structuredClone(cfg);
@@ -1701,7 +1701,7 @@ async function bootstrap() {
         screenDesigner.renderAll();
       });
     } else if (state.activeView === "docDesigner" && docDesigner.currentDoc?.id && !dDirty) {
-      const host = document.getElementById("view-docDesigner")?.querySelector(".designer-shell > .panel:nth-child(2)");
+      const host = document.getElementById("docStageViewport")?.closest(".panel");
       maybeShowDraftRecoveryBanner("document", docDesigner.currentDoc.id, host, docDesigner.config, (cfg) => {
         docDesigner.config = docDesigner._normalizeConfig ? docDesigner._normalizeConfig(cfg) : structuredClone(cfg);
         docDesigner.currentDoc.config = docDesigner.config;
