@@ -304,7 +304,7 @@ export class SheetDesigner {
     this._bindReportRibbonEvents();
 
     window.addEventListener("report:theme-changed", () => {
-      if (document.getElementById("view-reportDesigner")?.classList.contains("active")) {
+      if (document.getElementById("view-sheetDesigner")?.classList.contains("active")) {
         this.renderLiveWidgetsPreview();
       }
     });
@@ -436,7 +436,7 @@ export class SheetDesigner {
 
     // 全局键盘快捷键（仅当报表设计器激活且不在输入框内时触发）
     window.addEventListener("keydown", (e) => {
-      const panel = document.getElementById("view-reportDesigner");
+      const panel = document.getElementById("view-sheetDesigner");
       if (!panel || !panel.classList.contains("active") || !this.sheet) return;
       const tag = (document.activeElement && document.activeElement.tagName) || "";
       const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
@@ -632,7 +632,7 @@ export class SheetDesigner {
 
     // 原生系统剪贴板接管：支持 Ctrl+C/X/V 完整读写富文本格式、公式、合并单元格、内嵌图表/图片、Excel/WPS 表格与截图
     const isRptClipReady = () => {
-      const panel = document.getElementById("view-reportDesigner");
+      const panel = document.getElementById("view-sheetDesigner");
       if (!panel || !panel.classList.contains("active") || !this.sheet) return false;
       const tag = (document.activeElement && document.activeElement.tagName) || "";
       return !["INPUT", "TEXTAREA", "SELECT"].includes(tag) && !document.activeElement?.isContentEditable;
@@ -8292,7 +8292,7 @@ export class SheetDesigner {
       this.renderInspector();
     });
     $("chkRptFormulaBar")?.addEventListener("change", (e) => {
-      const fb = document.querySelector("#view-reportDesigner .rpt-formula-bar");
+      const fb = document.querySelector("#view-sheetDesigner .rpt-formula-bar");
       if (fb) fb.style.display = e.target.checked ? "" : "none";
     });
     $("chkRptHeadings")?.addEventListener("change", (e) => {
@@ -10653,5 +10653,3 @@ export class SheetDesigner {
     }
   }
 }
-
-export { SheetDesigner as ReportDesigner };

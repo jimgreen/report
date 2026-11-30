@@ -136,8 +136,8 @@ async function runSmartGenerate(kind, datasetCode, title = "") {
     const created = kind === "report" ? await api.smartReport(datasetCode, title) : await api.smartDashboard(datasetCode, title);
     await loadAllMeta();
     if (kind === "report") {
-      await switchView("reportDesigner");
-      await reportDesigner.populateSelector(created.id);
+      await switchView("sheetDesigner");
+      await sheetDesigner.populateSelector(created.id);
     } else {
       await switchView("screenDesigner");
       await screenDesigner.populateSelector(created.id);
@@ -237,7 +237,7 @@ function openCreateModal(kind) {
         : await api.createDashboard(payload);
       closeModal();
       await loadAllMeta();
-      if (isReport) { await switchView("reportDesigner"); await reportDesigner.populateSelector(created.id); }
+      if (isReport) { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(created.id); }
       else if (isDoc) { await switchView("docDesigner"); await docDesigner.init(created.id); }
       else { await switchView("screenDesigner"); await screenDesigner.populateSelector(created.id); }
       showToast(t("msg.saved"), "ok");
@@ -486,7 +486,7 @@ async function openExportTemplateModal({ payload, defaultFilename = "template.js
 
 const previewUI = new PreviewUI({ onShare: openShareModal, openModal, closeModal });
 
-const reportDesigner = new SheetDesigner({
+const sheetDesigner = new SheetDesigner({
   getDatasets: () => state.datasets,
   getReports: () => state.reports,
   getDictionaries: () => state.dictionaries,
@@ -626,7 +626,7 @@ function renderWorkspaceTable() {
       const act = btn.dataset.act;
       const target = list.find((x) => x.id === id);
       if (act === "design") {
-        if (tab === "reports") { await switchView("reportDesigner"); await reportDesigner.populateSelector(id); }
+        if (tab === "reports") { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(id); }
         else if (tab === "documents") { await switchView("docDesigner"); await docDesigner.init(id); }
         else { await switchView("screenDesigner"); await screenDesigner.populateSelector(id); }
       } else if (act === "preview") {
@@ -670,10 +670,10 @@ async function switchView(viewName) {
   });
   document.querySelectorAll(".view-panel").forEach((p) => p.classList.toggle("active", p.id === `view-${viewName}`));
 
-  if (viewName === "reportDesigner") {
-    reportDesigner.init();
-    if (!reportDesigner.report) await reportDesigner.populateSelector();
-    else reportDesigner.renderDatasetTree();
+  if (viewName === "sheetDesigner") {
+    sheetDesigner.init();
+    if (!sheetDesigner.report) await sheetDesigner.populateSelector();
+    else sheetDesigner.renderDatasetTree();
   } else if (viewName === "screenDesigner") {
     screenDesigner.init();
     if (!screenDesigner.dashboard) await screenDesigner.populateSelector();
@@ -926,9 +926,9 @@ function initDesignerPanelsAndViewport() {
       chkLeftId: "chkRptToggleLeft",
       chkRightId: "chkRptToggleRight",
       viewportId: "rptGridViewport",
-      getZoom: () => reportDesigner.zoom || 1,
+      getZoom: () => sheetDesigner.zoom || 1,
       setZoom: (z) => {
-        reportDesigner.zoom = z;
+        sheetDesigner.zoom = z;
         const sel = document.getElementById("selRptZoom");
         if (sel) {
           let opt = [...sel.options].find((o) => Math.abs(Number(o.value) - z) < 0.01);
@@ -940,7 +940,7 @@ function initDesignerPanelsAndViewport() {
           }
           sel.value = opt.value;
         }
-        reportDesigner.renderGrid();
+        sheetDesigner.renderGrid();
       },
     },
     {
@@ -1216,7 +1216,7 @@ function initDesignerPanelsAndViewport() {
 
 function rerenderActiveForLang() {
   renderWorkspaceTable();
-  if (state.activeView === "reportDesigner" && reportDesigner.report) reportDesigner.renderAll();
+  if (state.activeView === "sheetDesigner" && sheetDesigner.report) sheetDesigner.renderAll();
   if (state.activeView === "screenDesigner" && screenDesigner.dashboard) screenDesigner.renderAll();
   if (state.activeView === "docDesigner" && docDesigner.config) docDesigner.renderAll();
   if (state.activeView === "dataCenter") dataCenterUI.render();
@@ -1275,14 +1275,14 @@ async function bootstrap() {
   // 三大设计器顶栏直接新建 / 删除当前模板按钮（删除强制二次弹窗确认）
   document.getElementById("btnRptNew")?.addEventListener("click", () => openCreateModal("report"));
   document.getElementById("btnRptDelete")?.addEventListener("click", () => {
-    const rpt = reportDesigner.report;
+    const rpt = sheetDesigner.report;
     if (!rpt) return;
     confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: rpt.name }), async () => {
       await api.deleteReport(rpt.id);
-      reportDesigner.report = null;
+      sheetDesigner.report = null;
       showToast(t("msg.deleted"), "ok");
       await loadAllMeta();
-      await reportDesigner.populateSelector(state.reports[0]?.id);
+      await sheetDesigner.populateSelector(state.reports[0]?.id);
     });
   });
 
@@ -1350,7 +1350,7 @@ async function bootstrap() {
         if (kind === "report") {
           created = await api.importReport(payload);
           await loadAllMeta();
-          await reportDesigner.populateSelector(created.id);
+          await sheetDesigner.populateSelector(created.id);
         } else if (kind === "dashboard") {
           created = await api.importDashboard(payload);
           await loadAllMeta();
@@ -1493,20 +1493,20 @@ async function bootstrap() {
       true
     );
   };
-  bindDirtySwitchGuard("rptSelector", () => reportDesigner, () => reportDesigner.report?.id, () => reportDesigner.report?.name, (id) => reportDesigner.loadReport(id));
+  bindDirtySwitchGuard("rptSelector", () => sheetDesigner, () => sheetDesigner.report?.id, () => sheetDesigner.report?.name, (id) => sheetDesigner.loadReport(id));
   bindDirtySwitchGuard("biSelector", () => screenDesigner, () => screenDesigner.dashboard?.id, () => screenDesigner.dashboard?.name, (id) => screenDesigner.loadDashboard(id));
   bindDirtySwitchGuard("docSelector", () => docDesigner, () => docDesigner.currentDoc?.id, () => docDesigner.currentDoc?.name, (id) => docDesigner.loadDocument(id));
 
   // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步
   const refreshDirtyDots = () => {
-    document.getElementById("btnRptSave")?.classList.toggle("is-dirty", Boolean(reportDesigner.report && reportDesigner.hasUnsavedChanges?.()));
+    document.getElementById("btnRptSave")?.classList.toggle("is-dirty", Boolean(sheetDesigner.report && sheetDesigner.hasUnsavedChanges?.()));
     document.getElementById("btnBiSave")?.classList.toggle("is-dirty", Boolean(screenDesigner.dashboard && screenDesigner.hasUnsavedChanges?.()));
     document.getElementById("btnDocSave")?.classList.toggle("is-dirty", Boolean(docDesigner.currentDoc && docDesigner.hasUnsavedChanges?.(true)));
   };
   setInterval(refreshDirtyDots, 700);
   window.addEventListener("beforeunload", (e) => {
     const dirty =
-      (state.activeView === "reportDesigner" && reportDesigner.hasUnsavedChanges?.()) ||
+      (state.activeView === "sheetDesigner" && sheetDesigner.hasUnsavedChanges?.()) ||
       (state.activeView === "screenDesigner" && screenDesigner.hasUnsavedChanges?.()) ||
       (state.activeView === "docDesigner" && docDesigner.hasUnsavedChanges?.(true));
     if (dirty) {
@@ -1526,10 +1526,10 @@ async function bootstrap() {
           handleEditorF5Refresh(docDesigner, docDesigner.currentDoc.name);
           return;
         }
-        if (state.activeView === "reportDesigner" && reportDesigner.report) {
+        if (state.activeView === "sheetDesigner" && sheetDesigner.report) {
           e.preventDefault();
           e.stopPropagation();
-          handleEditorF5Refresh(reportDesigner, reportDesigner.report.name);
+          handleEditorF5Refresh(sheetDesigner, sheetDesigner.report.name);
           return;
         }
         if (state.activeView === "screenDesigner" && screenDesigner.dashboard) {
@@ -1544,12 +1544,12 @@ async function bootstrap() {
         e.preventDefault();
         e.stopPropagation();
         docDesigner.save();
-      } else if (state.activeView === "reportDesigner" && reportDesigner.report) {
+      } else if (state.activeView === "sheetDesigner" && sheetDesigner.report) {
         e.preventDefault();
         e.stopPropagation();
         const inlineEd = document.querySelector(".grid-inline-editor");
         if (inlineEd) inlineEd.blur();
-        reportDesigner.save();
+        sheetDesigner.save();
       } else if (state.activeView === "screenDesigner" && screenDesigner.dashboard) {
         e.preventDefault();
         e.stopPropagation();
