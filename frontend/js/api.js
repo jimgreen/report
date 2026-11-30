@@ -258,74 +258,84 @@ export function openExternalResourceModal(opts = {}) {
   mask.id = "thExtResModal";
   mask.className = "modal-backdrop open";
   mask.innerHTML = `
-    <div class="modal-card" style="width:620px;max-width:95vw;">
+    <div class="modal-card" style="width:650px;max-width:95vw;">
       <div class="modal-head">
         <h3>${title}</h3>
-        <button type="button" class="btn btn-xs btn-ghost" id="erClose">✕</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="erClose" title="关闭">✕</button>
       </div>
-      <div class="modal-body" style="padding:10px 12px;">
-        <div class="seg-group" style="margin-bottom:8px;">
-          <button type="button" class="seg-btn active" data-er-tab="local">本机图片 (转 Base64)</button>
-          <button type="button" class="seg-btn" data-er-tab="url">网络图片 URL</button>
-          ${allowIframe ? `<button type="button" class="seg-btn" data-er-tab="iframe">外部网页 (iframe)</button>` : ""}
+      <div class="modal-body">
+        <div class="er-tabs">
+          <button type="button" class="er-tab-btn active" data-er-tab="local">本机图片</button>
+          <button type="button" class="er-tab-btn" data-er-tab="url">网络 URL</button>
+          ${allowIframe ? `<button type="button" class="er-tab-btn" data-er-tab="iframe">外部网页</button>` : ""}
         </div>
 
         <!-- 页签 1：本机目录浏览 + 系统文件选择 + 拖拽转 Base64 -->
         <div data-er-pane="local">
-          <div style="display:flex;gap:6px;margin-bottom:6px;">
-            <input class="ctrl-input mono" id="erPathInp" placeholder="输入或粘贴本机图片路径（如 D:\\images\\logo.png）..." style="flex:1;" />
-            <button type="button" class="btn btn-xs" id="erLoadPathBtn">读取转 Base64</button>
-            <button type="button" class="btn btn-xs btn-primary" id="erPickFileBtn">选择文件...</button>
+          <div class="er-path-bar">
+            <input class="ctrl-input mono" id="erPathInp" placeholder="本机图片路径（如 D:\\images\\logo.png）" />
+            <button type="button" class="btn" id="erLoadPathBtn">读取</button>
+            <button type="button" class="btn btn-primary" id="erPickFileBtn">选择文件</button>
             <input type="file" id="erFileInput" accept="image/*" style="display:none;" />
           </div>
-          <div style="display:grid;grid-template-columns:1.15fr 1fr;gap:8px;height:210px;">
-            <div style="border:1px solid var(--border-subtle);border-radius:4px;display:flex;flex-direction:column;overflow:hidden;">
-              <div style="display:flex;align-items:center;gap:4px;padding:4px 6px;background:var(--bg-subtle);border-bottom:1px solid var(--border-subtle);">
+          <div class="er-local-grid">
+            <div class="er-fs-panel">
+              <div class="er-fs-head">
                 <button type="button" class="btn btn-xs" id="erFsUp" title="上一级">↑</button>
-                <span class="mono" id="erFsCurPath" style="font-size:11px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">本机磁盘</span>
+                <span class="mono er-fs-path" id="erFsCurPath">本机磁盘</span>
               </div>
-              <div id="erFsList" style="flex:1;overflow-y:auto;padding:3px;font-size:12px;"></div>
+              <div id="erFsList" class="er-fs-list"></div>
             </div>
-            <div id="erDropZone" class="er-preview-box">
-              <span style="color:var(--text-tertiary);font-size:11.5px;text-align:center;">选择本机图片或拖放图片到此<br/>自动转为 Base64 内嵌保存</span>
+            <div id="erDropZone" class="er-preview-box" title="点击选择文件或拖放图片到此">
+              <div class="er-preview-placeholder">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2"/>
+                  <circle cx="8.5" cy="8.5" r="1.5"/>
+                  <path d="M21 15l-5-5L5 21"/>
+                </svg>
+                <span>点击或拖放图片到此</span>
+              </div>
             </div>
           </div>
-          <div id="erMetaLine" class="mono" style="font-size:11px;color:var(--text-tertiary);margin-top:5px;min-height:15px;"></div>
+          <div id="erMetaLine" class="mono er-meta-line"></div>
         </div>
 
         <!-- 页签 2：网络图片 URL -->
         <div data-er-pane="url" style="display:none;">
-          <div style="display:flex;gap:6px;margin-bottom:8px;">
-            <input class="ctrl-input mono" id="erUrlInp" placeholder="https://example.com/chart.png" style="flex:1;" />
-            <button type="button" class="btn btn-xs" id="erUrlPrevBtn">预览</button>
+          <div class="er-path-bar">
+            <input class="ctrl-input mono" id="erUrlInp" placeholder="https://example.com/chart.png" />
+            <button type="button" class="btn" id="erUrlPrevBtn">预览</button>
           </div>
-          <div id="erUrlPreview" class="er-preview-box" style="height:170px;">
-            <span style="color:var(--text-tertiary);font-size:11.5px;">输入图片地址后点击预览</span>
+          <div id="erUrlPreview" class="er-preview-box" style="height:210px;cursor:default;">
+            <span style="color:var(--text-tertiary);font-size:12px;">—</span>
           </div>
         </div>
 
         <!-- 页签 3：外部网页 iframe -->
         ${allowIframe ? `
         <div data-er-pane="iframe" style="display:none;">
-          <div class="prop-grid" style="gap:6px;">
+          <div class="prop-grid" style="gap:8px;">
             <label>网页地址</label>
-            <input class="ctrl-input mono" id="erIframeUrl" placeholder="https://..." />
-            <label>显示高度(px)</label>
-            <input type="number" class="ctrl-input mono" id="erIframeH" value="320" min="120" max="900" />
+            <input class="ctrl-input mono" id="erIframeUrl" placeholder="https://..." style="height:28px;" />
+            <label>显示高度 (px)</label>
+            <input type="number" class="ctrl-input mono" id="erIframeH" value="320" min="120" max="900" style="height:28px;" />
           </div>
         </div>` : ""}
-
-        <div style="display:flex;align-items:center;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid var(--border-subtle);">
-          <input class="ctrl-input" id="erTitleInp" placeholder="资源名称 / 图注（可选）" style="flex:1;height:24px;" />
+      </div>
+      <div class="modal-foot er-foot">
+        <div class="er-foot-left">
+          <input class="ctrl-input" id="erTitleInp" placeholder="名称 / 图注（可选）" />
           ${allowLayout ? `
-          <select class="ctrl-select" id="erLayoutSel" style="width:116px;height:24px;">
+          <select class="ctrl-select" id="erLayoutSel">
             <option value="inline" ${defaultLayout === "inline" ? "selected" : ""}>嵌入单元格</option>
             <option value="float_front" ${defaultLayout === "float_front" ? "selected" : ""}>浮于上方</option>
             <option value="float_back" ${defaultLayout === "float_back" ? "selected" : ""}>沉于下方</option>
           </select>` : ""}
-          ${allowClear ? `<button type="button" class="btn btn-xs btn-ghost" id="erClearBtn" style="color:var(--danger);">清除</button>` : ""}
-          <button type="button" class="btn btn-xs" id="erCancel">取消</button>
-          <button type="button" class="btn btn-xs btn-primary" id="erOk">确认插入</button>
+        </div>
+        <div class="er-foot-right">
+          ${allowClear ? `<button type="button" class="btn btn-ghost" id="erClearBtn" style="color:var(--danger);">清除</button>` : ""}
+          <button type="button" class="btn" id="erCancel">取消</button>
+          <button type="button" class="btn btn-primary" id="erOk">确认插入</button>
         </div>
       </div>
     </div>`;
@@ -384,6 +394,7 @@ export function openExternalResourceModal(opts = {}) {
   fInp.onchange = () => { if (fInp.files?.[0]) readFileObj(fInp.files[0]); fInp.value = ""; };
 
   const dz = mask.querySelector("#erDropZone");
+  dz.onclick = () => fInp.click();
   dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("is-dragover"); };
   dz.ondragleave = () => dz.classList.remove("is-dragover");
   dz.ondrop = (e) => {
@@ -408,31 +419,39 @@ export function openExternalResourceModal(opts = {}) {
     if (e.key === "Enter") { e.preventDefault(); loadLocalPath(e.target.value); }
   });
 
-  // 浏览本机目录树（复用 /api/fs/roots 与 /api/fs/tree）
+  // 浏览本机目录树（复用 /api/fs/roots 与 /api/fs/tree，采用统一矢量图标与高对比度选中态）
   const IMG_EXTS = ".png,.jpg,.jpeg,.gif,.webp,.bmp,.svg";
+  const dirSvg = `<svg class="er-fs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+  const imgSvg = `<svg class="er-fs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>`;
   const renderFsDir = async (dirPath = "") => {
     const listEl = mask.querySelector("#erFsList");
     const curLbl = mask.querySelector("#erFsCurPath");
-    listEl.innerHTML = `<div style="padding:8px;color:var(--text-tertiary);">加载中...</div>`;
+    listEl.innerHTML = `<div style="padding:10px;color:var(--text-tertiary);font-size:12px;">加载中...</div>`;
     try {
       if (!dirPath) {
         const roots = await api.listFsRoots();
         curDir = "";
         curLbl.textContent = "本机磁盘 / 快捷位置";
         listEl.innerHTML = (roots || [])
-          .map((rt) => `<button type="button" class="rib-pop-item" data-fs-dir="${String(rt.path).replace(/"/g, "&quot;")}"><span>📁 ${String(rt.label || rt.path).replace(/</g, "&lt;")}</span></button>`)
+          .map((rt) => `<button type="button" class="er-fs-row is-dir" data-fs-dir="${String(rt.path).replace(/"/g, "&quot;")}"><span class="er-fs-row-main">${dirSvg}<span class="er-fs-row-name">${String(rt.label || rt.path).replace(/</g, "&lt;")}</span></span></button>`)
           .join("");
       } else {
         const tree = await api.listFsTree(dirPath, IMG_EXTS, false);
         curDir = tree.path || dirPath;
         curLbl.textContent = curDir;
         curLbl.title = curDir;
-        const dirs = (tree.dirs || []).map((d) => `<button type="button" class="rib-pop-item" data-fs-dir="${String(d.path).replace(/"/g, "&quot;")}"><span>📁 ${String(d.name).replace(/</g, "&lt;")}</span></button>`);
-        const files = (tree.files || []).map((f) => `<button type="button" class="rib-pop-item" data-fs-file="${String(f.path).replace(/"/g, "&quot;")}"><span>🖼 ${String(f.name).replace(/</g, "&lt;")}</span><span class="mono" style="font-size:10px;color:var(--text-tertiary);">${Math.max(1, Math.round((f.size || 0) / 1024))}K</span></button>`);
-        listEl.innerHTML = [...dirs, ...files].join("") || `<div style="padding:10px;color:var(--text-tertiary);text-align:center;">该目录无图片文件</div>`;
+        const dirs = (tree.dirs || []).map((d) => `<button type="button" class="er-fs-row is-dir" data-fs-dir="${String(d.path).replace(/"/g, "&quot;")}"><span class="er-fs-row-main">${dirSvg}<span class="er-fs-row-name">${String(d.name).replace(/</g, "&lt;")}</span></span></button>`);
+        const files = (tree.files || []).map((f) => `<button type="button" class="er-fs-row is-file" data-fs-file="${String(f.path).replace(/"/g, "&quot;")}"><span class="er-fs-row-main">${imgSvg}<span class="er-fs-row-name">${String(f.name).replace(/</g, "&lt;")}</span></span><span class="mono er-fs-size">${Math.max(1, Math.round((f.size || 0) / 1024))}K</span></button>`);
+        listEl.innerHTML = [...dirs, ...files].join("") || `<div style="padding:14px;color:var(--text-tertiary);text-align:center;font-size:12px;">—</div>`;
       }
       listEl.querySelectorAll("[data-fs-dir]").forEach((b) => { b.onclick = () => renderFsDir(b.dataset.fsDir); });
-      listEl.querySelectorAll("[data-fs-file]").forEach((b) => { b.onclick = () => loadLocalPath(b.dataset.fsFile); });
+      listEl.querySelectorAll("[data-fs-file]").forEach((b) => {
+        b.onclick = () => {
+          listEl.querySelectorAll(".er-fs-row.active").forEach((n) => n.classList.remove("active"));
+          b.classList.add("active");
+          loadLocalPath(b.dataset.fsFile);
+        };
+      });
     } catch (err) {
       listEl.innerHTML = `<div style="padding:8px;color:var(--danger);">${String(err.message || err).replace(/</g, "&lt;")}</div>`;
     }

@@ -8009,7 +8009,7 @@ export class ReportDesigner {
   _openReportImageResourceModal(defaultLayout = "inline") {
     if (!this.sheet) return;
     openExternalResourceModal({
-      title: "报表 · 插入图片 / 外部资源（本地图转 Base64 保存）",
+      title: "插入图片 / 外部资源",
       allowIframe: true,
       allowLayout: true,
       defaultLayout,
