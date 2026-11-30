@@ -285,13 +285,19 @@ async function openVersionsModal(targetType, targetId, onRestored) {
   } catch (err) { showToast(err.message, "danger"); }
 }
 
-async function runSmartGenerate(kind, datasetCode, title = "") {
+async function runSmartGenerate(kind, datasetCode, title = "", style = "", datasetCodes = []) {
   try {
-    const created = kind === "report" ? await api.smartReport(datasetCode, title) : await api.smartDashboard(datasetCode, title);
+    let created;
+    if (kind === "report") created = await api.smartReport(datasetCode, title, style || "summary", datasetCodes);
+    else if (kind === "document") created = await api.smartDocument(datasetCode, title, style || "report", datasetCodes);
+    else created = await api.smartDashboard(datasetCode, title, style || "overview", datasetCodes);
     await loadAllMeta();
     if (kind === "report") {
       await switchView("sheetDesigner");
       await sheetDesigner.populateSelector(created.id);
+    } else if (kind === "document") {
+      await switchView("docDesigner");
+      await docDesigner.populateSelector(created.id);
     } else {
       await switchView("screenDesigner");
       await screenDesigner.populateSelector(created.id);
@@ -302,12 +308,35 @@ async function runSmartGenerate(kind, datasetCode, title = "") {
 
 function openSmartModal(kind) {
   if (!state.datasets.length) { showToast("请先创建数据集", "warn"); return; }
+  const styleMap = {
+    report: [
+      ["summary", "分组汇总表"],
+      ["crosstab", "交叉透视表"],
+      ["fill", "在线填报表"],
+      ["slip", "套打单据"],
+    ],
+    dashboard: [
+      ["overview", "KPI 经营总览"],
+      ["monitor", "实时监控态势"],
+      ["geo", "地理分布驾驶舱"],
+    ],
+    document: [
+      ["report", "周期分析报告"],
+      ["letter", "邮件合并通知函"],
+    ],
+  };
+  const styles = styleMap[kind] || styleMap.report;
+  const titleTxt = kind === "report" ? t("act.smartReport") : (kind === "document" ? "智能建文档" : t("act.smartBi"));
   openModal(
-    kind === "report" ? t("act.smartReport") : t("act.smartBi"),
+    titleTxt,
     `
       <div class="prop-grid" style="grid-template-columns:80px 1fr;">
         <label>${t("bi.prop.dataset")}</label>
-        <select class="ctrl-select" id="smDs">${state.datasets.map((d) => `<option value="${d.code}">${d.name} (${d.code})</option>`).join("")}</select>
+        <div id="smDsBox" style="max-height:140px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;padding:4px 6px;display:flex;flex-direction:column;gap:3px;">
+          ${state.datasets.map((d, i) => `<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" class="sm-ds-chk" value="${d.code}" ${i === 0 ? "checked" : ""} /><span>${d.name}</span><span class="mono" style="color:var(--text-tertiary);font-size:11px;">${d.code}</span></label>`).join("")}
+        </div>
+        <label>版式</label>
+        <select class="ctrl-select" id="smStyle">${styles.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>
         <label>${t("col.name")}</label>
         <input class="ctrl-input" id="smTitle" placeholder="自动命名" />
       </div>
@@ -317,10 +346,76 @@ function openSmartModal(kind) {
   );
   document.getElementById("mdlCancel").addEventListener("click", closeModal);
   document.getElementById("mdlSmOk").addEventListener("click", async () => {
-    const code = document.getElementById("smDs").value;
+    const codes = Array.from(document.querySelectorAll(".sm-ds-chk:checked")).map((el) => el.value);
+    if (!codes.length) { showToast("请至少勾选 1 个数据集", "warn"); return; }
+    const style = document.getElementById("smStyle").value;
     const title = document.getElementById("smTitle").value.trim();
     closeModal();
-    await runSmartGenerate(kind, code, title);
+    await runSmartGenerate(kind, codes[0], title, style, codes);
+  });
+}
+
+function openSmartSuiteModal() {
+  if (!state.datasets.length) { showToast("请先创建数据集", "warn"); return; }
+  openModal(
+    "单模型三端联建（表单 + 大屏 + 文档）",
+    `
+      <div class="prop-grid" style="grid-template-columns:80px 1fr;">
+        <label>模型数据集</label>
+        <div style="max-height:150px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;padding:4px 6px;display:flex;flex-direction:column;gap:3px;">
+          ${state.datasets.map((d, i) => `<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input type="checkbox" class="suite-ds-chk" value="${d.code}" ${i === 0 ? "checked" : ""} /><span>${d.name}</span><span class="mono" style="color:var(--text-tertiary);font-size:11px;">${d.code}</span></label>`).join("")}
+        </div>
+        <label>业务场景</label>
+        <select class="ctrl-select" id="suiteScenario">
+          <option value="business">经营分析</option>
+          <option value="monitor">实时监控</option>
+          <option value="geo">区域态势</option>
+          <option value="fill">填报台账</option>
+        </select>
+        <label>套件名称</label>
+        <input class="ctrl-input" id="suiteTitle" placeholder="自动命名" />
+      </div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlSuiteOk">一键联建</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlSuiteOk").addEventListener("click", async () => {
+    const codes = Array.from(document.querySelectorAll(".suite-ds-chk:checked")).map((el) => el.value);
+    if (!codes.length) { showToast("请至少勾选 1 个数据集", "warn"); return; }
+    const scenario = document.getElementById("suiteScenario").value;
+    const title = document.getElementById("suiteTitle").value.trim();
+    try {
+      const res = await api.smartSuite(codes, title, scenario);
+      await loadAllMeta();
+      openModal(
+        "三端联建完成",
+        `
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">
+            <div style="padding:8px;border:1px solid var(--border-subtle);border-radius:4px;display:flex;flex-direction:column;gap:6px;">
+              <b style="font-size:12px;">表单模板</b>
+              <div style="font-size:11.5px;color:var(--text-secondary);">${res.report.name}</div>
+              <button class="btn btn-xs btn-primary" id="suiteGoRpt">打开设计器</button>
+            </div>
+            <div style="padding:8px;border:1px solid var(--border-subtle);border-radius:4px;display:flex;flex-direction:column;gap:6px;">
+              <b style="font-size:12px;">大屏模板</b>
+              <div style="font-size:11.5px;color:var(--text-secondary);">${res.dashboard.name}</div>
+              <button class="btn btn-xs btn-primary" id="suiteGoBi">打开设计器</button>
+            </div>
+            <div style="padding:8px;border:1px solid var(--border-subtle);border-radius:4px;display:flex;flex-direction:column;gap:6px;">
+              <b style="font-size:12px;">文档模板</b>
+              <div style="font-size:11.5px;color:var(--text-secondary);">${res.document.name}</div>
+              <button class="btn btn-xs btn-primary" id="suiteGoDoc">打开设计器</button>
+            </div>
+          </div>
+        `,
+        `<button class="btn" id="mdlSuiteClose">完成</button>`
+      );
+      document.getElementById("mdlSuiteClose")?.addEventListener("click", closeModal);
+      document.getElementById("suiteGoRpt")?.addEventListener("click", async () => { closeModal(); await switchView("sheetDesigner"); await sheetDesigner.populateSelector(res.report.id); });
+      document.getElementById("suiteGoBi")?.addEventListener("click", async () => { closeModal(); await switchView("screenDesigner"); await screenDesigner.populateSelector(res.dashboard.id); });
+      document.getElementById("suiteGoDoc")?.addEventListener("click", async () => { closeModal(); await switchView("docDesigner"); await docDesigner.populateSelector(res.document.id); });
+    } catch (err) { showToast(err.message, "danger"); }
   });
 }
 
@@ -1581,6 +1676,8 @@ async function bootstrap() {
   bindJsonLoader("btnDocLoadJson", "docLoadJsonInput", "document");
   document.getElementById("btnSmartReport").addEventListener("click", () => openSmartModal("report"));
   document.getElementById("btnSmartBi").addEventListener("click", () => openSmartModal("dashboard"));
+  document.getElementById("btnSmartDoc")?.addEventListener("click", () => openSmartModal("document"));
+  document.getElementById("btnSmartSuite")?.addEventListener("click", () => openSmartSuiteModal());
   document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
   document.getElementById("btnAuthToggle").addEventListener("click", () => {
     if (state.user.authenticated) {

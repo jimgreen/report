@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import ast
 import csv
+import hashlib
 import importlib
 import importlib.util
 import io
 import json
 import operator
+import os
 import re
 import shlex
 import sqlite3
+import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -46,6 +50,170 @@ IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 # 最近查询耗时日志（最多保留 50 条供系统诊断慢查询 Top 5）
 _QUERY_LOG: deque[dict[str, Any]] = deque(maxlen=50)
+
+_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_FILE_PARSE_LOCK = threading.Lock()
+_FILE_PARSE_CACHE: dict[str, tuple[tuple[str, int, int], Any]] = {}
+
+
+def _resolve_env_placeholders(val: Any) -> Any:
+    """递归解析配置中的 `${ENV_VAR}` 环境变量占位符（仅运行时求值，不修改落库密文）。"""
+    if isinstance(val, str):
+        if "${" not in val:
+            return val
+        return _ENV_VAR_RE.sub(lambda m: os.environ.get(m.group(1), ""), val)
+    if isinstance(val, dict):
+        return {k: _resolve_env_placeholders(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_resolve_env_placeholders(x) for x in val]
+    return val
+
+
+def _get_cached_excel_parsed(path_str: str, header_row: int = 1) -> dict[str, Any]:
+    """按 `(绝对路径, mtime_ns, size, headerRow)` 缓存 Excel 解析结果，避免重复解析大文件。"""
+    p = Path(path_str).expanduser()
+    if p.exists():
+        st = p.stat()
+        sig = (str(p.resolve()), int(st.st_mtime_ns), int(st.st_size))
+        ck = f"xlsx:{sig[0]}:{header_row}"
+        with _FILE_PARSE_LOCK:
+            hit = _FILE_PARSE_CACHE.get(ck)
+            if hit and hit[0] == sig:
+                return hit[1]
+        parsed = parse_excel_file(path_str, header_row=header_row)
+        with _FILE_PARSE_LOCK:
+            if len(_FILE_PARSE_CACHE) >= 32:
+                _FILE_PARSE_CACHE.pop(next(iter(_FILE_PARSE_CACHE)), None)
+            _FILE_PARSE_CACHE[ck] = (sig, parsed)
+        return parsed
+    return parse_excel_file(path_str, header_row=header_row)
+
+
+def _get_cached_efile_parsed(path_str: str) -> dict[str, Any]:
+    """按 `(绝对路径, mtime_ns, size)` 缓存 E 文件解析结果。"""
+    p = Path(path_str).expanduser()
+    if p.exists():
+        st = p.stat()
+        sig = (str(p.resolve()), int(st.st_mtime_ns), int(st.st_size))
+        ck = f"efile:{sig[0]}"
+        with _FILE_PARSE_LOCK:
+            hit = _FILE_PARSE_CACHE.get(ck)
+            if hit and hit[0] == sig:
+                return hit[1]
+        parsed = parse_efile_text(read_efile_text(path_str)[0])
+        with _FILE_PARSE_LOCK:
+            if len(_FILE_PARSE_CACHE) >= 32:
+                _FILE_PARSE_CACHE.pop(next(iter(_FILE_PARSE_CACHE)), None)
+            _FILE_PARSE_CACHE[ck] = (sig, parsed)
+        return parsed
+    return parse_efile_text(read_efile_text(path_str)[0])
+
+
+class ExternalConnPool:
+    """线程安全的轻量级外部 SQL 连接池（按源类型+配置摘要分组，支持健康检查与空闲淘汰）。"""
+
+    def __init__(self, max_idle_per_key: int = 4, idle_ttl_sec: float = 180.0) -> None:
+        self._max_idle = max_idle_per_key
+        self._idle_ttl = idle_ttl_sec
+        self._lock = threading.Lock()
+        self._buckets: dict[str, list[tuple[float, Any, str, str]]] = {}
+        self.reused = 0
+        self.created = 0
+
+    @staticmethod
+    def _make_key(ds_type: str, config: dict[str, Any]) -> str:
+        raw = json.dumps({"t": ds_type, "c": config}, ensure_ascii=False, sort_keys=True, default=str)
+        return f"{ds_type}:{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:20]}"
+
+    @staticmethod
+    def _is_alive(conn: Any, protocol: str) -> bool:
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT 1 FROM DUAL" if protocol == "oracle" else "SELECT 1")
+            cur.fetchone()
+            cur.close()
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _close_quiet(conn: Any) -> None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def acquire(self, ds_type: str, config: dict[str, Any]) -> tuple[str, Any, str, str]:
+        resolved = _resolve_env_placeholders(config)
+        key = self._make_key(ds_type, resolved)
+        now = time.monotonic()
+        stale: list[Any] = []
+        cand: tuple[Any, str, str] | None = None
+        with self._lock:
+            bucket = self._buckets.get(key) or []
+            kept: list[tuple[float, Any, str, str]] = []
+            for ts, c, p, drv in bucket:
+                if now - ts > self._idle_ttl:
+                    stale.append(c)
+                else:
+                    kept.append((ts, c, p, drv))
+            if kept:
+                _, c, p, drv = kept.pop()
+                cand = (c, p, drv)
+            self._buckets[key] = kept
+        for sc in stale:
+            self._close_quiet(sc)
+        if cand is not None:
+            if self._is_alive(cand[0], cand[1]):
+                with self._lock:
+                    self.reused += 1
+                return key, cand[0], cand[1], cand[2]
+            self._close_quiet(cand[0])
+        conn, protocol, driver_name = _open_external_sql(ds_type, resolved)
+        with self._lock:
+            self.created += 1
+        return key, conn, protocol, driver_name
+
+    def release(self, key: str, conn: Any, protocol: str, driver_name: str, healthy: bool = True) -> None:
+        if not healthy:
+            self._close_quiet(conn)
+            return
+        with self._lock:
+            bucket = self._buckets.setdefault(key, [])
+            if len(bucket) >= self._max_idle:
+                self._close_quiet(conn)
+                return
+            bucket.append((time.monotonic(), conn, protocol, driver_name))
+
+    def invalidate(self, ds_type: str = "", config: dict[str, Any] | None = None) -> int:
+        with self._lock:
+            if ds_type and config is not None:
+                key = self._make_key(ds_type, _resolve_env_placeholders(config))
+                items = self._buckets.pop(key, [])
+            elif ds_type:
+                keys = [k for k in self._buckets if k.startswith(f"{ds_type}:")]
+                items = []
+                for k in keys:
+                    items.extend(self._buckets.pop(k, []))
+            else:
+                items = [it for b in self._buckets.values() for it in b]
+                self._buckets.clear()
+        for _, c, _, _ in items:
+            self._close_quiet(c)
+        return len(items)
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            idle = sum(len(v) for v in self._buckets.values())
+            return {
+                "buckets": len(self._buckets),
+                "idle_connections": idle,
+                "reused": self.reused,
+                "created": self.created,
+            }
+
+
+ext_conn_pool = ExternalConnPool()
 
 # 底层协议对应的候选 Python 驱动列表（按优先级探测）
 PROTOCOL_DRIVERS: dict[str, tuple[tuple[str, ...], str]] = {
@@ -554,6 +722,7 @@ def _compose_oceanbase_user(config: dict[str, Any]) -> str:
 
 def _open_external_sql(ds_type: str, config: dict[str, Any]) -> tuple[Any, str, str]:
     """打开外部 SQL 数据库连接，返回 (conn, protocol, driver_name)。"""
+    config = _resolve_env_placeholders(config or {})
     protocol = _resolve_protocol(ds_type, config)
     meta = DATASOURCE_META_MAP.get(ds_type, {})
     default_port = (meta.get("default_ports") or {}).get(protocol) or meta.get("default_port") or 3306
@@ -1292,6 +1461,168 @@ def inspect_datasource_schema(ds_id: int) -> dict[str, Any]:
     return {"tables": []}
 
 
+_ALLOWED_FILTER_OPS = {"=", "!=", ">", ">=", "<", "<=", "contains", "in", "between"}
+
+
+def _extract_auto_filters(
+    runtime_params: dict[str, Any] | None,
+    explicit_sql: str,
+    known_fields: set[str],
+) -> list[dict[str, Any]]:
+    """提取免写 SQL 动态筛选条件：来自 `__filters` 显式列表，或未被 SQL `:param` 消费的同列名参数。"""
+    if not runtime_params:
+        return []
+    out: list[dict[str, Any]] = []
+    explicit_names = set(COLON_PARAM_RE.findall(explicit_sql or "")) | set(HASH_PARAM_RE.findall(explicit_sql or ""))
+    raw_list = runtime_params.get("__filters")
+    if isinstance(raw_list, list):
+        for it in raw_list:
+            if not isinstance(it, dict):
+                continue
+            f = str(it.get("field") or "").strip()
+            op = str(it.get("op") or "=").strip().lower()
+            val = it.get("value")
+            if not f or not IDENT_RE.match(f) or op not in _ALLOWED_FILTER_OPS:
+                continue
+            if val is None or (isinstance(val, str) and not val.strip()):
+                continue
+            out.append({"field": f, "op": op, "value": val, "explicit": True})
+
+    for k, v in runtime_params.items():
+        if k == "__filters" or k in explicit_names or not IDENT_RE.match(str(k)):
+            continue
+        if v is None or (isinstance(v, str) and not v.strip()) or (isinstance(v, list) and not v):
+            continue
+        if known_fields and k not in known_fields:
+            continue
+        if isinstance(v, list):
+            out.append({"field": k, "op": "in", "value": v, "explicit": False})
+        else:
+            out.append({"field": k, "op": "=", "value": v, "explicit": False})
+    return out
+
+
+def _coerce_cmp_pair(a: Any, b: Any) -> tuple[Any, Any]:
+    try:
+        return float(str(a).replace(",", "")), float(str(b).replace(",", ""))
+    except (TypeError, ValueError):
+        return str(a), str(b)
+
+
+def _apply_auto_filters_rows(
+    fields: list[str],
+    rows: list[dict[str, Any]],
+    auto_filters: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """内存级安全动态筛选兜底：严格按字段存在性与白名单操作符过滤行数据。"""
+    if not auto_filters or not rows:
+        return rows
+    fset = set(fields)
+    active = [f for f in auto_filters if f["field"] in fset]
+    if not active:
+        return rows
+    res: list[dict[str, Any]] = []
+    for r in rows:
+        ok = True
+        for flt in active:
+            col = flt["field"]
+            op = flt["op"]
+            target = flt["value"]
+            val = r.get(col)
+            if op == "=":
+                if str(val if val is not None else "") != str(target):
+                    ok = False
+            elif op == "!=":
+                if str(val if val is not None else "") == str(target):
+                    ok = False
+            elif op == "contains":
+                if str(target).lower() not in str(val if val is not None else "").lower():
+                    ok = False
+            elif op == "in":
+                vals = {str(x).strip() for x in (target if isinstance(target, (list, tuple, set)) else str(target).split(","))}
+                if str(val if val is not None else "") not in vals:
+                    ok = False
+            elif op == "between":
+                pair = target if isinstance(target, (list, tuple)) else str(target).split(",")
+                if len(pair) >= 2:
+                    v_cmp, lo = _coerce_cmp_pair(val, pair[0])
+                    _, hi = _coerce_cmp_pair(val, pair[1])
+                    if not (lo <= v_cmp <= hi):
+                        ok = False
+            elif op in (">", ">=", "<", "<="):
+                va, vb = _coerce_cmp_pair(val, target)
+                if op == ">" and not (va > vb):
+                    ok = False
+                elif op == ">=" and not (va >= vb):
+                    ok = False
+                elif op == "<" and not (va < vb):
+                    ok = False
+                elif op == "<=" and not (va <= vb):
+                    ok = False
+            if not ok:
+                break
+        if ok:
+            res.append(r)
+    return res
+
+
+def _build_sql_pushdown_query(
+    sql: str,
+    bound_params: dict[str, Any],
+    auto_filters: list[dict[str, Any]],
+    known_fields: set[str],
+) -> tuple[str, dict[str, Any], bool]:
+    """尝试把免写 SQL 筛选安全包成参数化子查询下推；若不具备下推条件则原样返回。"""
+    if not auto_filters:
+        return sql, bound_params, False
+    clean_sql = (sql or "").strip().rstrip(";").strip()
+    if not clean_sql.upper().startswith(("SELECT", "WITH")):
+        return sql, bound_params, False
+    clauses: list[str] = []
+    next_params = dict(bound_params)
+    idx = 0
+    for flt in auto_filters:
+        col = flt["field"]
+        if known_fields and col not in known_fields:
+            continue
+        op = flt["op"]
+        val = flt["value"]
+        qcol = f'"{col}"'
+        if op in ("=", "!=", ">", ">=", "<", "<="):
+            pname = f"_af_{idx}"
+            idx += 1
+            clauses.append(f"{qcol} {op} :{pname}")
+            next_params[pname] = val
+        elif op == "contains":
+            pname = f"_af_{idx}"
+            idx += 1
+            clauses.append(f"LOWER(CAST({qcol} AS TEXT)) LIKE :{pname}")
+            next_params[pname] = f"%{str(val).lower()}%"
+        elif op == "in":
+            items = list(val) if isinstance(val, (list, tuple, set)) else [x.strip() for x in str(val).split(",") if x.strip()]
+            if not items:
+                continue
+            pnames: list[str] = []
+            for it in items[:50]:
+                pname = f"_af_{idx}"
+                idx += 1
+                next_params[pname] = it
+                pnames.append(f":{pname}")
+            clauses.append(f"{qcol} IN ({', '.join(pnames)})")
+        elif op == "between":
+            pair = list(val) if isinstance(val, (list, tuple)) else [x.strip() for x in str(val).split(",")]
+            if len(pair) >= 2:
+                p1, p2 = f"_af_{idx}", f"_af_{idx + 1}"
+                idx += 2
+                next_params[p1] = pair[0]
+                next_params[p2] = pair[1]
+                clauses.append(f"{qcol} BETWEEN :{p1} AND :{p2}")
+    if not clauses:
+        return sql, bound_params, False
+    pushed_sql = f"SELECT * FROM ({clean_sql}) AS _q_af WHERE " + " AND ".join(clauses)
+    return pushed_sql, next_params, True
+
+
 def execute_dataset_by_record(
     dataset_row: dict[str, Any],
     datasource_row: dict[str, Any] | None,
@@ -1304,188 +1635,409 @@ def execute_dataset_by_record(
     src_type = ((datasource_row or {}).get("type") or "sqlite").lower()
     param_defs = json.loads(dataset_row.get("params_json") or "[]")
     ds_cfg = json.loads(dataset_row.get("config_json") or "{}")
-    source_cfg = json.loads((datasource_row or {}).get("config_json") or "{}")
+    raw_source_cfg = json.loads((datasource_row or {}).get("config_json") or "{}")
+    source_cfg = _resolve_env_placeholders(raw_source_cfg)
     query_text = dataset_row.get("query_text") or ""
     cache_ttl = int(ds_cfg.get("cacheTtl") or 0)
     ds_code = dataset_row.get("code") or "preview"
     computed_cols = ds_cfg.get("computedColumns") or []
+    known_fields: set[str] = {str(f) for f in json.loads(dataset_row.get("fields_json") or "[]") if f}
 
-    cache_key = ""
+    def _compute() -> dict[str, Any]:
+        # 当数据集指向 NoSQL / 向量 / 文件型多表数据源时，自动路由到对应引擎
+        effective_kind = ds_type
+        if ds_type == "sql" and src_type in ("mongodb", "redis", "milvus"):
+            effective_kind = src_type
+        elif ds_type == "sql" and src_type in ("efile", "excel"):
+            # 若 query_text 为 SELECT/WITH 语句，则对 E 文件 / Excel 多表执行内存 SQL 联查；否则按表名直读
+            effective_kind = src_type
+
+        auto_filters = _extract_auto_filters(runtime_params, query_text, known_fields)
+        truncated = False
+
+        if effective_kind == "mongodb":
+            fields, rows = _execute_mongodb_query(source_cfg, query_text, param_defs, runtime_params, limit)
+            rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": False}
+        if effective_kind == "redis":
+            fields, rows = _execute_redis_query(source_cfg, query_text, param_defs, runtime_params, limit)
+            rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": False}
+        if effective_kind == "milvus":
+            fields, rows = _execute_milvus_query(source_cfg, query_text, param_defs, runtime_params, limit)
+            rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": False}
+        if effective_kind == "efile":
+            qtxt = query_text.strip()
+            path_str = (source_cfg.get("path") or "").strip()
+            if path_str:
+                parsed = _get_cached_efile_parsed(path_str)
+            elif source_cfg.get("eText"):
+                parsed = parse_efile_text(str(source_cfg.get("eText") or ""))
+            else:
+                parsed = parse_efile_text(qtxt)
+            tables = parsed["tables"]
+            if not tables:
+                fields, rows = [], []
+            elif qtxt.upper().startswith(("SELECT", "WITH")):
+                validate_readonly_sql(qtxt)
+                sql, bound_params = normalize_sql_and_params(qtxt, param_defs, runtime_params)
+                fields, rows = query_efile_with_sql(parsed, sql, bound_params, limit=limit + 1)
+                if len(rows) > limit:
+                    truncated = True
+                    rows = rows[:limit]
+            else:
+                want = (qtxt if (qtxt and not qtxt.startswith(("<!", "<", "//", "@", "#"))) else (source_cfg.get("table") or "")).strip()
+                chosen = next((t for t in tables if t["name"] == want or t["sql_name"] == want), tables[0]) if want else tables[0]
+                fields = list(chosen.get("fields") or [])
+                all_r = list(chosen.get("rows") or [])
+                all_r = _apply_auto_filters_rows(fields, all_r, auto_filters)
+                truncated = len(all_r) > limit
+                rows = all_r[:limit]
+            if qtxt.upper().startswith(("SELECT", "WITH")):
+                rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
+        if effective_kind == "excel":
+            path_str = (source_cfg.get("path") or "").strip()
+            if not path_str:
+                raise ValueError("Excel 数据源缺少文件路径")
+            parsed = _get_cached_excel_parsed(path_str, header_row=int(source_cfg.get("headerRow") or 1))
+            tables = parsed["tables"]
+            qtxt = query_text.strip()
+            if not tables:
+                fields, rows = [], []
+            elif qtxt.upper().startswith(("SELECT", "WITH")):
+                validate_readonly_sql(qtxt)
+                sql, bound_params = normalize_sql_and_params(qtxt, param_defs, runtime_params)
+                fields, rows = query_excel_with_sql(parsed, sql, bound_params, limit=limit + 1)
+                if len(rows) > limit:
+                    truncated = True
+                    rows = rows[:limit]
+                rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            else:
+                want = (qtxt or source_cfg.get("sheet") or "").strip()
+                chosen = next((t for t in tables if t["name"] == want or t["sql_name"] == want), tables[0]) if want else tables[0]
+                fields = list(chosen.get("fields") or [])
+                all_r = _apply_auto_filters_rows(fields, list(chosen.get("rows") or []), auto_filters)
+                truncated = len(all_r) > limit
+                rows = all_r[:limit]
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
+        if effective_kind == "sql":
+            validate_readonly_sql(query_text)
+            sql, bound_params = normalize_sql_and_params(query_text, param_defs, runtime_params)
+            pushed_sql, pushed_params, was_pushed = _build_sql_pushdown_query(sql, bound_params, auto_filters, known_fields)
+            if src_type == "clickhouse":
+                # ClickHouse HTTP 直接将参数做安全字面量转义替换
+                def _run_ch(s_txt: str, p_dict: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+                    def _ch_lit(m: re.Match[str]) -> str:
+                        v = p_dict.get(m.group(1), "")
+                        if isinstance(v, (int, float)):
+                            return str(v)
+                        return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+                    return _clickhouse_http_query(source_cfg, COLON_PARAM_RE.sub(_ch_lit, s_txt), limit=limit + 1)
+
+                try:
+                    fields, raw_rows = _run_ch(pushed_sql if was_pushed else sql, pushed_params if was_pushed else bound_params)
+                except Exception:
+                    if not was_pushed:
+                        raise
+                    fields, raw_rows = _run_ch(sql, bound_params)
+                    raw_rows = _apply_auto_filters_rows(fields, raw_rows, auto_filters)
+                if len(raw_rows) > limit:
+                    truncated = True
+                    rows = raw_rows[:limit]
+                else:
+                    rows = raw_rows
+            elif src_type in EXTERNAL_SQL_TYPES:
+                def _exec_ext(s_txt: str, p_dict: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+                    pool_key, econn, protocol, driver_name = ext_conn_pool.acquire(src_type, source_cfg)
+                    healthy = True
+                    try:
+                        cur = econn.cursor()
+                        if protocol == "oracle":
+                            needed = {k: p_dict.get(k, "") for k in set(COLON_PARAM_RE.findall(s_txt))}
+                            cur.execute(s_txt, needed)
+                        else:
+                            pos_vals: list[Any] = []
+                            placeholder = "?" if (protocol in ("duckdb", "dm") or (protocol == "mssql" and driver_name == "pyodbc")) else "%s"
+                            def _sub_pos(m: re.Match[str]) -> str:
+                                pos_vals.append(p_dict.get(m.group(1), ""))
+                                return placeholder
+                            pos_sql = COLON_PARAM_RE.sub(_sub_pos, s_txt)
+                            cur.execute(pos_sql, tuple(pos_vals))
+                        f_list = [d[0] for d in (cur.description or [])]
+                        raw_r = cur.fetchmany(limit + 1)
+                        cur.close()
+                        return f_list, [{f: _to_json_safe(v) for f, v in zip(f_list, r)} for r in raw_r]
+                    except Exception:
+                        healthy = False
+                        raise
+                    finally:
+                        ext_conn_pool.release(pool_key, econn, protocol, driver_name, healthy=healthy)
+
+                try:
+                    fields, raw_rows = _exec_ext(pushed_sql if was_pushed else sql, pushed_params if was_pushed else bound_params)
+                except Exception:
+                    if not was_pushed:
+                        raise
+                    fields, raw_rows = _exec_ext(sql, bound_params)
+                    raw_rows = _apply_auto_filters_rows(fields, raw_rows, auto_filters)
+                if len(raw_rows) > limit:
+                    truncated = True
+                    rows = raw_rows[:limit]
+                else:
+                    rows = raw_rows
+            else:
+                db_path = _resolve_sqlite_path(source_cfg.get("path", ""))
+                if not db_path.exists():
+                    raise FileNotFoundError(f"SQLite 数据库文件不存在: {db_path}")
+                sconn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+                sconn.row_factory = sqlite3.Row
+                try:
+                    try:
+                        cur = sconn.execute(pushed_sql if was_pushed else sql, pushed_params if was_pushed else bound_params)
+                        fields = [d[0] for d in (cur.description or [])]
+                        raw_rows = [dict(r) for r in cur.fetchmany(limit + 1)]
+                    except Exception:
+                        if not was_pushed:
+                            raise
+                        cur = sconn.execute(sql, bound_params)
+                        fields = [d[0] for d in (cur.description or [])]
+                        raw_rows = [dict(r) for r in cur.fetchmany(limit + 1)]
+                        raw_rows = _apply_auto_filters_rows(fields, raw_rows, auto_filters)
+                finally:
+                    sconn.close()
+                if len(raw_rows) > limit:
+                    truncated = True
+                    rows = raw_rows[:limit]
+                else:
+                    rows = raw_rows
+                if not was_pushed and auto_filters:
+                    rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
+        if effective_kind == "api":
+            url = (ds_cfg.get("url") or source_cfg.get("url") or query_text).strip()
+            if not url:
+                raise ValueError("API 数据集缺少请求 URL")
+            method = (ds_cfg.get("method") or source_cfg.get("method") or "GET").upper()
+            headers = ds_cfg.get("headers") or source_cfg.get("headers") or {}
+            data_path = ds_cfg.get("dataPath") or source_cfg.get("dataPath") or ""
+            req_params = {k: v for k, v in (runtime_params or {}).items() if k != "__filters"}
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.post(url, headers=headers, json=req_params) if method == "POST" else client.get(url, headers=headers, params=req_params)
+                resp.raise_for_status()
+                payload = resp.json()
+            fields, all_r = _normalize_records(_extract_json_path(payload, data_path))
+            all_r = _apply_auto_filters_rows(fields, all_r, auto_filters)
+            truncated = len(all_r) > limit
+            fields, rows = _apply_computed_columns(fields, all_r[:limit], computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
+        if effective_kind == "json":
+            raw = query_text.strip()
+            parsed = json.loads(raw) if raw else source_cfg.get("data", [])
+            if isinstance(parsed, str):
+                parsed = json.loads(parsed)
+            fields, all_r = _normalize_records(parsed)
+            all_r = _apply_auto_filters_rows(fields, all_r, auto_filters)
+            truncated = len(all_r) > limit
+            fields, rows = _apply_computed_columns(fields, all_r[:limit], computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
+        if effective_kind == "csv":
+            text = query_text if query_text.strip() else source_cfg.get("csvText", "")
+            reader = csv.DictReader(io.StringIO(text))
+            all_r: list[dict[str, Any]] = []
+            for row in reader:
+                converted: dict[str, Any] = {}
+                for k, v in row.items():
+                    if v is None:
+                        converted[k] = ""
+                    else:
+                        try:
+                            converted[k] = float(v) if "." in v else int(v)
+                        except ValueError:
+                            converted[k] = v
+                all_r.append(converted)
+            fields = list(reader.fieldnames or [])
+            all_r = _apply_auto_filters_rows(fields, all_r, auto_filters)
+            truncated = len(all_r) > limit
+            fields, rows = _apply_computed_columns(fields, all_r[:limit], computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
+        raise ValueError(f"暂不支持的数据集类型: {ds_type}")
+
     if use_cache and cache_ttl > 0:
         cache_key = query_cache.make_key(
             f"ds:{ds_code}",
             {"q": query_text, "p": runtime_params or {}, "lim": limit, "sc": source_cfg.get("path", source_cfg.get("host", "")), "cc": computed_cols},
         )
-        hit, cached = query_cache.get(cache_key)
-        if hit:
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            query_cache.record_elapsed(elapsed)
-            return {**cached, "cached": True, "elapsed_ms": round(elapsed, 2)}
+        hit, result = query_cache.singleflight(cache_key, _compute, ttl_sec=cache_ttl)
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+        query_cache.record_elapsed(elapsed)
+        if not hit:
+            _QUERY_LOG.append({"code": ds_code, "rows": result["total"], "elapsed_ms": elapsed, "at": now_iso()})
+        return {**result, "cached": hit, "elapsed_ms": elapsed}
 
-    # 当数据集指向 NoSQL / 向量 / 文件型多表数据源时，自动路由到对应引擎
-    effective_kind = ds_type
-    if ds_type == "sql" and src_type in ("mongodb", "redis", "milvus"):
-        effective_kind = src_type
-    elif ds_type == "sql" and src_type in ("efile", "excel"):
-        # 若 query_text 为 SELECT/WITH 语句，则对 E 文件 / Excel 多表执行内存 SQL 联查；否则按表名直读
-        effective_kind = src_type
-
-    if effective_kind == "mongodb":
-        fields, rows = _execute_mongodb_query(source_cfg, query_text, param_defs, runtime_params, limit)
-        fields, rows = _apply_computed_columns(fields, rows, computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    elif effective_kind == "redis":
-        fields, rows = _execute_redis_query(source_cfg, query_text, param_defs, runtime_params, limit)
-        fields, rows = _apply_computed_columns(fields, rows, computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    elif effective_kind == "milvus":
-        fields, rows = _execute_milvus_query(source_cfg, query_text, param_defs, runtime_params, limit)
-        fields, rows = _apply_computed_columns(fields, rows, computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    elif effective_kind == "efile":
-        qtxt = query_text.strip()
-        path_str = (source_cfg.get("path") or "").strip()
-        if path_str:
-            raw_e = read_efile_text(path_str)[0]
-        elif source_cfg.get("eText"):
-            raw_e = str(source_cfg.get("eText") or "")
-        else:
-            raw_e = qtxt
-        parsed = parse_efile_text(raw_e)
-        tables = parsed["tables"]
-        if not tables:
-            fields, rows = [], []
-        elif qtxt.upper().startswith(("SELECT", "WITH")):
-            validate_readonly_sql(qtxt)
-            sql, bound_params = normalize_sql_and_params(qtxt, param_defs, runtime_params)
-            fields, rows = query_efile_with_sql(parsed, sql, bound_params, limit=limit)
-        else:
-            want = (qtxt if (qtxt and not qtxt.startswith(("<!", "<", "//", "@", "#"))) else (source_cfg.get("table") or "")).strip()
-            chosen = next((t for t in tables if t["name"] == want or t["sql_name"] == want), tables[0]) if want else tables[0]
-            fields = list(chosen.get("fields") or [])
-            rows = list(chosen.get("rows") or [])[:limit]
-        fields, rows = _apply_computed_columns(fields, rows, computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    elif effective_kind == "excel":
-        path_str = (source_cfg.get("path") or "").strip()
-        if not path_str:
-            raise ValueError("Excel 数据源缺少文件路径")
-        parsed = parse_excel_file(path_str, header_row=int(source_cfg.get("headerRow") or 1))
-        tables = parsed["tables"]
-        qtxt = query_text.strip()
-        if not tables:
-            fields, rows = [], []
-        elif qtxt.upper().startswith(("SELECT", "WITH")):
-            validate_readonly_sql(qtxt)
-            sql, bound_params = normalize_sql_and_params(qtxt, param_defs, runtime_params)
-            fields, rows = query_excel_with_sql(parsed, sql, bound_params, limit=limit)
-        else:
-            want = (qtxt or source_cfg.get("sheet") or "").strip()
-            chosen = next((t for t in tables if t["name"] == want or t["sql_name"] == want), tables[0]) if want else tables[0]
-            fields = list(chosen.get("fields") or [])
-            rows = list(chosen.get("rows") or [])[:limit]
-        fields, rows = _apply_computed_columns(fields, rows, computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    elif effective_kind == "sql":
-        validate_readonly_sql(query_text)
-        sql, bound_params = normalize_sql_and_params(query_text, param_defs, runtime_params)
-        if src_type == "clickhouse":
-            # ClickHouse HTTP 直接将参数做安全字面量转义替换
-            def _ch_lit(m: re.Match[str]) -> str:
-                v = bound_params.get(m.group(1), "")
-                if isinstance(v, (int, float)):
-                    return str(v)
-                return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
-            ch_sql = COLON_PARAM_RE.sub(_ch_lit, sql)
-            fields, rows = _clickhouse_http_query(source_cfg, ch_sql, limit=limit)
-        elif src_type in EXTERNAL_SQL_TYPES:
-            econn, protocol, driver_name = _open_external_sql(src_type, source_cfg)
-            try:
-                cur = econn.cursor()
-                if protocol == "oracle":
-                    # Oracle 原生支持 :param 命名绑定
-                    needed = {k: bound_params.get(k, "") for k in set(COLON_PARAM_RE.findall(sql))}
-                    cur.execute(sql, needed)
-                else:
-                    pos_vals: list[Any] = []
-                    placeholder = "?" if (protocol in ("duckdb", "dm") or (protocol == "mssql" and driver_name == "pyodbc")) else "%s"
-                    def _sub_pos(m: re.Match[str]) -> str:
-                        pos_vals.append(bound_params.get(m.group(1), ""))
-                        return placeholder
-                    pos_sql = COLON_PARAM_RE.sub(_sub_pos, sql)
-                    cur.execute(pos_sql, tuple(pos_vals))
-                fields = [d[0] for d in (cur.description or [])]
-                raw_rows = cur.fetchmany(limit)
-                rows = [{f: _to_json_safe(v) for f, v in zip(fields, r)} for r in raw_rows]
-            finally:
-                econn.close()
-        else:
-            db_path = _resolve_sqlite_path(source_cfg.get("path", ""))
-            if not db_path.exists():
-                raise FileNotFoundError(f"SQLite 数据库文件不存在: {db_path}")
-            sconn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-            sconn.row_factory = sqlite3.Row
-            try:
-                cur = sconn.execute(sql, bound_params)
-                fields = [d[0] for d in (cur.description or [])]
-                raw_rows = cur.fetchmany(limit)
-                rows = [dict(r) for r in raw_rows]
-            finally:
-                sconn.close()
-        fields, rows = _apply_computed_columns(fields, rows, computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    elif effective_kind == "api":
-        url = (ds_cfg.get("url") or source_cfg.get("url") or query_text).strip()
-        if not url:
-            raise ValueError("API 数据集缺少请求 URL")
-        method = (ds_cfg.get("method") or source_cfg.get("method") or "GET").upper()
-        headers = ds_cfg.get("headers") or source_cfg.get("headers") or {}
-        data_path = ds_cfg.get("dataPath") or source_cfg.get("dataPath") or ""
-        req_params = dict(runtime_params or {})
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.post(url, headers=headers, json=req_params) if method == "POST" else client.get(url, headers=headers, params=req_params)
-            resp.raise_for_status()
-            payload = resp.json()
-        fields, rows = _normalize_records(_extract_json_path(payload, data_path))
-        fields, rows = _apply_computed_columns(fields, rows[:limit], computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    elif effective_kind == "json":
-        raw = query_text.strip()
-        parsed = json.loads(raw) if raw else source_cfg.get("data", [])
-        if isinstance(parsed, str):
-            parsed = json.loads(parsed)
-        fields, rows = _normalize_records(parsed)
-        fields, rows = _apply_computed_columns(fields, rows[:limit], computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    elif effective_kind == "csv":
-        text = query_text if query_text.strip() else source_cfg.get("csvText", "")
-        reader = csv.DictReader(io.StringIO(text))
-        rows = []
-        for idx, row in enumerate(reader):
-            if idx >= limit:
-                break
-            converted: dict[str, Any] = {}
-            for k, v in row.items():
-                if v is None:
-                    converted[k] = ""
-                else:
-                    try:
-                        converted[k] = float(v) if "." in v else int(v)
-                    except ValueError:
-                        converted[k] = v
-            rows.append(converted)
-        fields = list(reader.fieldnames or [])
-        fields, rows = _apply_computed_columns(fields, rows, computed_cols)
-        result = {"fields": fields, "rows": rows, "total": len(rows)}
-    else:
-        raise ValueError(f"暂不支持的数据集类型: {ds_type}")
-
+    result = _compute()
     elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
     query_cache.record_elapsed(elapsed)
     _QUERY_LOG.append({"code": ds_code, "rows": result["total"], "elapsed_ms": elapsed, "at": now_iso()})
-    if cache_key and cache_ttl > 0:
-        query_cache.set(cache_key, result, ttl_sec=cache_ttl)
     return {**result, "cached": False, "elapsed_ms": elapsed}
+
+
+def execute_datasets_parallel(
+    codes: list[str],
+    runtime_params: dict[str, Any] | None = None,
+    limit: int = 2000,
+    max_workers: int = 6,
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """多线程并发执行多个数据集查询（单个直接同步执行），大幅降低多图表大屏与复杂报表首屏耗时。"""
+    clean = []
+    seen: set[str] = set()
+    for c in codes:
+        sc = str(c or "").strip()
+        if sc and sc not in seen:
+            seen.add(sc)
+            clean.append(sc)
+    datasets_map: dict[str, dict[str, Any]] = {}
+    errors: dict[str, str] = {}
+    if not clean:
+        return datasets_map, errors
+    if len(clean) == 1:
+        code = clean[0]
+        try:
+            datasets_map[code] = execute_dataset_by_code(code, runtime_params=runtime_params, limit=limit)
+        except Exception as exc:
+            datasets_map[code] = {"fields": [], "rows": [], "total": 0, "truncated": False}
+            errors[code] = str(exc)
+        return datasets_map, errors
+
+    workers = min(max(2, max_workers), len(clean))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        fut_map = {
+            pool.submit(execute_dataset_by_code, code, runtime_params, limit): code
+            for code in clean
+        }
+        for fut in as_completed(fut_map):
+            code = fut_map[fut]
+            try:
+                datasets_map[code] = fut.result()
+            except Exception as exc:
+                datasets_map[code] = {"fields": [], "rows": [], "total": 0, "truncated": False}
+                errors[code] = str(exc)
+    return datasets_map, errors
+
+
+_COMMON_FIELD_CN_MAP: dict[str, tuple[str, str, str, str]] = {
+    # 字段名关键词: (中文标签, 默认格式, 默认单位, 默认聚合)
+    "month": ("月份", "text", "", "count"),
+    "order_date": ("订单日期", "text", "", "count"),
+    "date": ("日期", "text", "", "count"),
+    "quarter": ("季度", "text", "", "count"),
+    "year": ("年份", "text", "", "count"),
+    "region": ("区域", "text", "", "count"),
+    "dept": ("部门", "text", "", "count"),
+    "category": ("品类", "text", "", "count"),
+    "product_name": ("产品名称", "text", "", "count"),
+    "status": ("状态", "text", "", "count"),
+    "owner": ("负责人", "text", "", "count"),
+    "stage": ("阶段", "text", "", "count"),
+    "station": ("站点", "text", "", "count"),
+    "device_code": ("设备编码", "text", "", "count"),
+    "device_type": ("设备类型", "text", "", "count"),
+    "health_status": ("健康状态", "text", "", "count"),
+    "revenue": ("营收", "currency", "元", "sum"),
+    "target": ("目标额", "currency", "元", "sum"),
+    "amount": ("金额", "currency", "元", "sum"),
+    "profit": ("利润", "currency", "元", "sum"),
+    "budget_amount": ("预算金额", "currency", "元", "sum"),
+    "actual_amount": ("实际金额", "currency", "元", "sum"),
+    "price": ("单价", "currency", "元", "avg"),
+    "quantity": ("数量", "number0", "件", "sum"),
+    "qty": ("数量", "number0", "件", "sum"),
+    "orders_count": ("订单数", "number0", "笔", "sum"),
+    "count": ("数量", "number0", "", "sum"),
+    "achieve_rate": ("达成率", "percent", "%", "avg"),
+    "on_time_rate": ("准时率", "percent", "%", "avg"),
+    "conversion_pct": ("转化率", "percent", "%", "avg"),
+    "efficiency_pct": ("效率", "percent", "%", "avg"),
+    "margin_pct": ("毛利率", "percent", "%", "avg"),
+    "load_kw": ("负载功率", "number2", "kW", "avg"),
+    "temp_c": ("温度", "number1", "℃", "avg"),
+}
+
+
+def infer_field_meta(
+    fields: list[str],
+    rows: list[dict[str, Any]],
+    existing_meta: dict[str, Any] | None = None,
+    column_comments: dict[str, str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """根据字段名字典、样例数据及表注释自动推导字段中文语义元数据（保留已人工编辑项）。"""
+    prev = existing_meta if isinstance(existing_meta, dict) else {}
+    comments = column_comments if isinstance(column_comments, dict) else {}
+    date_re = re.compile(r"^\d{4}[-/]\d{2}([-/]\d{2})?")
+    out: dict[str, dict[str, Any]] = {}
+
+    for f in fields:
+        fname = str(f or "").strip()
+        if not fname:
+            continue
+        fl = fname.lower()
+        old = prev.get(fname) if isinstance(prev.get(fname), dict) else {}
+        samples = [r.get(fname) for r in rows[:30] if r.get(fname) not in (None, "")]
+
+        # 1. 推导角色与默认格式
+        if fl == "id" or fl.endswith("_id") or fl in ("order_no",):
+            role = "key"
+        elif any(k in fl for k in ("date", "month", "time", "quarter", "year")) or (
+            samples and all(date_re.match(str(v)) for v in samples[:5])
+        ):
+            role = "time"
+        elif any(k in fl for k in ("region", "province", "city", "area", "station")):
+            role = "geo"
+        else:
+            num_cnt = 0
+            for v in samples:
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    num_cnt += 1
+                elif isinstance(v, str):
+                    try:
+                        float(v.replace(",", ""))
+                        num_cnt += 1
+                    except ValueError:
+                        pass
+            role = "metric" if (samples and num_cnt >= max(1, len(samples) * 0.8)) else "dim"
+
+        preset = _COMMON_FIELD_CN_MAP.get(fl)
+        default_label = (comments.get(fname) or (preset[0] if preset else "") or fname).strip()
+        if preset:
+            def_fmt, def_unit, def_agg = preset[1], preset[2], preset[3]
+        elif role == "metric":
+            if any(k in fl for k in ("rate", "pct", "ratio")):
+                def_fmt, def_unit, def_agg = "percent", "%", "avg"
+            elif any(k in fl for k in ("amount", "revenue", "price", "budget", "profit", "cost")):
+                def_fmt, def_unit, def_agg = "currency", "元", "sum"
+            else:
+                def_fmt, def_unit, def_agg = "number2", "", "sum"
+        else:
+            def_fmt, def_unit, def_agg = "text", "", "count"
+
+        filter_type = "date_range" if role == "time" else ("range" if role == "metric" else "select")
+        out[fname] = {
+            "label": str(old.get("label") or default_label),
+            "role": str(old.get("role") or role),
+            "agg": str(old.get("agg") or def_agg),
+            "format": str(old.get("format") or def_fmt),
+            "unit": str(old.get("unit") if old.get("unit") is not None else def_unit),
+            "dictCode": str(old.get("dictCode") or ""),
+            "filterType": str(old.get("filterType") or filter_type),
+        }
+    return out
 
 
 def execute_dataset_by_code(

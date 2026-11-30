@@ -11,7 +11,7 @@ from collections import OrderedDict
 from typing import Any
 
 from backend.services.barcode_svg import generate_code128_svg, generate_qr_svg, generate_sparkline_svg
-from backend.services.datasource_service import execute_dataset_by_code, resolve_dictionary
+from backend.services.datasource_service import execute_dataset_by_code, execute_datasets_parallel, resolve_dictionary
 from backend.services.formula_engine import (
     FormulaEvaluator,
     check_conditional_rule,
@@ -1058,15 +1058,13 @@ def render_report(
             if lb.get("datasetCode"):
                 dataset_codes.add(str(lb["datasetCode"]))
 
-    datasets_data: dict[str, list[dict[str, Any]]] = {}
-    dataset_errors: dict[str, str] = {}
-    for code in sorted(dataset_codes):
-        try:
-            res = execute_dataset_by_code(code, runtime_params=runtime_params)
-            datasets_data[code] = res["rows"]
-        except Exception as exc:
-            datasets_data[code] = []
-            dataset_errors[code] = str(exc)
+    ds_map, dataset_errors = execute_datasets_parallel(sorted(dataset_codes), runtime_params=runtime_params)
+    datasets_data: dict[str, list[dict[str, Any]]] = {
+        c: (ds_map.get(c) or {}).get("rows", []) for c in sorted(dataset_codes)
+    }
+    truncated_datasets: list[str] = [
+        c for c in sorted(dataset_codes) if (ds_map.get(c) or {}).get("truncated")
+    ]
 
     dict_cache: dict[str, dict[str, Any]] = {}
     resolved_params = copy.deepcopy(report_config.get("params") or [])
@@ -1129,4 +1127,5 @@ def render_report(
         "params": resolved_params,
         "printConfig": print_cfg,
         "errors": dataset_errors,
+        "truncatedDatasets": truncated_datasets,
     }

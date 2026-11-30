@@ -6193,17 +6193,19 @@ export class DocDesigner {
       tree.innerHTML = topActions + this.datasets
         .map((ds, dIdx) => {
           const rows = (ds.fields || [])
-            .map(
-              (f) => `<div class="doc-ds-field-row">
-                <span class="mono" style="overflow:hidden;text-overflow:ellipsis;">${esc(f)}</span>
+            .map((f) => {
+              const fm = (ds.field_meta || {})[f] || {};
+              const lbl = fm.label && fm.label !== f ? fm.label : f;
+              return `<div class="doc-ds-field-row" data-hl-ds="${esc(ds.code)}" data-hl-field="${esc(f)}">
+                <span style="overflow:hidden;text-overflow:ellipsis;" title="${esc(f)}${fm.unit ? ` (${esc(fm.unit)})` : ""}">${esc(lbl)}</span>
                 <span class="doc-ds-field-acts">
                   <button type="button" class="doc-mini-chip" data-expr="#{${esc(ds.code)}.sum(${esc(f)})}" title="求和">Σ</button>
                   <button type="button" class="doc-mini-chip" data-expr="#{${esc(ds.code)}.avg(${esc(f)})}" title="均值">μ</button>
                   <button type="button" class="doc-mini-chip" data-expr="=RMBUPPER(#{${esc(ds.code)}.sum(${esc(f)})})" title="人民币大写">¥</button>
                   <button type="button" class="doc-mini-chip" data-expr="#{${esc(ds.code)}.first(${esc(f)})}" title="首值">1</button>
                 </span>
-              </div>`
-            )
+              </div>`;
+            })
             .join("");
           return `<details class="doc-ds-acc" ${dIdx === 0 ? "open" : ""}>
             <summary><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ds.name)}</span><span class="mono" style="font-size:10px;color:var(--text-tertiary);">${esc(ds.code)}</span></summary>
@@ -6232,6 +6234,24 @@ export class DocDesigner {
       });
       tree.querySelector("#btnDocBindingOverview")?.addEventListener("click", () => this._openBindingOverviewModal());
       tree.querySelector("#btnDocLiveDataToggle")?.addEventListener("click", () => this._toggleDocLiveDataPreview());
+
+      const hlDocField = (dsCode, fName, on) => {
+        const paper = document.getElementById("docCanvasPaper");
+        if (!paper) return;
+        paper.querySelectorAll(".doc-field-hl").forEach((el) => el.classList.remove("doc-field-hl"));
+        if (!on || !this.config?.blocks) return;
+        this.config.blocks.forEach((b) => {
+          const hitDs = b.datasetCode === dsCode;
+          const rawStr = JSON.stringify(b);
+          if ((hitDs && rawStr.includes(fName)) || (rawStr.includes(`${dsCode}.`) && rawStr.includes(fName))) {
+            paper.querySelector(`[data-blk-id="${b.id}"]`)?.classList.add("doc-field-hl");
+          }
+        });
+      };
+      tree.querySelectorAll("[data-hl-ds]").forEach((row) => {
+        row.addEventListener("mouseenter", () => hlDocField(row.dataset.hlDs, row.dataset.hlField, true));
+        row.addEventListener("mouseleave", () => hlDocField(row.dataset.hlDs, row.dataset.hlField, false));
+      });
 
       tree.onclick = (e) => {
         const btn = e.target.closest("[data-expr]");

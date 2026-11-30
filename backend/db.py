@@ -99,6 +99,8 @@ def init_meta_db() -> None:
                 fields_json TEXT NOT NULL DEFAULT '[]',
                 config_json TEXT NOT NULL DEFAULT '{}',
                 realtime_json TEXT NOT NULL DEFAULT '{}',
+                field_meta_json TEXT NOT NULL DEFAULT '{}',
+                model_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (datasource_id) REFERENCES datasources(id) ON DELETE SET NULL
@@ -228,6 +230,8 @@ def init_meta_db() -> None:
         _ensure_column(conn, "share_links", "password_hash", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "share_links", "watermark_text", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "datasets", "realtime_json", "TEXT NOT NULL DEFAULT '{}'")
+        _ensure_column(conn, "datasets", "field_meta_json", "TEXT NOT NULL DEFAULT '{}'")
+        _ensure_column(conn, "datasets", "model_json", "TEXT NOT NULL DEFAULT '{}'")
 
 
 def init_sample_business_db() -> None:

@@ -130,19 +130,22 @@ export class PreviewUI {
     try {
       const dash = await api.getDashboard(this.targetId);
       this.dashboard = this.draftConfig ? { ...dash, config: this.draftConfig } : dash;
-      const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config);
+      const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config, { page_index: this.biPageIdx });
       this.dashboardData = res.datasets || {};
+      this._loadedBiPages = new Set([this.biPageIdx]);
       this.renderDashboardView();
+      this._bindVisibilityResume();
 
       this.stopTimers();
       const canvasCfg = (this.dashboard.config || {}).canvas || {};
       const sec = Number(canvasCfg.refreshSec || 0);
       if (sec >= 5) {
         this._refreshTimer = setInterval(async () => {
+          if (document.hidden) { this._rtPendingWhileHidden = true; return; }
           const panel = document.getElementById("view-preview");
           if (!panel || !panel.classList.contains("active") || this.mode !== "dashboard") { this.stopTimers(); return; }
-          const latest = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config);
-          this.dashboardData = latest.datasets || {};
+          const latest = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config, { page_index: this.biPageIdx });
+          this.dashboardData = { ...this.dashboardData, ...(latest.datasets || {}) };
           this.renderDashboardView();
         }, sec * 1000);
       }
@@ -150,16 +153,40 @@ export class PreviewUI {
       const pages = (this.dashboard.config || {}).pages || [];
       const cSec = Number(canvasCfg.carouselSec || 0);
       if (pages.length > 1 && cSec >= 5) {
-        this._carouselTimer = setInterval(() => {
+        this._carouselTimer = setInterval(async () => {
+          if (document.hidden) return;
           const panel = document.getElementById("view-preview");
           if (!panel || !panel.classList.contains("active") || this.mode !== "dashboard") { this.stopTimers(); return; }
           this.biPageIdx = (this.biPageIdx + 1) % pages.length;
+          await this._ensureBiPageLoaded(this.biPageIdx);
           this.renderDashboardView();
         }, cSec * 1000);
       }
     } catch (err) {
       showToast(err.message, "danger");
     }
+  }
+
+  async _ensureBiPageLoaded(pageIdx) {
+    if (!this.dashboard) return;
+    if (this._loadedBiPages?.has(pageIdx)) return;
+    try {
+      const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config, { page_index: pageIdx });
+      this.dashboardData = { ...(this.dashboardData || {}), ...(res.datasets || {}) };
+      if (!this._loadedBiPages) this._loadedBiPages = new Set();
+      this._loadedBiPages.add(pageIdx);
+    } catch { /* ignore */ }
+  }
+
+  _bindVisibilityResume() {
+    if (this._visBound) return;
+    this._visBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && this._rtPendingWhileHidden) {
+        this._rtPendingWhileHidden = false;
+        this._handleRealtimeDatasetUpdate("*");
+      }
+    });
   }
 
   rerender() {
@@ -930,7 +957,11 @@ export class PreviewUI {
           `<button class="btn btn-xs" id="btnBiClearLink">${t("msg.linkClear")}</button>`
         : "");
     pBar.querySelectorAll("[data-bipg]").forEach((btn) => {
-      btn.addEventListener("click", () => { this.biPageIdx = Number(btn.dataset.bipg); this.renderDashboardView(); });
+      btn.addEventListener("click", async () => {
+        this.biPageIdx = Number(btn.dataset.bipg);
+        await this._ensureBiPageLoaded(this.biPageIdx);
+        this.renderDashboardView();
+      });
     });
     document.getElementById("btnBiClearLink")?.addEventListener("click", () => { this.linkParams = {}; this.runDashboard(); });
 
@@ -1637,7 +1668,14 @@ export class PreviewUI {
       : isOff
       ? "已暂停"
       : (this._rtLastSync ? `实时 ${this._rtLastSync}` : "实时");
+    const truncList = (this.mode === "report" && Array.isArray(this.renderedReport?.truncatedDatasets))
+      ? this.renderedReport.truncatedDatasets
+      : [];
+    const truncHtml = truncList.length
+      ? `<span class="rt-trunc-badge" title="以下数据集行数超过单次上限已截断：${truncList.join(", ")}">已截断(${truncList.length})</span>`
+      : "";
     return `
+      ${truncHtml}
       <span class="rt-status-pill ${cls}" id="rtStatusPill" title="数据库实时变更通道">
         <span class="rt-dot"></span>
         <span class="mono" id="rtSyncText">${statusTxt}</span>
@@ -1730,8 +1768,25 @@ export class PreviewUI {
     } catch { /* ignore */ }
   }
 
-  /** 收到数据集变更事件后按运行态类型执行局部无闪烁增量刷新 */
+  /** 收到数据集变更事件后执行 350ms 合并节流，并按运行态类型执行局部无闪烁增量刷新 */
   async _handleRealtimeDatasetUpdate(datasetCode = "*") {
+    if (document.hidden) {
+      this._rtPendingWhileHidden = true;
+      return;
+    }
+    this._rtBatchCodes = this._rtBatchCodes || new Set();
+    this._rtBatchCodes.add(datasetCode || "*");
+    if (this._rtDebounceTimer) return;
+    this._rtDebounceTimer = setTimeout(() => {
+      this._rtDebounceTimer = null;
+      const batch = [...(this._rtBatchCodes || [])];
+      this._rtBatchCodes = new Set();
+      const targetCode = batch.includes("*") ? "*" : (batch.length === 1 ? batch[0] : batch);
+      this._flushRealtimeDatasetUpdate(targetCode);
+    }, 320);
+  }
+
+  async _flushRealtimeDatasetUpdate(datasetCode = "*") {
     if (this._rtBusy) return;
     const panel = document.getElementById("view-preview");
     const isShare = document.body.classList.contains("share-mode");
@@ -1743,8 +1798,12 @@ export class PreviewUI {
     const nowStr = new Date().toLocaleTimeString([], { hour12: false });
     try {
       if (this.mode === "dashboard" && this.dashboard) {
-        const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config);
-        this.dashboardData = res.datasets || this.dashboardData;
+        const hitList = datasetCode === "*" ? [] : (Array.isArray(datasetCode) ? datasetCode : [datasetCode]);
+        const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config, {
+          page_index: this.biPageIdx,
+          only_datasets: hitList.length ? hitList : undefined,
+        });
+        this.dashboardData = { ...(this.dashboardData || {}), ...(res.datasets || {}) };
         const cfg = this.dashboard.config || {};
         const pages = Array.isArray(cfg.pages) && cfg.pages.length ? cfg.pages : [{ name: "主屏", widgets: cfg.widgets || [] }];
         const activePage = pages[this.biPageIdx] || pages[0];
@@ -1752,7 +1811,7 @@ export class PreviewUI {
         if (canvas) {
           (activePage.widgets || []).forEach((w) => {
             const ds = w.dataConfig?.datasetCode || "";
-            if (datasetCode !== "*" && ds !== datasetCode) return;
+            if (hitList.length && !hitList.includes(ds)) return;
             const tbody = canvas.querySelector(`.bi-widget[data-wid="${w.id}"] .bi-widget-body`);
             if (tbody) renderBiWidget(tbody, w, this.dashboardData, { linkParams: this.linkParams, onLinkClick: this._dashboardLinkHandler });
           });

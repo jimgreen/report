@@ -2440,3 +2440,171 @@ def test_realtime_writeback_webhook_and_sse_stream(client: TestClient) -> None:
     assert sse_resp.status_code == 200
     assert sse_resp.headers["content-type"].startswith("text/event-stream")
     assert "event: connected" in sse_resp.text and "kpi_monthly" in sse_resp.text
+
+
+def test_singleflight_parallel_and_auto_filters(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 Singleflight 防击穿合并、多线程并发查数、环境变量占位解析与免 SQL 筛选下推。"""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.services.cache_service import QueryCache
+    from backend.services.datasource_service import _resolve_env_placeholders, execute_datasets_parallel
+
+    # 1. Singleflight 合并验证：4 并发仅执行 1 次 loader
+    qc = QueryCache(max_entries=32)
+    calls = {"n": 0}
+    lock = threading.Lock()
+
+    def _slow_loader() -> dict[str, Any]:
+        with lock:
+            calls["n"] += 1
+        time.sleep(0.08)
+        return {"rows": [1, 2, 3]}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: qc.singleflight("sf:key1", _slow_loader, ttl_sec=10), range(4)))
+    assert calls["n"] == 1
+    assert qc.stats()["coalesced"] >= 1
+    assert all(r[1]["rows"] == [1, 2, 3] for r in results)
+
+    # 2. 环境变量占位解析与并发查询
+    monkeypatch.setenv("REPORT_TEST_SECRET_PWD", "s3cr3t_val")
+    resolved = _resolve_env_placeholders({"host": "127.0.0.1", "password": "${REPORT_TEST_SECRET_PWD}"})
+    assert resolved["password"] == "s3cr3t_val"
+
+    ds_map, errs = execute_datasets_parallel(["kpi_monthly", "region_summary"], runtime_params={}, limit=200)
+    assert not errs
+    assert "kpi_monthly" in ds_map and "region_summary" in ds_map
+    assert ds_map["kpi_monthly"]["truncated"] is False
+
+    # 3. 免写 SQL 安全筛选下推 & truncated 超限截断检测
+    q_filtered = client.post(
+        "/api/datasets/code/kpi_monthly/query",
+        json={"params": {"__filters": [{"field": "month", "op": "contains", "value": "2026-01"}]}, "limit": 100},
+    )
+    assert q_filtered.status_code == 200
+    f_rows = q_filtered.json()["rows"]
+    assert len(f_rows) >= 1 and all("2026-01" in str(r["month"]) for r in f_rows)
+
+    q_trunc = client.post("/api/datasets/code/kpi_monthly/query", json={"params": {}, "limit": 2})
+    assert q_trunc.status_code == 200
+    assert len(q_trunc.json()["rows"]) == 2
+    assert q_trunc.json()["truncated"] is True
+
+
+def test_field_meta_er_join_and_schema_drift_sync(client: TestClient) -> None:
+    """验证字段语义推导保存、可视化 ER JOIN 编译及全站 Schema 断链体检与自动同步。"""
+    # 1. 一键推导并持久化字段语义
+    inf = client.post("/api/datasets/kpi_monthly/infer-meta")
+    assert inf.status_code == 200
+    fmeta = inf.json()["field_meta"]
+    assert fmeta["revenue"]["label"] == "营收"
+    assert fmeta["revenue"]["role"] == "metric"
+    assert fmeta["revenue"]["unit"] == "元"
+
+    # 2. 可视化多表 ER JOIN 编译与安全校验
+    bad_er = client.post("/api/datasets/build-join-sql", json={"baseTable": "sales_orders; DROP TABLE users", "joins": []})
+    assert bad_er.status_code == 400
+
+    er_res = client.post(
+        "/api/datasets/build-join-sql",
+        json={
+            "baseTable": "sales_orders",
+            "baseAlias": "o",
+            "joins": [{"table": "budget_entries", "alias": "b", "joinType": "LEFT", "leftAlias": "o", "leftCol": "region", "rightCol": "dept"}],
+            "columns": [
+                {"tableAlias": "o", "column": "region"},
+                {"tableAlias": "o", "column": "amount", "agg": "SUM", "alias": "sum_amount"},
+            ],
+            "orderBy": "o.region",
+            "orderDir": "ASC",
+            "limit": 100,
+        },
+    )
+    assert er_res.status_code == 200
+    sql = er_res.json()["sql"]
+    assert "LEFT JOIN budget_entries AS b ON o.region = b.dept" in sql
+    assert "GROUP BY o.region" in sql
+
+    # 3. 构造含断链旧字段的报表并体检 + 一键同步修复与追加列
+    rpt = client.post(
+        "/api/reports",
+        json={
+            "name": "DriftRpt",
+            "code": "drift_rpt_tmp",
+            "config": {
+                "sheets": [{
+                    "name": "S1", "rows": 6, "cols": 6,
+                    "cells": {
+                        "0,0": {"value": "旧字段"},
+                        "1,0": {"value": "#{kpi_monthly.old_rev_col}"},
+                    },
+                }],
+            },
+        },
+    ).json()
+
+    drift = client.get("/api/models/schema-drift?dataset_code=kpi_monthly")
+    assert drift.status_code == 200
+    hits = [t for t in drift.json()["templates"] if t["target_type"] == "report" and t["target_id"] == rpt["id"]]
+    assert len(hits) == 1 and "old_rev_col" in hits[0]["missing_fields"]
+
+    sync = client.post(
+        "/api/models/schema-sync",
+        json={
+            "target_type": "report",
+            "target_id": rpt["id"],
+            "dataset_code": "kpi_monthly",
+            "renames": {"old_rev_col": "revenue"},
+            "append_fields": ["target"],
+        },
+    )
+    assert sync.status_code == 200 and sync.json()["changed"] >= 2
+    updated_rpt = client.get(f"/api/reports/{rpt['id']}").json()
+    cells = updated_rpt["config"]["sheets"][0]["cells"]
+    assert cells["1,0"]["value"] == "#{kpi_monthly.revenue}"
+    assert cells["1,1"]["value"] == "#{kpi_monthly.target}"
+
+
+def test_smart_document_suite_and_dashboard_lazy_load(client: TestClient) -> None:
+    """验证智能建文档（报告/合并函）、单模型三端联建以及大屏按页懒加载与单集增量刷新。"""
+    # 1. 智能建文档（分析报告 + 邮件合并函）
+    doc_r = client.post("/api/smart/document", json={"dataset_code": "kpi_monthly", "title": "月度自动经营分析", "style": "report"})
+    assert doc_r.status_code == 200
+    doc_cfg = doc_r.json()["config"]
+    assert any(b.get("type") == "kpi" for b in doc_cfg["blocks"])
+    assert any(b.get("type") == "chart" for b in doc_cfg["blocks"])
+
+    doc_l = client.post("/api/smart/document", json={"dataset_code": "kpi_monthly", "style": "letter"})
+    assert doc_l.status_code == 200
+    assert doc_l.json()["config"]["mergeConfig"]["enabled"] is True
+
+    # 2. 单模型三端联建（多数据集协同）
+    suite = client.post(
+        "/api/smart/suite",
+        json={"dataset_codes": ["kpi_monthly", "region_summary"], "title": "经营全域套件", "scenario": "business"},
+    )
+    assert suite.status_code == 200
+    sb = suite.json()
+    assert sb["ok"] is True
+    bi_detail = client.get(f"/api/dashboards/{sb['dashboard']['id']}").json()
+    assert len(bi_detail["config"]["pages"]) == 2
+    p0_chart = next(w for w in bi_detail["config"]["pages"][0]["widgets"] if w["type"] in ("bar", "line"))
+    assert p0_chart["dataConfig"]["drillTargetCode"] == sb["report"]["code"]
+
+    # 3. 大屏按页懒加载与 only_datasets 增量拉数
+    p0_data = client.post(f"/api/dashboards/{sb['dashboard']['id']}/data", json={"page_index": 0})
+    assert p0_data.status_code == 200
+    assert "kpi_monthly" in p0_data.json()["datasets"]
+    assert "region_summary" not in p0_data.json()["datasets"]
+
+    only_p1 = client.post(
+        f"/api/dashboards/{sb['dashboard']['id']}/data",
+        json={"only_datasets": ["region_summary"]},
+    )
+    assert only_p1.status_code == 200
+    assert list(only_p1.json()["datasets"].keys()) == ["region_summary"]
+
+    rt_stats = client.get("/api/realtime/stats").json()
+    assert "pool" in rt_stats and "cache" in rt_stats and "coalesced" in rt_stats["cache"]
+

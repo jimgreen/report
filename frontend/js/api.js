@@ -91,6 +91,27 @@ export const api = {
       body: JSON.stringify({ filename: file.name, content_base64, name, code }),
     });
   },
+  async quickUploadFileDatasource(file, name = "", code = "") {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+    }
+    const content_base64 = btoa(chunks.join(""));
+    return request("/api/datasources/quick-upload-file", {
+      method: "POST",
+      body: JSON.stringify({ filename: file.name, content_base64, name, code }),
+    });
+  },
+  inferDatasetMeta: (code) =>
+    request(`/api/datasets/${encodeURIComponent(code)}/infer-meta`, { method: "POST" }),
+  buildJoinSql: (spec) =>
+    request("/api/datasets/build-join-sql", { method: "POST", body: JSON.stringify(spec) }),
+  getSchemaDrift: (datasetCode = "") =>
+    request(`/api/models/schema-drift${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`),
+  applySchemaSync: (payload) =>
+    request("/api/models/schema-sync", { method: "POST", body: JSON.stringify(payload) }),
 
   // 数据字典
   listDictionaries: () => request("/api/dictionaries"),
@@ -137,8 +158,16 @@ export const api = {
   updateDashboard: (id, data) => request(`/api/dashboards/${id}`, { method: "PUT", body: JSON.stringify(data) }),
   cloneDashboard: (id) => request(`/api/dashboards/${id}/clone`, { method: "POST" }),
   deleteDashboard: (id) => request(`/api/dashboards/${id}`, { method: "DELETE" }),
-  fetchDashboardData: (id, params = {}, config = null) =>
-    request(`/api/dashboards/${id}/data`, { method: "POST", body: JSON.stringify({ params, config }) }),
+  fetchDashboardData: (id, params = {}, config = null, opts = {}) =>
+    request(`/api/dashboards/${id}/data`, {
+      method: "POST",
+      body: JSON.stringify({
+        params,
+        config,
+        ...(opts.page_index !== undefined && opts.page_index !== null ? { page_index: opts.page_index } : {}),
+        ...(Array.isArray(opts.only_datasets) && opts.only_datasets.length ? { only_datasets: opts.only_datasets } : {}),
+      }),
+    }),
 
   // 文档模板设计器与 Word/WPS 母版
   listDocuments: () => request("/api/documents"),
@@ -210,10 +239,14 @@ export const api = {
     request(`/api/shares/${encodeURIComponent(token)}/verify`, { method: "POST", body: JSON.stringify({ password }) }),
 
   // 智能生成、可视化 SQL 与 AI 辅助
-  smartReport: (dataset_code, title = "") =>
-    request("/api/smart/report", { method: "POST", body: JSON.stringify({ dataset_code, title }) }),
-  smartDashboard: (dataset_code, title = "") =>
-    request("/api/smart/dashboard", { method: "POST", body: JSON.stringify({ dataset_code, title }) }),
+  smartReport: (dataset_code, title = "", style = "summary", dataset_codes = []) =>
+    request("/api/smart/report", { method: "POST", body: JSON.stringify({ dataset_code, title, style, dataset_codes }) }),
+  smartDashboard: (dataset_code, title = "", style = "overview", dataset_codes = []) =>
+    request("/api/smart/dashboard", { method: "POST", body: JSON.stringify({ dataset_code, title, style, dataset_codes }) }),
+  smartDocument: (dataset_code, title = "", style = "report", dataset_codes = []) =>
+    request("/api/smart/document", { method: "POST", body: JSON.stringify({ dataset_code, title, style, dataset_codes }) }),
+  smartSuite: (dataset_codes, title = "", scenario = "business") =>
+    request("/api/smart/suite", { method: "POST", body: JSON.stringify({ dataset_codes, title, scenario }) }),
   buildVisualSql: (spec) => request("/api/smart/sql", { method: "POST", body: JSON.stringify(spec) }),
   aiSql: (prompt, datasource_id = null) =>
     request("/api/smart/ai-sql", { method: "POST", body: JSON.stringify({ prompt, datasource_id }) }),

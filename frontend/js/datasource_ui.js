@@ -392,9 +392,14 @@ export class DataCenterUI {
         </div>
       </div>
       <div class="ds-editor-split">
-        <div class="prop-grid" style="grid-template-columns:76px 1fr auto;align-items:center;margin-bottom:6px;">
+        <div class="ds-dropzone" id="dsFileDropzone" title="拖拽或点击上传文件一步建源建集">
+          <span>拖入 .xlsx / .csv / .db / .sqlite / .e 文件一步建源建集</span>
+          <input type="file" id="dsFileDropInput" accept=".xlsx,.xlsm,.csv,.db,.sqlite,.sqlite3,.e,.txt" style="display:none;" />
+          <button type="button" class="btn btn-xs" id="btnDsDropPick">选择文件</button>
+        </div>
+        <div class="prop-grid" style="grid-template-columns:76px 1fr auto;align-items:center;margin:6px 0;">
           <label>URI速填</label>
-          <input class="ctrl-input mono" id="srcUriQuickInp" placeholder="mysql://user:pass@host:3306/db · postgresql://... · 本地 .db/.xlsx 路径" />
+          <input class="ctrl-input mono" id="srcUriQuickInp" placeholder="mysql://user:\${DB_PWD}@host:3306/db · postgresql://... · 本地 .db/.xlsx 路径" />
           <button type="button" class="btn btn-xs" id="btnSrcParseUri">解析回填</button>
         </div>
         <div>${cfgFieldHtml}</div>
@@ -455,6 +460,41 @@ export class DataCenterUI {
         if (document.getElementById("srcSsl")) cfg.ssl = elVal("srcSsl") === "1";
       }
     };
+
+    const dz = document.getElementById("dsFileDropzone");
+    const dzInput = document.getElementById("dsFileDropInput");
+    const handleQuickUpload = async (file) => {
+      if (!file) return;
+      try {
+        const res = await api.quickUploadFileDatasource(file);
+        showToast(`已导入：${res.dataset?.name || res.datasource?.name || file.name}`, "ok");
+        await this.ctx.refreshAll();
+        if (res.dataset?.id) {
+          this.tab = "datasets";
+          this.selectedId = res.dataset.id;
+          this.draft = JSON.parse(JSON.stringify(res.dataset));
+        } else if (res.datasource?.id) {
+          this.selectedId = res.datasource.id;
+          this.draft = JSON.parse(JSON.stringify(res.datasource));
+        }
+        this.render();
+      } catch (err) { showToast(err.message, "danger"); }
+    };
+    document.getElementById("btnDsDropPick")?.addEventListener("click", (e) => { e.stopPropagation(); dzInput?.click(); });
+    dz?.addEventListener("click", () => dzInput?.click());
+    dz?.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("is-dragover"); });
+    dz?.addEventListener("dragleave", () => dz.classList.remove("is-dragover"));
+    dz?.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dz.classList.remove("is-dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handleQuickUpload(file);
+    });
+    dzInput?.addEventListener("change", () => {
+      const file = dzInput.files?.[0];
+      dzInput.value = "";
+      if (file) handleQuickUpload(file);
+    });
 
     document.getElementById("srcType").addEventListener("change", (e) => {
       const nextType = e.target.value;
@@ -754,7 +794,9 @@ export class DataCenterUI {
           <button class="btn btn-xs" id="btnDsSample">${t("dc.sampleQuery")}</button>
           <button class="btn btn-xs" id="btnDsAiSql">${t("act.aiSql")}</button>
           <button class="btn btn-xs" id="btnDsVisualSql">${t("act.visualSql")}</button>
-          ${d.id ? `<button class="btn btn-xs" id="btnDsSmartRpt">${t("act.smartReport")}</button><button class="btn btn-xs" id="btnDsSmartBi">${t("act.smartBi")}</button>` : ""}
+          <button class="btn btn-xs" id="btnDsErBuilder">多表ER</button>
+          <button class="btn btn-xs" id="btnDsDriftCheck">断链体检</button>
+          ${d.id ? `<button class="btn btn-xs" id="btnDsSmartRpt">${t("act.smartReport")}</button><button class="btn btn-xs" id="btnDsSmartBi">${t("act.smartBi")}</button><button class="btn btn-xs" id="btnDsSmartDoc">智能文档</button>` : ""}
           <button class="btn btn-xs" id="btnDsRun">${t("act.run")}</button>
           <button class="btn btn-xs btn-primary" id="btnDsSave">${t("act.save")}</button>
           ${d.id ? `<button class="btn btn-xs btn-danger" id="btnDsDel">${t("act.delete")}</button>` : ""}
@@ -796,6 +838,44 @@ export class DataCenterUI {
               </tr>
             </thead>
             <tbody>${paramRowsHtml || `<tr><td colspan="6" class="empty-cell">${t("msg.noData")}</td></tr>`}</tbody>
+          </table>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="prop-title" style="margin:0;">字段语义 (${(d.fields || []).length})</span>
+          <button type="button" class="btn btn-xs" id="btnDsInferMeta">自动推导</button>
+        </div>
+        <div style="max-height:132px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;flex-shrink:0;">
+          <table class="data-table meta-inline-table">
+            <thead>
+              <tr>
+                <th style="width:120px;">物理列</th>
+                <th style="width:110px;">中文名</th>
+                <th style="width:80px;">角色</th>
+                <th style="width:78px;">聚合</th>
+                <th style="width:88px;">格式</th>
+                <th style="width:66px;">单位</th>
+              </tr>
+            </thead>
+            <tbody id="dsFieldMetaBody">
+              ${(() => {
+                const flds = d.fields || [];
+                const fm = (d.field_meta = d.field_meta || {});
+                if (!flds.length) return `<tr><td colspan="6" class="empty-cell">—</td></tr>`;
+                const escA = (s) => String(s ?? "").replace(/"/g, "&quot;");
+                return flds.map((fn) => {
+                  const m = fm[fn] || { label: fn, role: "dim", agg: "sum", format: "text", unit: "" };
+                  return `<tr data-fm-field="${escA(fn)}">
+                    <td class="mono" style="font-size:11.5px;">${escA(fn)}</td>
+                    <td class="meta-cell-edit"><input data-fm-k="label" value="${escA(m.label || fn)}" /></td>
+                    <td class="meta-cell-edit"><select data-fm-k="role">${[["dim","维度"],["time","时间"],["metric","指标"],["geo","地理"],["key","主键"]].map(([v,l]) => `<option value="${v}" ${(m.role||"dim")===v?"selected":""}>${l}</option>`).join("")}</select></td>
+                    <td class="meta-cell-edit"><select data-fm-k="agg">${[["sum","SUM"],["avg","AVG"],["count","COUNT"],["max","MAX"],["min","MIN"]].map(([v,l]) => `<option value="${v}" ${(m.agg||"sum")===v?"selected":""}>${l}</option>`).join("")}</select></td>
+                    <td class="meta-cell-edit"><select data-fm-k="format">${[["text","文本"],["number0","整数"],["number1","1位小数"],["number2","2位小数"],["currency","金额"],["percent","百分比"]].map(([v,l]) => `<option value="${v}" ${(m.format||"text")===v?"selected":""}>${l}</option>`).join("")}</select></td>
+                    <td class="meta-cell-edit"><input data-fm-k="unit" value="${escA(m.unit || "")}" placeholder="—" /></td>
+                  </tr>`;
+                }).join("");
+              })()}
+            </tbody>
           </table>
         </div>
 
@@ -1006,15 +1086,156 @@ export class DataCenterUI {
       });
     });
 
+    const syncFieldMetaFromDom = () => {
+      const fm = (d.field_meta = d.field_meta || {});
+      document.querySelectorAll("#dsFieldMetaBody tr[data-fm-field]").forEach((tr) => {
+        const fn = tr.dataset.fmField;
+        const cur = fm[fn] || { label: fn, role: "dim", agg: "sum", format: "text", unit: "", dictCode: "", filterType: "select" };
+        tr.querySelectorAll("[data-fm-k]").forEach((el) => { cur[el.dataset.fmK] = el.value.trim(); });
+        fm[fn] = cur;
+      });
+    };
+    document.getElementById("dsFieldMetaBody")?.addEventListener("change", syncFieldMetaFromDom);
+    document.getElementById("btnDsInferMeta")?.addEventListener("click", async () => {
+      syncDs();
+      if (!d.code || !d.id) { showToast("请先保存数据集后再自动推导", "warn"); return; }
+      try {
+        const res = await api.inferDatasetMeta(d.code);
+        d.fields = res.fields || d.fields;
+        d.field_meta = res.field_meta || {};
+        showToast("字段语义已推导并保存", "ok");
+        await this.ctx.refreshAll();
+        this.renderEditor();
+      } catch (err) { showToast(err.message, "danger"); }
+    });
+
+    document.getElementById("btnDsErBuilder")?.addEventListener("click", async () => {
+      syncDs();
+      let tables = [];
+      if (d.datasource_id) {
+        try { tables = (await api.datasourceSchema(d.datasource_id)).tables || []; } catch { tables = []; }
+      }
+      if (!tables.length) { showToast("当前数据源无可用表", "warn"); return; }
+      const tblOpts = tables.map((tb) => `<option value="${tb.name}">${tb.name}</option>`).join("");
+      const colOpts = (tname) => ((tables.find((x) => x.name === tname) || tables[0]).columns || []).map((c) => `<option value="${c.name}">${c.name}</option>`).join("");
+      const t0 = tables[0].name;
+      const t1 = (tables[1] || tables[0]).name;
+      this.ctx.openModal(
+        "可视化多表关联建模 (ER JOIN)",
+        `
+          <div class="prop-grid" style="grid-template-columns:80px 1fr;">
+            <label>主表 (t0)</label>
+            <select class="ctrl-select" id="erBaseTbl">${tblOpts}</select>
+            <label>关联方式</label>
+            <div style="display:grid;grid-template-columns:86px 1fr;gap:6px;">
+              <select class="ctrl-select" id="erJoinType"><option value="LEFT">LEFT JOIN</option><option value="INNER">INNER JOIN</option><option value="RIGHT">RIGHT JOIN</option></select>
+              <select class="ctrl-select" id="erJoinTbl">${tables.map((tb, i) => `<option value="${tb.name}" ${i === 1 ? "selected" : ""}>${tb.name}</option>`).join("")}</select>
+            </div>
+            <label>关联条件</label>
+            <div style="display:grid;grid-template-columns:1fr 22px 1fr;gap:4px;align-items:center;">
+              <select class="ctrl-select mono" id="erLeftCol">${colOpts(t0)}</select>
+              <span style="text-align:center;">=</span>
+              <select class="ctrl-select mono" id="erRightCol">${colOpts(t1)}</select>
+            </div>
+            <label>返回行数</label>
+            <input type="number" class="ctrl-input mono" id="erLimit" value="500" min="1" max="5000" />
+          </div>
+        `,
+        `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+         <button class="btn btn-primary" id="mdlErCompile">编译生成 SQL</button>`
+      );
+      document.getElementById("erBaseTbl").addEventListener("change", (e) => {
+        document.getElementById("erLeftCol").innerHTML = colOpts(e.target.value);
+      });
+      document.getElementById("erJoinTbl").addEventListener("change", (e) => {
+        document.getElementById("erRightCol").innerHTML = colOpts(e.target.value);
+      });
+      document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlErCompile").addEventListener("click", async () => {
+        const baseTable = document.getElementById("erBaseTbl").value;
+        const joinTable = document.getElementById("erJoinTbl").value;
+        const joinType = document.getElementById("erJoinType").value;
+        const leftCol = document.getElementById("erLeftCol").value;
+        const rightCol = document.getElementById("erRightCol").value;
+        const limit = Number(document.getElementById("erLimit").value) || 500;
+        const t0Cols = ((tables.find((x) => x.name === baseTable) || {}).columns || []).slice(0, 6).map((c) => ({ tableAlias: "t0", column: c.name }));
+        const t1Cols = ((tables.find((x) => x.name === joinTable) || {}).columns || []).slice(0, 3).map((c) => ({ tableAlias: "t1", column: c.name, alias: `${joinTable}_${c.name}` }));
+        const spec = {
+          baseTable, baseAlias: "t0",
+          joins: joinTable && leftCol && rightCol ? [{ table: joinTable, alias: "t1", joinType, leftAlias: "t0", leftCol, rightCol }] : [],
+          columns: [...t0Cols, ...t1Cols],
+          limit,
+        };
+        try {
+          const res = await api.buildJoinSql(spec);
+          d.query_text = res.sql;
+          d.model_spec = spec;
+          this.ctx.closeModal();
+          showToast("已生成多表关联 SQL", "ok");
+          this.renderEditor();
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+
+    document.getElementById("btnDsDriftCheck")?.addEventListener("click", async () => {
+      try {
+        const res = await api.getSchemaDrift(d.code || "");
+        const rows = res.templates || [];
+        const bodyHtml = !rows.length
+          ? `<div class="empty-cell">所有模板字段绑定完整，未发现断链或未映射列</div>`
+          : `<div style="max-height:320px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+              <table class="data-table">
+                <thead><tr><th>模板</th><th>数据集</th><th>断链字段</th><th>新增未用列</th><th style="width:92px;">操作</th></tr></thead>
+                <tbody>
+                  ${rows.map((r, idx) => `<tr>
+                    <td><span class="badge">${r.target_type}</span> ${r.target_name}</td>
+                    <td class="mono">${r.dataset_code}</td>
+                    <td class="mono" style="color:${r.missing_fields.length ? "var(--danger)" : "var(--text-tertiary)"};">${r.missing_fields.join(", ") || "—"}</td>
+                    <td class="mono" style="font-size:11px;">${r.new_fields.slice(0, 4).join(", ") || "—"}</td>
+                    <td>${r.new_fields.length ? `<button class="btn btn-xs btn-primary" data-sync-idx="${idx}">追加新列</button>` : "—"}</td>
+                  </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>`;
+        this.ctx.openModal(
+          `Schema 断链体检 (${res.broken_count} 处断链)`,
+          bodyHtml,
+          `<button class="btn" id="mdlCancel">关闭</button>`
+        );
+        document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
+        document.querySelectorAll("[data-sync-idx]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const item = rows[Number(btn.dataset.syncIdx)];
+            if (!item) return;
+            try {
+              const sres = await api.applySchemaSync({
+                target_type: item.target_type,
+                target_id: item.target_id,
+                dataset_code: item.dataset_code,
+                renames: {},
+                append_fields: item.new_fields.slice(0, 3),
+              });
+              showToast(`已同步 ${sres.changed} 处字段（已自动备份版本）`, "ok");
+              this.ctx.closeModal();
+            } catch (err) { showToast(err.message, "danger"); }
+          });
+        });
+      } catch (err) { showToast(err.message, "danger"); }
+    });
+
     document.getElementById("btnDsSmartRpt")?.addEventListener("click", () => {
       if (this.ctx.onSmartGenerate) this.ctx.onSmartGenerate("report", d.code, `${d.name}表单`);
     });
     document.getElementById("btnDsSmartBi")?.addEventListener("click", () => {
       if (this.ctx.onSmartGenerate) this.ctx.onSmartGenerate("dashboard", d.code, `${d.name}大屏`);
     });
+    document.getElementById("btnDsSmartDoc")?.addEventListener("click", () => {
+      if (this.ctx.onSmartGenerate) this.ctx.onSmartGenerate("document", d.code, `${d.name}分析报告`);
+    });
 
     document.getElementById("btnDsRun").addEventListener("click", async () => {
       syncDs();
+      syncFieldMetaFromDom();
       try {
         const res = await api.previewDataset({
           datasource_id: d.datasource_id, type: d.type, query_text: d.query_text,
@@ -1028,8 +1249,13 @@ export class DataCenterUI {
     });
     document.getElementById("btnDsSave").addEventListener("click", async () => {
       syncDs();
+      syncFieldMetaFromDom();
       try {
-        const payload = { datasource_id: d.datasource_id, name: d.name, code: d.code, type: d.type, query_text: d.query_text, params: d.params || [], fields: d.fields || [], config: cfg, realtime: d.realtime };
+        const payload = {
+          datasource_id: d.datasource_id, name: d.name, code: d.code, type: d.type, query_text: d.query_text,
+          params: d.params || [], fields: d.fields || [], config: cfg, realtime: d.realtime,
+          field_meta: d.field_meta || {}, model_spec: d.model_spec || {},
+        };
         const saved = d.id ? await api.updateDataset(d.id, payload) : await api.createDataset(payload);
         this.draft = saved; this.selectedId = saved.id;
         showToast(t("msg.saved"), "ok");

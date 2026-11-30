@@ -13,7 +13,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from backend.db import get_doc_templates_dir
 from backend.services.barcode_svg import generate_code128_svg, generate_qr_svg
-from backend.services.datasource_service import execute_dataset_by_code
+from backend.services.datasource_service import execute_dataset_by_code, execute_datasets_parallel
 from backend.services.formula_engine import number_to_rmb_upper, to_number
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -37,6 +37,13 @@ class _DatasetCache:
     def __init__(self, runtime_params: dict[str, Any] | None = None):
         self.runtime_params = runtime_params or {}
         self._cache: dict[str, dict[str, Any]] = {}
+
+    def preload(self, codes: list[str], limit: int = 2000) -> None:
+        missing = [str(c).strip() for c in codes if str(c or "").strip() and str(c).strip() not in self._cache]
+        if not missing:
+            return
+        loaded, _ = execute_datasets_parallel(missing, runtime_params=self.runtime_params, limit=limit)
+        self._cache.update(loaded)
 
     def get(self, code: str, limit: int = 2000) -> dict[str, Any]:
         c = (code or "").strip()
@@ -1248,6 +1255,13 @@ def normalize_doc_page(page_raw: dict[str, Any] | None, ds_cache: _DatasetCache 
 def render_document(doc_config: dict[str, Any], runtime_params: dict[str, Any] | None = None) -> dict[str, Any]:
     """将文档模板配置（自由排版块模式 或 Word/WPS 原模板注入模式）渲染为统一可预览/可导出结构。"""
     ds_cache = _DatasetCache(runtime_params)
+    try:
+        from backend.services.realtime_service import _collect_datasets_in_document_cfg
+        preload_codes = sorted(_collect_datasets_in_document_cfg(doc_config or {}))
+        if preload_codes:
+            ds_cache.preload(preload_codes)
+    except Exception:
+        pass
     mode = doc_config.get("mode", "blocks")
     page = normalize_doc_page(doc_config.get("page") or {}, ds_cache)
 

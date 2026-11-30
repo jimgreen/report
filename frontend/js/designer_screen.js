@@ -815,14 +815,18 @@ export class ScreenDesigner {
       box.innerHTML = `${topBar}<div class="empty-cell">—</div>`;
     } else {
       box.innerHTML = topBar + datasets.map((ds, i) => `
-        <details class="doc-ds-acc" ${i === 0 ? "open" : ""}>
+        <details class="doc-ds-acc" data-bi-dsacc="${esc(ds.code)}" ${i === 0 ? "open" : ""}>
           <summary><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ds.name)}</span><span class="mono" style="font-size:10px;color:var(--text-tertiary);">${esc(ds.code)}</span></summary>
           <div class="doc-ds-field-list">
-            ${(ds.fields || []).map((f) => `
-              <div class="doc-ds-field-row" data-bi-addf="${esc(ds.code)}" data-bi-fname="${esc(f)}" style="cursor:pointer;" title="点击自动生成适配图表/指标组件">
-                <span class="mono" style="overflow:hidden;text-overflow:ellipsis;">${esc(f)}</span>
+            ${(ds.fields || []).map((f) => {
+              const fm = (ds.field_meta || {})[f] || {};
+              const lbl = fm.label && fm.label !== f ? fm.label : f;
+              return `
+              <div class="doc-ds-field-row" draggable="true" data-bi-addf="${esc(ds.code)}" data-bi-fname="${esc(f)}" style="cursor:grab;" title="点击生成组件，或拖拽到画布已有组件换绑 X/Y 轴 (${esc(f)})">
+                <span style="overflow:hidden;text-overflow:ellipsis;">${esc(lbl)}</span>
                 <button type="button" class="doc-mini-chip">+图</button>
-              </div>`).join("")}
+              </div>`;
+            }).join("")}
           </div>
         </details>`).join("");
     }
@@ -837,10 +841,31 @@ export class ScreenDesigner {
         }
       });
     });
+    const hlBiWidgets = (dsCode, fName, on) => {
+      const canvas = document.getElementById("biCanvas");
+      if (!canvas) return;
+      canvas.querySelectorAll(".bi-field-hl").forEach((el) => el.classList.remove("bi-field-hl"));
+      if (!on) return;
+      this.widgets.forEach((w) => {
+        const dc = w.dataConfig || {};
+        if (dc.datasetCode !== dsCode) return;
+        const used = [dc.xField, dc.yField, dc.yField2, dc.valueField, ...(dc.columns || [])];
+        if (used.includes(fName)) {
+          canvas.querySelector(`.bi-widget[data-wid="${w.id}"]`)?.classList.add("bi-field-hl");
+        }
+      });
+    };
     box.querySelectorAll("[data-bi-addf]").forEach((row) => {
+      const dsCode = row.dataset.biAddf;
+      const fName = row.dataset.biFname;
+      row.addEventListener("mouseenter", () => hlBiWidgets(dsCode, fName, true));
+      row.addEventListener("mouseleave", () => hlBiWidgets(dsCode, fName, false));
+      row.addEventListener("dragstart", (e) => {
+        e.dataTransfer?.setData("application/x-th-bi-field", JSON.stringify({ datasetCode: dsCode, fieldName: fName }));
+      });
       row.addEventListener("click", () => {
-        const ds = datasets.find((d) => d.code === row.dataset.biAddf);
-        if (ds) this.addWidgetFromField(ds, row.dataset.biFname);
+        const ds = datasets.find((d) => d.code === dsCode);
+        if (ds) this.addWidgetFromField(ds, fName);
       });
     });
   }
@@ -859,8 +884,9 @@ export class ScreenDesigner {
   async addWidgetFromField(ds, fieldName) {
     if (!this.dashboard || !ds) return;
     const fields = ds.fields || [];
-    const isNum = /(amount|revenue|target|qty|count|price|rate|total|budget|value|mw|load|temp|score|num)/i.test(fieldName);
-    const timeField = fields.find((f) => /(date|month|time|day|quarter|year)/i.test(f));
+    const fm = (ds.field_meta || {})[fieldName] || {};
+    const isNum = fm.role === "metric" || /(amount|revenue|target|qty|count|price|rate|total|budget|value|mw|load|temp|score|num)/i.test(fieldName);
+    const timeField = fields.find((f) => (ds.field_meta?.[f]?.role === "time") || /(date|month|time|day|quarter|year)/i.test(f));
     const dimField = timeField || fields.find((f) => f !== fieldName && !/(id|amount|revenue|target|qty|count|price|rate|total)/i.test(f)) || fields[0] || fieldName;
     let wType = "table";
     if (isNum) wType = timeField ? "line" : "bar";
@@ -869,10 +895,11 @@ export class ScreenDesigner {
     this.snapshot(`从字段生成 ${wType}`);
     const pos = this._nextWidgetPos();
     const dims = { kpi: [220, 120], line: [420, 260], bar: [420, 260], table: [460, 260] }[wType] || [400, 240];
+    const lbl = fm.label || fieldName;
     const w = {
       id: `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       type: wType,
-      title: `${ds.name} · ${fieldName}`,
+      title: `${ds.name} · ${lbl}`,
       x: pos.x,
       y: pos.y,
       w: dims[0],
@@ -880,14 +907,14 @@ export class ScreenDesigner {
       zIndex: this.widgets.length + 1,
       visible: true,
       locked: false,
-      style: { unit: "", agg: "sum", ...getDefaultWidgetStyle(wType) },
+      style: { unit: fm.unit || "", agg: fm.agg || "sum", ...getDefaultWidgetStyle(wType) },
       dataConfig: {
         datasetCode: ds.code,
         xField: dimField,
         yField: isNum ? fieldName : (fields.find((f) => /(amount|revenue|count|total|value)/i.test(f)) || fieldName),
         valueField: fieldName,
         columns: fields.slice(0, 6),
-        agg: "sum",
+        agg: fm.agg || "sum",
       },
     };
     this.widgets.push(w);
@@ -1699,6 +1726,52 @@ export class ScreenDesigner {
           this.renderLayers();
           this.renderInspector();
           this._showBiContextMenu(e.clientX, e.clientY, w);
+        });
+        el.addEventListener("dragover", (e) => {
+          if (Array.from(e.dataTransfer?.types || []).includes("application/x-th-bi-field")) {
+            e.preventDefault();
+            const rect = el.getBoundingClientRect();
+            const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+            el.classList.toggle("bi-drop-slot-x", relY < 0.38);
+            el.classList.toggle("bi-drop-slot-y", relY >= 0.38);
+          }
+        });
+        el.addEventListener("dragleave", () => {
+          el.classList.remove("bi-drop-slot-x", "bi-drop-slot-y");
+        });
+        el.addEventListener("drop", async (e) => {
+          const raw = e.dataTransfer?.getData("application/x-th-bi-field");
+          el.classList.remove("bi-drop-slot-x", "bi-drop-slot-y");
+          if (!raw) return;
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            const { datasetCode, fieldName } = JSON.parse(raw);
+            const ds = (this.ctx.getDatasets() || []).find((d) => d.code === datasetCode);
+            const fm = (ds?.field_meta || {})[fieldName] || {};
+            const rect = el.getBoundingClientRect();
+            const isX = (e.clientY - rect.top) / Math.max(1, rect.height) < 0.38;
+            this.snapshot("拖拽换绑字段");
+            w.dataConfig = w.dataConfig || {};
+            w.dataConfig.datasetCode = datasetCode;
+            if (isX) {
+              w.dataConfig.xField = fieldName;
+            } else if (["kpi", "gauge", "liquid"].includes(w.type)) {
+              w.dataConfig.valueField = fieldName;
+              if (fm.unit) w.style = { ...(w.style || {}), unit: fm.unit };
+              if (fm.agg) w.style = { ...(w.style || {}), agg: fm.agg };
+            } else if (w.type === "table") {
+              const cols = Array.isArray(w.dataConfig.columns) ? [...w.dataConfig.columns] : [];
+              if (!cols.includes(fieldName)) cols.push(fieldName);
+              w.dataConfig.columns = cols;
+            } else {
+              w.dataConfig.yField = fieldName;
+              if (fm.unit) w.style = { ...(w.style || {}), unit: fm.unit };
+            }
+            this.selectedId = w.id;
+            await this.refreshData();
+            showToast(`已将「${fm.label || fieldName}」绑定到${isX ? "维度轴" : "指标值"}`, "ok");
+          } catch { /* ignore */ }
         });
 
         // 悬浮操作栏默认隐藏，悬停或选中时在组件正上方浮现（含复制/锁定/删除）

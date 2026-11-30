@@ -4954,17 +4954,19 @@ export class SheetDesigner {
       .map(
         (ds) => `
       <div class="tree-group">
-        <div class="tree-group-head" style="gap:4px;">
+        <div class="tree-group-head" draggable="true" data-drag-ds="${ds.code}" style="gap:4px;cursor:grab;" title="拖拽到画布单元格快速铺表">
           <span title="${ds.name} (${ds.code})" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ds.name}</span>
           <button type="button" class="mini-tag" data-ds-stamp="detail" data-ds-code="${ds.code}" title="从当前选格一键铺生成表头+明细扩展+合计">明细</button>
           <button type="button" class="mini-tag" data-ds-stamp="group" data-ds-code="${ds.code}" title="从当前选格生成分组汇总表">分组</button>
         </div>
         <div class="tree-fields">
           ${(ds.fields || [])
-            .map(
-              (f) => `
-            <div class="field-chip" data-code="${ds.code}" data-field="${f}">
-              <span class="mono" style="overflow:hidden;text-overflow:ellipsis;" title="${f}">${f}</span>
+            .map((f) => {
+              const fm = (ds.field_meta || {})[f] || {};
+              const lbl = fm.label && fm.label !== f ? fm.label : f;
+              return `
+            <div class="field-chip" draggable="true" data-code="${ds.code}" data-field="${f}">
+              <span style="overflow:hidden;text-overflow:ellipsis;" title="${f}${fm.unit ? ` (${fm.unit})` : ""}">${lbl}</span>
               <span class="field-actions">
                 <button class="mini-tag" data-bind="list" title="#{${ds.code}.${f}}">${t("rpt.tagList")}</button>
                 <button class="mini-tag" data-bind="group" title="#{${ds.code}.group(${f})}">${t("rpt.tagGroup")}</button>
@@ -4972,8 +4974,8 @@ export class SheetDesigner {
                 <button class="mini-tag" data-bind="first" title="#{${ds.code}.first(${f})}">${t("rpt.tagFirst")}</button>
               </span>
             </div>
-          `
-            )
+          `;
+            })
             .join("")}
         </div>
       </div>
@@ -4982,6 +4984,28 @@ export class SheetDesigner {
       .join("");
 
     this._bindDatasetTreeTopBar(box);
+    this._bindSheetCanvasFieldDrop();
+
+    const hlFieldCells = (code, field, on) => {
+      const tbl = document.getElementById("rptGridTable");
+      if (!tbl || !this.sheet) return;
+      tbl.querySelectorAll(".cell-field-hl").forEach((el) => el.classList.remove("cell-field-hl"));
+      if (!on) return;
+      const needle = `${code}.`;
+      Object.entries(this.sheet.cells || {}).forEach(([k, cell]) => {
+        const v = String(cell?.value || "");
+        if (v.includes(needle) && v.includes(field)) {
+          const [r, c] = k.split(",");
+          tbl.querySelector(`td[data-r="${r}"][data-c="${c}"]`)?.classList.add("cell-field-hl");
+        }
+      });
+    };
+
+    box.querySelectorAll("[data-drag-ds]").forEach((head) => {
+      head.addEventListener("dragstart", (e) => {
+        e.dataTransfer?.setData("application/x-th-sheet-ds", head.dataset.dragDs);
+      });
+    });
 
     box.querySelectorAll("[data-ds-stamp]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -4993,6 +5017,11 @@ export class SheetDesigner {
     box.querySelectorAll(".field-chip").forEach((chip) => {
       const code = chip.dataset.code;
       const field = chip.dataset.field;
+      chip.addEventListener("mouseenter", () => hlFieldCells(code, field, true));
+      chip.addEventListener("mouseleave", () => hlFieldCells(code, field, false));
+      chip.addEventListener("dragstart", (e) => {
+        e.dataTransfer?.setData("application/x-th-sheet-field", JSON.stringify({ code, field }));
+      });
       chip.addEventListener("click", (e) => {
         const btn = e.target.closest(".mini-tag");
         const mode = btn ? btn.dataset.bind : "list";
@@ -11473,7 +11502,66 @@ export class SheetDesigner {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  /** 从左侧数据集一键铺出「明细表」或「分组汇总表」（含表头、数据扩展行与汇总行） */
+  /** 为网格画布绑定左栏数据集/字段拖拽落位监听（支持弹 4 选 1 铺表浮标或字段直放） */
+  _bindSheetCanvasFieldDrop() {
+    const tbl = document.getElementById("rptGridTable");
+    if (!tbl || tbl.dataset.fieldDropBound === "1") return;
+    tbl.dataset.fieldDropBound = "1";
+    tbl.addEventListener("dragover", (e) => {
+      const types = Array.from(e.dataTransfer?.types || []);
+      if (types.includes("application/x-th-sheet-ds") || types.includes("application/x-th-sheet-field")) {
+        e.preventDefault();
+      }
+    });
+    tbl.addEventListener("drop", (e) => {
+      const td = e.target.closest("td[data-r][data-c]");
+      if (!td || !this.sheet) return;
+      const r = Number(td.dataset.r);
+      const c = Number(td.dataset.c);
+      const rawField = e.dataTransfer?.getData("application/x-th-sheet-field");
+      if (rawField) {
+        e.preventDefault();
+        try {
+          const { code, field } = JSON.parse(rawField);
+          this.snapshot();
+          this.sel = { r1: r, c1: c, r2: r, c2: c };
+          this.setCellValue(r, c, `#{${code}.${field}}`);
+          if (!this.report.config.datasetCodes) this.report.config.datasetCodes = [];
+          if (!this.report.config.datasetCodes.includes(code)) this.report.config.datasetCodes.push(code);
+          this.renderAll();
+          showToast(`已绑定 #{${code}.${field}}`, "ok");
+        } catch { /* ignore */ }
+        return;
+      }
+      const dsCode = e.dataTransfer?.getData("application/x-th-sheet-ds");
+      if (dsCode) {
+        e.preventDefault();
+        this.sel = { r1: r, c1: c, r2: r, c2: c };
+        document.querySelectorAll(".sheet-drop-pop").forEach((el) => el.remove());
+        const pop = document.createElement("div");
+        pop.className = "sheet-drop-pop";
+        pop.style.left = `${Math.min(window.innerWidth - 220, e.clientX + 6)}px`;
+        pop.style.top = `${Math.min(window.innerHeight - 44, e.clientY + 6)}px`;
+        pop.innerHTML = [
+          ["detail", "明细表"],
+          ["group", "分组表"],
+          ["crosstab", "交叉表"],
+          ["fill", "填报表"],
+        ].map(([k, l]) => `<button type="button" class="btn btn-xs btn-primary" data-pop-k="${k}">${l}</button>`).join("");
+        document.body.appendChild(pop);
+        const closePop = () => pop.remove();
+        pop.querySelectorAll("[data-pop-k]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            this._stampDatasetTable(dsCode, btn.dataset.popK);
+            closePop();
+          });
+        });
+        setTimeout(() => document.addEventListener("click", closePop, { once: true }), 20);
+      }
+    });
+  }
+
+  /** 从左侧数据集一键铺出「明细/分组/交叉/填报」绑定区（自动继承中文语义名与数字格式） */
   _stampDatasetTable(dsCode, kind = "detail") {
     if (!this.sheet) return;
     const ds = (this.ctx.getDatasets() || []).find((d) => d.code === dsCode);
@@ -11482,36 +11570,56 @@ export class SheetDesigner {
       showToast("该数据集暂无字段，请先运行探测字段", "info");
       return;
     }
+    const fmeta = ds?.field_meta || {};
     this.snapshot();
     const { r1, c1 } = this.normSel;
     if ((this.sheet.rows || 14) < r1 + 4) this.sheet.rows = r1 + 4;
     if ((this.sheet.cols || 10) < c1 + fields.length) this.sheet.cols = c1 + fields.length;
     this.sheet.cells = this.sheet.cells || {};
 
-    fields.forEach((f, i) => {
-      const cc = c1 + i;
-      this.sheet.cells[`${r1},${cc}`] = {
-        value: f,
-        style: { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true },
-      };
-      let expr = `#{${dsCode}.${f}}`;
-      if (kind === "group" && i === 0) expr = `#{${dsCode}.group(${f})}`;
-      const isNumHint = /(amount|revenue|target|qty|count|price|rate|total|budget|value|cost|score)/i.test(f);
-      this.sheet.cells[`${r1 + 1},${cc}`] = {
-        value: expr,
-        style: { align: isNumHint ? "right" : "left", border: true },
-      };
-      this.sheet.cells[`${r1 + 2},${cc}`] = {
-        value: i === 0 ? "合计" : (isNumHint ? `=SUM(${colToLetters(cc)}${r1 + 2})` : ""),
-        style: { bold: true, bg: "#F8FAFC", align: isNumHint ? "right" : "center", border: true },
-      };
-    });
+    if (kind === "crosstab" && fields.length >= 3) {
+      const fRow = fields[0];
+      const fCol = fields[1];
+      const fVal = fields.find((f) => (fmeta[f]?.role === "metric") || /(amount|revenue|total|count|qty)/i.test(f)) || fields[2];
+      const lbl = (f) => fmeta[f]?.label || f;
+      this.sheet.cells[`${r1},${c1}`] = { value: `${lbl(fRow)} \\ ${lbl(fCol)}`, style: { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true } };
+      this.sheet.cells[`${r1},${c1 + 1}`] = { value: `#{${dsCode}.across(${fCol})}`, style: { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true } };
+      this.sheet.cells[`${r1 + 1},${c1}`] = { value: `#{${dsCode}.group(${fRow})}`, style: { bold: true, border: true, align: "center" } };
+      this.sheet.cells[`${r1 + 1},${c1 + 1}`] = { value: `#{${dsCode}.${fVal}}`, style: { border: true, align: "right", format: "number2" } };
+      this.sheet.cells[`${r1 + 2},${c1}`] = { value: "合计", style: { bold: true, bg: "#F8FAFC", align: "center", border: true } };
+      this.sheet.cells[`${r1 + 2},${c1 + 1}`] = { value: `=SUM(${colToLetters(c1 + 1)}${r1 + 2})`, style: { bold: true, bg: "#F8FAFC", align: "right", format: "number2", border: true } };
+    } else {
+      fields.forEach((f, i) => {
+        const cc = c1 + i;
+        const fm = fmeta[f] || {};
+        const isNumHint = fm.role === "metric" || /(amount|revenue|target|qty|count|price|rate|total|budget|value|cost|score)/i.test(f);
+        const headLbl = fm.label || f;
+        this.sheet.cells[`${r1},${cc}`] = {
+          value: fm.unit && isNumHint ? `${headLbl}(${fm.unit})` : headLbl,
+          style: { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true },
+        };
+        let expr = `#{${dsCode}.${f}}`;
+        if (kind === "group" && i === 0) expr = `#{${dsCode}.group(${f})}`;
+        const cellStyle = { align: isNumHint ? "right" : "left", border: true };
+        if (isNumHint && fm.format && fm.format !== "text") cellStyle.format = fm.format === "currency" ? "number2" : fm.format;
+        const cellObj = { value: expr, style: cellStyle };
+        if (kind === "fill" && i > 0) {
+          cellObj.writeback = { enabled: true, table: dsCode, pkCol: fields[0], pkField: fields[0], targetCol: f, inputType: isNumHint ? "number" : "text" };
+        }
+        this.sheet.cells[`${r1 + 1},${cc}`] = cellObj;
+        this.sheet.cells[`${r1 + 2},${cc}`] = {
+          value: i === 0 ? "合计" : (isNumHint ? `=SUM(${colToLetters(cc)}${r1 + 2})` : ""),
+          style: { bold: true, bg: "#F8FAFC", align: isNumHint ? "right" : "center", border: true },
+        };
+      });
+    }
 
     if (!this.report.config.datasetCodes) this.report.config.datasetCodes = [];
     if (!this.report.config.datasetCodes.includes(dsCode)) this.report.config.datasetCodes.push(dsCode);
-    this.sel = { r1, c1, r2: r1 + 2, c2: c1 + fields.length - 1 };
+    this.sel = { r1, c1, r2: r1 + 2, c2: c1 + (kind === "crosstab" ? 1 : fields.length - 1) };
     this.renderAll();
-    showToast(`已生成${kind === "group" ? "分组汇总" : "明细"}绑定区 (${fields.length}列)`, "ok");
+    const kindLbl = { detail: "明细", group: "分组汇总", crosstab: "交叉透视", fill: "在线填报" }[kind] || "明细";
+    showToast(`已生成${kindLbl}绑定区`, "ok");
   }
 
   /** 切换设计态「真数据」只读显示预览（不改动 cell.value 原模板表达式） */

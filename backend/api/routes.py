@@ -46,8 +46,11 @@ from backend.services.datasource_service import (
     apply_writeback_updates,
     execute_dataset_by_code,
     execute_dataset_by_record,
+    execute_datasets_parallel,
+    ext_conn_pool,
     get_slow_queries,
     import_uploaded_file_as_dataset,
+    infer_field_meta,
     inspect_datasource_schema,
     list_supported_datasource_types,
     resolve_dictionary,
@@ -75,6 +78,12 @@ from backend.services.export_service import (
     export_report_to_pdf,
     export_report_to_xlsx,
 )
+from backend.services.model_service import (
+    apply_schema_sync,
+    build_er_join_sql,
+    inspect_schema_drift,
+    normalize_field_meta,
+)
 from backend.services.realtime_service import (
     find_dataset_usage,
     normalize_realtime_cfg,
@@ -88,7 +97,9 @@ from backend.services.smart_generator import (
     ai_suggest_sql,
     build_visual_sql,
     generate_smart_dashboard_config,
+    generate_smart_document_config,
     generate_smart_report_config,
+    generate_smart_suite,
 )
 
 router = APIRouter(prefix="/api", tags=["Report"])
@@ -399,6 +410,26 @@ class DatasetPayload(BaseModel):
     fields: list[str] = Field(default_factory=list)
     config: dict[str, Any] = Field(default_factory=dict)
     realtime: dict[str, Any] | None = None
+    field_meta: dict[str, Any] | None = None
+    model_spec: dict[str, Any] | None = None
+
+
+class ErJoinBuildPayload(BaseModel):
+    baseTable: str = Field(..., min_length=1)
+    baseAlias: str = "t0"
+    joins: list[dict[str, Any]] = Field(default_factory=list)
+    columns: list[Any] = Field(default_factory=list)
+    orderBy: str = ""
+    orderDir: str = "ASC"
+    limit: int = 500
+
+
+class SchemaSyncPayload(BaseModel):
+    target_type: str = Field(..., pattern="^(report|dashboard|document)$")
+    target_id: int
+    dataset_code: str = Field(..., min_length=1)
+    renames: dict[str, str] = Field(default_factory=dict)
+    append_fields: list[str] = Field(default_factory=list)
 
 
 class RebindDatasetPayload(BaseModel):
@@ -480,6 +511,8 @@ class DashboardPayload(BaseModel):
 class DashboardDataPayload(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     config: dict[str, Any] | None = None
+    page_index: int | None = None
+    only_datasets: list[str] | None = None
 
 
 class DocumentPayload(BaseModel):
@@ -538,6 +571,14 @@ class TemplateImportPayload(BaseModel):
 class SmartGeneratePayload(BaseModel):
     dataset_code: str = Field(..., min_length=1)
     title: str = ""
+    style: str = ""
+    dataset_codes: list[str] = Field(default_factory=list)
+
+
+class SmartSuitePayload(BaseModel):
+    dataset_codes: list[str] = Field(..., min_length=1)
+    title: str = ""
+    scenario: str = "business"
 
 
 class VisualSqlPayload(BaseModel):
@@ -601,14 +642,21 @@ def _serialize_datasource(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _serialize_dataset(row: sqlite3.Row) -> dict[str, Any]:
-    raw_rt = json.loads(row["realtime_json"] or "{}") if "realtime_json" in row.keys() else {}
+    keys = set(row.keys())
+    raw_rt = json.loads(row["realtime_json"] or "{}") if "realtime_json" in keys else {}
+    raw_fm = json.loads(row["field_meta_json"] or "{}") if "field_meta_json" in keys else {}
+    raw_ms = json.loads(row["model_json"] or "{}") if "model_json" in keys else {}
     qt = row["query_text"] or ""
+    fields = json.loads(row["fields_json"] or "[]")
+    fmeta = normalize_field_meta(raw_fm) if raw_fm else infer_field_meta(fields, [], existing_meta={})
     return {
         "id": row["id"], "datasource_id": row["datasource_id"], "name": row["name"],
         "code": row["code"], "type": row["type"], "query_text": qt,
-        "params": json.loads(row["params_json"] or "[]"), "fields": json.loads(row["fields_json"] or "[]"),
+        "params": json.loads(row["params_json"] or "[]"), "fields": fields,
         "config": json.loads(row["config_json"] or "{}"),
         "realtime": normalize_realtime_cfg(raw_rt, qt),
+        "field_meta": fmeta,
+        "model_spec": raw_ms if isinstance(raw_ms, dict) else {},
         "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
 
@@ -829,9 +877,11 @@ def delete_user(user_id: int) -> dict[str, Any]:
 
 @router.post("/smart/report")
 def smart_create_report(payload: SmartGeneratePayload) -> dict[str, Any]:
-    """根据数据集 5 秒自动分析字段并创建生产级分组汇总报表。"""
+    """根据数据集模型与场景版式 5 秒自动分析字段并创建生产级报表。"""
+    codes = [c for c in payload.dataset_codes if str(c).strip()] or [payload.dataset_code]
+    style = (payload.style or "summary").strip() or "summary"
     try:
-        cfg = generate_smart_report_config(payload.dataset_code, payload.title)
+        cfg = generate_smart_report_config(payload.dataset_code, payload.title, style=style, dataset_codes=codes)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     ts = now_iso()
@@ -839,8 +889,8 @@ def smart_create_report(payload: SmartGeneratePayload) -> dict[str, Any]:
     name = payload.title or f"{payload.dataset_code} 智能报表"
     with get_meta_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, 'summary', ?, ?, ?, ?)",
-            (name, code, f"由数据集 {payload.dataset_code} 一键智能生成", json.dumps(cfg, ensure_ascii=False), ts, ts),
+            "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (name, code, style if style in ("summary", "crosstab", "fill", "print") else "summary", f"由数据集 {', '.join(codes)} 一键智能生成", json.dumps(cfg, ensure_ascii=False), ts, ts),
         )
         row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _serialize_report(row, include_config=True)
@@ -848,9 +898,11 @@ def smart_create_report(payload: SmartGeneratePayload) -> dict[str, Any]:
 
 @router.post("/smart/dashboard")
 def smart_create_dashboard(payload: SmartGeneratePayload) -> dict[str, Any]:
-    """根据数据集 5 秒自动排版生成高密度 BI 监控大屏。"""
+    """根据数据集模型与场景版式自动排版生成高密度 BI 监控大屏。"""
+    codes = [c for c in payload.dataset_codes if str(c).strip()] or [payload.dataset_code]
+    style = (payload.style or "overview").strip() or "overview"
     try:
-        cfg = generate_smart_dashboard_config(payload.dataset_code, payload.title)
+        cfg = generate_smart_dashboard_config(payload.dataset_code, payload.title, style=style, dataset_codes=codes)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     ts = now_iso()
@@ -859,10 +911,85 @@ def smart_create_dashboard(payload: SmartGeneratePayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
         cur = conn.execute(
             "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, 'screen', ?, ?, ?, ?)",
-            (name, code, f"由数据集 {payload.dataset_code} 一键智能生成", json.dumps(cfg, ensure_ascii=False), ts, ts),
+            (name, code, f"由数据集 {', '.join(codes)} 一键智能生成", json.dumps(cfg, ensure_ascii=False), ts, ts),
         )
         row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _serialize_dashboard(row, include_config=True)
+
+
+@router.post("/smart/document")
+def smart_create_document(payload: SmartGeneratePayload) -> dict[str, Any]:
+    """根据数据集语义模型自动构建分析报告或邮件合并通知函文档模板。"""
+    codes = [c for c in payload.dataset_codes if str(c).strip()] or [payload.dataset_code]
+    style = (payload.style or "report").strip() or "report"
+    try:
+        cfg = generate_smart_document_config(payload.dataset_code, payload.title, style=style, dataset_codes=codes)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ts = now_iso()
+    code = f"doc_auto_{payload.dataset_code}_{secrets.token_hex(2)}"
+    name = payload.title or f"{payload.dataset_code} 智能文档"
+    cat = "merge_letter" if style == "letter" else "report_doc"
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO documents (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (name, code, cat, f"由数据集 {', '.join(codes)} 一键智能生成", json.dumps(cfg, ensure_ascii=False), ts, ts),
+        )
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_document(row, include_config=True)
+
+
+@router.post("/smart/suite")
+def smart_create_suite(payload: SmartSuitePayload) -> dict[str, Any]:
+    """以模型为中心协同生成 口径统一且带钻取关联的 表单 + 大屏 + 文档三件套。"""
+    try:
+        bundle = generate_smart_suite(payload.dataset_codes, payload.title, scenario=payload.scenario)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ts = now_iso()
+    primary = bundle["dataset_codes"][0]
+    suffix = secrets.token_hex(2)
+    base_title = bundle["base_title"]
+    desc = f"三端模型联建 ({', '.join(bundle['dataset_codes'])})"
+
+    with get_meta_conn() as conn:
+        rpt_code = f"rpt_suite_{primary}_{suffix}"
+        cur_rpt = conn.execute(
+            "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, 'summary', ?, ?, ?, ?)",
+            (f"{base_title} · 明细报表", rpt_code, desc, json.dumps(bundle["report_config"], ensure_ascii=False), ts, ts),
+        )
+        rpt_row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur_rpt.lastrowid,)).fetchone()
+
+        # 把新建报表注入大屏主图表的钻取目标，实现大屏 -> 表单自动钻取打通
+        dash_cfg = bundle["dashboard_config"]
+        for pg in dash_cfg.get("pages") or []:
+            for w in pg.get("widgets") or []:
+                if w.get("type") in ("bar", "line"):
+                    w.setdefault("dataConfig", {})["drillTargetType"] = "report"
+                    w["dataConfig"]["drillTargetId"] = rpt_row["id"]
+                    w["dataConfig"]["drillTargetCode"] = rpt_code
+        dash_cfg["widgets"] = (dash_cfg.get("pages") or [{}])[0].get("widgets") or dash_cfg.get("widgets", [])
+
+        cur_bi = conn.execute(
+            "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, 'screen', ?, ?, ?, ?)",
+            (f"{base_title} · 监控大屏", f"bi_suite_{primary}_{suffix}", desc, json.dumps(dash_cfg, ensure_ascii=False), ts, ts),
+        )
+        bi_row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (cur_bi.lastrowid,)).fetchone()
+
+        cur_doc = conn.execute(
+            "INSERT INTO documents (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, 'report_doc', ?, ?, ?, ?)",
+            (f"{base_title} · 分析报告", f"doc_suite_{primary}_{suffix}", desc, json.dumps(bundle["document_config"], ensure_ascii=False), ts, ts),
+        )
+        doc_row = conn.execute("SELECT * FROM documents WHERE id = ?", (cur_doc.lastrowid,)).fetchone()
+
+    return {
+        "ok": True,
+        "base_title": base_title,
+        "dataset_codes": bundle["dataset_codes"],
+        "report": _serialize_report(rpt_row, include_config=False),
+        "dashboard": _serialize_dashboard(bi_row, include_config=False),
+        "document": _serialize_document(doc_row, include_config=False),
+    }
 
 
 @router.post("/smart/sql")
@@ -1096,6 +1223,7 @@ def update_datasource(ds_id: int, payload: DatasourcePayload) -> dict[str, Any]:
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="数据源不存在")
         row = conn.execute("SELECT * FROM datasources WHERE id = ?", (ds_id,)).fetchone()
+    ext_conn_pool.invalidate(payload.type)
     query_cache.invalidate_prefix()
     return _serialize_datasource(row)
 
@@ -1106,6 +1234,7 @@ def delete_datasource(ds_id: int) -> dict[str, Any]:
         cur = conn.execute("DELETE FROM datasources WHERE id = ?", (ds_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="数据源不存在")
+    ext_conn_pool.invalidate()
     query_cache.invalidate_prefix()
     return {"ok": True}
 
@@ -1185,18 +1314,20 @@ def batch_create_datasets(ds_id: int, payload: BatchDatasetsPayload) -> dict[str
 
             rt_cfg = normalize_realtime_cfg({"enabled": True, "mode": "event", "interval_sec": 5, "source_tables": [tbl]}, q_text)
             cfg_obj = {"cacheTtl": max(0, int(payload.cache_ttl or 0))}
+            fmeta = infer_field_meta(cols, [], existing_meta={})
             cur = conn.execute(
                 """
                 INSERT INTO datasets (
                     datasource_id, name, code, type, query_text, params_json, fields_json,
-                    config_json, realtime_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
+                    config_json, realtime_json, field_meta_json, model_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, '{}', ?, ?)
                 """,
                 (
                     ds_id, tbl, code, ds_kind, q_text,
                     json.dumps(cols, ensure_ascii=False),
                     json.dumps(cfg_obj, ensure_ascii=False),
                     json.dumps(rt_cfg, ensure_ascii=False),
+                    json.dumps(fmeta, ensure_ascii=False),
                     ts, ts,
                 ),
             )
@@ -1204,6 +1335,106 @@ def batch_create_datasets(ds_id: int, payload: BatchDatasetsPayload) -> dict[str
             created.append(_serialize_dataset(row))
 
     return {"ok": True, "count": len(created), "datasets": created}
+
+
+@router.post("/datasources/quick-upload-file")
+def quick_upload_file_datasource(payload: DatasetUploadPayload) -> dict[str, Any]:
+    """拖拽上传 .xlsx/.csv/.db/.sqlite/.e/.txt 一步自动建立数据源 + 数据集并推导字段语义。"""
+    try:
+        raw = base64.b64decode(payload.content_base64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="文件内容 Base64 解码失败") from exc
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="单次上传文件不得超过 20MB")
+
+    fname = Path(payload.filename.strip()).name
+    ext = Path(fname).suffix.lower()
+    ts = now_iso()
+
+    if ext in (".xlsx", ".xlsm", ".csv"):
+        try:
+            ds_obj = import_uploaded_file_as_dataset(fname, raw, payload.name, payload.code)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 为刚导入的数据集补全语义元数据
+        try:
+            sample = execute_dataset_by_code(ds_obj["code"], limit=50, use_cache=False)
+            fmeta = infer_field_meta(sample.get("fields") or ds_obj.get("fields") or [], sample.get("rows") or [])
+            with get_meta_conn() as conn:
+                conn.execute("UPDATE datasets SET field_meta_json = ? WHERE id = ?", (json.dumps(fmeta, ensure_ascii=False), ds_obj["id"]))
+                row = conn.execute("SELECT * FROM datasets WHERE id = ?", (ds_obj["id"],)).fetchone()
+                ds_obj = _serialize_dataset(row)
+        except Exception:
+            pass
+        return {"ok": True, "datasource": None, "dataset": ds_obj}
+
+    if ext not in (".db", ".sqlite", ".sqlite3", ".e", ".txt"):
+        raise HTTPException(status_code=400, detail=f"暂不支持的文件类型: {ext}，支持 .xlsx/.csv/.db/.sqlite/.e/.txt")
+
+    up_dir = get_data_dir() / "uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fa5]", "_", Path(fname).stem).strip("_") or "upload"
+    target_path = up_dir / f"{safe_stem}_{secrets.token_hex(2)}{ext}"
+    target_path.write_bytes(raw)
+
+    ds_type = "sqlite" if ext in (".db", ".sqlite", ".sqlite3") else "efile"
+    ds_name = payload.name.strip() or f"文件源 · {fname}"
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO datasources (name, type, config_json, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (ds_name, ds_type, json.dumps({"path": str(target_path)}, ensure_ascii=False), f"拖拽上传文件 {fname}", ts, ts),
+        )
+        src_row = conn.execute("SELECT * FROM datasources WHERE id = ?", (cur.lastrowid,)).fetchone()
+        src_id = src_row["id"]
+
+    try:
+        sch = inspect_datasource_schema(src_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"解析上传文件结构失败: {exc}") from exc
+
+    tables = sch.get("tables") or []
+    created_ds = None
+    if tables:
+        tbl0 = tables[0]["name"]
+        cols0 = [c["name"] for c in (tables[0].get("columns") or []) if c.get("name")]
+        base_code = re.sub(r"[^a-zA-Z0-9_]", "_", payload.code.strip() or tbl0).strip("_").lower()
+        if not base_code or base_code[0].isdigit():
+            base_code = f"ds_{base_code or 'file'}"
+        with get_meta_conn() as conn:
+            exist = {r["code"] for r in conn.execute("SELECT code FROM datasets").fetchall()}
+            code = base_code[:56]
+            seq = 2
+            while code in exist:
+                code = f"{base_code[:50]}_{seq}"
+                seq += 1
+            q_text = tbl0 if ds_type == "efile" else f'SELECT * FROM "{tbl0}"'
+            rt_cfg = normalize_realtime_cfg({"enabled": True, "mode": "event", "interval_sec": 5, "source_tables": [tbl0]}, q_text)
+            fmeta = infer_field_meta(cols0, [], existing_meta={})
+            dcur = conn.execute(
+                """
+                INSERT INTO datasets (
+                    datasource_id, name, code, type, query_text, params_json, fields_json,
+                    config_json, realtime_json, field_meta_json, model_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, '[]', ?, '{"cacheTtl":30}', ?, ?, '{}', ?, ?)
+                """,
+                (
+                    src_id, payload.name.strip() or tbl0, code, ds_type if ds_type == "efile" else "sql", q_text,
+                    json.dumps(cols0, ensure_ascii=False), json.dumps(rt_cfg, ensure_ascii=False),
+                    json.dumps(fmeta, ensure_ascii=False), ts, ts,
+                ),
+            )
+            drow = conn.execute("SELECT * FROM datasets WHERE id = ?", (dcur.lastrowid,)).fetchone()
+            created_ds = _serialize_dataset(drow)
+            # 用样例进一步增强语义推导
+            try:
+                sample = execute_dataset_by_code(code, limit=30, use_cache=False)
+                fmeta2 = infer_field_meta(sample.get("fields") or cols0, sample.get("rows") or [], existing_meta=fmeta)
+                conn.execute("UPDATE datasets SET field_meta_json = ? WHERE id = ?", (json.dumps(fmeta2, ensure_ascii=False), drow["id"]))
+                drow2 = conn.execute("SELECT * FROM datasets WHERE id = ?", (drow["id"],)).fetchone()
+                created_ds = _serialize_dataset(drow2)
+            except Exception:
+                pass
+    return {"ok": True, "datasource": _serialize_datasource(src_row), "dataset": created_ds, "schema": sch}
 
 
 # ======================== 数据集与文件上传 API ========================
@@ -1220,14 +1451,16 @@ def list_datasets() -> list[dict[str, Any]]:
 def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
     ts = now_iso()
     rt_cfg = normalize_realtime_cfg(payload.realtime, payload.query_text)
+    fmeta = normalize_field_meta(payload.field_meta) if payload.field_meta else infer_field_meta(payload.fields, [], existing_meta={})
+    mspec = payload.model_spec if isinstance(payload.model_spec, dict) else {}
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
                 """
                 INSERT INTO datasets (
                     datasource_id, name, code, type, query_text, params_json, fields_json,
-                    config_json, realtime_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    config_json, realtime_json, field_meta_json, model_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload.datasource_id, payload.name, payload.code, payload.type, payload.query_text,
@@ -1235,6 +1468,8 @@ def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
                     json.dumps(payload.fields, ensure_ascii=False),
                     json.dumps(payload.config, ensure_ascii=False),
                     json.dumps(rt_cfg, ensure_ascii=False),
+                    json.dumps(fmeta, ensure_ascii=False),
+                    json.dumps(mspec, ensure_ascii=False),
                     ts, ts,
                 ),
             )
@@ -1251,12 +1486,20 @@ def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
     ts = now_iso()
     rt_cfg = normalize_realtime_cfg(payload.realtime, payload.query_text)
     with get_meta_conn() as conn:
+        old = conn.execute("SELECT field_meta_json, model_json FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+        if not old:
+            raise HTTPException(status_code=404, detail="数据集不存在")
+        old_fm = json.loads(old["field_meta_json"] or "{}")
+        old_ms = json.loads(old["model_json"] or "{}")
+        fmeta = normalize_field_meta(payload.field_meta) if payload.field_meta is not None else old_fm
+        mspec = payload.model_spec if payload.model_spec is not None else old_ms
         try:
             cur = conn.execute(
                 """
                 UPDATE datasets
                 SET datasource_id = ?, name = ?, code = ?, type = ?, query_text = ?,
-                    params_json = ?, fields_json = ?, config_json = ?, realtime_json = ?, updated_at = ?
+                    params_json = ?, fields_json = ?, config_json = ?, realtime_json = ?,
+                    field_meta_json = ?, model_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -1265,6 +1508,8 @@ def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
                     json.dumps(payload.fields, ensure_ascii=False),
                     json.dumps(payload.config, ensure_ascii=False),
                     json.dumps(rt_cfg, ensure_ascii=False),
+                    json.dumps(fmeta, ensure_ascii=False),
+                    json.dumps(mspec, ensure_ascii=False),
                     ts, dataset_id,
                 ),
             )
@@ -1276,6 +1521,56 @@ def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
     query_cache.invalidate_prefix(f"ds:{payload.code}")
     realtime_hub.publish_datasets([payload.code], reason="dataset_saved")
     return _serialize_dataset(row)
+
+
+@router.post("/datasets/{code}/infer-meta")
+def infer_dataset_field_meta(code: str) -> dict[str, Any]:
+    """根据样例数据与字典自动推导并保存数据集字段语义元数据。"""
+    try:
+        res = execute_dataset_by_code(code, runtime_params={}, limit=50, use_cache=False)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    fields = res.get("fields") or []
+    rows = res.get("rows") or []
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT id, field_meta_json FROM datasets WHERE code = ?", (code,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="数据集不存在")
+        old_fm = json.loads(row["field_meta_json"] or "{}")
+        merged = infer_field_meta(fields, rows, existing_meta=old_fm)
+        conn.execute(
+            "UPDATE datasets SET fields_json = ?, field_meta_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(fields, ensure_ascii=False), json.dumps(merged, ensure_ascii=False), ts, row["id"]),
+        )
+    return {"ok": True, "code": code, "fields": fields, "field_meta": merged}
+
+
+@router.post("/datasets/build-join-sql")
+def build_join_sql_endpoint(payload: ErJoinBuildPayload) -> dict[str, Any]:
+    try:
+        return {"ok": True, "sql": build_er_join_sql(payload.model_dump())}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/models/schema-drift")
+def get_schema_drift_endpoint(dataset_code: str = Query("", description="可选，仅检查指定数据集")) -> dict[str, Any]:
+    return inspect_schema_drift(dataset_code.strip() or None)
+
+
+@router.post("/models/schema-sync")
+def apply_schema_sync_endpoint(payload: SchemaSyncPayload) -> dict[str, Any]:
+    try:
+        return apply_schema_sync(
+            payload.target_type,
+            payload.target_id,
+            payload.dataset_code,
+            renames=payload.renames,
+            append_fields=payload.append_fields,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/datasets/{code}/usage")
@@ -1748,24 +2043,27 @@ def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[st
     if not row:
         raise HTTPException(status_code=404, detail="大屏不存在")
     cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
-    # 同时扫描单页 widgets 与多页 pages[*].widgets 引用的全部数据集
-    all_widgets = list(cfg.get("widgets") or [])
-    for pg in cfg.get("pages") or []:
-        all_widgets.extend(pg.get("widgets") or [])
-    codes = sorted({
+    pages = cfg.get("pages") or []
+    if payload.page_index is not None and isinstance(pages, list) and 0 <= payload.page_index < len(pages):
+        all_widgets = list(pages[payload.page_index].get("widgets") or [])
+    else:
+        # 全量扫描单页 widgets 与多页 pages[*].widgets
+        all_widgets = list(cfg.get("widgets") or [])
+        for pg in pages:
+            all_widgets.extend(pg.get("widgets") or [])
+
+    codes_set: set[str] = {
         str((w.get("dataConfig") or {}).get("datasetCode", "")).strip()
         for w in all_widgets
         if (w.get("dataConfig") or {}).get("datasetCode")
-    })
-    datasets_map: dict[str, Any] = {}
-    errors: dict[str, str] = {}
-    for code in codes:
-        try:
-            datasets_map[code] = execute_dataset_by_code(code, runtime_params=payload.params, limit=1000)
-        except Exception as exc:
-            datasets_map[code] = {"fields": [], "rows": [], "total": 0}
-            errors[code] = str(exc)
-    return {"datasets": datasets_map, "errors": errors, "cache": query_cache.stats()}
+    }
+    if payload.only_datasets:
+        only = {str(x).strip() for x in payload.only_datasets if str(x).strip()}
+        codes_set = codes_set & only
+    codes = sorted(codes_set)
+    datasets_map, errors = execute_datasets_parallel(codes, runtime_params=payload.params, limit=1000)
+    truncated = {c: bool((datasets_map.get(c) or {}).get("truncated")) for c in codes}
+    return {"datasets": datasets_map, "errors": errors, "truncated": truncated, "cache": query_cache.stats()}
 
 
 # ======================== 文档模板设计器与 Word/WPS 母版注入 API ========================
@@ -2271,4 +2569,7 @@ def realtime_webhook_notify(
 
 @router.get("/realtime/stats")
 def realtime_stats() -> dict[str, Any]:
-    return realtime_hub.stats()
+    stats = realtime_hub.stats()
+    stats["pool"] = ext_conn_pool.stats()
+    stats["cache"] = query_cache.stats()
+    return stats

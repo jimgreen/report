@@ -396,12 +396,15 @@ class RealtimeHub:
     """进程内 SSE 实时订阅与数据变更广播中心（仅在有订阅者时按需轻量探测）。"""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._subs: dict[str, tuple[set[str], asyncio.Queue[dict[str, Any]]]] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._versions: dict[str, str] = {}
         self._last_probe_ts: dict[str, float] = {}
         self._last_fp: dict[str, str] = {}
+        self._debounce_pending: set[str] = set()
+        self._debounce_reason: str = "update"
+        self._debounce_handle: asyncio.TimerHandle | None = None
         self.total_events = 0
 
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -480,6 +483,43 @@ class RealtimeHub:
                 self._enqueue_on_loop(q, evt)
                 delivered += 1
         return delivered
+
+    def publish_datasets_debounced(
+        self,
+        dataset_codes: list[str],
+        reason: str = "update",
+        delay_ms: int = 350,
+    ) -> None:
+        """高频事件防抖聚合投递：在指定毫秒窗口内合并同一批数据集更新通知，降低广播频次。"""
+        clean = [str(c).strip() for c in dataset_codes if str(c).strip()]
+        if not clean:
+            return
+        with self._lock:
+            self._debounce_pending.update(clean)
+            self._debounce_reason = reason
+            loop = self._loop
+            if not (loop and loop.is_running()):
+                pending = sorted(self._debounce_pending)
+                self._debounce_pending.clear()
+                loop = None
+            else:
+                def _schedule() -> None:
+                    with self._lock:
+                        if self._debounce_handle is not None:
+                            self._debounce_handle.cancel()
+                        def _flush() -> None:
+                            with self._lock:
+                                batch = sorted(self._debounce_pending)
+                                rs = self._debounce_reason
+                                self._debounce_pending.clear()
+                                self._debounce_handle = None
+                            if batch:
+                                self.publish_datasets(batch, reason=rs)
+                        self._debounce_handle = loop.call_later(max(0.05, delay_ms / 1000.0), _flush)
+                loop.call_soon_threadsafe(_schedule)
+                return
+        if loop is None:
+            self.publish_datasets(pending, reason=reason)
 
     def publish_by_table(self, table: str, datasource_id: int | None = None, reason: str = "writeback") -> list[str]:
         tbl = str(table or "").strip()

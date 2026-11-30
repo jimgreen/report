@@ -7,18 +7,20 @@ import json
 import threading
 import time
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Callable
 
 
 class QueryCache:
-    """线程安全的 LRU + TTL 内存查询缓存。"""
+    """线程安全的 LRU + TTL 内存查询缓存（支持 Singleflight 防缓存击穿）。"""
 
     def __init__(self, max_entries: int = 256) -> None:
         self._max_entries = max_entries
         self._store: OrderedDict[str, tuple[float, Any]] = OrderedDict()
         self._lock = threading.Lock()
+        self._inflight: dict[str, threading.Event] = {}
         self.hits = 0
         self.misses = 0
+        self.coalesced = 0
         self.last_elapsed_ms = 0.0
 
     @staticmethod
@@ -68,6 +70,47 @@ class QueryCache:
         with self._lock:
             self.last_elapsed_ms = round(elapsed_ms, 2)
 
+    def singleflight(
+        self,
+        key: str,
+        loader: Callable[[], Any],
+        ttl_sec: int = 30,
+    ) -> tuple[bool, Any]:
+        """防缓存击穿并发查询合并：同一 Key 并发请求只执行一次底层查询。"""
+        hit, val = self.get(key)
+        if hit:
+            return True, val
+
+        leader = False
+        evt: threading.Event | None = None
+        with self._lock:
+            existing_evt = self._inflight.get(key)
+            if existing_evt is not None:
+                evt = existing_evt
+            else:
+                evt = threading.Event()
+                self._inflight[key] = evt
+                leader = True
+
+        if not leader:
+            evt.wait(timeout=30.0)
+            hit2, val2 = self.get(key)
+            if hit2:
+                with self._lock:
+                    self.coalesced += 1
+                return True, val2
+            return False, loader()
+
+        try:
+            res = loader()
+            if ttl_sec > 0:
+                self.set(key, res, ttl_sec=ttl_sec)
+            return False, res
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            evt.set()
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             total = self.hits + self.misses
@@ -77,6 +120,7 @@ class QueryCache:
                 "max_entries": self._max_entries,
                 "hits": self.hits,
                 "misses": self.misses,
+                "coalesced": self.coalesced,
                 "hit_rate_pct": hit_rate,
                 "last_elapsed_ms": self.last_elapsed_ms,
             }
