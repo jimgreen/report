@@ -6,7 +6,7 @@
   <title>Report · 表单 · 大屏 · 文档设计平台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/css/themes.css?v=6.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=6.2" />
+  <link rel="stylesheet" href="/static/css/app.css?v=6.3" />
 </head>
 <body class="workbench">
   <div class="app-shell">
@@ -686,6 +686,14 @@
                     <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
                     <span>全屏编辑</span>
                   </button>
+                  <button type="button" class="rib-big-btn" id="btnRptShowFormulas" data-rrib-cmd="toggleShowFormulas" title="显示公式原文视图 (Ctrl+~)">
+                    <svg viewBox="0 0 24 24"><path d="M4 7h6M7 7v10M13 10l4 4m0-4l-4 4M19 6v12"/></svg>
+                    <span>显示公式</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnRptProtectSheet" data-rrib-cmd="toggleProtectSheet" title="开启或关闭工作表保护（保护后仅允许未锁定单元格编辑）">
+                    <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                    <span>保护表格</span>
+                  </button>
                 </div>
                 <span class="rib-sep"></span>
                 <div class="rib-group">
@@ -776,10 +784,11 @@
               <button type="button" class="btn btn-xs btn-ghost" id="btnRptFindClose">✕</button>
             </div>
 
-            <div class="rpt-formula-bar" style="position:relative;">
-              <input class="cell-addr mono" id="rptCellAddr" value="A1" title="名称框（输入单元格地址如 D5 或命名区域回车定位）" />
+            <div class="rpt-formula-bar" id="rptFormulaBarWrap" style="position:relative;">
+              <input class="cell-addr mono" id="rptCellAddr" value="A1" title="名称框（输入地址如 D5、B2:E6 或输入新名称回车创建命名区域）" />
               <button type="button" class="formula-fx" id="btnRptFx" title="快速插入函数">fx</button>
-              <input class="formula-input" id="rptFormulaInput" placeholder="=SUM(H4:H4) / =RMBUPPER(G6) / #{barcode(...)}" />
+              <textarea class="formula-input" id="rptFormulaInput" rows="1" placeholder="=SUM(H4:H4) / =RMBUPPER(G6) / #{barcode(...)}"></textarea>
+              <button type="button" class="formula-expand-btn" id="btnRptFormulaExpand" title="展开 / 收起多行编辑栏">▾</button>
               <div class="rpt-fn-hint mono" id="rptFnHint"></div>
             </div>
 
@@ -1502,6 +1511,9 @@
 
             <div class="find-bar" id="docFindBar">
               <input class="ctrl-input" id="docFindInput" style="height:22px;width:146px;" placeholder="查找文本..." />
+              <button type="button" class="find-opt-btn mono" id="btnDocFindCase" title="区分大小写 (Match Case)">Aa</button>
+              <button type="button" class="find-opt-btn mono" id="btnDocFindWord" title="全字匹配 (Whole Word)">W</button>
+              <button type="button" class="find-opt-btn mono" id="btnDocFindRegex" title="正则表达式 (Regex)">.*</button>
               <button type="button" class="btn btn-xs" id="btnDocFindPrev" title="上一个">↑</button>
               <button type="button" class="btn btn-xs" id="btnDocFindNext" title="下一个 (Enter)">↓</button>
               <span class="find-stat mono" id="docFindStat"></span>
@@ -1579,6 +1591,6 @@
   </div>
 
   <div class="toast-stack" id="toastStack"></div>
-  <script type="module" src="/static/js/app.js?v=6.2"></script>
+  <script type="module" src="/static/js/app.js?v=6.3"></script>
 </body>
 </html>

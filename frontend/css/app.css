@@ -5689,3 +5689,128 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
 [data-color-scheme="dark"] .rpt-status-chip.is-filter {
   color: #FCD34D;
 }
+
+/* ======================== Phase A：表单对标 Excel 专项视觉增强 ======================== */
+.rpt-formula-bar.is-expanded {
+  height: auto;
+  min-height: 68px;
+  align-items: flex-start;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+.rpt-formula-bar textarea.formula-input {
+  resize: none;
+  line-height: 1.45;
+  padding: 4px 8px;
+  min-height: 24px;
+  max-height: 26px;
+  overflow-y: hidden;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.rpt-formula-bar.is-expanded textarea.formula-input {
+  min-height: 62px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.formula-expand-btn {
+  width: 24px;
+  height: 22px;
+  border: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 11px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.formula-expand-btn:hover {
+  color: var(--accent);
+  background: var(--bg-subtle);
+}
+textarea.grid-inline-editor {
+  resize: none;
+  line-height: 1.35;
+  padding: 3px 5px;
+  font-family: inherit;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-y: auto;
+  z-index: 30;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.16);
+  border: 1.5px solid var(--accent);
+}
+table.excel-grid td.grid-cell.is-move-edge {
+  cursor: move !important;
+}
+table.excel-grid td.grid-cell.move-preview {
+  background: color-mix(in srgb, #10B981 14%, var(--bg-elevated)) !important;
+  outline: 1.5px dashed #10B981;
+  outline-offset: -1.5px;
+}
+/* Excel 左上角公式错误诊断绿/红角标 */
+table.excel-grid td.grid-cell.has-formula-error::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 7px 7px 0 0;
+  border-color: #DC2626 transparent transparent transparent;
+  pointer-events: none;
+  z-index: 4;
+}
+/* 工作表保护态：标识解锁可编辑填报格 */
+.sheet-viewport.is-sheet-protected table.excel-grid td.grid-cell.is-unlocked-editable {
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.55);
+  background-color: color-mix(in srgb, #FEF3C7 35%, var(--bg-elevated));
+}
+.rpt-status-chip.is-protect {
+  color: #7C3AED;
+  background: color-mix(in srgb, #8B5CF6 14%, var(--bg-surface));
+  border-color: color-mix(in srgb, #8B5CF6 38%, var(--border-color));
+}
+.rpt-status-chip.is-formula {
+  color: #0F766E;
+  background: color-mix(in srgb, #14B8A6 14%, var(--bg-surface));
+  border-color: color-mix(in srgb, #14B8A6 38%, var(--border-color));
+}
+[data-color-scheme="dark"] .rpt-status-chip.is-protect { color: #C4B5FD; }
+[data-color-scheme="dark"] .rpt-status-chip.is-formula { color: #5EEAD4; }
+
+/* ======================== Phase B：文档查找高级开关与图片裁剪辅助 ======================== */
+.find-opt-btn {
+  height: 22px;
+  min-width: 24px;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.find-opt-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.find-opt-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+/* 格式刷激活态画布刷子光标反馈 */
+.sheet-viewport.is-format-brushing,
+.sheet-viewport.is-format-brushing table.excel-grid td.grid-cell,
+.doc-stage-viewport.is-format-brushing,
+.doc-stage-viewport.is-format-brushing .doc-flow-node,
+.doc-stage-viewport.is-format-brushing td[data-stbl-id] {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='%232563EB' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 3l3 3-9 9-3-3 9-9z' fill='%23DBEAFE'/%3E%3Cpath d='M9 12l-4 4a2.5 2.5 0 0 0 3.5 3.5L12 16' fill='%2393C5FD'/%3E%3C/svg%3E") 3 19, copy !important;
+}

@@ -2190,21 +2190,27 @@ export class DocDesigner {
     const rng = this._getActiveRangeInSurface();
     const hasExpandedTextSel = Boolean(surface && rng && !rng.collapsed);
 
-    // 1. 清除格式快捷指令
+    // 1. 清除格式快捷指令（Word 标准：选中局部文字时仅清除所选文字行内格式，不破坏整段对齐/标题/缩进）
     if (patch.__clearFmt) {
       this._pushUndo();
       if (hasExpandedTextSel) {
         document.execCommand("removeFormat", false, null);
+        if (!document.execCommand("hiliteColor", false, "transparent")) {
+          document.execCommand("backColor", false, "transparent");
+        }
+        this._saveSelection();
+        this._syncBlocksFromSurface(surface);
+        this.syncToolbarUI();
+        this.renderProps();
+        return;
       }
       const nodes = this._getSelectedFlowNodes();
       nodes.forEach((el) => {
         const blk = this.config.blocks.find((b) => b.id === el.dataset.blkId);
         if (!blk) return;
         Object.assign(blk, { bold: false, italic: false, underline: false, strike: false, color: "", bg: "", fontFamily: "", fontSize: "", listType: "", indent: 0, firstLineIndent: 0, hangingIndent: 0, letterSpacing: 0, spaceBefore: "", spaceAfter: "" });
-        if (!hasExpandedTextSel) {
-          delete blk.html;
-          el.innerHTML = blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>";
-        }
+        delete blk.html;
+        el.innerHTML = blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>";
         el.dataset.list = "";
         el.style.cssText = this._textBlockStyleCss(blk);
       });
@@ -2226,10 +2232,11 @@ export class DocDesigner {
       if ("strike" in patch) document.execCommand("strikeThrough", false, null);
       if ("sup" in patch) document.execCommand("superscript", false, null);
       if ("sub" in patch) document.execCommand("subscript", false, null);
-      if ("color" in patch && patch.color) document.execCommand("foreColor", false, patch.color);
-      if ("bg" in patch && patch.bg) {
-        if (!document.execCommand("hiliteColor", false, patch.bg)) {
-          document.execCommand("backColor", false, patch.bg);
+      if ("color" in patch) document.execCommand("foreColor", false, patch.color || "inherit");
+      if ("bg" in patch) {
+        const bgCol = patch.bg || "transparent";
+        if (!document.execCommand("hiliteColor", false, bgCol)) {
+          document.execCommand("backColor", false, bgCol);
         }
       }
       if ("fontFamily" in patch) {
@@ -2405,6 +2412,7 @@ export class DocDesigner {
         sep,
         item("setTblStyle", "标准全框网格", "", false, false, "grid"),
         item("setTblStyle", "学术公文三线表", "", false, false, "three_line"),
+        item("setTblStyle", "商务斑马纹表", "", false, false, "zebra"),
         item("setTblStyle", "无边框表", "", false, false, "borderless"),
         sep,
         item("clearFmt", "清除选区格式"),
@@ -2791,7 +2799,26 @@ export class DocDesigner {
       g.tblStyle = order[(cur + 1) % order.length];
       showToast(g.tblStyle === "three_line" ? "三线表" : g.tblStyle === "borderless" ? "无边框表" : "标准全框表", "info");
     } else if (act === "setTblStyle") {
-      g.tblStyle = extra || "grid";
+      g.tblStyle = extra === "zebra" ? "grid" : (extra || "grid");
+      if (extra === "zebra") {
+        for (let r = 0; r < g.rows; r++) {
+          for (let c = 0; c < g.cols; c++) {
+            const k = `${r},${c}`;
+            const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+            const st = { ...(prev.style || { border: true }) };
+            if (r === 0) {
+              st.bg = "#1E3A8A";
+              st.color = "#FFFFFF";
+              st.bold = true;
+            } else {
+              st.bg = r % 2 === 0 ? "#F8FAFC" : "";
+              if (st.color === "#FFFFFF") st.color = "";
+            }
+            g.cells[k] = { ...prev, style: st };
+          }
+        }
+        showToast("已套用商务斑马纹表格样式", "ok");
+      }
     } else if (act === "distCols") {
       const geo = this._getLayoutGeometry(this.config?.page);
       const contentW = Math.max(200, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx - 12));
@@ -3210,7 +3237,15 @@ export class DocDesigner {
         item("to_h3", "标题 3", "", !hasTarget),
         item("to_h4", "标题 4", "", !hasTarget),
         item("to_callout", "摘要高亮框", "", !hasTarget),
+        sep,
+        item("sync_style_all", "同步样式到全文同类段落", "", !blk || !TEXT_FLOW_TYPES.has(blk.type)),
       ].join("")),
+      blk?.type === "chart" && blk.chartType === "image"
+        ? sub("图片编辑", [
+            item("img_crop", "裁剪与圆角..."),
+            item("img_replace", "替换图片（保留原尺寸与位置）..."),
+          ].join(""))
+        : "",
       sep,
       sub("插入对象", [
         item("ins_para_above", "上方插入段落"),
@@ -3317,6 +3352,9 @@ export class DocDesigner {
     else if (act === "to_h4") this._applyStyleToSelected({ type: "heading", level: 4 });
     else if (act === "to_p") this._applyStyleToSelected({ type: "paragraph" });
     else if (act === "to_callout") this._applyStyleToSelected({ type: "callout" });
+    else if (act === "sync_style_all") this._syncStyleToSameClassBlocks(blk);
+    else if (act === "img_crop") this._openImageCropModal(blk);
+    else if (act === "img_replace") this._replaceImageBlockPreserveLayout(blk);
     else if (act === "ins_para_above") this._addBlock({ type: "paragraph" }, Math.max(0, idx));
     else if (act === "ins_para_below") this._addBlock({ type: "paragraph" }, idx >= 0 ? idx + 1 : undefined);
     else if (act === "ins_image") this._openDocImageResourceModal();
@@ -4726,10 +4764,22 @@ export class DocDesigner {
     this._syncBlocksFromSurface(surface);
   }
 
-  _captureFormatBrush() {
+  /** 统一设置/关闭文档格式刷状态，同步顶栏按钮高亮与画布刷子光标 */
+  _setDocFormatBrush(styleObj, locked = false) {
+    this.formatBrushStyle = styleObj ? JSON.parse(JSON.stringify(styleObj)) : null;
+    this.formatBrushLocked = Boolean(styleObj && locked);
+    document.getElementById("btnDocFormatBrush")?.classList.toggle("btn-active", Boolean(this.formatBrushStyle));
+    document.getElementById("docStageViewport")?.classList.toggle("is-format-brushing", Boolean(this.formatBrushStyle));
+  }
+
+  /** 精准采样当前光标/选区或静态表格单元格的完整字符+段落样式（兼容局部行内加粗/标红/荧光高亮） */
+  _captureFormatBrush(locked = false) {
     const st = this._getActiveStyleObj();
-    if (!st) return;
-    this.formatBrushStyle = {
+    if (!st) {
+      showToast("请先选中一个段落、文字或表格单元格再启用格式刷", "info");
+      return;
+    }
+    const sampled = {
       bold: Boolean(st.bold),
       italic: Boolean(st.italic),
       underline: Boolean(st.underline),
@@ -4741,34 +4791,269 @@ export class DocDesigner {
       align: st.align || "left",
       lineHeight: st.lineHeight || "",
       indent: Number(st.indent || 0),
+      firstLineIndent: Number(st.firstLineIndent || 0),
     };
-    document.getElementById("btnDocFormatBrush")?.classList.add("btn-active");
-    showToast("格式刷已启用：点击目标段落即可应用样式", "info");
+
+    // 若光标/选区位于正文行内节点或静态表格单元格内部，直接读取真实渲染的字符样式（解决段内局部加粗/标红/高亮采不到的问题）
+    try {
+      const sel = window.getSelection();
+      const rng = (sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null) || this._savedRange || this._savedStblRange?.range || null;
+      if (rng) {
+        const anchorNode = rng.startContainer;
+        const anchorEl = anchorNode?.nodeType === 1 ? anchorNode : anchorNode?.parentElement;
+        const inEditor = anchorEl?.closest?.(".doc-flow-node[data-blk-id], td[data-stbl-id]");
+        if (inEditor) {
+          const cs = window.getComputedStyle(anchorEl);
+          const flowCs = window.getComputedStyle(inEditor);
+          const fw = parseInt(cs.fontWeight, 10);
+          sampled.bold = cs.fontWeight === "bold" || (Number.isFinite(fw) && fw >= 600);
+          sampled.italic = cs.fontStyle === "italic" || cs.fontStyle === "oblique";
+          const tdLine = String(cs.textDecorationLine || cs.textDecoration || "");
+          sampled.underline = tdLine.includes("underline");
+          sampled.strike = tdLine.includes("line-through");
+          const colHex = rgbToHexColor(cs.color);
+          if (colHex) sampled.color = colHex;
+          // 仅当文字本身或其直系内联外壳有非透明底色时采集荧光高亮
+          let bgHex = "";
+          let curWalk = anchorEl;
+          while (curWalk && curWalk !== inEditor) {
+            const cBg = window.getComputedStyle(curWalk).backgroundColor;
+            if (cBg && cBg !== "transparent" && cBg !== "rgba(0, 0, 0, 0)") {
+              bgHex = rgbToHexColor(cBg) || cBg;
+              break;
+            }
+            curWalk = curWalk.parentElement;
+          }
+          if (!bgHex && st.bg) bgHex = st.bg;
+          sampled.bg = bgHex;
+          const fz = parseFloat(cs.fontSize);
+          if (Number.isFinite(fz) && fz > 6) sampled.fontSize = Math.round(fz * 2) / 2;
+          if (cs.fontFamily && cs.fontFamily !== flowCs.fontFamily) {
+            sampled.fontFamily = cs.fontFamily.split(",")[0].replace(/['"]/g, "").trim();
+          }
+        }
+      }
+    } catch { /* ignore */ }
+
+    this._setDocFormatBrush(sampled, locked);
+    showToast(locked ? "格式刷已连续锁定（按 Esc 或再点取消）" : "格式刷已启用：点击段落、拖选文字或单元格即可刷样式", "info");
   }
 
-  /** 逐项查找文档中的文本并滚动定位选中匹配词（step: 0 刷新计数，1 下一个，-1 上一个） */
+  /** 将文档格式刷应用到目标段落、拖选的局部文字或静态表格单元格 */
+  _applyDocFormatBrush(brush, targetFlowEl = null) {
+    if (!brush || !this.config) return;
+    const surface = this._getSurface();
+    const sel = window.getSelection();
+    const rng = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+    const hasExpandedText = Boolean(surface && rng && !rng.collapsed && surface.contains(rng.commonAncestorContainer));
+
+    // 1. 拖选了正文内局部文字：仅刷纯字符样式（先清旧行内壳再精确套用）
+    if (hasExpandedText) {
+      this._pushUndo();
+      document.execCommand("removeFormat", false, null);
+      if (!document.execCommand("hiliteColor", false, "transparent")) {
+        document.execCommand("backColor", false, "transparent");
+      }
+      if (brush.bold) document.execCommand("bold", false, null);
+      if (brush.italic) document.execCommand("italic", false, null);
+      if (brush.underline) document.execCommand("underline", false, null);
+      if (brush.strike) document.execCommand("strikeThrough", false, null);
+      if (brush.color) document.execCommand("foreColor", false, brush.color);
+      if (brush.bg) {
+        if (!document.execCommand("hiliteColor", false, brush.bg)) {
+          document.execCommand("backColor", false, brush.bg);
+        }
+      }
+      if (brush.fontFamily) document.execCommand("fontName", false, brush.fontFamily);
+      if (brush.fontSize) {
+        document.execCommand("fontSize", false, "7");
+        const sz = Number(brush.fontSize) || 13.5;
+        surface.querySelectorAll('font[size="7"]').forEach((fEl) => {
+          const sp = document.createElement("span");
+          sp.style.fontSize = `${sz}px`;
+          while (fEl.firstChild) sp.appendChild(fEl.firstChild);
+          fEl.replaceWith(sp);
+        });
+      }
+      this._saveSelection();
+      this._syncBlocksFromSurface(surface);
+      this.syncToolbarUI();
+      return;
+    }
+
+    // 2. 单击目标段落：整段完整套用样式并剥离会遮挡块级样式的旧内联壳（保留 sup/sub）
+    if (targetFlowEl) {
+      const blk = this.config.blocks.find((b) => b.id === targetFlowEl.dataset.blkId);
+      if (blk) {
+        this._pushUndo();
+        Object.assign(blk, {
+          bold: Boolean(brush.bold),
+          italic: Boolean(brush.italic),
+          underline: Boolean(brush.underline),
+          strike: Boolean(brush.strike),
+          fontFamily: brush.fontFamily || "",
+          fontSize: brush.fontSize || "",
+          color: brush.color || "",
+          bg: brush.bg || "",
+          align: brush.align || "left",
+          lineHeight: brush.lineHeight || "",
+          indent: Number(brush.indent || 0),
+          firstLineIndent: Number(brush.firstLineIndent || 0),
+        });
+        // 清理会覆盖块级样式的内联 span/b/i/u/s/font 外壳，确保目标段视觉立竿见影同步为源样式
+        if (blk.html && /<(sup|sub)\b/i.test(blk.html)) {
+          blk.html = String(blk.html).replace(/<\/?(?:span|font|b|strong|i|em|u|s|strike|mark)\b[^>]*>/gi, "");
+          targetFlowEl.innerHTML = blk.html;
+        } else {
+          delete blk.html;
+          targetFlowEl.innerHTML = blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>";
+        }
+        targetFlowEl.style.cssText = this._textBlockStyleCss(blk);
+        this.selectedBlockId = blk.id;
+        this._syncBlocksFromSurface(surface);
+        this.syncToolbarUI();
+        this.renderProps();
+        this._schedulePaginationReflow();
+        return;
+      }
+    }
+
+    // 3. 兜底走通用样式应用
+    this._applyStyleToSelected(brush);
+  }
+
+  /** 样式集联动：将当前段落的字体/字号/字色/加粗/斜体/对齐/行距/缩进一键同步到全文所有同类段落 */
+  _syncStyleToSameClassBlocks(srcBlk) {
+    if (!this.config || !srcBlk || !TEXT_FLOW_TYPES.has(srcBlk.type)) return;
+    const isHeading = srcBlk.type === "heading";
+    const targetLevel = Number(srcBlk.level || 2);
+    const matches = (b) => isHeading ? (b.type === "heading" && Number(b.level || 2) === targetLevel) : (b.type === srcBlk.type);
+    const props = ["fontFamily", "fontSize", "bold", "italic", "underline", "color", "align", "lineHeight", "indent", "firstLineIndent", "hangingIndent", "spaceBefore", "spaceAfter", "letterSpacing"];
+    this._pushUndo();
+    let cnt = 0;
+    (this.config.blocks || []).forEach((b) => {
+      if (b.id === srcBlk.id || !matches(b)) return;
+      props.forEach((p) => {
+        if (srcBlk[p] !== undefined) b[p] = srcBlk[p];
+        else delete b[p];
+      });
+      cnt++;
+    });
+    this.renderStage();
+    this.syncToolbarUI();
+    this.renderProps();
+    const clsName = isHeading ? `标题 ${targetLevel}` : srcBlk.type === "callout" ? "摘要框" : "正文段落";
+    showToast(`已将当前样式同步至全文 ${cnt} 处「${clsName}」`, "ok");
+  }
+
+  /** 图片块非破坏性裁剪与圆角配置模态框（通过 clip-path: inset(...) 渲染，随时可重置） */
+  _openImageCropModal(blk) {
+    if (!blk || blk.type !== "chart" || blk.chartType !== "image") return;
+    const st = blk.style || (blk.style = {});
+    const cT = Number(st.cropTop || 0);
+    const cR = Number(st.cropRight || 0);
+    const cB = Number(st.cropBottom || 0);
+    const cL = Number(st.cropLeft || 0);
+    const rad = Number(st.borderRadius || 0);
+    const html = `<div style="display:grid;gap:8px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <label class="field-lbl">上裁剪 (%) <input type="number" class="ctrl-input" id="imgCropT" min="0" max="45" value="${cT}" /></label>
+        <label class="field-lbl">下裁剪 (%) <input type="number" class="ctrl-input" id="imgCropB" min="0" max="45" value="${cB}" /></label>
+        <label class="field-lbl">左裁剪 (%) <input type="number" class="ctrl-input" id="imgCropL" min="0" max="45" value="${cL}" /></label>
+        <label class="field-lbl">右裁剪 (%) <input type="number" class="ctrl-input" id="imgCropR" min="0" max="45" value="${cR}" /></label>
+      </div>
+      <label class="field-lbl">圆角半径 (px) <input type="number" class="ctrl-input" id="imgCropRad" min="0" max="120" value="${rad}" /></label>
+      <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:4px;">
+        <button type="button" class="btn btn-xs" id="btnImgCropReset">重置裁剪</button>
+        <button type="button" class="btn btn-xs btn-primary" id="btnImgCropApply">应用</button>
+      </div>
+    </div>`;
+    if (this.openModal) {
+      this.openModal("图片裁剪与圆角", html);
+      document.getElementById("btnImgCropReset")?.addEventListener("click", () => {
+        this._pushUndo();
+        delete st.cropTop; delete st.cropRight; delete st.cropBottom; delete st.cropLeft; delete st.borderRadius;
+        this.closeModal?.();
+        this.renderStage();
+        showToast("已重置图片裁剪", "info");
+      });
+      document.getElementById("btnImgCropApply")?.addEventListener("click", () => {
+        this._pushUndo();
+        st.cropTop = Math.max(0, Math.min(45, Number(document.getElementById("imgCropT")?.value || 0)));
+        st.cropRight = Math.max(0, Math.min(45, Number(document.getElementById("imgCropR")?.value || 0)));
+        st.cropBottom = Math.max(0, Math.min(45, Number(document.getElementById("imgCropB")?.value || 0)));
+        st.cropLeft = Math.max(0, Math.min(45, Number(document.getElementById("imgCropL")?.value || 0)));
+        st.borderRadius = Math.max(0, Math.min(120, Number(document.getElementById("imgCropRad")?.value || 0)));
+        this.closeModal?.();
+        this.renderStage();
+        showToast("已应用图片裁剪与圆角", "ok");
+      });
+    }
+  }
+
+  /** 一键替换图片内容，完整保留原宽高、坐标与环绕模式 */
+  _replaceImageBlockPreserveLayout(blk) {
+    if (!blk || blk.type !== "chart" || blk.chartType !== "image") return;
+    openExternalResourceModal({
+      kind: "image",
+      title: "替换图片（保留原尺寸与排版位置）",
+      onPick: (res) => {
+        if (!res?.url) return;
+        this._pushUndo();
+        blk.style = { ...(blk.style || {}), url: res.url };
+        if (res.title) blk.title = res.title;
+        this.renderStage();
+        this.renderProps();
+        showToast("已替换图片并保留原布局", "ok");
+      },
+    });
+  }
+
+  /** 构建查找匹配正则（支持区分大小写 / 全字匹配 / 正则表达式） */
+  _buildDocFindRegex(queryRaw) {
+    const q = String(queryRaw || "");
+    if (!q) return null;
+    const caseSensitive = Boolean(this._docFindOpts?.caseSensitive);
+    const wholeWord = Boolean(this._docFindOpts?.wholeWord);
+    const useRegex = Boolean(this._docFindOpts?.useRegex);
+    let src = useRegex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (wholeWord) src = `\\b(?:${src})\\b`;
+    try {
+      return new RegExp(src, caseSensitive ? "g" : "gi");
+    } catch {
+      return null;
+    }
+  }
+
+  /** 逐项查找文档中的文本并滚动定位选中匹配词（支持 Aa / 全字 / 正则） */
   _findInDocument(step = 1) {
     const statEl = document.getElementById("docFindStat");
-    const q = (document.getElementById("docFindInput")?.value || "").trim();
+    const q = document.getElementById("docFindInput")?.value || "";
     const surface = this._getSurface();
-    if (!this.config || !q || !surface) {
+    if (!this.config || !q.trim() || !surface) {
       this._docFindHits = [];
       this._docFindIdx = -1;
       if (statEl) statEl.textContent = "";
       return;
     }
-    const qLow = q.toLowerCase();
+    const re = this._buildDocFindRegex(q);
+    if (!re) {
+      this._docFindHits = [];
+      this._docFindIdx = -1;
+      if (statEl) statEl.textContent = "正则无效";
+      return;
+    }
     const hits = [];
     surface.querySelectorAll(".doc-flow-node[data-blk-id]").forEach((el) => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
       let node;
       while ((node = walker.nextNode())) {
         const val = node.nodeValue || "";
-        const low = val.toLowerCase();
-        let pos = 0;
-        while ((pos = low.indexOf(qLow, pos)) !== -1) {
-          hits.push({ el, node, start: pos, end: pos + q.length });
-          pos += Math.max(1, q.length);
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(val)) !== null) {
+          if (m[0].length === 0) { re.lastIndex++; continue; }
+          hits.push({ el, node, start: m.index, end: m.index + m[0].length });
         }
       }
     });
@@ -4804,17 +5089,24 @@ export class DocDesigner {
     const findTxt = document.getElementById("docFindInput")?.value || "";
     const repTxt = document.getElementById("docReplaceInput")?.value || "";
     if (!findTxt) return;
+    const re = this._buildDocFindRegex(findTxt);
+    if (!re) { showToast("查找正则表达式语法错误", "danger"); return; }
     this._pushUndo();
     let count = 0;
     (this.config.blocks || []).forEach((b) => {
-      if (typeof b.text === "string" && b.text.includes(findTxt)) {
-        b.text = b.text.replaceAll(findTxt, repTxt);
-        delete b.html;
-        count++;
+      if (typeof b.text === "string") {
+        re.lastIndex = 0;
+        const mAll = b.text.match(re);
+        if (mAll && mAll.length) {
+          b.text = b.text.replace(re, repTxt);
+          delete b.html;
+          count += mAll.length;
+        }
       }
     });
     this.renderStage();
     this.renderProps();
+    this._findInDocument(0);
     showToast(`已替换 ${count} 处`, "ok");
   }
 
@@ -4904,20 +5196,18 @@ export class DocDesigner {
 
     $("btnDocUndo")?.addEventListener("click", () => this.undo());
     $("btnDocRedo")?.addEventListener("click", () => this.redo());
-    $("btnDocFormatBrush")?.addEventListener("click", () => {
+    $("btnDocFormatBrush")?.addEventListener("mousedown", (e) => e.preventDefault());
+    $("btnDocFormatBrush")?.addEventListener("click", (e) => {
+      if (e.detail >= 2) return;
       if (this.formatBrushStyle) {
-        this.formatBrushStyle = null;
-        this.formatBrushLocked = false;
-        $("btnDocFormatBrush")?.classList.remove("btn-active");
+        this._setDocFormatBrush(null, false);
       } else {
-        this.formatBrushLocked = false;
-        this._captureFormatBrush();
+        this._captureFormatBrush(false);
       }
     });
-    $("btnDocFormatBrush")?.addEventListener("dblclick", () => {
-      this._captureFormatBrush();
-      this.formatBrushLocked = true;
-      showToast("格式刷已持续锁定（按 Esc 或再点取消）", "info");
+    $("btnDocFormatBrush")?.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      this._captureFormatBrush(true);
     });
     $("btnDocFindToggle")?.addEventListener("click", () => {
       const bar = $("docFindBar");
@@ -4925,6 +5215,18 @@ export class DocDesigner {
       if (bar?.classList.contains("open")) $("docFindInput")?.focus();
     });
     $("docFindInput")?.addEventListener("input", () => this._findInDocument(0));
+    this._docFindOpts = this._docFindOpts || { caseSensitive: false, wholeWord: false, useRegex: false };
+    [
+      ["btnDocFindCase", "caseSensitive"],
+      ["btnDocFindWord", "wholeWord"],
+      ["btnDocFindRegex", "useRegex"],
+    ].forEach(([id, key]) => {
+      $(id)?.addEventListener("click", (e) => {
+        this._docFindOpts[key] = !this._docFindOpts[key];
+        e.currentTarget.classList.toggle("active", this._docFindOpts[key]);
+        this._findInDocument(0);
+      });
+    });
     $("docFindInput")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -5064,9 +5366,7 @@ export class DocDesigner {
         bar?.classList.add("open");
         $("docFindInput")?.focus();
       } else if (e.key === "Escape" && (this.formatBrushStyle || this.formatBrushLocked)) {
-        this.formatBrushStyle = null;
-        this.formatBrushLocked = false;
-        $("btnDocFormatBrush")?.classList.remove("btn-active");
+        this._setDocFormatBrush(null, false);
       }
     });
 
@@ -7050,10 +7350,9 @@ export class DocDesigner {
           this.selectedBlockId = nextId;
           const brush = this.formatBrushStyle;
           if (!this.formatBrushLocked) {
-            this.formatBrushStyle = null;
-            document.getElementById("btnDocFormatBrush")?.classList.remove("btn-active");
+            this._setDocFormatBrush(null, false);
           }
-          this._applyStyleToSelected(brush);
+          this._applyDocFormatBrush(brush, flowEl);
           return;
         }
         if (nextId !== this.selectedBlockId) {
@@ -7064,9 +7363,16 @@ export class DocDesigner {
         return;
       }
 
-      // 3. 点击任意纸张空白处：优先检测是否点中「衬于文字下方」对象；未命中再落光标至文末段落
+      // 3. 点击任意纸张空白处：若处于格式刷态且刚刚跨段拖选了文字，直接刷格式；否则优先检测沉底对象/文末落光标
       const sel = window.getSelection();
-      if (sel && !sel.isCollapsed) return;
+      if (sel && !sel.isCollapsed) {
+        if (this.formatBrushStyle) {
+          const brush = this.formatBrushStyle;
+          if (!this.formatBrushLocked) this._setDocFormatBrush(null, false);
+          this._applyDocFormatBrush(brush, null);
+        }
+        return;
+      }
       const fbBgHit = this._hitTestFloatBackAtPoint(stage, e.clientX, e.clientY);
       if (fbBgHit) {
         e.stopPropagation();
@@ -7130,6 +7436,44 @@ export class DocDesigner {
       surface.addEventListener("input", (e) => {
         if (e.target !== surface && e.target.closest?.('[data-atom="1"]')) return;
         this._clearSelectAll();
+        // Markdown / Word 风格智能快捷触发：行首输入 `# `~`#### ` 自动转标题，`1. `/`1、` 转有序列表，`- `/`\* ` 转无序列表（支持 Ctrl+Z 撤销）
+        if (!e.isComposing && e.inputType !== "deleteContentBackward") {
+          const rngNow = this._getActiveRangeInSurface();
+          const flowEl = rngNow ? this._findFlowNode(rngNow.startContainer, surface) : null;
+          const curBlk = flowEl ? this.config?.blocks?.find((b) => b.id === flowEl.dataset.blkId) : null;
+          if (curBlk && curBlk.type === "paragraph" && !curBlk.listType) {
+            const rawTxt = (flowEl.textContent || "").replace(/\u00A0/g, " ");
+            const hMatch = /^(#{1,4})\s(.*)$/.exec(rawTxt);
+            const olMatch = /^(?:1\.|1、)\s(.*)$/.exec(rawTxt);
+            const ulMatch = /^[-*•]\s(.*)$/.exec(rawTxt);
+            if (hMatch) {
+              this._pushUndo();
+              curBlk.type = "heading";
+              curBlk.level = hMatch[1].length;
+              curBlk.text = hMatch[2] || "";
+              delete curBlk.html;
+              this.selectedBlockId = curBlk.id;
+              this.renderStage();
+              const newEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(curBlk.id)}"]`);
+              if (newEl) this._placeCaretInFlowNode(newEl, true);
+              this.syncToolbarUI();
+              this._renderOutline();
+              return;
+            }
+            if (olMatch || ulMatch) {
+              this._pushUndo();
+              curBlk.listType = olMatch ? "ol" : "ul";
+              curBlk.text = (olMatch ? olMatch[1] : ulMatch[1]) || "";
+              delete curBlk.html;
+              this.selectedBlockId = curBlk.id;
+              this.renderStage();
+              const newEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(curBlk.id)}"]`);
+              if (newEl) this._placeCaretInFlowNode(newEl, true);
+              this.syncToolbarUI();
+              return;
+            }
+          }
+        }
         this._scheduleTypingUndoSnapshot();
         this._saveSelection();
         this._syncBlocksFromSurface(surface);
@@ -7263,6 +7607,33 @@ export class DocDesigner {
         }
         if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
           this._clearSelectAll();
+        }
+
+        // 0.5 独立段落输入 --- 或 *** 回车自动转为水平分隔线（Word 风格，支持 Ctrl+Z 撤销）
+        if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const rngE = this._getActiveRangeInSurface();
+          const flowE = rngE && rngE.collapsed ? this._findFlowNode(rngE.startContainer, surface) : null;
+          const bIdx = flowE ? (this.config?.blocks || []).findIndex((b) => b.id === flowE.dataset.blkId) : -1;
+          if (bIdx >= 0 && this.config.blocks[bIdx].type === "paragraph") {
+            const rawTrim = (flowE.textContent || "").replace(/\u00A0/g, " ").trim();
+            if (/^(-{3,}|\*{3,})$/.test(rawTrim)) {
+              e.preventDefault();
+              this._pushUndo();
+              const nextPId = `b_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+              this.config.blocks.splice(
+                bIdx,
+                1,
+                { id: this.config.blocks[bIdx].id, type: "divider" },
+                { id: nextPId, type: "paragraph", text: "" }
+              );
+              this.selectedBlockId = nextPId;
+              this.renderStage();
+              const nextEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(nextPId)}"]`);
+              if (nextEl) this._placeCaretInFlowNode(nextEl, true);
+              this.syncToolbarUI();
+              return;
+            }
+          }
         }
 
         // 1. Tab / Shift+Tab（对齐 Word：列表项行头或选中多行按 Tab 降级为下一级编号并随动缩进，Shift+Tab 向上提级；段中插入制表空格，绝不跳焦）
@@ -7535,8 +7906,17 @@ export class DocDesigner {
 
     const finishDrag = () => {
       if (!dragState) return;
+      const doneBid = dragState.bid;
       dragState = null;
       window.removeEventListener("mouseup", finishDrag);
+      if (this.formatBrushStyle) {
+        this.selectedBlockId = doneBid;
+        const brush = this.formatBrushStyle;
+        if (!this.formatBrushLocked) {
+          this._setDocFormatBrush(null, false);
+        }
+        this._applyStyleToSelected(brush);
+      }
     };
 
     // 1. 单元格点击 / 跨格矩形拖选 / Shift+点击扩选 / 键盘批量操作
@@ -7704,6 +8084,24 @@ export class DocDesigner {
             rng.collapse(false);
             sel?.removeAllRanges();
             sel?.addRange(rng);
+          } else if (!ev.shiftKey && curIdx === allTds.length - 1) {
+            // Word 同款：表格最后一格按 Tab 自动表尾新增一行并聚焦到新行第一格
+            const blkNow = this.config?.blocks?.find((b) => b.id === bid);
+            if (blkNow?.staticGrid) {
+              const newRowIdx = blkNow.staticGrid.rows;
+              this._stblSel = { bid, r1: sr, c1: sc, r2: sr, c2: sc, mode: "cell" };
+              this._execStaticTableAction(bid, "addRowBelow");
+              requestAnimationFrame(() => {
+                const stg = document.getElementById("docStageViewport");
+                const firstNewTd = stg?.querySelector(`td[data-stbl-id="${CSS.escape(bid)}"][data-sr="${newRowIdx}"][data-sc="0"]`);
+                if (firstNewTd) {
+                  firstNewTd.focus();
+                  this._activeStblCell = { bid, r: newRowIdx, c: 0 };
+                  this._stblSel = { bid, r1: newRowIdx, c1: 0, r2: newRowIdx, c2: 0, mode: "cell" };
+                  this._syncStblSelectionDOM(stg, bid);
+                }
+              });
+            }
           }
         }
       });
@@ -8334,7 +8732,8 @@ export class DocDesigner {
     let forceBreakBeforeNext = false;
     let curSelPage = 1;
 
-    for (const el of children) {
+    for (let ci = 0; ci < children.length; ci++) {
+      const el = children[ci];
       if (el.classList.contains("is-float-front") || el.classList.contains("is-float-back")) continue;
       const bid = el.dataset.blkId || "";
       const bType = blkTypeMap.get(bid) || "";
@@ -8357,8 +8756,22 @@ export class DocDesigner {
       const elH = el.offsetHeight || 22;
       const pageBottom = pageIdx * stride + bodyH;
 
+      // Word 孤行控制（Keep with Next）：标题绝不孤零零留在页底，确保至少能带着下一块首行一起显示，否则提前推至下一页
+      let keepWithNextExtra = 0;
+      if (bType === "heading") {
+        for (let nj = ci + 1; nj < children.length; nj++) {
+          const nxt = children[nj];
+          if (nxt.classList.contains("is-float-front") || nxt.classList.contains("is-float-back")) continue;
+          const nType = blkTypeMap.get(nxt.dataset.blkId || "") || "";
+          if (nType !== "pagebreak" && nType !== "section_break") {
+            keepWithNextExtra = Math.min(44, Math.max(20, nxt.offsetHeight || 22));
+          }
+          break;
+        }
+      }
+
       // 超出当前页物理版心底线（且非该页首个块）-> 自动顺滑推到下一页正文第一行，严禁压入页脚或下一页页眉
-      if (countOnPage > 0 && elTop + elH > pageBottom + 0.5) {
+      if (countOnPage > 0 && elTop + elH + keepWithNextExtra > pageBottom + 0.5) {
         pageIdx++;
         countOnPage = 0;
         pushToTop(el, pageIdx * stride);
@@ -9263,10 +9676,23 @@ export class DocDesigner {
         },
       };
       renderBiWidget(host, widget, { [dsCode]: dsObj }, {});
-      // 图片块加载完成后，若未手动设定宽度，按原图自然宽高比精确贴合外框宽度，彻底消除左右空白
+      // 图片块加载完成后，应用非破坏性裁剪/圆角，若未手动设定宽度则按原图自然宽高比精确贴合外框宽度
       if (isImg) {
         const imgEl = host.querySelector("img");
         const card = host.closest(".doc-atom-block");
+        const stImg = blk.style || {};
+        if (imgEl) {
+          const cT = Number(stImg.cropTop || 0);
+          const cR = Number(stImg.cropRight || 0);
+          const cB = Number(stImg.cropBottom || 0);
+          const cL = Number(stImg.cropLeft || 0);
+          const rad = Number(stImg.borderRadius || 0);
+          if (cT || cR || cB || cL) {
+            imgEl.style.clipPath = `inset(${cT}% ${cR}% ${cB}% ${cL}%${rad ? ` round ${rad}px` : ""})`;
+          } else if (rad) {
+            imgEl.style.borderRadius = `${rad}px`;
+          }
+        }
         const syncImgTightBox = () => {
           if (!imgEl || !card || !imgEl.naturalWidth || !imgEl.naturalHeight) return;
           if (!blk.w || Number(blk.w) <= 0) {

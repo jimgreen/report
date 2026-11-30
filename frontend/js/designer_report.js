@@ -210,24 +210,24 @@ export class ReportDesigner {
     // 格式与结构工具栏（完整类 Excel 顶栏）
     document.getElementById("btnRptUndo").addEventListener("click", () => this.undo());
     document.getElementById("btnRptRedo").addEventListener("click", () => this.redo());
-    document.getElementById("btnRptFormatBrush")?.addEventListener("click", () => {
+    const btnFmtBrush = document.getElementById("btnRptFormatBrush");
+    btnFmtBrush?.addEventListener("mousedown", (e) => e.preventDefault());
+    btnFmtBrush?.addEventListener("click", (e) => {
+      // 双击的第 2 次 click 交给 dblclick 处理，避免误取消
+      if (e.detail >= 2) return;
       if (this.formatBrushStyle) {
-        this.formatBrushStyle = null;
-        this.formatBrushLocked = false;
-        document.getElementById("btnRptFormatBrush")?.classList.remove("btn-active");
+        this._setFormatBrush(null, false);
       } else {
-        this.formatBrushStyle = JSON.parse(JSON.stringify(this.getCell(this.sel.r1, this.sel.c1).style || {}));
-        this.formatBrushLocked = false;
-        document.getElementById("btnRptFormatBrush")?.classList.add("btn-active");
-        showToast("格式刷已就绪（双击可连续刷）", "info");
+        const srcSt = JSON.parse(JSON.stringify(this.getCell(this.sel.r1, this.sel.c1).style || {}));
+        this._setFormatBrush(srcSt, false);
+        showToast("格式刷已就绪：点击或拖选目标区域即可刷格式（双击可连续刷）", "info");
       }
     });
-    document.getElementById("btnRptFormatBrush")?.addEventListener("dblclick", (e) => {
+    btnFmtBrush?.addEventListener("dblclick", (e) => {
       e.preventDefault();
-      this.formatBrushStyle = JSON.parse(JSON.stringify(this.getCell(this.sel.r1, this.sel.c1).style || {}));
-      this.formatBrushLocked = true;
-      document.getElementById("btnRptFormatBrush")?.classList.add("btn-active");
-      showToast("格式刷已连续锁定（按 Esc 退出）", "info");
+      const srcSt = JSON.parse(JSON.stringify(this.getCell(this.sel.r1, this.sel.c1).style || {}));
+      this._setFormatBrush(srcSt, true);
+      showToast("格式刷已连续锁定（按 Esc 或再点取消）", "info");
     });
     document.getElementById("selRptRotate")?.addEventListener("change", (e) => {
       this.applyStyle({ textRotate: e.target.value || "" });
@@ -310,7 +310,20 @@ export class ReportDesigner {
     });
 
     const fInput = document.getElementById("rptFormulaInput");
+    const fBarWrap = document.getElementById("rptFormulaBarWrap");
+    const fExpandBtn = document.getElementById("btnRptFormulaExpand");
+    fExpandBtn?.addEventListener("click", () => {
+      if (!fBarWrap) return;
+      const on = fBarWrap.classList.toggle("is-expanded");
+      fExpandBtn.textContent = on ? "▴" : "▾";
+      fExpandBtn.title = on ? "收起编辑栏" : "展开多行编辑栏";
+    });
     fInput.addEventListener("focus", () => {
+      if (this._isCellProtectedLocked(this.sel.r1, this.sel.c1)) {
+        fInput.blur();
+        showToast("当前工作表已保护或单元格已锁定（可在视图栏解除保护或右键设为允许编辑）", "info");
+        return;
+      }
       this.snapshot();
       this._activeFormulaInput = fInput;
       const isEq = String(fInput.value || "").startsWith("=");
@@ -356,7 +369,23 @@ export class ReportDesigner {
         this._toggleFormulaAbsRefAtCursor(fInput);
         return;
       }
-      if (e.key === "Enter" || e.key === "Escape") {
+      // Alt+Enter：公式栏内插入换行符并自动展开编辑栏
+      if (e.key === "Enter" && e.altKey) {
+        e.preventDefault();
+        const s = fInput.selectionStart ?? fInput.value.length;
+        const end = fInput.selectionEnd ?? s;
+        fInput.value = `${fInput.value.slice(0, s)}\n${fInput.value.slice(end)}`;
+        fInput.setSelectionRange(s + 1, s + 1);
+        if (fBarWrap && !fBarWrap.classList.contains("is-expanded")) {
+          fBarWrap.classList.add("is-expanded");
+          if (fExpandBtn) fExpandBtn.textContent = "▴";
+        }
+        this._writeFormulaToOrigin(fInput.value);
+        this.renderGrid();
+        return;
+      }
+      if ((e.key === "Enter" && !e.isComposing) || e.key === "Escape") {
+        e.preventDefault();
         if (e.key === "Enter" && String(fInput.value || "").startsWith("=")) {
           const closed = this._autoCloseFormulaParens(fInput.value);
           if (closed !== fInput.value) {
@@ -464,13 +493,19 @@ export class ReportDesigner {
         return;
       }
       if (e.key === "Escape" && (this.formatBrushStyle || this.formatBrushLocked)) {
-        this.formatBrushStyle = null;
-        this.formatBrushLocked = false;
-        document.getElementById("btnRptFormatBrush")?.classList.remove("btn-active");
+        this._setFormatBrush(null, false);
         return;
       }
       if (inInput) return;
 
+      if ((e.ctrlKey || e.metaKey) && (e.key === "`" || e.key === "~" || e.code === "Backquote")) {
+        e.preventDefault();
+        this.showFormulasMode = !this.showFormulasMode;
+        this.renderGrid();
+        this.syncSelectionUI();
+        showToast(this.showFormulasMode ? "已切换「显示公式」视图 (Ctrl+~)" : "已恢复公式结果视图", "info");
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
         this.selectAllSheet();
@@ -582,9 +617,18 @@ export class ReportDesigner {
     });
 
     window.addEventListener("mouseup", () => {
+      if (this._brushingRange && this.formatBrushStyle) {
+        this._brushingRange = false;
+        const st = this.formatBrushStyle;
+        if (!this.formatBrushLocked) {
+          this._setFormatBrush(null, false);
+        }
+        this._applyFormatBrushToSelection(st);
+      }
+      this._brushingRange = false;
       this.dragging = false;
       this.headerDragMode = null;
-    });
+    }, true);
 
     // 原生系统剪贴板接管：支持 Ctrl+C/X/V 完整读写富文本格式、公式、合并单元格、内嵌图表/图片、Excel/WPS 表格与截图
     const isRptClipReady = () => {
@@ -2698,13 +2742,123 @@ export class ReportDesigner {
     if (txt) this._handleReportRichPaste({ items: [], files: [], getData: (tp) => (tp === "text/plain" ? txt : "") }, mode);
   }
 
+  /** 判断单元格是否处于锁定保护状态（单格 locked 或整表 protected 且未标记 unlocked） */
+  _isCellProtectedLocked(r, c) {
+    if (!this.sheet) return false;
+    const st = (this.sheet.cells || {})[`${r},${c}`]?.style || {};
+    if (st.locked) return true;
+    if (this.sheet.protected && !st.unlocked) return true;
+    return false;
+  }
+
+  /**
+   * Excel 式选区边框拖拽搬移或复制（isCopy=true 按 Ctrl 复制）：
+   * 完整搬移/复制内容、样式、批注、有效性、合并单元格，并自动改写相对引用公式。
+   */
+  _moveOrCopySelectionTo(origin, targetR, targetC, isCopy = false) {
+    if (!this.sheet) return;
+    const dr = targetR - origin.r1;
+    const dc = targetC - origin.c1;
+    if (dr === 0 && dc === 0) return;
+    const rows = this.sheet.rows || 14;
+    const cols = this.sheet.cols || 10;
+    const dstR1 = Math.max(0, origin.r1 + dr);
+    const dstC1 = Math.max(0, origin.c1 + dc);
+    const dstR2 = dstR1 + (origin.r2 - origin.r1);
+    const dstC2 = dstC1 + (origin.c2 - origin.c1);
+    const actDr = dstR1 - origin.r1;
+    const actDc = dstC1 - origin.c1;
+    if (actDr === 0 && actDc === 0) return;
+
+    // 校验目标/源区保护锁
+    for (let r = dstR1; r <= dstR2; r++) {
+      for (let c = dstC1; c <= dstC2; c++) {
+        if (this._isCellProtectedLocked(r, c)) {
+          showToast("目标区域包含受保护/锁定单元格，无法覆盖", "info");
+          return;
+        }
+      }
+    }
+    if (!isCopy) {
+      for (let r = origin.r1; r <= origin.r2; r++) {
+        for (let c = origin.c1; c <= origin.c2; c++) {
+          if (this._isCellProtectedLocked(r, c)) {
+            showToast("源区域包含受保护/锁定单元格，无法移动", "info");
+            return;
+          }
+        }
+      }
+    }
+
+    this.snapshot();
+    if (dstR2 + 1 > rows) this.sheet.rows = Math.min(200, dstR2 + 1);
+    if (dstC2 + 1 > cols) this.sheet.cols = Math.min(50, dstC2 + 1);
+    this.sheet.cells = this.sheet.cells || {};
+
+    const staged = [];
+    for (let r = origin.r1; r <= origin.r2; r++) {
+      for (let c = origin.c1; c <= origin.c2; c++) {
+        const src = this.sheet.cells[`${r},${c}`];
+        if (!src) continue;
+        const clone = JSON.parse(JSON.stringify(src));
+        if (typeof clone.value === "string" && clone.value.startsWith("=")) {
+          clone.value = this._shiftFormulaRefs(clone.value, actDr, actDc);
+        }
+        staged.push({ r: r + actDr, c: c + actDc, cell: clone });
+      }
+    }
+    if (!isCopy) {
+      for (let r = origin.r1; r <= origin.r2; r++) {
+        for (let c = origin.c1; c <= origin.c2; c++) {
+          delete this.sheet.cells[`${r},${c}`];
+        }
+      }
+    }
+    for (let r = dstR1; r <= dstR2; r++) {
+      for (let c = dstC1; c <= dstC2; c++) {
+        delete this.sheet.cells[`${r},${c}`];
+      }
+    }
+    for (const item of staged) {
+      this.sheet.cells[`${item.r},${item.c}`] = item.cell;
+    }
+
+    // 同步搬移/复制完全落在源选区内的合并单元格，并清理与目标区冲突的旧合并
+    const oldMerges = Array.isArray(this.sheet.merges) ? this.sheet.merges : [];
+    const insideMerges = [];
+    const keptMerges = [];
+    for (const m of oldMerges) {
+      const inSrc = m.r1 >= origin.r1 && m.r2 <= origin.r2 && m.c1 >= origin.c1 && m.c2 <= origin.c2;
+      const hitDst = !(m.r2 < dstR1 || m.r1 > dstR2 || m.c2 < dstC1 || m.c1 > dstC2);
+      if (inSrc) {
+        insideMerges.push({ r1: m.r1 + actDr, c1: m.c1 + actDc, r2: m.r2 + actDr, c2: m.c2 + actDc });
+        if (isCopy && !hitDst) keptMerges.push(m);
+      } else if (!hitDst) {
+        keptMerges.push(m);
+      }
+    }
+    this.sheet.merges = [...keptMerges, ...insideMerges];
+
+    this.sel = { r1: dstR1, c1: dstC1, r2: dstR2, c2: dstC2 };
+    this.extraSelections = [];
+    this.renderGrid();
+    this.syncSelectionUI();
+    this.renderInspector();
+    showToast(isCopy ? `已复制选区至 ${toA1(dstR1, dstC1)}:${toA1(dstR2, dstC2)}` : `已移动选区至 ${toA1(dstR1, dstC1)}:${toA1(dstR2, dstC2)}`, "ok");
+  }
+
   clearSelection(mode = "value") {
     if (!this.sheet || !this.sheet.cells) return;
     this.snapshot();
     const boxes = this._allSelections();
+    let skippedLocked = 0;
     for (const box of boxes) {
       for (let r = box.r1; r <= box.r2; r++) {
         for (let c = box.c1; c <= box.c2; c++) {
+          if (this._isCellProtectedLocked(r, c)) {
+            skippedLocked++;
+            continue;
+          }
           const key = `${r},${c}`;
           const cell = this.sheet.cells[key];
           if (!cell) continue;
@@ -2713,6 +2867,9 @@ export class ReportDesigner {
           else delete this.sheet.cells[key];
         }
       }
+    }
+    if (skippedLocked > 0) {
+      showToast(`已跳过 ${skippedLocked} 个受保护/锁定单元格`, "info");
     }
     if (mode !== "style" && Array.isArray(this.sheet.charts)) {
       if (this._allSheetSelected) {
@@ -3396,6 +3553,7 @@ export class ReportDesigner {
       pattern: st.pattern || "none",
       patternColor: st.patternColor || "#94A3B8",
       locked: Boolean(st.locked),
+      unlocked: Boolean(st.unlocked),
       hiddenFormula: Boolean(st.hiddenFormula),
     };
 
@@ -3924,12 +4082,11 @@ export class ReportDesigner {
       // ==================== 6. 保护 ====================
       host.innerHTML = `
         <div class="cf-sec-title">单元格保护</div>
-        <label class="cf-check-row"><input type="checkbox" id="cfLocked" ${state.locked ? "checked" : ""} /> 锁定单元格（防止误编辑修改）</label>
-        <label class="cf-check-row"><input type="checkbox" id="cfHiddenF" ${state.hiddenFormula ? "checked" : ""} /> 隐藏公式（预览与编辑栏不显示公式源码）</label>
-        <div style="margin-top:8px;padding:10px 12px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border-subtle);font-size:12px;color:var(--text-secondary);line-height:1.6;">
-          锁定后该单元格在双击或按键编辑时将受保护拦截；可通过右键「设置单元格格式 → 保护」随时解除锁定。
-        </div>`;
+        <label class="cf-check-row"><input type="checkbox" id="cfLocked" ${state.locked ? "checked" : ""} /> 锁定单元格（独立禁止修改）</label>
+        <label class="cf-check-row"><input type="checkbox" id="cfUnlocked" ${state.unlocked ? "checked" : ""} /> 允许保护态编辑（开启整表「保护表格」时作为可填报白名单）</label>
+        <label class="cf-check-row"><input type="checkbox" id="cfHiddenF" ${state.hiddenFormula ? "checked" : ""} /> 隐藏公式（预览与编辑栏不显示公式源码）</label>`;
       host.querySelector("#cfLocked").onchange = (e) => { state.locked = e.target.checked; };
+      host.querySelector("#cfUnlocked").onchange = (e) => { state.unlocked = e.target.checked; };
       host.querySelector("#cfHiddenF").onchange = (e) => { state.hiddenFormula = e.target.checked; };
     };
 
@@ -3964,6 +4121,7 @@ export class ReportDesigner {
         pattern: state.pattern === "none" ? "" : state.pattern,
         patternColor: state.pattern === "none" ? "" : state.patternColor,
         locked: state.locked,
+        unlocked: state.unlocked,
         hiddenFormula: state.hiddenFormula,
       };
       if (state.colorTouched) patch.color = state.color;
@@ -4425,8 +4583,8 @@ export class ReportDesigner {
             this.addEmbeddedChart("gauge");
             break;
           case "formatPainter":
-            this.formatBrushStyle = JSON.parse(JSON.stringify(this.getCell(r1, c1).style || {}));
-            showToast(t("ctx.formatPainter"), "info");
+            this._setFormatBrush(JSON.parse(JSON.stringify(this.getCell(r1, c1).style || {})), false);
+            showToast("格式刷已就绪：点击或拖选目标区域即可刷格式", "info");
             break;
           case "insRowAbove": this.insertRows(r1, 1); break;
           case "insRowBelow": this.insertRows(r2 + 1, 1); break;
@@ -4810,6 +4968,45 @@ export class ReportDesigner {
       }));
     }
     return list;
+  }
+
+  /** 统一设置/关闭表单格式刷状态，同步顶栏按钮高亮与画布刷子光标 */
+  _setFormatBrush(styleObj, locked = false) {
+    this.formatBrushStyle = styleObj ? JSON.parse(JSON.stringify(styleObj)) : null;
+    this.formatBrushLocked = Boolean(styleObj && locked);
+    document.getElementById("btnRptFormatBrush")?.classList.toggle("btn-active", Boolean(this.formatBrushStyle));
+    document.getElementById("rptGridViewport")?.classList.toggle("is-format-brushing", Boolean(this.formatBrushStyle));
+  }
+
+  /** 将格式刷源样式完整覆盖到当前选区（整套替换视觉样式，彻底清除目标格残留旧格式，同时保留数据字典/钻取/保护元数据） */
+  _applyFormatBrushToSelection(srcStyle) {
+    if (!this.sheet) return;
+    this.snapshot();
+    if (!this.sheet.cells) this.sheet.cells = {};
+    const keepMetaKeys = ["dictCode", "drillReportCode", "locked", "unlocked", "hiddenFormula"];
+    const cleanSrc = {};
+    Object.entries(srcStyle || {}).forEach(([k, v]) => {
+      if (keepMetaKeys.includes(k)) return;
+      if (v !== undefined && v !== null && v !== "") cleanSrc[k] = JSON.parse(JSON.stringify(v));
+    });
+    for (const box of this._allSelections()) {
+      for (let r = box.r1; r <= box.r2; r++) {
+        for (let c = box.c1; c <= box.c2; c++) {
+          if (this._isCellProtectedLocked(r, c)) continue;
+          const key = `${r},${c}`;
+          const cell = this.sheet.cells[key] || { value: "", style: {} };
+          const nextStyle = JSON.parse(JSON.stringify(cleanSrc));
+          keepMetaKeys.forEach((mk) => {
+            if (cell.style && cell.style[mk] !== undefined) nextStyle[mk] = cell.style[mk];
+          });
+          cell.style = nextStyle;
+          this.sheet.cells[key] = cell;
+        }
+      }
+    }
+    this.renderGrid();
+    this.syncSelectionUI();
+    this.renderInspector();
   }
 
   applyStyle(patch) {
@@ -5831,13 +6028,13 @@ export class ReportDesigner {
       }
     }
 
-    // 预计算开启了 dataBar / iconSet 的列数值最大与均值，用于设计态即时可视化
+    // 预计算开启了 dataBar / iconSet / colorScale 的列数值极值与均值，用于设计态即时可视化
     const colStats = new Map();
     for (let c = 0; c < cols; c++) {
       let need = false;
       for (let r = 0; r < rows; r++) {
         const st0 = cells[`${r},${c}`]?.style;
-        if (st0 && (st0.dataBar || st0.iconSet)) { need = true; break; }
+        if (st0 && (st0.dataBar || st0.iconSet || st0.colorScale)) { need = true; break; }
       }
       if (!need) continue;
       const nums = [];
@@ -5845,16 +6042,17 @@ export class ReportDesigner {
         const cell0 = cells[`${r},${c}`];
         if (!cell0) continue;
         const st0 = cell0.style || {};
-        if (!st0.dataBar && !st0.iconSet) continue;
+        if (!st0.dataBar && !st0.iconSet && !st0.colorScale) continue;
         let v0 = cell0.value;
         if (typeof v0 === "string" && v0.startsWith("=")) v0 = this._evalDesignStaticFormula(v0);
         const n0 = Number(String(v0 ?? "").replace(/[,¥$￥%\s]/g, ""));
         if (v0 !== "" && v0 !== null && Number.isFinite(n0)) nums.push(n0);
       }
       if (nums.length) {
+        const lo = Math.min(...nums);
         const hi = Math.max(...nums);
         const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
-        colStats.set(c, { hi, avg });
+        colStats.set(c, { lo, hi, avg });
       }
     }
     // 构建单元格内嵌控件映射表（key: "r,c" -> { ch, idx }）
@@ -5995,12 +6193,28 @@ export class ReportDesigner {
         if (cfHit?.color || st.color) css.push(`color:${cfHit?.color || st.color}`);
         let bgCss = cfHit?.bg || st.bg || "";
         let trendHtml = "";
-        const cStat = (st.dataBar || st.iconSet) ? colStats.get(c) : null;
+        const cStat = (st.dataBar || st.iconSet || st.colorScale) ? colStats.get(c) : null;
         if (cStat) {
           let numRaw = cell.value;
           if (typeof numRaw === "string" && numRaw.startsWith("=")) numRaw = this._evalDesignStaticFormula(numRaw);
           const numV = Number(String(numRaw ?? "").replace(/[,¥$￥%\s]/g, ""));
           if (numRaw !== "" && numRaw !== null && Number.isFinite(numV)) {
+            if (st.colorScale && cStat.hi > cStat.lo && !bgCss) {
+              const ratio = Math.max(0, Math.min(1, (numV - cStat.lo) / (cStat.hi - cStat.lo)));
+              let rC, gC, bC;
+              if (ratio <= 0.5) {
+                const tr = ratio * 2;
+                rC = Math.round(252 + (254 - 252) * tr);
+                gC = Math.round(165 + (240 - 165) * tr);
+                bC = Math.round(165 + (138 - 165) * tr);
+              } else {
+                const tr = (ratio - 0.5) * 2;
+                rC = Math.round(254 + (134 - 254) * tr);
+                gC = Math.round(240 + (239 - 240) * tr);
+                bC = Math.round(138 + (172 - 138) * tr);
+              }
+              bgCss = `rgb(${rC},${gC},${bC})`;
+            }
             if (st.dataBar && cStat.hi > 0) {
               const pct = Math.max(4, Math.min(100, Math.round((Math.max(0, numV) / cStat.hi) * 100)));
               const baseBg = bgCss || "transparent";
@@ -6018,6 +6232,9 @@ export class ReportDesigner {
           css.push(`background:${patBg}`);
           if (st.pattern === "dots") css.push("background-size:8px 8px");
         }
+        if (this.sheet.protected && st.unlocked) {
+          cls.push("is-unlocked-editable");
+        }
         const bCol = st.borderColor || "#64748B";
         if (st.border) css.push(`border:1px solid ${bCol}`);
         const sideRule = (v) =>
@@ -6032,7 +6249,7 @@ export class ReportDesigner {
 
         const valStr = String(cell.value ?? "");
         let dispStr = valStr;
-        if (this.evalPreviewMode && valStr.startsWith("=")) {
+        if (!this.showFormulasMode && this.evalPreviewMode && valStr.startsWith("=")) {
           const evRes = this._evalDesignStaticFormula(valStr);
           if (evRes !== null) dispStr = String(evRes);
         }
@@ -6041,11 +6258,30 @@ export class ReportDesigner {
         if (!isExpr && dispStr !== "" && st.format && st.format !== "general") {
           dispStr = this._formatCellDisplayPreview(dispStr, st.format);
         }
+        const errMatch = /^#(DIV\/0!|REF!|VALUE!|NAME\?|N\/A|NUM!|ERROR!)$/.exec(String(dispStr).trim());
+        let errTip = "";
+        if (errMatch) {
+          cls.push("has-formula-error");
+          const errMap = {
+            "DIV/0!": "除数为零错误，请检查分母单元格",
+            "REF!": "引用了已删除或无效的单元格坐标",
+            "VALUE!": "公式参数类型不匹配（如文本参与数值运算）",
+            "NAME?": "未识别的函数名或命名区域",
+            "N/A": "查找未命中目标值",
+            "NUM!": "数值超出合法运算范围",
+            "ERROR!": "公式表达式存在语法错误",
+          };
+          errTip = `[公式错误 ${errMatch[0]}] ${errMap[errMatch[1]] || "请检查公式"}`;
+        }
         if (st.shrinkToFit && !st.wrap) css.push("font-size:11px;letter-spacing:-0.2px");
         if (isExpr && !st.color && !cfHit?.color) css.push("color:var(--accent)");
         const handleHtml = r === rMax && c === cMax ? '<span class="fill-handle" data-fill-handle="1"></span>' : "";
         const valDropHtml = hasValOpts ? `<button type="button" class="rpt-val-drop-btn" data-val-drop="${r},${c}" title="选择有效值">▾</button>` : "";
-        const tipText = cell.comment ? `[批注] ${cell.comment}\n${valStr}` : valStr;
+        const tipParts = [];
+        if (errTip) tipParts.push(errTip);
+        if (cell.comment) tipParts.push(`[批注] ${cell.comment}`);
+        if (valStr) tipParts.push(valStr);
+        const tipText = tipParts.join("\n");
         const cwEntry = cellWidgetMap.get(key);
         if (cwEntry) {
           const { ch, idx: wIdx } = cwEntry;
@@ -6065,7 +6301,7 @@ export class ReportDesigner {
           </div>`;
           rowCells += `<td class="${cls.join(" ")}" data-r="${r}" data-c="${c}"${spanAttrs} style="${css.join(";")}">${cwHtml}${handleHtml}</td>`;
         } else {
-          let innerTxt = dispStr.replace(/</g, "&lt;");
+          let innerTxt = dispStr.replace(/</g, "&lt;").replace(/\n/g, "<br>");
           if (["90", "45", "-45"].includes(String(st.textRotate || ""))) {
             innerTxt = `<span style="display:inline-block;transform:rotate(${-Number(st.textRotate)}deg);">${innerTxt}</span>`;
           }
@@ -6085,6 +6321,7 @@ export class ReportDesigner {
     const zoomCss = this.zoom && this.zoom !== 1 ? ` style="zoom:${this.zoom};"` : "";
     vp.classList.toggle("rpt-eyecare", Boolean(this.eyeCareMode));
     vp.classList.toggle("rpt-pb-preview", Boolean(this.pageBreakPreviewMode));
+    vp.classList.toggle("is-sheet-protected", Boolean(this.sheet.protected));
     vp.innerHTML = `<div class="rpt-grid-stage ${hasBackWidget ? "has-back-widget" : ""}"${zoomCss}><div class="rpt-grid-table-wrap"><table class="excel-grid sheet-table" style="width:${totalGridW}px;"><colgroup>${colgroupHtml}</colgroup><thead><tr>${colHead}</tr></thead><tbody>${bodyHtml}</tbody></table><div class="rpt-grid-expand-handle" id="rptGridExpandHandle" title="向下拖拽增行 · 向右拖拽增列 · 向右下同时增行增列"></div></div></div>`;
     this._bindGridExpandHandle(vp, rows, cols);
     this._mountGridCellWidgets(vp);
@@ -6221,8 +6458,34 @@ export class ReportDesigner {
       });
     });
 
-    // 单元格框选、格式刷应用与右键菜单（右键在已有选区内保持原选区不丢选）
+    // 单元格框选、选区边框拖拽搬移、格式刷应用与右键菜单（右键在已有选区内保持原选区不丢选）
+    const isPointOnSelBorder = (td, r, c, ev) => {
+      if (this.dragging || this._formulaEditing || this.formatBrushStyle) return false;
+      if (ev.target?.dataset?.fillHandle || ev.target?.classList?.contains("grid-inline-editor")) return false;
+      const ns = this.normSel;
+      if (r < ns.r1 || r > ns.r2 || c < ns.c1 || c > ns.c2) return false;
+      const rect = td.getBoundingClientRect();
+      const ox = ev.clientX - rect.left;
+      const oy = ev.clientY - rect.top;
+      // 避开右下角填充柄 11px 区域
+      if (r === ns.r2 && c === ns.c2 && ox >= rect.width - 11 && oy >= rect.height - 11) return false;
+      const EDGE = 5;
+      return (
+        (r === ns.r1 && oy <= EDGE) ||
+        (r === ns.r2 && oy >= rect.height - EDGE) ||
+        (c === ns.c1 && ox <= EDGE) ||
+        (c === ns.c2 && ox >= rect.width - EDGE)
+      );
+    };
     vp.querySelectorAll("td.grid-cell").forEach((td) => {
+      td.addEventListener("mousemove", (e) => {
+        const r = Number(td.dataset.r);
+        const c = Number(td.dataset.c);
+        td.classList.toggle("is-move-edge", isPointOnSelBorder(td, r, c, e));
+      });
+      td.addEventListener("mouseleave", () => {
+        td.classList.remove("is-move-edge");
+      });
       td.addEventListener("mousedown", (e) => {
         if (e.button === 0) this._clearAllSheetSelectedFlag();
         const r = Number(td.dataset.r);
@@ -6231,7 +6494,7 @@ export class ReportDesigner {
           const ns = this.normSel;
           if (!(r >= ns.r1 && r <= ns.r2 && c >= ns.c1 && c <= ns.c2)) {
             this.sel = { r1: r, c1: c, r2: r, c2: c };
-            this.renderGrid();
+            this._updateSelectionDomInPlace();
             this.syncSelectionUI();
             this.renderInspector();
           }
@@ -6246,6 +6509,47 @@ export class ReportDesigner {
           e.preventDefault();
           const [vr, vc] = valBtn.dataset.valDrop.split(",").map(Number);
           this._openValidationPicker(vr, vc, valBtn);
+          return;
+        }
+        // Excel 同款：拖拽已选区四周边框直接搬移（按住 Ctrl 拖拽则复制）
+        if (!e.shiftKey && isPointOnSelBorder(td, r, c, e)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const origin = { ...this.normSel };
+          const anchorOffR = r - origin.r1;
+          const anchorOffC = c - origin.c1;
+          let targetR = origin.r1;
+          let targetC = origin.c1;
+          const clearMovePreview = () => vp.querySelectorAll("td.move-preview").forEach((el) => el.classList.remove("move-preview"));
+          const paintMovePreview = (tr1, tc1) => {
+            clearMovePreview();
+            const h = origin.r2 - origin.r1;
+            const w = origin.c2 - origin.c1;
+            for (let rr = tr1; rr <= tr1 + h; rr++) {
+              for (let cc = tc1; cc <= tc1 + w; cc++) {
+                vp.querySelector(`td.grid-cell[data-r="${rr}"][data-c="${cc}"]`)?.classList.add("move-preview");
+              }
+            }
+          };
+          paintMovePreview(targetR, targetC);
+          const onMove = (mv) => {
+            const elUnder = document.elementFromPoint(mv.clientX, mv.clientY);
+            const hitTd = elUnder?.closest?.("td.grid-cell");
+            if (!hitTd) return;
+            const hr = Number(hitTd.dataset.r);
+            const hc = Number(hitTd.dataset.c);
+            targetR = Math.max(0, hr - anchorOffR);
+            targetC = Math.max(0, hc - anchorOffC);
+            paintMovePreview(targetR, targetC);
+          };
+          const onUp = (upEv) => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            clearMovePreview();
+            this._moveOrCopySelectionTo(origin, targetR, targetC, Boolean(upEv.ctrlKey || upEv.metaKey || e.ctrlKey || e.metaKey));
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
           return;
         }
         // 公式编辑态（无论在单元格内双击编辑还是顶部 fx 栏）：鼠标点击/拖拽网格直接把坐标（A1 或 C1:C4）填入公式光标处，不退出编辑态
@@ -6308,12 +6612,10 @@ export class ReportDesigner {
         this.sel = { r1: r, c1: c, r2: r, c2: c };
         this.selMode = "cell";
         if (this.formatBrushStyle) {
-          const st = this.formatBrushStyle;
-          if (!this.formatBrushLocked) {
-            this.formatBrushStyle = null;
-            document.getElementById("btnRptFormatBrush")?.classList.remove("btn-active");
-          }
-          this.applyStyle(st);
+          e.preventDefault();
+          this._brushingRange = true;
+          this._updateSelectionDomInPlace();
+          this.syncSelectionUI();
           return;
         }
         if (!alreadySingleSame || hadWidgetSelected) {
@@ -6748,13 +7050,13 @@ export class ReportDesigner {
     });
   }
 
-  /** Excel 式单元格就地内联编辑（双击或直接打字激活；输入 = 时自动进入公式点选/拖拽模式，支持 F4、函数补全、语法提示与自动补齐右括号） */
+  /** Excel 式单元格就地内联编辑（支持 Alt+Enter 格内换行、多行自适应、输入 = 实时公式点选/补全/F4 锁定与工作表保护校验） */
   startInlineEdit(r, c, seedChar = null) {
     const vp = document.getElementById("rptGridViewport");
     if (!vp || !this.sheet) return;
     const cellObj = this.getCell(r, c);
-    if (cellObj.style?.locked) {
-      showToast("该单元格已锁定（右键「设置单元格格式 → 保护」可解锁）", "info");
+    if (this._isCellProtectedLocked(r, c)) {
+      showToast(this.sheet.protected ? "当前工作表已保护，仅允许未锁定单元格编辑" : "该单元格已锁定（右键「设置单元格格式 → 保护」可解锁）", "info");
       return;
     }
     const td = vp.querySelector(`td.grid-cell[data-r="${r}"][data-c="${c}"]`);
@@ -6763,10 +7065,17 @@ export class ReportDesigner {
 
     const origVal = String(cellObj.value ?? "");
     const openedAt = Date.now();
-    const inp = document.createElement("input");
+    const inp = document.createElement("textarea");
     inp.className = "grid-inline-editor";
+    inp.rows = 1;
     inp.value = seedChar !== null ? seedChar : origVal;
+    const autoResizeEditor = () => {
+      const lines = String(inp.value || "").split("\n").length;
+      const minH = Math.max(td.offsetHeight || 26, lines * 20 + 8);
+      inp.style.height = lines > 1 ? `${Math.min(180, minH)}px` : "100%";
+    };
     td.appendChild(inp);
+    autoResizeEditor();
     inp.focus();
     const endPos = inp.value.length;
     inp.setSelectionRange(endPos, endPos);
@@ -6795,6 +7104,7 @@ export class ReportDesigner {
 
     inp.addEventListener("input", () => {
       if (fInput) fInput.value = inp.value;
+      autoResizeEditor();
       syncFormulaState();
     });
     inp.addEventListener("keyup", () => {
@@ -6837,6 +7147,14 @@ export class ReportDesigner {
       if (save && nextVal !== origVal) {
         this.snapshot();
         this.setCellValue(r, c, nextVal);
+        // 包含格内换行时自动开启自动换行并适配行高
+        if (String(nextVal).includes("\n")) {
+          const curCell = this.getCell(r, c);
+          curCell.style = { ...(curCell.style || {}), wrap: true };
+          this.sheet.rowHeights = this.sheet.rowHeights || {};
+          const needH = Math.min(220, Math.max(Number(this.sheet.rowHeights[String(r)] || 26), String(nextVal).split("\n").length * 20 + 8));
+          this.sheet.rowHeights[String(r)] = needH;
+        }
       }
       if (moveDir === "down") {
         const nr = Math.min((this.sheet.rows || 14) - 1, r + 1);
@@ -6857,6 +7175,17 @@ export class ReportDesigner {
         e.preventDefault();
         this._toggleFormulaAbsRefAtCursor(inp);
         if (fInput) fInput.value = inp.value;
+        return;
+      }
+      // Excel 同款 Alt+Enter：单元格内插入换行符
+      if (e.key === "Enter" && e.altKey && !e.isComposing) {
+        e.preventDefault();
+        const s = inp.selectionStart ?? inp.value.length;
+        const end = inp.selectionEnd ?? s;
+        inp.value = `${inp.value.slice(0, s)}\n${inp.value.slice(end)}`;
+        inp.setSelectionRange(s + 1, s + 1);
+        if (fInput) fInput.value = inp.value;
+        autoResizeEditor();
         return;
       }
       if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); finish(true, "down"); }
@@ -7453,13 +7782,15 @@ export class ReportDesigner {
     document.getElementById("btnRptSpotlight")?.classList.toggle("active", Boolean(this.spotlightMode));
     document.getElementById("btnRptEyeCare")?.classList.toggle("active", Boolean(this.eyeCareMode));
     document.getElementById("btnRptPageBreakView")?.classList.toggle("active", Boolean(this.pageBreakPreviewMode));
+    document.getElementById("btnRptShowFormulas")?.classList.toggle("active", Boolean(this.showFormulasMode));
+    document.getElementById("btnRptProtectSheet")?.classList.toggle("active", Boolean(this.sheet.protected));
     const hasAf = Boolean(this.sheet.autoFilter);
     document.getElementById("btnRptAutoFilterHome")?.classList.toggle("btn-active", hasAf);
     document.getElementById("btnRptAutoFilterData")?.classList.toggle("active", hasAf);
     this._updateSelectionStatsBar();
   }
 
-  /** 底栏选区实时聚合统计与冻结/筛选状态快捷徽标 */
+  /** 底栏选区实时聚合统计与冻结/筛选/公式/保护状态快捷徽标 */
   _updateSelectionStatsBar() {
     const el = document.getElementById("rptSelStats");
     if (!el || !this.sheet) return;
@@ -7480,6 +7811,12 @@ export class ReportDesigner {
       }
     }
     const parts = [];
+    if (this.sheet.protected) {
+      parts.push(`<button type="button" class="rpt-status-chip is-protect" data-rpt-chip="unprotect" title="点击解除工作表保护">已保护 🔒 ✕</button>`);
+    }
+    if (this.showFormulasMode) {
+      parts.push(`<button type="button" class="rpt-status-chip is-formula" data-rpt-chip="hideformulas" title="点击退出显示公式模式">显示公式 ✕</button>`);
+    }
     const frz = this.sheet.freeze || { row: 0, col: 0 };
     if (frz.row > 0 || frz.col > 0) {
       const fLabel = frz.row > 0 && frz.col > 0
@@ -7519,6 +7856,17 @@ export class ReportDesigner {
           this.renderGrid();
           this.syncSelectionUI();
           showToast("已清除自动筛选", "info");
+        } else if (act === "unprotect") {
+          this.snapshot();
+          this.sheet.protected = false;
+          this.renderGrid();
+          this.syncSelectionUI();
+          showToast("已解除工作表保护", "info");
+        } else if (act === "hideformulas") {
+          this.showFormulasMode = false;
+          this.renderGrid();
+          this.syncSelectionUI();
+          showToast("已恢复公式结果视图", "info");
         }
       });
     }
@@ -7596,7 +7944,23 @@ export class ReportDesigner {
       const parts = raw.split(":");
       const p1 = parseA1(parts[0]);
       const p2 = parts[1] ? parseA1(parts[1]) : p1;
-      if (!p1 || !p2) { this.syncSelectionUI(); return; }
+      if (!p1 || !p2) {
+        // 若输入合法自定义名称（如 季度总额 / SalesTotal），按 Excel 习惯直接将当前选区注册为工作簿命名区域
+        if (/^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,31}$/.test(inputRaw) && !named[inputRaw]) {
+          this.snapshot();
+          this.report.config.namedRanges = this.report.config.namedRanges || {};
+          const ns = this.normSel;
+          const refStr = ns.r1 === ns.r2 && ns.c1 === ns.c2
+            ? `${this.sheet.name}!${toA1(ns.r1, ns.c1)}`
+            : `${this.sheet.name}!${toA1(ns.r1, ns.c1)}:${toA1(ns.r2, ns.c2)}`;
+          this.report.config.namedRanges[inputRaw] = refStr;
+          addrEl.blur();
+          showToast(`已定义命名区域「${inputRaw}」→ ${refStr}`, "ok");
+          return;
+        }
+        this.syncSelectionUI();
+        return;
+      }
       const maxR = (this.sheet.rows || 14) - 1;
       const maxC = (this.sheet.cols || 10) - 1;
       this.sel = {
@@ -7859,6 +8223,17 @@ export class ReportDesigner {
         } else if (cmd === "toggleFullscreen") {
           const on = document.body.classList.toggle("rpt-fullscreen-mode");
           $("btnRptFullscreen")?.classList.toggle("active", on);
+        } else if (cmd === "toggleShowFormulas") {
+          this.showFormulasMode = !this.showFormulasMode;
+          this.renderGrid();
+          this.syncSelectionUI();
+          showToast(this.showFormulasMode ? "已切换「显示公式」视图 (Ctrl+~)" : "已恢复公式结果视图", "info");
+        } else if (cmd === "toggleProtectSheet") {
+          this.snapshot();
+          this.sheet.protected = !this.sheet.protected;
+          this.renderGrid();
+          this.syncSelectionUI();
+          showToast(this.sheet.protected ? "已开启工作表保护（仅未锁定单元格可编辑）" : "已解除工作表保护", "ok");
         } else if (cmd === "splitSheetByCol") {
           this._splitSheetByCol(c1);
         } else if (cmd === "mergeAllSheets") {
@@ -8050,7 +8425,9 @@ export class ReportDesigner {
         <button type="button" class="rib-pop-item" data-rpop-cf="gt_high">大于 100 高亮绿</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="lt_zero">小于 0 预警红</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="databar">当前列数据条 (DataBar)</button>
+        <button type="button" class="rib-pop-item" data-rpop-cf="colorscale">当前列三色阶热力图 (红-黄-绿)</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="iconset">当前列红黄绿图标集</button>
+        <button type="button" class="rib-pop-item" style="border-top:1px solid var(--border-subtle);margin-top:2px;color:var(--danger);" data-rpop-cf="clear_vis">清除选区数据条/色阶/图标集</button>
       </div>`;
     } else if (kind === "tblstyle") {
       html = `<div class="rib-pop-list">
@@ -8169,7 +8546,9 @@ export class ReportDesigner {
       } else if (b.dataset.rpopCf) {
         const cf = b.dataset.rpopCf;
         if (cf === "databar") this.applyStyle({ dataBar: true });
+        else if (cf === "colorscale") this.applyStyle({ colorScale: true });
         else if (cf === "iconset") this.applyStyle({ iconSet: true });
+        else if (cf === "clear_vis") this.applyStyle({ dataBar: false, colorScale: false, iconSet: false });
         else {
           this.snapshot();
           this.sheet.conditionalFormats = this.sheet.conditionalFormats || [];

@@ -770,13 +770,13 @@ def _finalize_sheet(
         named_ranges=named_ranges,
     )
 
-    # 先求值一遍并统计 dataBar / iconSet 列的极值与均值
+    # 先求值一遍并统计 dataBar / iconSet / colorScale 列的极值与均值
     col_stats: dict[int, list[float]] = {}
     for key, cell in cells.items():
         r, c = map(int, key.split(","))
         val = _get_val(r, c)
         st = cell.get("style") or {}
-        if (st.get("dataBar") or st.get("iconSet")) and r not in subtotal_rows:
+        if (st.get("dataBar") or st.get("iconSet") or st.get("colorScale")) and r not in subtotal_rows:
             n = to_number(val)
             if n is not None:
                 col_stats.setdefault(c, []).append(n)
@@ -919,13 +919,30 @@ def _finalize_sheet(
         if cell.get("validation"):
             cell_out["validation"] = cell["validation"]
 
-        # 单元格数据条与趋势图标集计算
+        # 单元格数据条、三色阶热力图与趋势图标集计算
         if c in col_bounds and r not in subtotal_rows:
             num = to_number(val)
             if num is not None:
                 lo, hi, avg_v = col_bounds[c]
                 if style.get("dataBar") and hi > 0:
                     cell_out["dataBarPct"] = round(max(4.0, min(100.0, (max(0.0, num) / hi) * 100.0)), 1)
+                if style.get("colorScale") and hi > lo:
+                    ratio = max(0.0, min(1.0, (num - lo) / (hi - lo)))
+                    # 红 (#FCA5A5) -> 黄 (#FEF08A) -> 绿 (#86EFAC) 柔和热力三色阶
+                    if ratio <= 0.5:
+                        t_r = ratio * 2.0
+                        rr = round(252 + (254 - 252) * t_r)
+                        gg = round(165 + (240 - 165) * t_r)
+                        bb = round(165 + (138 - 165) * t_r)
+                    else:
+                        t_r = (ratio - 0.5) * 2.0
+                        rr = round(254 + (134 - 254) * t_r)
+                        gg = round(240 + (239 - 240) * t_r)
+                        bb = round(138 + (172 - 138) * t_r)
+                    st_out = dict(cell_out.get("style") or {})
+                    if not st_out.get("bg"):
+                        st_out["bg"] = f"rgb({rr},{gg},{bb})"
+                        cell_out["style"] = st_out
                 if style.get("iconSet"):
                     cell_out["iconTrend"] = "up" if num > avg_v * 1.05 else ("down" if num < avg_v * 0.95 else "flat")
 
