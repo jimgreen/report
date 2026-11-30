@@ -431,6 +431,15 @@ export class ReportDesigner {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
         this.selectAllSheet();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "1") {
+        e.preventDefault();
+        this._openCellFormatModal();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        this._openHyperlinkModal();
+      } else if (e.shiftKey && e.key === "F2") {
+        e.preventDefault();
+        this._editCellComment(this.normSel.r1, this.normSel.c1);
       } else if (e.key === "Delete" || e.key === "Backspace") {
         if (document.activeElement?.isContentEditable) return;
         const vp = document.getElementById("rptGridViewport");
@@ -522,7 +531,7 @@ export class ReportDesigner {
     window.addEventListener(
       "mousedown",
       (e) => {
-        if (!e.target.closest || !e.target.closest("#rptContextMenu")) {
+        if (!e.target.closest || (!e.target.closest("#rptContextMenu") && !e.target.closest("#rptContextMiniBar"))) {
           this.hideContextMenu();
         }
         const pop = document.getElementById("rptRibPopover");
@@ -545,7 +554,7 @@ export class ReportDesigner {
     window.addEventListener(
       "scroll",
       (e) => {
-        if (!e.target || !e.target.closest || !e.target.closest("#rptContextMenu")) {
+        if (!e.target || !e.target.closest || (!e.target.closest("#rptContextMenu") && !e.target.closest("#rptContextMiniBar"))) {
           this.hideContextMenu();
         }
       },
@@ -2448,6 +2457,193 @@ export class ReportDesigner {
   hideContextMenu() {
     const m = document.getElementById("rptContextMenu");
     if (m) m.classList.remove("open");
+    const mini = document.getElementById("rptContextMiniBar");
+    if (mini) mini.classList.remove("open");
+  }
+
+  /** 在当前选区下方一键生成 WPS 风格「汇总行」：首列标“汇总”，其余列自动写 =SUM(...) 并附财务双底线 */
+  _insertSummaryRow() {
+    if (!this.sheet) return;
+    const { r1, c1, r2, c2 } = this.normSel;
+    this.snapshot();
+    const sumRow = r2 + 1;
+    if (sumRow >= (this.sheet.rows || 14)) {
+      this.sheet.rows = sumRow + 1;
+    }
+    this.sheet.cells = this.sheet.cells || {};
+    const baseStyle = { bold: true, bg: "#EFF6FF", border: true, borderBottom: "double" };
+    for (let c = c1; c <= c2; c++) {
+      const colL = colToLetters(c);
+      const isFirstCol = c === c1 && c2 > c1;
+      const val = isFirstCol ? "汇总" : `=SUM(${colL}${r1 + 1}:${colL}${r2 + 1})`;
+      this.sheet.cells[`${sumRow},${c}`] = {
+        value: val,
+        style: { ...baseStyle, align: isFirstCol ? "center" : "right" },
+      };
+    }
+    this.sel = { r1: sumRow, c1, r2: sumRow, c2 };
+    this.renderGrid();
+    this.syncSelectionUI();
+    this.renderInspector();
+    showToast(`已在第 ${sumRow + 1} 行插入汇总行`, "ok");
+  }
+
+  /** WPS / Excel 风格「超链接 (Ctrl+K)」弹窗 */
+  _openHyperlinkModal() {
+    if (!this.sheet) return;
+    const { r1, c1 } = this.normSel;
+    const curVal = String(this.getCell(r1, c1).value || "");
+    let defUrl = "https://";
+    let defText = curVal;
+    const m = curVal.match(/^=HYPERLINK\(\s*['"]([^'"]*)['"]\s*,\s*['"]([^'"]*)['"]\s*\)$/i);
+    if (m) {
+      defUrl = m[1] || "https://";
+      defText = m[2] || "";
+    }
+    document.getElementById("rptHyperlinkModal")?.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptHyperlinkModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入超链接</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="hlClose">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="prop-grid" style="gap:8px;">
+            <label>显示文字</label>
+            <input class="ctrl-input" id="hlText" value="${defText.replace(/"/g, "&quot;")}" placeholder="查看详情" style="height:28px;" />
+            <label>链接地址</label>
+            <input class="ctrl-input mono" id="hlUrl" value="${defUrl.replace(/"/g, "&quot;")}" placeholder="https://example.com" style="height:28px;" />
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-xs" id="hlCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="hlOk">确定</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#hlClose").onclick = close;
+    mask.querySelector("#hlCancel").onclick = close;
+    mask.querySelector("#hlOk").onclick = () => {
+      const url = mask.querySelector("#hlUrl").value.trim().replace(/'/g, "\\'");
+      const txt = (mask.querySelector("#hlText").value.trim() || url).replace(/'/g, "\\'");
+      if (!url) { showToast("请输入链接地址", "info"); return; }
+      this.snapshot();
+      this.setCellValue(r1, c1, `=HYPERLINK('${url}', '${txt}')`);
+      this.renderAll();
+      close();
+    };
+    mask.querySelector("#hlUrl").focus();
+  }
+
+  /** WPS / Excel 风格「设置单元格格式 (Ctrl+1)」模态窗口 */
+  _openCellFormatModal() {
+    if (!this.sheet) return;
+    const { r1, c1 } = this.normSel;
+    const st = this.getCell(r1, c1).style || {};
+    document.getElementById("rptCellFmtModal")?.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptCellFmtModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:460px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>设置单元格格式</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="cfClose">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="prop-grid" style="gap:8px;">
+            <label>数字格式</label>
+            <select class="ctrl-select" id="cfFormat" style="height:28px;">
+              <option value="general" ${(!st.format || st.format === "general") ? "selected" : ""}>常规</option>
+              <option value="number2" ${st.format === "number2" ? "selected" : ""}>数值 (0.00)</option>
+              <option value="currency" ${st.format === "currency" ? "selected" : ""}>货币 (¥#,##0.00)</option>
+              <option value="percent" ${st.format === "percent" ? "selected" : ""}>百分比 (0.0%)</option>
+              <option value="date" ${st.format === "date" ? "selected" : ""}>日期 (YYYY-MM-DD)</option>
+            </select>
+            <label>字体 / 字号</label>
+            <div style="display:flex;gap:6px;">
+              <select class="ctrl-select" id="cfFont" style="flex:1;height:28px;">
+                <option value="" ${!st.fontFamily ? "selected" : ""}>默认字体</option>
+                <option value="'Microsoft YaHei', sans-serif" ${st.fontFamily?.includes("YaHei") ? "selected" : ""}>微软雅黑</option>
+                <option value="SimSun, serif" ${st.fontFamily?.includes("SimSun") ? "selected" : ""}>宋体</option>
+                <option value="SimHei, sans-serif" ${st.fontFamily?.includes("SimHei") ? "selected" : ""}>黑体</option>
+                <option value="Arial, sans-serif" ${st.fontFamily?.includes("Arial") ? "selected" : ""}>Arial</option>
+                <option value="'JetBrains Mono', Consolas, monospace" ${st.fontFamily?.includes("Mono") ? "selected" : ""}>等宽字体</option>
+              </select>
+              <input type="number" class="ctrl-input mono" id="cfSize" value="${Number(st.fontSize || 12)}" min="8" max="48" style="width:74px;height:28px;" />
+            </div>
+            <label>水平 / 垂直对齐</label>
+            <div style="display:flex;gap:6px;">
+              <select class="ctrl-select" id="cfAlign" style="flex:1;height:28px;">
+                <option value="left" ${(!st.align || st.align === "left") ? "selected" : ""}>左对齐</option>
+                <option value="center" ${st.align === "center" ? "selected" : ""}>居中</option>
+                <option value="right" ${st.align === "right" ? "selected" : ""}>右对齐</option>
+              </select>
+              <select class="ctrl-select" id="cfVAlign" style="flex:1;height:28px;">
+                <option value="middle" ${(!st.valign || st.valign === "middle") ? "selected" : ""}>垂直居中</option>
+                <option value="top" ${st.valign === "top" ? "selected" : ""}>顶端对齐</option>
+                <option value="bottom" ${st.valign === "bottom" ? "selected" : ""}>底端对齐</option>
+              </select>
+            </div>
+            <label>字形与换行</label>
+            <div style="display:flex;align-items:center;gap:12px;height:28px;font-size:12px;">
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="cfBold" ${st.bold ? "checked" : ""} /> 加粗</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="cfItalic" ${st.italic ? "checked" : ""} /> 斜体</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="cfUnderline" ${st.underline ? "checked" : ""} /> 下划线</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="cfWrap" ${st.wrap ? "checked" : ""} /> 自动换行</label>
+            </div>
+            <label>文字色 / 填充色</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="color" id="cfColor" value="${st.color || "#0F172A"}" style="width:44px;height:28px;border:1px solid var(--border-color);border-radius:4px;padding:2px;background:var(--bg-surface);" />
+              <input type="color" id="cfBg" value="${st.bg || "#FFFFFF"}" style="width:44px;height:28px;border:1px solid var(--border-color);border-radius:4px;padding:2px;background:var(--bg-surface);" />
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;"><input type="checkbox" id="cfClearBg" ${!st.bg ? "checked" : ""} /> 无填充</label>
+            </div>
+            <label>边框样式</label>
+            <select class="ctrl-select" id="cfBorder" style="height:28px;">
+              <option value="keep">保持不变</option>
+              <option value="all" ${st.border && st.borderBottom !== "double" ? "selected" : ""}>所有框线</option>
+              <option value="double" ${st.borderBottom === "double" ? "selected" : ""}>财务双底线</option>
+              <option value="none" ${st.border === false ? "selected" : ""}>无边框</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-xs" id="cfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="cfOk">应用格式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#cfClose").onclick = close;
+    mask.querySelector("#cfCancel").onclick = close;
+    mask.querySelector("#cfBg").addEventListener("input", () => { mask.querySelector("#cfClearBg").checked = false; });
+    mask.querySelector("#cfOk").onclick = () => {
+      const patch = {
+        format: mask.querySelector("#cfFormat").value,
+        fontFamily: mask.querySelector("#cfFont").value,
+        fontSize: Math.max(8, Math.min(48, Number(mask.querySelector("#cfSize").value) || 12)),
+        align: mask.querySelector("#cfAlign").value,
+        valign: mask.querySelector("#cfVAlign").value,
+        bold: mask.querySelector("#cfBold").checked,
+        italic: mask.querySelector("#cfItalic").checked,
+        underline: mask.querySelector("#cfUnderline").checked,
+        wrap: mask.querySelector("#cfWrap").checked,
+        color: mask.querySelector("#cfColor").value,
+        bg: mask.querySelector("#cfClearBg").checked ? "" : mask.querySelector("#cfBg").value,
+      };
+      const bVal = mask.querySelector("#cfBorder").value;
+      if (bVal === "all") { patch.border = true; patch.borderBottom = ""; }
+      else if (bVal === "double") { patch.border = true; patch.borderBottom = "double"; }
+      else if (bVal === "none") { patch.border = false; patch.borderBottom = ""; }
+      this.applyStyle(patch);
+      close();
+    };
   }
 
   /** Excel 式「插入已复制的行」：在指定行前先插入 N 行再粘贴，不覆盖现有数据 */
@@ -2602,138 +2798,182 @@ export class ReportDesigner {
         },
       ];
     } else {
-      // 【套 3】单元格专用右键菜单（12 个精炼一级入口 + 7 个二级子菜单，一屏展示零滚动条）
+      // 【套 3】WPS / Word 风格单元格右键菜单（顶部剪贴板图标行 + 矢量图标分组与级联子菜单 + 联动迷你格式工具条）
+      const hasAf = Boolean(this.sheet.autoFilter);
+      const hasComment = Boolean((this.sheet.cells || {})[`${r1},${c1}`]?.comment);
       items = [
-        { id: "cut", label: t("ctx.cut"), kbd: "Ctrl+X" },
-        { id: "copy", label: t("ctx.copy"), kbd: "Ctrl+C" },
-        { id: "paste", label: t("ctx.paste"), kbd: "Ctrl+V" },
         {
-          label: "选择性粘贴 / 选区",
+          ico: "insert",
+          label: "插入(I)",
+          children: [
+            { id: "insRowAbove", label: "上方插入行" },
+            { id: "insRowBelow", label: "下方插入行" },
+            { id: "insColLeft", label: "左侧插入列" },
+            { id: "insColRight", label: "右侧插入列" },
+            { sep: true },
+            { id: "insImage", label: "插入图片 / 外部资源", kbd: "IMG" },
+            { id: "quickSum", label: "自动求和", kbd: "=SUM" },
+            { id: "insBarcode", label: t("ctx.insBarcode"), kbd: "SVG" },
+            { id: "insQrcode", label: t("ctx.insQrcode"), kbd: "QR" },
+            { id: "insSparkline", label: t("ctx.insSparkline"), kbd: "∿" },
+            { id: "insBiGauge", label: "插入仪表盘控件", kbd: "BI" },
+          ],
+        },
+        {
+          ico: "delete",
+          label: "删除(D)",
+          children: [
+            { id: "delRow", label: `删除选中行 (${rowCnt} 行)`, danger: true },
+            { id: "delCol", label: `删除选中列 (${colCnt} 列)`, danger: true },
+            { sep: true },
+            { id: "dedup", label: "删除重复行", disabled: r2 <= r1 },
+          ],
+        },
+        {
+          ico: "select",
+          label: "选择与粘贴(L)",
           children: [
             { id: "pasteVal", label: t("ctx.pasteVal") },
             { id: "pasteStyle", label: t("ctx.pasteStyle") },
             { id: "pasteTranspose", label: "转置粘贴 (行列互换)", disabled: !hasClip },
             { sep: true },
-            { id: "formatPainter", label: t("ctx.formatPainter") },
             { id: "selectAll", label: "全选工作表", kbd: "Ctrl+A" },
           ],
         },
-        { sep: true },
         {
-          label: "插入 / 删除行列",
+          ico: "table",
+          label: "表格(B)",
           children: [
-            { id: "insRowAbove", label: t("ctx.insRowAbove") },
-            { id: "insRowBelow", label: t("ctx.insRowBelow") },
-            { id: "delRow", label: t("ctx.delRow"), danger: true },
+            { id: "summaryRow", label: "汇总行(T)", kbd: "=SUM" },
+            { id: "toggleAutoFilter", label: hasAf ? "关闭自动筛选" : "开启自动筛选" },
             { sep: true },
-            { id: "insColLeft", label: t("ctx.insColLeft") },
-            { id: "insColRight", label: t("ctx.insColRight") },
-            { id: "delCol", label: t("ctx.delCol"), danger: true },
+            { id: "merge", label: "合并居中", disabled: !multi },
+            { id: "unmerge", label: "取消合并" },
+            { id: "toggleDiagonal", label: "切换斜线表头" },
+            { id: "textToCols", label: "文本分列..." },
+            { sep: true },
+            { id: "freezeHere", label: t("ctx.freezeHere") },
+            { id: "freezeTopRow", label: "冻结首行" },
+            { id: "freezeFirstCol", label: "冻结首列" },
+            { id: "unfreeze", label: t("ctx.unfreeze") },
           ],
         },
+        { sep: true },
         {
-          label: "清除",
+          ico: "clear",
+          id: "clearVal",
+          label: "清除内容(N)",
           children: [
-            { id: "clearVal", label: t("ctx.clearVal"), kbd: "Del" },
-            { id: "clearStyle", label: t("ctx.clearStyle") },
+            { id: "clearVal", label: "清除内容", kbd: "Del" },
+            { id: "clearStyle", label: "清除格式" },
             { id: "clearComment", label: "清除批注" },
             { sep: true },
-            { id: "clearAll", label: t("ctx.clearAll"), danger: true },
-          ],
-        },
-        { sep: true },
-        {
-          label: "格式、合并与边框",
-          children: [
-            { id: "merge", label: t("ctx.merge"), disabled: !multi },
-            { id: "unmerge", label: t("ctx.unmerge") },
-            { id: "toggleDiagonal", label: "切换斜线表头" },
-            { sep: true },
-            { id: "borderAll", label: t("ctx.borderAll") },
-            { id: "borderDoubleBottom", label: "财务双底线 (合计线)" },
-            { id: "borderNone", label: t("ctx.borderNone") },
-            { sep: true },
-            { id: "fmtCurrency", label: "设为货币格式 (¥)" },
-            { id: "fmtPercent", label: "设为百分比 (%)" },
-            { id: "fmtGeneral", label: "恢复常规格式" },
+            { id: "clearAll", label: "全部清除", danger: true },
           ],
         },
         {
-          label: "排序与数据清洗",
+          ico: "sort",
+          label: "排序(U)",
           children: [
             { id: "sortAsc", label: "选区升序 (A→Z)", disabled: r2 <= r1 },
             { id: "sortDesc", label: "选区降序 (Z→A)", disabled: r2 <= r1 },
             { id: "sortAscHdr", label: "升序 (保留首行表头)", disabled: r2 <= r1 + 1 },
             { id: "sortDescHdr", label: "降序 (保留首行表头)", disabled: r2 <= r1 + 1 },
-            { id: "multiSort", label: "多列自定义排序..." },
             { sep: true },
-            { id: "dedup", label: "删除重复行", disabled: r2 <= r1 },
-            { id: "textToCols", label: "文本分列..." },
+            { id: "multiSort", label: "自定义排序..." },
           ],
         },
+        { ico: "comment", id: "editComment", label: hasComment ? "编辑批注(M)" : "插入批注(M)", kbd: "Shift+F2" },
+        { ico: "link", id: "openHyperlink", label: "超链接(H)...", kbd: "Ctrl+K" },
+        { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
+        { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         {
-          label: "批注与数据有效性",
+          ico: "size",
+          label: "行高与列宽",
           children: [
-            { id: "editComment", label: "添加 / 编辑单元格批注", kbd: "注" },
-            { id: "clearComment", label: "清除批注" },
+            { id: "setRowH", label: "设置行高..." },
+            { id: "autoFitRow", label: "最适合的行高" },
+            { id: "setColW", label: "设置列宽..." },
+            { id: "autoFitCol", label: "最适合的列宽" },
             { sep: true },
-            { id: "setValidation", label: "设置下拉数据有效性..." },
-          ],
-        },
-        {
-          label: "插入公式与控件",
-          children: [
-            { id: "quickSum", label: t("ctx.quickSum"), kbd: "=SUM" },
-            { id: "insRowColor", label: "动态整行染色 =ROWCOLOR", kbd: "ROW" },
-            { id: "insHyperlink", label: "超链接 =HYPERLINK", kbd: "URL" },
-            { sep: true },
-            { id: "insBarcode", label: t("ctx.insBarcode"), kbd: "SVG" },
-            { id: "insQrcode", label: t("ctx.insQrcode"), kbd: "QR" },
-            { id: "insSparkline", label: t("ctx.insSparkline"), kbd: "∿" },
-            { id: "insImage", label: "插入单元格图片", kbd: "IMG" },
-            { id: "insBiGauge", label: "插入大屏仪表盘控件", kbd: "BI" },
-          ],
-        },
-        {
-          label: "冻结窗格",
-          children: [
-            { id: "freezeHere", label: t("ctx.freezeHere") },
-            { id: "freezeTopRow", label: "冻结首行 (第 1 行)" },
-            { id: "freezeFirstCol", label: "冻结首列 (A 列)" },
-            { sep: true },
-            { id: "unfreeze", label: t("ctx.unfreeze") },
+            { id: "hideRow", label: "隐藏所选行" },
+            { id: "hideCol", label: "隐藏所选列" },
+            { id: "unhideAll", label: "显示全部隐藏行列" },
           ],
         },
       ];
     }
 
+    const CTX_ICONS = {
+      insert: `<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 8v8M8 12h8"/></svg>`,
+      delete: `<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`,
+      select: `<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2"/><path d="M9 12l2 2 4-4"/></svg>`,
+      table: `<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16M15 4v16"/></svg>`,
+      clear: `<svg viewBox="0 0 24 24"><path d="M20 20H7l-4-4 9.5-9.5a2.1 2.1 0 0 1 3 0L20 11a2.1 2.1 0 0 1 0 3l-6 6"/></svg>`,
+      sort: `<svg viewBox="0 0 24 24"><path d="M8 5v14M5 16l3 3 3-3M16 19V5M13 8l3-3 3 3"/></svg>`,
+      comment: `<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+      link: `<svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
+      brush: `<svg viewBox="0 0 24 24"><path d="M19 3H5v6h14V3z"/><path d="M12 9v5"/><path d="M10 14h4v7h-4z"/></svg>`,
+      format: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+      size: `<svg viewBox="0 0 24 24"><path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3"/></svg>`,
+    };
+
+    const quickBarHtml =
+      zone === "cell"
+        ? `<div class="ctx-quick-bar">
+            <button type="button" class="ctx-quick-btn" data-ctx="copy" title="复制 (Ctrl+C)">
+              <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+            <button type="button" class="ctx-quick-btn" data-ctx="cut" title="剪切 (Ctrl+X)">
+              <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.12 15.88M14.47 14.48L20 20M8.12 8.12L12 12"/></svg>
+            </button>
+            <button type="button" class="ctx-quick-btn" data-ctx="paste" title="粘贴 (Ctrl+V)">
+              <svg viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
+            </button>
+            <button type="button" class="ctx-quick-btn" data-ctx="pasteVal" title="仅粘贴数值">
+              <svg viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14h6M9 17h4"/></svg>
+            </button>
+          </div>`
+        : "";
+
     const renderMenuList = (list) =>
       list
         .map((it) => {
           if (it.sep) return '<div class="ctx-sep"></div>';
+          const icoHtml = it.ico && CTX_ICONS[it.ico] ? `<span class="ctx-ico">${CTX_ICONS[it.ico]}</span>` : "";
           if (Array.isArray(it.children) && it.children.length) {
+            const selfAct = it.id ? ` data-ctx="${it.id}"` : "";
             return `<div class="ctx-sub-wrap">
-              <button type="button" class="ctx-item">
-                <span>${it.label}</span><span class="ctx-arrow">▸</span>
+              <button type="button" class="ctx-item"${selfAct}>
+                <span class="ctx-item-main">${icoHtml}<span>${it.label}</span></span><span class="ctx-arrow">›</span>
               </button>
               <div class="ctx-submenu">${renderMenuList(it.children)}</div>
             </div>`;
           }
           return `<button type="button" class="ctx-item ${it.danger ? "danger" : ""}" data-ctx="${it.id}" ${it.disabled ? "disabled" : ""}>
-            <span>${it.label}</span>${it.kbd ? `<span class="ctx-kbd">${it.kbd}</span>` : ""}
+            <span class="ctx-item-main">${icoHtml}<span>${it.label}</span></span>${it.kbd ? `<span class="ctx-kbd">${it.kbd}</span>` : ""}
           </button>`;
         })
         .join("");
 
-    menu.innerHTML = renderMenuList(items);
+    menu.innerHTML = `${quickBarHtml}${renderMenuList(items)}`;
 
     menu.classList.add("open");
-    const mw = menu.offsetWidth || 200;
-    const mh = menu.offsetHeight || 320;
+    const mw = menu.offsetWidth || 220;
+    const mh = menu.offsetHeight || 360;
+    const miniReserve = zone === "cell" ? 96 : 0;
     const left = Math.min(window.innerWidth - mw - 8, Math.max(6, clientX));
-    const top = Math.min(window.innerHeight - mh - 8, Math.max(6, clientY));
+    let top = Math.min(window.innerHeight - mh - miniReserve - 8, Math.max(6, clientY));
+    if (top < 6) top = Math.min(window.innerHeight - mh - 8, Math.max(6, clientY));
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
+
+    // 单元格右键同步弹出 WPS 风格联动悬浮迷你格式工具条（智能避让上下视口边界）
+    if (zone === "cell") {
+      this._showContextMiniBar(left, top, mw, mh);
+    } else {
+      document.getElementById("rptContextMiniBar")?.classList.remove("open");
+    }
 
     // 悬停二级子菜单时动态检测视口右/底边界，自动向左或向上翻转防裁切
     menu.querySelectorAll(".ctx-sub-wrap").forEach((wrap) => {
@@ -2898,15 +3138,17 @@ export class ReportDesigner {
             showToast("已显示全部隐藏行列", "ok");
             break;
           }
+          case "summaryRow": this._insertSummaryRow(); break;
+          case "toggleAutoFilter": this._toggleAutoFilter(); break;
+          case "openCellFormat": this._openCellFormatModal(); break;
+          case "openHyperlink": this._openHyperlinkModal(); break;
           case "insRowColor":
             this.snapshot();
             this.setCellValue(r1, c1, `=ROWCOLOR(A${r1 + 1}, '#B91C1C', '#FEE2E2')`);
             this.renderAll();
             break;
           case "insHyperlink":
-            this.snapshot();
-            this.setCellValue(r1, c1, `=HYPERLINK('https://help.jimureport.com', '查看详情')`);
-            this.renderAll();
+            this._openHyperlinkModal();
             break;
           case "merge": this.mergeSelection(); break;
           case "unmerge": this.unmergeSelection(); break;
@@ -2964,6 +3206,124 @@ export class ReportDesigner {
             break;
         }
       });
+    });
+  }
+
+  /** WPS / Word 风格联动悬浮迷你格式工具条：紧贴主右键菜单下方/上方展示高频字体、颜色、边框、合并与求和 */
+  _showContextMiniBar(menuLeft, menuTop, menuW, menuH) {
+    let mini = document.getElementById("rptContextMiniBar");
+    if (!mini) {
+      mini = document.createElement("div");
+      mini.id = "rptContextMiniBar";
+      mini.className = "rpt-ctx-mini";
+      document.body.appendChild(mini);
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const st = this.getCell(r1, c1).style || {};
+    const curSize = Number(st.fontSize || 12);
+    const curBg = st.bg || "#FEF08A";
+    const curColor = st.color || "#DC2626";
+    const multi = r2 > r1 || c2 > c1;
+
+    const sizes = [10, 11, 12, 13, 14, 16, 18, 20, 24];
+    const sizeOpts = sizes
+      .map((s) => `<option value="${s}" ${curSize === s ? "selected" : ""}>${s}</option>`)
+      .join("");
+
+    mini.innerHTML = `
+      <div class="rpt-mini-row">
+        <select class="rpt-mini-sel" id="miniFontSel" style="width:94px;" title="字体">
+          <option value="" ${!st.fontFamily ? "selected" : ""}>默认字体</option>
+          <option value="'Microsoft YaHei', sans-serif" ${st.fontFamily?.includes("YaHei") ? "selected" : ""}>微软雅黑</option>
+          <option value="SimSun, serif" ${st.fontFamily?.includes("SimSun") ? "selected" : ""}>宋体</option>
+          <option value="SimHei, sans-serif" ${st.fontFamily?.includes("SimHei") ? "selected" : ""}>黑体</option>
+          <option value="Arial, sans-serif" ${st.fontFamily?.includes("Arial") ? "selected" : ""}>Arial</option>
+          <option value="'JetBrains Mono', Consolas, monospace" ${st.fontFamily?.includes("Mono") ? "selected" : ""}>等宽字体</option>
+        </select>
+        <select class="rpt-mini-sel mono" id="miniSizeSel" style="width:48px;" title="字号">${sizeOpts}</select>
+        <button type="button" class="rpt-mini-btn" data-mini="sizeUp" title="增大字号">A+</button>
+        <button type="button" class="rpt-mini-btn" data-mini="sizeDown" title="减小字号">A-</button>
+        <span class="rpt-mini-sep"></span>
+        <button type="button" class="rpt-mini-btn ${(!st.align || st.align === "left") ? "active" : ""}" data-mini="alignLeft" title="左对齐">⫷</button>
+        <button type="button" class="rpt-mini-btn ${st.align === "center" ? "active" : ""}" data-mini="alignCenter" title="居中">⫶</button>
+        <button type="button" class="rpt-mini-btn ${st.align === "right" ? "active" : ""}" data-mini="alignRight" title="右对齐">⫸</button>
+        <span class="rpt-mini-sep"></span>
+        <button type="button" class="rpt-mini-btn" data-mini="quickSum" title="自动求和 (=SUM)">Σ</button>
+      </div>
+      <div class="rpt-mini-row">
+        <button type="button" class="rpt-mini-btn ${st.bold ? "active" : ""}" data-mini="bold" title="加粗 (Ctrl+B)"><b>B</b></button>
+        <button type="button" class="rpt-mini-btn ${st.italic ? "active" : ""}" data-mini="italic" title="斜体 (Ctrl+I)"><i>I</i></button>
+        <button type="button" class="rpt-mini-btn ${st.underline ? "active" : ""}" data-mini="underline" title="下划线 (Ctrl+U)"><u>U</u></button>
+        <span class="rpt-mini-sep"></span>
+        <label class="rpt-mini-color" title="填充底色">
+          <span>底</span>
+          <span class="rpt-mini-swatch" style="background:${curBg};"></span>
+          <input type="color" id="miniBgColor" value="${curBg}" />
+        </label>
+        <label class="rpt-mini-color" title="文字颜色">
+          <span>A</span>
+          <span class="rpt-mini-swatch" style="background:${curColor};"></span>
+          <input type="color" id="miniTxtColor" value="${curColor}" />
+        </label>
+        <span class="rpt-mini-sep"></span>
+        <button type="button" class="rpt-mini-btn ${st.border ? "active" : ""}" data-mini="borderAll" title="切换所有框线">田</button>
+        <button type="button" class="rpt-mini-btn ${st.wrap ? "active" : ""}" data-mini="wrap" title="自动换行">↩</button>
+        <button type="button" class="rpt-mini-btn" data-mini="merge" title="${multi ? "合并居中" : "取消合并"}">${multi ? "合并" : "拆分"}</button>
+        <button type="button" class="rpt-mini-btn ${st.format === "percent" ? "active" : ""}" data-mini="fmtPercent" title="百分比">%</button>
+        <button type="button" class="rpt-mini-btn ${st.format === "currency" ? "active" : ""}" data-mini="fmtCurrency" title="货币">¥</button>
+      </div>
+      <div class="rpt-mini-row is-foot">
+        <button type="button" class="rpt-mini-chip" data-mini="summaryRow">汇总行</button>
+        <button type="button" class="rpt-mini-chip" data-mini="clearBg">无填充</button>
+        <button type="button" class="rpt-mini-chip" data-mini="clearStyle">清格式</button>
+        <button type="button" class="rpt-mini-chip" data-mini="openCellFormat">更多格式...</button>
+      </div>`;
+
+    mini.classList.add("open");
+    const miniW = mini.offsetWidth || 326;
+    const miniH = mini.offsetHeight || 92;
+    const mLeft = Math.min(window.innerWidth - miniW - 8, Math.max(6, menuLeft));
+    let mTop = menuTop + menuH + 6;
+    if (mTop + miniH + 8 > window.innerHeight) {
+      mTop = Math.max(6, menuTop - miniH - 6);
+    }
+    mini.style.left = `${mLeft}px`;
+    mini.style.top = `${mTop}px`;
+
+    const refreshMini = () => this._showContextMiniBar(menuLeft, menuTop, menuW, menuH);
+
+    mini.querySelector("#miniFontSel").onchange = (e) => { this.applyStyle({ fontFamily: e.target.value }); };
+    mini.querySelector("#miniSizeSel").onchange = (e) => { this.applyStyle({ fontSize: Number(e.target.value) }); };
+    mini.querySelector("#miniBgColor").oninput = (e) => {
+      this.applyStyle({ bg: e.target.value });
+      mini.querySelector("#miniBgColor").previousElementSibling.style.background = e.target.value;
+    };
+    mini.querySelector("#miniTxtColor").oninput = (e) => {
+      this.applyStyle({ color: e.target.value });
+      mini.querySelector("#miniTxtColor").previousElementSibling.style.background = e.target.value;
+    };
+    mini.querySelectorAll("[data-mini]").forEach((btn) => {
+      btn.onclick = () => {
+        const cmd = btn.dataset.mini;
+        if (cmd === "bold") { this.toggleStyle("bold"); refreshMini(); }
+        else if (cmd === "italic") { this.toggleStyle("italic"); refreshMini(); }
+        else if (cmd === "underline") { this.toggleStyle("underline"); refreshMini(); }
+        else if (cmd === "wrap") { this.toggleStyle("wrap"); refreshMini(); }
+        else if (cmd === "sizeUp") { this.applyStyle({ fontSize: Math.min(36, curSize + 1) }); refreshMini(); }
+        else if (cmd === "sizeDown") { this.applyStyle({ fontSize: Math.max(8, curSize - 1) }); refreshMini(); }
+        else if (cmd === "alignLeft") { this.applyStyle({ align: "left" }); refreshMini(); }
+        else if (cmd === "alignCenter") { this.applyStyle({ align: "center" }); refreshMini(); }
+        else if (cmd === "alignRight") { this.applyStyle({ align: "right" }); refreshMini(); }
+        else if (cmd === "borderAll") { this.applyStyle({ border: !st.border, borderBottom: "" }); refreshMini(); }
+        else if (cmd === "fmtPercent") { this.applyStyle({ format: st.format === "percent" ? "general" : "percent" }); refreshMini(); }
+        else if (cmd === "fmtCurrency") { this.applyStyle({ format: st.format === "currency" ? "general" : "currency" }); refreshMini(); }
+        else if (cmd === "clearBg") { this.applyStyle({ bg: "" }); refreshMini(); }
+        else if (cmd === "clearStyle") { this.clearSelection("style"); refreshMini(); }
+        else if (cmd === "merge") { if (multi) this.mergeSelection(); else this.unmergeSelection(); this.hideContextMenu(); }
+        else if (cmd === "quickSum") { this.hideContextMenu(); this.insertQuickSum(); }
+        else if (cmd === "summaryRow") { this.hideContextMenu(); this._insertSummaryRow(); }
+        else if (cmd === "openCellFormat") { this.hideContextMenu(); this._openCellFormatModal(); }
+      };
     });
   }
 
