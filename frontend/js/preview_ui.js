@@ -595,7 +595,21 @@ export class PreviewUI {
         if (decos.length) css.push(`text-decoration:${decos.join(" ")}`);
         if (st.fontSize) css.push(`font-size:${st.fontSize}px`);
         if (st.color) css.push(`color:${st.color}`);
-        if (st.bg) css.push(`background:${st.bg}`);
+        if (st.pattern && st.pattern !== "none") {
+          const pCol = st.patternColor || "rgba(100,116,139,0.28)";
+          const base = st.bg || "";
+          const tail = base ? `, ${base}` : "";
+          const patMap = {
+            diag: `repeating-linear-gradient(45deg, ${pCol} 0 1px, transparent 1px 6px)${tail}`,
+            rdiag: `repeating-linear-gradient(-45deg, ${pCol} 0 1px, transparent 1px 6px)${tail}`,
+            grid: `repeating-linear-gradient(45deg, ${pCol} 0 1px, transparent 1px 7px), repeating-linear-gradient(-45deg, ${pCol} 0 1px, transparent 1px 7px)${tail}`,
+            dots: `radial-gradient(${pCol} 1px, transparent 1px)${tail}`,
+            horiz: `repeating-linear-gradient(0deg, ${pCol} 0 1px, transparent 1px 5px)${tail}`,
+            vert: `repeating-linear-gradient(90deg, ${pCol} 0 1px, transparent 1px 5px)${tail}`,
+          };
+          css.push(`background:${patMap[st.pattern] || base}`);
+          if (st.pattern === "dots") css.push("background-size:8px 8px");
+        } else if (st.bg) css.push(`background:${st.bg}`);
         else if (cell.dataBarPct) css.push(`background:linear-gradient(90deg, rgba(37,99,235,0.16) ${cell.dataBarPct}%, transparent ${cell.dataBarPct}%)`);
         else if (isSticky || isStickyCol) css.push("background:#FFFFFF");
         const bCol = st.borderColor || "#CBD5E1";

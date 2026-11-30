@@ -2540,110 +2540,738 @@ export class ReportDesigner {
     mask.querySelector("#hlUrl").focus();
   }
 
-  /** WPS / Excel 风格「设置单元格格式 (Ctrl+1)」模态窗口 */
-  _openCellFormatModal() {
+  /** 生成单元格图案底纹 CSS 背景值（支持纯色 + 6 种经典底纹叠加） */
+  _buildPatternBgCss(bg, pattern, patternColor) {
+    const base = bg || "";
+    if (!pattern || pattern === "none") return base;
+    const pCol = patternColor || "rgba(100,116,139,0.28)";
+    const tail = base ? `, ${base}` : "";
+    if (pattern === "diag") return `repeating-linear-gradient(45deg, ${pCol} 0 1px, transparent 1px 6px)${tail}`;
+    if (pattern === "rdiag") return `repeating-linear-gradient(-45deg, ${pCol} 0 1px, transparent 1px 6px)${tail}`;
+    if (pattern === "grid") return `repeating-linear-gradient(45deg, ${pCol} 0 1px, transparent 1px 7px), repeating-linear-gradient(-45deg, ${pCol} 0 1px, transparent 1px 7px)${tail}`;
+    if (pattern === "dots") return `radial-gradient(${pCol} 1px, transparent 1px)${tail}`;
+    if (pattern === "horiz") return `repeating-linear-gradient(0deg, ${pCol} 0 1px, transparent 1px 5px)${tail}`;
+    if (pattern === "vert") return `repeating-linear-gradient(90deg, ${pCol} 0 1px, transparent 1px 5px)${tail}`;
+    return base;
+  }
+
+  /** 前端实时预览单元格数字格式（支持 WPS 12 类分类及自定义 Excel 格式串） */
+  _formatCellDisplayPreview(rawVal, fmt) {
+    const rawStr = String(rawVal ?? "").trim();
+    if (!fmt || fmt === "general" || fmt === "text") return rawStr || "0";
+    const num = Number(rawStr.replace(/[,¥$€£%\s]/g, ""));
+    const isNum = rawStr !== "" && Number.isFinite(num);
+    if (fmt === "date" || fmt.startsWith("yyyy") || fmt.startsWith("mm月")) {
+      const m = rawStr.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+      const y = m ? m[1] : "2026", mo = m ? m[2].padStart(2, "0") : "11", d = m ? m[3].padStart(2, "0") : "30";
+      if (fmt === "yyyy/mm/dd") return `${y}/${mo}/${d}`;
+      if (fmt === "yyyy年mm月dd日") return `${y}年${Number(mo)}月${Number(d)}日`;
+      if (fmt === "mm月dd日") return `${Number(mo)}月${Number(d)}日`;
+      if (fmt === "yyyy-mm") return `${y}-${mo}`;
+      return `${y}-${mo}-${d}`;
+    }
+    if (fmt === "time" || fmt.startsWith("hh:")) {
+      const tm = rawStr.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+      const hh = tm ? tm[1].padStart(2, "0") : "12", mi = tm ? tm[2] : "30", ss = tm?.[3] || "00";
+      if (fmt === "hh:mm") return `${hh}:${mi}`;
+      if (fmt === "hh时mm分ss秒") return `${hh}时${mi}分${ss}秒`;
+      return `${hh}:${mi}:${ss}`;
+    }
+    if (!isNum) return rawStr || "0";
+    if (fmt === "int" || fmt === "number0") return Math.round(num).toLocaleString("en-US");
+    if (fmt === "number1") return num.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    if (fmt === "number2") return num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (fmt === "number3") return num.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+    if (fmt === "number4") return num.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+    if (fmt === "currency") return `¥${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (fmt === "accounting") return `¥ ${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (fmt === "percent") return `${num.toFixed(2)}%`;
+    if (fmt === "scientific") return num.toExponential(2).toUpperCase();
+    if (fmt === "fraction") {
+      const whole = Math.trunc(num);
+      const frac = Math.abs(num - whole);
+      if (frac < 1e-6) return String(whole);
+      let bestN = 1, bestD = 1, bestErr = Infinity;
+      for (let d = 1; d <= 99; d++) {
+        const n = Math.round(frac * d);
+        const err = Math.abs(frac - n / d);
+        if (err < bestErr) { bestErr = err; bestN = n; bestD = d; }
+      }
+      if (bestN === 0) return String(whole);
+      return whole !== 0 ? `${whole} ${bestN}/${bestD}` : `${num < 0 ? "-" : ""}${bestN}/${bestD}`;
+    }
+    if (fmt === "special_zip") return String(Math.abs(Math.round(num))).padStart(6, "0");
+    if (fmt === "special_rmb") {
+      const digits = "零壹贰叁肆伍陆柒捌玖";
+      const units = ["", "拾", "佰", "仟"];
+      const intPart = Math.floor(Math.abs(num));
+      const dec = Math.round((Math.abs(num) - intPart) * 100);
+      const s = String(intPart);
+      let res = "";
+      for (let i = 0; i < s.length; i++) {
+        const d = Number(s[i]);
+        const pos = s.length - 1 - i;
+        if (d !== 0) res += digits[d] + (units[pos % 4] || "") + (pos === 4 ? "万" : pos === 8 ? "亿" : "");
+        else if (!res.endsWith("零")) res += "零";
+      }
+      res = (res.replace(/零+$/, "") || "零") + "元";
+      if (dec === 0) res += "整";
+      else {
+        const j = Math.floor(dec / 10), f = dec % 10;
+        if (j) res += `${digits[j]}角`;
+        if (f) res += `${digits[f]}分`;
+      }
+      return (num < 0 ? "负" : "") + res;
+    }
+    // 解析自定义 Excel 格式串（如 ¥#,##0.00、0.0"万元"、0.00%、0.00E+00）
+    const sciM = fmt.match(/^0(?:\.(0+))?E\+00$/i);
+    if (sciM) return num.toExponential((sciM[1] || "").length).toUpperCase();
+    const pctM = fmt.match(/^0(?:\.(0+))?%$/);
+    if (pctM) return `${num.toFixed((pctM[1] || "").length)}%`;
+    const curM = fmt.match(/^([¥$€£])\s*(#,##)?0(?:\.(0+))?$/);
+    if (curM) {
+      const dec = (curM[3] || "").length;
+      const body = curM[2] ? num.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec }) : num.toFixed(dec);
+      return `${curM[1]}${fmt.includes(" ") ? " " : ""}${body}`;
+    }
+    const unitM = fmt.match(/^(#,##)?0(?:\.(0+))?"([^"]*)"$/);
+    if (unitM) {
+      const dec = (unitM[2] || "").length;
+      const body = unitM[1] ? num.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec }) : num.toFixed(dec);
+      return `${body}${unitM[3]}`;
+    }
+    const numM = fmt.match(/^(#,##)?0(?:\.(0+))?$/);
+    if (numM) {
+      const dec = (numM[2] || "").length;
+      return numM[1] ? num.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec }) : num.toFixed(dec);
+    }
+    return rawStr;
+  }
+
+  /** WPS / Excel 6 选项卡「单元格格式 (Ctrl+1)」完整配置界面（数字 / 对齐 / 字体 / 边框 / 图案 / 保护） */
+  _openCellFormatModal(initTab = "number") {
     if (!this.sheet) return;
-    const { r1, c1 } = this.normSel;
-    const st = this.getCell(r1, c1).style || {};
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cellObj = this.getCell(r1, c1);
+    const st = cellObj.style || {};
+    const sampleRaw = (cellObj.value !== undefined && cellObj.value !== "" && !String(cellObj.value).startsWith("#") && !String(cellObj.value).startsWith("="))
+      ? cellObj.value
+      : "0";
+
+    // 状态快照（6 大选项卡统一管理，点「确定」一次性写入撤销栈并应用到整个选区）
+    const state = {
+      tab: initTab,
+      format: st.format || "general",
+      align: st.align || "left",
+      valign: st.valign || "middle",
+      indent: Number(st.indent || 0),
+      wrap: Boolean(st.wrap),
+      shrinkToFit: Boolean(st.shrinkToFit),
+      mergeSel: Boolean((this.sheet.merges || []).some((m) => m.r1 === r1 && m.c1 === c1 && m.r2 === r2 && m.c2 === c2)),
+      textRotate: String(st.textRotate || ""),
+      fontFamily: st.fontFamily || "",
+      fontSize: Number(st.fontSize || 12),
+      bold: Boolean(st.bold),
+      italic: Boolean(st.italic),
+      underline: Boolean(st.underline),
+      strike: Boolean(st.strike),
+      color: st.color || "#0F172A",
+      colorTouched: Boolean(st.color),
+      borderStyle: st.borderBottom === "double" ? "double" : (st.borderTop === "thick" ? "thick" : (st.borderTop === "dashed" ? "dashed" : "thin")),
+      borderColor: st.borderColor || "#334155",
+      bTop: st.borderTop || (st.border ? "thin" : ""),
+      bBottom: st.borderBottom || (st.border ? "thin" : ""),
+      bLeft: st.borderLeft || (st.border ? "thin" : ""),
+      bRight: st.borderRight || (st.border ? "thin" : ""),
+      diagonal: Boolean(st.diagonal),
+      bg: st.bg || "",
+      pattern: st.pattern || "none",
+      patternColor: st.patternColor || "#94A3B8",
+      locked: Boolean(st.locked),
+      hiddenFormula: Boolean(st.hiddenFormula),
+    };
+
+    // 推断当前数字分类
+    const inferCat = (f) => {
+      if (!f || f === "general") return "general";
+      if (f === "text") return "text";
+      if (f === "date" || f.startsWith("yyyy") || f.startsWith("mm月")) return "date";
+      if (f === "time" || f.startsWith("hh:")) return "time";
+      if (f === "accounting" || /^[¥$€£]\s/.test(f)) return "accounting";
+      if (f === "currency" || /^[¥$€£]/.test(f)) return "currency";
+      if (f === "percent" || f.endsWith("%")) return "percent";
+      if (f === "fraction") return "fraction";
+      if (f === "scientific" || /E\+00$/i.test(f)) return "scientific";
+      if (f === "special_rmb" || f === "special_zip") return "special";
+      if (/^(int|number[0-4]|(#,##)?0(\.0+)?)$/.test(f)) return "number";
+      return "custom";
+    };
+    let activeCat = inferCat(state.format);
+
+    const NUM_CATS = [
+      ["general", "常规"],
+      ["number", "数值"],
+      ["currency", "货币"],
+      ["accounting", "会计专用"],
+      ["date", "日期"],
+      ["time", "时间"],
+      ["percent", "百分比"],
+      ["fraction", "分数"],
+      ["scientific", "科学记数"],
+      ["text", "文本"],
+      ["special", "特殊"],
+      ["custom", "自定义"],
+    ];
+
+    const PALETTE_COLORS = [
+      "#FFFFFF", "#F8FAFC", "#F1F5F9", "#E2E8F0", "#CBD5E1", "#94A3B8", "#64748B", "#475569", "#1E293B", "#0F172A",
+      "#EFF6FF", "#DBEAFE", "#BFDBFE", "#93C5FD", "#60A5FA", "#3B82F6", "#2563EB", "#1D4ED8", "#1E40AF", "#1E3A8A",
+      "#ECFDF5", "#D1FAE5", "#A7F3D0", "#6EE7B7", "#34D399", "#10B981", "#059669", "#047857", "#065F46", "#064E3B",
+      "#FFFBEB", "#FEF3C7", "#FDE68A", "#FCD34D", "#FBBF24", "#F59E0B", "#EF4444", "#DC2626", "#9333EA", "#7C3AED",
+    ];
+
+    const FONTS = [
+      ["", "默认字体"],
+      ["'Microsoft YaHei', sans-serif", "微软雅黑"],
+      ["SimSun, serif", "宋体"],
+      ["SimHei, sans-serif", "黑体"],
+      ["KaiTi, serif", "楷体"],
+      ["Arial, sans-serif", "Arial"],
+      ["'Times New Roman', serif", "Times New Roman"],
+      ["'JetBrains Mono', Consolas, monospace", "等宽字体"],
+    ];
+    const SIZES = [9, 10, 11, 12, 13, 14, 16, 18, 20, 22, 24, 28, 36];
+
     document.getElementById("rptCellFmtModal")?.remove();
     const mask = document.createElement("div");
     mask.id = "rptCellFmtModal";
     mask.className = "modal-backdrop open";
     mask.innerHTML = `
-      <div class="modal-card" style="width:460px;max-width:94vw;">
+      <div class="modal-card cf-modal-card">
         <div class="modal-head">
-          <h3>设置单元格格式</h3>
-          <button type="button" class="btn btn-xs btn-ghost" id="cfClose">✕</button>
+          <h3>单元格格式</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="cfClose" title="关闭">✕</button>
         </div>
-        <div class="modal-body">
-          <div class="prop-grid" style="gap:8px;">
-            <label>数字格式</label>
-            <select class="ctrl-select" id="cfFormat" style="height:28px;">
-              <option value="general" ${(!st.format || st.format === "general") ? "selected" : ""}>常规</option>
-              <option value="number2" ${st.format === "number2" ? "selected" : ""}>数值 (0.00)</option>
-              <option value="currency" ${st.format === "currency" ? "selected" : ""}>货币 (¥#,##0.00)</option>
-              <option value="percent" ${st.format === "percent" ? "selected" : ""}>百分比 (0.0%)</option>
-              <option value="date" ${st.format === "date" ? "selected" : ""}>日期 (YYYY-MM-DD)</option>
-            </select>
-            <label>字体 / 字号</label>
-            <div style="display:flex;gap:6px;">
-              <select class="ctrl-select" id="cfFont" style="flex:1;height:28px;">
-                <option value="" ${!st.fontFamily ? "selected" : ""}>默认字体</option>
-                <option value="'Microsoft YaHei', sans-serif" ${st.fontFamily?.includes("YaHei") ? "selected" : ""}>微软雅黑</option>
-                <option value="SimSun, serif" ${st.fontFamily?.includes("SimSun") ? "selected" : ""}>宋体</option>
-                <option value="SimHei, sans-serif" ${st.fontFamily?.includes("SimHei") ? "selected" : ""}>黑体</option>
-                <option value="Arial, sans-serif" ${st.fontFamily?.includes("Arial") ? "selected" : ""}>Arial</option>
-                <option value="'JetBrains Mono', Consolas, monospace" ${st.fontFamily?.includes("Mono") ? "selected" : ""}>等宽字体</option>
-              </select>
-              <input type="number" class="ctrl-input mono" id="cfSize" value="${Number(st.fontSize || 12)}" min="8" max="48" style="width:74px;height:28px;" />
-            </div>
-            <label>水平 / 垂直对齐</label>
-            <div style="display:flex;gap:6px;">
-              <select class="ctrl-select" id="cfAlign" style="flex:1;height:28px;">
-                <option value="left" ${(!st.align || st.align === "left") ? "selected" : ""}>左对齐</option>
-                <option value="center" ${st.align === "center" ? "selected" : ""}>居中</option>
-                <option value="right" ${st.align === "right" ? "selected" : ""}>右对齐</option>
-              </select>
-              <select class="ctrl-select" id="cfVAlign" style="flex:1;height:28px;">
-                <option value="middle" ${(!st.valign || st.valign === "middle") ? "selected" : ""}>垂直居中</option>
-                <option value="top" ${st.valign === "top" ? "selected" : ""}>顶端对齐</option>
-                <option value="bottom" ${st.valign === "bottom" ? "selected" : ""}>底端对齐</option>
-              </select>
-            </div>
-            <label>字形与换行</label>
-            <div style="display:flex;align-items:center;gap:12px;height:28px;font-size:12px;">
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="cfBold" ${st.bold ? "checked" : ""} /> 加粗</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="cfItalic" ${st.italic ? "checked" : ""} /> 斜体</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="cfUnderline" ${st.underline ? "checked" : ""} /> 下划线</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="cfWrap" ${st.wrap ? "checked" : ""} /> 自动换行</label>
-            </div>
-            <label>文字色 / 填充色</label>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <input type="color" id="cfColor" value="${st.color || "#0F172A"}" style="width:44px;height:28px;border:1px solid var(--border-color);border-radius:4px;padding:2px;background:var(--bg-surface);" />
-              <input type="color" id="cfBg" value="${st.bg || "#FFFFFF"}" style="width:44px;height:28px;border:1px solid var(--border-color);border-radius:4px;padding:2px;background:var(--bg-surface);" />
-              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;"><input type="checkbox" id="cfClearBg" ${!st.bg ? "checked" : ""} /> 无填充</label>
-            </div>
-            <label>边框样式</label>
-            <select class="ctrl-select" id="cfBorder" style="height:28px;">
-              <option value="keep">保持不变</option>
-              <option value="all" ${st.border && st.borderBottom !== "double" ? "selected" : ""}>所有框线</option>
-              <option value="double" ${st.borderBottom === "double" ? "selected" : ""}>财务双底线</option>
-              <option value="none" ${st.border === false ? "selected" : ""}>无边框</option>
-            </select>
+        <div class="cf-tabs" id="cfTabs">
+          <button type="button" class="cf-tab-btn" data-cf-tab="number">数字</button>
+          <button type="button" class="cf-tab-btn" data-cf-tab="align">对齐</button>
+          <button type="button" class="cf-tab-btn" data-cf-tab="font">字体</button>
+          <button type="button" class="cf-tab-btn" data-cf-tab="border">边框</button>
+          <button type="button" class="cf-tab-btn" data-cf-tab="pattern">图案</button>
+          <button type="button" class="cf-tab-btn" data-cf-tab="protect">保护</button>
+        </div>
+        <div class="cf-body-wrap">
+          <div class="cf-pane-box" id="cfPaneHost"></div>
+        </div>
+        <div class="cf-foot">
+          <span class="cf-foot-hint mono">${colToLetters(c1)}${r1 + 1}${r2 > r1 || c2 > c1 ? `:${colToLetters(c2)}${r2 + 1}` : ""}</span>
+          <div class="cf-foot-acts">
+            <button type="button" class="btn btn-primary" id="cfOk">确定</button>
+            <button type="button" class="btn" id="cfCancel">取消</button>
           </div>
-        </div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-xs" id="cfCancel">取消</button>
-          <button type="button" class="btn btn-xs btn-primary" id="cfOk">应用格式</button>
         </div>
       </div>`;
     document.body.appendChild(mask);
+
     const close = () => mask.remove();
     mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
     mask.querySelector("#cfClose").onclick = close;
     mask.querySelector("#cfCancel").onclick = close;
-    mask.querySelector("#cfBg").addEventListener("input", () => { mask.querySelector("#cfClearBg").checked = false; });
+
+    const host = mask.querySelector("#cfPaneHost");
+
+    const renderActivePane = () => {
+      mask.querySelectorAll("[data-cf-tab]").forEach((b) => b.classList.toggle("active", b.dataset.cfTab === state.tab));
+
+      // ==================== 1. 数字 ====================
+      if (state.tab === "number") {
+        const sampleDisp = this._formatCellDisplayPreview(sampleRaw, state.format);
+        const catHtml = NUM_CATS.map(([id, lbl]) => `<button type="button" class="cf-cat-item ${activeCat === id ? "active" : ""}" data-cf-cat="${id}">${lbl}</button>`).join("");
+
+        let rightCtrl = "";
+        if (activeCat === "general") {
+          rightCtrl = `<div style="font-size:12px;color:var(--text-secondary);line-height:1.6;">常规单元格格式不包含任何特定的数字格式。</div>`;
+        } else if (activeCat === "number") {
+          const decMatch = state.format.match(/number(\d)|\.?(0+)$/);
+          const dec = state.format === "int" || state.format === "number0" ? 0 : (decMatch ? Number(decMatch[1] ?? (decMatch[2] || "").length) : 2);
+          const useSep = state.format.startsWith("number") || state.format === "int" || state.format.includes("#,##");
+          rightCtrl = `
+            <div class="cf-opt-row">
+              <label class="cf-lbl">小数位数</label>
+              <input type="number" class="ctrl-input mono" id="cfNumDec" value="${Math.min(6, Math.max(0, dec))}" min="0" max="6" style="width:82px;height:26px;" />
+            </div>
+            <label class="cf-check-row"><input type="checkbox" id="cfNumSep" ${useSep ? "checked" : ""} /> 使用千位分隔符 (,)</label>`;
+        } else if (activeCat === "currency" || activeCat === "accounting") {
+          const symMatch = state.format.match(/^([¥$€£])/);
+          const sym = symMatch ? symMatch[1] : "¥";
+          const decM = state.format.match(/\.(0+)/);
+          const dec = state.format === "currency" || state.format === "accounting" ? 2 : (decM ? decM[1].length : 2);
+          rightCtrl = `
+            <div class="cf-opt-row">
+              <label class="cf-lbl">小数位数</label>
+              <input type="number" class="ctrl-input mono" id="cfCurDec" value="${dec}" min="0" max="4" style="width:82px;height:26px;" />
+            </div>
+            <div class="cf-opt-row">
+              <label class="cf-lbl">货币符号</label>
+              <select class="ctrl-select" id="cfCurSym" style="width:140px;height:26px;">
+                <option value="¥" ${sym === "¥" ? "selected" : ""}>¥ 人民币</option>
+                <option value="$" ${sym === "$" ? "selected" : ""}>$ 美元</option>
+                <option value="€" ${sym === "€" ? "selected" : ""}>€ 欧元</option>
+                <option value="£" ${sym === "£" ? "selected" : ""}>£ 英镑</option>
+              </select>
+            </div>`;
+        } else if (activeCat === "date") {
+          const datePresets = [
+            ["date", "2026-11-30"],
+            ["yyyy/mm/dd", "2026/11/30"],
+            ["yyyy年mm月dd日", "2026年11月30日"],
+            ["mm月dd日", "11月30日"],
+            ["yyyy-mm", "2026-11"],
+          ];
+          rightCtrl = `<div class="cf-sec-title">类型</div><div class="cf-opt-list">${datePresets
+            .map(([f, lbl]) => `<button type="button" class="cf-cat-item ${state.format === f ? "active" : ""}" data-cf-preset="${f}">${lbl}</button>`)
+            .join("")}</div>`;
+        } else if (activeCat === "time") {
+          const timePresets = [
+            ["time", "12:30:00"],
+            ["hh:mm", "12:30"],
+            ["hh时mm分ss秒", "12时30分00秒"],
+          ];
+          rightCtrl = `<div class="cf-sec-title">类型</div><div class="cf-opt-list">${timePresets
+            .map(([f, lbl]) => `<button type="button" class="cf-cat-item ${state.format === f ? "active" : ""}" data-cf-preset="${f}">${lbl}</button>`)
+            .join("")}</div>`;
+        } else if (activeCat === "percent") {
+          const decM = state.format.match(/\.(0+)%/);
+          const dec = state.format === "percent" ? 2 : (decM ? decM[1].length : 2);
+          rightCtrl = `
+            <div class="cf-opt-row">
+              <label class="cf-lbl">小数位数</label>
+              <input type="number" class="ctrl-input mono" id="cfPctDec" value="${dec}" min="0" max="4" style="width:82px;height:26px;" />
+            </div>`;
+        } else if (activeCat === "fraction") {
+          rightCtrl = `<div class="cf-opt-list"><button type="button" class="cf-cat-item active" data-cf-preset="fraction">分母为两位数 (21/25)</button></div>`;
+        } else if (activeCat === "scientific") {
+          const decM = state.format.match(/\.(0+)E/i);
+          const dec = state.format === "scientific" ? 2 : (decM ? decM[1].length : 2);
+          rightCtrl = `
+            <div class="cf-opt-row">
+              <label class="cf-lbl">小数位数</label>
+              <input type="number" class="ctrl-input mono" id="cfSciDec" value="${dec}" min="0" max="4" style="width:82px;height:26px;" />
+            </div>`;
+        } else if (activeCat === "text") {
+          rightCtrl = `<div style="font-size:12px;color:var(--text-secondary);line-height:1.6;">按纯文本原样显示，单元格内的数字不再做数值化转换。</div>`;
+        } else if (activeCat === "special") {
+          const spPresets = [
+            ["special_rmb", "中文大写金额（壹仟贰佰元整）"],
+            ["special_zip", "邮政编码（6 位补零）"],
+          ];
+          rightCtrl = `<div class="cf-sec-title">类型</div><div class="cf-opt-list">${spPresets
+            .map(([f, lbl]) => `<button type="button" class="cf-cat-item ${state.format === f ? "active" : ""}" data-cf-preset="${f}">${lbl}</button>`)
+            .join("")}</div>`;
+        } else {
+          const customPresets = [
+            "0.00",
+            "#,##0.00",
+            '0.0"万元"',
+            '#,##0.00"元"',
+            "0.0%",
+            "yyyy-mm-dd",
+          ];
+          rightCtrl = `
+            <div class="cf-opt-row">
+              <label class="cf-lbl">类型</label>
+              <input class="ctrl-input mono" id="cfCustomInp" value="${String(state.format).replace(/"/g, "&quot;")}" style="flex:1;height:26px;" />
+            </div>
+            <div class="cf-opt-list">${customPresets
+              .map((f) => `<button type="button" class="cf-cat-item mono ${state.format === f ? "active" : ""}" data-cf-preset="${f.replace(/"/g, "&quot;")}">${f}</button>`)
+              .join("")}</div>`;
+        }
+
+        host.innerHTML = `
+          <div class="cf-num-grid">
+            <div>
+              <div class="cf-sec-title">分类(C)</div>
+              <div class="cf-cat-list">${catHtml}</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div>
+                <div class="cf-sec-title">示例</div>
+                <div class="cf-sample-box mono" id="cfNumSample">${String(sampleDisp).replace(/</g, "&lt;")}</div>
+              </div>
+              ${rightCtrl}
+            </div>
+          </div>`;
+
+        host.querySelectorAll("[data-cf-cat]").forEach((btn) => {
+          btn.onclick = () => {
+            activeCat = btn.dataset.cfCat;
+            const defaults = {
+              general: "general",
+              number: "number2",
+              currency: "currency",
+              accounting: "accounting",
+              date: "date",
+              time: "time",
+              percent: "percent",
+              fraction: "fraction",
+              scientific: "scientific",
+              text: "text",
+              special: "special_rmb",
+              custom: state.format === "general" ? '0.0"万元"' : state.format,
+            };
+            state.format = defaults[activeCat] || "general";
+            renderActivePane();
+          };
+        });
+        host.querySelectorAll("[data-cf-preset]").forEach((btn) => {
+          btn.onclick = () => { state.format = btn.dataset.cfPreset; renderActivePane(); };
+        });
+        const updateSample = () => {
+          const el = host.querySelector("#cfNumSample");
+          if (el) el.textContent = this._formatCellDisplayPreview(sampleRaw, state.format);
+        };
+        const syncNum = () => {
+          const d = Math.min(6, Math.max(0, Number(host.querySelector("#cfNumDec").value) || 0));
+          const sep = host.querySelector("#cfNumSep").checked;
+          if (sep && d <= 4) state.format = `number${d}`;
+          else state.format = `${sep ? "#,##" : ""}0${d > 0 ? "." + "0".repeat(d) : ""}`;
+          updateSample();
+        };
+        host.querySelector("#cfNumDec")?.addEventListener("input", syncNum);
+        host.querySelector("#cfNumSep")?.addEventListener("change", syncNum);
+        const syncCur = () => {
+          const d = Math.min(4, Math.max(0, Number(host.querySelector("#cfCurDec").value) || 0));
+          const sym = host.querySelector("#cfCurSym").value;
+          const sp = activeCat === "accounting" ? " " : "";
+          if (sym === "¥" && d === 2) state.format = activeCat === "accounting" ? "accounting" : "currency";
+          else state.format = `${sym}${sp}#,##0${d > 0 ? "." + "0".repeat(d) : ""}`;
+          updateSample();
+        };
+        host.querySelector("#cfCurDec")?.addEventListener("input", syncCur);
+        host.querySelector("#cfCurSym")?.addEventListener("change", syncCur);
+        host.querySelector("#cfPctDec")?.addEventListener("input", (e) => {
+          const d = Math.min(4, Math.max(0, Number(e.target.value) || 0));
+          state.format = d === 2 ? "percent" : `0${d > 0 ? "." + "0".repeat(d) : ""}%`;
+          updateSample();
+        });
+        host.querySelector("#cfSciDec")?.addEventListener("input", (e) => {
+          const d = Math.min(4, Math.max(0, Number(e.target.value) || 0));
+          state.format = d === 2 ? "scientific" : `0${d > 0 ? "." + "0".repeat(d) : ""}E+00`;
+          updateSample();
+        });
+        host.querySelector("#cfCustomInp")?.addEventListener("input", (e) => {
+          state.format = e.target.value.trim() || "general";
+          updateSample();
+        });
+        return;
+      }
+
+      // ==================== 2. 对齐 ====================
+      if (state.tab === "align") {
+        const multi = r2 > r1 || c2 > c1;
+        host.innerHTML = `
+          <div style="display:grid;grid-template-columns:1.25fr 1fr;gap:14px;flex:1;">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="cf-sec-title">文本对齐方式</div>
+              <div class="cf-opt-row">
+                <label class="cf-lbl">水平对齐</label>
+                <select class="ctrl-select" id="cfAlH" style="flex:1;height:26px;">
+                  <option value="left" ${state.align === "left" ? "selected" : ""}>靠左</option>
+                  <option value="center" ${state.align === "center" ? "selected" : ""}>居中</option>
+                  <option value="right" ${state.align === "right" ? "selected" : ""}>靠右</option>
+                </select>
+              </div>
+              <div class="cf-opt-row">
+                <label class="cf-lbl">垂直对齐</label>
+                <select class="ctrl-select" id="cfAlV" style="flex:1;height:26px;">
+                  <option value="top" ${state.valign === "top" ? "selected" : ""}>靠上</option>
+                  <option value="middle" ${state.valign === "middle" ? "selected" : ""}>居中</option>
+                  <option value="bottom" ${state.valign === "bottom" ? "selected" : ""}>靠下</option>
+                </select>
+              </div>
+              <div class="cf-opt-row">
+                <label class="cf-lbl">左缩进</label>
+                <input type="number" class="ctrl-input mono" id="cfIndent" value="${state.indent}" min="0" max="8" style="width:82px;height:26px;" />
+              </div>
+              <div class="cf-sec-title" style="margin-top:6px;">文本控制</div>
+              <label class="cf-check-row"><input type="checkbox" id="cfWrap" ${state.wrap ? "checked" : ""} /> 自动换行(W)</label>
+              <label class="cf-check-row"><input type="checkbox" id="cfShrink" ${state.shrinkToFit ? "checked" : ""} /> 缩小字体填充</label>
+              <label class="cf-check-row" style="${!multi && !state.mergeSel ? "opacity:0.5;" : ""}"><input type="checkbox" id="cfMerge" ${state.mergeSel ? "checked" : ""} ${!multi && !state.mergeSel ? "disabled" : ""} /> 合并单元格(M)</label>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="cf-sec-title">文字方向</div>
+              <select class="ctrl-select" id="cfRot" style="height:26px;">
+                <option value="" ${!state.textRotate ? "selected" : ""}>水平 (0°)</option>
+                <option value="vertical" ${state.textRotate === "vertical" ? "selected" : ""}>竖排文字</option>
+                <option value="45" ${state.textRotate === "45" ? "selected" : ""}>逆时针 45°</option>
+                <option value="-45" ${state.textRotate === "-45" ? "selected" : ""}>顺时针 -45°</option>
+                <option value="90" ${state.textRotate === "90" ? "selected" : ""}>逆时针 90°</option>
+              </select>
+              <div class="cf-sample-box" style="height:124px;">
+                <span id="cfDirPreview" style="display:inline-block;transition:transform .15s;">文本方向</span>
+              </div>
+            </div>
+          </div>`;
+        const syncDir = () => {
+          const el = host.querySelector("#cfDirPreview");
+          if (!el) return;
+          el.style.writingMode = state.textRotate === "vertical" ? "vertical-rl" : "";
+          el.style.transform = ["45", "-45", "90"].includes(state.textRotate) ? `rotate(${-Number(state.textRotate)}deg)` : "";
+        };
+        syncDir();
+        host.querySelector("#cfAlH").onchange = (e) => { state.align = e.target.value; };
+        host.querySelector("#cfAlV").onchange = (e) => { state.valign = e.target.value; };
+        host.querySelector("#cfIndent").oninput = (e) => { state.indent = Math.max(0, Math.min(8, Number(e.target.value) || 0)); };
+        host.querySelector("#cfWrap").onchange = (e) => { state.wrap = e.target.checked; };
+        host.querySelector("#cfShrink").onchange = (e) => { state.shrinkToFit = e.target.checked; };
+        host.querySelector("#cfMerge").onchange = (e) => { state.mergeSel = e.target.checked; };
+        host.querySelector("#cfRot").onchange = (e) => { state.textRotate = e.target.value; syncDir(); };
+        return;
+      }
+
+      // ==================== 3. 字体 ====================
+      if (state.tab === "font") {
+        const styleKey = state.bold && state.italic ? "bi" : state.bold ? "b" : state.italic ? "i" : "n";
+        host.innerHTML = `
+          <div class="cf-font-cols">
+            <div>
+              <div class="cf-sec-title">字体(F)</div>
+              <div class="cf-font-list">${FONTS.map(([v, lbl]) => `<button type="button" class="cf-cat-item ${state.fontFamily === v ? "active" : ""}" data-cf-font="${v.replace(/"/g, "&quot;")}" style="${v ? `font-family:${v};` : ""}">${lbl}</button>`).join("")}</div>
+            </div>
+            <div>
+              <div class="cf-sec-title">字形(O)</div>
+              <div class="cf-font-list">
+                <button type="button" class="cf-cat-item ${styleKey === "n" ? "active" : ""}" data-cf-fstyle="n">常规</button>
+                <button type="button" class="cf-cat-item ${styleKey === "i" ? "active" : ""}" data-cf-fstyle="i" style="font-style:italic;">倾斜</button>
+                <button type="button" class="cf-cat-item ${styleKey === "b" ? "active" : ""}" data-cf-fstyle="b" style="font-weight:700;">加粗</button>
+                <button type="button" class="cf-cat-item ${styleKey === "bi" ? "active" : ""}" data-cf-fstyle="bi" style="font-weight:700;font-style:italic;">加粗倾斜</button>
+              </div>
+            </div>
+            <div>
+              <div class="cf-sec-title">字号(S)</div>
+              <div class="cf-font-list mono">${SIZES.map((s) => `<button type="button" class="cf-cat-item ${state.fontSize === s ? "active" : ""}" data-cf-fsize="${s}">${s}</button>`).join("")}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+            <div class="cf-opt-row">
+              <label class="cf-lbl" style="width:auto;">颜色</label>
+              <input type="color" id="cfFontColor" value="${state.color}" style="width:36px;height:24px;border:1px solid var(--border-color);border-radius:4px;padding:1px;background:var(--bg-surface);" />
+            </div>
+            <label class="cf-check-row"><input type="checkbox" id="cfFontU" ${state.underline ? "checked" : ""} /> 下划线</label>
+            <label class="cf-check-row"><input type="checkbox" id="cfFontS" ${state.strike ? "checked" : ""} /> 删除线</label>
+          </div>
+          <div>
+            <div class="cf-sec-title">预览</div>
+            <div class="cf-sample-box" id="cfFontSample">AaBbCc 1234 汉字示例</div>
+          </div>`;
+
+        const syncFontPrev = () => {
+          const el = host.querySelector("#cfFontSample");
+          if (!el) return;
+          el.style.fontFamily = state.fontFamily || "";
+          el.style.fontSize = `${Math.min(28, state.fontSize)}px`;
+          el.style.fontWeight = state.bold ? "700" : "400";
+          el.style.fontStyle = state.italic ? "italic" : "normal";
+          el.style.color = state.colorTouched ? state.color : "var(--text-primary)";
+          const decos = [];
+          if (state.underline) decos.push("underline");
+          if (state.strike) decos.push("line-through");
+          el.style.textDecoration = decos.join(" ") || "none";
+        };
+        syncFontPrev();
+        host.querySelectorAll("[data-cf-font]").forEach((b) => { b.onclick = () => { state.fontFamily = b.dataset.cfFont; renderActivePane(); }; });
+        host.querySelectorAll("[data-cf-fstyle]").forEach((b) => {
+          b.onclick = () => {
+            const v = b.dataset.cfFstyle;
+            state.bold = v === "b" || v === "bi";
+            state.italic = v === "i" || v === "bi";
+            renderActivePane();
+          };
+        });
+        host.querySelectorAll("[data-cf-fsize]").forEach((b) => { b.onclick = () => { state.fontSize = Number(b.dataset.cfFsize); renderActivePane(); }; });
+        host.querySelector("#cfFontColor").oninput = (e) => { state.color = e.target.value; state.colorTouched = true; syncFontPrev(); };
+        host.querySelector("#cfFontU").onchange = (e) => { state.underline = e.target.checked; syncFontPrev(); };
+        host.querySelector("#cfFontS").onchange = (e) => { state.strike = e.target.checked; syncFontPrev(); };
+        return;
+      }
+
+      // ==================== 4. 边框 ====================
+      if (state.tab === "border") {
+        const sideRule = (v) =>
+          v === "double" ? `3px double ${state.borderColor}` :
+          v === "thick" ? `2px solid ${state.borderColor}` :
+          v === "dashed" ? `1px dashed ${state.borderColor}` :
+          v ? `1px solid ${state.borderColor}` : "none";
+        const cellBdrCss = [
+          `border-top:${sideRule(state.bTop)}`,
+          `border-bottom:${sideRule(state.bBottom)}`,
+          `border-left:${sideRule(state.bLeft)}`,
+          `border-right:${sideRule(state.bRight)}`,
+          `--cf-bcol:${state.borderColor}`,
+        ].join(";");
+
+        host.innerHTML = `
+          <div class="cf-border-grid">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div class="cf-sec-title">线条样式</div>
+              <div class="cf-opt-list" style="max-height:150px;">
+                <button type="button" class="cf-line-item ${state.borderStyle === "thin" ? "active" : ""}" data-cf-ls="thin"><span>细实线</span><span class="cf-line-demo" style="border-top-width:1px;"></span></button>
+                <button type="button" class="cf-line-item ${state.borderStyle === "dashed" ? "active" : ""}" data-cf-ls="dashed"><span>虚线</span><span class="cf-line-demo" style="border-top:1px dashed var(--text-primary);"></span></button>
+                <button type="button" class="cf-line-item ${state.borderStyle === "thick" ? "active" : ""}" data-cf-ls="thick"><span>粗实线</span><span class="cf-line-demo" style="border-top-width:2px;"></span></button>
+                <button type="button" class="cf-line-item ${state.borderStyle === "double" ? "active" : ""}" data-cf-ls="double"><span>双线</span><span class="cf-line-demo" style="border-top:3px double var(--text-primary);"></span></button>
+              </div>
+              <div class="cf-opt-row">
+                <label class="cf-lbl" style="width:52px;">颜色</label>
+                <input type="color" id="cfBdrColor" value="${state.borderColor}" style="width:42px;height:24px;border:1px solid var(--border-color);border-radius:4px;padding:1px;background:var(--bg-surface);" />
+              </div>
+            </div>
+            <div class="cf-border-preview-wrap">
+              <div class="cf-sec-title" style="align-self:flex-start;">预置与边框开关</div>
+              <div class="cf-side-btns">
+                <button type="button" class="cf-side-btn" data-cf-bpre="none">无</button>
+                <button type="button" class="cf-side-btn" data-cf-bpre="all">外边框</button>
+                <button type="button" class="cf-side-btn" data-cf-bpre="doubleBottom">财务双底线</button>
+              </div>
+              <div class="cf-border-canvas">
+                <div class="cf-border-cell ${state.diagonal ? "has-diag" : ""}" style="${cellBdrCss}">文本</div>
+              </div>
+              <div class="cf-side-btns">
+                <button type="button" class="cf-side-btn ${state.bTop ? "active" : ""}" data-cf-side="bTop">上框线</button>
+                <button type="button" class="cf-side-btn ${state.bBottom ? "active" : ""}" data-cf-side="bBottom">下框线</button>
+                <button type="button" class="cf-side-btn ${state.bLeft ? "active" : ""}" data-cf-side="bLeft">左框线</button>
+                <button type="button" class="cf-side-btn ${state.bRight ? "active" : ""}" data-cf-side="bRight">右框线</button>
+                <button type="button" class="cf-side-btn ${state.diagonal ? "active" : ""}" data-cf-side="diagonal">斜线</button>
+              </div>
+            </div>
+          </div>`;
+
+        host.querySelectorAll("[data-cf-ls]").forEach((b) => { b.onclick = () => { state.borderStyle = b.dataset.cfLs; renderActivePane(); }; });
+        host.querySelector("#cfBdrColor").oninput = (e) => { state.borderColor = e.target.value; renderActivePane(); };
+        host.querySelectorAll("[data-cf-bpre]").forEach((b) => {
+          b.onclick = () => {
+            const p = b.dataset.cfBpre;
+            if (p === "none") { state.bTop = ""; state.bBottom = ""; state.bLeft = ""; state.bRight = ""; state.diagonal = false; }
+            else if (p === "all") { state.bTop = state.borderStyle; state.bBottom = state.borderStyle; state.bLeft = state.borderStyle; state.bRight = state.borderStyle; }
+            else if (p === "doubleBottom") { state.bTop = "thin"; state.bLeft = "thin"; state.bRight = "thin"; state.bBottom = "double"; }
+            renderActivePane();
+          };
+        });
+        host.querySelectorAll("[data-cf-side]").forEach((b) => {
+          b.onclick = () => {
+            const k = b.dataset.cfSide;
+            if (k === "diagonal") state.diagonal = !state.diagonal;
+            else state[k] = state[k] ? "" : state.borderStyle;
+            renderActivePane();
+          };
+        });
+        return;
+      }
+
+      // ==================== 5. 图案 ====================
+      if (state.tab === "pattern") {
+        const bgPreview = this._buildPatternBgCss(state.bg, state.pattern, state.patternColor);
+        const bgSize = state.pattern === "dots" ? "background-size:8px 8px;" : "";
+        host.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <div class="cf-sec-title" style="margin:0;">单元格底色</div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="btn btn-xs" id="cfNoFill">无颜色</button>
+              <input type="color" id="cfBgPick" value="${state.bg || "#FFFFFF"}" style="width:32px;height:22px;border:1px solid var(--border-color);border-radius:4px;padding:1px;background:var(--bg-surface);" />
+            </div>
+          </div>
+          <div class="cf-color-grid">
+            ${PALETTE_COLORS.map((hex) => `<button type="button" class="cf-swatch ${state.bg.toUpperCase() === hex ? "active" : ""}" data-cf-bg="${hex}" style="background:${hex};" title="${hex}"></button>`).join("")}
+          </div>
+          <div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin-top:4px;">
+            <div class="cf-opt-row">
+              <label class="cf-lbl" style="width:62px;">图案样式</label>
+              <select class="ctrl-select" id="cfPatSel" style="flex:1;height:26px;">
+                <option value="none" ${state.pattern === "none" ? "selected" : ""}>无图案</option>
+                <option value="diag" ${state.pattern === "diag" ? "selected" : ""}>细斜线</option>
+                <option value="rdiag" ${state.pattern === "rdiag" ? "selected" : ""}>反斜线</option>
+                <option value="grid" ${state.pattern === "grid" ? "selected" : ""}>斜网格</option>
+                <option value="dots" ${state.pattern === "dots" ? "selected" : ""}>点阵</option>
+                <option value="horiz" ${state.pattern === "horiz" ? "selected" : ""}>水平条纹</option>
+                <option value="vert" ${state.pattern === "vert" ? "selected" : ""}>垂直条纹</option>
+              </select>
+            </div>
+            <div class="cf-opt-row">
+              <label class="cf-lbl" style="width:52px;">图案色</label>
+              <input type="color" id="cfPatCol" value="${state.patternColor}" style="width:36px;height:26px;border:1px solid var(--border-color);border-radius:4px;padding:1px;background:var(--bg-surface);" />
+            </div>
+          </div>
+          <div>
+            <div class="cf-sec-title">示例</div>
+            <div class="cf-pattern-sample" style="${bgPreview ? `background:${bgPreview};${bgSize}` : ""}"></div>
+          </div>`;
+
+        host.querySelector("#cfNoFill").onclick = () => { state.bg = ""; renderActivePane(); };
+        host.querySelector("#cfBgPick").oninput = (e) => { state.bg = e.target.value; renderActivePane(); };
+        host.querySelectorAll("[data-cf-bg]").forEach((b) => { b.onclick = () => { state.bg = b.dataset.cfBg; renderActivePane(); }; });
+        host.querySelector("#cfPatSel").onchange = (e) => { state.pattern = e.target.value; renderActivePane(); };
+        host.querySelector("#cfPatCol").oninput = (e) => { state.patternColor = e.target.value; renderActivePane(); };
+        return;
+      }
+
+      // ==================== 6. 保护 ====================
+      host.innerHTML = `
+        <div class="cf-sec-title">单元格保护</div>
+        <label class="cf-check-row"><input type="checkbox" id="cfLocked" ${state.locked ? "checked" : ""} /> 锁定单元格（防止误编辑修改）</label>
+        <label class="cf-check-row"><input type="checkbox" id="cfHiddenF" ${state.hiddenFormula ? "checked" : ""} /> 隐藏公式（预览与编辑栏不显示公式源码）</label>
+        <div style="margin-top:8px;padding:10px 12px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border-subtle);font-size:12px;color:var(--text-secondary);line-height:1.6;">
+          锁定后该单元格在双击或按键编辑时将受保护拦截；可通过右键「设置单元格格式 → 保护」随时解除锁定。
+        </div>`;
+      host.querySelector("#cfLocked").onchange = (e) => { state.locked = e.target.checked; };
+      host.querySelector("#cfHiddenF").onchange = (e) => { state.hiddenFormula = e.target.checked; };
+    };
+
+    mask.querySelectorAll("[data-cf-tab]").forEach((btn) => {
+      btn.onclick = () => { state.tab = btn.dataset.cfTab; renderActivePane(); };
+    });
+
     mask.querySelector("#cfOk").onclick = () => {
+      const anySide = Boolean(state.bTop || state.bBottom || state.bLeft || state.bRight);
       const patch = {
-        format: mask.querySelector("#cfFormat").value,
-        fontFamily: mask.querySelector("#cfFont").value,
-        fontSize: Math.max(8, Math.min(48, Number(mask.querySelector("#cfSize").value) || 12)),
-        align: mask.querySelector("#cfAlign").value,
-        valign: mask.querySelector("#cfVAlign").value,
-        bold: mask.querySelector("#cfBold").checked,
-        italic: mask.querySelector("#cfItalic").checked,
-        underline: mask.querySelector("#cfUnderline").checked,
-        wrap: mask.querySelector("#cfWrap").checked,
-        color: mask.querySelector("#cfColor").value,
-        bg: mask.querySelector("#cfClearBg").checked ? "" : mask.querySelector("#cfBg").value,
+        format: state.format,
+        align: state.align,
+        valign: state.valign,
+        indent: state.indent,
+        wrap: state.wrap,
+        shrinkToFit: state.shrinkToFit,
+        textRotate: state.textRotate,
+        fontFamily: state.fontFamily,
+        fontSize: state.fontSize,
+        bold: state.bold,
+        italic: state.italic,
+        underline: state.underline,
+        strike: state.strike,
+        border: false,
+        borderColor: state.borderColor,
+        borderTop: state.bTop,
+        borderBottom: state.bBottom,
+        borderLeft: state.bLeft,
+        borderRight: state.bRight,
+        diagonal: state.diagonal,
+        bg: state.bg,
+        pattern: state.pattern === "none" ? "" : state.pattern,
+        patternColor: state.pattern === "none" ? "" : state.patternColor,
+        locked: state.locked,
+        hiddenFormula: state.hiddenFormula,
       };
-      const bVal = mask.querySelector("#cfBorder").value;
-      if (bVal === "all") { patch.border = true; patch.borderBottom = ""; }
-      else if (bVal === "double") { patch.border = true; patch.borderBottom = "double"; }
-      else if (bVal === "none") { patch.border = false; patch.borderBottom = ""; }
+      if (state.colorTouched) patch.color = state.color;
+      if (anySide && state.bTop === "thin" && state.bBottom === "thin" && state.bLeft === "thin" && state.bRight === "thin") {
+        patch.border = true;
+      }
       this.applyStyle(patch);
+      if (r2 > r1 || c2 > c1) {
+        const alreadyMerged = (this.sheet.merges || []).some((m) => m.r1 === r1 && m.c1 === c1 && m.r2 === r2 && m.c2 === c2);
+        if (state.mergeSel && !alreadyMerged) this.mergeSelection();
+        else if (!state.mergeSel && alreadyMerged) this.unmergeSelection();
+      }
       close();
     };
+
+    renderActivePane();
   }
 
   /** Excel 式「插入已复制的行」：在指定行前先插入 N 行再粘贴，不覆盖现有数据 */
@@ -4574,7 +5202,11 @@ export class ReportDesigner {
             }
           }
         }
-        if (bgCss) css.push(`background:${bgCss}`);
+        const patBg = st.pattern ? this._buildPatternBgCss(bgCss, st.pattern, st.patternColor) : bgCss;
+        if (patBg) {
+          css.push(`background:${patBg}`);
+          if (st.pattern === "dots") css.push("background-size:8px 8px");
+        }
         const bCol = st.borderColor || "#64748B";
         if (st.border) css.push(`border:1px solid ${bCol}`);
         const sideRule = (v) =>
@@ -4594,6 +5226,11 @@ export class ReportDesigner {
           if (evRes !== null) dispStr = String(evRes);
         }
         const isExpr = valStr.startsWith("#{") || valStr.startsWith("=");
+        // 非表达式静态值在设定数字格式后，设计态即时按格式渲染显示（编辑时仍保留原值）
+        if (!isExpr && dispStr !== "" && st.format && st.format !== "general") {
+          dispStr = this._formatCellDisplayPreview(dispStr, st.format);
+        }
+        if (st.shrinkToFit && !st.wrap) css.push("font-size:11px;letter-spacing:-0.2px");
         if (isExpr && !st.color && !cfHit?.color) css.push("color:var(--accent)");
         const handleHtml = r === rMax && c === cMax ? '<span class="fill-handle" data-fill-handle="1"></span>' : "";
         const valDropHtml = hasValOpts ? `<button type="button" class="rpt-val-drop-btn" data-val-drop="${r},${c}" title="选择有效值">▾</button>` : "";
@@ -5111,11 +5748,16 @@ export class ReportDesigner {
   startInlineEdit(r, c, seedChar = null) {
     const vp = document.getElementById("rptGridViewport");
     if (!vp || !this.sheet) return;
+    const cellObj = this.getCell(r, c);
+    if (cellObj.style?.locked) {
+      showToast("该单元格已锁定（右键「设置单元格格式 → 保护」可解锁）", "info");
+      return;
+    }
     const td = vp.querySelector(`td.grid-cell[data-r="${r}"][data-c="${c}"]`);
     if (!td || td.classList.contains("has-cell-widget")) return;
     if (td.querySelector(".grid-inline-editor")) return;
 
-    const origVal = String(this.getCell(r, c).value ?? "");
+    const origVal = String(cellObj.value ?? "");
     const openedAt = Date.now();
     const inp = document.createElement("input");
     inp.className = "grid-inline-editor";

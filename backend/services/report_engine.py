@@ -37,10 +37,17 @@ def format_display_value(value: Any, fmt: str | None, hide_zero: bool = False) -
         return ""
     if not fmt or fmt == "general":
         return str(value)
+    if fmt == "text":
+        return str(value)
     if fmt == "date":
         s = str(value).strip()
         if len(s) >= 10 and s[4:5] in ("-", "/") and s[7:8] in ("-", "/"):
             return s[:10].replace("/", "-")
+        return s
+    if fmt == "time":
+        s = str(value).strip()
+        if " " in s:
+            return s.split(" ")[-1][:8]
         return s
     if num is None:
         return str(value)
@@ -56,10 +63,27 @@ def format_display_value(value: Any, fmt: str | None, hide_zero: bool = False) -
         return f"{num:,.4f}"
     if fmt == "currency":
         return f"¥{num:,.2f}"
+    if fmt == "accounting":
+        return f"¥ {num:,.2f}"
     if fmt == "percent":
         return f"{num:.2f}%"
+    if fmt == "scientific":
+        return f"{num:.2E}"
+    if fmt == "fraction":
+        from fractions import Fraction
+        fr = Fraction(num).limit_denominator(99)
+        whole = int(num) if num >= 0 else -int(abs(num))
+        rem = fr - whole
+        if rem == 0:
+            return str(whole)
+        return f"{whole} {abs(rem.numerator)}/{rem.denominator}" if whole != 0 else f"{fr.numerator}/{fr.denominator}"
+    if fmt == "special_rmb":
+        from backend.services.formula_engine import rmb_upper
+        return rmb_upper(num)
+    if fmt == "special_zip":
+        return f"{int(abs(round(num))):06d}"
     # 自定义 Excel 格式串（如 0.0"万元"、#,##0.00"元"）
-    if any(ch in str(fmt) for ch in ("0", "#", "%", '"', "y", "m", "d")):
+    if any(ch in str(fmt) for ch in ("0", "#", "%", '"', "y", "m", "d", "E", "¥", "$", "€")):
         return format_custom_excel_value(value, str(fmt))
     return str(value)
 
