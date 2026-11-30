@@ -98,6 +98,7 @@ def init_meta_db() -> None:
                 params_json TEXT NOT NULL DEFAULT '[]',
                 fields_json TEXT NOT NULL DEFAULT '[]',
                 config_json TEXT NOT NULL DEFAULT '{}',
+                realtime_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (datasource_id) REFERENCES datasources(id) ON DELETE SET NULL
@@ -226,6 +227,7 @@ def init_meta_db() -> None:
         # 为 V2.0 旧表幂等补齐字段
         _ensure_column(conn, "share_links", "password_hash", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "share_links", "watermark_text", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "datasets", "realtime_json", "TEXT NOT NULL DEFAULT '{}'")
 
 
 def init_sample_business_db() -> None:

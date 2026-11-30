@@ -3,7 +3,7 @@
  * 管理全局视图路由、工作台智能生成、版本历史回滚、带密码分享、轻量登录态与运维调度中心。
  */
 
-import { api, showToast } from "./api.js";
+import { api, showToast, openQuickImportTableModal, openRebindDatasetModal } from "./api.js";
 import { ScreenDesigner } from "./designer_screen.js";
 import { DataCenterUI } from "./datasource_ui.js";
 import { DocDesigner } from "./designer_doc.js";
@@ -657,6 +657,20 @@ const sheetDesigner = new SheetDesigner({
   onShare: openShareModal,
   onShowVersions: openVersionsModal,
   onExportTemplate: openExportTemplateModal,
+  onQuickImportTable: (cb) => openQuickImportTableModal({
+    onCreated: async (list) => {
+      await loadAllMeta();
+      sheetDesigner.renderDatasetTree();
+      cb?.(list);
+    },
+  }),
+  onRebindDataset: (id, usedCodes, onRebound) => openRebindDatasetModal({
+    targetType: "report",
+    targetId: id,
+    datasets: state.datasets,
+    usedCodes,
+    onRebound,
+  }),
   openModal,
   closeModal,
 });
@@ -666,6 +680,7 @@ const screenDesigner = new ScreenDesigner({
   getDashboards: () => state.dashboards,
   getReports: () => state.reports,
   confirmDanger,
+  refreshDatasets: async () => { await loadAllMeta(); },
   onSaved: async () => {
     if (screenDesigner.dashboard?.id) clearLocalDraft("dashboard", screenDesigner.dashboard.id);
     await loadAllMeta();
@@ -674,6 +689,20 @@ const screenDesigner = new ScreenDesigner({
   onShare: openShareModal,
   onShowVersions: openVersionsModal,
   onExportTemplate: openExportTemplateModal,
+  onQuickImportTable: (cb) => openQuickImportTableModal({
+    onCreated: async (list) => {
+      await loadAllMeta();
+      screenDesigner.renderDatasetTree?.();
+      cb?.(list);
+    },
+  }),
+  onRebindDataset: (id, usedCodes, onRebound) => openRebindDatasetModal({
+    targetType: "dashboard",
+    targetId: id,
+    datasets: state.datasets,
+    usedCodes,
+    onRebound,
+  }),
   openModal,
   closeModal,
 });
@@ -687,6 +716,24 @@ const docDesigner = new DocDesigner({
   onShare: (type, id) => openShareModal(type, id),
   onVersions: openVersionsModal,
   onConfirm: confirmDanger,
+  refreshDatasets: async () => {
+    await loadAllMeta();
+    await docDesigner.refreshCatalog?.();
+  },
+  onQuickImportTable: (cb) => openQuickImportTableModal({
+    onCreated: async (list) => {
+      await loadAllMeta();
+      await docDesigner.refreshCatalog?.();
+      cb?.(list);
+    },
+  }),
+  onRebindDataset: (id, usedCodes, onRebound) => openRebindDatasetModal({
+    targetType: "document",
+    targetId: id,
+    datasets: state.datasets,
+    usedCodes,
+    onRebound,
+  }),
   openModal,
   closeModal,
 });

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -19,8 +20,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.db import (
@@ -73,6 +74,13 @@ from backend.services.export_service import (
     export_report_to_json,
     export_report_to_pdf,
     export_report_to_xlsx,
+)
+from backend.services.realtime_service import (
+    find_dataset_usage,
+    normalize_realtime_cfg,
+    parse_datasource_uri,
+    realtime_hub,
+    rebind_template_dataset,
 )
 from backend.services.report_engine import render_report
 from backend.services.scheduler_service import run_scheduled_job_now
@@ -371,6 +379,16 @@ class DatasourceTestPayload(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
+class DatasourceUriPayload(BaseModel):
+    uri: str = Field(..., min_length=1, max_length=800)
+
+
+class BatchDatasetsPayload(BaseModel):
+    tables: list[str] = Field(..., min_length=1)
+    prefix: str = ""
+    cache_ttl: int = 0
+
+
 class DatasetPayload(BaseModel):
     datasource_id: int | None = None
     name: str = Field(..., min_length=1, max_length=120)
@@ -380,6 +398,19 @@ class DatasetPayload(BaseModel):
     params: list[dict[str, Any]] = Field(default_factory=list)
     fields: list[str] = Field(default_factory=list)
     config: dict[str, Any] = Field(default_factory=dict)
+    realtime: dict[str, Any] | None = None
+
+
+class RebindDatasetPayload(BaseModel):
+    from_code: str = Field(..., min_length=1, max_length=64)
+    to_code: str = Field(..., min_length=1, max_length=64)
+
+
+class RealtimeNotifyPayload(BaseModel):
+    dataset_codes: list[str] = Field(default_factory=list)
+    table: str = ""
+    datasource_id: int | None = None
+    reason: str = "webhook"
 
 
 class DatasetPreviewPayload(BaseModel):
@@ -570,11 +601,14 @@ def _serialize_datasource(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _serialize_dataset(row: sqlite3.Row) -> dict[str, Any]:
+    raw_rt = json.loads(row["realtime_json"] or "{}") if "realtime_json" in row.keys() else {}
+    qt = row["query_text"] or ""
     return {
         "id": row["id"], "datasource_id": row["datasource_id"], "name": row["name"],
-        "code": row["code"], "type": row["type"], "query_text": row["query_text"],
+        "code": row["code"], "type": row["type"], "query_text": qt,
         "params": json.loads(row["params_json"] or "[]"), "fields": json.loads(row["fields_json"] or "[]"),
         "config": json.loads(row["config_json"] or "{}"),
+        "realtime": normalize_realtime_cfg(raw_rt, qt),
         "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
 
@@ -1084,6 +1118,14 @@ def test_datasource(payload: DatasourceTestPayload) -> dict[str, Any]:
         return {"ok": False, "message": str(exc)}
 
 
+@router.post("/datasources/parse-uri")
+def parse_datasource_uri_endpoint(payload: DatasourceUriPayload) -> dict[str, Any]:
+    try:
+        return parse_datasource_uri(payload.uri)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/datasources/{ds_id}/schema")
 def get_datasource_schema(ds_id: int) -> dict[str, Any]:
     try:
@@ -1092,6 +1134,76 @@ def get_datasource_schema(ds_id: int) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/datasources/{ds_id}/batch-datasets")
+def batch_create_datasets(ds_id: int, payload: BatchDatasetsPayload) -> dict[str, Any]:
+    try:
+        schema = inspect_datasource_schema(ds_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    with get_meta_conn() as conn:
+        src_row = conn.execute("SELECT * FROM datasources WHERE id = ?", (ds_id,)).fetchone()
+        if not src_row:
+            raise HTTPException(status_code=404, detail="数据源不存在")
+        existing_codes = {r["code"] for r in conn.execute("SELECT code FROM datasets").fetchall()}
+
+    src_type = (src_row["type"] or "sqlite").lower()
+    schema_map = {t["name"]: t for t in (schema.get("tables") or [])}
+    created: list[dict[str, Any]] = []
+    ts = now_iso()
+    prefix = re.sub(r"[^a-zA-Z0-9_]", "_", payload.prefix.strip()).strip("_").lower()
+
+    with get_meta_conn() as conn:
+        for raw_tbl in payload.tables:
+            tbl = str(raw_tbl or "").strip()
+            if not tbl:
+                continue
+            t_meta = schema_map.get(tbl, {})
+            cols = [c["name"] for c in (t_meta.get("columns") or []) if c.get("name")]
+            base_code = re.sub(r"[^a-zA-Z0-9_]", "_", f"{prefix}_{tbl}" if prefix else tbl).strip("_").lower()
+            if not base_code or base_code[0].isdigit():
+                base_code = f"ds_{base_code}"
+            base_code = base_code[:56]
+            code = base_code
+            seq = 2
+            while code in existing_codes:
+                code = f"{base_code[:50]}_{seq}"
+                seq += 1
+            existing_codes.add(code)
+
+            if src_type in ("mongodb", "redis", "milvus", "efile", "excel"):
+                ds_kind = src_type if src_type in ("mongodb", "redis", "milvus", "efile", "excel") else "sql"
+                q_text = tbl if ds_kind in ("efile", "excel") else (f'{{"collection": "{tbl}", "limit": 500}}' if ds_kind == "mongodb" else tbl)
+            else:
+                ds_kind = "sql"
+                safe_q_tbl = f'"{tbl}"' if re.search(r"[^a-zA-Z0-9_]", tbl) else tbl
+                q_text = f"SELECT * FROM {safe_q_tbl}"
+
+            rt_cfg = normalize_realtime_cfg({"enabled": True, "mode": "event", "interval_sec": 5, "source_tables": [tbl]}, q_text)
+            cfg_obj = {"cacheTtl": max(0, int(payload.cache_ttl or 0))}
+            cur = conn.execute(
+                """
+                INSERT INTO datasets (
+                    datasource_id, name, code, type, query_text, params_json, fields_json,
+                    config_json, realtime_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
+                """,
+                (
+                    ds_id, tbl, code, ds_kind, q_text,
+                    json.dumps(cols, ensure_ascii=False),
+                    json.dumps(cfg_obj, ensure_ascii=False),
+                    json.dumps(rt_cfg, ensure_ascii=False),
+                    ts, ts,
+                ),
+            )
+            row = conn.execute("SELECT * FROM datasets WHERE id = ?", (cur.lastrowid,)).fetchone()
+            created.append(_serialize_dataset(row))
+
+    return {"ok": True, "count": len(created), "datasets": created}
 
 
 # ======================== 数据集与文件上传 API ========================
@@ -1107,46 +1219,53 @@ def list_datasets() -> list[dict[str, Any]]:
 @router.post("/datasets")
 def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
     ts = now_iso()
+    rt_cfg = normalize_realtime_cfg(payload.realtime, payload.query_text)
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
                 """
                 INSERT INTO datasets (
                     datasource_id, name, code, type, query_text, params_json, fields_json,
-                    config_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    config_json, realtime_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload.datasource_id, payload.name, payload.code, payload.type, payload.query_text,
                     json.dumps(payload.params, ensure_ascii=False),
                     json.dumps(payload.fields, ensure_ascii=False),
-                    json.dumps(payload.config, ensure_ascii=False), ts, ts,
+                    json.dumps(payload.config, ensure_ascii=False),
+                    json.dumps(rt_cfg, ensure_ascii=False),
+                    ts, ts,
                 ),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail=f"数据集编码 '{payload.code}' 已存在") from exc
         row = conn.execute("SELECT * FROM datasets WHERE id = ?", (cur.lastrowid,)).fetchone()
     query_cache.invalidate_prefix(f"ds:{payload.code}")
+    realtime_hub.publish_datasets([payload.code], reason="dataset_saved")
     return _serialize_dataset(row)
 
 
 @router.put("/datasets/{dataset_id}")
 def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
     ts = now_iso()
+    rt_cfg = normalize_realtime_cfg(payload.realtime, payload.query_text)
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
                 """
                 UPDATE datasets
                 SET datasource_id = ?, name = ?, code = ?, type = ?, query_text = ?,
-                    params_json = ?, fields_json = ?, config_json = ?, updated_at = ?
+                    params_json = ?, fields_json = ?, config_json = ?, realtime_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
                     payload.datasource_id, payload.name, payload.code, payload.type, payload.query_text,
                     json.dumps(payload.params, ensure_ascii=False),
                     json.dumps(payload.fields, ensure_ascii=False),
-                    json.dumps(payload.config, ensure_ascii=False), ts, dataset_id,
+                    json.dumps(payload.config, ensure_ascii=False),
+                    json.dumps(rt_cfg, ensure_ascii=False),
+                    ts, dataset_id,
                 ),
             )
         except sqlite3.IntegrityError as exc:
@@ -1155,7 +1274,21 @@ def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail="数据集不存在")
         row = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
     query_cache.invalidate_prefix(f"ds:{payload.code}")
+    realtime_hub.publish_datasets([payload.code], reason="dataset_saved")
     return _serialize_dataset(row)
+
+
+@router.get("/datasets/{code}/usage")
+def get_dataset_usage_endpoint(code: str) -> dict[str, Any]:
+    return find_dataset_usage(code)
+
+
+@router.post("/templates/{target_type}/{target_id}/rebind-dataset")
+def rebind_template_dataset_endpoint(target_type: str, target_id: int, payload: RebindDatasetPayload) -> dict[str, Any]:
+    try:
+        return rebind_template_dataset(target_type, target_id, payload.from_code.strip(), payload.to_code.strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete("/datasets/{dataset_id}")
@@ -2070,3 +2203,72 @@ def verify_share_password(token: str, payload: ShareVerifyPayload) -> dict[str, 
         "ok": True, "target_type": row["target_type"], "target_id": row["target_id"],
         "title": row["title"], "watermark_text": row["watermark_text"],
     }
+
+
+# ======================== 实时变更广播 (SSE) 与 Webhook 通知 API ========================
+
+
+@router.get("/realtime/stream")
+async def realtime_sse_stream(
+    datasets: str = Query("", description="逗号分隔的订阅数据集编码列表"),
+    once: int = Query(0, description="设为1时发送初始帧后即结束，便于诊断测试"),
+) -> StreamingResponse:
+    codes = {c.strip() for c in datasets.split(",") if c.strip()} or {"*"}
+
+    async def event_gen():
+        sub_id, queue = realtime_hub.subscribe(codes)
+        try:
+            init_payload = json.dumps(
+                {"event": "connected", "sub_id": sub_id, "datasets": sorted(codes), "ts": now_iso()},
+                ensure_ascii=False,
+            )
+            yield f"event: connected\ndata: {init_payload}\n\n"
+            if once:
+                return
+            while True:
+                try:
+                    evt = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    yield f"event: dataset_updated\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield f": ping {now_iso()}\n\n"
+        finally:
+            realtime_hub.unsubscribe(sub_id)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/realtime/notify")
+def realtime_webhook_notify(
+    payload: RealtimeNotifyPayload,
+    x_webhook_token: str | None = Header(default=None),
+) -> dict[str, Any]:
+    expected_tok = os.getenv("REPORT_WEBHOOK_TOKEN", "").strip()
+    if expected_tok and x_webhook_token != expected_tok:
+        raise HTTPException(status_code=403, detail="Webhook 鉴权令牌无效")
+
+    notified: list[str] = []
+    delivered = 0
+    if payload.dataset_codes:
+        notified.extend([c.strip() for c in payload.dataset_codes if c.strip()])
+        delivered += realtime_hub.publish_datasets(notified, reason=payload.reason or "webhook")
+    if payload.table:
+        matched = realtime_hub.publish_by_table(
+            payload.table, datasource_id=payload.datasource_id, reason=payload.reason or "webhook"
+        )
+        for m in matched:
+            if m not in notified:
+                notified.append(m)
+    return {"ok": True, "notified": notified, "delivered": delivered, "ts": now_iso()}
+
+
+@router.get("/realtime/stats")
+def realtime_stats() -> dict[str, Any]:
+    return realtime_hub.stats()

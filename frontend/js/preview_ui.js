@@ -33,6 +33,14 @@ export class PreviewUI {
     this.afSort = null; // { col, dir: "asc" | "desc" }
     this._refreshTimer = null;
     this._carouselTimer = null;
+    this._sseSource = null;
+    this._rtMode = "sse"; // sse | 5 | 15 | 30 | off
+    this._rtSubsKey = "";
+    this._rtLastSync = "";
+    this._rtStale = false;
+    this._rtPollTimer = null;
+    this._rtReconnectTimer = null;
+    this._rtBusy = false;
   }
 
   _closeAutoFilterPopover() {
@@ -42,6 +50,13 @@ export class PreviewUI {
   stopTimers() {
     if (this._refreshTimer) { clearInterval(this._refreshTimer); this._refreshTimer = null; }
     if (this._carouselTimer) { clearInterval(this._carouselTimer); this._carouselTimer = null; }
+    if (this._rtPollTimer) { clearInterval(this._rtPollTimer); this._rtPollTimer = null; }
+    if (this._rtReconnectTimer) { clearTimeout(this._rtReconnectTimer); this._rtReconnectTimer = null; }
+    if (this._sseSource) {
+      try { this._sseSource.close(); } catch { /* ignore */ }
+      this._sseSource = null;
+    }
+    this._rtSubsKey = "";
   }
 
   async openReport(reportId, draftConfig = null, initialParams = {}, shareWatermark = "", opts = {}) {
@@ -335,6 +350,7 @@ export class PreviewUI {
     const hasAfActive = this.afFilters.size > 0 || Boolean(this.afSort);
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
+      ${this._renderRealtimeControlHtml()}
       ${hasWriteback ? `<button class="btn" id="btnAddFillRow">+新增行</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
       <button class="btn ${this.autoFilterEnabled ? "btn-active" : ""}" id="btnPrevAutoFilter" title="开启 / 关闭表头交互筛选与排序">筛选${hasAfActive ? " ●" : ""}</button>
       ${hasAfActive ? `<button class="btn btn-ghost" id="btnPrevClearFilter" title="清除全部筛选与排序">清筛选</button>` : ""}
@@ -348,6 +364,8 @@ export class PreviewUI {
       ${!isShare ? `<button class="btn" id="btnPrevShare">${t("act.share")}</button>` : ""}
       <button class="btn btn-primary" id="btnPrintReport">${t("act.print")}</button>
     `;
+    this._bindRealtimeControl();
+    this._syncRealtimeSubscription();
 
     const doExport = async (fmt, ext) => {
       try {
@@ -684,7 +702,7 @@ export class PreviewUI {
             const sym = isSrt ? (this.afSort.dir === "asc" ? "▲" : "▼") : (isFlt ? "⧩" : "▾");
             inner += `<button type="button" class="af-th-btn no-print ${isFlt || isSrt ? "is-active" : ""}" data-af-col="${col}" title="筛选 / 排序">${sym}</button>`;
           }
-          tds += `<td${clsAttr}${drillAttr}${cmtTitleAttr}${spanAttrs} style="${css.join(";")}">${inner}</td>`;
+          tds += `<td data-r="${row}" data-c="${col}"${clsAttr}${drillAttr}${cmtTitleAttr}${spanAttrs} style="${css.join(";")}">${inner}</td>`;
         }
       }
       if (hasWriteback && !isShare) {
@@ -919,12 +937,15 @@ export class PreviewUI {
     const isShare = document.body.classList.contains("share-mode");
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
+      ${this._renderRealtimeControlHtml()}
       <button class="btn" id="btnBiPrevRefresh">${t("act.refresh")}</button>
       <button class="btn" id="btnBiPrevPng">${t("act.exportFullPng")}</button>
       ${!isShare ? `<button class="btn" id="btnBiPrevShare">${t("act.share")}</button>` : ""}
       <button class="btn" id="btnBiPrevFs">${t("act.fullscreen")}</button>
       <button class="btn btn-primary" id="btnBiPrevPrint">${t("act.print")}</button>
     `;
+    this._bindRealtimeControl();
+    this._syncRealtimeSubscription();
     document.getElementById("btnBiPrevRefresh").addEventListener("click", () => this.runDashboard());
     document.getElementById("btnBiPrevPng").addEventListener("click", () => {
       const cEl = document.getElementById("previewBiCanvas");
@@ -990,6 +1011,7 @@ export class PreviewUI {
       }
       await this.runDashboard();
     };
+    this._dashboardLinkHandler = linkHandler;
 
     (activePage.widgets || [])
       .filter((w) => w.visible !== false)
@@ -1073,6 +1095,7 @@ export class PreviewUI {
     const isShare = document.body.classList.contains("share-mode");
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
+      ${this._renderRealtimeControlHtml()}
       <button class="btn btn-primary" id="btnExpDocx">DOCX</button>
       <button class="btn" id="btnExpWps">WPS</button>
       <button class="btn" id="btnExpDoc">DOC</button>
@@ -1081,6 +1104,8 @@ export class PreviewUI {
       ${!isShare ? `<button class="btn" id="btnPrevDocShare">${t("act.share")}</button>` : ""}
       <button class="btn" id="btnPrintDoc">${t("act.print")}</button>
     `;
+    this._bindRealtimeControl();
+    this._syncRealtimeSubscription();
 
     const doExport = async (fmt) => {
       try {
@@ -1562,5 +1587,227 @@ export class PreviewUI {
         renderBiWidget(host, widget, { [dsCode]: { fields: blk.fields || Object.keys(rows[0] || {}), rows } }, {});
       });
     });
+  }
+
+  /** 收集当前运行预览页面所绑定的全部数据集编码（空时回退通配 *） */
+  _collectActiveDatasetCodes() {
+    const out = new Set();
+    const scanText = (txt) => {
+      if (typeof txt !== "string") return;
+      const re = /#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\.|(?:\(|\}))/g;
+      let m;
+      while ((m = re.exec(txt)) !== null) {
+        if (!m[1].startsWith("_")) out.add(m[1]);
+      }
+    };
+    if (this.mode === "dashboard" && this.dashboard?.config) {
+      const cfg = this.dashboard.config;
+      (cfg.widgets || []).forEach((w) => { if (w.dataConfig?.datasetCode) out.add(w.dataConfig.datasetCode); });
+      (cfg.pages || []).forEach((pg) => (pg.widgets || []).forEach((w) => { if (w.dataConfig?.datasetCode) out.add(w.dataConfig.datasetCode); }));
+      Object.keys(this.dashboardData || {}).forEach((k) => { if (k && k !== "__mock__") out.add(k); });
+    } else if (this.mode === "report") {
+      const cfg = this.draftConfig || {};
+      (cfg.datasetCodes || []).forEach((c) => out.add(c));
+      (cfg.sheets || []).forEach((sh) => {
+        Object.values(sh.cells || {}).forEach((cell) => scanText(cell?.value));
+        (sh.charts || []).forEach((ch) => { if (ch.datasetCode) out.add(ch.datasetCode); });
+      });
+      ((this.renderedReport?.sheets) || []).forEach((sh) => {
+        (sh.charts || []).forEach((ch) => { if (ch.datasetCode) out.add(ch.datasetCode); });
+        Object.values(sh.cells || {}).forEach((cell) => { if (cell?.editable?.datasetCode) out.add(cell.editable.datasetCode); });
+      });
+    } else if (this.mode === "document" && this.renderedDoc) {
+      const blocks = this.draftConfig?.blocks || this.renderedDoc.blocks || [];
+      blocks.forEach((b) => {
+        if (b.datasetCode) out.add(b.datasetCode);
+        scanText(b.text);
+        scanText(b.expr);
+        (b.items || []).forEach((it) => scanText(it?.expr));
+      });
+    }
+    return out.size ? [...out].sort() : ["*"];
+  }
+
+  /** 生成紧凑实时连接状态胶囊（含 SSE/轮询周期切换与时间戳） */
+  _renderRealtimeControlHtml() {
+    const isOff = this._rtMode === "off";
+    const cls = isOff ? "is-paused" : (this._rtStale ? "is-stale" : "");
+    const statusTxt = this._rtStale
+      ? "库已更新·点击同步"
+      : isOff
+      ? "已暂停"
+      : (this._rtLastSync ? `实时 ${this._rtLastSync}` : "实时");
+    return `
+      <span class="rt-status-pill ${cls}" id="rtStatusPill" title="数据库实时变更通道">
+        <span class="rt-dot"></span>
+        <span class="mono" id="rtSyncText">${statusTxt}</span>
+        <select class="ctrl-select" id="selPreviewRtMode" style="height:18px;border:none;background:transparent;padding:0 2px;font-size:11px;width:62px;" title="切换实时更新策略">
+          <option value="sse" ${this._rtMode === "sse" ? "selected" : ""}>实时</option>
+          <option value="5" ${this._rtMode === "5" ? "selected" : ""}>5s</option>
+          <option value="15" ${this._rtMode === "15" ? "selected" : ""}>15s</option>
+          <option value="30" ${this._rtMode === "30" ? "selected" : ""}>30s</option>
+          <option value="off" ${this._rtMode === "off" ? "selected" : ""}>暂停</option>
+        </select>
+      </span>`;
+  }
+
+  _bindRealtimeControl() {
+    const sel = document.getElementById("selPreviewRtMode");
+    if (sel) {
+      sel.onchange = () => {
+        this._rtMode = sel.value || "sse";
+        this._rtStale = false;
+        this._syncRealtimeSubscription();
+        const pill = document.getElementById("rtStatusPill");
+        pill?.classList.toggle("is-paused", this._rtMode === "off");
+        const txt = document.getElementById("rtSyncText");
+        if (txt) txt.textContent = this._rtMode === "off" ? "已暂停" : (this._rtLastSync ? `实时 ${this._rtLastSync}` : "实时");
+      };
+    }
+    document.getElementById("rtStatusPill")?.addEventListener("click", (e) => {
+      if (e.target.tagName === "SELECT" || !this._rtStale) return;
+      this._rtStale = false;
+      this._handleRealtimeDatasetUpdate("*");
+    });
+  }
+
+  /** 建立或复用单一 SSE 连接，并在切换为秒级轮询时平滑切换定时器 */
+  _syncRealtimeSubscription() {
+    const panel = document.getElementById("view-preview");
+    const isShare = document.body.classList.contains("share-mode");
+    const visible = Boolean((panel && panel.classList.contains("active")) || isShare);
+    if (!visible || this._rtMode === "off") {
+      if (this._sseSource) { try { this._sseSource.close(); } catch { /* ignore */ } this._sseSource = null; }
+      if (this._rtPollTimer) { clearInterval(this._rtPollTimer); this._rtPollTimer = null; }
+      this._rtSubsKey = "";
+      return;
+    }
+
+    if (/^\d+$/.test(this._rtMode)) {
+      if (this._sseSource) { try { this._sseSource.close(); } catch { /* ignore */ } this._sseSource = null; }
+      this._rtSubsKey = "";
+      if (this._rtPollTimer) clearInterval(this._rtPollTimer);
+      const ms = Math.max(2000, Number(this._rtMode) * 1000);
+      this._rtPollTimer = setInterval(() => this._handleRealtimeDatasetUpdate("*"), ms);
+      return;
+    }
+
+    if (this._rtPollTimer) { clearInterval(this._rtPollTimer); this._rtPollTimer = null; }
+    const codes = this._collectActiveDatasetCodes();
+    const key = `${this.mode}:${this.targetId}:${codes.join(",")}`;
+    if (this._sseSource && this._rtSubsKey === key && this._sseSource.readyState !== 2) return;
+    if (this._sseSource) { try { this._sseSource.close(); } catch { /* ignore */ } this._sseSource = null; }
+
+    this._rtSubsKey = key;
+    const url = `/api/realtime/stream?datasets=${encodeURIComponent(codes.join(","))}`;
+    try {
+      const es = new EventSource(url);
+      this._sseSource = es;
+      es.addEventListener("connected", () => {
+        const nowStr = new Date().toLocaleTimeString([], { hour12: false });
+        this._rtLastSync = nowStr;
+        const txt = document.getElementById("rtSyncText");
+        if (txt && !this._rtStale) txt.textContent = `实时 ${nowStr}`;
+      });
+      es.addEventListener("dataset_updated", (ev) => {
+        try {
+          const data = JSON.parse(ev.data || "{}");
+          this._handleRealtimeDatasetUpdate(data.dataset_code || "*");
+        } catch {
+          this._handleRealtimeDatasetUpdate("*");
+        }
+      });
+      es.onerror = () => {
+        if (this._sseSource !== es) return;
+        try { es.close(); } catch { /* ignore */ }
+        this._sseSource = null;
+        this._rtSubsKey = "";
+        if (this._rtReconnectTimer) clearTimeout(this._rtReconnectTimer);
+        this._rtReconnectTimer = setTimeout(() => {
+          if (this._rtMode === "sse") this._syncRealtimeSubscription();
+        }, 4000);
+      };
+    } catch { /* ignore */ }
+  }
+
+  /** 收到数据集变更事件后按运行态类型执行局部无闪烁增量刷新 */
+  async _handleRealtimeDatasetUpdate(datasetCode = "*") {
+    if (this._rtBusy) return;
+    const panel = document.getElementById("view-preview");
+    const isShare = document.body.classList.contains("share-mode");
+    if (!((panel && panel.classList.contains("active")) || isShare)) {
+      this.stopTimers();
+      return;
+    }
+    this._rtBusy = true;
+    const nowStr = new Date().toLocaleTimeString([], { hour12: false });
+    try {
+      if (this.mode === "dashboard" && this.dashboard) {
+        const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config);
+        this.dashboardData = res.datasets || this.dashboardData;
+        const cfg = this.dashboard.config || {};
+        const pages = Array.isArray(cfg.pages) && cfg.pages.length ? cfg.pages : [{ name: "主屏", widgets: cfg.widgets || [] }];
+        const activePage = pages[this.biPageIdx] || pages[0];
+        const canvas = document.getElementById("previewBiCanvas");
+        if (canvas) {
+          (activePage.widgets || []).forEach((w) => {
+            const ds = w.dataConfig?.datasetCode || "";
+            if (datasetCode !== "*" && ds !== datasetCode) return;
+            const tbody = canvas.querySelector(`.bi-widget[data-wid="${w.id}"] .bi-widget-body`);
+            if (tbody) renderBiWidget(tbody, w, this.dashboardData, { linkParams: this.linkParams, onLinkClick: this._dashboardLinkHandler });
+          });
+        }
+      } else if (this.mode === "report" && this.renderedReport) {
+        if (this.dirtyFillMap.size > 0) {
+          this._rtStale = true;
+          const pill = document.getElementById("rtStatusPill");
+          pill?.classList.add("is-stale");
+          const txt = document.getElementById("rtSyncText");
+          if (txt) txt.textContent = "库已更新·点击同步";
+          return;
+        }
+        const box = document.getElementById("previewContainer");
+        const prevScrollTop = box ? box.scrollTop : 0;
+        const prevScrollLeft = box ? box.scrollLeft : 0;
+        const nextRendered = await api.renderReport(this.targetId, this.runtimeParams, this.draftConfig);
+        const oldSheet = (this.renderedReport.sheets || [])[this.activeSheetIdx];
+        const newSheet = (nextRendered.sheets || [])[this.activeSheetIdx];
+        this.renderedReport = nextRendered;
+        if (oldSheet && newSheet && oldSheet.rows === newSheet.rows && oldSheet.cols === newSheet.cols) {
+          let patched = 0;
+          Object.entries(newSheet.cells || {}).forEach(([k, nCell]) => {
+            const oCell = (oldSheet.cells || {})[k];
+            const nDisp = String(nCell.display ?? "");
+            if (oCell && String(oCell.display ?? "") === nDisp) return;
+            const [r, c] = k.split(",");
+            const td = box?.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
+            if (td && !td.querySelector("input,select")) {
+              td.textContent = nDisp;
+              td.classList.remove("cell-live-flash");
+              void td.offsetWidth;
+              td.classList.add("cell-live-flash");
+              patched++;
+            }
+          });
+          if (patched === 0) this.renderReportView();
+        } else {
+          this.renderReportView();
+        }
+        if (box) { box.scrollTop = prevScrollTop; box.scrollLeft = prevScrollLeft; }
+      } else if (this.mode === "document" && this.renderedDoc) {
+        const box = document.getElementById("previewContainer");
+        const prevScrollTop = box ? box.scrollTop : 0;
+        this.renderedDoc = await api.renderDocument(this.targetId, this.runtimeParams, this.draftConfig);
+        this.renderDocumentView();
+        if (box) box.scrollTop = prevScrollTop;
+      }
+      this._rtStale = false;
+      this._rtLastSync = nowStr;
+      document.getElementById("rtStatusPill")?.classList.remove("is-stale");
+      const txt = document.getElementById("rtSyncText");
+      if (txt) txt.textContent = `实时 ${nowStr}`;
+    } catch { /* ignore transient refresh errors */ } finally {
+      this._rtBusy = false;
+    }
   }
 }

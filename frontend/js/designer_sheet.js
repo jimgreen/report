@@ -4939,17 +4939,25 @@ export class SheetDesigner {
   renderDatasetTree() {
     const box = document.getElementById("rptDatasetTree");
     const datasets = this.ctx.getDatasets();
+    const topActionsHtml = `
+      <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-xs btn-primary" id="btnRptQuickImportTbl" title="从数据源勾表直接生成数据集">+ 引表</button>
+        <button type="button" class="btn btn-xs" id="btnRptRebindDs" title="一键切换当前表单绑定的数据集">换源</button>
+        <button type="button" class="btn btn-xs ${this.liveDataPreviewMode ? "btn-active" : ""}" id="btnRptLiveDataToggle" title="设计态显示真实库数据预览">真数据</button>
+      </div>`;
     if (!datasets.length) {
-      box.innerHTML = `<div class="empty-cell">${t("msg.noData")}</div>`;
+      box.innerHTML = `${topActionsHtml}<div class="empty-cell">${t("msg.noData")}</div>`;
+      this._bindDatasetTreeTopBar(box);
       return;
     }
-    box.innerHTML = datasets
+    box.innerHTML = topActionsHtml + datasets
       .map(
         (ds) => `
       <div class="tree-group">
-        <div class="tree-group-head">
-          <span title="${ds.name}">${ds.name}</span>
-          <span class="mono" style="font-size:10.5px;color:var(--accent);">${ds.code}</span>
+        <div class="tree-group-head" style="gap:4px;">
+          <span title="${ds.name} (${ds.code})" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ds.name}</span>
+          <button type="button" class="mini-tag" data-ds-stamp="detail" data-ds-code="${ds.code}" title="从当前选格一键铺生成表头+明细扩展+合计">明细</button>
+          <button type="button" class="mini-tag" data-ds-stamp="group" data-ds-code="${ds.code}" title="从当前选格生成分组汇总表">分组</button>
         </div>
         <div class="tree-fields">
           ${(ds.fields || [])
@@ -4973,6 +4981,15 @@ export class SheetDesigner {
       )
       .join("");
 
+    this._bindDatasetTreeTopBar(box);
+
+    box.querySelectorAll("[data-ds-stamp]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._stampDatasetTable(btn.dataset.dsCode, btn.dataset.dsStamp);
+      });
+    });
+
     box.querySelectorAll(".field-chip").forEach((chip) => {
       const code = chip.dataset.code;
       const field = chip.dataset.field;
@@ -4990,6 +5007,22 @@ export class SheetDesigner {
         this.renderGrid();
         this.syncSelectionUI();
       });
+    });
+  }
+
+  _bindDatasetTreeTopBar(box) {
+    box.querySelector("#btnRptQuickImportTbl")?.addEventListener("click", () => {
+      this.ctx.onQuickImportTable?.();
+    });
+    box.querySelector("#btnRptRebindDs")?.addEventListener("click", () => {
+      if (!this.report?.id) return;
+      const used = [...(this.report.config?.datasetCodes || [])];
+      this.ctx.onRebindDataset?.(this.report.id, used, async () => {
+        await this.loadReport(this.report.id);
+      });
+    });
+    box.querySelector("#btnRptLiveDataToggle")?.addEventListener("click", () => {
+      this._toggleLiveDataPreview();
     });
   }
 
@@ -6699,6 +6732,13 @@ export class SheetDesigner {
 
         const valStr = String(cell.value ?? "");
         let dispStr = valStr;
+        if (!this.showFormulasMode && this.liveDataPreviewMode && valStr.startsWith("#{")) {
+          const m = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.(?:(?:first|group|across)\()?([a-zA-Z_][a-zA-Z0-9_]*)\)?\s*\}$/.exec(valStr.trim());
+          if (m && this._livePreviewRowsCache?.get(m[1])?.length) {
+            const firstRec = this._livePreviewRowsCache.get(m[1])[0];
+            if (firstRec && m[2] in firstRec) dispStr = String(firstRec[m[2]] ?? "");
+          }
+        }
         if (!this.showFormulasMode && this.evalPreviewMode && valStr.startsWith("=")) {
           const evRes = this._evalDesignStaticFormula(valStr);
           if (evRes !== null) dispStr = String(evRes);
@@ -11431,6 +11471,73 @@ export class SheetDesigner {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  /** 从左侧数据集一键铺出「明细表」或「分组汇总表」（含表头、数据扩展行与汇总行） */
+  _stampDatasetTable(dsCode, kind = "detail") {
+    if (!this.sheet) return;
+    const ds = (this.ctx.getDatasets() || []).find((d) => d.code === dsCode);
+    const fields = (ds?.fields || []).slice(0, 12);
+    if (!fields.length) {
+      showToast("该数据集暂无字段，请先运行探测字段", "info");
+      return;
+    }
+    this.snapshot();
+    const { r1, c1 } = this.normSel;
+    if ((this.sheet.rows || 14) < r1 + 4) this.sheet.rows = r1 + 4;
+    if ((this.sheet.cols || 10) < c1 + fields.length) this.sheet.cols = c1 + fields.length;
+    this.sheet.cells = this.sheet.cells || {};
+
+    fields.forEach((f, i) => {
+      const cc = c1 + i;
+      this.sheet.cells[`${r1},${cc}`] = {
+        value: f,
+        style: { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true },
+      };
+      let expr = `#{${dsCode}.${f}}`;
+      if (kind === "group" && i === 0) expr = `#{${dsCode}.group(${f})}`;
+      const isNumHint = /(amount|revenue|target|qty|count|price|rate|total|budget|value|cost|score)/i.test(f);
+      this.sheet.cells[`${r1 + 1},${cc}`] = {
+        value: expr,
+        style: { align: isNumHint ? "right" : "left", border: true },
+      };
+      this.sheet.cells[`${r1 + 2},${cc}`] = {
+        value: i === 0 ? "合计" : (isNumHint ? `=SUM(${colToLetters(cc)}${r1 + 2})` : ""),
+        style: { bold: true, bg: "#F8FAFC", align: isNumHint ? "right" : "center", border: true },
+      };
+    });
+
+    if (!this.report.config.datasetCodes) this.report.config.datasetCodes = [];
+    if (!this.report.config.datasetCodes.includes(dsCode)) this.report.config.datasetCodes.push(dsCode);
+    this.sel = { r1, c1, r2: r1 + 2, c2: c1 + fields.length - 1 };
+    this.renderAll();
+    showToast(`已生成${kind === "group" ? "分组汇总" : "明细"}绑定区 (${fields.length}列)`, "ok");
+  }
+
+  /** 切换设计态「真数据」只读显示预览（不改动 cell.value 原模板表达式） */
+  async _toggleLiveDataPreview() {
+    this.liveDataPreviewMode = !this.liveDataPreviewMode;
+    if (this.liveDataPreviewMode) {
+      this._livePreviewRowsCache = this._livePreviewRowsCache || new Map();
+      const codes = new Set(this.report?.config?.datasetCodes || []);
+      Object.values(this.sheet?.cells || {}).forEach((cell) => {
+        const m = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\./.exec(String(cell?.value || "").trim());
+        if (m) codes.add(m[1]);
+      });
+      await Promise.all(
+        [...codes].map(async (c) => {
+          try {
+            const res = await api.queryDatasetByCode(c, {});
+            this._livePreviewRowsCache.set(c, res.rows || []);
+          } catch { /* ignore */ }
+        })
+      );
+      showToast("已开启设计态真数据预览（双击或公式栏仍为原表达式）", "ok");
+    } else {
+      showToast("已恢复模板公式占位显示", "info");
+    }
+    this.renderDatasetTree();
+    this.renderGrid();
   }
 
   async save() {

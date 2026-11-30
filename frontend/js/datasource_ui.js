@@ -366,32 +366,46 @@ export class DataCenterUI {
     }
 
     const schemaRows = this.schemaTables
-      .map((tbl) => `<tr><td class="mono" style="font-weight:600;">${tbl.name}</td><td><span class="badge badge-accent">${tbl.type}</span></td><td class="mono" style="white-space:normal;">${(tbl.columns || []).map((c) => `${c.name}(${c.type})`).join(", ")}</td></tr>`)
+      .map((tbl) => `<tr>
+        <td style="text-align:center;"><input type="checkbox" class="sch-tbl-chk" value="${esc(tbl.name)}" /></td>
+        <td class="mono" style="font-weight:600;">${esc(tbl.name)}</td>
+        <td><span class="badge badge-accent">${esc(tbl.type)}</span></td>
+        <td class="mono" style="white-space:normal;">${(tbl.columns || []).map((c) => `${c.name}(${c.type})`).join(", ")}</td>
+      </tr>`)
       .join("");
 
     panel.innerHTML = `
       <div class="panel-head">
         <div class="toolbar-inline" style="flex:1;min-width:0;">
-          <input class="ctrl-input" id="srcName" value="${esc(d.name)}" style="width:170px;" />
-          <select class="ctrl-select" id="srcType" style="width:185px;">
+          <input class="ctrl-input" id="srcName" value="${esc(d.name)}" style="width:160px;" />
+          <select class="ctrl-select" id="srcType" style="width:175px;">
             ${this._buildSourceTypeOptions(d.type)}
           </select>
           ${driverBadge}
-          <input class="ctrl-input" id="srcDesc" value="${esc(d.description)}" style="flex:1;min-width:90px;" placeholder="${t("col.desc")}" />
+          <input class="ctrl-input" id="srcDesc" value="${esc(d.description)}" style="flex:1;min-width:80px;" placeholder="${t("col.desc")}" />
         </div>
         <div class="toolbar-inline">
+          ${d.id ? `<button class="btn" id="btnSrcClone" title="克隆此数据源">克隆</button>` : ""}
           <button class="btn" id="btnSrcTest">${t("act.test")}</button>
           <button class="btn btn-primary" id="btnSrcSave">${t("act.save")}</button>
           ${d.id ? `<button class="btn btn-danger" id="btnSrcDel">${t("act.delete")}</button>` : ""}
         </div>
       </div>
       <div class="ds-editor-split">
+        <div class="prop-grid" style="grid-template-columns:76px 1fr auto;align-items:center;margin-bottom:6px;">
+          <label>URI速填</label>
+          <input class="ctrl-input mono" id="srcUriQuickInp" placeholder="mysql://user:pass@host:3306/db · postgresql://... · 本地 .db/.xlsx 路径" />
+          <button type="button" class="btn btn-xs" id="btnSrcParseUri">解析回填</button>
+        </div>
         <div>${cfgFieldHtml}</div>
-        <div class="prop-title" style="margin:2px 0 0 0;">${t("dc.schema")}</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin:6px 0 2px;">
+          <span class="prop-title" style="margin:0;">${t("dc.schema")} (${this.schemaTables.length})</span>
+          ${d.id && this.schemaTables.length ? `<button type="button" class="btn btn-xs btn-primary" id="btnBatchCreateDs">勾选表一键转为数据集</button>` : ""}
+        </div>
         <div class="table-wrap" style="border:1px solid var(--border-subtle);border-radius:4px;">
           <table class="data-table">
-            <thead><tr><th style="width:180px;">Table / Collection</th><th style="width:96px;">${t("col.type")}</th><th>${t("col.field")}</th></tr></thead>
-            <tbody>${schemaRows || `<tr><td colspan="3" class="empty-cell">${t("msg.noData")}</td></tr>`}</tbody>
+            <thead><tr><th style="width:32px;text-align:center;"><input type="checkbox" id="chkSchAll" title="全选" /></th><th style="width:180px;">Table / Collection</th><th style="width:90px;">${t("col.type")}</th><th>${t("col.field")}</th></tr></thead>
+            <tbody>${schemaRows || `<tr><td colspan="4" class="empty-cell">${t("msg.noData")}</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -479,9 +493,56 @@ export class DataCenterUI {
     document.getElementById("btnBrowseDbTree")?.addEventListener("click", openPicker);
     document.getElementById("srcSqlitePath")?.addEventListener("click", openPicker);
     document.getElementById("srcFilePath")?.addEventListener("click", openPicker);
+    document.getElementById("btnSrcParseUri")?.addEventListener("click", async () => {
+      const rawUri = document.getElementById("srcUriQuickInp")?.value.trim();
+      if (!rawUri) { showToast("请先输入连接串或文件路径", "info"); return; }
+      try {
+        const parsed = await api.parseDatasourceUri(rawUri);
+        d.type = parsed.type;
+        if (!d.id && (!d.name || d.name.startsWith("New"))) d.name = parsed.name || d.name;
+        d.config = { ...(parsed.config || {}) };
+        showToast(`已解析为 ${parsed.type.toUpperCase()}`, "ok");
+        this.renderEditor();
+      } catch (err) {
+        showToast(err.message || "连接串解析失败", "danger");
+      }
+    });
+    document.getElementById("btnSrcClone")?.addEventListener("click", () => {
+      syncSourceDraft();
+      this.draft = {
+        type: d.type,
+        name: `${d.name}_副本`,
+        description: d.description || "",
+        config: JSON.parse(JSON.stringify(d.config || {})),
+      };
+      this.selectedId = null;
+      this.schemaTables = [];
+      this.renderEditor();
+      showToast("已复制连接配置，修改后保存为新数据源", "info");
+    });
+    document.getElementById("chkSchAll")?.addEventListener("change", (e) => {
+      const checked = e.target.checked;
+      document.querySelectorAll(".sch-tbl-chk").forEach((c) => { c.checked = checked; });
+    });
+    document.getElementById("btnBatchCreateDs")?.addEventListener("click", async () => {
+      const tables = [...document.querySelectorAll(".sch-tbl-chk:checked")].map((c) => c.value);
+      if (!tables.length) { showToast("请先勾选要转为数据集的表", "info"); return; }
+      try {
+        const res = await api.batchCreateDatasets(d.id, tables, "", 0);
+        showToast(`已一键生成 ${res.count || tables.length} 个数据集`, "ok");
+        await this.ctx.refreshAll();
+        this.render();
+      } catch (err) {
+        showToast(err.message || "批量生成失败", "danger");
+      }
+    });
     document.getElementById("btnSrcTest").addEventListener("click", async () => {
       syncSourceDraft();
-      try { const res = await api.testDatasource({ type: d.type, config: d.config }); showToast(res.message, res.ok ? "ok" : "danger"); } catch (err) { showToast(err.message, "danger"); }
+      try {
+        const res = await api.testDatasource({ type: d.type, config: d.config });
+        showToast(res.message, res.ok ? "ok" : "danger");
+        if (res.ok && d.id) await this.loadSchema(d.id);
+      } catch (err) { showToast(err.message, "danger"); }
     });
     document.getElementById("btnSrcSave").addEventListener("click", async () => {
       syncSourceDraft();
@@ -662,6 +723,9 @@ export class DataCenterUI {
         .join("");
     }
 
+    const rt = (d.realtime = d.realtime || { enabled: true, mode: "event", interval_sec: 5, watermark_sql: "", source_tables: [] });
+    const rtMode = rt.mode || "event";
+
     panel.innerHTML = `
       <div class="panel-head">
         <div class="toolbar-inline" style="flex:1;min-width:0;">
@@ -700,6 +764,20 @@ export class DataCenterUI {
       <div class="ds-editor-split">
         <div id="dsQuickTablesBar" style="display:none;flex-wrap:wrap;gap:4px;align-items:center;"></div>
         <textarea class="ctrl-textarea mono" id="dsQueryText" rows="4" placeholder="${QUERY_TEMPLATES[d.type] || t("dc.sqlPlaceholder")}">${d.query_text || ""}</textarea>
+
+        <div class="toolbar-inline" style="gap:6px;flex-wrap:wrap;padding:5px 8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-subtle);">
+          <span style="font-size:11px;font-weight:600;color:var(--text-secondary);">实时同步</span>
+          <select class="ctrl-select" id="dsRtMode" style="height:24px;width:160px;">
+            <option value="event" ${rtMode === "event" ? "selected" : ""}>仅写回 / Webhook</option>
+            <option value="poll_hash" ${rtMode === "poll_hash" ? "selected" : ""}>按需指纹轮询</option>
+            <option value="poll_watermark" ${rtMode === "poll_watermark" ? "selected" : ""}>按需水线SQL轮询</option>
+            <option value="off" ${rtMode === "off" ? "selected" : ""}>关闭</option>
+          </select>
+          <input type="number" class="ctrl-input mono" id="dsRtInterval" value="${rt.interval_sec || 5}" min="2" max="3600" style="width:58px;height:24px;${rtMode.startsWith("poll_") ? "" : "display:none;"}" title="轮询周期(秒)" />
+          <input class="ctrl-input mono" id="dsRtWatermark" value="${String(rt.watermark_sql || "").replace(/"/g, "&quot;")}" placeholder="水线SQL: SELECT MAX(id), COUNT(1) FROM tbl" style="flex:1;min-width:180px;height:24px;${rtMode === "poll_watermark" ? "" : "display:none;"}" />
+          <button type="button" class="btn btn-xs" id="btnDsCopyWebhook" title="复制 Webhook 推送示例">Webhook</button>
+          <span id="dsUsageBar" style="margin-left:auto;font-size:11px;color:var(--text-secondary);"></span>
+        </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <span class="prop-title" style="margin:0;">${t("dc.params")}</span>
@@ -744,7 +822,42 @@ export class DataCenterUI {
       d.datasource_id = sid ? Number(sid) : null;
       d.query_text = document.getElementById("dsQueryText").value;
       cfg.cacheTtl = Number(document.getElementById("dsCacheTtl").value) || 0;
+      const m = document.getElementById("dsRtMode")?.value || "event";
+      d.realtime = {
+        enabled: m !== "off",
+        mode: m,
+        interval_sec: Math.max(2, Number(document.getElementById("dsRtInterval")?.value) || 5),
+        watermark_sql: (document.getElementById("dsRtWatermark")?.value || "").trim(),
+        source_tables: Array.isArray(rt.source_tables) ? rt.source_tables : [],
+      };
     };
+
+    document.getElementById("dsRtMode")?.addEventListener("change", (e) => {
+      const m = e.target.value;
+      const iv = document.getElementById("dsRtInterval");
+      const wm = document.getElementById("dsRtWatermark");
+      if (iv) iv.style.display = m.startsWith("poll_") ? "" : "none";
+      if (wm) wm.style.display = m === "poll_watermark" ? "" : "none";
+      syncDs();
+    });
+    document.getElementById("btnDsCopyWebhook")?.addEventListener("click", async () => {
+      syncDs();
+      const cmd = `curl -X POST "${window.location.origin}/api/realtime/notify" -H "Content-Type: application/json" -d '{"dataset_codes":["${d.code || "ds_code"}"]}'`;
+      await navigator.clipboard?.writeText(cmd).catch(() => {});
+      showToast("已复制 Webhook 实时通知命令", "ok");
+    });
+    if (d.id && d.code) {
+      api.getDatasetUsage(d.code).then((u) => {
+        const box = document.getElementById("dsUsageBar");
+        if (!box) return;
+        const rN = (u.reports || []).length;
+        const bN = (u.dashboards || []).length;
+        const dN = (u.documents || []).length;
+        const names = [...(u.reports || []), ...(u.dashboards || []), ...(u.documents || [])].map((x) => x.name).join("、");
+        box.textContent = u.total ? `引用: 表单${rN} · 大屏${bN} · 文档${dN}` : "未绑定模板";
+        box.title = names || "尚未被表单/大屏/文档引用";
+      }).catch(() => {});
+    }
 
     const loadQuickTables = async () => {
       const bar = document.getElementById("dsQuickTablesBar");
@@ -916,7 +1029,7 @@ export class DataCenterUI {
     document.getElementById("btnDsSave").addEventListener("click", async () => {
       syncDs();
       try {
-        const payload = { datasource_id: d.datasource_id, name: d.name, code: d.code, type: d.type, query_text: d.query_text, params: d.params || [], fields: d.fields || [], config: cfg };
+        const payload = { datasource_id: d.datasource_id, name: d.name, code: d.code, type: d.type, query_text: d.query_text, params: d.params || [], fields: d.fields || [], config: cfg, realtime: d.realtime };
         const saved = d.id ? await api.updateDataset(d.id, payload) : await api.createDataset(payload);
         this.draft = saved; this.selectedId = saved.id;
         showToast(t("msg.saved"), "ok");

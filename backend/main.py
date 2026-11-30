@@ -16,6 +16,7 @@ from backend.api.routes import router as api_router
 from backend.db import init_meta_db, init_sample_business_db
 from backend.seed import seed_initial_data
 from backend.services.auth_service import ensure_default_users, get_runtime_mode, verify_session
+from backend.services.realtime_service import realtime_hub
 from backend.services.scheduler_service import scheduler_loop
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -33,16 +34,20 @@ def bootstrap_storage() -> None:
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     bootstrap_storage()
     stop_event = asyncio.Event()
+    realtime_hub.set_loop(asyncio.get_running_loop())
     bg_task = asyncio.create_task(scheduler_loop(stop_event))
+    rt_task = asyncio.create_task(realtime_hub.poll_loop(stop_event))
     try:
         yield
     finally:
         stop_event.set()
         bg_task.cancel()
-        try:
-            await bg_task
-        except asyncio.CancelledError:
-            pass
+        rt_task.cancel()
+        for t in (bg_task, rt_task):
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
@@ -52,7 +57,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-_PROD_PUBLIC_POST_SUFFIXES = ("/render", "/export", "/query", "/data", "/preview", "/verify", "/auth/login")
+_PROD_PUBLIC_POST_SUFFIXES = ("/render", "/export", "/query", "/data", "/preview", "/verify", "/auth/login", "/realtime/notify")
 
 
 @app.middleware("http")

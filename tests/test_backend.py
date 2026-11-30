@@ -2327,3 +2327,116 @@ def test_document_mail_merge_and_math_code_export(client: TestClient) -> None:
         first_doc = zf.read(names[0])
         with zipfile.ZipFile(io.BytesIO(first_doc), "r") as dzf:
             assert "word/document.xml" in dzf.namelist()
+
+
+def test_datasource_parse_uri_and_batch_datasets(client: TestClient) -> None:
+    """验证 URI 智能解析与从数据源 Schema 勾选表一键批量生成数据集（默认仅写回/Webhook事件模式）。"""
+    r_mysql = client.post("/api/datasources/parse-uri", json={"uri": "mysql://admin:sec%231@10.0.0.8:3307/sales_db"})
+    assert r_mysql.status_code == 200
+    d_m = r_mysql.json()
+    assert d_m["type"] == "mysql" and d_m["config"]["host"] == "10.0.0.8" and d_m["config"]["port"] == 3307
+    assert d_m["config"]["database"] == "sales_db" and d_m["config"]["password"] == "sec#1"
+
+    r_pg = client.post("/api/datasources/parse-uri", json={"uri": "jdbc:postgresql://pg.internal:5432/analytics"})
+    assert r_pg.status_code == 200
+    assert r_pg.json()["type"] == "postgresql" and r_pg.json()["config"]["database"] == "analytics"
+
+    r_redis = client.post("/api/datasources/parse-uri", json={"uri": "rediss://:pass@127.0.0.1:6380/2"})
+    assert r_redis.status_code == 200
+    assert r_redis.json()["type"] == "redis" and r_redis.json()["config"]["db"] == 2 and r_redis.json()["config"]["ssl"] is True
+
+    srcs = client.get("/api/datasources").json()
+    sqlite_src = next(s for s in srcs if s["type"] == "sqlite")
+    batch_res = client.post(
+        f"/api/datasources/{sqlite_src['id']}/batch-datasets",
+        json={"tables": ["sales_orders", "monthly_kpi"], "prefix": "quick"},
+    )
+    assert batch_res.status_code == 200
+    body = batch_res.json()
+    assert body["count"] == 2
+    for ds in body["datasets"]:
+        assert ds["code"].startswith("quick_")
+        assert ds["realtime"]["mode"] == "event"
+        assert ds["realtime"]["enabled"] is True
+
+
+def test_dataset_usage_and_rebind_template(client: TestClient) -> None:
+    """验证全站模板血缘索引扫描与表单/大屏/文档一键换源并生成版本快照。"""
+    usage = client.get("/api/datasets/kpi_monthly/usage").json()
+    assert usage["total"] >= 1
+    assert len(usage["dashboards"]) >= 1 or len(usage["documents"]) >= 1 or len(usage["reports"]) >= 1
+
+    # 新建备选数据集并测试对新建大屏模板一键换源
+    ds_alt = client.post(
+        "/api/datasets",
+        json={
+            "datasource_id": client.get("/api/datasources").json()[0]["id"],
+            "name": "AltKPI",
+            "code": "kpi_monthly_alt",
+            "type": "sql",
+            "query_text": "SELECT month, revenue, target FROM monthly_kpi",
+            "fields": ["month", "revenue", "target"],
+        },
+    ).json()
+    assert ds_alt["realtime"]["mode"] == "event"
+
+    dash = client.post(
+        "/api/dashboards",
+        json={
+            "name": "RebindDash",
+            "code": "rebind_dash_tmp",
+            "config": {
+                "canvas": {"width": 1280, "height": 720},
+                "pages": [{"id": "p1", "name": "主屏", "widgets": [{"id": "w1", "type": "bar", "dataConfig": {"datasetCode": "kpi_monthly", "xField": "month", "yField": "revenue"}}]}],
+            },
+        },
+    ).json()
+
+    rb = client.post(
+        f"/api/templates/dashboard/{dash['id']}/rebind-dataset",
+        json={"from_code": "kpi_monthly", "to_code": "kpi_monthly_alt"},
+    )
+    assert rb.status_code == 200
+    rb_data = rb.json()
+    assert rb_data["replaced"] == 1
+    assert rb_data["config"]["pages"][0]["widgets"][0]["dataConfig"]["datasetCode"] == "kpi_monthly_alt"
+
+
+def test_realtime_writeback_webhook_and_sse_stream(client: TestClient) -> None:
+    """验证数据写回触发订阅广播、Webhook notify 入口及 SSE 流式端点格式。"""
+    import asyncio
+    import time
+    from backend.services.datasource_service import apply_writeback_updates
+    from backend.services.realtime_service import realtime_hub
+
+    def _pop_evt(queue: Any) -> dict[str, Any]:
+        for _ in range(25):
+            try:
+                return queue.get_nowait()
+            except asyncio.QueueEmpty:
+                time.sleep(0.02)
+        raise AssertionError("未收到预期的实时推送事件")
+
+    sub_id, q = realtime_hub.subscribe({"budget_fill", "kpi_monthly"})
+    try:
+        wb = apply_writeback_updates(
+            table="budget_entries",
+            pk_field="id",
+            changes=[{"pkValue": 1, "field": "budget_amount", "value": 999}],
+        )
+        assert wb["updated"] >= 0
+        evt1 = _pop_evt(q)
+        assert evt1["event"] == "dataset_updated" and evt1["dataset_code"] == "budget_fill"
+
+        wh = client.post("/api/realtime/notify", json={"dataset_codes": ["kpi_monthly"], "reason": "erp_sync"})
+        assert wh.status_code == 200
+        assert wh.json()["ok"] is True and wh.json()["delivered"] >= 1
+        evt2 = _pop_evt(q)
+        assert evt2["dataset_code"] == "kpi_monthly" and evt2["reason"] == "erp_sync"
+    finally:
+        realtime_hub.unsubscribe(sub_id)
+
+    sse_resp = client.get("/api/realtime/stream?datasets=kpi_monthly&once=1")
+    assert sse_resp.status_code == 200
+    assert sse_resp.headers["content-type"].startswith("text/event-stream")
+    assert "event: connected" in sse_resp.text and "kpi_monthly" in sse_resp.text

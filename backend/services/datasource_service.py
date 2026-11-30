@@ -1623,6 +1623,12 @@ def apply_writeback_updates(
         conn.close()
 
     query_cache.invalidate_prefix()
+    try:
+        from backend.services.realtime_service import realtime_hub
+
+        realtime_hub.publish_by_table(table, reason="writeback")
+    except Exception:
+        pass
     return {"updated": updated, "inserted": inserted, "deleted": deleted}
 
 
@@ -1747,6 +1753,12 @@ def import_uploaded_file_as_dataset(
         )
         row = conn.execute("SELECT * FROM datasets WHERE id = ?", (cur.lastrowid,)).fetchone()
     query_cache.invalidate_prefix()
+    try:
+        from backend.services.realtime_service import realtime_hub
+
+        realtime_hub.publish_datasets([code], reason="file_upload")
+    except Exception:
+        pass
     return {
         "id": row["id"],
         "datasource_id": row["datasource_id"],

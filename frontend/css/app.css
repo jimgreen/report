@@ -6176,3 +6176,53 @@ table.excel-grid td.grid-cell.has-formula-error::before {
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
   font-size: 12px;
 }
+/* 三端实时数据同步状态胶囊、表单数值刷新脉冲与大屏/文档绑定芯片 */
+.rt-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.rt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10B981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+}
+.rt-status-pill.is-paused .rt-dot {
+  background: #94A3B8;
+  box-shadow: none;
+}
+.rt-status-pill.is-stale {
+  border-color: #F59E0B;
+  background: #FFFBEB;
+  color: #B45309;
+  cursor: pointer;
+}
+@keyframes cellLivePulse {
+  0% { background-color: rgba(37, 99, 235, 0.28); }
+  100% { background-color: transparent; }
+}
+.cell-live-flash {
+  animation: cellLivePulse 0.9s ease-out;
+}
+.bi-live-badge {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 6;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10B981;
+  opacity: 0.72;
+  pointer-events: auto;
+}

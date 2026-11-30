@@ -603,14 +603,18 @@ export function pickSmartDatasetFields(ds, widgetType = "bar") {
 }
 
 export class DocDesigner {
-  constructor({ onPreview, onSaved, onShare, onVersions, onConfirm, openModal, closeModal }) {
+  constructor({ onPreview, onSaved, onShare, onVersions, onConfirm, onQuickImportTable, onRebindDataset, openModal, closeModal }) {
     this.onPreview = onPreview;
     this.onSaved = onSaved;
     this.onShare = onShare;
     this.onVersions = onVersions;
     this.onConfirm = onConfirm;
+    this.onQuickImportTable = onQuickImportTable;
+    this.onRebindDataset = onRebindDataset;
     this.openModal = openModal;
     this.closeModal = closeModal;
+    this.liveDataPreview = false;
+    this._liveBlockTextMap = new Map();
 
     this.docs = [];
     this.datasets = [];
@@ -6125,7 +6129,7 @@ export class DocDesigner {
 
   async save() {
     if (!this.currentDoc || !this.config) return false;
-    this._flushAllDomEditsToModel();
+    if (!this.liveDataPreview) this._flushAllDomEditsToModel();
     const name = document.getElementById("docNameInput")?.value.trim() || this.currentDoc.name;
     try {
       const updated = await api.updateDocument(this.currentDoc.id, {
@@ -6179,7 +6183,14 @@ export class DocDesigner {
 
     const tree = document.getElementById("docDatasetTree");
     if (tree) {
-      tree.innerHTML = this.datasets
+      const topActions = `
+        <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-xs btn-primary" id="btnDocQuickImportTbl">+ 引表</button>
+          <button type="button" class="btn btn-xs" id="btnDocRebindDs">换源</button>
+          <button type="button" class="btn btn-xs" id="btnDocBindingOverview">绑定总览</button>
+          <button type="button" class="btn btn-xs ${this.liveDataPreview ? "btn-active" : ""}" id="btnDocLiveDataToggle">真数据</button>
+        </div>`;
+      tree.innerHTML = topActions + this.datasets
         .map((ds, dIdx) => {
           const rows = (ds.fields || [])
             .map(
@@ -6188,6 +6199,7 @@ export class DocDesigner {
                 <span class="doc-ds-field-acts">
                   <button type="button" class="doc-mini-chip" data-expr="#{${esc(ds.code)}.sum(${esc(f)})}" title="求和">Σ</button>
                   <button type="button" class="doc-mini-chip" data-expr="#{${esc(ds.code)}.avg(${esc(f)})}" title="均值">μ</button>
+                  <button type="button" class="doc-mini-chip" data-expr="=RMBUPPER(#{${esc(ds.code)}.sum(${esc(f)})})" title="人民币大写">¥</button>
                   <button type="button" class="doc-mini-chip" data-expr="#{${esc(ds.code)}.first(${esc(f)})}" title="首值">1</button>
                 </span>
               </div>`
@@ -6205,6 +6217,21 @@ export class DocDesigner {
           </details>`;
         })
         .join("");
+
+      tree.querySelector("#btnDocQuickImportTbl")?.addEventListener("click", () => this.onQuickImportTable?.());
+      tree.querySelector("#btnDocRebindDs")?.addEventListener("click", () => {
+        if (!this.currentDoc?.id) return;
+        const used = this._collectUsedDatasets();
+        this.onRebindDataset?.(this.currentDoc.id, used, async (res) => {
+          if (res?.config) {
+            this.config = this._normalizeConfig(res.config);
+            this.currentDoc.config = this.config;
+            this.renderAll();
+          }
+        });
+      });
+      tree.querySelector("#btnDocBindingOverview")?.addEventListener("click", () => this._openBindingOverviewModal());
+      tree.querySelector("#btnDocLiveDataToggle")?.addEventListener("click", () => this._toggleDocLiveDataPreview());
 
       tree.onclick = (e) => {
         const btn = e.target.closest("[data-expr]");
@@ -7006,7 +7033,8 @@ export class DocDesigner {
           const cmtCnt = Array.isArray(blk.comments) ? blk.comments.length : 0;
           const cmtAttr = cmtCnt > 0 ? ` data-cmt-cnt="${cmtCnt}" title="含 ${cmtCnt} 条审阅批注（点击审阅窗格查看）"` : "";
           const bmAttr = blk.bookmark ? ` data-bookmark="${esc(blk.bookmark)}"` : "";
-          const contentHtml = blk.html ? blk.html : (blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>");
+          const liveHtml = this.liveDataPreview ? this._liveBlockTextMap?.get(blk.id) : null;
+          const contentHtml = liveHtml ? liveHtml : (blk.html ? blk.html : (blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>"));
           return `<${tag} class="${flowCls}" data-flow="1" data-blk-id="${esc(blk.id)}"${listAttr}${olAttr}${ulAttr}${mlAttr}${emptyAttr}${cmtAttr}${bmAttr} style="${this._textBlockStyleCss(blk)}">${contentHtml}</${tag}>`;
         }
 
@@ -7066,8 +7094,12 @@ export class DocDesigner {
             </div>
           </div>`;
         } else if (blk.type === "kpi") {
+          const liveItems = this.liveDataPreview ? this._liveKpiMap?.get(blk.id) : null;
           const cells = (blk.items || [])
-            .map((it) => `<div class="doc-kpi-cell"><div class="doc-kpi-lbl">${esc(it.label)}</div><div class="doc-kpi-val mono">${esc(it.expr)}</div></div>`)
+            .map((it, kIdx) => {
+              const dispVal = liveItems?.[kIdx]?.value !== undefined ? liveItems[kIdx].value : it.expr;
+              return `<div class="doc-kpi-cell"><div class="doc-kpi-lbl">${esc(it.label)}</div><div class="doc-kpi-val mono">${esc(dispVal)}</div></div>`;
+            })
             .join("");
           inner = `<div class="doc-kpi-row">${cells}</div>`;
         } else if (blk.type === "table") {
@@ -7276,7 +7308,7 @@ export class DocDesigner {
     document.getElementById("btnDocEditFooter")?.classList.toggle("btn-active", this.hfEditMode === "footer");
 
     const zoomCss = this.zoom === 1 ? "" : `transform:scale(${this.zoom});transform-origin:top center;`;
-    const bodyEditableAttr = editingHf || this.locked ? 'contenteditable="false"' : 'contenteditable="true"';
+    const bodyEditableAttr = editingHf || this.locked || this.liveDataPreview ? 'contenteditable="false"' : 'contenteditable="true"';
     const colsN = Number(pg.columns || 1);
     const colsCls = colsN === 3 ? "doc-cols-3" : colsN === 2 ? "doc-cols-2" : "";
     const dirCls = pg.textDirection === "vertical" ? "doc-dir-vertical" : "";
@@ -11770,5 +11802,121 @@ export class DocDesigner {
         showToast(err.message || "邮件合并导出失败", "danger");
       }
     });
+  }
+
+  /** 重新拉取数据源/数据集列表并更新左栏树 */
+  async refreshCatalog() {
+    await this.reloadLists();
+  }
+
+  /** 收集当前文档所引用的全部数据集编码清单 */
+  _collectUsedDatasets() {
+    const out = new Set();
+    const scan = (s) => {
+      if (typeof s !== "string") return;
+      const re = /#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\.|(?:\(|\}))/g;
+      let m;
+      while ((m = re.exec(s)) !== null) {
+        if (!m[1].startsWith("_")) out.add(m[1]);
+      }
+    };
+    (this.config?.blocks || []).forEach((b) => {
+      if (b.datasetCode) out.add(b.datasetCode);
+      scan(b.text);
+      scan(b.expr);
+      (b.items || []).forEach((it) => scan(it?.expr));
+    });
+    return [...out];
+  }
+
+  /** 文档「绑定总览」弹窗：列出所有引用数据块与数据集，支持一键同步刷新或换源 */
+  _openBindingOverviewModal() {
+    if (!this.config || !this.openModal) return;
+    const rows = [];
+    const scanStr = (s) => {
+      const ds = new Set();
+      if (typeof s !== "string") return ds;
+      const re = /#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\.|(?:\(|\}))/g;
+      let m;
+      while ((m = re.exec(s)) !== null) {
+        if (!m[1].startsWith("_")) ds.add(m[1]);
+      }
+      return ds;
+    };
+    (this.config.blocks || []).forEach((b, idx) => {
+      const codes = new Set();
+      if (b.datasetCode) codes.add(b.datasetCode);
+      scanStr(b.text).forEach((c) => codes.add(c));
+      scanStr(b.expr).forEach((c) => codes.add(c));
+      (b.items || []).forEach((it) => scanStr(it?.expr).forEach((c) => codes.add(c)));
+      if (codes.size) {
+        const preview = String(b.title || b.text || b.expr || b.type || "").slice(0, 42);
+        rows.push(`<tr>
+          <td class="mono">#${idx + 1} [${esc(b.type)}]</td>
+          <td class="mono" style="color:var(--accent);font-weight:600;">${esc([...codes].join(", "))}</td>
+          <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(preview)}</td>
+        </tr>`);
+      }
+    });
+    const body = `<div class="table-wrap" style="max-height:280px;border:1px solid var(--border-subtle);">
+      <table class="data-table">
+        <thead><tr><th style="width:110px;">位置</th><th style="width:140px;">数据集</th><th>绑定表达式/标题</th></tr></thead>
+        <tbody>${rows.join("") || `<tr><td colspan="3" class="empty-cell">当前文档暂无数据绑定</td></tr>`}</tbody>
+      </table>
+    </div>`;
+    const foot = `
+      <button type="button" class="btn" id="boRebind">一键换源</button>
+      <button type="button" class="btn btn-primary" id="boLiveRefresh">刷新真数据预览</button>
+      <button type="button" class="btn" id="boClose">关闭</button>`;
+    this.openModal("文档数据绑定总览", body, foot, { wide: true });
+    document.getElementById("boClose")?.addEventListener("click", () => this.closeModal?.());
+    document.getElementById("boRebind")?.addEventListener("click", () => {
+      this.closeModal?.();
+      this.onRebindDataset?.(this.currentDoc?.id, this._collectUsedDatasets(), async (res) => {
+        if (res?.config) {
+          this.config = this._normalizeConfig(res.config);
+          this.currentDoc.config = this.config;
+          this.renderAll();
+        }
+      });
+    });
+    document.getElementById("boLiveRefresh")?.addEventListener("click", async () => {
+      this.closeModal?.();
+      this.liveDataPreview = false;
+      await this._toggleDocLiveDataPreview();
+    });
+  }
+
+  /** 切换设计态文档「真数据」预览（仅展示渲染结果，不覆盖原模板表达式，关停即恢复可编辑） */
+  async _toggleDocLiveDataPreview() {
+    if (!this.currentDoc || !this.config) return;
+    if (this.liveDataPreview) {
+      this.liveDataPreview = false;
+      this._liveBlockTextMap.clear();
+      this._liveKpiMap?.clear();
+      this._renderLeftSidebar();
+      this.renderStage();
+      showToast("已切回文档模板表达式编辑态", "info");
+      return;
+    }
+    this._flushAllDomEditsToModel();
+    try {
+      const rendered = await api.renderDocument(this.currentDoc.id, {}, this.config);
+      this._liveBlockTextMap = new Map();
+      this._liveKpiMap = new Map();
+      (rendered.blocks || []).forEach((rb) => {
+        if (rb.type === "kpi" && Array.isArray(rb.items)) {
+          this._liveKpiMap.set(rb.id, rb.items);
+        } else if (rb.text !== undefined || rb.richHtml) {
+          this._liveBlockTextMap.set(rb.id, rb.richHtml ? rb.richHtml : esc(String(rb.text || "")).replace(/\n/g, "<br>"));
+        }
+      });
+      this.liveDataPreview = true;
+      this._renderLeftSidebar();
+      this.renderStage();
+      showToast("已切换至真数据预览（只读展示，关闭后可继续编辑）", "ok");
+    } catch (err) {
+      showToast(err.message || "真数据预览渲染失败", "danger");
+    }
   }
 }

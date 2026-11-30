@@ -54,13 +54,26 @@ export const api = {
   updateDatasource: (id, data) => request(`/api/datasources/${id}`, { method: "PUT", body: JSON.stringify(data) }),
   deleteDatasource: (id) => request(`/api/datasources/${id}`, { method: "DELETE" }),
   testDatasource: (data) => request("/api/datasources/test", { method: "POST", body: JSON.stringify(data) }),
+  parseDatasourceUri: (uri) => request("/api/datasources/parse-uri", { method: "POST", body: JSON.stringify({ uri }) }),
   datasourceSchema: (id) => request(`/api/datasources/${id}/schema`),
+  batchCreateDatasets: (dsId, tables, prefix = "", cache_ttl = 0) =>
+    request(`/api/datasources/${dsId}/batch-datasets`, {
+      method: "POST",
+      body: JSON.stringify({ tables, prefix, cache_ttl }),
+    }),
 
   // 数据集与文件上传
   listDatasets: () => request("/api/datasets"),
   createDataset: (data) => request("/api/datasets", { method: "POST", body: JSON.stringify(data) }),
   updateDataset: (id, data) => request(`/api/datasets/${id}`, { method: "PUT", body: JSON.stringify(data) }),
   deleteDataset: (id) => request(`/api/datasets/${id}`, { method: "DELETE" }),
+  getDatasetUsage: (code) => request(`/api/datasets/${encodeURIComponent(code)}/usage`),
+  rebindTemplateDataset: (targetType, targetId, from_code, to_code) =>
+    request(`/api/templates/${targetType}/${targetId}/rebind-dataset`, {
+      method: "POST",
+      body: JSON.stringify({ from_code, to_code }),
+    }),
+  notifyRealtime: (payload) => request("/api/realtime/notify", { method: "POST", body: JSON.stringify(payload) }),
   previewDataset: (data) => request("/api/datasets/preview", { method: "POST", body: JSON.stringify(data) }),
   queryDatasetByCode: (code, params = {}) =>
     request(`/api/datasets/code/${encodeURIComponent(code)}/query`, {
@@ -509,6 +522,144 @@ export function openExternalResourceModal(opts = {}) {
       const h = Math.max(120, Number(mask.querySelector("#erIframeH")?.value || 320));
       close();
       onConfirm?.({ kind: "iframe", url: u, title: titleVal || "外部网页", width: 0, height: h, layoutMode });
+    }
+  };
+}
+
+/** 三端设计器通用「快速引表生成数据集」弹窗（选数据源 → 勾表 → 自动注册数据集） */
+export async function openQuickImportTableModal({ onCreated }) {
+  let sources = [];
+  try {
+    sources = await api.listDatasources();
+  } catch (err) {
+    showToast(err.message || "加载数据源失败", "danger");
+    return;
+  }
+  if (!sources.length) {
+    showToast("暂无数据源，请先在数据中心新建", "info");
+    return;
+  }
+  document.getElementById("quickImpTblModal")?.remove();
+  const mask = document.createElement("div");
+  mask.id = "quickImpTblModal";
+  mask.className = "modal-backdrop open";
+  const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  mask.innerHTML = `
+    <div class="modal-card" style="width:520px;max-width:95vw;">
+      <div class="modal-head">
+        <h3>从数据源快速引入数据表</h3>
+        <button type="button" class="btn btn-xs btn-ghost" id="qiClose">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="prop-grid" style="grid-template-columns:64px 1fr 64px 100px;gap:6px;align-items:center;">
+          <label>数据源</label>
+          <select class="ctrl-select" id="qiSrcSel">${sources.map((s) => `<option value="${s.id}">${esc(s.name)} (${esc(s.type)})</option>`).join("")}</select>
+          <label>前缀</label>
+          <input class="ctrl-input mono" id="qiPrefix" placeholder="可选" />
+        </div>
+        <div id="qiTblList" style="max-height:240px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;padding:6px;">
+          <div style="font-size:12px;color:var(--text-tertiary);">正在读取表结构...</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-xs" id="qiCancel">取消</button>
+        <button type="button" class="btn btn-xs btn-primary" id="qiOk">生成数据集</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  const close = () => mask.remove();
+  mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+  mask.querySelector("#qiClose").onclick = close;
+  mask.querySelector("#qiCancel").onclick = close;
+
+  const listEl = mask.querySelector("#qiTblList");
+  const loadTables = async (dsId) => {
+    listEl.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary);">读取中...</div>`;
+    try {
+      const res = await api.datasourceSchema(Number(dsId));
+      const tbls = res.tables || [];
+      if (!tbls.length) {
+        listEl.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary);">—</div>`;
+        return;
+      }
+      listEl.innerHTML = tbls.map((tb, idx) => `
+        <label style="display:flex;align-items:center;gap:8px;padding:4px 6px;border-bottom:1px solid var(--border-subtle);cursor:pointer;font-size:12px;">
+          <input type="checkbox" class="qi-tbl-chk" value="${esc(tb.name)}" ${idx === 0 ? "checked" : ""} />
+          <span class="mono" style="font-weight:600;">${esc(tb.name)}</span>
+          <span style="flex:1;font-size:11px;color:var(--text-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${(tb.columns || []).map((c) => c.name).join(", ")}</span>
+        </label>`).join("");
+    } catch (err) {
+      listEl.innerHTML = `<div style="color:var(--danger);font-size:12px;">${esc(err.message)}</div>`;
+    }
+  };
+  const srcSel = mask.querySelector("#qiSrcSel");
+  srcSel.onchange = () => loadTables(srcSel.value);
+  loadTables(srcSel.value);
+
+  mask.querySelector("#qiOk").onclick = async () => {
+    const tables = [...mask.querySelectorAll(".qi-tbl-chk:checked")].map((c) => c.value);
+    if (!tables.length) { showToast("请至少选择 1 张表", "info"); return; }
+    const prefix = mask.querySelector("#qiPrefix").value.trim();
+    try {
+      const res = await api.batchCreateDatasets(Number(srcSel.value), tables, prefix, 0);
+      showToast(`已生成 ${res.count || tables.length} 个数据集`, "ok");
+      close();
+      await onCreated?.(res.datasets || []);
+    } catch (err) {
+      showToast(err.message || "生成失败", "danger");
+    }
+  };
+}
+
+/** 三端模板「一键换源」弹窗（将模板内原数据集引用整体迁移至目标数据集） */
+export function openRebindDatasetModal({ targetType, targetId, datasets = [], usedCodes = [], onRebound }) {
+  if (!datasets.length) { showToast("暂无可用数据集", "info"); return; }
+  document.getElementById("rebindDsModal")?.remove();
+  const mask = document.createElement("div");
+  mask.id = "rebindDsModal";
+  mask.className = "modal-backdrop open";
+  const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  const fromList = usedCodes.length ? datasets.filter((d) => usedCodes.includes(d.code)) : datasets;
+  const fromOpts = (fromList.length ? fromList : datasets)
+    .map((d) => `<option value="${esc(d.code)}">${esc(d.name)} (${esc(d.code)})</option>`)
+    .join("");
+  const toOpts = datasets.map((d) => `<option value="${esc(d.code)}">${esc(d.name)} (${esc(d.code)})</option>`).join("");
+  mask.innerHTML = `
+    <div class="modal-card" style="width:420px;max-width:94vw;">
+      <div class="modal-head">
+        <h3>一键切换模板数据集</h3>
+        <button type="button" class="btn btn-xs btn-ghost" id="rbClose">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="prop-grid" style="grid-template-columns:76px 1fr;gap:8px;align-items:center;">
+          <label>原数据集</label><select class="ctrl-select" id="rbFrom">${fromOpts}</select>
+          <label>目标数据集</label><select class="ctrl-select" id="rbTo">${toOpts}</select>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-xs" id="rbCancel">取消</button>
+        <button type="button" class="btn btn-xs btn-primary" id="rbOk">确认替换</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  const close = () => mask.remove();
+  mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+  mask.querySelector("#rbClose").onclick = close;
+  mask.querySelector("#rbCancel").onclick = close;
+  mask.querySelector("#rbOk").onclick = async () => {
+    const fromCode = mask.querySelector("#rbFrom").value;
+    const toCode = mask.querySelector("#rbTo").value;
+    if (!fromCode || !toCode || fromCode === toCode) {
+      showToast("请选择不同的原数据集与目标数据集", "info");
+      return;
+    }
+    try {
+      const res = await api.rebindTemplateDataset(targetType, targetId, fromCode, toCode);
+      showToast(`已替换 ${res.replaced || 0} 处绑定并生成快照`, "ok");
+      close();
+      await onRebound?.(res);
+    } catch (err) {
+      showToast(err.message || "换源失败", "danger");
     }
   };
 }

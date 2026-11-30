@@ -10,6 +10,7 @@ import { renderBiWidget } from "./charts.js";
 import {
   UNIVERSAL_WIDGET_LIBRARY,
   TH_CLIP_BI_TAG,
+  getDefaultWidgetStyle,
   getUniversalWidgetMeta,
   renderUniversalWidgetPalette,
   toBiWidget,
@@ -502,7 +503,20 @@ export class ScreenDesigner {
       this._showBiCanvasContextMenu(e.clientX, e.clientY);
     });
 
+    document.querySelectorAll("#biLeftTabGroup [data-bi-ltab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.biLtab;
+        document.querySelectorAll("#biLeftTabGroup [data-bi-ltab]").forEach((b) => b.classList.toggle("active", b === btn));
+        const compPane = document.getElementById("biLeftCompPane");
+        const fPane = document.getElementById("biLeftFieldsPane");
+        if (compPane) compPane.style.display = tab === "comp" ? "" : "none";
+        if (fPane) fPane.style.display = tab === "fields" ? "" : "none";
+        if (tab === "fields") this.renderDatasetTree();
+      });
+    });
+
     this.renderPalette();
+    this.renderDatasetTree();
   }
 
   /** 复制/剪切大屏当前选中的 1 个或多个公用组件，写入跨模板共享剪贴板与系统剪贴板 */
@@ -777,12 +791,109 @@ export class ScreenDesigner {
 
   renderAll() {
     this.renderPalette();
+    this.renderDatasetTree();
     this.renderSnippets();
     this.renderCanvas();
     this.renderPagesBar();
     this.renderLayers();
     this.renderInspector();
     this._syncWidgetRefreshTimers();
+  }
+
+  /** 渲染大屏左栏「数据字段」树（支持 +引表、换源与点击字段智能生组件） */
+  renderDatasetTree() {
+    const box = document.getElementById("biDatasetTree");
+    if (!box) return;
+    const datasets = this.ctx.getDatasets();
+    const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const topBar = `
+      <div style="display:flex;gap:4px;margin-bottom:8px;">
+        <button type="button" class="btn btn-xs btn-primary" id="btnBiQuickImportTbl">+ 引表</button>
+        <button type="button" class="btn btn-xs" id="btnBiRebindDs">换源</button>
+      </div>`;
+    if (!datasets.length) {
+      box.innerHTML = `${topBar}<div class="empty-cell">—</div>`;
+    } else {
+      box.innerHTML = topBar + datasets.map((ds, i) => `
+        <details class="doc-ds-acc" ${i === 0 ? "open" : ""}>
+          <summary><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ds.name)}</span><span class="mono" style="font-size:10px;color:var(--text-tertiary);">${esc(ds.code)}</span></summary>
+          <div class="doc-ds-field-list">
+            ${(ds.fields || []).map((f) => `
+              <div class="doc-ds-field-row" data-bi-addf="${esc(ds.code)}" data-bi-fname="${esc(f)}" style="cursor:pointer;" title="点击自动生成适配图表/指标组件">
+                <span class="mono" style="overflow:hidden;text-overflow:ellipsis;">${esc(f)}</span>
+                <button type="button" class="doc-mini-chip">+图</button>
+              </div>`).join("")}
+          </div>
+        </details>`).join("");
+    }
+    box.querySelector("#btnBiQuickImportTbl")?.addEventListener("click", () => this.ctx.onQuickImportTable?.());
+    box.querySelector("#btnBiRebindDs")?.addEventListener("click", () => {
+      if (!this.dashboard?.id) return;
+      const used = [...new Set(this.widgets.map((w) => w.dataConfig?.datasetCode).filter(Boolean))];
+      this.ctx.onRebindDataset?.(this.dashboard.id, used, async (res) => {
+        if (res?.config) {
+          this.dashboard.config = res.config;
+          await this.refreshData();
+        }
+      });
+    });
+    box.querySelectorAll("[data-bi-addf]").forEach((row) => {
+      row.addEventListener("click", () => {
+        const ds = datasets.find((d) => d.code === row.dataset.biAddf);
+        if (ds) this.addWidgetFromField(ds, row.dataset.biFname);
+      });
+    });
+  }
+
+  /** 计算新增组件的防重叠阶梯默认位置 */
+  _nextWidgetPos() {
+    const step = this.widgets.length % 6;
+    const row = Math.floor(this.widgets.length / 6) % 3;
+    return {
+      x: 40 + step * 36,
+      y: 40 + step * 28 + row * 120,
+    };
+  }
+
+  /** 根据点击字段语义（日期/数值/文本）自动向画布生成一个推荐组件并完成字段绑定 */
+  async addWidgetFromField(ds, fieldName) {
+    if (!this.dashboard || !ds) return;
+    const fields = ds.fields || [];
+    const isNum = /(amount|revenue|target|qty|count|price|rate|total|budget|value|mw|load|temp|score|num)/i.test(fieldName);
+    const timeField = fields.find((f) => /(date|month|time|day|quarter|year)/i.test(f));
+    const dimField = timeField || fields.find((f) => f !== fieldName && !/(id|amount|revenue|target|qty|count|price|rate|total)/i.test(f)) || fields[0] || fieldName;
+    let wType = "table";
+    if (isNum) wType = timeField ? "line" : "bar";
+    else if (fields.length <= 2) wType = "kpi";
+
+    this.snapshot(`从字段生成 ${wType}`);
+    const pos = this._nextWidgetPos();
+    const dims = { kpi: [220, 120], line: [420, 260], bar: [420, 260], table: [460, 260] }[wType] || [400, 240];
+    const w = {
+      id: `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      type: wType,
+      title: `${ds.name} · ${fieldName}`,
+      x: pos.x,
+      y: pos.y,
+      w: dims[0],
+      h: dims[1],
+      zIndex: this.widgets.length + 1,
+      visible: true,
+      locked: false,
+      style: { unit: "", agg: "sum", ...getDefaultWidgetStyle(wType) },
+      dataConfig: {
+        datasetCode: ds.code,
+        xField: dimField,
+        yField: isNum ? fieldName : (fields.find((f) => /(amount|revenue|count|total|value)/i.test(f)) || fieldName),
+        valueField: fieldName,
+        columns: fields.slice(0, 6),
+        agg: "sum",
+      },
+    };
+    this.widgets.push(w);
+    this.selectedId = w.id;
+    await this.refreshData();
+    showToast(`已生成「${w.title}」(${wType})`, "ok");
   }
 
   /** 添加离线 SVG 科技装饰组件 */
@@ -1638,6 +1749,13 @@ export class ScreenDesigner {
         const body = document.createElement("div");
         body.className = "bi-widget-body";
         el.appendChild(body);
+        if (w.dataConfig?.datasetCode) {
+          const liveDot = document.createElement("span");
+          liveDot.className = "bi-live-badge";
+          const sec = Number(w.dataConfig?.refreshSec || 0);
+          liveDot.title = `已绑定数据集: ${w.dataConfig.datasetCode}${sec >= 3 ? ` · 每${sec}s局部刷新` : " · 支持实时推送"}`;
+          el.appendChild(liveDot);
+        }
 
         // 点击对象任意位置均可选中并直接拖拽移动
         this._bindDrag(el, el, w);
