@@ -354,6 +354,11 @@ export const I18N_DICT = {
     "rpt.pageBreakRow": "强制分页",
     "bi.layoutFixed": "固定像素大屏",
     "bi.layoutResponsive": "流式自适应看板",
+    "rpt.resetBlank": "重置为空白表...",
+    "rpt.chipUnfreeze": "点击取消冻结",
+    "rpt.chipClearFilter": "点击清除筛选",
+    "modal.unsavedSwitchTitle": "切换模板确认",
+    "modal.unsavedRefreshTitle": "刷新模板确认",
   },
   "en-US": {
     "app.title": "Report",
@@ -705,6 +710,11 @@ export const I18N_DICT = {
     "rpt.pageBreakRow": "Page Break",
     "bi.layoutFixed": "Fixed Canvas",
     "bi.layoutResponsive": "Responsive Grid",
+    "rpt.resetBlank": "Reset to Blank Sheet...",
+    "rpt.chipUnfreeze": "Click to Unfreeze",
+    "rpt.chipClearFilter": "Click to Clear Filter",
+    "modal.unsavedSwitchTitle": "Switch Template",
+    "modal.unsavedRefreshTitle": "Refresh Template",
   },
   "ru-RU": {
     "app.title": "Report",
@@ -1056,6 +1066,11 @@ export const I18N_DICT = {
     "rpt.pageBreakRow": "Разрыв стр.",
     "bi.layoutFixed": "Фикс. холст",
     "bi.layoutResponsive": "Адаптив. сетка",
+    "rpt.resetBlank": "Сбросить лист...",
+    "rpt.chipUnfreeze": "Нажмите, чтобы снять закрепление",
+    "rpt.chipClearFilter": "Нажмите, чтобы сбросить фильтр",
+    "modal.unsavedSwitchTitle": "Смена шаблона",
+    "modal.unsavedRefreshTitle": "Обновление шаблона",
   },
 };
 

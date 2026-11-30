@@ -5598,3 +5598,94 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
 .doc-snap-badge.is-gap {
   background: #D97706;
 }
+
+/* 顶栏保存按钮未保存修改圆点（Dirty Dot） */
+.btn.is-dirty {
+  position: relative;
+}
+.btn.is-dirty::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #F59E0B;
+  border: 1.5px solid var(--bg-surface);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
+}
+
+/* 表单底栏冻结/筛选快捷状态徽标 */
+.rpt-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #0369A1;
+  background: color-mix(in srgb, #0284C7 14%, var(--bg-surface));
+  border: 1px solid color-mix(in srgb, #0284C7 35%, var(--border-color));
+  cursor: pointer;
+  margin-right: 6px;
+}
+.rpt-status-chip:hover {
+  background: color-mix(in srgb, #0284C7 22%, var(--bg-surface));
+}
+.rpt-status-chip.is-filter {
+  color: #B45309;
+  background: color-mix(in srgb, #F59E0B 14%, var(--bg-surface));
+  border-color: color-mix(in srgb, #F59E0B 38%, var(--border-color));
+}
+
+/* 表单悬浮对象拖拽智能辅助线层 */
+.rpt-snap-guides-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 40;
+}
+.rpt-snap-line {
+  position: absolute;
+  pointer-events: none;
+}
+.rpt-snap-line.v,
+.rpt-snap-line.is-v {
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed #EC4899;
+}
+.rpt-snap-line.h,
+.rpt-snap-line.is-h {
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px dashed #EC4899;
+}
+.rpt-snap-line.is-grid {
+  border-color: #10B981;
+}
+
+/* 暗色主题下冻结行列与状态徽标对比度柔和适配（覆盖全部 8 套暗色预设） */
+[data-color-scheme="dark"] table.excel-grid th.col-hdr.is-frozen-col,
+[data-color-scheme="dark"] table.excel-grid th.row-hdr.is-frozen-row {
+  background: color-mix(in srgb, #38BDF8 20%, var(--bg-surface));
+  color: #7DD3FC;
+}
+[data-color-scheme="dark"] table.excel-grid td.grid-cell.is-frozen-col,
+[data-color-scheme="dark"] table.excel-grid td.grid-cell.is-frozen-row {
+  background-color: color-mix(in srgb, #38BDF8 10%, var(--bg-elevated));
+}
+[data-color-scheme="dark"] table.excel-grid td.grid-cell.is-frozen-col.is-frozen-row {
+  background-color: color-mix(in srgb, #38BDF8 16%, var(--bg-elevated));
+}
+[data-color-scheme="dark"] .rpt-status-chip {
+  color: #7DD3FC;
+}
+[data-color-scheme="dark"] .rpt-status-chip.is-filter {
+  color: #FCD34D;
+}

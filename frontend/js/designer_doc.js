@@ -705,9 +705,9 @@ export class DocDesigner {
     this._savedSnapshot = JSON.stringify({ name, config: this.config });
   }
 
-  hasUnsavedChanges() {
+  hasUnsavedChanges(skipFlush = false) {
     if (!this.currentDoc || !this.config) return false;
-    this._flushAllDomEditsToModel();
+    if (!skipFlush) this._flushAllDomEditsToModel();
     const name = document.getElementById("docNameInput")?.value.trim() || this.currentDoc.name || "";
     const curSnap = JSON.stringify({ name, config: this.config });
     return Boolean(this._savedSnapshot) && curSnap !== this._savedSnapshot;
@@ -5520,12 +5520,23 @@ export class DocDesigner {
     });
     stageEl?.addEventListener("dragover", (e) => {
       if (this._internalDocDragging) return;
-      if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault();
+      const types = [...(e.dataTransfer?.types || [])];
+      if (types.includes("application/x-report-uwidget") || types.includes("Files")) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      }
     });
     stageEl?.addEventListener("drop", (e) => {
       if (this._internalDocDragging) {
         e.preventDefault();
         e.stopPropagation();
+        return;
+      }
+      const uwidget = e.dataTransfer?.getData?.("application/x-report-uwidget");
+      if (uwidget && this.config) {
+        e.preventDefault();
+        e.stopPropagation();
+        this._addBlock({ type: "chart", chartType: uwidget });
         return;
       }
       const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/") && f.size > 0);

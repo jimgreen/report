@@ -1424,7 +1424,28 @@ async function bootstrap() {
     } catch (err) { showToast(err.message, "danger"); }
   }
 
-  // 全局捕获阶段拦截 Ctrl+S / Cmd+S（保存模板）与 F5（编辑器页面从数据库刷新模板，未保存修改弹窗确认）
+  // 全局未保存改动确认弹窗（F5 数据库刷新与模板下拉切换共用）
+  const confirmUnsavedAction = ({ title, msg, discardLabel, saveLabel, editor, onProceed }) => {
+    openModal(
+      title,
+      `<p style="margin:0;line-height:1.6;">${msg}</p>`,
+      `<button type="button" class="btn" id="mdlF5Cancel">取消</button>
+       <button type="button" class="btn btn-danger" id="mdlF5Discard">${discardLabel}</button>
+       <button type="button" class="btn btn-primary" id="mdlF5SaveReload">${saveLabel}</button>`
+    );
+    document.getElementById("mdlF5Cancel")?.focus();
+    document.getElementById("mdlF5Cancel")?.addEventListener("click", closeModal);
+    document.getElementById("mdlF5Discard")?.addEventListener("click", async () => {
+      closeModal();
+      await onProceed();
+    });
+    document.getElementById("mdlF5SaveReload")?.addEventListener("click", async () => {
+      closeModal();
+      const ok = await editor.save?.();
+      if (ok !== false) await onProceed();
+    });
+  };
+
   const handleEditorF5Refresh = (editor, tplName) => {
     if (!editor) return;
     if (!editor.hasUnsavedChanges?.()) {
@@ -1432,25 +1453,67 @@ async function bootstrap() {
       return;
     }
     const safeName = String(tplName || "当前模板").replace(/</g, "&lt;");
-    openModal(
-      "刷新模板确认",
-      `<p style="margin:0;line-height:1.6;">当前模板「<b>${safeName}</b>」存在未保存修改，从数据库刷新将覆盖本地改动。</p>`,
-      `<button type="button" class="btn" id="mdlF5Cancel">取消</button>
-       <button type="button" class="btn btn-danger" id="mdlF5Discard">不保存直接刷新</button>
-       <button type="button" class="btn btn-primary" id="mdlF5SaveReload">保存并刷新</button>`
-    );
-    document.getElementById("mdlF5Cancel")?.focus();
-    document.getElementById("mdlF5Cancel")?.addEventListener("click", closeModal);
-    document.getElementById("mdlF5Discard")?.addEventListener("click", async () => {
-      closeModal();
-      await editor.reloadFromDb?.();
-    });
-    document.getElementById("mdlF5SaveReload")?.addEventListener("click", async () => {
-      closeModal();
-      const ok = await editor.save?.();
-      if (ok !== false) await editor.reloadFromDb?.();
+    confirmUnsavedAction({
+      title: "刷新模板确认",
+      msg: `当前模板「<b>${safeName}</b>」存在未保存修改，从数据库刷新将覆盖本地改动。`,
+      discardLabel: "不保存直接刷新",
+      saveLabel: "保存并刷新",
+      editor,
+      onProceed: () => editor.reloadFromDb?.(),
     });
   };
+
+  // 切换模板下拉框防误丢守卫（捕获阶段拦截，避免未保存改动直接被覆盖）
+  const bindDirtySwitchGuard = (selId, getEditor, getCurId, getCurName, loadFn) => {
+    const sel = document.getElementById(selId);
+    if (!sel) return;
+    sel.addEventListener(
+      "change",
+      (e) => {
+        const editor = getEditor();
+        const curId = getCurId();
+        const nextId = Number(sel.value);
+        if (!editor || !curId || !nextId || nextId === Number(curId)) return;
+        if (!editor.hasUnsavedChanges?.()) return;
+        e.stopImmediatePropagation();
+        sel.value = String(curId);
+        const safeName = String(getCurName() || "当前模板").replace(/</g, "&lt;");
+        confirmUnsavedAction({
+          title: "切换模板确认",
+          msg: `当前模板「<b>${safeName}</b>」存在未保存修改，切换模板将丢失本地改动。`,
+          discardLabel: "不保存直接切换",
+          saveLabel: "保存并切换",
+          editor,
+          onProceed: async () => {
+            sel.value = String(nextId);
+            await loadFn(nextId);
+          },
+        });
+      },
+      true
+    );
+  };
+  bindDirtySwitchGuard("rptSelector", () => reportDesigner, () => reportDesigner.report?.id, () => reportDesigner.report?.name, (id) => reportDesigner.loadReport(id));
+  bindDirtySwitchGuard("biSelector", () => biDesigner, () => biDesigner.dashboard?.id, () => biDesigner.dashboard?.name, (id) => biDesigner.loadDashboard(id));
+  bindDirtySwitchGuard("docSelector", () => docDesigner, () => docDesigner.currentDoc?.id, () => docDesigner.currentDoc?.name, (id) => docDesigner.loadDocument(id));
+
+  // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步
+  const refreshDirtyDots = () => {
+    document.getElementById("btnRptSave")?.classList.toggle("is-dirty", Boolean(reportDesigner.report && reportDesigner.hasUnsavedChanges?.()));
+    document.getElementById("btnBiSave")?.classList.toggle("is-dirty", Boolean(biDesigner.dashboard && biDesigner.hasUnsavedChanges?.()));
+    document.getElementById("btnDocSave")?.classList.toggle("is-dirty", Boolean(docDesigner.currentDoc && docDesigner.hasUnsavedChanges?.(true)));
+  };
+  setInterval(refreshDirtyDots, 700);
+  window.addEventListener("beforeunload", (e) => {
+    const dirty =
+      (state.activeView === "reportDesigner" && reportDesigner.hasUnsavedChanges?.()) ||
+      (state.activeView === "biDesigner" && biDesigner.hasUnsavedChanges?.()) ||
+      (state.activeView === "docDesigner" && docDesigner.hasUnsavedChanges?.(true));
+    if (dirty) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
   window.addEventListener(
     "keydown",

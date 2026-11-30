@@ -265,6 +265,38 @@ export class BiDesigner {
       }
     });
 
+    // 支持从左侧公用组件库拖拽组件直接松手落位到大屏画布精确坐标
+    const biStage = document.getElementById("biStageWrap");
+    biStage?.addEventListener("dragover", (e) => {
+      const types = [...(e.dataTransfer?.types || [])];
+      if (types.includes("application/x-report-uwidget")) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }
+    });
+    biStage?.addEventListener("drop", (e) => {
+      const uwidget = e.dataTransfer?.getData?.("application/x-report-uwidget");
+      if (!uwidget || !this.dashboard) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const canvasEl = document.getElementById("biCanvas");
+      const def = getUniversalWidgetMeta(uwidget);
+      const cw = Number(this.canvasCfg?.width || 1920);
+      const ch = Number(this.canvasCfg?.height || 1080);
+      let pos = null;
+      if (canvasEl) {
+        const rect = canvasEl.getBoundingClientRect();
+        const z = this.zoom || 1;
+        const rx = Math.round((e.clientX - rect.left) / z - (def.w || 320) / 2);
+        const ry = Math.round((e.clientY - rect.top) / z - (def.h || 200) / 2);
+        pos = {
+          x: Math.max(0, Math.min(Math.max(0, cw - (def.w || 200)), rx)),
+          y: Math.max(0, Math.min(Math.max(0, ch - (def.h || 80)), ry)),
+        };
+      }
+      this.addWidget(uwidget, pos);
+    });
+
     // 快捷键支持（撤销/重做/复刻/方向键微调）
     window.addEventListener("keydown", (e) => {
       const panel = document.getElementById("view-biDesigner");
@@ -575,7 +607,7 @@ export class BiDesigner {
     renderUniversalWidgetPalette(grid, (wtype) => this.addWidget(wtype), { itemClass: "palette-item" });
   }
 
-  async addWidget(type) {
+  async addWidget(type, pos = null) {
     if (!this.dashboard) return;
     this.snapshot();
     const def = getUniversalWidgetMeta(type);
@@ -603,8 +635,8 @@ export class BiDesigner {
       id: `w_${Date.now().toString(36)}`,
       type,
       title: t(def.labelKey) || def.fallback,
-      x: 20 + offset,
-      y: 20 + offset,
+      x: pos && Number.isFinite(pos.x) ? pos.x : 20 + offset,
+      y: pos && Number.isFinite(pos.y) ? pos.y : 20 + offset,
       w: def.w,
       h: def.h,
       zIndex: this.widgets.length + 1,

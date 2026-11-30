@@ -67,7 +67,7 @@ export function pickDefaultDatasetForWidget(datasets, widgetType) {
   return ds;
 }
 
-/** 统一渲染 20 种公用组件库网格（大屏 / 表单 / 文档三大设计器共用） */
+/** 统一渲染 20 种公用组件库网格（大屏 / 表单 / 文档三大设计器共用，支持点击插入与拖拽落位） */
 export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
   if (!container) return;
   const itemClass = opts.itemClass || "palette-item";
@@ -75,16 +75,24 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
   container.innerHTML = UNIVERSAL_WIDGET_LIBRARY.map((item) => {
     const label = t(item.labelKey) || item.fallback;
     if (withIcon) {
-      return `<button type="button" class="${itemClass}" data-uwidget="${item.type}" title="${label}">
+      return `<button type="button" class="${itemClass}" data-uwidget="${item.type}" draggable="true" title="${label}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M6 16v-5M11 16V8M16 16v-3M20 16V5"/></svg>
         <span>${label}</span>
       </button>`;
     }
-    return `<button type="button" class="${itemClass}" data-uwidget="${item.type}" title="${label}">${label}</button>`;
+    return `<button type="button" class="${itemClass}" data-uwidget="${item.type}" draggable="true" title="${label}">${label}</button>`;
   }).join("");
   container.onclick = (e) => {
     const btn = e.target.closest("[data-uwidget]");
     if (btn && onPick) onPick(btn.dataset.uwidget);
+  };
+  container.ondragstart = (e) => {
+    const btn = e.target.closest("[data-uwidget]");
+    if (!btn || !e.dataTransfer) return;
+    const wtype = btn.dataset.uwidget;
+    e.dataTransfer.effectAllowed = "copy";
+    e.dataTransfer.setData("application/x-report-uwidget", wtype);
+    e.dataTransfer.setData("text/plain", wtype);
   };
 }
 

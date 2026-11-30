@@ -517,7 +517,7 @@ export class ReportDesigner {
         const nc = Math.max(0, Math.min(maxC, this.sel.c1 + (e.shiftKey ? -1 : 1)));
         this.extraSelections = [];
         this.sel = { r1: this.sel.r1, c1: nc, r2: this.sel.r1, c2: nc };
-        this.renderGrid();
+        this._updateSelectionDomInPlace(true);
         this.syncSelectionUI();
         this.renderInspector();
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && !e.isComposing) {
@@ -526,6 +526,33 @@ export class ReportDesigner {
         this.startInlineEdit(this.sel.r1, this.sel.c1, e.key);
       } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
         e.preventDefault();
+        // 若当前单选了悬浮/沉底对象，方向键直接微调坐标（10px，按住 Shift 1px）
+        const wHit = this._getSelectedReportWidget();
+        if (wHit && wHit.ch && wHit.ch.layoutMode && wHit.ch.layoutMode !== "inline") {
+          const step = e.shiftKey ? 1 : 10;
+          const nowTs = Date.now();
+          if (nowTs - (this._lastWidgetNudgeSnapTs || 0) > 450) {
+            this.snapshot();
+            this._lastWidgetNudgeSnapTs = nowTs;
+          }
+          const curX = Number(wHit.ch.x ?? 60);
+          const curY = Number(wHit.ch.y ?? 48);
+          const nx = Math.max(0, curX + (e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0));
+          const ny = Math.max(0, curY + (e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0));
+          wHit.ch.x = nx;
+          wHit.ch.y = ny;
+          const vp = document.getElementById("rptGridViewport");
+          const cardEl = vp?.querySelector(`.widget-overlay-card[data-rw-idx="${wHit.idx}"]`);
+          if (cardEl) {
+            cardEl.style.left = `${nx}px`;
+            cardEl.style.top = `${ny}px`;
+            if (typeof cardEl._syncFloatHandles === "function") {
+              cardEl._syncFloatHandles(nx, ny, Number(wHit.ch.w || 360), Number(wHit.ch.height || 200));
+            }
+          }
+          this.renderInspector();
+          return;
+        }
         this._clearAllSheetSelectedFlag();
         const maxR = (this.sheet.rows || 14) - 1;
         const maxC = (this.sheet.cols || 10) - 1;
@@ -548,7 +575,7 @@ export class ReportDesigner {
         } else {
           this.sel = { r1: nr, c1: nc, r2: nr, c2: nc };
         }
-        this.renderGrid();
+        this._updateSelectionDomInPlace(true);
         this.syncSelectionUI();
         this.renderInspector();
       }
@@ -622,12 +649,29 @@ export class ReportDesigner {
       }
     });
     rptViewport?.addEventListener("dragover", (e) => {
-      if (e.dataTransfer?.types?.includes("Files")) {
+      const types = [...(e.dataTransfer?.types || [])];
+      if (types.includes("application/x-report-uwidget") || types.includes("Files")) {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
       }
     });
     rptViewport?.addEventListener("drop", (e) => {
+      const uwidget = e.dataTransfer?.getData?.("application/x-report-uwidget");
+      if (uwidget && this.sheet) {
+        e.preventDefault();
+        e.stopPropagation();
+        const td = e.target?.closest?.("td.grid-cell[data-r][data-c]");
+        if (td) {
+          const rr = Number(td.dataset.r);
+          const cc = Number(td.dataset.c);
+          if (!Number.isNaN(rr) && !Number.isNaN(cc)) {
+            this.sel = { r1: rr, c1: cc, r2: rr, c2: cc };
+            this.extraSelections = [];
+          }
+        }
+        this.addEmbeddedChart(uwidget);
+        return;
+      }
       const files = [...(e.dataTransfer?.files || [])].filter((f) => /^image\//i.test(f.type));
       if (!files.length || !this.sheet) return;
       e.preventDefault();
@@ -1501,9 +1545,11 @@ export class ReportDesigner {
           floatResizeS.style.width = `${Math.max(24, pw - 20)}px`;
         }
       };
+      card._syncFloatHandles = syncFloatBackHandles;
       if (mode === "float_back") {
         floatHandle = document.createElement("div");
         floatHandle.className = "float-back-handle";
+        floatHandle.dataset.rwIdx = String(idx);
         floatHandle.style.cssText = `left:${x}px;top:${y}px;width:${w}px;`;
         floatHandle.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">[沉底] ${(ch.title || ch.type).replace(/</g, "&lt;")}</span><span class="widget-layer-pills">${pills}${delBtn}</span>`;
         stage.appendChild(floatHandle);
@@ -1582,17 +1628,22 @@ export class ReportDesigner {
         this.snapshot();
         const sx = e.clientX, sy = e.clientY;
         const ox = Number(ch.x ?? 60), oy = Number(ch.y ?? 48);
+        const curW = Number(ch.w || 360), curH = Number(ch.height || 200);
         const onMove = (mv) => {
-          const nx = Math.max(0, Math.round(ox + (mv.clientX - sx) / zoom));
-          const ny = Math.max(0, Math.round(oy + (mv.clientY - sy) / zoom));
+          const rawX = Math.max(0, Math.round(ox + (mv.clientX - sx) / zoom));
+          const rawY = Math.max(0, Math.round(oy + (mv.clientY - sy) / zoom));
+          const snapped = this._snapReportOverlayPos(stage, idx, rawX, rawY, curW, curH, Boolean(mv.altKey));
+          const nx = snapped.x, ny = snapped.y;
           ch.x = nx; ch.y = ny;
           card.style.left = `${nx}px`;
           card.style.top = `${ny}px`;
-          syncFloatBackHandles(nx, ny, Number(ch.w || 360), Number(ch.height || 200));
+          syncFloatBackHandles(nx, ny, curW, curH);
+          this._renderRptSnapGuides(stage, snapped.guides);
         };
         const onUp = () => {
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
+          this._clearRptSnapGuides(stage);
           this.renderInspector();
         };
         window.addEventListener("mousemove", onMove);
@@ -1889,6 +1940,96 @@ export class ReportDesigner {
       html: `<table style="border-collapse:collapse;"><tbody>${htmlRows.join("")}</tbody></table>`,
       tsv: tsvRows.join("\n"),
     };
+  }
+
+  /** 表单悬浮/沉底对象智能对齐吸附（对齐网格起止/表头线、其他对象边线与中线；按住 Alt 临时取消吸附） */
+  _snapReportOverlayPos(stage, selfIdx, rawX, rawY, w, h, disableSnap = false) {
+    if (disableSnap || !this.sheet) return { x: rawX, y: rawY, guides: [] };
+    const THRESH = 6;
+    const xTargets = [
+      { v: 40, kind: "grid" }, // 行标题右侧（A 列左沿）
+    ];
+    const yTargets = [
+      { v: 26, kind: "grid" }, // 列标题下沿（第 1 行顶沿）
+    ];
+    const tbl = stage?.querySelector("table.excel-grid");
+    if (tbl) {
+      const tw = tbl.offsetWidth || 0;
+      if (tw > 80) xTargets.push({ v: Math.round(40 + (tw - 40) / 2), kind: "grid" });
+    }
+    // 采集其他悬浮/沉底对象边线与中心线
+    const charts = Array.isArray(this.sheet.charts) ? this.sheet.charts : [];
+    charts.forEach((other, oi) => {
+      if (oi === selfIdx || !other || !other.layoutMode || other.layoutMode === "inline") return;
+      const ox = Number(other.x ?? 60), oy = Number(other.y ?? 48);
+      const ow = Number(other.w || 360), oh = Number(other.height || 200);
+      xTargets.push({ v: ox, kind: "obj" }, { v: ox + ow, kind: "obj" }, { v: Math.round(ox + ow / 2), kind: "obj" });
+      yTargets.push({ v: oy, kind: "obj" }, { v: oy + oh, kind: "obj" }, { v: Math.round(oy + oh / 2), kind: "obj" });
+    });
+
+    const xProbes = [
+      { off: 0, val: rawX },
+      { off: Math.round(w / 2), val: rawX + Math.round(w / 2) },
+      { off: w, val: rawX + w },
+    ];
+    const yProbes = [
+      { off: 0, val: rawY },
+      { off: Math.round(h / 2), val: rawY + Math.round(h / 2) },
+      { off: h, val: rawY + h },
+    ];
+
+    let bestX = null;
+    for (const p of xProbes) {
+      for (const t of xTargets) {
+        const d = Math.abs(p.val - t.v);
+        if (d <= THRESH && (!bestX || d < bestX.d || (d === bestX.d && t.kind === "obj" && bestX.kind !== "obj"))) {
+          bestX = { d, nx: Math.max(0, t.v - p.off), line: t.v, kind: t.kind };
+        }
+      }
+    }
+    let bestY = null;
+    for (const p of yProbes) {
+      for (const t of yTargets) {
+        const d = Math.abs(p.val - t.v);
+        if (d <= THRESH && (!bestY || d < bestY.d || (d === bestY.d && t.kind === "obj" && bestY.kind !== "obj"))) {
+          bestY = { d, ny: Math.max(0, t.v - p.off), line: t.v, kind: t.kind };
+        }
+      }
+    }
+    const guides = [];
+    if (bestX) guides.push({ axis: "v", pos: bestX.line, kind: bestX.kind });
+    if (bestY) guides.push({ axis: "h", pos: bestY.line, kind: bestY.kind });
+    return {
+      x: bestX ? bestX.nx : rawX,
+      y: bestY ? bestY.ny : rawY,
+      guides,
+    };
+  }
+
+  /** 在表单画布上绘制智能吸附参考线 */
+  _renderRptSnapGuides(stage, guides) {
+    if (!stage) return;
+    let layer = stage.querySelector(".rpt-snap-guides-layer");
+    if (!guides || !guides.length) {
+      if (layer) layer.innerHTML = "";
+      return;
+    }
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.className = "rpt-snap-guides-layer";
+      stage.appendChild(layer);
+    }
+    layer.innerHTML = guides.map((g) => {
+      const cls = `rpt-snap-line ${g.axis === "v" ? "v" : "h"}${g.kind === "grid" ? " is-grid" : ""}`;
+      const style = g.axis === "v" ? `left:${g.pos}px;` : `top:${g.pos}px;`;
+      return `<div class="${cls}" style="${style}"></div>`;
+    }).join("");
+  }
+
+  /** 清除表单画布智能吸附参考线 */
+  _clearRptSnapGuides(stage) {
+    const layer = stage?.querySelector(".rpt-snap-guides-layer");
+    if (layer) layer.innerHTML = "";
   }
 
   /** 获取当前单选的悬浮/沉底图表、图片、文本框、印章等对象（全选整表态时返回 null 以走全表复制粘贴） */
@@ -6128,7 +6269,7 @@ export class ReportDesigner {
         }
         if (e.shiftKey) {
           this.sel = { r1: this.sel.r1, c1: this.sel.c1, r2: r, c2: c };
-          this.renderGrid();
+          this._updateSelectionDomInPlace();
           this.syncSelectionUI();
           return;
         }
@@ -6138,7 +6279,7 @@ export class ReportDesigner {
           this.dragging = true;
           this.dragAnchor = { r, c };
           this.sel = { r1: r, c1: c, r2: r, c2: c };
-          this.renderGrid();
+          this._updateSelectionDomInPlace();
           this.syncSelectionUI();
           return;
         }
@@ -6160,6 +6301,7 @@ export class ReportDesigner {
           return;
         }
         const alreadySingleSame = this.sel.r1 === r && this.sel.c1 === c && this.sel.r2 === r && this.sel.c2 === c && !(this.extraSelections && this.extraSelections.length);
+        const hadWidgetSelected = Boolean(vp.querySelector(".widget-overlay-card.selected, .float-back-handle.selected"));
         this.extraSelections = [];
         this.dragging = true;
         this.dragAnchor = { r, c };
@@ -6174,8 +6316,8 @@ export class ReportDesigner {
           this.applyStyle(st);
           return;
         }
-        if (!alreadySingleSame) {
-          this.renderGrid();
+        if (!alreadySingleSame || hadWidgetSelected) {
+          this._updateSelectionDomInPlace();
           this.syncSelectionUI();
           this.renderInspector();
         }
@@ -6196,8 +6338,9 @@ export class ReportDesigner {
         if (!this.dragging || !this.dragAnchor) return;
         const r = Number(td.dataset.r);
         const c = Number(td.dataset.c);
+        if (this.sel.r2 === r && this.sel.c2 === c && this.sel.r1 === this.dragAnchor.r && this.sel.c1 === this.dragAnchor.c) return;
         this.sel = { r1: this.dragAnchor.r, c1: this.dragAnchor.c, r2: r, c2: c };
-        this.renderGrid();
+        this._updateSelectionDomInPlace();
         this.syncSelectionUI();
       });
 
@@ -6215,7 +6358,7 @@ export class ReportDesigner {
         if (!inSel) {
           this.sel = { r1: rr, c1: cc, r2: rr, c2: cc };
           this.selMode = "cell";
-          this.renderGrid();
+          this._updateSelectionDomInPlace();
           this.syncSelectionUI();
         }
         const curSel = this.normSel;
@@ -7158,6 +7301,78 @@ export class ReportDesigner {
     }
   }
 
+  /**
+   * 高频选区局部增量 DOM 更新（单击/拖拽框选/方向键/Tab）：
+   * 原地切换单元格与行列头选区类名、聚光灯及填充柄位置，零整表重建、不闪烁重载图表。
+   */
+  _updateSelectionDomInPlace(scrollActiveIntoView = false) {
+    if (!this.sheet) return;
+    const vp = document.getElementById("rptGridViewport");
+    const tbl = vp?.querySelector("table.excel-grid");
+    if (!vp || !tbl) {
+      this.renderGrid();
+      return;
+    }
+    // 切换单元格选区时清除悬浮/沉底对象选中态
+    vp.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
+
+    const { r1: rMin, c1: cMin, r2: rMax, c2: cMax } = this.normSel;
+    const extras = (this.extraSelections || []).map((s) => ({
+      r1: Math.min(s.r1, s.r2),
+      r2: Math.max(s.r1, s.r2),
+      c1: Math.min(s.c1, s.c2),
+      c2: Math.max(s.c1, s.c2),
+    }));
+
+    tbl.querySelectorAll("td.selected, td.in-range, td.in-extra-sel, td.rpt-spotlight-rc").forEach((el) => {
+      el.classList.remove("selected", "in-range", "in-extra-sel", "rpt-spotlight-rc");
+    });
+    tbl.querySelectorAll("th.hdr-active").forEach((el) => el.classList.remove("hdr-active"));
+
+    for (let c = cMin; c <= cMax; c++) {
+      tbl.querySelector(`th.col-hdr[data-col="${c}"]`)?.classList.add("hdr-active");
+    }
+    for (let r = rMin; r <= rMax; r++) {
+      tbl.querySelector(`th.row-hdr[data-row="${r}"]`)?.classList.add("hdr-active");
+    }
+
+    let activeTd = null;
+    let handleTd = null;
+    const masterBR = typeof this._resolveMasterCell === "function" ? this._resolveMasterCell(rMax, cMax) : { r: rMax, c: cMax };
+    const cells = tbl.tBodies[0] ? tbl.tBodies[0].querySelectorAll("td.grid-cell") : tbl.querySelectorAll("td.grid-cell");
+    for (let i = 0; i < cells.length; i++) {
+      const td = cells[i];
+      const r = Number(td.dataset.r);
+      const c = Number(td.dataset.c);
+      if (r === this.sel.r1 && c === this.sel.c1) {
+        td.classList.add("selected");
+        activeTd = td;
+      } else if (r >= rMin && r <= rMax && c >= cMin && c <= cMax) {
+        td.classList.add("in-range");
+      } else if (extras.length && extras.some((s) => r >= s.r1 && r <= s.r2 && c >= s.c1 && c <= s.c2)) {
+        td.classList.add("in-extra-sel");
+      }
+      if (this.spotlightMode && (r === this.sel.r1 || c === this.sel.c1)) {
+        td.classList.add("rpt-spotlight-rc");
+      }
+      if ((r === rMax && c === cMax) || (!handleTd && r === masterBR.r && c === masterBR.c)) {
+        handleTd = td;
+      }
+    }
+
+    const fh = vp.querySelector("[data-fill-handle]");
+    if (fh && handleTd) {
+      if (fh.parentElement !== handleTd) handleTd.appendChild(fh);
+    } else if (!fh || !handleTd) {
+      this.renderGrid();
+      return;
+    }
+
+    if (scrollActiveIntoView && activeTd && typeof activeTd.scrollIntoView === "function") {
+      activeTd.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
+
   syncSelectionUI() {
     if (!this.sheet) return;
     const { r1, c1, r2, c2 } = this.normSel;
@@ -7244,7 +7459,7 @@ export class ReportDesigner {
     this._updateSelectionStatsBar();
   }
 
-  /** 底栏选区实时聚合统计（对齐 Excel：非空计数 / 数值求和 / 平均值） */
+  /** 底栏选区实时聚合统计与冻结/筛选状态快捷徽标 */
   _updateSelectionStatsBar() {
     const el = document.getElementById("rptSelStats");
     if (!el || !this.sheet) return;
@@ -7264,17 +7479,49 @@ export class ReportDesigner {
         }
       }
     }
-    if (nonEmpty <= 1 && numCnt === 0) {
-      el.innerHTML = "";
-      return;
+    const parts = [];
+    const frz = this.sheet.freeze || { row: 0, col: 0 };
+    if (frz.row > 0 || frz.col > 0) {
+      const fLabel = frz.row > 0 && frz.col > 0
+        ? `${frz.row}行×${frz.col}列`
+        : frz.row > 0
+        ? `${frz.row}行`
+        : `${frz.col}列`;
+      parts.push(`<button type="button" class="rpt-status-chip" data-rpt-chip="unfreeze" title="点击取消冻结">冻结 ${fLabel} ✕</button>`);
     }
-    const fmt = (n) => Number(n.toFixed(2)).toLocaleString();
-    const parts = [`<span>计数 <b>${nonEmpty}</b></span>`];
-    if (numCnt > 0) {
-      parts.push(`<span>求和 <b>${fmt(sum)}</b></span>`);
-      parts.push(`<span>均值 <b>${fmt(sum / numCnt)}</b></span>`);
+    if (this.sheet.autoFilter) {
+      parts.push(`<button type="button" class="rpt-status-chip is-filter" data-rpt-chip="clearfilter" title="点击清除筛选">筛选中 ✕</button>`);
+    }
+    if (nonEmpty > 1 || numCnt > 0) {
+      const fmt = (n) => Number(n.toFixed(2)).toLocaleString();
+      parts.push(`<span>计数 <b>${nonEmpty}</b></span>`);
+      if (numCnt > 0) {
+        parts.push(`<span>求和 <b>${fmt(sum)}</b></span>`);
+        parts.push(`<span>均值 <b>${fmt(sum / numCnt)}</b></span>`);
+      }
     }
     el.innerHTML = parts.join("");
+    if (!el.dataset.chipBound) {
+      el.dataset.chipBound = "1";
+      el.addEventListener("click", (e) => {
+        const chip = e.target.closest("[data-rpt-chip]");
+        if (!chip || !this.sheet) return;
+        const act = chip.dataset.rptChip;
+        if (act === "unfreeze") {
+          this.snapshot();
+          this.sheet.freeze = { row: 0, col: 0 };
+          this.renderGrid();
+          this.syncSelectionUI();
+          showToast("已取消冻结窗格", "info");
+        } else if (act === "clearfilter") {
+          this.snapshot();
+          this.sheet.autoFilter = null;
+          this.renderGrid();
+          this.syncSelectionUI();
+          showToast("已清除自动筛选", "info");
+        }
+      });
+    }
   }
 
   /** 增减小数位数（number0 ↔ number1 ↔ number2 ↔ number3 ↔ number4） */
@@ -7717,6 +7964,7 @@ export class ReportDesigner {
         <button type="button" class="rib-pop-item" data-rpop-act="clearStyle">清除格式</button>
         <button type="button" class="rib-pop-item" data-rpop-act="clearCmtVal">清除批注与有效性</button>
         <button type="button" class="rib-pop-item" style="color:var(--danger);" data-rpop-act="clearAll">全部清除</button>
+        <button type="button" class="rib-pop-item" style="color:var(--danger);border-top:1px solid var(--border-subtle);margin-top:2px;font-weight:600;" data-rpop-act="resetBlankSheet">重置为空白表...</button>
       </div>`;
     } else if (kind === "cellstyle") {
       const presets = [
@@ -7986,6 +8234,39 @@ export class ReportDesigner {
         else if (act === "clearVal") this.clearSelection("value");
         else if (act === "clearStyle") this.clearSelection("style");
         else if (act === "clearAll") this.clearSelection("all");
+        else if (act === "resetBlankSheet") {
+          const sheetName = this.sheet.name || "当前工作表";
+          const doReset = () => {
+            this.snapshot();
+            this.sheet.cells = {};
+            this.sheet.merges = [];
+            this.sheet.condFormats = [];
+            this.sheet.charts = [];
+            this.sheet.autoFilter = null;
+            this.sheet.rowGroups = [];
+            this.sheet.printArea = null;
+            this.sheet.freeze = { row: 0, col: 0 };
+            this.sheet.hiddenRows = [];
+            this.sheet.hiddenCols = [];
+            this.extraSelections = [];
+            this._allSheetSelected = false;
+            this.sel = { r1: 0, c1: 0, r2: 0, c2: 0 };
+            this.renderGrid();
+            this.syncSelectionUI();
+            this.renderInspector();
+            this.renderLiveWidgetsPreview();
+            showToast(`已重置「${sheetName}」为空白表（支持 Ctrl+Z 撤销）`, "ok");
+          };
+          if (this.ctx.confirmDanger) {
+            this.ctx.confirmDanger(
+              "重置为空白表",
+              `确认清空「${sheetName}」的全部内容、格式、合并单元格、图表/对象并取消冻结？重置后仍可通过 Ctrl+Z 撤销。`,
+              doReset
+            );
+          } else {
+            doReset();
+          }
+        }
         else if (act === "clearCmtVal") {
           this.snapshot();
           for (const box of this._allSelections()) {
