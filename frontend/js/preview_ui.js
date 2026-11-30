@@ -970,6 +970,24 @@ export class PreviewUI {
       const pName = dc.paramName || dc.linkParam;
       if (!pName) return;
       this.linkParams[pName] = this.linkParams[pName] === val ? "" : val;
+      const targets = Array.isArray(dc.linkTargets) ? dc.linkTargets.filter(Boolean) : [];
+      if (targets.length) {
+        try {
+          const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.draftConfig);
+          this.dashboardData = res.datasets || this.dashboardData;
+          targets.forEach((tid) => {
+            const tw = (activePage.widgets || []).find((it) => it.id === tid);
+            const tbody = canvas.querySelector(`.bi-widget[data-wid="${tid}"] .bi-widget-body`);
+            if (tw && tbody) {
+              renderBiWidget(tbody, tw, this.dashboardData, { linkParams: this.linkParams, onLinkClick: linkHandler });
+            }
+          });
+          showToast(`已联动刷新 ${targets.length} 个指定组件`, "info");
+        } catch (err) {
+          showToast(err.message, "danger");
+        }
+        return;
+      }
       await this.runDashboard();
     };
 
@@ -979,6 +997,7 @@ export class PreviewUI {
       .forEach((w) => {
         const el = document.createElement("div");
         el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""}`;
+        el.dataset.wid = w.id;
         el.style.left = `${w.x}px`;
         el.style.top = `${w.y}px`;
         el.style.width = `${w.w}px`;

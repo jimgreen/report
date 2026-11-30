@@ -5,12 +5,15 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import platform
+import re
 import secrets
 import sqlite3
 import sys
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -431,6 +434,7 @@ class ReportExportPayload(BaseModel):
     config: dict[str, Any] | None = None
     sheet_index: int = 0
     max_rows_per_sheet: int = 60000
+    keep_formulas: bool = False
 
 
 class DashboardPayload(BaseModel):
@@ -464,6 +468,14 @@ class DocumentRenderPayload(BaseModel):
 class DocumentExportPayload(BaseModel):
     format: str = Field("docx", pattern="^(docx|doc|wps|pdf|html)$")
     params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] | None = None
+
+
+class DocumentMailMergePayload(BaseModel):
+    dataset_code: str = Field(..., min_length=1, max_length=64)
+    fmt: str = Field("docx", pattern="^(docx|pdf)$")
+    filename_field: str = ""
+    limit: int = Field(50, ge=1, le=200)
     config: dict[str, Any] | None = None
 
 
@@ -842,6 +854,24 @@ def smart_ai_sql(payload: AiSqlPayload) -> dict[str, Any]:
 
 
 # ======================== 版本历史快照与一键回滚 ========================
+
+
+@router.get("/versions/detail/{version_id}")
+def get_version_detail(version_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        v = conn.execute("SELECT * FROM versions WHERE id = ?", (version_id,)).fetchone()
+    if not v:
+        raise HTTPException(status_code=404, detail="版本快照不存在")
+    return {
+        "id": v["id"],
+        "target_type": v["target_type"],
+        "target_id": v["target_id"],
+        "version_no": v["version_no"],
+        "name": v["name"],
+        "note": v["note"],
+        "config": json.loads(v["config_json"] or "{}"),
+        "created_at": v["created_at"],
+    }
 
 
 @router.get("/versions/{target_type}/{target_id}")
@@ -1460,7 +1490,12 @@ def export_report_endpoint(report_id: int, payload: ReportExportPayload) -> Resp
     safe_base = quote(f"{row['name']}")
 
     if payload.format in ("xlsx", "xlsx_fast"):
-        content = export_report_to_xlsx(rendered, mode="fast" if payload.format == "xlsx_fast" else "styled", max_rows_per_sheet=payload.max_rows_per_sheet)
+        content = export_report_to_xlsx(
+            rendered,
+            mode="fast" if payload.format == "xlsx_fast" else "styled",
+            max_rows_per_sheet=payload.max_rows_per_sheet,
+            keep_formulas=payload.keep_formulas,
+        )
         return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.xlsx"})
     if payload.format == "csv":
         return Response(content=export_report_to_csv(rendered, sheet_index=payload.sheet_index), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.csv"})
@@ -1932,6 +1967,51 @@ def export_document_endpoint(doc_id: int, payload: DocumentExportPayload) -> Res
         content=export_document_to_html(rendered, title=row["name"]),
         media_type="text/html; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.html"},
+    )
+
+
+@router.post("/documents/{doc_id}/mail-merge")
+def mail_merge_document_endpoint(doc_id: int, payload: DocumentMailMergePayload) -> Response:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="文档模板不存在")
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    try:
+        ds_res = execute_dataset_by_code(payload.dataset_code, limit=min(200, max(1, payload.limit)))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    data_rows = ds_res.get("rows") or []
+    if not data_rows:
+        raise HTTPException(status_code=400, detail="数据集暂无可用于邮件合并的记录")
+
+    fmt = payload.fmt.lower()
+    ext = "pdf" if fmt == "pdf" else "docx"
+    name_field = payload.filename_field.strip()
+    buf = io.BytesIO()
+    used_names: set[str] = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for idx, rec in enumerate(data_rows, start=1):
+            row_params = {str(k): ("" if v is None else v) for k, v in rec.items()}
+            rendered = render_document(cfg, runtime_params=row_params)
+            doc_title = f"{row['name']}_{idx}"
+            if fmt == "pdf":
+                file_bytes = export_document_to_pdf(rendered, title=doc_title)
+            else:
+                file_bytes = export_document_to_docx(cfg, rendered, title=doc_title)
+            raw_stem = str(rec.get(name_field, "") if name_field else "") or f"{row['code'] or 'doc'}_{idx}"
+            safe_stem = re.sub(r'[\\/:*?"<>|\r\n]+', "_", raw_stem).strip("._") or f"doc_{idx}"
+            fname = f"{safe_stem}.{ext}"
+            if fname in used_names:
+                fname = f"{safe_stem}_{idx}.{ext}"
+            used_names.add(fname)
+            zf.writestr(fname, file_bytes)
+
+    safe_zip = quote(f"{row['name']}_mail_merge.zip")
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_zip}"},
     )
 
 

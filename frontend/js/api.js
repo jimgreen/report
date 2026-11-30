@@ -169,6 +169,22 @@ export const api = {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   },
+  async mailMergeDocument(id, payload) {
+    const res = await fetch(`/api/documents/${id}/mail-merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let msg = `邮件合并失败 (${res.status})`;
+      try {
+        const j = await res.json();
+        if (j?.detail) msg = j.detail;
+      } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    return await res.blob();
+  },
 
   // 只读安全分享（支持密码与水印）
   createShare: (target_type, target_id, expire_hours = 168, password = "", watermark_text = "") =>
@@ -191,6 +207,7 @@ export const api = {
 
   // 版本历史与一键回滚
   listVersions: (targetType, targetId) => request(`/api/versions/${targetType}/${targetId}`),
+  getVersionDetail: (versionId) => request(`/api/versions/detail/${versionId}`),
   restoreVersion: (versionId) => request(`/api/versions/${versionId}/restore`, { method: "POST" }),
 
   // Web 数据填报写回（支持增/改/删）

@@ -1141,6 +1141,20 @@ def _render_single_block(
             "sizeBytes": int(blk.get("sizeBytes") or 0),
             "dataUrl": str(blk.get("dataUrl") or ""),
         }
+    if btype == "math":
+        return {
+            "id": bid,
+            "type": "math",
+            "expr": _eval_txt(blk.get("expr", "")),
+            "label": str(blk.get("label") or ""),
+        }
+    if btype == "code":
+        return {
+            "id": bid,
+            "type": "code",
+            "lang": str(blk.get("lang") or "python"),
+            "code": str(blk.get("code") or ""),
+        }
     if btype == "section_break":
         return {
             "id": bid,

@@ -661,6 +661,7 @@ def _render_standard_sheet(
                     "value": val,
                     "svg": svg_html,
                     "style": copy.deepcopy(cell.get("style", {})),
+                    **({"richHtml": str(cell["richHtml"])} if cell.get("richHtml") else {}),
                     **({"comment": str(cell["comment"])} if cell.get("comment") else {}),
                     **({"validation": copy.deepcopy(cell["validation"])} if cell.get("validation") else {}),
                 }
@@ -709,6 +710,9 @@ def _render_standard_sheet(
         row_groups=sheet.get("rowGroups") or [],
         get_other_sheet_cell=get_other_sheet_cell,
         named_ranges=named_ranges,
+        protected=bool(sheet.get("protected", False)),
+        auto_filter=sheet.get("autoFilter") if isinstance(sheet.get("autoFilter"), dict) else None,
+        hidden=bool(sheet.get("hidden", False)),
     )
 
 
@@ -739,6 +743,9 @@ def _finalize_sheet(
     row_groups: list[dict[str, Any]] | None = None,
     get_other_sheet_cell: Any = None,
     named_ranges: dict[str, str] | None = None,
+    protected: bool = False,
+    auto_filter: dict[str, Any] | None = None,
+    hidden: bool = False,
 ) -> dict[str, Any]:
     cache: dict[tuple[int, int], Any] = {}
     visiting: set[tuple[int, int]] = set()
@@ -920,6 +927,9 @@ def _finalize_sheet(
             cell_out["validation"] = cell["validation"]
         if cell.get("richHtml"):
             cell_out["richHtml"] = str(cell["richHtml"])
+        orig_cell_val = cell.get("value")
+        if isinstance(orig_cell_val, str) and orig_cell_val.startswith("=") and not orig_cell_val.startswith("=#{"):
+            cell_out["formula"] = orig_cell_val
 
         # 单元格数据条、三色阶热力图与趋势图标集计算
         if c in col_bounds and r not in subtotal_rows:
@@ -1002,6 +1012,9 @@ def _finalize_sheet(
         "rowGroups": mapped_row_groups,
         "charts": resolved_charts,
         "writeback": writeback,
+        "protected": protected,
+        "autoFilter": auto_filter,
+        "hidden": hidden,
         "cells": rendered_cells,
     }
 

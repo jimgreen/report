@@ -6070,3 +6070,110 @@ table.excel-grid td.grid-cell.has-formula-error::before {
   color: var(--text-primary);
   white-space: nowrap;
 }
+
+/* ======================== 深水区阶段1-4样式：编组等比缩放框、小地图、草稿恢复条、查找列表 ======================== */
+.bi-deco-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.bi-group-box {
+  position: absolute;
+  border: 1.5px dashed #7C3AED;
+  background: rgba(124, 58, 237, 0.04);
+  pointer-events: none;
+  z-index: 88;
+  box-sizing: border-box;
+}
+.bi-group-box .bi-grp-hdl {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  background: #7C3AED;
+  border: 1.5px solid #FFFFFF;
+  border-radius: 2px;
+  pointer-events: auto;
+}
+.bi-group-box .bi-grp-hdl.nw { left: -5px; top: -5px; cursor: nwse-resize; }
+.bi-group-box .bi-grp-hdl.ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.bi-group-box .bi-grp-hdl.sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.bi-group-box .bi-grp-hdl.se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.bi-minimap {
+  position: absolute;
+  right: 10px;
+  bottom: 34px;
+  width: 156px;
+  height: 94px;
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: var(--shadow-card);
+  z-index: 50;
+  overflow: hidden;
+  cursor: crosshair;
+  user-select: none;
+}
+.bi-minimap-item {
+  position: absolute;
+  background: rgba(59, 130, 246, 0.45);
+  border: 1px solid rgba(59, 130, 246, 0.75);
+  pointer-events: none;
+}
+.bi-minimap-item.is-sel {
+  background: rgba(124, 58, 237, 0.65);
+  border-color: #7C3AED;
+}
+.bi-minimap-vp {
+  position: absolute;
+  border: 1.5px solid #F59E0B;
+  background: rgba(245, 158, 11, 0.12);
+  pointer-events: none;
+}
+/* 文档双页并排视图 */
+.doc-stage-viewport.is-two-page .doc-pages-backdrop {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  gap: 20px;
+  justify-content: center;
+}
+/* 表单查找全部展开面板 */
+.rpt-find-all-list {
+  display: none;
+  max-height: 120px;
+  overflow: auto;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+.rpt-find-all-list.open {
+  display: block;
+}
+.rpt-find-all-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.rpt-find-all-row:hover {
+  background: var(--accent-soft);
+}
+/* 三端防崩自动草稿恢复横幅 */
+.draft-recovery-bar {
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 420;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1.5px solid #F59E0B;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+  font-size: 12px;
+}

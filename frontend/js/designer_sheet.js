@@ -174,11 +174,18 @@ export class SheetDesigner {
     });
     document.getElementById("btnRptFindPrev")?.addEventListener("click", () => this.findInSheet(-1));
     document.getElementById("btnRptFindNext")?.addEventListener("click", () => this.findInSheet(1));
+    document.getElementById("btnRptFindAll")?.addEventListener("click", () => this.findInSheet("all"));
+    document.getElementById("btnRptGoToSpecial")?.addEventListener("click", () => this._openGoToSpecialModal());
     document.getElementById("btnRptReplaceAll").addEventListener("click", () => this.replaceInSheet());
     document.getElementById("btnRptFindClose").addEventListener("click", () => {
       document.getElementById("rptFindBar").classList.remove("open");
       const st = document.getElementById("rptFindStat");
       if (st) st.textContent = "";
+      const listEl = document.getElementById("rptFindAllList");
+      if (listEl) {
+        listEl.style.display = "none";
+        listEl.innerHTML = "";
+      }
     });
     document.getElementById("selRptAddWidget")?.addEventListener("change", (e) => {
       const wType = e.target.value;
@@ -512,6 +519,9 @@ export class SheetDesigner {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
         e.preventDefault();
         this._flashFillColumn();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        this._openGoToSpecialModal();
       } else if ((e.ctrlKey || e.metaKey) && e.key === "1") {
         e.preventDefault();
         this._openCellFormatModal();
@@ -2321,6 +2331,10 @@ export class SheetDesigner {
     if (tr2 >= (this.sheet.rows || 14)) this.sheet.rows = tr2 + 1;
     if (tc2 >= (this.sheet.cols || 10)) this.sheet.cols = tc2 + 1;
 
+    const isOpMode = ["op_add", "op_sub", "op_mul", "op_div"].includes(mode);
+    const skipBlank = mode === "skip_blank";
+    let divZeroSkipped = 0;
+
     for (let dr = 0; dr < tileRows; dr++) {
       for (let dc = 0; dc < tileCols; dc++) {
         const tr = r1 + dr;
@@ -2333,8 +2347,35 @@ export class SheetDesigner {
         if (mode !== "style" && typeof src.value === "string" && src.value.startsWith("=")) {
           src.value = this._shiftFormulaRefs(src.value, effDRow, effDCol);
         }
+        if (skipBlank && (src.value === "" || src.value === null || src.value === undefined)) {
+          continue;
+        }
         const dst = this.sheet.cells[`${tr},${tc}`] || { value: "", style: {} };
-        if (mode === "value") {
+        if (isOpMode) {
+          const toNum = (v) => {
+            if (typeof v === "number") return Number.isFinite(v) ? v : null;
+            let raw = v;
+            if (typeof raw === "string" && raw.startsWith("=")) raw = this._evalDesignStaticFormula(raw);
+            if (raw === "" || raw === null || raw === undefined) return 0;
+            const n = Number(String(raw).replace(/[,¥$￥%\s]/g, ""));
+            return Number.isFinite(n) ? n : null;
+          };
+          const sRaw = src.value;
+          if (sRaw === "" || sRaw === null || sRaw === undefined) continue;
+          const sn = toNum(sRaw);
+          const dn = toNum(dst.value);
+          if (sn === null || dn === null) continue;
+          let res = dn;
+          if (mode === "op_add") res = dn + sn;
+          else if (mode === "op_sub") res = dn - sn;
+          else if (mode === "op_mul") res = dn * sn;
+          else if (mode === "op_div") {
+            if (sn === 0) { divZeroSkipped++; continue; }
+            res = dn / sn;
+          }
+          dst.value = Number(res.toFixed(6));
+          this.sheet.cells[`${tr},${tc}`] = dst;
+        } else if (mode === "value" || skipBlank) {
           dst.value = src.value;
           this.sheet.cells[`${tr},${tc}`] = dst;
         } else if (mode === "style") {
@@ -2345,6 +2386,7 @@ export class SheetDesigner {
         }
       }
     }
+    if (divZeroSkipped > 0) showToast(`已跳过 ${divZeroSkipped} 个除数为 0 的单元格`, "info");
     // 同步恢复外部表格带来的列宽/行高
     if (mode === "all" && clip.colWidths) {
       this.sheet.colWidths = this.sheet.colWidths || {};
@@ -2360,7 +2402,7 @@ export class SheetDesigner {
     }
 
     // 粘贴合并单元格（仅全部粘贴或样式粘贴时）
-    if (mode !== "value" && Array.isArray(clip.merges) && clip.merges.length) {
+    if ((mode === "all" || mode === "style") && Array.isArray(clip.merges) && clip.merges.length) {
       this.sheet.merges = (this.sheet.merges || []).filter((m) => m.r2 < r1 || m.r1 > tr2 || m.c2 < c1 || m.c1 > tc2);
       clip.merges.forEach((m) => {
         this.sheet.merges.push({ r1: r1 + m.dr1, c1: c1 + m.dc1, r2: r1 + m.dr2, c2: c1 + m.dc2 });
@@ -6709,9 +6751,15 @@ export class SheetDesigner {
           </div>`;
           rowCells += `<td class="${cls.join(" ")}" data-r="${r}" data-c="${c}"${spanAttrs} style="${css.join(";")}">${cwHtml}${handleHtml}</td>`;
         } else {
-          let innerTxt = (!isExpr && cell.richHtml)
-            ? this._sanitizeCellRichHtml(cell.richHtml)
-            : dispStr.replace(/</g, "&lt;").replace(/\n/g, "<br>");
+          const sparkM = /^#\{sparkline\(([^)]+)\)\}$/i.exec(valStr.trim());
+          let innerTxt;
+          if (sparkM) {
+            innerTxt = this._buildSparklineSvg(sparkM[1]);
+          } else {
+            innerTxt = (!isExpr && cell.richHtml)
+              ? this._sanitizeCellRichHtml(cell.richHtml)
+              : dispStr.replace(/</g, "&lt;").replace(/\n/g, "<br>");
+          }
           if (["90", "45", "-45"].includes(String(st.textRotate || ""))) {
             innerTxt = `<span style="display:inline-block;transform:rotate(${-Number(st.textRotate)}deg);">${innerTxt}</span>`;
           }
@@ -7630,20 +7678,28 @@ export class SheetDesigner {
     const bar = document.getElementById("rptSheetTabs");
     if (!this.report || !this.report.config) { bar.innerHTML = ""; return; }
     const sheets = this.report.config.sheets || [];
+    if (sheets.length && sheets.every((s) => s.hidden)) sheets[0].hidden = false;
     if (this.activeSheetIdx >= sheets.length) this.activeSheetIdx = Math.max(0, sheets.length - 1);
+    if (sheets[this.activeSheetIdx]?.hidden) {
+      const visIdx = sheets.findIndex((s) => !s.hidden);
+      if (visIdx >= 0) this.activeSheetIdx = visIdx;
+    }
     const escH = (s) => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const hiddenCount = sheets.filter((s) => s.hidden).length;
 
     bar.innerHTML =
       sheets
         .map(
           (s, idx) => {
+            if (s.hidden) return "";
             const tcStyle = s.tabColor ? ` style="border-bottom:3px solid ${escH(s.tabColor)};"` : "";
             return `<button type="button" class="sheet-tab ${idx === this.activeSheetIdx ? "active" : ""}" draggable="true" data-sidx="${idx}"${tcStyle} title="单击切换 · 拖拽左右调序 · 双击重命名 · 右键管理">${escH(s.name || `Sheet${idx + 1}`)}</button>`;
           }
         )
         .join("") +
       `<button type="button" class="btn btn-xs" id="btnAddSheetInner" title="新增空白工作表">+ Sheet</button>` +
-      `<button type="button" class="btn btn-xs btn-ghost" id="btnAddSheetFromExcel" title="从 .xls / .xlsx 导入工作表">Excel+</button>`;
+      `<button type="button" class="btn btn-xs btn-ghost" id="btnAddSheetFromExcel" title="从 .xls / .xlsx 导入工作表">Excel+</button>` +
+      (hiddenCount ? `<button type="button" class="btn btn-xs btn-ghost" id="btnUnhideSheets" title="取消隐藏工作表">恢复隐藏(${hiddenCount})</button>` : "");
 
     let dragSrcIdx = -1;
     const clearDragCls = () => {
@@ -7745,6 +7801,9 @@ export class SheetDesigner {
     document.getElementById("btnAddSheetFromExcel")?.addEventListener("click", () => {
       document.getElementById("rptExcelTplInput")?.click();
     });
+    document.getElementById("btnUnhideSheets")?.addEventListener("click", () => {
+      this._openUnhideSheetsModal();
+    });
   }
 
   _createBlankSheet() {
@@ -7800,11 +7859,16 @@ export class SheetDesigner {
     const menu = document.getElementById("rptContextMenu");
     const sheets = this.report?.config?.sheets || [];
     if (!menu || !sheets[idx]) return;
+    const visibleSheets = sheets.filter((s) => !s.hidden);
+    const hiddenSheets = sheets.filter((s) => s.hidden);
     const items = [
       { id: "sh_add", label: "+ 新建空白工作表" },
       { id: "sh_dup", label: "复制当前工作表" },
       { id: "sh_ren", label: "重命名工作表" },
       { id: "sh_xl", label: "从 Excel 导入工作表..." },
+      { sep: true },
+      { id: "sh_hide", label: "隐藏工作表", disabled: visibleSheets.length <= 1 },
+      { id: "sh_unhide", label: `取消隐藏工作表 (${hiddenSheets.length})...`, disabled: hiddenSheets.length === 0 },
       { sep: true },
       { id: "sh_left", label: "向左移动", disabled: idx <= 0 },
       { id: "sh_right", label: "向右移动", disabled: idx >= sheets.length - 1 },
@@ -7856,6 +7920,18 @@ export class SheetDesigner {
           if (tabBtn) this._renameSheetInline(idx, tabBtn);
         } else if (act === "sh_xl") {
           document.getElementById("rptExcelTplInput")?.click();
+        } else if (act === "sh_hide") {
+          if (visibleSheets.length <= 1) { showToast("至少保留一张可见工作表", "info"); return; }
+          this.snapshot();
+          sheets[idx].hidden = true;
+          if (this.activeSheetIdx === idx) {
+            const nxt = sheets.findIndex((s) => !s.hidden);
+            if (nxt >= 0) this.activeSheetIdx = nxt;
+          }
+          this.renderAll();
+          showToast(`已隐藏工作表「${sheets[idx].name || `Sheet${idx + 1}`}」`, "ok");
+        } else if (act === "sh_unhide") {
+          this._openUnhideSheetsModal();
         } else if (act === "sh_left" && idx > 0) {
           this.snapshot();
           [sheets[idx - 1], sheets[idx]] = [sheets[idx], sheets[idx - 1]];
@@ -8558,9 +8634,7 @@ export class SheetDesigner {
         } else if (cmd === "insTextbox") {
           this._insertFloatingTextboxOrStamp();
         } else if (cmd === "insSparkline") {
-          this.snapshot();
-          this.setCellValue(r1, c1, `#{sparkline(B${r1 + 1}:G${r1 + 1})}`);
-          this.renderAll();
+          this._openSparklineModal();
         } else if (cmd === "insHyperlinkModal") {
           const url = window.prompt("输入链接 URL 地址", "https://example.com");
           if (url && url.trim()) {
@@ -8742,6 +8816,12 @@ export class SheetDesigner {
         <button type="button" class="rib-pop-item" data-rpop-act="pasteVal">仅粘贴数值</button>
         <button type="button" class="rib-pop-item" data-rpop-act="pasteStyle">仅粘贴样式</button>
         <button type="button" class="rib-pop-item" data-rpop-act="pasteTranspose">转置粘贴 (行列互换)</button>
+        <button type="button" class="rib-pop-item" data-rpop-act="pasteSkipBlank">跳过空单元格粘贴</button>
+        <div class="ctx-sep"></div>
+        <button type="button" class="rib-pop-item" data-rpop-act="pasteOpAdd">运算粘贴：加 (+)</button>
+        <button type="button" class="rib-pop-item" data-rpop-act="pasteOpSub">运算粘贴：减 (-)</button>
+        <button type="button" class="rib-pop-item" data-rpop-act="pasteOpMul">运算粘贴：乘 (×)</button>
+        <button type="button" class="rib-pop-item" data-rpop-act="pasteOpDiv">运算粘贴：除 (÷)</button>
       </div>`;
     } else if (kind === "clear") {
       html = `<div class="rib-pop-list">
@@ -9023,6 +9103,11 @@ export class SheetDesigner {
         else if (act === "pasteVal") this.pasteSelection("value");
         else if (act === "pasteStyle") this.pasteSelection("style");
         else if (act === "pasteTranspose") this.pasteTranspose();
+        else if (act === "pasteSkipBlank") this.pasteSelection("skip_blank");
+        else if (act === "pasteOpAdd") this.pasteSelection("op_add");
+        else if (act === "pasteOpSub") this.pasteSelection("op_sub");
+        else if (act === "pasteOpMul") this.pasteSelection("op_mul");
+        else if (act === "pasteOpDiv") this.pasteSelection("op_div");
         else if (act === "clearVal") this.clearSelection("value");
         else if (act === "clearStyle") this.clearSelection("style");
         else if (act === "clearAll") this.clearSelection("all");
@@ -9928,15 +10013,71 @@ export class SheetDesigner {
     this.renderAll();
   }
 
-  /** 逐项查找匹配单元格（step: 0 刷新计数，1 下一个，-1 上一个） */
+  /** 逐项查找匹配单元格（step: 0 刷新计数，1 下一个，-1 上一个，"all" 跨工作簿展开全部命中列表） */
   findInSheet(step = 1) {
     const statEl = document.getElementById("rptFindStat");
+    const listEl = document.getElementById("rptFindAllList");
     const q = (document.getElementById("rptFindInput")?.value || "").trim().toLowerCase();
     if (!this.sheet || !q) {
       this._findHits = [];
       this._findIdx = -1;
       if (statEl) statEl.textContent = "";
+      if (listEl) {
+        listEl.style.display = "none";
+        listEl.innerHTML = "";
+      }
       return;
+    }
+    if (step === "all") {
+      const sheets = this.report?.config?.sheets || [this.sheet];
+      const allHits = [];
+      sheets.forEach((sh, sIdx) => {
+        if (sh.hidden) return;
+        const cells = sh.cells || {};
+        Object.entries(cells).forEach(([k, cell]) => {
+          const val = String(cell?.value ?? "");
+          if (!val || !val.toLowerCase().includes(q)) return;
+          const [rStr, cStr] = k.split(",");
+          const r = Number(rStr);
+          const c = Number(cStr);
+          if (Number.isFinite(r) && Number.isFinite(c)) {
+            allHits.push({ sIdx, sheetName: sh.name || `Sheet${sIdx + 1}`, r, c, val });
+          }
+        });
+      });
+      allHits.sort((a, b) => a.sIdx - b.sIdx || a.r - b.r || a.c - b.c);
+      if (statEl) statEl.textContent = allHits.length ? `${allHits.length} 处` : "0 / 0";
+      if (listEl) {
+        if (!allHits.length) {
+          listEl.style.display = "none";
+          listEl.innerHTML = "";
+        } else {
+          const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+          listEl.style.display = "block";
+          listEl.innerHTML = allHits.slice(0, 200).map((h, i) => `
+            <button type="button" class="rpt-find-all-row" data-fa-idx="${i}">
+              <span class="mono" style="color:var(--accent);font-weight:600;">${esc(h.sheetName)}!${toA1(h.r, h.c)}</span>
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--text-secondary);">${esc(h.val.slice(0, 48))}</span>
+            </button>`).join("");
+          listEl.querySelectorAll("[data-fa-idx]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const h = allHits[Number(btn.dataset.faIdx)];
+              if (!h) return;
+              if (this.activeSheetIdx !== h.sIdx) this.activeSheetIdx = h.sIdx;
+              this.sel = { r1: h.r, c1: h.c, r2: h.r, c2: h.c };
+              this.extraSelections = [];
+              this.renderAll();
+              const td = document.querySelector(`#rptGridViewport td[data-r="${h.r}"][data-c="${h.c}"]`);
+              td?.scrollIntoView({ block: "nearest", inline: "nearest" });
+            });
+          });
+        }
+      }
+      return;
+    }
+    if (listEl && listEl.style.display !== "none" && step === 0) {
+      listEl.style.display = "none";
+      listEl.innerHTML = "";
     }
     const hits = [];
     const rows = this.sheet.rows || 0;
@@ -11012,6 +11153,259 @@ export class SheetDesigner {
     await this.save();
     const url = `/api/reports/${this.report.id}/export?fmt=${encodeURIComponent(fmt)}&mode=styled`;
     window.open(url, "_blank");
+  }
+
+  /** Ctrl+G 定位条件弹窗：按公式/空值/数字/错误/批注/条件格式/未锁定填报格批量选中目标单元格 */
+  _openGoToSpecialModal() {
+    if (!this.sheet) return;
+    document.getElementById("rptGoToSpecialModal")?.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptGoToSpecialModal";
+    mask.className = "modal-backdrop open";
+    const opts = [
+      { id: "formula", label: "公式单元格 (= 开头)" },
+      { id: "blank", label: "空值单元格 (仅当前选区或数据有效区内)" },
+      { id: "number", label: "纯数值常量单元格" },
+      { id: "error", label: "公式错误值 (#DIV/0! / #REF! / #VALUE! 等)" },
+      { id: "comment", label: "含批注的单元格" },
+      { id: "condfmt", label: "条件格式命中的单元格" },
+      { id: "unlocked", label: "未锁定可填报单元格" },
+    ];
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>定位条件 (Ctrl+G)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="gtsClose">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${opts.map((o, i) => `
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;">
+                <input type="radio" name="gtsType" value="${o.id}" ${i === 0 ? "checked" : ""} />
+                <span>${o.label}</span>
+              </label>`).join("")}
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border-subtle);padding-top:8px;cursor:pointer;">
+            <input type="checkbox" id="gtsInSelOnly" ${this.normSel.r2 > this.normSel.r1 || this.normSel.c2 > this.normSel.c1 ? "checked" : ""} />
+            <span>仅在当前选区内定位</span>
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-xs" id="gtsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="gtsOk">定位选中</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#gtsClose").onclick = close;
+    mask.querySelector("#gtsCancel").onclick = close;
+    mask.querySelector("#gtsOk").onclick = () => {
+      const kind = mask.querySelector('input[name="gtsType"]:checked')?.value || "formula";
+      const inSel = Boolean(mask.querySelector("#gtsInSelOnly")?.checked);
+      const { r1, c1, r2, c2 } = this.normSel;
+      const rows = this.sheet.rows || 14;
+      const cols = this.sheet.cols || 10;
+      const startR = inSel ? r1 : 0;
+      const endR = inSel ? r2 : rows - 1;
+      const startC = inSel ? c1 : 0;
+      const endC = inSel ? c2 : cols - 1;
+      const hits = [];
+      for (let r = startR; r <= endR; r++) {
+        for (let c = startC; c <= endC; c++) {
+          const cell = (this.sheet.cells || {})[`${r},${c}`] || {};
+          const st = cell.style || {};
+          const val = cell.value ?? "";
+          const sVal = String(val).trim();
+          let hit = false;
+          if (kind === "formula") hit = sVal.startsWith("=");
+          else if (kind === "blank") hit = sVal === "";
+          else if (kind === "number") {
+            hit = sVal !== "" && !sVal.startsWith("=") && !sVal.startsWith("#") && Number.isFinite(Number(sVal.replace(/[,¥$￥%\s]/g, "")));
+          } else if (kind === "error") {
+            const ev = sVal.startsWith("=") ? String(this._evalDesignStaticFormula(sVal) ?? "") : sVal;
+            hit = /^#(DIV\/0!|REF!|VALUE!|NAME\?|N\/A|NUM!|ERROR!)$/.test(ev.trim());
+          } else if (kind === "comment") hit = Boolean(cell.comment);
+          else if (kind === "condfmt") hit = Boolean(this._matchCondFormatDesign(r, c, val));
+          else if (kind === "unlocked") hit = Boolean(st.unlocked || (!this.sheet.protected && !st.locked));
+          if (hit) hits.push({ r, c });
+        }
+      }
+      close();
+      if (!hits.length) {
+        showToast("未找到符合条件的单元格", "info");
+        return;
+      }
+      const first = hits[0];
+      this.sel = { r1: first.r, c1: first.c, r2: first.r, c2: first.c };
+      this.extraSelections = hits.slice(1, 300).map((h) => ({ r1: h.r, c1: h.c, r2: h.r, c2: h.c }));
+      this.renderGrid();
+      this.syncSelectionUI();
+      this.renderInspector();
+      const td = document.querySelector(`#rptGridViewport td[data-r="${first.r}"][data-c="${first.c}"]`);
+      td?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      showToast(`已定位 ${hits.length} 个单元格`, "ok");
+    };
+  }
+
+  /** 插入/配置单元格迷你图弹窗（折线 / 柱状 / 盈亏），写入 #{sparkline(range,type,color)} */
+  _openSparklineModal() {
+    if (!this.sheet) return;
+    const { r1, c1 } = this.normSel;
+    const curVal = String(this.getCell(r1, c1).value ?? "").trim();
+    const curM = /^#\{sparkline\(([^)]+)\)\}$/i.exec(curVal);
+    const parts = curM ? curM[1].split(",").map((x) => x.trim()) : [];
+    const defRange = parts[0] || `B${r1 + 1}:${colToLetters(Math.max(c1 - 1, 5))}${r1 + 1}`;
+    const defType = parts[1] || "line";
+    const defColor = parts[2] || "#2563EB";
+    document.getElementById("rptSparklineModal")?.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptSparklineModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入迷你图</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="spkClose">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="prop-grid" style="gap:8px;">
+            <label>数据范围</label>
+            <input class="ctrl-input mono" id="spkRange" value="${defRange.replace(/"/g, "&quot;")}" placeholder="例如 B2:G2" style="height:28px;" />
+            <label>迷你图类型</label>
+            <select class="ctrl-select" id="spkType" style="height:28px;">
+              <option value="line" ${defType === "line" ? "selected" : ""}>折线图 (Line)</option>
+              <option value="bar" ${defType === "bar" ? "selected" : ""}>柱形图 (Column)</option>
+              <option value="winloss" ${defType === "winloss" ? "selected" : ""}>盈亏柱 (Win/Loss)</option>
+            </select>
+            <label>颜色</label>
+            <input type="color" class="ctrl-input" id="spkColor" value="${/^#[0-9a-f]{6}$/i.test(defColor) ? defColor : "#2563EB"}" style="height:28px;padding:2px;" />
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-xs" id="spkCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="spkOk">应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#spkClose").onclick = close;
+    mask.querySelector("#spkCancel").onclick = close;
+    mask.querySelector("#spkOk").onclick = () => {
+      const range = (mask.querySelector("#spkRange").value || "").trim().toUpperCase();
+      const sType = mask.querySelector("#spkType").value || "line";
+      const color = mask.querySelector("#spkColor").value || "#2563EB";
+      if (!/^[A-Z]+\d+:[A-Z]+\d+$/.test(range)) {
+        showToast("请输入合法坐标范围，如 B2:G2", "info");
+        return;
+      }
+      this.snapshot();
+      this.setCellValue(r1, c1, `#{sparkline(${range},${sType},${color})}`);
+      this.renderAll();
+      close();
+    };
+    mask.querySelector("#spkRange").focus();
+  }
+
+  /** 为设计态单元格生成离线内嵌 SVG 迷你图 */
+  _buildSparklineSvg(argStr) {
+    const parts = String(argStr || "").split(",").map((x) => x.trim());
+    const rangeStr = parts[0] || "";
+    const kind = (parts[1] || "line").toLowerCase();
+    const color = /^#[0-9a-f]{3,6}$/i.test(parts[2] || "") ? parts[2] : "#2563EB";
+    const m = /^([A-Za-z]+\d+):([A-Za-z]+\d+)$/.exec(rangeStr);
+    const vals = [];
+    if (m && this.sheet) {
+      const p1 = fromA1(m[1]);
+      const p2 = fromA1(m[2]);
+      if (p1 && p2) {
+        const r1 = Math.min(p1.r, p2.r), r2 = Math.max(p1.r, p2.r);
+        const c1 = Math.min(p1.c, p2.c), c2 = Math.max(p1.c, p2.c);
+        for (let r = r1; r <= r2; r++) {
+          for (let c = c1; c <= c2; c++) {
+            let raw = (this.sheet.cells || {})[`${r},${c}`]?.value;
+            if (typeof raw === "string" && raw.startsWith("=")) raw = this._evalDesignStaticFormula(raw);
+            const n = Number(String(raw ?? "").replace(/[,¥$￥%\s]/g, ""));
+            if (raw !== "" && raw != null && Number.isFinite(n)) vals.push(n);
+          }
+        }
+      }
+    }
+    const data = vals.length >= 2 ? vals : [12, 18, 14, 24, 20, 29];
+    const W = 88, H = 20, pad = 2;
+    const min = Math.min(...data), max = Math.max(...data);
+    const span = max - min || 1;
+    if (kind === "bar" || kind === "winloss") {
+      const bw = Math.max(2, (W - pad * 2) / data.length - 1.5);
+      const step = (W - pad * 2) / data.length;
+      const rects = data.map((v, i) => {
+        const x = pad + i * step;
+        if (kind === "winloss") {
+          const pos = v >= 0;
+          const h = 7;
+          const y = pos ? 2 : 11;
+          return `<rect x="${x.toFixed(1)}" y="${y}" width="${bw.toFixed(1)}" height="${h}" rx="1" fill="${pos ? color : "#EF4444"}"/>`;
+        }
+        const h = Math.max(2, ((v - min) / span) * (H - pad * 2));
+        const y = H - pad - h;
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="1" fill="${color}" fill-opacity="0.82"/>`;
+      }).join("");
+      return `<svg class="rpt-sparkline-svg" viewBox="0 0 ${W} ${H}" style="width:100%;height:20px;display:block;" title="${argStr}">${rects}</svg>`;
+    }
+    const pts = data.map((v, i) => {
+      const x = pad + (i / (data.length - 1)) * (W - pad * 2);
+      const y = H - pad - ((v - min) / span) * (H - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const lastPt = pts[pts.length - 1].split(",");
+    return `<svg class="rpt-sparkline-svg" viewBox="0 0 ${W} ${H}" style="width:100%;height:20px;display:block;" title="${argStr}"><polyline fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${pts.join(" ")}"/><circle cx="${lastPt[0]}" cy="${lastPt[1]}" r="2" fill="${color}"/></svg>`;
+  }
+
+  /** 取消隐藏工作表选择弹窗 */
+  _openUnhideSheetsModal() {
+    const sheets = this.report?.config?.sheets || [];
+    const hidden = sheets.map((s, idx) => ({ s, idx })).filter((x) => x.s.hidden);
+    if (!hidden.length) {
+      showToast("当前没有已隐藏的工作表", "info");
+      return;
+    }
+    document.getElementById("rptUnhideModal")?.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptUnhideModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>取消隐藏工作表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="uhClose">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:6px;">
+          ${hidden.map((x, i) => `
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;">
+              <input type="checkbox" data-uh-idx="${x.idx}" ${i === 0 ? "checked" : ""} />
+              <span>${String(x.s.name || `Sheet${x.idx + 1}`).replace(/</g, "&lt;")}</span>
+            </label>`).join("")}
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-xs" id="uhCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="uhOk">取消隐藏</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#uhClose").onclick = close;
+    mask.querySelector("#uhCancel").onclick = close;
+    mask.querySelector("#uhOk").onclick = () => {
+      const checked = [...mask.querySelectorAll("[data-uh-idx]:checked")].map((el) => Number(el.dataset.uhIdx));
+      if (!checked.length) { close(); return; }
+      this.snapshot();
+      checked.forEach((idx) => { if (sheets[idx]) sheets[idx].hidden = false; });
+      this.activeSheetIdx = checked[0];
+      this.renderAll();
+      close();
+    };
   }
 
   exportConfigJson() {

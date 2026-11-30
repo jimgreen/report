@@ -7,18 +7,100 @@ import csv
 import html
 import io
 import json
+import re
 from typing import Any
 
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, LineChart, PieChart, RadarChart, Reference
 from openpyxl.comments import Comment
 from openpyxl.formatting.rule import DataBarRule
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.pagebreak import Break
 
+try:
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+except Exception:  # pragma: no cover
+    CellRichText = None
+    TextBlock = None
+    InlineFont = None
+
 from backend.services.formula_engine import to_number
+
+
+def _html_to_cell_richtext(rich_html: str, default_font_name: str = "Microsoft YaHei", default_size: int = 11) -> Any:
+    """将安全内联 richHtml（b/i/u/s/span color/br）转为 openpyxl CellRichText（失败或不支持时返回纯文本）。"""
+    if not rich_html:
+        return ""
+    plain_fallback = re.sub(r"<br\s*/?>", "\n", str(rich_html), flags=re.IGNORECASE)
+    plain_fallback = html.unescape(re.sub(r"<[^>]+>", "", plain_fallback))
+    if CellRichText is None or TextBlock is None or InlineFont is None:
+        return plain_fallback
+    try:
+        tokens = re.split(r"(<[^>]+>)", str(rich_html))
+        blocks: list[Any] = []
+        bold_n, italic_n, ul_n, strike_n = 0, 0, 0, 0
+        color_stack: list[str | None] = []
+        tag_stack: list[str] = []
+        for tok in tokens:
+            if not tok:
+                continue
+            if tok.startswith("<") and tok.endswith(">"):
+                low = tok.lower()
+                if low.startswith("<br"):
+                    blocks.append("\n")
+                elif low.startswith("</"):
+                    tname = re.sub(r"^<\s*/\s*([a-z0-9]+).*>$", r"\1", low)
+                    if tag_stack:
+                        tag_stack.pop()
+                    if tname in ("b", "strong"):
+                        bold_n = max(0, bold_n - 1)
+                    elif tname in ("i", "em"):
+                        italic_n = max(0, italic_n - 1)
+                    elif tname == "u":
+                        ul_n = max(0, ul_n - 1)
+                    elif tname in ("s", "strike"):
+                        strike_n = max(0, strike_n - 1)
+                    if color_stack and tname in ("span", "font"):
+                        color_stack.pop()
+                else:
+                    m_name = re.match(r"^<\s*([a-z0-9]+)", low)
+                    tname = m_name.group(1) if m_name else ""
+                    tag_stack.append(tname)
+                    if tname in ("b", "strong"):
+                        bold_n += 1
+                    elif tname in ("i", "em"):
+                        italic_n += 1
+                    elif tname == "u":
+                        ul_n += 1
+                    elif tname in ("s", "strike"):
+                        strike_n += 1
+                    elif tname in ("span", "font"):
+                        m_col = re.search(r"color\s*[:=]\s*['\"]?(#[0-9a-f]{3,6})", tok, re.IGNORECASE)
+                        color_stack.append(_clean_hex(m_col.group(1)) if m_col else None)
+            else:
+                txt = html.unescape(tok)
+                if not txt:
+                    continue
+                cur_col = next((c for c in reversed(color_stack) if c), None)
+                if bold_n or italic_n or ul_n or strike_n or cur_col:
+                    ifont = InlineFont(
+                        rFont=default_font_name,
+                        sz=default_size,
+                        b=bool(bold_n),
+                        i=bool(italic_n),
+                        u="single" if ul_n else None,
+                        strike=bool(strike_n),
+                        color=cur_col or "0F172A",
+                    )
+                    blocks.append(TextBlock(ifont, txt))
+                else:
+                    blocks.append(txt)
+        return CellRichText(*blocks) if blocks else plain_fallback
+    except Exception:
+        return plain_fallback
 
 
 def _clean_hex(color: str | None) -> str | None:
@@ -56,6 +138,7 @@ def export_report_to_xlsx(
     *,
     mode: str = "styled",
     max_rows_per_sheet: int = 60000,
+    keep_formulas: bool = False,
 ) -> bytes:
     wb = Workbook()
     wb.remove(wb.active)
@@ -124,6 +207,21 @@ def export_report_to_xlsx(
             if chunk_idx == 0 and (fr > 0 or fc > 0):
                 ws.freeze_panes = f"{get_column_letter(fc + 1)}{fr + 1}"
 
+            # 写入原生 Excel 自动筛选区与工作表保护开关
+            af_cfg = sheet.get("autoFilter")
+            if chunk_idx == 0 and isinstance(af_cfg, dict):
+                try:
+                    af_hr = int(af_cfg.get("headerRow", 0))
+                    af_c1 = int(af_cfg.get("c1", 0))
+                    af_c2 = int(af_cfg.get("c2", max(0, total_cols - 1)))
+                    if 0 <= af_hr < total_rows and 0 <= af_c1 <= af_c2 < total_cols:
+                        ws.auto_filter.ref = f"{get_column_letter(af_c1 + 1)}{af_hr + 1}:{get_column_letter(af_c2 + 1)}{total_rows}"
+                except Exception:
+                    pass
+            is_sheet_protected = bool(sheet.get("protected"))
+            if is_sheet_protected:
+                ws.protection.sheet = True
+
             databar_cols: dict[int, list[int]] = {}
             dv_groups: dict[tuple[str, ...], list[str]] = {}
             for r in range(r_start, r_end):
@@ -144,8 +242,16 @@ def export_report_to_xlsx(
                         continue
                     style = cell_obj.get("style") or {}
                     fmt = style.get("format", "general")
-                    if style.get("dictCode") or cell_obj.get("linkUrl"):
-                        val: Any = cell_obj.get("display", "")
+                    raw_str = str(cell_obj.get("raw", ""))
+                    formula_str = str(cell_obj.get("formula") or raw_str)
+                    if keep_formulas and formula_str.startswith("=") and not formula_str.startswith("=#{"):
+                        val: Any = formula_str
+                    elif style.get("dictCode") or cell_obj.get("linkUrl"):
+                        val = cell_obj.get("display", "")
+                    elif mode == "styled" and cell_obj.get("richHtml") and not raw_str.startswith("="):
+                        font_size_r = int(style.get("fontSize") or 11)
+                        font_name_r = str(style.get("fontFamily") or "Microsoft YaHei").split(",")[0].strip().strip("'\"") or "Microsoft YaHei"
+                        val = _html_to_cell_richtext(str(cell_obj["richHtml"]), font_name_r, max(9, min(font_size_r, 28)))
                     else:
                         val = cell_obj.get("raw", "")
                         if fmt in ("int", "number0", "number1", "number2", "number3", "number4", "currency", "percent") or (
@@ -156,6 +262,11 @@ def export_report_to_xlsx(
                                 val = num
 
                     xl_cell = ws.cell(row=out_r, column=c + 1, value=val)
+                    if is_sheet_protected or style.get("locked") or style.get("unlocked"):
+                        xl_cell.protection = Protection(
+                            locked=bool(style.get("locked")) or (is_sheet_protected and not bool(style.get("unlocked"))),
+                            hidden=bool(style.get("hiddenFormula")),
+                        )
                     if cell_obj.get("linkUrl"):
                         xl_cell.hyperlink = str(cell_obj["linkUrl"])
                     if cell_obj.get("comment"):

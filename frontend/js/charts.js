@@ -1453,6 +1453,40 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
       container.innerHTML = `<div style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;">${svg}</div>`;
       return;
     }
+    case "decoration": {
+      const st = widget.style || {};
+      const kind = st.decoKind || "border_tech";
+      const col = st.color || "#38BDF8";
+      const glow = st.accentColor || "#0EA5E9";
+      const label = String(st.text ?? widget.title ?? "智慧指挥中心").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      if (kind === "divider_flow") {
+        container.innerHTML = `<svg viewBox="0 0 400 24" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">
+          <defs><linearGradient id="df_${widget.id}" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="${col}" stop-opacity="0"/><stop offset="50%" stop-color="${col}" stop-opacity="1"/><stop offset="100%" stop-color="${glow}" stop-opacity="0"/></linearGradient></defs>
+          <line x1="0" y1="12" x2="400" y2="12" stroke="url(#df_${widget.id})" stroke-width="2"/>
+          <polygon points="190,7 210,7 205,17 195,17" fill="${col}"/>
+        </svg>`;
+      } else if (kind === "title_bar") {
+        container.innerHTML = `<div style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;">
+          <svg viewBox="0 0 600 54" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;">
+            <path d="M10,48 L52,6 L548,6 L590,48 Z" fill="${col}" fill-opacity="0.12" stroke="${col}" stroke-width="1.5"/>
+            <path d="M90,48 L120,42 L480,42 L510,48" fill="none" stroke="${glow}" stroke-width="2.5"/>
+          </svg>
+          <span style="position:relative;z-index:1;font-weight:700;font-size:${Number(st.fontSize || 18)}px;letter-spacing:2px;color:${st.textColor || col};text-shadow:0 0 10px ${col}66;">${label}</span>
+        </div>`;
+      } else if (kind === "border_glow") {
+        container.innerHTML = `<div style="width:100%;height:100%;border-radius:8px;border:1.5px solid ${col};box-shadow:inset 0 0 18px ${col}33, 0 0 12px ${col}44;background:${col}0a;"></div>`;
+      } else if (kind === "corner_pulse") {
+        container.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;gap:8px;color:${col};font-weight:700;font-size:13px;">
+          <span style="width:10px;height:10px;border-radius:50%;background:${col};box-shadow:0 0 0 4px ${col}33;"></span><span>${label}</span>
+        </div>`;
+      } else {
+        container.innerHTML = `<svg viewBox="0 0 300 200" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">
+          <rect x="3" y="3" width="294" height="194" rx="4" fill="${col}" fill-opacity="0.05" stroke="${col}" stroke-opacity="0.35" stroke-width="1"/>
+          <path d="M3,24 L3,3 L24,3 M276,3 L297,3 L297,24 M297,176 L297,197 L276,197 M24,197 L3,197 L3,176" fill="none" stroke="${col}" stroke-width="3"/>
+        </svg>`;
+      }
+      return;
+    }
     default:
       container.innerHTML = '<div style="margin:auto;color:var(--text-tertiary);">—</div>';
   }

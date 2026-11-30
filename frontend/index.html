@@ -6,7 +6,7 @@
   <title>Report · 表单 · 大屏 · 文档设计平台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/css/themes.css?v=6.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=6.5" />
+  <link rel="stylesheet" href="/static/css/app.css?v=6.6" />
 </head>
 <body class="workbench">
   <div class="app-shell">
@@ -779,11 +779,14 @@
               <input class="ctrl-input" id="rptFindInput" style="height:22px;width:140px;" placeholder="查找文本..." />
               <button type="button" class="btn btn-xs" id="btnRptFindPrev" title="上一个">↑</button>
               <button type="button" class="btn btn-xs" id="btnRptFindNext" title="下一个 (Enter)">↓</button>
+              <button type="button" class="btn btn-xs" id="btnRptFindAll" title="查找全部命中单元格并列出">查找全部</button>
+              <button type="button" class="btn btn-xs" id="btnRptGoToSpecial" title="定位条件：按类型批量选格 (Ctrl+G)">定位条件</button>
               <span class="find-stat mono" id="rptFindStat"></span>
-              <input class="ctrl-input" id="rptReplaceInput" style="height:22px;width:136px;" placeholder="替换为..." />
+              <input class="ctrl-input" id="rptReplaceInput" style="height:22px;width:128px;" placeholder="替换为..." />
               <button type="button" class="btn btn-xs btn-primary" id="btnRptReplaceAll">全部替换</button>
               <button type="button" class="btn btn-xs btn-ghost" id="btnRptFindClose">✕</button>
             </div>
+            <div class="rpt-find-all-list" id="rptFindAllList"></div>
 
             <div class="rpt-formula-bar" id="rptFormulaBarWrap" style="position:relative;">
               <input class="cell-addr mono" id="rptCellAddr" value="A1" title="名称框（输入地址如 D5、B2:E6 或输入新名称回车创建命名区域）" />
@@ -815,6 +818,16 @@
             <div class="panel-head"><h2 class="panel-title" data-i18n="bi.palette">组件库 (20)</h2></div>
             <div class="side-scroll">
               <div class="palette-grid" id="biPaletteGrid"></div>
+              <div class="prop-title" style="margin-top:8px;">科技装饰素材 (5)</div>
+              <div class="bi-deco-grid" id="biDecoGrid">
+                <button type="button" class="palette-item" data-bi-deco="border_tech">科技角框</button>
+                <button type="button" class="palette-item" data-bi-deco="border_glow">发光边框</button>
+                <button type="button" class="palette-item" data-bi-deco="title_bar">标题底座</button>
+                <button type="button" class="palette-item" data-bi-deco="divider_flow">流光分割</button>
+                <button type="button" class="palette-item" data-bi-deco="corner_pulse">脉冲徽标</button>
+              </div>
+              <div class="prop-title" style="margin-top:8px;">我的复用模块</div>
+              <div id="biSnippetsList" style="display:grid;gap:4px;"></div>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:8px;">
                 <div class="prop-title" style="margin:0;" data-i18n="bi.layers">图层列表</div>
                 <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:96px;font-size:11px;padding:0 5px;" placeholder="筛选图层..." />
@@ -877,6 +890,8 @@
               <button class="btn btn-xs" id="btnBiUngroup" title="解组 (Ctrl+Shift+G)">解组</button>
               <button class="btn btn-xs" id="btnBiStyleBrush" title="组件样式刷：复制外观一键刷给其他组件">样式刷</button>
               <button class="btn btn-xs btn-active" id="btnBiRulerToggle" title="显示 / 隐藏画布标尺与参考线">标尺</button>
+              <button class="btn btn-xs btn-active" id="btnBiMinimapToggle" title="显示 / 隐藏右下角缩略图导航小地图">小地图</button>
+              <button class="btn btn-xs" id="btnBiHistory" title="查看并一键回溯历史操作时间轴">历史</button>
               <button class="btn btn-xs" id="btnBiMockData" title="模拟数据预览（空数据源自动注入样例）">模拟数据</button>
               <button class="btn btn-xs" id="btnBiCarouselToggle" title="多页自动轮播演示">轮播</button>
               <span class="tool-sep"></span>
@@ -1196,6 +1211,10 @@
                     <button type="button" class="rib-sm-btn" data-rib-cmd="insAttachment" title="插入本地文件附件（Base64 嵌入可下载）">附件</button>
                     <button type="button" class="rib-sm-btn" data-rib-cmd="toggleDropCap" title="切换当前段首字下沉">首字下沉</button>
                   </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-ins="math" title="插入数学公式块">数学公式</button>
+                    <button type="button" class="rib-sm-btn" data-rib-ins="code" title="插入语法高亮代码块">代码块</button>
+                  </div>
                 </div>
               </div>
 
@@ -1479,6 +1498,10 @@
                 </div>
                 <span class="rib-sep"></span>
                 <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnDocMailMerge" title="按数据集批量生成并打包下载 ZIP">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>
+                    <span>邮件合并</span>
+                  </button>
                   <button type="button" class="rib-big-btn" id="btnDocVersions" title="历史版本回滚">
                     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
                     <span data-i18n="act.versions">版本</span>
@@ -1619,6 +1642,6 @@
   </div>
 
   <div class="toast-stack" id="toastStack"></div>
-  <script type="module" src="/static/js/app.js?v=6.5"></script>
+  <script type="module" src="/static/js/app.js?v=6.6"></script>
 </body>
 </html>

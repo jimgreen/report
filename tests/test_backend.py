@@ -2210,3 +2210,120 @@ def test_v60_font_para_shapes_footnotes_and_exports():
     # 3. PDF 导出验证正常生成
     pdf_bytes = export_document_to_pdf(rd, title="V60Doc")
     assert pdf_bytes.startswith(b"%PDF-1.4") and len(pdf_bytes) > 1500
+
+
+def test_sheet_xlsx_fidelity_and_keep_formulas(client: TestClient) -> None:
+    """验证 Excel 导出：自动筛选、工作表保护、richHtml 富文本以及 keep_formulas=True 保留原始公式。"""
+    rpt = client.post(
+        "/api/reports",
+        json={
+            "name": "FidelityTest",
+            "code": "fidelity_test_rpt",
+            "config": {
+                "sheets": [
+                    {
+                        "name": "主表",
+                        "rows": 4,
+                        "cols": 3,
+                        "protected": True,
+                        "autoFilter": {"headerRow": 0, "c1": 0, "c2": 1},
+                        "cells": {
+                            "0,0": {"value": "项目", "style": {"bold": True}},
+                            "0,1": {"value": "金额", "style": {"bold": True}},
+                            "1,0": {"value": "红字说明", "richHtml": '<span style="color:#DC2626"><b>重点</b></span>项目'},
+                            "1,1": {"value": 100, "style": {"unlocked": True}},
+                            "2,0": {"value": "常规", "style": {}},
+                            "2,1": {"value": 250, "style": {}},
+                            "3,0": {"value": "合计", "style": {"bold": True}},
+                            "3,1": {"value": "=SUM(B2:B3)", "style": {"bold": True}},
+                        },
+                    }
+                ]
+            },
+        },
+    ).json()
+
+    resp = client.post(
+        f"/api/reports/{rpt['id']}/export",
+        json={"format": "xlsx", "keep_formulas": True},
+    )
+    assert resp.status_code == 200
+    wb = load_workbook(io.BytesIO(resp.content), data_only=False)
+    ws = wb["主表"]
+    assert ws.protection.sheet is True
+    assert ws.auto_filter.ref == "A1:B4"
+    assert ws["B2"].protection.locked is False
+    assert ws["B4"].value == "=SUM(B2:B3)"
+    assert "重点项目" in str(ws["A2"].value)
+
+
+def test_version_detail_endpoint(client: TestClient) -> None:
+    """验证 GET /api/versions/detail/{id} 返回完整快照 config 供前端 Diff 对比。"""
+    rlist = client.get("/api/reports").json()
+    rid = rlist[0]["id"]
+    cur = client.get(f"/api/reports/{rid}").json()
+    client.put(
+        f"/api/reports/{rid}",
+        json={
+            "name": cur["name"],
+            "code": cur["code"],
+            "category": cur.get("category", "general"),
+            "description": cur.get("description", ""),
+            "config": cur["config"],
+            "version_note": "单测快照",
+        },
+    )
+    vers = client.get(f"/api/versions/report/{rid}").json()
+    assert len(vers) >= 1
+    vid = vers[0]["id"]
+    detail = client.get(f"/api/versions/detail/{vid}")
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["id"] == vid
+    assert isinstance(body["config"], dict)
+    assert "sheets" in body["config"]
+    assert client.get("/api/versions/detail/999999").status_code == 404
+
+
+def test_document_mail_merge_and_math_code_export(client: TestClient) -> None:
+    """验证文档 math/code 块导出与 POST /api/documents/{id}/mail-merge ZIP 打包生成。"""
+    import zipfile
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html, export_document_to_pdf
+
+    doc = client.post(
+        "/api/documents",
+        json={
+            "name": "BatchLetter",
+            "code": "batch_letter_doc",
+            "config": {
+                "mode": "blocks",
+                "page": {"paper": "A4", "differentOddEven": True},
+                "blocks": [
+                    {"id": "h1", "type": "heading", "level": 1, "text": "月份通知：#{month}"},
+                    {"id": "m1", "type": "math", "expr": "E = mc^2", "label": "(1)"},
+                    {"id": "c1", "type": "code", "lang": "python", "code": "print('hello')"},
+                ],
+            },
+        },
+    ).json()
+
+    rd = render_document(doc["config"], {"month": "2026-01"})
+    assert "E = mc^2" in export_document_to_html(rd, "Test").decode("utf-8")
+    assert export_document_to_pdf(rd, "Test").startswith(b"%PDF-1.4")
+    with zipfile.ZipFile(io.BytesIO(export_document_to_docx(doc["config"], rd, "Test")), "r") as zf:
+        dxml = zf.read("word/document.xml").decode("utf-8")
+        assert "E = mc^2" in dxml and "print('hello')" in dxml
+
+    mm_resp = client.post(
+        f"/api/documents/{doc['id']}/mail-merge",
+        json={"dataset_code": "kpi_monthly", "fmt": "docx", "filename_field": "month", "limit": 3},
+    )
+    assert mm_resp.status_code == 200
+    assert mm_resp.headers["content-type"].startswith("application/zip")
+    with zipfile.ZipFile(io.BytesIO(mm_resp.content), "r") as zf:
+        names = zf.namelist()
+        assert len(names) >= 1 and all(n.endswith(".docx") for n in names)
+        first_doc = zf.read(names[0])
+        with zipfile.ZipFile(io.BytesIO(first_doc), "r") as dzf:
+            assert "word/document.xml" in dzf.namelist()

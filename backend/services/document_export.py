@@ -1381,7 +1381,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
     show_hdr = bool(page.get("showHeader", True))
     show_ftr = bool(page.get("showFooter", True))
     diff_first = bool(page.get("differentFirstPage", False))
-    diff_odd_even = bool(page.get("differentOddEven", False))
+    diff_odd_even = bool(page.get("differentOddEven") or page.get("oddAndEvenPages"))
     page_num_start = max(1, int(page.get("pageNumberStart", 1) or 1))
     cols_num = max(1, min(3, int(page.get("columns", 1) or 1)))
     show_pg_border = bool(page.get("showPageBorder", False))
@@ -1861,6 +1861,16 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         elif btype == "attachment":
             kb = round(int(blk.get("sizeBytes") or 0) / 1024, 1)
             _add_p(f"📎 附件：{blk.get('filename', '文件')} ({kb} KB)", bold=True, sz=20, color="1E3A8A", fill="F1F5F9", para_border="box", para_border_color="CBD5E1", space_before=80, space_after=80)
+        elif btype == "math":
+            expr_txt = str(blk.get("expr") or "")
+            lbl_txt = str(blk.get("label") or "")
+            disp = f"{expr_txt}    {lbl_txt}".strip()
+            _add_p(disp, italic=True, sz=24, color="0F172A", align="center", fill="F8FAFC", para_border="box", para_border_color="E2E8F0", space_before=100, space_after=100)
+        elif btype == "code":
+            lang_lbl = str(blk.get("lang") or "code").upper()
+            _add_p(f"[{lang_lbl}]", bold=True, sz=18, color="334155", fill="E2E8F0", space_before=80, space_after=20)
+            for line in str(blk.get("code") or "").splitlines() or [""]:
+                _add_p(line or " ", sz=19, color="0F172A", fill="F1F5F9", font_family="Consolas", space_before=0, space_after=20)
         elif btype == "barcode":
             _add_p(f"[{blk.get('codeType', 'barcode').upper()}] {blk.get('text', '')}", bold=True, sz=20, color="1E293B", align="center", fill="F1F5F9")
         elif btype == "divider":
@@ -2468,6 +2478,22 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
                 f'<div style="display:flex;align-items:center;justify-content:space-between;border:1px solid #CBD5E1;background:#F8FAFC;border-radius:6px;padding:8px 12px;margin:10px 0;font-size:12.5px;">'
                 f'<span>📎 <b>{fn}</b> <span style="color:#64748B;">({kb} KB)</span></span>{dl_a}</div>'
             )
+        elif bt == "math":
+            expr_h = html.escape(str(blk.get("expr") or ""))
+            lbl_h = html.escape(str(blk.get("label") or ""))
+            blocks_html.append(
+                f'<div style="display:flex;align-items:center;justify-content:space-between;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:10px 14px;margin:10px 0;">'
+                f'<span style="flex:1;text-align:center;font-family:\'Cambria Math\',\'Times New Roman\',serif;font-size:16px;font-style:italic;color:#0F172A;">{expr_h}</span>'
+                f'<span style="font-size:12px;color:#64748B;">{lbl_h}</span></div>'
+            )
+        elif bt == "code":
+            lang_h = html.escape(str(blk.get("lang") or "python").upper())
+            code_h = html.escape(str(blk.get("code") or ""))
+            blocks_html.append(
+                f'<div style="border:1px solid #334155;background:#0F172A;color:#E2E8F0;border-radius:6px;margin:10px 0;overflow:hidden;">'
+                f'<div style="background:#1E293B;padding:4px 10px;font-size:11px;font-weight:700;color:#93C5FD;">{lang_h}</div>'
+                f'<pre style="margin:0;padding:10px 12px;font-family:Consolas,monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;">{code_h}</pre></div>'
+            )
         elif bt == "section_break":
             blocks_html.append('<div style="page-break-before:always;border-top:1px dashed #2563EB;margin:18px 0"></div>')
         elif bt == "barcode":
@@ -2889,6 +2915,22 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
             _draw_rect(margin, y - 22, content_w, 20, fill=(0.95, 0.96, 0.98), stroke=(0.8, 0.84, 0.88))
             _draw_text(margin + 8, y - 15, f"[附件] {blk.get('filename', '文件')} ({kb} KB)", size=9.0, rgb=(0.12, 0.23, 0.54))
             y -= 26
+        elif bt == "math":
+            _ensure_space(28)
+            _draw_rect(margin, y - 24, content_w, 22, fill=(0.97, 0.98, 0.99), stroke=(0.88, 0.91, 0.94))
+            _draw_text(margin + 12, y - 16, f"{blk.get('expr', '')}    {blk.get('label', '')}".strip(), size=10.0, rgb=(0.06, 0.09, 0.16))
+            y -= 28
+        elif bt == "code":
+            c_lines = (str(blk.get("code") or "")).splitlines() or [""]
+            box_h = min(220, 18 + len(c_lines) * 13)
+            _ensure_space(box_h + 6)
+            _draw_rect(margin, y - box_h, content_w, box_h, fill=(0.95, 0.96, 0.97), stroke=(0.8, 0.84, 0.88))
+            _draw_text(margin + 6, y - 12, f"[{str(blk.get('lang') or 'CODE').upper()}]", size=8.0, rgb=(0.2, 0.25, 0.33))
+            cy = y - 25
+            for ln in c_lines[:15]:
+                _draw_text(margin + 8, cy, ln[:90], size=8.5, rgb=(0.06, 0.09, 0.16))
+                cy -= 13
+            y -= box_h + 6
         elif bt == "barcode":
             _ensure_space(34)
             _draw_rect(margin + content_w * 0.2, y - 28, content_w * 0.6, 26, fill=(0.95, 0.96, 0.98), stroke=(0.8, 0.84, 0.88))
@@ -2912,7 +2954,7 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
     total_pages = len(pages)
     page_num_start = max(1, int(page_cfg.get("pageNumberStart", 1) or 1))
     diff_first = bool(page_cfg.get("differentFirstPage", False))
-    diff_odd_even = bool(page_cfg.get("differentOddEven", False))
+    diff_odd_even = bool(page_cfg.get("differentOddEven") or page_cfg.get("oddAndEvenPages"))
     hdr_bdr = bool(page_cfg.get("headerBorder", True))
     ftr_bdr = bool(page_cfg.get("footerBorder", True))
     h_left, h_center, h_right = _extract_hf_slots(page_cfg, "header", fallback=title)

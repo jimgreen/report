@@ -92,6 +92,137 @@ function openShareModal(targetType, targetId) {
   });
 }
 
+const _draftPrompted = new Set();
+
+function draftStorageKey(kind, id) {
+  return `report_draft_${kind}_${id}`;
+}
+
+function clearLocalDraft(kind, id) {
+  if (!kind || !id) return;
+  try { localStorage.removeItem(draftStorageKey(kind, id)); } catch { /* ignore */ }
+  document.querySelector(`.draft-recovery-bar[data-draft-key="${kind}:${id}"]`)?.remove();
+}
+
+function saveLocalDraft(kind, id, name, cfg) {
+  if (!kind || !id || !cfg) return;
+  try {
+    const raw = JSON.stringify({ kind, id, name: name || "", ts: Date.now(), config: cfg });
+    if (raw.length > 1_800_000) return;
+    localStorage.setItem(draftStorageKey(kind, id), raw);
+  } catch { /* ignore QuotaExceededError */ }
+}
+
+function maybeShowDraftRecoveryBanner(kind, id, containerEl, curConfig, onRestore) {
+  if (!kind || !id || !containerEl) return;
+  const tag = `${kind}:${id}`;
+  if (_draftPrompted.has(tag)) return;
+  let draft = null;
+  try {
+    const raw = localStorage.getItem(draftStorageKey(kind, id));
+    if (raw) draft = JSON.parse(raw);
+  } catch { return; }
+  if (!draft || !draft.config) return;
+  if (JSON.stringify(draft.config) === JSON.stringify(curConfig || {})) {
+    clearLocalDraft(kind, id);
+    return;
+  }
+  _draftPrompted.add(tag);
+  document.querySelector(`.draft-recovery-bar[data-draft-key="${tag}"]`)?.remove();
+  const bar = document.createElement("div");
+  bar.className = "draft-recovery-bar";
+  bar.dataset.draftKey = tag;
+  const tmStr = draft.ts ? new Date(draft.ts).toLocaleTimeString() : "";
+  bar.innerHTML = `
+    <span>检测到未保存本地草稿 ${tmStr ? `(${tmStr})` : ""}，是否恢复？</span>
+    <span style="display:inline-flex;gap:6px;">
+      <button type="button" class="btn btn-xs btn-primary" data-dr-act="restore">恢复草稿</button>
+      <button type="button" class="btn btn-xs" data-dr-act="ignore">忽略</button>
+    </span>`;
+  containerEl.prepend(bar);
+  bar.querySelector('[data-dr-act="restore"]')?.addEventListener("click", () => {
+    bar.remove();
+    onRestore?.(draft.config);
+    showToast("已恢复本地未保存草稿", "ok");
+  });
+  bar.querySelector('[data-dr-act="ignore"]')?.addEventListener("click", () => {
+    clearLocalDraft(kind, id);
+    bar.remove();
+  });
+}
+
+function buildVersionDiffHtml(targetType, vDetail, curCfg) {
+  const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const oldCfg = vDetail?.config || {};
+  const diffs = [];
+  if (targetType === "report") {
+    const oSheets = oldCfg.sheets || [];
+    const cSheets = curCfg?.sheets || [];
+    const maxLen = Math.max(oSheets.length, cSheets.length);
+    for (let i = 0; i < maxLen; i++) {
+      const os = oSheets[i];
+      const cs = cSheets[i];
+      if (!os && cs) { diffs.push({ kind: "新增", key: cs.name || `Sheet${i + 1}`, oldV: "—", newV: `${cs.rows || 0}×${cs.cols || 0}` }); continue; }
+      if (os && !cs) { diffs.push({ kind: "删除", key: os.name || `Sheet${i + 1}`, oldV: `${os.rows || 0}×${os.cols || 0}`, newV: "—" }); continue; }
+      const sName = cs.name || os.name || `Sheet${i + 1}`;
+      const oCells = os.cells || {};
+      const cCells = cs.cells || {};
+      const keys = new Set([...Object.keys(oCells), ...Object.keys(cCells)]);
+      keys.forEach((k) => {
+        const ov = String(oCells[k]?.value ?? "");
+        const nv = String(cCells[k]?.value ?? "");
+        if (ov !== nv) {
+          const [rr, cc] = k.split(",").map(Number);
+          const colL = Number.isFinite(cc) ? String.fromCharCode(65 + (cc % 26)) : "";
+          diffs.push({ kind: ov === "" ? "新增" : nv === "" ? "删除" : "修改", key: `${sName}!${colL}${(rr || 0) + 1}`, oldV: ov || "—", newV: nv || "—" });
+        }
+      });
+    }
+  } else if (targetType === "dashboard") {
+    const oMap = new Map((oldCfg.widgets || []).map((w) => [w.id, w]));
+    const cMap = new Map((curCfg?.widgets || []).map((w) => [w.id, w]));
+    cMap.forEach((cw, id) => {
+      const ow = oMap.get(id);
+      if (!ow) diffs.push({ kind: "新增", key: `${cw.title || cw.type} (${id})`, oldV: "—", newV: `${cw.x},${cw.y} ${cw.w}×${cw.h}` });
+      else if (JSON.stringify(ow) !== JSON.stringify(cw)) {
+        diffs.push({ kind: "修改", key: `${cw.title || cw.type}`, oldV: `${ow.x},${ow.y} ${ow.w}×${ow.h}`, newV: `${cw.x},${cw.y} ${cw.w}×${cw.h}` });
+      }
+    });
+    oMap.forEach((ow, id) => {
+      if (!cMap.has(id)) diffs.push({ kind: "删除", key: `${ow.title || ow.type} (${id})`, oldV: `${ow.x},${ow.y} ${ow.w}×${ow.h}`, newV: "—" });
+    });
+  } else {
+    const oMap = new Map((oldCfg.blocks || []).map((b) => [b.id, b]));
+    const cMap = new Map((curCfg?.blocks || []).map((b) => [b.id, b]));
+    cMap.forEach((cb, id) => {
+      const ob = oMap.get(id);
+      const preview = (b) => String(b?.title || b?.text || b?.expr || b?.code || b?.type || "").slice(0, 36);
+      if (!ob) diffs.push({ kind: "新增", key: `[${cb.type}]`, oldV: "—", newV: preview(cb) || "—" });
+      else if (JSON.stringify(ob) !== JSON.stringify(cb)) diffs.push({ kind: "修改", key: `[${cb.type}]`, oldV: preview(ob) || "—", newV: preview(cb) || "—" });
+    });
+    oMap.forEach((ob, id) => {
+      if (!cMap.has(id)) diffs.push({ kind: "删除", key: `[${ob.type}]`, oldV: String(ob.title || ob.text || ob.type).slice(0, 36), newV: "—" });
+    });
+  }
+  const rowsHtml = diffs.slice(0, 40).map((d) => {
+    const badgeCls = d.kind === "新增" ? "badge-ok" : d.kind === "删除" ? "badge-danger" : "";
+    return `<tr>
+      <td><span class="badge ${badgeCls}">${d.kind}</span></td>
+      <td class="mono">${escH(d.key)}</td>
+      <td class="mono" style="color:var(--text-tertiary);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escH(d.oldV)}</td>
+      <td class="mono" style="max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escH(d.newV)}</td>
+    </tr>`;
+  }).join("");
+  return `
+    <div style="font-size:12px;margin-bottom:8px;color:var(--text-secondary);">历史版本 <b class="mono">v${vDetail.version_no}</b> (${escH(vDetail.created_at)}) → 当前编辑态：共 <b>${diffs.length}</b> 处差异</div>
+    <div class="table-wrap" style="max-height:300px;border:1px solid var(--border-subtle);">
+      <table class="data-table">
+        <thead><tr><th style="width:54px;">操作</th><th>对象 / 位置</th><th>历史版本</th><th>当前态</th></tr></thead>
+        <tbody>${rowsHtml || `<tr><td colspan="4" class="empty-cell">与当前编辑态完全一致</td></tr>`}</tbody>
+      </table>
+    </div>`;
+}
+
 async function openVersionsModal(targetType, targetId, onRestored) {
   try {
     const list = await api.listVersions(targetType, targetId);
@@ -102,7 +233,10 @@ async function openVersionsModal(targetType, targetId, onRestored) {
         <td class="mono" style="font-weight:700;">v${v.version_no}</td>
         <td>${v.note}</td>
         <td class="mono" style="color:var(--text-secondary);">${v.created_at}</td>
-        <td><button class="btn btn-xs btn-primary" data-vrest="${v.id}">${t("act.restore")}</button></td>
+        <td style="display:flex;gap:4px;">
+          <button class="btn btn-xs" data-vdiff="${v.id}">对比</button>
+          <button class="btn btn-xs btn-primary" data-vrest="${v.id}">${t("act.restore")}</button>
+        </td>
       </tr>
     `
       )
@@ -111,13 +245,33 @@ async function openVersionsModal(targetType, targetId, onRestored) {
       t("act.versions"),
       `<div class="table-wrap" style="max-height:280px;border:1px solid var(--border-subtle);">
         <table class="data-table">
-          <thead><tr><th style="width:54px;">Ver</th><th>Note</th><th style="width:142px;">Time</th><th style="width:74px;"></th></tr></thead>
+          <thead><tr><th style="width:54px;">Ver</th><th>Note</th><th style="width:142px;">Time</th><th style="width:116px;"></th></tr></thead>
           <tbody>${rows || `<tr><td colspan="4" class="empty-cell">${t("msg.noData")}</td></tr>`}</tbody>
         </table>
       </div>`,
       `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>`
     );
     document.getElementById("mdlCancel").addEventListener("click", closeModal);
+    document.querySelectorAll("[data-vdiff]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const detail = await api.getVersionDetail(Number(btn.dataset.vdiff));
+          const curCfg = targetType === "report"
+            ? sheetDesigner.report?.config
+            : targetType === "dashboard"
+            ? screenDesigner.dashboard?.config
+            : docDesigner.config;
+          openModal(
+            `版本差异对比 (v${detail.version_no})`,
+            buildVersionDiffHtml(targetType, detail, curCfg),
+            `<button class="btn" id="mdlDiffBack">返回版本列表</button><button class="btn btn-primary" id="mdlCancel">${t("act.close") || "关闭"}</button>`,
+            { wide: true }
+          );
+          document.getElementById("mdlCancel")?.addEventListener("click", closeModal);
+          document.getElementById("mdlDiffBack")?.addEventListener("click", () => openVersionsModal(targetType, targetId, onRestored));
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
     document.querySelectorAll("[data-vrest]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
@@ -494,7 +648,10 @@ const sheetDesigner = new SheetDesigner({
     state.datasets = await api.listDatasets();
     state.dictionaries = await api.listDictionaries();
   },
-  onSaved: async () => { await loadAllMeta(); },
+  onSaved: async () => {
+    if (sheetDesigner.report?.id) clearLocalDraft("report", sheetDesigner.report.id);
+    await loadAllMeta();
+  },
   onPreviewReport: async (id, cfg) => { await switchView("preview"); await previewUI.openReport(id, cfg); },
   confirmDanger,
   onShare: openShareModal,
@@ -509,7 +666,10 @@ const screenDesigner = new ScreenDesigner({
   getDashboards: () => state.dashboards,
   getReports: () => state.reports,
   confirmDanger,
-  onSaved: async () => { await loadAllMeta(); },
+  onSaved: async () => {
+    if (screenDesigner.dashboard?.id) clearLocalDraft("dashboard", screenDesigner.dashboard.id);
+    await loadAllMeta();
+  },
   onPreviewDashboard: async (id, cfg) => { await switchView("preview"); await previewUI.openDashboard(id, cfg); },
   onShare: openShareModal,
   onShowVersions: openVersionsModal,
@@ -519,7 +679,10 @@ const screenDesigner = new ScreenDesigner({
 });
 
 const docDesigner = new DocDesigner({
-  onSaved: async () => { await loadAllMeta(); },
+  onSaved: async () => {
+    if (docDesigner.currentDoc?.id) clearLocalDraft("document", docDesigner.currentDoc.id);
+    await loadAllMeta();
+  },
   onPreview: async (id, cfg) => { await switchView("preview"); await previewUI.openDocument(id, cfg); },
   onShare: (type, id) => openShareModal(type, id),
   onVersions: openVersionsModal,
@@ -1497,11 +1660,54 @@ async function bootstrap() {
   bindDirtySwitchGuard("biSelector", () => screenDesigner, () => screenDesigner.dashboard?.id, () => screenDesigner.dashboard?.name, (id) => screenDesigner.loadDashboard(id));
   bindDirtySwitchGuard("docSelector", () => docDesigner, () => docDesigner.currentDoc?.id, () => docDesigner.currentDoc?.name, (id) => docDesigner.loadDocument(id));
 
-  // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步
+  // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步 + 3 秒自动防崩草稿缓存与恢复横幅
+  let _lastDraftSaveTs = 0;
   const refreshDirtyDots = () => {
-    document.getElementById("btnRptSave")?.classList.toggle("is-dirty", Boolean(sheetDesigner.report && sheetDesigner.hasUnsavedChanges?.()));
-    document.getElementById("btnBiSave")?.classList.toggle("is-dirty", Boolean(screenDesigner.dashboard && screenDesigner.hasUnsavedChanges?.()));
-    document.getElementById("btnDocSave")?.classList.toggle("is-dirty", Boolean(docDesigner.currentDoc && docDesigner.hasUnsavedChanges?.(true)));
+    const rDirty = Boolean(sheetDesigner.report && sheetDesigner.hasUnsavedChanges?.());
+    const bDirty = Boolean(screenDesigner.dashboard && screenDesigner.hasUnsavedChanges?.());
+    const dDirty = Boolean(docDesigner.currentDoc && docDesigner.hasUnsavedChanges?.(true));
+    document.getElementById("btnRptSave")?.classList.toggle("is-dirty", rDirty);
+    document.getElementById("btnBiSave")?.classList.toggle("is-dirty", bDirty);
+    document.getElementById("btnDocSave")?.classList.toggle("is-dirty", dDirty);
+
+    const now = Date.now();
+    if (now - _lastDraftSaveTs >= 3000) {
+      _lastDraftSaveTs = now;
+      if (rDirty && sheetDesigner.report?.id) {
+        saveLocalDraft("report", sheetDesigner.report.id, sheetDesigner.report.name, sheetDesigner.report.config);
+      }
+      if (bDirty && screenDesigner.dashboard?.id) {
+        saveLocalDraft("dashboard", screenDesigner.dashboard.id, screenDesigner.dashboard.name, screenDesigner.dashboard.config);
+      }
+      if (dDirty && docDesigner.currentDoc?.id) {
+        saveLocalDraft("document", docDesigner.currentDoc.id, docDesigner.currentDoc.name, docDesigner.config);
+      }
+    }
+
+    if (state.activeView === "sheetDesigner" && sheetDesigner.report?.id && !rDirty) {
+      const host = document.getElementById("view-sheetDesigner")?.querySelector(".designer-shell > .panel:nth-child(2)");
+      maybeShowDraftRecoveryBanner("report", sheetDesigner.report.id, host, sheetDesigner.report.config, (cfg) => {
+        sheetDesigner.snapshot?.("恢复本地草稿");
+        sheetDesigner.report.config = structuredClone(cfg);
+        sheetDesigner.activeSheetIdx = 0;
+        sheetDesigner.renderAll();
+      });
+    } else if (state.activeView === "screenDesigner" && screenDesigner.dashboard?.id && !bDirty) {
+      const host = document.getElementById("view-screenDesigner")?.querySelector(".designer-shell > .panel:nth-child(2)");
+      maybeShowDraftRecoveryBanner("dashboard", screenDesigner.dashboard.id, host, screenDesigner.dashboard.config, (cfg) => {
+        screenDesigner.snapshot?.("恢复本地草稿");
+        screenDesigner.dashboard.config = structuredClone(cfg);
+        screenDesigner.activePageId = cfg.pages?.[0]?.id || "p1";
+        screenDesigner.renderAll();
+      });
+    } else if (state.activeView === "docDesigner" && docDesigner.currentDoc?.id && !dDirty) {
+      const host = document.getElementById("view-docDesigner")?.querySelector(".designer-shell > .panel:nth-child(2)");
+      maybeShowDraftRecoveryBanner("document", docDesigner.currentDoc.id, host, docDesigner.config, (cfg) => {
+        docDesigner.config = docDesigner._normalizeConfig ? docDesigner._normalizeConfig(cfg) : structuredClone(cfg);
+        docDesigner.currentDoc.config = docDesigner.config;
+        docDesigner.renderAll();
+      });
+    }
   };
   setInterval(refreshDirtyDots, 700);
   window.addEventListener("beforeunload", (e) => {
@@ -1529,6 +1735,7 @@ async function bootstrap() {
           ["全选单元格与全部对象", "Ctrl + A"],
           ["单元格内换行", "Alt + Enter"],
           ["智能填充 (Flash Fill)", "Ctrl + E"],
+          ["定位条件", "Ctrl + G"],
           ["切换显示公式原文", "Ctrl + ~"],
           ["公式引用绝对/相对锁定", "F4"],
           ["设置单元格格式", "Ctrl + 1"],

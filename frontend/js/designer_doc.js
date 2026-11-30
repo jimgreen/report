@@ -763,6 +763,14 @@ export class DocDesigner {
       footerFontSize: Number(rawPage.footerFontSize || 11),
       footerColor: rawPage.footerColor || "#64748B",
       differentFirstPage: Boolean(rawPage.differentFirstPage),
+      differentOddEven: Boolean(rawPage.differentOddEven || rawPage.oddAndEvenPages),
+      evenHeaderLeft: rawPage.evenHeaderLeft || "",
+      evenHeaderCenter: rawPage.evenHeaderCenter || "",
+      evenHeaderRight: rawPage.evenHeaderRight || "",
+      evenFooterLeft: rawPage.evenFooterLeft || "",
+      evenFooterCenter: rawPage.evenFooterCenter || "",
+      evenFooterRight: rawPage.evenFooterRight || "",
+      pageNumFormat: ["arabic", "roman", "chinese"].includes(rawPage.pageNumFormat) ? rawPage.pageNumFormat : "arabic",
       pageNumberStart: Math.max(1, Number(rawPage.pageNumberStart || 1)),
       columns: Number(rawPage.columns) === 2 ? 2 : 1,
       pageBg: rawPage.pageBg || "",
@@ -1269,30 +1277,49 @@ export class DocDesigner {
       </div>
 
       <div class="ps-pane ${initialTab === "hf" ? "active" : ""}" data-ps-pane="hf">
-        <div class="toolbar-inline" style="justify-content:space-between;margin-bottom:6px;">
+        <div class="toolbar-inline" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
           <label class="chk-pill"><input type="checkbox" id="psShowHdr" ${pg.showHeader ? "checked" : ""} /> 显示页眉</label>
           <label class="chk-pill"><input type="checkbox" id="psHdrBorder" ${pg.headerBorder ? "checked" : ""} /> 页眉横线</label>
           <label class="chk-pill"><input type="checkbox" id="psDiffFirst" ${pg.differentFirstPage ? "checked" : ""} /> 首页不同</label>
+          <label class="chk-pill"><input type="checkbox" id="psDiffOddEven" ${pg.differentOddEven ? "checked" : ""} /> 奇偶页不同</label>
         </div>
         <div class="ps-grid-3" style="margin-bottom:6px;">
           <div><label>页眉 · 左</label><input class="ctrl-input" id="psHL" value="${esc(pg.headerLeft)}" placeholder="左侧内容" /></div>
           <div><label>页眉 · 中</label><input class="ctrl-input" id="psHC" value="${esc(pg.headerCenter)}" placeholder="居中内容" /></div>
           <div><label>页眉 · 右</label><input class="ctrl-input" id="psHR" value="${esc(pg.headerRight)}" placeholder="右侧内容" /></div>
         </div>
+        <div class="ps-grid-3" id="psEvenHdrRow" style="margin-bottom:6px;${pg.differentOddEven ? "" : "display:none;"}">
+          <div><label>偶页眉 · 左</label><input class="ctrl-input" id="psEHL" value="${esc(pg.evenHeaderLeft || "")}" placeholder="偶数页左侧" /></div>
+          <div><label>偶页眉 · 中</label><input class="ctrl-input" id="psEHC" value="${esc(pg.evenHeaderCenter || "")}" placeholder="偶数页居中" /></div>
+          <div><label>偶页眉 · 右</label><input class="ctrl-input" id="psEHR" value="${esc(pg.evenHeaderRight || "")}" placeholder="偶数页右侧" /></div>
+        </div>
         <div class="prop-row prop-row-2" style="margin-bottom:10px;">
           <div><label>页眉字号 (px)</label><input type="number" class="ctrl-input mono" id="psHSz" value="${pg.headerFontSize || 11}" min="9" max="18" /></div>
           <div><label>页眉颜色</label><input type="color" class="ctrl-input" id="psHCol" value="${esc(pg.headerColor || "#64748B")}" style="padding:2px;" /></div>
         </div>
 
-        <div class="toolbar-inline" style="justify-content:space-between;margin-bottom:6px;padding-top:8px;border-top:1px solid var(--border-subtle);">
+        <div class="toolbar-inline" style="justify-content:space-between;margin-bottom:6px;padding-top:8px;border-top:1px solid var(--border-subtle);flex-wrap:wrap;gap:6px;">
           <label class="chk-pill"><input type="checkbox" id="psShowFtr" ${pg.showFooter ? "checked" : ""} /> 显示页脚</label>
           <label class="chk-pill"><input type="checkbox" id="psFtrBorder" ${pg.footerBorder ? "checked" : ""} /> 页脚横线</label>
+          <div style="display:inline-flex;align-items:center;gap:4px;">
+            <span style="font-size:11px;color:var(--text-secondary);">页码格式</span>
+            <select class="ctrl-select" id="psPageNumFmt" style="height:22px;width:90px;">
+              <option value="arabic" ${(pg.pageNumFormat || "arabic") === "arabic" ? "selected" : ""}>1, 2, 3</option>
+              <option value="roman" ${pg.pageNumFormat === "roman" ? "selected" : ""}>I, II, III</option>
+              <option value="chinese" ${pg.pageNumFormat === "chinese" ? "selected" : ""}>一, 二, 三</option>
+            </select>
+          </div>
           <div style="display:inline-flex;align-items:center;gap:4px;"><span style="font-size:11px;color:var(--text-secondary);">起始页码</span><input type="number" class="ctrl-input mono" id="psStartPg" value="${pg.pageNumberStart || 1}" min="1" max="999" style="width:54px;height:22px;" /></div>
         </div>
         <div class="ps-grid-3" style="margin-bottom:6px;">
           <div><label>页脚 · 左</label><input class="ctrl-input" id="psFL" value="${esc(pg.footerLeft)}" placeholder="左侧内容" /></div>
           <div><label>页脚 · 中</label><input class="ctrl-input" id="psFC" value="${esc(pg.footerCenter)}" placeholder="第 &P 页 / 共 &N 页" /></div>
           <div><label>页脚 · 右</label><input class="ctrl-input" id="psFR" value="${esc(pg.footerRight)}" placeholder="右侧内容" /></div>
+        </div>
+        <div class="ps-grid-3" id="psEvenFtrRow" style="margin-bottom:6px;${pg.differentOddEven ? "" : "display:none;"}">
+          <div><label>偶页脚 · 左</label><input class="ctrl-input" id="psEFL" value="${esc(pg.evenFooterLeft || "")}" placeholder="偶数页左侧" /></div>
+          <div><label>偶页脚 · 中</label><input class="ctrl-input" id="psEFC" value="${esc(pg.evenFooterCenter || "")}" placeholder="偶数页居中" /></div>
+          <div><label>偶页脚 · 右</label><input class="ctrl-input" id="psEFR" value="${esc(pg.evenFooterRight || "")}" placeholder="偶数页右侧" /></div>
         </div>
         <div class="prop-row prop-row-2">
           <div><label>页脚字号 (px)</label><input type="number" class="ctrl-input mono" id="psFSz" value="${pg.footerFontSize || 11}" min="9" max="18" /></div>
@@ -1368,6 +1395,11 @@ export class DocDesigner {
         refreshSummary();
       });
     });
+    $m("psDiffOddEven")?.addEventListener("change", (e) => {
+      const show = e.target.checked;
+      if ($m("psEvenHdrRow")) $m("psEvenHdrRow").style.display = show ? "" : "none";
+      if ($m("psEvenFtrRow")) $m("psEvenFtrRow").style.display = show ? "" : "none";
+    });
     $m("psPageBg")?.addEventListener("input", () => { customBgTouched = true; });
     $m("btnPsClearBg")?.addEventListener("click", () => { customBgTouched = false; $m("psPageBg").value = "#FFFFFF"; });
     $m("mdlPsCancel")?.addEventListener("click", () => this.closeModal?.());
@@ -1387,17 +1419,25 @@ export class DocDesigner {
       target.showHeader = $m("psShowHdr").checked;
       target.headerBorder = $m("psHdrBorder").checked;
       target.differentFirstPage = $m("psDiffFirst").checked;
+      target.differentOddEven = Boolean($m("psDiffOddEven")?.checked);
       target.headerLeft = $m("psHL").value;
       target.headerCenter = $m("psHC").value;
       target.headerRight = $m("psHR").value;
+      target.evenHeaderLeft = $m("psEHL")?.value || "";
+      target.evenHeaderCenter = $m("psEHC")?.value || "";
+      target.evenHeaderRight = $m("psEHR")?.value || "";
       target.headerFontSize = Math.max(9, Math.min(18, Number($m("psHSz").value) || 11));
       target.headerColor = $m("psHCol").value || "#64748B";
       target.showFooter = $m("psShowFtr").checked;
       target.footerBorder = $m("psFtrBorder").checked;
+      target.pageNumFormat = $m("psPageNumFmt")?.value || "arabic";
       target.pageNumberStart = Math.max(1, Number($m("psStartPg").value) || 1);
       target.footerLeft = $m("psFL").value;
       target.footerCenter = $m("psFC").value;
       target.footerRight = $m("psFR").value;
+      target.evenFooterLeft = $m("psEFL")?.value || "";
+      target.evenFooterCenter = $m("psEFC")?.value || "";
+      target.evenFooterRight = $m("psEFR")?.value || "";
       target.footerFontSize = Math.max(9, Math.min(18, Number($m("psFSz").value) || 11));
       target.footerColor = $m("psFCol").value || "#64748B";
       target.columns = Number($m("psCols").value) === 2 ? 2 : 1;
@@ -2431,6 +2471,12 @@ export class DocDesigner {
         item("sortAsc", `第 ${sel.c1 + 1} 列升序 (A→Z / 1→9)`),
         item("sortDesc", `第 ${sel.c1 + 1} 列降序 (Z→A / 9→1)`),
       ].join("")),
+      sub("插入汇总公式", [
+        item("insertFormula", "纵向求和 =SUM(ABOVE)", "", false, false, "=SUM(ABOVE)"),
+        item("insertFormula", "横向求和 =SUM(LEFT)", "", false, false, "=SUM(LEFT)"),
+        item("insertFormula", "纵向均值 =AVERAGE(ABOVE)", "", false, false, "=AVERAGE(ABOVE)"),
+        item("insertFormula", "纵向计数 =COUNT(ABOVE)", "", false, false, "=COUNT(ABOVE)"),
+      ].join("")),
     ].filter(Boolean).join("");
 
     menu.classList.add("open");
@@ -2869,11 +2915,66 @@ export class DocDesigner {
           g.cells[`${startRow + idx},${c}`] = cellObj;
         });
       });
+    } else if (act === "insertFormula") {
+      const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
+      const k = `${sel.r1},${sel.c1}`;
+      const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+      g.cells[k] = { ...prev, formula: fExpr, value: fExpr, style: { ...(prev.style || { border: true }), bold: true, align: prev.style?.align || "right" } };
+      delete g.cells[k].html;
     }
 
+    this._recalcStaticTableFormulas(blk);
     blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || `列${ci + 1}`);
     blk.maxRows = g.rows;
     this.renderStage();
+  }
+
+  /** 重算静态表格中所有 =SUM/AVERAGE/COUNT(ABOVE|LEFT) 内置公式并更新 display 结果 */
+  _recalcStaticTableFormulas(blk) {
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return;
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    const parseCellNum = (r, c) => {
+      const cell = g.cells[`${r},${c}`];
+      if (!cell) return null;
+      const raw = String(cell.display ?? cell.value ?? "").trim();
+      if (!raw || raw.startsWith("=")) return null;
+      const n = Number(raw.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const k = `${r},${c}`;
+        const cell = g.cells[k];
+        if (!cell) continue;
+        const fRaw = String(cell.formula || (String(cell.value ?? "").trim().startsWith("=") ? cell.value : "")).trim().toUpperCase();
+        const m = /^=(SUM|AVERAGE|AVG|COUNT)\((ABOVE|LEFT)\)$/.exec(fRaw);
+        if (!m) continue;
+        cell.formula = fRaw;
+        const fn = m[1];
+        const dir = m[2];
+        const nums = [];
+        if (dir === "ABOVE") {
+          for (let rr = r - 1; rr >= 0; rr--) {
+            const n = parseCellNum(rr, c);
+            if (n !== null) nums.push(n);
+          }
+        } else {
+          for (let cc = c - 1; cc >= 0; cc--) {
+            const n = parseCellNum(r, cc);
+            if (n !== null) nums.push(n);
+          }
+        }
+        let ans = 0;
+        if (fn === "COUNT") ans = nums.length;
+        else if (fn === "SUM") ans = nums.reduce((a, b) => a + b, 0);
+        else ans = nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
+        const rounded = Number.isInteger(ans) ? String(ans) : String(Number(ans.toFixed(2)));
+        cell.display = rounded;
+        cell.value = fRaw;
+      }
+    }
   }
 
   /** 弹出 Word 风格形状专属右键菜单（支持快速填充、轮廓颜色/线型/粗细、环绕层叠、旋转与打开设置形状格式弹窗） */
@@ -5693,6 +5794,7 @@ export class DocDesigner {
       this._flushAllDomEditsToModel();
       this.onPreview?.(this.currentDoc.id, this.config);
     });
+    $("btnDocMailMerge")?.addEventListener("click", () => this._openMailMergeModal());
     $("btnDocShare")?.addEventListener("click", () => { if (this.currentDoc) this.onShare?.("document", this.currentDoc.id, this.currentDoc.name); });
     $("btnDocVersions")?.addEventListener("click", () => {
       if (this.currentDoc) this.onVersions?.("document", this.currentDoc.id, async () => { await this.loadDocument(this.currentDoc.id); });
@@ -6277,6 +6379,21 @@ export class DocDesigner {
         mime: spec.mime || "application/octet-stream",
         sizeBytes: Number(spec.sizeBytes || 0),
         dataUrl: spec.dataUrl || "",
+      };
+    } else if (spec.type === "math") {
+      const mCnt = (this.config.blocks || []).filter((b) => b.type === "math").length + 1;
+      blk = {
+        id,
+        type: "math",
+        expr: spec.expr || "E = mc² + ∑(xᵢ / n)",
+        label: spec.label || `(${mCnt})`,
+      };
+    } else if (spec.type === "code") {
+      blk = {
+        id,
+        type: "code",
+        lang: spec.lang || "python",
+        code: spec.code || "def summary_kpi(rows):\n    # 计算汇总金额\n    return sum(r.get('amount', 0) for r in rows)",
       };
     } else if (spec.type === "section_break") {
       blk = { id, type: "section_break", orientation: this.config.page?.orientation === "landscape" ? "portrait" : "landscape" };
@@ -6924,10 +7041,25 @@ export class DocDesigner {
             <div class="doc-editable mono" contenteditable="true" data-edit-cover="${esc(blk.id)}" data-ck="date" style="font-size:12px;color:var(--text-tertiary);text-align:center;margin-top:4px;" spellcheck="false">${esc(blk.date || "#{_today}")}</div>
           </div>`;
         } else if (blk.type === "toc_preview") {
-          const items = allHeadings.length ? allHeadings : (blk.items || []);
+          const maxL = Number(blk.maxLevel || 3);
+          const headingBlocks = (this.config.blocks || []).filter((b) => b.type === "heading" && b.text && Number(b.level || 1) <= maxL);
+          const pageMap = blk._pageMap || {};
+          const items = headingBlocks.length
+            ? headingBlocks.map((h) => ({ id: h.id, text: h.text, level: Number(h.level || 1), page: pageMap[h.id] || "" }))
+            : (blk.items || []).map((t0, ti) => ({ id: "", text: typeof t0 === "string" ? t0 : (t0.text || ""), level: 1, page: "" }));
           inner = `<div class="doc-toc-card">
-            <div style="font-weight:700;font-size:12.5px;margin-bottom:4px;">✓ ${esc(blk.title || "自动目录 TOC")}（导出 Word/WPS 自动更新页码）</div>
-            <div style="font-size:12px;color:var(--text-secondary);">${items.map((h) => `<div>· ${esc(h)}</div>`).join("") || "—"}</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+              <span style="font-weight:700;font-size:12.5px;">${esc(blk.title || "自动目录 TOC")}</span>
+              <button type="button" class="btn btn-xs" data-toc-refresh="${esc(blk.id)}" title="重新采集全文标题与真实页码">刷新目录与页码</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--text-secondary);">
+              ${items.map((it) => `
+                <button type="button" class="btn-ghost" data-toc-jump="${esc(it.id)}" style="display:flex;align-items:center;gap:6px;width:100%;text-align:left;padding:2px 4px;border:none;background:transparent;cursor:${it.id ? "pointer" : "default"};padding-left:${4 + Math.max(0, it.level - 1) * 14}px;border-radius:3px;">
+                  <span style="white-space:nowrap;">${esc(it.text)}</span>
+                  <span style="flex:1;border-bottom:1px dotted var(--border-subtle);margin:0 4px;"></span>
+                  <span class="mono" style="font-size:11px;color:var(--text-tertiary);">${it.page ? `p.${it.page}` : "—"}</span>
+                </button>`).join("") || "<div>—</div>"}
+            </div>
           </div>`;
         } else if (blk.type === "kpi") {
           const cells = (blk.items || [])
@@ -7098,6 +7230,34 @@ export class DocDesigner {
           inner = `<div class="doc-pagebreak-line"><span>PAGE BREAK</span></div>`;
         } else if (blk.type === "signature") {
           inner = `<div class="doc-sign-row"><span>${esc(blk.left)}</span><span style="text-align:center;">${esc(blk.center)}</span><span style="text-align:right;">${esc(blk.right)}</span></div>`;
+        } else if (blk.type === "math") {
+          const tplSyms = ["∑", "∏", "∫", "√", "±", "≤", "≥", "≠", "≈", "∞", "α", "β", "Δ"];
+          inner = `<div style="border:1px solid var(--border-subtle);background:#F8FAFC;border-radius:6px;padding:8px 12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
+              <span style="font-size:10.5px;color:var(--text-tertiary);font-weight:600;">MATH 公式</span>
+              <div style="display:flex;gap:2px;flex-wrap:wrap;">${tplSyms.map((s) => `<button type="button" class="btn btn-xs btn-ghost" data-math-tpl="${esc(blk.id)}" data-sym="${s}" style="padding:0 4px;height:18px;font-size:11px;">${s}</button>`).join("")}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <div class="doc-editable" contenteditable="true" spellcheck="false" data-math-expr="${esc(blk.id)}" style="flex:1;text-align:center;font-family:'Cambria Math','Times New Roman',serif;font-size:17px;font-style:italic;color:#0F172A;padding:4px 8px;outline:none;">${esc(blk.expr || "E = mc²")}</div>
+              <span class="mono" style="font-size:12px;color:var(--text-tertiary);">${esc(blk.label || "")}</span>
+            </div>
+          </div>`;
+        } else if (blk.type === "code") {
+          const langs = ["python", "sql", "javascript", "json", "bash"];
+          const curLang = langs.includes(blk.lang) ? blk.lang : "python";
+          const isEditingCode = this._editingCodeId === blk.id;
+          const highlighted = this._highlightCodeHtml(blk.code || "", curLang);
+          inner = `<div style="border:1px solid #334155;background:#0F172A;color:#E2E8F0;border-radius:6px;overflow:hidden;">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 10px;background:#1E293B;border-bottom:1px solid #334155;">
+              <select class="ctrl-select" data-code-lang="${esc(blk.id)}" style="height:20px;width:100px;background:#0F172A;color:#E2E8F0;border-color:#475569;font-size:11px;">
+                ${langs.map((l) => `<option value="${l}" ${curLang === l ? "selected" : ""}>${l.toUpperCase()}</option>`).join("")}
+              </select>
+              <button type="button" class="btn btn-xs" data-code-toggle="${esc(blk.id)}" style="height:20px;font-size:10.5px;">${isEditingCode ? "完成高亮" : "编辑源码"}</button>
+            </div>
+            ${isEditingCode
+              ? `<textarea class="mono" data-code-src="${esc(blk.id)}" rows="6" style="width:100%;box-sizing:border-box;background:#0F172A;color:#F8FAFC;border:none;padding:8px 10px;font-size:12px;line-height:1.5;resize:vertical;outline:none;">${esc(blk.code || "")}</textarea>`
+              : `<pre class="mono" data-code-pre="${esc(blk.id)}" title="双击编辑代码" style="margin:0;padding:8px 10px;font-size:12px;line-height:1.5;overflow-x:auto;white-space:pre;">${highlighted}</pre>`}
+          </div>`;
         }
 
         const cmts = Array.isArray(blk.comments) ? blk.comments : [];
@@ -7127,6 +7287,7 @@ export class DocDesigner {
     stage.classList.toggle("view-outline", this.viewMode === "outline");
     stage.classList.toggle("view-web", this.viewMode === "web");
     stage.classList.toggle("view-dual", this.viewMode === "dual");
+    stage.classList.toggle("is-two-page", this.viewMode === "dual");
     stage.classList.toggle("rev-final", this.revView === "final");
     stage.classList.toggle("rev-original", this.revView === "original");
     stage.classList.toggle("doc-stage-draw-mode", Boolean(this.drawingShapeType));
@@ -7320,6 +7481,47 @@ export class DocDesigner {
       if (!e.target.closest(".word-layout-popover")) {
         stage.querySelectorAll(".word-layout-popover.open").forEach((p) => p.classList.remove("open"));
         stage.querySelectorAll(".word-layout-trigger.open").forEach((b) => b.classList.remove("open"));
+      }
+      const tocRefBtn = e.target.closest("[data-toc-refresh]");
+      if (tocRefBtn) {
+        e.stopPropagation();
+        this._refreshTocPages(tocRefBtn.dataset.tocRefresh);
+        return;
+      }
+      const tocJumpBtn = e.target.closest("[data-toc-jump]");
+      if (tocJumpBtn) {
+        e.stopPropagation();
+        const tid = tocJumpBtn.dataset.tocJump;
+        if (tid) {
+          const targetEl = stage.querySelector(`[data-blk-id="${CSS.escape(tid)}"]`);
+          if (targetEl) {
+            this._selectDocBlockVisual(stage, tid);
+            targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }
+        return;
+      }
+      const mathTplBtn = e.target.closest("[data-math-tpl]");
+      if (mathTplBtn) {
+        e.stopPropagation();
+        const bid = mathTplBtn.dataset.mathTpl;
+        const sym = mathTplBtn.dataset.sym || "";
+        const blk = this.config?.blocks?.find((b) => b.id === bid);
+        if (blk) {
+          this._pushUndo();
+          blk.expr = `${blk.expr || ""}${sym}`;
+          const exprEl = stage.querySelector(`[data-math-expr="${CSS.escape(bid)}"]`);
+          if (exprEl) exprEl.textContent = blk.expr;
+        }
+        return;
+      }
+      const codeTogBtn = e.target.closest("[data-code-toggle]");
+      if (codeTogBtn) {
+        e.stopPropagation();
+        const bid = codeTogBtn.dataset.codeToggle;
+        this._editingCodeId = this._editingCodeId === bid ? null : bid;
+        this.renderStage();
+        return;
       }
       const cmtBtn = e.target.closest("[data-cmt-bid]");
       if (cmtBtn) {
@@ -7902,6 +8104,45 @@ export class DocDesigner {
     this._bindStaticTableEvents(stage);
 
     this._updateStatusBar();
+    stage.querySelectorAll("[data-math-expr]").forEach((el) => {
+      el.addEventListener("input", (ev) => {
+        ev.stopPropagation();
+        const blk = this.config?.blocks?.find((b) => b.id === el.dataset.mathExpr);
+        if (blk) {
+          this._scheduleTypingUndoSnapshot();
+          blk.expr = el.textContent || "";
+        }
+      });
+    });
+    stage.querySelectorAll("[data-code-lang]").forEach((sel) => {
+      sel.addEventListener("change", (ev) => {
+        ev.stopPropagation();
+        const blk = this.config?.blocks?.find((b) => b.id === sel.dataset.codeLang);
+        if (blk) {
+          this._pushUndo();
+          blk.lang = sel.value || "python";
+          this.renderStage();
+        }
+      });
+    });
+    stage.querySelectorAll("[data-code-src]").forEach((ta) => {
+      ta.addEventListener("input", (ev) => {
+        ev.stopPropagation();
+        const blk = this.config?.blocks?.find((b) => b.id === ta.dataset.codeSrc);
+        if (blk) {
+          this._scheduleTypingUndoSnapshot();
+          blk.code = ta.value;
+        }
+      });
+    });
+    stage.querySelectorAll("[data-code-pre]").forEach((pre) => {
+      pre.addEventListener("dblclick", (ev) => {
+        ev.stopPropagation();
+        this._editingCodeId = pre.dataset.codePre;
+        this.renderStage();
+      });
+    });
+
     this._renderRuler();
     // 纸面实时渲染大屏可视化控件与嵌入报表，并在首帧、图片异步加载及控件挂载后自动按物理页高分页
     this._reflowPagination(true);
@@ -8175,7 +8416,13 @@ export class DocDesigner {
         const parsed = this._extractStblTdContent(td);
         const k = `${sr},${sc}`;
         const prev = blk.staticGrid.cells[k] || { style: { border: true } };
-        const nextCell = { ...prev, display: parsed.text, value: parsed.text };
+        const txt = String(parsed.text || "");
+        const nextCell = { ...prev, display: txt, value: txt };
+        if (/^=(SUM|AVERAGE|AVG|COUNT)\((ABOVE|LEFT)\)$/i.test(txt.trim())) {
+          nextCell.formula = txt.trim().toUpperCase();
+        } else {
+          delete nextCell.formula;
+        }
         // 保留 <sup>/<sub>/行内样式等真实富文本，纯文本则清除历史旧 html
         if (parsed.html) nextCell.html = parsed.html;
         else delete nextCell.html;
@@ -8195,6 +8442,20 @@ export class DocDesigner {
 
       td.addEventListener("blur", () => {
         syncTdToModel();
+        const blk = this.config?.blocks?.find((b) => b.id === bid);
+        if (blk?.staticGrid && Object.values(blk.staticGrid.cells || {}).some((c) => c?.formula)) {
+          const before = JSON.stringify(Object.entries(blk.staticGrid.cells).map(([k, v]) => [k, v?.display]));
+          this._recalcStaticTableFormulas(blk);
+          const after = JSON.stringify(Object.entries(blk.staticGrid.cells).map(([k, v]) => [k, v?.display]));
+          if (before !== after) {
+            Object.entries(blk.staticGrid.cells || {}).forEach(([k, cell]) => {
+              if (!cell?.formula) return;
+              const [rr, cc] = k.split(",");
+              const ftd = stage.querySelector(`td[data-stbl-id="${CSS.escape(bid)}"][data-sr="${rr}"][data-sc="${cc}"]`);
+              if (ftd && document.activeElement !== ftd) ftd.textContent = String(cell.display ?? "");
+            });
+          }
+        }
       });
     });
 
@@ -8637,10 +8898,32 @@ export class DocDesigner {
     showToast(this.compactPages ? "已合并页面显示（双击分页线恢复分割）" : "已分割页面显示（双击页间缝隙合并）", "info");
   }
 
+  /** 按页码格式（arabic / roman / chinese）转换页码数字 */
+  _formatPageNumber(num, fmt = "arabic") {
+    const n = Math.max(1, Math.floor(Number(num) || 1));
+    if (fmt === "roman") {
+      const vals = [[1000, "M"], [900, "CM"], [500, "D"], [400, "CD"], [100, "C"], [90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]];
+      let x = n, out = "";
+      for (const [v, sym] of vals) {
+        while (x >= v) { out += sym; x -= v; }
+      }
+      return out;
+    }
+    if (fmt === "chinese") {
+      const d = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+      if (n < 10) return d[n];
+      if (n < 20) return `十${n % 10 === 0 ? "" : d[n % 10]}`;
+      if (n < 100) return `${d[Math.floor(n / 10)]}十${n % 10 === 0 ? "" : d[n % 10]}`;
+      return String(n).split("").map((ch) => d[Number(ch)] || ch).join("");
+    }
+    return String(n);
+  }
+
   /** 生成 N 张严格按物理高度渲染的独立纸张背景 HTML（每页独立水印、页眉、页脚与动态页码 &P/&N） */
   _buildPageBackdropHtml(totalPages, pg, m, editingHf) {
     const geo = this._getLayoutGeometry(pg);
     const startNo = Math.max(1, Number(pg.pageNumberStart || 1));
+    const pnFmt = pg.pageNumFormat || "arabic";
     const hdrDisplayRight = pg.headerRight || (!pg.headerLeft && !pg.headerCenter && !pg.headerText ? (this.currentDoc?.name || "") : "");
     const hfEditableAttr = editingHf ? 'contenteditable="true" spellcheck="false"' : "";
     const hdrCss = `font-size:${Number(pg.headerFontSize || 11)}px;color:${esc(pg.headerColor || "var(--text-tertiary)")};margin-top:-${Math.max(0, m.padTopPx - m.hdrTopGapPx)}px;`;
@@ -8654,10 +8937,12 @@ export class DocDesigner {
     const total = Math.max(1, totalPages);
     for (let pi = 0; pi < total; pi++) {
       const curNo = startNo + pi;
+      const fmtCur = this._formatPageNumber(curNo, pnFmt);
+      const fmtTot = this._formatPageNumber(totalPages, pnFmt);
       const fmtSlot = (raw) => {
         const s = String(raw || "");
         if (editingHf) return esc(s);
-        return esc(s.replaceAll("&P", String(curNo)).replaceAll("&N", String(totalPages)));
+        return esc(s.replaceAll("&P", fmtCur).replaceAll("&N", fmtTot));
       };
       const skipFirst = pi === 0 && Boolean(pg.differentFirstPage) && !editingHf;
       const showH = !skipFirst && (pg.showHeader || editingHf);
@@ -10293,6 +10578,15 @@ export class DocDesigner {
         <div class="prop-row"><label>左侧</label><input class="ctrl-input" id="dpSigL" value="${esc(blk.left || "")}" /></div>
         <div class="prop-row"><label>居中</label><input class="ctrl-input" id="dpSigC" value="${esc(blk.center || "")}" /></div>
         <div class="prop-row"><label>右侧</label><input class="ctrl-input" id="dpSigR" value="${esc(blk.right || "")}" /></div>`;
+    } else if (blk.type === "math") {
+      body = `
+        <div class="prop-row"><label>公式表达式</label><input class="ctrl-input mono" id="dpMathExpr" value="${esc(blk.expr || "")}" /></div>
+        <div class="prop-row"><label>右侧编号</label><input class="ctrl-input mono" id="dpMathLabel" value="${esc(blk.label || "")}" placeholder="(1)" /></div>`;
+    } else if (blk.type === "code") {
+      const langs = ["python", "sql", "javascript", "json", "bash"];
+      body = `
+        <div class="prop-row"><label>代码语言</label><select class="ctrl-select" id="dpCodeLang">${langs.map((l) => `<option value="${l}" ${(blk.lang || "python") === l ? "selected" : ""}>${l.toUpperCase()}</option>`).join("")}</select></div>
+        <div class="prop-row"><label>源代码</label><textarea class="ctrl-input mono" id="dpCodeSrc" rows="6" style="height:auto;">${esc(blk.code || "")}</textarea></div>`;
     }
 
     const refBtn = (blk.type === "chart" || blk.type === "report")
@@ -10436,6 +10730,10 @@ export class DocDesigner {
     bindVal("dpWaPreset", (v) => (blk.preset = v));
     bindVal("dpFontSize", (v) => (blk.fontSize = Number(v) || 30));
     bindVal("dpNoteMarker", (v) => (blk.marker = v));
+    bindVal("dpMathExpr", (v) => (blk.expr = v));
+    bindVal("dpMathLabel", (v) => (blk.label = v));
+    bindVal("dpCodeLang", (v) => (blk.lang = v));
+    bindVal("dpCodeSrc", (v) => (blk.code = v));
 
     box.querySelector("#dpDs")?.addEventListener("change", (e) => {
       this._pushUndo();
@@ -11323,5 +11621,119 @@ export class DocDesigner {
     });
     this.renderStage();
     showToast(`已将全文转为${toTrad ? "繁体中文" : "简体中文"}`, "ok");
+  }
+
+  /** 为代码块生成带行号与安全 HTML 转义的语法着色片段 */
+  _highlightCodeHtml(code, lang = "python") {
+    const kwSets = {
+      python: /\b(def|class|return|if|elif|else|for|while|in|import|from|as|with|try|except|True|False|None|and|or|not|pass|lambda|async|await)\b/g,
+      sql: /\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|ON|GROUP|BY|ORDER|HAVING|LIMIT|AS|AND|OR|NOT|INSERT|INTO|VALUES|UPDATE|SET|DELETE|COUNT|SUM|AVG|MAX|MIN)\b/gi,
+      javascript: /\b(const|let|var|function|return|if|else|for|while|switch|case|break|import|export|from|default|async|await|class|new|true|false|null|undefined)\b/g,
+      bash: /\b(if|then|else|fi|for|do|done|echo|export|cd|ls|grep|cat|python|node|git)\b/g,
+      json: /("(?:[^"\\]|\\.)*")(?=\s*:)/g,
+    };
+    const kwRe = kwSets[lang] || kwSets.python;
+    const lines = String(code || "").split("\n");
+    return lines.map((line, i) => {
+      let safe = esc(line);
+      // 先高亮行尾注释，再高亮字符串、数字和关键字（避开已插入标签）
+      const tokens = [];
+      const hold = (htmlSeg) => {
+        const idx = tokens.length;
+        tokens.push(htmlSeg);
+        return `\u0001${idx}\u0002`;
+      };
+      safe = safe.replace(/(#.*$|\/\/.*$|--.*$)/g, (m) => hold(`<span style="color:#64748B;font-style:italic;">${m}</span>`));
+      safe = safe.replace(/('[^']*'|"[^"]*")/g, (m) => hold(`<span style="color:#86EFAC;">${m}</span>`));
+      safe = safe.replace(kwRe, (m) => hold(`<span style="color:#93C5FD;font-weight:600;">${m}</span>`));
+      safe = safe.replace(/\b(\d+(?:\.\d+)?)\b/g, (m) => hold(`<span style="color:#FDE047;">${m}</span>`));
+      safe = safe.replace(/\u0001(\d+)\u0002/g, (_, idx) => tokens[Number(idx)] || "");
+      const ln = String(i + 1).padStart(2, " ");
+      return `<span style="display:inline-block;width:24px;color:#475569;user-select:none;margin-right:8px;">${ln}</span>${safe || " "}`;
+    }).join("\n");
+  }
+
+  /** 重新采集全文标题块对应的真实物理页码并刷新目录显示 */
+  _refreshTocPages(tocId) {
+    if (!this.config) return;
+    const toc = (this.config.blocks || []).find((b) => b.id === tocId || b.type === "toc_preview");
+    if (!toc) return;
+    const surface = this._getSurface();
+    const m = this._resolvePageMetrics(this.config.page);
+    const stride = m.minHPx + 20;
+    const startNo = Math.max(1, Number(this.config.page?.pageNumberStart || 1));
+    const maxL = Number(toc.maxLevel || 3);
+    const pageMap = {};
+    const items = [];
+    (this.config.blocks || []).forEach((b) => {
+      if (b.type !== "heading" || !b.text || Number(b.level || 1) > maxL) return;
+      const el = surface?.querySelector(`[data-blk-id="${CSS.escape(b.id)}"]`);
+      const pNo = el ? startNo + Math.max(0, Math.floor(el.offsetTop / Math.max(1, stride))) : startNo;
+      pageMap[b.id] = pNo;
+      items.push(b.text);
+    });
+    toc._pageMap = pageMap;
+    toc.items = items;
+    this.renderStage();
+    showToast(`已更新目录与 ${items.length} 条页码`, "ok");
+  }
+
+  /** 邮件合并批量导出 (ZIP) 弹窗 */
+  _openMailMergeModal() {
+    if (!this.currentDoc || !this.openModal) {
+      showToast("请先打开一个文档模板", "info");
+      return;
+    }
+    const dsList = this.datasets || [];
+    if (!dsList.length) {
+      showToast("当前暂无可用数据集，请先配置数据源与数据集", "info");
+      return;
+    }
+    const dsOpts = dsList.map((d) => `<option value="${esc(d.code)}">${esc(d.name)} (${esc(d.code)})</option>`).join("");
+    const bodyHtml = `
+      <div class="prop-row"><label>选择驱动数据集</label><select class="ctrl-select" id="mmDsCode">${dsOpts}</select></div>
+      <div class="prop-row prop-row-2">
+        <div><label>单份导出格式</label><select class="ctrl-select" id="mmFmt">
+          <option value="docx">Word (.docx)</option>
+          <option value="pdf">PDF (.pdf)</option>
+        </select></div>
+        <div><label>最大生成份数</label><input type="number" class="ctrl-input mono" id="mmLimit" value="20" min="1" max="200" /></div>
+      </div>
+      <div class="prop-row"><label>文件名字段（可选）</label><input class="ctrl-input mono" id="mmNameField" placeholder="例如 name / order_no" /></div>`;
+    const footHtml = `
+      <button type="button" class="btn" id="mmCancel">取消</button>
+      <button type="button" class="btn btn-primary" id="mmRun">生成并下载 ZIP</button>`;
+    this.openModal("邮件合并批量导出 (ZIP)", bodyHtml, footHtml);
+    document.getElementById("mmCancel")?.addEventListener("click", () => this.closeModal?.());
+    document.getElementById("mmRun")?.addEventListener("click", async () => {
+      const dataset_code = document.getElementById("mmDsCode")?.value || "";
+      const fmt = document.getElementById("mmFmt")?.value || "docx";
+      const limit = Math.max(1, Math.min(200, Number(document.getElementById("mmLimit")?.value) || 20));
+      const filename_field = (document.getElementById("mmNameField")?.value || "").trim();
+      if (!dataset_code) return;
+      this._flushAllDomEditsToModel();
+      try {
+        showToast("正在批量合成文档打包 ZIP...", "info");
+        const blob = await api.mailMergeDocument(this.currentDoc.id, {
+          dataset_code,
+          fmt,
+          limit,
+          filename_field,
+          config: this.config,
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${this.currentDoc.code || "mail_merge"}_batch.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        this.closeModal?.();
+        showToast("邮件合并 ZIP 已导出下载", "ok");
+      } catch (err) {
+        showToast(err.message || "邮件合并导出失败", "danger");
+      }
+    });
   }
 }
