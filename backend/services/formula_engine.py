@@ -1,0 +1,851 @@
+"""纯 Python 类 Excel 公式与报表表达式计算引擎（V3.0：新增 RMBUPPER 财务大写、ROWNUM、PERCENT 等）。"""
+
+from __future__ import annotations
+
+import ast
+import calendar
+import fnmatch
+import math
+import operator
+import re
+import statistics
+from datetime import date, datetime
+from typing import Any, Callable
+
+CELL_REF_RE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+)")
+RANGE_REF_RE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)")
+CROSS_RANGE_RE = re.compile(r"(?:'([^']+)'|([A-Za-z0-9_\u4e00-\u9fff]+))!\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)")
+CROSS_CELL_RE = re.compile(r"(?:'([^']+)'|([A-Za-z0-9_\u4e00-\u9fff]+))!\$?([A-Z]{1,3})\$?(\d+)")
+
+
+def col_letters_to_index(letters: str) -> int:
+    idx = 0
+    for ch in letters.upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
+def index_to_col_letters(index: int) -> str:
+    n = index + 1
+    out = []
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out.append(chr(ord("A") + rem))
+    return "".join(reversed(out))
+
+
+def parse_a1(ref: str) -> tuple[int, int]:
+    m = CELL_REF_RE.fullmatch(ref.strip().upper())
+    if not m:
+        raise ValueError(f"非法单元格坐标: {ref}")
+    return int(m.group(2)) - 1, col_letters_to_index(m.group(1))
+
+
+def format_a1(row: int, col: int) -> str:
+    return f"{index_to_col_letters(col)}{row + 1}"
+
+
+def parse_range(rng: str) -> tuple[int, int, int, int]:
+    cleaned = rng.strip().upper()
+    if ":" in cleaned:
+        left, right = cleaned.split(":", 1)
+        r1, c1 = parse_a1(left)
+        r2, c2 = parse_a1(right)
+        return min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2)
+    r, c = parse_a1(cleaned)
+    return r, c, r, c
+
+
+def to_number(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) if not math.isnan(float(val)) else None
+    s = str(val).strip().replace(",", "").replace("¥", "").replace("$", "").replace("%", "")
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def number_to_rmb_upper(amount: float) -> str:
+    """将数值转为标准中国财务人民币大写（精确到分）。"""
+    digits = "零壹贰叁肆伍陆柒捌玖"
+    small_units = ["", "拾", "佰", "仟"]
+    big_units = ["", "万", "亿", "兆"]
+
+    if abs(amount) < 0.005:
+        return "零元整"
+
+    prefix = "负" if amount < 0 else ""
+    cents_total = int(round(abs(amount) * 100))
+    int_part, frac_part = divmod(cents_total, 100)
+    jiao, fen = divmod(frac_part, 10)
+
+    parts: list[str] = []
+    if int_part > 0:
+        groups: list[int] = []
+        n = int_part
+        while n > 0:
+            groups.append(n % 10000)
+            n //= 10000
+        need_zero = False
+        for g_idx in range(len(groups) - 1, -1, -1):
+            g = groups[g_idx]
+            if g == 0:
+                if parts:
+                    need_zero = True
+                continue
+            if need_zero or (parts and g < 1000):
+                parts.append("零")
+            need_zero = False
+            g_str = ""
+            zero_flag = False
+            for pos in range(3, -1, -1):
+                d = (g // (10**pos)) % 10
+                if d == 0:
+                    if g_str:
+                        zero_flag = True
+                else:
+                    if zero_flag:
+                        g_str += "零"
+                        zero_flag = False
+                    g_str += digits[d] + small_units[pos]
+            parts.append(g_str + big_units[g_idx])
+        parts.append("元")
+
+    if jiao == 0 and fen == 0:
+        parts.append("整")
+    else:
+        if jiao > 0:
+            parts.append(digits[jiao] + "角")
+        elif int_part > 0:
+            parts.append("零")
+        if fen > 0:
+            parts.append(digits[fen] + "分")
+
+    return prefix + "".join(parts)
+
+
+def _parse_date(val: Any) -> date | None:
+    s = str(val or "").strip()[:10]
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _split_top_level_args(arg_str: str) -> list[str]:
+    args: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_quote: str | None = None
+    for ch in arg_str:
+        if in_quote:
+            buf.append(ch)
+            if ch == in_quote:
+                in_quote = None
+        elif ch in ('"', "'"):
+            in_quote = ch
+            buf.append(ch)
+        elif ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            args.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail or args:
+        args.append(tail)
+    return args
+
+
+def _safe_eval_arithmetic(expr: str) -> Any:
+    ops: dict[type[ast.AST], Callable[..., Any]] = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: lambda a, b: a / b if b != 0 else 0.0,
+        ast.Mod: lambda a, b: a % b if b != 0 else 0.0,
+        ast.Pow: operator.pow,
+        ast.UAdd: operator.pos,
+        ast.USub: operator.neg,
+        ast.Eq: operator.eq,
+        ast.NotEq: operator.ne,
+        ast.Lt: operator.lt,
+        ast.LtE: operator.le,
+        ast.Gt: operator.gt,
+        ast.GtE: operator.ge,
+    }
+    normalized = re.sub(r"(?<![<>!=])=(?!=)", "==", expr).replace("<>", "!=")
+    tree = ast.parse(normalized, mode="eval")
+
+    def _visit(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return _visit(node.body)
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and type(node.op) in ops:
+            return ops[type(node.op)](_visit(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in ops:
+            left = _visit(node.left)
+            right = _visit(node.right)
+            if isinstance(node.op, ast.Add) and (isinstance(left, str) or isinstance(right, str)):
+                return f"{left}{right}"
+            ln = to_number(left)
+            rn = to_number(right)
+            return ops[type(node.op)](ln if ln is not None else 0.0, rn if rn is not None else 0.0)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            op_type = type(node.ops[0])
+            if op_type in ops:
+                left = _visit(node.left)
+                right = _visit(node.comparators[0])
+                ln, rn = to_number(left), to_number(right)
+                if ln is not None and rn is not None:
+                    return ops[op_type](ln, rn)
+                return ops[op_type](str(left), str(right))
+        raise ValueError(f"不支持的表达式节点: {ast.dump(node)}")
+
+    return _visit(tree)
+
+
+class FormulaEvaluator:
+    """基于二维网格值的类 Excel 公式求值器。"""
+
+    def __init__(
+        self,
+        get_cell_value: Callable[[int, int], Any],
+        is_subtotal_row: Callable[[int], bool] | None = None,
+        datasets_data: dict[str, list[dict[str, Any]]] | None = None,
+        get_other_sheet_cell: Callable[[str, int, int], Any] | None = None,
+        named_ranges: dict[str, str] | None = None,
+    ) -> None:
+        self._get_cell = get_cell_value
+        self._is_subtotal_row = is_subtotal_row or (lambda _r: False)
+        self._datasets_data = datasets_data or {}
+        self._get_other_sheet_cell = get_other_sheet_cell
+        self._named_ranges = {str(k).strip(): str(v).strip() for k, v in (named_ranges or {}).items() if str(k).strip() and str(v).strip()}
+        self._cur_row = 0
+
+    def _split_sheet_ref(self, ref_expr: str) -> tuple[str | None, str]:
+        """拆分可能带工作表前缀的引用（如 Sheet2!A1:B5 或 '月度汇总'!C3）。"""
+        s = ref_expr.strip()
+        m_cr = CROSS_RANGE_RE.fullmatch(s)
+        if m_cr:
+            sname = m_cr.group(1) or m_cr.group(2)
+            return sname, f"{m_cr.group(3)}{m_cr.group(4)}:{m_cr.group(5)}{m_cr.group(6)}"
+        m_cc = CROSS_CELL_RE.fullmatch(s)
+        if m_cc:
+            sname = m_cc.group(1) or m_cc.group(2)
+            return sname, f"{m_cc.group(3)}{m_cc.group(4)}"
+        return None, s
+
+    def _is_range_token(self, token: str) -> bool:
+        s = token.strip()
+        return bool(CROSS_RANGE_RE.fullmatch(s) or RANGE_REF_RE.fullmatch(s.upper()))
+
+    def _read_cell(self, sheet_name: str | None, r: int, c: int) -> Any:
+        if sheet_name and self._get_other_sheet_cell:
+            return self._get_other_sheet_cell(sheet_name, r, c)
+        return self._get_cell(r, c)
+
+    def _iter_range_values(self, range_expr: str, skip_subtotals: bool = True) -> list[Any]:
+        sname, pure_rng = self._split_sheet_ref(range_expr)
+        r1, c1, r2, c2 = parse_range(pure_rng)
+        vals: list[Any] = []
+        for r in range(r1, r2 + 1):
+            if not sname and skip_subtotals and r2 > r1 and self._is_subtotal_row(r):
+                continue
+            for c in range(c1, c2 + 1):
+                vals.append(self._read_cell(sname, r, c))
+        return vals
+
+    def _collect_numbers(self, args: list[str]) -> list[float]:
+        nums: list[float] = []
+        for a in args:
+            a_clean = a.strip()
+            if self._is_range_token(a_clean):
+                for v in self._iter_range_values(a_clean):
+                    n = to_number(v)
+                    if n is not None:
+                        nums.append(n)
+            else:
+                val = self.evaluate_expr(a_clean)
+                n = to_number(val)
+                if n is not None:
+                    nums.append(n)
+        return nums
+
+    def _match_criteria(self, value: Any, criteria: Any) -> bool:
+        crit_s = str(criteria).strip()
+        for prefix, fn in (
+            (">=", operator.ge),
+            ("<=", operator.le),
+            ("<>", operator.ne),
+            ("!=", operator.ne),
+            (">", operator.gt),
+            ("<", operator.lt),
+            ("=", operator.eq),
+        ):
+            if crit_s.startswith(prefix):
+                target = crit_s[len(prefix) :].strip()
+                vn, tn = to_number(value), to_number(target)
+                if vn is not None and tn is not None:
+                    return fn(vn, tn)
+                return fn(str(value), target)
+        vn, cn = to_number(value), to_number(criteria)
+        if vn is not None and cn is not None:
+            return vn == cn
+        if "*" in crit_s or "?" in crit_s:
+            return fnmatch.fnmatchcase(str(value or "").lower(), crit_s.lower())
+        return str(value) == crit_s
+
+    def _eval_function(self, name: str, raw_args: str) -> Any:
+        fn = name.upper()
+        args = _split_top_level_args(raw_args) if raw_args.strip() else []
+
+        if fn == "SUM":
+            return round(sum(self._collect_numbers(args)), 6)
+        if fn in ("AVG", "AVERAGE"):
+            nums = self._collect_numbers(args)
+            return round(sum(nums) / len(nums), 6) if nums else 0.0
+        if fn == "MAX":
+            nums = self._collect_numbers(args)
+            return max(nums) if nums else 0.0
+        if fn == "MIN":
+            nums = self._collect_numbers(args)
+            return min(nums) if nums else 0.0
+        if fn in ("COUNT", "COUNTA"):
+            cnt = 0
+            for a in args:
+                a_clean = a.strip()
+                if self._is_range_token(a_clean):
+                    for v in self._iter_range_values(a_clean):
+                        if v is not None and str(v).strip() != "":
+                            cnt += 1
+                else:
+                    v = self.evaluate_expr(a_clean)
+                    if v is not None and str(v).strip() != "":
+                        cnt += 1
+            return cnt
+        if fn == "COUNTIF":
+            if len(args) < 2:
+                return 0
+            vals = self._iter_range_values(args[0])
+            crit = self.evaluate_expr(args[1])
+            return sum(1 for v in vals if self._match_criteria(v, crit))
+        if fn == "COUNTIFS":
+            if len(args) < 2 or len(args) % 2 != 0:
+                return 0
+            pairs = [(self._iter_range_values(args[i]), self.evaluate_expr(args[i + 1])) for i in range(0, len(args), 2)]
+            n_len = len(pairs[0][0]) if pairs else 0
+            return sum(1 for idx in range(n_len) if all(idx < len(cv) and self._match_criteria(cv[idx], cr) for cv, cr in pairs))
+        if fn == "AVERAGEIF":
+            if len(args) < 2:
+                return 0.0
+            crit_vals = self._iter_range_values(args[0])
+            criteria = self.evaluate_expr(args[1])
+            avg_vals = self._iter_range_values(args[2]) if len(args) > 2 else crit_vals
+            matched = [n for cv, av in zip(crit_vals, avg_vals) if self._match_criteria(cv, criteria) and (n := to_number(av)) is not None]
+            return round(sum(matched) / len(matched), 6) if matched else 0.0
+        if fn in ("YOY", "MOM"):
+            # 同比 / 环比增长率（返回百分比数值，如 12.5 表示 +12.5%）
+            cur_v = to_number(self.evaluate_expr(args[0])) if args else None
+            base_v = to_number(self.evaluate_expr(args[1])) if len(args) > 1 else None
+            if cur_v is None or base_v is None or base_v == 0:
+                return 0.0
+            return round(((cur_v - base_v) / abs(base_v)) * 100.0, 2)
+        if fn == "RANK":
+            if len(args) < 2:
+                return 0
+            target = to_number(self.evaluate_expr(args[0]))
+            if target is None:
+                return 0
+            order = int(to_number(self.evaluate_expr(args[2])) or 0) if len(args) > 2 else 0
+            nums = [n for v in self._iter_range_values(args[1]) if (n := to_number(v)) is not None]
+            if not nums:
+                return 0
+            return (sum(1 for n in nums if n < target) if order else sum(1 for n in nums if n > target)) + 1
+        if fn == "MOD":
+            a = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            b = to_number(self.evaluate_expr(args[1])) if len(args) > 1 else 1.0
+            return round((a or 0.0) % b, 6) if b else 0.0
+        if fn in ("CEIL", "CEILING"):
+            val = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            return int(math.ceil(val or 0.0))
+        if fn == "FLOOR":
+            val = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            return int(math.floor(val or 0.0))
+        if fn == "UPPER":
+            return str(self.evaluate_expr(args[0])).upper() if args else ""
+        if fn == "LOWER":
+            return str(self.evaluate_expr(args[0])).lower() if args else ""
+        if fn == "TRIM":
+            return str(self.evaluate_expr(args[0])).strip() if args else ""
+        if fn == "REPLACE":
+            if len(args) < 3:
+                return str(self.evaluate_expr(args[0])) if args else ""
+            s = str(self.evaluate_expr(args[0]))
+            old = str(self.evaluate_expr(args[1]))
+            new = str(self.evaluate_expr(args[2]))
+            return s.replace(old, new)
+        if fn in ("YEAR", "MONTH", "DAY"):
+            d = _parse_date(self.evaluate_expr(args[0])) if args else None
+            if not d:
+                return 0
+            return d.year if fn == "YEAR" else (d.month if fn == "MONTH" else d.day)
+        if fn == "RMBUPPER":
+            val = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            return number_to_rmb_upper(val or 0.0)
+        if fn == "ROWNUM":
+            return self._cur_row + 1
+        if fn == "PERCENT":
+            a = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            b = to_number(self.evaluate_expr(args[1])) if len(args) > 1 else 1.0
+            return round(((a or 0.0) / b) * 100.0, 2) if b else 0.0
+        if fn == "ROUND":
+            val = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            digits = int(to_number(self.evaluate_expr(args[1])) or 0) if len(args) > 1 else 0
+            return round(val or 0.0, digits)
+        if fn == "ABS":
+            val = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            return abs(val or 0.0)
+        if fn == "INT":
+            val = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            return int(math.floor(val or 0.0))
+        if fn == "IF":
+            if len(args) < 2:
+                return ""
+            cond = bool(self.evaluate_expr(args[0]))
+            return self.evaluate_expr(args[1]) if cond else (self.evaluate_expr(args[2]) if len(args) > 2 else "")
+        if fn == "IFERROR":
+            if len(args) < 2:
+                return ""
+            try:
+                v = self.evaluate_expr(args[0])
+                if v in ("#ERR", None):
+                    return self.evaluate_expr(args[1])
+                return v
+            except Exception:
+                return self.evaluate_expr(args[1])
+        if fn == "CONCAT":
+            return "".join(str(self.evaluate_expr(a)) for a in args)
+        if fn == "LEFT":
+            s = str(self.evaluate_expr(args[0])) if args else ""
+            n = int(to_number(self.evaluate_expr(args[1])) or 1) if len(args) > 1 else 1
+            return s[: max(0, n)]
+        if fn == "RIGHT":
+            s = str(self.evaluate_expr(args[0])) if args else ""
+            n = int(to_number(self.evaluate_expr(args[1])) or 1) if len(args) > 1 else 1
+            return s[-n:] if n > 0 else ""
+        if fn == "MID":
+            s = str(self.evaluate_expr(args[0])) if args else ""
+            start = max(1, int(to_number(self.evaluate_expr(args[1])) or 1)) if len(args) > 1 else 1
+            length = max(0, int(to_number(self.evaluate_expr(args[2])) or 1)) if len(args) > 2 else len(s)
+            return s[start - 1 : start - 1 + length]
+        if fn == "LEN":
+            return len(str(self.evaluate_expr(args[0]))) if args else 0
+        if fn == "TODAY":
+            return date.today().strftime("%Y-%m-%d")
+        if fn == "NOW":
+            return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if fn == "DATEDIFF":
+            if len(args) < 2:
+                return 0
+            d1 = _parse_date(self.evaluate_expr(args[0]))
+            d2 = _parse_date(self.evaluate_expr(args[1]))
+            return (d2 - d1).days if d1 and d2 else 0
+        if fn == "SUMIF":
+            if len(args) < 2:
+                return 0.0
+            crit_vals = self._iter_range_values(args[0])
+            criteria = self.evaluate_expr(args[1])
+            sum_vals = self._iter_range_values(args[2]) if len(args) > 2 else crit_vals
+            total = 0.0
+            for cv, sv in zip(crit_vals, sum_vals):
+                if self._match_criteria(cv, criteria):
+                    n = to_number(sv)
+                    if n is not None:
+                        total += n
+            return round(total, 6)
+        if fn == "SUMIFS":
+            if len(args) < 3 or len(args) % 2 == 0:
+                return 0.0
+            sum_vals = self._iter_range_values(args[0])
+            pairs = [(self._iter_range_values(args[i]), self.evaluate_expr(args[i + 1])) for i in range(1, len(args), 2)]
+            total = 0.0
+            for idx, sv in enumerate(sum_vals):
+                if all(idx < len(cvals) and self._match_criteria(cvals[idx], crit) for cvals, crit in pairs):
+                    n = to_number(sv)
+                    if n is not None:
+                        total += n
+            return round(total, 6)
+        if fn == "VLOOKUP":
+            if len(args) < 3:
+                return ""
+            lookup_val = self.evaluate_expr(args[0])
+            sname, pure_rng = self._split_sheet_ref(args[1])
+            r1, c1, r2, c2 = parse_range(pure_rng)
+            col_offset = int(to_number(self.evaluate_expr(args[2])) or 1) - 1
+            if col_offset < 0 or c1 + col_offset > c2:
+                return ""
+            for r in range(r1, r2 + 1):
+                if str(self._read_cell(sname, r, c1)) == str(lookup_val):
+                    return self._read_cell(sname, r, c1 + col_offset)
+            return ""
+        if fn == "INDEX":
+            if len(args) < 2:
+                return ""
+            sname, pure_rng = self._split_sheet_ref(args[0])
+            r1, c1, r2, c2 = parse_range(pure_rng)
+            r_off = int(to_number(self.evaluate_expr(args[1])) or 1) - 1
+            c_off = int(to_number(self.evaluate_expr(args[2])) or 1) - 1 if len(args) > 2 else 0
+            tr, tc = r1 + r_off, c1 + c_off
+            if r1 <= tr <= r2 and c1 <= tc <= c2:
+                return self._read_cell(sname, tr, tc)
+            return "#REF!"
+        if fn == "MATCH":
+            if len(args) < 2:
+                return "#N/A"
+            lookup_val = self.evaluate_expr(args[0])
+            arr = self._iter_range_values(args[1], skip_subtotals=False)
+            mtype = int(to_number(self.evaluate_expr(args[2])) or 0) if len(args) > 2 else 1
+            ln = to_number(lookup_val)
+            if mtype == 0:
+                for idx, v in enumerate(arr, start=1):
+                    vn = to_number(v)
+                    if (ln is not None and vn is not None and abs(ln - vn) < 1e-9) or str(v) == str(lookup_val):
+                        return idx
+                return "#N/A"
+            best_idx = 0
+            for idx, v in enumerate(arr, start=1):
+                vn = to_number(v)
+                if ln is not None and vn is not None:
+                    if (mtype > 0 and vn <= ln) or (mtype < 0 and vn >= ln):
+                        best_idx = idx
+            return best_idx if best_idx > 0 else "#N/A"
+        if fn == "XLOOKUP":
+            if len(args) < 3:
+                return "#N/A"
+            lookup_val = self.evaluate_expr(args[0])
+            lk_arr = self._iter_range_values(args[1], skip_subtotals=False)
+            ret_arr = self._iter_range_values(args[2], skip_subtotals=False)
+            not_found = self.evaluate_expr(args[3]) if len(args) > 3 else "#N/A"
+            ln = to_number(lookup_val)
+            for idx, v in enumerate(lk_arr):
+                vn = to_number(v)
+                if (ln is not None and vn is not None and abs(ln - vn) < 1e-9) or str(v) == str(lookup_val):
+                    return ret_arr[idx] if idx < len(ret_arr) else not_found
+            return not_found
+        if fn == "IFNA":
+            if len(args) < 2:
+                return ""
+            v = self.evaluate_expr(args[0])
+            if str(v) in ("#N/A", "#ERR", "#REF!") or v is None:
+                return self.evaluate_expr(args[1])
+            return v
+        if fn == "TEXT":
+            if len(args) < 2:
+                return str(self.evaluate_expr(args[0])) if args else ""
+            raw_v = self.evaluate_expr(args[0])
+            fmt_s = str(self.evaluate_expr(args[1]) or "")
+            return format_custom_excel_value(raw_v, fmt_s)
+        if fn == "SUBTOTAL":
+            if len(args) < 2:
+                return 0.0
+            code = int(to_number(self.evaluate_expr(args[0])) or 9)
+            base_code = code - 100 if code > 100 else code
+            sub_args = args[1:]
+            if base_code == 9:
+                return round(sum(self._collect_numbers(sub_args)), 6)
+            if base_code == 1:
+                nums = self._collect_numbers(sub_args)
+                return round(sum(nums) / len(nums), 6) if nums else 0.0
+            if base_code == 4:
+                nums = self._collect_numbers(sub_args)
+                return max(nums) if nums else 0.0
+            if base_code == 5:
+                nums = self._collect_numbers(sub_args)
+                return min(nums) if nums else 0.0
+            if base_code in (2, 3):
+                return len(self._collect_numbers(sub_args)) if base_code == 2 else sum(
+                    1 for a in sub_args for v in (self._iter_range_values(a) if self._is_range_token(a) else [self.evaluate_expr(a)]) if v is not None and str(v).strip() != ""
+                )
+            return 0.0
+        if fn == "DATEDIF":
+            if len(args) < 3:
+                return 0
+            d1 = _parse_date(self.evaluate_expr(args[0]))
+            d2 = _parse_date(self.evaluate_expr(args[1]))
+            unit = str(self.evaluate_expr(args[2]) or "D").strip().upper()
+            if not d1 or not d2:
+                return 0
+            if unit == "D":
+                return (d2 - d1).days
+            if unit == "M":
+                return (d2.year - d1.year) * 12 + (d2.month - d1.month) - (1 if d2.day < d1.day else 0)
+            if unit == "Y":
+                return d2.year - d1.year - (1 if (d2.month, d2.day) < (d1.month, d1.day) else 0)
+            return (d2 - d1).days
+        if fn == "SUMPRODUCT":
+            if not args:
+                return 0.0
+            arrays = [
+                [to_number(v) or 0.0 for v in (self._iter_range_values(a, skip_subtotals=False) if self._is_range_token(a) else [self.evaluate_expr(a)])]
+                for a in args
+            ]
+            n_min = min((len(arr) for arr in arrays), default=0)
+            total = 0.0
+            for i in range(n_min):
+                prod = 1.0
+                for arr in arrays:
+                    prod *= arr[i]
+                total += prod
+            return round(total, 6)
+        if fn == "AND":
+            return all(bool(self.evaluate_expr(a)) for a in args) if args else False
+        if fn == "OR":
+            return any(bool(self.evaluate_expr(a)) for a in args) if args else False
+        if fn == "NOT":
+            return (not bool(self.evaluate_expr(args[0]))) if args else True
+        if fn == "ISBLANK":
+            v = self.evaluate_expr(args[0]) if args else ""
+            return v is None or str(v).strip() == ""
+        if fn == "ISNUMBER":
+            v = self.evaluate_expr(args[0]) if args else ""
+            return to_number(v) is not None
+        if fn == "TEXTJOIN":
+            if len(args) < 3:
+                return ""
+            delim = str(self.evaluate_expr(args[0]))
+            ignore_empty = bool(self.evaluate_expr(args[1]))
+            out_s: list[str] = []
+            for a in args[2:]:
+                vals = self._iter_range_values(a, skip_subtotals=False) if self._is_range_token(a) else [self.evaluate_expr(a)]
+                for v in vals:
+                    sv = "" if v is None else str(v)
+                    if ignore_empty and sv.strip() == "":
+                        continue
+                    out_s.append(sv)
+            return delim.join(out_s)
+        if fn == "SUBSTITUTE":
+            if len(args) < 3:
+                return str(self.evaluate_expr(args[0])) if args else ""
+            s = str(self.evaluate_expr(args[0]))
+            old = str(self.evaluate_expr(args[1]))
+            new = str(self.evaluate_expr(args[2]))
+            if len(args) > 3:
+                inst = int(to_number(self.evaluate_expr(args[3])) or 0)
+                if inst > 0 and old:
+                    parts_s = s.split(old)
+                    if inst < len(parts_s):
+                        return old.join(parts_s[:inst]) + new + old.join(parts_s[inst:])
+                    return s
+            return s.replace(old, new)
+        if fn in ("FIND", "SEARCH"):
+            if len(args) < 2:
+                return "#VALUE!"
+            needle = str(self.evaluate_expr(args[0]))
+            hay = str(self.evaluate_expr(args[1]))
+            start_i = max(0, int(to_number(self.evaluate_expr(args[2])) or 1) - 1) if len(args) > 2 else 0
+            pos = hay.lower().find(needle.lower(), start_i) if fn == "SEARCH" else hay.find(needle, start_i)
+            return pos + 1 if pos >= 0 else "#VALUE!"
+        if fn in ("ROUNDUP", "ROUNDDOWN"):
+            val = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            digits = int(to_number(self.evaluate_expr(args[1])) or 0) if len(args) > 1 else 0
+            v = val or 0.0
+            factor = 10.0 ** digits
+            if fn == "ROUNDUP":
+                res = (math.ceil(abs(v) * factor - 1e-12) / factor) * (-1.0 if v < 0 else 1.0)
+            else:
+                res = (math.floor(abs(v) * factor + 1e-12) / factor) * (-1.0 if v < 0 else 1.0)
+            return round(res, max(0, digits))
+        if fn == "MEDIAN":
+            nums = self._collect_numbers(args)
+            return round(float(statistics.median(nums)), 6) if nums else 0.0
+        if fn in ("STDEV", "STDEV.S"):
+            nums = self._collect_numbers(args)
+            return round(float(statistics.stdev(nums)), 6) if len(nums) >= 2 else 0.0
+        if fn in ("LARGE", "SMALL"):
+            if len(args) < 2:
+                return 0.0
+            nums = sorted(self._collect_numbers([args[0]]), reverse=(fn == "LARGE"))
+            k = int(to_number(self.evaluate_expr(args[1])) or 1)
+            return nums[k - 1] if 1 <= k <= len(nums) else "#NUM!"
+        if fn in ("EDATE", "EOMONTH"):
+            if len(args) < 2:
+                return ""
+            d0 = _parse_date(self.evaluate_expr(args[0]))
+            m_off = int(to_number(self.evaluate_expr(args[1])) or 0)
+            if not d0:
+                return ""
+            total_m = (d0.year * 12 + (d0.month - 1)) + m_off
+            ny, nm = divmod(total_m, 12)
+            nm += 1
+            last_d = calendar.monthrange(ny, nm)[1]
+            nd = last_d if fn == "EOMONTH" else min(d0.day, last_d)
+            return date(ny, nm, nd).strftime("%Y-%m-%d")
+        if fn == "STRVAL":
+            val = self.evaluate_expr(args[0]) if args else ""
+            default_v = self.evaluate_expr(args[1]) if len(args) > 1 else ""
+            if val is None or str(val).strip() == "":
+                return str(default_v)
+            return str(val)
+        if fn in ("DBSUM", "DBAVG", "DBMAX", "DBMIN", "DBCOUNT"):
+            if not args:
+                return 0.0
+            ds_name = str(self.evaluate_expr(args[0]) if args[0].strip().startswith(("'", '"')) else args[0]).strip().strip("'\"")
+            rows = self._datasets_data.get(ds_name, [])
+            if fn == "DBCOUNT":
+                return len(rows)
+            if len(args) < 2 or not rows:
+                return 0.0
+            fld = str(self.evaluate_expr(args[1]) if args[1].strip().startswith(("'", '"')) else args[1]).strip().strip("'\"")
+            nums = [n for rec in rows if (n := to_number(rec.get(fld))) is not None]
+            if not nums:
+                return 0.0
+            if fn == "DBSUM":
+                return round(sum(nums), 6)
+            if fn == "DBAVG":
+                return round(sum(nums) / len(nums), 6)
+            if fn == "DBMAX":
+                return round(max(nums), 6)
+            return round(min(nums), 6)
+        if fn in ("COLOR", "ROWCOLOR"):
+            val = self.evaluate_expr(args[0]) if args else ""
+            fg = str(self.evaluate_expr(args[1])).strip() if len(args) > 1 else ""
+            bg = str(self.evaluate_expr(args[2])).strip() if len(args) > 2 else ""
+            prefix = "__THROWCOLOR__" if fn == "ROWCOLOR" else "__THCOLOR__"
+            return f"{prefix}|{fg}|{bg}|{val}"
+        if fn == "HYPERLINK":
+            url = str(self.evaluate_expr(args[0])).strip() if args else ""
+            txt = str(self.evaluate_expr(args[1])).strip() if len(args) > 1 else url
+            return f"__THLINK__|{url}|{txt}"
+        raise ValueError(f"不支持的报表函数: {fn}")
+
+    def evaluate_expr(self, expr: str) -> Any:
+        text = expr.strip()
+        if not text:
+            return ""
+        if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
+            if text.count(text[0]) == 2:
+                return text[1:-1]
+
+        # 替换命名区域（Named Ranges，跳过字符串字面量，优先按名称长度降序避免前缀误匹配）
+        if self._named_ranges:
+            segs = re.split(r'("[^"]*"|\'[^\']*\')', text)
+            sorted_names = sorted(self._named_ranges.items(), key=lambda kv: len(kv[0]), reverse=True)
+            for i in range(0, len(segs), 2):
+                seg = segs[i]
+                for n_key, n_ref in sorted_names:
+                    seg = re.sub(rf"(?<![A-Za-z0-9_\u4e00-\u9fff]){re.escape(n_key)}(?![A-Za-z0-9_\u4e00-\u9fff\(])", n_ref, seg)
+                segs[i] = seg
+            text = "".join(segs)
+
+        func_pattern = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)")
+        guard = 0
+        while True:
+            match = func_pattern.search(text)
+            if not match or guard > 50:
+                break
+            guard += 1
+            res = self._eval_function(match.group(1), match.group(2))
+            replacement = repr(res) if isinstance(res, str) else str(res)
+            text = text[: match.start()] + replacement + text[match.end() :]
+
+        def _replace_cross_cell(m: re.Match[str]) -> str:
+            sname = m.group(1) or m.group(2)
+            r, c = parse_a1(f"{m.group(3)}{m.group(4)}")
+            v = self._read_cell(sname, r, c)
+            n = to_number(v)
+            return str(n) if n is not None else repr("" if v is None else str(v))
+
+        def _replace_cell_ref(m: re.Match[str]) -> str:
+            r, c = parse_a1(m.group(0))
+            v = self._get_cell(r, c)
+            n = to_number(v)
+            return str(n) if n is not None else repr("" if v is None else str(v))
+
+        # 优先替换跨 Sheet 单格引用（含单引号工作表名如 '月度汇总'!B2），再替换同表引用
+        text = CROSS_CELL_RE.sub(_replace_cross_cell, text)
+        parts = re.split(r'("[^"]*"|\'[^\']*\')', text)
+        for i in range(0, len(parts), 2):
+            parts[i] = re.sub(r"\b\$?[A-Z]{1,3}\$?\d+\b", _replace_cell_ref, parts[i])
+        resolved = "".join(parts)
+
+        try:
+            return _safe_eval_arithmetic(resolved)
+        except Exception:
+            return resolved
+
+    def evaluate_formula(self, formula: str, cur_row: int = 0) -> Any:
+        if not isinstance(formula, str) or not formula.startswith("="):
+            return formula
+        self._cur_row = cur_row
+        try:
+            return self.evaluate_expr(formula[1:])
+        except Exception:
+            return "#ERR"
+
+
+def format_custom_excel_value(val: Any, fmt_str: str) -> str:
+    """按类 Excel 自定义数字/日期格式串格式化数值（支持 #,##0.00 / 0.0% / 0.0"万元" / yyyy-mm-dd）。"""
+    f = (fmt_str or "").strip()
+    if not f or f.lower() == "general":
+        return "" if val is None else str(val)
+    fl = f.lower()
+    if any(tok in fl for tok in ("yyyy", "mm", "dd")):
+        d = _parse_date(val)
+        if d:
+            out = fl.replace("yyyy", f"{d.year:04d}").replace("mm", f"{d.month:02d}").replace("dd", f"{d.day:02d}")
+            return out
+        return "" if val is None else str(val)
+    n = to_number(val)
+    if n is None:
+        return "" if val is None else str(val)
+    # 拆出前缀与后缀字面量（支持引号包裹如 "万元"、"元" 或货币符号 ¥/$）
+    prefix = ""
+    suffix = ""
+    core = f
+    m_pre = re.match(r'^(?:"([^"]*)"|([¥$€£]))', core)
+    if m_pre:
+        prefix = m_pre.group(1) or m_pre.group(2) or ""
+        core = core[m_pre.end() :]
+    m_suf = re.search(r'(?:"([^"]*)"|(%))$', core)
+    is_pct = False
+    if m_suf:
+        if m_suf.group(2) == "%":
+            is_pct = True
+            suffix = "%"
+        else:
+            suffix = m_suf.group(1) or ""
+        core = core[: m_suf.start()]
+    num_use = n * 100.0 if (is_pct and abs(n) <= 1.0) else n
+    use_comma = "," in core
+    decimals = 0
+    if "." in core:
+        dec_part = core.split(".", 1)[1]
+        decimals = sum(1 for ch in dec_part if ch in ("0", "#"))
+    formatted = f"{num_use:,.{decimals}f}" if use_comma else f"{num_use:.{decimals}f}"
+    return f"{prefix}{formatted}{suffix}"
+
+
+def check_conditional_rule(value: Any, operator_name: str, target: Any) -> bool:
+    op = (operator_name or "").lower()
+    vn = to_number(value)
+    tn = to_number(target)
+    if op == "contains":
+        return str(target) in str(value or "")
+    if vn is not None and tn is not None:
+        return {"gt": vn > tn, "gte": vn >= tn, "lt": vn < tn, "lte": vn <= tn, "eq": vn == tn, "neq": vn != tn}.get(op, False)
+    vs, ts = str(value or ""), str(target or "")
+    return {"eq": vs == ts, "neq": vs != ts}.get(op, False)

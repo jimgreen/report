@@ -1,0 +1,1443 @@
+/**
+ * Report V2.0 全离线 16 种 BI 可视化控件引擎
+ * 零 CDN 依赖，全量响应深浅主题变量，内置动态 Crosshair/Tooltip、点击联动回调、数字翻牌动效与滚屏表格。
+ */
+
+function readThemePalette() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (name, fb) => cs.getPropertyValue(name).trim() || fb;
+  return {
+    text: v("--text-primary", "#111827"),
+    secondary: v("--text-secondary", "#475569"),
+    grid: v("--chart-grid", "#E2E8F0"),
+    axis: v("--chart-axis", "#64748B"),
+    surface: v("--bg-surface", "#FAFBFD"),
+    subtle: v("--bg-subtle", "#E2E8F0"),
+    accent: v("--accent", "#1D4ED8"),
+    ok: v("--ok", "#047857"),
+    warn: v("--warn", "#B45309"),
+    danger: v("--danger", "#DC2626"),
+    labelBg: v("--chart-label-bg", "rgba(255,255,255,0.92)"),
+    labelBorder: v("--chart-label-border", "#CBD5E1"),
+    series: [
+      v("--chart-1", "#2563EB"),
+      v("--chart-2", "#D97706"),
+      v("--chart-3", "#0D9488"),
+      v("--chart-4", "#DC2626"),
+      v("--chart-5", "#7C3AED"),
+      v("--chart-6", "#64748B"),
+    ],
+  };
+}
+
+function toNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function fmtCompact(n) {
+  if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (Math.abs(n) >= 1e4) return `${(n / 1e4).toFixed(1)}W`;
+  if (Number.isInteger(n)) return n.toLocaleString();
+  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
+function aggregate(rows, field, agg = "sum") {
+  const nums = rows.map((r) => toNum(r[field])).filter((n) => Number.isFinite(n));
+  if (!nums.length) return 0;
+  if (agg === "avg") return nums.reduce((a, b) => a + b, 0) / nums.length;
+  if (agg === "max") return Math.max(...nums);
+  if (agg === "min") return Math.min(...nums);
+  if (agg === "count") return nums.length;
+  return nums.reduce((a, b) => a + b, 0);
+}
+
+function setupCanvas(container) {
+  // 清理旧定时器
+  if (container._timerId) {
+    clearInterval(container._timerId);
+    container._timerId = null;
+  }
+  container.innerHTML = "";
+  const canvas = document.createElement("canvas");
+  const tip = document.createElement("div");
+  tip.className = "chart-tooltip";
+  const w = Math.max(120, Math.floor(container.clientWidth || container.getBoundingClientRect().width || 300));
+  const h = Math.max(70, Math.floor(container.clientHeight || container.getBoundingClientRect().height || 180));
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  container.appendChild(canvas);
+  container.appendChild(tip);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  return { canvas, ctx, tip, w, h };
+}
+
+function positionTooltip(tip, x, y, w, h, htmlText) {
+  tip.innerHTML = htmlText;
+  tip.style.display = "block";
+  const tw = tip.offsetWidth || 100;
+  const th = tip.offsetHeight || 28;
+  const left = x + 12 + tw > w ? Math.max(4, x - tw - 10) : x + 12;
+  const top = Math.max(4, Math.min(h - th - 4, y - th / 2));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+function drawCapsuleLabel(ctx, text, x, y, pal) {
+  ctx.save();
+  ctx.font = '10.5px "JetBrains Mono", Consolas, monospace';
+  const tw = ctx.measureText(text).width;
+  const pw = tw + 8;
+  const ph = 16;
+  const rx = x - pw / 2;
+  const ry = y - ph - 4;
+  ctx.fillStyle = pal.labelBg;
+  ctx.strokeStyle = pal.labelBorder;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(rx, ry, pw, ph, 3);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = pal.text;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, ry + ph / 2);
+  ctx.restore();
+}
+
+/* ==================== 1. 折线图（带动态 Crosshair 与 Tooltip） ==================== */
+function renderLineChart(container, widget, rows, pal, opts) {
+  const { canvas, ctx, tip, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const xField = dc.xField || "month";
+  const y1Field = dc.yField || "revenue";
+  const y2Field = dc.yField2 || "";
+
+  if (!rows.length) {
+    ctx.fillStyle = pal.secondary;
+    ctx.font = "12px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("—", w / 2, h / 2);
+    return;
+  }
+
+  const labels = rows.map((r) => String(r[xField] ?? ""));
+  const vals1 = rows.map((r) => toNum(r[y1Field]));
+  const vals2 = y2Field ? rows.map((r) => toNum(r[y2Field])) : [];
+  const allVals = [...vals1, ...vals2];
+  const maxVal = Math.max(...allVals, 1) * 1.1;
+  const minVal = Math.min(0, ...allVals);
+  const pad = { top: 20, right: 24, bottom: 26, left: 50 };
+  const plotW = Math.max(40, w - pad.left - pad.right);
+  const plotH = Math.max(30, h - pad.top - pad.bottom);
+  const xAt = (i) => pad.left + (labels.length === 1 ? plotW / 2 : (plotW * i) / (labels.length - 1));
+  const yAt = (v) => pad.top + plotH * (1 - (v - minVal) / (maxVal - minVal || 1));
+
+  const draw = (hoverIdx = -1) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = '10.5px "JetBrains Mono", Consolas, monospace';
+    for (let i = 0; i <= 4; i++) {
+      const ratio = i / 4;
+      const y = pad.top + plotH * (1 - ratio);
+      ctx.save();
+      ctx.strokeStyle = pal.grid;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(pad.left + plotW, y);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = pal.axis;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fmtCompact(minVal + (maxVal - minVal) * ratio), pad.left - 6, y);
+    }
+
+    ctx.fillStyle = pal.axis;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    let lastLabelX = -Infinity;
+    labels.forEach((lbl, i) => {
+      const px = xAt(i);
+      if (px - lastLabelX >= 54) {
+        ctx.fillText(lbl.slice(-7), px, pad.top + plotH + 6);
+        lastLabelX = px;
+      }
+    });
+
+    if (vals2.length) {
+      ctx.save();
+      ctx.strokeStyle = pal.series[1];
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      vals2.forEach((v, i) => (i === 0 ? ctx.moveTo(xAt(i), yAt(v)) : ctx.lineTo(xAt(i), yAt(v))));
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if ((widget.style || {}).area !== false) {
+      const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+      grad.addColorStop(0, `${pal.series[0]}26`);
+      grad.addColorStop(1, `${pal.series[0]}00`);
+      ctx.beginPath();
+      vals1.forEach((v, i) => (i === 0 ? ctx.moveTo(xAt(i), yAt(v)) : ctx.lineTo(xAt(i), yAt(v))));
+      ctx.lineTo(xAt(vals1.length - 1), pad.top + plotH);
+      ctx.lineTo(xAt(0), pad.top + plotH);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = pal.series[0];
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    vals1.forEach((v, i) => (i === 0 ? ctx.moveTo(xAt(i), yAt(v)) : ctx.lineTo(xAt(i), yAt(v))));
+    ctx.stroke();
+
+    vals1.forEach((v, i) => {
+      ctx.fillStyle = pal.series[0];
+      ctx.beginPath();
+      ctx.arc(xAt(i), yAt(v), i === hoverIdx ? 4.5 : 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    if (hoverIdx >= 0 && hoverIdx < labels.length) {
+      const hx = xAt(hoverIdx);
+      ctx.save();
+      ctx.strokeStyle = pal.accent;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(hx, pad.top);
+      ctx.lineTo(hx, pad.top + plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 图例
+    ctx.font = "11px sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    let lx = pad.left;
+    const drawLegend = (color, text) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(lx, 6, 10, 3);
+      ctx.fillStyle = pal.secondary;
+      ctx.fillText(text, lx + 14, 8);
+      lx += ctx.measureText(text).width + 28;
+    };
+    drawLegend(pal.series[0], y1Field);
+    if (y2Field) drawLegend(pal.series[1], y2Field);
+  };
+
+  draw(-1);
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    let best = 0;
+    let bestDist = Infinity;
+    labels.forEach((_, i) => {
+      const d = Math.abs(xAt(i) - mx);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    draw(best);
+    const lines = [`<strong>${labels[best]}</strong>`, `${y1Field}: ${vals1[best].toLocaleString()}`];
+    if (vals2.length) lines.push(`${y2Field}: ${vals2[best].toLocaleString()}`);
+    positionTooltip(tip, mx, my, w, h, lines.join("<br>"));
+  });
+  canvas.addEventListener("mouseleave", () => {
+    tip.style.display = "none";
+    draw(-1);
+  });
+  if (opts && opts.onLinkClick) {
+    canvas.style.cursor = "pointer";
+    canvas.addEventListener("click", (e) => {
+      const r = canvas.getBoundingClientRect();
+      const mx = ((e.clientX - r.left) / r.width) * w;
+      let best = 0, bestDist = Infinity;
+      labels.forEach((_, i) => {
+        const d = Math.abs(xAt(i) - mx);
+        if (d < bestDist) { bestDist = d; best = i; }
+      });
+      if (labels[best] != null) opts.onLinkClick(widget, labels[best]);
+    });
+  }
+}
+
+/* ==================== 2. 柱状图（支持悬停 Tooltip + 点击联动） ==================== */
+function renderBarChart(container, widget, rows, pal, opts) {
+  const { canvas, ctx, tip, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const xField = dc.xField || "region";
+  const yField = dc.yField || "total_amount";
+
+  if (!rows.length) {
+    ctx.fillStyle = pal.secondary;
+    ctx.textAlign = "center";
+    ctx.fillText("—", w / 2, h / 2);
+    return;
+  }
+
+  const labels = rows.map((r) => String(r[xField] ?? ""));
+  const vals = rows.map((r) => toNum(r[yField]));
+  const maxVal = Math.max(...vals, 1) * 1.15;
+  const pad = { top: 20, right: 12, bottom: 26, left: 48 };
+  const plotW = Math.max(40, w - pad.left - pad.right);
+  const plotH = Math.max(30, h - pad.top - pad.bottom);
+  const slotW = plotW / labels.length;
+  const barW = Math.max(10, Math.min(42, slotW * 0.56));
+  const hitBoxes = [];
+
+  const draw = (hoverIdx = -1) => {
+    ctx.clearRect(0, 0, w, h);
+    hitBoxes.length = 0;
+    ctx.font = '10.5px "JetBrains Mono", Consolas, monospace';
+    for (let i = 0; i <= 4; i++) {
+      const ratio = i / 4;
+      const y = pad.top + plotH * (1 - ratio);
+      ctx.save();
+      ctx.strokeStyle = pal.grid;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(pad.left + plotW, y);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = pal.axis;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fmtCompact(maxVal * ratio), pad.left - 5, y);
+    }
+
+    vals.forEach((v, i) => {
+      const cx = pad.left + slotW * (i + 0.5);
+      const bh = (v / maxVal) * plotH;
+      const bx = cx - barW / 2;
+      const by = pad.top + plotH - bh;
+      hitBoxes.push({ idx: i, x: bx - 4, y: pad.top, w: barW + 8, h: plotH });
+
+      ctx.save();
+      ctx.globalAlpha = hoverIdx >= 0 && hoverIdx !== i ? 0.55 : 1;
+      ctx.fillStyle = pal.series[i % pal.series.length];
+      ctx.beginPath();
+      ctx.roundRect(bx, by, barW, bh, [3, 3, 0, 0]);
+      ctx.fill();
+      ctx.restore();
+
+      drawCapsuleLabel(ctx, fmtCompact(v), cx, Math.max(pad.top + 16, by), pal);
+      ctx.fillStyle = pal.axis;
+      ctx.font = "11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(labels[i].slice(0, 8), cx, pad.top + plotH + 6);
+    });
+  };
+
+  draw(-1);
+  if (dc.linkParam && opts && opts.onLinkClick) canvas.style.cursor = "pointer";
+
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    const hit = hitBoxes.find((b) => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
+    if (hit) {
+      draw(hit.idx);
+      positionTooltip(tip, mx, my, w, h, `<strong>${labels[hit.idx]}</strong><br>${yField}: ${vals[hit.idx].toLocaleString()}`);
+    } else {
+      tip.style.display = "none";
+      draw(-1);
+    }
+  });
+  canvas.addEventListener("mouseleave", () => {
+    tip.style.display = "none";
+    draw(-1);
+  });
+  canvas.addEventListener("click", (e) => {
+    if (!opts || !opts.onLinkClick) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    const hit = hitBoxes.find((b) => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
+    if (hit) opts.onLinkClick(widget, labels[hit.idx]);
+  });
+}
+
+/* ==================== 3. 环形/饼图 ==================== */
+function renderPieChart(container, widget, rows, pal, opts) {
+  const { canvas, ctx, tip, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const xField = dc.xField || "category";
+  const yField = dc.yField || "total_amount";
+  if (!rows.length) {
+    ctx.fillStyle = pal.secondary;
+    ctx.textAlign = "center";
+    ctx.fillText("—", w / 2, h / 2);
+    return;
+  }
+  const items = rows.map((r) => ({ name: String(r[xField] ?? ""), val: Math.max(0, toNum(r[yField])) }));
+  const total = items.reduce((s, x) => s + x.val, 0) || 1;
+  const legendW = Math.min(136, w * 0.44);
+  const cx = (w - legendW) / 2;
+  const cy = h / 2;
+  const radius = Math.max(24, Math.min(cx - 10, cy - 10));
+  const donut = (widget.style || {}).donut !== false;
+
+  const slices = [];
+  let start = -Math.PI / 2;
+  items.forEach((item, i) => {
+    const angle = (item.val / total) * Math.PI * 2;
+    slices.push({ ...item, start, end: start + angle, color: pal.series[i % pal.series.length] });
+    start += angle;
+  });
+
+  const draw = (hoverIdx = -1) => {
+    ctx.clearRect(0, 0, w, h);
+    slices.forEach((sl, i) => {
+      const rr = i === hoverIdx ? radius + 4 : radius;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, rr, sl.start, sl.end);
+      ctx.closePath();
+      ctx.fillStyle = sl.color;
+      ctx.fill();
+    });
+    if (donut) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 0.56, 0, Math.PI * 2);
+      ctx.fillStyle = pal.surface;
+      ctx.fill();
+      ctx.fillStyle = pal.text;
+      ctx.font = '700 13px "JetBrains Mono", Consolas, monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fmtCompact(total), cx, cy);
+    }
+
+    const lx = w - legendW + 6;
+    const lineH = 20;
+    const startY = Math.max(10, cy - (slices.length * lineH) / 2);
+    slices.slice(0, 8).forEach((item, i) => {
+      const y = startY + i * lineH;
+      const pct = ((item.val / total) * 100).toFixed(1);
+      ctx.fillStyle = item.color;
+      ctx.fillRect(lx, y + 4, 8, 8);
+      ctx.fillStyle = pal.text;
+      ctx.font = "11px sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(item.name.slice(0, 6), lx + 12, y + 2);
+      ctx.fillStyle = pal.secondary;
+      ctx.font = '10.5px "JetBrains Mono", Consolas, monospace';
+      ctx.textAlign = "right";
+      ctx.fillText(`${pct}%`, w - 6, y + 2);
+    });
+  };
+  draw(-1);
+
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    const dx = mx - cx, dy = my - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= radius + 4 && (!donut || dist >= radius * 0.52)) {
+      let ang = Math.atan2(dy, dx);
+      if (ang < -Math.PI / 2) ang += Math.PI * 2;
+      const idx = slices.findIndex((sl) => ang >= sl.start && ang <= sl.end);
+      if (idx >= 0) {
+        draw(idx);
+        const pct = ((slices[idx].val / total) * 100).toFixed(1);
+        positionTooltip(tip, mx, my, w, h, `<strong>${slices[idx].name}</strong><br>${slices[idx].val.toLocaleString()} (${pct}%)`);
+        return;
+      }
+    }
+    tip.style.display = "none";
+    draw(-1);
+  });
+  canvas.addEventListener("mouseleave", () => {
+    tip.style.display = "none";
+    draw(-1);
+  });
+  if (opts && opts.onLinkClick) {
+    canvas.style.cursor = "pointer";
+    canvas.addEventListener("click", (e) => {
+      const r = canvas.getBoundingClientRect();
+      const mx = ((e.clientX - r.left) / r.width) * w;
+      const my = ((e.clientY - r.top) / r.height) * h;
+      const dx = mx - cx, dy = my - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= radius + 4 && (!donut || dist >= radius * 0.52)) {
+        let ang = Math.atan2(dy, dx);
+        if (ang < -Math.PI / 2) ang += Math.PI * 2;
+        const idx = slices.findIndex((sl) => ang >= sl.start && ang <= sl.end);
+        if (idx >= 0) opts.onLinkClick(widget, slices[idx].name);
+      }
+    });
+  }
+}
+
+/* ==================== 4. 仪表盘 ==================== */
+function renderGaugeChart(container, widget, rows, pal) {
+  const { ctx, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const val = aggregate(rows, dc.valueField || "achieve_rate", st.agg || "avg");
+  const maxVal = toNum(st.max) || 100;
+  const ratio = Math.max(0, Math.min(1, val / maxVal));
+  const cx = w / 2, cy = h * 0.58;
+  const r = Math.max(30, Math.min(w * 0.36, h * 0.45));
+  const startA = Math.PI * 0.8, endA = Math.PI * 2.2;
+
+  ctx.lineCap = "round";
+  ctx.lineWidth = 12;
+  ctx.strokeStyle = pal.subtle;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, startA, endA);
+  ctx.stroke();
+
+  ctx.strokeStyle = ratio >= 0.85 ? pal.ok : ratio >= 0.65 ? pal.accent : pal.warn;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, startA, startA + (endA - startA) * ratio);
+  ctx.stroke();
+
+  ctx.fillStyle = pal.text;
+  ctx.font = '700 22px "JetBrains Mono", Consolas, monospace';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`${val.toFixed(1)}${st.unit || ""}`, cx, cy - 2);
+  ctx.fillStyle = pal.secondary;
+  ctx.font = "11px sans-serif";
+  ctx.fillText(`0 — ${maxVal}${st.unit || ""}`, cx, cy + 26);
+}
+
+/* ==================== 5. 雷达图（支持悬停 Tooltip） ==================== */
+function renderRadarChart(container, widget, rows, pal) {
+  const { canvas, ctx, tip, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const xField = dc.xField || "region";
+  const yField = dc.yField || "revenue";
+  const items = rows.slice(0, 6);
+  if (items.length < 3) {
+    ctx.fillStyle = pal.secondary;
+    ctx.textAlign = "center";
+    ctx.fillText("—", w / 2, h / 2);
+    return;
+  }
+  const vals = items.map((r) => toNum(r[yField]));
+  const maxVal = Math.max(...vals, 1) * 1.1;
+  const cx = w / 2, cy = h / 2 + 4;
+  const r = Math.max(28, Math.min(w, h) * 0.33);
+  const n = items.length;
+  const pts = [];
+
+  ctx.strokeStyle = pal.grid;
+  ctx.lineWidth = 1;
+  for (let lv = 1; lv <= 4; lv++) {
+    const rr = (r * lv) / 4;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+      i === 0 ? ctx.moveTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr) : ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  vals.forEach((v, i) => {
+    const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+    const rr = (v / maxVal) * r;
+    const px = cx + Math.cos(a) * rr;
+    const py = cy + Math.sin(a) * rr;
+    pts.push({ x: px, y: py, name: String(items[i][xField] ?? ""), val: v });
+    i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  });
+  ctx.closePath();
+  ctx.fillStyle = `${pal.series[0]}33`;
+  ctx.fill();
+  ctx.strokeStyle = pal.series[0];
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  pts.forEach((p) => {
+    ctx.fillStyle = pal.series[0];
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  ctx.fillStyle = pal.axis;
+  ctx.font = "11px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  items.forEach((item, i) => {
+    const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+    ctx.fillText(String(item[xField] ?? "").slice(0, 6), cx + Math.cos(a) * (r + 18), cy + Math.sin(a) * (r + 15));
+  });
+
+  canvas.addEventListener("mousemove", (e) => {
+    const rc = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - rc.left) / rc.width) * w;
+    const my = ((e.clientY - rc.top) / rc.height) * h;
+    let best = null, bd = 26;
+    pts.forEach((p) => {
+      const d = Math.hypot(p.x - mx, p.y - my);
+      if (d < bd) { bd = d; best = p; }
+    });
+    if (best) positionTooltip(tip, mx, my, w, h, `<strong>${best.name}</strong><br>${yField}: ${best.val.toLocaleString()}`);
+    else tip.style.display = "none";
+  });
+  canvas.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+}
+
+/* ==================== 6. 转化漏斗图（支持悬停 Tooltip + 点击联动） ==================== */
+function renderFunnelChart(container, widget, rows, pal, opts) {
+  const { canvas, ctx, tip, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const xField = dc.xField || "stage";
+  const yField = dc.yField || "count";
+  const items = rows.slice(0, 7).map((r) => ({ name: String(r[xField] ?? ""), val: Math.max(0, toNum(r[yField])) }));
+  if (!items.length) return;
+  const maxVal = Math.max(...items.map((x) => x.val), 1);
+  const padY = 12, padX = 14;
+  const stepH = (h - padY * 2) / items.length;
+  const maxW = Math.max(90, w - padX * 2 - 128);
+  const cx = padX + maxW / 2;
+  const bands = [];
+
+  items.forEach((it, i) => {
+    const nextVal = i + 1 < items.length ? items[i + 1].val : it.val * 0.68;
+    const topW = Math.max(58, (it.val / maxVal) * maxW);
+    const botW = Math.max(44, (nextVal / maxVal) * maxW);
+    const y1 = padY + i * stepH + 2;
+    const y2 = padY + (i + 1) * stepH - 2;
+    const midY = (y1 + y2) / 2;
+    const pct = ((it.val / (items[0].val || 1)) * 100).toFixed(1);
+    bands.push({ y1, y2, name: it.name, val: it.val, pct });
+
+    ctx.fillStyle = pal.series[i % pal.series.length];
+    ctx.beginPath();
+    ctx.moveTo(cx - topW / 2, y1);
+    ctx.lineTo(cx + topW / 2, y1);
+    ctx.lineTo(cx + botW / 2, y2);
+    ctx.lineTo(cx - botW / 2, y2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = '700 11px "JetBrains Mono", Consolas, monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(fmtCompact(it.val), cx, midY);
+
+    ctx.fillStyle = pal.text;
+    ctx.font = "600 11.5px sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(it.name, padX + maxW + 10, midY);
+    ctx.fillStyle = pal.secondary;
+    ctx.font = '11px "JetBrains Mono", Consolas, monospace';
+    ctx.textAlign = "right";
+    ctx.fillText(`${pct}%`, w - 10, midY);
+  });
+
+  canvas.addEventListener("mousemove", (e) => {
+    const rc = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - rc.left) / rc.width) * w;
+    const my = ((e.clientY - rc.top) / rc.height) * h;
+    const hit = bands.find((b) => my >= b.y1 && my <= b.y2);
+    if (hit) positionTooltip(tip, mx, my, w, h, `<strong>${hit.name}</strong><br>${hit.val.toLocaleString()} (${hit.pct}%)`);
+    else tip.style.display = "none";
+  });
+  canvas.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+  if (opts && opts.onLinkClick) {
+    canvas.style.cursor = "pointer";
+    canvas.addEventListener("click", (e) => {
+      const rc = canvas.getBoundingClientRect();
+      const my = ((e.clientY - rc.top) / rc.height) * h;
+      const hit = bands.find((b) => my >= b.y1 && my <= b.y2);
+      if (hit) opts.onLinkClick(widget, hit.name);
+    });
+  }
+}
+
+/* ==================== 7. 气泡散点图（新增） ==================== */
+function renderScatterChart(container, widget, rows, pal) {
+  const { canvas, ctx, tip, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const xField = dc.xField || "orders_count";
+  const yField = dc.yField || "revenue";
+  const sField = dc.yField2 || "";
+  if (!rows.length) return;
+
+  const pts = rows.map((r, i) => ({
+    x: toNum(r[xField]),
+    y: toNum(r[yField]),
+    s: sField ? toNum(r[sField]) : 10,
+    lbl: String(r.month || r.region || `#${i + 1}`),
+  }));
+  const maxX = Math.max(...pts.map((p) => p.x), 1) * 1.1;
+  const maxY = Math.max(...pts.map((p) => p.y), 1) * 1.1;
+  const maxS = Math.max(...pts.map((p) => p.s), 1);
+  const pad = { top: 16, right: 18, bottom: 26, left: 50 };
+  const plotW = w - pad.left - pad.right;
+  const plotH = h - pad.top - pad.bottom;
+
+  const screenPts = pts.map((p, i) => ({
+    ...p,
+    px: pad.left + (p.x / maxX) * plotW,
+    py: pad.top + plotH * (1 - p.y / maxY),
+    rad: sField ? 5 + (p.s / maxS) * 10 : 6,
+    color: pal.series[i % pal.series.length],
+  }));
+
+  const draw = (hi = -1) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = '10.5px "JetBrains Mono", Consolas, monospace';
+    for (let i = 0; i <= 4; i++) {
+      const y = pad.top + plotH * (1 - i / 4);
+      ctx.strokeStyle = pal.grid;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(pad.left + plotW, y);
+      ctx.stroke();
+      ctx.fillStyle = pal.axis;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fmtCompact((maxY * i) / 4), pad.left - 5, y);
+    }
+    screenPts.forEach((p, i) => {
+      ctx.beginPath();
+      ctx.arc(p.px, p.py, i === hi ? p.rad + 2 : p.rad, 0, Math.PI * 2);
+      ctx.fillStyle = `${p.color}AA`;
+      ctx.fill();
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+  };
+  draw(-1);
+
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    const idx = screenPts.findIndex((p) => Math.hypot(p.px - mx, p.py - my) <= p.rad + 4);
+    if (idx >= 0) {
+      draw(idx);
+      const p = screenPts[idx];
+      positionTooltip(tip, mx, my, w, h, `<strong>${p.lbl}</strong><br>${xField}: ${p.x}<br>${yField}: ${p.y.toLocaleString()}`);
+    } else {
+      tip.style.display = "none";
+      draw(-1);
+    }
+  });
+  canvas.addEventListener("mouseleave", () => {
+    tip.style.display = "none";
+    draw(-1);
+  });
+}
+
+/* ==================== 8. 波浪水球图（新增） ==================== */
+function renderLiquidChart(container, widget, rows, pal) {
+  const { ctx, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const val = aggregate(rows, dc.valueField || "achieve_rate", st.agg || "avg");
+  const maxVal = toNum(st.max) || 100;
+  const pct = Math.max(0.05, Math.min(0.95, val / maxVal));
+  const cx = w / 2, cy = h / 2;
+  const r = Math.max(32, Math.min(w, h) * 0.39);
+  const waterY = cy + r - pct * (2 * r);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 4, 0, Math.PI * 2);
+  ctx.clip();
+
+  // 后层波浪
+  ctx.beginPath();
+  ctx.moveTo(cx - r, cy + r);
+  for (let x = -r; x <= r; x += 4) {
+    ctx.lineTo(cx + x, waterY + Math.sin((x / r) * Math.PI * 2 + 1.2) * 5);
+  }
+  ctx.lineTo(cx + r, cy + r);
+  ctx.closePath();
+  ctx.fillStyle = `${pal.series[0]}55`;
+  ctx.fill();
+
+  // 前层波浪
+  ctx.beginPath();
+  ctx.moveTo(cx - r, cy + r);
+  for (let x = -r; x <= r; x += 4) {
+    ctx.lineTo(cx + x, waterY + Math.cos((x / r) * Math.PI * 2) * 5);
+  }
+  ctx.lineTo(cx + r, cy + r);
+  ctx.closePath();
+  ctx.fillStyle = `${pal.series[0]}AA`;
+  ctx.fill();
+  ctx.restore();
+
+  // 外环
+  ctx.strokeStyle = pal.series[0];
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = pal.text;
+  ctx.font = '700 20px "JetBrains Mono", Consolas, monospace';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`${val.toFixed(1)}${st.unit || "%"}`, cx, cy);
+}
+
+/* ==================== 9. 权重词云（新增） ==================== */
+function renderWordCloud(container, widget, rows, pal) {
+  const { ctx, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  const xField = dc.xField || "product_name";
+  const yField = dc.yField || "amount";
+  const map = new Map();
+  rows.forEach((r) => {
+    const k = String(r[xField] ?? "").trim();
+    if (!k) return;
+    map.set(k, (map.get(k) || 0) + toNum(r[yField]));
+  });
+  const list = [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 14);
+  if (!list.length) return;
+
+  const maxV = list[0][1] || 1;
+  const placed = [];
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  list.forEach(([word, val], idx) => {
+    const size = Math.round(11 + (val / maxV) * 14);
+    ctx.font = `700 ${size}px sans-serif`;
+    const shortWord = word.slice(0, 10);
+    const tw = ctx.measureText(shortWord).width + 10;
+    const th = size + 6;
+    let okX = w / 2, okY = h / 2, placedOk = false;
+    for (let step = 0; step < 240; step++) {
+      const ang = step * 0.42;
+      const rad = step * 1.5;
+      const cx = w / 2 + Math.cos(ang) * rad;
+      const cy = h / 2 + Math.sin(ang) * rad * 0.62;
+      if (cx - tw / 2 < 8 || cx + tw / 2 > w - 8 || cy - th / 2 < 8 || cy + th / 2 > h - 8) continue;
+      const hit = placed.some((b) => Math.abs(b.x - cx) < (b.w + tw) / 2 + 4 && Math.abs(b.y - cy) < (b.h + th) / 2 + 3);
+      if (!hit) {
+        okX = cx;
+        okY = cy;
+        placed.push({ x: cx, y: cy, w: tw, h: th });
+        placedOk = true;
+        break;
+      }
+    }
+    if (!placedOk) return;
+    ctx.fillStyle = pal.series[idx % pal.series.length];
+    ctx.fillText(shortWord, okX, okY);
+  });
+}
+
+/* ==================== 10. 离线大区气泡与飞线地图（新增，支持点击联动） ==================== */
+function renderGeoMap(container, widget, rows, pal, opts) {
+  const { canvas, ctx, tip, w, h } = setupCanvas(container);
+  const dc = widget.dataConfig || {};
+  if (!rows.length) return;
+
+  // 中国主要区域经纬度投影区间 (lon: 96..126, lat: 18..44)
+  const pad = 26;
+  const projX = (lon) => pad + ((lon - 97) / 29) * (w - pad * 2);
+  const projY = (lat) => h - pad - ((lat - 19) / 24) * (h - pad * 2);
+  const maxVal = Math.max(...rows.map((r) => toNum(r[dc.yField || "revenue"])), 1);
+
+  const nodes = rows.map((r, idx) => ({
+    region: String(r.region || r[dc.xField || "city"] || ""),
+    city: String(r.city || r.region || ""),
+    val: toNum(r[dc.yField || "revenue"]),
+    px: projX(toNum(r.lon) || 110 + idx * 2),
+    py: projY(toNum(r.lat) || 30 + (idx % 3) * 3),
+    rad: 6 + (toNum(r[dc.yField || "revenue"]) / maxVal) * 11,
+    color: pal.series[idx % pal.series.length],
+  }));
+
+  const draw = (hi = -1) => {
+    ctx.clearRect(0, 0, w, h);
+    // 经纬科技网格底图
+    ctx.strokeStyle = pal.grid;
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 4; i++) {
+      const gx = (w * i) / 5;
+      const gy = (h * i) / 5;
+      ctx.beginPath();
+      ctx.moveTo(gx, 8);
+      ctx.lineTo(gx, h - 8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(8, gy);
+      ctx.lineTo(w - 8, gy);
+      ctx.stroke();
+    }
+
+    // 简化的中国轮廓示意多边形（全离线零外链）
+    const outline = [
+      [100, 40], [116, 42], [124, 41], [122, 31], [118, 24], [110, 20], [100, 23], [98, 32],
+    ];
+    ctx.beginPath();
+    outline.forEach(([lon, lat], i) => (i === 0 ? ctx.moveTo(projX(lon), projY(lat)) : ctx.lineTo(projX(lon), projY(lat))));
+    ctx.closePath();
+    ctx.fillStyle = `${pal.accent}12`;
+    ctx.fill();
+    ctx.strokeStyle = `${pal.accent}55`;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // 飞线（从最高营收中心发散到各大区）
+    if ((widget.style || {}).flyLines !== false && nodes.length > 1) {
+      const hub = nodes[0];
+      nodes.slice(1).forEach((nd) => {
+        ctx.save();
+        ctx.strokeStyle = `${pal.accent}77`;
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hub.px, hub.py);
+        const mx = (hub.px + nd.px) / 2;
+        const my = Math.min(hub.py, nd.py) - 22;
+        ctx.quadraticCurveTo(mx, my, nd.px, nd.py);
+        ctx.stroke();
+        ctx.restore();
+      });
+    }
+
+    // 节点气泡与标注
+    nodes.forEach((nd, i) => {
+      ctx.beginPath();
+      ctx.arc(nd.px, nd.py, nd.rad + (i === hi ? 5 : 3), 0, Math.PI * 2);
+      ctx.fillStyle = `${nd.color}28`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(nd.px, nd.py, nd.rad, 0, Math.PI * 2);
+      ctx.fillStyle = nd.color;
+      ctx.fill();
+
+      ctx.fillStyle = pal.text;
+      ctx.font = "600 10.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillText(`${nd.region}·${nd.city}`, nd.px, nd.py + nd.rad + 3);
+    });
+  };
+  draw(-1);
+  if (dc.linkParam && opts && opts.onLinkClick) canvas.style.cursor = "pointer";
+
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    const idx = nodes.findIndex((n) => Math.hypot(n.px - mx, n.py - my) <= n.rad + 6);
+    if (idx >= 0) {
+      draw(idx);
+      const nd = nodes[idx];
+      positionTooltip(tip, mx, my, w, h, `<strong>${nd.region} (${nd.city})</strong><br>${dc.yField || "revenue"}: ${nd.val.toLocaleString()}`);
+    } else {
+      tip.style.display = "none";
+      draw(-1);
+    }
+  });
+  canvas.addEventListener("mouseleave", () => {
+    tip.style.display = "none";
+    draw(-1);
+  });
+  canvas.addEventListener("click", (e) => {
+    if (!opts || !opts.onLinkClick) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    const idx = nodes.findIndex((n) => Math.hypot(n.px - mx, n.py - my) <= n.rad + 6);
+    if (idx >= 0) opts.onLinkClick(widget, nodes[idx].region);
+  });
+}
+
+/* ==================== 11. 多指标进度排行条（新增） ==================== */
+function renderProgressList(container, widget, rows, pal, opts) {
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const xField = dc.xField || "dept";
+  const yField = dc.yField || "rate";
+  const maxVal = toNum(st.max) || Math.max(...rows.map((r) => toNum(r[yField])), 100);
+  const clickable = Boolean(opts && opts.onLinkClick);
+
+  container.innerHTML = `<div style="flex:1;overflow:auto;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:4px 6px;">
+    ${rows
+      .slice(0, 7)
+      .map((r, i) => {
+        const val = toNum(r[yField]);
+        const pct = Math.max(2, Math.min(100, (val / maxVal) * 100));
+        const col = pal.series[i % pal.series.length];
+        const lbl = String(r[xField] ?? "");
+        return `
+          <div class="prog-item" data-pval="${lbl.replace(/"/g, "&quot;")}" style="display:flex;flex-direction:column;gap:3px;${clickable ? "cursor:pointer;" : ""}">
+            <div style="display:flex;justify-content:space-between;font-size:12px;">
+              <span><strong class="mono" style="color:${col};margin-right:5px;">#${i + 1}</strong>${lbl}</span>
+              <span class="mono" style="font-weight:700;">${val.toLocaleString()}${st.unit || ""}</span>
+            </div>
+            <div style="height:7px;background:var(--bg-subtle);border-radius:4px;overflow:hidden;">
+              <div style="height:100%;width:${pct.toFixed(1)}%;background:${col};border-radius:4px;"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join("")}
+  </div>`;
+  if (clickable) {
+    container.querySelectorAll(".prog-item").forEach((el) => {
+      el.addEventListener("click", () => opts.onLinkClick(widget, el.dataset.pval));
+    });
+  }
+}
+
+/* ==================== 12. KPI 数字翻牌器（带递增动效与趋势徽标） ==================== */
+function renderKpiCard(container, widget, rows, pal) {
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const targetVal = aggregate(rows, dc.valueField || "revenue", st.agg || "sum");
+  const accent = st.accent || pal.accent;
+  const trend = st.trend || "";
+  const valId = `kv_${widget.id}_${Math.random().toString(36).slice(2, 6)}`;
+
+  container.innerHTML = `
+    <div style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-left:3px solid ${accent};">
+      <div class="mono" style="font-size:24px;font-weight:700;color:var(--text-primary);line-height:1.1;">
+        <span id="${valId}">${fmtCompact(targetVal)}</span>
+        <span style="font-size:12px;font-weight:500;color:var(--text-secondary);margin-left:3px;">${st.unit || ""}</span>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;">
+        <span class="badge badge-accent mono">${(st.agg || "sum").toUpperCase()}</span>
+        ${trend ? `<span class="badge badge-ok mono">${trend}</span>` : ""}
+      </div>
+    </div>
+  `;
+
+  // 轻量数字翻牌过渡
+  const el = container.querySelector(`#${valId}`);
+  if (el && targetVal !== 0) {
+    let frame = 0;
+    const totalFrames = 14;
+    const step = () => {
+      frame++;
+      const ratio = 1 - Math.pow(1 - frame / totalFrames, 3);
+      el.textContent = fmtCompact(targetVal * ratio);
+      if (frame < totalFrames) requestAnimationFrame(step);
+      else el.textContent = fmtCompact(targetVal);
+    };
+    requestAnimationFrame(step);
+  }
+}
+
+/* ==================== 13. 自动滚屏数据表格 ==================== */
+function renderTableWidget(container, widget, rows) {
+  if (container._timerId) {
+    clearInterval(container._timerId);
+    container._timerId = null;
+  }
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const maxRows = st.maxRows || 12;
+  const cols = dc.columns && dc.columns.length ? dc.columns : rows.length ? Object.keys(rows[0]).slice(0, 7) : [];
+
+  if (!cols.length) {
+    container.innerHTML = '<div style="margin:auto;color:var(--text-tertiary);">—</div>';
+    return;
+  }
+
+  const headHtml = cols.map((c) => `<th>${c}</th>`).join("");
+  const bodyHtml = rows
+    .slice(0, maxRows)
+    .map(
+      (r) =>
+        `<tr>${cols
+          .map((c) => {
+            const v = r[c] ?? "";
+            const isNum = typeof v === "number";
+            let inner = String(v);
+            if (v === "告警") inner = `<span class="badge badge-danger">${v}</span>`;
+            else if (v === "预警") inner = `<span class="badge badge-warn">${v}</span>`;
+            else if (v === "正常") inner = `<span class="badge badge-ok">${v}</span>`;
+            return `<td class="${isNum ? "num mono" : ""}" title="${String(v)}">${inner}</td>`;
+          })
+          .join("")}</tr>`
+    )
+    .join("");
+
+  container.innerHTML = `
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr>${headHtml}</tr></thead>
+        <tbody>${bodyHtml || `<tr><td colspan="${cols.length}" class="empty-cell">—</td></tr>`}</tbody>
+      </table>
+    </div>
+  `;
+
+  if (st.autoScroll) {
+    const wrap = container.querySelector(".table-wrap");
+    let paused = false;
+    wrap.addEventListener("mouseenter", () => (paused = true));
+    wrap.addEventListener("mouseleave", () => (paused = false));
+    container._timerId = setInterval(() => {
+      if (paused || wrap.scrollHeight <= wrap.clientHeight + 4) return;
+      if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 2) wrap.scrollTop = 0;
+      else wrap.scrollTop += 1;
+    }, 65);
+  }
+}
+
+/* ==================== 14-17. 标题栏 / 实时时钟 / 跑马灯 / 联动筛选器 ==================== */
+function renderTitleWidget(container, widget) {
+  const st = widget.style || {};
+  const dc = widget.dataConfig || {};
+  const text = dc.text || widget.title || "";
+  container.innerHTML = `<div style="flex:1;display:flex;align-items:center;justify-content:${
+    st.align === "left" ? "flex-start" : st.align === "right" ? "flex-end" : "center"
+  };font-size:${st.fontSize || 17}px;font-weight:700;letter-spacing:0.03em;padding:0 10px;">${text}</div>`;
+}
+
+function renderClockWidget(container) {
+  if (container._timerId) clearInterval(container._timerId);
+  const el = document.createElement("div");
+  el.className = "mono";
+  el.style.cssText = "flex:1;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:var(--accent);";
+  const tick = () => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    el.textContent = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  tick();
+  container.innerHTML = "";
+  container.appendChild(el);
+  container._timerId = setInterval(tick, 1000);
+}
+
+function renderMarqueeWidget(container, widget) {
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const text = dc.text || st.text || widget.title || "Report Live";
+  container.innerHTML = `<div style="flex:1;display:flex;align-items:center;overflow:hidden;padding:0 8px;color:var(--accent);font-size:12.5px;font-weight:600;"><span class="marquee-track">${text}</span></div>`;
+}
+
+function renderFilterWidget(container, widget, opts) {
+  const dc = widget.dataConfig || {};
+  const paramName = dc.paramName || "region";
+  const options = Array.isArray(dc.options) ? dc.options : ["", "华东", "华北", "华南", "西南"];
+  const current = (opts && opts.linkParams && opts.linkParams[paramName]) || "";
+
+  container.innerHTML = `
+    <div style="flex:1;display:flex;align-items:center;gap:6px;padding:0 6px;">
+      <span style="font-size:11.5px;color:var(--text-secondary);white-space:nowrap;">${widget.title || paramName}</span>
+      <select class="ctrl-select" style="flex:1;height:24px;">
+        ${options.map((o) => `<option value="${o}" ${String(o) === String(current) ? "selected" : ""}>${o === "" ? "全部" : o}</option>`).join("")}
+      </select>
+    </div>
+  `;
+  const sel = container.querySelector("select");
+  sel.addEventListener("mousedown", (e) => e.stopPropagation());
+  sel.addEventListener("change", () => {
+    if (opts && opts.onLinkClick) opts.onLinkClick(widget, sel.value);
+  });
+}
+
+/** 将组件容器内的 Canvas 一键导出为高清 PNG 图片 */
+export function exportWidgetCanvasPng(container, filename = "chart.png") {
+  const canvas = container && container.querySelector("canvas");
+  if (!canvas) return false;
+  const url = canvas.toDataURL("image/png");
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  return true;
+}
+
+/** 将整个 BI 大屏画布合成离线高清 PNG 一键导出（支持背景色、水印、卡片、Canvas 图表与文本 KPI） */
+export function exportDashboardCanvasPng(canvasRootEl, filename = "dashboard.png") {
+  if (!canvasRootEl) return false;
+  const rect = canvasRootEl.getBoundingClientRect();
+  const w = Math.max(Math.round(rect.width), 800);
+  const h = Math.max(Math.round(rect.height), 480);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  const out = document.createElement("canvas");
+  out.width = w * dpr;
+  out.height = h * dpr;
+  const ctx = out.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  const rootStyle = getComputedStyle(canvasRootEl);
+  ctx.fillStyle = rootStyle.backgroundColor && rootStyle.backgroundColor !== "rgba(0, 0, 0, 0)"
+    ? rootStyle.backgroundColor
+    : readThemePalette().bgCanvas;
+  ctx.fillRect(0, 0, w, h);
+
+  const cards = canvasRootEl.querySelectorAll(".bi-widget");
+  cards.forEach((card) => {
+    const cr = card.getBoundingClientRect();
+    const x = cr.left - rect.left;
+    const y = cr.top - rect.top;
+    const cw = cr.width;
+    const ch = cr.height;
+    const cs = getComputedStyle(card);
+    ctx.save();
+    ctx.fillStyle = cs.backgroundColor || "#ffffff";
+    ctx.strokeStyle = cs.borderColor || "#cbd5e1";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x, y, cw, ch, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    const head = card.querySelector(".bi-widget-head");
+    if (head) {
+      const hr = head.getBoundingClientRect();
+      const titleEl = head.querySelector(".bi-widget-title") || head;
+      ctx.fillStyle = getComputedStyle(titleEl).color || "#0f172a";
+      ctx.font = "600 12px Inter, 'Microsoft YaHei', sans-serif";
+      ctx.textBaseline = "middle";
+      ctx.fillText(titleEl.textContent.trim().slice(0, 48), x + 10, (hr.top - rect.top) + hr.height / 2);
+    }
+
+    const innerCanvas = card.querySelector("canvas");
+    if (innerCanvas && innerCanvas.width > 0 && innerCanvas.height > 0) {
+      const ir = innerCanvas.getBoundingClientRect();
+      try {
+        ctx.drawImage(innerCanvas, ir.left - rect.left, ir.top - rect.top, ir.width, ir.height);
+      } catch (_) {}
+    } else {
+      const body = card.querySelector(".bi-widget-body");
+      if (body) {
+        const br = body.getBoundingClientRect();
+        const txt = (body.innerText || "").trim().split(/\n+/).slice(0, 4);
+        ctx.fillStyle = getComputedStyle(body).color || "#0f172a";
+        ctx.font = "600 14px Inter, 'Microsoft YaHei', sans-serif";
+        ctx.textBaseline = "top";
+        txt.forEach((line, i) => {
+          ctx.fillText(line.slice(0, 56), (br.left - rect.left) + 10, (br.top - rect.top) + 10 + i * 22);
+        });
+      }
+    }
+    ctx.restore();
+  });
+
+  const wmText = canvasRootEl.dataset.watermark || "";
+  if (wmText) {
+    ctx.save();
+    ctx.fillStyle = "rgba(148, 163, 184, 0.16)";
+    ctx.font = "600 16px Inter, 'Microsoft YaHei', sans-serif";
+    for (let wy = 60; wy < h; wy += 160) {
+      for (let wx = 40; wx < w; wx += 260) {
+        ctx.save();
+        ctx.translate(wx, wy);
+        ctx.rotate(-Math.PI / 8);
+        ctx.fillText(wmText, 0, 0);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
+  const url = out.toDataURL("image/png");
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  return true;
+}
+
+/** 将报表运行预览纸面（表格 + 内嵌/浮层图表 Canvas）合成离线高清 PNG 一键导出 */
+export function exportReportPaperPng(paperEl, filename = "report.png") {
+  if (!paperEl) return false;
+  const rect = paperEl.getBoundingClientRect();
+  const w = Math.max(Math.round(rect.width), 600);
+  const h = Math.max(Math.round(rect.height), 320);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  const out = document.createElement("canvas");
+  out.width = w * dpr;
+  out.height = h * dpr;
+  const ctx = out.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, w, h);
+
+  // 1. 绘制表格单元格（底色、边框、文字）
+  paperEl.querySelectorAll("table.rendered-report td").forEach((td) => {
+    const tr = td.getBoundingClientRect();
+    const x = tr.left - rect.left;
+    const y = tr.top - rect.top;
+    const cw = tr.width;
+    const ch = tr.height;
+    const cs = getComputedStyle(td);
+    if (cs.backgroundColor && cs.backgroundColor !== "rgba(0, 0, 0, 0)") {
+      ctx.fillStyle = cs.backgroundColor;
+      ctx.fillRect(x, y, cw, ch);
+    }
+    if (parseFloat(cs.borderWidth) > 0) {
+      ctx.strokeStyle = cs.borderColor || "#CBD5E1";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, cw - 1, ch - 1);
+    }
+    if (!td.classList.contains("has-cell-widget")) {
+      const txt = (td.innerText || "").trim();
+      if (txt) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x + 2, y + 1, cw - 4, ch - 2);
+        ctx.clip();
+        ctx.fillStyle = cs.color || "#0F172A";
+        ctx.font = `${cs.fontWeight || "400"} ${cs.fontSize || "12px"} ${cs.fontFamily || "sans-serif"}`;
+        ctx.textBaseline = "middle";
+        const align = cs.textAlign === "center" ? "center" : cs.textAlign === "right" ? "right" : "left";
+        ctx.textAlign = align;
+        const tx = align === "center" ? x + cw / 2 : align === "right" ? x + cw - 6 : x + 6;
+        ctx.fillText(txt, tx, y + ch / 2);
+        ctx.restore();
+      }
+    }
+  });
+
+  // 2. 叠加全部图表 Canvas（含单元格内嵌与浮层图表）
+  paperEl.querySelectorAll("canvas").forEach((cv) => {
+    if (!cv.width || !cv.height) return;
+    const cr = cv.getBoundingClientRect();
+    try {
+      ctx.drawImage(cv, cr.left - rect.left, cr.top - rect.top, cr.width, cr.height);
+    } catch (_) {}
+  });
+
+  const a = document.createElement("a");
+  a.href = out.toDataURL("image/png");
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  return true;
+}
+
+/* ==================== 15. 图片 / Iframe / 多状态指示灯组件 ==================== */
+function renderImageWidget(container, widget) {
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const url = String(dc.url || st.url || "").trim();
+  const fit = st.fit || "contain";
+  container.innerHTML = url
+    ? `<img src="${url.replace(/"/g, "&quot;")}" alt="" style="width:100%;height:100%;object-fit:${fit};border-radius:4px;display:block;" />`
+    : `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">图片组件 · 请在右侧填写 URL</div>`;
+}
+
+function renderIframeWidget(container, widget) {
+  const dc = widget.dataConfig || {};
+  const st = widget.style || {};
+  const url = String(dc.url || st.url || "").trim();
+  container.innerHTML = url
+    ? `<iframe src="${url.replace(/"/g, "&quot;")}" style="width:100%;height:100%;border:0;border-radius:4px;background:var(--bg-surface);" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>`
+    : `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">Iframe 嵌入 · 请在右侧填写 URL</div>`;
+}
+
+function renderStatusLampWidget(container, widget, rows) {
+  const dc = widget.dataConfig || {};
+  const labelField = dc.xField || "device_code";
+  const stateField = dc.yField || "health_status";
+  const items = (rows || []).slice(0, 8);
+  if (!items.length) {
+    container.innerHTML = `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">状态灯 · 请绑定数据集</div>`;
+    return;
+  }
+  const colorOf = (v) => {
+    const s = String(v ?? "").toLowerCase();
+    if (/err|fault|alarm|danger|离线|故障|告警|异常/.test(s)) return "var(--danger)";
+    if (/warn|注意|预警|待/.test(s)) return "var(--warn)";
+    return "var(--ok)";
+  };
+  container.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;width:100%;padding:4px;align-content:center;">
+    ${items
+      .map((r) => {
+        const lbl = String(r[labelField] ?? "—");
+        const st = String(r[stateField] ?? "OK");
+        const col = colorOf(st);
+        return `<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:5px;background:var(--bg-subtle);">
+          <span style="width:8px;height:8px;border-radius:50%;background:${col};box-shadow:0 0 8px ${col};flex-shrink:0;"></span>
+          <span style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${lbl}</span>
+          <span class="mono" style="font-size:10.5px;color:${col};font-weight:600;">${st}</span>
+        </div>`;
+      })
+      .join("")}
+  </div>`;
+}
+
+/** 报表设计器 / 文档设计器共享的大屏全量可视化控件目录（18 种离线控件） */
+export const SHARED_BI_WIDGET_TYPES = [
+  { type: "bar", labelKey: "bi.w.bar", fallback: "柱状图", height: 220, needsData: true },
+  { type: "line", labelKey: "bi.w.line", fallback: "折线图", height: 220, needsData: true },
+  { type: "pie", labelKey: "bi.w.pie", fallback: "环形图", height: 220, needsData: true },
+  { type: "gauge", labelKey: "bi.w.gauge", fallback: "仪表盘", height: 210, needsData: true },
+  { type: "radar", labelKey: "bi.w.radar", fallback: "雷达图", height: 220, needsData: true },
+  { type: "funnel", labelKey: "bi.w.funnel", fallback: "漏斗图", height: 220, needsData: true },
+  { type: "scatter", labelKey: "bi.w.scatter", fallback: "散点图", height: 220, needsData: true },
+  { type: "liquid", labelKey: "bi.w.liquid", fallback: "水球图", height: 200, needsData: true },
+  { type: "wordcloud", labelKey: "bi.w.wordcloud", fallback: "词云", height: 200, needsData: true },
+  { type: "progress", labelKey: "bi.w.progress", fallback: "进度排行", height: 210, needsData: true },
+  { type: "map", labelKey: "bi.w.map", fallback: "地理地图", height: 250, needsData: true },
+  { type: "kpi", labelKey: "bi.w.kpi", fallback: "KPI 翻牌", height: 120, needsData: true },
+  { type: "table", labelKey: "bi.w.table", fallback: "滚动表", height: 220, needsData: true },
+  { type: "status", labelKey: "bi.w.status", fallback: "状态指示灯", height: 130, needsData: true },
+  { type: "clock", labelKey: "bi.w.clock", fallback: "实时时钟", height: 96, needsData: false },
+  { type: "marquee", labelKey: "bi.w.marquee", fallback: "跑马灯", height: 64, needsData: false },
+  { type: "image", labelKey: "bi.w.image", fallback: "图片/Logo", height: 180, needsData: false },
+  { type: "iframe", labelKey: "bi.w.iframe", fallback: "Iframe 嵌入", height: 240, needsData: false },
+];
+
+/** 统一渲染入口：支持 20 种全离线 BI 组件 */
+export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
+  const pal = readThemePalette();
+  const code = (widget.dataConfig || {}).datasetCode || "";
+  const rows = (datasetsMap[code] && datasetsMap[code].rows) || [];
+
+  switch (widget.type) {
+    case "title": return renderTitleWidget(container, widget);
+    case "clock": return renderClockWidget(container);
+    case "marquee": return renderMarqueeWidget(container, widget);
+    case "filter": return renderFilterWidget(container, widget, opts);
+    case "image": return renderImageWidget(container, widget);
+    case "iframe": return renderIframeWidget(container, widget);
+    case "status": return renderStatusLampWidget(container, widget, rows);
+    case "kpi": return renderKpiCard(container, widget, rows, pal);
+    case "line": return renderLineChart(container, widget, rows, pal, opts);
+    case "bar": return renderBarChart(container, widget, rows, pal, opts);
+    case "pie": return renderPieChart(container, widget, rows, pal, opts);
+    case "gauge": return renderGaugeChart(container, widget, rows, pal);
+    case "radar": return renderRadarChart(container, widget, rows, pal);
+    case "funnel": return renderFunnelChart(container, widget, rows, pal, opts);
+    case "scatter": return renderScatterChart(container, widget, rows, pal);
+    case "liquid": return renderLiquidChart(container, widget, rows, pal);
+    case "wordcloud": return renderWordCloud(container, widget, rows, pal);
+    case "progress": return renderProgressList(container, widget, rows, pal, opts);
+    case "map": return renderGeoMap(container, widget, rows, pal, opts);
+    case "table": return renderTableWidget(container, widget, rows);
+    default:
+      container.innerHTML = '<div style="margin:auto;color:var(--text-tertiary);">—</div>';
+  }
+}

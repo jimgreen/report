@@ -1,0 +1,1428 @@
+/**
+ * Report V3.0 前端主控入口：
+ * 管理全局视图路由、工作台智能生成、版本历史回滚、带密码分享、轻量登录态与运维调度中心。
+ */
+
+import { api, showToast } from "./api.js";
+import { BiDesigner } from "./designer_bi.js";
+import { DataCenterUI } from "./datasource_ui.js";
+import { DocDesigner } from "./designer_doc.js";
+import { ReportDesigner } from "./designer_report.js";
+import { applyI18nDOM, getLang, setLang, t } from "./i18n.js";
+import { OpsUI } from "./ops_ui.js";
+import { PreviewUI } from "./preview_ui.js";
+
+const state = {
+  activeView: "workspace",
+  wsTab: "reports",
+  wsFilter: "",
+  reports: [],
+  dashboards: [],
+  documents: [],
+  datasets: [],
+  datasources: [],
+  dictionaries: [],
+  user: { username: "guest", role: "admin", mode: "dev" },
+};
+
+// ======================== 通用模态框（确认 / 新建 / 分享 / 版本 / 登录 / 智能生成） ========================
+
+function closeModal() {
+  const modal = document.getElementById("appModal");
+  modal.classList.remove("open");
+  modal.querySelector(".modal-box")?.classList.remove("modal-wide");
+}
+
+function openModal(title, bodyHtml, footHtml, opts = {}) {
+  document.getElementById("modalTitle").textContent = title;
+  document.getElementById("modalBody").innerHTML = bodyHtml;
+  document.getElementById("modalFoot").innerHTML = footHtml;
+  const modal = document.getElementById("appModal");
+  modal.querySelector(".modal-box")?.classList.toggle("modal-wide", Boolean(opts.wide));
+  modal.classList.add("open");
+}
+
+function confirmDanger(title, message, onConfirm) {
+  openModal(
+    title,
+    `<div style="font-size:13px;color:var(--text-primary);">${message}</div>`,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-danger" id="mdlConfirm">${t("act.confirm")}</button>`
+  );
+  const cancelBtn = document.getElementById("mdlCancel");
+  cancelBtn.focus();
+  cancelBtn.addEventListener("click", closeModal);
+  document.getElementById("mdlConfirm").addEventListener("click", async () => { closeModal(); await onConfirm(); });
+}
+
+function openShareModal(targetType, targetId) {
+  openModal(
+    t("modal.shareTitle"),
+    `
+      <div class="prop-grid" style="grid-template-columns:80px 1fr;">
+        <label>Expire(h)</label><input type="number" class="ctrl-input mono" id="shHours" value="168" min="1" />
+        <label>Password</label><input type="password" class="ctrl-input" id="shPwd" placeholder="(optional)" />
+        <label>Watermark</label><input class="ctrl-input" id="shWm" placeholder="Report Internal" />
+      </div>
+      <div id="shResultBox"></div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlGenShare">${t("act.confirm")}</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlGenShare").addEventListener("click", async () => {
+    try {
+      const share = await api.createShare(
+        targetType, targetId,
+        Number(document.getElementById("shHours").value) || 168,
+        document.getElementById("shPwd").value,
+        document.getElementById("shWm").value
+      );
+      const fullUrl = `${window.location.origin}${share.url_path}`;
+      const iframeCode = `<iframe src="${fullUrl}" width="100%" height="720" frameborder="0"></iframe>`;
+      document.getElementById("shResultBox").innerHTML = `
+        <div class="prop-grid" style="grid-template-columns:60px 1fr;margin-top:6px;">
+          <label>URL</label><input class="ctrl-input mono" value="${fullUrl}" readonly />
+          <label>iframe</label><input class="ctrl-input mono" value='${iframeCode}' readonly />
+        </div>
+      `;
+      await navigator.clipboard?.writeText(fullUrl).catch(() => {});
+      showToast(t("msg.copied"), "ok");
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
+async function openVersionsModal(targetType, targetId, onRestored) {
+  try {
+    const list = await api.listVersions(targetType, targetId);
+    const rows = list
+      .map(
+        (v) => `
+      <tr>
+        <td class="mono" style="font-weight:700;">v${v.version_no}</td>
+        <td>${v.note}</td>
+        <td class="mono" style="color:var(--text-secondary);">${v.created_at}</td>
+        <td><button class="btn btn-xs btn-primary" data-vrest="${v.id}">${t("act.restore")}</button></td>
+      </tr>
+    `
+      )
+      .join("");
+    openModal(
+      t("act.versions"),
+      `<div class="table-wrap" style="max-height:280px;border:1px solid var(--border-subtle);">
+        <table class="data-table">
+          <thead><tr><th style="width:54px;">Ver</th><th>Note</th><th style="width:142px;">Time</th><th style="width:74px;"></th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="4" class="empty-cell">${t("msg.noData")}</td></tr>`}</tbody>
+        </table>
+      </div>`,
+      `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>`
+    );
+    document.getElementById("mdlCancel").addEventListener("click", closeModal);
+    document.querySelectorAll("[data-vrest]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const restored = await api.restoreVersion(Number(btn.dataset.vrest));
+          closeModal();
+          showToast(t("act.restore"), "ok");
+          if (onRestored) onRestored(restored);
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+  } catch (err) { showToast(err.message, "danger"); }
+}
+
+async function runSmartGenerate(kind, datasetCode, title = "") {
+  try {
+    const created = kind === "report" ? await api.smartReport(datasetCode, title) : await api.smartDashboard(datasetCode, title);
+    await loadAllMeta();
+    if (kind === "report") {
+      await switchView("reportDesigner");
+      await reportDesigner.populateSelector(created.id);
+    } else {
+      await switchView("biDesigner");
+      await biDesigner.populateSelector(created.id);
+    }
+    showToast(`${created.name}`, "ok");
+  } catch (err) { showToast(err.message, "danger"); }
+}
+
+function openSmartModal(kind) {
+  if (!state.datasets.length) { showToast("请先创建数据集", "warn"); return; }
+  openModal(
+    kind === "report" ? t("act.smartReport") : t("act.smartBi"),
+    `
+      <div class="prop-grid" style="grid-template-columns:80px 1fr;">
+        <label>${t("bi.prop.dataset")}</label>
+        <select class="ctrl-select" id="smDs">${state.datasets.map((d) => `<option value="${d.code}">${d.name} (${d.code})</option>`).join("")}</select>
+        <label>${t("col.name")}</label>
+        <input class="ctrl-input" id="smTitle" placeholder="自动命名" />
+      </div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlSmOk">${t("act.confirm")}</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlSmOk").addEventListener("click", async () => {
+    const code = document.getElementById("smDs").value;
+    const title = document.getElementById("smTitle").value.trim();
+    closeModal();
+    await runSmartGenerate(kind, code, title);
+  });
+}
+
+function openLoginModal() {
+  openModal(
+    t("act.login"),
+    `
+      <div class="prop-grid" style="grid-template-columns:76px 1fr;">
+        <label>User</label><input class="ctrl-input mono" id="lgUser" value="admin" />
+        <label>Pass</label><input type="password" class="ctrl-input" id="lgPass" value="admin123" />
+      </div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlLgOk">${t("act.login")}</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlLgOk").addEventListener("click", async () => {
+    try {
+      const res = await api.login(document.getElementById("lgUser").value.trim(), document.getElementById("lgPass").value);
+      localStorage.setItem("report_token", res.token);
+      closeModal();
+      await refreshAuthUI();
+      showToast(`${res.display_name || res.username} (${res.role})`, "ok");
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
+function openCreateModal(kind) {
+  const isReport = kind === "report";
+  const isDoc = kind === "document";
+  const defaultCode = `${isReport ? "rpt_" : isDoc ? "doc_" : "bi_"}${Date.now().toString(36).slice(-5)}`;
+  const kindLabel = isReport ? t("ws.tabReports") : isDoc ? t("ws.tabDocuments") : t("ws.tabDashboards");
+  const defaultName = isReport ? "新业务报表" : isDoc ? "新文档分析报告" : "新监控大屏";
+  const catOpts = isReport
+    ? `<option value="summary">summary</option><option value="crosstab">crosstab</option><option value="print">print</option><option value="fill">fill</option>`
+    : isDoc
+    ? `<option value="report_doc">report_doc</option><option value="inspect_doc">inspect_doc</option><option value="word_tpl">word_tpl</option>`
+    : `<option value="screen">screen</option><option value="dashboard">dashboard</option>`;
+  openModal(
+    t("modal.createTitle", { kind: kindLabel }),
+    `
+      <div class="prop-grid" style="grid-template-columns:80px 1fr;">
+        <label>${t("col.name")}</label><input class="ctrl-input" id="crtName" value="${defaultName}" />
+        <label>${t("col.code")}</label><input class="ctrl-input mono" id="crtCode" value="${defaultCode}" />
+        <label>${t("col.category")}</label>
+        <select class="ctrl-select" id="crtCategory">${catOpts}</select>
+        <label>${t("col.desc")}</label><input class="ctrl-input" id="crtDesc" value="" />
+      </div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlCreateOk">${t("act.confirm")}</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlCreateOk").addEventListener("click", async () => {
+    const payload = {
+      name: document.getElementById("crtName").value.trim(),
+      code: document.getElementById("crtCode").value.trim(),
+      category: document.getElementById("crtCategory").value,
+      description: document.getElementById("crtDesc").value.trim(),
+      config: {},
+    };
+    if (!payload.name || !payload.code) return;
+    try {
+      const created = isReport
+        ? await api.createReport(payload)
+        : isDoc
+        ? await api.createDocument(payload)
+        : await api.createDashboard(payload);
+      closeModal();
+      await loadAllMeta();
+      if (isReport) { await switchView("reportDesigner"); await reportDesigner.populateSelector(created.id); }
+      else if (isDoc) { await switchView("docDesigner"); await docDesigner.init(created.id); }
+      else { await switchView("biDesigner"); await biDesigner.populateSelector(created.id); }
+      showToast(t("msg.saved"), "ok");
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
+async function openExportTemplateModal({ payload, defaultFilename = "template.json" }) {
+  const escH = (s) =>
+    String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  let roots = [];
+  try {
+    roots = await api.listFsRoots();
+  } catch (err) {
+    showToast(err.message, "danger");
+  }
+
+  let selectedDir = localStorage.getItem("report_last_export_dir") || (roots[0]?.path || "");
+  let activeRoot = roots[0]?.path || selectedDir;
+  const expanded = new Set();
+  const childrenCache = new Map();
+
+  openModal(
+    t("exp.title"),
+    `
+      <div style="display:flex;flex-direction:column;gap:8px;width:100%;min-width:0;">
+        <div class="fs-roots-bar" id="expRootsBar">
+          ${roots.map((r) => `<button type="button" class="btn btn-xs" data-exp-root="${escH(r.path)}">${escH(r.label)}</button>`).join("")}
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input class="ctrl-input" id="expNewFolderInput" placeholder="${t("exp.newFolderPlaceholder")}" style="flex:1;min-width:0;" />
+          <button type="button" class="btn btn-xs" id="btnExpMkdir" style="flex-shrink:0;">+ ${t("exp.newFolder")}</button>
+        </div>
+        <div class="fs-tree-box" id="expDirTree" style="height:220px;"></div>
+        <div class="prop-grid" style="grid-template-columns:72px minmax(0,1fr);">
+          <label>${t("exp.directory")}</label>
+          <input class="ctrl-input mono" id="expDirInput" value="${escH(selectedDir)}" />
+          <label>${t("exp.filename")}</label>
+          <input class="ctrl-input mono" id="expFilenameInput" value="${escH(defaultFilename)}" />
+        </div>
+      </div>
+    `,
+    `<button class="btn" id="mdlExpCancel">${t("act.cancel")}</button>
+     <button class="btn" id="mdlExpBrowserSave">${t("exp.browserSaveAs")}</button>
+     <button class="btn btn-primary" id="mdlExpSaveDir">${t("exp.saveToDir")}</button>`,
+    { wide: true }
+  );
+
+  const treeBox = document.getElementById("expDirTree");
+  const dirInput = document.getElementById("expDirInput");
+  const nameInput = document.getElementById("expFilenameInput");
+
+  const loadDir = async (dirPath, force = false) => {
+    if (!force && childrenCache.has(dirPath)) return childrenCache.get(dirPath);
+    try {
+      const res = await api.listFsTree(dirPath, "", true);
+      const dirs = (res.entries || []).filter((e) => e.type === "dir");
+      childrenCache.set(dirPath, dirs);
+      return dirs;
+    } catch (err) {
+      showToast(err.message, "danger");
+      return [];
+    }
+  };
+
+  const renderNodes = (dirPath, depth) => {
+    const list = childrenCache.get(dirPath) || [];
+    const out = [];
+    for (const node of list) {
+      const isOpen = expanded.has(node.path);
+      const isSel = selectedDir === node.path;
+      const pad = 8 + depth * 16;
+      out.push(
+        `<div class="fs-node-row ${isSel ? "selected" : ""}" data-exp-dir="${escH(node.path)}" style="padding-left:${pad}px;">
+          <span class="fs-node-toggle" data-exp-toggle="${escH(node.path)}">${node.has_children ? (isOpen ? "▾" : "▸") : "·"}</span>
+          <span>📁 ${escH(node.name)}</span>
+        </div>`
+      );
+      if (isOpen) out.push(renderNodes(node.path, depth + 1));
+    }
+    return out.join("");
+  };
+
+  const repaint = () => {
+    const rootSel = selectedDir === activeRoot;
+    const rootRow = activeRoot
+      ? `<div class="fs-node-row ${rootSel ? "selected" : ""}" data-exp-dir="${escH(activeRoot)}" style="padding-left:6px;font-weight:600;">
+          <span class="fs-node-toggle">▾</span>
+          <span>📂 ${escH(activeRoot)}</span>
+        </div>`
+      : "";
+    const childrenHtml = renderNodes(activeRoot, 1);
+    treeBox.innerHTML = rootRow + (childrenHtml || `<div class="empty-cell" style="padding:10px;">${t("exp.noSubdir")}</div>`);
+  };
+
+  const openRoot = async (rootPath) => {
+    activeRoot = rootPath;
+    selectedDir = rootPath;
+    dirInput.value = rootPath;
+    expanded.add(rootPath);
+    await loadDir(rootPath);
+    document.querySelectorAll("#expRootsBar [data-exp-root]").forEach((b) => {
+      b.classList.toggle("btn-primary", b.dataset.expRoot === rootPath);
+    });
+    repaint();
+  };
+
+  treeBox.addEventListener("click", async (e) => {
+    const toggle = e.target.closest("[data-exp-toggle]");
+    if (toggle) {
+      e.stopPropagation();
+      const dp = toggle.dataset.expToggle;
+      if (expanded.has(dp)) expanded.delete(dp);
+      else {
+        expanded.add(dp);
+        await loadDir(dp);
+      }
+      repaint();
+      return;
+    }
+    const row = e.target.closest("[data-exp-dir]");
+    if (row) {
+      selectedDir = row.dataset.expDir;
+      dirInput.value = selectedDir;
+      repaint();
+    }
+  });
+
+  treeBox.addEventListener("dblclick", async (e) => {
+    const row = e.target.closest("[data-exp-dir]");
+    if (!row) return;
+    const dp = row.dataset.expDir;
+    selectedDir = dp;
+    dirInput.value = dp;
+    if (expanded.has(dp)) expanded.delete(dp);
+    else {
+      expanded.add(dp);
+      await loadDir(dp);
+    }
+    repaint();
+  });
+
+  document.getElementById("expRootsBar").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-exp-root]");
+    if (btn) openRoot(btn.dataset.expRoot);
+  });
+
+  document.getElementById("btnExpMkdir").addEventListener("click", async () => {
+    const parent = dirInput.value.trim() || selectedDir || activeRoot;
+    const inp = document.getElementById("expNewFolderInput");
+    const folderName = inp.value.trim();
+    if (!parent || !folderName) return;
+    try {
+      const res = await api.createFsDir(parent, folderName);
+      inp.value = "";
+      expanded.add(parent);
+      await loadDir(parent, true);
+      selectedDir = res.path;
+      dirInput.value = res.path;
+      repaint();
+      showToast(`${t("exp.folderCreated")}: ${res.name}`, "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  });
+
+  document.getElementById("mdlExpCancel").addEventListener("click", closeModal);
+
+  const ensureJsonName = (raw) => {
+    const s = (raw || defaultFilename || "template.json").trim();
+    return s.toLowerCase().endsWith(".json") ? s : `${s}.json`;
+  };
+
+  document.getElementById("mdlExpBrowserSave").addEventListener("click", async () => {
+    const fname = ensureJsonName(nameInput.value);
+    const jsonText = JSON.stringify(payload, null, 2);
+    if (typeof window.showSaveFilePicker === "function") {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: fname,
+          types: [{ description: "Report Template JSON", accept: { "application/json": [".json"] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(jsonText);
+        await writable.close();
+        closeModal();
+        showToast(`${t("msg.exported")}: ${handle.name || fname}`, "ok");
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    const blob = new Blob([jsonText], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    closeModal();
+    showToast(`${t("msg.exported")}: ${fname}`, "ok");
+  });
+
+  const doSaveToDir = async (overwrite = false) => {
+    const directory = dirInput.value.trim();
+    const filename = ensureJsonName(nameInput.value);
+    if (!directory) {
+      showToast(t("exp.dirRequired"), "danger");
+      return;
+    }
+    try {
+      const res = await api.saveJsonFile({ directory, filename, content: payload, overwrite, create_dirs: true });
+      localStorage.setItem("report_last_export_dir", res.directory);
+      closeModal();
+      showToast(`${t("msg.exported")}: ${res.path}`, "ok");
+    } catch (err) {
+      if (err.status === 409 && !overwrite) {
+        confirmDanger(
+          t("exp.overwriteTitle"),
+          t("exp.overwriteBody", { path: (err.detailObj && err.detailObj.path) || `${directory}/${filename}` }),
+          async () => {
+            const res = await api.saveJsonFile({ directory, filename, content: payload, overwrite: true, create_dirs: true });
+            localStorage.setItem("report_last_export_dir", res.directory);
+            showToast(`${t("msg.exported")}: ${res.path}`, "ok");
+          }
+        );
+      } else {
+        showToast(err.message, "danger");
+      }
+    }
+  };
+
+  document.getElementById("mdlExpSaveDir").addEventListener("click", () => doSaveToDir(false));
+
+  if (activeRoot) {
+    await openRoot(activeRoot);
+    if (selectedDir && selectedDir !== activeRoot) {
+      dirInput.value = selectedDir;
+    }
+  }
+}
+
+// ======================== 子模块实例化 ========================
+
+const previewUI = new PreviewUI({ onShare: openShareModal, openModal, closeModal });
+
+const reportDesigner = new ReportDesigner({
+  getDatasets: () => state.datasets,
+  getReports: () => state.reports,
+  getDictionaries: () => state.dictionaries,
+  refreshDatasets: async () => {
+    state.datasets = await api.listDatasets();
+    state.dictionaries = await api.listDictionaries();
+  },
+  onSaved: async () => { await loadAllMeta(); },
+  onPreviewReport: async (id, cfg) => { await switchView("preview"); await previewUI.openReport(id, cfg); },
+  confirmDanger,
+  onShare: openShareModal,
+  onShowVersions: openVersionsModal,
+  onExportTemplate: openExportTemplateModal,
+  openModal,
+  closeModal,
+});
+
+const biDesigner = new BiDesigner({
+  getDatasets: () => state.datasets,
+  getDashboards: () => state.dashboards,
+  getReports: () => state.reports,
+  confirmDanger,
+  onSaved: async () => { await loadAllMeta(); },
+  onPreviewDashboard: async (id, cfg) => { await switchView("preview"); await previewUI.openDashboard(id, cfg); },
+  onShare: openShareModal,
+  onShowVersions: openVersionsModal,
+  onExportTemplate: openExportTemplateModal,
+  openModal,
+  closeModal,
+});
+
+const docDesigner = new DocDesigner({
+  onSaved: async () => { await loadAllMeta(); },
+  onPreview: async (id, cfg) => { await switchView("preview"); await previewUI.openDocument(id, cfg); },
+  onShare: (type, id) => openShareModal(type, id),
+  onVersions: openVersionsModal,
+  onConfirm: confirmDanger,
+  openModal,
+  closeModal,
+});
+
+const dataCenterUI = new DataCenterUI({
+  getSources: () => state.datasources,
+  getDatasets: () => state.datasets,
+  getDictionaries: () => state.dictionaries,
+  refreshAll: async () => { await loadAllMeta(); },
+  confirmDanger,
+  openModal,
+  closeModal,
+  onSmartGenerate: runSmartGenerate,
+});
+
+const opsUI = new OpsUI({
+  getReports: () => state.reports,
+  getDocuments: () => state.documents,
+  getDatasets: () => state.datasets,
+  confirmDanger,
+  openModal,
+  closeModal,
+});
+
+// ======================== 元数据加载与工作台渲染 ========================
+
+async function refreshAuthUI() {
+  try {
+    state.user = await api.authMe();
+    const btn = document.getElementById("btnAuthToggle");
+    if (btn) {
+      btn.textContent = state.user.authenticated ? `${state.user.username} (${state.user.role})` : t("act.login");
+    }
+  } catch { /* ignore */ }
+}
+
+async function loadAllMeta() {
+  try {
+    const [ov, reports, dashboards, documents, datasets, datasources, dictionaries] = await Promise.all([
+      api.overview(), api.listReports(), api.listDashboards(), api.listDocuments(), api.listDatasets(), api.listDatasources(), api.listDictionaries(),
+    ]);
+    state.reports = reports;
+    state.dashboards = dashboards;
+    state.documents = documents;
+    state.datasets = datasets;
+    state.datasources = datasources;
+    state.dictionaries = dictionaries;
+
+    document.getElementById("kpiReports").textContent = String(ov.reports);
+    document.getElementById("kpiDashboards").textContent = String(ov.dashboards);
+    const kpiDoc = document.getElementById("kpiDocuments");
+    if (kpiDoc) kpiDoc.textContent = String(ov.documents || documents.length || 0);
+    document.getElementById("kpiDatasets").textContent = String(ov.datasets);
+    document.getElementById("kpiDatasources").textContent = String(ov.datasources);
+    document.getElementById("kpiDicts").textContent = String(ov.dictionaries || 0);
+    document.getElementById("kpiCache").textContent = `${(ov.cache && ov.cache.hit_rate_pct) || 0}%`;
+    document.getElementById("kpiDbSize").textContent = String(ov.db_size_kb);
+    document.getElementById("kpiMem").textContent = String(ov.memory_mb || 0);
+
+    renderWorkspaceTable();
+  } catch (err) { showToast(err.message, "danger"); }
+}
+
+function renderWorkspaceTable() {
+  const tbody = document.getElementById("wsTableBody");
+  const tab = state.wsTab;
+  const kw = state.wsFilter.toLowerCase();
+  const rawList = tab === "reports" ? state.reports : tab === "documents" ? state.documents : state.dashboards;
+  const list = rawList.filter(
+    (item) => !kw || item.name.toLowerCase().includes(kw) || item.code.toLowerCase().includes(kw)
+  );
+  if (!list.length) { tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${t("msg.noData")}</td></tr>`; return; }
+
+  tbody.innerHTML = list
+    .map(
+      (item) => `
+    <tr>
+      <td style="font-weight:600;" title="${item.name}">${item.name}${item.mode === "template" ? ` <span class="badge badge-ok" style="margin-left:4px;">Word母版</span>` : ""}</td>
+      <td class="mono">${item.code}</td>
+      <td><span class="badge badge-accent">${item.category}</span></td>
+      <td style="color:var(--text-secondary);" title="${item.description || ""}">${item.description || "—"}</td>
+      <td class="mono" style="color:var(--text-secondary);">${item.updated_at}</td>
+      <td>
+        <span class="row-actions">
+          <button class="btn btn-xs btn-primary" data-act="design" data-id="${item.id}">${t("act.design")}</button>
+          <button class="btn btn-xs" data-act="preview" data-id="${item.id}">${t("act.preview")}</button>
+          <button class="btn btn-xs" data-act="share" data-id="${item.id}">${t("act.share")}</button>
+          <button class="btn btn-xs" data-act="clone" data-id="${item.id}">${t("act.clone")}</button>
+          <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-act="delete" data-id="${item.id}">${t("act.delete")}</button>
+        </span>
+      </td>
+    </tr>
+  `
+    )
+    .join("");
+
+  tbody.querySelectorAll("[data-act]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.id);
+      const act = btn.dataset.act;
+      const target = list.find((x) => x.id === id);
+      if (act === "design") {
+        if (tab === "reports") { await switchView("reportDesigner"); await reportDesigner.populateSelector(id); }
+        else if (tab === "documents") { await switchView("docDesigner"); await docDesigner.init(id); }
+        else { await switchView("biDesigner"); await biDesigner.populateSelector(id); }
+      } else if (act === "preview") {
+        await switchView("preview");
+        if (tab === "reports") await previewUI.openReport(id);
+        else if (tab === "documents") await previewUI.openDocument(id);
+        else await previewUI.openDashboard(id);
+      } else if (act === "share") {
+        openShareModal(tab === "reports" ? "report" : tab === "documents" ? "document" : "dashboard", id);
+      } else if (act === "clone") {
+        try {
+          if (tab === "reports") await api.cloneReport(id);
+          else if (tab === "documents") await api.cloneDocument(id);
+          else await api.cloneDashboard(id);
+          showToast(t("msg.cloned"), "ok");
+          await loadAllMeta();
+        } catch (err) { showToast(err.message, "danger"); }
+      } else if (act === "delete") {
+        confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: target ? target.name : `#${id}` }), async () => {
+          if (tab === "reports") await api.deleteReport(id);
+          else if (tab === "documents") await api.deleteDocument(id);
+          else await api.deleteDashboard(id);
+          showToast(t("msg.deleted"), "ok");
+          await loadAllMeta();
+        });
+      }
+    });
+  });
+}
+
+// ======================== 视图切换、主题与语言 ========================
+
+async function switchView(viewName) {
+  if (viewName !== "preview") previewUI.stopTimers();
+  state.activeView = viewName;
+  document.querySelectorAll("#mainNav .nav").forEach((b) => {
+    const isAct = b.dataset.view === viewName;
+    b.classList.toggle("active", isAct);
+    if (isAct) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  document.querySelectorAll(".view-panel").forEach((p) => p.classList.toggle("active", p.id === `view-${viewName}`));
+
+  if (viewName === "reportDesigner") {
+    reportDesigner.init();
+    if (!reportDesigner.report) await reportDesigner.populateSelector();
+    else reportDesigner.renderDatasetTree();
+  } else if (viewName === "biDesigner") {
+    biDesigner.init();
+    if (!biDesigner.dashboard) await biDesigner.populateSelector();
+    else biDesigner.renderAll();
+  } else if (viewName === "docDesigner") {
+    await docDesigner.init();
+  } else if (viewName === "dataCenter") {
+    dataCenterUI.init();
+    dataCenterUI.render();
+  } else if (viewName === "ops") {
+    await opsUI.refresh();
+  } else if (viewName === "preview") {
+    if (!previewUI.mode && state.reports.length) await previewUI.openReport(state.reports[0].id);
+  }
+}
+
+const DARK_THEMES = new Set([
+  "precision-dark", "ocean-slate", "nord-dark", "industrial-amber",
+  "glassmorphism", "sci-fi-cyan", "sci-fi-purple", "sci-fi-matrix",
+]);
+
+function applyTheme(theme) {
+  const safeTheme = theme || "minimalist-light";
+  document.documentElement.setAttribute("data-theme", safeTheme);
+  document.documentElement.setAttribute("data-color-scheme", DARK_THEMES.has(safeTheme) ? "dark" : "light");
+  localStorage.setItem("report_theme", safeTheme);
+  if (state.activeView === "biDesigner" && biDesigner.dashboard) biDesigner.renderCanvas();
+  if (state.activeView === "preview") previewUI.rerender();
+  window.dispatchEvent(new CustomEvent("report:theme-changed", { detail: { theme: safeTheme } }));
+}
+
+function initScadaShellControls() {
+  // 1. 全屏切换按钮
+  const fsBtn = document.getElementById("btnFullscreenToggle");
+  if (fsBtn) {
+    fsBtn.addEventListener("click", () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+      else document.exitFullscreen?.().catch(() => {});
+    });
+    document.addEventListener("fullscreenchange", () => {
+      fsBtn.classList.toggle("is-active", Boolean(document.fullscreenElement));
+    });
+  }
+
+  // 2. 顶栏紧凑语言/14套主题聚合弹出面板
+  const prefsBtn = document.getElementById("btnPrefsToggle");
+  const pop = document.getElementById("uiPrefsPopover");
+  const langCodeEl = document.getElementById("prefsLangCode");
+  const syncLangBadge = (lang) => {
+    if (langCodeEl) langCodeEl.textContent = lang === "en-US" ? "EN" : lang === "ru-RU" ? "RU" : "中文";
+    document.querySelectorAll("#prefsLangSeg [data-lang]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.lang === lang);
+    });
+  };
+  syncLangBadge(getLang());
+
+  const closePop = () => {
+    if (!pop) return;
+    pop.hidden = true;
+    prefsBtn?.setAttribute("aria-expanded", "false");
+  };
+  prefsBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!pop) return;
+    const willOpen = pop.hidden;
+    pop.hidden = !willOpen;
+    prefsBtn.setAttribute("aria-expanded", String(willOpen));
+    if (willOpen) {
+      const r = prefsBtn.getBoundingClientRect();
+      pop.style.top = `${Math.round(r.bottom + 6)}px`;
+      pop.style.right = `${Math.max(10, Math.round(window.innerWidth - r.right))}px`;
+    }
+  });
+  document.addEventListener("mousedown", (e) => {
+    if (pop && !pop.hidden && !pop.contains(e.target) && !prefsBtn?.contains(e.target)) closePop();
+  });
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
+
+  document.getElementById("prefsLangSeg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lang]");
+    if (!btn) return;
+    setLang(btn.dataset.lang);
+    syncLangBadge(btn.dataset.lang);
+    rerenderActiveForLang();
+  });
+
+  // 2.5 全局顶部主导航条显示 / 隐藏（记住偏好，专注编辑时释放垂直空间）
+  const TOPBAR_H_KEY = "report_topbar_hidden";
+  const applyTopbarHidden = (hide) => {
+    document.body.classList.toggle("topbar-hidden", Boolean(hide));
+    localStorage.setItem(TOPBAR_H_KEY, hide ? "1" : "0");
+  };
+  applyTopbarHidden(localStorage.getItem(TOPBAR_H_KEY) === "1");
+  document.getElementById("btnTopbarHide")?.addEventListener("click", () => applyTopbarHidden(true));
+  document.getElementById("btnTopbarRestore")?.addEventListener("click", () => applyTopbarHidden(false));
+
+  // 3. SCADA 同款左栏全模式控制（内嵌固定 / 悬浮滑出 / 隐藏 / 显示 + 8px 拖拽手柄）
+  const shell = document.getElementById("workbenchShell");
+  const resizer = document.getElementById("sidebarResizer");
+  const sidebar = document.getElementById("workbenchSidebar");
+  const edgeTrigger = document.getElementById("sidebarEdgeTrigger");
+  const modeSeg = document.getElementById("sidebarModeSeg");
+  const hideBtn = document.getElementById("btnSidebarHide");
+  const topToggleBtn = document.getElementById("btnTopbarSidebarToggle");
+
+  if (shell && sidebar) {
+    const W_KEY = "report_sidebar_w";
+    const H_KEY = "report_sidebar_hidden";
+    const M_KEY = "report_sidebar_mode";
+    let lastW = Number(localStorage.getItem(W_KEY)) || 186;
+    let mode = localStorage.getItem(M_KEY) === "floating" ? "floating" : "docked";
+    let hidden = localStorage.getItem(H_KEY) === "1";
+    let floatOpen = false;
+    let closeTimer = null;
+
+    const applyState = () => {
+      shell.style.setProperty("--workbench-sidebar-width", `${Math.max(148, Math.min(340, lastW))}px`);
+      shell.classList.toggle("sidebar-floating", mode === "floating");
+      shell.classList.toggle("sidebar-docked", mode === "docked");
+      shell.classList.toggle("layout-first-hidden", mode === "docked" && hidden);
+      sidebar.classList.toggle("is-open", mode === "floating" && floatOpen && !hidden);
+
+      modeSeg?.querySelectorAll("[data-sb-mode]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.sbMode === mode);
+      });
+      if (resizer) {
+        resizer.setAttribute("aria-expanded", String(!hidden));
+        resizer.textContent = hidden ? "›" : "‹";
+      }
+      const isVisible = mode === "docked" ? !hidden : floatOpen && !hidden;
+      topToggleBtn?.classList.toggle("is-active", isVisible);
+
+      localStorage.setItem(W_KEY, String(lastW));
+      localStorage.setItem(M_KEY, mode);
+      localStorage.setItem(H_KEY, hidden ? "1" : "0");
+
+      if (state.activeView === "biDesigner" && biDesigner.dashboard && biDesigner.zoomMode === "fit") {
+        requestAnimationFrame(() => biDesigner.applyCanvasScale());
+      }
+    };
+    applyState();
+
+    // 切换悬浮 / 内嵌模式
+    modeSeg?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-sb-mode]");
+      if (!btn) return;
+      mode = btn.dataset.sbMode;
+      hidden = false;
+      floatOpen = mode === "floating";
+      applyState();
+    });
+
+    // 左栏内隐藏按钮
+    hideBtn?.addEventListener("click", () => {
+      if (mode === "floating") floatOpen = false;
+      else hidden = true;
+      applyState();
+    });
+
+    // 顶栏极简显隐切换按钮（任何模式下均可一键显示或隐藏）
+    topToggleBtn?.addEventListener("click", () => {
+      if (mode === "floating") {
+        hidden = false;
+        floatOpen = !floatOpen;
+      } else {
+        hidden = !hidden;
+      }
+      applyState();
+    });
+
+    // 左边缘 14px 触发条：悬浮模式下悬停平滑滑出，隐藏模式下点击一键显示
+    const scheduleFloatClose = () => {
+      if (closeTimer) clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => {
+        if (mode === "floating" && floatOpen) {
+          floatOpen = false;
+          applyState();
+        }
+      }, 220);
+    };
+    const cancelFloatClose = () => { if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; } };
+
+    edgeTrigger?.addEventListener("mouseenter", () => {
+      if (mode === "floating") {
+        cancelFloatClose();
+        hidden = false;
+        floatOpen = true;
+        applyState();
+      }
+    });
+    edgeTrigger?.addEventListener("click", () => {
+      if (mode === "floating") {
+        hidden = false;
+        floatOpen = true;
+      } else {
+        hidden = false;
+      }
+      applyState();
+    });
+    sidebar.addEventListener("mouseenter", cancelFloatClose);
+    sidebar.addEventListener("mouseleave", () => {
+      if (mode === "floating") scheduleFloatClose();
+    });
+
+    // 内嵌模式 8px 手柄拖拽调宽 / 单击折叠展开
+    if (resizer) {
+      let dragStart = null;
+      let moved = false;
+      resizer.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || mode !== "docked") return;
+        dragStart = { x: e.clientX, w: hidden ? 0 : sidebar.getBoundingClientRect().width };
+        moved = false;
+        resizer.classList.add("is-dragging");
+        document.body.classList.add("layout-resizing");
+        resizer.setPointerCapture?.(e.pointerId);
+        e.preventDefault();
+      });
+      resizer.addEventListener("pointermove", (e) => {
+        if (!dragStart) return;
+        const dx = e.clientX - dragStart.x;
+        if (Math.abs(dx) > 3) moved = true;
+        const nextW = dragStart.w + dx;
+        if (nextW < 40) hidden = true;
+        else { hidden = false; lastW = Math.max(148, Math.min(340, Math.round(nextW))); }
+        applyState();
+      });
+      const finishDrag = () => {
+        if (!dragStart) return;
+        dragStart = null;
+        resizer.classList.remove("is-dragging");
+        document.body.classList.remove("layout-resizing");
+        if (!moved) hidden = !hidden;
+        applyState();
+      };
+      resizer.addEventListener("pointerup", finishDrag);
+      resizer.addEventListener("pointercancel", finishDrag);
+    }
+  }
+}
+
+/**
+ * V5.4 编辑器通用左右栏显隐/拖拽调宽 + 鼠标滚轮缩放与页面漫游（Pan）统一控制器
+ * 自动赋能：报表设计器 (#rptDesignerShell)、文档设计器 (#docDesignerShell)、BI 大屏 (#biDesignerShell)
+ */
+function initDesignerPanelsAndViewport() {
+  const configs = [
+    {
+      key: "rpt",
+      shellId: "rptDesignerShell",
+      chkLeftId: "chkRptToggleLeft",
+      chkRightId: "chkRptToggleRight",
+      viewportId: "rptGridViewport",
+      getZoom: () => reportDesigner.zoom || 1,
+      setZoom: (z) => {
+        reportDesigner.zoom = z;
+        const sel = document.getElementById("selRptZoom");
+        if (sel) {
+          let opt = [...sel.options].find((o) => Math.abs(Number(o.value) - z) < 0.01);
+          if (!opt) {
+            opt = document.createElement("option");
+            opt.value = String(z);
+            opt.textContent = `${Math.round(z * 100)}%`;
+            sel.appendChild(opt);
+          }
+          sel.value = opt.value;
+        }
+        reportDesigner.renderGrid();
+      },
+    },
+    {
+      key: "doc",
+      shellId: "docDesignerShell",
+      chkLeftId: "chkDocToggleLeft",
+      chkRightId: "chkDocToggleRight",
+      viewportId: "docStageViewport",
+      getZoom: () => docDesigner.zoom || 1,
+      setZoom: (z) => {
+        docDesigner.zoom = z;
+        const sel = document.getElementById("docZoomSel");
+        if (sel) {
+          let opt = [...sel.options].find((o) => Math.abs(Number(o.value) - z) < 0.01);
+          if (!opt) {
+            opt = document.createElement("option");
+            opt.value = String(z);
+            opt.textContent = `${Math.round(z * 100)}%`;
+            sel.appendChild(opt);
+          }
+          sel.value = opt.value;
+        }
+        const pStage = document.querySelector("#docStageViewport .doc-pages-stage") || document.querySelector("#docStageViewport .doc-paper");
+        if (pStage) {
+          pStage.style.transform = z === 1 ? "" : `scale(${z})`;
+          pStage.style.transformOrigin = "top center";
+        }
+        docDesigner._updateStatusBar?.();
+        docDesigner._renderRuler?.();
+      },
+    },
+    {
+      key: "bi",
+      shellId: "biDesignerShell",
+      chkLeftId: "",
+      chkRightId: "",
+      viewportId: "biStageWrap",
+      getZoom: () => Number(biDesigner.zoomScale || 1),
+      setZoom: (z) => {
+        biDesigner.zoomMode = String(z);
+        biDesigner.zoomScale = z;
+        const sel = document.getElementById("biZoomSelect");
+        if (sel) {
+          let opt = [...sel.options].find((o) => Math.abs(Number(o.value) - z) < 0.01);
+          if (!opt) {
+            opt = document.createElement("option");
+            opt.value = String(z);
+            opt.textContent = `${Math.round(z * 100)}%`;
+            sel.appendChild(opt);
+          }
+          sel.value = opt.value;
+        }
+        const cvs = document.getElementById("biCanvas");
+        if (cvs) {
+          cvs.style.transform = `scale(${z})`;
+          cvs.style.transformOrigin = "top left";
+        }
+      },
+    },
+  ];
+
+  configs.forEach((cfg) => {
+    const shell = document.getElementById(cfg.shellId);
+    if (!shell || shell.classList.contains("has-ds-resizers")) return;
+    const cols = [...shell.children].filter((el) => el.classList.contains("panel"));
+    if (cols.length !== 3) return;
+    const [leftCol, centerCol, rightCol] = cols;
+    leftCol.classList.add("ds-left-col");
+    centerCol.classList.add("ds-center-col");
+    rightCol.classList.add("ds-right-col");
+    shell.classList.add("has-ds-resizers");
+
+    // 注入左右 6px 拖拽调宽分隔条（隐藏时自动切换为边缘展开把手）
+    const makeResizer = (side) => {
+      const r = document.createElement("div");
+      r.className = `ds-col-resizer is-${side}-resizer`;
+      r.title = side === "left" ? "拖拽调节左栏宽度（双击恢复默认）" : "拖拽调节右栏宽度（双击恢复默认）";
+      r.innerHTML = `<button type="button" class="ds-edge-btn" title="显示${side === "left" ? "左栏" : "右栏"}">${side === "left" ? "›" : "‹"}</button>`;
+      return r;
+    };
+    const leftRes = makeResizer("left");
+    const rightRes = makeResizer("right");
+    shell.insertBefore(leftRes, centerCol);
+    shell.insertBefore(rightRes, rightCol);
+
+    // 在左栏与右栏 panel-head 自动附加极简收起按钮
+    const addCollapseBtn = (panel, side, onToggle) => {
+      const head = panel.querySelector(":scope > .panel-head");
+      if (!head) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ds-panel-collapse-btn";
+      btn.title = side === "left" ? "隐藏左栏" : "隐藏右栏";
+      btn.textContent = side === "left" ? "‹" : "›";
+      btn.addEventListener("click", (e) => { e.stopPropagation(); onToggle(true); });
+      if (side === "left") head.appendChild(btn);
+      else head.insertBefore(btn, head.firstChild);
+    };
+
+    const LW_KEY = `report_${cfg.key}_lw`;
+    const RW_KEY = `report_${cfg.key}_rw`;
+    const LH_KEY = `report_${cfg.key}_lh`;
+    const RH_KEY = `report_${cfg.key}_rh`;
+    let leftW = Number(localStorage.getItem(LW_KEY)) || 236;
+    let rightW = Number(localStorage.getItem(RW_KEY)) || 272;
+    let hideL = localStorage.getItem(LH_KEY) === "1";
+    let hideR = localStorage.getItem(RH_KEY) === "1";
+
+    const applyPanels = () => {
+      shell.style.setProperty("--ds-left-w", `${Math.max(156, Math.min(440, leftW))}px`);
+      shell.style.setProperty("--ds-right-w", `${Math.max(180, Math.min(460, rightW))}px`);
+      shell.classList.toggle("hide-left", hideL);
+      shell.classList.toggle("hide-right", hideR);
+      const cL = cfg.chkLeftId ? document.getElementById(cfg.chkLeftId) : null;
+      const cR = cfg.chkRightId ? document.getElementById(cfg.chkRightId) : null;
+      if (cL) cL.checked = !hideL;
+      if (cR) cR.checked = !hideR;
+      localStorage.setItem(LW_KEY, String(leftW));
+      localStorage.setItem(RW_KEY, String(rightW));
+      localStorage.setItem(LH_KEY, hideL ? "1" : "0");
+      localStorage.setItem(RH_KEY, hideR ? "1" : "0");
+    };
+    applyPanels();
+
+    addCollapseBtn(leftCol, "left", (h) => { hideL = h; applyPanels(); });
+    addCollapseBtn(rightCol, "right", (h) => { hideR = h; applyPanels(); });
+    leftRes.querySelector(".ds-edge-btn")?.addEventListener("click", (e) => { e.stopPropagation(); hideL = false; applyPanels(); });
+    rightRes.querySelector(".ds-edge-btn")?.addEventListener("click", (e) => { e.stopPropagation(); hideR = false; applyPanels(); });
+
+    // 与 Ribbon 视图页签复选框双向同步
+    if (cfg.chkLeftId) {
+      document.getElementById(cfg.chkLeftId)?.addEventListener("change", (e) => { hideL = !e.target.checked; applyPanels(); });
+    }
+    if (cfg.chkRightId) {
+      document.getElementById(cfg.chkRightId)?.addEventListener("change", (e) => { hideR = !e.target.checked; applyPanels(); });
+    }
+
+    // 左右拖拽手柄调宽（拖到极窄自动收起，双击还原默认宽度）
+    const bindResizeDrag = (resEl, side) => {
+      resEl.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        if (side === "left") { leftW = 236; hideL = false; }
+        else { rightW = 272; hideR = false; }
+        applyPanels();
+      });
+      resEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || e.target.closest(".ds-edge-btn")) return;
+        if ((side === "left" && hideL) || (side === "right" && hideR)) {
+          if (side === "left") hideL = false; else hideR = false;
+          applyPanels();
+          return;
+        }
+        e.preventDefault();
+        const startX = e.clientX;
+        const origW = side === "left" ? leftW : rightW;
+        resEl.classList.add("is-dragging");
+        document.body.classList.add("layout-resizing");
+        resEl.setPointerCapture?.(e.pointerId);
+
+        const onMove = (mv) => {
+          const dx = mv.clientX - startX;
+          const next = side === "left" ? origW + dx : origW - dx;
+          if (next < 72) {
+            if (side === "left") hideL = true; else hideR = true;
+          } else {
+            if (side === "left") { hideL = false; leftW = Math.max(156, Math.min(440, Math.round(next))); }
+            else { hideR = false; rightW = Math.max(180, Math.min(460, Math.round(next))); }
+          }
+          applyPanels();
+        };
+        const onUp = () => {
+          resEl.classList.remove("is-dragging");
+          document.body.classList.remove("layout-resizing");
+          resEl.removeEventListener("pointermove", onMove);
+          resEl.removeEventListener("pointerup", onUp);
+          resEl.removeEventListener("pointercancel", onUp);
+        };
+        resEl.addEventListener("pointermove", onMove);
+        resEl.addEventListener("pointerup", onUp);
+        resEl.addEventListener("pointercancel", onUp);
+      });
+    };
+    bindResizeDrag(leftRes, "left");
+    bindResizeDrag(rightRes, "right");
+
+    // 2. 视口鼠标滚轮缩放 + 页面漫游（中键拖拽 / Space+左键拖拽 / 漫游模式左键拖拽+直接滚轮缩放）
+    const vp = document.getElementById(cfg.viewportId);
+    if (!vp) return;
+    let panMode = false;
+    let spaceHeld = false;
+    let panDrag = null;
+
+    const hud = document.createElement("div");
+    hud.className = "stage-nav-hud no-print";
+    hud.innerHTML = `
+      <button type="button" class="hud-btn" data-hud="pan" title="页面漫游模式（开启后左键拖拽平移、滚轮缩放；平时亦可按鼠标中键或空格拖拽）">✋</button>
+      <button type="button" class="hud-btn" data-hud="out" title="缩小 (Ctrl+滚轮)">−</button>
+      <span class="hud-zoom-val mono" data-hud="reset" title="点击恢复 100%">100%</span>
+      <button type="button" class="hud-btn" data-hud="in" title="放大 (Ctrl+滚轮)">+</button>
+    `;
+    centerCol.appendChild(hud);
+
+    const zoomLbl = hud.querySelector('[data-hud="reset"]');
+    const panBtn = hud.querySelector('[data-hud="pan"]');
+    const applyZoomClamped = (nextZ) => {
+      const clamped = Math.max(0.4, Math.min(2.2, Math.round(nextZ * 20) / 20));
+      cfg.setZoom(clamped);
+      if (zoomLbl) zoomLbl.textContent = `${Math.round(clamped * 100)}%`;
+    };
+    const syncPanCursor = () => {
+      vp.classList.toggle("is-pan-mode", panMode || spaceHeld);
+      panBtn?.classList.toggle("active", panMode);
+    };
+
+    hud.addEventListener("click", (e) => {
+      const act = e.target.closest("[data-hud]")?.dataset.hud;
+      if (!act) return;
+      if (act === "pan") { panMode = !panMode; syncPanCursor(); }
+      else if (act === "in") applyZoomClamped(cfg.getZoom() + 0.1);
+      else if (act === "out") applyZoomClamped(cfg.getZoom() - 0.1);
+      else if (act === "reset") applyZoomClamped(1);
+    });
+
+    // 滚轮缩放：按住 Ctrl（或漫游模式开启时直接滚轮）执行平滑缩放
+    vp.addEventListener("wheel", (e) => {
+      if (!e.ctrlKey && !e.metaKey && !panMode) return;
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 0.1 : -0.1;
+      applyZoomClamped(cfg.getZoom() + step);
+    }, { passive: false });
+
+    // 页面漫游拖拽（鼠标中键 / 漫游模式左键 / 空格+左键）
+    vp.addEventListener("mousedown", (e) => {
+      const wantPan = e.button === 1 || (e.button === 0 && (panMode || spaceHeld));
+      if (!wantPan) return;
+      e.preventDefault();
+      e.stopPropagation();
+      panDrag = { x: e.clientX, y: e.clientY, sl: vp.scrollLeft, st: vp.scrollTop };
+      vp.classList.add("is-panning");
+    }, true);
+    window.addEventListener("mousemove", (e) => {
+      if (!panDrag) return;
+      vp.scrollLeft = panDrag.sl - (e.clientX - panDrag.x);
+      vp.scrollTop = panDrag.st - (e.clientY - panDrag.y);
+    });
+    window.addEventListener("mouseup", () => {
+      if (!panDrag) return;
+      panDrag = null;
+      vp.classList.remove("is-panning");
+    });
+
+    // 空格键按住临时进入漫游（避开输入框与可编辑文本区）
+    window.addEventListener("keydown", (e) => {
+      if (e.code !== "Space" || e.repeat) return;
+      const tEl = e.target;
+      if (tEl && (tEl.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(tEl.tagName))) return;
+      const viewSec = shell.closest(".view-panel");
+      if (!viewSec?.classList.contains("active")) return;
+      spaceHeld = true;
+      syncPanCursor();
+    });
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "Space" && spaceHeld) {
+        spaceHeld = false;
+        syncPanCursor();
+      }
+    });
+  });
+}
+
+function rerenderActiveForLang() {
+  renderWorkspaceTable();
+  if (state.activeView === "reportDesigner" && reportDesigner.report) reportDesigner.renderAll();
+  if (state.activeView === "biDesigner" && biDesigner.dashboard) biDesigner.renderAll();
+  if (state.activeView === "docDesigner" && docDesigner.config) docDesigner.renderAll();
+  if (state.activeView === "dataCenter") dataCenterUI.render();
+  if (state.activeView === "ops") opsUI.render();
+  if (state.activeView === "preview") previewUI.rerender();
+}
+
+async function openShareView(info) {
+  document.body.classList.add("share-mode");
+  await switchView("preview");
+  if (info.target_type === "report") await previewUI.openReport(info.target_id, null, {}, info.watermark_text || "");
+  else if (info.target_type === "document") await previewUI.openDocument(info.target_id, null, info.watermark_text || "");
+  else await previewUI.openDashboard(info.target_id, null, info.watermark_text || "");
+}
+
+// ======================== 启动初始化 ========================
+
+async function bootstrap() {
+  const savedTheme = localStorage.getItem("report_theme") || "minimalist-light";
+  const themeSel = document.getElementById("themeSelect");
+  if (themeSel) {
+    themeSel.value = savedTheme;
+    themeSel.addEventListener("change", (e) => applyTheme(e.target.value));
+  }
+  applyTheme(savedTheme);
+
+  document.documentElement.lang = getLang();
+  applyI18nDOM();
+  initScadaShellControls();
+  initDesignerPanelsAndViewport();
+
+  document.getElementById("mainNav").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-view]");
+    if (btn) switchView(btn.dataset.view);
+  });
+
+  document.getElementById("wsTabGroup").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ws-tab]");
+    if (!btn) return;
+    state.wsTab = btn.dataset.wsTab;
+    document.querySelectorAll("#wsTabGroup .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderWorkspaceTable();
+  });
+
+  document.getElementById("wsSearch").addEventListener("input", (e) => { state.wsFilter = e.target.value.trim(); renderWorkspaceTable(); });
+  document.getElementById("btnWsRefresh").addEventListener("click", loadAllMeta);
+  document.getElementById("btnWsClearCache").addEventListener("click", async () => {
+    await api.clearCache();
+    showToast(t("msg.cacheCleared"), "ok");
+    await loadAllMeta();
+  });
+  document.getElementById("btnNewReport").addEventListener("click", () => openCreateModal("report"));
+  document.getElementById("btnNewDashboard").addEventListener("click", () => openCreateModal("dashboard"));
+  document.getElementById("btnNewDocument")?.addEventListener("click", () => openCreateModal("document"));
+
+  // 三大设计器顶栏直接新建 / 删除当前模板按钮（删除强制二次弹窗确认）
+  document.getElementById("btnRptNew")?.addEventListener("click", () => openCreateModal("report"));
+  document.getElementById("btnRptDelete")?.addEventListener("click", () => {
+    const rpt = reportDesigner.report;
+    if (!rpt) return;
+    confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: rpt.name }), async () => {
+      await api.deleteReport(rpt.id);
+      reportDesigner.report = null;
+      showToast(t("msg.deleted"), "ok");
+      await loadAllMeta();
+      await reportDesigner.populateSelector(state.reports[0]?.id);
+    });
+  });
+
+  document.getElementById("btnBiNew")?.addEventListener("click", () => openCreateModal("dashboard"));
+  document.getElementById("btnBiDelete")?.addEventListener("click", () => {
+    const dash = biDesigner.dashboard;
+    if (!dash) return;
+    confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: dash.name }), async () => {
+      await api.deleteDashboard(dash.id);
+      biDesigner.dashboard = null;
+      showToast(t("msg.deleted"), "ok");
+      await loadAllMeta();
+      await biDesigner.populateSelector(state.dashboards[0]?.id);
+    });
+  });
+
+  document.getElementById("btnDocNew")?.addEventListener("click", () => openCreateModal("document"));
+  document.getElementById("btnDocDelete")?.addEventListener("click", () => {
+    const doc = docDesigner.currentDoc;
+    if (!doc) return;
+    confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: doc.name }), async () => {
+      await api.deleteDocument(doc.id);
+      docDesigner.currentDoc = null;
+      docDesigner.config = null;
+      showToast(t("msg.deleted"), "ok");
+      await loadAllMeta();
+      await docDesigner.init(state.documents[0]?.id || null);
+    });
+  });
+
+  // 三大设计器：导出模板到指定目录/文件名 & 从 JSON 文件导入模板
+  document.getElementById("btnDocSaveJson")?.addEventListener("click", () => {
+    if (!docDesigner.currentDoc || !docDesigner.config) return;
+    const doc = docDesigner.currentDoc;
+    const payload = {
+      name: document.getElementById("docNameInput")?.value.trim() || doc.name,
+      code: doc.code,
+      category: doc.category,
+      description: doc.description || "",
+      config: docDesigner.config,
+    };
+    openExportTemplateModal({
+      payload,
+      defaultFilename: `${doc.code || "document"}.thdoc.json`,
+    });
+  });
+
+  const bindJsonLoader = (btnId, inputId, kind) => {
+    const inp = document.getElementById(inputId);
+    document.getElementById(btnId)?.addEventListener("click", () => inp?.click());
+    inp?.addEventListener("change", async () => {
+      const f = inp.files?.[0];
+      inp.value = "";
+      if (!f) return;
+      try {
+        const raw = JSON.parse(await f.text());
+        const payload = {
+          name: raw.name || f.name.replace(/\.json$/i, ""),
+          code: raw.code || "",
+          category: raw.category || (kind === "report" ? "general" : kind === "dashboard" ? "screen" : "report_doc"),
+          description: raw.description || "",
+          config: raw.config || raw,
+        };
+        let created;
+        if (kind === "report") {
+          created = await api.importReport(payload);
+          await loadAllMeta();
+          await reportDesigner.populateSelector(created.id);
+        } else if (kind === "dashboard") {
+          created = await api.importDashboard(payload);
+          await loadAllMeta();
+          await biDesigner.populateSelector(created.id);
+        } else {
+          created = await api.importDocument(payload);
+          await loadAllMeta();
+          await docDesigner.init(created.id);
+        }
+        showToast(`${t("msg.saved")}: ${created.name}`, "ok");
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    });
+  };
+  bindJsonLoader("btnRptLoadJson", "rptLoadJsonInput", "report");
+  bindJsonLoader("btnBiLoadJson", "biLoadJsonInput", "dashboard");
+  bindJsonLoader("btnDocLoadJson", "docLoadJsonInput", "document");
+  document.getElementById("btnSmartReport").addEventListener("click", () => openSmartModal("report"));
+  document.getElementById("btnSmartBi").addEventListener("click", () => openSmartModal("dashboard"));
+  document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
+  document.getElementById("btnAuthToggle").addEventListener("click", () => {
+    if (state.user.authenticated) {
+      localStorage.removeItem("report_token");
+      refreshAuthUI();
+      showToast(t("act.logout"), "info");
+    } else {
+      openLoginModal();
+    }
+  });
+
+  const impInput = document.getElementById("wsImportJsonInput");
+  document.getElementById("btnWsImportJson").addEventListener("click", () => impInput.click());
+  impInput.addEventListener("change", async () => {
+    const f = impInput.files && impInput.files[0];
+    if (!f) return;
+    impInput.value = "";
+    try {
+      const payload = JSON.parse(await f.text());
+      if (payload.config && (payload.config.widgets || payload.config.pages)) await api.importDashboard(payload);
+      else if (payload.config && (payload.config.blocks || payload.config.mode === "template")) await api.importDocument(payload);
+      else await api.importReport(payload);
+      showToast(t("msg.saved"), "ok");
+      await loadAllMeta();
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+
+  // 只读安全分享链接检测（含密码解锁）
+  const shareToken = new URLSearchParams(window.location.search).get("share");
+  if (shareToken) {
+    try {
+      const info = await api.inspectShare(shareToken);
+      if (info.requires_password) {
+        document.body.classList.add("share-mode");
+        openModal(
+          info.title || t("modal.shareTitle"),
+          `<input type="password" class="ctrl-input" id="unlockPwd" placeholder="Password" />`,
+          `<button class="btn btn-primary" id="mdlUnlock">${t("act.confirm")}</button>`
+        );
+        document.getElementById("mdlUnlock").addEventListener("click", async () => {
+          try {
+            const verified = await api.verifyShare(shareToken, document.getElementById("unlockPwd").value);
+            closeModal();
+            await openShareView(verified);
+          } catch (err) { showToast(err.message, "danger"); }
+        });
+      } else {
+        await openShareView(info);
+      }
+      return;
+    } catch (err) { showToast(err.message, "danger"); }
+  }
+
+  await refreshAuthUI();
+  await loadAllMeta();
+}
+
+bootstrap();

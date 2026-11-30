@@ -1,0 +1,13 @@
+services:
+  report:
+    build: .
+    container_name: report
+    ports:
+      - "18085:18085"
+    environment:
+      REPORT_HOST: "0.0.0.0"
+      REPORT_PORT: "18085"
+      REPORT_MODE: "dev"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

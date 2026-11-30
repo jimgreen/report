@@ -1,0 +1,1992 @@
+"""Report V3.0 REST API 路由：
+覆盖数据源(含多外部库)、数据集/上传、字典、报表/智能生成/版本/填报、BI大屏、定时调度/快照、分享密码、可选RBAC与系统诊断备份。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import platform
+import secrets
+import sqlite3
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
+
+from backend.db import (
+    get_data_dir,
+    get_doc_templates_dir,
+    get_meta_conn,
+    get_meta_db_path,
+    get_sample_db_path,
+    get_snapshots_dir,
+    now_iso,
+)
+from backend.services.auth_service import (
+    authenticate_user,
+    get_runtime_mode,
+    hash_password,
+    verify_password,
+    verify_session,
+)
+from backend.services.cache_service import query_cache
+from backend.services.datasource_service import (
+    SUPPORTED_DATASOURCE_TYPES,
+    apply_writeback_updates,
+    execute_dataset_by_code,
+    execute_dataset_by_record,
+    get_slow_queries,
+    import_uploaded_file_as_dataset,
+    inspect_datasource_schema,
+    list_supported_datasource_types,
+    resolve_dictionary,
+    test_datasource_connection,
+)
+from backend.services.document_engine import (
+    build_sample_standard_docx,
+    docx_meta_to_blocks,
+    get_sample_template_default_bindings,
+    inspect_docx_template,
+    render_document,
+)
+from backend.services.document_export import (
+    export_document_to_doc,
+    export_document_to_docx,
+    export_document_to_html,
+    export_document_to_pdf,
+    export_document_to_wps,
+)
+from backend.services.export_service import (
+    export_report_to_csv,
+    export_report_to_docx,
+    export_report_to_html,
+    export_report_to_json,
+    export_report_to_pdf,
+    export_report_to_xlsx,
+)
+from backend.services.report_engine import render_report
+from backend.services.scheduler_service import run_scheduled_job_now
+from backend.services.smart_generator import (
+    ai_suggest_sql,
+    build_visual_sql,
+    generate_smart_dashboard_config,
+    generate_smart_report_config,
+)
+
+router = APIRouter(prefix="/api", tags=["Report"])
+
+
+def require_admin_in_prod(authorization: str | None = Header(default=None)) -> None:
+    """在 REPORT_MODE=prod 生产模式下强制校验管理员 Token，dev 模式下免登畅通。"""
+    if get_runtime_mode() != "prod":
+        return
+    token = (authorization or "").replace("Bearer ", "").strip()
+    sess = verify_session(token)
+    if not sess or sess.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="生产只读模式：仅管理员登录后可执行修改操作")
+
+
+@router.get("/health")
+def health_check() -> dict[str, Any]:
+    return {"status": "ok", "mode": get_runtime_mode(), "time": now_iso()}
+
+
+# ======================== 服务器多级文件树浏览（只读） ========================
+
+
+@router.get("/fs/roots")
+def list_fs_roots() -> list[dict[str, str]]:
+    """返回常用快捷根目录与系统盘符，供数据源文件树选择器展开。"""
+    roots: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(label: str, p: Path) -> None:
+        try:
+            rp = str(p.resolve())
+            if rp.lower() not in seen and p.exists() and p.is_dir():
+                seen.add(rp.lower())
+                roots.append({"label": label, "path": rp})
+        except Exception:
+            pass
+
+    data_dir = get_data_dir()
+    project_dir = Path(__file__).resolve().parent.parent.parent
+    _add("Report 数据目录", data_dir)
+    _add("Report 项目目录", project_dir)
+    _add(f"工作区上级 ({project_dir.parent.name})", project_dir.parent)
+
+    if sys.platform == "win32":
+        import string
+
+        for drv in string.ascii_uppercase:
+            dp = Path(f"{drv}:\\")
+            if dp.exists():
+                _add(f"磁盘 ({drv}:)", dp)
+    else:
+        _add("根目录 (/)", Path("/"))
+    return roots
+
+
+@router.get("/fs/tree")
+def list_fs_tree(path: str = "", ext: str = "", dirs_only: bool = False) -> dict[str, Any]:
+    """按目录懒加载返回子目录与符合扩展名过滤的文件节点（用于可折叠多级文件树）。"""
+    target = Path(path.strip()) if path.strip() else get_data_dir()
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(status_code=404, detail=f"目录不存在: {target}")
+
+    allowed_exts = {
+        (e.strip().lower() if e.strip().startswith(".") else f".{e.strip().lower()}")
+        for e in ext.split(",")
+        if e.strip()
+    }
+    dirs: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    try:
+        entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="无权限访问该目录") from exc
+
+    for entry in entries[:400]:
+        name = entry.name
+        if name.startswith(".") or name in ("__pycache__", "node_modules", "$RECYCLE.BIN", "System Volume Information"):
+            continue
+        try:
+            if entry.is_dir():
+                has_sub = False
+                try:
+                    for sub in entry.iterdir():
+                        if sub.is_dir() or (not dirs_only and (not allowed_exts or sub.suffix.lower() in allowed_exts)):
+                            has_sub = True
+                            break
+                except Exception:
+                    has_sub = False
+                dirs.append({"name": name, "path": str(entry), "type": "dir", "has_children": has_sub})
+            elif not dirs_only and entry.is_file():
+                if allowed_exts and entry.suffix.lower() not in allowed_exts:
+                    continue
+                st = entry.stat()
+                files.append({
+                    "name": name,
+                    "path": str(entry),
+                    "type": "file",
+                    "ext": entry.suffix.lower(),
+                    "size_kb": round(st.st_size / 1024.0, 1),
+                    "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                })
+        except OSError:
+            continue
+
+    parent_str = str(target.parent) if target.parent != target else ""
+    return {
+        "path": str(target),
+        "parent": parent_str,
+        "entries": dirs + files,
+    }
+
+
+class FsSaveJsonPayload(BaseModel):
+    directory: str = Field(..., min_length=1, max_length=600)
+    filename: str = Field(..., min_length=1, max_length=200)
+    content: Any
+    overwrite: bool = False
+    create_dirs: bool = False
+
+
+class FsMkdirPayload(BaseModel):
+    parent: str = Field(..., min_length=1, max_length=600)
+    name: str = Field(..., min_length=1, max_length=120)
+
+
+def _sanitize_export_filename(raw_name: str) -> str:
+    """过滤非法路径字符并确保导出模板文件名为合法 .json 文件。"""
+    cleaned = Path(raw_name.strip()).name
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError("文件名不能为空或非法")
+    for bad in ("/", "\\", "\x00", ":", "*", "?", '"', "<", ">", "|"):
+        if bad in cleaned:
+            raise ValueError(f"文件名不能包含非法字符: {bad}")
+    if not cleaned.lower().endswith(".json"):
+        cleaned = f"{cleaned}.json"
+    return cleaned
+
+
+def _probe_image_size(raw: bytes, ext: str) -> tuple[int, int]:
+    """零依赖解析 PNG / GIF / JPEG 像素宽高。"""
+    import struct
+    try:
+        if ext == ".png" and len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", raw[16:24])
+            return int(w), int(h)
+        if ext == ".gif" and len(raw) >= 10 and raw[:6] in (b"GIF87a", b"GIF89a"):
+            w, h = struct.unpack("<HH", raw[6:10])
+            return int(w), int(h)
+        if ext in (".jpg", ".jpeg") and len(raw) > 4 and raw[:2] == b"\xff\xd8":
+            i = 2
+            while i < len(raw) - 9:
+                if raw[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = raw[i + 1]
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3):
+                    h, w = struct.unpack(">HH", raw[i + 5 : i + 9])
+                    return int(w), int(h)
+                if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                    i += 2
+                else:
+                    seg_len = struct.unpack(">H", raw[i + 2 : i + 4])[0]
+                    i += 2 + max(2, seg_len)
+    except Exception:
+        pass
+    return 0, 0
+
+
+@router.post("/fs/read-image-base64")
+def read_local_image_as_base64(payload: dict[str, Any]) -> dict[str, Any]:
+    """根据用户指定的本机图片路径（或可选外部 URL），读取并转为 Base64 DataURL 供保存在文档/报表中。"""
+    import mimetypes
+    raw_path = str(payload.get("path") or "").strip().strip('"').strip("'")
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="请指定本地图片文件路径")
+    fp = Path(raw_path)
+    if not fp.exists() or not fp.is_file():
+        raise HTTPException(status_code=404, detail=f"图片文件不存在: {raw_path}")
+    ext = fp.suffix.lower()
+    allowed = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".gif": "image/gif",
+        ".webp": "image/webp",
+        ".bmp": "image/bmp",
+        ".svg": "image/svg+xml",
+        ".ico": "image/x-icon",
+    }
+    if ext not in allowed:
+        raise HTTPException(status_code=400, detail=f"不支持的图片格式: {ext}（支持 png/jpg/gif/webp/bmp/svg）")
+    size = fp.stat().st_size
+    if size > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="图片文件超过 15MB 限制")
+    try:
+        raw_bytes = fp.read_bytes()
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"读取图片失败: {exc}") from exc
+    mime = allowed.get(ext) or mimetypes.types_map.get(ext, "image/png")
+    w, h = _probe_image_size(raw_bytes, ext)
+    data_url = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+    return {
+        "ok": True,
+        "filename": fp.name,
+        "path": str(fp.resolve()),
+        "mime": mime,
+        "sizeBytes": size,
+        "width": w,
+        "height": h,
+        "dataUrl": data_url,
+    }
+
+
+@router.post("/fs/mkdir")
+def create_fs_directory(payload: FsMkdirPayload) -> dict[str, Any]:
+    """在用户选定的目录下创建新子目录，方便归类导出模板。"""
+    parent = Path(payload.parent.strip())
+    if not parent.exists() or not parent.is_dir():
+        raise HTTPException(status_code=404, detail=f"父目录不存在: {parent}")
+    folder = payload.name.strip()
+    if not folder or folder in (".", "..") or any(ch in folder for ch in ("/", "\\", "\x00", ":", "*", "?", '"', "<", ">", "|")):
+        raise HTTPException(status_code=400, detail="目录名称包含非法字符")
+    target = parent / folder
+    try:
+        target.mkdir(parents=False, exist_ok=True)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"创建目录失败: {exc}") from exc
+    return {"ok": True, "path": str(target.resolve()), "name": folder}
+
+
+@router.post("/fs/save-json")
+def save_json_to_directory(payload: FsSaveJsonPayload) -> dict[str, Any]:
+    """将模板 JSON 保存到用户指定的目录与文件名，支持同名冲突检测与确认覆盖。"""
+    target_dir = Path(payload.directory.strip())
+    if not target_dir.exists():
+        if payload.create_dirs:
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail=f"无法创建目标目录: {exc}") from exc
+        else:
+            raise HTTPException(status_code=404, detail=f"目标目录不存在: {target_dir}")
+    if not target_dir.is_dir():
+        raise HTTPException(status_code=400, detail="目标路径不是文件夹")
+    try:
+        safe_name = _sanitize_export_filename(payload.filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    target_file = target_dir / safe_name
+    if target_file.exists() and not payload.overwrite:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "FILE_EXISTS", "message": f"目标文件已存在: {target_file}", "path": str(target_file)},
+        )
+
+    try:
+        text = payload.content if isinstance(payload.content, str) else json.dumps(payload.content, ensure_ascii=False, indent=2)
+        target_file.write_text(text, encoding="utf-8")
+        st = target_file.stat()
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"写入文件失败: {exc}") from exc
+
+    return {
+        "ok": True,
+        "path": str(target_file.resolve()),
+        "directory": str(target_dir.resolve()),
+        "filename": safe_name,
+        "size_kb": round(st.st_size / 1024.0, 2),
+    }
+
+
+# ======================== Pydantic 模型 ========================
+
+_DS_TYPE_PATTERN = "^(" + "|".join(SUPPORTED_DATASOURCE_TYPES) + ")$"
+
+
+class DatasourcePayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    type: str = Field(..., pattern=_DS_TYPE_PATTERN)
+    config: dict[str, Any] = Field(default_factory=dict)
+    description: str = ""
+
+
+class DatasourceTestPayload(BaseModel):
+    type: str
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class DatasetPayload(BaseModel):
+    datasource_id: int | None = None
+    name: str = Field(..., min_length=1, max_length=120)
+    code: str = Field(..., min_length=1, max_length=64, pattern="^[a-zA-Z_][a-zA-Z0-9_]*$")
+    type: str = Field(..., pattern="^(sql|mongodb|redis|milvus|api|json|csv|efile|excel)$")
+    query_text: str = ""
+    params: list[dict[str, Any]] = Field(default_factory=list)
+    fields: list[str] = Field(default_factory=list)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class DatasetPreviewPayload(BaseModel):
+    datasource_id: int | None = None
+    type: str = "sql"
+    query_text: str = ""
+    params_def: list[dict[str, Any]] = Field(default_factory=list)
+    runtime_params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] = Field(default_factory=dict)
+    limit: int = 100
+
+
+class DatasetQueryPayload(BaseModel):
+    params: dict[str, Any] = Field(default_factory=dict)
+    limit: int = 1000
+
+
+class DatasetUploadPayload(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=200)
+    content_base64: str = Field(..., min_length=1)
+    name: str = ""
+    code: str = ""
+
+
+class DictionaryPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    code: str = Field(..., min_length=1, max_length=64, pattern="^[a-zA-Z_][a-zA-Z0-9_]*$")
+    type: str = Field("static", pattern="^(static|sql|api)$")
+    datasource_id: int | None = None
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    sql_text: str = ""
+    description: str = ""
+
+
+class ReportPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    code: str = Field(..., min_length=1, max_length=64)
+    category: str = "general"
+    description: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+    version_note: str = ""
+
+
+class ReportRenderPayload(BaseModel):
+    params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] | None = None
+
+
+class ReportExportPayload(BaseModel):
+    format: str = Field("xlsx", pattern="^(xlsx|xlsx_fast|csv|html|json|pdf|docx)$")
+    params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] | None = None
+    sheet_index: int = 0
+    max_rows_per_sheet: int = 60000
+
+
+class DashboardPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    code: str = Field(..., min_length=1, max_length=64)
+    category: str = "screen"
+    description: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+    version_note: str = ""
+
+
+class DashboardDataPayload(BaseModel):
+    params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] | None = None
+
+
+class DocumentPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    code: str = Field(..., min_length=1, max_length=64)
+    category: str = "report_doc"
+    description: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+    version_note: str = ""
+
+
+class DocumentRenderPayload(BaseModel):
+    params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] | None = None
+
+
+class DocumentExportPayload(BaseModel):
+    format: str = Field("docx", pattern="^(docx|doc|wps|pdf|html)$")
+    params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] | None = None
+
+
+class DocumentTemplateUploadPayload(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=200)
+    content_base64: str = Field(..., min_length=1)
+
+
+class ShareCreatePayload(BaseModel):
+    target_type: str = Field(..., pattern="^(report|dashboard|document)$")
+    target_id: int
+    expire_hours: int = Field(168, ge=1, le=8760)
+    password: str = ""
+    watermark_text: str = ""
+
+
+class ShareVerifyPayload(BaseModel):
+    password: str = ""
+
+
+class TemplateImportPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    code: str = ""
+    category: str = "general"
+    description: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class SmartGeneratePayload(BaseModel):
+    dataset_code: str = Field(..., min_length=1)
+    title: str = ""
+
+
+class VisualSqlPayload(BaseModel):
+    table: str
+    columns: list[str] = Field(default_factory=list)
+    aggregations: list[dict[str, Any]] = Field(default_factory=list)
+    filters: list[dict[str, Any]] = Field(default_factory=list)
+    orderBy: str = ""
+    orderDir: str = "ASC"
+    limit: int = 200
+
+
+class AiSqlPayload(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    datasource_id: int | None = None
+
+
+class WritebackPayload(BaseModel):
+    table: str
+    pk_field: str = "id"
+    changes: list[dict[str, Any]] = Field(default_factory=list)
+    inserts: list[dict[str, Any]] = Field(default_factory=list)
+    deletes: list[Any] = Field(default_factory=list)
+
+
+class JobPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    job_type: str = Field("snapshot", pattern="^(snapshot|doc_snapshot|alert)$")
+    target_id: int = 0
+    dataset_code: str = ""
+    interval_minutes: int = Field(60, ge=1, le=43200)
+    export_format: str = Field("xlsx", pattern="^(xlsx|html|docx|doc|wps|pdf)$")
+    webhook_url: str = ""
+    alert_field: str = ""
+    alert_op: str = "gt"
+    alert_threshold: float = 0.0
+    enabled: bool = True
+
+
+class LoginPayload(BaseModel):
+    username: str
+    password: str
+
+
+class UserCreatePayload(BaseModel):
+    username: str = Field(..., min_length=2, max_length=40, pattern="^[a-zA-Z0-9_]+$")
+    password: str = Field(..., min_length=4, max_length=80)
+    role: str = Field("viewer", pattern="^(admin|viewer)$")
+    display_name: str = ""
+
+
+# ======================== 序列化与版本快照辅助 ========================
+
+
+def _serialize_datasource(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"], "name": row["name"], "type": row["type"],
+        "config": json.loads(row["config_json"] or "{}"), "description": row["description"],
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+
+
+def _serialize_dataset(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"], "datasource_id": row["datasource_id"], "name": row["name"],
+        "code": row["code"], "type": row["type"], "query_text": row["query_text"],
+        "params": json.loads(row["params_json"] or "[]"), "fields": json.loads(row["fields_json"] or "[]"),
+        "config": json.loads(row["config_json"] or "{}"),
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+
+
+def _serialize_dictionary(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"], "name": row["name"], "code": row["code"], "type": row["type"],
+        "datasource_id": row["datasource_id"], "items": json.loads(row["items_json"] or "[]"),
+        "sql_text": row["sql_text"], "description": row["description"],
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+
+
+def _serialize_report(row: sqlite3.Row, include_config: bool = True) -> dict[str, Any]:
+    item = {
+        "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
+        "description": row["description"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+    if include_config:
+        item["config"] = json.loads(row["config_json"] or "{}")
+    return item
+
+
+def _serialize_dashboard(row: sqlite3.Row, include_config: bool = True) -> dict[str, Any]:
+    item = {
+        "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
+        "description": row["description"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+    if include_config:
+        item["config"] = json.loads(row["config_json"] or "{}")
+    return item
+
+
+def _serialize_document(row: sqlite3.Row, include_config: bool = True) -> dict[str, Any]:
+    cfg = json.loads(row["config_json"] or "{}")
+    item: dict[str, Any] = {
+        "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
+        "description": row["description"], "mode": cfg.get("mode", "blocks"),
+        "template_name": cfg.get("templateName", ""),
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+    if include_config:
+        item["config"] = cfg
+    return item
+
+
+def _record_version(conn: sqlite3.Connection, target_type: str, target_id: int, name: str, config_json: str, note: str = "") -> None:
+    """自动写入版本历史快照，并裁剪保留最近 20 版。"""
+    max_v = conn.execute(
+        "SELECT COALESCE(MAX(version_no), 0) FROM versions WHERE target_type = ? AND target_id = ?",
+        (target_type, target_id),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO versions (target_type, target_id, version_no, name, note, config_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (target_type, target_id, int(max_v) + 1, name, note or "自动保存", config_json, now_iso()),
+    )
+    conn.execute(
+        """
+        DELETE FROM versions WHERE target_type = ? AND target_id = ?
+        AND id NOT IN (
+            SELECT id FROM versions WHERE target_type = ? AND target_id = ? ORDER BY version_no DESC LIMIT 20
+        )
+        """,
+        (target_type, target_id, target_type, target_id),
+    )
+
+
+def _get_process_memory_mb() -> float:
+    """零依赖获取当前 Python 进程常驻内存（MB）。"""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = PROCESS_MEMORY_COUNTERS()
+            counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi = ctypes.windll.psapi
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            handle = k32.GetCurrentProcess()
+            if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                return round(counters.WorkingSetSize / (1024 * 1024), 1)
+        else:
+            import resource
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return round(rss / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+# ======================== 概览、缓存、诊断与一键备份 ========================
+
+
+@router.get("/overview")
+def get_overview() -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        ds_cnt = conn.execute("SELECT COUNT(*) FROM datasources").fetchone()[0]
+        dset_cnt = conn.execute("SELECT COUNT(*) FROM datasets").fetchone()[0]
+        dict_cnt = conn.execute("SELECT COUNT(*) FROM dictionaries").fetchone()[0]
+        rpt_cnt = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
+        bi_cnt = conn.execute("SELECT COUNT(*) FROM dashboards").fetchone()[0]
+        doc_cnt = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        job_cnt = conn.execute("SELECT COUNT(*) FROM scheduled_jobs WHERE enabled = 1").fetchone()[0]
+    db_path = get_meta_db_path()
+    size_kb = round(db_path.stat().st_size / 1024.0, 1) if db_path.exists() else 0.0
+    return {
+        "datasources": ds_cnt, "datasets": dset_cnt, "dictionaries": dict_cnt,
+        "reports": rpt_cnt, "dashboards": bi_cnt, "documents": doc_cnt, "jobs": job_cnt,
+        "db_size_kb": size_kb, "memory_mb": _get_process_memory_mb(),
+        "cache": query_cache.stats(), "mode": get_runtime_mode(),
+        "engine": "Python + SQLite3",
+    }
+
+
+@router.post("/cache/clear")
+def clear_cache() -> dict[str, Any]:
+    return {"ok": True, "cleared": query_cache.invalidate_prefix(), "cache": query_cache.stats()}
+
+
+@router.get("/system/diagnostics")
+def get_system_diagnostics() -> dict[str, Any]:
+    meta_p = get_meta_db_path()
+    sample_p = get_sample_db_path()
+    snap_dir = get_snapshots_dir()
+    snaps = sorted(snap_dir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return {
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "mode": get_runtime_mode(),
+        "memory_mb": _get_process_memory_mb(),
+        "meta_db_kb": round(meta_p.stat().st_size / 1024.0, 1) if meta_p.exists() else 0.0,
+        "sample_db_kb": round(sample_p.stat().st_size / 1024.0, 1) if sample_p.exists() else 0.0,
+        "snapshot_count": len(snaps),
+        "cache": query_cache.stats(),
+        "slow_queries": get_slow_queries(5),
+    }
+
+
+@router.get("/system/backup")
+def download_db_backup() -> FileResponse:
+    meta_p = get_meta_db_path()
+    if not meta_p.exists():
+        raise HTTPException(status_code=404, detail="元数据库不存在")
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return FileResponse(str(meta_p), filename=f"report_backup_{ts}.db", media_type="application/octet-stream")
+
+
+# ======================== 轻量 RBAC 鉴权与用户管理 ========================
+
+
+@router.get("/auth/me")
+def get_auth_me(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    token = (authorization or "").replace("Bearer ", "").strip()
+    sess = verify_session(token)
+    mode = get_runtime_mode()
+    if sess:
+        return {"authenticated": True, "username": sess["username"], "role": sess["role"], "mode": mode}
+    # 默认 dev 模式以管理员权限免登畅通体验，prod 模式默认只读查看
+    return {"authenticated": False, "username": "guest", "role": "viewer" if mode == "prod" else "admin", "mode": mode}
+
+
+@router.post("/auth/login")
+def login_user(payload: LoginPayload) -> dict[str, Any]:
+    user = authenticate_user(payload.username, payload.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    return user
+
+
+@router.get("/users")
+def list_users() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT id, username, role, display_name, created_at FROM users ORDER BY id").fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/users")
+def create_user(payload: UserCreatePayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO users (username, password_hash, role, display_name, created_at) VALUES (?, ?, ?, ?, ?)",
+                (payload.username, hash_password(payload.password), payload.role, payload.display_name or payload.username, ts),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="用户名已存在") from exc
+        row = conn.execute("SELECT id, username, role, display_name, created_at FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+@router.delete("/users/{user_id}")
+def delete_user(user_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        if row["username"] == "admin":
+            raise HTTPException(status_code=400, detail="禁止删除默认 admin 账户")
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    return {"ok": True}
+
+
+# ======================== 智能生成、可视化 SQL 与 AI 辅助 ========================
+
+
+@router.post("/smart/report")
+def smart_create_report(payload: SmartGeneratePayload) -> dict[str, Any]:
+    """根据数据集 5 秒自动分析字段并创建生产级分组汇总报表。"""
+    try:
+        cfg = generate_smart_report_config(payload.dataset_code, payload.title)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ts = now_iso()
+    code = f"rpt_auto_{payload.dataset_code}_{secrets.token_hex(2)}"
+    name = payload.title or f"{payload.dataset_code} 智能报表"
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, 'summary', ?, ?, ?, ?)",
+            (name, code, f"由数据集 {payload.dataset_code} 一键智能生成", json.dumps(cfg, ensure_ascii=False), ts, ts),
+        )
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_report(row, include_config=True)
+
+
+@router.post("/smart/dashboard")
+def smart_create_dashboard(payload: SmartGeneratePayload) -> dict[str, Any]:
+    """根据数据集 5 秒自动排版生成高密度 BI 监控大屏。"""
+    try:
+        cfg = generate_smart_dashboard_config(payload.dataset_code, payload.title)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ts = now_iso()
+    code = f"bi_auto_{payload.dataset_code}_{secrets.token_hex(2)}"
+    name = payload.title or f"{payload.dataset_code} 智能大屏"
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, 'screen', ?, ?, ?, ?)",
+            (name, code, f"由数据集 {payload.dataset_code} 一键智能生成", json.dumps(cfg, ensure_ascii=False), ts, ts),
+        )
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_dashboard(row, include_config=True)
+
+
+@router.post("/smart/sql")
+def smart_build_sql(payload: VisualSqlPayload) -> dict[str, Any]:
+    try:
+        return {"sql": build_visual_sql(payload.model_dump())}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/smart/ai-sql")
+def smart_ai_sql(payload: AiSqlPayload) -> dict[str, Any]:
+    schema_txt = ""
+    if payload.datasource_id:
+        try:
+            sch = inspect_datasource_schema(payload.datasource_id)
+            schema_txt = "\n".join(
+                f"{t['name']}({', '.join(c['name'] for c in t['columns'])})" for t in sch.get("tables", [])
+            )
+        except Exception:
+            pass
+    return ai_suggest_sql(payload.prompt, schema_txt)
+
+
+# ======================== 版本历史快照与一键回滚 ========================
+
+
+@router.get("/versions/{target_type}/{target_id}")
+def list_versions(target_type: str, target_id: int) -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, target_type, target_id, version_no, name, note, created_at FROM versions WHERE target_type = ? AND target_id = ? ORDER BY version_no DESC",
+            (target_type, target_id),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/versions/{version_id}/restore")
+def restore_version(version_id: int) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        v = conn.execute("SELECT * FROM versions WHERE id = ?", (version_id,)).fetchone()
+        if not v:
+            raise HTTPException(status_code=404, detail="版本快照不存在")
+        table = {"report": "reports", "dashboard": "dashboards", "document": "documents"}.get(v["target_type"], "reports")
+        cur = conn.execute(
+            f"UPDATE {table} SET name = ?, config_json = ?, updated_at = ? WHERE id = ?",
+            (v["name"], v["config_json"], ts, v["target_id"]),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="目标对象已不存在")
+        _record_version(conn, v["target_type"], v["target_id"], v["name"], v["config_json"], f"回滚自 v{v['version_no']}")
+        row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (v["target_id"],)).fetchone()
+    if table == "reports":
+        return _serialize_report(row, True)
+    if table == "documents":
+        return _serialize_document(row, True)
+    return _serialize_dashboard(row, True)
+
+
+# ======================== Web 数据填报写回 ========================
+
+
+@router.post("/writeback")
+def submit_writeback(payload: WritebackPayload) -> dict[str, Any]:
+    try:
+        return apply_writeback_updates(
+            payload.table,
+            payload.pk_field,
+            payload.changes,
+            inserts=payload.inserts,
+            deletes=payload.deletes,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ======================== 定时调度、历史归档与告警中心 ========================
+
+
+@router.get("/jobs")
+def list_jobs() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM scheduled_jobs ORDER BY id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/jobs")
+def create_job(payload: JobPayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO scheduled_jobs (
+                name, job_type, target_id, dataset_code, interval_minutes, export_format,
+                webhook_url, alert_field, alert_op, alert_threshold, enabled, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name, payload.job_type, payload.target_id, payload.dataset_code,
+                payload.interval_minutes, payload.export_format, payload.webhook_url,
+                payload.alert_field, payload.alert_op, payload.alert_threshold,
+                1 if payload.enabled else 0, ts, ts,
+            ),
+        )
+        row = conn.execute("SELECT * FROM scheduled_jobs WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+@router.put("/jobs/{job_id}")
+def update_job(job_id: int, payload: JobPayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            """
+            UPDATE scheduled_jobs
+            SET name = ?, job_type = ?, target_id = ?, dataset_code = ?, interval_minutes = ?,
+                export_format = ?, webhook_url = ?, alert_field = ?, alert_op = ?,
+                alert_threshold = ?, enabled = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                payload.name, payload.job_type, payload.target_id, payload.dataset_code,
+                payload.interval_minutes, payload.export_format, payload.webhook_url,
+                payload.alert_field, payload.alert_op, payload.alert_threshold,
+                1 if payload.enabled else 0, ts, job_id,
+            ),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="定时任务不存在")
+        row = conn.execute("SELECT * FROM scheduled_jobs WHERE id = ?", (job_id,)).fetchone()
+    return dict(row)
+
+
+@router.delete("/jobs/{job_id}")
+def delete_job(job_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM scheduled_jobs WHERE id = ?", (job_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="定时任务不存在")
+    return {"ok": True}
+
+
+@router.post("/jobs/{job_id}/run")
+def trigger_job_now(job_id: int) -> dict[str, Any]:
+    try:
+        return run_scheduled_job_now(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/jobs/runs")
+def list_job_runs() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT r.*, j.name AS job_name, j.job_type
+            FROM job_runs r LEFT JOIN scheduled_jobs j ON r.job_id = j.id
+            ORDER BY r.id DESC LIMIT 60
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/snapshots/{filename}")
+def download_snapshot(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    target = get_snapshots_dir() / safe_name
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="快照文件不存在")
+    return FileResponse(str(target), filename=safe_name)
+
+
+# ======================== 数据源 API ========================
+
+
+@router.get("/datasources/types")
+def list_datasource_types() -> list[dict[str, Any]]:
+    """返回国内外主流数据源注册表与本机驱动就绪探测结果。"""
+    return list_supported_datasource_types()
+
+
+@router.get("/datasources")
+def list_datasources() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM datasources ORDER BY id DESC").fetchall()
+    return [_serialize_datasource(r) for r in rows]
+
+
+@router.post("/datasources")
+def create_datasource(payload: DatasourcePayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO datasources (name, type, config_json, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (payload.name, payload.type, json.dumps(payload.config, ensure_ascii=False), payload.description, ts, ts),
+        )
+        row = conn.execute("SELECT * FROM datasources WHERE id = ?", (cur.lastrowid,)).fetchone()
+    query_cache.invalidate_prefix()
+    return _serialize_datasource(row)
+
+
+@router.put("/datasources/{ds_id}")
+def update_datasource(ds_id: int, payload: DatasourcePayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "UPDATE datasources SET name = ?, type = ?, config_json = ?, description = ?, updated_at = ? WHERE id = ?",
+            (payload.name, payload.type, json.dumps(payload.config, ensure_ascii=False), payload.description, ts, ds_id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="数据源不存在")
+        row = conn.execute("SELECT * FROM datasources WHERE id = ?", (ds_id,)).fetchone()
+    query_cache.invalidate_prefix()
+    return _serialize_datasource(row)
+
+
+@router.delete("/datasources/{ds_id}")
+def delete_datasource(ds_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM datasources WHERE id = ?", (ds_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="数据源不存在")
+    query_cache.invalidate_prefix()
+    return {"ok": True}
+
+
+@router.post("/datasources/test")
+def test_datasource(payload: DatasourceTestPayload) -> dict[str, Any]:
+    try:
+        return test_datasource_connection(payload.type, payload.config)
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
+
+
+@router.get("/datasources/{ds_id}/schema")
+def get_datasource_schema(ds_id: int) -> dict[str, Any]:
+    try:
+        return inspect_datasource_schema(ds_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ======================== 数据集与文件上传 API ========================
+
+
+@router.get("/datasets")
+def list_datasets() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM datasets ORDER BY id DESC").fetchall()
+    return [_serialize_dataset(r) for r in rows]
+
+
+@router.post("/datasets")
+def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO datasets (
+                    datasource_id, name, code, type, query_text, params_json, fields_json,
+                    config_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.datasource_id, payload.name, payload.code, payload.type, payload.query_text,
+                    json.dumps(payload.params, ensure_ascii=False),
+                    json.dumps(payload.fields, ensure_ascii=False),
+                    json.dumps(payload.config, ensure_ascii=False), ts, ts,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"数据集编码 '{payload.code}' 已存在") from exc
+        row = conn.execute("SELECT * FROM datasets WHERE id = ?", (cur.lastrowid,)).fetchone()
+    query_cache.invalidate_prefix(f"ds:{payload.code}")
+    return _serialize_dataset(row)
+
+
+@router.put("/datasets/{dataset_id}")
+def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                UPDATE datasets
+                SET datasource_id = ?, name = ?, code = ?, type = ?, query_text = ?,
+                    params_json = ?, fields_json = ?, config_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    payload.datasource_id, payload.name, payload.code, payload.type, payload.query_text,
+                    json.dumps(payload.params, ensure_ascii=False),
+                    json.dumps(payload.fields, ensure_ascii=False),
+                    json.dumps(payload.config, ensure_ascii=False), ts, dataset_id,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"数据集编码 '{payload.code}' 已存在") from exc
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="数据集不存在")
+        row = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+    query_cache.invalidate_prefix(f"ds:{payload.code}")
+    return _serialize_dataset(row)
+
+
+@router.delete("/datasets/{dataset_id}")
+def delete_dataset(dataset_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="数据集不存在")
+    query_cache.invalidate_prefix()
+    return {"ok": True}
+
+
+@router.post("/datasets/preview")
+def preview_dataset(payload: DatasetPreviewPayload) -> dict[str, Any]:
+    source_row = None
+    if payload.datasource_id:
+        with get_meta_conn() as conn:
+            row = conn.execute("SELECT * FROM datasources WHERE id = ?", (payload.datasource_id,)).fetchone()
+            if row:
+                source_row = dict(row)
+    fake_record = {
+        "code": "preview", "type": payload.type, "query_text": payload.query_text,
+        "params_json": json.dumps(payload.params_def, ensure_ascii=False),
+        "config_json": json.dumps(payload.config, ensure_ascii=False),
+    }
+    try:
+        return execute_dataset_by_record(
+            fake_record, source_row, runtime_params=payload.runtime_params,
+            limit=max(1, min(payload.limit, 1000)), use_cache=False,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/datasets/code/{code}/query")
+def query_dataset_by_code(code: str, payload: DatasetQueryPayload) -> dict[str, Any]:
+    try:
+        return execute_dataset_by_code(code, runtime_params=payload.params, limit=payload.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/datasets/upload")
+def upload_dataset_file(payload: DatasetUploadPayload) -> dict[str, Any]:
+    try:
+        raw = base64.b64decode(payload.content_base64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="文件内容 Base64 解码失败") from exc
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="单次上传文件不得超过 20MB")
+    try:
+        return import_uploaded_file_as_dataset(payload.filename, raw, payload.name, payload.code)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ======================== 数据字典 API ========================
+
+
+@router.get("/dictionaries")
+def list_dictionaries() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM dictionaries ORDER BY id DESC").fetchall()
+    return [_serialize_dictionary(r) for r in rows]
+
+
+@router.post("/dictionaries")
+def create_dictionary(payload: DictionaryPayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO dictionaries (
+                    name, code, type, datasource_id, items_json, sql_text, description, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.name, payload.code, payload.type, payload.datasource_id,
+                    json.dumps(payload.items, ensure_ascii=False), payload.sql_text, payload.description, ts, ts,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"字典编码 '{payload.code}' 已存在") from exc
+        row = conn.execute("SELECT * FROM dictionaries WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_dictionary(row)
+
+
+@router.put("/dictionaries/{dict_id}")
+def update_dictionary(dict_id: int, payload: DictionaryPayload) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                UPDATE dictionaries
+                SET name = ?, code = ?, type = ?, datasource_id = ?, items_json = ?,
+                    sql_text = ?, description = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    payload.name, payload.code, payload.type, payload.datasource_id,
+                    json.dumps(payload.items, ensure_ascii=False), payload.sql_text, payload.description, ts, dict_id,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"字典编码 '{payload.code}' 已存在") from exc
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="数据字典不存在")
+        row = conn.execute("SELECT * FROM dictionaries WHERE id = ?", (dict_id,)).fetchone()
+    return _serialize_dictionary(row)
+
+
+@router.delete("/dictionaries/{dict_id}")
+def delete_dictionary(dict_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM dictionaries WHERE id = ?", (dict_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="数据字典不存在")
+    return {"ok": True}
+
+
+@router.get("/dictionaries/{code}/items")
+def get_dictionary_items(code: str) -> dict[str, Any]:
+    return resolve_dictionary(code)
+
+
+# ======================== 报表 API ========================
+
+
+@router.get("/reports")
+def list_reports() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM reports ORDER BY updated_at DESC, id DESC").fetchall()
+    return [_serialize_report(r, include_config=False) for r in rows]
+
+
+@router.get("/reports/code/{code}")
+def get_report_by_code(code: str) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE code = ?", (code,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"报表 '{code}' 不存在")
+    return _serialize_report(row, include_config=True)
+
+
+@router.get("/reports/{report_id}")
+def get_report(report_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="报表不存在")
+    return _serialize_report(row, include_config=True)
+
+
+@router.post("/reports")
+def create_report(payload: ReportPayload) -> dict[str, Any]:
+    ts = now_iso()
+    default_cfg = payload.config or {
+        "datasetCodes": [], "params": [],
+        "printConfig": {"paper": "A4", "orientation": "landscape", "marginMm": 10, "showPageBreak": True, "fixedRowsPerPage": 0, "watermarkText": "", "bgImageUrl": "", "bgOpacity": 0.18},
+        "sheets": [{"name": "Sheet1", "rows": 20, "cols": 10, "colWidths": {}, "rowHeights": {}, "freeze": {"row": 0, "col": 0}, "merges": [], "conditionalFormats": [], "charts": [], "cells": {}}],
+    }
+    cfg_str = json.dumps(default_cfg, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, ts),
+            )
+            _record_version(conn, "report", cur.lastrowid, payload.name, cfg_str, "初始版本")
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"报表编码 '{payload.code}' 已存在") from exc
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_report(row, include_config=True)
+
+
+@router.post("/reports/import")
+def import_report_template(payload: TemplateImportPayload) -> dict[str, Any]:
+    ts = now_iso()
+    suffix = secrets.token_hex(2)
+    code = payload.code.strip() or f"rpt_imp_{suffix}"
+    cfg_str = json.dumps(payload.config, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        if conn.execute("SELECT id FROM reports WHERE code = ?", (code,)).fetchone():
+            code = f"{code}_{suffix}"
+        cur = conn.execute(
+            "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (payload.name, code, payload.category, payload.description, cfg_str, ts, ts),
+        )
+        _record_version(conn, "report", cur.lastrowid, payload.name, cfg_str, "JSON 导入")
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_report(row, include_config=True)
+
+
+class ExcelTemplateInspectPayload(BaseModel):
+    filename: str = Field("template.xlsx", min_length=1, max_length=200)
+    content_base64: str = Field(..., min_length=1)
+
+
+class ExcelTemplateImportPayload(BaseModel):
+    filename: str = Field("template.xlsx", min_length=1, max_length=200)
+    content_base64: str = Field(..., min_length=1)
+    sheet_name: str = ""
+    sheet_names: list[str] = Field(default_factory=list)
+    create_new: bool = False
+    report_name: str = ""
+
+
+@router.post("/reports/excel-template/inspect")
+def inspect_report_excel_template(payload: ExcelTemplateInspectPayload) -> dict[str, Any]:
+    """预检 .xls / .xlsx 文件，列出所有工作表名、行列规模、合并数及前 5 行缩略预览供选表导入。"""
+    from backend.services.excel_parser import inspect_excel_sheets
+
+    try:
+        raw = base64.b64decode(payload.content_base64)
+        return inspect_excel_sheets(raw, filename=payload.filename)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Excel 模板解析失败: {exc}") from exc
+
+
+@router.post("/reports/excel-template/import")
+def import_report_excel_template(payload: ExcelTemplateImportPayload) -> dict[str, Any]:
+    """将 .xls / .xlsx 中指定的单个或多个工作表高保真转为报表编辑器 Sheet 模板（可选直接新建报表落库）。"""
+    from backend.services.excel_parser import parse_excel_sheet_to_report_template
+
+    try:
+        raw = base64.b64decode(payload.content_base64)
+        targets = [s for s in (payload.sheet_names or []) if s] or ([payload.sheet_name] if payload.sheet_name else [None])
+        parsed_list = [
+            parse_excel_sheet_to_report_template(raw, filename=payload.filename, sheet_name=sn)
+            for sn in targets
+        ]
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Excel 工作表导入失败: {exc}") from exc
+
+    first = parsed_list[0]
+    all_sheets = [p["sheet"] for p in parsed_list]
+    if payload.create_new:
+        ts = now_iso()
+        suffix = secrets.token_hex(2)
+        base_stem = Path(payload.filename).stem
+        rname = payload.report_name.strip() or (f"{base_stem} ({len(all_sheets)}表)" if len(all_sheets) > 1 else f"{base_stem} · {first['sheetName']}")
+        code = f"rpt_xl_{suffix}"
+        cfg = {
+            "datasetCodes": [],
+            "params": [],
+            "printConfig": first["printConfig"],
+            "sheets": all_sheets,
+        }
+        cfg_str = json.dumps(cfg, ensure_ascii=False)
+        with get_meta_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (rname, code, "excel_import", f"从 {payload.filename} 导入 {len(all_sheets)} 个工作表", cfg_str, ts, ts),
+            )
+            _record_version(conn, "report", cur.lastrowid, rname, cfg_str, f"Excel导入({','.join(p['sheetName'] for p in parsed_list)})")
+            row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return {"report": _serialize_report(row, include_config=True), "sheets": all_sheets, **first}
+
+    return {"sheets": all_sheets, **first}
+
+
+@router.put("/reports/{report_id}")
+def update_report(report_id: int, payload: ReportPayload) -> dict[str, Any]:
+    ts = now_iso()
+    cfg_str = json.dumps(payload.config, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "UPDATE reports SET name = ?, code = ?, category = ?, description = ?, config_json = ?, updated_at = ? WHERE id = ?",
+                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, report_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"报表编码 '{payload.code}' 已存在") from exc
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="报表不存在")
+        _record_version(conn, "report", report_id, payload.name, cfg_str, payload.version_note or "保存修改")
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    return _serialize_report(row, include_config=True)
+
+
+@router.post("/reports/{report_id}/clone")
+def clone_report(report_id: int) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="报表不存在")
+        new_code = f"{row['code']}_copy_{secrets.token_hex(2)}"
+        cur = conn.execute(
+            "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], ts, ts),
+        )
+        new_row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_report(new_row, include_config=True)
+
+
+@router.delete("/reports/{report_id}")
+def delete_report(report_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="报表不存在")
+        conn.execute("DELETE FROM versions WHERE target_type = 'report' AND target_id = ?", (report_id,))
+    return {"ok": True}
+
+
+@router.post("/reports/{report_id}/render")
+def render_report_endpoint(report_id: int, payload: ReportRenderPayload) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="报表不存在")
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    rendered = render_report(cfg, runtime_params=payload.params)
+    rendered["report"] = {"id": row["id"], "name": row["name"], "code": row["code"]}
+    return rendered
+
+
+@router.post("/reports/{report_id}/export")
+def export_report_endpoint(report_id: int, payload: ReportExportPayload) -> Response:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="报表不存在")
+
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    rendered = render_report(cfg, runtime_params=payload.params)
+    safe_base = quote(f"{row['name']}")
+
+    if payload.format in ("xlsx", "xlsx_fast"):
+        content = export_report_to_xlsx(rendered, mode="fast" if payload.format == "xlsx_fast" else "styled", max_rows_per_sheet=payload.max_rows_per_sheet)
+        return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.xlsx"})
+    if payload.format == "csv":
+        return Response(content=export_report_to_csv(rendered, sheet_index=payload.sheet_index), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.csv"})
+    if payload.format == "html":
+        return Response(content=export_report_to_html(rendered, title=row["name"]), media_type="text/html; charset=utf-8", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.html"})
+    if payload.format == "pdf":
+        return Response(content=export_report_to_pdf(rendered, title=row["name"]), media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.pdf"})
+    if payload.format == "docx":
+        return Response(content=export_report_to_docx(rendered, title=row["name"]), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.docx"})
+    return Response(content=export_report_to_json(rendered), media_type="application/json; charset=utf-8", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.json"})
+
+
+# ======================== BI 大屏 API ========================
+
+
+@router.get("/dashboards")
+def list_dashboards() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM dashboards ORDER BY updated_at DESC, id DESC").fetchall()
+    return [_serialize_dashboard(r, include_config=False) for r in rows]
+
+
+@router.get("/dashboards/{dash_id}")
+def get_dashboard(dash_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (dash_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="大屏不存在")
+    return _serialize_dashboard(row, include_config=True)
+
+
+@router.post("/dashboards")
+def create_dashboard(payload: DashboardPayload) -> dict[str, Any]:
+    ts = now_iso()
+    default_cfg = payload.config or {"canvas": {"width": 1280, "height": 740, "gridSize": 10, "refreshSec": 0, "carouselSec": 0}, "pages": [{"name": "主屏", "widgets": []}], "widgets": []}
+    cfg_str = json.dumps(default_cfg, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, ts),
+            )
+            _record_version(conn, "dashboard", cur.lastrowid, payload.name, cfg_str, "初始版本")
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"大屏编码 '{payload.code}' 已存在") from exc
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_dashboard(row, include_config=True)
+
+
+@router.post("/dashboards/import")
+def import_dashboard_template(payload: TemplateImportPayload) -> dict[str, Any]:
+    ts = now_iso()
+    suffix = secrets.token_hex(2)
+    code = payload.code.strip() or f"bi_imp_{suffix}"
+    cfg_str = json.dumps(payload.config, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        if conn.execute("SELECT id FROM dashboards WHERE code = ?", (code,)).fetchone():
+            code = f"{code}_{suffix}"
+        cur = conn.execute(
+            "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (payload.name, code, payload.category, payload.description, cfg_str, ts, ts),
+        )
+        _record_version(conn, "dashboard", cur.lastrowid, payload.name, cfg_str, "JSON 导入")
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_dashboard(row, include_config=True)
+
+
+@router.put("/dashboards/{dash_id}")
+def update_dashboard(dash_id: int, payload: DashboardPayload) -> dict[str, Any]:
+    ts = now_iso()
+    cfg_str = json.dumps(payload.config, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "UPDATE dashboards SET name = ?, code = ?, category = ?, description = ?, config_json = ?, updated_at = ? WHERE id = ?",
+                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, dash_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"大屏编码 '{payload.code}' 已存在") from exc
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="大屏不存在")
+        _record_version(conn, "dashboard", dash_id, payload.name, cfg_str, payload.version_note or "保存修改")
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (dash_id,)).fetchone()
+    return _serialize_dashboard(row, include_config=True)
+
+
+@router.post("/dashboards/{dash_id}/clone")
+def clone_dashboard(dash_id: int) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (dash_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="大屏不存在")
+        new_code = f"{row['code']}_copy_{secrets.token_hex(2)}"
+        cur = conn.execute(
+            "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], ts, ts),
+        )
+        new_row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_dashboard(new_row, include_config=True)
+
+
+@router.delete("/dashboards/{dash_id}")
+def delete_dashboard(dash_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM dashboards WHERE id = ?", (dash_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="大屏不存在")
+        conn.execute("DELETE FROM versions WHERE target_type = 'dashboard' AND target_id = ?", (dash_id,))
+    return {"ok": True}
+
+
+@router.post("/dashboards/{dash_id}/data")
+def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (dash_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="大屏不存在")
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    # 同时扫描单页 widgets 与多页 pages[*].widgets 引用的全部数据集
+    all_widgets = list(cfg.get("widgets") or [])
+    for pg in cfg.get("pages") or []:
+        all_widgets.extend(pg.get("widgets") or [])
+    codes = sorted({
+        str((w.get("dataConfig") or {}).get("datasetCode", "")).strip()
+        for w in all_widgets
+        if (w.get("dataConfig") or {}).get("datasetCode")
+    })
+    datasets_map: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    for code in codes:
+        try:
+            datasets_map[code] = execute_dataset_by_code(code, runtime_params=payload.params, limit=1000)
+        except Exception as exc:
+            datasets_map[code] = {"fields": [], "rows": [], "total": 0}
+            errors[code] = str(exc)
+    return {"datasets": datasets_map, "errors": errors, "cache": query_cache.stats()}
+
+
+# ======================== 文档模板设计器与 Word/WPS 母版注入 API ========================
+
+
+@router.get("/documents")
+def list_documents() -> list[dict[str, Any]]:
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM documents ORDER BY updated_at DESC, id DESC").fetchall()
+    return [_serialize_document(r, include_config=False) for r in rows]
+
+
+@router.get("/documents/sample-template.docx")
+def download_sample_docx_template() -> Response:
+    """下载内置带正式封面、自动目录(TOC)、页眉页脚与数据/图表占位符的标准 Word/WPS 母版。"""
+    content = build_sample_standard_docx()
+    safe_name = quote("Report_标准封面目录示范母版.docx")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}"},
+    )
+
+
+@router.get("/documents/{doc_id}")
+def get_document(doc_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="文档模板不存在")
+    return _serialize_document(row, include_config=True)
+
+
+@router.post("/documents")
+def create_document(payload: DocumentPayload) -> dict[str, Any]:
+    ts = now_iso()
+    default_cfg = payload.config or {
+        "mode": "blocks",
+        "templateFile": "",
+        "templateName": "",
+        "templatePlaceholders": [],
+        "templateBindings": {},
+        "page": {
+            "paper": "A4", "orientation": "portrait", "marginMm": 18,
+            "headerText": payload.name, "footerText": "第 &P 页 / 共 &N 页 · #{_today}", "watermarkText": "",
+        },
+        "blocks": [
+            {"id": "b_title", "type": "heading", "level": 1, "align": "center", "text": payload.name},
+            {"id": "b_intro", "type": "paragraph", "align": "left", "text": ""},
+        ],
+    }
+    cfg_str = json.dumps(default_cfg, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO documents (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, ts),
+            )
+            _record_version(conn, "document", cur.lastrowid, payload.name, cfg_str, "初始版本")
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"文档编码 '{payload.code}' 已存在") from exc
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_document(row, include_config=True)
+
+
+@router.post("/documents/import")
+def import_document_template(payload: TemplateImportPayload) -> dict[str, Any]:
+    ts = now_iso()
+    suffix = secrets.token_hex(2)
+    code = payload.code.strip() or f"doc_imp_{suffix}"
+    cfg_str = json.dumps(payload.config, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        if conn.execute("SELECT id FROM documents WHERE code = ?", (code,)).fetchone():
+            code = f"{code}_{suffix}"
+        cur = conn.execute(
+            "INSERT INTO documents (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (payload.name, code, payload.category, payload.description, cfg_str, ts, ts),
+        )
+        _record_version(conn, "document", cur.lastrowid, payload.name, cfg_str, "JSON 导入")
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_document(row, include_config=True)
+
+
+@router.put("/documents/{doc_id}")
+def update_document(doc_id: int, payload: DocumentPayload) -> dict[str, Any]:
+    ts = now_iso()
+    cfg_str = json.dumps(payload.config, ensure_ascii=False)
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "UPDATE documents SET name = ?, code = ?, category = ?, description = ?, config_json = ?, updated_at = ? WHERE id = ?",
+                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, doc_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"文档编码 '{payload.code}' 已存在") from exc
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="文档模板不存在")
+        _record_version(conn, "document", doc_id, payload.name, cfg_str, payload.version_note or "保存修改")
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    return _serialize_document(row, include_config=True)
+
+
+@router.post("/documents/{doc_id}/clone")
+def clone_document(doc_id: int) -> dict[str, Any]:
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="文档模板不存在")
+        new_code = f"{row['code']}_copy_{secrets.token_hex(2)}"
+        cur = conn.execute(
+            "INSERT INTO documents (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], ts, ts),
+        )
+        new_row = conn.execute("SELECT * FROM documents WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _serialize_document(new_row, include_config=True)
+
+
+@router.delete("/documents/{doc_id}")
+def delete_document(doc_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="文档模板不存在")
+        conn.execute("DELETE FROM versions WHERE target_type = 'document' AND target_id = ?", (doc_id,))
+    return {"ok": True}
+
+
+@router.post("/documents/resolve-clip-images")
+def resolve_local_clip_images(payload: dict[str, Any]) -> dict[str, Any]:
+    """安全解析 Word / WPS 剪贴板 HTML 中指向系统临时目录的 file:/// 本地图片并转为持久 Base64 DataURL。"""
+    import mimetypes
+    import os
+    import tempfile
+    from urllib.parse import unquote, urlparse
+
+    paths = payload.get("paths") or []
+    if not isinstance(paths, list):
+        return {"images": {}, "resolved": 0, "failed": []}
+
+    allowed_roots: list[Path] = []
+    candidates = [
+        tempfile.gettempdir(),
+        os.environ.get("TEMP", ""),
+        os.environ.get("TMP", ""),
+        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Temp") if os.environ.get("LOCALAPPDATA") else "",
+        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Kingsoft") if os.environ.get("LOCALAPPDATA") else "",
+        str(Path(os.environ.get("APPDATA", "")) / "Kingsoft") if os.environ.get("APPDATA") else "",
+        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Windows" / "INetCache") if os.environ.get("LOCALAPPDATA") else "",
+    ]
+    for c in candidates:
+        if c:
+            try:
+                p = Path(c).resolve()
+                if p.exists() and p not in allowed_roots:
+                    allowed_roots.append(p)
+            except Exception:
+                pass
+
+    allowed_exts = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".emf", ".wmf"}
+    images: dict[str, str] = {}
+    failed: list[str] = []
+
+    for raw in paths[:30]:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        try:
+            if s.lower().startswith("file://"):
+                u = urlparse(s)
+                local_str = unquote(u.path or "")
+                # Windows file:///C:/... 会带前导斜杠 /C:/...
+                if len(local_str) >= 3 and local_str[0] == "/" and local_str[2] == ":":
+                    local_str = local_str[1:]
+                elif u.netloc and len(u.netloc) == 2 and u.netloc[1] == ":":
+                    local_str = f"{u.netloc}{local_str}"
+            else:
+                local_str = unquote(s)
+            fp = Path(local_str).resolve()
+            if fp.suffix.lower() not in allowed_exts or not fp.is_file():
+                failed.append(s)
+                continue
+            if not any(fp.is_relative_to(root) for root in allowed_roots):
+                failed.append(s)
+                continue
+            if fp.stat().st_size > 15 * 1024 * 1024:
+                failed.append(s)
+                continue
+            raw_bytes = fp.read_bytes()
+            ext = fp.suffix.lower()
+            mime = mimetypes.types_map.get(ext, "image/png")
+            if ext in (".bmp", ".emf", ".wmf"):
+                try:
+                    from PIL import Image
+                    import io as _io
+                    with Image.open(_io.BytesIO(raw_bytes)) as im:
+                        buf = _io.BytesIO()
+                        im.convert("RGBA").save(buf, format="PNG")
+                        raw_bytes = buf.getvalue()
+                        mime = "image/png"
+                except Exception:
+                    if ext in (".emf", ".wmf"):
+                        failed.append(s)
+                        continue
+            images[s] = f"data:{mime};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+        except Exception:
+            failed.append(s)
+
+    return {"images": images, "resolved": len(images), "failed": failed}
+
+
+@router.post("/documents/{doc_id}/upload-template")
+def upload_document_word_template(doc_id: int, payload: DocumentTemplateUploadPayload) -> dict[str, Any]:
+    """上传本地 Word (.docx) / WPS (.wps OOXML) 标准文档母版，自动扫描封面/目录与全部占位符。"""
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="文档模板不存在")
+        try:
+            raw_bytes = base64.b64decode(payload.content_base64)
+            meta = inspect_docx_template(raw_bytes, filename=payload.filename)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        ext = Path(payload.filename).suffix.lower()
+        if ext not in (".docx", ".wps"):
+            ext = ".docx"
+        stored_name = f"doc_{doc_id}_{secrets.token_hex(4)}{ext}"
+        (get_doc_templates_dir() / stored_name).write_bytes(raw_bytes)
+
+        cfg = json.loads(row["config_json"] or "{}")
+        cfg["mode"] = "template"
+        cfg["templateFile"] = stored_name
+        cfg["templateName"] = payload.filename
+        cfg["templatePlaceholders"] = meta["placeholders"]
+        cfg["templateMeta"] = meta
+        existing_bindings = cfg.get("templateBindings") or {}
+        for ph in meta["placeholders"]:
+            k = ph["key"]
+            if k not in existing_bindings:
+                existing_bindings[k] = {"kind": ph["kind"]}
+        cfg["templateBindings"] = existing_bindings
+        cfg["blocks"] = docx_meta_to_blocks(meta, existing_bindings)
+        if isinstance(meta.get("pageInfo"), dict) and meta["pageInfo"]:
+            cfg["page"] = {**(cfg.get("page") or {}), **meta["pageInfo"]}
+
+        ts = now_iso()
+        cfg_str = json.dumps(cfg, ensure_ascii=False)
+        conn.execute("UPDATE documents SET config_json = ?, updated_at = ? WHERE id = ?", (cfg_str, ts, doc_id))
+        _record_version(conn, "document", doc_id, row["name"], cfg_str, f"加载模板 {payload.filename}")
+        updated = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    return {"document": _serialize_document(updated, include_config=True), "templateMeta": meta}
+
+
+@router.post("/documents/{doc_id}/load-sample-template")
+def load_sample_word_template(doc_id: int) -> dict[str, Any]:
+    """一键将内置标准封面+自动目录+占位符 Word/WPS 母版加载到当前文档并自动绑定默认业务数据与图表。"""
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="文档模板不存在")
+        raw_bytes = build_sample_standard_docx()
+        fname = "Report_标准封面目录示范母版.docx"
+        meta = inspect_docx_template(raw_bytes, filename=fname)
+        stored_name = f"doc_{doc_id}_sample_{secrets.token_hex(3)}.docx"
+        (get_doc_templates_dir() / stored_name).write_bytes(raw_bytes)
+
+        cfg = json.loads(row["config_json"] or "{}")
+        cfg["mode"] = "template"
+        cfg["templateFile"] = stored_name
+        cfg["templateName"] = fname
+        cfg["templatePlaceholders"] = meta["placeholders"]
+        cfg["templateMeta"] = meta
+        cfg["templateBindings"] = get_sample_template_default_bindings()
+        cfg["blocks"] = docx_meta_to_blocks(meta, cfg["templateBindings"])
+
+        ts = now_iso()
+        cfg_str = json.dumps(cfg, ensure_ascii=False)
+        conn.execute("UPDATE documents SET config_json = ?, updated_at = ? WHERE id = ?", (cfg_str, ts, doc_id))
+        _record_version(conn, "document", doc_id, row["name"], cfg_str, "加载内置封面目录示范模板")
+        updated = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    return {"document": _serialize_document(updated, include_config=True), "templateMeta": meta}
+
+
+@router.post("/documents/{doc_id}/render")
+def render_document_endpoint(doc_id: int, payload: DocumentRenderPayload) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="文档模板不存在")
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    rendered = render_document(cfg, runtime_params=payload.params)
+    rendered["document"] = {"id": row["id"], "name": row["name"], "code": row["code"]}
+    return rendered
+
+
+@router.post("/documents/{doc_id}/export")
+def export_document_endpoint(doc_id: int, payload: DocumentExportPayload) -> Response:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="文档模板不存在")
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    rendered = render_document(cfg, runtime_params=payload.params)
+    safe_base = quote(f"{row['name']}")
+    fmt = payload.format.lower()
+    if fmt == "docx":
+        return Response(
+            content=export_document_to_docx(cfg, rendered, title=row["name"]),
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.docx"},
+        )
+    if fmt == "wps":
+        return Response(
+            content=export_document_to_wps(cfg, rendered, title=row["name"]),
+            media_type="application/vnd.ms-works",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.wps"},
+        )
+    if fmt == "doc":
+        return Response(
+            content=export_document_to_doc(rendered, title=row["name"]),
+            media_type="application/msword",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.doc"},
+        )
+    if fmt == "pdf":
+        return Response(
+            content=export_document_to_pdf(rendered, title=row["name"]),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.pdf"},
+        )
+    return Response(
+        content=export_document_to_html(rendered, title=row["name"]),
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.html"},
+    )
+
+
+# ======================== 只读安全分享链接 API（支持访问密码与水印） ========================
+
+
+@router.post("/shares")
+def create_share_link(payload: ShareCreatePayload) -> dict[str, Any]:
+    table = {"report": "reports", "dashboard": "dashboards", "document": "documents"}.get(payload.target_type, "reports")
+    with get_meta_conn() as conn:
+        target = conn.execute(f"SELECT id, name FROM {table} WHERE id = ?", (payload.target_id,)).fetchone()
+        if not target:
+            raise HTTPException(status_code=404, detail="分享目标不存在")
+        token = secrets.token_urlsafe(18)
+        ts = now_iso()
+        exp = (datetime.now(timezone.utc).astimezone() + timedelta(hours=payload.expire_hours)).strftime("%Y-%m-%d %H:%M:%S")
+        pwd_hash = hash_password(payload.password.strip()) if payload.password.strip() else ""
+        conn.execute(
+            """
+            INSERT INTO share_links (token, target_type, target_id, title, expires_at, password_hash, watermark_text, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (token, payload.target_type, payload.target_id, target["name"], exp, pwd_hash, payload.watermark_text.strip(), ts),
+        )
+    return {
+        "token": token, "target_type": payload.target_type, "target_id": payload.target_id,
+        "title": target["name"], "expires_at": exp, "has_password": bool(pwd_hash),
+        "watermark_text": payload.watermark_text.strip(), "url_path": f"/?share={token}",
+    }
+
+
+@router.get("/shares/{token}")
+def inspect_share_link(token: str) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM share_links WHERE token = ?", (token,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
+    if row["expires_at"] and row["expires_at"] < now_iso():
+        raise HTTPException(status_code=410, detail="分享链接已过期")
+    return {
+        "token": row["token"], "target_type": row["target_type"], "target_id": row["target_id"],
+        "title": row["title"], "expires_at": row["expires_at"],
+        "requires_password": bool(row["password_hash"]), "watermark_text": row["watermark_text"],
+    }
+
+
+@router.post("/shares/{token}/verify")
+def verify_share_password(token: str, payload: ShareVerifyPayload) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM share_links WHERE token = ?", (token,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="分享链接不存在")
+    if row["password_hash"] and not verify_password(payload.password, row["password_hash"]):
+        raise HTTPException(status_code=403, detail="访问密码不正确")
+    return {
+        "ok": True, "target_type": row["target_type"], "target_id": row["target_id"],
+        "title": row["title"], "watermark_text": row["watermark_text"],
+    }

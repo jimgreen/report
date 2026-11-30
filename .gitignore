@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# 运行时数据与导出快照（保留 data/sample_grid.e 示范文本）
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/doc_templates/
+data/snapshots/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

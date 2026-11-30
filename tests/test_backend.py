@@ -1,0 +1,2212 @@
+"""Report V3.0 全量自动化测试套件：
+覆盖 SQLite V3 迁移、LRU 缓存、数据字典、分组小计与数据条/趋势图标、
+RMBUPPER 财务大写与套打固定行补空行、智能生成报表/大屏、可视化/AI SQL、
+派生列与 Web 数据填报写回、版本历史回滚、定时归档与高温告警、带密码分享、RBAC 登录与系统诊断备份。
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+
+
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setenv("REPORT_DATA_DIR", str(tmp_path))
+    from backend.services.cache_service import query_cache
+
+    query_cache.invalidate_prefix()
+    query_cache.hits = 0
+    query_cache.misses = 0
+
+    from backend.main import app, bootstrap_storage
+
+    bootstrap_storage()
+    with TestClient(app) as tc:
+        yield tc
+
+
+def test_overview_and_seed_v3(client: TestClient) -> None:
+    resp = client.get("/api/overview")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["datasources"] >= 2
+    assert data["datasets"] >= 11
+    assert data["dictionaries"] >= 3
+    assert data["reports"] >= 4
+    assert data["dashboards"] >= 2
+    assert data["jobs"] >= 2
+
+
+def test_formula_rmbupper_and_v3_functions() -> None:
+    from backend.services.formula_engine import FormulaEvaluator, number_to_rmb_upper
+
+    assert number_to_rmb_upper(0) == "零元整"
+    assert number_to_rmb_upper(196300) == "壹拾玖万陆仟叁佰元整"
+    assert number_to_rmb_upper(1234.56) == "壹仟贰佰叁拾肆元伍角陆分"
+
+    grid = {
+        (0, 0): "华东", (0, 1): "Q1", (0, 2): 100,
+        (1, 0): "华北", (1, 1): "Q1", (1, 2): 250,
+        (2, 0): "华东", (2, 1): "Q2", (2, 2): 150,
+    }
+    ev = FormulaEvaluator(lambda r, c: grid.get((r, c), ""))
+    assert ev.evaluate_formula("=SUM(C1:C3)") == 500
+    assert ev.evaluate_formula('=SUMIFS(C1:C3, A1:A3, "华东", B1:B3, "Q2")') == 150
+    assert ev.evaluate_formula("=RMBUPPER(500)") == "伍佰元整"
+    assert ev.evaluate_formula("=PERCENT(150, 500)") == 30.0
+    assert ev.evaluate_formula("=ROWNUM()", cur_row=4) == 5
+
+
+def test_group_subtotal_databar_iconset_and_no_double_counting(client: TestClient) -> None:
+    reports = client.get("/api/reports").json()
+    sales_rpt = next(r for r in reports if r["code"] == "rpt_sales_group")
+
+    full_resp = client.post(f"/api/reports/{sales_rpt['id']}/render", json={"params": {}})
+    assert full_resp.status_code == 200
+    sheet = full_resp.json()["sheets"][0]
+    assert sheet["rows"] == 40
+    assert len(sheet["subtotalRows"]) == 4
+    assert sheet["cells"][f"{sheet['rows'] - 1},6"]["raw"] == 802
+    assert abs(sheet["cells"][f"{sheet['rows'] - 1},7"]["raw"] - 3369390.0) < 0.01
+
+    # 验证数据条与趋势图标集计算输出
+    assert any("dataBarPct" in c for c in sheet["cells"].values())
+    assert any("iconTrend" in c for c in sheet["cells"].values())
+
+
+def test_dispatch_fixed_rows_pad_rmbupper_and_svg(client: TestClient) -> None:
+    """验证出库套打单：5 条明细按 fixedRowsPerPage=8 自动补足 3 空行、RMBUPPER 大写与高清 SVG 条码/二维码。"""
+    reports = client.get("/api/reports").json()
+    disp_rpt = next(r for r in reports if r["code"] == "rpt_warehouse_dispatch")
+
+    ren = client.post(f"/api/reports/{disp_rpt['id']}/render", json={"params": {}}).json()
+    sheet = ren["sheets"][0]
+    cells = sheet["cells"]
+    # 4 行表头 + 8 行（5明细+3空行）+ 合计行(12) + 大写行(13) + 签字行(14) = 15 行
+    assert sheet["rows"] == 15
+    assert "<svg" in cells["0,6"]["svg"]
+    assert "<svg" in cells["1,7"]["svg"]
+    assert cells["13,2"]["display"] == "壹拾玖万陆仟叁佰元整"
+
+    html_resp = client.post(f"/api/reports/{disp_rpt['id']}/export", json={"format": "html"})
+    assert html_resp.status_code == 200
+    assert b"<svg" in html_resp.content
+    assert "Report 内部凭证".encode("utf-8") in html_resp.content
+
+
+def test_smart_generators_and_visual_sql(client: TestClient) -> None:
+    """验证 5 秒一键智能生成报表/BI大屏、可视化 SQL 与离线 AI SQL 辅助。"""
+    sr = client.post("/api/smart/report", json={"dataset_code": "sales", "title": "自动销售表"})
+    assert sr.status_code == 200
+    rpt = sr.json()
+    ren = client.post(f"/api/reports/{rpt['id']}/render", json={"params": {}})
+    assert ren.status_code == 200
+    assert len(ren.json()["sheets"][0]["charts"]) >= 1
+
+    sb = client.post("/api/smart/dashboard", json={"dataset_code": "kpi_monthly", "title": "自动KPI大屏"})
+    assert sb.status_code == 200
+    assert len(sb.json()["config"]["widgets"]) >= 8
+
+    vsql = client.post(
+        "/api/smart/sql",
+        json={"table": "sales_orders", "columns": ["region"], "aggregations": [{"column": "amount", "op": "SUM", "alias": "sum_amt"}], "limit": 50},
+    )
+    assert vsql.status_code == 200
+    assert "GROUP BY region" in vsql.json()["sql"]
+
+    aisql = client.post("/api/smart/ai-sql", json={"prompt": "按区域汇总销售额排行"})
+    assert aisql.status_code == 200
+    assert "SELECT" in aisql.json()["sql"].upper()
+
+
+def test_computed_column_and_web_writeback(client: TestClient) -> None:
+    """验证派生计算列 exec_rate 与 Web 填报写回 SQLite 数据库。"""
+    reports = client.get("/api/reports").json()
+    fill_rpt = next(r for r in reports if r["code"] == "rpt_budget_fill")
+
+    ren1 = client.post(f"/api/reports/{fill_rpt['id']}/render", json={"params": {}}).json()
+    c_edit = ren1["sheets"][0]["cells"]["2,2"]
+    assert c_edit["editable"]["table"] == "budget_entries"
+    pk_val = c_edit["editable"]["pkValue"]
+
+    wb = client.post(
+        "/api/writeback",
+        json={"table": "budget_entries", "pk_field": "id", "changes": [{"pkValue": pk_val, "field": "actual_amount", "value": 480000.0}]},
+    )
+    assert wb.status_code == 200
+    assert wb.json()["updated"] == 1
+
+    ren2 = client.post(f"/api/reports/{fill_rpt['id']}/render", json={"params": {}}).json()
+    # actual_amount=480000 / budget_amount=480000 -> 派生列 exec_rate=100.00%
+    assert ren2["sheets"][0]["cells"]["2,4"]["display"] == "100.00%"
+
+
+def test_version_history_and_restore(client: TestClient) -> None:
+    """验证保存自动生成版本快照并一键回滚。"""
+    rpt = client.post("/api/reports", json={"name": "版本测试V1", "code": "rpt_ver_t1", "config": {"sheets": []}}).json()
+    client.put(f"/api/reports/{rpt['id']}", json={"name": "版本测试V2", "code": "rpt_ver_t1", "config": {"sheets": []}, "version_note": "改名V2"})
+    vers = client.get(f"/api/versions/report/{rpt['id']}").json()
+    assert len(vers) >= 2
+    v1 = next(v for v in vers if v["version_no"] == 1)
+
+    restored = client.post(f"/api/versions/{v1['id']}/restore").json()
+    assert restored["name"] == "版本测试V1"
+
+
+def test_scheduled_jobs_snapshot_and_alert(client: TestClient) -> None:
+    """验证定时快照归档下载与高温阈值告警执行。"""
+    jobs = client.get("/api/jobs").json()
+    snap_job = next(j for j in jobs if j["job_type"] == "snapshot")
+    alert_job = next(j for j in jobs if j["job_type"] == "alert")
+
+    r_snap = client.post(f"/api/jobs/{snap_job['id']}/run").json()
+    assert r_snap["status"] == "ok"
+    assert r_snap["artifact_file"].endswith(".xlsx")
+    dl = client.get(f"/api/snapshots/{r_snap['artifact_file']}")
+    assert dl.status_code == 200
+    wb = load_workbook(io.BytesIO(dl.content))
+    assert len(wb.sheetnames) >= 1
+
+    r_alert = client.post(f"/api/jobs/{alert_job['id']}/run").json()
+    # 示例库存在 temp_c=61.7 > 60.0 的告警设备
+    assert r_alert["status"] == "alert"
+
+
+def test_password_share_rbac_backup_and_upload(client: TestClient) -> None:
+    """验证带密码分享校验、RBAC 登录、诊断、一键备份与 CSV 上传。"""
+    dashes = client.get("/api/dashboards").json()
+    sh = client.post(
+        "/api/shares",
+        json={"target_type": "dashboard", "target_id": dashes[0]["id"], "password": "secret88", "watermark_text": "机密"},
+    ).json()
+    assert sh["has_password"] is True
+    token = sh["token"]
+    assert client.post(f"/api/shares/{token}/verify", json={"password": "wrong"}).status_code == 403
+    ok_v = client.post(f"/api/shares/{token}/verify", json={"password": "secret88"})
+    assert ok_v.status_code == 200
+    assert ok_v.json()["watermark_text"] == "机密"
+
+    # RBAC 登录与系统诊断/备份
+    lg = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    assert lg.status_code == 200
+    assert lg.json()["role"] == "admin"
+
+    diag = client.get("/api/system/diagnostics")
+    assert diag.status_code == 200
+    assert diag.json()["meta_db_kb"] > 0
+
+    bk = client.get("/api/system/backup")
+    assert bk.status_code == 200
+    assert bk.content.startswith(b"SQLite format 3")
+
+    # CSV Base64 上传
+    csv_bytes = "city,sales\n杭州,128000\n南京,96000\n".encode("utf-8")
+    up = client.post(
+        "/api/datasets/upload",
+        json={"filename": "t.csv", "content_base64": base64.b64encode(csv_bytes).decode("ascii"), "code": "up_v3"},
+    )
+    assert up.status_code == 200
+    assert up.json()["imported_rows"] == 2
+
+
+def test_document_blocks_render_and_5_formats_export(client):
+    """验证文档模板渲染（动态指标+人民币大写+表图）及 DOCX/WPS/DOC/PDF/HTML 五格式原生导出。"""
+    import io
+    import zipfile
+
+    docs = client.get("/api/documents").json()
+    assert len(docs) >= 2
+    monthly = next(d for d in docs if d["code"] == "doc_monthly_ops")
+
+    # 渲染验证
+    rd = client.post(f"/api/documents/{monthly['id']}/render", json={"params": {}})
+    assert rd.status_code == 200
+    body = rd.json()
+    assert body["mode"] == "blocks"
+    callout = next(b for b in body["blocks"] if b["type"] == "callout")
+    assert "元" in callout["text"] and "RMBUPPER" not in callout["text"]
+    tbl = next(b for b in body["blocks"] if b["type"] == "table")
+    assert len(tbl["rows"]) >= 4
+    ch = next(b for b in body["blocks"] if b["type"] == "chart")
+    assert len(ch["values"]) >= 6
+
+    # 1. DOCX 验证（含标准 OOXML 与内嵌 PNG 图表）
+    r_docx = client.post(f"/api/documents/{monthly['id']}/export", json={"format": "docx"})
+    assert r_docx.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_docx.content), "r") as zf:
+        names = set(zf.namelist())
+        assert "word/document.xml" in names
+        assert any(n.startswith("word/media/") and n.endswith(".png") for n in names)
+        xml_txt = zf.read("word/document.xml").decode("utf-8")
+        assert "2026 年度经营分析自动报告" in xml_txt
+
+    # 2. WPS 验证
+    r_wps = client.post(f"/api/documents/{monthly['id']}/export", json={"format": "wps"})
+    assert r_wps.status_code == 200
+    assert zipfile.is_zipfile(io.BytesIO(r_wps.content))
+
+    # 3. DOC 验证
+    r_doc = client.post(f"/api/documents/{monthly['id']}/export", json={"format": "doc"})
+    assert r_doc.status_code == 200
+    assert b"urn:schemas-microsoft-com:office:word" in r_doc.content
+
+    # 4. PDF 验证（原生 PDF 1.4 + CJK 字体 + 合法 EOF）
+    r_pdf = client.post(f"/api/documents/{monthly['id']}/export", json={"format": "pdf"})
+    assert r_pdf.status_code == 200
+    assert r_pdf.content.startswith(b"%PDF-1.4")
+    assert b"STSong-Light" in r_pdf.content
+    assert b"%%EOF" in r_pdf.content
+
+    # 5. HTML 验证
+    r_html = client.post(f"/api/documents/{monthly['id']}/export", json={"format": "html"})
+    assert r_html.status_code == 200
+    assert "<svg" in r_html.text
+
+
+def test_word_wps_standard_template_upload_and_lossless_inject(client):
+    """验证加载带固定样式/封面/自动目录的 Word/WPS 标准母版，自动扫描占位符并无损注入真实数据、表格与高清图表。"""
+    import base64
+    import io
+    import zipfile
+
+    # 下载内置标准封面+目录母版
+    sample_resp = client.get("/api/documents/sample-template.docx")
+    assert sample_resp.status_code == 200
+    sample_bytes = sample_resp.content
+    assert zipfile.is_zipfile(io.BytesIO(sample_bytes))
+
+    # 新建文档并上传该 Word 母版（模拟用户上传自己的 .docx / .wps）
+    created = client.post(
+        "/api/documents",
+        json={"name": "标准母版注入验证", "code": "doc_word_tpl_test", "category": "word_tpl", "config": {}},
+    )
+    assert created.status_code == 200
+    doc_id = created.json()["id"]
+
+    up = client.post(
+        f"/api/documents/{doc_id}/upload-template",
+        json={
+            "filename": "公司标准汇报母版.docx",
+            "content_base64": base64.b64encode(sample_bytes).decode("ascii"),
+        },
+    )
+    assert up.status_code == 200
+    meta = up.json()["templateMeta"]
+    assert meta["hasCover"] is True
+    assert meta["hasToc"] is True
+    ph_keys = {p["key"] for p in meta["placeholders"]}
+    assert "report_title" in ph_keys
+    assert "summary_text" in ph_keys
+    assert "chart:monthly_trend" in ph_keys
+    assert "table:region_summary" in ph_keys
+
+    # 一键加载内置示范绑定并无损导出 DOCX & PDF
+    ld = client.post(f"/api/documents/{doc_id}/load-sample-template")
+    assert ld.status_code == 200
+
+    rd = client.post(f"/api/documents/{doc_id}/render", json={"params": {}})
+    assert rd.status_code == 200
+    assert rd.json()["mode"] == "template"
+    assert any(b["type"] == "cover_banner" for b in rd.json()["blocks"])
+    assert any(b["type"] == "toc_preview" for b in rd.json()["blocks"])
+
+    exp_docx = client.post(f"/api/documents/{doc_id}/export", json={"format": "docx"})
+    assert exp_docx.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(exp_docx.content), "r") as zf:
+        names = set(zf.namelist())
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+        settings_xml = zf.read("word/settings.xml").decode("utf-8")
+        # 保留自动目录 TOC 与自动更新域标记
+        assert "TOC" in doc_xml
+        assert "updateFields" in settings_xml
+        # 占位符均已被真实数据、表格和图表替换
+        assert "{{report_title}}" not in doc_xml
+        assert "{{table:region_summary}}" not in doc_xml
+        assert "{{chart:monthly_trend}}" not in doc_xml
+        assert "2026 年度企业经营分析标准报告" in doc_xml
+        assert "华东" in doc_xml
+        assert "<w:drawing>" in doc_xml
+        pngs = [n for n in names if n.startswith("word/media/report_chart_") and n.endswith(".png")]
+        assert len(pngs) >= 2
+        # 确认每个写入的 PNG 具备合法 PNG 文件头
+        for p in pngs:
+            assert zf.read(p).startswith(b"\x89PNG\r\n\x1a\n")
+
+    # 原模板同样可输出中文 PDF
+    exp_pdf = client.post(f"/api/documents/{doc_id}/export", json={"format": "pdf"})
+    assert exp_pdf.status_code == 200
+    assert exp_pdf.content.startswith(b"%PDF-1.4")
+
+
+def test_scheduled_doc_snapshot_job_docx_and_pdf(client):
+    """验证定时文档输出任务（doc_snapshot）自动归档 DOCX / PDF 并可下载。"""
+    docs = client.get("/api/documents").json()
+    doc_id = docs[0]["id"]
+
+    job_pdf = client.post(
+        "/api/jobs",
+        json={
+            "name": "定时巡检PDF输出",
+            "job_type": "doc_snapshot",
+            "target_id": doc_id,
+            "interval_minutes": 60,
+            "export_format": "pdf",
+            "enabled": True,
+        },
+    )
+    assert job_pdf.status_code == 200
+    jid = job_pdf.json()["id"]
+
+    run_res = client.post(f"/api/jobs/{jid}/run")
+    assert run_res.status_code == 200
+    data = run_res.json()
+    assert data["status"] == "ok"
+    assert data["artifact_file"].endswith(".pdf")
+
+    dl = client.get(f"/api/snapshots/{data['artifact_file']}")
+    assert dl.status_code == 200
+    assert dl.content.startswith(b"%PDF-1.4")
+
+
+def test_fs_tree_and_report_pdf_docx_and_dbsum_and_writeback_crud(client):
+    """验证服务器多级文件树 API、DBSUM/STRVAL 函数、报表 PDF/DOCX 原生导出与在线填报增删改闭环。"""
+    import io
+    import zipfile
+
+    # 1. 服务器多级文件树 API
+    roots = client.get("/api/fs/roots")
+    assert roots.status_code == 200
+    roots_data = roots.json()
+    assert len(roots_data) >= 1
+
+    tree = client.get("/api/fs/tree", params={"path": roots_data[0]["path"], "ext": ".db,.sqlite"})
+    assert tree.status_code == 200
+    entries = tree.json()["entries"]
+    assert any(e["type"] == "file" and e["name"].endswith(".db") for e in entries)
+
+    # 2. 报表原生 PDF 与 DOCX 导出 + DBSUM/STRVAL 公式
+    rpts = client.get("/api/reports").json()
+    rid = rpts[0]["id"]
+    pdf_resp = client.post(f"/api/reports/{rid}/export", json={"format": "pdf"})
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.content.startswith(b"%PDF-1.4")
+
+    docx_resp = client.post(f"/api/reports/{rid}/export", json={"format": "docx"})
+    assert docx_resp.status_code == 200
+    assert zipfile.is_zipfile(io.BytesIO(docx_resp.content))
+
+    from backend.services.formula_engine import FormulaEvaluator
+
+    ev = FormulaEvaluator(lambda _r, _c: "", datasets_data={"s": [{"v": 10}, {"v": 25}]})
+    assert ev.evaluate_formula("=DBSUM(s, v)") == 35.0
+    assert ev.evaluate_formula("=DBCOUNT(s)") == 2
+    assert ev.evaluate_formula("=STRVAL('', '默认')") == "默认"
+
+    # 3. 在线填报新增/删除闭环
+    ins = client.post(
+        "/api/writeback",
+        json={
+            "table": "budget_entries",
+            "pk_field": "id",
+            "changes": [],
+            "inserts": [{"dept": "测试部", "quarter": "2026Q4", "budget_amount": 50000, "actual_amount": 12000, "owner": "tester", "remark": "new"}],
+            "deletes": [],
+        },
+    )
+    assert ins.status_code == 200
+    assert ins.json()["inserted"] == 1
+
+
+def test_prod_mode_rbac_guard_and_template_edits_writeback(client, monkeypatch):
+    """验证 REPORT_MODE=prod 生产写接口拦截生效，以及 Word 原模板纸面段落编辑无损回写 DOCX。"""
+    import io
+    import zipfile
+
+    # 1. Word 原模板纸面段落编辑回写校验
+    docs = client.get("/api/documents").json()
+    did = docs[0]["id"]
+    ld = client.post(f"/api/documents/{did}/load-sample-template")
+    assert ld.status_code == 200
+    cfg = ld.json()["document"]["config"]
+    first_h = next(o for o in cfg["templateMeta"]["outline"] if o["kind"] == "heading")
+    cfg["templateEdits"] = {str(first_h["pIndex"]): "一、纸面直接修改后的核心摘要标题"}
+    exp = client.post(f"/api/documents/{did}/export", json={"format": "docx", "config": cfg})
+    assert exp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(exp.content), "r") as zf:
+        xml_txt = zf.read("word/document.xml").decode("utf-8")
+        assert "纸面直接修改后的核心摘要标题" in xml_txt
+
+    # 2. 生产只读模式 RBAC 拦截校验
+    monkeypatch.setenv("REPORT_MODE", "prod")
+    blocked = client.post("/api/documents", json={"name": "unauth", "code": "unauth_doc", "config": {}})
+    assert blocked.status_code == 403
+
+    login = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    assert login.status_code == 200
+    token = login.json()["token"]
+    allowed = client.post(
+        "/api/documents",
+        json={"name": "auth_ok", "code": "auth_ok_doc", "config": {}},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert allowed.status_code == 200
+
+
+def test_multidb_datasource_registry_and_crud_and_safety(client, monkeypatch):
+    """验证国内外 20 种主流数据库注册表、CRUD 持久化、只读安全拦截及 ClickHouse/Milvus 零依赖 HTTP 查询。"""
+    import json
+    from backend.services import datasource_service as ds_svc
+
+    # 1. 注册表覆盖全部国内外主流数据库
+    types_resp = client.get("/api/datasources/types")
+    assert types_resp.status_code == 200
+    type_map = {item["type"]: item for item in types_resp.json()}
+    required = {
+        "polardb", "oceanbase", "gaussdb", "tdsql", "dm", "kingbase", "tidb",
+        "mysql", "postgresql", "oracle", "mssql", "clickhouse",
+        "mongodb", "redis", "milvus", "sqlite", "duckdb", "api", "json", "csv",
+    }
+    assert required.issubset(type_map.keys())
+    assert type_map["clickhouse"]["available"] is True
+    assert type_map["milvus"]["available"] is True
+
+    # 2. 创建国产云/信创/Oracle/MSSQL/NoSQL/向量数据源均合法持久化
+    samples = [
+        ("阿里云 PolarDB", "polardb", {"host": "10.0.0.1", "port": 3306, "compatMode": "mysql", "database": "erp"}),
+        ("蚂蚁 OceanBase", "oceanbase", {"host": "10.0.0.2", "port": 2881, "compatMode": "mysql", "user": "root", "tenant": "prod", "cluster": "ob1"}),
+        ("华为 GaussDB", "gaussdb", {"host": "10.0.0.3", "port": 8000, "database": "dw", "schema": "public"}),
+        ("腾讯 TDSQL", "tdsql", {"host": "10.0.0.4", "port": 3306, "compatMode": "postgresql", "database": "fin"}),
+        ("达梦 DM8", "dm", {"host": "10.0.0.5", "port": 5236, "user": "SYSDBA", "schema": "SYSDBA"}),
+        ("Oracle 生产库", "oracle", {"host": "10.0.0.6", "port": 1521, "serviceName": "ORCL", "user": "system"}),
+        ("SQL Server", "mssql", {"host": "10.0.0.7", "port": 1433, "database": "master", "user": "sa"}),
+        ("MongoDB 订单库", "mongodb", {"host": "10.0.0.8", "port": 27017, "database": "orders", "authSource": "admin"}),
+        ("Redis 实时缓存", "redis", {"host": "10.0.0.9", "port": 6379, "db": 0}),
+        ("Milvus 知识向量库", "milvus", {"host": "10.0.0.10", "port": 19530, "database": "default", "useRestApi": True}),
+    ]
+    for name, dstype, cfg in samples:
+        r = client.post("/api/datasources", json={"name": name, "type": dstype, "config": cfg})
+        assert r.status_code == 200, f"创建 {dstype} 失败: {r.text}"
+        assert r.json()["type"] == dstype
+
+    # 3. OceanBase 租户用户名拼装 & Redis 非只读命令安全拦截
+    assert ds_svc._compose_oceanbase_user({"user": "admin", "tenant": "t1", "cluster": "c1"}) == "admin@t1#c1"
+    try:
+        ds_svc._execute_redis_query({"host": "127.0.0.1"}, "FLUSHALL", [], {}, 10)
+        assert False, "应拦截 Redis 非只读命令"
+    except ValueError as exc:
+        assert "仅允许只读命令" in str(exc)
+
+    # 4. Mock httpx 验证 ClickHouse HTTP 与 Milvus v2 REST 零依赖通道端到端工作
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, **kwargs):
+            if "/v2/vectordb/collections/list" in url:
+                return _FakeResp({"code": 0, "data": ["kb_docs"]})
+            if "/v2/vectordb/entities/query" in url:
+                return _FakeResp({
+                    "code": 0,
+                    "data": [
+                        {"id": 1, "title": "设备维护手册", "score": 0.96, "vec": [0.1] * 16},
+                        {"id": 2, "title": "年度报表指南", "score": 0.91, "vec": [0.2] * 16},
+                    ],
+                })
+            return _FakeResp({
+                "meta": [{"name": "region"}, {"name": "total_sales"}],
+                "data": [{"region": "华东", "total_sales": 98000}, {"region": "华南", "total_sales": 76000}],
+            })
+
+    monkeypatch.setattr(ds_svc.httpx, "Client", _FakeClient)
+    ch_test = ds_svc.test_datasource_connection("clickhouse", {"host": "127.0.0.1", "port": 8123})
+    assert ch_test["ok"] is True
+    ch_res = ds_svc.execute_dataset_by_record(
+        {"code": "ch_sales", "type": "sql", "query_text": "SELECT region, total_sales FROM t", "params_json": "[]", "config_json": "{}"},
+        {"type": "clickhouse", "config_json": json.dumps({"host": "127.0.0.1", "port": 8123})},
+        use_cache=False,
+    )
+    assert ch_res["fields"] == ["region", "total_sales"]
+    assert ch_res["total"] == 2
+
+    mv_test = ds_svc.test_datasource_connection("milvus", {"host": "127.0.0.1", "port": 19530, "useRestApi": True})
+    assert mv_test["ok"] is True and mv_test["tables"] == ["kb_docs"]
+    mv_res = ds_svc.execute_dataset_by_record(
+        {
+            "code": "mv_docs",
+            "type": "milvus",
+            "query_text": json.dumps({"collection": "kb_docs", "action": "query", "limit": 10}),
+            "params_json": "[]",
+            "config_json": "{}",
+        },
+        {"type": "milvus", "config_json": json.dumps({"host": "127.0.0.1", "port": 19530, "useRestApi": True})},
+        use_cache=False,
+    )
+    assert mv_res["total"] == 2
+    assert mv_res["rows"][0]["title"] == "设备维护手册"
+    assert mv_res["rows"][0]["vec"].startswith("vec[16]")
+
+
+def test_export_template_save_json_directory_and_overwrite(client, tmp_path):
+    """验证模板导出到指定目录与指定名称、新建子目录、重名冲突(409)与确认覆盖(overwrite=True)。"""
+    import json
+
+    # 1. 新建导出子目录
+    mk = client.post("/api/fs/mkdir", json={"parent": str(tmp_path), "name": "exports_v4"})
+    assert mk.status_code == 200
+    export_dir = mk.json()["path"]
+
+    # 2. dirs_only 目录树仅返回文件夹
+    tree = client.get("/api/fs/tree", params={"path": str(tmp_path), "dirs_only": "true"})
+    assert tree.status_code == 200
+    assert any(e["type"] == "dir" and e["name"] == "exports_v4" for e in tree.json()["entries"])
+
+    # 3. 首次保存（自动补齐 .json）
+    payload = {"name": "月度销售模板", "code": "sales_m", "config": {"version": 1}}
+    sv1 = client.post(
+        "/api/fs/save-json",
+        json={"directory": export_dir, "filename": "my_custom_report", "content": payload, "overwrite": False},
+    )
+    assert sv1.status_code == 200
+    saved_path = sv1.json()["path"]
+    assert saved_path.endswith("my_custom_report.json")
+    assert json.loads((tmp_path / "exports_v4" / "my_custom_report.json").read_text(encoding="utf-8"))["name"] == "月度销售模板"
+
+    # 4. 同名未允许覆盖时返回 409 FILE_EXISTS
+    sv_conflict = client.post(
+        "/api/fs/save-json",
+        json={"directory": export_dir, "filename": "my_custom_report.json", "content": payload, "overwrite": False},
+    )
+    assert sv_conflict.status_code == 409
+    assert sv_conflict.json()["detail"]["code"] == "FILE_EXISTS"
+
+    # 5. 允许覆盖时成功更新内容
+    payload_v2 = {"name": "月度销售模板 V2", "code": "sales_m", "config": {"version": 2}}
+    sv2 = client.post(
+        "/api/fs/save-json",
+        json={"directory": export_dir, "filename": "my_custom_report.json", "content": payload_v2, "overwrite": True},
+    )
+    assert sv2.status_code == 200
+    assert json.loads((tmp_path / "exports_v4" / "my_custom_report.json").read_text(encoding="utf-8"))["config"]["version"] == 2
+
+    # 6. 非法文件名拦截
+    bad = client.post(
+        "/api/fs/save-json",
+        json={"directory": export_dir, "filename": "bad:name*.json", "content": payload, "overwrite": True},
+    )
+    assert bad.status_code == 400
+
+
+def test_efile_and_excel_datasources_and_sql_join(client, tmp_path):
+    """验证 E 文件（含 GBK 编码、多表块与跨表 SQL 联查）及 Excel（.xlsx 多 Sheet + HTML 伪装 .xls）。"""
+    import openpyxl
+
+    # 1. E 文件（使用 GBK 编码验证电力行业自动解码）
+    e_text = """<! System=D5000 Version=2.0 Code=GBK !>
+// 厂站与负荷
+<Substation::Area>
+@ id name voltage_kv
+% 编号 厂站名称 电压等级
+# 1 '华东500kV 枢纽站' 500
+# 2 '华南220kV 变电站' 220
+</Substation::Area>
+
+<BusLoad>
+@ station_id active_mw
+# 1 1240.5
+# 2 680.8
+</BusLoad>
+"""
+    e_path = tmp_path / "grid_gbk.e"
+    e_path.write_bytes(e_text.encode("gbk"))
+
+    t_e = client.post("/api/datasources/test", json={"type": "efile", "config": {"path": str(e_path)}})
+    assert t_e.status_code == 200 and t_e.json()["ok"] is True
+    assert len(t_e.json()["tables"]) == 2
+
+    ds_e = client.post("/api/datasources", json={"name": "电网E文件", "type": "efile", "config": {"path": str(e_path)}}).json()
+    sc_e = client.get(f"/api/datasources/{ds_e['id']}/schema").json()
+    assert len(sc_e["tables"]) == 2
+
+    # 直接按表名读取 + 跨表 SQL JOIN 查询
+    pv_tbl = client.post("/api/datasets/preview", json={"datasource_id": ds_e["id"], "type": "efile", "query_text": "Substation::Area"})
+    assert pv_tbl.status_code == 200
+    assert pv_tbl.json()["total"] == 2
+    assert pv_tbl.json()["rows"][0]["name"] == "华东500kV 枢纽站"
+
+    pv_sql = client.post(
+        "/api/datasets/preview",
+        json={
+            "datasource_id": ds_e["id"],
+            "type": "efile",
+            "query_text": "SELECT s.name, b.active_mw FROM Substation_Area s JOIN BusLoad b ON s.id = b.station_id ORDER BY b.active_mw DESC",
+        },
+    )
+    assert pv_sql.status_code == 200
+    assert pv_sql.json()["rows"][0]["active_mw"] == 1240.5
+
+    # 2. Excel (.xlsx 多 Sheet + 跨 Sheet SQL)
+    xlsx_path = tmp_path / "finance.xlsx"
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Dept"
+    ws1.append(["dept_id", "dept_name"])
+    ws1.append([1, "研发中心"])
+    ws1.append([2, "市场中心"])
+    ws2 = wb.create_sheet("Budget")
+    ws2.append(["dept_id", "amount"])
+    ws2.append([1, 800000])
+    ws2.append([2, 500000])
+    wb.save(xlsx_path)
+
+    t_x = client.post("/api/datasources/test", json={"type": "excel", "config": {"path": str(xlsx_path)}})
+    assert t_x.status_code == 200 and t_x.json()["ok"] is True
+    assert set(t_x.json()["tables"]) == {"Dept", "Budget"}
+
+    ds_x = client.post("/api/datasources", json={"name": "财务Excel", "type": "excel", "config": {"path": str(xlsx_path)}}).json()
+    pv_x = client.post(
+        "/api/datasets/preview",
+        json={
+            "datasource_id": ds_x["id"],
+            "type": "excel",
+            "query_text": "SELECT d.dept_name, b.amount FROM Dept d JOIN Budget b ON d.dept_id = b.dept_id ORDER BY b.amount DESC",
+        },
+    )
+    assert pv_x.status_code == 200
+    assert pv_x.json()["rows"][0]["dept_name"] == "研发中心"
+    assert pv_x.json()["rows"][0]["amount"] == 800000
+
+    # 3. 业务系统 HTML <table> 伪装 .xls 零依赖解析
+    xls_html = tmp_path / "legacy_export.xls"
+    xls_html.write_text("<html><body><table><tr><th>区域</th><th>营收</th></tr><tr><td>华东</td><td>125000</td></tr></table></body></html>", encoding="utf-8")
+    t_xls = client.post("/api/datasources/test", json={"type": "excel", "config": {"path": str(xls_html)}})
+    assert t_xls.status_code == 200 and t_xls.json()["ok"] is True
+
+
+def test_doc_embedded_report_and_bi_widgets_render_export(client):
+    """验证文档模板嵌入报表模板(report块)与大屏可视化控件(gauge/radar等)渲染及 DOCX/PDF 导出。"""
+    import io
+    import zipfile
+
+    rpts = client.get("/api/reports").json()
+    target_rpt = rpts[0]
+    docs = client.get("/api/documents").json()
+    doc_id = docs[0]["id"]
+
+    cfg = {
+        "mode": "blocks",
+        "page": {"paper": "A4", "orientation": "portrait", "marginMm": 18, "headerText": "综合报告", "footerText": "第 &P 页"},
+        "blocks": [
+            {"id": "h1", "type": "heading", "level": 1, "align": "center", "text": "嵌入报表与大屏控件综合报告"},
+            {"id": "w1", "type": "chart", "chartType": "gauge", "title": "达成率仪表盘", "datasetCode": "kpi_monthly", "xField": "month", "yField": "achieve_rate", "valueField": "achieve_rate", "style": {"agg": "avg", "max": 100, "unit": "%"}, "height": 210},
+            {"id": "r1", "type": "report", "title": f"附表：{target_rpt['name']}", "reportId": target_rpt["id"], "reportCode": target_rpt["code"], "sheetIndex": 0, "maxRows": 30},
+        ],
+    }
+
+    rd = client.post(f"/api/documents/{doc_id}/render", json={"params": {}, "config": cfg})
+    assert rd.status_code == 200
+    blocks = rd.json()["blocks"]
+    w_blk = next(b for b in blocks if b["id"] == "w1")
+    assert w_blk["chartType"] == "gauge"
+    assert len(w_blk["rows"]) > 0
+    assert w_blk["style"]["unit"] == "%"
+
+    r_blk = next(b for b in blocks if b["id"] == "r1")
+    assert r_blk["type"] == "table"
+    assert r_blk["isReport"] is True
+    assert len(r_blk["columns"]) >= 2
+    assert len(r_blk["rows"]) >= 1
+    assert "reportGrid" in r_blk
+
+    # 导出 DOCX 与 PDF 均无损包含嵌入报表表格与仪表盘
+    exp_docx = client.post(f"/api/documents/{doc_id}/export", json={"format": "docx", "config": cfg})
+    assert exp_docx.status_code == 200
+    assert zipfile.is_zipfile(io.BytesIO(exp_docx.content))
+
+    exp_pdf = client.post(f"/api/documents/{doc_id}/export", json={"format": "pdf", "config": cfg})
+    assert exp_pdf.status_code == 200
+    assert exp_pdf.content.startswith(b"%PDF-1.4")
+
+
+def test_unified_doc_import_blocks_and_all_widget_png_and_report_widget_export(client):
+    """验证导入 Word 后生成统一自由编辑 blocks（含封面/TOC/全类型大屏控件 PNG），及报表内嵌大屏控件导出 DOCX/PDF。"""
+    import io
+    import zipfile
+    from backend.services.document_export import render_chart_png
+
+    # 1. 验证全部大屏可视化控件均可生成合法 PNG
+    for wt in ("bar", "line", "pie", "donut", "gauge", "liquid", "progress", "funnel", "radar", "kpi", "status"):
+        png = render_chart_png({
+            "chartType": wt,
+            "title": f"test_{wt}",
+            "labels": ["A", "B", "C", "D"],
+            "values": [88.5, 64.2, 42.0, 29.5],
+            "style": {"agg": "avg", "max": 100, "unit": "%"},
+            "rows": [{"name": "N1", "state": "OK"}, {"name": "N2", "state": "WARN"}],
+        })
+        assert png.startswith(b"\x89PNG\r\n\x1a\n"), f"{wt} PNG 生成失败"
+
+    # 2. 导入 Word 母版后直接具备统一可编辑 blocks（封面 + TOC + 章节 + 图表 + 表格）
+    docs = client.get("/api/documents").json()
+    doc_id = docs[0]["id"]
+    ld = client.post(f"/api/documents/{doc_id}/load-sample-template")
+    assert ld.status_code == 200
+    cfg = ld.json()["document"]["config"]
+    assert len(cfg.get("blocks") or []) >= 6
+    assert any(b["type"] == "cover_banner" for b in cfg["blocks"])
+    assert any(b["type"] == "toc_preview" for b in cfg["blocks"])
+
+    # 在唯一统一 blocks 模式下自由追加一段加粗彩字 + 仪表盘并导出 DOCX，验证保留 TOC 与 updateFields
+    cfg["mode"] = "blocks"
+    cfg["blocks"].append({"id": "free_p", "type": "paragraph", "text": "统一单模式自由新增段落验证", "bold": True, "color": "#1D4ED8", "indent": 1})
+    cfg["blocks"].append({"id": "free_g", "type": "chart", "chartType": "gauge", "title": "平均达成率", "datasetCode": "kpi_monthly", "xField": "month", "yField": "achieve_rate", "valueField": "achieve_rate", "style": {"agg": "avg", "max": 100, "unit": "%"}})
+    exp = client.post(f"/api/documents/{doc_id}/export", json={"format": "docx", "config": cfg})
+    assert exp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(exp.content), "r") as zf:
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+        set_xml = zf.read("word/settings.xml").decode("utf-8")
+        assert "统一单模式自由新增段落验证" in doc_xml
+        assert "TOC" in doc_xml
+        assert "updateFields" in set_xml
+        assert any(n.startswith("word/media/report_chart_") for n in zf.namelist())
+
+    # 3. 报表挂载仪表盘(无 xField) 导出 DOCX 与 PDF 均成功
+    rpts = client.get("/api/reports").json()
+    rpt = client.get(f"/api/reports/{rpts[0]['id']}").json()
+    rcfg = rpt["config"]
+    rcfg["sheets"][0]["charts"] = [
+        {"id": "g1", "type": "gauge", "title": "达成率仪表盘", "datasetCode": "kpi_monthly", "valueField": "achieve_rate", "style": {"agg": "avg", "max": 100, "unit": "%"}}
+    ]
+    r_docx = client.post(f"/api/reports/{rpt['id']}/export", json={"format": "docx", "config": rcfg})
+    assert r_docx.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_docx.content), "r") as zf:
+        assert any(n.startswith("word/media/report_chart_") for n in zf.namelist())
+    r_pdf = client.post(f"/api/reports/{rpt['id']}/export", json={"format": "pdf", "config": rcfg})
+    assert r_pdf.status_code == 200 and r_pdf.content.startswith(b"%PDF-1.4")
+
+
+def test_v44_formulas_rowcolor_hyperlink_hide_and_loopblock(client):
+    """验证 V4.4：=COLOR / =ROWCOLOR / =HYPERLINK、整行预警、隐藏行列、主子表循环块与三层控件透传。"""
+    from backend.services.report_engine import render_report
+
+    cfg = {
+        "datasetCodes": ["region_summary"],
+        "params": [],
+        "sheets": [
+            {
+                "name": "S1",
+                "rows": 5,
+                "cols": 4,
+                "hiddenRows": [0],
+                "hiddenCols": [3],
+                "rowHideRules": [{"col": 1, "operator": "eq", "value": "HIDE_ME"}],
+                "conditionalFormats": [
+                    {"range": "B2:B2", "operator": "eq", "value": "ALARM", "color": "#FFFFFF", "bg": "#DC2626", "wholeRow": True}
+                ],
+                "cells": {
+                    "0,0": {"value": "隐藏说明行", "style": {}},
+                    "1,0": {"value": "区域A", "style": {}},
+                    "1,1": {"value": "ALARM", "style": {}},
+                    "1,2": {"value": "=HYPERLINK('https://example.com/a', '查看详情')", "style": {}},
+                    "1,3": {"value": "隐藏列值", "style": {}},
+                    "2,0": {"value": "区域B", "style": {}},
+                    "2,1": {"value": "=ROWCOLOR('严重', '#991B1B', '#FEE2E2')", "style": {}},
+                    "2,2": {"value": "=COLOR('高亮值', '#1D4ED8', '#DBEAFE')", "style": {}},
+                    "3,0": {"value": "区域C", "style": {}},
+                    "3,1": {"value": "HIDE_ME", "style": {}},
+                },
+                "charts": [
+                    {
+                        "id": "w_front",
+                        "type": "gauge",
+                        "title": "浮层仪表盘",
+                        "layoutMode": "float_front",
+                        "x": 120,
+                        "y": 60,
+                        "w": 320,
+                        "height": 180,
+                        "datasetCode": "kpi_monthly",
+                        "valueField": "achieve_rate",
+                    }
+                ],
+            },
+            {
+                "name": "LoopSheet",
+                "rows": 3,
+                "cols": 2,
+                "loopBlocks": [{"startRow": 0, "endRow": 1, "datasetCode": "region_summary"}],
+                "merges": [{"r1": 0, "c1": 0, "r2": 0, "c2": 1}],
+                "cells": {
+                    "0,0": {"value": "卡片：#{region_summary.region}", "style": {"bold": True}},
+                    "1,0": {"value": "销售额", "style": {}},
+                    "1,1": {"value": "#{region_summary.total_amount}", "style": {}},
+                },
+            },
+        ],
+    }
+
+    res = render_report(cfg, {})
+    s1 = res["sheets"][0]
+    # 静态隐藏第 0 行 + 动态条件隐藏第 3 行；静态隐藏第 3 列
+    assert 0 in s1["hiddenRows"] and 3 in s1["hiddenRows"]
+    assert 3 in s1["hiddenCols"]
+    # wholeRow 整行预警作用于第 1 行第 0 列
+    assert s1["cells"]["1,0"]["style"]["bg"] == "#DC2626"
+    # =HYPERLINK 解包出 linkUrl 和 display
+    assert s1["cells"]["1,2"]["linkUrl"] == "https://example.com/a"
+    assert s1["cells"]["1,2"]["display"] == "查看详情"
+    # =ROWCOLOR 整行染色作用于第 2 行第 0 列，=COLOR 作用于第 2 行第 2 列
+    assert s1["cells"]["2,0"]["style"]["bg"] == "#FEE2E2"
+    assert s1["cells"]["2,1"]["display"] == "严重"
+    assert s1["cells"]["2,2"]["display"] == "高亮值"
+    assert s1["cells"]["2,2"]["style"]["color"] == "#1D4ED8"
+    # 控件三层排版属性透传
+    assert s1["charts"][0]["layoutMode"] == "float_front"
+    assert s1["charts"][0]["w"] == 320
+
+    # 主子表循环块展开（region_summary 有多行，每条展开 2 行 + 复制区块内合并单元格）
+    s2 = res["sheets"][1]
+    assert s2["rows"] >= 4
+    assert len(s2["merges"]) >= 2
+    assert s2["cells"]["0,0"]["display"].startswith("卡片：")
+
+
+def test_v44_multi_select_date_range_and_api_dictionary(client, monkeypatch):
+    """验证 V4.4：SQL 多选 IN 安全展开、日期范围自动注入与 API 动态数据字典。"""
+    import backend.services.datasource_service as ds_svc
+
+    # 1. 多选 IN 展开 + 日期范围 start|end 自动注入 _start / _end
+    sql, bind = ds_svc.normalize_sql_and_params(
+        "SELECT * FROM sales_records WHERE region IN (:regions) AND order_date BETWEEN :dt_start AND :dt_end",
+        [
+            {"name": "regions", "type": "multi_select", "default": ""},
+            {"name": "dt", "type": "date_range", "default": ""},
+        ],
+        {"regions": ["华东", "华南"], "dt": "2026-01-01|2026-12-31"},
+    )
+    assert ":regions__0" in sql and ":regions__1" in sql
+    assert bind["regions__0"] == "华东" and bind["regions__1"] == "华南"
+    assert bind["dt_start"] == "2026-01-01" and bind["dt_end"] == "2026-12-31"
+
+    # 2. 创建并解析 API 动态数据字典（Mock httpx）
+    class _FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": [{"code": "A", "name": "甲级"}, {"code": "B", "name": "乙级"}]}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            return _FakeResp()
+
+    monkeypatch.setattr(ds_svc.httpx, "Client", _FakeClient)
+    crt = client.post(
+        "/api/dictionaries",
+        json={
+            "name": "API等级字典",
+            "code": "api_grade_dict",
+            "type": "api",
+            "sql_text": '{"url":"https://mock.local/dict","dataPath":"data","valueField":"code","labelField":"name"}',
+        },
+    )
+    assert crt.status_code == 200
+    resolved = ds_svc.resolve_dictionary("api_grade_dict")
+    assert resolved["map"]["A"]["label"] == "甲级"
+    assert resolved["map"]["B"]["label"] == "乙级"
+
+
+def test_v45_report_cell_embedded_chart_rowmap_first_subtotal_and_doc_word_layout(client):
+    """验证报表单元格内嵌控件行映射、首组小计零翻倍、及文档嵌入报表/控件类 Word 6 种环绕布局透传。"""
+    from backend.services.report_engine import render_report
+    from backend.services.document_engine import render_document
+
+    # 1. 报表：第 1 行分组展开 + 第 3 行 C4:D5 合并单元格内嵌柱状图
+    rpt_cfg = {
+        "datasetCodes": ["equip_metrics"],
+        "params": [],
+        "sheets": [
+            {
+                "name": "CellEmbed",
+                "rows": 7,
+                "cols": 5,
+                "groupSubtotal": {"enabled": True, "label": "小计", "labelCol": 1, "aggregations": {"2": "sum"}},
+                "merges": [{"r1": 3, "c1": 2, "r2": 4, "c2": 3}],
+                "cells": {
+                    "0,0": {"value": "站点", "style": {"bold": True}},
+                    "0,1": {"value": "设备", "style": {"bold": True}},
+                    "0,2": {"value": "负荷", "style": {"bold": True}},
+                    "1,0": {"value": "#{equip_metrics.group(station)}", "style": {}},
+                    "1,1": {"value": "#{equip_metrics.device_code}", "style": {}},
+                    "1,2": {"value": "#{equip_metrics.load_kw}", "style": {}},
+                    "2,0": {"value": "总计", "style": {"bold": True}},
+                    "2,2": {"value": "=SUM(C2:C2)", "style": {"bold": True}},
+                },
+                "charts": [
+                    {
+                        "id": "emb_c4",
+                        "type": "bar",
+                        "title": "单元格内嵌柱状图",
+                        "layoutMode": "inline",
+                        "cellRow": 3,
+                        "cellCol": 2,
+                        "datasetCode": "region_summary",
+                        "xField": "region",
+                        "yField": "total_amount",
+                    }
+                ],
+            }
+        ],
+    }
+    rr = render_report(rpt_cfg, {})
+    s = rr["sheets"][0]
+    # 数据展开超过 1 行，原来在 cellRow=3 的内嵌控件应自动顺移到 renderedRow > 3
+    ch0 = s["charts"][0]
+    assert ch0["cellRow"] == 3 and ch0["cellCol"] == 2
+    assert ch0["renderedRow"] > 3 and ch0["renderedCol"] == 2
+    # 校验首个分组小计不等于总计的两倍（彻底根治首组小计被 _rewrite_formula_rows 二次重写 Bug）
+    sub_rows = s["subtotalRows"]
+    assert len(sub_rows) >= 2
+    first_sub_val = float(s["cells"][f"{sub_rows[0]},2"]["raw"])
+    total_row = sub_rows[-1] + 1
+    total_val = float(s["cells"][f"{total_row},2"]["raw"])
+    assert 0 < first_sub_val < total_val
+
+    # 2. 文档：嵌入报表 + 可视化控件透传 Word 环绕布局字段
+    rpts = client.get("/api/reports").json()
+    doc_cfg = {
+        "mode": "blocks",
+        "params": [],
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "文字环绕测试段落"},
+            {
+                "id": "ch1",
+                "type": "chart",
+                "chartType": "pie",
+                "title": "左环绕环形图",
+                "datasetCode": "region_summary",
+                "xField": "region",
+                "yField": "total_amount",
+                "layoutMode": "wrap_left",
+                "align": "left",
+                "w": 340,
+                "height": 210,
+            },
+            {
+                "id": "rp1",
+                "type": "report",
+                "reportId": rpts[0]["id"],
+                "reportCode": rpts[0]["code"],
+                "title": "右环绕嵌入报表",
+                "layoutMode": "wrap_right",
+                "align": "right",
+                "w": 360,
+                "height": 220,
+            },
+        ],
+    }
+    doc_res = render_document(doc_cfg, {})
+    ch_out = [b for b in doc_res["blocks"] if b["type"] == "chart"][0]
+    rp_out = [b for b in doc_res["blocks"] if b.get("isReport")][0]
+    assert ch_out["layoutMode"] == "wrap_left" and ch_out["w"] == 340
+    assert rp_out["layoutMode"] == "wrap_right" and rp_out["w"] == 360 and rp_out["height"] == 220
+
+
+def test_v46_extended_business_formulas(client):
+    """验证 V4.6 新增的 15 个企业级高频公式函数。"""
+    from backend.services.formula_engine import FormulaEvaluator
+
+    grid = {
+        (0, 0): "华东", (0, 1): 120, (0, 2): "A",
+        (1, 0): "华东", (1, 1): 180, (1, 2): "B",
+        (2, 0): "华南", (2, 1): 150, (2, 2): "A",
+        (3, 0): "2026-11-30", (3, 1): "  Abc-01  ",
+    }
+    ev = FormulaEvaluator(lambda r, c: grid.get((r, c), ""))
+    assert ev.evaluate_formula("=COUNTIFS(A1:A3, '华东', C1:C3, 'A')") == 1
+    assert ev.evaluate_formula("=AVERAGEIF(A1:A3, '华东', B1:B3)") == 150.0
+    assert ev.evaluate_formula("=YOY(125, 100)") == 25.0
+    assert ev.evaluate_formula("=MOM(90, 100)") == -10.0
+    assert ev.evaluate_formula("=RANK(180, B1:B3)") == 1
+    assert ev.evaluate_formula("=RANK(120, B1:B3)") == 3
+    assert ev.evaluate_formula("=YEAR(A4)") == 2026
+    assert ev.evaluate_formula("=MONTH(A4)") == 11
+    assert ev.evaluate_formula("=DAY(A4)") == 30
+    assert ev.evaluate_formula("=UPPER(TRIM(B4))") == "ABC-01"
+    assert ev.evaluate_formula("=LOWER(REPLACE(TRIM(B4), '-', '_'))") == "abc_01"
+    assert ev.evaluate_formula("=MOD(17, 5)") == 2.0
+    assert ev.evaluate_formula("=CEIL(3.1)") == 4
+    assert ev.evaluate_formula("=FLOOR(3.9)") == 3
+
+
+def test_v46_fidelity_exports_hidden_links_charts_and_dict_params(client):
+    """验证 V4.6：字典参数 {value,label}、高保真 Excel/CSV/HTML/DOCX 导出与文档 HTML 文字环绕导出。"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import (
+        export_report_to_xlsx,
+        export_report_to_csv,
+        export_report_to_html,
+        export_report_to_docx,
+    )
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_html
+
+    # 1. 创建字典并验证参数返回 {value, label}
+    client.post(
+        "/api/dictionaries",
+        json={
+            "name": "状态字典V46",
+            "code": "status_v46",
+            "type": "static",
+            "items": [{"value": "1", "label": "运行中"}, {"value": "0", "label": "停机"}],
+        },
+    )
+    rpt_cfg = {
+        "datasetCodes": ["region_summary"],
+        "params": [{"name": "st", "label": "状态", "type": "select", "dictCode": "status_v46"}],
+        "printConfig": {"paper": "A4", "orientation": "landscape", "fitToWidth": True},
+        "sheets": [
+            {
+                "name": "Fidelity",
+                "rows": 5,
+                "cols": 4,
+                "hiddenRows": [1],
+                "hiddenCols": [3],
+                "pageBreakRows": [2],
+                "repeatHeaderRows": 1,
+                "merges": [{"r1": 0, "c1": 0, "r2": 0, "c2": 2}],
+                "cells": {
+                    "0,0": {"value": "高保真财务总表", "style": {"bold": True, "bg": "#1E3A8A", "color": "#FFFFFF", "align": "center"}},
+                    "1,0": {"value": "隐藏备注行", "style": {}},
+                    "2,0": {"value": "华东大区", "style": {"border": True, "borderBottom": "double", "underline": True}},
+                    "2,1": {"value": "=HYPERLINK('https://example.com/east', '明细链接')", "style": {"border": True}},
+                    "2,2": {"value": "项目\\金额", "style": {"diagonal": True, "border": True}},
+                    "2,3": {"value": "隐藏列敏感值", "style": {}},
+                },
+                "charts": [
+                    {
+                        "id": "c_v46",
+                        "type": "bar",
+                        "title": "区域柱图",
+                        "layoutMode": "inline",
+                        "cellRow": 3,
+                        "cellCol": 0,
+                        "datasetCode": "region_summary",
+                        "xField": "region",
+                        "yField": "total_amount",
+                    }
+                ],
+            }
+        ],
+    }
+    rd = render_report(rpt_cfg, {})
+    opts = rd["params"][0]["options"]
+    assert any(isinstance(o, dict) and o["value"] == "1" and o["label"] == "运行中" for o in opts)
+
+    # 2. Excel 导出验证：隐藏行列 + 原生超链接 + 重复表头 + 分页符 + 内嵌图表 PNG
+    xlsx_bytes = export_report_to_xlsx(rd, mode="styled")
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws.row_dimensions[2].hidden is True
+    assert ws.column_dimensions["D"].hidden is True
+    assert ws["B3"].hyperlink is not None and ws["B3"].hyperlink.target == "https://example.com/east"
+    assert ws["A3"].border.bottom.style == "double"
+    assert ws.print_title_rows is not None
+    assert len(ws.row_breaks.brk) >= 1
+    assert len(ws._charts) >= 1
+
+    # 3. CSV 与 HTML 导出均过滤隐藏行/列，且 HTML 还原外链、双底线、分页与 Base64 图表
+    csv_txt = export_report_to_csv(rd).decode("utf-8")
+    assert "隐藏备注行" not in csv_txt and "隐藏列敏感值" not in csv_txt
+    html_txt = export_report_to_html(rd, title="Fidelity").decode("utf-8")
+    assert "隐藏备注行" not in html_txt and "隐藏列敏感值" not in html_txt
+    assert 'href="https://example.com/east"' in html_txt
+    assert "border-bottom:3px double" in html_txt
+    assert "page-break-after:always" in html_txt
+    assert "data:image/png;base64," in html_txt
+
+    # 4. 报表导出 DOCX 保留原表合并单元格 gridSpan 与背景色 shd
+    docx_bytes = export_report_to_docx(rd, title="Fidelity")
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+        dxml = zf.read("word/document.xml").decode("utf-8")
+        assert "gridSpan" in dxml and "1E3A8A" in dxml
+
+    # 5. 文档 HTML 导出还原左/右文字环绕与自定义宽度
+    doc_rd = render_document({
+        "mode": "blocks",
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "环绕正文段落", "bold": True, "underline": True},
+            {"id": "c1", "type": "chart", "chartType": "bar", "title": "左环绕图", "datasetCode": "region_summary", "xField": "region", "yField": "total_amount", "layoutMode": "wrap_left", "w": 320, "height": 180},
+        ],
+    }, {})
+    d_html = export_document_to_html(doc_rd, title="WrapDoc").decode("utf-8")
+    assert "float:left;width:320px" in d_html and "font-weight:700" in d_html
+
+
+def test_v47_doc_rich_html_eval_and_clean_default(client):
+    """验证 V4.7：新建文档无旧双模式引导文案、段内行内富文本动态求值与 XSS 安全过滤、HTML 导出还原局部样式。"""
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_html
+
+    # 1. 新建空白文档：默认无旧“切换到 Word/WPS 原模板模式”引导文案，且包含干净可编辑正文段落
+    crt = client.post("/api/documents", json={"name": "V47连续编辑测试", "code": "doc_v47_clean"})
+    assert crt.status_code == 200
+    doc_data = crt.json()
+    blocks = (doc_data.get("config") or {}).get("blocks") or []
+    assert len(blocks) >= 2
+    all_text = " ".join(str(b.get("text", "")) for b in blocks)
+    assert "原模板模式" not in all_text
+    assert any(b.get("type") == "paragraph" and b.get("text") == "" for b in blocks)
+
+    # 2. 段内行内富文本 html 求值：保留 <b>/<span> 局部样式，动态替换 #{_today}，剥离 <script> 与 onclick
+    rd = render_document({
+        "mode": "blocks",
+        "blocks": [
+            {
+                "id": "p_rich",
+                "type": "paragraph",
+                "text": "日期 #{_today}，重点结论",
+                "html": '日期 <b>#{_today}</b>，<span style="color:#DC2626" onclick="alert(1)">重点结论</span><script>evil()</script>',
+            }
+        ],
+    }, {})
+    p_blk = rd["blocks"][0]
+    assert "<b>" in p_blk["html"] and "重点结论" in p_blk["html"]
+    assert "#{_today}" not in p_blk["html"]
+    assert "<script>" not in p_blk["html"] and "onclick" not in p_blk["html"]
+
+    # 3. HTML 导出保留段内局部加粗与标红，且安全放行 https 超链接并剥离 javascript: 链接
+    out_html = export_document_to_html(rd, title="RichDoc").decode("utf-8")
+    assert "<b>" in out_html and 'style="color:#DC2626"' in out_html
+    assert "<script>" not in out_html
+
+    rd_link = render_document({
+        "mode": "blocks",
+        "blocks": [
+            {
+                "id": "p_link",
+                "type": "paragraph",
+                "text": "官网与恶意链接",
+                "html": '<a href="https://example.com/doc">查看官网</a> 与 <a href="javascript:alert(1)">危险</a>',
+            }
+        ],
+    }, {})
+    link_html = rd_link["blocks"][0]["html"]
+    assert 'href="https://example.com/doc"' in link_html and 'rel="noopener"' in link_html
+    assert "javascript:" not in link_html
+
+
+def test_v48_doc_page_setup_header_footer_and_exports(client):
+    """验证 V4.8：类 Word 页面设置（纸型/四边距/分栏/首页不同/边框）及三栏页眉页脚显示与隐藏在 DOCX/HTML/PDF 全面还原。"""
+    import io
+    import zipfile
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import (
+        export_document_to_docx,
+        export_document_to_html,
+        export_document_to_pdf,
+    )
+
+    cfg = {
+        "mode": "blocks",
+        "page": {
+            "paper": "Custom",
+            "orientation": "portrait",
+            "customWidthMm": 180,
+            "customHeightMm": 260,
+            "marginTopMm": 22,
+            "marginBottomMm": 20,
+            "marginLeftMm": 25,
+            "marginRightMm": 15,
+            "headerDistanceMm": 10,
+            "footerDistanceMm": 10,
+            "showHeader": True,
+            "showFooter": True,
+            "headerLeft": "Report 内部报告",
+            "headerCenter": "",
+            "headerRight": "日期 #{_today}",
+            "headerBorder": True,
+            "footerLeft": "机密",
+            "footerCenter": "第 &P 页 / 共 &N 页",
+            "footerRight": "V4.8",
+            "footerBorder": True,
+            "differentFirstPage": True,
+            "pageNumberStart": 3,
+            "columns": 2,
+            "pageBg": "#FFFDF7",
+            "showPageBorder": True,
+            "watermarkText": "INTERNAL",
+        },
+        "blocks": [
+            {"id": "h1", "type": "heading", "level": 1, "text": "页面设置验证文档"},
+            {"id": "p1", "type": "paragraph", "text": "正文内容验证自定义纸型、独立四边距与三栏页眉页脚。"},
+        ],
+    }
+
+    rd = render_document(cfg, {})
+    pg = rd["page"]
+    assert pg["paper"] == "Custom" and pg["marginLeftMm"] == 25 and pg["marginRightMm"] == 15
+    assert pg["headerLeft"] == "Report 内部报告"
+    assert "#{_today}" not in pg["headerRight"] and len(pg["headerRight"]) >= 10
+    assert pg["differentFirstPage"] is True and pg["columns"] == 2
+
+    # 1. DOCX 验证：自定义尺寸、首页不同 titlePg、起始页码、两栏、页面边框、三栏页眉与动态 PAGE/NUMPAGES 域
+    docx_bytes = export_document_to_docx(cfg, rd, title="PageSetupDoc")
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+        names = set(zf.namelist())
+        assert {"word/header1.xml", "word/footer1.xml", "word/headerFirst.xml", "word/footerFirst.xml"}.issubset(names)
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+        assert "<w:titlePg" in doc_xml
+        assert 'w:num="2"' in doc_xml
+        assert 'w:start="3"' in doc_xml
+        assert "<w:pgBorders" in doc_xml
+        hdr_xml = zf.read("word/header1.xml").decode("utf-8")
+        assert "Report 内部报告" in hdr_xml and "<w:tbl>" in hdr_xml
+        ftr_xml = zf.read("word/footer1.xml").decode("utf-8")
+        assert "PAGE" in ftr_xml and "NUMPAGES" in ftr_xml and "机密" in ftr_xml
+
+    # 2. HTML 导出验证：独立四边距、自定义尺寸、两栏、背景色与起始页码
+    out_html = export_document_to_html(rd, title="PageSetupDoc").decode("utf-8")
+    assert "size: 180.0mm 260.0mm" in out_html
+    assert "margin: 22mm 15mm 20mm 25mm" in out_html
+    assert "column-count:2" in out_html
+    assert "#FFFDF7" in out_html
+    assert "第 3 页 / 共 1 页" in out_html
+
+    # 3. PDF 导出验证：合法 PDF 字节流且 MediaBox 映射自定义纸型
+    pdf_bytes = export_document_to_pdf(rd, title="PageSetupDoc")
+    assert pdf_bytes.startswith(b"%PDF-1.4")
+    assert b"/MediaBox [0 0 510.24 737.01]" in pdf_bytes
+
+    # 4. 隐藏页眉/页脚开关验证：DOCX 不包含 header1/footer1，HTML 不输出 hdr/ftr 区块
+    cfg_hidden = {**cfg, "page": {**cfg["page"], "showHeader": False, "showFooter": False, "differentFirstPage": False}}
+    rd_h = render_document(cfg_hidden, {})
+    docx_h = export_document_to_docx(cfg_hidden, rd_h, title="HiddenHF")
+    with zipfile.ZipFile(io.BytesIO(docx_h), "r") as zf:
+        assert "word/header1.xml" not in zf.namelist()
+        assert "word/footer1.xml" not in zf.namelist()
+    html_h = export_document_to_html(rd_h, title="HiddenHF").decode("utf-8")
+    assert '<div class="hdr"' not in html_h and '<div class="ftr"' not in html_h
+
+
+def test_v50_doc_pasted_static_table_and_inline_image_export(client):
+    """验证 V5.0：从外部/报表粘贴的静态富文本表格 (staticGrid + 合并 + 样式 + 符号公式) 与截图图片在预览/DOCX/HTML/PDF 完整还原。"""
+    import base64
+    import io
+    import zipfile
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import (
+        export_document_to_docx,
+        export_document_to_html,
+        export_document_to_pdf,
+        render_chart_png,
+    )
+
+    sample_png = render_chart_png({"chartType": "bar", "labels": ["A"], "values": [10]}, width=120, height=80)
+    data_url = "data:image/png;base64," + base64.b64encode(sample_png).decode("ascii")
+
+    cfg = {
+        "mode": "blocks",
+        "blocks": [
+            {
+                "id": "tbl_paste",
+                "type": "table",
+                "title": "粘贴对比表",
+                "datasetCode": "",
+                "columns": ["指标", "数值"],
+                "staticGrid": {
+                    "rows": 2,
+                    "cols": 2,
+                    "merges": [{"r1": 0, "c1": 0, "r2": 0, "c2": 1}],
+                    "cells": {
+                        "0,0": {"display": "汇总表 · #{_today}", "style": {"bg": "#1E3A8A", "color": "#FFFFFF", "bold": True, "align": "center"}},
+                        "1,0": {"display": "温度 ±0.5℃", "style": {"border": True}},
+                        "1,1": {"display": "≥ 98.5%", "style": {"color": "#15803D", "bold": True}},
+                    },
+                },
+            },
+            {
+                "id": "img_paste",
+                "type": "chart",
+                "chartType": "image",
+                "title": "截图对象",
+                "style": {"url": data_url},
+                "height": 120,
+            },
+        ],
+    }
+
+    rd = render_document(cfg, {})
+    tbl_blk = rd["blocks"][0]
+    assert tbl_blk["type"] == "table" and tbl_blk["isStatic"] is True
+    assert "#{_today}" not in tbl_blk["reportGrid"]["cells"]["0,0"]["display"]
+    assert tbl_blk["reportGrid"]["cells"]["1,0"]["display"] == "温度 ±0.5℃"
+    assert len(tbl_blk["reportGrid"]["merges"]) == 1
+
+    # 1. HTML 导出保留合并单元格 colspan、背景色、符号与 data:image 原图
+    out_html = export_document_to_html(rd, title="PasteRich").decode("utf-8")
+    assert 'colspan="2"' in out_html and "#1E3A8A" in out_html and "温度 ±0.5℃" in out_html
+    assert 'src="data:image/png;base64,' in out_html
+
+    # 2. DOCX 导出保留 gridSpan、底色 shd 与原始截图 PNG 字节
+    docx_bytes = export_document_to_docx(cfg, rd, title="PasteRich")
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+        dxml = zf.read("word/document.xml").decode("utf-8")
+        assert "gridSpan" in dxml and "1E3A8A" in dxml and "温度 ±0.5℃" in dxml
+        media_pngs = [n for n in zf.namelist() if n.startswith("word/media/") and n.endswith(".png")]
+        assert media_pngs and zf.read(media_pngs[0]) == sample_png
+
+    # 3. PDF 导出正常输出
+    pdf_bytes = export_document_to_pdf(rd, title="PasteRich")
+    assert pdf_bytes.startswith(b"%PDF-1.4")
+
+
+def test_v52_report_fixes_and_doc_rich_docx_pdf_exports():
+    """验证 V5.2：报表 number0/date/wrap/四边边框/DataBar/IconSet 及文档有序列表递增、DOCX段内局部富文本+超链接+水印+底色与PDF页面边框+合并表。"""
+    import io
+    import zipfile
+    import openpyxl
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_html, export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import (
+        export_document_to_docx,
+        export_document_to_html,
+        export_document_to_pdf,
+    )
+
+    # 1. 报表：number0 / number1 / date / wrap / 四边边框 / dataBar / iconSet / repeatHeaderRows
+    rpt_cfg = {
+        "datasetCodes": [],
+        "params": [],
+        "printConfig": {
+            "paper": "A4",
+            "orientation": "landscape",
+            "fitToWidth": True,
+            "headerText": "财务页眉",
+            "footerText": "第 &P 页",
+            "watermarkText": "机密水印",
+        },
+        "sheets": [
+            {
+                "name": "V52Check",
+                "rows": 4,
+                "cols": 4,
+                "repeatHeaderRows": 1,
+                "cells": {
+                    "0,0": {"value": "指标", "style": {"bold": True, "borderTop": "thick", "borderBottom": "double", "wrap": False}},
+                    "0,1": {"value": "整数", "style": {"bold": True}},
+                    "0,2": {"value": "日期", "style": {"bold": True}},
+                    "0,3": {"value": "增速", "style": {"bold": True}},
+                    "1,0": {"value": "A", "style": {"wrap": True}},
+                    "1,1": {"value": 12345.6, "style": {"format": "number0", "dataBar": True}},
+                    "1,2": {"value": "2026/05/08 10:20:00", "style": {"format": "date"}},
+                    "1,3": {"value": 18.5, "style": {"format": "number1", "iconSet": True}},
+                    "2,0": {"value": "B", "style": {}},
+                    "2,1": {"value": 6789.2, "style": {"format": "number0", "dataBar": True}},
+                    "2,2": {"value": "2026-06-01", "style": {"format": "date"}},
+                    "2,3": {"value": -5.2, "style": {"format": "number1", "iconSet": True}},
+                },
+            }
+        ],
+    }
+    rr = render_report(rpt_cfg, {})
+    s0 = rr["sheets"][0]
+    assert s0["cells"]["1,1"]["display"] == "12,346"
+    assert s0["cells"]["1,2"]["display"] == "2026-05-08"
+    assert s0["cells"]["1,3"]["display"] == "18.5"
+    assert s0["repeatHeaderRows"] == 1
+
+    xlsx_bytes = export_report_to_xlsx(rr, mode="styled")
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb["V52Check"]
+    assert ws["B2"].number_format == "#,##0"
+    assert ws["C2"].number_format == "yyyy-mm-dd"
+    assert ws["A2"].alignment.wrap_text is True
+    assert not ws["A1"].alignment.wrap_text
+    assert ws["A1"].border.bottom.style == "double"
+    assert ws["A1"].border.top.style == "medium"
+    assert len(ws.conditional_formatting) >= 1
+    assert "▲" in ws["D2"].number_format or "▼" in ws["D3"].number_format
+
+    rpt_html = export_report_to_html(rr).decode("utf-8")
+    assert "white-space:pre-wrap" in rpt_html and "white-space:nowrap" in rpt_html
+    assert "border-top:2px solid" in rpt_html and "财务页眉" in rpt_html and "机密水印" in rpt_html
+
+    # 2. 文档：连续有序列表递增 + 段内局部富文本(颜色/上标/超链接) + 首行缩进 + 纸张底色 + 水印 + 页面边框 + 合并网格表
+    doc_cfg = {
+        "mode": "blocks",
+        "page": {
+            "paper": "A4",
+            "orientation": "portrait",
+            "pageBg": "#FFFBEB",
+            "showPageBorder": True,
+            "watermarkText": "V52绝密水印",
+            "showHeader": True,
+            "showFooter": True,
+        },
+        "blocks": [
+            {
+                "id": "p_rich",
+                "type": "paragraph",
+                "text": "结论：温度达标 H2O 详见官网",
+                "html": '结论：<span style="color:#DC2626"><b>温度达标</b></span> H<sub>2</sub>O <a href="https://example.com">详见官网</a>',
+                "firstLineIndent": 2,
+                "spaceBefore": 6,
+                "spaceAfter": 12,
+            },
+            {"id": "ol_1", "type": "paragraph", "listType": "ol", "text": "第一项"},
+            {"id": "ol_2", "type": "paragraph", "listType": "ol", "text": "第二项"},
+            {"id": "ol_3", "type": "paragraph", "listType": "ol", "text": "第三项"},
+            {
+                "id": "t_grid",
+                "type": "table",
+                "title": "合并表PDF校验",
+                "staticGrid": {
+                    "rows": 2,
+                    "cols": 2,
+                    "merges": [{"r1": 0, "c1": 0, "r2": 0, "c2": 1}],
+                    "cells": {
+                        "0,0": {"display": "合并标题", "style": {"bg": "#1E3A8A", "color": "#FFFFFF"}},
+                        "1,0": {"display": "左格", "style": {}},
+                        "1,1": {"display": "右格", "style": {}},
+                    },
+                },
+            },
+        ],
+    }
+    rd = render_document(doc_cfg, {})
+    assert rd["blocks"][0]["firstLineIndent"] == 2
+
+    out_html = export_document_to_html(rd, title="V52Doc").decode("utf-8")
+    assert "1. 第一项" in out_html and "2. 第二项" in out_html and "3. 第三项" in out_html
+    assert "text-indent:2.0em" in out_html
+
+    docx_bytes = export_document_to_docx(doc_cfg, rd, title="V52Doc")
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+        dxml = zf.read("word/document.xml").decode("utf-8")
+        rels = zf.read("word/_rels/document.xml.rels").decode("utf-8")
+        sxml = zf.read("word/settings.xml").decode("utf-8")
+        hxml = zf.read("word/header1.xml").decode("utf-8")
+        assert "1. 第一项" in dxml and "2. 第二项" in dxml and "3. 第三项" in dxml
+        assert 'w:val="subscript"' in dxml and "DC2626" in dxml
+        assert "hyperlink" in dxml and "https://example.com" in rels and 'TargetMode="External"' in rels
+        assert 'w:color="FFFBEB"' in dxml and "displayBackgroundShape" in sxml
+        assert "V52绝密水印" in hxml and "firstLine" in dxml
+
+    pdf_bytes = export_document_to_pdf(rd, title="V52Doc")
+    assert pdf_bytes.startswith(b"%PDF-1.4") and len(pdf_bytes) > 1200
+
+
+def test_v53_excel_sheet_template_inspect_and_import(client):
+    """验证 V5.3：从 .xlsx / .xls 预检多工作表并选择指定 Sheet 高保真导入为可二次加工的报表模板（含公式、合并、四边边框、样式、冻结、打印与建表落库）。"""
+    import base64
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    wb = Workbook()
+    ws1 = wb.active
+    ws1.title = "封面说明"
+    ws1["A1"] = "仅作目录"
+
+    ws2 = wb.create_sheet("月度经营模板")
+    ws2.merge_cells("A1:C1")
+    ws2["A1"] = "2026年经营分析报表"
+    ws2["A1"].font = Font(name="Microsoft YaHei", size=14, bold=True, color="FFFFFFFF")
+    ws2["A1"].fill = PatternFill("solid", fgColor="1E3A8A")
+    ws2["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws2["A2"] = "区域"
+    ws2["B2"] = "营收"
+    ws2["C2"] = "占比"
+    ws2["A3"] = "#{region_summary.region}"
+    ws2["B3"] = 12800.5
+    ws2["B3"].number_format = "¥#,##0.00"
+    ws2["B3"].alignment = Alignment(horizontal="right", vertical="center", wrap_text=True)
+    ws2["C3"] = "=B3/B4"
+    ws2["C3"].number_format = "0.00%"
+    ws2["A4"] = "合计"
+    ws2["B4"] = "=SUM(B3:B3)"
+    ws2["B4"].border = Border(
+        top=Side(style="thin", color="334155"),
+        bottom=Side(style="double", color="334155"),
+    )
+    ws2.freeze_panes = "A3"
+    ws2.column_dimensions["A"].width = 20
+    ws2.row_dimensions[1].height = 30
+    ws2.page_setup.orientation = ws2.ORIENTATION_LANDSCAPE
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    # 1. 预检返回全部 Sheet 清单与预览
+    resp_ins = client.post("/api/reports/excel-template/inspect", json={"filename": "经营模板.xlsx", "content_base64": b64})
+    assert resp_ins.status_code == 200
+    ins_data = resp_ins.json()
+    assert ins_data["format"] == "xlsx"
+    assert [s["name"] for s in ins_data["sheets"]] == ["封面说明", "月度经营模板"]
+    assert ins_data["sheets"][1]["merges"] == 1
+
+    # 2. 仅选择「月度经营模板」导入，校验原始公式、合并单元格、样式、四边边框、冻结与列宽
+    resp_imp = client.post(
+        "/api/reports/excel-template/import",
+        json={"filename": "经营模板.xlsx", "content_base64": b64, "sheet_names": ["月度经营模板"], "create_new": True},
+    )
+    assert resp_imp.status_code == 200
+    imp_data = resp_imp.json()
+    sh = imp_data["sheet"]
+    assert sh["name"] == "月度经营模板"
+    assert sh["merges"] == [{"r1": 0, "c1": 0, "r2": 0, "c2": 2}]
+    assert sh["cells"]["0,0"]["style"]["bg"] == "#1E3A8A"
+    assert sh["cells"]["0,0"]["style"]["bold"] is True
+    assert sh["cells"]["2,0"]["value"] == "#{region_summary.region}"
+    assert sh["cells"]["2,1"]["style"]["format"] == "currency"
+    assert sh["cells"]["2,1"]["style"]["wrap"] is True
+    assert sh["cells"]["2,2"]["value"] == "=B3/B4"
+    assert sh["cells"]["2,2"]["style"]["format"] == "percent"
+    assert sh["cells"]["3,1"]["value"] == "=SUM(B3:B3)"
+    assert sh["cells"]["3,1"]["style"]["borderBottom"] == "double"
+    assert sh["freeze"] == {"row": 2, "col": 0}
+    assert int(sh["colWidths"]["0"]) >= 120
+    assert imp_data["printConfig"]["orientation"] == "landscape"
+    assert imp_data["report"]["id"] > 0
+
+    # 3. 兼容 HTML <table> 伪装 .xls 导入（保留 colspan 合并与公式）
+    xls_html = '<html><body><table><tr><th colspan="2">汇总表</th></tr><tr><td>华东</td><td x:fmla="=SUM(B2:B2)">100</td></tr></table></body></html>'.encode("utf-8")
+    b64_xls = base64.b64encode(xls_html).decode("ascii")
+    r_xls = client.post("/api/reports/excel-template/import", json={"filename": "legacy.xls", "content_base64": b64_xls})
+    assert r_xls.status_code == 200
+    sh_xls = r_xls.json()["sheet"]
+    assert sh_xls["merges"] == [{"r1": 0, "c1": 0, "r2": 0, "c2": 1}]
+    assert sh_xls["cells"]["1,1"]["value"] == "=SUM(B2:B2)"
+
+
+
+def test_v54_v55_cross_sheet_formulas_doc_shapes_and_exports(client):
+    """验证 V5.4+V5.5：跨 Sheet 公式、8 个新函数、自定义格式、XLSX 批注/tabColor/printArea/缩进旋转、跨空行合并保留，以及文档文本框/形状/多级编号/奇偶页眉脚三端导出。"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.formula_engine import FormulaEvaluator
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx, export_report_to_html, _report_to_doc_rendered
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import (
+        export_document_to_docx,
+        export_document_to_html,
+        export_document_to_pdf,
+    )
+
+    # 1. 8 个新增 Excel 高频函数（INDEX / MATCH / XLOOKUP / TEXT / SUBTOTAL / DATEDIF / SUMPRODUCT / IFNA）
+    grid = {
+        (0, 0): "华东", (0, 1): 120, (0, 2): 2,
+        (1, 0): "华南", (1, 1): 180, (1, 2): 3,
+        (2, 0): "华北", (2, 1): 150, (2, 2): 4,
+    }
+    ev = FormulaEvaluator(lambda r, c: grid.get((r, c), ""))
+    assert ev.evaluate_formula("=MATCH('华南', A1:A3, 0)") == 2
+    assert ev.evaluate_formula("=INDEX(B1:B3, MATCH('华南', A1:A3, 0))") == 180
+    assert ev.evaluate_formula("=XLOOKUP('华北', A1:A3, B1:B3, '无')") == 150
+    assert ev.evaluate_formula("=XLOOKUP('西北', A1:A3, B1:B3, '未命中')") == "未命中"
+    assert ev.evaluate_formula("=IFNA(MATCH('西北', A1:A3, 0), 0)") == 0
+    assert ev.evaluate_formula('=TEXT(12.345, "0.0\\"万元\\"")') == "12.3万元"
+    assert ev.evaluate_formula("=SUBTOTAL(9, B1:B3)") == 450.0
+    assert ev.evaluate_formula("=SUMPRODUCT(B1:B3, C1:C3)") == 1380.0
+    assert ev.evaluate_formula("=DATEDIF('2025-01-15', '2026-03-20', 'M')") == 14
+
+    # 2. 多 Sheet 跨表引用 + 自定义数字格式 + 批注/tabColor/printArea/缩进旋转 + 跨空行合并单元格
+    rpt_cfg = {
+        "datasetCodes": [],
+        "params": [],
+        "sheets": [
+            {
+                "name": "汇总表",
+                "tabColor": "#2563EB",
+                "printArea": "A1:C5",
+                "rows": 5,
+                "cols": 3,
+                "merges": [{"r1": 0, "c1": 0, "r2": 2, "c2": 0}],
+                "cells": {
+                    "0,0": {"value": "总览", "comment": "汇总各区业绩", "style": {"bold": True, "indent": 2, "textRotate": "vertical"}},
+                    "0,1": {"value": "=SUM('月度明细'!B1:B3)", "style": {"format": '0.0"万元"'}},
+                    "0,2": {"value": "=XLOOKUP('华南', '月度明细'!A1:A3, '月度明细'!B1:B3, 0)", "style": {}},
+                    "2,1": {"value": "尾行数据", "style": {}},
+                },
+            },
+            {
+                "name": "月度明细",
+                "rows": 4,
+                "cols": 2,
+                "cells": {
+                    "0,0": {"value": "华东", "style": {}}, "0,1": {"value": 12.5, "style": {}},
+                    "1,0": {"value": "华南", "style": {}}, "1,1": {"value": 18.5, "style": {}},
+                    "2,0": {"value": "华北", "style": {}}, "2,1": {"value": 9.0, "style": {}},
+                },
+            },
+        ],
+    }
+    rd_rpt = render_report(rpt_cfg, {})
+    s0 = rd_rpt["sheets"][0]
+    assert s0["cells"]["0,1"]["raw"] == 40.0
+    assert s0["cells"]["0,1"]["display"] == "40.0万元"
+    assert s0["cells"]["0,2"]["raw"] == 18.5
+    assert s0["cells"]["0,0"]["comment"] == "汇总各区业绩"
+    assert s0["tabColor"] == "#2563EB" and s0["printArea"] == "A1:C5"
+
+    # 验证跨空行合并单元格在 _report_to_doc_rendered 中不丢失（第 1 行为空，第 0..2 行有合并）
+    doc_from_rpt = _report_to_doc_rendered(rd_rpt, "跨空行合并测试")
+    tbl_blk = [b for b in doc_from_rpt["blocks"] if b["type"] == "table"][0]
+    assert {"r1": 0, "c1": 0, "r2": 2, "c2": 0} in tbl_blk["reportGrid"]["merges"]
+
+    # 验证 XLSX 导出：批注、tabColor、printArea、缩进、竖排旋转、自定义格式
+    xlsx_b = export_report_to_xlsx(rd_rpt, mode="styled")
+    wb = load_workbook(io.BytesIO(xlsx_b))
+    ws = wb["汇总表"]
+    assert ws.sheet_properties.tabColor.rgb.endswith("2563EB")
+    assert ws.print_area is not None and "$A$1" in str(ws.print_area) and "$C$5" in str(ws.print_area)
+    assert ws["A1"].comment is not None and "汇总各区业绩" in ws["A1"].comment.text
+    assert ws["A1"].alignment.indent == 2 and ws["A1"].alignment.text_rotation == 255
+    assert ws["B1"].number_format == '0.0"万元"'
+
+    # 验证 HTML 导出还原批注 title、缩进与竖排
+    html_r = export_report_to_html(rd_rpt, title="V55Rpt").decode("utf-8")
+    assert 'title="汇总各区业绩"' in html_r and "writing-mode:vertical-rl" in html_r
+
+    # 3. 文档引擎与 DOCX / HTML / PDF 三端导出：文本框、矢量形状、多级编号、悬挂缩进、字距、奇偶页眉脚、分节符、自动图注
+    doc_cfg = {
+        "mode": "blocks",
+        "page": {
+            "paper": "A4",
+            "orientation": "portrait",
+            "showHeader": True,
+            "showFooter": True,
+            "headerLeft": "奇数页左",
+            "headerRight": "奇数页右",
+            "footerCenter": "第 &P 页 / 共 &N 页",
+            "differentOddEven": True,
+            "evenHeaderLeft": "偶数页专用页眉",
+            "evenFooterCenter": "偶数页专用页脚 &P",
+        },
+        "blocks": [
+            {"id": "p_ml1", "type": "paragraph", "text": "一级条目", "listType": "ml", "indent": 0, "hangingIndent": 2, "letterSpacing": 1.5},
+            {"id": "p_ml2", "type": "paragraph", "text": "二级条目", "listType": "ml", "indent": 1},
+            {"id": "tb1", "type": "textbox", "text": "独立文本框内容 #{_year}", "w": 320, "height": 80, "bg": "#FEF3C7", "borderColor": "#D97706"},
+            {"id": "sh1", "type": "shape", "shapeType": "arrow_right", "text": "审批流程", "w": 240, "height": 70, "bg": "#EFF6FF", "borderColor": "#2563EB"},
+            {"id": "sb1", "type": "section_break", "orientation": "landscape"},
+            {"id": "ch1", "type": "chart", "chartType": "bar", "title": "营收图", "datasetCode": "region_summary", "xField": "region", "yField": "total_amount", "autoCaption": True, "rotate": 0},
+        ],
+    }
+    doc_rd = render_document(doc_cfg, {})
+    assert doc_rd["page"]["differentOddEven"] is True
+    assert any(b["type"] == "textbox" and "独立文本框内容" in b["text"] for b in doc_rd["blocks"])
+    assert any(b["type"] == "shape" and b["shapeType"] == "arrow_right" for b in doc_rd["blocks"])
+    assert any(b["type"] == "section_break" for b in doc_rd["blocks"])
+
+    doc_html = export_document_to_html(doc_rd, title="V54Doc").decode("utf-8")
+    assert "1. 一级条目" in doc_html and "1.1. 二级条目" in doc_html
+    assert "letter-spacing:1.5px" in doc_html and "独立文本框内容" in doc_html
+    assert "<polygon" in doc_html and "审批流程" in doc_html and "图 1 · 营收图" in doc_html
+
+    doc_docx = export_document_to_docx(doc_cfg, doc_rd, title="V54Doc")
+    with zipfile.ZipFile(io.BytesIO(doc_docx), "r") as zf:
+        names = set(zf.namelist())
+        assert "word/headerEven.xml" in names and "word/footerEven.xml" in names
+        assert "evenAndOddHeaders" in zf.read("word/settings.xml").decode("utf-8")
+        assert "偶数页专用页眉" in zf.read("word/headerEven.xml").decode("utf-8")
+        dxml = zf.read("word/document.xml").decode("utf-8")
+        assert "1. 一级条目" in dxml and "1.1. 二级条目" in dxml
+        assert "w:hanging=" in dxml and "独立文本框内容" in dxml and "审批流程" in dxml
+
+    doc_pdf = export_document_to_pdf(doc_rd, title="V54Doc")
+    assert doc_pdf.startswith(b"%PDF-1.4") and len(doc_pdf) > 1500
+
+
+def test_v56_v57_docx_rich_import_sections_comments_and_excel_roundtrip_formulas():
+    """验证 V5.6 + V5.7：DOCX 高保真导入(样式/合并表格/图片/页面信息)、DOCX 原生分节与批注、PDF 分节独立 MediaBox、16 新公式+通配符+命名区域、XLSX 导出→再导入无损闭环。"""
+    import io
+    import zipfile
+    from backend.services.document_engine import inspect_docx_template, docx_meta_to_blocks, render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html, export_document_to_pdf
+    from backend.services.formula_engine import FormulaEvaluator
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.excel_parser import parse_excel_sheet_to_report_template
+
+    # 1. 文档原生分节(横/纵切换)、原生批注、三线表与表内 cell.html 富文本导出（DOCX / HTML / PDF）
+    tiny_png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    doc_cfg = {
+        "mode": "blocks",
+        "page": {"paper": "A4", "orientation": "portrait", "marginTop": 22, "marginBottom": 22, "marginLeft": 25, "marginRight": 25, "showHeader": True, "headerLeft": "年度分析"},
+        "blocks": [
+            {
+                "id": "p1",
+                "type": "paragraph",
+                "text": "重点结论段落",
+                "bold": True,
+                "color": "#1E3A8A",
+                "align": "center",
+                "comments": [{"author": "审稿人", "text": "请核对第三季度数据", "time": "2026-11-30"}],
+            },
+            {
+                "id": "t1",
+                "type": "table",
+                "title": "三线表测试",
+                "staticGrid": {
+                    "rows": 2,
+                    "cols": 2,
+                    "tblStyle": "three_line",
+                    "colWidths": [40, 60],
+                    "merges": [{"r1": 0, "c1": 0, "r2": 0, "c2": 1}],
+                    "cells": {
+                        "0,0": {"value": "合并标题", "html": "<b>合并</b><span style='color:#DC2626'>标题</span>", "style": {"bold": True, "bg": "#EFF6FF", "align": "center"}},
+                        "1,0": {"value": "指标A", "style": {}},
+                        "1,1": {"value": "98.5%", "style": {"align": "right"}},
+                    },
+                },
+            },
+            {"id": "img1", "type": "chart", "chartType": "image", "title": "内嵌示意图", "style": {"url": tiny_png_b64}, "w": 120, "height": 80},
+            {"id": "sb1", "type": "section_break", "orientation": "landscape"},
+            {"id": "p2", "type": "paragraph", "text": "横向分节后的宽表正文"},
+        ],
+    }
+    doc_rd = render_document(doc_cfg, {})
+    docx_bytes = export_document_to_docx(doc_cfg, doc_rd, title="V56Doc")
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+        names = set(zf.namelist())
+        assert "word/comments.xml" in names
+        cxml = zf.read("word/comments.xml").decode("utf-8")
+        assert "请核对第三季度数据" in cxml
+        dxml = zf.read("word/document.xml").decode("utf-8")
+        assert "commentRangeStart" in dxml and "commentReference" in dxml
+        assert 'w:orient="landscape"' in dxml
+        assert "DC2626" in dxml and "gridSpan" in dxml
+
+    html_out = export_document_to_html(doc_rd, title="V56Doc").decode("utf-8")
+    assert ("width:40%" in html_out or "width:40.0%" in html_out) and "border-top:2px solid" in html_out
+
+    pdf_out = export_document_to_pdf(doc_rd, title="V56Doc").decode("latin-1", errors="ignore")
+    assert "/MediaBox [0 0 595.28 841.89]" in pdf_out
+    assert "/MediaBox [0 0 841.89 595.28]" in pdf_out
+
+    # 2. 用导出的 DOCX 反向高保真导入：验证样式段落、原生 <w:tbl> -> staticGrid、内嵌图片、页面信息
+    meta = inspect_docx_template(docx_bytes)
+    assert meta.get("pageInfo", {}).get("paper") == "A4"
+    blocks_imp = docx_meta_to_blocks(meta)
+    assert any(b.get("type") == "paragraph" and "重点结论段落" in b.get("text", "") and b.get("bold") for b in blocks_imp)
+    tbl_blocks = [b for b in blocks_imp if b.get("type") == "table" and b.get("staticGrid")]
+    assert len(tbl_blocks) >= 1
+    sg = tbl_blocks[0]["staticGrid"]
+    assert sg["rows"] >= 2 and sg["cols"] >= 2
+    assert any(m["c2"] >= 1 for m in sg.get("merges", []))
+    assert any(b.get("type") == "chart" and b.get("chartType") == "image" and str((b.get("style") or {}).get("url", "")).startswith("data:image/") for b in blocks_imp)
+
+    # 3. V5.7 公式引擎：16 新增函数 + 通配符 + 命名区域（含跨 Sheet）
+    grid_f = {
+        (0, 0): "华东一区", (0, 1): 100,
+        (1, 0): "华东二区", (1, 1): 200,
+        (2, 0): "华南区",   (2, 1): 300,
+        (3, 0): "2026-01-15", (3, 1): 12.345,
+        (4, 0): "", (4, 1): "Alpha-Beta-Alpha",
+    }
+    ev = FormulaEvaluator(
+        lambda r, c: grid_f.get((r, c), ""),
+        named_ranges={"销售额": "B1:B3"},
+    )
+    assert ev.evaluate_formula("=SUM(销售额)") == 600.0
+    assert ev.evaluate_formula("=AND(B1>50, B2>100)") is True
+    assert ev.evaluate_formula("=OR(B1>500, B3=300)") is True
+    assert ev.evaluate_formula("=NOT(B1>500)") is True
+    assert ev.evaluate_formula("=ISBLANK(A5)") is True
+    assert ev.evaluate_formula("=ISNUMBER(B1)") is True
+    assert ev.evaluate_formula('=TEXTJOIN("、", TRUE, A1:A5)') == "华东一区、华东二区、华南区、2026-01-15"
+    assert ev.evaluate_formula('=SUBSTITUTE(B5, "Alpha", "X", 2)') == "Alpha-Beta-X"
+    assert ev.evaluate_formula('=FIND("Beta", B5)') == 7
+    assert ev.evaluate_formula('=SEARCH("beta", B5)') == 7
+    assert ev.evaluate_formula("=ROUNDUP(B4, 1)") == 12.4
+    assert ev.evaluate_formula("=ROUNDDOWN(B4, 1)") == 12.3
+    assert ev.evaluate_formula("=MEDIAN(B1:B3)") == 200.0
+    assert abs(float(ev.evaluate_formula("=STDEV(B1:B3)")) - 100.0) < 0.01
+    assert ev.evaluate_formula("=LARGE(B1:B3, 2)") == 200.0
+    assert ev.evaluate_formula("=SMALL(B1:B3, 1)") == 100.0
+    assert ev.evaluate_formula("=EDATE(A4, 2)") == "2026-03-15"
+    assert ev.evaluate_formula("=EOMONTH(A4, 1)") == "2026-02-28"
+    assert ev.evaluate_formula('=SUMIF(A1:A3, "华东*", B1:B3)') == 300.0
+    assert ev.evaluate_formula('=COUNTIF(A1:A3, "华?区")') == 1
+
+    # 4. 报表命名区域跨 Sheet 渲染 + XLSX 导出→再导入全保真闭环（批注/tabColor/printArea/缩进/旋转/自定义格式/DataValidation）
+    rpt_cfg = {
+        "datasetCodes": [],
+        "params": [],
+        "namedRanges": {"总收入区": "'明细'!B1:B2"},
+        "sheets": [
+            {
+                "name": "主表",
+                "tabColor": "#10B981",
+                "printArea": "A1:C4",
+                "rows": 4,
+                "cols": 3,
+                "cells": {
+                    "0,0": {"value": "审批状态", "comment": "仅限下拉选择", "style": {"bold": True, "indent": 3, "textRotate": "90"}},
+                    "0,1": {"value": "已通过", "validation": {"type": "list", "options": ["待审批", "已通过", "已驳回"]}, "style": {}},
+                    "0,2": {"value": "=SUM(总收入区)", "style": {"format": '0.0"万元"'}},
+                },
+            },
+            {
+                "name": "明细",
+                "rows": 3,
+                "cols": 2,
+                "cells": {
+                    "0,0": {"value": "一月", "style": {}}, "0,1": {"value": 45.5, "style": {}},
+                    "1,0": {"value": "二月", "style": {}}, "1,1": {"value": 54.5, "style": {}},
+                },
+            },
+        ],
+    }
+    rd_rpt = render_report(rpt_cfg, {})
+    assert rd_rpt["sheets"][0]["cells"]["0,2"]["raw"] == 100.0
+    assert rd_rpt["sheets"][0]["cells"]["0,2"]["display"] == "100.0万元"
+
+    xlsx_bytes = export_report_to_xlsx(rd_rpt, mode="styled")
+    parsed = parse_excel_sheet_to_report_template(xlsx_bytes, "roundtrip.xlsx", sheet_name="主表")
+    sh_imp = parsed["sheet"]
+    assert sh_imp.get("tabColor") == "#10B981"
+    assert sh_imp.get("printArea") == "A1:C4"
+    c00 = sh_imp["cells"]["0,0"]
+    assert "仅限下拉选择" in c00.get("comment", "")
+    assert c00["style"].get("indent") == 3
+    assert c00["style"].get("textRotate") == "90"
+    c01 = sh_imp["cells"]["0,1"]
+    assert c01.get("validation", {}).get("options") == ["待审批", "已通过", "已驳回"]
+    c02 = sh_imp["cells"]["0,2"]
+    assert c02["style"].get("format") == '0.0"万元"'
+
+
+def test_v58_clip_local_images_and_report_print_outline_roundtrip(client):
+    """验证 V5.8：Word/WPS 粘贴系统临时目录 file:/// 图片安全还原与越权拦截、文档插图不断号且跨节重置、报表 printGridlines/printHeadings 与行分组 outlineLevel 双向闭环。"""
+    import base64
+    import io
+    import tempfile
+    from pathlib import Path
+    from openpyxl import load_workbook
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_html
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx, export_report_to_html
+    from backend.services.excel_parser import parse_excel_sheet_to_report_template
+
+    # 1. 验证 Word/WPS 剪贴板临时目录 file:/// 图片安全解析接口（允许 Temp 目录下 PNG，拒绝系统非临时目录路径）
+    tiny_png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    tmp_dir = Path(tempfile.gettempdir()) / "report_clip_test"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_img = tmp_dir / "clip_image001.png"
+    tmp_img.write_bytes(tiny_png)
+    try:
+        file_uri = tmp_img.as_uri()
+        bad_path = str(Path("d:/codex/report/run.py").resolve())
+        res = client.post("/api/documents/resolve-clip-images", json={"paths": [file_uri, bad_path]})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["resolved"] == 1
+        assert data["images"][file_uri].startswith("data:image/png;base64,")
+        assert bad_path not in data["images"]
+    finally:
+        tmp_img.unlink(missing_ok=True)
+
+    # 2. 验证文档列表间插图不断号（1, 2, [图], 3），遇标题后自动重置为 1
+    tiny_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    doc_rd = render_document({
+        "mode": "blocks",
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "步骤一", "listType": "ol"},
+            {"id": "p2", "type": "paragraph", "text": "步骤二", "listType": "ol"},
+            {"id": "im1", "type": "chart", "chartType": "image", "title": "截图1", "style": {"url": tiny_b64}},
+            {"id": "p3", "type": "paragraph", "text": "步骤三", "listType": "ol"},
+            {"id": "h2", "type": "heading", "level": 2, "text": "第二章"},
+            {"id": "p4", "type": "paragraph", "text": "新章节首项", "listType": "ol"},
+        ],
+    }, {})
+    html_d = export_document_to_html(doc_rd, title="V58List").decode("utf-8")
+    assert "1. 步骤一" in html_d and "2. 步骤二" in html_d and "3. 步骤三" in html_d
+    assert "1. 新章节首项" in html_d and "4. 新章节首项" not in html_d
+
+    # 3. 验证报表 printGridlines / printHeadings 与 rowGroups (outlineLevel) XLSX 导出→再导入无损闭环
+    rpt_cfg = {
+        "datasetCodes": [],
+        "params": [],
+        "printConfig": {"paper": "A4", "orientation": "landscape", "printGridlines": True, "printHeadings": True},
+        "sheets": [
+            {
+                "name": "分组表",
+                "rows": 6,
+                "cols": 3,
+                "rowGroups": [{"r1": 1, "r2": 3, "collapsed": True}],
+                "cells": {
+                    "0,0": {"value": "大类", "style": {"bold": True}},
+                    "1,0": {"value": "明细1", "style": {}},
+                    "2,0": {"value": "明细2", "style": {}},
+                    "3,0": {"value": "明细3", "style": {}},
+                    "4,0": {"value": "合计", "style": {"bold": True}},
+                },
+            }
+        ],
+    }
+    rd = render_report(rpt_cfg, {})
+    xlsx_b = export_report_to_xlsx(rd, mode="styled")
+    wb = load_workbook(io.BytesIO(xlsx_b))
+    ws = wb["分组表"]
+    assert ws.print_options.gridLines is True
+    assert ws.print_options.headings is True
+    assert ws.row_dimensions[2].outlineLevel == 1 and ws.row_dimensions[2].hidden is True
+    assert ws.row_dimensions[4].outlineLevel == 1 and ws.row_dimensions[4].hidden is True
+
+    parsed = parse_excel_sheet_to_report_template(xlsx_b, "groups.xlsx", sheet_name="分组表")
+    rgs = parsed["sheet"].get("rowGroups") or []
+    assert len(rgs) == 1 and rgs[0]["r1"] == 1 and rgs[0]["r2"] == 3 and rgs[0]["collapsed"] is True
+
+    html_r = export_report_to_html(rd, title="V58Rpt").decode("utf-8")
+    assert ">A</th>" in html_r and ">1</th>" in html_r and "border:1px solid #E2E8F0;" in html_r
+
+
+def test_v59_local_image_base64_and_multiformat_exports(client):
+    """验证 V5.9：用户指定本地图片路径转 Base64 接口、非法后缀/不存在拦截、文档多格式 JPEG Base64 DOCX 导出、报表 Base64 原图 HTML 直出。"""
+    import base64
+    import io
+    import tempfile
+    import zipfile
+    from pathlib import Path
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_html
+
+    # 1. 构造最小合法 PNG (1x1) 与最小合法 JPEG (2x3 SOF0) 测试文件
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    # 最小含 SOF0 宽高 (height=3, width=2) 的 JPEG 头 + EOI
+    tiny_jpg = bytes.fromhex(
+        "ffd8ffe000104a46494600010100000100010000"
+        "ffc0000b080003000201011100ffd9"
+    )
+    tmp_dir = Path(tempfile.gettempdir()) / "report_v59_img_test"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    png_path = tmp_dir / "sample_logo.png"
+    jpg_path = tmp_dir / "sample_photo.jpg"
+    png_path.write_bytes(tiny_png)
+    jpg_path.write_bytes(tiny_jpg)
+
+    try:
+        # 读取本机 PNG 转 Base64
+        r_png = client.post("/api/fs/read-image-base64", json={"path": str(png_path)})
+        assert r_png.status_code == 200
+        d_png = r_png.json()
+        assert d_png["ok"] is True
+        assert d_png["filename"] == "sample_logo.png"
+        assert d_png["mime"] == "image/png"
+        assert d_png["width"] == 1 and d_png["height"] == 1
+        assert d_png["dataUrl"].startswith("data:image/png;base64,")
+        assert base64.b64decode(d_png["dataUrl"].split(",", 1)[1]) == tiny_png
+
+        # 读取本机 JPEG 转 Base64（验证宽高探测与 image/jpeg MIME）
+        r_jpg = client.post("/api/fs/read-image-base64", json={"path": str(jpg_path)})
+        assert r_jpg.status_code == 200
+        d_jpg = r_jpg.json()
+        assert d_jpg["ok"] is True
+        assert d_jpg["mime"] == "image/jpeg"
+        assert d_jpg["width"] == 2 and d_jpg["height"] == 3
+        assert d_jpg["dataUrl"].startswith("data:image/jpeg;base64,")
+
+        # 拒绝非图片后缀 (.py) 与不存在文件
+        r_bad_ext = client.post("/api/fs/read-image-base64", json={"path": str(Path("d:/codex/report/run.py").resolve())})
+        assert r_bad_ext.status_code == 400
+        r_missing = client.post("/api/fs/read-image-base64", json={"path": str(tmp_dir / "not_exists_999.png")})
+        assert r_missing.status_code == 404
+
+        # 2. 文档含 JPEG Base64 图片块导出 DOCX：验证 word/media/*.jpg 字节与 [Content_Types].xml MIME
+        doc_cfg = {
+            "mode": "blocks",
+            "blocks": [
+                {"id": "p1", "type": "paragraph", "text": "本地照片嵌入测试"},
+                {
+                    "id": "im_jpg",
+                    "type": "chart",
+                    "chartType": "image",
+                    "title": "本机JPEG图片",
+                    "style": {"url": d_jpg["dataUrl"]},
+                    "height": 200,
+                },
+            ],
+        }
+        doc_rd = render_document(doc_cfg, {})
+        docx_bytes = export_document_to_docx(doc_cfg, doc_rd, title="V59JpgDoc")
+        with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+            jpg_medias = [n for n in zf.namelist() if n.startswith("word/media/") and n.endswith(".jpg")]
+            assert jpg_medias and zf.read(jpg_medias[0]) == tiny_jpg
+            ct_xml = zf.read("[Content_Types].xml").decode("utf-8")
+            assert 'Extension="jpg" ContentType="image/jpeg"' in ct_xml
+
+        # 3. 报表内嵌 Base64 图片导出 HTML 直接输出原始 DataURL <img>
+        rpt_cfg = {
+            "datasetCodes": [],
+            "params": [],
+            "sheets": [
+                {
+                    "name": "ImgSheet",
+                    "rows": 4,
+                    "cols": 3,
+                    "cells": {"0,0": {"value": "含图报表", "style": {"bold": True}}},
+                    "charts": [
+                        {
+                            "id": "rpt_img_1",
+                            "type": "image",
+                            "title": "本地Base64插图",
+                            "layoutMode": "inline",
+                            "cellRow": 1,
+                            "cellCol": 0,
+                            "style": {"url": d_png["dataUrl"]},
+                            "w": 180,
+                            "height": 120,
+                        }
+                    ],
+                }
+            ],
+        }
+        rpt_rd = render_report(rpt_cfg, {})
+        rpt_html = export_report_to_html(rpt_rd, title="V59ImgRpt").decode("utf-8")
+        assert d_png["dataUrl"] in rpt_html and "本地Base64插图" in rpt_html
+    finally:
+        png_path.unlink(missing_ok=True)
+        jpg_path.unlink(missing_ok=True)
+
+
+def test_v60_font_para_shapes_footnotes_and_exports():
+    """验证 V6.0：字体/段落全量精细属性、3栏/竖排/行号、H4、艺术字、脚注尾注、附件与 30 种矢量形状在 DOCX/HTML/PDF 全面还原。"""
+    import io
+    import zipfile
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import (
+        export_document_to_docx,
+        export_document_to_html,
+        export_document_to_pdf,
+    )
+
+    sample_shapes = [
+        "line_arrow", "elbow_arrow", "curve", "triangle", "diamond",
+        "hexagon", "chevron", "flow_terminator", "cylinder", "callout_bubble", "star5", "cross",
+    ]
+    blocks = [
+        {"id": "toc1", "type": "toc_preview", "title": "目 录", "maxLevel": 4, "items": ["四级标题测试"]},
+        {"id": "h4_1", "type": "heading", "level": 4, "text": "四级标题测试", "bookmark": "sec_h4"},
+        {
+            "id": "p_fmt",
+            "type": "paragraph",
+            "text": "字体与段落精细格式验证段落",
+            "fontFamily": "FangSong",
+            "fontSize": 15,
+            "underline": True,
+            "underlineStyle": "wavy",
+            "doubleStrike": True,
+            "textTransform": "uppercase",
+            "textShadow": True,
+            "align": "distribute",
+            "indent": 1,
+            "indentRight": 2,
+            "firstLineIndent": 2,
+            "lineHeightMode": "exact",
+            "lineHeightPt": 24,
+            "paraBg": "#EFF6FF",
+            "paraBorder": "box",
+            "paraBorderColor": "#2563EB",
+            "pageBreakBefore": True,
+            "dropCap": True,
+        },
+        {"id": "wa1", "type": "wordart", "text": "年度总结艺术字", "preset": "gradient_gold", "fontSize": 32},
+        {"id": "fn1", "type": "footnote", "marker": "1", "text": "数据来源：调度中心统计表"},
+        {"id": "en1", "type": "endnote", "marker": "i1", "text": "参考文献 [1] 电网运行规程"},
+        {"id": "att1", "type": "attachment", "filename": "附表说明.txt", "mime": "text/plain", "sizeBytes": 2048, "dataUrl": "data:text/plain;base64,SGVsbG8="},
+    ]
+    for i, stp in enumerate(sample_shapes):
+        blocks.append({
+            "id": f"sh_{i}",
+            "type": "shape",
+            "shapeType": stp,
+            "text": f"形状{i}",
+            "w": 160,
+            "height": 80,
+            "borderStyle": "dashed" if i % 2 else "solid",
+            "rotate": 15 if i == 3 else 0,
+        })
+
+    doc_cfg = {
+        "mode": "blocks",
+        "page": {
+            "paper": "A4",
+            "orientation": "portrait",
+            "columns": 3,
+            "textDirection": "vertical",
+            "showLineNumbers": True,
+            "gridPaper": True,
+        },
+        "blocks": blocks,
+    }
+    rd = render_document(doc_cfg, {})
+    assert rd["page"]["columns"] == 3
+    assert rd["page"]["textDirection"] == "vertical"
+    assert rd["page"]["showLineNumbers"] is True
+    assert any(b["type"] == "heading" and b["level"] == 4 for b in rd["blocks"])
+
+    # 1. HTML 导出验证：3 栏、竖排、波浪下划线、段落边框、首字下沉、艺术字、脚注/尾注、可下载附件与全部形状 SVG
+    out_html = export_document_to_html(rd, title="V60Doc").decode("utf-8")
+    assert "column-count:3" in out_html and "writing-mode:vertical-rl" in out_html
+    assert "text-decoration-style:wavy" in out_html and "text-align-last:justify" in out_html
+    assert "class=\"drop-cap\"" in out_html and 'id="bm-sec_h4"' in out_html
+    assert "年度总结艺术字" in out_html and "数据来源：调度中心统计表" in out_html and "参考文献" in out_html
+    assert 'download="附表说明.txt"' in out_html
+    assert out_html.count("<svg ") >= len(sample_shapes)
+
+    # 2. DOCX 导出验证：3 栏、竖排、行号、TOC 1-4、波浪下划线、双删除线、分散对齐、段前分页、右缩进、固定行距、段落边框
+    docx_bytes = export_document_to_docx(doc_cfg, rd, title="V60Doc")
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+        dxml = zf.read("word/document.xml").decode("utf-8")
+        assert 'w:num="3"' in dxml and 'w:val="tbRl"' in dxml and "<w:lnNumType" in dxml
+        assert 'TOC \\o "1-4"' in dxml
+        assert 'w:val="wave"' in dxml and "<w:dstrike" in dxml and 'w:val="distribute"' in dxml
+        assert "<w:pageBreakBefore" in dxml and 'w:lineRule="exact"' in dxml and "<w:pBdr>" in dxml
+        assert "年度总结艺术字" in dxml and "附表说明.txt" in dxml
+
+    # 3. PDF 导出验证正常生成
+    pdf_bytes = export_document_to_pdf(rd, title="V60Doc")
+    assert pdf_bytes.startswith(b"%PDF-1.4") and len(pdf_bytes) > 1500

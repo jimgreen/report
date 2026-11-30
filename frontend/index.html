@@ -1,0 +1,1584 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="minimalist-light" data-color-scheme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Report · 报表 · 大屏 · 文档设计平台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/css/themes.css?v=6.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=6.0" />
+</head>
+<body class="workbench">
+  <div class="app-shell">
+    <!-- SCADA 同款 56px 顶栏 -->
+    <header class="workbench-topbar no-print">
+      <div class="workbench-brand">
+        <button type="button" class="ui-fullscreen-toggle" id="btnTopbarSidebarToggle" title="显示 / 隐藏左栏" aria-label="显示 / 隐藏左栏">
+          <svg class="ui-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <span class="brand-icon" aria-hidden="true">TH</span>
+        <strong>
+          <span class="brand-name-main" data-i18n="app.title">Report</span>
+          <span class="brand-sub" data-i18n="app.engine">报表 · 大屏 · 文档设计平台</span>
+        </strong>
+      </div>
+
+      <div class="header-tools">
+        <span id="connection" class="status ok" role="status" data-i18n="status.connected">SQLite3 已连接</span>
+        <button class="btn btn-xs" id="btnAuthToggle" data-i18n="act.login">登录</button>
+        <div class="ui-global-controls">
+          <button type="button" class="ui-fullscreen-toggle" id="btnTopbarHide" title="隐藏顶部导航栏" aria-label="隐藏顶部导航栏">
+            <svg class="ui-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>
+          </button>
+          <button type="button" class="ui-fullscreen-toggle" id="btnFullscreenToggle" title="切换全屏" aria-label="切换全屏">
+            <svg class="ui-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+          </button>
+          <button type="button" class="ui-prefs-toggle" id="btnPrefsToggle" aria-expanded="false" aria-controls="uiPrefsPopover" title="界面风格与语言">
+            <span class="ui-prefs-dot" aria-hidden="true"></span>
+            <span id="prefsLangCode">中文</span>
+            <span class="ui-prefs-caret" aria-hidden="true">▾</span>
+          </button>
+        </div>
+      </div>
+    </header>
+    <button type="button" class="topbar-restore-pill no-print" id="btnTopbarRestore" title="显示顶部导航栏" aria-label="显示顶部导航栏">▾ 顶栏</button>
+
+    <!-- SCADA 同款语言/14套主题轻量悬浮面板 -->
+    <div class="ui-prefs-popover no-print" id="uiPrefsPopover" hidden>
+      <div class="ui-prefs-row">
+        <span class="ui-prefs-lbl" data-i18n="ui.lang.label">界面语言</span>
+        <div class="ui-prefs-lang-seg" id="prefsLangSeg">
+          <button type="button" class="ui-prefs-lang-btn active" data-lang="zh-CN">中文</button>
+          <button type="button" class="ui-prefs-lang-btn" data-lang="en-US">EN</button>
+          <button type="button" class="ui-prefs-lang-btn" data-lang="ru-RU">RU</button>
+        </div>
+      </div>
+      <div class="ui-prefs-row">
+        <span class="ui-prefs-lbl" data-i18n="ui.theme.label">界面风格 (14)</span>
+        <select class="ui-theme-select" id="themeSelect" aria-label="Theme">
+          <optgroup label="浅色 Light">
+            <option value="minimalist-light" data-i18n="theme.minimalist-light">极简明亮</option>
+            <option value="slate-daylight" data-i18n="theme.slate-daylight">冷灰工程</option>
+            <option value="arctic-frost" data-i18n="theme.arctic-frost">极地冰蓝</option>
+            <option value="warm-paper" data-i18n="theme.warm-paper">护眼暖纸</option>
+            <option value="bento-grid" data-i18n="theme.bento-grid">便当盒网格</option>
+            <option value="editorial" data-i18n="theme.editorial">编辑杂志</option>
+          </optgroup>
+          <optgroup label="暗色 Dark">
+            <option value="precision-dark" data-i18n="theme.precision-dark">精密暗黑</option>
+            <option value="ocean-slate" data-i18n="theme.ocean-slate">深海工业蓝</option>
+            <option value="nord-dark" data-i18n="theme.nord-dark">北欧极夜</option>
+            <option value="industrial-amber" data-i18n="theme.industrial-amber">碳黑琥珀</option>
+            <option value="glassmorphism" data-i18n="theme.glassmorphism">毛玻璃拟态</option>
+            <option value="sci-fi-cyan" data-i18n="theme.sci-fi-cyan">科幻 · 电光青</option>
+            <option value="sci-fi-purple" data-i18n="theme.sci-fi-purple">科幻 · 赛博紫</option>
+            <option value="sci-fi-matrix" data-i18n="theme.sci-fi-matrix">科幻 · 矩阵绿</option>
+          </optgroup>
+        </select>
+      </div>
+    </div>
+
+    <!-- SCADA 同款深色左栏（支持内嵌/悬浮/隐藏/显示） + 8px 拖拽手柄 + 主视口 -->
+    <div class="workbench-shell sidebar-docked" id="workbenchShell">
+      <div class="sidebar-edge-trigger no-print" id="sidebarEdgeTrigger" title="呼出左栏" aria-label="呼出左栏"><span></span></div>
+      <aside class="workbench-sidebar no-print" id="workbenchSidebar" aria-label="功能目录">
+        <div class="sidebar-mode-bar" role="group" aria-label="左栏模式">
+          <div class="sidebar-mode-seg" id="sidebarModeSeg">
+            <button type="button" class="sidebar-mode-btn" data-sb-mode="floating" title="悬浮模式（边缘悬停滑出，画布满屏）" aria-label="悬浮模式">
+              <svg class="ui-nav-icon" style="width:13px;height:13px;" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="5" y="6" width="6" height="12" rx="1"/></svg>
+            </button>
+            <button type="button" class="sidebar-mode-btn active" data-sb-mode="docked" title="内嵌固定模式" aria-label="内嵌固定">
+              <svg class="ui-nav-icon" style="width:13px;height:13px;" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+            </button>
+          </div>
+          <button type="button" class="sidebar-hide-btn" id="btnSidebarHide" title="隐藏左栏" aria-label="隐藏左栏">‹</button>
+        </div>
+        <nav id="mainNav" aria-label="主导航">
+          <div class="side-title" data-i18n="side.center">工作中心</div>
+          <button type="button" class="nav active" data-view="workspace" aria-current="page">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg></span>
+            <b data-i18n="nav.workspace">工作台</b>
+          </button>
+          <button type="button" class="nav" data-view="preview">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></span>
+            <b data-i18n="nav.preview">运行预览</b>
+          </button>
+
+          <div class="side-title" data-i18n="side.design">可视化设计</div>
+          <button type="button" class="nav" data-view="reportDesigner">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg></span>
+            <b data-i18n="nav.reportDesigner">报表设计器</b>
+          </button>
+          <button type="button" class="nav" data-view="biDesigner">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><path d="M3 17 8 11l4 4 5-7 4 4"/><path d="M3 20h18"/></svg></span>
+            <b data-i18n="nav.biDesigner">大屏设计器</b>
+          </button>
+          <button type="button" class="nav" data-view="docDesigner">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg></span>
+            <b data-i18n="nav.docDesigner">文档设计器</b>
+          </button>
+
+          <div class="side-title" data-i18n="side.ops">数据与运维</div>
+          <button type="button" class="nav" data-view="dataCenter">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></span>
+            <b data-i18n="nav.dataCenter">数据中心</b>
+          </button>
+          <button type="button" class="nav" data-view="ops">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+            <b data-i18n="nav.ops">运维与调度</b>
+          </button>
+        </nav>
+      </aside>
+
+      <button type="button" class="layout-resizer layout-resizer-x no-print" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-expanded="true" title="拖动调整左栏宽度；单击折叠/展开">‹</button>
+
+      <main class="main-viewport workbench-content">
+      <!-- 视图 1：工作台 -->
+      <section class="view-panel active" id="view-workspace">
+        <div class="kpi-strip" id="overviewStrip">
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.reports">报表模板</span><span class="kpi-val mono" id="kpiReports">0</span></div>
+          <span class="kpi-sep"></span>
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.dashboards">大屏</span><span class="kpi-val mono" id="kpiDashboards">0</span></div>
+          <span class="kpi-sep"></span>
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.documents">文档模板</span><span class="kpi-val mono" id="kpiDocuments">0</span></div>
+          <span class="kpi-sep"></span>
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.datasets">数据集</span><span class="kpi-val mono" id="kpiDatasets">0</span></div>
+          <span class="kpi-sep"></span>
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.datasources">数据源</span><span class="kpi-val mono" id="kpiDatasources">0</span></div>
+          <span class="kpi-sep"></span>
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.dicts">字典</span><span class="kpi-val mono" id="kpiDicts">0</span></div>
+          <span class="kpi-sep"></span>
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.cache">缓存命中</span><span class="kpi-val mono" id="kpiCache">0%</span></div>
+          <span class="kpi-sep"></span>
+          <div class="kpi-item"><span class="kpi-label" data-i18n="kpi.storage">SQLite</span><span class="kpi-val mono" id="kpiDbSize">0</span><span class="kpi-unit">KB</span></div>
+          <span class="kpi-sep"></span>
+          <div class="kpi-item"><span class="kpi-label">RAM</span><span class="kpi-val mono" id="kpiMem">0</span><span class="kpi-unit">MB</span></div>
+        </div>
+
+        <div class="panel" style="flex: 1;">
+          <div class="panel-head">
+            <div class="toolbar-inline">
+              <div class="seg-group" id="wsTabGroup">
+                <button class="seg-btn active" data-ws-tab="reports" data-i18n="ws.tabReports">报表模板</button>
+                <button class="seg-btn" data-ws-tab="dashboards" data-i18n="ws.tabDashboards">大屏</button>
+                <button class="seg-btn" data-ws-tab="documents" data-i18n="ws.tabDocuments">文档模板</button>
+              </div>
+              <input class="ctrl-input" id="wsSearch" style="width: 155px;" data-i18n-placeholder="ws.searchPlaceholder" placeholder="名称 / 编码筛选" />
+            </div>
+            <div class="toolbar-inline">
+              <input type="file" id="wsImportJsonInput" accept=".json" style="display:none;" />
+              <button class="btn btn-xs" id="btnWsClearCache" data-i18n="ws.clearCache">清缓存</button>
+              <button class="btn btn-xs" id="btnWsImportJson" data-i18n="ws.importJson">导入模板</button>
+              <button class="btn btn-xs" id="btnWsRefresh" data-i18n="act.refresh">刷新</button>
+              <button class="btn btn-xs" id="btnSmartReport" data-i18n="act.smartReport">智能建报表</button>
+              <button class="btn btn-xs" id="btnSmartBi" data-i18n="act.smartBi">智能建大屏</button>
+              <button class="btn btn-xs btn-primary" id="btnNewReport" data-i18n="ws.newReport">新建报表</button>
+              <button class="btn btn-xs btn-primary" id="btnNewDashboard" data-i18n="ws.newDashboard">新建大屏</button>
+              <button class="btn btn-xs btn-primary" id="btnNewDocument" data-i18n="ws.newDocument">新建文档</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 21%;" data-i18n="col.name">名称</th>
+                  <th style="width: 15%;" data-i18n="col.code">编码</th>
+                  <th style="width: 8%;" data-i18n="col.category">分类</th>
+                  <th data-i18n="col.desc">说明</th>
+                  <th style="width: 146px;" data-i18n="col.updated">更新时间</th>
+                  <th style="width: 245px;" data-i18n="col.actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="wsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 2：类 Excel / WPS 表格报表设计器 -->
+      <section class="view-panel" id="view-reportDesigner">
+        <div class="designer-shell" id="rptDesignerShell">
+          <div class="panel rpt-left-panel" id="rptLeftPanel">
+            <div class="panel-head">
+              <h2 class="panel-title" data-i18n="rpt.datasets">数据集字段</h2>
+              <button class="btn btn-xs" id="btnRptRefreshDs" data-i18n="act.refresh">刷新</button>
+            </div>
+            <div class="side-scroll" id="rptDatasetTree"></div>
+          </div>
+
+          <div class="panel">
+            <input type="file" id="rptLoadJsonInput" accept=".json" style="display:none;" />
+
+            <!-- WPS 表格风格高密度清爽 Ribbon 顶栏 -->
+            <div class="doc-ribbon-wrap rpt-ribbon-wrap" id="rptFormatBar">
+              <div class="doc-rib-bar">
+                <div class="doc-rib-left">
+                  <button type="button" class="rib-icon-btn" id="btnRptUndo" title="撤销 (Ctrl+Z)">
+                    <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                  </button>
+                  <button type="button" class="rib-icon-btn" id="btnRptRedo" title="重做 (Ctrl+Y)">
+                    <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+                  </button>
+                  <span class="rib-mini-sep"></span>
+                  <select class="ctrl-select" id="rptSelector" style="width:132px;height:22px;flex-shrink:0;"></select>
+                  <input class="ctrl-input" id="rptNameInput" style="width:108px;height:22px;flex-shrink:0;" />
+                  <button type="button" class="btn btn-xs" id="btnRptNew" data-i18n="act.newTpl">+ 新建</button>
+                  <button type="button" class="btn btn-xs btn-ghost" id="btnRptDelete" style="color:var(--danger);" data-i18n="act.delTpl">删除</button>
+                </div>
+
+                <div class="doc-rib-tabs" id="rptRibbonTabs">
+                  <button type="button" class="doc-rib-tab active" data-rrib-tab="home" data-i18n="rpt.rib.home">开始</button>
+                  <button type="button" class="doc-rib-tab" data-rrib-tab="insert" data-i18n="rpt.rib.insert">插入</button>
+                  <button type="button" class="doc-rib-tab" data-rrib-tab="page" data-i18n="rpt.rib.page">页面</button>
+                  <button type="button" class="doc-rib-tab" data-rrib-tab="formula" data-i18n="rpt.rib.formula">公式</button>
+                  <button type="button" class="doc-rib-tab" data-rrib-tab="data" data-i18n="rpt.rib.data">数据</button>
+                  <button type="button" class="doc-rib-tab" data-rrib-tab="view" data-i18n="rpt.rib.view">视图</button>
+                  <button type="button" class="doc-rib-tab" data-rrib-tab="tpl" data-i18n="rpt.rib.tpl">模板</button>
+                </div>
+
+                <div class="doc-rib-right">
+                  <button type="button" class="rib-icon-btn" id="btnRptFindToggle" title="查找替换 (Ctrl+F)">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                  </button>
+                  <button type="button" class="btn btn-xs" id="btnRptPreview" data-i18n="act.preview">预览</button>
+                  <button type="button" class="btn btn-xs btn-primary" id="btnRptSave" data-i18n="act.save">保存</button>
+                  <button type="button" class="rib-icon-btn rib-collapse-btn" id="btnRptRibCollapse" title="折叠 / 展开功能区（双击页签亦可）">
+                    <svg viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 1. 开始（精准对标 WPS 表格「开始」功能带） -->
+              <div class="doc-rib-band active" data-rrib-pane="home">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnRptFormatBrush" title="格式刷（单击刷一次 / 双击连刷）">
+                    <svg viewBox="0 0 24 24"><path d="M18 3l3 3-9 9-3-3 9-9z"/><path d="M9 12l-4 4a2.5 2.5 0 0 0 3.5 3.5L12 16"/></svg>
+                    <span>格式刷</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-pop="paste" title="粘贴 / 选择性粘贴 (仅值 / 仅样式 / 转置)">
+                    <svg viewBox="0 0 24 24"><path d="M9 4h6a1 1 0 0 1 1 1v2H8V5a1 1 0 0 1 1-1z"/><rect x="5" y="6" width="14" height="15" rx="1.5"/></svg>
+                    <span>粘贴 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="copy" title="复制 (Ctrl+C)">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="1.5"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+                      <span>复制</span>
+                    </button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="cut" title="剪切 (Ctrl+X)">
+                      <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M20 4L8.12 15.88M14.47 14.48L20 20M8.12 8.12L12 12"/></svg>
+                      <span>剪切</span>
+                    </button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group rib-col-2">
+                  <div class="rib-row">
+                    <select class="ctrl-select" id="selRptFont" style="height:21px;width:76px;" title="字体">
+                      <option value="">默认字体</option>
+                      <option value="Microsoft YaHei">微软雅黑</option>
+                      <option value="SimSun, serif">宋体</option>
+                      <option value="SimHei, sans-serif">黑体</option>
+                      <option value="Consolas, monospace">等宽</option>
+                    </select>
+                    <select class="ctrl-select" id="selFontSize" style="height:21px;width:48px;" title="字号">
+                      <option value="10">10</option><option value="11">11</option><option value="12">12</option>
+                      <option value="13">13</option><option value="14">14</option><option value="15">15</option>
+                      <option value="16">16</option><option value="18">18</option><option value="22">22</option>
+                    </select>
+                    <button type="button" class="btn btn-xs" data-rrib-cmd="fontUp" title="增大字号">A⁺</button>
+                    <button type="button" class="btn btn-xs" data-rrib-cmd="fontDown" title="减小字号">A⁻</button>
+                  </div>
+                  <div class="rib-row">
+                    <button type="button" class="btn btn-xs" id="btnBold" title="加粗 (Ctrl+B)"><b>B</b></button>
+                    <button type="button" class="btn btn-xs" id="btnItalic" title="斜体 (Ctrl+I)"><i>I</i></button>
+                    <button type="button" class="btn btn-xs" id="btnUnderline" title="下划线 (Ctrl+U)"><u>U</u></button>
+                    <button type="button" class="btn btn-xs" id="btnStrike" title="删除线"><s>S</s></button>
+                    <button type="button" class="btn btn-xs" id="btnBorder" data-rrib-pop="border" title="边框样式">田▾</button>
+                    <input type="color" class="ctrl-color" id="inpBgColor" value="#FFFFFF" title="填充底色" />
+                    <input type="color" class="ctrl-color" id="inpTextColor" value="#111827" title="字体颜色" />
+                    <button type="button" class="btn btn-xs" id="btnClearBg" title="清除底色">∅</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <div class="rib-col-2" style="display:inline-flex;flex-direction:column;gap:3px;">
+                    <div class="rib-row">
+                      <button type="button" class="btn btn-xs" data-rrib-valign="top" title="顶端对齐">⤒</button>
+                      <button type="button" class="btn btn-xs" data-rrib-valign="middle" title="垂直居中">⇕</button>
+                      <button type="button" class="btn btn-xs" data-rrib-valign="bottom" title="底端对齐">⤓</button>
+                      <button type="button" class="btn btn-xs" data-rrib-cmd="indentDec" title="减少缩进">⇤</button>
+                      <button type="button" class="btn btn-xs" data-rrib-cmd="indentInc" title="增加缩进">⇥</button>
+                    </div>
+                    <div class="rib-row">
+                      <button type="button" class="btn btn-xs" data-rrib-align="left" title="左对齐">⫷</button>
+                      <button type="button" class="btn btn-xs" data-rrib-align="center" title="水平居中">⫶</button>
+                      <button type="button" class="btn btn-xs" data-rrib-align="right" title="右对齐">⫸</button>
+                      <select class="ctrl-select" id="selRptRotate" style="height:20px;width:54px;font-size:10.5px;" title="文字方向">
+                        <option value="">水平</option>
+                        <option value="vertical">竖排</option>
+                        <option value="90">90°</option>
+                        <option value="45">45°</option>
+                        <option value="-45">-45°</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button type="button" class="rib-big-btn" id="btnWrap" title="自动换行">
+                    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h13a3 3 0 1 1 0 6h-4"/><path d="M15 16l-2 2 2 2M4 18h5"/></svg>
+                    <span data-i18n="rpt.wrap">换行</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-pop="merge" title="合并或拆分单元格">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 10h18M9 10v10M15 10v10" opacity="0.5"/></svg>
+                    <span>合并 ▾</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group rib-col-2">
+                  <div class="rib-row">
+                    <select class="ctrl-select" id="selRptNumFmt" style="height:21px;width:88px;" title="数字格式">
+                      <option value="">常规</option>
+                      <option value="number0">整数 #,##0</option>
+                      <option value="number2">小数 #,##0.00</option>
+                      <option value="currency">人民币 ¥</option>
+                      <option value="percent">百分比 %</option>
+                      <option value="date">日期</option>
+                      <option value='0.0"万元"'>万元 0.0"万元"</option>
+                      <option value="__custom__">自定义格式...</option>
+                    </select>
+                  </div>
+                  <div class="rib-row">
+                    <button type="button" class="btn btn-xs" id="btnFmtCurrency" title="货币 ¥#,##0.00">¥</button>
+                    <button type="button" class="btn btn-xs" id="btnFmtPercent" title="百分比 0.00%">%</button>
+                    <button type="button" class="btn btn-xs" data-rrib-numfmt="number0" title="千分位整数">000</button>
+                    <button type="button" class="btn btn-xs" id="btnFmtDecInc" title="增加小数位数">.0⁺</button>
+                    <button type="button" class="btn btn-xs" id="btnFmtDecDec" title="减少小数位数">.0⁻</button>
+                    <button type="button" class="btn btn-xs" data-rrib-pop="clear" title="清除内容 / 样式 / 批注 / 全部">清▾</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-pop="rowcol" title="插入、删除或隐藏行列">
+                      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 10h18M9 4v16"/></svg>
+                      <span>行和列 ▾</span>
+                    </button>
+                    <button type="button" class="rib-sm-btn" data-rrib-pop="sheets" title="管理工作表 Sheet">
+                      <svg viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="1.5"/><path d="M17 9h4v10H7v-2"/></svg>
+                      <span>工作表 ▾</span>
+                    </button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rrib-pop="condfmt" title="条件格式预设">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M7 9h6M7 13h10M7 17h4"/></svg>
+                    <span>条件格式 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="openTblBeautify" title="多套商务/财务表格美化主题（标题行/汇总行/斑马纹）">
+                      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18" stroke-width="2.5"/></svg>
+                      <span>表格美化</span>
+                    </button>
+                    <button type="button" class="rib-sm-btn" data-rrib-pop="cellstyle" title="快速套用单元格语义样式预设">
+                      <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8M8 14h5"/></svg>
+                      <span>单元格样式 ▾</span>
+                    </button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-pop="fill" title="向下/向右填充与等差序列生成">
+                      <svg viewBox="0 0 24 24"><path d="M12 4v14M7 13l5 5 5-5"/></svg>
+                      <span>填充 ▾</span>
+                    </button>
+                    <button type="button" class="rib-sm-btn" data-rrib-pop="autosum" title="自动求和与统计公式">
+                      <svg viewBox="0 0 24 24"><path d="M18 5H6l6 7-6 7h12"/></svg>
+                      <span>求和 ▾</span>
+                    </button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-pop="sort" title="升序 / 降序 / 多列自定义排序">
+                      <svg viewBox="0 0 24 24"><path d="M7 4v16M4 17l3 3 3-3M14 7h6M14 12h4M14 17h2"/></svg>
+                      <span>排序 ▾</span>
+                    </button>
+                    <button type="button" class="rib-sm-btn" id="btnRptAutoFilterHome" data-rrib-cmd="toggleAutoFilter" title="开启 / 关闭选区首行列头筛选器">
+                      <svg viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4-2v-4L3 5z"/></svg>
+                      <span>筛选</span>
+                    </button>
+                  </div>
+                  <button type="button" class="rib-big-btn" data-rrib-pop="freeze" title="冻结首行 / 冻结首列 / 冻结当前格 / 取消冻结">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M9 4v16"/></svg>
+                    <span>冻结 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-cmd="openFind" title="查找与替换 (Ctrl+F)">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                    <span data-i18n="act.find">查找</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 2. 插入（透视表向导 / 图表 / 图片 / 文本框印章 / 迷你图 / 超链接 / 符号 / 分页与分组） -->
+              <div class="doc-rib-band" data-rrib-pane="insert">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn is-primary" data-rrib-cmd="openPivotWizard" title="选择数据集一键生成行×列动态交叉透视表">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M9 4v16M14 14l3-3 3 3"/></svg>
+                    <span>透视表</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-pop="widgets" title="嵌入可视化控件到当前单元格">
+                    <svg viewBox="0 0 24 24"><path d="M3 20h18M6 16v-5M11 16V8M16 16v-3M20 16V5"/></svg>
+                    <span>图表 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-cmd="insImageModal" title="从本机指定路径/文件选择图片转 Base64 保存，或插入网络图片/外部网页">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-6 6-3-3-4 4"/></svg>
+                    <span>图片/资源</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="insTextbox" title="在画布插入浮动文本框或业务印章标注">文本框/印章</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="insSparkline" title="在当前格插入单元格内迷你趋势图">迷你图</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rrib-cmd="insHyperlinkModal" title="插入单元格超链接 =HYPERLINK(...)">
+                    <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    <span>超链接</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-pop="symbol" title="在当前单元格插入财务/工程特殊符号">
+                    <svg viewBox="0 0 24 24"><path d="M6 19h4v-2a6 6 0 1 1 4 0v2h4"/></svg>
+                    <span>符号 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="insBarcode">插入条码</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="insQrcode">插入二维码</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="addSubtotal">+ 分组小计</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="addLoopBlock">+ 主子循环块</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="toggleDiagonal">斜线表头</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="togglePageBreak">分页符</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnAddRow" title="末尾追加 5 行">
+                    <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M12 15v6M9 18h6"/></svg>
+                    <span data-i18n="rpt.addRow">+行</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnAddCol" title="右侧追加 2 列">
+                    <svg viewBox="0 0 24 24"><path d="M7 4v16M12 4v16M15 12h6M18 9v6"/></svg>
+                    <span data-i18n="rpt.addCol">+列</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnMerge" title="合并选中单元格">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M8 12h8"/></svg>
+                    <span data-i18n="rpt.merge">合并</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnUnmerge" title="拆分合并单元格">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M12 4v16M3 12h18"/></svg>
+                    <span data-i18n="rpt.unmerge">拆分</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 3. 页面（纸张 / 方向 / 边距 / 适宽缩放 / 打印标题 / 网格线与行号列标 / 套打底图 / 主题 / 页眉页脚水印） -->
+              <div class="doc-rib-band" data-rrib-pane="page">
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <span style="font-size:10.5px;color:var(--text-tertiary);">纸张规格</span>
+                    <select class="ctrl-select" id="ribRptPaper" style="height:22px;width:72px;">
+                      <option value="A4">A4</option>
+                      <option value="A3">A3</option>
+                      <option value="Letter">Letter</option>
+                    </select>
+                  </div>
+                  <button type="button" class="rib-big-btn" data-rrib-cmd="toggleRptOrient" title="一键切换纵向 / 横向打印">
+                    <svg viewBox="0 0 24 24"><rect x="5" y="3" width="11" height="15" rx="1"/><rect x="9" y="10" width="11" height="10" rx="1"/></svg>
+                    <span id="ribRptOrientLbl">横向</span>
+                  </button>
+                  <div class="rib-stack">
+                    <span style="font-size:10.5px;color:var(--text-tertiary);">打印缩放</span>
+                    <select class="ctrl-select" id="ribRptFit" style="height:22px;width:82px;">
+                      <option value="none">100% 原始</option>
+                      <option value="fit_width">适宽 1 页</option>
+                    </select>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="setPrintArea" title="将当前选区设为打印区域（再点清除）">打印区域</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="setRepeatHeader" title="将当前行以上设为打印重复表头">打印标题</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="togglePageBreak" title="在当前行后插入或取消分页符">分页符</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="setBgImage" title="设置或清除套打背景底图 URL">背景图片</button>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk" title="导出与打印时强制显示单元格网格线"><input type="checkbox" id="ribRptPrintGridlines" /> 打印网格线</label>
+                    <label class="rib-chk" title="导出与打印时包含 A/B/C 列标与行号"><input type="checkbox" id="ribRptPrintHeadings" /> 打印行号列标</label>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk" title="在设计网格上显示打印分页虚线"><input type="checkbox" id="ribRptShowPageBreak" checked /> 显示分页符</label>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="openTblBeautify" title="一键切换整表商务配色主题">整表主题</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group rib-col-2">
+                  <div class="rib-row">
+                    <input class="ctrl-input" id="ribRptHeader" style="height:21px;width:128px;" placeholder="页眉文本..." title="打印页眉" />
+                    <input class="ctrl-input" id="ribRptFooter" style="height:21px;width:128px;" placeholder="页脚 (第 &amp;P 页)" title="打印页脚" />
+                  </div>
+                  <div class="rib-row">
+                    <input class="ctrl-input" id="ribRptWatermark" style="height:21px;width:128px;" placeholder="打印水印..." title="水印文本" />
+                    <span style="font-size:11px;color:var(--text-tertiary);">边距</span>
+                    <input type="number" class="ctrl-input mono" id="ribRptMargin" style="height:21px;width:48px;" value="12" min="4" max="40" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- 4. 公式（函数向导 + 分类公式 + 名称管理器 + 公式审核追踪/报错检查 + 显示计算值） -->
+              <div class="doc-rib-band" data-rrib-pane="formula">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn is-primary" data-rrib-cmd="openFnWizard" title="打开可搜索的分类函数向导 (fx)">
+                    <svg viewBox="0 0 24 24"><path d="M6 19c2 0 3-2 4-7l1-5c.5-2 2-3 4-3M6 11h8M14 14l6 6M20 14l-6 6"/></svg>
+                    <span>插入函数</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-fn="SUM" title="自动对上方连续区域求和">
+                    <svg viewBox="0 0 24 24"><path d="M18 5H6l6 7-6 7h12"/></svg>
+                    <span>自动求和</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-fn="RMBUPPER" title="财务人民币大写">
+                    <svg viewBox="0 0 24 24"><path d="M6 4l6 8 6-8M12 12v8M8 15h8M8 18h8"/></svg>
+                    <span>财务大写</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rrib-pop="fn_lookup" title="XLOOKUP / INDEX-MATCH / 跨Sheet引用">
+                    <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="M21 21l-5.2-5.2"/></svg>
+                    <span>查找/跨表 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-pop="fn_cond" title="条件统计与逻辑公式">
+                    <svg viewBox="0 0 24 24"><path d="M4 7h16M7 12h10M10 17h4"/></svg>
+                    <span>逻辑/条件 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-pop="fn_date" title="排名、统计、日期与文本函数">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                    <span>统计/日期 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-pop="fn_yoy" title="同比 / 环比公式">
+                    <svg viewBox="0 0 24 24"><path d="M4 18l5-6 4 3 7-9"/></svg>
+                    <span>同环比 ▾</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rrib-cmd="namedRanges" title="管理工作簿级命名区域（如 销售额 = B2:B20）">
+                    <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h7"/><rect x="14" y="12" width="7" height="7" rx="1"/></svg>
+                    <span>名称管理</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="tracePrecedents" title="用矢量箭头标出当前公式引用的来源单元格">追踪引用</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="traceDependents" title="用矢量箭头标出依赖当前单元格的下游公式">追踪从属</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="clearTraceArrows" title="清除画布上的公式追踪箭头">移去箭头</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="checkFormulaErrors" title="扫描全表错误公式（#REF! / #DIV/0! / 括号不匹配）">错误检查</button>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk" title="在设计网格实时显示静态公式的计算结果（取消勾选可查看全部公式原文）"><input type="checkbox" id="chkRptEvalPreview" checked /> 显示计算值</label>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="recalcSheet" title="立即重新计算全部公式并刷新网格">重算工作表</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 5. 数据（筛选/排序/清洗/对比/行分组折叠/分类汇总/有效性/扩展方向/填报/参数） -->
+              <div class="doc-rib-band" data-rrib-pane="data">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnRptAutoFilterData" data-rrib-cmd="toggleAutoFilter" title="在选区首行开启/关闭列头下拉筛选器">
+                    <svg viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4-2v-4L3 5z"/></svg>
+                    <span>筛选</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="clearAutoFilter" title="清除全部列筛选条件，显示全部行">全部显示</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="openSortModal" title="多列自定义排序（支持保留表头与主次列）">多列排序</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="dedup" title="删除当前选中区域重复行">重复项</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="textToCols" title="按分隔符将当前列文本拆分到右侧列">文本分列</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="groupRows" title="将选中行创建为可折叠行组（导出同步写入 Excel outlineLevel）">创建行组</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="ungroupRows" title="取消选中行的折叠分组">取消组合</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="setValidation" title="设置单元格下拉选项数据有效性">数据有效性</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="editComment" title="为当前单元格添加或编辑批注">单元格批注</button>
+                  </div>
+                  <div class="rib-stack">
+                    <span style="font-size:10.5px;color:var(--text-tertiary);">当前格扩展</span>
+                    <div class="rib-row">
+                      <button type="button" class="btn btn-xs" data-rrib-expand="none">普通</button>
+                      <button type="button" class="btn btn-xs" data-rrib-expand="vertical">纵向</button>
+                      <button type="button" class="btn btn-xs" data-rrib-expand="horizontal">横向</button>
+                      <button type="button" class="btn btn-xs" data-rrib-expand="group">分组</button>
+                    </div>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" id="ribRptWriteback" /> 在线填报</label>
+                    <label class="rib-chk"><input type="checkbox" id="ribRptHideZero" /> 0值隐藏</label>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="addParam">+ 查询参数</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="refreshDs">刷新数据</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 6. 视图（分页预览 / 护眼模式 / 聚光灯高亮行列 / 全屏 / 编辑栏·行号·网格线 / 缩放 / 冻结窗格） -->
+              <div class="doc-rib-band" data-rrib-pane="view">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnRptPageBreakView" data-rrib-cmd="togglePageBreakView" title="切换分页预览视图（叠加醒目蓝线与第 N 页水印）">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 12h18M12 4v16" stroke-dasharray="2 2"/></svg>
+                    <span>分页预览</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnRptSpotlight" data-rrib-cmd="toggleSpotlight" title="聚光灯模式：十字高亮当前选中单元格所在整行与整列">
+                    <svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18" stroke-width="2"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+                    <span>高亮行列</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnRptEyeCare" data-rrib-cmd="toggleEyeCare" title="切换豆沙绿护眼画布模式（不影响实际导出配色）">
+                    <svg viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <span>护眼模式</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnRptFullscreen" data-rrib-cmd="toggleFullscreen" title="沉浸全屏编辑画布">
+                    <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+                    <span>全屏编辑</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" id="chkRptFormulaBar" checked /> 编辑栏</label>
+                    <label class="rib-chk"><input type="checkbox" id="chkRptGridlines" checked /> 网格线</label>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" id="chkRptHeadings" checked /> 行号列标</label>
+                    <label class="rib-chk"><input type="checkbox" id="chkRptToggleLeft" checked /> 左侧字段栏</label>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" id="chkRptToggleRight" checked /> 右侧属性栏</label>
+                    <select class="ctrl-select" id="selRptZoom" style="height:20px;width:72px;" title="画布缩放">
+                      <option value="0.75">75%</option>
+                      <option value="0.9">90%</option>
+                      <option value="1" selected>100%</option>
+                      <option value="1.15">115%</option>
+                      <option value="1.25">125%</option>
+                    </select>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rrib-pop="freeze" title="冻结首行 / 首列 / 当前格 / 取消冻结">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M9 4v16"/></svg>
+                    <span>冻结 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-cmd="refreshWidgets" title="重新拉取内嵌可视化控件数据">
+                    <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                    <span>刷新控件</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rrib-cmd="preview" title="打开报表运行预览">
+                    <svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                    <span>运行预览</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 7. 模板与批量工具（导入Excel / 多Sheet合并拆分 / 直出多格式导出 / 版本与分享） -->
+              <div class="doc-rib-band" data-rrib-pane="tpl">
+                <div class="rib-group">
+                  <input type="file" id="rptExcelTplInput" accept=".xlsx,.xlsm,.xls" style="display:none;" />
+                  <button type="button" class="rib-big-btn is-primary" id="btnRptImportExcel" title="从 .xls / .xlsx 文件选择工作表导入为报表模板（保留公式、样式、合并单元格，支持二次加工绑数据源）">
+                    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13l4 4m0-4l-4 4"/></svg>
+                    <span>导入 Excel</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="splitSheetByCol" title="按选中列的不同值自动将当前表拆分为多个独立 Sheet">按列拆表</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="mergeAllSheets" title="将工作簿中多个同结构工作表合并为一张总表">合并多表</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rrib-pop="directExport" title="直接从设计器导出 Excel / PDF / Word / HTML">
+                    <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg>
+                    <span>直出导出 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" id="btnRptLoadJson" title="从 JSON 文件导入报表模板"><span data-i18n="act.loadJson">导入 JSON</span></button>
+                    <button type="button" class="rib-sm-btn" id="btnRptExportCfg" title="导出报表模板为 JSON 文件"><span data-i18n="act.saveJson">导出 JSON</span></button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnRptVersions" title="历史版本回滚">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+                    <span data-i18n="act.versions">版本</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnRptShare" title="生成只读分享链接">
+                    <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51l6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
+                    <span data-i18n="act.share">分享</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 报表 Ribbon 统一下拉浮窗 -->
+              <div class="doc-rib-popover" id="rptRibPopover"></div>
+            </div>
+
+            <div class="find-bar" id="rptFindBar">
+              <input class="ctrl-input" id="rptFindInput" style="height:22px;width:140px;" placeholder="查找文本..." />
+              <button type="button" class="btn btn-xs" id="btnRptFindPrev" title="上一个">↑</button>
+              <button type="button" class="btn btn-xs" id="btnRptFindNext" title="下一个 (Enter)">↓</button>
+              <span class="find-stat mono" id="rptFindStat"></span>
+              <input class="ctrl-input" id="rptReplaceInput" style="height:22px;width:136px;" placeholder="替换为..." />
+              <button type="button" class="btn btn-xs btn-primary" id="btnRptReplaceAll">全部替换</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="btnRptFindClose">✕</button>
+            </div>
+
+            <div class="rpt-formula-bar" style="position:relative;">
+              <input class="cell-addr mono" id="rptCellAddr" value="A1" title="名称框（输入单元格地址如 D5 或命名区域回车定位）" />
+              <button type="button" class="formula-fx" id="btnRptFx" title="快速插入函数">fx</button>
+              <input class="formula-input" id="rptFormulaInput" placeholder="=SUM(H4:H4) / =RMBUPPER(G6) / #{barcode(...)}" />
+              <div class="rpt-fn-hint mono" id="rptFnHint"></div>
+            </div>
+
+            <div class="sheet-viewport" id="rptGridViewport" tabindex="0"></div>
+            <div class="rpt-live-widgets-bar" id="rptLiveWidgetsBar" style="display:none;"></div>
+            <div class="sheet-bottom-bar">
+              <div class="sheet-tabs-bar" id="rptSheetTabs"></div>
+              <div class="rpt-sel-stats mono" id="rptSelStats"></div>
+            </div>
+          </div>
+
+          <div class="panel rpt-right-panel" id="rptRightPanel">
+            <div class="panel-head"><h2 class="panel-title" data-i18n="rpt.props">单元格与页面属性</h2></div>
+            <div class="side-scroll" id="rptPropInspector"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 3：大屏自由拖拽设计器 -->
+      <section class="view-panel" id="view-biDesigner">
+        <div class="designer-shell" id="biDesignerShell">
+          <div class="panel">
+            <div class="panel-head"><h2 class="panel-title" data-i18n="bi.palette">组件库 (20)</h2></div>
+            <div class="side-scroll">
+              <div class="palette-grid" id="biPaletteGrid"></div>
+              <div class="prop-title" style="margin-top:8px;" data-i18n="bi.layers">图层列表</div>
+              <div id="biLayerList"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div class="toolbar-inline" style="flex:1;min-width:0;">
+                <select class="ctrl-select" id="biSelector" style="width: 160px;"></select>
+                <input class="ctrl-input" id="biNameInput" style="width: 135px;" />
+                <button class="btn btn-xs" id="btnBiNew" data-i18n="act.newTpl">+ 新建</button>
+                <button class="btn btn-xs btn-ghost" id="btnBiDelete" style="color:var(--danger);" data-i18n="act.delTpl">删除</button>
+              </div>
+              <div class="toolbar-inline">
+                <input type="file" id="biLoadJsonInput" accept=".json" style="display:none;" />
+                <button class="btn btn-xs" id="btnBiLoadJson" data-i18n="act.loadJson" title="从 JSON 文件导入大屏模板">导入模板</button>
+                <button class="btn btn-xs" id="btnBiExportCfg" data-i18n="act.saveJson" title="导出大屏模板为 JSON 文件">导出模板</button>
+                <button class="btn btn-xs" id="btnBiVersions" data-i18n="act.versions">版本</button>
+                <button class="btn btn-xs" id="btnBiShare" data-i18n="act.share">分享</button>
+                <button class="btn btn-xs" id="btnBiPreview" data-i18n="act.preview">预览</button>
+                <button class="btn btn-xs btn-primary" id="btnBiSave" data-i18n="act.save">保存</button>
+              </div>
+            </div>
+            <div class="rpt-toolbar">
+              <button class="btn btn-xs" id="btnBiUndo" title="Ctrl+Z">↶</button>
+              <button class="btn btn-xs" id="btnBiRedo" title="Ctrl+Y">↷</button>
+              <span class="tool-sep"></span>
+              <select class="ctrl-select" id="biZoomSelect" style="height:22px;width:64px;">
+                <option value="fit" selected>Fit</option><option value="0.65">65%</option><option value="0.8">80%</option><option value="1">100%</option>
+              </select>
+              <select class="ctrl-select" id="biAlignSelect" style="height:22px;width:74px;">
+                <option value="">Align</option><option value="left">Left</option><option value="top">Top</option>
+                <option value="sameW">SameW</option><option value="sameH">SameH</option><option value="distH">DistH</option>
+              </select>
+              <select class="ctrl-select" id="biSkeletonSelect" style="height:22px;width:82px;">
+                <option value="">Layout</option><option value="kpi4_grid2x2">4KPI+2x2</option><option value="map_command">MapCmd</option>
+              </select>
+              <span class="tool-sep"></span>
+              <button class="btn btn-xs" id="btnBiDup" data-i18n="bi.dup">复刻</button>
+              <button class="btn btn-xs" id="btnBiRefreshData" data-i18n="act.refresh">刷新</button>
+              <button class="btn btn-xs" id="btnBiClear" data-i18n="bi.clear">清空</button>
+            </div>
+            <div class="bi-stage-wrap" id="biStageWrap"><div class="bi-canvas" id="biCanvas"></div></div>
+            <div class="bi-pages-bar" id="biPagesBar"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2 class="panel-title" data-i18n="bi.props">组件通用配置</h2></div>
+            <div class="side-scroll" id="biPropInspector"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 3.5：类 Word / WPS 文档模板设计器（整页连续富文本 + WPS 清爽 Ribbon 顶栏） -->
+      <section class="view-panel" id="view-docDesigner">
+        <div class="designer-shell" id="docDesignerShell">
+          <div class="panel doc-left-panel" id="docLeftPanel">
+            <div class="panel-head">
+              <div class="seg-group" id="docLeftTabGroup" style="width:100%;">
+                <button class="seg-btn active" data-doc-ltab="blocks" style="flex:1;" data-i18n="doc.tabBlocks">文档块</button>
+                <button class="seg-btn" data-doc-ltab="fields" style="flex:1;" data-i18n="doc.tabFields">字段</button>
+                <button class="seg-btn" data-doc-ltab="outline" style="flex:1;">大纲</button>
+                <button class="seg-btn" data-doc-ltab="comments" style="flex:1;">批注</button>
+              </div>
+            </div>
+            <div class="side-scroll" id="docLeftBlocksPane">
+              <div class="doc-palette-grid" id="docPaletteGrid"></div>
+              <div class="prop-title" style="margin:10px 0 6px;padding:0 2px;" data-i18n="doc.biWidgets">可视化控件 (BI)</div>
+              <div class="doc-palette-grid" id="docWidgetPaletteGrid"></div>
+            </div>
+            <div class="side-scroll" id="docLeftFieldsPane" style="display:none;">
+              <div id="docDatasetTree"></div>
+            </div>
+            <div class="side-scroll" id="docLeftOutlinePane" style="display:none;">
+              <div class="doc-outline-list" id="docOutlineList"></div>
+            </div>
+            <div class="side-scroll" id="docLeftCommentsPane" style="display:none;">
+              <div class="doc-comments-list" id="docCommentsList"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <!-- 隐藏文件选择器 -->
+            <input type="file" id="docLoadJsonInput" accept=".json" style="display:none;" />
+            <input type="file" id="docTplFileInput" accept=".docx,.wps" style="display:none;" />
+
+            <!-- WPS 风格紧凑 Ribbon 顶栏（选项卡条 + 单层分组线性图标功能带） -->
+            <div class="doc-ribbon-wrap" id="docFormatBar">
+              <div class="doc-rib-bar">
+                <div class="doc-rib-left">
+                  <button type="button" class="rib-icon-btn" id="btnDocUndo" title="撤销 (Ctrl+Z)">
+                    <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                  </button>
+                  <button type="button" class="rib-icon-btn" id="btnDocRedo" title="重做 (Ctrl+Y)">
+                    <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+                  </button>
+                  <span class="rib-mini-sep"></span>
+                  <select class="ctrl-select" id="docSelector" style="width:128px;height:22px;flex-shrink:0;"></select>
+                  <input class="ctrl-input" id="docNameInput" style="width:104px;height:22px;flex-shrink:0;" />
+                  <button type="button" class="btn btn-xs" id="btnDocNew" data-i18n="act.newTpl">+ 新建</button>
+                  <button type="button" class="btn btn-xs btn-ghost" id="btnDocDelete" style="color:var(--danger);" data-i18n="act.delTpl">删除</button>
+                </div>
+
+                <div class="doc-rib-tabs" id="docRibbonTabs">
+                  <button type="button" class="doc-rib-tab active" data-rib-tab="home" data-i18n="doc.rib.home">开始</button>
+                  <button type="button" class="doc-rib-tab" data-rib-tab="insert" data-i18n="doc.rib.insert">插入</button>
+                  <button type="button" class="doc-rib-tab" data-rib-tab="page" data-i18n="doc.rib.page">页面</button>
+                  <button type="button" class="doc-rib-tab" data-rib-tab="ref" data-i18n="doc.rib.ref">引用</button>
+                  <button type="button" class="doc-rib-tab" data-rib-tab="review" data-i18n="doc.rib.review">审阅</button>
+                  <button type="button" class="doc-rib-tab" data-rib-tab="view" data-i18n="doc.rib.view">视图</button>
+                  <button type="button" class="doc-rib-tab" data-rib-tab="tpl" data-i18n="doc.rib.tpl">模板</button>
+                  <button type="button" class="doc-rib-tab is-ctx" id="docRibTabHf" data-rib-tab="hf" data-i18n="doc.rib.hf" style="display:none;">页眉页脚</button>
+                </div>
+
+                <div class="doc-rib-right">
+                  <button type="button" class="rib-icon-btn" id="btnDocFindToggle" title="查找与替换 (Ctrl+F)">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                  </button>
+                  <select class="ctrl-select" id="docQuickExportSel" style="height:22px;width:92px;">
+                    <option value="" data-i18n="doc.quickExport">导出文档...</option>
+                    <option value="docx">DOCX (Word)</option>
+                    <option value="wps">WPS (金山)</option>
+                    <option value="doc">DOC (兼容)</option>
+                    <option value="pdf">PDF (矢量)</option>
+                    <option value="html">HTML</option>
+                  </select>
+                  <button type="button" class="btn btn-xs" id="btnDocPreview" data-i18n="act.preview">预览</button>
+                  <button type="button" class="btn btn-xs btn-primary" id="btnDocSave" data-i18n="act.save">保存</button>
+                  <button type="button" class="rib-icon-btn rib-collapse-btn" id="btnDocRibCollapse" title="折叠 / 展开功能区（双击页签亦可）">
+                    <svg viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：1. 开始（对标 WPS 开始工具带 + 字体/段落格式专业设置） -->
+              <div class="doc-rib-band active" data-rib-pane="home">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnDocFormatBrush" title="格式刷（双击连续锁定）">
+                    <svg viewBox="0 0 24 24"><path d="M18 3l3 3-9 9-3-3 9-9z"/><path d="M9 12l-4 4a2.5 2.5 0 0 0 3.5 3.5L12 16"/></svg>
+                    <span>格式刷</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-pop="pasteMode" title="粘贴选项">
+                    <svg viewBox="0 0 24 24"><path d="M9 4h6v3H9z"/><path d="M7 6H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-2"/></svg>
+                    <span>粘贴 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="docCut" title="剪切 (Ctrl+X)">剪切</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="docCopy" title="复制 (Ctrl+C)">复制</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group rib-col-2">
+                  <div class="rib-row">
+                    <select class="ctrl-select" id="docFontSel" style="height:21px;width:82px;" title="字体">
+                      <option value="">默认字体</option>
+                      <option value="Microsoft YaHei">微软雅黑</option>
+                      <option value="SimSun, Songti SC, serif">宋体</option>
+                      <option value="FangSong, FangSong_GB2312, serif">仿宋</option>
+                      <option value="SimHei, sans-serif">黑体</option>
+                      <option value="KaiTi, serif">楷体</option>
+                      <option value="Times New Roman, serif">Times New Roman</option>
+                      <option value="Arial, sans-serif">Arial</option>
+                      <option value="Consolas, monospace">等宽</option>
+                    </select>
+                    <select class="ctrl-select" id="docFontSizeSel" style="height:21px;width:66px;" title="字号（含中文字号）">
+                      <option value="42">初号 42</option>
+                      <option value="36">小初 36</option>
+                      <option value="29">一号 29</option>
+                      <option value="24">二号 24</option>
+                      <option value="21">小二 21</option>
+                      <option value="18">三号 18</option>
+                      <option value="16">小三 16</option>
+                      <option value="15">四号 15</option>
+                      <option value="13.5" selected>小四 13.5</option>
+                      <option value="12">五号 12</option>
+                      <option value="10.5">小五 10.5</option>
+                    </select>
+                    <button type="button" class="btn btn-xs" data-rib-cmd="fontInc" title="增大字号">A+</button>
+                    <button type="button" class="btn btn-xs" data-rib-cmd="fontDec" title="减小字号">A-</button>
+                    <button type="button" class="btn btn-xs" data-rib-pop="textCase" title="更改大小写">Aa</button>
+                    <button type="button" class="btn btn-xs" id="btnDocClearFmt" title="清除格式">清</button>
+                  </div>
+                  <div class="rib-row">
+                    <button type="button" class="btn btn-xs" id="btnDocBold" title="粗体 (Ctrl+B)"><b>B</b></button>
+                    <button type="button" class="btn btn-xs" id="btnDocItalic" title="斜体 (Ctrl+I)"><i>I</i></button>
+                    <button type="button" class="btn btn-xs" id="btnDocUnderline" title="下划线 (Ctrl+U)"><u>U</u></button>
+                    <button type="button" class="btn btn-xs" id="btnDocStrike" title="删除线"><s>S</s></button>
+                    <button type="button" class="btn btn-xs" id="btnDocSup" title="上标">x²</button>
+                    <button type="button" class="btn btn-xs" id="btnDocSub" title="下标">x₂</button>
+                    <input type="color" class="ctrl-color" id="inpDocColor" value="#1E293B" title="字体颜色" />
+                    <input type="color" class="ctrl-color" id="inpDocBg" value="#FEF08A" title="高亮底色" />
+                    <button type="button" class="btn btn-xs" data-rib-cmd="openFontModal" title="字体格式详细设置对话框">字体↘</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group rib-col-2">
+                  <div class="rib-row">
+                    <button type="button" class="btn btn-xs" id="btnDocListUl" title="项目符号">•≡</button>
+                    <button type="button" class="btn btn-xs" id="btnDocListOl" title="编号列表">1.</button>
+                    <button type="button" class="btn btn-xs" id="btnDocListMl" title="多级编号 (1 / 1.1 / 1.1.1)">1.1</button>
+                    <button type="button" class="btn btn-xs" id="btnDocOutdent" title="减少缩进 (Shift+Tab)">⇤</button>
+                    <button type="button" class="btn btn-xs" id="btnDocIndent" title="增加缩进 (Tab)">⇥</button>
+                    <button type="button" class="btn btn-xs" id="btnDocFirstIndent" title="首行缩进 2 字符">2em</button>
+                    <button type="button" class="btn btn-xs" id="btnDocHangIndent" title="悬挂缩进">↹</button>
+                    <button type="button" class="btn btn-xs" data-rib-cmd="sortParas" title="段落排序（升/降序切换）">A↓</button>
+                    <button type="button" class="btn btn-xs" id="btnDocShowMarks" data-rib-cmd="toggleMarks" title="显示/隐藏段落编辑标记">¶</button>
+                  </div>
+                  <div class="rib-row">
+                    <button type="button" class="btn btn-xs" data-doc-align="left" title="左对齐">⫷</button>
+                    <button type="button" class="btn btn-xs" data-doc-align="center" title="居中">⫶</button>
+                    <button type="button" class="btn btn-xs" data-doc-align="right" title="右对齐">⫸</button>
+                    <button type="button" class="btn btn-xs" data-doc-align="justify" title="两端对齐">☰</button>
+                    <button type="button" class="btn btn-xs" data-doc-align="distribute" title="分散对齐">⇔</button>
+                    <select class="ctrl-select" id="docLineHeightSel" style="height:21px;width:52px;" title="行距">
+                      <option value="1.15">1.15x</option>
+                      <option value="1.3">1.3x</option>
+                      <option value="1.5">1.5x</option>
+                      <option value="1.65" selected>1.65x</option>
+                      <option value="2">2.0x</option>
+                    </select>
+                    <select class="ctrl-select" id="docParaSpaceSel" style="height:21px;width:54px;" title="段后间距">
+                      <option value="0">段0</option>
+                      <option value="6" selected>段6</option>
+                      <option value="12">段12</option>
+                      <option value="18">段18</option>
+                    </select>
+                    <select class="ctrl-select" id="docLetterSpaceSel" style="height:21px;width:52px;" title="字符间距">
+                      <option value="0" selected>字0</option>
+                      <option value="0.5">0.5</option>
+                      <option value="1">1px</option>
+                      <option value="2">2px</option>
+                    </select>
+                    <button type="button" class="btn btn-xs" data-rib-pop="paraBorder" title="段落边框与底纹">框▾</button>
+                    <button type="button" class="btn btn-xs" data-rib-cmd="openParaModal" title="段落格式详细设置对话框">段落↘</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <div class="doc-style-strip" id="docStyleStrip">
+                    <button type="button" class="doc-style-chip" data-doc-style-chip="p">正文</button>
+                    <button type="button" class="doc-style-chip is-h1" data-doc-style-chip="h1">标题1</button>
+                    <button type="button" class="doc-style-chip is-h2" data-doc-style-chip="h2">标题2</button>
+                    <button type="button" class="doc-style-chip is-h3" data-doc-style-chip="h3">标题3</button>
+                    <button type="button" class="doc-style-chip is-h4" data-doc-style-chip="h4">标题4</button>
+                  </div>
+                  <select class="ctrl-select" id="docStyleSel" style="display:none;">
+                    <option value="p">正文</option>
+                    <option value="h1">标题 1</option>
+                    <option value="h2">标题 2</option>
+                    <option value="h3">标题 3</option>
+                    <option value="h4">标题 4</option>
+                    <option value="callout">摘要框</option>
+                  </select>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-pop="styleSets" title="一键套用公文/商务/学术样式集">样式集 ▾</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="autoFormat" title="一键规范排版（去多余空行、首行缩进、统一正文行距）">一键排版</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：2. 插入（对标 WPS 插入工具带 + 30 种形状鼠标自由绘制） -->
+              <div class="doc-rib-band" data-rib-pane="insert">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-cmd="insBlankPage" title="插入空白页（分页并新建正文段）">
+                    <svg viewBox="0 0 24 24"><path d="M6 3h9l5 5v13H6z"/><path d="M15 3v5h5"/></svg>
+                    <span>空白页</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-ins="cover_banner" title="插入标准封面页">
+                      <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M8 8h8M9 12h6"/></svg>
+                      <span>封面</span>
+                    </button>
+                    <button type="button" class="rib-sm-btn" data-rib-ins="pagebreak" title="插入分页符">
+                      <svg viewBox="0 0 24 24"><path d="M3 12h4m3 0h4m3 0h4M7 5h10v4H7zM7 15h10v4H7z"/></svg>
+                      <span>分页</span>
+                    </button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-pop="pagenum" title="快速设置页码">
+                      <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M10 17h4"/></svg>
+                      <span>页码 ▾</span>
+                    </button>
+                    <button type="button" class="rib-sm-btn" id="btnDocEditHeader" title="编辑页眉与页脚">
+                      <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M4 7h16M4 17h16"/></svg>
+                      <span>页眉页脚</span>
+                    </button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="gridtable" title="按宫格行列新建可直编普通表格">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M3 14h18M9 9v11M15 9v11"/></svg>
+                    <span>表格 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-ins="table" title="插入绑定数据集的动态表格">动态表</button>
+                    <button type="button" class="rib-sm-btn" data-rib-ins="report" title="插入嵌入报表">嵌入报表</button>
+                  </div>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="insImageModal" title="从本机指定路径/文件选择图片转 Base64 保存，或插入网络图片/外部网页">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-6 6-3-3-4 4"/></svg>
+                    <span>图片/资源</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-pop="shapes" title="30 种矢量形状，选定后在页面鼠标拖动自由绘制">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="9" height="9" rx="1.5"/><circle cx="16.5" cy="15.5" r="4.5"/></svg>
+                    <span>形状 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-ins="textbox" title="插入独立文本框（可拖拽定位与框内直编）">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="1.5" stroke-dasharray="3 2"/><path d="M8 9h8M12 9v6"/></svg>
+                    <span>文本框</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-pop="charts" title="插入大屏可视化图表控件">
+                    <svg viewBox="0 0 24 24"><path d="M3 20h18M6 16v-5M11 16V8M16 16v-3M20 16V5"/></svg>
+                    <span>图表 ▾</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-pop="wordart" title="插入艺术字标题">艺术字 ▾</button>
+                    <button type="button" class="rib-sm-btn" data-rib-ins="kpi" title="插入 KPI 指标条">KPI 卡片</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-ins="callout" title="插入摘要高亮框">摘要框</button>
+                    <button type="button" class="rib-sm-btn" data-rib-ins="barcode" title="插入条码/二维码">条码</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-ins="divider" title="插入水平分割线">分割线</button>
+                    <button type="button" class="rib-sm-btn" data-rib-ins="signature" title="插入三栏签字栏">签字栏</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="symbols" title="插入特殊符号与日期">
+                    <svg viewBox="0 0 24 24"><path d="M6 19h4v-2a6 6 0 1 1 4 0v2h4"/></svg>
+                    <span>符号 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-pop="formulas" title="插入动态公式与统计表达式">
+                    <svg viewBox="0 0 24 24"><path d="M4 13l3 6 4-14h9M13 11l6 6M19 11l-6 6"/></svg>
+                    <span>公式 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="hyperlink" title="为选中文字或光标处插入超链接">超链接</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="insBookmark" title="在当前段落标记书签锚点">书签</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="insAttachment" title="插入本地文件附件（Base64 嵌入可下载）">附件</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="toggleDropCap" title="切换当前段首字下沉">首字下沉</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：3. 页面 -->
+              <div class="doc-rib-band" data-rib-pane="page">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="margins" title="快捷边距预设">
+                    <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M8 3v18M16 3v18M4 7h16M4 17h16" opacity="0.55"/></svg>
+                    <span>页边距 ▾</span>
+                  </button>
+                  <div class="rib-col-2" style="gap:3px;">
+                    <div class="rib-row" style="gap:3px;">
+                      <span style="font-size:10.5px;color:var(--text-tertiary);">上</span>
+                      <input type="number" class="ctrl-input mono" id="ribPgMT" min="5" max="60" style="width:44px;height:20px;padding:0 3px;" title="上边距(mm)" />
+                      <span style="font-size:10.5px;color:var(--text-tertiary);">下</span>
+                      <input type="number" class="ctrl-input mono" id="ribPgMB" min="5" max="60" style="width:44px;height:20px;padding:0 3px;" title="下边距(mm)" />
+                    </div>
+                    <div class="rib-row" style="gap:3px;">
+                      <span style="font-size:10.5px;color:var(--text-tertiary);">左</span>
+                      <input type="number" class="ctrl-input mono" id="ribPgML" min="5" max="60" style="width:44px;height:20px;padding:0 3px;" title="左边距(mm)" />
+                      <span style="font-size:10.5px;color:var(--text-tertiary);">右</span>
+                      <input type="number" class="ctrl-input mono" id="ribPgMR" min="5" max="60" style="width:44px;height:20px;padding:0 3px;" title="右边距(mm)" />
+                    </div>
+                  </div>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="toggleOrient" title="一键切换纵向/横向">
+                    <svg viewBox="0 0 24 24"><rect x="5" y="3" width="11" height="15" rx="1"/><rect x="9" y="10" width="11" height="10" rx="1"/></svg>
+                    <span id="ribOrientLbl">纵/横向</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-pop="paper" title="切换纸张规格">
+                    <svg viewBox="0 0 24 24"><path d="M6 3h9l5 5v13H6z"/><path d="M9 14h6M12 11v6"/></svg>
+                    <span id="ribPaperLbl">纸张 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="toggleCols" title="切换单栏 / 两栏 / 三栏">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M12 4v16"/></svg>
+                    <span id="ribColsLbl">分栏</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="toggleTextDir" title="切换文字横排 / 竖排">
+                    <svg viewBox="0 0 24 24"><path d="M7 5v14M4 16l3 3 3-3M14 6h6M14 12h6M14 18h6"/></svg>
+                    <span id="ribTextDirLbl">文字方向</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocPageSetup" title="完整页面设置弹窗">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span data-i18n="doc.pageSetup">页面设置</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="watermark" title="斜向水印设置">
+                    <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M8 15l8-6"/></svg>
+                    <span>水印 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <label class="rib-chk">背景 <input type="color" class="ctrl-color" id="ribPageBgColor" value="#FFFFFF" title="纸张底色" /></label>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="clearPageBg">恢复白底</button>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="showPageBorder" /> 页面边框</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="showLineNumbers" /> 显示行号</label>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="gridPaper" /> 稿纸模式</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="differentFirstPage" /> 首页不同</label>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="breaks" title="插入分页符或分节符">
+                    <svg viewBox="0 0 24 24"><path d="M3 12h4m3 0h4m3 0h4M6 4h12v5H6zM6 15h12v5H6z"/></svg>
+                    <span>分隔符 ▾</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="editHeader">编辑页眉</button>
+                    <button type="button" class="rib-sm-btn" id="btnDocEditFooter">编辑页脚</button>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="showHeader" /> 显示页眉</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="showFooter" /> 显示页脚</label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：4. 引用（目录 / 脚注尾注 / 题注交叉引用 / 动态数据） -->
+              <div class="doc-rib-band" data-rib-pane="ref">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-ins="toc_preview" title="插入自动目录 (TOC)">
+                    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 11h12M4 16h14M19 11h1M19 16h1"/></svg>
+                    <span>插入目录</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="refreshToc" title="按当前标题刷新目录项">更新目录</button>
+                    <button type="button" class="rib-sm-btn" data-rib-pop="tocLevel" title="设置目录包含的标题级别">目录级别 ▾</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-cmd="insFootnote" title="插入脚注（正文自动上标编号并附页底注释）">
+                    <svg viewBox="0 0 24 24"><path d="M4 18h10M4 12h14M17 5v6M15 7h4"/></svg>
+                    <span>插入脚注</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="insEndnote" title="插入尾注（文末汇总注释）">
+                    <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M8 16h8M12 8v4"/></svg>
+                    <span>插入尾注</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="prevNote" title="跳转到上一条脚注/尾注">上一条注</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="nextNote" title="跳转到下一条脚注/尾注">下一条注</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-cmd="toggleCaption" title="为当前图表/图片/表格切换自动题注编号">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M6 20h12"/></svg>
+                    <span>题注</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="insFigToc" title="自动汇总文档内全部图表/表格生成图表目录">图表目录</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="insCrossRef" title="引用文档内标题、书签或图题注">交叉引用</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-cmd="openFields" title="切换左侧数据字段树">
+                    <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>
+                    <span>数据字段</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-tok="#{_today}" title="插入当前日期">当前日期</button>
+                    <button type="button" class="rib-sm-btn" data-rib-tok="=RMBUPPER(#{kpi_monthly.sum(revenue)})" title="插入人民币大写公式">金额大写</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：5. 审阅（对标 WPS 审阅工具带：字数/批注/修订/简繁/对比/朗读/锁定） -->
+              <div class="doc-rib-band" data-rib-pane="review">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-cmd="wordCount" title="详细统计字数、中英文、段落与对象">
+                    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h14M18 11v6"/></svg>
+                    <span>字数统计</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>
+                    <span>版本比较</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocSpeak" data-rib-cmd="readAloud" title="本地语音朗读选中文字或全文">
+                    <svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>
+                    <span>朗读</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-cmd="addComment" title="为当前块添加审阅批注">
+                    <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 8v4M10 10h4"/></svg>
+                    <span>插入批注</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="delComment" title="删除当前块全部批注">删除批注</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="toggleCommentPane" title="展开/收起批注审阅列表">批注窗格</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="prevComment" title="跳转到上一条批注">上一批注</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="nextComment" title="跳转到下一条批注">下一批注</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnDocTrackChanges" data-rib-cmd="toggleTrackChanges" title="开启/关闭修订模式（标记新增与删除痕迹）">
+                    <svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>
+                    <span>修订模式</span>
+                  </button>
+                  <div class="rib-stack">
+                    <select class="ctrl-select" id="docRevViewSel" style="height:21px;width:102px;" title="修订标记显示状态">
+                      <option value="markup">显示标记</option>
+                      <option value="final">最终状态</option>
+                      <option value="original">原始状态</option>
+                    </select>
+                    <div style="display:flex;gap:3px;">
+                      <button type="button" class="btn btn-xs" data-rib-cmd="acceptRev" title="接受全部修订">✓ 接受</button>
+                      <button type="button" class="btn btn-xs" data-rib-cmd="rejectRev" title="拒绝全部修订">✕ 拒绝</button>
+                    </div>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="toTrad" title="选中或全文简体转繁体">简 → 繁</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="toSimp" title="选中或全文繁体转简体">繁 → 简</button>
+                  </div>
+                  <button type="button" class="rib-big-btn" id="btnDocLockEdit" data-rib-cmd="toggleLockEdit" title="限制编辑（切换文档只读定稿保护）">
+                    <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                    <span id="ribLockLbl">限制编辑</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：6. 视图（全屏/阅读/页面/大纲/Web版式/网格线/页宽/多页/护眼） -->
+              <div class="doc-rib-band" data-rib-pane="view">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnDocViewFull" data-rib-cmd="toggleFullscreen" title="全屏显示文档编辑区">
+                    <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+                    <span>全屏</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocViewFocus" data-rib-cmd="toggleFocusMode" title="专注阅读/写作模式（收起侧栏）">
+                    <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+                    <span>专注模式</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn btn-active" data-doc-viewmode="page">页面视图</button>
+                    <button type="button" class="rib-sm-btn" data-doc-viewmode="outline">大纲视图</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-doc-viewmode="web">Web 版式</button>
+                    <button type="button" class="rib-sm-btn" data-doc-viewmode="dual">双页并排</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" id="chkDocToggleLeft" checked /> 导航窗格</label>
+                    <label class="rib-chk"><input type="checkbox" id="chkDocToggleRight" checked /> 属性窗格</label>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" id="chkDocRuler" checked /> 标尺</label>
+                    <label class="rib-chk"><input type="checkbox" id="chkDocGridlines" /> 网格线</label>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" id="chkDocTblGuides" checked /> 表格虚框</label>
+                    <label class="rib-chk"><input type="checkbox" id="chkDocMarksChk" /> 编辑标记</label>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-zoom="1" title="恢复 100% 视图">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35M11 8v6M8 11h6"/></svg>
+                    <span>100%</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="zoomPageWidth" title="按当前窗口宽度自适应缩放">页宽</button>
+                    <select class="ctrl-select" id="docZoomSel" style="height:21px;width:68px;" title="纸张缩放">
+                      <option value="0.75">75%</option>
+                      <option value="0.9">90%</option>
+                      <option value="1" selected>100%</option>
+                      <option value="1.15">115%</option>
+                      <option value="1.25">125%</option>
+                      <option value="1.5">150%</option>
+                    </select>
+                  </div>
+                  <button type="button" class="rib-big-btn" id="btnDocEyeCare" data-rib-cmd="toggleEyeCare" title="柔和豆沙绿护眼背景（不影响导出底色）">
+                    <svg viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <span>护眼模式</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="preview" title="打开文档运行预览">
+                    <svg viewBox="0 0 24 24"><polygon points="6,4 20,12 6,20"/></svg>
+                    <span>运行预览</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：6. 模板与协作 -->
+              <div class="doc-rib-band" data-rib-pane="tpl">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnDocUploadTpl" title="导入 Word/WPS (.docx/.wps)">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg>
+                    <span data-i18n="doc.uploadTpl">导入 Word</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" id="btnDocLoadSample" data-i18n="doc.loadSample">加载示范母版</button>
+                    <button type="button" class="rib-sm-btn" id="btnDocDlSample" data-i18n="doc.dlSample">下载示范母版</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnDocLoadJson" title="从 JSON 文件导入模板">
+                    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 18v-6M9 15l3-3 3 3"/></svg>
+                    <span data-i18n="act.loadJson">导入模板</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocSaveJson" title="导出模板为 JSON 文件">
+                    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 12v6M9 15l3 3 3-3"/></svg>
+                    <span data-i18n="act.saveJson">导出模板</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnDocVersions" title="历史版本回滚">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+                    <span data-i18n="act.versions">版本</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocShare" title="生成只读分享链接">
+                    <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51l6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
+                    <span data-i18n="act.share">分享</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：7. 上下文页签 · 页眉页脚（双击页眉/页脚时自动激活） -->
+              <div class="doc-rib-band" data-rib-pane="hf">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-hftok="&P" title="插入当前页码">
+                    <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M10 15h4M12 9v6"/></svg>
+                    <span>页码 &amp;P</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-hftok="&N" title="插入总页数">
+                    <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M9 15V9l6 6V9"/></svg>
+                    <span>总页数 &amp;N</span>
+                  </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-hftok="#{_today}">+ 当前日期</button>
+                    <button type="button" class="rib-sm-btn" data-rib-hftok="__DOC_TITLE__">+ 文档标题</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="showHeader" /> 显示页眉</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="showFooter" /> 显示页脚</label>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="headerBorder" /> 页眉横线</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="footerBorder" /> 页脚横线</label>
+                  </div>
+                  <div class="rib-stack">
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="differentFirstPage" /> 首页不同</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-pgchk="differentOddEven" /> 奇偶页不同</label>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="openPageSetupHf">更多设置...</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn is-primary" data-rib-cmd="closeHf" title="退出页眉页脚编辑 (Esc)">
+                    <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                    <span>关闭页眉页脚</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 统一轻量下拉浮窗（页码 / 图表宫格 / 符号 / 公式 / 页边距 / 纸张 / 水印） -->
+              <div class="doc-rib-popover" id="docRibPopover"></div>
+            </div>
+
+            <div class="find-bar" id="docFindBar">
+              <input class="ctrl-input" id="docFindInput" style="height:22px;width:146px;" placeholder="查找文本..." />
+              <button type="button" class="btn btn-xs" id="btnDocFindPrev" title="上一个">↑</button>
+              <button type="button" class="btn btn-xs" id="btnDocFindNext" title="下一个 (Enter)">↓</button>
+              <span class="find-stat mono" id="docFindStat"></span>
+              <input class="ctrl-input" id="docReplaceInput" style="height:22px;width:140px;" placeholder="替换为..." />
+              <button type="button" class="btn btn-xs btn-primary" id="btnDocReplaceAll">全部替换</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="btnDocFindClose">✕</button>
+            </div>
+
+            <div class="doc-ruler-wrap" id="docRulerBar"></div>
+            <div class="doc-stage-viewport" id="docStageViewport"></div>
+            <div class="doc-status-bar" id="docStatusBar"></div>
+          </div>
+
+          <div class="panel doc-right-panel" id="docRightPanel">
+            <div class="panel-head"><h2 class="panel-title" data-i18n="doc.props">块与页面属性</h2></div>
+            <div class="side-scroll" id="docPropInspector"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 4：数据中心 -->
+      <section class="view-panel" id="view-dataCenter">
+        <div class="data-center-grid">
+          <div class="panel">
+            <div class="panel-head">
+              <div class="seg-group" id="dcTabGroup">
+                <button class="seg-btn active" data-dc-tab="datasets" data-i18n="dc.datasets">数据集</button>
+                <button class="seg-btn" data-dc-tab="sources" data-i18n="dc.sources">数据源</button>
+                <button class="seg-btn" data-dc-tab="dicts" data-i18n="dc.dicts">字典</button>
+              </div>
+              <div class="toolbar-inline">
+                <input type="file" id="dcFileUploadInput" accept=".csv,.xlsx,.xls,.xlsm,.e,.qs,.dt" style="display:none;" />
+                <button class="btn btn-xs" id="btnDcUpload" title="CSV / XLS / XLSX / E文件">↑</button>
+                <button class="btn btn-xs btn-primary" id="btnDcNew" data-i18n="act.add">新增</button>
+              </div>
+            </div>
+            <div class="side-scroll" id="dcListContainer"></div>
+          </div>
+          <div class="panel" id="dcEditorPanel"></div>
+        </div>
+      </section>
+
+      <!-- 视图 5：运行预览 -->
+      <section class="view-panel" id="view-preview">
+        <div class="panel" style="flex: 1;">
+          <div class="panel-head no-print">
+            <div class="toolbar-inline" style="flex: 1; min-width: 0; overflow-x: auto;">
+              <span class="badge badge-accent" id="previewTypeBadge">REPORT</span>
+              <h2 class="panel-title" id="previewTitle">—</h2>
+              <div class="toolbar-inline" id="previewParamsBar" style="margin-left: 6px;"></div>
+            </div>
+            <div class="toolbar-inline" id="previewExportBar"></div>
+          </div>
+          <div class="preview-sheet-wrap" id="previewContainer"></div>
+        </div>
+      </section>
+
+      <!-- 视图 6：运维与调度中心 -->
+      <section class="view-panel" id="view-ops">
+        <div id="opsContainer" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;overflow:hidden;"></div>
+      </section>
+    </main>
+    </div>
+  </div>
+
+  <!-- 类 Excel / 类 Word 右键上下文菜单 -->
+  <div class="ctx-menu no-print" id="rptContextMenu" role="menu"></div>
+  <div class="ctx-menu no-print" id="docContextMenu" role="menu"></div>
+
+  <!-- 通用模态框 -->
+  <div class="modal-backdrop" id="appModal" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span id="modalTitle"></span>
+        <button class="btn btn-xs btn-ghost" id="modalCloseBtn">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot"></div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+  <script type="module" src="/static/js/app.js?v=6.0"></script>
+</body>
+</html>

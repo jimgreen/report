@@ -1,0 +1,1484 @@
+/**
+ * Report V3.0 运行预览模块：
+ * - 报表预览：支持查询、冻结表头、数据条/趋势图标、平铺防伪水印、页眉页脚、内嵌图表浮层、点击钻取与 Web 在线数据填报写回
+ * - BI 大屏预览：支持多页自动轮播、点击联动传参、定时刷新、单图看底层数据、单图导出 PNG、全屏沉浸与只读分享
+ */
+
+import { api, showToast } from "./api.js";
+import { exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
+import { t } from "./i18n.js";
+
+export class PreviewUI {
+  constructor(ctx = {}) {
+    this.ctx = ctx; // { onShare, openModal, closeModal }
+    this.mode = null;
+    this.targetId = null;
+    this.draftConfig = null;
+    this.runtimeParams = {};
+    this.renderedReport = null;
+    this.renderedDoc = null;
+    this.activeSheetIdx = 0;
+    this.dashboard = null;
+    this.dashboardData = {};
+    this.linkParams = {};
+    this.biPageIdx = 0;
+    this.shareWatermark = "";
+    this.dirtyFillMap = new Map();
+    this.pendingDeletes = new Set();
+    this.drillStack = []; // 多级钻取历史栈，支持「← 返回上级」
+    this.reportPageSize = 0; // 0 = 全部，或 50 / 100
+    this.reportPageNum = 1;
+    this.autoFilterEnabled = false;
+    this.afFilters = new Map(); // col -> Set<string>
+    this.afSort = null; // { col, dir: "asc" | "desc" }
+    this._refreshTimer = null;
+    this._carouselTimer = null;
+  }
+
+  _closeAutoFilterPopover() {
+    document.getElementById("rptAfPopover")?.remove();
+  }
+
+  stopTimers() {
+    if (this._refreshTimer) { clearInterval(this._refreshTimer); this._refreshTimer = null; }
+    if (this._carouselTimer) { clearInterval(this._carouselTimer); this._carouselTimer = null; }
+  }
+
+  async openReport(reportId, draftConfig = null, initialParams = {}, shareWatermark = "", opts = {}) {
+    if (!opts.keepDrill) this.drillStack = [];
+    this.stopTimers();
+    this.mode = "report";
+    this.targetId = reportId;
+    this.draftConfig = draftConfig;
+    this.runtimeParams = { ...initialParams };
+    this.activeSheetIdx = 0;
+    this.afFilters.clear();
+    this.afSort = null;
+    this._closeAutoFilterPopover();
+    this.dirtyFillMap.clear();
+    if (shareWatermark) this.shareWatermark = shareWatermark;
+    await this.runReport();
+  }
+
+  async openDashboard(dashId, draftConfig = null, shareWatermark = "", opts = {}) {
+    if (!opts.keepDrill) this.drillStack = [];
+    this.stopTimers();
+    this.mode = "dashboard";
+    this.targetId = dashId;
+    this.draftConfig = draftConfig;
+    this.linkParams = {};
+    this.biPageIdx = 0;
+    if (shareWatermark) this.shareWatermark = shareWatermark;
+    await this.runDashboard();
+  }
+
+  async openDocument(docId, draftConfig = null, shareWatermark = "", opts = {}) {
+    if (!opts.keepDrill) this.drillStack = [];
+    this.stopTimers();
+    this.mode = "document";
+    this.targetId = docId;
+    this.draftConfig = draftConfig;
+    if (shareWatermark) this.shareWatermark = shareWatermark;
+    await this.runDocument();
+  }
+
+  async _goBackDrill() {
+    const prev = this.drillStack.pop();
+    if (!prev) return;
+    if (prev.mode === "report") {
+      await this.openReport(prev.targetId, prev.draftConfig, prev.runtimeParams || {}, prev.shareWatermark || "", { keepDrill: true });
+    } else if (prev.mode === "dashboard") {
+      await this.openDashboard(prev.targetId, prev.draftConfig, prev.shareWatermark || "", { keepDrill: true });
+    }
+  }
+
+  async runDocument() {
+    try {
+      this.renderedDoc = await api.renderDocument(this.targetId, this.runtimeParams, this.draftConfig);
+      this.renderDocumentView();
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  async runReport() {
+    try {
+      this.dirtyFillMap.clear();
+      this.renderedReport = await api.renderReport(this.targetId, this.runtimeParams, this.draftConfig);
+      this.renderReportView();
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  async runDashboard() {
+    try {
+      const dash = await api.getDashboard(this.targetId);
+      this.dashboard = this.draftConfig ? { ...dash, config: this.draftConfig } : dash;
+      const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config);
+      this.dashboardData = res.datasets || {};
+      this.renderDashboardView();
+
+      this.stopTimers();
+      const canvasCfg = (this.dashboard.config || {}).canvas || {};
+      const sec = Number(canvasCfg.refreshSec || 0);
+      if (sec >= 5) {
+        this._refreshTimer = setInterval(async () => {
+          const panel = document.getElementById("view-preview");
+          if (!panel || !panel.classList.contains("active") || this.mode !== "dashboard") { this.stopTimers(); return; }
+          const latest = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config);
+          this.dashboardData = latest.datasets || {};
+          this.renderDashboardView();
+        }, sec * 1000);
+      }
+
+      const pages = (this.dashboard.config || {}).pages || [];
+      const cSec = Number(canvasCfg.carouselSec || 0);
+      if (pages.length > 1 && cSec >= 5) {
+        this._carouselTimer = setInterval(() => {
+          const panel = document.getElementById("view-preview");
+          if (!panel || !panel.classList.contains("active") || this.mode !== "dashboard") { this.stopTimers(); return; }
+          this.biPageIdx = (this.biPageIdx + 1) % pages.length;
+          this.renderDashboardView();
+        }, cSec * 1000);
+      }
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  rerender() {
+    if (this.mode === "report" && this.renderedReport) this.renderReportView();
+    if (this.mode === "dashboard" && this.dashboard) this.renderDashboardView();
+    if (this.mode === "document" && this.renderedDoc) this.renderDocumentView();
+  }
+
+  /** 弹出类 Excel 列筛选与升降序排序浮窗（支持搜索、全选/反选、升序/降序、清除此列） */
+  _openAutoFilterPopover(sheet, dataRowIndices, colIdx, anchorEl) {
+    this._closeAutoFilterPopover();
+    const escH = (s) => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+    const uniqVals = [...new Set(dataRowIndices.map((r) => String(((sheet.cells || {})[`${r},${colIdx}`] || {}).display ?? "").trim()))].sort((a, b) =>
+      a.localeCompare(b, "zh-CN")
+    );
+    const curSet = this.afFilters.get(colIdx) || new Set(uniqVals);
+
+    const pop = document.createElement("div");
+    pop.id = "rptAfPopover";
+    pop.className = "af-popover no-print";
+    pop.innerHTML = `
+      <div style="display:flex;gap:4px;">
+        <button type="button" class="btn btn-xs ${this.afSort?.col === colIdx && this.afSort.dir === "asc" ? "btn-primary" : ""}" data-af-sort="asc" style="flex:1;">▲ 升序</button>
+        <button type="button" class="btn btn-xs ${this.afSort?.col === colIdx && this.afSort.dir === "desc" ? "btn-primary" : ""}" data-af-sort="desc" style="flex:1;">▼ 降序</button>
+      </div>
+      <input class="ctrl-input" id="afSearchInp" style="height:24px;" placeholder="搜索值..." />
+      <label class="af-val-item" style="font-weight:600;border-bottom:1px solid var(--border-subtle);padding-bottom:4px;">
+        <input type="checkbox" id="afChkAll" ${curSet.size >= uniqVals.length ? "checked" : ""} /> 全选 (${uniqVals.length})
+      </label>
+      <div class="af-val-list" id="afValList">
+        ${uniqVals
+          .map(
+            (v) => `<label class="af-val-item" data-af-txt="${escH(v.toLowerCase())}">
+              <input type="checkbox" class="af-val-chk" value="${escH(v)}" ${curSet.has(v) ? "checked" : ""} />
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escH(v || "（空白）")}</span>
+            </label>`
+          )
+          .join("")}
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:6px;">
+        <button type="button" class="btn btn-xs btn-ghost" id="afClearCol">清除</button>
+        <button type="button" class="btn btn-xs btn-primary" id="afApplyCol">确定</button>
+      </div>`;
+
+    document.body.appendChild(pop);
+    const rect = anchorEl.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 230));
+    const top = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 310));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+
+    const onOutside = (e) => {
+      if (!pop.contains(e.target) && e.target !== anchorEl) {
+        pop.remove();
+        window.removeEventListener("mousedown", onOutside, true);
+      }
+    };
+    window.addEventListener("mousedown", onOutside, true);
+
+    pop.querySelectorAll("[data-af-sort]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const dir = b.dataset.afSort;
+        this.afSort = this.afSort?.col === colIdx && this.afSort.dir === dir ? null : { col: colIdx, dir };
+        pop.remove();
+        window.removeEventListener("mousedown", onOutside, true);
+        this.renderReportView();
+      });
+    });
+
+    const searchInp = pop.querySelector("#afSearchInp");
+    searchInp?.addEventListener("input", () => {
+      const q = searchInp.value.trim().toLowerCase();
+      pop.querySelectorAll("#afValList [data-af-txt]").forEach((row) => {
+        row.style.display = !q || row.dataset.afTxt.includes(q) ? "" : "none";
+      });
+    });
+
+    const chkAll = pop.querySelector("#afChkAll");
+    chkAll?.addEventListener("change", () => {
+      pop.querySelectorAll("#afValList .af-val-chk").forEach((c) => {
+        if (c.closest("[data-af-txt]")?.style.display !== "none") c.checked = chkAll.checked;
+      });
+    });
+
+    pop.querySelector("#afClearCol")?.addEventListener("click", () => {
+      this.afFilters.delete(colIdx);
+      if (this.afSort?.col === colIdx) this.afSort = null;
+      pop.remove();
+      window.removeEventListener("mousedown", onOutside, true);
+      this.renderReportView();
+    });
+
+    pop.querySelector("#afApplyCol")?.addEventListener("click", () => {
+      const checked = new Set([...pop.querySelectorAll("#afValList .af-val-chk:checked")].map((c) => c.value));
+      if (checked.size >= uniqVals.length) this.afFilters.delete(colIdx);
+      else this.afFilters.set(colIdx, checked);
+      this.reportPageNum = 1;
+      pop.remove();
+      window.removeEventListener("mousedown", onOutside, true);
+      this.renderReportView();
+    });
+  }
+
+  /** 通用查询参数栏（报表 & 文档预览共享）：支持 text / select / multi_select / date / date_range 以及 {value,label} 字典选项 */
+  _renderParamsBar(pBar, params, onQuery, onReset) {
+    if (!pBar) return;
+    const normOpt = (o) => (o && typeof o === "object" ? { v: String(o.value ?? ""), l: String(o.label ?? o.value ?? "") } : { v: String(o ?? ""), l: String(o ?? "") });
+    const backBtnHtml = this.drillStack.length
+      ? `<button class="btn btn-xs" id="btnDrillBack">${t("act.drillBack")} (${this.drillStack.length})</button>`
+      : "";
+    if (!Array.isArray(params) || !params.length) {
+      pBar.innerHTML = backBtnHtml;
+      document.getElementById("btnDrillBack")?.addEventListener("click", () => this._goBackDrill());
+      return;
+    }
+    pBar.innerHTML =
+      backBtnHtml +
+      params
+        .map((p) => {
+          const val = this.runtimeParams[p.name] ?? p.default ?? "";
+          if (p.type === "select" && Array.isArray(p.options)) {
+            const opts = p.options
+              .map((raw) => {
+                const { v, l } = normOpt(raw);
+                return `<option value="${v.replace(/"/g, "&quot;")}" ${v === String(val) ? "selected" : ""}>${v === "" ? `${p.label || p.name}: ${t("msg.all")}` : l}</option>`;
+              })
+              .join("");
+            return `<select class="ctrl-select" data-rparam="${p.name}" style="width:122px;">${opts}</select>`;
+          }
+          if (p.type === "multi_select") {
+            const opts = Array.isArray(p.options) ? p.options.map(normOpt).filter((o) => o.v !== "") : [];
+            const chosen = Array.isArray(val) ? new Set(val.map(String)) : new Set(String(val || "").split(",").map((s) => s.trim()).filter(Boolean));
+            return `<div class="param-multi-box" data-rmulti="${p.name}" title="${p.label || p.name}">
+              <span style="font-size:11px;color:var(--text-secondary);">${p.label || p.name}:</span>
+              ${opts.map((o) => `<label class="param-multi-item"><input type="checkbox" value="${o.v.replace(/"/g, "&quot;")}" ${chosen.has(o.v) ? "checked" : ""} />${o.l}</label>`).join("") || "—"}
+            </div>`;
+          }
+          if (p.type === "date") {
+            return `<input type="date" class="ctrl-input mono" data-rparam="${p.name}" value="${val}" title="${p.label || p.name}" style="width:124px;" />`;
+          }
+          if (p.type === "date_range") {
+            const [sVal = "", eVal = ""] = String(val || "").split("|");
+            return `<span class="param-date-range" data-rrange="${p.name}" title="${p.label || p.name}">
+              <input type="date" class="ctrl-input mono" data-range-s value="${sVal}" style="width:118px;" />
+              <span style="font-size:11px;color:var(--text-tertiary);">~</span>
+              <input type="date" class="ctrl-input mono" data-range-e value="${eVal}" style="width:118px;" />
+            </span>`;
+          }
+          return `<input class="ctrl-input" data-rparam="${p.name}" value="${val}" placeholder="${p.label || p.name}" style="width:105px;" />`;
+        })
+        .join("") +
+      `<button class="btn btn-primary" id="btnPreviewQuery">${t("act.query")}</button>` +
+      `<button class="btn" id="btnPreviewReset">${t("act.reset")}</button>`;
+
+    document.getElementById("btnDrillBack")?.addEventListener("click", () => this._goBackDrill());
+    document.getElementById("btnPreviewQuery").addEventListener("click", () => {
+      pBar.querySelectorAll("[data-rparam]").forEach((el) => { this.runtimeParams[el.dataset.rparam] = el.value; });
+      pBar.querySelectorAll("[data-rmulti]").forEach((box) => {
+        const vals = [...box.querySelectorAll("input:checked")].map((i) => i.value);
+        this.runtimeParams[box.dataset.rmulti] = vals;
+      });
+      pBar.querySelectorAll("[data-rrange]").forEach((box) => {
+        const s = box.querySelector("[data-range-s]")?.value || "";
+        const e = box.querySelector("[data-range-e]")?.value || "";
+        this.runtimeParams[box.dataset.rrange] = s || e ? `${s}|${e}` : "";
+      });
+      onQuery();
+    });
+    document.getElementById("btnPreviewReset").addEventListener("click", () => {
+      this.runtimeParams = {};
+      onReset();
+    });
+  }
+
+  renderReportView() {
+    const r = this.renderedReport;
+    document.getElementById("previewTypeBadge").textContent = "REPORT";
+    document.getElementById("previewTitle").textContent = (r.report && r.report.name) || "—";
+
+    const pBar = document.getElementById("previewParamsBar");
+    this._renderParamsBar(pBar, r.params || [], () => this.runReport(), () => this.runReport());
+
+    const sheets = r.sheets || [];
+    const sheet = sheets[this.activeSheetIdx] || sheets[0];
+    const hasWriteback = Boolean(sheet && sheet.writeback && sheet.writeback.enabled);
+    const isShare = document.body.classList.contains("share-mode");
+
+    const hasAfActive = this.afFilters.size > 0 || Boolean(this.afSort);
+    const eBar = document.getElementById("previewExportBar");
+    eBar.innerHTML = `
+      ${hasWriteback ? `<button class="btn" id="btnAddFillRow">+新增行</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
+      <button class="btn ${this.autoFilterEnabled ? "btn-active" : ""}" id="btnPrevAutoFilter" title="开启 / 关闭表头交互筛选与排序">筛选${hasAfActive ? " ●" : ""}</button>
+      ${hasAfActive ? `<button class="btn btn-ghost" id="btnPrevClearFilter" title="清除全部筛选与排序">清筛选</button>` : ""}
+      <button class="btn" id="btnExpXlsx">${t("act.exportXlsx")}</button>
+      <button class="btn" id="btnExpXlsxFast">${t("act.exportXlsxFast")}</button>
+      <button class="btn" id="btnExpPdf">PDF</button>
+      <button class="btn" id="btnExpDocx">Word</button>
+      <button class="btn" id="btnExpCsv">${t("act.exportCsv")}</button>
+      <button class="btn" id="btnExpHtml">${t("act.exportHtml")}</button>
+      <button class="btn" id="btnExpRptPng">PNG</button>
+      ${!isShare ? `<button class="btn" id="btnPrevShare">${t("act.share")}</button>` : ""}
+      <button class="btn btn-primary" id="btnPrintReport">${t("act.print")}</button>
+    `;
+
+    const doExport = async (fmt, ext) => {
+      try {
+        showToast(t("msg.exported"), "ok");
+        const baseName = (r.report && r.report.name) || "report";
+        await api.downloadReportExport(
+          this.targetId,
+          { format: fmt, params: this.runtimeParams, config: this.draftConfig, sheet_index: this.activeSheetIdx },
+          `${baseName}.${ext}`
+        );
+      } catch (err) { showToast(err.message, "danger"); }
+    };
+
+    document.getElementById("btnPrevAutoFilter")?.addEventListener("click", () => {
+      this._closeAutoFilterPopover();
+      this.autoFilterEnabled = !this.autoFilterEnabled;
+      if (!this.autoFilterEnabled) {
+        this.afFilters.clear();
+        this.afSort = null;
+      }
+      this.renderReportView();
+    });
+    document.getElementById("btnPrevClearFilter")?.addEventListener("click", () => {
+      this._closeAutoFilterPopover();
+      this.afFilters.clear();
+      this.afSort = null;
+      this.renderReportView();
+    });
+    document.getElementById("btnExpXlsx").addEventListener("click", () => doExport("xlsx", "xlsx"));
+    document.getElementById("btnExpXlsxFast").addEventListener("click", () => doExport("xlsx_fast", "xlsx"));
+    document.getElementById("btnExpPdf").addEventListener("click", () => doExport("pdf", "pdf"));
+    document.getElementById("btnExpDocx").addEventListener("click", () => doExport("docx", "docx"));
+    document.getElementById("btnExpCsv").addEventListener("click", () => doExport("csv", "csv"));
+    document.getElementById("btnExpHtml").addEventListener("click", () => doExport("html", "html"));
+    document.getElementById("btnExpRptPng").addEventListener("click", () => {
+      const paper = document.querySelector("#previewContainer .print-paper");
+      if (exportReportPaperPng(paper, `${(r.report && r.report.name) || "report"}.png`)) showToast(t("msg.exported"), "ok");
+    });
+    document.getElementById("btnPrintReport").addEventListener("click", () => window.print());
+    document.getElementById("btnPrevShare")?.addEventListener("click", () => {
+      if (this.ctx.onShare) this.ctx.onShare("report", this.targetId);
+    });
+    document.getElementById("btnAddFillRow")?.addEventListener("click", () => {
+      if (!sheet.writeback || !this.ctx.openModal) return;
+      const fields = sheet.writeback.editableFields || [];
+      this.ctx.openModal(
+        `新增记录 · ${sheet.writeback.table}`,
+        `<div class="prop-grid" style="grid-template-columns:100px 1fr;">
+          ${fields.map((f) => `<label class="mono">${f}</label><input class="ctrl-input" data-new-fld="${f}" />`).join("")}
+        </div>`,
+        `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+         <button class="btn btn-primary" id="mdlAddRowOk">${t("act.confirm")}</button>`
+      );
+      document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlAddRowOk").addEventListener("click", async () => {
+        const rec = {};
+        document.querySelectorAll("[data-new-fld]").forEach((inp) => {
+          const v = inp.value.trim();
+          rec[inp.dataset.newFld] = v !== "" && !Number.isNaN(Number(v)) ? Number(v) : v;
+        });
+        try {
+          await api.submitWriteback(sheet.writeback.table, sheet.writeback.pkField || "id", [], [rec], []);
+          this.ctx.closeModal();
+          showToast(t("msg.saved"), "ok");
+          await this.runReport();
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+    document.getElementById("btnSubmitFill")?.addEventListener("click", async () => {
+      if ((!this.dirtyFillMap.size && !this.pendingDeletes.size) || !sheet.writeback) return;
+      const badEl = document.querySelector("#previewContainer .wb-invalid");
+      if (badEl) {
+        badEl.focus();
+        showToast("存在未通过校验的填报单元格（已标红）", "danger");
+        return;
+      }
+      try {
+        const res = await api.submitWriteback(
+          sheet.writeback.table,
+          sheet.writeback.pkField || "id",
+          [...this.dirtyFillMap.values()],
+          [],
+          [...this.pendingDeletes]
+        );
+        this.pendingDeletes.clear();
+        showToast(`${t("msg.saved")} (改${res.updated} 删${res.deleted || 0})`, "ok");
+        await this.runReport();
+      } catch (err) { showToast(err.message, "danger"); }
+    });
+
+    const box = document.getElementById("previewContainer");
+    if (!sheet) { box.innerHTML = `<div class="empty-cell">${t("msg.noData")}</div>`; return; }
+
+    const merges = sheet.merges || [];
+    const mergeMap = new Map();
+    const covered = new Set();
+    merges.forEach((m) => {
+      mergeMap.set(`${m.r1},${m.c1}`, { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 });
+      for (let rr = m.r1; rr <= m.r2; rr++) {
+        for (let cc = m.c1; cc <= m.c2; cc++) {
+          if (rr !== m.r1 || cc !== m.c1) covered.add(`${rr},${cc}`);
+        }
+      }
+    });
+
+    const cols = sheet.cols || 1;
+    const rows = sheet.rows || 1;
+    const hiddenRowSet = new Set(sheet.hiddenRows || []);
+    const hiddenColSet = new Set(sheet.hiddenCols || []);
+    const freezeRow = Number((sheet.freeze || {}).row || 0);
+    const freezeCol = Number((sheet.freeze || {}).col || 0);
+    const colWidthsArr = Array.from({ length: cols }, (_, c) => Number((sheet.colWidths || {})[String(c)] || 100));
+    const colLeftOffsets = [];
+    let accLeft = 0;
+    for (let c = 0; c < cols; c++) {
+      colLeftOffsets.push(accLeft);
+      if (!hiddenColSet.has(c)) accLeft += colWidthsArr[c];
+    }
+    const visibleColIndices = Array.from({ length: cols }, (_, c) => c).filter((c) => !hiddenColSet.has(c));
+    const colgroup =
+      visibleColIndices.map((c) => `<col style="width:${colWidthsArr[c]}px">`).join("") +
+      (hasWriteback && !isShare ? `<col style="width:32px">` : "");
+
+    const repeatHdr = Number(sheet.repeatHeaderRows || 0);
+    // 探测表头行用于表头交互筛选与升降序排序（AutoFilter），自动保留表头行上方标题与底部总计行不动
+    let afHeaderRow = -1;
+    let afDataRowIndices = [];
+    if (this.autoFilterEnabled && rows >= 2) {
+      if (freezeRow > 0) afHeaderRow = freezeRow - 1;
+      else if (repeatHdr > 0) afHeaderRow = repeatHdr - 1;
+      else {
+        for (let rr = 0; rr < Math.min(4, rows - 1); rr++) {
+          if (hiddenRowSet.has(rr)) continue;
+          let filledCols = 0;
+          let fullSpan = false;
+          for (const cc of visibleColIndices) {
+            const sp = mergeMap.get(`${rr},${cc}`);
+            if (sp && sp.cs >= Math.max(2, visibleColIndices.length - 1)) { fullSpan = true; break; }
+            const txt = String(((sheet.cells || {})[`${rr},${cc}`] || {}).display ?? "").trim();
+            if (txt) filledCols++;
+          }
+          if (!fullSpan && filledCols >= 2) { afHeaderRow = rr; break; }
+        }
+      }
+    }
+
+    // 构建经过表头筛选/排序与大数据分页后的可见行序列
+    const pSize = Number(this.reportPageSize || 0);
+    let visibleRowIndices = [];
+    let totalPages = 1;
+    if (afHeaderRow >= 0) {
+      const topFixed = [];
+      for (let r0 = 0; r0 <= afHeaderRow; r0++) if (!hiddenRowSet.has(r0)) topFixed.push(r0);
+      const rawData = [];
+      const tailFixed = [];
+      for (let r1 = afHeaderRow + 1; r1 < rows; r1++) {
+        if (hiddenRowSet.has(r1)) continue;
+        // 识别尾部汇总/合计/总计行，避免被排序打乱到数据中间
+        const firstTexts = visibleColIndices.slice(0, 3).map((cc) => String(((sheet.cells || {})[`${r1},${cc}`] || {}).display ?? "")).join(" ");
+        if (/合计|总计|汇总|小计/.test(firstTexts) && r1 >= rows - 2) tailFixed.push(r1);
+        else rawData.push(r1);
+      }
+      afDataRowIndices = rawData;
+
+      let filtered = rawData.filter((rIdx) => {
+        for (const [colIdx, allowedSet] of this.afFilters.entries()) {
+          const val = String(((sheet.cells || {})[`${rIdx},${colIdx}`] || {}).display ?? "").trim();
+          if (!allowedSet.has(val)) return false;
+        }
+        return true;
+      });
+      if (this.afSort) {
+        const { col: sCol, dir } = this.afSort;
+        const mul = dir === "desc" ? -1 : 1;
+        filtered = [...filtered].sort((ra, rb) => {
+          const ca = (sheet.cells || {})[`${ra},${sCol}`] || {};
+          const cb = (sheet.cells || {})[`${rb},${sCol}`] || {};
+          const na = typeof ca.raw === "number" ? ca.raw : Number(String(ca.display ?? "").replace(/[,¥$￥%\s]/g, ""));
+          const nb = typeof cb.raw === "number" ? cb.raw : Number(String(cb.display ?? "").replace(/[,¥$￥%\s]/g, ""));
+          const aIsNum = String(ca.display ?? "").trim() !== "" && !Number.isNaN(na);
+          const bIsNum = String(cb.display ?? "").trim() !== "" && !Number.isNaN(nb);
+          if (aIsNum && bIsNum) return (na - nb) * mul;
+          return String(ca.display ?? "").localeCompare(String(cb.display ?? ""), "zh-CN") * mul;
+        });
+      }
+      totalPages = pSize > 0 ? Math.max(1, Math.ceil(filtered.length / pSize)) : 1;
+      this.reportPageNum = Math.min(Math.max(1, this.reportPageNum), totalPages);
+      const pagedData = pSize > 0 ? filtered.slice((this.reportPageNum - 1) * pSize, this.reportPageNum * pSize) : filtered;
+      visibleRowIndices = [...topFixed, ...pagedData, ...tailFixed];
+    } else {
+      const dataRowsCount = Math.max(0, rows - freezeRow);
+      totalPages = pSize > 0 ? Math.max(1, Math.ceil(dataRowsCount / pSize)) : 1;
+      this.reportPageNum = Math.min(Math.max(1, this.reportPageNum), totalPages);
+      const rowStart = pSize > 0 ? freezeRow + (this.reportPageNum - 1) * pSize : freezeRow;
+      const rowEnd = pSize > 0 ? Math.min(rows, rowStart + pSize) : rows;
+      for (let r0 = 0; r0 < Math.min(freezeRow, rows); r0++) if (!hiddenRowSet.has(r0)) visibleRowIndices.push(r0);
+      for (let r1 = rowStart; r1 < rowEnd; r1++) if (!hiddenRowSet.has(r1)) visibleRowIndices.push(r1);
+    }
+
+    const charts = sheet.charts || [];
+    // 构建报表运行态单元格内嵌控件映射（key: "renderedRow,renderedCol"）
+    const cellChartMap = new Map();
+    const unanchoredInlineCharts = [];
+    const floatCharts = [];
+    charts.forEach((ch, idx) => {
+      const mode = ch.layoutMode || "inline";
+      if (mode === "float_front" || mode === "float_back") {
+        floatCharts.push({ ch, idx });
+      } else {
+        const cr = ch.renderedRow != null ? Number(ch.renderedRow) : ch.cellRow != null ? Number(ch.cellRow) : null;
+        const cc = ch.renderedCol != null ? Number(ch.renderedCol) : ch.cellCol != null ? Number(ch.cellCol) : null;
+        if (cr != null && cc != null) {
+          cellChartMap.set(`${cr},${cc}`, { ch, idx });
+        } else {
+          unanchoredInlineCharts.push({ ch, idx });
+        }
+      }
+    });
+    const hasBackWidget = floatCharts.some(({ ch }) => ch.layoutMode === "float_back");
+
+    const pageBreakSet = new Set(sheet.pageBreakRows || []);
+    let stickyTop = 0;
+    let theadTrs = "";
+    let trs = "";
+    for (const row of visibleRowIndices) {
+      const rh = Number((sheet.rowHeights || {})[String(row)] || 26);
+      const isSticky = freezeRow > 0 && row < freezeRow;
+      let tds = "";
+      let rowPkVal = null;
+      for (const col of visibleColIndices) {
+        const key = `${row},${col}`;
+        if (covered.has(key)) continue;
+        const cell = (sheet.cells || {})[key] || { display: "", style: {} };
+        const st = cell.style || {};
+        if (cell.editable && cell.editable.pkValue != null) rowPkVal = cell.editable.pkValue;
+        const isStickyCol = freezeCol > 0 && col < freezeCol;
+        const css = [`text-align:${st.align || "left"}`];
+        if (st.valign) css.push(`vertical-align:${st.valign}`);
+        if (st.fontFamily) css.push(`font-family:${st.fontFamily}`);
+        if (st.bold) css.push("font-weight:700");
+        if (st.italic) css.push("font-style:italic");
+        const decos = [];
+        if (st.underline) decos.push("underline");
+        if (st.strike) decos.push("line-through");
+        if (decos.length) css.push(`text-decoration:${decos.join(" ")}`);
+        if (st.fontSize) css.push(`font-size:${st.fontSize}px`);
+        if (st.color) css.push(`color:${st.color}`);
+        if (st.bg) css.push(`background:${st.bg}`);
+        else if (cell.dataBarPct) css.push(`background:linear-gradient(90deg, rgba(37,99,235,0.16) ${cell.dataBarPct}%, transparent ${cell.dataBarPct}%)`);
+        else if (isSticky || isStickyCol) css.push("background:#FFFFFF");
+        const bCol = st.borderColor || "#CBD5E1";
+        if (st.border) css.push(`border:1px solid ${bCol}`);
+        const sideRule = (v) =>
+          v === "double" ? `3px double ${bCol}` :
+          v === "thick" ? `2px solid ${st.borderColor || "#334155"}` :
+          v === "dashed" ? `1px dashed ${bCol}` :
+          v ? `1px solid ${bCol}` : "";
+        if (st.borderTop) css.push(`border-top:${sideRule(st.borderTop)}`);
+        if (st.borderBottom) css.push(`border-bottom:${sideRule(st.borderBottom)}`);
+        if (st.borderLeft) css.push(`border-left:${sideRule(st.borderLeft)}`);
+        if (st.borderRight) css.push(`border-right:${sideRule(st.borderRight)}`);
+        if (st.wrap) css.push("white-space:pre-wrap;word-break:break-word");
+        else css.push("white-space:nowrap");
+        if (st.indent) css.push(`padding-left:${8 + Number(st.indent) * 12}px`);
+        if (st.textRotate === "vertical") css.push("writing-mode:vertical-rl;text-orientation:upright");
+        if (isSticky) css.push(`top:${stickyTop}px`);
+        if (isStickyCol) css.push(`left:${colLeftOffsets[col]}px`);
+
+        const span = mergeMap.get(key);
+        const spanAttrs = span ? `${span.rs > 1 ? ` rowspan="${span.rs}"` : ""}${span.cs > 1 ? ` colspan="${span.cs}"` : ""}` : "";
+        const extraCls = [];
+        if (isStickyCol) extraCls.push("sticky-col");
+        if (cell.comment) extraCls.push("has-comment");
+        const cmtTitleAttr = cell.comment ? ` title="${String(cell.comment).replace(/"/g, "&quot;")}"` : "";
+
+        const cwEntry = cellChartMap.get(key);
+        if (cwEntry) {
+          extraCls.push("has-cell-widget");
+          tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><div class="cell-widget-wrap"><div class="cell-widget-canvas-host" id="rptEmbCh_${cwEntry.idx}"></div></div></td>`;
+        } else if (cell.editable && !isShare) {
+          const ed = cell.editable;
+          const isNum = typeof cell.raw === "number";
+          const reqAttr = ed.required ? ' data-wb-req="1"' : "";
+          const minAttr = ed.min != null ? ` data-wb-min="${ed.min}"` : "";
+          const maxAttr = ed.max != null ? ` data-wb-max="${ed.max}"` : "";
+          extraCls.push("cell-fill");
+          if (Array.isArray(ed.dictOptions) && ed.dictOptions.length) {
+            const curV = String(cell.raw ?? "");
+            const optHtml = ed.dictOptions
+              .map((o) => `<option value="${String(o.value).replace(/"/g, "&quot;")}" ${String(o.value) === curV ? "selected" : ""}>${String(o.label).replace(/</g, "&lt;")}</option>`)
+              .join("");
+            tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><select data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="${isNum ? "1" : "0"}"${reqAttr}>${optHtml}</select></td>`;
+          } else {
+            const inpType = ed.inputType === "date" ? "date" : "text";
+            tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><input type="${inpType}" class="${isNum ? "num mono" : ""}" data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="${isNum ? "1" : "0"}"${reqAttr}${minAttr}${maxAttr} value="${String(cell.raw ?? "").replace(/"/g, "&quot;")}" /></td>`;
+          }
+        } else if (st.diagonal) {
+          const [topTxt, botTxt] = String(cell.display ?? "").split(/[\\/]/);
+          extraCls.push("diag-cell");
+          tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><span class="diag-top">${String(topTxt || "").replace(/</g, "&lt;")}</span><span class="diag-bottom">${String(botTxt || "").replace(/</g, "&lt;")}</span></td>`;
+        } else {
+          if (cell.drill) extraCls.push("drill-cell");
+          const drillAttr = cell.drill
+            ? ` data-drill-code="${cell.drill.reportCode}" data-drill-param="${cell.drill.paramName}" data-drill-val="${String(cell.drill.paramValue).replace(/"/g, "&quot;")}"`
+            : "";
+          const clsAttr = extraCls.length ? ` class="${extraCls.join(" ")}"` : "";
+          let iconHtml = "";
+          if (cell.iconTrend === "up") iconHtml = '<span style="color:#047857;margin-right:3px;">▲</span>';
+          else if (cell.iconTrend === "down") iconHtml = '<span style="color:#DC2626;margin-right:3px;">▼</span>';
+          let inner = cell.svg ? cell.svg : `${iconHtml}${String(cell.display ?? "").replace(/</g, "&lt;")}`;
+          if (cell.linkUrl && !cell.svg) {
+            inner = `<a href="${String(cell.linkUrl).replace(/"/g, "&quot;")}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline;">${inner}</a>`;
+          }
+          if (["90", "45", "-45"].includes(String(st.textRotate || "")) && !cell.svg) {
+            inner = `<span style="display:inline-block;transform:rotate(${-Number(st.textRotate)}deg);">${inner}</span>`;
+          }
+          if (afHeaderRow === row && (!span || span.cs === 1)) {
+            const isFlt = this.afFilters.has(col);
+            const isSrt = this.afSort && this.afSort.col === col;
+            const sym = isSrt ? (this.afSort.dir === "asc" ? "▲" : "▼") : (isFlt ? "⧩" : "▾");
+            inner += `<button type="button" class="af-th-btn no-print ${isFlt || isSrt ? "is-active" : ""}" data-af-col="${col}" title="筛选 / 排序">${sym}</button>`;
+          }
+          tds += `<td${clsAttr}${drillAttr}${cmtTitleAttr}${spanAttrs} style="${css.join(";")}">${inner}</td>`;
+        }
+      }
+      if (hasWriteback && !isShare) {
+        if (rowPkVal != null) {
+          const pkKey = Number(rowPkVal) || rowPkVal;
+          const marked = this.pendingDeletes.has(pkKey);
+          tds += `<td class="no-print" style="text-align:center;border:1px solid #CBD5E1;padding:0;"><button type="button" class="wb-del-btn ${marked ? "active" : ""}" data-wb-del="${String(rowPkVal).replace(/"/g, "&quot;")}" title="标记删除该行">✕</button></td>`;
+        } else {
+          tds += `<td class="no-print" style="border:none;"></td>`;
+        }
+      }
+      const isDelRow = rowPkVal != null && this.pendingDeletes.has(Number(rowPkVal) || rowPkVal);
+      const pbStyle = pageBreakSet.has(row) ? "page-break-after:always;break-after:page;" : "";
+      const trHtml = `<tr class="${isSticky ? "sticky-row" : ""} ${isDelRow ? "row-pending-del" : ""} ${pageBreakSet.has(row) ? "rpt-page-break-row" : ""}" style="height:${rh}px;${pbStyle}">${tds}</tr>`;
+      if (repeatHdr > 0 && row < repeatHdr) theadTrs += trHtml;
+      else trs += trHtml;
+      if (isSticky) stickyTop += rh;
+    }
+
+    const pc = r.printConfig || {};
+    const multiColCls = pc.columns === 2 ? "report-multi-col cols-2" : pc.columns === 3 ? "report-multi-col cols-3" : "";
+    const pagerHtml =
+      rows > 25
+        ? `<div class="no-print toolbar-inline" style="margin-top:8px;justify-content:flex-end;">
+            <span style="font-size:11.5px;color:var(--text-secondary);">共 ${rows} 行</span>
+            <select class="ctrl-select" id="rptPageSizeSel" style="width:76px;height:22px;">
+              <option value="0" ${pSize === 0 ? "selected" : ""}>全部</option>
+              <option value="50" ${pSize === 50 ? "selected" : ""}>50行/页</option>
+              <option value="100" ${pSize === 100 ? "selected" : ""}>100行/页</option>
+            </select>
+            ${totalPages > 1 ? `<button class="btn btn-xs" id="btnRptPrevPg" ${this.reportPageNum <= 1 ? "disabled" : ""}>‹</button><span class="mono" style="font-size:11.5px;">${this.reportPageNum}/${totalPages}</span><button class="btn btn-xs" id="btnRptNextPg" ${this.reportPageNum >= totalPages ? "disabled" : ""}>›</button>` : ""}
+          </div>`
+        : "";
+    const bgHtml = pc.bgImageUrl ? `<img class="print-bg-img" src="${pc.bgImageUrl}" style="opacity:${pc.bgOpacity ?? 0.18};" alt="" />` : "";
+    const wmText = this.shareWatermark || pc.watermarkText || "";
+    const wmHtml = wmText ? `<div class="watermark-layer">${Array.from({ length: 9 }, () => `<span>${wmText}</span>`).join("")}</div>` : "";
+    const hdrHtml = pc.headerText ? `<div style="font-size:11px;color:#64748B;margin-bottom:6px;">${pc.headerText}</div>` : "";
+    const ftrHtml = pc.footerText ? `<div style="font-size:11px;color:#64748B;margin-top:6px;text-align:right;">${pc.footerText.replace("&P", "1").replace("&N", "1")}</div>` : "";
+
+    const sheetSwitcher =
+      sheets.length > 1
+        ? `<div class="no-print" style="margin-bottom:8px;display:flex;gap:4px;">${sheets
+            .map((s, i) => `<button class="btn btn-xs ${i === this.activeSheetIdx ? "btn-primary" : ""}" data-psidx="${i}"${s.tabColor ? ` style="border-bottom:3px solid ${String(s.tabColor).replace(/"/g, "")};"` : ""}>${s.name}</button>`)
+            .join("")}</div>`
+        : "";
+
+    const floatChartsHtml = floatCharts
+      .map(({ ch, idx }) => {
+        const mode = ch.layoutMode || "float_front";
+        const w = Number(ch.w || 360);
+        const h = Number(ch.height || 200);
+        const x = Number(ch.x ?? 60);
+        const y = Number(ch.y ?? 48);
+        return `<div class="widget-overlay-card mode-${mode}" style="left:${x}px;top:${y}px;width:${w}px;height:${h + 26}px;">
+          <div class="panel-head" style="height:26px;"><span style="font-size:11.5px;font-weight:600;">${ch.title || ch.type}</span></div>
+          <div id="rptEmbCh_${idx}" style="height:${h}px;position:relative;padding:4px;overflow:hidden;"></div>
+        </div>`;
+      })
+      .join("");
+
+    // 仅对未锚定单元格的历史旧控件在表格下方兜底渲染
+    const chartsHtml = unanchoredInlineCharts.length
+      ? `<div class="rpt-embedded-charts">${unanchoredInlineCharts
+          .map(({ ch, idx }) => {
+            const wCss = ch.w && Number(ch.w) > 0 && Number(ch.span) !== 2 ? `style="width:${Number(ch.w)}px;max-width:100%;"` : "";
+            return `<div class="rpt-chart-card ${Number(ch.span) === 2 ? "span-2" : ""}" ${wCss}><div class="panel-head" style="height:28px;"><span style="font-size:12px;font-weight:600;">${ch.title || ch.type}</span></div><div id="rptEmbCh_${idx}" style="height:${ch.height || 220}px;position:relative;padding:6px;"></div></div>`;
+          })
+          .join("")}</div>`
+      : "";
+
+    box.innerHTML = `
+      ${sheetSwitcher}
+      <div class="print-paper ${multiColCls}">
+        ${hdrHtml}${bgHtml}${wmHtml}
+        <div class="rpt-grid-stage ${hasBackWidget ? "has-back-widget" : ""}" style="${pc.fitToWidth ? "max-width:100%;overflow-x:auto;" : ""}">
+          <table class="rendered-report sheet-table" style="${pc.fitToWidth ? "width:100%;table-layout:fixed;" : ""}"><colgroup>${colgroup}</colgroup>${theadTrs ? `<thead>${theadTrs}</thead>` : ""}<tbody>${trs}</tbody></table>
+          ${floatChartsHtml}
+        </div>
+        ${chartsHtml}${ftrHtml}${pagerHtml}
+      </div>
+    `;
+
+    document.getElementById("rptPageSizeSel")?.addEventListener("change", (e) => {
+      this.reportPageSize = Number(e.target.value) || 0;
+      this.reportPageNum = 1;
+      this.renderReportView();
+    });
+    document.getElementById("btnRptPrevPg")?.addEventListener("click", () => { this.reportPageNum--; this.renderReportView(); });
+    document.getElementById("btnRptNextPg")?.addEventListener("click", () => { this.reportPageNum++; this.renderReportView(); });
+
+    // 渲染内嵌单元格控件 / 浮层控件（全 18 种离线控件透传 style 与 dataConfig，并绑定 ResizeObserver 随单元格缩放重绘）
+    if (this._prevResizeObs) {
+      this._prevResizeObs.forEach((ro) => ro.disconnect());
+    }
+    this._prevResizeObs = [];
+    charts.forEach((ch, idx) => {
+      const host = document.getElementById(`rptEmbCh_${idx}`);
+      if (!host) return;
+      const dsCode = ch.datasetCode || "__rpt_empty";
+      const paint = () => {
+        if (!document.body.contains(host)) return;
+        renderBiWidget(
+          host,
+          {
+            id: ch.id || `ec_${idx}`,
+            type: ch.type || "bar",
+            title: ch.title || "",
+            style: ch.style || {},
+            dataConfig: {
+              datasetCode: dsCode,
+              xField: ch.xField || "",
+              yField: ch.yField || "",
+              yField2: ch.yField2 || "",
+              valueField: ch.valueField || ch.yField || "",
+              columns: ch.columns || [],
+            },
+          },
+          { [dsCode]: { rows: ch.rows || [] } }
+        );
+      };
+      requestAnimationFrame(paint);
+      if (typeof ResizeObserver !== "undefined" && host.classList.contains("cell-widget-canvas-host")) {
+        let raf = 0;
+        let lw = host.clientWidth;
+        let lh = host.clientHeight;
+        const ro = new ResizeObserver((entries) => {
+          const rect = entries[0]?.contentRect;
+          if (!rect) return;
+          const nw = Math.round(rect.width), nh = Math.round(rect.height);
+          if (Math.abs(nw - lw) < 2 && Math.abs(nh - lh) < 2) return;
+          lw = nw; lh = nh;
+          if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); });
+        });
+        ro.observe(host);
+        this._prevResizeObs.push(ro);
+      }
+    });
+
+    box.querySelectorAll("[data-psidx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._closeAutoFilterPopover();
+        this.afFilters.clear();
+        this.afSort = null;
+        this.activeSheetIdx = Number(btn.dataset.psidx);
+        this.renderReportView();
+      });
+    });
+
+    // 绑定表头交互筛选/排序浮窗事件（AutoFilter）
+    box.querySelectorAll("[data-af-col]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const colIdx = Number(btn.dataset.afCol);
+        this._openAutoFilterPopover(sheet, afDataRowIndices, colIdx, btn);
+      });
+    });
+
+    box.querySelectorAll("td.cell-fill input, td.cell-fill select").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const pk = inp.dataset.wbPk;
+        const field = inp.dataset.wbField;
+        const rawStr = inp.value;
+        let invalid = false;
+        if (inp.dataset.wbReq === "1" && !String(rawStr).trim()) invalid = true;
+        if (inp.dataset.wbNum === "1" && String(rawStr).trim() !== "") {
+          const num = Number(rawStr);
+          if (!Number.isFinite(num)) invalid = true;
+          if (inp.dataset.wbMin != null && num < Number(inp.dataset.wbMin)) invalid = true;
+          if (inp.dataset.wbMax != null && num > Number(inp.dataset.wbMax)) invalid = true;
+        }
+        inp.classList.toggle("wb-invalid", invalid);
+        const val = inp.dataset.wbNum === "1" ? Number(rawStr) : rawStr;
+        this.dirtyFillMap.set(`${pk}:${field}`, { pkValue: Number(pk) || pk, field, value: val });
+        inp.closest("td").classList.add("dirty");
+      });
+    });
+
+    // 在线填报删行标记按钮
+    box.querySelectorAll("[data-wb-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rawPk = btn.dataset.wbDel;
+        const pkKey = Number(rawPk) || rawPk;
+        const tr = btn.closest("tr");
+        if (this.pendingDeletes.has(pkKey)) {
+          this.pendingDeletes.delete(pkKey);
+          btn.classList.remove("active");
+          tr?.classList.remove("row-pending-del");
+        } else {
+          this.pendingDeletes.add(pkKey);
+          btn.classList.add("active");
+          tr?.classList.add("row-pending-del");
+        }
+      });
+    });
+
+    box.querySelectorAll("td.drill-cell").forEach((td) => {
+      td.addEventListener("click", async () => {
+        try {
+          const targetRpt = await api.getReportByCode(td.dataset.drillCode);
+          this.drillStack.push({ mode: "report", targetId: this.targetId, draftConfig: this.draftConfig, runtimeParams: { ...this.runtimeParams }, shareWatermark: this.shareWatermark });
+          showToast(t("modal.drillTitle", { val: td.dataset.drillVal }), "ok");
+          await this.openReport(targetRpt.id, null, { [td.dataset.drillParam]: td.dataset.drillVal }, "", { keepDrill: true });
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+  }
+
+  renderDashboardView() {
+    const dash = this.dashboard;
+    const cfg = dash.config || {};
+    const pages = Array.isArray(cfg.pages) && cfg.pages.length ? cfg.pages : [{ name: "主屏", widgets: cfg.widgets || [] }];
+    const activePage = pages[this.biPageIdx] || pages[0];
+    const activeLinks = Object.entries(this.linkParams).filter(([, v]) => v);
+
+    document.getElementById("previewTypeBadge").textContent = "BI SCREEN";
+    document.getElementById("previewTitle").textContent = dash.name || "—";
+
+    const pBar = document.getElementById("previewParamsBar");
+    pBar.innerHTML =
+      (pages.length > 1
+        ? pages.map((p, i) => `<button class="btn btn-xs ${i === this.biPageIdx ? "btn-primary" : ""}" data-bipg="${i}">${p.name}</button>`).join("")
+        : "") +
+      (activeLinks.length
+        ? activeLinks.map(([k, v]) => `<span class="badge badge-accent">${k}: ${v}</span>`).join("") +
+          `<button class="btn btn-xs" id="btnBiClearLink">${t("msg.linkClear")}</button>`
+        : "");
+    pBar.querySelectorAll("[data-bipg]").forEach((btn) => {
+      btn.addEventListener("click", () => { this.biPageIdx = Number(btn.dataset.bipg); this.renderDashboardView(); });
+    });
+    document.getElementById("btnBiClearLink")?.addEventListener("click", () => { this.linkParams = {}; this.runDashboard(); });
+
+    const isShare = document.body.classList.contains("share-mode");
+    const eBar = document.getElementById("previewExportBar");
+    eBar.innerHTML = `
+      <button class="btn" id="btnBiPrevRefresh">${t("act.refresh")}</button>
+      <button class="btn" id="btnBiPrevPng">${t("act.exportFullPng")}</button>
+      ${!isShare ? `<button class="btn" id="btnBiPrevShare">${t("act.share")}</button>` : ""}
+      <button class="btn" id="btnBiPrevFs">${t("act.fullscreen")}</button>
+      <button class="btn btn-primary" id="btnBiPrevPrint">${t("act.print")}</button>
+    `;
+    document.getElementById("btnBiPrevRefresh").addEventListener("click", () => this.runDashboard());
+    document.getElementById("btnBiPrevPng").addEventListener("click", () => {
+      const cEl = document.getElementById("previewBiCanvas");
+      if (exportDashboardCanvasPng(cEl, `${dash.name || "dashboard"}.png`)) showToast(t("msg.exported"), "ok");
+    });
+    document.getElementById("btnBiPrevPrint").addEventListener("click", () => window.print());
+    document.getElementById("btnBiPrevShare")?.addEventListener("click", () => { if (this.ctx.onShare) this.ctx.onShare("dashboard", this.targetId); });
+    document.getElementById("btnBiPrevFs").addEventListener("click", () => {
+      const box = document.getElementById("previewContainer");
+      if (!document.fullscreenElement) box.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    });
+
+    const box = document.getElementById("previewContainer");
+    const c = cfg.canvas || { width: 1280, height: 740 };
+    const availW = Math.max(640, box.clientWidth - 28);
+    const scale = Math.min(1, availW / c.width);
+    const wmText = this.shareWatermark || c.watermarkText || "";
+    const wmHtml = wmText ? `<div class="bi-watermark-layer">${Array.from({ length: 12 }, () => `<span class="bi-watermark-item">${wmText.replace(/</g, "&lt;")}</span>`).join("")}</div>` : "";
+    const bgCss = [
+      c.bgColor ? `background-color:${c.bgColor}` : "",
+      c.bgImageUrl ? `background-image:url('${String(c.bgImageUrl).replace(/'/g, "\\'")}');background-size:cover;background-position:center` : "background-image:none",
+    ].filter(Boolean).join(";");
+
+    const isResp = c.layoutMode === "responsive";
+    box.innerHTML = `<div class="bi-canvas ${isResp ? "bi-responsive-grid" : ""}" id="previewBiCanvas" data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isResp ? "" : `width:${c.width}px;height:${c.height}px;transform:scale(${scale});`}${bgCss};">${wmHtml}</div>`;
+    const canvas = document.getElementById("previewBiCanvas");
+
+    const linkHandler = async (srcWidget, val) => {
+      const dc = srcWidget.dataConfig || {};
+      if (dc.drillReportCode) {
+        try {
+          const targetRpt = await api.getReportByCode(dc.drillReportCode);
+          const pKey = dc.drillParamName || dc.linkParam || "region";
+          this.drillStack.push({ mode: "dashboard", targetId: this.targetId, draftConfig: this.draftConfig, shareWatermark: this.shareWatermark });
+          showToast(`钻取报表：${targetRpt.name} (${pKey}=${val})`, "ok");
+          await this.openReport(targetRpt.id, null, val ? { [pKey]: val } : {}, "", { keepDrill: true });
+          return;
+        } catch (err) {
+          showToast(err.message, "danger");
+        }
+      }
+      const pName = dc.paramName || dc.linkParam;
+      if (!pName) return;
+      this.linkParams[pName] = this.linkParams[pName] === val ? "" : val;
+      await this.runDashboard();
+    };
+
+    (activePage.widgets || [])
+      .filter((w) => w.visible !== false)
+      .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
+      .forEach((w) => {
+        const el = document.createElement("div");
+        el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""}`;
+        el.style.left = `${w.x}px`;
+        el.style.top = `${w.y}px`;
+        el.style.width = `${w.w}px`;
+        el.style.height = `${w.h}px`;
+        el.style.zIndex = String(w.zIndex || 1);
+        if (isResp) {
+          const spanCols = Math.max(3, Math.min(12, Math.round((w.w / (c.width || 1280)) * 12)));
+          el.style.gridColumn = `span ${spanCols}`;
+        }
+
+        const body = document.createElement("div");
+        body.className = "bi-widget-body";
+
+        if (!["title", "clock", "marquee", "filter"].includes(w.type)) {
+          const head = document.createElement("div");
+          head.className = "bi-widget-head";
+          head.style.cursor = "default";
+          head.innerHTML = `<span class="bi-widget-title" style="overflow:hidden;text-overflow:ellipsis;">${w.title || ""}</span>
+            <span class="widget-head-acts no-print">
+              ${(w.dataConfig || {}).drillReportCode ? `<button class="widget-mini-btn" data-act="drill" title="钻取明细报表">↗</button>` : ""}
+              <button class="widget-mini-btn" data-act="data" title="View Data">⊞</button>
+              <button class="widget-mini-btn" data-act="png" title="Export PNG">⤓</button>
+            </span>`;
+          head.querySelector('[data-act="drill"]')?.addEventListener("click", () => linkHandler(w, ""));
+          head.querySelector('[data-act="png"]').addEventListener("click", () => {
+            if (!exportWidgetCanvasPng(body, `${w.title || w.id}.png`)) showToast("当前控件无 Canvas 图表", "warn");
+          });
+          head.querySelector('[data-act="data"]').addEventListener("click", () => this._showWidgetDataModal(w));
+          el.appendChild(head);
+        }
+
+        el.appendChild(body);
+        canvas.appendChild(el);
+        requestAnimationFrame(() => renderBiWidget(body, w, this.dashboardData, { linkParams: this.linkParams, onLinkClick: linkHandler }));
+      });
+  }
+
+  _showWidgetDataModal(w) {
+    if (!this.ctx.openModal) return;
+    const code = (w.dataConfig || {}).datasetCode || "";
+    const ds = this.dashboardData[code] || { fields: [], rows: [] };
+    const cols = ds.fields && ds.fields.length ? ds.fields : ds.rows[0] ? Object.keys(ds.rows[0]) : [];
+    const tbl = cols.length
+      ? `<div class="table-wrap" style="max-height:320px;border:1px solid var(--border-subtle);">
+          <table class="data-table">
+            <thead><tr>${cols.map((c) => `<th class="mono">${c}</th>`).join("")}</tr></thead>
+            <tbody>${ds.rows.slice(0, 50).map((r) => `<tr>${cols.map((c) => `<td class="${typeof r[c] === "number" ? "num mono" : ""}">${r[c] ?? ""}</td>`).join("")}</tr>`).join("")}</tbody>
+          </table>
+        </div>`
+      : `<div class="empty-cell">${t("msg.noData")}</div>`;
+    this.ctx.openModal(`${w.title || w.id} (${code})`, tbl, `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>`);
+    document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
+  }
+
+  renderDocumentView() {
+    const doc = this.renderedDoc;
+    if (!doc) return;
+    const escH = (s) =>
+      String(s ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+
+    document.getElementById("previewTypeBadge").textContent = doc.mode === "template" ? "WORD TPL" : "DOC";
+    document.getElementById("previewTitle").textContent = (doc.document && doc.document.name) || "—";
+    this._renderParamsBar(
+      document.getElementById("previewParamsBar"),
+      doc.params || [],
+      () => this.runDocument(),
+      () => this.runDocument()
+    );
+
+    const isShare = document.body.classList.contains("share-mode");
+    const eBar = document.getElementById("previewExportBar");
+    eBar.innerHTML = `
+      <button class="btn btn-primary" id="btnExpDocx">DOCX</button>
+      <button class="btn" id="btnExpWps">WPS</button>
+      <button class="btn" id="btnExpDoc">DOC</button>
+      <button class="btn" id="btnExpPdf">PDF</button>
+      <button class="btn" id="btnExpDocHtml">HTML</button>
+      ${!isShare ? `<button class="btn" id="btnPrevDocShare">${t("act.share")}</button>` : ""}
+      <button class="btn" id="btnPrintDoc">${t("act.print")}</button>
+    `;
+
+    const doExport = async (fmt) => {
+      try {
+        showToast(`${t("msg.exported")} (.${fmt.toUpperCase()})`, "ok");
+        const baseName = (doc.document && doc.document.name) || "document";
+        await api.downloadDocumentExport(
+          this.targetId,
+          { format: fmt, params: this.runtimeParams, config: this.draftConfig },
+          `${baseName}.${fmt}`
+        );
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    };
+
+    document.getElementById("btnExpDocx").addEventListener("click", () => doExport("docx"));
+    document.getElementById("btnExpWps").addEventListener("click", () => doExport("wps"));
+    document.getElementById("btnExpDoc").addEventListener("click", () => doExport("doc"));
+    document.getElementById("btnExpPdf").addEventListener("click", () => doExport("pdf"));
+    document.getElementById("btnExpDocHtml").addEventListener("click", () => doExport("html"));
+    document.getElementById("btnPrintDoc").addEventListener("click", () => window.print());
+    document.getElementById("btnPrevDocShare")?.addEventListener("click", () => {
+      if (this.ctx.onShare) this.ctx.onShare("document", this.targetId);
+    });
+
+    const stage = document.getElementById("previewContainer");
+    if (!stage) return;
+    const pg = doc.page || {};
+    const wm = this.shareWatermark || pg.watermarkText || "";
+    const isLand = pg.orientation === "landscape";
+    const chartQueue = [];
+
+    let olCounter = 0;
+    const mlCounters = [0, 0, 0];
+    let figCounter = 0;
+    const blockItems = (doc.blocks || []).map((blk, idx) => {
+      if (blk.type === "paragraph" && blk.listType === "ol") olCounter++;
+      else olCounter = 0;
+      const curOlNo = olCounter;
+      let curMlPfx = "";
+      if (blk.type === "paragraph" && blk.listType === "ml") {
+        const lvlIdx = Math.max(0, Math.min(2, Number(blk.indent || 0)));
+        mlCounters[lvlIdx] += 1;
+        for (let k = lvlIdx + 1; k < 3; k++) mlCounters[k] = 0;
+        curMlPfx = mlCounters.slice(0, lvlIdx + 1).map((n) => Math.max(1, n)).join(".") + ". ";
+      } else if (blk.type === "heading") {
+        mlCounters[0] = 0; mlCounters[1] = 0; mlCounters[2] = 0;
+      }
+      const isFloat = (blk.type === "chart" || blk.isReport) && (blk.layoutMode === "float_front" || blk.layoutMode === "float_back");
+      let html = "";
+      if (blk.type === "cover_banner") {
+        html = `<div class="doc-cover-banner">
+            <div style="font-size:11px;color:var(--accent);font-weight:700;letter-spacing:1.5px;">WORD / WPS STANDARD COVER</div>
+            <h1 style="margin:10px 0 6px;font-size:22px;color:var(--text-primary);">${escH(blk.title)}</h1>
+            <div style="font-size:12px;color:var(--text-secondary);">${escH(blk.subtitle)} · ${escH(blk.date)}</div>
+          </div>`;
+      } else if (blk.type === "toc_preview") {
+        const lis = (blk.items || []).map((x) => `<li>${escH(x)}</li>`).join("");
+        html = `<div class="doc-toc-card">
+            <div style="font-weight:700;margin-bottom:4px;font-size:13px;">自动目录（Word/WPS 自动更新页码）</div>
+            <ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-secondary);">${lis}</ul>
+          </div>`;
+      } else {
+        const buildRichCss = (b, defaultSz) => {
+          const css = [
+            `font-size:${b.fontSize || defaultSz}px`,
+            `text-align:${b.align || "left"}`,
+            `line-height:${b.lineHeight || 1.75}`,
+          ];
+          if (b.fontFamily) css.push(`font-family:${b.fontFamily}`);
+          if (b.type === "heading" || b.bold) css.push("font-weight:700");
+          if (b.italic) css.push("font-style:italic");
+          const decos = [];
+          if (b.underline) decos.push("underline");
+          if (b.strike) decos.push("line-through");
+          if (decos.length) css.push(`text-decoration:${decos.join(" ")}`);
+          if (b.color) css.push(`color:${b.color}`);
+          if (b.bg) css.push(`background:${b.bg};padding:2px 6px;border-radius:3px`);
+          if (b.indent) css.push(`padding-left:${Number(b.indent) * 24}px`);
+          if (b.hangingIndent) {
+            const padBase = (Number(b.indent || 0) * 24) + Math.round(Number(b.hangingIndent) * 14);
+            css.push(`padding-left:${padBase}px`);
+            css.push(`text-indent:-${Number(b.hangingIndent)}em`);
+          } else if (b.firstLineIndent) {
+            css.push(`text-indent:${Number(b.firstLineIndent)}em`);
+          }
+          if (b.letterSpacing) css.push(`letter-spacing:${Number(b.letterSpacing)}px`);
+          if (b.spaceBefore != null && b.spaceBefore !== "") css.push(`margin-top:${Number(b.spaceBefore)}px`);
+          if (b.spaceAfter != null && b.spaceAfter !== "") css.push(`margin-bottom:${Number(b.spaceAfter)}px`);
+          return css.join(";");
+        };
+        const buildWordBox = (b, defaultFloatW = 420) => {
+          const mode = b.layoutMode || "inline";
+          const align = b.align || "left";
+          const wPx = Number(b.w || 0);
+          let cls = "doc-block-card";
+          let style = "";
+          if (mode === "float_front") {
+            cls += " is-float-front";
+            style = `left:${Number(b.x ?? 36)}px;top:${Number(b.y ?? 80)}px;width:${wPx || defaultFloatW}px;padding:6px;`;
+          } else if (mode === "float_back") {
+            cls += " is-float-back";
+            style = `left:${Number(b.x ?? 36)}px;top:${Number(b.y ?? 80)}px;width:${wPx || defaultFloatW}px;padding:6px;`;
+          } else if (mode === "wrap_left") {
+            cls += " is-wrap-left";
+            style = `width:${wPx || 340}px;padding:6px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-surface);`;
+          } else if (mode === "wrap_right") {
+            cls += " is-wrap-right";
+            style = `width:${wPx || 340}px;padding:6px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-surface);`;
+          } else if (mode === "top_bottom") {
+            cls += " is-top-bottom doc-preview-chart-wrap";
+            if (align === "center") cls += " align-center";
+            else if (align === "right") cls += " align-right";
+            if (wPx > 0) style = `width:${wPx}px;max-width:100%;`;
+          } else {
+            cls += " doc-preview-chart-wrap";
+            if (align === "center") cls += " align-center";
+            else if (align === "right") cls += " align-right";
+            if (wPx > 0) style = `width:${wPx}px;max-width:100%;`;
+          }
+          return { cls, style };
+        };
+
+        if (blk.type === "heading") {
+          const defSz = blk.level === 1 ? 21 : blk.level === 2 ? 16 : 13.5;
+          const bdr = blk.level === 2 ? "border-bottom:1.5px solid var(--accent);padding-bottom:4px;" : "";
+          const inner = blk.html ? blk.html : escH(blk.text);
+          html = `<div style="${buildRichCss(blk, defSz)};margin:10px 0 4px;${bdr}">${inner}</div>`;
+        } else if (blk.type === "paragraph") {
+          const listPfx = blk.listType === "ul" ? "• " : blk.listType === "ol" ? `${curOlNo}. ` : blk.listType === "ml" ? curMlPfx : "";
+          const inner = blk.html ? `${escH(listPfx)}${blk.html}` : escH(listPfx + (blk.text || ""));
+          html = `<p style="margin:4px 0;${buildRichCss(blk, 13.5)};">${inner || "&nbsp;"}</p>`;
+        } else if (blk.type === "callout") {
+          const inner = blk.html ? blk.html : escH(blk.text);
+          html = `<div class="doc-callout-box" style="${buildRichCss(blk, 13)}">${inner}</div>`;
+        } else if (blk.type === "kpi") {
+          const cells = (blk.items || [])
+            .map((it) => `<div class="doc-kpi-cell"><div class="doc-kpi-lbl">${escH(it.label)}</div><div class="doc-kpi-val mono">${escH(it.value)}</div></div>`)
+            .join("");
+          html = `<div class="doc-kpi-row">${cells}</div>`;
+        } else if (blk.type === "table") {
+          const tTitle = blk.title ? `<div class="doc-mini-title">${escH(blk.title)}${blk.isReport ? ` <span class="badge badge-ok" style="margin-left:6px;">REPORT</span>` : ""}</div>` : "";
+          let tblHtml = "";
+          if (blk.reportGrid && blk.reportGrid.cells) {
+            const g = blk.reportGrid;
+            const skip = new Set();
+            const spanMap = new Map();
+            (g.merges || []).forEach((m) => {
+              const rs = Math.min(m.r2, g.rows - 1) - m.r1 + 1;
+              const cs = Math.min(m.c2, g.cols - 1) - m.c1 + 1;
+              spanMap.set(`${m.r1},${m.c1}`, { rs, cs });
+              for (let rr = m.r1; rr < m.r1 + rs; rr++) {
+                for (let cc = m.c1; cc < m.c1 + cs; cc++) {
+                  if (rr !== m.r1 || cc !== m.c1) skip.add(`${rr},${cc}`);
+                }
+              }
+            });
+            let trs = "";
+            for (let r = 0; r < g.rows; r++) {
+              let tds = "";
+              for (let c = 0; c < g.cols; c++) {
+                const k = `${r},${c}`;
+                if (skip.has(k)) continue;
+                const cell = g.cells[k] || {};
+                const st = cell.style || {};
+                const sp = spanMap.get(k);
+                const spAttr = sp ? `${sp.rs > 1 ? ` rowspan="${sp.rs}"` : ""}${sp.cs > 1 ? ` colspan="${sp.cs}"` : ""}` : "";
+                const css = [
+                  st.bg ? `background:${st.bg}` : "",
+                  st.color ? `color:${st.color}` : "",
+                  st.bold ? "font-weight:700" : "",
+                  st.align ? `text-align:${st.align}` : "",
+                ].filter(Boolean).join(";");
+                tds += `<td${spAttr} style="${css}">${cell.svg || cell.html || escH(cell.display ?? "")}</td>`;
+              }
+              trs += `<tr>${tds}</tr>`;
+            }
+            tblHtml = `${tTitle}<div style="${Number(blk.height || 0) > 0 ? `height:${Number(blk.height)}px;overflow:auto;` : "overflow-x:auto;"}"><table class="doc-preview-tbl"><tbody>${trs}</tbody></table></div>`;
+          } else {
+            const ths = (blk.columns || []).map((c) => `<th>${escH(c)}</th>`).join("");
+            const trs = (blk.rows || [])
+              .map((row) => `<tr>${row.map((v) => `<td>${escH(v)}</td>`).join("")}</tr>`)
+              .join("");
+            tblHtml = `${tTitle}<table class="doc-preview-tbl"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+          }
+          if (blk.isReport && ((blk.layoutMode && blk.layoutMode !== "inline") || Number(blk.w || 0) > 0 || (blk.align && blk.align !== "left"))) {
+            const wb = buildWordBox(blk, 460);
+            html = `<div class="${wb.cls}" style="${wb.style}">${tblHtml}</div>`;
+          } else {
+            html = tblHtml;
+          }
+        } else if (blk.type === "chart") {
+          const cid = `docPrevChart_${idx}`;
+          chartQueue.push({ cid, blk });
+          const wb = buildWordBox(blk, 420);
+          const hPx = Number(blk.height || 220);
+          const rotDeg = Number(blk.rotate || 0);
+          const rotCss = rotDeg ? `transform:rotate(${rotDeg}deg);` : "";
+          figCounter++;
+          const capHtml = blk.autoCaption ? `<div class="doc-caption-line">图 ${figCounter} · ${escH(blk.title || "")}</div>` : "";
+          html = `<div class="${wb.cls}" style="${wb.style}">
+            <div class="doc-mini-title">${escH(blk.title || "")}</div>
+            <div id="${cid}" style="width:100%;height:${hPx}px;overflow:hidden;${rotCss}"></div>
+            ${capHtml}
+          </div>`;
+        } else if (blk.type === "textbox") {
+          const wPx = Number(blk.w || 320);
+          const hPx = Number(blk.height || 84);
+          const bdr = `${Number(blk.borderWidth ?? 1.5)}px ${blk.borderStyle || "solid"} ${blk.borderColor || "#2563EB"}`;
+          html = `<div class="doc-textbox-card" style="width:${wPx}px;max-width:100%;min-height:${hPx}px;background:${blk.bg || "#F8FAFC"};border:${bdr};color:${blk.color || "#0F172A"};text-align:${blk.align || "left"};margin:${blk.align === "center" ? "8px auto" : blk.align === "right" ? "8px 0 8px auto" : "8px 0"};">${escH(blk.text || "").replace(/\n/g, "<br>")}</div>`;
+        } else if (blk.type === "shape") {
+          const wPx = Number(blk.w || 220);
+          const hPx = Number(blk.height || 76);
+          const fill = blk.bg || "#EFF6FF";
+          const stroke = blk.borderColor || "#2563EB";
+          const sw = Number(blk.borderWidth ?? 2);
+          const stp = blk.shapeType || "rect";
+          let svgShape = `<rect x="${sw}" y="${sw}" width="${Math.max(10, wPx - sw * 2)}" height="${Math.max(10, hPx - sw * 2)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+          if (stp === "round_rect") svgShape = `<rect x="${sw}" y="${sw}" width="${Math.max(10, wPx - sw * 2)}" height="${Math.max(10, hPx - sw * 2)}" rx="12" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+          else if (stp === "ellipse") svgShape = `<ellipse cx="${wPx / 2}" cy="${hPx / 2}" rx="${Math.max(5, wPx / 2 - sw)}" ry="${Math.max(5, hPx / 2 - sw)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+          else if (stp === "arrow_right") svgShape = `<polygon points="${sw},${hPx * 0.28} ${wPx * 0.68},${hPx * 0.28} ${wPx * 0.68},${sw} ${wPx - sw},${hPx / 2} ${wPx * 0.68},${hPx - sw} ${wPx * 0.68},${hPx * 0.72} ${sw},${hPx * 0.72}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+          else if (stp === "arrow_both") svgShape = `<polygon points="${sw},${hPx / 2} ${wPx * 0.22},${sw} ${wPx * 0.22},${hPx * 0.3} ${wPx * 0.78},${hPx * 0.3} ${wPx * 0.78},${sw} ${wPx - sw},${hPx / 2} ${wPx * 0.78},${hPx - sw} ${wPx * 0.78},${hPx * 0.7} ${wPx * 0.22},${hPx * 0.7} ${wPx * 0.22},${hPx - sw}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+          else if (stp === "line") svgShape = `<line x1="${sw}" y1="${hPx / 2}" x2="${wPx - sw}" y2="${hPx / 2}" stroke="${stroke}" stroke-width="${Math.max(2, sw)}"/>`;
+          html = `<div class="doc-shape-card" style="width:${wPx}px;max-width:100%;height:${hPx}px;margin:${blk.align === "center" ? "8px auto" : blk.align === "right" ? "8px 0 8px auto" : "8px 0"};">
+            <svg class="doc-shape-svg" viewBox="0 0 ${wPx} ${hPx}" preserveAspectRatio="none">${svgShape}</svg>
+            ${stp !== "line" ? `<div class="doc-shape-lbl" style="color:${blk.color || "#1E3A8A"};">${escH(blk.text || "")}</div>` : ""}
+          </div>`;
+        } else if (blk.type === "section_break") {
+          html = "";
+        } else if (blk.type === "barcode") {
+          html = `<div class="doc-barcode-box" style="flex-direction:column;">${blk.svg || ""}<div class="mono" style="font-size:11px;color:var(--text-tertiary);">${escH(blk.text)}</div></div>`;
+        } else if (blk.type === "divider") {
+          html = `<hr class="doc-divider-line" />`;
+        } else if (blk.type === "pagebreak") {
+          html = "";
+        } else if (blk.type === "signature") {
+          html = `<div class="doc-sign-row"><span>${escH(blk.left)}</span><span style="text-align:center;">${escH(blk.center)}</span><span style="text-align:right;">${escH(blk.right)}</span></div>`;
+        }
+      }
+      return { blk, html, isFloat };
+    });
+
+    const wmOverlay = wm
+      ? `<div style="position:absolute;inset:0;pointer-events:none;display:flex;align-items:center;justify-content:center;overflow:hidden;z-index:1;">
+          <span style="transform:rotate(-26deg);font-size:42px;font-weight:700;color:var(--text-tertiary);opacity:0.12;white-space:nowrap;">${escH(wm)}</span>
+         </div>`
+      : "";
+
+    const hasDocBackWidget = (doc.blocks || []).some((b) => (b.type === "chart" || b.isReport) && b.layoutMode === "float_back");
+    const paperMapMm = { A3: [297, 420], A4: [210, 297], A5: [148, 210], B5: [176, 250], Letter: [215.9, 279.4], Legal: [215.9, 355.6] };
+    let pwMm = 210, phMm = 297;
+    if (pg.paper === "Custom") {
+      pwMm = Math.max(80, Math.min(600, Number(pg.customWidthMm || 210)));
+      phMm = Math.max(80, Math.min(600, Number(pg.customHeightMm || 297)));
+    } else {
+      const sz = paperMapMm[pg.paper] || paperMapMm.A4;
+      pwMm = sz[0]; phMm = sz[1];
+    }
+    if (isLand && pwMm < phMm) [pwMm, phMm] = [phMm, pwMm];
+    else if (!isLand && pwMm > phMm && pg.paper !== "Custom") [pwMm, phMm] = [phMm, pwMm];
+    const mm2px = (mm) => Math.round(Number(mm || 0) * 3.7795);
+    const baseM = Number(pg.marginMm ?? 18) || 18;
+    const mT = mm2px(pg.marginTopMm ?? baseM);
+    const mB = mm2px(pg.marginBottomMm ?? baseM);
+    const mL = mm2px(pg.marginLeftMm ?? baseM);
+    const mR = mm2px(pg.marginRightMm ?? baseM);
+    const padTop = Math.max(12, mT);
+    const padBottom = Math.max(12, mB);
+    const padLeft = Math.max(14, mL);
+    const padRight = Math.max(14, mR);
+    const wPx = mm2px(pwMm);
+    const pageH = Math.max(520, mm2px(phMm));
+    const contentW = Math.max(200, wPx - padLeft - padRight);
+    const bodyH = Math.max(160, pageH - padTop - padBottom);
+    const hDist = Math.max(6, mm2px(Math.min(pg.marginTopMm ?? baseM, pg.headerDistanceMm ?? 12)));
+    const fDist = Math.max(6, mm2px(Math.min(pg.marginBottomMm ?? baseM, pg.footerDistanceMm ?? 12)));
+    const pStart = Math.max(1, Number(pg.pageNumberStart || 1));
+
+    const hasHSlots = "headerLeft" in pg || "headerCenter" in pg || "headerRight" in pg;
+    const hL = hasHSlots ? (pg.headerLeft || "") : "";
+    const hC = hasHSlots ? (pg.headerCenter || "") : "";
+    const hR = hasHSlots ? (pg.headerRight || "") : (pg.headerText || (doc.document && doc.document.name) || "");
+    const hasFSlots = "footerLeft" in pg || "footerCenter" in pg || "footerRight" in pg;
+    const fL = hasFSlots ? (pg.footerLeft || "") : "";
+    const fC = hasFSlots ? (pg.footerCenter || "") : (pg.footerText || "");
+    const fR = hasFSlots ? (pg.footerRight || "") : "";
+
+    // 离屏测量每个内容块在真实版心宽度下的像素高度，严格按物理页高自动拆页
+    const measHost = document.createElement("div");
+    measHost.className = `doc-paper-body ${Number(pg.columns) === 2 ? "doc-cols-2" : ""}`;
+    measHost.style.cssText = `position:fixed;left:-99999px;top:0;width:${contentW}px;visibility:hidden;pointer-events:none;box-sizing:border-box;`;
+    measHost.innerHTML = blockItems
+      .map((it, i) => (it.isFloat || !it.html ? "" : `<div data-m-idx="${i}" style="display:flow-root;">${it.html}</div>`))
+      .join("");
+    document.body.appendChild(measHost);
+    const measuredH = new Map();
+    measHost.querySelectorAll("[data-m-idx]").forEach((node) => {
+      measuredH.set(Number(node.dataset.mIdx), node.offsetHeight || 22);
+    });
+    measHost.remove();
+
+    const pages = [];
+    let curPage = [];
+    let curH = 0;
+    let curOverflowSingle = false;
+    let curSectionLand = isLand;
+    const flushPage = () => {
+      if (curPage.length) {
+        pages.push({ items: curPage, overflowSingle: curOverflowSingle, landscape: curSectionLand });
+        curPage = [];
+        curH = 0;
+        curOverflowSingle = false;
+      }
+    };
+
+    blockItems.forEach((it, i) => {
+      if (it.blk.type === "pagebreak") {
+        flushPage();
+        return;
+      }
+      if (it.blk.type === "section_break") {
+        flushPage();
+        curSectionLand = it.blk.orientation === "landscape";
+        return;
+      }
+      if (it.blk.type === "cover_banner") {
+        flushPage();
+        pages.push({ items: [it], overflowSingle: false, landscape: curSectionLand });
+        return;
+      }
+      if (!it.html) return;
+      if (it.isFloat) {
+        curPage.push(it);
+        return;
+      }
+      const h = measuredH.get(i) || 22;
+      const effBodyH = curSectionLand !== isLand ? Math.max(160, wPx - padTop - padBottom) : bodyH;
+      if (curPage.length > 0 && curH + h > effBodyH + 1) {
+        flushPage();
+      }
+      curPage.push(it);
+      curH += h;
+      if (h > effBodyH + 1) curOverflowSingle = true;
+    });
+    flushPage();
+    if (!pages.length) pages.push({ items: [], overflowSingle: false, landscape: isLand });
+
+    const totalPages = pages.length;
+    const colsCls = Number(pg.columns) === 2 ? "doc-cols-2" : "";
+    const pagesHtml = pages
+      .map((pgObj, pi) => {
+        const pgIsLand = Boolean(pgObj.landscape);
+        const pgWPx = pgIsLand !== isLand ? pageH : wPx;
+        const pgHPx = pgIsLand !== isLand ? wPx : pageH;
+        const curNo = pStart + pi;
+        const subPn = (s) => escH(String(s || "").replaceAll("&P", String(curNo)).replaceAll("&N", String(totalPages)));
+        const skipFirstHf = Boolean(pg.differentFirstPage) && pi === 0;
+        const isEvenPg = Boolean(pg.differentOddEven) && curNo % 2 === 0;
+        const hasEvH = isEvenPg && Boolean(pg.evenHeaderLeft || pg.evenHeaderCenter || pg.evenHeaderRight);
+        const hasEvF = isEvenPg && Boolean(pg.evenFooterLeft || pg.evenFooterCenter || pg.evenFooterRight);
+        const pgHL = isEvenPg ? (hasEvH ? (pg.evenHeaderLeft || "") : hR) : hL;
+        const pgHC = isEvenPg ? (hasEvH ? (pg.evenHeaderCenter || "") : hC) : hC;
+        const pgHR = isEvenPg ? (hasEvH ? (pg.evenHeaderRight || "") : hL) : hR;
+        const pgFL = isEvenPg ? (hasEvF ? (pg.evenFooterLeft || "") : fR) : fL;
+        const pgFC = isEvenPg ? (hasEvF ? (pg.evenFooterCenter || "") : fC) : fC;
+        const pgFR = isEvenPg ? (hasEvF ? (pg.evenFooterRight || "") : fL) : fR;
+        const prevHdrHtml =
+          pg.showHeader !== false && !skipFirstHf
+            ? `<div class="doc-hf-zone is-header ${pg.headerBorder === false ? "no-border" : ""}" style="font-size:${Number(pg.headerFontSize || 11)}px;color:${escH(pg.headerColor || "var(--text-tertiary)")};margin-top:-${Math.max(0, padTop - hDist)}px;margin-bottom:${Math.max(8, Math.round(padTop * 0.35))}px;cursor:default;">
+                <span class="doc-hf-slot slot-left">${subPn(pgHL)}</span>
+                <span class="doc-hf-slot slot-center">${subPn(pgHC)}</span>
+                <span class="doc-hf-slot slot-right">${subPn(pgHR)}</span>
+              </div>`
+            : "";
+        const prevFtrHtml =
+          pg.showFooter !== false && !skipFirstHf
+            ? `<div class="doc-hf-zone is-footer ${pg.footerBorder === false ? "no-border" : ""}" style="font-size:${Number(pg.footerFontSize || 11)}px;color:${escH(pg.footerColor || "var(--text-tertiary)")};margin-bottom:-${Math.max(0, padBottom - fDist)}px;margin-top:auto;cursor:default;">
+                <span class="doc-hf-slot slot-left">${subPn(pgFL)}</span>
+                <span class="doc-hf-slot slot-center">${subPn(pgFC)}</span>
+                <span class="doc-hf-slot slot-right">${subPn(pgFR)}</span>
+              </div>`
+            : "";
+        const pageBody = pgObj.items.map((x) => x.html).join("");
+        const paperStyle = [
+          `width:${pgWPx}px`,
+          pgObj.overflowSingle ? `min-height:${pgHPx}px` : `height:${pgHPx}px`,
+          `padding:${padTop}px ${padRight}px ${padBottom}px ${padLeft}px`,
+          pg.pageBg ? `background:${pg.pageBg}` : "",
+        ].filter(Boolean).join(";");
+
+        return `<div class="doc-paper doc-paper-real print-paper ${pgIsLand ? "landscape" : ""} ${hasDocBackWidget ? "has-back-widget" : ""} ${pg.showPageBorder ? "has-page-border" : ""}" data-page-no="${curNo}" style="${paperStyle}">
+          ${wmOverlay}
+          ${prevHdrHtml}
+          <div class="doc-paper-body ${colsCls}">${pageBody || `<div class="empty-tip">—</div>`}</div>
+          ${prevFtrHtml}
+        </div>`;
+      })
+      .join("");
+
+    stage.innerHTML = `<div class="doc-preview-pages">${pagesHtml}</div>`;
+
+    // 复用离线高精度大屏控件引擎绘制文档内嵌全量可视化控件
+    requestAnimationFrame(() => {
+      chartQueue.forEach(({ cid, blk }) => {
+        const host = document.getElementById(cid);
+        if (!host) return;
+        const rows =
+          Array.isArray(blk.rows) && blk.rows.length
+            ? blk.rows
+            : (blk.labels || []).map((lbl, i) => {
+                const row = { [blk.xField || "x"]: lbl, [blk.yField || "y"]: (blk.values || [])[i] ?? 0 };
+                if (blk.yField2) row[blk.yField2] = (blk.values2 || [])[i] ?? 0;
+                return row;
+              });
+        const dsCode = blk.datasetCode || "__doc_chart";
+        const widget = {
+          id: cid,
+          type: blk.chartType === "donut" ? "pie" : blk.chartType || "bar",
+          title: blk.title || "",
+          style: blk.style || {},
+          dataConfig: {
+            datasetCode: dsCode,
+            xField: blk.xField || "x",
+            yField: blk.yField || "y",
+            yField2: blk.yField2 || "",
+            valueField: blk.valueField || blk.yField || "y",
+            columns: blk.columns || blk.fields || Object.keys(rows[0] || {}),
+          },
+        };
+        renderBiWidget(host, widget, { [dsCode]: { fields: blk.fields || Object.keys(rows[0] || {}), rows } }, {});
+      });
+    });
+  }
+}

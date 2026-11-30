@@ -1,0 +1,690 @@
+"""多格式报表导出服务 V3.0：Excel(.xlsx 精致/精简/分Sheet/冻结窗格)、CSV、JSON 与含水印/数据条/条码的离线 HTML。"""
+
+from __future__ import annotations
+
+import base64
+import csv
+import html
+import io
+import json
+from typing import Any
+
+from openpyxl import Workbook
+from openpyxl.chart import BarChart, LineChart, PieChart, RadarChart, Reference
+from openpyxl.comments import Comment
+from openpyxl.formatting.rule import DataBarRule
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.pagebreak import Break
+
+from backend.services.formula_engine import to_number
+
+
+def _clean_hex(color: str | None) -> str | None:
+    if not color or not isinstance(color, str):
+        return None
+    s = color.strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in s):
+        return s.upper()
+    return None
+
+
+def _excel_num_format(fmt: str | None) -> str:
+    presets = {
+        "int": "#,##0",
+        "number0": "#,##0",
+        "number1": "#,##0.0",
+        "number2": "#,##0.00",
+        "number3": "#,##0.000",
+        "number4": "#,##0.0000",
+        "currency": "¥#,##0.00",
+        "percent": '0.00"%"',
+        "date": "yyyy-mm-dd",
+    }
+    if not fmt or fmt == "general":
+        return "General"
+    if fmt in presets:
+        return presets[fmt]
+    return str(fmt)
+
+
+def export_report_to_xlsx(
+    rendered: dict[str, Any],
+    *,
+    mode: str = "styled",
+    max_rows_per_sheet: int = 60000,
+) -> bytes:
+    wb = Workbook()
+    wb.remove(wb.active)
+
+    sheets = rendered.get("sheets") or []
+    print_cfg = rendered.get("printConfig") or {}
+    thin_side = Side(style="thin", color="CBD5E1")
+    thin_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    if not sheets:
+        wb.create_sheet(title="Sheet1")
+
+    for s_idx, sheet in enumerate(sheets):
+        base_name = (sheet.get("name") or f"Sheet{s_idx + 1}")[:28]
+        total_rows = int(sheet.get("rows", 1))
+        total_cols = int(sheet.get("cols", 1))
+        cells = sheet.get("cells") or {}
+        merges = sheet.get("merges") or []
+        col_widths = sheet.get("colWidths") or {}
+        row_heights = sheet.get("rowHeights") or {}
+        freeze = sheet.get("freeze") or {}
+        hidden_rows = {int(x) for x in (sheet.get("hiddenRows") or [])}
+        hidden_cols = {int(x) for x in (sheet.get("hiddenCols") or [])}
+        page_break_rows = {int(x) for x in (sheet.get("pageBreakRows") or [])}
+        repeat_hdr = int(sheet.get("repeatHeaderRows") or 0)
+
+        chunk_size = max(100, int(max_rows_per_sheet))
+        num_chunks = max(1, (total_rows + chunk_size - 1) // chunk_size)
+
+        for chunk_idx in range(num_chunks):
+            r_start = chunk_idx * chunk_size
+            r_end = min(total_rows, r_start + chunk_size)
+            ws_title = base_name if chunk_idx == 0 else f"{base_name}_{chunk_idx + 1}"
+            ws = wb.create_sheet(title=ws_title[:31])
+            tab_hex = _clean_hex(sheet.get("tabColor"))
+            if tab_hex:
+                ws.sheet_properties.tabColor = tab_hex
+
+            ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE if print_cfg.get("orientation") == "landscape" else ws.ORIENTATION_PORTRAIT
+            ws.page_setup.paperSize = ws.PAPERSIZE_A3 if print_cfg.get("paper") == "A3" else ws.PAPERSIZE_A4
+            if print_cfg.get("fitToWidth"):
+                ws.sheet_properties.pageSetUpPr.fitToPage = True
+                ws.page_setup.fitToWidth = 1
+                ws.page_setup.fitToHeight = 0
+            ws.sheet_view.showGridLines = True
+            ws.print_options.gridLines = bool(print_cfg.get("printGridlines", False))
+            ws.print_options.headings = bool(print_cfg.get("printHeadings", False))
+            if chunk_idx == 0 and repeat_hdr > 0:
+                ws.print_title_rows = f"1:{repeat_hdr}"
+            if chunk_idx == 0 and sheet.get("printArea"):
+                ws.print_area = str(sheet["printArea"]).strip()
+
+            # 构建行折叠分组映射（outlineLevel + collapsed）
+            row_outline_map: dict[int, bool] = {}
+            for rg in (sheet.get("rowGroups") or []):
+                try:
+                    gr1, gr2 = int(rg.get("r1", 0)), int(rg.get("r2", 0))
+                    is_col = bool(rg.get("collapsed"))
+                    for rr in range(gr1, gr2 + 1):
+                        row_outline_map[rr] = row_outline_map.get(rr, False) or is_col
+                except Exception:
+                    pass
+
+            fr = int(freeze.get("row") or 0)
+            fc = int(freeze.get("col") or 0)
+            if chunk_idx == 0 and (fr > 0 or fc > 0):
+                ws.freeze_panes = f"{get_column_letter(fc + 1)}{fr + 1}"
+
+            databar_cols: dict[int, list[int]] = {}
+            dv_groups: dict[tuple[str, ...], list[str]] = {}
+            for r in range(r_start, r_end):
+                out_r = r - r_start + 1
+                if r in hidden_rows:
+                    ws.row_dimensions[out_r].hidden = True
+                if r in row_outline_map:
+                    ws.row_dimensions[out_r].outlineLevel = 1
+                    if row_outline_map[r]:
+                        ws.row_dimensions[out_r].hidden = True
+                if r in page_break_rows:
+                    ws.row_breaks.append(Break(id=out_r))
+                if mode == "styled":
+                    ws.row_dimensions[out_r].height = round(max(16.0, int(row_heights.get(str(r), 26)) * 0.75), 1)
+                for c in range(total_cols):
+                    cell_obj = cells.get(f"{r},{c}")
+                    if not cell_obj:
+                        continue
+                    style = cell_obj.get("style") or {}
+                    fmt = style.get("format", "general")
+                    if style.get("dictCode") or cell_obj.get("linkUrl"):
+                        val: Any = cell_obj.get("display", "")
+                    else:
+                        val = cell_obj.get("raw", "")
+                        if fmt in ("int", "number0", "number1", "number2", "number3", "number4", "currency", "percent") or (
+                            isinstance(fmt, str) and fmt not in ("general", "date") and any(ch in fmt for ch in ("0", "#"))
+                        ):
+                            num = to_number(val)
+                            if num is not None:
+                                val = num
+
+                    xl_cell = ws.cell(row=out_r, column=c + 1, value=val)
+                    if cell_obj.get("linkUrl"):
+                        xl_cell.hyperlink = str(cell_obj["linkUrl"])
+                    if cell_obj.get("comment"):
+                        xl_cell.comment = Comment(str(cell_obj["comment"]), "Report")
+                    val_rule = cell_obj.get("validation")
+                    if isinstance(val_rule, dict) and val_rule.get("options"):
+                        opts_clean = tuple(str(x).strip() for x in val_rule["options"] if str(x).strip())
+                        if opts_clean:
+                            dv_groups.setdefault(opts_clean, []).append(f"{get_column_letter(c + 1)}{out_r}")
+                    if mode == "styled":
+                        if cell_obj.get("dataBarPct") is not None:
+                            databar_cols.setdefault(c + 1, []).append(out_r)
+                        trend_color = "047857" if cell_obj.get("iconTrend") == "up" else ("DC2626" if cell_obj.get("iconTrend") == "down" else None)
+                        font_color = _clean_hex(style.get("color")) or trend_color or ("2563EB" if cell_obj.get("linkUrl") else "0F172A")
+                        font_size = int(style.get("fontSize") or 11)
+                        font_name = str(style.get("fontFamily") or "Microsoft YaHei").split(",")[0].strip().strip("'\"") or "Microsoft YaHei"
+                        xl_cell.font = Font(
+                            name=font_name,
+                            size=max(9, min(font_size, 28)),
+                            bold=bool(style.get("bold")),
+                            italic=bool(style.get("italic")),
+                            underline="single" if (style.get("underline") or cell_obj.get("linkUrl")) else None,
+                            strike=bool(style.get("strike")),
+                            color=font_color,
+                        )
+                        bg_hex = _clean_hex(style.get("bg"))
+                        if bg_hex:
+                            xl_cell.fill = PatternFill(start_color=bg_hex, end_color=bg_hex, fill_type="solid")
+                        h_align = style.get("align", "left")
+                        v_align = style.get("valign", "middle")
+                        v_map = {"top": "top", "middle": "center", "bottom": "bottom"}
+                        rot_raw = style.get("textRotate")
+                        rot_xl = 255 if rot_raw == "vertical" else (90 if str(rot_raw) == "90" else (135 if str(rot_raw) == "-45" else (45 if str(rot_raw) == "45" else 0)))
+                        xl_cell.alignment = Alignment(
+                            horizontal=h_align if h_align in ("left", "center", "right") else "left",
+                            vertical=v_map.get(v_align, "center"),
+                            wrap_text=bool(style.get("wrap")),
+                            indent=max(0, min(8, int(style.get("indent") or 0))),
+                            text_rotation=rot_xl,
+                        )
+                        b_col = _clean_hex(style.get("borderColor")) or "CBD5E1"
+                        b_dark = _clean_hex(style.get("borderColor")) or "334155"
+
+                        def _mk_side(val_s: Any, default_all: bool) -> Side | None:
+                            if val_s == "double":
+                                return Side(style="double", color=b_dark)
+                            if val_s == "thick":
+                                return Side(style="medium", color=b_dark)
+                            if val_s == "dashed":
+                                return Side(style="dashed", color=b_col)
+                            if val_s in ("thin", True):
+                                return Side(style="thin", color=b_col)
+                            return Side(style="thin", color=b_col) if default_all else None
+
+                        has_side = any(style.get(k) for k in ("border", "borderTop", "borderBottom", "borderLeft", "borderRight"))
+                        if has_side:
+                            def_all = bool(style.get("border"))
+                            xl_cell.border = Border(
+                                left=_mk_side(style.get("borderLeft"), def_all),
+                                right=_mk_side(style.get("borderRight"), def_all),
+                                top=_mk_side(style.get("borderTop"), def_all),
+                                bottom=_mk_side(style.get("borderBottom"), def_all),
+                            )
+                        if fmt and fmt != "general" and not style.get("dictCode"):
+                            xl_cell.number_format = _excel_num_format(fmt)
+                        if cell_obj.get("iconTrend") in ("up", "down"):
+                            pfx = "▲ " if cell_obj["iconTrend"] == "up" else "▼ "
+                            cur_nf = xl_cell.number_format if xl_cell.number_format != "General" else "#,##0.##"
+                            xl_cell.number_format = f'"{pfx}"{cur_nf}'
+
+            # 写入原生 Excel 条件格式数据条（DataBarRule）
+            if mode == "styled" and databar_cols:
+                for col_idx, row_list in databar_cols.items():
+                    if not row_list:
+                        continue
+                    col_l = get_column_letter(col_idx)
+                    rng_ref = f"{col_l}{min(row_list)}:{col_l}{max(row_list)}"
+                    ws.conditional_formatting.add(
+                        rng_ref,
+                        DataBarRule(start_type="min", end_type="max", color="2563EB", showValue=True),
+                    )
+
+            # 写入原生 Excel 列表下拉数据有效性（DataValidation）
+            if dv_groups:
+                for opts_tuple, addrs in dv_groups.items():
+                    f_str = '"' + ",".join(opts_tuple).replace('"', "'") + '"'
+                    if len(f_str) > 255:
+                        f_str = f_str[:254] + '"'
+                    dv = DataValidation(type="list", formula1=f_str, allow_blank=True)
+                    for addr in addrs:
+                        dv.add(addr)
+                    ws.add_data_validation(dv)
+
+            for c in range(total_cols):
+                col_ltr = get_column_letter(c + 1)
+                ws.column_dimensions[col_ltr].width = round(max(8.0, int(col_widths.get(str(c), 100)) / 7.5), 1)
+                if c in hidden_cols:
+                    ws.column_dimensions[col_ltr].hidden = True
+
+            if mode == "styled" and chunk_idx == 0:
+                for m in merges:
+                    mr1, mc1, mr2, mc2 = m["r1"], m["c1"], m["r2"], m["c2"]
+                    if r_start <= mr1 and mr2 < r_end and (mr2 > mr1 or mc2 > mc1):
+                        ws.merge_cells(start_row=mr1 - r_start + 1, start_column=mc1 + 1, end_row=mr2 - r_start + 1, end_column=mc2 + 1)
+                        anchor = cells.get(f"{mr1},{mc1}") or {}
+                        if (anchor.get("style") or {}).get("border"):
+                            for rr in range(mr1 - r_start + 1, mr2 - r_start + 2):
+                                for cc in range(mc1 + 1, mc2 + 2):
+                                    ws.cell(row=rr, column=cc).border = thin_border
+
+                # 将报表内嵌/浮层可视化图表作为原生 Excel 可编辑矢量图表写入工作表（零 Pillow 依赖，Excel/WPS 均可编辑）
+                charts = sheet.get("charts") or []
+                if charts:
+                    data_ws = wb.create_sheet(title=f"_ch_{s_idx + 1}"[:31])
+                    data_ws.sheet_state = "hidden"
+                    next_anchor_r = total_rows + 2
+                    col_cursor = 1
+                    for ch in charts:
+                        ch_rows = (ch.get("rows") or [])[:24]
+                        if not ch_rows:
+                            continue
+                        xf = ch.get("xField") or ""
+                        yf = ch.get("valueField") or ch.get("yField") or ""
+                        if not xf:
+                            xf = next(iter(ch_rows[0].keys()), "")
+                        if not yf:
+                            for k, v in ch_rows[0].items():
+                                if k.lower() != "id" and to_number(v) is not None:
+                                    yf = k
+                                    break
+                        if not yf:
+                            continue
+                        data_ws.cell(row=1, column=col_cursor, value=xf)
+                        data_ws.cell(row=1, column=col_cursor + 1, value=ch.get("title") or yf)
+                        for r_i, rec in enumerate(ch_rows, start=2):
+                            data_ws.cell(row=r_i, column=col_cursor, value=str(rec.get(xf, r_i - 1)))
+                            data_ws.cell(row=r_i, column=col_cursor + 1, value=to_number(rec.get(yf)) or 0.0)
+                        max_dr = len(ch_rows) + 1
+                        ct = str(ch.get("type") or "bar").lower()
+                        if ct == "line":
+                            xl_ch = LineChart()
+                        elif ct in ("pie", "donut"):
+                            xl_ch = PieChart()
+                        elif ct == "radar":
+                            xl_ch = RadarChart()
+                        else:
+                            xl_ch = BarChart()
+                        xl_ch.title = str(ch.get("title") or yf)
+                        xl_ch.style = 10
+                        xl_ch.width = round(max(8.0, min(20.0, int(ch.get("w") or 420) / 28.0)), 1)
+                        xl_ch.height = round(max(5.5, min(14.0, int(ch.get("height") or 220) / 24.0)), 1)
+                        data_ref = Reference(data_ws, min_col=col_cursor + 1, min_row=1, max_row=max_dr)
+                        cats_ref = Reference(data_ws, min_col=col_cursor, min_row=2, max_row=max_dr)
+                        xl_ch.add_data(data_ref, titles_from_data=True)
+                        xl_ch.set_categories(cats_ref)
+                        if ch.get("renderedRow") is not None and ch.get("renderedCol") is not None and (ch.get("layoutMode") or "inline") == "inline":
+                            anchor_ref = f"{get_column_letter(int(ch['renderedCol']) + 1)}{int(ch['renderedRow']) + 1}"
+                        else:
+                            anchor_ref = f"A{next_anchor_r}"
+                            next_anchor_r += 14
+                        ws.add_chart(xl_ch, anchor_ref)
+                        col_cursor += 3
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_report_to_csv(rendered: dict[str, Any], sheet_index: int = 0) -> bytes:
+    sheets = rendered.get("sheets") or []
+    if not sheets or sheet_index >= len(sheets):
+        return b""
+    sheet = sheets[sheet_index]
+    cells = sheet.get("cells") or {}
+    hidden_rows = {int(x) for x in (sheet.get("hiddenRows") or [])}
+    hidden_cols = {int(x) for x in (sheet.get("hiddenCols") or [])}
+    output = io.StringIO()
+    writer = csv.writer(output)
+    for r in range(int(sheet.get("rows", 0))):
+        if r in hidden_rows:
+            continue
+        writer.writerow([
+            (cells.get(f"{r},{c}") or {}).get("display", "")
+            for c in range(int(sheet.get("cols", 0)))
+            if c not in hidden_cols
+        ])
+    return ("\ufeff" + output.getvalue()).encode("utf-8")
+
+
+def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> bytes:
+    print_cfg = rendered.get("printConfig") or {}
+    paper = print_cfg.get("paper", "A4")
+    orient = print_cfg.get("orientation", "landscape")
+    margin_mm = int(print_cfg.get("marginMm", 10))
+    bg_url = html.escape(str(print_cfg.get("bgImageUrl") or ""))
+    bg_opacity = float(print_cfg.get("bgOpacity") or 0.18)
+    watermark = html.escape(str(print_cfg.get("watermarkText") or ""))
+    header_txt = html.escape(str(print_cfg.get("headerText") or ""))
+    footer_txt = html.escape(str(print_cfg.get("footerText") or "")).replace("&P", "1").replace("&N", "1")
+    sheets = rendered.get("sheets") or []
+
+    tables_html: list[str] = []
+    for sheet in sheets:
+        rows = int(sheet.get("rows", 0))
+        cols = int(sheet.get("cols", 0))
+        cells = sheet.get("cells") or {}
+        merges = sheet.get("merges") or []
+        col_widths = sheet.get("colWidths") or {}
+        row_heights = sheet.get("rowHeights") or {}
+        hidden_rows = {int(x) for x in (sheet.get("hiddenRows") or [])}
+        hidden_cols = {int(x) for x in (sheet.get("hiddenCols") or [])}
+        page_break_rows = {int(x) for x in (sheet.get("pageBreakRows") or [])}
+        repeat_hdr = int(sheet.get("repeatHeaderRows") or 0)
+
+        merge_map: dict[tuple[int, int], tuple[int, int]] = {}
+        covered: set[tuple[int, int]] = set()
+        for m in merges:
+            r1, c1, r2, c2 = m["r1"], m["c1"], m["r2"], m["c2"]
+            merge_map[(r1, c1)] = (r2 - r1 + 1, c2 - c1 + 1)
+            for rr in range(r1, r2 + 1):
+                for cc in range(c1, c2 + 1):
+                    if (rr, cc) != (r1, c1):
+                        covered.add((rr, cc))
+
+        # 准备报表内嵌/表尾图表 Base64 PNG
+        cell_chart_img: dict[tuple[int, int], str] = {}
+        extra_charts_html: list[str] = []
+        charts = sheet.get("charts") or []
+        if charts:
+            try:
+                from backend.services.document_export import render_chart_png
+
+                for ch in charts:
+                    ch_style = ch.get("style") or {}
+                    ch_type = str(ch.get("type") or "bar").lower()
+                    img_url = str(ch_style.get("url") or "").strip()
+                    if ch_type == "image" and (img_url.startswith("data:image/") or img_url.startswith("http://") or img_url.startswith("https://")):
+                        img_tag = f'<img src="{html.escape(img_url)}" alt="{html.escape(str(ch.get("title", "")))}" style="width:100%;height:100%;object-fit:contain;display:block;"/>'
+                        if ch.get("renderedRow") is not None and ch.get("renderedCol") is not None and (ch.get("layoutMode") or "inline") == "inline":
+                            cell_chart_img[(int(ch["renderedRow"]), int(ch["renderedCol"]))] = img_tag
+                        else:
+                            extra_charts_html.append(f'<div style="margin-top:10px;max-width:{int(ch.get("w") or 560)}px;">{img_tag}</div>')
+                        continue
+                    ch_rows = ch.get("rows") or []
+                    xf = ch.get("xField") or ""
+                    yf = ch.get("valueField") or ch.get("yField") or ""
+                    if not yf and ch_rows:
+                        for k, v in ch_rows[0].items():
+                            if k.lower() != "id" and to_number(v) is not None:
+                                yf = k
+                                break
+                    ch_payload = {
+                        "chartType": ch.get("type", "bar"),
+                        "title": ch.get("title", ""),
+                        "xField": xf,
+                        "yField": yf,
+                        "valueField": yf,
+                        "rows": ch_rows[:30],
+                        "style": ch.get("style") or {},
+                        "labels": [str(rr.get(xf, idx + 1)) for idx, rr in enumerate(ch_rows[:18])],
+                        "values": [to_number(rr.get(yf)) or 0.0 for rr in ch_rows[:18]] if yf else [],
+                        "values2": [],
+                    }
+                    b64 = base64.b64encode(
+                        render_chart_png(ch_payload, width=max(260, int(ch.get("w") or 480)), height=max(140, int(ch.get("height") or 220)))
+                    ).decode("ascii")
+                    img_tag = f'<img src="data:image/png;base64,{b64}" alt="{html.escape(str(ch.get("title", "")))}" style="width:100%;height:100%;object-fit:contain;display:block;"/>'
+                    if ch.get("renderedRow") is not None and ch.get("renderedCol") is not None and (ch.get("layoutMode") or "inline") == "inline":
+                        cell_chart_img[(int(ch["renderedRow"]), int(ch["renderedCol"]))] = img_tag
+                    else:
+                        extra_charts_html.append(f'<div style="margin-top:10px;max-width:640px;">{img_tag}</div>')
+            except Exception:
+                pass
+
+        visible_cols = [c for c in range(cols) if c not in hidden_cols]
+        print_grid = bool(print_cfg.get("printGridlines", False))
+        print_heads = bool(print_cfg.get("printHeadings", False))
+        colgroup = ('<col style="width:34px">' if print_heads else "") + "".join(f'<col style="width:{int(col_widths.get(str(c), 100))}px">' for c in visible_cols)
+        head_trs: list[str] = []
+        if print_heads:
+            hdr_ths = ['<th style="background:#F1F5F9;border:1px solid #CBD5E1;font-size:11px;color:#475569;text-align:center;"></th>'] + [
+                f'<th style="background:#F1F5F9;border:1px solid #CBD5E1;font-size:11px;color:#475569;text-align:center;">{get_column_letter(c + 1)}</th>'
+                for c in visible_cols
+            ]
+            head_trs.append(f'<tr>{"".join(hdr_ths)}</tr>')
+        tr_list: list[str] = []
+        for r in range(rows):
+            if r in hidden_rows:
+                continue
+            rh = int(row_heights.get(str(r), 26))
+            tds: list[str] = []
+            if print_heads:
+                tds.append(f'<th style="background:#F1F5F9;border:1px solid #CBD5E1;font-size:11px;color:#475569;text-align:center;">{r + 1}</th>')
+            for c in visible_cols:
+                if (r, c) in covered:
+                    continue
+                cell = cells.get(f"{r},{c}") or {}
+                style = cell.get("style") or {}
+                css_parts = [f"text-align:{style.get('align', 'left')};"]
+                if print_grid and not style.get("border"):
+                    css_parts.append("border:1px solid #E2E8F0;")
+                if style.get("valign"):
+                    css_parts.append(f"vertical-align:{html.escape(str(style['valign']))};")
+                if style.get("fontFamily"):
+                    css_parts.append(f"font-family:{html.escape(str(style['fontFamily']))};")
+                if style.get("bold"):
+                    css_parts.append("font-weight:700;")
+                if style.get("italic"):
+                    css_parts.append("font-style:italic;")
+                decos = []
+                if style.get("underline"):
+                    decos.append("underline")
+                if style.get("strike"):
+                    decos.append("line-through")
+                if decos:
+                    css_parts.append(f"text-decoration:{' '.join(decos)};")
+                if style.get("fontSize"):
+                    css_parts.append(f"font-size:{int(style['fontSize'])}px;")
+                if style.get("color"):
+                    css_parts.append(f"color:{html.escape(str(style['color']))};")
+                if style.get("bg"):
+                    css_parts.append(f"background:{html.escape(str(style['bg']))};")
+                elif cell.get("dataBarPct"):
+                    pct = float(cell["dataBarPct"])
+                    css_parts.append(f"background:linear-gradient(90deg, rgba(37,99,235,0.16) {pct}%, transparent {pct}%);")
+                b_col = html.escape(str(style.get("borderColor") or "#CBD5E1"))
+                b_dark = html.escape(str(style.get("borderColor") or "#334155"))
+                if style.get("border"):
+                    css_parts.append(f"border:1px solid {b_col};")
+                for side_k, side_css in (("borderTop", "border-top"), ("borderBottom", "border-bottom"), ("borderLeft", "border-left"), ("borderRight", "border-right")):
+                    sv = style.get(side_k)
+                    if sv == "double":
+                        css_parts.append(f"{side_css}:3px double {b_dark};")
+                    elif sv == "thick":
+                        css_parts.append(f"{side_css}:2px solid {b_dark};")
+                    elif sv == "dashed":
+                        css_parts.append(f"{side_css}:1px dashed {b_col};")
+                    elif sv:
+                        css_parts.append(f"{side_css}:1px solid {b_col};")
+                if style.get("wrap"):
+                    css_parts.append("white-space:pre-wrap;word-break:break-word;")
+                else:
+                    css_parts.append("white-space:nowrap;")
+                if style.get("indent"):
+                    css_parts.append(f"padding-left:{8 + int(style['indent']) * 12}px;")
+                rot_v = style.get("textRotate")
+                if rot_v == "vertical":
+                    css_parts.append("writing-mode:vertical-rl;text-orientation:upright;")
+                elif str(rot_v) in ("90", "45", "-45"):
+                    css_parts.append("position:relative;")
+                cmt_attr = f' title="{html.escape(str(cell["comment"]))}"' if cell.get("comment") else ""
+
+                span_attrs = ""
+                if (r, c) in merge_map:
+                    rs, cs = merge_map[(r, c)]
+                    if rs > 1:
+                        span_attrs += f' rowspan="{rs}"'
+                    if cs > 1:
+                        span_attrs += f' colspan="{cs}"'
+                if (r, c) in cell_chart_img:
+                    tds.append(f'<td{span_attrs}{cmt_attr} style="{"".join(css_parts)}padding:2px;">{cell_chart_img[(r, c)]}</td>')
+                elif style.get("diagonal"):
+                    parts_d = str(cell.get("display", "")).replace("\\", "/").split("/", 1)
+                    top_d = html.escape(parts_d[0])
+                    bot_d = html.escape(parts_d[1] if len(parts_d) > 1 else "")
+                    tds.append(
+                        f'<td{span_attrs}{cmt_attr} style="{"".join(css_parts)}background-image:linear-gradient(to top right,transparent calc(50% - 0.7px),#94A3B8 50%,transparent calc(50% + 0.7px));">'
+                        f'<div style="text-align:right;font-size:10px">{top_d}</div><div style="text-align:left;font-size:10px">{bot_d}</div></td>'
+                    )
+                else:
+                    icon = ""
+                    if cell.get("iconTrend") == "up":
+                        icon = '<span style="color:#047857;margin-right:3px;">▲</span>'
+                    elif cell.get("iconTrend") == "down":
+                        icon = '<span style="color:#DC2626;margin-right:3px;">▼</span>'
+                    inner = cell.get("svg") or f"{icon}{html.escape(str(cell.get('display', '')))}"
+                    if cell.get("linkUrl") and not cell.get("svg"):
+                        inner = f'<a href="{html.escape(str(cell["linkUrl"]))}" target="_blank" style="color:#2563EB;text-decoration:underline;">{inner}</a>'
+                    if str(rot_v) in ("90", "45", "-45") and not cell.get("svg"):
+                        deg = -int(rot_v)
+                        inner = f'<span style="display:inline-block;transform:rotate({deg}deg);">{inner}</span>'
+                    tds.append(f'<td{span_attrs}{cmt_attr} style="{"".join(css_parts)}">{inner}</td>')
+            pb_css = "page-break-after:always;break-after:page;" if r in page_break_rows else ""
+            tr_html = f'<tr style="height:{rh}px;{pb_css}">{"".join(tds)}</tr>'
+            if repeat_hdr > 0 and r < repeat_hdr:
+                head_trs.append(tr_html)
+            else:
+                tr_list.append(tr_html)
+
+        bg_layer = f'<img src="{bg_url}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:{bg_opacity};pointer-events:none;z-index:0;"/>' if bg_url else ""
+        wm_layer = f'<div class="wm">{watermark}</div>' if watermark else ""
+        thead_html = f'<thead>{"".join(head_trs)}</thead>' if head_trs else ""
+        tables_html.append(
+            f'<section class="sheet">'
+            f'{f"<div class=hdr>{header_txt}</div>" if header_txt else ""}'
+            f'<div class="sheet-stage">{bg_layer}{wm_layer}<table><colgroup>{colgroup}</colgroup>{thead_html}<tbody>{"".join(tr_list)}</tbody></table></div>'
+            f'{"".join(extra_charts_html)}'
+            f'{f"<div class=ftr>{footer_txt}</div>" if footer_txt else ""}</section>'
+        )
+
+    doc = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>{html.escape(title)}</title>
+<style>
+@page {{ size: {paper} {orient}; margin: {margin_mm}mm; }}
+body {{ font-family: "Microsoft YaHei", "Inter", system-ui, sans-serif; font-size: 12px; color: #0F172A; margin: 16px; background: #FFFFFF; }}
+.hdr, .ftr {{ font-size: 11px; color: #64748B; margin: 4px 0; }}
+.ftr {{ text-align: right; }}
+.sheet-stage {{ position: relative; display: inline-block; overflow: hidden; }}
+.wm {{ position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 42px; font-weight: 700; color: rgba(15,23,42,0.06); transform: rotate(-24deg); pointer-events: none; z-index: 2; letter-spacing: 8px; }}
+table {{ position: relative; z-index: 1; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }}
+td {{ padding: 4px 8px; vertical-align: middle; overflow: hidden; word-break: break-word; }}
+.sheet {{ margin-bottom: 24px; }}
+@media print {{ body {{ margin: 0; }} }}
+</style>
+</head>
+<body>{"".join(tables_html)}</body>
+</html>"""
+    return doc.encode("utf-8")
+
+
+def export_report_to_json(rendered: dict[str, Any]) -> bytes:
+    return json.dumps(rendered, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _report_to_doc_rendered(rendered: dict[str, Any], title: str) -> dict[str, Any]:
+    """将渲染后的报表多 Sheet 转为统一文档块结构，复用原生 PDF / DOCX 导出引擎。"""
+    pc = rendered.get("printConfig") or {}
+    blocks: list[dict[str, Any]] = [
+        {"type": "heading", "level": 1, "align": "center", "text": title},
+    ]
+    for s_idx, sheet in enumerate(rendered.get("sheets") or []):
+        if s_idx > 0:
+            blocks.append({"type": "pagebreak"})
+        rows_cnt = int(sheet.get("rows", 0))
+        cols_cnt = int(sheet.get("cols", 0))
+        cells = sheet.get("cells") or {}
+        hidden_rows = {int(x) for x in (sheet.get("hiddenRows") or [])}
+        hidden_cols = {int(x) for x in (sheet.get("hiddenCols") or [])}
+        if rows_cnt <= 0 or cols_cnt <= 0:
+            continue
+        non_empty_rows = [r for r in range(rows_cnt) if r not in hidden_rows and any(str((cells.get(f"{r},{c}") or {}).get("display", "")).strip() for c in range(cols_cnt) if c not in hidden_cols)]
+        # 保留首末非空行之间的全部未隐藏行，避免跨空行的合并单元格被意外丢弃
+        vis_rows = [r for r in range(min(non_empty_rows), max(non_empty_rows) + 1) if r not in hidden_rows] if non_empty_rows else []
+        vis_cols = [c for c in range(cols_cnt) if c not in hidden_cols]
+        if not vis_rows or not vis_cols:
+            continue
+        # 构建重索引后的高保真 reportGrid（保留合并单元格、底色、字体色、加粗与对齐）
+        r_remap = {orig_r: ni for ni, orig_r in enumerate(vis_rows)}
+        c_remap = {orig_c: nj for nj, orig_c in enumerate(vis_cols)}
+        grid_cells: dict[str, Any] = {}
+        for orig_r, ni in r_remap.items():
+            for orig_c, nj in c_remap.items():
+                c_obj = cells.get(f"{orig_r},{orig_c}")
+                if c_obj:
+                    grid_cells[f"{ni},{nj}"] = c_obj
+        grid_merges = []
+        for m in (sheet.get("merges") or []):
+            r1, c1, r2, c2 = m["r1"], m["c1"], m["r2"], m["c2"]
+            if r1 in r_remap and r2 in r_remap and c1 in c_remap and c2 in c_remap:
+                grid_merges.append({"r1": r_remap[r1], "c1": c_remap[c1], "r2": r_remap[r2], "c2": c_remap[c2]})
+
+        matrix = [[str((cells.get(f"{r},{c}") or {}).get("display", "")) for c in vis_cols] for r in vis_rows]
+        non_empty_0 = [v for v in matrix[0] if v.strip()]
+        if len(non_empty_0) == 1 and len(matrix) > 2:
+            cols_hdr = matrix[1]
+            data_rows = matrix[2:]
+        else:
+            cols_hdr = matrix[0]
+            data_rows = matrix[1:]
+        blocks.append({
+            "type": "table",
+            "title": sheet.get("name", ""),
+            "columns": cols_hdr,
+            "rows": data_rows,
+            "reportGrid": {"rows": len(vis_rows), "cols": len(vis_cols), "cells": grid_cells, "merges": grid_merges},
+        })
+
+        for ch in sheet.get("charts") or []:
+            ch_rows = ch.get("rows") or []
+            xf = ch.get("xField") or ""
+            yf = ch.get("valueField") or ch.get("yField") or ""
+            if not yf and ch_rows:
+                # 自动挑首个数值列，防止导出空白
+                sample = ch_rows[0]
+                for k, v in sample.items():
+                    if k.lower() != "id" and to_number(v) is not None:
+                        yf = k
+                        break
+            blocks.append({
+                "type": "chart",
+                "chartType": ch.get("type", "bar"),
+                "title": ch.get("title", ""),
+                "xField": xf,
+                "yField": yf,
+                "valueField": yf,
+                "rows": ch_rows[:30],
+                "style": ch.get("style") or {},
+                "labels": [str(r.get(xf, idx + 1)) for idx, r in enumerate(ch_rows[:18])],
+                "values": [to_number(r.get(yf)) or 0.0 for r in ch_rows[:18]] if yf else [],
+                "values2": [],
+            })
+
+    return {
+        "mode": "blocks",
+        "page": {
+            "paper": pc.get("paper", "A4"),
+            "orientation": pc.get("orientation", "landscape"),
+            "marginMm": int(pc.get("marginMm", 12) or 12),
+            "headerText": pc.get("headerText") or title,
+            "footerText": pc.get("footerText") or "第 &P 页 / 共 &N 页",
+            "watermarkText": pc.get("watermarkText") or "",
+        },
+        "blocks": blocks,
+    }
+
+
+def export_report_to_pdf(rendered: dict[str, Any], title: str = "Report") -> bytes:
+    """将报表导出为纯 Python 原生矢量中文 PDF。"""
+    from backend.services.document_export import export_document_to_pdf
+
+    return export_document_to_pdf(_report_to_doc_rendered(rendered, title), title=title)
+
+
+def export_report_to_docx(rendered: dict[str, Any], title: str = "Report") -> bytes:
+    """将报表导出为标准 Word (.docx) 文档。"""
+    from backend.services.document_export import export_document_to_docx
+
+    doc_rd = _report_to_doc_rendered(rendered, title)
+    return export_document_to_docx({"mode": "blocks"}, doc_rd, title=title)
