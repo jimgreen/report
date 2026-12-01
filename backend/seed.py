@@ -980,3 +980,7 @@ def seed_initial_data() -> None:
         # 9. 幂等预置 6 大能源专业领域示例库与 54 套三端生产级模板
         from backend.seed_energy import seed_energy_industry_examples
         seed_energy_industry_examples(conn, ts)
+
+        # 10. 幂等预置 7 大多行业示范库（交通/通信/体育/娱乐/医院/建筑/教育）与 63 套 ECharts 炫酷三端模板
+        from backend.seed_industries import seed_seven_industry_examples
+        seed_seven_industry_examples(conn, ts)

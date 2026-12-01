@@ -9,7 +9,9 @@ import math
 import operator
 import re
 import statistics
+import textwrap
 from datetime import date, datetime
+from types import SimpleNamespace
 from typing import Any, Callable
 
 CELL_REF_RE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+)")
@@ -787,12 +789,170 @@ class FormulaEvaluator:
         except Exception:
             return resolved
 
+    def _eval_python_formula(self, code: str) -> Any:
+        """在严格 AST 白名单沙箱中执行类 Excel =PY(...) / =PY: Python 语句公式。"""
+        src = textwrap.dedent(code or "").strip()
+        if not src:
+            return ""
+        if len(src) > 2000:
+            raise ValueError("Python 公式代码长度超过 2000 字符上限")
+
+        tree = ast.parse(src, mode="exec")
+
+        allowed_nodes = (
+            ast.Module, ast.Expr, ast.Assign, ast.AugAssign, ast.If, ast.For,
+            ast.Break, ast.Continue, ast.Pass,
+            ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp,
+            ast.Call, ast.Name, ast.Load, ast.Store, ast.Constant,
+            ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Subscript, ast.Slice,
+            ast.Attribute, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
+            ast.comprehension, ast.JoinedStr, ast.FormattedValue,
+            ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
+            ast.UAdd, ast.USub, ast.Not, ast.And, ast.Or,
+            ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn, ast.Is, ast.IsNot,
+            ast.keyword,
+        )
+        forbidden_names = {
+            "open", "exec", "eval", "compile", "__import__", "getattr", "setattr",
+            "delattr", "vars", "dir", "globals", "locals", "input", "breakpoint",
+            "memoryview", "type", "object", "super", "classmethod", "staticmethod",
+            "property", "help", "exit", "quit",
+        }
+        assigned_names: set[str] = set()
+        loaded_names: set[str] = set()
+
+        for node in ast.walk(tree):
+            if not isinstance(node, allowed_nodes):
+                raise PermissionError(f"Python 公式沙箱禁止语法节点: {type(node).__name__}")
+            if isinstance(node, ast.Attribute):
+                if node.attr.startswith("_") or "__" in node.attr:
+                    raise PermissionError(f"Python 公式沙箱禁止访问私有/魔术属性: {node.attr}")
+            elif isinstance(node, ast.Name):
+                if node.id.startswith("_") or "__" in node.id or node.id in forbidden_names:
+                    raise PermissionError(f"Python 公式沙箱禁止访问标识符: {node.id}")
+                if isinstance(node.ctx, ast.Store):
+                    assigned_names.add(node.id)
+                elif isinstance(node.ctx, ast.Load):
+                    loaded_names.add(node.id)
+
+        # 若最后一条语句是独立表达式，自动捕获为返回结果
+        has_tail_expr = bool(tree.body) and isinstance(tree.body[-1], ast.Expr)
+        if has_tail_expr:
+            tail_expr = tree.body[-1]
+            assert isinstance(tail_expr, ast.Expr)
+            tree.body[-1] = ast.Assign(
+                targets=[ast.Name(id="_py_tail_val", ctx=ast.Store())],
+                value=tail_expr.value,
+            )
+            ast.fix_missing_locations(tree)
+
+        def _safe_range(*args: Any) -> range:
+            r = range(*[int(a) for a in args])
+            if len(r) > 5000:
+                raise ValueError("Python 公式单次 range 迭代不得超过 5000 步")
+            return r
+
+        def _py_cell(ref: str) -> Any:
+            s = str(ref or "").strip()
+            if "!" in s:
+                m = CROSS_CELL_RE.fullmatch(s)
+                if m:
+                    v = self._read_cell(m.group(1) or m.group(2), *parse_a1(f"{m.group(3)}{m.group(4)}"))
+                    n = to_number(v)
+                    return n if n is not None else ("" if v is None else v)
+            r, c = parse_a1(s)
+            v = self._get_cell(r, c)
+            n = to_number(v)
+            return n if n is not None else ("" if v is None else v)
+
+        def _py_raw(ref: str) -> Any:
+            s = str(ref or "").strip()
+            if "!" in s:
+                m = CROSS_CELL_RE.fullmatch(s)
+                if m:
+                    return self._read_cell(m.group(1) or m.group(2), *parse_a1(f"{m.group(3)}{m.group(4)}"))
+            r, c = parse_a1(s)
+            return self._get_cell(r, c)
+
+        def _py_rng(rng_ref: str) -> list[Any]:
+            vals = self._collect_range_values(str(rng_ref or "").strip())
+            out: list[Any] = []
+            for v in vals:
+                n = to_number(v)
+                out.append(n if n is not None else v)
+            return out
+
+        def _py_nums(rng_ref: str) -> list[float]:
+            return self._collect_numbers([str(rng_ref or "").strip()])
+
+        safe_math = SimpleNamespace(
+            pi=math.pi, e=math.e, sqrt=math.sqrt, pow=math.pow, fabs=math.fabs,
+            ceil=math.ceil, floor=math.floor, trunc=math.trunc, exp=math.exp,
+            log=math.log, log10=math.log10, log2=math.log2,
+            sin=math.sin, cos=math.cos, tan=math.tan, radians=math.radians, degrees=math.degrees,
+            hypot=math.hypot, isnan=math.isnan, isinf=math.isinf,
+        )
+        safe_stats = SimpleNamespace(
+            mean=statistics.mean,
+            median=statistics.median,
+            stdev=lambda xs: statistics.stdev(xs) if len(xs) >= 2 else 0.0,
+            pstdev=lambda xs: statistics.pstdev(xs) if xs else 0.0,
+            variance=lambda xs: statistics.variance(xs) if len(xs) >= 2 else 0.0,
+            pvariance=lambda xs: statistics.pvariance(xs) if xs else 0.0,
+        )
+
+        safe_env: dict[str, Any] = {
+            "abs": abs, "round": round, "min": min, "max": max, "sum": sum, "len": len,
+            "int": int, "float": float, "str": str, "bool": bool,
+            "list": list, "tuple": tuple, "dict": dict, "set": set,
+            "sorted": sorted, "reversed": reversed, "enumerate": enumerate, "zip": zip,
+            "any": any, "all": all, "range": _safe_range, "divmod": divmod,
+            "math": safe_math, "statistics": safe_stats, "stats": safe_stats,
+            "date": date, "datetime": datetime,
+            "cell": _py_cell, "raw": _py_raw, "rng": _py_rng, "nums": _py_nums,
+            "row": lambda: self._cur_row + 1,
+            "rmb": lambda v: number_to_rmb_upper(to_number(v) or 0.0),
+            "num": lambda v, default=0.0: (to_number(v) if to_number(v) is not None else default),
+        }
+
+        # 自动将未作为局部变量赋值的裸单元格坐标（如 B2、D4）注入为对应单元格数值
+        for nm in loaded_names:
+            if nm in safe_env or nm in assigned_names:
+                continue
+            if CELL_REF_RE.fullmatch(nm.upper()):
+                try:
+                    safe_env[nm] = _py_cell(nm)
+                except Exception:
+                    pass
+
+        safe_env["__builtins__"] = {}
+        compiled = compile(tree, "<report_py_formula>", "exec")
+        exec(compiled, safe_env)
+
+        if "result" in safe_env:
+            res = safe_env["result"]
+        elif "_py_tail_val" in safe_env:
+            res = safe_env["_py_tail_val"]
+        else:
+            res = ""
+        if isinstance(res, float) and abs(res - round(res)) < 1e-12:
+            return int(round(res))
+        return res
+
     def evaluate_formula(self, formula: str, cur_row: int = 0) -> Any:
         if not isinstance(formula, str) or not formula.startswith("="):
             return formula
         self._cur_row = cur_row
+        body = formula[1:].strip()
         try:
-            return self.evaluate_expr(formula[1:])
+            # 支持 =PY(...) / =PYTHON(...) / =PY: <语句> 安全沙箱 Python 公式
+            m_py_call = re.match(r"^(?:PY|PYTHON)\s*\((.*)\)\s*$", body, re.IGNORECASE | re.DOTALL)
+            if m_py_call:
+                return self._eval_python_formula(m_py_call.group(1))
+            m_py_colon = re.match(r"^(?:PY|PYTHON)\s*:\s*(.+)$", body, re.IGNORECASE | re.DOTALL)
+            if m_py_colon:
+                return self._eval_python_formula(m_py_colon.group(1))
+            return self.evaluate_expr(body)
         except Exception:
             return "#ERR"
 

@@ -1748,6 +1748,12 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 space_before=120,
                 space_after=140,
             )
+        elif btype == "ai_analysis":
+            ai_ttl = str(blk.get("title") or "AI 智能分析结论").strip()
+            _add_p(f"✦ {ai_ttl}", bold=True, sz=22, color="4338CA", fill="EEF2FF", space_before=120, space_after=40)
+            for line_p in str(blk.get("text") or "").splitlines():
+                if line_p.strip():
+                    _add_p(line_p.strip(), sz=20, color="1E1B4B", fill="F5F3FF", space_before=30, space_after=60)
         elif btype == "kpi":
             items = blk.get("items") or []
             if items:
@@ -2336,6 +2342,14 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
             inner_c = blk.get("html") or html.escape(blk.get("text", ""))
             blocks_html.append(
                 f'<div style="background:#EFF6FF;border-left:4px solid #1D4ED8;padding:12px 14px;border-radius:4px;margin:12px 0;color:#1E3A8A;{_rich_text_css(blk, 13.5)}">{inner_c}</div>'
+            )
+        elif bt == "ai_analysis":
+            ai_ttl = html.escape(str(blk.get("title") or "AI 智能分析结论"))
+            ai_body = "<br/>".join(html.escape(ln) for ln in str(blk.get("text") or "").splitlines() if ln.strip())
+            blocks_html.append(
+                f'<div style="background:linear-gradient(135deg,#EEF2FF,#F5F3FF);border:1px solid #C7D2FE;border-left:4px solid #4F46E5;padding:12px 15px;border-radius:6px;margin:12px 0;color:#1E1B4B;">'
+                f'<div style="font-weight:700;font-size:13.5px;color:#4338CA;margin-bottom:6px;">✦ {ai_ttl}</div>'
+                f'<div style="font-size:13px;line-height:1.7;">{ai_body}</div></div>'
             )
         elif bt == "kpi":
             tds = "".join(
@@ -2949,13 +2963,15 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
                 _draw_text(max(base_x, tx), y - sz, ln, size=sz)
                 y -= 18.5
             y -= 6.5
-        elif bt == "callout":
+        elif bt in ("callout", "ai_analysis"):
             sz = 10.4
             step_lh = 16.8
-            variant = str(blk.get("variant") or "info")
-            c_title = str(blk.get("title") or "").strip()
+            variant = "ai" if bt == "ai_analysis" else str(blk.get("variant") or "info")
+            c_title = str(blk.get("title") or ("AI 智能分析结论" if bt == "ai_analysis" else "")).strip()
             if variant == "review":
                 bg_c, bar_c, ttl_c, txt_c = (0.93, 0.99, 0.96), (0.04, 0.56, 0.42), (0.04, 0.45, 0.34), (0.12, 0.22, 0.20)
+            elif variant == "ai":
+                bg_c, bar_c, ttl_c, txt_c = (0.95, 0.95, 1.00), (0.31, 0.27, 0.90), (0.26, 0.22, 0.79), (0.12, 0.11, 0.30)
             elif variant == "lead":
                 bg_c, bar_c, ttl_c, txt_c = (0.94, 0.97, 1.0), (0.11, 0.31, 0.85), (0.10, 0.26, 0.64), (0.12, 0.20, 0.36)
             else:

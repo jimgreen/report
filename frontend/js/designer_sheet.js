@@ -917,6 +917,10 @@ export class SheetDesigner {
     if (fnName === "RMBUPPER") {
       const ref = r1 > 0 ? toA1(r1 - 1, c1) : (c1 > 0 ? toA1(r1, c1 - 1) : "A1");
       this.setCellValue(r1, c1, `=RMBUPPER(${ref})`);
+    } else if (fnName === "PY") {
+      const col = colToLetters(c1);
+      const refRng = r1 > 0 ? `${col}${r1}:${col}${r1}` : "A1:A1";
+      this.setCellValue(r1, c1, `=PY(round(sum(nums("${refRng}")), 2))`);
     } else if (r1 > 0) {
       const startR = Math.max(0, r1 - 1);
       const col = colToLetters(c1);
@@ -5533,6 +5537,7 @@ export class SheetDesigner {
       EOMONTH: ["EOMONTH(基准日, 月数偏移)", "返回月末日期"],
       RANK: ["RANK(数值, 区域, [0降序/1升序])", "计算排名"],
       RMBUPPER: ["RMBUPPER(金额)", "转为财务中文人民币大写"],
+      PY: ["PY(表达式或语句)", "安全沙箱 Python 公式：支持 cell/rng/nums/math/statistics/if/for"],
       YOY: ["YOY(本期, 同期)", "同比增长率 (%)"],
       MOM: ["MOM(本期, 上期)", "环比增长率 (%)"],
     };
@@ -5584,7 +5589,7 @@ export class SheetDesigner {
       ["IF", "条件分支"], ["IFERROR", "错误兜底"], ["IFNA", "#N/A兜底"], ["AND", "逻辑与"], ["OR", "逻辑或"], ["NOT", "逻辑非"], ["ISBLANK", "是否空格"], ["ISNUMBER", "是否数字"],
       ["VLOOKUP", "首列查找"], ["XLOOKUP", "双向跨表查找"], ["INDEX", "索引取值"], ["MATCH", "匹配序号"],
       ["ROUND", "四舍五入"], ["ROUNDUP", "向上舍入"], ["ROUNDDOWN", "向下舍入"], ["ABS", "绝对值"], ["INT", "向下取整"], ["MOD", "取余"], ["POWER", "幂运算"], ["SQRT", "平方根"],
-      ["RMBUPPER", "人民币大写"], ["YOY", "同比增长率"], ["MOM", "环比增长率"], ["HYPERLINK", "超链接"], ["ROWCOLOR", "整行染色"],
+      ["RMBUPPER", "人民币大写"], ["PY", "Python语句公式"], ["YOY", "同比增长率"], ["MOM", "环比增长率"], ["HYPERLINK", "超链接"], ["ROWCOLOR", "整行染色"],
       ["TEXT", "格式化文本"], ["TEXTJOIN", "分隔符拼接"], ["CONCAT", "文本拼接"], ["SUBSTITUTE", "替换子串"], ["LEFT", "左截取"], ["RIGHT", "右截取"], ["MID", "中间截取"], ["LEN", "字符长度"], ["TRIM", "去首尾空格"], ["UPPER", "转大写"], ["LOWER", "转小写"], ["FIND", "查找位置"], ["SEARCH", "模糊查找"],
       ["TODAY", "今日日期"], ["YEAR", "取年份"], ["MONTH", "取月份"], ["DAY", "取日"], ["DATEDIF", "日期差"], ["EDATE", "月偏移"], ["EOMONTH", "月末日期"],
     ];

@@ -1517,6 +1517,42 @@ def render_document(doc_config: dict[str, Any], runtime_params: dict[str, Any] |
     for idx, blk in enumerate(doc_config.get("blocks") or []):
         if blk.get("type") == "toc_preview" and all_headings:
             blk = {**blk, "items": all_headings}
+        if blk.get("type") == "ai_analysis":
+            from backend.services.smart_generator import ai_analyze_document_context
+
+            ai_title = resolve_doc_text(str(blk.get("title") or "AI 智能分析结论"), ds_cache)
+            ai_prompt = resolve_doc_text(str(blk.get("prompt") or ""), ds_cache)
+            ai_style = str(blk.get("style") or "executive")
+            ai_ds = str(blk.get("datasetCode") or "").strip()
+            extra_rows = None
+            if ai_ds:
+                try:
+                    extra_rows = list(ds_cache.get_rows(ai_ds) or [])
+                except Exception:
+                    try:
+                        extra_rows = list((execute_dataset_by_code(ai_ds, runtime_params=runtime_params) or {}).get("rows") or [])
+                    except Exception:
+                        extra_rows = None
+            res_ai = ai_analyze_document_context(
+                ai_prompt,
+                rendered_blocks,
+                title=ai_title,
+                style=ai_style,
+                extra_rows=extra_rows,
+                dataset_code=ai_ds,
+            )
+            rendered_blocks.append({
+                "id": blk.get("id", f"ai_{idx}"),
+                "type": "ai_analysis",
+                "title": res_ai["title"],
+                "prompt": ai_prompt,
+                "style": ai_style,
+                "datasetCode": ai_ds,
+                "text": res_ai["text"],
+                "mode": res_ai["mode"],
+                "contextBlocks": res_ai["context_blocks"],
+            })
+            continue
         rb = _render_single_block(blk, ds_cache, runtime_params, idx_hint=idx, resolved_bindings=resolved_b)
         if rb:
             rendered_blocks.append(rb)

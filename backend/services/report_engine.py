@@ -1278,6 +1278,94 @@ def render_report(
             if has_cross_named or any(isinstance(cell.get("value"), str) and cell["value"].startswith("=") and "!" in cell["value"] for cell in (sh.get("cells") or {}).values()):
                 rendered_sheets[idx] = _render_one(sh, _get_other)
 
+    def _inspect_cell_hierarchy(sh_cfg: dict[str, Any]) -> dict[str, Any]:
+        """解析显式左父格/上父格（leftParent/topParent）依赖图并检测环依赖。"""
+        relations: list[dict[str, str]] = []
+        adj: dict[str, list[str]] = {}
+        indeg: dict[str, int] = {}
+        for k, cell in (sh_cfg.get("cells") or {}).items():
+            if not isinstance(cell, dict):
+                continue
+            lp = str(cell.get("leftParent") or "").strip()
+            tp = str(cell.get("topParent") or "").strip()
+            for p_kind, p_ref in (("left", lp), ("top", tp)):
+                if not p_ref:
+                    continue
+                relations.append({"cell": k, "parent": p_ref, "axis": p_kind})
+                adj.setdefault(p_ref, []).append(k)
+                indeg.setdefault(p_ref, 0)
+                indeg[k] = indeg.get(k, 0) + 1
+        q = [n for n, d in indeg.items() if d == 0]
+        order: list[str] = []
+        while q:
+            u = q.pop(0)
+            order.append(u)
+            for v in adj.get(u, []):
+                indeg[v] -= 1
+                if indeg[v] == 0:
+                    q.append(v)
+        has_cycle = len(order) < len(indeg)
+        return {"relations": relations, "order": order, "hasCycle": has_cycle}
+
+    def _paginate_rendered_sheet(rsh: dict[str, Any], page: int, page_size: int, header_rows: int) -> dict[str, Any]:
+        """服务端按页切片大表单元格，保留表头并重映射合并区间与行号，降低前端渲染压力。"""
+        total_rows = int(rsh.get("rows") or 0)
+        hdr = max(0, min(header_rows, total_rows))
+        data_total = max(0, total_rows - hdr)
+        total_pages = max(1, (data_total + page_size - 1) // page_size)
+        cur_page = max(1, min(page, total_pages))
+        start_r = hdr + (cur_page - 1) * page_size
+        end_r = min(total_rows, start_r + page_size)
+
+        keep_rows = list(range(0, hdr)) + list(range(start_r, end_r))
+        row_remap = {orig_r: new_r for new_r, orig_r in enumerate(keep_rows)}
+        old_cells = rsh.get("cells") or {}
+        new_cells: dict[str, Any] = {}
+        for k, val in old_cells.items():
+            try:
+                rr_s, cc_s = k.split(",", 1)
+                rr = int(rr_s)
+            except Exception:
+                continue
+            if rr in row_remap:
+                new_cells[f"{row_remap[rr]},{cc_s}"] = val
+
+        new_merges: list[dict[str, Any]] = []
+        for m in (rsh.get("merges") or []):
+            mr1, mr2 = int(m.get("r1", 0)), int(m.get("r2", 0))
+            if mr1 in row_remap and mr2 in row_remap:
+                new_merges.append({**m, "r1": row_remap[mr1], "r2": row_remap[mr2]})
+
+        return {
+            **rsh,
+            "rows": len(keep_rows),
+            "cells": new_cells,
+            "merges": new_merges,
+            "pagination": {
+                "page": cur_page,
+                "pageSize": page_size,
+                "totalRows": data_total,
+                "totalPages": total_pages,
+                "headerRows": hdr,
+                "fullRows": total_rows,
+            },
+        }
+
+    for idx, sh in enumerate(sheets_cfg):
+        hinfo = _inspect_cell_hierarchy(sh)
+        if hinfo["relations"]:
+            rendered_sheets[idx]["hierarchyInfo"] = hinfo
+
+    # 可选服务端分页切片：通过运行时参数 __page / __page_size（可选 __header_rows）按页返回
+    req_page_size = int(to_number((runtime_params or {}).get("__page_size")) or 0)
+    if req_page_size > 0:
+        req_page = max(1, int(to_number((runtime_params or {}).get("__page")) or 1))
+        for idx, rsh in enumerate(rendered_sheets):
+            sh_cfg = sheets_cfg[idx] if idx < len(sheets_cfg) else {}
+            default_hdr = int((sh_cfg.get("freeze") or {}).get("row") or sh_cfg.get("repeatHeaderRows") or 2)
+            req_hdr = int(to_number((runtime_params or {}).get("__header_rows")) or default_hdr)
+            rendered_sheets[idx] = _paginate_rendered_sheet(rsh, req_page, req_page_size, req_hdr)
+
     return {
         "sheets": rendered_sheets,
         "params": resolved_params,

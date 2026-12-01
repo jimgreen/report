@@ -133,6 +133,67 @@ def _excel_num_format(fmt: str | None) -> str:
     return str(fmt)
 
 
+def _export_report_to_xlsx_stream(
+    rendered: dict[str, Any],
+    *,
+    max_rows_per_sheet: int = 60000,
+    keep_formulas: bool = False,
+) -> bytes:
+    """流式低内存 XLSX 导出（openpyxl write_only=True），面向十万级大表导出避免内存峰值飙升。"""
+    wb = Workbook(write_only=True)
+    sheets = rendered.get("sheets") or []
+    if not sheets:
+        ws = wb.create_sheet(title="Sheet1")
+        ws.append([])
+    for s_idx, sheet in enumerate(sheets):
+        base_name = (sheet.get("name") or f"Sheet{s_idx + 1}")[:28]
+        total_rows = int(sheet.get("rows", 1))
+        total_cols = int(sheet.get("cols", 1))
+        cells = sheet.get("cells") or {}
+        chunk_size = max(100, int(max_rows_per_sheet))
+        num_chunks = max(1, (total_rows + chunk_size - 1) // chunk_size)
+
+        # 按行索引聚合非空单元格，避免 O(R*C) 反复哈希查询
+        rows_bucket: dict[int, dict[int, Any]] = {}
+        for k, cd in cells.items():
+            try:
+                rr_s, cc_s = k.split(",", 1)
+                rr, cc = int(rr_s), int(cc_s)
+            except Exception:
+                continue
+            rows_bucket.setdefault(rr, {})[cc] = cd
+
+        for chunk_idx in range(num_chunks):
+            r_start = chunk_idx * chunk_size
+            r_end = min(total_rows, r_start + chunk_size)
+            ws_title = base_name if chunk_idx == 0 else f"{base_name}_{chunk_idx + 1}"
+            ws = wb.create_sheet(title=ws_title[:31])
+            for r in range(r_start, r_end):
+                row_cells = rows_bucket.get(r)
+                if not row_cells:
+                    ws.append([None])
+                    continue
+                max_c = max(row_cells.keys())
+                limit_c = min(total_cols, max_c + 1)
+                line_vals: list[Any] = [None] * limit_c
+                for c, cd in row_cells.items():
+                    if c < 0 or c >= limit_c:
+                        continue
+                    formula_str = str(cd.get("formula") or "").strip() if isinstance(cd, dict) else ""
+                    if keep_formulas and formula_str.startswith("="):
+                        line_vals[c] = formula_str
+                    else:
+                        raw_v = cd.get("raw") if isinstance(cd, dict) else cd
+                        disp_v = cd.get("display", "") if isinstance(cd, dict) else str(cd)
+                        num = to_number(raw_v)
+                        line_vals[c] = num if (num is not None and raw_v not in ("", None)) else disp_v
+                ws.append(line_vals)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def export_report_to_xlsx(
     rendered: dict[str, Any],
     *,
@@ -140,10 +201,18 @@ def export_report_to_xlsx(
     max_rows_per_sheet: int = 60000,
     keep_formulas: bool = False,
 ) -> bytes:
+    sheets = rendered.get("sheets") or []
+    max_sheet_rows = max((int(s.get("rows", 0)) for s in sheets), default=0)
+    if mode == "stream" or (mode == "compact" and max_sheet_rows >= 5000):
+        return _export_report_to_xlsx_stream(
+            rendered,
+            max_rows_per_sheet=max_rows_per_sheet,
+            keep_formulas=keep_formulas,
+        )
+
     wb = Workbook()
     wb.remove(wb.active)
 
-    sheets = rendered.get("sheets") or []
     print_cfg = rendered.get("printConfig") or {}
     thin_side = Side(style="thin", color="CBD5E1")
     thin_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)

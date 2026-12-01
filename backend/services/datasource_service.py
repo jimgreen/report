@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextvars
 import csv
 import hashlib
 import importlib
@@ -57,8 +58,11 @@ _FILE_PARSE_CACHE: dict[str, tuple[tuple[str, int, int], Any]] = {}
 
 
 def _resolve_env_placeholders(val: Any) -> Any:
-    """递归解析配置中的 `${ENV_VAR}` 环境变量占位符（仅运行时求值，不修改落库密文）。"""
+    """递归透明解密 enc:v1: 静态密文并解析 `${ENV_VAR}` 环境变量占位符（仅运行时求值）。"""
     if isinstance(val, str):
+        if val.startswith("enc:v1:"):
+            from backend.services.auth_service import decrypt_secret_value
+            val = decrypt_secret_value(val)
         if "${" not in val:
             return val
         return _ENV_VAR_RE.sub(lambda m: os.environ.get(m.group(1), ""), val)
@@ -1444,7 +1448,7 @@ def inspect_datasource_schema(ds_id: int) -> dict[str, Any]:
         raise ValueError(f"数据源 #{ds_id} 不存在")
 
     ds_type = (row["type"] or "").lower()
-    config = json.loads(row["config_json"] or "{}")
+    config = _resolve_env_placeholders(json.loads(row["config_json"] or "{}"))
 
     if ds_type == "sqlite":
         db_path = _resolve_sqlite_path(config.get("path", ""))
@@ -2058,6 +2062,144 @@ def execute_dataset_by_record(
                 fspec = json.loads(query_text or "{}")
             except json.JSONDecodeError as exc:
                 raise ValueError(f"联邦数据集配置 JSON 非法: {exc}") from exc
+
+            # 模式 B：多源任意 SQL 联邦查询（优先使用 DuckDB，未安装时无缝回落内置内存 SQLite）
+            fed_sql = str(fspec.get("sql") or "").strip()
+            raw_sources = fspec.get("sources")
+            if fed_sql and isinstance(raw_sources, list) and raw_sources:
+                clean_sql = fed_sql.rstrip("; \t\r\n")
+                if not re.match(r"^(SELECT|WITH)\b", clean_sql, re.IGNORECASE) or FORBIDDEN_SQL_PATTERN.search(clean_sql):
+                    raise ValueError("联邦 SQL 仅允许只读 SELECT / WITH 查询")
+                src_entries: list[tuple[str, str]] = []
+                for item in raw_sources:
+                    if isinstance(item, str) and item.strip():
+                        c = item.strip()
+                        src_entries.append((c, c))
+                    elif isinstance(item, dict):
+                        c = str(item.get("code") or "").strip()
+                        al = str(item.get("alias") or c).strip()
+                        if c:
+                            src_entries.append((c, al))
+                if not src_entries:
+                    raise ValueError("联邦 SQL 模式必须指定至少一个源数据集 (sources)")
+                for c, al in src_entries:
+                    if c == ds_code:
+                        raise ValueError("联邦数据集不能自引用自身")
+                    if not IDENT_RE.match(al):
+                        raise ValueError(f"非法联邦表别名: {al}")
+
+                src_codes = [c for c, _ in src_entries]
+                sub_limit = max(limit, int(fspec.get("sourceLimit") or 10000))
+                ds_map, errs = execute_datasets_parallel(src_codes, runtime_params=runtime_params, limit=sub_limit)
+                if errs:
+                    first_k = next(iter(errs))
+                    raise ValueError(f"联邦子数据集 '{first_k}' 执行失败: {errs[first_k]}")
+
+                def _sql_col_type(col_name: str, sample_rows: list[dict[str, Any]]) -> str:
+                    vals = [r.get(col_name) for r in sample_rows[:50] if r.get(col_name) is not None and r.get(col_name) != ""]
+                    if not vals:
+                        return "TEXT"
+                    if all(isinstance(v, bool) for v in vals):
+                        return "INTEGER"
+                    if all(isinstance(v, int) and not isinstance(v, bool) for v in vals):
+                        return "INTEGER"
+                    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+                        return "REAL"
+                    return "TEXT"
+
+                def _normalize_cell(v: Any, col_t: str) -> Any:
+                    if v is None:
+                        return None
+                    if isinstance(v, (dict, list)):
+                        return json.dumps(v, ensure_ascii=False)
+                    if col_t == "INTEGER":
+                        try:
+                            return int(v)
+                        except Exception:
+                            return v
+                    if col_t == "REAL":
+                        try:
+                            return float(v)
+                        except Exception:
+                            return v
+                    return v
+
+                engine_used = "sqlite_memory"
+                fed_rows: list[dict[str, Any]] = []
+                fed_fields: list[str] = []
+                use_duckdb = bool(fspec.get("preferDuckdb", True)) and importlib.util.find_spec("duckdb") is not None
+                if use_duckdb:
+                    try:
+                        import duckdb  # type: ignore
+
+                        dconn = duckdb.connect(":memory:")
+                        try:
+                            for c, al in src_entries:
+                                sub = ds_map.get(c) or {"fields": [], "rows": []}
+                                s_fields = [str(f) for f in (sub.get("fields") or []) if IDENT_RE.match(str(f))]
+                                s_rows = list(sub.get("rows") or [])
+                                if not s_fields:
+                                    dconn.execute(f'CREATE TABLE "{al}" ("_empty" VARCHAR)')
+                                    continue
+                                col_types = {f: _sql_col_type(f, s_rows) for f in s_fields}
+                                duck_t = {"INTEGER": "BIGINT", "REAL": "DOUBLE", "TEXT": "VARCHAR"}
+                                ddl = ", ".join(f'"{f}" {duck_t[col_types[f]]}' for f in s_fields)
+                                dconn.execute(f'CREATE TABLE "{al}" ({ddl})')
+                                if s_rows:
+                                    ph_sql = ", ".join("?" for _ in s_fields)
+                                    dconn.executemany(
+                                        f'INSERT INTO "{al}" VALUES ({ph_sql})',
+                                        [tuple(_normalize_cell(r.get(f), col_types[f]) for f in s_fields) for r in s_rows],
+                                    )
+                            cur = dconn.execute(clean_sql)
+                            fed_fields = [d[0] for d in (cur.description or [])]
+                            raw_fetched = cur.fetchmany(limit + 1)
+                            truncated_fed = len(raw_fetched) > limit
+                            fed_rows = [dict(zip(fed_fields, row)) for row in raw_fetched[:limit]]
+                            engine_used = "duckdb"
+                        finally:
+                            dconn.close()
+                    except Exception:
+                        use_duckdb = False
+
+                if not use_duckdb:
+                    mconn = sqlite3.connect(":memory:")
+                    try:
+                        for c, al in src_entries:
+                            sub = ds_map.get(c) or {"fields": [], "rows": []}
+                            s_fields = [str(f) for f in (sub.get("fields") or []) if IDENT_RE.match(str(f))]
+                            s_rows = list(sub.get("rows") or [])
+                            if not s_fields:
+                                mconn.execute(f'CREATE TABLE "{al}" ("_empty" TEXT)')
+                                continue
+                            col_types = {f: _sql_col_type(f, s_rows) for f in s_fields}
+                            ddl = ", ".join(f'"{f}" {col_types[f]}' for f in s_fields)
+                            mconn.execute(f'CREATE TABLE "{al}" ({ddl})')
+                            if s_rows:
+                                ph_sql = ", ".join("?" for _ in s_fields)
+                                mconn.executemany(
+                                    f'INSERT INTO "{al}" VALUES ({ph_sql})',
+                                    [tuple(_normalize_cell(r.get(f), col_types[f]) for f in s_fields) for r in s_rows],
+                                )
+                        cur = mconn.execute(clean_sql)
+                        fed_fields = [d[0] for d in (cur.description or [])]
+                        raw_fetched = cur.fetchmany(limit + 1)
+                        truncated_fed = len(raw_fetched) > limit
+                        fed_rows = [dict(zip(fed_fields, row)) for row in raw_fetched[:limit]]
+                        engine_used = "sqlite_memory"
+                    finally:
+                        mconn.close()
+
+                fields, rows = _apply_computed_columns(fed_fields, fed_rows, computed_cols)
+                return {
+                    "fields": fields,
+                    "rows": rows,
+                    "total": len(rows),
+                    "truncated": truncated_fed,
+                    "federated_engine": engine_used,
+                }
+
+            # 模式 A：兼容原双表单键快速关联（left/right/joinType/leftKey/rightKey）
             left_code = str(fspec.get("left") or "").strip()
             right_code = str(fspec.get("right") or "").strip()
             join_type = str(fspec.get("joinType") or "left").strip().lower()
@@ -2147,17 +2289,24 @@ def execute_dataset_by_record(
     force_mask = str((runtime_params or {}).get("__force_mask") or "") in ("1", "true", "True")
 
     def _compute_with_mask() -> dict[str, Any]:
+        from backend.services.auth_service import apply_dataset_rls_rows
         res = _compute()
+        cur_rows = list(res.get("rows") or [])
+        rls_rows = apply_dataset_rls_rows(ds_code, cur_rows)
+        if len(rls_rows) != len(cur_rows):
+            res = {**res, "rows": rls_rows, "total": len(rls_rows), "rls_applied": True}
         if raw_fmeta:
             res = {**res, "rows": _apply_field_masking(res.get("rows") or [], raw_fmeta, force_mask=force_mask)}
         return res
 
     if use_cache and cache_ttl > 0:
-        from backend.services.auth_service import get_current_user_ctx
-        role_tag = "masked" if (force_mask or get_current_user_ctx().get("role") != "admin") else "raw"
+        from backend.services.auth_service import get_current_user_ctx, has_dataset_rls_rules
+        uctx = get_current_user_ctx()
+        role_tag = "masked" if (force_mask or uctx.get("role") != "admin") else "raw"
+        rls_scope = f"{uctx.get('username')}:{uctx.get('role')}:{uctx.get('tenant_id')}" if has_dataset_rls_rules(ds_code) else ""
         cache_key = query_cache.make_key(
             f"ds:{ds_code}",
-            {"q": query_text, "p": runtime_params or {}, "lim": limit, "sc": source_cfg.get("path", source_cfg.get("host", "")), "cc": computed_cols, "mk": role_tag},
+            {"q": query_text, "p": runtime_params or {}, "lim": limit, "sc": source_cfg.get("path", source_cfg.get("host", "")), "cc": computed_cols, "mk": role_tag, "rls": rls_scope},
         )
         hit, result = query_cache.singleflight(cache_key, _compute_with_mask, ttl_sec=cache_ttl)
         elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -2203,7 +2352,7 @@ def execute_datasets_parallel(
     workers = min(max(2, max_workers), len(clean))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         fut_map = {
-            pool.submit(execute_dataset_by_code, code, runtime_params, limit): code
+            pool.submit(contextvars.copy_context().run, execute_dataset_by_code, code, runtime_params, limit): code
             for code in clean
         }
         for fut in as_completed(fut_map):

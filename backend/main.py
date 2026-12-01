@@ -16,6 +16,7 @@ from backend.api.routes import router as api_router
 from backend.db import init_meta_db, init_sample_business_db
 from backend.seed import seed_initial_data
 from backend.services.auth_service import (
+    check_resource_acl,
     ensure_default_users,
     get_runtime_mode,
     reset_current_user_ctx,
@@ -63,7 +64,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-_PROD_PUBLIC_POST_SUFFIXES = ("/render", "/export", "/query", "/data", "/preview", "/verify", "/auth/login", "/realtime/notify", "/param-options")
+import re
+
+_PROD_PUBLIC_POST_SUFFIXES = (
+    "/render", "/export", "/query", "/data", "/preview", "/verify",
+    "/auth/login", "/auth/logout", "/auth/refresh", "/auth/embed-ticket/exchange",
+    "/realtime/notify", "/param-options", "/ai/chat2bi",
+)
+_ACL_PATH_RE = re.compile(r"^/api/(reports|dashboards|documents|portals)/(\d+)(?:/([a-zA-Z0-9_-]+))?$")
+_ACL_TYPE_MAP = {"reports": "report", "dashboards": "dashboard", "documents": "document", "portals": "portal"}
 
 
 @app.middleware("http")
@@ -95,6 +104,20 @@ async def prod_rbac_guard(request: Request, call_next):
                 )
                 if not sess or not allowed:
                     return JSONResponse(status_code=403, content={"detail": "生产只读模式：当前角色无权执行修改操作"})
+        # 资源级 ACL 细粒度鉴权（仅当资源显式配置了 ACL 规则时生效，admin 豁免）
+        m_acl = _ACL_PATH_RE.match(request.url.path)
+        if m_acl:
+            res_type = _ACL_TYPE_MAP[m_acl.group(1)]
+            res_id = int(m_acl.group(2))
+            sub_act = (m_acl.group(3) or "").lower()
+            if request.method in ("PUT", "DELETE") or sub_act in ("clone", "restore", "favorite", "writeback", "master-detail-writeback"):
+                req_perm = "edit"
+            elif sub_act in ("export", "batch-export"):
+                req_perm = "export"
+            else:
+                req_perm = "view"
+            if not check_resource_acl(res_type, res_id, req_perm):
+                return JSONResponse(status_code=403, content={"detail": f"无权访问该资源（需要 {req_perm} 权限）"})
         response = await call_next(request)
         # 对非只读 API 写操作自动记录轻量审计日志（异常静默降级不阻断业务）
         if request.method in ("POST", "PUT", "DELETE") and request.url.path.startswith("/api/"):

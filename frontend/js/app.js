@@ -3,7 +3,8 @@
  * 管理全局视图路由、工作台智能生成、版本历史回滚、带密码分享、轻量登录态与运维调度中心。
  */
 
-import { api, showToast, openQuickImportTableModal, openRebindDatasetModal } from "./api.js";
+import { api, showToast, bindModalTabs, openQuickImportTableModal, openRebindDatasetModal } from "./api.js";
+import { renderBiWidget } from "./charts.js";
 import { ScreenDesigner } from "./designer_screen.js";
 import { DataCenterUI } from "./datasource_ui.js";
 import { DocDesigner } from "./designer_doc.js";
@@ -21,11 +22,13 @@ const state = {
   reports: [],
   dashboards: [],
   documents: [],
+  portals: [],
   datasets: [],
   datasources: [],
   dictionaries: [],
   user: { username: "guest", role: "admin", mode: "dev" },
 };
+if (typeof window !== "undefined") window.__reportState = state;
 
 // ======================== 通用模态框（确认 / 新建 / 分享 / 版本 / 登录 / 智能生成） ========================
 
@@ -1152,32 +1155,206 @@ async function openTemplateGalleryModal() {
   } catch (err) { showToast(err.message, "danger"); }
 }
 
-function openAiGenerateModal() {
+async function openAiGenerateModal(defaultTab = "gen") {
+  // 自动识别当前正在编辑的画布上下文（如果在设计器中点开，优先切到「对话优化」或预选当前模板）
+  let ctxType = "dashboard";
+  let ctxId = 0;
+  if (state.activeView === "sheetDesigner" && sheetDesigner.report?.id) { ctxType = "report"; ctxId = sheetDesigner.report.id; }
+  else if (state.activeView === "screenDesigner" && screenDesigner.dashboard?.id) { ctxType = "dashboard"; ctxId = screenDesigner.dashboard.id; }
+  else if (state.activeView === "docDesigner" && docDesigner.doc?.id) { ctxType = "document"; ctxId = docDesigner.doc.id; }
+
+  let aiCfg = { provider: "offline", api_url: "", api_key: "", model: "offline-semantic-v2", vision_model: "offline-vision-v1", temperature: 0.2, max_tokens: 2048, auto_table_enabled: false, presets: [] };
+  try { aiCfg = await api.getAiConfig(); } catch { /* ignore */ }
+
+  const dsOpts = `<option value="">自动语义匹配数据集</option>` + (state.datasets || []).map((d) => `<option value="${d.code}">${d.name} (${d.code})</option>`).join("");
+  const sceneOpts = (state.scenes || []).map((s) => `<option value="${s.code}" ${s.code === state.activeScene ? "selected" : ""}>${s.name}</option>`).join("");
+  const buildTplOpts = (tt) => {
+    const list = tt === "report" ? state.reports : tt === "document" ? state.documents : state.dashboards;
+    return (list || []).map((x) => `<option value="${x.id}" ${x.id === ctxId && tt === ctxType ? "selected" : ""}>${x.name} (#${x.id})</option>`).join("") || `<option value="">—</option>`;
+  };
+  const presetOpts = (aiCfg.presets || []).map((p) => `<option value="${p.provider}" ${p.provider === aiCfg.provider ? "selected" : ""}>${p.label}</option>`).join("");
+
   openModal(
-    "AI 一句话生成（表单 / 大屏 / 文档 / 三端套件）",
+    "✦ AI 智能助手工作台（生成 · 截图还原 · Chat2BI · 对话优化 · 模型配置）",
     `
-      <div class="prop-grid" style="grid-template-columns:76px 1fr;">
-        <label>目标类型</label>
-        <select class="ctrl-select" id="aiGenType">
-          <option value="auto">智能自动识别</option>
-          <option value="dashboard">BI 监控大屏</option>
-          <option value="report">分析/填报表单</option>
-          <option value="document">自动分析文档</option>
-          <option value="suite">三端协同套件</option>
-        </select>
-        <label>业务描述</label>
-        <textarea class="ctrl-textarea" id="aiGenPrompt" rows="3" placeholder="例：根据月度KPI和区域汇总生成一个经营监控大屏 / 生成一份部门预算在线填报表单 / 生成季度营收分析报告"></textarea>
+      <div class="mdl-tabs" style="margin-bottom:8px;">
+        <button type="button" class="mdl-tab ${defaultTab === "gen" ? "active" : ""}" data-mdl-tab="gen">一句话 / 截图生成</button>
+        <button type="button" class="mdl-tab ${defaultTab === "chat2bi" ? "active" : ""}" data-mdl-tab="chat2bi">Chat2BI 对话分析</button>
+        <button type="button" class="mdl-tab ${defaultTab === "refine" ? "active" : ""}" data-mdl-tab="refine">对话式修改优化</button>
+        <button type="button" class="mdl-tab ${defaultTab === "cfg" ? "active" : ""}" data-mdl-tab="cfg">模型与参数配置</button>
+      </div>
+
+      <!-- 页签 1：一句话 / 截图还原 / 自动建表生成 -->
+      <div data-mdl-pane="gen" style="${defaultTab === "gen" ? "" : "display:none;"}">
+        <div class="prop-grid" style="grid-template-columns:82px 1fr;">
+          <label>生成目标</label>
+          <select class="ctrl-select" id="aiGenType">
+            <option value="auto">智能自动识别</option>
+            <option value="report">AI 报表（分组/交叉/填报）</option>
+            <option value="dashboard">AI 大屏 / 仪表盘</option>
+            <option value="document">AI 动态分析文档</option>
+            <option value="suite">三端协同全套（表+屏+文）</option>
+          </select>
+          <label>快捷提示</label>
+          <select class="ctrl-select" id="aiGenPresetPrompt">
+            <option value="">— 选择典型场景提示词 —</option>
+            <option value="做一个按部门分组的工资统计报表">做一个按部门分组的工资统计报表</option>
+            <option value="做一个智慧物流监控大屏">做一个智慧物流监控大屏</option>
+            <option value="生成一个销售运营 KPI 看板">生成一个销售运营 KPI 看板</option>
+            <option value="根据城市交通主通道与客流生成一个交通态势指挥大屏">城市交通态势指挥大屏</option>
+            <option value="生成一份医院临床质量与床位周转分析报告">医院临床质量分析文档</option>
+          </select>
+          <label>绑定数据集</label><select class="ctrl-select" id="aiGenDs">${dsOpts}</select>
+          <label>归属场景</label><select class="ctrl-select" id="aiGenScene">${sceneOpts}</select>
+          <label>业务需求</label>
+          <textarea class="ctrl-textarea" id="aiGenPrompt" rows="2" placeholder="输入自然语言需求，例如：做一个按区域分组的销售汇总报表"></textarea>
+          <label>截图还原</label>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <input type="file" id="aiShotFile" accept="image/png,image/jpeg,image/webp" style="font-size:11px;flex:1;" />
+            <span id="aiShotStatus" class="mono" style="font-size:11px;color:var(--text-tertiary);">未选图</span>
+          </div>
+          <label>自动建表</label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+            <input type="checkbox" id="aiUseAutoTable" ${aiCfg.auto_table_enabled ? "" : "disabled"} />
+            无现成表时自动建仿真表并填充数据${aiCfg.auto_table_enabled ? "" : "（需先在配置页开启 autoTableEnabled）"}
+          </label>
+        </div>
+        <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px;">
+          <button type="button" class="btn btn-primary" id="btnAiRunGen">✦ 立即生成</button>
+        </div>
+      </div>
+
+      <!-- 页签 2：Chat2BI 对话分析 -->
+      <div data-mdl-pane="chat2bi" style="${defaultTab === "chat2bi" ? "" : "display:none;"}">
+        <div style="display:flex;gap:6px;margin-bottom:6px;">
+          <select class="ctrl-select" id="c2bDs" style="width:190px;">${dsOpts}</select>
+          <input class="ctrl-input" id="c2bQuestion" style="flex:1;" placeholder="提问，例如：按区域统计销售额排行前5 / 查看月度营收变化趋势" />
+          <button type="button" class="btn btn-primary" id="btnC2bAsk">分析</button>
+          <button type="button" class="btn" id="btnC2bPin" disabled>钉入大屏</button>
+        </div>
+        <div id="c2bResultBox" style="border:1px solid var(--border-subtle);border-radius:6px;padding:8px;min-height:220px;max-height:360px;overflow:auto;background:var(--bg-canvas);">
+          <div style="color:var(--text-tertiary);font-size:12px;text-align:center;padding:36px 0;">输入业务问题，自动查询只读数据并生成结论、SQL 与交互图表</div>
+        </div>
+      </div>
+
+      <!-- 页签 3：对话式 AI 修改优化 -->
+      <div data-mdl-pane="refine" style="${defaultTab === "refine" ? "" : "display:none;"}">
+        <div class="prop-grid" style="grid-template-columns:82px 1fr;">
+          <label>资产类型</label>
+          <select class="ctrl-select" id="aiRefType">
+            <option value="dashboard" ${ctxType === "dashboard" ? "selected" : ""}>BI 大屏 / 仪表盘</option>
+            <option value="report" ${ctxType === "report" ? "selected" : ""}>表单报表</option>
+            <option value="document" ${ctxType === "document" ? "selected" : ""}>动态文档</option>
+          </select>
+          <label>目标模板</label><select class="ctrl-select" id="aiRefId">${buildTplOpts(ctxType)}</select>
+          <label>快捷优化</label>
+          <select class="ctrl-select" id="aiRefPreset">
+            <option value="">— 选择常用优化指令 —</option>
+            <option value="将全部图表升级为 ECharts 炫酷渐变渲染并新增一个桑基流向图">升级 ECharts 炫酷图表 + 新增桑基流向图</option>
+            <option value="切换为交通深色科技配色并开启 15 秒轮播">切换交通科技配色 + 开启多页轮播</option>
+            <option value="新增一个极坐标玫瑰图和一个涟漪特效气泡图">新增极坐标玫瑰图 + 涟漪气泡图</option>
+            <option value="开启首2行表头冻结、A4横向打印并添加 >=80 红色预警">报表冻结表头 + 横向打印 + 红色预警</option>
+            <option value="插入执行摘要高亮框、添加防伪水印并在末尾追加签字审批栏">文档加摘要框 + 水印 + 签字审批栏</option>
+          </select>
+          <label>优化指令</label>
+          <textarea class="ctrl-textarea" id="aiRefPrompt" rows="2" placeholder="输入自然语言修改要求（修改前自动留存版本快照，随时可一键回滚）"></textarea>
+        </div>
+        <div id="aiRefLog" style="margin-top:6px;font-size:12px;color:var(--text-secondary);"></div>
+        <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px;">
+          <button type="button" class="btn btn-primary" id="btnAiRunRefine">✦ 执行优化</button>
+        </div>
+      </div>
+
+      <!-- 页签 4：AI 模型与参数配置 -->
+      <div data-mdl-pane="cfg" style="${defaultTab === "cfg" ? "" : "display:none;"}">
+        <div class="prop-grid" style="grid-template-columns:92px 1fr;">
+          <label>模型供应商</label><select class="ctrl-select" id="aiCfgProvider">${presetOpts}</select>
+          <label>API Endpoint</label><input class="ctrl-input mono" id="aiCfgUrl" value="${aiCfg.api_url || ""}" placeholder="离线引擎留空；Ollama 例：http://127.0.0.1:11434/v1/chat/completions" />
+          <label>API Key</label><input class="ctrl-input mono" id="aiCfgKey" type="password" value="${aiCfg.api_key || ""}" placeholder="静态加密存储，留空或保持 ****** 不覆盖" />
+          <label>文本模型</label><input class="ctrl-input mono" id="aiCfgModel" value="${aiCfg.model || ""}" />
+          <label>视觉模型</label><input class="ctrl-input mono" id="aiCfgVision" value="${aiCfg.vision_model || ""}" />
+          <label>温度 / Token</label>
+          <div style="display:flex;gap:6px;">
+            <input class="ctrl-input mono" id="aiCfgTemp" type="number" step="0.1" min="0" max="1.5" value="${aiCfg.temperature ?? 0.2}" style="width:86px;" />
+            <input class="ctrl-input mono" id="aiCfgMaxTok" type="number" step="256" min="256" max="16384" value="${aiCfg.max_tokens ?? 2048}" style="width:100px;" />
+            <label style="display:flex;align-items:center;gap:4px;font-size:12px;margin-left:6px;">
+              <input type="checkbox" id="aiCfgAutoTbl" ${aiCfg.auto_table_enabled ? "checked" : ""} /> autoTableEnabled
+            </label>
+          </div>
+        </div>
+        <div id="aiCfgMsg" class="mono" style="margin-top:6px;font-size:11.5px;color:var(--text-secondary);"></div>
+        <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px;">
+          <button type="button" class="btn" id="btnAiTestCfg">测试连接</button>
+          <button type="button" class="btn btn-primary" id="btnAiSaveCfg">保存配置</button>
+        </div>
       </div>
     `,
-    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
-     <button class="btn btn-primary" id="mdlAiGenOk">立即生成</button>`
+    `<button class="btn" id="mdlCancel">${t("act.close") || "关闭"}</button>`
   );
-  document.getElementById("mdlCancel").addEventListener("click", closeModal);
-  document.getElementById("mdlAiGenOk").addEventListener("click", async () => {
+
+  const modalRoot = document.querySelector(".modal-box") || document;
+  bindModalTabs(modalRoot);
+  document.getElementById("mdlCancel")?.addEventListener("click", closeModal);
+
+  // 快捷提示词联动
+  document.getElementById("aiGenPresetPrompt")?.addEventListener("change", (e) => {
+    if (e.target.value) document.getElementById("aiGenPrompt").value = e.target.value;
+  });
+  document.getElementById("aiRefPreset")?.addEventListener("change", (e) => {
+    if (e.target.value) document.getElementById("aiRefPrompt").value = e.target.value;
+  });
+  document.getElementById("aiRefType")?.addEventListener("change", (e) => {
+    document.getElementById("aiRefId").innerHTML = buildTplOpts(e.target.value);
+  });
+
+  // 截图文件读取为 Base64
+  let shotBase64 = "";
+  document.getElementById("aiShotFile")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (!f) { shotBase64 = ""; document.getElementById("aiShotStatus").textContent = "未选图"; return; }
+    const rd = new FileReader();
+    rd.onload = () => {
+      shotBase64 = String(rd.result || "");
+      document.getElementById("aiShotStatus").textContent = `${f.name} (${Math.round(f.size / 1024)}KB)`;
+    };
+    rd.readAsDataURL(f);
+  });
+
+  // 页签 1：立即生成（截图 / 自动建表 / 一句话）
+  document.getElementById("btnAiRunGen")?.addEventListener("click", async () => {
     const prompt = document.getElementById("aiGenPrompt").value.trim();
-    if (!prompt) { showToast("请输入业务描述", "warn"); return; }
     const target_type = document.getElementById("aiGenType").value;
+    const dsCode = document.getElementById("aiGenDs").value || null;
+    const sceneCode = document.getElementById("aiGenScene").value || "general";
+    const useAutoTbl = Boolean(document.getElementById("aiUseAutoTable")?.checked);
     try {
+      if (shotBase64) {
+        const res = await api.aiFromScreenshot({
+          image_base64: shotBase64,
+          prompt,
+          target_type: target_type === "suite" ? "dashboard" : target_type,
+          dataset_code: dsCode,
+          scene_code: sceneCode,
+        });
+        closeModal();
+        await loadAllMeta();
+        showToast(`截图还原成功（${res.detected.width}×${res.detected.height} -> ${res.target_type}）`, "ok");
+        if (res.target_type === "report") { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(res.id); }
+        else if (res.target_type === "dashboard") { await switchView("screenDesigner"); await screenDesigner.populateSelector(res.id); }
+        else if (res.target_type === "document") { await switchView("docDesigner"); await docDesigner.populateSelector(res.id); }
+        return;
+      }
+      if (!prompt) { showToast("请输入业务描述或上传一张截图", "warn"); return; }
+      if (useAutoTbl) {
+        const res = await api.aiAutoTable({ prompt, target_type: target_type === "dashboard" ? "dashboard" : "report" });
+        closeModal();
+        await loadAllMeta();
+        showToast(`AI 已自动建表 ${res.auto_table.table_name}（${res.auto_table.row_count} 行）并生成模板`, "ok");
+        const tpl = res.template;
+        if (tpl?.target_type === "dashboard") { await switchView("screenDesigner"); await screenDesigner.populateSelector(tpl.id); }
+        else if (tpl?.id) { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(tpl.id); }
+        return;
+      }
       const res = await api.aiGenerateTemplate(prompt, target_type);
       closeModal();
       await loadAllMeta();
@@ -1188,7 +1365,310 @@ function openAiGenerateModal() {
       else if (tt === "dashboard" && obj?.id) { await switchView("screenDesigner"); await screenDesigner.populateSelector(obj.id); }
       else if (tt === "document" && obj?.id) { await switchView("docDesigner"); await docDesigner.populateSelector(obj.id); }
       else if (tt === "suite" && obj?.dashboard?.id) { await switchView("screenDesigner"); await screenDesigner.populateSelector(obj.dashboard.id); }
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  });
+
+  // 页签 2：Chat2BI 对话分析与一键钉入
+  let lastC2b = null;
+  const runC2b = async (qOverride = null) => {
+    const qInput = document.getElementById("c2bQuestion");
+    const q = (qOverride ?? qInput.value).trim();
+    if (!q) { showToast("请输入分析问题", "warn"); return; }
+    qInput.value = q;
+    const dsCode = document.getElementById("c2bDs").value || null;
+    const box = document.getElementById("c2bResultBox");
+    box.innerHTML = `<div style="padding:18px;text-align:center;color:var(--text-tertiary);">正在分析…</div>`;
+    try {
+      const res = await api.chat2bi(q, dsCode);
+      lastC2b = res;
+      document.getElementById("btnC2bPin").disabled = false;
+      const followHtml = (res.follow_ups || []).map((f) => `<button type="button" class="btn btn-xs c2b-fu">${f}</button>`).join("");
+      box.innerHTML = `
+        <div style="font-size:12.5px;line-height:1.6;margin-bottom:6px;padding:6px 8px;background:var(--bg-surface);border-left:3px solid var(--accent);border-radius:4px;">${res.answer}</div>
+        <div id="c2bChartStage" style="width:100%;height:190px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:4px;margin-bottom:6px;"></div>
+        <div class="mono" style="font-size:11px;color:var(--text-tertiary);padding:4px 6px;background:var(--bg-subtle);border-radius:4px;overflow-x:auto;">${res.sql}</div>
+        ${followHtml ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px;">${followHtml}</div>` : ""}`;
+      const chEl = document.getElementById("c2bChartStage");
+      const rec = res.recommended_chart || {};
+      renderBiWidget(
+        chEl,
+        {
+          type: rec.type || "bar",
+          title: rec.title || q,
+          style: { renderer: "echarts" },
+          dataConfig: { datasetCode: res.dataset_code, xField: rec.xField, yField: rec.yField, yFields: rec.yFields, columns: rec.columns },
+        },
+        { [res.dataset_code]: { fields: res.fields, rows: res.rows } },
+      );
+      box.querySelectorAll(".c2b-fu").forEach((b) => b.addEventListener("click", () => runC2b(b.textContent)));
+    } catch (err) {
+      box.innerHTML = `<div style="color:var(--danger);padding:12px;">${err.message}</div>`;
+    }
+  };
+  document.getElementById("btnC2bAsk")?.addEventListener("click", () => runC2b());
+  document.getElementById("c2bQuestion")?.addEventListener("keydown", (e) => { if (e.key === "Enter") runC2b(); });
+  document.getElementById("btnC2bPin")?.addEventListener("click", async () => {
+    if (!lastC2b) return;
+    try {
+      const pin = await api.pinChat2bi({ question: lastC2b.question, dataset_code: lastC2b.dataset_code });
+      closeModal();
+      await loadAllMeta();
+      showToast(`已钉入大屏「${pin.dashboard_name}」`, "ok");
+      await switchView("screenDesigner");
+      await screenDesigner.populateSelector(pin.dashboard_id);
     } catch (err) { showToast(err.message, "danger"); }
+  });
+
+  // 页签 3：对话式 AI 修改优化
+  document.getElementById("btnAiRunRefine")?.addEventListener("click", async () => {
+    const tt = document.getElementById("aiRefType").value;
+    const tid = Number(document.getElementById("aiRefId").value || 0);
+    const ins = document.getElementById("aiRefPrompt").value.trim();
+    if (!tid || !ins) { showToast("请选择目标模板并输入优化指令", "warn"); return; }
+    try {
+      const res = await api.aiRefine({ target_type: tt, target_id: tid, instruction: ins });
+      document.getElementById("aiRefLog").innerHTML = `<div style="padding:6px 8px;background:var(--bg-subtle);border-radius:4px;">已自动备份快照 v${res.snapshot_version} · 变更：${(res.changes || []).join("；")}</div>`;
+      await loadAllMeta();
+      if (tt === "dashboard" && state.activeView === "screenDesigner") await screenDesigner.populateSelector(tid);
+      else if (tt === "report" && state.activeView === "sheetDesigner") await sheetDesigner.populateSelector(tid);
+      else if (tt === "document" && state.activeView === "docDesigner") await docDesigner.populateSelector(tid);
+      showToast("AI 对话优化已生效（已留存版本快照）", "ok");
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+
+  // 页签 4：AI 模型参数配置与连通测试
+  const collectCfg = () => ({
+    provider: document.getElementById("aiCfgProvider").value,
+    api_url: document.getElementById("aiCfgUrl").value.trim(),
+    api_key: document.getElementById("aiCfgKey").value.trim(),
+    model: document.getElementById("aiCfgModel").value.trim(),
+    vision_model: document.getElementById("aiCfgVision").value.trim(),
+    temperature: Number(document.getElementById("aiCfgTemp").value || 0.2),
+    max_tokens: Number(document.getElementById("aiCfgMaxTok").value || 2048),
+    auto_table_enabled: Boolean(document.getElementById("aiCfgAutoTbl").checked),
+  });
+  document.getElementById("aiCfgProvider")?.addEventListener("change", (e) => {
+    const hit = (aiCfg.presets || []).find((p) => p.provider === e.target.value);
+    if (hit) {
+      document.getElementById("aiCfgUrl").value = hit.api_url || "";
+      document.getElementById("aiCfgModel").value = hit.model || "";
+      document.getElementById("aiCfgVision").value = hit.vision_model || "";
+    }
+  });
+  document.getElementById("btnAiTestCfg")?.addEventListener("click", async () => {
+    const msg = document.getElementById("aiCfgMsg");
+    msg.textContent = "测试连接中…";
+    try {
+      const r = await api.testAiConfig(collectCfg());
+      msg.textContent = `${r.ok ? "✓" : "✕"} ${r.message}`;
+      showToast(r.message, r.ok ? "ok" : "warn");
+    } catch (err) { msg.textContent = err.message; }
+  });
+  document.getElementById("btnAiSaveCfg")?.addEventListener("click", async () => {
+    try {
+      const saved = await api.saveAiConfig(collectCfg());
+      const chk = document.getElementById("aiUseAutoTable");
+      if (chk) chk.disabled = !saved.auto_table_enabled;
+      document.getElementById("aiCfgMsg").textContent = `✓ 已保存（${saved.provider} / ${saved.model} / autoTable=${saved.auto_table_enabled}）`;
+      showToast("AI 参数配置已保存生效", "ok");
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
+/** 采集当前工作态上下文（用于非阻塞浮动 AI Copilot 窗口） */
+function _collectAiCopilotContext() {
+  const ctx = {
+    active_view: state.activeView || "workspace",
+    active_scene: state.activeScene || "general",
+    target_type: "",
+    target_id: 0,
+    target_name: "",
+  };
+  if (state.activeView === "sheetDesigner" && sheetDesigner.report?.id) {
+    ctx.target_type = "report";
+    ctx.target_id = sheetDesigner.report.id;
+    ctx.target_name = sheetDesigner.report.name || "";
+  } else if (state.activeView === "screenDesigner" && screenDesigner.dashboard?.id) {
+    ctx.target_type = "dashboard";
+    ctx.target_id = screenDesigner.dashboard.id;
+    ctx.target_name = screenDesigner.dashboard.name || "";
+  } else if (state.activeView === "docDesigner" && docDesigner.doc?.id) {
+    ctx.target_type = "document";
+    ctx.target_id = docDesigner.doc.id;
+    ctx.target_name = docDesigner.doc.name || "";
+  } else if (state.activeView === "preview" && previewUI?.targetId) {
+    ctx.target_type = previewUI.mode || "";
+    ctx.target_id = previewUI.targetId || 0;
+  }
+  return ctx;
+}
+
+function _refreshAiFloatContextBadge() {
+  const badge = document.getElementById("aiFloatCtxBadge");
+  if (!badge) return;
+  const ctx = _collectAiCopilotContext();
+  if (ctx.target_type && ctx.target_id) {
+    const mapCn = { report: "表单", dashboard: "大屏", document: "文档", portal: "门户" };
+    badge.textContent = `${mapCn[ctx.target_type] || ctx.target_type} #${ctx.target_id}`;
+    badge.title = `${ctx.target_name}（场景：${ctx.active_scene}）`;
+  } else {
+    badge.textContent = `场景：${ctx.active_scene}`;
+    badge.title = `当前视图：${ctx.active_view}`;
+  }
+}
+
+function toggleAiFloatWindow(forceOpen = null) {
+  const win = document.getElementById("aiFloatWin");
+  if (!win) return;
+  const shouldOpen = forceOpen === null ? win.hidden : Boolean(forceOpen);
+  win.hidden = !shouldOpen;
+  if (shouldOpen) {
+    _refreshAiFloatContextBadge();
+    document.getElementById("aiFloatInput")?.focus();
+  }
+}
+
+function initAiFloatCopilot() {
+  const win = document.getElementById("aiFloatWin");
+  const fab = document.getElementById("aiCopilotFab");
+  const feed = document.getElementById("aiFloatFeed");
+  const input = document.getElementById("aiFloatInput");
+  if (!win || !fab || !feed || !input) return;
+
+  fab.addEventListener("click", () => toggleAiFloatWindow());
+  document.getElementById("btnAiFloatClose")?.addEventListener("click", () => toggleAiFloatWindow(false));
+  document.getElementById("btnAiFloatCfg")?.addEventListener("click", () => openAiGenerateModal("cfg"));
+
+  // 全局快捷键 Ctrl+Shift+A 随时呼出/收起浮动 AI 助手
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      toggleAiFloatWindow();
+    }
+  });
+
+  // 标题栏自由拖拽（不阻塞主画布操作）
+  const handle = document.getElementById("aiFloatDragHandle");
+  if (handle) {
+    handle.addEventListener("mousedown", (ev) => {
+      if (ev.target.closest("button")) return;
+      const rect = win.getBoundingClientRect();
+      const ox = ev.clientX - rect.left;
+      const oy = ev.clientY - rect.top;
+      const onMove = (m) => {
+        const nx = Math.max(8, Math.min(window.innerWidth - rect.width - 8, m.clientX - ox));
+        const ny = Math.max(8, Math.min(window.innerHeight - rect.height - 8, m.clientY - oy));
+        win.style.left = `${nx}px`;
+        win.style.top = `${ny}px`;
+        win.style.right = "auto";
+        win.style.bottom = "auto";
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
+  let pendingShot = "";
+  document.getElementById("aiFloatShotFile")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      pendingShot = String(rd.result || "");
+      showToast(`已载入截图 ${f.name}，直接发送即可还原模板`, "ok");
+    };
+    rd.readAsDataURL(f);
+  });
+
+  const appendMsg = (cls, html) => {
+    const div = document.createElement("div");
+    div.className = `ai-msg ${cls}`;
+    div.innerHTML = html;
+    feed.appendChild(div);
+    feed.scrollTop = feed.scrollHeight;
+    return div;
+  };
+
+  const sendCopilot = async (textOverride = null) => {
+    const text = (textOverride ?? input.value).trim();
+    if (!text && !pendingShot) return;
+    const sendText = text || "根据上传截图还原为可编辑模板";
+    input.value = "";
+    _refreshAiFloatContextBadge();
+    appendMsg("is-user", sendText + (pendingShot ? " [已附截图]" : ""));
+    const loading = appendMsg("is-bot", `<span style="color:var(--text-tertiary);">AI 正在当前态执行…</span>`);
+    const shotToSend = pendingShot;
+    pendingShot = "";
+    try {
+      const res = await api.aiCopilot({
+        prompt: sendText,
+        context: _collectAiCopilotContext(),
+        image_base64: shotToSend || null,
+      });
+      loading.innerHTML = `<div>${res.reply || "已完成"}</div>`;
+      const act = res.action || {};
+      if (act.type === "switch_scene" && act.scene_code) {
+        await loadAllMeta();
+        state.activeScene = act.scene_code;
+        localStorage.setItem("report_active_scene", act.scene_code);
+        renderWorkspace();
+      } else if (act.type === "open_template" && act.id) {
+        await loadAllMeta();
+        if (act.target_type === "report") { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(act.id); }
+        else if (act.target_type === "dashboard") { await switchView("screenDesigner"); await screenDesigner.populateSelector(act.id); }
+        else if (act.target_type === "document") { await switchView("docDesigner"); await docDesigner.populateSelector(act.id); }
+      } else if (act.type === "reload_current" && act.id) {
+        await loadAllMeta();
+        if (act.target_type === "report") await sheetDesigner.populateSelector(act.id);
+        else if (act.target_type === "dashboard") await screenDesigner.populateSelector(act.id);
+        else if (act.target_type === "document") await docDesigner.populateSelector(act.id);
+      } else if (act.type === "set_device") {
+        const isMob = act.device === "mobile";
+        document.body.dataset.deviceMode = act.device;
+        document.body.classList.toggle("mobile-mode", isMob);
+        document.body.classList.toggle("mobile-frame", isMob && window.innerWidth >= 768);
+        setTimeout(() => window.dispatchEvent(new Event("resize")), 100);
+      } else if (act.type === "show_chat2bi" && res.data) {
+        const chartDiv = document.createElement("div");
+        chartDiv.style.cssText = "width:100%;height:165px;margin-top:6px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:4px;";
+        loading.appendChild(chartDiv);
+        const rec = res.data.recommended_chart || {};
+        renderBiWidget(
+          chartDiv,
+          { type: rec.type || "bar", title: rec.title || sendText, style: { renderer: "echarts" }, dataConfig: { datasetCode: res.data.dataset_code, xField: rec.xField, yField: rec.yField, yFields: rec.yFields, columns: rec.columns } },
+          { [res.data.dataset_code]: { fields: res.data.fields, rows: res.data.rows } },
+        );
+        const pinBtn = document.createElement("button");
+        pinBtn.type = "button";
+        pinBtn.className = "btn btn-xs btn-primary";
+        pinBtn.style.marginTop = "6px";
+        pinBtn.textContent = "一键钉入大屏";
+        pinBtn.addEventListener("click", async () => {
+          const pin = await api.pinChat2bi({ question: res.data.question, dataset_code: res.data.dataset_code });
+          await loadAllMeta();
+          await switchView("screenDesigner");
+          await screenDesigner.populateSelector(pin.dashboard_id);
+          showToast(`已钉入大屏「${pin.dashboard_name}」`, "ok");
+        });
+        loading.appendChild(pinBtn);
+      }
+      _refreshAiFloatContextBadge();
+    } catch (err) {
+      loading.innerHTML = `<span style="color:var(--danger);">${err.message}</span>`;
+    }
+  };
+
+  document.getElementById("btnAiFloatSend")?.addEventListener("click", () => sendCopilot());
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") sendCopilot(); });
+  document.getElementById("aiFloatQuickSel")?.addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (v) { e.target.value = ""; sendCopilot(v); }
   });
 }
 
@@ -2427,7 +2907,9 @@ async function bootstrap() {
   document.getElementById("btnSmartDoc")?.addEventListener("click", () => openSmartModal("document"));
   document.getElementById("btnSmartSuite")?.addEventListener("click", () => openSmartSuiteModal());
   document.getElementById("btnTemplateGallery")?.addEventListener("click", () => openTemplateGalleryModal());
-  document.getElementById("btnAiGenerate")?.addEventListener("click", () => openAiGenerateModal());
+  document.getElementById("btnAiGenerate")?.addEventListener("click", () => openAiGenerateModal("gen"));
+  document.getElementById("btnGlobalAiHub")?.addEventListener("click", () => toggleAiFloatWindow(true));
+  initAiFloatCopilot();
   document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
   document.getElementById("btnAuthToggle").addEventListener("click", () => {
     if (state.user.authenticated) {
@@ -2455,12 +2937,33 @@ async function bootstrap() {
     } catch (err) { showToast(err.message, "danger"); }
   });
 
-  // 嵌入集成模式（?embed=1&embedType=...&embedId=...&hideToolbar=1&mobile=1&token=...&p_xxx=...）
+  // 嵌入集成模式（?embed=1&embedType=...&embedId=...&hideToolbar=1&mobile=1&ticket=...&theme=...&lang=...&p_xxx=...）
   const urlQs = new URLSearchParams(window.location.search);
+  let ticketExtraParams = {};
+  const urlTicket = urlQs.get("ticket");
   const urlTok = urlQs.get("token");
-  if (urlTok) {
+  if (urlTicket) {
+    try {
+      const ex = await api.exchangeEmbedTicket(urlTicket);
+      if (ex?.token) {
+        localStorage.setItem("report_token", ex.token);
+        await refreshAuthUI();
+      }
+      if (ex?.params && typeof ex.params === "object") ticketExtraParams = ex.params;
+    } catch (err) {
+      try { window.parent?.postMessage({ type: "report:error", payload: { message: err?.message || "嵌入票据无效" } }, "*"); } catch { /* ignore */ }
+    }
+  } else if (urlTok) {
     localStorage.setItem("report_token", urlTok);
     await refreshAuthUI();
+  }
+  const urlTheme = urlQs.get("theme");
+  if (urlTheme) applyTheme(urlTheme);
+  const urlLang = urlQs.get("lang");
+  if (urlLang && ["zh-CN", "en-US", "ru-RU"].includes(urlLang)) {
+    setLang(urlLang);
+    document.documentElement.lang = urlLang;
+    applyI18nDOM();
   }
   if (urlQs.get("mobile") === "1" || window.innerWidth < 768) {
     document.body.classList.add("mobile-mode");
@@ -2476,6 +2979,16 @@ async function bootstrap() {
       if (previewUI.mode === "report") await previewUI.runReport();
       else if (previewUI.mode === "dashboard") await previewUI.runDashboard();
       else if (previewUI.mode === "document") await previewUI.runDocument();
+    } else if (d.type === "report:setTheme" && d.payload?.theme) {
+      applyTheme(d.payload.theme);
+    } else if (d.type === "report:setLang" && d.payload?.lang) {
+      setLang(d.payload.lang);
+      document.documentElement.lang = d.payload.lang;
+      applyI18nDOM();
+    } else if (d.type === "report:export" && previewUI) {
+      const fmt = String(d.payload?.format || "xlsx").toLowerCase();
+      if (previewUI.mode === "report" && typeof previewUI.exportReport === "function") previewUI.exportReport(fmt);
+      else if (previewUI.mode === "document" && typeof previewUI.exportDocument === "function") previewUI.exportDocument(fmt);
     }
   });
   if (urlQs.get("embed") === "1") {
@@ -2483,14 +2996,17 @@ async function bootstrap() {
     if (urlQs.get("hideToolbar") === "1") document.body.classList.add("hide-toolbar");
     const etype = urlQs.get("embedType") || "report";
     const eid = Number(urlQs.get("embedId") || 0);
-    const initParams = {};
+    const initParams = { ...ticketExtraParams };
     urlQs.forEach((v, k) => { if (k.startsWith("p_")) initParams[k.slice(2)] = v; });
     await switchView("preview");
     if (etype === "dashboard" && eid) await previewUI.openDashboard(eid, null, "");
     else if (etype === "document" && eid) await previewUI.openDocument(eid, null, initParams, "");
     else if (etype === "portal" && eid) await previewUI.openPortal(eid);
     else if (eid) await previewUI.openReport(eid, null, initParams, "");
-    try { window.parent?.postMessage({ type: "report:ready", payload: { targetType: etype, targetId: eid } }, "*"); } catch { /* ignore */ }
+    try {
+      window.parent?.postMessage({ type: "report:ready", payload: { targetType: etype, targetId: eid } }, "*");
+      window.parent?.postMessage({ type: "report:resize", payload: { height: document.documentElement.scrollHeight } }, "*");
+    } catch { /* ignore */ }
     return;
   }
 

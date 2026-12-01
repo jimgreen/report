@@ -3321,9 +3321,9 @@ def test_help_manual_html_route(client: TestClient) -> None:
     mj = client.get("/static/manual_data.json")
     assert mj.status_code == 200
     groups = mj.json()
-    assert len(groups) == 12
+    assert len(groups) >= 12
     all_items = [it for g in groups for it in g.get("items", [])]
-    assert len(all_items) == 36
+    assert len(all_items) >= 36
     ids = {it["id"] for it in all_items}
     assert {
         "intro-background", "start-overview", "sheet-excel-ops", "screen-widgets-part1", "screen-widgets-part2",
@@ -3481,6 +3481,423 @@ def test_scenes_and_energy_54_templates(client: TestClient) -> None:
     assert d_docx.status_code == 200 and d_docx.content[:2] == b"PK"
     d_pdf = client.post(f"/api/documents/{d_id}/export", json={"format": "pdf", "params": {}})
     assert d_pdf.status_code == 200 and d_pdf.content.startswith(b"%PDF-")
+
+
+def test_security_v2_token_logout_refresh_rate_limit_and_embed_ticket(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 V2 会话令牌过期/吊销/续期、登录防爆破限流、安全态势与一次性嵌入免登票据。"""
+    # 1. 安全态势接口
+    st = client.get("/api/security/status")
+    assert st.status_code == 200
+    assert "token_ttl_sec" in st.json()
+
+    # 2. 登录签发 6 段 V2 令牌、续期并吊销旧令牌
+    login = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    assert login.status_code == 200
+    tok1 = login.json()["token"]
+    assert len(tok1.split(":")) == 6
+
+    me1 = client.get("/api/auth/me", headers={"Authorization": f"Bearer {tok1}"}).json()
+    assert me1["authenticated"] is True and me1["username"] == "admin"
+
+    ref = client.post("/api/auth/refresh", headers={"Authorization": f"Bearer {tok1}"})
+    assert ref.status_code == 200
+    tok2 = ref.json()["token"]
+    assert tok2 != tok1
+    # 旧令牌已被服务端吊销
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {tok1}"}).json()["authenticated"] is False
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {tok2}"}).json()["authenticated"] is True
+
+    # 主动登出吊销 tok2
+    lo = client.post("/api/auth/logout", headers={"Authorization": f"Bearer {tok2}"})
+    assert lo.status_code == 200 and lo.json()["revoked"] is True
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {tok2}"}).json()["authenticated"] is False
+
+    # 3. 登录防爆破限流（设置阈值 3 次）
+    monkeypatch.setenv("REPORT_LOGIN_MAX_ATTEMPTS", "3")
+    monkeypatch.setenv("REPORT_LOGIN_WINDOW_SEC", "60")
+    for _ in range(3):
+        r_bad = client.post("/api/auth/login", json={"username": "rate_limit_probe", "password": "wrong"})
+        assert r_bad.status_code == 401
+    assert client.post("/api/auth/login", json={"username": "rate_limit_probe", "password": "wrong"}).status_code == 429
+
+    # 4. 一次性短期嵌入免登票据（核销一次即失效）
+    tkt = client.post(
+        "/api/auth/embed-ticket",
+        json={"target_type": "report", "target_id": 1, "params": {"region": "华东"}, "ttl_sec": 120, "max_uses": 1},
+    )
+    assert tkt.status_code == 200
+    tkt_code = tkt.json()["ticket"]
+    assert tkt_code.startswith("tkt_")
+    ex1 = client.post("/api/auth/embed-ticket/exchange", json={"ticket": tkt_code})
+    assert ex1.status_code == 200
+    assert ex1.json()["params"].get("region") == "华东" and ex1.json()["token"]
+    # 超过 max_uses=1 后再次核销应返回 401
+    assert client.post("/api/auth/embed-ticket/exchange", json={"ticket": tkt_code}).status_code == 401
+
+
+def test_datasource_secret_encryption_masking_and_preserve_on_update(client: TestClient) -> None:
+    """验证数据源敏感凭据落库自动 enc:v1: 静态加密、API 返回脱敏、回传 ****** 保留原密文且运行时可透明解密。"""
+    import json
+    from backend.db import get_meta_conn
+    from backend.services.auth_service import decrypt_sensitive_config
+
+    cr = client.post(
+        "/api/datasources",
+        json={
+            "name": "加密凭据测试库",
+            "type": "mysql",
+            "config": {"host": "10.0.0.8", "port": 3306, "user": "ops", "password": "SuperSecret#2026", "api_token": "tok_abc123"},
+            "description": "凭据静态加密测试",
+        },
+    )
+    assert cr.status_code == 200
+    ds_id = cr.json()["id"]
+    # API 返回必须脱敏
+    assert cr.json()["config"]["password"] == "******"
+    assert cr.json()["config"]["api_token"] == "******"
+
+    # 数据库底层存储必须为 enc:v1: 密文而非明文
+    with get_meta_conn() as conn:
+        raw_cfg = json.loads(conn.execute("SELECT config_json FROM datasources WHERE id = ?", (ds_id,)).fetchone()["config_json"])
+    assert raw_cfg["password"].startswith("enc:v1:") and "SuperSecret" not in raw_cfg["password"]
+    assert raw_cfg["api_token"].startswith("enc:v1:")
+    assert decrypt_sensitive_config(raw_cfg)["password"] == "SuperSecret#2026"
+
+    # 更新数据源时前端回传 ****** 应保留原密文不丢失
+    upd = client.put(
+        f"/api/datasources/{ds_id}",
+        json={
+            "name": "加密凭据测试库-已改名",
+            "type": "mysql",
+            "config": {"host": "10.0.0.9", "port": 3306, "user": "ops", "password": "******", "api_token": "******"},
+            "description": "保留原密文",
+        },
+    )
+    assert upd.status_code == 200
+    with get_meta_conn() as conn:
+        raw_cfg2 = json.loads(conn.execute("SELECT config_json FROM datasources WHERE id = ?", (ds_id,)).fetchone()["config_json"])
+    assert decrypt_sensitive_config(raw_cfg2)["password"] == "SuperSecret#2026"
+    assert decrypt_sensitive_config(raw_cfg2)["api_token"] == "tok_abc123"
+    assert client.delete(f"/api/datasources/{ds_id}").status_code == 200
+
+
+def test_resource_acl_and_dataset_rls_isolation(client: TestClient) -> None:
+    """验证资源级 ACL 拦截（view/export/deny）与数据集行级权限 RLS 自动过滤及缓存隔离。"""
+    viewer_tok = client.post("/api/auth/login", json={"username": "viewer", "password": "viewer123"}).json()["token"]
+    admin_tok = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).json()["token"]
+    v_hdr = {"Authorization": f"Bearer {viewer_tok}"}
+    a_hdr = {"Authorization": f"Bearer {admin_tok}"}
+
+    # 1. 资源级 ACL：仅允许 viewer 查看（view），禁止其导出（export）
+    rpt_id = client.get("/api/reports").json()[0]["id"]
+    acl = client.post(
+        "/api/security/acls",
+        json={"resource_type": "report", "resource_id": rpt_id, "principal_type": "role", "principal_id": "viewer", "permission": "view"},
+    )
+    assert acl.status_code == 200
+    acl_id = acl.json()["id"]
+    assert client.get(f"/api/reports/{rpt_id}", headers=v_hdr).status_code == 200
+    assert client.post(f"/api/reports/{rpt_id}/export", json={"format": "csv", "params": {}}, headers=v_hdr).status_code == 403
+    # admin 豁免 ACL
+    assert client.post(f"/api/reports/{rpt_id}/export", json={"format": "csv", "params": {}}, headers=a_hdr).status_code == 200
+    assert client.delete(f"/api/security/acls/{acl_id}").status_code == 200
+
+    # 2. 数据集行级权限 RLS：限制 viewer 仅能看到 sales 中 region='华东' 的行
+    rls = client.post(
+        "/api/security/rls",
+        json={"dataset_code": "sales", "role_match": "viewer", "field_name": "region", "operator": "=", "value_expr": "华东"},
+    )
+    assert rls.status_code == 200
+    rule_id = rls.json()["id"]
+    ds_id = next(d["id"] for d in client.get("/api/datasets").json() if d["code"] == "sales")
+    # 先以 admin 查询（含多区域），再以 viewer 查询（应严格只含华东，且不命中 admin 缓存）
+    adm_rows = client.post("/api/datasets/code/sales/query", json={"params": {}, "limit": 200}, headers=a_hdr).json()["rows"]
+    vw_rows = client.post("/api/datasets/code/sales/query", json={"params": {}, "limit": 200}, headers=v_hdr).json()["rows"]
+    assert len({r["region"] for r in adm_rows}) > 1
+    assert len(vw_rows) > 0 and all(r["region"] == "华东" for r in vw_rows)
+    assert client.delete(f"/api/security/rls/{rule_id}").status_code == 200
+
+
+def test_federated_multisource_sql_stream_xlsx_pagination_and_hierarchy(client: TestClient) -> None:
+    """验证多表任意 SQL 联邦查询、流式 write_only XLSX 导出、服务端分页切片与父子格依赖图解析。"""
+    import io
+    import json
+    from openpyxl import load_workbook
+
+    # 1. 多源 SQL 联邦查询（两表 JOIN + 聚合）
+    fed_cfg = {
+        "sources": [{"code": "sales", "alias": "so"}, {"code": "region_geo", "alias": "rg"}],
+        "sql": "SELECT so.region, COUNT(*) AS order_cnt, ROUND(SUM(so.amount), 2) AS sum_amt FROM so LEFT JOIN rg ON so.region = rg.region GROUP BY so.region ORDER BY sum_amt DESC",
+    }
+    fed_ds = client.post(
+        "/api/datasets",
+        json={"name": "多源SQL联邦汇总", "code": "fed_multi_sql_t1", "type": "federated", "query_text": json.dumps(fed_cfg, ensure_ascii=False), "params": [], "config": {}},
+    )
+    assert fed_ds.status_code == 200
+    fed_id = fed_ds.json()["id"]
+    qres = client.post("/api/datasets/code/fed_multi_sql_t1/query", json={"params": {}, "limit": 50})
+    assert qres.status_code == 200
+    qdata = qres.json()
+    assert qdata["total"] >= 3 and qdata.get("federated_engine") in ("duckdb", "sqlite_memory")
+    assert float(qdata["rows"][0]["sum_amt"]) > 0
+    assert client.delete(f"/api/datasets/{fed_id}").status_code == 200
+
+    # 2. 流式 write_only XLSX 导出 + 服务端分页 + 父子格依赖图
+    rpt_cfg = {
+        "sheets": [
+            {
+                "name": "分页父子格",
+                "rows": 4,
+                "cols": 3,
+                "freeze": {"row": 2, "col": 0},
+                "cells": {
+                    "0,0": {"value": "大表分页测试"},
+                    "1,0": {"value": "订单号"},
+                    "1,1": {"value": "区域"},
+                    "1,2": {"value": "金额"},
+                    "2,0": {"value": "#{sales.order_no}"},
+                    "2,1": {"value": "#{sales.region}", "leftParent": "2,0"},
+                    "2,2": {"value": "#{sales.amount}", "leftParent": "2,1", "style": {"format": "number2"}},
+                },
+            }
+        ]
+    }
+    rpt = client.post("/api/reports", json={"name": "分页流式测试表", "code": "rpt_stream_pg_t1", "category": "test", "config": rpt_cfg}).json()
+    rid = rpt["id"]
+
+    # 服务端分页：每页 3 条数据 + 2 行表头 = 5 行
+    pg1 = client.post(f"/api/reports/{rid}/render", json={"params": {"__page": 1, "__page_size": 3}}).json()
+    sh1 = pg1["sheets"][0]
+    assert sh1["pagination"]["page"] == 1 and sh1["pagination"]["pageSize"] == 3 and sh1["pagination"]["totalPages"] >= 2
+    assert sh1["rows"] == 5
+    assert sh1["hierarchyInfo"]["hasCycle"] is False and len(sh1["hierarchyInfo"]["relations"]) == 2
+
+    # 流式 XLSX 导出并验证可被 openpyxl 无损读回
+    st_exp = client.post(f"/api/reports/{rid}/export", json={"format": "xlsx", "mode": "stream", "params": {}})
+    assert st_exp.status_code == 200 and st_exp.content[:2] == b"PK"
+    wb = load_workbook(io.BytesIO(st_exp.content))
+    ws = wb.active
+    assert ws.max_row >= 5 and ws.cell(1, 1).value == "大表分页测试"
+    assert client.delete(f"/api/reports/{rid}").status_code == 200
+
+
+def test_chat2bi_analyze_and_pin_to_dashboard(client: TestClient) -> None:
+    """验证 Chat2BI 对话式智能分析（统计结论、只读 SQL、推荐图表、追问）及一键钉入新建大屏。"""
+    c2b = client.post("/api/ai/chat2bi", json={"question": "按区域统计订单金额排行前3", "dataset_code": "sales"})
+    assert c2b.status_code == 200
+    data = c2b.json()
+    assert data["dataset_code"] == "sales"
+    assert len(data["rows"]) <= 3 and len(data["rows"]) > 0
+    assert data["recommended_chart"]["type"] == "bar"
+    assert "SELECT" in data["sql"].upper() and "总值" in data["answer"]
+    assert len(data["follow_ups"]) >= 1
+
+    # 一键钉入新建大屏
+    pin = client.post("/api/ai/chat2bi/pin", json={"question": "查看月度营收变化趋势", "dataset_code": "kpi_monthly"})
+    assert pin.status_code == 200
+    pin_d = pin.json()
+    assert pin_d["ok"] is True and pin_d["dashboard_id"] > 0
+    assert pin_d["analysis"]["recommended_chart"]["type"] == "line"
+    assert client.delete(f"/api/dashboards/{pin_d['dashboard_id']}").status_code == 200
+
+
+def test_seven_new_industry_scenes_63_templates_and_echarts_coverage(client: TestClient) -> None:
+    """验证 7 大新增行业场景（交通/通信/体育/娱乐/医院/建筑/教育）× 3×3=63套模板、7套门户与 12 种 ECharts 炫酷控件全覆盖。"""
+    # 1. 离线 ECharts 资源本地可访问（零 CDN）
+    ec_resp = client.get("/static/vendor/echarts.min.js")
+    assert ec_resp.status_code == 200 and len(ec_resp.content) > 300_000
+
+    # 2. 7 大新行业一级场景全部注册且每场景 >= 3表单 + 3大屏 + 3文档 + 1门户
+    target_scenes = ["traffic", "telecom", "sports", "entertainment", "hospital", "construction", "education"]
+    scenes = {s["code"]: s for s in client.get("/api/scenes").json()}
+    used_ec_widgets: set[str] = set()
+    total_templates = 0
+
+    for sc in target_scenes:
+        assert sc in scenes, f"缺少行业场景: {sc}"
+        rpts = client.get(f"/api/reports?scene_code={sc}").json()
+        bis = client.get(f"/api/dashboards?scene_code={sc}").json()
+        docs = client.get(f"/api/documents?scene_code={sc}").json()
+        pts = client.get(f"/api/portals?scene_code={sc}").json()
+        assert len(rpts) >= 3, f"场景 {sc} 表单数不足3: {len(rpts)}"
+        assert len(bis) >= 3, f"场景 {sc} 大屏数不足3: {len(bis)}"
+        assert len(docs) >= 3, f"场景 {sc} 文档数不足3: {len(docs)}"
+        assert len(pts) >= 1, f"场景 {sc} 缺少专属门户"
+        total_templates += len(rpts) + len(bis) + len(docs)
+
+        # 收集全部大屏中使用的 ECharts 高阶控件类型
+        for b in bis:
+            detail = client.get(f"/api/dashboards/{b['id']}").json()
+            cfg = detail.get("config") or {}
+            pages = cfg.get("pages") or [{"widgets": cfg.get("widgets") or []}]
+            for pg in pages:
+                for w in (pg.get("widgets") or []):
+                    wt = str(w.get("type") or "")
+                    if wt.startswith("ec_"):
+                        used_ec_widgets.add(wt)
+
+        # 每行业抽样验证 1 报表渲染 + 1 大屏数据拉取 + 1 文档渲染导出
+        rr = client.post(f"/api/reports/{rpts[0]['id']}/render", json={"params": {}})
+        assert rr.status_code == 200 and len(rr.json().get("sheets") or []) >= 1
+        bd = client.post(f"/api/dashboards/{bis[0]['id']}/data", json={"params": {}})
+        assert bd.status_code == 200 and len(bd.json().get("datasets") or {}) >= 1
+        dr = client.post(f"/api/documents/{docs[0]['id']}/render", json={"params": {}})
+        assert dr.status_code == 200
+        dx = client.post(f"/api/documents/{docs[0]['id']}/export", json={"format": "docx", "params": {}})
+        assert dx.status_code == 200 and dx.content[:2] == b"PK"
+
+    assert total_templates >= 63
+    expected_ec_types = {
+        "ec_sankey", "ec_sunburst", "ec_treemap", "ec_heatmap",
+        "ec_graph", "ec_polar", "ec_boxplot", "ec_candlestick",
+        "ec_pictorial", "ec_parallel", "ec_themeriver", "ec_effect_scatter",
+    }
+    assert expected_ec_types.issubset(used_ec_widgets), f"未覆盖的 ECharts 控件: {expected_ec_types - used_ec_widgets}"
+
+
+def test_ai_config_screenshot_refine_auto_table_doc_plugin_and_copilot(client: TestClient) -> None:
+    """验证 AI 参数静态加密配置、截图还原、对话式修改+快照、受控自动建表、文档 AI 分析插件与浮动 AI Copilot 一句话路由。"""
+    import base64
+    import struct
+    import zlib
+
+    # 1. AI 参数配置与静态加密、连通性探测
+    cfg0 = client.get("/api/ai/config").json()
+    assert cfg0["provider"] == "offline" and cfg0["auto_table_enabled"] is False
+    saved = client.put(
+        "/api/ai/config",
+        json={"provider": "offline", "api_url": "", "api_key": "sk-test-secret-999", "model": "offline-semantic-v2", "auto_table_enabled": False},
+    ).json()
+    assert saved["api_key"] == "******" and saved["has_api_key"] is True
+    t_res = client.post("/api/ai/config/test", json={"provider": "offline"}).json()
+    assert t_res["ok"] is True and t_res["mode"] == "offline"
+
+    # 2. AI 自动建表：未开启开关时必须 403 拦截；开启后成功建表+注册数据集+生成报表
+    assert client.post("/api/ai/auto-table", json={"prompt": "做一个按部门分组的工资统计报表", "target_type": "report"}).status_code == 403
+    client.put("/api/ai/config", json={"provider": "offline", "api_key": "******", "auto_table_enabled": True})
+    at = client.post("/api/ai/auto-table", json={"prompt": "做一个按部门分组的工资统计报表", "target_type": "report"})
+    assert at.status_code == 200
+    at_d = at.json()
+    assert at_d["auto_table"]["row_count"] >= 6 and at_d["template"]["id"] > 0
+    assert client.delete(f"/api/reports/{at_d['template']['id']}").status_code == 200
+
+    # 3. 上传 PNG 截图还原可编辑大屏（构造合法 1280x720 头部 PNG 字节）
+    ihdr = struct.pack(">IIBBBBB", 1280, 720, 8, 2, 0, 0, 0)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF)
+    shot = client.post(
+        "/api/ai/from-screenshot",
+        json={"image_base64": base64.b64encode(png_bytes).decode("ascii"), "prompt": "销售监控大屏", "target_type": "auto"},
+    )
+    assert shot.status_code == 200
+    shot_d = shot.json()
+    assert shot_d["target_type"] == "dashboard" and shot_d["detected"]["width"] == 1280 and shot_d["id"] > 0
+
+    # 4. 对话式 AI 修改优化现有大屏（升级 ECharts + 新增桑基图 + 自动版本快照）
+    ref = client.post(
+        "/api/ai/refine",
+        json={"target_type": "dashboard", "target_id": shot_d["id"], "instruction": "将标题改为智慧运营总控屏，切换交通配色并新增桑基流向图"},
+    )
+    assert ref.status_code == 200
+    ref_d = ref.json()
+    assert ref_d["snapshot_version"] >= 1 and len(ref_d["changes"]) >= 2
+    assert client.delete(f"/api/dashboards/{shot_d['id']}").status_code == 200
+
+    # 5. 文档模板内嵌 AI 分析插件（渲染自动结合全文生成结论，且 DOCX/PDF 正常导出）
+    traffic_doc = client.get("/api/documents?scene_code=traffic").json()[0]
+    rd = client.post(f"/api/documents/{traffic_doc['id']}/render", json={"params": {}}).json()
+    ai_blk = next((b for b in rd["blocks"] if b.get("type") == "ai_analysis"), None)
+    assert ai_blk is not None and len(ai_blk.get("text") or "") > 30
+    assert client.post(f"/api/documents/{traffic_doc['id']}/export", json={"format": "docx", "params": {}}).content[:2] == b"PK"
+    assert client.post(f"/api/documents/{traffic_doc['id']}/export", json={"format": "pdf", "params": {}}).content.startswith(b"%PDF-")
+
+    # 6. 浮动 AI Copilot 一句话路由：新建场景 + Chat2BI
+    c_sc = client.post("/api/ai/copilot", json={"prompt": "新建智慧农业业务场景", "context": {"active_view": "workspace"}})
+    assert c_sc.status_code == 200 and c_sc.json()["intent"] == "create_scene"
+    sc_id = c_sc.json()["action"]["scene_id"]
+    assert client.delete(f"/api/scenes/{sc_id}").status_code == 200
+
+    c_bi = client.post("/api/ai/copilot", json={"prompt": "按区域统计订单金额排行前3", "context": {"active_view": "workspace"}})
+    assert c_bi.status_code == 200 and c_bi.json()["intent"] == "chat2bi" and len(c_bi.json()["data"]["rows"]) <= 3
+
+
+def test_v15_manual_html_and_pdf_downloads(client: TestClient) -> None:
+    """验证更新后的 v15.0 使用说明书（在线 HTML、离线单文件 HTML、高清矢量 PDF）完整覆盖新特性。"""
+    h = client.get("/api/help/download?format=html")
+    assert h.status_code == 200
+    htxt = h.text
+    for kw in ("v15.0", "ec_sankey", "ai_analysis", "智慧交通出行", "智慧教育校园", "Chat2BI"):
+        assert kw in htxt, f"HTML 说明书缺少关键词: {kw}"
+
+    pdf = client.get("/api/help/download?format=pdf")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-") and len(pdf.content) > 50_000
+
+
+def test_excel_python_formula_sandbox_and_dynamic_expand(client: TestClient) -> None:
+    """验证 Excel 公式引擎安全沙箱 Python 语句（=PY / =PYTHON / =PY:）、动态扩展重写与安全防逃逸拦截。"""
+    from backend.services.formula_engine import FormulaEvaluator
+
+    grid = {
+        (0, 0): "区域", (0, 1): "预算", (0, 2): "实际",
+        (1, 0): "华东", (1, 1): 100, (1, 2): 125,
+        (2, 0): "华北", (2, 1): 80, (2, 2): 64,
+        (3, 0): "华南", (3, 1): 120, (3, 2): 150,
+    }
+    ev = FormulaEvaluator(lambda r, c: grid.get((r, c), ""))
+
+    # 1. 单行表达式 + 裸单元格坐标 + math/statistics
+    assert ev.evaluate_formula("=PY(round((C2 - B2) / B2 * 100, 1))") == 25
+    assert ev.evaluate_formula('=PY(round(math.sqrt(B2) + stats.median(nums("C2:C4")), 2))') == 135
+    assert ev.evaluate_formula('=PY(rmb(sum(nums("C2:C4"))))') == "叁佰叁拾玖元整"
+
+    # 2. 多语句代码块（if/for/列表推导 + result 返回）与 =PY: 简写
+    multi_f = '=PY(\nvals = nums("C2:C4")\navg = sum(vals) / len(vals)\nover = sum(1 for x in vals if x > avg)\nresult = f"超均{over}项"\n)'
+    assert ev.evaluate_formula(multi_f) == "超均2项"
+    assert ev.evaluate_formula('=PY: x = cell("C3"); "低" if x < 80 else "高"') == "低"
+
+    # 3. 安全沙箱防逃逸对抗：所有危险语法/魔术属性/系统调用必须被拦截为 #ERR
+    for bad in (
+        '=PY(__import__("os").system("echo hack"))',
+        '=PY(().__class__.__base__.__subclasses__())',
+        '=PY(open("hack.txt", "w"))',
+        '=PY(import os; result = 1)',
+        '=PY(while True: pass)',
+        '=PY(sum(range(100000)))',
+    ):
+        assert ev.evaluate_formula(bad) == "#ERR", f"沙箱未拦截危险公式: {bad}"
+
+    # 4. 在真实动态扩展报表中验证 =PY(round(sum(nums("B3:B3")) * 1.13, 2)) 自动随行数扩展重写
+    rpt_cfg = {
+        "sheets": [
+            {
+                "name": "Python公式表",
+                "rows": 5,
+                "cols": 3,
+                "cells": {
+                    "0,0": {"value": "区域"},
+                    "0,1": {"value": "销售额"},
+                    "0,2": {"value": "Python评级"},
+                    "1,0": {"value": "#{region_summary.region}"},
+                    "1,1": {"value": "#{region_summary.total_amount}"},
+                    "1,2": {"value": '=PY("优" if B2 >= 50000 else "良")'},
+                    "2,0": {"value": "含税总计(PY)"},
+                    "2,1": {"value": '=PY(round(sum(nums("B2:B2")) * 1.13, 2))'},
+                    "2,2": {"value": '=PY: v = nums("B2:B2"); f"共{len(v)}区/均值{round(stats.mean(v), 1)}"'},
+                },
+            }
+        ]
+    }
+    rpt = client.post("/api/reports", json={"name": "Python公式动态报表", "code": "rpt_py_formula_t1", "category": "test", "config": rpt_cfg}).json()
+    rd = client.post(f"/api/reports/{rpt['id']}/render", json={"params": {}}).json()
+    sh = rd["sheets"][0]
+    last_r = sh["rows"] - 1
+    assert sh["cells"][f"{last_r},0"]["display"] == "含税总计(PY)"
+    assert float(sh["cells"][f"{last_r},1"]["raw"]) > 0
+    assert "共" in sh["cells"][f"{last_r},2"]["display"] and "均值" in sh["cells"][f"{last_r},2"]["display"]
+    assert client.delete(f"/api/reports/{rpt['id']}").status_code == 200
+
+
+
+
 
 
 

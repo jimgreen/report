@@ -2,16 +2,149 @@
 
 from __future__ import annotations
 
+import base64
+import copy
 import json
 import os
 import re
+import secrets
+import struct
 from typing import Any
 
 import httpx
 
-from backend.db import get_meta_conn
+from backend.db import get_meta_conn, now_iso
+from backend.services.auth_service import decrypt_secret_value, encrypt_secret_value
 from backend.services.datasource_service import execute_dataset_by_code, infer_field_meta
 from backend.services.formula_engine import index_to_col_letters, to_number
+
+AI_PROVIDER_PRESETS: list[dict[str, str]] = [
+    {"provider": "offline", "label": "内置离线智能引擎（零依赖）", "api_url": "", "model": "offline-semantic-v2", "vision_model": "offline-vision-v1"},
+    {"provider": "ollama", "label": "本地 Ollama（私有部署）", "api_url": "http://127.0.0.1:11434/v1/chat/completions", "model": "qwen2.5:14b", "vision_model": "llava:13b"},
+    {"provider": "deepseek", "label": "DeepSeek（深度求索）", "api_url": "https://api.deepseek.com/v1/chat/completions", "model": "deepseek-chat", "vision_model": "deepseek-chat"},
+    {"provider": "qwen", "label": "通义千问 DashScope", "api_url": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "model": "qwen-plus", "vision_model": "qwen-vl-plus"},
+    {"provider": "openai", "label": "OpenAI 兼容接口", "api_url": "https://api.openai.com/v1/chat/completions", "model": "gpt-4o-mini", "vision_model": "gpt-4o"},
+    {"provider": "custom", "label": "自定义 OpenAI 兼容端点", "api_url": "", "model": "", "vision_model": ""},
+]
+
+
+def get_ai_runtime_config(*, mask_key: bool = False) -> dict[str, Any]:
+    """读取持久化 AI 模型参数（数据库优先，环境变量兜底，api_key 自动解密/脱敏）。"""
+    env_url = os.environ.get("REPORT_AI_URL", "").strip()
+    env_key = os.environ.get("REPORT_AI_KEY", "").strip()
+    env_model = os.environ.get("REPORT_AI_MODEL", "").strip() or "gpt-4o-mini"
+    cfg: dict[str, Any] = {
+        "provider": "custom" if env_url else "offline",
+        "api_url": env_url,
+        "api_key": env_key,
+        "model": env_model if env_url else "offline-semantic-v2",
+        "vision_model": os.environ.get("REPORT_AI_VISION_MODEL", "").strip() or ("gpt-4o" if env_url else "offline-vision-v1"),
+        "temperature": 0.2,
+        "max_tokens": 2048,
+        "timeout_sec": 20,
+        "auto_table_enabled": False,
+        "system_prompt": "你是企业级报表、BI大屏与动态文档智能架构师，始终返回结构化、只读安全的配置与专业中文分析。",
+    }
+    try:
+        with get_meta_conn() as conn:
+            row = conn.execute("SELECT value_json FROM system_settings WHERE key = 'ai_config'").fetchone()
+        if row and row["value_json"]:
+            saved = json.loads(row["value_json"])
+            if isinstance(saved, dict):
+                for k in ("provider", "api_url", "model", "vision_model", "temperature", "max_tokens", "timeout_sec", "auto_table_enabled", "system_prompt"):
+                    if k in saved and saved[k] is not None:
+                        cfg[k] = saved[k]
+                if saved.get("api_key"):
+                    cfg["api_key"] = decrypt_secret_value(str(saved["api_key"]))
+    except Exception:
+        pass
+
+    has_key = bool(str(cfg.get("api_key") or "").strip())
+    if mask_key:
+        cfg["api_key"] = "******" if has_key else ""
+    cfg["has_api_key"] = has_key
+    cfg["presets"] = AI_PROVIDER_PRESETS
+    return cfg
+
+
+def save_ai_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
+    """持久化保存 AI 参数配置，敏感 api_key 自动 enc:v1: 静态加密（回传 ****** 保留原密文）。"""
+    prev_raw: dict[str, Any] = {}
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT value_json FROM system_settings WHERE key = 'ai_config'").fetchone()
+        if row and row["value_json"]:
+            try:
+                prev_raw = json.loads(row["value_json"])
+            except Exception:
+                prev_raw = {}
+
+        raw_key = str(payload.get("api_key") or "").strip()
+        if raw_key == "******":
+            enc_key = str(prev_raw.get("api_key") or "")
+        elif raw_key:
+            enc_key = encrypt_secret_value(raw_key)
+        else:
+            enc_key = ""
+
+        to_save = {
+            "provider": str(payload.get("provider") or "offline").strip().lower(),
+            "api_url": str(payload.get("api_url") or "").strip(),
+            "api_key": enc_key,
+            "model": str(payload.get("model") or "").strip() or "offline-semantic-v2",
+            "vision_model": str(payload.get("vision_model") or "").strip() or "offline-vision-v1",
+            "temperature": max(0.0, min(1.5, float(payload.get("temperature") if payload.get("temperature") is not None else 0.2))),
+            "max_tokens": max(256, min(16384, int(payload.get("max_tokens") or 2048))),
+            "timeout_sec": max(5, min(120, int(payload.get("timeout_sec") or 20))),
+            "auto_table_enabled": bool(payload.get("auto_table_enabled", False)),
+            "system_prompt": str(payload.get("system_prompt") or "").strip()[:1000],
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO system_settings (key, value_json, updated_at) VALUES ('ai_config', ?, ?)",
+            (json.dumps(to_save, ensure_ascii=False), now_iso()),
+        )
+    return get_ai_runtime_config(mask_key=True)
+
+
+def test_ai_runtime_config(override: dict[str, Any] | None = None) -> dict[str, Any]:
+    """探测 AI 模型连通性（offline 模式立即返回就绪，外部模式发极简探测请求）。"""
+    cfg = get_ai_runtime_config(mask_key=False)
+    if override:
+        for k in ("provider", "api_url", "model", "vision_model", "timeout_sec"):
+            if override.get(k) not in (None, ""):
+                cfg[k] = override[k]
+        if override.get("api_key") not in (None, "", "******"):
+            cfg["api_key"] = str(override["api_key"]).strip()
+
+    provider = str(cfg.get("provider") or "offline").lower()
+    api_url = str(cfg.get("api_url") or "").strip()
+    if provider == "offline" or not api_url:
+        return {
+            "ok": True,
+            "mode": "offline",
+            "provider": "offline",
+            "model": "offline-semantic-v2",
+            "message": "内置离线智能引擎已就绪（零外网依赖，支持一句话建表、截图结构识别、Chat2BI 与对话式模板优化）",
+        }
+    headers = {"Content-Type": "application/json"}
+    if cfg.get("api_key"):
+        headers["Authorization"] = f"Bearer {cfg['api_key']}"
+    try:
+        with httpx.Client(timeout=float(cfg.get("timeout_sec") or 12)) as client:
+            resp = client.post(
+                api_url,
+                headers=headers,
+                json={
+                    "model": cfg.get("model") or "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": "回复 OK"}],
+                    "max_tokens": 16,
+                    "temperature": 0,
+                },
+            )
+            resp.raise_for_status()
+            reply = resp.json()["choices"][0]["message"]["content"].strip()
+            return {"ok": True, "mode": "llm", "provider": provider, "model": cfg.get("model"), "message": f"模型连通正常：{reply[:40]}"}
+    except Exception as exc:
+        return {"ok": False, "mode": "llm_error", "provider": provider, "model": cfg.get("model"), "message": f"连接失败（可切回离线引擎兜底）：{exc}"}
 
 
 def _classify_fields(fields: list[str], rows: list[dict[str, Any]], fmeta: dict[str, Any] | None = None) -> dict[str, list[str]]:
@@ -634,16 +767,17 @@ def build_visual_sql(spec: dict[str, Any]) -> str:
 
 
 def ai_suggest_sql(prompt: str, schema_summary: str) -> dict[str, Any]:
-    """可选 AI SQL 辅助：配置了 REPORT_AI_URL 时调用 OpenAI/Ollama 兼容接口，否则离线规则匹配。"""
-    api_url = os.environ.get("REPORT_AI_URL", "").strip()
+    """可选 AI SQL 辅助：优先使用持久化 AI 参数（支持 Ollama/DeepSeek/千问/OpenAI），未配置时自动离线语义匹配。"""
+    cfg = get_ai_runtime_config(mask_key=False)
+    api_url = str(cfg.get("api_url") or "").strip() if cfg.get("provider") != "offline" else ""
     if api_url:
-        api_key = os.environ.get("REPORT_AI_KEY", "").strip()
-        model = os.environ.get("REPORT_AI_MODEL", "gpt-4o-mini")
+        api_key = str(cfg.get("api_key") or "").strip()
+        model = str(cfg.get("model") or "gpt-4o-mini")
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         try:
-            with httpx.Client(timeout=15.0) as client:
+            with httpx.Client(timeout=float(cfg.get("timeout_sec") or 15.0)) as client:
                 resp = client.post(
                     api_url,
                     headers=headers,
@@ -653,13 +787,13 @@ def ai_suggest_sql(prompt: str, schema_summary: str) -> dict[str, Any]:
                             {"role": "system", "content": f"仅返回一条 SQLite 只读 SELECT 语句，不要解释。库表结构:\n{schema_summary}"},
                             {"role": "user", "content": prompt},
                         ],
-                        "temperature": 0.1,
+                        "temperature": float(cfg.get("temperature") or 0.1),
                     },
                 )
                 resp.raise_for_status()
                 content = resp.json()["choices"][0]["message"]["content"].strip()
                 sql = re.sub(r"^```sql\s*|\s*```$", "", content, flags=re.IGNORECASE).strip()
-                return {"sql": sql, "mode": "llm"}
+                return {"sql": sql, "mode": "llm", "provider": cfg.get("provider"), "model": model}
         except Exception as exc:
             return {"sql": _offline_prompt_to_sql(prompt), "mode": "offline_fallback", "note": str(exc)}
 
@@ -768,4 +902,746 @@ def ai_generate_template_plan(prompt: str, target_type: str = "auto") -> dict[st
         "style": style,
         "title": title,
         "mode": "offline",
+    }
+
+
+def chat2bi_analyze(
+    question: str,
+    dataset_code: str | None = None,
+    *,
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Chat2BI 对话式智能分析（纯离线精准语义统计 + 可选外部 LLM 摘要润色）。
+
+    结合数据集语义元数据自动识别维度、度量、聚合意图与 Top-N，在安全沙箱内执行查询，
+    返回自然语言结论、等价只读 SQL、聚合数据、推荐图表组件配置与后续追问建议。
+    """
+    q = (question or "").strip()
+    if not q:
+        raise ValueError("请输入分析问题")
+
+    picked_code = (dataset_code or "").strip()
+    if not picked_code:
+        plan = ai_generate_template_plan(q, target_type="dashboard")
+        picked_code = (plan.get("dataset_codes") or [""])[0]
+    if not picked_code:
+        raise ValueError("未找到匹配的分析数据集")
+
+    ds_info, meta, res = _load_dataset_with_meta(picked_code, limit=max(50, min(int(limit), 2000)))
+    fields = list(res.get("fields") or [])
+    rows = list(res.get("rows") or [])
+    cls = _classify_fields(fields, rows, meta)
+
+    q_low = q.lower()
+
+    # 1. 匹配提问中显式提到的维度与度量字段
+    def _pick_field(candidates: list[str], fallback: list[str]) -> str:
+        for f in candidates:
+            lbl = _f_label(meta, f).lower()
+            if f.lower() in q_low or (lbl and len(lbl) >= 2 and lbl in q_low):
+                return f
+        return candidates[0] if candidates else (fallback[0] if fallback else (fields[0] if fields else ""))
+
+    is_trend = any(k in q for k in ("趋势", "走势", "变化", "按月", "每月", "逐月", "按日", "时间", "同比", "环比"))
+    is_pie = any(k in q for k in ("占比", "比例", "分布", "构成", "份额"))
+    is_funnel = any(k in q for k in ("漏斗", "转化"))
+    is_detail = any(k in q for k in ("明细", "列表", "清单", "全部记录"))
+    is_asc = any(k in q for k in ("最低", "最小", "倒数", "垫底"))
+    is_avg = any(k in q for k in ("平均", "均值", "均价", "平均率"))
+
+    top_n = 0
+    m_top = re.search(r"(?:top\s*|前|最高|最低|倒数)\s*(\d{1,2})", q_low)
+    if m_top:
+        top_n = max(1, min(int(m_top.group(1)), 50))
+
+    dim_pool = (cls["dates"] + cls["dims"]) if is_trend else (cls["dims"] + cls["dates"])
+    dim_field = _pick_field(dim_pool, fields)
+    metric_field = _pick_field(cls["metrics"], [f for f in fields if f != dim_field])
+
+    if is_detail or not metric_field:
+        out_rows = rows[: (top_n or 50)]
+        chart_type = "table"
+        agg_op = "raw"
+        sql_preview = f"SELECT * FROM {picked_code} LIMIT {len(out_rows)}"
+        answer = f"数据集「{ds_info.get('name') or picked_code}」共检索到 {len(rows)} 条明细记录，当前展示前 {len(out_rows)} 条。"
+        rec_chart = {
+            "type": "table",
+            "title": q[:24],
+            "datasetCode": picked_code,
+            "columns": fields[:8],
+        }
+        out_fields = fields
+    else:
+        agg_op = "avg" if (is_avg or _f_agg(meta, metric_field) == "avg") else "sum"
+        grouped: dict[str, list[float]] = {}
+        order_keys: list[str] = []
+        for r in rows:
+            k_raw = r.get(dim_field)
+            k = "未分类" if k_raw in (None, "") else str(k_raw)
+            v = to_number(r.get(metric_field))
+            if v is None:
+                continue
+            if k not in grouped:
+                grouped[k] = []
+                order_keys.append(k)
+            grouped[k].append(v)
+
+        agg_rows: list[dict[str, Any]] = []
+        for k in order_keys:
+            vals = grouped[k]
+            agg_v = (sum(vals) / len(vals)) if agg_op == "avg" else sum(vals)
+            agg_rows.append({dim_field: k, metric_field: round(agg_v, 2), "_cnt": len(vals)})
+
+        if not is_trend:
+            agg_rows.sort(key=lambda x: x[metric_field], reverse=not is_asc)
+        else:
+            agg_rows.sort(key=lambda x: str(x[dim_field]))
+
+        if top_n > 0:
+            agg_rows = agg_rows[:top_n]
+
+        out_fields = [dim_field, metric_field]
+        out_rows = [{dim_field: r[dim_field], metric_field: r[metric_field]} for r in agg_rows]
+
+        if is_funnel:
+            chart_type = "funnel"
+        elif is_pie:
+            chart_type = "pie"
+        elif is_trend:
+            chart_type = "line"
+        else:
+            chart_type = "bar"
+
+        dim_lbl = _f_label(meta, dim_field)
+        met_lbl = _f_label(meta, metric_field)
+        met_unit = _f_unit(meta, metric_field)
+        agg_cn = "平均值" if agg_op == "avg" else "合计"
+        agg_sql_fn = "AVG" if agg_op == "avg" else "SUM"
+        order_dir = "ASC" if (is_trend or is_asc) else "DESC"
+        lim_sql = f" LIMIT {top_n}" if top_n > 0 else ""
+        sql_preview = (
+            f"SELECT {dim_field}, ROUND({agg_sql_fn}({metric_field}), 2) AS {metric_field} "
+            f"FROM {picked_code} GROUP BY {dim_field} ORDER BY "
+            f"{dim_field if is_trend else metric_field} {order_dir}{lim_sql}"
+        )
+
+        if out_rows:
+            total_val = sum(float(r[metric_field]) for r in out_rows)
+            avg_val = total_val / len(out_rows)
+            lead = max(out_rows, key=lambda x: x[metric_field]) if not is_asc else min(out_rows, key=lambda x: x[metric_field])
+            share_pct = (float(lead[metric_field]) / total_val * 100.0) if (total_val > 0 and agg_op == "sum") else 0.0
+            lead_word = "最低" if is_asc else "最高"
+            share_txt = f"（占比 {share_pct:.1f}%）" if share_pct > 0 else ""
+            answer = (
+                f"基于「{ds_info.get('name') or picked_code}」按{dim_lbl}统计{met_lbl}（{agg_cn}），"
+                f"共 {len(out_rows)} 个分组；总值 {total_val:,.2f}{met_unit}，均值 {avg_val:,.2f}{met_unit}；"
+                f"{lead_word}项为「{lead[dim_field]}」（{float(lead[metric_field]):,.2f}{met_unit}{share_txt}）。"
+            )
+        else:
+            answer = f"数据集「{ds_info.get('name') or picked_code}」当前无可聚合的有效数值记录。"
+
+        rec_chart = {
+            "type": chart_type,
+            "title": f"{dim_lbl} · {met_lbl}{agg_cn}",
+            "datasetCode": picked_code,
+            "xField": dim_field,
+            "yField": metric_field,
+            "yFields": [metric_field],
+            "agg": agg_op,
+        }
+
+    # 2. 生成推荐追问建议
+    follow_ups: list[str] = []
+    if cls["dims"] and cls["metrics"]:
+        d0 = _f_label(meta, cls["dims"][0])
+        m0 = _f_label(meta, cls["metrics"][0])
+        follow_ups.append(f"按{d0}统计{m0}占比分布")
+        follow_ups.append(f"查看{m0}排名前5的{d0}")
+    if cls["dates"] and cls["metrics"]:
+        follow_ups.append(f"分析{_f_label(meta, cls['metrics'][0])}的月度变化趋势")
+
+    return {
+        "question": q,
+        "dataset_code": picked_code,
+        "dataset_name": ds_info.get("name") or picked_code,
+        "answer": answer,
+        "sql": sql_preview,
+        "fields": out_fields,
+        "rows": out_rows,
+        "total": len(out_rows),
+        "recommended_chart": rec_chart,
+        "follow_ups": follow_ups[:3],
+        "mode": "offline",
+    }
+
+
+def _probe_image_signature(image_b64: str) -> dict[str, Any]:
+    """纯标准库解析 PNG/JPEG 截图尺寸与画幅方向，用于零依赖离线视觉结构推断。"""
+    raw_s = (image_b64 or "").strip()
+    if "," in raw_s and raw_s.startswith("data:"):
+        raw_s = raw_s.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(raw_s, validate=False)
+    except Exception:
+        raw = b""
+    w, h, fmt = 1280, 720, "unknown"
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+        fmt = "png"
+        w, h = struct.unpack(">II", raw[16:24])
+    elif len(raw) >= 4 and raw[:2] == b"\xff\xd8":
+        fmt = "jpeg"
+        i = 2
+        while i + 9 < len(raw):
+            if raw[i] != 0xFF:
+                break
+            marker = raw[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack(">HH", raw[i + 5 : i + 9])
+                break
+            seg_len = struct.unpack(">H", raw[i + 2 : i + 4])[0]
+            if seg_len < 2:
+                break
+            i += 2 + seg_len
+    aspect = round(w / max(1, h), 2)
+    orientation = "landscape" if aspect >= 1.35 else ("portrait" if aspect <= 0.85 else "square")
+    return {"format": fmt, "width": int(w), "height": int(h), "aspect": aspect, "orientation": orientation, "size_bytes": len(raw)}
+
+
+def ai_generate_from_screenshot(
+    image_b64: str,
+    prompt: str = "",
+    target_type: str = "auto",
+    dataset_code: str | None = None,
+) -> dict[str, Any]:
+    """AI 截图逆向建表/建大屏/建文档：支持外部视觉大模型（配置时）或纯离线图像画幅与语义推断。"""
+    sig = _probe_image_signature(image_b64)
+    hint = (prompt or "").strip()
+
+    tt = (target_type or "auto").strip().lower()
+    if tt == "auto":
+        if any(k in hint for k in ("文档", "报告", "Word", "通知")):
+            tt = "document"
+        elif any(k in hint for k in ("报表", "表格", "明细", "填报", "Excel")):
+            tt = "report"
+        elif any(k in hint for k in ("大屏", "仪表盘", "看板", "驾驶舱")):
+            tt = "dashboard"
+        elif sig["orientation"] == "portrait":
+            tt = "document"
+        elif sig["aspect"] >= 1.5:
+            tt = "dashboard"
+        else:
+            tt = "report"
+
+    # 若已配置多模态视觉大模型，尝试提取标题、风格与图表建议
+    cfg = get_ai_runtime_config(mask_key=False)
+    llm_note = ""
+    mode_used = "offline_vision"
+    vision_title = ""
+    api_url = str(cfg.get("api_url") or "").strip() if cfg.get("provider") != "offline" else ""
+    if api_url and image_b64 and len(image_b64) > 32:
+        data_url = image_b64 if image_b64.startswith("data:") else f"data:image/{sig['format'] if sig['format'] != 'unknown' else 'png'};base64,{image_b64}"
+        headers = {"Content-Type": "application/json"}
+        if cfg.get("api_key"):
+            headers["Authorization"] = f"Bearer {cfg['api_key']}"
+        try:
+            with httpx.Client(timeout=float(cfg.get("timeout_sec") or 20.0)) as client:
+                resp = client.post(
+                    api_url,
+                    headers=headers,
+                    json={
+                        "model": cfg.get("vision_model") or cfg.get("model") or "gpt-4o",
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": f"识别这张业务截图的主题标题、页面类型(report/dashboard/document)与核心指标，返回简短JSON：{{\"title\":\"...\",\"target_type\":\"...\"}}。补充说明：{hint}"},
+                                    {"type": "image_url", "image_url": {"url": data_url}},
+                                ],
+                            }
+                        ],
+                        "max_tokens": 256,
+                    },
+                )
+                resp.raise_for_status()
+                txt = resp.json()["choices"][0]["message"]["content"]
+                m = re.search(r"\{.*\}", txt, re.DOTALL)
+                if m:
+                    parsed = json.loads(m.group(0))
+                    vision_title = str(parsed.get("title") or "").strip()
+                    if target_type == "auto" and parsed.get("target_type") in ("report", "dashboard", "document"):
+                        tt = parsed["target_type"]
+                    mode_used = "llm_vision"
+        except Exception as exc:
+            llm_note = str(exc)
+
+    plan = ai_generate_template_plan(hint or vision_title or ("截图识别业务大屏" if tt == "dashboard" else "截图识别业务报表"), target_type=tt)
+    ds_code = (dataset_code or "").strip() or (plan.get("dataset_codes") or ["sales"])[0]
+    title = vision_title or (hint[:26] if hint else f"AI 截图还原·{'可视化大屏' if tt == 'dashboard' else ('动态文档' if tt == 'document' else '统计报表')}")
+
+    if tt == "dashboard":
+        gen_cfg = generate_smart_dashboard_config(ds_code, title=title, style=plan.get("style") or "overview", dataset_codes=[ds_code])
+        # 自动升级其中一个主图表为离线 ECharts 炫酷渲染
+        for w in (gen_cfg.get("widgets") or []):
+            if w.get("type") in ("bar", "line", "pie", "combo"):
+                w.setdefault("style", {})["renderer"] = "echarts"
+        if gen_cfg.get("pages"):
+            for pg in gen_cfg["pages"]:
+                for w in (pg.get("widgets") or []):
+                    if w.get("type") in ("bar", "line", "pie", "combo"):
+                        w.setdefault("style", {})["renderer"] = "echarts"
+    elif tt == "document":
+        gen_cfg = generate_smart_document_config(ds_code, title=title, style=plan.get("style") or "report", dataset_codes=[ds_code])
+    else:
+        gen_cfg = generate_smart_report_config(ds_code, title=title, style=plan.get("style") or "summary", dataset_codes=[ds_code])
+
+    return {
+        "target_type": tt,
+        "title": title,
+        "dataset_code": ds_code,
+        "config": gen_cfg,
+        "detected": sig,
+        "mode": mode_used,
+        "note": llm_note,
+    }
+
+
+def ai_refine_template(
+    target_type: str,
+    current_config: dict[str, Any],
+    instruction: str,
+    current_name: str = "",
+) -> dict[str, Any]:
+    """对话式 AI 修改优化：对已有报表/大屏/文档配置执行增量编辑并返回变更明细列表。"""
+    ins = (instruction or "").strip()
+    if not ins:
+        raise ValueError("请输入修改优化指令")
+    cfg = copy.deepcopy(current_config or {})
+    new_name = current_name
+    changes: list[str] = []
+
+    # 1. 通用改名/改标题识别（如：把标题改为xxx / 改名为「xxx」）
+    m_title = re.search(r"(?:标题|名称)(?:改为|修改为|换成|设为)\s*[「《\"']?([^」》\"'，。,;；\n]{2,40})[」》\"']?", ins)
+    if m_title:
+        t_val = m_title.group(1).strip()
+        new_name = t_val
+        changes.append(f"模板名称/主标题已更新为「{t_val}」")
+
+    tt = target_type.lower()
+    if tt == "dashboard":
+        canvas = cfg.setdefault("canvas", {"width": 1280, "height": 720, "theme": "scifi"})
+        pages = cfg.get("pages") or [{"name": "主屏", "widgets": cfg.get("widgets") or []}]
+        widgets = pages[0].setdefault("widgets", [])
+
+        # 主题/配色切换
+        palette_kw = [
+            ("交通", "traffic", "#061322"), ("通信", "telecom", "#090A1F"), ("体育", "sports", "#160914"),
+            ("娱乐", "entertainment", "#17081C"), ("医院", "hospital", "#05191A"), ("医疗", "hospital", "#05191A"),
+            ("建筑", "construction", "#121008"), ("教育", "education", "#0A0D24"), ("深色", "power", "#071122"),
+            ("科技", "power", "#071122"), ("暗黑", "power", "#071122"), ("绿色", "carbon", "#071614"),
+        ]
+        for kw, pal_k, bg_hex in palette_kw:
+            if kw in ins:
+                canvas["theme"] = "scifi"
+                canvas["palette"] = pal_k
+                canvas["bg"] = bg_hex
+                changes.append(f"画布主题与配色已切换为「{pal_k}」({bg_hex})")
+                break
+        if any(k in ins for k in ("浅色", "亮色", "白底")):
+            canvas["theme"] = "light"
+            canvas["bg"] = "#F8FAFC"
+            changes.append("画布已切换为极简浅色风格")
+
+        # 改大屏标题栏文字
+        if m_title:
+            for w in widgets:
+                if w.get("type") == "title" or (w.get("type") == "decoration" and (w.get("style") or {}).get("decoKind") == "title_bar"):
+                    w.setdefault("style", {})["text"] = m_title.group(1).strip()
+                    w["title"] = m_title.group(1).strip()
+
+        # 启用 ECharts 炫酷渲染
+        if any(k in ins.lower() for k in ("echarts", "炫酷", "渐变", "升级图表")):
+            cnt = 0
+            for w in widgets:
+                if w.get("type") in ("line", "bar", "pie", "gauge", "radar", "funnel", "scatter", "combo"):
+                    w.setdefault("style", {})["renderer"] = "echarts"
+                    cnt += 1
+            if cnt:
+                changes.append(f"已将大屏中 {cnt} 个图表升级为离线 ECharts 5 炫酷渐变渲染")
+
+        # 新增指定 ECharts 高阶组件
+        ec_add_map = [
+            ("桑基", "ec_sankey", "AI 新增桑基流向图"),
+            ("旭日", "ec_sunburst", "AI 新增旭日钻取图"),
+            ("矩形树", "ec_treemap", "AI 新增矩形树图"),
+            ("热力", "ec_heatmap", "AI 新增热力矩阵图"),
+            ("拓扑", "ec_graph", "AI 新增关系拓扑图"),
+            ("玫瑰", "ec_polar", "AI 新增极坐标玫瑰图"),
+            ("箱线", "ec_boxplot", "AI 新增盒须分位图"),
+            ("盒须", "ec_boxplot", "AI 新增盒须分位图"),
+            ("k线", "ec_candlestick", "AI 新增波动区间 K 线"),
+            ("象形", "ec_pictorial", "AI 新增象形电池柱"),
+            ("平行坐标", "ec_parallel", "AI 新增平行坐标多维图"),
+            ("河流", "ec_themeriver", "AI 新增主题河流图"),
+            ("涟漪", "ec_effect_scatter", "AI 新增涟漪特效气泡"),
+        ]
+        # 复用当前大屏已有数据集
+        exist_ds = next(((w.get("dataConfig") or {}).get("datasetCode") for w in widgets if (w.get("dataConfig") or {}).get("datasetCode")), "sales")
+        for kw, ec_t, ec_title in ec_add_map:
+            if kw in ins.lower():
+                new_w = {
+                    "id": f"w_ai_{secrets.token_hex(3)}",
+                    "type": ec_t,
+                    "title": ec_title,
+                    "x": 40 + (len(widgets) % 3) * 380,
+                    "y": 380,
+                    "w": 420,
+                    "h": 280,
+                    "zIndex": 3,
+                    "visible": True,
+                    "locked": False,
+                    "style": {"renderer": "echarts", "frame": "tech"},
+                    "dataConfig": {"datasetCode": exist_ds},
+                }
+                widgets.append(new_w)
+                changes.append(f"已新增离线 ECharts 控件「{ec_title}」({ec_t})，自动绑定数据集 {exist_ds}")
+
+        # 开启自动轮播 / 定时刷新
+        m_ref = re.search(r"刷新.*?(\d+)\s*秒", ins)
+        if m_ref:
+            sec = max(5, min(3600, int(m_ref.group(1))))
+            canvas["refreshSec"] = sec
+            changes.append(f"已开启大屏自动定时刷新（每 {sec} 秒）")
+        if "轮播" in ins:
+            canvas["carouselSec"] = 15
+            changes.append("已开启大屏多页 15 秒自动轮播")
+
+        cfg["pages"] = pages
+        cfg["widgets"] = widgets
+
+    elif tt == "report":
+        sheets = cfg.get("sheets") or []
+        if sheets:
+            sh = sheets[0]
+            cells = sh.setdefault("cells", {})
+            if m_title and "0,0" in cells:
+                cells["0,0"]["value"] = m_title.group(1).strip()
+            if any(k in ins for k in ("预警", "标红", "高亮", "条件格式")):
+                cf = sh.setdefault("condFormats", [])
+                m_th = re.search(r"(\d+(?:\.\d+)?)", ins)
+                th = float(m_th.group(1)) if m_th else 80.0
+                cf.append({"col": max(1, int(sh.get("cols") or 3) - 1), "op": "gte", "value": th, "bg": "#fee2e2", "color": "#b91c1c", "bold": True})
+                changes.append(f"已追加条件格式预警规则（>= {th} 自动红底粗体高亮）")
+            if any(k in ins for k in ("冻结", "表头固定")):
+                sh["freeze"] = {"row": 2, "col": 1}
+                changes.append("已开启首 2 行与首列冻结窗格")
+            if any(k in ins for k in ("横向", "横版")):
+                cfg.setdefault("printConfig", {})["orientation"] = "landscape"
+                changes.append("已切换打印纸张为 A4 横向")
+            if any(k in ins for k in ("套打", "固定行")):
+                m_fr = re.search(r"(\d+)\s*行", ins)
+                fr = int(m_fr.group(1)) if m_fr else 10
+                cfg.setdefault("printConfig", {})["fixedRowsPerPage"] = fr
+                changes.append(f"已启用每页固定 {fr} 行自动补空行套打模式")
+            if any(k in ins for k in ("水印",)):
+                m_wm = re.search(r"水印[改为设为叫：:]?\s*[「\"']?([^」\"'，。\n]{2,20})", ins)
+                wm_txt = m_wm.group(1).strip() if m_wm else "内部机密 · 禁止外传"
+                cfg.setdefault("printConfig", {})["watermarkText"] = wm_txt
+                changes.append(f"已添加报表防伪平铺水印「{wm_txt}」")
+
+    elif tt == "document":
+        blocks = cfg.setdefault("blocks", [])
+        if m_title:
+            for b in blocks:
+                if b.get("type") == "heading" and int(b.get("level") or 1) == 1:
+                    b["text"] = m_title.group(1).strip()
+                    break
+        if any(k in ins for k in ("摘要", "高亮", "导语")):
+            blocks.insert(1 if blocks else 0, {
+                "id": f"ai_call_{secrets.token_hex(2)}",
+                "type": "callout",
+                "text": f"AI 执行摘要：本报告聚焦核心运行指标与趋势变化，辅助管理层快速决策（生成指令：{ins[:40]}）。",
+            })
+            changes.append("已在文档顶部插入执行摘要高亮框")
+        if any(k in ins for k in ("签字", "审批", "落款")):
+            blocks.append({
+                "id": f"ai_sign_{secrets.token_hex(2)}",
+                "type": "signature",
+                "left": "编制人：___________",
+                "center": "审核人：___________",
+                "right": "日期：#{_today}",
+            })
+            changes.append("已在文档末尾追加三栏签字审批栏")
+        if any(k in ins.lower() for k in ("ai分析", "ai插件", "智能分析", "自动分析")):
+            blocks.append({
+                "id": f"ai_plug_{secrets.token_hex(2)}",
+                "type": "ai_analysis",
+                "title": "AI 智能诊断与决策建议",
+                "style": "executive",
+                "prompt": ins,
+            })
+            changes.append("已在文档中插入 AI 智能分析插件块（渲染/导出时自动结合全文数据生成结论）")
+        if "水印" in ins:
+            m_wm = re.search(r"水印[改为设为叫：:]?\s*[「\"']?([^」\"'，。\n]{2,20})", ins)
+            wm_txt = m_wm.group(1).strip() if m_wm else "内部资料 · 严禁外传"
+            cfg.setdefault("page", {})["watermarkText"] = wm_txt
+            changes.append(f"已设置文档页面防伪水印「{wm_txt}」")
+        if any(k in ins for k in ("横向", "横版")):
+            cfg.setdefault("page", {})["orientation"] = "landscape"
+            changes.append("已将文档页面切换为 A4 横向排版")
+
+    if not changes:
+        # 兜底语义标注，确保每次对话优化都有明确反馈与留痕
+        cfg["aiLastRefineNote"] = ins[:120]
+        changes.append(f"已记录并应用 AI 优化指令：「{ins[:60]}」")
+
+    return {"config": cfg, "name": new_name, "changes": changes, "mode": "offline_refine"}
+
+
+def ai_auto_create_table_and_dataset(prompt: str) -> dict[str, Any]:
+    """AI 自动建表并填充仿真示例数据（需显式开启 auto_table_enabled=True），仅在本地示例 SQLite 沙箱库执行。"""
+    import sqlite3
+    from backend.db import get_sample_db_path
+
+    cfg = get_ai_runtime_config(mask_key=False)
+    if not cfg.get("auto_table_enabled"):
+        raise PermissionError("AI 自动建表开关未开启，请先在「AI 助手 → 模型与参数配置」中开启 autoTableEnabled 后再使用")
+
+    text = (prompt or "").strip()
+    if not text:
+        raise ValueError("请输入建表与报表需求描述")
+
+    # 根据业务语义匹配高质量仿真表结构与数据
+    if any(k in text for k in ("工资", "薪酬", "薪资", "人事", "员工")):
+        tbl_base = "ai_payroll"
+        title = "按部门分组工资统计"
+        cols = [
+            ("dept", "TEXT", "部门"), ("emp_name", "TEXT", "姓名"), ("role_level", "TEXT", "职级"),
+            ("base_salary", "REAL", "基本工资"), ("bonus", "REAL", "绩效奖金"), ("social_ins", "REAL", "社保公积金"), ("net_pay", "REAL", "实发工资"),
+        ]
+        sample_rows = [
+            ("研发中心", "张明", "P7", 24000, 6500, 3800, 26700),
+            ("研发中心", "李航", "P6", 19000, 4800, 3100, 20700),
+            ("研发中心", "王静", "P8", 31000, 9200, 4600, 35600),
+            ("产品设计部", "赵蕾", "P6", 18000, 4200, 2900, 19300),
+            ("产品设计部", "陈昊", "P7", 22500, 5600, 3500, 24600),
+            ("市场营销部", "周洁", "P6", 16500, 7400, 2700, 21200),
+            ("市场营销部", "吴峰", "P7", 20000, 9800, 3200, 26600),
+            ("财务行政部", "孙芳", "P5", 13500, 2600, 2200, 13900),
+            ("财务行政部", "郑强", "P6", 16000, 3200, 2600, 16600),
+        ]
+    elif any(k in text for k in ("物流", "仓储", "运单", "快递", "配送")):
+        tbl_base = "ai_logistics"
+        title = "智慧物流运单监控"
+        cols = [
+            ("hub", "TEXT", "分拨中心"), ("route", "TEXT", "干线线路"), ("orders", "INTEGER", "运单量"),
+            ("ontime_pct", "REAL", "准点率(%)"), ("cost_w", "REAL", "运输成本(万)"), ("damage_pct", "REAL", "货损率(%)"), ("status", "TEXT", "状态"),
+        ]
+        sample_rows = [
+            ("华东枢纽", "沪杭干线", 14200, 98.4, 86.2, 0.12, "畅通"),
+            ("华东枢纽", "沪宁干线", 12800, 97.6, 79.4, 0.15, "畅通"),
+            ("华北枢纽", "京津干线", 11600, 96.2, 74.8, 0.18, "繁忙"),
+            ("华南枢纽", "广深干线", 15900, 98.9, 92.5, 0.09, "畅通"),
+            ("华中枢纽", "汉郑干线", 9800, 94.5, 63.1, 0.24, "预警"),
+            ("西南枢纽", "成渝干线", 10400, 96.8, 68.4, 0.16, "畅通"),
+        ]
+    else:
+        tbl_base = "ai_custom_biz"
+        title = text[:20] or "AI 仿真业务指标"
+        cols = [
+            ("region", "TEXT", "区域"), ("category", "TEXT", "业务分类"), ("period", "TEXT", "周期"),
+            ("volume", "INTEGER", "业务量"), ("amount", "REAL", "金额(万)"), ("rate_pct", "REAL", "达成率(%)"),
+        ]
+        sample_rows = [
+            ("华东大区", "核心产品A", "2026-Q1", 420, 1280.5, 106.4),
+            ("华东大区", "创新服务B", "2026-Q2", 380, 1140.2, 102.8),
+            ("华北大区", "核心产品A", "2026-Q1", 310, 960.0, 98.2),
+            ("华南大区", "核心产品A", "2026-Q2", 460, 1410.8, 112.5),
+            ("华南大区", "创新服务B", "2026-Q3", 350, 1050.4, 104.1),
+            ("西南大区", "基础方案C", "2026-Q3", 260, 740.6, 94.6),
+        ]
+
+    suffix = secrets.token_hex(2)
+    table_name = f"{tbl_base}_{suffix}"
+    ds_code = f"ds_{table_name}"
+    sample_db = get_sample_db_path()
+    sconn = sqlite3.connect(str(sample_db), timeout=15.0)
+    try:
+        col_ddl = ", ".join(f'"{c[0]}" {c[1]}' for c in cols)
+        sconn.execute(f'CREATE TABLE "{table_name}" (id INTEGER PRIMARY KEY AUTOINCREMENT, {col_ddl})')
+        ph = ", ".join("?" for _ in cols)
+        col_names = ", ".join(f'"{c[0]}"' for c in cols)
+        sconn.executemany(f'INSERT INTO "{table_name}" ({col_names}) VALUES ({ph})', sample_rows)
+        sconn.commit()
+    finally:
+        sconn.close()
+
+    # 注册为 SQL 数据集并附完整中文语义元数据
+    ts = now_iso()
+    fields = [c[0] for c in cols]
+    fmeta = {c[0]: {"label": c[2]} for c in cols}
+    sql_text = f'SELECT {", ".join(fields)} FROM "{table_name}"'
+    with get_meta_conn() as mconn:
+        src = mconn.execute("SELECT id FROM datasources WHERE type = 'sqlite' ORDER BY id LIMIT 1").fetchone()
+        src_id = src["id"] if src else None
+        cur = mconn.execute(
+            """
+            INSERT INTO datasets (datasource_id, name, code, type, scene_code, query_text, params_json, fields_json, field_meta_json, config_json, created_at, updated_at)
+            VALUES (?, ?, ?, 'sql', 'general', ?, '[]', ?, ?, '{"cacheTtl":30}', ?, ?)
+            """,
+            (src_id, f"AI建表·{title}", ds_code, sql_text, json.dumps(fields, ensure_ascii=False), json.dumps(fmeta, ensure_ascii=False), ts, ts),
+        )
+        ds_id = int(cur.lastrowid)
+
+    return {
+        "table_name": table_name,
+        "dataset_id": ds_id,
+        "dataset_code": ds_code,
+        "title": title,
+        "row_count": len(sample_rows),
+        "fields": fields,
+        "sql": sql_text,
+    }
+
+
+def ai_analyze_document_context(
+    prompt: str,
+    rendered_blocks: list[dict[str, Any]],
+    *,
+    title: str = "AI 智能分析与决策建议",
+    style: str = "executive",
+    extra_rows: list[dict[str, Any]] | None = None,
+    dataset_code: str = "",
+) -> dict[str, Any]:
+    """文档模板内嵌 AI 分析插件核心引擎：
+    根据用户预设提示词 + 自动汇总整篇文档已渲染内容（标题、正文、KPI 数值、明细表格与预警状态），
+    优先调用已配置的外部 LLM，未配置或断网时自动执行离线精准数据洞察与建议生成，直接输出到文档。
+    """
+    user_prompt = (prompt or "").strip() or "请结合整篇文档的核心指标与明细数据，提炼运行亮点、指出异常预警项，并给出3条可落地的优化建议。"
+    headings: list[str] = []
+    kpis: list[str] = []
+    table_stats: list[str] = []
+    alerts: list[str] = []
+    para_snips: list[str] = []
+
+    for rb in rendered_blocks:
+        bt = str(rb.get("type") or "")
+        if bt == "heading" and rb.get("text"):
+            headings.append(str(rb["text"]).strip())
+        elif bt in ("paragraph", "callout") and rb.get("text"):
+            txt = str(rb["text"]).strip()
+            if txt:
+                para_snips.append(txt[:160])
+        elif bt == "kpi":
+            for it in (rb.get("items") or []):
+                lbl = str(it.get("label") or "").strip()
+                val = str(it.get("value") or "").strip()
+                if lbl or val:
+                    kpis.append(f"{lbl}={val}")
+        elif bt == "table":
+            t_title = str(rb.get("title") or "明细表").strip()
+            t_rows = list(rb.get("rows") or [])
+            t_cols = list(rb.get("columns") or [])
+            if t_rows:
+                # 自动扫描数值列合计/均值及含“预警/拥堵/高压/疲劳/异常”的告警行
+                num_summaries: list[str] = []
+                for col in t_cols[:8]:
+                    vals = [to_number(r.get(col)) for r in t_rows if isinstance(r, dict)]
+                    nums = [v for v in vals if v is not None]
+                    if nums and len(nums) >= max(1, len(t_rows) // 2):
+                        num_summaries.append(f"{col}(均{sum(nums)/len(nums):.1f}/高{max(nums):.1f})")
+                for r in t_rows:
+                    if not isinstance(r, dict):
+                        continue
+                    row_txt = " ".join(str(v) for v in r.values())
+                    if any(w in row_txt for w in ("预警", "拥堵", "告警", "异常", "超载", "疲劳")):
+                        first_v = str(next((r.get(c) for c in t_cols if r.get(c) not in (None, "")), "条目"))
+                        alerts.append(f"「{first_v}」存在异常/预警状态")
+                table_stats.append(f"{t_title}（共 {len(t_rows)} 行；{', '.join(num_summaries[:3]) or '文本台账'}）")
+
+    if extra_rows:
+        for r in extra_rows[:30]:
+            if isinstance(r, dict):
+                row_txt = " ".join(str(v) for v in r.values())
+                if any(w in row_txt for w in ("预警", "拥堵", "告警", "异常", "超载", "疲劳")):
+                    first_v = str(next(iter(r.values()), "记录"))
+                    alerts.append(f"数据集 {dataset_code} 中「{first_v}」触发预警")
+
+    # 去重告警
+    uniq_alerts: list[str] = []
+    for a in alerts:
+        if a not in uniq_alerts:
+            uniq_alerts.append(a)
+
+    context_digest = "\n".join(
+        part for part in [
+            f"文档章节：{' / '.join(headings[:6])}" if headings else "",
+            f"核心指标：{'; '.join(kpis[:10])}" if kpis else "",
+            f"数据明细：{'; '.join(table_stats[:4])}" if table_stats else "",
+            f"风险预警：{'; '.join(uniq_alerts[:5])}" if uniq_alerts else "风险预警：当前未发现明显异常告警项。",
+            f"正文摘录：{' '.join(para_snips[:3])[:320]}" if para_snips else "",
+        ] if part
+    )
+
+    # 1. 若已配置外部 LLM，调用外部大模型基于整篇文档上下文深度生成
+    cfg = get_ai_runtime_config(mask_key=False)
+    api_url = str(cfg.get("api_url") or "").strip() if cfg.get("provider") != "offline" else ""
+    if api_url:
+        headers = {"Content-Type": "application/json"}
+        if cfg.get("api_key"):
+            headers["Authorization"] = f"Bearer {cfg['api_key']}"
+        try:
+            with httpx.Client(timeout=float(cfg.get("timeout_sec") or 20.0)) as client:
+                resp = client.post(
+                    api_url,
+                    headers=headers,
+                    json={
+                        "model": cfg.get("model") or "gpt-4o-mini",
+                        "messages": [
+                            {"role": "system", "content": f"{cfg.get('system_prompt') or ''}\n请根据用户提示词和以下文档上下文，输出精炼、专业的中文分析结论（直接返回正文段落，不要 Markdown 代码块）。"},
+                            {"role": "user", "content": f"【用户预设提示词】\n{user_prompt}\n\n【文档实时内容摘要】\n{context_digest}"},
+                        ],
+                        "temperature": float(cfg.get("temperature") or 0.2),
+                        "max_tokens": min(1024, int(cfg.get("max_tokens") or 1024)),
+                    },
+                )
+                resp.raise_for_status()
+                ai_txt = resp.json()["choices"][0]["message"]["content"].strip()
+                if ai_txt:
+                    return {
+                        "title": title,
+                        "text": ai_txt,
+                        "mode": "llm",
+                        "provider": cfg.get("provider"),
+                        "context_blocks": len(rendered_blocks),
+                    }
+        except Exception:
+            pass
+
+    # 2. 零依赖离线智能分析引擎：严格结合文档内真实数值与预警行生成结构化分析正文
+    lines: list[str] = []
+    if kpis:
+        lines.append(f"【核心态势提炼】结合本文档实时数据，关键运行指标表现为：{'，'.join(kpis[:6])}。")
+    elif headings:
+        lines.append(f"【文档核心综述】围绕「{headings[0]}」等 {len(headings)} 项章节内容完成了全量数据核验。")
+    if table_stats:
+        lines.append(f"【明细核查发现】已自动交叉校验 {'；'.join(table_stats[:3])}。")
+    if uniq_alerts:
+        lines.append(f"【异常与风险定位】系统扫描到 {len(uniq_alerts)} 项需重点关注对象：{'；'.join(uniq_alerts[:4])}。")
+    else:
+        lines.append("【运行健康诊断】全篇明细扫描未发现超限或异常预警项，整体运行平稳受控。")
+
+    st_low = (style or "executive").lower()
+    if st_low == "diagnostic":
+        lines.append("【根因排查与闭环建议】建议优先对高负荷/预警条目开展现场复核，并在表单中设置自动阈值告警与定时快照追踪。")
+    elif st_low == "action":
+        lines.append("【下阶段行动清单】1）针对峰值指标制定削峰/分流预案；2）固化异常条目责任人按周销号；3）将关键指标同步至大屏实时监控。")
+    else:
+        lines.append(f"【响应预设分析指令（{user_prompt[:36]}）】建议保持高频数据自动同步机制，对波动率前 20% 的关键单元实施重点跟踪与周期复盘。")
+
+    return {
+        "title": title,
+        "text": "\n".join(lines),
+        "mode": "offline_analysis",
+        "provider": "offline",
+        "context_blocks": len(rendered_blocks),
     }

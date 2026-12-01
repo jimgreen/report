@@ -108,7 +108,7 @@ export class PreviewUI {
       document.getElementById("previewTitle").textContent = portal.name || "企业门户";
       document.getElementById("previewParamsBar").innerHTML = "";
       document.getElementById("previewExportBar").innerHTML = `
-        <button class="btn btn-xs ${document.body.classList.contains("mobile-mode") ? "btn-primary" : ""}" id="btnPreviewMobileToggle">移动视图</button>
+        ${this._renderDeviceModeSwitcher()}
       `;
       this._bindMobileToggle();
       const items = portal.nav_items || [];
@@ -139,10 +139,50 @@ export class PreviewUI {
     }
   }
 
+  _renderDeviceModeSwitcher() {
+    const cur = document.body.dataset.deviceMode || (document.body.classList.contains("mobile-mode") ? "mobile" : "pc");
+    const items = [
+      ["pc", "PC"],
+      ["mobile", "移动"],
+      ["screen", "大屏"],
+      ["portal", "门户"],
+    ];
+    return `<div class="device-mode-seg" id="previewDeviceSeg" title="一次开发，PC / 移动 / 大屏 / 门户四端实时切换">
+      ${items.map(([k, lbl]) => `<button type="button" class="btn btn-xs ${cur === k ? "btn-primary" : ""}" data-dev-mode="${k}">${lbl}</button>`).join("")}
+    </div>`;
+  }
+
   _bindMobileToggle() {
+    document.getElementById("previewDeviceSeg")?.querySelectorAll("[data-dev-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.devMode || "pc";
+        document.body.dataset.deviceMode = mode;
+        document.body.classList.toggle("mobile-mode", mode === "mobile");
+        document.body.classList.toggle("mobile-frame", mode === "mobile" && window.innerWidth >= 768);
+        document.body.classList.toggle("screen-wall-mode", mode === "screen");
+        if (mode === "screen") {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        }
+        if (mode === "portal" && this.mode !== "portal") {
+          const p0 = window.__reportState?.portals?.[0];
+          if (p0?.id) {
+            this.openPortal(p0.id);
+            return;
+          }
+        }
+        this.rerender();
+        setTimeout(() => window.dispatchEvent(new Event("resize")), 120);
+      });
+    });
     document.getElementById("btnPreviewMobileToggle")?.addEventListener("click", () => {
-      document.body.classList.toggle("mobile-mode");
+      const next = document.body.classList.contains("mobile-mode") ? "pc" : "mobile";
+      document.body.dataset.deviceMode = next;
+      document.body.classList.toggle("mobile-mode", next === "mobile");
+      document.body.classList.toggle("mobile-frame", next === "mobile" && window.innerWidth >= 768);
       this.rerender();
+      setTimeout(() => window.dispatchEvent(new Event("resize")), 120);
     });
   }
 
@@ -1607,6 +1647,17 @@ export class PreviewUI {
         } else if (blk.type === "callout") {
           const inner = blk.html ? blk.html : escH(blk.text);
           html = `<div class="doc-callout-box" style="${buildRichCss(blk, 13)}">${inner}</div>`;
+        } else if (blk.type === "ai_analysis") {
+          const aiTitle = escH(blk.title || "AI 智能分析结论");
+          const aiBody = escH(blk.text || "").replace(/\n/g, "<br/>");
+          const modeTag = blk.mode === "llm" ? "LLM 深度分析" : "离线智能分析";
+          html = `<div class="doc-ai-box" style="background:linear-gradient(135deg,#EEF2FF,#F5F3FF);border:1px solid #C7D2FE;border-left:4px solid #4F46E5;border-radius:6px;padding:12px 14px;margin:12px 0;color:#1E1B4B;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+              <strong style="font-size:13.5px;color:#4338CA;">✦ ${aiTitle}</strong>
+              <span class="mono" style="font-size:10px;padding:1px 7px;border-radius:10px;background:#E0E7FF;color:#3730A3;">${modeTag}</span>
+            </div>
+            <div style="font-size:13px;line-height:1.72;">${aiBody}</div>
+          </div>`;
         } else if (blk.type === "kpi") {
           const cells = (blk.items || [])
             .map((it) => `<div class="doc-kpi-cell"><div class="doc-kpi-lbl">${escH(it.label)}</div><div class="doc-kpi-val mono">${escH(it.value)}</div></div>`)
@@ -1980,7 +2031,7 @@ export class PreviewUI {
       : "";
     return `
       ${truncHtml}
-      <button type="button" class="btn btn-xs ${document.body.classList.contains("mobile-mode") ? "btn-primary" : ""}" id="btnPreviewMobileToggle" title="切换移动端 H5 自适应预览">移动视图</button>
+      ${this._renderDeviceModeSwitcher()}
       <span class="rt-status-pill ${cls}" id="rtStatusPill" title="数据库实时变更通道">
         <span class="rt-dot"></span>
         <span class="mono" id="rtSyncText">${statusTxt}</span>

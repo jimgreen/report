@@ -7,6 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/css/themes.css?v=14.1" />
   <link rel="stylesheet" href="/static/css/app.css?v=14.1" />
+  <script src="/static/vendor/echarts.min.js?v=5.5.1"></script>
 </head>
 <body class="workbench">
   <div class="app-shell">
@@ -24,6 +25,7 @@
       </div>
 
       <div class="header-tools">
+        <button type="button" class="btn btn-xs btn-primary" id="btnGlobalAiHub" title="AI 助手：一句话/截图生成 · Chat2BI · 对话优化 · 模型配置">✦ AI 助手</button>
         <span id="connection" class="status ok" role="status" data-i18n="status.connected">SQLite3 已连接</span>
         <button class="btn btn-xs" id="btnAuthToggle" data-i18n="act.login">登录</button>
         <div class="ui-global-controls">
@@ -620,6 +622,10 @@
                     <svg viewBox="0 0 24 24"><path d="M6 4l6 8 6-8M12 12v8M8 15h8M8 18h8"/></svg>
                     <span>财务大写</span>
                   </button>
+                  <button type="button" class="rib-big-btn" data-rrib-fn="PY" title="安全沙箱 Python 语句公式：=PY(...) / =PY:">
+                    <svg viewBox="0 0 24 24"><path d="M8 7l-4 5 4 5M16 7l4 5-4 5M14 4l-4 16"/></svg>
+                    <span>Python公式</span>
+                  </button>
                 </div>
                 <span class="rib-sep"></span>
                 <div class="rib-group">
@@ -837,7 +843,7 @@
             <div class="rpt-formula-bar" id="rptFormulaBarWrap" style="position:relative;">
               <input class="cell-addr mono" id="rptCellAddr" value="A1" title="名称框（输入地址如 D5、B2:E6 或输入新名称回车创建命名区域）" />
               <button type="button" class="formula-fx" id="btnRptFx" title="快速插入函数">fx</button>
-              <textarea class="formula-input" id="rptFormulaInput" rows="1" placeholder="=SUM(H4:H4) / =RMBUPPER(G6) / #{barcode(...)}"></textarea>
+              <textarea class="formula-input" id="rptFormulaInput" rows="1" placeholder="=SUM(H4:H4) / =RMBUPPER(G6) / =PY(round(sum(nums(&quot;D4:D4&quot;))*1.13,2))"></textarea>
               <button type="button" class="formula-expand-btn" id="btnRptFormulaExpand" title="展开 / 收起多行编辑栏">▾</button>
               <div class="rpt-view-switch" title="切换单元格设计态显示模式">
                 <div class="seg-group" id="rptDispModeSeg">
@@ -1270,6 +1276,7 @@
                   </div>
                   <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rib-ins="callout" title="插入摘要高亮框">摘要框</button>
+                    <button type="button" class="rib-sm-btn" data-rib-ins="ai_analysis" title="插入 AI 智能分析插件块（按预设提示词结合全文数据自动生成分析结论）">✦ AI分析</button>
                     <button type="button" class="rib-sm-btn" data-rib-ins="barcode" title="插入条码/二维码">条码</button>
                   </div>
                   <div class="rib-stack">
@@ -1735,6 +1742,42 @@
   </div>
 
   <div class="toast-stack" id="toastStack"></div>
-  <script type="module" src="/static/js/app.js?v=14.1"></script>
+
+  <!-- 非阻塞可拖拽浮动 AI Copilot 窗口（随时调取，在当前态下一句话完成新建场景/建模板/修改优化/Chat2BI） -->
+  <button type="button" class="ai-fab no-print" id="aiCopilotFab" title="AI 浮动助手 (Ctrl+Shift+A)">✦ AI</button>
+  <aside class="ai-float-win no-print" id="aiFloatWin" hidden>
+    <div class="ai-float-head" id="aiFloatDragHandle">
+      <div class="ai-float-title">
+        <span>✦ AI 浮动助手</span>
+        <span class="ai-ctx-pill mono" id="aiFloatCtxBadge">当前态：工作台</span>
+      </div>
+      <div style="display:flex;gap:4px;">
+        <button type="button" class="btn btn-xs" id="btnAiFloatCfg" title="AI 参数配置与高级工作台">⚙ 配置</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClose" title="收起浮窗">✕</button>
+      </div>
+    </div>
+    <div class="ai-float-quick">
+      <select class="ctrl-select" id="aiFloatQuickSel" style="height:24px;font-size:11.5px;">
+        <option value="">— 快捷一句话指令 —</option>
+        <option value="新建智慧农业业务场景">新建智慧农业业务场景</option>
+        <option value="根据城市交通主通道与客流生成一个交通态势监控大屏">一句话生成交通监控大屏</option>
+        <option value="做一个按区域汇总的销售统计报表">一句话生成区域销售汇总报表</option>
+        <option value="将全部图表升级为 ECharts 炫酷渐变渲染并新增一个桑基流向图">优化当前大屏：升级ECharts + 新增桑基图</option>
+        <option value="插入 AI 分析插件并追加防伪水印和签字审批栏">优化当前文档：插AI分析插件 + 签字栏</option>
+        <option value="按区域统计订单金额排行前3">Chat2BI：按区域统计金额 TOP3</option>
+        <option value="切换到移动视图">切换至移动 H5 视图</option>
+      </select>
+    </div>
+    <div class="ai-float-body" id="aiFloatFeed"></div>
+    <div class="ai-float-foot">
+      <label class="btn btn-xs" title="上传截图自动还原可编辑模板" style="cursor:pointer;">
+        图<input type="file" id="aiFloatShotFile" accept="image/png,image/jpeg,image/webp" hidden />
+      </label>
+      <input class="ctrl-input" id="aiFloatInput" placeholder="一句话：建场景 / 建模板 / 改当前画布 / 问数据…" />
+      <button type="button" class="btn btn-xs btn-primary" id="btnAiFloatSend">发送</button>
+    </div>
+  </aside>
+
+  <script type="module" src="/static/js/app.js?v=15.0"></script>
 </body>
 </html>

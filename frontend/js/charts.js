@@ -37,6 +37,42 @@ const SCIFI_PALETTES = {
     accent2: "#818CF8",
     series: ["#38BDF8", "#818CF8", "#22D3EE", "#34D399", "#F59E0B", "#60A5FA"],
   },
+  // 7 大全新行业差异化视觉配色板
+  traffic: {
+    accent: "#00E5FF",
+    accent2: "#FF9F1C",
+    series: ["#00E5FF", "#FF9F1C", "#3B82F6", "#10B981", "#F43F5E", "#A855F7"],
+  },
+  telecom: {
+    accent: "#7C3AED",
+    accent2: "#06B6D4",
+    series: ["#06B6D4", "#A855F7", "#38BDF8", "#EC4899", "#22C55E", "#F59E0B"],
+  },
+  sports: {
+    accent: "#F43F5E",
+    accent2: "#FACC15",
+    series: ["#F43F5E", "#FACC15", "#38BDF8", "#FB923C", "#22C55E", "#A78BFA"],
+  },
+  entertainment: {
+    accent: "#EC4899",
+    accent2: "#8B5CF6",
+    series: ["#EC4899", "#8B5CF6", "#F472B6", "#06B6D4", "#FBBF24", "#34D399"],
+  },
+  hospital: {
+    accent: "#14B8A6",
+    accent2: "#38BDF8",
+    series: ["#14B8A6", "#38BDF8", "#2DD4BF", "#60A5FA", "#F59E0B", "#FB7185"],
+  },
+  construction: {
+    accent: "#F59E0B",
+    accent2: "#38BDF8",
+    series: ["#F59E0B", "#38BDF8", "#FBBF24", "#10B981", "#60A5FA", "#EF4444"],
+  },
+  education: {
+    accent: "#6366F1",
+    accent2: "#10B981",
+    series: ["#6366F1", "#10B981", "#38BDF8", "#F59E0B", "#EC4899", "#2DD4BF"],
+  },
 };
 
 const FIELD_ZH_MAP = {
@@ -127,10 +163,21 @@ const FIELD_ZH_MAP = {
   status: "状态",
 };
 
+// 运行时动态字段标签词典（供业务场景或数据集元数据按需注册，解耦通用图表引擎与硬编码词典）
+const RUNTIME_FIELD_LABELS = Object.create(null);
+
+export function registerFieldLabels(labelMap = {}) {
+  if (!labelMap || typeof labelMap !== "object") return;
+  Object.entries(labelMap).forEach(([k, v]) => {
+    if (k && v) RUNTIME_FIELD_LABELS[String(k)] = String(v);
+  });
+}
+
 function resolveFieldLabel(field, dc = {}, opts = {}) {
   const f = String(field || "");
   if (dc.columnLabels && dc.columnLabels[f]) return dc.columnLabels[f];
   if (opts && opts.fieldMeta && opts.fieldMeta[f]?.label) return opts.fieldMeta[f].label;
+  if (RUNTIME_FIELD_LABELS[f]) return RUNTIME_FIELD_LABELS[f];
   return FIELD_ZH_MAP[f] || f;
 }
 
@@ -1888,11 +1935,520 @@ export function evaluateWidgetAlerts(widget, rows) {
   return best;
 }
 
-/** 统一渲染入口：支持 20 种全离线 BI 公用组件 + 跨模板文本框/形状/印章对象 */
+/** 全量离线 Apache ECharts 5 炫酷渲染引擎（零 CDN：覆盖 12 种高阶炫酷控件 + 基础图表炫酷视觉增强） */
+function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
+  const wtype = String(widget?.type || "");
+  const isNativeEc = wtype.startsWith("ec_");
+  const renderer = String(widget?.styleConfig?.renderer || widget?.style?.renderer || widget?.renderer || "").toLowerCase();
+  const ec = typeof window !== "undefined" ? window.echarts : null;
+  if (!isNativeEc && renderer !== "echarts") return false;
+  if (!ec || typeof ec.init !== "function") {
+    if (isNativeEc) {
+      container.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:${pal.muted};font-size:12px;">离线 ECharts 引擎加载中…</div>`;
+      return true;
+    }
+    return false;
+  }
+
+  const supportedBase = new Set(["line", "bar", "pie", "gauge", "radar", "funnel", "scatter", "combo"]);
+  if (!isNativeEc && !supportedBase.has(wtype)) return false;
+
+  const dc = widget.dataConfig || {};
+  const st = widget.style || widget.styleConfig || {};
+  const sampleKeys = rows[0] ? Object.keys(rows[0]) : [];
+  const numKeys = sampleKeys.filter((k) => rows.some((r) => typeof r[k] === "number" || (!Number.isNaN(Number(r[k])) && r[k] !== "" && r[k] !== null)));
+  const strKeys = sampleKeys.filter((k) => !numKeys.includes(k));
+  const xField = dc.xField || dc.nameField || strKeys[0] || sampleKeys[0] || "";
+  const yField = dc.yField || dc.valueField || numKeys[0] || sampleKeys[1] || sampleKeys[0] || "";
+  const yField2 = dc.yField2 || numKeys[1] || "";
+  const yFields = Array.isArray(dc.yFields) && dc.yFields.length ? dc.yFields : (yField2 && (wtype === "line" || wtype === "combo" || wtype === "bar") ? [yField, yField2] : [yField]);
+
+  try {
+    const prev = ec.getInstanceByDom?.(container);
+    if (prev) prev.dispose();
+  } catch { /* ignore */ }
+  container.innerHTML = "";
+  const host = document.createElement("div");
+  host.style.cssText = "width:100%;height:100%;min-height:110px;";
+  container.appendChild(host);
+  const chart = ec.init(host, null, { renderer: "canvas" });
+
+  const colors = pal.series || ["#38BDF8", "#F59E0B", "#10B981", "#A855F7", "#EC4899", "#60A5FA"];
+  const tipStyle = {
+    backgroundColor: pal.isScifi ? "rgba(8, 17, 36, 0.94)" : "rgba(15, 23, 42, 0.92)",
+    borderColor: pal.accent || "#38BDF8",
+    borderWidth: 1,
+    textStyle: { color: "#F8FAFC", fontSize: 12 },
+  };
+  const gradV = (hex) => new ec.graphic.LinearGradient(0, 0, 0, 1, [
+    { offset: 0, color: hex },
+    { offset: 1, color: `${hex}28` },
+  ]);
+
+  let option = null;
+
+  // ---------- 12 种 ECharts 专属炫酷高阶控件 ----------
+  if (wtype === "ec_sankey") {
+    const srcF = dc.sourceField || strKeys[0] || xField;
+    const tgtF = dc.targetField || strKeys[1] || strKeys[0] || xField;
+    const valF = dc.valueField || yField;
+    const nodeSet = new Set();
+    const links = [];
+    rows.slice(0, 18).forEach((r, idx) => {
+      let s = String(r[srcF] ?? `源${idx + 1}`);
+      let t = String(r[tgtF] ?? `目标${idx + 1}`);
+      if (s === t) t = `${t}→`;
+      const v = Math.max(1, Number(r[valF] ?? 10) || 10);
+      nodeSet.add(s);
+      nodeSet.add(t);
+      links.push({ source: s, target: t, value: Number(v.toFixed(2)) });
+    });
+    const nodes = [...nodeSet].map((name, i) => ({ name, itemStyle: { color: colors[i % colors.length], borderColor: "#0f172a", borderWidth: 1 } }));
+    option = {
+      color: colors,
+      tooltip: { trigger: "item", triggerOn: "mousemove", ...tipStyle },
+      series: [{
+        type: "sankey",
+        left: 12, right: 86, top: 10, bottom: 10,
+        emphasis: { focus: "adjacency" },
+        nodeAlign: "justify",
+        data: nodes,
+        links,
+        lineStyle: { color: "gradient", curveness: 0.5, opacity: 0.48 },
+        label: { color: pal.text, fontSize: 11 },
+      }],
+    };
+  } else if (wtype === "ec_sunburst") {
+    const grpF = dc.groupField || strKeys[1] || strKeys[0] || xField;
+    const itemF = dc.xField || strKeys[0] || xField;
+    const valF = dc.yField || yField;
+    const treeMap = new Map();
+    rows.slice(0, 24).forEach((r) => {
+      const g = String(r[grpF] ?? "分类");
+      const nm = String(r[itemF] ?? "项");
+      const v = Math.max(1, Number(r[valF] ?? 1) || 1);
+      if (!treeMap.has(g)) treeMap.set(g, []);
+      treeMap.get(g).push({ name: shortenAxisLabel(nm, 8), value: Number(v.toFixed(2)) });
+    });
+    const data = [...treeMap.entries()].map(([g, children], idx) => ({
+      name: shortenAxisLabel(g, 8),
+      itemStyle: { color: colors[idx % colors.length] },
+      children: children.map((ch, ci) => ({
+        ...ch,
+        itemStyle: { color: colors[(idx + ci) % colors.length], opacity: 0.85 },
+      })),
+    }));
+    option = {
+      tooltip: { trigger: "item", ...tipStyle },
+      series: [{
+        type: "sunburst",
+        radius: ["16%", "90%"],
+        sort: null,
+        emphasis: { focus: "ancestor" },
+        data,
+        itemStyle: { borderRadius: 5, borderWidth: 1.5, borderColor: pal.isScifi ? "#071122" : "#ffffff" },
+        label: { color: "#F8FAFC", fontSize: 10, minAngle: 14 },
+      }],
+    };
+  } else if (wtype === "ec_treemap") {
+    const grpF = dc.groupField || strKeys[1] || "";
+    const itemF = dc.xField || strKeys[0] || xField;
+    const valF = dc.yField || yField;
+    let data = [];
+    if (grpF && grpF !== itemF) {
+      const mp = new Map();
+      rows.slice(0, 24).forEach((r) => {
+        const g = String(r[grpF] ?? "分组");
+        if (!mp.has(g)) mp.set(g, []);
+        mp.get(g).push({ name: String(r[itemF] ?? ""), value: Math.max(1, Number(r[valF] ?? 1) || 1) });
+      });
+      data = [...mp.entries()].map(([name, children], idx) => ({
+        name,
+        itemStyle: { color: colors[idx % colors.length] },
+        children,
+      }));
+    } else {
+      data = rows.slice(0, 20).map((r, idx) => ({
+        name: String(r[itemF] ?? `项${idx + 1}`),
+        value: Math.max(1, Number(r[valF] ?? 1) || 1),
+        itemStyle: { color: colors[idx % colors.length] },
+      }));
+    }
+    option = {
+      color: colors,
+      tooltip: { ...tipStyle },
+      series: [{
+        type: "treemap",
+        roam: false,
+        breadcrumb: { show: false },
+        left: 6, right: 6, top: 6, bottom: 6,
+        data,
+        label: { show: true, formatter: "{b}\n{c}", color: "#FFFFFF", fontSize: 11, fontWeight: 600 },
+        itemStyle: { borderColor: pal.isScifi ? "#081326" : "#FFFFFF", borderWidth: 2, gapWidth: 2, borderRadius: 4 },
+      }],
+    };
+  } else if (wtype === "ec_heatmap") {
+    const xList = rows.slice(0, 12).map((r) => shortenAxisLabel(r[xField], 6));
+    const metricCols = (Array.isArray(dc.yFields) && dc.yFields.length ? dc.yFields : numKeys.slice(0, 5));
+    const yLabels = metricCols.map((f) => shortenAxisLabel(resolveFieldLabel(f, dc, opts), 6));
+    const heatData = [];
+    let maxV = 1;
+    metricCols.forEach((mf, yi) => {
+      const colVals = rows.slice(0, 12).map((r) => Number(r[mf] ?? 0) || 0);
+      const colMax = Math.max(...colVals, 1);
+      colVals.forEach((v, xi) => {
+        const norm = Math.round((v / colMax) * 100);
+        if (norm > maxV) maxV = norm;
+        heatData.push([xi, yi, norm, v]);
+      });
+    });
+    option = {
+      tooltip: {
+        ...tipStyle,
+        formatter: (p) => `${xList[p.value[0]]} · ${yLabels[p.value[1]]}<br/>实测值：<b>${p.value[3]}</b>（热度 ${p.value[2]}）`,
+      },
+      grid: { left: 66, right: 16, top: 12, bottom: 32 },
+      xAxis: { type: "category", data: xList, axisLabel: { color: pal.muted, fontSize: 10 }, splitArea: { show: true, areaStyle: { color: ["rgba(255,255,255,0.02)", "rgba(255,255,255,0.05)"] } } },
+      yAxis: { type: "category", data: yLabels, axisLabel: { color: pal.muted, fontSize: 10 } },
+      visualMap: {
+        min: 0, max: maxV, show: false,
+        inRange: { color: [pal.isScifi ? "#0B2447" : "#E0F2FE", colors[0], colors[1], "#F43F5E"] },
+      },
+      series: [{
+        type: "heatmap",
+        data: heatData,
+        label: { show: xList.length <= 10, color: "#FFFFFF", fontSize: 10, formatter: (p) => p.value[2] },
+        itemStyle: { borderRadius: 3, borderColor: pal.isScifi ? "#071122" : "#FFFFFF", borderWidth: 2 },
+      }],
+    };
+  } else if (wtype === "ec_graph") {
+    const srcF = dc.sourceField || strKeys[0] || xField;
+    const tgtF = dc.targetField || strKeys[1] || strKeys[0] || xField;
+    const valF = dc.valueField || yField;
+    const nodeMap = new Map();
+    const links = [];
+    rows.slice(0, 14).forEach((r, idx) => {
+      const s = String(r[srcF] ?? `节点${idx + 1}`);
+      const t = String(r[tgtF] ?? `核心枢纽`);
+      const v = Math.max(1, Number(r[valF] ?? 20) || 20);
+      if (!nodeMap.has(s)) nodeMap.set(s, { name: s, value: v, cat: idx % colors.length });
+      if (!nodeMap.has(t)) nodeMap.set(t, { name: t, value: v * 1.2, cat: (idx + 2) % colors.length });
+      if (s !== t) links.push({ source: s, target: t, value: v, lineStyle: { width: Math.max(1.2, Math.min(4, v / 40)) } });
+    });
+    const maxN = Math.max(...[...nodeMap.values()].map((n) => n.value), 1);
+    const nodes = [...nodeMap.values()].map((n) => ({
+      name: shortenAxisLabel(n.name, 7),
+      value: Number(n.value.toFixed(1)),
+      symbolSize: Math.round(18 + (n.value / maxN) * 24),
+      itemStyle: { color: colors[n.cat], shadowBlur: 14, shadowColor: colors[n.cat] },
+    }));
+    option = {
+      tooltip: { ...tipStyle },
+      series: [{
+        type: "graph",
+        layout: st.graphLayout || "circular",
+        circular: { rotateLabel: true },
+        roam: true,
+        data: nodes,
+        links: links.map((l) => ({ ...l, source: shortenAxisLabel(l.source, 7), target: shortenAxisLabel(l.target, 7) })),
+        edgeSymbol: ["circle", "arrow"],
+        edgeSymbolSize: [4, 8],
+        label: { show: true, position: "right", color: pal.text, fontSize: 10 },
+        lineStyle: { color: "source", curveness: 0.25, opacity: 0.65 },
+        emphasis: { focus: "adjacency" },
+      }],
+    };
+  } else if (wtype === "ec_polar") {
+    const xData = rows.slice(0, 12).map((r) => shortenAxisLabel(r[xField], 6));
+    const sFields = (Array.isArray(dc.yFields) && dc.yFields.length ? dc.yFields : [yField, yField2].filter(Boolean)).slice(0, 3);
+    option = {
+      color: colors,
+      tooltip: { trigger: "axis", ...tipStyle },
+      polar: { radius: ["16%", "80%"] },
+      angleAxis: { type: "category", data: xData, axisLabel: { color: pal.muted, fontSize: 10 }, axisLine: { lineStyle: { color: pal.grid } } },
+      radiusAxis: { axisLabel: { color: pal.muted, fontSize: 9 }, splitLine: { lineStyle: { color: pal.grid } } },
+      series: sFields.map((sf, idx) => ({
+        type: "bar",
+        coordinateSystem: "polar",
+        stack: "polar_stk",
+        name: resolveFieldLabel(sf, dc, opts),
+        roundCap: true,
+        data: rows.slice(0, 12).map((r) => Number(r[sf] ?? 0) || 0),
+        itemStyle: { color: colors[idx % colors.length], shadowBlur: 8, shadowColor: `${colors[idx % colors.length]}66` },
+      })),
+    };
+  } else if (wtype === "ec_boxplot") {
+    const cats = rows.slice(0, 10).map((r) => shortenAxisLabel(r[xField], 6));
+    const minF = dc.minField || "min_val";
+    const q1F = dc.q1Field || "q1_val";
+    const medF = dc.medField || "med_val";
+    const q3F = dc.q3Field || "q3_val";
+    const maxF = dc.maxField || "max_val";
+    const boxData = rows.slice(0, 10).map((r) => {
+      if (r[minF] !== undefined && r[maxF] !== undefined) {
+        return [Number(r[minF]), Number(r[q1F] ?? r[minF]), Number(r[medF] ?? r[minF]), Number(r[q3F] ?? r[maxF]), Number(r[maxF])];
+      }
+      const base = Number(r[yField] ?? 50) || 50;
+      const spread = Math.max(2, base * 0.18);
+      return [
+        Number((base - spread * 1.4).toFixed(1)),
+        Number((base - spread * 0.6).toFixed(1)),
+        Number(base.toFixed(1)),
+        Number((base + spread * 0.65).toFixed(1)),
+        Number((base + spread * 1.35).toFixed(1)),
+      ];
+    });
+    option = {
+      tooltip: { trigger: "item", ...tipStyle },
+      grid: { left: 46, right: 16, top: 18, bottom: 28 },
+      xAxis: { type: "category", data: cats, axisLabel: { color: pal.muted, fontSize: 10 }, axisLine: { lineStyle: { color: pal.grid } } },
+      yAxis: { type: "value", axisLabel: { color: pal.muted, fontSize: 10 }, splitLine: { lineStyle: { color: pal.grid } } },
+      series: [{
+        type: "boxplot",
+        data: boxData,
+        itemStyle: { color: `${colors[0]}44`, borderColor: colors[0], borderWidth: 2, shadowBlur: 10, shadowColor: `${colors[0]}55` },
+      }],
+    };
+  } else if (wtype === "ec_candlestick") {
+    const cats = rows.slice(0, 14).map((r) => shortenAxisLabel(r[xField], 6));
+    const openF = dc.openField || "open_val";
+    const closeF = dc.closeField || "close_val";
+    const lowF = dc.lowField || "low_val";
+    const highF = dc.highField || "high_val";
+    const kData = rows.slice(0, 14).map((r) => {
+      if (r[openF] !== undefined && r[closeF] !== undefined) {
+        return [Number(r[openF]), Number(r[closeF]), Number(r[lowF] ?? r[openF]), Number(r[highF] ?? r[closeF])];
+      }
+      const v = Number(r[yField] ?? 100) || 100;
+      return [Number((v * 0.96).toFixed(1)), Number((v * 1.03).toFixed(1)), Number((v * 0.91).toFixed(1)), Number((v * 1.08).toFixed(1))];
+    });
+    option = {
+      tooltip: { trigger: "axis", axisPointer: { type: "cross" }, ...tipStyle },
+      grid: { left: 50, right: 16, top: 18, bottom: 28 },
+      xAxis: { type: "category", data: cats, axisLabel: { color: pal.muted, fontSize: 10 } },
+      yAxis: { scale: true, axisLabel: { color: pal.muted, fontSize: 10 }, splitLine: { lineStyle: { color: pal.grid } } },
+      series: [{
+        type: "candlestick",
+        data: kData,
+        itemStyle: { color: "#10B981", color0: "#F43F5E", borderColor: "#34D399", borderColor0: "#FB7185" },
+      }],
+    };
+  } else if (wtype === "ec_pictorial") {
+    const cats = rows.slice(0, 8).map((r) => shortenAxisLabel(r[xField], 7));
+    const vals = rows.slice(0, 8).map((r) => Number(r[yField] ?? 0) || 0);
+    const maxV = Math.max(...vals, 100);
+    option = {
+      tooltip: { trigger: "axis", ...tipStyle },
+      grid: { left: 76, right: 44, top: 12, bottom: 16 },
+      xAxis: { type: "value", max: maxV, show: false },
+      yAxis: { type: "category", inverse: true, data: cats, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: pal.text, fontSize: 11 } },
+      series: [
+        {
+          type: "pictorialBar",
+          symbol: "roundRect",
+          symbolRepeat: true,
+          symbolSize: [8, 12],
+          symbolMargin: 3,
+          z: 3,
+          data: vals.map((v, i) => ({ value: v, itemStyle: { color: colors[i % colors.length], shadowBlur: 8, shadowColor: `${colors[i % colors.length]}88` } })),
+          label: { show: true, position: "right", color: pal.text, fontSize: 11, fontWeight: 700 },
+        },
+        {
+          type: "pictorialBar",
+          symbol: "roundRect",
+          symbolRepeat: true,
+          symbolSize: [8, 12],
+          symbolMargin: 3,
+          z: 1,
+          silent: true,
+          itemStyle: { color: pal.isScifi ? "rgba(148,163,184,0.14)" : "rgba(148,163,184,0.22)" },
+          data: vals.map(() => maxV),
+        },
+      ],
+    };
+  } else if (wtype === "ec_parallel") {
+    const dims = (Array.isArray(dc.yFields) && dc.yFields.length >= 3 ? dc.yFields : numKeys.slice(0, 5));
+    const pAxes = dims.map((df, i) => ({
+      dim: i,
+      name: shortenAxisLabel(resolveFieldLabel(df, dc, opts), 6),
+      nameTextStyle: { color: pal.text, fontSize: 10 },
+      axisLine: { lineStyle: { color: pal.muted } },
+      axisLabel: { color: pal.muted, fontSize: 9 },
+    }));
+    const pData = rows.slice(0, 14).map((r, idx) => ({
+      name: String(r[xField] ?? `样本${idx + 1}`),
+      value: dims.map((df) => Number(r[df] ?? 0) || 0),
+      lineStyle: { color: colors[idx % colors.length], width: 2, opacity: 0.78 },
+    }));
+    option = {
+      tooltip: { ...tipStyle },
+      parallel: { left: 32, right: 32, top: 32, bottom: 18 },
+      parallelAxis: pAxes,
+      series: [{ type: "parallel", smooth: true, data: pData }],
+    };
+  } else if (wtype === "ec_themeriver") {
+    const sFields = (Array.isArray(dc.yFields) && dc.yFields.length >= 2 ? dc.yFields : numKeys.slice(0, 4));
+    const riverData = [];
+    rows.slice(0, 16).forEach((r, idx) => {
+      const tVal = idx + 1;
+      sFields.forEach((sf) => {
+        riverData.push([tVal, Math.max(1, Number(r[sf] ?? 0) || 0), resolveFieldLabel(sf, dc, opts)]);
+      });
+    });
+    option = {
+      color: colors,
+      tooltip: { trigger: "axis", axisPointer: { type: "line" }, ...tipStyle },
+      legend: { top: 2, textStyle: { color: pal.text, fontSize: 10 } },
+      singleAxis: {
+        top: 28, bottom: 24, left: 20, right: 20, type: "value",
+        axisLabel: { color: pal.muted, fontSize: 10, formatter: (v) => shortenAxisLabel(rows[Math.round(v) - 1]?.[xField] ?? v, 6) },
+        splitLine: { lineStyle: { color: pal.grid } },
+      },
+      series: [{
+        type: "themeRiver",
+        data: riverData,
+        label: { color: "#FFFFFF", fontSize: 10 },
+        emphasis: { itemStyle: { shadowBlur: 18, shadowColor: "rgba(0,0,0,0.5)" } },
+      }],
+    };
+  } else if (wtype === "ec_effect_scatter") {
+    const xNumF = dc.xNumField || numKeys[0] || yField;
+    const yNumF = dc.yNumField || numKeys[1] || yField;
+    const szF = dc.sizeField || numKeys[2] || yNumF;
+    const maxSz = Math.max(...rows.map((r) => Math.abs(Number(r[szF] ?? 10) || 10)), 1);
+    const pts = rows.slice(0, 16).map((r, idx) => ({
+      name: String(r[xField] ?? `点${idx + 1}`),
+      value: [Number(r[xNumF] ?? idx + 1) || (idx + 1), Number(r[yNumF] ?? 0) || 0, Number(r[szF] ?? 10) || 10],
+      itemStyle: { color: colors[idx % colors.length], shadowBlur: 14, shadowColor: colors[idx % colors.length] },
+    }));
+    option = {
+      tooltip: {
+        ...tipStyle,
+        formatter: (p) => `<b>${p.name}</b><br/>${resolveFieldLabel(xNumF, dc, opts)}: ${p.value[0]}<br/>${resolveFieldLabel(yNumF, dc, opts)}: ${p.value[1]}`,
+      },
+      grid: { left: 46, right: 20, top: 20, bottom: 30 },
+      xAxis: { type: "value", name: shortenAxisLabel(resolveFieldLabel(xNumF, dc, opts), 6), nameLocation: "middle", nameGap: 18, nameTextStyle: { color: pal.muted, fontSize: 10 }, axisLabel: { color: pal.muted, fontSize: 10 }, splitLine: { lineStyle: { color: pal.grid } } },
+      yAxis: { type: "value", name: shortenAxisLabel(resolveFieldLabel(yNumF, dc, opts), 6), nameTextStyle: { color: pal.muted, fontSize: 10 }, axisLabel: { color: pal.muted, fontSize: 10 }, splitLine: { lineStyle: { color: pal.grid } } },
+      series: [{
+        type: "effectScatter",
+        rippleEffect: { brushType: "stroke", scale: 3.4, period: 3.2 },
+        symbolSize: (val) => Math.max(10, Math.min(30, 10 + (Math.abs(val[2]) / maxSz) * 20)),
+        label: { show: true, position: "top", formatter: (p) => shortenAxisLabel(p.name, 5), color: pal.text, fontSize: 10 },
+        data: pts,
+      }],
+    };
+  } else if (wtype === "pie" || wtype === "funnel") {
+    const data = rows.slice(0, 12).map((r) => ({ name: shortenAxisLabel(r[xField], 8), value: Number(r[yField] ?? 0) || 0 }));
+    option = {
+      color: colors,
+      tooltip: { trigger: "item", ...tipStyle },
+      series: [{
+        type: wtype,
+        roseType: wtype === "pie" && st.rose ? "radius" : undefined,
+        radius: wtype === "pie" ? (st.rose ? ["18%", "78%"] : ["42%", "74%"]) : undefined,
+        itemStyle: { borderRadius: 6, borderColor: pal.isScifi ? "#071122" : "#FFFFFF", borderWidth: 2, shadowBlur: 12, shadowColor: "rgba(0,0,0,0.28)" },
+        data,
+        label: { color: pal.text, fontSize: 11 },
+      }],
+    };
+  } else if (wtype === "gauge") {
+    const vals = rows.map((r) => Number(r[yField] ?? 0)).filter((v) => !Number.isNaN(v));
+    const val = vals.length ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)) : 0;
+    const maxV = Number(st.max || 100);
+    option = {
+      series: [{
+        type: "gauge",
+        min: 0, max: maxV,
+        progress: { show: true, width: 12, roundCap: true, itemStyle: { color: gradV(colors[0]) } },
+        axisLine: { roundCap: true, lineStyle: { width: 12, color: [[1, pal.isScifi ? "rgba(148,163,184,0.16)" : "#E2E8F0"]] } },
+        pointer: { itemStyle: { color: colors[1] } },
+        axisTick: { show: false },
+        splitLine: { length: 8, lineStyle: { width: 1.5, color: pal.muted } },
+        axisLabel: { color: pal.muted, fontSize: 9, distance: 14 },
+        title: { color: pal.muted, fontSize: 11, offsetCenter: [0, "68%"] },
+        detail: { valueAnimation: true, color: pal.text, fontSize: 20, fontWeight: 800, formatter: `{value}${st.unit || "%"}`, offsetCenter: [0, "34%"] },
+        data: [{ value: val, name: resolveFieldLabel(yField, dc, opts) }],
+      }],
+    };
+  } else if (wtype === "radar") {
+    const items = rows.slice(0, 7);
+    const vals = items.map((r) => Number(r[yField] ?? 0) || 0);
+    const mx = Math.max(...vals, 100);
+    option = {
+      color: colors,
+      tooltip: { ...tipStyle },
+      radar: {
+        radius: "66%",
+        indicator: items.map((r) => ({ name: shortenAxisLabel(r[xField], 6), max: Math.ceil(mx * 1.15) })),
+        axisName: { color: pal.text, fontSize: 10 },
+        splitArea: { areaStyle: { color: pal.isScifi ? ["rgba(56,189,248,0.03)", "rgba(56,189,248,0.08)"] : ["rgba(15,23,42,0.02)", "rgba(15,23,42,0.05)"] } },
+        splitLine: { lineStyle: { color: pal.grid } },
+      },
+      series: [{
+        type: "radar",
+        data: [{ value: vals, name: resolveFieldLabel(yField, dc, opts), areaStyle: { color: `${colors[0]}44` }, lineStyle: { width: 2.5, shadowBlur: 10, shadowColor: colors[0] } }],
+      }],
+    };
+  } else {
+    const xData = rows.slice(0, 16).map((r) => shortenAxisLabel(r[xField], 6));
+    const isScatter = wtype === "scatter";
+    const series = yFields.map((yf, idx) => {
+      const stype = wtype === "combo" ? (idx === 0 ? "bar" : "line") : wtype;
+      return {
+        name: resolveFieldLabel(yf, dc, opts),
+        type: stype,
+        yAxisIndex: wtype === "combo" && idx > 0 ? 1 : 0,
+        smooth: stype === "line",
+        areaStyle: stype === "line" ? { color: gradV(colors[idx % colors.length]) } : undefined,
+        barMaxWidth: 24,
+        showBackground: stype === "bar",
+        backgroundStyle: stype === "bar" ? { color: "rgba(148,163,184,0.09)", borderRadius: [5, 5, 0, 0] } : undefined,
+        itemStyle: stype === "bar" ? { borderRadius: [5, 5, 0, 0], color: gradV(colors[idx % colors.length]) } : { color: colors[idx % colors.length] },
+        data: isScatter
+          ? rows.slice(0, 16).map((r) => [Number(r[xField] ?? 0) || 0, Number(r[yf] ?? 0) || 0])
+          : rows.slice(0, 16).map((r) => Number(r[yf] ?? 0) || 0),
+      };
+    });
+    option = {
+      color: colors,
+      tooltip: { trigger: isScatter ? "item" : "axis", ...tipStyle },
+      legend: yFields.length > 1 ? { top: 2, textStyle: { color: pal.text, fontSize: 10 } } : undefined,
+      grid: { left: 46, right: wtype === "combo" ? 44 : 16, top: yFields.length > 1 ? 28 : 16, bottom: 26 },
+      xAxis: isScatter ? { type: "value", axisLabel: { color: pal.muted, fontSize: 10 } } : { type: "category", data: xData, axisLabel: { color: pal.muted, fontSize: 10 } },
+      yAxis: wtype === "combo"
+        ? [
+          { type: "value", axisLabel: { color: pal.muted, fontSize: 10 }, splitLine: { lineStyle: { color: pal.grid } } },
+          { type: "value", axisLabel: { color: pal.muted, fontSize: 10 }, splitLine: { show: false } },
+        ]
+        : { type: "value", axisLabel: { color: pal.muted, fontSize: 10 }, splitLine: { lineStyle: { color: pal.grid } } },
+      series,
+    };
+  }
+
+  chart.setOption(option);
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      try { if (!chart.isDisposed()) chart.resize(); } catch { /* ignore */ }
+    });
+    ro.observe(host);
+  }
+  if (typeof opts.onClickItem === "function") {
+    chart.on("click", (params) => {
+      const idx = typeof params.dataIndex === "number" ? params.dataIndex : -1;
+      const rec = idx >= 0 ? rows[idx] : null;
+      opts.onClickItem({ field: xField, value: params.name, record: rec, widget });
+    });
+  }
+  return true;
+}
+
+/** 统一渲染入口：支持 20 种全离线 BI 公用组件 + 可选本地离线 ECharts 双引擎 + 跨模板对象 */
 export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
   const pal = readThemePalette(container);
   const code = (widget.dataConfig || {}).datasetCode || "";
   const rows = (datasetsMap[code] && datasetsMap[code].rows) || [];
+
+  if (_tryRenderWithLocalECharts(container, widget, rows, pal, opts)) return;
 
   switch (widget.type) {
     case "title": return renderTitleWidget(container, widget);

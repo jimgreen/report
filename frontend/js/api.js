@@ -396,6 +396,35 @@ export const api = {
   diagnostics: () => request("/api/system/diagnostics"),
   authMe: () => request("/api/auth/me"),
   login: (username, password) => request("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  logout: () => request("/api/auth/logout", { method: "POST" }),
+  refreshToken: () => request("/api/auth/refresh", { method: "POST" }),
+  issueEmbedTicket: (data) => request("/api/auth/embed-ticket", { method: "POST", body: JSON.stringify(data || {}) }),
+  exchangeEmbedTicket: (ticket) => request("/api/auth/embed-ticket/exchange", { method: "POST", body: JSON.stringify({ ticket }) }),
+  getSecurityStatus: () => request("/api/security/status"),
+  listAcls: (resourceType = "", resourceId = 0) => {
+    const qs = new URLSearchParams();
+    if (resourceType) qs.set("resource_type", resourceType);
+    if (resourceId) qs.set("resource_id", String(resourceId));
+    return request(`/api/security/acls${qs.toString() ? `?${qs}` : ""}`);
+  },
+  createAcl: (data) => request("/api/security/acls", { method: "POST", body: JSON.stringify(data) }),
+  deleteAcl: (id) => request(`/api/security/acls/${id}`, { method: "DELETE" }),
+  listRlsRules: (datasetCode = "") =>
+    request(`/api/security/rls${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`),
+  createRlsRule: (data) => request("/api/security/rls", { method: "POST", body: JSON.stringify(data) }),
+  deleteRlsRule: (id) => request(`/api/security/rls/${id}`, { method: "DELETE" }),
+  chat2bi: (question, datasetCode = null, limit = 500) =>
+    request("/api/ai/chat2bi", { method: "POST", body: JSON.stringify({ question, dataset_code: datasetCode || null, limit }) }),
+  pinChat2bi: (data) =>
+    request("/api/ai/chat2bi/pin", { method: "POST", body: JSON.stringify(data) }),
+  getAiConfig: () => request("/api/ai/config"),
+  saveAiConfig: (data) => request("/api/ai/config", { method: "PUT", body: JSON.stringify(data) }),
+  testAiConfig: (data = null) => request("/api/ai/config/test", { method: "POST", body: data ? JSON.stringify(data) : undefined }),
+  aiFromScreenshot: (data) => request("/api/ai/from-screenshot", { method: "POST", body: JSON.stringify(data) }),
+  aiRefine: (data) => request("/api/ai/refine", { method: "POST", body: JSON.stringify(data) }),
+  aiAutoTable: (data) => request("/api/ai/auto-table", { method: "POST", body: JSON.stringify(data) }),
+  aiDocAnalyze: (data) => request("/api/ai/doc-analyze", { method: "POST", body: JSON.stringify(data) }),
+  aiCopilot: (data) => request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) }),
   listUsers: () => request("/api/users"),
   createUser: (data) => request("/api/users", { method: "POST", body: JSON.stringify(data) }),
   deleteUser: (id) => request(`/api/users/${id}`, { method: "DELETE" }),

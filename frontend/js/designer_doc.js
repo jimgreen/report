@@ -6473,6 +6473,16 @@ export class DocDesigner {
       blk = { id, type: "paragraph", align: "left", text: "" };
     } else if (spec.type === "callout") {
       blk = { id, type: "callout", text: "核心结论：累计营收 ¥#{kpi_monthly.sum(revenue)}。" };
+    } else if (spec.type === "ai_analysis") {
+      blk = {
+        id,
+        type: "ai_analysis",
+        title: "AI 智能分析与决策建议",
+        style: "executive",
+        datasetCode: "",
+        prompt: "结合上文全部指标与明细表格，提炼核心运行亮点、指出存在异常或预警的条目，并给出 3 条可落地的下阶段优化建议。",
+        previewText: "",
+      };
     } else if (spec.type === "kpi") {
       blk = {
         id, type: "kpi",
@@ -7403,6 +7413,19 @@ export class DocDesigner {
                 </button>`).join("") || "<div>—</div>"}
             </div>
           </div>`;
+        } else if (blk.type === "ai_analysis") {
+          const aiTitle = esc(blk.title || "AI 智能分析与决策建议");
+          const aiBody = blk.previewText
+            ? esc(blk.previewText).replace(/\n/g, "<br/>")
+            : `<span style="color:#6366F1;">[AI 插件 · 导出或预览时将结合全文数据按提示词自动生成]</span><br/>提示词：${esc(blk.prompt || "—")}`;
+          inner = `
+            <div style="background:linear-gradient(135deg,#EEF2FF,#F5F3FF);border:1px solid #C7D2FE;border-left:4px solid #4F46E5;border-radius:6px;padding:10px 12px;color:#1E1B4B;">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;">
+                <strong style="font-size:13px;color:#4338CA;">✦ ${aiTitle}</strong>
+                <span class="mono" style="font-size:10px;padding:1px 6px;border-radius:10px;background:#E0E7FF;color:#3730A3;">AI 插件 · ${esc(blk.style || "executive")}</span>
+              </div>
+              <div style="font-size:12.5px;line-height:1.65;">${aiBody}</div>
+            </div>`;
         } else if (blk.type === "kpi") {
           const liveItems = this.liveDataPreview ? this._liveKpiMap?.get(blk.id) : null;
           const onLight = !this._isDarkDocPaper();
@@ -10782,6 +10805,17 @@ export class DocDesigner {
           <button class="btn btn-xs" data-ins="#{_now}">+时间</button>
           <button class="btn btn-xs" data-ins="=RMBUPPER(#{kpi_monthly.sum(revenue)})">+大写</button>
         </div>`;
+    } else if (blk.type === "ai_analysis") {
+      body = `
+        <div class="prop-row"><label>分析标题</label><input class="ctrl-input" id="dpTitle" value="${esc(blk.title || "AI 智能分析与决策建议")}" /></div>
+        <div class="prop-row"><label>分析风格</label><select class="ctrl-select" id="dpAiStyle">
+          <option value="executive" ${blk.style === "executive" ? "selected" : ""}>精炼管理结论</option>
+          <option value="diagnostic" ${blk.style === "diagnostic" ? "selected" : ""}>异常诊断排查</option>
+          <option value="action" ${blk.style === "action" ? "selected" : ""}>行动建议清单</option>
+        </select></div>
+        <div class="prop-row"><label>附加数据集</label><select class="ctrl-select" id="dpDs">${dsOpts}</select></div>
+        <div class="prop-row"><label>预设提示词</label><textarea class="ctrl-input" id="dpAiPrompt" rows="4" style="height:auto;">${esc(blk.prompt || "")}</textarea></div>
+        <div class="toolbar-inline"><button type="button" class="btn btn-xs btn-primary" id="btnDpRunAiDoc">✦ 立即试跑分析</button></div>`;
     } else if (blk.type === "kpi") {
       const itemsHtml = (blk.items || [])
         .map(
@@ -11138,6 +11172,24 @@ export class DocDesigner {
     bindVal("dpFontSize", (v) => (blk.fontSize = Number(v) || 30));
     bindVal("dpNoteMarker", (v) => (blk.marker = v));
     bindVal("dpMathExpr", (v) => (blk.expr = v));
+    bindVal("dpAiStyle", (v) => (blk.style = v));
+    bindVal("dpAiPrompt", (v) => (blk.prompt = v));
+    box.querySelector("#btnDpRunAiDoc")?.addEventListener("click", async () => {
+      try {
+        const res = await api.aiDocAnalyze({
+          prompt: blk.prompt || "",
+          title: blk.title || "AI 智能分析与决策建议",
+          style: blk.style || "executive",
+          document_id: this.doc?.id || null,
+          dataset_code: blk.datasetCode || "",
+        });
+        blk.previewText = res.text || "";
+        this.renderStage();
+        showToast(`AI 分析已生成（${res.mode}）`, "ok");
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    });
     bindVal("dpMathLabel", (v) => (blk.label = v));
     bindVal("dpCodeLang", (v) => (blk.lang = v));
     bindVal("dpCodeSrc", (v) => (blk.code = v));

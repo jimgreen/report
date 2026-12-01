@@ -34,6 +34,19 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "status", labelKey: "bi.w.status", fallback: "状态指示灯", w: 320, h: 120, height: 130, needsData: true },
   { type: "combo", labelKey: "bi.w.combo", fallback: "柱折双轴图", w: 460, h: 270, height: 230, needsData: true },
   { type: "carousel_card", labelKey: "bi.w.carouselCard", fallback: "轮播指标卡", w: 340, h: 200, height: 180, needsData: true },
+  // 12 种离线 Apache ECharts 炫酷高阶可视化控件
+  { type: "ec_sankey", labelKey: "bi.w.ecSankey", fallback: "桑基流向图", w: 460, h: 280, height: 240, needsData: true },
+  { type: "ec_sunburst", labelKey: "bi.w.ecSunburst", fallback: "旭日钻取图", w: 360, h: 280, height: 240, needsData: true },
+  { type: "ec_treemap", labelKey: "bi.w.ecTreemap", fallback: "矩形树图", w: 440, h: 270, height: 230, needsData: true },
+  { type: "ec_heatmap", labelKey: "bi.w.ecHeatmap", fallback: "热力矩阵图", w: 480, h: 270, height: 230, needsData: true },
+  { type: "ec_graph", labelKey: "bi.w.ecGraph", fallback: "关系拓扑图", w: 460, h: 290, height: 250, needsData: true },
+  { type: "ec_polar", labelKey: "bi.w.ecPolar", fallback: "极坐标玫瑰", w: 360, h: 280, height: 240, needsData: true },
+  { type: "ec_boxplot", labelKey: "bi.w.ecBoxplot", fallback: "盒须分位图", w: 440, h: 270, height: 230, needsData: true },
+  { type: "ec_candlestick", labelKey: "bi.w.ecCandlestick", fallback: "波动区间K线", w: 460, h: 270, height: 230, needsData: true },
+  { type: "ec_pictorial", labelKey: "bi.w.ecPictorial", fallback: "象形电池柱", w: 440, h: 260, height: 220, needsData: true },
+  { type: "ec_parallel", labelKey: "bi.w.ecParallel", fallback: "平行多维图", w: 500, h: 270, height: 230, needsData: true },
+  { type: "ec_themeriver", labelKey: "bi.w.ecThemeRiver", fallback: "主题河流图", w: 500, h: 270, height: 230, needsData: true },
+  { type: "ec_effect_scatter", labelKey: "bi.w.ecEffectScatter", fallback: "涟漪气泡图", w: 460, h: 280, height: 240, needsData: true },
 ];
 
 const WIDGET_META_MAP = new Map(UNIVERSAL_WIDGET_LIBRARY.map((m) => [m.type, m]));

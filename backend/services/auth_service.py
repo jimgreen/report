@@ -1,24 +1,79 @@
-"""轻量级可选 RBAC 安全鉴权、多租户上下文、生产只读模式与分享链接密码哈希服务（纯标准库实现）。"""
+"""轻量级企业安全鉴权服务（纯标准库实现）：
+- V2 带过期时间与服务端吊销的 HMAC 会话令牌（兼容旧 3/4 段令牌）
+- 登录失败滑动窗口防爆破限流
+- 数据源敏感凭据静态认证加密（enc:v1:）与 API 脱敏
+- 资源级访问控制（ACL）与数据集行级权限（RLS）
+- 一次性短效嵌入免登票据（Embed Ticket）
+"""
 
 from __future__ import annotations
 
+import base64
+from collections import deque
 from contextvars import ContextVar, Token
 import hashlib
 import hmac
+import json
 import os
 import secrets
+import threading
+import time
 from typing import Any
 
 from backend.db import get_meta_conn, now_iso
 
-# 进程级签名密钥（支持通过环境变量 REPORT_SECRET 持久化）
-_SECRET = (os.environ.get("REPORT_SECRET") or "report-local-secret-v3").encode("utf-8")
+_DEFAULT_SECRET = "report-local-secret-v3"
+_ENC_PREFIX = "enc:v1:"
+_MASK_VALUE = "******"
+_SENSITIVE_KEY_WORDS = (
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "access_key",
+    "accesskey",
+    "private_key",
+    "privatekey",
+    "authorization",
+)
 
-# 每请求上下文（供 SQL 系统变量 :sys_user/:sys_role/:sys_tenant/:sys_lang 与多租户隔离读取）
+# 登录失败滑动窗口防爆破记录
+_LOGIN_FAIL_LOCK = threading.Lock()
+_LOGIN_FAIL_LOG: dict[str, deque[float]] = {}
+
+# 每请求上下文（供 SQL 系统变量 :sys_user/:sys_role/:sys_tenant/:sys_lang、多租户隔离与 ACL/RLS 读取）
 CURRENT_USER_CTX: ContextVar[dict[str, str]] = ContextVar(
     "report_current_user_ctx",
     default={"username": "anonymous", "role": "viewer", "tenant_id": "default", "lang": "zh-CN"},
 )
+
+
+def _get_secret() -> bytes:
+    """动态读取签名与加密密钥（支持运行时环境变量覆盖）。"""
+    return (os.environ.get("REPORT_SECRET") or _DEFAULT_SECRET).encode("utf-8")
+
+
+def get_secret_security_status() -> dict[str, Any]:
+    """返回当前密钥安全态势，供系统诊断与生产模式合规提醒。"""
+    configured = bool((os.environ.get("REPORT_SECRET") or "").strip())
+    is_weak = not configured or (os.environ.get("REPORT_SECRET") or "").strip() == _DEFAULT_SECRET
+    return {
+        "custom_secret_configured": configured,
+        "using_default_secret": is_weak,
+        "runtime_mode": get_runtime_mode(),
+        "saas_mode": get_saas_mode(),
+        "token_ttl_sec": get_token_ttl_sec(),
+    }
+
+
+def get_token_ttl_sec() -> int:
+    """返回会话令牌有效期（秒），默认 24 小时。"""
+    try:
+        return max(60, int(os.environ.get("REPORT_TOKEN_TTL_SEC") or "86400"))
+    except ValueError:
+        return 86400
 
 
 def get_current_user_ctx() -> dict[str, str]:
@@ -66,30 +121,479 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(dk, expected)
 
 
-def sign_session(username: str, role: str, tenant_id: str = "default") -> str:
-    """签发无状态轻量化会话令牌（含租户标识，兼容旧 3 段令牌校验）。"""
+# ======================== 1. 数据源凭据静态认证加密与脱敏 ========================
+
+
+def _is_sensitive_key(key: str) -> bool:
+    low = str(key or "").strip().lower()
+    return any(w in low for w in _SENSITIVE_KEY_WORDS)
+
+
+def _derive_enc_keys(nonce: bytes) -> tuple[bytes, bytes]:
+    """从主密钥与随机盐派生加密流密钥与 MAC 认证密钥。"""
+    secret = _get_secret()
+    enc_key = hashlib.sha256(secret + b"|enc|" + nonce).digest()
+    mac_key = hashlib.sha256(secret + b"|mac|" + nonce).digest()
+    return enc_key, mac_key
+
+
+def _xor_keystream(data: bytes, enc_key: bytes, nonce: bytes) -> bytes:
+    """基于 SHA-256 CTR 模式生成密钥流并异或加/解密。"""
+    out = bytearray(len(data))
+    counter = 0
+    pos = 0
+    while pos < len(data):
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+        n = min(len(block), len(data) - pos)
+        for i in range(n):
+            out[pos + i] = data[pos + i] ^ block[i]
+        pos += n
+        counter += 1
+    return bytes(out)
+
+
+def encrypt_secret_value(plaintext: str) -> str:
+    """使用纯标准库 Encrypt-then-MAC 方案加密敏感明文，返回 enc:v1: 前缀密文。"""
+    s = str(plaintext)
+    if not s or s.startswith(_ENC_PREFIX):
+        return s
+    # 允许 ${ENV_VAR} 占位符保持明文以便运行时解析环境变量
+    if s.startswith("${") and s.endswith("}"):
+        return s
+    nonce = secrets.token_bytes(16)
+    enc_key, mac_key = _derive_enc_keys(nonce)
+    ct = _xor_keystream(s.encode("utf-8"), enc_key, nonce)
+    mac = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()[:16]
+    blob = base64.urlsafe_b64encode(nonce + ct + mac).decode("ascii")
+    return f"{_ENC_PREFIX}{blob}"
+
+
+def decrypt_secret_value(value: str) -> str:
+    """透明解密 enc:v1: 密文；非密文或校验失败时安全回退原值。"""
+    if not isinstance(value, str) or not value.startswith(_ENC_PREFIX):
+        return value
+    raw_b64 = value[len(_ENC_PREFIX) :]
+    try:
+        raw = base64.urlsafe_b64decode(raw_b64.encode("ascii"))
+        if len(raw) < 32:
+            return value
+        nonce, ct, mac = raw[:16], raw[16:-16], raw[-16:]
+        enc_key, mac_key = _derive_enc_keys(nonce)
+        expected_mac = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(mac, expected_mac):
+            return value
+        return _xor_keystream(ct, enc_key, nonce).decode("utf-8")
+    except Exception:
+        return value
+
+
+def encrypt_sensitive_config(cfg: Any, prev_cfg: Any = None) -> Any:
+    """递归加密数据源配置字典中的敏感字段；若传入脱敏占位符 ****** 则保留原密文。"""
+    if isinstance(cfg, dict):
+        prev_d = prev_cfg if isinstance(prev_cfg, dict) else {}
+        out: dict[str, Any] = {}
+        for k, v in cfg.items():
+            if _is_sensitive_key(k) and isinstance(v, str):
+                if v == _MASK_VALUE and isinstance(prev_d.get(k), str):
+                    out[k] = prev_d[k]
+                else:
+                    out[k] = encrypt_secret_value(v) if v else ""
+            else:
+                out[k] = encrypt_sensitive_config(v, prev_d.get(k))
+        return out
+    if isinstance(cfg, list):
+        return [encrypt_sensitive_config(x) for x in cfg]
+    return cfg
+
+
+def decrypt_sensitive_config(cfg: Any) -> Any:
+    """递归透明解密配置中的 enc:v1: 敏感密文。"""
+    if isinstance(cfg, str):
+        return decrypt_secret_value(cfg) if cfg.startswith(_ENC_PREFIX) else cfg
+    if isinstance(cfg, dict):
+        return {k: decrypt_sensitive_config(v) for k, v in cfg.items()}
+    if isinstance(cfg, list):
+        return [decrypt_sensitive_config(x) for x in cfg]
+    return cfg
+
+
+def mask_sensitive_config(cfg: Any) -> Any:
+    """返回前端前自动脱敏配置中的敏感凭据字段，防止密文/明文外泄。"""
+    if isinstance(cfg, dict):
+        out: dict[str, Any] = {}
+        for k, v in cfg.items():
+            if _is_sensitive_key(k) and isinstance(v, str) and v.strip():
+                if v.startswith("${") and v.endswith("}"):
+                    out[k] = v
+                else:
+                    out[k] = _MASK_VALUE
+            else:
+                out[k] = mask_sensitive_config(v)
+        return out
+    if isinstance(cfg, list):
+        return [mask_sensitive_config(x) for x in cfg]
+    return cfg
+
+
+# ======================== 2. V2 会话令牌（过期 + 吊销）与登录限流 ========================
+
+
+def _is_token_revoked(jti: str) -> bool:
+    if not jti:
+        return False
+    try:
+        with get_meta_conn() as conn:
+            row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
+def sign_session(
+    username: str,
+    role: str,
+    tenant_id: str = "default",
+    ttl_sec: int | None = None,
+) -> str:
+    """签发 V2 会话令牌（含过期时间戳 exp 与唯一 jti，支持服务端主动吊销）。"""
     tid = str(tenant_id or "default").strip() or "default"
-    payload = f"{username}:{role}:{tid}"
-    sig = hmac.new(_SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    ttl = get_token_ttl_sec() if ttl_sec is None else max(1, int(ttl_sec))
+    exp = int(time.time()) + ttl
+    jti = secrets.token_hex(8)
+    payload = f"{username}:{role}:{tid}:{exp}:{jti}"
+    sig = hmac.new(_get_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
     return f"{payload}:{sig}"
 
 
-def verify_session(token: str | None) -> dict[str, str] | None:
+def verify_session(token: str | None) -> dict[str, Any] | None:
+    """校验会话令牌（支持 V2 6 段令牌并向后兼容历史 3/4 段令牌）。"""
     if not token:
         return None
     parts = token.split(":")
+    secret = _get_secret()
+    if len(parts) == 6:
+        username, role, tenant_id, exp_s, jti, sig = parts
+        payload = f"{username}:{role}:{tenant_id}:{exp_s}:{jti}"
+        expected = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+        if not hmac.compare_digest(sig, expected):
+            return None
+        try:
+            exp = int(exp_s)
+        except ValueError:
+            return None
+        if exp < int(time.time()):
+            return None
+        if _is_token_revoked(jti):
+            return None
+        return {
+            "username": username,
+            "role": role,
+            "tenant_id": tenant_id,
+            "exp": exp,
+            "jti": jti,
+        }
     if len(parts) == 4:
         username, role, tenant_id, sig = parts
-        expected = hmac.new(_SECRET, f"{username}:{role}:{tenant_id}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+        expected = hmac.new(secret, f"{username}:{role}:{tenant_id}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
         if hmac.compare_digest(sig, expected):
             return {"username": username, "role": role, "tenant_id": tenant_id}
         return None
     if len(parts) == 3:
         username, role, sig = parts
-        expected = hmac.new(_SECRET, f"{username}:{role}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+        expected = hmac.new(secret, f"{username}:{role}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
         if hmac.compare_digest(sig, expected):
             return {"username": username, "role": role, "tenant_id": "default"}
     return None
+
+
+def revoke_session(token: str | None) -> bool:
+    """将 V2 会话令牌加入服务端吊销表，登出或踢人后立即失效。"""
+    sess = verify_session(token)
+    if not sess:
+        return False
+    jti = str(sess.get("jti") or "")
+    if not jti:
+        return False
+    now_ts = int(time.time())
+    with get_meta_conn() as conn:
+        conn.execute("DELETE FROM revoked_tokens WHERE expires_at > 0 AND expires_at < ?", (now_ts,))
+        conn.execute(
+            "INSERT OR REPLACE INTO revoked_tokens (jti, username, expires_at, revoked_at) VALUES (?, ?, ?, ?)",
+            (jti, sess["username"], int(sess.get("exp") or now_ts + 3600), now_iso()),
+        )
+    return True
+
+
+def check_login_rate_limit(key: str) -> tuple[bool, int]:
+    """检查登录失败滑动窗口限流，返回 (是否允许, 剩余冷却秒数)。"""
+    try:
+        max_attempts = max(3, int(os.environ.get("REPORT_LOGIN_MAX_ATTEMPTS") or "10"))
+        window_sec = max(10, int(os.environ.get("REPORT_LOGIN_WINDOW_SEC") or "300"))
+    except ValueError:
+        max_attempts, window_sec = 10, 300
+    now_ts = time.time()
+    with _LOGIN_FAIL_LOCK:
+        dq = _LOGIN_FAIL_LOG.get(key)
+        if not dq:
+            return True, 0
+        while dq and now_ts - dq[0] > window_sec:
+            dq.popleft()
+        if len(dq) >= max_attempts:
+            retry_after = max(1, int(window_sec - (now_ts - dq[0])))
+            return False, retry_after
+        return True, 0
+
+
+def record_login_failure(key: str) -> None:
+    """记录一次登录失败时间戳。"""
+    now_ts = time.time()
+    with _LOGIN_FAIL_LOCK:
+        dq = _LOGIN_FAIL_LOG.setdefault(key, deque(maxlen=64))
+        dq.append(now_ts)
+
+
+def clear_login_failures(key: str) -> None:
+    """登录成功后清空该账号/IP 的失败计数。"""
+    with _LOGIN_FAIL_LOCK:
+        _LOGIN_FAIL_LOG.pop(key, None)
+
+
+# ======================== 3. 资源级 ACL 与数据集行级权限（RLS） ========================
+
+_PERM_RANK = {"deny": -1, "view": 1, "export": 2, "edit": 3}
+
+
+def check_resource_acl(
+    resource_type: str,
+    resource_id: int,
+    required: str = "view",
+    user_ctx: dict[str, Any] | None = None,
+) -> bool:
+    """校验资源级 ACL：未配置规则时默认放行，admin 豁免，显式 deny 优先拒绝。"""
+    ctx = user_ctx or get_current_user_ctx()
+    if str(ctx.get("role") or "") == "admin":
+        return True
+    try:
+        with get_meta_conn() as conn:
+            rules = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT principal_type, principal_id, permission FROM resource_acls WHERE resource_type = ? AND resource_id = ?",
+                    (resource_type, int(resource_id)),
+                ).fetchall()
+            ]
+    except Exception:
+        return True
+    if not rules:
+        return True
+
+    uname = str(ctx.get("username") or "anonymous")
+    role = str(ctx.get("role") or "viewer")
+    tenant = str(ctx.get("tenant_id") or "default")
+    req_rank = _PERM_RANK.get(required, 1)
+
+    matched_ranks: list[int] = []
+    for r in rules:
+        pt = str(r.get("principal_type") or "").lower()
+        pid = str(r.get("principal_id") or "")
+        hit = (
+            (pt == "user" and pid == uname)
+            or (pt == "role" and (pid == role or pid == "*"))
+            or (pt == "tenant" and pid == tenant)
+        )
+        if not hit:
+            continue
+        perm = str(r.get("permission") or "view").lower()
+        if perm == "deny":
+            return False
+        matched_ranks.append(_PERM_RANK.get(perm, 0))
+
+    if not matched_ranks:
+        return False
+    return max(matched_ranks) >= req_rank
+
+
+def has_dataset_rls_rules(dataset_code: str) -> bool:
+    """判断指定数据集是否配置了启用的行级权限（RLS）规则。"""
+    if not dataset_code:
+        return False
+    try:
+        with get_meta_conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM dataset_rls_rules WHERE dataset_code = ? AND enabled = 1 LIMIT 1",
+                (dataset_code,),
+            ).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
+def _resolve_rls_value(expr: str, ctx: dict[str, Any]) -> str:
+    s = str(expr or "").strip()
+    repls = {
+        ":sys_user": str(ctx.get("username") or "anonymous"),
+        ":sys_role": str(ctx.get("role") or "viewer"),
+        ":sys_tenant": str(ctx.get("tenant_id") or "default"),
+        ":sys_lang": str(ctx.get("lang") or "zh-CN"),
+    }
+    for k, v in repls.items():
+        if k in s:
+            s = s.replace(k, v)
+    return s
+
+
+def apply_dataset_rls_rows(
+    dataset_code: str,
+    rows: list[dict[str, Any]],
+    user_ctx: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """对查询结果集应用数据集行级权限（RLS）过滤，admin 角色自动豁免。"""
+    if not dataset_code or not rows:
+        return rows
+    ctx = user_ctx or get_current_user_ctx()
+    role = str(ctx.get("role") or "viewer")
+    if role == "admin":
+        return rows
+    try:
+        with get_meta_conn() as conn:
+            rules = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT role_match, field_name, operator, value_expr FROM dataset_rls_rules WHERE dataset_code = ? AND enabled = 1 ORDER BY id",
+                    (dataset_code,),
+                ).fetchall()
+            ]
+    except Exception:
+        return rows
+    if not rules:
+        return rows
+
+    active_rules = [
+        r for r in rules
+        if str(r.get("role_match") or "*").strip() in ("*", role)
+        or role in {x.strip() for x in str(r.get("role_match") or "").split(",") if x.strip()}
+    ]
+    if not active_rules:
+        return rows
+
+    filtered: list[dict[str, Any]] = []
+    for row in rows:
+        ok = True
+        for rule in active_rules:
+            fld = str(rule.get("field_name") or "").strip()
+            if not fld or fld not in row:
+                continue
+            op = str(rule.get("operator") or "=").strip().lower()
+            target = _resolve_rls_value(str(rule.get("value_expr") or ""), ctx)
+            cell_s = "" if row.get(fld) is None else str(row.get(fld)).strip()
+            if op in ("=", "==", "eq"):
+                if cell_s != target:
+                    ok = False
+            elif op in ("!=", "<>", "ne"):
+                if cell_s == target:
+                    ok = False
+            elif op == "in":
+                vals = {x.strip() for x in target.split(",") if x.strip()}
+                if cell_s not in vals:
+                    ok = False
+            elif op == "not_in":
+                vals = {x.strip() for x in target.split(",") if x.strip()}
+                if cell_s in vals:
+                    ok = False
+            elif op == "contains":
+                if target not in cell_s:
+                    ok = False
+            elif op == "startswith":
+                if not cell_s.startswith(target):
+                    ok = False
+            if not ok:
+                break
+        if ok:
+            filtered.append(row)
+    return filtered
+
+
+# ======================== 4. 一次性短效嵌入免登票据（Embed Ticket） ========================
+
+
+def issue_embed_ticket(
+    username: str,
+    role: str,
+    tenant_id: str = "default",
+    *,
+    target_type: str = "",
+    target_id: int = 0,
+    params: dict[str, Any] | None = None,
+    ttl_sec: int = 300,
+    max_uses: int = 1,
+) -> dict[str, Any]:
+    """签发短期、限定次数与目标资源的嵌入免登票据，避免前端 URL 暴露长期 Token。"""
+    ticket = f"tkt_{secrets.token_urlsafe(24)}"
+    now_ts = int(time.time())
+    exp = now_ts + max(30, min(int(ttl_sec), 86400))
+    uses = max(1, min(int(max_uses), 100))
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        conn.execute("DELETE FROM embed_tickets WHERE expires_at < ?", (now_ts,))
+        conn.execute(
+            """
+            INSERT INTO embed_tickets (
+                ticket, username, role, tenant_id, target_type, target_id,
+                params_json, expires_at, max_uses, used_count, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                ticket,
+                username,
+                role,
+                tenant_id or "default",
+                target_type or "",
+                int(target_id or 0),
+                json.dumps(params or {}, ensure_ascii=False),
+                exp,
+                uses,
+                ts,
+            ),
+        )
+    return {
+        "ticket": ticket,
+        "expires_at": exp,
+        "ttl_sec": exp - now_ts,
+        "max_uses": uses,
+        "target_type": target_type,
+        "target_id": int(target_id or 0),
+    }
+
+
+def consume_embed_ticket(ticket: str, *, peek_only: bool = False) -> dict[str, Any] | None:
+    """核销嵌入免登票据并返回短期会话信息与签发的新短期 Token。"""
+    t = str(ticket or "").strip()
+    if not t:
+        return None
+    now_ts = int(time.time())
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM embed_tickets WHERE ticket = ?", (t,)).fetchone()
+        if not row:
+            return None
+        if int(row["expires_at"]) < now_ts or int(row["used_count"]) >= int(row["max_uses"]):
+            return None
+        if not peek_only:
+            conn.execute("UPDATE embed_tickets SET used_count = used_count + 1 WHERE ticket = ?", (t,))
+    remain = max(60, int(row["expires_at"]) - now_ts)
+    sess_token = sign_session(row["username"], row["role"], row["tenant_id"] or "default", ttl_sec=remain)
+    return {
+        "username": row["username"],
+        "role": row["role"],
+        "tenant_id": row["tenant_id"] or "default",
+        "target_type": row["target_type"],
+        "target_id": int(row["target_id"] or 0),
+        "params": json.loads(row["params_json"] or "{}"),
+        "expires_at": int(row["expires_at"]),
+        "token": sess_token,
+    }
+
+
+# ======================== 5. 运行模式与本地用户认证 ========================
 
 
 def get_runtime_mode() -> str:

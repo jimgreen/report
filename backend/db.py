@@ -47,6 +47,11 @@ def get_energy_db_path() -> Path:
     return get_data_dir() / "energy_demo.db"
 
 
+def get_industry_db_path() -> Path:
+    """获取独立的多行业综合示范业务数据库路径（交通/通信/体育/娱乐/医院/建筑/教育）。"""
+    return get_data_dir() / "industry_demo.db"
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -301,6 +306,57 @@ def init_meta_db() -> None:
                 description TEXT NOT NULL DEFAULT '',
                 sort_order INTEGER NOT NULL DEFAULT 100,
                 created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS revoked_tokens (
+                jti TEXT PRIMARY KEY,
+                username TEXT NOT NULL DEFAULT '',
+                expires_at INTEGER NOT NULL DEFAULT 0,
+                revoked_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS resource_acls (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                resource_type TEXT NOT NULL,
+                resource_id INTEGER NOT NULL,
+                principal_type TEXT NOT NULL,
+                principal_id TEXT NOT NULL,
+                permission TEXT NOT NULL DEFAULT 'view',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_resource_acls_res ON resource_acls(resource_type, resource_id);
+
+            CREATE TABLE IF NOT EXISTS dataset_rls_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dataset_code TEXT NOT NULL,
+                role_match TEXT NOT NULL DEFAULT '*',
+                field_name TEXT NOT NULL,
+                operator TEXT NOT NULL DEFAULT '=',
+                value_expr TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                description TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_dataset_rls_code ON dataset_rls_rules(dataset_code);
+
+            CREATE TABLE IF NOT EXISTS embed_tickets (
+                ticket TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                role TEXT NOT NULL,
+                tenant_id TEXT NOT NULL DEFAULT 'default',
+                target_type TEXT NOT NULL DEFAULT '',
+                target_id INTEGER NOT NULL DEFAULT 0,
+                params_json TEXT NOT NULL DEFAULT '{}',
+                expires_at INTEGER NOT NULL,
+                max_uses INTEGER NOT NULL DEFAULT 1,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS system_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             );
             """

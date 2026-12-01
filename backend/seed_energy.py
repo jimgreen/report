@@ -17,7 +17,7 @@ from typing import Any
 
 from backend.db import get_energy_db_path
 
-SEED_VER = "v6_54_desensitized_all"
+SEED_VER = "v7_54_ai_mobile"
 
 
 def _w(
@@ -114,6 +114,7 @@ def _scifi_dash(pages: list[tuple[str, list[dict[str, Any]]]], palette: str = "p
             "gridSize": 10,
             "refreshSec": 0,
             "carouselSec": 15 if len(pg_objs) > 1 else 0,
+            "mobileResponsive": True,
         },
         "pages": pg_objs,
         "widgets": pg_objs[0]["widgets"],
@@ -150,14 +151,23 @@ def _prod_doc(
         {"id": "e_h2_5", "type": "heading", "level": 2, "align": "left", "text": f"{sec_idx}、运行综合评述与下阶段优化措施"},
         {"id": "e_end", "type": "paragraph", "align": "left", "text": conclusion},
         {"id": "e_act", "type": "callout", "text": actions},
-        {"id": "e_qr", "type": "barcode", "codeType": "qrcode", "text": f"Report://energy/{doc_no}"},
+        {
+            "id": "e_ai",
+            "type": "ai_analysis",
+            "title": f"AI 智能诊断与辅助决策（{header[:16]}）",
+            "style": "executive",
+            "datasetCode": str(tbl1.get("datasetCode") or ""),
+            "prompt": f"请结合《{title}》上文全部核心指标与明细台账，提炼当前运行亮点、精准指出预警或异常条目，并给出 3 条面向「{dept}」的可落地优化建议。",
+        },
+        {"id": "e_qr", "type": "barcode", "codeType": "qrcode", "text": f"Report://doc/{doc_no}"},
         {"id": "e_sign", "type": "signature", "left": f"编制部门：{dept}", "center": "审核签字：___________", "right": "签发日期：#{_today}"},
     ])
     return {
         "seedVersion": SEED_VER,
         "mode": "blocks", "templateFile": "", "templateName": "",
         "templatePlaceholders": [], "templateBindings": {},
-        "page": {"paper": "A4", "orientation": "portrait", "marginMm": 18, "headerText": header, "footerText": "第 &P 页 / 共 &N 页 · Report 能源生产分析归档", "watermarkText": ""},
+        "mobileConfig": {"enabled": True, "autoReflow": True, "stickyTableHeader": True},
+        "page": {"paper": "A4", "orientation": "portrait", "marginMm": 18, "headerText": header, "footerText": "第 &P 页 / 共 &N 页 · Report 行业生产分析归档", "watermarkText": ""},
         "blocks": blocks,
     }
 

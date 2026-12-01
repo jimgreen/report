@@ -35,10 +35,15 @@ from backend.db import (
 )
 from backend.services.auth_service import (
     authenticate_user,
+    check_login_rate_limit,
+    clear_login_failures,
+    encrypt_sensitive_config,
     get_current_user_ctx,
     get_runtime_mode,
     get_saas_mode,
     hash_password,
+    mask_sensitive_config,
+    record_login_failure,
     verify_password,
     verify_session,
 )
@@ -781,9 +786,10 @@ class UserCreatePayload(BaseModel):
 
 
 def _serialize_datasource(row: sqlite3.Row) -> dict[str, Any]:
+    raw_cfg = json.loads(row["config_json"] or "{}")
     return {
         "id": row["id"], "name": row["name"], "type": row["type"],
-        "config": json.loads(row["config_json"] or "{}"), "description": row["description"],
+        "config": mask_sensitive_config(raw_cfg), "description": row["description"],
         "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
 
@@ -992,9 +998,15 @@ def get_auth_me(authorization: str | None = Header(default=None)) -> dict[str, A
 
 @router.post("/auth/login")
 def login_user(payload: LoginPayload) -> dict[str, Any]:
+    rl_key = f"login:{payload.username.strip().lower()}"
+    allowed, retry_after = check_login_rate_limit(rl_key)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"登录失败次数过多，请 {retry_after} 秒后再试")
     user = authenticate_user(payload.username, payload.password)
     if not user:
+        record_login_failure(rl_key)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+    clear_login_failures(rl_key)
     return user
 
 
@@ -1371,10 +1383,11 @@ def list_datasources() -> list[dict[str, Any]]:
 @router.post("/datasources")
 def create_datasource(payload: DatasourcePayload) -> dict[str, Any]:
     ts = now_iso()
+    enc_cfg = encrypt_sensitive_config(payload.config)
     with get_meta_conn() as conn:
         cur = conn.execute(
             "INSERT INTO datasources (name, type, config_json, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (payload.name, payload.type, json.dumps(payload.config, ensure_ascii=False), payload.description, ts, ts),
+            (payload.name, payload.type, json.dumps(enc_cfg, ensure_ascii=False), payload.description, ts, ts),
         )
         row = conn.execute("SELECT * FROM datasources WHERE id = ?", (cur.lastrowid,)).fetchone()
     query_cache.invalidate_prefix()
@@ -1385,12 +1398,15 @@ def create_datasource(payload: DatasourcePayload) -> dict[str, Any]:
 def update_datasource(ds_id: int, payload: DatasourcePayload) -> dict[str, Any]:
     ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute(
-            "UPDATE datasources SET name = ?, type = ?, config_json = ?, description = ?, updated_at = ? WHERE id = ?",
-            (payload.name, payload.type, json.dumps(payload.config, ensure_ascii=False), payload.description, ts, ds_id),
-        )
-        if cur.rowcount == 0:
+        prev_row = conn.execute("SELECT config_json FROM datasources WHERE id = ?", (ds_id,)).fetchone()
+        if not prev_row:
             raise HTTPException(status_code=404, detail="数据源不存在")
+        prev_cfg = json.loads(prev_row["config_json"] or "{}")
+        enc_cfg = encrypt_sensitive_config(payload.config, prev_cfg)
+        conn.execute(
+            "UPDATE datasources SET name = ?, type = ?, config_json = ?, description = ?, updated_at = ? WHERE id = ?",
+            (payload.name, payload.type, json.dumps(enc_cfg, ensure_ascii=False), payload.description, ts, ds_id),
+        )
         row = conn.execute("SELECT * FROM datasources WHERE id = ?", (ds_id,)).fetchone()
     ext_conn_pool.invalidate(payload.type)
     query_cache.invalidate_prefix()
@@ -4148,7 +4164,7 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
             count=1,
             flags=re.DOTALL,
         )
-        fname = quote("Report_使用说明书_v14.1.html")
+        fname = quote("Report_使用说明书_v15.0.html")
         return Response(
             content=offline_html.encode("utf-8"),
             media_type="text/html; charset=utf-8",
@@ -4163,14 +4179,14 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "cat.data": "四、数据中心与联邦建模",
         "cat.datacenter": "四、数据中心与联邦建模",
         "cat.sheet": "五、表单设计器（类 Excel / WPS）",
-        "cat.screen": "六、BI 大屏与 22 种通用组件大全",
-        "cat.doc": "七、文档设计器（类 Word / WPS）",
-        "cat.preview": "八、运行预览、批量输出与外链安全",
-        "cat.ops": "九、运维调度与系统安全",
-        "cat.dev": "十、集成开发与故障排查",
-        "cat.ai": "十、AI 智能创建与系统集成 API",
-        "cat.industry": "十一、能源行业示范库（6 大场景 × 54 套生产模板）",
-        "cat.summary": "十二、项目总结与展望",
+        "cat.screen": "六、BI 大屏与 34 种离线/ECharts 组件大全",
+        "cat.doc": "七、文档设计器（类 Word / WPS + AI 分析插件）",
+        "cat.preview": "八、四端适配运行预览、批量输出与外链安全",
+        "cat.ops": "九、运维调度与企业级安全治理",
+        "cat.ai": "十、AI 智能赋能工作台与手把手实战案例",
+        "cat.dev": "十一、集成开发与故障排查",
+        "cat.industry": "十二、13 大行业示范库（能源 54 套 + 7 大新行业 63 套 = 117 套模板）",
+        "cat.summary": "十三、项目总结与展望",
     }
     gen_ts = now_iso().replace("T", " ")[:16]
     total_ch = sum(len(g.get("items") or []) for g in groups)
@@ -4184,14 +4200,14 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
     pdf_blocks: list[dict[str, Any]] = [
         {
             "type": "cover_page",
-            "title": "Report 报表 · BI大屏 · 动态文档平台 使用说明书",
-            "subtitle": f"版本 v14.1  |  共 {len(groups)} 章 {total_ch} 节  ·  含界面截图与行业示例",
+            "title": "Report 报表 · BI大屏 · 动态文档 · AI 赋能平台 使用说明书",
+            "subtitle": f"版本 v15.0  |  共 {len(groups)} 章 {total_ch} 节  ·  含 34 种组件、13 大行业案例与 AI 实战教程",
             "highlights": [
-                "表单设计器：沿用 Excel / WPS 习惯，支持动态明细、分组小计、交叉透视与在线填报",
-                "BI 大屏设计器：内置 22 种全离线图表与控件，配有单组件配置说明与实景示例",
-                "文档设计器：类 Word / WPS 排版，支持 .docx 红头母版导入及 DOCX / PDF / HTML 等五格式导出",
-                "行业示例库：内置 6 组能源电力与极地微网示例（含电力系统、微电网、城市能源、零碳园区、南极集群与南极某考察站）",
-                "手册编排：每节按操作路径、步骤说明与注意事项组织，适合随手查阅",
+                "全离线 ECharts 5 + 34 种组件：内置桑基/旭日/矩形树图/热力/拓扑/极坐标玫瑰/箱线/K线/象形柱/平行坐标/主题河流/涟漪气泡",
+                "AI 悬浮助手与文档 AI 插件：支持一句话新建场景/报表/大屏/文档、截图还原、Chat2BI、对话修改及文档内嵌 AI 自动分析",
+                "一次开发四端适配：PC 桌面 / 移动 H5 卡片重排 / 全屏大屏墙 / 行业门户无缝切换，支持嵌入 SDK 2.0 短期免登",
+                "13 大行业 117 套示范模板：能源 6 场景（54 套）+ 交通/通信/体育/娱乐/医院/建筑/教育（63 套）+ 13 套专属门户",
+                "企业级安全与大数据底座：V2 令牌吊销、凭据静态加密、ACL/RLS 行级权限、多源联邦 SQL 与流式大表 XLSX 导出",
             ],
             "meta": [
                 "适用读者：业务分析人员 · 报表/大屏/文档制作人员 · 系统管理员 · 集成开发工程师",
@@ -4219,14 +4235,14 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
             "orientation": "portrait",
             "marginMm": 19,
             "differentFirstPage": True,
-            "headerText": "Report 平台使用说明书 (v14.1)",
+            "headerText": "Report 平台使用说明书 (v15.0)",
             "footerText": "第 &P 页 / 共 &N 页",
             "watermarkText": "",
         },
         "blocks": pdf_blocks,
     }
-    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v14.1)")
-    fname = quote("Report_使用说明书_v14.1.pdf")
+    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v15.0)")
+    fname = quote("Report_使用说明书_v15.0.pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -4350,3 +4366,9 @@ def move_asset_scene(asset_type: str, asset_id: int, payload: SceneMovePayload) 
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="模板不存在")
     return {"ok": True, "asset_type": asset_type, "asset_id": asset_id, "scene_code": sc}
+
+
+# 挂载独立拆分的安全合规（登出/续期/嵌入票据/ACL/RLS）与 Chat2BI 子路由
+from backend.api.security_ai_routes import security_ai_router  # noqa: E402
+
+router.include_router(security_ai_router)
