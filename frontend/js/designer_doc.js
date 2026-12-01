@@ -2539,6 +2539,12 @@ export class DocDesigner {
         item("shade", "淡绿底纹", "", false, false, "#ECFDF5"),
         item("shade", "淡红底纹", "", false, false, "#FEF2F2"),
         sep,
+        item("setBorder", "选区全框线", "", false, false, "all"),
+        item("setBorder", "选区外框线", "", false, false, "outer"),
+        item("setBorder", "选区粗外框", "", false, false, "thickOuter"),
+        item("setBorder", "选区下框线", "", false, false, "bottom"),
+        item("setBorder", "选区无框线", "", false, false, "none"),
+        sep,
         item("setTblStyle", "标准全框网格", "", false, false, "grid"),
         item("setTblStyle", "学术公文三线表", "", false, false, "three_line"),
         item("setTblStyle", "商务斑马纹表", "", false, false, "zebra"),
@@ -2925,6 +2931,51 @@ export class DocDesigner {
           else if (act === "italic") st.italic = nextItalic;
           else if (act === "center") st.align = nextAlign;
           else if (act === "tint" || act === "shade") st.bg = nextBg;
+          g.cells[k] = { ...prev, style: st };
+        }
+      }
+    } else if (act === "setTextColor") {
+      for (let r = sel.r1; r <= sel.r2; r++) {
+        for (let c = sel.c1; c <= sel.c2; c++) {
+          const k = `${r},${c}`;
+          const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+          g.cells[k] = { ...prev, style: { ...(prev.style || { border: true }), color: extra || "" } };
+        }
+      }
+    } else if (act === "setBorder") {
+      // 对当前选区（单格/行/列/矩形区域/整表）精准设置 Word 框线：mode|color
+      const [bMode, bCol] = String(extra || "all|#334155").split("|");
+      const useCol = bCol || "#334155";
+      for (let r = sel.r1; r <= sel.r2; r++) {
+        for (let c = sel.c1; c <= sel.c2; c++) {
+          const k = `${r},${c}`;
+          const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+          const st = { ...(prev.style || { border: true }) };
+          if (bCol) st.borderColor = useCol;
+          if (bMode === "all") {
+            st.borderTop = "thin"; st.borderBottom = "thin"; st.borderLeft = "thin"; st.borderRight = "thin";
+          } else if (bMode === "none") {
+            st.borderTop = "none"; st.borderBottom = "none"; st.borderLeft = "none"; st.borderRight = "none";
+          } else if (bMode === "outer" || bMode === "thickOuter") {
+            const wv = bMode === "thickOuter" ? "thick" : "thin";
+            if (r === sel.r1) st.borderTop = wv;
+            if (r === sel.r2) st.borderBottom = wv;
+            if (c === sel.c1) st.borderLeft = wv;
+            if (c === sel.c2) st.borderRight = wv;
+          } else if (bMode === "inner") {
+            if (r > sel.r1) st.borderTop = "thin";
+            if (r < sel.r2) st.borderBottom = "thin";
+            if (c > sel.c1) st.borderLeft = "thin";
+            if (c < sel.c2) st.borderRight = "thin";
+          } else if (bMode === "top") {
+            if (r === sel.r1) st.borderTop = "thin";
+          } else if (bMode === "bottom") {
+            if (r === sel.r2) st.borderBottom = "thin";
+          } else if (bMode === "left") {
+            if (c === sel.c1) st.borderLeft = "thin";
+          } else if (bMode === "right") {
+            if (c === sel.c2) st.borderRight = "thin";
+          }
           g.cells[k] = { ...prev, style: st };
         }
       }
@@ -3639,24 +3690,52 @@ export class DocDesigner {
     return "";
   }
 
-  /** 即时刷新表格选区高亮与顶部选区徽标（零 DOM 重建） */
+  /** 即时刷新表格选区高亮、外圈蓝框轮廓、行列把手激活态与顶部选区徽标（零 DOM 重建） */
   _syncStblSelectionDOM(stage, bid) {
     const root = stage || document.getElementById("docStageViewport");
     if (!root) return;
+    const edgeCls = ["is-stbl-sel", "sel-edge-t", "sel-edge-b", "sel-edge-l", "sel-edge-r"];
     root.querySelectorAll("td[data-stbl-id].is-stbl-sel").forEach((td) => {
-      if (td.dataset.stblId !== bid) td.classList.remove("is-stbl-sel");
+      if (td.dataset.stblId !== bid) td.classList.remove(...edgeCls);
+    });
+    root.querySelectorAll(".doc-stbl-row-sel.is-active, .doc-stbl-col-sel.is-active, .doc-stbl-corner-sel.is-active").forEach((el) => {
+      el.classList.remove("is-active");
     });
     if (bid) {
+      const blk = this.config?.blocks?.find((b) => b.id === bid);
+      const g = blk?.staticGrid;
+      const sel = g && this._stblSel?.bid === bid ? this._getStblNormSel(bid, g) : null;
       root.querySelectorAll(`td[data-stbl-id="${CSS.escape(bid)}"]`).forEach((td) => {
         const r = Number(td.dataset.sr);
         const c = Number(td.dataset.sc);
         const rs = Number(td.dataset.rs || 1);
         const cs = Number(td.dataset.cs || 1);
-        td.classList.toggle("is-stbl-sel", this._isStblCellInSel(bid, r, c, rs, cs));
+        const hit = Boolean(sel && !(r + rs - 1 < sel.r1 || r > sel.r2 || c + cs - 1 < sel.c1 || c > sel.c2));
+        td.classList.toggle("is-stbl-sel", hit);
+        td.classList.toggle("sel-edge-t", Boolean(hit && r <= sel.r1));
+        td.classList.toggle("sel-edge-b", Boolean(hit && r + rs - 1 >= sel.r2));
+        td.classList.toggle("sel-edge-l", Boolean(hit && c <= sel.c1));
+        td.classList.toggle("sel-edge-r", Boolean(hit && c + cs - 1 >= sel.c2));
       });
+      if (sel && g) {
+        const isWholeTbl = sel.mode === "table" || (sel.r1 === 0 && sel.r2 === g.rows - 1 && sel.c1 === 0 && sel.c2 === g.cols - 1);
+        const isWholeRows = sel.mode === "row" || (sel.c1 === 0 && sel.c2 === g.cols - 1);
+        const isWholeCols = sel.mode === "col" || (sel.r1 === 0 && sel.r2 === g.rows - 1);
+        root.querySelectorAll(`[data-stbl-rowsel-bid="${CSS.escape(bid)}"]`).forEach((el) => {
+          const ri = Number(el.dataset.stblRowsel);
+          el.classList.toggle("is-active", isWholeRows && ri >= sel.r1 && ri <= sel.r2);
+        });
+        root.querySelectorAll(`[data-stbl-colsel-bid="${CSS.escape(bid)}"]`).forEach((el) => {
+          const ci = Number(el.dataset.stblColsel);
+          el.classList.toggle("is-active", isWholeCols && ci >= sel.c1 && ci <= sel.c2);
+        });
+        root.querySelectorAll(`[data-stbl-all="${CSS.escape(bid)}"]`).forEach((el) => {
+          el.classList.toggle("is-active", isWholeTbl);
+        });
+      }
     }
     root.querySelectorAll("[data-stbl-badge]").forEach((el) => {
-      el.textContent = this._formatStblSelBadge(el.dataset.stblBadge);
+      el.textContent = this._formatStblSelBadge(el.dataset.stblBadge) || "表格";
     });
   }
 
@@ -7523,20 +7602,29 @@ export class DocDesigner {
             const isDynSheet = Boolean(blk.staticGrid?.dynamicSheet);
             const titleTxt = blk.title ? `<span class="doc-stbl-title">${esc(blk.title)}</span>` : `<span class="doc-stbl-title">表格</span>`;
             const dynBadge = isDynSheet ? `<span class="badge badge-ok" style="font-size:10px;padding:0 5px;">动态表单</span>` : "";
-            const selBadge = `<span class="doc-stbl-sel-badge mono" data-stbl-badge="${esc(blk.id)}">${esc(this._formatStblSelBadge(blk.id))}</span>`;
+            const selBadge = `<span class="doc-stbl-sel-badge mono" data-stbl-badge="${esc(blk.id)}" data-stbl-act="selTable" data-stbl-bid="${esc(blk.id)}" title="当前选区（点击全选整表）">${esc(this._formatStblSelBadge(blk.id) || "表格")}</span>`;
             inner = `<div class="doc-stbl-bar">
-                <span class="doc-stbl-left">${titleTxt}${dynBadge}${selBadge}</span>
+                <span class="doc-stbl-left">${dynBadge}${selBadge}</span>
                 <span class="doc-stbl-acts">
-                  <button type="button" class="btn btn-xs" data-stbl-act="addRowBelow" data-stbl-bid="${esc(blk.id)}" title="下方插行">+行</button>
+                  <button type="button" class="btn btn-xs" data-stbl-act="addRowAbove" data-stbl-bid="${esc(blk.id)}" title="在上方插入行">+↑</button>
+                  <button type="button" class="btn btn-xs" data-stbl-act="addRowBelow" data-stbl-bid="${esc(blk.id)}" title="在下方插入行">+↓</button>
                   <button type="button" class="btn btn-xs" data-stbl-act="delRow" data-stbl-bid="${esc(blk.id)}" title="删除选中行">-行</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="addColRight" data-stbl-bid="${esc(blk.id)}" title="右侧插列">+列</button>
+                  <span class="stbl-sep"></span>
+                  <button type="button" class="btn btn-xs" data-stbl-act="addColLeft" data-stbl-bid="${esc(blk.id)}" title="在左侧插入列">+←</button>
+                  <button type="button" class="btn btn-xs" data-stbl-act="addColRight" data-stbl-bid="${esc(blk.id)}" title="在右侧插入列">+→</button>
                   <button type="button" class="btn btn-xs" data-stbl-act="delCol" data-stbl-bid="${esc(blk.id)}" title="删除选中列">-列</button>
+                  <span class="stbl-sep"></span>
                   <button type="button" class="btn btn-xs" data-stbl-act="mergeSel" data-stbl-bid="${esc(blk.id)}" title="合并选中单元格">合并</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="unmerge" data-stbl-bid="${esc(blk.id)}" title="拆分合并单元格">拆分</button>
+                  <button type="button" class="btn btn-xs" data-stbl-act="unmerge" data-stbl-bid="${esc(blk.id)}" title="拆分单元格">拆分</button>
+                  <button type="button" class="btn btn-xs" data-stbl-act="distCols" data-stbl-bid="${esc(blk.id)}" title="平均分布列宽">均分</button>
+                  <span class="stbl-sep"></span>
                   <button type="button" class="btn btn-xs" data-stbl-act="bold" data-stbl-bid="${esc(blk.id)}" title="加粗"><b>B</b></button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="center" data-stbl-bid="${esc(blk.id)}" title="居中对齐">⫶</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="tint" data-stbl-bid="${esc(blk.id)}" title="填充/清除底色">底色</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="tblStyle" data-stbl-bid="${esc(blk.id)}" title="切换全框 / 三线表 / 无框">样式</button>
+                  <button type="button" class="btn btn-xs" data-stbl-act="italic" data-stbl-bid="${esc(blk.id)}" title="斜体"><i>I</i></button>
+                  <button type="button" class="btn btn-xs" data-stbl-pop="fg" data-stbl-bid="${esc(blk.id)}" title="文字颜色">A▾</button>
+                  <button type="button" class="btn btn-xs" data-stbl-pop="bg" data-stbl-bid="${esc(blk.id)}" title="单元格底纹">底色▾</button>
+                  <button type="button" class="btn btn-xs" data-stbl-pop="align" data-stbl-bid="${esc(blk.id)}" title="九宫格对齐（水平×垂直）">对齐▾</button>
+                  <button type="button" class="btn btn-xs" data-stbl-pop="border" data-stbl-bid="${esc(blk.id)}" title="选区边框与表格样式">边框▾</button>
+                  <span class="stbl-sep"></span>
                   ${inlineBarActs}
                 </span>
               </div>${this._renderStaticTableHtml(blk, true)}`;
@@ -9045,9 +9133,14 @@ export class DocDesigner {
         this._stblSel = { bid, r1: dragState.startR, c1: 0, r2: rIdx, c2: dragState.g.cols - 1, mode: "row" };
         this._syncStblSelectionDOM(stage, bid);
       });
+      el.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._openStaticTableContextMenu(bid, ev.clientX, ev.clientY);
+      });
     });
 
-    // 3. 顶部列选热区：单击选中整列，向左/右拖拽选中多列
+    // 3. 顶部列选热区：单击选中整列，向左/右拖拽选中多列，右键弹列菜单
     stage.querySelectorAll("[data-stbl-colsel]").forEach((el) => {
       const bid = el.dataset.stblColselBid;
       const cIdx = Number(el.dataset.stblColsel);
@@ -9077,11 +9170,17 @@ export class DocDesigner {
         this._stblSel = { bid, r1: 0, c1: dragState.startC, r2: dragState.g.rows - 1, c2: cIdx, mode: "col" };
         this._syncStblSelectionDOM(stage, bid);
       });
+      el.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._openStaticTableContextMenu(bid, ev.clientX, ev.clientY);
+      });
     });
 
-    // 4. 左上角标一键全选整表
+    // 4. 左上角标一键全选整表（支持右键弹出整表菜单）
     stage.querySelectorAll("[data-stbl-all]").forEach((btn) => {
       btn.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0 && ev.button !== 2) return;
         ev.preventDefault();
         ev.stopPropagation();
         const bid = btn.dataset.stblAll;
@@ -9092,10 +9191,16 @@ export class DocDesigner {
         this._stblSel = { bid, r1: 0, c1: 0, r2: blk.staticGrid.rows - 1, c2: blk.staticGrid.cols - 1, mode: "table" };
         this._syncStblSelectionDOM(stage, bid);
       });
+      btn.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._openStaticTableContextMenu(btn.dataset.stblAll, ev.clientX, ev.clientY);
+      });
     });
 
-    // 5. 表格顶部紧凑工具条按钮统一委托至 _execStaticTableAction（支持对当前选区批量生效）
+    // 5. 表格顶部 Word 上下文工具条按钮与四大弹出面板（文字色/底色/9宫格对齐/选区边框）
     stage.querySelectorAll("[data-stbl-act]").forEach((btn) => {
+      btn.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         const act = btn.dataset.stblAct;
@@ -9103,9 +9208,21 @@ export class DocDesigner {
         this._execStaticTableAction(bid, act);
       });
     });
+    stage.querySelectorAll("[data-stbl-pop]").forEach((btn) => {
+      btn.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this._openStblPopover(btn.dataset.stblPop, btn.dataset.stblBid, btn);
+      });
+    });
 
-    // 6. 静态表格表头列分隔线拖拽调整列宽
+    // 6. 静态表格表头列分隔线拖拽调整列宽（双击均分各列宽）
     stage.querySelectorAll("[data-stbl-resize-col]").forEach((h) => {
+      h.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._execStaticTableAction(h.dataset.stblResizeBid, "distCols");
+      });
       h.addEventListener("mousedown", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -9176,6 +9293,10 @@ export class DocDesigner {
         this._execStaticTableAction(bid, kind === "col" ? "addColRight" : "addRowBelow");
       });
     });
+
+    if (this._stblSel?.bid) {
+      this._syncStblSelectionDOM(stage, this._stblSel.bid);
+    }
   }
 
   /** 打开文档审阅批注弹窗（支持查看、追加、删除批注） */
@@ -13626,5 +13747,137 @@ export class DocDesigner {
     const top = rect.top > 48 ? rect.top - 38 : rect.bottom + 8;
     bar.style.left = `${Math.round(left)}px`;
     bar.style.top = `${Math.round(top)}px`;
+  }
+
+  /** Word 表格上下文弹出面板（文字色 / 单元格底纹 / 9宫格对齐 / 选区边框与整表预设） */
+  _openStblPopover(kind, bid, anchorEl) {
+    let pop = document.getElementById("docStblPopover");
+    if (!pop) {
+      pop = document.createElement("div");
+      pop.id = "docStblPopover";
+      pop.className = "doc-stbl-popover";
+      document.body.appendChild(pop);
+      document.addEventListener("mousedown", (ev) => {
+        if (!ev.target?.closest?.("#docStblPopover") && !ev.target?.closest?.("[data-stbl-pop]")) {
+          pop.classList.remove("open");
+        }
+      });
+    }
+    if (pop.classList.contains("open") && pop.dataset.kind === kind && pop.dataset.bid === bid) {
+      pop.classList.remove("open");
+      return;
+    }
+    pop.dataset.kind = kind;
+    pop.dataset.bid = bid;
+
+    const blk = this.config?.blocks?.find((b) => b.id === bid);
+    const g = blk?.staticGrid;
+    const sel = g ? this._getStblNormSel(bid, g) : null;
+    const curSt = sel && g ? (g.cells?.[`${sel.r1},${sel.c1}`]?.style || {}) : {};
+
+    if (kind === "align") {
+      const cells9 = [
+        ["left|top", "↖", "靠上左对齐"], ["center|top", "↑", "靠上居中"], ["right|top", "↗", "靠上右对齐"],
+        ["left|middle", "←", "左对齐·垂直居中"], ["center|middle", "┼", "水平垂直居中"], ["right|middle", "→", "右对齐·垂直居中"],
+        ["left|bottom", "↙", "靠下左对齐"], ["center|bottom", "↓", "靠下居中"], ["right|bottom", "↘", "靠下右对齐"],
+      ];
+      const curKey = `${curSt.align || "left"}|${curSt.valign || "middle"}`;
+      pop.innerHTML = `
+        <div class="doc-stbl-pop-hd">九宫格对齐（水平 × 垂直）</div>
+        <div class="doc-stbl-align-grid">
+          ${cells9.map(([v, sym, tip]) => `<button type="button" class="${v === curKey ? "active" : ""}" data-pop-act="align9" data-pop-val="${v}" title="${tip}">${sym}</button>`).join("")}
+        </div>
+      `;
+    } else if (kind === "bg") {
+      const bgColors = [
+        "", "#F8FAFC", "#F1F5F9", "#EFF6FF", "#DBEAFE", "#E0E7FF",
+        "#ECFDF5", "#DCFCE7", "#FEF9C3", "#FFEDD5", "#FEF2F2", "#FCE7F3",
+        "#1E3A8A", "#0F172A", "#047857", "#B45309", "#B91C1C", "#4338CA",
+      ];
+      pop.innerHTML = `
+        <div class="doc-stbl-pop-hd">单元格底纹</div>
+        <div class="doc-stbl-swatch-grid">
+          ${bgColors.map((c) => `<button type="button" class="doc-stbl-swatch" data-pop-act="shade" data-pop-val="${c}" title="${c || "无底色"}" style="background:${c || "linear-gradient(135deg,#fff 45%,#ef4444 48%,#ef4444 52%,#fff 55%)"};"></button>`).join("")}
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
+          <input type="color" id="stblPopCustomBg" value="${curSt.bg && /^#/.test(curSt.bg) ? curSt.bg : "#EFF6FF"}" style="width:28px;height:22px;padding:0;border:1px solid var(--border-color);border-radius:4px;cursor:pointer;" title="自定义底色" />
+          <button type="button" class="btn btn-xs" data-pop-act="shade" data-pop-val="">清除底色</button>
+        </div>
+      `;
+    } else if (kind === "fg") {
+      const fgColors = [
+        "", "#0F172A", "#334155", "#64748B", "#1D4ED8", "#2563EB",
+        "#0284C7", "#059669", "#D97706", "#DC2626", "#7C3AED", "#FFFFFF",
+      ];
+      pop.innerHTML = `
+        <div class="doc-stbl-pop-hd">单元格文字颜色</div>
+        <div class="doc-stbl-swatch-grid">
+          ${fgColors.map((c) => `<button type="button" class="doc-stbl-swatch" data-pop-act="setTextColor" data-pop-val="${c}" title="${c || "默认文字色"}" style="background:${c || "linear-gradient(135deg,#fff 45%,#0f172a 48%,#0f172a 52%,#fff 55%)"};"></button>`).join("")}
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
+          <input type="color" id="stblPopCustomFg" value="${curSt.color && /^#/.test(curSt.color) ? curSt.color : "#1D4ED8"}" style="width:28px;height:22px;padding:0;border:1px solid var(--border-color);border-radius:4px;cursor:pointer;" title="自定义文字色" />
+          <button type="button" class="btn btn-xs" data-pop-act="setTextColor" data-pop-val="">默认色</button>
+        </div>
+      `;
+    } else if (kind === "border") {
+      const bCol = curSt.borderColor && /^#/.test(curSt.borderColor) ? curSt.borderColor : "#334155";
+      pop.innerHTML = `
+        <div class="doc-stbl-pop-hd" style="display:flex;align-items:center;justify-content:space-between;">
+          <span>选区边框</span>
+          <input type="color" id="stblPopBdrColor" value="${bCol}" style="width:24px;height:18px;padding:0;border:1px solid var(--border-color);border-radius:3px;cursor:pointer;" title="边框颜色" />
+        </div>
+        <div class="doc-stbl-bdr-grid">
+          <button type="button" data-pop-bdr="all">全框线</button>
+          <button type="button" data-pop-bdr="outer">外框线</button>
+          <button type="button" data-pop-bdr="thickOuter">粗外框</button>
+          <button type="button" data-pop-bdr="inner">内部框</button>
+          <button type="button" data-pop-bdr="top">上框线</button>
+          <button type="button" data-pop-bdr="bottom">下框线</button>
+          <button type="button" data-pop-bdr="left">左框线</button>
+          <button type="button" data-pop-bdr="right">右框线</button>
+          <button type="button" data-pop-bdr="none">无框线</button>
+        </div>
+        <div class="doc-stbl-pop-hd" style="margin-top:4px;">整表风格预设</div>
+        <div class="doc-stbl-bdr-grid" style="grid-template-columns:repeat(2,1fr);">
+          <button type="button" data-pop-act="setTblStyle" data-pop-val="grid">标准网格</button>
+          <button type="button" data-pop-act="setTblStyle" data-pop-val="three_line">学术三线</button>
+          <button type="button" data-pop-act="setTblStyle" data-pop-val="zebra">商务斑马</button>
+          <button type="button" data-pop-act="setTblStyle" data-pop-val="borderless">无框表</button>
+        </div>
+      `;
+    }
+
+    pop.querySelectorAll("[data-pop-act]").forEach((btn) => {
+      btn.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+      btn.addEventListener("click", () => {
+        pop.classList.remove("open");
+        this._execStaticTableAction(bid, btn.dataset.popAct, btn.dataset.popVal ?? "");
+      });
+    });
+    pop.querySelectorAll("[data-pop-bdr]").forEach((btn) => {
+      btn.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+      btn.addEventListener("click", () => {
+        const col = document.getElementById("stblPopBdrColor")?.value || "#334155";
+        pop.classList.remove("open");
+        this._execStaticTableAction(bid, "setBorder", `${btn.dataset.popBdr}|${col}`);
+      });
+    });
+    document.getElementById("stblPopCustomBg")?.addEventListener("change", (e) => {
+      pop.classList.remove("open");
+      this._execStaticTableAction(bid, "shade", e.target.value);
+    });
+    document.getElementById("stblPopCustomFg")?.addEventListener("change", (e) => {
+      pop.classList.remove("open");
+      this._execStaticTableAction(bid, "setTextColor", e.target.value);
+    });
+
+    pop.classList.add("open");
+    const ar = anchorEl.getBoundingClientRect();
+    const pw = pop.offsetWidth || 190;
+    const ph = pop.offsetHeight || 150;
+    const left = Math.max(8, Math.min(window.innerWidth - pw - 8, ar.left));
+    const top = ar.bottom + ph + 8 <= window.innerHeight ? ar.bottom + 4 : Math.max(8, ar.top - ph - 4);
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
   }
 }

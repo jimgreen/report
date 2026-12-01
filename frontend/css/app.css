@@ -4430,47 +4430,59 @@ body.share-mode .topbar-restore-pill {
   border-top: 6px solid var(--accent);
 }
 
-/* 文档静态表格可直编单元格与极简工具条（平时隐藏保持干净排版，悬停或选中/聚焦表格时显现） */
+/* 文档静态表格 Word 级悬浮上下文工具栏（悬于表格正上方外侧，绝不压盖第一行表头） */
 .doc-stbl-bar {
   position: absolute;
   left: 0;
-  right: 0;
-  top: 0;
-  z-index: 34;
-  height: 25px;
-  padding: 0 6px;
+  bottom: calc(100% + 14px);
+  z-index: 42;
+  min-height: 28px;
+  max-width: min(760px, calc(100vw - 320px));
+  padding: 2px 6px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
   font-size: 11px;
   color: var(--text-secondary);
-  background: color-mix(in srgb, var(--bg-surface) 96%, transparent);
+  background: var(--bg-surface);
   border: 1px solid var(--border-color);
-  border-radius: 3px 3px 0 0;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.10);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.14s ease;
+  transform: translateY(3px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.doc-stbl-bar .stbl-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-subtle);
+  margin: 0 1px;
+  flex-shrink: 0;
 }
 .doc-stbl-left {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  overflow: hidden;
   white-space: nowrap;
 }
 .doc-stbl-title {
   font-weight: 600;
   color: var(--text-primary);
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .doc-stbl-sel-badge {
-  font-size: 10px;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--accent-soft);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-surface));
   color: var(--accent);
+  cursor: pointer;
 }
 .doc-stbl-sel-badge:empty {
   display: none;
@@ -4478,109 +4490,236 @@ body.share-mode .topbar-restore-pill {
 .doc-stbl-wrap {
   position: relative;
   width: 100%;
+  margin-top: 2px;
 }
 .doc-stbl-corner-sel {
   position: absolute;
-  left: -14px;
-  top: -12px;
-  width: 14px;
-  height: 14px;
+  left: -16px;
+  top: -13px;
+  width: 16px;
+  height: 13px;
   padding: 0;
   border: 1px solid var(--border-color);
-  border-radius: 3px 0 0 3px;
-  background: var(--bg-surface);
+  border-radius: 3px 0 0 0;
+  background: var(--bg-subtle);
   color: var(--text-tertiary);
-  font-size: 10px;
+  font-size: 9.5px;
   line-height: 1;
   cursor: pointer;
-  z-index: 37;
+  z-index: 38;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s, color 0.12s, background 0.12s;
 }
 .doc-atom-block.selected .doc-stbl-corner-sel,
+.doc-atom-block:focus-within .doc-stbl-corner-sel,
 .doc-stbl-wrap:hover .doc-stbl-corner-sel {
   opacity: 1;
   pointer-events: auto;
 }
-.doc-stbl-corner-sel:hover {
+.doc-stbl-corner-sel:hover,
+.doc-stbl-corner-sel.is-active {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
 }
-/* 表格行选择热区（每行最左外缘，点击选整行、拖拽选多行） */
+/* 显式左侧行选择把手条（点击选整行、拖拽选多行、右键弹行菜单） */
 .doc-stbl-row-sel {
   position: absolute;
-  left: -11px;
+  left: -16px;
   top: 0;
   bottom: 0;
-  width: 11px;
-  cursor: e-resize;
+  width: 15px;
+  cursor: pointer;
   z-index: 8;
   user-select: none;
+  border: 1px solid transparent;
+  border-right: none;
+  border-radius: 2px 0 0 2px;
+  transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+}
+.doc-atom-block.selected .doc-stbl-row-sel,
+.doc-atom-block:focus-within .doc-stbl-row-sel,
+.doc-stbl-wrap:hover .doc-stbl-row-sel {
+  background: color-mix(in srgb, var(--bg-subtle) 85%, transparent);
+  border-color: var(--border-subtle);
 }
 .doc-stbl-row-sel:hover {
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg-surface)) !important;
+  border-color: var(--accent) !important;
 }
-.doc-stbl-row-sel:hover::after {
+.doc-stbl-row-sel.is-active {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+.doc-stbl-row-sel:hover::after,
+.doc-stbl-row-sel.is-active::after {
   content: "▸";
   position: absolute;
-  left: 2px;
+  left: 4px;
   top: 50%;
   transform: translateY(-50%);
   font-size: 9px;
-  color: var(--accent);
+  color: #fff;
   line-height: 1;
 }
-/* 表格列选择热区（首行正上方外缘，严格避开顶部工具栏不遮挡，点击选整列、拖拽选多列） */
+.doc-stbl-row-sel:hover::after { color: var(--accent); }
+.doc-stbl-row-sel.is-active::after { color: #fff; }
+/* 显式顶部列选择把手条（点击选整列、拖拽选多列、右键弹列菜单） */
 .doc-stbl-col-sel {
   position: absolute;
-  left: 2px;
-  right: 5px;
-  top: -12px;
+  left: 0;
+  right: 3px;
+  top: -13px;
   height: 12px;
-  cursor: s-resize;
+  cursor: pointer;
   z-index: 36;
   user-select: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 2px 2px 0 0;
+  transition: background 0.12s, border-color 0.12s;
+}
+.doc-atom-block.selected .doc-stbl-col-sel,
+.doc-atom-block:focus-within .doc-stbl-col-sel,
+.doc-stbl-wrap:hover .doc-stbl-col-sel {
+  background: color-mix(in srgb, var(--bg-subtle) 85%, transparent);
+  border-color: var(--border-subtle);
 }
 .doc-stbl-col-sel:hover {
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg-surface)) !important;
+  border-color: var(--accent) !important;
 }
-.doc-stbl-col-sel:hover::after {
+.doc-stbl-col-sel.is-active {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+.doc-stbl-col-sel:hover::after,
+.doc-stbl-col-sel.is-active::after {
   content: "▾";
   position: absolute;
   left: 50%;
   top: -1px;
   transform: translateX(-50%);
   font-size: 9px;
-  color: var(--accent);
   line-height: 1;
 }
-/* 表格选区高亮（采用半透明内叠色，避免遮盖单元格自身背景色，实现所见即所得调色） */
+.doc-stbl-col-sel:hover::after { color: var(--accent); }
+.doc-stbl-col-sel.is-active::after { color: #fff; }
+
+/* 表格选区高亮：内部柔和半透明叠加（不遮盖底色），外圈精准 2px 蓝色连续框 */
 .doc-preview-tbl td.is-stbl-sel {
-  box-shadow: inset 0 0 0 1.5px var(--accent), inset 0 0 0 9999px rgba(37, 99, 235, 0.14);
+  box-shadow: inset 0 0 0 9999px rgba(37, 99, 235, 0.11);
+}
+.doc-preview-tbl td.is-stbl-sel.sel-edge-t { box-shadow: inset 0 2px 0 0 var(--accent), inset 0 0 0 9999px rgba(37, 99, 235, 0.11); }
+.doc-preview-tbl td.is-stbl-sel.sel-edge-b { box-shadow: inset 0 -2px 0 0 var(--accent), inset 0 0 0 9999px rgba(37, 99, 235, 0.11); }
+.doc-preview-tbl td.is-stbl-sel.sel-edge-l { box-shadow: inset 2px 0 0 0 var(--accent), inset 0 0 0 9999px rgba(37, 99, 235, 0.11); }
+.doc-preview-tbl td.is-stbl-sel.sel-edge-r { box-shadow: inset -2px 0 0 0 var(--accent), inset 0 0 0 9999px rgba(37, 99, 235, 0.11); }
+.doc-preview-tbl td.is-stbl-sel.sel-edge-t.sel-edge-b.sel-edge-l.sel-edge-r {
+  box-shadow: inset 0 0 0 2px var(--accent), inset 0 0 0 9999px rgba(37, 99, 235, 0.11);
 }
 .doc-atom-block.selected .doc-stbl-bar,
 .doc-atom-block:focus-within .doc-stbl-bar {
   opacity: 1;
   pointer-events: auto;
+  transform: translateY(0);
 }
 .doc-stbl-acts {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 2px;
 }
 .doc-preview-tbl td[contenteditable="true"] {
   outline: none;
   cursor: text;
-  transition: background 0.12s, box-shadow 0.12s;
+  transition: box-shadow 0.12s;
 }
-.doc-preview-tbl td[contenteditable="true"]:hover {
-  background: color-mix(in srgb, var(--accent) 5%, transparent);
+.doc-preview-tbl td[contenteditable="true"]:hover:not(.is-stbl-sel) {
+  box-shadow: inset 0 0 0 9999px rgba(37, 99, 235, 0.05);
 }
 .doc-preview-tbl td[contenteditable="true"]:focus {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent), inset 0 0 0 9999px rgba(37, 99, 235, 0.08);
+}
+
+/* Word 表格上下文弹出面板（9 宫格对齐 / 文字色 / 底色 / 选区边框） */
+.doc-stbl-popover {
+  position: fixed;
+  z-index: 1180;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 172px;
+}
+.doc-stbl-popover.open { display: flex; }
+.doc-stbl-pop-hd {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+.doc-stbl-align-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 34px);
+  gap: 4px;
+}
+.doc-stbl-align-grid button {
+  height: 30px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-elevated, var(--bg-canvas));
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.doc-stbl-align-grid button:hover,
+.doc-stbl-align-grid button.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-surface));
+  color: var(--accent);
+}
+.doc-stbl-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 22px);
+  gap: 4px;
+}
+.doc-stbl-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(15, 23, 42, 0.18);
+  cursor: pointer;
+  padding: 0;
+}
+.doc-stbl-swatch:hover { transform: scale(1.12); border-color: var(--accent); }
+.doc-stbl-bdr-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.doc-stbl-bdr-grid button {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-elevated, var(--bg-canvas));
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.doc-stbl-bdr-grid button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
 }
 
 /* 报表预览表头交互筛选/排序（AutoFilter） */
@@ -6101,14 +6240,18 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
 textarea.grid-inline-editor {
   resize: none;
   line-height: 1.35;
-  padding: 3px 5px;
+  padding: 2px 5px;
   font-family: inherit;
   white-space: pre-wrap;
   word-break: break-word;
-  overflow-y: auto;
+  overflow: hidden;
+  scrollbar-width: none;
   z-index: 30;
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.16);
   border: 1.5px solid var(--accent);
+}
+textarea.grid-inline-editor::-webkit-scrollbar {
+  display: none;
 }
 table.excel-grid td.grid-cell.is-move-edge {
   cursor: move !important;
@@ -7706,13 +7849,13 @@ body.screen-wall-mode #workbenchShell {
   border-color: #E2E8F0 !important;
 }
 .doc-stage-viewport.doc-paper-light .doc-preview-tbl th {
-  background: #F1F5F9 !important;
-  color: #0F172A !important;
-  border-color: #CBD5E1 !important;
+  background: #F1F5F9;
+  color: #0F172A;
+  border-color: #CBD5E1;
 }
 .doc-stage-viewport.doc-paper-light .doc-preview-tbl td {
-  color: #0F172A !important;
-  border-color: #CBD5E1 !important;
+  color: #0F172A;
+  border-color: #CBD5E1;
 }
 .doc-stage-viewport.doc-paper-light .doc-kpi-cell {
   background: #F8FAFC !important;

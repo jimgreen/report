@@ -8089,9 +8089,24 @@ export class SheetDesigner {
     inp.rows = 1;
     inp.value = seedChar !== null ? seedChar : origVal;
     const autoResizeEditor = () => {
-      const lines = String(inp.value || "").split("\n").length;
-      const minH = Math.max(td.offsetHeight || 26, lines * 20 + 8);
-      inp.style.height = lines > 1 ? `${Math.min(180, minH)}px` : "100%";
+      const val = String(inp.value || "");
+      const hasMultiLine = val.includes("\n");
+      const baseH = td.offsetHeight || 26;
+      if (!hasMultiLine) {
+        inp.style.height = "100%";
+        if (inp.scrollHeight > baseH + 2) {
+          const nextH = Math.min(180, inp.scrollHeight + 2);
+          inp.style.height = `${nextH}px`;
+          inp.style.overflowY = inp.scrollHeight > 180 ? "auto" : "hidden";
+        } else {
+          inp.style.overflowY = "hidden";
+        }
+      } else {
+        inp.style.height = "auto";
+        const nextH = Math.max(baseH, Math.min(180, inp.scrollHeight + 4));
+        inp.style.height = `${nextH}px`;
+        inp.style.overflowY = inp.scrollHeight > 180 ? "auto" : "hidden";
+      }
     };
     td.appendChild(inp);
     autoResizeEditor();
