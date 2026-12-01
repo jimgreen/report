@@ -3453,7 +3453,10 @@ def test_scenes_and_energy_54_templates(client: TestClient) -> None:
     for ds_code in ("energy_power_rt", "energy_mg_rt", "energy_city_district", "energy_zcp_buildings", "energy_antarctic_rt", "energy_qinling_devices", "energy_qinling_daily"):
         assert ds_code in ds_all and len(ds_all[ds_code].get("field_meta") or {}) >= 6
 
-    # 6. 秦岭站表单/大屏/文档抽样渲染与 DOCX/PDF 导出全通过
+    # 6. 南极某考察站表单/大屏/文档抽样渲染与 DOCX/PDF 导出全通过（且全库彻底脱敏无真实南极站名）
+    import re as _re
+    assert sc_map["antarctic_qinling"]["name"] == "南极某考察站"
+    assert not _re.search(r"秦岭|中山|长城|泰山|昆仑|冰穹", sc_res.text)
     r_id = next(r["id"] for r in ql_rpts if r["code"] == "rpt_energy_qinling_rt")
     rr = client.post(f"/api/reports/{r_id}/render", json={"params": {}})
     assert rr.status_code == 200 and len(rr.json().get("sheets") or []) >= 2

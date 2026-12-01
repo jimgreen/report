@@ -7597,3 +7597,65 @@ body.mobile-mode .preview-table th:first-child {
 .hc-locate-pulse {
   animation: hcPulse 0.9s ease-in-out 2;
 }
+
+/* ======================== 数据集字段可折叠多级目录树 ======================== */
+.ds-tree-scene {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ds-tree-scene > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.ds-tree-scene > summary::-webkit-details-marker {
+  display: none;
+}
+.ds-tree-scene > summary::before {
+  content: "▸";
+  font-size: 11px;
+  color: var(--text-tertiary);
+  transition: transform 0.15s;
+}
+.ds-tree-scene[open] > summary::before {
+  transform: rotate(90deg);
+}
+.ds-tree-scene-body {
+  margin-left: 8px;
+  padding-left: 7px;
+  border-left: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 3px;
+}
+.tree-group-acc > summary.tree-group-head {
+  list-style: none;
+  user-select: none;
+}
+.tree-group-acc > summary.tree-group-head::-webkit-details-marker {
+  display: none;
+}
+.tree-group-acc > summary.tree-group-head::before {
+  content: "▸";
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  margin-right: 2px;
+  flex-shrink: 0;
+  transition: transform 0.15s;
+}
+.tree-group-acc[open] > summary.tree-group-head::before {
+  transform: rotate(90deg);
+}

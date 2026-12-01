@@ -4184,30 +4184,30 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
     pdf_blocks: list[dict[str, Any]] = [
         {
             "type": "cover_page",
-            "title": "Report 企业级全离线报表 · BI大屏 · 动态文档平台 使用说明书",
-            "subtitle": f"版本 v14.1  |  {len(groups)} 大核心篇章 · {total_ch} 篇实战指南 · 真机高清截图与行业示范库",
+            "title": "Report 报表 · BI大屏 · 动态文档平台 使用说明书",
+            "subtitle": f"版本 v14.1  |  共 {len(groups)} 章 {total_ch} 节  ·  含界面截图与行业示例",
             "highlights": [
-                "类 Excel / WPS 全功能表单设计器、动态明细/交叉表与在线填报撤销",
-                "22 种全离线通用可视化组件逐一详解 + 单组件真实大屏渲染示例图",
-                "类 Word / WPS 7 大 Ribbon 排版、原生 .docx 母版注入与五格式高保真导出",
-                "6 大能源行业生产级三端示范模板（电力/微网/城市能源互联网/零碳园区/南极集群/秦岭单站）",
-                "每节配备核心导读、分步实操、排错 FAQ 与架构师级总结评述",
+                "表单设计器：沿用 Excel / WPS 习惯，支持动态明细、分组小计、交叉透视与在线填报",
+                "BI 大屏设计器：内置 22 种全离线图表与控件，配有单组件配置说明与实景示例",
+                "文档设计器：类 Word / WPS 排版，支持 .docx 红头母版导入及 DOCX / PDF / HTML 等五格式导出",
+                "行业示例库：内置 6 组能源电力与极地微网示例（含电力系统、微电网、城市能源、零碳园区、南极集群与南极某考察站）",
+                "手册编排：每节按操作路径、步骤说明与注意事项组织，适合随手查阅",
             ],
             "meta": [
-                "适用角色：业务分析师 · 报表/BI/文档设计师 · 系统管理员 · 集成开发者",
-                f"文档生成时间：{gen_ts}  |  全离线矢量高清图文版",
+                "适用读者：业务分析人员 · 报表/大屏/文档制作人员 · 系统管理员 · 集成开发工程师",
+                f"更新日期：{gen_ts}  |  全离线图文版",
             ],
         },
-        {"type": "toc_preview", "title": f"全书总目录（{len(groups)} 大核心篇章）", "items": toc_lines},
+        {"type": "toc_preview", "title": f"目  录（共 {len(groups)} 章）", "items": toc_lines},
         {"type": "pagebreak"},
     ]
     for grp in groups:
         g_title = group_cn.get(grp.get("titleKey", ""), grp.get("id", ""))
         ch_cnt = len(grp.get("items") or [])
-        pdf_blocks.append({"type": "part_banner", "title": g_title, "subtitle": f"本篇共 {ch_cnt} 节实战操作导引、真机截图与最佳实践评述"})
+        pdf_blocks.append({"type": "part_banner", "title": g_title, "subtitle": f"本章共 {ch_cnt} 节"})
         for item in grp.get("items") or []:
             pdf_blocks.append({"type": "heading", "level": 2, "align": "left", "text": item.get("title", "")})
-            meta_line = f"菜单路径：{item.get('path', '—')}  |  适用角色：{item.get('role', '—')}  |  预计阅读：{item.get('time', '—')}"
+            meta_line = f"菜单路径：{item.get('path', '—')}  |  适用角色：{item.get('role', '—')}  |  参考阅读：{item.get('time', '—')}"
             pdf_blocks.append({"type": "paragraph", "align": "left", "text": meta_line})
             pdf_blocks.extend(_parse_manual_html_to_blocks(item.get("html", ""), assets_dir=assets_dir))
             pdf_blocks.append({"type": "divider"})
@@ -4219,13 +4219,13 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
             "orientation": "portrait",
             "marginMm": 19,
             "differentFirstPage": True,
-            "headerText": "Report 企业级平台使用说明书与操作导引 (v14.1)",
+            "headerText": "Report 平台使用说明书 (v14.1)",
             "footerText": "第 &P 页 / 共 &N 页",
             "watermarkText": "",
         },
         "blocks": pdf_blocks,
     }
-    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 使用说明书与操作导引 (v14.1)")
+    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v14.1)")
     fname = quote("Report_使用说明书_v14.1.pdf")
     return Response(
         content=pdf_bytes,

@@ -5,7 +5,7 @@
   3. city_energy       - 城市能源互联网  （3 表单 + 3 科幻大屏 + 3 正式文档 + 1 门户）
   4. zero_carbon       - 多能互补零碳园区（3 表单 + 3 科幻大屏 + 3 正式文档 + 1 门户）
   5. antarctic_cluster - 南极考察站集群微网（3 表单 + 3 科幻大屏 + 3 正式文档 + 1 门户）
-  6. antarctic_qinling - 南极秦岭站单站微网（3 表单 + 3 科幻大屏 + 3 正式文档 + 1 门户）
+  6. antarctic_qinling - 南极某考察站微网（3 表单 + 3 科幻大屏 + 3 正式文档 + 1 门户）
 全部幂等写入并支持平滑升级，绝不破坏用户手工创建的其他资产。
 """
 
@@ -17,7 +17,7 @@ from typing import Any
 
 from backend.db import get_energy_db_path
 
-SEED_VER = "v4_54_polished"
+SEED_VER = "v6_54_desensitized_all"
 
 
 def _w(
@@ -275,7 +275,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
             "SELECT station_name, season_mode, ambient_temp_c, wind_speed_ms, wind_kw, pv_kw, hydrogen_kw, diesel_kw, battery_soc_pct, load_kw, clean_ratio_pct, status "
             "FROM antarctic_microgrid_rt WHERE 1=1 AND (#{season_mode} = '' OR season_mode = #{season_mode}) ORDER BY load_kw DESC",
             [{"name": "season_mode", "label": "极地季节", "type": "select", "default": "", "options": ["", "极昼期", "过渡期", "极夜期"]}],
-            "秦岭/中山/长城/泰山/昆仑站风/光/氢储/柴发、低温与SOC实时遥测",
+            "极地多座考察站（1~5号站）风/光/氢储/柴发、低温与SOC实时遥测",
             {"station_name": "考察站", "season_mode": "季节", "ambient_temp_c": "气温(℃)", "wind_speed_ms": "风速(m/s)", "wind_kw": "风电(kW)", "pv_kw": "光伏(kW)", "hydrogen_kw": "氢储(kW)", "diesel_kw": "柴发(kW)", "battery_soc_pct": "SOC(%)", "load_kw": "负荷(kW)", "clean_ratio_pct": "清洁(%)", "status": "状态"},
         ),
         (
@@ -285,17 +285,17 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
             {"month": "月份", "season_mode": "季节", "wind_mwh": "风电(MWh)", "pv_mwh": "光伏(MWh)", "diesel_mwh": "柴发(MWh)", "clean_ratio_pct": "清洁(%)", "fuel_saved_t": "节油(t)", "temp_avg_c": "均温(℃)"},
         ),
         (
-            "南极秦岭站单站设备级在线监视", "energy_qinling_devices",
+            "南极某考察站设备级在线监视", "energy_qinling_devices",
             "SELECT unit_name, subsystem, rated_kw, active_kw, reactive_kvar, voltage_v, temp_c, soc_or_eff_pct, run_hours, alarm_level, status "
             "FROM qinling_station_devices WHERE 1=1 AND (#{subsystem} = '' OR subsystem = #{subsystem}) ORDER BY rated_kw DESC",
             [{"name": "subsystem", "label": "子系统", "type": "select", "default": "", "options": ["", "风力发电", "光伏发电", "氢电储能", "柴发备用", "科考负荷"]}],
-            "南极秦岭站10套核心发电/储能/柴发/负荷单元设备级在线监控遥测",
+            "南极某考察站10套核心发电/储能/柴发/负荷单元设备级在线监控遥测",
             {"unit_name": "设备单元", "subsystem": "子系统", "rated_kw": "额定(kW)", "active_kw": "有功(kW)", "reactive_kvar": "无功(kVar)", "voltage_v": "电压(V)", "temp_c": "温度(℃)", "soc_or_eff_pct": "SOC/效率(%)", "run_hours": "运行(h)", "alarm_level": "告警", "status": "状态"},
         ),
         (
-            "南极秦岭站近14天单站运行统计", "energy_qinling_daily",
+            "南极某考察站近14天单站运行统计", "energy_qinling_daily",
             "SELECT rec_date, wind_kwh, pv_kwh, hydrogen_kwh, diesel_kwh, load_kwh, waste_heat_kwh, min_soc_pct, min_temp_c, clean_pct FROM qinling_station_daily ORDER BY rec_date",
-            [], "南极秦岭站14天单站每日风/光/氢/柴发电、负荷、余热供暖回收与最低气温统计",
+            [], "南极某考察站14天单站每日风/光/氢/柴发电、负荷、余热供暖回收与最低气温统计",
             {"rec_date": "日期", "wind_kwh": "风电(kWh)", "pv_kwh": "光伏(kWh)", "hydrogen_kwh": "氢储(kWh)", "diesel_kwh": "柴发(kWh)", "load_kwh": "负荷(kWh)", "waste_heat_kwh": "余热(kWh)", "min_soc_pct": "最低SOC(%)", "min_temp_c": "最低温(℃)", "clean_pct": "清洁(%)"},
         ),
     ]
@@ -316,7 +316,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
     for name, code, sql_text, params, desc, fmeta_map in datasets_seed:
         f_json, fm_json = _fm(fmeta_map)
         ds_sc = ds_scene_map.get(code, "general")
-        row = conn.execute("SELECT id, field_meta_json, scene_code FROM datasets WHERE code = ?", (code,)).fetchone()
+        row = conn.execute("SELECT id, name, field_meta_json, scene_code FROM datasets WHERE code = ?", (code,)).fetchone()
         if not row:
             conn.execute(
                 """
@@ -330,10 +330,11 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
         else:
             need_fm = not row["field_meta_json"] or row["field_meta_json"] == "{}"
             need_sc = (row["scene_code"] or "general") != ds_sc
-            if need_fm or need_sc:
+            need_nm = (row["name"] or "") != name
+            if need_fm or need_sc or need_nm:
                 conn.execute(
-                    "UPDATE datasets SET fields_json = ?, field_meta_json = ?, scene_code = ?, updated_at = ? WHERE id = ?",
-                    (f_json, fm_json, ds_sc, ts, row["id"]),
+                    "UPDATE datasets SET name = ?, fields_json = ?, field_meta_json = ?, scene_code = ?, config_json = ?, updated_at = ? WHERE id = ?",
+                    (name, f_json, fm_json, ds_sc, json.dumps({"description": desc}, ensure_ascii=False), ts, row["id"]),
                 )
 
     # =========================================================================
@@ -780,7 +781,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
 
     # ---------- 主题 5：南极考察站集群微网 (antarctic_cluster) ----------
     p_an = [{"name": "season_mode", "label": "极地季节", "type": "select", "default": "", "options": ["", "极昼期", "过渡期", "极夜期"]}]
-    s_an_rt = _make_sheet("南极五站遥测", "#0284C7", "南极考察站集群微电网实时遥测统计表", "数据源：energy_antarctic_rt · 秦岭/中山/长城/泰山/昆仑五站协同", [
+    s_an_rt = _make_sheet("南极五站遥测", "#0284C7", "南极考察站集群微电网实时遥测统计表", "数据源：energy_antarctic_rt · 南极五座考察站协同", [
         ("考察站", "#{energy_antarctic_rt.station_name}", "left", ""), ("季节", "#{energy_antarctic_rt.season_mode}", "center", ""),
         ("气温(℃)", "#{energy_antarctic_rt.ambient_temp_c}", "right", "0.0"), ("风电(kW)", "#{energy_antarctic_rt.wind_kw}", "right", "#,##0.0"),
         ("光伏(kW)", "#{energy_antarctic_rt.pv_kw}", "right", "#,##0.0"), ("氢储(kW)", "#{energy_antarctic_rt.hydrogen_kw}", "right", "#,##0.0"),
@@ -808,7 +809,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
             _w("an_head", "decoration", "标题", 240, 6, 800, 50, {}, {"decoKind": "title_bar", "color": "#22D3EE", "accentColor": "#34D399", "textColor": "#ECFEFF", "fontSize": 20, "text": "南极考察站微电网在线监控与极地保电指挥舱"}, tech=False),
             _w("an_pulse", "decoration", "脉冲", 16, 12, 214, 38, {}, {"decoKind": "corner_pulse", "color": "#22D3EE", "text": "南极五站卫星遥测 · 在线"}, tech=False),
             _w("an_clock", "clock", "时钟", 1050, 10, 214, 42, {}, {"showDate": True}),
-            _w("an_marquee", "marquee", "极地战报", 16, 62, 1012, 34, {}, {"text": "【极夜守护】秦岭站清洁占比 93.2% · 中山站抗寒风机满发 182kW · 昆仑/泰山零断电 · 年节油 603.3 吨"}),
+            _w("an_marquee", "marquee", "极地战报", 16, 62, 1012, 34, {}, {"text": "【极夜守护】南极某考察站清洁占比 93.2% · 极地2号站抗寒风机满发 182kW · 极地内陆高寒站零断电 · 年节油 603.3 吨"}),
             _w("an_filter", "filter", "季节筛选", 1040, 62, 224, 34, {"paramName": "season_mode", "options": ["", "极昼期", "过渡期", "极夜期"]}, {"label": "季节", "field": "season_mode"}),
             # 左栏（宽 312）：2×2 指标 + 清洁能源占比排行
             _w("an_kpi1", "kpi", "抗寒风电 (kW)", 16, 108, 150, 88, {"datasetCode": "energy_antarctic_rt", "yField": "wind_kw", "valueField": "wind_kw"}, {"agg": "sum", "unit": "kW"}),
@@ -842,7 +843,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
             _w("ans_tb", "table", "极昼极夜12个月发电节油档案", 646, 384, 618, 322, {"datasetCode": "energy_antarctic_monthly", "columns": ["month", "season_mode", "wind_mwh", "pv_mwh", "clean_ratio_pct", "fuel_saved_t"]}),
         ]),
     ], palette="polar"), ts)
-    _upsert(conn, "dashboards", "昆仑与泰山极寒无人值守站远程监控大屏", "bi_energy_ant_unmanned", "energy_antarctic", "antarctic_cluster", "聚焦内陆超低温无人值守站卫星遥测、电池SOC与氢柴协同", _scifi_dash([
+    _upsert(conn, "dashboards", "极地内陆高寒无人值守站远程监控大屏", "bi_energy_ant_unmanned", "energy_antarctic", "antarctic_cluster", "聚焦内陆超低温无人值守站卫星遥测、电池SOC与氢柴协同", _scifi_dash([
         ("极寒无人监控屏", [
             _w("anu_h", "decoration", "标题", 240, 6, 800, 50, {}, {"decoKind": "title_bar", "color": "#22D3EE", "accentColor": "#34D399", "textColor": "#ECFEFF", "fontSize": 20, "text": "南极内陆极寒无人值守站远程卫星监控大屏"}, tech=False),
             _w("anu_c", "clock", "时钟", 1050, 10, 214, 42, {}, {"showDate": True}),
@@ -862,7 +863,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
         {"id": "c2", "type": "chart", "chartType": "bar", "title": "各南极考察站抗寒风电出力 (kW)", "datasetCode": "energy_antarctic_rt", "xField": "station_name", "yField": "wind_kw", "height": 200},
         {"id": "t1", "type": "table", "title": "表 1：南极考察站实时遥测明细表", "datasetCode": "energy_antarctic_rt", "columns": ["station_name", "season_mode", "ambient_temp_c", "wind_kw", "hydrogen_kw", "battery_soc_pct", "clean_ratio_pct"], "maxRows": 15},
         {"id": "t2", "type": "table", "title": "表 2：极昼极夜全年发电与节油考核", "datasetCode": "energy_antarctic_monthly", "columns": ["month", "season_mode", "wind_mwh", "pv_mwh", "clean_ratio_pct", "fuel_saved_t"], "maxRows": 12},
-        "综合评述：极昼期秦岭/长城站清洁替代率超 90%；极夜深寒期泰山/昆仑站依托抗寒风机、氢燃料电池与柴发余热守住零断电底线。",
+        "综合评述：极昼期极地1号站/3号站清洁替代率超 90%；极夜深寒期极地4号站/5号站依托抗寒风机、氢燃料电池与柴发余热守住零断电底线。",
         "极地保电措施：1）极夜前将无人值守站电池保温箱 SOC 预充至 85% 以上；2）加密暴风雪期间风机覆冰卫星巡检。", "极地科考能源保障中心",
     ), ts)
     _upsert(conn, "documents", "南极极夜越冬能源安全与氢储保电专项报告", "doc_energy_ant_winter", "energy_antarctic", "antarctic_cluster", "聚焦 -38℃~-58℃ 极夜越冬期氢储热电联供与保温电池安全", _prod_doc(
@@ -874,7 +875,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
         {"id": "t1", "type": "table", "title": "极夜保电遥测核查表", "datasetCode": "energy_antarctic_rt", "columns": ["station_name", "ambient_temp_c", "wind_speed_ms", "hydrogen_kw", "diesel_kw", "battery_soc_pct", "status"], "maxRows": 12},
         None,
         "专项结论：氢燃料电池在无光超低温环境下供电稳定且余热可用于舱体保温，显著减少极地航空煤油消耗。",
-        "越冬指令：昆仑站与泰山站启动双冗余氢堆热备模式，维持舱内温度 >= 15℃。", "极地越冬保障组",
+        "越冬指令：极地5号站与极地4号站启动双冗余氢堆热备模式，维持舱内温度 >= 15℃。", "极地越冬保障组",
     ), ts)
     _upsert(conn, "documents", "南极考察站清洁能源替代与节油评估年报", "doc_energy_ant_fuel", "energy_antarctic", "antarctic_cluster", "全年风电/光伏替代柴发发电量与极地燃油运输降本年报", _prod_doc(
         "南极考察站清洁能源替代与节油评估年报", "ANT-FUEL-2026", "年度评估 · 数据源：energy_antarctic_monthly", "南极清洁能源节油评估年报",
@@ -888,30 +889,30 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
         "明年目标：继续扩建高海拔制氢储氢装置，力争全年综合清洁替代率突破 85%。", "国家极地能源课题组",
     ), ts)
 
-    # ---------- 主题 6：南极秦岭站单站微网 (antarctic_qinling) ----------
+    # ---------- 主题 6：南极某考察站微网 (antarctic_qinling) ----------
     p_ql = [{"name": "subsystem", "label": "子系统", "type": "select", "default": "", "options": ["", "风力发电", "光伏发电", "氢电储能", "柴发备用", "科考负荷"]}]
-    s_ql_dev = _make_sheet("秦岭站10套设备监视", "#0284C7", "南极秦岭站微电网设备级在线监控明细表", "数据源：energy_qinling_devices · 单站10套核心发电/储能/柴发/负荷单元精细化遥测", [
+    s_ql_dev = _make_sheet("南极某考察站10套设备监视", "#0284C7", "南极某考察站微电网设备级在线监控明细表", "数据源：energy_qinling_devices · 单站10套核心发电/储能/柴发/负荷单元精细化遥测", [
         ("设备单元", "#{energy_qinling_devices.unit_name}", "left", ""), ("子系统", "#{energy_qinling_devices.subsystem}", "center", ""),
         ("额定(kW)", "#{energy_qinling_devices.rated_kw}", "right", "0.0"), ("有功(kW)", "#{energy_qinling_devices.active_kw}", "right", "0.0"),
         ("电压(V)", "#{energy_qinling_devices.voltage_v}", "right", "0.0"), ("温度(℃)", "#{energy_qinling_devices.temp_c}", "right", "0.0"),
         ("SOC/效率(%)", "#{energy_qinling_devices.soc_or_eff_pct}", "right", "0.0"), ("运行(h)", "#{energy_qinling_devices.run_hours}", "right", "#,##0"),
         ("状态", "#{energy_qinling_devices.status}", "center", ""),
     ], {2: "=SUM(C4:C4)", 3: "=SUM(D4:D4)", 6: "=AVERAGE(G4:G4)", 7: "=SUM(H4:H4)"})
-    s_ql_day = _make_sheet("秦岭站14天运行统计", "#0EA5E9", "南极秦岭站近 14 天单站发电、余热回收与清洁占比统计表", "数据源：energy_qinling_daily", [
+    s_ql_day = _make_sheet("南极某考察站14天运行统计", "#0EA5E9", "南极某考察站近 14 天单站发电、余热回收与清洁占比统计表", "数据源：energy_qinling_daily", [
         ("日期", "#{energy_qinling_daily.rec_date}", "center", ""), ("风电(kWh)", "#{energy_qinling_daily.wind_kwh}", "right", "#,##0"),
         ("光伏(kWh)", "#{energy_qinling_daily.pv_kwh}", "right", "#,##0"), ("氢储(kWh)", "#{energy_qinling_daily.hydrogen_kwh}", "right", "#,##0"),
         ("柴发(kWh)", "#{energy_qinling_daily.diesel_kwh}", "right", "#,##0"), ("负荷(kWh)", "#{energy_qinling_daily.load_kwh}", "right", "#,##0"),
         ("余热(kWh)", "#{energy_qinling_daily.waste_heat_kwh}", "right", "#,##0"), ("清洁(%)", "#{energy_qinling_daily.clean_pct}", "right", "0.0"),
     ], {1: "=SUM(B4:B4)", 2: "=SUM(C4:C4)", 3: "=SUM(D4:D4)", 4: "=SUM(E4:E4)", 5: "=SUM(F4:F4)", 6: "=SUM(G4:G4)", 7: "=AVERAGE(H4:H4)"})
 
-    _upsert(conn, "reports", "南极秦岭站微电网设备级在线监控与运行统计表", "rpt_energy_qinling_rt", "energy_qinling", "antarctic_qinling", "双Sheet单站生产模板：Sheet1 秦岭站10套核心设备实时监控 + Sheet2 近14天发电余热日统计", _report_cfg("南极秦岭站微电网设备级在线监控与运行统计表", ["energy_qinling_devices", "energy_qinling_daily"], p_ql, [s_ql_dev, s_ql_day]), ts)
-    _upsert(conn, "reports", "南极秦岭站源网荷储与柴发余热联供平衡表", "rpt_energy_qinling_dispatch", "energy_qinling", "antarctic_qinling", "单站日度风/光/氢/柴供电平衡、余热供暖回收率与清洁达标自动计算", _report_cfg("南极秦岭站源网荷储与柴发余热联供平衡表", ["energy_qinling_daily"], [], [_make_sheet("单站多能平衡", "#0D9488", "南极秦岭站风-光-氢-柴与余热联供日平衡表", "数据源：energy_qinling_daily · 自动核算总发电(=B4+C4+D4+E4)与达标判定", [
+    _upsert(conn, "reports", "南极某考察站微电网设备级在线监控与运行统计表", "rpt_energy_qinling_rt", "energy_qinling", "antarctic_qinling", "双Sheet单站生产模板：Sheet1 南极某考察站10套核心设备实时监控 + Sheet2 近14天发电余热日统计", _report_cfg("南极某考察站微电网设备级在线监控与运行统计表", ["energy_qinling_devices", "energy_qinling_daily"], p_ql, [s_ql_dev, s_ql_day]), ts)
+    _upsert(conn, "reports", "南极某考察站源网荷储与柴发余热联供平衡表", "rpt_energy_qinling_dispatch", "energy_qinling", "antarctic_qinling", "单站日度风/光/氢/柴供电平衡、余热供暖回收率与清洁达标自动计算", _report_cfg("南极某考察站源网荷储与柴发余热联供平衡表", ["energy_qinling_daily"], [], [_make_sheet("单站多能平衡", "#0D9488", "南极某考察站风-光-氢-柴与余热联供日平衡表", "数据源：energy_qinling_daily · 自动核算总发电(=B4+C4+D4+E4)与达标判定", [
         ("日期", "#{energy_qinling_daily.rec_date}", "center", ""), ("风电(kWh)", "#{energy_qinling_daily.wind_kwh}", "right", "#,##0"),
         ("光伏(kWh)", "#{energy_qinling_daily.pv_kwh}", "right", "#,##0"), ("氢储(kWh)", "#{energy_qinling_daily.hydrogen_kwh}", "right", "#,##0"),
         ("柴发(kWh)", "#{energy_qinling_daily.diesel_kwh}", "right", "#,##0"), ("总发电(kWh)", "=B4+C4+D4+E4", "right", "#,##0"),
         ("余热回收(kWh)", "#{energy_qinling_daily.waste_heat_kwh}", "right", "#,##0"), ("清洁达标", '=IF(H4>=90,"优","良")', "center", ""),
     ], {1: "=SUM(B4:B4)", 2: "=SUM(C4:C4)", 3: "=SUM(D4:D4)", 4: "=SUM(E4:E4)", 5: "=SUM(F4:F4)", 6: "=SUM(G4:G4)"})]), ts)
-    _upsert(conn, "reports", "南极秦岭站极地微网值班巡检与缺陷登记单", "rpt_energy_qinling_inspect", "energy_qinling", "antarctic_qinling", "固定10行套打值班巡检单：秦岭站每日机房巡检、温度与告警登记", _report_cfg("南极秦岭站极地微网值班巡检与缺陷登记单", ["energy_qinling_devices"], p_ql, [_make_sheet("秦岭站值班单", "#1E40AF", "中国南极秦岭站微电网每日值班巡检登记单", "固定10行套打 · 数据源：energy_qinling_devices", [
+    _upsert(conn, "reports", "南极某考察站极地微网值班巡检与缺陷登记单", "rpt_energy_qinling_inspect", "energy_qinling", "antarctic_qinling", "固定10行套打值班巡检单：南极某考察站每日机房巡检、温度与告警登记", _report_cfg("南极某考察站极地微网值班巡检与缺陷登记单", ["energy_qinling_devices"], p_ql, [_make_sheet("南极某考察站值班单", "#1E40AF", "南极某考察站微电网每日值班巡检登记单", "固定10行套打 · 数据源：energy_qinling_devices", [
         ("设备单元", "#{energy_qinling_devices.unit_name}", "left", ""), ("子系统", "#{energy_qinling_devices.subsystem}", "center", ""),
         ("电压(V)", "#{energy_qinling_devices.voltage_v}", "right", "0.0"), ("温度(℃)", "#{energy_qinling_devices.temp_c}", "right", "0.0"),
         ("SOC/效率(%)", "#{energy_qinling_devices.soc_or_eff_pct}", "right", "0.0"), ("告警等级", "#{energy_qinling_devices.alarm_level}", "center", ""),
@@ -919,18 +920,18 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
     ], {4: "=AVERAGE(E4:E4)"})], fixed_rows=10), ts)
 
     # 布局 C（上双主图+健康矩阵 + 中四 KPI 横带 + 下左右明细）
-    _upsert(conn, "dashboards", "南极秦岭站微电网单站在线监控与统计指挥舱", "bi_energy_qinling_main", "energy_qinling", "antarctic_qinling", "极地天青紫双页单站指挥舱：秦岭站10套设备实时监视、14天发电曲线、电池簇SOC与余热回收", _scifi_dash([
-        ("秦岭站设备实时监视主屏", [
-            _w("ql_head", "decoration", "秦岭站标题", 230, 6, 820, 50, {}, {"decoKind": "title_bar", "color": "#38BDF8", "accentColor": "#818CF8", "textColor": "#EEF2FF", "fontSize": 20, "text": "中国南极秦岭站微电网 · 单站在线监控指挥舱"}, tech=False),
-            _w("ql_pulse", "decoration", "单站脉冲", 16, 12, 206, 38, {}, {"decoKind": "corner_pulse", "color": "#34D399", "text": "秦岭站能源舱 · 实时在线"}, tech=False),
-            _w("ql_clock", "clock", "秦岭站时钟", 1058, 10, 206, 42, {}, {"showDate": True}),
-            _w("ql_marquee", "marquee", "秦岭站战报", 16, 62, 1012, 34, {}, {"text": "【秦岭站实时】1#/2# 风机 168.5kW · 光伏 112kW · 电池簇 SOC 86.4% · 清洁占比 95.3% · 余热回收 1,050 kWh"}),
+    _upsert(conn, "dashboards", "南极某考察站微电网单站在线监控与统计指挥舱", "bi_energy_qinling_main", "energy_qinling", "antarctic_qinling", "极地天青紫双页单站指挥舱：南极某考察站10套设备实时监视、14天发电曲线、电池簇SOC与余热回收", _scifi_dash([
+        ("南极某考察站设备实时监视主屏", [
+            _w("ql_head", "decoration", "南极某考察站标题", 230, 6, 820, 50, {}, {"decoKind": "title_bar", "color": "#38BDF8", "accentColor": "#818CF8", "textColor": "#EEF2FF", "fontSize": 20, "text": "南极某考察站微电网 · 单站在线监控指挥舱"}, tech=False),
+            _w("ql_pulse", "decoration", "单站脉冲", 16, 12, 206, 38, {}, {"decoKind": "corner_pulse", "color": "#34D399", "text": "南极某考察站能源舱 · 实时在线"}, tech=False),
+            _w("ql_clock", "clock", "南极某考察站时钟", 1058, 10, 206, 42, {}, {"showDate": True}),
+            _w("ql_marquee", "marquee", "南极某考察站战报", 16, 62, 1012, 34, {}, {"text": "【南极某考察站实时】1#/2# 风机 168.5kW · 光伏 112kW · 电池簇 SOC 86.4% · 清洁占比 95.3% · 余热回收 1,050 kWh"}),
             _w("ql_filter", "filter", "子系统筛选", 1040, 62, 224, 34, {"paramName": "subsystem", "options": ["", "风力发电", "光伏发电", "氢电储能", "柴发备用", "科考负荷"]}, {"label": "子系统", "field": "subsystem"}),
             # 上排：14天风电清洁双轴 + SOC水位 + 设备综合效率 + 10套设备健康矩阵
             _w("ql_combo", "combo", "近14天风电发电与清洁占比双轴", 16, 108, 530, 252, {"datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "wind_kwh", "yField2": "clean_pct", "yLabel": "风电(kWh)", "yLabel2": "清洁(%)"}),
             _w("ql_liquid", "liquid", "电池簇最低 SOC 水位", 558, 108, 222, 252, {"datasetCode": "energy_qinling_daily", "yField": "min_soc_pct", "valueField": "min_soc_pct"}, {"agg": "avg", "max": 100, "unit": "%"}),
             _w("ql_gauge", "gauge", "单站设备综合效率仪", 792, 108, 222, 252, {"datasetCode": "energy_qinling_devices", "yField": "soc_or_eff_pct", "valueField": "soc_or_eff_pct"}, {"agg": "avg", "max": 100, "unit": "%"}),
-            _w("ql_status", "status", "秦岭站10套设备健康矩阵", 1026, 108, 238, 252, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "status", "valueField": "status"}),
+            _w("ql_status", "status", "南极某考察站10套设备健康矩阵", 1026, 108, 238, 252, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "status", "valueField": "status"}),
             # 中排四 KPI 横带
             _w("ql_kpi1", "kpi", "14天风电累计 (kWh)", 16, 372, 303, 78, {"datasetCode": "energy_qinling_daily", "yField": "wind_kwh", "valueField": "wind_kwh"}, {"agg": "sum", "unit": "kWh"}),
             _w("ql_kpi2", "kpi", "14天光伏累计 (kWh)", 331, 372, 303, 78, {"datasetCode": "energy_qinling_daily", "yField": "pv_kwh", "valueField": "pv_kwh"}, {"agg": "sum", "unit": "kWh"}),
@@ -938,69 +939,69 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
             _w("ql_kpi4", "kpi", "站内平均清洁占比 (%)", 961, 372, 303, 78, {"datasetCode": "energy_qinling_daily", "yField": "clean_pct", "valueField": "clean_pct"}, {"agg": "avg", "unit": "%"}),
             # 下排左柱图 + 右设备台账
             _w("ql_bar", "bar", "各发电与负荷单元额定容量 (kW)", 16, 462, 530, 244, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "rated_kw"}),
-            _w("ql_table", "table", "秦岭站单站设备级实时遥测台账", 558, 462, 706, 244, {"datasetCode": "energy_qinling_devices", "columns": ["unit_name", "subsystem", "active_kw", "temp_c", "soc_or_eff_pct", "status"]}),
+            _w("ql_table", "table", "南极某考察站单站设备级实时遥测台账", 558, 462, 706, 244, {"datasetCode": "energy_qinling_devices", "columns": ["unit_name", "subsystem", "active_kw", "temp_c", "soc_or_eff_pct", "status"]}),
         ]),
-        ("秦岭站余热回收与多能平衡屏", [
-            _w("ql2_head", "decoration", "标题", 230, 6, 820, 50, {}, {"decoKind": "title_bar", "color": "#38BDF8", "accentColor": "#818CF8", "textColor": "#EEF2FF", "fontSize": 20, "text": "南极秦岭站近 14 天余热供暖回收与极寒运行档案"}, tech=False),
+        ("南极某考察站余热回收与多能平衡屏", [
+            _w("ql2_head", "decoration", "标题", 230, 6, 820, 50, {}, {"decoKind": "title_bar", "color": "#38BDF8", "accentColor": "#818CF8", "textColor": "#EEF2FF", "fontSize": 20, "text": "南极某考察站近 14 天余热供暖回收与极寒运行档案"}, tech=False),
             _w("ql2_clock", "clock", "时钟", 1058, 10, 206, 42, {}, {"showDate": True}),
             _w("ql2_line", "line", "近14天站内总负荷与光伏发电曲线 (kWh)", 16, 72, 618, 300, {"datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "load_kwh", "yField2": "pv_kwh"}, {"smooth": True, "area": True}),
-            _w("ql2_car", "carousel_card", "秦岭站核心设备轮播卡", 646, 72, 618, 300, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "active_kw", "yField2": "soc_or_eff_pct"}),
+            _w("ql2_car", "carousel_card", "南极某考察站核心设备轮播卡", 646, 72, 618, 300, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "active_kw", "yField2": "soc_or_eff_pct"}),
             _w("ql2_bar", "bar", "近14天每日柴发余热供暖回收量 (kWh)", 16, 384, 1248, 322, {"datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "waste_heat_kwh"}),
         ]),
     ], palette="qinling"), ts)
-    _upsert(conn, "dashboards", "南极秦岭站风-光-氢-储-柴多能平衡大屏", "bi_energy_qinling_power", "energy_qinling", "antarctic_qinling", "专注秦岭站单站各子系统容量配比、运行小时与实时出力平衡", _scifi_dash([
+    _upsert(conn, "dashboards", "南极某考察站风-光-氢-储-柴多能平衡大屏", "bi_energy_qinling_power", "energy_qinling", "antarctic_qinling", "专注南极某考察站单站各子系统容量配比、运行小时与实时出力平衡", _scifi_dash([
         ("单站多能平衡屏", [
-            _w("qlp_h", "decoration", "标题", 230, 6, 820, 50, {}, {"decoKind": "title_bar", "color": "#38BDF8", "accentColor": "#818CF8", "textColor": "#EEF2FF", "fontSize": 20, "text": "南极秦岭站风-光-氢-储-柴多能平衡实时大屏"}, tech=False),
+            _w("qlp_h", "decoration", "标题", 230, 6, 820, 50, {}, {"decoKind": "title_bar", "color": "#38BDF8", "accentColor": "#818CF8", "textColor": "#EEF2FF", "fontSize": 20, "text": "南极某考察站风-光-氢-储-柴多能平衡实时大屏"}, tech=False),
             _w("qlp_c", "clock", "时钟", 1058, 10, 206, 42, {}, {"showDate": True}),
-            _w("qlp_pi", "pie", "秦岭站各设备额定容量配比", 16, 72, 400, 300, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "rated_kw"}, {"donut": True}),
+            _w("qlp_pi", "pie", "南极某考察站各设备额定容量配比", 16, 72, 400, 300, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "rated_kw"}, {"donut": True}),
             _w("qlp_co", "combo", "各设备额定容量 vs 效率/SOC 双轴", 428, 72, 836, 300, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "rated_kw", "yField2": "soc_or_eff_pct", "yLabel": "额定(kW)", "yLabel2": "效率/SOC(%)"}),
             _w("qlp_pr", "progress", "单站核心设备累计运行小时排行 (h)", 16, 384, 618, 322, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "run_hours"}),
             _w("qlp_rd", "radar", "10套设备健康效率雷达评估", 646, 384, 618, 322, {"datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "soc_or_eff_pct"}),
         ]),
     ], palette="qinling"), ts)
-    _upsert(conn, "dashboards", "南极秦岭站近14天能效、余热与极寒统计大屏", "bi_energy_qinling_daily", "energy_qinling", "antarctic_qinling", "专注秦岭站14天逐日发电结构、余热供暖、最低气温与SOC追踪", _scifi_dash([
+    _upsert(conn, "dashboards", "南极某考察站近14天能效、余热与极寒统计大屏", "bi_energy_qinling_daily", "energy_qinling", "antarctic_qinling", "专注南极某考察站14天逐日发电结构、余热供暖、最低气温与SOC追踪", _scifi_dash([
         ("14天能效统计屏", [
-            _w("qld_h", "decoration", "标题", 230, 6, 820, 50, {}, {"decoKind": "title_bar", "color": "#38BDF8", "accentColor": "#818CF8", "textColor": "#EEF2FF", "fontSize": 20, "text": "南极秦岭站近 14 天能效、余热与极寒统计大屏"}, tech=False),
+            _w("qld_h", "decoration", "标题", 230, 6, 820, 50, {}, {"decoKind": "title_bar", "color": "#38BDF8", "accentColor": "#818CF8", "textColor": "#EEF2FF", "fontSize": 20, "text": "南极某考察站近 14 天能效、余热与极寒统计大屏"}, tech=False),
             _w("qld_c", "clock", "时钟", 1058, 10, 206, 42, {}, {"showDate": True}),
             _w("qld_ln", "line", "14天清洁能源占比与最低SOC走势", 16, 72, 618, 300, {"datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "clean_pct", "yField2": "min_soc_pct"}, {"smooth": True, "area": True}),
             _w("qld_sc", "scatter", "日最低气温 vs 清洁能源占比散点", 646, 72, 618, 300, {"datasetCode": "energy_qinling_daily", "xField": "min_temp_c", "yField": "clean_pct"}),
             _w("qld_br", "bar", "14天氢储能日发电对比 (kWh)", 16, 384, 618, 322, {"datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "hydrogen_kwh"}),
-            _w("qld_tb", "table", "秦岭站14天运行统计台账", 646, 384, 618, 322, {"datasetCode": "energy_qinling_daily", "columns": ["rec_date", "wind_kwh", "pv_kwh", "waste_heat_kwh", "min_soc_pct", "clean_pct"]}),
+            _w("qld_tb", "table", "南极某考察站14天运行统计台账", 646, 384, 618, 322, {"datasetCode": "energy_qinling_daily", "columns": ["rec_date", "wind_kwh", "pv_kwh", "waste_heat_kwh", "min_soc_pct", "clean_pct"]}),
         ]),
     ], palette="qinling"), ts)
 
-    _upsert(conn, "documents", "南极秦岭站微电网在线运行监控与统计分析报告", "doc_energy_qinling_ops", "energy_qinling", "antarctic_qinling", "秦岭站单站正式月报：10套设备清单 + 14天日统计双表 + 余热评估", _prod_doc(
-        "南极秦岭站微电网在线运行监控与统计分析报告", "QL-2026-1201", "单站监视周期：近 14 天 · 数据源：能源行业示例库 (energy_qinling_*)", "南极秦岭站微电网运行分析报告",
-        "中国南极秦岭站当前在线监测 #{energy_qinling_devices.count()} 套核心发电/储能/负荷单元，近 14 天累计风电 #{energy_qinling_daily.sum(wind_kwh)} kWh、光伏 #{energy_qinling_daily.sum(pv_kwh)} kWh、余热供暖回收 #{energy_qinling_daily.sum(waste_heat_kwh)} kWh，平均清洁占比 #{energy_qinling_daily.avg(clean_pct)}%。",
+    _upsert(conn, "documents", "南极某考察站微电网在线运行监控与统计分析报告", "doc_energy_qinling_ops", "energy_qinling", "antarctic_qinling", "南极某考察站单站正式月报：10套设备清单 + 14天日统计双表 + 余热评估", _prod_doc(
+        "南极某考察站微电网在线运行监控与统计分析报告", "ANT-2026-1201", "单站监视周期：近 14 天 · 数据源：能源行业示例库 (energy_qinling_*)", "南极某考察站微电网运行分析报告",
+        "南极某考察站当前在线监测 #{energy_qinling_devices.count()} 套核心发电/储能/负荷单元，近 14 天累计风电 #{energy_qinling_daily.sum(wind_kwh)} kWh、光伏 #{energy_qinling_daily.sum(pv_kwh)} kWh、余热供暖回收 #{energy_qinling_daily.sum(waste_heat_kwh)} kWh，平均清洁占比 #{energy_qinling_daily.avg(clean_pct)}%。",
         [{"label": "14天风电(kWh)", "expr": "#{energy_qinling_daily.sum(wind_kwh)}"}, {"label": "14天光伏(kWh)", "expr": "#{energy_qinling_daily.sum(pv_kwh)}"}, {"label": "余热回收(kWh)", "expr": "#{energy_qinling_daily.sum(waste_heat_kwh)}"}, {"label": "清洁占比(%)", "expr": "#{energy_qinling_daily.avg(clean_pct)}"}],
-        {"id": "c1", "type": "chart", "chartType": "line", "title": "秦岭站14天清洁能源占比走势 (%)", "datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "clean_pct", "height": 200},
+        {"id": "c1", "type": "chart", "chartType": "line", "title": "南极某考察站14天清洁能源占比走势 (%)", "datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "clean_pct", "height": 200},
         {"id": "c2", "type": "chart", "chartType": "bar", "title": "10套核心单元额定容量分布 (kW)", "datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "rated_kw", "height": 200},
-        {"id": "t1", "type": "table", "title": "表 1：秦岭站10套设备实时遥测清单", "datasetCode": "energy_qinling_devices", "columns": ["unit_name", "subsystem", "rated_kw", "active_kw", "temp_c", "soc_or_eff_pct", "status"], "maxRows": 15},
-        {"id": "t2", "type": "table", "title": "表 2：秦岭站近14天单站运行日统计", "datasetCode": "energy_qinling_daily", "columns": ["rec_date", "wind_kwh", "pv_kwh", "hydrogen_kwh", "waste_heat_kwh", "clean_pct"], "maxRows": 14},
-        "单站运行评述：秦岭站 1#/2# 抗寒风机与主楼立面/南坡光伏运行高效，两簇磷酸铁锂保温电池均温稳定在 18℃ 附近；采暖与海水淡化负荷偏高触发预警提示，已通过柴发余热回收协同分担供暖负荷。",
-        "站内调度建议：1）大风时段优先满充电池簇 A/B 至 90% SOC 并启动制氢储氢；2）优化海水淡化错峰运行时段，进一步提升站内绿电自持率。", "中国南极秦岭站能源保障班",
+        {"id": "t1", "type": "table", "title": "表 1：南极某考察站10套设备实时遥测清单", "datasetCode": "energy_qinling_devices", "columns": ["unit_name", "subsystem", "rated_kw", "active_kw", "temp_c", "soc_or_eff_pct", "status"], "maxRows": 15},
+        {"id": "t2", "type": "table", "title": "表 2：南极某考察站近14天单站运行日统计", "datasetCode": "energy_qinling_daily", "columns": ["rec_date", "wind_kwh", "pv_kwh", "hydrogen_kwh", "waste_heat_kwh", "clean_pct"], "maxRows": 14},
+        "单站运行评述：南极某考察站 1#/2# 抗寒风机与主楼立面/南坡光伏运行高效，两簇磷酸铁锂保温电池均温稳定在 18℃ 附近；采暖与海水淡化负荷偏高触发预警提示，已通过柴发余热回收协同分担供暖负荷。",
+        "站内调度建议：1）大风时段优先满充电池簇 A/B 至 90% SOC 并启动制氢储氢；2）优化海水淡化错峰运行时段，进一步提升站内绿电自持率。", "南极某考察站能源保障班",
     ), ts)
-    _upsert(conn, "documents", "南极秦岭站风-光-氢-储多能平衡与余热回收报告", "doc_energy_qinling_balance", "energy_qinling", "antarctic_qinling", "专注秦岭站单站多能平衡、氢燃料电池协同与柴发余热供暖收益", _prod_doc(
-        "南极秦岭站风-光-氢-储多能平衡与余热回收报告", "QL-BAL-2026", "多能平衡专题 · 数据源：energy_qinling_daily", "秦岭站多能平衡与余热报告",
-        "近 14 天秦岭站累计用电负荷 #{energy_qinling_daily.sum(load_kwh)} kWh，氢储发电 #{energy_qinling_daily.sum(hydrogen_kwh)} kWh，柴发余热回收供暖 #{energy_qinling_daily.sum(waste_heat_kwh)} kWh，极大缓解极地采暖能耗压力。",
+    _upsert(conn, "documents", "南极某考察站风-光-氢-储多能平衡与余热回收报告", "doc_energy_qinling_balance", "energy_qinling", "antarctic_qinling", "专注南极某考察站单站多能平衡、氢燃料电池协同与柴发余热供暖收益", _prod_doc(
+        "南极某考察站风-光-氢-储多能平衡与余热回收报告", "ANT-BAL-2026", "多能平衡专题 · 数据源：energy_qinling_daily", "南极某考察站多能平衡与余热报告",
+        "近 14 天南极某考察站累计用电负荷 #{energy_qinling_daily.sum(load_kwh)} kWh，氢储发电 #{energy_qinling_daily.sum(hydrogen_kwh)} kWh，柴发余热回收供暖 #{energy_qinling_daily.sum(waste_heat_kwh)} kWh，极大缓解极地采暖能耗压力。",
         [{"label": "总负荷(kWh)", "expr": "#{energy_qinling_daily.sum(load_kwh)}"}, {"label": "氢储(kWh)", "expr": "#{energy_qinling_daily.sum(hydrogen_kwh)}"}, {"label": "余热(kWh)", "expr": "#{energy_qinling_daily.sum(waste_heat_kwh)}"}, {"label": "最低温(℃)", "expr": "#{energy_qinling_daily.min(min_temp_c)}"}],
         {"id": "c1", "type": "chart", "chartType": "bar", "title": "近14天每日余热回收量 (kWh)", "datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "waste_heat_kwh", "height": 200},
         {"id": "c2", "type": "chart", "chartType": "line", "title": "近14天最低蓄电池 SOC 曲线 (%)", "datasetCode": "energy_qinling_daily", "xField": "rec_date", "yField": "min_soc_pct", "height": 200},
-        {"id": "t1", "type": "table", "title": "秦岭站14天多能平衡与余热回收表", "datasetCode": "energy_qinling_daily", "columns": ["rec_date", "wind_kwh", "pv_kwh", "hydrogen_kwh", "diesel_kwh", "waste_heat_kwh", "clean_pct"], "maxRows": 14},
+        {"id": "t1", "type": "table", "title": "南极某考察站14天多能平衡与余热回收表", "datasetCode": "energy_qinling_daily", "columns": ["rec_date", "wind_kwh", "pv_kwh", "hydrogen_kwh", "diesel_kwh", "waste_heat_kwh", "clean_pct"], "maxRows": 14},
         None,
         "平衡评估：11-24 寒潮日（-21.4℃）氢储与柴发无缝补位，保障了站区 100% 持续供暖与科考实验供电。",
-        "技术优化：建议对氢燃料电池余热换热器加装旁路阀，实现电热解耦按需分配。", "秦岭站热电联供运行组",
+        "技术优化：建议对氢燃料电池余热换热器加装旁路阀，实现电热解耦按需分配。", "南极某考察站热电联供运行组",
     ), ts)
-    _upsert(conn, "documents", "南极秦岭站极地微电网越冬值班交接与巡检报告", "doc_energy_qinling_handover", "energy_qinling", "antarctic_qinling", "秦岭站设备级健康台账、运行小时与值班交接签审报告", _prod_doc(
-        "南极秦岭站极地微电网越冬值班交接与巡检报告", "QL-SHIFT-2026", "值班交接归档 · 数据源：energy_qinling_devices", "秦岭站越冬值班交接报告",
-        "本班次共巡检秦岭站 #{energy_qinling_devices.count()} 套关键设备，平均设备效率/SOC 为 #{energy_qinling_devices.avg(soc_or_eff_pct)}%，仅采暖与海水淡化负荷回路存在负荷预警提示，其余 9 套设备运行正常。",
+    _upsert(conn, "documents", "南极某考察站极地微电网越冬值班交接与巡检报告", "doc_energy_qinling_handover", "energy_qinling", "antarctic_qinling", "南极某考察站设备级健康台账、运行小时与值班交接签审报告", _prod_doc(
+        "南极某考察站极地微电网越冬值班交接与巡检报告", "ANT-SHIFT-2026", "值班交接归档 · 数据源：energy_qinling_devices", "南极某考察站越冬值班交接报告",
+        "本班次共巡检南极某考察站 #{energy_qinling_devices.count()} 套关键设备，平均设备效率/SOC 为 #{energy_qinling_devices.avg(soc_or_eff_pct)}%，仅采暖与海水淡化负荷回路存在负荷预警提示，其余 9 套设备运行正常。",
         [{"label": "巡检设备", "expr": "#{energy_qinling_devices.count()}"}, {"label": "均效率/SOC(%)", "expr": "#{energy_qinling_devices.avg(soc_or_eff_pct)}"}, {"label": "最高运行(h)", "expr": "#{energy_qinling_devices.max(run_hours)}"}, {"label": "额定总容(kW)", "expr": "#{energy_qinling_devices.sum(rated_kw)}"}],
         {"id": "c1", "type": "chart", "chartType": "bar", "title": "各设备累计运行小时 (h)", "datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "run_hours", "height": 200},
         {"id": "c2", "type": "chart", "chartType": "bar", "title": "各设备效率 / SOC 状态 (%)", "datasetCode": "energy_qinling_devices", "xField": "unit_name", "yField": "soc_or_eff_pct", "height": 200},
-        {"id": "t1", "type": "table", "title": "秦岭站值班交接设备巡检总表", "datasetCode": "energy_qinling_devices", "columns": ["unit_name", "subsystem", "voltage_v", "temp_c", "soc_or_eff_pct", "alarm_level", "status"], "maxRows": 12},
+        {"id": "t1", "type": "table", "title": "南极某考察站值班交接设备巡检总表", "datasetCode": "energy_qinling_devices", "columns": ["unit_name", "subsystem", "voltage_v", "temp_c", "soc_or_eff_pct", "alarm_level", "status"], "maxRows": 12},
         None,
         "交接确认：各开关柜母线电压 397V~402V 处于标准范围，电池舱保温空调运行正常。",
-        "接班重点关注：密切观察采暖与海水淡化回路晚间负荷峰值，必要时手动切换至错峰模式。", "秦岭站越冬值班室",
+        "接班重点关注：密切观察采暖与海水淡化回路晚间负荷峰值，必要时手动切换至错峰模式。", "南极某考察站越冬值班室",
     ), ts)
 
     # =========================================================================
@@ -1012,7 +1013,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
         ("portal_scene_city", "城市能源互联网综合示范门户", "city_energy", ["bi_energy_city_internet", "bi_energy_city_vpp", "bi_energy_city_ev"], ["rpt_energy_city_internet", "rpt_energy_city_vpp", "rpt_energy_city_ev"], ["doc_energy_city_internet", "doc_energy_city_vpp", "doc_energy_city_carbon"]),
         ("portal_scene_zerocarbon", "多能互补零碳园区示范门户", "zero_carbon", ["bi_energy_zero_carbon", "bi_energy_zcp_pv", "bi_energy_zcp_carbon"], ["rpt_energy_zero_carbon", "rpt_energy_zcp_multi", "rpt_energy_zcp_esg"], ["doc_energy_zero_carbon", "doc_energy_zcp_eff", "doc_energy_zcp_esg"]),
         ("portal_scene_antarctic", "南极考察站集群微网示范门户", "antarctic_cluster", ["bi_energy_antarctic", "bi_energy_ant_season", "bi_energy_ant_unmanned"], ["rpt_energy_antarctic", "rpt_energy_ant_polar", "rpt_energy_ant_fuel"], ["doc_energy_antarctic", "doc_energy_ant_winter", "doc_energy_ant_fuel"]),
-        ("portal_scene_qinling", "南极秦岭站单站微网示范门户", "antarctic_qinling", ["bi_energy_qinling_main", "bi_energy_qinling_power", "bi_energy_qinling_daily"], ["rpt_energy_qinling_rt", "rpt_energy_qinling_dispatch", "rpt_energy_qinling_inspect"], ["doc_energy_qinling_ops", "doc_energy_qinling_balance", "doc_energy_qinling_handover"]),
+        ("portal_scene_qinling", "南极某考察站微网示范门户", "antarctic_qinling", ["bi_energy_qinling_main", "bi_energy_qinling_power", "bi_energy_qinling_daily"], ["rpt_energy_qinling_rt", "rpt_energy_qinling_dispatch", "rpt_energy_qinling_inspect"], ["doc_energy_qinling_ops", "doc_energy_qinling_balance", "doc_energy_qinling_handover"]),
     ]
     for p_code, p_name, sc, bi_codes, rpt_codes, doc_codes in scene_portals:
         nav_items: list[dict[str, Any]] = []

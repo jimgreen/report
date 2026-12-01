@@ -11,6 +11,8 @@ import {
   openExternalResourceModal,
   renderEditorSceneControls,
   parseBindExpr,
+  buildDatasetSelectOptionsHtml,
+  buildFieldSelectOptionsHtml,
   openExprBindModal,
   runBindingDiagnosticsAndShow,
 } from "./api.js";
@@ -1619,6 +1621,14 @@ export class SheetDesigner {
 
       const body = card.querySelector(".rpt-ov-body");
       this._paintReportWidget(body, ch, idx);
+
+      // 双击浮动组件：弹出「基础属性 + 关联数据源」配置框
+      card.addEventListener("dblclick", (e) => {
+        if (e.target.closest(".widget-layer-pills, button, [data-resize-axis]")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._openSheetWidgetModal(idx);
+      });
 
       // 层级切换（切回「嵌入」时自动反算浮层下方单元格并落格嵌入）
       card.querySelectorAll("[data-rw-layer]").forEach((btn) => {
@@ -5073,15 +5083,17 @@ export class SheetDesigner {
       this._bindDatasetTreeTopBar(box);
       return;
     }
-    box.innerHTML = topActionsHtml + datasets
+    const curSceneObj = (this.ctx.getScenes?.() || []).find((s) => s.code === activeScene);
+    const sceneTitle = curSceneObj?.name || activeScene;
+    const dsGroupsHtml = datasets
       .map(
-        (ds) => `
-      <div class="tree-group">
-        <div class="tree-group-head" draggable="true" data-drag-ds="${ds.code}" style="gap:4px;cursor:grab;" title="拖拽到画布单元格快速铺表">
+        (ds, dIdx) => `
+      <details class="tree-group tree-group-acc" ${dIdx === 0 ? "open" : ""}>
+        <summary class="tree-group-head" draggable="true" data-drag-ds="${ds.code}" style="gap:4px;cursor:pointer;" title="点击折叠/展开；拖拽到画布单元格快速铺表">
           <span title="${ds.name} (${ds.code})" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ds.name}</span>
           <button type="button" class="mini-tag" data-ds-stamp="detail" data-ds-code="${ds.code}" title="从当前选格一键铺生成表头+明细扩展+合计">明细</button>
           <button type="button" class="mini-tag" data-ds-stamp="group" data-ds-code="${ds.code}" title="从当前选格生成分组汇总表">分组</button>
-        </div>
+        </summary>
         <div class="tree-fields">
           ${(ds.fields || [])
             .map((f) => {
@@ -5101,10 +5113,15 @@ export class SheetDesigner {
             })
             .join("")}
         </div>
-      </div>
+      </details>
     `
       )
       .join("");
+    box.innerHTML = `${topActionsHtml}
+      <details class="ds-tree-scene" open>
+        <summary><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sceneTitle}</span><span class="ed-tree-cnt">${datasets.length}</span></summary>
+        <div class="ds-tree-scene-body">${dsGroupsHtml}</div>
+      </details>`;
 
     this._bindDatasetTreeTopBar(box);
     this._bindSheetCanvasFieldDrop();
@@ -5132,6 +5149,7 @@ export class SheetDesigner {
 
     box.querySelectorAll("[data-ds-stamp]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
+        e.preventDefault();
         e.stopPropagation();
         this._stampDatasetTable(btn.dataset.dsCode, btn.dataset.dsStamp);
       });
@@ -7412,10 +7430,28 @@ export class SheetDesigner {
       });
 
       td.addEventListener("dblclick", (e) => {
-        if (e.target.closest(".cell-widget-wrap")) return;
+        const cwWrap = e.target.closest(".cell-widget-wrap");
+        if (cwWrap) {
+          if (e.target.closest("button")) return;
+          const host = cwWrap.querySelector("[data-cw-host]");
+          const idx = host ? Number(host.dataset.cwHost) : -1;
+          if (idx >= 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            this._openSheetWidgetModal(idx);
+          }
+          return;
+        }
         const r = Number(td.dataset.r);
         const c = Number(td.dataset.c);
         const cellVal = String(this.getCell(r, c)?.value ?? "").trim();
+        const spM = /^#\{\s*(barcode|qrcode|sparkline)\(([^)]*)\)\s*\}$/i.exec(cellVal);
+        if (spM && this.ctx.openModal) {
+          e.preventDefault();
+          e.stopPropagation();
+          this._openSheetSpecialExprModal(r, c, spM[1].toLowerCase(), spM[2].trim());
+          return;
+        }
         if ((cellVal.startsWith("#{") || e.target.closest(".rpt-bind-chip")) && this.ctx.openModal) {
           e.preventDefault();
           e.stopPropagation();
@@ -12361,6 +12397,280 @@ export class SheetDesigner {
         });
         showToast(`已定位到：${it.location || toA1(r, c)}`, "info");
       },
+    });
+  }
+
+  /** 双击表单内嵌/浮动组件：弹出「基础属性 + 关联数据源」一体化配置框 */
+  _openSheetWidgetModal(idx) {
+    const ch = this.sheet?.charts?.[idx];
+    if (!ch || !this.ctx.openModal) return;
+    const esc = (s) =>
+      String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const datasets = this.ctx.getDatasets ? this.ctx.getDatasets() : [];
+    const activeScene = this.ctx.getActiveScene ? this.ctx.getActiveScene() : "";
+    const unitPresets = ["", "%", "kW", "MW", "kWh", "万kWh", "万元", "tCO2", "℃", "V", "台", "次"];
+    const st = ch.style || {};
+    if (st.unit && !unitPresets.includes(st.unit)) unitPresets.push(st.unit);
+
+    const wTypeOpts = SHARED_BI_WIDGET_TYPES.map(
+      (w) => `<option value="${esc(w.type)}" ${(ch.type || "bar") === w.type ? "selected" : ""}>${esc(t(w.labelKey) || w.fallback)}</option>`
+    ).join("");
+
+    const renderTypeAndDsArea = (wType, dsCode, autoPick = false) => {
+      const ds = datasets.find((d) => d.code === dsCode);
+      const fields = ds?.fields || [];
+      const meta = ds?.field_meta || {};
+      const smart = autoPick ? pickSmartDatasetFields(ds, wType) : {};
+      const curX = autoPick ? (smart.xField || fields[0] || "") : (ch.xField || fields[0] || "");
+      const curY = autoPick ? (smart.yField || fields[1] || fields[0] || "") : (ch.yField || fields[1] || fields[0] || "");
+      const curY2 = autoPick ? (smart.yField2 || "") : (ch.yField2 || "");
+      const curVal = autoPick ? (smart.valueField || fields[1] || fields[0] || "") : (ch.valueField || ch.yField || fields[1] || fields[0] || "");
+
+      if (["image", "iframe"].includes(wType)) {
+        return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>资源 URL</label><input class="ctrl-input mono" id="shMdlUrl" value="${esc(st.url || ch.url || "")}" placeholder="https://... 或 /static/..." />
+        </div>`;
+      }
+      if (["title", "marquee", "textbox"].includes(wType)) {
+        return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>显示文本</label><input class="ctrl-input" id="shMdlText" value="${esc(st.text || ch.text || ch.title || "")}" />
+        </div>`;
+      }
+      if (["clock", "decoration"].includes(wType)) {
+        return `<div style="font-size:12px;color:var(--text-tertiary);">该组件无需绑定数据集。</div>`;
+      }
+      let fHtml = "";
+      if (["kpi", "gauge", "liquid"].includes(wType)) {
+        fHtml = `
+          <label>数值字段</label>
+          <select class="ctrl-select" id="shMdlValField">${buildFieldSelectOptionsHtml(ds, curVal, false)}</select>
+          <label>聚合方式</label>
+          <select class="ctrl-select" id="shMdlAgg">
+            ${[["sum", "求和 SUM"], ["avg", "均值 AVG"], ["max", "最大值 MAX"], ["min", "最小值 MIN"], ["count", "计数 COUNT"]]
+              .map(([v, lbl]) => `<option value="${v}" ${(st.agg || "sum") === v ? "selected" : ""}>${lbl}</option>`).join("")}
+          </select>
+          <label>显示单位</label>
+          <select class="ctrl-select" id="shMdlUnit">
+            ${unitPresets.map((u) => `<option value="${esc(u)}" ${(st.unit || "") === u ? "selected" : ""}>${u ? esc(u) : "— 无单位 —"}</option>`).join("")}
+          </select>
+          ${["gauge", "liquid"].includes(wType) ? `<label>目标上限</label><input type="number" class="ctrl-input mono" id="shMdlMax" value="${Number(st.max || 100)}" />` : ""}
+        `;
+      } else if (wType === "table") {
+        const curCols = autoPick ? fields.slice(0, 6) : (Array.isArray(ch.columns) && ch.columns.length ? ch.columns : fields.slice(0, 6));
+        const colSet = new Set(curCols);
+        fHtml = `
+          <label style="align-self:start;padding-top:4px;">展示列</label>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-xs" id="shMdlColsAll">全选</button>
+              <button type="button" class="btn btn-xs" id="shMdlColsNone">清空</button>
+            </div>
+            <div class="ds-col-check-grid" id="shMdlColsGrid">
+              ${fields.map((f) => {
+                const lbl = meta[f]?.label && String(meta[f].label).trim();
+                const text = lbl && lbl !== f ? `${lbl} (${f})` : f;
+                return `<label class="ds-col-check-item"><input type="checkbox" value="${esc(f)}" ${colSet.has(f) ? "checked" : ""} /><span>${esc(text)}</span></label>`;
+              }).join("") || `<div style="font-size:12px;color:var(--text-tertiary);">请先选择数据集</div>`}
+            </div>
+          </div>
+        `;
+      } else {
+        fHtml = `
+          <label>维度/X轴</label>
+          <select class="ctrl-select" id="shMdlXField">${buildFieldSelectOptionsHtml(ds, curX, false)}</select>
+          <label>指标/Y轴</label>
+          <select class="ctrl-select" id="shMdlYField">${buildFieldSelectOptionsHtml(ds, curY, false)}</select>
+          ${["line", "scatter", "combo"].includes(wType) ? `<label>第二指标 Y2</label><select class="ctrl-select" id="shMdlYField2">${buildFieldSelectOptionsHtml(ds, curY2, true, "— 不启用 —")}</select>` : ""}
+        `;
+      }
+      return `
+        <div class="hc-sec-title">二、关联数据源</div>
+        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>数据集</label>
+          <select class="ctrl-select" id="shMdlDs">${buildDatasetSelectOptionsHtml(datasets, dsCode, activeScene, true)}</select>
+          ${fHtml}
+        </div>
+      `;
+    };
+
+    const bodyHtml = `
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="hc-sec-title" style="margin-top:0;">一、基础属性</div>
+        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>组件标题</label>
+          <input class="ctrl-input" id="shMdlTitle" value="${esc(ch.title || "")}" />
+          <label>控件类型</label>
+          <select class="ctrl-select" id="shMdlType">${wTypeOpts}</select>
+          <label>排版方式</label>
+          <select class="ctrl-select" id="shMdlLayout">
+            <option value="inline" ${(!ch.layoutMode || ch.layoutMode === "inline") ? "selected" : ""}>嵌入单元格 (inline)</option>
+            <option value="float_front" ${ch.layoutMode === "float_front" ? "selected" : ""}>浮于表格上方 (float_front)</option>
+            <option value="float_back" ${ch.layoutMode === "float_back" ? "selected" : ""}>衬于表格下方 (float_back)</option>
+          </select>
+          <label>宽 / 高(px)</label>
+          <div class="prop-row2">
+            <input type="number" class="ctrl-input mono" id="shMdlW" value="${Number(ch.w || 360)}" />
+            <input type="number" class="ctrl-input mono" id="shMdlH" value="${Number(ch.height || 200)}" />
+          </div>
+        </div>
+        <div id="shMdlDynArea">${renderTypeAndDsArea(ch.type || "bar", ch.datasetCode || "", false)}</div>
+      </div>
+    `;
+    const footHtml = `<button type="button" class="btn" id="shMdlCancel">取消</button><button type="button" class="btn btn-primary" id="shMdlOk">应用</button>`;
+    this.ctx.openModal(`编辑表单组件属性与数据源 · ${ch.title || ch.type}`, bodyHtml, footHtml);
+
+    const dynArea = document.getElementById("shMdlDynArea");
+    const typeSel = document.getElementById("shMdlType");
+    const bindDynEvents = () => {
+      document.getElementById("shMdlDs")?.addEventListener("change", (e) => {
+        if (dynArea) {
+          dynArea.innerHTML = renderTypeAndDsArea(typeSel?.value || ch.type || "bar", e.target.value, true);
+          bindDynEvents();
+        }
+      });
+      document.getElementById("shMdlColsAll")?.addEventListener("click", () => {
+        document.querySelectorAll('#shMdlColsGrid input[type="checkbox"]').forEach((c) => { c.checked = true; });
+      });
+      document.getElementById("shMdlColsNone")?.addEventListener("click", () => {
+        document.querySelectorAll('#shMdlColsGrid input[type="checkbox"]').forEach((c) => { c.checked = false; });
+      });
+    };
+    bindDynEvents();
+    typeSel?.addEventListener("change", () => {
+      const curDs = document.getElementById("shMdlDs")?.value || ch.datasetCode || "";
+      if (dynArea) {
+        dynArea.innerHTML = renderTypeAndDsArea(typeSel.value, curDs, false);
+        bindDynEvents();
+      }
+    });
+
+    document.getElementById("shMdlCancel")?.addEventListener("click", () => this.ctx.closeModal?.());
+    document.getElementById("shMdlOk")?.addEventListener("click", async () => {
+      this.snapshot();
+      const nextType = typeSel?.value || ch.type || "bar";
+      ch.title = document.getElementById("shMdlTitle")?.value ?? ch.title;
+      ch.type = nextType;
+      ch.layoutMode = document.getElementById("shMdlLayout")?.value || "inline";
+      ch.w = Math.max(80, Number(document.getElementById("shMdlW")?.value || ch.w || 360));
+      ch.height = Math.max(48, Number(document.getElementById("shMdlH")?.value || ch.height || 200));
+      ch.style = ch.style || {};
+      if (["image", "iframe"].includes(nextType)) {
+        ch.style.url = document.getElementById("shMdlUrl")?.value?.trim() || "";
+      } else if (["title", "marquee", "textbox"].includes(nextType)) {
+        ch.style.text = document.getElementById("shMdlText")?.value ?? "";
+      } else if (!["clock", "decoration"].includes(nextType)) {
+        const nextDs = document.getElementById("shMdlDs")?.value || "";
+        if (!nextDs) { showToast("请先选择有效数据集", "err"); return; }
+        ch.datasetCode = nextDs;
+        if (["kpi", "gauge", "liquid"].includes(nextType)) {
+          ch.valueField = document.getElementById("shMdlValField")?.value || "";
+          ch.yField = ch.valueField;
+          ch.style.agg = document.getElementById("shMdlAgg")?.value || "sum";
+          ch.style.unit = document.getElementById("shMdlUnit")?.value ?? "";
+          const maxEl = document.getElementById("shMdlMax");
+          if (maxEl) ch.style.max = Number(maxEl.value) || 100;
+        } else if (nextType === "table") {
+          const checked = [...document.querySelectorAll('#shMdlColsGrid input[type="checkbox"]:checked')].map((c) => c.value);
+          if (!checked.length) { showToast("请至少勾选 1 个展示列", "err"); return; }
+          ch.columns = checked;
+        } else {
+          ch.xField = document.getElementById("shMdlXField")?.value || "";
+          ch.yField = document.getElementById("shMdlYField")?.value || "";
+          const y2El = document.getElementById("shMdlYField2");
+          if (y2El) ch.yField2 = y2El.value || "";
+        }
+      }
+      this.ctx.closeModal?.();
+      await this._ensureWidgetDatasets([ch]);
+      this.renderGrid();
+      this.renderLiveWidgetsPreview();
+      showToast("组件属性与数据源已更新", "ok");
+    });
+  }
+
+  /** 双击单元格条码 / 二维码 / 迷你图表达式：弹出选择题式属性与数据源配置框 */
+  _openSheetSpecialExprModal(r, c, kind, inner) {
+    if (!this.ctx.openModal) return;
+    const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const datasets = this.ctx.getDatasets ? this.ctx.getDatasets() : [];
+    const activeScene = this.ctx.getActiveScene ? this.ctx.getActiveScene() : "";
+    const dm = /^([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(inner);
+    const isDsMode = Boolean(dm) || kind === "sparkline";
+    const initDsCode = dm ? dm[1] : (datasets.find((d) => (d.scene_code || "general") === activeScene)?.code || datasets[0]?.code || "");
+    const initDs = datasets.find((d) => d.code === initDsCode);
+    const initField = dm ? dm[2] : (initDs?.fields?.[0] || "");
+
+    const bodyHtml = `
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>组件类型</label>
+          <select class="ctrl-select" id="shSpKind">
+            <option value="barcode" ${kind === "barcode" ? "selected" : ""}>Code128 条码</option>
+            <option value="qrcode" ${kind === "qrcode" ? "selected" : ""}>QR 二维码</option>
+            <option value="sparkline" ${kind === "sparkline" ? "selected" : ""}>迷你趋势图 (Sparkline)</option>
+          </select>
+          <label>内容来源</label>
+          <select class="ctrl-select" id="shSpSrc">
+            <option value="dataset" ${isDsMode ? "selected" : ""}>关联数据集字段</option>
+            <option value="fixed" ${!isDsMode ? "selected" : ""}>固定文本编码</option>
+          </select>
+        </div>
+        <div id="shSpDsArea" class="prop-grid" style="grid-template-columns:86px 1fr;${isDsMode ? "" : "display:none;"}">
+          <label>数据集</label>
+          <select class="ctrl-select" id="shSpDs">${buildDatasetSelectOptionsHtml(datasets, initDsCode, activeScene, !datasets.length)}</select>
+          <label>数据字段</label>
+          <select class="ctrl-select" id="shSpField">${buildFieldSelectOptionsHtml(initDs, initField, false)}</select>
+        </div>
+        <div id="shSpFixedArea" class="prop-grid" style="grid-template-columns:86px 1fr;${!isDsMode ? "" : "display:none;"}">
+          <label>固定文本</label>
+          <input class="ctrl-input mono" id="shSpFixedInp" value="${esc(dm ? "" : inner)}" />
+        </div>
+        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>合成预览</label>
+          <div class="ds-bind-preview" id="shSpPrev"></div>
+        </div>
+      </div>
+    `;
+    const footHtml = `<button type="button" class="btn" id="shSpCancel">取消</button><button type="button" class="btn btn-primary" id="shSpOk">应用</button>`;
+    this.ctx.openModal(`编辑单元格组件 (${toA1(r, c)})`, bodyHtml, footHtml);
+
+    const kEl = document.getElementById("shSpKind");
+    const sEl = document.getElementById("shSpSrc");
+    const dEl = document.getElementById("shSpDs");
+    const fEl = document.getElementById("shSpField");
+    const fixEl = document.getElementById("shSpFixedInp");
+    const prevEl = document.getElementById("shSpPrev");
+    const compose = () => {
+      const k = kEl?.value || "barcode";
+      if ((sEl?.value || "dataset") === "fixed") return `#{${k}(${String(fixEl?.value || "").trim()})}`;
+      return `#{${k}(${dEl?.value || ""}.${fEl?.value || ""})}`;
+    };
+    const sync = () => {
+      const isDs = (sEl?.value || "dataset") === "dataset";
+      const da = document.getElementById("shSpDsArea");
+      const fa = document.getElementById("shSpFixedArea");
+      if (da) da.style.display = isDs ? "" : "none";
+      if (fa) fa.style.display = isDs ? "none" : "";
+      if (prevEl) prevEl.textContent = compose();
+    };
+    dEl?.addEventListener("change", () => {
+      const dsObj = datasets.find((d) => d.code === dEl.value);
+      if (fEl) fEl.innerHTML = buildFieldSelectOptionsHtml(dsObj, dsObj?.fields?.[0] || "", false);
+      sync();
+    });
+    [kEl, sEl, fEl].forEach((el) => el?.addEventListener("change", sync));
+    fixEl?.addEventListener("input", sync);
+    sync();
+
+    document.getElementById("shSpCancel")?.addEventListener("click", () => this.ctx.closeModal?.());
+    document.getElementById("shSpOk")?.addEventListener("click", () => {
+      this.setCellValue(r, c, compose());
+      this.ctx.closeModal?.();
+      showToast("单元格组件已更新", "ok");
     });
   }
 }

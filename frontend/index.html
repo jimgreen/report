@@ -986,26 +986,31 @@
             </div>
             <div class="panel-head">
               <div class="seg-group" id="docLeftTabGroup" style="width:100%;">
-                <button class="seg-btn active" data-doc-ltab="blocks" style="flex:1;" data-i18n="doc.tabBlocks">文档块</button>
-                <button class="seg-btn" data-doc-ltab="fields" style="flex:1;" data-i18n="doc.tabFields">字段</button>
-                <button class="seg-btn" data-doc-ltab="outline" style="flex:1;">大纲</button>
-                <button class="seg-btn" data-doc-ltab="comments" style="flex:1;">批注</button>
+                <button class="seg-btn active" data-doc-ltab="blocks" style="flex:1;">文档</button>
+                <button class="seg-btn" data-doc-ltab="fields" style="flex:1;" data-i18n="doc.tabFields">数据字段</button>
                 <button class="seg-btn" data-doc-ltab="templates" style="flex:1;">模板</button>
               </div>
             </div>
             <div class="side-scroll" id="docLeftBlocksPane">
-              <div class="doc-palette-grid" id="docPaletteGrid"></div>
-              <div class="prop-title" style="margin:10px 0 6px;padding:0 2px;" data-i18n="bi.palette">公用组件库 (22)</div>
-              <div class="doc-palette-grid" id="docWidgetPaletteGrid"></div>
+              <details class="doc-ds-acc" id="docSecBlocks" open>
+                <summary><span>文档块与组件库</span></summary>
+                <div style="padding:6px 2px 4px;">
+                  <div class="doc-palette-grid" id="docPaletteGrid"></div>
+                  <div class="prop-title" style="margin:10px 0 6px;padding:0 2px;" data-i18n="bi.palette">公用组件库 (22)</div>
+                  <div class="doc-palette-grid" id="docWidgetPaletteGrid"></div>
+                </div>
+              </details>
+              <details class="doc-ds-acc" id="docSecOutline">
+                <summary><span>文档大纲</span></summary>
+                <div class="doc-outline-list" id="docOutlineList" style="padding:4px 2px;"></div>
+              </details>
+              <details class="doc-ds-acc" id="docSecComments">
+                <summary><span>文档批注</span></summary>
+                <div class="doc-comments-list" id="docCommentsList" style="padding:4px 2px;"></div>
+              </details>
             </div>
             <div class="side-scroll" id="docLeftFieldsPane" style="display:none;">
               <div id="docDatasetTree"></div>
-            </div>
-            <div class="side-scroll" id="docLeftOutlinePane" style="display:none;">
-              <div class="doc-outline-list" id="docOutlineList"></div>
-            </div>
-            <div class="side-scroll" id="docLeftCommentsPane" style="display:none;">
-              <div class="doc-comments-list" id="docCommentsList"></div>
             </div>
             <div class="side-scroll" id="docLeftTemplatesPane" style="display:none;">
               <div class="ed-tpl-tree" id="docTemplateTree"></div>

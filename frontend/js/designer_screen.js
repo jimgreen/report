@@ -858,7 +858,9 @@ export class ScreenDesigner {
     if (!datasets.length) {
       box.innerHTML = `${topBar}<div class="empty-cell">当前场景暂无数据集</div>`;
     } else {
-      box.innerHTML = topBar + datasets.map((ds, i) => `
+      const curSceneObj = (this.ctx.getScenes?.() || []).find((s) => s.code === activeScene);
+      const sceneTitle = esc(curSceneObj?.name || activeScene);
+      const dsAccHtml = datasets.map((ds, i) => `
         <details class="doc-ds-acc" data-bi-dsacc="${esc(ds.code)}" ${i === 0 ? "open" : ""}>
           <summary><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ds.name)}</span><span class="mono" style="font-size:10px;color:var(--text-tertiary);">${esc(ds.code)}</span></summary>
           <div class="doc-ds-field-list">
@@ -873,6 +875,11 @@ export class ScreenDesigner {
             }).join("")}
           </div>
         </details>`).join("");
+      box.innerHTML = `${topBar}
+        <details class="ds-tree-scene" open>
+          <summary><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sceneTitle}</span><span class="ed-tree-cnt">${datasets.length}</span></summary>
+          <div class="ds-tree-scene-body">${dsAccHtml}</div>
+        </details>`;
     }
     box.querySelector("#btnBiQuickImportTbl")?.addEventListener("click", () => this.ctx.onQuickImportTable?.());
     box.querySelector("#btnBiRebindDs")?.addEventListener("click", () => {
@@ -2004,9 +2011,7 @@ export class ScreenDesigner {
             showToast("已穿透分组单选该组件，再次双击可修改数据源", "info");
             return;
           }
-          if (!["title", "clock", "marquee", "image", "iframe", "decoration"].includes(w.type)) {
-            this._openWidgetDataModal(w);
-          }
+          this._openWidgetDataModal(w);
         });
 
         canvas.appendChild(el);
@@ -2793,7 +2798,7 @@ export class ScreenDesigner {
     }
   }
 
-  /** 双击大屏数据型组件：弹出选择题式数据源绑定编辑器（无手填填空） */
+  /** 双击大屏任意组件：弹出「基础属性 + 关联数据源」一体化配置框（全选择题优先） */
   _openWidgetDataModal(w) {
     if (!w || !this.ctx.openModal) return;
     const esc = (s) =>
@@ -2803,9 +2808,11 @@ export class ScreenDesigner {
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
     const datasets = this.ctx.getDatasets ? this.ctx.getDatasets() : [];
+    const reports = this.ctx.getReports ? this.ctx.getReports() : [];
     const activeScene = this.ctx.getActiveScene ? this.ctx.getActiveScene() : "";
     const dc = w.dataConfig || {};
     const st = w.style || {};
+    const isDeco = ["title", "clock", "marquee", "image", "iframe", "decoration"].includes(w.type);
     const unitPresets = ["", "%", "kW", "MW", "kWh", "万kWh", "万元", "tCO2", "℃", "V", "台", "次"];
     if (st.unit && !unitPresets.includes(st.unit)) unitPresets.push(st.unit);
 
@@ -2839,6 +2846,7 @@ export class ScreenDesigner {
           <select class="ctrl-select" id="biMdlUnit">
             ${unitPresets.map((u) => `<option value="${esc(u)}" ${(st.unit || "") === u ? "selected" : ""}>${u ? esc(u) : "— 无单位 —"}</option>`).join("")}
           </select>
+          ${["gauge", "liquid"].includes(w.type) ? `<label>目标上限</label><input type="number" class="ctrl-input mono" id="biMdlMax" value="${Number(st.max || 100)}" />` : ""}
         `;
       }
       if (w.type === "table") {
@@ -2879,7 +2887,6 @@ export class ScreenDesigner {
           <select class="ctrl-select" id="biMdlXField">${buildFieldSelectOptionsHtml(ds, curF, false)}</select>
         `;
       }
-      // 折线/柱状/饼环/雷达/漏斗/散点/词云/进度/地图/状态/组合/轮播卡
       const geoMaps = this.ctx.getGeoMaps ? this.ctx.getGeoMaps() : [];
       return `
         <label>维度/X轴</label>
@@ -2904,19 +2911,87 @@ export class ScreenDesigner {
       `;
     };
 
+    let extraPropHtml = "";
+    if (["title", "marquee"].includes(w.type)) {
+      extraPropHtml = `
+        <label>显示文本</label>
+        <input class="ctrl-input" id="biMdlText" value="${esc(dc.text || st.text || w.title || "")}" />
+        ${w.type === "title" ? `<label>字号(px)</label><input type="number" class="ctrl-input mono" id="biMdlFontSize" value="${Number(st.fontSize || 18)}" />` : ""}
+      `;
+    } else if (["image", "iframe"].includes(w.type)) {
+      extraPropHtml = `
+        <label>资源 URL</label>
+        <input class="ctrl-input mono" id="biMdlUrl" value="${esc(dc.url || st.url || "")}" placeholder="https://... 或 /static/..." />
+        ${
+          w.type === "image"
+            ? `<label>填充方式</label>
+               <select class="ctrl-select" id="biMdlFit">
+                 <option value="contain" ${(st.fit || "contain") === "contain" ? "selected" : ""}>完整适应 (Contain)</option>
+                 <option value="cover" ${st.fit === "cover" ? "selected" : ""}>裁剪铺满 (Cover)</option>
+                 <option value="fill" ${st.fit === "fill" ? "selected" : ""}>拉伸填充 (Fill)</option>
+               </select>`
+            : ""
+        }
+      `;
+    } else if (w.type === "decoration") {
+      extraPropHtml = `
+        <label>装饰文字</label>
+        <input class="ctrl-input" id="biMdlDecoText" value="${esc(st.text || w.title || "")}" />
+      `;
+    }
+
     const bodyHtml = `
       <div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="hc-sec-title" style="margin-top:0;">一、基础属性</div>
         <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>数据集</label>
-          <select class="ctrl-select" id="biMdlDs">${buildDatasetSelectOptionsHtml(datasets, dc.datasetCode || "", activeScene, true)}</select>
+          <label>组件标题</label>
+          <input class="ctrl-input" id="biMdlTitle" value="${esc(w.title || "")}" />
+          <label>位置 X / Y</label>
+          <div class="prop-row2">
+            <input type="number" class="ctrl-input mono" id="biMdlX" value="${Number(w.x || 0)}" />
+            <input type="number" class="ctrl-input mono" id="biMdlY" value="${Number(w.y || 0)}" />
+          </div>
+          <label>尺寸 W / H</label>
+          <div class="prop-row2">
+            <input type="number" class="ctrl-input mono" id="biMdlW" value="${Number(w.w || 320)}" />
+            <input type="number" class="ctrl-input mono" id="biMdlH" value="${Number(w.h || 200)}" />
+          </div>
+          <label>边框风格</label>
+          <select class="ctrl-select" id="biMdlFrame">
+            <option value="" ${st.frame !== "tech" ? "selected" : ""}>默认边框</option>
+            <option value="tech" ${st.frame === "tech" ? "selected" : ""}>科技角框 (Tech)</option>
+          </select>
+          <label>独立刷新</label>
+          <select class="ctrl-select" id="biMdlRefreshSec">
+            ${[0, 5, 10, 30, 60, 120].map((s) => `<option value="${s}" ${Number(w.refreshSec || 0) === s ? "selected" : ""}>${s === 0 ? "跟随大屏" : `${s} 秒`}</option>`).join("")}
+          </select>
+          ${extraPropHtml}
         </div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;" id="biMdlFieldArea">
-          ${renderFieldsHtml(dc.datasetCode || "", false)}
-        </div>
+        ${
+          !isDeco
+            ? `
+          <div class="hc-sec-title">二、关联数据源</div>
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>数据集</label>
+            <select class="ctrl-select" id="biMdlDs">${buildDatasetSelectOptionsHtml(datasets, dc.datasetCode || "", activeScene, true)}</select>
+          </div>
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;" id="biMdlFieldArea">
+            ${renderFieldsHtml(dc.datasetCode || "", false)}
+          </div>
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>钻取表单</label>
+            <select class="ctrl-select" id="biMdlDrillRpt">
+              <option value="">— 不启用 —</option>
+              ${reports.map((r) => `<option value="${esc(r.code)}" ${dc.drillReportCode === r.code ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
+            </select>
+          </div>
+        `
+            : ""
+        }
       </div>
     `;
     const footHtml = `<button type="button" class="btn" id="biMdlCancel">取消</button><button type="button" class="btn btn-primary" id="biMdlOk">应用</button>`;
-    this.ctx.openModal(`修改组件数据源 · ${w.title || w.type}`, bodyHtml, footHtml);
+    this.ctx.openModal(`编辑组件属性与数据源 · ${w.title || w.type}`, bodyHtml, footHtml);
 
     const bindTableBtns = () => {
       document.getElementById("biMdlColsAll")?.addEventListener("click", () => {
@@ -2938,50 +3013,80 @@ export class ScreenDesigner {
     });
     document.getElementById("biMdlCancel")?.addEventListener("click", () => this.ctx.closeModal?.());
     document.getElementById("biMdlOk")?.addEventListener("click", async () => {
-      const nextDs = dsSel?.value || "";
-      if (!nextDs) {
-        showToast("请先选择一个有效数据集", "err");
-        return;
-      }
-      this.snapshot("修改组件数据源");
+      this.snapshot("修改组件属性与数据源");
       w.dataConfig = w.dataConfig || {};
       w.style = w.style || {};
-      w.dataConfig.datasetCode = nextDs;
-      if (["kpi", "gauge", "liquid"].includes(w.type)) {
-        w.dataConfig.valueField = document.getElementById("biMdlValField")?.value || "";
-        w.style.agg = document.getElementById("biMdlAgg")?.value || "sum";
-        w.style.unit = document.getElementById("biMdlUnit")?.value ?? "";
-      } else if (w.type === "table") {
-        const checked = [...document.querySelectorAll('#biMdlColsGrid input[type="checkbox"]:checked')].map((c) => c.value);
-        if (!checked.length) {
-          showToast("请至少勾选 1 个展示列", "err");
+      w.title = document.getElementById("biMdlTitle")?.value ?? w.title;
+      w.x = Number(document.getElementById("biMdlX")?.value ?? w.x) || 0;
+      w.y = Number(document.getElementById("biMdlY")?.value ?? w.y) || 0;
+      w.w = Math.max(80, Number(document.getElementById("biMdlW")?.value ?? w.w) || 200);
+      w.h = Math.max(36, Number(document.getElementById("biMdlH")?.value ?? w.h) || 120);
+      w.style.frame = document.getElementById("biMdlFrame")?.value || "";
+      w.refreshSec = Number(document.getElementById("biMdlRefreshSec")?.value || 0);
+
+      if (["title", "marquee"].includes(w.type)) {
+        const txt = document.getElementById("biMdlText")?.value ?? "";
+        w.dataConfig.text = txt;
+        w.style.text = txt;
+        const fsEl = document.getElementById("biMdlFontSize");
+        if (fsEl) w.style.fontSize = Number(fsEl.value) || 18;
+      } else if (["image", "iframe"].includes(w.type)) {
+        const u = document.getElementById("biMdlUrl")?.value?.trim() || "";
+        w.dataConfig.url = u;
+        w.style.url = u;
+        const fitEl = document.getElementById("biMdlFit");
+        if (fitEl) w.style.fit = fitEl.value || "contain";
+      } else if (w.type === "decoration") {
+        w.style.text = document.getElementById("biMdlDecoText")?.value ?? "";
+      }
+
+      if (!isDeco) {
+        const nextDs = dsSel?.value || "";
+        if (!nextDs) {
+          showToast("请先选择一个有效数据集", "err");
           return;
         }
-        w.dataConfig.columns = checked;
-        w.style.autoScroll = document.getElementById("biMdlAutoScroll")?.value === "1";
-      } else if (w.type === "filter") {
-        const xf = document.getElementById("biMdlXField")?.value || "";
-        w.dataConfig.xField = xf;
-        w.dataConfig.paramName = xf;
-      } else {
-        w.dataConfig.xField = document.getElementById("biMdlXField")?.value || "";
-        w.dataConfig.yField = document.getElementById("biMdlYField")?.value || "";
-        const y2El = document.getElementById("biMdlYField2");
-        if (y2El) w.dataConfig.yField2 = y2El.value || "";
-        const geoEl = document.getElementById("biMdlGeoCode");
-        if (geoEl) w.dataConfig.geoMapCode = geoEl.value || "";
-      }
-      this.ctx.closeModal?.();
-      if (!this.datasetsMap[nextDs]) {
-        try {
-          this.datasetsMap[nextDs] = await api.queryDatasetByCode(nextDs, {});
-        } catch {
-          /* ignore */
+        w.dataConfig.datasetCode = nextDs;
+        w.dataConfig.drillReportCode = document.getElementById("biMdlDrillRpt")?.value || "";
+        if (["kpi", "gauge", "liquid"].includes(w.type)) {
+          w.dataConfig.valueField = document.getElementById("biMdlValField")?.value || "";
+          w.style.agg = document.getElementById("biMdlAgg")?.value || "sum";
+          w.style.unit = document.getElementById("biMdlUnit")?.value ?? "";
+          const maxEl = document.getElementById("biMdlMax");
+          if (maxEl) w.style.max = Number(maxEl.value) || 100;
+        } else if (w.type === "table") {
+          const checked = [...document.querySelectorAll('#biMdlColsGrid input[type="checkbox"]:checked')].map((c) => c.value);
+          if (!checked.length) {
+            showToast("请至少勾选 1 个展示列", "err");
+            return;
+          }
+          w.dataConfig.columns = checked;
+          w.style.autoScroll = document.getElementById("biMdlAutoScroll")?.value === "1";
+        } else if (w.type === "filter") {
+          const xf = document.getElementById("biMdlXField")?.value || "";
+          w.dataConfig.xField = xf;
+          w.dataConfig.paramName = xf;
+        } else {
+          w.dataConfig.xField = document.getElementById("biMdlXField")?.value || "";
+          w.dataConfig.yField = document.getElementById("biMdlYField")?.value || "";
+          const y2El = document.getElementById("biMdlYField2");
+          if (y2El) w.dataConfig.yField2 = y2El.value || "";
+          const geoEl = document.getElementById("biMdlGeoCode");
+          if (geoEl) w.dataConfig.geoMapCode = geoEl.value || "";
+        }
+        if (!this.datasetsMap[nextDs]) {
+          try {
+            this.datasetsMap[nextDs] = await api.queryDatasetByCode(nextDs, {});
+          } catch {
+            /* ignore */
+          }
         }
       }
+      this.ctx.closeModal?.();
       this.renderCanvas();
+      this.renderLayers();
       this.renderInspector();
-      showToast("组件数据源已更新", "ok");
+      showToast("组件属性与数据源已更新", "ok");
     });
   }
 

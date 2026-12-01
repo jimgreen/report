@@ -655,17 +655,121 @@
       .doc-main { padding: 16px 16px 40px 16px; }
       .search-box { width: 160px; }
     }
+    /* 出版级封面页、全书总目录、页眉与页脚 */
+    .doc-page-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 0 0 10px 0; margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px; color: var(--text-tertiary);
+    }
+    .doc-page-header-left { font-weight: 600; color: var(--text-secondary); }
+    .doc-page-header-right { font-family: var(--font-sans); color: var(--text-tertiary); }
+    .doc-page-footer {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 0 0 0; margin-top: 32px;
+      border-top: 1px solid var(--border);
+      font-size: 12px; color: var(--text-tertiary);
+    }
+    .doc-page-footer-num { font-family: var(--font-mono); color: var(--text-secondary); }
+
+    .manual-cover {
+      position: relative;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-top: 5px solid var(--accent);
+      border-radius: 12px;
+      padding: 48px 46px 40px;
+      box-shadow: var(--shadow-sm);
+    }
+    .manual-cover-kicker {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 12.5px; font-weight: 600; letter-spacing: 0.04em;
+      color: var(--accent); margin-bottom: 18px;
+    }
+    .manual-cover-title {
+      margin: 0 0 14px 0; font-size: 34px; font-weight: 800; line-height: 1.28;
+      color: var(--text-primary); letter-spacing: -0.015em;
+    }
+    .manual-cover-sub {
+      margin: 0 0 26px 0; font-size: 16px; line-height: 1.75;
+      color: var(--text-secondary); max-width: 720px;
+    }
+    .manual-cover-note {
+      padding: 16px 20px; margin: 0 0 28px 0;
+      background: var(--bg-subtle); border-left: 3px solid var(--accent);
+      border-radius: 0 8px 8px 0; font-size: 14.5px; line-height: 1.85;
+      color: var(--text-secondary);
+    }
+    .manual-cover-meta {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; padding: 18px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+      margin-bottom: 28px;
+    }
+    .manual-cover-meta-item label {
+      display: block; font-size: 11.5px; color: var(--text-tertiary); margin-bottom: 3px;
+    }
+    .manual-cover-meta-item span {
+      font-size: 13.5px; font-weight: 600; color: var(--text-primary);
+    }
+    .manual-cover-actions {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    .cover-btn {
+      padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600;
+      cursor: pointer; border: 1px solid var(--border); background: var(--bg-surface);
+      color: var(--text-primary); transition: border-color 0.15s, background 0.15s;
+    }
+    .cover-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .cover-btn.primary {
+      background: var(--accent); border-color: var(--accent); color: #FFFFFF;
+    }
+    .cover-btn.primary:hover { opacity: 0.92; color: #FFFFFF; }
+
+    .manual-toc-page {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 28px 34px;
+    }
+    .manual-toc-grp { margin-bottom: 20px; }
+    .manual-toc-grp:last-child { margin-bottom: 0; }
+    .manual-toc-grp-title {
+      font-size: 15.5px; font-weight: 700; color: var(--text-primary);
+      padding-bottom: 6px; margin-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .manual-toc-item {
+      display: flex; align-items: baseline; gap: 8px; width: 100%;
+      background: transparent; border: none; padding: 6px 8px; border-radius: 6px;
+      cursor: pointer; text-align: left; font-size: 14px; color: var(--text-secondary);
+      transition: background 0.14s, color 0.14s;
+    }
+    .manual-toc-item:hover { background: var(--bg-hover); color: var(--accent); }
+    .manual-toc-dots {
+      flex: 1; border-bottom: 1px dotted var(--border); margin: 0 4px; min-width: 24px;
+    }
+    .manual-toc-num {
+      font-family: var(--font-mono); font-size: 12px; color: var(--text-tertiary); flex-shrink: 0;
+    }
+
+    .nav-front-links {
+      padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--border-subtle);
+    }
+
     @media print {
-      .doc-topbar, .doc-sidebar, .sidebar-resizer, .doc-toc, .pager-nav { display: none !important; }
+      .doc-topbar, .doc-sidebar, .sidebar-resizer, .doc-toc, .pager-nav, .manual-cover-actions { display: none !important; }
       html, body, .doc-shell, .doc-main { height: auto !important; overflow: visible !important; }
       .doc-main { padding: 0 !important; }
+      .doc-article { max-width: 100% !important; }
+      .doc-page-header, .doc-page-footer { display: flex !important; }
     }
   </style>
 </head>
 <body>
   <header class="doc-topbar">
     <button type="button" class="icon-btn mobile-menu-btn" id="btnMobileMenu" aria-label="目录">☰</button>
-    <a class="brand" href="#quickstart-overview" id="brandLink">
+    <a class="brand" href="#__cover__" id="brandLink">
       <span class="brand-badge">R</span>
       <span data-i18n="brand.title">Report 使用说明书</span>
       <span class="ver-pill">v14.1</span>
@@ -704,13 +808,21 @@
 
     <main class="doc-main" id="docMain">
       <article class="doc-article">
+        <header class="doc-page-header" id="docPageHeader">
+          <span class="doc-page-header-left" id="docHdrLeft">Report 使用说明书 · v14.1</span>
+          <span class="doc-page-header-right" id="docHdrRight">封面</span>
+        </header>
         <div class="breadcrumb" id="docBreadcrumb"></div>
-        <div class="article-head">
+        <div class="article-head" id="docArticleHead">
           <h1 id="docTitle"></h1>
           <div class="meta-bar" id="docMeta"></div>
         </div>
         <div class="doc-body" id="docBody"></div>
         <div class="pager-nav" id="docPager"></div>
+        <footer class="doc-page-footer" id="docPageFooter">
+          <span id="docFtrLeft">Report 平台用户手册 · 在线与离线同步版</span>
+          <span class="doc-page-footer-num" id="docFtrRight">封面</span>
+        </footer>
       </article>
     </main>
 
@@ -748,6 +860,8 @@
         "meta.role": "适用角色",
         "meta.path": "菜单路径",
         "meta.time": "预计阅读",
+        "nav.cover": "封面",
+        "nav.toc": "全书目录",
         "cat.intro": "项目背景",
         "cat.start": "快速入门",
         "cat.quickstart": "快速开始",
@@ -780,6 +894,8 @@
         "meta.role": "Audience",
         "meta.path": "Menu Path",
         "meta.time": "Read Time",
+        "nav.cover": "Cover",
+        "nav.toc": "Contents",
         "cat.intro": "Overview",
         "cat.start": "Quick Start",
         "cat.quickstart": "Quick Start",
@@ -812,6 +928,8 @@
         "meta.role": "Роль",
         "meta.path": "Путь меню",
         "meta.time": "Время",
+        "nav.cover": "Обложка",
+        "nav.toc": "Оглавление",
         "cat.intro": "О проекте",
         "cat.start": "Быстрый старт",
         "cat.quickstart": "Быстрый старт",
@@ -870,13 +988,20 @@
     function renderTopQuickNav() {
       const box = document.getElementById("topQuickNav");
       const curDoc = FLAT_DOCS.find((d) => d.id === curDocId);
+      const frontBtns = `
+        <button type="button" class="top-nav-btn${curDocId === "__cover__" ? " active" : ""}" data-top-special="__cover__">${t("nav.cover")}</button>
+        <button type="button" class="top-nav-btn${curDocId === "__toc__" ? " active" : ""}" data-top-special="__toc__">${t("nav.toc")}</button>
+      `;
       const quickIds = DOC_GROUPS.filter((g) => g.id !== "workspace").map((g) => g.id);
-      box.innerHTML = quickIds.map((gid) => {
+      box.innerHTML = frontBtns + quickIds.map((gid) => {
         const g = DOC_GROUPS.find((x) => x.id === gid);
         if (!g) return "";
         const active = curDoc && curDoc.groupId === gid ? " active" : "";
         return `<button type="button" class="top-nav-btn${active}" data-top-grp="${gid}">${t(g.titleKey)}</button>`;
       }).join("");
+      box.querySelectorAll("[data-top-special]").forEach((btn) => {
+        btn.addEventListener("click", () => renderDoc(btn.dataset.topSpecial, true));
+      });
       box.querySelectorAll("[data-top-grp]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const g = DOC_GROUPS.find((x) => x.id === btn.dataset.topGrp);
@@ -915,7 +1040,13 @@
       const tree = document.getElementById("navTree");
       const curDoc = FLAT_DOCS.find((d) => d.id === curDocId);
       if (curDoc) openGroups.add(curDoc.groupId);
-      tree.innerHTML = `<div class="nav-indicator" id="navIndicator"></div>` + DOC_GROUPS.map((g) => {
+      const frontHtml = `
+        <div class="nav-front-links">
+          <button type="button" class="nav-link${curDocId === "__cover__" ? " active" : ""}" data-doc-id="__cover__">📘 ${t("nav.cover")}</button>
+          <button type="button" class="nav-link${curDocId === "__toc__" ? " active" : ""}" data-doc-id="__toc__">📑 ${t("nav.toc")}</button>
+        </div>
+      `;
+      tree.innerHTML = `<div class="nav-indicator" id="navIndicator"></div>` + frontHtml + DOC_GROUPS.map((g) => {
         const isOpen = openGroups.has(g.id);
         return `
           <div class="acc-group${isOpen ? " is-open" : ""}" data-grp="${g.id}">
@@ -990,7 +1121,104 @@
       });
     }
 
+    function renderCoverPage() {
+      const firstDocId = FLAT_DOCS[0]?.id || "";
+      const grpCnt = DOC_GROUPS.length;
+      const docCnt = FLAT_DOCS.length;
+      return `
+        <section class="manual-cover">
+          <div class="manual-cover-kicker"><span>REPORT PLATFORM MANUAL</span><span>·</span><span>v14.1</span></div>
+          <h1 class="manual-cover-title">Report 报表 · BI大屏 · 动态文档平台<br/>使用说明书</h1>
+          <p class="manual-cover-sub">一本写给业务同事、模板制作人员和现场实施工程师的离线操作手册。从接入数据源、做第一张表、搭指挥大屏到导出正式 Word/PDF，按平时干活的顺序一步步讲清楚。</p>
+          <div class="manual-cover-note">
+            <strong>阅读说明：</strong>不需要从头到尾一口气看完。初次接触建议先翻第 1～2 章了解整体脉络；日常制作报表、大屏或文档时，直接从左侧目录或顶部搜索栏（<code>Ctrl+K</code>）按需要查阅对应小节即可。
+          </div>
+          <div class="manual-cover-meta">
+            <div class="manual-cover-meta-item"><label>手册规模</label><span>共 ${grpCnt} 章 · ${docCnt} 节</span></div>
+            <div class="manual-cover-meta-item"><label>运行环境</label><span>Python · FastAPI · SQLite3（全离线）</span></div>
+            <div class="manual-cover-meta-item"><label>适用读者</label><span>业务分析 · 模板制作 · 实施与运维</span></div>
+            <div class="manual-cover-meta-item"><label>获取方式</label><span>在线查阅 · 离线 HTML · 矢量 PDF</span></div>
+          </div>
+          <div class="manual-cover-actions">
+            <button type="button" class="cover-btn primary" data-go-special="__toc__">查看全书目录</button>
+            ${firstDocId ? `<button type="button" class="cover-btn" data-go-doc="${firstDocId}">从第 1 章开始阅读 →</button>` : ""}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderFullTocPage() {
+      let seq = 0;
+      const secs = DOC_GROUPS.map((g, gi) => {
+        const rows = (g.items || []).map((it) => {
+          seq += 1;
+          return `<button type="button" class="manual-toc-item" data-go-doc="${it.id}">
+            <span>${it.title}</span>
+            <span class="manual-toc-dots"></span>
+            <span class="manual-toc-num">第 ${seq} 节</span>
+          </button>`;
+        }).join("");
+        return `<div class="manual-toc-grp">
+          <div class="manual-toc-grp-title"><span>第 ${gi + 1} 章 · ${t(g.titleKey)}</span><span class="manual-toc-num">${(g.items || []).length} 节</span></div>
+          <div>${rows}</div>
+        </div>`;
+      }).join("");
+      return `<section class="manual-toc-page">${secs}</section>`;
+    }
+
     function renderDoc(docId, pushHash = true) {
+      const hdrLeft = document.getElementById("docHdrLeft");
+      const hdrRight = document.getElementById("docHdrRight");
+      const ftrLeft = document.getElementById("docFtrLeft");
+      const ftrRight = document.getElementById("docFtrRight");
+      const bcEl = document.getElementById("docBreadcrumb");
+      const headEl = document.getElementById("docArticleHead");
+      const body = document.getElementById("docBody");
+      const pagerEl = document.getElementById("docPager");
+
+      if (docId === "__cover__" || docId === "__toc__") {
+        curDocId = docId;
+        if (pushHash && location.hash !== `#${docId}`) {
+          history.replaceState(null, "", `#${docId}`);
+        }
+        const isCover = docId === "__cover__";
+        document.title = `${isCover ? t("nav.cover") : t("nav.toc")} · ${t("brand.title")}`;
+        if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v14.1`;
+        if (hdrRight) hdrRight.textContent = isCover ? t("nav.cover") : t("nav.toc");
+        if (ftrLeft) ftrLeft.textContent = `${t("brand.title")} · 在线与离线同步版`;
+        if (ftrRight) ftrRight.textContent = isCover ? t("nav.cover") : `${t("nav.toc")} · 共 ${FLAT_DOCS.length} 节`;
+        if (bcEl) bcEl.style.display = isCover ? "none" : "";
+        if (headEl) headEl.style.display = isCover ? "none" : "";
+        if (!isCover) {
+          if (bcEl) bcEl.innerHTML = `<span>${t("brand.title")}</span><span>/</span><b>${t("nav.toc")}</b>`;
+          document.getElementById("docTitle").textContent = `${t("nav.toc")}（共 ${DOC_GROUPS.length} 章 · ${FLAT_DOCS.length} 节）`;
+          document.getElementById("docMeta").innerHTML = `<span class="meta-tag accent">点击任意小节可直接跳转阅读</span>`;
+        }
+        body.innerHTML = isCover ? renderCoverPage() : renderFullTocPage();
+        body.querySelectorAll("[data-go-special]").forEach((b) => {
+          b.addEventListener("click", () => renderDoc(b.dataset.goSpecial, true));
+        });
+        body.querySelectorAll("[data-go-doc]").forEach((b) => {
+          b.addEventListener("click", () => renderDoc(b.dataset.goDoc, true));
+        });
+        const firstDoc = FLAT_DOCS[0];
+        if (pagerEl) {
+          pagerEl.innerHTML = isCover
+            ? `<div></div><button type="button" class="pager-card next" data-go="__toc__"><div class="pager-dir">${t("pager.next")} →</div><div class="pager-title">${t("nav.toc")}</div></button>`
+            : `<button type="button" class="pager-card" data-go="__cover__"><div class="pager-dir">← ${t("pager.prev")}</div><div class="pager-title">${t("nav.cover")}</div></button>${firstDoc ? `<button type="button" class="pager-card next" data-go="${firstDoc.id}"><div class="pager-dir">${t("pager.next")} →</div><div class="pager-title">${firstDoc.title}</div></button>` : `<div></div>`}`;
+          pagerEl.querySelectorAll("[data-go]").forEach((b) => {
+            b.addEventListener("click", () => renderDoc(b.dataset.go, true));
+          });
+        }
+        document.getElementById("docMain").scrollTop = 0;
+        buildToc();
+        renderTopQuickNav();
+        renderSidebar(false);
+        return;
+      }
+
+      if (bcEl) bcEl.style.display = "";
+      if (headEl) headEl.style.display = "";
       const idx = FLAT_DOCS.findIndex((d) => d.id === docId);
       const doc = idx >= 0 ? FLAT_DOCS[idx] : FLAT_DOCS[0];
       curDocId = doc.id;
@@ -998,6 +1226,10 @@
         history.replaceState(null, "", `#${doc.id}`);
       }
       document.title = `${doc.title} · ${t("brand.title")}`;
+      if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v14.1`;
+      if (hdrRight) hdrRight.textContent = t(doc.groupTitleKey);
+      if (ftrLeft) ftrLeft.textContent = `${t("brand.title")} · 在线与离线同步版`;
+      if (ftrRight) ftrRight.textContent = `第 ${idx + 1} 节 / 共 ${FLAT_DOCS.length} 节`;
       document.getElementById("docBreadcrumb").innerHTML = `<span>${t("brand.title")}</span><span>/</span><span>${t(doc.groupTitleKey)}</span><span>/</span><b>${doc.title}</b>`;
       document.getElementById("docTitle").textContent = doc.title;
       document.getElementById("docMeta").innerHTML = `
@@ -1005,7 +1237,6 @@
         <span class="meta-tag">${t("meta.role")}: ${doc.role}</span>
         <span class="meta-tag">${t("meta.time")}: ${doc.time}</span>
       `;
-      const body = document.getElementById("docBody");
       body.innerHTML = doc.html;
 
       // 绑定内部跳转卡片
@@ -1171,7 +1402,7 @@
     document.getElementById("docMain").addEventListener("scroll", updateActiveToc, { passive: true });
     window.addEventListener("hashchange", () => {
       const id = (location.hash || "").replace(/^#/, "");
-      if (id && FLAT_DOCS.some((d) => d.id === id) && id !== curDocId) renderDoc(id, false);
+      if ((id === "__cover__" || id === "__toc__" || FLAT_DOCS.some((d) => d.id === id)) && id !== curDocId) renderDoc(id, false);
     });
     window.addEventListener("resize", () => syncIndicator(true));
 
@@ -1230,8 +1461,8 @@
         (g.items || []).forEach((it) => FLAT_DOCS.push({ ...it, groupId: g.id, groupTitleKey: g.titleKey }));
       });
       SEARCH_INDEX = FLAT_DOCS.map((d) => ({ ...d, plain: stripHtml(d.html) }));
-      if (!FLAT_DOCS.some((d) => d.id === curDocId) && FLAT_DOCS.length) {
-        curDocId = FLAT_DOCS[0].id;
+      if (curDocId !== "__cover__" && curDocId !== "__toc__" && !FLAT_DOCS.some((d) => d.id === curDocId)) {
+        curDocId = "__cover__";
       }
       applyTheme(curTheme);
       applyI18n();
