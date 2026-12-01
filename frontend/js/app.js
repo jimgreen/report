@@ -763,6 +763,7 @@ const syncGlobalActiveScene = (code) => {
   try { screenDesigner?.renderSceneTemplateTree?.(); screenDesigner?.renderDatasetTree?.(); } catch { /* ignore */ }
   try { docDesigner?._renderSelector?.(); docDesigner?._renderLeftSidebar?.(); } catch { /* ignore */ }
   try { dataCenterUI?.renderSceneSelect?.(); dataCenterUI?.renderDatasetList?.(); } catch { /* ignore */ }
+  _refreshAiFloatContextBadge();
 };
 
 function openRenameTemplateModal(kind, item, onRenamed) {
@@ -1027,6 +1028,7 @@ async function loadAllMeta() {
       state.activeScene = state.scenes.some((s) => s.code === "general") ? "general" : state.scenes[0].code;
       try { localStorage.setItem("report_active_scene", state.activeScene); } catch { /* ignore */ }
     }
+    _refreshAiFloatContextBadge();
     state.reports = reports;
     state.dashboards = dashboards;
     state.documents = documents;
@@ -1161,7 +1163,7 @@ async function openAiGenerateModal(defaultTab = "gen") {
   let ctxId = 0;
   if (state.activeView === "sheetDesigner" && sheetDesigner.report?.id) { ctxType = "report"; ctxId = sheetDesigner.report.id; }
   else if (state.activeView === "screenDesigner" && screenDesigner.dashboard?.id) { ctxType = "dashboard"; ctxId = screenDesigner.dashboard.id; }
-  else if (state.activeView === "docDesigner" && docDesigner.doc?.id) { ctxType = "document"; ctxId = docDesigner.doc.id; }
+  else if (state.activeView === "docDesigner" && (docDesigner.currentDoc?.id || docDesigner.doc?.id)) { ctxType = "document"; ctxId = docDesigner.currentDoc?.id || docDesigner.doc?.id; }
 
   let aiCfg = { provider: "offline", api_url: "", api_key: "", model: "offline-semantic-v2", vision_model: "offline-vision-v1", temperature: 0.2, max_tokens: 2048, auto_table_enabled: false, presets: [] };
   try { aiCfg = await api.getAiConfig(); } catch { /* ignore */ }
@@ -1504,10 +1506,11 @@ function _collectAiCopilotContext() {
     ctx.target_type = "dashboard";
     ctx.target_id = screenDesigner.dashboard.id;
     ctx.target_name = screenDesigner.dashboard.name || "";
-  } else if (state.activeView === "docDesigner" && docDesigner.doc?.id) {
+  } else if (state.activeView === "docDesigner" && (docDesigner.currentDoc?.id || docDesigner.doc?.id)) {
+    const dObj = docDesigner.currentDoc || docDesigner.doc;
     ctx.target_type = "document";
-    ctx.target_id = docDesigner.doc.id;
-    ctx.target_name = docDesigner.doc.name || "";
+    ctx.target_id = dObj.id;
+    ctx.target_name = dObj.name || "";
   } else if (state.activeView === "preview" && previewUI?.targetId) {
     ctx.target_type = previewUI.mode || "";
     ctx.target_id = previewUI.targetId || 0;
@@ -1516,16 +1519,23 @@ function _collectAiCopilotContext() {
 }
 
 function _refreshAiFloatContextBadge() {
-  const badge = document.getElementById("aiFloatCtxBadge");
-  if (!badge) return;
   const ctx = _collectAiCopilotContext();
-  if (ctx.target_type && ctx.target_id) {
-    const mapCn = { report: "表单", dashboard: "大屏", document: "文档", portal: "门户" };
-    badge.textContent = `${mapCn[ctx.target_type] || ctx.target_type} #${ctx.target_id}`;
-    badge.title = `${ctx.target_name}（场景：${ctx.active_scene}）`;
-  } else {
-    badge.textContent = `场景：${ctx.active_scene}`;
-    badge.title = `当前视图：${ctx.active_view}`;
+  const scObj = (state.scenes || []).find((s) => s.code === ctx.active_scene);
+  const scLabel = scObj?.name || ctx.active_scene;
+  const badge = document.getElementById("aiFloatCtxBadge");
+  if (badge) {
+    if (ctx.target_type && ctx.target_id) {
+      const mapCn = { report: "表单", dashboard: "大屏", document: "文档", portal: "门户" };
+      badge.textContent = `${scLabel} · ${mapCn[ctx.target_type] || ctx.target_type} #${ctx.target_id}`;
+      badge.title = `当前场景：${scLabel} (${ctx.active_scene}) | 模板：${ctx.target_name || `#${ctx.target_id}`}`;
+    } else {
+      badge.textContent = `场景：${scLabel}`;
+      badge.title = `当前场景：${scLabel} (${ctx.active_scene}) | 视图：${ctx.active_view}`;
+    }
+  }
+  const genSceneSel = document.getElementById("aiGenScene");
+  if (genSceneSel && ctx.active_scene && genSceneSel.querySelector(`option[value="${ctx.active_scene}"]`)) {
+    genSceneSel.value = ctx.active_scene;
   }
 }
 
@@ -1585,15 +1595,87 @@ function initAiFloatCopilot() {
   }
 
   let pendingShot = "";
-  document.getElementById("aiFloatShotFile")?.addEventListener("change", (e) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
+  let pendingShotName = "";
+  let pendingShotSize = 0;
+  const shotPreviewEl = document.getElementById("aiFloatShotPreview");
+  const shotBtnEl = document.getElementById("aiFloatShotBtn");
+  const shotBtnTextEl = document.getElementById("aiFloatShotBtnText");
+  const shotFileEl = document.getElementById("aiFloatShotFile");
+
+  const renderShotPreview = () => {
+    if (!shotPreviewEl) return;
+    if (!pendingShot) {
+      shotPreviewEl.hidden = true;
+      shotPreviewEl.innerHTML = "";
+      shotBtnEl?.classList.remove("has-shot");
+      if (shotBtnTextEl) shotBtnTextEl.textContent = "插图";
+      return;
+    }
+    const kb = pendingShotSize ? `${Math.max(1, Math.round(pendingShotSize / 1024))} KB` : "";
+    const safeName = String(pendingShotName || "已粘贴截图.png").replace(/[<>&"]/g, "");
+    shotPreviewEl.hidden = false;
+    shotPreviewEl.innerHTML = `
+      <img class="ai-shot-thumb" src="${pendingShot}" alt="截图预览" />
+      <div class="ai-shot-meta">
+        <span class="ai-shot-name" title="${safeName}">${safeName}</span>
+        <span class="ai-shot-sub">✓ 已附截图${kb ? ` · ${kb}` : ""}</span>
+      </div>
+      <button type="button" class="btn btn-xs btn-ghost" id="btnAiClearShot" title="移除截图">✕</button>
+    `;
+    shotPreviewEl.querySelector("#btnAiClearShot")?.addEventListener("click", () => {
+      pendingShot = "";
+      pendingShotName = "";
+      pendingShotSize = 0;
+      renderShotPreview();
+    });
+    shotBtnEl?.classList.add("has-shot");
+    if (shotBtnTextEl) shotBtnTextEl.textContent = "已附(1)";
+  };
+
+  const loadShotFile = (f) => {
+    if (!f || !String(f.type || "").startsWith("image/")) {
+      showToast("请选择 PNG / JPG / WebP 图片文件", "warn");
+      return;
+    }
     const rd = new FileReader();
     rd.onload = () => {
       pendingShot = String(rd.result || "");
-      showToast(`已载入截图 ${f.name}，直接发送即可还原模板`, "ok");
+      pendingShotName = f.name || "剪贴板截图.png";
+      pendingShotSize = Number(f.size || 0);
+      renderShotPreview();
+      input.focus();
+      showToast(`已载入截图 ${pendingShotName}`, "ok");
     };
     rd.readAsDataURL(f);
+  };
+
+  shotFileEl?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (f) loadShotFile(f);
+  });
+  input.addEventListener("paste", (e) => {
+    const items = e.clipboardData?.items || [];
+    for (const it of items) {
+      if (it.kind === "file" && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) {
+          e.preventDefault();
+          loadShotFile(f);
+          return;
+        }
+      }
+    }
+  });
+  input.addEventListener("dragover", (e) => {
+    if (Array.from(e.dataTransfer?.types || []).includes("Files")) e.preventDefault();
+  });
+  input.addEventListener("drop", (e) => {
+    const f = e.dataTransfer?.files?.[0];
+    if (f && f.type.startsWith("image/")) {
+      e.preventDefault();
+      loadShotFile(f);
+    }
   });
 
   const appendMsg = (cls, html) => {
@@ -1611,10 +1693,14 @@ function initAiFloatCopilot() {
     const sendText = text || "根据上传截图还原为可编辑模板";
     input.value = "";
     _refreshAiFloatContextBadge();
-    appendMsg("is-user", sendText + (pendingShot ? " [已附截图]" : ""));
-    const loading = appendMsg("is-bot", `<span style="color:var(--text-tertiary);">AI 正在当前态执行…</span>`);
     const shotToSend = pendingShot;
     pendingShot = "";
+    pendingShotName = "";
+    pendingShotSize = 0;
+    renderShotPreview();
+    const escText = sendText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br/>");
+    appendMsg("is-user", escText + (shotToSend ? `<img class="ai-msg-shot" src="${shotToSend}" alt="已附截图" />` : ""));
+    const loading = appendMsg("is-bot", `<span style="color:var(--text-tertiary);">AI 正在当前态执行…</span>`);
     try {
       const res = await api.aiCopilot({
         prompt: sendText,
@@ -1829,6 +1915,7 @@ function renderSceneSidebar() {
       try { localStorage.setItem("report_active_scene", code); } catch { /* ignore */ }
       renderSceneSidebar();
       renderWorkspaceTable();
+      _refreshAiFloatContextBadge();
     });
   });
 
@@ -2072,6 +2159,7 @@ async function switchView(viewName) {
   } else if (viewName === "preview") {
     if (!previewUI.mode && state.reports.length) await previewUI.openReport(state.reports[0].id);
   }
+  _refreshAiFloatContextBadge();
 }
 
 const DARK_THEMES = new Set([
