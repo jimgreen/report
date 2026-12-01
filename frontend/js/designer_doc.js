@@ -5538,6 +5538,10 @@ export class DocDesigner {
         e.preventDefault();
         e.stopPropagation();
         this._openDocReportModal(blk);
+      } else if (blk.type === "ai_analysis") {
+        e.preventDefault();
+        e.stopPropagation();
+        this._openDocAiModal(blk);
       }
     });
     if (!this._docThemeObserver && typeof MutationObserver !== "undefined") {
@@ -13316,6 +13320,102 @@ export class DocDesigner {
       this.renderStage();
       this._renderInspector?.();
       showToast("内嵌表单组件已更新", "ok");
+    });
+  }
+
+  /** 双击 AI 智能分析插件卡片，直接弹窗编辑提示词、风格与数据集，并支持即时试运行预览 */
+  _openDocAiModal(blk) {
+    if (!blk || !this.openModal) return;
+    const dsOpts = [`<option value="">自动结合全文数据</option>`]
+      .concat((this.datasets || []).map((d) => `<option value="${esc(d.code)}" ${blk.datasetCode === d.code ? "selected" : ""}>${esc(d.name)} (${esc(d.code)})</option>`))
+      .join("");
+    const curStyle = blk.style || "executive";
+    const styleOpts = [
+      ["executive", "管理决策摘要 (executive)"],
+      ["warning", "异常诊断预警 (warning)"],
+      ["trend", "趋势研判预测 (trend)"],
+      ["bullets", "要点行动清单 (bullets)"],
+    ].map(([v, lbl]) => `<option value="${v}" ${curStyle === v ? "selected" : ""}>${lbl}</option>`).join("");
+    const promptPresets = [
+      ["运行亮点与3条优化建议", "结合上文全部核心指标与明细表格，提炼当前运行亮点、指出存在异常或预警的条目，并给出 3 条可落地的下阶段优化建议。"],
+      ["风险预警与根因排查", "重点识别上文数据中低于基准或偏离均值的异常项，剖析核心成因并给出短期纠偏与长期防控措施。"],
+      ["管理层一句话汇报摘要", "面向管理层输出 200 字以内精炼汇报摘要，先给总体结论，再列 2 个关键数字支撑与 1 项待决策事项。"],
+      ["趋势对比与目标差距", "对比上文各维度指标的表现差异，评估当前进度与目标差距，预测下阶段走势并提出资源倾斜方向。"],
+    ];
+    const bodyHtml = `
+      <div class="ai-hub-grid" style="grid-template-columns:76px 1fr;">
+        <label>区块标题</label>
+        <input class="ctrl-input" id="docAiTitle" value="${esc(blk.title || "AI 智能分析与决策建议")}" />
+        <label>风格 / 数据</label>
+        <div class="ai-hub-row2">
+          <select class="ctrl-select" id="docAiStyle">${styleOpts}</select>
+          <select class="ctrl-select" id="docAiDs">${dsOpts}</select>
+        </div>
+        <label>常用预设</label>
+        <select class="ctrl-select" id="docAiPreset">
+          <option value="">— 套用常用分析提示词 —</option>
+          ${promptPresets.map(([lbl, p], i) => `<option value="${i}">${esc(lbl)}</option>`).join("")}
+        </select>
+        <label>提示词</label>
+        <textarea class="ctrl-textarea" id="docAiPrompt" rows="5" placeholder="输入希望 AI 结合文档内容执行的分析指令...">${esc(blk.prompt || "")}</textarea>
+      </div>
+      <div id="docAiPreviewBox" style="display:none;margin-top:8px;padding:8px 10px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-canvas);font-size:12px;line-height:1.55;max-height:140px;overflow:auto;"></div>
+    `;
+    this.openModal(
+      "✦ 编辑 AI 分析插件提示词",
+      bodyHtml,
+      `<button type="button" class="btn" id="docAiCancel">取消</button>
+       <button type="button" class="btn" id="docAiTest">试运行预览</button>
+       <button type="button" class="btn btn-primary" id="docAiOk">应用</button>`,
+      { wide: true }
+    );
+    const promptEl = document.getElementById("docAiPrompt");
+    promptEl?.focus();
+    document.getElementById("docAiCancel")?.addEventListener("click", () => this.closeModal?.());
+    document.getElementById("docAiPreset")?.addEventListener("change", (e) => {
+      const idx = Number(e.target.value);
+      if (Number.isInteger(idx) && promptPresets[idx] && promptEl) {
+        promptEl.value = promptPresets[idx][1];
+        promptEl.focus();
+      }
+    });
+    document.getElementById("docAiTest")?.addEventListener("click", async () => {
+      const btn = document.getElementById("docAiTest");
+      const box = document.getElementById("docAiPreviewBox");
+      if (!box) return;
+      box.style.display = "block";
+      box.innerHTML = `<span style="color:var(--text-tertiary);">AI 正在结合当前文档数据生成预览…</span>`;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api.aiDocAnalyze({
+          doc_id: this.currentDoc?.id || null,
+          doc_title: this.currentDoc?.name || "",
+          prompt: (promptEl?.value || "").trim(),
+          style: document.getElementById("docAiStyle")?.value || "executive",
+          dataset_code: document.getElementById("docAiDs")?.value || "",
+          content_text: (this.config?.blocks || []).filter((b) => b.text).map((b) => b.text).join("\n").slice(0, 2000),
+        });
+        const items = Array.isArray(res.bullets) && res.bullets.length
+          ? `<ul style="margin:4px 0 0 16px;padding:0;">${res.bullets.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
+          : "";
+        box.innerHTML = `<div>${esc(res.summary || res.text || "已生成分析结果")}</div>${items}`;
+      } catch (err) {
+        box.innerHTML = `<span style="color:var(--danger);">${esc(err.message)}</span>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+    document.getElementById("docAiOk")?.addEventListener("click", () => {
+      this._pushUndo();
+      blk.title = (document.getElementById("docAiTitle")?.value || "").trim() || "AI 智能分析与决策建议";
+      blk.style = document.getElementById("docAiStyle")?.value || "executive";
+      blk.datasetCode = document.getElementById("docAiDs")?.value || "";
+      blk.prompt = (promptEl?.value || "").trim();
+      this.selectedBlockId = blk.id;
+      this.closeModal?.();
+      this.renderStage();
+      this.renderProps();
+      showToast("AI 插件提示词已更新", "ok");
     });
   }
 }
