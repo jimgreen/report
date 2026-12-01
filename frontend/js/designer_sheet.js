@@ -1002,9 +1002,67 @@ export class SheetDesigner {
     this.syncSelectionUI();
   }
 
-  /** 打开可视化 Python 语句公式编辑器（支持单行表达式与多行 if/for 沙箱脚本 + 常用预设模板） */
+  /** 关闭非阻塞 Python 公式浮动窗口并清理网格取值高亮 */
+  _closePythonFormulaWin() {
+    const win = document.getElementById("pyFormulaFloatWin");
+    if (win) {
+      const r = win.getBoundingClientRect();
+      if (r.width >= 360 && r.height >= 240) {
+        try {
+          localStorage.setItem("report_py_win_w", String(Math.round(r.width)));
+          localStorage.setItem("report_py_win_h", String(Math.round(r.height)));
+        } catch { /* ignore */ }
+      }
+      win.remove();
+    }
+    this._pyPickSession = null;
+    document.querySelectorAll("#rptGridViewport td.grid-cell.py-pick-hl").forEach((td) => td.classList.remove("py-pick-hl"));
+  }
+
+  /** 向 Python 公式浮窗光标处实时写入/更新鼠标点选或拖选的单元格坐标 */
+  _applyPyGridPick(r1, c1, r2, c2, prevLen = 0, forceComma = false) {
+    const sess = this._pyPickSession;
+    const ta = sess?.textarea;
+    if (!sess || !ta || !ta.isConnected) return 0;
+    const nr1 = Math.min(r1, r2), nr2 = Math.max(r1, r2);
+    const nc1 = Math.min(c1, c2), nc2 = Math.max(c1, c2);
+    // 在底层表单上高亮显示当前取值的绿色框选区域
+    const vp = document.getElementById("rptGridViewport");
+    vp?.querySelectorAll("td.grid-cell.py-pick-hl").forEach((td) => td.classList.remove("py-pick-hl"));
+    for (let rr = nr1; rr <= nr2; rr++) {
+      for (let cc = nc1; cc <= nc2; cc++) {
+        vp?.querySelector(`td.grid-cell[data-r="${rr}"][data-c="${cc}"]`)?.classList.add("py-pick-hl");
+      }
+    }
+    const isSingle = nr1 === nr2 && nc1 === nc2;
+    const rawRef = isSingle ? toA1(nr1, nc1) : `${toA1(nr1, nc1)}:${toA1(nr2, nc2)}`;
+
+    const cur = ta.value || "";
+    const endPos = ta.selectionEnd ?? cur.length;
+    const startPos = prevLen > 0 ? Math.max(0, endPos - prevLen) : (ta.selectionStart ?? cur.length);
+    const before = cur.slice(0, startPos);
+    const after = cur.slice(endPos);
+
+    // 判断光标是否正好位于引号内部（如 nums("") / rng("") / cell("")）
+    const quotesBefore = (before.match(/["']/g) || []).length;
+    const inQuotes = quotesBefore % 2 === 1;
+    let insertStr = inQuotes
+      ? rawRef
+      : (isSingle ? rawRef : `nums("${rawRef}")`);
+    if (forceComma && prevLen === 0 && before.trim() && !/[(\[,+\-*/:=\s]$/.test(before)) {
+      insertStr = `, ${insertStr}`;
+    }
+    ta.value = before + insertStr + after;
+    const nextCaret = before.length + insertStr.length;
+    ta.focus();
+    ta.setSelectionRange(nextCaret, nextCaret);
+    return insertStr.length;
+  }
+
+  /** 打开非阻塞、可拖拽移动、可调大小的 Python 语句公式浮动工作窗（支持直接在表单上用鼠标点选/拖选取值） */
   openPythonFormulaModal() {
-    if (!this.sheet || !this.ctx.openModal) return;
+    if (!this.sheet) return;
+    this._closePythonFormulaWin();
     const { r1, c1, r2, c2 } = this.normSel;
     const targetAddr = toA1(r1, c1);
     const col = colToLetters(c1);
@@ -1037,38 +1095,101 @@ export class SheetDesigner {
       { label: "row()", code: "row()" },
     ];
 
-    this.ctx.openModal(
-      `Python 语句公式 · ${targetAddr}`,
-      `
-        <div class="ai-hub-grid" style="grid-template-columns:72px 1fr;">
+    const win = document.createElement("div");
+    win.id = "pyFormulaFloatWin";
+    win.className = "py-formula-float no-print";
+    const savedW = Number(localStorage.getItem("report_py_win_w") || 560);
+    const savedH = Number(localStorage.getItem("report_py_win_h") || 350);
+    const useW = Math.max(380, Math.min(window.innerWidth - 32, savedW));
+    const useH = Math.max(260, Math.min(window.innerHeight - 60, savedH));
+    win.style.width = `${useW}px`;
+    win.style.height = `${useH}px`;
+    win.style.left = `${Math.max(16, Math.round(window.innerWidth - useW - 32))}px`;
+    win.style.top = `${Math.max(64, Math.round(window.innerHeight - useH - 36))}px`;
+
+    win.innerHTML = `
+      <div class="py-formula-head" id="pyFnDragHead">
+        <span class="py-formula-head-l">
+          <span>Python 语句公式 · ${targetAddr}</span>
+          <span class="py-formula-pick-tag">可直接在表单点选/拖选取值</span>
+        </span>
+        <button type="button" class="btn btn-xs btn-ghost" id="btnPyFnClose" title="关闭 (Esc)">✕</button>
+      </div>
+      <div class="py-formula-body">
+        <div class="py-formula-row">
           <label>常用模板</label>
           <select class="ctrl-select" id="pyFnPreset">
             <option value="">— 选择常用 Python 公式模板 —</option>
             ${presets.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join("")}
           </select>
+        </div>
+        <div class="py-formula-row">
           <label>快捷函数</label>
           <div style="display:flex;flex-wrap:wrap;gap:4px;">
             ${snippets.map((s, i) => `<button type="button" class="btn btn-xs mono" data-py-snip="${i}">${esc(s.label)}</button>`).join("")}
           </div>
-          <label>Python 代码</label>
-          <textarea class="ctrl-textarea mono" id="pyFnCode" rows="6" spellcheck="false" placeholder="单行表达式直接返回；多行脚本请给 result 赋值（支持 B2、nums、cell、math、stats、if/for）">${esc(initCode)}</textarea>
         </div>
-      `,
-      `<button type="button" class="btn" id="mdlCancel">取消</button>
-       <button type="button" class="btn btn-primary" id="btnPyFnApply">写入 ${targetAddr}</button>`,
-      { wide: true }
-    );
+        <div class="py-formula-code-row">
+          <label>Python 代码</label>
+          <textarea class="ctrl-textarea mono" id="pyFnCode" spellcheck="false" placeholder="单行直接返回；多行给 result 赋值；可直接点击/拖选表单单元格取值（Ctrl+Enter 写入）">${esc(initCode)}</textarea>
+        </div>
+      </div>
+      <div class="py-formula-foot">
+        <button type="button" class="btn" id="btnPyFnCancel">取消</button>
+        <button type="button" class="btn btn-primary" id="btnPyFnApply">写入 ${targetAddr}</button>
+      </div>
+    `;
+    document.body.appendChild(win);
 
-    const ta = document.getElementById("pyFnCode");
-    document.getElementById("mdlCancel")?.addEventListener("click", this.ctx.closeModal);
-    document.getElementById("pyFnPreset")?.addEventListener("change", (e) => {
+    const ta = win.querySelector("#pyFnCode");
+    this._pyPickSession = { r: r1, c: c1, textarea: ta, anchor: null };
+
+    // 标题栏自由拖拽定位（方便移开不挡目标单元格）
+    const dragHead = win.querySelector("#pyFnDragHead");
+    dragHead?.addEventListener("mousedown", (ev) => {
+      if (ev.target.closest("button")) return;
+      ev.preventDefault();
+      const rect = win.getBoundingClientRect();
+      const ox = ev.clientX - rect.left;
+      const oy = ev.clientY - rect.top;
+      const onMove = (m) => {
+        const nx = Math.max(8, Math.min(window.innerWidth - rect.width - 8, m.clientX - ox));
+        const ny = Math.max(8, Math.min(window.innerHeight - rect.height - 8, m.clientY - oy));
+        win.style.left = `${Math.round(nx)}px`;
+        win.style.top = `${Math.round(ny)}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+
+    const applyAndClose = () => {
+      const code = (ta?.value || "").trim();
+      if (!code) { showToast("请输入 Python 表达式或语句", "warn"); return; }
+      this.snapshot();
+      const expr = code.includes("\n") ? `=PY:\n${code}` : `=PY(${code})`;
+      this.setCellValue(r1, c1, expr);
+      this.sel = { r1, c1, r2: r1, c2: c1 };
+      this._closePythonFormulaWin();
+      this.renderGrid();
+      this.syncSelectionUI();
+      showToast(`已写入 ${targetAddr}，点击「预览」即可执行沙箱计算`, "ok");
+    };
+
+    win.querySelector("#btnPyFnClose")?.addEventListener("click", () => this._closePythonFormulaWin());
+    win.querySelector("#btnPyFnCancel")?.addEventListener("click", () => this._closePythonFormulaWin());
+    win.querySelector("#btnPyFnApply")?.addEventListener("click", applyAndClose);
+    win.querySelector("#pyFnPreset")?.addEventListener("change", (e) => {
       const idx = Number(e.target.value);
       if (Number.isInteger(idx) && presets[idx] && ta) {
         ta.value = presets[idx].code;
         ta.focus();
       }
     });
-    document.querySelectorAll("[data-py-snip]").forEach((btn) => {
+    win.querySelectorAll("[data-py-snip]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const sn = snippets[Number(btn.dataset.pySnip)];
         if (!sn || !ta) return;
@@ -1086,19 +1207,16 @@ export class SheetDesigner {
         const en = ta.selectionEnd ?? 0;
         ta.value = ta.value.slice(0, st) + "    " + ta.value.slice(en);
         ta.selectionStart = ta.selectionEnd = st + 4;
+      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        applyAndClose();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        this._closePythonFormulaWin();
       }
     });
-    document.getElementById("btnPyFnApply")?.addEventListener("click", () => {
-      const code = (ta?.value || "").trim();
-      if (!code) { showToast("请输入 Python 表达式或语句", "warn"); return; }
-      this.snapshot();
-      const expr = code.includes("\n") ? `=PY:\n${code}` : `=PY(${code})`;
-      this.setCellValue(r1, c1, expr);
-      this.renderGrid();
-      this.syncSelectionUI();
-      this.ctx.closeModal();
-      showToast(`已写入 ${targetAddr}，点击「预览」即可执行沙箱计算`, "ok");
-    });
+    ta?.focus();
+    ta?.setSelectionRange(ta.value.length, ta.value.length);
   }
 
   pasteTranspose() {
@@ -7514,6 +7632,19 @@ export class SheetDesigner {
           window.addEventListener("mouseup", onUp);
           return;
         }
+        // 非阻塞 Python 公式浮窗取值态：直接点击/拖选底层表单网格将坐标写入 Python 代码光标处
+        if (this._pyPickSession && document.getElementById("pyFormulaFloatWin")) {
+          e.preventDefault();
+          e.stopPropagation();
+          const lastLen = this._applyPyGridPick(r, c, r, c, 0, Boolean(e.ctrlKey || e.metaKey));
+          this._pyPickSession.anchor = { r, c, lastLen };
+          const onUpPyPick = () => {
+            if (this._pyPickSession) this._pyPickSession.anchor = null;
+            window.removeEventListener("mouseup", onUpPyPick);
+          };
+          window.addEventListener("mouseup", onUpPyPick);
+          return;
+        }
         // 公式编辑态（无论在单元格内双击编辑还是顶部 fx 栏）：鼠标点击/拖拽网格直接把坐标（A1 或 C1:C4）填入公式光标处，不退出编辑态
         const actFInput = (this._activeFormulaInput && document.body.contains(this._activeFormulaInput))
           ? this._activeFormulaInput
@@ -7593,6 +7724,13 @@ export class SheetDesigner {
       });
 
       td.addEventListener("mouseenter", () => {
+        if (this._pyPickSession?.anchor && document.getElementById("pyFormulaFloatWin")) {
+          const r = Number(td.dataset.r);
+          const c = Number(td.dataset.c);
+          const a = this._pyPickSession.anchor;
+          a.lastLen = this._applyPyGridPick(a.r, a.c, r, c, a.lastLen, false);
+          return;
+        }
         if (this._formulaPickAnchor) {
           const r = Number(td.dataset.r);
           const c = Number(td.dataset.c);

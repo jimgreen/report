@@ -5746,7 +5746,8 @@ export class DocDesigner {
         pStage.style.transformOrigin = "top center";
       }
       this._updateStatusBar();
-      this._renderRuler();
+      if (surface) this._refreshMultilevelNumbers(surface);
+    this._renderRuler();
     });
     $("docQuickInsertSel")?.addEventListener("change", (e) => {
       const v = e.target.value;
@@ -6901,6 +6902,7 @@ export class DocDesigner {
     document.querySelectorAll("[data-doc-align]").forEach((btn) => {
       btn.classList.toggle("btn-active", (blk.align || "left") === btn.dataset.docAlign);
     });
+    if (surface) this._refreshMultilevelNumbers(surface);
     this._renderRuler();
   }
 
@@ -7149,16 +7151,49 @@ export class DocDesigner {
         olCounters.fill(0);
       } else if (blk.type === "chart" && blk.chartType === "image") {
         // 列表项之间插入的说明截图不打断有序列表编号（与 Word 行为一致）
+        return;
       } else {
         delete el.dataset.olNum;
         delete el.dataset.mlNum;
         delete el.dataset.ulMark;
+        el.style.removeProperty("--list-fs");
+        el.style.removeProperty("--list-fw");
+        el.style.removeProperty("--list-col");
         olCounters.fill(0);
         if (blk.type === "heading") {
           mlCounters.fill(0);
         }
+        return;
       }
+      // 同步自动编号与行内原文本样式（防止大号/加粗/彩色字包裹在 <span>/<b> 内导致 ::before 编号变小或变灰）
+      this._syncListMarkerStyle(el);
     });
+  }
+
+  /** 将列表段首有效文本的字号/字重/颜色同步到 --list-fs/--list-fw/--list-col，使自动编号与原文本一致 */
+  _syncListMarkerStyle(el) {
+    if (!el || !el.isConnected) return;
+    let sampleEl = null;
+    try {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+      let node;
+      while ((node = walker.nextNode())) {
+        if ((node.nodeValue || "").replace(/\u00A0/g, " ").trim()) {
+          sampleEl = node.parentElement;
+          break;
+        }
+      }
+    } catch { /* ignore */ }
+    if (!sampleEl || sampleEl === el) {
+      el.style.removeProperty("--list-fs");
+      el.style.removeProperty("--list-fw");
+      el.style.removeProperty("--list-col");
+      return;
+    }
+    const cs = window.getComputedStyle(sampleEl);
+    if (cs.fontSize) el.style.setProperty("--list-fs", cs.fontSize);
+    if (cs.fontWeight) el.style.setProperty("--list-fw", cs.fontWeight);
+    if (cs.color) el.style.setProperty("--list-col", cs.color);
   }
 
   _parseCssColorRgb(col) {
@@ -8787,6 +8822,7 @@ export class DocDesigner {
       });
     });
 
+    if (surface) this._refreshMultilevelNumbers(surface);
     this._renderRuler();
     // 纸面实时渲染大屏可视化控件与嵌入报表，并在首帧、图片异步加载及控件挂载后自动按物理页高分页
     this._reflowPagination(true);

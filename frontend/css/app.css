@@ -3085,25 +3085,31 @@ tr.rpt-page-break-row td {
   margin: 8px 0;
 }
 .doc-word-surface > .doc-flow-node[data-list="ul"] {
-  padding-left: calc(var(--list-indent, 0px) + 22px);
+  padding-left: calc(var(--list-indent, 0px) + 1.35em);
 }
 .doc-word-surface > .doc-flow-node[data-list="ul"]::before {
   content: attr(data-ul-mark);
   position: absolute;
-  left: calc(var(--list-indent, 0px) + 6px);
-  color: var(--text-secondary);
-  font-weight: 700;
+  left: calc(var(--list-indent, 0px) + 0.3em);
+  color: var(--list-col, inherit);
+  font-size: var(--list-fs, inherit);
+  font-weight: var(--list-fw, inherit);
+  font-family: inherit;
+  line-height: inherit;
 }
 .doc-word-surface > .doc-flow-node[data-list="ol"] {
-  padding-left: calc(var(--list-indent, 0px) + 26px);
+  padding-left: calc(var(--list-indent, 0px) + 1.65em);
 }
 .doc-word-surface > .doc-flow-node[data-list="ol"]::before {
   content: attr(data-ol-num);
   position: absolute;
-  left: calc(var(--list-indent, 0px) + 2px);
-  min-width: 20px;
-  color: var(--text-secondary);
-  font-weight: 600;
+  left: calc(var(--list-indent, 0px) + 0.1em);
+  min-width: 1.35em;
+  color: var(--list-col, inherit);
+  font-size: var(--list-fs, inherit);
+  font-weight: var(--list-fw, inherit);
+  font-family: inherit;
+  line-height: inherit;
 }
 /* 仅整页全空且仅有唯一空段时淡显一次提示，绝不每行重复 */
 .doc-word-surface > p.doc-flow-node:only-child:empty::before,
@@ -4788,15 +4794,17 @@ body.share-mode .topbar-restore-pill {
 
 /* ======================== V5.4 文档文本框/形状/宫格选表/多级编号/批注 ======================== */
 .doc-word-surface > .doc-flow-node[data-list="ml"] {
-  padding-left: calc(var(--list-indent, 0px) + 36px);
+  padding-left: calc(var(--list-indent, 0px) + 2.2em);
 }
 .doc-word-surface > .doc-flow-node[data-list="ml"]::before {
   content: attr(data-ml-num);
   position: absolute;
-  left: calc(var(--list-indent, 0px) + 2px);
-  color: var(--text-secondary);
-  font-weight: 600;
-  font-size: 0.92em;
+  left: calc(var(--list-indent, 0px) + 0.1em);
+  color: var(--list-col, inherit);
+  font-size: var(--list-fs, inherit);
+  font-weight: var(--list-fw, inherit);
+  font-family: inherit;
+  line-height: inherit;
 }
 .doc-grid-picker {
   display: grid;
@@ -7259,6 +7267,112 @@ body.screen-wall-mode #workbenchShell {
   height: 14px;
   background: var(--border-subtle);
   margin: 0 2px;
+}
+
+/* 非阻塞可拖拽移动、可调大小的 Python 公式浮动工作窗（允许鼠标直接在底层表单网格点选/拖选取值） */
+.py-formula-float {
+  position: fixed;
+  z-index: 1120;
+  width: 560px;
+  height: 360px;
+  min-width: 380px;
+  min-height: 260px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  resize: both;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28), 0 4px 12px rgba(37, 99, 235, 0.14);
+}
+.py-formula-head {
+  height: 36px;
+  padding: 0 12px;
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(79, 70, 229, 0.12));
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: move;
+  user-select: none;
+  flex-shrink: 0;
+}
+.py-formula-head-l {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  min-width: 0;
+}
+.py-formula-pick-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.15);
+  color: #059669;
+  white-space: nowrap;
+}
+.py-formula-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.py-formula-row {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.py-formula-row > label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+.py-formula-code-row {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 8px;
+}
+.py-formula-code-row > label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: right;
+  padding-top: 6px;
+}
+.py-formula-code-row textarea {
+  height: 100%;
+  min-height: 80px;
+  resize: none;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.py-formula-foot {
+  padding: 8px 12px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+td.grid-cell.py-pick-hl {
+  box-shadow: inset 0 0 0 2px #10B981, inset 0 0 0 9999px rgba(16, 185, 129, 0.14) !important;
 }
 
 .ai-float-win[hidden] { display: none !important; }
