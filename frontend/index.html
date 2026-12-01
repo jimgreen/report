@@ -27,6 +27,9 @@
         <span id="connection" class="status ok" role="status" data-i18n="status.connected">SQLite3 已连接</span>
         <button class="btn btn-xs" id="btnAuthToggle" data-i18n="act.login">登录</button>
         <div class="ui-global-controls">
+          <a class="ui-fullscreen-toggle" id="btnUserManual" href="/help" target="_blank" rel="noopener" title="使用说明书与操作导引" aria-label="使用说明书与操作导引" style="text-decoration:none;">
+            <svg class="ui-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          </a>
           <button type="button" class="ui-fullscreen-toggle mono" id="btnKbdHelp" title="快捷键速查 (Ctrl+/)" aria-label="快捷键速查" style="font-weight:700;font-size:12px;">?</button>
           <button type="button" class="ui-fullscreen-toggle" id="btnTopbarHide" title="隐藏顶部导航栏" aria-label="隐藏顶部导航栏">
             <svg class="ui-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>
@@ -127,6 +130,10 @@
           <button type="button" class="nav" data-view="ops">
             <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
             <b data-i18n="nav.ops">运维与调度</b>
+          </button>
+          <button type="button" class="nav" data-view="helpManual">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
+            <b>使用说明书</b>
           </button>
         </nav>
       </aside>
@@ -1671,6 +1678,11 @@
       <!-- 视图 6：运维与调度中心 -->
       <section class="view-panel" id="view-ops">
         <div id="opsContainer" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;overflow:hidden;"></div>
+      </section>
+
+      <!-- 视图 7：内置交互式使用说明书（支持在线浏览与独立下载 HTML/PDF） -->
+      <section class="view-panel" id="view-helpManual" style="padding:0;overflow:hidden;">
+        <iframe id="helpManualIframe" src="about:blank" title="Report 使用说明书与操作导引" style="width:100%;height:100%;border:none;display:block;flex:1;"></iframe>
       </section>
     </main>
     </div>

@@ -2564,25 +2564,160 @@ def export_document_to_doc(rendered: dict[str, Any], title: str = "Report") -> b
 
 # ======================== 4. 纯 Python 零依赖原生矢量 PDF 1.4 生成器 ========================
 
+# 标准 PDF Type1 Helvetica (WinAnsiEncoding) 精确 AFM 字符宽度表（单位：1/1000 em）
+_HELVETICA_WIDTHS: dict[int, float] = {
+    32: 0.278, 33: 0.278, 34: 0.355, 35: 0.556, 36: 0.556, 37: 0.889, 38: 0.667, 39: 0.191,
+    40: 0.333, 41: 0.333, 42: 0.389, 43: 0.584, 44: 0.278, 45: 0.333, 46: 0.278, 47: 0.278,
+    48: 0.556, 49: 0.556, 50: 0.556, 51: 0.556, 52: 0.556, 53: 0.556, 54: 0.556, 55: 0.556,
+    56: 0.556, 57: 0.556, 58: 0.278, 59: 0.278, 60: 0.584, 61: 0.584, 62: 0.584, 63: 0.556,
+    64: 1.015, 65: 0.667, 66: 0.667, 67: 0.722, 68: 0.722, 69: 0.667, 70: 0.611, 71: 0.778,
+    72: 0.722, 73: 0.278, 74: 0.500, 75: 0.667, 76: 0.556, 77: 0.833, 78: 0.722, 79: 0.778,
+    80: 0.667, 81: 0.778, 82: 0.722, 83: 0.667, 84: 0.611, 85: 0.722, 86: 0.667, 87: 0.944,
+    88: 0.667, 89: 0.667, 90: 0.611, 91: 0.278, 92: 0.278, 93: 0.278, 94: 0.469, 95: 0.556,
+    96: 0.333, 97: 0.556, 98: 0.556, 99: 0.500, 100: 0.556, 101: 0.556, 102: 0.278, 103: 0.556,
+    104: 0.556, 105: 0.222, 106: 0.222, 107: 0.500, 108: 0.222, 109: 0.833, 110: 0.556, 111: 0.556,
+    112: 0.556, 113: 0.556, 114: 0.333, 115: 0.500, 116: 0.278, 117: 0.556, 118: 0.500, 119: 0.722,
+    120: 0.500, 121: 0.500, 122: 0.500, 123: 0.334, 124: 0.260, 125: 0.334, 126: 0.584,
+}
+
+# WinAnsi 常用符号映射（Unicode -> (单字节码, 近似宽度)）
+_WINANSI_EXTRA: dict[str, tuple[int, float]] = {
+    "·": (0xB7, 0.278),
+    "•": (0x95, 0.350),
+    "—": (0x97, 1.000),
+    "–": (0x96, 0.556),
+    "×": (0xD7, 0.584),
+    "°": (0xB0, 0.400),
+}
+
+# UniGB-UCS2-H 容易缺字变空白的特殊符号规范化映射
+_PDF_CHAR_NORMALIZE: dict[str, str] = {
+    "→": " -> ",
+    "←": " <- ",
+    "↔": " <-> ",
+    "↗": "",
+    "✕": "x",
+    "✓": "[OK]",
+    "▲": "+",
+    "▼": "-",
+    "★": "*",
+    "☆": "*",
+    "✎": "[填报]",
+    "⊞": "[分组]",
+    "≡": "[列表]",
+    "①": "[单值]",
+    "¥": "RMB ",
+    "\u00a0": " ",
+}
+
+
+def _normalize_pdf_text(text: str) -> str:
+    """规范化 PDF 文本，规避 CJK CIDFont 缺字导致的空白洞。"""
+    if not text:
+        return ""
+    out: list[str] = []
+    for ch in str(text):
+        rep = _PDF_CHAR_NORMALIZE.get(ch)
+        if rep is not None:
+            out.append(rep)
+        elif ord(ch) < 32 and ch not in ("\n", "\r", "\t"):
+            continue
+        elif ch == "\t":
+            out.append("  ")
+        else:
+            out.append(ch)
+    return "".join(out)
+
 
 def _pdf_hex_utf16be(text: str) -> str:
     """编码为 PDF Type0 CIDFont (UniGB-UCS2-H) 标准 UTF-16BE Hex 字符串。"""
     return "<" + text.encode("utf-16-be", errors="replace").hex().upper() + ">"
 
 
-def _char_visual_width(ch: str) -> float:
-    return 1.0 if ord(ch) > 127 else 0.56
+def _pdf_winansi_literal(seg: str) -> str:
+    """将 ASCII 与 WinAnsi 符号编码为 PDF Literal String（纯 ASCII 安全字节）。"""
+    out: list[str] = ["("]
+    for ch in seg:
+        if ch in _WINANSI_EXTRA:
+            code = _WINANSI_EXTRA[ch][0]
+            out.append(f"\\{code:03o}")
+        else:
+            oc = ord(ch)
+            if ch in ("\\", "(", ")"):
+                out.append("\\" + ch)
+            elif 32 <= oc <= 126:
+                out.append(ch)
+            else:
+                out.append(" ")
+    out.append(")")
+    return "".join(out)
 
 
-def _wrap_text(text: str, max_units: float) -> list[str]:
-    """按中英文混合字符宽度自动折行。"""
+def _is_winansi_char(ch: str) -> bool:
+    oc = ord(ch)
+    return (32 <= oc <= 126) or (ch in _WINANSI_EXTRA)
+
+
+def _char_visual_width(ch: str, mono: bool = False, bold: bool = False) -> float:
+    """返回单个字符在 PDF 渲染时的真实视觉宽度系数（相对 font_size）。"""
+    oc = ord(ch)
+    if 32 <= oc <= 126:
+        if mono:
+            return 0.60
+        w = _HELVETICA_WIDTHS.get(oc, 0.556)
+        return w * 1.04 if bold else w
+    if ch in _WINANSI_EXTRA:
+        return 0.60 if mono else _WINANSI_EXTRA[ch][1]
+    return 1.02
+
+
+def _text_visual_width(text: str, size: float, mono: bool = False, bold: bool = False) -> float:
+    """精确测量规范化后文本在 PDF 中的渲染宽度（pt）。"""
+    norm = _normalize_pdf_text(text)
+    return sum(_char_visual_width(c, mono=mono, bold=bold) for c in norm) * size
+
+
+def _pdf_mixed_text_ops(text: str, size: float, bold: bool = False, mono: bool = False) -> str:
+    """将中英混排文本拆分为 WinAnsi(/F2|/F3|/F4) 与 CJK(/F1) 连续片段，无缝切换字体绘制。"""
+    norm = _normalize_pdf_text(text)
+    if not norm:
+        return ""
+    latin_font = "/F4" if mono else ("/F3" if bold else "/F2")
+    ops: list[str] = []
+    cur_buf: list[str] = []
+    cur_latin: bool | None = None
+
+    def _flush() -> None:
+        if not cur_buf:
+            return
+        seg = "".join(cur_buf)
+        if cur_latin:
+            ops.append(f"{latin_font} {size:.1f} Tf {_pdf_winansi_literal(seg)} Tj")
+        else:
+            ops.append(f"/F1 {size:.1f} Tf {_pdf_hex_utf16be(seg)} Tj")
+        cur_buf.clear()
+
+    for ch in norm:
+        is_lat = _is_winansi_char(ch)
+        if cur_latin is not None and is_lat != cur_latin:
+            _flush()
+        cur_latin = is_lat
+        cur_buf.append(ch)
+    _flush()
+    return " ".join(ops)
+
+
+def _wrap_text(text: str, max_units: float, mono: bool = False, bold: bool = False) -> list[str]:
+    """按精确双字体字符宽度自动折行（防右侧截断与越界）。"""
+    safe_units = max(2.0, float(max_units))
     lines: list[str] = []
-    for para in (text or "").splitlines() or [""]:
+    norm_all = _normalize_pdf_text(text or "")
+    for para in norm_all.splitlines() or [""]:
         cur: list[str] = []
         w = 0.0
         for ch in para:
-            cw = _char_visual_width(ch)
-            if cur and w + cw > max_units:
+            cw = _char_visual_width(ch, mono=mono, bold=bold)
+            if cur and w + cw > safe_units:
                 lines.append("".join(cur))
                 cur = [ch]
                 w = cw
@@ -2632,8 +2767,18 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
         if y - need < bottom_y:
             _new_page()
 
-    def _draw_text(x: float, ty: float, txt: str, size: float = 10.5, rgb: tuple[float, float, float] = (0.12, 0.16, 0.23)) -> None:
-        cur_cmds.append(f"BT /F1 {size:.1f} Tf {rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg 1 0 0 1 {x:.2f} {ty:.2f} Tm {_pdf_hex_utf16be(txt)} Tj ET")
+    def _draw_text(
+        x: float,
+        ty: float,
+        txt: str,
+        size: float = 10.5,
+        rgb: tuple[float, float, float] = (0.12, 0.16, 0.23),
+        bold: bool = False,
+        mono: bool = False,
+    ) -> None:
+        mixed = _pdf_mixed_text_ops(txt, size=size, bold=bold, mono=mono)
+        if mixed:
+            cur_cmds.append(f"BT {rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} rg 1 0 0 1 {x:.2f} {ty:.2f} Tm {mixed} ET")
 
     def _draw_rect(rx: float, ry: float, rw: float, rh: float, fill: tuple[float, float, float] | None = None, stroke: tuple[float, float, float] | None = None, lw: float = 0.6) -> None:
         ops: list[str] = [f"{lw:.2f} w"]
@@ -2658,6 +2803,7 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
     pdf_ol_counter = 0
     pdf_ml_counters = [0, 0, 0]
     pdf_fig_counter = 0
+    pdf_images: list[tuple[str, int, int, bytes]] = []
     for blk in rendered.get("blocks") or []:
         bt = blk.get("type", "paragraph")
         if bt == "paragraph" and blk.get("listType") == "ol":
@@ -2702,32 +2848,32 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
             y -= box_h + 14
         elif bt == "heading":
             lvl = int(blk.get("level", 2) or 2)
-            sz = 16.5 if lvl == 1 else (13.0 if lvl == 2 else 11.2)
-            lines = _wrap_text(blk.get("text", ""), content_w / sz)
+            sz = 16.0 if lvl == 1 else (12.8 if lvl == 2 else (11.2 if lvl == 3 else 10.4))
+            lines = _wrap_text(blk.get("text", ""), (content_w - 2.0) / sz, bold=True)
             _ensure_space(len(lines) * (sz + 6) + 14)
             y -= 6
             for ln in lines:
-                tw = sum(_char_visual_width(c) for c in ln) * sz
+                tw = _text_visual_width(ln, sz, bold=True)
                 tx = margin + (content_w - tw) / 2 if blk.get("align") == "center" else margin
-                _draw_text(max(margin, tx), y - sz, ln, size=sz, rgb=(0.06, 0.16, 0.26))
+                _draw_text(max(margin, tx), y - sz, ln, size=sz, rgb=(0.06, 0.16, 0.26), bold=True)
                 y -= sz + 5
             if lvl == 2:
                 _draw_line(margin, y + 1, margin + content_w, y + 1, rgb=(0.11, 0.31, 0.85), lw=1.0)
-            y -= 6
+            y -= 5
         elif bt == "paragraph":
-            sz = 10.2
+            sz = 10.0
             list_pfx = "• " if blk.get("listType") == "ul" else (f"{pdf_ol_counter}. " if blk.get("listType") == "ol" else (pdf_ml_pfx if blk.get("listType") == "ml" else ""))
             first_ind = "　" * int(round(float(blk.get("firstLineIndent") or 0)))
             indent_px = int(blk.get("indent") or 0) * 14.0
             avail_w = max(80.0, content_w - indent_px)
-            lines = _wrap_text(first_ind + list_pfx + blk.get("text", ""), avail_w / sz)
+            lines = _wrap_text(first_ind + list_pfx + blk.get("text", ""), (avail_w - 2.0) / sz)
             for ln in lines:
                 _ensure_space(16)
-                tw = sum(_char_visual_width(c) for c in ln) * sz
+                tw = _text_visual_width(ln, sz)
                 base_x = margin + indent_px
                 tx = base_x + (avail_w - tw) / 2 if blk.get("align") == "center" else base_x
                 _draw_text(max(base_x, tx), y - sz, ln, size=sz)
-                y -= 15.5
+                y -= 15.0
             y -= 4
         elif bt == "callout":
             sz = 10.0
@@ -2805,30 +2951,127 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
                 if cols:
                     if blk.get("title"):
                         _ensure_space(20)
-                        _draw_text(margin, y - 12, blk["title"], size=11, rgb=(0.06, 0.16, 0.26))
+                        _draw_text(margin, y - 12, blk["title"], size=10.8, rgb=(0.06, 0.16, 0.26), bold=True)
                         y -= 18
-                    cw = content_w / len(cols)
-                    row_h = 20.0
-                    _ensure_space(row_h * 2)
-                    # 表头
-                    for ci, col in enumerate(cols):
-                        _draw_rect(margin + ci * cw, y - row_h, cw, row_h, fill=(0.94, 0.96, 1.0), stroke=(0.8, 0.84, 0.88))
-                        _draw_text(margin + ci * cw + 4, y - 14, str(col)[:16], size=9.0, rgb=(0.12, 0.23, 0.54))
-                    y -= row_h
+                    # 智能列宽权重计算（按列内容典型宽度分配，杜绝窄列挤压或文字截断）
+                    ncols = len(cols)
+                    weights: list[float] = []
+                    for ci in range(ncols):
+                        sample_w = [_text_visual_width(str(cols[ci]), 8.8, bold=True)]
+                        for r in rows[:20]:
+                            if ci < len(r):
+                                sample_w.append(_text_visual_width(str(r[ci]), 8.6))
+                        avg_w = sum(sample_w) / max(1, len(sample_w))
+                        weights.append(max(42.0, min(240.0, avg_w)))
+                    w_sum = sum(weights) or 1.0
+                    col_ws = [content_w * (wt / w_sum) for wt in weights]
+                    # 保证任意列不低于最小宽度
+                    min_cw = max(46.0, content_w * 0.12)
+                    if ncols * min_cw <= content_w:
+                        col_ws = [max(min_cw, w_i) for w_i in col_ws]
+                        scale_w = content_w / sum(col_ws)
+                        col_ws = [w_i * scale_w for w_i in col_ws]
+
+                    cell_sz = 8.6
+                    hdr_sz = 8.8
+                    line_step = 11.8
+
+                    def _draw_tbl_header() -> None:
+                        nonlocal y
+                        h_wrapped = [
+                            _wrap_text(str(cols[ci]), max(2.0, (col_ws[ci] - 8.0) / hdr_sz), bold=True)
+                            for ci in range(ncols)
+                        ]
+                        hdr_h = max(20.0, max(len(ls) for ls in h_wrapped) * line_step + 8.0)
+                        _ensure_space(hdr_h + 22.0)
+                        cx_cur = margin
+                        for ci in range(ncols):
+                            cw_i = col_ws[ci]
+                            _draw_rect(cx_cur, y - hdr_h, cw_i, hdr_h, fill=(0.93, 0.96, 1.0), stroke=(0.78, 0.83, 0.90))
+                            ls = h_wrapped[ci]
+                            block_h = len(ls) * line_step
+                            start_ty = y - (hdr_h - block_h) / 2.0 - hdr_sz * 0.85
+                            for li, ln in enumerate(ls):
+                                _draw_text(cx_cur + 4.0, start_ty - li * line_step, ln, size=hdr_sz, rgb=(0.10, 0.22, 0.50), bold=True)
+                            cx_cur += cw_i
+                        y -= hdr_h
+
+                    _draw_tbl_header()
                     for ri, row in enumerate(rows):
+                        r_wrapped = [
+                            _wrap_text(str(row[ci] if ci < len(row) else ""), max(2.0, (col_ws[ci] - 8.0) / cell_sz))
+                            for ci in range(ncols)
+                        ]
+                        row_h = max(19.0, max(len(ls) for ls in r_wrapped) * line_step + 7.5)
                         if y - row_h < bottom_y:
                             _new_page()
-                            for ci, col in enumerate(cols):
-                                _draw_rect(margin + ci * cw, y - row_h, cw, row_h, fill=(0.94, 0.96, 1.0), stroke=(0.8, 0.84, 0.88))
-                                _draw_text(margin + ci * cw + 4, y - 14, str(col)[:16], size=9.0, rgb=(0.12, 0.23, 0.54))
-                            y -= row_h
+                            _draw_tbl_header()
                         bg = (0.98, 0.99, 1.0) if ri % 2 else (1.0, 1.0, 1.0)
-                        for ci, val in enumerate(row[:len(cols)]):
-                            _draw_rect(margin + ci * cw, y - row_h, cw, row_h, fill=bg, stroke=(0.85, 0.88, 0.91))
-                            _draw_text(margin + ci * cw + 4, y - 14, str(val)[:18], size=8.8)
+                        cx_cur = margin
+                        for ci in range(ncols):
+                            cw_i = col_ws[ci]
+                            _draw_rect(cx_cur, y - row_h, cw_i, row_h, fill=bg, stroke=(0.84, 0.87, 0.91))
+                            ls = r_wrapped[ci]
+                            block_h = len(ls) * line_step
+                            start_ty = y - (row_h - block_h) / 2.0 - cell_sz * 0.85
+                            for li, ln in enumerate(ls):
+                                _draw_text(cx_cur + 4.0, start_ty - li * line_step, ln, size=cell_sz)
+                            cx_cur += cw_i
                         y -= row_h
-                    y -= 10
+                    y -= 9
         elif bt == "chart":
+            img_url = str((blk.get("style") or {}).get("url") or "")
+            if (blk.get("chartType") or "").lower() == "image" and img_url.startswith("data:image/jpeg;base64,"):
+                import base64 as _b64
+                import struct as _st
+                try:
+                    jpg_bytes = _b64.b64decode(img_url.split(",", 1)[1])
+                    # 纯 Python 解析 JPEG SOF0/SOF2 宽高（零外部依赖）
+                    jw, jh = 1100, 688
+                    pos = 2
+                    nlen = len(jpg_bytes)
+                    while pos + 9 < nlen:
+                        if jpg_bytes[pos] != 0xFF:
+                            break
+                        marker = jpg_bytes[pos + 1]
+                        pos += 2
+                        if marker in (0xC0, 0xC1, 0xC2):
+                            jh, jw = _st.unpack(">HH", jpg_bytes[pos + 3 : pos + 7])
+                            break
+                        if pos + 2 > nlen:
+                            break
+                        seg_len = _st.unpack(">H", jpg_bytes[pos : pos + 2])[0]
+                        if seg_len < 2:
+                            break
+                        pos += seg_len
+                    ratio = float((blk.get("style") or {}).get("maxWidthRatio") or 0.92)
+                    ratio = max(0.35, min(1.0, ratio))
+                    max_img_h = float((blk.get("style") or {}).get("maxHeightPt") or 270.0)
+                    draw_w = min(content_w * ratio, 470.0)
+                    draw_h = min(max_img_h, draw_w * (jh / max(1.0, float(jw))))
+                    draw_w = draw_h * (jw / max(1.0, float(jh)))
+                    cap_txt = str(blk.get("title") or "").replace("（点击图片可放大查看细节）", "").strip()
+                    need_h = draw_h + (20.0 if cap_txt else 8.0)
+                    _ensure_space(need_h + 6.0)
+                    img_name = f"Im{len(pdf_images) + 1}"
+                    pdf_images.append((img_name, jw, jh, jpg_bytes))
+                    ix = margin + max(0.0, (content_w - draw_w) / 2.0)
+                    iy = y - draw_h
+                    cur_cmds.append(f"q {draw_w:.2f} 0 0 {draw_h:.2f} {ix:.2f} {iy:.2f} cm /{img_name} Do Q")
+                    _draw_rect(ix, iy, draw_w, draw_h, stroke=(0.82, 0.85, 0.90), lw=0.6)
+                    y = iy - 4.0
+                    if cap_txt:
+                        cap_lines = _wrap_text(cap_txt, (content_w - 8.0) / 8.4)
+                        for cln in cap_lines[:2]:
+                            tw_c = _text_visual_width(cln, 8.4)
+                            cx = margin + max(0.0, (content_w - tw_c) / 2.0)
+                            _draw_text(cx, y - 9.5, cln, size=8.4, rgb=(0.39, 0.45, 0.55))
+                            y -= 13.0
+                        y -= 3.0
+                    y -= 6.0
+                    continue
+                except Exception:
+                    pass
             ch_h = 155.0
             _ensure_space(ch_h + 12)
             _draw_rect(margin, y - ch_h, content_w, ch_h, fill=(0.99, 0.99, 1.0), stroke=(0.85, 0.88, 0.91))
@@ -2925,15 +3168,17 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
             _draw_text(margin + 12, y - 16, f"{blk.get('expr', '')}    {blk.get('label', '')}".strip(), size=10.0, rgb=(0.06, 0.09, 0.16))
             y -= 28
         elif bt == "code":
-            c_lines = (str(blk.get("code") or "")).splitlines() or [""]
-            box_h = min(220, 18 + len(c_lines) * 13)
+            c_sz = 8.2
+            c_lines = _wrap_text(str(blk.get("code") or ""), (content_w - 18.0) / c_sz, mono=True) or [""]
+            shown = c_lines[:18]
+            box_h = 18.0 + len(shown) * 12.2 + 4.0
             _ensure_space(box_h + 6)
-            _draw_rect(margin, y - box_h, content_w, box_h, fill=(0.95, 0.96, 0.97), stroke=(0.8, 0.84, 0.88))
-            _draw_text(margin + 6, y - 12, f"[{str(blk.get('lang') or 'CODE').upper()}]", size=8.0, rgb=(0.2, 0.25, 0.33))
-            cy = y - 25
-            for ln in c_lines[:15]:
-                _draw_text(margin + 8, cy, ln[:90], size=8.5, rgb=(0.06, 0.09, 0.16))
-                cy -= 13
+            _draw_rect(margin, y - box_h, content_w, box_h, fill=(0.95, 0.96, 0.98), stroke=(0.8, 0.84, 0.88))
+            _draw_text(margin + 6, y - 12, f"[{str(blk.get('lang') or 'CODE').upper()}]", size=7.8, rgb=(0.24, 0.30, 0.40), bold=True)
+            cy = y - 24
+            for ln in shown:
+                _draw_text(margin + 8, cy, ln, size=c_sz, rgb=(0.06, 0.09, 0.16), mono=True)
+                cy -= 12.2
             y -= box_h + 6
         elif bt == "barcode":
             _ensure_space(34)
@@ -2978,18 +3223,24 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
     pdf_show_bdr = bool(page_cfg.get("showPageBorder", False))
     final_streams: list[tuple[bytes, float, float]] = []
 
-    def _pdf_draw_slot_line(cmds_out: list[str], y_pos: float, left_s: str, center_s: str, right_s: str, pg_w_cur: float, font_sz: float = 8.5) -> None:
+    def _pdf_draw_slot_line(cmds_out: list[str], y_pos: float, left_s: str, center_s: str, right_s: str, pg_w_cur: float, font_sz: float = 8.4) -> None:
         cw_cur = max(120.0, pg_w_cur - m_left - m_right)
         if left_s:
-            cmds_out.append(f"BT /F1 {font_sz:.1f} Tf 0.45 0.50 0.58 rg 1 0 0 1 {m_left:.2f} {y_pos:.2f} Tm {_pdf_hex_utf16be(left_s)} Tj ET")
+            ops = _pdf_mixed_text_ops(left_s, font_sz)
+            if ops:
+                cmds_out.append(f"BT 0.45 0.50 0.58 rg 1 0 0 1 {m_left:.2f} {y_pos:.2f} Tm {ops} ET")
         if center_s:
-            est_w = sum(_char_visual_width(ch) for ch in center_s) * font_sz
+            est_w = _text_visual_width(center_s, font_sz)
             cx = max(m_left, m_left + (cw_cur - est_w) / 2.0)
-            cmds_out.append(f"BT /F1 {font_sz:.1f} Tf 0.45 0.50 0.58 rg 1 0 0 1 {cx:.2f} {y_pos:.2f} Tm {_pdf_hex_utf16be(center_s)} Tj ET")
+            ops = _pdf_mixed_text_ops(center_s, font_sz)
+            if ops:
+                cmds_out.append(f"BT 0.45 0.50 0.58 rg 1 0 0 1 {cx:.2f} {y_pos:.2f} Tm {ops} ET")
         if right_s:
-            est_w = sum(_char_visual_width(ch) for ch in right_s) * font_sz
+            est_w = _text_visual_width(right_s, font_sz)
             rx = max(m_left, pg_w_cur - m_right - est_w)
-            cmds_out.append(f"BT /F1 {font_sz:.1f} Tf 0.45 0.50 0.58 rg 1 0 0 1 {rx:.2f} {y_pos:.2f} Tm {_pdf_hex_utf16be(right_s)} Tj ET")
+            ops = _pdf_mixed_text_ops(right_s, font_sz)
+            if ops:
+                cmds_out.append(f"BT 0.45 0.50 0.58 rg 1 0 0 1 {rx:.2f} {y_pos:.2f} Tm {ops} ET")
 
     for idx, (cmds, pg_w_i, pg_h_i) in enumerate(pages, start=1):
         cur_pnum = str(page_num_start + idx - 1)
@@ -3026,7 +3277,8 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
         objects.append(body)
         return len(objects)
 
-    # 1: Catalog, 2: Pages, 3: Type0 CJK Font, 4: CIDFont, 5: FontDescriptor
+    # 1: Catalog, 2: Pages, 3: Type0 CJK Font (/F1), 4: CIDFont, 5: FontDescriptor
+    # 6: Type1 Helvetica (/F2), 7: Type1 Helvetica-Bold (/F3), 8: Type1 Courier (/F4)
     _add_obj(b"<< /Type /Catalog /Pages 2 0 R >>")
     _add_obj(b"")  # 占位，稍后回填 Pages
     _add_obj(b"<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [4 0 R] >>")
@@ -3039,6 +3291,19 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
         b"<< /Type /FontDescriptor /FontName /STSong-Light /Flags 4 /FontBBox [-250 -250 1000 1000] "
         b"/ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>"
     )
+    f2_id = _add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    f3_id = _add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    f4_id = _add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>")
+
+    img_xobj_refs: list[str] = []
+    for img_name, jw, jh, jpg_bytes in pdf_images:
+        img_obj_id = _add_obj(
+            f"<< /Type /XObject /Subtype /Image /Width {jw} /Height {jh} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {len(jpg_bytes)} >>\nstream\n".encode("ascii")
+            + jpg_bytes
+            + b"\nendstream"
+        )
+        img_xobj_refs.append(f"/{img_name} {img_obj_id} 0 R")
+    xobj_dict = f" /XObject << {' '.join(img_xobj_refs)} >>" if img_xobj_refs else ""
 
     page_obj_ids: list[int] = []
     for raw_stream, pg_w_i, pg_h_i in final_streams:
@@ -3046,7 +3311,7 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
         s_id = _add_obj(f"<< /Length {len(comp)} /Filter /FlateDecode >>\nstream\n".encode("ascii") + comp + b"\nendstream")
         p_id = _add_obj(
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pg_w_i:.2f} {pg_h_i:.2f}] "
-            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {s_id} 0 R >>".encode("ascii")
+            f"/Resources << /Font << /F1 3 0 R /F2 {f2_id} 0 R /F3 {f3_id} 0 R /F4 {f4_id} 0 R >>{xobj_dict} >> /Contents {s_id} 0 R >>".encode("ascii")
         )
         page_obj_ids.append(p_id)
 

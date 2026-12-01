@@ -120,7 +120,7 @@ async def prod_rbac_guard(request: Request, call_next):
                         )
                 except Exception:
                     pass
-        if request.url.path == "/" or request.url.path.startswith("/static/"):
+        if request.url.path in ("/", "/help") or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
         return response
@@ -138,3 +138,9 @@ if FRONTEND_DIR.exists():
 @app.get("/", include_in_schema=False)
 def serve_index() -> FileResponse:
     return FileResponse(str(FRONTEND_DIR / "index.html"))
+
+
+@app.get("/help", include_in_schema=False)
+def serve_help_manual() -> FileResponse:
+    """提供交互式 HTML 使用说明书与操作导引页面。"""
+    return FileResponse(str(FRONTEND_DIR / "help.html"))

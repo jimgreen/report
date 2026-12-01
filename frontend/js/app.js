@@ -1226,6 +1226,11 @@ async function switchView(viewName) {
     screenDesigner.init();
     if (!screenDesigner.dashboard) await screenDesigner.populateSelector();
     else screenDesigner.renderAll();
+  } else if (viewName === "helpManual") {
+    const iframe = document.getElementById("helpManualIframe");
+    if (iframe && (!iframe.src || iframe.src === "about:blank")) {
+      iframe.src = `/help?embed=1&t=${Date.now()}`;
+    }
   } else if (viewName === "docDesigner") {
     await docDesigner.init();
   } else if (viewName === "dataCenter") {

@@ -3781,3 +3781,324 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
 
     query_cache.invalidate_prefix()
     return {"ok": True, "summary": summary}
+
+
+# ======================== 使用说明书单源同步导出（HTML 离线版 / 原生矢量中文 PDF 版） ========================
+
+
+def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = None) -> list[dict[str, Any]]:
+    """将说明书单章 HTML 片段（含真机截图 figure/img、步骤条、提示框、代码块、FAQ 与表格）转为 document_export 可渲染 blocks。"""
+    from html.parser import HTMLParser
+
+    blocks: list[dict[str, Any]] = []
+
+    class _ManualParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.in_svg = 0
+            self.cur_tag = ""
+            self.cur_buf: list[str] = []
+            self.in_table = False
+            self.cur_row: list[str] = []
+            self.cur_cell: list[str] = []
+            self.in_cell = False
+            self.table_headers: list[str] = []
+            self.table_rows: list[list[str]] = []
+            self.in_thead = False
+            self.step_num = ""
+            self.in_step_num = False
+            self.in_step_title = False
+            self.step_title_buf: list[str] = []
+            self.in_step_desc = False
+            self.step_desc_buf: list[str] = []
+            self.pending_img_src = ""
+            self.pending_img_alt = ""
+            self.pending_img_is_widget = False
+            self.in_figcaption = False
+            self.figcaption_buf: list[str] = []
+            self.code_lang = "CODE"
+            self.in_widget_name = False
+            self.widget_name_buf: list[str] = []
+            self.in_widget_code = False
+            self.widget_code_buf: list[str] = []
+            self.in_div_para = False
+            self.div_para_buf: list[str] = []
+
+        def _flush_img(self, caption: str) -> None:
+            if not self.pending_img_src:
+                return
+            src = self.pending_img_src
+            cap = (caption or self.pending_img_alt or "系统界面截图").replace("（点击图片可放大查看细节）", "").strip()
+            is_w = self.pending_img_is_widget
+            self.pending_img_src = ""
+            self.pending_img_alt = ""
+            self.pending_img_is_widget = False
+            data_url = ""
+            if src.startswith("data:image/jpeg;base64,"):
+                data_url = src
+            elif assets_dir and "/manual_assets/" in src:
+                fn = Path(src.split("?", 1)[0]).name
+                fp = assets_dir / fn
+                if fp.exists() and fp.is_file():
+                    data_url = "data:image/jpeg;base64," + base64.b64encode(fp.read_bytes()).decode("ascii")
+            if data_url:
+                st_img: dict[str, Any] = {"url": data_url}
+                if is_w:
+                    st_img["maxWidthRatio"] = 0.62
+                    st_img["maxHeightPt"] = 185.0
+                blocks.append({
+                    "type": "chart",
+                    "chartType": "image",
+                    "title": cap,
+                    "style": st_img,
+                })
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            amap = dict(attrs)
+            cls = amap.get("class") or ""
+            if tag == "svg":
+                self.in_svg += 1
+                return
+            if self.in_svg:
+                return
+            if tag == "figure" and "widget-shot" in cls:
+                self.pending_img_is_widget = True
+                return
+            if tag == "img":
+                self.pending_img_src = str(amap.get("src") or "")
+                self.pending_img_alt = str(amap.get("alt") or "")
+                return
+            if tag == "figcaption":
+                self.in_figcaption = True
+                self.figcaption_buf = []
+                return
+            if tag == "table":
+                self.in_table = True
+                self.table_headers = []
+                self.table_rows = []
+            elif self.in_table and tag == "thead":
+                self.in_thead = True
+            elif self.in_table and tag == "tr":
+                self.cur_row = []
+            elif self.in_table and tag in ("th", "td"):
+                self.in_cell = True
+                self.cur_cell = []
+            elif "step-num" in cls:
+                self.in_step_num = True
+                self.step_num = ""
+            elif "step-title" in cls:
+                self.in_step_title = True
+                self.step_title_buf = []
+            elif "step-desc" in cls:
+                self.in_step_desc = True
+                self.step_desc_buf = []
+            elif "widget-name" in cls:
+                self.in_widget_name = True
+                self.widget_name_buf = []
+            elif "widget-code" in cls:
+                self.in_widget_code = True
+                self.widget_code_buf = []
+            elif tag == "div" and any(k in cls for k in ("widget-desc", "widget-meta", "faq-body")):
+                self.in_div_para = True
+                self.div_para_buf = []
+            elif tag in ("h2", "h3", "h4", "p", "li", "pre", "summary") and not self.in_table:
+                self.cur_tag = tag
+                self.cur_buf = []
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag == "svg":
+                self.in_svg = max(0, self.in_svg - 1)
+                return
+            if self.in_svg:
+                return
+            if tag == "figcaption" and self.in_figcaption:
+                self.in_figcaption = False
+                self._flush_img("".join(self.figcaption_buf).strip())
+                return
+            if tag == "figure" and self.pending_img_src:
+                self._flush_img("")
+                return
+            if self.in_table:
+                if tag in ("th", "td") and self.in_cell:
+                    self.cur_row.append("".join(self.cur_cell).strip())
+                    self.in_cell = False
+                elif tag == "tr" and self.cur_row:
+                    if self.in_thead and not self.table_headers:
+                        self.table_headers = list(self.cur_row)
+                    else:
+                        self.table_rows.append(list(self.cur_row))
+                    self.cur_row = []
+                elif tag == "thead":
+                    self.in_thead = False
+                elif tag == "table":
+                    if self.table_headers or self.table_rows:
+                        cols = self.table_headers or (self.table_rows[0] if self.table_rows else [])
+                        rows = self.table_rows if self.table_headers else self.table_rows[1:]
+                        blocks.append({"type": "table", "title": "", "columns": cols, "rows": rows})
+                    self.in_table = False
+                return
+            if tag == "span" and self.in_step_num:
+                self.in_step_num = False
+            elif tag == "div" and self.in_step_title:
+                self.in_step_title = False
+            elif tag == "div" and self.in_step_desc:
+                self.in_step_desc = False
+                st = "".join(self.step_title_buf).strip()
+                sd = "".join(self.step_desc_buf).strip()
+                prefix = f"步骤 {self.step_num} · " if self.step_num else ""
+                if st or sd:
+                    blocks.append({"type": "paragraph", "align": "left", "text": f"【{prefix}{st}】{sd}"})
+            elif tag == "span" and self.in_widget_name:
+                self.in_widget_name = False
+            elif tag == "code" and self.in_widget_code:
+                self.in_widget_code = False
+                wn = " ".join("".join(self.widget_name_buf).split())
+                wc = " ".join("".join(self.widget_code_buf).split())
+                if wn or wc:
+                    blocks.append({"type": "heading", "level": 4, "align": "left", "text": f"{wn}  [{wc}]" if wc else wn})
+            elif tag == "div" and self.in_div_para:
+                self.in_div_para = False
+                txt_d = " ".join("".join(self.div_para_buf).split())
+                if txt_d:
+                    blocks.append({"type": "paragraph", "align": "left", "text": txt_d})
+            elif tag == self.cur_tag:
+                txt = " ".join("".join(self.cur_buf).split()) if tag != "pre" else "".join(self.cur_buf).strip()
+                self.cur_tag = ""
+                if not txt:
+                    return
+                if tag == "h2":
+                    blocks.append({"type": "heading", "level": 3, "align": "left", "text": txt})
+                elif tag in ("h3", "h4"):
+                    blocks.append({"type": "heading", "level": 4, "align": "left", "text": txt})
+                elif tag == "summary":
+                    blocks.append({"type": "paragraph", "align": "left", "text": txt if txt.startswith("Q") else f"Q：{txt}"})
+                elif tag == "li":
+                    blocks.append({"type": "paragraph", "align": "left", "text": f"• {txt}"})
+                elif tag == "pre":
+                    blocks.append({"type": "code", "lang": "EXAMPLE", "code": txt})
+                else:
+                    blocks.append({"type": "paragraph", "align": "left", "text": txt})
+
+        def handle_data(self, data: str) -> None:
+            if self.in_svg:
+                return
+            if self.in_figcaption:
+                self.figcaption_buf.append(data)
+            elif self.in_cell:
+                self.cur_cell.append(data)
+            elif self.in_step_num:
+                self.step_num += data.strip()
+            elif self.in_step_title:
+                self.step_title_buf.append(data)
+            elif self.in_step_desc:
+                self.step_desc_buf.append(data)
+            elif self.in_widget_name:
+                self.widget_name_buf.append(data)
+            elif self.in_widget_code:
+                self.widget_code_buf.append(data)
+            elif self.in_div_para:
+                self.div_para_buf.append(data)
+            elif self.cur_tag:
+                self.cur_buf.append(data)
+
+    parser = _ManualParser()
+    parser.feed(html_fragment or "")
+    parser._flush_img("")
+    return blocks
+
+
+@router.get("/help/download")
+def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) -> Response:
+    """从网站独立下载最新使用说明书（HTML 自动内联 Base64 截图单文件；PDF 原生嵌入高清真机截图与矢量中文）。"""
+    fe_dir = Path(__file__).resolve().parent.parent.parent / "frontend"
+    help_path = fe_dir / "help.html"
+    data_path = fe_dir / "manual_data.json"
+    assets_dir = fe_dir / "manual_assets"
+    if not help_path.exists():
+        raise HTTPException(status_code=404, detail="使用说明书文件不存在")
+    raw_html = help_path.read_text(encoding="utf-8")
+
+    # 读取单一真源 manual_data.json（若不存在则回退到 help.html 内嵌 JSON）
+    if data_path.exists():
+        groups = json.loads(data_path.read_text(encoding="utf-8"))
+    else:
+        m = re.search(r'<script[^>]*id="manualDataJson"[^>]*>(.*?)</script>', raw_html, re.DOTALL)
+        if not m:
+            raise HTTPException(status_code=500, detail="说明书单一真源 manual_data.json 缺失")
+        groups = json.loads(m.group(1))
+
+    if format == "html":
+        # 将 manual_data.json 与全部 /static/manual_assets/*.jpg 自动内联为 Base64，确保下载后全离线零依赖打开
+        inline_json = json.dumps(groups, ensure_ascii=False).replace("</script>", "<\\/script>")
+        if assets_dir.exists():
+            def _embed_asset(match: re.Match[str]) -> str:
+                fn = match.group(1)
+                fp = assets_dir / fn
+                if fp.exists() and fp.is_file():
+                    b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                    return f"data:image/jpeg;base64,{b64}"
+                return match.group(0)
+            inline_json = re.sub(r"/static/manual_assets/([a-zA-Z0-9_.\-]+\.jpg)", _embed_asset, inline_json)
+        offline_html = re.sub(
+            r'(<script[^>]*id="manualDataJson"[^>]*>).*?(</script>)',
+            lambda mm: mm.group(1) + inline_json + mm.group(2),
+            raw_html,
+            count=1,
+            flags=re.DOTALL,
+        )
+        fname = quote("Report_使用说明书_v14.1.html")
+        return Response(
+            content=offline_html.encode("utf-8"),
+            media_type="text/html; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"},
+        )
+
+    group_cn = {
+        "cat.start": "一、快速入门与架构",
+        "cat.quickstart": "一、快速开始",
+        "cat.workspace": "二、模板工作台与版本治理",
+        "cat.data": "三、数据中心与联邦建模",
+        "cat.datacenter": "三、数据中心与联邦建模",
+        "cat.sheet": "四、表单设计器（类 Excel / WPS）",
+        "cat.screen": "五、BI 大屏与 22 种通用组件大全",
+        "cat.doc": "六、文档设计器（类 Word / WPS）",
+        "cat.preview": "七、运行预览、批量输出与外链安全",
+        "cat.ops": "八、运维调度与系统安全",
+        "cat.dev": "九、集成开发与故障排查",
+        "cat.ai": "九、AI 智能创建与系统集成 API",
+    }
+    gen_ts = now_iso().replace("T", " ")[:16]
+    pdf_blocks: list[dict[str, Any]] = [
+        {"type": "heading", "level": 1, "align": "center", "text": "Report 企业级报表·大屏·文档平台 使用说明书"},
+        {"type": "paragraph", "align": "center", "text": f"版本 v14.1 | 真机高清截图 · 22 种组件示例 · 类 Excel/Word 全操作导引 | {gen_ts}"},
+        {"type": "divider"},
+    ]
+    for grp in groups:
+        g_title = group_cn.get(grp.get("titleKey", ""), grp.get("id", ""))
+        pdf_blocks.append({"type": "heading", "level": 2, "align": "left", "text": g_title})
+        for item in grp.get("items") or []:
+            pdf_blocks.append({"type": "heading", "level": 2, "align": "left", "text": item.get("title", "")})
+            meta_line = f"菜单路径：{item.get('path', '—')}  |  适用角色：{item.get('role', '—')}  |  预计阅读：{item.get('time', '—')}"
+            pdf_blocks.append({"type": "paragraph", "align": "left", "text": meta_line})
+            pdf_blocks.extend(_parse_manual_html_to_blocks(item.get("html", ""), assets_dir=assets_dir))
+            pdf_blocks.append({"type": "divider"})
+
+    doc_rendered = {
+        "mode": "blocks",
+        "page": {
+            "paper": "A4",
+            "orientation": "portrait",
+            "marginMm": 16,
+            "headerText": "Report 使用说明书与操作导引 (v14.1)",
+            "footerText": "第 &P 页 / 共 &N 页",
+            "watermarkText": "",
+        },
+        "blocks": pdf_blocks,
+    }
+    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 使用说明书与操作导引 (v14.1)")
+    fname = quote("Report_使用说明书_v14.1.pdf")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"},
+    )

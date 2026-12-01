@@ -3310,6 +3310,70 @@ def test_v141_share_export_guard_revoke_master_detail_rollback_and_rpkg_inspect(
     assert imp.status_code == 200 and imp.json()["ok"] is True
 
 
+def test_help_manual_html_route(client: TestClient) -> None:
+    """交互式使用说明书（/help）、28 篇单一真源 JSON、12 张截图与 HTML/PDF 独立下载全量校验。"""
+    resp = client.get("/help")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers.get("content-type", "")
+    assert "Report 使用说明书" in resp.text and 'id="manualDataJson"' in resp.text and 'id="shotLightbox"' in resp.text
+
+    # 校验单一真源 manual_data.json（9 组 × 28 篇 + 22 种通用组件 + 类 Excel / 类 Word 专题）
+    mj = client.get("/static/manual_data.json")
+    assert mj.status_code == 200
+    groups = mj.json()
+    assert len(groups) == 9
+    all_items = [it for g in groups for it in g.get("items", [])]
+    assert len(all_items) == 28
+    ids = {it["id"] for it in all_items}
+    assert {"start-overview", "sheet-excel-ops", "screen-widgets-part1", "screen-widgets-part2", "doc-word-ops", "ops-jobs-smtp"} <= ids
+    raw_json = mj.text
+    for w_code in (
+        "title", "kpi", "line", "bar", "pie", "gauge", "radar", "table", "funnel",
+        "scatter", "liquid", "wordcloud", "progress", "map", "clock", "marquee",
+        "filter", "image", "iframe", "status", "combo", "carousel_card",
+    ):
+        assert f">{w_code}<" in raw_json, f"missing widget doc: {w_code}"
+
+    # 校验全部 12 张业务截图 + 22 张单组件大屏示例图（共 34 张 JPEG）均正常提供服务
+    all_widget_codes = (
+        "title", "kpi", "line", "bar", "pie", "gauge", "radar", "table", "funnel",
+        "scatter", "liquid", "wordcloud", "progress", "map", "clock", "marquee",
+        "filter", "image", "iframe", "status", "combo", "carousel_card",
+    )
+    all_img_names = [
+        "01_workspace.jpg", "02_datacenter_sql.jpg", "03_federated_wizard.jpg",
+        "04_sheet_semantic.jpg", "05_sheet_split_preview.jpg", "06_sheet_vi_theme.jpg",
+        "07_screen_designer.jpg", "08_doc_split_preview.jpg", "09_preview_crosstab_presets.jpg",
+        "10_preview_batch_split.jpg", "11_preview_writeback_history.jpg", "12_ops_jobs_shares.jpg",
+    ] + [f"w_{wc}.jpg" for wc in all_widget_codes]
+    for img_name in all_img_names:
+        ir = client.get(f"/static/manual_assets/{img_name}")
+        assert ir.status_code == 200 and ir.content.startswith(b"\xff\xd8"), f"bad manual asset: {img_name}"
+
+    # 校验独立下载离线 HTML（自动内联 JSON + 全部 34 张 Base64 截图，零外链依赖）
+    dl_html = client.get("/api/help/download?format=html")
+    assert dl_html.status_code == 200
+    assert "attachment" in dl_html.headers.get("content-disposition", "")
+    assert 'id="manualDataJson"' in dl_html.text
+    assert "sheet-excel-ops" in dl_html.text and "doc-word-ops" in dl_html.text
+    assert dl_html.text.count("data:image/jpeg;base64,") >= 34
+    assert "/static/manual_assets/" not in dl_html.text
+
+    # 校验独立下载原生矢量图文 PDF（双字体 Helvetica + STSong-Light + 34 张原生 JPEG XObject）
+    dl_pdf = client.get("/api/help/download?format=pdf")
+    assert dl_pdf.status_code == 200
+    assert dl_pdf.headers.get("content-type", "").startswith("application/pdf")
+    assert dl_pdf.content.startswith(b"%PDF-")
+    assert b"/BaseFont /STSong-Light" in dl_pdf.content
+    assert b"/BaseFont /Helvetica" in dl_pdf.content
+    assert b"/BaseFont /Helvetica-Bold" in dl_pdf.content
+    assert b"/BaseFont /Courier" in dl_pdf.content
+    assert dl_pdf.content.count(b"/Subtype /Image") >= 34
+    assert b"/Filter /DCTDecode" in dl_pdf.content
+    assert len(dl_pdf.content) > 200000
+
+
+
 
 
 
