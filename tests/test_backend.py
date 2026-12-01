@@ -3044,5 +3044,56 @@ def test_p0_p1_soft_delete_all_types_and_custom_fonts_html(client: TestClient) -
     assert client.delete("/api/fonts/CustomBrandFont.ttf").status_code == 200
 
 
+def test_doc_pasted_dynamic_sheet_expands_data_and_formulas(client: TestClient) -> None:
+    """跨设计器复制：表单表格（含数据源绑定、公式、合并单元格与样式）粘贴到文档后自动按数据库实时展开与求值。"""
+    doc_cfg = {
+        "mode": "blocks",
+        "page": {"paper": "A4", "orientation": "portrait", "marginMm": 18},
+        "blocks": [
+            {
+                "id": "b_dyn_tbl",
+                "type": "table",
+                "title": "区域营收动态表单",
+                "datasetCode": "",
+                "columns": ["区域营收汇总", ""],
+                "staticGrid": {
+                    "rows": 4,
+                    "cols": 2,
+                    "dynamicSheet": True,
+                    "merges": [{"r1": 0, "c1": 0, "r2": 0, "c2": 1}],
+                    "colWidths": {"0": 140, "1": 160},
+                    "cells": {
+                        "0,0": {"value": "区域营收汇总", "display": "区域营收汇总", "style": {"bold": True, "bg": "#1E3A8A", "color": "#FFFFFF", "align": "center"}},
+                        "1,0": {"value": "区域", "display": "区域", "style": {"bold": True, "bg": "#DBEAFE", "border": True}},
+                        "1,1": {"value": "金额", "display": "金额", "style": {"bold": True, "bg": "#DBEAFE", "border": True}},
+                        "2,0": {"value": "#{region_summary.region}", "display": "#{region_summary.region}", "style": {"border": True}},
+                        "2,1": {"value": "#{region_summary.total_amount}", "display": "#{region_summary.total_amount}", "style": {"border": True, "format": "number2"}},
+                        "3,0": {"value": "合计", "display": "合计", "style": {"bold": True, "bg": "#EFF6FF", "border": True}},
+                        "3,1": {"value": "=SUM(B3:B3)", "display": "=SUM(B3:B3)", "style": {"bold": True, "bg": "#EFF6FF", "border": True, "format": "number2"}},
+                    },
+                },
+            }
+        ],
+    }
+    doc = client.post("/api/documents", json={"name": "跨端动态表单文档测试", "code": "doc_dyn_sheet_t1", "category": "test", "config": doc_cfg}).json()
+    rd = client.post(f"/api/documents/{doc['id']}/render", json={"params": {}}).json()
+    tbl = next(b for b in rd["blocks"] if b["id"] == "b_dyn_tbl")
+    assert tbl.get("isDynamicSheet") is True
+    rg = tbl["reportGrid"]
+    # region_summary 至少展开 4 个区域，总行数应 > 原模板 4 行，且合计行求值 > 0 并保留顶行合并单元格
+    assert rg["rows"] >= 7
+    assert {"r1": 0, "c1": 0, "r2": 0, "c2": 1} in rg["merges"]
+    last_r = rg["rows"] - 1
+    assert rg["cells"][f"{last_r},0"]["display"] == "合计"
+    assert float(rg["cells"][f"{last_r},1"]["raw"]) > 0
+    # 验证 HTML 与 DOCX 导出均包含展开后真实区域与合计
+    exp_h = client.post(f"/api/documents/{doc['id']}/export", json={"format": "html", "params": {}})
+    assert exp_h.status_code == 200 and "华东" in exp_h.text and "合计" in exp_h.text
+    exp_d = client.post(f"/api/documents/{doc['id']}/export", json={"format": "docx", "params": {}})
+    assert exp_d.status_code == 200 and exp_d.content.startswith(b"PK")
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 200
+
+
+
 
 

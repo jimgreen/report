@@ -6,7 +6,7 @@
   <title>Report · 表单 · 大屏 · 文档设计平台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/css/themes.css?v=6.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=11.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=13.0" />
 </head>
 <body class="workbench">
   <div class="app-shell">
@@ -994,6 +994,15 @@
                   <button type="button" class="btn btn-xs" id="btnDocNew" data-i18n="act.newTpl">+ 新建</button>
                   <button type="button" class="btn btn-xs btn-ghost" id="btnDocDelete" style="color:var(--danger);" data-i18n="act.delTpl">删除</button>
                   <span class="rib-mini-sep"></span>
+                  <div class="rpt-view-switch" style="margin-left:0;padding-left:0;border-left:none;" title="切换文档变量显示模式">
+                    <div class="seg-group" id="docDispModeSeg">
+                      <button type="button" class="seg-btn active" data-doc-disp="semantic" title="显示中文语义变量胶囊">语义</button>
+                      <button type="button" class="seg-btn" data-doc-disp="live" title="显示实时数据库真数据">样例</button>
+                      <button type="button" class="seg-btn" data-doc-disp="formula" title="显示原始模板表达式">公式</button>
+                    </div>
+                    <button type="button" class="btn btn-xs" id="btnDocPaperLight" title="切换纯白打印纸画布（暗色主题下所见即所得）" style="height:22px;padding:0 5px;">白纸</button>
+                  </div>
+                  <span class="rib-mini-sep"></span>
                   <button type="button" class="rib-icon-btn" id="btnDocFindToggle" title="查找与替换 (Ctrl+F)">
                     <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
                   </button>
@@ -1664,6 +1673,6 @@
   </div>
 
   <div class="toast-stack" id="toastStack"></div>
-  <script type="module" src="/static/js/app.js?v=11.0"></script>
+  <script type="module" src="/static/js/app.js?v=13.0"></script>
 </body>
 </html>

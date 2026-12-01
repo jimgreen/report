@@ -185,9 +185,98 @@ def _extract_chart_series(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[
 
 
 def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[str, Any]:
-    """根据表格配置从数据集提取列头与数据行，并兼容从 Word/Excel/报表粘贴进来的静态富文本表格 (staticGrid / staticRows)。"""
+    """根据表格配置从数据集提取列头与数据行，并兼容从 Word/Excel/表单粘贴进来的静态或动态表单网格 (staticGrid / staticRows)。"""
     static_grid = cfg.get("staticGrid")
     if isinstance(static_grid, dict) and static_grid.get("cells"):
+        raw_cells = static_grid.get("cells") or {}
+        has_dynamic_cell = bool(static_grid.get("dynamicSheet")) or any(
+            isinstance(cv, dict)
+            and (
+                bool(re.search(r"#\{\s*[a-zA-Z_][a-zA-Z0-9_]*\.", str(cv.get("value", cv.get("display", "")) or "")))
+                or str(cv.get("value", cv.get("display", "")) or "").strip().startswith("=")
+            )
+            for cv in raw_cells.values()
+        )
+        if has_dynamic_cell:
+            from backend.services.report_engine import render_report
+
+            rpt_cells: dict[str, Any] = {}
+            for k, cv in raw_cells.items():
+                if not isinstance(cv, dict):
+                    continue
+                v = cv.get("value", cv.get("display", ""))
+                rpt_cells[k] = {
+                    "value": v,
+                    "style": cv.get("style") if isinstance(cv.get("style"), dict) else {},
+                    **({"comment": cv["comment"]} if cv.get("comment") else {}),
+                    **({"richHtml": cv["html"]} if cv.get("html") else {}),
+                }
+            norm_merges = [
+                {
+                    "r1": int(m.get("r1", m.get("dr1", 0))),
+                    "c1": int(m.get("c1", m.get("dc1", 0))),
+                    "r2": int(m.get("r2", m.get("dr2", 0))),
+                    "c2": int(m.get("c2", m.get("dc2", 0))),
+                }
+                for m in (static_grid.get("merges") or [])
+                if isinstance(m, dict)
+            ]
+            tmp_sheet: dict[str, Any] = {
+                "name": cfg.get("title") or "Sheet1",
+                "rows": max(1, min(int(static_grid.get("rows") or 1), 200)),
+                "cols": max(1, min(int(static_grid.get("cols") or 1), 40)),
+                "cells": rpt_cells,
+                "merges": norm_merges,
+                "colWidths": static_grid.get("colWidths") if isinstance(static_grid.get("colWidths"), dict) else {},
+                "rowHeights": static_grid.get("rowHeights") if isinstance(static_grid.get("rowHeights"), dict) else {},
+                "condFormats": list(static_grid.get("condFormats") or []),
+                "groupSubtotal": static_grid.get("groupSubtotal") if isinstance(static_grid.get("groupSubtotal"), dict) else {},
+                "pageSubtotal": bool(static_grid.get("pageSubtotal")),
+            }
+            rendered_rpt = render_report({"sheets": [tmp_sheet]}, runtime_params=ds_cache.runtime_params)
+            sh0 = (rendered_rpt.get("sheets") or [{}])[0]
+            r_rows = max(1, min(int(sh0.get("rows") or 1), 200))
+            r_cols = max(1, min(int(sh0.get("cols") or 1), 40))
+            r_cells_raw = sh0.get("cells") or {}
+            eval_cells: dict[str, Any] = {}
+            for k, cv in r_cells_raw.items():
+                if not isinstance(cv, dict):
+                    continue
+                disp_s = str(cv.get("display", ""))
+                if "#{" in disp_s:
+                    disp_s = resolve_doc_text(disp_s, ds_cache)
+                eval_cells[k] = {
+                    "display": disp_s,
+                    "raw": cv.get("raw"),
+                    **({"svg": cv["svg"]} if cv.get("svg") else {}),
+                    **({"html": cv["richHtml"]} if cv.get("richHtml") else {}),
+                    "style": cv.get("style") if isinstance(cv.get("style"), dict) else {},
+                }
+            grid_matrix = [
+                [str((eval_cells.get(f"{r},{c}") or {}).get("display", "")) for c in range(r_cols)]
+                for r in range(r_rows)
+            ]
+            cols_h = grid_matrix[0] if grid_matrix else []
+            body_r = grid_matrix[1:] if len(grid_matrix) > 1 else []
+            return {
+                "title": resolve_doc_text(cfg.get("title", ""), ds_cache),
+                "datasetCode": "",
+                "isStatic": True,
+                "isDynamicSheet": True,
+                "columns": cols_h,
+                "rows": body_r,
+                "totalRows": len(body_r),
+                "reportGrid": {
+                    "rows": r_rows,
+                    "cols": r_cols,
+                    "cells": eval_cells,
+                    "merges": list(sh0.get("merges") or []),
+                    "colWidths": dict(sh0.get("colWidths") or {}),
+                    "rowHeights": dict(sh0.get("rowHeights") or {}),
+                    **({"tblStyle": str(static_grid["tblStyle"])} if static_grid.get("tblStyle") else {}),
+                },
+            }
+
         g_rows = max(1, min(int(static_grid.get("rows") or 1), 200))
         g_cols = max(1, min(int(static_grid.get("cols") or 1), 40))
         eval_cells: dict[str, Any] = {}

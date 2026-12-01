@@ -635,7 +635,7 @@ export class ScreenDesigner {
       }
     } else if (docClip && Array.isArray(docClip.blocks) && docClip.blocks.length) {
       docClip.blocks.forEach((b) => {
-        if (["chart", "textbox", "shape"].includes(b.type)) {
+        if (["chart", "textbox", "shape", "kpi"].includes(b.type) || (b.type === "table" && b.datasetCode)) {
           const w = toBiWidget(b, { zIndex: ++maxZ });
           if (w) incoming.push(w);
         }

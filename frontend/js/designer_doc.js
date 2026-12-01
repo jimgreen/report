@@ -14,6 +14,7 @@ import {
   pickDefaultDatasetForWidget,
   renderUniversalWidgetPalette,
   toDocBlockFromBi,
+  toDocBlockFromReport,
 } from "./widget_library.js";
 import { DOC_SHAPE_FLAT, getShapeMeta, renderDocShapeSvg, buildShapePickerHtml, convertChineseScript } from "./doc_shapes.js";
 import { t } from "./i18n.js";
@@ -472,6 +473,7 @@ export function sanitizeInlineRichNode(rootNode, classRules = null) {
   const walk = (node) => {
     if (node.nodeType === 3) return esc(node.nodeValue || "");
     if (node.nodeType !== 1) return "";
+    if (node.dataset && node.dataset.rawExpr) return esc(node.dataset.rawExpr);
     if (
       node.classList?.contains("doc-stbl-row-sel") ||
       node.classList?.contains("doc-stbl-col-sel") ||
@@ -614,7 +616,10 @@ export class DocDesigner {
     this.openModal = openModal;
     this.closeModal = closeModal;
     this.liveDataPreview = false;
+    this.docDisplayMode = "semantic"; // "semantic" | "live" | "formula"
+    this.paperLightMode = false;
     this._liveBlockTextMap = new Map();
+    this._liveTableMap = new Map();
 
     this.docs = [];
     this.datasets = [];
@@ -1650,8 +1655,18 @@ export class DocDesigner {
     return true;
   }
 
+  _cloneWithRawExprs(el) {
+    if (!el || !el.querySelector?.(".doc-expr-chip[data-raw-expr]")) return el;
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll(".doc-expr-chip[data-raw-expr]").forEach((chip) => {
+      chip.replaceWith(document.createTextNode(chip.dataset.rawExpr || ""));
+    });
+    return clone;
+  }
+
   _extractCleanText(el) {
-    let txt = (el.innerText || "").replace(/\r/g, "");
+    const src = this._cloneWithRawExprs(el);
+    let txt = (src === el ? (src.innerText || "") : (src.textContent || "")).replace(/\r/g, "");
     if (txt === "\n") txt = "";
     else if (txt.endsWith("\n") && el.lastChild?.nodeName === "BR") txt = txt.slice(0, -1);
     return txt;
@@ -1659,7 +1674,8 @@ export class DocDesigner {
 
   _extractCleanHtml(el, cleanText) {
     if (!cleanText) return "";
-    const raw = (el.innerHTML || "").replace(/<br\s*\/?>$/i, "").trim();
+    const src = this._cloneWithRawExprs(el);
+    const raw = (src.innerHTML || "").replace(/<br\s*\/?>$/i, "").trim();
     if (!raw) return "";
     // 仅当存在行内富文本格式标签或段内软换行 <br> 时保留 html，普通纯文本保持模型简洁
     if (INLINE_HTML_TAG_RE.test(raw) || /<br\s*\/?>/i.test(raw)) {
@@ -3606,9 +3622,12 @@ export class DocDesigner {
       blk.staticGrid = { rows: Math.max(1, allRows.length), cols: maxC, cells, merges: [] };
     }
     if (blk.staticGrid && blk.staticGrid.cells) {
-      const g = blk.staticGrid;
+      const liveTbl = this.liveDataPreview ? this._liveTableMap?.get(blk.id) : null;
+      const useLiveGrid = Boolean(liveTbl && liveTbl.reportGrid && liveTbl.reportGrid.cells);
+      const g = useLiveGrid ? liveTbl.reportGrid : blk.staticGrid;
       const gR = Number(g.rows || 0);
       const gC = Number(g.cols || 0);
+      const canEdit = editable && !useLiveGrid;
       const skip = new Set();
       const spanMap = new Map();
       (g.merges || []).forEach((m) => {
@@ -3644,9 +3663,12 @@ export class DocDesigner {
             if (val === "double") return `border-${side}:3px double ${bCol} !important`;
             return `border-${side}:1px solid ${bCol} !important`;
           };
+          const stEffColor = this._resolveContrastFg(st.bg || "", st.color || "");
+          const stBgRgb = this._parseCssColorRgb(st.bg || "");
+          const stIsLight = stBgRgb ? (this._colorLuminance(stBgRgb) > 0.56) : !this._isDarkDocPaper();
           const css = [
             st.bg ? `background:${st.bg}` : "",
-            st.color ? `color:${st.color}` : "",
+            stEffColor ? `color:${stEffColor}` : "",
             st.fontFamily ? `font-family:${st.fontFamily}` : "",
             st.fontSize ? `font-size:${st.fontSize}px` : "",
             st.bold ? "font-weight:700" : "",
@@ -3665,7 +3687,7 @@ export class DocDesigner {
             sideBorderCss("left", st.borderLeft),
             sideBorderCss("right", st.borderRight),
           ].filter(Boolean).join(";");
-          const edAttr = editable ? ` contenteditable="true" spellcheck="false" data-stbl-id="${esc(blk.id)}" data-sr="${r}" data-sc="${c}" data-rs="${sp ? sp.rs : 1}" data-cs="${sp ? sp.cs : 1}"` : "";
+          const edAttr = canEdit ? ` contenteditable="true" spellcheck="false" data-stbl-id="${esc(blk.id)}" data-sr="${r}" data-sc="${c}" data-rs="${sp ? sp.rs : 1}" data-cs="${sp ? sp.cs : 1}"` : "";
           const rawTxt = String(cell.display ?? cell.value ?? "");
           // 仅当 cell.html 解码后的纯文本与最新 display 一致时才沿用富文本，防止历史残留旧 html 盖掉新编辑，同时兼容 HTML 实体与多行换行
           let useHtml = false;
@@ -3674,11 +3696,19 @@ export class DocDesigner {
             const normRaw = rawTxt.replace(/\r/g, "").replace(/\u00A0/g, " ").trim();
             useHtml = plainHtml === normRaw;
           }
-          const innerCell = useHtml ? cell.html : esc(rawTxt).replace(/\n/g, "<br>");
-          const resizerHtml = editable && r === 0 ? `<span class="doc-stbl-col-resizer" data-stbl-resize-bid="${esc(blk.id)}" data-stbl-resize-col="${c}" contenteditable="false" title="拖拽调整列宽"></span>` : "";
-          const rowResizerHtml = editable && c === 0 ? `<span class="doc-stbl-row-resizer" data-stbl-rresize-bid="${esc(blk.id)}" data-stbl-rresize-row="${r}" contenteditable="false" title="拖拽调整行高"></span>` : "";
-          const colSelHtml = editable && r === 0 ? `<span class="doc-stbl-col-sel" data-stbl-colsel-bid="${esc(blk.id)}" data-stbl-colsel="${c}" contenteditable="false" title="点击选中整列，拖动选多列"></span>` : "";
-          const rowSelHtml = editable && c === 0 ? `<span class="doc-stbl-row-sel" data-stbl-rowsel-bid="${esc(blk.id)}" data-stbl-rowsel="${r}" contenteditable="false" title="点击选中整行，拖动选多行"></span>` : "";
+          let innerCell = useHtml ? cell.html : esc(rawTxt).replace(/\n/g, "<br>");
+          if (!useLiveGrid && this.docDisplayMode === "semantic") {
+            if (rawTxt.includes("#{")) {
+              innerCell = this._decorateExprHtmlForSemantic(innerCell, stIsLight);
+            } else if (rawTxt.trim().startsWith("=")) {
+              const fxCol = stIsLight ? "#1D4ED8" : "#7DD3FC";
+              innerCell = `<span class="doc-expr-chip" contenteditable="false" data-raw-expr="${esc(rawTxt.trim())}" style="background:transparent;border:none;padding:0;color:${fxCol};font-weight:600;" title="${esc(rawTxt.trim())}"><span class="rpt-fx-badge">ƒ</span>${esc(rawTxt.trim().slice(1))}</span>`;
+            }
+          }
+          const resizerHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-resizer" data-stbl-resize-bid="${esc(blk.id)}" data-stbl-resize-col="${c}" contenteditable="false" title="拖拽调整列宽"></span>` : "";
+          const rowResizerHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-resizer" data-stbl-rresize-bid="${esc(blk.id)}" data-stbl-rresize-row="${r}" contenteditable="false" title="拖拽调整行高"></span>` : "";
+          const colSelHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-sel" data-stbl-colsel-bid="${esc(blk.id)}" data-stbl-colsel="${c}" contenteditable="false" title="点击选中整列，拖动选多列"></span>` : "";
+          const rowSelHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-sel" data-stbl-rowsel-bid="${esc(blk.id)}" data-stbl-rowsel="${r}" contenteditable="false" title="点击选中整行，拖动选多行"></span>` : "";
           const posCss = editable && (r === 0 || c === 0) ? "position:relative;" : "";
           const selHit = editable && this._isStblCellInSel(blk.id, r, c, sp ? sp.rs : 1, sp ? sp.cs : 1);
           const tdCls = selHit ? ' class="is-stbl-sel"' : "";
@@ -4627,97 +4657,86 @@ export class DocDesigner {
       }
     }
     if (rptClip && rptClip.kind === "widget" && rptClip.chart) {
-      const ch = rptClip.chart;
-      let docBlk;
-      if (ch.type === "textbox") {
-        docBlk = {
-          type: "textbox",
-          text: ch.style?.text ?? ch.text ?? ch.title ?? "在此输入文本框内容...",
-          bg: ch.style?.bg || "#F8FAFC",
-          color: ch.style?.color || "#0F172A",
-          borderColor: ch.style?.borderColor || "#2563EB",
-          borderWidth: ch.style?.borderWidth ?? 1.5,
-          borderStyle: ch.style?.borderStyle || "solid",
-          layoutMode: ch.layoutMode && ch.layoutMode !== "inline" ? ch.layoutMode : "float_front",
-          x: Number(ch.x ?? 48),
-          y: Number(ch.y ?? 80),
-          w: Number(ch.w || 280),
-          height: Number(ch.height || 96),
-        };
-      } else if (ch.type === "shape") {
-        docBlk = {
-          type: "shape",
-          shapeType: ch.style?.shapeType || ch.shapeType || "rect",
-          text: ch.style?.text ?? ch.text ?? "",
-          bg: ch.style?.bg || "#EFF6FF",
-          color: ch.style?.color || "#1E3A8A",
-          borderColor: ch.style?.borderColor || "#2563EB",
-          borderWidth: ch.style?.borderWidth ?? 2,
-          borderStyle: ch.style?.borderStyle || "solid",
-          layoutMode: ch.layoutMode && ch.layoutMode !== "inline" ? ch.layoutMode : "float_front",
-          x: Number(ch.x ?? 48),
-          y: Number(ch.y ?? 80),
-          w: Number(ch.w || 180),
-          height: Number(ch.height || 80),
-        };
-      } else {
-        docBlk = {
-          type: "chart",
-          chartType: ch.type || "bar",
-          title: ch.title || "可视化控件",
-          datasetCode: ch.datasetCode || "",
-          xField: ch.xField || "",
-          yField: ch.yField || "",
-          yField2: ch.yField2 || "",
-          valueField: ch.valueField || ch.yField || "",
-          style: structuredClone(ch.style || {}),
-          layoutMode: ch.layoutMode && ch.layoutMode !== "inline" ? ch.layoutMode : "inline",
-          x: Number(ch.x ?? 48),
-          y: Number(ch.y ?? 80),
-          w: Number(ch.w || 0),
-          height: Number(ch.height || 220),
-        };
+      const docBlk = toDocBlockFromReport(rptClip.chart);
+      if (docBlk) {
+        this._insertBlocksAtSelection([docBlk]);
+        showToast("已无损跨模板粘贴带数据源组件", "ok");
       }
-      this._insertBlocksAtSelection([docBlk]);
-      showToast("已跨模板粘贴对象", "ok");
       return;
     }
     if (rptClip && Array.isArray(rptClip.matrix) && rptClip.matrix.length) {
+      const shiftFormula = (expr, dr, dc) => {
+        if (!dr && !dc) return expr;
+        if (typeof expr !== "string" || !expr.startsWith("=")) return expr;
+        const col2Idx = (s) => [...s.toUpperCase()].reduce((a, ch) => a * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+        const idx2Col = (i) => {
+          let n = i + 1, out = "";
+          while (n > 0) { const rem = (n - 1) % 26; out = String.fromCharCode(65 + rem) + out; n = Math.floor((n - 1) / 26); }
+          return out;
+        };
+        return expr.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+)/g, (full, absC, colS, absR, rowS) => {
+          const nc = absC ? col2Idx(colS) : Math.max(0, col2Idx(colS) + dc);
+          const nr = absR ? Number(rowS) - 1 : Math.max(0, Number(rowS) - 1 + dr);
+          return `${absC}${idx2Col(nc)}${absR}${nr + 1}`;
+        });
+      };
+      const dr = -Number(rptClip.srcR1 || 0);
+      const dc = -Number(rptClip.srcC1 || 0);
       const gCells = {};
       const cols = [];
+      let hasDynamicDef = false;
       for (let r = 0; r < rptClip.rows; r++) {
         for (let c = 0; c < rptClip.cols; c++) {
           const cell = (rptClip.matrix[r] || [])[c] || {};
-          const val = String(cell.value ?? "");
-          gCells[`${r},${c}`] = { display: val, value: val, style: cell.style || { border: true } };
+          let val = String(cell.value ?? "");
+          if (val.startsWith("=")) {
+            val = shiftFormula(val, dr, dc);
+            hasDynamicDef = true;
+          } else if (val.includes("#{")) {
+            hasDynamicDef = true;
+          }
+          gCells[`${r},${c}`] = {
+            display: val,
+            value: val,
+            style: cell.style ? JSON.parse(JSON.stringify(cell.style)) : { border: true },
+            ...(cell.comment ? { comment: cell.comment } : {}),
+            ...(cell.richHtml ? { html: cell.richHtml } : {}),
+          };
           if (r === 0) cols.push(val || `列${c + 1}`);
         }
       }
+      const normMerges = (rptClip.merges || []).map((m) => ({
+        r1: Number(m.r1 ?? m.dr1 ?? 0),
+        c1: Number(m.c1 ?? m.dc1 ?? 0),
+        r2: Number(m.r2 ?? m.dr2 ?? 0),
+        c2: Number(m.c2 ?? m.dc2 ?? 0),
+      })).filter((m) => m.r2 >= m.r1 && m.c2 >= m.c1);
       const newBlks = [{
         type: "table",
         title: rptClip.sheetName || "",
         datasetCode: "",
         columns: cols,
-        staticGrid: { rows: rptClip.rows, cols: rptClip.cols, cells: gCells, merges: rptClip.merges || [] },
+        staticGrid: {
+          rows: rptClip.rows,
+          cols: rptClip.cols,
+          cells: gCells,
+          merges: normMerges,
+          ...(rptClip.colWidths ? { colWidths: JSON.parse(JSON.stringify(rptClip.colWidths)) } : {}),
+          ...(rptClip.rowHeights ? { rowHeights: JSON.parse(JSON.stringify(rptClip.rowHeights)) } : {}),
+          ...(rptClip.condFormats ? { condFormats: JSON.parse(JSON.stringify(rptClip.condFormats)) } : {}),
+          ...(rptClip.groupSubtotal ? { groupSubtotal: JSON.parse(JSON.stringify(rptClip.groupSubtotal)) } : {}),
+          ...(rptClip.pageSubtotal ? { pageSubtotal: true } : {}),
+          ...(Array.isArray(rptClip.datasetCodes) && rptClip.datasetCodes.length ? { datasetCodes: [...rptClip.datasetCodes] } : {}),
+          dynamicSheet: hasDynamicDef,
+        },
         maxRows: rptClip.rows,
       }];
       (rptClip.charts || []).forEach((ch) => {
-        newBlks.push({
-          type: "chart",
-          chartType: ch.type || "bar",
-          title: ch.title || "可视化控件",
-          datasetCode: ch.datasetCode || "",
-          xField: ch.xField || "",
-          yField: ch.yField || "",
-          yField2: ch.yField2 || "",
-          valueField: ch.valueField || ch.yField || "",
-          style: ch.style || {},
-          layoutMode: "inline",
-          w: ch.w || 0,
-          height: ch.height || 220,
-        });
+        const cb = toDocBlockFromReport(ch);
+        if (cb) newBlks.push(cb);
       });
       this._insertBlocksAtSelection(newBlks);
+      showToast(hasDynamicDef ? "已无损粘贴动态表单（保留数据源、公式与风格）" : "已粘贴表单表格", "ok");
       return;
     }
 
@@ -5349,6 +5368,71 @@ export class DocDesigner {
       bar?.classList.toggle("open");
       if (bar?.classList.contains("open")) $("docFindInput")?.focus();
     });
+    $("docDispModeSeg")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-doc-disp]");
+      if (!btn) return;
+      const mode = btn.dataset.docDisp;
+      if (mode === "live") {
+        this.docDisplayMode = "live";
+        document.querySelectorAll("#docDispModeSeg [data-doc-disp]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (!this.liveDataPreview) await this._toggleDocLiveDataPreview();
+        else this.renderStage();
+        return;
+      }
+      if (!this.liveDataPreview) this._flushAllDomEditsToModel();
+      this.docDisplayMode = mode;
+      if (this.liveDataPreview) {
+        this.liveDataPreview = false;
+        this._liveBlockTextMap?.clear();
+        this._liveKpiMap?.clear();
+        this._liveTableMap?.clear();
+        this._renderLeftSidebar();
+      }
+      document.querySelectorAll("#docDispModeSeg [data-doc-disp]").forEach((b) => b.classList.toggle("active", b === btn));
+      this.renderStage();
+    });
+    $("btnDocPaperLight")?.addEventListener("click", (e) => {
+      this.paperLightMode = !this.paperLightMode;
+      e.currentTarget.classList.toggle("btn-active", this.paperLightMode);
+      $("docStageViewport")?.classList.toggle("doc-paper-light", this.paperLightMode);
+      if (!this.liveDataPreview) this._flushAllDomEditsToModel();
+      this.renderStage();
+    });
+    $("docStageViewport")?.addEventListener("dblclick", (e) => {
+      const chip = e.target.closest(".doc-expr-chip[data-raw-expr]");
+      if (!chip || this.liveDataPreview) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const oldExpr = chip.dataset.rawExpr || "";
+      if (!this.openModal) return;
+      this.openModal(
+        "编辑动态变量表达式",
+        `<div class="prop-grid" style="grid-template-columns:76px 1fr;">
+          <label>原表达式</label>
+          <input class="ctrl-input mono" id="docChipExprInp" value="${esc(oldExpr)}" />
+        </div>`,
+        `<button class="btn" id="mdlCancel">取消</button><button class="btn btn-primary" id="mdlChipOk">应用</button>`
+      );
+      document.getElementById("mdlCancel")?.addEventListener("click", () => this.closeModal?.());
+      document.getElementById("mdlChipOk")?.addEventListener("click", () => {
+        const nextVal = document.getElementById("docChipExprInp")?.value.trim();
+        if (nextVal) {
+          chip.dataset.rawExpr = nextVal;
+          this._flushAllDomEditsToModel();
+          this.renderStage();
+        }
+        this.closeModal?.();
+      });
+    });
+    if (!this._docThemeObserver && typeof MutationObserver !== "undefined") {
+      this._docThemeObserver = new MutationObserver(() => {
+        if (this.config && document.getElementById("view-docDesigner")?.classList.contains("active")) {
+          if (!this.liveDataPreview) this._flushAllDomEditsToModel();
+          this.renderStage();
+        }
+      });
+      this._docThemeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-color-scheme", "data-theme"] });
+    }
     $("docFindInput")?.addEventListener("input", () => this._findInDocument(0));
     this._docFindOpts = this._docFindOpts || { caseSensitive: false, wholeWord: false, useRegex: false };
     [
@@ -6828,6 +6912,99 @@ export class DocDesigner {
     });
   }
 
+  _parseCssColorRgb(col) {
+    const s = String(col || "").trim();
+    if (!s || s === "transparent" || s === "none") return null;
+    const h3 = /^#([0-9a-f]{3})$/i.exec(s);
+    if (h3) return [parseInt(h3[1][0] + h3[1][0], 16), parseInt(h3[1][1] + h3[1][1], 16), parseInt(h3[1][2] + h3[1][2], 16)];
+    const h6 = /^#([0-9a-f]{6})/i.exec(s);
+    if (h6) return [parseInt(h6[1].slice(0, 2), 16), parseInt(h6[1].slice(2, 4), 16), parseInt(h6[1].slice(4, 6), 16)];
+    const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    return null;
+  }
+
+  _colorLuminance(rgb) {
+    return rgb ? (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255 : 0.5;
+  }
+
+  _isDarkDocPaper() {
+    if (this.paperLightMode) return false;
+    return document.documentElement.getAttribute("data-color-scheme") === "dark";
+  }
+
+  _resolveContrastFg(bgCss, explicitFg = "") {
+    const bgRgb = this._parseCssColorRgb(bgCss);
+    const bgLum = bgRgb ? this._colorLuminance(bgRgb) : (this._isDarkDocPaper() ? 0.14 : 0.98);
+    const isLight = bgLum > 0.56;
+    if (bgRgb && !explicitFg) return isLight ? "#0F172A" : "#F8FAFC";
+    if (explicitFg) {
+      const fgRgb = this._parseCssColorRgb(explicitFg);
+      if (fgRgb && Math.abs(this._colorLuminance(fgRgb) - bgLum) < 0.28) {
+        return isLight ? "#0F172A" : "#F8FAFC";
+      }
+      return explicitFg;
+    }
+    return "";
+  }
+
+  /** 将文档动态变量/聚合表达式转为高可读原子语义胶囊（序列化时通过 data-raw-expr 100% 无损还原） */
+  _formatDocExprChip(rawExpr, onLight) {
+    const raw = String(rawExpr || "").trim();
+    if (!raw) return "";
+    let icon = "≡";
+    let label = raw;
+    let extraCls = "";
+
+    const sysMap = { "#{_today}": ["📅", "今日"], "#{_now}": ["🕒", "当前时间"], "#{_year}": ["📅", "年份"], "#{_month}": ["📅", "月份"] };
+    if (sysMap[raw]) {
+      [icon, label] = sysMap[raw];
+      extraCls = "is-sys";
+    } else if (/^=RMBUPPER\(/i.test(raw)) {
+      icon = "¥";
+      extraCls = "is-rmb";
+      const innerM = /#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.(?:sum|avg|first|max|min)\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*\}/.exec(raw);
+      if (innerM) {
+        const dsObj = (this.datasets || []).find((d) => d.code === innerM[1]);
+        const fLbl = dsObj?.field_meta?.[innerM[2]]?.label || innerM[2];
+        label = `${fLbl}大写`;
+      } else {
+        label = "人民币大写";
+      }
+    } else {
+      const aggM = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.(sum|avg|max|min|count|first|group)\(\s*([a-zA-Z0-9_]*)\s*\)\s*\}$/.exec(raw);
+      const fldM = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\}$/.exec(raw);
+      if (aggM) {
+        const [, dsCode, fn, fld] = aggM;
+        const dsObj = (this.datasets || []).find((d) => d.code === dsCode);
+        const fLbl = fld ? (dsObj?.field_meta?.[fld]?.label || fld) : (dsObj?.name || dsCode);
+        const fnMap = { sum: "Σ", avg: "μ", max: "↑", min: "↓", count: "#", first: "①", group: "⊞" };
+        icon = fnMap[fn] || "Σ";
+        label = fn === "count" ? `${fLbl}条数` : fLbl;
+      } else if (fldM) {
+        const [, dsCode, fld] = fldM;
+        const dsObj = (this.datasets || []).find((d) => d.code === dsCode);
+        label = dsObj?.field_meta?.[fld]?.label || fld;
+        icon = "≡";
+      } else {
+        return esc(raw);
+      }
+    }
+    const modeCls = onLight ? "on-light" : "on-dark";
+    return `<span class="doc-expr-chip ${modeCls} ${extraCls}" contenteditable="false" data-raw-expr="${esc(raw)}" title="${esc(raw)}（双击可编辑原表达式）"><span>${icon}</span><span>${esc(label)}</span></span>`;
+  }
+
+  /** 在不破坏 HTML 标签结构的前提下，将文本片段中的 #{...} 与 =RMBUPPER(#{...}) 替换为语义胶囊 */
+  _decorateExprHtmlForSemantic(htmlStr, onLight) {
+    const src = String(htmlStr || "");
+    if (!src.includes("#{")) return src;
+    const exprRe = /=RMBUPPER\(#\{[^}]+\}\)|#\{[^}]+\}/gi;
+    return src
+      .split(/(<[^>]+>)/g)
+      .map((part) => (part.startsWith("<") ? part : part.replace(exprRe, (m) => this._formatDocExprChip(m, onLight))))
+      .join("");
+  }
+
   _textBlockStyleCss(blk) {
     const css = [];
     const defaultSz = blk.type === "heading" ? (blk.level === 1 ? 22 : blk.level === 2 ? 16 : blk.level === 3 ? 14 : 13) : 13.5;
@@ -6886,8 +7063,9 @@ export class DocDesigner {
     if (blk.textTransform === "small-caps") css.push("font-variant:small-caps");
     else if (blk.textTransform) css.push(`text-transform:${blk.textTransform}`);
     if (blk.textShadow) css.push("text-shadow:1px 1px 2px rgba(15,23,42,0.32)");
-    if (blk.color) css.push(`color:${blk.color}`);
     const bgUse = blk.paraBg || blk.bg;
+    const effColor = this._resolveContrastFg(bgUse, blk.color || "");
+    if (effColor) css.push(`color:${effColor}`);
     if (bgUse) css.push(`background:${bgUse};padding:3px 7px;border-radius:3px`);
     const pbdr = blk.paraBorder || "";
     const pbcol = blk.paraBorderColor || "#94A3B8";
@@ -7077,7 +7255,13 @@ export class DocDesigner {
           const cmtAttr = cmtCnt > 0 ? ` data-cmt-cnt="${cmtCnt}" title="含 ${cmtCnt} 条审阅批注（点击审阅窗格查看）"` : "";
           const bmAttr = blk.bookmark ? ` data-bookmark="${esc(blk.bookmark)}"` : "";
           const liveHtml = this.liveDataPreview ? this._liveBlockTextMap?.get(blk.id) : null;
-          const contentHtml = liveHtml ? liveHtml : (blk.html ? blk.html : (blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>"));
+          let contentHtml = liveHtml ? liveHtml : (blk.html ? blk.html : (blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>"));
+          if (!this.liveDataPreview && this.docDisplayMode === "semantic" && contentHtml.includes("#{")) {
+            const blkBg = blk.paraBg || blk.bg || "";
+            const blkBgRgb = this._parseCssColorRgb(blkBg);
+            const onLight = blkBgRgb ? (this._colorLuminance(blkBgRgb) > 0.56) : !this._isDarkDocPaper();
+            contentHtml = this._decorateExprHtmlForSemantic(contentHtml, onLight);
+          }
           return `<${tag} class="${flowCls}" data-flow="1" data-blk-id="${esc(blk.id)}"${listAttr}${olAttr}${ulAttr}${mlAttr}${emptyAttr}${cmtAttr}${bmAttr} style="${this._textBlockStyleCss(blk)}">${contentHtml}</${tag}>`;
         }
 
@@ -7113,7 +7297,7 @@ export class DocDesigner {
             <div style="font-size:10.5px;color:var(--accent);font-weight:700;letter-spacing:1.4px;">COVER · 封面页</div>
             <div class="doc-editable" contenteditable="true" data-edit-cover="${esc(blk.id)}" data-ck="title" style="font-size:22px;font-weight:700;margin:8px 0 4px;text-align:center;" spellcheck="false">${esc(blk.title || "文档报告封面")}</div>
             <div class="doc-editable" contenteditable="true" data-edit-cover="${esc(blk.id)}" data-ck="subtitle" style="font-size:13px;color:var(--text-secondary);text-align:center;" spellcheck="false">${esc(blk.subtitle || "")}</div>
-            <div class="doc-editable mono" contenteditable="true" data-edit-cover="${esc(blk.id)}" data-ck="date" style="font-size:12px;color:var(--text-tertiary);text-align:center;margin-top:4px;" spellcheck="false">${esc(blk.date || "#{_today}")}</div>
+            <div class="doc-editable mono" contenteditable="true" data-edit-cover="${esc(blk.id)}" data-ck="date" style="font-size:12px;color:var(--text-tertiary);text-align:center;margin-top:4px;" spellcheck="false">${(!this.liveDataPreview && this.docDisplayMode === "semantic") ? this._decorateExprHtmlForSemantic(esc(blk.date || "#{_today}"), !this._isDarkDocPaper()) : esc(blk.date || "#{_today}")}</div>
           </div>`;
         } else if (blk.type === "toc_preview") {
           const maxL = Number(blk.maxLevel || 3);
@@ -7138,19 +7322,27 @@ export class DocDesigner {
           </div>`;
         } else if (blk.type === "kpi") {
           const liveItems = this.liveDataPreview ? this._liveKpiMap?.get(blk.id) : null;
+          const onLight = !this._isDarkDocPaper();
           const cells = (blk.items || [])
             .map((it, kIdx) => {
-              const dispVal = liveItems?.[kIdx]?.value !== undefined ? liveItems[kIdx].value : it.expr;
-              return `<div class="doc-kpi-cell"><div class="doc-kpi-lbl">${esc(it.label)}</div><div class="doc-kpi-val mono">${esc(dispVal)}</div></div>`;
+              if (liveItems?.[kIdx]?.value !== undefined) {
+                return `<div class="doc-kpi-cell"><div class="doc-kpi-lbl">${esc(it.label)}</div><div class="doc-kpi-val mono">${esc(liveItems[kIdx].value)}</div></div>`;
+              }
+              const valHtml = this.docDisplayMode === "semantic"
+                ? this._formatDocExprChip(it.expr, onLight)
+                : esc(it.expr);
+              return `<div class="doc-kpi-cell"><div class="doc-kpi-lbl">${esc(it.label)}</div><div class="doc-kpi-val mono" style="font-size:13px;" title="${esc(it.expr)}">${valHtml}</div></div>`;
             })
             .join("");
           inner = `<div class="doc-kpi-row">${cells}</div>`;
         } else if (blk.type === "table") {
           if (blk.staticGrid || blk.staticRows) {
+            const isDynSheet = Boolean(blk.staticGrid?.dynamicSheet);
             const titleTxt = blk.title ? `<span class="doc-stbl-title">${esc(blk.title)}</span>` : `<span class="doc-stbl-title">表格</span>`;
+            const dynBadge = isDynSheet ? `<span class="badge badge-ok" style="font-size:10px;padding:0 5px;">动态表单</span>` : "";
             const selBadge = `<span class="doc-stbl-sel-badge mono" data-stbl-badge="${esc(blk.id)}">${esc(this._formatStblSelBadge(blk.id))}</span>`;
             inner = `<div class="doc-stbl-bar">
-                <span class="doc-stbl-left">${titleTxt}${selBadge}</span>
+                <span class="doc-stbl-left">${titleTxt}${dynBadge}${selBadge}</span>
                 <span class="doc-stbl-acts">
                   <button type="button" class="btn btn-xs" data-stbl-act="addRowBelow" data-stbl-bid="${esc(blk.id)}" title="下方插行">+行</button>
                   <button type="button" class="btn btn-xs" data-stbl-act="delRow" data-stbl-bid="${esc(blk.id)}" title="删除选中行">-行</button>
@@ -7166,9 +7358,21 @@ export class DocDesigner {
                 </span>
               </div>${this._renderStaticTableHtml(blk, true)}`;
           } else {
-            const ths = (blk.columns || []).map((c) => `<th>${esc(c)}</th>`).join("");
-            inner = `<div class="doc-mini-title">${esc(blk.title || blk.datasetCode)} <span class="badge">${esc(blk.datasetCode)} · ≤${blk.maxRows || 20}</span></div>
-              <table class="doc-preview-tbl"><thead><tr>${ths || "<th>—</th>"}</tr></thead><tbody><tr>${(blk.columns || ["—"]).map((c) => `<td class="mono">#{${esc(c)}}</td>`).join("")}</tr></tbody></table>`;
+            const dsObj = (this.datasets || []).find((d) => d.code === blk.datasetCode);
+            const onLight = !this._isDarkDocPaper();
+            const cols = blk.columns || [];
+            const ths = cols.map((c) => `<th>${esc((this.docDisplayMode !== "formula" && dsObj?.field_meta?.[c]?.label) || c)}</th>`).join("");
+            const liveTbl = this.liveDataPreview ? this._liveTableMap?.get(blk.id) : null;
+            let tbodyHtml = "";
+            if (liveTbl && Array.isArray(liveTbl.rows) && liveTbl.rows.length) {
+              tbodyHtml = liveTbl.rows.slice(0, 6).map((row) => `<tr>${row.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("");
+            } else if (this.docDisplayMode === "semantic") {
+              tbodyHtml = `<tr>${(cols.length ? cols : ["—"]).map((c) => `<td>${c === "—" ? "—" : this._formatDocExprChip(`#{${blk.datasetCode || "ds"}.${c}}`, onLight)}</td>`).join("")}</tr>`;
+            } else {
+              tbodyHtml = `<tr>${(cols.length ? cols : ["—"]).map((c) => `<td class="mono">#{${esc(c)}}</td>`).join("")}</tr>`;
+            }
+            inner = `<div class="doc-mini-title">${esc(blk.title || blk.datasetCode)} <span class="badge">${esc(dsObj?.name || blk.datasetCode)} · ≤${blk.maxRows || 20}</span></div>
+              <table class="doc-preview-tbl"><thead><tr>${ths || "<th>—</th>"}</tr></thead><tbody>${tbodyHtml}</tbody></table>`;
           }
         } else if (blk.type === "report") {
           const rptMeta = this.reports.find((r) => r.id === Number(blk.reportId) || (blk.reportCode && r.code === blk.reportCode));
@@ -7308,7 +7512,9 @@ export class DocDesigner {
         } else if (blk.type === "pagebreak") {
           inner = `<div class="doc-pagebreak-line"><span>PAGE BREAK</span></div>`;
         } else if (blk.type === "signature") {
-          inner = `<div class="doc-sign-row"><span>${esc(blk.left)}</span><span style="text-align:center;">${esc(blk.center)}</span><span style="text-align:right;">${esc(blk.right)}</span></div>`;
+          const onL = !this._isDarkDocPaper();
+          const decSign = (s) => (!this.liveDataPreview && this.docDisplayMode === "semantic") ? this._decorateExprHtmlForSemantic(esc(s), onL) : esc(s);
+          inner = `<div class="doc-sign-row"><span>${decSign(blk.left)}</span><span style="text-align:center;">${decSign(blk.center)}</span><span style="text-align:right;">${decSign(blk.right)}</span></div>`;
         } else if (blk.type === "math") {
           const tplSyms = ["∑", "∏", "∫", "√", "±", "≤", "≥", "≠", "≈", "∞", "α", "β", "Δ"];
           inner = `<div style="border:1px solid var(--border-subtle);background:#F8FAFC;border-radius:6px;padding:8px 12px;">
@@ -10168,13 +10374,15 @@ export class DocDesigner {
         type: blk.chartType === "donut" ? "pie" : blk.chartType || "bar",
         title: blk.title || "",
         style: wStyle,
+        ...(Array.isArray(blk.alertRules) ? { alertRules: blk.alertRules } : {}),
         dataConfig: {
+          ...(blk.dataConfig && typeof blk.dataConfig === "object" ? blk.dataConfig : {}),
           datasetCode: dsCode,
-          xField: blk.xField || "",
-          yField: blk.yField || "",
-          yField2: blk.yField2 || "",
-          valueField: blk.valueField || blk.yField || "",
-          columns: blk.columns || dsObj.fields.slice(0, 6),
+          xField: blk.xField || blk.dataConfig?.xField || "",
+          yField: blk.yField || blk.dataConfig?.yField || "",
+          yField2: blk.yField2 || blk.dataConfig?.yField2 || "",
+          valueField: blk.valueField || blk.dataConfig?.valueField || blk.yField || "",
+          columns: (Array.isArray(blk.columns) && blk.columns.length ? blk.columns : blk.dataConfig?.columns) || dsObj.fields.slice(0, 6),
         },
       };
       renderBiWidget(host, widget, { [dsCode]: dsObj }, {});
@@ -10274,9 +10482,12 @@ export class DocDesigner {
           const st = cell.style || {};
           const sp = spanMap.get(k);
           const spAttr = sp ? `${sp.rs > 1 ? ` rowspan="${sp.rs}"` : ""}${sp.cs > 1 ? ` colspan="${sp.cs}"` : ""}` : "";
+          const stEffColor = this._resolveContrastFg(st.bg || "", st.color || "");
+          const stBgRgb = this._parseCssColorRgb(st.bg || "");
+          const stIsLight = stBgRgb ? (this._colorLuminance(stBgRgb) > 0.56) : !this._isDarkDocPaper();
           const css = [
             st.bg ? `background:${st.bg}` : "",
-            st.color ? `color:${st.color}` : "",
+            stEffColor ? `color:${stEffColor}` : "",
             st.bold ? "font-weight:700" : "",
             st.align ? `text-align:${st.align}` : "",
           ].filter(Boolean).join(";");
@@ -11935,11 +12146,14 @@ export class DocDesigner {
     if (!this.currentDoc || !this.config) return;
     if (this.liveDataPreview) {
       this.liveDataPreview = false;
+      this.docDisplayMode = "semantic";
       this._liveBlockTextMap.clear();
       this._liveKpiMap?.clear();
+      this._liveTableMap?.clear();
+      document.querySelectorAll("#docDispModeSeg [data-doc-disp]").forEach((b) => b.classList.toggle("active", b.dataset.docDisp === "semantic"));
       this._renderLeftSidebar();
       this.renderStage();
-      showToast("已切回文档模板表达式编辑态", "info");
+      showToast("已切回文档语义编辑态", "info");
       return;
     }
     this._flushAllDomEditsToModel();
@@ -11947,17 +12161,22 @@ export class DocDesigner {
       const rendered = await api.renderDocument(this.currentDoc.id, {}, this.config);
       this._liveBlockTextMap = new Map();
       this._liveKpiMap = new Map();
+      this._liveTableMap = new Map();
       (rendered.blocks || []).forEach((rb) => {
         if (rb.type === "kpi" && Array.isArray(rb.items)) {
           this._liveKpiMap.set(rb.id, rb.items);
+        } else if (rb.type === "table" && Array.isArray(rb.rows)) {
+          this._liveTableMap.set(rb.id, rb);
         } else if (rb.text !== undefined || rb.richHtml) {
           this._liveBlockTextMap.set(rb.id, rb.richHtml ? rb.richHtml : esc(String(rb.text || "")).replace(/\n/g, "<br>"));
         }
       });
       this.liveDataPreview = true;
+      this.docDisplayMode = "live";
+      document.querySelectorAll("#docDispModeSeg [data-doc-disp]").forEach((b) => b.classList.toggle("active", b.dataset.docDisp === "live"));
       this._renderLeftSidebar();
       this.renderStage();
-      showToast("已切换至真数据预览（只读展示，关闭后可继续编辑）", "ok");
+      showToast("已切换至真数据样例预览（只读展示，切回语义/公式可继续编辑）", "ok");
     } catch (err) {
       showToast(err.message || "真数据预览渲染失败", "danger");
     }

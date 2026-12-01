@@ -6631,3 +6631,109 @@ body.mobile-mode .preview-table th:first-child {
   background: #E0F2FE !important;
   color: #0369A1 !important;
 }
+
+/* ================= 文档编辑器：语义变量芯片、暗色对比度与白纸 A4 画布 ================= */
+.doc-expr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 3px;
+  font-size: 0.88em;
+  font-weight: 600;
+  line-height: 1.45;
+  vertical-align: baseline;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.doc-expr-chip.on-light {
+  background: rgba(37, 99, 235, 0.11);
+  color: #1E3A8A;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+}
+.doc-expr-chip.on-light.is-sys {
+  background: rgba(5, 150, 105, 0.11);
+  color: #065F46;
+  border-color: rgba(5, 150, 105, 0.28);
+}
+.doc-expr-chip.on-light.is-rmb {
+  background: rgba(217, 119, 6, 0.12);
+  color: #92400E;
+  border-color: rgba(217, 119, 6, 0.34);
+}
+.doc-expr-chip.on-dark {
+  background: rgba(56, 189, 248, 0.18);
+  color: #E0F2FE;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+.doc-expr-chip.on-dark.is-sys {
+  background: rgba(52, 211, 153, 0.18);
+  color: #D1FAE5;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.doc-expr-chip.on-dark.is-rmb {
+  background: rgba(251, 191, 36, 0.18);
+  color: #FEF3C7;
+  border-color: rgba(251, 191, 36, 0.45);
+}
+.doc-expr-chip:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+[data-color-scheme="dark"] .doc-paper .doc-preview-tbl td {
+  color: #E2E8F0;
+}
+.doc-stage-viewport.doc-paper-light {
+  background: #CBD5E1 !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-paper,
+.doc-stage-viewport.doc-paper-light .doc-page-sheet,
+.doc-stage-viewport.doc-paper-light .doc-paper-real,
+.doc-stage-viewport.doc-paper-light .doc-paper-body,
+.doc-stage-viewport.doc-paper-light .doc-hf-zone {
+  background: #FFFFFF !important;
+  color: #0F172A !important;
+  border-color: #CBD5E1 !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-expr-chip.on-dark {
+  background: rgba(37, 99, 235, 0.11) !important;
+  color: #1E3A8A !important;
+  border-color: rgba(37, 99, 235, 0.28) !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-expr-chip.on-dark.is-sys {
+  background: rgba(5, 150, 105, 0.11) !important;
+  color: #065F46 !important;
+  border-color: rgba(5, 150, 105, 0.28) !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-expr-chip.on-dark.is-rmb {
+  background: rgba(217, 119, 6, 0.12) !important;
+  color: #92400E !important;
+  border-color: rgba(217, 119, 6, 0.34) !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-paper-hdr,
+.doc-stage-viewport.doc-paper-light .doc-paper-ftr {
+  color: #475569 !important;
+  border-color: #E2E8F0 !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-preview-tbl th {
+  background: #F1F5F9 !important;
+  color: #0F172A !important;
+  border-color: #CBD5E1 !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-preview-tbl td {
+  color: #0F172A !important;
+  border-color: #CBD5E1 !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-kpi-cell {
+  background: #F8FAFC !important;
+  border-color: #CBD5E1 !important;
+  color: #0F172A !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-kpi-lbl { color: #475569 !important; }
+.doc-stage-viewport.doc-paper-light .doc-callout-box {
+  background: #EFF6FF !important;
+  color: #0F172A !important;
+}
+.doc-stage-viewport.doc-paper-light .doc-mini-title { color: #0F172A !important; }

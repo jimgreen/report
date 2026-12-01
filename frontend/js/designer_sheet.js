@@ -13,6 +13,7 @@ import {
   pickDefaultDatasetForWidget,
   renderUniversalWidgetPalette,
   toReportWidgetFromBi,
+  toReportWidgetFromDoc,
 } from "./widget_library.js";
 import {
   pickSmartDatasetFields,
@@ -2271,18 +2272,44 @@ export class SheetDesigner {
     const totalC = this.sheet.cols || 10;
     const isWholeRow = c1 === 0 && c2 >= totalC - 1;
     const isWholeCol = r1 === 0 && r2 >= totalR - 1;
+    // 无论是否整行/整列选择，均保留选区内的真实行高、列宽、条件格式与分组小计定义，供跨文档粘贴原样还原风格
     const copyRowHeights = {};
-    if (isWholeRow && this.sheet.rowHeights) {
-      for (let r = r1; r <= r2; r++) {
-        if (this.sheet.rowHeights[String(r)]) copyRowHeights[String(r - r1)] = this.sheet.rowHeights[String(r)];
-      }
+    for (let r = r1; r <= r2; r++) {
+      if (this.sheet.rowHeights?.[String(r)]) copyRowHeights[String(r - r1)] = this.sheet.rowHeights[String(r)];
     }
     const copyColWidths = {};
-    if (isWholeCol && this.sheet.colWidths) {
-      for (let c = c1; c <= c2; c++) {
-        if (this.sheet.colWidths[String(c)]) copyColWidths[String(c - c1)] = this.sheet.colWidths[String(c)];
-      }
+    for (let c = c1; c <= c2; c++) {
+      if (this.sheet.colWidths?.[String(c)]) copyColWidths[String(c - c1)] = this.sheet.colWidths[String(c)];
     }
+    const copyCondFormats = [];
+    (this.sheet.condFormats || []).forEach((cf) => {
+      const cr1 = Math.max(r1, Number(cf.r1 ?? 0));
+      const cr2 = Math.min(r2, Number(cf.r2 ?? 0));
+      const cc1 = Math.max(c1, Number(cf.c1 ?? 0));
+      const cc2 = Math.min(c2, Number(cf.c2 ?? 0));
+      if (cr1 <= cr2 && cc1 <= cc2) {
+        copyCondFormats.push({ ...JSON.parse(JSON.stringify(cf)), r1: cr1 - r1, r2: cr2 - r1, c1: cc1 - c1, c2: cc2 - c1 });
+      }
+    });
+    let copyGroupSubtotal = undefined;
+    if (this.sheet.groupSubtotal?.enabled) {
+      const gs = JSON.parse(JSON.stringify(this.sheet.groupSubtotal));
+      if (gs.labelCol != null) gs.labelCol = Math.max(0, Number(gs.labelCol) - c1);
+      if (gs.aggregations && typeof gs.aggregations === "object") {
+        const remapped = {};
+        Object.entries(gs.aggregations).forEach(([k, v]) => {
+          const nc = Number(k) - c1;
+          if (nc >= 0 && nc < cols) remapped[String(nc)] = v;
+        });
+        gs.aggregations = remapped;
+      }
+      copyGroupSubtotal = gs;
+    }
+    const copyDsCodes = new Set();
+    matrix.forEach((rowArr) => (rowArr || []).forEach((cell) => {
+      const m = /#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\./.exec(String(cell?.value ?? ""));
+      if (m) copyDsCodes.add(m[1]);
+    }));
 
     const clipObj = {
       rows,
@@ -2293,6 +2320,10 @@ export class SheetDesigner {
       isWholeCol,
       rowHeights: Object.keys(copyRowHeights).length ? copyRowHeights : undefined,
       colWidths: Object.keys(copyColWidths).length ? copyColWidths : undefined,
+      condFormats: copyCondFormats.length ? copyCondFormats : undefined,
+      groupSubtotal: copyGroupSubtotal,
+      pageSubtotal: Boolean(this.sheet.pageSubtotal),
+      datasetCodes: [...copyDsCodes],
       sheetName: this.sheet.name || "",
       matrix,
       merges: relMerges,
@@ -2601,38 +2632,47 @@ export class SheetDesigner {
           if (c1 + g.cols > (this.sheet.cols || 10)) this.sheet.cols = c1 + g.cols;
           Object.entries(g.cells).forEach(([k, cv]) => {
             const [rr, cc] = k.split(",").map(Number);
-            this.sheet.cells[`${curR + rr},${c1 + cc}`] = { value: cv.display ?? cv.value ?? "", style: cv.style || { border: true } };
+            this.sheet.cells[`${curR + rr},${c1 + cc}`] = { value: cv.value ?? cv.display ?? "", style: cv.style ? JSON.parse(JSON.stringify(cv.style)) : { border: true } };
           });
           (g.merges || []).forEach((m) => {
             this.sheet.merges = this.sheet.merges || [];
             this.sheet.merges.push({ r1: curR + m.r1, c1: c1 + m.c1, r2: curR + m.r2, c2: c1 + m.c2 });
           });
+          if (g.colWidths && typeof g.colWidths === "object") {
+            this.sheet.colWidths = this.sheet.colWidths || {};
+            Object.entries(g.colWidths).forEach(([ci, w]) => { this.sheet.colWidths[String(c1 + Number(ci))] = w; });
+          }
+          if (g.rowHeights && typeof g.rowHeights === "object") {
+            this.sheet.rowHeights = this.sheet.rowHeights || {};
+            Object.entries(g.rowHeights).forEach(([ri, h]) => { this.sheet.rowHeights[String(curR + Number(ri))] = h; });
+          }
           maxC = Math.max(maxC, c1 + g.cols - 1);
           curR += g.rows;
+        } else if (b.type === "table" && b.datasetCode) {
+          const cols = Array.isArray(b.columns) && b.columns.length ? b.columns : ["col1"];
+          if (curR + 2 > (this.sheet.rows || 14)) this.sheet.rows = curR + 2;
+          if (c1 + cols.length > (this.sheet.cols || 10)) this.sheet.cols = c1 + cols.length;
+          cols.forEach((col, ci) => {
+            this.sheet.cells[`${curR},${c1 + ci}`] = { value: col, style: { bold: true, bg: "#EFF6FF", align: "center", border: true } };
+            this.sheet.cells[`${curR + 1},${c1 + ci}`] = { value: `#{${b.datasetCode}.${col}}`, style: { border: true } };
+          });
+          maxC = Math.max(maxC, c1 + cols.length - 1);
+          curR += 2;
         } else if (b.type === "chart") {
           this.sheet.charts = this.sheet.charts || [];
           const isFloat = b.layoutMode === "float_front" || b.layoutMode === "float_back";
-          const newCh = {
-            id: `ch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 4)}`,
-            type: b.chartType || "bar",
-            title: b.title || "可视化控件",
-            layoutMode: isFloat ? b.layoutMode : "inline",
-            ...(isFloat ? { x: Number(b.x ?? 60), y: Number(b.y ?? 48), w: Number(b.w || 320) } : { cellRow: curR, cellCol: c1 }),
-            datasetCode: b.datasetCode || "",
-            xField: b.xField || "",
-            yField: b.yField || "",
-            yField2: b.yField2 || "",
-            valueField: b.valueField || b.yField || "",
-            style: structuredClone(b.style || {}),
-            height: Number(b.height || 160),
-          };
-          this.sheet.charts.push(newCh);
-          if (isFloat) {
-            this._pendingSelectWidgetId = newCh.id;
-          } else {
-            this.sheet.rowHeights = this.sheet.rowHeights || {};
-            if (Number(this.sheet.rowHeights[String(curR)] || 26) < 120) this.sheet.rowHeights[String(curR)] = 160;
-            curR += 1;
+          const newCh = toReportWidgetFromDoc(b, isFloat
+            ? { layoutMode: b.layoutMode, x: Number(b.x ?? 60), y: Number(b.y ?? 48) }
+            : { layoutMode: "inline", cellRow: curR, cellCol: c1 });
+          if (newCh) {
+            this.sheet.charts.push(newCh);
+            if (isFloat) {
+              this._pendingSelectWidgetId = newCh.id;
+            } else {
+              this.sheet.rowHeights = this.sheet.rowHeights || {};
+              if (Number(this.sheet.rowHeights[String(curR)] || 26) < 120) this.sheet.rowHeights[String(curR)] = Number(newCh.height || 160);
+              curR += 1;
+            }
           }
         } else if (b.type === "textbox" || b.type === "shape") {
           this.sheet.charts = this.sheet.charts || [];

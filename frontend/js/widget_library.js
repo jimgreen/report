@@ -98,6 +98,25 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
   };
 }
 
+function _cloneDataConfig(src) {
+  const dc = src?.dataConfig && typeof src.dataConfig === "object" ? JSON.parse(JSON.stringify(src.dataConfig)) : {};
+  if (src?.datasetCode !== undefined && !dc.datasetCode) dc.datasetCode = src.datasetCode;
+  if (src?.xField !== undefined && !dc.xField) dc.xField = src.xField;
+  if (src?.yField !== undefined && !dc.yField) dc.yField = src.yField;
+  if (src?.yField2 !== undefined && !dc.yField2) dc.yField2 = src.yField2;
+  if (src?.valueField !== undefined && !dc.valueField) dc.valueField = src.valueField;
+  if (Array.isArray(src?.columns) && !Array.isArray(dc.columns)) dc.columns = [...src.columns];
+  if (src?.geoMapCode && !dc.geoMapCode) dc.geoMapCode = src.geoMapCode;
+  if (src?.linkParam && !dc.linkParam) dc.linkParam = src.linkParam;
+  if (Array.isArray(src?.linkTargets) && !Array.isArray(dc.linkTargets)) dc.linkTargets = [...src.linkTargets];
+  if (src?.drillReportCode && !dc.drillReportCode) dc.drillReportCode = src.drillReportCode;
+  if (src?.drillParamName && !dc.drillParamName) dc.drillParamName = src.drillParamName;
+  if (src?.url && !dc.url) dc.url = src.url;
+  if (dc.valueField === undefined) dc.valueField = dc.yField || "";
+  if (!Array.isArray(dc.columns)) dc.columns = [];
+  return dc;
+}
+
 /** 将任意来源组件（大屏组件 / 表单对象 / 文档块）无损转换为标准大屏组件结构 */
 export function toBiWidget(src, opts = {}) {
   if (!src) return null;
@@ -105,19 +124,64 @@ export function toBiWidget(src, opts = {}) {
   const zIndex = Number(opts.zIndex || 2);
 
   // 1. 已是大屏组件格式（含 dataConfig 与 w/h）
-  if (src.dataConfig && typeof src.w === "number" && typeof src.h === "number") {
+  if (src.dataConfig && typeof src.w === "number" && typeof src.h === "number" && src.type !== "chart") {
     const copy = JSON.parse(JSON.stringify(src));
     copy.id = uid;
     copy.zIndex = zIndex;
     copy.locked = false;
     copy.hidden = false;
+    copy.visible = true;
     return copy;
   }
 
-  // 2. 文档块（chart / textbox / shape / kpi / table）
+  // 2. 文档动态表格块（带 datasetCode -> 大屏数据表格组件）
+  if (src.type === "table" && src.datasetCode) {
+    const meta = getUniversalWidgetMeta("table");
+    return {
+      id: uid,
+      type: "table",
+      title: src.title || "数据表格",
+      x: Math.max(0, Math.round(Number(src.x ?? 80))),
+      y: Math.max(0, Math.round(Number(src.y ?? 80))),
+      w: Math.max(240, Math.round(Number(src.w || meta.w || 480))),
+      h: Math.max(120, Math.round(Number(src.height || meta.h || 260))),
+      zIndex,
+      dataConfig: {
+        datasetCode: src.datasetCode || "",
+        columns: Array.isArray(src.columns) ? [...src.columns] : [],
+      },
+      style: JSON.parse(JSON.stringify(src.style || getDefaultWidgetStyle("table"))),
+    };
+  }
+
+  // 2.1 文档 KPI 指标条块 -> 大屏 KPI 翻牌器组件（自动解析首项 #{ds.agg(field)}）
+  if (src.type === "kpi" && Array.isArray(src.items) && src.items.length) {
+    const first = src.items[0] || {};
+    const m = /#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.(sum|avg|max|min|count|first)\(\s*([a-zA-Z0-9_]*)\s*\)\s*\}/.exec(String(first.expr || ""));
+    const meta = getUniversalWidgetMeta("kpi");
+    return {
+      id: uid,
+      type: "kpi",
+      title: first.label || src.title || "核心指标",
+      x: Math.max(0, Math.round(Number(src.x ?? 80))),
+      y: Math.max(0, Math.round(Number(src.y ?? 80))),
+      w: Math.max(160, Math.round(Number(src.w || meta.w || 240))),
+      h: Math.max(80, Math.round(Number(src.height || meta.h || 120))),
+      zIndex,
+      dataConfig: {
+        datasetCode: m ? m[1] : "",
+        valueField: m ? (m[3] || "") : "",
+        agg: m ? m[2] : "sum",
+      },
+      style: { ...getDefaultWidgetStyle("kpi"), agg: m ? m[2] : "sum" },
+    };
+  }
+
+  // 2.2 文档可视化组件块（chart）
   if (src.type === "chart" && src.chartType) {
     const wType = src.chartType === "donut" ? "pie" : src.chartType;
     const meta = getUniversalWidgetMeta(wType);
+    const dc = _cloneDataConfig(src);
     return {
       id: uid,
       type: wType,
@@ -127,14 +191,10 @@ export function toBiWidget(src, opts = {}) {
       w: Math.max(120, Math.round(Number(src.w || meta.w || 380))),
       h: Math.max(40, Math.round(Number(src.height || meta.h || 240))),
       zIndex,
-      dataConfig: {
-        datasetCode: src.datasetCode || "",
-        xField: src.xField || "",
-        yField: src.yField || "",
-        yField2: src.yField2 || "",
-        valueField: src.valueField || src.yField || "",
-        columns: Array.isArray(src.columns) ? [...src.columns] : [],
-      },
+      ...(Array.isArray(src.alertRules) ? { alertRules: JSON.parse(JSON.stringify(src.alertRules)) } : {}),
+      ...(src.refreshSec ? { refreshSec: Number(src.refreshSec) } : {}),
+      ...(src.colSpan ? { colSpan: Number(src.colSpan) } : {}),
+      dataConfig: dc,
       style: JSON.parse(JSON.stringify(src.style || getDefaultWidgetStyle(wType))),
     };
   }
@@ -166,6 +226,7 @@ export function toBiWidget(src, opts = {}) {
   // 3. 表单对象（this.sheet.charts 元素）
   const rType = src.type || "bar";
   const meta = getUniversalWidgetMeta(rType);
+  const dc = _cloneDataConfig(src);
   return {
     id: uid,
     type: rType,
@@ -175,14 +236,10 @@ export function toBiWidget(src, opts = {}) {
     w: Math.max(100, Math.round(Number(src.w || meta.w || 380))),
     h: Math.max(40, Math.round(Number(src.height || src.h || meta.h || 240))),
     zIndex,
-    dataConfig: {
-      datasetCode: src.datasetCode || src.dataConfig?.datasetCode || "",
-      xField: src.xField || src.dataConfig?.xField || "",
-      yField: src.yField || src.dataConfig?.yField || "",
-      yField2: src.yField2 || src.dataConfig?.yField2 || "",
-      valueField: src.valueField || src.dataConfig?.valueField || src.yField || "",
-      columns: Array.isArray(src.columns) ? [...src.columns] : (Array.isArray(src.dataConfig?.columns) ? [...src.dataConfig.columns] : []),
-    },
+    ...(Array.isArray(src.alertRules) ? { alertRules: JSON.parse(JSON.stringify(src.alertRules)) } : {}),
+    ...(src.refreshSec ? { refreshSec: Number(src.refreshSec) } : {}),
+    ...(src.colSpan ? { colSpan: Number(src.colSpan) } : {}),
+    dataConfig: dc,
     style: JSON.parse(JSON.stringify(src.style || getDefaultWidgetStyle(rType))),
   };
 }
@@ -190,7 +247,7 @@ export function toBiWidget(src, opts = {}) {
 /** 将大屏组件无损转换为标准表单悬浮/内嵌对象（this.sheet.charts 元素） */
 export function toReportWidgetFromBi(biWidget, opts = {}) {
   if (!biWidget) return null;
-  const dc = biWidget.dataConfig || {};
+  const dc = _cloneDataConfig(biWidget);
   const meta = getUniversalWidgetMeta(biWidget.type || "bar");
   const w = Math.max(120, Math.min(720, Math.round(Number(biWidget.w || meta.w || 360))));
   const h = Math.max(42, Math.min(460, Math.round(Number(biWidget.h || meta.h || 220))));
@@ -209,6 +266,10 @@ export function toReportWidgetFromBi(biWidget, opts = {}) {
     yField2: dc.yField2 || "",
     valueField: dc.valueField || dc.yField || "",
     columns: Array.isArray(dc.columns) ? [...dc.columns] : [],
+    dataConfig: dc,
+    ...(Array.isArray(biWidget.alertRules) ? { alertRules: JSON.parse(JSON.stringify(biWidget.alertRules)) } : {}),
+    ...(biWidget.refreshSec ? { refreshSec: Number(biWidget.refreshSec) } : {}),
+    ...(biWidget.colSpan ? { colSpan: Number(biWidget.colSpan) } : {}),
     style: JSON.parse(JSON.stringify(biWidget.style || getDefaultWidgetStyle(biWidget.type))),
   };
 }
@@ -254,7 +315,7 @@ export function toDocBlockFromBi(biWidget) {
       height: Math.max(40, Math.min(360, Math.round(Number(biWidget.h || 80)))),
     };
   }
-  const dc = biWidget.dataConfig || {};
+  const dc = _cloneDataConfig(biWidget);
   const meta = getUniversalWidgetMeta(biWidget.type || "bar");
   return {
     id: uid,
@@ -267,6 +328,10 @@ export function toDocBlockFromBi(biWidget) {
     yField2: dc.yField2 || "",
     valueField: dc.valueField || dc.yField || "",
     columns: Array.isArray(dc.columns) ? [...dc.columns] : [],
+    dataConfig: dc,
+    ...(Array.isArray(biWidget.alertRules) ? { alertRules: JSON.parse(JSON.stringify(biWidget.alertRules)) } : {}),
+    ...(biWidget.refreshSec ? { refreshSec: Number(biWidget.refreshSec) } : {}),
+    ...(biWidget.colSpan ? { colSpan: Number(biWidget.colSpan) } : {}),
     style: JSON.parse(JSON.stringify(biWidget.style || getDefaultWidgetStyle(biWidget.type))),
     layoutMode: "inline",
     align: "center",
@@ -275,4 +340,32 @@ export function toDocBlockFromBi(biWidget) {
     w: Math.max(0, Math.min(680, Math.round(Number(biWidget.w || 0)))),
     height: Math.max(48, Math.min(420, Math.round(Number(biWidget.h || meta.height || 220)))),
   };
+}
+
+/** 将文档可视化块无损转换为标准表单对象 */
+export function toReportWidgetFromDoc(docBlk, opts = {}) {
+  const bi = toBiWidget(docBlk);
+  if (!bi) return null;
+  const rpt = toReportWidgetFromBi(bi, opts);
+  if (docBlk?.layoutMode && docBlk.layoutMode !== "inline") {
+    rpt.layoutMode = docBlk.layoutMode;
+  } else if (opts.cellRow != null && opts.cellCol != null) {
+    rpt.layoutMode = "inline";
+    rpt.cellRow = opts.cellRow;
+    rpt.cellCol = opts.cellCol;
+  }
+  return rpt;
+}
+
+/** 将表单对象无损转换为标准文档可视化块 */
+export function toDocBlockFromReport(rptChart) {
+  const bi = toBiWidget(rptChart);
+  if (!bi) return null;
+  const docBlk = toDocBlockFromBi(bi);
+  if (rptChart?.layoutMode && rptChart.layoutMode !== "inline") {
+    docBlk.layoutMode = rptChart.layoutMode;
+    docBlk.x = Number(rptChart.x ?? docBlk.x);
+    docBlk.y = Number(rptChart.y ?? docBlk.y);
+  }
+  return docBlk;
 }
