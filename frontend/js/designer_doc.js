@@ -5746,8 +5746,7 @@ export class DocDesigner {
         pStage.style.transformOrigin = "top center";
       }
       this._updateStatusBar();
-      if (surface) this._refreshMultilevelNumbers(surface);
-    this._renderRuler();
+      this._renderRuler();
     });
     $("docQuickInsertSel")?.addEventListener("change", (e) => {
       const v = e.target.value;
@@ -6902,7 +6901,6 @@ export class DocDesigner {
     document.querySelectorAll("[data-doc-align]").forEach((btn) => {
       btn.classList.toggle("btn-active", (blk.align || "left") === btn.dataset.docAlign);
     });
-    if (surface) this._refreshMultilevelNumbers(surface);
     this._renderRuler();
   }
 
@@ -8822,7 +8820,7 @@ export class DocDesigner {
       });
     });
 
-    if (surface) this._refreshMultilevelNumbers(surface);
+    this._refreshMultilevelNumbers(this._getSurface());
     this._renderRuler();
     // 纸面实时渲染大屏可视化控件与嵌入报表，并在首帧、图片异步加载及控件挂载后自动按物理页高分页
     this._reflowPagination(true);
