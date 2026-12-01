@@ -67,6 +67,8 @@ export class SheetDesigner {
     this.formatBrushStyle = null;
     this.formatBrushLocked = false;
     this.evalPreviewMode = true;
+    this.cellDisplayMode = "semantic"; // "semantic" | "live" | "formula"
+    this.paperLightMode = false;
     this.spotlightMode = false;
     this.eyeCareMode = false;
     this.pageBreakPreviewMode = false;
@@ -325,6 +327,40 @@ export class SheetDesigner {
       fExpandBtn.textContent = on ? "▴" : "▾";
       fExpandBtn.title = on ? "收起编辑栏" : "展开多行编辑栏";
     });
+    document.getElementById("rptDispModeSeg")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-disp-mode]");
+      if (!btn) return;
+      const mode = btn.dataset.dispMode;
+      this.cellDisplayMode = mode;
+      this.showFormulasMode = mode === "formula";
+      document.querySelectorAll("#rptDispModeSeg [data-disp-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+      if (mode === "live") {
+        if (!this.liveDataPreviewMode) {
+          await this._toggleLiveDataPreview();
+        } else {
+          this.renderGrid();
+        }
+      } else {
+        this.liveDataPreviewMode = false;
+        this.renderDatasetTree();
+        this.renderGrid();
+      }
+    });
+    document.getElementById("btnRptPaperLight")?.addEventListener("click", (e) => {
+      this.paperLightMode = !this.paperLightMode;
+      e.currentTarget.classList.toggle("btn-active", this.paperLightMode);
+      document.getElementById("rptGridViewport")?.classList.toggle("rpt-paper-light", this.paperLightMode);
+      this.renderGrid();
+    });
+    // 监听全局暗/浅色主题切换，自动重绘表单网格以确保 WCAG 对比度实时适配
+    if (!this._themeSchemeObserver && typeof MutationObserver !== "undefined") {
+      this._themeSchemeObserver = new MutationObserver(() => {
+        if (this.sheet && document.getElementById("view-sheetDesigner")?.classList.contains("active")) {
+          this.renderGrid();
+        }
+      });
+      this._themeSchemeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-color-scheme", "data-theme"] });
+    }
     fInput.addEventListener("focus", () => {
       if (this._isCellProtectedLocked(this.sel.r1, this.sel.c1)) {
         fInput.blur();
@@ -6521,6 +6557,65 @@ export class SheetDesigner {
     return { breakCol, breakRow };
   }
 
+  /** 解析十六进制或 rgb/rgba 颜色为 [r,g,b]（用于暗色/浅色画布 WCAG 自动对比度计算） */
+  _parseCssColorRgb(col) {
+    const s = String(col || "").trim();
+    if (!s || s === "transparent" || s === "none") return null;
+    const h3 = /^#([0-9a-f]{3})$/i.exec(s);
+    if (h3) {
+      return [parseInt(h3[1][0] + h3[1][0], 16), parseInt(h3[1][1] + h3[1][1], 16), parseInt(h3[1][2] + h3[1][2], 16)];
+    }
+    const h6 = /^#([0-9a-f]{6})/i.exec(s);
+    if (h6) {
+      return [parseInt(h6[1].slice(0, 2), 16), parseInt(h6[1].slice(2, 4), 16), parseInt(h6[1].slice(4, 6), 16)];
+    }
+    const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    return null;
+  }
+
+  _colorLuminance(rgb) {
+    if (!rgb) return 0.5;
+    return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+  }
+
+  _isDarkCanvas() {
+    if (this.paperLightMode) return false;
+    return document.documentElement.getAttribute("data-color-scheme") === "dark";
+  }
+
+  /** 将 #{ds.field} / #{ds.group(field)} 等绑定表达式转为高可读语义芯片（双击与公式栏仍为原始代码） */
+  _buildSemanticBindHtml(valStr, cellIsLight) {
+    const raw = String(valStr || "").trim();
+    let dsCode = "";
+    let field = "";
+    let kind = "list";
+    let m = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.(group|first|across)\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*\}$/.exec(raw);
+    if (m) {
+      dsCode = m[1]; kind = m[2]; field = m[3];
+    } else if ((m = /^#\{\s*(first)\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*\}$/.exec(raw))) {
+      kind = "first"; dsCode = m[2]; field = m[3];
+    } else if ((m = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)(?:\|[^}]+)?\s*\}$/.exec(raw))) {
+      dsCode = m[1]; field = m[2]; kind = "list";
+    } else {
+      return null;
+    }
+
+    const dsObj = (this.ctx.getDatasets ? this.ctx.getDatasets() : []).find((d) => d.code === dsCode);
+    const fm = dsObj && dsObj.field_meta && dsObj.field_meta[field];
+    const label = (fm && fm.label && String(fm.label).trim()) ? String(fm.label).trim() : field;
+    const wb = this.sheet && this.sheet.writeback;
+    const isFill = Boolean(wb && wb.enabled && Array.isArray(wb.editableFields) && wb.editableFields.includes(field));
+    const badgeMap = { list: "≡", group: "⊞", across: "⇄", first: "①" };
+    const cls = ["rpt-bind-chip", cellIsLight ? "on-light" : "on-dark"];
+    if (isFill) cls.push("is-fill");
+    else if (kind === "group") cls.push("is-group");
+    else if (kind === "first") cls.push("is-first");
+
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return `<span class="${cls.join(" ")}"><span class="rpt-bind-badge">${badgeMap[kind] || "≡"}</span><span class="rpt-bind-lbl">${escH(label)}</span>${isFill ? '<span class="rpt-bind-edit" title="可在线填报">✎</span>' : ""}</span>`;
+  }
+
   renderGrid() {
     const vp = document.getElementById("rptGridViewport");
     if (!this.sheet) {
@@ -6726,7 +6821,6 @@ export class SheetDesigner {
         if (st.indent) css.push(`padding-left:${6 + Number(st.indent) * 12}px`);
         if (st.textRotate === "vertical") css.push("writing-mode:vertical-rl;text-orientation:upright");
         const cfHit = this._matchCondFormatDesign(r, c, cell.value);
-        if (cfHit?.color || st.color) css.push(`color:${cfHit?.color || st.color}`);
         let bgCss = cfHit?.bg || st.bg || "";
         let trendHtml = "";
         const cStat = (st.dataBar || st.iconSet || st.colorScale) ? colStats.get(c) : null;
@@ -6768,10 +6862,25 @@ export class SheetDesigner {
           css.push(`background:${patBg}`);
           if (st.pattern === "dots") css.push("background-size:8px 8px");
         }
+        // WCAG 自动对比度保护：避免暗色主题下浅底白字或浅色主题下深底黑字导致完全看不清
+        const bgRgb = this._parseCssColorRgb(bgCss);
+        const bgLum = bgRgb ? this._colorLuminance(bgRgb) : (this._isDarkCanvas() ? 0.14 : 0.98);
+        const cellIsLight = bgLum > 0.56;
+        const explicitFg = cfHit?.color || st.color || "";
+        let resolvedFg = explicitFg;
+        if (bgRgb && !explicitFg) {
+          resolvedFg = cellIsLight ? "#0F172A" : "#F8FAFC";
+        } else if (explicitFg) {
+          const fgRgb = this._parseCssColorRgb(explicitFg);
+          if (fgRgb && Math.abs(this._colorLuminance(fgRgb) - bgLum) < 0.28) {
+            resolvedFg = cellIsLight ? "#0F172A" : "#F8FAFC";
+          }
+        }
+        if (resolvedFg) css.push(`color:${resolvedFg}`);
         if (this.sheet.protected && st.unlocked) {
           cls.push("is-unlocked-editable");
         }
-        const bCol = st.borderColor || "#64748B";
+        const bCol = st.borderColor || (cellIsLight ? "#94A3B8" : "#475569");
         if (st.border) css.push(`border:1px solid ${bCol}`);
         const sideRule = (v) =>
           v === "double" ? `3px double ${st.borderColor || "#334155"}` :
@@ -6784,21 +6893,32 @@ export class SheetDesigner {
         if (st.borderRight) css.push(`border-right:${sideRule(st.borderRight)}`);
 
         const valStr = String(cell.value ?? "");
+        const effMode = this.showFormulasMode ? "formula" : (this.liveDataPreviewMode ? "live" : (this.cellDisplayMode || "semantic"));
         let dispStr = valStr;
-        if (!this.showFormulasMode && this.liveDataPreviewMode && valStr.startsWith("#{")) {
+        let liveMatched = false;
+        if (effMode === "live" && valStr.startsWith("#{")) {
           const m = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.(?:(?:first|group|across)\()?([a-zA-Z_][a-zA-Z0-9_]*)\)?\s*\}$/.exec(valStr.trim());
           if (m && this._livePreviewRowsCache?.get(m[1])?.length) {
             const firstRec = this._livePreviewRowsCache.get(m[1])[0];
-            if (firstRec && m[2] in firstRec) dispStr = String(firstRec[m[2]] ?? "");
+            if (firstRec && m[2] in firstRec) {
+              dispStr = String(firstRec[m[2]] ?? "");
+              liveMatched = true;
+            }
           }
         }
-        if (!this.showFormulasMode && this.evalPreviewMode && valStr.startsWith("=")) {
+        let formulaEvaluated = false;
+        if (effMode !== "formula" && this.evalPreviewMode && valStr.startsWith("=")) {
           const evRes = this._evalDesignStaticFormula(valStr);
-          if (evRes !== null) dispStr = String(evRes);
+          if (evRes !== null) {
+            dispStr = String(evRes);
+            formulaEvaluated = true;
+          }
         }
-        const isExpr = valStr.startsWith("#{") || valStr.startsWith("=");
+        const isBindExpr = valStr.startsWith("#{");
+        const isFormulaExpr = valStr.startsWith("=");
+        const isExpr = isBindExpr || isFormulaExpr;
         // 非表达式静态值在设定数字格式后，设计态即时按格式渲染显示（编辑时仍保留原值）
-        if (!isExpr && dispStr !== "" && st.format && st.format !== "general") {
+        if ((!isExpr || liveMatched || formulaEvaluated) && dispStr !== "" && st.format && st.format !== "general") {
           dispStr = this._formatCellDisplayPreview(dispStr, st.format);
         }
         const errMatch = /^#(DIV\/0!|REF!|VALUE!|NAME\?|N\/A|NUM!|ERROR!)$/.exec(String(dispStr).trim());
@@ -6817,7 +6937,9 @@ export class SheetDesigner {
           errTip = `[公式错误 ${errMatch[0]}] ${errMap[errMatch[1]] || "请检查公式"}`;
         }
         if (st.shrinkToFit && !st.wrap) css.push("font-size:11px;letter-spacing:-0.2px");
-        if (isExpr && !st.color && !cfHit?.color) css.push("color:var(--accent)");
+        if (isExpr && !explicitFg) {
+          css.push(`color:${cellIsLight ? "#1D4ED8" : "#7DD3FC"}`);
+        }
         const handleHtml = r === rMax && c === cMax ? '<span class="fill-handle" data-fill-handle="1"></span>' : "";
         const valDropHtml = hasValOpts ? `<button type="button" class="rpt-val-drop-btn" data-val-drop="${r},${c}" title="选择有效值">▾</button>` : "";
         const tipParts = [];
@@ -6848,6 +6970,12 @@ export class SheetDesigner {
           let innerTxt;
           if (sparkM) {
             innerTxt = this._buildSparklineSvg(sparkM[1]);
+          } else if (effMode === "semantic" && isBindExpr) {
+            const chipHtml = this._buildSemanticBindHtml(valStr, cellIsLight);
+            innerTxt = chipHtml || dispStr.replace(/</g, "&lt;").replace(/\n/g, "<br>");
+          } else if (effMode === "semantic" && isFormulaExpr && !formulaEvaluated) {
+            const cleanFx = dispStr.replace(/^=/, "").replace(/</g, "&lt;");
+            innerTxt = `<span class="rpt-fx-badge">ƒ</span>${cleanFx}`;
           } else {
             innerTxt = (!isExpr && cell.richHtml)
               ? this._sanitizeCellRichHtml(cell.richHtml)

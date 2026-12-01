@@ -6500,3 +6500,134 @@ body.mobile-mode .preview-table th:first-child {
   width: 100% !important;
   min-height: 180px;
 }
+
+/* ================= 表单设计器：高可读性语义绑定芯片、暗色自动对比度与白纸画布 ================= */
+.rpt-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 4px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border-subtle);
+}
+.rpt-view-switch .seg-group {
+  height: 22px;
+  padding: 1px;
+}
+.rpt-view-switch .seg-btn {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+}
+.rpt-bind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rpt-bind-chip.on-light {
+  background: rgba(37, 99, 235, 0.11);
+  color: #1E3A8A;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+}
+.rpt-bind-chip.on-light.is-group {
+  background: rgba(124, 58, 237, 0.11);
+  color: #5B21B6;
+  border-color: rgba(124, 58, 237, 0.28);
+}
+.rpt-bind-chip.on-light.is-first {
+  background: rgba(5, 150, 105, 0.11);
+  color: #065F46;
+  border-color: rgba(5, 150, 105, 0.28);
+}
+.rpt-bind-chip.on-light.is-fill {
+  background: rgba(2, 132, 199, 0.14);
+  color: #0C4A6E;
+  border-color: rgba(2, 132, 199, 0.42);
+}
+.rpt-bind-chip.on-dark {
+  background: rgba(56, 189, 248, 0.18);
+  color: #E0F2FE;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+.rpt-bind-chip.on-dark.is-group {
+  background: rgba(167, 139, 250, 0.20);
+  color: #EDE9FE;
+  border-color: rgba(167, 139, 250, 0.48);
+}
+.rpt-bind-chip.on-dark.is-first {
+  background: rgba(52, 211, 153, 0.18);
+  color: #D1FAE5;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.rpt-bind-chip.on-dark.is-fill {
+  background: rgba(14, 165, 233, 0.24);
+  color: #F0F9FF;
+  border-color: rgba(56, 189, 248, 0.62);
+}
+.rpt-bind-badge {
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.9;
+  flex-shrink: 0;
+}
+.rpt-bind-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rpt-bind-edit {
+  font-size: 10px;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+.rpt-fx-badge {
+  display: inline-block;
+  font-style: italic;
+  font-weight: 700;
+  font-size: 10.5px;
+  margin-right: 3px;
+  opacity: 0.82;
+}
+[data-color-scheme="dark"] table.excel-grid td.grid-cell {
+  color: #E2E8F0;
+}
+.sheet-viewport.rpt-paper-light {
+  background: #E2E8F0;
+}
+.sheet-viewport.rpt-paper-light table.excel-grid {
+  background: #FFFFFF !important;
+  color: #0F172A !important;
+}
+.sheet-viewport.rpt-paper-light table.excel-grid th {
+  background: #F1F5F9 !important;
+  color: #475569 !important;
+  border-color: #CBD5E1 !important;
+}
+.sheet-viewport.rpt-paper-light table.excel-grid td.grid-cell {
+  color: #0F172A;
+  border-color: #CBD5E1;
+}
+.sheet-viewport.rpt-paper-light table.excel-grid td.grid-cell.is-frozen-col,
+.sheet-viewport.rpt-paper-light table.excel-grid td.grid-cell.is-frozen-row {
+  background-color: #F8FAFC !important;
+}
+.sheet-viewport.rpt-paper-light table.excel-grid td.grid-cell.is-frozen-col.is-frozen-row {
+  background-color: #EFF6FF !important;
+}
+.sheet-viewport.rpt-paper-light table.excel-grid th.col-hdr.is-frozen-col,
+.sheet-viewport.rpt-paper-light table.excel-grid th.row-hdr.is-frozen-row {
+  background: #E0F2FE !important;
+  color: #0369A1 !important;
+}
