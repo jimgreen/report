@@ -822,6 +822,7 @@ export class SheetDesigner {
       onSceneChange: (nextCode) => {
         this.ctx.setActiveScene?.(nextCode);
         this.renderSceneTemplateTree();
+        this.renderDatasetTree();
       },
       onSelectItem: async (id) => {
         if (id && id !== this.report?.id) await this.loadReport(id);
@@ -5058,7 +5059,8 @@ export class SheetDesigner {
 
   renderDatasetTree() {
     const box = document.getElementById("rptDatasetTree");
-    const datasets = this.ctx.getDatasets();
+    const activeScene = this.ctx.getActiveScene?.() || "general";
+    const datasets = (this.ctx.getDatasets() || []).filter((d) => (d.scene_code || "general") === activeScene);
     const topActionsHtml = `
       <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-xs btn-primary" id="btnRptQuickImportTbl" title="从数据源勾表直接生成数据集">+ 引表</button>
@@ -5067,7 +5069,7 @@ export class SheetDesigner {
         <button type="button" class="btn btn-xs" id="btnRptEnhance" title="配置表单自定义 CSS / JS 增强">增强</button>
       </div>`;
     if (!datasets.length) {
-      box.innerHTML = `${topActionsHtml}<div class="empty-cell">${t("msg.noData")}</div>`;
+      box.innerHTML = `${topActionsHtml}<div class="empty-cell">当前场景暂无数据集</div>`;
       this._bindDatasetTreeTopBar(box);
       return;
     }

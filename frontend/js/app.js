@@ -756,6 +756,10 @@ const syncGlobalActiveScene = (code) => {
   try { localStorage.setItem("report_active_scene", code); } catch { /* ignore */ }
   renderSceneSidebar();
   renderWorkspaceTable();
+  try { sheetDesigner?.renderSceneTemplateTree?.(); sheetDesigner?.renderDatasetTree?.(); } catch { /* ignore */ }
+  try { screenDesigner?.renderSceneTemplateTree?.(); screenDesigner?.renderDatasetTree?.(); } catch { /* ignore */ }
+  try { docDesigner?._renderSelector?.(); docDesigner?._renderLeftSidebar?.(); } catch { /* ignore */ }
+  try { dataCenterUI?.renderSceneSelect?.(); dataCenterUI?.renderDatasetList?.(); } catch { /* ignore */ }
 };
 
 function openRenameTemplateModal(kind, item, onRenamed) {

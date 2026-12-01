@@ -694,6 +694,7 @@ export class ScreenDesigner {
       onSceneChange: (nextCode) => {
         this.ctx.setActiveScene?.(nextCode);
         this.renderSceneTemplateTree();
+        this.renderDatasetTree();
       },
       onSelectItem: async (id) => {
         if (id && id !== this.dashboard?.id) await this.loadDashboard(id);
@@ -841,11 +842,12 @@ export class ScreenDesigner {
     this._syncWidgetRefreshTimers();
   }
 
-  /** 渲染大屏左栏「数据字段」树（支持 +引表、换源与点击字段智能生组件） */
+  /** 渲染大屏左栏「数据字段」树（按当前场景严格过滤，支持 +引表、换源与点击字段智能生组件） */
   renderDatasetTree() {
     const box = document.getElementById("biDatasetTree");
     if (!box) return;
-    const datasets = this.ctx.getDatasets();
+    const activeScene = this.ctx.getActiveScene?.() || "general";
+    const datasets = (this.ctx.getDatasets() || []).filter((d) => (d.scene_code || "general") === activeScene);
     const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
     const topBar = `
       <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">
@@ -854,7 +856,7 @@ export class ScreenDesigner {
         <button type="button" class="btn btn-xs" id="btnBiEnhance" title="配置大屏自定义 CSS / JS 增强">增强</button>
       </div>`;
     if (!datasets.length) {
-      box.innerHTML = `${topBar}<div class="empty-cell">—</div>`;
+      box.innerHTML = `${topBar}<div class="empty-cell">当前场景暂无数据集</div>`;
     } else {
       box.innerHTML = topBar + datasets.map((ds, i) => `
         <details class="doc-ds-acc" data-bi-dsacc="${esc(ds.code)}" ${i === 0 ? "open" : ""}>

@@ -6273,6 +6273,7 @@ export class DocDesigner {
       onSceneChange: (nextCode) => {
         this.setActiveScene?.(nextCode);
         this._renderSelector();
+        this._renderLeftSidebar();
       },
       onSelectItem: async (id) => {
         if (id && id !== this.currentDoc?.id) await this.loadDocument(id);
@@ -6309,6 +6310,8 @@ export class DocDesigner {
 
     const tree = document.getElementById("docDatasetTree");
     if (tree) {
+      const activeScene = this.getActiveScene?.() || "general";
+      const scDatasets = (this.datasets || []).filter((d) => (d.scene_code || "general") === activeScene);
       const topActions = `
         <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-xs btn-primary" id="btnDocQuickImportTbl">+ 引表</button>
@@ -6317,8 +6320,9 @@ export class DocDesigner {
           <button type="button" class="btn btn-xs ${this.liveDataPreview ? "btn-active" : ""}" id="btnDocLiveDataToggle">真数据</button>
           <button type="button" class="btn btn-xs" id="btnDocEnhance" title="配置文档自定义 CSS / JS 增强">增强</button>
         </div>`;
-      tree.innerHTML = topActions + this.datasets
-        .map((ds, dIdx) => {
+      tree.innerHTML = scDatasets.length
+        ? topActions + scDatasets
+            .map((ds, dIdx) => {
           const rows = (ds.fields || [])
             .map((f) => {
               const fm = (ds.field_meta || {})[f] || {};
@@ -6345,7 +6349,8 @@ export class DocDesigner {
             </div>
           </details>`;
         })
-        .join("");
+        .join("")
+        : `${topActions}<div class="empty-cell">当前场景暂无数据集</div>`;
 
       tree.querySelector("#btnDocQuickImportTbl")?.addEventListener("click", () => this.onQuickImportTable?.());
       tree.querySelector("#btnDocRebindDs")?.addEventListener("click", () => {
