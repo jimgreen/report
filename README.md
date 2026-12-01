@@ -26,19 +26,22 @@
 
 ## 快速启动与部署
 
-```bash
-# 本地单命令启动
-pip install -r requirements.txt
-python run.py
+> 运行环境要求：**Python 3.11**（推荐使用项目独立 `.venv` 虚拟环境，避免影响系统其他 Python 服务）。
 
-# 容器部署
+```bash
+# 使用 Python 3.11 创建并启用项目虚拟环境（Windows PowerShell 示例）
+D:\Python\Python311\python.exe -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe run.py
+
+# 容器部署（内置 python:3.11-slim）
 docker compose up -d --build
 
 # 打包单文件便携版（需安装 pyinstaller）
-python scripts/build_portable.py
+.\.venv\Scripts\python.exe scripts/build_portable.py
 
 # 运行全量自动化测试
-python -m pytest -v
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
 默认访问：`http://127.0.0.1:18085`（默认演示账号：`admin / admin123`、`viewer / viewer123`）。
