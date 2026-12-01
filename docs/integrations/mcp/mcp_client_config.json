@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "report": {
+      "command": "python",
+      "args": ["scripts/run_mcp.py"],
+      "cwd": "d:/codex/report"
+    }
+  }
+}

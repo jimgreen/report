@@ -541,12 +541,14 @@ class ReportRenderPayload(BaseModel):
 
 
 class ReportExportPayload(BaseModel):
-    format: str = Field("xlsx", pattern="^(xlsx|xlsx_fast|csv|html|json|pdf|docx)$")
+    format: str = Field("xlsx", pattern="^(xlsx|xlsx_fast|csv|html|json|pdf|docx|ofd)$")
     params: dict[str, Any] = Field(default_factory=dict)
     config: dict[str, Any] | None = None
     sheet_index: int = 0
     max_rows_per_sheet: int = 60000
     keep_formulas: bool = False
+    chart_images: dict[str, str] | None = None
+    seal_box: dict[str, Any] | None = None
 
 
 class DashboardPayload(BaseModel):
@@ -582,9 +584,11 @@ class DocumentRenderPayload(BaseModel):
 
 
 class DocumentExportPayload(BaseModel):
-    format: str = Field("docx", pattern="^(docx|doc|wps|pdf|html)$")
+    format: str = Field("docx", pattern="^(docx|doc|wps|pdf|html|ofd)$")
     params: dict[str, Any] = Field(default_factory=dict)
     config: dict[str, Any] | None = None
+    chart_images: dict[str, str] | None = None
+    seal_box: dict[str, Any] | None = None
 
 
 class DocumentMailMergePayload(BaseModel):
@@ -964,6 +968,7 @@ def get_system_diagnostics() -> dict[str, Any]:
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "mode": get_runtime_mode(),
+        "meta_storage": get_meta_storage_info(),
         "memory_mb": _get_process_memory_mb(),
         "meta_db_kb": round(meta_p.stat().st_size / 1024.0, 1) if meta_p.exists() else 0.0,
         "sample_db_kb": round(sample_p.stat().st_size / 1024.0, 1) if sample_p.exists() else 0.0,
@@ -2192,6 +2197,10 @@ def export_report_endpoint(
         return Response(content=export_report_to_pdf(rendered, title=row["name"]), media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.pdf"})
     if payload.format == "docx":
         return Response(content=export_report_to_docx(rendered, title=row["name"]), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.docx"})
+    if payload.format == "ofd":
+        from backend.services.ofd_export import export_report_to_ofd
+
+        return Response(content=export_report_to_ofd(rendered, title=row["name"], chart_images=payload.chart_images, seal_box=payload.seal_box), media_type="application/ofd", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.ofd"})
     return Response(content=export_report_to_json(rendered), media_type="application/json; charset=utf-8", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.json"})
 
 
@@ -2670,13 +2679,13 @@ def export_document_endpoint(
     fmt = payload.format.lower()
     if fmt == "docx":
         return Response(
-            content=export_document_to_docx(cfg, rendered, title=row["name"]),
+            content=export_document_to_docx(cfg, rendered, title=row["name"], chart_images=payload.chart_images),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.docx"},
         )
     if fmt == "wps":
         return Response(
-            content=export_document_to_wps(cfg, rendered, title=row["name"]),
+            content=export_document_to_wps(cfg, rendered, title=row["name"], chart_images=payload.chart_images),
             media_type="application/vnd.ms-works",
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.wps"},
         )
@@ -2688,12 +2697,20 @@ def export_document_endpoint(
         )
     if fmt == "pdf":
         return Response(
-            content=export_document_to_pdf(rendered, title=row["name"]),
+            content=export_document_to_pdf(rendered, title=row["name"], chart_images=payload.chart_images),
             media_type="application/pdf",
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.pdf"},
         )
+    if fmt == "ofd":
+        from backend.services.ofd_export import export_document_to_ofd
+
+        return Response(
+            content=export_document_to_ofd(cfg, rendered, title=row["name"], chart_images=payload.chart_images, seal_box=payload.seal_box),
+            media_type="application/ofd",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.ofd"},
+        )
     return Response(
-        content=export_document_to_html(rendered, title=row["name"]),
+        content=export_document_to_html(rendered, title=row["name"], chart_images=payload.chart_images),
         media_type="text/html; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_base}.html"},
     )
@@ -4370,5 +4387,8 @@ def move_asset_scene(asset_type: str, asset_id: int, payload: SceneMovePayload) 
 
 # 挂载独立拆分的安全合规（登出/续期/嵌入票据/ACL/RLS）与 Chat2BI 子路由
 from backend.api.security_ai_routes import security_ai_router  # noqa: E402
+from backend.api.enterprise_routes import enterprise_router  # noqa: E402
+from backend.db import get_meta_storage_info  # noqa: E402
 
 router.include_router(security_ai_router)
+router.include_router(enterprise_router)

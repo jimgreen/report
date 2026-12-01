@@ -530,6 +530,8 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
     paper = print_cfg.get("paper", "A4")
     orient = print_cfg.get("orientation", "landscape")
     margin_mm = int(print_cfg.get("marginMm", 10))
+    offset_x_mm = float(print_cfg.get("offsetXmm") or 0.0)
+    offset_y_mm = float(print_cfg.get("offsetYmm") or 0.0)
     bg_url = html.escape(str(print_cfg.get("bgImageUrl") or ""))
     bg_opacity = float(print_cfg.get("bgOpacity") or 0.18)
     watermark = html.escape(str(print_cfg.get("watermarkText") or ""))
@@ -549,6 +551,10 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
         hidden_cols = {int(x) for x in (sheet.get("hiddenCols") or [])}
         page_break_rows = {int(x) for x in (sheet.get("pageBreakRows") or [])}
         repeat_hdr = int(sheet.get("repeatHeaderRows") or 0)
+        repeat_ftr = int(sheet.get("repeatFooterRows") or 0)
+        if offset_x_mm == 0.0 and sheet.get("pageSetup"):
+            offset_x_mm = float((sheet.get("pageSetup") or {}).get("offsetXmm") or 0.0)
+            offset_y_mm = float((sheet.get("pageSetup") or {}).get("offsetYmm") or 0.0)
 
         merge_map: dict[tuple[int, int], tuple[int, int]] = {}
         covered: set[tuple[int, int]] = set()
@@ -725,19 +731,26 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
             else:
                 tr_list.append(tr_html)
 
+        foot_trs: list[str] = []
+        if repeat_ftr > 0 and len(tr_list) > repeat_ftr:
+            foot_trs = tr_list[-repeat_ftr:]
+            tr_list = tr_list[:-repeat_ftr]
+
         bg_layer = f'<img src="{bg_url}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:{bg_opacity};pointer-events:none;z-index:0;"/>' if bg_url else ""
         wm_layer = f'<div class="wm">{watermark}</div>' if watermark else ""
         thead_html = f'<thead>{"".join(head_trs)}</thead>' if head_trs else ""
+        tfoot_html = f'<tfoot>{"".join(foot_trs)}</tfoot>' if foot_trs else ""
         tables_html.append(
             f'<section class="sheet">'
             f'{f"<div class=hdr>{header_txt}</div>" if header_txt else ""}'
-            f'<div class="sheet-stage">{bg_layer}{wm_layer}<table><colgroup>{colgroup}</colgroup>{thead_html}<tbody>{"".join(tr_list)}</tbody></table></div>'
+            f'<div class="sheet-stage">{bg_layer}{wm_layer}<table><colgroup>{colgroup}</colgroup>{thead_html}<tbody>{"".join(tr_list)}</tbody>{tfoot_html}</table></div>'
             f'{"".join(extra_charts_html)}'
             f'{f"<div class=ftr>{footer_txt}</div>" if footer_txt else ""}</section>'
         )
 
     custom_font_css, custom_families = build_custom_fonts_css()
     fam_prefix = "".join(f'"{f}", ' for f in custom_families)
+    offset_css = f".sheet-stage {{ transform: translate({offset_x_mm:.2f}mm, {offset_y_mm:.2f}mm); }}" if (offset_x_mm or offset_y_mm) else ""
     doc = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -754,7 +767,7 @@ body {{ font-family: {fam_prefix}"Microsoft YaHei", "Inter", system-ui, sans-ser
 table {{ position: relative; z-index: 1; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }}
 td {{ padding: 4px 8px; vertical-align: middle; overflow: hidden; word-break: break-word; }}
 .sheet {{ margin-bottom: 24px; }}
-@media print {{ body {{ margin: 0; }} }}
+@media print {{ body {{ margin: 0; }} thead {{ display: table-header-group; }} tfoot {{ display: table-footer-group; }} {offset_css} }}
 </style>
 </head>
 <body>{"".join(tables_html)}</body>

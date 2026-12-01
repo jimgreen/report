@@ -42,6 +42,21 @@ docker compose up -d --build
 
 # 运行全量自动化测试
 .\.venv\Scripts\python.exe -m pytest -v
+
+# 按需安装外部数据库/时序/实时驱动
+.\.venv\Scripts\python.exe -m pip install -e ".[pg,mysql,timeseries,nosql]"
+
+# 启动标准 MCP Server（供 Claude Code / Antigravity / Cursor 直连）
+.\.venv\Scripts\python.exe scripts/run_mcp.py
+
+# 校验前端 ES Module 导入闭环并生成生产 GZip 清单
+.\.venv\Scripts\python.exe scripts/build_frontend.py
 ```
+
+## v16.0 企业级增强特性
+- **双引擎元数据存储与分布式调度锁**：默认 SQLite3 WAL 零配置，通过 `REPORT_META_DB_URL` 可选切至 PostgreSQL/MySQL 集群；内置 `scheduler_leases` 分布式租约锁防多副本任务抢跑。
+- **国家标准 OFD 版式导出 & ECharts 所见即所得**：纯 Python 输出符合 GB/T 33190-2016 的 `.ofd`（含电子签章占位），在线导出 DOCX/PDF/OFD 自动附带前端 ECharts 高清渲染图。
+- **安全与统一认证**：API / Webhook SSRF 内网拦截与白名单管理、OIDC / OAuth2 / 企业微信 / 钉钉 / 飞书 SSO 适配器、填报附件上传与省市区三级级联。
+- **26 类数据源 + 标准 MCP Server + 多语言集成套件**：新增 TDengine / InfluxDB / WebSocket / MQTT 接入；内置 HTTP/STDIO 双模 MCP Server；详见 `docs/integrations/`（Java Spring Boot / Node Express / Go Gin / MCP 客户端配置）。
 
 默认访问：`http://127.0.0.1:18085`（默认演示账号：`admin / admin123`、`viewer / viewer123`）。

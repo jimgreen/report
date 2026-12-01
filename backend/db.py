@@ -34,6 +34,117 @@ def get_doc_templates_dir() -> Path:
     return p
 
 
+def get_uploads_dir() -> Path:
+    """获取在线填报附件与图片上传存储目录。"""
+    p = get_data_dir() / "uploads"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def get_meta_db_url() -> str:
+    """获取外部元数据连接 URL（留空或 sqlite:// 默认使用单机零配置 SQLite3）。"""
+    return (os.environ.get("REPORT_META_DB_URL") or "").strip()
+
+
+def get_meta_storage_info() -> dict[str, object]:
+    """返回当前元数据存储引擎状态（供系统诊断与集群巡检展示）。"""
+    url = get_meta_db_url()
+    if url.startswith(("postgresql://", "postgres://")):
+        return {
+            "engine": "postgresql",
+            "cluster_ready": True,
+            "distributed_lease": True,
+            "target": url.split("@")[-1] if "@" in url else "postgresql",
+            "mode": "external-cluster",
+        }
+    if url.startswith(("mysql://", "mysql+pymysql://")):
+        return {
+            "engine": "mysql",
+            "cluster_ready": True,
+            "distributed_lease": True,
+            "target": url.split("@")[-1] if "@" in url else "mysql",
+            "mode": "external-cluster",
+        }
+    meta_p = get_meta_db_path()
+    return {
+        "engine": "sqlite3",
+        "cluster_ready": False,
+        "distributed_lease": True,
+        "journal_mode": "WAL",
+        "target": str(meta_p),
+        "mode": "standalone-zero-config",
+    }
+
+
+class _DictRow(dict):
+    """兼容 sqlite3.Row 的双模行对象（同时支持 row['col'] 与 row[0] 访问）。"""
+
+    def __init__(self, columns: list[str], values: tuple):
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class _MetaCursorProxy:
+    """将 PostgreSQL/MySQL DB-API 游标适配为与 sqlite3.Cursor 一致的接口。"""
+
+    def __init__(self, cur):
+        self._cur = cur
+        self.lastrowid = getattr(cur, "lastrowid", None)
+        self.rowcount = getattr(cur, "rowcount", 0)
+
+    def _wrap(self, row):
+        if row is None:
+            return None
+        cols = [d[0] for d in (self._cur.description or [])]
+        return _DictRow(cols, row)
+
+    def fetchone(self):
+        return self._wrap(self._cur.fetchone())
+
+    def fetchall(self):
+        cols = [d[0] for d in (self._cur.description or [])]
+        return [_DictRow(cols, r) for r in (self._cur.fetchall() or [])]
+
+
+class MetaConnProxy:
+    """外部 PostgreSQL/MySQL 元数据连接适配器（自动翻译 ? -> %s 占位符）。"""
+
+    def __init__(self, raw_conn, dialect: str):
+        self._conn = raw_conn
+        self.dialect = dialect
+
+    def _translate_sql(self, sql: str) -> str:
+        if self.dialect in ("postgresql", "mysql"):
+            return sql.replace("?", "%s")
+        return sql
+
+    def execute(self, sql: str, params=()):
+        cur = self._conn.cursor()
+        cur.execute(self._translate_sql(sql), tuple(params) if params else ())
+        return _MetaCursorProxy(cur)
+
+    def executescript(self, script: str):
+        cur = self._conn.cursor()
+        for stmt in script.split(";"):
+            s = stmt.strip()
+            if s:
+                cur.execute(s)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+
 def get_meta_db_path() -> Path:
     return get_data_dir() / "report.db"
 
@@ -58,6 +169,48 @@ def now_iso() -> str:
 
 @contextmanager
 def get_meta_conn() -> Iterator[sqlite3.Connection]:
+    url = get_meta_db_url()
+    if url.startswith(("postgresql://", "postgres://")):
+        try:
+            import psycopg  # type: ignore
+            raw_conn = psycopg.connect(url)
+        except ImportError:
+            import psycopg2  # type: ignore
+            raw_conn = psycopg2.connect(url)
+        proxy = MetaConnProxy(raw_conn, "postgresql")
+        try:
+            yield proxy  # type: ignore[misc]
+            proxy.commit()
+        except Exception:
+            proxy.rollback()
+            raise
+        finally:
+            proxy.close()
+        return
+    if url.startswith(("mysql://", "mysql+pymysql://")):
+        from urllib.parse import urlparse
+        import pymysql  # type: ignore
+
+        pu = urlparse(url.replace("mysql+pymysql://", "mysql://", 1))
+        raw_conn = pymysql.connect(
+            host=pu.hostname or "127.0.0.1",
+            port=pu.port or 3306,
+            user=pu.username or "root",
+            password=pu.password or "",
+            database=(pu.path or "").lstrip("/"),
+            charset="utf8mb4",
+        )
+        proxy = MetaConnProxy(raw_conn, "mysql")
+        try:
+            yield proxy  # type: ignore[misc]
+            proxy.commit()
+        except Exception:
+            proxy.rollback()
+            raise
+        finally:
+            proxy.close()
+        return
+
     conn = sqlite3.connect(str(get_meta_db_path()), timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
@@ -358,6 +511,33 @@ def init_meta_db() -> None:
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS scheduler_leases (
+                job_key TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sso_providers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider_type TEXT NOT NULL,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS upload_files (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                storage_path TEXT NOT NULL,
+                uploader TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
             );
             """
         )

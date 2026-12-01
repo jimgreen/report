@@ -16,3 +16,33 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
+mysql = [
+    "pymysql>=1.1.0",
+]
+pg = [
+    "psycopg[binary]>=3.1.0",
+]
+domestic = [
+    "dmPython>=2.5.0",
+    "psycopg2-binary>=2.9.9",
+]
+timeseries = [
+    "taospy>=2.7.0",
+    "influxdb-client>=1.40.0",
+    "paho-mqtt>=2.0.0",
+    "websockets>=12.0",
+]
+nosql = [
+    "pymongo>=4.6.0",
+    "redis>=5.0.0",
+    "duckdb>=1.0.0",
+]
+all = [
+    "pymysql>=1.1.0",
+    "psycopg[binary]>=3.1.0",
+    "pymongo>=4.6.0",
+    "redis>=5.0.0",
+    "duckdb>=1.0.0",
+    "paho-mqtt>=2.0.0",
+    "websockets>=12.0",
+]

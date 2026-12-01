@@ -448,6 +448,46 @@ DATASOURCE_REGISTRY: list[dict[str, Any]] = [
         "builtin": True,
         "query_kind": "excel",
     },
+    {
+        "type": "tdengine",
+        "label": "TDengine 时序库",
+        "group": "timeseries",
+        "protocol": "tdengine",
+        "compat_modes": [],
+        "default_port": 6041,
+        "builtin": True,
+        "query_kind": "timeseries",
+    },
+    {
+        "type": "influxdb",
+        "label": "InfluxDB v2 时序库",
+        "group": "timeseries",
+        "protocol": "influxdb",
+        "compat_modes": [],
+        "default_port": 8086,
+        "builtin": True,
+        "query_kind": "timeseries",
+    },
+    {
+        "type": "websocket",
+        "label": "WebSocket 实时流",
+        "group": "realtime",
+        "protocol": "websocket",
+        "compat_modes": [],
+        "default_port": 80,
+        "builtin": True,
+        "query_kind": "realtime",
+    },
+    {
+        "type": "mqtt",
+        "label": "MQTT 物联网主题",
+        "group": "realtime",
+        "protocol": "mqtt",
+        "compat_modes": [],
+        "default_port": 1883,
+        "builtin": False,
+        "query_kind": "realtime",
+    },
 ]
 
 DATASOURCE_META_MAP: dict[str, dict[str, Any]] = {item["type"]: item for item in DATASOURCE_REGISTRY}
@@ -462,6 +502,122 @@ REDIS_READONLY_COMMANDS: set[str] = {
     "LRANGE", "LLEN", "SMEMBERS", "SCARD", "ZRANGE", "ZREVRANGE", "ZCARD",
     "TYPE", "TTL", "DBSIZE", "INFO",
 }
+
+_SSRF_SETTING_KEY = "security.ssrf_policy"
+
+
+def get_ssrf_policy() -> dict[str, Any]:
+    """读取 API 数据集与 Webhook 的 SSRF 防护策略（支持环境变量 REPORT_API_IP_WHITELIST 与持久化配置）。"""
+    env_wl = [x.strip() for x in (os.environ.get("REPORT_API_IP_WHITELIST") or "").split(",") if x.strip()]
+    env_force = (os.environ.get("REPORT_SSRF_PROTECT") or "").strip().lower()
+    mode = (os.environ.get("REPORT_MODE") or "dev").strip().lower()
+    default_enabled = True if (env_force in ("1", "true", "on") or mode == "prod") else False
+    policy: dict[str, Any] = {
+        "enabled": default_enabled,
+        "block_private": True,
+        "whitelist": list(env_wl),
+    }
+    try:
+        with get_meta_conn() as conn:
+            row = conn.execute("SELECT value_json FROM system_settings WHERE key = ?", (_SSRF_SETTING_KEY,)).fetchone()
+        if row and row["value_json"]:
+            saved = json.loads(row["value_json"])
+            if isinstance(saved, dict):
+                if "enabled" in saved:
+                    policy["enabled"] = bool(saved["enabled"])
+                if "block_private" in saved:
+                    policy["block_private"] = bool(saved["block_private"])
+                if isinstance(saved.get("whitelist"), list):
+                    merged = []
+                    for item in list(saved["whitelist"]) + env_wl:
+                        s = str(item or "").strip()
+                        if s and s not in merged:
+                            merged.append(s)
+                    policy["whitelist"] = merged
+    except Exception:
+        pass
+    return policy
+
+
+def save_ssrf_policy(policy: dict[str, Any]) -> dict[str, Any]:
+    """持久化保存 SSRF 防护开关与受信内网 IP/CIDR/域名白名单。"""
+    wl = [str(x).strip() for x in (policy.get("whitelist") or []) if str(x).strip()]
+    data = {
+        "enabled": bool(policy.get("enabled", True)),
+        "block_private": bool(policy.get("block_private", True)),
+        "whitelist": wl,
+    }
+    with get_meta_conn() as conn:
+        conn.execute(
+            "INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            (_SSRF_SETTING_KEY, json.dumps(data, ensure_ascii=False), now_iso()),
+        )
+    return get_ssrf_policy()
+
+
+def _host_in_whitelist(host: str, ip_objs: list[Any], whitelist: list[str]) -> bool:
+    import ipaddress
+
+    h_low = (host or "").strip().lower()
+    for entry in whitelist:
+        e = entry.strip().lower()
+        if not e:
+            continue
+        if e == "*" or e == h_low or (e.startswith("*.") and h_low.endswith(e[1:])):
+            return True
+        try:
+            net = ipaddress.ip_network(e, strict=False)
+            for ip_o in ip_objs:
+                if ip_o in net:
+                    return True
+        except ValueError:
+            pass
+    return False
+
+
+def validate_api_url_ssrf(url: str, *, force_check: bool = False) -> None:
+    """校验外部 API / Webhook URL 是否触犯 SSRF 内网访问策略。"""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    u = (url or "").strip()
+    parsed = urlparse(u)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("仅允许 http:// 或 https:// 协议访问")
+    host = (parsed.hostname or "").strip()
+    if not host:
+        raise ValueError("目标主机地址不能为空")
+
+    policy = get_ssrf_policy()
+    if not force_check and not policy.get("enabled"):
+        return
+
+    ip_objs: list[Any] = []
+    try:
+        ip_objs.append(ipaddress.ip_address(host))
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+            for info in infos:
+                addr = info[4][0]
+                try:
+                    ip_objs.append(ipaddress.ip_address(addr))
+                except ValueError:
+                    pass
+        except OSError:
+            pass
+
+    if _host_in_whitelist(host, ip_objs, policy.get("whitelist") or []):
+        return
+
+    if policy.get("block_private", True):
+        if host.lower() in ("localhost", "ip6-localhost"):
+            raise ValueError(f"SSRF 防护拦截：禁止访问本地回环地址 ({host})，如需放行请加入白名单")
+        for ip_o in ip_objs:
+            if ip_o.is_private or ip_o.is_loopback or ip_o.is_link_local or ip_o.is_reserved or ip_o.is_multicast:
+                raise ValueError(f"SSRF 防护拦截：禁止访问内网或保留地址 ({host} -> {ip_o})，如需放行请加入白名单")
 
 
 def _find_installed_driver(protocol: str) -> str | None:
@@ -1386,12 +1542,48 @@ def test_datasource_connection(ds_type: str, config: dict[str, Any]) -> dict[str
         url = (config.get("url") or "").strip()
         if not url:
             return {"ok": False, "message": "API 地址不能为空"}
+        validate_api_url_ssrf(url)
         method = (config.get("method") or "GET").upper()
         headers = config.get("headers") if isinstance(config.get("headers"), dict) else {}
         with httpx.Client(timeout=8.0) as client:
             resp = client.request(method, url, headers=headers)
             resp.raise_for_status()
             return {"ok": True, "message": f"HTTP {resp.status_code} 连接正常"}
+
+    if ds_type == "tdengine":
+        host = (config.get("host") or "127.0.0.1").strip()
+        port = int(config.get("port") or 6041)
+        db_name = (config.get("database") or "").strip()
+        url = f"http://{host}:{port}/rest/sql/{db_name}" if db_name else f"http://{host}:{port}/rest/sql"
+        validate_api_url_ssrf(url)
+        auth = (str(config.get("user") or "root"), str(config.get("password") or "taosdata"))
+        with httpx.Client(timeout=8.0) as client:
+            resp = client.post(url, content="SELECT SERVER_VERSION()", auth=auth)
+            resp.raise_for_status()
+            return {"ok": True, "message": f"TDengine REST 连接成功 (HTTP {resp.status_code})"}
+
+    if ds_type == "influxdb":
+        url = (config.get("url") or f"http://{config.get('host', '127.0.0.1')}:{int(config.get('port') or 8086)}").rstrip("/")
+        validate_api_url_ssrf(url)
+        headers = {}
+        if config.get("token"):
+            headers["Authorization"] = f"Token {config['token']}"
+        with httpx.Client(timeout=8.0) as client:
+            resp = client.get(f"{url}/health", headers=headers)
+            resp.raise_for_status()
+            return {"ok": True, "message": f"InfluxDB v2 连接成功 (HTTP {resp.status_code})"}
+
+    if ds_type == "websocket":
+        url = (config.get("url") or "").strip()
+        if not url.startswith(("ws://", "wss://")):
+            return {"ok": False, "message": "WebSocket 地址必须以 ws:// 或 wss:// 开头"}
+        return {"ok": True, "message": f"WebSocket 实时流地址校验通过 ({url})"}
+
+    if ds_type == "mqtt":
+        host = (config.get("host") or "").strip()
+        if not host:
+            return {"ok": False, "message": "MQTT Broker 主机地址不能为空"}
+        return {"ok": True, "message": f"MQTT Broker 配置有效 ({host}:{int(config.get('port') or 1883)})"}
 
     if ds_type == "json":
         raw = config.get("data", [])

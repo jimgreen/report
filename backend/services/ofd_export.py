@@ -1,0 +1,436 @@
+"""纯 Python 零依赖国家标准 OFD（GB/T 33190-2016）版式文档导出引擎。
+
+支持：
+- 文档设计器（自由块 + 图表 + 动态表 + KPI + 签字栏）一键导出标准 .ofd；
+- 表单设计器（多 Sheet 表格 + 套打偏移）一键导出标准 .ofd；
+- 优先嵌入前端传入的高清 ECharts PNG（chart_images），后台无前端时回退原生矢量 PNG；
+- 可选电子签章占位区元数据（Doc_0/Signs/Signatures.xml），满足信创公文归档与验签扩展需求。
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import re
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from typing import Any
+from xml.sax.saxutils import escape as xml_escape
+
+from backend.services.document_export import _resolve_paper_mm, render_chart_png
+
+OFD_NS = "http://www.ofdspec.org/2016"
+
+
+def _decode_data_url_png(data_url: str) -> bytes | None:
+    """将 data:image/png;base64,... 解码为原始 PNG 字节。"""
+    if not data_url or not isinstance(data_url, str):
+        return None
+    s = data_url.strip()
+    if "," in s and s.lower().startswith("data:image/"):
+        s = s.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(s, validate=False)
+        return raw if len(raw) > 24 else None
+    except Exception:
+        return None
+
+
+def _strip_html(text: str) -> str:
+    """去除内联 HTML 标签并规整空白。"""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<[^>]+>", "", str(text))
+    cleaned = cleaned.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _wrap_lines(text: str, max_chars: int = 44) -> list[str]:
+    """按近似汉字宽度折行，确保文本不超出 OFD 版心。"""
+    if not text:
+        return []
+    out: list[str] = []
+    for para in str(text).splitlines():
+        cur = ""
+        width = 0.0
+        for ch in para:
+            w = 1.0 if ord(ch) > 127 else 0.55
+            if width + w > max_chars and cur:
+                out.append(cur)
+                cur = ch
+                width = w
+            else:
+                cur += ch
+                width += w
+        if cur:
+            out.append(cur)
+    return out
+
+
+def _build_ofd_zip(
+    title: str,
+    paper_w_mm: float,
+    paper_h_mm: float,
+    pages_xml: list[str],
+    image_resources: list[tuple[int, str, bytes]],
+    *,
+    seal_box: dict[str, Any] | None = None,
+) -> bytes:
+    """将页面 XML 与图片资源打包为符合 GB/T 33190-2016 的标准 OFD ZIP 字节流。"""
+    doc_id = uuid.uuid4().hex
+    now_str = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d")
+
+    ofd_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<ofd:OFD xmlns:ofd="{OFD_NS}" DocType="OFD" Version="1.1">\n'
+        "  <ofd:DocBody>\n"
+        "    <ofd:DocInfo>\n"
+        f"      <ofd:DocID>{doc_id}</ofd:DocID>\n"
+        f"      <ofd:Title>{xml_escape(title or 'Report')}</ofd:Title>\n"
+        "      <ofd:Author>Report</ofd:Author>\n"
+        "      <ofd:Creator>Report OFD Engine v16.0</ofd:Creator>\n"
+        f"      <ofd:CreationDate>{now_str}</ofd:CreationDate>\n"
+        "    </ofd:DocInfo>\n"
+        "    <ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>\n"
+        + ("    <ofd:Signatures>Doc_0/Signs/Signatures.xml</ofd:Signatures>\n" if seal_box else "")
+        + "  </ofd:DocBody>\n"
+        "</ofd:OFD>\n"
+    )
+
+    page_refs = "\n".join(
+        f'    <ofd:Page ID="{idx + 1}" BaseLoc="Pages/Page_{idx}/Content.xml"/>'
+        for idx in range(len(pages_xml))
+    )
+    max_unit_id = 1000 + len(pages_xml) * 200 + len(image_resources) * 10
+
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<ofd:Document xmlns:ofd="{OFD_NS}">\n'
+        "  <ofd:CommonData>\n"
+        f"    <ofd:MaxUnitID>{max_unit_id}</ofd:MaxUnitID>\n"
+        "    <ofd:PageArea>\n"
+        f"      <ofd:PhysicalBox>0 0 {paper_w_mm:.2f} {paper_h_mm:.2f}</ofd:PhysicalBox>\n"
+        "    </ofd:PageArea>\n"
+        "    <ofd:PublicRes>PublicRes.xml</ofd:PublicRes>\n"
+        "    <ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>\n"
+        "  </ofd:CommonData>\n"
+        "  <ofd:Pages>\n"
+        f"{page_refs}\n"
+        "  </ofd:Pages>\n"
+        "</ofd:Document>\n"
+    )
+
+    public_res_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<ofd:Res xmlns:ofd="{OFD_NS}" BaseLoc="Res">\n'
+        "  <ofd:Fonts>\n"
+        '    <ofd:Font ID="1" FontName="SimSun" FamilyName="SimSun"/>\n'
+        '    <ofd:Font ID="2" FontName="SimHei" FamilyName="SimHei" Bold="true"/>\n'
+        "  </ofd:Fonts>\n"
+        "</ofd:Res>\n"
+    )
+
+    media_items = "\n".join(
+        f'    <ofd:MultiMedia ID="{res_id}" Type="Image" Format="PNG"><ofd:MediaFile>{fname}</ofd:MediaFile></ofd:MultiMedia>'
+        for res_id, fname, _ in image_resources
+    )
+    doc_res_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<ofd:Res xmlns:ofd="{OFD_NS}" BaseLoc="Res">\n'
+        "  <ofd:MultiMedias>\n"
+        f"{media_items}\n"
+        "  </ofd:MultiMedias>\n"
+        "</ofd:Res>\n"
+    )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("OFD.xml", ofd_xml.encode("utf-8"))
+        zf.writestr("Doc_0/Document.xml", document_xml.encode("utf-8"))
+        zf.writestr("Doc_0/PublicRes.xml", public_res_xml.encode("utf-8"))
+        zf.writestr("Doc_0/DocumentRes.xml", doc_res_xml.encode("utf-8"))
+        for idx, pxml in enumerate(pages_xml):
+            zf.writestr(f"Doc_0/Pages/Page_{idx}/Content.xml", pxml.encode("utf-8"))
+        for _, fname, raw in image_resources:
+            zf.writestr(f"Doc_0/Res/{fname}", raw)
+        if seal_box:
+            signer = xml_escape(str(seal_box.get("signer") or "待签章单位"))
+            reason = xml_escape(str(seal_box.get("reason") or "电子公文签章占位"))
+            signs_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                f'<ofd:Signatures xmlns:ofd="{OFD_NS}">\n'
+                "  <ofd:MaxSignId>1</ofd:MaxSignId>\n"
+                '  <ofd:Signature ID="1" Type="Seal" BaseLoc="Sign_0/Signature.xml"/>\n'
+                "</ofd:Signatures>\n"
+            )
+            sign_detail = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                f'<ofd:Signature xmlns:ofd="{OFD_NS}">\n'
+                "  <ofd:SignedInfo>\n"
+                f'    <ofd:Provider ProviderName="{signer}" Version="1.0" Company="Report"/>\n'
+                f"    <ofd:SignatureMethod>SM2-Placeholder</ofd:SignatureMethod>\n"
+                f"    <ofd:SignatureDateTime>{now_str}</ofd:SignatureDateTime>\n"
+                f"    <ofd:References CheckMethod=\"SM3\"><ofd:Reference FileRef=\"/Doc_0/Document.xml\"><ofd:CheckValue>PLACEHOLDER:{reason}</ofd:CheckValue></ofd:Reference></ofd:References>\n"
+                "  </ofd:SignedInfo>\n"
+                "</ofd:Signature>\n"
+            )
+            zf.writestr("Doc_0/Signs/Signatures.xml", signs_xml.encode("utf-8"))
+            zf.writestr("Doc_0/Signs/Sign_0/Signature.xml", sign_detail.encode("utf-8"))
+
+    return buf.getvalue()
+
+
+class _OfdPageBuilder:
+    """面向文档与报表的 OFD 流式分页内容构建器（单位：毫米 mm）。"""
+
+    def __init__(self, width_mm: float, height_mm: float, margin_mm: float = 16.0, offset_x: float = 0.0, offset_y: float = 0.0):
+        self.w = width_mm
+        self.h = height_mm
+        self.mx = margin_mm + offset_x
+        self.my = margin_mm + offset_y
+        self.content_w = max(40.0, width_mm - margin_mm * 2)
+        self.y = self.my
+        self.obj_id = 10
+        self.res_id = 500
+        self.pages_objs: list[list[str]] = [[]]
+        self.images: list[tuple[int, str, bytes]] = []
+
+    def _next_id(self) -> int:
+        self.obj_id += 1
+        return self.obj_id
+
+    def new_page(self) -> None:
+        if self.pages_objs[-1]:
+            self.pages_objs.append([])
+        self.y = self.my
+
+    def _ensure_space(self, needed_mm: float) -> None:
+        if self.y + needed_mm > self.h - 14.0:
+            self.new_page()
+
+    def add_text(self, text: str, *, size_mm: float = 3.6, bold: bool = False, indent_mm: float = 0.0, color: str = "24 34 48") -> None:
+        clean = _strip_html(text)
+        if not clean:
+            return
+        max_chars = max(14, int((self.content_w - indent_mm) / max(size_mm * 0.92, 2.2)))
+        lines = _wrap_lines(clean, max_chars=max_chars)
+        font_id = 2 if bold else 1
+        line_h = size_mm * 1.55
+        for ln in lines:
+            self._ensure_space(line_h)
+            oid = self._next_id()
+            x = self.mx + indent_mm
+            bw = max(10.0, self.content_w - indent_mm)
+            bh = line_h
+            self.pages_objs[-1].append(
+                f'      <ofd:TextObject ID="{oid}" Boundary="{x:.2f} {self.y:.2f} {bw:.2f} {bh:.2f}" Font="{font_id}" Size="{size_mm:.2f}">\n'
+                f'        <ofd:FillColor Value="{color}"/>\n'
+                f'        <ofd:TextCode X="0" Y="{size_mm:.2f}">{xml_escape(ln)}</ofd:TextCode>\n'
+                "      </ofd:TextObject>"
+            )
+            self.y += line_h
+        self.y += 1.2
+
+    def add_table(self, headers: list[str], rows: list[list[str]], max_rows: int = 120) -> None:
+        if not headers and not rows:
+            return
+        ncols = max(len(headers), max((len(r) for r in rows), default=1))
+        col_w = self.content_w / max(1, ncols)
+        row_h = 6.5
+
+        def _draw_row(vals: list[str], is_hdr: bool = False) -> None:
+            self._ensure_space(row_h)
+            for ci in range(ncols):
+                txt = _strip_html(vals[ci]) if ci < len(vals) else ""
+                if len(txt) > 22:
+                    txt = txt[:21] + "…"
+                oid_box = self._next_id()
+                x = self.mx + ci * col_w
+                # 单元格边框
+                self.pages_objs[-1].append(
+                    f'      <ofd:PathObject ID="{oid_box}" Boundary="{x:.2f} {self.y:.2f} {col_w:.2f} {row_h:.2f}" LineWidth="0.2" Stroke="true" Fill="{"true" if is_hdr else "false"}">\n'
+                    '        <ofd:StrokeColor Value="190 200 212"/>\n'
+                    + ('        <ofd:FillColor Value="238 244 252"/>\n' if is_hdr else "")
+                    + f'        <ofd:AbbreviatedData>M 0 0 L {col_w:.2f} 0 L {col_w:.2f} {row_h:.2f} L 0 {row_h:.2f} C</ofd:AbbreviatedData>\n'
+                    "      </ofd:PathObject>"
+                )
+                if txt:
+                    oid_t = self._next_id()
+                    self.pages_objs[-1].append(
+                        f'      <ofd:TextObject ID="{oid_t}" Boundary="{x + 1.2:.2f} {self.y + 1.2:.2f} {max(2.0, col_w - 2.4):.2f} {row_h - 1.5:.2f}" Font="{2 if is_hdr else 1}" Size="2.80">\n'
+                        '        <ofd:FillColor Value="24 34 48"/>\n'
+                        f'        <ofd:TextCode X="0" Y="3.00">{xml_escape(txt)}</ofd:TextCode>\n'
+                        "      </ofd:TextObject>"
+                    )
+            self.y += row_h
+
+        if headers:
+            _draw_row(headers, is_hdr=True)
+        for r in rows[:max_rows]:
+            _draw_row([str(c) for c in r], is_hdr=False)
+        self.y += 2.5
+
+    def add_image(self, png_bytes: bytes, caption: str = "", height_mm: float = 58.0) -> None:
+        if not png_bytes:
+            return
+        self._ensure_space(height_mm + 6.0)
+        self.res_id += 1
+        rid = self.res_id
+        fname = f"img_{rid}.png"
+        self.images.append((rid, fname, png_bytes))
+        oid = self._next_id()
+        w = self.content_w
+        h = height_mm
+        self.pages_objs[-1].append(
+            f'      <ofd:ImageObject ID="{oid}" Boundary="{self.mx:.2f} {self.y:.2f} {w:.2f} {h:.2f}" ResourceID="{rid}" CTM="{w:.2f} 0 0 {h:.2f} 0 0"/>'
+        )
+        self.y += h + 1.5
+        if caption:
+            self.add_text(caption, size_mm=2.9, color="90 104 122")
+
+    def build_pages_xml(self) -> list[str]:
+        out: list[str] = []
+        for idx, objs in enumerate(self.pages_objs):
+            body = "\n".join(objs)
+            pxml = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                f'<ofd:Page xmlns:ofd="{OFD_NS}">\n'
+                "  <ofd:Area>\n"
+                f"    <ofd:PhysicalBox>0 0 {self.w:.2f} {self.h:.2f}</ofd:PhysicalBox>\n"
+                "  </ofd:Area>\n"
+                "  <ofd:Content>\n"
+                f'    <ofd:Layer ID="{idx + 100}">\n'
+                f"{body}\n"
+                "    </ofd:Layer>\n"
+                "  </ofd:Content>\n"
+                "</ofd:Page>\n"
+            )
+            out.append(pxml)
+        return out
+
+
+def export_document_to_ofd(
+    doc_config: dict[str, Any],
+    rendered: dict[str, Any],
+    title: str = "Report",
+    chart_images: dict[str, str] | None = None,
+    seal_box: dict[str, Any] | None = None,
+) -> bytes:
+    """将动态文档导出为国家标准 OFD（GB/T 33190-2016）版式文件字节流。"""
+    page_cfg = rendered.get("page") or doc_config.get("page") or {}
+    pw, ph = _resolve_paper_mm(page_cfg)
+    pb = _OfdPageBuilder(pw, ph)
+    chart_map = chart_images or {}
+
+    blocks = rendered.get("blocks") or []
+    if not blocks:
+        pb.add_text(title or "Report", size_mm=5.6, bold=True)
+    for idx, b in enumerate(blocks):
+        bt = b.get("type") or "paragraph"
+        if bt == "pagebreak":
+            pb.new_page()
+            continue
+        if bt == "heading":
+            lvl = int(b.get("level") or 2)
+            sz = 6.2 if lvl == 1 else (4.6 if lvl == 2 else 3.9)
+            pb.add_text(b.get("text") or "", size_mm=sz, bold=True, color="15 44 92")
+        elif bt in ("paragraph", "callout", "ai_insight"):
+            pb.add_text(b.get("text") or b.get("content") or "", size_mm=3.5)
+        elif bt == "kpi":
+            items = b.get("items") or []
+            if items:
+                hdrs = [str(it.get("label") or "") for it in items]
+                vals = [f"{it.get('value', '')}{it.get('unit', '')}" for it in items]
+                pb.add_table(hdrs, [vals])
+        elif bt == "table":
+            cols = [str(c.get("label") or c.get("field") or c) if isinstance(c, dict) else str(c) for c in (b.get("columns") or [])]
+            rows = b.get("rows") or []
+            norm_rows: list[list[str]] = []
+            for r in rows:
+                if isinstance(r, dict):
+                    norm_rows.append([str(r.get(c.get("field") if isinstance(c, dict) else c, "")) for c in (b.get("columns") or [])])
+                elif isinstance(r, (list, tuple)):
+                    norm_rows.append([str(x) for x in r])
+            if b.get("title"):
+                pb.add_text(str(b.get("title")), size_mm=3.6, bold=True)
+            pb.add_table(cols, norm_rows)
+        elif bt == "chart":
+            ctitle = str(b.get("title") or "")
+            raw_override = chart_map.get(str(idx)) or chart_map.get(b.get("id") or "") or chart_map.get(ctitle)
+            png_raw = _decode_data_url_png(raw_override) if raw_override else None
+            if not png_raw:
+                try:
+                    png_raw = render_chart_png(b, width=680, height=300)
+                except Exception:
+                    png_raw = None
+            if png_raw:
+                pb.add_image(png_raw, caption=ctitle, height_mm=56.0)
+            elif ctitle:
+                pb.add_text(f"[图表] {ctitle}", size_mm=3.4, bold=True)
+        elif bt == "signature":
+            pb.add_text(f"签字栏：{b.get('leftLabel', '制表人')} ________    {b.get('rightLabel', '审核人')} ________", size_mm=3.3)
+
+    return _build_ofd_zip(
+        title=title or rendered.get("title") or "Report",
+        paper_w_mm=pw,
+        paper_h_mm=ph,
+        pages_xml=pb.build_pages_xml(),
+        image_resources=pb.images,
+        seal_box=seal_box,
+    )
+
+
+def export_report_to_ofd(
+    rendered: dict[str, Any],
+    title: str = "Report",
+    chart_images: dict[str, str] | None = None,
+    seal_box: dict[str, Any] | None = None,
+) -> bytes:
+    """将统计表单渲染结果导出为国家标准 OFD 版式文件字节流。"""
+    sheets = rendered.get("sheets") or []
+    ps = (sheets[0].get("pageSetup") if sheets else None) or {}
+    orient = str(ps.get("orientation") or "portrait").lower()
+    pw, ph = (297.0, 210.0) if orient == "landscape" else (210.0, 297.0)
+    off_x = float(ps.get("offsetXmm") or 0.0)
+    off_y = float(ps.get("offsetYmm") or 0.0)
+    pb = _OfdPageBuilder(pw, ph, offset_x=off_x, offset_y=off_y)
+    pb.add_text(title or "Report", size_mm=5.2, bold=True, color="15 44 92")
+
+    for s_idx, sheet in enumerate(sheets):
+        if s_idx > 0:
+            pb.new_page()
+        sname = sheet.get("name") or f"Sheet{s_idx + 1}"
+        if len(sheets) > 1:
+            pb.add_text(sname, size_mm=4.0, bold=True)
+        rows_n = min(int(sheet.get("rows") or 0), 150)
+        cols_n = min(int(sheet.get("cols") or 0), 16)
+        cells = sheet.get("cells") or {}
+        grid_rows: list[list[str]] = []
+        for r in range(rows_n):
+            row_vals = []
+            non_empty = False
+            for c in range(cols_n):
+                cd = cells.get(f"{r},{c}")
+                val = str(cd.get("display", "")) if isinstance(cd, dict) else ("" if cd is None else str(cd))
+                if val.strip():
+                    non_empty = True
+                row_vals.append(val)
+            if non_empty:
+                grid_rows.append(row_vals)
+        if grid_rows:
+            pb.add_table(grid_rows[0], grid_rows[1:])
+
+    for cid, data_url in (chart_images or {}).items():
+        raw = _decode_data_url_png(data_url)
+        if raw:
+            pb.add_image(raw, caption=f"图表 {cid}", height_mm=54.0)
+
+    return _build_ofd_zip(
+        title=title or "Report",
+        paper_w_mm=pw,
+        paper_h_mm=ph,
+        pages_xml=pb.build_pages_xml(),
+        image_resources=pb.images,
+        seal_box=seal_box,
+    )

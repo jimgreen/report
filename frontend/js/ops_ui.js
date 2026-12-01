@@ -7,6 +7,7 @@
  */
 
 import { api, showToast } from "./api.js";
+import { renderEnterpriseOpsPanels } from "./enterprise_ui.js";
 import { t } from "./i18n.js";
 
 export class OpsUI {
@@ -412,6 +413,7 @@ export class OpsUI {
         });
       });
     });
+    renderEnterpriseOpsPanels(root, this.ctx);
 
     root.querySelectorAll("[data-jrun]").forEach((btn) => {
       btn.addEventListener("click", async () => {

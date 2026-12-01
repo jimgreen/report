@@ -12,6 +12,7 @@ import { SheetDesigner } from "./designer_sheet.js";
 import { applyI18nDOM, getLang, setLang, t } from "./i18n.js";
 import { OpsUI } from "./ops_ui.js";
 import { PreviewUI } from "./preview_ui.js";
+import { openVersionDiffModal } from "./version_diff_ui.js";
 
 const state = {
   activeView: "workspace",
@@ -270,22 +271,12 @@ async function openVersionsModal(targetType, targetId, onRestored) {
     document.getElementById("mdlCancel").addEventListener("click", closeModal);
     document.querySelectorAll("[data-vdiff]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        try {
-          const detail = await api.getVersionDetail(Number(btn.dataset.vdiff));
-          const curCfg = targetType === "report"
-            ? sheetDesigner.report?.config
-            : targetType === "dashboard"
-            ? screenDesigner.dashboard?.config
-            : docDesigner.config;
-          openModal(
-            `版本差异对比 (v${detail.version_no})`,
-            buildVersionDiffHtml(targetType, detail, curCfg),
-            `<button class="btn" id="mdlDiffBack">返回版本列表</button><button class="btn btn-primary" id="mdlCancel">${t("act.cancel")}</button>`,
-            { wide: true }
-          );
-          document.getElementById("mdlCancel")?.addEventListener("click", closeModal);
-          document.getElementById("mdlDiffBack")?.addEventListener("click", () => openVersionsModal(targetType, targetId, onRestored));
-        } catch (err) { showToast(err.message, "danger"); }
+        await openVersionDiffModal(
+          { openModal, closeModal },
+          targetType,
+          Number(btn.dataset.vdiff),
+          null
+        );
       });
     });
     document.querySelectorAll("[data-vrest]").forEach((btn) => {

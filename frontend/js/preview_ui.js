@@ -5,6 +5,8 @@
  */
 
 import { api, showToast } from "./api.js";
+import { captureChartImagesFromDom, openPrintCalibrationModal } from "./enterprise_ui.js";
+import { shouldUseVirtualTable, mountVirtualTable } from "./virtual_table.js";
 import { evaluateWidgetAlerts, exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
 import { t } from "./i18n.js";
 
@@ -545,11 +547,13 @@ export class PreviewUI {
       <button class="btn" id="btnExpXlsx">${t("act.exportXlsx")}</button>
       <button class="btn" id="btnExpXlsxFast">${t("act.exportXlsxFast")}</button>
       <button class="btn" id="btnExpPdf">PDF</button>
+      <button class="btn" id="btnExpOfd" title="导出国家标准 OFD 版式文件">OFD</button>
       <button class="btn" id="btnExpDocx">Word</button>
       <button class="btn" id="btnExpCsv">${t("act.exportCsv")}</button>
       <button class="btn" id="btnExpHtml">${t("act.exportHtml")}</button>
       <button class="btn" id="btnExpRptPng">PNG</button>
       <button class="btn" id="btnBatchSplitExport" title="按参数字段值列表批量拆分导出 ZIP">批量拆出ZIP</button>
+      <button class="btn" id="btnPrintCalibrate" title="毫米级套打偏移与跨页重复表头校准">毫米校准</button>
       ${!isShare ? `<button class="btn" id="btnPrevShare">${t("act.share")}</button>` : ""}
       <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
       <button class="btn btn-primary" id="btnPrintReport">${t("act.print")}</button>
@@ -561,9 +565,12 @@ export class PreviewUI {
       try {
         showToast(t("msg.exported"), "ok");
         const baseName = (r.report && r.report.name) || "report";
+        const chart_images = ["pdf", "docx", "ofd"].includes(fmt)
+          ? captureChartImagesFromDom(document.getElementById("previewContainer") || document)
+          : undefined;
         await api.downloadReportExport(
           this.targetId,
-          { format: fmt, params: this.runtimeParams, config: this.draftConfig, sheet_index: this.activeSheetIdx },
+          { format: fmt, params: this.runtimeParams, config: this.draftConfig, sheet_index: this.activeSheetIdx, chart_images },
           `${baseName}.${ext}`
         );
       } catch (err) { showToast(err.message, "danger"); }
@@ -587,7 +594,26 @@ export class PreviewUI {
     document.getElementById("btnExpXlsx").addEventListener("click", () => doExport("xlsx", "xlsx"));
     document.getElementById("btnExpXlsxFast").addEventListener("click", () => doExport("xlsx_fast", "xlsx"));
     document.getElementById("btnExpPdf").addEventListener("click", () => doExport("pdf", "pdf"));
+    document.getElementById("btnExpOfd")?.addEventListener("click", () => doExport("ofd", "ofd"));
     document.getElementById("btnExpDocx").addEventListener("click", () => doExport("docx", "docx"));
+    document.getElementById("btnPrintCalibrate")?.addEventListener("click", () => {
+      const curSetup = {
+        ...(r.printConfig || {}),
+        repeatHeaderRows: sheet.repeatHeaderRows || 0,
+        repeatFooterRows: sheet.repeatFooterRows || 0,
+        pageBreakRows: sheet.pageBreakRows || [],
+      };
+      openPrintCalibrationModal(this.ctx, curSetup, (next) => {
+        if (!this.draftConfig) this.draftConfig = JSON.parse(JSON.stringify(r.report?.config || {}));
+        this.draftConfig.printConfig = { ...(this.draftConfig.printConfig || {}), offsetXmm: next.offsetXmm, offsetYmm: next.offsetYmm };
+        const s0 = (this.draftConfig.sheets || [])[this.activeSheetIdx];
+        if (s0) {
+          s0.repeatHeaderRows = next.repeatHeaderRows;
+          s0.repeatFooterRows = next.repeatFooterRows;
+          s0.pageBreakRows = next.pageBreakRows;
+        }
+      });
+    });
     document.getElementById("btnExpCsv").addEventListener("click", () => doExport("csv", "csv"));
     document.getElementById("btnExpHtml").addEventListener("click", () => doExport("html", "html"));
     document.getElementById("btnExpRptPng").addEventListener("click", () => {
@@ -1464,6 +1490,7 @@ export class PreviewUI {
       <button class="btn" id="btnExpWps">WPS</button>
       <button class="btn" id="btnExpDoc">DOC</button>
       <button class="btn" id="btnExpPdf">PDF</button>
+      <button class="btn" id="btnExpDocOfd" title="导出国家标准 OFD 版式文件">OFD</button>
       <button class="btn" id="btnExpDocHtml">HTML</button>
       <button class="btn" id="btnBatchSplitExport" title="按参数字段值列表批量拆分导出 ZIP">批量拆出ZIP</button>
       ${!isShare ? `<button class="btn" id="btnPrevDocShare">${t("act.share")}</button>` : ""}
@@ -1477,9 +1504,10 @@ export class PreviewUI {
       try {
         showToast(`${t("msg.exported")} (.${fmt.toUpperCase()})`, "ok");
         const baseName = (doc.document && doc.document.name) || "document";
+        const chart_images = captureChartImagesFromDom(document.getElementById("previewContainer") || document);
         await api.downloadDocumentExport(
           this.targetId,
-          { format: fmt, params: this.runtimeParams, config: this.draftConfig },
+          { format: fmt, params: this.runtimeParams, config: this.draftConfig, chart_images },
           `${baseName}.${fmt}`
         );
       } catch (err) {
@@ -1491,6 +1519,7 @@ export class PreviewUI {
     document.getElementById("btnExpWps").addEventListener("click", () => doExport("wps"));
     document.getElementById("btnExpDoc").addEventListener("click", () => doExport("doc"));
     document.getElementById("btnExpPdf").addEventListener("click", () => doExport("pdf"));
+    document.getElementById("btnExpDocOfd")?.addEventListener("click", () => doExport("ofd"));
     document.getElementById("btnExpDocHtml").addEventListener("click", () => doExport("html"));
     document.getElementById("btnBatchSplitExport")?.addEventListener("click", () => {
       this._openBatchSplitExportModal("document", (doc.document && doc.document.name) || "document", doc.params || []);

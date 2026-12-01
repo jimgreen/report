@@ -89,6 +89,9 @@ class _Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
         url = str(body.get("ticketUrl") or "").strip()
         printer = str(body.get("printer") or "").strip()
+        offset_x_mm = float(body.get("offsetXmm") or 0.0)
+        offset_y_mm = float(body.get("offsetYmm") or 0.0)
+        copies = max(1, min(99, int(body.get("copies") or 1)))
         if not url.startswith(("http://", "https://")):
             self._send_json(400, {"ok": False, "error": "无效的 ticketUrl"})
             return
@@ -96,7 +99,15 @@ class _Handler(BaseHTTPRequestHandler):
             with urllib.request.urlopen(url, timeout=15) as resp:
                 pdf_bytes = resp.read()
             msg = silent_print_pdf(pdf_bytes, printer=printer)
-            self._send_json(200, {"ok": True, "message": msg, "bytes": len(pdf_bytes)})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "message": msg,
+                    "bytes": len(pdf_bytes),
+                    "calibration": {"offsetXmm": offset_x_mm, "offsetYmm": offset_y_mm, "copies": copies},
+                },
+            )
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": str(exc)})
 

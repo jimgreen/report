@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import smtplib
+import socket
 import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -24,7 +26,65 @@ from backend.services.document_export import (
 )
 from backend.services.export_service import export_report_to_html, export_report_to_xlsx
 from backend.services.formula_engine import check_conditional_rule
+from backend.services.ofd_export import export_document_to_ofd, export_report_to_ofd
 from backend.services.report_engine import render_report
+
+NODE_OWNER_ID = f"{socket.gethostname()}:{os.getpid()}"
+
+
+def try_acquire_lease(job_key: str, ttl_sec: int = 55, owner_id: str | None = None) -> bool:
+    """基于元数据表 scheduler_leases 获取分布式调度租约锁，防止多副本集群重复抢跑。"""
+    owner = owner_id or NODE_OWNER_ID
+    now_ts = time.time()
+    exp_ts = now_ts + max(5, int(ttl_sec))
+    ts_str = now_iso()
+    with get_meta_conn() as conn:
+        row = conn.execute(
+            "SELECT owner_id, expires_at FROM scheduler_leases WHERE job_key = ?",
+            (job_key,),
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO scheduler_leases (job_key, owner_id, expires_at, updated_at) VALUES (?, ?, ?, ?)",
+                (job_key, owner, exp_ts, ts_str),
+            )
+            return True
+        if float(row["expires_at"]) <= now_ts or str(row["owner_id"]) == owner:
+            conn.execute(
+                "UPDATE scheduler_leases SET owner_id = ?, expires_at = ?, updated_at = ? WHERE job_key = ?",
+                (owner, exp_ts, ts_str, job_key),
+            )
+            return True
+        return False
+
+
+def release_lease(job_key: str, owner_id: str | None = None) -> None:
+    """释放当前节点持有的分布式调度租约锁。"""
+    owner = owner_id or NODE_OWNER_ID
+    with get_meta_conn() as conn:
+        conn.execute(
+            "DELETE FROM scheduler_leases WHERE job_key = ? AND owner_id = ?",
+            (job_key, owner),
+        )
+
+
+def list_active_leases() -> list[dict[str, Any]]:
+    """列出当前未过期的调度租约记录（供运维诊断查看）。"""
+    now_ts = time.time()
+    with get_meta_conn() as conn:
+        rows = conn.execute(
+            "SELECT job_key, owner_id, expires_at, updated_at FROM scheduler_leases WHERE expires_at > ? ORDER BY updated_at DESC",
+            (now_ts,),
+        ).fetchall()
+    return [
+        {
+            "job_key": r["job_key"],
+            "owner_id": r["owner_id"],
+            "remaining_sec": round(max(0.0, float(r["expires_at"]) - now_ts), 1),
+            "updated_at": r["updated_at"],
+        }
+        for r in rows
+    ]
 
 
 def _send_webhook(url: str, title: str, content: str) -> str:
@@ -258,6 +318,9 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
             if fmt == "html":
                 fname = f"{rpt['code']}_{ts_tag}.html"
                 (snap_dir / fname).write_bytes(export_report_to_html(rendered, title=rpt["name"]))
+            elif fmt == "ofd":
+                fname = f"{rpt['code']}_{ts_tag}.ofd"
+                (snap_dir / fname).write_bytes(export_report_to_ofd(rendered, title=rpt["name"]))
             else:
                 fname = f"{rpt['code']}_{ts_tag}.xlsx"
                 (snap_dir / fname).write_bytes(export_report_to_xlsx(rendered, mode="styled"))
@@ -322,7 +385,12 @@ async def scheduler_loop(stop_event: asyncio.Event) -> None:
                     except ValueError:
                         should_run = False
                 if should_run:
-                    await asyncio.to_thread(run_scheduled_job_now, int(j["id"]))
+                    lease_key = f"job:{int(j['id'])}:{now_dt.strftime('%Y%m%d%H%M')}"
+                    if try_acquire_lease(lease_key, ttl_sec=55):
+                        try:
+                            await asyncio.to_thread(run_scheduled_job_now, int(j["id"]))
+                        finally:
+                            release_lease(lease_key)
         except Exception:
             pass
 

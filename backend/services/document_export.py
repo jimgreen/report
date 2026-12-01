@@ -1780,10 +1780,10 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
             ch = int(blk.get("height") or 240)
             png_w = max(280, min(680, cw or 640))
             png_h = max(140, min(460, ch or 260))
-            img_url = str((blk.get("style") or {}).get("url") or "")
+            img_url = str(blk.get("imageDataUrl") or (blk.get("style") or {}).get("url") or "")
             img_bytes: bytes | None = None
             img_ext = "png"
-            if (blk.get("chartType") or "").lower() == "image" and img_url.startswith("data:image/") and ";base64," in img_url:
+            if ((blk.get("chartType") or "").lower() == "image" or blk.get("imageDataUrl")) and img_url.startswith("data:image/") and ";base64," in img_url:
                 import base64 as _b64
                 try:
                     hdr_part, b64_part = img_url.split(",", 1)
@@ -2043,18 +2043,58 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
     return buf.getvalue()
 
 
-def export_document_to_docx(doc_config: dict[str, Any], rendered: dict[str, Any], title: str = "Report") -> bytes:
+def _apply_chart_images_override(rendered: dict[str, Any], chart_images: dict[str, str] | None) -> dict[str, Any]:
+    """将前端 ECharts 采集的高清 Base64 PNG（chart_images）注入对应图表块，实现线上所见即所得导出。"""
+    if not chart_images or not isinstance(chart_images, dict):
+        return rendered
+    blocks = rendered.get("blocks") or []
+    if not blocks:
+        return rendered
+    new_blocks: list[dict[str, Any]] = []
+    for idx, blk in enumerate(blocks):
+        if isinstance(blk, dict) and blk.get("type") == "chart":
+            hit = (
+                chart_images.get(str(idx))
+                or chart_images.get(str(blk.get("id") or ""))
+                or chart_images.get(str(blk.get("title") or ""))
+            )
+            if isinstance(hit, str) and hit.strip().startswith("data:image/"):
+                nb = dict(blk)
+                st = dict(nb.get("style") or {})
+                st["url"] = hit.strip()
+                nb["style"] = st
+                nb["imageDataUrl"] = hit.strip()
+                new_blocks.append(nb)
+                continue
+        new_blocks.append(blk)
+    out = dict(rendered)
+    out["blocks"] = new_blocks
+    return out
+
+
+def export_document_to_docx(
+    doc_config: dict[str, Any],
+    rendered: dict[str, Any],
+    title: str = "Report",
+    chart_images: dict[str, str] | None = None,
+) -> bytes:
     """导出标准 .docx（原模板模式无损注入封面/目录/样式；自由排版模式生成 OOXML）。"""
-    if rendered.get("mode") == "template" and rendered.get("templateFile"):
-        tpl_path = get_doc_templates_dir() / Path(rendered["templateFile"]).name
+    eff_rendered = _apply_chart_images_override(rendered, chart_images)
+    if eff_rendered.get("mode") == "template" and eff_rendered.get("templateFile"):
+        tpl_path = get_doc_templates_dir() / Path(eff_rendered["templateFile"]).name
         if tpl_path.exists():
-            return _inject_template_docx(tpl_path.read_bytes(), rendered)
-    return _build_blocks_docx(rendered, title=title)
+            return _inject_template_docx(tpl_path.read_bytes(), eff_rendered)
+    return _build_blocks_docx(eff_rendered, title=title)
 
 
-def export_document_to_wps(doc_config: dict[str, Any], rendered: dict[str, Any], title: str = "Report") -> bytes:
+def export_document_to_wps(
+    doc_config: dict[str, Any],
+    rendered: dict[str, Any],
+    title: str = "Report",
+    chart_images: dict[str, str] | None = None,
+) -> bytes:
     """导出金山 WPS 文字原生兼容 .wps 文档（保持 OOXML 样式、目录与高清图表）。"""
-    return export_document_to_docx(doc_config, rendered, title=title)
+    return export_document_to_docx(doc_config, rendered, title=title, chart_images=chart_images)
 
 
 # ======================== 3. 原生 HTML 与 Word 兼容 .doc 导出 ========================
@@ -2581,8 +2621,12 @@ p.drop-cap::first-letter {{ float: left; font-size: 2.8em; line-height: 0.9; pad
 </html>"""
 
 
-def export_document_to_html(rendered: dict[str, Any], title: str = "Report") -> bytes:
-    return _render_html_body(rendered, title=title, for_word_doc=False).encode("utf-8")
+def export_document_to_html(
+    rendered: dict[str, Any],
+    title: str = "Report",
+    chart_images: dict[str, str] | None = None,
+) -> bytes:
+    return _render_html_body(_apply_chart_images_override(rendered, chart_images), title=title, for_word_doc=False).encode("utf-8")
 
 
 def export_document_to_doc(rendered: dict[str, Any], title: str = "Report") -> bytes:
@@ -2756,7 +2800,12 @@ def _wrap_text(text: str, max_units: float, mono: bool = False, bold: bool = Fal
     return lines
 
 
-def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> bytes:
+def export_document_to_pdf(
+    rendered: dict[str, Any],
+    title: str = "Report",
+    chart_images: dict[str, str] | None = None,
+) -> bytes:
+    rendered = _apply_chart_images_override(rendered, chart_images)
     """纯 Python 原生 PDF 1.4 矢量生成器（内置 CJK 中文字体映射、纸型/四边距、三栏页眉页脚与矢量图表）。"""
     page_cfg = rendered.get("page") or {}
     w_mm, h_mm = _resolve_paper_mm(page_cfg)

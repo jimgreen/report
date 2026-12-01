@@ -13,6 +13,8 @@ data/*.db-shm
 data/*.db-wal
 data/doc_templates/
 data/snapshots/
+data/uploads/
+frontend/dist/
 
 # 系统与编辑器
 .DS_Store

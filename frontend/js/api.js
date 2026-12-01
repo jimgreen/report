@@ -273,10 +273,32 @@ export const api = {
   aiSql: (prompt, datasource_id = null) =>
     request("/api/smart/ai-sql", { method: "POST", body: JSON.stringify({ prompt, datasource_id }) }),
 
-  // 版本历史与一键回滚
+  // 版本历史与一键回滚 + 结构化差异对比 (Visual Diff)
   listVersions: (targetType, targetId) => request(`/api/versions/${targetType}/${targetId}`),
   getVersionDetail: (versionId) => request(`/api/versions/detail/${versionId}`),
   restoreVersion: (versionId) => request(`/api/versions/${versionId}/restore`, { method: "POST" }),
+  getVersionDiff: (targetType, fromVersionId, toVersionId = null) =>
+    request(
+      `/api/versions/diff?target_type=${encodeURIComponent(targetType)}&from_version_id=${fromVersionId}${
+        toVersionId ? `&to_version_id=${toVersionId}` : ""
+      }`
+    ),
+
+  // v16.0 企业级能力：SSRF / SSO / 附件上传 / 省市区级联 / 集群状态 / MCP
+  getSsrfPolicy: () => request("/api/security/ssrf"),
+  saveSsrfPolicy: (data) => request("/api/security/ssrf", { method: "PUT", body: JSON.stringify(data) }),
+  testSsrfUrl: (url) => request("/api/security/ssrf/test", { method: "POST", body: JSON.stringify({ url }) }),
+  listSsoProviders: () => request("/api/sso/providers"),
+  listPublicSso: () => request("/api/sso/public"),
+  saveSsoProvider: (data) => request("/api/sso/providers", { method: "POST", body: JSON.stringify(data) }),
+  deleteSsoProvider: (pid) => request(`/api/sso/providers/${pid}`, { method: "DELETE" }),
+  getSsoAuthorize: (pid, redirectUri = "") =>
+    request(`/api/sso/authorize/${pid}${redirectUri ? `?redirect_uri=${encodeURIComponent(redirectUri)}` : ""}`),
+  exchangeSsoCallback: (pid, data) => request(`/api/sso/callback/${pid}`, { method: "POST", body: JSON.stringify(data) }),
+  uploadAttachment: (data) => request("/api/uploads", { method: "POST", body: JSON.stringify(data) }),
+  getGeoRegions: () => request("/api/geo/regions"),
+  getClusterStatus: () => request("/api/system/cluster-status"),
+  getMcpInfo: () => request("/api/mcp/info"),
 
   // Web 数据填报写回（支持多源、API 处理器与字段校验）
   submitWriteback: (table, pk_field, changes = [], inserts = [], deletes = [], extra = {}) =>

@@ -67,9 +67,9 @@ app = FastAPI(
 import re
 
 _PROD_PUBLIC_POST_SUFFIXES = (
-    "/render", "/export", "/query", "/data", "/preview", "/verify",
+    "/render", "/export", "/export-ofd", "/query", "/data", "/preview", "/verify",
     "/auth/login", "/auth/logout", "/auth/refresh", "/auth/embed-ticket/exchange",
-    "/realtime/notify", "/param-options", "/ai/chat2bi",
+    "/realtime/notify", "/param-options", "/ai/chat2bi", "/mcp",
 )
 _ACL_PATH_RE = re.compile(r"^/api/(reports|dashboards|documents|portals)/(\d+)(?:/([a-zA-Z0-9_-]+))?$")
 _ACL_TYPE_MAP = {"reports": "report", "dashboards": "dashboard", "documents": "document", "portals": "portal"}
