@@ -1,6 +1,6 @@
 # Report V3.1
 
-基于 **Python + FastAPI + SQLite3** 的轻量化企业级报表、大屏与文档报告设计平台，全面对标并超越 [JimuReport（积木报表）](https://help.jimureport.com/) 核心能力——**零 Java、零 MySQL、零 Node 构建、零外部 CDN**，单命令开箱即用。
+基于 **Python + FastAPI + SQLite3** 的轻量化企业级报表、大屏与文档报告设计平台，核心能力——**零 Java、零 MySQL、零 Node 构建、零外部 CDN**，单命令开箱即用。
 
 ## 核心能力全景
 
