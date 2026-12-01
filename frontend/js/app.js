@@ -1213,9 +1213,11 @@ async function openAiGenerateModal(defaultTab = "gen") {
           <label>业务需求</label>
           <textarea class="ctrl-textarea" id="aiGenPrompt" rows="2" placeholder="例：做一个按区域分组的销售汇总报表"></textarea>
           <label>截图还原</label>
-          <div class="ai-hub-inline">
+          <div class="ai-hub-inline" style="flex-wrap:wrap;">
             <label class="btn btn-xs" style="cursor:pointer;">选择截图<input type="file" id="aiShotFile" accept="image/png,image/jpeg,image/webp" hidden /></label>
-            <span id="aiShotStatus" class="mono" style="font-size:11.5px;color:var(--text-tertiary);">—</span>
+            <img id="aiShotThumb" class="ai-shot-thumb" alt="截图预览" style="display:none;width:28px;height:28px;" />
+            <span id="aiShotStatus" class="mono" style="font-size:11.5px;color:var(--text-tertiary);">支持 Ctrl+V 贴图</span>
+            <button type="button" class="btn btn-xs btn-ghost" id="btnAiShotClear" style="display:none;" title="移除截图">✕</button>
             <label style="margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary);">
               <input type="checkbox" id="aiUseAutoTable" ${aiCfg.auto_table_enabled ? "" : "disabled"} />自动建表
             </label>
@@ -1319,17 +1321,42 @@ async function openAiGenerateModal(defaultTab = "gen") {
     document.getElementById("aiRefId").innerHTML = buildTplOpts(e.target.value);
   });
 
-  // 截图文件读取为 Base64
+  // 截图文件读取为 Base64（支持选图与 Ctrl+V 直接贴图 + 缩略图预览）
   let shotBase64 = "";
+  const setModalShot = (dataUrl, label) => {
+    shotBase64 = dataUrl || "";
+    const thumb = document.getElementById("aiShotThumb");
+    const stEl = document.getElementById("aiShotStatus");
+    const clrBtn = document.getElementById("btnAiShotClear");
+    if (shotBase64) {
+      if (thumb) { thumb.src = shotBase64; thumb.style.display = "inline-block"; }
+      if (stEl) { stEl.textContent = label || "✓ 已附截图"; stEl.style.color = "#16A34A"; }
+      if (clrBtn) clrBtn.style.display = "inline-flex";
+    } else {
+      if (thumb) { thumb.src = ""; thumb.style.display = "none"; }
+      if (stEl) { stEl.textContent = "支持 Ctrl+V 贴图"; stEl.style.color = "var(--text-tertiary)"; }
+      if (clrBtn) clrBtn.style.display = "none";
+    }
+  };
+  const readModalShotFile = (f) => {
+    if (!f || !String(f.type || "").startsWith("image/")) return;
+    const rd = new FileReader();
+    rd.onload = () => setModalShot(String(rd.result || ""), `✓ ${f.name || "剪贴板截图.png"} (${Math.max(1, Math.round((f.size || 0) / 1024))}KB)`);
+    rd.readAsDataURL(f);
+  };
   document.getElementById("aiShotFile")?.addEventListener("change", (e) => {
     const f = e.target.files?.[0];
-    if (!f) { shotBase64 = ""; document.getElementById("aiShotStatus").textContent = "未选图"; return; }
-    const rd = new FileReader();
-    rd.onload = () => {
-      shotBase64 = String(rd.result || "");
-      document.getElementById("aiShotStatus").textContent = `${f.name} (${Math.round(f.size / 1024)}KB)`;
-    };
-    rd.readAsDataURL(f);
+    e.target.value = "";
+    if (f) readModalShotFile(f);
+  });
+  document.getElementById("btnAiShotClear")?.addEventListener("click", () => setModalShot("", ""));
+  document.getElementById("aiGenPrompt")?.addEventListener("paste", (e) => {
+    for (const it of (e.clipboardData?.items || [])) {
+      if (it.kind === "file" && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) { e.preventDefault(); readModalShotFile(f); return; }
+      }
+    }
   });
 
   // 页签 1：立即生成（截图 / 自动建表 / 一句话）
@@ -1518,6 +1545,46 @@ function _collectAiCopilotContext() {
   return ctx;
 }
 
+const AI_QUICK_BY_VIEW = {
+  sheetDesigner: [
+    ["优化当前表单：首行冻结 + 超标数值自动标红预警", "优化当前表单：首行冻结并增加超标标红条件格式"],
+    ["新增按区域汇总统计报表", "做一个按区域汇总的销售统计报表"],
+    ["Chat2BI：按区域统计金额 TOP3", "按区域统计订单金额排行前3"],
+    ["切换到移动 H5 视图", "切换到移动视图"],
+  ],
+  screenDesigner: [
+    ["升级全部图表为 ECharts + 新增桑基流向图", "将全部图表升级为 ECharts 炫酷渐变渲染并新增一个桑基流向图"],
+    ["切换为深空赛博大屏主题并开启 30 秒自动刷新", "把当前大屏切换为赛博暗色主题并开启30秒自动刷新"],
+    ["生成交通态势监控大屏", "根据城市交通主通道与客流生成一个交通态势监控大屏"],
+    ["切换到移动 H5 视图", "切换到移动视图"],
+  ],
+  docDesigner: [
+    ["插入 AI 分析插件 + 防伪水印 + 签字审批栏", "插入 AI 分析插件并追加防伪水印和签字审批栏"],
+    ["生成一份医院临床质量分析文档", "生成一份医院临床质量与床位周转分析报告文档"],
+    ["Chat2BI：按区域统计金额 TOP3", "按区域统计订单金额排行前3"],
+    ["切换到移动 H5 视图", "切换到移动视图"],
+  ],
+  workspace: [
+    ["新建智慧农业业务场景", "新建智慧农业业务场景"],
+    ["一句话生成交通监控大屏", "根据城市交通主通道与客流生成一个交通态势监控大屏"],
+    ["一句话生成区域销售汇总报表", "做一个按区域汇总的销售统计报表"],
+    ["Chat2BI：按区域统计金额 TOP3", "按区域统计订单金额排行前3"],
+    ["切换到移动 H5 视图", "切换到移动视图"],
+  ],
+};
+
+function _refreshAiQuickOptions(viewName) {
+  const sel = document.getElementById("aiFloatQuickSel");
+  const list = AI_QUICK_BY_VIEW[viewName] || AI_QUICK_BY_VIEW.workspace;
+  if (sel) {
+    sel.innerHTML = `<option value="">— 快捷指令 —</option>` + list.map(([lbl, val]) => `<option value="${val}">${lbl}</option>`).join("");
+  }
+  const feed = document.getElementById("aiFloatFeed");
+  if (feed && !feed.querySelector(".ai-msg")) {
+    feed.innerHTML = `<div class="ai-empty-chips">${list.slice(0, 3).map(([lbl, val]) => `<button type="button" class="ai-empty-chip" data-ai-chip="${val}">✦ ${lbl}</button>`).join("")}</div>`;
+  }
+}
+
 function _refreshAiFloatContextBadge() {
   const ctx = _collectAiCopilotContext();
   const scObj = (state.scenes || []).find((s) => s.code === ctx.active_scene);
@@ -1537,6 +1604,7 @@ function _refreshAiFloatContextBadge() {
   if (genSceneSel && ctx.active_scene && genSceneSel.querySelector(`option[value="${ctx.active_scene}"]`)) {
     genSceneSel.value = ctx.active_scene;
   }
+  _refreshAiQuickOptions(ctx.active_view);
 }
 
 function toggleAiFloatWindow(forceOpen = null) {
@@ -1679,6 +1747,7 @@ function initAiFloatCopilot() {
   });
 
   const appendMsg = (cls, html) => {
+    feed.querySelector(".ai-empty-chips")?.remove();
     const div = document.createElement("div");
     div.className = `ai-msg ${cls}`;
     div.innerHTML = html;
@@ -1711,8 +1780,7 @@ function initAiFloatCopilot() {
       const act = res.action || {};
       if (act.type === "switch_scene" && act.scene_code) {
         await loadAllMeta();
-        state.activeScene = act.scene_code;
-        localStorage.setItem("report_active_scene", act.scene_code);
+        syncGlobalActiveScene(act.scene_code);
         renderWorkspace();
       } else if (act.type === "open_template" && act.id) {
         await loadAllMeta();
@@ -1724,6 +1792,30 @@ function initAiFloatCopilot() {
         if (act.target_type === "report") await sheetDesigner.populateSelector(act.id);
         else if (act.target_type === "dashboard") await screenDesigner.populateSelector(act.id);
         else if (act.target_type === "document") await docDesigner.populateSelector(act.id);
+        const snapId = Number(res.data?.snapshot_id || 0);
+        if (snapId > 0) {
+          const rbBtn = document.createElement("button");
+          rbBtn.type = "button";
+          rbBtn.className = "btn btn-xs";
+          rbBtn.style.marginTop = "6px";
+          rbBtn.textContent = `↶ 撤销本次 AI 修改 (回滚 v${res.data?.snapshot_version || 1})`;
+          rbBtn.addEventListener("click", async () => {
+            rbBtn.disabled = true;
+            try {
+              await api.restoreVersion(snapId);
+              await loadAllMeta();
+              if (act.target_type === "report") await sheetDesigner.populateSelector(act.id);
+              else if (act.target_type === "dashboard") await screenDesigner.populateSelector(act.id);
+              else if (act.target_type === "document") await docDesigner.populateSelector(act.id);
+              rbBtn.textContent = "✓ 已回滚至优化前快照";
+              showToast("已撤销本次 AI 修改", "ok");
+            } catch (err) {
+              rbBtn.disabled = false;
+              showToast(err.message, "danger");
+            }
+          });
+          loading.appendChild(rbBtn);
+        }
       } else if (act.type === "set_device") {
         const isMob = act.device === "mobile";
         document.body.dataset.deviceMode = act.device;
@@ -1801,6 +1893,52 @@ function initAiFloatCopilot() {
     const v = e.target.value;
     if (v) { e.target.value = ""; sendCopilot(v); }
   });
+  feed.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-ai-chip]");
+    if (chip?.dataset.aiChip) sendCopilot(chip.dataset.aiChip);
+  });
+
+  // 左上角手柄拖拽调节整个浮窗宽高并持久化
+  const resizeNw = document.getElementById("aiFloatResizeNw");
+  const savedW = Number(localStorage.getItem("report_ai_win_w") || 0);
+  const savedWinH = Number(localStorage.getItem("report_ai_win_h") || 0);
+  if (savedW >= 340 && savedW <= 760) win.style.width = `${savedW}px`;
+  if (savedWinH >= 360 && savedWinH <= 840) win.style.height = `${savedWinH}px`;
+  resizeNw?.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const rect = win.getBoundingClientRect();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const startW = rect.width;
+    const startH = rect.height;
+    const fixedRight = window.innerWidth - rect.right;
+    const fixedBottom = window.innerHeight - rect.bottom;
+    try { resizeNw.setPointerCapture(ev.pointerId); } catch {}
+    const onMove = (m) => {
+      const nextW = Math.round(Math.max(340, Math.min(window.innerWidth - 24, startW + (startX - m.clientX))));
+      const nextH = Math.round(Math.max(360, Math.min(window.innerHeight - 64, startH + (startY - m.clientY))));
+      win.style.width = `${nextW}px`;
+      win.style.height = `${nextH}px`;
+      win.style.left = "auto";
+      win.style.top = "auto";
+      win.style.right = `${Math.max(8, Math.round(fixedRight))}px`;
+      win.style.bottom = `${Math.max(8, Math.round(fixedBottom))}px`;
+    };
+    const onUp = () => {
+      const r = win.getBoundingClientRect();
+      localStorage.setItem("report_ai_win_w", String(Math.round(r.width)));
+      localStorage.setItem("report_ai_win_h", String(Math.round(r.height)));
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  });
+
+  window.addEventListener("report:context-change", () => _refreshAiFloatContextBadge());
 }
 
 function openSceneEditorModal(existing = null) {
@@ -1857,7 +1995,7 @@ function openMoveSceneModal(assetType, item) {
       <div class="prop-grid" style="grid-template-columns:86px 1fr;">
         <label>目标场景</label>
         <select class="ctrl-select" id="mvSceneSel">
-          ${(state.scenes || []).map((s) => `<option value="${s.code}" ${s.code === curSc ? "selected" : ""}>${s.icon || "📁"} ${s.name} (${s.code})</option>`).join("")}
+          ${(state.scenes || []).map((s) => `<option value="${s.code}" ${s.code === curSc ? "selected" : ""}>${s.name} (${s.code})</option>`).join("")}
         </select>
       </div>
     `,
@@ -2139,11 +2277,19 @@ async function switchView(viewName) {
   if (viewName === "sheetDesigner") {
     sheetDesigner.init();
     if (!sheetDesigner.report) await sheetDesigner.populateSelector();
-    else { sheetDesigner.renderDatasetTree(); sheetDesigner.renderSceneTemplateTree(); }
+    else {
+      sheetDesigner.renderDatasetTree();
+      sheetDesigner.renderSceneTemplateTree();
+      await sheetDesigner.syncActiveSceneReport?.(state.activeScene);
+    }
   } else if (viewName === "screenDesigner") {
     screenDesigner.init();
     if (!screenDesigner.dashboard) await screenDesigner.populateSelector();
-    else { screenDesigner.renderAll(); screenDesigner.renderSceneTemplateTree(); }
+    else {
+      screenDesigner.renderAll();
+      screenDesigner.renderSceneTemplateTree();
+      await screenDesigner.syncActiveSceneDashboard?.(state.activeScene);
+    }
   } else if (viewName === "helpManual") {
     const iframe = document.getElementById("helpManualIframe");
     if (iframe && (!iframe.src || iframe.src === "about:blank")) {
@@ -2151,6 +2297,7 @@ async function switchView(viewName) {
     }
   } else if (viewName === "docDesigner") {
     await docDesigner.init();
+    await docDesigner.syncActiveSceneDoc?.(state.activeScene);
   } else if (viewName === "dataCenter") {
     dataCenterUI.init();
     dataCenterUI.render();

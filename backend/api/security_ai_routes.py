@@ -440,10 +440,11 @@ def ai_refine_template_endpoint(payload: AiRefinePayload) -> dict[str, Any]:
             "SELECT COALESCE(MAX(version_no), 0) FROM versions WHERE target_type = ? AND target_id = ?",
             (payload.target_type, payload.target_id),
         ).fetchone()[0]
-        conn.execute(
+        ver_cur = conn.execute(
             "INSERT INTO versions (target_type, target_id, version_no, name, note, config_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (payload.target_type, payload.target_id, int(ver_cnt) + 1, row["name"], f"AI 优化前自动快照：{payload.instruction[:30]}", row["config_json"], ts),
         )
+        snap_id = int(ver_cur.lastrowid)
         refined = ai_refine_template(payload.target_type, cur_cfg, payload.instruction, current_name=row["name"])
         new_cfg_str = json.dumps(refined["config"], ensure_ascii=False)
         conn.execute(
@@ -458,6 +459,7 @@ def ai_refine_template_endpoint(payload: AiRefinePayload) -> dict[str, Any]:
         "name": refined["name"],
         "changes": refined["changes"],
         "snapshot_version": int(ver_cnt) + 1,
+        "snapshot_id": snap_id,
         "mode": refined["mode"],
     }
 
@@ -571,9 +573,9 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
         }
 
     # 2. 切换终端/视图指令（移动/PC/大屏/门户）
-    if any(k in prompt for k in ("切到移动", "切换移动", "手机视图", "移动端预览", "移动模式")):
+    if any(k in prompt for k in ("切到移动", "切换移动", "切换到移动", "切换至移动", "移动视图", "手机视图", "移动端预览", "移动模式", "手机模式")):
         return {"ok": True, "intent": "switch_device", "reply": "已为您切换至移动 H5 自适应视图。", "action": {"type": "set_device", "device": "mobile"}}
-    if any(k in prompt for k in ("切回PC", "切换PC", "桌面视图")):
+    if any(k in prompt for k in ("切回PC", "切换PC", "切换到PC", "切回桌面", "桌面视图", "PC视图", "电脑视图")):
         return {"ok": True, "intent": "switch_device", "reply": "已切换回 PC 桌面工程视图。", "action": {"type": "set_device", "device": "pc"}}
 
     # 3. 新建场景（例：新建一个智慧农业场景 / 创建金融风控场景）

@@ -692,10 +692,11 @@ export class ScreenDesigner {
       items: list,
       activeId: this.dashboard?.id ?? null,
       emptyText: "当前场景暂无大屏模板",
-      onSceneChange: (nextCode) => {
+      onSceneChange: async (nextCode) => {
         this.ctx.setActiveScene?.(nextCode);
         this.renderSceneTemplateTree();
         this.renderDatasetTree();
+        await this.syncActiveSceneDashboard(nextCode);
       },
       onSelectItem: async (id) => {
         if (id && id !== this.dashboard?.id) await this.loadDashboard(id);
@@ -740,9 +741,23 @@ export class ScreenDesigner {
       if (nameEl) nameEl.value = this.dashboard.name;
       await this.refreshData();
       this._captureSavedSnapshot();
+      window.dispatchEvent(new CustomEvent("report:context-change"));
     } catch (err) {
       showToast(err.message, "danger");
     }
+  }
+
+  async syncActiveSceneDashboard(sceneCode) {
+    if (!sceneCode) return;
+    if (this.dashboard && (this.dashboard.scene_code || "general") === sceneCode) return;
+    const list = this.ctx.getDashboards ? this.ctx.getDashboards() : [];
+    const match = list.find((d) => (d.scene_code || "general") === sceneCode);
+    if (!match) return;
+    if (this.hasUnsavedChanges?.()) {
+      showToast("当前大屏有未保存修改，已保留画布；可在左侧「模板」手动切换", "warn");
+      return;
+    }
+    await this.loadDashboard(match.id);
   }
 
   _captureSavedSnapshot() {

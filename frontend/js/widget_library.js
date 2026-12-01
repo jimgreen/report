@@ -190,19 +190,53 @@ function _ensureWlibTooltip() {
   window.addEventListener("scroll", hide, true);
 }
 
-/** 统一渲染 34 种公用组件库纯图标网格（大屏 / 表单 / 文档三大设计器共用，图标代替文字、文字转为即时 Tips） */
+/** 统一渲染 34 种公用组件库纯图标网格（大屏 / 表单 / 文档三大设计器共用，分组 + 极速检索 + 即时悬浮 Tips） */
 export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
   if (!container) return;
   _ensureWlibTooltip();
-  container.classList.add("wlib-icon-grid");
-  container.innerHTML = UNIVERSAL_WIDGET_LIBRARY.map((item) => {
+  container.classList.remove("wlib-icon-grid");
+  container.classList.add("wlib-palette-wrap");
+
+  const renderBtn = (item) => {
     const label = t(item.labelKey) || item.fallback;
     const svgInner = WIDGET_SVG_PATHS[item.type] || WIDGET_SVG_PATHS.bar;
     const color = WIDGET_SVG_COLORS[item.type] || "#3B82F6";
-    return `<button type="button" class="wlib-icon-btn" data-uwidget="${item.type}" data-wlib-tip="${label}" aria-label="${label}" draggable="true" style="--wlib-c:${color};">
+    return `<button type="button" class="wlib-icon-btn" data-uwidget="${item.type}" data-wlib-kw="${(label + " " + item.type).toLowerCase()}" data-wlib-tip="${label}" aria-label="${label}" draggable="true" style="--wlib-c:${color};">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${svgInner}</svg>
     </button>`;
-  }).join("");
+  };
+
+  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_"));
+  const ecItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.type.startsWith("ec_"));
+
+  container.innerHTML = `
+    <input type="search" class="ctrl-input wlib-search" placeholder="筛选组件..." aria-label="筛选组件" />
+    <div class="wlib-group" data-wlib-group="basic">
+      <div class="wlib-group-hd">基础组件 (${basicItems.length})</div>
+      <div class="wlib-icon-grid">${basicItems.map(renderBtn).join("")}</div>
+    </div>
+    <div class="wlib-group" data-wlib-group="echarts">
+      <div class="wlib-group-hd">ECharts 高阶 (${ecItems.length})</div>
+      <div class="wlib-icon-grid">${ecItems.map(renderBtn).join("")}</div>
+    </div>
+  `;
+
+  const searchInp = container.querySelector(".wlib-search");
+  if (searchInp) {
+    searchInp.oninput = () => {
+      const q = searchInp.value.trim().toLowerCase();
+      container.querySelectorAll(".wlib-group").forEach((grp) => {
+        let vis = 0;
+        grp.querySelectorAll(".wlib-icon-btn").forEach((btn) => {
+          const hit = !q || (btn.dataset.wlibKw || "").includes(q);
+          btn.style.display = hit ? "" : "none";
+          if (hit) vis += 1;
+        });
+        grp.style.display = vis > 0 ? "" : "none";
+      });
+    };
+  }
+
   container.onclick = (e) => {
     const btn = e.target.closest("[data-uwidget]");
     if (btn && onPick) onPick(btn.dataset.uwidget);

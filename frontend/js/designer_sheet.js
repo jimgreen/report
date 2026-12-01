@@ -822,10 +822,11 @@ export class SheetDesigner {
       items: reports,
       activeId: this.report?.id ?? null,
       emptyText: "当前场景暂无表单模板",
-      onSceneChange: (nextCode) => {
+      onSceneChange: async (nextCode) => {
         this.ctx.setActiveScene?.(nextCode);
         this.renderSceneTemplateTree();
         this.renderDatasetTree();
+        await this.syncActiveSceneReport(nextCode);
       },
       onSelectItem: async (id) => {
         if (id && id !== this.report?.id) await this.loadReport(id);
@@ -877,9 +878,23 @@ export class SheetDesigner {
       if (nameEl) nameEl.value = this.report.name;
       this.renderAll();
       this._captureSavedSnapshot();
+      window.dispatchEvent(new CustomEvent("report:context-change"));
     } catch (err) {
       showToast(err.message, "danger");
     }
+  }
+
+  async syncActiveSceneReport(sceneCode) {
+    if (!sceneCode) return;
+    if (this.report && (this.report.scene_code || "general") === sceneCode) return;
+    const reports = this.ctx.getReports ? this.ctx.getReports() : [];
+    const match = reports.find((r) => (r.scene_code || "general") === sceneCode);
+    if (!match) return;
+    if (this.hasUnsavedChanges?.()) {
+      showToast("当前表单有未保存修改，已保留画布；可在左侧「模板」手动切换", "warn");
+      return;
+    }
+    await this.loadReport(match.id);
   }
 
   _captureSavedSnapshot() {
@@ -913,14 +928,14 @@ export class SheetDesigner {
   insertQuickFormula(fnName = "SUM") {
     if (!this.sheet) return;
     const { r1, c1 } = this.normSel;
+    if (fnName === "PY") {
+      this.openPythonFormulaModal();
+      return;
+    }
     this.snapshot();
     if (fnName === "RMBUPPER") {
       const ref = r1 > 0 ? toA1(r1 - 1, c1) : (c1 > 0 ? toA1(r1, c1 - 1) : "A1");
       this.setCellValue(r1, c1, `=RMBUPPER(${ref})`);
-    } else if (fnName === "PY") {
-      const col = colToLetters(c1);
-      const refRng = r1 > 0 ? `${col}${r1}:${col}${r1}` : "A1:A1";
-      this.setCellValue(r1, c1, `=PY(round(sum(nums("${refRng}")), 2))`);
     } else if (r1 > 0) {
       const startR = Math.max(0, r1 - 1);
       const col = colToLetters(c1);
@@ -930,6 +945,105 @@ export class SheetDesigner {
     }
     this.renderGrid();
     this.syncSelectionUI();
+  }
+
+  /** 打开可视化 Python 语句公式编辑器（支持单行表达式与多行 if/for 沙箱脚本 + 常用预设模板） */
+  openPythonFormulaModal() {
+    if (!this.sheet || !this.ctx.openModal) return;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const targetAddr = toA1(r1, c1);
+    const col = colToLetters(c1);
+    const autoRng = r2 > r1 || c2 > c1
+      ? `${toA1(r1, c1)}:${toA1(r2, c2)}`
+      : (r1 > 0 ? `${col}2:${col}${r1}` : `${col}1:${col}10`);
+    const curVal = String(this.getCell(r1, c1)?.value || "");
+    let initCode = `round(sum(nums("${autoRng}")), 2)`;
+    const mCall = /^=(?:PY|PYTHON)\s*\(([\s\S]*)\)\s*$/i.exec(curVal);
+    const mColon = /^=(?:PY|PYTHON)\s*:\s*([\s\S]+)$/i.exec(curVal);
+    if (mCall) initCode = mCall[1].trim();
+    else if (mColon) initCode = mColon[1].trim();
+
+    const presets = [
+      { name: "区域求和（保留2位小数）", code: `round(sum(nums("${autoRng}")), 2)` },
+      { name: "中位数与均值对比", code: `vals = nums("${autoRng}")\nresult = round(stats.median(vals), 2) if vals else 0` },
+      { name: "条件分档评级（多行 if/elif）", code: `v = num(cell("${r1 > 0 ? toA1(r1 - 1, c1) : "B2"}"))\nif v >= 90:\n    result = "优秀"\nelif v >= 75:\n    result = "良好"\nelse:\n    result = "待提升"` },
+      { name: "区域异常值过滤求和（推导式）", code: `vals = [x for x in nums("${autoRng}") if x > 0]\nresult = round(sum(vals) / len(vals), 2) if vals else 0` },
+      { name: "同比/环比增长率（%）", code: `cur, prev = num(B2), num(C2)\nresult = f"{round((cur - prev) / prev * 100, 1)}%" if prev else "—"` },
+      { name: "金额转财务人民币大写", code: `rmb(sum(nums("${autoRng}")))` },
+    ];
+    const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const snippets = [
+      { label: `nums("${autoRng}")`, code: `nums("${autoRng}")` },
+      { label: `cell("B2")`, code: `cell("B2")` },
+      { label: `rng("${autoRng}")`, code: `rng("${autoRng}")` },
+      { label: "stats.median()", code: "stats.median()" },
+      { label: "math.sqrt()", code: "math.sqrt()" },
+      { label: "rmb()", code: "rmb()" },
+      { label: "row()", code: "row()" },
+    ];
+
+    this.ctx.openModal(
+      `Python 语句公式 · ${targetAddr}`,
+      `
+        <div class="ai-hub-grid" style="grid-template-columns:72px 1fr;">
+          <label>常用模板</label>
+          <select class="ctrl-select" id="pyFnPreset">
+            <option value="">— 选择常用 Python 公式模板 —</option>
+            ${presets.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join("")}
+          </select>
+          <label>快捷函数</label>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;">
+            ${snippets.map((s, i) => `<button type="button" class="btn btn-xs mono" data-py-snip="${i}">${esc(s.label)}</button>`).join("")}
+          </div>
+          <label>Python 代码</label>
+          <textarea class="ctrl-textarea mono" id="pyFnCode" rows="6" spellcheck="false" placeholder="单行表达式直接返回；多行脚本请给 result 赋值（支持 B2、nums、cell、math、stats、if/for）">${esc(initCode)}</textarea>
+        </div>
+      `,
+      `<button type="button" class="btn" id="mdlCancel">取消</button>
+       <button type="button" class="btn btn-primary" id="btnPyFnApply">写入 ${targetAddr}</button>`,
+      { wide: true }
+    );
+
+    const ta = document.getElementById("pyFnCode");
+    document.getElementById("mdlCancel")?.addEventListener("click", this.ctx.closeModal);
+    document.getElementById("pyFnPreset")?.addEventListener("change", (e) => {
+      const idx = Number(e.target.value);
+      if (Number.isInteger(idx) && presets[idx] && ta) {
+        ta.value = presets[idx].code;
+        ta.focus();
+      }
+    });
+    document.querySelectorAll("[data-py-snip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sn = snippets[Number(btn.dataset.pySnip)];
+        if (!sn || !ta) return;
+        const st = ta.selectionStart ?? ta.value.length;
+        const en = ta.selectionEnd ?? ta.value.length;
+        ta.value = ta.value.slice(0, st) + sn.code + ta.value.slice(en);
+        ta.selectionStart = ta.selectionEnd = st + sn.code.length;
+        ta.focus();
+      });
+    });
+    ta?.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const st = ta.selectionStart ?? 0;
+        const en = ta.selectionEnd ?? 0;
+        ta.value = ta.value.slice(0, st) + "    " + ta.value.slice(en);
+        ta.selectionStart = ta.selectionEnd = st + 4;
+      }
+    });
+    document.getElementById("btnPyFnApply")?.addEventListener("click", () => {
+      const code = (ta?.value || "").trim();
+      if (!code) { showToast("请输入 Python 表达式或语句", "warn"); return; }
+      this.snapshot();
+      const expr = code.includes("\n") ? `=PY:\n${code}` : `=PY(${code})`;
+      this.setCellValue(r1, c1, expr);
+      this.renderGrid();
+      this.syncSelectionUI();
+      this.ctx.closeModal();
+      showToast(`已写入 ${targetAddr}，点击「预览」即可执行沙箱计算`, "ok");
+    });
   }
 
   pasteTranspose() {
@@ -8847,10 +8961,14 @@ export class SheetDesigner {
       }
     });
 
-    // 3. fx 按钮点击弹出常用函数速选浮窗
+    // 3. fx / PY 按钮点击弹出常用函数速选浮窗或 Python 语句公式编辑器
     $("btnRptFx")?.addEventListener("click", (e) => {
       e.stopPropagation();
       this._openRptRibbonPopover("autosum", e.currentTarget);
+    });
+    $("btnRptPyFx")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openPythonFormulaModal();
     });
 
     // 4. Ribbon 功能带统一点击委托

@@ -1522,7 +1522,31 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 }
 .palette-item:hover { border-color: var(--accent); background: var(--bg-hover); color: var(--accent); }
 
-/* 34 种全平台公用组件库：4 列纯图标矩阵 + 即时悬浮 Tips */
+/* 34 种全平台公用组件库：分组 + 过滤 + 4 列纯图标矩阵 + 即时悬浮 Tips */
+.wlib-palette-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.wlib-search {
+  height: 24px !important;
+  font-size: 11.5px !important;
+  padding: 0 8px !important;
+  border-radius: 6px !important;
+}
+.wlib-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wlib-group-hd {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  padding: 1px 2px;
+  letter-spacing: 0.2px;
+}
 .palette-grid.wlib-icon-grid,
 .doc-palette-grid.wlib-icon-grid,
 .bi-deco-grid.wlib-icon-grid,
@@ -1531,7 +1555,23 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
   padding: 2px 1px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
+}
+.formula-fx.formula-py {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #4F46E5;
+  padding: 0 5px;
+  margin-left: 2px;
+}
+[data-color-scheme="dark"] .wlib-icon-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(148, 163, 184, 0.22);
+}
+[data-color-scheme="dark"] .wlib-icon-btn:hover,
+[data-color-scheme="dark"] .wlib-icon-btn:focus-visible {
+  background: color-mix(in srgb, var(--wlib-c, var(--accent)) 22%, rgba(15, 23, 42, 0.72));
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--wlib-c, var(--accent)) 32%, transparent);
 }
 .wlib-icon-btn {
   height: 40px;
@@ -6961,6 +7001,49 @@ body.screen-wall-mode #workbenchShell {
   overflow: hidden;
 }
 .ai-float-win[hidden] { display: none !important; }
+.ai-float-resize-nw {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+  z-index: 8;
+}
+.ai-float-resize-nw::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-top: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 1px 0 0 0;
+}
+.ai-empty-chips {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 2px;
+}
+.ai-empty-chip {
+  text-align: left;
+  padding: 6px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.ai-empty-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-surface));
+}
 .ai-float-head {
   display: flex;
   align-items: center;

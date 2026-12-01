@@ -694,6 +694,25 @@ export class DocDesigner {
     else this.renderAll();
   }
 
+  async populateSelector(targetDocId = null) {
+    await this.reloadLists();
+    const id = targetDocId || this.currentDoc?.id || this.docs[0]?.id;
+    if (id) await this.loadDocument(id);
+    else this.renderAll();
+  }
+
+  async syncActiveSceneDoc(sceneCode) {
+    if (!sceneCode) return;
+    if (this.currentDoc && (this.currentDoc.scene_code || "general") === sceneCode) return;
+    const match = (this.docs || []).find((d) => (d.scene_code || "general") === sceneCode);
+    if (!match) return;
+    if (this.hasUnsavedChanges?.()) {
+      showToast("当前文档有未保存修改，已保留画布；可在左侧「模板」手动切换", "warn");
+      return;
+    }
+    await this.loadDocument(match.id);
+  }
+
   async reloadLists() {
     const [docs, datasets, reports] = await Promise.all([api.listDocuments(), api.listDatasets(), api.listReports()]);
     this.docs = docs;
@@ -726,6 +745,7 @@ export class DocDesigner {
     if (nameInp) nameInp.value = doc.name;
     this.renderAll();
     this._captureSavedSnapshot();
+    window.dispatchEvent(new CustomEvent("report:context-change"));
   }
 
   _captureSavedSnapshot() {
@@ -6305,10 +6325,11 @@ export class DocDesigner {
       items: this.docs || [],
       activeId: this.currentDoc?.id ?? null,
       emptyText: "当前场景暂无文档模板",
-      onSceneChange: (nextCode) => {
+      onSceneChange: async (nextCode) => {
         this.setActiveScene?.(nextCode);
         this._renderSelector();
         this._renderLeftSidebar();
+        await this.syncActiveSceneDoc(nextCode);
       },
       onSelectItem: async (id) => {
         if (id && id !== this.currentDoc?.id) await this.loadDocument(id);
@@ -9504,7 +9525,7 @@ export class DocDesigner {
         ev.preventDefault();
         ev.stopPropagation();
         const zoneType = handle.dataset.hfResize === "header" ? "header" : "footer";
-        this._pushUndoSnapshot?.();
+        this._pushUndo();
         applyCenterPct(zoneType, 34);
       });
       handle.addEventListener("pointerdown", (ev) => {
@@ -9548,7 +9569,7 @@ export class DocDesigner {
           window.removeEventListener("pointerup", onUp);
           window.removeEventListener("pointercancel", onUp);
           if (curPct !== startPct) {
-            this._pushUndoSnapshot?.();
+            this._pushUndo();
           }
         };
         window.addEventListener("pointermove", onMove);

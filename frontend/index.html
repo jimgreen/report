@@ -843,6 +843,7 @@
             <div class="rpt-formula-bar" id="rptFormulaBarWrap" style="position:relative;">
               <input class="cell-addr mono" id="rptCellAddr" value="A1" title="名称框（输入地址如 D5、B2:E6 或输入新名称回车创建命名区域）" />
               <button type="button" class="formula-fx" id="btnRptFx" title="快速插入函数">fx</button>
+              <button type="button" class="formula-fx formula-py" id="btnRptPyFx" title="Python 语句公式编辑器 (=PY)">PY</button>
               <textarea class="formula-input" id="rptFormulaInput" rows="1" placeholder="=SUM(H4:H4) / =RMBUPPER(G6) / =PY(round(sum(nums(&quot;D4:D4&quot;))*1.13,2))"></textarea>
               <button type="button" class="formula-expand-btn" id="btnRptFormulaExpand" title="展开 / 收起多行编辑栏">▾</button>
               <div class="rpt-view-switch" title="切换单元格设计态显示模式">
@@ -1756,6 +1757,7 @@
   <!-- 非阻塞可拖拽浮动 AI Copilot 窗口（随时调取，在当前态下一句话完成新建场景/建模板/修改优化/Chat2BI） -->
   <button type="button" class="ai-fab no-print" id="aiCopilotFab" title="AI 浮动助手 (Ctrl+Shift+A)">✦ AI</button>
   <aside class="ai-float-win no-print" id="aiFloatWin" hidden>
+    <div class="ai-float-resize-nw" id="aiFloatResizeNw" title="拖拽调整浮窗宽高"></div>
     <div class="ai-float-head" id="aiFloatDragHandle">
       <div class="ai-float-title">
         <span>✦ AI 浮动助手</span>

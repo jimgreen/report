@@ -1305,6 +1305,7 @@ def _build_ooxml_hf_part(
     font_size_px: float = 11.0,
     color: str = "#64748B",
     watermark_text: str = "",
+    center_width_pct: int = 34,
 ) -> str:
     """生成 Word 原生三栏页眉 (<w:hdr>) 或页脚 (<w:ftr>) XML，自动支持动态页码域、边框分隔线与斜向水印。"""
     root_tag = "w:hdr" if kind == "header" else "w:ftr"
@@ -1347,12 +1348,17 @@ def _build_ooxml_hf_part(
             f'<{root_tag} {ns_attrs}>{wm_xml}<w:p><w:pPr><w:jc w:val="{al}"/>{bdr_xml}</w:pPr>{runs}</w:p></{root_tag}>'
         )
 
-    # 多栏内容采用无内框 3 列表格，精准还原 Word 左/中/右三栏页眉页脚
+    # 多栏内容采用无内框 3 列表格，按 center_width_pct 对称分配左/中/右列宽（总计 5000 pct），确保中栏始终居中
+    c_pct = max(14, min(82, int(center_width_pct or 34)))
+    c_w = int(round(c_pct * 50))
+    side_w = max(400, (5000 - c_w) // 2)
+    mid_w = max(700, 5000 - 2 * side_w)
+    col_widths = (side_w, mid_w, side_w)
     cells = []
-    for al, txt in (("left", left), ("center", center), ("right", right)):
+    for (al, txt), w_pct in zip((("left", left), ("center", center), ("right", right)), col_widths):
         runs = _ooxml_hf_runs_xml(txt, sz_half, col_hex)
         cells.append(
-            f'<w:tc><w:tcPr><w:tcW w:w="1667" w:type="pct"/></w:tcPr>'
+            f'<w:tc><w:tcPr><w:tcW w:w="{w_pct}" w:type="pct"/></w:tcPr>'
             f'<w:p><w:pPr><w:jc w:val="{al}"/><w:spacing w:before="0" w:after="40"/></w:pPr>{runs}</w:p></w:tc>'
         )
     return (
@@ -1956,6 +1962,8 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
   </w:rPr></w:rPrDefault></w:docDefaults>
 </w:styles>"""
 
+    hdr_center_pct = max(14, min(82, int(float(page.get("headerCenterWidth", 34) or 34))))
+    ftr_center_pct = max(14, min(82, int(float(page.get("footerCenterWidth", 34) or 34))))
     header_xml = _build_ooxml_hf_part(
         "header",
         h_left,
@@ -1965,6 +1973,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         font_size_px=float(page.get("headerFontSize", 11) or 11),
         color=str(page.get("headerColor") or "#64748B"),
         watermark_text=wm_text,
+        center_width_pct=hdr_center_pct,
     )
     footer_xml = _build_ooxml_hf_part(
         "footer",
@@ -1974,6 +1983,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         show_border=bool(page.get("footerBorder", True)),
         font_size_px=float(page.get("footerFontSize", 11) or 11),
         color=str(page.get("footerColor") or "#64748B"),
+        center_width_pct=ftr_center_pct,
     )
     empty_hdr_xml = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="{W_NS}"><w:p/></w:hdr>'
     empty_ftr_xml = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="{W_NS}"><w:p/></w:ftr>'
@@ -2007,6 +2017,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                     font_size_px=float(page.get("headerFontSize", 11) or 11),
                     color=str(page.get("headerColor") or "#64748B"),
                     watermark_text=wm_text,
+                    center_width_pct=hdr_center_pct,
                 ))
             if show_ftr:
                 zf.writestr("word/footerEven.xml", _build_ooxml_hf_part(
@@ -2014,6 +2025,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                     show_border=bool(page.get("footerBorder", True)),
                     font_size_px=float(page.get("footerFontSize", 11) or 11),
                     color=str(page.get("footerColor") or "#64748B"),
+                    center_width_pct=ftr_center_pct,
                 ))
         if doc_comments:
             cmt_items = "".join(
@@ -2076,15 +2088,17 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
 
     hl, hc, hr = _extract_hf_slots(page, "header", fallback=title)
     fl, fc, fr = _extract_hf_slots(page, "footer", fallback="")
+    hdr_center_w = max(14, min(82, int(float(page.get("headerCenterWidth", 34) or 34))))
+    ftr_center_w = max(14, min(82, int(float(page.get("footerCenterWidth", 34) or 34))))
     header_html = (
-        f'<div class="hdr" style="font-size:{hdr_sz}px;color:{hdr_col};border-bottom:{"1px solid #E2E8F0" if hdr_bdr else "none"};">'
+        f'<div class="hdr" style="--hf-center:{hdr_center_w}%;font-size:{hdr_sz}px;color:{hdr_col};border-bottom:{"1px solid #E2E8F0" if hdr_bdr else "none"};">'
         f'<span style="text-align:left;">{_sub_pn(hl)}</span>'
         f'<span style="text-align:center;">{_sub_pn(hc)}</span>'
         f'<span style="text-align:right;">{_sub_pn(hr)}</span></div>'
         if show_hdr else ""
     )
     footer_html = (
-        f'<div class="ftr" style="font-size:{ftr_sz}px;color:{ftr_col};border-top:{"1px solid #E2E8F0" if ftr_bdr else "none"};">'
+        f'<div class="ftr" style="--hf-center:{ftr_center_w}%;font-size:{ftr_sz}px;color:{ftr_col};border-top:{"1px solid #E2E8F0" if ftr_bdr else "none"};">'
         f'<span style="text-align:left;">{_sub_pn(fl)}</span>'
         f'<span style="text-align:center;">{_sub_pn(fc)}</span>'
         f'<span style="text-align:right;">{_sub_pn(fr)}</span></div>'
@@ -2549,8 +2563,8 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
 @page {{ size: {page_size_css}; margin: {m_top}mm {m_right}mm {m_bottom}mm {m_left}mm; }}
 body {{ font-family: {fam_prefix}"Microsoft YaHei", "Segoe UI", sans-serif; color: #1E293B; background: #F1F5F9; margin: 0; padding: 20px; }}
 .sheet {{ max-width: {sheet_w_px}px; margin: 0 auto; background: {page_bg}; padding: {pad_css}; box-shadow: 0 2px 12px rgba(15,23,42,0.08); position: relative; box-sizing: border-box; {bdr_css} }}
-.hdr {{ display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding-bottom: 6px; margin-bottom: 18px; }}
-.ftr {{ display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding-top: 6px; margin-top: 24px; }}
+.hdr {{ display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, var(--hf-center, 34%)) minmax(0, 1fr); gap: 8px; padding-bottom: 6px; margin-bottom: 18px; }}
+.ftr {{ display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, var(--hf-center, 34%)) minmax(0, 1fr); gap: 8px; padding-top: 6px; margin-top: 24px; }}
 .doc-cols {{ {cols_css}{vdir_css} }}
 p.drop-cap::first-letter {{ float: left; font-size: 2.8em; line-height: 0.9; padding-right: 6px; font-weight: 700; color: #1D4ED8; }}
 @media print {{ body {{ background: #FFF; padding: 0; }} .sheet {{ box-shadow: none; padding: 0; max-width: none; }} }}
