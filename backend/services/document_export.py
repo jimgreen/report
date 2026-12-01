@@ -1899,8 +1899,8 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         + "".join(
-            f'<Relationship Id="{rid}" Type="{tp}" Target="{xml_escape(tg)}"'
-            f'{" TargetMode=\"External\"" if is_ext else ""}/>'
+            '<Relationship Id="%s" Type="%s" Target="%s"%s/>'
+            % (rid, tp, xml_escape(tg), ' TargetMode="External"' if is_ext else "")
             for rid, tp, tg, is_ext in rels_items
         )
         + "</Relationships>"

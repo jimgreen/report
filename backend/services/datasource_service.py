@@ -2595,8 +2595,10 @@ def apply_writeback_updates(
                 cols = [k for k in row_obj.keys() if IDENT_RE.match(str(k)) and k != pk_field]
                 if not cols:
                     continue
+                quoted_cols = ", ".join('"' + c + '"' for c in cols)
+                placeholders = ", ".join(ph for _ in cols)
                 cur.execute(
-                    f'INSERT INTO "{table}" ({", ".join(f"\"{c}\"" for c in cols)}) VALUES ({", ".join(ph for _ in cols)})',
+                    f'INSERT INTO "{table}" ({quoted_cols}) VALUES ({placeholders})',
                     tuple(row_obj[c] for c in cols),
                 )
                 rc = max(0, cur.rowcount or 0)
@@ -3157,8 +3159,10 @@ def apply_master_detail_writeback(
                 cols = [k for k in rec.keys() if k in d_cols and k != d_pk]
                 if not cols:
                     continue
+                quoted_cols = ", ".join('"' + c + '"' for c in cols)
+                placeholders = ", ".join("?" for _ in cols)
                 c2 = conn.execute(
-                    f'INSERT INTO "{d_tbl}" ({", ".join(f"\"{c}\"" for c in cols)}) VALUES ({", ".join("?" for _ in cols)})',
+                    f'INSERT INTO "{d_tbl}" ({quoted_cols}) VALUES ({placeholders})',
                     [rec[c] for c in cols],
                 )
                 if c2.rowcount > 0:
