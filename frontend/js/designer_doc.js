@@ -16,6 +16,7 @@ import {
   buildFieldSelectOptionsHtml,
   openExprBindModal,
   runBindingDiagnosticsAndShow,
+  bindModalTabs,
 } from "./api.js";
 import { renderBiWidget, SHARED_BI_WIDGET_TYPES } from "./charts.js";
 import {
@@ -12670,7 +12671,6 @@ export class DocDesigner {
         `;
       }
       return `
-        <div class="hc-sec-title">二、关联数据源</div>
         <div class="prop-grid" style="grid-template-columns:86px 1fr;">
           <label>数据集</label>
           <select class="ctrl-select" id="docMdlDs">${buildDatasetSelectOptionsHtml(datasets, dsCode, activeScene, true)}</select>
@@ -12680,40 +12680,47 @@ export class DocDesigner {
     };
 
     const bodyHtml = `
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <div class="hc-sec-title" style="margin-top:0;">一、基础属性</div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>组件标题</label>
-          <input class="ctrl-input" id="docMdlTitle" value="${esc(blk.title || "")}" />
-          <label>控件类型</label>
-          <select class="ctrl-select" id="docMdlType">${wOpts}</select>
-          <label>文字环绕</label>
-          <select class="ctrl-select" id="docMdlLayout">
-            ${WORD_LAYOUT_OPTIONS.map((o) => `<option value="${o.mode}" ${(blk.layoutMode || "inline") === o.mode ? "selected" : ""}>${o.label}</option>`).join("")}
-          </select>
-          <label>对齐 / 旋转</label>
-          <div class="prop-row2">
-            <select class="ctrl-select" id="docMdlAlign">
-              <option value="left" ${(blk.align || "left") === "left" ? "selected" : ""}>居左</option>
-              <option value="center" ${blk.align === "center" ? "selected" : ""}>居中</option>
-              <option value="right" ${blk.align === "right" ? "selected" : ""}>居右</option>
-            </select>
-            <select class="ctrl-select" id="docMdlRotate">
-              ${[0, 90, 180, 270].map((a) => `<option value="${a}" ${Number(blk.rotate || 0) === a ? "selected" : ""}>${a}°</option>`).join("")}
-            </select>
-          </div>
-          <label>宽 / 高(px)</label>
-          <div class="prop-row2">
-            <input type="number" class="ctrl-input mono" id="docMdlW" value="${Number(blk.w || 0)}" placeholder="0=自动" />
-            <input type="number" class="ctrl-input mono" id="docMdlH" value="${Number(blk.height || 220)}" />
-          </div>
-          <label>自动图注</label>
-          <select class="ctrl-select" id="docMdlCaption">
-            <option value="0" ${!blk.autoCaption ? "selected" : ""}>关闭</option>
-            <option value="1" ${blk.autoCaption ? "selected" : ""}>开启</option>
-          </select>
+      <div>
+        <div class="mdl-tab-bar">
+          <button type="button" class="mdl-tab-btn active" data-mdl-tab="props">基础属性</button>
+          <button type="button" class="mdl-tab-btn" data-mdl-tab="data">关联数据源</button>
         </div>
-        <div id="docMdlDynArea">${renderDyn(curW, blk.datasetCode || "", false)}</div>
+        <div data-mdl-pane="props">
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>组件标题</label>
+            <input class="ctrl-input" id="docMdlTitle" value="${esc(blk.title || "")}" />
+            <label>控件类型</label>
+            <select class="ctrl-select" id="docMdlType">${wOpts}</select>
+            <label>文字环绕</label>
+            <select class="ctrl-select" id="docMdlLayout">
+              ${WORD_LAYOUT_OPTIONS.map((o) => `<option value="${o.mode}" ${(blk.layoutMode || "inline") === o.mode ? "selected" : ""}>${o.label}</option>`).join("")}
+            </select>
+            <label>对齐 / 旋转</label>
+            <div class="prop-row2">
+              <select class="ctrl-select" id="docMdlAlign">
+                <option value="left" ${(blk.align || "left") === "left" ? "selected" : ""}>居左</option>
+                <option value="center" ${blk.align === "center" ? "selected" : ""}>居中</option>
+                <option value="right" ${blk.align === "right" ? "selected" : ""}>居右</option>
+              </select>
+              <select class="ctrl-select" id="docMdlRotate">
+                ${[0, 90, 180, 270].map((a) => `<option value="${a}" ${Number(blk.rotate || 0) === a ? "selected" : ""}>${a}°</option>`).join("")}
+              </select>
+            </div>
+            <label>宽 / 高(px)</label>
+            <div class="prop-row2">
+              <input type="number" class="ctrl-input mono" id="docMdlW" value="${Number(blk.w || 0)}" placeholder="0=自动" />
+              <input type="number" class="ctrl-input mono" id="docMdlH" value="${Number(blk.height || 220)}" />
+            </div>
+            <label>自动图注</label>
+            <select class="ctrl-select" id="docMdlCaption">
+              <option value="0" ${!blk.autoCaption ? "selected" : ""}>关闭</option>
+              <option value="1" ${blk.autoCaption ? "selected" : ""}>开启</option>
+            </select>
+          </div>
+        </div>
+        <div data-mdl-pane="data" style="display:none;">
+          <div id="docMdlDynArea">${renderDyn(curW, blk.datasetCode || "", false)}</div>
+        </div>
       </div>
     `;
     this.openModal(
@@ -12721,6 +12728,7 @@ export class DocDesigner {
       bodyHtml,
       `<button type="button" class="btn" id="docMdlCancel">取消</button><button type="button" class="btn btn-primary" id="docMdlOk">应用</button>`
     );
+    bindModalTabs(document.getElementById("modalBody") || document);
 
     const dynArea = document.getElementById("docMdlDynArea");
     const typeSel = document.getElementById("docMdlType");
@@ -12806,50 +12814,58 @@ export class DocDesigner {
     const initMode = isDs && parsed.mode === "list" ? "list" : "first";
 
     const bodyHtml = `
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <div class="hc-sec-title" style="margin-top:0;">一、条码属性</div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>码制类型</label>
-          <select class="ctrl-select" id="docBcType">
-            <option value="barcode" ${(blk.codeType || "barcode") === "barcode" ? "selected" : ""}>Code128 条码</option>
-            <option value="qrcode" ${blk.codeType === "qrcode" ? "selected" : ""}>QR 二维码</option>
-          </select>
-          <label>对齐 / 高(px)</label>
-          <div class="prop-row2">
-            <select class="ctrl-select" id="docBcAlign">
-              <option value="left" ${blk.align === "left" ? "selected" : ""}>居左</option>
-              <option value="center" ${(blk.align || "center") === "center" ? "selected" : ""}>居中</option>
-              <option value="right" ${blk.align === "right" ? "selected" : ""}>居右</option>
+      <div>
+        <div class="mdl-tab-bar">
+          <button type="button" class="mdl-tab-btn active" data-mdl-tab="props">条码属性</button>
+          <button type="button" class="mdl-tab-btn" data-mdl-tab="data">编码与数据源</button>
+        </div>
+        <div data-mdl-pane="props">
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>码制类型</label>
+            <select class="ctrl-select" id="docBcType">
+              <option value="barcode" ${(blk.codeType || "barcode") === "barcode" ? "selected" : ""}>Code128 条码</option>
+              <option value="qrcode" ${blk.codeType === "qrcode" ? "selected" : ""}>QR 二维码</option>
             </select>
-            <input type="number" class="ctrl-input mono" id="docBcHeight" value="${Number(blk.height || 64)}" min="32" max="240" />
+            <label>对齐 / 高(px)</label>
+            <div class="prop-row2">
+              <select class="ctrl-select" id="docBcAlign">
+                <option value="left" ${blk.align === "left" ? "selected" : ""}>居左</option>
+                <option value="center" ${(blk.align || "center") === "center" ? "selected" : ""}>居中</option>
+                <option value="right" ${blk.align === "right" ? "selected" : ""}>居右</option>
+              </select>
+              <input type="number" class="ctrl-input mono" id="docBcHeight" value="${Number(blk.height || 64)}" min="32" max="240" />
+            </div>
           </div>
         </div>
-        <div class="hc-sec-title">二、编码内容 / 关联数据源</div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>内容来源</label>
-          <select class="ctrl-select" id="docBcSrc">
-            <option value="fixed" ${!isDs ? "selected" : ""}>固定编码文本</option>
-            <option value="dataset" ${isDs ? "selected" : ""}>关联数据集字段</option>
-          </select>
-        </div>
-        <div id="docBcFixedArea" class="prop-grid" style="grid-template-columns:86px 1fr;${!isDs ? "" : "display:none;"}">
-          <label>编码文本</label>
-          <input class="ctrl-input mono" id="docBcFixedInp" value="${esc(isDs ? "" : (blk.text || ""))}" />
-        </div>
-        <div id="docBcDsArea" class="prop-grid" style="grid-template-columns:86px 1fr;${isDs ? "" : "display:none;"}">
-          <label>数据集</label>
-          <select class="ctrl-select" id="docBcDs">${buildDatasetSelectOptionsHtml(datasets, initDsCode, activeScene, !datasets.length)}</select>
-          <label>数据字段</label>
-          <select class="ctrl-select" id="docBcField">${buildFieldSelectOptionsHtml(initDs, initField, false)}</select>
-          <label>绑定方式</label>
-          <select class="ctrl-select" id="docBcMode">
-            <option value="first" ${initMode === "first" ? "selected" : ""}>首行取值 (first)</option>
-            <option value="list" ${initMode === "list" ? "selected" : ""}>明细字段 (#{ds.字段})</option>
-          </select>
-        </div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>内容预览</label>
-          <div class="ds-bind-preview" id="docBcPrev"></div>
+        <div data-mdl-pane="data" style="display:none;">
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+              <label>内容来源</label>
+              <select class="ctrl-select" id="docBcSrc">
+                <option value="fixed" ${!isDs ? "selected" : ""}>固定编码文本</option>
+                <option value="dataset" ${isDs ? "selected" : ""}>关联数据集字段</option>
+              </select>
+            </div>
+            <div id="docBcFixedArea" class="prop-grid" style="grid-template-columns:86px 1fr;${!isDs ? "" : "display:none;"}">
+              <label>编码文本</label>
+              <input class="ctrl-input mono" id="docBcFixedInp" value="${esc(isDs ? "" : (blk.text || ""))}" />
+            </div>
+            <div id="docBcDsArea" class="prop-grid" style="grid-template-columns:86px 1fr;${isDs ? "" : "display:none;"}">
+              <label>数据集</label>
+              <select class="ctrl-select" id="docBcDs">${buildDatasetSelectOptionsHtml(datasets, initDsCode, activeScene, !datasets.length)}</select>
+              <label>数据字段</label>
+              <select class="ctrl-select" id="docBcField">${buildFieldSelectOptionsHtml(initDs, initField, false)}</select>
+              <label>绑定方式</label>
+              <select class="ctrl-select" id="docBcMode">
+                <option value="first" ${initMode === "first" ? "selected" : ""}>首行取值 (first)</option>
+                <option value="list" ${initMode === "list" ? "selected" : ""}>明细字段 (#{ds.字段})</option>
+              </select>
+            </div>
+            <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+              <label>内容预览</label>
+              <div class="ds-bind-preview" id="docBcPrev"></div>
+            </div>
+          </div>
         </div>
       </div>
     `;
@@ -12858,6 +12874,7 @@ export class DocDesigner {
       bodyHtml,
       `<button type="button" class="btn" id="docBcCancel">取消</button><button type="button" class="btn btn-primary" id="docBcOk">应用</button>`
     );
+    bindModalTabs(document.getElementById("modalBody") || document);
 
     const srcEl = document.getElementById("docBcSrc");
     const fixEl = document.getElementById("docBcFixedInp");
@@ -12922,23 +12939,29 @@ export class DocDesigner {
       }).join("") || `<div style="font-size:12px;color:var(--text-tertiary);">请先选择数据集</div>`;
     };
     const bodyHtml = `
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <div class="hc-sec-title" style="margin-top:0;">一、基础属性</div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>表格标题</label><input class="ctrl-input" id="docTblTitle" value="${esc(blk.title || "")}" />
-          <label>最大行数</label><input type="number" class="ctrl-input mono" id="docTblMaxRows" value="${Number(blk.maxRows || 20)}" min="1" max="200" />
+      <div>
+        <div class="mdl-tab-bar">
+          <button type="button" class="mdl-tab-btn active" data-mdl-tab="props">基础属性</button>
+          <button type="button" class="mdl-tab-btn" data-mdl-tab="data">关联数据源</button>
         </div>
-        <div class="hc-sec-title">二、关联数据源</div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>数据集</label>
-          <select class="ctrl-select" id="docTblDs">${buildDatasetSelectOptionsHtml(datasets, blk.datasetCode || "", activeScene, true)}</select>
-          <label style="align-self:start;padding-top:4px;">展示列</label>
-          <div style="display:flex;flex-direction:column;gap:5px;">
-            <div style="display:flex;gap:6px;">
-              <button type="button" class="btn btn-xs" id="docTblAll">全选</button>
-              <button type="button" class="btn btn-xs" id="docTblNone">清空</button>
+        <div data-mdl-pane="props">
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>表格标题</label><input class="ctrl-input" id="docTblTitle" value="${esc(blk.title || "")}" />
+            <label>最大行数</label><input type="number" class="ctrl-input mono" id="docTblMaxRows" value="${Number(blk.maxRows || 20)}" min="1" max="200" />
+          </div>
+        </div>
+        <div data-mdl-pane="data" style="display:none;">
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>数据集</label>
+            <select class="ctrl-select" id="docTblDs">${buildDatasetSelectOptionsHtml(datasets, blk.datasetCode || "", activeScene, true)}</select>
+            <label style="align-self:start;padding-top:4px;">展示列</label>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-xs" id="docTblAll">全选</button>
+                <button type="button" class="btn btn-xs" id="docTblNone">清空</button>
+              </div>
+              <div class="ds-col-check-grid" id="docTblGrid">${renderCols(blk.datasetCode || "", false)}</div>
             </div>
-            <div class="ds-col-check-grid" id="docTblGrid">${renderCols(blk.datasetCode || "", false)}</div>
           </div>
         </div>
       </div>
@@ -12948,6 +12971,7 @@ export class DocDesigner {
       bodyHtml,
       `<button type="button" class="btn" id="docTblCancel">取消</button><button type="button" class="btn btn-primary" id="docTblOk">应用</button>`
     );
+    bindModalTabs(document.getElementById("modalBody") || document);
     document.getElementById("docTblDs")?.addEventListener("change", (e) => {
       const g = document.getElementById("docTblGrid");
       if (g) g.innerHTML = renderCols(e.target.value, true);

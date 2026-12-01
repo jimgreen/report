@@ -1414,3 +1414,21 @@ export async function runBindingDiagnosticsAndShow({
     tr.addEventListener("dblclick", () => triggerLocate(Number(tr.dataset.hcRow)));
   });
 }
+
+/**
+ * 弹窗双页签/多页签切换绑定（保留非激活页 DOM，切页不丢已改值）
+ */
+export function bindModalTabs(container = document) {
+  const btns = [...container.querySelectorAll("[data-mdl-tab]")];
+  const panes = [...container.querySelectorAll("[data-mdl-pane]")];
+  if (!btns.length || !panes.length) return;
+  btns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.mdlTab;
+      btns.forEach((b) => b.classList.toggle("active", b === btn));
+      panes.forEach((p) => {
+        p.style.display = p.dataset.mdlPane === target ? "" : "none";
+      });
+    });
+  });
+}

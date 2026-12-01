@@ -3356,17 +3356,17 @@ def test_help_manual_html_route(client: TestClient) -> None:
         ir = client.get(f"/static/manual_assets/{img_name}")
         assert ir.status_code == 200 and ir.content.startswith(b"\xff\xd8"), f"bad manual asset: {img_name}"
 
-    # 校验独立下载离线 HTML（自动内联 JSON + 全部 42 张 Base64 截图，零外链依赖）
+    # 校验独立下载离线 HTML（自动内联 JSON + 全部 100 张 Base64 截图，零外链依赖）
     dl_html = client.get("/api/help/download?format=html")
     assert dl_html.status_code == 200
     assert "attachment" in dl_html.headers.get("content-disposition", "")
     assert 'id="manualDataJson"' in dl_html.text
     assert "intro-background" in dl_html.text and "project-summary" in dl_html.text
     assert "sheet-excel-ops" in dl_html.text and "ind-antarctic-qinling" in dl_html.text
-    assert dl_html.text.count("data:image/jpeg;base64,") >= 42
+    assert dl_html.text.count("data:image/jpeg;base64,") >= 100
     assert "/static/manual_assets/" not in dl_html.text
 
-    # 校验独立下载原生矢量图文 PDF（四字体混排 + 42 张原生 JPEG XObject）
+    # 校验独立下载原生矢量图文 PDF（四字体混排 + 100 张原生 JPEG XObject）
     dl_pdf = client.get("/api/help/download?format=pdf")
     assert dl_pdf.status_code == 200
     assert dl_pdf.headers.get("content-type", "").startswith("application/pdf")
@@ -3375,7 +3375,7 @@ def test_help_manual_html_route(client: TestClient) -> None:
     assert b"/BaseFont /Helvetica" in dl_pdf.content
     assert b"/BaseFont /Helvetica-Bold" in dl_pdf.content
     assert b"/BaseFont /Courier" in dl_pdf.content
-    assert dl_pdf.content.count(b"/Subtype /Image") >= 42
+    assert dl_pdf.content.count(b"/Subtype /Image") >= 100
     assert b"/Filter /DCTDecode" in dl_pdf.content
     assert len(dl_pdf.content) > 250000
 
@@ -3457,6 +3457,15 @@ def test_scenes_and_energy_54_templates(client: TestClient) -> None:
     import re as _re
     assert sc_map["antarctic_qinling"]["name"] == "南极某考察站"
     assert not _re.search(r"秦岭|中山|长城|泰山|昆仑|冰穹", sc_res.text)
+    # 校验 6 大能源场景全部 54 套模板均已逐一收录于使用说明书 manual_data.json 中
+    manual_txt = client.get("/static/manual_data.json").text
+    covered_54 = 0
+    for sc_code in energy_scenes:
+        for ep in ("reports", "dashboards", "documents"):
+            for item in client.get(f"/api/{ep}?scene_code={sc_code}").json():
+                assert item["code"] in manual_txt, f"manual missing energy template: {item['code']}"
+                covered_54 += 1
+    assert covered_54 >= 54
     r_id = next(r["id"] for r in ql_rpts if r["code"] == "rpt_energy_qinling_rt")
     rr = client.post(f"/api/reports/{r_id}/render", json={"params": {}})
     assert rr.status_code == 200 and len(rr.json().get("sheets") or []) >= 2

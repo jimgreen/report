@@ -15,6 +15,7 @@ import {
   buildFieldSelectOptionsHtml,
   openExprBindModal,
   runBindingDiagnosticsAndShow,
+  bindModalTabs,
 } from "./api.js";
 import { renderBiWidget, SHARED_BI_WIDGET_TYPES } from "./charts.js";
 import {
@@ -12488,7 +12489,6 @@ export class SheetDesigner {
         `;
       }
       return `
-        <div class="hc-sec-title">二、关联数据源</div>
         <div class="prop-grid" style="grid-template-columns:86px 1fr;">
           <label>数据集</label>
           <select class="ctrl-select" id="shMdlDs">${buildDatasetSelectOptionsHtml(datasets, dsCode, activeScene, true)}</select>
@@ -12498,30 +12498,38 @@ export class SheetDesigner {
     };
 
     const bodyHtml = `
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <div class="hc-sec-title" style="margin-top:0;">一、基础属性</div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>组件标题</label>
-          <input class="ctrl-input" id="shMdlTitle" value="${esc(ch.title || "")}" />
-          <label>控件类型</label>
-          <select class="ctrl-select" id="shMdlType">${wTypeOpts}</select>
-          <label>排版方式</label>
-          <select class="ctrl-select" id="shMdlLayout">
-            <option value="inline" ${(!ch.layoutMode || ch.layoutMode === "inline") ? "selected" : ""}>嵌入单元格 (inline)</option>
-            <option value="float_front" ${ch.layoutMode === "float_front" ? "selected" : ""}>浮于表格上方 (float_front)</option>
-            <option value="float_back" ${ch.layoutMode === "float_back" ? "selected" : ""}>衬于表格下方 (float_back)</option>
-          </select>
-          <label>宽 / 高(px)</label>
-          <div class="prop-row2">
-            <input type="number" class="ctrl-input mono" id="shMdlW" value="${Number(ch.w || 360)}" />
-            <input type="number" class="ctrl-input mono" id="shMdlH" value="${Number(ch.height || 200)}" />
+      <div>
+        <div class="mdl-tab-bar">
+          <button type="button" class="mdl-tab-btn active" data-mdl-tab="props">基础属性</button>
+          <button type="button" class="mdl-tab-btn" data-mdl-tab="data">关联数据源</button>
+        </div>
+        <div data-mdl-pane="props">
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>组件标题</label>
+            <input class="ctrl-input" id="shMdlTitle" value="${esc(ch.title || "")}" />
+            <label>控件类型</label>
+            <select class="ctrl-select" id="shMdlType">${wTypeOpts}</select>
+            <label>排版方式</label>
+            <select class="ctrl-select" id="shMdlLayout">
+              <option value="inline" ${(!ch.layoutMode || ch.layoutMode === "inline") ? "selected" : ""}>嵌入单元格 (inline)</option>
+              <option value="float_front" ${ch.layoutMode === "float_front" ? "selected" : ""}>浮于表格上方 (float_front)</option>
+              <option value="float_back" ${ch.layoutMode === "float_back" ? "selected" : ""}>衬于表格下方 (float_back)</option>
+            </select>
+            <label>宽 / 高(px)</label>
+            <div class="prop-row2">
+              <input type="number" class="ctrl-input mono" id="shMdlW" value="${Number(ch.w || 360)}" />
+              <input type="number" class="ctrl-input mono" id="shMdlH" value="${Number(ch.height || 200)}" />
+            </div>
           </div>
         </div>
-        <div id="shMdlDynArea">${renderTypeAndDsArea(ch.type || "bar", ch.datasetCode || "", false)}</div>
+        <div data-mdl-pane="data" style="display:none;">
+          <div id="shMdlDynArea">${renderTypeAndDsArea(ch.type || "bar", ch.datasetCode || "", false)}</div>
+        </div>
       </div>
     `;
     const footHtml = `<button type="button" class="btn" id="shMdlCancel">取消</button><button type="button" class="btn btn-primary" id="shMdlOk">应用</button>`;
     this.ctx.openModal(`编辑表单组件属性与数据源 · ${ch.title || ch.type}`, bodyHtml, footHtml);
+    bindModalTabs(document.getElementById("modalBody") || document);
 
     const dynArea = document.getElementById("shMdlDynArea");
     const typeSel = document.getElementById("shMdlType");

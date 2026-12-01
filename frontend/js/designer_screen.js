@@ -12,6 +12,7 @@ import {
   buildDatasetSelectOptionsHtml,
   buildFieldSelectOptionsHtml,
   runBindingDiagnosticsAndShow,
+  bindModalTabs,
 } from "./api.js";
 import { renderBiWidget } from "./charts.js";
 import {
@@ -2941,57 +2942,68 @@ export class ScreenDesigner {
     }
 
     const bodyHtml = `
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <div class="hc-sec-title" style="margin-top:0;">一、基础属性</div>
-        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-          <label>组件标题</label>
-          <input class="ctrl-input" id="biMdlTitle" value="${esc(w.title || "")}" />
-          <label>位置 X / Y</label>
-          <div class="prop-row2">
-            <input type="number" class="ctrl-input mono" id="biMdlX" value="${Number(w.x || 0)}" />
-            <input type="number" class="ctrl-input mono" id="biMdlY" value="${Number(w.y || 0)}" />
+      <div>
+        ${
+          !isDeco
+            ? `<div class="mdl-tab-bar">
+                 <button type="button" class="mdl-tab-btn active" data-mdl-tab="props">基础属性</button>
+                 <button type="button" class="mdl-tab-btn" data-mdl-tab="data">关联数据源</button>
+               </div>`
+            : ""
+        }
+        <div data-mdl-pane="props">
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>组件标题</label>
+            <input class="ctrl-input" id="biMdlTitle" value="${esc(w.title || "")}" />
+            <label>位置 X / Y</label>
+            <div class="prop-row2">
+              <input type="number" class="ctrl-input mono" id="biMdlX" value="${Number(w.x || 0)}" />
+              <input type="number" class="ctrl-input mono" id="biMdlY" value="${Number(w.y || 0)}" />
+            </div>
+            <label>尺寸 W / H</label>
+            <div class="prop-row2">
+              <input type="number" class="ctrl-input mono" id="biMdlW" value="${Number(w.w || 320)}" />
+              <input type="number" class="ctrl-input mono" id="biMdlH" value="${Number(w.h || 200)}" />
+            </div>
+            <label>边框风格</label>
+            <select class="ctrl-select" id="biMdlFrame">
+              <option value="" ${st.frame !== "tech" ? "selected" : ""}>默认边框</option>
+              <option value="tech" ${st.frame === "tech" ? "selected" : ""}>科技角框 (Tech)</option>
+            </select>
+            <label>独立刷新</label>
+            <select class="ctrl-select" id="biMdlRefreshSec">
+              ${[0, 5, 10, 30, 60, 120].map((s) => `<option value="${s}" ${Number(w.refreshSec || 0) === s ? "selected" : ""}>${s === 0 ? "跟随大屏" : `${s} 秒`}</option>`).join("")}
+            </select>
+            ${extraPropHtml}
           </div>
-          <label>尺寸 W / H</label>
-          <div class="prop-row2">
-            <input type="number" class="ctrl-input mono" id="biMdlW" value="${Number(w.w || 320)}" />
-            <input type="number" class="ctrl-input mono" id="biMdlH" value="${Number(w.h || 200)}" />
-          </div>
-          <label>边框风格</label>
-          <select class="ctrl-select" id="biMdlFrame">
-            <option value="" ${st.frame !== "tech" ? "selected" : ""}>默认边框</option>
-            <option value="tech" ${st.frame === "tech" ? "selected" : ""}>科技角框 (Tech)</option>
-          </select>
-          <label>独立刷新</label>
-          <select class="ctrl-select" id="biMdlRefreshSec">
-            ${[0, 5, 10, 30, 60, 120].map((s) => `<option value="${s}" ${Number(w.refreshSec || 0) === s ? "selected" : ""}>${s === 0 ? "跟随大屏" : `${s} 秒`}</option>`).join("")}
-          </select>
-          ${extraPropHtml}
         </div>
         ${
           !isDeco
-            ? `
-          <div class="hc-sec-title">二、关联数据源</div>
-          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-            <label>数据集</label>
-            <select class="ctrl-select" id="biMdlDs">${buildDatasetSelectOptionsHtml(datasets, dc.datasetCode || "", activeScene, true)}</select>
-          </div>
-          <div class="prop-grid" style="grid-template-columns:86px 1fr;" id="biMdlFieldArea">
-            ${renderFieldsHtml(dc.datasetCode || "", false)}
-          </div>
-          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-            <label>钻取表单</label>
-            <select class="ctrl-select" id="biMdlDrillRpt">
-              <option value="">— 不启用 —</option>
-              ${reports.map((r) => `<option value="${esc(r.code)}" ${dc.drillReportCode === r.code ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
-            </select>
-          </div>
-        `
+            ? `<div data-mdl-pane="data" style="display:none;">
+                 <div style="display:flex;flex-direction:column;gap:8px;">
+                   <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+                     <label>数据集</label>
+                     <select class="ctrl-select" id="biMdlDs">${buildDatasetSelectOptionsHtml(datasets, dc.datasetCode || "", activeScene, true)}</select>
+                   </div>
+                   <div class="prop-grid" style="grid-template-columns:86px 1fr;" id="biMdlFieldArea">
+                     ${renderFieldsHtml(dc.datasetCode || "", false)}
+                   </div>
+                   <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+                     <label>钻取表单</label>
+                     <select class="ctrl-select" id="biMdlDrillRpt">
+                       <option value="">— 不启用 —</option>
+                       ${reports.map((r) => `<option value="${esc(r.code)}" ${dc.drillReportCode === r.code ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
+                     </select>
+                   </div>
+                 </div>
+               </div>`
             : ""
         }
       </div>
     `;
     const footHtml = `<button type="button" class="btn" id="biMdlCancel">取消</button><button type="button" class="btn btn-primary" id="biMdlOk">应用</button>`;
     this.ctx.openModal(`编辑组件属性与数据源 · ${w.title || w.type}`, bodyHtml, footHtml);
+    bindModalTabs(document.getElementById("modalBody") || document);
 
     const bindTableBtns = () => {
       document.getElementById("biMdlColsAll")?.addEventListener("click", () => {
