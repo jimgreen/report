@@ -79,7 +79,10 @@ export class OpsUI {
           <div class="panel" style="min-height:0;">
             <div class="panel-head">
               <h2 class="panel-title">${t("ops.jobs")} (${this.jobs.length})</h2>
-              <button class="btn btn-xs btn-primary" id="btnNewJob">+${t("act.add")}</button>
+              <span style="display:inline-flex;gap:6px;">
+                <button class="btn btn-xs" id="btnOpsTestSmtp" title="测试 SMTP 邮件通道配置">测试邮件</button>
+                <button class="btn btn-xs btn-primary" id="btnNewJob">+${t("act.add")}</button>
+              </span>
             </div>
             <div class="table-wrap">
               <table class="data-table" style="table-layout:fixed;">
@@ -278,6 +281,32 @@ export class OpsUI {
 
     document.getElementById("btnOpsRefresh")?.addEventListener("click", () => this.refresh());
     document.getElementById("btnNewJob")?.addEventListener("click", () => this.openCreateJobModal());
+    document.getElementById("btnOpsTestSmtp")?.addEventListener("click", () => {
+      this.ctx.openModal(
+        "测试 SMTP 邮件通道",
+        `<div class="prop-grid" style="grid-template-columns:88px 1fr;">
+          <label>测试收件人</label>
+          <input class="ctrl-input" id="smtpTestTo" placeholder="ops@example.com" />
+        </div>
+        <div id="smtpTestRes" style="margin-top:8px;font-size:12px;"></div>`,
+        `<button class="btn" id="mdlSmtpCancel">${t("act.cancel")}</button>
+         <button class="btn btn-primary" id="mdlSmtpSend">发送测试邮件</button>`
+      );
+      document.getElementById("mdlSmtpCancel")?.addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlSmtpSend")?.addEventListener("click", async () => {
+        const to = document.getElementById("smtpTestTo")?.value.trim() || "";
+        const box = document.getElementById("smtpTestRes");
+        if (!to) { showToast("请输入测试收件人邮箱", "warn"); return; }
+        try {
+          const res = await api.testSmtp(to);
+          if (box) box.innerHTML = `<span style="color:${res.ok ? "var(--ok)" : "var(--warn)"};">${res.message || ""}</span>`;
+          showToast(res.ok ? "测试邮件发送成功" : (res.message || "未配置 SMTP"), res.ok ? "ok" : "warn");
+        } catch (err) {
+          if (box) box.innerHTML = `<span style="color:var(--danger);">${err.message}</span>`;
+          showToast(err.message, "danger");
+        }
+      });
+    });
     document.getElementById("btnNewUser")?.addEventListener("click", () => this.openCreateUserModal());
 
     const doAuditSearch = async () => {
@@ -442,6 +471,13 @@ export class OpsUI {
           <label>CRON 表达式</label><input class="ctrl-input mono" id="jbCron" placeholder="留空按间隔执行，如 0 8 * * 1-5" />
           <label>Interval(m)</label><input type="number" class="ctrl-input mono" id="jbIntv" value="1440" min="1" />
           <label>邮件附件收件人</label><input class="ctrl-input" id="jbMailTo" placeholder="ops@example.com,boss@example.com" />
+          <label>动态参数 JSON</label>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <input class="ctrl-input mono" id="jbParamsJson" value="{}" placeholder='{"date":"#{_yesterday}","month":"#{_last_month}"}' />
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              ${["#{_today}", "#{_yesterday}", "#{_month}", "#{_last_month}", "#{_year}"].map((m) => `<button type="button" class="mini-tag mono" data-jb-macro="${m}">${m}</button>`).join("")}
+            </div>
+          </div>
           <label>Format</label>
           <select class="ctrl-select" id="jbFmt">
             <option value="docx">docx (Word)</option>
@@ -489,10 +525,24 @@ export class OpsUI {
       if (v === "custom") { cronInp?.focus(); return; }
       if (cronInp) cronInp.value = v;
     });
+    document.querySelectorAll("[data-jb-macro]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const inp = document.getElementById("jbParamsJson");
+        if (!inp) return;
+        const m = btn.dataset.jbMacro;
+        let obj = {};
+        try { obj = JSON.parse(inp.value || "{}"); } catch { obj = {}; }
+        const key = m.includes("month") ? "month" : m.includes("year") ? "year" : "date";
+        obj[key] = m;
+        inp.value = JSON.stringify(obj);
+      });
+    });
 
     document.getElementById("mdlCancel").addEventListener("click", this.ctx.closeModal);
     document.getElementById("mdlJobOk").addEventListener("click", async () => {
       try {
+        const rawParams = document.getElementById("jbParamsJson")?.value.trim() || "{}";
+        try { JSON.parse(rawParams); } catch { showToast("动态参数必须是合法 JSON 对象", "warn"); return; }
         await api.createJob({
           name: document.getElementById("jbName").value.trim(),
           job_type: document.getElementById("jbType").value,
@@ -501,6 +551,7 @@ export class OpsUI {
           interval_minutes: Number(document.getElementById("jbIntv").value) || 60,
           cron_expr: document.getElementById("jbCron")?.value.trim() || "",
           mail_to: document.getElementById("jbMailTo")?.value.trim() || "",
+          params_json: rawParams,
           export_format: document.getElementById("jbFmt").value,
           alert_field: document.getElementById("jbField").value.trim(),
           alert_op: document.getElementById("jbOp").value,

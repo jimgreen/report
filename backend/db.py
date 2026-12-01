@@ -251,6 +251,30 @@ def init_meta_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS writeback_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id TEXT NOT NULL,
+                table_name TEXT NOT NULL,
+                pk_field TEXT NOT NULL,
+                pk_value TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                before_json TEXT NOT NULL DEFAULT '{}',
+                after_json TEXT NOT NULL DEFAULT '{}',
+                username TEXT NOT NULL DEFAULT 'anonymous',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS query_presets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_type TEXT NOT NULL,
+                target_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                params_json TEXT NOT NULL DEFAULT '{}',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                username TEXT NOT NULL DEFAULT 'anonymous',
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_datasets_code ON datasets(code);
             CREATE INDEX IF NOT EXISTS idx_reports_code ON reports(code);
             CREATE INDEX IF NOT EXISTS idx_dashboards_code ON dashboards(code);
@@ -262,23 +286,31 @@ def init_meta_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_share_token ON share_links(token);
             CREATE INDEX IF NOT EXISTS idx_versions_target ON versions(target_type, target_id, version_no DESC);
             CREATE INDEX IF NOT EXISTS idx_job_runs_job ON job_runs(job_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_wb_hist_batch ON writeback_history(batch_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_query_presets_target ON query_presets(target_type, target_id, id DESC);
             """
         )
 
         # 为旧表幂等补齐字段
         _ensure_column(conn, "share_links", "password_hash", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "share_links", "watermark_text", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "share_links", "passcode", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "share_links", "allow_export", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(conn, "share_links", "max_views", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "share_links", "view_count", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "datasets", "realtime_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "datasets", "field_meta_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "datasets", "model_json", "TEXT NOT NULL DEFAULT '{}'")
         _ensure_column(conn, "users", "tenant_id", "TEXT NOT NULL DEFAULT 'default'")
         _ensure_column(conn, "scheduled_jobs", "cron_expr", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "scheduled_jobs", "mail_to", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "scheduled_jobs", "params_json", "TEXT NOT NULL DEFAULT '{}'")
         for _tbl in ("datasources", "datasets", "reports", "dashboards", "documents", "portals"):
             _ensure_column(conn, _tbl, "tenant_id", "TEXT NOT NULL DEFAULT 'default'")
             _ensure_column(conn, _tbl, "owner_id", "TEXT NOT NULL DEFAULT 'admin'")
         for _soft_tbl in ("reports", "dashboards", "documents", "portals"):
             _ensure_column(conn, _soft_tbl, "deleted_at", "TEXT NOT NULL DEFAULT ''")
+            _ensure_column(conn, _soft_tbl, "is_favorite", "INTEGER NOT NULL DEFAULT 0")
 
 
 def init_sample_business_db() -> None:

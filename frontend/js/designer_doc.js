@@ -5886,6 +5886,7 @@ export class DocDesigner {
       this._flushAllDomEditsToModel();
       this.onPreview?.(this.currentDoc.id, this.config);
     });
+    $("btnDocSplitPreview")?.addEventListener("click", () => this.toggleSplitLivePreview());
     $("btnDocMailMerge")?.addEventListener("click", () => this._openMailMergeModal());
     $("btnDocShare")?.addEventListener("click", () => { if (this.currentDoc) this.onShare?.("document", this.currentDoc.id, this.currentDoc.name); });
     $("btnDocVersions")?.addEventListener("click", () => {
@@ -12179,6 +12180,97 @@ export class DocDesigner {
       showToast("已切换至真数据样例预览（只读展示，切回语义/公式可继续编辑）", "ok");
     } catch (err) {
       showToast(err.message || "真数据预览渲染失败", "danger");
+    }
+  }
+
+  /** 切换文档设计器左右分屏实时预览 */
+  toggleSplitLivePreview() {
+    const stage = document.getElementById("docStageViewport");
+    const btn = document.getElementById("btnDocSplitPreview");
+    if (!stage) return;
+    if (this._docSplitLiveOn) {
+      this._docSplitLiveOn = false;
+      btn?.classList.remove("btn-active");
+      clearTimeout(this._docSplitTimer);
+      const splitHost = document.getElementById("docSplitLiveHost");
+      if (splitHost && splitHost.parentElement) {
+        splitHost.parentElement.insertBefore(stage, splitHost);
+        splitHost.remove();
+      }
+      return;
+    }
+    this._docSplitLiveOn = true;
+    btn?.classList.add("btn-active");
+    const parent = stage.parentElement;
+    if (!parent) return;
+    const splitHost = document.createElement("div");
+    splitHost.id = "docSplitLiveHost";
+    splitHost.className = "designer-split-live";
+    const editorWrap = document.createElement("div");
+    editorWrap.className = "split-editor-wrap";
+    parent.insertBefore(splitHost, stage);
+    editorWrap.appendChild(stage);
+    splitHost.appendChild(editorWrap);
+    const pane = document.createElement("div");
+    pane.id = "docSplitLivePane";
+    pane.className = "split-live-pane";
+    pane.innerHTML = `
+      <div class="split-live-head">
+        <span>文档实时预览 (500ms 自动同步)</span>
+        <span style="display:inline-flex;gap:4px;">
+          <button type="button" class="btn btn-xs" id="btnDocSplitRefresh">刷新</button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btnDocSplitClose">✕</button>
+        </span>
+      </div>
+      <div class="split-live-body" id="docSplitLiveBody"><div style="color:#64748B;padding:12px;">渲染中...</div></div>`;
+    splitHost.appendChild(pane);
+    pane.querySelector("#btnDocSplitRefresh")?.addEventListener("click", () => this.refreshSplitLivePreview());
+    pane.querySelector("#btnDocSplitClose")?.addEventListener("click", () => this.toggleSplitLivePreview());
+    this.refreshSplitLivePreview();
+    if (!this._docSplitHooked) {
+      this._docSplitHooked = true;
+      const origRenderStage = this.renderStage.bind(this);
+      this.renderStage = (...args) => {
+        const ret = origRenderStage(...args);
+        if (this._docSplitLiveOn) {
+          clearTimeout(this._docSplitTimer);
+          this._docSplitTimer = setTimeout(() => this.refreshSplitLivePreview(), 500);
+        }
+        return ret;
+      };
+    }
+  }
+
+  /** 拉取文档实时渲染结果展示在右侧分屏面板 */
+  async refreshSplitLivePreview() {
+    if (!this._docSplitLiveOn || !this.currentDoc) return;
+    const body = document.getElementById("docSplitLiveBody");
+    if (!body) return;
+    try {
+      this._flushAllDomEditsToModel();
+      const rendered = await api.renderDocument(this.currentDoc.id, {}, this.config);
+      const htmlBlocks = (rendered.blocks || []).map((b) => {
+        if (b.type === "heading") {
+          const lv = Math.min(4, Math.max(1, Number(b.level || 2)));
+          return `<h${lv} style="margin:6px 0;text-align:${b.align || "left"};">${b.richHtml || esc(b.text || "")}</h${lv}>`;
+        }
+        if (b.type === "paragraph") {
+          return `<p style="margin:4px 0;line-height:1.65;text-align:${b.align || "left"};">${b.richHtml || esc(b.text || "").replace(/\n/g, "<br>")}</p>`;
+        }
+        if (b.type === "kpi" && Array.isArray(b.items)) {
+          return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0;">${b.items.map((it) => `<div style="flex:1;min-width:90px;padding:6px 8px;border:1px solid #CBD5E1;border-radius:4px;background:#F8FAFC;"><div style="font-size:11px;color:#64748B;">${esc(it.label || "")}</div><div style="font-size:15px;font-weight:700;">${esc(it.value ?? "")}${esc(it.unit || "")}</div></div>`).join("")}</div>`;
+        }
+        if (b.type === "table") {
+          const cols = b.columns || [];
+          const rows = (b.rows || []).slice(0, 40);
+          return `<table style="width:100%;border-collapse:collapse;margin:6px 0;"><thead><tr>${cols.map((c) => `<th style="border:1px solid #CBD5E1;background:#F1F5F9;padding:3px 6px;">${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v) => `<td style="border:1px solid #CBD5E1;padding:3px 6px;">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+        }
+        if (b.type === "divider") return `<hr style="border:none;border-top:1px solid #CBD5E1;margin:8px 0;" />`;
+        return "";
+      }).join("");
+      body.innerHTML = `<div style="max-width:680px;margin:0 auto;padding:12px 16px;background:#FFF;border:1px solid #E2E8F0;box-shadow:0 1px 4px rgba(0,0,0,0.06);">${htmlBlocks || "<div style='color:#64748B;'>空白文档</div>"}</div>`;
+    } catch (err) {
+      body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${err.message}</div>`;
     }
   }
 }

@@ -596,8 +596,17 @@ export class DataCenterUI {
         this.render();
       } catch (err) { showToast(err.message, "danger"); }
     });
-    document.getElementById("btnSrcDel")?.addEventListener("click", () => {
-      this.ctx.confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: d.name }), async () => {
+    document.getElementById("btnSrcDel")?.addEventListener("click", async () => {
+      let impactMsg = t("modal.deleteTarget", { name: d.name });
+      try {
+        const usage = await api.getDatasourceUsage(d.id);
+        if (usage && usage.total_refs > 0) {
+          const dsNames = (usage.datasets || []).slice(0, 6).map((x) => x.name || x.code).join("、");
+          const tplNames = (usage.templates || []).slice(0, 6).map((x) => x.name).join("、");
+          impactMsg = `⚠ 血缘影响提醒：数据源「${d.name}」正被 ${(usage.datasets || []).length} 个数据集${dsNames ? `（${dsNames}）` : ""} 与 ${(usage.templates || []).length} 个模板${tplNames ? `（${tplNames}）` : ""} 引用。确定强制删除吗？`;
+        }
+      } catch { /* ignore */ }
+      this.ctx.confirmDanger(t("modal.confirmDelete"), impactMsg, async () => {
         await api.deleteDatasource(d.id);
         this.draft = null; this.selectedId = null;
         showToast(t("msg.deleted"), "ok");
@@ -782,6 +791,7 @@ export class DataCenterUI {
             <option value="api" ${d.type === "api" ? "selected" : ""}>API</option>
             <option value="json" ${d.type === "json" ? "selected" : ""}>JSON</option>
             <option value="csv" ${d.type === "csv" ? "selected" : ""}>CSV</option>
+            <option value="federated" ${d.type === "federated" ? "selected" : ""}>联邦关联</option>
           </select>
           <select class="ctrl-select" id="dsSourceId" style="max-width:170px;">
             <option value="">—</option>
@@ -793,6 +803,7 @@ export class DataCenterUI {
         </div>
         <div class="toolbar-inline">
           <button class="btn btn-xs" id="btnDsSample">${t("dc.sampleQuery")}</button>
+          <button class="btn btn-xs" id="btnDsFedWizard" title="零 SQL 跨源联邦哈希 Join 配置向导">联邦向导</button>
           <button class="btn btn-xs" id="btnDsAiSql">${t("act.aiSql")}</button>
           <button class="btn btn-xs" id="btnDsVisualSql">${t("act.visualSql")}</button>
           <button class="btn btn-xs" id="btnDsErBuilder">多表ER</button>
@@ -1035,10 +1046,60 @@ export class DataCenterUI {
     });
     document.getElementById("btnDsSample")?.addEventListener("click", () => {
       syncDs();
-      const tpl = QUERY_TEMPLATES[d.type] || QUERY_TEMPLATES.sql;
+      const tpl = d.type === "federated"
+        ? JSON.stringify({ left: "sales", right: "region_summary", joinType: "left", leftKey: "region", rightKey: "region", rightPrefix: "rs_" }, null, 2)
+        : (QUERY_TEMPLATES[d.type] || QUERY_TEMPLATES.sql);
       d.query_text = tpl;
       const ta = document.getElementById("dsQueryText");
       if (ta) ta.value = tpl;
+    });
+    document.getElementById("btnDsFedWizard")?.addEventListener("click", () => {
+      const allDs = (this.ctx.getDatasets() || []).filter((x) => x.code !== d.code);
+      if (allDs.length < 2) { showToast("至少需要 2 个已有数据集才能配置联邦关联", "warn"); return; }
+      let curSpec = {};
+      try { curSpec = JSON.parse(document.getElementById("dsQueryText")?.value || "{}"); } catch { curSpec = {}; }
+      const dsOpts = (sel) => allDs.map((x) => `<option value="${x.code}" ${x.code === sel ? "selected" : ""}>${x.name} (${x.code})</option>`).join("");
+      this.ctx.openModal(
+        "跨源联邦数据集向导（零 SQL 哈希 Join）",
+        `<div class="prop-grid" style="grid-template-columns:96px 1fr;">
+          <label>左数据集</label><select class="ctrl-select" id="fedLeftDs">${dsOpts(curSpec.left || allDs[0]?.code)}</select>
+          <label>右数据集</label><select class="ctrl-select" id="fedRightDs">${dsOpts(curSpec.right || allDs[1]?.code)}</select>
+          <label>Join 方式</label>
+          <select class="ctrl-select" id="fedJoinType">
+            <option value="left" ${(curSpec.joinType || "left") === "left" ? "selected" : ""}>LEFT JOIN（保留左表全部行）</option>
+            <option value="inner" ${curSpec.joinType === "inner" ? "selected" : ""}>INNER JOIN（仅保留匹配行）</option>
+            <option value="right" ${curSpec.joinType === "right" ? "selected" : ""}>RIGHT JOIN（保留右表全部行）</option>
+          </select>
+          <label>左关联字段</label><input class="ctrl-input mono" id="fedLeftKey" value="${curSpec.leftKey || ""}" placeholder="如 region 或 order_no" />
+          <label>右关联字段</label><input class="ctrl-input mono" id="fedRightKey" value="${curSpec.rightKey || ""}" placeholder="留空则同左关联字段" />
+          <label>右表冲突前缀</label><input class="ctrl-input mono" id="fedPrefix" value="${curSpec.rightPrefix ?? "r_"}" placeholder="r_" />
+        </div>`,
+        `<button class="btn" id="mdlFedCancel">${t("act.cancel")}</button>
+         <button class="btn btn-primary" id="mdlFedApply">生成并试运行</button>`
+      );
+      document.getElementById("mdlFedCancel")?.addEventListener("click", this.ctx.closeModal);
+      document.getElementById("mdlFedApply")?.addEventListener("click", () => {
+        const left = document.getElementById("fedLeftDs").value;
+        const right = document.getElementById("fedRightDs").value;
+        const joinType = document.getElementById("fedJoinType").value;
+        const leftKey = document.getElementById("fedLeftKey").value.trim();
+        const rightKey = document.getElementById("fedRightKey").value.trim() || leftKey;
+        const rightPrefix = document.getElementById("fedPrefix").value;
+        if (!leftKey) { showToast("请填写左关联字段", "warn"); return; }
+        const specJson = JSON.stringify({ left, right, joinType, leftKey, rightKey, rightPrefix }, null, 2);
+        d.type = "federated";
+        d.datasource_id = null;
+        d.query_text = specJson;
+        const typeEl = document.getElementById("dsType");
+        if (typeEl) typeEl.value = "federated";
+        const srcEl = document.getElementById("dsSourceId");
+        if (srcEl) srcEl.value = "";
+        const qEl = document.getElementById("dsQueryText");
+        if (qEl) qEl.value = specJson;
+        this.ctx.closeModal();
+        showToast("已生成联邦关联配置", "ok");
+        document.getElementById("btnDsRun")?.click();
+      });
     });
 
     panel.querySelectorAll("[data-pidx]").forEach((el) => {
@@ -1367,8 +1428,20 @@ export class DataCenterUI {
         this.render();
       } catch (err) { showToast(err.message, "danger"); }
     });
-    document.getElementById("btnDsDel")?.addEventListener("click", () => {
-      this.ctx.confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: d.name }), async () => {
+    document.getElementById("btnDsDel")?.addEventListener("click", async () => {
+      let impactMsg = t("modal.deleteTarget", { name: d.name });
+      try {
+        const usage = await api.getDatasetUsage(d.code);
+        const refs = [
+          ...(usage?.reports || []).map((x) => `表单:${x.name}`),
+          ...(usage?.dashboards || []).map((x) => `大屏:${x.name}`),
+          ...(usage?.documents || []).map((x) => `文档:${x.name}`),
+        ];
+        if (refs.length) {
+          impactMsg = `⚠ 血缘影响提醒：数据集「${d.name} (${d.code})」正被 ${refs.length} 个模板引用（${refs.slice(0, 6).join("、")}${refs.length > 6 ? "..." : ""}）。确定强制删除吗？`;
+        }
+      } catch { /* ignore */ }
+      this.ctx.confirmDanger(t("modal.confirmDelete"), impactMsg, async () => {
         await api.deleteDataset(d.id);
         this.draft = null; this.selectedId = null;
         showToast(t("msg.deleted"), "ok");

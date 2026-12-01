@@ -2053,6 +2053,94 @@ def execute_dataset_by_record(
                 ext_conn_pool.release(pool_key, econn, protocol, driver_name, healthy=healthy)
             fields, rows = _apply_computed_columns(fields, rows, computed_cols)
             return {"fields": fields, "rows": rows, "total": len(rows), "truncated": truncated}
+        if ds_type == "federated":
+            try:
+                fspec = json.loads(query_text or "{}")
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"联邦数据集配置 JSON 非法: {exc}") from exc
+            left_code = str(fspec.get("left") or "").strip()
+            right_code = str(fspec.get("right") or "").strip()
+            join_type = str(fspec.get("joinType") or "left").strip().lower()
+            left_key = str(fspec.get("leftKey") or "").strip()
+            right_key = str(fspec.get("rightKey") or left_key).strip()
+            right_prefix = str(fspec.get("rightPrefix") if fspec.get("rightPrefix") is not None else "r_")
+            if not left_code or not right_code:
+                raise ValueError("联邦数据集必须指定左表数据集 (left) 与右表数据集 (right)")
+            if left_code == ds_code or right_code == ds_code:
+                raise ValueError("联邦数据集不能自引用自身")
+            if not left_key or not right_key:
+                raise ValueError("联邦数据集必须指定关联键 leftKey / rightKey")
+            if join_type not in ("left", "inner", "right"):
+                join_type = "left"
+
+            ds_map, errs = execute_datasets_parallel([left_code, right_code], runtime_params=runtime_params, limit=limit)
+            if errs:
+                first_k = next(iter(errs))
+                raise ValueError(f"联邦子数据集 '{first_k}' 执行失败: {errs[first_k]}")
+            l_res = ds_map.get(left_code) or {"fields": [], "rows": []}
+            r_res = ds_map.get(right_code) or {"fields": [], "rows": []}
+            l_fields = list(l_res.get("fields") or [])
+            r_fields = list(r_res.get("fields") or [])
+            l_rows = list(l_res.get("rows") or [])
+            r_rows = list(r_res.get("rows") or [])
+
+            l_set = set(l_fields)
+            r_col_map: list[tuple[str, str]] = []
+            for rf in r_fields:
+                if rf == right_key and right_key == left_key and rf in l_set:
+                    continue
+                out_rf = f"{right_prefix}{rf}" if rf in l_set else rf
+                r_col_map.append((rf, out_rf))
+            out_fields = list(l_fields) + [out_rf for _, out_rf in r_col_map]
+
+            # 构建哈希索引并执行 O(M+N) 内存 Join
+            rows: list[dict[str, Any]] = []
+            if join_type == "right":
+                l_idx: dict[str, list[dict[str, Any]]] = {}
+                for lr in l_rows:
+                    k = "" if lr.get(left_key) is None else str(lr.get(left_key)).strip()
+                    l_idx.setdefault(k, []).append(lr)
+                for rr in r_rows:
+                    k = "" if rr.get(right_key) is None else str(rr.get(right_key)).strip()
+                    matched = l_idx.get(k) or [None]
+                    for lr in matched:
+                        merged = {lf: (lr.get(lf) if lr else None) for lf in l_fields}
+                        if lr is None and left_key in merged:
+                            merged[left_key] = rr.get(right_key)
+                        for rf, out_rf in r_col_map:
+                            merged[out_rf] = rr.get(rf)
+                        rows.append(merged)
+                        if len(rows) >= limit:
+                            break
+                    if len(rows) >= limit:
+                        break
+            else:
+                r_idx: dict[str, list[dict[str, Any]]] = {}
+                for rr in r_rows:
+                    k = "" if rr.get(right_key) is None else str(rr.get(right_key)).strip()
+                    r_idx.setdefault(k, []).append(rr)
+                for lr in l_rows:
+                    k = "" if lr.get(left_key) is None else str(lr.get(left_key)).strip()
+                    matched = r_idx.get(k)
+                    if not matched:
+                        if join_type == "inner":
+                            continue
+                        merged = {lf: lr.get(lf) for lf in l_fields}
+                        for _, out_rf in r_col_map:
+                            merged[out_rf] = None
+                        rows.append(merged)
+                    else:
+                        for rr in matched:
+                            merged = {lf: lr.get(lf) for lf in l_fields}
+                            for rf, out_rf in r_col_map:
+                                merged[out_rf] = rr.get(rf)
+                            rows.append(merged)
+                            if len(rows) >= limit:
+                                break
+                    if len(rows) >= limit:
+                        break
+            fields, rows = _apply_computed_columns(out_fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": len(rows) >= limit}
         raise ValueError(f"暂不支持的数据集类型: {ds_type}")
 
     raw_fmeta = json.loads(dataset_row.get("field_meta_json") or "{}") if dataset_row.get("field_meta_json") else {}
@@ -2514,6 +2602,10 @@ def apply_writeback_updates(
 
             _validate_writeback_payload(changes, inserts, field_rules, unique_checker=_sqlite_unique)
 
+            import uuid as _uuid
+            batch_id = f"wb_{int(time.time() * 1000)}_{_uuid.uuid4().hex[:6]}"
+            hist_entries: list[tuple[str, str, str, str, str, str, str]] = []
+
             updated = 0
             for item in changes:
                 field = str(item.get("field") or "")
@@ -2521,8 +2613,22 @@ def apply_writeback_updates(
                 new_val = item.get("value")
                 if field not in valid_cols or field == pk_field or pk_val is None:
                     continue
+                old_row = conn.execute(f'SELECT * FROM "{table}" WHERE "{pk_field}" = ?', (pk_val,)).fetchone()
+                old_cols = [d[0] for d in conn.execute(f'PRAGMA table_info("{table}")').fetchall()] if False else None
+                before_dict: dict[str, Any] = {}
+                if old_row is not None:
+                    col_names = [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()]
+                    before_dict = {c: old_row[idx] for idx, c in enumerate(col_names)}
                 cur = conn.execute(f'UPDATE "{table}" SET "{field}" = ? WHERE "{pk_field}" = ?', (new_val, pk_val))
-                updated += cur.rowcount
+                if cur.rowcount > 0:
+                    updated += cur.rowcount
+                    after_dict = dict(before_dict)
+                    after_dict[field] = new_val
+                    hist_entries.append((
+                        batch_id, table, pk_field, str(pk_val), "update",
+                        json.dumps(before_dict, ensure_ascii=False, default=str),
+                        json.dumps(after_dict, ensure_ascii=False, default=str),
+                    ))
 
             inserted = 0
             for row_obj in inserts:
@@ -2535,16 +2641,52 @@ def apply_writeback_updates(
                 col_sql = ", ".join(f'"{c}"' for c in cols)
                 ph_sql = ", ".join("?" for _ in cols)
                 cur = conn.execute(f'INSERT INTO "{table}" ({col_sql}) VALUES ({ph_sql})', vals)
-                inserted += cur.rowcount
+                if cur.rowcount > 0:
+                    inserted += cur.rowcount
+                    new_pk = cur.lastrowid
+                    after_dict = {k: row_obj[k] for k in cols}
+                    after_dict[pk_field] = new_pk
+                    hist_entries.append((
+                        batch_id, table, pk_field, str(new_pk), "insert",
+                        "{}",
+                        json.dumps(after_dict, ensure_ascii=False, default=str),
+                    ))
 
             deleted = 0
             for pk_val in deletes:
                 if pk_val is None:
                     continue
+                old_row = conn.execute(f'SELECT * FROM "{table}" WHERE "{pk_field}" = ?', (pk_val,)).fetchone()
+                before_dict = {}
+                if old_row is not None:
+                    col_names = [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()]
+                    before_dict = {c: old_row[idx] for idx, c in enumerate(col_names)}
                 cur = conn.execute(f'DELETE FROM "{table}" WHERE "{pk_field}" = ?', (pk_val,))
-                deleted += cur.rowcount
+                if cur.rowcount > 0:
+                    deleted += cur.rowcount
+                    hist_entries.append((
+                        batch_id, table, pk_field, str(pk_val), "delete",
+                        json.dumps(before_dict, ensure_ascii=False, default=str),
+                        "{}",
+                    ))
 
             conn.commit()
+            if hist_entries:
+                try:
+                    from backend.services.auth_service import get_current_user_ctx
+                    uname = str(get_current_user_ctx().get("username") or "anonymous")
+                    ts_h = now_iso()
+                    with get_meta_conn() as mconn:
+                        mconn.executemany(
+                            """
+                            INSERT INTO writeback_history (
+                                batch_id, table_name, pk_field, pk_value, action, before_json, after_json, username, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            [(*e, uname, ts_h) for e in hist_entries],
+                        )
+                except Exception:
+                    pass
         finally:
             conn.close()
 
@@ -2555,7 +2697,131 @@ def apply_writeback_updates(
         realtime_hub.publish_by_table(table, datasource_id=datasource_id, reason="writeback")
     except Exception:
         pass
-    return {"updated": updated, "inserted": inserted, "deleted": deleted, "handler": "sql"}
+    out_res = {"updated": updated, "inserted": inserted, "deleted": deleted, "handler": "sql"}
+    if "batch_id" in locals():
+        out_res["batch_id"] = batch_id
+    return out_res
+
+
+def list_writeback_history(table_name: str = "", limit: int = 50) -> list[dict[str, Any]]:
+    """按批次返回最近填报写回历史快照（供一键撤销与审计追溯）。"""
+    with get_meta_conn() as conn:
+        if table_name:
+            rows = conn.execute(
+                "SELECT * FROM writeback_history WHERE table_name = ? ORDER BY id DESC LIMIT ?",
+                (table_name, max(1, min(limit * 5, 500))),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM writeback_history ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit * 5, 500)),),
+            ).fetchall()
+    batches: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for r in rows:
+        bid = r["batch_id"]
+        if bid not in batches:
+            if len(order) >= limit:
+                continue
+            order.append(bid)
+            batches[bid] = {
+                "batch_id": bid,
+                "table_name": r["table_name"],
+                "pk_field": r["pk_field"],
+                "username": r["username"],
+                "created_at": r["created_at"],
+                "counts": {"insert": 0, "update": 0, "delete": 0},
+                "items": [],
+            }
+        act = str(r["action"] or "")
+        if act in batches[bid]["counts"]:
+            batches[bid]["counts"][act] += 1
+        batches[bid]["items"].append({
+            "id": r["id"],
+            "table_name": r["table_name"],
+            "pk_field": r["pk_field"],
+            "pk_value": r["pk_value"],
+            "action": act,
+            "before": json.loads(r["before_json"] or "{}"),
+            "after": json.loads(r["after_json"] or "{}"),
+        })
+    return [batches[b] for b in order]
+
+
+def rollback_writeback_batch(batch_id: str, datasource_id: int | None = None) -> dict[str, Any]:
+    """按批次号逆序撤销一次填报写回（insert->DELETE、update->恢复 before、delete->重新 INSERT）。"""
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少撤销批次号 batch_id")
+    with get_meta_conn() as mconn:
+        items = mconn.execute(
+            "SELECT * FROM writeback_history WHERE batch_id = ? ORDER BY id DESC",
+            (bid,),
+        ).fetchall()
+        if not items:
+            raise ValueError(f"未找到写回批次 '{bid}' 或该批次已被撤销")
+        src_cfg: dict[str, Any] = {}
+        if datasource_id:
+            sr = mconn.execute("SELECT config_json FROM datasources WHERE id = ?", (datasource_id,)).fetchone()
+            if sr:
+                src_cfg = _resolve_env_placeholders(json.loads(sr["config_json"] or "{}"))
+
+    target_path = _resolve_sqlite_path(src_cfg.get("path", "")) if src_cfg.get("path") else get_sample_db_path()
+    touched_tables: set[str] = set()
+    reverted = 0
+    conn = sqlite3.connect(str(target_path), timeout=15.0)
+    try:
+        for it in items:
+            tbl = str(it["table_name"] or "")
+            pk_f = str(it["pk_field"] or "id")
+            pk_v = it["pk_value"]
+            act = str(it["action"] or "")
+            if not IDENT_RE.match(tbl) or not IDENT_RE.match(pk_f):
+                continue
+            valid_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()}
+            if not valid_cols or pk_f not in valid_cols:
+                continue
+            touched_tables.add(tbl)
+            before_obj = json.loads(it["before_json"] or "{}")
+            if act == "insert":
+                cur = conn.execute(f'DELETE FROM "{tbl}" WHERE "{pk_f}" = ?', (pk_v,))
+                reverted += max(0, cur.rowcount)
+            elif act == "update" and isinstance(before_obj, dict) and before_obj:
+                upd_cols = [c for c in before_obj.keys() if c in valid_cols and c != pk_f]
+                if upd_cols:
+                    set_sql = ", ".join(f'"{c}" = ?' for c in upd_cols)
+                    cur = conn.execute(
+                        f'UPDATE "{tbl}" SET {set_sql} WHERE "{pk_f}" = ?',
+                        [before_obj[c] for c in upd_cols] + [pk_v],
+                    )
+                    reverted += max(0, cur.rowcount)
+            elif act == "delete" and isinstance(before_obj, dict) and before_obj:
+                ins_cols = [c for c in before_obj.keys() if c in valid_cols]
+                if ins_cols:
+                    col_sql = ", ".join(f'"{c}"' for c in ins_cols)
+                    ph_sql = ", ".join("?" for _ in ins_cols)
+                    cur = conn.execute(
+                        f'INSERT OR REPLACE INTO "{tbl}" ({col_sql}) VALUES ({ph_sql})',
+                        [before_obj[c] for c in ins_cols],
+                    )
+                    reverted += max(0, cur.rowcount)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    with get_meta_conn() as mconn:
+        mconn.execute("DELETE FROM writeback_history WHERE batch_id = ?", (bid,))
+    query_cache.invalidate_prefix()
+    try:
+        from backend.services.realtime_service import realtime_hub
+        for tb in touched_tables:
+            realtime_hub.publish_by_table(tb, datasource_id=datasource_id, reason="writeback_rollback")
+    except Exception:
+        pass
+    return {"ok": True, "batch_id": bid, "reverted": reverted, "tables": sorted(touched_tables)}
 
 
 def _sanitize_ident(raw: str, fallback: str) -> str:

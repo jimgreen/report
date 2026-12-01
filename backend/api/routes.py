@@ -57,8 +57,10 @@ from backend.services.datasource_service import (
     infer_field_meta,
     inspect_datasource_schema,
     list_supported_datasource_types,
+    list_writeback_history,
     parse_excel_for_fill_import,
     resolve_dictionary,
+    rollback_writeback_batch,
     test_datasource_connection,
 )
 from backend.services.document_engine import (
@@ -76,6 +78,7 @@ from backend.services.document_export import (
     export_document_to_wps,
 )
 from backend.services.export_service import (
+    batch_split_export_zip,
     export_report_to_csv,
     export_report_to_docx,
     export_report_to_html,
@@ -97,7 +100,7 @@ from backend.services.realtime_service import (
     rebind_template_dataset,
 )
 from backend.services.report_engine import render_report, resolve_report_params
-from backend.services.scheduler_service import run_scheduled_job_now
+from backend.services.scheduler_service import run_scheduled_job_now, test_smtp_delivery
 from backend.services.smart_generator import (
     ai_generate_template_plan,
     ai_suggest_sql,
@@ -432,7 +435,7 @@ class DatasetPayload(BaseModel):
     datasource_id: int | None = None
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64, pattern="^[a-zA-Z_][a-zA-Z0-9_]*$")
-    type: str = Field(..., pattern="^(sql|procedure|mongodb|redis|milvus|api|json|csv|efile|excel)$")
+    type: str = Field(..., pattern="^(sql|procedure|mongodb|redis|milvus|api|json|csv|efile|excel|federated)$")
     query_text: str = ""
     params: list[dict[str, Any]] = Field(default_factory=list)
     fields: list[str] = Field(default_factory=list)
@@ -582,11 +585,15 @@ class ShareCreatePayload(BaseModel):
     target_id: int
     expire_hours: int = Field(168, ge=1, le=8760)
     password: str = ""
+    passcode: str = ""
+    allow_export: bool = True
+    max_views: int = Field(0, ge=0, le=100000)
     watermark_text: str = ""
 
 
 class ShareVerifyPayload(BaseModel):
     password: str = ""
+    passcode: str = ""
 
 
 class TemplateImportPayload(BaseModel):
@@ -675,12 +682,46 @@ class JobPayload(BaseModel):
     interval_minutes: int = Field(60, ge=1, le=43200)
     cron_expr: str = ""
     mail_to: str = ""
+    params_json: str = "{}"
     export_format: str = Field("xlsx", pattern="^(xlsx|html|docx|doc|wps|pdf)$")
     webhook_url: str = ""
     alert_field: str = ""
     alert_op: str = "gt"
     alert_threshold: float = 0.0
     enabled: bool = True
+
+
+class QueryPresetPayload(BaseModel):
+    target_type: str = Field(..., pattern="^(report|dashboard|document)$")
+    target_id: int
+    name: str = Field(..., min_length=1, max_length=80)
+    params: dict[str, Any] = Field(default_factory=dict)
+    is_default: bool = False
+
+
+class BatchSplitExportPayload(BaseModel):
+    split_param: str = Field(..., min_length=1, max_length=64)
+    values: list[str] = Field(..., min_length=1)
+    format: str = Field("pdf", pattern="^(pdf|xlsx|docx|html)$")
+    base_params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] | None = None
+
+
+class TestSmtpPayload(BaseModel):
+    to_addrs: str = Field(..., min_length=3, max_length=400)
+
+
+class PackageExportPayload(BaseModel):
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    include_datasets: bool = True
+    include_dictionaries: bool = True
+    include_geomaps: bool = True
+    include_fonts: bool = False
+
+
+class PackageImportPayload(BaseModel):
+    content_base64: str = Field(..., min_length=1)
+    overwrite: bool = False
 
 
 class MasterDetailWritebackPayload(BaseModel):
@@ -755,9 +796,12 @@ def _serialize_dictionary(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _serialize_report(row: sqlite3.Row, include_config: bool = True) -> dict[str, Any]:
+    keys = row.keys()
     item = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
-        "description": row["description"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+        "description": row["description"],
+        "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
     if include_config:
         item["config"] = json.loads(row["config_json"] or "{}")
@@ -765,9 +809,12 @@ def _serialize_report(row: sqlite3.Row, include_config: bool = True) -> dict[str
 
 
 def _serialize_dashboard(row: sqlite3.Row, include_config: bool = True) -> dict[str, Any]:
+    keys = row.keys()
     item = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
-        "description": row["description"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+        "description": row["description"],
+        "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
     if include_config:
         item["config"] = json.loads(row["config_json"] or "{}")
@@ -776,10 +823,12 @@ def _serialize_dashboard(row: sqlite3.Row, include_config: bool = True) -> dict[
 
 def _serialize_document(row: sqlite3.Row, include_config: bool = True) -> dict[str, Any]:
     cfg = json.loads(row["config_json"] or "{}")
+    keys = row.keys()
     item: dict[str, Any] = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
         "description": row["description"], "mode": cfg.get("mode", "blocks"),
         "template_name": cfg.get("templateName", ""),
+        "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
     if include_config:
@@ -1192,13 +1241,14 @@ def create_job(payload: JobPayload) -> dict[str, Any]:
         cur = conn.execute(
             """
             INSERT INTO scheduled_jobs (
-                name, job_type, target_id, dataset_code, interval_minutes, cron_expr, mail_to, export_format,
+                name, job_type, target_id, dataset_code, interval_minutes, cron_expr, mail_to, params_json, export_format,
                 webhook_url, alert_field, alert_op, alert_threshold, enabled, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.name, payload.job_type, payload.target_id, payload.dataset_code,
-                payload.interval_minutes, payload.cron_expr.strip(), payload.mail_to.strip(), payload.export_format, payload.webhook_url,
+                payload.interval_minutes, payload.cron_expr.strip(), payload.mail_to.strip(), (payload.params_json or "{}").strip(),
+                payload.export_format, payload.webhook_url,
                 payload.alert_field, payload.alert_op, payload.alert_threshold,
                 1 if payload.enabled else 0, ts, ts,
             ),
@@ -1215,13 +1265,15 @@ def update_job(job_id: int, payload: JobPayload) -> dict[str, Any]:
             """
             UPDATE scheduled_jobs
             SET name = ?, job_type = ?, target_id = ?, dataset_code = ?, interval_minutes = ?,
+                cron_expr = ?, mail_to = ?, params_json = ?,
                 export_format = ?, webhook_url = ?, alert_field = ?, alert_op = ?,
                 alert_threshold = ?, enabled = ?, updated_at = ?
             WHERE id = ?
             """,
             (
                 payload.name, payload.job_type, payload.target_id, payload.dataset_code,
-                payload.interval_minutes, payload.export_format, payload.webhook_url,
+                payload.interval_minutes, payload.cron_expr.strip(), payload.mail_to.strip(), (payload.params_json or "{}").strip(),
+                payload.export_format, payload.webhook_url,
                 payload.alert_field, payload.alert_op, payload.alert_threshold,
                 1 if payload.enabled else 0, ts, job_id,
             ),
@@ -1318,8 +1370,42 @@ def update_datasource(ds_id: int, payload: DatasourcePayload) -> dict[str, Any]:
     return _serialize_datasource(row)
 
 
+@router.get("/datasources/{ds_id}/usage")
+def get_datasource_usage_endpoint(ds_id: int) -> dict[str, Any]:
+    """统计指定数据源下游关联的数据集与模板影响面清单，供删除前风险提示。"""
+    with get_meta_conn() as conn:
+        ds_row = conn.execute("SELECT id, name FROM datasources WHERE id = ?", (ds_id,)).fetchone()
+        if not ds_row:
+            raise HTTPException(status_code=404, detail="数据源不存在")
+        ds_items = [
+            dict(r)
+            for r in conn.execute("SELECT id, name, code FROM datasets WHERE datasource_id = ? ORDER BY id DESC", (ds_id,)).fetchall()
+        ]
+    refs: list[dict[str, Any]] = []
+    seen_ref: set[tuple[str, int]] = set()
+    for item in ds_items:
+        u = find_dataset_usage(item["code"])
+        for ttype in ("reports", "dashboards", "documents"):
+            for ref in u.get(ttype) or []:
+                key = (ttype, int(ref.get("id", 0)))
+                if key not in seen_ref:
+                    seen_ref.add(key)
+                    refs.append({"type": ttype.rstrip("s"), "id": ref.get("id"), "name": ref.get("name"), "dataset_code": item["code"]})
+    return {
+        "datasource_id": ds_id,
+        "name": ds_row["name"],
+        "datasets": ds_items,
+        "templates": refs,
+        "total_refs": len(ds_items) + len(refs),
+    }
+
+
 @router.delete("/datasources/{ds_id}")
-def delete_datasource(ds_id: int) -> dict[str, Any]:
+def delete_datasource(ds_id: int, check_refs: int = Query(0, description="设为1时若存在下游引用则返回409与影响清单")) -> dict[str, Any]:
+    if check_refs:
+        usage = get_datasource_usage_endpoint(ds_id)
+        if usage["total_refs"] > 0:
+            raise HTTPException(status_code=409, detail={"message": f"该数据源正被 {len(usage['datasets'])} 个数据集与 {len(usage['templates'])} 个模板引用", "usage": usage})
     with get_meta_conn() as conn:
         cur = conn.execute("DELETE FROM datasources WHERE id = ?", (ds_id,))
         if cur.rowcount == 0:
@@ -1677,11 +1763,20 @@ def rebind_template_dataset_endpoint(target_type: str, target_id: int, payload: 
 
 
 @router.delete("/datasets/{dataset_id}")
-def delete_dataset(dataset_id: int) -> dict[str, Any]:
+def delete_dataset(dataset_id: int, check_refs: int = Query(0, description="设为1时若存在模板引用则返回409与影响清单")) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        cur = conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
-        if cur.rowcount == 0:
+        row = conn.execute("SELECT id, code, name FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+        if not row:
             raise HTTPException(status_code=404, detail="数据集不存在")
+        if check_refs:
+            usage = find_dataset_usage(row["code"])
+            total_refs = sum(len(usage.get(k) or []) for k in ("reports", "dashboards", "documents"))
+            if total_refs > 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"message": f"数据集 '{row['name']}' 正被 {total_refs} 个模板引用", "usage": usage},
+                )
+        conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
     query_cache.invalidate_prefix()
     return {"ok": True}
 
@@ -1811,7 +1906,7 @@ def get_dictionary_items(code: str) -> dict[str, Any]:
 def list_reports() -> list[dict[str, Any]]:
     where_sql, params = _saas_where_clause(exclude_deleted=True)
     with get_meta_conn() as conn:
-        rows = conn.execute(f"SELECT * FROM reports{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
+        rows = conn.execute(f"SELECT * FROM reports{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
     return [_serialize_report(r, include_config=False) for r in rows]
 
 
@@ -2035,7 +2130,7 @@ def export_report_endpoint(report_id: int, payload: ReportExportPayload) -> Resp
 def list_dashboards() -> list[dict[str, Any]]:
     where_sql, params = _saas_where_clause(exclude_deleted=True)
     with get_meta_conn() as conn:
-        rows = conn.execute(f"SELECT * FROM dashboards{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
+        rows = conn.execute(f"SELECT * FROM dashboards{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
     return [_serialize_dashboard(r, include_config=False) for r in rows]
 
 
@@ -2156,7 +2251,33 @@ def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[st
     codes = sorted(codes_set)
     datasets_map, errors = execute_datasets_parallel(codes, runtime_params=payload.params, limit=1000)
     truncated = {c: bool((datasets_map.get(c) or {}).get("truncated")) for c in codes}
-    return {"datasets": datasets_map, "errors": errors, "truncated": truncated, "cache": query_cache.stats()}
+
+    # 汇总大屏所引用数据集的全部参数定义（去重，供大屏顶部全局查询栏渲染）
+    merged_params: list[dict[str, Any]] = []
+    seen_p: set[str] = set()
+    for p in (cfg.get("params") or []):
+        pname = str((p or {}).get("name") or "").strip()
+        if pname and pname not in seen_p:
+            seen_p.add(pname)
+            merged_params.append(p)
+    if codes:
+        with get_meta_conn() as conn:
+            ph = ",".join("?" for _ in codes)
+            ds_rows = conn.execute(f"SELECT code, params_json FROM datasets WHERE code IN ({ph})", codes).fetchall()
+        for dr in ds_rows:
+            for p in json.loads(dr["params_json"] or "[]"):
+                pname = str((p or {}).get("name") or "").strip()
+                if pname and pname not in seen_p:
+                    seen_p.add(pname)
+                    merged_params.append(p)
+
+    return {
+        "datasets": datasets_map,
+        "errors": errors,
+        "truncated": truncated,
+        "params": merged_params,
+        "cache": query_cache.stats(),
+    }
 
 
 # ======================== 文档模板设计器与 Word/WPS 母版注入 API ========================
@@ -2166,7 +2287,7 @@ def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[st
 def list_documents() -> list[dict[str, Any]]:
     where_sql, params = _saas_where_clause(exclude_deleted=True)
     with get_meta_conn() as conn:
-        rows = conn.execute(f"SELECT * FROM documents{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
+        rows = conn.execute(f"SELECT * FROM documents{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
     return [_serialize_document(r, include_config=False) for r in rows]
 
 
@@ -2554,32 +2675,66 @@ def create_share_link(payload: ShareCreatePayload) -> dict[str, Any]:
         ts = now_iso()
         exp = (datetime.now(timezone.utc).astimezone() + timedelta(hours=payload.expire_hours)).strftime("%Y-%m-%d %H:%M:%S")
         pwd_hash = hash_password(payload.password.strip()) if payload.password.strip() else ""
+        passcode = payload.passcode.strip()[:32]
+        allow_export = 1 if payload.allow_export else 0
+        max_views = max(0, int(payload.max_views or 0))
         conn.execute(
             """
-            INSERT INTO share_links (token, target_type, target_id, title, expires_at, password_hash, watermark_text, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO share_links (
+                token, target_type, target_id, title, expires_at, password_hash,
+                passcode, allow_export, max_views, view_count, watermark_text, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
-            (token, payload.target_type, payload.target_id, target["name"], exp, pwd_hash, payload.watermark_text.strip(), ts),
+            (
+                token, payload.target_type, payload.target_id, target["name"], exp, pwd_hash,
+                passcode, allow_export, max_views, payload.watermark_text.strip(), ts,
+            ),
         )
     return {
         "token": token, "target_type": payload.target_type, "target_id": payload.target_id,
         "title": target["name"], "expires_at": exp, "has_password": bool(pwd_hash),
+        "has_passcode": bool(passcode), "allow_export": bool(allow_export), "max_views": max_views,
         "watermark_text": payload.watermark_text.strip(), "url_path": f"/?share={token}",
     }
 
 
 @router.get("/shares/{token}")
-def inspect_share_link(token: str) -> dict[str, Any]:
+def inspect_share_link(token: str, passcode: str = Query("", description="可选提取码")) -> dict[str, Any]:
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM share_links WHERE token = ?", (token,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
-    if row["expires_at"] and row["expires_at"] < now_iso():
-        raise HTTPException(status_code=410, detail="分享链接已过期")
+        if not row:
+            raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
+        if row["expires_at"] and row["expires_at"] < now_iso():
+            raise HTTPException(status_code=410, detail="分享链接已过期")
+        keys = row.keys()
+        req_code = str(row["passcode"] or "") if "passcode" in keys else ""
+        max_v = int(row["max_views"] or 0) if "max_views" in keys else 0
+        cur_v = int(row["view_count"] or 0) if "view_count" in keys else 0
+        allow_exp = bool(row["allow_export"]) if "allow_export" in keys else True
+        if max_v > 0 and cur_v >= max_v:
+            raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
+        if req_code:
+            if not passcode:
+                return {
+                    "token": row["token"], "target_type": row["target_type"], "target_id": row["target_id"],
+                    "title": row["title"], "expires_at": row["expires_at"],
+                    "requires_password": bool(row["password_hash"]),
+                    "requires_passcode": True,
+                    "allow_export": allow_exp, "max_views": max_v, "view_count": cur_v,
+                    "watermark_text": row["watermark_text"],
+                }
+            if passcode.strip() != req_code:
+                raise HTTPException(status_code=403, detail="提取码不正确")
+        if not row["password_hash"]:
+            conn.execute("UPDATE share_links SET view_count = view_count + 1 WHERE token = ?", (token,))
+            cur_v += 1
     return {
         "token": row["token"], "target_type": row["target_type"], "target_id": row["target_id"],
         "title": row["title"], "expires_at": row["expires_at"],
-        "requires_password": bool(row["password_hash"]), "watermark_text": row["watermark_text"],
+        "requires_password": bool(row["password_hash"]),
+        "requires_passcode": bool(req_code),
+        "allow_export": allow_exp, "max_views": max_v, "view_count": cur_v,
+        "watermark_text": row["watermark_text"],
     }
 
 
@@ -2587,13 +2742,27 @@ def inspect_share_link(token: str) -> dict[str, Any]:
 def verify_share_password(token: str, payload: ShareVerifyPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM share_links WHERE token = ?", (token,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="分享链接不存在")
-    if row["password_hash"] and not verify_password(payload.password, row["password_hash"]):
-        raise HTTPException(status_code=403, detail="访问密码不正确")
+        if not row:
+            raise HTTPException(status_code=404, detail="分享链接不存在")
+        if row["expires_at"] and row["expires_at"] < now_iso():
+            raise HTTPException(status_code=410, detail="分享链接已过期")
+        keys = row.keys()
+        req_code = str(row["passcode"] or "") if "passcode" in keys else ""
+        max_v = int(row["max_views"] or 0) if "max_views" in keys else 0
+        cur_v = int(row["view_count"] or 0) if "view_count" in keys else 0
+        allow_exp = bool(row["allow_export"]) if "allow_export" in keys else True
+        if max_v > 0 and cur_v >= max_v:
+            raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
+        if req_code and (payload.passcode or payload.password or "").strip() != req_code:
+            raise HTTPException(status_code=403, detail="提取码不正确")
+        if row["password_hash"] and not verify_password(payload.password, row["password_hash"]):
+            raise HTTPException(status_code=403, detail="访问密码不正确")
+        conn.execute("UPDATE share_links SET view_count = view_count + 1 WHERE token = ?", (token,))
+        cur_v += 1
     return {
         "ok": True, "target_type": row["target_type"], "target_id": row["target_id"],
-        "title": row["title"], "watermark_text": row["watermark_text"],
+        "title": row["title"], "allow_export": allow_exp, "max_views": max_v, "view_count": cur_v,
+        "watermark_text": row["watermark_text"],
     }
 
 
@@ -2684,6 +2853,7 @@ def get_report_cascade_param_options(report_id: int, payload: ReportRenderPayloa
 
 
 def _serialize_portal(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "name": row["name"],
@@ -2691,6 +2861,7 @@ def _serialize_portal(row: sqlite3.Row) -> dict[str, Any]:
         "layout": row["layout"] or "sidebar",
         "nav_items": json.loads(row["nav_items_json"] or "[]"),
         "description": row["description"] or "",
+        "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -2700,7 +2871,7 @@ def _serialize_portal(row: sqlite3.Row) -> dict[str, Any]:
 def list_portals() -> list[dict[str, Any]]:
     where_sql, params = _saas_where_clause(exclude_deleted=True)
     with get_meta_conn() as conn:
-        rows = conn.execute(f"SELECT * FROM portals{where_sql} ORDER BY updated_at DESC, id DESC", params).fetchall()
+        rows = conn.execute(f"SELECT * FROM portals{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
     return [_serialize_portal(r) for r in rows]
 
 
@@ -3074,3 +3245,416 @@ def download_silent_print_pdf(ticket: str) -> Response:
             rendered = render_document(json.loads(row["config_json"] or "{}"), runtime_params=params)
             pdf_bytes = export_document_to_pdf(rendered, title=row["name"])
     return Response(content=pdf_bytes, media_type="application/pdf")
+
+
+# ======================== v14.0：收藏置顶、查询方案书签、写回历史撤销、批量拆出 ZIP、SMTP 测试与 .rpkg 跨环境迁移 ========================
+
+
+@router.post("/favorites/{target_type}/{target_id}")
+def toggle_template_favorite(target_type: str, target_id: int) -> dict[str, Any]:
+    """切换报表/大屏/文档/门户的收藏置顶状态。"""
+    tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents", "portal": "portals"}
+    tbl = tbl_map.get(target_type)
+    if not tbl:
+        raise HTTPException(status_code=400, detail="不支持的收藏对象类型")
+    with get_meta_conn() as conn:
+        row = conn.execute(f"SELECT id, is_favorite FROM {tbl} WHERE id = ? AND deleted_at = ''", (target_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="目标模板不存在")
+        new_val = 0 if int(row["is_favorite"] or 0) else 1
+        conn.execute(f"UPDATE {tbl} SET is_favorite = ? WHERE id = ?", (new_val, target_id))
+    return {"ok": True, "target_type": target_type, "target_id": target_id, "is_favorite": bool(new_val)}
+
+
+@router.get("/query-presets")
+def list_query_presets(target_type: str = Query(...), target_id: int = Query(...)) -> list[dict[str, Any]]:
+    """查询指定模板保存的常用查询方案书签列表。"""
+    with get_meta_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM query_presets WHERE target_type = ? AND target_id = ? ORDER BY is_default DESC, id DESC",
+            (target_type, target_id),
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "target_type": r["target_type"],
+            "target_id": r["target_id"],
+            "name": r["name"],
+            "params": json.loads(r["params_json"] or "{}"),
+            "is_default": bool(r["is_default"]),
+            "username": r["username"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+@router.post("/query-presets")
+def create_query_preset(payload: QueryPresetPayload) -> dict[str, Any]:
+    """保存一个常用查询条件书签方案。"""
+    ts = now_iso()
+    uname = str(get_current_user_ctx().get("username") or "anonymous")
+    with get_meta_conn() as conn:
+        if payload.is_default:
+            conn.execute(
+                "UPDATE query_presets SET is_default = 0 WHERE target_type = ? AND target_id = ?",
+                (payload.target_type, payload.target_id),
+            )
+        cur = conn.execute(
+            """
+            INSERT INTO query_presets (target_type, target_id, name, params_json, is_default, username, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.target_type, payload.target_id, payload.name.strip(),
+                json.dumps(payload.params or {}, ensure_ascii=False),
+                1 if payload.is_default else 0, uname, ts,
+            ),
+        )
+        r = conn.execute("SELECT * FROM query_presets WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {
+        "id": r["id"], "target_type": r["target_type"], "target_id": r["target_id"],
+        "name": r["name"], "params": json.loads(r["params_json"] or "{}"),
+        "is_default": bool(r["is_default"]), "username": r["username"], "created_at": r["created_at"],
+    }
+
+
+@router.delete("/query-presets/{preset_id}")
+def delete_query_preset(preset_id: int) -> dict[str, Any]:
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM query_presets WHERE id = ?", (preset_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="查询方案不存在")
+    return {"ok": True}
+
+
+@router.get("/writeback/history")
+def get_writeback_history_endpoint(table_name: str = Query(""), limit: int = Query(30, ge=1, le=100)) -> list[dict[str, Any]]:
+    """获取最近的填报写回批次历史快照。"""
+    return list_writeback_history(table_name=table_name.strip(), limit=limit)
+
+
+@router.post("/writeback/rollback/{batch_id}")
+def rollback_writeback_endpoint(batch_id: str, datasource_id: int | None = Query(default=None)) -> dict[str, Any]:
+    """按批次号一键撤销某次填报写回。"""
+    try:
+        return rollback_writeback_batch(batch_id, datasource_id=datasource_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/reports/{report_id}/batch-export")
+def batch_export_report_zip(report_id: int, payload: BatchSplitExportPayload) -> Response:
+    """按参数字段值列表批量拆分导出报表为 ZIP 压缩包。"""
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="报表不存在")
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    try:
+        zip_bytes = batch_split_export_zip(
+            "report", cfg, row["name"], payload.split_param, payload.values,
+            fmt=payload.format, base_params=payload.base_params,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    safe_name = quote(f"{row['name']}_batch_{payload.split_param}.zip")
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}"},
+    )
+
+
+@router.post("/documents/{doc_id}/batch-export")
+def batch_export_document_zip(doc_id: int, payload: BatchSplitExportPayload) -> Response:
+    """按参数字段值列表批量拆分导出文档为 ZIP 压缩包。"""
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="文档模板不存在")
+    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    try:
+        zip_bytes = batch_split_export_zip(
+            "document", cfg, row["name"], payload.split_param, payload.values,
+            fmt=payload.format, base_params=payload.base_params,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    safe_name = quote(f"{row['name']}_batch_{payload.split_param}.zip")
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}"},
+    )
+
+
+@router.post("/ops/test-smtp")
+def test_smtp_endpoint(payload: TestSmtpPayload) -> dict[str, Any]:
+    """一键测试 SMTP 邮件通道配置是否可用。"""
+    try:
+        return test_smtp_delivery(payload.to_addrs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        return {"ok": False, "configured": True, "message": f"SMTP 发送失败: {exc}"}
+
+
+def _extract_ds_codes_from_obj(obj: Any) -> set[str]:
+    """递归提取模板配置中引用的数据集编码集合。"""
+    codes: set[str] = set()
+    raw = json.dumps(obj or {}, ensure_ascii=False)
+    for m in re.findall(r"#\{([a-zA-Z_][a-zA-Z0-9_]*)\.", raw):
+        if not m.startswith("_"):
+            codes.add(m)
+    for m in re.findall(r'"datasetCode"\s*:\s*"([a-zA-Z_][a-zA-Z0-9_]*)"', raw):
+        codes.add(m)
+    if isinstance(obj, dict):
+        for c in (obj.get("datasetCodes") or []):
+            if isinstance(c, str) and c.strip():
+                codes.add(c.strip())
+    return codes
+
+
+@router.post("/packages/export")
+def export_migration_package(payload: PackageExportPayload) -> Response:
+    """将选定模板（不选则全量）及其依赖的数据集、字典、离线地图打包为 .rpkg.zip 跨环境迁移包。"""
+    tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents", "portal": "portals"}
+    manifest: dict[str, Any] = {
+        "format": "report-rpkg",
+        "version": "14.0",
+        "exported_at": now_iso(),
+        "reports": [],
+        "dashboards": [],
+        "documents": [],
+        "portals": [],
+        "datasets": [],
+        "dictionaries": [],
+        "geo_maps": [],
+    }
+    referenced_ds_codes: set[str] = set()
+
+    with get_meta_conn() as conn:
+        if payload.items:
+            for it in payload.items:
+                tt = str((it or {}).get("type") or "").strip()
+                tid = int((it or {}).get("id") or 0)
+                tbl = tbl_map.get(tt)
+                if not tbl or tid <= 0:
+                    continue
+                r = conn.execute(f"SELECT * FROM {tbl} WHERE id = ? AND deleted_at = ''", (tid,)).fetchone()
+                if not r:
+                    continue
+                d = dict(r)
+                if "config_json" in d:
+                    cfg = json.loads(d["config_json"] or "{}")
+                    referenced_ds_codes |= _extract_ds_codes_from_obj(cfg)
+                    d["config"] = cfg
+                manifest[tbl].append(d)
+        else:
+            for tbl in ("reports", "dashboards", "documents", "portals"):
+                for r in conn.execute(f"SELECT * FROM {tbl} WHERE deleted_at = '' ORDER BY id ASC").fetchall():
+                    d = dict(r)
+                    if "config_json" in d:
+                        cfg = json.loads(d["config_json"] or "{}")
+                        referenced_ds_codes |= _extract_ds_codes_from_obj(cfg)
+                        d["config"] = cfg
+                    manifest[tbl].append(d)
+
+        if payload.include_datasets:
+            all_ds = conn.execute("SELECT * FROM datasets ORDER BY id ASC").fetchall()
+            ds_by_code = {r["code"]: dict(r) for r in all_ds}
+            # 若包含联邦数据集，递归把左右子数据集也纳入
+            if payload.items:
+                queue = list(referenced_ds_codes)
+                while queue:
+                    c = queue.pop(0)
+                    rec = ds_by_code.get(c)
+                    if rec and rec.get("type") == "federated":
+                        try:
+                            fs = json.loads(rec.get("query_text") or "{}")
+                            for sub in (fs.get("left"), fs.get("right")):
+                                if sub and sub not in referenced_ds_codes:
+                                    referenced_ds_codes.add(sub)
+                                    queue.append(sub)
+                        except Exception:
+                            pass
+                manifest["datasets"] = [ds_by_code[c] for c in sorted(referenced_ds_codes) if c in ds_by_code]
+            else:
+                manifest["datasets"] = [dict(r) for r in all_ds]
+
+        if payload.include_dictionaries:
+            manifest["dictionaries"] = [dict(r) for r in conn.execute("SELECT * FROM dictionaries ORDER BY id ASC").fetchall()]
+        if payload.include_geomaps:
+            manifest["geo_maps"] = [dict(r) for r in conn.execute("SELECT * FROM geo_maps ORDER BY id ASC").fetchall()]
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        if payload.include_fonts:
+            fdir = get_data_dir() / "fonts"
+            if fdir.exists():
+                for fp in sorted(fdir.iterdir()):
+                    if fp.is_file() and fp.suffix.lower() in (".ttf", ".otf", ".woff2", ".ttc"):
+                        zf.writestr(f"fonts/{fp.name}", fp.read_bytes())
+
+    fname = quote(f"report_bundle_{datetime.now().strftime('%Y%m%d_%H%M%S')}.rpkg.zip")
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"},
+    )
+
+
+@router.post("/packages/import")
+def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
+    """解析 .rpkg.zip 跨环境迁移包并按 code 幂等导入模板、数据集、字典、离线地图与字体。"""
+    try:
+        raw = base64.b64decode(payload.content_base64)
+        zf = zipfile.ZipFile(io.BytesIO(raw), "r")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"迁移包不是有效的 ZIP 文件: {exc}") from exc
+
+    with zf:
+        if "manifest.json" not in zf.namelist():
+            raise HTTPException(status_code=400, detail="迁移包缺少 manifest.json")
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        if manifest.get("format") != "report-rpkg":
+            raise HTTPException(status_code=400, detail="无效的 .rpkg 迁移包格式")
+
+        ts = now_iso()
+        summary = {"datasets": 0, "dictionaries": 0, "geo_maps": 0, "reports": 0, "dashboards": 0, "documents": 0, "portals": 0, "fonts": 0, "skipped": 0}
+        with get_meta_conn() as conn:
+            default_src = conn.execute("SELECT id FROM datasources WHERE type = 'sqlite' ORDER BY id LIMIT 1").fetchone()
+            default_src_id = default_src["id"] if default_src else None
+
+            for ds in manifest.get("datasets") or []:
+                code = str(ds.get("code") or "").strip()
+                if not code:
+                    continue
+                exists = conn.execute("SELECT id FROM datasets WHERE code = ?", (code,)).fetchone()
+                if exists and not payload.overwrite:
+                    summary["skipped"] += 1
+                    continue
+                if exists:
+                    conn.execute(
+                        """
+                        UPDATE datasets SET name=?, type=?, query_text=?, params_json=?, fields_json=?,
+                            config_json=?, realtime_json=?, field_meta_json=?, model_json=?, updated_at=?
+                        WHERE code=?
+                        """,
+                        (
+                            ds.get("name", code), ds.get("type", "sql"), ds.get("query_text", ""),
+                            ds.get("params_json", "[]"), ds.get("fields_json", "[]"),
+                            ds.get("config_json", "{}"), ds.get("realtime_json", "{}"),
+                            ds.get("field_meta_json", "{}"), ds.get("model_json", "{}"), ts, code,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO datasets (
+                            datasource_id, name, code, type, query_text, params_json, fields_json,
+                            config_json, realtime_json, field_meta_json, model_json, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            None if ds.get("type") == "federated" else default_src_id,
+                            ds.get("name", code), code, ds.get("type", "sql"), ds.get("query_text", ""),
+                            ds.get("params_json", "[]"), ds.get("fields_json", "[]"),
+                            ds.get("config_json", "{}"), ds.get("realtime_json", "{}"),
+                            ds.get("field_meta_json", "{}"), ds.get("model_json", "{}"), ts, ts,
+                        ),
+                    )
+                summary["datasets"] += 1
+
+            for dic in manifest.get("dictionaries") or []:
+                code = str(dic.get("code") or "").strip()
+                if not code:
+                    continue
+                exists = conn.execute("SELECT id FROM dictionaries WHERE code = ?", (code,)).fetchone()
+                if exists and not payload.overwrite:
+                    summary["skipped"] += 1
+                    continue
+                if exists:
+                    conn.execute(
+                        "UPDATE dictionaries SET name=?, type=?, items_json=?, sql_text=?, description=?, updated_at=? WHERE code=?",
+                        (dic.get("name", code), dic.get("type", "static"), dic.get("items_json", "[]"), dic.get("sql_text", ""), dic.get("description", ""), ts, code),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO dictionaries (name, code, type, datasource_id, items_json, sql_text, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (dic.get("name", code), code, dic.get("type", "static"), default_src_id, dic.get("items_json", "[]"), dic.get("sql_text", ""), dic.get("description", ""), ts, ts),
+                    )
+                summary["dictionaries"] += 1
+
+            for gm in manifest.get("geo_maps") or []:
+                code = str(gm.get("code") or "").strip()
+                if not code:
+                    continue
+                exists = conn.execute("SELECT id FROM geo_maps WHERE code = ?", (code,)).fetchone()
+                if exists and not payload.overwrite:
+                    summary["skipped"] += 1
+                    continue
+                if exists:
+                    conn.execute("UPDATE geo_maps SET name=?, parent_code=?, geojson_text=? WHERE code=?", (gm.get("name", code), gm.get("parent_code", ""), gm.get("geojson_text", "{}"), code))
+                else:
+                    conn.execute("INSERT INTO geo_maps (name, code, parent_code, geojson_text, created_at) VALUES (?, ?, ?, ?, ?)", (gm.get("name", code), code, gm.get("parent_code", ""), gm.get("geojson_text", "{}"), ts))
+                summary["geo_maps"] += 1
+
+            for tbl in ("reports", "dashboards", "documents"):
+                for tpl in manifest.get(tbl) or []:
+                    code = str(tpl.get("code") or "").strip()
+                    if not code:
+                        continue
+                    cfg_str = tpl.get("config_json") or json.dumps(tpl.get("config") or {}, ensure_ascii=False)
+                    exists = conn.execute(f"SELECT id FROM {tbl} WHERE code = ?", (code,)).fetchone()
+                    if exists and not payload.overwrite:
+                        summary["skipped"] += 1
+                        continue
+                    if exists:
+                        conn.execute(
+                            f"UPDATE {tbl} SET name=?, category=?, description=?, config_json=?, deleted_at='', updated_at=? WHERE code=?",
+                            (tpl.get("name", code), tpl.get("category", "general"), tpl.get("description", ""), cfg_str, ts, code),
+                        )
+                    else:
+                        conn.execute(
+                            f"INSERT INTO {tbl} (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (tpl.get("name", code), code, tpl.get("category", "general"), tpl.get("description", ""), cfg_str, ts, ts),
+                        )
+                    summary[tbl] += 1
+
+            for p in manifest.get("portals") or []:
+                code = str(p.get("code") or "").strip()
+                if not code:
+                    continue
+                exists = conn.execute("SELECT id FROM portals WHERE code = ?", (code,)).fetchone()
+                if exists and not payload.overwrite:
+                    summary["skipped"] += 1
+                    continue
+                if exists:
+                    conn.execute(
+                        "UPDATE portals SET name=?, layout=?, nav_items_json=?, description=?, deleted_at='', updated_at=? WHERE code=?",
+                        (p.get("name", code), p.get("layout", "sidebar"), p.get("nav_items_json", "[]"), p.get("description", ""), ts, code),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO portals (name, code, layout, nav_items_json, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (p.get("name", code), code, p.get("layout", "sidebar"), p.get("nav_items_json", "[]"), p.get("description", ""), ts, ts),
+                    )
+                summary["portals"] += 1
+
+        # 恢复内嵌字体
+        fdir = get_data_dir() / "fonts"
+        for name in zf.namelist():
+            if name.startswith("fonts/") and not name.endswith("/"):
+                fdir.mkdir(parents=True, exist_ok=True)
+                safe_fn = Path(name).name
+                if Path(safe_fn).suffix.lower() in (".ttf", ".otf", ".woff2", ".ttc"):
+                    (fdir / safe_fn).write_bytes(zf.read(name))
+                    summary["fonts"] += 1
+
+    query_cache.invalidate_prefix()
+    return {"ok": True, "summary": summary}

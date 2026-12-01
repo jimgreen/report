@@ -213,6 +213,7 @@ export class PreviewUI {
       this.dashboard = this.draftConfig ? { ...dash, config: this.draftConfig } : dash;
       const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config, { page_index: this.biPageIdx });
       this.dashboardData = res.datasets || {};
+      this.dashboardParams = res.params || [];
       this._loadedBiPages = new Set([this.biPageIdx]);
       this.renderDashboardView();
       this._bindVisibilityResume();
@@ -420,7 +421,8 @@ export class PreviewUI {
         })
         .join("") +
       `<button class="btn btn-primary" id="btnPreviewQuery">${t("act.query")}</button>` +
-      `<button class="btn" id="btnPreviewReset">${t("act.reset")}</button>`;
+      `<button class="btn" id="btnPreviewReset">${t("act.reset")}</button>` +
+      `<span class="toolbar-inline" id="queryPresetWrap" style="gap:4px;margin-left:4px;"></span>`;
 
     document.getElementById("btnDrillBack")?.addEventListener("click", () => this._goBackDrill());
     document.getElementById("btnPreviewQuery").addEventListener("click", () => {
@@ -439,6 +441,10 @@ export class PreviewUI {
     document.getElementById("btnPreviewReset").addEventListener("click", () => {
       this.runtimeParams = {};
       onReset();
+    });
+    this._attachQueryPresets(pBar.querySelector("#queryPresetWrap"), () => this.runtimeParams, (newP) => {
+      this.runtimeParams = { ...newP };
+      onQuery();
     });
 
     // 级联查询参数：当报表存在多个下拉参数时，切换任一下拉自动拉取最新级联候选集
@@ -487,7 +493,7 @@ export class PreviewUI {
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
       ${this._renderRealtimeControlHtml()}
-      ${hasWriteback ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button>${hasMasterDetail ? `<button class="btn" id="btnMasterDetailFill">主子表录入</button>` : ""}<button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入Excel</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
+      ${hasWriteback ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button>${hasMasterDetail ? `<button class="btn" id="btnMasterDetailFill">主子表录入</button>` : ""}<button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入Excel</button><button class="btn" id="btnWbHistory" title="查看填报写回历史并支持一键撤销">写回历史</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
       <button class="btn ${this.autoFilterEnabled ? "btn-active" : ""}" id="btnPrevAutoFilter" title="开启 / 关闭表头交互筛选与排序">筛选${hasAfActive ? " ●" : ""}</button>
       ${hasAfActive ? `<button class="btn btn-ghost" id="btnPrevClearFilter" title="清除全部筛选与排序">清筛选</button>` : ""}
       <button class="btn" id="btnExpXlsx">${t("act.exportXlsx")}</button>
@@ -497,6 +503,7 @@ export class PreviewUI {
       <button class="btn" id="btnExpCsv">${t("act.exportCsv")}</button>
       <button class="btn" id="btnExpHtml">${t("act.exportHtml")}</button>
       <button class="btn" id="btnExpRptPng">PNG</button>
+      <button class="btn" id="btnBatchSplitExport" title="按参数字段值列表批量拆分导出 ZIP">批量拆出ZIP</button>
       ${!isShare ? `<button class="btn" id="btnPrevShare">${t("act.share")}</button>` : ""}
       <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
       <button class="btn btn-primary" id="btnPrintReport">${t("act.print")}</button>
@@ -540,6 +547,12 @@ export class PreviewUI {
     document.getElementById("btnExpRptPng").addEventListener("click", () => {
       const paper = document.querySelector("#previewContainer .print-paper");
       if (exportReportPaperPng(paper, `${(r.report && r.report.name) || "report"}.png`)) showToast(t("msg.exported"), "ok");
+    });
+    document.getElementById("btnBatchSplitExport")?.addEventListener("click", () => {
+      this._openBatchSplitExportModal("report", (r.report && r.report.name) || "report", r.params || []);
+    });
+    document.getElementById("btnWbHistory")?.addEventListener("click", () => {
+      if (sheet.writeback?.table) this._openWritebackHistoryModal(sheet.writeback.table);
     });
     document.getElementById("btnPrintReport").addEventListener("click", () => window.print());
     document.getElementById("btnSilentPrint")?.addEventListener("click", () => this._triggerSilentPrint("report"));
@@ -1164,10 +1177,32 @@ export class PreviewUI {
     document.getElementById("previewTitle").textContent = dash.name || "—";
 
     const pBar = document.getElementById("previewParamsBar");
+    const biParams = Array.isArray(this.dashboardParams) ? this.dashboardParams : [];
+    const biParamsHtml = biParams.length
+      ? biParams.map((p) => {
+          const val = this.linkParams[p.name] ?? p.default ?? "";
+          if (p.type === "select" && Array.isArray(p.options)) {
+            const opts = p.options.map((o) => {
+              const v = o && typeof o === "object" ? String(o.value ?? "") : String(o ?? "");
+              const l = o && typeof o === "object" ? String(o.label ?? v) : v;
+              return `<option value="${v.replace(/"/g, "&quot;")}" ${v === String(val) ? "selected" : ""}>${v === "" ? `${p.label || p.name}: 全部` : l}</option>`;
+            }).join("");
+            return `<select class="ctrl-select" data-biparam="${p.name}" style="width:116px;">${opts}</select>`;
+          }
+          if (p.type === "date") {
+            return `<input type="date" class="ctrl-input mono" data-biparam="${p.name}" value="${val}" title="${p.label || p.name}" style="width:120px;" />`;
+          }
+          return `<input class="ctrl-input" data-biparam="${p.name}" value="${val}" placeholder="${p.label || p.name}" style="width:100px;" />`;
+        }).join("") +
+        `<button class="btn btn-xs btn-primary" id="btnBiGlobalQuery">${t("act.query")}</button>` +
+        `<span class="toolbar-inline" id="biQueryPresetWrap" style="gap:4px;"></span>`
+      : `<span class="toolbar-inline" id="biQueryPresetWrap" style="gap:4px;"></span>`;
+
     pBar.innerHTML =
       (pages.length > 1
         ? pages.map((p, i) => `<button class="btn btn-xs ${i === this.biPageIdx ? "btn-primary" : ""}" data-bipg="${i}">${p.name}</button>`).join("")
         : "") +
+      biParamsHtml +
       (activeLinks.length
         ? activeLinks.map(([k, v]) => `<span class="badge badge-accent">${k}: ${v}</span>`).join("") +
           `<button class="btn btn-xs" id="btnBiClearLink">${t("msg.linkClear")}</button>`
@@ -1179,7 +1214,21 @@ export class PreviewUI {
         this.renderDashboardView();
       });
     });
+    document.getElementById("btnBiGlobalQuery")?.addEventListener("click", () => {
+      pBar.querySelectorAll("[data-biparam]").forEach((el) => {
+        const v = el.value.trim();
+        if (v) this.linkParams[el.dataset.biparam] = v;
+        else delete this.linkParams[el.dataset.biparam];
+      });
+      this.runDashboard();
+    });
     document.getElementById("btnBiClearLink")?.addEventListener("click", () => { this.linkParams = {}; this.runDashboard(); });
+    if (biParams.length || activeLinks.length) {
+      this._attachQueryPresets(pBar.querySelector("#biQueryPresetWrap"), () => this.linkParams, (newP) => {
+        this.linkParams = { ...newP };
+        this.runDashboard();
+      });
+    }
 
     const isShare = document.body.classList.contains("share-mode");
     const eBar = document.getElementById("previewExportBar");
@@ -1362,6 +1411,7 @@ export class PreviewUI {
       <button class="btn" id="btnExpDoc">DOC</button>
       <button class="btn" id="btnExpPdf">PDF</button>
       <button class="btn" id="btnExpDocHtml">HTML</button>
+      <button class="btn" id="btnBatchSplitExport" title="按参数字段值列表批量拆分导出 ZIP">批量拆出ZIP</button>
       ${!isShare ? `<button class="btn" id="btnPrevDocShare">${t("act.share")}</button>` : ""}
       <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
       <button class="btn" id="btnPrintDoc">${t("act.print")}</button>
@@ -1388,6 +1438,9 @@ export class PreviewUI {
     document.getElementById("btnExpDoc").addEventListener("click", () => doExport("doc"));
     document.getElementById("btnExpPdf").addEventListener("click", () => doExport("pdf"));
     document.getElementById("btnExpDocHtml").addEventListener("click", () => doExport("html"));
+    document.getElementById("btnBatchSplitExport")?.addEventListener("click", () => {
+      this._openBatchSplitExportModal("document", (doc.document && doc.document.name) || "document", doc.params || []);
+    });
     document.getElementById("btnPrintDoc").addEventListener("click", () => window.print());
     document.getElementById("btnSilentPrint")?.addEventListener("click", () => this._triggerSilentPrint("document"));
     document.getElementById("btnPrevDocShare")?.addEventListener("click", () => {
@@ -2150,5 +2203,154 @@ export class PreviewUI {
     } catch (err) {
       showToast(err.message, "danger");
     }
+  }
+
+  /** 三端通用：加载并渲染常用查询方案书签（下拉切换 / 存方案 / 删除） */
+  async _attachQueryPresets(hostEl, getCurParams, onApply) {
+    if (!hostEl || !this.targetId || !this.mode) return;
+    const renderBox = (list) => {
+      const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+      hostEl.innerHTML = `
+        <select class="ctrl-select" id="selQueryPreset" style="width:110px;height:24px;" title="常用查询方案书签">
+          <option value="">查询方案 (${list.length})</option>
+          ${list.map((p) => `<option value="${p.id}">${escH(p.name)}</option>`).join("")}
+        </select>
+        <button type="button" class="btn btn-xs" id="btnSaveQueryPreset" title="将当前查询条件存为书签">存方案</button>
+        ${list.length ? `<button type="button" class="btn btn-xs btn-ghost" id="btnDelQueryPreset" style="color:var(--danger);" title="删除选中的查询方案">✕</button>` : ""}
+      `;
+      const sel = hostEl.querySelector("#selQueryPreset");
+      sel?.addEventListener("change", () => {
+        const pid = Number(sel.value);
+        const found = list.find((x) => x.id === pid);
+        if (found) onApply(found.params || {});
+      });
+      hostEl.querySelector("#btnSaveQueryPreset")?.addEventListener("click", () => {
+        if (!this.ctx.openModal) return;
+        this.ctx.openModal(
+          "保存常用查询方案",
+          `<div class="prop-grid" style="grid-template-columns:80px 1fr;">
+            <label>方案名称</label><input class="ctrl-input" id="qpNameInp" placeholder="如：华东Q4高优订单" />
+          </div>`,
+          `<button class="btn" id="mdlQpCancel">${t("act.cancel")}</button>
+           <button class="btn btn-primary" id="mdlQpOk">${t("act.save")}</button>`
+        );
+        document.getElementById("mdlQpCancel")?.addEventListener("click", this.ctx.closeModal);
+        document.getElementById("mdlQpOk")?.addEventListener("click", async () => {
+          const name = document.getElementById("qpNameInp")?.value.trim() || "";
+          if (!name) { showToast("请输入方案名称", "warn"); return; }
+          try {
+            await api.createQueryPreset({
+              target_type: this.mode,
+              target_id: this.targetId,
+              name,
+              params: getCurParams() || {},
+            });
+            this.ctx.closeModal();
+            showToast("已保存查询方案", "ok");
+            const nextList = await api.listQueryPresets(this.mode, this.targetId).catch(() => []);
+            renderBox(nextList);
+          } catch (err) { showToast(err.message, "danger"); }
+        });
+      });
+      hostEl.querySelector("#btnDelQueryPreset")?.addEventListener("click", async () => {
+        const pid = Number(sel?.value || 0);
+        if (!pid) { showToast("请先在下拉框中选择要删除的方案", "warn"); return; }
+        try {
+          await api.deleteQueryPreset(pid);
+          showToast("已删除查询方案", "ok");
+          const nextList = await api.listQueryPresets(this.mode, this.targetId).catch(() => []);
+          renderBox(nextList);
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    };
+    const presets = await api.listQueryPresets(this.mode, this.targetId).catch(() => []);
+    renderBox(presets);
+  }
+
+  /** 填报写回历史与一键批次撤销弹窗 */
+  async _openWritebackHistoryModal(tableName) {
+    if (!this.ctx.openModal) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const paint = async () => {
+      const batches = await api.listWritebackHistory(tableName, 20).catch(() => []);
+      this.ctx.openModal(
+        `填报写回历史 · ${tableName} (${batches.length})`,
+        `<div class="table-wrap" style="max-height:320px;border:1px solid var(--border-subtle);">
+          <table class="data-table">
+            <thead><tr><th style="width:136px;">时间</th><th style="width:76px;">操作人</th><th>变更摘要</th><th style="width:86px;">操作</th></tr></thead>
+            <tbody>${batches.map((b) => `
+              <tr>
+                <td class="mono" style="font-size:11px;">${escH(b.created_at)}</td>
+                <td>${escH(b.username || "anonymous")}</td>
+                <td style="font-size:12px;">改 ${b.counts?.update || 0} / 增 ${b.counts?.insert || 0} / 删 ${b.counts?.delete || 0}</td>
+                <td><button type="button" class="btn btn-xs btn-danger" data-wb-rb="${escH(b.batch_id)}">一键撤销</button></td>
+              </tr>`).join("") || `<tr><td colspan="4" class="empty-cell">暂无写回历史记录</td></tr>`}
+            </tbody>
+          </table>
+        </div>`,
+        `<button class="btn" id="mdlWbhClose">关闭</button>`
+      );
+      document.getElementById("mdlWbhClose")?.addEventListener("click", this.ctx.closeModal);
+      document.querySelectorAll("[data-wb-rb]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const bid = btn.dataset.wbRb;
+          try {
+            const res = await api.rollbackWritebackBatch(bid);
+            showToast(`已撤销批次 ${bid}（还原 ${res.reverted || 0} 条记录）`, "ok");
+            this.ctx.closeModal();
+            await this.runReport();
+          } catch (err) { showToast(err.message, "danger"); }
+        });
+      });
+    };
+    await paint();
+  }
+
+  /** 按参数字段值列表批量拆分导出 ZIP 弹窗（表单 & 文档共用） */
+  _openBatchSplitExportModal(targetType, title, paramsDef = []) {
+    if (!this.ctx.openModal) return;
+    const pNames = (paramsDef || []).map((p) => p.name).filter(Boolean);
+    const defaultParam = pNames[0] || "region";
+    const defaultOpts = ((paramsDef || [])[0]?.options || [])
+      .map((o) => (o && typeof o === "object" ? o.value : o))
+      .filter(Boolean)
+      .join(", ");
+    const fmtOpts = targetType === "document"
+      ? `<option value="pdf">PDF (矢量)</option><option value="docx">DOCX (Word)</option><option value="html">HTML</option>`
+      : `<option value="pdf">PDF (矢量)</option><option value="xlsx">Excel (.xlsx)</option><option value="docx">Word (.docx)</option><option value="html">HTML</option>`;
+    this.ctx.openModal(
+      `按字段批量拆分导出 ZIP · ${title}`,
+      `<div class="prop-grid" style="grid-template-columns:92px 1fr;">
+        <label>拆分参数名</label>
+        ${pNames.length
+          ? `<select class="ctrl-select mono" id="bsParamSel">${pNames.map((n) => `<option value="${n}">${n}</option>`).join("")}</select>`
+          : `<input class="ctrl-input mono" id="bsParamSel" value="${defaultParam}" placeholder="如 region / dept" />`}
+        <label>拆分值列表</label>
+        <textarea class="ctrl-textarea mono" id="bsValuesInp" rows="3" placeholder="逗号或换行分隔，如：华东, 华北, 华南">${defaultOpts}</textarea>
+        <label>输出格式</label>
+        <select class="ctrl-select" id="bsFmtSel">${fmtOpts}</select>
+      </div>`,
+      `<button class="btn" id="mdlBsCancel">${t("act.cancel")}</button>
+       <button class="btn btn-primary" id="mdlBsConfirm">开始拆分并下载 ZIP</button>`
+    );
+    document.getElementById("mdlBsCancel")?.addEventListener("click", this.ctx.closeModal);
+    document.getElementById("mdlBsConfirm")?.addEventListener("click", async () => {
+      const split_param = (document.getElementById("bsParamSel")?.value || "").trim();
+      const rawVals = document.getElementById("bsValuesInp")?.value || "";
+      const values = rawVals.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean);
+      const format = document.getElementById("bsFmtSel")?.value || "pdf";
+      if (!split_param || !values.length) { showToast("请填写拆分参数名与至少一个拆分值", "warn"); return; }
+      try {
+        showToast(`正在批量生成 ${values.length} 份文件...`, "info");
+        await api.downloadBatchSplitZip(
+          targetType,
+          this.targetId,
+          { split_param, values, format, base_params: this.runtimeParams || {}, config: this.draftConfig },
+          `${title}_batch_${split_param}.zip`
+        );
+        this.ctx.closeModal();
+        showToast(`批量拆分导出完成（共 ${values.length} 份）`, "ok");
+      } catch (err) { showToast(err.message, "danger"); }
+    });
   }
 }

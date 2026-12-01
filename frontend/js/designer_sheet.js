@@ -149,6 +149,8 @@ export class SheetDesigner {
     document.getElementById("btnRptPreview").addEventListener("click", () => {
       if (this.report) this.ctx.onPreviewReport(this.report.id, this.report.config);
     });
+    document.getElementById("btnRptSplitPreview")?.addEventListener("click", () => this.toggleSplitLivePreview());
+    document.getElementById("btnRptViTheme")?.addEventListener("click", () => this.openViThemeModal());
     document.getElementById("btnRptExportCfg").addEventListener("click", () => this.exportConfigJson());
     const xlInp = document.getElementById("rptExcelTplInput");
     document.getElementById("btnRptImportExcel")?.addEventListener("click", () => xlInp?.click());
@@ -8718,6 +8720,11 @@ export class SheetDesigner {
       };
       addrEl.blur();
       this.renderAll();
+      const vp = document.getElementById("rptGridViewport");
+      if (vp) {
+        if (!vp.hasAttribute("tabindex")) vp.setAttribute("tabindex", "-1");
+        vp.focus({ preventScroll: true });
+      }
     });
 
     // 3. fx 按钮点击弹出常用函数速选浮窗
@@ -11925,6 +11932,174 @@ export class SheetDesigner {
     }
     this.renderDatasetTree();
     this.renderGrid();
+  }
+
+  /** 切换表单设计器左右分屏实时预览 */
+  toggleSplitLivePreview() {
+    const vp = document.getElementById("rptGridViewport");
+    const btn = document.getElementById("btnRptSplitPreview");
+    if (!vp) return;
+    if (this._splitLiveOn) {
+      this._splitLiveOn = false;
+      btn?.classList.remove("btn-active");
+      clearTimeout(this._splitLiveTimer);
+      const splitHost = document.getElementById("rptSplitLiveHost");
+      if (splitHost && splitHost.parentElement) {
+        splitHost.parentElement.insertBefore(vp, splitHost);
+        splitHost.remove();
+      }
+      return;
+    }
+    this._splitLiveOn = true;
+    btn?.classList.add("btn-active");
+    const parent = vp.parentElement;
+    if (!parent) return;
+    const splitHost = document.createElement("div");
+    splitHost.id = "rptSplitLiveHost";
+    splitHost.className = "designer-split-live";
+    const editorWrap = document.createElement("div");
+    editorWrap.className = "split-editor-wrap";
+    parent.insertBefore(splitHost, vp);
+    editorWrap.appendChild(vp);
+    splitHost.appendChild(editorWrap);
+    const pane = document.createElement("div");
+    pane.id = "rptSplitLivePane";
+    pane.className = "split-live-pane";
+    pane.innerHTML = `
+      <div class="split-live-head">
+        <span>实时预览 (500ms 自动同步)</span>
+        <span style="display:inline-flex;gap:4px;">
+          <button type="button" class="btn btn-xs" id="btnRptSplitRefresh">刷新</button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btnRptSplitClose">✕</button>
+        </span>
+      </div>
+      <div class="split-live-body" id="rptSplitLiveBody"><div style="color:#64748B;padding:12px;">渲染中...</div></div>`;
+    splitHost.appendChild(pane);
+    pane.querySelector("#btnRptSplitRefresh")?.addEventListener("click", () => this.refreshSplitLivePreview());
+    pane.querySelector("#btnRptSplitClose")?.addEventListener("click", () => this.toggleSplitLivePreview());
+    this.refreshSplitLivePreview();
+    if (!this._splitRenderHooked) {
+      this._splitRenderHooked = true;
+      const origRenderAll = this.renderAll.bind(this);
+      this.renderAll = (...args) => {
+        const ret = origRenderAll(...args);
+        if (this._splitLiveOn) {
+          clearTimeout(this._splitLiveTimer);
+          this._splitLiveTimer = setTimeout(() => this.refreshSplitLivePreview(), 500);
+        }
+        return ret;
+      };
+    }
+  }
+
+  /** 拉取实时渲染结果绘制到分屏右侧预览区 */
+  async refreshSplitLivePreview() {
+    if (!this._splitLiveOn || !this.report) return;
+    const body = document.getElementById("rptSplitLiveBody");
+    if (!body) return;
+    try {
+      const rendered = await api.renderReport(this.report.id, {}, this.report.config);
+      const sheet = (rendered.sheets || [])[this.activeSheetIdx] || (rendered.sheets || [])[0];
+      if (!sheet) { body.innerHTML = `<div style="color:#64748B;">无数据</div>`; return; }
+      const cells = sheet.cells || {};
+      const merges = sheet.merges || [];
+      const skip = new Set();
+      const mergeMap = new Map();
+      merges.forEach((m) => {
+        mergeMap.set(`${m.r1},${m.c1}`, { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 });
+        for (let r = m.r1; r <= m.r2; r++) {
+          for (let c = m.c1; c <= m.c2; c++) {
+            if (r !== m.r1 || c !== m.c1) skip.add(`${r},${c}`);
+          }
+        }
+      });
+      const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const rows = Math.min(sheet.rows || 0, 120);
+      const cols = Math.min(sheet.cols || 0, 30);
+      let html = `<table style="width:100%;border-collapse:collapse;"><tbody>`;
+      for (let r = 0; r < rows; r++) {
+        let tr = "";
+        for (let c = 0; c < cols; c++) {
+          const key = `${r},${c}`;
+          if (skip.has(key)) continue;
+          const cell = cells[key] || {};
+          const st = cell.style || {};
+          const mg = mergeMap.get(key);
+          const span = `${mg && mg.rs > 1 ? ` rowspan="${mg.rs}"` : ""}${mg && mg.cs > 1 ? ` colspan="${mg.cs}"` : ""}`;
+          const css = [
+            st.bg ? `background:${st.bg}` : "",
+            st.color ? `color:${st.color}` : "",
+            st.bold ? "font-weight:700" : "",
+            st.align ? `text-align:${st.align}` : "",
+            st.fontSize ? `font-size:${st.fontSize}px` : "font-size:12px",
+            "border:1px solid #CBD5E1;padding:3px 6px;",
+          ].filter(Boolean).join(";");
+          tr += `<td${span} style="${css}">${cell.svg || escH(cell.display ?? "")}</td>`;
+        }
+        html += `<tr>${tr}</tr>`;
+      }
+      html += `</tbody></table>`;
+      body.innerHTML = html;
+    } catch (err) {
+      body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${err.message}</div>`;
+    }
+  }
+
+  /** 一键套用企业 VI 配色包到当前工作表 */
+  openViThemeModal() {
+    if (!this.sheet) return;
+    const themes = [
+      { key: "gov_blue", name: "政务深蓝", titleBg: "#0F2C59", titleColor: "#FFFFFF", hdrBg: "#1D4ED8", hdrColor: "#FFFFFF", totalBg: "#EFF6FF", totalColor: "#1E3A8A", border: "#93C5FD" },
+      { key: "fin_green", name: "财务墨绿", titleBg: "#064E3B", titleColor: "#FFFFFF", hdrBg: "#047857", hdrColor: "#FFFFFF", totalBg: "#ECFDF5", totalColor: "#065F46", border: "#6EE7B7" },
+      { key: "tech_indigo", name: "科技靛蓝", titleBg: "#1E1B4B", titleColor: "#FFFFFF", hdrBg: "#4338CA", hdrColor: "#FFFFFF", totalBg: "#EEF2FF", totalColor: "#312E81", border: "#A5B4FC" },
+      { key: "biz_slate", name: "简约商务灰", titleBg: "#1E293B", titleColor: "#FFFFFF", hdrBg: "#334155", hdrColor: "#FFFFFF", totalBg: "#F1F5F9", totalColor: "#0F172A", border: "#CBD5E1" },
+    ];
+    this.ctx.openModal(
+      "一键套用企业 VI 配色包",
+      `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        ${themes.map((th) => `
+          <button type="button" class="btn" data-vi-pick="${th.key}" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;height:auto;">
+            <span style="font-weight:600;">${th.name}</span>
+            <span style="display:inline-flex;gap:3px;">
+              <i style="width:14px;height:14px;border-radius:3px;background:${th.titleBg};display:inline-block;"></i>
+              <i style="width:14px;height:14px;border-radius:3px;background:${th.hdrBg};display:inline-block;"></i>
+              <i style="width:14px;height:14px;border-radius:3px;background:${th.totalBg};border:1px solid ${th.border};display:inline-block;"></i>
+            </span>
+          </button>`).join("")}
+      </div>`,
+      `<button type="button" class="btn" id="mdlViClose">关闭</button>`
+    );
+    document.getElementById("mdlViClose")?.addEventListener("click", this.ctx.closeModal);
+    document.querySelectorAll("[data-vi-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const th = themes.find((x) => x.key === btn.dataset.viPick);
+        if (!th || !this.sheet) return;
+        this.snapshot();
+        const cells = this.sheet.cells || {};
+        const maxR = this.sheet.rows || 14;
+        const maxC = this.sheet.cols || 10;
+        for (let r = 0; r < maxR; r++) {
+          for (let c = 0; c < maxC; c++) {
+            const cell = cells[`${r},${c}`];
+            if (!cell) continue;
+            const raw = String(cell.raw ?? "").trim();
+            const st = (cell.style = cell.style || {});
+            st.border = true;
+            st.borderColor = th.border;
+            if (r === 0) {
+              st.bg = th.titleBg; st.color = th.titleColor; st.bold = true;
+            } else if (r === 1 && !raw.startsWith("#{") && !raw.startsWith("=")) {
+              st.bg = th.hdrBg; st.color = th.hdrColor; st.bold = true;
+            } else if (raw.startsWith("=") || /合计|汇总|总计|小计/.test(raw)) {
+              st.bg = th.totalBg; st.color = th.totalColor; st.bold = true;
+            }
+          }
+        }
+        this.ctx.closeModal();
+        this.renderAll();
+        showToast(`已套用「${th.name}」VI 配色包`, "ok");
+      });
+    });
   }
 
   async save() {

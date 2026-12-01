@@ -834,3 +834,65 @@ def export_report_to_docx(rendered: dict[str, Any], title: str = "Report") -> by
 
     doc_rd = _report_to_doc_rendered(rendered, title)
     return export_document_to_docx({"mode": "blocks"}, doc_rd, title=title)
+
+
+def batch_split_export_zip(
+    target_type: str,
+    cfg: dict[str, Any],
+    title: str,
+    split_param: str,
+    values: list[str],
+    fmt: str = "pdf",
+    base_params: dict[str, Any] | None = None,
+) -> bytes:
+    """按指定查询参数值列表批量拆分渲染报表或文档，并打包为单个 ZIP 文件流。"""
+    import re as _re
+    import zipfile
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import (
+        export_document_to_docx,
+        export_document_to_html,
+        export_document_to_pdf,
+    )
+    from backend.services.report_engine import render_report
+
+    clean_vals = [str(v).strip() for v in (values or []) if str(v).strip()]
+    if not split_param or not clean_vals:
+        raise ValueError("拆分参数名与拆分值列表不能为空")
+    fmt_l = str(fmt or "pdf").strip().lower()
+    if fmt_l not in ("pdf", "xlsx", "docx", "html"):
+        fmt_l = "pdf"
+
+    buf = io.BytesIO()
+    used_names: set[str] = set()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx, val in enumerate(clean_vals[:100]):
+            run_params = dict(base_params or {})
+            run_params[split_param] = val
+            safe_val = _re.sub(r'[\\/:*?"<>|\s]+', "_", val)[:48] or f"item_{idx + 1}"
+            safe_title = _re.sub(r'[\\/:*?"<>|]+', "_", str(title or "export"))[:40]
+            sub_title = f"{title} - {val}"
+            if target_type == "document":
+                rendered = render_document(cfg, runtime_params=run_params)
+                if fmt_l == "docx":
+                    raw, ext = export_document_to_docx(cfg, rendered, title=sub_title), "docx"
+                elif fmt_l == "html":
+                    raw, ext = export_document_to_html(rendered, title=sub_title), "html"
+                else:
+                    raw, ext = export_document_to_pdf(rendered, title=sub_title), "pdf"
+            else:
+                rendered = render_report(cfg, runtime_params=run_params)
+                if fmt_l == "xlsx":
+                    raw, ext = export_report_to_xlsx(rendered, mode="styled"), "xlsx"
+                elif fmt_l == "docx":
+                    raw, ext = export_report_to_docx(rendered, title=sub_title), "docx"
+                elif fmt_l == "html":
+                    raw, ext = export_report_to_html(rendered, title=sub_title), "html"
+                else:
+                    raw, ext = export_report_to_pdf(rendered, title=sub_title), "pdf"
+            fname = f"{safe_title}_{safe_val}.{ext}"
+            if fname in used_names:
+                fname = f"{safe_title}_{safe_val}_{idx + 1}.{ext}"
+            used_names.add(fname)
+            zf.writestr(fname, raw)
+    return buf.getvalue()

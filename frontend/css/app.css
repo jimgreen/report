@@ -6159,16 +6159,105 @@ table.excel-grid td.grid-cell.has-formula-error::before {
 .rpt-find-all-row:hover {
   background: var(--accent-soft);
 }
-/* 三端防崩自动草稿恢复横幅 */
+/* 三端防崩自动草稿恢复浮条（固定右下角，零遮挡顶部 Ribbon） */
 .draft-recovery-bar {
   position: fixed;
-  top: 60px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 420;
+  right: 16px;
+  bottom: 16px;
+  z-index: 950;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  max-width: 420px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+/* 工作台收藏星标按钮 */
+.ws-star-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 0 4px 0 0;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-muted);
+  vertical-align: middle;
+  transition: color 0.15s, transform 0.15s;
+}
+.ws-star-btn:hover { color: #F59E0B; transform: scale(1.12); }
+.ws-star-btn.is-fav { color: #F59E0B; }
+
+/* 表单/文档左右分屏实时预览 */
+.designer-split-live {
+  display: flex !important;
+  flex-direction: row !important;
+  gap: 6px;
+  min-height: 0;
+  flex: 1;
+}
+.designer-split-live > .split-editor-wrap {
+  flex: 1 1 56%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.split-live-pane {
+  flex: 0 0 44%;
+  min-width: 320px;
+  border-left: 1px solid var(--border);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.split-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+}
+.split-live-body {
+  flex: 1;
+  overflow: auto;
+  padding: 8px;
+  background: #FFFFFF;
+  color: #0F172A;
+}
+.split-live-body table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.split-live-body td {
+  padding: 3px 6px;
+  vertical-align: middle;
+}
+
+/* 只读分享禁导出模式：持久隐藏全部导出入口 */
+body.share-no-export #btnExpXlsx,
+body.share-no-export #btnExpXlsxFast,
+body.share-no-export #btnExpPdf,
+body.share-no-export #btnExpDocx,
+body.share-no-export #btnExpCsv,
+body.share-no-export #btnExpHtml,
+body.share-no-export #btnExpRptPng,
+body.share-no-export #btnExpWps,
+body.share-no-export #btnExpDoc,
+body.share-no-export #btnExpDocHtml,
+body.share-no-export #btnBiPrevPng,
+body.share-no-export #btnBatchSplitExport {
+  display: none !important;
+}
   padding: 6px 12px;
   border-radius: 8px;
   background: var(--bg-elevated);

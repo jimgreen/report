@@ -3094,6 +3094,157 @@ def test_doc_pasted_dynamic_sheet_expands_data_and_formulas(client: TestClient) 
     assert client.delete(f"/api/documents/{doc['id']}").status_code == 200
 
 
+def test_v14_phase1_favorites_lineage_presets_and_share_security(client: TestClient) -> None:
+    """v14.0 第1期：收藏置顶排序、数据源/数据集血缘 usage 与删除拦截、查询方案书签 CRUD、分享提取码/限次/禁导出。"""
+    # 1. 收藏置顶排序
+    rpts = client.get("/api/reports").json()
+    assert len(rpts) >= 2
+    last_id = rpts[-1]["id"]
+    fav_res = client.post(f"/api/favorites/report/{last_id}").json()
+    assert fav_res["is_favorite"] is True
+    rpts_after = client.get("/api/reports").json()
+    assert rpts_after[0]["id"] == last_id and rpts_after[0]["is_favorite"] is True
+
+    # 2. 数据源/数据集血缘 usage 与 ?check_refs=1 拦截
+    sources = client.get("/api/datasources").json()
+    src_id = sources[0]["id"]
+    usage = client.get(f"/api/datasources/{src_id}/usage").json()
+    assert usage["total_refs"] > 0 and len(usage["datasets"]) > 0
+    assert client.delete(f"/api/datasources/{src_id}?check_refs=1").status_code == 409
+
+    ds_list = client.get("/api/datasets").json()
+    used_ds = next((d for d in ds_list if d["code"] == "sales_orders"), ds_list[0])
+    assert client.delete(f"/api/datasets/{used_ds['id']}?check_refs=1").status_code == 409
+
+    # 3. 常用查询方案书签 CRUD
+    qp = client.post(
+        "/api/query-presets",
+        json={"target_type": "report", "target_id": last_id, "name": "华东Q4方案", "params": {"region": "华东"}, "is_default": True},
+    )
+    assert qp.status_code == 200
+    qp_id = qp.json()["id"]
+    qp_list = client.get(f"/api/query-presets?target_type=report&target_id={last_id}").json()
+    assert any(x["id"] == qp_id and x["params"].get("region") == "华东" for x in qp_list)
+    assert client.delete(f"/api/query-presets/{qp_id}").status_code == 200
+
+    # 4. 分享高级管控：提取码 403 / 放行 + max_views 410 + allow_export=False
+    sh = client.post(
+        "/api/shares",
+        json={
+            "target_type": "report",
+            "target_id": last_id,
+            "expire_hours": 24,
+            "passcode": "8866",
+            "allow_export": False,
+            "max_views": 2,
+            "watermark_text": "机密",
+        },
+    ).json()
+    tok = sh["token"]
+    assert sh["has_passcode"] is True and sh["allow_export"] is False and sh["max_views"] == 2
+    assert client.get(f"/api/shares/{tok}?passcode=0000").status_code == 403
+    ok1 = client.get(f"/api/shares/{tok}?passcode=8866")
+    assert ok1.status_code == 200 and ok1.json()["allow_export"] is False and ok1.json()["view_count"] == 1
+    ok2 = client.get(f"/api/shares/{tok}?passcode=8866")
+    assert ok2.status_code == 200 and ok2.json()["view_count"] == 2
+    assert client.get(f"/api/shares/{tok}?passcode=8866").status_code == 410
+
+
+def test_v14_phase2_federated_wb_rollback_batch_zip_and_job_macros(client: TestClient) -> None:
+    """v14.0 第2期：跨源联邦哈希 Join、填报写回历史与批次一键撤销、批量拆分导出 ZIP、定时任务宏参数与 SMTP 测试。"""
+    import io
+    import json
+    import zipfile
+    from backend.services.scheduler_service import _resolve_job_params
+
+    # 1. 联邦数据集（跨数据集零 SQL 哈希 Join）
+    fed_spec = {"left": "sales", "right": "region_summary", "joinType": "inner", "leftKey": "region", "rightKey": "region", "rightPrefix": "rs_"}
+    fed_ds = client.post(
+        "/api/datasets",
+        json={
+            "datasource_id": None,
+            "name": "销售区域联邦表",
+            "code": "fed_sales_region_t1",
+            "type": "federated",
+            "query_text": json.dumps(fed_spec),
+        },
+    )
+    assert fed_ds.status_code == 200
+    fed_q = client.post("/api/datasets/code/fed_sales_region_t1/query", json={"params": {}, "limit": 50}).json()
+    assert fed_q["total"] > 0 and "region" in fed_q["fields"] and any("total_amount" in f for f in fed_q["fields"])
+
+    # 2. 填报写回历史与一键批次撤销
+    before_rows = client.post("/api/datasets/code/budget_fill/query", json={"params": {}, "limit": 20}).json()["rows"]
+    row0 = before_rows[0]
+    orig_val = row0["actual_amount"]
+    wb = client.post(
+        "/api/writeback",
+        json={"table": "budget_entries", "pk_field": "id", "changes": [{"pkValue": row0["id"], "field": "actual_amount", "value": 999999}]},
+    ).json()
+    assert wb["updated"] == 1 and wb.get("batch_id")
+    hist = client.get("/api/writeback/history?table_name=budget_entries").json()
+    assert any(b["batch_id"] == wb["batch_id"] for b in hist)
+    rb = client.post(f"/api/writeback/rollback/{wb['batch_id']}").json()
+    assert rb["ok"] is True and rb["reverted"] >= 1
+    after_rows = client.post("/api/datasets/code/budget_fill/query", json={"params": {}, "limit": 20}).json()["rows"]
+    restored = next(r for r in after_rows if r["id"] == row0["id"])
+    assert float(restored["actual_amount"]) == float(orig_val)
+
+    # 3. 报表按参数字段批量拆分导出 ZIP
+    rpts = client.get("/api/reports").json()
+    zres = client.post(
+        f"/api/reports/{rpts[0]['id']}/batch-export",
+        json={"split_param": "region", "values": ["华东", "华北"], "format": "html"},
+    )
+    assert zres.status_code == 200 and zres.content.startswith(b"PK")
+    with zipfile.ZipFile(io.BytesIO(zres.content), "r") as zf:
+        names = zf.namelist()
+        assert len(names) == 2 and all(n.endswith(".html") for n in names)
+
+    # 4. 定时任务动态宏参数解析与 SMTP 测试接口
+    resolved = _resolve_job_params('{"d1":"#{_today}","d2":"#{_yesterday}","m1":"#{_month}","m2":"#{_last_month}","y":"#{_year}"}')
+    assert len(resolved["d1"]) == 10 and len(resolved["d2"]) == 10 and len(resolved["m1"]) == 7 and len(resolved["m2"]) == 7 and len(resolved["y"]) == 4
+    smtp_res = client.post("/api/ops/test-smtp", json={"to_addrs": "ops@example.com"}).json()
+    assert "ok" in smtp_res and "message" in smtp_res
+
+
+def test_v14_phase3_rpkg_export_and_import_migration(client: TestClient) -> None:
+    """v14.0 第3期：.rpkg.zip 跨环境一键打包导出与幂等导入迁移。"""
+    import base64
+    import io
+    import json
+    import zipfile
+
+    rpt = client.post(
+        "/api/reports",
+        json={"name": "跨环境迁移测试表", "code": "rpt_rpkg_mig_t1", "category": "mig", "config": {"datasetCodes": ["region_summary"], "sheets": [{"name": "S1", "rows": 5, "cols": 3, "cells": {"0,0": {"raw": "#{region_summary.region}"}}}]}},
+    ).json()
+    pkg_res = client.post(
+        "/api/packages/export",
+        json={"items": [{"type": "report", "id": rpt["id"]}], "include_datasets": True, "include_dictionaries": False, "include_geomaps": False},
+    )
+    assert pkg_res.status_code == 200 and pkg_res.content.startswith(b"PK")
+    with zipfile.ZipFile(io.BytesIO(pkg_res.content), "r") as zf:
+        mf = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert mf["format"] == "report-rpkg"
+        assert any(r["code"] == "rpt_rpkg_mig_t1" for r in mf["reports"])
+        assert any(d["code"] == "region_summary" for d in mf["datasets"])
+
+    # 软删并彻底销毁该测试模板，再导入 .rpkg.zip 验证无损恢复
+    assert client.delete(f"/api/reports/{rpt['id']}").status_code == 200
+    assert client.delete(f"/api/recycle-bin/report/{rpt['id']}").status_code == 200
+    assert client.get(f"/api/reports/code/rpt_rpkg_mig_t1").status_code == 404
+
+    imp = client.post(
+        "/api/packages/import",
+        json={"content_base64": base64.b64encode(pkg_res.content).decode(), "overwrite": False},
+    )
+    assert imp.status_code == 200 and imp.json()["summary"]["reports"] == 1
+    restored = client.get("/api/reports/code/rpt_rpkg_mig_t1")
+    assert restored.status_code == 200 and restored.json()["name"] == "跨环境迁移测试表"
+
+
+
 
 
 

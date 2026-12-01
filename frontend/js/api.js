@@ -52,7 +52,9 @@ export const api = {
   listDatasources: () => request("/api/datasources"),
   createDatasource: (data) => request("/api/datasources", { method: "POST", body: JSON.stringify(data) }),
   updateDatasource: (id, data) => request(`/api/datasources/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteDatasource: (id) => request(`/api/datasources/${id}`, { method: "DELETE" }),
+  deleteDatasource: (id, checkRefs = false) =>
+    request(`/api/datasources/${id}${checkRefs ? "?check_refs=1" : ""}`, { method: "DELETE" }),
+  getDatasourceUsage: (id) => request(`/api/datasources/${id}/usage`),
   testDatasource: (data) => request("/api/datasources/test", { method: "POST", body: JSON.stringify(data) }),
   parseDatasourceUri: (uri) => request("/api/datasources/parse-uri", { method: "POST", body: JSON.stringify({ uri }) }),
   datasourceSchema: (id) => request(`/api/datasources/${id}/schema`),
@@ -66,7 +68,8 @@ export const api = {
   listDatasets: () => request("/api/datasets"),
   createDataset: (data) => request("/api/datasets", { method: "POST", body: JSON.stringify(data) }),
   updateDataset: (id, data) => request(`/api/datasets/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteDataset: (id) => request(`/api/datasets/${id}`, { method: "DELETE" }),
+  deleteDataset: (id, checkRefs = false) =>
+    request(`/api/datasets/${id}${checkRefs ? "?check_refs=1" : ""}`, { method: "DELETE" }),
   getDatasetUsage: (code) => request(`/api/datasets/${encodeURIComponent(code)}/usage`),
   rebindTemplateDataset: (targetType, targetId, from_code, to_code) =>
     request(`/api/templates/${targetType}/${targetId}/rebind-dataset`, {
@@ -228,15 +231,28 @@ export const api = {
     return await res.blob();
   },
 
-  // 只读安全分享（支持密码与水印）
-  createShare: (target_type, target_id, expire_hours = 168, password = "", watermark_text = "") =>
+  // 只读安全分享（支持密码、提取码、限次、禁导出与水印）
+  createShare: (target_type, target_id, expire_hours = 168, password = "", watermark_text = "", opts = {}) =>
     request("/api/shares", {
       method: "POST",
-      body: JSON.stringify({ target_type, target_id, expire_hours, password, watermark_text }),
+      body: JSON.stringify({
+        target_type,
+        target_id,
+        expire_hours,
+        password,
+        watermark_text,
+        passcode: opts.passcode || "",
+        allow_export: opts.allow_export !== undefined ? !!opts.allow_export : true,
+        max_views: Number(opts.max_views || 0),
+      }),
     }),
-  inspectShare: (token) => request(`/api/shares/${encodeURIComponent(token)}`),
-  verifyShare: (token, password) =>
-    request(`/api/shares/${encodeURIComponent(token)}/verify`, { method: "POST", body: JSON.stringify({ password }) }),
+  inspectShare: (token, passcode = "") =>
+    request(`/api/shares/${encodeURIComponent(token)}${passcode ? `?passcode=${encodeURIComponent(passcode)}` : ""}`),
+  verifyShare: (token, password = "", passcode = "") =>
+    request(`/api/shares/${encodeURIComponent(token)}/verify`, {
+      method: "POST",
+      body: JSON.stringify({ password, passcode }),
+    }),
 
   // 智能生成、可视化 SQL 与 AI 辅助
   smartReport: (dataset_code, title = "", style = "summary", dataset_codes = []) =>
@@ -366,6 +382,73 @@ export const api = {
   listUsers: () => request("/api/users"),
   createUser: (data) => request("/api/users", { method: "POST", body: JSON.stringify(data) }),
   deleteUser: (id) => request(`/api/users/${id}`, { method: "DELETE" }),
+
+  // v14.0：收藏置顶、常用查询方案书签、写回历史撤销、批量拆出 ZIP、SMTP 测试与 .rpkg 跨环境迁移
+  toggleFavorite: (targetType, targetId) =>
+    request(`/api/favorites/${encodeURIComponent(targetType)}/${targetId}`, { method: "POST" }),
+  listQueryPresets: (targetType, targetId) =>
+    request(`/api/query-presets?target_type=${encodeURIComponent(targetType)}&target_id=${targetId}`),
+  createQueryPreset: (data) =>
+    request("/api/query-presets", { method: "POST", body: JSON.stringify(data) }),
+  deleteQueryPreset: (id) =>
+    request(`/api/query-presets/${id}`, { method: "DELETE" }),
+  listWritebackHistory: (tableName = "", limit = 30) =>
+    request(`/api/writeback/history?limit=${limit}${tableName ? `&table_name=${encodeURIComponent(tableName)}` : ""}`),
+  rollbackWritebackBatch: (batchId, datasourceId = null) =>
+    request(`/api/writeback/rollback/${encodeURIComponent(batchId)}${datasourceId ? `?datasource_id=${datasourceId}` : ""}`, {
+      method: "POST",
+    }),
+  async downloadBatchSplitZip(targetType, id, payload, fallbackName = "batch_export.zip") {
+    const endpoint = targetType === "document" ? `/api/documents/${id}/batch-export` : `/api/reports/${id}/batch-export`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let msg = `批量拆分导出失败 (${res.status})`;
+      try { const j = await res.json(); if (j?.detail) msg = j.detail; } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  },
+  testSmtp: (to_addrs) =>
+    request("/api/ops/test-smtp", { method: "POST", body: JSON.stringify({ to_addrs }) }),
+  async exportPackage(payload = {}, fallbackName = "report_bundle.rpkg.zip") {
+    const res = await fetch("/api/packages/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`迁移包导出失败 (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  },
+  async importPackage(file, overwrite = false) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 0x8000) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+    return request("/api/packages/import", {
+      method: "POST",
+      body: JSON.stringify({ content_base64: btoa(chunks.join("")), overwrite: !!overwrite }),
+    });
+  },
 };
 
 /**

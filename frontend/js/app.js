@@ -59,10 +59,13 @@ function openShareModal(targetType, targetId) {
   openModal(
     t("modal.shareTitle"),
     `
-      <div class="prop-grid" style="grid-template-columns:80px 1fr;">
-        <label>Expire(h)</label><input type="number" class="ctrl-input mono" id="shHours" value="168" min="1" />
-        <label>Password</label><input type="password" class="ctrl-input" id="shPwd" placeholder="(optional)" />
-        <label>Watermark</label><input class="ctrl-input" id="shWm" placeholder="Report Internal" />
+      <div class="prop-grid" style="grid-template-columns:92px 1fr;">
+        <label>有效期(小时)</label><input type="number" class="ctrl-input mono" id="shHours" value="168" min="1" />
+        <label>提取码</label><input class="ctrl-input mono" id="shPasscode" placeholder="可选，如 8866" maxlength="32" />
+        <label>访问密码</label><input type="password" class="ctrl-input" id="shPwd" placeholder="可选" />
+        <label>最大查看次数</label><input type="number" class="ctrl-input mono" id="shMaxViews" value="0" min="0" placeholder="0 = 不限" />
+        <label>允许导出</label><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="shAllowExport" checked /> 允许下载 Excel/PDF/Word</label>
+        <label>防泄密水印</label><input class="ctrl-input" id="shWm" placeholder="Report Internal" />
       </div>
       <div id="shResultBox"></div>
     `,
@@ -72,11 +75,15 @@ function openShareModal(targetType, targetId) {
   document.getElementById("mdlCancel").addEventListener("click", closeModal);
   document.getElementById("mdlGenShare").addEventListener("click", async () => {
     try {
+      const passcode = (document.getElementById("shPasscode")?.value || "").trim();
+      const maxViews = Math.max(0, Number(document.getElementById("shMaxViews")?.value || 0));
+      const allowExport = !!document.getElementById("shAllowExport")?.checked;
       const share = await api.createShare(
         targetType, targetId,
         Number(document.getElementById("shHours").value) || 168,
         document.getElementById("shPwd").value,
-        document.getElementById("shWm").value
+        document.getElementById("shWm").value,
+        { passcode, max_views: maxViews, allow_export: allowExport }
       );
       const fullUrl = `${window.location.origin}${share.url_path}`;
       const embedUrl = `${window.location.origin}/?embed=1&embedType=${targetType}&embedId=${targetId}&hideToolbar=1`;
@@ -85,11 +92,12 @@ function openShareModal(targetType, targetId) {
       document.getElementById("shResultBox").innerHTML = `
         <div class="prop-grid" style="grid-template-columns:64px 1fr;margin-top:6px;">
           <label>分享URL</label><input class="ctrl-input mono" value="${fullUrl}" readonly />
+          ${passcode ? `<label>提取码</label><input class="ctrl-input mono" value="${passcode}" readonly />` : ""}
           <label>iframe</label><input class="ctrl-input mono" value='${iframeCode}' readonly />
           <label>JS SDK</label><input class="ctrl-input mono" value='${sdkCode.replace(/'/g, "&apos;")}' readonly />
         </div>
       `;
-      await navigator.clipboard?.writeText(fullUrl).catch(() => {});
+      await navigator.clipboard?.writeText(passcode ? `${fullUrl} 提取码:${passcode}` : fullUrl).catch(() => {});
       showToast(t("msg.copied"), "ok");
     } catch (err) { showToast(err.message, "danger"); }
   });
@@ -137,12 +145,12 @@ function maybeShowDraftRecoveryBanner(kind, id, containerEl, curConfig, onRestor
   bar.dataset.draftKey = tag;
   const tmStr = draft.ts ? new Date(draft.ts).toLocaleTimeString() : "";
   bar.innerHTML = `
-    <span>检测到未保存本地草稿 ${tmStr ? `(${tmStr})` : ""}，是否恢复？</span>
+    <span>检测到未保存本地草稿 ${tmStr ? `(${tmStr})` : ""}</span>
     <span style="display:inline-flex;gap:6px;">
       <button type="button" class="btn btn-xs btn-primary" data-dr-act="restore">恢复草稿</button>
       <button type="button" class="btn btn-xs" data-dr-act="ignore">忽略</button>
     </span>`;
-  containerEl.prepend(bar);
+  document.body.appendChild(bar);
   bar.querySelector('[data-dr-act="restore"]')?.addEventListener("click", () => {
     bar.remove();
     onRestore?.(draft.config);
@@ -1059,14 +1067,45 @@ function renderWorkspaceTable() {
   const tab = state.wsTab;
   const kw = state.wsFilter.toLowerCase();
   const rawList = tab === "reports" ? state.reports : tab === "documents" ? state.documents : tab === "portals" ? (state.portals || []) : state.dashboards;
-  const list = rawList.filter(
-    (item) => !kw || item.name.toLowerCase().includes(kw) || item.code.toLowerCase().includes(kw)
-  );
+
+  // 动态同步工作台分类目录筛选下拉
+  const catSel = document.getElementById("wsCatFilter");
+  if (catSel) {
+    const cats = [...new Set(rawList.map((it) => String(it.category || it.layout || "").trim()).filter(Boolean))];
+    const curCat = state.wsCatFilter || "";
+    const optsHtml = `<option value="">全部分类</option>` + cats.map((c) => `<option value="${c}">${c}</option>`).join("");
+    if (catSel.innerHTML !== optsHtml) catSel.innerHTML = optsHtml;
+    catSel.value = cats.includes(curCat) ? curCat : "";
+    if (!cats.includes(curCat)) state.wsCatFilter = "";
+  }
+  const activeCat = state.wsCatFilter || "";
+  const list = rawList.filter((item) => {
+    const matchKw = !kw || item.name.toLowerCase().includes(kw) || item.code.toLowerCase().includes(kw);
+    const itemCat = String(item.category || item.layout || "").trim();
+    const matchCat = !activeCat || itemCat === activeCat;
+    return matchKw && matchCat;
+  });
+  const targetTypeOfTab = tab === "reports" ? "report" : tab === "documents" ? "document" : tab === "portals" ? "portal" : "dashboard";
+
+  const bindStarBtns = () => {
+    tbody.querySelectorAll("[data-ws-fav]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = Number(btn.dataset.wsFav);
+        try {
+          const res = await api.toggleFavorite(targetTypeOfTab, id);
+          showToast(res.is_favorite ? "已收藏置顶" : "已取消收藏", "ok");
+          await loadAllMeta();
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+  };
+
   if (tab === "portals") {
     const newRow = `<tr><td colspan="6" style="text-align:right;padding:4px 8px;"><button class="btn btn-xs btn-primary" id="btnNewPortalInline">+ 新建数据门户</button></td></tr>`;
     tbody.innerHTML = newRow + (list.length ? list.map((item) => `
       <tr>
-        <td style="font-weight:600;">${item.name}</td>
+        <td style="font-weight:600;"><button type="button" class="ws-star-btn${item.is_favorite ? " is-fav" : ""}" data-ws-fav="${item.id}" title="${item.is_favorite ? "取消收藏" : "收藏置顶"}">${item.is_favorite ? "★" : "☆"}</button>${item.name}</td>
         <td class="mono">${item.code}</td>
         <td><span class="badge badge-accent">${item.layout === "tabs" ? "标签门户" : "菜单门户"}</span></td>
         <td style="color:var(--text-secondary);">${item.description || `${(item.nav_items || []).length} 个聚合页`}</td>
@@ -1079,6 +1118,7 @@ function renderWorkspaceTable() {
           </span>
         </td>
       </tr>`).join("") : `<tr><td colspan="6" class="empty-cell">${t("msg.noData")}</td></tr>`);
+    bindStarBtns();
     document.getElementById("btnNewPortalInline")?.addEventListener("click", () => openPortalEditorModal(null));
     tbody.querySelectorAll("[data-pt-act]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1106,7 +1146,7 @@ function renderWorkspaceTable() {
     .map(
       (item) => `
     <tr>
-      <td style="font-weight:600;" title="${item.name}">${item.name}${item.mode === "template" ? ` <span class="badge badge-ok" style="margin-left:4px;">Word母版</span>` : ""}</td>
+      <td style="font-weight:600;" title="${item.name}"><button type="button" class="ws-star-btn${item.is_favorite ? " is-fav" : ""}" data-ws-fav="${item.id}" title="${item.is_favorite ? "取消收藏" : "收藏置顶"}">${item.is_favorite ? "★" : "☆"}</button>${item.name}${item.mode === "template" ? ` <span class="badge badge-ok" style="margin-left:4px;">Word母版</span>` : ""}</td>
       <td class="mono">${item.code}</td>
       <td><span class="badge badge-accent">${item.category}</span></td>
       <td style="color:var(--text-secondary);" title="${item.description || ""}">${item.description || "—"}</td>
@@ -1124,6 +1164,7 @@ function renderWorkspaceTable() {
   `
     )
     .join("");
+  bindStarBtns();
 
   tbody.querySelectorAll("[data-act]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1767,6 +1808,77 @@ async function bootstrap() {
   });
 
   document.getElementById("wsSearch").addEventListener("input", (e) => { state.wsFilter = e.target.value.trim(); renderWorkspaceTable(); });
+  document.getElementById("wsCatFilter")?.addEventListener("change", (e) => { state.wsCatFilter = e.target.value; renderWorkspaceTable(); });
+  document.getElementById("btnWsExportPkg")?.addEventListener("click", () => {
+    openModal(
+      "打包跨环境迁移包 (.rpkg.zip)",
+      `<div class="prop-grid" style="grid-template-columns:110px 1fr;">
+        <label>打包范围</label>
+        <select class="ctrl-select" id="pkgScopeSel">
+          <option value="all">全部模板 + 全部数据集 + 字典 + 地图</option>
+          <option value="tab">仅当前页签全部模板 + 依赖数据集</option>
+        </select>
+        <label>附带内容</label>
+        <div style="display:flex;gap:12px;align-items:center;font-size:12px;">
+          <label><input type="checkbox" id="pkgIncDs" checked /> 数据集</label>
+          <label><input type="checkbox" id="pkgIncDict" checked /> 字典</label>
+          <label><input type="checkbox" id="pkgIncGeo" checked /> 地图</label>
+          <label><input type="checkbox" id="pkgIncFont" /> 字体</label>
+        </div>
+      </div>`,
+      `<button class="btn" id="mdlPkgCancel">取消</button>
+       <button class="btn btn-primary" id="mdlPkgConfirm">导出 .rpkg.zip</button>`
+    );
+    document.getElementById("mdlPkgCancel")?.addEventListener("click", closeModal);
+    document.getElementById("mdlPkgConfirm")?.addEventListener("click", async () => {
+      try {
+        const scope = document.getElementById("pkgScopeSel")?.value || "all";
+        let items = [];
+        if (scope === "tab") {
+          const tt = state.wsTab === "reports" ? "report" : state.wsTab === "documents" ? "document" : state.wsTab === "portals" ? "portal" : "dashboard";
+          const arr = state.wsTab === "reports" ? state.reports : state.wsTab === "documents" ? state.documents : state.wsTab === "portals" ? (state.portals || []) : state.dashboards;
+          items = arr.map((x) => ({ type: tt, id: x.id }));
+        }
+        await api.exportPackage({
+          items,
+          include_datasets: !!document.getElementById("pkgIncDs")?.checked,
+          include_dictionaries: !!document.getElementById("pkgIncDict")?.checked,
+          include_geomaps: !!document.getElementById("pkgIncGeo")?.checked,
+          include_fonts: !!document.getElementById("pkgIncFont")?.checked,
+        });
+        closeModal();
+        showToast("已导出 .rpkg.zip 迁移包", "ok");
+      } catch (err) { showToast(err.message, "danger"); }
+    });
+  });
+  document.getElementById("btnWsImportPkg")?.addEventListener("click", () => {
+    const inp = document.getElementById("wsImportPkgInput");
+    if (inp) { inp.value = ""; inp.click(); }
+  });
+  document.getElementById("wsImportPkgInput")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    openModal(
+      "导入跨环境迁移包 (.rpkg.zip)",
+      `<p style="margin:0 0 8px;">文件：<b>${file.name}</b></p>
+       <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+         <input type="checkbox" id="pkgImportOverwrite" /> 若编码 (code) 已存在，强制覆盖更新
+       </label>`,
+      `<button class="btn" id="mdlImpPkgCancel">取消</button>
+       <button class="btn btn-primary" id="mdlImpPkgOk">开始导入</button>`
+    );
+    document.getElementById("mdlImpPkgCancel")?.addEventListener("click", closeModal);
+    document.getElementById("mdlImpPkgOk")?.addEventListener("click", async () => {
+      try {
+        const overwrite = !!document.getElementById("pkgImportOverwrite")?.checked;
+        const res = await api.importPackage(file, overwrite);
+        const s = res.summary || {};
+        closeModal();
+        await loadAllMeta();
+        showToast(`导入完成：表单 ${s.reports || 0} / 大屏 ${s.dashboards || 0} / 文档 ${s.documents || 0} / 数据集 ${s.datasets || 0}（跳过 ${s.skipped || 0}）`, "ok");
+      } catch (err) { showToast(err.message, "danger"); }
+    });
+  });
   document.getElementById("btnWsRefresh").addEventListener("click", loadAllMeta);
   document.getElementById("btnWsRecycle")?.addEventListener("click", async () => {
     const paintRecycleModal = async () => {
@@ -2011,27 +2123,41 @@ async function bootstrap() {
     return;
   }
 
-  // 只读安全分享链接检测（含密码解锁）
+  // 只读安全分享链接检测（含提取码、密码解锁与禁导出管控）
   const shareToken = urlQs.get("share");
   if (shareToken) {
     try {
-      const info = await api.inspectShare(shareToken);
-      if (info.requires_password) {
+      const urlPasscode = urlQs.get("passcode") || "";
+      const info = await api.inspectShare(shareToken, urlPasscode);
+      const applySharePolicy = (meta) => {
+        if (meta && meta.allow_export === false) {
+          document.body.classList.add("share-no-export");
+          document.querySelectorAll("#btnPrevExportXlsx,#btnPrevExportFast,#btnPrevExportCsv,#btnPrevExportHtml,#btnPrevExportPdf,#btnPrevExportDocx,#btnPrevExportDoc,#btnPrevExportWps,#btnBatchSplitExport").forEach((el) => { el.style.display = "none"; });
+        }
+      };
+      if (info.requires_password || (info.requires_passcode && !urlPasscode)) {
         document.body.classList.add("share-mode");
         openModal(
           info.title || t("modal.shareTitle"),
-          `<input type="password" class="ctrl-input" id="unlockPwd" placeholder="Password" />`,
+          `<div class="prop-grid" style="grid-template-columns:72px 1fr;">
+            ${info.requires_passcode ? `<label>提取码</label><input class="ctrl-input mono" id="unlockCode" placeholder="请输入提取码" />` : ""}
+            ${info.requires_password ? `<label>访问密码</label><input type="password" class="ctrl-input" id="unlockPwd" placeholder="请输入访问密码" />` : ""}
+          </div>`,
           `<button class="btn btn-primary" id="mdlUnlock">${t("act.confirm")}</button>`
         );
         document.getElementById("mdlUnlock").addEventListener("click", async () => {
           try {
-            const verified = await api.verifyShare(shareToken, document.getElementById("unlockPwd").value);
+            const pwd = document.getElementById("unlockPwd")?.value || "";
+            const code = document.getElementById("unlockCode")?.value || "";
+            const verified = await api.verifyShare(shareToken, pwd, code);
             closeModal();
             await openShareView(verified);
+            applySharePolicy(verified);
           } catch (err) { showToast(err.message, "danger"); }
         });
       } else {
         await openShareView(info);
+        applySharePolicy(info);
       }
       return;
     } catch (err) { showToast(err.message, "danger"); }

@@ -6,7 +6,7 @@ import asyncio
 import json
 import smtplib
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any
 
@@ -128,6 +128,61 @@ def _send_smtp_optional(
     return f"SMTP sent ({len(recipients)}人)"
 
 
+def _resolve_job_params(params_json: str) -> dict[str, Any]:
+    """解析定时任务参数 JSON 中的动态日期宏（#{_today}/#{_yesterday}/#{_month}/#{_last_month}/#{_year}）。"""
+    if not params_json or not str(params_json).strip():
+        return {}
+    try:
+        raw = json.loads(params_json)
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    now_dt = datetime.now(timezone.utc).astimezone()
+    yest = now_dt - timedelta(days=1)
+    first_of_month = now_dt.replace(day=1)
+    last_month_dt = first_of_month - timedelta(days=1)
+    macros = {
+        "#{_today}": now_dt.strftime("%Y-%m-%d"),
+        "#{_yesterday}": yest.strftime("%Y-%m-%d"),
+        "#{_month}": now_dt.strftime("%Y-%m"),
+        "#{_last_month}": last_month_dt.strftime("%Y-%m"),
+        "#{_year}": str(now_dt.year),
+    }
+    out: dict[str, Any] = {}
+    for k, v in raw.items():
+        if isinstance(v, str):
+            sv = v
+            for mk, mv in macros.items():
+                sv = sv.replace(mk, mv)
+            out[str(k)] = sv
+        else:
+            out[str(k)] = v
+    return out
+
+
+def test_smtp_delivery(to_addrs: str) -> dict[str, Any]:
+    """一键测试当前环境变量 REPORT_SMTP_* 邮件通道连通性。"""
+    import os
+
+    host = os.environ.get("REPORT_SMTP_HOST", "").strip()
+    recipients = [x.strip() for x in str(to_addrs or "").split(",") if x.strip()]
+    if not recipients:
+        raise ValueError("请输入至少一个测试收件人邮箱")
+    if not host:
+        return {
+            "ok": False,
+            "configured": False,
+            "message": "未配置环境变量 REPORT_SMTP_HOST（示例：REPORT_SMTP_HOST=smtp.example.com REPORT_SMTP_PORT=25）",
+        }
+    res = _send_smtp_optional(
+        ",".join(recipients),
+        "[Report] SMTP 邮件通道测试",
+        f"这是一封来自 Report 系统的测试邮件，发送时间：{now_iso()}",
+    )
+    return {"ok": True, "configured": True, "message": res or "已发送"}
+
+
 def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
     """立即执行一条定时归档或阈值告警任务，并记录执行历史。"""
     t0 = time.perf_counter()
@@ -139,10 +194,11 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
     status = "ok"
     artifact_file = ""
     messages: list[str] = []
+    job_params = _resolve_job_params(job["params_json"] if "params_json" in job.keys() else "{}")
 
     try:
         if job["job_type"] == "alert":
-            res = execute_dataset_by_code(job["dataset_code"], runtime_params={}, limit=500, use_cache=False)
+            res = execute_dataset_by_code(job["dataset_code"], runtime_params=job_params, limit=500, use_cache=False)
             field = job["alert_field"]
             op = job["alert_op"]
             thresh = job["alert_threshold"]
@@ -162,7 +218,7 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
             if not doc:
                 raise ValueError(f"目标文档模板 #{job['target_id']} 不存在")
             cfg = json.loads(doc["config_json"] or "{}")
-            rendered = render_document(cfg, runtime_params={})
+            rendered = render_document(cfg, runtime_params=job_params)
             ts_tag = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
             fmt = (job["export_format"] or "docx").lower()
             snap_dir = get_snapshots_dir()
@@ -195,7 +251,7 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
             if not rpt:
                 raise ValueError(f"目标报表 #{job['target_id']} 不存在")
             cfg = json.loads(rpt["config_json"] or "{}")
-            rendered = render_report(cfg, runtime_params={})
+            rendered = render_report(cfg, runtime_params=job_params)
             ts_tag = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
             fmt = (job["export_format"] or "xlsx").lower()
             snap_dir = get_snapshots_dir()
