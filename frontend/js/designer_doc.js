@@ -7362,18 +7362,21 @@ export class DocDesigner {
             const dsObj = (this.datasets || []).find((d) => d.code === blk.datasetCode);
             const onLight = !this._isDarkDocPaper();
             const cols = blk.columns || [];
-            const ths = cols.map((c) => `<th>${esc((this.docDisplayMode !== "formula" && dsObj?.field_meta?.[c]?.label) || c)}</th>`).join("");
+            const ths = cols.map((c) => {
+              const lbl = (this.docDisplayMode !== "formula" && dsObj?.field_meta?.[c]?.label) || c;
+              return `<th title="${esc(lbl)} (${esc(c)})">${esc(lbl)}</th>`;
+            }).join("");
             const liveTbl = this.liveDataPreview ? this._liveTableMap?.get(blk.id) : null;
             let tbodyHtml = "";
             if (liveTbl && Array.isArray(liveTbl.rows) && liveTbl.rows.length) {
               tbodyHtml = liveTbl.rows.slice(0, 6).map((row) => `<tr>${row.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("");
             } else if (this.docDisplayMode === "semantic") {
-              tbodyHtml = `<tr>${(cols.length ? cols : ["—"]).map((c) => `<td>${c === "—" ? "—" : this._formatDocExprChip(`#{${blk.datasetCode || "ds"}.${c}}`, onLight)}</td>`).join("")}</tr>`;
+              tbodyHtml = `<tr>${(cols.length ? cols : ["—"]).map((c) => `<td title="${esc(c)}">${c === "—" ? "—" : this._formatDocExprChip(`#{${blk.datasetCode || "ds"}.${c}}`, onLight)}</td>`).join("")}</tr>`;
             } else {
               tbodyHtml = `<tr>${(cols.length ? cols : ["—"]).map((c) => `<td class="mono">#{${esc(c)}}</td>`).join("")}</tr>`;
             }
             inner = `<div class="doc-mini-title">${esc(blk.title || blk.datasetCode)} <span class="badge">${esc(dsObj?.name || blk.datasetCode)} · ≤${blk.maxRows || 20}</span></div>
-              <table class="doc-preview-tbl"><thead><tr>${ths || "<th>—</th>"}</tr></thead><tbody>${tbodyHtml}</tbody></table>`;
+              <div class="doc-preview-tbl-wrap"><table class="doc-preview-tbl"><thead><tr>${ths || "<th>—</th>"}</tr></thead><tbody>${tbodyHtml}</tbody></table></div>`;
           }
         } else if (blk.type === "report") {
           const rptMeta = this.reports.find((r) => r.id === Number(blk.reportId) || (blk.reportCode && r.code === blk.reportCode));

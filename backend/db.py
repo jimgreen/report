@@ -42,6 +42,11 @@ def get_sample_db_path() -> Path:
     return get_data_dir() / "sample_business.db"
 
 
+def get_energy_db_path() -> Path:
+    """获取独立的能源行业示范业务数据库路径（电力系统/微电网/城市能源互联网/零碳园区）。"""
+    return get_data_dir() / "energy_demo.db"
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -288,6 +293,16 @@ def init_meta_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_job_runs_job ON job_runs(job_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_wb_hist_batch ON writeback_history(batch_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_query_presets_target ON query_presets(target_type, target_id, id DESC);
+
+            CREATE TABLE IF NOT EXISTS scenes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 100,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
@@ -311,6 +326,7 @@ def init_meta_db() -> None:
         for _soft_tbl in ("reports", "dashboards", "documents", "portals"):
             _ensure_column(conn, _soft_tbl, "deleted_at", "TEXT NOT NULL DEFAULT ''")
             _ensure_column(conn, _soft_tbl, "is_favorite", "INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, _soft_tbl, "scene_code", "TEXT NOT NULL DEFAULT 'general'")
 
 
 def init_sample_business_db() -> None:
@@ -542,6 +558,387 @@ def init_sample_business_db() -> None:
                     ("华北大区", "Q4", 280000.0, 265000.0, "赵明哲", "冬季供热扩容"),
                     ("华南大区", "Q4", 340000.0, 356000.0, "黄启明", "储能站并网"),
                     ("西南大区", "Q4", 240000.0, 228000.0, "唐志恒", "水电巡检项目"),
+                ],
+            )
+
+        conn.commit()
+    finally:
+        conn.close()
+    # 同步初始化独立的能源行业示范数据库 energy_demo.db
+    init_energy_demo_db()
+
+
+def init_energy_demo_db() -> None:
+    """初始化独立能源行业示范数据库（8 张高仿真业务表：电力系统/新能源微电网/城市能源互联网/多能互补零碳园区）。"""
+    energy_path = get_energy_db_path()
+    conn = sqlite3.connect(str(energy_path), timeout=15.0)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS power_grid_realtime (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                station_name TEXT NOT NULL,
+                region TEXT NOT NULL,
+                voltage_kv INTEGER NOT NULL,
+                active_mw REAL NOT NULL,
+                reactive_mvar REAL NOT NULL,
+                load_rate_pct REAL NOT NULL,
+                power_factor REAL NOT NULL,
+                bus_voltage_kv REAL NOT NULL,
+                line_loss_pct REAL NOT NULL,
+                status TEXT NOT NULL,
+                sample_time TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS power_grid_monthly (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                month TEXT NOT NULL,
+                supply_mwh REAL NOT NULL,
+                peak_load_mw REAL NOT NULL,
+                line_loss_pct REAL NOT NULL,
+                voltage_qual_pct REAL NOT NULL,
+                reliability_pct REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS microgrid_realtime (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                zone_name TEXT NOT NULL,
+                pv_kw REAL NOT NULL,
+                wind_kw REAL NOT NULL,
+                storage_kw REAL NOT NULL,
+                soc_pct REAL NOT NULL,
+                load_kw REAL NOT NULL,
+                grid_tie_kw REAL NOT NULL,
+                self_use_pct REAL NOT NULL,
+                run_mode TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS microgrid_hourly (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                hour_slot TEXT NOT NULL,
+                pv_kw REAL NOT NULL,
+                wind_kw REAL NOT NULL,
+                load_kw REAL NOT NULL,
+                storage_kw REAL NOT NULL,
+                soc_pct REAL NOT NULL,
+                arbitrage_yuan REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS city_energy_district (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                district TEXT NOT NULL,
+                city_zone TEXT NOT NULL,
+                elec_mwh REAL NOT NULL,
+                heat_gj REAL NOT NULL,
+                cool_mwh REAL NOT NULL,
+                gas_km3 REAL NOT NULL,
+                vpp_cap_mw REAL NOT NULL,
+                ev_load_mw REAL NOT NULL,
+                eff_score REAL NOT NULL,
+                carbon_t REAL NOT NULL,
+                lon REAL NOT NULL,
+                lat REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS city_energy_mix (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                energy_type TEXT NOT NULL,
+                supply_mwh REAL NOT NULL,
+                share_pct REAL NOT NULL,
+                yoy_pct REAL NOT NULL,
+                cost_index REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS zero_carbon_buildings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                building_name TEXT NOT NULL,
+                park_zone TEXT NOT NULL,
+                pv_gen_mwh REAL NOT NULL,
+                heat_pump_mwh REAL NOT NULL,
+                ice_cool_mwh REAL NOT NULL,
+                total_use_mwh REAL NOT NULL,
+                green_ratio_pct REAL NOT NULL,
+                gross_carbon_t REAL NOT NULL,
+                offset_carbon_t REAL NOT NULL,
+                net_carbon_t REAL NOT NULL,
+                status TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS zero_carbon_monthly (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                month TEXT NOT NULL,
+                total_mwh REAL NOT NULL,
+                green_mwh REAL NOT NULL,
+                green_ratio_pct REAL NOT NULL,
+                gross_carbon_t REAL NOT NULL,
+                offset_carbon_t REAL NOT NULL,
+                net_carbon_t REAL NOT NULL,
+                achieve_pct REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS antarctic_microgrid_rt (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                station_name TEXT NOT NULL,
+                season_mode TEXT NOT NULL,
+                ambient_temp_c REAL NOT NULL,
+                wind_speed_ms REAL NOT NULL,
+                wind_kw REAL NOT NULL,
+                pv_kw REAL NOT NULL,
+                hydrogen_kw REAL NOT NULL,
+                diesel_kw REAL NOT NULL,
+                battery_soc_pct REAL NOT NULL,
+                load_kw REAL NOT NULL,
+                clean_ratio_pct REAL NOT NULL,
+                status TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS antarctic_microgrid_monthly (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                month TEXT NOT NULL,
+                season_mode TEXT NOT NULL,
+                wind_mwh REAL NOT NULL,
+                pv_mwh REAL NOT NULL,
+                diesel_mwh REAL NOT NULL,
+                clean_ratio_pct REAL NOT NULL,
+                fuel_saved_t REAL NOT NULL,
+                temp_avg_c REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS qinling_station_devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                unit_name TEXT NOT NULL,
+                subsystem TEXT NOT NULL,
+                rated_kw REAL NOT NULL,
+                active_kw REAL NOT NULL,
+                reactive_kvar REAL NOT NULL,
+                voltage_v REAL NOT NULL,
+                temp_c REAL NOT NULL,
+                soc_or_eff_pct REAL NOT NULL,
+                run_hours REAL NOT NULL,
+                alarm_level TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS qinling_station_daily (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rec_date TEXT NOT NULL,
+                wind_kwh REAL NOT NULL,
+                pv_kwh REAL NOT NULL,
+                hydrogen_kwh REAL NOT NULL,
+                diesel_kwh REAL NOT NULL,
+                load_kwh REAL NOT NULL,
+                waste_heat_kwh REAL NOT NULL,
+                min_soc_pct REAL NOT NULL,
+                min_temp_c REAL NOT NULL,
+                clean_pct REAL NOT NULL
+            );
+            """
+        )
+
+        if conn.execute("SELECT COUNT(*) FROM power_grid_realtime").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO power_grid_realtime (station_name, region, voltage_kv, active_mw, reactive_mvar, load_rate_pct, power_factor, bus_voltage_kv, line_loss_pct, status, sample_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("浦东枢纽220kV变", "华东电网", 220, 218.5, 32.4, 84.6, 0.98, 224.2, 3.12, "预警", "2026-12-01 11:30"),
+                    ("苏州园区220kV变", "华东电网", 220, 196.2, 26.8, 76.2, 0.99, 223.8, 2.84, "正常", "2026-12-01 11:30"),
+                    ("杭州滨江110kV变", "华东电网", 110, 92.4, 14.1, 68.5, 0.97, 112.1, 3.45, "正常", "2026-12-01 11:30"),
+                    ("京西核心220kV变", "华北电网", 220, 234.8, 38.6, 87.2, 0.96, 221.5, 3.68, "告警", "2026-12-01 11:30"),
+                    ("雄安新区220kV变", "华北电网", 220, 168.0, 19.5, 64.0, 0.99, 225.0, 2.42, "正常", "2026-12-01 11:30"),
+                    ("天津滨海110kV变", "华北电网", 110, 108.6, 18.2, 79.4, 0.97, 111.4, 3.55, "正常", "2026-12-01 11:30"),
+                    ("深圳前海220kV变", "华南电网", 220, 226.4, 31.0, 82.8, 0.98, 224.6, 2.95, "预警", "2026-12-01 11:30"),
+                    ("广州南沙220kV变", "华南电网", 220, 184.5, 24.3, 71.5, 0.98, 223.1, 3.08, "正常", "2026-12-01 11:30"),
+                    ("佛山顺德110kV变", "华南电网", 110, 96.8, 15.6, 72.1, 0.97, 111.8, 3.36, "正常", "2026-12-01 11:30"),
+                    ("成都天府220kV变", "西南电网", 220, 174.2, 22.8, 67.8, 0.99, 224.0, 2.76, "正常", "2026-12-01 11:30"),
+                    ("重庆两江220kV变", "西南电网", 220, 188.6, 28.4, 74.9, 0.98, 222.7, 3.21, "正常", "2026-12-01 11:30"),
+                    ("昆明呈贡110kV变", "西南电网", 110, 82.5, 11.4, 61.3, 0.99, 112.4, 2.65, "正常", "2026-12-01 11:30"),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM power_grid_monthly").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO power_grid_monthly (month, supply_mwh, peak_load_mw, line_loss_pct, voltage_qual_pct, reliability_pct) VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    ("2026-01", 128400, 1890, 3.42, 99.82, 99.985),
+                    ("2026-02", 116200, 1760, 3.38, 99.85, 99.988),
+                    ("2026-03", 124800, 1820, 3.25, 99.88, 99.991),
+                    ("2026-04", 129500, 1865, 3.18, 99.90, 99.992),
+                    ("2026-05", 136200, 1940, 3.12, 99.87, 99.989),
+                    ("2026-06", 148600, 2120, 3.28, 99.81, 99.984),
+                    ("2026-07", 164200, 2340, 3.46, 99.76, 99.981),
+                    ("2026-08", 168500, 2395, 3.49, 99.74, 99.980),
+                    ("2026-09", 146800, 2080, 3.21, 99.86, 99.989),
+                    ("2026-10", 135400, 1920, 3.09, 99.91, 99.993),
+                    ("2026-11", 138900, 1985, 3.04, 99.92, 99.994),
+                    ("2026-12", 145600, 2090, 2.98, 99.93, 99.995),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM microgrid_realtime").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO microgrid_realtime (zone_name, pv_kw, wind_kw, storage_kw, soc_pct, load_kw, grid_tie_kw, self_use_pct, run_mode, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("临港光储微网1区", 1240.5, 380.0, -240.0, 78.4, 1320.0, -60.5, 89.2, "并网经济", "正常"),
+                    ("张江科创微网2区", 860.2, 120.5, 185.0, 62.1, 1140.0, 25.7, 84.6, "削峰填谷", "正常"),
+                    ("舟山海岛风光微网", 640.0, 920.8, -310.0, 84.5, 1210.0, 0.0, 96.4, "离网保电", "正常"),
+                    ("崇明生态农业微网", 980.4, 410.2, -160.0, 74.2, 1080.0, -150.6, 81.5, "并网经济", "正常"),
+                    ("昆山精密制造微网", 1120.0, 180.0, 320.0, 51.8, 1680.0, 60.0, 92.8, "削峰填谷", "预警"),
+                    ("宁德储能示范微网", 1460.8, 260.0, -420.0, 88.6, 1280.0, -20.8, 94.1, "并网经济", "正常"),
+                    ("雄安政务零碳微网", 780.5, 150.0, 110.0, 69.5, 1020.0, -20.5, 91.3, "并网经济", "正常"),
+                    ("敦煌戈壁风光微网", 1820.0, 1140.0, -680.0, 91.2, 1960.0, -320.0, 76.8, "并网经济", "正常"),
+                    ("大理文旅智慧微网", 540.6, 290.4, 95.0, 58.3, 910.0, -16.0, 86.5, "削峰填谷", "正常"),
+                    ("三亚港口岸电微网", 920.0, 210.0, 240.0, 44.2, 1410.0, 40.0, 88.0, "离网保电", "预警"),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM microgrid_hourly").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO microgrid_hourly (hour_slot, pv_kw, wind_kw, load_kw, storage_kw, soc_pct, arbitrage_yuan) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("00:00", 0, 580, 720, -280, 42.0, 120), ("02:00", 0, 610, 680, -320, 54.0, 145),
+                    ("04:00", 0, 590, 660, -290, 66.0, 138), ("06:00", 85, 520, 790, -120, 72.0, 95),
+                    ("08:00", 420, 460, 1180, 210, 68.0, 310), ("10:00", 1180, 410, 1460, 160, 62.0, 480),
+                    ("12:00", 1680, 390, 1420, -420, 75.0, 260), ("14:00", 1590, 430, 1510, -340, 86.0, 290),
+                    ("16:00", 980, 480, 1580, 190, 78.0, 420), ("18:00", 240, 540, 1790, 520, 61.0, 680),
+                    ("20:00", 0, 620, 1620, 480, 44.0, 640), ("22:00", 0, 600, 1080, 120, 38.0, 210),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM city_energy_district").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO city_energy_district (district, city_zone, elec_mwh, heat_gj, cool_mwh, gas_km3, vpp_cap_mw, ev_load_mw, eff_score, carbon_t, lon, lat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("浦东新区", "高新产城", 4860.5, 18420.0, 1420.0, 680.5, 142.8, 96.4, 93.4, 2410.2, 121.54, 31.22),
+                    ("徐汇区", "中心城区", 2940.2, 11240.0, 980.5, 420.0, 86.5, 64.2, 91.8, 1462.5, 121.43, 31.18),
+                    ("黄浦区", "中心城区", 2480.0, 9680.0, 860.0, 350.2, 74.2, 52.8, 92.6, 1218.0, 121.49, 31.23),
+                    ("闵行区", "高新产城", 3620.8, 14850.0, 1120.4, 540.8, 112.4, 78.6, 89.5, 1865.4, 121.38, 31.11),
+                    ("嘉定区", "高新产城", 3180.4, 12600.0, 890.0, 495.0, 98.0, 84.5, 90.2, 1624.0, 121.26, 31.38),
+                    ("临港新片区", "临港新区", 3420.0, 13400.0, 1040.0, 410.0, 128.6, 72.0, 95.1, 1480.6, 121.92, 30.89),
+                    ("宝山区", "临港新区", 2890.6, 15200.0, 740.2, 580.4, 68.4, 48.2, 85.8, 1742.8, 121.48, 31.40),
+                    ("青浦区", "临港新区", 2150.0, 8640.0, 680.0, 310.5, 62.5, 44.6, 90.8, 1086.2, 121.12, 31.15),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM city_energy_mix").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO city_energy_mix (energy_type, supply_mwh, share_pct, yoy_pct, cost_index) VALUES (?, ?, ?, ?, ?)",
+                [
+                    ("市政电网供电", 14820.0, 42.6, 4.2, 1.00),
+                    ("本地分布式绿电", 6940.0, 19.9, 28.5, 0.72),
+                    ("区域热电联产", 5680.0, 16.3, 6.8, 0.88),
+                    ("天然气三联供", 3840.0, 11.0, -3.4, 1.12),
+                    ("区域集中供冷", 2160.0, 6.2, 11.5, 0.85),
+                    ("储能与V2G互动", 1390.0, 4.0, 64.2, 0.78),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM zero_carbon_buildings").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO zero_carbon_buildings (building_name, park_zone, pv_gen_mwh, heat_pump_mwh, ice_cool_mwh, total_use_mwh, green_ratio_pct, gross_carbon_t, offset_carbon_t, net_carbon_t, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("总部科创大厦A1", "研发总部区", 186.4, 62.0, 48.5, 240.0, 96.8, 92.4, 92.4, 0.0, "正常"),
+                    ("数字研发中心A2", "研发总部区", 164.2, 58.5, 44.0, 228.0, 94.5, 88.2, 86.0, 2.2, "正常"),
+                    ("国际会议展示厅A3", "研发总部区", 112.0, 41.2, 36.8, 152.0, 98.2, 58.6, 58.6, 0.0, "正常"),
+                    ("精密电驱车间B1", "智能制造区", 310.5, 84.0, 62.0, 468.0, 84.2, 196.5, 168.0, 28.5, "正常"),
+                    ("储能Pack产线B2", "智能制造区", 295.0, 76.5, 58.0, 442.0, 86.5, 182.0, 162.5, 19.5, "正常"),
+                    ("光伏组件厂房B3", "智能制造区", 342.8, 72.0, 54.0, 410.0, 92.4, 164.2, 156.0, 8.2, "正常"),
+                    ("智能立体仓储B4", "智能制造区", 224.0, 32.0, 24.0, 260.0, 95.6, 98.0, 96.5, 1.5, "正常"),
+                    ("智算数据中心C1", "算力数据区", 148.0, 96.0, 128.0, 620.0, 72.4, 284.0, 212.0, 72.0, "预警"),
+                    ("液冷算力机房C2", "算力数据区", 136.5, 88.0, 118.5, 540.0, 76.8, 242.5, 194.0, 48.5, "预警"),
+                    ("综合能源站C3", "算力数据区", 192.0, 114.0, 92.0, 290.0, 93.1, 112.0, 108.0, 4.0, "正常"),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM zero_carbon_monthly").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO zero_carbon_monthly (month, total_mwh, green_mwh, green_ratio_pct, gross_carbon_t, offset_carbon_t, net_carbon_t, achieve_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("2026-01", 3420, 2680, 78.4, 1480, 1220, 260, 82.4),
+                    ("2026-02", 3180, 2560, 80.5, 1360, 1150, 210, 84.6),
+                    ("2026-03", 3360, 2820, 83.9, 1420, 1245, 175, 87.7),
+                    ("2026-04", 3490, 3040, 87.1, 1460, 1310, 150, 89.7),
+                    ("2026-05", 3620, 3240, 89.5, 1510, 1390, 120, 92.1),
+                    ("2026-06", 3840, 3490, 90.9, 1590, 1480, 110, 93.1),
+                    ("2026-07", 4120, 3790, 92.0, 1680, 1585, 95, 94.3),
+                    ("2026-08", 4180, 3860, 92.3, 1710, 1620, 90, 94.7),
+                    ("2026-09", 3760, 3480, 92.6, 1540, 1475, 65, 95.8),
+                    ("2026-10", 3580, 3360, 93.9, 1470, 1425, 45, 96.9),
+                    ("2026-11", 3640, 3440, 94.5, 1490, 1460, 30, 98.0),
+                    ("2026-12", 3720, 3550, 95.4, 1520, 1505, 15, 99.0),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM antarctic_microgrid_rt").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO antarctic_microgrid_rt (station_name, season_mode, ambient_temp_c, wind_speed_ms, wind_kw, pv_kw, hydrogen_kw, diesel_kw, battery_soc_pct, load_kw, clean_ratio_pct, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("秦岭站主能源舱", "极昼期", -8.4, 14.2, 168.5, 112.0, 42.0, 24.0, 86.4, 315.0, 93.1, "正常"),
+                    ("秦岭站科考实验区", "极昼期", -9.1, 13.8, 124.0, 96.5, 28.0, 18.0, 82.0, 248.0, 93.2, "正常"),
+                    ("中山站风光储微网", "过渡期", -16.5, 16.4, 182.0, 48.5, 36.0, 45.0, 74.8, 296.0, 85.6, "正常"),
+                    ("中山站内陆出发基地", "过渡期", -21.2, 15.1, 118.4, 32.0, 24.0, 52.0, 68.5, 218.0, 77.0, "正常"),
+                    ("长城站综合微电网", "极昼期", -2.6, 11.8, 142.0, 84.0, 22.0, 36.0, 79.2, 272.0, 87.3, "正常"),
+                    ("泰山站无人值守微网", "极夜期", -38.6, 18.5, 76.0, 0.0, 34.0, 28.0, 61.4, 128.0, 79.7, "预警"),
+                    ("昆仑站高寒保电微网", "极夜期", -54.2, 9.6, 42.5, 0.0, 38.0, 46.0, 52.8, 118.0, 63.6, "预警"),
+                    ("冰穹A气象观测节点", "极夜期", -58.4, 8.2, 28.0, 0.0, 18.5, 12.0, 66.0, 54.0, 79.5, "正常"),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM antarctic_microgrid_monthly").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO antarctic_microgrid_monthly (month, season_mode, wind_mwh, pv_mwh, diesel_mwh, clean_ratio_pct, fuel_saved_t, temp_avg_c) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("2026-01", "极昼期", 118.4, 96.2, 18.5, 92.1, 61.4, -4.2),
+                    ("2026-02", "极昼期", 124.0, 78.5, 22.0, 90.2, 58.2, -7.8),
+                    ("2026-03", "过渡期", 136.5, 42.0, 38.0, 82.4, 51.0, -14.6),
+                    ("2026-04", "过渡期", 142.8, 14.2, 54.0, 74.4, 44.8, -22.5),
+                    ("2026-05", "极夜期", 138.0, 0.0, 68.5, 66.8, 39.4, -31.2),
+                    ("2026-06", "极夜期", 129.5, 0.0, 76.0, 63.0, 37.0, -38.4),
+                    ("2026-07", "极夜期", 134.2, 0.0, 74.2, 64.4, 38.3, -41.6),
+                    ("2026-08", "极夜期", 141.0, 2.4, 69.0, 67.5, 41.0, -39.2),
+                    ("2026-09", "过渡期", 148.6, 26.8, 48.5, 78.3, 50.2, -28.4),
+                    ("2026-10", "过渡期", 139.2, 58.4, 32.0, 86.1, 56.5, -18.1),
+                    ("2026-11", "极昼期", 126.4, 88.6, 21.0, 91.1, 61.5, -9.5),
+                    ("2026-12", "极昼期", 121.0, 102.4, 16.5, 93.1, 64.0, -5.1),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM qinling_station_devices").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO qinling_station_devices (unit_name, subsystem, rated_kw, active_kw, reactive_kvar, voltage_v, temp_c, soc_or_eff_pct, run_hours, alarm_level, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("1#抗寒风机(100kW)", "风力发电", 100.0, 86.4, 11.2, 402.5, -14.2, 96.4, 4820.5, "无", "正常"),
+                    ("2#抗寒风机(100kW)", "风力发电", 100.0, 82.1, 10.6, 401.8, -14.8, 95.8, 4760.0, "无", "正常"),
+                    ("主楼立面光伏阵", "光伏发电", 75.0, 62.5, 4.2, 399.4, -10.5, 97.2, 3120.0, "无", "正常"),
+                    ("南坡屋顶光伏阵", "光伏发电", 65.0, 49.5, 3.8, 398.9, -11.2, 96.8, 3080.5, "无", "正常"),
+                    ("氢燃料电池子系统", "氢电储能", 60.0, 42.0, 2.4, 400.2, 54.6, 91.5, 2180.0, "无", "正常"),
+                    ("磷酸铁锂电池簇A", "氢电储能", 150.0, -28.0, 1.5, 768.0, 18.4, 88.2, 5420.0, "无", "正常"),
+                    ("磷酸铁锂电池簇B", "氢电储能", 150.0, -24.5, 1.2, 766.5, 17.8, 84.6, 5390.0, "无", "正常"),
+                    ("1#极地柴发(余热回收)", "柴发备用", 120.0, 24.0, 6.8, 400.0, 78.5, 89.4, 1240.0, "提示", "正常"),
+                    ("科考综合实验楼负荷", "科考负荷", 180.0, 152.0, 21.5, 398.2, 21.0, 94.2, 8640.0, "无", "正常"),
+                    ("采暖与海水淡化负荷", "科考负荷", 160.0, 142.0, 18.4, 397.6, 19.5, 92.8, 8640.0, "预警", "预警"),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM qinling_station_daily").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO qinling_station_daily (rec_date, wind_kwh, pv_kwh, hydrogen_kwh, diesel_kwh, load_kwh, waste_heat_kwh, min_soc_pct, min_temp_c, clean_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("11-18", 2980, 1680, 620, 410, 5420, 1180, 74.2, -16.8, 92.8),
+                    ("11-19", 3120, 1740, 580, 380, 5510, 1140, 76.5, -15.4, 93.5),
+                    ("11-20", 2640, 1520, 740, 520, 5380, 1290, 71.0, -18.9, 90.4),
+                    ("11-21", 3340, 1810, 540, 310, 5620, 1080, 79.4, -14.2, 94.8),
+                    ("11-22", 3480, 1890, 510, 280, 5710, 1020, 81.2, -12.6, 95.4),
+                    ("11-23", 2890, 1620, 660, 460, 5490, 1220, 73.8, -17.5, 91.8),
+                    ("11-24", 2420, 1380, 820, 640, 5260, 1380, 67.4, -21.4, 87.8),
+                    ("11-25", 2760, 1590, 690, 480, 5440, 1240, 72.1, -18.2, 91.3),
+                    ("11-26", 3210, 1780, 560, 340, 5580, 1110, 78.0, -14.8, 94.2),
+                    ("11-27", 3560, 1940, 490, 260, 5790, 990, 82.6, -11.5, 95.8),
+                    ("11-28", 3390, 1860, 520, 290, 5680, 1040, 80.5, -12.9, 95.2),
+                    ("11-29", 3080, 1720, 610, 390, 5540, 1160, 75.9, -15.6, 93.3),
+                    ("11-30", 3280, 1820, 550, 320, 5640, 1090, 78.8, -13.8, 94.6),
+                    ("12-01", 3420, 1910, 520, 285, 5720, 1050, 81.4, -12.1, 95.3),
                 ],
             )
 

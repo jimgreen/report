@@ -163,9 +163,19 @@
           <div class="kpi-item"><span class="kpi-label">RAM</span><span class="kpi-val mono" id="kpiMem">0</span><span class="kpi-unit">MB</span></div>
         </div>
 
-        <div class="panel" style="flex: 1;">
+        <div class="ws-two-level">
+          <aside class="panel ws-scene-pane" id="wsScenePane" aria-label="业务场景目录">
+            <div class="panel-head ws-scene-head">
+              <span class="ws-scene-title">业务场景</span>
+              <button type="button" class="btn btn-xs" id="btnNewScene" title="新建一级业务场景">+ 场景</button>
+            </div>
+            <div class="ws-scene-list" id="wsSceneList"></div>
+          </aside>
+
+          <div class="panel ws-tpl-pane" style="flex: 1; min-width: 0;">
           <div class="panel-head">
             <div class="toolbar-inline">
+              <span class="ws-cur-scene-tag" id="wsCurSceneTag">通用示例</span>
               <div class="seg-group" id="wsTabGroup">
                 <button class="seg-btn active" data-ws-tab="reports" data-i18n="ws.tabReports">表单模板</button>
                 <button class="seg-btn" data-ws-tab="dashboards" data-i18n="ws.tabDashboards">大屏模板</button>
@@ -218,11 +228,12 @@
                   <th style="width: 8%;" data-i18n="col.category">分类</th>
                   <th data-i18n="col.desc">说明</th>
                   <th style="width: 146px;" data-i18n="col.updated">更新时间</th>
-                  <th style="width: 245px;" data-i18n="col.actions">操作</th>
+                  <th style="width: 268px;" data-i18n="col.actions">操作</th>
                 </tr>
               </thead>
               <tbody id="wsTableBody"></tbody>
             </table>
+          </div>
           </div>
         </div>
       </section>

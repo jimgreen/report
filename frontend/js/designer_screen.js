@@ -1686,9 +1686,14 @@ export class ScreenDesigner {
     const canvas = document.getElementById("biCanvas");
     if (!this.dashboard) { canvas.innerHTML = ""; return; }
     this.applyCanvasScale();
-    const lMode = (this.dashboard.config.canvas || {}).layoutMode || "fixed";
+    const cvCfg = this.dashboard.config.canvas || {};
+    const lMode = cvCfg.layoutMode || "fixed";
+    const isScifi = cvCfg.theme === "scifi";
     canvas.classList.toggle("bi-grid12", lMode === "grid12");
     canvas.classList.toggle("bi-responsive-grid", lMode === "responsive");
+    canvas.classList.toggle("bi-scifi", isScifi);
+    if (isScifi) canvas.dataset.palette = cvCfg.palette || "power";
+    else delete canvas.dataset.palette;
     canvas.innerHTML = "";
     this._renderUserGuides(canvas);
     const wmTxt = (this.dashboard.config.canvas || {}).watermarkText || "";

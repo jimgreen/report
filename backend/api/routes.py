@@ -508,10 +508,22 @@ class DictionaryPayload(BaseModel):
     description: str = ""
 
 
+class ScenePayload(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = ""
+    sort_order: int = 100
+
+
+class SceneMovePayload(BaseModel):
+    scene_code: str = Field(..., min_length=1, max_length=64)
+
+
 class ReportPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64)
     category: str = "general"
+    scene_code: str = "general"
     description: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
     version_note: str = ""
@@ -535,6 +547,7 @@ class DashboardPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64)
     category: str = "screen"
+    scene_code: str = "general"
     description: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
     version_note: str = ""
@@ -551,6 +564,7 @@ class DocumentPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64)
     category: str = "report_doc"
+    scene_code: str = "general"
     description: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
     version_note: str = ""
@@ -648,6 +662,7 @@ class PortalPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64)
     layout: str = Field("sidebar", pattern="^(sidebar|tabs)$")
+    scene_code: str = "general"
     nav_items: list[dict[str, Any]] = Field(default_factory=list)
     description: str = ""
 
@@ -672,6 +687,7 @@ class AiGeneratePayload(BaseModel):
 class GalleryInstallPayload(BaseModel):
     title: str = ""
     dataset_code: str = ""
+    scene_code: str = "general"
 
 
 class JobPayload(BaseModel):
@@ -804,6 +820,7 @@ def _serialize_report(row: sqlite3.Row, include_config: bool = True) -> dict[str
     keys = row.keys()
     item = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
+        "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
         "description": row["description"],
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -817,6 +834,7 @@ def _serialize_dashboard(row: sqlite3.Row, include_config: bool = True) -> dict[
     keys = row.keys()
     item = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
+        "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
         "description": row["description"],
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -831,6 +849,7 @@ def _serialize_document(row: sqlite3.Row, include_config: bool = True) -> dict[s
     keys = row.keys()
     item: dict[str, Any] = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
+        "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
         "description": row["description"], "mode": cfg.get("mode", "blocks"),
         "template_name": cfg.get("templateName", ""),
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
@@ -1908,8 +1927,11 @@ def get_dictionary_items(code: str) -> dict[str, Any]:
 
 
 @router.get("/reports")
-def list_reports() -> list[dict[str, Any]]:
+def list_reports(scene_code: str = "") -> list[dict[str, Any]]:
     where_sql, params = _saas_where_clause(exclude_deleted=True)
+    if scene_code.strip():
+        where_sql = f"{where_sql} AND scene_code = ?" if where_sql else " WHERE scene_code = ?"
+        params = list(params) + [scene_code.strip()]
     with get_meta_conn() as conn:
         rows = conn.execute(f"SELECT * FROM reports{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
     return [_serialize_report(r, include_config=False) for r in rows]
@@ -1945,8 +1967,8 @@ def create_report(payload: ReportPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, ts),
+                "INSERT INTO reports (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, ts, ts),
             )
             _record_version(conn, "report", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -2152,8 +2174,11 @@ def export_report_endpoint(
 
 
 @router.get("/dashboards")
-def list_dashboards() -> list[dict[str, Any]]:
+def list_dashboards(scene_code: str = "") -> list[dict[str, Any]]:
     where_sql, params = _saas_where_clause(exclude_deleted=True)
+    if scene_code.strip():
+        where_sql = f"{where_sql} AND scene_code = ?" if where_sql else " WHERE scene_code = ?"
+        params = list(params) + [scene_code.strip()]
     with get_meta_conn() as conn:
         rows = conn.execute(f"SELECT * FROM dashboards{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
     return [_serialize_dashboard(r, include_config=False) for r in rows]
@@ -2176,8 +2201,8 @@ def create_dashboard(payload: DashboardPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, ts),
+                "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, ts, ts),
             )
             _record_version(conn, "dashboard", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -2309,8 +2334,11 @@ def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[st
 
 
 @router.get("/documents")
-def list_documents() -> list[dict[str, Any]]:
+def list_documents(scene_code: str = "") -> list[dict[str, Any]]:
     where_sql, params = _saas_where_clause(exclude_deleted=True)
+    if scene_code.strip():
+        where_sql = f"{where_sql} AND scene_code = ?" if where_sql else " WHERE scene_code = ?"
+        params = list(params) + [scene_code.strip()]
     with get_meta_conn() as conn:
         rows = conn.execute(f"SELECT * FROM documents{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
     return [_serialize_document(r, include_config=False) for r in rows]
@@ -2359,8 +2387,8 @@ def create_document(payload: DocumentPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO documents (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, payload.description, cfg_str, ts, ts),
+                "INSERT INTO documents (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, ts, ts),
             )
             _record_version(conn, "document", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -2926,6 +2954,7 @@ def _serialize_portal(row: sqlite3.Row) -> dict[str, Any]:
         "name": row["name"],
         "code": row["code"],
         "layout": row["layout"] or "sidebar",
+        "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
         "nav_items": json.loads(row["nav_items_json"] or "[]"),
         "description": row["description"] or "",
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
@@ -2935,8 +2964,11 @@ def _serialize_portal(row: sqlite3.Row) -> dict[str, Any]:
 
 
 @router.get("/portals")
-def list_portals() -> list[dict[str, Any]]:
+def list_portals(scene_code: str = "") -> list[dict[str, Any]]:
     where_sql, params = _saas_where_clause(exclude_deleted=True)
+    if scene_code.strip():
+        where_sql = f"{where_sql} AND scene_code = ?" if where_sql else " WHERE scene_code = ?"
+        params = list(params) + [scene_code.strip()]
     with get_meta_conn() as conn:
         rows = conn.execute(f"SELECT * FROM portals{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
     return [_serialize_portal(r) for r in rows]
@@ -2959,11 +2991,11 @@ def create_portal(payload: PortalPayload) -> dict[str, Any]:
         try:
             cur = conn.execute(
                 """
-                INSERT INTO portals (name, code, layout, nav_items_json, description, tenant_id, owner_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO portals (name, code, layout, scene_code, nav_items_json, description, tenant_id, owner_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    payload.name, payload.code, payload.layout,
+                    payload.name, payload.code, payload.layout, (payload.scene_code or "general").strip() or "general",
                     json.dumps(payload.nav_items, ensure_ascii=False),
                     payload.description, uctx.get("tenant_id", "default"), uctx.get("username", "admin"), ts, ts,
                 ),
@@ -3062,7 +3094,9 @@ def get_template_gallery() -> list[dict[str, Any]]:
 @router.post("/templates/gallery/{key}/install")
 def install_template_from_gallery(key: str, payload: GalleryInstallPayload) -> dict[str, Any]:
     try:
-        return install_gallery_template(key, title=payload.title, dataset_code=payload.dataset_code)
+        return install_gallery_template(
+            key, title=payload.title, dataset_code=payload.dataset_code, scene_code=payload.scene_code
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3823,6 +3857,14 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
             self.widget_code_buf: list[str] = []
             self.in_div_para = False
             self.div_para_buf: list[str] = []
+            self.in_lead = False
+            self.lead_buf: list[str] = []
+            self.in_review = False
+            self.review_items: list[str] = []
+            self.review_comment: list[str] = []
+            self.in_review_li = False
+            self.review_li_buf: list[str] = []
+            self.in_review_comment = False
 
         def _flush_img(self, caption: str) -> None:
             if not self.pending_img_src:
@@ -3898,6 +3940,22 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
             elif "widget-code" in cls:
                 self.in_widget_code = True
                 self.widget_code_buf = []
+            elif tag == "div" and "lead-card" in cls:
+                self.in_lead = True
+                self.lead_buf = []
+                return
+            elif tag == "section" and "review-box" in cls:
+                self.in_review = True
+                self.review_items = []
+                self.review_comment = []
+                return
+            elif self.in_review and tag == "li":
+                self.in_review_li = True
+                self.review_li_buf = []
+                return
+            elif self.in_review and "review-comment" in cls:
+                self.in_review_comment = True
+                return
             elif tag == "div" and any(k in cls for k in ("widget-desc", "widget-meta", "faq-body")):
                 self.in_div_para = True
                 self.div_para_buf = []
@@ -3936,6 +3994,32 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
                         rows = self.table_rows if self.table_headers else self.table_rows[1:]
                         blocks.append({"type": "table", "title": "", "columns": cols, "rows": rows})
                     self.in_table = False
+                return
+            if tag == "div" and self.in_lead:
+                self.in_lead = False
+                ltxt = " ".join("".join(self.lead_buf).split()).replace("本节导读 · 核心定位", "").strip()
+                if ltxt:
+                    blocks.append({"type": "callout", "variant": "lead", "title": "本节导读 · 核心定位", "text": ltxt})
+                return
+            if self.in_review:
+                if tag == "li" and self.in_review_li:
+                    self.in_review_li = False
+                    li_s = " ".join("".join(self.review_li_buf).split())
+                    if li_s:
+                        self.review_items.append(f"• {li_s}")
+                    return
+                if tag == "div" and self.in_review_comment:
+                    self.in_review_comment = False
+                    return
+                if tag == "section":
+                    self.in_review = False
+                    lines_rv = list(self.review_items)
+                    comm_s = " ".join("".join(self.review_comment).split())
+                    if comm_s:
+                        lines_rv.append(comm_s)
+                    if lines_rv:
+                        blocks.append({"type": "callout", "variant": "review", "title": "本节总结归纳与最佳实践评述", "text": "\n".join(lines_rv)})
+                    return
                 return
             if tag == "span" and self.in_step_num:
                 self.in_step_num = False
@@ -3981,6 +4065,15 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
 
         def handle_data(self, data: str) -> None:
             if self.in_svg:
+                return
+            if self.in_lead:
+                self.lead_buf.append(data)
+                return
+            if self.in_review:
+                if self.in_review_li:
+                    self.review_li_buf.append(data)
+                elif self.in_review_comment:
+                    self.review_comment.append(data)
                 return
             if self.in_figcaption:
                 self.figcaption_buf.append(data)
@@ -4066,16 +4159,41 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "cat.ops": "八、运维调度与系统安全",
         "cat.dev": "九、集成开发与故障排查",
         "cat.ai": "九、AI 智能创建与系统集成 API",
+        "cat.industry": "十、能源行业示范库（电力/微网/能源互联网/零碳园区/南极科考）",
     }
     gen_ts = now_iso().replace("T", " ")[:16]
+    total_ch = sum(len(g.get("items") or []) for g in groups)
+    toc_lines: list[str] = []
+    for grp in groups:
+        g_title = group_cn.get(grp.get("titleKey", ""), grp.get("id", ""))
+        toc_lines.append(g_title)
+        for it in grp.get("items") or []:
+            toc_lines.append(f"  {it.get('title', '')}")
+
     pdf_blocks: list[dict[str, Any]] = [
-        {"type": "heading", "level": 1, "align": "center", "text": "Report 企业级报表·大屏·文档平台 使用说明书"},
-        {"type": "paragraph", "align": "center", "text": f"版本 v14.1 | 真机高清截图 · 22 种组件示例 · 类 Excel/Word 全操作导引 | {gen_ts}"},
-        {"type": "divider"},
+        {
+            "type": "cover_page",
+            "title": "Report 企业级全离线报表 · BI大屏 · 动态文档平台 使用说明书",
+            "subtitle": f"版本 v14.1  |  {len(groups)} 大核心篇章 · {total_ch} 篇实战指南 · 真机高清截图与行业示范库",
+            "highlights": [
+                "类 Excel / WPS 全功能表单设计器、动态明细/交叉表与在线填报撤销",
+                "22 种全离线通用可视化组件逐一详解 + 单组件真实大屏渲染示例图",
+                "类 Word / WPS 7 大 Ribbon 排版、原生 .docx 母版注入与五格式高保真导出",
+                "6 大能源行业生产级三端示范模板（电力/微网/城市能源互联网/零碳园区/南极集群/秦岭单站）",
+                "每节配备核心导读、分步实操、排错 FAQ 与架构师级总结评述",
+            ],
+            "meta": [
+                "适用角色：业务分析师 · 报表/BI/文档设计师 · 系统管理员 · 集成开发者",
+                f"文档生成时间：{gen_ts}  |  全离线矢量高清图文版",
+            ],
+        },
+        {"type": "toc_preview", "title": "全书总目录（10 大核心篇章）", "items": toc_lines},
+        {"type": "pagebreak"},
     ]
     for grp in groups:
         g_title = group_cn.get(grp.get("titleKey", ""), grp.get("id", ""))
-        pdf_blocks.append({"type": "heading", "level": 2, "align": "left", "text": g_title})
+        ch_cnt = len(grp.get("items") or [])
+        pdf_blocks.append({"type": "part_banner", "title": g_title, "subtitle": f"本篇共 {ch_cnt} 节实战操作导引、真机截图与最佳实践评述"})
         for item in grp.get("items") or []:
             pdf_blocks.append({"type": "heading", "level": 2, "align": "left", "text": item.get("title", "")})
             meta_line = f"菜单路径：{item.get('path', '—')}  |  适用角色：{item.get('role', '—')}  |  预计阅读：{item.get('time', '—')}"
@@ -4088,8 +4206,9 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "page": {
             "paper": "A4",
             "orientation": "portrait",
-            "marginMm": 16,
-            "headerText": "Report 使用说明书与操作导引 (v14.1)",
+            "marginMm": 19,
+            "differentFirstPage": True,
+            "headerText": "Report 企业级平台使用说明书与操作导引 (v14.1)",
             "footerText": "第 &P 页 / 共 &N 页",
             "watermarkText": "",
         },
@@ -4102,3 +4221,121 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         media_type="application/pdf",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"},
     )
+
+
+# ======================== 场景 - 模板两级目录管理 API ========================
+
+
+@router.get("/scenes")
+def list_scenes() -> list[dict[str, Any]]:
+    """返回全站所有一级业务场景及其下表单/大屏/文档/门户实时计数。"""
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM scenes ORDER BY sort_order ASC, id ASC").fetchall()
+        counts: dict[str, dict[str, int]] = {}
+        for tbl, key in (
+            ("reports", "report_count"),
+            ("dashboards", "dashboard_count"),
+            ("documents", "document_count"),
+            ("portals", "portal_count"),
+        ):
+            for cr in conn.execute(f"SELECT COALESCE(NULLIF(scene_code, ''), 'general') AS sc, COUNT(*) AS cnt FROM {tbl} WHERE deleted_at = '' GROUP BY sc").fetchall():
+                sc = str(cr["sc"])
+                counts.setdefault(sc, {"report_count": 0, "dashboard_count": 0, "document_count": 0, "portal_count": 0})
+                counts[sc][key] = int(cr["cnt"])
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        sc = str(r["code"])
+        c = counts.get(sc, {"report_count": 0, "dashboard_count": 0, "document_count": 0, "portal_count": 0})
+        total = c["report_count"] + c["dashboard_count"] + c["document_count"] + c["portal_count"]
+        out.append({
+            "id": r["id"],
+            "code": sc,
+            "name": r["name"],
+            "description": r["description"] or "",
+            "sort_order": int(r["sort_order"] or 100),
+            "report_count": c["report_count"],
+            "dashboard_count": c["dashboard_count"],
+            "document_count": c["document_count"],
+            "portal_count": c["portal_count"],
+            "total_count": total,
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        })
+    return out
+
+
+@router.post("/scenes")
+def create_scene(payload: ScenePayload) -> dict[str, Any]:
+    """新建一级业务场景。"""
+    ts = now_iso()
+    code = payload.code.strip()
+    if not re.match(r"^[a-zA-Z0-9_\-]{2,64}$", code):
+        raise HTTPException(status_code=400, detail="场景编码仅支持 2~64 位字母、数字、下划线与连字符")
+    with get_meta_conn() as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO scenes (code, name, description, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (code, payload.name.strip(), payload.description.strip(), int(payload.sort_order or 100), ts, ts),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail=f"场景编码 '{code}' 已存在") from exc
+        row = conn.execute("SELECT * FROM scenes WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {
+        "id": row["id"], "code": row["code"], "name": row["name"],
+        "description": row["description"] or "", "sort_order": int(row["sort_order"] or 100),
+        "report_count": 0, "dashboard_count": 0, "document_count": 0, "portal_count": 0, "total_count": 0,
+    }
+
+
+@router.put("/scenes/{scene_id}")
+def update_scene(scene_id: int, payload: ScenePayload) -> dict[str, Any]:
+    """更新一级业务场景名称、描述与排序。"""
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM scenes WHERE id = ?", (scene_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="场景不存在")
+        conn.execute(
+            "UPDATE scenes SET name = ?, description = ?, sort_order = ?, updated_at = ? WHERE id = ?",
+            (payload.name.strip(), payload.description.strip(), int(payload.sort_order or 100), ts, scene_id),
+        )
+        updated = conn.execute("SELECT * FROM scenes WHERE id = ?", (scene_id,)).fetchone()
+    return {
+        "id": updated["id"], "code": updated["code"], "name": updated["name"],
+        "description": updated["description"] or "", "sort_order": int(updated["sort_order"] or 100),
+    }
+
+
+@router.delete("/scenes/{scene_id}")
+def delete_scene(scene_id: int) -> dict[str, Any]:
+    """删除非默认业务场景，并将该场景下所有模板安全迁移回默认 general 场景。"""
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM scenes WHERE id = ?", (scene_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="场景不存在")
+        sc = str(row["code"])
+        if sc == "general":
+            raise HTTPException(status_code=400, detail="默认场景「通用经营与办公」不可删除")
+        moved = 0
+        for tbl in ("reports", "dashboards", "documents", "portals"):
+            cur = conn.execute(f"UPDATE {tbl} SET scene_code = 'general' WHERE scene_code = ?", (sc,))
+            moved += cur.rowcount
+        conn.execute("DELETE FROM scenes WHERE id = ?", (scene_id,))
+    return {"ok": True, "deleted_code": sc, "migrated_assets": moved}
+
+
+@router.patch("/assets/{asset_type}/{asset_id}/scene")
+def move_asset_scene(asset_type: str, asset_id: int, payload: SceneMovePayload) -> dict[str, Any]:
+    """将指定表单/大屏/文档/门户模板调整归属至目标场景。"""
+    tbl_map = {"report": "reports", "reports": "reports", "dashboard": "dashboards", "dashboards": "dashboards", "document": "documents", "documents": "documents", "portal": "portals", "portals": "portals"}
+    tbl = tbl_map.get(asset_type.lower())
+    if not tbl:
+        raise HTTPException(status_code=400, detail=f"不支持的资产类型: {asset_type}")
+    sc = payload.scene_code.strip()
+    with get_meta_conn() as conn:
+        if not conn.execute("SELECT id FROM scenes WHERE code = ?", (sc,)).fetchone():
+            raise HTTPException(status_code=404, detail=f"目标场景 '{sc}' 不存在")
+        cur = conn.execute(f"UPDATE {tbl} SET scene_code = ?, updated_at = ? WHERE id = ?", (sc, now_iso(), asset_id))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="模板不存在")
+    return {"ok": True, "asset_type": asset_type, "asset_id": asset_id, "scene_code": sc}

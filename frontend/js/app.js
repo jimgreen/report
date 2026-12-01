@@ -16,6 +16,8 @@ const state = {
   activeView: "workspace",
   wsTab: "reports",
   wsFilter: "",
+  scenes: [],
+  activeScene: localStorage.getItem("report_active_scene") || "general",
   reports: [],
   dashboards: [],
   documents: [],
@@ -485,6 +487,7 @@ function openCreateModal(kind) {
       name: document.getElementById("crtName").value.trim(),
       code: document.getElementById("crtCode").value.trim(),
       category: document.getElementById("crtCategory").value,
+      scene_code: state.activeScene || "general",
       description: document.getElementById("crtDesc").value.trim(),
       config: {},
     };
@@ -892,10 +895,15 @@ function syncCustomFontsStyle(fonts) {
 
 async function loadAllMeta() {
   try {
-    const [ov, reports, dashboards, documents, datasets, datasources, dictionaries, portals, geoMaps, fonts, recycleItems] = await Promise.all([
-      api.overview(), api.listReports(), api.listDashboards(), api.listDocuments(), api.listDatasets(), api.listDatasources(), api.listDictionaries(),
+    const [ov, scenes, reports, dashboards, documents, datasets, datasources, dictionaries, portals, geoMaps, fonts, recycleItems] = await Promise.all([
+      api.overview(), api.listScenes().catch(() => []), api.listReports(), api.listDashboards(), api.listDocuments(), api.listDatasets(), api.listDatasources(), api.listDictionaries(),
       api.listPortals().catch(() => []), api.listGeoMaps().catch(() => []), api.listFonts().catch(() => []), api.listRecycleBin().catch(() => []),
     ]);
+    state.scenes = Array.isArray(scenes) ? scenes : [];
+    if (state.scenes.length && !state.scenes.some((s) => s.code === state.activeScene)) {
+      state.activeScene = state.scenes.some((s) => s.code === "general") ? "general" : state.scenes[0].code;
+      try { localStorage.setItem("report_active_scene", state.activeScene); } catch { /* ignore */ }
+    }
     state.reports = reports;
     state.dashboards = dashboards;
     state.documents = documents;
@@ -924,6 +932,7 @@ async function loadAllMeta() {
     document.getElementById("kpiDbSize").textContent = String(ov.db_size_kb);
     document.getElementById("kpiMem").textContent = String(ov.memory_mb || 0);
 
+    renderSceneSidebar();
     renderWorkspaceTable();
   } catch (err) { showToast(err.message, "danger"); }
 }
@@ -967,6 +976,7 @@ function openPortalEditorModal(existing = null) {
     const payload = {
       name: document.getElementById("ptName").value.trim(),
       code: document.getElementById("ptCode").value.trim(),
+      scene_code: existing?.scene_code || state.activeScene || "general",
       layout: document.getElementById("ptLayout").value,
       description: document.getElementById("ptDesc").value.trim(),
       nav_items,
@@ -1009,7 +1019,7 @@ async function openTemplateGalleryModal() {
     document.querySelectorAll("[data-gal-key]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
-          const res = await api.installGalleryTemplate(btn.dataset.galKey);
+          const res = await api.installGalleryTemplate(btn.dataset.galKey, "", "", state.activeScene || "general");
           closeModal();
           await loadAllMeta();
           showToast(`已安装：${res.name}`, "ok");
@@ -1062,11 +1072,191 @@ function openAiGenerateModal() {
   });
 }
 
+function openSceneEditorModal(existing = null) {
+  const isEdit = Boolean(existing);
+  const iconList = ["📁", "⚡", "☀️", "🏙️", "🌿", "🧊", "🏔️", "📊", "🏭", "🛰️", "🔋", "🌐"];
+  const curIcon = existing?.icon || "📁";
+  openModal(
+    isEdit ? `编辑业务场景：${existing.name}` : "新建一级业务场景",
+    `
+      <div class="prop-grid" style="grid-template-columns:76px 1fr;">
+        <label>场景名称</label><input class="ctrl-input" id="scName" value="${existing?.name || ""}" placeholder="如：海上风电集群监控" />
+        <label>场景编码</label><input class="ctrl-input mono" id="scCode" value="${existing?.code || `scene_${Date.now().toString(36).slice(-4)}`}" ${isEdit ? "readonly" : ""} placeholder="字母数字下划线" />
+        <label>场景图标</label>
+        <select class="ctrl-select" id="scIcon">
+          ${iconList.map((ic) => `<option value="${ic}" ${ic === curIcon ? "selected" : ""}>${ic}</option>`).join("")}
+        </select>
+        <label>排序权重</label><input type="number" class="ctrl-input mono" id="scOrder" value="${existing?.sort_order ?? 100}" />
+        <label>场景说明</label><input class="ctrl-input" id="scDesc" value="${existing?.description || ""}" placeholder="简述该业务场景涵盖的模板范围" />
+      </div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlScSave">${t("act.save")}</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlScSave").addEventListener("click", async () => {
+    const payload = {
+      name: document.getElementById("scName").value.trim(),
+      code: document.getElementById("scCode").value.trim(),
+      icon: document.getElementById("scIcon").value,
+      sort_order: Number(document.getElementById("scOrder").value) || 100,
+      description: document.getElementById("scDesc").value.trim(),
+    };
+    if (!payload.name || !payload.code) { showToast("请填写场景名称与编码", "warn"); return; }
+    try {
+      if (isEdit) {
+        await api.updateScene(existing.id, payload);
+      } else {
+        await api.createScene(payload);
+        state.activeScene = payload.code;
+        try { localStorage.setItem("report_active_scene", state.activeScene); } catch { /* ignore */ }
+      }
+      closeModal();
+      showToast(t("msg.saved"), "ok");
+      await loadAllMeta();
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
+function openMoveSceneModal(assetType, item) {
+  const curSc = item.scene_code || "general";
+  openModal(
+    `切换模板归属场景：${item.name}`,
+    `
+      <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+        <label>目标场景</label>
+        <select class="ctrl-select" id="mvSceneSel">
+          ${(state.scenes || []).map((s) => `<option value="${s.code}" ${s.code === curSc ? "selected" : ""}>${s.icon || "📁"} ${s.name} (${s.code})</option>`).join("")}
+        </select>
+      </div>
+    `,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlMvOk">${t("act.confirm")}</button>`
+  );
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlMvOk").addEventListener("click", async () => {
+    const targetSc = document.getElementById("mvSceneSel").value;
+    try {
+      await api.moveAssetScene(assetType, item.id, targetSc);
+      closeModal();
+      showToast("已切换所属业务场景", "ok");
+      await loadAllMeta();
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
+const SCENE_ICON_FALLBACK = {
+  general: "📁",
+  power_grid: "⚡",
+  microgrid: "☀️",
+  city_energy: "🏙️",
+  zero_carbon: "🌿",
+  antarctic_cluster: "🧊",
+  antarctic_qinling: "🏔️",
+};
+
+function renderSceneSidebar() {
+  const box = document.getElementById("wsSceneList");
+  if (!box) return;
+  const scenes = state.scenes || [];
+  const iconOf = (s) => s.icon || SCENE_ICON_FALLBACK[s.code] || "📁";
+  const curObj = scenes.find((s) => s.code === state.activeScene);
+  const tagEl = document.getElementById("wsCurSceneTag");
+  if (tagEl && curObj) tagEl.textContent = `${iconOf(curObj)} ${curObj.name}`;
+
+  if (!scenes.length) {
+    box.innerHTML = `<div class="empty-cell" style="padding:12px;">—</div>`;
+    return;
+  }
+  box.innerHTML = scenes.map((s) => {
+    const active = s.code === state.activeScene;
+    const cnt = Number(s.total_count ?? s.counts?.total ?? 0);
+    const canDel = s.code !== "general";
+    return `
+      <div class="ws-scene-item${active ? " active" : ""}" data-scene-code="${s.code}" title="${s.description || s.name}">
+        <span class="ws-scene-ico">${iconOf(s)}</span>
+        <span class="ws-scene-name">${s.name}</span>
+        <span class="ws-scene-acts">
+          <button type="button" class="ws-scene-act-btn" data-sc-edit="${s.code}" title="编辑场景">✎</button>
+          ${canDel ? `<button type="button" class="ws-scene-act-btn danger" data-sc-del="${s.code}" title="删除场景">✕</button>` : ""}
+        </span>
+        <span class="ws-scene-cnt">${cnt}</span>
+      </div>`;
+  }).join("");
+
+  box.querySelectorAll("[data-scene-code]").forEach((row) => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("[data-sc-edit]") || e.target.closest("[data-sc-del]")) return;
+      const code = row.dataset.sceneCode;
+      if (!code || code === state.activeScene) return;
+      state.activeScene = code;
+      state.wsCatFilter = "";
+      try { localStorage.setItem("report_active_scene", code); } catch { /* ignore */ }
+      renderSceneSidebar();
+      renderWorkspaceTable();
+    });
+  });
+
+  box.querySelectorAll("[data-sc-edit]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const sc = scenes.find((x) => x.code === btn.dataset.scEdit);
+      if (sc) openSceneEditorModal(sc);
+    });
+  });
+
+  box.querySelectorAll("[data-sc-del]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const sc = scenes.find((x) => x.code === btn.dataset.scDel);
+      if (!sc) return;
+      confirmDanger(
+        "删除业务场景",
+        `确认删除场景「${sc.name}」？该场景下的所有模板不会丢失，将自动安全迁移回「通用示例」。`,
+        async () => {
+          await api.deleteScene(sc.id);
+          if (state.activeScene === sc.code) {
+            state.activeScene = "general";
+            try { localStorage.setItem("report_active_scene", "general"); } catch { /* ignore */ }
+          }
+          showToast("场景已删除，下属模板已迁移回通用示例", "ok");
+          await loadAllMeta();
+        }
+      );
+    });
+  });
+}
+
 function renderWorkspaceTable() {
   const tbody = document.getElementById("wsTableBody");
   const tab = state.wsTab;
   const kw = state.wsFilter.toLowerCase();
-  const rawList = tab === "reports" ? state.reports : tab === "documents" ? state.documents : tab === "portals" ? (state.portals || []) : state.dashboards;
+  const curSc = state.activeScene || "general";
+  const inScene = (arr) => (arr || []).filter((it) => (it.scene_code || "general") === curSc);
+  const scReports = inScene(state.reports);
+  const scDashboards = inScene(state.dashboards);
+  const scDocuments = inScene(state.documents);
+  const scPortals = inScene(state.portals);
+
+  // 同步 4 个页签上的当前场景实时模板数量角标
+  const tabCounts = {
+    reports: scReports.length,
+    dashboards: scDashboards.length,
+    documents: scDocuments.length,
+    portals: scPortals.length,
+  };
+  document.querySelectorAll("#wsTabGroup [data-ws-tab]").forEach((btn) => {
+    const tk = btn.dataset.wsTab;
+    let badge = btn.querySelector(".ws-tab-cnt");
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "ws-tab-cnt";
+      btn.appendChild(badge);
+    }
+    badge.textContent = `(${tabCounts[tk] ?? 0})`;
+  });
+
+  const rawList = tab === "reports" ? scReports : tab === "documents" ? scDocuments : tab === "portals" ? scPortals : scDashboards;
 
   // 动态同步工作台分类目录筛选下拉
   const catSel = document.getElementById("wsCatFilter");
@@ -1116,6 +1306,7 @@ function renderWorkspaceTable() {
           <span class="row-actions">
             <button class="btn btn-xs btn-primary" data-pt-act="preview" data-id="${item.id}">打开门户</button>
             <button class="btn btn-xs" data-pt-act="edit" data-id="${item.id}">编排</button>
+            <button class="btn btn-xs" data-pt-act="scene" data-id="${item.id}">场景</button>
             <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-pt-act="delete" data-id="${item.id}">${t("act.delete")}</button>
           </span>
         </td>
@@ -1131,6 +1322,8 @@ function renderWorkspaceTable() {
           await previewUI.openPortal(id);
         } else if (btn.dataset.ptAct === "edit") {
           openPortalEditorModal(item);
+        } else if (btn.dataset.ptAct === "scene") {
+          if (item) openMoveSceneModal("portal", item);
         } else if (btn.dataset.ptAct === "delete") {
           confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: item?.name || `#${id}` }), async () => {
             await api.deletePortal(id);
@@ -1158,6 +1351,7 @@ function renderWorkspaceTable() {
           <button class="btn btn-xs btn-primary" data-act="design" data-id="${item.id}">${t("act.design")}</button>
           <button class="btn btn-xs" data-act="preview" data-id="${item.id}">${t("act.preview")}</button>
           <button class="btn btn-xs" data-act="share" data-id="${item.id}">${t("act.share")}</button>
+          <button class="btn btn-xs" data-act="scene" data-id="${item.id}">场景</button>
           <button class="btn btn-xs" data-act="clone" data-id="${item.id}">${t("act.clone")}</button>
           <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-act="delete" data-id="${item.id}">${t("act.delete")}</button>
         </span>
@@ -1184,6 +1378,8 @@ function renderWorkspaceTable() {
         else await previewUI.openDashboard(id);
       } else if (act === "share") {
         openShareModal(tab === "reports" ? "report" : tab === "documents" ? "document" : "dashboard", id);
+      } else if (act === "scene") {
+        if (target) openMoveSceneModal(tab === "reports" ? "report" : tab === "documents" ? "document" : "dashboard", target);
       } else if (act === "clone") {
         try {
           if (tab === "reports") await api.cloneReport(id);
@@ -1934,6 +2130,7 @@ async function bootstrap() {
     });
   });
   document.getElementById("btnWsRefresh").addEventListener("click", loadAllMeta);
+  document.getElementById("btnNewScene")?.addEventListener("click", () => openSceneEditorModal(null));
   document.getElementById("btnWsRecycle")?.addEventListener("click", async () => {
     const paintRecycleModal = async () => {
       const items = await api.listRecycleBin().catch(() => []);

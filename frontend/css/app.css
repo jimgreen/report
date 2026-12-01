@@ -1223,9 +1223,161 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
     linear-gradient(to left, var(--accent) 2px, transparent 2px),
     linear-gradient(to top, var(--accent) 2px, transparent 2px);
   background-repeat: no-repeat;
-  background-size: 10px 10px;
+  background-size: 12px 12px;
   background-position: top left, top left, top right, top right, bottom left, bottom left, bottom right, bottom right;
 }
+
+/* ================= 科幻指挥舱大屏专属视觉引擎 (.bi-canvas.bi-scifi) ================= */
+@keyframes biTechPulseRing {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--scifi-accent, #38BDF8) 55%, transparent); }
+  70% { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.bi-canvas.bi-scifi {
+  --scifi-bg: #071122;
+  --scifi-card-top: rgba(13, 25, 48, 0.86);
+  --scifi-card-bot: rgba(9, 18, 36, 0.90);
+  --scifi-accent: #38BDF8;
+  --scifi-accent2: #F59E0B;
+  --scifi-glow1: rgba(56, 189, 248, 0.16);
+  --scifi-glow2: rgba(245, 158, 11, 0.08);
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-tertiary: #94A3B8;
+  --bg-surface: rgba(13, 25, 48, 0.82);
+  --bg-subtle: rgba(30, 58, 95, 0.34);
+  --bg-hover: color-mix(in srgb, var(--scifi-accent) 12%, transparent);
+  --border-color: color-mix(in srgb, var(--scifi-accent) 22%, transparent);
+  --border-subtle: color-mix(in srgb, var(--scifi-accent) 13%, transparent);
+  --accent: var(--scifi-accent);
+  --accent-soft: color-mix(in srgb, var(--scifi-accent) 14%, transparent);
+  --ok: #34D399;
+  --warn: #FBBF24;
+  --danger: #FB7185;
+  color: #F1F5F9;
+  background-color: var(--scifi-bg) !important;
+  background-image:
+    radial-gradient(ellipse 65% 38% at 50% 0%, var(--scifi-glow1), transparent 72%),
+    radial-gradient(ellipse 46% 42% at 88% 92%, var(--scifi-glow2), transparent 70%),
+    linear-gradient(to right, color-mix(in srgb, var(--scifi-accent) 4.5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--scifi-accent) 4.5%, transparent) 1px, transparent 1px) !important;
+  background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px !important;
+  border: 1px solid color-mix(in srgb, var(--scifi-accent) 26%, transparent);
+  box-shadow: 0 0 28px rgba(0, 0, 0, 0.45), inset 0 0 36px color-mix(in srgb, var(--scifi-accent) 6%, transparent);
+}
+/* 6 套行业专属协调色板（克制沉稳、主辅呼应、不刺眼不单调） */
+.bi-canvas.bi-scifi[data-palette="power"] {
+  --scifi-bg: #071122;
+  --scifi-card-top: rgba(13, 26, 50, 0.86);
+  --scifi-card-bot: rgba(9, 18, 36, 0.90);
+  --scifi-accent: #38BDF8;
+  --scifi-accent2: #F59E0B;
+  --scifi-glow1: rgba(56, 189, 248, 0.16);
+  --scifi-glow2: rgba(245, 158, 11, 0.08);
+}
+.bi-canvas.bi-scifi[data-palette="microgrid"] {
+  --scifi-bg: #06151B;
+  --scifi-card-top: rgba(10, 31, 39, 0.86);
+  --scifi-card-bot: rgba(7, 22, 29, 0.90);
+  --scifi-accent: #10B981;
+  --scifi-accent2: #38BDF8;
+  --scifi-glow1: rgba(16, 185, 129, 0.15);
+  --scifi-glow2: rgba(56, 189, 248, 0.09);
+}
+.bi-canvas.bi-scifi[data-palette="city"] {
+  --scifi-bg: #0A1024;
+  --scifi-card-top: rgba(17, 25, 52, 0.86);
+  --scifi-card-bot: rgba(12, 18, 38, 0.90);
+  --scifi-accent: #60A5FA;
+  --scifi-accent2: #A78BFA;
+  --scifi-glow1: rgba(96, 165, 250, 0.16);
+  --scifi-glow2: rgba(167, 139, 250, 0.10);
+}
+.bi-canvas.bi-scifi[data-palette="carbon"] {
+  --scifi-bg: #071614;
+  --scifi-card-top: rgba(12, 33, 29, 0.86);
+  --scifi-card-bot: rgba(8, 23, 20, 0.90);
+  --scifi-accent: #34D399;
+  --scifi-accent2: #2DD4BF;
+  --scifi-glow1: rgba(52, 211, 153, 0.15);
+  --scifi-glow2: rgba(45, 212, 191, 0.09);
+}
+.bi-canvas.bi-scifi[data-palette="polar"] {
+  --scifi-bg: #061324;
+  --scifi-card-top: rgba(11, 29, 52, 0.86);
+  --scifi-card-bot: rgba(8, 20, 38, 0.90);
+  --scifi-accent: #22D3EE;
+  --scifi-accent2: #34D399;
+  --scifi-glow1: rgba(34, 211, 238, 0.16);
+  --scifi-glow2: rgba(52, 211, 153, 0.09);
+}
+.bi-canvas.bi-scifi[data-palette="qinling"] {
+  --scifi-bg: #081326;
+  --scifi-card-top: rgba(14, 28, 54, 0.86);
+  --scifi-card-bot: rgba(10, 20, 40, 0.90);
+  --scifi-accent: #38BDF8;
+  --scifi-accent2: #818CF8;
+  --scifi-glow1: rgba(56, 189, 248, 0.16);
+  --scifi-glow2: rgba(129, 140, 248, 0.11);
+}
+.bi-canvas.bi-scifi .bi-widget {
+  background: linear-gradient(180deg, var(--scifi-card-top) 0%, var(--scifi-card-bot) 100%);
+  border: 1px solid color-mix(in srgb, var(--scifi-accent) 18%, transparent);
+  border-radius: 6px;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(6px);
+  color: #F1F5F9;
+}
+.bi-canvas.bi-scifi .bi-widget.frame-tech {
+  border-color: color-mix(in srgb, var(--scifi-accent) 26%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0 color-mix(in srgb, var(--scifi-accent) 16%, transparent);
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--scifi-accent) 58%, transparent) 1.5px, transparent 1.5px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--scifi-accent) 58%, transparent) 1.5px, transparent 1.5px),
+    linear-gradient(to left, color-mix(in srgb, var(--scifi-accent) 58%, transparent) 1.5px, transparent 1.5px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--scifi-accent) 58%, transparent) 1.5px, transparent 1.5px),
+    linear-gradient(to right, color-mix(in srgb, var(--scifi-accent2) 48%, transparent) 1.5px, transparent 1.5px),
+    linear-gradient(to top, color-mix(in srgb, var(--scifi-accent2) 48%, transparent) 1.5px, transparent 1.5px),
+    linear-gradient(to left, color-mix(in srgb, var(--scifi-accent2) 48%, transparent) 1.5px, transparent 1.5px),
+    linear-gradient(to top, color-mix(in srgb, var(--scifi-accent2) 48%, transparent) 1.5px, transparent 1.5px),
+    linear-gradient(180deg, var(--scifi-card-top) 0%, var(--scifi-card-bot) 100%);
+  background-repeat: no-repeat;
+  background-size: 9px 9px, 9px 9px, 9px 9px, 9px 9px, 9px 9px, 9px 9px, 9px 9px, 9px 9px, 100% 100%;
+  background-position: top left, top left, top right, top right, bottom left, bottom left, bottom right, bottom right, center;
+}
+.bi-canvas.bi-scifi .bi-widget-head {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--scifi-accent) 11%, transparent) 0%, transparent 72%);
+  border-bottom: 1px solid color-mix(in srgb, var(--scifi-accent) 14%, transparent);
+  color: #E2E8F0;
+}
+.bi-canvas.bi-scifi .bi-widget-title::before {
+  content: ""; display: inline-block; width: 3px; height: 11px; border-radius: 2px;
+  background: linear-gradient(180deg, var(--scifi-accent), var(--scifi-accent2)); margin-right: 6px; vertical-align: -1px;
+}
+.bi-canvas.bi-scifi .bi-widget.is-deco {
+  background: transparent !important; border-color: transparent !important; box-shadow: none !important;
+}
+.bi-canvas.bi-scifi .ctrl-select,
+.bi-canvas.bi-scifi select {
+  background: rgba(15, 28, 54, 0.88); color: #E2E8F0; border-color: color-mix(in srgb, var(--scifi-accent) 30%, transparent);
+}
+.bi-canvas.bi-scifi table { table-layout: fixed; width: 100%; }
+.bi-canvas.bi-scifi table th {
+  background: color-mix(in srgb, var(--scifi-accent) 13%, rgba(15, 23, 42, 0.7)) !important;
+  color: #CBD5E1 !important;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 6px !important;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bi-canvas.bi-scifi table td {
+  color: #E2E8F0 !important;
+  border-color: color-mix(in srgb, var(--scifi-accent) 10%, transparent) !important;
+  font-size: 11.5px;
+  padding: 4px 6px !important;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bi-pulse-dot { animation: biTechPulseRing 2s ease-out infinite; }
 .bi-pages-bar {
   height: 28px; flex-shrink: 0; border-top: 1px solid var(--border-color); background: var(--bg-subtle);
   display: flex; align-items: center; padding: 0 6px; gap: 4px; overflow-x: auto;
@@ -1636,14 +1788,35 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
   margin-bottom: 5px;
   color: var(--text-primary);
 }
-.doc-preview-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.doc-preview-tbl-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.doc-preview-tbl {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
 .doc-preview-tbl th, .doc-preview-tbl td {
   border: 1px solid var(--border-color);
-  padding: 5px 8px;
+  padding: 5px 5px;
   vertical-align: middle;
   text-align: left;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .doc-preview-tbl th { background: var(--bg-subtle); font-weight: 600; color: var(--text-primary); }
+.doc-preview-tbl .doc-expr-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  padding: 1px 4px;
+  vertical-align: middle;
+}
 
 .doc-chart-placeholder {
   border: 1px dashed var(--border-color);
@@ -6872,3 +7045,145 @@ body.mobile-mode .preview-table th:first-child {
   color: #0F172A !important;
 }
 .doc-stage-viewport.doc-paper-light .doc-mini-title { color: #0F172A !important; }
+
+/* ======================== 工作台「场景 - 模板」两级目录 ======================== */
+.ws-two-level {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+}
+.ws-scene-pane {
+  width: 214px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ws-scene-head {
+  padding: 6px 8px;
+  min-height: 34px;
+}
+.ws-scene-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.ws-scene-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ws-scene-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s, border-color 0.14s;
+}
+.ws-scene-item:hover {
+  background: var(--bg-hover);
+}
+.ws-scene-item.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.ws-scene-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.ws-scene-ico {
+  width: 18px;
+  text-align: center;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.ws-scene-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-scene-cnt {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--bg-surface-2, rgba(148, 163, 184, 0.16));
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+.ws-scene-item.active .ws-scene-cnt {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.ws-scene-acts {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.ws-scene-item:hover .ws-scene-acts {
+  display: inline-flex;
+}
+.ws-scene-act-btn {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ws-scene-act-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.ws-scene-act-btn.danger:hover {
+  color: var(--danger);
+}
+.ws-cur-scene-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ws-tab-cnt {
+  margin-left: 3px;
+  font-size: 10.5px;
+  opacity: 0.78;
+  font-family: var(--font-mono);
+}

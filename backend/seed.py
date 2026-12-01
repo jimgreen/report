@@ -952,3 +952,26 @@ def seed_initial_data() -> None:
                 "INSERT INTO geo_maps (name, code, parent_code, geojson_text, created_at) VALUES (?, ?, ?, ?, ?)",
                 ("华东重点城市", "east_china", "china", json.dumps(sample_geo, ensure_ascii=False), ts),
             )
+
+        # 8. 幂等预置 7 大一级业务场景（场景-模板两级目录）
+        scenes_seed = [
+            ("general", "通用经营与办公", "销售、财务预算、仓库套打、经营大屏与综合分析报告", 10),
+            ("power_grid", "电力系统在线监控", "220kV/110kV变电站在线遥测、重载预警、线损治理与供电可靠性分析", 20),
+            ("microgrid", "新能源微电网监控", "源网荷储24小时运行、储能SOC、峰谷套利与离网保电分析", 30),
+            ("city_energy", "城市能源互联网", "城区电/热/冷/气多能耦合、虚拟电厂VPP响应与绿色交通碳效分析", 40),
+            ("zero_carbon", "多能互补零碳园区", "屋顶光伏/地源热泵/冰蓄冷多能互补、绿电占比与ESG碳账单核算", 50),
+            ("antarctic_cluster", "南极考察站集群微网", "秦岭/中山/长城/泰山/昆仑五站极昼极夜风光氢储协同与节油分析", 60),
+            ("antarctic_qinling", "南极秦岭站单站微网", "南极秦岭站10套发电/储能/负载单元设备级实时监视、余热回收与值班保电", 70),
+        ]
+        for s_code, s_name, s_desc, s_ord in scenes_seed:
+            if not conn.execute("SELECT id FROM scenes WHERE code = ?", (s_code,)).fetchone():
+                conn.execute(
+                    "INSERT INTO scenes (code, name, description, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (s_code, s_name, s_desc, s_ord, ts, ts),
+                )
+        for _tbl in ("reports", "dashboards", "documents", "portals"):
+            conn.execute(f"UPDATE {_tbl} SET scene_code = 'general' WHERE scene_code IS NULL OR scene_code = ''")
+
+        # 9. 幂等预置 6 大能源专业领域示例库与 54 套三端生产级模板
+        from backend.seed_energy import seed_energy_industry_examples
+        seed_energy_industry_examples(conn, ts)

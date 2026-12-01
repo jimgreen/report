@@ -6,17 +6,182 @@
 import { UNIVERSAL_WIDGET_LIBRARY } from "./widget_library.js";
 import { renderDocShapeSvg } from "./doc_shapes.js";
 
-function readThemePalette() {
+const SCIFI_PALETTES = {
+  power: {
+    accent: "#38BDF8",
+    accent2: "#F59E0B",
+    series: ["#38BDF8", "#F59E0B", "#60A5FA", "#34D399", "#94A3B8", "#818CF8"],
+  },
+  microgrid: {
+    accent: "#10B981",
+    accent2: "#38BDF8",
+    series: ["#10B981", "#38BDF8", "#34D399", "#F59E0B", "#60A5FA", "#2DD4BF"],
+  },
+  city: {
+    accent: "#60A5FA",
+    accent2: "#A78BFA",
+    series: ["#60A5FA", "#A78BFA", "#38BDF8", "#34D399", "#F59E0B", "#818CF8"],
+  },
+  carbon: {
+    accent: "#34D399",
+    accent2: "#2DD4BF",
+    series: ["#34D399", "#2DD4BF", "#10B981", "#38BDF8", "#F59E0B", "#60A5FA"],
+  },
+  polar: {
+    accent: "#22D3EE",
+    accent2: "#34D399",
+    series: ["#22D3EE", "#34D399", "#38BDF8", "#60A5FA", "#F59E0B", "#A78BFA"],
+  },
+  qinling: {
+    accent: "#38BDF8",
+    accent2: "#818CF8",
+    series: ["#38BDF8", "#818CF8", "#22D3EE", "#34D399", "#F59E0B", "#60A5FA"],
+  },
+};
+
+const FIELD_ZH_MAP = {
+  station_name: "站点名称",
+  region: "供电片区",
+  voltage_kv: "电压(kV)",
+  bus_voltage_kv: "母线(kV)",
+  active_mw: "有功(MW)",
+  reactive_mvar: "无功(MVar)",
+  load_rate_pct: "负载率(%)",
+  power_factor: "功率因数",
+  line_loss_pct: "线损率(%)",
+  supply_mwh: "供电量(MWh)",
+  peak_load_mw: "最大负荷(MW)",
+  voltage_qual_pct: "电压合格(%)",
+  reliability_pct: "可靠率(%)",
+  zone_name: "微网片区",
+  run_mode: "运行模式",
+  pv_kw: "光伏(kW)",
+  wind_kw: "风电(kW)",
+  storage_kw: "储能(kW)",
+  soc_pct: "SOC(%)",
+  load_kw: "负荷(kW)",
+  self_use_pct: "自用率(%)",
+  grid_kw: "并网(kW)",
+  hour_label: "时段",
+  district: "城市片区",
+  city_zone: "功能区",
+  elec_mwh: "用电(MWh)",
+  vpp_cap_mw: "VPP(MW)",
+  ev_load_mw: "EV负荷(MW)",
+  eff_score: "能效分",
+  carbon_t: "碳排(t)",
+  elec_mw: "电力(MW)",
+  heat_mw: "热力(MW)",
+  gas_mw: "燃气(MW)",
+  cooling_mw: "冷能(MW)",
+  clean_share_pct: "绿能(%)",
+  carbon_intensity: "碳强度",
+  energy_type: "能源类型",
+  supply_gwh: "供能(GWh)",
+  share_pct: "占比(%)",
+  yoy_pct: "同比(%)",
+  building_name: "楼宇单元",
+  park_zone: "功能区",
+  pv_gen_mwh: "光伏(MWh)",
+  total_use_mwh: "总耗(MWh)",
+  green_ratio_pct: "绿电(%)",
+  net_carbon_t: "净碳(t)",
+  gross_carbon_t: "总碳(t)",
+  offset_carbon_t: "碳抵消(t)",
+  green_mwh: "绿电(MWh)",
+  total_mwh: "总耗(MWh)",
+  achieve_pct: "达成率(%)",
+  season_mode: "季节",
+  ambient_temp_c: "气温(℃)",
+  wind_speed_ms: "风速(m/s)",
+  hydrogen_kw: "氢储(kW)",
+  diesel_kw: "柴发(kW)",
+  battery_soc_pct: "SOC(%)",
+  clean_ratio_pct: "清洁(%)",
+  wind_mwh: "风电(MWh)",
+  pv_mwh: "光伏(MWh)",
+  diesel_mwh: "柴发(MWh)",
+  fuel_saved_t: "节油(t)",
+  temp_avg_c: "均温(℃)",
+  unit_name: "设备单元",
+  subsystem: "子系统",
+  rated_kw: "额定(kW)",
+  active_kw: "有功(kW)",
+  reactive_kvar: "无功(kVar)",
+  voltage_v: "电压(V)",
+  temp_c: "温度(℃)",
+  soc_or_eff_pct: "SOC/效(%)",
+  run_hours: "运行(h)",
+  alarm_level: "告警",
+  rec_date: "日期",
+  wind_kwh: "风电(kWh)",
+  pv_kwh: "光伏(kWh)",
+  hydrogen_kwh: "氢储(kWh)",
+  diesel_kwh: "柴发(kWh)",
+  load_kwh: "负荷(kWh)",
+  waste_heat_kwh: "余热(kWh)",
+  min_soc_pct: "最低SOC(%)",
+  min_temp_c: "最低温(℃)",
+  clean_pct: "清洁(%)",
+  month: "月份",
+  status: "状态",
+};
+
+function resolveFieldLabel(field, dc = {}, opts = {}) {
+  const f = String(field || "");
+  if (dc.columnLabels && dc.columnLabels[f]) return dc.columnLabels[f];
+  if (opts && opts.fieldMeta && opts.fieldMeta[f]?.label) return opts.fieldMeta[f].label;
+  return FIELD_ZH_MAP[f] || f;
+}
+
+function shortenAxisLabel(raw, maxChars = 6) {
+  let s = String(raw ?? "").trim();
+  // YYYY-MM 自动转为 MM月，MM-DD 自动保留短格式
+  if (/^\d{4}-\d{2}$/.test(s)) return `${s.slice(5)}月`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s.slice(5);
+  s = s.replace(/220kV变|110kV变|变电站|微电网|考察站/g, "");
+  if (s.length <= maxChars) return s;
+  return `${s.slice(0, Math.max(2, maxChars - 1))}…`;
+}
+
+function readThemePalette(container = null) {
+  const scifiRoot = container && container.closest ? container.closest(".bi-scifi") : null;
+  if (scifiRoot) {
+    const palKey = (scifiRoot.dataset && scifiRoot.dataset.palette) || "power";
+    const sp = SCIFI_PALETTES[palKey] || SCIFI_PALETTES.power;
+    return {
+      isScifi: true,
+      text: "#F1F5F9",
+      secondary: "#CBD5E1",
+      muted: "#94A3B8",
+      grid: "rgba(148, 163, 184, 0.14)",
+      axis: "#94A3B8",
+      surface: "rgba(13, 25, 48, 0.86)",
+      subtle: "rgba(148, 163, 184, 0.16)",
+      accent: sp.accent,
+      accent2: sp.accent2,
+      ok: "#34D399",
+      warn: "#FBBF24",
+      danger: "#FB7185",
+      labelBg: "rgba(15, 23, 42, 0.88)",
+      labelBorder: "rgba(148, 163, 184, 0.28)",
+      series: sp.series,
+    };
+  }
   const cs = getComputedStyle(document.documentElement);
   const v = (name, fb) => cs.getPropertyValue(name).trim() || fb;
+  const axisCol = v("--chart-axis", "#64748B");
   return {
+    isScifi: false,
     text: v("--text-primary", "#111827"),
     secondary: v("--text-secondary", "#475569"),
+    muted: axisCol,
     grid: v("--chart-grid", "#E2E8F0"),
-    axis: v("--chart-axis", "#64748B"),
+    axis: axisCol,
     surface: v("--bg-surface", "#FAFBFD"),
     subtle: v("--bg-subtle", "#E2E8F0"),
     accent: v("--accent", "#1D4ED8"),
+    accent2: v("--chart-2", "#D97706"),
     ok: v("--ok", "#047857"),
     warn: v("--warn", "#B45309"),
     danger: v("--danger", "#DC2626"),
@@ -321,6 +486,11 @@ function renderBarChart(container, widget, rows, pal, opts) {
       ctx.fillText(fmtCompact(maxVal * ratio), pad.left - 5, y);
     }
 
+    const maxChars = Math.max(2, Math.floor((slotW - 4) / 11));
+    const maxValIdx = vals.indexOf(Math.max(...vals));
+    const showAllCapsules = labels.length <= 8;
+    const xStep = slotW < 34 ? 2 : 1;
+
     vals.forEach((v, i) => {
       const cx = pad.left + slotW * (i + 0.5);
       const bh = (v / maxVal) * plotH;
@@ -329,19 +499,28 @@ function renderBarChart(container, widget, rows, pal, opts) {
       hitBoxes.push({ idx: i, x: bx - 4, y: pad.top, w: barW + 8, h: plotH });
 
       ctx.save();
-      ctx.globalAlpha = hoverIdx >= 0 && hoverIdx !== i ? 0.55 : 1;
-      ctx.fillStyle = pal.series[i % pal.series.length];
+      ctx.globalAlpha = hoverIdx >= 0 && hoverIdx !== i ? 0.45 : 1;
+      const grad = ctx.createLinearGradient(0, by, 0, pad.top + plotH);
+      const isPeak = i === maxValIdx || i === hoverIdx;
+      const topCol = isPeak ? (pal.accent2 || pal.series[1]) : (pal.accent || pal.series[0]);
+      grad.addColorStop(0, topCol);
+      grad.addColorStop(1, pal.isScifi ? "rgba(15, 23, 42, 0.25)" : `${topCol}66`);
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.roundRect(bx, by, barW, bh, [3, 3, 0, 0]);
+      ctx.roundRect(bx, by, barW, Math.max(2, bh), [3, 3, 0, 0]);
       ctx.fill();
       ctx.restore();
 
-      drawCapsuleLabel(ctx, fmtCompact(v), cx, Math.max(pad.top + 16, by), pal);
-      ctx.fillStyle = pal.axis;
-      ctx.font = "11px sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "top";
-      ctx.fillText(labels[i].slice(0, 8), cx, pad.top + plotH + 6);
+      if (showAllCapsules || i === hoverIdx || i === maxValIdx) {
+        drawCapsuleLabel(ctx, fmtCompact(v), cx, Math.max(pad.top + 16, by), pal);
+      }
+      if (i % xStep === 0 || i === labels.length - 1) {
+        ctx.fillStyle = pal.axis;
+        ctx.font = "10.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillText(shortenAxisLabel(labels[i], maxChars), cx, pad.top + plotH + 6);
+      }
     });
   };
 
@@ -1077,48 +1256,70 @@ function renderComboChart(container, widget, rows, pal, opts) {
 
   const draw = (hi = -1) => {
     ctx.clearRect(0, 0, w, h);
+    const axisCol = pal.axis || pal.muted || "#94A3B8";
+    const barCol = pal.accent || pal.series[0];
+    const lineCol = pal.accent2 || pal.series[1] || "#F59E0B";
+    const yLbl1 = dc.yLabel || resolveFieldLabel(yField, dc, opts);
+    const yLbl2 = dc.yLabel2 || resolveFieldLabel(yField2, dc, opts);
+    const xStep = step < 34 ? 2 : 1;
+    const maxChars = Math.max(3, Math.floor((step * xStep - 4) / 9));
+
     // 水平网格与左右双刻度
     ctx.strokeStyle = pal.grid;
-    ctx.fillStyle = pal.muted;
-    ctx.font = "10px sans-serif";
+    ctx.fillStyle = axisCol;
+    ctx.font = '10px "JetBrains Mono", Consolas, monospace';
     for (let i = 0; i <= 4; i++) {
       const y = padT + (ch * i) / 4;
+      ctx.save();
+      ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(padL, y);
       ctx.lineTo(w - padR, y);
       ctx.stroke();
+      ctx.restore();
       ctx.textAlign = "right";
-      ctx.fillText(Math.round(max1 * (1 - i / 4)).toLocaleString(), padL - 5, y + 3);
+      ctx.fillText(fmtCompact(max1 * (1 - i / 4)), padL - 5, y + 3);
       ctx.textAlign = "left";
-      ctx.fillText(Math.round(max2 * (1 - i / 4)).toLocaleString(), w - padR + 5, y + 3);
+      const rVal = max2 * (1 - i / 4);
+      ctx.fillText(rVal >= 100 ? Math.round(rVal).toLocaleString() : rVal.toFixed(1), w - padR + 5, y + 3);
     }
-    // 顶部图例
-    ctx.fillStyle = pal.series[0];
+    // 顶部图例（中文优先）
+    ctx.font = "10.5px sans-serif";
+    ctx.fillStyle = barCol;
     ctx.fillRect(padL, 6, 10, 8);
-    ctx.fillStyle = pal.text;
+    ctx.fillStyle = pal.secondary;
     ctx.textAlign = "left";
-    ctx.fillText(yField, padL + 14, 14);
-    ctx.fillStyle = pal.series[2] || "#D97706";
-    ctx.fillRect(padL + 96, 9, 12, 3);
-    ctx.fillStyle = pal.text;
-    ctx.fillText(yField2, padL + 112, 14);
+    ctx.fillText(yLbl1, padL + 14, 14);
+    const leg2X = padL + Math.max(96, ctx.measureText(yLbl1).width + 28);
+    ctx.fillStyle = lineCol;
+    ctx.fillRect(leg2X, 9, 12, 3);
+    ctx.fillStyle = pal.secondary;
+    ctx.fillText(yLbl2, leg2X + 16, 14);
 
-    // 左轴柱体
+    // 左轴柱体（主色柔和渐变）
     list.forEach((r, idx) => {
       const cx = padL + step * idx + step / 2;
       const bh = (v1s[idx] / max1) * ch;
       const bx = cx - barW / 2;
       const by = padT + ch - bh;
-      ctx.fillStyle = idx === hi ? pal.series[1] : pal.series[0];
-      ctx.fillRect(bx, by, barW, Math.max(1, bh));
-      ctx.fillStyle = pal.muted;
-      ctx.textAlign = "center";
-      ctx.fillText(String(r[xField] ?? "").slice(0, 8), cx, h - 10);
+      const grad = ctx.createLinearGradient(0, by, 0, padT + ch);
+      grad.addColorStop(0, idx === hi ? lineCol : barCol);
+      grad.addColorStop(1, pal.isScifi ? "rgba(15, 23, 42, 0.22)" : `${barCol}55`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, barW, Math.max(2, bh), [3, 3, 0, 0]);
+      ctx.fill();
+      if (idx % xStep === 0 || idx === list.length - 1) {
+        ctx.fillStyle = axisCol;
+        ctx.font = "10px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(shortenAxisLabel(r[xField], maxChars), cx, h - 9);
+      }
     });
 
-    // 右轴折线
+    // 右轴折线（协调辅色）
     ctx.beginPath();
-    ctx.strokeStyle = pal.series[2] || "#D97706";
+    ctx.strokeStyle = lineCol;
     ctx.lineWidth = 2;
     list.forEach((_, idx) => {
       const cx = padL + step * idx + step / 2;
@@ -1131,8 +1332,8 @@ function renderComboChart(container, widget, rows, pal, opts) {
       const cx = padL + step * idx + step / 2;
       const py = padT + ch - (v2s[idx] / max2) * ch;
       ctx.beginPath();
-      ctx.arc(cx, py, idx === hi ? 4.5 : 3, 0, Math.PI * 2);
-      ctx.fillStyle = pal.series[2] || "#D97706";
+      ctx.arc(cx, py, idx === hi ? 4.5 : 2.8, 0, Math.PI * 2);
+      ctx.fillStyle = lineCol;
       ctx.fill();
     });
   };
@@ -1222,22 +1423,23 @@ function renderProgressList(container, widget, rows, pal, opts) {
   const maxVal = toNum(st.max) || Math.max(...rows.map((r) => toNum(r[yField])), 100);
   const clickable = Boolean(opts && opts.onLinkClick);
 
-  container.innerHTML = `<div style="flex:1;overflow:auto;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:4px 6px;">
+  const barGrad = `linear-gradient(90deg, ${pal.accent}, ${pal.accent2 || pal.series[1] || pal.accent})`;
+  container.innerHTML = `<div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;justify-content:flex-start;gap:7px;padding:6px 8px;">
     ${rows
       .slice(0, 7)
       .map((r, i) => {
         const val = toNum(r[yField]);
         const pct = Math.max(2, Math.min(100, (val / maxVal) * 100));
-        const col = pal.series[i % pal.series.length];
+        const rankCol = i === 0 ? (pal.accent2 || pal.accent) : i < 3 ? pal.accent : pal.secondary;
         const lbl = String(r[xField] ?? "");
         return `
-          <div class="prog-item" data-pval="${lbl.replace(/"/g, "&quot;")}" style="display:flex;flex-direction:column;gap:3px;${clickable ? "cursor:pointer;" : ""}">
-            <div style="display:flex;justify-content:space-between;font-size:12px;">
-              <span><strong class="mono" style="color:${col};margin-right:5px;">#${i + 1}</strong>${lbl}</span>
-              <span class="mono" style="font-weight:700;">${val.toLocaleString()}${st.unit || ""}</span>
+          <div class="prog-item" data-pval="${lbl.replace(/"/g, "&quot;")}" style="display:flex;flex-direction:column;gap:3px;flex-shrink:0;${clickable ? "cursor:pointer;" : ""}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong class="mono" style="color:${rankCol};margin-right:5px;">#${i + 1}</strong>${lbl}</span>
+              <span class="mono" style="font-weight:600;color:var(--text-primary);flex-shrink:0;">${val.toLocaleString()}${st.unit || ""}</span>
             </div>
-            <div style="height:7px;background:var(--bg-subtle);border-radius:4px;overflow:hidden;">
-              <div style="height:100%;width:${pct.toFixed(1)}%;background:${col};border-radius:4px;"></div>
+            <div style="height:6px;background:var(--bg-subtle);border-radius:3px;overflow:hidden;">
+              <div style="height:100%;width:${pct.toFixed(1)}%;background:${barGrad};opacity:${i < 3 ? "0.95" : "0.72"};border-radius:3px;"></div>
             </div>
           </div>
         `;
@@ -1261,13 +1463,13 @@ function renderKpiCard(container, widget, rows, pal) {
   const valId = `kv_${widget.id}_${Math.random().toString(36).slice(2, 6)}`;
 
   container.innerHTML = `
-    <div style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-left:3px solid ${accent};">
-      <div class="mono" style="font-size:24px;font-weight:700;color:var(--text-primary);line-height:1.1;">
+    <div style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-left:3px solid ${accent};">
+      <div class="mono" style="font-size:25px;font-weight:700;color:var(--text-primary);line-height:1.1;letter-spacing:-0.01em;">
         <span id="${valId}">${fmtCompact(targetVal)}</span>
-        <span style="font-size:12px;font-weight:500;color:var(--text-secondary);margin-left:3px;">${st.unit || ""}</span>
+        <span style="font-size:11.5px;font-weight:500;color:var(--text-tertiary);margin-left:4px;">${st.unit || ""}</span>
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;">
-        <span class="badge badge-accent mono">${(st.agg || "sum").toUpperCase()}</span>
+        <span class="mono" style="font-size:10px;color:var(--text-tertiary);letter-spacing:0.06em;opacity:0.75;">${(st.agg || "sum").toUpperCase()}</span>
         ${trend ? `<span class="badge badge-ok mono">${trend}</span>` : ""}
       </div>
     </div>
@@ -1290,7 +1492,7 @@ function renderKpiCard(container, widget, rows, pal) {
 }
 
 /* ==================== 13. 自动滚屏数据表格 ==================== */
-function renderTableWidget(container, widget, rows) {
+function renderTableWidget(container, widget, rows, opts = {}) {
   if (container._timerId) {
     clearInterval(container._timerId);
     container._timerId = null;
@@ -1298,14 +1500,17 @@ function renderTableWidget(container, widget, rows) {
   const dc = widget.dataConfig || {};
   const st = widget.style || {};
   const maxRows = st.maxRows || 12;
-  const cols = dc.columns && dc.columns.length ? dc.columns : rows.length ? Object.keys(rows[0]).slice(0, 7) : [];
+  const cols = dc.columns && dc.columns.length ? dc.columns : rows.length ? Object.keys(rows[0]).slice(0, 6) : [];
 
   if (!cols.length) {
     container.innerHTML = '<div style="margin:auto;color:var(--text-tertiary);">—</div>';
     return;
   }
 
-  const headHtml = cols.map((c) => `<th>${c}</th>`).join("");
+  const headHtml = cols.map((c) => {
+    const lbl = resolveFieldLabel(c, dc, opts);
+    return `<th title="${lbl}">${lbl}</th>`;
+  }).join("");
   const bodyHtml = rows
     .slice(0, maxRows)
     .map(
@@ -1670,7 +1875,7 @@ export function evaluateWidgetAlerts(widget, rows) {
 
 /** 统一渲染入口：支持 20 种全离线 BI 公用组件 + 跨模板文本框/形状/印章对象 */
 export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
-  const pal = readThemePalette();
+  const pal = readThemePalette(container);
   const code = (widget.dataConfig || {}).datasetCode || "";
   const rows = (datasetsMap[code] && datasetsMap[code].rows) || [];
 
@@ -1753,7 +1958,7 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
         container.innerHTML = `<div style="width:100%;height:100%;border-radius:8px;border:1.5px solid ${col};box-shadow:inset 0 0 18px ${col}33, 0 0 12px ${col}44;background:${col}0a;"></div>`;
       } else if (kind === "corner_pulse") {
         container.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;gap:8px;color:${col};font-weight:700;font-size:13px;">
-          <span style="width:10px;height:10px;border-radius:50%;background:${col};box-shadow:0 0 0 4px ${col}33;"></span><span>${label}</span>
+          <span class="bi-pulse-dot" style="width:10px;height:10px;border-radius:50%;background:${col};"></span><span>${label}</span>
         </div>`;
       } else {
         container.innerHTML = `<svg viewBox="0 0 300 200" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">

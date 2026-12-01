@@ -299,10 +299,21 @@ export const api = {
 
   // 行业模板中心
   listTemplateGallery: () => request("/api/templates/gallery"),
-  installGalleryTemplate: (key, title = "", dataset_code = "") =>
+  installGalleryTemplate: (key, title = "", dataset_code = "", scene_code = "general") =>
     request(`/api/templates/gallery/${encodeURIComponent(key)}/install`, {
       method: "POST",
-      body: JSON.stringify({ title, dataset_code }),
+      body: JSON.stringify({ title, dataset_code, scene_code }),
+    }),
+
+  // 一级业务场景与模板归属管理
+  listScenes: () => request("/api/scenes"),
+  createScene: (data) => request("/api/scenes", { method: "POST", body: JSON.stringify(data) }),
+  updateScene: (sceneId, data) => request(`/api/scenes/${sceneId}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteScene: (sceneId) => request(`/api/scenes/${sceneId}`, { method: "DELETE" }),
+  moveAssetScene: (assetType, assetId, scene_code) =>
+    request(`/api/assets/${encodeURIComponent(assetType)}/${assetId}/scene`, {
+      method: "PATCH",
+      body: JSON.stringify({ scene_code }),
     }),
 
   // 自定义 PDF/文档字体管理

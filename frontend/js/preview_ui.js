@@ -1279,8 +1279,10 @@ export class PreviewUI {
 
     const isResp = c.layoutMode === "responsive";
     const isGrid12 = c.layoutMode === "grid12";
-    const modeCls = isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "";
-    box.innerHTML = `<div class="bi-canvas ${modeCls}" id="previewBiCanvas" data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isResp || isGrid12 ? "" : `width:${c.width}px;height:${c.height}px;transform:scale(${scale});`}${bgCss};">${wmHtml}</div>`;
+    const isScifi = c.theme === "scifi";
+    const palAttr = isScifi ? ` data-palette="${String(c.palette || "power").replace(/"/g, "")}"` : "";
+    const modeCls = [isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : ""].filter(Boolean).join(" ");
+    box.innerHTML = `<div class="bi-canvas ${modeCls}" id="previewBiCanvas"${palAttr} data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isResp || isGrid12 ? "" : `width:${c.width}px;height:${c.height}px;transform:scale(${scale});`}${bgCss};">${wmHtml}</div>`;
     const canvas = document.getElementById("previewBiCanvas");
 
     const linkHandler = async (srcWidget, val) => {
@@ -1327,7 +1329,8 @@ export class PreviewUI {
       .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
       .forEach((w) => {
         const el = document.createElement("div");
-        el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""}`;
+        const isDeco = w.type === "decoration";
+        el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""} ${isDeco ? "is-deco" : ""}`.trim();
         el.dataset.wid = w.id;
         el.style.left = `${w.x}px`;
         el.style.top = `${w.y}px`;
@@ -1354,7 +1357,7 @@ export class PreviewUI {
         const body = document.createElement("div");
         body.className = "bi-widget-body";
 
-        if (!["title", "clock", "marquee", "filter"].includes(w.type)) {
+        if (!["title", "clock", "marquee", "filter", "decoration"].includes(w.type)) {
           const head = document.createElement("div");
           head.className = "bi-widget-head";
           head.style.cursor = "default";

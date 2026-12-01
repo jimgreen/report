@@ -2828,65 +2828,166 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
             _new_page(str(blk.get("orientation") or "portrait"))
             continue
 
+        if bt == "cover_page":
+            # 独立出版级封面页（深蓝装饰顶栏 + 主副标题 + 特性摘要卡 + 版本落款，自动换页）
+            _draw_rect(margin, ph - m_top - 10, content_w, 8, fill=(0.11, 0.31, 0.85))
+            cy_cov = ph - m_top - 96
+            cov_title = str(blk.get("title") or title)
+            for ln in _wrap_text(cov_title, (content_w - 16.0) / 21.0, bold=True):
+                tw = _text_visual_width(ln, 21.0, bold=True)
+                _draw_text(margin + max(0.0, (content_w - tw) / 2.0), cy_cov, ln, size=21.0, rgb=(0.06, 0.16, 0.28), bold=True)
+                cy_cov -= 30.0
+            cy_cov -= 10.0
+            cov_sub = str(blk.get("subtitle") or "")
+            if cov_sub:
+                for ln in _wrap_text(cov_sub, (content_w - 40.0) / 12.0):
+                    tw = _text_visual_width(ln, 12.0)
+                    _draw_text(margin + max(0.0, (content_w - tw) / 2.0), cy_cov, ln, size=12.0, rgb=(0.30, 0.38, 0.50))
+                    cy_cov -= 20.0
+            cy_cov -= 24.0
+            _draw_line(margin + content_w * 0.2, cy_cov, margin + content_w * 0.8, cy_cov, rgb=(0.11, 0.31, 0.85), lw=1.4)
+            cy_cov -= 32.0
+            highlights = blk.get("highlights") or []
+            if highlights:
+                box_h = 34.0 + len(highlights) * 24.0
+                _draw_rect(margin + 24, cy_cov - box_h, content_w - 48, box_h, fill=(0.95, 0.97, 1.0), stroke=(0.76, 0.84, 0.95), lw=0.9)
+                _draw_rect(margin + 24, cy_cov - box_h, 4.5, box_h, fill=(0.11, 0.31, 0.85))
+                _draw_text(margin + 42, cy_cov - 22, "本手册核心涵盖内容", size=11.5, rgb=(0.10, 0.24, 0.54), bold=True)
+                hy = cy_cov - 46
+                for hl in highlights:
+                    _draw_text(margin + 44, hy, f"• {hl}", size=10.5, rgb=(0.16, 0.22, 0.32))
+                    hy -= 24.0
+                cy_cov -= box_h + 36.0
+            meta_lines = blk.get("meta") or []
+            my = m_bottom + 76
+            for ml in meta_lines:
+                tw = _text_visual_width(str(ml), 10.2)
+                _draw_text(margin + max(0.0, (content_w - tw) / 2.0), my, str(ml), size=10.2, rgb=(0.38, 0.45, 0.56))
+                my -= 18.0
+            _new_page()
+            continue
+        if bt == "part_banner":
+            # 独立大章横幅条（非空页自动换新页，深蓝底 + 白字 15pt 粗体，强化全书视觉层次）
+            if cur_cmds and y < top_y - 24:
+                _new_page()
+            bh = 44.0
+            _ensure_space(bh + 24.0)
+            _draw_rect(margin, y - bh, content_w, bh, fill=(0.10, 0.26, 0.62))
+            _draw_rect(margin, y - bh, 5.0, bh, fill=(0.22, 0.74, 0.97))
+            p_title = str(blk.get("title") or "")
+            p_sub = str(blk.get("subtitle") or "")
+            _draw_text(margin + 16, y - 22, p_title, size=14.8, rgb=(1.0, 1.0, 1.0), bold=True)
+            if p_sub:
+                _draw_text(margin + 16, y - 37, p_sub, size=9.2, rgb=(0.82, 0.91, 1.0))
+            y -= bh + 16.0
+            continue
         if bt == "cover_banner":
             _ensure_space(130)
             _draw_rect(margin, y - 108, content_w, 108, fill=(0.97, 0.98, 1.0), stroke=(0.11, 0.31, 0.85), lw=1.4)
-            _draw_text(margin + 24, y - 44, blk.get("title", ""), size=18, rgb=(0.06, 0.16, 0.26))
-            _draw_text(margin + 24, y - 72, blk.get("subtitle", ""), size=10, rgb=(0.39, 0.45, 0.55))
-            _draw_text(margin + 24, y - 92, blk.get("date", ""), size=9.5, rgb=(0.11, 0.31, 0.85))
+            _draw_text(margin + 24, y - 44, blk.get("title", ""), size=18, rgb=(0.06, 0.16, 0.26), bold=True)
+            _draw_text(margin + 24, y - 72, blk.get("subtitle", ""), size=10.5, rgb=(0.39, 0.45, 0.55))
+            _draw_text(margin + 24, y - 92, blk.get("date", ""), size=9.8, rgb=(0.11, 0.31, 0.85))
             y -= 124
         elif bt == "toc_preview":
             items = blk.get("items") or []
-            box_h = 28 + len(items) * 16
-            _ensure_space(box_h + 10)
-            _draw_rect(margin, y - box_h, content_w, box_h, fill=(0.98, 0.99, 1.0), stroke=(0.8, 0.84, 0.88))
-            _draw_text(margin + 12, y - 18, "目录大纲", size=11, rgb=(0.06, 0.16, 0.26))
-            cy = y - 36
+            _ensure_space(48)
+            _draw_text(margin, y - 16, str(blk.get("title") or "全书目录大纲"), size=14.5, rgb=(0.06, 0.16, 0.28), bold=True)
+            _draw_line(margin, y - 24, margin + content_w, y - 24, rgb=(0.11, 0.31, 0.85), lw=1.2)
+            y -= 36
             for it in items:
-                _draw_text(margin + 20, cy, f"· {it}", size=9.5, rgb=(0.2, 0.25, 0.33))
-                cy -= 16
-            y -= box_h + 14
+                _ensure_space(20)
+                s_it = str(it)
+                is_part = not s_it.startswith("  ")
+                _draw_text(
+                    margin + (6 if is_part else 22),
+                    y - 12,
+                    s_it.strip(),
+                    size=10.8 if is_part else 9.8,
+                    rgb=(0.08, 0.20, 0.46) if is_part else (0.24, 0.30, 0.40),
+                    bold=is_part,
+                )
+                y -= 19.0 if is_part else 16.0
+            y -= 10
         elif bt == "heading":
             lvl = int(blk.get("level", 2) or 2)
-            sz = 16.0 if lvl == 1 else (12.8 if lvl == 2 else (11.2 if lvl == 3 else 10.4))
-            lines = _wrap_text(blk.get("text", ""), (content_w - 2.0) / sz, bold=True)
-            _ensure_space(len(lines) * (sz + 6) + 14)
-            y -= 6
-            for ln in lines:
-                tw = _text_visual_width(ln, sz, bold=True)
-                tx = margin + (content_w - tw) / 2 if blk.get("align") == "center" else margin
-                _draw_text(max(margin, tx), y - sz, ln, size=sz, rgb=(0.06, 0.16, 0.26), bold=True)
-                y -= sz + 5
-            if lvl == 2:
-                _draw_line(margin, y + 1, margin + content_w, y + 1, rgb=(0.11, 0.31, 0.85), lw=1.0)
-            y -= 5
+            sz = 20.0 if lvl == 1 else (14.2 if lvl == 2 else (11.8 if lvl == 3 else 11.0))
+            lines = _wrap_text(blk.get("text", ""), (content_w - 16.0) / sz, bold=True)
+            # 防孤行保护：二级/三级/四级标题（含组件标题）确保不落在页底孤立一行
+            guard_need = len(lines) * (sz + 7) + (195.0 if lvl >= 4 else (58.0 if lvl == 3 else 72.0))
+            _ensure_space(min(guard_need, top_y - bottom_y - 20.0))
+            y -= 10 if lvl <= 2 else 8
+            if lvl == 3:
+                bh_h3 = len(lines) * (sz + 6) + 8
+                _draw_rect(margin, y - bh_h3, content_w, bh_h3, fill=(0.95, 0.97, 1.0))
+                _draw_rect(margin, y - bh_h3, 3.5, bh_h3, fill=(0.11, 0.31, 0.85))
+                cy_h3 = y - sz - 3
+                for ln in lines:
+                    _draw_text(margin + 11, cy_h3, ln, size=sz, rgb=(0.08, 0.19, 0.42), bold=True)
+                    cy_h3 -= sz + 6
+                y -= bh_h3 + 8
+            else:
+                for ln in lines:
+                    tw = _text_visual_width(ln, sz, bold=True)
+                    tx = margin + (content_w - tw) / 2 if blk.get("align") == "center" else margin
+                    _draw_text(max(margin, tx), y - sz, ln, size=sz, rgb=(0.06, 0.16, 0.26), bold=True)
+                    y -= sz + 6
+                if lvl == 2:
+                    _draw_line(margin, y + 1, margin + content_w, y + 1, rgb=(0.11, 0.31, 0.85), lw=1.1)
+                y -= 8
         elif bt == "paragraph":
-            sz = 10.0
+            sz = 11.0
             list_pfx = "• " if blk.get("listType") == "ul" else (f"{pdf_ol_counter}. " if blk.get("listType") == "ol" else (pdf_ml_pfx if blk.get("listType") == "ml" else ""))
             first_ind = "　" * int(round(float(blk.get("firstLineIndent") or 0)))
             indent_px = int(blk.get("indent") or 0) * 14.0
             avail_w = max(80.0, content_w - indent_px)
             lines = _wrap_text(first_ind + list_pfx + blk.get("text", ""), (avail_w - 2.0) / sz)
             for ln in lines:
-                _ensure_space(16)
+                _ensure_space(20)
                 tw = _text_visual_width(ln, sz)
                 base_x = margin + indent_px
                 tx = base_x + (avail_w - tw) / 2 if blk.get("align") == "center" else base_x
                 _draw_text(max(base_x, tx), y - sz, ln, size=sz)
-                y -= 15.0
-            y -= 4
+                y -= 18.5
+            y -= 6.5
         elif bt == "callout":
-            sz = 10.0
-            lines = _wrap_text(blk.get("text", ""), (content_w - 20) / sz)
-            bh = len(lines) * 15 + 14
-            _ensure_space(bh + 8)
-            _draw_rect(margin, y - bh, content_w, bh, fill=(0.94, 0.96, 1.0))
-            _draw_rect(margin, y - bh, 3.5, bh, fill=(0.11, 0.31, 0.85))
-            cy = y - 16
-            for ln in lines:
-                _draw_text(margin + 12, cy, ln, size=sz, rgb=(0.12, 0.23, 0.54))
-                cy -= 15
-            y -= bh + 10
+            sz = 10.4
+            step_lh = 16.8
+            variant = str(blk.get("variant") or "info")
+            c_title = str(blk.get("title") or "").strip()
+            if variant == "review":
+                bg_c, bar_c, ttl_c, txt_c = (0.93, 0.99, 0.96), (0.04, 0.56, 0.42), (0.04, 0.45, 0.34), (0.12, 0.22, 0.20)
+            elif variant == "lead":
+                bg_c, bar_c, ttl_c, txt_c = (0.94, 0.97, 1.0), (0.11, 0.31, 0.85), (0.10, 0.26, 0.64), (0.12, 0.20, 0.36)
+            else:
+                bg_c, bar_c, ttl_c, txt_c = (0.95, 0.97, 1.0), (0.11, 0.31, 0.85), (0.10, 0.24, 0.56), (0.12, 0.23, 0.46)
+            all_lines = _wrap_text(blk.get("text", ""), (content_w - 26.0) / sz)
+            # 分段绘制防超长评述块跨页截断
+            idx_ln = 0
+            first_chunk = True
+            while idx_ln < len(all_lines) or (first_chunk and c_title):
+                avail_h = y - bottom_y - 12.0
+                title_h = 20.0 if (first_chunk and c_title) else 0.0
+                max_fit = int((avail_h - title_h - 16.0) // step_lh)
+                if max_fit < 2:
+                    _new_page()
+                    avail_h = y - bottom_y - 12.0
+                    max_fit = max(2, int((avail_h - title_h - 16.0) // step_lh))
+                chunk = all_lines[idx_ln : idx_ln + max_fit]
+                bh = title_h + len(chunk) * step_lh + 16.0
+                _draw_rect(margin, y - bh, content_w, bh, fill=bg_c, stroke=(0.82, 0.87, 0.92), lw=0.6)
+                _draw_rect(margin, y - bh, 4.0, bh, fill=bar_c)
+                cy = y - 16.0
+                if first_chunk and c_title:
+                    _draw_text(margin + 13, cy, c_title, size=10.8, rgb=ttl_c, bold=True)
+                    cy -= 20.0
+                for ln in chunk:
+                    _draw_text(margin + 13, cy, ln, size=sz, rgb=txt_c)
+                    cy -= step_lh
+                y -= bh + 10.0
+                idx_ln += len(chunk)
+                first_chunk = False
+                if not chunk:
+                    break
         elif bt == "kpi":
             items = blk.get("items") or []
             if items:
@@ -2972,17 +3073,17 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
                         scale_w = content_w / sum(col_ws)
                         col_ws = [w_i * scale_w for w_i in col_ws]
 
-                    cell_sz = 8.6
-                    hdr_sz = 8.8
-                    line_step = 11.8
+                    cell_sz = 9.3
+                    hdr_sz = 9.5
+                    line_step = 13.6
 
                     def _draw_tbl_header() -> None:
                         nonlocal y
                         h_wrapped = [
-                            _wrap_text(str(cols[ci]), max(2.0, (col_ws[ci] - 8.0) / hdr_sz), bold=True)
+                            _wrap_text(str(cols[ci]), max(2.0, (col_ws[ci] - 10.0) / hdr_sz), bold=True)
                             for ci in range(ncols)
                         ]
-                        hdr_h = max(20.0, max(len(ls) for ls in h_wrapped) * line_step + 8.0)
+                        hdr_h = max(23.0, max(len(ls) for ls in h_wrapped) * line_step + 9.5)
                         _ensure_space(hdr_h + 22.0)
                         cx_cur = margin
                         for ci in range(ncols):
@@ -2999,10 +3100,10 @@ def export_document_to_pdf(rendered: dict[str, Any], title: str = "Report") -> b
                     _draw_tbl_header()
                     for ri, row in enumerate(rows):
                         r_wrapped = [
-                            _wrap_text(str(row[ci] if ci < len(row) else ""), max(2.0, (col_ws[ci] - 8.0) / cell_sz))
+                            _wrap_text(str(row[ci] if ci < len(row) else ""), max(2.0, (col_ws[ci] - 10.0) / cell_sz))
                             for ci in range(ncols)
                         ]
-                        row_h = max(19.0, max(len(ls) for ls in r_wrapped) * line_step + 7.5)
+                        row_h = max(22.0, max(len(ls) for ls in r_wrapped) * line_step + 9.0)
                         if y - row_h < bottom_y:
                             _new_page()
                             _draw_tbl_header()

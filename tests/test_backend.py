@@ -3317,15 +3317,18 @@ def test_help_manual_html_route(client: TestClient) -> None:
     assert "text/html" in resp.headers.get("content-type", "")
     assert "Report 使用说明书" in resp.text and 'id="manualDataJson"' in resp.text and 'id="shotLightbox"' in resp.text
 
-    # 校验单一真源 manual_data.json（9 组 × 28 篇 + 22 种通用组件 + 类 Excel / 类 Word 专题）
+    # 校验单一真源 manual_data.json（10 组 × 34 篇 + 22 种通用组件 + 6 大能源行业专题）
     mj = client.get("/static/manual_data.json")
     assert mj.status_code == 200
     groups = mj.json()
-    assert len(groups) == 9
+    assert len(groups) == 10
     all_items = [it for g in groups for it in g.get("items", [])]
-    assert len(all_items) == 28
+    assert len(all_items) == 34
     ids = {it["id"] for it in all_items}
-    assert {"start-overview", "sheet-excel-ops", "screen-widgets-part1", "screen-widgets-part2", "doc-word-ops", "ops-jobs-smtp"} <= ids
+    assert {
+        "start-overview", "sheet-excel-ops", "screen-widgets-part1", "screen-widgets-part2",
+        "doc-word-ops", "ops-jobs-smtp", "ind-power-grid", "ind-antarctic-qinling",
+    } <= ids
     raw_json = mj.text
     for w_code in (
         "title", "kpi", "line", "bar", "pie", "gauge", "radar", "table", "funnel",
@@ -3334,7 +3337,7 @@ def test_help_manual_html_route(client: TestClient) -> None:
     ):
         assert f">{w_code}<" in raw_json, f"missing widget doc: {w_code}"
 
-    # 校验全部 12 张业务截图 + 22 张单组件大屏示例图（共 34 张 JPEG）均正常提供服务
+    # 校验全部 12 张主界面截图 + 6 张能源大屏截图 + 22 张单组件示例图（共 40 张 JPEG）均正常提供服务
     all_widget_codes = (
         "title", "kpi", "line", "bar", "pie", "gauge", "radar", "table", "funnel",
         "scatter", "liquid", "wordcloud", "progress", "map", "clock", "marquee",
@@ -3345,21 +3348,23 @@ def test_help_manual_html_route(client: TestClient) -> None:
         "04_sheet_semantic.jpg", "05_sheet_split_preview.jpg", "06_sheet_vi_theme.jpg",
         "07_screen_designer.jpg", "08_doc_split_preview.jpg", "09_preview_crosstab_presets.jpg",
         "10_preview_batch_split.jpg", "11_preview_writeback_history.jpg", "12_ops_jobs_shares.jpg",
+        "13_energy_power_grid.jpg", "14_energy_microgrid.jpg", "15_energy_city_internet.jpg",
+        "16_energy_zero_carbon.jpg", "17_energy_antarctic.jpg", "18_energy_qinling.jpg",
     ] + [f"w_{wc}.jpg" for wc in all_widget_codes]
     for img_name in all_img_names:
         ir = client.get(f"/static/manual_assets/{img_name}")
         assert ir.status_code == 200 and ir.content.startswith(b"\xff\xd8"), f"bad manual asset: {img_name}"
 
-    # 校验独立下载离线 HTML（自动内联 JSON + 全部 34 张 Base64 截图，零外链依赖）
+    # 校验独立下载离线 HTML（自动内联 JSON + 全部 40 张 Base64 截图，零外链依赖）
     dl_html = client.get("/api/help/download?format=html")
     assert dl_html.status_code == 200
     assert "attachment" in dl_html.headers.get("content-disposition", "")
     assert 'id="manualDataJson"' in dl_html.text
-    assert "sheet-excel-ops" in dl_html.text and "doc-word-ops" in dl_html.text
-    assert dl_html.text.count("data:image/jpeg;base64,") >= 34
+    assert "sheet-excel-ops" in dl_html.text and "ind-antarctic-qinling" in dl_html.text
+    assert dl_html.text.count("data:image/jpeg;base64,") >= 40
     assert "/static/manual_assets/" not in dl_html.text
 
-    # 校验独立下载原生矢量图文 PDF（双字体 Helvetica + STSong-Light + 34 张原生 JPEG XObject）
+    # 校验独立下载原生矢量图文 PDF（四字体混排 + 40 张原生 JPEG XObject）
     dl_pdf = client.get("/api/help/download?format=pdf")
     assert dl_pdf.status_code == 200
     assert dl_pdf.headers.get("content-type", "").startswith("application/pdf")
@@ -3368,9 +3373,98 @@ def test_help_manual_html_route(client: TestClient) -> None:
     assert b"/BaseFont /Helvetica" in dl_pdf.content
     assert b"/BaseFont /Helvetica-Bold" in dl_pdf.content
     assert b"/BaseFont /Courier" in dl_pdf.content
-    assert dl_pdf.content.count(b"/Subtype /Image") >= 34
+    assert dl_pdf.content.count(b"/Subtype /Image") >= 40
     assert b"/Filter /DCTDecode" in dl_pdf.content
-    assert len(dl_pdf.content) > 200000
+    assert len(dl_pdf.content) > 250000
+
+
+def test_scenes_and_energy_54_templates(client: TestClient) -> None:
+    """校验场景-模板两级分级 CRUD、独立能源库 12 表、54 套能源模板落库渲染与模板中心 24 套。"""
+    import sqlite3
+    from backend.db import get_energy_db_path
+
+    # 1. 7 大一级场景与各场景精准计数
+    sc_res = client.get("/api/scenes")
+    assert sc_res.status_code == 200
+    scenes = sc_res.json()
+    sc_map = {s["code"]: s for s in scenes}
+    energy_scenes = ("power_grid", "microgrid", "city_energy", "zero_carbon", "antarctic_cluster", "antarctic_qinling")
+    assert "general" in sc_map
+    for code in energy_scenes:
+        assert code in sc_map, f"missing scene {code}"
+        assert sc_map[code]["report_count"] >= 3
+        assert sc_map[code]["dashboard_count"] >= 3
+        assert sc_map[code]["document_count"] >= 3
+        assert sc_map[code]["portal_count"] >= 1
+
+    # 2. 按 scene_code 严格隔离过滤
+    ql_rpts = client.get("/api/reports?scene_code=antarctic_qinling").json()
+    assert len(ql_rpts) >= 3 and all(r["scene_code"] == "antarctic_qinling" for r in ql_rpts)
+    ql_bis = client.get("/api/dashboards?scene_code=antarctic_qinling").json()
+    assert len(ql_bis) >= 3 and all(b["scene_code"] == "antarctic_qinling" for b in ql_bis)
+    ql_docs = client.get("/api/documents?scene_code=antarctic_qinling").json()
+    assert len(ql_docs) >= 3 and all(d["scene_code"] == "antarctic_qinling" for d in ql_docs)
+
+    # 3. 自定义场景 CRUD + 单模板跨场景迁移 + 删除自动迁移回 general
+    c_sc = client.post("/api/scenes", json={"code": "ut_wind_farm", "name": "海上风电测试场景", "sort_order": 99, "description": "单测场景"})
+    assert c_sc.status_code == 200
+    sc_id = c_sc.json()["id"]
+    u_sc = client.put(f"/api/scenes/{sc_id}", json={"code": "ut_wind_farm", "name": "海上风电集群", "sort_order": 95, "description": "已更新"})
+    assert u_sc.status_code == 200 and u_sc.json()["name"] == "海上风电集群"
+
+    # 模板中心 24 套 + 安装透传 scene_code
+    gal = client.get("/api/templates/gallery").json()
+    assert len(gal) >= 24
+    inst = client.post("/api/templates/gallery/rpt_energy_qinling_rt/install", json={"title": "风电测试报表", "scene_code": "ut_wind_farm"})
+    assert inst.status_code == 200 and inst.json()["scene_code"] == "ut_wind_farm"
+    tid = inst.json()["id"]
+
+    # 删除场景后模板应安全迁移回 general
+    d_sc = client.delete(f"/api/scenes/{sc_id}")
+    assert d_sc.status_code == 200
+    moved_rpt = client.get(f"/api/reports/{tid}").json()
+    assert moved_rpt["scene_code"] == "general"
+
+    # PATCH 单模板迁移回 antarctic_qinling 再清理
+    mv = client.patch(f"/api/assets/report/{tid}/scene", json={"scene_code": "antarctic_qinling"})
+    assert mv.status_code == 200 and mv.json()["scene_code"] == "antarctic_qinling"
+    client.delete(f"/api/reports/{tid}")
+
+    # 4. 独立能源示例库 12 表非空
+    energy_tables = (
+        "power_grid_realtime", "power_grid_monthly", "microgrid_realtime", "microgrid_hourly",
+        "city_energy_district", "city_energy_mix", "zero_carbon_buildings", "zero_carbon_monthly",
+        "antarctic_microgrid_rt", "antarctic_microgrid_monthly", "qinling_station_devices", "qinling_station_daily",
+    )
+    conn = sqlite3.connect(str(get_energy_db_path()))
+    try:
+        for tbl in energy_tables:
+            cnt = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+            assert cnt >= 6, f"energy table {tbl} has too few rows: {cnt}"
+    finally:
+        conn.close()
+
+    # 5. 12 套能源数据集具备完整中文 field_meta
+    ds_all = {d["code"]: d for d in client.get("/api/datasets").json()}
+    for ds_code in ("energy_power_rt", "energy_mg_rt", "energy_city_district", "energy_zcp_buildings", "energy_antarctic_rt", "energy_qinling_devices", "energy_qinling_daily"):
+        assert ds_code in ds_all and len(ds_all[ds_code].get("field_meta") or {}) >= 6
+
+    # 6. 秦岭站表单/大屏/文档抽样渲染与 DOCX/PDF 导出全通过
+    r_id = next(r["id"] for r in ql_rpts if r["code"] == "rpt_energy_qinling_rt")
+    rr = client.post(f"/api/reports/{r_id}/render", json={"params": {}})
+    assert rr.status_code == 200 and len(rr.json().get("sheets") or []) >= 2
+
+    b_id = next(b["id"] for b in ql_bis if b["code"] == "bi_energy_qinling_main")
+    bd = client.post(f"/api/dashboards/{b_id}/data", json={"params": {}})
+    assert bd.status_code == 200 and "energy_qinling_devices" in (bd.json().get("datasets") or {})
+
+    d_id = next(d["id"] for d in ql_docs if d["code"] == "doc_energy_qinling_ops")
+    dr = client.post(f"/api/documents/{d_id}/render", json={"params": {}})
+    assert dr.status_code == 200
+    d_docx = client.post(f"/api/documents/{d_id}/export", json={"format": "docx", "params": {}})
+    assert d_docx.status_code == 200 and d_docx.content[:2] == b"PK"
+    d_pdf = client.post(f"/api/documents/{d_id}/export", json={"format": "pdf", "params": {}})
+    assert d_pdf.status_code == 200 and d_pdf.content.startswith(b"%PDF-")
 
 
 
