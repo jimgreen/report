@@ -7733,7 +7733,9 @@ export class DocDesigner {
 
         const cmts = Array.isArray(blk.comments) ? blk.comments : [];
         const cmtBadge = cmts.length ? `<button type="button" class="doc-comment-badge" data-cmt-bid="${esc(blk.id)}" title="查看/编辑审阅批注">💬 ${cmts.length}</button>` : "";
-        return `<div class="doc-block doc-atom-block ${wrapExtraCls} ${selCls}" contenteditable="false" data-atom="1" data-blk-id="${esc(blk.id)}" style="${wrapExtraStyle}">${actions}${cmtBadge}${inner}</div>`;
+        const isFloatAtom = blk.layoutMode && blk.layoutMode !== "inline";
+        const insBelowBar = isFloatAtom ? "" : `<button type="button" class="doc-atom-ins-bar" data-atom-ins-after="${esc(blk.id)}" title="在此下方插入普通空白段落"><span>+ 插入段落</span></button>`;
+        return `<div class="doc-block doc-atom-block ${wrapExtraCls} ${selCls}" contenteditable="false" data-atom="1" data-blk-id="${esc(blk.id)}" style="${wrapExtraStyle}">${actions}${cmtBadge}${inner}${insBelowBar}</div>`;
       })
       .join("");
 
@@ -8146,6 +8148,7 @@ export class DocDesigner {
             const hMatch = /^(#{1,4})\s(.*)$/.exec(rawTxt);
             const olMatch = /^(?:1\.|1、)\s(.*)$/.exec(rawTxt);
             const ulMatch = /^[-*•]\s(.*)$/.exec(rawTxt);
+            const qtMatch = /^>\s(.*)$/.exec(rawTxt);
             if (hMatch) {
               this._pushUndo();
               curBlk.type = "heading";
@@ -8160,6 +8163,18 @@ export class DocDesigner {
               this._renderOutline();
               return;
             }
+            if (qtMatch) {
+              this._pushUndo();
+              curBlk.type = "callout";
+              curBlk.text = qtMatch[1] || "";
+              delete curBlk.html;
+              this.selectedBlockId = curBlk.id;
+              this.renderStage();
+              const newEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(curBlk.id)}"]`);
+              if (newEl) this._placeCaretInFlowNode(newEl, true);
+              this.syncToolbarUI();
+              return;
+            }
             if (olMatch || ulMatch) {
               this._pushUndo();
               curBlk.listType = olMatch ? "ol" : "ul";
@@ -8172,6 +8187,14 @@ export class DocDesigner {
               this.syncToolbarUI();
               return;
             }
+            // 斜杠 `/` 快捷命令浮窗（行首输入 `/` 或 `/关键字` 快速插入各类组件块）
+            if (/^\/[^\s]{0,14}$/.test(rawTxt.trim())) {
+              this._openSlashMenu(flowEl, curBlk.id, rawTxt.trim().slice(1));
+            } else {
+              this._closeSlashMenu();
+            }
+          } else {
+            this._closeSlashMenu();
           }
         }
         this._scheduleTypingUndoSnapshot();
@@ -8300,6 +8323,7 @@ export class DocDesigner {
       surface.addEventListener("keydown", (e) => {
         if (e.target !== surface && e.target.closest?.('[data-atom="1"]')) return;
         if (e.isComposing || e.keyCode === 229) return;
+        if (this._handleSlashMenuKeydown(e)) return;
 
         // 0. Ctrl+A 真正全选整篇文档（连续文本 + 全部表格/图表/图片/报表/KPI/封面等原子对象）
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
@@ -8493,6 +8517,17 @@ export class DocDesigner {
           });
         }
       });
+      stage.querySelectorAll("[data-atom-ins-after]").forEach((btn) => {
+        btn.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this._insertParagraphAfterBlock(btn.dataset.atomInsAfter, false);
+        });
+      });
+
+      // Word 同款选字即时迷你浮动格式栏（抬起鼠标或键盘扩选后按选区坐标浮现）
+      surface.addEventListener("mouseup", () => setTimeout(() => this._refreshMiniToolbar(), 20));
+      surface.addEventListener("keyup", () => setTimeout(() => this._refreshMiniToolbar(), 20));
     }
 
     // 绑定文档内可视化控件的鼠标拖拽移动（浮上/沉下）与右下角鼠标拖拽调节大小（全 6 种 Word 环绕支持）
@@ -13070,7 +13105,7 @@ export class DocDesigner {
       }
       this.closeModal?.();
       this.renderStage();
-      this._renderInspector?.();
+      this.renderProps();
       showToast("组件属性与数据源已更新", "ok");
     });
   }
@@ -13190,7 +13225,7 @@ export class DocDesigner {
       blk.text = nextText;
       this.closeModal?.();
       this.renderStage();
-      this._renderInspector?.();
+      this.renderProps();
       showToast("条码属性与数据源已更新", "ok");
     });
   }
@@ -13268,7 +13303,7 @@ export class DocDesigner {
       blk.columns = checked;
       this.closeModal?.();
       this.renderStage();
-      this._renderInspector?.();
+      this.renderProps();
       showToast("动态表格属性与数据源已更新", "ok");
     });
   }
@@ -13318,7 +13353,7 @@ export class DocDesigner {
       blk.maxRows = Math.max(1, Number(document.getElementById("docRptMax")?.value || 35));
       this.closeModal?.();
       this.renderStage();
-      this._renderInspector?.();
+      this.renderProps();
       showToast("内嵌表单组件已更新", "ok");
     });
   }
@@ -13417,5 +13452,179 @@ export class DocDesigner {
       this.renderProps();
       showToast("AI 插件提示词已更新", "ok");
     });
+  }
+
+  /** 斜杠 `/` 快捷命令浮窗（支持关键字过滤与 ↑↓/Enter/Esc 键盘操作） */
+  _openSlashMenu(flowEl, blkId, query = "") {
+    const items = [
+      { key: "h1", label: "一级标题", kw: "h1 标题 heading", spec: { type: "heading", level: 1 } },
+      { key: "h2", label: "二级标题", kw: "h2 标题 heading", spec: { type: "heading", level: 2 } },
+      { key: "callout", label: "摘要高亮框", kw: "callout 摘要 提示 高亮", spec: { type: "callout" } },
+      { key: "ai", label: "AI 智能分析块", kw: "ai 分析 插件 智能", spec: { type: "ai_analysis" } },
+      { key: "table", label: "数据表格", kw: "table 表格 明细", spec: { type: "table" } },
+      { key: "chart", label: "可视化图表", kw: "chart 图表 折线 柱状", spec: { type: "chart" } },
+      { key: "kpi", label: "KPI 指标条", kw: "kpi 指标 卡片", spec: { type: "kpi" } },
+      { key: "barcode", label: "条码 / 二维码", kw: "barcode qrcode 二维码 条码", spec: { type: "barcode" } },
+      { key: "divider", label: "水平分割线", kw: "divider 分割线 hr", spec: { type: "divider" } },
+      { key: "pagebreak", label: "分页符", kw: "pagebreak 分页", spec: { type: "pagebreak" } },
+      { key: "signature", label: "签字审批栏", kw: "signature 签字 审批", spec: { type: "signature" } },
+    ];
+    const q = (query || "").toLowerCase();
+    const filtered = q ? items.filter((it) => (it.label + " " + it.kw).toLowerCase().includes(q)) : items;
+    if (!filtered.length) {
+      this._closeSlashMenu();
+      return;
+    }
+    let menu = document.getElementById("docSlashMenu");
+    if (!menu) {
+      menu = document.createElement("div");
+      menu.id = "docSlashMenu";
+      menu.className = "doc-slash-menu";
+      document.body.appendChild(menu);
+      document.addEventListener("mousedown", (ev) => {
+        if (!ev.target?.closest?.("#docSlashMenu")) this._closeSlashMenu();
+      });
+    }
+    this._slashState = { blkId, items: filtered, activeIdx: 0 };
+    menu.innerHTML = filtered.map((it, i) => `
+      <button type="button" class="doc-slash-item${i === 0 ? " active" : ""}" data-slash-idx="${i}">
+        <span>${esc(it.label)}</span>
+        <span class="mono" style="font-size:10.5px;color:var(--text-tertiary);">/${it.key}</span>
+      </button>
+    `).join("");
+    menu.querySelectorAll("[data-slash-idx]").forEach((btn) => {
+      btn.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        this._applySlashItem(Number(btn.dataset.slashIdx));
+      });
+    });
+    const rect = flowEl.getBoundingClientRect();
+    menu.style.left = `${Math.round(Math.min(window.innerWidth - 220, Math.max(8, rect.left)))}px`;
+    const belowTop = rect.bottom + 4;
+    menu.style.top = `${Math.round(belowTop + 260 > window.innerHeight ? Math.max(8, rect.top - 240) : belowTop)}px`;
+    menu.classList.add("open");
+  }
+
+  _closeSlashMenu() {
+    this._slashState = null;
+    document.getElementById("docSlashMenu")?.classList.remove("open");
+  }
+
+  _handleSlashMenuKeydown(e) {
+    const st = this._slashState;
+    const menu = document.getElementById("docSlashMenu");
+    if (!st || !menu?.classList.contains("open")) return false;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      this._closeSlashMenu();
+      return true;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const len = st.items.length;
+      st.activeIdx = (st.activeIdx + (e.key === "ArrowDown" ? 1 : -1) + len) % len;
+      menu.querySelectorAll(".doc-slash-item").forEach((el, i) => {
+        el.classList.toggle("active", i === st.activeIdx);
+        if (i === st.activeIdx) el.scrollIntoView({ block: "nearest" });
+      });
+      return true;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      this._applySlashItem(st.activeIdx);
+      return true;
+    }
+    return false;
+  }
+
+  _applySlashItem(idx) {
+    const st = this._slashState;
+    if (!st || !st.items[idx] || !this.config) return;
+    const item = st.items[idx];
+    const blocks = this.config.blocks || [];
+    const pos = blocks.findIndex((b) => b.id === st.blkId);
+    this._closeSlashMenu();
+    if (pos < 0) return;
+    if (item.spec.type === "heading" || item.spec.type === "callout") {
+      this._pushUndo();
+      const blk = blocks[pos];
+      blk.type = item.spec.type;
+      if (item.spec.level) blk.level = item.spec.level;
+      else delete blk.level;
+      blk.text = "";
+      delete blk.html;
+      this.selectedBlockId = blk.id;
+      this.renderStage();
+      const newEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(blk.id)}"]`);
+      if (newEl) this._placeCaretInFlowNode(newEl, false);
+      this.syncToolbarUI();
+      this._renderOutline?.();
+      this.renderProps();
+      return;
+    }
+    // 原子块：移除空 `/` 占位段落并在原位插入目标块
+    this._pushUndo();
+    blocks.splice(pos, 1);
+    this.selectedBlockId = pos > 0 ? blocks[pos - 1].id : null;
+    this._addBlock(item.spec);
+  }
+
+  /** Word 同款选字即时迷你浮动格式栏（Mini Toolbar） */
+  _refreshMiniToolbar() {
+    let bar = document.getElementById("docMiniToolbar");
+    const surface = this._getSurface();
+    const rng = this._getActiveRangeInSurface();
+    if (!surface || !rng || rng.collapsed || this.hfEditMode || this.liveDataPreview) {
+      bar?.classList.remove("open");
+      return;
+    }
+    const selTxt = rng.toString().trim();
+    if (!selTxt) {
+      bar?.classList.remove("open");
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = "docMiniToolbar";
+      bar.className = "doc-mini-toolbar";
+      bar.innerHTML = `
+        <button type="button" data-mini-cmd="bold" title="加粗 (Ctrl+B)"><b>B</b></button>
+        <button type="button" data-mini-cmd="italic" title="斜体 (Ctrl+I)"><i>I</i></button>
+        <button type="button" data-mini-cmd="underline" title="下划线 (Ctrl+U)"><u>U</u></button>
+        <button type="button" data-mini-cmd="strike" title="删除线"><s>S</s></button>
+        <span class="mini-sep"></span>
+        <button type="button" data-mini-cmd="hilite" title="荧光黄高亮" style="background:#FEF08A;color:#854D0E;">A</button>
+        <button type="button" data-mini-cmd="link" title="插入超链接">🔗</button>
+        <button type="button" data-mini-cmd="clear" title="清除格式">✕</button>
+      `;
+      document.body.appendChild(bar);
+      bar.addEventListener("mousedown", (ev) => {
+        const btn = ev.target.closest("[data-mini-cmd]");
+        if (!btn) return;
+        ev.preventDefault();
+        const cmd = btn.dataset.miniCmd;
+        if (cmd === "bold") this._applyStyleToSelected({ bold: "toggle" });
+        else if (cmd === "italic") this._applyStyleToSelected({ italic: "toggle" });
+        else if (cmd === "underline") this._applyStyleToSelected({ underline: "toggle" });
+        else if (cmd === "strike") this._applyStyleToSelected({ strike: "toggle" });
+        else if (cmd === "hilite") this._applyStyleToSelected({ bg: "#FEF08A" });
+        else if (cmd === "link") { bar.classList.remove("open"); this._openHyperlinkModal(); }
+        else if (cmd === "clear") this._applyStyleToSelected({ __clearFmt: true });
+      });
+      document.addEventListener("mousedown", (ev) => {
+        if (!ev.target?.closest?.("#docMiniToolbar")) bar.classList.remove("open");
+      });
+    }
+    const rect = rng.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      bar.classList.remove("open");
+      return;
+    }
+    bar.classList.add("open");
+    const bw = bar.offsetWidth || 210;
+    const left = Math.max(8, Math.min(window.innerWidth - bw - 8, rect.left + rect.width / 2 - bw / 2));
+    const top = rect.top > 48 ? rect.top - 38 : rect.bottom + 8;
+    bar.style.left = `${Math.round(left)}px`;
+    bar.style.top = `${Math.round(top)}px`;
   }
 }

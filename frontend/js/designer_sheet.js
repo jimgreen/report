@@ -579,6 +579,56 @@ export class SheetDesigner {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         this._openHyperlinkModal();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "d") {
+        // Excel 同款 Ctrl+D：向下填充（单行复制上一行，多行将首行向下填满并自动偏移公式）
+        e.preventDefault();
+        const { r1, c1, r2, c2 } = this.normSel;
+        if (r2 > r1) {
+          this.autoFillTo({ r1, c1, r2: r1, c2 }, r2, c2, "v");
+        } else if (r1 > 0) {
+          this.autoFillTo({ r1: r1 - 1, c1, r2: r1 - 1, c2 }, r1, c2, "v");
+        }
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "r") {
+        // Excel 同款 Ctrl+R：向右填充（单列复制左一列，多列将首列向右填满并自动偏移公式）
+        e.preventDefault();
+        const { r1, c1, r2, c2 } = this.normSel;
+        if (c2 > c1) {
+          this.autoFillTo({ r1, c1, r2, c2: c1 }, r2, c2, "h");
+        } else if (c1 > 0) {
+          this.autoFillTo({ r1, c1: c1 - 1, r2, c2: c1 - 1 }, r2, c1, "h");
+        }
+      } else if (e.altKey && (e.key === "=" || e.code === "Equal")) {
+        // Excel 同款 Alt+=：一键自动求和
+        e.preventDefault();
+        this.insertQuickFormula("SUM");
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === ";" || e.key === ":" || e.code === "Semicolon")) {
+        // Excel 同款 Ctrl+; 插入当前日期，Ctrl+Shift+; 插入当前时间
+        e.preventDefault();
+        const now = new Date();
+        const pad2 = (n) => String(n).padStart(2, "0");
+        const val = e.shiftKey
+          ? `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`
+          : `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+        this.snapshot();
+        this.setCellValue(this.sel.r1, this.sel.c1, val);
+        this.renderGrid();
+        this.syncSelectionUI();
+      } else if (e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "Space") {
+        // Excel 同款 Shift+Space：选中当前整行
+        e.preventDefault();
+        const { r1, r2 } = this.normSel;
+        this.sel = { r1, c1: 0, r2, c2: (this.sheet.cols || 10) - 1 };
+        this.extraSelections = [];
+        this._updateSelectionDomInPlace(true);
+        this.syncSelectionUI();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === "Space") {
+        // Excel 同款 Ctrl+Space：选中当前整列
+        e.preventDefault();
+        const { c1, c2 } = this.normSel;
+        this.sel = { r1: 0, c1, r2: (this.sheet.rows || 14) - 1, c2 };
+        this.extraSelections = [];
+        this._updateSelectionDomInPlace(true);
+        this.syncSelectionUI();
       } else if (e.shiftKey && e.key === "F2") {
         e.preventDefault();
         this._editCellComment(this.normSel.r1, this.normSel.c1);
@@ -608,7 +658,12 @@ export class SheetDesigner {
       } else if (e.key === "Enter" || e.key === "F2") {
         e.preventDefault();
         this._clearAllSheetSelectedFlag();
-        this.startInlineEdit(this.sel.r1, this.sel.c1, null);
+        const curStr = String(this.getCell(this.sel.r1, this.sel.c1)?.value || "");
+        if (/^=(?:PY|PYTHON)\s*(?:\(|:)/i.test(curStr)) {
+          this.openPythonFormulaModal();
+        } else {
+          this.startInlineEdit(this.sel.r1, this.sel.c1, null);
+        }
       } else if (e.key === "Tab") {
         e.preventDefault();
         this._clearAllSheetSelectedFlag();
@@ -4542,6 +4597,7 @@ export class SheetDesigner {
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
+        { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         {
           ico: "table",
           label: "分组、分页与冻结",
@@ -4590,6 +4646,7 @@ export class SheetDesigner {
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
+        { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         {
           ico: "table",
           label: "排序、拆表与冻结",
@@ -4699,6 +4756,7 @@ export class SheetDesigner {
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
+        { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         {
           ico: "size",
           label: "行高与列宽",
@@ -4997,6 +5055,7 @@ export class SheetDesigner {
           case "toggleAutoFilter": this._toggleAutoFilter(); break;
           case "openCellFormat": this._openCellFormatModal(); break;
           case "openRichText": this._openCellRichTextModal(r1, c1); break;
+          case "openPyFormula": this.openPythonFormulaModal(); break;
           case "openHyperlink": this._openHyperlinkModal(); break;
           case "insRowColor":
             this.snapshot();
@@ -7504,7 +7563,12 @@ export class SheetDesigner {
           this.dragging = false;
           this.sel = { r1: r, c1: c, r2: r, c2: c };
           this.extraSelections = [];
-          this.startInlineEdit(r, c, null);
+          const cellValStr = String(this.getCell(r, c)?.value || "");
+          if (/^=(?:PY|PYTHON)\s*(?:\(|:)/i.test(cellValStr)) {
+            this.openPythonFormulaModal();
+          } else {
+            this.startInlineEdit(r, c, null);
+          }
           return;
         }
         const alreadySingleSame = this.sel.r1 === r && this.sel.c1 === c && this.sel.r2 === r && this.sel.c2 === c && !(this.extraSelections && this.extraSelections.length);
