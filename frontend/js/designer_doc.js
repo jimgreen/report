@@ -2320,16 +2320,29 @@ export class DocDesigner {
         return;
       }
       const nodes = this._getSelectedFlowNodes();
+      let needRerender = false;
       nodes.forEach((el) => {
         const blk = this.config.blocks.find((b) => b.id === el.dataset.blkId);
         if (!blk) return;
+        if (blk.type === "callout" || blk.type === "heading") {
+          blk.type = "paragraph";
+          delete blk.level;
+          needRerender = true;
+        }
         Object.assign(blk, { bold: false, italic: false, underline: false, strike: false, color: "", bg: "", fontFamily: "", fontSize: "", listType: "", indent: 0, firstLineIndent: 0, hangingIndent: 0, letterSpacing: 0, spaceBefore: "", spaceAfter: "" });
         delete blk.html;
         el.innerHTML = blk.text ? esc(blk.text).replace(/\n/g, "<br>") : "<br>";
         el.dataset.list = "";
+        el.classList.remove("is-callout");
         el.style.cssText = this._textBlockStyleCss(blk);
       });
-      this._syncBlocksFromSurface(surface);
+      if (needRerender) {
+        this.renderStage();
+        const curEl = this.selectedBlockId ? this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(this.selectedBlockId)}"]`) : null;
+        if (curEl) this._placeCaretInFlowNode(curEl, true);
+      } else {
+        this._syncBlocksFromSurface(surface);
+      }
       this.syncToolbarUI();
       this.renderProps();
       return;
@@ -4049,6 +4062,31 @@ export class DocDesigner {
   }
 
   /** 键盘 Delete/Backspace 删除当前高亮选中的非文本原子对象（处于对象内部可编辑文本区时放行） */
+  /** 在指定块之后（或之前）插入一个干净普通正文段落并自动亮出键盘光标 */
+  _insertParagraphAfterBlock(refBlkId = null, insertBefore = false) {
+    if (!this.config) return;
+    this._pushUndo();
+    const blocks = this.config.blocks || (this.config.blocks = []);
+    const newId = `b_p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const newBlk = { id: newId, type: "paragraph", text: "" };
+    if (refBlkId) {
+      const idx = blocks.findIndex((b) => b.id === refBlkId);
+      if (idx >= 0) {
+        blocks.splice(insertBefore ? idx : idx + 1, 0, newBlk);
+      } else {
+        blocks.push(newBlk);
+      }
+    } else {
+      blocks.push(newBlk);
+    }
+    this.selectedBlockId = newId;
+    this.renderStage();
+    const nextEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(newId)}"]`);
+    if (nextEl) this._placeCaretInFlowNode(nextEl, false);
+    this.syncToolbarUI();
+    this.renderProps();
+  }
+
   _tryDeleteSelectedAtomOnKey(e) {
     if (!this.config || this.hfEditMode || this.locked) return false;
     const active = document.activeElement;
@@ -5664,6 +5702,16 @@ export class DocDesigner {
         $("docFindInput")?.focus();
       } else if (e.key === "Escape" && (this.formatBrushStyle || this.formatBrushLocked)) {
         this._setDocFormatBrush(null, false);
+      } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !this.hfEditMode) {
+        // 选中任意非文本原子块（AI 插件 / 二维码 / 签字栏 / 表格 / 图表等）时按 Enter 直接在下方插普通空白行并聚焦光标
+        const activeTag = (document.activeElement?.tagName || "").toUpperCase();
+        if (["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(activeTag)) return;
+        if (document.activeElement?.closest?.('[contenteditable="true"]')) return;
+        const selBlk = this.selectedBlock;
+        if (selBlk && !TEXT_FLOW_TYPES.has(selBlk.type)) {
+          e.preventDefault();
+          this._insertParagraphAfterBlock(selBlk.id, Boolean(e.shiftKey));
+        }
       }
     });
 
@@ -8229,6 +8277,20 @@ export class DocDesigner {
           }
         }
         stage.querySelectorAll(".doc-atom-block.selected, .doc-fb-handle.selected, .doc-fb-frame.selected").forEach((n) => n.classList.remove("selected"));
+        // 点击正文纸张底部空白区时：若末尾块为非文本原子块（如 AI 插件/二维码/签字栏），自动在末尾追加普通空白段落并落光标
+        if (e.target === surface && !this.hfEditMode && (this.config?.blocks || []).length) {
+          const lastChild = surface.lastElementChild;
+          const lastRect = lastChild?.getBoundingClientRect?.();
+          const clickedBelowLast = !lastRect || e.clientY >= lastRect.bottom - 2;
+          if (clickedBelowLast) {
+            const lastBlk = this.config.blocks[this.config.blocks.length - 1];
+            if (lastBlk && !TEXT_FLOW_TYPES.has(lastBlk.type)) {
+              e.preventDefault();
+              this._insertParagraphAfterBlock(lastBlk.id, false);
+              return;
+            }
+          }
+        }
       });
 
       surface.addEventListener("keydown", (e) => {
@@ -8314,10 +8376,16 @@ export class DocDesigner {
           return;
         }
 
-        // 2. Enter（对齐 Word：Shift+Enter 段内软换行；空子列表项先向上提级，0 级空列表项退出列表；标题末尾 Enter 自动切回正文 <p>）
+        // 2. Enter（对齐 Word：Shift+Enter 段内软换行；选中原子块时直接在其下方新建普通正文；空子列表项先向上提级；标题与提示框末尾或空框按 Enter 自动切回干净正文 <p>）
         if (e.key === "Enter" && !e.shiftKey) {
+          const selBlkNow = this.selectedBlock;
           const rng = this._getActiveRangeInSurface();
           const curFlow = this._findFlowNode(rng?.startContainer, surface);
+          if (!curFlow && selBlkNow && !TEXT_FLOW_TYPES.has(selBlkNow.type)) {
+            e.preventDefault();
+            this._insertParagraphAfterBlock(selBlkNow.id, false);
+            return;
+          }
           if (curFlow && rng && rng.collapsed) {
             const curTxt = this._extractCleanText(curFlow).trim();
             if (curFlow.dataset.list && !curTxt) {
@@ -8331,10 +8399,27 @@ export class DocDesigner {
               }
               return;
             }
-            // 标题（H1/H2/H3/H4）末尾按回车自动新建干净正文 <p>
-            if (["H1", "H2", "H3", "H4"].includes(curFlow.tagName) && this._isCaretAtEndOf(curFlow, rng)) {
+            // 标题（H1-H4）或摘要高亮框（BLOCKQUOTE / callout）末尾或空框按回车：自动跳出并新建干净普通正文 <p>
+            const isHeadingOrCallout = ["H1", "H2", "H3", "H4", "BLOCKQUOTE"].includes(curFlow.tagName);
+            if (isHeadingOrCallout && (!curTxt || this._isCaretAtEndOf(curFlow, rng))) {
               e.preventDefault();
               this._pushUndo();
+              if (curFlow.tagName === "BLOCKQUOTE" && !curTxt) {
+                // 空提示框直接转为普通正文 <p>，不再克隆蓝条框
+                const curBlk = this.config.blocks.find((b) => b.id === curFlow.dataset.blkId);
+                if (curBlk) {
+                  curBlk.type = "paragraph";
+                  curBlk.text = "";
+                  delete curBlk.html;
+                  this.selectedBlockId = curBlk.id;
+                  this.renderStage();
+                  const pEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(curBlk.id)}"]`);
+                  if (pEl) this._placeCaretInFlowNode(pEl, false);
+                  this.syncToolbarUI();
+                  this.renderProps();
+                  return;
+                }
+              }
               const newId = `b_p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
               const p = document.createElement("p");
               p.className = "doc-flow-node";
@@ -8368,6 +8453,19 @@ export class DocDesigner {
           const curFlow = this._findFlowNode(rng?.startContainer, surface);
           if (curFlow && rng && rng.collapsed && this._isCaretAtStartOf(curFlow, rng)) {
             const curBlk = this.config.blocks.find((b) => b.id === curFlow.dataset.blkId);
+            if (curFlow.tagName === "BLOCKQUOTE" && curBlk) {
+              // 在摘要高亮框行头按 Backspace，直接降级转为普通正文段落
+              e.preventDefault();
+              this._pushUndo();
+              curBlk.type = "paragraph";
+              this.selectedBlockId = curBlk.id;
+              this.renderStage();
+              const pEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(curBlk.id)}"]`);
+              if (pEl) this._placeCaretInFlowNode(pEl, false);
+              this.syncToolbarUI();
+              this.renderProps();
+              return;
+            }
             if (curFlow.dataset.list) {
               e.preventDefault();
               if (curBlk && Number(curBlk.indent || 0) > 0) {
@@ -9456,6 +9554,27 @@ export class DocDesigner {
 
     const paperBody = stage.querySelector(".doc-paper-body");
     if (!editingHf) {
+      // 点击纸张正文区底部空白（末块之下）时，若末块为非文本原子块自动在末尾追加普通空白段落并点亮光标；若末块已是正文则直接落光标
+      stage.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0 || ev.detail > 1) return;
+        if (ev.target?.closest?.('.doc-hf-zone, [data-atom="1"], .doc-flow-node, .doc-page-gap-toggle, button, input, select, textarea')) return;
+        const surfaceEl = this._getSurface();
+        const blocks = this.config?.blocks || [];
+        if (!surfaceEl || !blocks.length) return;
+        const lastEl = surfaceEl.lastElementChild;
+        const lastRect = lastEl?.getBoundingClientRect?.();
+        if (lastRect && ev.clientY >= lastRect.bottom - 2) {
+          const lastBlk = blocks[blocks.length - 1];
+          ev.preventDefault();
+          if (lastBlk && !TEXT_FLOW_TYPES.has(lastBlk.type)) {
+            this._insertParagraphAfterBlock(lastBlk.id, false);
+          } else if (lastEl?.matches?.(".doc-flow-node")) {
+            this.selectedBlockId = lastBlk.id;
+            this._placeCaretInFlowNode(lastEl, true);
+            this.syncToolbarUI();
+          }
+        }
+      });
       // 兜底：即使用户双击在正文透明层覆盖到的纸张上下留白页眉/页脚带（或页眉/页脚暂未显式显示），同样自动进入直编
       paperBody?.addEventListener("dblclick", (ev) => {
         if (ev.target?.closest?.('[data-atom="1"]')) return;

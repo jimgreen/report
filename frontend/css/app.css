@@ -1523,8 +1523,10 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 .palette-item:hover { border-color: var(--accent); background: var(--bg-hover); color: var(--accent); }
 
 /* 34 种全平台公用组件库：分组 + 过滤 + 4 列纯图标矩阵 + 即时悬浮 Tips */
+.palette-grid.wlib-palette-wrap,
+.doc-palette-grid.wlib-palette-wrap,
 .wlib-palette-wrap {
-  display: flex;
+  display: flex !important;
   flex-direction: column;
   gap: 6px;
   margin-bottom: 8px;
