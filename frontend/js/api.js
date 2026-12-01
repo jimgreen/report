@@ -880,3 +880,537 @@ export function openRebindDatasetModal({ targetType, targetId, datasets = [], us
     }
   };
 }
+
+const _ED_SCENE_ICONS = {
+  general: "📁",
+  power_grid: "⚡",
+  microgrid: "☀️",
+  city_energy: "🏙️",
+  zero_carbon: "🌿",
+  antarctic_cluster: "🧊",
+  antarctic_qinling: "🏔️",
+};
+
+/**
+ * 渲染编辑器左侧顶部「场景下拉框」及「模板」分页中的两级目录树（1级场景 -> 2级模板）
+ */
+export function renderEditorSceneControls({
+  sceneSelectEl,
+  treeEl,
+  scenes = [],
+  activeScene = "general",
+  items = [],
+  activeId = null,
+  emptyText = "当前场景暂无模板",
+  onSceneChange = null,
+  onSelectItem = null,
+  onCreateItem = null,
+  onRenameItem = null,
+  onDeleteItem = null,
+}) {
+  const esc = (s) =>
+    String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const iconOf = (sc) => sc?.icon || _ED_SCENE_ICONS[sc?.code] || "📁";
+  const sceneList = scenes.length
+    ? scenes
+    : [{ code: "general", name: "通用经营与办公" }];
+  const curCode = sceneList.some((s) => s.code === activeScene) ? activeScene : sceneList[0].code;
+  const curSceneObj = sceneList.find((s) => s.code === curCode) || sceneList[0];
+
+  const countByScene = (code) =>
+    (items || []).filter((it) => (it.scene_code || "general") === code).length;
+
+  if (sceneSelectEl) {
+    const optsHtml = sceneList
+      .map((s) => `<option value="${esc(s.code)}">${iconOf(s)} ${esc(s.name)} (${countByScene(s.code)})</option>`)
+      .join("");
+    if (sceneSelectEl.innerHTML !== optsHtml) sceneSelectEl.innerHTML = optsHtml;
+    sceneSelectEl.value = curCode;
+    sceneSelectEl.onchange = () => {
+      const nextCode = sceneSelectEl.value || "general";
+      onSceneChange?.(nextCode);
+    };
+  }
+
+  if (treeEl) {
+    const scItems = (items || []).filter((it) => (it.scene_code || "general") === curCode);
+    const hasActs = Boolean(onRenameItem || onDeleteItem);
+    const rowsHtml = scItems.length
+      ? scItems
+          .map((it) => {
+            const isAct = Number(it.id) === Number(activeId);
+            const actsHtml = hasActs
+              ? `<span class="ed-tree-tpl-acts">
+                   ${onRenameItem ? `<button type="button" class="ed-tree-act-btn" data-ed-rename="${it.id}" title="重命名模板">✎</button>` : ""}
+                   ${onDeleteItem ? `<button type="button" class="ed-tree-act-btn danger" data-ed-delete="${it.id}" title="删除模板">✕</button>` : ""}
+                 </span>`
+              : "";
+            return `
+              <div class="ed-tree-tpl${isAct ? " active" : ""}" data-ed-tpl-id="${it.id}" title="${esc(it.name)} (${esc(it.code || "")})">
+                <span class="ed-tree-tpl-dot"></span>
+                <span class="ed-tree-tpl-name">${esc(it.name)}</span>
+                ${actsHtml}
+              </div>`;
+          })
+          .join("")
+      : `<div class="ed-tree-empty">${esc(emptyText)}</div>`;
+
+    treeEl.innerHTML = `
+      <div class="ed-tree-scene" data-ed-scene-toggle="1" title="${esc(curSceneObj.description || curSceneObj.name)}">
+        <span class="ed-tree-caret">▾</span>
+        <span>${iconOf(curSceneObj)}</span>
+        <span class="ed-tree-scene-name">${esc(curSceneObj.name)}</span>
+        <span class="ed-tree-cnt">${scItems.length}</span>
+        ${onCreateItem ? `<button type="button" class="ed-tree-add-btn" data-ed-create="1" title="在「${esc(curSceneObj.name)}」下新建模板">+</button>` : ""}
+      </div>
+      <div class="ed-tree-children">${rowsHtml}</div>
+    `;
+
+    const toggleRow = treeEl.querySelector("[data-ed-scene-toggle]");
+    const childrenBox = treeEl.querySelector(".ed-tree-children");
+    const caret = treeEl.querySelector(".ed-tree-caret");
+    toggleRow?.addEventListener("click", (e) => {
+      if (e.target.closest("[data-ed-create]")) return;
+      const collapsed = childrenBox?.classList.toggle("collapsed");
+      if (caret) caret.textContent = collapsed ? "▸" : "▾";
+    });
+    treeEl.querySelector("[data-ed-create]")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onCreateItem?.(curCode);
+    });
+    treeEl.querySelectorAll("[data-ed-tpl-id]").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        if (e.target.closest("[data-ed-rename]") || e.target.closest("[data-ed-delete]")) return;
+        const id = Number(row.dataset.edTplId);
+        if (id) onSelectItem?.(id);
+      });
+    });
+    treeEl.querySelectorAll("[data-ed-rename]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const found = scItems.find((x) => Number(x.id) === Number(btn.dataset.edRename));
+        if (found) onRenameItem?.(found);
+      });
+    });
+    treeEl.querySelectorAll("[data-ed-delete]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const found = scItems.find((x) => Number(x.id) === Number(btn.dataset.edDelete));
+        if (found) onDeleteItem?.(found);
+      });
+    });
+  }
+}
+
+/**
+ * 解析动态变量表达式（支持 #{ds.field}、#{ds.agg(field)}、#{first(ds.field)}、系统宏与 =RMBUPPER(...)）
+ */
+export function parseBindExpr(rawExpr) {
+  const raw = String(rawExpr || "").trim();
+  const sysKeys = new Set(["#{_today}", "#{_now}", "#{_year}", "#{_month}"]);
+  if (sysKeys.has(raw)) {
+    return { kind: "sys", sysKey: raw, dsCode: "", mode: "list", field: "", rmbUpper: false, raw };
+  }
+  let inner = raw;
+  let rmbUpper = false;
+  const rmbM = /^=RMBUPPER\(\s*(#\{[^}]+\})\s*\)$/i.exec(raw);
+  if (rmbM) {
+    rmbUpper = true;
+    inner = rmbM[1].trim();
+  }
+  let m = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.(list|group|across|first|sum|avg|max|min|count)\(\s*([a-zA-Z0-9_]*)\s*\)\s*\}$/.exec(inner);
+  if (m) {
+    return { kind: "dataset", dsCode: m[1], mode: m[2].toLowerCase(), field: m[3] || "", rmbUpper, sysKey: "", raw };
+  }
+  m = /^#\{\s*(first|sum|avg|max|min|count)\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*\}$/.exec(inner);
+  if (m) {
+    return { kind: "dataset", dsCode: m[2], mode: m[1].toLowerCase(), field: m[3], rmbUpper, sysKey: "", raw };
+  }
+  m = /^#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)(?:\|[^}]+)?\s*\}$/.exec(inner);
+  if (m) {
+    return { kind: "dataset", dsCode: m[1], mode: "list", field: m[2], rmbUpper, sysKey: "", raw };
+  }
+  return { kind: "custom", dsCode: "", mode: "list", field: "", rmbUpper: false, sysKey: "", raw };
+}
+
+/**
+ * 构建按当前业务场景分组的数据集下拉选项 HTML
+ */
+export function buildDatasetSelectOptionsHtml(datasets = [], selectedCode = "", activeScene = "", allowEmpty = false) {
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const list = Array.isArray(datasets) ? datasets : [];
+  const optHtml = (d) =>
+    `<option value="${esc(d.code)}" ${d.code === selectedCode ? "selected" : ""}>${esc(d.name || d.code)} (${esc(d.code)})</option>`;
+  const emptyOpt = allowEmpty ? `<option value="" ${!selectedCode ? "selected" : ""}>— 请选择数据集 —</option>` : "";
+  if (!activeScene) {
+    return emptyOpt + list.map(optHtml).join("");
+  }
+  const curList = list.filter((d) => (d.scene_code || "general") === activeScene);
+  const othList = list.filter((d) => (d.scene_code || "general") !== activeScene);
+  if (!curList.length || !othList.length) {
+    return emptyOpt + list.map(optHtml).join("");
+  }
+  return (
+    emptyOpt +
+    `<optgroup label="当前场景数据集">${curList.map(optHtml).join("")}</optgroup>` +
+    `<optgroup label="其他场景数据集">${othList.map(optHtml).join("")}</optgroup>`
+  );
+}
+
+/**
+ * 构建带中文语义标签的数据集字段下拉选项 HTML
+ */
+export function buildFieldSelectOptionsHtml(ds, selectedField = "", allowEmpty = false, emptyLabel = "— 不启用 —") {
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const fields = Array.isArray(ds?.fields) ? ds.fields : [];
+  const meta = ds?.field_meta || {};
+  const parts = [];
+  if (allowEmpty) {
+    parts.push(`<option value="" ${!selectedField ? "selected" : ""}>${esc(emptyLabel)}</option>`);
+  }
+  fields.forEach((f) => {
+    const lbl = meta[f]?.label && String(meta[f].label).trim();
+    const text = lbl && lbl !== f ? `${lbl} (${f})` : f;
+    parts.push(`<option value="${esc(f)}" ${f === selectedField ? "selected" : ""}>${esc(text)}</option>`);
+  });
+  if (selectedField && !fields.includes(selectedField)) {
+    parts.push(`<option value="${esc(selectedField)}" selected>${esc(selectedField)} [缺失]</option>`);
+  }
+  return parts.join("");
+}
+
+/**
+ * 表单 / 文档通用「选择题式数据源绑定编辑器」弹窗
+ */
+export function openExprBindModal({
+  openModal,
+  closeModal,
+  title = "修改数据源绑定",
+  rawExpr = "",
+  datasets = [],
+  activeScene = "",
+  modes = [],
+  allowSysMacro = false,
+  allowRmbUpper = false,
+  onSwitchTextEdit = null,
+  onApply = null,
+}) {
+  if (!openModal) return;
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const parsed = parseBindExpr(rawExpr);
+  const dsList = Array.isArray(datasets) ? datasets : [];
+  const defModeList = modes.length
+    ? modes
+    : [
+        { value: "list", label: "明细字段" },
+        { value: "first", label: "单值首行 (first)" },
+        { value: "sum", label: "求和 (sum)" },
+        { value: "avg", label: "均值 (avg)" },
+      ];
+  const initKind =
+    parsed.kind === "sys" && allowSysMacro
+      ? "sys"
+      : parsed.kind === "custom"
+      ? "custom"
+      : "dataset";
+  const initDs =
+    dsList.find((d) => d.code === parsed.dsCode) ||
+    dsList.find((d) => activeScene && (d.scene_code || "general") === activeScene) ||
+    dsList[0] ||
+    null;
+  const initDsCode = parsed.dsCode || initDs?.code || "";
+  const initField = parsed.field || initDs?.fields?.[0] || "";
+  const initMode = defModeList.some((m) => m.value === parsed.mode) ? parsed.mode : defModeList[0].value;
+
+  const bodyHtml = `
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+        <label>绑定类型</label>
+        <select class="ctrl-select" id="mdlBindKind">
+          <option value="dataset" ${initKind === "dataset" ? "selected" : ""}>数据集字段</option>
+          ${allowSysMacro ? `<option value="sys" ${initKind === "sys" ? "selected" : ""}>系统日期时间</option>` : ""}
+          <option value="custom" ${initKind === "custom" ? "selected" : ""}>自定义表达式</option>
+        </select>
+      </div>
+      <div id="mdlBindDsArea" class="prop-grid" style="grid-template-columns:86px 1fr;${initKind === "dataset" ? "" : "display:none;"}">
+        <label>数据集</label>
+        <select class="ctrl-select" id="mdlBindDs">${buildDatasetSelectOptionsHtml(dsList, initDsCode, activeScene, !dsList.length)}</select>
+        <label>数据字段</label>
+        <select class="ctrl-select" id="mdlBindField">${buildFieldSelectOptionsHtml(initDs, initField, false)}</select>
+        <label>绑定方式</label>
+        <select class="ctrl-select" id="mdlBindMode">
+          ${defModeList.map((m) => `<option value="${esc(m.value)}" ${m.value === initMode ? "selected" : ""}>${esc(m.label)}</option>`).join("")}
+        </select>
+        ${
+          allowRmbUpper
+            ? `<label>人民币大写</label>
+               <select class="ctrl-select" id="mdlBindRmb">
+                 <option value="0" ${!parsed.rmbUpper ? "selected" : ""}>否</option>
+                 <option value="1" ${parsed.rmbUpper ? "selected" : ""}>是 (=RMBUPPER)</option>
+               </select>`
+            : ""
+        }
+      </div>
+      ${
+        allowSysMacro
+          ? `<div id="mdlBindSysArea" class="prop-grid" style="grid-template-columns:86px 1fr;${initKind === "sys" ? "" : "display:none;"}">
+               <label>系统变量</label>
+               <select class="ctrl-select" id="mdlBindSys">
+                 <option value="#{_today}" ${parsed.sysKey === "#{_today}" ? "selected" : ""}>今日日期 (#{_today})</option>
+                 <option value="#{_now}" ${parsed.sysKey === "#{_now}" ? "selected" : ""}>当前时间 (#{_now})</option>
+                 <option value="#{_year}" ${parsed.sysKey === "#{_year}" ? "selected" : ""}>当前年份 (#{_year})</option>
+                 <option value="#{_month}" ${parsed.sysKey === "#{_month}" ? "selected" : ""}>当前月份 (#{_month})</option>
+               </select>
+             </div>`
+          : ""
+      }
+      <div id="mdlBindCustomArea" class="prop-grid" style="grid-template-columns:86px 1fr;${initKind === "custom" ? "" : "display:none;"}">
+        <label>表达式</label>
+        <input class="ctrl-input mono" id="mdlBindCustomInp" value="${esc(rawExpr)}" />
+      </div>
+      <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+        <label>合成预览</label>
+        <div class="ds-bind-preview" id="exprBindPreview"></div>
+      </div>
+    </div>
+  `;
+
+  const footHtml = `
+    <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px;">
+      <div>${onSwitchTextEdit ? `<button type="button" class="btn" id="mdlExprSwitchText">普通文本编辑</button>` : ""}</div>
+      <div style="display:flex;gap:6px;">
+        <button type="button" class="btn" id="mdlExprCancel">取消</button>
+        <button type="button" class="btn btn-primary" id="mdlExprOk">应用</button>
+      </div>
+    </div>
+  `;
+
+  openModal(title, bodyHtml, footHtml);
+
+  const kindEl = document.getElementById("mdlBindKind");
+  const dsArea = document.getElementById("mdlBindDsArea");
+  const sysArea = document.getElementById("mdlBindSysArea");
+  const customArea = document.getElementById("mdlBindCustomArea");
+  const dsEl = document.getElementById("mdlBindDs");
+  const fieldEl = document.getElementById("mdlBindField");
+  const modeEl = document.getElementById("mdlBindMode");
+  const rmbEl = document.getElementById("mdlBindRmb");
+  const sysEl = document.getElementById("mdlBindSys");
+  const customInp = document.getElementById("mdlBindCustomInp");
+  const previewEl = document.getElementById("exprBindPreview");
+
+  const compose = () => {
+    const k = kindEl?.value || "dataset";
+    if (k === "sys") return sysEl?.value || "#{_today}";
+    if (k === "custom") return String(customInp?.value || "").trim();
+    const d = dsEl?.value || "";
+    const f = fieldEl?.value || "";
+    const m = modeEl?.value || "list";
+    if (!d) return "";
+    let expr = m === "list" ? `#{${d}.${f}}` : `#{${d}.${m}(${f})}`;
+    if (allowRmbUpper && rmbEl?.value === "1") {
+      expr = `=RMBUPPER(${expr})`;
+    }
+    return expr;
+  };
+
+  const syncPreview = () => {
+    const k = kindEl?.value || "dataset";
+    if (dsArea) dsArea.style.display = k === "dataset" ? "" : "none";
+    if (sysArea) sysArea.style.display = k === "sys" ? "" : "none";
+    if (customArea) customArea.style.display = k === "custom" ? "" : "none";
+    if (previewEl) previewEl.textContent = compose() || "—";
+  };
+
+  dsEl?.addEventListener("change", () => {
+    const dsObj = dsList.find((d) => d.code === dsEl.value);
+    const curF = fieldEl?.value || "";
+    const nextF = dsObj?.fields?.includes(curF) ? curF : dsObj?.fields?.[0] || "";
+    if (fieldEl) fieldEl.innerHTML = buildFieldSelectOptionsHtml(dsObj, nextF, false);
+    syncPreview();
+  });
+  [kindEl, fieldEl, modeEl, rmbEl, sysEl].forEach((el) => el?.addEventListener("change", syncPreview));
+  customInp?.addEventListener("input", syncPreview);
+  syncPreview();
+
+  document.getElementById("mdlExprSwitchText")?.addEventListener("click", () => {
+    closeModal?.();
+    onSwitchTextEdit?.();
+  });
+  document.getElementById("mdlExprCancel")?.addEventListener("click", () => closeModal?.());
+  document.getElementById("mdlExprOk")?.addEventListener("click", () => {
+    const nextVal = compose();
+    if (!nextVal) {
+      showToast("请先选择有效的数据集与字段", "err");
+      return;
+    }
+    closeModal?.();
+    onApply?.(nextVal);
+  });
+}
+
+/**
+ * 三端通用「数据源探活与绑定合规检查」引擎与告警弹窗
+ */
+export async function runBindingDiagnosticsAndShow({
+  openModal,
+  closeModal,
+  title = "数据源与绑定健康检查",
+  usedDatasetCodes = [],
+  datasets = [],
+  activeScene = "",
+  issues = [],
+  datasetLocateMap = {},
+  onLocate = null,
+}) {
+  if (!openModal) return;
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const dsMap = new Map((datasets || []).map((d) => [d.code, d]));
+  const uniqCodes = [...new Set((usedDatasetCodes || []).filter(Boolean))];
+  const allIssues = [...(issues || [])];
+  const probeRows = [];
+
+  await Promise.all(
+    uniqCodes.map(async (code) => {
+      const ds = dsMap.get(code);
+      const dsLoc = datasetLocateMap?.[code] || null;
+      if (!ds) {
+        probeRows.push({ code, name: "（未注册）", status: "err", label: "不存在", rows: "—", fields: "—" });
+        return;
+      }
+      if (activeScene && activeScene !== "general" && ds.scene_code && ds.scene_code !== "general" && ds.scene_code !== activeScene) {
+        allIssues.push({
+          level: "warn",
+          location: `数据集 · ${ds.name}`,
+          category: "跨场景引用",
+          message: `数据集「${ds.name} (${code})」归属于场景「${ds.scene_code}」，与当前模板场景不一致，请确认口径。`,
+          locate: dsLoc,
+        });
+      }
+      try {
+        const res = await api.queryDatasetByCode(code, {});
+        const rCnt = Array.isArray(res?.rows) ? res.rows.length : 0;
+        const fCnt = Array.isArray(res?.fields) ? res.fields.length : (ds.fields || []).length;
+        if (rCnt === 0) {
+          probeRows.push({ code, name: ds.name || code, status: "warn", label: "空记录 (0行)", rows: 0, fields: fCnt });
+          allIssues.push({
+            level: "warn",
+            location: `数据集 · ${ds.name || code}`,
+            category: "数据源空记录",
+            message: `数据集「${ds.name || code}」查询正常但返回 0 行数据，预览或导出将显示为空。`,
+            locate: dsLoc,
+          });
+        } else {
+          probeRows.push({ code, name: ds.name || code, status: "ok", label: "正常", rows: rCnt, fields: fCnt });
+        }
+      } catch (err) {
+        const msg = err?.message || String(err || "查询失败");
+        probeRows.push({ code, name: ds.name || code, status: "err", label: "查询异常", rows: "—", fields: (ds.fields || []).length });
+        allIssues.push({
+          level: "error",
+          location: `数据集 · ${ds.name || code}`,
+          category: "数据源查询异常",
+          message: `实时探活失败：${msg}`,
+          locate: dsLoc,
+        });
+      }
+    })
+  );
+
+  // 错误排在警告之前
+  allIssues.sort((a, b) => (a.level === "error" ? 0 : 1) - (b.level === "error" ? 0 : 1));
+  const errCnt = allIssues.filter((x) => x.level === "error").length;
+  const warnCnt = allIssues.filter((x) => x.level !== "error").length;
+
+  const probeHtml = probeRows.length
+    ? `<div class="hc-sec-title">引用数据集实时探活（${probeRows.length}）</div>
+       <div class="hc-table-wrap">
+         <table class="hc-table">
+           <thead><tr><th>数据集名称</th><th>编码</th><th>探活状态</th><th>返回行数</th><th>字段数</th></tr></thead>
+           <tbody>
+             ${probeRows
+               .map(
+                 (r) => `<tr>
+                   <td>${esc(r.name)}</td>
+                   <td class="mono">${esc(r.code)}</td>
+                   <td><span class="${r.status === "ok" ? "hc-lvl-ok" : r.status === "warn" ? "hc-lvl-warn" : "hc-lvl-err"}">${esc(r.label)}</span></td>
+                   <td class="mono">${esc(r.rows)}</td>
+                   <td class="mono">${esc(r.fields)}</td>
+                 </tr>`
+               )
+               .join("")}
+           </tbody>
+         </table>
+       </div>`
+    : `<div class="hc-sec-title">引用数据集实时探活（0）</div><div style="font-size:12px;color:var(--text-tertiary);padding:4px 0;">当前模板尚未绑定任何动态数据集。</div>`;
+
+  const issueHtml = allIssues.length
+    ? `<div class="hc-sec-title">问题与告警列表（${allIssues.length} · 双击告警行可自动定位）</div>
+       <div class="hc-table-wrap">
+         <table class="hc-table">
+           <thead><tr><th style="width:56px;">级别</th><th style="width:140px;">位置</th><th style="width:130px;">问题类型</th><th>详情与修复建议</th><th style="width:58px;">操作</th></tr></thead>
+           <tbody>
+             ${allIssues
+               .map(
+                 (it, idx) => `<tr${it.locate && onLocate ? ` data-hc-row="${idx}" title="双击自动定位到对应控件定义"` : ""}>
+                   <td><span class="${it.level === "error" ? "hc-lvl-err" : "hc-lvl-warn"}">${it.level === "error" ? "错误" : "警告"}</span></td>
+                   <td class="mono">${esc(it.location || "—")}</td>
+                   <td><strong>${esc(it.category || "绑定检查")}</strong></td>
+                   <td>${esc(it.message || "")}</td>
+                   <td>${it.locate && onLocate ? `<button type="button" class="btn btn-xs" data-hc-loc="${idx}">定位</button>` : "—"}</td>
+                 </tr>`
+               )
+               .join("")}
+           </tbody>
+         </table>
+       </div>`
+    : `<div class="hc-ok-banner" style="margin-top:8px;">✓ 全部数据源有效且绑定结构合规，未发现单值/列表混用或字段异常。</div>`;
+
+  const bodyHtml = `
+    <div class="hc-summary-bar">
+      <span>引用数据集：<strong class="mono">${uniqCodes.length}</strong></span>
+      <span>错误：<strong class="mono" style="color:${errCnt ? "#DC2626" : "#059669"};">${errCnt}</strong></span>
+      <span>警告：<strong class="mono" style="color:${warnCnt ? "#D97706" : "#059669"};">${warnCnt}</strong></span>
+    </div>
+    ${probeHtml}
+    ${issueHtml}
+  `;
+
+  openModal(title, bodyHtml, `<button type="button" class="btn btn-primary" id="mdlHcClose">关闭</button>`, { wide: true });
+  document.getElementById("mdlHcClose")?.addEventListener("click", () => closeModal?.());
+  const triggerLocate = (idx) => {
+    const target = allIssues[idx];
+    if (!target || !target.locate) return;
+    closeModal?.();
+    onLocate?.(target);
+  };
+  document.querySelectorAll("[data-hc-loc]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      triggerLocate(Number(btn.dataset.hcLoc));
+    });
+  });
+  document.querySelectorAll("tr[data-hc-row]").forEach((tr) => {
+    tr.addEventListener("dblclick", () => triggerLocate(Number(tr.dataset.hcRow)));
+  });
+}

@@ -242,16 +242,23 @@
       <section class="view-panel" id="view-sheetDesigner">
         <div class="designer-shell" id="rptDesignerShell">
           <div class="panel rpt-left-panel" id="rptLeftPanel">
+            <div class="ed-scene-bar">
+              <select class="ctrl-select ed-scene-select" id="rptSceneSelect" title="选择业务场景"></select>
+            </div>
             <div class="panel-head" style="gap:4px;">
               <div class="seg-group" id="rptLeftTabGroup" style="flex:1;">
                 <button type="button" class="seg-btn active" data-rpt-ltab="fields" style="flex:1;" data-i18n="rpt.datasets">字段</button>
-                <button type="button" class="seg-btn" data-rpt-ltab="widgets" style="flex:1;" data-i18n="bi.palette">组件库 (22)</button>
+                <button type="button" class="seg-btn" data-rpt-ltab="widgets" style="flex:1;" data-i18n="bi.palette">组件(22)</button>
+                <button type="button" class="seg-btn" data-rpt-ltab="templates" style="flex:1;">模板</button>
               </div>
               <button type="button" class="btn btn-xs" id="btnRptRefreshDs" title="刷新数据集">↻</button>
             </div>
             <div class="side-scroll" id="rptDatasetTree"></div>
             <div class="side-scroll" id="rptLeftWidgetsPane" style="display:none;">
               <div class="palette-grid" id="rptWidgetPaletteGrid"></div>
+            </div>
+            <div class="side-scroll" id="rptLeftTemplatesPane" style="display:none;">
+              <div class="ed-tpl-tree" id="rptTemplateTree"></div>
             </div>
           </div>
 
@@ -281,16 +288,12 @@
                 </div>
 
                 <div class="doc-rib-right">
-                  <select class="ctrl-select" id="rptSelector" style="width:124px;height:22px;flex-shrink:0;"></select>
-                  <input class="ctrl-input" id="rptNameInput" style="width:104px;height:22px;flex-shrink:0;" />
-                  <button type="button" class="btn btn-xs" id="btnRptNew" data-i18n="act.newTpl">+ 新建</button>
-                  <button type="button" class="btn btn-xs btn-ghost" id="btnRptDelete" style="color:var(--danger);" data-i18n="act.delTpl">删除</button>
-                  <span class="rib-mini-sep"></span>
                   <button type="button" class="rib-icon-btn" id="btnRptFindToggle" title="查找替换 (Ctrl+F)">
                     <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
                   </button>
                   <button type="button" class="btn btn-xs" id="btnRptViTheme" title="一键套用企业 VI 配色包">VI 配色</button>
                   <button type="button" class="btn btn-xs" id="btnRptSplitPreview" title="左右分屏实时预览">分屏预览</button>
+                  <button type="button" class="btn btn-xs" id="btnRptCheck" title="检查本表单数据源有效性与绑定合规性">✓ 检查</button>
                   <button type="button" class="btn btn-xs" id="btnRptPreview" data-i18n="act.preview">预览</button>
                   <button type="button" class="btn btn-xs btn-primary" id="btnRptSave" data-i18n="act.save">保存</button>
                   <button type="button" class="rib-icon-btn rib-collapse-btn" id="btnRptRibCollapse" title="折叠 / 展开功能区（双击页签亦可）">
@@ -866,10 +869,14 @@
       <section class="view-panel" id="view-screenDesigner">
         <div class="designer-shell" id="screenDesignerShell">
           <div class="panel">
+            <div class="ed-scene-bar">
+              <select class="ctrl-select ed-scene-select" id="biSceneSelect" title="选择业务场景"></select>
+            </div>
             <div class="panel-head">
               <div class="seg-group" id="biLeftTabGroup" style="width:100%;">
-                <button type="button" class="seg-btn active" data-bi-ltab="comp" style="flex:1;" data-i18n="bi.palette">组件库 (22)</button>
-                <button type="button" class="seg-btn" data-bi-ltab="fields" style="flex:1;">数据字段</button>
+                <button type="button" class="seg-btn active" data-bi-ltab="comp" style="flex:1;" data-i18n="bi.palette">组件(22)</button>
+                <button type="button" class="seg-btn" data-bi-ltab="fields" style="flex:1;">字段</button>
+                <button type="button" class="seg-btn" data-bi-ltab="templates" style="flex:1;">模板</button>
               </div>
             </div>
             <div class="side-scroll" id="biLeftCompPane">
@@ -893,15 +900,15 @@
             <div class="side-scroll" id="biLeftFieldsPane" style="display:none;">
               <div id="biDatasetTree"></div>
             </div>
+            <div class="side-scroll" id="biLeftTemplatesPane" style="display:none;">
+              <div class="ed-tpl-tree" id="biTemplateTree"></div>
+            </div>
           </div>
 
           <div class="panel">
             <div class="panel-head">
               <div class="toolbar-inline" style="flex:1;min-width:0;">
-                <select class="ctrl-select" id="biSelector" style="width: 160px;"></select>
-                <input class="ctrl-input" id="biNameInput" style="width: 135px;" />
-                <button class="btn btn-xs" id="btnBiNew" data-i18n="act.newTpl">+ 新建</button>
-                <button class="btn btn-xs btn-ghost" id="btnBiDelete" style="color:var(--danger);" data-i18n="act.delTpl">删除</button>
+                <span class="badge badge-accent" style="font-size:11px;">BI</span>
               </div>
               <div class="toolbar-inline">
                 <input type="file" id="biLoadJsonInput" accept=".json" style="display:none;" />
@@ -909,6 +916,7 @@
                 <button class="btn btn-xs" id="btnBiExportCfg" data-i18n="act.saveJson" title="导出大屏模板为 JSON 文件">导出模板</button>
                 <button class="btn btn-xs" id="btnBiVersions" data-i18n="act.versions">版本</button>
                 <button class="btn btn-xs" id="btnBiShare" data-i18n="act.share">分享</button>
+                <button class="btn btn-xs" id="btnBiCheck" title="检查本大屏数据源有效性与组件绑定合规性">✓ 检查</button>
                 <button class="btn btn-xs" id="btnBiPreview" data-i18n="act.preview">预览</button>
                 <button class="btn btn-xs btn-primary" id="btnBiSave" data-i18n="act.save">保存</button>
               </div>
@@ -973,12 +981,16 @@
       <section class="view-panel" id="view-docDesigner">
         <div class="designer-shell" id="docDesignerShell">
           <div class="panel doc-left-panel" id="docLeftPanel">
+            <div class="ed-scene-bar">
+              <select class="ctrl-select ed-scene-select" id="docSceneSelect" title="选择业务场景"></select>
+            </div>
             <div class="panel-head">
               <div class="seg-group" id="docLeftTabGroup" style="width:100%;">
                 <button class="seg-btn active" data-doc-ltab="blocks" style="flex:1;" data-i18n="doc.tabBlocks">文档块</button>
                 <button class="seg-btn" data-doc-ltab="fields" style="flex:1;" data-i18n="doc.tabFields">字段</button>
                 <button class="seg-btn" data-doc-ltab="outline" style="flex:1;">大纲</button>
                 <button class="seg-btn" data-doc-ltab="comments" style="flex:1;">批注</button>
+                <button class="seg-btn" data-doc-ltab="templates" style="flex:1;">模板</button>
               </div>
             </div>
             <div class="side-scroll" id="docLeftBlocksPane">
@@ -994,6 +1006,9 @@
             </div>
             <div class="side-scroll" id="docLeftCommentsPane" style="display:none;">
               <div class="doc-comments-list" id="docCommentsList"></div>
+            </div>
+            <div class="side-scroll" id="docLeftTemplatesPane" style="display:none;">
+              <div class="ed-tpl-tree" id="docTemplateTree"></div>
             </div>
           </div>
 
@@ -1026,11 +1041,6 @@
                 </div>
 
                 <div class="doc-rib-right">
-                  <select class="ctrl-select" id="docSelector" style="width:96px;height:22px;flex-shrink:0;"></select>
-                  <input class="ctrl-input" id="docNameInput" style="width:78px;height:22px;flex-shrink:0;" />
-                  <button type="button" class="btn btn-xs" id="btnDocNew" data-i18n="act.newTpl">+ 新建</button>
-                  <button type="button" class="btn btn-xs btn-ghost" id="btnDocDelete" style="color:var(--danger);" data-i18n="act.delTpl">删除</button>
-                  <span class="rib-mini-sep"></span>
                   <div class="rpt-view-switch" style="margin-left:0;padding-left:0;border-left:none;" title="切换文档变量显示模式">
                     <div class="seg-group" id="docDispModeSeg">
                       <button type="button" class="seg-btn active" data-doc-disp="semantic" title="显示中文语义变量胶囊">语义</button>
@@ -1052,6 +1062,7 @@
                     <option value="html">HTML</option>
                   </select>
                   <button type="button" class="btn btn-xs" id="btnDocSplitPreview" title="左右分屏实时预览">分屏预览</button>
+                  <button type="button" class="btn btn-xs" id="btnDocCheck" title="检查本文档数据源有效性与变量/图表/表格绑定合规性">✓ 检查</button>
                   <button type="button" class="btn btn-xs" id="btnDocPreview" data-i18n="act.preview">预览</button>
                   <button type="button" class="btn btn-xs btn-primary" id="btnDocSave" data-i18n="act.save">保存</button>
                   <button type="button" class="rib-icon-btn rib-collapse-btn" id="btnDocRibCollapse" title="折叠 / 展开功能区（双击页签亦可）">
@@ -1653,6 +1664,9 @@
       <section class="view-panel" id="view-dataCenter">
         <div class="data-center-grid">
           <div class="panel">
+            <div class="ed-scene-bar">
+              <select class="ctrl-select ed-scene-select" id="dcSceneSelect" title="选择业务场景"></select>
+            </div>
             <div class="panel-head">
               <div class="seg-group" id="dcTabGroup">
                 <button class="seg-btn active" data-dc-tab="datasets" data-i18n="dc.datasets">数据集</button>

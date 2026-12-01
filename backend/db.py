@@ -327,6 +327,7 @@ def init_meta_db() -> None:
             _ensure_column(conn, _soft_tbl, "deleted_at", "TEXT NOT NULL DEFAULT ''")
             _ensure_column(conn, _soft_tbl, "is_favorite", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, _soft_tbl, "scene_code", "TEXT NOT NULL DEFAULT 'general'")
+        _ensure_column(conn, "datasets", "scene_code", "TEXT NOT NULL DEFAULT 'general'")
 
 
 def init_sample_business_db() -> None:

@@ -5,7 +5,7 @@
  * - 数据字典（静态键值字典 + SQL 动态字典，供查询条件与报表字段翻译）
  */
 
-import { api, showToast } from "./api.js";
+import { api, showToast, renderEditorSceneControls } from "./api.js";
 import { t } from "./i18n.js";
 
 const FALLBACK_SOURCE_TYPES = [
@@ -128,6 +128,7 @@ export class DataCenterUI {
         datasource_id: sources[0] ? sources[0].id : null,
         name: "新查询数据集",
         code: `ds_${Date.now().toString(36).slice(-4)}`,
+        scene_code: this.ctx.getActiveScene?.() || "general",
         type: "sql",
         query_text: "SELECT * FROM sales_orders LIMIT 20",
         params: [],
@@ -145,13 +146,36 @@ export class DataCenterUI {
 
   renderList() {
     const box = document.getElementById("dcListContainer");
+    const allDatasets = this.ctx.getDatasets() || [];
+    const activeScene = this.ctx.getActiveScene?.() || "general";
+    renderEditorSceneControls({
+      sceneSelectEl: document.getElementById("dcSceneSelect"),
+      treeEl: null,
+      scenes: this.ctx.getScenes?.() || [],
+      activeScene,
+      items: allDatasets,
+      onSceneChange: (nextCode) => {
+        this.ctx.setActiveScene?.(nextCode);
+        if (this.tab === "datasets") {
+          this.selectedId = null;
+          this.draft = null;
+          this.previewResult = null;
+        }
+        this.render();
+      },
+    });
+
     const items =
       this.tab === "sources"
         ? this.ctx.getSources()
         : this.tab === "dicts"
         ? this.ctx.getDictionaries()
-        : this.ctx.getDatasets();
+        : allDatasets.filter((d) => (d.scene_code || "general") === activeScene);
 
+    if (this.tab === "datasets" && this.draft && this.draft.id && !items.some((x) => x.id === this.draft.id)) {
+      this.draft = null;
+      this.selectedId = null;
+    }
     if (!this.draft && !this.selectedId && items.length) {
       this.selectItem(items[0]);
     }
@@ -1473,7 +1497,9 @@ export class DataCenterUI {
       syncComputedFromDom();
       try {
         const payload = {
-          datasource_id: d.datasource_id, name: d.name, code: d.code, type: d.type, query_text: d.query_text,
+          datasource_id: d.datasource_id, name: d.name, code: d.code,
+          scene_code: d.scene_code || this.ctx.getActiveScene?.() || "general",
+          type: d.type, query_text: d.query_text,
           params: d.params || [], fields: d.fields || [], config: cfg, realtime: d.realtime,
           field_meta: d.field_meta || {}, model_spec: d.model_spec || {},
         };

@@ -749,10 +749,93 @@ async function openExportTemplateModal({ payload, defaultFilename = "template.js
 
 const previewUI = new PreviewUI({ onShare: openShareModal, openModal, closeModal });
 
+const syncGlobalActiveScene = (code) => {
+  if (!code || code === state.activeScene) return;
+  state.activeScene = code;
+  state.wsCatFilter = "";
+  try { localStorage.setItem("report_active_scene", code); } catch { /* ignore */ }
+  renderSceneSidebar();
+  renderWorkspaceTable();
+};
+
+function openRenameTemplateModal(kind, item, onRenamed) {
+  if (!item) return;
+  const escV = String(item.name || "").replace(/"/g, "&quot;");
+  openModal(
+    "重命名模板",
+    `<div class="prop-grid" style="grid-template-columns:72px 1fr;">
+       <label>新名称</label><input class="ctrl-input" id="rnTplName" value="${escV}" />
+     </div>`,
+    `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
+     <button class="btn btn-primary" id="mdlRnOk">${t("act.confirm")}</button>`
+  );
+  const inp = document.getElementById("rnTplName");
+  inp?.focus();
+  inp?.select();
+  document.getElementById("mdlCancel").addEventListener("click", closeModal);
+  document.getElementById("mdlRnOk").addEventListener("click", async () => {
+    const newName = (inp?.value || "").trim();
+    if (!newName) { showToast("请输入模板名称", "warn"); return; }
+    try {
+      const payload = {
+        name: newName,
+        code: item.code,
+        category: item.category || "",
+        scene_code: item.scene_code || state.activeScene || "general",
+        description: item.description || "",
+        config: item.config || {},
+      };
+      if (kind === "report") {
+        const full = await api.getReport(item.id);
+        await api.updateReport(item.id, { ...payload, config: full.config || {} });
+      } else if (kind === "dashboard") {
+        const full = await api.getDashboard(item.id);
+        await api.updateDashboard(item.id, { ...payload, config: full.config || {} });
+      } else {
+        const full = await api.getDocument(item.id);
+        await api.updateDocument(item.id, { ...payload, config: full.config || {} });
+      }
+      closeModal();
+      await loadAllMeta();
+      await onRenamed?.(newName);
+      showToast("已重命名", "ok");
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
+function deleteTemplateFromTree(kind, item, onDeleted) {
+  if (!item) return;
+  confirmDanger(t("modal.confirmDelete"), t("modal.deleteTarget", { name: item.name }), async () => {
+    try {
+      if (kind === "report") await api.deleteReport(item.id);
+      else if (kind === "dashboard") await api.deleteDashboard(item.id);
+      else await api.deleteDocument(item.id);
+      await loadAllMeta();
+      await onDeleted?.(item.id);
+      showToast(t("msg.deleted"), "ok");
+    } catch (err) { showToast(err.message, "danger"); }
+  });
+}
+
 const sheetDesigner = new SheetDesigner({
   getDatasets: () => state.datasets,
   getReports: () => state.reports,
   getDictionaries: () => state.dictionaries,
+  getScenes: () => state.scenes,
+  getActiveScene: () => state.activeScene,
+  setActiveScene: syncGlobalActiveScene,
+  onCreateTemplate: () => openCreateModal("report"),
+  onRenameTemplate: (it) => openRenameTemplateModal("report", it, async (nm) => {
+    if (sheetDesigner.report && sheetDesigner.report.id === it.id) {
+      sheetDesigner.report.name = nm;
+      sheetDesigner._captureSavedSnapshot?.();
+    }
+    sheetDesigner.renderSceneTemplateTree();
+  }),
+  onDeleteTemplate: (it) => deleteTemplateFromTree("report", it, async (delId) => {
+    if (sheetDesigner.report && sheetDesigner.report.id === delId) sheetDesigner.report = null;
+    await sheetDesigner.populateSelector();
+  }),
   refreshDatasets: async () => {
     state.datasets = await api.listDatasets();
     state.dictionaries = await api.listDictionaries();
@@ -789,6 +872,21 @@ const screenDesigner = new ScreenDesigner({
   getDashboards: () => state.dashboards,
   getReports: () => state.reports,
   getGeoMaps: () => state.geoMaps || [],
+  getScenes: () => state.scenes,
+  getActiveScene: () => state.activeScene,
+  setActiveScene: syncGlobalActiveScene,
+  onCreateTemplate: () => openCreateModal("dashboard"),
+  onRenameTemplate: (it) => openRenameTemplateModal("dashboard", it, async (nm) => {
+    if (screenDesigner.dashboard && screenDesigner.dashboard.id === it.id) {
+      screenDesigner.dashboard.name = nm;
+      screenDesigner._captureSavedSnapshot?.();
+    }
+    screenDesigner.renderSceneTemplateTree();
+  }),
+  onDeleteTemplate: (it) => deleteTemplateFromTree("dashboard", it, async (delId) => {
+    if (screenDesigner.dashboard && screenDesigner.dashboard.id === delId) screenDesigner.dashboard = null;
+    await screenDesigner.populateSelector();
+  }),
   confirmDanger,
   refreshDatasets: async () => { await loadAllMeta(); },
   onSaved: async () => {
@@ -818,6 +916,21 @@ const screenDesigner = new ScreenDesigner({
 });
 
 const docDesigner = new DocDesigner({
+  getScenes: () => state.scenes,
+  getActiveScene: () => state.activeScene,
+  setActiveScene: syncGlobalActiveScene,
+  onCreateTemplate: () => openCreateModal("document"),
+  onRenameTemplate: (it) => openRenameTemplateModal("document", it, async (nm) => {
+    if (docDesigner.currentDoc && docDesigner.currentDoc.id === it.id) {
+      docDesigner.currentDoc.name = nm;
+      docDesigner._captureSavedSnapshot?.();
+    }
+    await docDesigner.reloadLists?.();
+  }),
+  onDeleteTemplate: (it) => deleteTemplateFromTree("document", it, async (delId) => {
+    if (docDesigner.currentDoc && docDesigner.currentDoc.id === delId) docDesigner.currentDoc = null;
+    await docDesigner.init();
+  }),
   onSaved: async () => {
     if (docDesigner.currentDoc?.id) clearLocalDraft("document", docDesigner.currentDoc.id);
     await loadAllMeta();
@@ -852,6 +965,9 @@ const dataCenterUI = new DataCenterUI({
   getSources: () => state.datasources,
   getDatasets: () => state.datasets,
   getDictionaries: () => state.dictionaries,
+  getScenes: () => state.scenes,
+  getActiveScene: () => state.activeScene,
+  setActiveScene: syncGlobalActiveScene,
   refreshAll: async () => { await loadAllMeta(); },
   confirmDanger,
   openModal,
@@ -1417,11 +1533,11 @@ async function switchView(viewName) {
   if (viewName === "sheetDesigner") {
     sheetDesigner.init();
     if (!sheetDesigner.report) await sheetDesigner.populateSelector();
-    else sheetDesigner.renderDatasetTree();
+    else { sheetDesigner.renderDatasetTree(); sheetDesigner.renderSceneTemplateTree(); }
   } else if (viewName === "screenDesigner") {
     screenDesigner.init();
     if (!screenDesigner.dashboard) await screenDesigner.populateSelector();
-    else screenDesigner.renderAll();
+    else { screenDesigner.renderAll(); screenDesigner.renderSceneTemplateTree(); }
   } else if (viewName === "helpManual") {
     const iframe = document.getElementById("helpManualIframe");
     if (iframe && (!iframe.src || iframe.src === "about:blank")) {
@@ -1796,13 +1912,13 @@ function initDesignerPanelsAndViewport() {
     const RW_KEY = `report_${cfg.key}_rw`;
     const LH_KEY = `report_${cfg.key}_lh`;
     const RH_KEY = `report_${cfg.key}_rh`;
-    let leftW = Number(localStorage.getItem(LW_KEY)) || 236;
+    let leftW = Number(localStorage.getItem(LW_KEY)) || 276;
     let rightW = Number(localStorage.getItem(RW_KEY)) || 272;
     let hideL = localStorage.getItem(LH_KEY) === "1";
     let hideR = rightCol ? localStorage.getItem(RH_KEY) === "1" : true;
 
     const applyPanels = () => {
-      shell.style.setProperty("--ds-left-w", `${Math.max(156, Math.min(440, leftW))}px`);
+      shell.style.setProperty("--ds-left-w", `${Math.max(248, Math.min(440, leftW))}px`);
       shell.style.setProperty("--ds-right-w", `${Math.max(180, Math.min(460, rightW))}px`);
       shell.classList.toggle("hide-left", hideL);
       if (rightCol) shell.classList.toggle("hide-right", hideR);
@@ -1834,7 +1950,7 @@ function initDesignerPanelsAndViewport() {
     const bindResizeDrag = (resEl, side) => {
       resEl.addEventListener("dblclick", (e) => {
         e.stopPropagation();
-        if (side === "left") { leftW = 236; hideL = false; }
+        if (side === "left") { leftW = 276; hideL = false; }
         else { rightW = 272; hideR = false; }
         applyPanels();
       });

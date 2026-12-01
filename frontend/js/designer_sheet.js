@@ -5,7 +5,15 @@
  * - 列宽与行高双向拖拽、数据字典绑定、报表钻取、分组小计、条件预警与套打底图配置
  */
 
-import { api, showToast, openExternalResourceModal } from "./api.js";
+import {
+  api,
+  showToast,
+  openExternalResourceModal,
+  renderEditorSceneControls,
+  parseBindExpr,
+  openExprBindModal,
+  runBindingDiagnosticsAndShow,
+} from "./api.js";
 import { renderBiWidget, SHARED_BI_WIDGET_TYPES } from "./charts.js";
 import {
   TH_CLIP_BI_TAG,
@@ -134,11 +142,7 @@ export class SheetDesigner {
     if (this._bound) return;
     this._bound = true;
 
-    document.getElementById("rptSelector").addEventListener("change", async (e) => {
-      const id = Number(e.target.value);
-      if (id) await this.loadReport(id);
-    });
-    document.getElementById("rptNameInput").addEventListener("input", (e) => {
+    document.getElementById("rptNameInput")?.addEventListener("input", (e) => {
       if (this.report) this.report.name = e.target.value;
     });
     document.getElementById("btnRptRefreshDs").addEventListener("click", async () => {
@@ -146,6 +150,7 @@ export class SheetDesigner {
       this.renderDatasetTree();
     });
     document.getElementById("btnRptSave").addEventListener("click", () => this.save());
+    document.getElementById("btnRptCheck")?.addEventListener("click", () => this.runDataHealthCheck());
     document.getElementById("btnRptPreview").addEventListener("click", () => {
       if (this.report) this.ctx.onPreviewReport(this.report.id, this.report.config);
     });
@@ -198,7 +203,7 @@ export class SheetDesigner {
       if (wType) this.addEmbeddedChart(wType);
     });
 
-    // 表单左栏「字段 / 公用组件库 (20)」页签切换与公用组件库面板渲染
+    // 表单左栏「字段 / 组件(22) / 模板」三页签切换
     const rptLTabGrp = document.getElementById("rptLeftTabGroup");
     rptLTabGrp?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-rpt-ltab]");
@@ -207,12 +212,16 @@ export class SheetDesigner {
       rptLTabGrp.querySelectorAll("[data-rpt-ltab]").forEach((b) => b.classList.toggle("active", b === btn));
       const dsTree = document.getElementById("rptDatasetTree");
       const wPane = document.getElementById("rptLeftWidgetsPane");
+      const tPane = document.getElementById("rptLeftTemplatesPane");
       if (dsTree) dsTree.style.display = tab === "fields" ? "" : "none";
       if (wPane) wPane.style.display = tab === "widgets" ? "" : "none";
+      if (tPane) tPane.style.display = tab === "templates" ? "" : "none";
       if (tab === "widgets") {
         renderUniversalWidgetPalette(document.getElementById("rptWidgetPaletteGrid"), (wtype) => this.addEmbeddedChart(wtype), {
           itemClass: "palette-item",
         });
+      } else if (tab === "templates") {
+        this.renderSceneTemplateTree();
       }
     });
     renderUniversalWidgetPalette(document.getElementById("rptWidgetPaletteGrid"), (wtype) => this.addEmbeddedChart(wtype), {
@@ -798,13 +807,42 @@ export class SheetDesigner {
     });
   }
 
+  renderSceneTemplateTree() {
+    const reports = this.ctx.getReports() || [];
+    const scenes = this.ctx.getScenes?.() || [];
+    const activeScene = this.ctx.getActiveScene?.() || "general";
+    renderEditorSceneControls({
+      sceneSelectEl: document.getElementById("rptSceneSelect"),
+      treeEl: document.getElementById("rptTemplateTree"),
+      scenes,
+      activeScene,
+      items: reports,
+      activeId: this.report?.id ?? null,
+      emptyText: "当前场景暂无表单模板",
+      onSceneChange: (nextCode) => {
+        this.ctx.setActiveScene?.(nextCode);
+        this.renderSceneTemplateTree();
+      },
+      onSelectItem: async (id) => {
+        if (id && id !== this.report?.id) await this.loadReport(id);
+      },
+      onCreateItem: () => this.ctx.onCreateTemplate?.(),
+      onRenameItem: (it) => this.ctx.onRenameTemplate?.(it),
+      onDeleteItem: (it) => this.ctx.onDeleteTemplate?.(it),
+    });
+  }
+
   async populateSelector(selectedId = null) {
-    const reports = this.ctx.getReports();
-    const sel = document.getElementById("rptSelector");
-    sel.innerHTML = reports.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
-    const targetId = selectedId || (this.report && this.report.id) || (reports[0] && reports[0].id);
+    const reports = this.ctx.getReports() || [];
+    const activeScene = this.ctx.getActiveScene?.() || "general";
+    const sceneReports = reports.filter((r) => (r.scene_code || "general") === activeScene);
+    const targetId =
+      selectedId ||
+      (this.report && this.report.id) ||
+      (sceneReports[0] && sceneReports[0].id) ||
+      (reports[0] && reports[0].id);
+    this.renderSceneTemplateTree();
     if (targetId) {
-      sel.value = String(targetId);
       await this.loadReport(Number(targetId));
     }
   }
@@ -827,8 +865,12 @@ export class SheetDesigner {
       this.sel = { r1: 0, c1: 0, r2: 0, c2: 0 };
       this.undoStack = [];
       this.redoStack = [];
-      document.getElementById("rptSelector").value = String(this.report.id);
-      document.getElementById("rptNameInput").value = this.report.name;
+      if (this.report.scene_code && this.ctx.setActiveScene) {
+        this.ctx.setActiveScene(this.report.scene_code);
+      }
+      this.renderSceneTemplateTree();
+      const nameEl = document.getElementById("rptNameInput");
+      if (nameEl) nameEl.value = this.report.name;
       this.renderAll();
       this._captureSavedSnapshot();
     } catch (err) {
@@ -7369,7 +7411,41 @@ export class SheetDesigner {
 
       td.addEventListener("dblclick", (e) => {
         if (e.target.closest(".cell-widget-wrap")) return;
-        this.startInlineEdit(Number(td.dataset.r), Number(td.dataset.c), null);
+        const r = Number(td.dataset.r);
+        const c = Number(td.dataset.c);
+        const cellVal = String(this.getCell(r, c)?.value ?? "").trim();
+        if ((cellVal.startsWith("#{") || e.target.closest(".rpt-bind-chip")) && this.ctx.openModal) {
+          e.preventDefault();
+          e.stopPropagation();
+          openExprBindModal({
+            openModal: this.ctx.openModal,
+            closeModal: this.ctx.closeModal,
+            title: `修改单元格数据源绑定 (${toA1(r, c)})`,
+            rawExpr: cellVal,
+            datasets: this.ctx.getDatasets ? this.ctx.getDatasets() : [],
+            activeScene: this.ctx.getActiveScene ? this.ctx.getActiveScene() : "",
+            modes: [
+              { value: "list", label: "列表扩展 (#{ds.字段})" },
+              { value: "group", label: "纵向分组 (group)" },
+              { value: "across", label: "横向交叉 (across)" },
+              { value: "first", label: "单值首行 (first)" },
+              { value: "sum", label: "求和 (sum)" },
+              { value: "avg", label: "均值 (avg)" },
+              { value: "max", label: "最大值 (max)" },
+              { value: "min", label: "最小值 (min)" },
+              { value: "count", label: "计数 (count)" },
+            ],
+            allowSysMacro: false,
+            allowRmbUpper: false,
+            onSwitchTextEdit: () => this.startInlineEdit(r, c, null),
+            onApply: (nextVal) => {
+              this.setCellValue(r, c, nextVal);
+              showToast("单元格数据源已更新", "ok");
+            },
+          });
+          return;
+        }
+        this.startInlineEdit(r, c, null);
       });
 
       td.addEventListener("contextmenu", (e) => {
@@ -12118,5 +12194,171 @@ export class SheetDesigner {
       showToast(err.message, "danger");
       return false;
     }
+  }
+
+  /** 检查本表单所有 Sheet 的数据源有效性、字段存在性及同行单值/列表混用异常 */
+  async runDataHealthCheck() {
+    if (!this.report?.config || !this.ctx.openModal) return;
+    const datasets = this.ctx.getDatasets ? this.ctx.getDatasets() : [];
+    const dsMap = new Map(datasets.map((d) => [d.code, d]));
+    const usedCodes = new Set();
+    const dsLocMap = {};
+    const issues = [];
+    const sheets = this.report.config.sheets || [this.sheet].filter(Boolean);
+    const recordDsLoc = (code, loc) => {
+      if (!code) return;
+      usedCodes.add(code);
+      if (!dsLocMap[code] && loc) dsLocMap[code] = loc;
+    };
+
+    sheets.forEach((sh, si) => {
+      const shName = sh.name || `Sheet${si + 1}`;
+      const cells = sh.cells || {};
+      const rowMap = new Map();
+
+      Object.entries(cells).forEach(([k, cell]) => {
+        const val = String(cell?.value ?? "").trim();
+        if (!val.startsWith("#{")) return;
+        const [rStr, cStr] = k.split(",");
+        const r = Number(rStr);
+        const c = Number(cStr);
+        if (!Number.isFinite(r) || !Number.isFinite(c)) return;
+        const loc = { sheetIndex: si, r, c };
+        const cellRef = `${shName}!${toA1(r, c)}`;
+        const p = parseBindExpr(val);
+        if (p.kind !== "dataset") return;
+        recordDsLoc(p.dsCode, loc);
+        const ds = dsMap.get(p.dsCode);
+        if (!ds) {
+          issues.push({
+            level: "error",
+            location: cellRef,
+            category: "数据集不存在",
+            message: `单元格绑定的数据集「${p.dsCode}」不存在，请双击重新选择有效数据集。`,
+            locate: loc,
+          });
+        } else if (p.field && Array.isArray(ds.fields) && ds.fields.length && !ds.fields.includes(p.field)) {
+          issues.push({
+            level: "error",
+            location: cellRef,
+            category: "字段不存在",
+            message: `字段「${p.field}」不在数据集「${ds.name}」的字段列表中，请双击重新选择。`,
+            locate: loc,
+          });
+        }
+        if (!rowMap.has(r)) rowMap.set(r, []);
+        rowMap.get(r).push({ r, c, cellRef, dsCode: p.dsCode, mode: p.mode, loc });
+      });
+
+      // 逐行检查：单值与列表混用、多数据集列表同行冲突、横向交叉混用
+      rowMap.forEach((entries, r) => {
+        const listItems = entries.filter((x) => x.mode === "list" || x.mode === "group");
+        const scalarItems = entries.filter((x) => ["first", "sum", "avg", "max", "min", "count"].includes(x.mode));
+        const acrossItems = entries.filter((x) => x.mode === "across");
+        if (listItems.length && scalarItems.length) {
+          issues.push({
+            level: "error",
+            location: `${shName} 第${r + 1}行`,
+            category: "单值与列表混用",
+            message: `同一行同时存在列表扩展（${listItems[0].cellRef}）与单值/聚合（${scalarItems[0].cellRef}），扩展渲染时会导致单值重复或错位，请拆分为独立汇总行。`,
+            locate: scalarItems[0].loc,
+          });
+        }
+        const listDs = [...new Set(listItems.map((x) => x.dsCode))];
+        if (listDs.length > 1) {
+          issues.push({
+            level: "error",
+            location: `${shName} 第${r + 1}行`,
+            category: "多数据集列表冲突",
+            message: `同一行混用了多个数据集（${listDs.join(" / ")}）的列表扩展字段，行数不一致将导致数据错行，请拆区或改用联邦关联数据集。`,
+            locate: listItems[0].loc,
+          });
+        }
+        if (acrossItems.length && listItems.length) {
+          const allDs = new Set([...acrossItems, ...listItems].map((x) => x.dsCode));
+          if (allDs.size > 1) {
+            issues.push({
+              level: "warn",
+              location: `${shName} 第${r + 1}行`,
+              category: "交叉与列表跨源混用",
+              message: `同一行将横向交叉扩展与不同数据集的纵向列表混用，请核实渲染布局。`,
+              locate: acrossItems[0].loc,
+            });
+          }
+        }
+      });
+
+      // 内嵌图表组件检查
+      (sh.charts || []).forEach((ch, ci) => {
+        const loc = { sheetIndex: si, r: Number(ch.row || 0), c: Number(ch.col || 0), chartIdx: ci };
+        const cLabel = `${shName} · 内嵌组件「${ch.title || ch.type || `#${ci + 1}`}」`;
+        if (!ch.datasetCode) {
+          issues.push({ level: "error", location: cLabel, category: "未绑定数据集", message: "表单内嵌图表尚未绑定数据集。", locate: loc });
+          return;
+        }
+        recordDsLoc(ch.datasetCode, loc);
+        const ds = dsMap.get(ch.datasetCode);
+        if (!ds) {
+          issues.push({ level: "error", location: cLabel, category: "数据集不存在", message: `引用的数据集「${ch.datasetCode}」不存在。`, locate: loc });
+        } else {
+          const fSet = new Set(ds.fields || []);
+          if (ch.xField && fSet.size && !fSet.has(ch.xField)) {
+            issues.push({ level: "error", location: cLabel, category: "X轴字段不存在", message: `X轴字段「${ch.xField}」不在数据集「${ds.name}」中。`, locate: loc });
+          }
+          if (ch.yField && fSet.size && !fSet.has(ch.yField)) {
+            issues.push({ level: "error", location: cLabel, category: "Y轴字段不存在", message: `Y轴字段「${ch.yField}」不在数据集「${ds.name}」中。`, locate: loc });
+          }
+        }
+      });
+
+      // 在线填报配置检查
+      if (sh.writeback?.enabled) {
+        if (!sh.writeback.table || !sh.writeback.pkField) {
+          issues.push({
+            level: "warn",
+            location: `${shName} · 在线填报`,
+            category: "填报配置不完整",
+            message: "已开启在线填报，但目标写回表名或主键字段尚未配置完整。",
+            locate: { sheetIndex: si, r: 0, c: 0 },
+          });
+        }
+      }
+    });
+
+    await runBindingDiagnosticsAndShow({
+      openModal: this.ctx.openModal,
+      closeModal: this.ctx.closeModal,
+      title: `表单数据源健康检查 · ${this.report?.name || ""}`,
+      usedDatasetCodes: [...usedCodes],
+      datasets,
+      activeScene: this.ctx.getActiveScene ? this.ctx.getActiveScene() : "",
+      issues,
+      datasetLocateMap: dsLocMap,
+      onLocate: (it) => {
+        const loc = it?.locate;
+        if (!loc) return;
+        if (typeof loc.sheetIndex === "number" && loc.sheetIndex !== this.activeSheetIndex) {
+          this.activeSheetIndex = loc.sheetIndex;
+          this.renderSheetTabs?.();
+        }
+        const r = Number(loc.r || 0);
+        const c = Number(loc.c || 0);
+        this.sel = { r1: r, c1: c, r2: r, c2: c };
+        this.renderGrid();
+        this.syncSelectionUI();
+        document.getElementById("rptDesignerShell")?.classList.remove("hide-right");
+        requestAnimationFrame(() => {
+          const td = document.querySelector(`#rptGridViewport td[data-r="${r}"][data-c="${c}"]`);
+          if (td) {
+            td.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+            td.classList.remove("hc-locate-pulse");
+            void td.offsetWidth;
+            td.classList.add("hc-locate-pulse");
+            setTimeout(() => td.classList.remove("hc-locate-pulse"), 2000);
+          }
+        });
+        showToast(`已定位到：${it.location || toA1(r, c)}`, "info");
+      },
+    });
   }
 }

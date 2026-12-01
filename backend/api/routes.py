@@ -435,6 +435,7 @@ class DatasetPayload(BaseModel):
     datasource_id: int | None = None
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64, pattern="^[a-zA-Z_][a-zA-Z0-9_]*$")
+    scene_code: str = "general"
     type: str = Field(..., pattern="^(sql|procedure|mongodb|redis|milvus|api|json|csv|efile|excel|federated)$")
     query_text: str = ""
     params: list[dict[str, Any]] = Field(default_factory=list)
@@ -797,7 +798,9 @@ def _serialize_dataset(row: sqlite3.Row) -> dict[str, Any]:
     fmeta = normalize_field_meta(raw_fm) if raw_fm else infer_field_meta(fields, [], existing_meta={})
     return {
         "id": row["id"], "datasource_id": row["datasource_id"], "name": row["name"],
-        "code": row["code"], "type": row["type"], "query_text": qt,
+        "code": row["code"],
+        "scene_code": (row["scene_code"] if "scene_code" in keys and row["scene_code"] else "general"),
+        "type": row["type"], "query_text": qt,
         "params": json.loads(row["params_json"] or "[]"), "fields": fields,
         "config": json.loads(row["config_json"] or "{}"),
         "realtime": normalize_realtime_cfg(raw_rt, qt),
@@ -1641,15 +1644,20 @@ def quick_upload_file_datasource(payload: DatasetUploadPayload) -> dict[str, Any
 
 
 @router.get("/datasets")
-def list_datasets() -> list[dict[str, Any]]:
+def list_datasets(scene_code: str = "") -> list[dict[str, Any]]:
+    sc = (scene_code or "").strip()
     with get_meta_conn() as conn:
-        rows = conn.execute("SELECT * FROM datasets ORDER BY id DESC").fetchall()
+        if sc:
+            rows = conn.execute("SELECT * FROM datasets WHERE scene_code = ? ORDER BY id DESC", (sc,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM datasets ORDER BY id DESC").fetchall()
     return [_serialize_dataset(r) for r in rows]
 
 
 @router.post("/datasets")
 def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
     ts = now_iso()
+    sc = (payload.scene_code or "general").strip() or "general"
     rt_cfg = normalize_realtime_cfg(payload.realtime, payload.query_text)
     fmeta = normalize_field_meta(payload.field_meta) if payload.field_meta else infer_field_meta(payload.fields, [], existing_meta={})
     mspec = payload.model_spec if isinstance(payload.model_spec, dict) else {}
@@ -1658,12 +1666,12 @@ def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
             cur = conn.execute(
                 """
                 INSERT INTO datasets (
-                    datasource_id, name, code, type, query_text, params_json, fields_json,
+                    datasource_id, name, code, scene_code, type, query_text, params_json, fields_json,
                     config_json, realtime_json, field_meta_json, model_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    payload.datasource_id, payload.name, payload.code, payload.type, payload.query_text,
+                    payload.datasource_id, payload.name, payload.code, sc, payload.type, payload.query_text,
                     json.dumps(payload.params, ensure_ascii=False),
                     json.dumps(payload.fields, ensure_ascii=False),
                     json.dumps(payload.config, ensure_ascii=False),
@@ -1684,6 +1692,7 @@ def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
 @router.put("/datasets/{dataset_id}")
 def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
     ts = now_iso()
+    sc = (payload.scene_code or "general").strip() or "general"
     rt_cfg = normalize_realtime_cfg(payload.realtime, payload.query_text)
     with get_meta_conn() as conn:
         old = conn.execute("SELECT field_meta_json, model_json FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
@@ -1697,13 +1706,13 @@ def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
             cur = conn.execute(
                 """
                 UPDATE datasets
-                SET datasource_id = ?, name = ?, code = ?, type = ?, query_text = ?,
+                SET datasource_id = ?, name = ?, code = ?, scene_code = ?, type = ?, query_text = ?,
                     params_json = ?, fields_json = ?, config_json = ?, realtime_json = ?,
                     field_meta_json = ?, model_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
-                    payload.datasource_id, payload.name, payload.code, payload.type, payload.query_text,
+                    payload.datasource_id, payload.name, payload.code, sc, payload.type, payload.query_text,
                     json.dumps(payload.params, ensure_ascii=False),
                     json.dumps(payload.fields, ensure_ascii=False),
                     json.dumps(payload.config, ensure_ascii=False),
@@ -4147,19 +4156,21 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         )
 
     group_cn = {
-        "cat.start": "一、快速入门与架构",
-        "cat.quickstart": "一、快速开始",
-        "cat.workspace": "二、模板工作台与版本治理",
-        "cat.data": "三、数据中心与联邦建模",
-        "cat.datacenter": "三、数据中心与联邦建模",
-        "cat.sheet": "四、表单设计器（类 Excel / WPS）",
-        "cat.screen": "五、BI 大屏与 22 种通用组件大全",
-        "cat.doc": "六、文档设计器（类 Word / WPS）",
-        "cat.preview": "七、运行预览、批量输出与外链安全",
-        "cat.ops": "八、运维调度与系统安全",
-        "cat.dev": "九、集成开发与故障排查",
-        "cat.ai": "九、AI 智能创建与系统集成 API",
-        "cat.industry": "十、能源行业示范库（电力/微网/能源互联网/零碳园区/南极科考）",
+        "cat.intro": "一、项目背景、研发目的与产品特征",
+        "cat.start": "二、快速入门与架构",
+        "cat.quickstart": "二、快速开始",
+        "cat.workspace": "三、模板工作台与两级场景治理",
+        "cat.data": "四、数据中心与联邦建模",
+        "cat.datacenter": "四、数据中心与联邦建模",
+        "cat.sheet": "五、表单设计器（类 Excel / WPS）",
+        "cat.screen": "六、BI 大屏与 22 种通用组件大全",
+        "cat.doc": "七、文档设计器（类 Word / WPS）",
+        "cat.preview": "八、运行预览、批量输出与外链安全",
+        "cat.ops": "九、运维调度与系统安全",
+        "cat.dev": "十、集成开发与故障排查",
+        "cat.ai": "十、AI 智能创建与系统集成 API",
+        "cat.industry": "十一、能源行业示范库（6 大场景 × 54 套生产模板）",
+        "cat.summary": "十二、项目总结与展望",
     }
     gen_ts = now_iso().replace("T", " ")[:16]
     total_ch = sum(len(g.get("items") or []) for g in groups)
@@ -4187,7 +4198,7 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
                 f"文档生成时间：{gen_ts}  |  全离线矢量高清图文版",
             ],
         },
-        {"type": "toc_preview", "title": "全书总目录（10 大核心篇章）", "items": toc_lines},
+        {"type": "toc_preview", "title": f"全书总目录（{len(groups)} 大核心篇章）", "items": toc_lines},
         {"type": "pagebreak"},
     ]
     for grp in groups:
@@ -4317,7 +4328,7 @@ def delete_scene(scene_id: int) -> dict[str, Any]:
         if sc == "general":
             raise HTTPException(status_code=400, detail="默认场景「通用经营与办公」不可删除")
         moved = 0
-        for tbl in ("reports", "dashboards", "documents", "portals"):
+        for tbl in ("reports", "dashboards", "documents", "portals", "datasets"):
             cur = conn.execute(f"UPDATE {tbl} SET scene_code = 'general' WHERE scene_code = ?", (sc,))
             moved += cur.rowcount
         conn.execute("DELETE FROM scenes WHERE id = ?", (scene_id,))

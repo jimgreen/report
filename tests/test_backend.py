@@ -3317,17 +3317,17 @@ def test_help_manual_html_route(client: TestClient) -> None:
     assert "text/html" in resp.headers.get("content-type", "")
     assert "Report 使用说明书" in resp.text and 'id="manualDataJson"' in resp.text and 'id="shotLightbox"' in resp.text
 
-    # 校验单一真源 manual_data.json（10 组 × 34 篇 + 22 种通用组件 + 6 大能源行业专题）
+    # 校验单一真源 manual_data.json（12 组 × 36 篇 + 第1章背景 + 第12章总结 + 22 种通用组件 + 6 大能源行业专题）
     mj = client.get("/static/manual_data.json")
     assert mj.status_code == 200
     groups = mj.json()
-    assert len(groups) == 10
+    assert len(groups) == 12
     all_items = [it for g in groups for it in g.get("items", [])]
-    assert len(all_items) == 34
+    assert len(all_items) == 36
     ids = {it["id"] for it in all_items}
     assert {
-        "start-overview", "sheet-excel-ops", "screen-widgets-part1", "screen-widgets-part2",
-        "doc-word-ops", "ops-jobs-smtp", "ind-power-grid", "ind-antarctic-qinling",
+        "intro-background", "start-overview", "sheet-excel-ops", "screen-widgets-part1", "screen-widgets-part2",
+        "doc-word-ops", "ops-jobs-smtp", "ind-power-grid", "ind-antarctic-qinling", "project-summary",
     } <= ids
     raw_json = mj.text
     for w_code in (
@@ -3350,21 +3350,23 @@ def test_help_manual_html_route(client: TestClient) -> None:
         "10_preview_batch_split.jpg", "11_preview_writeback_history.jpg", "12_ops_jobs_shares.jpg",
         "13_energy_power_grid.jpg", "14_energy_microgrid.jpg", "15_energy_city_internet.jpg",
         "16_energy_zero_carbon.jpg", "17_energy_antarctic.jpg", "18_energy_qinling.jpg",
+        "19_energy_form_qinling.jpg", "20_energy_doc_qinling.jpg",
     ] + [f"w_{wc}.jpg" for wc in all_widget_codes]
     for img_name in all_img_names:
         ir = client.get(f"/static/manual_assets/{img_name}")
         assert ir.status_code == 200 and ir.content.startswith(b"\xff\xd8"), f"bad manual asset: {img_name}"
 
-    # 校验独立下载离线 HTML（自动内联 JSON + 全部 40 张 Base64 截图，零外链依赖）
+    # 校验独立下载离线 HTML（自动内联 JSON + 全部 42 张 Base64 截图，零外链依赖）
     dl_html = client.get("/api/help/download?format=html")
     assert dl_html.status_code == 200
     assert "attachment" in dl_html.headers.get("content-disposition", "")
     assert 'id="manualDataJson"' in dl_html.text
+    assert "intro-background" in dl_html.text and "project-summary" in dl_html.text
     assert "sheet-excel-ops" in dl_html.text and "ind-antarctic-qinling" in dl_html.text
-    assert dl_html.text.count("data:image/jpeg;base64,") >= 40
+    assert dl_html.text.count("data:image/jpeg;base64,") >= 42
     assert "/static/manual_assets/" not in dl_html.text
 
-    # 校验独立下载原生矢量图文 PDF（四字体混排 + 40 张原生 JPEG XObject）
+    # 校验独立下载原生矢量图文 PDF（四字体混排 + 42 张原生 JPEG XObject）
     dl_pdf = client.get("/api/help/download?format=pdf")
     assert dl_pdf.status_code == 200
     assert dl_pdf.headers.get("content-type", "").startswith("application/pdf")
@@ -3373,7 +3375,7 @@ def test_help_manual_html_route(client: TestClient) -> None:
     assert b"/BaseFont /Helvetica" in dl_pdf.content
     assert b"/BaseFont /Helvetica-Bold" in dl_pdf.content
     assert b"/BaseFont /Courier" in dl_pdf.content
-    assert dl_pdf.content.count(b"/Subtype /Image") >= 40
+    assert dl_pdf.content.count(b"/Subtype /Image") >= 42
     assert b"/Filter /DCTDecode" in dl_pdf.content
     assert len(dl_pdf.content) > 250000
 
@@ -3404,6 +3406,8 @@ def test_scenes_and_energy_54_templates(client: TestClient) -> None:
     assert len(ql_bis) >= 3 and all(b["scene_code"] == "antarctic_qinling" for b in ql_bis)
     ql_docs = client.get("/api/documents?scene_code=antarctic_qinling").json()
     assert len(ql_docs) >= 3 and all(d["scene_code"] == "antarctic_qinling" for d in ql_docs)
+    ql_ds = client.get("/api/datasets?scene_code=antarctic_qinling").json()
+    assert len(ql_ds) == 2 and all(d["scene_code"] == "antarctic_qinling" for d in ql_ds)
 
     # 3. 自定义场景 CRUD + 单模板跨场景迁移 + 删除自动迁移回 general
     c_sc = client.post("/api/scenes", json={"code": "ut_wind_farm", "name": "海上风电测试场景", "sort_order": 99, "description": "单测场景"})

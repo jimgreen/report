@@ -6,7 +6,15 @@
  * - 纸面所见即所得自由编辑：自由排版模式 & Word/WPS 原模板模式均可直接在 A4 纸面打字修改、点击占位符绑定数据图表
  */
 
-import { api, showToast, openExternalResourceModal } from "./api.js";
+import {
+  api,
+  showToast,
+  openExternalResourceModal,
+  renderEditorSceneControls,
+  parseBindExpr,
+  openExprBindModal,
+  runBindingDiagnosticsAndShow,
+} from "./api.js";
 import { renderBiWidget, SHARED_BI_WIDGET_TYPES } from "./charts.js";
 import {
   TH_CLIP_BI_TAG,
@@ -605,7 +613,7 @@ export function pickSmartDatasetFields(ds, widgetType = "bar") {
 }
 
 export class DocDesigner {
-  constructor({ onPreview, onSaved, onShare, onVersions, onConfirm, onQuickImportTable, onRebindDataset, openModal, closeModal }) {
+  constructor({ onPreview, onSaved, onShare, onVersions, onConfirm, onQuickImportTable, onRebindDataset, openModal, closeModal, getScenes, getActiveScene, setActiveScene, onCreateTemplate, onRenameTemplate, onDeleteTemplate }) {
     this.onPreview = onPreview;
     this.onSaved = onSaved;
     this.onShare = onShare;
@@ -615,6 +623,12 @@ export class DocDesigner {
     this.onRebindDataset = onRebindDataset;
     this.openModal = openModal;
     this.closeModal = closeModal;
+    this.getScenes = getScenes;
+    this.getActiveScene = getActiveScene;
+    this.setActiveScene = setActiveScene;
+    this.onCreateTemplate = onCreateTemplate;
+    this.onRenameTemplate = onRenameTemplate;
+    this.onDeleteTemplate = onDeleteTemplate;
     this.liveDataPreview = false;
     this.docDisplayMode = "semantic"; // "semantic" | "live" | "formula"
     this.paperLightMode = false;
@@ -700,8 +714,10 @@ export class DocDesigner {
     if (hfTab) hfTab.style.display = "none";
     if (this.activeRibbonTab === "hf") this._switchRibbonTab("home");
 
-    const sel = document.getElementById("docSelector");
-    if (sel) sel.value = String(doc.id);
+    if (doc.scene_code && this.setActiveScene) {
+      this.setActiveScene(doc.scene_code);
+    }
+    this._renderSelector();
     const nameInp = document.getElementById("docNameInput");
     if (nameInp) nameInp.value = doc.name;
     this.renderAll();
@@ -5267,7 +5283,7 @@ export class DocDesigner {
   _bindGlobalEvents() {
     const $ = (id) => document.getElementById(id);
 
-    // 左侧「文档块 / 字段 / 大纲 / 批注」四页签切换
+    // 左侧「文档块 / 字段 / 大纲 / 批注 / 模板」五页签切换
     $("docLeftTabGroup")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-doc-ltab]");
       if (!btn) return;
@@ -5277,16 +5293,15 @@ export class DocDesigner {
       const fp = $("docLeftFieldsPane");
       const op = $("docLeftOutlinePane");
       const cp = $("docLeftCommentsPane");
+      const tp = $("docLeftTemplatesPane");
       if (bp) bp.style.display = tab === "blocks" ? "" : "none";
       if (fp) fp.style.display = tab === "fields" ? "" : "none";
       if (op) op.style.display = tab === "outline" ? "" : "none";
       if (cp) cp.style.display = tab === "comments" ? "" : "none";
+      if (tp) tp.style.display = tab === "templates" ? "" : "none";
       if (tab === "outline") this._renderOutline();
       if (tab === "comments") this._renderCommentsPanel();
-    });
-
-    $("docSelector")?.addEventListener("change", (e) => {
-      if (e.target.value) this.loadDocument(Number(e.target.value));
+      if (tab === "templates") this._renderSelector();
     });
 
     $("docModeGroup")?.addEventListener("click", (e) => {
@@ -5405,23 +5420,31 @@ export class DocDesigner {
       e.stopPropagation();
       const oldExpr = chip.dataset.rawExpr || "";
       if (!this.openModal) return;
-      this.openModal(
-        "编辑动态变量表达式",
-        `<div class="prop-grid" style="grid-template-columns:76px 1fr;">
-          <label>原表达式</label>
-          <input class="ctrl-input mono" id="docChipExprInp" value="${esc(oldExpr)}" />
-        </div>`,
-        `<button class="btn" id="mdlCancel">取消</button><button class="btn btn-primary" id="mdlChipOk">应用</button>`
-      );
-      document.getElementById("mdlCancel")?.addEventListener("click", () => this.closeModal?.());
-      document.getElementById("mdlChipOk")?.addEventListener("click", () => {
-        const nextVal = document.getElementById("docChipExprInp")?.value.trim();
-        if (nextVal) {
+      openExprBindModal({
+        openModal: this.openModal,
+        closeModal: this.closeModal,
+        title: "修改数据源绑定",
+        rawExpr: oldExpr,
+        datasets: this.datasets || [],
+        activeScene: this.getActiveScene?.() || "",
+        modes: [
+          { value: "list", label: "明细字段" },
+          { value: "sum", label: "求和 SUM" },
+          { value: "avg", label: "均值 AVG" },
+          { value: "max", label: "最大值 MAX" },
+          { value: "min", label: "最小值 MIN" },
+          { value: "count", label: "计数 COUNT" },
+          { value: "first", label: "首行取值 FIRST" },
+          { value: "group", label: "分组 GROUP" },
+        ],
+        allowSysMacro: true,
+        allowRmbUpper: true,
+        onApply: (nextVal) => {
           chip.dataset.rawExpr = nextVal;
           this._flushAllDomEditsToModel();
           this.renderStage();
-        }
-        this.closeModal?.();
+          showToast("数据源绑定已更新", "ok");
+        },
       });
     });
     if (!this._docThemeObserver && typeof MutationObserver !== "undefined") {
@@ -5881,6 +5904,7 @@ export class DocDesigner {
 
     $("btnDocDlSample")?.addEventListener("click", () => window.open("/api/documents/sample-template.docx", "_blank"));
     $("btnDocSave")?.addEventListener("click", () => this.save());
+    $("btnDocCheck")?.addEventListener("click", () => this.runDataHealthCheck());
     $("btnDocPreview")?.addEventListener("click", () => {
       if (!this.currentDoc) return;
       this._flushAllDomEditsToModel();
@@ -6236,10 +6260,27 @@ export class DocDesigner {
   }
 
   _renderSelector() {
-    const sel = document.getElementById("docSelector");
-    if (!sel) return;
-    sel.innerHTML = this.docs.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("");
-    if (this.currentDoc) sel.value = String(this.currentDoc.id);
+    const scenes = this.getScenes?.() || [];
+    const activeScene = this.getActiveScene?.() || "general";
+    renderEditorSceneControls({
+      sceneSelectEl: document.getElementById("docSceneSelect"),
+      treeEl: document.getElementById("docTemplateTree"),
+      scenes,
+      activeScene,
+      items: this.docs || [],
+      activeId: this.currentDoc?.id ?? null,
+      emptyText: "当前场景暂无文档模板",
+      onSceneChange: (nextCode) => {
+        this.setActiveScene?.(nextCode);
+        this._renderSelector();
+      },
+      onSelectItem: async (id) => {
+        if (id && id !== this.currentDoc?.id) await this.loadDocument(id);
+      },
+      onCreateItem: () => this.onCreateTemplate?.(),
+      onRenameItem: (it) => this.onRenameTemplate?.(it),
+      onDeleteItem: (it) => this.onDeleteTemplate?.(it),
+    });
   }
 
   _renderLeftSidebar() {
@@ -12268,5 +12309,236 @@ export class DocDesigner {
     } catch (err) {
       body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${err.message}</div>`;
     }
+  }
+
+  /** 检查本文档的数据源有效性、字段存在性及单值/列表混用等绑定合规性 */
+  async runDataHealthCheck() {
+    if (!this.config || !this.openModal) return;
+    if (!this.liveDataPreview) this._flushAllDomEditsToModel();
+    const datasets = this.datasets || [];
+    const dsMap = new Map(datasets.map((d) => [d.code, d]));
+    const usedCodes = new Set();
+    const dsLocMap = {};
+    const issues = [];
+    const exprRe = /=RMBUPPER\(#\{[^}]+\}\)|#\{[^}]+\}/gi;
+    const recordDsLoc = (code, bid) => {
+      if (!code) return;
+      usedCodes.add(code);
+      if (!dsLocMap[code] && bid) dsLocMap[code] = { blockId: bid };
+    };
+
+    const blocks = this.config.blocks || [];
+    blocks.forEach((blk, idx) => {
+      const bid = blk.id;
+      const bLabel = `${blk.type || "块"} #${idx + 1}${blk.title ? ` (${blk.title})` : ""}`;
+      const loc = { blockId: bid };
+
+      // 1. 动态表格块
+      if (blk.type === "table") {
+        if (blk.datasetCode) {
+          recordDsLoc(blk.datasetCode, bid);
+          const ds = dsMap.get(blk.datasetCode);
+          if (!ds) {
+            issues.push({
+              level: "error",
+              location: bLabel,
+              category: "数据集不存在",
+              message: `动态表格绑定的数据集「${blk.datasetCode}」不存在，请重新选择有效数据集。`,
+              locate: loc,
+            });
+          } else {
+            const cols = Array.isArray(blk.columns) ? blk.columns : [];
+            if (!cols.length) {
+              issues.push({
+                level: "warn",
+                location: bLabel,
+                category: "表格未选列",
+                message: `动态表格已绑定数据集「${ds.name}」，但未配置任何展示列。`,
+                locate: loc,
+              });
+            } else {
+              const fields = new Set(ds.fields || []);
+              cols.forEach((col) => {
+                const colKey = typeof col === "object" && col ? (col.field || col.key || "") : String(col || "");
+                if (colKey && fields.size && !fields.has(colKey)) {
+                  issues.push({
+                    level: "error",
+                    location: bLabel,
+                    category: "字段不存在",
+                    message: `表格列「${colKey}」不在数据集「${ds.name}」的字段列表中。`,
+                    locate: loc,
+                  });
+                }
+              });
+            }
+          }
+        }
+        // 静态网格行内 #{...} 检查（含同行单值/列表混用与多数据集冲突）
+        if (Array.isArray(blk.rows)) {
+          blk.rows.forEach((rowArr, ri) => {
+            if (!Array.isArray(rowArr)) return;
+            const listDs = new Set();
+            let hasList = false;
+            let hasScalar = false;
+            rowArr.forEach((cellVal) => {
+              const s = typeof cellVal === "object" && cellVal ? (cellVal.text || cellVal.html || "") : String(cellVal || "");
+              const matches = s.match(exprRe) || [];
+              matches.forEach((m) => {
+                const p = parseBindExpr(m);
+                if (p.kind !== "dataset") return;
+                recordDsLoc(p.dsCode, bid);
+                const ds = dsMap.get(p.dsCode);
+                if (!ds) {
+                  issues.push({ level: "error", location: `${bLabel} 第${ri + 1}行`, category: "数据集不存在", message: `表达式 ${m} 引用的数据集「${p.dsCode}」不存在。`, locate: loc });
+                } else if (p.field && Array.isArray(ds.fields) && ds.fields.length && !ds.fields.includes(p.field)) {
+                  issues.push({ level: "error", location: `${bLabel} 第${ri + 1}行`, category: "字段不存在", message: `表达式 ${m} 的字段「${p.field}」不在数据集「${ds.name}」中。`, locate: loc });
+                }
+                if (p.mode === "list" || p.mode === "group") {
+                  hasList = true;
+                  listDs.add(p.dsCode);
+                } else {
+                  hasScalar = true;
+                }
+              });
+            });
+            if (hasList && hasScalar) {
+              issues.push({
+                level: "error",
+                location: `${bLabel} 第${ri + 1}行`,
+                category: "单值与列表混用",
+                message: `同一表格行同时混用了列表扩展字段与单值聚合字段，建议拆分到独立汇总行或统一模式。`,
+                locate: loc,
+              });
+            }
+            if (listDs.size > 1) {
+              issues.push({
+                level: "error",
+                location: `${bLabel} 第${ri + 1}行`,
+                category: "多数据集同行冲突",
+                message: `同一表格行混用了多个数据集（${[...listDs].join(" / ")}）的列表字段，可能导致行数错位。`,
+                locate: loc,
+              });
+            }
+          });
+        }
+        return;
+      }
+
+      // 2. 内嵌图表块
+      if (blk.type === "chart") {
+        const dc = blk.dataConfig || {};
+        const dsCode = blk.datasetCode || dc.datasetCode || "";
+        if (!dsCode) {
+          issues.push({ level: "error", location: bLabel, category: "未绑定数据集", message: "文档图表块尚未绑定数据集，请为其选择有效数据源。", locate: loc });
+          return;
+        }
+        recordDsLoc(dsCode, bid);
+        const ds = dsMap.get(dsCode);
+        if (!ds) {
+          issues.push({ level: "error", location: bLabel, category: "数据集不存在", message: `图表绑定的数据集「${dsCode}」不存在。`, locate: loc });
+          return;
+        }
+        const fSet = new Set(ds.fields || []);
+        const cType = blk.chartType || "bar";
+        const xF = blk.xField || dc.xField || "";
+        const yF = blk.yField || dc.yField || "";
+        const vF = blk.valueField || dc.valueField || yF;
+        if (["kpi", "gauge", "liquid"].includes(cType)) {
+          if (!vF || (fSet.size && !fSet.has(vF))) {
+            issues.push({ level: "error", location: bLabel, category: "数值字段缺失", message: `单值图表未选择有效的数值字段（当前：${vF || "空"}）。`, locate: loc });
+          }
+        } else {
+          if (xF && fSet.size && !fSet.has(xF)) {
+            issues.push({ level: "error", location: bLabel, category: "X轴字段不存在", message: `X轴字段「${xF}」不在数据集「${ds.name}」中。`, locate: loc });
+          }
+          if (yF && fSet.size && !fSet.has(yF)) {
+            issues.push({ level: "error", location: bLabel, category: "Y轴字段不存在", message: `Y轴字段「${yF}」不在数据集「${ds.name}」中。`, locate: loc });
+          }
+          if (xF && yF && xF === yF) {
+            issues.push({ level: "warn", location: bLabel, category: "X/Y轴字段重复", message: `X轴与Y轴同时绑定了字段「${xF}」，建议分别选择维度与指标字段。`, locate: loc });
+          }
+        }
+        return;
+      }
+
+      // 3. 正文 / 标题 / 摘要 / KPI 等单值文本容器
+      const texts = [];
+      if (typeof blk.text === "string") texts.push(blk.text);
+      if (typeof blk.html === "string") texts.push(blk.html);
+      if (Array.isArray(blk.items)) {
+        blk.items.forEach((it) => {
+          if (typeof it === "string") texts.push(it);
+          else if (it && typeof it === "object") {
+            if (it.label) texts.push(String(it.label));
+            if (it.value) texts.push(String(it.value));
+          }
+        });
+      }
+      const joined = texts.join(" ");
+      const matches = joined.match(exprRe) || [];
+      let blockListCnt = 0;
+      let blockAggCnt = 0;
+      const blockDs = new Set();
+      matches.forEach((m) => {
+        const p = parseBindExpr(m);
+        if (p.kind !== "dataset") return;
+        recordDsLoc(p.dsCode, bid);
+        blockDs.add(p.dsCode);
+        const ds = dsMap.get(p.dsCode);
+        if (!ds) {
+          issues.push({ level: "error", location: bLabel, category: "数据集不存在", message: `动态变量 ${m} 引用的数据集「${p.dsCode}」不存在，请双击重新选择。`, locate: loc });
+        } else if (p.field && Array.isArray(ds.fields) && ds.fields.length && !ds.fields.includes(p.field)) {
+          issues.push({ level: "error", location: bLabel, category: "字段不存在", message: `动态变量 ${m} 的字段「${p.field}」不在数据集「${ds.name}」中，请双击重新选择。`, locate: loc });
+        }
+        if (p.mode === "list" || p.mode === "group") {
+          blockListCnt++;
+          issues.push({
+            level: "warn",
+            location: bLabel,
+            category: "单值区引用列表字段",
+            message: `正文/KPI 单值容器内使用了明细字段 ${m}（运行时仅取首行），建议双击改为 SUM/AVG/FIRST 等单值聚合模式。`,
+            locate: loc,
+          });
+        } else {
+          blockAggCnt++;
+        }
+      });
+      if (blockListCnt > 0 && blockAggCnt > 0 && blockDs.size > 1) {
+        issues.push({
+          level: "warn",
+          location: bLabel,
+          category: "单值与列表语义混用",
+          message: `同一文档块内混用了多数据集（${[...blockDs].join(" / ")}）的明细字段与聚合指标，建议核实业务口径。`,
+          locate: loc,
+        });
+      }
+    });
+
+    await runBindingDiagnosticsAndShow({
+      openModal: this.openModal,
+      closeModal: this.closeModal,
+      title: `文档数据源健康检查 · ${this.currentDoc?.name || ""}`,
+      usedDatasetCodes: [...usedCodes],
+      datasets,
+      activeScene: this.getActiveScene?.() || "",
+      issues,
+      datasetLocateMap: dsLocMap,
+      onLocate: (it) => {
+        const bid = it?.locate?.blockId;
+        if (!bid) return;
+        this.selectedBlockId = bid;
+        const el =
+          document.querySelector(`#docStageViewport [data-bid="${CSS.escape(bid)}"]`) ||
+          document.querySelector(`#docStageViewport [data-block-id="${CSS.escape(bid)}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.classList.remove("hc-locate-pulse");
+          void el.offsetWidth;
+          el.classList.add("hc-locate-pulse");
+          setTimeout(() => el.classList.remove("hc-locate-pulse"), 2000);
+        }
+        showToast(`已定位到：${it.location || "目标文档块"}`, "info");
+      },
+    });
   }
 }

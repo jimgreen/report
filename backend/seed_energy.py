@@ -17,7 +17,7 @@ from typing import Any
 
 from backend.db import get_energy_db_path
 
-SEED_VER = "v4_54_harmonious"
+SEED_VER = "v4_54_polished"
 
 
 def _w(
@@ -299,21 +299,42 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
             {"rec_date": "日期", "wind_kwh": "风电(kWh)", "pv_kwh": "光伏(kWh)", "hydrogen_kwh": "氢储(kWh)", "diesel_kwh": "柴发(kWh)", "load_kwh": "负荷(kWh)", "waste_heat_kwh": "余热(kWh)", "min_soc_pct": "最低SOC(%)", "min_temp_c": "最低温(℃)", "clean_pct": "清洁(%)"},
         ),
     ]
+    ds_scene_map = {
+        "energy_power_rt": "power_grid",
+        "energy_power_monthly": "power_grid",
+        "energy_mg_rt": "microgrid",
+        "energy_mg_hourly": "microgrid",
+        "energy_city_district": "city_energy",
+        "energy_city_mix": "city_energy",
+        "energy_zcp_buildings": "zero_carbon",
+        "energy_zcp_monthly": "zero_carbon",
+        "energy_antarctic_rt": "antarctic_cluster",
+        "energy_antarctic_monthly": "antarctic_cluster",
+        "energy_qinling_devices": "antarctic_qinling",
+        "energy_qinling_daily": "antarctic_qinling",
+    }
     for name, code, sql_text, params, desc, fmeta_map in datasets_seed:
         f_json, fm_json = _fm(fmeta_map)
-        row = conn.execute("SELECT id, field_meta_json FROM datasets WHERE code = ?", (code,)).fetchone()
+        ds_sc = ds_scene_map.get(code, "general")
+        row = conn.execute("SELECT id, field_meta_json, scene_code FROM datasets WHERE code = ?", (code,)).fetchone()
         if not row:
             conn.execute(
                 """
                 INSERT INTO datasets (
-                    datasource_id, name, code, type, query_text, params_json, fields_json,
+                    datasource_id, name, code, scene_code, type, query_text, params_json, fields_json,
                     field_meta_json, config_json, created_at, updated_at
-                ) VALUES (?, ?, ?, 'sql', ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, 'sql', ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (energy_ds_id, name, code, sql_text, json.dumps(params, ensure_ascii=False), f_json, fm_json, json.dumps({"description": desc}, ensure_ascii=False), ts, ts),
+                (energy_ds_id, name, code, ds_sc, sql_text, json.dumps(params, ensure_ascii=False), f_json, fm_json, json.dumps({"description": desc}, ensure_ascii=False), ts, ts),
             )
-        elif not row["field_meta_json"] or row["field_meta_json"] == "{}":
-            conn.execute("UPDATE datasets SET fields_json = ?, field_meta_json = ?, updated_at = ? WHERE id = ?", (f_json, fm_json, ts, row["id"]))
+        else:
+            need_fm = not row["field_meta_json"] or row["field_meta_json"] == "{}"
+            need_sc = (row["scene_code"] or "general") != ds_sc
+            if need_fm or need_sc:
+                conn.execute(
+                    "UPDATE datasets SET fields_json = ?, field_meta_json = ?, scene_code = ?, updated_at = ? WHERE id = ?",
+                    (f_json, fm_json, ds_sc, ts, row["id"]),
+                )
 
     # =========================================================================
     # 3. 6 大能源主题 × 3 端 × 3 套 = 54 套差异化生产级示范模板
@@ -799,7 +820,7 @@ def seed_energy_industry_examples(conn: sqlite3.Connection, ts: str) -> None:
             _w("an_combo", "combo", "极昼极夜月度风电与清洁替代双轴", 340, 108, 604, 316, {"datasetCode": "energy_antarctic_monthly", "xField": "month", "yField": "wind_mwh", "yField2": "clean_ratio_pct", "yLabel": "风电(MWh)", "yLabel2": "清洁替代(%)"}),
             _w("an_table", "table", "南极考察站实时遥测台账", 340, 436, 604, 270, {"datasetCode": "energy_antarctic_rt", "columns": ["station_name", "season_mode", "ambient_temp_c", "wind_kw", "battery_soc_pct"]}),
             # 右栏（宽 308）：水球 + SOC 仪表 + 健康矩阵
-            _w("an_liquid", "liquid", "平均清洁替代水位", 956, 108, 148, 232, {"datasetCode": "energy_antarctic_rt", "yField": "clean_ratio_pct", "valueField": "clean_ratio_pct"}, {"agg": "avg", "max": 100, "unit": "%"}),
+            _w("an_liquid", "liquid", "清洁替代水位", 956, 108, 148, 232, {"datasetCode": "energy_antarctic_rt", "yField": "clean_ratio_pct", "valueField": "clean_ratio_pct"}, {"agg": "avg", "max": 100, "unit": "%"}),
             _w("an_gauge", "gauge", "保温箱均 SOC", 1116, 108, 148, 232, {"datasetCode": "energy_antarctic_rt", "yField": "battery_soc_pct", "valueField": "battery_soc_pct"}, {"agg": "avg", "max": 100, "unit": "%"}),
             _w("an_status", "status", "南极五站运行健康矩阵", 956, 352, 308, 354, {"datasetCode": "energy_antarctic_rt", "xField": "station_name", "yField": "status", "valueField": "status"}),
         ]),

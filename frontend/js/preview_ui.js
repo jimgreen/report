@@ -71,7 +71,7 @@ export class PreviewUI {
     this.afSort = null;
     this._closeAutoFilterPopover();
     this.dirtyFillMap.clear();
-    if (shareWatermark) this.shareWatermark = shareWatermark;
+    if (typeof shareWatermark === "string" && shareWatermark) this.shareWatermark = shareWatermark;
     await this.runReport();
   }
 
@@ -83,7 +83,7 @@ export class PreviewUI {
     this.draftConfig = draftConfig;
     this.linkParams = {};
     this.biPageIdx = 0;
-    if (shareWatermark) this.shareWatermark = shareWatermark;
+    if (typeof shareWatermark === "string" && shareWatermark) this.shareWatermark = shareWatermark;
     await this.runDashboard();
   }
 
@@ -93,7 +93,7 @@ export class PreviewUI {
     this.mode = "document";
     this.targetId = docId;
     this.draftConfig = draftConfig;
-    if (shareWatermark) this.shareWatermark = shareWatermark;
+    if (typeof shareWatermark === "string" && shareWatermark) this.shareWatermark = shareWatermark;
     await this.runDocument();
   }
 
@@ -1464,7 +1464,7 @@ export class PreviewUI {
     const stage = document.getElementById("previewContainer");
     if (!stage) return;
     const pg = doc.page || {};
-    const wm = this.shareWatermark || pg.watermarkText || "";
+    const wm = (typeof this.shareWatermark === "string" ? this.shareWatermark : "") || (typeof pg.watermarkText === "string" ? pg.watermarkText : "");
     const isLand = pg.orientation === "landscape";
     const chartQueue = [];
 
@@ -1527,7 +1527,9 @@ export class PreviewUI {
             <div style="font-size:12px;color:var(--text-secondary);">${escH(blk.subtitle)} · ${escH(blk.date)}</div>
           </div>`;
       } else if (blk.type === "toc_preview") {
-        const lis = (blk.items || []).map((x) => `<li>${escH(x)}</li>`).join("");
+        const lis = (blk.items || [])
+          .map((x) => `<li>${escH(typeof x === "object" && x ? (x.text || x.title || x.label || "") : x)}</li>`)
+          .join("");
         html = `<div class="doc-toc-card">
             <div style="font-weight:700;margin-bottom:4px;font-size:13px;">自动目录（Word/WPS 自动更新页码）</div>
             <ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-secondary);">${lis}</ul>
@@ -1827,7 +1829,10 @@ export class PreviewUI {
         const pgWPx = pgIsLand !== isLand ? pageH : wPx;
         const pgHPx = pgIsLand !== isLand ? wPx : pageH;
         const curNo = pStart + pi;
-        const subPn = (s) => escH(String(s || "").replaceAll("&P", String(curNo)).replaceAll("&N", String(totalPages)));
+        const subPn = (s) => {
+          const raw = s && typeof s === "object" ? (s.text || s.title || s.label || "") : (s || "");
+          return escH(String(raw).replaceAll("&P", String(curNo)).replaceAll("&N", String(totalPages)));
+        };
         const skipFirstHf = Boolean(pg.differentFirstPage) && pi === 0;
         const isEvenPg = Boolean(pg.differentOddEven) && curNo % 2 === 0;
         const hasEvH = isEvenPg && Boolean(pg.evenHeaderLeft || pg.evenHeaderCenter || pg.evenHeaderRight);

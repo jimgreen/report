@@ -399,8 +399,10 @@ function renderLineChart(container, widget, rows, pal, opts) {
       ctx.fillText(text, lx + 14, 8);
       lx += ctx.measureText(text).width + 28;
     };
-    drawLegend(pal.series[0], y1Field);
-    if (y2Field) drawLegend(pal.series[1], y2Field);
+    const y1Lbl = dc.yLabel || resolveFieldLabel(y1Field, dc, opts);
+    const y2Lbl = dc.yLabel2 || resolveFieldLabel(y2Field, dc, opts);
+    drawLegend(pal.series[0], y1Lbl);
+    if (y2Field) drawLegend(pal.series[1], y2Lbl);
   };
 
   draw(-1);
@@ -418,8 +420,10 @@ function renderLineChart(container, widget, rows, pal, opts) {
       }
     });
     draw(best);
-    const lines = [`<strong>${labels[best]}</strong>`, `${y1Field}: ${vals1[best].toLocaleString()}`];
-    if (vals2.length) lines.push(`${y2Field}: ${vals2[best].toLocaleString()}`);
+    const y1Lbl = dc.yLabel || resolveFieldLabel(y1Field, dc, opts);
+    const y2Lbl = dc.yLabel2 || resolveFieldLabel(y2Field, dc, opts);
+    const lines = [`<strong>${labels[best]}</strong>`, `${y1Lbl}: ${vals1[best].toLocaleString()}`];
+    if (vals2.length) lines.push(`${y2Lbl}: ${vals2[best].toLocaleString()}`);
     positionTooltip(tip, mx, my, w, h, lines.join("<br>"));
   });
   canvas.addEventListener("mouseleave", () => {
@@ -534,7 +538,8 @@ function renderBarChart(container, widget, rows, pal, opts) {
     const hit = hitBoxes.find((b) => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
     if (hit) {
       draw(hit.idx);
-      positionTooltip(tip, mx, my, w, h, `<strong>${labels[hit.idx]}</strong><br>${yField}: ${vals[hit.idx].toLocaleString()}`);
+      const yLbl = dc.yLabel || resolveFieldLabel(yField, dc, opts);
+      positionTooltip(tip, mx, my, w, h, `<strong>${labels[hit.idx]}</strong><br>${yLbl}: ${vals[hit.idx].toLocaleString()}`);
     } else {
       tip.style.display = "none";
       draw(-1);
@@ -1462,16 +1467,26 @@ function renderKpiCard(container, widget, rows, pal) {
   const trend = st.trend || "";
   const valId = `kv_${widget.id}_${Math.random().toString(36).slice(2, 6)}`;
 
+  const cardW = container.clientWidth || widget.w || 300;
+  const isCompact = cardW < 190;
+  const numSize = isCompact ? "19px" : "25px";
+  const unitSize = isCompact ? "10.5px" : "11.5px";
+  const padX = isCompact ? "8px" : "12px";
+
   container.innerHTML = `
-    <div style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-left:3px solid ${accent};">
-      <div class="mono" style="font-size:25px;font-weight:700;color:var(--text-primary);line-height:1.1;letter-spacing:-0.01em;">
+    <div style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 ${padX};border-left:3px solid ${accent};overflow:hidden;">
+      <div class="mono" style="font-size:${numSize};font-weight:700;color:var(--text-primary);line-height:1.15;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
         <span id="${valId}">${fmtCompact(targetVal)}</span>
-        <span style="font-size:11.5px;font-weight:500;color:var(--text-tertiary);margin-left:4px;">${st.unit || ""}</span>
+        <span style="font-size:${unitSize};font-weight:500;color:var(--text-tertiary);margin-left:3px;">${st.unit || ""}</span>
       </div>
-      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;">
-        <span class="mono" style="font-size:10px;color:var(--text-tertiary);letter-spacing:0.06em;opacity:0.75;">${(st.agg || "sum").toUpperCase()}</span>
-        ${trend ? `<span class="badge badge-ok mono">${trend}</span>` : ""}
-      </div>
+      ${
+        isCompact
+          ? (trend ? `<span class="badge badge-ok mono" style="font-size:10px;">${trend}</span>` : "")
+          : `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0;">
+              <span class="mono" style="font-size:10px;color:var(--text-tertiary);letter-spacing:0.06em;opacity:0.75;">${(st.agg || "sum").toUpperCase()}</span>
+              ${trend ? `<span class="badge badge-ok mono">${trend}</span>` : ""}
+            </div>`
+      }
     </div>
   `;
 
