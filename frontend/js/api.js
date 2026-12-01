@@ -469,6 +469,8 @@ export const api = {
   },
   testSmtp: (to_addrs) =>
     request("/api/ops/test-smtp", { method: "POST", body: JSON.stringify({ to_addrs }) }),
+  evalPythonFormula: (payload) =>
+    request("/api/reports/eval-python-formula", { method: "POST", body: JSON.stringify(payload) }),
   listShares: () => request("/api/shares"),
   revokeShare: (token) => request(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" }),
   async exportPackage(payload = {}, fallbackName = "report_bundle.rpkg.zip") {

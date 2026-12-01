@@ -698,3 +698,39 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
         "action": {"type": "show_chat2bi"},
         "data": analysis,
     }
+
+
+class PyFormulaEvalPayload(BaseModel):
+    code: str = Field(..., min_length=1, max_length=2500)
+    cells: dict[str, Any] = Field(default_factory=dict)
+    cur_row: int = 0
+
+
+@security_ai_router.post("/reports/eval-python-formula")
+def eval_python_formula_endpoint(payload: PyFormulaEvalPayload) -> dict[str, Any]:
+    """在安全 AST 沙箱中实时试算报表 =PY(...) / =PY: 公式，返回计算值或精准报错信息。"""
+    from backend.services.formula_engine import FormulaEvaluator, to_number
+
+    raw_cells = payload.cells or {}
+    visiting: set[tuple[int, int]] = set()
+    engine_holder: list[FormulaEvaluator] = []
+
+    def _get_cell(r: int, c: int) -> Any:
+        val = raw_cells.get(f"{r},{c}", "")
+        if isinstance(val, str) and val.startswith("=") and (r, c) not in visiting and engine_holder:
+            visiting.add((r, c))
+            try:
+                return engine_holder[0].evaluate_formula(val, cur_row=r)
+            finally:
+                visiting.discard((r, c))
+        n = to_number(val)
+        return n if n is not None and not isinstance(val, bool) else val
+
+    eng = FormulaEvaluator(_get_cell)
+    engine_holder.append(eng)
+    eng._cur_row = max(0, int(payload.cur_row or 0))
+    try:
+        res = eng._eval_python_formula(payload.code)
+        return {"ok": True, "result": res, "type": type(res).__name__}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

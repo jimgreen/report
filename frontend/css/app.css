@@ -7375,6 +7375,61 @@ td.grid-cell.py-pick-hl {
   box-shadow: inset 0 0 0 2px #10B981, inset 0 0 0 9999px rgba(16, 185, 129, 0.14) !important;
 }
 
+/* 表单与文档底部状态栏交互统计、一键复制与缩放控件 */
+.rpt-stat-copy {
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: 4px;
+  transition: background 0.12s, color 0.12s;
+}
+.rpt-stat-copy:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.rpt-zoom-mini,
+.doc-zoom-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.rpt-zoom-mini button,
+.doc-zoom-bar button {
+  height: 20px;
+  min-width: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  line-height: 1;
+}
+.rpt-zoom-mini button:hover,
+.doc-zoom-bar button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.doc-zoom-bar input[type="range"] {
+  width: 78px;
+  height: 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.doc-stat-link {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0 3px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.doc-stat-link:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
 .ai-float-win[hidden] { display: none !important; }
 .ai-float-resize-nw {
   position: absolute;

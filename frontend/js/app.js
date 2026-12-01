@@ -2265,6 +2265,9 @@ function renderWorkspaceTable() {
 
 async function switchView(viewName) {
   if (viewName !== "preview") previewUI.stopTimers();
+  if (viewName !== "sheetDesigner") sheetDesigner?._closePythonFormulaWin?.();
+  if (viewName !== "docDesigner") docDesigner?._closeFloatingOverlays?.();
+  document.getElementById("wlibFloatTip")?.classList.remove("show");
   state.activeView = viewName;
   document.querySelectorAll("#mainNav .nav").forEach((b) => {
     const isAct = b.dataset.view === viewName;

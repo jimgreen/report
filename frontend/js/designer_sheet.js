@@ -908,6 +908,7 @@ export class SheetDesigner {
   }
 
   async loadReport(id) {
+    this._closePythonFormulaWin();
     try {
       this.report = await api.getReport(id);
       if (!this.report.config || !Array.isArray(this.report.config.sheets) || !this.report.config.sheets.length) {
@@ -1135,6 +1136,8 @@ export class SheetDesigner {
         </div>
       </div>
       <div class="py-formula-foot">
+        <span id="pyFnEvalOut" class="mono" style="margin-right:auto;font-size:11.5px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-tertiary);"></span>
+        <button type="button" class="btn" id="btnPyFnEval" title="调用后端 AST 沙箱实时试算当前代码">▶ 试算</button>
         <button type="button" class="btn" id="btnPyFnCancel">取消</button>
         <button type="button" class="btn btn-primary" id="btnPyFnApply">写入 ${targetAddr}</button>
       </div>
@@ -1182,6 +1185,31 @@ export class SheetDesigner {
     win.querySelector("#btnPyFnClose")?.addEventListener("click", () => this._closePythonFormulaWin());
     win.querySelector("#btnPyFnCancel")?.addEventListener("click", () => this._closePythonFormulaWin());
     win.querySelector("#btnPyFnApply")?.addEventListener("click", applyAndClose);
+    win.querySelector("#btnPyFnEval")?.addEventListener("click", async () => {
+      const code = (ta?.value || "").trim();
+      const outEl = win.querySelector("#pyFnEvalOut");
+      const evalBtn = win.querySelector("#btnPyFnEval");
+      if (!code) { showToast("请先输入 Python 代码", "warn"); return; }
+      const snapCells = {};
+      Object.entries(this.sheet?.cells || {}).forEach(([k, v]) => {
+        if (v && v.value !== undefined && v.value !== "") snapCells[k] = v.value;
+      });
+      if (evalBtn) evalBtn.disabled = true;
+      if (outEl) { outEl.style.color = "var(--text-tertiary)"; outEl.textContent = "试算中…"; }
+      try {
+        const res = await api.evalPythonFormula({ code, cells: snapCells, cur_row: r1 });
+        if (res.ok) {
+          const disp = typeof res.result === "object" ? JSON.stringify(res.result) : String(res.result ?? "");
+          if (outEl) { outEl.style.color = "#16A34A"; outEl.textContent = `= ${disp}`; outEl.title = `结果 (${res.type})：${disp}`; }
+        } else {
+          if (outEl) { outEl.style.color = "var(--danger)"; outEl.textContent = res.error || "执行出错"; outEl.title = res.error || ""; }
+        }
+      } catch (err) {
+        if (outEl) { outEl.style.color = "var(--danger)"; outEl.textContent = err.message; }
+      } finally {
+        if (evalBtn) evalBtn.disabled = false;
+      }
+    });
     win.querySelector("#pyFnPreset")?.addEventListener("change", (e) => {
       const idx = Number(e.target.value);
       if (Number.isInteger(idx) && presets[idx] && ta) {
@@ -2256,9 +2284,10 @@ export class SheetDesigner {
   /** 按目标粘贴行列偏移自动重写公式中的相对单元格引用（如 =SUM(B2:B5) 右移一列变为 =SUM(C2:C5)） */
   _shiftFormulaRefs(val, dRow, dCol) {
     if (typeof val !== "string" || !val.startsWith("=") || (dRow === 0 && dCol === 0)) return val;
-    return val.replace(/(\$?)([A-Z]+)(\$?)(\d+)/g, (full, absC, colStr, absR, rowStr) => {
+    return val.replace(/(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_])/g, (full, absC, colStr, absR, rowStr) => {
+      if (colStr === "CO" || colStr === "NO" || colStr === "SO") return full;
       const parsed = fromA1(`${colStr}${rowStr}`);
-      if (!parsed) return full;
+      if (!parsed || parsed.c > 700 || parsed.r > 20000) return full;
       const nc = absC ? parsed.c : Math.max(0, parsed.c + dCol);
       const nr = absR ? parsed.r : Math.max(0, parsed.r + dRow);
       return `${absC}${colToLetters(nc)}${absR}${nr + 1}`;
@@ -8998,15 +9027,26 @@ export class SheetDesigner {
     let nonEmpty = 0;
     let numCnt = 0;
     let sum = 0;
+    let minV = Infinity;
+    let maxV = -Infinity;
     for (let r = r1; r <= r2; r++) {
       for (let c = c1; c <= c2; c++) {
-        const raw = (this.sheet.cells || {})[`${r},${c}`]?.value;
+        let raw = (this.sheet.cells || {})[`${r},${c}`]?.value;
         if (raw === undefined || raw === null || String(raw).trim() === "") continue;
         nonEmpty++;
+        if (typeof raw === "string" && raw.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(raw)) {
+          try {
+            const ev = this._evalDesignStaticFormula(raw);
+            if (ev !== null && ev !== undefined && ev !== "") raw = ev;
+          } catch { /* ignore */ }
+        }
         const s = String(raw).replace(/[,¥$￥%\s]/g, "");
         if (s !== "" && !Number.isNaN(Number(s)) && !String(raw).startsWith("=") && !String(raw).startsWith("#{")) {
+          const nv = Number(s);
           numCnt++;
-          sum += Number(s);
+          sum += nv;
+          if (nv < minV) minV = nv;
+          if (nv > maxV) maxV = nv;
         }
       }
     }
@@ -9031,16 +9071,40 @@ export class SheetDesigner {
     }
     if (nonEmpty > 1 || numCnt > 0) {
       const fmt = (n) => Number(n.toFixed(2)).toLocaleString();
-      parts.push(`<span>计数 <b>${nonEmpty}</b></span>`);
+      const rawFmt = (n) => String(Number(n.toFixed(4)));
+      parts.push(`<span class="rpt-stat-copy" data-rpt-copy="${nonEmpty}" title="点击复制计数">计数 <b>${nonEmpty}</b></span>`);
       if (numCnt > 0) {
-        parts.push(`<span>求和 <b>${fmt(sum)}</b></span>`);
-        parts.push(`<span>均值 <b>${fmt(sum / numCnt)}</b></span>`);
+        parts.push(`<span class="rpt-stat-copy" data-rpt-copy="${rawFmt(sum / numCnt)}" title="点击复制均值">均值 <b>${fmt(sum / numCnt)}</b></span>`);
+        if (numCnt > 1) {
+          parts.push(`<span class="rpt-stat-copy" data-rpt-copy="${rawFmt(minV)}" title="点击复制最小值">最小 <b>${fmt(minV)}</b></span>`);
+          parts.push(`<span class="rpt-stat-copy" data-rpt-copy="${rawFmt(maxV)}" title="点击复制最大值">最大 <b>${fmt(maxV)}</b></span>`);
+        }
+        parts.push(`<span class="rpt-stat-copy" data-rpt-copy="${rawFmt(sum)}" title="点击复制求和">求和 <b>${fmt(sum)}</b></span>`);
       }
     }
+    const zPct = Math.round((this.zoom || 1) * 100);
+    parts.push(`<span class="rpt-zoom-mini"><button type="button" data-rpt-zoom="-0.1" title="缩小">−</button><button type="button" data-rpt-zoom="reset" title="重置 100%">${zPct}%</button><button type="button" data-rpt-zoom="0.1" title="放大">+</button></span>`);
     el.innerHTML = parts.join("");
     if (!el.dataset.chipBound) {
       el.dataset.chipBound = "1";
       el.addEventListener("click", (e) => {
+        const copyEl = e.target.closest("[data-rpt-copy]");
+        if (copyEl) {
+          const val = copyEl.dataset.rptCopy || "";
+          navigator.clipboard?.writeText(val).catch(() => {});
+          showToast(`已复制 ${val}`, "ok");
+          return;
+        }
+        const zBtn = e.target.closest("[data-rpt-zoom]");
+        if (zBtn) {
+          const zv = zBtn.dataset.rptZoom;
+          this.zoom = zv === "reset" ? 1 : Math.round(Math.max(0.6, Math.min(1.6, (this.zoom || 1) + Number(zv))) * 10) / 10;
+          const selZ = document.getElementById("selRptZoom");
+          if (selZ) selZ.value = String(this.zoom);
+          this.renderGrid();
+          this._updateSelectionStatsBar();
+          return;
+        }
         const chip = e.target.closest("[data-rpt-chip]");
         if (!chip || !this.sheet) return;
         const act = chip.dataset.rptChip;

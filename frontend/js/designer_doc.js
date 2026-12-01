@@ -722,7 +722,14 @@ export class DocDesigner {
     this._renderLeftSidebar();
   }
 
+  _closeFloatingOverlays() {
+    this._closeSlashMenu?.();
+    document.getElementById("docMiniToolbar")?.classList.remove("open");
+    document.getElementById("docStblPopover")?.classList.remove("open");
+  }
+
   async loadDocument(docId) {
+    this._closeFloatingOverlays();
     const doc = await api.getDocument(docId);
     this.currentDoc = doc;
     this.config = this._normalizeConfig(doc.config || {});
@@ -6853,12 +6860,62 @@ export class DocDesigner {
     blocks.forEach((b) => {
       if (typeof b.text === "string") chars += b.text.replace(/\s+/g, "").length;
       if (b.type === "cover_banner") chars += (b.title || "").length + (b.subtitle || "").length;
+      if (b.type === "table" && b.staticGrid?.cells) {
+        Object.values(b.staticGrid.cells).forEach((c) => {
+          chars += String(c?.display ?? c?.value ?? "").replace(/\s+/g, "").length;
+        });
+      }
     });
     const pg = this.config.page || {};
     const pgTag = `${esc(pg.paper || "A4")} ${pg.orientation === "landscape" ? "横向" : "纵向"}`;
     const tplTag = this.config.templateName ? ` · 来源：${esc(this.config.templateName)}` : "";
     const curP = Math.max(1, Math.min(this._totalPages || 1, this._currentPageNum || 1));
-    bar.innerHTML = `<span>第 <b>${curP}</b> / <b>${this._totalPages || 1}</b> 页 · 段落/块：<b>${blocks.length}</b> · 字数：<b>${chars}</b> · ${pgTag}${tplTag}</span><span class="mono">缩放 ${Math.round(this.zoom * 100)}%</span>`;
+    const zPct = Math.round((this.zoom || 1) * 100);
+    bar.innerHTML = `
+      <span>
+        第 <b>${curP}</b> / <b>${this._totalPages || 1}</b> 页 · 段落/块：<b>${blocks.length}</b> ·
+        <button type="button" class="doc-stat-link" data-doc-stat="wordcount" title="点击查看详细字数统计">字数：<b>${chars}</b></button>
+        · ${pgTag}${tplTag}
+      </span>
+      <span class="doc-zoom-bar mono">
+        <button type="button" data-doc-zoom-step="-0.1" title="缩小">−</button>
+        <input type="range" min="50" max="160" step="5" value="${zPct}" data-doc-zoom-range="1" title="拖拽缩放文档视图" />
+        <button type="button" data-doc-zoom-step="0.1" title="放大">+</button>
+        <button type="button" data-doc-zoom-reset="1" title="点击恢复 100%">${zPct}%</button>
+        <button type="button" data-doc-zoom-fit="1" title="按窗口宽度自适应">页宽</button>
+      </span>
+    `;
+    if (!bar.dataset.statBound) {
+      bar.dataset.statBound = "1";
+      const applyZoom = (val) => {
+        const nz = Math.round(Math.max(0.5, Math.min(1.6, val)) * 100) / 100;
+        this.zoom = nz;
+        const sel = document.getElementById("docZoomSel");
+        if (sel) sel.value = String(nz);
+        const pStage = document.querySelector("#docStageViewport .doc-pages-stage");
+        if (pStage) {
+          pStage.style.transform = nz === 1 ? "" : `scale(${nz})`;
+          pStage.style.transformOrigin = "top center";
+        }
+        this._updateStatusBar();
+        this._renderRuler();
+      };
+      bar.addEventListener("click", (e) => {
+        if (e.target.closest("[data-doc-stat='wordcount']")) { this._openWordCountModal?.(); return; }
+        const stepBtn = e.target.closest("[data-doc-zoom-step]");
+        if (stepBtn) { applyZoom((this.zoom || 1) + Number(stepBtn.dataset.docZoomStep)); return; }
+        if (e.target.closest("[data-doc-zoom-reset]")) { applyZoom(1); return; }
+        if (e.target.closest("[data-doc-zoom-fit]")) {
+          const vp = document.getElementById("docStageViewport");
+          const m = this._resolvePageMetrics(this.config?.page || {});
+          if (vp && m.wPx > 0) applyZoom(Math.max(0.5, Math.min(1.5, (vp.clientWidth - 44) / m.wPx)));
+        }
+      });
+      bar.addEventListener("input", (e) => {
+        const rng = e.target.closest("[data-doc-zoom-range]");
+        if (rng) applyZoom(Number(rng.value) / 100);
+      });
+    }
   }
 
   syncToolbarUI() {
@@ -9017,6 +9074,57 @@ export class DocDesigner {
             return;
           }
         }
+        // Word 原生 Alt+Shift+↑ / ↓：在静态表格中整行上下交换移动（含行高与选区保持）
+        if (ev.altKey && ev.shiftKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+          const blkNow = this.config?.blocks?.find((b) => b.id === bid);
+          const gNow = blkNow?.staticGrid;
+          if (gNow && !(gNow.merges && gNow.merges.length)) {
+            const dir = ev.key === "ArrowUp" ? -1 : 1;
+            const targetR = sr + dir;
+            if (targetR >= 0 && targetR < gNow.rows) {
+              ev.preventDefault();
+              this._pushUndo();
+              for (let cc = 0; cc < gNow.cols; cc++) {
+                const k1 = `${sr},${cc}`;
+                const k2 = `${targetR},${cc}`;
+                const tmp = gNow.cells[k1];
+                gNow.cells[k1] = gNow.cells[k2];
+                gNow.cells[k2] = tmp;
+              }
+              if (gNow.rowHeights) {
+                const h1 = gNow.rowHeights[String(sr)];
+                const h2 = gNow.rowHeights[String(targetR)];
+                if (h2 !== undefined) gNow.rowHeights[String(sr)] = h2; else delete gNow.rowHeights[String(sr)];
+                if (h1 !== undefined) gNow.rowHeights[String(targetR)] = h1; else delete gNow.rowHeights[String(targetR)];
+              }
+              this._activeStblCell = { bid, r: targetR, c: sc };
+              this._stblSel = { bid, r1: targetR, c1: 0, r2: targetR, c2: gNow.cols - 1, mode: "row" };
+              this.renderStage();
+              requestAnimationFrame(() => {
+                const stg = document.getElementById("docStageViewport");
+                const movedTd = stg?.querySelector(`td[data-stbl-id="${CSS.escape(bid)}"][data-sr="${targetR}"][data-sc="${sc}"]`);
+                movedTd?.focus();
+              });
+              return;
+            }
+          }
+        }
+        // 单行单元格内按 ArrowUp / ArrowDown 直接跨行跳到上/下相邻格（对齐 Word 表格键盘体验）
+        if (!ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+          const plainTxt = (this._extractStblTdContent(td).text || "");
+          if (!plainTxt.includes("\n")) {
+            const nextR = sr + (ev.key === "ArrowUp" ? -1 : 1);
+            const targetTd = stage.querySelector(`td[data-stbl-id="${CSS.escape(bid)}"][data-sr="${nextR}"][data-sc="${sc}"]`);
+            if (targetTd) {
+              ev.preventDefault();
+              targetTd.focus();
+              this._activeStblCell = { bid, r: nextR, c: sc };
+              this._stblSel = { bid, r1: nextR, c1: sc, r2: nextR, c2: sc, mode: "cell" };
+              this._syncStblSelectionDOM(stage, bid);
+              return;
+            }
+          }
+        }
         if (ev.key === "Tab") {
           ev.preventDefault();
           const allTds = [...stage.querySelectorAll(`td[data-stbl-id="${CSS.escape(bid)}"]`)];
@@ -9024,6 +9132,11 @@ export class DocDesigner {
           const nextTd = allTds[ev.shiftKey ? curIdx - 1 : curIdx + 1];
           if (nextTd) {
             nextTd.focus();
+            const nr = Number(nextTd.dataset.sr);
+            const nc = Number(nextTd.dataset.sc);
+            this._activeStblCell = { bid, r: nr, c: nc };
+            this._stblSel = { bid, r1: nr, c1: nc, r2: nr, c2: nc, mode: "cell" };
+            this._syncStblSelectionDOM(stage, bid);
             const sel = window.getSelection();
             const rng = document.createRange();
             rng.selectNodeContents(nextTd);
