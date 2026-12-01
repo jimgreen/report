@@ -31,18 +31,19 @@ import { DOC_SHAPE_FLAT, getShapeMeta, renderDocShapeSvg, buildShapePickerHtml, 
 import { t } from "./i18n.js";
 
 const BLOCK_PALETTE = [
-  { type: "heading", level: 1, labelKey: "doc.blkH1", svg: '<path d="M4 6v12M12 6v12M4 12h8M17 9l2-2v10"/>' },
-  { type: "heading", level: 2, labelKey: "doc.blkH2", svg: '<path d="M4 6v12M11 6v12M4 12h7M15 9a2 2 0 1 1 4 0c0 2-4 3.5-4 6h4"/>' },
-  { type: "paragraph", labelKey: "doc.blkPara", svg: '<path d="M4 6h16M4 11h16M4 16h10"/>' },
-  { type: "callout", labelKey: "doc.blkCallout", svg: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 13h7"/>' },
-  { type: "kpi", labelKey: "doc.blkKpi", svg: '<rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/>' },
-  { type: "table", labelKey: "doc.blkTable", svg: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 9v12"/>' },
-  { type: "report", labelKey: "doc.blkReport", svg: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M9 8v13M15 8v13M3 13h18"/>' },
-  { type: "chart", labelKey: "doc.blkChart", svg: '<path d="M3 20h18M6 16v-5M11 16V8M16 16v-3M20 16V5"/>' },
-  { type: "barcode", labelKey: "doc.blkBarcode", svg: '<path d="M4 5v14M8 5v14M11 5v14M15 5v14M19 5v14"/>' },
-  { type: "divider", labelKey: "doc.blkDivider", svg: '<path d="M3 12h18"/>' },
-  { type: "pagebreak", labelKey: "doc.blkPagebreak", svg: '<path d="M3 12h4m3 0h4m3 0h4M8 5h8v4H8zM8 15h8v4H8z"/>' },
-  { type: "signature", labelKey: "doc.blkSignature", svg: '<path d="M3 18h18M5 14c2-4 4-4 5 0s3 2 5-3"/>' },
+  { type: "heading", level: 1, labelKey: "doc.blkH1", color: "#2563EB", svg: '<path d="M4 6v12M12 6v12M4 12h8M17 9l2-2v10"/>' },
+  { type: "heading", level: 2, labelKey: "doc.blkH2", color: "#3B82F6", svg: '<path d="M4 6v12M11 6v12M4 12h7M15 9a2 2 0 1 1 4 0c0 2-4 3.5-4 6h4"/>' },
+  { type: "paragraph", labelKey: "doc.blkPara", color: "#475569", svg: '<path d="M4 6h16M4 11h16M4 16h10"/>' },
+  { type: "callout", labelKey: "doc.blkCallout", color: "#F59E0B", svg: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 13h7"/>' },
+  { type: "kpi", labelKey: "doc.blkKpi", color: "#10B981", svg: '<rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/>' },
+  { type: "table", labelKey: "doc.blkTable", color: "#0284C7", svg: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 9v12"/>' },
+  { type: "report", labelKey: "doc.blkReport", color: "#0EA5E9", svg: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M9 8v13M15 8v13M3 13h18"/>' },
+  { type: "chart", labelKey: "doc.blkChart", color: "#6366F1", svg: '<path d="M3 20h18M6 16v-5M11 16V8M16 16v-3M20 16V5"/>' },
+  { type: "ai_analysis", labelKey: "doc.blkAi", fallback: "AI 智能分析块", color: "#8B5CF6", svg: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>' },
+  { type: "barcode", labelKey: "doc.blkBarcode", color: "#334155", svg: '<path d="M4 5v14M8 5v14M11 5v14M15 5v14M19 5v14"/>' },
+  { type: "divider", labelKey: "doc.blkDivider", color: "#64748B", svg: '<path d="M3 12h18"/>' },
+  { type: "pagebreak", labelKey: "doc.blkPagebreak", color: "#0D9488", svg: '<path d="M3 12h4m3 0h4m3 0h4M8 5h8v4H8zM8 15h8v4H8z"/>' },
+  { type: "signature", labelKey: "doc.blkSignature", color: "#DC2626", svg: '<path d="M3 18h18M5 14c2-4 4-4 5 0s3 2 5-3"/>' },
 ];
 
 const esc = (s) =>
@@ -783,6 +784,7 @@ export class DocDesigner {
       headerBorder: rawPage.headerBorder !== false,
       headerFontSize: Number(rawPage.headerFontSize || 11),
       headerColor: rawPage.headerColor || "#64748B",
+      headerCenterWidth: Math.min(82, Math.max(14, Number(rawPage.headerCenterWidth || 34))),
       footerLeft: hasFSlots ? (rawPage.footerLeft || "") : "",
       footerCenter: hasFSlots ? (rawPage.footerCenter || "") : oldFtr,
       footerRight: hasFSlots ? (rawPage.footerRight || "") : "",
@@ -790,6 +792,7 @@ export class DocDesigner {
       footerBorder: rawPage.footerBorder !== false,
       footerFontSize: Number(rawPage.footerFontSize || 11),
       footerColor: rawPage.footerColor || "#64748B",
+      footerCenterWidth: Math.min(82, Math.max(14, Number(rawPage.footerCenterWidth || 34))),
       differentFirstPage: Boolean(rawPage.differentFirstPage),
       differentOddEven: Boolean(rawPage.differentOddEven || rawPage.oddAndEvenPages),
       evenHeaderLeft: rawPage.evenHeaderLeft || "",
@@ -6319,13 +6322,14 @@ export class DocDesigner {
   _renderLeftSidebar() {
     const pal = document.getElementById("docPaletteGrid");
     if (pal) {
-      pal.innerHTML = BLOCK_PALETTE.map(
-        (b, idx) =>
-          `<button type="button" class="doc-pal-card" data-add-idx="${idx}" title="${esc(t(b.labelKey))}">
-            <svg viewBox="0 0 24 24" aria-hidden="true">${b.svg}</svg>
-            <span>${esc(t(b.labelKey))}</span>
-          </button>`
-      ).join("");
+      pal.classList.add("wlib-icon-grid");
+      pal.innerHTML = BLOCK_PALETTE.map((b, idx) => {
+        const rawLabel = t(b.labelKey);
+        const label = esc(rawLabel && rawLabel !== b.labelKey ? rawLabel : (b.fallback || b.type));
+        return `<button type="button" class="wlib-icon-btn" data-add-idx="${idx}" data-wlib-tip="${label}" aria-label="${label}" style="--wlib-c:${b.color || "#3B82F6"};">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${b.svg}</svg>
+          </button>`;
+      }).join("");
       pal.onclick = (e) => {
         const btn = e.target.closest("[data-add-idx]");
         if (btn) this._addBlock(BLOCK_PALETTE[Number(btn.dataset.addIdx)]);
@@ -9320,8 +9324,10 @@ export class DocDesigner {
     const pnFmt = pg.pageNumFormat || "arabic";
     const hdrDisplayRight = pg.headerRight || (!pg.headerLeft && !pg.headerCenter && !pg.headerText ? (this.currentDoc?.name || "") : "");
     const hfEditableAttr = editingHf ? 'contenteditable="true" spellcheck="false"' : "";
-    const hdrCss = `font-size:${Number(pg.headerFontSize || 11)}px;color:${esc(pg.headerColor || "var(--text-tertiary)")};margin-top:-${Math.max(0, m.padTopPx - m.hdrTopGapPx)}px;`;
-    const ftrCss = `font-size:${Number(pg.footerFontSize || 11)}px;color:${esc(pg.footerColor || "var(--text-tertiary)")};margin-bottom:-${Math.max(0, m.padBottomPx - m.ftrBottomGapPx)}px;`;
+    const hdrCenterW = Math.min(82, Math.max(14, Number(pg.headerCenterWidth || 34)));
+    const ftrCenterW = Math.min(82, Math.max(14, Number(pg.footerCenterWidth || 34)));
+    const hdrCss = `--hf-center:${hdrCenterW}%;font-size:${Number(pg.headerFontSize || 11)}px;color:${esc(pg.headerColor || "var(--text-tertiary)")};margin-top:-${Math.max(0, m.padTopPx - m.hdrTopGapPx)}px;`;
+    const ftrCss = `--hf-center:${ftrCenterW}%;font-size:${Number(pg.footerFontSize || 11)}px;color:${esc(pg.footerColor || "var(--text-tertiary)")};margin-bottom:-${Math.max(0, m.padBottomPx - m.ftrBottomGapPx)}px;`;
     const wmHtml = pg.watermarkText ? `<div class="doc-paper-wm"><span>${esc(pg.watermarkText)}</span></div>` : "";
     const bgCss = pg.pageBg ? `background:${pg.pageBg};` : "";
     const sheetStyle = `width:${m.wPx}px;height:${geo.pageH}px;padding:${geo.sheetPadTop}px ${m.padRightPx}px ${geo.sheetPadBottom}px ${m.padLeftPx}px;${bgCss}`;
@@ -9366,6 +9372,8 @@ export class DocDesigner {
             <div class="doc-hf-slot slot-left" ${hfEditableAttr} data-hf-slot="${hLKey}" data-ph="左侧页眉">${fmtSlot(editingHf && isEvenPage ? pg[hLKey] : valHL)}</div>
             <div class="doc-hf-slot slot-center" ${hfEditableAttr} data-hf-slot="${hCKey}" data-ph="居中页眉">${fmtSlot(editingHf && isEvenPage ? pg[hCKey] : valHC)}</div>
             <div class="doc-hf-slot slot-right" ${hfEditableAttr} data-hf-slot="${hRKey}" data-ph="右侧页眉">${fmtSlot(editingHf && isEvenPage ? pg[hRKey] : valHR)}</div>
+            <div class="doc-hf-resizer is-left" data-hf-resize="header" data-hf-side="left" title="拖拽调整三栏宽度（中栏始终居中，双击恢复均分）"></div>
+            <div class="doc-hf-resizer is-right" data-hf-resize="header" data-hf-side="right" title="拖拽调整三栏宽度（中栏始终居中，双击恢复均分）"></div>
           </div>`
         : `<div style="height:1px;"></div>`;
       const ftrHtml = showF
@@ -9374,6 +9382,8 @@ export class DocDesigner {
             <div class="doc-hf-slot slot-left" ${hfEditableAttr} data-hf-slot="${fLKey}" data-ph="左侧页脚">${fmtSlot(editingHf && isEvenPage ? pg[fLKey] : valFL)}</div>
             <div class="doc-hf-slot slot-center" ${hfEditableAttr} data-hf-slot="${fCKey}" data-ph="居中页脚 / 页码">${fmtSlot(editingHf && isEvenPage ? pg[fCKey] : valFC)}</div>
             <div class="doc-hf-slot slot-right" ${hfEditableAttr} data-hf-slot="${fRKey}" data-ph="右侧页脚">${fmtSlot(editingHf && isEvenPage ? pg[fRKey] : valFR)}</div>
+            <div class="doc-hf-resizer is-left" data-hf-resize="footer" data-hf-side="left" title="拖拽调整三栏宽度（中栏始终居中，双击恢复均分）"></div>
+            <div class="doc-hf-resizer is-right" data-hf-resize="footer" data-hf-side="right" title="拖拽调整三栏宽度（中栏始终居中，双击恢复均分）"></div>
           </div>`
         : `<div style="height:1px;"></div>`;
 
@@ -9476,6 +9486,74 @@ export class DocDesigner {
       });
       sl.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") { ev.preventDefault(); this._exitHfEditMode(); }
+      });
+    });
+
+    // 页眉/页脚三栏对称拖拽调宽：拖动左或右分隔线，对称调整中栏与左右两栏宽度，保证中栏始终几何居中
+    const applyCenterPct = (zoneType, pct) => {
+      const clamped = Math.round(Math.min(82, Math.max(14, pct)));
+      const prop = zoneType === "header" ? "headerCenterWidth" : "footerCenterWidth";
+      this.config.page[prop] = clamped;
+      stage.querySelectorAll(`.doc-hf-zone[data-hf-zone="${zoneType}"]`).forEach((z) => {
+        z.style.setProperty("--hf-center", `${clamped}%`);
+      });
+      return clamped;
+    };
+    stage.querySelectorAll(".doc-hf-resizer").forEach((handle) => {
+      handle.addEventListener("dblclick", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const zoneType = handle.dataset.hfResize === "header" ? "header" : "footer";
+        this._pushUndoSnapshot?.();
+        applyCenterPct(zoneType, 34);
+      });
+      handle.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const zoneEl = handle.closest(".doc-hf-zone");
+        if (!zoneEl) return;
+        const zoneType = handle.dataset.hfResize === "header" ? "header" : "footer";
+        const side = handle.dataset.hfSide === "left" ? "left" : "right";
+        const prop = zoneType === "header" ? "headerCenterWidth" : "footerCenterWidth";
+        const rect = zoneEl.getBoundingClientRect();
+        const zoneW = Math.max(160, rect.width);
+        const startX = ev.clientX;
+        const startPct = Math.min(82, Math.max(14, Number(this.config?.page?.[prop] || 34)));
+        let curPct = startPct;
+        handle.classList.add("dragging");
+        try { handle.setPointerCapture(ev.pointerId); } catch {}
+
+        const badge = document.createElement("div");
+        badge.className = "doc-hf-resize-badge";
+        const updateBadge = (pct, cx, cy) => {
+          const sidePct = Math.round(((100 - pct) / 2) * 10) / 10;
+          badge.textContent = `左 ${sidePct}% · 中 ${pct}% · 右 ${sidePct}%`;
+          badge.style.left = `${Math.round(Math.min(window.innerWidth - 170, Math.max(8, cx - 76)))}px`;
+          badge.style.top = `${Math.round(Math.max(8, cy - 34))}px`;
+        };
+        document.body.appendChild(badge);
+        updateBadge(startPct, ev.clientX, rect.top);
+
+        const onMove = (mev) => {
+          const dx = mev.clientX - startX;
+          // 拖左侧手柄向左（dx<0）对称拓宽中栏，拖右侧手柄向右（dx>0）对称拓宽中栏
+          const deltaPct = ((side === "left" ? -dx : dx) * 2 / zoneW) * 100;
+          curPct = applyCenterPct(zoneType, startPct + deltaPct);
+          updateBadge(curPct, mev.clientX, rect.top);
+        };
+        const onUp = () => {
+          handle.classList.remove("dragging");
+          badge.remove();
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (curPct !== startPct) {
+            this._pushUndoSnapshot?.();
+          }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
       });
     });
   }

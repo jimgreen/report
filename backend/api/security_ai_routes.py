@@ -579,7 +579,9 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
     # 3. 新建场景（例：新建一个智慧农业场景 / 创建金融风控场景）
     if any(k in prompt for k in ("新建场景", "创建场景", "新增场景")) or _re.search(r"(?:新建|创建|新增|加)(?:一个|个)?[^，。\s]{2,16}场景", prompt):
         m_sc = _re.search(r"(?:新建|创建|新增|加)(?:一个|个)?[「《\"']?([^」》\"'，。\s]{2,18}?)[」》\"']?场景", prompt)
-        sc_name = (m_sc.group(1).strip() if m_sc else "") or prompt.replace("新建场景", "").replace("创建场景", "").strip() or "AI 新建场景"
+        sc_raw = (m_sc.group(1).strip() if m_sc else "")
+        sc_raw = _re.sub(r"^(?:一个|个|业务)+", "", sc_raw).strip()
+        sc_name = sc_raw or prompt.replace("新建场景", "").replace("创建场景", "").strip() or "AI 新建场景"
         sc_code = f"scene_ai_{secrets.token_hex(3)}"
         with get_meta_conn() as conn:
             max_ord = conn.execute("SELECT COALESCE(MAX(sort_order), 100) FROM scenes").fetchone()[0]

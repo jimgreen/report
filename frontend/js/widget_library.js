@@ -82,20 +82,126 @@ export function pickDefaultDatasetForWidget(datasets, widgetType) {
   return ds;
 }
 
-/** 统一渲染 20 种公用组件库网格（大屏 / 表单 / 文档三大设计器共用，支持点击插入与拖拽落位） */
+/** 34 种全平台组件专属矢量 SVG 图标与分类色系（用于纯图标矩阵 + 悬浮 Tips） */
+const WIDGET_SVG_PATHS = {
+  title: '<path d="M4 6h16M12 6v12M8 18h8"/>',
+  kpi: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 14l3-4 3 2 4-5"/>',
+  line: '<path d="M3 19h18M4 15l5-5 4 3 7-8"/>',
+  bar: '<path d="M3 20h18M6 20v-7h3v7M11 20V8h3v12M16 20v-10h3v10"/>',
+  pie: '<path d="M12 3a9 9 0 1 0 9 9h-9V3z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15V3.5z"/>',
+  gauge: '<path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/><circle cx="12" cy="17" r="1.5"/>',
+  radar: '<polygon points="12 3 20 9 17 19 7 19 4 9"/><polygon points="12 7 16 10 14.5 15 9.5 15 8 10"/>',
+  table: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M3 14h18M9 9v11M15 9v11"/>',
+  funnel: '<path d="M3 5h18l-6 7v6l-6 2v-8L3 5z"/>',
+  scatter: '<path d="M3 19h18M3 4v15"/><circle cx="8" cy="13" r="1.6"/><circle cx="13" cy="8" r="2.2"/><circle cx="17" cy="14" r="1.4"/><circle cx="18" cy="7" r="1.6"/>',
+  liquid: '<circle cx="12" cy="12" r="8"/><path d="M4.5 13c2.5-1.8 5 1.8 7.5 0s5 1.8 7.5 0"/>',
+  wordcloud: '<path d="M4 10h8M6 14h12M9 6h10M7 18h7"/>',
+  progress: '<path d="M4 7h16M4 12h12M4 17h8"/>',
+  map: '<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2V6z"/><path d="M9 4v14M15 6v14"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3.5 2"/>',
+  marquee: '<rect x="3" y="8" width="18" height="8" rx="2"/><path d="M7 12h7M12 10l2 2-2 2"/>',
+  filter: '<path d="M4 5h16l-6 7v6l-4-2v-4L4 5z"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5-6 6-3-3-4 4"/>',
+  iframe: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M8 14l-2-2 2-2M16 10l2 2-2 2"/>',
+  status: '<circle cx="7" cy="12" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="17" cy="12" r="2.2"/>',
+  combo: '<path d="M3 20h18M6 20v-6h3v6M11 20v-9h3v9M16 20v-4h3v4"/><path d="M5 10l6-4 7 3"/>',
+  carousel_card: '<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M2 9v6M22 9v6M8 12h8"/>',
+  ec_sankey: '<path d="M4 5h3c4 0 5 14 10 14h3M4 12h3c4 0 5-7 10-7h3M4 19h3c4 0 5-7 10-7h3"/>',
+  ec_sunburst: '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="6.5"/><path d="M12 2v3.5M20.5 7l-3 1.7M20.5 17l-3-1.7M12 18.5V22M3.5 17l3-1.7M3.5 7l3 1.7"/>',
+  ec_treemap: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M12 4v16M12 12h9M3 14h9"/>',
+  ec_heatmap: '<rect x="3" y="4" width="5" height="4.5" rx="0.8"/><rect x="9.5" y="4" width="5" height="4.5" rx="0.8"/><rect x="16" y="4" width="5" height="4.5" rx="0.8"/><rect x="3" y="10" width="5" height="4.5" rx="0.8"/><rect x="9.5" y="10" width="5" height="4.5" rx="0.8"/><rect x="16" y="10" width="5" height="4.5" rx="0.8"/><rect x="3" y="16" width="5" height="4" rx="0.8"/><rect x="9.5" y="16" width="5" height="4" rx="0.8"/>',
+  ec_graph: '<circle cx="6" cy="6" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7.8 6.8l8.4 0.4M6.8 7.8l4.4 8.4M17 8.8l-4.2 7.4"/>',
+  ec_polar: '<circle cx="12" cy="12" r="8"/><path d="M12 12V4a8 8 0 0 1 6.9 4L12 12z"/><path d="M12 12l5 5"/>',
+  ec_boxplot: '<path d="M7 4v3M7 17v3M5 7h4v10H5zM5 12h4M17 5v3M17 16v3M15 8h4v8h-4zM15 11h4"/>',
+  ec_candlestick: '<path d="M7 4v16M5 8h4v7H5zM13 3v15M11 6h4v6h-4zM19 6v14M17 10h4v6h-4z"/>',
+  ec_pictorial: '<path d="M4 7h3M9 7h3M14 7h3M4 12h3M9 12h3M14 12h3M19 12h1M4 17h3M9 17h3"/>',
+  ec_parallel: '<path d="M5 4v16M12 4v16M19 4v16M5 7l7 8 7-6M5 15l7-7 7 6"/>',
+  ec_themeriver: '<path d="M3 10c4-4 7 4 11 0s4-3 7 0v5c-3 3-6-3-10 1s-5-3-8 0z"/>',
+  ec_effect_scatter: '<circle cx="9" cy="13" r="2"/><circle cx="9" cy="13" r="5" opacity="0.5"/><circle cx="16" cy="8" r="1.8"/><circle cx="16" cy="8" r="4" opacity="0.5"/>',
+};
+
+const WIDGET_SVG_COLORS = {
+  title: "#475569", kpi: "#2563EB", line: "#2563EB", bar: "#0284C7", pie: "#0EA5E9",
+  gauge: "#10B981", radar: "#14B8A6", table: "#3B82F6", funnel: "#F59E0B", scatter: "#6366F1",
+  liquid: "#06B6D4", wordcloud: "#8B5CF6", progress: "#10B981", map: "#0284C7", clock: "#64748B",
+  marquee: "#64748B", filter: "#4F46E5", image: "#0D9488", iframe: "#475569", status: "#22C55E",
+  combo: "#2563EB", carousel_card: "#7C3AED",
+  ec_sankey: "#8B5CF6", ec_sunburst: "#EC4899", ec_treemap: "#F97316", ec_heatmap: "#EF4444",
+  ec_graph: "#6366F1", ec_polar: "#DB2777", ec_boxplot: "#D97706", ec_candlestick: "#DC2626",
+  ec_pictorial: "#059669", ec_parallel: "#7C3AED", ec_themeriver: "#0891B2", ec_effect_scatter: "#4F46E5",
+};
+
+/** 轻量级零延迟全局悬浮 Tips（避免原生 title 延迟与侧栏 overflow 裁剪） */
+let _wlibTipEl = null;
+let _wlibTipBound = false;
+function _ensureWlibTooltip() {
+  if (typeof document === "undefined") return;
+  if (!_wlibTipEl) {
+    _wlibTipEl = document.createElement("div");
+    _wlibTipEl.id = "wlibFloatTip";
+    _wlibTipEl.className = "wlib-float-tip";
+    _wlibTipEl.setAttribute("role", "tooltip");
+    document.body.appendChild(_wlibTipEl);
+  }
+  if (_wlibTipBound) return;
+  _wlibTipBound = true;
+  const hide = () => {
+    if (_wlibTipEl) _wlibTipEl.classList.remove("show");
+  };
+  const showFor = (el) => {
+    if (!el || !_wlibTipEl) return;
+    const text = el.getAttribute("data-wlib-tip");
+    if (!text) return hide();
+    _wlibTipEl.textContent = text;
+    _wlibTipEl.classList.add("show");
+    const rect = el.getBoundingClientRect();
+    const tw = _wlibTipEl.offsetWidth || 72;
+    const th = _wlibTipEl.offsetHeight || 26;
+    let left = rect.left + rect.width / 2 - tw / 2;
+    left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+    let top = rect.top - th - 8;
+    let below = false;
+    if (top < 8) {
+      top = rect.bottom + 8;
+      below = true;
+    }
+    _wlibTipEl.style.left = `${Math.round(left)}px`;
+    _wlibTipEl.style.top = `${Math.round(top)}px`;
+    _wlibTipEl.classList.toggle("is-below", below);
+  };
+  document.addEventListener("pointerover", (e) => {
+    const el = e.target?.closest?.("[data-wlib-tip]");
+    if (el) showFor(el);
+  }, true);
+  document.addEventListener("pointerout", (e) => {
+    const from = e.target?.closest?.("[data-wlib-tip]");
+    if (!from) return;
+    const to = e.relatedTarget?.closest?.("[data-wlib-tip]");
+    if (to !== from) hide();
+  }, true);
+  document.addEventListener("focusin", (e) => {
+    const el = e.target?.closest?.("[data-wlib-tip]");
+    if (el) showFor(el);
+  }, true);
+  document.addEventListener("focusout", (e) => {
+    if (e.target?.closest?.("[data-wlib-tip]")) hide();
+  }, true);
+  document.addEventListener("dragstart", hide, true);
+  window.addEventListener("scroll", hide, true);
+}
+
+/** 统一渲染 34 种公用组件库纯图标网格（大屏 / 表单 / 文档三大设计器共用，图标代替文字、文字转为即时 Tips） */
 export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
   if (!container) return;
-  const itemClass = opts.itemClass || "palette-item";
-  const withIcon = Boolean(opts.withIcon);
+  _ensureWlibTooltip();
+  container.classList.add("wlib-icon-grid");
   container.innerHTML = UNIVERSAL_WIDGET_LIBRARY.map((item) => {
     const label = t(item.labelKey) || item.fallback;
-    if (withIcon) {
-      return `<button type="button" class="${itemClass}" data-uwidget="${item.type}" draggable="true" title="${label}">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M6 16v-5M11 16V8M16 16v-3M20 16V5"/></svg>
-        <span>${label}</span>
-      </button>`;
-    }
-    return `<button type="button" class="${itemClass}" data-uwidget="${item.type}" draggable="true" title="${label}">${label}</button>`;
+    const svgInner = WIDGET_SVG_PATHS[item.type] || WIDGET_SVG_PATHS.bar;
+    const color = WIDGET_SVG_COLORS[item.type] || "#3B82F6";
+    return `<button type="button" class="wlib-icon-btn" data-uwidget="${item.type}" data-wlib-tip="${label}" aria-label="${label}" draggable="true" style="--wlib-c:${color};">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${svgInner}</svg>
+    </button>`;
   }).join("");
   container.onclick = (e) => {
     const btn = e.target.closest("[data-uwidget]");

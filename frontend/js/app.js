@@ -3,7 +3,7 @@
  * 管理全局视图路由、工作台智能生成、版本历史回滚、带密码分享、轻量登录态与运维调度中心。
  */
 
-import { api, showToast, bindModalTabs, openQuickImportTableModal, openRebindDatasetModal } from "./api.js";
+import { api, showToast, bindModalTabs, renderSceneIconSvg, openQuickImportTableModal, openRebindDatasetModal } from "./api.js";
 import { renderBiWidget } from "./charts.js";
 import { ScreenDesigner } from "./designer_screen.js";
 import { DataCenterUI } from "./datasource_ui.js";
@@ -1175,125 +1175,135 @@ async function openAiGenerateModal(defaultTab = "gen") {
   const presetOpts = (aiCfg.presets || []).map((p) => `<option value="${p.provider}" ${p.provider === aiCfg.provider ? "selected" : ""}>${p.label}</option>`).join("");
 
   openModal(
-    "✦ AI 智能助手工作台（生成 · 截图还原 · Chat2BI · 对话优化 · 模型配置）",
+    "✦ AI 智能助手",
     `
-      <div class="mdl-tabs" style="margin-bottom:8px;">
-        <button type="button" class="mdl-tab ${defaultTab === "gen" ? "active" : ""}" data-mdl-tab="gen">一句话 / 截图生成</button>
-        <button type="button" class="mdl-tab ${defaultTab === "chat2bi" ? "active" : ""}" data-mdl-tab="chat2bi">Chat2BI 对话分析</button>
-        <button type="button" class="mdl-tab ${defaultTab === "refine" ? "active" : ""}" data-mdl-tab="refine">对话式修改优化</button>
-        <button type="button" class="mdl-tab ${defaultTab === "cfg" ? "active" : ""}" data-mdl-tab="cfg">模型与参数配置</button>
+      <div class="mdl-tab-bar">
+        <button type="button" class="mdl-tab-btn ${defaultTab === "gen" ? "active" : ""}" data-mdl-tab="gen">生成 / 还原</button>
+        <button type="button" class="mdl-tab-btn ${defaultTab === "chat2bi" ? "active" : ""}" data-mdl-tab="chat2bi">Chat2BI</button>
+        <button type="button" class="mdl-tab-btn ${defaultTab === "refine" ? "active" : ""}" data-mdl-tab="refine">对话优化</button>
+        <button type="button" class="mdl-tab-btn ${defaultTab === "cfg" ? "active" : ""}" data-mdl-tab="cfg">模型配置</button>
       </div>
 
       <!-- 页签 1：一句话 / 截图还原 / 自动建表生成 -->
       <div data-mdl-pane="gen" style="${defaultTab === "gen" ? "" : "display:none;"}">
-        <div class="prop-grid" style="grid-template-columns:82px 1fr;">
+        <div class="ai-hub-grid">
           <label>生成目标</label>
-          <select class="ctrl-select" id="aiGenType">
-            <option value="auto">智能自动识别</option>
-            <option value="report">AI 报表（分组/交叉/填报）</option>
-            <option value="dashboard">AI 大屏 / 仪表盘</option>
-            <option value="document">AI 动态分析文档</option>
-            <option value="suite">三端协同全套（表+屏+文）</option>
-          </select>
+          <div class="ai-hub-row2">
+            <select class="ctrl-select" id="aiGenType">
+              <option value="auto">智能自动识别</option>
+              <option value="report">AI 报表（分组/交叉/填报）</option>
+              <option value="dashboard">AI 大屏 / 仪表盘</option>
+              <option value="document">AI 动态分析文档</option>
+              <option value="suite">三端协同套件</option>
+            </select>
+            <select class="ctrl-select" id="aiGenScene">${sceneOpts}</select>
+          </div>
           <label>快捷提示</label>
           <select class="ctrl-select" id="aiGenPresetPrompt">
             <option value="">— 选择典型场景提示词 —</option>
-            <option value="做一个按部门分组的工资统计报表">做一个按部门分组的工资统计报表</option>
-            <option value="做一个智慧物流监控大屏">做一个智慧物流监控大屏</option>
-            <option value="生成一个销售运营 KPI 看板">生成一个销售运营 KPI 看板</option>
+            <option value="做一个按部门分组的工资统计报表">按部门分组的工资统计报表</option>
+            <option value="做一个智慧物流监控大屏">智慧物流监控大屏</option>
+            <option value="生成一个销售运营 KPI 看板">销售运营 KPI 看板</option>
             <option value="根据城市交通主通道与客流生成一个交通态势指挥大屏">城市交通态势指挥大屏</option>
             <option value="生成一份医院临床质量与床位周转分析报告">医院临床质量分析文档</option>
           </select>
-          <label>绑定数据集</label><select class="ctrl-select" id="aiGenDs">${dsOpts}</select>
-          <label>归属场景</label><select class="ctrl-select" id="aiGenScene">${sceneOpts}</select>
+          <label>数据集</label><select class="ctrl-select" id="aiGenDs">${dsOpts}</select>
           <label>业务需求</label>
-          <textarea class="ctrl-textarea" id="aiGenPrompt" rows="2" placeholder="输入自然语言需求，例如：做一个按区域分组的销售汇总报表"></textarea>
+          <textarea class="ctrl-textarea" id="aiGenPrompt" rows="2" placeholder="例：做一个按区域分组的销售汇总报表"></textarea>
           <label>截图还原</label>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <input type="file" id="aiShotFile" accept="image/png,image/jpeg,image/webp" style="font-size:11px;flex:1;" />
-            <span id="aiShotStatus" class="mono" style="font-size:11px;color:var(--text-tertiary);">未选图</span>
+          <div class="ai-hub-inline">
+            <label class="btn btn-xs" style="cursor:pointer;">选择截图<input type="file" id="aiShotFile" accept="image/png,image/jpeg,image/webp" hidden /></label>
+            <span id="aiShotStatus" class="mono" style="font-size:11.5px;color:var(--text-tertiary);">—</span>
+            <label style="margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary);">
+              <input type="checkbox" id="aiUseAutoTable" ${aiCfg.auto_table_enabled ? "" : "disabled"} />自动建表
+            </label>
           </div>
-          <label>自动建表</label>
-          <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-            <input type="checkbox" id="aiUseAutoTable" ${aiCfg.auto_table_enabled ? "" : "disabled"} />
-            无现成表时自动建仿真表并填充数据${aiCfg.auto_table_enabled ? "" : "（需先在配置页开启 autoTableEnabled）"}
-          </label>
-        </div>
-        <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px;">
-          <button type="button" class="btn btn-primary" id="btnAiRunGen">✦ 立即生成</button>
         </div>
       </div>
 
       <!-- 页签 2：Chat2BI 对话分析 -->
       <div data-mdl-pane="chat2bi" style="${defaultTab === "chat2bi" ? "" : "display:none;"}">
-        <div style="display:flex;gap:6px;margin-bottom:6px;">
-          <select class="ctrl-select" id="c2bDs" style="width:190px;">${dsOpts}</select>
-          <input class="ctrl-input" id="c2bQuestion" style="flex:1;" placeholder="提问，例如：按区域统计销售额排行前5 / 查看月度营收变化趋势" />
+        <div class="ai-hub-inline" style="margin-bottom:8px;">
+          <select class="ctrl-select" id="c2bDs" style="width:185px;">${dsOpts}</select>
+          <input class="ctrl-input" id="c2bQuestion" style="flex:1;" placeholder="提问：按区域统计销售额排行前3 / 查看月度营收趋势" />
           <button type="button" class="btn btn-primary" id="btnC2bAsk">分析</button>
-          <button type="button" class="btn" id="btnC2bPin" disabled>钉入大屏</button>
         </div>
-        <div id="c2bResultBox" style="border:1px solid var(--border-subtle);border-radius:6px;padding:8px;min-height:220px;max-height:360px;overflow:auto;background:var(--bg-canvas);">
-          <div style="color:var(--text-tertiary);font-size:12px;text-align:center;padding:36px 0;">输入业务问题，自动查询只读数据并生成结论、SQL 与交互图表</div>
+        <div id="c2bResultBox" style="border:1px solid var(--border-subtle);border-radius:6px;padding:8px;min-height:220px;max-height:340px;overflow:auto;background:var(--bg-canvas);">
+          <div style="color:var(--text-tertiary);font-size:12px;text-align:center;padding:64px 0;">—</div>
         </div>
       </div>
 
       <!-- 页签 3：对话式 AI 修改优化 -->
       <div data-mdl-pane="refine" style="${defaultTab === "refine" ? "" : "display:none;"}">
-        <div class="prop-grid" style="grid-template-columns:82px 1fr;">
-          <label>资产类型</label>
-          <select class="ctrl-select" id="aiRefType">
-            <option value="dashboard" ${ctxType === "dashboard" ? "selected" : ""}>BI 大屏 / 仪表盘</option>
-            <option value="report" ${ctxType === "report" ? "selected" : ""}>表单报表</option>
-            <option value="document" ${ctxType === "document" ? "selected" : ""}>动态文档</option>
-          </select>
-          <label>目标模板</label><select class="ctrl-select" id="aiRefId">${buildTplOpts(ctxType)}</select>
-          <label>快捷优化</label>
+        <div class="ai-hub-grid">
+          <label>目标模板</label>
+          <div class="ai-hub-row2">
+            <select class="ctrl-select" id="aiRefType">
+              <option value="dashboard" ${ctxType === "dashboard" ? "selected" : ""}>BI 大屏 / 仪表盘</option>
+              <option value="report" ${ctxType === "report" ? "selected" : ""}>表单报表</option>
+              <option value="document" ${ctxType === "document" ? "selected" : ""}>动态文档</option>
+            </select>
+            <select class="ctrl-select" id="aiRefId">${buildTplOpts(ctxType)}</select>
+          </div>
+          <label>快捷指令</label>
           <select class="ctrl-select" id="aiRefPreset">
             <option value="">— 选择常用优化指令 —</option>
             <option value="将全部图表升级为 ECharts 炫酷渐变渲染并新增一个桑基流向图">升级 ECharts 炫酷图表 + 新增桑基流向图</option>
             <option value="切换为交通深色科技配色并开启 15 秒轮播">切换交通科技配色 + 开启多页轮播</option>
             <option value="新增一个极坐标玫瑰图和一个涟漪特效气泡图">新增极坐标玫瑰图 + 涟漪气泡图</option>
             <option value="开启首2行表头冻结、A4横向打印并添加 >=80 红色预警">报表冻结表头 + 横向打印 + 红色预警</option>
-            <option value="插入执行摘要高亮框、添加防伪水印并在末尾追加签字审批栏">文档加摘要框 + 水印 + 签字审批栏</option>
+            <option value="插入 AI 分析插件、添加防伪水印并在末尾追加签字审批栏">文档插 AI 分析插件 + 水印 + 签字栏</option>
           </select>
-          <label>优化指令</label>
-          <textarea class="ctrl-textarea" id="aiRefPrompt" rows="2" placeholder="输入自然语言修改要求（修改前自动留存版本快照，随时可一键回滚）"></textarea>
+          <label>修改指令</label>
+          <textarea class="ctrl-textarea" id="aiRefPrompt" rows="3" placeholder="输入自然语言修改指令（自动留存版本快照可回滚）"></textarea>
         </div>
-        <div id="aiRefLog" style="margin-top:6px;font-size:12px;color:var(--text-secondary);"></div>
-        <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px;">
-          <button type="button" class="btn btn-primary" id="btnAiRunRefine">✦ 执行优化</button>
-        </div>
+        <div id="aiRefLog" style="margin-top:8px;font-size:12px;color:var(--text-secondary);"></div>
       </div>
 
       <!-- 页签 4：AI 模型与参数配置 -->
       <div data-mdl-pane="cfg" style="${defaultTab === "cfg" ? "" : "display:none;"}">
-        <div class="prop-grid" style="grid-template-columns:92px 1fr;">
+        <div class="ai-hub-grid">
           <label>模型供应商</label><select class="ctrl-select" id="aiCfgProvider">${presetOpts}</select>
-          <label>API Endpoint</label><input class="ctrl-input mono" id="aiCfgUrl" value="${aiCfg.api_url || ""}" placeholder="离线引擎留空；Ollama 例：http://127.0.0.1:11434/v1/chat/completions" />
-          <label>API Key</label><input class="ctrl-input mono" id="aiCfgKey" type="password" value="${aiCfg.api_key || ""}" placeholder="静态加密存储，留空或保持 ****** 不覆盖" />
-          <label>文本模型</label><input class="ctrl-input mono" id="aiCfgModel" value="${aiCfg.model || ""}" />
-          <label>视觉模型</label><input class="ctrl-input mono" id="aiCfgVision" value="${aiCfg.vision_model || ""}" />
-          <label>温度 / Token</label>
-          <div style="display:flex;gap:6px;">
-            <input class="ctrl-input mono" id="aiCfgTemp" type="number" step="0.1" min="0" max="1.5" value="${aiCfg.temperature ?? 0.2}" style="width:86px;" />
-            <input class="ctrl-input mono" id="aiCfgMaxTok" type="number" step="256" min="256" max="16384" value="${aiCfg.max_tokens ?? 2048}" style="width:100px;" />
-            <label style="display:flex;align-items:center;gap:4px;font-size:12px;margin-left:6px;">
-              <input type="checkbox" id="aiCfgAutoTbl" ${aiCfg.auto_table_enabled ? "checked" : ""} /> autoTableEnabled
+          <label>API Endpoint</label><input class="ctrl-input mono" id="aiCfgUrl" value="${aiCfg.api_url || ""}" placeholder="离线留空；Ollama 例：http://127.0.0.1:11434/v1/chat/completions" />
+          <label>API Key</label><input class="ctrl-input mono" id="aiCfgKey" type="password" value="${aiCfg.api_key || ""}" placeholder="静态加密存储，保持 ****** 不覆盖" />
+          <label>文本 / 视觉</label>
+          <div class="ai-hub-row2">
+            <input class="ctrl-input mono" id="aiCfgModel" value="${aiCfg.model || ""}" placeholder="文本模型" />
+            <input class="ctrl-input mono" id="aiCfgVision" value="${aiCfg.vision_model || ""}" placeholder="视觉模型" />
+          </div>
+          <label>采样与开关</label>
+          <div class="ai-hub-inline">
+            <input class="ctrl-input mono" id="aiCfgTemp" type="number" step="0.1" min="0" max="1.5" value="${aiCfg.temperature ?? 0.2}" style="width:76px;" title="Temperature" />
+            <input class="ctrl-input mono" id="aiCfgMaxTok" type="number" step="256" min="256" max="16384" value="${aiCfg.max_tokens ?? 2048}" style="width:92px;" title="Max Tokens" />
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;margin-left:8px;color:var(--text-primary);cursor:pointer;">
+              <input type="checkbox" id="aiCfgAutoTbl" ${aiCfg.auto_table_enabled ? "checked" : ""} />自动建表 (autoTableEnabled)
             </label>
           </div>
         </div>
-        <div id="aiCfgMsg" class="mono" style="margin-top:6px;font-size:11.5px;color:var(--text-secondary);"></div>
-        <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px;">
-          <button type="button" class="btn" id="btnAiTestCfg">测试连接</button>
-          <button type="button" class="btn btn-primary" id="btnAiSaveCfg">保存配置</button>
-        </div>
+        <div id="aiCfgMsg" class="mono" style="margin-top:8px;font-size:11.5px;color:var(--text-secondary);"></div>
       </div>
     `,
-    `<button class="btn" id="mdlCancel">${t("act.close") || "关闭"}</button>`
+    `
+      <button type="button" class="btn" id="mdlCancel">关闭</button>
+      <button type="button" class="btn btn-primary" id="btnAiRunGen" data-foot-tab="gen" style="${defaultTab === "gen" ? "" : "display:none;"}">✦ 立即生成</button>
+      <button type="button" class="btn btn-primary" id="btnC2bPin" data-foot-tab="chat2bi" disabled style="${defaultTab === "chat2bi" ? "" : "display:none;"}">钉入大屏</button>
+      <button type="button" class="btn btn-primary" id="btnAiRunRefine" data-foot-tab="refine" style="${defaultTab === "refine" ? "" : "display:none;"}">✦ 执行优化</button>
+      <button type="button" class="btn" id="btnAiTestCfg" data-foot-tab="cfg" style="${defaultTab === "cfg" ? "" : "display:none;"}">测试连接</button>
+      <button type="button" class="btn btn-primary" id="btnAiSaveCfg" data-foot-tab="cfg" style="${defaultTab === "cfg" ? "" : "display:none;"}">保存配置</button>
+    `,
+    { wide: true }
   );
 
   const modalRoot = document.querySelector(".modal-box") || document;
   bindModalTabs(modalRoot);
+  modalRoot.querySelectorAll("[data-mdl-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.mdlTab;
+      modalRoot.querySelectorAll("[data-foot-tab]").forEach((fb) => {
+        fb.style.display = fb.dataset.footTab === tab ? "" : "none";
+      });
+    });
+  });
   document.getElementById("mdlCancel")?.addEventListener("click", closeModal);
 
   // 快捷提示词联动
@@ -1664,8 +1674,43 @@ function initAiFloatCopilot() {
     }
   };
 
+  // 历史栏与输入区可拖拽分隔条（上下调节输入区高度并记忆）
+  const splitter = document.getElementById("aiFloatSplitter");
+  const foot = document.getElementById("aiFloatFoot");
+  if (splitter && foot) {
+    const savedH = Number(localStorage.getItem("report_ai_foot_h") || 0);
+    if (savedH >= 76 && savedH <= 320) foot.style.height = `${savedH}px`;
+    splitter.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startH = foot.getBoundingClientRect().height;
+      const maxH = Math.max(120, Math.round(win.getBoundingClientRect().height * 0.65));
+      splitter.classList.add("dragging");
+      try { splitter.setPointerCapture(ev.pointerId); } catch {}
+      const onMove = (m) => {
+        const nextH = Math.round(Math.max(76, Math.min(maxH, startH + (startY - m.clientY))));
+        foot.style.height = `${nextH}px`;
+      };
+      const onUp = () => {
+        splitter.classList.remove("dragging");
+        localStorage.setItem("report_ai_foot_h", String(Math.round(foot.getBoundingClientRect().height)));
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+  }
+
   document.getElementById("btnAiFloatSend")?.addEventListener("click", () => sendCopilot());
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") sendCopilot(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendCopilot();
+    }
+  });
   document.getElementById("aiFloatQuickSel")?.addEventListener("change", (e) => {
     const v = e.target.value;
     if (v) { e.target.value = ""; sendCopilot(v); }
@@ -1745,24 +1790,14 @@ function openMoveSceneModal(assetType, item) {
   });
 }
 
-const SCENE_ICON_FALLBACK = {
-  general: "📁",
-  power_grid: "⚡",
-  microgrid: "☀️",
-  city_energy: "🏙️",
-  zero_carbon: "🌿",
-  antarctic_cluster: "🧊",
-  antarctic_qinling: "🏔️",
-};
-
 function renderSceneSidebar() {
   const box = document.getElementById("wsSceneList");
   if (!box) return;
   const scenes = state.scenes || [];
-  const iconOf = (s) => s.icon || SCENE_ICON_FALLBACK[s.code] || "📁";
+  const iconHtmlOf = (s) => renderSceneIconSvg(s);
   const curObj = scenes.find((s) => s.code === state.activeScene);
   const tagEl = document.getElementById("wsCurSceneTag");
-  if (tagEl && curObj) tagEl.textContent = `${iconOf(curObj)} ${curObj.name}`;
+  if (tagEl && curObj) tagEl.innerHTML = `${iconHtmlOf(curObj)}<span>${curObj.name}</span>`;
 
   if (!scenes.length) {
     box.innerHTML = `<div class="empty-cell" style="padding:12px;">—</div>`;
@@ -1774,7 +1809,7 @@ function renderSceneSidebar() {
     const canDel = s.code !== "general";
     return `
       <div class="ws-scene-item${active ? " active" : ""}" data-scene-code="${s.code}" title="${s.description || s.name}">
-        <span class="ws-scene-ico">${iconOf(s)}</span>
+        ${iconHtmlOf(s)}
         <span class="ws-scene-name">${s.name}</span>
         <span class="ws-scene-acts">
           <button type="button" class="ws-scene-act-btn" data-sc-edit="${s.code}" title="编辑场景">✎</button>

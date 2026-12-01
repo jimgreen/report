@@ -1894,9 +1894,11 @@ export class PreviewUI {
         const pgFL = isEvenPg ? (hasEvF ? (pg.evenFooterLeft || "") : fR) : fL;
         const pgFC = isEvenPg ? (hasEvF ? (pg.evenFooterCenter || "") : fC) : fC;
         const pgFR = isEvenPg ? (hasEvF ? (pg.evenFooterRight || "") : fL) : fR;
+        const hdrCenterW = Math.min(82, Math.max(14, Number(pg.headerCenterWidth || 34)));
+        const ftrCenterW = Math.min(82, Math.max(14, Number(pg.footerCenterWidth || 34)));
         const prevHdrHtml =
           pg.showHeader !== false && !skipFirstHf
-            ? `<div class="doc-hf-zone is-header ${pg.headerBorder === false ? "no-border" : ""}" style="font-size:${Number(pg.headerFontSize || 11)}px;color:${escH(pg.headerColor || "var(--text-tertiary)")};margin-top:-${Math.max(0, padTop - hDist)}px;margin-bottom:${Math.max(8, Math.round(padTop * 0.35))}px;cursor:default;">
+            ? `<div class="doc-hf-zone is-header ${pg.headerBorder === false ? "no-border" : ""}" style="--hf-center:${hdrCenterW}%;font-size:${Number(pg.headerFontSize || 11)}px;color:${escH(pg.headerColor || "var(--text-tertiary)")};margin-top:-${Math.max(0, padTop - hDist)}px;margin-bottom:${Math.max(8, Math.round(padTop * 0.35))}px;cursor:default;">
                 <span class="doc-hf-slot slot-left">${subPn(pgHL)}</span>
                 <span class="doc-hf-slot slot-center">${subPn(pgHC)}</span>
                 <span class="doc-hf-slot slot-right">${subPn(pgHR)}</span>
@@ -1904,7 +1906,7 @@ export class PreviewUI {
             : "";
         const prevFtrHtml =
           pg.showFooter !== false && !skipFirstHf
-            ? `<div class="doc-hf-zone is-footer ${pg.footerBorder === false ? "no-border" : ""}" style="font-size:${Number(pg.footerFontSize || 11)}px;color:${escH(pg.footerColor || "var(--text-tertiary)")};margin-bottom:-${Math.max(0, padBottom - fDist)}px;margin-top:auto;cursor:default;">
+            ? `<div class="doc-hf-zone is-footer ${pg.footerBorder === false ? "no-border" : ""}" style="--hf-center:${ftrCenterW}%;font-size:${Number(pg.footerFontSize || 11)}px;color:${escH(pg.footerColor || "var(--text-tertiary)")};margin-bottom:-${Math.max(0, padBottom - fDist)}px;margin-top:auto;cursor:default;">
                 <span class="doc-hf-slot slot-left">${subPn(pgFL)}</span>
                 <span class="doc-hf-slot slot-center">${subPn(pgFC)}</span>
                 <span class="doc-hf-slot slot-right">${subPn(pgFR)}</span>

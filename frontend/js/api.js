@@ -911,14 +911,59 @@ export function openRebindDatasetModal({ targetType, targetId, datasets = [], us
 }
 
 const _ED_SCENE_ICONS = {
-  general: "📁",
+  general: "▣",
   power_grid: "⚡",
-  microgrid: "☀️",
-  city_energy: "🏙️",
-  zero_carbon: "🌿",
-  antarctic_cluster: "🧊",
-  antarctic_qinling: "🏔️",
+  microgrid: "☀",
+  city_energy: "❖",
+  zero_carbon: "✦",
+  antarctic_cluster: "❄",
+  antarctic_qinling: "▲",
+  traffic: "🚄",
+  telecom: "📡",
+  sports: "🏆",
+  entertainment: "🎬",
+  hospital: "✚",
+  construction: "🏗",
+  education: "🎓",
 };
+
+const _SCENE_SVG_SPECS = {
+  general: { color: "#3B82F6", bg: "rgba(59,130,246,0.12)", path: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>' },
+  power_grid: { color: "#F59E0B", bg: "rgba(245,158,11,0.14)", path: '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>' },
+  microgrid: { color: "#10B981", bg: "rgba(16,185,129,0.14)", path: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>' },
+  city_energy: { color: "#0EA5E9", bg: "rgba(14,165,233,0.14)", path: '<path d="M3 21h18M5 21V7l5-3v17M14 21V10l5-2v13M8 10h.01M8 14h.01M17 14h.01"/>' },
+  zero_carbon: { color: "#059669", bg: "rgba(5,150,105,0.14)", path: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>' },
+  antarctic_cluster: { color: "#06B6D4", bg: "rgba(6,182,212,0.14)", path: '<path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9L4.9 19.1"/><circle cx="12" cy="12" r="2.5"/>' },
+  antarctic_qinling: { color: "#6366F1", bg: "rgba(99,102,241,0.14)", path: '<path d="M3 20l6.5-11 4 6.5 2.5-3.5L21 20H3z"/><path d="M9.5 9l2 3"/>' },
+  traffic: { color: "#0284C7", bg: "rgba(2,132,199,0.14)", path: '<rect x="5" y="3" width="14" height="13" rx="3"/><path d="M5 11h14M8 19l-2 2M16 19l2 2M9 14h.01M15 14h.01"/>' },
+  telecom: { color: "#8B5CF6", bg: "rgba(139,92,246,0.14)", path: '<path d="M12 12v9M8 21h8M12 12a1 1 0 1 0 0-2 1 1 0 0 0 0 2z"/><path d="M8.5 14.5a5 5 0 0 1 0-7M15.5 7.5a5 5 0 0 1 0 7M5.5 17.5a9 9 0 0 1 0-13M18.5 4.5a9 9 0 0 1 0 13"/>' },
+  sports: { color: "#E11D48", bg: "rgba(225,29,72,0.14)", path: '<path d="M6 9H4a2 2 0 0 1-2-2V5h4M18 9h2a2 2 0 0 0 2-2V5h-4M6 4h12v6a6 6 0 0 1-12 0V4zM12 16v4M8 20h8"/>' },
+  entertainment: { color: "#DB2777", bg: "rgba(219,39,119,0.14)", path: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3V9z"/>' },
+  hospital: { color: "#0D9488", bg: "rgba(13,148,136,0.14)", path: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 7v10M7 12h10"/>' },
+  construction: { color: "#D97706", bg: "rgba(217,119,6,0.14)", path: '<path d="M3 21h18M6 21V5l12 4v12M10 9h.01M10 13h.01M10 17h.01M14 13h.01M14 17h.01"/>' },
+  education: { color: "#4F46E5", bg: "rgba(79,70,229,0.14)", path: '<path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/>' },
+  custom: { color: "#64748B", bg: "rgba(100,116,139,0.14)", path: '<polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"/><path d="M12 22V12M21 7l-9 5-9-5"/>' },
+};
+
+/** 返回高质感行业专属彩色矢量 SVG 徽标（自动匹配内置 14 场景及自定义场景关键词） */
+export function renderSceneIconSvg(scene) {
+  const code = String(scene?.code || "");
+  const name = String(scene?.name || "");
+  let spec = _SCENE_SVG_SPECS[code];
+  if (!spec) {
+    if (/交通|出行|轨交|物流/.test(name)) spec = _SCENE_SVG_SPECS.traffic;
+    else if (/通信|5G|网络|算网/.test(name)) spec = _SCENE_SVG_SPECS.telecom;
+    else if (/体育|赛事|运动/.test(name)) spec = _SCENE_SVG_SPECS.sports;
+    else if (/娱乐|影视|文娱|游戏/.test(name)) spec = _SCENE_SVG_SPECS.entertainment;
+    else if (/医院|医疗|健康|临床/.test(name)) spec = _SCENE_SVG_SPECS.hospital;
+    else if (/建筑|工地|工程|BIM/.test(name)) spec = _SCENE_SVG_SPECS.construction;
+    else if (/教育|校园|高校|教学/.test(name)) spec = _SCENE_SVG_SPECS.education;
+    else if (/农|林|环保|碳/.test(name)) spec = _SCENE_SVG_SPECS.zero_carbon;
+    else if (/电|能|网/.test(name)) spec = _SCENE_SVG_SPECS.power_grid;
+    else spec = _SCENE_SVG_SPECS.custom;
+  }
+  return `<span class="ws-scene-ico-badge" style="color:${spec.color};background:${spec.bg};"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${spec.path}</svg></span>`;
+}
 
 /**
  * 渲染编辑器左侧顶部「场景下拉框」及「模板」分页中的两级目录树（1级场景 -> 2级模板）
@@ -939,7 +984,7 @@ export function renderEditorSceneControls({
 }) {
   const esc = (s) =>
     String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const iconOf = (sc) => sc?.icon || _ED_SCENE_ICONS[sc?.code] || "📁";
+  const iconOf = (sc) => _ED_SCENE_ICONS[sc?.code] || (sc?.icon && sc.icon !== "📁" ? sc.icon : "❖");
   const sceneList = scenes.length
     ? scenes
     : [{ code: "general", name: "通用经营与办公" }];
@@ -987,7 +1032,7 @@ export function renderEditorSceneControls({
     treeEl.innerHTML = `
       <div class="ed-tree-scene" data-ed-scene-toggle="1" title="${esc(curSceneObj.description || curSceneObj.name)}">
         <span class="ed-tree-caret">▾</span>
-        <span>${iconOf(curSceneObj)}</span>
+        ${renderSceneIconSvg(curSceneObj)}
         <span class="ed-tree-scene-name">${esc(curSceneObj.name)}</span>
         <span class="ed-tree-cnt">${scItems.length}</span>
         ${onCreateItem ? `<button type="button" class="ed-tree-add-btn" data-ed-create="1" title="在「${esc(curSceneObj.name)}」下新建模板">+</button>` : ""}
