@@ -719,9 +719,14 @@ class PackageExportPayload(BaseModel):
     include_fonts: bool = False
 
 
+class PackageInspectPayload(BaseModel):
+    content_base64: str = Field(..., min_length=1)
+
+
 class PackageImportPayload(BaseModel):
     content_base64: str = Field(..., min_length=1)
     overwrite: bool = False
+    datasource_id: int | None = None
 
 
 class MasterDetailWritebackPayload(BaseModel):
@@ -2093,8 +2098,28 @@ def render_report_endpoint(report_id: int, payload: ReportRenderPayload) -> dict
     return rendered
 
 
+def _guard_share_export(x_share_token: str | None) -> None:
+    """当导出请求携带外链分享令牌 X-Share-Token 时，后端强制校验有效期与 allow_export 权限。"""
+    tok = str(x_share_token or "").strip()
+    if not tok:
+        return
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT expires_at, allow_export FROM share_links WHERE token = ?", (tok,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=403, detail="分享链接已失效或已吊销，禁止导出")
+    if row["expires_at"] and row["expires_at"] < now_iso():
+        raise HTTPException(status_code=403, detail="分享链接已过期，禁止导出")
+    if not bool(row["allow_export"]):
+        raise HTTPException(status_code=403, detail="该分享链接已禁止导出下载")
+
+
 @router.post("/reports/{report_id}/export")
-def export_report_endpoint(report_id: int, payload: ReportExportPayload) -> Response:
+def export_report_endpoint(
+    report_id: int,
+    payload: ReportExportPayload,
+    x_share_token: str | None = Header(default=None),
+) -> Response:
+    _guard_share_export(x_share_token)
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
     if not row:
@@ -2576,7 +2601,12 @@ def render_document_endpoint(doc_id: int, payload: DocumentRenderPayload) -> dic
 
 
 @router.post("/documents/{doc_id}/export")
-def export_document_endpoint(doc_id: int, payload: DocumentExportPayload) -> Response:
+def export_document_endpoint(
+    doc_id: int,
+    payload: DocumentExportPayload,
+    x_share_token: str | None = Header(default=None),
+) -> Response:
+    _guard_share_export(x_share_token)
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
     if not row:
@@ -2662,6 +2692,43 @@ def mail_merge_document_endpoint(doc_id: int, payload: DocumentMailMergePayload)
 
 
 # ======================== 只读安全分享链接 API（支持访问密码与水印） ========================
+
+
+@router.get("/shares")
+def list_share_links() -> list[dict[str, Any]]:
+    """列出最近 100 条外链分享记录，供运维台账审阅与吊销。"""
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT * FROM share_links ORDER BY id DESC LIMIT 100").fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        keys = r.keys()
+        out.append({
+            "id": r["id"],
+            "token": r["token"],
+            "target_type": r["target_type"],
+            "target_id": r["target_id"],
+            "title": r["title"],
+            "expires_at": r["expires_at"],
+            "has_password": bool(r["password_hash"]),
+            "has_passcode": bool(r["passcode"]) if "passcode" in keys else False,
+            "allow_export": bool(r["allow_export"]) if "allow_export" in keys else True,
+            "max_views": int(r["max_views"] or 0) if "max_views" in keys else 0,
+            "view_count": int(r["view_count"] or 0) if "view_count" in keys else 0,
+            "watermark_text": r["watermark_text"],
+            "url_path": f"/?share={r['token']}",
+            "created_at": r["created_at"],
+        })
+    return out
+
+
+@router.delete("/shares/{token}")
+def revoke_share_link(token: str) -> dict[str, Any]:
+    """立即吊销指定外链分享令牌。"""
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM share_links WHERE token = ?", (token,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="分享链接不存在")
+    return {"ok": True, "revoked": token}
 
 
 @router.post("/shares")
@@ -3346,8 +3413,13 @@ def rollback_writeback_endpoint(batch_id: str, datasource_id: int | None = Query
 
 
 @router.post("/reports/{report_id}/batch-export")
-def batch_export_report_zip(report_id: int, payload: BatchSplitExportPayload) -> Response:
+def batch_export_report_zip(
+    report_id: int,
+    payload: BatchSplitExportPayload,
+    x_share_token: str | None = Header(default=None),
+) -> Response:
     """按参数字段值列表批量拆分导出报表为 ZIP 压缩包。"""
+    _guard_share_export(x_share_token)
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
@@ -3369,8 +3441,13 @@ def batch_export_report_zip(report_id: int, payload: BatchSplitExportPayload) ->
 
 
 @router.post("/documents/{doc_id}/batch-export")
-def batch_export_document_zip(doc_id: int, payload: BatchSplitExportPayload) -> Response:
+def batch_export_document_zip(
+    doc_id: int,
+    payload: BatchSplitExportPayload,
+    x_share_token: str | None = Header(default=None),
+) -> Response:
     """按参数字段值列表批量拆分导出文档为 ZIP 压缩包。"""
+    _guard_share_export(x_share_token)
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
@@ -3508,6 +3585,44 @@ def export_migration_package(payload: PackageExportPayload) -> Response:
     )
 
 
+@router.post("/packages/inspect")
+def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
+    """只读预检 .rpkg.zip 迁移包内容摘要，供导入前确认清单与目标数据源映射。"""
+    try:
+        raw = base64.b64decode(payload.content_base64)
+        zf = zipfile.ZipFile(io.BytesIO(raw), "r")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"迁移包不是有效的 ZIP 文件: {exc}") from exc
+    with zf:
+        if "manifest.json" not in zf.namelist():
+            raise HTTPException(status_code=400, detail="迁移包缺少 manifest.json")
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        if manifest.get("format") != "report-rpkg":
+            raise HTTPException(status_code=400, detail="无效的 .rpkg 迁移包格式")
+        fonts = [Path(n).name for n in zf.namelist() if n.startswith("fonts/") and not n.endswith("/")]
+        return {
+            "ok": True,
+            "version": manifest.get("version", ""),
+            "exported_at": manifest.get("exported_at", ""),
+            "counts": {
+                "reports": len(manifest.get("reports") or []),
+                "dashboards": len(manifest.get("dashboards") or []),
+                "documents": len(manifest.get("documents") or []),
+                "portals": len(manifest.get("portals") or []),
+                "datasets": len(manifest.get("datasets") or []),
+                "dictionaries": len(manifest.get("dictionaries") or []),
+                "geo_maps": len(manifest.get("geo_maps") or []),
+                "fonts": len(fonts),
+            },
+            "datasets": [{"name": d.get("name"), "code": d.get("code"), "type": d.get("type")} for d in (manifest.get("datasets") or [])],
+            "templates": [
+                {"type": t, "name": x.get("name"), "code": x.get("code")}
+                for t in ("reports", "dashboards", "documents", "portals")
+                for x in (manifest.get(t) or [])
+            ],
+        }
+
+
 @router.post("/packages/import")
 def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
     """解析 .rpkg.zip 跨环境迁移包并按 code 幂等导入模板、数据集、字典、离线地图与字体。"""
@@ -3527,8 +3642,15 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
         ts = now_iso()
         summary = {"datasets": 0, "dictionaries": 0, "geo_maps": 0, "reports": 0, "dashboards": 0, "documents": 0, "portals": 0, "fonts": 0, "skipped": 0}
         with get_meta_conn() as conn:
-            default_src = conn.execute("SELECT id FROM datasources WHERE type = 'sqlite' ORDER BY id LIMIT 1").fetchone()
-            default_src_id = default_src["id"] if default_src else None
+            target_src_id = payload.datasource_id
+            if target_src_id is not None:
+                chk = conn.execute("SELECT id FROM datasources WHERE id = ?", (target_src_id,)).fetchone()
+                if not chk:
+                    target_src_id = None
+            if target_src_id is None:
+                default_src = conn.execute("SELECT id FROM datasources WHERE type = 'sqlite' ORDER BY id LIMIT 1").fetchone()
+                target_src_id = default_src["id"] if default_src else None
+            default_src_id = target_src_id
 
             for ds in manifest.get("datasets") or []:
                 code = str(ds.get("code") or "").strip()
@@ -3538,15 +3660,16 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                 if exists and not payload.overwrite:
                     summary["skipped"] += 1
                     continue
+                ds_bind_id = None if ds.get("type") == "federated" else default_src_id
                 if exists:
                     conn.execute(
                         """
-                        UPDATE datasets SET name=?, type=?, query_text=?, params_json=?, fields_json=?,
+                        UPDATE datasets SET datasource_id=?, name=?, type=?, query_text=?, params_json=?, fields_json=?,
                             config_json=?, realtime_json=?, field_meta_json=?, model_json=?, updated_at=?
                         WHERE code=?
                         """,
                         (
-                            ds.get("name", code), ds.get("type", "sql"), ds.get("query_text", ""),
+                            ds_bind_id, ds.get("name", code), ds.get("type", "sql"), ds.get("query_text", ""),
                             ds.get("params_json", "[]"), ds.get("fields_json", "[]"),
                             ds.get("config_json", "{}"), ds.get("realtime_json", "{}"),
                             ds.get("field_meta_json", "{}"), ds.get("model_json", "{}"), ts, code,
@@ -3561,7 +3684,7 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            None if ds.get("type") == "federated" else default_src_id,
+                            ds_bind_id,
                             ds.get("name", code), code, ds.get("type", "sql"), ds.get("query_text", ""),
                             ds.get("params_json", "[]"), ds.get("fields_json", "[]"),
                             ds.get("config_json", "{}"), ds.get("realtime_json", "{}"),

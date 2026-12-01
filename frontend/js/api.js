@@ -15,7 +15,11 @@ export function showToast(message, level = "info") {
 async function request(url, options = {}) {
   const isForm = options.body instanceof FormData;
   const token = localStorage.getItem("report_token") || "";
-  const authHdr = token ? { Authorization: `Bearer ${token}` } : {};
+  const shareTok = window.__reportShareToken || "";
+  const authHdr = {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(shareTok ? { "X-Share-Token": shareTok } : {}),
+  };
   const headers = isForm
     ? { ...authHdr, ...(options.headers || {}) }
     : { "Content-Type": "application/json", ...authHdr, ...(options.headers || {}) };
@@ -136,9 +140,10 @@ export const api = {
     request(`/api/reports/${id}/render`, { method: "POST", body: JSON.stringify({ params, config }) }),
 
   async downloadReportExport(id, payload, fallbackName) {
+    const shareTok = window.__reportShareToken || "";
     const res = await fetch(`/api/reports/${id}/export`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(shareTok ? { "X-Share-Token": shareTok } : {}) },
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(`导出失败 (${res.status})`);
@@ -198,9 +203,10 @@ export const api = {
     });
   },
   async downloadDocumentExport(id, payload, fallbackName) {
+    const shareTok = window.__reportShareToken || "";
     const res = await fetch(`/api/documents/${id}/export`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(shareTok ? { "X-Share-Token": shareTok } : {}) },
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(`导出失败 (${res.status})`);
@@ -400,9 +406,10 @@ export const api = {
     }),
   async downloadBatchSplitZip(targetType, id, payload, fallbackName = "batch_export.zip") {
     const endpoint = targetType === "document" ? `/api/documents/${id}/batch-export` : `/api/reports/${id}/batch-export`;
+    const shareTok = window.__reportShareToken || "";
     const res = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(shareTok ? { "X-Share-Token": shareTok } : {}) },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -422,6 +429,8 @@ export const api = {
   },
   testSmtp: (to_addrs) =>
     request("/api/ops/test-smtp", { method: "POST", body: JSON.stringify({ to_addrs }) }),
+  listShares: () => request("/api/shares"),
+  revokeShare: (token) => request(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" }),
   async exportPackage(payload = {}, fallbackName = "report_bundle.rpkg.zip") {
     const res = await fetch("/api/packages/export", {
       method: "POST",
@@ -439,14 +448,28 @@ export const api = {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   },
-  async importPackage(file, overwrite = false) {
+  async inspectPackage(file) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 0x8000) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+    return request("/api/packages/inspect", {
+      method: "POST",
+      body: JSON.stringify({ content_base64: btoa(chunks.join("")) }),
+    });
+  },
+  async importPackage(file, overwrite = false, datasource_id = null) {
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     const chunks = [];
     for (let i = 0; i < bytes.length; i += 0x8000) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
     return request("/api/packages/import", {
       method: "POST",
-      body: JSON.stringify({ content_base64: btoa(chunks.join("")), overwrite: !!overwrite }),
+      body: JSON.stringify({
+        content_base64: btoa(chunks.join("")),
+        overwrite: !!overwrite,
+        ...(datasource_id ? { datasource_id: Number(datasource_id) } : {}),
+      }),
     });
   },
 };

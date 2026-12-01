@@ -424,25 +424,31 @@ export class PreviewUI {
       `<button class="btn" id="btnPreviewReset">${t("act.reset")}</button>` +
       `<span class="toolbar-inline" id="queryPresetWrap" style="gap:4px;margin-left:4px;"></span>`;
 
-    document.getElementById("btnDrillBack")?.addEventListener("click", () => this._goBackDrill());
-    document.getElementById("btnPreviewQuery").addEventListener("click", () => {
-      pBar.querySelectorAll("[data-rparam]").forEach((el) => { this.runtimeParams[el.dataset.rparam] = el.value; });
+    const collectParams = () => {
+      const collected = { ...this.runtimeParams };
+      pBar.querySelectorAll("[data-rparam]").forEach((el) => { collected[el.dataset.rparam] = el.value; });
       pBar.querySelectorAll("[data-rmulti]").forEach((box) => {
         const vals = [...box.querySelectorAll("input:checked")].map((i) => i.value);
-        this.runtimeParams[box.dataset.rmulti] = vals;
+        collected[box.dataset.rmulti] = vals;
       });
       pBar.querySelectorAll("[data-rrange]").forEach((box) => {
         const s = box.querySelector("[data-range-s]")?.value || "";
         const e = box.querySelector("[data-range-e]")?.value || "";
-        this.runtimeParams[box.dataset.rrange] = s || e ? `${s}|${e}` : "";
+        collected[box.dataset.rrange] = s || e ? `${s}|${e}` : "";
       });
+      return collected;
+    };
+
+    document.getElementById("btnDrillBack")?.addEventListener("click", () => this._goBackDrill());
+    document.getElementById("btnPreviewQuery").addEventListener("click", () => {
+      this.runtimeParams = collectParams();
       onQuery();
     });
     document.getElementById("btnPreviewReset").addEventListener("click", () => {
       this.runtimeParams = {};
       onReset();
     });
-    this._attachQueryPresets(pBar.querySelector("#queryPresetWrap"), () => this.runtimeParams, (newP) => {
+    this._attachQueryPresets(pBar.querySelector("#queryPresetWrap"), collectParams, (newP) => {
       this.runtimeParams = { ...newP };
       onQuery();
     });
@@ -552,7 +558,7 @@ export class PreviewUI {
       this._openBatchSplitExportModal("report", (r.report && r.report.name) || "report", r.params || []);
     });
     document.getElementById("btnWbHistory")?.addEventListener("click", () => {
-      if (sheet.writeback?.table) this._openWritebackHistoryModal(sheet.writeback.table);
+      if (sheet.writeback?.table) this._openWritebackHistoryModal(sheet.writeback.table, sheet.writeback.datasourceId || null);
     });
     document.getElementById("btnPrintReport").addEventListener("click", () => window.print());
     document.getElementById("btnSilentPrint")?.addEventListener("click", () => this._triggerSilentPrint("report"));
@@ -1214,17 +1220,22 @@ export class PreviewUI {
         this.renderDashboardView();
       });
     });
-    document.getElementById("btnBiGlobalQuery")?.addEventListener("click", () => {
+    const collectBiParams = () => {
+      const next = { ...this.linkParams };
       pBar.querySelectorAll("[data-biparam]").forEach((el) => {
         const v = el.value.trim();
-        if (v) this.linkParams[el.dataset.biparam] = v;
-        else delete this.linkParams[el.dataset.biparam];
+        if (v) next[el.dataset.biparam] = v;
+        else delete next[el.dataset.biparam];
       });
+      return next;
+    };
+    document.getElementById("btnBiGlobalQuery")?.addEventListener("click", () => {
+      this.linkParams = collectBiParams();
       this.runDashboard();
     });
     document.getElementById("btnBiClearLink")?.addEventListener("click", () => { this.linkParams = {}; this.runDashboard(); });
     if (biParams.length || activeLinks.length) {
-      this._attachQueryPresets(pBar.querySelector("#biQueryPresetWrap"), () => this.linkParams, (newP) => {
+      this._attachQueryPresets(pBar.querySelector("#biQueryPresetWrap"), collectBiParams, (newP) => {
         this.linkParams = { ...newP };
         this.runDashboard();
       });
@@ -2205,15 +2216,20 @@ export class PreviewUI {
     }
   }
 
-  /** 三端通用：加载并渲染常用查询方案书签（下拉切换 / 存方案 / 删除） */
+  /** 三端通用：加载并渲染常用查询方案书签（下拉切换 / 存方案 / 删除，保留当前选中态） */
   async _attachQueryPresets(hostEl, getCurParams, onApply) {
     if (!hostEl || !this.targetId || !this.mode) return;
+    const scopeKey = `${this.mode}:${this.targetId}`;
+    this._activePresetByScope = this._activePresetByScope || new Map();
     const renderBox = (list) => {
       const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+      const activeId = this._activePresetByScope.get(scopeKey) || 0;
+      const validActive = list.some((p) => p.id === activeId) ? activeId : 0;
+      if (!validActive) this._activePresetByScope.delete(scopeKey);
       hostEl.innerHTML = `
-        <select class="ctrl-select" id="selQueryPreset" style="width:110px;height:24px;" title="常用查询方案书签">
+        <select class="ctrl-select" id="selQueryPreset" style="width:118px;height:24px;" title="常用查询方案书签">
           <option value="">查询方案 (${list.length})</option>
-          ${list.map((p) => `<option value="${p.id}">${escH(p.name)}</option>`).join("")}
+          ${list.map((p) => `<option value="${p.id}" ${p.id === validActive ? "selected" : ""}>${escH(p.name)}</option>`).join("")}
         </select>
         <button type="button" class="btn btn-xs" id="btnSaveQueryPreset" title="将当前查询条件存为书签">存方案</button>
         ${list.length ? `<button type="button" class="btn btn-xs btn-ghost" id="btnDelQueryPreset" style="color:var(--danger);" title="删除选中的查询方案">✕</button>` : ""}
@@ -2221,8 +2237,12 @@ export class PreviewUI {
       const sel = hostEl.querySelector("#selQueryPreset");
       sel?.addEventListener("change", () => {
         const pid = Number(sel.value);
+        if (!pid) { this._activePresetByScope.delete(scopeKey); return; }
         const found = list.find((x) => x.id === pid);
-        if (found) onApply(found.params || {});
+        if (found) {
+          this._activePresetByScope.set(scopeKey, pid);
+          onApply(found.params || {});
+        }
       });
       hostEl.querySelector("#btnSaveQueryPreset")?.addEventListener("click", () => {
         if (!this.ctx.openModal) return;
@@ -2239,12 +2259,13 @@ export class PreviewUI {
           const name = document.getElementById("qpNameInp")?.value.trim() || "";
           if (!name) { showToast("请输入方案名称", "warn"); return; }
           try {
-            await api.createQueryPreset({
+            const created = await api.createQueryPreset({
               target_type: this.mode,
               target_id: this.targetId,
               name,
               params: getCurParams() || {},
             });
+            if (created?.id) this._activePresetByScope.set(scopeKey, created.id);
             this.ctx.closeModal();
             showToast("已保存查询方案", "ok");
             const nextList = await api.listQueryPresets(this.mode, this.targetId).catch(() => []);
@@ -2253,10 +2274,11 @@ export class PreviewUI {
         });
       });
       hostEl.querySelector("#btnDelQueryPreset")?.addEventListener("click", async () => {
-        const pid = Number(sel?.value || 0);
+        const pid = Number(sel?.value || this._activePresetByScope.get(scopeKey) || 0);
         if (!pid) { showToast("请先在下拉框中选择要删除的方案", "warn"); return; }
         try {
           await api.deleteQueryPreset(pid);
+          this._activePresetByScope.delete(scopeKey);
           showToast("已删除查询方案", "ok");
           const nextList = await api.listQueryPresets(this.mode, this.targetId).catch(() => []);
           renderBox(nextList);
@@ -2267,23 +2289,43 @@ export class PreviewUI {
     renderBox(presets);
   }
 
-  /** 填报写回历史与一键批次撤销弹窗 */
-  async _openWritebackHistoryModal(tableName) {
+  /** 填报写回历史与一键批次撤销弹窗（含字段前后值 Diff 摘要与二次高危确认） */
+  async _openWritebackHistoryModal(tableName, datasourceId = null) {
     if (!this.ctx.openModal) return;
     const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const fmtDiff = (batch) => {
+      const items = batch.items || [];
+      const lines = items.slice(0, 4).map((it) => {
+        if (it.action === "update") {
+          const b = it.before || {};
+          const a = it.after || {};
+          const chg = Object.keys(a).filter((k) => String(b[k] ?? "") !== String(a[k] ?? ""));
+          const desc = chg.slice(0, 3).map((k) => `${k}: ${b[k] ?? "∅"} → ${a[k] ?? "∅"}`).join("; ");
+          return `#${it.pk_value} ${desc || "更新"}`;
+        }
+        if (it.action === "insert") return `+新增 #${it.pk_value}`;
+        if (it.action === "delete") return `-删除 #${it.pk_value}`;
+        return `${it.action} #${it.pk_value}`;
+      });
+      if (items.length > 4) lines.push(`...共 ${items.length} 条`);
+      return lines.join(" | ");
+    };
     const paint = async () => {
       const batches = await api.listWritebackHistory(tableName, 20).catch(() => []);
       this.ctx.openModal(
         `填报写回历史 · ${tableName} (${batches.length})`,
-        `<div class="table-wrap" style="max-height:320px;border:1px solid var(--border-subtle);">
+        `<div class="table-wrap" style="max-height:340px;border:1px solid var(--border-subtle);">
           <table class="data-table">
-            <thead><tr><th style="width:136px;">时间</th><th style="width:76px;">操作人</th><th>变更摘要</th><th style="width:86px;">操作</th></tr></thead>
+            <thead><tr><th style="width:132px;">时间</th><th style="width:66px;">操作人</th><th>变更明细 (Before → After)</th><th style="width:82px;">操作</th></tr></thead>
             <tbody>${batches.map((b) => `
               <tr>
                 <td class="mono" style="font-size:11px;">${escH(b.created_at)}</td>
                 <td>${escH(b.username || "anonymous")}</td>
-                <td style="font-size:12px;">改 ${b.counts?.update || 0} / 增 ${b.counts?.insert || 0} / 删 ${b.counts?.delete || 0}</td>
-                <td><button type="button" class="btn btn-xs btn-danger" data-wb-rb="${escH(b.batch_id)}">一键撤销</button></td>
+                <td style="font-size:11.5px;">
+                  <div><strong>改 ${b.counts?.update || 0} / 增 ${b.counts?.insert || 0} / 删 ${b.counts?.delete || 0}</strong></div>
+                  <div class="mono" style="color:var(--text-secondary);font-size:11px;">${escH(fmtDiff(b))}</div>
+                </td>
+                <td><button type="button" class="btn btn-xs btn-danger" data-wb-rb="${escH(b.batch_id)}">撤销</button></td>
               </tr>`).join("") || `<tr><td colspan="4" class="empty-cell">暂无写回历史记录</td></tr>`}
             </tbody>
           </table>
@@ -2292,29 +2334,33 @@ export class PreviewUI {
       );
       document.getElementById("mdlWbhClose")?.addEventListener("click", this.ctx.closeModal);
       document.querySelectorAll("[data-wb-rb]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
+        btn.addEventListener("click", () => {
           const bid = btn.dataset.wbRb;
-          try {
-            const res = await api.rollbackWritebackBatch(bid);
-            showToast(`已撤销批次 ${bid}（还原 ${res.reverted || 0} 条记录）`, "ok");
+          const doRollback = async () => {
+            try {
+              const res = await api.rollbackWritebackBatch(bid, datasourceId);
+              showToast(`已撤销批次 ${bid}（还原 ${res.reverted || 0} 条记录）`, "ok");
+              await this.runReport();
+            } catch (err) { showToast(err.message, "danger"); }
+          };
+          if (this.ctx.confirmDanger) {
+            this.ctx.confirmDanger("确认撤销写回批次", `确认逆序撤销批次 ${bid}？将按历史快照覆盖还原目标表「${tableName}」中的数据。`, doRollback);
+          } else {
             this.ctx.closeModal();
-            await this.runReport();
-          } catch (err) { showToast(err.message, "danger"); }
+            doRollback();
+          }
         });
       });
     };
     await paint();
   }
 
-  /** 按参数字段值列表批量拆分导出 ZIP 弹窗（表单 & 文档共用） */
+  /** 按参数字段值列表批量拆分导出 ZIP 弹窗（切换参数自动联动候选值复选勾选） */
   _openBatchSplitExportModal(targetType, title, paramsDef = []) {
     if (!this.ctx.openModal) return;
-    const pNames = (paramsDef || []).map((p) => p.name).filter(Boolean);
-    const defaultParam = pNames[0] || "region";
-    const defaultOpts = ((paramsDef || [])[0]?.options || [])
-      .map((o) => (o && typeof o === "object" ? o.value : o))
-      .filter(Boolean)
-      .join(", ");
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const pList = Array.isArray(paramsDef) ? paramsDef.filter((p) => p && p.name) : [];
+    const defaultParam = pList[0]?.name || "region";
     const fmtOpts = targetType === "document"
       ? `<option value="pdf">PDF (矢量)</option><option value="docx">DOCX (Word)</option><option value="html">HTML</option>`
       : `<option value="pdf">PDF (矢量)</option><option value="xlsx">Excel (.xlsx)</option><option value="docx">Word (.docx)</option><option value="html">HTML</option>`;
@@ -2322,17 +2368,43 @@ export class PreviewUI {
       `按字段批量拆分导出 ZIP · ${title}`,
       `<div class="prop-grid" style="grid-template-columns:92px 1fr;">
         <label>拆分参数名</label>
-        ${pNames.length
-          ? `<select class="ctrl-select mono" id="bsParamSel">${pNames.map((n) => `<option value="${n}">${n}</option>`).join("")}</select>`
-          : `<input class="ctrl-input mono" id="bsParamSel" value="${defaultParam}" placeholder="如 region / dept" />`}
+        ${pList.length
+          ? `<select class="ctrl-select mono" id="bsParamSel">${pList.map((p) => `<option value="${escH(p.name)}">${escH(p.label || p.name)} (${escH(p.name)})</option>`).join("")}</select>`
+          : `<input class="ctrl-input mono" id="bsParamSel" value="${escH(defaultParam)}" placeholder="如 region / dept" />`}
+        <label>候选值勾选</label>
+        <div id="bsOptChecks" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;"></div>
         <label>拆分值列表</label>
-        <textarea class="ctrl-textarea mono" id="bsValuesInp" rows="3" placeholder="逗号或换行分隔，如：华东, 华北, 华南">${defaultOpts}</textarea>
+        <textarea class="ctrl-textarea mono" id="bsValuesInp" rows="3" placeholder="逗号或换行分隔，如：华东, 华北, 华南"></textarea>
         <label>输出格式</label>
         <select class="ctrl-select" id="bsFmtSel">${fmtOpts}</select>
       </div>`,
       `<button class="btn" id="mdlBsCancel">${t("act.cancel")}</button>
        <button class="btn btn-primary" id="mdlBsConfirm">开始拆分并下载 ZIP</button>`
     );
+
+    const syncParamOptions = (pName) => {
+      const pObj = pList.find((p) => p.name === pName);
+      const opts = (pObj?.options || [])
+        .map((o) => (o && typeof o === "object" ? { v: String(o.value ?? ""), l: String(o.label ?? o.value ?? "") } : { v: String(o ?? ""), l: String(o ?? "") }))
+        .filter((o) => o.v !== "");
+      const box = document.getElementById("bsOptChecks");
+      const ta = document.getElementById("bsValuesInp");
+      if (!box || !ta) return;
+      if (!opts.length) {
+        box.innerHTML = `<span style="color:var(--text-tertiary);">无预置枚举，请在下方手工输入值列表</span>`;
+        return;
+      }
+      box.innerHTML = opts.map((o) => `<label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox" class="bs-opt-chk" value="${escH(o.v)}" checked />${escH(o.l)}</label>`).join("");
+      const syncText = () => {
+        ta.value = [...box.querySelectorAll(".bs-opt-chk:checked")].map((c) => c.value).join(", ");
+      };
+      box.querySelectorAll(".bs-opt-chk").forEach((c) => c.addEventListener("change", syncText));
+      syncText();
+    };
+    const pSel = document.getElementById("bsParamSel");
+    syncParamOptions(pSel?.value || defaultParam);
+    pSel?.addEventListener("change", () => syncParamOptions(pSel.value));
+
     document.getElementById("mdlBsCancel")?.addEventListener("click", this.ctx.closeModal);
     document.getElementById("mdlBsConfirm")?.addEventListener("click", async () => {
       const split_param = (document.getElementById("bsParamSel")?.value || "").trim();

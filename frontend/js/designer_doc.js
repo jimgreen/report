@@ -12241,34 +12241,27 @@ export class DocDesigner {
     }
   }
 
-  /** 拉取文档实时渲染结果展示在右侧分屏面板 */
+  /** 拉取高保真文档 HTML 渲染结果展示在右侧分屏 iframe（含图表、图片、形状与动态表单展开） */
   async refreshSplitLivePreview() {
     if (!this._docSplitLiveOn || !this.currentDoc) return;
     const body = document.getElementById("docSplitLiveBody");
     if (!body) return;
     try {
       this._flushAllDomEditsToModel();
-      const rendered = await api.renderDocument(this.currentDoc.id, {}, this.config);
-      const htmlBlocks = (rendered.blocks || []).map((b) => {
-        if (b.type === "heading") {
-          const lv = Math.min(4, Math.max(1, Number(b.level || 2)));
-          return `<h${lv} style="margin:6px 0;text-align:${b.align || "left"};">${b.richHtml || esc(b.text || "")}</h${lv}>`;
-        }
-        if (b.type === "paragraph") {
-          return `<p style="margin:4px 0;line-height:1.65;text-align:${b.align || "left"};">${b.richHtml || esc(b.text || "").replace(/\n/g, "<br>")}</p>`;
-        }
-        if (b.type === "kpi" && Array.isArray(b.items)) {
-          return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0;">${b.items.map((it) => `<div style="flex:1;min-width:90px;padding:6px 8px;border:1px solid #CBD5E1;border-radius:4px;background:#F8FAFC;"><div style="font-size:11px;color:#64748B;">${esc(it.label || "")}</div><div style="font-size:15px;font-weight:700;">${esc(it.value ?? "")}${esc(it.unit || "")}</div></div>`).join("")}</div>`;
-        }
-        if (b.type === "table") {
-          const cols = b.columns || [];
-          const rows = (b.rows || []).slice(0, 40);
-          return `<table style="width:100%;border-collapse:collapse;margin:6px 0;"><thead><tr>${cols.map((c) => `<th style="border:1px solid #CBD5E1;background:#F1F5F9;padding:3px 6px;">${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v) => `<td style="border:1px solid #CBD5E1;padding:3px 6px;">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-        }
-        if (b.type === "divider") return `<hr style="border:none;border-top:1px solid #CBD5E1;margin:8px 0;" />`;
-        return "";
-      }).join("");
-      body.innerHTML = `<div style="max-width:680px;margin:0 auto;padding:12px 16px;background:#FFF;border:1px solid #E2E8F0;box-shadow:0 1px 4px rgba(0,0,0,0.06);">${htmlBlocks || "<div style='color:#64748B;'>空白文档</div>"}</div>`;
+      const res = await fetch(`/api/documents/${this.currentDoc.id}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: "html", params: {}, config: this.config }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const htmlStr = await res.text();
+      body.style.padding = "0";
+      let iframe = body.querySelector("#docSplitFrame");
+      if (!iframe) {
+        body.innerHTML = `<iframe id="docSplitFrame" class="split-live-iframe" sandbox="allow-same-origin"></iframe>`;
+        iframe = body.querySelector("#docSplitFrame");
+      }
+      if (iframe) iframe.srcdoc = htmlStr;
     } catch (err) {
       body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${err.message}</div>`;
     }

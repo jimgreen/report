@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Report · 表单 · 大屏 · 文档设计平台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/css/themes.css?v=14.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=14.0" />
+  <link rel="stylesheet" href="/static/css/themes.css?v=14.1" />
+  <link rel="stylesheet" href="/static/css/app.css?v=14.1" />
 </head>
 <body class="workbench">
   <div class="app-shell">
@@ -165,26 +165,37 @@
                 <button class="seg-btn" data-ws-tab="documents" data-i18n="ws.tabDocuments">文档模板</button>
                 <button class="seg-btn" data-ws-tab="portals">数据门户</button>
               </div>
-              <input class="ctrl-input" id="wsSearch" style="width: 140px;" data-i18n-placeholder="ws.searchPlaceholder" placeholder="名称 / 编码筛选" />
-              <select class="ctrl-select" id="wsCatFilter" style="width: 96px; height: 24px;" title="按分类目录筛选">
+              <input class="ctrl-input" id="wsSearch" style="width: 132px;" data-i18n-placeholder="ws.searchPlaceholder" placeholder="名称 / 编码筛选" />
+              <select class="ctrl-select" id="wsCatFilter" style="width: 88px; height: 24px;" title="按分类目录筛选">
                 <option value="">全部分类</option>
               </select>
+              <button type="button" class="btn btn-xs" id="btnWsFavOnly" title="仅显示已收藏置顶的模板">★ 仅收藏</button>
             </div>
             <div class="toolbar-inline">
               <input type="file" id="wsImportJsonInput" accept=".json" style="display:none;" />
               <input type="file" id="wsImportPkgInput" accept=".zip,.rpkg" style="display:none;" />
-              <button class="btn btn-xs" id="btnWsClearCache" data-i18n="ws.clearCache">清缓存</button>
-              <button class="btn btn-xs" id="btnWsImportJson" data-i18n="ws.importJson">导入模板</button>
-              <button class="btn btn-xs" id="btnWsExportPkg" title="打包导出 .rpkg.zip 跨环境迁移包">打包迁移</button>
-              <button class="btn btn-xs" id="btnWsImportPkg" title="导入 .rpkg.zip 跨环境迁移包">导入包</button>
               <button class="btn btn-xs" id="btnWsRefresh" data-i18n="act.refresh">刷新</button>
+              <button class="btn btn-xs" id="btnWsClearCache" data-i18n="ws.clearCache">清缓存</button>
               <button class="btn btn-xs" id="btnWsRecycle" title="查看与还原已删除模板">回收站</button>
               <button class="btn btn-xs" id="btnTemplateGallery">模板中心</button>
-              <button class="btn btn-xs" id="btnAiGenerate">AI 一句话生成</button>
-              <button class="btn btn-xs" id="btnSmartReport" data-i18n="act.smartReport">智能建表单</button>
-              <button class="btn btn-xs" id="btnSmartBi" data-i18n="act.smartBi">智能建大屏</button>
-              <button class="btn btn-xs" id="btnSmartDoc">智能建文档</button>
-              <button class="btn btn-xs" id="btnSmartSuite">三端联建</button>
+              <div class="ws-menu-wrap" data-ws-menu>
+                <button type="button" class="btn btn-xs" data-ws-menu-trigger>迁移 ▾</button>
+                <div class="ws-menu-pop">
+                  <button type="button" class="btn btn-xs" id="btnWsImportJson" data-i18n="ws.importJson">导入 JSON 模板</button>
+                  <button type="button" class="btn btn-xs" id="btnWsExportPkg" title="打包导出 .rpkg.zip 跨环境迁移包">打包迁移 (.rpkg)</button>
+                  <button type="button" class="btn btn-xs" id="btnWsImportPkg" title="导入 .rpkg.zip 跨环境迁移包">导入迁移包 (.rpkg)</button>
+                </div>
+              </div>
+              <div class="ws-menu-wrap" data-ws-menu>
+                <button type="button" class="btn btn-xs" data-ws-menu-trigger>智能创建 ▾</button>
+                <div class="ws-menu-pop">
+                  <button type="button" class="btn btn-xs" id="btnAiGenerate">AI 一句话生成</button>
+                  <button type="button" class="btn btn-xs" id="btnSmartReport" data-i18n="act.smartReport">智能建表单</button>
+                  <button type="button" class="btn btn-xs" id="btnSmartBi" data-i18n="act.smartBi">智能建大屏</button>
+                  <button type="button" class="btn btn-xs" id="btnSmartDoc">智能建文档</button>
+                  <button type="button" class="btn btn-xs" id="btnSmartSuite">三端联建</button>
+                </div>
+              </div>
               <button class="btn btn-xs btn-primary" id="btnNewReport" data-i18n="ws.newReport">新建表单</button>
               <button class="btn btn-xs btn-primary" id="btnNewDashboard" data-i18n="ws.newDashboard">新建大屏</button>
               <button class="btn btn-xs btn-primary" id="btnNewDocument" data-i18n="ws.newDocument">新建文档</button>
@@ -1682,6 +1693,6 @@
   </div>
 
   <div class="toast-stack" id="toastStack"></div>
-  <script type="module" src="/static/js/app.js?v=14.0"></script>
+  <script type="module" src="/static/js/app.js?v=14.1"></script>
 </body>
 </html>

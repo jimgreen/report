@@ -6258,6 +6258,52 @@ body.share-no-export #btnBiPrevPng,
 body.share-no-export #btnBatchSplitExport {
   display: none !important;
 }
+
+/* 工作台紧凑分组下拉菜单（保持 1280px 单行高密度工具栏） */
+.ws-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.ws-menu-pop {
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 132px;
+  padding: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  z-index: 480;
+  flex-direction: column;
+  gap: 2px;
+}
+.ws-menu-wrap.open .ws-menu-pop {
+  display: flex;
+}
+.ws-menu-pop .btn {
+  width: 100%;
+  justify-content: flex-start;
+  border: none;
+  background: transparent;
+  padding: 4px 8px;
+  height: 26px;
+  text-align: left;
+}
+.ws-menu-pop .btn:hover {
+  background: var(--bg-hover);
+}
+
+/* 高保真分屏实时预览 iframe */
+.split-live-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #FFFFFF;
+  display: block;
+}
   padding: 6px 12px;
   border-radius: 8px;
   background: var(--bg-elevated);

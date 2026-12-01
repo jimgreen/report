@@ -22,11 +22,12 @@ export class OpsUI {
     this.geoMaps = [];
     this.auditLogs = [];
     this.recycleItems = [];
+    this.shares = [];
   }
 
   async refresh() {
     try {
-      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems] = await Promise.all([
+      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares] = await Promise.all([
         api.listJobs(),
         api.listJobRuns(),
         api.diagnostics(),
@@ -35,6 +36,7 @@ export class OpsUI {
         api.listGeoMaps().catch(() => []),
         api.listAuditLogs(80, this.auditKeyword).catch(() => []),
         api.listRecycleBin().catch(() => []),
+        api.listShares().catch(() => []),
       ]);
       this.jobs = jobs;
       this.runs = runs;
@@ -44,6 +46,7 @@ export class OpsUI {
       this.geoMaps = geoMaps || [];
       this.auditLogs = auditLogs || [];
       this.recycleItems = recycleItems || [];
+      this.shares = shares || [];
       this.render();
     } catch (err) {
       showToast(err.message, "danger");
@@ -86,21 +89,24 @@ export class OpsUI {
             </div>
             <div class="table-wrap">
               <table class="data-table" style="table-layout:fixed;">
-                <thead><tr><th>${t("col.name")}</th><th style="width:74px;">${t("col.type")}</th><th style="width:94px;">周期 / CRON</th><th style="width:56px;">状态</th><th style="width:118px;">${t("col.actions")}</th></tr></thead>
-                <tbody>${this.jobs.map((j) => `
+                <thead><tr><th>${t("col.name")}</th><th style="width:74px;">${t("col.type")}</th><th style="width:94px;">周期 / CRON</th><th style="width:56px;">状态</th><th style="width:154px;">${t("col.actions")}</th></tr></thead>
+                <tbody>${this.jobs.map((j) => {
+                  const hasParams = Boolean(j.params_json && j.params_json.trim() !== "{}" && j.params_json.trim() !== "");
+                  return `
                   <tr>
-                    <td style="font-weight:600;overflow:hidden;text-overflow:ellipsis;" title="${esc(j.name)} (${j.mail_to ? `邮件:${j.mail_to}` : "无邮件"})">${esc(j.name)}</td>
+                    <td style="font-weight:600;overflow:hidden;text-overflow:ellipsis;" title="${esc(j.name)} (${j.mail_to ? `邮件:${j.mail_to}` : "无邮件"} | 参数:${j.params_json || "{}"})">${esc(j.name)}${j.mail_to ? ` <span class="badge" style="font-size:10px;">邮件</span>` : ""}${hasParams ? ` <span class="badge badge-accent" style="font-size:10px;">宏参</span>` : ""}</td>
                     <td><span class="badge ${j.job_type === "alert" ? "badge-warn" : j.job_type === "doc_snapshot" ? "badge-ok" : "badge-accent"}">${j.job_type === "doc_snapshot" ? (j.export_format || "docx").toUpperCase() : j.job_type.toUpperCase()}</span></td>
                     <td class="mono" title="${esc(j.cron_expr || `${j.interval_minutes}m`)}">${esc(j.cron_expr ? j.cron_expr : `${j.interval_minutes}m`)}</td>
                     <td><span class="badge ${j.last_status === "error" ? "badge-danger" : j.last_status === "alert" ? "badge-warn" : "badge-ok"}">${j.last_status || "IDLE"}</span></td>
                     <td>
                       <span class="row-actions">
                         <button class="btn btn-xs btn-primary" data-jrun="${j.id}">${t("ops.runNow")}</button>
+                        <button class="btn btn-xs" data-jedit="${j.id}">编辑</button>
                         <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-jdel="${j.id}">${t("act.delete")}</button>
                       </span>
                     </td>
-                  </tr>
-                `).join("") || `<tr><td colspan="5" class="empty-cell">${t("msg.noData")}</td></tr>`}</tbody>
+                  </tr>`;
+                }).join("") || `<tr><td colspan="5" class="empty-cell">${t("msg.noData")}</td></tr>`}</tbody>
               </table>
             </div>
           </div>
@@ -174,6 +180,34 @@ export class OpsUI {
                 `).join("") || `<tr><td colspan="4" class="empty-cell">—</td></tr>`}</tbody>
               </table>
             </div>
+          </div>
+        </div>
+        <div class="panel" style="margin-top:8px;min-height:0;">
+          <div class="panel-head">
+            <h2 class="panel-title">外链分享管控台账 (${this.shares.length})</h2>
+          </div>
+          <div class="table-wrap" style="max-height:210px;">
+            <table class="data-table" style="table-layout:fixed;">
+              <thead><tr><th style="width:76px;">类型</th><th>标题</th><th style="width:140px;">过期时间</th><th style="width:86px;">查看/限次</th><th style="width:128px;">安全策略</th><th style="width:110px;">操作</th></tr></thead>
+              <tbody id="opsSharesBody">${this.shares.map((s) => `
+                <tr>
+                  <td><span class="badge badge-accent">${esc(s.target_type)}</span></td>
+                  <td style="font-weight:600;overflow:hidden;text-overflow:ellipsis;" title="${esc(s.title)}">${esc(s.title)}</td>
+                  <td class="mono" style="font-size:11px;color:var(--text-secondary);">${esc(s.expires_at || "永久")}</td>
+                  <td class="num mono">${s.view_count || 0} / ${s.max_views > 0 ? s.max_views : "∞"}</td>
+                  <td>
+                    ${s.has_passcode ? `<span class="badge">提取码</span>` : ""}
+                    ${s.has_password ? `<span class="badge">密码</span>` : ""}
+                    <span class="badge ${s.allow_export ? "badge-ok" : "badge-danger"}">${s.allow_export ? "可导出" : "禁导出"}</span>
+                  </td>
+                  <td>
+                    <span class="row-actions">
+                      <button class="btn btn-xs" data-share-copy="${esc(s.url_path)}">复制</button>
+                      <button class="btn btn-xs btn-ghost" style="color:var(--danger);" data-share-revoke="${esc(s.token)}" data-share-title="${esc(s.title)}">吊销</button>
+                    </span>
+                  </td>
+                </tr>`).join("") || `<tr><td colspan="6" class="empty-cell">暂无外链分享记录</td></tr>`}</tbody>
+            </table>
           </div>
         </div>
       `;
@@ -388,6 +422,31 @@ export class OpsUI {
         } catch (err) { showToast(err.message, "danger"); }
       });
     });
+    root.querySelectorAll("[data-jedit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const jid = Number(btn.dataset.jedit);
+        const found = this.jobs.find((x) => x.id === jid);
+        if (found) this.openCreateJobModal(found);
+      });
+    });
+    root.querySelectorAll("[data-share-copy]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const fullUrl = `${window.location.origin}${btn.dataset.shareCopy || ""}`;
+        await navigator.clipboard?.writeText(fullUrl).catch(() => {});
+        showToast("已复制分享链接", "ok");
+      });
+    });
+    root.querySelectorAll("[data-share-revoke]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tok = btn.dataset.shareRevoke;
+        const title = btn.dataset.shareTitle || tok;
+        this.ctx.confirmDanger("吊销外链分享", `确认立即吊销「${title}」的外链分享？吊销后已发出的链接将立即失效。`, async () => {
+          await api.revokeShare(tok);
+          showToast("外链已吊销", "ok");
+          await this.refresh();
+        });
+      });
+    });
     root.querySelectorAll("[data-jdel]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const jid = Number(btn.dataset.jdel);
@@ -440,25 +499,28 @@ export class OpsUI {
     });
   }
 
-  openCreateJobModal() {
+  openCreateJobModal(existingJob = null) {
     const reports = this.ctx.getReports();
     const docs = this.ctx.getDocuments ? this.ctx.getDocuments() : [];
     const datasets = this.ctx.getDatasets();
+    const j = existingJob || null;
+    const isEdit = Boolean(j && j.id);
+    const escAttr = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;");
     this.ctx.openModal(
-      t("ops.jobs"),
+      isEdit ? `编辑定时任务 #${j.id}` : t("ops.jobs"),
       `
         <div class="prop-grid" style="grid-template-columns:92px 1fr;">
-          <label>${t("col.name")}</label><input class="ctrl-input" id="jbName" value="定时文档报告输出" />
+          <label>${t("col.name")}</label><input class="ctrl-input" id="jbName" value="${escAttr(j ? j.name : "定时文档报告输出")}" />
           <label>${t("col.type")}</label>
           <select class="ctrl-select" id="jbType">
-            <option value="doc_snapshot">doc_snapshot (文档输出)</option>
-            <option value="snapshot">snapshot (表单快照)</option>
-            <option value="alert">alert (阈值告警)</option>
+            <option value="doc_snapshot" ${(!j || j.job_type === "doc_snapshot") ? "selected" : ""}>doc_snapshot (文档输出)</option>
+            <option value="snapshot" ${(j && j.job_type === "snapshot") ? "selected" : ""}>snapshot (表单快照)</option>
+            <option value="alert" ${(j && j.job_type === "alert") ? "selected" : ""}>alert (阈值告警)</option>
           </select>
           <label id="jbTargetLbl">Document</label>
           <select class="ctrl-select" id="jbTarget">${docs.map((d) => `<option value="${d.id}">${d.name}</option>`).join("")}</select>
           <label>Dataset</label>
-          <select class="ctrl-select" id="jbDs">${datasets.map((d) => `<option value="${d.code}">${d.name}</option>`).join("")}</select>
+          <select class="ctrl-select" id="jbDs">${datasets.map((d) => `<option value="${d.code}" ${(j && j.dataset_code === d.code) ? "selected" : ""}>${d.name}</option>`).join("")}</select>
           <label>CRON 预设</label>
           <select class="ctrl-select" id="jbCronPreset">
             <option value="">按分钟间隔执行</option>
@@ -468,12 +530,12 @@ export class OpsUI {
             <option value="0 * * * *">每小时整点 (0 * * * *)</option>
             <option value="custom">自定义 5 段 CRON...</option>
           </select>
-          <label>CRON 表达式</label><input class="ctrl-input mono" id="jbCron" placeholder="留空按间隔执行，如 0 8 * * 1-5" />
-          <label>Interval(m)</label><input type="number" class="ctrl-input mono" id="jbIntv" value="1440" min="1" />
-          <label>邮件附件收件人</label><input class="ctrl-input" id="jbMailTo" placeholder="ops@example.com,boss@example.com" />
+          <label>CRON 表达式</label><input class="ctrl-input mono" id="jbCron" value="${escAttr(j ? j.cron_expr : "")}" placeholder="留空按间隔执行，如 0 8 * * 1-5" />
+          <label>Interval(m)</label><input type="number" class="ctrl-input mono" id="jbIntv" value="${j ? (j.interval_minutes || 60) : 1440}" min="1" />
+          <label>邮件附件收件人</label><input class="ctrl-input" id="jbMailTo" value="${escAttr(j ? j.mail_to : "")}" placeholder="ops@example.com,boss@example.com" />
           <label>动态参数 JSON</label>
           <div style="display:flex;flex-direction:column;gap:4px;">
-            <input class="ctrl-input mono" id="jbParamsJson" value="{}" placeholder='{"date":"#{_yesterday}","month":"#{_last_month}"}' />
+            <input class="ctrl-input mono" id="jbParamsJson" value="${escAttr(j ? (j.params_json || "{}") : "{}")}" placeholder='{"date":"#{_yesterday}","month":"#{_last_month}"}' />
             <div style="display:flex;gap:4px;flex-wrap:wrap;">
               ${["#{_today}", "#{_yesterday}", "#{_month}", "#{_last_month}", "#{_year}"].map((m) => `<button type="button" class="mini-tag mono" data-jb-macro="${m}">${m}</button>`).join("")}
             </div>
@@ -486,17 +548,21 @@ export class OpsUI {
             <option value="pdf">pdf (矢量)</option>
             <option value="html">html</option>
           </select>
-          <label>Alert Field</label><input class="ctrl-input mono" id="jbField" value="temp_c" />
+          <label>Alert Field</label><input class="ctrl-input mono" id="jbField" value="${escAttr(j ? j.alert_field : "temp_c")}" />
           <label>Op / Val</label>
           <div class="prop-row2">
-            <select class="ctrl-select" id="jbOp"><option value="gt">&gt;</option><option value="lt">&lt;</option><option value="gte">&gt;=</option></select>
-            <input type="number" class="ctrl-input mono" id="jbVal" value="60" />
+            <select class="ctrl-select" id="jbOp">
+              <option value="gt" ${(!j || j.alert_op === "gt") ? "selected" : ""}>&gt;</option>
+              <option value="lt" ${(j && j.alert_op === "lt") ? "selected" : ""}>&lt;</option>
+              <option value="gte" ${(j && j.alert_op === "gte") ? "selected" : ""}>&gt;=</option>
+            </select>
+            <input type="number" class="ctrl-input mono" id="jbVal" value="${j ? (j.alert_threshold ?? 60) : 60}" />
           </div>
-          <label>Webhook</label><input class="ctrl-input" id="jbHook" placeholder="https://oapi.dingtalk.com/..." />
+          <label>Webhook</label><input class="ctrl-input" id="jbHook" value="${escAttr(j ? j.webhook_url : "")}" placeholder="https://oapi.dingtalk.com/..." />
         </div>
       `,
       `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
-       <button class="btn btn-primary" id="mdlJobOk">${t("act.confirm")}</button>`
+       <button class="btn btn-primary" id="mdlJobOk">${isEdit ? "保存修改" : t("act.confirm")}</button>`
     );
 
     const typeSel = document.getElementById("jbType");
@@ -514,6 +580,8 @@ export class OpsUI {
         targetSel.innerHTML = reports.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
         fmtSel.innerHTML = `<option value="xlsx">xlsx</option><option value="html">html</option>`;
       }
+      if (j && j.target_id) targetSel.value = String(j.target_id);
+      if (j && j.export_format) fmtSel.value = j.export_format;
     };
     typeSel.addEventListener("change", syncJobTypeUI);
     syncJobTypeUI();
@@ -543,7 +611,7 @@ export class OpsUI {
       try {
         const rawParams = document.getElementById("jbParamsJson")?.value.trim() || "{}";
         try { JSON.parse(rawParams); } catch { showToast("动态参数必须是合法 JSON 对象", "warn"); return; }
-        await api.createJob({
+        const payload = {
           name: document.getElementById("jbName").value.trim(),
           job_type: document.getElementById("jbType").value,
           target_id: Number(document.getElementById("jbTarget").value) || 0,
@@ -557,8 +625,10 @@ export class OpsUI {
           alert_op: document.getElementById("jbOp").value,
           alert_threshold: Number(document.getElementById("jbVal").value) || 0,
           webhook_url: document.getElementById("jbHook").value.trim(),
-          enabled: true,
-        });
+          enabled: j ? Boolean(j.enabled) : true,
+        };
+        if (isEdit) await api.updateJob(j.id, payload);
+        else await api.createJob(payload);
         this.ctx.closeModal();
         showToast(t("msg.saved"), "ok");
         await this.refresh();

@@ -1070,22 +1070,78 @@ export class DataCenterUI {
             <option value="inner" ${curSpec.joinType === "inner" ? "selected" : ""}>INNER JOIN（仅保留匹配行）</option>
             <option value="right" ${curSpec.joinType === "right" ? "selected" : ""}>RIGHT JOIN（保留右表全部行）</option>
           </select>
-          <label>左关联字段</label><input class="ctrl-input mono" id="fedLeftKey" value="${curSpec.leftKey || ""}" placeholder="如 region 或 order_no" />
-          <label>右关联字段</label><input class="ctrl-input mono" id="fedRightKey" value="${curSpec.rightKey || ""}" placeholder="留空则同左关联字段" />
+          <label>左关联字段</label>
+          <div style="display:flex;gap:4px;">
+            <select class="ctrl-select mono" id="fedLeftKeySel" style="flex:1;"></select>
+            <input class="ctrl-input mono" id="fedLeftKey" value="${curSpec.leftKey || ""}" placeholder="或手填字段" style="width:110px;display:none;" />
+          </div>
+          <label>右关联字段</label>
+          <div style="display:flex;gap:4px;">
+            <select class="ctrl-select mono" id="fedRightKeySel" style="flex:1;"></select>
+            <input class="ctrl-input mono" id="fedRightKey" value="${curSpec.rightKey || ""}" placeholder="或手填字段" style="width:110px;display:none;" />
+          </div>
           <label>右表冲突前缀</label><input class="ctrl-input mono" id="fedPrefix" value="${curSpec.rightPrefix ?? "r_"}" placeholder="r_" />
         </div>`,
         `<button class="btn" id="mdlFedCancel">${t("act.cancel")}</button>
          <button class="btn btn-primary" id="mdlFedApply">生成并试运行</button>`
       );
+      const syncKeySelect = (dsCode, selId, inpId, preferred) => {
+        const dsObj = allDs.find((x) => x.code === dsCode);
+        const flds = Array.isArray(dsObj?.fields) ? dsObj.fields : [];
+        const sel = document.getElementById(selId);
+        const inp = document.getElementById(inpId);
+        if (!sel || !inp) return;
+        sel.innerHTML = flds.map((f) => `<option value="${f}">${f}</option>`).join("") + `<option value="__custom__">自定义输入...</option>`;
+        if (preferred && flds.includes(preferred)) {
+          sel.value = preferred;
+          inp.style.display = "none";
+          inp.value = preferred;
+        } else if (flds.length && !preferred) {
+          sel.value = flds[0];
+          inp.style.display = "none";
+          inp.value = flds[0];
+        } else {
+          sel.value = "__custom__";
+          inp.style.display = "";
+          inp.value = preferred || "";
+        }
+      };
+      const leftDsEl = document.getElementById("fedLeftDs");
+      const rightDsEl = document.getElementById("fedRightDs");
+      const bindKeyToggle = (selId, inpId) => {
+        const sel = document.getElementById(selId);
+        const inp = document.getElementById(inpId);
+        sel?.addEventListener("change", () => {
+          if (sel.value === "__custom__") { inp.style.display = ""; inp.focus(); }
+          else { inp.style.display = "none"; inp.value = sel.value; }
+        });
+      };
+      bindKeyToggle("fedLeftKeySel", "fedLeftKey");
+      bindKeyToggle("fedRightKeySel", "fedRightKey");
+      const refreshKeys = () => {
+        const lDs = allDs.find((x) => x.code === leftDsEl.value);
+        const rDs = allDs.find((x) => x.code === rightDsEl.value);
+        const lFlds = Array.isArray(lDs?.fields) ? lDs.fields : [];
+        const rFlds = Array.isArray(rDs?.fields) ? rDs.fields : [];
+        const common = lFlds.find((f) => rFlds.includes(f) && f !== "id") || lFlds[0] || "";
+        syncKeySelect(leftDsEl.value, "fedLeftKeySel", "fedLeftKey", curSpec.leftKey || common);
+        syncKeySelect(rightDsEl.value, "fedRightKeySel", "fedRightKey", curSpec.rightKey || common);
+      };
+      refreshKeys();
+      leftDsEl?.addEventListener("change", () => { curSpec.leftKey = ""; refreshKeys(); });
+      rightDsEl?.addEventListener("change", () => { curSpec.rightKey = ""; refreshKeys(); });
+
       document.getElementById("mdlFedCancel")?.addEventListener("click", this.ctx.closeModal);
       document.getElementById("mdlFedApply")?.addEventListener("click", () => {
-        const left = document.getElementById("fedLeftDs").value;
-        const right = document.getElementById("fedRightDs").value;
+        const left = leftDsEl.value;
+        const right = rightDsEl.value;
         const joinType = document.getElementById("fedJoinType").value;
-        const leftKey = document.getElementById("fedLeftKey").value.trim();
-        const rightKey = document.getElementById("fedRightKey").value.trim() || leftKey;
+        const lSel = document.getElementById("fedLeftKeySel")?.value;
+        const rSel = document.getElementById("fedRightKeySel")?.value;
+        const leftKey = (lSel === "__custom__" ? document.getElementById("fedLeftKey").value : lSel || "").trim();
+        const rightKey = (rSel === "__custom__" ? document.getElementById("fedRightKey").value : rSel || "").trim() || leftKey;
         const rightPrefix = document.getElementById("fedPrefix").value;
-        if (!leftKey) { showToast("请填写左关联字段", "warn"); return; }
+        if (!leftKey) { showToast("请选择或填写左关联字段", "warn"); return; }
         const specJson = JSON.stringify({ left, right, joinType, leftKey, rightKey, rightPrefix }, null, 2);
         d.type = "federated";
         d.datasource_id = null;

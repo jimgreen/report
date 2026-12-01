@@ -3244,6 +3244,73 @@ def test_v14_phase3_rpkg_export_and_import_migration(client: TestClient) -> None
     assert restored.status_code == 200 and restored.json()["name"] == "跨环境迁移测试表"
 
 
+def test_v141_share_export_guard_revoke_master_detail_rollback_and_rpkg_inspect(client: TestClient) -> None:
+    """v14.1 P0/P1 加固：分享禁导出后端 403 硬拦截与外链台账吊销、主子表写回历史回滚、.rpkg 预检与指定数据源映射。"""
+    import base64
+
+    rpts = client.get("/api/reports").json()
+    rpt_id = rpts[0]["id"]
+
+    # 1. 分享禁导出后端 403 硬拦截 + 分享列表 + 吊销后 404
+    sh = client.post(
+        "/api/shares",
+        json={"target_type": "report", "target_id": rpt_id, "expire_hours": 24, "allow_export": False},
+    ).json()
+    tok = sh["token"]
+    exp_blocked = client.post(
+        f"/api/reports/{rpt_id}/export",
+        json={"format": "html", "params": {}},
+        headers={"X-Share-Token": tok},
+    )
+    assert exp_blocked.status_code == 403
+    batch_blocked = client.post(
+        f"/api/reports/{rpt_id}/batch-export",
+        json={"split_param": "region", "values": ["华东"], "format": "html"},
+        headers={"X-Share-Token": tok},
+    )
+    assert batch_blocked.status_code == 403
+
+    shares = client.get("/api/shares").json()
+    assert any(s["token"] == tok and s["allow_export"] is False for s in shares)
+    assert client.delete(f"/api/shares/{tok}").status_code == 200
+    assert client.get(f"/api/shares/{tok}").status_code == 404
+
+    # 2. 主子表联动写回记录 writeback_history 并支持按批次一键逆序撤销
+    before = client.post("/api/datasets/code/budget_fill/query", json={"params": {}, "limit": 50}).json()["rows"]
+    before_cnt = len(before)
+    md_res = client.post(
+        "/api/writeback/master-detail",
+        json={
+            "master": {
+                "table": "budget_entries",
+                "pk_field": "id",
+                "record": {"dept": "测试撤销部", "quarter": "2026Q4", "budget_amount": 10000, "actual_amount": 5000, "owner": "tester", "remark": "md_rb"},
+            },
+            "details": [],
+        },
+    ).json()
+    assert md_res["ok"] is True and md_res.get("batch_id")
+    mid_rows = client.post("/api/datasets/code/budget_fill/query", json={"params": {}, "limit": 50}).json()["rows"]
+    assert len(mid_rows) == before_cnt + 1
+    rb = client.post(f"/api/writeback/rollback/{md_res['batch_id']}").json()
+    assert rb["ok"] is True and rb["reverted"] >= 1
+    after_rows = client.post("/api/datasets/code/budget_fill/query", json={"params": {}, "limit": 50}).json()["rows"]
+    assert len(after_rows) == before_cnt
+
+    # 3. .rpkg.zip 预检接口与指定数据源映射导入
+    pkg_bytes = client.post(
+        "/api/packages/export",
+        json={"items": [{"type": "report", "id": rpt_id}], "include_datasets": True},
+    ).content
+    b64 = base64.b64encode(pkg_bytes).decode()
+    ins = client.post("/api/packages/inspect", json={"content_base64": b64})
+    assert ins.status_code == 200 and ins.json()["ok"] is True and ins.json()["counts"]["reports"] == 1
+    src_id = client.get("/api/datasources").json()[0]["id"]
+    imp = client.post("/api/packages/import", json={"content_base64": b64, "overwrite": True, "datasource_id": src_id})
+    assert imp.status_code == 200 and imp.json()["ok"] is True
+
+
+
 
 
 

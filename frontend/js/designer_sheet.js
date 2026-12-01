@@ -11992,60 +11992,32 @@ export class SheetDesigner {
     }
   }
 
-  /** 拉取实时渲染结果绘制到分屏右侧预览区 */
+  /** 拉取高保真 HTML 渲染结果绘制到分屏右侧 iframe（含图表、条码、合并单元格与水印） */
   async refreshSplitLivePreview() {
     if (!this._splitLiveOn || !this.report) return;
     const body = document.getElementById("rptSplitLiveBody");
     if (!body) return;
     try {
-      const rendered = await api.renderReport(this.report.id, {}, this.report.config);
-      const sheet = (rendered.sheets || [])[this.activeSheetIdx] || (rendered.sheets || [])[0];
-      if (!sheet) { body.innerHTML = `<div style="color:#64748B;">无数据</div>`; return; }
-      const cells = sheet.cells || {};
-      const merges = sheet.merges || [];
-      const skip = new Set();
-      const mergeMap = new Map();
-      merges.forEach((m) => {
-        mergeMap.set(`${m.r1},${m.c1}`, { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 });
-        for (let r = m.r1; r <= m.r2; r++) {
-          for (let c = m.c1; c <= m.c2; c++) {
-            if (r !== m.r1 || c !== m.c1) skip.add(`${r},${c}`);
-          }
-        }
+      const res = await fetch(`/api/reports/${this.report.id}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: "html", params: {}, config: this.report.config, sheet_index: this.activeSheetIdx }),
       });
-      const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      const rows = Math.min(sheet.rows || 0, 120);
-      const cols = Math.min(sheet.cols || 0, 30);
-      let html = `<table style="width:100%;border-collapse:collapse;"><tbody>`;
-      for (let r = 0; r < rows; r++) {
-        let tr = "";
-        for (let c = 0; c < cols; c++) {
-          const key = `${r},${c}`;
-          if (skip.has(key)) continue;
-          const cell = cells[key] || {};
-          const st = cell.style || {};
-          const mg = mergeMap.get(key);
-          const span = `${mg && mg.rs > 1 ? ` rowspan="${mg.rs}"` : ""}${mg && mg.cs > 1 ? ` colspan="${mg.cs}"` : ""}`;
-          const css = [
-            st.bg ? `background:${st.bg}` : "",
-            st.color ? `color:${st.color}` : "",
-            st.bold ? "font-weight:700" : "",
-            st.align ? `text-align:${st.align}` : "",
-            st.fontSize ? `font-size:${st.fontSize}px` : "font-size:12px",
-            "border:1px solid #CBD5E1;padding:3px 6px;",
-          ].filter(Boolean).join(";");
-          tr += `<td${span} style="${css}">${cell.svg || escH(cell.display ?? "")}</td>`;
-        }
-        html += `<tr>${tr}</tr>`;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const htmlStr = await res.text();
+      body.style.padding = "0";
+      let iframe = body.querySelector("#rptSplitFrame");
+      if (!iframe) {
+        body.innerHTML = `<iframe id="rptSplitFrame" class="split-live-iframe" sandbox="allow-same-origin"></iframe>`;
+        iframe = body.querySelector("#rptSplitFrame");
       }
-      html += `</tbody></table>`;
-      body.innerHTML = html;
+      if (iframe) iframe.srcdoc = htmlStr;
     } catch (err) {
       body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${err.message}</div>`;
     }
   }
 
-  /** 一键套用企业 VI 配色包到当前工作表 */
+  /** 一键套用企业 VI 配色包到当前工作表或选区 */
   openViThemeModal() {
     if (!this.sheet) return;
     const themes = [
@@ -12056,16 +12028,25 @@ export class SheetDesigner {
     ];
     this.ctx.openModal(
       "一键套用企业 VI 配色包",
-      `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-        ${themes.map((th) => `
-          <button type="button" class="btn" data-vi-pick="${th.key}" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;height:auto;">
-            <span style="font-weight:600;">${th.name}</span>
-            <span style="display:inline-flex;gap:3px;">
-              <i style="width:14px;height:14px;border-radius:3px;background:${th.titleBg};display:inline-block;"></i>
-              <i style="width:14px;height:14px;border-radius:3px;background:${th.hdrBg};display:inline-block;"></i>
-              <i style="width:14px;height:14px;border-radius:3px;background:${th.totalBg};border:1px solid ${th.border};display:inline-block;"></i>
-            </span>
-          </button>`).join("")}
+      `<div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="prop-grid" style="grid-template-columns:80px 1fr;">
+          <label>作用范围</label>
+          <select class="ctrl-select" id="viScopeSel">
+            <option value="smart">智能识别整表（仅主标题 / 非绑定表头 / 汇总行）</option>
+            <option value="selection">仅应用到当前选中区域</option>
+          </select>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          ${themes.map((th) => `
+            <button type="button" class="btn" data-vi-pick="${th.key}" style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;height:auto;">
+              <span style="font-weight:600;">${th.name}</span>
+              <span style="display:inline-flex;gap:3px;">
+                <i style="width:14px;height:14px;border-radius:3px;background:${th.titleBg};display:inline-block;"></i>
+                <i style="width:14px;height:14px;border-radius:3px;background:${th.hdrBg};display:inline-block;"></i>
+                <i style="width:14px;height:14px;border-radius:3px;background:${th.totalBg};border:1px solid ${th.border};display:inline-block;"></i>
+              </span>
+            </button>`).join("")}
+        </div>
       </div>`,
       `<button type="button" class="btn" id="mdlViClose">关闭</button>`
     );
@@ -12074,24 +12055,33 @@ export class SheetDesigner {
       btn.addEventListener("click", () => {
         const th = themes.find((x) => x.key === btn.dataset.viPick);
         if (!th || !this.sheet) return;
+        const scope = document.getElementById("viScopeSel")?.value || "smart";
         this.snapshot();
         const cells = this.sheet.cells || {};
-        const maxR = this.sheet.rows || 14;
-        const maxC = this.sheet.cols || 10;
-        for (let r = 0; r < maxR; r++) {
-          for (let c = 0; c < maxC; c++) {
+        const ns = this.normSel;
+        const rStart = scope === "selection" ? ns.r1 : 0;
+        const rEnd = scope === "selection" ? ns.r2 : (this.sheet.rows || 14) - 1;
+        const cStart = scope === "selection" ? ns.c1 : 0;
+        const cEnd = scope === "selection" ? ns.c2 : (this.sheet.cols || 10) - 1;
+        for (let r = rStart; r <= rEnd; r++) {
+          for (let c = cStart; c <= cEnd; c++) {
             const cell = cells[`${r},${c}`];
             if (!cell) continue;
             const raw = String(cell.raw ?? "").trim();
             const st = (cell.style = cell.style || {});
             st.border = true;
             st.borderColor = th.border;
-            if (r === 0) {
-              st.bg = th.titleBg; st.color = th.titleColor; st.bold = true;
-            } else if (r === 1 && !raw.startsWith("#{") && !raw.startsWith("=")) {
-              st.bg = th.hdrBg; st.color = th.hdrColor; st.bold = true;
-            } else if (raw.startsWith("=") || /合计|汇总|总计|小计/.test(raw)) {
-              st.bg = th.totalBg; st.color = th.totalColor; st.bold = true;
+            if (scope === "selection") {
+              if (r === rStart) { st.bg = th.hdrBg; st.color = th.hdrColor; st.bold = true; }
+              else if (raw.startsWith("=") || /合计|汇总|总计|小计/.test(raw)) { st.bg = th.totalBg; st.color = th.totalColor; st.bold = true; }
+            } else {
+              if (r === 0 && !raw.startsWith("#{")) {
+                st.bg = th.titleBg; st.color = th.titleColor; st.bold = true;
+              } else if (r === 1 && !raw.startsWith("#{") && !raw.startsWith("=")) {
+                st.bg = th.hdrBg; st.color = th.hdrColor; st.bold = true;
+              } else if (raw.startsWith("=") || /合计|汇总|总计|小计/.test(raw)) {
+                st.bg = th.totalBg; st.color = th.totalColor; st.bold = true;
+              }
             }
           }
         }

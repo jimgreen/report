@@ -1079,11 +1079,13 @@ function renderWorkspaceTable() {
     if (!cats.includes(curCat)) state.wsCatFilter = "";
   }
   const activeCat = state.wsCatFilter || "";
+  const favOnly = Boolean(state.wsFavOnly);
   const list = rawList.filter((item) => {
     const matchKw = !kw || item.name.toLowerCase().includes(kw) || item.code.toLowerCase().includes(kw);
     const itemCat = String(item.category || item.layout || "").trim();
     const matchCat = !activeCat || itemCat === activeCat;
-    return matchKw && matchCat;
+    const matchFav = !favOnly || Boolean(item.is_favorite);
+    return matchKw && matchCat && matchFav;
   });
   const targetTypeOfTab = tab === "reports" ? "report" : tab === "documents" ? "document" : tab === "portals" ? "portal" : "dashboard";
 
@@ -1809,6 +1811,24 @@ async function bootstrap() {
 
   document.getElementById("wsSearch").addEventListener("input", (e) => { state.wsFilter = e.target.value.trim(); renderWorkspaceTable(); });
   document.getElementById("wsCatFilter")?.addEventListener("change", (e) => { state.wsCatFilter = e.target.value; renderWorkspaceTable(); });
+  document.getElementById("btnWsFavOnly")?.addEventListener("click", (e) => {
+    state.wsFavOnly = !state.wsFavOnly;
+    e.currentTarget.classList.toggle("btn-active", state.wsFavOnly);
+    renderWorkspaceTable();
+  });
+  document.querySelectorAll("[data-ws-menu]").forEach((wrap) => {
+    const trig = wrap.querySelector("[data-ws-menu-trigger]");
+    trig?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !wrap.classList.contains("open");
+      document.querySelectorAll("[data-ws-menu].open").forEach((w) => w.classList.remove("open"));
+      if (willOpen) wrap.classList.add("open");
+    });
+    wrap.querySelector(".ws-menu-pop")?.addEventListener("click", () => wrap.classList.remove("open"));
+  });
+  document.addEventListener("click", () => {
+    document.querySelectorAll("[data-ws-menu].open").forEach((w) => w.classList.remove("open"));
+  });
   document.getElementById("btnWsExportPkg")?.addEventListener("click", () => {
     openModal(
       "打包跨环境迁移包 (.rpkg.zip)",
@@ -1855,15 +1875,43 @@ async function bootstrap() {
     const inp = document.getElementById("wsImportPkgInput");
     if (inp) { inp.value = ""; inp.click(); }
   });
-  document.getElementById("wsImportPkgInput")?.addEventListener("change", (e) => {
+  document.getElementById("wsImportPkgInput")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    let inspectInfo = null;
+    try {
+      inspectInfo = await api.inspectPackage(file);
+    } catch (err) {
+      showToast(err.message || "迁移包预检失败", "danger");
+      return;
+    }
+    const c = inspectInfo.counts || {};
+    const dsOpts = [`<option value="">默认 SQLite 示例库</option>`]
+      .concat((state.datasources || []).map((s) => `<option value="${s.id}">${s.name} (${s.type})</option>`))
+      .join("");
     openModal(
       "导入跨环境迁移包 (.rpkg.zip)",
-      `<p style="margin:0 0 8px;">文件：<b>${file.name}</b></p>
-       <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-         <input type="checkbox" id="pkgImportOverwrite" /> 若编码 (code) 已存在，强制覆盖更新
-       </label>`,
+      `<div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
+        <div>文件：<b>${file.name}</b> <span class="mono" style="color:var(--text-secondary);">(${inspectInfo.exported_at || ""})</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <span class="badge badge-accent">表单 ${c.reports || 0}</span>
+          <span class="badge badge-accent">大屏 ${c.dashboards || 0}</span>
+          <span class="badge badge-accent">文档 ${c.documents || 0}</span>
+          <span class="badge badge-accent">门户 ${c.portals || 0}</span>
+          <span class="badge badge-ok">数据集 ${c.datasets || 0}</span>
+          <span class="badge">字典 ${c.dictionaries || 0}</span>
+          <span class="badge">地图 ${c.geo_maps || 0}</span>
+          <span class="badge">字体 ${c.fonts || 0}</span>
+        </div>
+        <div class="prop-grid" style="grid-template-columns:104px 1fr;">
+          <label>目标数据源映射</label>
+          <select class="ctrl-select" id="pkgTargetDsSel">${dsOpts}</select>
+          <label>冲突处理策略</label>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="pkgImportOverwrite" /> 若编码 (code) 已存在，强制覆盖更新
+          </label>
+        </div>
+      </div>`,
       `<button class="btn" id="mdlImpPkgCancel">取消</button>
        <button class="btn btn-primary" id="mdlImpPkgOk">开始导入</button>`
     );
@@ -1871,7 +1919,8 @@ async function bootstrap() {
     document.getElementById("mdlImpPkgOk")?.addEventListener("click", async () => {
       try {
         const overwrite = !!document.getElementById("pkgImportOverwrite")?.checked;
-        const res = await api.importPackage(file, overwrite);
+        const dsId = document.getElementById("pkgTargetDsSel")?.value || null;
+        const res = await api.importPackage(file, overwrite, dsId);
         const s = res.summary || {};
         closeModal();
         await loadAllMeta();
@@ -2126,6 +2175,7 @@ async function bootstrap() {
   // 只读安全分享链接检测（含提取码、密码解锁与禁导出管控）
   const shareToken = urlQs.get("share");
   if (shareToken) {
+    window.__reportShareToken = shareToken;
     try {
       const urlPasscode = urlQs.get("passcode") || "";
       const info = await api.inspectShare(shareToken, urlPasscode);
