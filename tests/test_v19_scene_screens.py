@@ -92,6 +92,11 @@ def test_v19_all_14_scenes_56_screens_data_render_and_writeback():
             assert data_res.status_code == 200, f"{d['code']} /data failed: {data_res.text}"
             ds_map = data_res.json().get("datasets", {})
             for w in widgets:
+                if w.get("id") == "qt_ts" and w.get("type") == "ts_curve":
+                    ec = w.get("editConfig") or {}
+                    assert ec.get("enabled") is True and ec.get("dragCurve") is True, f"{d['code']} qt_ts editConfig disabled"
+                    ser = (w.get("style") or {}).get("series") or []
+                    assert ser and all(s.get("editable") is True for s in ser), f"{d['code']} qt_ts series not editable"
                 dc_code = (w.get("dataConfig") or {}).get("datasetCode")
                 if dc_code:
                     assert dc_code in ds_map, f"{d['code']} widget {w['id']} missing dataset {dc_code}"

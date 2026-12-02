@@ -36,7 +36,7 @@ from typing import Any
 from backend.db import get_spatiotemporal_db_path
 from backend.seed_energy import _w
 
-V19_SCREENS_SEED_VER = "v19_14scenes_57screens_r4"
+V19_SCREENS_SEED_VER = "v19_14scenes_57screens_r5"
 
 
 def _make_rect_poly(lon: float, lat: float, dlon: float = 0.45, dlat: float = 0.32) -> str:
@@ -529,6 +529,23 @@ def _build_qt_control_screen(s: dict[str, Any]) -> dict[str, Any]:
     else:
         q_geo_dc = {"datasetCode": geo_ds, "lonField": "lon", "latField": "lat", "valueField": s["geo_v1"], "nameField": "name"}
 
+    qt_ts_w = _w(
+        "qt_ts",
+        "ts_curve",
+        s["qt_ts_title"],
+        352, 410, 914, 298,
+        {"datasetCode": ts_ds, "timeField": "ts_time", "granularityField": "granularity"},
+        {
+            "granularity": "hour",
+            "displayMode": "area",
+            "series": [
+                {"field": s1[0], "title": s1[1], "seriesType": "smooth", "yAxisIndex": 0, "color": s["accent"], "lineWidth": 2.4, "lineStyle": "solid", "pointShape": "circle", "pointSize": 3.5, "pointColor": s["accent"], "areaFill": True, "stack": False, "editable": True},
+                {"field": s2[0], "title": s2[1], "seriesType": "line", "yAxisIndex": 0, "color": s["accent2"], "lineWidth": 2.0, "lineStyle": "dashed", "pointShape": "hollow", "pointSize": 3.0, "pointColor": s["accent2"], "areaFill": False, "stack": False, "editable": True},
+            ],
+        },
+    )
+    qt_ts_w["editConfig"] = {"enabled": True, "scope": "all", "dragCurve": True, "tableName": ts_ds, "pkField": "id"}
+
     widgets = [
         _w("t_hdr", "title", s["title_d"], 14, 8, 1068, 40, {"text": s["title_d"]}, {"fontSize": 17, "frame": "tech"}),
         _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
@@ -540,23 +557,9 @@ def _build_qt_control_screen(s: dict[str, Any]) -> dict[str, Any]:
         _w("qt_lcd", "ctrl_lcd", s["qt_lcd_lbl"], 14, 284, 326, 86, {}, {"valueMode": "signal", "defaultValue": "72.0", "unit": "%", "digits": 5, "color": s["accent"]}),
         _w("qt_prog", "ctrl_progress_bar", s["qt_prog_lbl"], 14, 378, 326, 66, {"datasetCode": s["aux_d"]["ds"], "valueField": s["aux_d"]["vf"]}, {"label": s["qt_prog_lbl"], "valueMode": "db", "min": 0, "max": 100, "warnVal": 80, "dangerVal": 92, "defaultValue": 72, "unit": "%"}),
         _w("qt_log", "ctrl_log", "指令与联动日志", 14, 452, 326, 256, {}, {"maxLines": 40}),
-        # 右侧空间地图 + 时序曲线融合监控区（914px 宽）
+        # 右侧空间地图 + 可拖拽写回时序曲线融合监控区（914px 宽）
         _w("qt_geo", q_geo_type, s["qt_geo_title"], 352, 56, 914, 344, q_geo_dc, {"basemap": "osm_carto_dark", "pitch": 35 if "3d" in q_geo_type else 0, "extruded": True, "colorScheme": s["qt_scheme"], **extra_geo_style}),
-        _w(
-            "qt_ts",
-            "ts_curve",
-            s["qt_ts_title"],
-            352, 410, 914, 298,
-            {"datasetCode": ts_ds, "timeField": "ts_time", "granularityField": "granularity"},
-            {
-                "granularity": "hour",
-                "displayMode": "area",
-                "series": [
-                    {"field": s1[0], "title": s1[1], "seriesType": "smooth", "yAxisIndex": 0, "color": s["accent"], "lineWidth": 2.4, "lineStyle": "solid", "pointShape": "circle", "pointSize": 3.5, "pointColor": s["accent"], "areaFill": True, "stack": False, "editable": False},
-                    {"field": s2[0], "title": s2[1], "seriesType": "line", "yAxisIndex": 0, "color": s["accent2"], "lineWidth": 2.0, "lineStyle": "dashed", "pointShape": "hollow", "pointSize": 3.0, "pointColor": s["accent2"], "areaFill": False, "stack": False, "editable": False},
-                ],
-            },
-        ),
+        qt_ts_w,
     ]
 
     interactions = [
