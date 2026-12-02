@@ -299,6 +299,11 @@ export const api = {
   getGeoRegions: () => request("/api/geo/regions"),
   getClusterStatus: () => request("/api/system/cluster-status"),
   getMcpInfo: () => request("/api/mcp/info"),
+  submitWritebackApproval: (data) => request("/api/writeback/submissions", { method: "POST", body: JSON.stringify(data) }),
+  listWritebackSubmissions: (status = "") =>
+    request(`/api/writeback/submissions${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  reviewWritebackSubmission: (subId, data) =>
+    request(`/api/writeback/submissions/${subId}/review`, { method: "POST", body: JSON.stringify(data) }),
 
   // Web 数据填报写回（支持多源、API 处理器与字段校验）
   submitWriteback: (table, pk_field, changes = [], inserts = [], deletes = [], extra = {}) =>

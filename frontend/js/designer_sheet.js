@@ -5860,6 +5860,9 @@ export class SheetDesigner {
       PY: ["PY(表达式或语句)", "安全沙箱 Python 公式：支持 cell/rng/nums/math/statistics/if/for"],
       YOY: ["YOY(本期, 同期)", "同比增长率 (%)"],
       MOM: ["MOM(本期, 上期)", "环比增长率 (%)"],
+      PREV: ["PREV(单元格)", "取上一行同列值"],
+      GROWTH: ["GROWTH(本期, 上期)", "安全增长率 (%)"],
+      PCT_OF: ["PCT_OF(部分, 总计)", "安全占比 (%)"],
     };
     const hit = SIGS[fn];
     if (!hit) {
@@ -5909,7 +5912,7 @@ export class SheetDesigner {
       ["IF", "条件分支"], ["IFERROR", "错误兜底"], ["IFNA", "#N/A兜底"], ["AND", "逻辑与"], ["OR", "逻辑或"], ["NOT", "逻辑非"], ["ISBLANK", "是否空格"], ["ISNUMBER", "是否数字"],
       ["VLOOKUP", "首列查找"], ["XLOOKUP", "双向跨表查找"], ["INDEX", "索引取值"], ["MATCH", "匹配序号"],
       ["ROUND", "四舍五入"], ["ROUNDUP", "向上舍入"], ["ROUNDDOWN", "向下舍入"], ["ABS", "绝对值"], ["INT", "向下取整"], ["MOD", "取余"], ["POWER", "幂运算"], ["SQRT", "平方根"],
-      ["RMBUPPER", "人民币大写"], ["PY", "Python语句公式"], ["YOY", "同比增长率"], ["MOM", "环比增长率"], ["HYPERLINK", "超链接"], ["ROWCOLOR", "整行染色"],
+      ["RMBUPPER", "人民币大写"], ["PY", "Python语句公式"], ["YOY", "同比增长率"], ["MOM", "环比增长率"], ["PREV", "上一行同列值"], ["GROWTH", "安全增长率(%)"], ["PCT_OF", "安全占比(%)"], ["HYPERLINK", "超链接"], ["ROWCOLOR", "整行染色"],
       ["TEXT", "格式化文本"], ["TEXTJOIN", "分隔符拼接"], ["CONCAT", "文本拼接"], ["SUBSTITUTE", "替换子串"], ["LEFT", "左截取"], ["RIGHT", "右截取"], ["MID", "中间截取"], ["LEN", "字符长度"], ["TRIM", "去首尾空格"], ["UPPER", "转大写"], ["LOWER", "转小写"], ["FIND", "查找位置"], ["SEARCH", "模糊查找"],
       ["TODAY", "今日日期"], ["YEAR", "取年份"], ["MONTH", "取月份"], ["DAY", "取日"], ["DATEDIF", "日期差"], ["EDATE", "月偏移"], ["EOMONTH", "月末日期"],
     ];
@@ -10295,6 +10298,13 @@ export class SheetDesigner {
           </select>
           <label>重复表头行</label>
           <input type="number" class="ctrl-input mono" id="propRepeatHdr" value="${this.sheet.repeatHeaderRows ?? 0}" min="0" max="10" />
+          <label>重复表尾行</label>
+          <input type="number" class="ctrl-input mono" id="propRepeatFtr" value="${this.sheet.repeatFooterRows ?? 0}" min="0" max="10" />
+          <label>打印偏移(mm)</label>
+          <div class="prop-row2">
+            <input type="number" step="0.5" class="ctrl-input mono" id="propOffXmm" value="${pc.offsetXmm ?? 0}" title="X 轴毫米偏移" />
+            <input type="number" step="0.5" class="ctrl-input mono" id="propOffYmm" value="${pc.offsetYmm ?? 0}" title="Y 轴毫米偏移" />
+          </div>
           <label>打印缩放</label>
           <select class="ctrl-select" id="propFitWidth">
             <option value="0" ${!pc.fitToWidth ? "selected" : ""}>原始 100%</option>
@@ -10587,6 +10597,9 @@ export class SheetDesigner {
     document.getElementById("propFixedRows").addEventListener("change", (e) => { pc.fixedRowsPerPage = Math.max(0, Number(e.target.value) || 0); });
     document.getElementById("propPageSubtotal")?.addEventListener("change", (e) => { this.sheet.pageSubtotal = e.target.value === "1"; });
     document.getElementById("propRepeatHdr")?.addEventListener("change", (e) => { this.sheet.repeatHeaderRows = Math.max(0, Number(e.target.value) || 0); });
+    document.getElementById("propRepeatFtr")?.addEventListener("change", (e) => { this.sheet.repeatFooterRows = Math.max(0, Number(e.target.value) || 0); });
+    document.getElementById("propOffXmm")?.addEventListener("change", (e) => { this.report.config.printConfig.offsetXmm = Number(e.target.value) || 0; });
+    document.getElementById("propOffYmm")?.addEventListener("change", (e) => { this.report.config.printConfig.offsetYmm = Number(e.target.value) || 0; });
     document.getElementById("propFitWidth")?.addEventListener("change", (e) => { pc.fitToWidth = e.target.value === "1"; });
     document.getElementById("btnRptRefreshWidgets")?.addEventListener("click", () => {
       if (this._dsCache) this._dsCache.clear();
@@ -10680,18 +10693,27 @@ export class SheetDesigner {
       const fr = (wb.fieldRules = wb.fieldRules || {});
       const dicts = this.ctx.getDictionaries ? this.ctx.getDictionaries() : [];
       this.ctx.openModal(
-        "填报字段校验规则",
-        `<div class="table-wrap" style="max-height:280px;border:1px solid var(--border-subtle);">
+        "填报字段控件与校验规则",
+        `<div class="table-wrap" style="max-height:300px;border:1px solid var(--border-subtle);">
           <table class="data-table meta-inline-table">
-            <thead><tr><th>字段</th><th style="width:46px;">必填</th><th style="width:74px;">最小值</th><th style="width:74px;">最大值</th><th style="width:110px;">下拉字典</th></tr></thead>
+            <thead><tr><th>字段</th><th style="width:42px;">必填</th><th style="width:94px;">控件类型</th><th style="width:64px;">最小</th><th style="width:64px;">最大</th><th style="width:106px;">正则校验</th><th style="width:96px;">下拉字典</th></tr></thead>
             <tbody id="wbFrBody">
               ${flds.map((f) => {
                 const r = fr[f] || {};
+                const it = r.inputType || "";
                 return `<tr data-wb-f="${f}">
                   <td class="mono">${f}</td>
                   <td style="text-align:center;"><input type="checkbox" data-fk="required" ${r.required ? "checked" : ""} /></td>
+                  <td class="meta-cell-edit"><select data-fk="inputType">
+                    <option value="" ${it === "" ? "selected" : ""}>文本</option>
+                    <option value="date" ${it === "date" ? "selected" : ""}>日期</option>
+                    <option value="file" ${it === "file" ? "selected" : ""}>附件上传</option>
+                    <option value="image" ${it === "image" ? "selected" : ""}>图片上传</option>
+                    <option value="region_cascade" ${it === "region_cascade" ? "selected" : ""}>省市区级联</option>
+                  </select></td>
                   <td class="meta-cell-edit"><input type="number" data-fk="min" value="${r.min ?? ""}" placeholder="—" /></td>
                   <td class="meta-cell-edit"><input type="number" data-fk="max" value="${r.max ?? ""}" placeholder="—" /></td>
+                  <td class="meta-cell-edit"><input type="text" class="mono" data-fk="pattern" value="${String(r.pattern ?? "").replace(/"/g, "&quot;")}" placeholder="^\\d+$" /></td>
                   <td class="meta-cell-edit"><select data-fk="dictCode"><option value="">—</option>${dicts.map((d) => `<option value="${d.code}" ${r.dictCode === d.code ? "selected" : ""}>${d.name}</option>`).join("")}</select></td>
                 </tr>`;
               }).join("")}
@@ -10706,14 +10728,18 @@ export class SheetDesigner {
         document.querySelectorAll("#wbFrBody tr[data-wb-f]").forEach((tr) => {
           const f = tr.dataset.wbF;
           const req = tr.querySelector('[data-fk="required"]')?.checked || false;
+          const inpT = tr.querySelector('[data-fk="inputType"]')?.value || "";
           const mn = tr.querySelector('[data-fk="min"]')?.value;
           const mx = tr.querySelector('[data-fk="max"]')?.value;
+          const pat = tr.querySelector('[data-fk="pattern"]')?.value?.trim() || "";
           const dc = tr.querySelector('[data-fk="dictCode"]')?.value || "";
-          if (req || mn !== "" || mx !== "" || dc) {
+          if (req || inpT || mn !== "" || mx !== "" || pat || dc) {
             nextRules[f] = {
               required: req,
+              ...(inpT ? { inputType: inpT } : {}),
               ...(mn !== "" ? { min: Number(mn) } : {}),
               ...(mx !== "" ? { max: Number(mx) } : {}),
+              ...(pat ? { pattern: pat } : {}),
               ...(dc ? { dictCode: dc } : {}),
             };
           }
@@ -11346,6 +11372,9 @@ export class SheetDesigner {
       { cat: "财务业务", fn: "RMBUPPER", tpl: `=RMBUPPER(${r1 > 0 ? toA1(r1 - 1, c1) : "A1"})`, desc: "金额转中文财务人民币大写" },
       { cat: "财务业务", fn: "YOY", tpl: "=YOY(B2, C2)", desc: "同比增长率 (%)" },
       { cat: "财务业务", fn: "MOM", tpl: "=MOM(B2, C2)", desc: "环比增长率 (%)" },
+      { cat: "财务业务", fn: "PREV", tpl: "=PREV(B3)", desc: "上一行同列值" },
+      { cat: "财务业务", fn: "GROWTH", tpl: "=GROWTH(B3, PREV(B3))", desc: "安全增长率 (%)" },
+      { cat: "财务业务", fn: "PCT_OF", tpl: "=PCT_OF(B2, SUM(B2:B10))", desc: "安全占比 (%)" },
       { cat: "财务业务", fn: "ROWCOLOR", tpl: `=ROWCOLOR(A${r1 + 1}, '#B91C1C', '#FEE2E2')`, desc: "按条件整行动态染色" },
       { cat: "文本日期", fn: "TEXT", tpl: '=TEXT(B2, "0.0\\"万元\\"")', desc: "按自定义格式转文本" },
       { cat: "文本日期", fn: "TEXTJOIN", tpl: '=TEXTJOIN("、", TRUE, A2:A5)', desc: "忽略空值按分隔符拼接文本" },

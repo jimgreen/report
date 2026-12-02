@@ -275,7 +275,8 @@ async function openVersionsModal(targetType, targetId, onRestored) {
           { openModal, closeModal },
           targetType,
           Number(btn.dataset.vdiff),
-          null
+          null,
+          () => openVersionsModal(targetType, targetId, onRestored)
         );
       });
     });
@@ -460,7 +461,9 @@ function openLoginModal() {
     box.querySelectorAll("[data-sso-go]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
-          const auth = await api.getSsoAuthorize(Number(btn.dataset.ssoGo), `${window.location.origin}${window.location.pathname}`);
+          const pid = Number(btn.dataset.ssoGo);
+          sessionStorage.setItem("report_sso_pid", String(pid));
+          const auth = await api.getSsoAuthorize(pid, `${window.location.origin}${window.location.pathname}`);
           if (auth?.authorize_url) window.location.href = auth.authorize_url;
         } catch (err) {
           showToast(err.message, "danger");
@@ -3240,6 +3243,30 @@ async function bootstrap() {
   } else if (urlTok) {
     localStorage.setItem("report_token", urlTok);
     await refreshAuthUI();
+  }
+  const ssoTok = urlQs.get("sso_token");
+  const ssoCode = urlQs.get("code");
+  const ssoState = urlQs.get("state");
+  if (ssoTok) {
+    localStorage.setItem("report_token", ssoTok);
+    await refreshAuthUI();
+    window.history.replaceState({}, "", window.location.pathname + window.location.hash);
+  } else if (ssoCode && ssoState) {
+    const pid = Number(sessionStorage.getItem("report_sso_pid") || urlQs.get("sso_pid") || 0);
+    if (pid > 0) {
+      try {
+        const res = await api.exchangeSsoCallback(pid, { code: ssoCode, state: ssoState });
+        if (res?.token) {
+          localStorage.setItem("report_token", res.token);
+          sessionStorage.removeItem("report_sso_pid");
+          await refreshAuthUI();
+          showToast(`SSO 登录成功：${res.user?.username || ""}`, "ok");
+          window.history.replaceState({}, "", window.location.pathname + window.location.hash);
+        }
+      } catch (err) {
+        showToast(`SSO 回调登录失败：${err.message}`, "danger");
+      }
+    }
   }
   const urlTheme = urlQs.get("theme");
   if (urlTheme) applyTheme(urlTheme);

@@ -23,13 +23,21 @@ function esc(v) {
  */
 export function captureChartImagesFromDom(rootEl = document) {
   const out = {};
-  if (typeof window === "undefined" || !window.echarts) return out;
-  const nodes = [...rootEl.querySelectorAll("[data-chart-idx],[data-chart-id],[data-chart-title],.echarts-box,.doc-chart-host")];
+  if (typeof window === "undefined") return out;
+  const nodes = [...rootEl.querySelectorAll("[data-chart-idx],[data-chart-id],[data-chart-title],.echarts-box,.doc-chart-host,.cell-widget-canvas-host")];
   nodes.forEach((el, idx) => {
     try {
-      const inst = window.echarts.getInstanceByDom(el) || (el.firstElementChild ? window.echarts.getInstanceByDom(el.firstElementChild) : null);
-      if (!inst) return;
-      const url = inst.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#ffffff" });
+      let url = "";
+      if (window.echarts) {
+        const inst = window.echarts.getInstanceByDom(el) || (el.firstElementChild ? window.echarts.getInstanceByDom(el.firstElementChild) : null);
+        if (inst) url = inst.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#ffffff" });
+      }
+      if (!url) {
+        const cvs = el.tagName === "CANVAS" ? el : el.querySelector("canvas");
+        if (cvs && cvs.width > 0 && cvs.height > 0) {
+          url = cvs.toDataURL("image/png");
+        }
+      }
       if (!url || !url.startsWith("data:image/")) return;
       const keyIdx = el.dataset.chartIdx;
       const keyId = el.dataset.chartId;
@@ -107,21 +115,61 @@ export async function renderEnterpriseOpsPanels(container, ctx) {
   if (!host) {
     host = document.createElement("div");
     host.id = "enterpriseOpsHost";
-    host.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:10px;margin-top:10px;";
+    host.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:10px;padding-bottom:64px;";
     container.appendChild(host);
   }
   try {
-    const [cluster, ssrf, sso, mcp] = await Promise.all([
+    const [cluster, ssrf, sso, mcp, subsRes] = await Promise.all([
       api.getClusterStatus(),
       api.getSsrfPolicy(),
       api.listSsoProviders(),
       api.getMcpInfo(),
+      api.listWritebackSubmissions("").catch(() => ({ items: [] })),
     ]);
     const ms = cluster.meta_storage || {};
     const leases = cluster.active_leases || [];
     const providers = sso.items || [];
+    const subs = subsRes?.items || [];
+    const pendingCnt = subs.filter((x) => x.status === "pending").length;
 
     host.innerHTML = `
+      <div class="ops-card" style="grid-column:1 / -1;padding:10px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-surface);">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          <strong style="font-size:13px;">填报审批待办 (${pendingCnt} 待审 / 共 ${subs.length})</strong>
+          <button type="button" class="btn btn-xs" id="entSubRefresh">刷新</button>
+        </div>
+        <div class="table-wrap" style="max-height:190px;overflow:auto;">
+          <table class="data-table" style="width:100%;">
+            <thead><tr><th style="width:48px;">#</th><th>目标表</th><th style="width:86px;">提交人</th><th style="width:74px;">状态</th><th style="width:138px;">时间</th><th style="width:130px;">操作</th></tr></thead>
+            <tbody>
+              ${
+                subs.length
+                  ? subs
+                      .slice(0, 20)
+                      .map((s) => {
+                        const stCls = s.status === "approved" ? "badge-ok" : s.status === "rejected" ? "badge-danger" : "badge-warn";
+                        const actBtns =
+                          s.status === "pending" || s.status === "draft"
+                            ? `<button type="button" class="btn btn-xs btn-primary" data-sub-act="approve" data-sub-id="${s.id}">通过入库</button>
+                               <button type="button" class="btn btn-xs" data-sub-act="reject" data-sub-id="${s.id}">驳回</button>`
+                            : `<span style="font-size:11px;color:var(--text-tertiary);">${esc(s.reviewer || "—")}</span>`;
+                        return `<tr>
+                          <td class="mono">${s.id}</td>
+                          <td class="mono">${esc(s.table_name)}</td>
+                          <td>${esc(s.submitter || "—")}</td>
+                          <td><span class="badge ${stCls}">${esc(s.status)}</span></td>
+                          <td class="mono" style="font-size:11px;">${esc(s.created_at)}</td>
+                          <td><span style="display:inline-flex;gap:4px;">${actBtns}</span></td>
+                        </tr>`;
+                      })
+                      .join("")
+                  : `<tr><td colspan="6" class="empty-cell">暂无填报审批记录</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="ops-card" style="padding:10px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-surface);">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
           <strong style="font-size:13px;">双引擎存储与分布式调度锁</strong>
@@ -143,6 +191,10 @@ export async function renderEnterpriseOpsPanels(container, ctx) {
         <div style="display:flex;gap:6px;margin-bottom:6px;">
           <input class="ctrl-input mono" id="entSsrfWl" style="flex:1;" placeholder="受信白名单(逗号分隔)，如 10.0.0.0/8,api.internal" value="${esc((ssrf.whitelist || []).join(","))}" />
           <button type="button" class="btn btn-xs btn-primary" id="entSsrfSave">保存</button>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <input class="ctrl-input mono" id="entSsrfTestUrl" style="flex:1;" placeholder="输入 URL 试测，如 http://127.0.0.1:8000" />
+          <button type="button" class="btn btn-xs" id="entSsrfTestBtn">试测</button>
         </div>
       </div>
 
@@ -191,6 +243,32 @@ export async function renderEnterpriseOpsPanels(container, ctx) {
       } catch (err) {
         showToast(`保存失败：${err.message}`, "err");
       }
+    });
+
+    host.querySelector("#entSsrfTestBtn")?.addEventListener("click", async () => {
+      const url = host.querySelector("#entSsrfTestUrl")?.value?.trim() || "";
+      if (!url) { showToast("请输入待测试 URL", "warn"); return; }
+      try {
+        const res = await api.testSsrfUrl(url);
+        showToast(res.message || (res.allowed ? "允许访问" : "已拦截"), res.allowed ? "ok" : "warn");
+      } catch (err) {
+        showToast(`试测失败：${err.message}`, "err");
+      }
+    });
+
+    host.querySelector("#entSubRefresh")?.addEventListener("click", () => renderEnterpriseOpsPanels(container, ctx));
+    host.querySelectorAll("[data-sub-act]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sid = Number(btn.dataset.subId);
+        const action = btn.dataset.subAct;
+        try {
+          await api.reviewWritebackSubmission(sid, { action, note: action === "approve" ? "审核通过" : "审核驳回" });
+          showToast(action === "approve" ? `审核单 #${sid} 已通过并写入` : `审核单 #${sid} 已驳回`, "ok");
+          renderEnterpriseOpsPanels(container, ctx);
+        } catch (err) {
+          showToast(`审批失败：${err.message}`, "err");
+        }
+      });
     });
 
     host.querySelector("#entMcpCopy")?.addEventListener("click", async () => {

@@ -15,7 +15,7 @@ function esc(v) {
 /**
  * 打开版本差异对比弹窗（默认将指定历史版本与当前线上最新版对比）
  */
-export async function openVersionDiffModal(ctx, targetType, fromVersionId, toVersionId = null) {
+export async function openVersionDiffModal(ctx, targetType, fromVersionId, toVersionId = null, onBack = null) {
   try {
     const diff = await api.getVersionDiff(targetType, fromVersionId, toVersionId);
     const s = diff.summary || { added: 0, removed: 0, modified: 0, total: 0 };
@@ -57,9 +57,10 @@ export async function openVersionDiffModal(ctx, targetType, fromVersionId, toVer
         </table>
       </div>
     `;
-    const footHtml = `<button type="button" class="btn btn-primary" id="vdiffClose">关闭</button>`;
+    const footHtml = `${onBack ? `<button type="button" class="btn" id="vdiffBack">← 返回版本列表</button>` : ""}<button type="button" class="btn btn-primary" id="vdiffClose">关闭</button>`;
     ctx.openModal("版本结构化差异对比 (Visual Diff)", bodyHtml, footHtml);
     document.getElementById("vdiffClose")?.addEventListener("click", () => ctx.closeModal());
+    document.getElementById("vdiffBack")?.addEventListener("click", () => onBack?.());
   } catch (err) {
     showToast(`差异对比失败：${err.message}`, "err");
   }

@@ -2595,7 +2595,12 @@ export class ScreenDesigner {
             <option value="" ${st.frame !== "tech" ? "selected" : ""}>Default</option>
             <option value="tech" ${st.frame === "tech" ? "selected" : ""}>Tech Corners</option>
           </select>
-          ${["responsive", "grid12"].includes(canvasCfg.layoutMode) ? `
+          ${canvasCfg.layoutMode === "grid24" ? `
+          <label>栅格列宽(24)</label>
+          <select class="ctrl-select" id="biWGridCols">
+            <option value="0" ${!w.gridCols ? "selected" : ""}>自动</option>
+            ${[4, 6, 8, 12, 16, 24].map((n) => `<option value="${n}" ${Number(w.gridCols) === n ? "selected" : ""}>${n} / 24 列</option>`).join("")}
+          </select>` : ["responsive", "grid12"].includes(canvasCfg.layoutMode) ? `
           <label>栅格列宽</label>
           <select class="ctrl-select" id="biWColSpan">
             <option value="0" ${!w.colSpan ? "selected" : ""}>自动</option>
@@ -2642,6 +2647,7 @@ export class ScreenDesigner {
     bindVal("biWRefreshSec", (v) => { w.refreshSec = Number(v) || 0; });
     bindVal("biWSourceRpt", (v) => { w.sourceReportId = Number(v) || 0; });
     bindVal("biWColSpan", (v) => { w.colSpan = Number(v) || 0; this.renderCanvas(); });
+    bindVal("biWGridCols", (v) => { w.gridCols = Number(v) || 0; this.renderCanvas(); });
     bindVal("biWGeoCode", (v) => { dc.geoMapCode = v.trim(); this.renderCanvas(); });
     document.getElementById("btnBiWidgetAlertRules")?.addEventListener("click", () => {
       const defFld = dc.valueField || dc.yField || "";

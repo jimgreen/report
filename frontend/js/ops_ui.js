@@ -239,6 +239,8 @@ export class OpsUI {
           </div>
         </div>
       `;
+    } else if (this.activeTab === "enterprise") {
+      bodyHtml = `<div id="opsEnterprisePane" style="margin-top:8px;"></div>`;
     } else {
       bodyHtml = `
         <div class="ops-grid">
@@ -295,6 +297,7 @@ export class OpsUI {
           <button type="button" class="seg-btn ${this.activeTab === "audit" ? "active" : ""}" data-ops-tab="audit">审计与回收站${this.recycleItems.length ? ` (${this.recycleItems.length})` : ""}</button>
           <button type="button" class="seg-btn ${this.activeTab === "users" ? "active" : ""}" data-ops-tab="users">用户与诊断</button>
           <button type="button" class="seg-btn ${this.activeTab === "assets" ? "active" : ""}" data-ops-tab="assets">字体与地图 (${this.fonts.length + this.geoMaps.length})</button>
+          <button type="button" class="seg-btn ${this.activeTab === "enterprise" ? "active" : ""}" data-ops-tab="enterprise">${t("ops.enterprise")}</button>
         </div>
         <span class="kpi-sep"></span>
         <div class="kpi-item"><span class="kpi-label">RAM</span><span class="kpi-val mono">${d.memory_mb}</span><span class="kpi-unit">MB</span></div>
@@ -413,7 +416,9 @@ export class OpsUI {
         });
       });
     });
-    renderEnterpriseOpsPanels(root, this.ctx);
+    if (this.activeTab === "enterprise") {
+      renderEnterpriseOpsPanels(document.getElementById("opsEnterprisePane"), this.ctx);
+    }
 
     root.querySelectorAll("[data-jrun]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -576,11 +581,11 @@ export class OpsUI {
       if (jt === "doc_snapshot") {
         targetLbl.textContent = "Document";
         targetSel.innerHTML = docs.map((d) => `<option value="${d.id}">${d.name}</option>`).join("");
-        fmtSel.innerHTML = `<option value="docx">docx (Word)</option><option value="wps">wps (WPS)</option><option value="doc">doc</option><option value="pdf">pdf</option><option value="html">html</option>`;
+        fmtSel.innerHTML = `<option value="docx">docx (Word)</option><option value="wps">wps (WPS)</option><option value="doc">doc</option><option value="pdf">pdf</option><option value="ofd">ofd (国标版式)</option><option value="html">html</option>`;
       } else {
         targetLbl.textContent = "Report";
         targetSel.innerHTML = reports.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
-        fmtSel.innerHTML = `<option value="xlsx">xlsx</option><option value="html">html</option>`;
+        fmtSel.innerHTML = `<option value="xlsx">xlsx</option><option value="ofd">ofd (国标版式)</option><option value="html">html</option>`;
       }
       if (j && j.target_id) targetSel.value = String(j.target_id);
       if (j && j.export_format) fmtSel.value = j.export_format;

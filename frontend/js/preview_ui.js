@@ -541,23 +541,45 @@ export class PreviewUI {
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
       ${this._renderRealtimeControlHtml()}
-      ${hasWriteback ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button>${hasMasterDetail ? `<button class="btn" id="btnMasterDetailFill">主子表录入</button>` : ""}<button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入Excel</button><button class="btn" id="btnWbHistory" title="查看填报写回历史并支持一键撤销">写回历史</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
+      ${hasWriteback ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button>${hasMasterDetail ? `<button class="btn" id="btnMasterDetailFill">主子表</button>` : ""}<button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入</button><button class="btn" id="btnWbHistory" title="查看填报写回历史并支持一键撤销">历史</button><button class="btn" id="btnSubmitApproval" title="提交至运维中心审批入库">提交审核</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
       <button class="btn ${this.autoFilterEnabled ? "btn-active" : ""}" id="btnPrevAutoFilter" title="开启 / 关闭表头交互筛选与排序">筛选${hasAfActive ? " ●" : ""}</button>
       ${hasAfActive ? `<button class="btn btn-ghost" id="btnPrevClearFilter" title="清除全部筛选与排序">清筛选</button>` : ""}
-      <button class="btn" id="btnExpXlsx">${t("act.exportXlsx")}</button>
-      <button class="btn" id="btnExpXlsxFast">${t("act.exportXlsxFast")}</button>
-      <button class="btn" id="btnExpPdf">PDF</button>
-      <button class="btn" id="btnExpOfd" title="导出国家标准 OFD 版式文件">OFD</button>
-      <button class="btn" id="btnExpDocx">Word</button>
-      <button class="btn" id="btnExpCsv">${t("act.exportCsv")}</button>
-      <button class="btn" id="btnExpHtml">${t("act.exportHtml")}</button>
-      <button class="btn" id="btnExpRptPng">PNG</button>
-      <button class="btn" id="btnBatchSplitExport" title="按参数字段值列表批量拆分导出 ZIP">批量拆出ZIP</button>
-      <button class="btn" id="btnPrintCalibrate" title="毫米级套打偏移与跨页重复表头校准">毫米校准</button>
+      <div class="btn-drop-wrap" data-drop-wrap>
+        <button type="button" class="btn" data-drop-trigger>导出 ▾</button>
+        <div class="btn-drop-menu">
+          <button class="btn" id="btnExpXlsx">${t("act.exportXlsx")}</button>
+          <button class="btn" id="btnExpXlsxFast">${t("act.exportXlsxFast")}</button>
+          <button class="btn" id="btnExpPdf">PDF</button>
+          <button class="btn" id="btnExpOfd" title="导出国家标准 OFD 版式文件">OFD (国标)</button>
+          <button class="btn" id="btnExpDocx">Word (.docx)</button>
+          <button class="btn" id="btnExpCsv">${t("act.exportCsv")}</button>
+          <button class="btn" id="btnExpHtml">${t("act.exportHtml")}</button>
+          <button class="btn" id="btnExpRptPng">PNG 图片</button>
+          <button class="btn" id="btnBatchSplitExport" title="按参数字段值列表批量拆分导出 ZIP">批量拆出 ZIP</button>
+        </div>
+      </div>
+      <div class="btn-drop-wrap" data-drop-wrap>
+        <button type="button" class="btn btn-primary" data-drop-trigger>打印 ▾</button>
+        <div class="btn-drop-menu">
+          <button class="btn" id="btnPrintReport">${t("act.print")}</button>
+          <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
+          <button class="btn" id="btnPrintCalibrate" title="毫米级套打偏移与跨页重复表头校准">毫米校准</button>
+        </div>
+      </div>
       ${!isShare ? `<button class="btn" id="btnPrevShare">${t("act.share")}</button>` : ""}
-      <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
-      <button class="btn btn-primary" id="btnPrintReport">${t("act.print")}</button>
     `;
+    eBar.querySelectorAll("[data-drop-trigger]").forEach((trBtn) => {
+      trBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const wrap = trBtn.closest("[data-drop-wrap]");
+        const wasOpen = wrap?.classList.contains("open");
+        eBar.querySelectorAll("[data-drop-wrap].open").forEach((w) => w.classList.remove("open"));
+        if (!wasOpen) wrap?.classList.add("open");
+      });
+    });
+    document.addEventListener("click", () => {
+      eBar.querySelectorAll("[data-drop-wrap].open").forEach((w) => w.classList.remove("open"));
+    }, { once: false });
     this._bindRealtimeControl();
     this._syncRealtimeSubscription();
 
@@ -625,6 +647,45 @@ export class PreviewUI {
     });
     document.getElementById("btnWbHistory")?.addEventListener("click", () => {
       if (sheet.writeback?.table) this._openWritebackHistoryModal(sheet.writeback.table, sheet.writeback.datasourceId || null);
+    });
+    document.getElementById("btnSubmitApproval")?.addEventListener("click", async () => {
+      const wb = sheet.writeback;
+      if (!wb?.table) return;
+      if (document.querySelector("#previewContainer .wb-invalid")) {
+        showToast("存在未通过格式/范围校验的单元格，请修正后再提交审核", "warn");
+        return;
+      }
+      const changes = [...this.dirtyFillMap.values()];
+      const deletes = [...this.pendingDeletes.values()];
+      if (!changes.length && !deletes.length) {
+        showToast("暂无待送审修改项", "info");
+        return;
+      }
+      const rules = Object.entries(wb.fieldRules || {}).map(([field, cfg]) => ({
+        field,
+        required: !!cfg.required,
+        pattern: cfg.pattern || "",
+        min: cfg.min != null ? Number(cfg.min) : null,
+        max: cfg.max != null ? Number(cfg.max) : null,
+      }));
+      try {
+        const res = await api.submitWritebackApproval({
+          report_id: this.targetId || 0,
+          table: wb.table,
+          pk_field: wb.pkField || "id",
+          datasource_id: wb.datasourceId || null,
+          changes,
+          inserts: [],
+          deletes,
+          status: "pending",
+          rules,
+        });
+        this.dirtyFillMap.clear();
+        this.pendingDeletes.clear();
+        showToast(`已提交审核单 #${res.id}，请在「运维与调度 → 企业安全与审批」处理`, "ok");
+      } catch (err) {
+        showToast(`送审失败：${err.message}`, "danger");
+      }
     });
     document.getElementById("btnPrintReport").addEventListener("click", () => window.print());
     document.getElementById("btnSilentPrint")?.addEventListener("click", () => this._triggerSilentPrint("report"));
@@ -1311,6 +1372,11 @@ export class PreviewUI {
           if (inp.dataset.wbMin != null && num < Number(inp.dataset.wbMin)) invalid = true;
           if (inp.dataset.wbMax != null && num > Number(inp.dataset.wbMax)) invalid = true;
         }
+        if (inp.dataset.wbPattern && String(rawStr).trim() !== "") {
+          try {
+            if (!new RegExp(inp.dataset.wbPattern).test(String(rawStr).trim())) invalid = true;
+          } catch { /* ignore invalid regex */ }
+        }
         inp.classList.toggle("wb-invalid", invalid);
         const val = inp.dataset.wbNum === "1" ? Number(rawStr) : rawStr;
         this.dirtyFillMap.set(`${pk}:${field}`, { pkValue: Number(pk) || pk, field, value: val });
@@ -1336,15 +1402,16 @@ export class PreviewUI {
       });
     });
 
-    box.querySelectorAll("td.drill-cell").forEach((td) => {
-      td.addEventListener("click", async () => {
-        try {
-          const targetRpt = await api.getReportByCode(td.dataset.drillCode);
-          this.drillStack.push({ mode: "report", targetId: this.targetId, draftConfig: this.draftConfig, runtimeParams: { ...this.runtimeParams }, shareWatermark: this.shareWatermark });
-          showToast(t("modal.drillTitle", { val: td.dataset.drillVal }), "ok");
-          await this.openReport(targetRpt.id, null, { [td.dataset.drillParam]: td.dataset.drillVal }, "", { keepDrill: true });
-        } catch (err) { showToast(err.message, "danger"); }
-      });
+    // 使用事件委托处理钻取点击，确保虚拟滚动动态新渲染的数据行点击同样生效
+    box.querySelector(".print-paper")?.addEventListener("click", async (ev) => {
+      const td = ev.target?.closest?.("td.drill-cell");
+      if (!td) return;
+      try {
+        const targetRpt = await api.getReportByCode(td.dataset.drillCode);
+        this.drillStack.push({ mode: "report", targetId: this.targetId, draftConfig: this.draftConfig, runtimeParams: { ...this.runtimeParams }, shareWatermark: this.shareWatermark });
+        showToast(t("modal.drillTitle", { val: td.dataset.drillVal }), "ok");
+        await this.openReport(targetRpt.id, null, { [td.dataset.drillParam]: td.dataset.drillVal }, "", { keepDrill: true });
+      } catch (err) { showToast(err.message, "danger"); }
     });
   }
 
@@ -1514,7 +1581,11 @@ export class PreviewUI {
         el.style.width = `${w.w}px`;
         el.style.height = `${w.h}px`;
         el.style.zIndex = String(w.zIndex || 1);
-        if (isResp || isGrid12) {
+        if (isGrid24) {
+          const span24 = Number(w.gridCols || 0) || Math.max(4, Math.min(24, Math.round((w.w / (c.width || 1280)) * 24)));
+          el.style.setProperty("--gcol", String(span24));
+          el.style.setProperty("--gh", `${Math.max(160, Number(w.h || 220))}px`);
+        } else if (isResp || isGrid12) {
           const spanCols = Number(w.colSpan || 0) || Math.max(3, Math.min(12, Math.round((w.w / (c.width || 1280)) * 12)));
           el.style.gridColumn = `span ${spanCols}`;
         }
@@ -1597,17 +1668,36 @@ export class PreviewUI {
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
       ${this._renderRealtimeControlHtml()}
-      <button class="btn btn-primary" id="btnExpDocx">DOCX</button>
-      <button class="btn" id="btnExpWps">WPS</button>
-      <button class="btn" id="btnExpDoc">DOC</button>
-      <button class="btn" id="btnExpPdf">PDF</button>
-      <button class="btn" id="btnExpDocOfd" title="导出国家标准 OFD 版式文件">OFD</button>
-      <button class="btn" id="btnExpDocHtml">HTML</button>
-      <button class="btn" id="btnBatchSplitExport" title="按参数字段值列表批量拆分导出 ZIP">批量拆出ZIP</button>
+      <div class="btn-drop-wrap" data-drop-wrap>
+        <button type="button" class="btn btn-primary" data-drop-trigger>导出 ▾</button>
+        <div class="btn-drop-menu">
+          <button class="btn" id="btnExpDocx">DOCX (Word)</button>
+          <button class="btn" id="btnExpWps">WPS 文字</button>
+          <button class="btn" id="btnExpDoc">DOC (兼容)</button>
+          <button class="btn" id="btnExpPdf">PDF (矢量)</button>
+          <button class="btn" id="btnExpDocOfd" title="导出国家标准 OFD 版式文件">OFD (国标)</button>
+          <button class="btn" id="btnExpDocHtml">HTML (离线)</button>
+          <button class="btn" id="btnBatchSplitExport" title="按参数字段值列表批量拆分导出 ZIP">批量拆出 ZIP</button>
+        </div>
+      </div>
+      <div class="btn-drop-wrap" data-drop-wrap>
+        <button type="button" class="btn" data-drop-trigger>打印 ▾</button>
+        <div class="btn-drop-menu">
+          <button class="btn" id="btnPrintDoc">${t("act.print")}</button>
+          <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
+        </div>
+      </div>
       ${!isShare ? `<button class="btn" id="btnPrevDocShare">${t("act.share")}</button>` : ""}
-      <button class="btn" id="btnSilentPrint" title="静默直连本地打印机">直连打印</button>
-      <button class="btn" id="btnPrintDoc">${t("act.print")}</button>
     `;
+    eBar.querySelectorAll("[data-drop-trigger]").forEach((trBtn) => {
+      trBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const wrap = trBtn.closest("[data-drop-wrap]");
+        const wasOpen = wrap?.classList.contains("open");
+        eBar.querySelectorAll("[data-drop-wrap].open").forEach((w) => w.classList.remove("open"));
+        if (!wasOpen) wrap?.classList.add("open");
+      });
+    });
     this._bindRealtimeControl();
     this._syncRealtimeSubscription();
 
@@ -1865,7 +1955,7 @@ export class PreviewUI {
           const capHtml = blk.autoCaption ? `<div class="doc-caption-line">图 ${figCounter} · ${escH(blk.title || "")}</div>` : "";
           html = `<div class="${wb.cls}" style="${wb.style}">
             <div class="doc-mini-title">${escH(blk.title || "")}</div>
-            <div id="${cid}" style="width:100%;height:${hPx}px;overflow:hidden;${rotCss}"></div>
+            <div id="${cid}" class="doc-chart-host" data-chart-idx="${idx}" data-chart-id="${escH(blk.id || "")}" data-chart-title="${escH(blk.title || "")}" style="width:100%;height:${hPx}px;overflow:hidden;${rotCss}"></div>
             ${capHtml}
           </div>`;
         } else if (blk.type === "textbox") {

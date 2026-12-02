@@ -8716,3 +8716,42 @@ td.grid-cell.py-pick-hl {
   color: #FFFFFF;
   box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 30%, transparent);
 }
+
+/* ======================== 紧凑单行分组下拉菜单 ======================== */
+.btn-drop-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.btn-drop-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 148px;
+  padding: 4px;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  z-index: 80;
+}
+.btn-drop-wrap.open .btn-drop-menu {
+  display: flex;
+}
+.btn-drop-menu > .btn {
+  width: 100%;
+  justify-content: flex-start;
+  border: none;
+  background: transparent;
+  text-align: left;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 4px;
+}
+.btn-drop-menu > .btn:hover {
+  background: var(--bg-subtle);
+}

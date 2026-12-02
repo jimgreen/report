@@ -196,3 +196,38 @@ def test_v17_frontend_full_wiring_assertions() -> None:
     assert "listPublicSso" in app_js and "lgSsoArea" in app_js
     for k in ("tdengine", "influxdb", "websocket", "mqtt"):
         assert f'"{k}"' in ds_js
+
+
+def test_v171_full_loop_closure_and_ui_refinements() -> None:
+    root = Path(__file__).resolve().parent.parent
+    prev_js = (root / "frontend" / "js" / "preview_ui.js").read_text(encoding="utf-8")
+    ent_js = (root / "frontend" / "js" / "enterprise_ui.js").read_text(encoding="utf-8")
+    app_js = (root / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    ops_js = (root / "frontend" / "js" / "ops_ui.js").read_text(encoding="utf-8")
+    sht_js = (root / "frontend" / "js" / "designer_sheet.js").read_text(encoding="utf-8")
+    scr_js = (root / "frontend" / "js" / "designer_screen.js").read_text(encoding="utf-8")
+    i18n_js = (root / "frontend" / "js" / "i18n.js").read_text(encoding="utf-8")
+    vdiff_js = (root / "frontend" / "js" / "version_diff_ui.js").read_text(encoding="utf-8")
+
+    # 1. 图表直通导出 DOM 对齐 + Canvas 兜底
+    assert 'class="doc-chart-host"' in prev_js and "data-chart-idx=" in prev_js
+    assert "cvs.toDataURL" in ent_js
+    # 2. grid24 预览 --gcol + 设计器 24 列宽选择器
+    assert "if (isGrid24)" in prev_js and "--gcol" in prev_js
+    assert "biWGridCols" in scr_js
+    # 3. 虚拟滚动事件委托钻取 + 填报正则校验
+    assert 'closest?.("td.drill-cell")' in prev_js
+    assert "inp.dataset.wbPattern" in prev_js
+    # 4. 填报审批流前端全链路
+    assert "btnSubmitApproval" in prev_js and "submitWritebackApproval" in prev_js
+    assert "reviewWritebackSubmission" in ent_js and "entSsrfTestBtn" in ent_js
+    # 5. SSO 回调自动换票
+    assert "exchangeSsoCallback" in app_js and "sso_token" in app_js
+    # 6. 设计器填报新控件/正则/毫米偏移/公式向导
+    assert "region_cascade" in sht_js and "propOffXmm" in sht_js and "PCT_OF" in sht_js
+    # 7. UI 精修：预览单行分组菜单、运维独立企业 Tab、Visual Diff 返回按钮与三语
+    assert "btn-drop-menu" in prev_js
+    assert 'data-ops-tab="enterprise"' in ops_js and 'value="ofd"' in ops_js
+    assert "vdiffBack" in vdiff_js
+    assert '"ops.enterprise": "Enterprise & Approval"' in i18n_js
+    assert '"ops.enterprise": "Безопасность и согласование"' in i18n_js
