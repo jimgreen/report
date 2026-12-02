@@ -671,6 +671,10 @@ export class DocDesigner {
     this._activeHfKey = "headerRight";
     this.activeRibbonTab = "home";
     this._prevRibbonTab = "home";
+    this._tblBorderBrush = false;
+    this._tblBdrStyle = "thin";
+    this._tblBdrWidth = "1px";
+    this._tblBdrColor = "#334155";
     this.viewMode = "page"; // page | outline | web | dual
     this.compactPages = false; // 双击页间空白切换：false=分割显示（标准页眉页脚），true=合并连页显示（隐藏空白）
     this.eyeCare = false;
@@ -749,9 +753,16 @@ export class DocDesigner {
     this.selectedPlaceholderKey = this.config.templatePlaceholders[0]?.key || null;
     this.selectedTplPIndex = null;
     this.hfEditMode = null;
+    this._stblSel = null;
+    this._activeStblCell = null;
+    this._savedStblRange = null;
+    this._setTblBorderBrush(false);
     const hfTab = document.getElementById("docRibTabHf");
     if (hfTab) hfTab.style.display = "none";
-    if (this.activeRibbonTab === "hf") this._switchRibbonTab("home");
+    if (this.activeRibbonTab === "hf" || this.activeRibbonTab === "tbl_design" || this.activeRibbonTab === "tbl_layout") {
+      this._switchRibbonTab("home");
+    }
+    this._syncTableRibbonContext();
 
     if (doc.scene_code && this.setActiveScene) {
       this.setActiveScene(doc.scene_code);
@@ -923,6 +934,9 @@ export class DocDesigner {
   _switchRibbonTab(tab) {
     if (!tab) return;
     this._closeRibbonPopover();
+    if (tab !== "hf" && tab !== "tbl_design" && tab !== "tbl_layout") {
+      this._prevRibbonTab = tab;
+    }
     this.activeRibbonTab = tab;
     document.querySelectorAll("#docRibbonTabs [data-rib-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.ribTab === tab);
@@ -931,6 +945,263 @@ export class DocDesigner {
       p.classList.toggle("active", p.dataset.ribPane === tab);
     });
     this._syncRibbonState();
+    if (tab === "tbl_design" || tab === "tbl_layout") {
+      const tblBlk = this._getActiveTableBlock();
+      if (tblBlk) this._syncTableRibbonValues(tblBlk);
+    }
+  }
+
+  /** 获取当前处于选中状态的表格块（静态表格或动态数据表；页眉页脚编辑态下返回 null） */
+  _getActiveTableBlock() {
+    if (!this.config || this.hfEditMode) return null;
+    const blk = this.selectedBlock;
+    if (blk && blk.type === "table") return blk;
+    return null;
+  }
+
+  /** 开启/关闭表格边框刷模式 */
+  _setTblBorderBrush(on) {
+    this._tblBorderBrush = Boolean(on);
+    document.getElementById("docStageViewport")?.classList.toggle("is-tbl-border-brush", this._tblBorderBrush);
+    document.getElementById("btnDocTblBdrBrush")?.classList.toggle("btn-active", this._tblBorderBrush);
+  }
+
+  /** 清除静态表格单元格选区高亮、浮动栏与边框刷 */
+  _clearTableSelectionState(stage = document.getElementById("docStageViewport")) {
+    this._stblSel = null;
+    this._activeStblCell = null;
+    this._savedStblRange = null;
+    this._hideStblTablePopup?.();
+    this._setTblBorderBrush(false);
+    if (stage) {
+      stage.querySelectorAll("td.is-stbl-sel").forEach((td) => {
+        td.classList.remove("is-stbl-sel", "sel-edge-t", "sel-edge-b", "sel-edge-l", "sel-edge-r");
+      });
+      stage.querySelectorAll(".doc-stbl-wrap.is-whole-tbl-sel").forEach((w) => w.classList.remove("is-whole-tbl-sel"));
+    }
+  }
+
+  /** 同步顶栏「表设计」「表布局」两个上下文选项卡显隐与当前态 */
+  _syncTableRibbonContext(opts = {}) {
+    const dTab = document.getElementById("docRibTabTblDesign");
+    const lTab = document.getElementById("docRibTabTblLayout");
+    if (!dTab || !lTab) return;
+    const wasVisible = dTab.style.display !== "none";
+    const tblBlk = this._getActiveTableBlock();
+    const inTable = Boolean(tblBlk);
+    dTab.style.display = inTable ? "" : "none";
+    lTab.style.display = inTable ? "" : "none";
+    if (inTable) {
+      if ((!wasVisible || opts.autoActivate) && this.activeRibbonTab !== "tbl_design" && this.activeRibbonTab !== "tbl_layout") {
+        this._switchRibbonTab("tbl_design");
+      } else {
+        this._syncTableRibbonValues(tblBlk);
+      }
+    } else {
+      if (this._tblBorderBrush) this._setTblBorderBrush(false);
+      if (this.activeRibbonTab === "tbl_design" || this.activeRibbonTab === "tbl_layout") {
+        this._switchRibbonTab(this._prevRibbonTab || "home");
+      }
+    }
+  }
+
+  /** Word 风格「拆分单元格」模态弹窗：指定拟拆分的列数与行数 */
+  _openSplitCellsModal(bid) {
+    const blk = (this.config?.blocks || []).find((b) => b.id === bid);
+    const g = blk?.staticGrid;
+    if (!g || !this.openModal) return;
+    const sel = this._getStblNormSel(bid, g);
+    const origR = sel.r2 - sel.r1 + 1;
+    const origC = sel.c2 - sel.c1 + 1;
+
+    // 统计选区内独立逻辑单元格数量（判断是否为多格选区）
+    const covered = new Set();
+    let logicalCount = 0;
+    let singleMerge = null;
+    for (let r = sel.r1; r <= sel.r2; r++) {
+      for (let c = sel.c1; c <= sel.c2; c++) {
+        const k = `${r},${c}`;
+        if (covered.has(k)) continue;
+        const m = (g.merges || []).find((mg) => r >= mg.r1 && r <= mg.r2 && c >= mg.c1 && c <= mg.c2);
+        logicalCount += 1;
+        if (m) {
+          singleMerge = m;
+          for (let rr = m.r1; rr <= m.r2; rr++) {
+            for (let cc = m.c1; cc <= m.c2; cc++) covered.add(`${rr},${cc}`);
+          }
+        } else {
+          covered.add(k);
+        }
+      }
+    }
+    const isMultiLogical = logicalCount > 1;
+    const isSingleMerge = logicalCount === 1 && singleMerge;
+    const defCols = isSingleMerge ? Math.max(1, singleMerge.c2 - singleMerge.c1 + 1) : 2;
+    const defRows = isSingleMerge ? Math.max(1, singleMerge.r2 - singleMerge.r1 + 1) : 1;
+    const finalDefCols = defCols === 1 && defRows === 1 ? 2 : defCols;
+
+    this.openModal(
+      "拆分单元格",
+      `<div style="display:grid;grid-template-columns:72px 1fr;gap:8px 10px;align-items:center;padding:4px 0;">
+        <label for="docSplitCols" style="font-size:12.5px;color:var(--text-secondary);">列数</label>
+        <input type="number" class="ctrl-input mono" id="docSplitCols" min="1" max="12" value="${finalDefCols}" />
+        <label for="docSplitRows" style="font-size:12.5px;color:var(--text-secondary);">行数</label>
+        <input type="number" class="ctrl-input mono" id="docSplitRows" min="1" max="12" value="${defRows}" />
+        <span></span>
+        <label class="rib-chk" style="padding:0;height:auto;">
+          <input type="checkbox" id="docSplitMergeBefore" checked ${isMultiLogical ? "" : "disabled"} />
+          <span>拆分前合并单元格</span>
+        </label>
+      </div>`,
+      `<button type="button" class="btn" id="docSplitCancel">取消</button>
+       <button type="button" class="btn btn-primary" id="docSplitOk">确定</button>`
+    );
+
+    const colsInp = document.getElementById("docSplitCols");
+    const rowsInp = document.getElementById("docSplitRows");
+    const mergeChk = document.getElementById("docSplitMergeBefore");
+    const doConfirm = () => {
+      const cVal = Math.max(1, Math.min(12, Math.round(Number(colsInp?.value || 0))));
+      const rVal = Math.max(1, Math.min(12, Math.round(Number(rowsInp?.value || 0))));
+      if (!Number.isFinite(cVal) || !Number.isFinite(rVal) || cVal < 1 || rVal < 1) {
+        showToast("请输入 1 ~ 12 之间的有效行数和列数", "danger");
+        return;
+      }
+      const mergeBefore = isMultiLogical ? Boolean(mergeChk?.checked) : true;
+      this.closeModal?.();
+      this._execStaticTableAction(bid, "splitCells", `${rVal}|${cVal}|${mergeBefore ? 1 : 0}`);
+    };
+    colsInp?.focus();
+    colsInp?.select();
+    [colsInp, rowsInp].forEach((inp) => {
+      inp?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); doConfirm(); }
+      });
+    });
+    document.getElementById("docSplitCancel")?.addEventListener("click", () => this.closeModal?.());
+    document.getElementById("docSplitOk")?.addEventListener("click", doConfirm);
+  }
+
+  /** 将当前表格属性与选区状态同步到「表设计」「表布局」功能带控件 */
+  _syncTableRibbonValues(blk) {
+    if (!blk || blk.type !== "table") return;
+    const g = blk.staticGrid;
+    const opts = (g && g.styleOpts) || {};
+    document.querySelectorAll("#docFormatBar [data-rib-tblopt]").forEach((chk) => {
+      chk.checked = Boolean(opts[chk.dataset.ribTblopt]);
+      chk.disabled = !g;
+    });
+    const curStyle = (g && g.tblStyleKey) || (g && g.tblStyle) || "grid";
+    document.querySelectorAll("#ribTblStyleGallery [data-rib-tblstyle]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.ribTblstyle === curStyle);
+    });
+    document.getElementById("btnDocTblGuides")?.classList.toggle("btn-active", Boolean(this.showTblGuides));
+    document.getElementById("btnDocTblRepeatHdr")?.classList.toggle("btn-active", Boolean(g && g.repeatHeader === true));
+    document.getElementById("btnDocTblBdrBrush")?.classList.toggle("btn-active", Boolean(this._tblBorderBrush));
+
+    const bStyleEl = document.getElementById("ribTblBdrStyle");
+    if (bStyleEl && document.activeElement !== bStyleEl) bStyleEl.value = this._tblBdrStyle || "thin";
+    const bWidthEl = document.getElementById("ribTblBdrWidth");
+    if (bWidthEl && document.activeElement !== bWidthEl) bWidthEl.value = this._tblBdrWidth || "1px";
+    const bColEl = document.getElementById("ribTblBdrColor");
+    if (bColEl && document.activeElement !== bColEl) bColEl.value = this._tblBdrColor || "#334155";
+
+    const sel = g ? this._getStblNormSel(blk.id, g) : null;
+    const mergeBtn = document.getElementById("btnDocTblMerge");
+    if (mergeBtn) mergeBtn.disabled = !sel || (sel.r1 === sel.r2 && sel.c1 === sel.c2);
+    const splitBtn = document.getElementById("btnDocTblSplit");
+    if (splitBtn) splitBtn.disabled = !sel || !g || sel.r1 <= 0 || sel.r1 >= g.rows;
+
+    // 同步九宫格对齐激活态
+    const firstCellSt = g && sel ? (g.cells?.[`${sel.r1},${sel.c1}`]?.style || {}) : {};
+    const curAl = `${firstCellSt.align || "left"}|${firstCellSt.valign || "middle"}`;
+    document.querySelectorAll("#ribTblAlign9 [data-rib-tblalign]").forEach((btn) => {
+      btn.classList.toggle("btn-active", Boolean(g) && btn.dataset.ribTblalign === curAl);
+    });
+
+    // 同步行高 / 列宽 (cm)
+    const PX_PER_CM = 37.795;
+    const rhInp = document.getElementById("ribTblRowH");
+    const cwInp = document.getElementById("ribTblColW");
+    if (rhInp && document.activeElement !== rhInp) {
+      if (g && sel) {
+        let rhPx = Number(g.rowHeights?.[String(sel.r1)] || 0);
+        if (!rhPx) {
+          const trEl = document.querySelector(`#docStageViewport table[data-stbl-table="${CSS.escape(blk.id)}"] tr[data-stbl-row="${sel.r1}"]`);
+          if (trEl) rhPx = Math.round(trEl.getBoundingClientRect().height / (this.zoom || 1));
+        }
+        rhInp.value = rhPx > 0 ? (rhPx / PX_PER_CM).toFixed(2) : "";
+        rhInp.disabled = false;
+      } else {
+        rhInp.value = "";
+        rhInp.disabled = true;
+      }
+    }
+    if (cwInp && document.activeElement !== cwInp) {
+      if (g && sel) {
+        let cwPx = Number(g.colWidths?.[String(sel.c1)] || 0);
+        if (!cwPx) {
+          const tdEl = document.querySelector(`#docStageViewport td[data-stbl-id="${CSS.escape(blk.id)}"][data-sr="${sel.r1}"][data-sc="${sel.c1}"]`);
+          if (tdEl) cwPx = Math.round(tdEl.getBoundingClientRect().width / (this.zoom || 1));
+        }
+        cwInp.value = cwPx > 0 ? (cwPx / PX_PER_CM).toFixed(2) : "";
+        cwInp.disabled = false;
+      } else {
+        cwInp.value = "";
+        cwInp.disabled = true;
+      }
+    }
+  }
+
+  /** 将静态表格转换为正文段落弹窗 */
+  _openConvertTableToTextModal(blk) {
+    if (!blk || !blk.staticGrid || !this.openModal) return;
+    this.openModal(
+      "表格转换为文本",
+      `<div class="prop-row">
+        <label>文字分隔符</label>
+        <select class="ctrl-select" id="docTbl2TxtSep">
+          <option value="tab">制表符</option>
+          <option value="comma">逗号 (,)</option>
+          <option value="space">空格</option>
+          <option value="para">每格独立段落</option>
+        </select>
+      </div>`,
+      `<button type="button" class="btn" id="docTbl2TxtCancel">取消</button>
+       <button type="button" class="btn btn-primary" id="docTbl2TxtOk">确定转换</button>`
+    );
+    document.getElementById("docTbl2TxtCancel")?.addEventListener("click", () => this.closeModal?.());
+    document.getElementById("docTbl2TxtOk")?.addEventListener("click", () => {
+      const sepKey = document.getElementById("docTbl2TxtSep")?.value || "tab";
+      this.closeModal?.();
+      const idx = (this.config?.blocks || []).findIndex((b) => b.id === blk.id);
+      if (idx < 0) return;
+      const g = blk.staticGrid;
+      const newBlocks = [];
+      const sepStr = sepKey === "comma" ? ", " : sepKey === "space" ? " " : "\t";
+      const baseTs = Date.now().toString(36);
+      for (let r = 0; r < g.rows; r++) {
+        const vals = [];
+        for (let c = 0; c < g.cols; c++) {
+          const t0 = String(g.cells?.[`${r},${c}`]?.display ?? g.cells?.[`${r},${c}`]?.value ?? "").trim();
+          if (sepKey === "para") {
+            if (t0) newBlocks.push({ id: `b_p_${baseTs}_${r}_${c}`, type: "paragraph", align: "left", text: t0 });
+          } else {
+            vals.push(t0);
+          }
+        }
+        if (sepKey !== "para") {
+          newBlocks.push({ id: `b_p_${baseTs}_${r}`, type: "paragraph", align: "left", text: vals.join(sepStr).trim() });
+        }
+      }
+      if (!newBlocks.length) newBlocks.push({ id: `b_p_${baseTs}_0`, type: "paragraph", align: "left", text: "" });
+      this._pushUndo();
+      this._clearTableSelectionState();
+      this.config.blocks.splice(idx, 1, ...newBlocks);
+      this.selectedBlockId = newBlocks[0].id;
+      this.renderAll();
+      showToast(`已转换为 ${newBlocks.length} 个正文段落`, "ok");
+    });
   }
 
   /** 同步 Ribbon 中的动态标签与复选框状态（页面设置 / 页眉页脚显隐 / 纵横向 / 纸型 / 分栏） */
@@ -1101,6 +1372,62 @@ export class DocDesigner {
       html = `<div class="rib-pop-list">${presets
         .map((w) => `<button type="button" class="rib-pop-item ${(pg.watermarkText || "") === w ? "active" : ""}" data-pop-wm="${esc(w)}">${w || "无水印"}</button>`)
         .join("")}<button type="button" class="rib-pop-item" style="border-top:1px solid var(--border-subtle);margin-top:2px;" data-pop-cmd="pageSetupLayout">自定义水印...</button></div>`;
+    } else if (kind === "tblShading") {
+      const colors = ["", "#FFFFFF", "#F8FAFC", "#F1F5F9", "#EFF6FF", "#DBEAFE", "#E0F2FE", "#ECFDF5", "#FEF9C3", "#FFEDD5", "#FEE2E2", "#F3E8FF", "#1E3A8A", "#334155"];
+      html = `<div style="padding:2px;">
+        <div class="doc-stbl-swatch-grid" style="grid-template-columns:repeat(7,22px);gap:4px;">
+          ${colors.map((c) => `<button type="button" class="doc-stbl-swatch" data-pop-tblshade="${c}" title="${c || "无底纹"}" style="background:${c || "linear-gradient(135deg,#fff 45%,#ef4444 48%,#ef4444 52%,#fff 55%)"};"></button>`).join("")}
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;">
+          <input type="color" id="ribTblPopShadeColor" value="#EFF6FF" style="width:28px;height:22px;padding:0;border:1px solid var(--border-color);border-radius:4px;cursor:pointer;" title="更多颜色" />
+          <button type="button" class="btn btn-xs" data-pop-tblshade="">无填充色</button>
+        </div>
+      </div>`;
+    } else if (kind === "tblBorders") {
+      html = `<div class="rib-pop-list">
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="all">所有框线</button>
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="outer">外侧框线</button>
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="thickOuter">粗外框线</button>
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="inner">内部框线</button>
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="top">上框线</button>
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="bottom">下框线</button>
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="left">左框线</button>
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="right">右框线</button>
+        <button type="button" class="rib-pop-item" data-pop-tblbdr="none" style="border-top:1px solid var(--border-subtle);margin-top:2px;">无框线</button>
+      </div>`;
+    } else if (kind === "tblSelect") {
+      html = `<div class="rib-pop-list">
+        <button type="button" class="rib-pop-item" data-pop-tblact="selCell">选择单元格</button>
+        <button type="button" class="rib-pop-item" data-pop-tblact="selCol">选择列</button>
+        <button type="button" class="rib-pop-item" data-pop-tblact="selRow">选择行</button>
+        <button type="button" class="rib-pop-item" data-pop-tblact="selTable">选择表格</button>
+      </div>`;
+    } else if (kind === "tblDelete") {
+      html = `<div class="rib-pop-list">
+        <button type="button" class="rib-pop-item" data-pop-tblact="clearCells">清空单元格内容</button>
+        <button type="button" class="rib-pop-item" data-pop-tblact="delCol">删除列</button>
+        <button type="button" class="rib-pop-item" data-pop-tblact="delRow">删除行</button>
+        <button type="button" class="rib-pop-item" data-pop-tbldel="1" style="border-top:1px solid var(--border-subtle);margin-top:2px;color:var(--danger,#dc2626);">删除表格</button>
+      </div>`;
+    } else if (kind === "tblAutoFit") {
+      html = `<div class="rib-pop-list">
+        <button type="button" class="rib-pop-item" data-pop-tblact="autoFitContent">根据内容自动调整表格</button>
+        <button type="button" class="rib-pop-item" data-pop-tblact="autoFitWindow">根据窗口自动调整表格</button>
+        <button type="button" class="rib-pop-item" data-pop-tblact="fixedColWidth">固定列宽</button>
+      </div>`;
+    } else if (kind === "tblSort") {
+      html = `<div class="rib-pop-list">
+        <button type="button" class="rib-pop-item" data-pop-tblact="sortAsc">按当前列升序 (A → Z)</button>
+        <button type="button" class="rib-pop-item" data-pop-tblact="sortDesc">按当前列降序 (Z → A)</button>
+      </div>`;
+    } else if (kind === "tblFormula") {
+      html = `<div class="rib-pop-list">
+        <button type="button" class="rib-pop-item" data-pop-tblfx="=SUM(ABOVE)">上方求和 <span class="mono">SUM(ABOVE)</span></button>
+        <button type="button" class="rib-pop-item" data-pop-tblfx="=SUM(LEFT)">左侧求和 <span class="mono">SUM(LEFT)</span></button>
+        <button type="button" class="rib-pop-item" data-pop-tblfx="=AVERAGE(ABOVE)">上方均值 <span class="mono">AVERAGE(ABOVE)</span></button>
+        <button type="button" class="rib-pop-item" data-pop-tblfx="=AVERAGE(LEFT)">左侧均值 <span class="mono">AVERAGE(LEFT)</span></button>
+        <button type="button" class="rib-pop-item" data-pop-tblfx="=COUNT(ABOVE)">上方计数 <span class="mono">COUNT(ABOVE)</span></button>
+      </div>`;
     }
 
     pop.dataset.kind = kind;
@@ -1177,7 +1504,53 @@ export class DocDesigner {
         this.renderProps();
       } else if (b.dataset.popCmd === "pageSetup") this._openPageSetupModal("paper");
       else if (b.dataset.popCmd === "pageSetupLayout") this._openPageSetupModal("layout");
+      else if ("popTblshade" in b.dataset) {
+        const tb = this._getActiveTableBlock();
+        if (tb?.staticGrid) this._execStaticTableAction(tb.id, "shade", b.dataset.popTblshade);
+        else showToast("仅静态表格支持单元格底纹", "info");
+      } else if (b.dataset.popTblbdr) {
+        const tb = this._getActiveTableBlock();
+        if (tb?.staticGrid) {
+          const stKey = this._tblBdrStyle || "thin";
+          const wVal = this._tblBdrWidth || "1px";
+          const colVal = this._tblBdrColor || "#334155";
+          this._execStaticTableAction(tb.id, "setBorder", `${b.dataset.popTblbdr}|${colVal}|${stKey}|${wVal}`);
+        } else showToast("仅静态表格支持框线设置", "info");
+      } else if (b.dataset.popTblact) {
+        const tb = this._getActiveTableBlock();
+        if (tb?.staticGrid) this._execStaticTableAction(tb.id, b.dataset.popTblact);
+        else showToast("仅静态表格支持该操作", "info");
+      } else if (b.dataset.popTblfx) {
+        const tb = this._getActiveTableBlock();
+        if (tb?.staticGrid) this._execStaticTableAction(tb.id, "insertFormula", b.dataset.popTblfx);
+        else showToast("仅静态表格支持单元格公式", "info");
+      } else if (b.dataset.popTbldel) {
+        const tb = this._getActiveTableBlock();
+        if (tb) {
+          this.openModal(
+            "删除表格",
+            `<div style="font-size:13px;line-height:1.6;">确认删除当前选中的整个表格？删除后可通过 <b>Ctrl+Z</b> 撤销。</div>`,
+            `<button type="button" class="btn" id="ribDelTblCancel">取消</button><button type="button" class="btn btn-danger" id="ribDelTblOk">删除表格</button>`
+          );
+          const cBtn = document.getElementById("ribDelTblCancel");
+          cBtn?.focus();
+          cBtn?.addEventListener("click", () => this.closeModal?.());
+          document.getElementById("ribDelTblOk")?.addEventListener("click", () => {
+            this.closeModal?.();
+            if (tb.staticGrid) this._execStaticTableAction(tb.id, "delTable");
+            else {
+              const bIdx = (this.config?.blocks || []).findIndex((x) => x.id === tb.id);
+              if (bIdx >= 0) this._handleBlockAction("del", bIdx);
+            }
+          });
+        }
+      }
     };
+    pop.querySelector("#ribTblPopShadeColor")?.addEventListener("change", (ev) => {
+      const tb = this._getActiveTableBlock();
+      this._closeRibbonPopover();
+      if (tb?.staticGrid) this._execStaticTableAction(tb.id, "shade", ev.target.value);
+    });
   }
 
   /** 插入超链接弹窗（为选区文字或光标位置插入安全 <a> 链接） */
@@ -1223,8 +1596,10 @@ export class DocDesigner {
     }
     this.hfEditMode = zone;
     this._activeHfKey = focusSlotKey || (zone === "header" ? "headerRight" : "footerCenter");
+    this._clearTableSelectionState();
     const hfTab = document.getElementById("docRibTabHf");
     if (hfTab) hfTab.style.display = "";
+    this._syncTableRibbonContext();
     this._switchRibbonTab("hf");
     this.renderStage();
     this.renderProps();
@@ -3348,6 +3723,11 @@ export class DocDesigner {
       return;
     }
 
+    if (act === "unmerge") {
+      this._openSplitCellsModal(bid);
+      return;
+    }
+
     this._pushUndo();
 
     const insertRowsAt = (atR, count) => {
@@ -3495,15 +3875,177 @@ export class DocDesigner {
       g.merges = (g.merges || []).filter((m) => m.r2 < mr1 || m.r1 > mr2 || m.c2 < mc1 || m.c1 > mc2);
       g.merges.push({ r1: mr1, c1: mc1, r2: mr2, c2: mc2 });
       this._stblSel = { bid, r1: mr1, c1: mc1, r2: mr1, c2: mc1, mode: "cell" };
-    } else if (act === "unmerge") {
-      const before = (g.merges || []).length;
-      g.merges = (g.merges || []).filter((m) => m.r2 < sel.r1 || m.r1 > sel.r2 || m.c2 < sel.c1 || m.c1 > sel.c2);
-      if (g.merges.length === before) {
-        insertColsAt(sel.c1 + 1, 1);
-        for (let r = 0; r < g.rows; r++) {
-          if (r !== sel.r1) g.merges.push({ r1: r, c1: sel.c1, r2: r, c2: sel.c1 + 1 });
+    } else if (act === "splitCells") {
+      const [sR0, sC0, mFlag] = String(extra || "1|2|1").split("|");
+      const splitR = Math.max(1, Math.min(12, Number(sR0) || 1));
+      const splitC = Math.max(1, Math.min(12, Number(sC0) || 1));
+      const mergeBefore = mFlag !== "0";
+      const origR = sel.r2 - sel.r1 + 1;
+      const origC = sel.c2 - sel.c1 + 1;
+      if (origR === 1 && origC === 1 && splitR === 1 && splitC === 1) return;
+
+      const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
+      const lcm = (a, b) => Math.round((a * b) / gcd(a, b));
+      const targetR = mergeBefore ? splitR : origR * splitR;
+      const targetC = mergeBefore ? splitC : origC * splitC;
+      const newSpanR = lcm(origR, targetR);
+      const newSpanC = lcm(origC, targetC);
+      if (newSpanR > 24 || newSpanC > 24) {
+        showToast("拆分后网格过密，请减少拆分行列数", "warn");
+        return;
+      }
+      const mulR = newSpanR / origR;
+      const mulC = newSpanC / origC;
+
+      // 建立旧物理行/列到新物理区间的映射（仅对选区内的行/列做细分，其余行/列保持 1:1）
+      const rMap = [];
+      let nrCur = 0;
+      for (let r = 0; r < g.rows; r++) {
+        const span = r >= sel.r1 && r <= sel.r2 ? mulR : 1;
+        rMap.push([nrCur, nrCur + span - 1]);
+        nrCur += span;
+      }
+      const cMap = [];
+      let ncCur = 0;
+      for (let c = 0; c < g.cols; c++) {
+        const span = c >= sel.c1 && c <= sel.c2 ? mulC : 1;
+        cMap.push([ncCur, ncCur + span - 1]);
+        ncCur += span;
+      }
+
+      const newRows = nrCur;
+      const newCols = ncCur;
+      const useFullBdr = g.tblStyle !== "borderless" && g.tblStyle !== "three_line";
+      const baseStyle = structuredClone(g.cells?.[`${sel.r1},${sel.c1}`]?.style || { border: true });
+      if (useFullBdr) {
+        baseStyle.border = true;
+        if (!baseStyle.borderTop) baseStyle.borderTop = "thin";
+        if (!baseStyle.borderBottom) baseStyle.borderBottom = "thin";
+        if (!baseStyle.borderLeft) baseStyle.borderLeft = "thin";
+        if (!baseStyle.borderRight) baseStyle.borderRight = "thin";
+        if (!baseStyle.borderColor) baseStyle.borderColor = "#334155";
+      }
+
+      // 备份旧选区文本与单元格内容
+      const oldCells = g.cells || {};
+      const oldMerges = g.merges || [];
+      const joinedSelTexts = [];
+      if (mergeBefore) {
+        for (let r = sel.r1; r <= sel.r2; r++) {
+          for (let c = sel.c1; c <= sel.c2; c++) {
+            const t0 = String(oldCells[`${r},${c}`]?.display ?? oldCells[`${r},${c}`]?.value ?? "").trim();
+            if (t0) joinedSelTexts.push(t0);
+          }
         }
       }
+
+      const newCells = {};
+      const newMerges = [];
+      const handledOld = new Set();
+
+      // 1. 迁移选区之外的所有原有合并块与独立单元格（自动补偿细分行列的 colspan/rowspan，保持整表外形完全不畸形）
+      const inSel = (r, c) => r >= sel.r1 && r <= sel.r2 && c >= sel.c1 && c <= sel.c2;
+      oldMerges.forEach((m) => {
+        if (m.r1 >= sel.r1 && m.r2 <= sel.r2 && m.c1 >= sel.c1 && m.c2 <= sel.c2) return;
+        const nr1 = rMap[m.r1][0], nr2 = rMap[m.r2][1];
+        const nc1 = cMap[m.c1][0], nc2 = cMap[m.c2][1];
+        if (nr2 > nr1 || nc2 > nc1) newMerges.push({ r1: nr1, c1: nc1, r2: nr2, c2: nc2 });
+        if (oldCells[`${m.r1},${m.c1}`]) newCells[`${nr1},${nc1}`] = structuredClone(oldCells[`${m.r1},${m.c1}`]);
+        for (let r = m.r1; r <= m.r2; r++) {
+          for (let c = m.c1; c <= m.c2; c++) handledOld.add(`${r},${c}`);
+        }
+      });
+
+      for (let r = 0; r < g.rows; r++) {
+        for (let c = 0; c < g.cols; c++) {
+          if (inSel(r, c) || handledOld.has(`${r},${c}`)) continue;
+          const [nr1, nr2] = rMap[r];
+          const [nc1, nc2] = cMap[c];
+          if (oldCells[`${r},${c}`]) newCells[`${nr1},${nc1}`] = structuredClone(oldCells[`${r},${c}`]);
+          if (nr2 > nr1 || nc2 > nc1) newMerges.push({ r1: nr1, c1: nc1, r2: nr2, c2: nc2 });
+        }
+      }
+
+      // 2. 在选区映射的新区域内精准生成 targetR × targetC 个子单元格
+      const selNr1 = rMap[sel.r1][0];
+      const selNc1 = cMap[sel.c1][0];
+      const stepR = newSpanR / targetR;
+      const stepC = newSpanC / targetC;
+      for (let tr = 0; tr < targetR; tr++) {
+        for (let tc = 0; tc < targetC; tc++) {
+          const mr1 = selNr1 + tr * stepR;
+          const mc1 = selNc1 + tc * stepC;
+          const mr2 = mr1 + stepR - 1;
+          const mc2 = mc1 + stepC - 1;
+          let txt = "";
+          let cellSt = structuredClone(baseStyle);
+          if (mergeBefore) {
+            if (tr === 0 && tc === 0) txt = joinedSelTexts.join(" ");
+          } else {
+            const srcR = sel.r1 + Math.floor(tr / splitR);
+            const srcC = sel.c1 + Math.floor(tc / splitC);
+            const srcCell = oldCells[`${srcR},${srcC}`];
+            if (srcCell?.style) cellSt = { ...cellSt, ...structuredClone(srcCell.style) };
+            if (tr % splitR === 0 && tc % splitC === 0) {
+              txt = String(srcCell?.display ?? srcCell?.value ?? "");
+            }
+          }
+          newCells[`${mr1},${mc1}`] = { display: txt, value: txt, style: cellSt };
+          if (mr2 > mr1 || mc2 > mc1) {
+            newMerges.push({ r1: mr1, c1: mc1, r2: mr2, c2: mc2 });
+          }
+        }
+      }
+
+      // 3. 按比例平分列宽与行高（保持整表宽度不变、无滚动条）
+      if (g.colWidths && Object.keys(g.colWidths).length > 0) {
+        const nextCW = {};
+        const defW = Math.max(48, Math.round(600 / Math.max(1, g.cols)));
+        for (let c = 0; c < g.cols; c++) {
+          const [nc1, nc2] = cMap[c];
+          const span = nc2 - nc1 + 1;
+          const oldW = Math.max(36, Number(g.colWidths[String(c)] || defW));
+          const partW = Math.max(24, Math.floor(oldW / span));
+          for (let nc = nc1; nc <= nc2; nc++) nextCW[String(nc)] = partW;
+        }
+        g.colWidths = nextCW;
+      } else if (mulC > 1) {
+        // 原无自定义列宽时，按等宽基准切分保证其它未拆分列宽视觉不变
+        const geo = this._getLayoutGeometry(this.config?.page);
+        const contentW = Math.max(200, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+        const totalW = Number(blk.w || 0) > 0 ? Math.min(contentW, Number(blk.w)) : contentW;
+        const baseColW = Math.max(36, Math.round(totalW / Math.max(1, g.cols)));
+        const nextCW = {};
+        for (let c = 0; c < g.cols; c++) {
+          const [nc1, nc2] = cMap[c];
+          const span = nc2 - nc1 + 1;
+          const partW = Math.max(24, Math.floor(baseColW / span));
+          for (let nc = nc1; nc <= nc2; nc++) nextCW[String(nc)] = partW;
+        }
+        g.colWidths = nextCW;
+      }
+
+      if (g.rowHeights && Object.keys(g.rowHeights).length > 0) {
+        const nextRH = {};
+        for (let r = 0; r < g.rows; r++) {
+          const oldH = Number(g.rowHeights[String(r)] || 0);
+          if (oldH > 0) {
+            const [nr1, nr2] = rMap[r];
+            const span = nr2 - nr1 + 1;
+            const partH = Math.max(22, Math.floor(oldH / span));
+            for (let nr = nr1; nr <= nr2; nr++) nextRH[String(nr)] = partH;
+          }
+        }
+        g.rowHeights = nextRH;
+      }
+
+      g.rows = newRows;
+      g.cols = newCols;
+      g.cells = newCells;
+      g.merges = newMerges;
+      this._stblSel = { bid, r1: selNr1, c1: selNc1, r2: selNr1 + stepR - 1, c2: selNc1 + stepC - 1, mode: "cell" };
+      this._activeStblCell = { bid, r: selNr1, c: selNc1 };
+      showToast(`已拆分为 ${targetR} 行 × ${targetC} 列`, "ok");
     } else if (act === "splitTable") {
       if (sel.r1 <= 0 || sel.r1 >= g.rows) return;
       const splitR = sel.r1;
@@ -3580,38 +4122,40 @@ export class DocDesigner {
         }
       }
     } else if (act === "setBorder") {
-      // 对当前选区（单格/行/列/矩形区域/整表）精准设置 Word 框线：mode|color
-      const [bMode, bCol] = String(extra || "all|#334155").split("|");
+      // 对当前选区（单格/行/列/矩形区域/整表）精准设置 Word 框线：mode|color|style|width
+      const [bMode, bCol, bStyRaw, bWVal] = String(extra || "all|#334155").split("|");
       const useCol = bCol || "#334155";
+      const useSty = bStyRaw || "thin";
       for (let r = sel.r1; r <= sel.r2; r++) {
         for (let c = sel.c1; c <= sel.c2; c++) {
           const k = `${r},${c}`;
           const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
           const st = { ...(prev.style || { border: true }) };
           if (bCol) st.borderColor = useCol;
+          if (bWVal) st.borderWidth = bWVal;
           if (bMode === "all") {
-            st.borderTop = "thin"; st.borderBottom = "thin"; st.borderLeft = "thin"; st.borderRight = "thin";
+            st.borderTop = useSty; st.borderBottom = useSty; st.borderLeft = useSty; st.borderRight = useSty;
           } else if (bMode === "none") {
             st.borderTop = "none"; st.borderBottom = "none"; st.borderLeft = "none"; st.borderRight = "none";
           } else if (bMode === "outer" || bMode === "thickOuter") {
-            const wv = bMode === "thickOuter" ? "thick" : "thin";
+            const wv = bMode === "thickOuter" ? "thick" : useSty;
             if (r === sel.r1) st.borderTop = wv;
             if (r === sel.r2) st.borderBottom = wv;
             if (c === sel.c1) st.borderLeft = wv;
             if (c === sel.c2) st.borderRight = wv;
           } else if (bMode === "inner") {
-            if (r > sel.r1) st.borderTop = "thin";
-            if (r < sel.r2) st.borderBottom = "thin";
-            if (c > sel.c1) st.borderLeft = "thin";
-            if (c < sel.c2) st.borderRight = "thin";
+            if (r > sel.r1) st.borderTop = useSty;
+            if (r < sel.r2) st.borderBottom = useSty;
+            if (c > sel.c1) st.borderLeft = useSty;
+            if (c < sel.c2) st.borderRight = useSty;
           } else if (bMode === "top") {
-            if (r === sel.r1) st.borderTop = "thin";
+            if (r === sel.r1) st.borderTop = useSty;
           } else if (bMode === "bottom") {
-            if (r === sel.r2) st.borderBottom = "thin";
+            if (r === sel.r2) st.borderBottom = useSty;
           } else if (bMode === "left") {
-            if (c === sel.c1) st.borderLeft = "thin";
+            if (c === sel.c1) st.borderLeft = useSty;
           } else if (bMode === "right") {
-            if (c === sel.c2) st.borderRight = "thin";
+            if (c === sel.c2) st.borderRight = useSty;
           }
           g.cells[k] = { ...prev, style: st };
         }
@@ -3620,10 +4164,18 @@ export class DocDesigner {
       const order = ["grid", "three_line", "borderless"];
       const cur = order.indexOf(g.tblStyle || "grid");
       g.tblStyle = order[(cur + 1) % order.length];
+      g.tblStyleKey = g.tblStyle;
       showToast(g.tblStyle === "three_line" ? "三线表" : g.tblStyle === "borderless" ? "无边框表" : "标准全框表", "info");
     } else if (act === "setTblStyle") {
-      g.tblStyle = extra === "zebra" ? "grid" : (extra || "grid");
+      const preset = extra || "grid";
+      g.tblStyleKey = preset;
+      g.tblStyle = preset === "three_line" || preset === "borderless" ? preset : "grid";
       const clearCellBdrs = g.tblStyle === "three_line" || g.tblStyle === "borderless";
+      const themeCfg = {
+        zebra: { hdrBg: "#1E3A8A", hdrFg: "#FFFFFF", evenBg: "#F8FAFC", bdrCol: "#334155" },
+        header_accent: { hdrBg: "#334155", hdrFg: "#FFFFFF", evenBg: "", bdrCol: "#475569" },
+        green_grid: { hdrBg: "#059669", hdrFg: "#FFFFFF", evenBg: "#ECFDF5", bdrCol: "#047857" },
+      }[preset] || null;
       for (let r = 0; r < g.rows; r++) {
         for (let c = 0; c < g.cols; c++) {
           const k = `${r},${c}`;
@@ -3631,27 +4183,83 @@ export class DocDesigner {
           const st = { ...(prev.style || { border: true }) };
           if (clearCellBdrs) {
             delete st.borderTop; delete st.borderBottom; delete st.borderLeft; delete st.borderRight;
+            st.bg = "";
+            if (st.color === "#FFFFFF") st.color = "";
           } else {
             st.border = true;
             st.borderTop = "thin"; st.borderBottom = "thin"; st.borderLeft = "thin"; st.borderRight = "thin";
-            if (!st.borderColor) st.borderColor = "#334155";
-          }
-          if (extra === "zebra") {
-            if (r === 0) {
-              st.bg = "#1E3A8A";
-              st.color = "#FFFFFF";
-              st.bold = true;
+            st.borderColor = themeCfg ? themeCfg.bdrCol : "#334155";
+            delete st.borderWidth;
+            if (themeCfg) {
+              if (r === 0) {
+                st.bg = themeCfg.hdrBg;
+                st.color = themeCfg.hdrFg;
+                st.bold = true;
+              } else {
+                st.bg = r % 2 === 0 ? themeCfg.evenBg : "";
+                if (st.color === "#FFFFFF") st.color = "";
+              }
             } else {
-              st.bg = r % 2 === 0 ? "#F8FAFC" : "";
+              st.bg = "";
               if (st.color === "#FFFFFF") st.color = "";
             }
           }
           g.cells[k] = { ...prev, style: st };
         }
       }
-      if (extra === "zebra") {
-        showToast("已套用商务斑马纹表格样式", "ok");
+    } else if (act === "setStyleOpt") {
+      const [optKey, optVal] = String(extra || "").split("|");
+      if (optKey) {
+        if (!g.styleOpts || typeof g.styleOpts !== "object") g.styleOpts = {};
+        g.styleOpts[optKey] = optVal === "1" || optVal === "true";
       }
+    } else if (act === "toggleTextDir") {
+      const firstSt = g.cells[`${sel.r1},${sel.c1}`]?.style || {};
+      const nextDir = firstSt.writingMode === "vertical-rl" ? "horizontal-tb" : "vertical-rl";
+      for (let r = sel.r1; r <= sel.r2; r++) {
+        for (let c = sel.c1; c <= sel.c2; c++) {
+          const k = `${r},${c}`;
+          const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+          g.cells[k] = { ...prev, style: { ...(prev.style || { border: true }), writingMode: nextDir } };
+        }
+      }
+    } else if (act === "autoFitWindow") {
+      const geo = this._getLayoutGeometry(this.config?.page);
+      const contentW = Math.max(200, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+      const isFloat = blk.layoutMode === "float_front" || blk.layoutMode === "float_back";
+      blk.w = isFloat ? contentW : 0;
+      delete g.colWidths;
+    } else if (act === "autoFitContent") {
+      const geo = this._getLayoutGeometry(this.config?.page);
+      const contentW = Math.max(200, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+      const colWs = {};
+      let totalW = 0;
+      for (let c = 0; c < g.cols; c++) {
+        let maxLen = 4;
+        for (let r = 0; r < g.rows; r++) {
+          const t0 = String(g.cells?.[`${r},${c}`]?.display ?? g.cells?.[`${r},${c}`]?.value ?? "").trim();
+          maxLen = Math.max(maxLen, t0.length);
+        }
+        const cw = Math.max(54, Math.min(220, Math.round(maxLen * 13 + 22)));
+        colWs[String(c)] = cw;
+        totalW += cw;
+      }
+      if (totalW > contentW) {
+        const scale = contentW / totalW;
+        for (let c = 0; c < g.cols; c++) colWs[String(c)] = Math.max(36, Math.floor(colWs[String(c)] * scale));
+        totalW = contentW;
+      }
+      g.colWidths = colWs;
+      const isFloat = blk.layoutMode === "float_front" || blk.layoutMode === "float_back";
+      blk.w = !isFloat && totalW >= contentW - 1 ? 0 : Math.round(totalW);
+    } else if (act === "fixedColWidth") {
+      const geo = this._getLayoutGeometry(this.config?.page);
+      const contentW = Math.max(200, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+      const curW = Number(blk.w || 0) > 0 ? Math.min(contentW, Number(blk.w)) : contentW;
+      const eachW = Math.max(42, Math.floor(curW / Math.max(1, g.cols)));
+      g.colWidths = {};
+      for (let c = 0; c < g.cols; c++) g.colWidths[String(c)] = eachW;
+      blk.w = Math.min(contentW, eachW * g.cols);
     } else if (act === "distCols") {
       const geo = this._getLayoutGeometry(this.config?.page);
       const contentW = Math.max(200, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx - 12));
@@ -4592,13 +5200,14 @@ export class DocDesigner {
           if (st.strike || st.doubleStrike) decos.push("line-through");
           const rawBCol = st.borderColor || "#334155";
           const bCol = this._isDarkDocPaper() && rawBCol.toLowerCase() === "#334155" ? "#64748B" : rawBCol;
+          const bW = st.borderWidth || "1px";
           const sideBorderCss = (side, val) => {
             if (!val) return "";
             if (val === "none") return `border-${side}:none !important`;
             if (val === "thick") return `border-${side}:2px solid ${bCol} !important`;
-            if (val === "dashed") return `border-${side}:1px dashed ${bCol} !important`;
+            if (val === "dashed") return `border-${side}:${bW} dashed ${bCol} !important`;
             if (val === "double") return `border-${side}:3px double ${bCol} !important`;
-            return `border-${side}:1px solid ${bCol} !important`;
+            return `border-${side}:${bW} solid ${bCol} !important`;
           };
           const stEffColor = this._resolveContrastFg(st.bg || "", st.color || "");
           const stBgRgb = this._parseCssColorRgb(st.bg || "");
@@ -4691,9 +5300,18 @@ export class DocDesigner {
       }
       const tblSizeCss = ` style="width:100%;max-width:100%;"`;
       const styleCls = g.tblStyle === "three_line" ? " is-three-line" : g.tblStyle === "borderless" ? " is-borderless" : "";
+      const sOpts = g.styleOpts || {};
+      const optCls = [
+        sOpts.headerRow ? "opt-hdr-row" : "",
+        sOpts.totalRow ? "opt-total-row" : "",
+        sOpts.bandedRows ? "opt-band-row" : "",
+        sOpts.firstCol ? "opt-first-col" : "",
+        sOpts.lastCol ? "opt-last-col" : "",
+        sOpts.bandedCols ? "opt-band-col" : "",
+      ].filter(Boolean).join(" ");
       const cornerHtml = editable ? `<button type="button" class="doc-stbl-corner-sel" data-stbl-all="${esc(blk.id)}" contenteditable="false" title="点击全选整表 · 右键整表菜单">✥</button>` : "";
       const theadHtml = theadTr ? `<thead>${theadTr}</thead>` : "";
-      return `<div class="doc-stbl-wrap${editable ? " is-stbl-editable" : ""}" data-stbl-wrap="${esc(blk.id)}">${cornerHtml}<table class="doc-preview-tbl${styleCls}" data-stbl-table="${esc(blk.id)}"${tblSizeCss}>${colgroup}${theadHtml}<tbody>${trs}</tbody></table></div>`;
+      return `<div class="doc-stbl-wrap${editable ? " is-stbl-editable" : ""}" data-stbl-wrap="${esc(blk.id)}">${cornerHtml}<table class="doc-preview-tbl${styleCls}${optCls ? ` ${optCls}` : ""}" data-stbl-table="${esc(blk.id)}"${tblSizeCss}>${colgroup}${theadHtml}<tbody>${trs}</tbody></table></div>`;
     }
     const cols = blk.columns || [];
     const rows = blk.staticRows || [];
@@ -6521,9 +7139,12 @@ export class DocDesigner {
         this._savedStblRange = null;
       }
       const flowNode = this._findFlowNode(rng.startContainer, surface);
-      if (flowNode && flowNode.dataset.blkId) {
+      if (flowNode && flowNode.dataset.blkId && !hitTd) {
         const nextId = flowNode.dataset.blkId;
         const changed = nextId !== this.selectedBlockId;
+        if (this._stblSel || this._activeStblCell) {
+          this._clearTableSelectionState(document.getElementById("docStageViewport"));
+        }
         this.selectedBlockId = nextId;
         this._updateCurrentPageFromEl(flowNode);
         if (changed) {
@@ -7069,6 +7690,117 @@ export class DocDesigner {
       }
     });
 
+    // 点击顶栏「表设计 / 表布局」按钮时阻止单元格失焦，保护当前表格/单元格选区
+    $("docFormatBar")?.addEventListener("mousedown", (e) => {
+      const inTblCtx = e.target.closest('[data-rib-pane="tbl_design"], [data-rib-pane="tbl_layout"], #docRibTabTblDesign, #docRibTabTblLayout');
+      if (!inTblCtx) return;
+      if (e.target.closest("input, select, option, textarea, label")) return;
+      e.preventDefault();
+    });
+
+    // 表设计 / 表布局功能带事件委托
+    $("docFormatBar")?.addEventListener("click", (e) => {
+      const styleBtn = e.target.closest("[data-rib-tblstyle]");
+      if (styleBtn) {
+        const tb = this._getActiveTableBlock();
+        if (tb?.staticGrid) this._execStaticTableAction(tb.id, "setTblStyle", styleBtn.dataset.ribTblstyle);
+        else showToast("仅静态表格支持套用样式库", "info");
+        return;
+      }
+      const alignBtn = e.target.closest("[data-rib-tblalign]");
+      if (alignBtn) {
+        const tb = this._getActiveTableBlock();
+        if (tb?.staticGrid) this._execStaticTableAction(tb.id, "align9", alignBtn.dataset.ribTblalign);
+        else showToast("仅静态表格支持单元格九宫格对齐", "info");
+        return;
+      }
+      const tblCmdBtn = e.target.closest("[data-rib-tblcmd]");
+      if (tblCmdBtn) {
+        const cmd = tblCmdBtn.dataset.ribTblcmd;
+        const tb = this._getActiveTableBlock();
+        if (cmd === "toggleGuides") {
+          this.showTblGuides = !this.showTblGuides;
+          const chkG = $("chkDocTblGuides");
+          if (chkG) chkG.checked = this.showTblGuides;
+          this.renderStage();
+          this._syncTableRibbonContext();
+          return;
+        }
+        if (!tb) return;
+        if (cmd === "toggleBorderBrush") {
+          if (!tb.staticGrid) { showToast("仅静态表格支持边框刷", "info"); return; }
+          this._setTblBorderBrush(!this._tblBorderBrush);
+          showToast(this._tblBorderBrush ? "边框刷已开启：单击单元格刷框线（Esc 退出）" : "已关闭边框刷", "info");
+        } else if (cmd === "openProps") {
+          this._openDocTableModal(tb, "table");
+        } else if (cmd === "openCellProps") {
+          this._openDocTableModal(tb, "cell");
+        } else if (cmd === "convertToText") {
+          if (!tb.staticGrid) { showToast("仅静态表格支持转换为文本", "info"); return; }
+          this._openConvertTableToTextModal(tb);
+        } else if (tb.staticGrid) {
+          this._execStaticTableAction(tb.id, cmd);
+        } else {
+          showToast("仅静态表格支持该操作", "info");
+        }
+      }
+    });
+
+    document.querySelectorAll("#docFormatBar [data-rib-tblopt]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const tb = this._getActiveTableBlock();
+        if (!tb?.staticGrid) return;
+        this._execStaticTableAction(tb.id, "setStyleOpt", `${chk.dataset.ribTblopt}|${chk.checked ? "1" : "0"}`);
+      });
+    });
+    $("ribTblBdrStyle")?.addEventListener("change", (e) => { this._tblBdrStyle = e.target.value || "thin"; });
+    $("ribTblBdrWidth")?.addEventListener("change", (e) => { this._tblBdrWidth = e.target.value || "1px"; });
+    $("ribTblBdrColor")?.addEventListener("input", (e) => { this._tblBdrColor = e.target.value || "#334155"; });
+    $("ribTblRowH")?.addEventListener("change", (e) => {
+      const tb = this._getActiveTableBlock();
+      if (!tb?.staticGrid) return;
+      const cm = Number(e.target.value);
+      if (!Number.isFinite(cm) || cm <= 0) return;
+      const g = tb.staticGrid;
+      const sel = this._getStblNormSel(tb.id, g);
+      const px = Math.max(18, Math.min(720, Math.round(cm * 37.795)));
+      this._pushUndo();
+      if (!g.rowHeights) g.rowHeights = {};
+      for (let r = sel.r1; r <= sel.r2; r++) g.rowHeights[String(r)] = px;
+      this.renderStage();
+      this._syncTableRibbonValues(tb);
+    });
+    $("ribTblColW")?.addEventListener("change", (e) => {
+      const tb = this._getActiveTableBlock();
+      if (!tb?.staticGrid) return;
+      const cm = Number(e.target.value);
+      if (!Number.isFinite(cm) || cm <= 0) return;
+      const g = tb.staticGrid;
+      const sel = this._getStblNormSel(tb.id, g);
+      const geo = this._getLayoutGeometry(this.config?.page);
+      const contentW = Math.max(160, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+      const px = Math.max(36, Math.min(contentW, Math.round(cm * 37.795)));
+      this._pushUndo();
+      if (!g.colWidths) {
+        const curTotalW = Number(tb.w || 0) > 0 ? Math.min(contentW, Number(tb.w)) : contentW;
+        const defW = Math.max(36, Math.floor(curTotalW / Math.max(1, g.cols)));
+        g.colWidths = {};
+        for (let c = 0; c < g.cols; c++) g.colWidths[String(c)] = defW;
+      }
+      for (let c = sel.c1; c <= sel.c2; c++) g.colWidths[String(c)] = px;
+      let sumW = 0;
+      for (let c = 0; c < g.cols; c++) sumW += Math.max(36, Number(g.colWidths[String(c)] || 90));
+      if (sumW > contentW) {
+        const scale = contentW / sumW;
+        for (let c = 0; c < g.cols; c++) g.colWidths[String(c)] = Math.max(36, Math.floor(g.colWidths[String(c)] * scale));
+        sumW = contentW;
+      }
+      const isFloat = tb.layoutMode === "float_front" || tb.layoutMode === "float_back";
+      tb.w = !isFloat && sumW >= contentW - 1 ? 0 : Math.round(sumW);
+      this.renderStage();
+      this._syncTableRibbonValues(tb);
+    });
+
     // 页面栏四方向页边距数字直调 + 视图复选框 + 修订视图切换
     [
       ["ribPgMT", "marginTopMm"],
@@ -7203,6 +7935,10 @@ export class DocDesigner {
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         if (this.drawingShapeType) this._cancelShapeDrawMode();
+        if (this._tblBorderBrush) {
+          this._setTblBorderBrush(false);
+          showToast("已关闭边框刷", "info");
+        }
         this._hideContextMenu();
         this._closeRibbonPopover();
         if (this.hfEditMode) this._exitHfEditMode();
@@ -7966,7 +8702,17 @@ export class DocDesigner {
       this.config.blocks.push({ id: `b_p_${Date.now().toString(36)}_tail`, type: "paragraph", align: "left", text: "" });
     }
     this.selectedBlockId = id;
-    this.renderAll();
+    if (blk.type === "table") {
+      if (blk.staticGrid) {
+        this._activeStblCell = { bid: id, r: 0, c: 0 };
+        this._stblSel = { bid: id, r1: 0, c1: 0, r2: 0, c2: 0, mode: "cell" };
+      }
+      this.renderAll();
+      this._syncTableRibbonContext({ autoActivate: true });
+    } else {
+      this._clearTableSelectionState();
+      this.renderAll();
+    }
     requestAnimationFrame(() => {
       if (TEXT_FLOW_TYPES.has(blk.type)) {
         const flowEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(id)}"]`);
@@ -8096,6 +8842,7 @@ export class DocDesigner {
       btn.classList.toggle("btn-active", (blk.align || "left") === btn.dataset.docAlign);
     });
     this._renderRuler();
+    this._syncTableRibbonContext();
   }
 
   /** 渲染左侧文档大纲导航（自动提取 H1/H2/H3 并附带实时页码，点击秒跳定位） */
@@ -9105,6 +9852,7 @@ export class DocDesigner {
 
     this._bindPageBackdropHfEvents(stage, editingHf);
     this._syncRibbonState();
+    this._syncTableRibbonContext();
     this._syncFloatBackOverlayRects(stage);
 
     const surface = stage.querySelector(".doc-word-surface");
@@ -9455,6 +10203,8 @@ export class DocDesigner {
           this.selectedBlockId = nextId;
           this.syncToolbarUI();
           this.renderProps();
+        } else {
+          this._syncTableRibbonContext();
         }
         return;
       }
@@ -10275,6 +11025,18 @@ export class DocDesigner {
         this._selectDocBlockVisual(stage, bid);
         this._activeStblCell = { bid, r: sr, c: sc };
 
+        // 边框刷模式：左键单击任意单元格即按当前线型+线宽+笔颜色涂刷四边框线
+        if (ev.button === 0 && this._tblBorderBrush) {
+          ev.preventDefault();
+          const rectB = this._expandStblRectForMerges(g, sr, sc, sr + rs - 1, sc + cs - 1);
+          this._stblSel = { bid, ...rectB, mode: "cell" };
+          const stKey = this._tblBdrStyle || "thin";
+          const wVal = this._tblBdrWidth || "1px";
+          const colVal = this._tblBdrColor || "#334155";
+          this._execStaticTableAction(bid, "setBorder", `all|${colVal}|${stKey}|${wVal}`);
+          return;
+        }
+
         if (ev.button === 2) {
           // 右键落在已有选区内则保留多格/行列/整表选区
           const cur = this._stblSel && this._stblSel.bid === bid ? this._getStblNormSel(bid, g) : null;
@@ -10343,6 +11105,7 @@ export class DocDesigner {
         this._stblSel = { bid, ...rect0, mode: mode0 };
         this._hideStblTablePopup();
         this._syncStblSelectionDOM(stage, bid);
+        this._syncTableRibbonContext();
         dragState = { kind: "cell", bid, startR: rect0.r1, startC: rect0.c1, startR2: rect0.r2, startC2: rect0.c2, g, moved: false };
         window.addEventListener("mouseup", finishDrag);
       });
@@ -10389,6 +11152,7 @@ export class DocDesigner {
       td.addEventListener("focus", () => {
         this.selectedBlockId = bid;
         this._activeStblCell = { bid, r: sr, c: sc };
+        this._syncTableRibbonContext();
       });
 
       td.addEventListener("keydown", (ev) => {
@@ -10663,6 +11427,7 @@ export class DocDesigner {
           this._stblSel = { bid, ...rect, mode };
         }
         this._syncStblSelectionDOM(stage, bid);
+        this._syncTableRibbonContext();
         if (ev.button === 0 && this._stblSel?.mode === "table") {
           this._showStblTablePopup(bid);
           this.renderProps();
@@ -10715,6 +11480,7 @@ export class DocDesigner {
           this._stblSel = { bid, ...rect, mode };
         }
         this._syncStblSelectionDOM(stage, bid);
+        this._syncTableRibbonContext();
         if (ev.button === 0 && this._stblSel?.mode === "table") {
           this._showStblTablePopup(bid);
           this.renderProps();
@@ -10757,6 +11523,7 @@ export class DocDesigner {
         this._activeStblCell = { bid, r: 0, c: 0 };
         this._stblSel = { bid, r1: 0, c1: 0, r2: blk.staticGrid.rows - 1, c2: blk.staticGrid.cols - 1, mode: "table" };
         this._syncStblSelectionDOM(stage, bid);
+        this._syncTableRibbonContext();
         if (ev.button === 0) {
           const cardEl = btn.closest(".doc-atom-block[data-blk-id]");
           if (cardEl) {
@@ -11749,14 +12516,22 @@ export class DocDesigner {
   _clearAtomSelectionVisual(stage) {
     if (!stage) return;
     stage.querySelectorAll(".doc-atom-block.selected, .doc-fb-handle.selected, .doc-fb-frame.selected").forEach((el) => el.classList.remove("selected"));
+    if (this._stblSel || this._activeStblCell) {
+      this._clearTableSelectionState(stage);
+    }
   }
 
   /** 同步选中文档原子块及其顶层沉底控制手柄与虚线选框 */
   _selectDocBlockVisual(stage, blkId, keepFocus = false) {
     if (!stage || !blkId) return;
     this._lastAtomSelectTs = Date.now();
+    const targetBlk = (this.config?.blocks || []).find((b) => b.id === blkId);
+    const keepStbl = targetBlk?.type === "table" && this._stblSel?.bid === blkId;
     this.selectedBlockId = blkId;
-    this._clearAtomSelectionVisual(stage);
+    stage.querySelectorAll(".doc-atom-block.selected, .doc-fb-handle.selected, .doc-fb-frame.selected").forEach((el) => el.classList.remove("selected"));
+    if (!keepStbl) {
+      this._clearTableSelectionState(stage);
+    }
     const escId = CSS.escape(blkId);
     let hitAtom = null;
     stage.querySelectorAll(`[data-blk-id="${escId}"]`).forEach((el) => {
@@ -11765,6 +12540,7 @@ export class DocDesigner {
         if (el.classList.contains("doc-atom-block")) hitAtom = el;
       }
     });
+    this._syncTableRibbonContext();
     // 选中原子对象且当前焦点不在该对象内部可编辑文本区时，清除正文残留文本选区并 blur 外层正文编辑区，彻底避免 Ctrl+C/V 触发旧末尾光标跳转
     if (hitAtom && !keepFocus) {
       const act = document.activeElement;

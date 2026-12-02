@@ -1114,6 +1114,8 @@
                     <button type="button" class="doc-rib-tab" data-rib-tab="review" data-i18n="doc.rib.review">审阅</button>
                     <button type="button" class="doc-rib-tab" data-rib-tab="view" data-i18n="doc.rib.view">视图</button>
                     <button type="button" class="doc-rib-tab" data-rib-tab="tpl" data-i18n="doc.rib.tpl">模板</button>
+                    <button type="button" class="doc-rib-tab is-ctx" id="docRibTabTblDesign" data-rib-tab="tbl_design" data-i18n="doc.rib.tblDesign" style="display:none;">表设计</button>
+                    <button type="button" class="doc-rib-tab is-ctx" id="docRibTabTblLayout" data-rib-tab="tbl_layout" data-i18n="doc.rib.tblLayout" style="display:none;">表布局</button>
                     <button type="button" class="doc-rib-tab is-ctx" id="docRibTabHf" data-rib-tab="hf" data-i18n="doc.rib.hf" style="display:none;">页眉页脚</button>
                   </div>
                 </div>
@@ -1712,6 +1714,199 @@
                   <button type="button" class="rib-big-btn is-primary" data-rib-cmd="closeHf" title="退出页眉页脚编辑 (Esc)">
                     <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
                     <span>关闭页眉页脚</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：8. 上下文页签 · 表设计（选中表格或单元格时自动出现） -->
+              <div class="doc-rib-band" data-rib-pane="tbl_design">
+                <div class="rib-group">
+                  <div class="rib-tbl-opt-grid">
+                    <label class="rib-chk"><input type="checkbox" data-rib-tblopt="headerRow" /> 标题行</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-tblopt="firstCol" /> 第一列</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-tblopt="totalRow" /> 汇总行</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-tblopt="lastCol" /> 最后一列</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-tblopt="bandedRows" /> 镶边行</label>
+                    <label class="rib-chk"><input type="checkbox" data-rib-tblopt="bandedCols" /> 镶边列</label>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-tbl-gallery" id="ribTblStyleGallery">
+                    <button type="button" class="rib-tbl-thumb active" data-rib-tblstyle="grid" title="标准全框网格">
+                      <svg viewBox="0 0 36 28"><rect x="2" y="2" width="32" height="24" fill="#fff" stroke="#334155" stroke-width="1.2"/><path d="M2 10h32M2 18h32M13 2v24M24 2v24" stroke="#334155" stroke-width="1"/></svg>
+                    </button>
+                    <button type="button" class="rib-tbl-thumb" data-rib-tblstyle="three_line" title="学术公文三线表">
+                      <svg viewBox="0 0 36 28"><rect x="2" y="2" width="32" height="24" fill="#fff"/><path d="M2 3h32" stroke="#0f172a" stroke-width="2"/><path d="M2 10h32" stroke="#0f172a" stroke-width="1"/><path d="M2 25h32" stroke="#0f172a" stroke-width="2"/><path d="M5 15h8M15 15h6M24 15h7M5 20h8M15 20h6M24 20h7" stroke="#94a3b8" stroke-width="1.2"/></svg>
+                    </button>
+                    <button type="button" class="rib-tbl-thumb" data-rib-tblstyle="zebra" title="商务蓝斑马纹">
+                      <svg viewBox="0 0 36 28"><rect x="2" y="2" width="32" height="8" fill="#1e3a8a"/><rect x="2" y="10" width="32" height="8" fill="#fff"/><rect x="2" y="18" width="32" height="8" fill="#e2e8f0"/><rect x="2" y="2" width="32" height="24" fill="none" stroke="#334155" stroke-width="1"/><path d="M13 10v16M24 10v16" stroke="#94a3b8" stroke-width="0.8"/></svg>
+                    </button>
+                    <button type="button" class="rib-tbl-thumb" data-rib-tblstyle="header_accent" title="深灰简约表头">
+                      <svg viewBox="0 0 36 28"><rect x="2" y="2" width="32" height="8" fill="#334155"/><rect x="2" y="10" width="32" height="16" fill="#fff"/><rect x="2" y="2" width="32" height="24" fill="none" stroke="#475569" stroke-width="1"/><path d="M2 18h32M13 10v16M24 10v16" stroke="#64748b" stroke-width="0.9"/></svg>
+                    </button>
+                    <button type="button" class="rib-tbl-thumb" data-rib-tblstyle="green_grid" title="清新绿网格">
+                      <svg viewBox="0 0 36 28"><rect x="2" y="2" width="32" height="8" fill="#059669"/><rect x="2" y="10" width="32" height="8" fill="#fff"/><rect x="2" y="18" width="32" height="8" fill="#ecfdf5"/><rect x="2" y="2" width="32" height="24" fill="none" stroke="#047857" stroke-width="1"/><path d="M2 18h32M13 10v16M24 10v16" stroke="#6ee7b7" stroke-width="0.9"/></svg>
+                    </button>
+                    <button type="button" class="rib-tbl-thumb" data-rib-tblstyle="borderless" title="无边框表">
+                      <svg viewBox="0 0 36 28"><rect x="2" y="2" width="32" height="24" fill="#fff" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2 2"/><path d="M2 10h32M2 18h32M13 2v24M24 2v24" stroke="#cbd5e1" stroke-width="0.9" stroke-dasharray="2 2"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="tblShading" title="单元格底纹填充">
+                    <svg viewBox="0 0 24 24"><path d="M19 11l-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2a2 2 0 0 0 2.8 0L19 11z"/><path d="M5 2l5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4z"/></svg>
+                    <span>底纹 ▾</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-tbl-bdr-stack">
+                    <select class="ctrl-select" id="ribTblBdrStyle" title="边框线型">
+                      <option value="thin">实线 ────</option>
+                      <option value="dashed">虚线 - - - -</option>
+                      <option value="double">双线 ════</option>
+                      <option value="thick">粗线 ━━━━</option>
+                      <option value="none">无框线</option>
+                    </select>
+                    <div class="rib-row">
+                      <select class="ctrl-select" id="ribTblBdrWidth" title="边框线宽" style="width:68px;">
+                        <option value="1px">0.5 磅</option>
+                        <option value="1.5px">1 磅</option>
+                        <option value="2px">1.5 磅</option>
+                        <option value="3px">2.25 磅</option>
+                      </select>
+                      <input type="color" id="ribTblBdrColor" value="#334155" title="笔颜色" class="rib-tbl-color-inp" />
+                    </div>
+                  </div>
+                  <button type="button" class="rib-big-btn" data-rib-pop="tblBorders" title="对选区应用边框">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M3 12h18M12 3v18"/></svg>
+                    <span>边框 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocTblBdrBrush" data-rib-tblcmd="toggleBorderBrush" title="边框刷：单击单元格快速刷框线 (Esc 退出)">
+                    <svg viewBox="0 0 24 24"><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/><path d="M4 20h16"/></svg>
+                    <span>边框刷</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Ribbon 功能带：9. 上下文页签 · 表布局（选中表格或单元格时自动出现） -->
+              <div class="doc-rib-band" data-rib-pane="tbl_layout">
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="tblSelect" title="选择单元格 / 列 / 行 / 表格">
+                    <svg viewBox="0 0 24 24"><path d="M5 3l14 9-6 1.5L10.5 20 5 3z"/></svg>
+                    <span>选择 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocTblGuides" data-rib-tblcmd="toggleGuides" title="显示或隐藏无框表格虚框线">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1" stroke-dasharray="3 2"/><path d="M3 12h18M12 4v16" stroke-dasharray="3 2"/></svg>
+                    <span>查看网格线</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="openProps" title="打开表格属性">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 10h18M9 4v16"/></svg>
+                    <span>属性</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="tblDelete" title="删除单元格内容 / 列 / 行 / 表格">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="14" height="14" rx="1"/><path d="M3 10h14M9 4v14"/><path d="M15 15l6 6M21 15l-6 6" stroke="var(--danger, #dc2626)"/></svg>
+                    <span>删除 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="addRowAbove" title="在上方插入行">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="9" rx="1"/><path d="M12 3v6M9 6l3-3 3 3"/></svg>
+                    <span>上方插入</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="addRowBelow" title="在下方插入行">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="9" rx="1"/><path d="M12 21v-6M9 18l3 3 3-3"/></svg>
+                    <span>下方插入</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="addColLeft" title="在左侧插入列">
+                    <svg viewBox="0 0 24 24"><rect x="11" y="4" width="10" height="16" rx="1"/><path d="M3 12h6M6 9l-3 3 3 3"/></svg>
+                    <span>左侧插入</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="addColRight" title="在右侧插入列">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="10" height="16" rx="1"/><path d="M21 12h-6M18 9l3 3-3 3"/></svg>
+                    <span>右侧插入</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" id="btnDocTblMerge" data-rib-tblcmd="mergeSel" title="合并选中的多个单元格">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M7 12h10M9 9l-2 3 2 3M15 9l2 3-2 3"/></svg>
+                    <span>合并单元格</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="unmerge" title="拆分单元格">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16M8 12H5M16 12h3"/></svg>
+                    <span>拆分单元格</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocTblSplit" data-rib-tblcmd="splitTable" title="在当前行拆分表格">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="1"/><rect x="3" y="14" width="18" height="7" rx="1"/><path d="M2 12h20" stroke-dasharray="2 2"/></svg>
+                    <span>拆分表格</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="tblAutoFit" title="自动调整列宽与表宽">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="1"/><path d="M7 12h10M9 10l-2 2 2 2M15 10l2 2-2 2"/></svg>
+                    <span>自动调整 ▾</span>
+                  </button>
+                  <div class="rib-tbl-size-stack">
+                    <div class="rib-row" title="当前行高 (cm)">
+                      <span class="rib-tbl-sz-lbl">高</span>
+                      <input type="number" class="ctrl-input mono rib-tbl-sz-inp" id="ribTblRowH" step="0.1" min="0.4" max="20" placeholder="自动" />
+                      <span class="rib-tbl-sz-unit">cm</span>
+                    </div>
+                    <div class="rib-row" title="当前列宽 (cm)">
+                      <span class="rib-tbl-sz-lbl">宽</span>
+                      <input type="number" class="ctrl-input mono rib-tbl-sz-inp" id="ribTblColW" step="0.1" min="0.8" max="28" placeholder="自动" />
+                      <span class="rib-tbl-sz-unit">cm</span>
+                    </div>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-tblcmd="distRows" title="平均分布各行">分布行</button>
+                    <button type="button" class="rib-sm-btn" data-rib-tblcmd="distCols" title="平均分布各列">分布列</button>
+                  </div>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <div class="rib-tbl-align9" id="ribTblAlign9">
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="left|top" title="靠上左对齐"><svg viewBox="0 0 14 14"><path d="M2 3h10M2 5.5h6"/></svg></button>
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="center|top" title="靠上居中"><svg viewBox="0 0 14 14"><path d="M2 3h10M4 5.5h6"/></svg></button>
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="right|top" title="靠上右对齐"><svg viewBox="0 0 14 14"><path d="M2 3h10M6 5.5h6"/></svg></button>
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="left|middle" title="中部左对齐"><svg viewBox="0 0 14 14"><path d="M2 6h10M2 8.5h6"/></svg></button>
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="center|middle" title="水平垂直居中"><svg viewBox="0 0 14 14"><path d="M2 6h10M4 8.5h6"/></svg></button>
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="right|middle" title="中部右对齐"><svg viewBox="0 0 14 14"><path d="M2 6h10M6 8.5h6"/></svg></button>
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="left|bottom" title="靠下左对齐"><svg viewBox="0 0 14 14"><path d="M2 9h10M2 11.5h6"/></svg></button>
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="center|bottom" title="靠下居中"><svg viewBox="0 0 14 14"><path d="M2 9h10M4 11.5h6"/></svg></button>
+                    <button type="button" class="rib-a9-btn" data-rib-tblalign="right|bottom" title="靠下右对齐"><svg viewBox="0 0 14 14"><path d="M2 9h10M6 11.5h6"/></svg></button>
+                  </div>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="toggleTextDir" title="切换选区文字方向（横排 / 竖排）">
+                    <svg viewBox="0 0 24 24"><path d="M5 10l3-7 3 7M6 8h4"/><path d="M16 4v16M13 17l3 3 3-3"/></svg>
+                    <span>文字方向</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="openCellProps" title="设置单元格边距与属性">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1"/><rect x="7" y="8" width="10" height="8" stroke-dasharray="2 2"/></svg>
+                    <span>单元格边距</span>
+                  </button>
+                </div>
+                <span class="rib-sep"></span>
+                <div class="rib-group">
+                  <button type="button" class="rib-big-btn" data-rib-pop="tblSort" title="按当前列排序">
+                    <svg viewBox="0 0 24 24"><path d="M7 4v16M4 17l3 3 3-3"/><path d="M14 7h6M14 12h4M14 17h2"/></svg>
+                    <span>排序 ▾</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" id="btnDocTblRepeatHdr" data-rib-tblcmd="toggleRepeatHeader" title="跨页自动重复标题行">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 9h18" stroke-width="2.2"/><path d="M3 14h18"/></svg>
+                    <span>重复标题行</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-tblcmd="convertToText" title="将表格转换为正文段落">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="9" height="10" rx="1"/><path d="M3 9h9"/><path d="M14 9h7M18 6l3 3-3 3M13 16h8M13 20h6"/></svg>
+                    <span>转为文本</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-pop="tblFormula" title="在单元格插入汇总公式">
+                    <svg viewBox="0 0 24 24"><path d="M7 19c1.5 0 2.5-1 3-4l1-6c.5-3 1.5-4 3-4h1"/><path d="M8 10h6"/><path d="M15 13l5 6M20 13l-5 6"/></svg>
+                    <span>公式 ▾</span>
                   </button>
                 </div>
               </div>
