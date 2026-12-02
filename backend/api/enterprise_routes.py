@@ -342,3 +342,189 @@ async def api_mcp_rpc(request: Request) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="无效的 JSON-RPC 请求体")
     return handle_mcp_rpc(payload)
+
+
+class WritebackValidationRule(BaseModel):
+    field: str
+    required: bool = False
+    pattern: str = ""
+    min: float | None = None
+    max: float | None = None
+    message: str = ""
+
+
+class WritebackSubmissionPayload(BaseModel):
+    report_id: int = 0
+    table: str = Field(..., min_length=1, max_length=120)
+    pk_field: str = "id"
+    datasource_id: int | None = None
+    changes: list[dict[str, Any]] = Field(default_factory=list)
+    inserts: list[dict[str, Any]] = Field(default_factory=list)
+    deletes: list[Any] = Field(default_factory=list)
+    status: str = Field("pending", pattern="^(draft|pending)$")
+    rules: list[WritebackValidationRule] = Field(default_factory=list)
+
+
+class WritebackReviewPayload(BaseModel):
+    action: str = Field(..., pattern="^(approve|reject)$")
+    note: str = ""
+    after_webhook: str = ""
+
+
+def _validate_writeback_rules(
+    changes: list[dict[str, Any]],
+    inserts: list[dict[str, Any]],
+    rules: list[WritebackValidationRule],
+) -> list[str]:
+    import re as _re
+
+    if not rules:
+        return []
+    rule_map = {r.field: r for r in rules}
+    errs: list[str] = []
+
+    def _check_val(field: str, val: Any, loc: str) -> None:
+        rule = rule_map.get(field)
+        if not rule:
+            return
+        s = "" if val is None else str(val).strip()
+        if rule.required and not s:
+            errs.append(rule.message or f"{loc}.{field} 不能为空")
+            return
+        if not s:
+            return
+        if rule.pattern:
+            if not _re.search(rule.pattern, s):
+                errs.append(rule.message or f"{loc}.{field} 格式不符合规则 ({rule.pattern})")
+        if rule.min is not None or rule.max is not None:
+            try:
+                nv = float(s)
+                if rule.min is not None and nv < rule.min:
+                    errs.append(rule.message or f"{loc}.{field} 不能小于 {rule.min}")
+                if rule.max is not None and nv > rule.max:
+                    errs.append(rule.message or f"{loc}.{field} 不能大于 {rule.max}")
+            except ValueError:
+                errs.append(rule.message or f"{loc}.{field} 必须为数值")
+
+    for i, ch in enumerate(changes):
+        if isinstance(ch, dict) and ch.get("field"):
+            _check_val(str(ch["field"]), ch.get("value"), f"修改行#{i+1}")
+    for i, ins in enumerate(inserts):
+        if isinstance(ins, dict):
+            for k, v in ins.items():
+                _check_val(str(k), v, f"新增行#{i+1}")
+    return errs
+
+
+@enterprise_router.post("/writeback/submissions")
+def api_create_writeback_submission(payload: WritebackSubmissionPayload) -> dict[str, Any]:
+    """提交填报草稿或送审单（执行字段级必填/正则/数值范围校验）。"""
+    errors = _validate_writeback_rules(payload.changes, payload.inserts, payload.rules)
+    if errors:
+        raise HTTPException(status_code=422, detail={"message": "填报校验未通过", "errors": errors})
+    ctx = get_current_user_ctx()
+    ts = now_iso()
+    raw_body = {
+        "table": payload.table,
+        "pk_field": payload.pk_field,
+        "datasource_id": payload.datasource_id,
+        "changes": payload.changes,
+        "inserts": payload.inserts,
+        "deletes": payload.deletes,
+    }
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO writeback_submissions (report_id, table_name, datasource_id, payload_json, status, submitter, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                payload.report_id,
+                payload.table,
+                payload.datasource_id,
+                json.dumps(raw_body, ensure_ascii=False),
+                payload.status,
+                ctx.get("username") or "anonymous",
+                ts,
+                ts,
+            ),
+        )
+        sid = int(cur.lastrowid)
+    return {"id": sid, "status": payload.status, "table": payload.table, "created_at": ts}
+
+
+@enterprise_router.get("/writeback/submissions")
+def api_list_writeback_submissions(status: str = "", report_id: int | None = None) -> dict[str, Any]:
+    sql = "SELECT * FROM writeback_submissions WHERE 1=1"
+    params: list[Any] = []
+    if status.strip():
+        sql += " AND status = ?"
+        params.append(status.strip())
+    if report_id is not None:
+        sql += " AND report_id = ?"
+        params.append(int(report_id))
+    sql += " ORDER BY id DESC LIMIT 100"
+    with get_meta_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return {
+        "items": [
+            {
+                "id": int(r["id"]),
+                "report_id": int(r["report_id"]),
+                "table_name": r["table_name"],
+                "status": r["status"],
+                "submitter": r["submitter"],
+                "reviewer": r["reviewer"],
+                "review_note": r["review_note"],
+                "payload": json.loads(r["payload_json"] or "{}"),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+    }
+
+
+@enterprise_router.post("/writeback/submissions/{sub_id}/review")
+def api_review_writeback_submission(sub_id: int, payload: WritebackReviewPayload) -> dict[str, Any]:
+    """审核填报单：通过后自动执行真实写回落库并支持 SSRF 校验后的 Webhook 通知。"""
+    from backend.services.datasource_service import apply_writeback_updates
+
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM writeback_submissions WHERE id = ?", (sub_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="填报审核单不存在")
+    if row["status"] in ("approved", "rejected"):
+        raise HTTPException(status_code=400, detail=f"该审核单已终态 ({row['status']})")
+
+    ctx = get_current_user_ctx()
+    ts = now_iso()
+    wb_result = None
+    next_status = "approved" if payload.action == "approve" else "rejected"
+    if payload.action == "approve":
+        body = json.loads(row["payload_json"] or "{}")
+        wb_result = apply_writeback_updates(
+            table_name=body["table"],
+            pk_field=body.get("pk_field") or "id",
+            changes=body.get("changes") or [],
+            inserts=body.get("inserts") or [],
+            deletes=body.get("deletes") or [],
+            datasource_id=body.get("datasource_id"),
+        )
+        if payload.after_webhook.strip():
+            validate_api_url_ssrf(payload.after_webhook.strip())
+            try:
+                import httpx
+
+                with httpx.Client(timeout=6.0) as hc:
+                    hc.post(
+                        payload.after_webhook.strip(),
+                        json={"event": "writeback.approved", "submission_id": sub_id, "result": wb_result},
+                    )
+            except Exception:
+                pass
+
+    with get_meta_conn() as conn:
+        conn.execute(
+            "UPDATE writeback_submissions SET status = ?, reviewer = ?, review_note = ?, updated_at = ? WHERE id = ?",
+            (next_status, ctx.get("username") or "admin", payload.note.strip(), ts, sub_id),
+        )
+    return {"id": sub_id, "status": next_status, "writeback_result": wb_result, "updated_at": ts}

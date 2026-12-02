@@ -1756,6 +1756,7 @@ export class ScreenDesigner {
     const lMode = cvCfg.layoutMode || "fixed";
     const isScifi = cvCfg.theme === "scifi";
     canvas.classList.toggle("bi-grid12", lMode === "grid12");
+    canvas.classList.toggle("bi-grid24", lMode === "grid24");
     canvas.classList.toggle("bi-responsive-grid", lMode === "responsive");
     canvas.classList.toggle("bi-scifi", isScifi);
     if (isScifi) canvas.dataset.palette = cvCfg.palette || "power";
@@ -1812,7 +1813,12 @@ export class ScreenDesigner {
         el.style.width = `${w.w}px`;
         el.style.height = `${w.h}px`;
         el.style.zIndex = String(w.zIndex || 1);
-        if (["responsive", "grid12"].includes((this.dashboard.config.canvas || {}).layoutMode)) {
+        const curLayout = (this.dashboard.config.canvas || {}).layoutMode;
+        if (curLayout === "grid24") {
+          const span24 = Number(w.gridCols || 0) || Math.max(4, Math.min(24, Math.round((w.w / ((this.dashboard.config.canvas || {}).width || 1280)) * 24)));
+          el.style.setProperty("--gcol", String(span24));
+          el.style.setProperty("--gh", `${Math.max(160, Number(w.h || 220))}px`);
+        } else if (["responsive", "grid12"].includes(curLayout)) {
           const spanCols = Number(w.colSpan || 0) || Math.max(3, Math.min(12, Math.round((w.w / ((this.dashboard.config.canvas || {}).width || 1280)) * 12)));
           el.style.gridColumn = `span ${spanCols}`;
         }
@@ -2424,6 +2430,7 @@ export class ScreenDesigner {
               <option value="fixed" ${(canvasCfg.layoutMode || "fixed") === "fixed" ? "selected" : ""}>固定像素大屏</option>
               <option value="responsive" ${canvasCfg.layoutMode === "responsive" ? "selected" : ""}>流式自适应看板</option>
               <option value="grid12" ${canvasCfg.layoutMode === "grid12" ? "selected" : ""}>12列自由栅格</option>
+              <option value="grid24" ${canvasCfg.layoutMode === "grid24" ? "selected" : ""}>24列响应栅格</option>
             </select>
             <label>${t("bi.prop.canvasSize")}</label>
             <div class="prop-row2">

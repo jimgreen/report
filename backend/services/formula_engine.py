@@ -732,6 +732,31 @@ class FormulaEvaluator:
             url = str(self.evaluate_expr(args[0])).strip() if args else ""
             txt = str(self.evaluate_expr(args[1])).strip() if len(args) > 1 else url
             return f"__THLINK__|{url}|{txt}"
+        if fn == "GROWTH":
+            cur_v = to_number(self.evaluate_expr(args[0])) if len(args) > 0 else None
+            prev_v = to_number(self.evaluate_expr(args[1])) if len(args) > 1 else None
+            if cur_v is None or prev_v is None or prev_v == 0:
+                return 0.0
+            return round(((cur_v - prev_v) / abs(prev_v)) * 100.0, 2)
+        if fn == "PCT_OF":
+            part_v = to_number(self.evaluate_expr(args[0])) if len(args) > 0 else None
+            tot_v = to_number(self.evaluate_expr(args[1])) if len(args) > 1 else None
+            if part_v is None or tot_v is None or tot_v == 0:
+                return 0.0
+            return round((part_v / tot_v) * 100.0, 2)
+        if fn == "PREV":
+            if not args:
+                return 0.0
+            ref_tok = args[0].strip()
+            sname, inner = self._split_sheet_ref(ref_tok)
+            if CELL_REF_RE.fullmatch(inner):
+                rr, cc = parse_a1(inner)
+                if rr <= 0:
+                    return 0.0
+                v = self._read_cell(sname, rr - 1, cc)
+                num = to_number(v)
+                return num if num is not None else (v if v is not None else 0.0)
+            return 0.0
         raise ValueError(f"不支持的报表函数: {fn}")
 
     def evaluate_expr(self, expr: str) -> Any:

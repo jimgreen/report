@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -111,21 +112,73 @@ class _MetaCursorProxy:
         return [_DictRow(cols, r) for r in (self._cur.fetchall() or [])]
 
 
+def translate_ddl_for_dialect(sql: str, dialect: str) -> str:
+    """将 SQLite DDL 幂等翻译为 PostgreSQL 或 MySQL 兼容建表语句。"""
+    d = (dialect or "sqlite").lower()
+    if d == "sqlite":
+        return sql
+    out = sql
+    if d == "postgresql":
+        out = re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "SERIAL PRIMARY KEY", out, flags=re.IGNORECASE)
+        out = re.sub(r"\bREAL\b", "DOUBLE PRECISION", out, flags=re.IGNORECASE)
+    elif d == "mysql":
+        out = re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "INT AUTO_INCREMENT PRIMARY KEY", out, flags=re.IGNORECASE)
+        out = re.sub(r"\bTEXT\s+PRIMARY\s+KEY\b", "VARCHAR(191) PRIMARY KEY", out, flags=re.IGNORECASE)
+        out = re.sub(r"\bTEXT\s+NOT\s+NULL\s+UNIQUE\b", "VARCHAR(191) NOT NULL UNIQUE", out, flags=re.IGNORECASE)
+    return out
+
+
+def translate_dml_for_dialect(sql: str, dialect: str) -> str:
+    """将 SQLite 风格占位符与 INSERT OR IGNORE 翻译为 PostgreSQL / MySQL 方言。"""
+    d = (dialect or "sqlite").lower()
+    if d == "sqlite":
+        return sql
+    out = sql
+    if d == "postgresql":
+        if re.match(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b", out, flags=re.IGNORECASE):
+            out = re.sub(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", out, count=1, flags=re.IGNORECASE)
+            if "ON CONFLICT" not in out.upper():
+                out = out.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+        out = out.replace("?", "%s")
+    elif d == "mysql":
+        out = re.sub(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT IGNORE INTO", out, count=1, flags=re.IGNORECASE)
+        out = out.replace("?", "%s")
+    return out
+
+
 class MetaConnProxy:
-    """外部 PostgreSQL/MySQL 元数据连接适配器（自动翻译 ? -> %s 占位符）。"""
+    """外部 PostgreSQL/MySQL 元数据连接适配器（支持 DDL/DML 真方言翻译与 PG RETURNING id）。"""
 
     def __init__(self, raw_conn, dialect: str):
         self._conn = raw_conn
         self.dialect = dialect
 
     def _translate_sql(self, sql: str) -> str:
-        if self.dialect in ("postgresql", "mysql"):
-            return sql.replace("?", "%s")
-        return sql
+        up = sql.lstrip().upper()
+        if up.startswith(("CREATE ", "ALTER ", "DROP ")):
+            return translate_ddl_for_dialect(sql, self.dialect)
+        return translate_dml_for_dialect(sql, self.dialect)
 
     def execute(self, sql: str, params=()):
         cur = self._conn.cursor()
-        cur.execute(self._translate_sql(sql), tuple(params) if params else ())
+        tsql = self._translate_sql(sql)
+        auto_returning = (
+            self.dialect == "postgresql"
+            and tsql.lstrip().upper().startswith("INSERT INTO ")
+            and "RETURNING" not in tsql.upper()
+            and "ON CONFLICT" not in tsql.upper()
+        )
+        if auto_returning:
+            try:
+                cur.execute(tsql.rstrip().rstrip(";") + " RETURNING id", tuple(params) if params else ())
+                row = cur.fetchone()
+                proxy_cur = _MetaCursorProxy(cur)
+                if row:
+                    proxy_cur.lastrowid = row[0]
+                return proxy_cur
+            except Exception:
+                self._conn.rollback()
+        cur.execute(tsql, tuple(params) if params else ())
         return _MetaCursorProxy(cur)
 
     def executescript(self, script: str):
@@ -133,7 +186,7 @@ class MetaConnProxy:
         for stmt in script.split(";"):
             s = stmt.strip()
             if s:
-                cur.execute(s)
+                cur.execute(self._translate_sql(s))
 
     def commit(self):
         self._conn.commit()
@@ -230,7 +283,17 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
 
 
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_ddl: str) -> None:
-    """幂等为老表补充新列，保证跨版本无缝平滑升级。"""
+    """幂等为老表补充新列（兼容 SQLite PRAGMA 与 PostgreSQL/MySQL information_schema）。"""
+    dialect = getattr(conn, "dialect", "sqlite")
+    if dialect in ("postgresql", "mysql"):
+        rows = conn.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
+            (table,),
+        ).fetchall()
+        cols = {str(r[0]).lower() for r in rows}
+        if column.lower() not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_ddl}")
+        return
     cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
     if column not in cols:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_ddl}")
@@ -538,6 +601,20 @@ def init_meta_db() -> None:
                 storage_path TEXT NOT NULL,
                 uploader TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS writeback_submissions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                report_id INTEGER NOT NULL DEFAULT 0,
+                table_name TEXT NOT NULL,
+                datasource_id INTEGER,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                submitter TEXT NOT NULL DEFAULT '',
+                reviewer TEXT NOT NULL DEFAULT '',
+                review_note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             );
             """
         )

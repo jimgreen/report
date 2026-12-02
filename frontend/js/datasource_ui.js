@@ -31,6 +31,10 @@ const FALLBACK_SOURCE_TYPES = [
   { type: "csv", label: "CSV", group: "local", default_port: 0, compat_modes: [], available: true, query_kind: "csv" },
   { type: "efile", label: "E 文件 (.e / .qs / .dt)", group: "local", default_port: 0, compat_modes: [], available: true, driver_note: "内置解析", query_kind: "efile" },
   { type: "excel", label: "Excel 文件 (.xlsx / .xls)", group: "local", default_port: 0, compat_modes: [], available: true, driver_note: "openpyxl", query_kind: "excel" },
+  { type: "tdengine", label: "TDengine 时序库", group: "timeseries", default_port: 6041, compat_modes: [], available: true, driver_note: "REST /rest/sql", query_kind: "timeseries" },
+  { type: "influxdb", label: "InfluxDB v2 时序库", group: "timeseries", default_port: 8086, compat_modes: [], available: true, driver_note: "Flux REST", query_kind: "timeseries" },
+  { type: "websocket", label: "WebSocket 实时流", group: "realtime", default_port: 80, compat_modes: [], available: true, driver_note: "WS 快照", query_kind: "realtime" },
+  { type: "mqtt", label: "MQTT 物联网主题", group: "realtime", default_port: 1883, compat_modes: [], available: true, driver_note: "paho-mqtt", query_kind: "realtime" },
 ];
 
 const QUERY_TEMPLATES = {
@@ -43,6 +47,10 @@ const QUERY_TEMPLATES = {
   csv: "name,value\nA,100\nB,200",
   efile: "SELECT s.name, s.region, b.active_mw, b.voltage_pu FROM Substation_Area s JOIN BusLoad b ON s.id = b.station_id",
   excel: "Sheet1",
+  tdengine: "SELECT ts, current, voltage FROM meters LIMIT 50",
+  influxdb: 'from(bucket:"energy") |> range(start: -1h) |> limit(n:50)',
+  websocket: "ws://127.0.0.1:9001/stream",
+  mqtt: "energy/station/+/telemetry",
 };
 
 export class DataCenterUI {
@@ -250,6 +258,8 @@ export class DataCenterUI {
       { key: "relational", label: t("dc.grpRelational") },
       { key: "nosql", label: t("dc.grpNosql") },
       { key: "local", label: t("dc.grpLocal") },
+      { key: "timeseries", label: "工业时序库" },
+      { key: "realtime", label: "实时数据流" },
     ];
     return groups
       .map((g) => {
@@ -321,6 +331,34 @@ export class DataCenterUI {
             <option value="1" ${cfg.useRestApi ? "selected" : ""}>REST v2</option>
           </select>
           <label>URI</label><input class="ctrl-input mono" id="srcUri" value="${esc(cfg.uri)}" placeholder="http://127.0.0.1:19530" />
+        </div>
+      `;
+    } else if (d.type === "tdengine") {
+      cfgFieldHtml = `
+        <div class="prop-grid" style="grid-template-columns:76px 1fr 52px 86px 76px 1fr;">
+          <label>Host</label><input class="ctrl-input mono" id="srcHost" value="${esc(cfg.host || "127.0.0.1")}" />
+          <label>Port</label><input type="number" class="ctrl-input mono" id="srcPort" value="${cfg.port || 6041}" />
+          <label>DB</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.database || "")}" />
+          <label>User</label><input class="ctrl-input mono" id="srcUser" value="${esc(cfg.user || "root")}" />
+          <label>Password</label><input type="password" class="ctrl-input mono" id="srcPass" value="${esc(cfg.password || "")}" />
+        </div>
+      `;
+    } else if (d.type === "influxdb") {
+      cfgFieldHtml = `
+        <div class="prop-grid" style="grid-template-columns:76px 1fr 64px 1fr;">
+          <label>URL</label><input class="ctrl-input mono" id="srcApiUrl" value="${esc(cfg.url || "http://127.0.0.1:8086")}" />
+          <label>Org</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.org || cfg.database || "")}" />
+          <label>Token</label><input type="password" class="ctrl-input mono" id="srcToken" value="${esc(cfg.token || "")}" />
+        </div>
+      `;
+    } else if (d.type === "websocket") {
+      cfgFieldHtml = `<div class="prop-grid" style="grid-template-columns:76px 1fr;"><label>WS URL</label><input class="ctrl-input mono" id="srcApiUrl" value="${esc(cfg.url || "ws://127.0.0.1:9001/stream")}" /></div>`;
+    } else if (d.type === "mqtt") {
+      cfgFieldHtml = `
+        <div class="prop-grid" style="grid-template-columns:76px 1fr 52px 86px 76px 1fr;">
+          <label>Host</label><input class="ctrl-input mono" id="srcHost" value="${esc(cfg.host || "127.0.0.1")}" />
+          <label>Port</label><input type="number" class="ctrl-input mono" id="srcPort" value="${cfg.port || 1883}" />
+          <label>Topic</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.topic || "energy/#")}" />
         </div>
       `;
     } else if (d.type === "api") {
@@ -447,6 +485,22 @@ export class DataCenterUI {
       const elVal = (id) => document.getElementById(id)?.value;
       if (d.type === "sqlite" || d.type === "duckdb") {
         cfg.path = elVal("srcSqlitePath") ?? cfg.path ?? "";
+      } else if (d.type === "tdengine") {
+        cfg.host = elVal("srcHost") ?? cfg.host ?? "127.0.0.1";
+        cfg.port = Number(elVal("srcPort") ?? cfg.port ?? 6041);
+        cfg.database = elVal("srcDb") ?? cfg.database ?? "";
+        cfg.user = elVal("srcUser") ?? cfg.user ?? "root";
+        cfg.password = elVal("srcPass") ?? cfg.password ?? "";
+      } else if (d.type === "influxdb") {
+        cfg.url = elVal("srcApiUrl") ?? cfg.url ?? "http://127.0.0.1:8086";
+        cfg.org = elVal("srcDb") ?? cfg.org ?? "";
+        cfg.token = elVal("srcToken") ?? cfg.token ?? "";
+      } else if (d.type === "websocket") {
+        cfg.url = elVal("srcApiUrl") ?? cfg.url ?? "";
+      } else if (d.type === "mqtt") {
+        cfg.host = elVal("srcHost") ?? cfg.host ?? "127.0.0.1";
+        cfg.port = Number(elVal("srcPort") ?? cfg.port ?? 1883);
+        cfg.topic = elVal("srcDb") ?? cfg.topic ?? "energy/#";
       } else if (d.type === "api") {
         cfg.url = elVal("srcApiUrl") ?? "";
         cfg.method = elVal("srcApiMethod") || "GET";

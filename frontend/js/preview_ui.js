@@ -5,7 +5,7 @@
  */
 
 import { api, showToast } from "./api.js";
-import { captureChartImagesFromDom, openPrintCalibrationModal } from "./enterprise_ui.js";
+import { captureChartImagesFromDom, getChinaRegions, openPrintCalibrationModal } from "./enterprise_ui.js";
 import { shouldUseVirtualTable, mountVirtualTable } from "./virtual_table.js";
 import { evaluateWidgetAlerts, exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
 import { t } from "./i18n.js";
@@ -1000,9 +1000,22 @@ export class PreviewUI {
               .map((o) => `<option value="${String(o.value).replace(/"/g, "&quot;")}" ${String(o.value) === curV ? "selected" : ""}>${String(o.label).replace(/</g, "&lt;")}</option>`)
               .join("");
             tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><select data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="${isNum ? "1" : "0"}"${reqAttr}>${optHtml}</select></td>`;
+          } else if (ed.inputType === "file" || ed.inputType === "image") {
+            const curUrl = String(cell.raw ?? "");
+            tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}">
+              <div style="display:flex;align-items:center;gap:4px;padding:0 4px;">
+                <input type="hidden" data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="0"${reqAttr} value="${curUrl.replace(/"/g, "&quot;")}" />
+                <input type="file" data-wb-file-inp="${ed.pkValue}:${ed.field}" style="display:none;" ${ed.inputType === "image" ? 'accept="image/*"' : ""} />
+                <button type="button" class="btn btn-xs" data-wb-file-btn="${ed.pkValue}:${ed.field}">上传</button>
+                <a data-wb-file-link="${ed.pkValue}:${ed.field}" href="${curUrl ? curUrl.replace(/"/g, "&quot;") : "#"}" target="_blank" style="font-size:11px;${curUrl ? "" : "display:none;"}">查看</a>
+              </div>
+            </td>`;
+          } else if (ed.inputType === "region_cascade") {
+            tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><input type="text" readonly data-wb-region="1" data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="0"${reqAttr} placeholder="选择省/市/区" style="cursor:pointer;" value="${String(cell.raw ?? "").replace(/"/g, "&quot;")}" /></td>`;
           } else {
             const inpType = ed.inputType === "date" ? "date" : "text";
-            tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><input type="${inpType}" class="${isNum ? "num mono" : ""}" data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="${isNum ? "1" : "0"}"${reqAttr}${minAttr}${maxAttr} value="${String(cell.raw ?? "").replace(/"/g, "&quot;")}" /></td>`;
+            const patAttr = ed.pattern ? ` data-wb-pattern="${String(ed.pattern).replace(/"/g, "&quot;")}"` : "";
+            tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><input type="${inpType}" class="${isNum ? "num mono" : ""}" data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="${isNum ? "1" : "0"}"${reqAttr}${minAttr}${maxAttr}${patAttr} value="${String(cell.raw ?? "").replace(/"/g, "&quot;")}" /></td>`;
           }
         } else if (st.diagonal) {
           const [topTxt, botTxt] = String(cell.display ?? "").split(/[\\/]/);
@@ -1101,17 +1114,114 @@ export class PreviewUI {
           .join("")}</div>`
       : "";
 
+    const canVirtual =
+      !this.forceFullTable
+      && !hasWriteback
+      && shouldUseVirtualTable(visibleRowIndices.length)
+      && !(sheet.merges || []).some((m) => Number(m.r2) > Number(m.r1));
+
+    const bodyTrList = trs ? trs.split("</tr>").filter((x) => x.trim()).map((x) => `${x}</tr>`) : [];
     box.innerHTML = `
       ${sheetSwitcher}
       <div class="print-paper ${multiColCls}">
         ${hdrHtml}${bgHtml}${wmHtml}
         <div class="rpt-grid-stage ${hasBackWidget ? "has-back-widget" : ""}" style="${pc.fitToWidth ? "max-width:100%;overflow-x:auto;" : ""}">
-          <table class="rendered-report sheet-table" style="${pc.fitToWidth ? "width:100%;table-layout:fixed;" : ""}"><colgroup>${colgroup}</colgroup>${theadTrs ? `<thead>${theadTrs}</thead>` : ""}<tbody>${trs}</tbody></table>
+          ${
+            canVirtual && bodyTrList.length >= 300
+              ? `<div id="rptVirtualHost"></div>`
+              : `<table class="rendered-report sheet-table" style="${pc.fitToWidth ? "width:100%;table-layout:fixed;" : ""}"><colgroup>${colgroup}</colgroup>${theadTrs ? `<thead>${theadTrs}</thead>` : ""}<tbody>${trs}</tbody></table>`
+          }
           ${floatChartsHtml}
         </div>
         ${chartsHtml}${ftrHtml}${pagerHtml}
       </div>
     `;
+    const vtHost = box.querySelector("#rptVirtualHost");
+    if (vtHost) {
+      mountVirtualTable(vtHost, {
+        totalRows: bodyTrList.length,
+        rowHeight: 28,
+        colgroupHtml: `<colgroup>${colgroup}</colgroup>`,
+        theadHtml: theadTrs ? `<thead>${theadTrs}</thead>` : "",
+        renderRowHtml: (idx) => bodyTrList[idx] || "",
+        onDisableVirtual: () => {
+          this.forceFullTable = true;
+          this.renderReportView();
+        },
+      });
+    }
+    // 绑定填报附件上传与省市区三级级联选择
+    box.querySelectorAll("[data-wb-file-btn]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.wbFileBtn;
+        box.querySelector(`[data-wb-file-inp="${key}"]`)?.click();
+      });
+    });
+    box.querySelectorAll("[data-wb-file-inp]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const file = inp.files?.[0];
+        if (!file) return;
+        const key = inp.dataset.wbFileInp;
+        const reader = new FileReader();
+        reader.onload = async () => {
+          try {
+            const up = await api.uploadAttachment({ filename: file.name, content_base64: String(reader.result || "") });
+            const [pk, fld] = key.split(":");
+            const hid = box.querySelector(`input[type="hidden"][data-wb-pk="${pk}"][data-wb-field="${fld}"]`);
+            if (hid) {
+              hid.value = up.url;
+              hid.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+            const lnk = box.querySelector(`[data-wb-file-link="${key}"]`);
+            if (lnk) {
+              lnk.href = up.url;
+              lnk.style.display = "";
+            }
+            showToast(`已上传：${file.name}`, "ok");
+          } catch (err) {
+            showToast(`上传失败：${err.message}`, "danger");
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+    });
+    box.querySelectorAll("[data-wb-region]").forEach((inp) => {
+      inp.addEventListener("click", async () => {
+        const tree = await getChinaRegions();
+        if (!tree.length) return;
+        const bHtml = `<div class="prop-grid" style="grid-template-columns:64px 1fr;">
+          <label>省/直辖市</label><select class="ctrl-select" id="regProv">${tree.map((p, i) => `<option value="${i}">${p.name}</option>`).join("")}</select>
+          <label>地级市</label><select class="ctrl-select" id="regCity"></select>
+          <label>区/县</label><select class="ctrl-select" id="regDist"></select>
+        </div>`;
+        this.ctx.openModal("选择省市区", bHtml, `<button class="btn" id="regCancel">取消</button><button class="btn btn-primary" id="regOk">确定</button>`);
+        const pSel = document.getElementById("regProv");
+        const cSel = document.getElementById("regCity");
+        const dSel = document.getElementById("regDist");
+        const syncDist = () => {
+          const prov = tree[Number(pSel.value)] || tree[0];
+          const city = (prov.children || [])[Number(cSel.value)] || (prov.children || [])[0];
+          dSel.innerHTML = (city?.children || []).map((d) => `<option value="${d.name}">${d.name}</option>`).join("");
+        };
+        const syncCity = () => {
+          const prov = tree[Number(pSel.value)] || tree[0];
+          cSel.innerHTML = (prov.children || []).map((c, i) => `<option value="${i}">${c.name}</option>`).join("");
+          syncDist();
+        };
+        pSel.addEventListener("change", syncCity);
+        cSel.addEventListener("change", syncDist);
+        syncCity();
+        document.getElementById("regCancel")?.addEventListener("click", () => this.ctx.closeModal());
+        document.getElementById("regOk")?.addEventListener("click", () => {
+          const prov = tree[Number(pSel.value)]?.name || "";
+          const city = tree[Number(pSel.value)]?.children?.[Number(cSel.value)]?.name || "";
+          const dist = dSel.value || "";
+          inp.value = [prov, city, dist].filter(Boolean).join("/");
+          inp.dispatchEvent(new Event("change", { bubbles: true }));
+          this.ctx.closeModal();
+        });
+      });
+    });
 
     document.getElementById("rptPageSizeSel")?.addEventListener("change", (e) => {
       this.reportPageSize = Number(e.target.value) || 0;
@@ -1345,10 +1455,11 @@ export class PreviewUI {
 
     const isResp = c.layoutMode === "responsive";
     const isGrid12 = c.layoutMode === "grid12";
+    const isGrid24 = c.layoutMode === "grid24";
     const isScifi = c.theme === "scifi";
     const palAttr = isScifi ? ` data-palette="${String(c.palette || "power").replace(/"/g, "")}"` : "";
-    const modeCls = [isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : ""].filter(Boolean).join(" ");
-    box.innerHTML = `<div class="bi-canvas ${modeCls}" id="previewBiCanvas"${palAttr} data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isResp || isGrid12 ? "" : `width:${c.width}px;height:${c.height}px;transform:scale(${scale});`}${bgCss};">${wmHtml}</div>`;
+    const modeCls = [isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : ""].filter(Boolean).join(" ");
+    box.innerHTML = `<div class="bi-canvas ${modeCls}" id="previewBiCanvas"${palAttr} data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isResp || isGrid12 || isGrid24 ? "" : `width:${c.width}px;height:${c.height}px;transform:scale(${scale});`}${bgCss};">${wmHtml}</div>`;
     const canvas = document.getElementById("previewBiCanvas");
 
     const linkHandler = async (srcWidget, val) => {

@@ -434,6 +434,7 @@ function openLoginModal() {
         <label>User</label><input class="ctrl-input mono" id="lgUser" value="admin" />
         <label>Pass</label><input type="password" class="ctrl-input" id="lgPass" value="admin123" />
       </div>
+      <div id="lgSsoArea" style="margin-top:10px;"></div>
     `,
     `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
      <button class="btn btn-primary" id="mdlLgOk">${t("act.login")}</button>`
@@ -448,6 +449,25 @@ function openLoginModal() {
       showToast(`${res.display_name || res.username} (${res.role})`, "ok");
     } catch (err) { showToast(err.message, "danger"); }
   });
+  api.listPublicSso().then((res) => {
+    const items = res?.items || [];
+    const box = document.getElementById("lgSsoArea");
+    if (!box || !items.length) return;
+    box.innerHTML = `<div style="border-top:1px solid var(--border-subtle);padding-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+      <span style="font-size:11.5px;color:var(--text-tertiary);">企业单点登录：</span>
+      ${items.map((p) => `<button type="button" class="btn btn-xs" data-sso-go="${p.id}">${String(p.name).replace(/</g, "&lt;")}</button>`).join("")}
+    </div>`;
+    box.querySelectorAll("[data-sso-go]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const auth = await api.getSsoAuthorize(Number(btn.dataset.ssoGo), `${window.location.origin}${window.location.pathname}`);
+          if (auth?.authorize_url) window.location.href = auth.authorize_url;
+        } catch (err) {
+          showToast(err.message, "danger");
+        }
+      });
+    });
+  }).catch(() => {});
 }
 
 function openCreateModal(kind) {

@@ -7800,6 +7800,40 @@ td.grid-cell.py-pick-hl {
   width: 100% !important;
   min-height: 180px;
 }
+.bi-canvas.bi-grid24 {
+  width: 100% !important;
+  height: auto !important;
+  transform: none !important;
+  display: grid !important;
+  grid-template-columns: repeat(24, minmax(0, 1fr)) !important;
+  gap: 10px !important;
+  padding: 12px !important;
+  box-sizing: border-box;
+}
+.bi-canvas.bi-grid24 .bi-widget {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  width: 100% !important;
+  grid-column: span var(--gcol, 12);
+  min-height: var(--gh, 220px);
+}
+@media (max-width: 1024px) {
+  .bi-canvas.bi-grid24 {
+    grid-template-columns: repeat(12, minmax(0, 1fr)) !important;
+  }
+  .bi-canvas.bi-grid24 .bi-widget {
+    grid-column: span min(var(--gcol, 12), 12) !important;
+  }
+}
+@media (max-width: 720px) {
+  .bi-canvas.bi-grid24 {
+    grid-template-columns: 1fr !important;
+  }
+  .bi-canvas.bi-grid24 .bi-widget {
+    grid-column: span 1 !important;
+  }
+}
 
 /* ================= 表单设计器：高可读性语义绑定芯片、暗色自动对比度与白纸画布 ================= */
 .rpt-view-switch {

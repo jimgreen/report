@@ -10,12 +10,13 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import re
 import uuid
 import zipfile
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from xml.sax.saxutils import escape as xml_escape
 
 from backend.services.document_export import _resolve_paper_mm, render_chart_png
@@ -76,6 +77,7 @@ def _build_ofd_zip(
     image_resources: list[tuple[int, str, bytes]],
     *,
     seal_box: dict[str, Any] | None = None,
+    signer_callback: Callable[[bytes], dict[str, Any]] | None = None,
 ) -> bytes:
     """将页面 XML 与图片资源打包为符合 GB/T 33190-2016 的标准 OFD ZIP 字节流。"""
     doc_id = uuid.uuid4().hex
@@ -154,9 +156,25 @@ def _build_ofd_zip(
             zf.writestr(f"Doc_0/Pages/Page_{idx}/Content.xml", pxml.encode("utf-8"))
         for _, fname, raw in image_resources:
             zf.writestr(f"Doc_0/Res/{fname}", raw)
-        if seal_box:
-            signer = xml_escape(str(seal_box.get("signer") or "待签章单位"))
-            reason = xml_escape(str(seal_box.get("reason") or "电子公文签章占位"))
+        if seal_box or signer_callback:
+            sb = seal_box or {}
+            signer = xml_escape(str(sb.get("signer") or "待签章单位"))
+            reason = xml_escape(str(sb.get("reason") or "电子公文签章"))
+            doc_digest = hashlib.sha256(document_xml.encode("utf-8")).hexdigest()
+            page_refs_xml = []
+            for p_i, p_xml in enumerate(pages_xml):
+                p_dig = hashlib.sha256(p_xml.encode("utf-8")).hexdigest()
+                page_refs_xml.append(
+                    f'      <ofd:Reference FileRef="/Doc_0/Pages/Page_{p_i}/Content.xml"><ofd:CheckValue>{p_dig}</ofd:CheckValue></ofd:Reference>'
+                )
+            sign_method = "SM2-Placeholder"
+            sig_value_b64 = ""
+            if signer_callback:
+                cb_res = signer_callback(document_xml.encode("utf-8")) or {}
+                sign_method = xml_escape(str(cb_res.get("method") or "SM2-with-SM3"))
+                sig_value_b64 = xml_escape(str(cb_res.get("signature_base64") or ""))
+                if cb_res.get("signer"):
+                    signer = xml_escape(str(cb_res["signer"]))
             signs_xml = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
                 f'<ofd:Signatures xmlns:ofd="{OFD_NS}">\n'
@@ -164,16 +182,22 @@ def _build_ofd_zip(
                 '  <ofd:Signature ID="1" Type="Seal" BaseLoc="Sign_0/Signature.xml"/>\n'
                 "</ofd:Signatures>\n"
             )
+            refs_joined = "\n".join(page_refs_xml)
             sign_detail = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
                 f'<ofd:Signature xmlns:ofd="{OFD_NS}">\n'
                 "  <ofd:SignedInfo>\n"
                 f'    <ofd:Provider ProviderName="{signer}" Version="1.0" Company="Report"/>\n'
-                f"    <ofd:SignatureMethod>SM2-Placeholder</ofd:SignatureMethod>\n"
+                f"    <ofd:SignatureMethod>{sign_method}</ofd:SignatureMethod>\n"
                 f"    <ofd:SignatureDateTime>{now_str}</ofd:SignatureDateTime>\n"
-                f"    <ofd:References CheckMethod=\"SM3\"><ofd:Reference FileRef=\"/Doc_0/Document.xml\"><ofd:CheckValue>PLACEHOLDER:{reason}</ofd:CheckValue></ofd:Reference></ofd:References>\n"
+                '    <ofd:References CheckMethod="SHA-256">\n'
+                f'      <ofd:Reference FileRef="/Doc_0/Document.xml"><ofd:CheckValue>{doc_digest}</ofd:CheckValue></ofd:Reference>\n'
+                f"{refs_joined}\n"
+                "    </ofd:References>\n"
+                f"    <ofd:Reason>{reason}</ofd:Reason>\n"
                 "  </ofd:SignedInfo>\n"
-                "</ofd:Signature>\n"
+                + (f"  <ofd:SignedValue>{sig_value_b64}</ofd:SignedValue>\n" if sig_value_b64 else "")
+                + "</ofd:Signature>\n"
             )
             zf.writestr("Doc_0/Signs/Signatures.xml", signs_xml.encode("utf-8"))
             zf.writestr("Doc_0/Signs/Sign_0/Signature.xml", sign_detail.encode("utf-8"))
@@ -232,43 +256,66 @@ class _OfdPageBuilder:
             self.y += line_h
         self.y += 1.2
 
-    def add_table(self, headers: list[str], rows: list[list[str]], max_rows: int = 120) -> None:
-        if not headers and not rows:
+    def add_table(
+        self,
+        headers: list[str],
+        rows: list[list[str]],
+        max_rows: int = 120,
+        merges: list[dict[str, Any]] | None = None,
+    ) -> None:
+        all_rows: list[tuple[list[str], bool]] = []
+        if headers:
+            all_rows.append((headers, True))
+        for r in rows[:max_rows]:
+            all_rows.append(([str(c) for c in r], False))
+        if not all_rows:
             return
-        ncols = max(len(headers), max((len(r) for r in rows), default=1))
+        ncols = max((len(r) for r, _ in all_rows), default=1)
         col_w = self.content_w / max(1, ncols)
         row_h = 6.5
 
-        def _draw_row(vals: list[str], is_hdr: bool = False) -> None:
+        span_map: dict[tuple[int, int], tuple[int, int]] = {}
+        covered: set[tuple[int, int]] = set()
+        for m in (merges or []):
+            r1, c1, r2, c2 = int(m.get("r1", 0)), int(m.get("c1", 0)), int(m.get("r2", 0)), int(m.get("c2", 0))
+            if r2 < r1 or c2 < c1:
+                continue
+            span_map[(r1, c1)] = (r2 - r1 + 1, c2 - c1 + 1)
+            for rr in range(r1, r2 + 1):
+                for cc in range(c1, c2 + 1):
+                    if (rr, cc) != (r1, c1):
+                        covered.add((rr, cc))
+
+        for ri, (vals, is_hdr) in enumerate(all_rows):
             self._ensure_space(row_h)
             for ci in range(ncols):
+                if (ri, ci) in covered:
+                    continue
+                rs, cs = span_map.get((ri, ci), (1, 1))
+                cell_w = col_w * cs
+                cell_h = row_h * rs
                 txt = _strip_html(vals[ci]) if ci < len(vals) else ""
-                if len(txt) > 22:
-                    txt = txt[:21] + "…"
+                if len(txt) > 22 * cs:
+                    txt = txt[: 21 * cs] + "…"
                 oid_box = self._next_id()
                 x = self.mx + ci * col_w
-                # 单元格边框
                 self.pages_objs[-1].append(
-                    f'      <ofd:PathObject ID="{oid_box}" Boundary="{x:.2f} {self.y:.2f} {col_w:.2f} {row_h:.2f}" LineWidth="0.2" Stroke="true" Fill="{"true" if is_hdr else "false"}">\n'
+                    f'      <ofd:PathObject ID="{oid_box}" Boundary="{x:.2f} {self.y:.2f} {cell_w:.2f} {cell_h:.2f}" LineWidth="0.2" Stroke="true" Fill="{"true" if is_hdr else "false"}">\n'
                     '        <ofd:StrokeColor Value="190 200 212"/>\n'
                     + ('        <ofd:FillColor Value="238 244 252"/>\n' if is_hdr else "")
-                    + f'        <ofd:AbbreviatedData>M 0 0 L {col_w:.2f} 0 L {col_w:.2f} {row_h:.2f} L 0 {row_h:.2f} C</ofd:AbbreviatedData>\n'
+                    + f'        <ofd:AbbreviatedData>M 0 0 L {cell_w:.2f} 0 L {cell_w:.2f} {cell_h:.2f} L 0 {cell_h:.2f} C</ofd:AbbreviatedData>\n'
                     "      </ofd:PathObject>"
                 )
                 if txt:
                     oid_t = self._next_id()
+                    ty = self.y + max(1.2, (cell_h - 3.5) / 2.0)
                     self.pages_objs[-1].append(
-                        f'      <ofd:TextObject ID="{oid_t}" Boundary="{x + 1.2:.2f} {self.y + 1.2:.2f} {max(2.0, col_w - 2.4):.2f} {row_h - 1.5:.2f}" Font="{2 if is_hdr else 1}" Size="2.80">\n'
+                        f'      <ofd:TextObject ID="{oid_t}" Boundary="{x + 1.2:.2f} {ty:.2f} {max(2.0, cell_w - 2.4):.2f} {max(3.5, cell_h - 1.5):.2f}" Font="{2 if is_hdr else 1}" Size="2.80">\n'
                         '        <ofd:FillColor Value="24 34 48"/>\n'
                         f'        <ofd:TextCode X="0" Y="3.00">{xml_escape(txt)}</ofd:TextCode>\n'
                         "      </ofd:TextObject>"
                     )
             self.y += row_h
-
-        if headers:
-            _draw_row(headers, is_hdr=True)
-        for r in rows[:max_rows]:
-            _draw_row([str(c) for c in r], is_hdr=False)
         self.y += 2.5
 
     def add_image(self, png_bytes: bytes, caption: str = "", height_mm: float = 58.0) -> None:
@@ -289,10 +336,29 @@ class _OfdPageBuilder:
         if caption:
             self.add_text(caption, size_mm=2.9, color="90 104 122")
 
-    def build_pages_xml(self) -> list[str]:
+    def build_pages_xml(self, header_text: str = "", footer_text: str = "") -> list[str]:
         out: list[str] = []
+        total_p = len(self.pages_objs)
         for idx, objs in enumerate(self.pages_objs):
-            body = "\n".join(objs)
+            extra: list[str] = []
+            if header_text:
+                hid = self._next_id()
+                extra.append(
+                    f'      <ofd:TextObject ID="{hid}" Boundary="{self.mx:.2f} 6.00 {self.content_w:.2f} 5.00" Font="1" Size="2.60">\n'
+                    '        <ofd:FillColor Value="110 124 142"/>\n'
+                    f'        <ofd:TextCode X="0" Y="2.80">{xml_escape(_strip_html(header_text))}</ofd:TextCode>\n'
+                    "      </ofd:TextObject>"
+                )
+            page_lbl = f"第 {idx + 1} 页 / 共 {total_p} 页"
+            ftr_full = f"{_strip_html(footer_text)}   {page_lbl}".strip() if footer_text else page_lbl
+            fid = self._next_id()
+            extra.append(
+                f'      <ofd:TextObject ID="{fid}" Boundary="{self.mx:.2f} {self.h - 10.0:.2f} {self.content_w:.2f} 5.00" Font="1" Size="2.60">\n'
+                '        <ofd:FillColor Value="110 124 142"/>\n'
+                f'        <ofd:TextCode X="0" Y="2.80">{xml_escape(ftr_full)}</ofd:TextCode>\n'
+                "      </ofd:TextObject>"
+            )
+            body = "\n".join(objs + extra)
             pxml = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
                 f'<ofd:Page xmlns:ofd="{OFD_NS}">\n'
@@ -316,6 +382,7 @@ def export_document_to_ofd(
     title: str = "Report",
     chart_images: dict[str, str] | None = None,
     seal_box: dict[str, Any] | None = None,
+    signer_callback: Callable[[bytes], dict[str, Any]] | None = None,
 ) -> bytes:
     """将动态文档导出为国家标准 OFD（GB/T 33190-2016）版式文件字节流。"""
     page_cfg = rendered.get("page") or doc_config.get("page") or {}
@@ -371,13 +438,16 @@ def export_document_to_ofd(
         elif bt == "signature":
             pb.add_text(f"签字栏：{b.get('leftLabel', '制表人')} ________    {b.get('rightLabel', '审核人')} ________", size_mm=3.3)
 
+    hdr_txt = str(page_cfg.get("headerText") or title or "")
+    ftr_txt = str(page_cfg.get("footerText") or "")
     return _build_ofd_zip(
         title=title or rendered.get("title") or "Report",
         paper_w_mm=pw,
         paper_h_mm=ph,
-        pages_xml=pb.build_pages_xml(),
+        pages_xml=pb.build_pages_xml(header_text=hdr_txt, footer_text=ftr_txt),
         image_resources=pb.images,
         seal_box=seal_box,
+        signer_callback=signer_callback,
     )
 
 
@@ -386,6 +456,7 @@ def export_report_to_ofd(
     title: str = "Report",
     chart_images: dict[str, str] | None = None,
     seal_box: dict[str, Any] | None = None,
+    signer_callback: Callable[[bytes], dict[str, Any]] | None = None,
 ) -> bytes:
     """将统计表单渲染结果导出为国家标准 OFD 版式文件字节流。"""
     sheets = rendered.get("sheets") or []
@@ -419,18 +490,20 @@ def export_report_to_ofd(
             if non_empty:
                 grid_rows.append(row_vals)
         if grid_rows:
-            pb.add_table(grid_rows[0], grid_rows[1:])
+            pb.add_table(grid_rows[0], grid_rows[1:], merges=sheet.get("merges") or [])
 
     for cid, data_url in (chart_images or {}).items():
         raw = _decode_data_url_png(data_url)
         if raw:
             pb.add_image(raw, caption=f"图表 {cid}", height_mm=54.0)
 
+    pc = rendered.get("printConfig") or {}
     return _build_ofd_zip(
         title=title or "Report",
         paper_w_mm=pw,
         paper_h_mm=ph,
-        pages_xml=pb.build_pages_xml(),
+        pages_xml=pb.build_pages_xml(header_text=str(pc.get("headerText") or title or ""), footer_text=str(pc.get("footerText") or "")),
         image_resources=pb.images,
         seal_box=seal_box,
+        signer_callback=signer_callback,
     )

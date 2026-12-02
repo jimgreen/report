@@ -1633,6 +1633,102 @@ def test_datasource_connection(ds_type: str, config: dict[str, Any]) -> dict[str
     return {"ok": False, "message": f"不支持的数据源类型: {ds_type}"}
 
 
+def _execute_tdengine_query(source_cfg: dict[str, Any], query_text: str, limit: int) -> tuple[list[str], list[dict[str, Any]]]:
+    """执行 TDengine REST API (/rest/sql) 查询，支持离线 mockRows 测试回退。"""
+    if isinstance(source_cfg.get("mockRows"), list):
+        fields, rows = _normalize_records(source_cfg["mockRows"])
+        return fields, rows[:limit]
+    sql = (query_text or "").strip()
+    if not sql:
+        raise ValueError("TDengine 查询语句不能为空")
+    validate_readonly_sql(sql)
+    host = (source_cfg.get("host") or "127.0.0.1").strip()
+    port = int(source_cfg.get("port") or 6041)
+    db_name = (source_cfg.get("database") or "").strip()
+    url = f"http://{host}:{port}/rest/sql/{db_name}" if db_name else f"http://{host}:{port}/rest/sql"
+    validate_api_url_ssrf(url)
+    auth = (str(source_cfg.get("user") or "root"), str(source_cfg.get("password") or "taosdata"))
+    with httpx.Client(timeout=10.0) as client:
+        resp = client.post(url, content=sql, auth=auth)
+        resp.raise_for_status()
+        payload = resp.json()
+    cols = [c[0] for c in (payload.get("column_meta") or []) if isinstance(c, list) and c]
+    raw_rows = payload.get("data") or []
+    rows = [dict(zip(cols, r)) for r in raw_rows[:limit]]
+    return cols, rows
+
+
+def _execute_influxdb_query(source_cfg: dict[str, Any], query_text: str, limit: int) -> tuple[list[str], list[dict[str, Any]]]:
+    """执行 InfluxDB v2 Flux REST 查询（/api/v2/query），支持离线 mockRows 回退。"""
+    if isinstance(source_cfg.get("mockRows"), list):
+        fields, rows = _normalize_records(source_cfg["mockRows"])
+        return fields, rows[:limit]
+    flux = (query_text or "").strip()
+    if not flux:
+        raise ValueError("InfluxDB Flux 查询不能为空")
+    base = (source_cfg.get("url") or f"http://{source_cfg.get('host', '127.0.0.1')}:{int(source_cfg.get('port') or 8086)}").rstrip("/")
+    validate_api_url_ssrf(base)
+    org = str(source_cfg.get("org") or source_cfg.get("database") or "")
+    headers = {"Accept": "application/csv", "Content-Type": "application/vnd.flux"}
+    if source_cfg.get("token"):
+        headers["Authorization"] = f"Token {source_cfg['token']}"
+    with httpx.Client(timeout=10.0) as client:
+        resp = client.post(f"{base}/api/v2/query", params={"org": org}, content=flux, headers=headers)
+        resp.raise_for_status()
+        text = resp.text
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    if not lines:
+        return [], []
+    reader = csv.DictReader(io.StringIO("\n".join(lines)))
+    rows = [dict(r) for _, r in zip(range(limit), reader)]
+    fields = [f for f in (reader.fieldnames or []) if f]
+    return fields, rows
+
+
+def _execute_websocket_query(source_cfg: dict[str, Any], query_text: str, limit: int) -> tuple[list[str], list[dict[str, Any]]]:
+    """读取 WebSocket 实时流最新快照（支持 lastPayload / mockRows 或单帧采集）。"""
+    snap = source_cfg.get("mockRows") or source_cfg.get("lastPayload")
+    if snap is not None:
+        if isinstance(snap, str):
+            snap = json.loads(snap)
+        fields, rows = _normalize_records(snap)
+        return fields, rows[:limit]
+    url = (query_text or source_cfg.get("url") or "").strip()
+    if not url.startswith(("ws://", "wss://")):
+        raise ValueError("WebSocket 地址必须以 ws:// 或 wss:// 开头")
+    try:
+        import websockets.sync.client as ws_sync  # type: ignore
+        with ws_sync.connect(url, open_timeout=4, close_timeout=2) as ws:
+            msg = ws.recv(timeout=4)
+        parsed = json.loads(msg) if isinstance(msg, (str, bytes)) else msg
+        fields, rows = _normalize_records(parsed)
+        return fields, rows[:limit]
+    except Exception as exc:
+        raise ValueError(f"WebSocket 实时流采样失败: {exc}") from exc
+
+
+def _execute_mqtt_query(source_cfg: dict[str, Any], query_text: str, limit: int) -> tuple[list[str], list[dict[str, Any]]]:
+    """读取 MQTT 物联网主题快照（支持 lastPayload / mockRows 或 paho-mqtt 单消息订阅）。"""
+    snap = source_cfg.get("mockRows") or source_cfg.get("lastPayload")
+    if snap is not None:
+        if isinstance(snap, str):
+            snap = json.loads(snap)
+        fields, rows = _normalize_records(snap)
+        return fields, rows[:limit]
+    host = (source_cfg.get("host") or "").strip()
+    topic = (query_text or source_cfg.get("topic") or "#").strip()
+    if not host:
+        raise ValueError("MQTT Broker 主机地址不能为空")
+    try:
+        import paho.mqtt.subscribe as mqtt_sub  # type: ignore
+        msg = mqtt_sub.simple(topic, hostname=host, port=int(source_cfg.get("port") or 1883))
+        parsed = json.loads(msg.payload.decode("utf-8"))
+        fields, rows = _normalize_records(parsed)
+        return fields, rows[:limit]
+    except Exception as exc:
+        raise ValueError(f"MQTT 主题采样失败: {exc}") from exc
+
+
 def inspect_datasource_schema(ds_id: int) -> dict[str, Any]:
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM datasources WHERE id = ?", (ds_id,)).fetchone()
@@ -1998,9 +2094,9 @@ def execute_dataset_by_record(
     known_fields: set[str] = {str(f) for f in json.loads(dataset_row.get("fields_json") or "[]") if f}
 
     def _compute() -> dict[str, Any]:
-        # 当数据集指向 NoSQL / 向量 / 文件型多表数据源时，自动路由到对应引擎
+        # 当数据集指向 NoSQL / 向量 / 文件 / 工业时序与实时流数据源时，自动路由到对应引擎
         effective_kind = ds_type
-        if ds_type == "sql" and src_type in ("mongodb", "redis", "milvus"):
+        if ds_type == "sql" and src_type in ("mongodb", "redis", "milvus", "tdengine", "influxdb", "websocket", "mqtt"):
             effective_kind = src_type
         elif ds_type == "sql" and src_type in ("efile", "excel"):
             # 若 query_text 为 SELECT/WITH 语句，则对 E 文件 / Excel 多表执行内存 SQL 联查；否则按表名直读
@@ -2008,6 +2104,27 @@ def execute_dataset_by_record(
 
         auto_filters = _extract_auto_filters(runtime_params, query_text, known_fields)
         truncated = False
+
+        if effective_kind == "tdengine":
+            fields, rows = _execute_tdengine_query(source_cfg, query_text, limit)
+            rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": len(rows) >= limit}
+        if effective_kind == "influxdb":
+            fields, rows = _execute_influxdb_query(source_cfg, query_text, limit)
+            rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": len(rows) >= limit}
+        if effective_kind == "websocket":
+            fields, rows = _execute_websocket_query(source_cfg, query_text, limit)
+            rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": len(rows) >= limit}
+        if effective_kind == "mqtt":
+            fields, rows = _execute_mqtt_query(source_cfg, query_text, limit)
+            rows = _apply_auto_filters_rows(fields, rows, auto_filters)
+            fields, rows = _apply_computed_columns(fields, rows, computed_cols)
+            return {"fields": fields, "rows": rows, "total": len(rows), "truncated": len(rows) >= limit}
 
         if effective_kind == "mongodb":
             fields, rows = _execute_mongodb_query(source_cfg, query_text, param_defs, runtime_params, limit)

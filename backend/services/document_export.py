@@ -2800,6 +2800,81 @@ def _wrap_text(text: str, max_units: float, mono: bool = False, bold: bool = Fal
     return lines
 
 
+def _decode_png_to_rgb_flate(png_bytes: bytes) -> tuple[int, int, bytes] | None:
+    """零依赖纯 Python 解析 8-bit RGB/RGBA PNG，去滤波并在白底合成 RGB 后返回 FlateDecode 字节流。"""
+    import struct as _st
+
+    if len(png_bytes) < 33 or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    w = h = bit_depth = color_type = 0
+    idat_parts: list[bytes] = []
+    while pos + 8 <= len(png_bytes):
+        clen, ctype = _st.unpack(">I4s", png_bytes[pos : pos + 8])
+        pos += 8
+        cdata = png_bytes[pos : pos + clen]
+        pos += clen + 4
+        if ctype == b"IHDR" and len(cdata) >= 13:
+            w, h, bit_depth, color_type = _st.unpack(">IIBB", cdata[:10])
+        elif ctype == b"IDAT":
+            idat_parts.append(cdata)
+        elif ctype == b"IEND":
+            break
+    if w <= 0 or h <= 0 or bit_depth != 8 or color_type not in (2, 6):
+        return None
+    bpp = 3 if color_type == 2 else 4
+    stride = w * bpp
+    raw = zlib.decompress(b"".join(idat_parts))
+    if len(raw) < h * (stride + 1):
+        return None
+    rgb_out = bytearray(w * h * 3)
+    prev = bytearray(stride)
+    idx = 0
+    out_pos = 0
+    for _ in range(h):
+        ftype = raw[idx]
+        idx += 1
+        cur = bytearray(raw[idx : idx + stride])
+        idx += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                cur[i] = (cur[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = cur[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                cur[i] = (cur[i] + pr) & 0xFF
+        prev = cur
+        if bpp == 3:
+            rgb_out[out_pos : out_pos + stride] = cur
+            out_pos += stride
+        else:
+            for px in range(0, stride, 4):
+                r_v, g_v, b_v, a_v = cur[px], cur[px + 1], cur[px + 2], cur[px + 3]
+                if a_v == 255:
+                    rgb_out[out_pos] = r_v
+                    rgb_out[out_pos + 1] = g_v
+                    rgb_out[out_pos + 2] = b_v
+                else:
+                    inv = 255 - a_v
+                    rgb_out[out_pos] = (r_v * a_v + 255 * inv) // 255
+                    rgb_out[out_pos + 1] = (g_v * a_v + 255 * inv) // 255
+                    rgb_out[out_pos + 2] = (b_v * a_v + 255 * inv) // 255
+                out_pos += 3
+    return w, h, zlib.compress(bytes(rgb_out), level=6)
+
+
 def export_document_to_pdf(
     rendered: dict[str, Any],
     title: str = "Report",
@@ -3200,30 +3275,40 @@ def export_document_to_pdf(
                         y -= row_h
                     y -= 9
         elif bt == "chart":
-            img_url = str((blk.get("style") or {}).get("url") or "")
-            if (blk.get("chartType") or "").lower() == "image" and img_url.startswith("data:image/jpeg;base64,"):
+            img_url = str(blk.get("imageDataUrl") or (blk.get("style") or {}).get("url") or "")
+            is_jpeg = img_url.startswith("data:image/jpeg;base64,") or img_url.startswith("data:image/jpg;base64,")
+            is_png = img_url.startswith("data:image/png;base64,")
+            if ((blk.get("chartType") or "").lower() == "image" or blk.get("imageDataUrl")) and (is_jpeg or is_png):
                 import base64 as _b64
                 import struct as _st
                 try:
-                    jpg_bytes = _b64.b64decode(img_url.split(",", 1)[1])
-                    # 纯 Python 解析 JPEG SOF0/SOF2 宽高（零外部依赖）
+                    raw_img_bytes = _b64.b64decode(img_url.split(",", 1)[1])
+                    pdf_filter = "/DCTDecode"
+                    stream_bytes = raw_img_bytes
                     jw, jh = 1100, 688
-                    pos = 2
-                    nlen = len(jpg_bytes)
-                    while pos + 9 < nlen:
-                        if jpg_bytes[pos] != 0xFF:
-                            break
-                        marker = jpg_bytes[pos + 1]
-                        pos += 2
-                        if marker in (0xC0, 0xC1, 0xC2):
-                            jh, jw = _st.unpack(">HH", jpg_bytes[pos + 3 : pos + 7])
-                            break
-                        if pos + 2 > nlen:
-                            break
-                        seg_len = _st.unpack(">H", jpg_bytes[pos : pos + 2])[0]
-                        if seg_len < 2:
-                            break
-                        pos += seg_len
+                    if is_png:
+                        dec = _decode_png_to_rgb_flate(raw_img_bytes)
+                        if not dec:
+                            raise ValueError("unsupported png")
+                        jw, jh, stream_bytes = dec
+                        pdf_filter = "/FlateDecode"
+                    else:
+                        pos = 2
+                        nlen = len(raw_img_bytes)
+                        while pos + 9 < nlen:
+                            if raw_img_bytes[pos] != 0xFF:
+                                break
+                            marker = raw_img_bytes[pos + 1]
+                            pos += 2
+                            if marker in (0xC0, 0xC1, 0xC2):
+                                jh, jw = _st.unpack(">HH", raw_img_bytes[pos + 3 : pos + 7])
+                                break
+                            if pos + 2 > nlen:
+                                break
+                            seg_len = _st.unpack(">H", raw_img_bytes[pos : pos + 2])[0]
+                            if seg_len < 2:
+                                break
+                            pos += seg_len
                     ratio = float((blk.get("style") or {}).get("maxWidthRatio") or 0.92)
                     ratio = max(0.35, min(1.0, ratio))
                     max_img_h = float((blk.get("style") or {}).get("maxHeightPt") or 270.0)
@@ -3234,7 +3319,7 @@ def export_document_to_pdf(
                     need_h = draw_h + (20.0 if cap_txt else 8.0)
                     _ensure_space(need_h + 6.0)
                     img_name = f"Im{len(pdf_images) + 1}"
-                    pdf_images.append((img_name, jw, jh, jpg_bytes))
+                    pdf_images.append((img_name, jw, jh, stream_bytes, pdf_filter))
                     ix = margin + max(0.0, (content_w - draw_w) / 2.0)
                     iy = y - draw_h
                     cur_cmds.append(f"q {draw_w:.2f} 0 0 {draw_h:.2f} {ix:.2f} {iy:.2f} cm /{img_name} Do Q")
@@ -3476,10 +3561,12 @@ def export_document_to_pdf(
     f4_id = _add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>")
 
     img_xobj_refs: list[str] = []
-    for img_name, jw, jh, jpg_bytes in pdf_images:
+    for item in pdf_images:
+        img_name, jw, jh, img_stream = item[0], item[1], item[2], item[3]
+        pdf_flt = item[4] if len(item) > 4 else "/DCTDecode"
         img_obj_id = _add_obj(
-            f"<< /Type /XObject /Subtype /Image /Width {jw} /Height {jh} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {len(jpg_bytes)} >>\nstream\n".encode("ascii")
-            + jpg_bytes
+            f"<< /Type /XObject /Subtype /Image /Width {jw} /Height {jh} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter {pdf_flt} /Length {len(img_stream)} >>\nstream\n".encode("ascii")
+            + img_stream
             + b"\nendstream"
         )
         img_xobj_refs.append(f"/{img_name} {img_obj_id} 0 R")
