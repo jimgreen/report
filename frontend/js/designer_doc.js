@@ -1967,7 +1967,7 @@ export class DocDesigner {
       else delete nextCell.html;
       g.cells[k] = nextCell;
       if (sr === 0) {
-        blk.columns = Array.from({ length: g.cols || 1 }, (_, ci) => g.cells[`0,${ci}`]?.display || `列${ci + 1}`);
+        blk.columns = Array.from({ length: g.cols || 1 }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
       }
     };
 
@@ -2560,7 +2560,7 @@ export class DocDesigner {
         item("distRows", "⇕ 平均分布各行"),
         item("splitTable", "✂ 在此行拆分表格", "", sel.r1 <= 0 || sel.r1 >= g.rows),
         item("toggleHeaderRow", "首行标题底纹开关"),
-        item("toggleRepeatHeader", g.repeatHeader !== false ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
+        item("toggleRepeatHeader", g.repeatHeader === true ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
         sep,
         item("cutCells", `剪切 (${scopeLbl})`, "Ctrl+X"),
         item("copyCells", `复制 (${scopeLbl})`, "Ctrl+C"),
@@ -2590,7 +2590,7 @@ export class DocDesigner {
           item("autoFit", "根据窗口自动调整"),
           sep,
           item("toggleHeaderRow", "首行标题底纹开关"),
-          item("toggleRepeatHeader", g.repeatHeader !== false ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
+          item("toggleRepeatHeader", g.repeatHeader === true ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
         ].join("")),
         sep,
         item("moveTblUp", "↑ 上移表格"),
@@ -3046,7 +3046,7 @@ export class DocDesigner {
           });
         });
       }
-      blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || `列${ci + 1}`);
+      blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
       blk.maxRows = g.rows;
       this.renderStage();
       return;
@@ -3090,9 +3090,9 @@ export class DocDesigner {
       for (let dc = 0; dc < count; dc++) {
         for (let r = 0; r < g.rows; r++) {
           nc[`${r},${atC + dc}`] = {
-            display: r === 0 ? `列${atC + dc + 1}` : "",
-            value: r === 0 ? `列${atC + dc + 1}` : "",
-            style: r === 0 ? { bold: true, bg: "#EFF6FF", border: true } : { border: true },
+            display: "",
+            value: "",
+            style: { border: true },
           };
         }
       }
@@ -3227,7 +3227,7 @@ export class DocDesigner {
         type: "table",
         title: "",
         datasetCode: "",
-        columns: Array.from({ length: botGrid.cols }, (_, ci) => botGrid.cells[`0,${ci}`]?.display || `列${ci + 1}`),
+        columns: Array.from({ length: botGrid.cols }, (_, ci) => botGrid.cells[`0,${ci}`]?.display || ""),
         staticGrid: botGrid,
         maxRows: botGrid.rows,
       };
@@ -3348,7 +3348,7 @@ export class DocDesigner {
     } else if (act === "distRows" || act === "autoFit") {
       delete g.colWidths;
     } else if (act === "toggleRepeatHeader") {
-      g.repeatHeader = g.repeatHeader === false ? true : false;
+      g.repeatHeader = g.repeatHeader === true ? false : true;
       showToast(g.repeatHeader ? "已开启跨页重复表头（打印与 Word 导出同步生效）" : "已关闭跨页重复表头", "ok");
     } else if (act === "toggleHeaderRow") {
       const hasHdr = Boolean(g.cells["0,0"]?.style?.bg);
@@ -3388,7 +3388,7 @@ export class DocDesigner {
     }
 
     this._recalcStaticTableFormulas(blk);
-    blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || `列${ci + 1}`);
+    blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
     blk.maxRows = g.rows;
     this.renderStage();
   }
@@ -4274,7 +4274,7 @@ export class DocDesigner {
         }
         const rhPx = g.rowHeights && g.rowHeights[String(r)] ? ` style="height:${Number(g.rowHeights[String(r)])}px;"` : "";
         const rowHtml = `<tr data-stbl-row="${r}"${rhPx}>${tds}</tr>`;
-        if (r === 0 && g.repeatHeader !== false && g.rows > 1) {
+        if (r === 0 && g.repeatHeader === true && g.rows > 1) {
           theadTr = rowHtml;
         } else {
           trs += rowHtml;
@@ -5047,7 +5047,7 @@ export class DocDesigner {
         const grid = parseHtmlTableToGrid(node, classRules);
         if (grid) {
           const cols = [];
-          for (let c = 0; c < grid.cols; c++) cols.push((grid.cells[`0,${c}`] || {}).display || `列${c + 1}`);
+          for (let c = 0; c < grid.cols; c++) cols.push((grid.cells[`0,${c}`] || {}).display || "");
           blocks.push({ type: "table", title: "", datasetCode: "", columns: cols, staticGrid: grid, maxRows: grid.rows });
         }
         return;
@@ -5319,7 +5319,7 @@ export class DocDesigner {
             ...(cell.comment ? { comment: cell.comment } : {}),
             ...(cell.richHtml ? { html: cell.richHtml } : {}),
           };
-          if (r === 0) cols.push(val || `列${c + 1}`);
+          if (r === 0) cols.push(val || "");
         }
       }
       const normMerges = (rptClip.merges || []).map((m) => ({
@@ -5392,8 +5392,8 @@ export class DocDesigner {
         tsvRows.forEach((row, rIdx) => {
           for (let cIdx = 0; cIdx < maxCols; cIdx++) {
             const v = String(row[cIdx] ?? "");
-            gCells[`${rIdx},${cIdx}`] = { display: v, value: v, style: rIdx === 0 ? { bold: true, bg: "#EFF6FF", border: true } : { border: true } };
-            if (rIdx === 0) cols.push(v || `列${cIdx + 1}`);
+            gCells[`${rIdx},${cIdx}`] = { display: v, value: v, style: { border: true } };
+            if (rIdx === 0) cols.push(v || "");
           }
         });
         this._insertBlocksAtSelection([{
@@ -7067,7 +7067,7 @@ export class DocDesigner {
       if (!blk?.staticGrid) return;
       blk.columns = Array.from(
         { length: blk.staticGrid.cols || 1 },
-        (_, ci) => blk.staticGrid.cells[`0,${ci}`]?.display || `列${ci + 1}`
+        (_, ci) => blk.staticGrid.cells[`0,${ci}`]?.display || ""
       );
     });
 
@@ -7394,9 +7394,8 @@ export class DocDesigner {
       const cols = [];
       for (let r = 0; r < rCnt; r++) {
         for (let c = 0; c < cCnt; c++) {
-          const v = r === 0 ? `列${c + 1}` : "";
-          gCells[`${r},${c}`] = { display: v, value: v, style: r === 0 ? { bold: true, bg: "#EFF6FF", align: "center", border: true } : { border: true } };
-          if (r === 0) cols.push(v);
+          gCells[`${r},${c}`] = { display: "", value: "", style: { border: true } };
+          if (r === 0) cols.push("");
         }
       }
       blk = {
@@ -7405,7 +7404,7 @@ export class DocDesigner {
         title: "",
         datasetCode: "",
         columns: cols,
-        staticGrid: { rows: rCnt, cols: cCnt, cells: gCells, merges: [] },
+        staticGrid: { rows: rCnt, cols: cCnt, cells: gCells, merges: [], repeatHeader: false },
         maxRows: rCnt,
       };
     } else if (spec.type === "textbox") {
@@ -10029,7 +10028,7 @@ export class DocDesigner {
                 delete g.cells[kk].html;
               });
             });
-            blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || `列${ci + 1}`);
+            blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
             blk.maxRows = g.rows;
             this.renderStage();
             return;
@@ -10056,7 +10055,7 @@ export class DocDesigner {
         else delete nextCell.html;
         blk.staticGrid.cells[k] = nextCell;
         if (sr === 0) {
-          blk.columns = Array.from({ length: blk.staticGrid.cols || 1 }, (_, ci) => (blk.staticGrid.cells[`0,${ci}`]?.display) || `列${ci + 1}`);
+          blk.columns = Array.from({ length: blk.staticGrid.cols || 1 }, (_, ci) => (blk.staticGrid.cells[`0,${ci}`]?.display) || "");
         }
       };
 
@@ -15037,7 +15036,7 @@ export class DocDesigner {
           </select>
           <label>跨页表头</label>
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-            <input type="checkbox" id="docTblRepeat" ${g.repeatHeader !== false ? "checked" : ""} />
+            <input type="checkbox" id="docTblRepeat" ${g.repeatHeader === true ? "checked" : ""} />
             <span>跨页自动重复首行表头</span>
           </label>
         </div>
@@ -15077,9 +15076,9 @@ export class DocDesigner {
               const k = `${r},${c}`;
               if (!blk.staticGrid.cells[k]) {
                 blk.staticGrid.cells[k] = {
-                  display: r === 0 ? `列${c + 1}` : "",
-                  value: r === 0 ? `列${c + 1}` : "",
-                  style: r === 0 ? { bold: true, bg: "#EFF6FF", border: true } : { border: true },
+                  display: "",
+                  value: "",
+                  style: { border: true },
                 };
               }
             }

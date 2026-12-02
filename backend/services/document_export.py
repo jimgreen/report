@@ -627,7 +627,7 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
         for c in range(cols_cnt):
             ET.SubElement(tbl_grid, f"{W_PREFIX}gridCol", {f"{W_PREFIX}w": str(col_w_dxa.get(c, 1650))})
 
-    repeat_header = bool(grid.get("repeatHeader", True))
+    repeat_header = bool(grid.get("repeatHeader", False))
     raw_rh = grid.get("rowHeights") if isinstance(grid.get("rowHeights"), dict) else {}
     for r in range(rows_cnt):
         tr = ET.SubElement(tbl, f"{W_PREFIX}tr")

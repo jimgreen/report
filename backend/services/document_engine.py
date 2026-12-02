@@ -928,7 +928,7 @@ def docx_meta_to_blocks(meta: dict[str, Any], bindings: dict[str, Any] | None = 
         p_idx = item.get("pIndex")
         if kind == "table" and isinstance(item.get("staticGrid"), dict):
             sg = item["staticGrid"]
-            cols_h = [str((sg.get("cells") or {}).get(f"0,{ci}", {}).get("display") or f"列{ci + 1}") for ci in range(int(sg.get("cols") or 1))]
+            cols_h = [str((sg.get("cells") or {}).get(f"0,{ci}", {}).get("display") or "") for ci in range(int(sg.get("cols") or 1))]
             blocks.append({
                 "id": _next_id("stbl"),
                 "type": "table",
