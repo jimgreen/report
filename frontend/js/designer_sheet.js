@@ -1731,60 +1731,112 @@ export class SheetDesigner {
       }
     });
 
-    // 绑定单元格内控件悬浮控制条的 浮上 / 沉下 / 删除 事件
-    vp.querySelectorAll("[data-cw-layer]").forEach((btn) => {
-      btn.addEventListener("mousedown", (e) => e.stopPropagation());
-      btn.addEventListener("click", (e) => {
+    // 单元格内嵌控件：右键菜单切换层级（嵌入/浮上/沉下）/ 属性 / 删除（移除遮挡视线的悬浮工具栏）
+    vp.querySelectorAll(".cell-widget-wrap[data-cw-idx]").forEach((wrap) => {
+      wrap.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
         e.stopPropagation();
-        const idx = Number(btn.dataset.idx);
-        const curCharts = this.sheet?.charts || [];
-        const ch = curCharts[idx];
-        const nextMode = btn.dataset.cwLayer;
-        if (!ch || nextMode === (ch.layoutMode || "inline")) return;
-        this.snapshot();
-        // 从单元格原地浮起/沉下：精准继承该 <td> 相对于 .rpt-grid-stage 的位置与宽高
-        const td = btn.closest("td.grid-cell");
+        const idx = Number(wrap.dataset.cwIdx);
+        const td = wrap.closest("td.grid-cell");
         const stage = vp.querySelector(".rpt-grid-stage");
-        if (td && nextMode !== "inline") {
-          const zoom = this.zoom || 1;
-          if (stage) {
-            const tr = td.getBoundingClientRect();
-            const sr = stage.getBoundingClientRect();
-            ch.x = Math.max(0, Math.round((tr.left - sr.left) / zoom));
-            ch.y = Math.max(0, Math.round((tr.top - sr.top) / zoom));
-          } else {
-            ch.x = Math.max(0, Math.round(td.offsetLeft));
-            ch.y = Math.max(0, Math.round(td.offsetTop));
-          }
-          ch.w = Math.max(120, Math.round(td.offsetWidth));
-          ch.height = Math.max(60, Math.round(td.offsetHeight));
-        }
-        const prevMaster = ch.cellRow != null && ch.cellCol != null
-          ? this._resolveMasterCell(Number(ch.cellRow), Number(ch.cellCol))
-          : null;
-        ch.layoutMode = nextMode;
-        if (nextMode !== "inline") {
-          delete ch.cellRow;
-          delete ch.cellCol;
-          // 清理同主格中可能残留的隐性重复 inline 副本，避免浮起后底下又显出一张旧图
-          if (prevMaster) this._removeInlineWidgetsAtCell(prevMaster.r, prevMaster.c, ch);
-        }
-        this.renderGrid();
-        this.renderLiveWidgetsPreview();
-        this.renderInspector();
+        this._showSheetWidgetContextMenu(e.clientX, e.clientY, idx, { stage, td });
       });
     });
+  }
 
-    vp.querySelectorAll("[data-cw-del]").forEach((btn) => {
-      btn.addEventListener("mousedown", (e) => e.stopPropagation());
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.snapshot();
-        const curCharts = this.sheet?.charts || [];
-        curCharts.splice(Number(btn.dataset.cwDel), 1);
-        this.renderGrid();
-        this.renderLiveWidgetsPreview();
-        this.renderInspector();
+  /** 统一切换表单控件层级（嵌入单元格 / 浮于上方 / 衬于下方） */
+  _setSheetWidgetLayer(idx, nextMode, opts = {}) {
+    const curCharts = this.sheet?.charts || [];
+    const ch = curCharts[idx];
+    if (!ch || nextMode === (ch.layoutMode || "inline")) return;
+    const stage = opts.stage || document.querySelector("#sheetGridWrap .rpt-grid-stage");
+    this.snapshot();
+    if (nextMode === "inline") {
+      const target = stage ? this._findCellAtOverlayPos(stage, Number(ch.x ?? 60), Number(ch.y ?? 48)) : { r: this.normSel?.r1 || 0, c: this.normSel?.c1 || 0, isMerged: false };
+      ch.cellRow = target.r;
+      ch.cellCol = target.c;
+      this._removeInlineWidgetsAtCell(target.r, target.c, ch);
+      if (!target.isMerged) {
+        this.sheet.rowHeights = this.sheet.rowHeights || {};
+        if (Number(this.sheet.rowHeights[String(target.r)] || 26) < 100) {
+          this.sheet.rowHeights[String(target.r)] = Math.min(260, Math.max(140, Number(ch.height || 160)));
+        }
+      }
+    } else {
+      const td = opts.td;
+      if (td && (ch.layoutMode || "inline") === "inline") {
+        const zoom = this.zoom || 1;
+        if (stage) {
+          const tr = td.getBoundingClientRect();
+          const sr = stage.getBoundingClientRect();
+          ch.x = Math.max(0, Math.round((tr.left - sr.left) / zoom));
+          ch.y = Math.max(0, Math.round((tr.top - sr.top) / zoom));
+        } else {
+          ch.x = Math.max(0, Math.round(td.offsetLeft));
+          ch.y = Math.max(0, Math.round(td.offsetTop));
+        }
+        ch.w = Math.max(120, Math.round(td.offsetWidth));
+        ch.height = Math.max(60, Math.round(td.offsetHeight));
+      }
+      const prevMaster = ch.cellRow != null && ch.cellCol != null
+        ? this._resolveMasterCell(Number(ch.cellRow), Number(ch.cellCol))
+        : null;
+      delete ch.cellRow;
+      delete ch.cellCol;
+      if (prevMaster) this._removeInlineWidgetsAtCell(prevMaster.r, prevMaster.c, ch);
+    }
+    ch.layoutMode = nextMode;
+    this.renderGrid();
+    this.renderLiveWidgetsPreview();
+    this.renderInspector();
+  }
+
+  /** 表单悬浮/内嵌控件右键上下文菜单（集成属性编辑、嵌入/浮上/沉下、删除） */
+  _showSheetWidgetContextMenu(clientX, clientY, idx, opts = {}) {
+    const curCharts = this.sheet?.charts || [];
+    const ch = curCharts[idx];
+    const menu = document.getElementById("rptContextMenu");
+    if (!ch || !menu) return;
+    const curMode = ch.layoutMode || "inline";
+    const mkItem = (cmd, icon, label, extraCls = "") =>
+      `<button type="button" class="ctx-item ${extraCls}" data-sw-cmd="${cmd}"><span>${icon} ${label}</span></button>`;
+    menu.innerHTML = [
+      mkItem("edit", "⚙", "属性与数据源"),
+      `<div class="ctx-sep"></div>`,
+      mkItem("layer_inline", curMode === "inline" ? "✓" : "·", "嵌入单元格"),
+      mkItem("layer_front", curMode === "float_front" ? "✓" : "·", "浮于上方"),
+      mkItem("layer_back", curMode === "float_back" ? "✓" : "·", "衬于下方"),
+      `<div class="ctx-sep"></div>`,
+      mkItem("delete", "✕", "删除组件", "danger"),
+    ].join("");
+    menu.classList.add("open");
+    const mw = menu.offsetWidth || 168;
+    const mh = menu.offsetHeight || 200;
+    const left = Math.max(6, Math.min(window.innerWidth - mw - 8, clientX));
+    const top = Math.max(6, Math.min(window.innerHeight - mh - 8, clientY));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    menu.querySelectorAll("[data-sw-cmd]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const cmd = btn.dataset.swCmd;
+        this.hideContextMenu();
+        if (cmd === "edit") {
+          this._openSheetWidgetModal(idx);
+        } else if (cmd === "layer_inline") {
+          this._setSheetWidgetLayer(idx, "inline", opts);
+        } else if (cmd === "layer_front") {
+          this._setSheetWidgetLayer(idx, "float_front", opts);
+        } else if (cmd === "layer_back") {
+          this._setSheetWidgetLayer(idx, "float_back", opts);
+        } else if (cmd === "delete") {
+          this.snapshot();
+          curCharts.splice(idx, 1);
+          this.renderGrid();
+          this.renderLiveWidgetsPreview();
+          this.renderInspector();
+        }
       });
     });
   }
@@ -1993,19 +2045,8 @@ export class SheetDesigner {
       }
       card.dataset.rwIdx = String(idx);
       card.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;`;
-      const pills = [
-        ["inline", "嵌入"],
-        ["float_front", "浮上"],
-        ["float_back", "沉下"],
-      ]
-        .map(([m, lbl]) => `<button type="button" class="widget-layer-pill ${mode === m ? "active" : ""}" data-rw-layer="${m}">${lbl}</button>`)
-        .join("");
-      const delBtn = `<button type="button" class="widget-layer-pill" data-rw-del="1" title="删除" style="color:var(--danger);border-color:rgba(239,68,68,0.35);">✕</button>`;
+      card.title = `${ch.title || ch.type}（右键：层级/删除，双击：属性）`;
       card.innerHTML = `
-        <div class="widget-drag-bar">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">${(ch.title || ch.type).replace(/</g, "&lt;")}</span>
-          <span class="widget-layer-pills">${pills}${delBtn}</span>
-        </div>
         <div class="rpt-ov-body" style="flex:1;width:100%;height:100%;position:relative;padding:${isCleanObj ? "0" : "4px"};overflow:hidden;cursor:${mode === "float_front" ? "move" : "default"};"></div>
         <div class="widget-resize-e" data-resize-axis="e" title="拖拽调节宽度"></div>
         <div class="widget-resize-s" data-resize-axis="s" title="拖拽调节高度"></div>
@@ -2017,51 +2058,23 @@ export class SheetDesigner {
 
       // 双击浮动组件：弹出「基础属性 + 关联数据源」配置框
       card.addEventListener("dblclick", (e) => {
-        if (e.target.closest(".widget-layer-pills, button, [data-resize-axis]")) return;
+        if (e.target.closest("button, [data-resize-axis]")) return;
         e.preventDefault();
         e.stopPropagation();
         this._openSheetWidgetModal(idx);
       });
 
-      // 层级切换（切回「嵌入」时自动反算浮层下方单元格并落格嵌入）
-      card.querySelectorAll("[data-rw-layer]").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this.snapshot();
-          const nextMode = btn.dataset.rwLayer;
-          if (nextMode === "inline") {
-            const target = this._findCellAtOverlayPos(stage, Number(ch.x ?? 60), Number(ch.y ?? 48));
-            ch.cellRow = target.r;
-            ch.cellCol = target.c;
-            this._removeInlineWidgetsAtCell(target.r, target.c, ch);
-            if (!target.isMerged) {
-              this.sheet.rowHeights = this.sheet.rowHeights || {};
-              if (Number(this.sheet.rowHeights[String(target.r)] || 26) < 100) {
-                this.sheet.rowHeights[String(target.r)] = Math.min(260, Math.max(140, Number(ch.height || 160)));
-              }
-            }
-          } else {
-            delete ch.cellRow;
-            delete ch.cellCol;
-          }
-          ch.layoutMode = nextMode;
-          this.renderGrid();
-          this.renderLiveWidgetsPreview();
-          this.renderInspector();
-        });
-      });
-
-      card.querySelector("[data-rw-del]")?.addEventListener("click", (e) => {
+      // 右键浮动组件：打开层级切换（嵌入/浮上/沉下）/ 属性 / 删除菜单
+      card.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
         e.stopPropagation();
-        this.snapshot();
-        charts.splice(idx, 1);
-        this.renderGrid();
-        this.renderLiveWidgetsPreview();
-        this.renderInspector();
+        stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
+        card.classList.add("selected");
+        this._showSheetWidgetContextMenu(e.clientX, e.clientY, idx, { stage });
       });
 
-      // 沉底控件 (float_back) 在网格上方渲染独立可点选/拖拽浮标及顶层三向缩放手柄，彻底解决被网格遮挡无法操作的问题
-      let dragTargetEl = mode === "float_front" ? card : card.querySelector(".widget-drag-bar");
+      // 沉底控件 (float_back) 在网格上方渲染极简透明拖拽边条与三向缩放手柄（无遮挡按钮条，右键切层级）
+      let dragTargetEl = card;
       let floatHandle = null;
       let floatResizeEl = null;
       let floatResizeE = null;
@@ -2092,45 +2105,29 @@ export class SheetDesigner {
         floatHandle = document.createElement("div");
         floatHandle.className = "float-back-handle";
         floatHandle.dataset.rwIdx = String(idx);
-        floatHandle.style.cssText = `left:${x}px;top:${y}px;width:${w}px;`;
-        floatHandle.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">[沉底] ${(ch.title || ch.type).replace(/</g, "&lt;")}</span><span class="widget-layer-pills">${pills}${delBtn}</span>`;
+        floatHandle.title = `沉底组件：${ch.title || ch.type}（拖动移动 / 双击属性 / 右键菜单）`;
+        floatHandle.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:12px;padding:0;background:transparent;border-top:2px dashed rgba(59,130,246,0.55);`;
         stage.appendChild(floatHandle);
         dragTargetEl = floatHandle;
         floatHandle.addEventListener("click", (e) => {
-          if (e.target.closest("button")) return;
           e.stopPropagation();
           stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
           card.classList.add("selected");
           floatHandle.classList.add("selected");
           this.renderInspector();
         });
-        floatHandle.querySelectorAll("[data-rw-layer]").forEach((btn) => {
-          btn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            this.snapshot();
-            const nextMode = btn.dataset.rwLayer;
-            if (nextMode === "inline") {
-              const target = this._findCellAtOverlayPos(stage, Number(ch.x ?? 60), Number(ch.y ?? 48));
-              ch.cellRow = target.r;
-              ch.cellCol = target.c;
-              this._removeInlineWidgetsAtCell(target.r, target.c, ch);
-            } else {
-              delete ch.cellRow;
-              delete ch.cellCol;
-            }
-            ch.layoutMode = nextMode;
-            this.renderGrid();
-            this.renderLiveWidgetsPreview();
-            this.renderInspector();
-          });
-        });
-        floatHandle.querySelector("[data-rw-del]")?.addEventListener("click", (e) => {
+        floatHandle.addEventListener("dblclick", (e) => {
+          e.preventDefault();
           e.stopPropagation();
-          this.snapshot();
-          charts.splice(idx, 1);
-          this.renderGrid();
-          this.renderLiveWidgetsPreview();
-          this.renderInspector();
+          this._openSheetWidgetModal(idx);
+        });
+        floatHandle.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
+          card.classList.add("selected");
+          floatHandle.classList.add("selected");
+          this._showSheetWidgetContextMenu(e.clientX, e.clientY, idx, { stage });
         });
         // 同步在网格上方放顶层右/下/右下三向缩放手柄，避免沉底卡片的缩放手柄被单元格挡住
         floatResizeE = document.createElement("div");
@@ -7482,16 +7479,7 @@ export class SheetDesigner {
           const { ch, idx: wIdx } = cwEntry;
           cls.push("has-cell-widget");
           const safeTitle = String(ch.title || ch.type || "").replace(/</g, "&lt;");
-          const cwHtml = `<div class="cell-widget-wrap" data-cw-idx="${wIdx}">
-            <div class="cell-widget-hoverbar">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;">${safeTitle}</span>
-              <span class="widget-layer-pills">
-                <button type="button" class="widget-layer-pill active" data-cw-layer="inline" data-idx="${wIdx}">嵌入</button>
-                <button type="button" class="widget-layer-pill" data-cw-layer="float_front" data-idx="${wIdx}">浮上</button>
-                <button type="button" class="widget-layer-pill" data-cw-layer="float_back" data-idx="${wIdx}">沉下</button>
-                <button type="button" class="widget-layer-pill" data-cw-del="${wIdx}" style="color:var(--danger);" title="移除">✕</button>
-              </span>
-            </div>
+          const cwHtml = `<div class="cell-widget-wrap" data-cw-idx="${wIdx}" title="${safeTitle}（右键：层级/删除，双击：属性）">
             <div class="cell-widget-canvas-host" data-cw-host="${wIdx}"></div>
           </div>`;
           rowCells += `<td class="${cls.join(" ")}" data-r="${r}" data-c="${c}"${spanAttrs} style="${css.join(";")}">${cwHtml}${handleHtml}</td>`;

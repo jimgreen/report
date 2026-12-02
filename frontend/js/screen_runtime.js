@@ -8,10 +8,23 @@
 
 import { api, showToast } from "./api.js";
 import { renderBiWidget } from "./charts.js";
+import { t } from "./i18n.js";
 import { CONTAINER_WIDGET_TYPES } from "./widget_library.js";
 
 function _esc(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function _resolveWidgetTitle(w, fallback = "") {
+  const raw = String(w?.title || "").trim();
+  if (raw) {
+    if (raw.startsWith("bi.w.")) {
+      const tr = t(raw);
+      return tr && tr !== raw ? tr : (fallback || raw);
+    }
+    return raw;
+  }
+  return fallback;
 }
 
 function _getPath(obj, pathStr) {
@@ -1069,7 +1082,7 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
       } else if (w.type === "ctrl_group_box" || w.type === "ctrl_dialog") {
         const head = document.createElement("div");
         head.className = "qct-grp-head";
-        head.innerHTML = `<span>${_esc(w.title || (w.type === "ctrl_dialog" ? "QDialog 弹窗设计区" : "分组框"))}</span>${st.collapsible ? '<button type="button" class="btn btn-xs btn-ghost" data-qct-collapse>▾</button>' : ""}`;
+        head.innerHTML = `<span>${_esc(_resolveWidgetTitle(w, w.type === "ctrl_dialog" ? "弹窗容器" : "分组框"))}</span>${st.collapsible ? '<button type="button" class="btn btn-xs btn-ghost" data-qct-collapse>▾</button>' : ""}`;
         const bodyDiv = document.createElement("div");
         bodyDiv.className = "qct-body";
         node.appendChild(head);
@@ -1088,7 +1101,7 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
         const cols = Math.max(1, Math.min(6, Number(st.columns || 2)));
         const head = document.createElement("div");
         head.className = "qct-grp-head";
-        head.innerHTML = `<span>${_esc(w.title || "弹性布局")}</span><span class="mono" style="font-size:10px;opacity:.7;">${dir === "grid" ? `GRID ${cols}×` : dir.toUpperCase()}</span>`;
+        head.innerHTML = `<span>${_esc(_resolveWidgetTitle(w, "弹性布局"))}</span><span class="mono" style="font-size:10px;opacity:.7;">${dir === "grid" ? `GRID ${cols}×` : dir.toUpperCase()}</span>`;
         const bodyDiv = document.createElement("div");
         bodyDiv.className = `qct-body qct-layout-body is-dir-${dir}`;
         bodyDiv.style.gap = `${gap}px`;

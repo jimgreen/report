@@ -993,12 +993,11 @@ export class DocDesigner {
         }
       }
       html = `<div style="padding:2px 4px;">
-        <div id="docGtHint" class="mono" style="font-size:11px;color:var(--text-secondary);margin-bottom:4px;text-align:center;">选择行列插入表格</div>
+        <div id="docGtHint" class="mono" style="font-size:11px;color:var(--text-secondary);margin-bottom:4px;text-align:center;">0 × 0</div>
         <div class="doc-grid-picker" id="docGtPicker">${cells}</div>
       </div>`;
     } else if (kind === "shapes") {
-      html = `<div style="width:248px;max-height:360px;overflow-y:auto;padding:2px;">
-        <div style="font-size:10.5px;color:var(--text-tertiary);margin-bottom:4px;">点击任意形状后，在页面按住左键拖拉绘制</div>
+      html = `<div style="width:248px;max-height:360px;overflow-y:auto;padding:2px;" title="点击形状后在页面拖拉绘制">
         ${buildShapePickerHtml()}
       </div>`;
     } else if (kind === "pasteMode") {

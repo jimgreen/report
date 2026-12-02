@@ -33,18 +33,140 @@ if (typeof window !== "undefined") window.__reportState = state;
 
 // ======================== 通用模态框（确认 / 新建 / 分享 / 版本 / 登录 / 智能生成） ========================
 
+let _modalInteractiveBound = false;
+let _modalOffset = { x: 0, y: 0 };
+
+function _initModalInteractions() {
+  if (_modalInteractiveBound) return;
+  const modal = document.getElementById("appModal");
+  const box = modal?.querySelector(".modal-box");
+  const head = box?.querySelector(".modal-head");
+  const maxBtn = document.getElementById("modalMaxBtn");
+  if (!modal || !box || !head) return;
+  _modalInteractiveBound = true;
+
+  const toggleMaximize = () => {
+    if (box.classList.contains("no-resize")) return;
+    const next = !box.classList.contains("is-maximized");
+    box.classList.toggle("is-maximized", next);
+    if (maxBtn) maxBtn.textContent = next ? "❐" : "⛶";
+  };
+
+  maxBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleMaximize();
+  });
+  head.addEventListener("dblclick", (e) => {
+    if (e.target.closest("button,input,select,a")) return;
+    toggleMaximize();
+  });
+
+  // 标题栏拖拽移动弹窗
+  head.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.target.closest("button,input,select,a")) return;
+    if (box.classList.contains("is-maximized")) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const baseX = _modalOffset.x;
+    const baseY = _modalOffset.y;
+    const onMove = (ev) => {
+      const maxX = Math.max(80, window.innerWidth * 0.44);
+      const maxY = Math.max(60, window.innerHeight * 0.42);
+      _modalOffset.x = Math.max(-maxX, Math.min(maxX, baseX + (ev.clientX - startX)));
+      _modalOffset.y = Math.max(-maxY, Math.min(maxY, baseY + (ev.clientY - startY)));
+      box.style.transform = `translate(${Math.round(_modalOffset.x)}px, ${Math.round(_modalOffset.y)}px)`;
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
+  // 右边 / 底边 / 右下角平滑拖拽调整宽高
+  box.querySelectorAll("[data-modal-resize]").forEach((handle) => {
+    handle.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || box.classList.contains("no-resize")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = handle.dataset.modalResize || "se";
+      if (box.classList.contains("is-maximized")) {
+        box.classList.remove("is-maximized");
+        if (maxBtn) maxBtn.textContent = "⛶";
+      }
+      const rect = box.getBoundingClientRect();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startW = rect.width;
+      const startH = rect.height;
+      box.style.width = `${Math.round(startW)}px`;
+      box.style.height = `${Math.round(startH)}px`;
+      box.style.maxWidth = "96vw";
+      box.style.maxHeight = "94vh";
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        const maxW = Math.floor(window.innerWidth * 0.96);
+        const maxH = Math.floor(window.innerHeight * 0.94);
+        if (dir === "e" || dir === "se") {
+          box.style.width = `${Math.max(420, Math.min(maxW, Math.round(startW + dx * 2)))}px`;
+        }
+        if (dir === "s" || dir === "se") {
+          box.style.height = `${Math.max(260, Math.min(maxH, Math.round(startH + dy * 2)))}px`;
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  });
+}
+
 function closeModal() {
   const modal = document.getElementById("appModal");
   modal.classList.remove("open");
-  modal.querySelector(".modal-box")?.classList.remove("modal-wide");
+  const box = modal.querySelector(".modal-box");
+  if (box) {
+    box.classList.remove("modal-wide", "modal-xl", "is-maximized", "no-resize");
+    box.style.width = "";
+    box.style.height = "";
+    box.style.maxWidth = "";
+    box.style.maxHeight = "";
+    box.style.transform = "";
+  }
+  const maxBtn = document.getElementById("modalMaxBtn");
+  if (maxBtn) maxBtn.textContent = "⛶";
+  _modalOffset = { x: 0, y: 0 };
 }
 
 function openModal(title, bodyHtml, footHtml, opts = {}) {
+  _initModalInteractions();
   document.getElementById("modalTitle").textContent = title;
   document.getElementById("modalBody").innerHTML = bodyHtml;
   document.getElementById("modalFoot").innerHTML = footHtml;
   const modal = document.getElementById("appModal");
-  modal.querySelector(".modal-box")?.classList.toggle("modal-wide", Boolean(opts.wide));
+  const box = modal.querySelector(".modal-box");
+  if (box) {
+    box.classList.remove("modal-wide", "modal-xl", "is-maximized", "no-resize");
+    box.style.width = "";
+    box.style.height = "";
+    box.style.maxWidth = "";
+    box.style.maxHeight = "";
+    box.style.transform = "";
+    _modalOffset = { x: 0, y: 0 };
+    if (opts.xl) box.classList.add("modal-xl");
+    else if (opts.wide) box.classList.add("modal-wide");
+    if (opts.resizable === false) box.classList.add("no-resize");
+    if (opts.width) box.style.width = typeof opts.width === "number" ? `${opts.width}px` : String(opts.width);
+    if (opts.height) box.style.height = typeof opts.height === "number" ? `${opts.height}px` : String(opts.height);
+  }
+  const maxBtn = document.getElementById("modalMaxBtn");
+  if (maxBtn) maxBtn.textContent = "⛶";
   modal.classList.add("open");
 }
 
@@ -53,7 +175,8 @@ function confirmDanger(title, message, onConfirm) {
     title,
     `<div style="font-size:13px;color:var(--text-primary);">${message}</div>`,
     `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
-     <button class="btn btn-danger" id="mdlConfirm">${t("act.confirm")}</button>`
+     <button class="btn btn-danger" id="mdlConfirm">${t("act.confirm")}</button>`,
+    { resizable: false }
   );
   const cancelBtn = document.getElementById("mdlCancel");
   cancelBtn.focus();
@@ -67,12 +190,12 @@ function openShareModal(targetType, targetId) {
     `
       <div class="prop-grid" style="grid-template-columns:92px 1fr;">
         <label>有效期(小时)</label><input type="number" class="ctrl-input mono" id="shHours" value="168" min="1" />
-        <label>提取码</label><input class="ctrl-input mono" id="shPasscode" placeholder="可选，如 8866" maxlength="32" />
-        <label>访问密码</label><input type="password" class="ctrl-input" id="shPwd" placeholder="可选" />
-        <label>最大查看次数</label><input type="number" class="ctrl-input mono" id="shMaxViews" value="0" min="0" placeholder="0 = 不限" />
-        <label>允许导出</label><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="shAllowExport" checked /> 允许下载 Excel/PDF/Word</label>
-        <label>受控动作</label><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="shAllowActions" /> 允许外链写库/数据回写/执行指令</label>
-        <label>防泄密水印</label><input class="ctrl-input" id="shWm" placeholder="Report Internal" />
+        <label>提取码</label><input class="ctrl-input mono" id="shPasscode" placeholder="提取码" maxlength="32" />
+        <label>访问密码</label><input type="password" class="ctrl-input" id="shPwd" placeholder="密码" />
+        <label>次数上限</label><input type="number" class="ctrl-input mono" id="shMaxViews" value="0" min="0" title="0 表示不限次数" />
+        <label>允许导出</label><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;" title="允许外链下载 Excel / PDF / Word"><input type="checkbox" id="shAllowExport" checked /> 开启</label>
+        <label>受控动作</label><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;" title="允许外链写库、数据回写与执行后台指令"><input type="checkbox" id="shAllowActions" /> 开启</label>
+        <label>防泄密水印</label><input class="ctrl-input" id="shWm" placeholder="水印文案" />
       </div>
       <div id="shResultBox"></div>
     `,
@@ -2746,26 +2869,10 @@ function initDesignerPanelsAndViewport() {
       chkLeftId: "",
       chkRightId: "",
       viewportId: "biStageWrap",
-      getZoom: () => Number(screenDesigner.zoomScale || 1),
+      ownWheel: true,
+      getZoom: () => Number(screenDesigner.zoom || 1),
       setZoom: (z) => {
-        screenDesigner.zoomMode = String(z);
-        screenDesigner.zoomScale = z;
-        const sel = document.getElementById("biZoomSelect");
-        if (sel) {
-          let opt = [...sel.options].find((o) => Math.abs(Number(o.value) - z) < 0.01);
-          if (!opt) {
-            opt = document.createElement("option");
-            opt.value = String(z);
-            opt.textContent = `${Math.round(z * 100)}%`;
-            sel.appendChild(opt);
-          }
-          sel.value = opt.value;
-        }
-        const cvs = document.getElementById("biCanvas");
-        if (cvs) {
-          cvs.style.transform = `scale(${z})`;
-          cvs.style.transformOrigin = "top left";
-        }
+        screenDesigner.setZoom(z, { mode: "custom", resetScroll: false });
       },
     },
   ];
@@ -2916,8 +3023,15 @@ function initDesignerPanelsAndViewport() {
 
     const zoomLbl = hud.querySelector('[data-hud="reset"]');
     const panBtn = hud.querySelector('[data-hud="pan"]');
+    if (cfg.key === "bi") {
+      screenDesigner._onZoomHudSync = (z) => {
+        if (zoomLbl) zoomLbl.textContent = `${Math.round((Number(z) || 1) * 100)}%`;
+      };
+    }
     const applyZoomClamped = (nextZ) => {
-      const clamped = Math.max(0.4, Math.min(2.2, Math.round(nextZ * 20) / 20));
+      const minZ = cfg.key === "bi" ? 0.25 : 0.4;
+      const maxZ = cfg.key === "bi" ? 2.5 : 2.2;
+      const clamped = Math.max(minZ, Math.min(maxZ, Math.round(nextZ * 20) / 20));
       cfg.setZoom(clamped);
       if (zoomLbl) zoomLbl.textContent = `${Math.round(clamped * 100)}%`;
     };
@@ -2935,8 +3049,9 @@ function initDesignerPanelsAndViewport() {
       else if (act === "reset") applyZoomClamped(1);
     });
 
-    // 滚轮缩放：按住 Ctrl（或漫游模式开启时直接滚轮）执行平滑缩放
+    // 滚轮缩放：按住 Ctrl（或漫游模式开启时直接滚轮）执行平滑缩放；大屏由 screenDesigner 独立处理光标锚定缩放
     vp.addEventListener("wheel", (e) => {
+      if (cfg.ownWheel) return;
       if (!e.ctrlKey && !e.metaKey && !panMode) return;
       e.preventDefault();
       const step = e.deltaY < 0 ? 0.1 : -0.1;
@@ -2945,6 +3060,7 @@ function initDesignerPanelsAndViewport() {
 
     // 页面漫游拖拽（鼠标中键 / 漫游模式左键 / 空格+左键）
     vp.addEventListener("mousedown", (e) => {
+      if (e.target.closest(".bi-minimap, .bi-ruler-h, .bi-ruler-v, .bi-ruler-corner")) return;
       const wantPan = e.button === 1 || (e.button === 0 && (panMode || spaceHeld));
       if (!wantPan) return;
       e.preventDefault();

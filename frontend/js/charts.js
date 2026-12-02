@@ -635,7 +635,7 @@ function renderLineChart(container, widget, rows, pal, opts = {}) {
     };
     const y1Lbl = dc.yLabel || resolveFieldLabel(y1Field, dc, opts);
     const y2Lbl = dc.yLabel2 || resolveFieldLabel(y2Field, dc, opts);
-    drawLegend(pal.series[0], canDragCurve ? `${y1Lbl} (可拖拽修改)` : y1Lbl);
+    drawLegend(pal.series[0], y1Lbl);
     if (y2Field) drawLegend(pal.series[1], y2Lbl);
   };
 

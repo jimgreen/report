@@ -1190,15 +1190,44 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 .prop-row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px; min-width: 0; }
 
 /* ================= 大屏设计器（磁吸参考线 + 8向缩放） ================= */
-.bi-stage-wrap { flex: 1; min-height: 0; overflow: auto; background: var(--bg-canvas); padding: 10px; display: flex; justify-content: flex-start; align-items: flex-start; }
+.bi-stage-shell {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  background: var(--bg-canvas);
+}
+.bi-stage-shell.has-rulers > .bi-stage-wrap {
+  margin-top: 20px;
+  margin-left: 20px;
+}
+.bi-stage-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-canvas);
+  padding: 0;
+  display: block;
+  position: relative;
+}
+.bi-canvas-spacer {
+  position: relative;
+  flex-shrink: 0;
+}
 
 .bi-canvas {
-  position: relative; flex-shrink: 0; background: var(--bg-canvas);
+  position: absolute; flex-shrink: 0; background: var(--bg-canvas);
   background-image:
     linear-gradient(to right, var(--border-subtle) 1px, transparent 1px),
     linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px);
   background-size: 20px 20px;
-  border: 1px solid var(--border-color); box-shadow: var(--shadow-card); transform-origin: top left;
+  border: 1px solid var(--border-color); box-shadow: var(--shadow-card); transform-origin: 0 0;
+}
+#biCanvas:not(.bi-interactive-mode) .bi-widget:not(.is-container) > .bi-widget-body,
+#biCanvas:not(.bi-interactive-mode) .bi-widget:not(.is-container) > .bi-widget-body * {
+  pointer-events: none !important;
 }
 
 .bi-snap-line { position: absolute; pointer-events: none; z-index: 90; }
@@ -1726,7 +1755,9 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
 .modal-backdrop.open { display: flex; }
 .modal-box,
 .modal-card {
-  width: min(460px, 92vw);
+  position: relative;
+  width: min(500px, 94vw);
+  max-height: 90vh;
   background: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-color);
@@ -1737,7 +1768,16 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
   flex-direction: column;
 }
 .modal-box.modal-wide,
-.modal-card.modal-wide { width: min(640px, 92vw); }
+.modal-card.modal-wide { width: min(860px, 94vw); max-height: 88vh; }
+.modal-box.modal-xl,
+.modal-card.modal-xl { width: min(1080px, 94vw); height: min(680px, 86vh); max-height: 92vh; }
+.modal-box.is-maximized {
+  width: 96vw !important;
+  height: 92vh !important;
+  max-width: 96vw !important;
+  max-height: 92vh !important;
+  transform: none !important;
+}
 .modal-head {
   height: 40px;
   padding: 0 14px;
@@ -1750,6 +1790,14 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
   font-weight: 600;
   font-size: 13.5px;
   color: var(--text-primary);
+  flex-shrink: 0;
+  cursor: move;
+  user-select: none;
+}
+.modal-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex-shrink: 0;
 }
 .modal-head h3 {
@@ -1766,6 +1814,9 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 .modal-foot {
   padding: 9px 14px;
@@ -1777,6 +1828,38 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
   gap: 8px;
   flex-shrink: 0;
 }
+.modal-resize-e {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: ew-resize;
+  z-index: 5;
+}
+.modal-resize-s {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 5;
+}
+.modal-resize-se {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  z-index: 6;
+  background: linear-gradient(135deg, transparent 50%, var(--border-color) 50%, var(--border-color) 58%, transparent 58%, transparent 72%, var(--border-color) 72%, var(--border-color) 80%, transparent 80%);
+  opacity: 0.72;
+}
+.modal-resize-se:hover { opacity: 1; }
+.modal-box.no-resize [data-modal-resize],
+.modal-box.no-resize #modalMaxBtn { display: none; }
 
 .toast-stack { position: fixed; bottom: 14px; right: 14px; z-index: 1300; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
 .toast-item {
@@ -6618,18 +6701,24 @@ table.excel-grid td.grid-cell.has-formula-error::before {
 .bi-group-box .bi-grp-hdl.se { right: -5px; bottom: -5px; cursor: nwse-resize; }
 .bi-minimap {
   position: absolute;
-  right: 10px;
-  bottom: 34px;
-  width: 156px;
-  height: 94px;
+  right: 12px;
+  bottom: 52px;
+  width: 164px;
+  height: 98px;
   background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
   border: 1px solid var(--border-color);
   border-radius: 6px;
   box-shadow: var(--shadow-card);
-  z-index: 50;
+  z-index: 30;
   overflow: hidden;
   cursor: crosshair;
   user-select: none;
+}
+.bi-minimap-canvas {
+  position: absolute;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.35);
+  pointer-events: none;
 }
 .bi-minimap-item {
   position: absolute;
@@ -9601,4 +9690,112 @@ td.is-cell-editable:hover {
   background: rgba(16, 185, 129, 0.18);
   color: #34D399;
   border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+/* ================= Signal / Slot / Connect 高密度自明布局与选择题控件 ================= */
+.ix-pane-fill {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+.ix-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 32px;
+  flex-shrink: 0;
+}
+.ix-toolbar-left,
+.ix-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ix-table-fill {
+  flex: 1 1 auto;
+  min-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+.ix-table-fill .data-table th,
+.ix-table-fill .data-table td {
+  vertical-align: middle;
+}
+.ix-cell-td {
+  padding: 0 !important;
+}
+.ix-cell-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+.ix-cell-input:hover {
+  background: rgba(56, 189, 248, 0.06);
+}
+.ix-cell-input:focus {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  background: rgba(56, 189, 248, 0.09);
+}
+.ix-form-grid2 {
+  display: grid;
+  grid-template-columns: 78px 1fr 78px 1fr;
+  gap: 8px 10px;
+  align-items: center;
+}
+.ix-form-grid2 > label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ix-val-picker {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+}
+.ix-val-picker > select {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.ix-val-picker > input {
+  flex: 1 1 0;
+  min-width: 90px;
+}
+.ix-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ix-kv-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.9fr) minmax(180px, 1.4fr) 26px;
+  gap: 4px;
+  align-items: center;
+}
+.ix-kv-key-wrap {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+.ix-kv-key-wrap > select,
+.ix-kv-key-wrap > input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.ix-section-box {
+  padding-top: 8px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border-subtle);
 }

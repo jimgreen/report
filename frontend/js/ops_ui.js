@@ -346,7 +346,7 @@ export class OpsUI {
                       <td class="num mono">${j.duration_ms}ms</td>
                       <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(j.output_value || j.stdout || j.stderr)}">${esc(j.output_value || j.stdout || j.stderr || "—")}</td>
                     </tr>
-                  `).join("") || '<tr><td colspan="6" class="empty-cell">暂无执行记录</td></tr>'}
+                  `).join("") || '<tr><td colspan="6" class="empty-cell">—</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -377,7 +377,7 @@ export class OpsUI {
                         : `<span class="mono" style="font-size:10.5px;color:var(--text-tertiary);">${esc(a.reviewer || "—")}</span>`}
                     </td>
                   </tr>
-                `).join("") || '<tr><td colspan="7" class="empty-cell">暂无数据回写审批单</td></tr>'}
+                `).join("") || '<tr><td colspan="7" class="empty-cell">—</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -405,7 +405,7 @@ export class OpsUI {
                       <td><button type="button" class="btn btn-xs" data-wb-rollback="${esc(b.batch_id)}">↺ 撤销回滚</button></td>
                     </tr>
                   `;
-                }).join("") || '<tr><td colspan="6" class="empty-cell">暂无组件数据回写记录</td></tr>'}
+                }).join("") || '<tr><td colspan="6" class="empty-cell">—</td></tr>'}
               </tbody>
             </table>
           </div>

@@ -92,72 +92,72 @@ export const CONTAINER_WIDGET_TYPES = new Set([
 
 /** v18.0 各组件可发射的 Signal 信号元数据（供可视化信号-槽配置器下拉选择） */
 export const WIDGET_SIGNALS = {
-  ctrl_select: [{ id: "onChange", label: "选项变化 (onChange)" }],
-  ctrl_date: [{ id: "onChange", label: "日期变化 (onChange)" }],
-  ctrl_time: [{ id: "onChange", label: "时刻变化 (onChange)" }],
+  ctrl_select: [{ id: "onChange", label: "选项变化" }],
+  ctrl_date: [{ id: "onChange", label: "日期变化" }],
+  ctrl_time: [{ id: "onChange", label: "时刻变化" }],
   ctrl_tree: [
-    { id: "onNodeClick", label: "单击节点 (onNodeClick)" },
-    { id: "onNodeDblClick", label: "双击节点 (onNodeDblClick)" },
+    { id: "onNodeClick", label: "单击节点" },
+    { id: "onNodeDblClick", label: "双击节点" },
   ],
   ctrl_input: [
-    { id: "onChange", label: "输入变化 (onChange)" },
-    { id: "onEnter", label: "回车提交 (onEnter)" },
-    { id: "onBlur", label: "失焦完成 (onBlur)" },
+    { id: "onChange", label: "输入变化" },
+    { id: "onEnter", label: "回车提交" },
+    { id: "onBlur", label: "失焦完成" },
   ],
   ctrl_textarea: [
-    { id: "onChange", label: "文本变化 (onChange)" },
-    { id: "onBlur", label: "失焦完成 (onBlur)" },
+    { id: "onChange", label: "文本变化" },
+    { id: "onBlur", label: "失焦完成" },
   ],
-  ctrl_checkbox: [{ id: "onChange", label: "勾选状态变化 (onChange)" }],
-  ctrl_switch: [{ id: "onToggle", label: "开关切换 (onToggle)" }],
+  ctrl_checkbox: [{ id: "onChange", label: "勾选变化" }],
+  ctrl_switch: [{ id: "onToggle", label: "开关切换" }],
   ctrl_slider: [
-    { id: "onChange", label: "数值确认变化 (onChange)" },
-    { id: "onInput", label: "拖动实时变化 (onInput)" },
+    { id: "onChange", label: "数值确认" },
+    { id: "onInput", label: "拖动变化" },
   ],
-  ctrl_radio: [{ id: "onChange", label: "选项切换 (onChange)" }],
-  ctrl_tabs: [{ id: "onTabChange", label: "页签切换 (onTabChange)" }],
-  ctrl_button: [{ id: "onClick", label: "点击按钮 (onClick)" }],
-  ctrl_timer: [{ id: "onTick", label: "周期触发 (onTick)" }],
-  ctrl_spinbox: [{ id: "onChange", label: "数值微调变化 (onChange)" }],
-  ctrl_date_range: [{ id: "onChange", label: "时间范围变化 (onChange)" }],
-  ctrl_progress_bar: [{ id: "onThresholdExceeded", label: "超过告警阈值 (onThresholdExceeded)" }],
-  ctrl_led: [{ id: "onClick", label: "点击信号灯 (onClick)" }],
-  ctrl_splitter: [{ id: "onResize", label: "分割比例调整 (onResize)" }],
-  ctrl_tab_container: [{ id: "onTabChange", label: "容器页签切换 (onTabChange)" }],
-  ctrl_group_box: [{ id: "onToggleCollapse", label: "折叠切换 (onToggleCollapse)" }],
+  ctrl_radio: [{ id: "onChange", label: "选项切换" }],
+  ctrl_tabs: [{ id: "onTabChange", label: "页签切换" }],
+  ctrl_button: [{ id: "onClick", label: "点击按钮" }],
+  ctrl_timer: [{ id: "onTick", label: "周期触发" }],
+  ctrl_spinbox: [{ id: "onChange", label: "数值变化" }],
+  ctrl_date_range: [{ id: "onChange", label: "范围变化" }],
+  ctrl_progress_bar: [{ id: "onThresholdExceeded", label: "超限告警" }],
+  ctrl_led: [{ id: "onClick", label: "点击信号灯" }],
+  ctrl_splitter: [{ id: "onResize", label: "比例调整" }],
+  ctrl_tab_container: [{ id: "onTabChange", label: "页签切换" }],
+  ctrl_group_box: [{ id: "onToggleCollapse", label: "折叠切换" }],
   ctrl_dialog: [
-    { id: "onOpen", label: "弹窗打开 (onOpen)" },
-    { id: "onClose", label: "弹窗关闭 (onClose)" },
+    { id: "onOpen", label: "弹窗打开" },
+    { id: "onClose", label: "弹窗关闭" },
   ],
   table: [
-    { id: "onCellClick", label: "单击单元格 (onCellClick)" },
-    { id: "onCellDblClick", label: "双击单元格 (onCellDblClick)" },
-    { id: "onRowClick", label: "单击行 (onRowClick)" },
-    { id: "onRowDblClick", label: "双击行 (onRowDblClick)" },
-    { id: "onDataWriteback", label: "数据修改回写完成 (onDataWriteback)" },
+    { id: "onCellClick", label: "单击单元格" },
+    { id: "onCellDblClick", label: "双击单元格" },
+    { id: "onRowClick", label: "单击行" },
+    { id: "onRowDblClick", label: "双击行" },
+    { id: "onDataWriteback", label: "回写完成" },
   ],
   _chart: [
-    { id: "onSeriesClick", label: "点击图表数据项 (onSeriesClick)" },
-    { id: "onCurveDragEnd", label: "曲线拖拽结束 (onCurveDragEnd)" },
-    { id: "onDataWriteback", label: "数据修改回写完成 (onDataWriteback)" },
+    { id: "onSeriesClick", label: "点击数据项" },
+    { id: "onCurveDragEnd", label: "曲线拖拽结束" },
+    { id: "onDataWriteback", label: "回写完成" },
   ],
 };
 
 /** v18.0 可用的 Slot 响应槽动作清单 */
 export const SLOT_ACTIONS = [
-  { id: "set_widget_value", label: "传值刷新目标组件 (QLabel/输入框/终端)" },
-  { id: "set_var", label: "更新页面状态变量 (vars)" },
-  { id: "refresh_widget", label: "局部刷新目标图表/表格数据集" },
-  { id: "switch_tab", label: "切换容器页签/堆叠层 (QTab/QStacked)" },
-  { id: "switch_screen_page", label: "切换大屏子页面" },
-  { id: "open_dialog", label: "打开模态弹窗容器 (QDialog)" },
-  { id: "close_dialog", label: "关闭模态弹窗容器 (QDialog)" },
-  { id: "set_widget_state", label: "控制组件/分组框显隐与启禁用" },
-  { id: "exec_command", label: "执行后台受控指令 (阻塞/非阻塞)" },
-  { id: "db_mutate", label: "参数化修改数据库表字段" },
-  { id: "send_web_message", label: "发送 Web 消息 (站内广播/Webhook)" },
-  { id: "call_report_py", label: "调用报表 =PY() 模型测算并回填结果" },
-  { id: "navigate", label: "页面跳转 (报表/大屏/文档/URL)" },
+  { id: "set_widget_value", label: "传值刷新组件" },
+  { id: "set_var", label: "更新状态变量" },
+  { id: "refresh_widget", label: "刷新目标数据" },
+  { id: "switch_tab", label: "切换容器页签" },
+  { id: "switch_screen_page", label: "切换大屏子页" },
+  { id: "open_dialog", label: "打开弹窗容器" },
+  { id: "close_dialog", label: "关闭弹窗容器" },
+  { id: "set_widget_state", label: "显隐与启禁用" },
+  { id: "exec_command", label: "执行受控指令" },
+  { id: "db_mutate", label: "写入数据库表" },
+  { id: "send_web_message", label: "发送消息" },
+  { id: "call_report_py", label: "调用报表测算" },
+  { id: "navigate", label: "页面跳转" },
 ];
 
 const WIDGET_META_MAP = new Map(UNIVERSAL_WIDGET_LIBRARY.map((m) => [m.type, m]));
@@ -263,10 +263,18 @@ const WIDGET_SVG_PATHS = {
   ctrl_tabs: '<path d="M3 18h18M4 18V9a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v9M12 10h7a2 2 0 0 1 2 2v6"/>',
   ctrl_timer: '<circle cx="12" cy="13" r="7"/><path d="M9 3h6M12 13l3-3"/>',
   ctrl_log: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/>',
+  ctrl_spinbox: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h3M14 12h3M15.5 10.5v3"/>',
+  ctrl_progress_bar: '<rect x="3" y="9" width="18" height="6" rx="3"/><path d="M5 12h9" stroke-width="2.6"/>',
+  ctrl_led: '<circle cx="12" cy="12" r="5"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2"/>',
+  ctrl_lcd: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h3v6H7zM14 9h3v3h-3v3h3"/>',
+  ctrl_date_range: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M7 14h4M13 14h4"/>',
   ctrl_tab_container: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M5 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M13 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
   ctrl_group_box: '<rect x="3" y="5" width="18" height="15" rx="2" stroke-dasharray="3 2"/><path d="M6 5h6"/>',
   ctrl_stack_container: '<rect x="5" y="7" width="16" height="13" rx="2"/><path d="M3 15V5a2 2 0 0 1 2-2h11"/>',
   ctrl_dialog: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M17 7h1"/>',
+  ctrl_layout_box: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 12h18"/>',
+  ctrl_splitter: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M11 4v16M9 12l-2 0M15 12l2 0"/>',
+  ctrl_scroll_area: '<rect x="3" y="4" width="14" height="16" rx="2"/><path d="M20 6v12M19 8l1-2 1 2M19 16l1 2 1-2"/>',
 };
 
 const WIDGET_SVG_COLORS = {
@@ -282,7 +290,9 @@ const WIDGET_SVG_COLORS = {
   ctrl_tree: "#10B981", ctrl_input: "#4F46E5", ctrl_textarea: "#4F46E5", ctrl_checkbox: "#16A34A",
   ctrl_button: "#F59E0B", ctrl_switch: "#10B981", ctrl_slider: "#EC4899", ctrl_radio: "#6366F1",
   ctrl_tabs: "#8B5CF6", ctrl_timer: "#EA580C", ctrl_log: "#0F766E",
+  ctrl_spinbox: "#0284C7", ctrl_progress_bar: "#10B981", ctrl_led: "#22C55E", ctrl_lcd: "#06B6D4", ctrl_date_range: "#6366F1",
   ctrl_tab_container: "#7C3AED", ctrl_group_box: "#0284C7", ctrl_stack_container: "#9333EA", ctrl_dialog: "#DC2626",
+  ctrl_layout_box: "#0EA5E9", ctrl_splitter: "#8B5CF6", ctrl_scroll_area: "#14B8A6",
 };
 
 /** 轻量级零延迟全局悬浮 Tips（避免原生 title 延迟与侧栏 overflow 裁剪） */
@@ -362,11 +372,13 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
 
   const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_"));
   const ecItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.type.startsWith("ec_"));
-  const ctrlItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "interactive");
-  const containerItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "container");
+  const showInteractive = Boolean(opts.includeInteractive);
+  const ctrlItems = showInteractive ? UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "interactive") : [];
+  const containerItems = showInteractive ? UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "container") : [];
 
   container.innerHTML = `
     <input type="search" class="ctrl-input wlib-search" placeholder="筛选组件..." aria-label="筛选组件" />
+    ${showInteractive ? `
     <div class="wlib-group" data-wlib-group="interactive">
       <div class="wlib-group-hd">⚡ 交互控件 (${ctrlItems.length})</div>
       <div class="wlib-icon-grid">${ctrlItems.map(renderBtn).join("")}</div>
@@ -374,7 +386,7 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     <div class="wlib-group" data-wlib-group="container">
       <div class="wlib-group-hd">❏ Qt 容器 (${containerItems.length})</div>
       <div class="wlib-icon-grid">${containerItems.map(renderBtn).join("")}</div>
-    </div>
+    </div>` : ""}
     <div class="wlib-group" data-wlib-group="basic">
       <div class="wlib-group-hd">基础组件 (${basicItems.length})</div>
       <div class="wlib-icon-grid">${basicItems.map(renderBtn).join("")}</div>
