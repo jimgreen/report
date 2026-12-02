@@ -6598,12 +6598,166 @@ table.excel-grid td.grid-cell.has-formula-error::before {
 .layer-item.drag-over-bottom { border-bottom: 2px solid var(--accent); }
 .layer-group-tag {
   font-size: 9.5px;
-  padding: 0 3px;
+  padding: 0 4px;
   border-radius: 3px;
   background: color-mix(in srgb, #7C3AED 16%, transparent);
-  color: #7C3AED;
+  color: #A78BFA;
   margin-right: 4px;
   flex-shrink: 0;
+}
+.layer-item.is-child-layer {
+  padding-left: 18px;
+}
+.layer-child-arrow {
+  color: var(--text-tertiary);
+  font-size: 10px;
+  margin-right: 3px;
+  flex-shrink: 0;
+}
+.layer-tab-tag {
+  font-size: 9.5px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, #0EA5E9 16%, transparent);
+  color: #38BDF8;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+.bi-group-box-tag {
+  position: absolute;
+  left: -1px;
+  top: -19px;
+  padding: 1px 6px;
+  border-radius: 4px 4px 0 0;
+  background: #7C3AED;
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  pointer-events: none;
+  white-space: nowrap;
+}
+body.is-bi-dragging,
+body.is-bi-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+/* 容器拖拽相对位置可视化插入指示线与幽灵落点框 */
+.qct-drop-indicator {
+  position: absolute;
+  z-index: 160;
+  pointer-events: none;
+  background: #38BDF8;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.85), 0 0 2px #FFFFFF;
+  border-radius: 2px;
+}
+.qct-drop-indicator.is-v {
+  width: 3px;
+  transform: translateX(-1.5px);
+}
+.qct-drop-indicator.is-h {
+  height: 3px;
+  transform: translateY(-1.5px);
+}
+.qct-drop-indicator::before,
+.qct-drop-indicator::after {
+  content: "";
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38BDF8;
+  border: 1.5px solid #FFFFFF;
+}
+.qct-drop-indicator.is-v::before { top: -3px; left: -3.5px; }
+.qct-drop-indicator.is-v::after { bottom: -3px; left: -3.5px; }
+.qct-drop-indicator.is-h::before { left: -3px; top: -3.5px; }
+.qct-drop-indicator.is-h::after { right: -3px; top: -3.5px; }
+.qct-drop-pill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #0284C7;
+  color: #FFFFFF;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+}
+.qct-drop-ghost {
+  position: absolute;
+  z-index: 155;
+  pointer-events: none;
+  border: 2px dashed #38BDF8;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: inset 0 0 14px rgba(56, 189, 248, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+.qct-drop-ghost-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(2, 132, 199, 0.92);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+/* 双击弹窗双列紧凑布局与右栏高密度摘要直达行 */
+.bi-mdl-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  align-items: start;
+}
+.bi-mdl-subhead {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  margin: 10px 0 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bi-mdl-subhead:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.bi-insp-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  margin-bottom: 4px;
+}
+.bi-insp-link-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.bi-insp-link-meta b {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 /* ======================== 阶段2/3/4 统一补充：文档表格+钮/行高、制表位、表单公式彩框与快捷键浮层 ======================== */
@@ -9487,6 +9641,48 @@ td.grid-cell.py-pick-hl {
   flex-direction: column;
   overflow: hidden;
 }
+.bi-widget.is-qt-container.is-clean-container {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+.bi-widget.is-qt-container.is-clean-design-container {
+  overflow: visible;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+.bi-widget.is-qt-container.is-clean-design-container > .qct-body {
+  border-radius: inherit;
+}
+.bi-widget.is-qt-container.is-clean-design-container.selected,
+.bi-widget.is-qt-container.is-clean-design-container:hover {
+  border-color: var(--accent);
+}
+.qct-floating-tag {
+  position: absolute;
+  left: 0;
+  top: -19px;
+  height: 17px;
+  line-height: 17px;
+  padding: 0 6px;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 25;
+}
+.bi-widget.is-qt-container.is-clean-design-container:hover > .qct-floating-tag,
+.bi-widget.is-qt-container.is-clean-design-container.selected > .qct-floating-tag,
+.bi-widget.is-qt-container.is-clean-design-container.drop-target-active > .qct-floating-tag {
+  opacity: 1;
+}
 .qct-tab-bar {
   display: flex;
   align-items: center;
@@ -9632,21 +9828,45 @@ td.grid-cell.py-pick-hl {
 .qct-layout-body {
   display: flex;
   padding: 6px;
-  overflow: auto;
+  overflow: hidden;
   box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
 }
 .qct-layout-body.is-dir-row { flex-direction: row; align-items: stretch; }
 .qct-layout-body.is-dir-column { flex-direction: column; align-items: stretch; }
-.qct-layout-body.is-dir-grid { display: grid; align-content: start; }
+.qct-layout-body.is-dir-grid {
+  display: grid;
+  align-content: stretch;
+  grid-auto-rows: minmax(0, 1fr);
+}
 .qct-layout-body > .bi-widget {
   position: relative !important;
   left: auto !important;
   top: auto !important;
-  width: auto !important;
-  min-width: 0;
-  flex: 1 1 auto;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  box-sizing: border-box !important;
 }
-.qct-layout-body.is-dir-column > .bi-widget { flex: 0 0 auto; }
+.qct-layout-body.is-dir-row > .bi-widget {
+  flex: 1 1 0% !important;
+  width: auto !important;
+  height: 100% !important;
+}
+.qct-layout-body.is-dir-column > .bi-widget {
+  flex: 1 1 0% !important;
+  width: 100% !important;
+  height: auto !important;
+}
+.qct-layout-body.is-dir-grid > .bi-widget {
+  width: 100% !important;
+  height: 100% !important;
+}
+.qct-layout-body > .bi-widget > .bi-handle {
+  display: none !important;
+}
 
 .qct-split-body {
   display: flex;
@@ -10278,4 +10498,69 @@ td.is-cell-editable:hover {
   font-size: 11px;
   min-width: 126px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* 大屏设计器右栏上下分栏（图层列表 + 可调分割条 + 组件通用配置） */
+.bi-right-panel {
+  overflow: hidden;
+}
+.bi-right-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.bi-right-top {
+  flex: 0 0 var(--bi-right-layer-h, 230px);
+  min-height: 84px;
+  max-height: calc(100% - 140px);
+  overflow: auto;
+  padding: 6px;
+}
+.bi-right-resizer {
+  flex: 0 0 6px;
+  position: relative;
+  cursor: row-resize;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background 0.12s ease, border-color 0.12s ease;
+  user-select: none;
+}
+.bi-right-resizer::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34px;
+  height: 2px;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  background: var(--border-strong, var(--border-color));
+  transition: background 0.12s ease, width 0.12s ease;
+}
+.bi-right-resizer:hover,
+.bi-right-resizer.is-dragging {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent);
+}
+.bi-right-resizer:hover::after,
+.bi-right-resizer.is-dragging::after {
+  background: var(--accent);
+  width: 48px;
+}
+.bi-right-bottom {
+  flex: 1 1 0%;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.bi-right-subhead {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }

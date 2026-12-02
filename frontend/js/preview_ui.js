@@ -9,7 +9,7 @@ import { captureChartImagesFromDom, getChinaRegions, openPrintCalibrationModal }
 import { shouldUseVirtualTable, mountVirtualTable } from "./virtual_table.js";
 import { evaluateWidgetAlerts, exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
 import { ScreenRuntime, renderScreenWithContainers } from "./screen_runtime.js";
-import { CONTAINER_WIDGET_TYPES } from "./widget_library.js";
+import { CONTAINER_WIDGET_TYPES, UNIVERSAL_WIDGET_LIBRARY } from "./widget_library.js";
 import { t } from "./i18n.js";
 
 export class PreviewUI {
@@ -1757,12 +1757,22 @@ export class PreviewUI {
     this._screenRuntime = screenRuntime;
 
     const noHeadTypes = new Set([
-      "title", "clock", "marquee", "filter", "decoration",
-      "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_checkbox",
+      "title", "clock", "marquee", "filter", "decoration", "image", "iframe",
+      "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_textarea", "ctrl_checkbox",
       "ctrl_button", "ctrl_switch", "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer",
-      "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_date_range",
+      "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_date_range", "ctrl_label",
       ...CONTAINER_WIDGET_TYPES,
     ]);
+    const isDefaultTypeTitle = (w) => {
+      const raw = String(w.title || "").trim();
+      if (!raw) return true;
+      const cleaned = raw.replace(/\s*\(Q[^)]*\)\s*$/i, "").trim();
+      const meta = UNIVERSAL_WIDGET_LIBRARY.find((m) => m.type === w.type);
+      if (!meta) return false;
+      const lbl = String(t(meta.labelKey) || "").replace(/\s*\(Q[^)]*\)\s*$/i, "").trim();
+      const fb = String(meta.fallback || "").replace(/\s*\(Q[^)]*\)\s*$/i, "").trim();
+      return cleaned === fb || (lbl && cleaned === lbl);
+    };
 
     const createPreviewWidgetNode = (w) => {
       const el = document.createElement("div");
@@ -1802,7 +1812,9 @@ export class PreviewUI {
       const body = document.createElement("div");
       body.className = "bi-widget-body";
 
-      if (!noHeadTypes.has(w.type)) {
+      const stShowHdr = (w.style || {}).showHeader;
+      const shouldRenderHead = !noHeadTypes.has(w.type) && stShowHdr !== false && (stShowHdr === true || !isDefaultTypeTitle(w));
+      if (shouldRenderHead) {
         const head = document.createElement("div");
         head.className = "bi-widget-head";
         head.style.cursor = "default";

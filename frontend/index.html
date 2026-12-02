@@ -897,19 +897,19 @@
               <details class="wlib-group" data-wlib-group="bi_deco" open style="margin-top:6px;">
                 <summary class="wlib-group-hd"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#06B6D4;" aria-hidden="true"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></svg><span>科技装饰素材 (5)</span></summary>
                 <div class="bi-deco-grid wlib-icon-grid" id="biDecoGrid">
-                  <button type="button" class="wlib-icon-btn" data-bi-deco="border_tech" data-wlib-tip="科技角框" aria-label="科技角框" style="--wlib-c:#0EA5E9;">
+                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="border_tech" data-wlib-tip="科技角框" aria-label="科技角框" style="--wlib-c:#0EA5E9;">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4"/><rect x="7.5" y="7.5" width="9" height="9" rx="1" opacity="0.45"/></svg>
                   </button>
-                  <button type="button" class="wlib-icon-btn" data-bi-deco="border_glow" data-wlib-tip="发光边框" aria-label="发光边框" style="--wlib-c:#3B82F6;">
+                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="border_glow" data-wlib-tip="发光边框" aria-label="发光边框" style="--wlib-c:#3B82F6;">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><rect x="6" y="8" width="12" height="8" rx="1" opacity="0.45"/></svg>
                   </button>
-                  <button type="button" class="wlib-icon-btn" data-bi-deco="title_bar" data-wlib-tip="标题底座" aria-label="标题底座" style="--wlib-c:#6366F1;">
+                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="title_bar" data-wlib-tip="标题底座" aria-label="标题底座" style="--wlib-c:#6366F1;">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l3-4h12l3 4-3 4H6l-3-4z"/><path d="M8 10h8M6 17h12"/></svg>
                   </button>
-                  <button type="button" class="wlib-icon-btn" data-bi-deco="divider_flow" data-wlib-tip="流光分割" aria-label="流光分割" style="--wlib-c:#06B6D4;">
+                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="divider_flow" data-wlib-tip="流光分割" aria-label="流光分割" style="--wlib-c:#06B6D4;">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h6M16 12h6"/><polygon points="12 8 16 12 12 16 8 12 12 8"/></svg>
                   </button>
-                  <button type="button" class="wlib-icon-btn" data-bi-deco="corner_pulse" data-wlib-tip="脉冲徽标" aria-label="脉冲徽标" style="--wlib-c:#8B5CF6;">
+                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="corner_pulse" data-wlib-tip="脉冲徽标" aria-label="脉冲徽标" style="--wlib-c:#8B5CF6;">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="12" r="6" opacity="0.65"/><circle cx="12" cy="12" r="9.5" stroke-dasharray="3 3" opacity="0.5"/></svg>
                   </button>
                 </div>
@@ -917,13 +917,6 @@
               <details class="wlib-group" data-wlib-group="bi_snippets" open style="margin-top:4px;">
                 <summary class="wlib-group-hd"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#F59E0B;" aria-hidden="true"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg><span>我的复用模块</span></summary>
                 <div id="biSnippetsList" style="display:grid;gap:4px;padding:2px 0;"></div>
-              </details>
-              <details class="wlib-group" data-wlib-group="bi_layers" open style="margin-top:4px;">
-                <summary class="wlib-group-hd" style="justify-content:space-between;">
-                  <span style="display:inline-flex;align-items:center;gap:4px;"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#6366F1;" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg><span data-i18n="bi.layers">图层列表</span></span>
-                  <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:88px;font-size:11px;padding:0 5px;" placeholder="筛选图层..." />
-                </summary>
-                <div id="biLayerList"></div>
               </details>
             </div>
             <div class="side-scroll" id="biLeftFieldsPane" style="display:none;">
@@ -990,8 +983,8 @@
                 <option value="clean_light">极简商务白</option>
               </select>
               <span class="tool-sep"></span>
-              <button class="btn btn-xs" id="btnBiGroup" title="选中 2 个以上组件成组 (Ctrl+G)">成组</button>
-              <button class="btn btn-xs" id="btnBiUngroup" title="解组 (Ctrl+Shift+G)">解组</button>
+              <button class="btn btn-xs" id="btnBiGroup" title="将选中的 2 个以上组件组合为整体 (Ctrl+G)">组合</button>
+              <button class="btn btn-xs" id="btnBiUngroup" title="取消当前组合，恢复组件独立编辑 (Ctrl+Shift+G)">取消组合</button>
               <button class="btn btn-xs" id="btnBiStyleBrush" title="组件样式刷：复制外观一键刷给其他组件">样式刷</button>
               <button class="btn btn-xs" id="btnBiHistory" title="查看并一键回溯历史操作时间轴">历史</button>
               <div class="btn-drop-wrap" data-global-drop>
@@ -1031,9 +1024,24 @@
             <div class="bi-pages-bar" id="biPagesBar"></div>
           </div>
 
-          <div class="panel">
-            <div class="panel-head"><h2 class="panel-title" data-i18n="bi.props">组件通用配置</h2></div>
-            <div class="side-scroll" id="biPropInspector"></div>
+          <div class="panel bi-right-panel" id="biRightPanel">
+            <div class="panel-head" style="gap:5px;">
+              <h2 class="panel-title" style="display:inline-flex;align-items:center;gap:4px;flex:1;min-width:0;">
+                <svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#6366F1;" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
+                <span data-i18n="bi.layers">图层列表</span>
+              </h2>
+              <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:96px;font-size:11px;padding:0 5px;" placeholder="筛选图层..." />
+            </div>
+            <div class="bi-right-split" id="biRightSplit">
+              <div class="bi-right-top side-scroll" id="biRightLayersPane">
+                <div id="biLayerList"></div>
+              </div>
+              <div class="bi-right-resizer" id="biRightSplitResizer" title="上下拖动调节高度"></div>
+              <div class="bi-right-bottom" id="biRightPropsPane">
+                <div class="panel-head bi-right-subhead"><h2 class="panel-title" data-i18n="bi.props">组件通用配置</h2></div>
+                <div class="side-scroll" id="biPropInspector"></div>
+              </div>
+            </div>
           </div>
         </div>
       </section>

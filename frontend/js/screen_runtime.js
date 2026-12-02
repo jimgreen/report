@@ -586,20 +586,27 @@ export class ScreenRuntime {
     this.widgetFlags[containerId] = { ...(this.widgetFlags[containerId] || {}), activeTab: tabKey };
     const card = this.canvasEl.querySelector(`.bi-widget[data-wid="${containerId}"]`);
     if (!card) return;
+    const containerW = (this.widgets || []).find((x) => x.id === containerId);
+    const isDynDs = containerW?.style?.tabSource === "dataset";
     card.querySelectorAll(":scope > .qct-tab-bar [data-qct-tab]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.qctTab === tabKey);
     });
     const childNodes = [...card.querySelectorAll(":scope > .qct-body > .bi-widget[data-parent-tab]")];
     const hasExactMatch = childNodes.some((n) => n.dataset.parentTab === tabKey);
+    let shownAny = false;
     childNodes.forEach((childEl) => {
-      // 若为数据库动态页签且当前页签下无专属子组件，则共享展示默认模板子组件并触发重绘
-      const show = childEl.dataset.parentTab === "__shared__" || (hasExactMatch ? childEl.dataset.parentTab === tabKey : true);
+      // 仅当为数据库动态页签且当前页签下无专属子组件时，共享展示默认模板子组件；静态页签严格按页签隔离
+      const show = childEl.dataset.parentTab === "__shared__" || (isDynDs && !hasExactMatch ? true : childEl.dataset.parentTab === tabKey);
       childEl.style.display = show ? "" : "none";
       if (show) {
+        shownAny = true;
         const cid = childEl.dataset.wid;
         requestAnimationFrame(() => this.rerenderWidget(cid));
       }
     });
+    if (shownAny) {
+      setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
+    }
   }
 
   setDialogVisible(dialogId, open) {
@@ -989,7 +996,7 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
       box.style.height = `${Number(w.style?.height || w.h || 260)}px`;
       box.innerHTML = `
         <div class="qct-dialog-head">
-          <span>${_esc(w.title || "弹窗容器")}</span>
+          <span>${_esc(_resolveWidgetTitle(w, "弹窗标题").replace(/\s*\(Q[^)]*\)\s*$/i, ""))}</span>
           <button type="button" class="btn btn-xs btn-ghost" data-qct-dlg-close>✕</button>
         </div>
         <div class="qct-body qct-dialog-body"></div>
@@ -1084,44 +1091,88 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
         const bodyDiv = document.createElement("div");
         bodyDiv.className = "qct-body";
         node.appendChild(bodyDiv);
-        const hasExactKid = kids.some((cw) => (cw.parentTab || tabs[0].key) === activeTab);
+        const tabKeySet = new Set(tabs.map((tb) => tb.key));
+        const normTab = (raw) => {
+          if (!raw) return tabs[0].key;
+          if (raw === "__shared__" || tabKeySet.has(raw)) return raw;
+          return tabs[0].key;
+        };
+        const hasExactKid = kids.some((cw) => normTab(cw.parentTab) === activeTab);
         kids.forEach((cw) => {
-          const cTab = cw.parentTab || tabs[0].key;
+          const cTab = normTab(cw.parentTab);
           mountOne(cw, bodyDiv, cTab);
           const cNode = bodyDiv.querySelector(`:scope > .bi-widget[data-wid="${cw.id}"]`);
           const shouldHide = isDynDs && !hasExactKid ? false : (cTab !== "__shared__" && cTab !== activeTab);
           if (cNode && shouldHide) cNode.style.display = "none";
         });
       } else if (w.type === "ctrl_group_box" || w.type === "ctrl_dialog") {
-        const head = document.createElement("div");
-        head.className = "qct-grp-head";
-        head.innerHTML = `<span>${_esc(_resolveWidgetTitle(w, w.type === "ctrl_dialog" ? "弹窗容器" : "分组框"))}</span>${st.collapsible ? '<button type="button" class="btn btn-xs btn-ghost" data-qct-collapse>▾</button>' : ""}`;
+        const rawTitle = String(w.title || "").trim();
+        const cleanTitle = rawTitle.replace(/\s*\(Q[^)]*\)\s*$/i, "").trim();
+        const isDefaultGrpTitle = !cleanTitle || /^(分组框|QGroupBox|弹窗容器|模态弹窗)$/i.test(cleanTitle);
+        const isDialog = w.type === "ctrl_dialog";
+        const showHead = isDialog
+          ? st.showHeader !== false
+          : (st.showHeader !== false && !!cleanTitle && (designMode || st.showHeader === true || !isDefaultGrpTitle));
         const bodyDiv = document.createElement("div");
         bodyDiv.className = "qct-body";
-        node.appendChild(head);
+        if (showHead) {
+          const head = document.createElement("div");
+          head.className = "qct-grp-head";
+          const displayTitle = isDialog
+            ? (cleanTitle && !/^模态弹窗$/i.test(cleanTitle) ? _resolveWidgetTitle({ ...w, title: cleanTitle }, "弹窗标题") : "弹窗标题")
+            : _resolveWidgetTitle({ ...w, title: cleanTitle }, "分组标题");
+          head.innerHTML = `<span>${_esc(displayTitle)}</span>${st.collapsible ? '<button type="button" class="btn btn-xs btn-ghost" data-qct-collapse>▾</button>' : ""}`;
+          node.appendChild(head);
+          head.querySelector("[data-qct-collapse]")?.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const collapsed = bodyDiv.style.display !== "none";
+            bodyDiv.style.display = collapsed ? "none" : "";
+            ev.currentTarget.textContent = collapsed ? "▸" : "▾";
+            runtime?.emit(w.id, "onToggleCollapse", { collapsed, value: collapsed });
+          });
+        } else if (!isDialog) {
+          if (designMode) {
+            node.classList.add("is-clean-design-container");
+            const tag = document.createElement("span");
+            tag.className = "qct-floating-tag";
+            tag.textContent = "分组框";
+            node.appendChild(tag);
+          } else {
+            node.classList.add("is-clean-container");
+          }
+        }
         node.appendChild(bodyDiv);
-        head.querySelector("[data-qct-collapse]")?.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const collapsed = bodyDiv.style.display !== "none";
-          bodyDiv.style.display = collapsed ? "none" : "";
-          ev.currentTarget.textContent = collapsed ? "▸" : "▾";
-          runtime?.emit(w.id, "onToggleCollapse", { collapsed, value: collapsed });
-        });
         kids.forEach((cw) => mountOne(cw, bodyDiv));
       } else if (w.type === "ctrl_layout_box") {
         const dir = st.direction || "row";
         const gap = Math.max(0, Number(st.gap ?? 8));
         const cols = Math.max(1, Math.min(6, Number(st.columns || 2)));
-        const head = document.createElement("div");
-        head.className = "qct-grp-head";
-        head.innerHTML = `<span>${_esc(_resolveWidgetTitle(w, "弹性布局"))}</span><span class="mono" style="font-size:10px;opacity:.7;">${dir === "grid" ? `GRID ${cols}×` : dir.toUpperCase()}</span>`;
+        const showHead = st.showHeader === true;
+        if (showHead) {
+          const head = document.createElement("div");
+          head.className = "qct-grp-head";
+          head.innerHTML = `<span>${_esc(_resolveWidgetTitle(w, "弹性布局").replace(/\s*\(Q[^)]*\)\s*$/i, ""))}</span><span class="mono" style="font-size:10px;opacity:.7;">${dir === "grid" ? `GRID ${cols}×` : dir.toUpperCase()}</span>`;
+          node.appendChild(head);
+        } else if (designMode) {
+          node.classList.add("is-clean-design-container");
+          const tag = document.createElement("span");
+          tag.className = "qct-floating-tag";
+          tag.textContent = `弹性布局 · ${dir === "grid" ? `GRID ${cols}×` : dir.toUpperCase()}`;
+          node.appendChild(tag);
+        } else {
+          node.classList.add("is-clean-container");
+        }
         const bodyDiv = document.createElement("div");
         bodyDiv.className = `qct-body qct-layout-body is-dir-${dir}`;
         bodyDiv.style.gap = `${gap}px`;
         if (dir === "grid") bodyDiv.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-        node.appendChild(head);
         node.appendChild(bodyDiv);
-        kids.forEach((cw) => mountOne(cw, bodyDiv));
+        const orderedKids = [...kids].sort((a, b) => {
+          const oa = Number.isFinite(Number(a.layoutOrder)) ? Number(a.layoutOrder) : 999999;
+          const ob = Number.isFinite(Number(b.layoutOrder)) ? Number(b.layoutOrder) : 999999;
+          return oa - ob;
+        });
+        orderedKids.forEach((cw) => mountOne(cw, bodyDiv));
       } else if (w.type === "ctrl_splitter") {
         const orient = st.orientation === "vertical" ? "vertical" : "horizontal";
         const initRatio = Math.max(15, Math.min(85, Number(st.splitRatio || 42)));
@@ -1169,14 +1220,30 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
           window.addEventListener("mouseup", onUp);
         });
       } else if (w.type === "ctrl_scroll_area") {
-        const head = document.createElement("div");
-        head.className = "qct-grp-head";
-        head.innerHTML = `<span>${_esc(w.title || "滚动区域")}</span>`;
+        const showHead = st.showHeader === true;
+        if (showHead) {
+          const head = document.createElement("div");
+          head.className = "qct-grp-head";
+          head.innerHTML = `<span>${_esc(String(w.title || "滚动区域").replace(/\s*\(Q[^)]*\)\s*$/i, ""))}</span>`;
+          node.appendChild(head);
+        } else if (designMode) {
+          node.classList.add("is-clean-design-container");
+          const tag = document.createElement("span");
+          tag.className = "qct-floating-tag";
+          tag.textContent = "滚动区域";
+          node.appendChild(tag);
+        } else {
+          node.classList.add("is-clean-container");
+        }
         const bodyDiv = document.createElement("div");
         bodyDiv.className = "qct-body qct-scroll-body";
-        node.appendChild(head);
         node.appendChild(bodyDiv);
-        kids.forEach((cw) => mountOne(cw, bodyDiv));
+        const orderedKids = [...kids].sort((a, b) => {
+          const oa = Number.isFinite(Number(a.layoutOrder)) ? Number(a.layoutOrder) : 999999;
+          const ob = Number.isFinite(Number(b.layoutOrder)) ? Number(b.layoutOrder) : 999999;
+          return oa - ob;
+        });
+        orderedKids.forEach((cw) => mountOne(cw, bodyDiv));
       }
     }
   };
