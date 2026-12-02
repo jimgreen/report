@@ -7197,7 +7197,13 @@ body.mobile-mode #previewBiCanvas .bi-widget {
   width: 100% !important;
   height: auto !important;
   min-height: 0;
+  display: flex !important;
+  flex-direction: column !important;
   box-sizing: border-box !important;
+}
+body.mobile-mode #previewBiCanvas .bi-widget > .bi-widget-body {
+  flex: 1;
+  min-height: 0;
 }
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="title"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="clock"],
@@ -7213,28 +7219,61 @@ body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="kpi"] {
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype^="ctrl_"] {
   min-height: 44px;
 }
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ctrl_lcd"] {
+  min-height: 86px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ctrl_progress_bar"] {
+  min-height: 58px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ctrl_log"] {
+  height: 170px !important;
+  min-height: 170px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ctrl_textarea"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ctrl_tree"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ctrl_tabs"] {
+  min-height: 140px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="carousel_card"] {
+  min-height: 180px;
+}
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="table"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="pivot"] {
   min-height: 220px;
 }
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype^="ec_"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="bar"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="line"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="pie"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="area"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="combo"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="radar"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="scatter"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="gauge"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="funnel"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="liquid"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="wordcloud"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="progress"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="heatmap"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="treemap"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="parallel"],
-body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ts_curve"],
-body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="gis_map"],
-body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="map"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="topology"],
 body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="svg_scada"] {
-  height: 248px !important;
-  min-height: 248px;
+  height: 260px !important;
+  min-height: 260px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="map"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype^="gis_"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype^="geo_"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ts_curve"] {
+  height: 300px !important;
+  min-height: 300px;
+}
+body.mobile-mode .ts-curve-bar,
+body.mobile-mode .ts-legend-bar {
+  flex-wrap: wrap !important;
+  height: auto !important;
+  gap: 4px !important;
 }
 body.mobile-mode .preview-table td:first-child,
 body.mobile-mode .preview-table th:first-child {
@@ -7260,7 +7299,9 @@ body.mobile-mode .preview-table th:first-child {
   border: none;
 }
 body.mobile-mode.mobile-frame #previewContainer {
+  width: min(412px, calc(100% - 20px)) !important;
   max-width: 412px;
+  box-sizing: border-box;
   margin: 10px auto;
   border: 6px solid #1E293B;
   border-radius: 26px;
