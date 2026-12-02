@@ -991,6 +991,10 @@ def seed_initial_data() -> None:
         # 12. 幂等预置 v19.0 空间地理点/线/面数据集与 GIS 2D/3D 全景态势大屏
         _seed_gis_3d_demo(conn, ts)
 
+        # 13. 幂等预置 v19.0 独立时空数据源、16 个行业时空数据集及 14 场景 × 4 套 = 56 套差异化大屏模板
+        from backend.seed_v19_screens import seed_v19_scene_screens
+        seed_v19_scene_screens(conn, ts)
+
 
 def _seed_signal_slot_demo(conn: Any, ts: str) -> None:
     """幂等写入 v18.0 受控后台指令模板与「⚡ Qt Signal-Slot 交互式调控台（演示）」大屏。"""

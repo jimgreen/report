@@ -217,6 +217,11 @@ def get_industry_db_path() -> Path:
     return get_data_dir() / "industry_demo.db"
 
 
+def get_spatiotemporal_db_path() -> Path:
+    """获取独立的全行业时空与 GIS 示范业务数据库路径（覆盖全部 14 个应用案例的点/线/面空间数据与多粒度时序数据）。"""
+    return get_data_dir() / "spatiotemporal_demo.db"
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
