@@ -6082,8 +6082,14 @@ export class ScreenDesigner {
     }
     if (w.type === "ctrl_tree") {
       return `
-        <div class="bi-mdl-subhead">QTreeWidget 节点树 JSON</div>
-        <textarea class="ctrl-textarea mono" id="${pfx}TreeJson" rows="4" style="font-size:11px;width:100%;">${escA(JSON.stringify(st.nodes || [], null, 2))}</textarea>`;
+        <div class="bi-mdl-subhead" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <span>多级列表节点定义 (JSON)</span>
+          <span style="display:inline-flex;gap:4px;">
+            <button type="button" class="btn btn-xs" id="${pfx}TreeSampleBtn">填入3级示例</button>
+            <button type="button" class="btn btn-xs" id="${pfx}TreeValidBtn">校验格式</button>
+          </span>
+        </div>
+        <textarea class="ctrl-textarea mono" id="${pfx}TreeJson" rows="6" style="font-size:11px;width:100%;">${escA(JSON.stringify(st.nodes || [], null, 2))}</textarea>`;
     }
     return "";
   }
@@ -6698,10 +6704,63 @@ export class ScreenDesigner {
       }
     });
 
-    // 绑定弹窗内页签容器动态管理事件
+    // 绑定弹窗内页签容器与多级树动态管理事件
     const bindModalTabMgr = () => {
       const host = document.getElementById("biMdlCtrlSpecHost");
       if (!host) return;
+      host.querySelector("#biMdlTreeSampleBtn")?.addEventListener("click", () => {
+        const ta = host.querySelector("#biMdlTreeJson");
+        if (!ta) return;
+        const sample = [
+          {
+            id: "all",
+            label: "全部场站",
+            value: "",
+            children: [
+              {
+                id: "st_hd",
+                label: "华东主站",
+                value: "华东",
+                children: [
+                  { id: "dev_inv101", label: "INV-101 逆变器", value: "华东" },
+                  { id: "dev_pcs102", label: "PCS-102 储能变流器", value: "华东" },
+                ],
+              },
+              {
+                id: "st_hb",
+                label: "华北主站",
+                value: "华北",
+                children: [
+                  { id: "dev_trf201", label: "TRF-201 主变压器", value: "华北" },
+                ],
+              },
+            ],
+          },
+        ];
+        ta.value = JSON.stringify(sample, null, 2);
+        showToast("已填入 3 级区域-站房-设备树示例", "ok");
+      });
+      host.querySelector("#biMdlTreeValidBtn")?.addEventListener("click", () => {
+        const ta = host.querySelector("#biMdlTreeJson");
+        if (!ta) return;
+        try {
+          const arr = JSON.parse(ta.value || "[]");
+          if (!Array.isArray(arr)) throw new Error("根节点必须为 JSON 数组");
+          let count = 0;
+          let maxDepth = 0;
+          const walk = (list, d) => {
+            list.forEach((n) => {
+              count += 1;
+              if (d > maxDepth) maxDepth = d;
+              if (Array.isArray(n.children) && n.children.length) walk(n.children, d + 1);
+            });
+          };
+          walk(arr, 1);
+          showToast(`校验通过：共 ${maxDepth} 级，${count} 个节点`, "ok");
+        } catch (err) {
+          showToast(`JSON 格式有误：${err.message}`, "danger");
+        }
+      });
       host.querySelector("#biMdlTabSource")?.addEventListener("change", (e) => {
         w.style = { ...(w.style || {}), tabSource: e.target.value === "dataset" ? "dataset" : "manual" };
         host.innerHTML = this._buildCtrlSpecHtml(w, "biMdl");

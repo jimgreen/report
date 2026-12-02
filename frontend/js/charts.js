@@ -2147,7 +2147,7 @@ function renderTableWidget(container, widget, rows, opts = {}) {
 function renderTitleWidget(container, widget) {
   const st = widget.style || {};
   const dc = widget.dataConfig || {};
-  const text = dc.text || widget.title || "";
+  const text = dc.text || st.text || widget.title || "";
   container.innerHTML = `<div style="flex:1;display:flex;align-items:center;justify-content:${
     st.align === "left" ? "flex-start" : st.align === "right" ? "flex-end" : "center"
   };font-size:${st.fontSize || 17}px;font-weight:700;letter-spacing:0.03em;padding:0 10px;">${text}</div>`;
@@ -3191,12 +3191,13 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
     const normOpts = options.map((o) => (o && typeof o === "object" ? { label: String(o.label ?? o.value ?? ""), value: String(o.value ?? "") } : { label: String(o), value: String(o) }));
     const cur = getCurVal(st.defaultValue ?? (normOpts[0]?.value || ""));
     const isMulti = Boolean(st.multiple);
-    const selectedSet = new Set(Array.isArray(cur) ? cur.map(String) : String(cur || "").split(",").filter(Boolean));
+    const curStr = String(cur ?? "");
+    const selectedSet = new Set(Array.isArray(cur) ? cur.map(String) : curStr.split(",").filter(Boolean));
     container.innerHTML = `
       <div class="qctrl-inline">
         ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
         <select class="ctrl-select qctrl-fill" ${isMulti ? "multiple" : ""} ${isDisabled || !interactive ? "disabled" : ""}>
-          ${normOpts.map((o) => `<option value="${_escCtrlHtml(o.value)}" ${selectedSet.has(o.value) ? "selected" : ""}>${_escCtrlHtml(o.label)}</option>`).join("")}
+          ${normOpts.map((o) => `<option value="${_escCtrlHtml(o.value)}" ${(isMulti ? selectedSet.has(o.value) : curStr === o.value) ? "selected" : ""}>${_escCtrlHtml(o.label)}</option>`).join("")}
         </select>
       </div>
     `;
@@ -3357,7 +3358,7 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
           return `
             <div class="qctrl-tree-item">
               <div class="qctrl-tree-row ${isAct ? "active" : ""}" style="padding-left:${8 + depth * 14}px;" data-nid="${_escCtrlHtml(n.id)}" data-nval="${_escCtrlHtml(n.value ?? n.label)}" data-nlbl="${_escCtrlHtml(n.label)}">
-                <span class="qctrl-tree-dot">${kids ? "▾" : "•"}</span>
+                <span class="qctrl-tree-dot" ${kids ? 'data-tree-toggle="1" style="cursor:pointer;"' : ""}>${kids ? "▾" : "•"}</span>
                 <span>${_escCtrlHtml(n.label)}</span>
               </div>
               ${kids ? `<div class="qctrl-tree-kids">${kids}</div>` : ""}
@@ -3377,6 +3378,17 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
       container.querySelectorAll(".qctrl-tree-row").forEach((r) => {
         const hit = !kw || (r.dataset.nlbl || "").toLowerCase().includes(kw);
         r.style.display = hit ? "" : "none";
+      });
+    });
+    container.querySelectorAll('[data-tree-toggle="1"]').forEach((dot) => {
+      dot.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const itemEl = dot.closest(".qctrl-tree-item");
+        const kidsEl = itemEl?.querySelector(":scope > .qctrl-tree-kids");
+        if (!kidsEl) return;
+        const collapsed = kidsEl.style.display !== "none";
+        kidsEl.style.display = collapsed ? "none" : "";
+        dot.textContent = collapsed ? "▸" : "▾";
       });
     });
     container.querySelectorAll(".qctrl-tree-row").forEach((r) => {

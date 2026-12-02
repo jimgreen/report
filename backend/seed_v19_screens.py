@@ -36,7 +36,7 @@ from typing import Any
 from backend.db import get_spatiotemporal_db_path
 from backend.seed_energy import _w
 
-V19_SCREENS_SEED_VER = "v19_14scenes_57screens_r5"
+V19_SCREENS_SEED_VER = "v20.2_14scenes_diverse_r6"
 
 
 def _make_rect_poly(lon: float, lat: float, dlon: float = 0.45, dlat: float = 0.32) -> str:
@@ -391,8 +391,28 @@ def _dash_shell(bg: str, widgets: list[dict[str, Any]], interactions: list[dict[
     return cfg
 
 
-def _build_deck3d_screen(s: dict[str, Any]) -> dict[str, Any]:
-    """套型 A：Deck.gl 3D 空间态势舱（双 Deck.gl 空间图 + 顶部 4 KPI + 底部已有行业分析图与明细表）。"""
+def _w_child(
+    wid: str,
+    wtype: str,
+    title: str,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    parent_id: str,
+    parent_tab: str = "default",
+    dc: dict[str, Any] | None = None,
+    st: dict[str, Any] | None = None,
+    z: int = 4,
+) -> dict[str, Any]:
+    item = _w(wid, wtype, title, x, y, w, h, dc or {}, st or {}, z)
+    item["parentId"] = parent_id
+    item["parentTab"] = parent_tab
+    return item
+
+
+def _build_deck3d_screen(s: dict[str, Any], variant: int = 0) -> dict[str, Any]:
+    """套型 A：Deck.gl 3D 空间态势舱（3 种差异化空间骨架 + 科技装饰 + 表格单元格实时联动回显）。"""
     geo_ds = s["geo_ds"]
     val1, val2 = s["geo_v1"], s["geo_v2"]
     m1_type, m1_title, m1_scheme = s["deck1"]
@@ -400,6 +420,7 @@ def _build_deck3d_screen(s: dict[str, Any]) -> dict[str, Any]:
     extra_geo_style = dict(s.get("geo_view") or {})
     bm1 = s.get("bm_a1", "osm_carto_dark")
     bm2 = s.get("bm_a2", "offline_vector")
+    v = variant % 3
 
     def _geo_dc(gt: str, vf: str) -> dict[str, Any]:
         if gt == "geo_arc_3d":
@@ -412,28 +433,79 @@ def _build_deck3d_screen(s: dict[str, Any]) -> dict[str, Any]:
 
     kpis = s["kpis_a"]
     aux_chart = s["aux_a"]
-    widgets = [
-        _w("t_hdr", "title", s["title_a"], 14, 8, 1068, 40, {"text": s["title_a"]}, {"fontSize": 17, "frame": "tech"}),
-        _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
-        _w("k1", "kpi", kpis[0][0], 14, 56, 304, 72, {"datasetCode": kpis[0][1], "valueField": kpis[0][2]}, {"agg": kpis[0][3], "unit": kpis[0][4], "accentColor": s["accent"]}),
-        _w("k2", "kpi", kpis[1][0], 330, 56, 304, 72, {"datasetCode": kpis[1][1], "valueField": kpis[1][2]}, {"agg": kpis[1][3], "unit": kpis[1][4], "accentColor": s["accent2"]}),
-        _w("k3", "kpi", kpis[2][0], 646, 56, 304, 72, {"datasetCode": kpis[2][1], "valueField": kpis[2][2]}, {"agg": kpis[2][3], "unit": kpis[2][4], "accentColor": s["accent"]}),
-        _w("k4", "kpi", kpis[3][0], 962, 56, 304, 72, {"datasetCode": kpis[3][1], "valueField": kpis[3][2]}, {"agg": kpis[3][3], "unit": kpis[3][4], "accentColor": s["accent2"]}),
-        _w("g1", m1_type, m1_title, 14, 136, 620, 344, _geo_dc(m1_type, val1), {"basemap": bm1, "pitch": 45, "extruded": True, "colorScheme": m1_scheme, **extra_geo_style}),
-        _w("g2", m2_type, m2_title, 646, 136, 620, 344, _geo_dc(m2_type, val2), {"basemap": bm2, "pitch": 45, "extruded": True, "colorScheme": m2_scheme, **extra_geo_style}),
-        _w("c_aux", aux_chart["type"], aux_chart["title"], 14, 490, 540, 218, aux_chart["dc"], aux_chart.get("st", {})),
-        _w("tb_geo", "table", s["tbl_a_title"], 566, 490, 700, 218, {"datasetCode": geo_ds, "columns": ["name", s["geo_cat"], val1, val2, "height_m"]}, {}),
+    interactions = [
+        {
+            "id": "ix_a_tbl_echo",
+            "enabled": True,
+            "sourceId": "tb_geo",
+            "signal": "onCellClick",
+            "targetId": "w_a_echo",
+            "slot": "set_widget_value",
+            "params": {"value": "已定位 {{event.row.name}} · {{event.colKey}}={{event.value}}"},
+        },
     ]
-    return _dash_shell(s["bg_a"], widgets)
+
+    if v == 0:
+        # 变体 0：巨幅左主 3D 图 + 右侧上下双辅图 + 顶部流光标题底座与脉冲徽标
+        widgets = [
+            _w("d_tbar", "decoration", "标题底座", 14, 6, 910, 44, {}, {"decoKind": "title_bar", "color": s["accent"], "accentColor": s["accent2"], "text": s["title_a"], "fontSize": 17}, 1),
+            _w("d_pulse", "decoration", "实时脉冲", 932, 10, 152, 36, {}, {"decoKind": "corner_pulse", "color": s["accent2"], "text": "3D 空间在线"}, 2),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("k1", "kpi", kpis[0][0], 14, 56, 224, 68, {"datasetCode": kpis[0][1], "valueField": kpis[0][2]}, {"agg": kpis[0][3], "unit": kpis[0][4], "accentColor": s["accent"]}),
+            _w("k2", "kpi", kpis[1][0], 246, 56, 224, 68, {"datasetCode": kpis[1][1], "valueField": kpis[1][2]}, {"agg": kpis[1][3], "unit": kpis[1][4], "accentColor": s["accent2"]}),
+            _w("k3", "kpi", kpis[2][0], 478, 56, 224, 68, {"datasetCode": kpis[2][1], "valueField": kpis[2][2]}, {"agg": kpis[2][3], "unit": kpis[2][4], "accentColor": s["accent"]}),
+            _w("w_a_echo", "ctrl_label", "空间点选回显", 710, 56, 556, 68, {}, {"valueMode": "signal", "defaultText": "点击底部空间台账任意单元格可实时高亮并定位详情", "accentColor": s["accent"], "frame": "tech"}),
+            _w("g1", m1_type, m1_title, 14, 132, 720, 384, _geo_dc(m1_type, val1), {"basemap": bm1, "pitch": 48, "extruded": True, "colorScheme": m1_scheme, **extra_geo_style}),
+            _w("g2", m2_type, m2_title, 744, 132, 522, 188, _geo_dc(m2_type, val2), {"basemap": bm2, "pitch": 42, "extruded": True, "colorScheme": m2_scheme, **extra_geo_style}),
+            _w("c_aux", aux_chart["type"], aux_chart["title"], 744, 328, 522, 188, aux_chart["dc"], aux_chart.get("st", {})),
+            _w("tb_geo", "table", s["tbl_a_title"], 14, 524, 1252, 184, {"datasetCode": geo_ds, "columns": ["name", s["geo_cat"], val1, val2, "height_m"]}, {"frame": "tech"}),
+        ]
+    elif v == 1:
+        # 变体 1：对称双 3D 舱 + 科技角框包边 + 底部三栏融合
+        widgets = [
+            _w("d_b1", "decoration", "科技角框左", 10, 132, 628, 352, {}, {"decoKind": "border_tech", "color": s["accent"], "accentColor": s["accent2"]}, 1),
+            _w("d_b2", "decoration", "科技角框右", 642, 132, 628, 352, {}, {"decoKind": "border_tech", "color": s["accent2"], "accentColor": s["accent"]}, 1),
+            _w("t_hdr", "title", s["title_a"], 14, 8, 1068, 40, {"text": s["title_a"]}, {"fontSize": 17, "frame": "tech"}),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("k1", "kpi", kpis[0][0], 14, 56, 304, 68, {"datasetCode": kpis[0][1], "valueField": kpis[0][2]}, {"agg": kpis[0][3], "unit": kpis[0][4], "accentColor": s["accent"]}),
+            _w("k2", "kpi", kpis[1][0], 330, 56, 304, 68, {"datasetCode": kpis[1][1], "valueField": kpis[1][2]}, {"agg": kpis[1][3], "unit": kpis[1][4], "accentColor": s["accent2"]}),
+            _w("k3", "kpi", kpis[2][0], 646, 56, 304, 68, {"datasetCode": kpis[2][1], "valueField": kpis[2][2]}, {"agg": kpis[2][3], "unit": kpis[2][4], "accentColor": s["accent"]}),
+            _w("k4", "kpi", kpis[3][0], 962, 56, 304, 68, {"datasetCode": kpis[3][1], "valueField": kpis[3][2]}, {"agg": kpis[3][3], "unit": kpis[3][4], "accentColor": s["accent2"]}),
+            _w("g1", m1_type, m1_title, 16, 138, 616, 340, _geo_dc(m1_type, val1), {"basemap": bm1, "pitch": 45, "extruded": True, "colorScheme": m1_scheme, **extra_geo_style}),
+            _w("g2", m2_type, m2_title, 648, 138, 616, 340, _geo_dc(m2_type, val2), {"basemap": bm2, "pitch": 45, "extruded": True, "colorScheme": m2_scheme, **extra_geo_style}),
+            _w("c_aux", aux_chart["type"], aux_chart["title"], 14, 492, 420, 216, aux_chart["dc"], aux_chart.get("st", {})),
+            _w("w_a_echo", "ctrl_label", "点选联动回显", 444, 492, 822, 40, {}, {"valueMode": "signal", "defaultText": "点击下方台账单元格联动显示选中节点数据", "accentColor": s["accent2"], "frame": "tech"}),
+            _w("tb_geo", "table", s["tbl_a_title"], 444, 538, 822, 170, {"datasetCode": geo_ds, "columns": ["name", s["geo_cat"], val1, val2, "height_m"]}, {}),
+        ]
+    else:
+        # 变体 2：左侧 KPI 竖条 + 流光分割线 + 右侧上下双空间舱与分析台账
+        widgets = [
+            _w("t_hdr", "title", s["title_a"], 14, 8, 916, 40, {"text": s["title_a"]}, {"fontSize": 17, "frame": "tech"}),
+            _w("d_pulse", "decoration", "态势徽标", 938, 10, 148, 36, {}, {"decoKind": "corner_pulse", "color": s["accent"], "text": "实时遥测"}, 2),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("d_div", "decoration", "流光分割", 14, 49, 1252, 12, {}, {"decoKind": "divider_flow", "color": s["accent"], "accentColor": s["accent2"]}, 2),
+            _w("k1", "kpi", kpis[0][0], 14, 66, 250, 82, {"datasetCode": kpis[0][1], "valueField": kpis[0][2]}, {"agg": kpis[0][3], "unit": kpis[0][4], "accentColor": s["accent"]}),
+            _w("k2", "kpi", kpis[1][0], 14, 156, 250, 82, {"datasetCode": kpis[1][1], "valueField": kpis[1][2]}, {"agg": kpis[1][3], "unit": kpis[1][4], "accentColor": s["accent2"]}),
+            _w("k3", "kpi", kpis[2][0], 14, 246, 250, 82, {"datasetCode": kpis[2][1], "valueField": kpis[2][2]}, {"agg": kpis[2][3], "unit": kpis[2][4], "accentColor": s["accent"]}),
+            _w("k4", "kpi", kpis[3][0], 14, 336, 250, 82, {"datasetCode": kpis[3][1], "valueField": kpis[3][2]}, {"agg": kpis[3][3], "unit": kpis[3][4], "accentColor": s["accent2"]}),
+            _w("w_a_echo", "ctrl_label", "选中节点信息", 14, 426, 250, 74, {}, {"valueMode": "signal", "defaultText": "点击右侧台账单元格联动查看详情", "accentColor": s["accent"], "frame": "tech"}),
+            _w("c_aux", aux_chart["type"], aux_chart["title"], 14, 508, 250, 200, aux_chart["dc"], aux_chart.get("st", {})),
+            _w("g1", m1_type, m1_title, 274, 66, 492, 360, _geo_dc(m1_type, val1), {"basemap": bm1, "pitch": 46, "extruded": True, "colorScheme": m1_scheme, **extra_geo_style}),
+            _w("g2", m2_type, m2_title, 774, 66, 492, 360, _geo_dc(m2_type, val2), {"basemap": bm2, "pitch": 46, "extruded": True, "colorScheme": m2_scheme, **extra_geo_style}),
+            _w("tb_geo", "table", s["tbl_a_title"], 274, 434, 992, 274, {"datasetCode": geo_ds, "columns": ["name", s["geo_cat"], val1, val2, "height_m"]}, {"frame": "tech"}),
+        ]
+
+    return _dash_shell(s["bg_a"], widgets, interactions)
 
 
-def _build_l7_analytics_screen(s: dict[str, Any]) -> dict[str, Any]:
-    """套型 B：AntV L7 空间态势 + 多维剖析舱（双 AntV L7 图 + 3 个高阶 ECharts/基础图表）。"""
+def _build_l7_analytics_screen(s: dict[str, Any], variant: int = 0) -> dict[str, Any]:
+    """套型 B：AntV L7 空间态势 + 多维剖析舱（3 种差异化布局 + 发光边框/流光分割视觉增强）。"""
     geo_ds = s["geo_ds"]
     val1, val2 = s["geo_v1"], s["geo_v2"]
     l1_type, l1_title, l1_scheme = s["l7_1"]
     l2_type, l2_title, l2_scheme = s["l7_2"]
     extra_geo_style = dict(s.get("geo_view") or {})
+    v = variant % 3
 
     def _l7_dc(gt: str, vf: str) -> dict[str, Any]:
         if gt == "l7_line_arc":
@@ -445,32 +517,61 @@ def _build_l7_analytics_screen(s: dict[str, Any]) -> dict[str, Any]:
         return {"datasetCode": geo_ds, "lonField": "lon", "latField": "lat", "valueField": vf, "nameField": "name"}
 
     b1, b2, b3 = s["aux_b"]
-    widgets = [
-        _w("t_hdr", "title", s["title_b"], 14, 8, 1068, 40, {"text": s["title_b"]}, {"fontSize": 17, "frame": "tech"}),
-        _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
-        _w("l7_1", l1_type, l1_title, 14, 56, 620, 382, _l7_dc(l1_type, val1), {"basemap": "osm_carto_dark", "pitch": 40 if "3d" in l1_type or "arc" in l1_type else 0, "extruded": True, "colorScheme": l1_scheme, **extra_geo_style}),
-        _w("l7_2", l2_type, l2_title, 646, 56, 620, 382, _l7_dc(l2_type, val2), {"basemap": "osm_carto_light", "pitch": 40 if "3d" in l2_type or "arc" in l2_type else 0, "extruded": True, "colorScheme": l2_scheme, **extra_geo_style}),
-        _w("ec_1", b1["type"], b1["title"], 14, 448, 408, 260, b1["dc"], b1.get("st", {})),
-        _w("ec_2", b2["type"], b2["title"], 434, 448, 412, 260, b2["dc"], b2.get("st", {})),
-        _w("ec_3", b3["type"], b3["title"], 858, 448, 408, 260, b3["dc"], b3.get("st", {})),
-    ]
+    if v == 0:
+        # 变体 0：左巨幅 L7 主图 + 右双高阶图纵排 + 底部 L7 副图与第三图
+        widgets = [
+            _w("d_tbar", "decoration", "标题底座", 14, 6, 1068, 42, {}, {"decoKind": "title_bar", "color": s["accent"], "accentColor": s["accent2"], "text": s["title_b"], "fontSize": 17}, 1),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("l7_1", l1_type, l1_title, 14, 56, 750, 392, _l7_dc(l1_type, val1), {"basemap": "osm_carto_dark", "pitch": 42 if "3d" in l1_type or "arc" in l1_type else 0, "extruded": True, "colorScheme": l1_scheme, **extra_geo_style}),
+            _w("ec_1", b1["type"], b1["title"], 774, 56, 492, 192, b1["dc"], b1.get("st", {})),
+            _w("ec_2", b2["type"], b2["title"], 774, 256, 492, 192, b2["dc"], b2.get("st", {})),
+            _w("d_div", "decoration", "流光分割", 14, 452, 1252, 10, {}, {"decoKind": "divider_flow", "color": s["accent2"], "accentColor": s["accent"]}, 2),
+            _w("l7_2", l2_type, l2_title, 14, 466, 620, 242, _l7_dc(l2_type, val2), {"basemap": "osm_carto_light", "pitch": 36 if "3d" in l2_type or "arc" in l2_type else 0, "extruded": True, "colorScheme": l2_scheme, **extra_geo_style}),
+            _w("ec_3", b3["type"], b3["title"], 644, 466, 622, 242, b3["dc"], b3.get("st", {})),
+        ]
+    elif v == 1:
+        # 变体 1：中轴巨幅 L7 焦点图（发光边框）+ 左右对称侧翼高阶 ECharts
+        widgets = [
+            _w("t_hdr", "title", s["title_b"], 14, 8, 1068, 40, {"text": s["title_b"]}, {"fontSize": 17, "frame": "tech"}),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("d_glow", "decoration", "中轴发光框", 350, 52, 580, 412, {}, {"decoKind": "border_glow", "color": s["accent"], "accentColor": s["accent2"]}, 1),
+            _w("ec_1", b1["type"], b1["title"], 14, 56, 326, 316, b1["dc"], b1.get("st", {})),
+            _w("ec_2", b2["type"], b2["title"], 14, 382, 326, 326, b2["dc"], b2.get("st", {})),
+            _w("l7_1", l1_type, l1_title, 356, 58, 568, 400, _l7_dc(l1_type, val1), {"basemap": "osm_carto_dark", "pitch": 42 if "3d" in l1_type or "arc" in l1_type else 0, "extruded": True, "colorScheme": l1_scheme, **extra_geo_style}),
+            _w("l7_2", l2_type, l2_title, 356, 472, 568, 236, _l7_dc(l2_type, val2), {"basemap": "osm_carto_light", "pitch": 36 if "3d" in l2_type or "arc" in l2_type else 0, "extruded": True, "colorScheme": l2_scheme, **extra_geo_style}),
+            _w("ec_3", b3["type"], b3["title"], 940, 56, 326, 652, b3["dc"], b3.get("st", {})),
+        ]
+    else:
+        # 变体 2：上双 L7 + 脉冲徽标 + 下三高阶 ECharts
+        widgets = [
+            _w("t_hdr", "title", s["title_b"], 14, 8, 916, 40, {"text": s["title_b"]}, {"fontSize": 17, "frame": "tech"}),
+            _w("d_pulse", "decoration", "L7 脉冲", 938, 10, 148, 36, {}, {"decoKind": "corner_pulse", "color": s["accent2"], "text": "时空多维剖析"}, 2),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("l7_1", l1_type, l1_title, 14, 56, 620, 382, _l7_dc(l1_type, val1), {"basemap": "osm_carto_dark", "pitch": 40 if "3d" in l1_type or "arc" in l1_type else 0, "extruded": True, "colorScheme": l1_scheme, **extra_geo_style}),
+            _w("l7_2", l2_type, l2_title, 646, 56, 620, 382, _l7_dc(l2_type, val2), {"basemap": "osm_carto_light", "pitch": 40 if "3d" in l2_type or "arc" in l2_type else 0, "extruded": True, "colorScheme": l2_scheme, **extra_geo_style}),
+            _w("ec_1", b1["type"], b1["title"], 14, 448, 408, 260, b1["dc"], b1.get("st", {})),
+            _w("ec_2", b2["type"], b2["title"], 434, 448, 412, 260, b2["dc"], b2.get("st", {})),
+            _w("ec_3", b3["type"], b3["title"], 858, 448, 408, 260, b3["dc"], b3.get("st", {})),
+        ]
     return _dash_shell(s["bg_b"], widgets)
 
 
-def _build_ts_dispatch_screen(s: dict[str, Any]) -> dict[str, Any]:
-    """套型 C：时间序列多曲线调度/预测交互屏（双 ts_curve：可拖拽双轴右键回写 + 堆叠柱线混合 + KPI/仪表）。"""
+def _build_ts_dispatch_screen(s: dict[str, Any], variant: int = 0) -> dict[str, Any]:
+    """套型 C：时间序列多曲线调度/预测交互屏（2 种差异化布局 + 快捷时间范围 + 一键刷新交互）。"""
     ts_ds = s["ts_ds"]
     ts_tbl = s["ts_ds"]
     s1, s2, s3 = s["ts_main_series"]
     c1, c2, c3 = s["ts_combo_series"]
     kpis = s["kpis_c"]
     side_w = s["aux_c"]
+    v = variant % 2
 
+    main_y, main_h = (136, 296) if v == 0 else (110, 326)
     main_curve = _w(
         "ts_main",
         "ts_curve",
         s["ts_main_title"],
-        14, 136, 1252, 296,
+        14, main_y, 1252, main_h,
         {"datasetCode": ts_ds, "timeField": "ts_time", "granularityField": "granularity"},
         {
             "granularity": "day",
@@ -484,11 +585,12 @@ def _build_ts_dispatch_screen(s: dict[str, Any]) -> dict[str, Any]:
     )
     main_curve["editConfig"] = {"enabled": True, "scope": "all", "dragCurve": True, "tableName": ts_tbl, "pkField": "id"}
 
+    combo_x, combo_w, side_x, side_w_px = (14, 824, 850, 416) if v == 0 else (442, 824, 14, 416)
     combo_curve = _w(
         "ts_combo",
         "ts_curve",
         s["ts_combo_title"],
-        14, 442, 824, 266,
+        combo_x, 444, combo_w, 264,
         {"datasetCode": ts_ds, "timeField": "ts_time", "granularityField": "granularity"},
         {
             "granularity": "month",
@@ -503,77 +605,165 @@ def _build_ts_dispatch_screen(s: dict[str, Any]) -> dict[str, Any]:
     combo_curve["editConfig"] = {"enabled": False}
 
     widgets = [
-        _w("t_hdr", "title", s["title_c"], 14, 8, 1068, 40, {"text": s["title_c"]}, {"fontSize": 17, "frame": "tech"}),
-        _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
-        _w("k1", "kpi", kpis[0][0], 14, 56, 304, 72, {"datasetCode": kpis[0][1], "valueField": kpis[0][2]}, {"agg": kpis[0][3], "unit": kpis[0][4], "accentColor": s["accent"]}),
-        _w("k2", "kpi", kpis[1][0], 330, 56, 304, 72, {"datasetCode": kpis[1][1], "valueField": kpis[1][2]}, {"agg": kpis[1][3], "unit": kpis[1][4], "accentColor": s["accent2"]}),
-        _w("k3", "kpi", kpis[2][0], 646, 56, 304, 72, {"datasetCode": kpis[2][1], "valueField": kpis[2][2]}, {"agg": kpis[2][3], "unit": kpis[2][4], "accentColor": s["accent"]}),
-        _w("k4", "kpi", kpis[3][0], 962, 56, 304, 72, {"datasetCode": kpis[3][1], "valueField": kpis[3][2]}, {"agg": kpis[3][3], "unit": kpis[3][4], "accentColor": s["accent2"]}),
+        _w("t_hdr", "title", s["title_c"], 14, 8, 760, 40, {"text": s["title_c"]}, {"fontSize": 17, "frame": "tech"}),
+        _w("ts_dr", "ctrl_date_range", "时间范围", 784, 8, 300, 40, {}, {"defaultPreset": "today"}),
+        _w("ts_btn_ref", "ctrl_button", "刷新曲线", 1094, 8, 172, 40, {}, {"text": "↻ 刷新双轴曲线", "variant": "primary"}),
+    ]
+    if v == 0:
+        widgets.extend([
+            _w("k1", "kpi", kpis[0][0], 14, 56, 304, 72, {"datasetCode": kpis[0][1], "valueField": kpis[0][2]}, {"agg": kpis[0][3], "unit": kpis[0][4], "accentColor": s["accent"]}),
+            _w("k2", "kpi", kpis[1][0], 330, 56, 304, 72, {"datasetCode": kpis[1][1], "valueField": kpis[1][2]}, {"agg": kpis[1][3], "unit": kpis[1][4], "accentColor": s["accent2"]}),
+            _w("k3", "kpi", kpis[2][0], 646, 56, 304, 72, {"datasetCode": kpis[2][1], "valueField": kpis[2][2]}, {"agg": kpis[2][3], "unit": kpis[2][4], "accentColor": s["accent"]}),
+            _w("k4", "kpi", kpis[3][0], 962, 56, 304, 72, {"datasetCode": kpis[3][1], "valueField": kpis[3][2]}, {"agg": kpis[3][3], "unit": kpis[3][4], "accentColor": s["accent2"]}),
+        ])
+    else:
+        widgets.extend([
+            _w("d_div", "decoration", "流光分割", 14, 50, 1252, 10, {}, {"decoKind": "divider_flow", "color": s["accent"], "accentColor": s["accent2"]}, 2),
+            _w("k1", "kpi", kpis[0][0], 14, 62, 304, 42, {"datasetCode": kpis[0][1], "valueField": kpis[0][2]}, {"agg": kpis[0][3], "unit": kpis[0][4], "accentColor": s["accent"]}),
+            _w("k2", "kpi", kpis[1][0], 330, 62, 304, 42, {"datasetCode": kpis[1][1], "valueField": kpis[1][2]}, {"agg": kpis[1][3], "unit": kpis[1][4], "accentColor": s["accent2"]}),
+            _w("k3", "kpi", kpis[2][0], 646, 62, 304, 42, {"datasetCode": kpis[2][1], "valueField": kpis[2][2]}, {"agg": kpis[2][3], "unit": kpis[2][4], "accentColor": s["accent"]}),
+            _w("k4", "kpi", kpis[3][0], 962, 62, 304, 42, {"datasetCode": kpis[3][1], "valueField": kpis[3][2]}, {"agg": kpis[3][3], "unit": kpis[3][4], "accentColor": s["accent2"]}),
+        ])
+    widgets.extend([
         main_curve,
         combo_curve,
-        _w("c_side", side_w["type"], side_w["title"], 850, 442, 416, 266, side_w["dc"], side_w.get("st", {})),
+        _w("c_side", side_w["type"], side_w["title"], side_x, 444, side_w_px, 264, side_w["dc"], side_w.get("st", {})),
+    ])
+    interactions = [
+        {"id": "ix_ts_ref1", "enabled": True, "sourceId": "ts_btn_ref", "signal": "onClick", "targetId": "ts_main", "slot": "refresh_widget", "params": {}},
+        {"id": "ix_ts_ref2", "enabled": True, "sourceId": "ts_btn_ref", "signal": "onClick", "targetId": "ts_combo", "slot": "refresh_widget", "params": {}},
+        {"id": "ix_ts_dr", "enabled": True, "sourceId": "ts_dr", "signal": "onChange", "targetId": "ts_main", "slot": "refresh_widget", "params": {}},
     ]
-    return _dash_shell(s["bg_c"], widgets)
+    return _dash_shell(s["bg_c"], widgets, interactions)
 
 
-def _build_qt_control_screen(s: dict[str, Any]) -> dict[str, Any]:
-    """套型 D：Qt 交互式调控台 + 空间/时序融合舱（真实 Signal-Slot 联动 + 空间地图 + 时序曲线）。"""
+def _build_qt_control_screen(s: dict[str, Any], variant: int = 0) -> dict[str, Any]:
+    """套型 D：交互式调控台 + 空间/时序融合舱（3 种完全不同的交互架构 + 模态弹窗闭环）。"""
     geo_ds = s["geo_ds"]
     ts_ds = s["ts_ds"]
     q_geo_type = s["qt_geo_type"]
     extra_geo_style = dict(s.get("geo_view") or {})
     s1, s2, _ = s["ts_main_series"]
+    v = variant % 3
 
     if q_geo_type in ("geo_polygon_3d", "l7_polygon_3d"):
         q_geo_dc = {"datasetCode": geo_ds, "geoField": "polygon_json", "heightField": "height_m", "valueField": s["geo_v1"], "nameField": "name"}
     else:
         q_geo_dc = {"datasetCode": geo_ds, "lonField": "lon", "latField": "lat", "valueField": s["geo_v1"], "nameField": "name"}
 
-    qt_ts_w = _w(
-        "qt_ts",
-        "ts_curve",
-        s["qt_ts_title"],
-        352, 410, 914, 298,
-        {"datasetCode": ts_ds, "timeField": "ts_time", "granularityField": "granularity"},
-        {
-            "granularity": "hour",
-            "displayMode": "area",
-            "series": [
-                {"field": s1[0], "title": s1[1], "seriesType": "smooth", "yAxisIndex": 0, "color": s["accent"], "lineWidth": 2.4, "lineStyle": "solid", "pointShape": "circle", "pointSize": 3.5, "pointColor": s["accent"], "areaFill": True, "stack": False, "editable": True},
-                {"field": s2[0], "title": s2[1], "seriesType": "line", "yAxisIndex": 0, "color": s["accent2"], "lineWidth": 2.0, "lineStyle": "dashed", "pointShape": "hollow", "pointSize": 3.0, "pointColor": s["accent2"], "areaFill": False, "stack": False, "editable": True},
-            ],
-        },
-    )
-    qt_ts_w["editConfig"] = {"enabled": True, "scope": "all", "dragCurve": True, "tableName": ts_ds, "pkField": "id"}
+    ts_st = {
+        "granularity": "hour",
+        "displayMode": "area",
+        "series": [
+            {"field": s1[0], "title": s1[1], "seriesType": "smooth", "yAxisIndex": 0, "color": s["accent"], "lineWidth": 2.4, "lineStyle": "solid", "pointShape": "circle", "pointSize": 3.5, "pointColor": s["accent"], "areaFill": True, "stack": False, "editable": True},
+            {"field": s2[0], "title": s2[1], "seriesType": "line", "yAxisIndex": 0, "color": s["accent2"], "lineWidth": 2.0, "lineStyle": "dashed", "pointShape": "hollow", "pointSize": 3.0, "pointColor": s["accent2"], "areaFill": False, "stack": False, "editable": True},
+        ],
+    }
 
-    widgets = [
-        _w("t_hdr", "title", s["title_d"], 14, 8, 1068, 40, {"text": s["title_d"]}, {"fontSize": 17, "frame": "tech"}),
-        _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
-        # 左侧 Qt 交互控制区（330px 宽）
-        _w("qt_mode", "ctrl_select", s["qt_select_lbl"], 14, 56, 326, 66, {}, {"options": s["qt_options"], "defaultValue": s["qt_options"][0]}),
-        _w("qt_slider", "ctrl_slider", s["qt_slider_lbl"], 14, 130, 326, 72, {}, {"min": 0, "max": 100, "step": 1, "defaultValue": 72, "unit": "%"}),
-        _w("qt_switch", "ctrl_switch", s["qt_switch_lbl"], 14, 210, 158, 66, {}, {"defaultValue": True, "onText": "投入", "offText": "退出"}),
-        _w("qt_btn", "ctrl_button", s["qt_btn_lbl"], 182, 210, 158, 66, {}, {"btnText": s["qt_btn_lbl"], "variant": "primary"}),
-        _w("qt_lcd", "ctrl_lcd", s["qt_lcd_lbl"], 14, 284, 326, 86, {}, {"valueMode": "signal", "defaultValue": "72.0", "unit": "%", "digits": 5, "color": s["accent"]}),
-        _w("qt_prog", "ctrl_progress_bar", s["qt_prog_lbl"], 14, 378, 326, 66, {"datasetCode": s["aux_d"]["ds"], "valueField": s["aux_d"]["vf"]}, {"label": s["qt_prog_lbl"], "valueMode": "db", "min": 0, "max": 100, "warnVal": 80, "dangerVal": 92, "defaultValue": 72, "unit": "%"}),
-        _w("qt_log", "ctrl_log", "指令与联动日志", 14, 452, 326, 256, {}, {"maxLines": 40}),
-        # 右侧空间地图 + 可拖拽写回时序曲线融合监控区（914px 宽）
-        _w("qt_geo", q_geo_type, s["qt_geo_title"], 352, 56, 914, 344, q_geo_dc, {"basemap": "osm_carto_dark", "pitch": 35 if "3d" in q_geo_type else 0, "extruded": True, "colorScheme": s["qt_scheme"], **extra_geo_style}),
-        qt_ts_w,
+    # 共享模态弹窗组件（每个变体都可由按钮呼出并完成确认下发闭环）
+    dlg_widgets = [
+        _w("qt_dlg", "ctrl_dialog", f"{s['qt_btn_lbl']} · 确认弹窗", 390, 190, 500, 260, {}, {"width": 500, "height": 260}, 30),
+        _w_child("qt_dlg_lbl", "ctrl_label", "参数预览", 14, 14, 472, 68, "qt_dlg", "default", {}, {"valueMode": "expr", "template": f"{s['qt_select_lbl']}={{vars.qt_mode_v}} | {s['qt_slider_lbl']}={{vars.qt_set_v}}%", "accentColor": s["accent"]}, 31),
+        _w_child("qt_dlg_note", "ctrl_input", "执行备注", 14, 92, 472, 38, "qt_dlg", "default", {}, {"label": "备注", "placeholder": "输入操作说明...", "defaultValue": "常规调度下发"}, 31),
+        _w_child("qt_dlg_ok", "ctrl_button", "确认执行", 14, 150, 228, 38, "qt_dlg", "default", {}, {"text": "✓ 确认下发并关闭", "variant": "primary"}, 31),
+        _w_child("qt_dlg_cancel", "ctrl_button", "取消", 258, 150, 228, 38, "qt_dlg", "default", {}, {"text": "取消关闭", "variant": "default"}, 31),
     ]
 
+    if v == 0:
+        # 变体 0：左侧分组框调控区 + 状态灯/数码管 + 右侧空间地图与可拖拽曲线
+        qt_ts_w = _w("qt_ts", "ts_curve", s["qt_ts_title"], 352, 410, 914, 298, {"datasetCode": ts_ds, "timeField": "ts_time", "granularityField": "granularity"}, ts_st)
+        qt_ts_w["editConfig"] = {"enabled": True, "scope": "all", "dragCurve": True, "tableName": ts_ds, "pkField": "id"}
+        widgets = [
+            _w("d_b1", "decoration", "角框", 10, 52, 334, 660, {}, {"decoKind": "border_tech", "color": s["accent"], "accentColor": s["accent2"]}, 1),
+            _w("t_hdr", "title", s["title_d"], 14, 8, 1068, 40, {"text": s["title_d"]}, {"fontSize": 17, "frame": "tech"}),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("qt_grp", "ctrl_group_box", "参数与遥控操作", 14, 56, 326, 250, {}, {"collapsible": True, "frame": "tech"}, 2),
+            _w_child("qt_mode", "ctrl_select", s["qt_select_lbl"], 8, 8, 308, 38, "qt_grp", "default", {}, {"label": s["qt_select_lbl"], "options": s["qt_options"], "defaultValue": s["qt_options"][0]}),
+            _w_child("qt_slider", "ctrl_slider", s["qt_slider_lbl"], 8, 54, 308, 44, "qt_grp", "default", {}, {"label": s["qt_slider_lbl"], "min": 0, "max": 100, "step": 1, "defaultValue": 72, "unit": "%"}),
+            _w_child("qt_switch", "ctrl_switch", s["qt_switch_lbl"], 8, 106, 150, 38, "qt_grp", "default", {}, {"label": s["qt_switch_lbl"], "defaultValue": True}),
+            _w_child("qt_btn", "ctrl_button", s["qt_btn_lbl"], 166, 106, 150, 38, "qt_grp", "default", {}, {"text": s["qt_btn_lbl"], "variant": "primary"}),
+            _w_child("qt_btn_dlg", "ctrl_button", "打开弹窗", 8, 154, 308, 38, "qt_grp", "default", {}, {"text": "❏ 受控确认弹窗", "variant": "warn"}),
+            _w("qt_lcd", "ctrl_lcd", s["qt_lcd_lbl"], 14, 314, 326, 80, {}, {"valueMode": "signal", "defaultValue": "72.0", "unit": "%", "decimals": 1, "color": s["accent"], "frame": "tech"}),
+            _w("qt_led", "ctrl_led", "联锁状态灯", 14, 402, 326, 54, {}, {"label": "运行联锁", "status": "ok", "blink": False, "frame": "tech"}),
+            _w("qt_prog", "ctrl_progress_bar", s["qt_prog_lbl"], 14, 464, 326, 58, {"datasetCode": s["aux_d"]["ds"], "valueField": s["aux_d"]["vf"]}, {"label": s["qt_prog_lbl"], "valueMode": "db", "min": 0, "max": 100, "warnVal": 80, "dangerVal": 92, "defaultValue": 72, "unit": "%"}),
+            _w("qt_log", "ctrl_log", "指令与联动日志", 14, 530, 326, 178, {}, {"maxLines": 40, "frame": "tech"}),
+            _w("qt_geo", q_geo_type, s["qt_geo_title"], 352, 56, 914, 344, q_geo_dc, {"basemap": "osm_carto_dark", "pitch": 35 if "3d" in q_geo_type else 0, "extruded": True, "colorScheme": s["qt_scheme"], **extra_geo_style}),
+            qt_ts_w,
+            *dlg_widgets,
+        ]
+    elif v == 1:
+        # 变体 1：顶部水平弹性控制条 + 下方左右可拖拽分割容器（左图+日志 / 右曲线+负荷条）
+        qt_ts_w = _w_child("qt_ts", "ts_curve", s["qt_ts_title"], 8, 8, 560, 380, "qt_split", "pane_b", {"datasetCode": ts_ds, "timeField": "ts_time", "granularityField": "granularity"}, ts_st)
+        qt_ts_w["editConfig"] = {"enabled": True, "scope": "all", "dragCurve": True, "tableName": ts_ds, "pkField": "id"}
+        widgets = [
+            _w("t_hdr", "title", s["title_d"], 14, 8, 1068, 40, {"text": s["title_d"]}, {"fontSize": 17, "frame": "tech"}),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("qt_bar", "ctrl_layout_box", "顶部调控条", 14, 56, 1252, 58, {}, {"direction": "row", "gap": 8}, 2),
+            _w_child("qt_mode", "ctrl_select", s["qt_select_lbl"], 0, 0, 210, 44, "qt_bar", "default", {}, {"label": s["qt_select_lbl"], "options": s["qt_options"], "defaultValue": s["qt_options"][0]}),
+            _w_child("qt_slider", "ctrl_spinbox", s["qt_slider_lbl"], 0, 0, 200, 44, "qt_bar", "default", {}, {"label": s["qt_slider_lbl"], "min": 0, "max": 100, "step": 5, "defaultValue": 72, "unit": "%"}),
+            _w_child("qt_switch", "ctrl_switch", s["qt_switch_lbl"], 0, 0, 150, 44, "qt_bar", "default", {}, {"label": s["qt_switch_lbl"], "defaultValue": True}),
+            _w_child("qt_led", "ctrl_led", "联锁状态", 0, 0, 170, 44, "qt_bar", "default", {}, {"label": "联锁", "status": "ok", "blink": False}),
+            _w_child("qt_btn", "ctrl_button", s["qt_btn_lbl"], 0, 0, 140, 44, "qt_bar", "default", {}, {"text": s["qt_btn_lbl"], "variant": "primary"}),
+            _w_child("qt_btn_dlg", "ctrl_button", "确认弹窗", 0, 0, 150, 44, "qt_bar", "default", {}, {"text": "❏ 遥控确认窗", "variant": "warn"}),
+            _w("qt_split", "ctrl_splitter", "时空分屏区", 14, 122, 1252, 586, {}, {"orientation": "horizontal", "splitRatio": 48}, 2),
+            _w_child("qt_geo", q_geo_type, s["qt_geo_title"], 8, 8, 574, 370, "qt_split", "pane_a", q_geo_dc, {"basemap": "osm_carto_dark", "pitch": 35 if "3d" in q_geo_type else 0, "extruded": True, "colorScheme": s["qt_scheme"], **extra_geo_style}),
+            _w_child("qt_log", "ctrl_log", "指令与联动日志", 8, 386, 574, 186, "qt_split", "pane_a", {}, {"maxLines": 40, "frame": "tech"}),
+            qt_ts_w,
+            _w_child("qt_lcd", "ctrl_lcd", s["qt_lcd_lbl"], 8, 396, 260, 82, "qt_split", "pane_b", {}, {"valueMode": "signal", "defaultValue": "72.0", "unit": "%", "decimals": 1, "color": s["accent"], "frame": "tech"}),
+            _w_child("qt_prog", "ctrl_progress_bar", s["qt_prog_lbl"], 276, 396, 354, 82, "qt_split", "pane_b", {"datasetCode": s["aux_d"]["ds"], "valueField": s["aux_d"]["vf"]}, {"label": s["qt_prog_lbl"], "valueMode": "db", "min": 0, "max": 100, "warnVal": 80, "dangerVal": 92, "defaultValue": 72, "unit": "%"}),
+            *dlg_widgets,
+        ]
+    else:
+        # 变体 2：左多级树 + 滚动遥测区 + 右侧多页签工作区（地图/曲线/日志三页签）
+        qt_ts_w = _w_child("qt_ts", "ts_curve", s["qt_ts_title"], 10, 10, 892, 588, "qt_tabs_main", "tab_curve", {"datasetCode": ts_ds, "timeField": "ts_time", "granularityField": "granularity"}, ts_st)
+        qt_ts_w["editConfig"] = {"enabled": True, "scope": "all", "dragCurve": True, "tableName": ts_ds, "pkField": "id"}
+        tree_nodes = [
+            {"id": "root_all", "label": s["qt_select_lbl"], "value": s["qt_options"][0], "children": [
+                {"id": f"opt_{i}", "label": opt, "value": opt} for i, opt in enumerate(s["qt_options"])
+            ]}
+        ]
+        widgets = [
+            _w("d_div", "decoration", "流光分割", 14, 49, 1252, 10, {}, {"decoKind": "divider_flow", "color": s["accent"], "accentColor": s["accent2"]}, 2),
+            _w("t_hdr", "title", s["title_d"], 14, 8, 1068, 40, {"text": s["title_d"]}, {"fontSize": 17, "frame": "tech"}),
+            _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+            _w("qt_mode", "ctrl_tree", s["qt_select_lbl"], 14, 62, 326, 210, {}, {"nodes": tree_nodes, "frame": "tech"}),
+            _w("qt_scroll", "ctrl_scroll_area", "滚动调控面板", 14, 280, 326, 428, {}, {}, 2),
+            _w_child("qt_slider", "ctrl_slider", s["qt_slider_lbl"], 8, 8, 304, 46, "qt_scroll", "default", {}, {"label": s["qt_slider_lbl"], "min": 0, "max": 100, "step": 1, "defaultValue": 72, "unit": "%"}),
+            _w_child("qt_switch", "ctrl_switch", s["qt_switch_lbl"], 8, 62, 148, 38, "qt_scroll", "default", {}, {"label": s["qt_switch_lbl"], "defaultValue": True}),
+            _w_child("qt_btn", "ctrl_button", s["qt_btn_lbl"], 164, 62, 148, 38, "qt_scroll", "default", {}, {"text": s["qt_btn_lbl"], "variant": "primary"}),
+            _w_child("qt_btn_dlg", "ctrl_button", "确认弹窗", 8, 108, 304, 38, "qt_scroll", "default", {}, {"text": "❏ 打开遥控确认弹窗", "variant": "warn"}),
+            _w_child("qt_lcd", "ctrl_lcd", s["qt_lcd_lbl"], 8, 154, 304, 80, "qt_scroll", "default", {}, {"valueMode": "signal", "defaultValue": "72.0", "unit": "%", "decimals": 1, "color": s["accent"], "frame": "tech"}),
+            _w_child("qt_led", "ctrl_led", "状态灯", 8, 242, 304, 52, "qt_scroll", "default", {}, {"label": "运行联锁", "status": "ok", "blink": False, "frame": "tech"}),
+            _w_child("qt_prog", "ctrl_progress_bar", s["qt_prog_lbl"], 8, 302, 304, 62, "qt_scroll", "default", {"datasetCode": s["aux_d"]["ds"], "valueField": s["aux_d"]["vf"]}, {"label": s["qt_prog_lbl"], "valueMode": "db", "min": 0, "max": 100, "warnVal": 80, "dangerVal": 92, "defaultValue": 72, "unit": "%"}),
+            _w("qt_tabs_main", "ctrl_tab_container", "融合态势区", 352, 62, 914, 646, {}, {"frame": "tech", "activeTab": "tab_geo", "tabs": [{"key": "tab_geo", "label": "🌐 空间态势"}, {"key": "tab_curve", "label": "📈 可拖拽时序曲线"}, {"key": "tab_log", "label": "⌨ 指令回显终端"}]}, 2),
+            _w_child("qt_geo", q_geo_type, s["qt_geo_title"], 10, 10, 892, 588, "qt_tabs_main", "tab_geo", q_geo_dc, {"basemap": "osm_carto_dark", "pitch": 35 if "3d" in q_geo_type else 0, "extruded": True, "colorScheme": s["qt_scheme"], **extra_geo_style}),
+            qt_ts_w,
+            _w_child("qt_log", "ctrl_log", "指令与联动日志", 10, 10, 892, 588, "qt_tabs_main", "tab_log", {}, {"maxLines": 50}),
+            *dlg_widgets,
+        ]
+
+    mode_sig = "onNodeClick" if v == 2 else "onChange"
     interactions = [
-        {"id": "ix_sld_in_lcd", "enabled": True, "sourceId": "qt_slider", "signal": "onInput", "targetId": "qt_lcd", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
-        {"id": "ix_sld_in_prog", "enabled": True, "sourceId": "qt_slider", "signal": "onInput", "targetId": "qt_prog", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
+        {"id": "ix_sld_var", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "slot": "set_var", "params": {"varName": "qt_set_v", "value": "{{event.value}}"}},
         {"id": "ix_sld_lcd", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_lcd", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
         {"id": "ix_sld_prog", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_prog", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
-        {"id": "ix_sld_log", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_slider_lbl']} 设定为 {{{{event.value}}}}%"}},
-        {"id": "ix_sw_log", "enabled": True, "sourceId": "qt_switch", "signal": "onToggle", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_switch_lbl']} 状态切换 -> {{{{event.value}}}}"}},
-        {"id": "ix_sel_log", "enabled": True, "sourceId": "qt_mode", "signal": "onChange", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_select_lbl']} 切换为 {{{{event.value}}}}"}},
+        {"id": "ix_sld_led_hi", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "condition": {"left": "{{event.value}}", "op": "gte", "right": "85"}, "targetId": "qt_led", "slot": "set_widget_value", "params": {"value": "danger"}},
+        {"id": "ix_sld_led_ok", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "condition": {"left": "{{event.value}}", "op": "lt", "right": "85"}, "targetId": "qt_led", "slot": "set_widget_value", "params": {"value": "ok"}},
+        {"id": "ix_sld_log", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_log", "slot": "set_widget_value", "params": {"level": "info", "value": f"{s['qt_slider_lbl']} 设定为 {{{{event.value}}}}%"}},
+        {"id": "ix_sw_log", "enabled": True, "sourceId": "qt_switch", "signal": "onToggle", "targetId": "qt_log", "slot": "set_widget_value", "params": {"level": "info", "value": f"{s['qt_switch_lbl']} 状态切换 -> {{{{event.value}}}}"}},
+        {"id": "ix_sel_var", "enabled": True, "sourceId": "qt_mode", "signal": mode_sig, "slot": "set_var", "params": {"varName": "qt_mode_v", "value": "{{event.value}}"}},
+        {"id": "ix_sel_log", "enabled": True, "sourceId": "qt_mode", "signal": mode_sig, "targetId": "qt_log", "slot": "set_widget_value", "params": {"level": "info", "value": f"{s['qt_select_lbl']} 切换为 {{{{event.value}}}}"}},
         {"id": "ix_btn_ref", "enabled": True, "sourceId": "qt_btn", "signal": "onClick", "targetId": "qt_ts", "slot": "refresh_widget", "params": {}},
-        {"id": "ix_btn_log", "enabled": True, "sourceId": "qt_btn", "signal": "onClick", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"已执行 [{s['qt_btn_lbl']}] 并刷新态势曲线"}},
+        {"id": "ix_btn_log", "enabled": True, "sourceId": "qt_btn", "signal": "onClick", "targetId": "qt_log", "slot": "set_widget_value", "params": {"level": "ok", "value": f"已执行 [{s['qt_btn_lbl']}] 并刷新态势曲线"}},
+        {"id": "ix_open_dlg", "enabled": True, "sourceId": "qt_btn_dlg", "signal": "onClick", "targetId": "qt_dlg", "slot": "open_dialog", "params": {}},
+        {"id": "ix_dlg_ok_log", "enabled": True, "sourceId": "qt_dlg_ok", "signal": "onClick", "targetId": "qt_log", "slot": "set_widget_value", "params": {"level": "ok", "value": "[确认弹窗下发] 已提交最新定值并刷新曲线"}},
+        {"id": "ix_dlg_ok_ref", "enabled": True, "sourceId": "qt_dlg_ok", "signal": "onClick", "targetId": "qt_ts", "slot": "refresh_widget", "params": {}},
+        {"id": "ix_dlg_ok_cls", "enabled": True, "sourceId": "qt_dlg_ok", "signal": "onClick", "targetId": "qt_dlg", "slot": "close_dialog", "params": {}},
+        {"id": "ix_dlg_cancel", "enabled": True, "sourceId": "qt_dlg_cancel", "signal": "onClick", "targetId": "qt_dlg", "slot": "close_dialog", "params": {}},
     ]
-    return _dash_shell(s["bg_d"], widgets, interactions)
+    cfg = _dash_shell(s["bg_d"], widgets, interactions)
+    cfg["vars"] = {"qt_mode_v": s["qt_options"][0], "qt_set_v": "72"}
+    return cfg
 
 
 # ======================== 3. 14 个应用案例差异化配置清单 ========================
@@ -1090,16 +1280,16 @@ def seed_v19_scene_screens(conn: Any, ts: str) -> None:
         except Exception:
             pass
 
-    # 2. 幂等注册 16 个行业时空数据集（8 空间 + 8 多粒度时序）
+    # 2. 幂等注册 16 个行业时空数据集（8 空间支持 :region 过滤 + 8 多粒度时序）
     dataset_specs: list[tuple[str, str, str, list[str], dict[str, Any]]] = [
-        ("通用经营全国空间枢纽", "st_geo_general_hubs", "SELECT * FROM st_general_hubs", ["id", "name", "region", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "revenue_w", "orders_cnt", "height_m"], {"name": {"label": "枢纽名称"}, "revenue_w": {"label": "营收(万)", "unit": "万"}, "orders_cnt": {"label": "订单数", "unit": "单"}}),
-        ("全能源空间节点与走廊", "st_geo_energy_grid", "SELECT * FROM st_energy_grid_geo", ["id", "name", "domain", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "capacity_mw", "flow_mw", "load_rate", "carbon_t", "height_m"], {"name": {"label": "站点名称"}, "capacity_mw": {"label": "装机(MW)", "unit": "MW"}, "flow_mw": {"label": "输送潮流(MW)", "unit": "MW"}, "carbon_t": {"label": "碳排(t)", "unit": "t"}}),
-        ("南极洲考察站空间与航线", "st_geo_antarctic", "SELECT * FROM st_antarctic_geo", ["id", "name", "station_group", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "power_kw", "temp_c", "clean_pct", "height_m"], {"name": {"label": "考察站/设施"}, "power_kw": {"label": "发电出力(kW)", "unit": "kW"}, "clean_pct": {"label": "清洁占比(%)", "unit": "%"}}),
-        ("智慧交通空间走廊与OD", "st_geo_traffic", "SELECT * FROM st_traffic_geo", ["id", "name", "corridor_type", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "flow_w", "speed_kmh", "congest_idx", "height_m"], {"name": {"label": "交通走廊"}, "flow_w": {"label": "客流(万)", "unit": "万"}, "congest_idx": {"label": "拥堵指数"}}),
-        ("东数西算与5G空间骨干", "st_geo_telecom", "SELECT * FROM st_telecom_geo", ["id", "name", "hub_role", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "throughput_gbps", "pflops", "prb_pct", "height_m"], {"name": {"label": "算力枢纽"}, "throughput_gbps": {"label": "吞吐(Gbps)", "unit": "Gbps"}, "pflops": {"label": "算力(PFLOPS)", "unit": "PFLOPS"}}),
-        ("全国体育场馆与演艺空间", "st_geo_sports_ent", "SELECT * FROM st_sports_ent_geo", ["id", "name", "venue_type", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "attend_k", "box_office_w", "heat_idx", "height_m"], {"name": {"label": "场馆/地标"}, "attend_k": {"label": "上座(千人)", "unit": "千人"}, "box_office_w": {"label": "票房(万)", "unit": "万"}}),
-        ("医联体与BIM工程空间", "st_geo_hosp_const", "SELECT * FROM st_hosp_const_geo", ["id", "name", "sector", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "visits_k", "beds_occ", "progress_pct", "height_m"], {"name": {"label": "院区/标段"}, "visits_k": {"label": "接诊(千人)", "unit": "千人"}, "progress_pct": {"label": "施工进度(%)", "unit": "%"}}),
-        ("全国高教园区与就业空间", "st_geo_edu", "SELECT * FROM st_edu_geo", ["id", "name", "campus_zone", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "students_k", "research_w", "employ_pct", "height_m"], {"name": {"label": "科教园区"}, "students_k": {"label": "学生(千人)", "unit": "千人"}, "research_w": {"label": "科研(万)", "unit": "万"}}),
+        ("通用经营全国空间枢纽", "st_geo_general_hubs", "SELECT * FROM st_general_hubs WHERE (:region = '' OR region = :region OR name LIKE '%' || :region || '%')", ["id", "name", "region", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "revenue_w", "orders_cnt", "height_m"], {"name": {"label": "枢纽名称"}, "revenue_w": {"label": "营收(万)", "unit": "万"}, "orders_cnt": {"label": "订单数", "unit": "单"}}),
+        ("全能源空间节点与走廊", "st_geo_energy_grid", "SELECT * FROM st_energy_grid_geo WHERE (:region = '' OR domain = :region OR name LIKE '%' || :region || '%')", ["id", "name", "domain", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "capacity_mw", "flow_mw", "load_rate", "carbon_t", "height_m"], {"name": {"label": "站点名称"}, "capacity_mw": {"label": "装机(MW)", "unit": "MW"}, "flow_mw": {"label": "输送潮流(MW)", "unit": "MW"}, "carbon_t": {"label": "碳排(t)", "unit": "t"}}),
+        ("南极洲考察站空间与航线", "st_geo_antarctic", "SELECT * FROM st_antarctic_geo WHERE (:region = '' OR station_group = :region OR name LIKE '%' || :region || '%')", ["id", "name", "station_group", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "power_kw", "temp_c", "clean_pct", "height_m"], {"name": {"label": "考察站/设施"}, "power_kw": {"label": "发电出力(kW)", "unit": "kW"}, "clean_pct": {"label": "清洁占比(%)", "unit": "%"}}),
+        ("智慧交通空间走廊与OD", "st_geo_traffic", "SELECT * FROM st_traffic_geo WHERE (:region = '' OR corridor_type = :region OR name LIKE '%' || :region || '%')", ["id", "name", "corridor_type", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "flow_w", "speed_kmh", "congest_idx", "height_m"], {"name": {"label": "交通走廊"}, "flow_w": {"label": "客流(万)", "unit": "万"}, "congest_idx": {"label": "拥堵指数"}}),
+        ("东数西算与5G空间骨干", "st_geo_telecom", "SELECT * FROM st_telecom_geo WHERE (:region = '' OR hub_role = :region OR name LIKE '%' || :region || '%')", ["id", "name", "hub_role", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "throughput_gbps", "pflops", "prb_pct", "height_m"], {"name": {"label": "算力枢纽"}, "throughput_gbps": {"label": "吞吐(Gbps)", "unit": "Gbps"}, "pflops": {"label": "算力(PFLOPS)", "unit": "PFLOPS"}}),
+        ("全国体育场馆与演艺空间", "st_geo_sports_ent", "SELECT * FROM st_sports_ent_geo WHERE (:region = '' OR venue_type = :region OR name LIKE '%' || :region || '%')", ["id", "name", "venue_type", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "attend_k", "box_office_w", "heat_idx", "height_m"], {"name": {"label": "场馆/地标"}, "attend_k": {"label": "上座(千人)", "unit": "千人"}, "box_office_w": {"label": "票房(万)", "unit": "万"}}),
+        ("医联体与BIM工程空间", "st_geo_hosp_const", "SELECT * FROM st_hosp_const_geo WHERE (:region = '' OR sector = :region OR name LIKE '%' || :region || '%')", ["id", "name", "sector", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "visits_k", "beds_occ", "progress_pct", "height_m"], {"name": {"label": "院区/标段"}, "visits_k": {"label": "接诊(千人)", "unit": "千人"}, "progress_pct": {"label": "施工进度(%)", "unit": "%"}}),
+        ("全国高教园区与就业空间", "st_geo_edu", "SELECT * FROM st_edu_geo WHERE (:region = '' OR campus_zone = :region OR name LIKE '%' || :region || '%')", ["id", "name", "campus_zone", "lon", "lat", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "polygon_json", "students_k", "research_w", "employ_pct", "height_m"], {"name": {"label": "科教园区"}, "students_k": {"label": "学生(千人)", "unit": "千人"}, "research_w": {"label": "科研(万)", "unit": "万"}}),
         ("通用经营多粒度时序曲线", "st_ts_general", "SELECT * FROM st_ts_general ORDER BY ts_time ASC", ["id", "ts_time", "granularity", "revenue_w", "target_w", "profit_w", "orders_k", "avg_price"], {"ts_time": {"label": "时刻"}, "revenue_w": {"label": "实绩营收(万)"}, "target_w": {"label": "预算目标(万)"}}),
         ("能源电网多粒度时序曲线", "st_ts_energy_ops", "SELECT * FROM st_ts_energy_ops ORDER BY ts_time ASC", ["id", "ts_time", "granularity", "load_mw", "pv_mw", "wind_mw", "storage_mw", "plan_mw", "price_yuan"], {"ts_time": {"label": "时刻"}, "load_mw": {"label": "负荷(MW)"}, "plan_mw": {"label": "计划(MW)"}}),
         ("南极极地微网多粒度时序", "st_ts_antarctic", "SELECT * FROM st_ts_antarctic ORDER BY ts_time ASC", ["id", "ts_time", "granularity", "wind_kw", "pv_kw", "hydro_kw", "diesel_kw", "load_kw", "temp_c"], {"ts_time": {"label": "时刻"}, "load_kw": {"label": "负荷(kW)"}, "temp_c": {"label": "气温(℃)"}}),
@@ -1111,20 +1301,28 @@ def seed_v19_scene_screens(conn: Any, ts: str) -> None:
     ]
 
     for name, code, sql, fields, fmeta in dataset_specs:
-        if not conn.execute("SELECT id FROM datasets WHERE code = ?", (code,)).fetchone():
+        p_json = json.dumps([{"name": "region", "label": "分组/节点", "type": "text", "default": ""}], ensure_ascii=False) if code.startswith("st_geo_") else "[]"
+        exist_ds = conn.execute("SELECT id, query_text FROM datasets WHERE code = ?", (code,)).fetchone()
+        if not exist_ds:
             conn.execute(
                 "INSERT INTO datasets (datasource_id, name, code, type, query_text, params_json, fields_json, config_json, created_at, updated_at) "
-                "VALUES (?, ?, ?, 'sql', ?, '[]', ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, 'sql', ?, ?, ?, ?, ?, ?)",
                 (
                     st_ds_id,
                     name,
                     code,
                     sql,
+                    p_json,
                     json.dumps(fields, ensure_ascii=False),
                     json.dumps({"cacheTtl": 0, "fieldMeta": fmeta}, ensure_ascii=False),
                     ts,
                     ts,
                 ),
+            )
+        elif code.startswith("st_geo_") and ":region" not in str(exist_ds["query_text"] or ""):
+            conn.execute(
+                "UPDATE datasets SET query_text = ?, params_json = ?, updated_at = ? WHERE id = ?",
+                (sql, p_json, ts, exist_ds["id"]),
             )
 
     # 3. 幂等写入 14 场景 × 4 套 = 56 套差异化大屏模板
@@ -1134,12 +1332,12 @@ def seed_v19_scene_screens(conn: Any, ts: str) -> None:
         ("ts_curve", _build_ts_dispatch_screen),
         ("qt_interactive", _build_qt_control_screen),
     )
-    for spec in SCENE_SPECS:
+    for spec_idx, spec in enumerate(SCENE_SPECS):
         sc = spec["scene"]
         for idx, (cat, builder) in enumerate(builders):
             code = spec["codes"][idx]
             name = spec["names"][idx]
-            cfg = builder(spec)
+            cfg = builder(spec, spec_idx)
             cfg_str = json.dumps(cfg, ensure_ascii=False)
             exist = conn.execute("SELECT id, config_json FROM dashboards WHERE code = ?", (code,)).fetchone()
             if not exist:

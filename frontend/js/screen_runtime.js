@@ -878,6 +878,16 @@ export class ScreenRuntime {
           };
         });
         await this.executeWritebackCommit(widget, updates, reason);
+        // 清理时间序列曲线等持久化容器上的未存脏点标记，确保「● N点未存」徽标立即消失
+        const tsBody = this.canvasEl?.querySelector(`.bi-widget[data-wid="${widget.id}"] > .bi-widget-body`);
+        const tsDirty = tsBody?.__tsState?.dirtyMap;
+        if (tsDirty instanceof Map) {
+          const prefix = `${field}::`;
+          [...tsDirty.keys()].forEach((k) => {
+            if (String(k).startsWith(prefix)) tsDirty.delete(k);
+          });
+        }
+        if (typeof req.onSuccess === "function") req.onSuccess();
         close();
       } catch (err) {
         showToast(`批量回写失败: ${err.message}`, "danger");

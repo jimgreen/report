@@ -245,12 +245,20 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
       newValue: it.newVal,
       row: it.row,
     }));
+    const clearSavedDirty = () => {
+      items.forEach((it) => {
+        it.row[activeSeries.field] = it.newVal;
+        state.dirtyMap.delete(`${activeSeries.field}::${it.pkVal}`);
+      });
+      repaint();
+    };
     const req = {
       widget,
       field: activeSeries.field,
       xField: timeField,
       pkField: ec.pkField || (items[0].row?.id !== undefined ? "id" : timeField),
       changes,
+      onSuccess: clearSavedDirty,
     };
     if (typeof opts.onRequestBatchWriteback === "function") {
       opts.onRequestBatchWriteback(req);
@@ -271,9 +279,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
           old_value: c.oldValue,
         })),
       });
-      items.forEach((it) => { it.row[activeSeries.field] = it.newVal; });
-      state.dirtyMap.clear();
-      repaint();
+      clearSavedDirty();
       showToast(res.pending_approval ? `已提交审批 (${res.approval_uid})` : `已保存 ${changes.length} 个数据点到数据库`, "ok");
     } catch (err) {
       showToast(`保存失败: ${err.message}`, "danger");
