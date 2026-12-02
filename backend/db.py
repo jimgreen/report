@@ -657,6 +657,7 @@ def init_meta_db() -> None:
         _ensure_column(conn, "share_links", "watermark_text", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "share_links", "passcode", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "share_links", "allow_export", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(conn, "share_links", "allow_actions", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "share_links", "max_views", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "share_links", "view_count", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "datasets", "realtime_json", "TEXT NOT NULL DEFAULT '{}'")

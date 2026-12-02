@@ -71,6 +71,7 @@ function openShareModal(targetType, targetId) {
         <label>访问密码</label><input type="password" class="ctrl-input" id="shPwd" placeholder="可选" />
         <label>最大查看次数</label><input type="number" class="ctrl-input mono" id="shMaxViews" value="0" min="0" placeholder="0 = 不限" />
         <label>允许导出</label><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="shAllowExport" checked /> 允许下载 Excel/PDF/Word</label>
+        <label>受控动作</label><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="shAllowActions" /> 允许外链写库/数据回写/执行指令</label>
         <label>防泄密水印</label><input class="ctrl-input" id="shWm" placeholder="Report Internal" />
       </div>
       <div id="shResultBox"></div>
@@ -84,12 +85,13 @@ function openShareModal(targetType, targetId) {
       const passcode = (document.getElementById("shPasscode")?.value || "").trim();
       const maxViews = Math.max(0, Number(document.getElementById("shMaxViews")?.value || 0));
       const allowExport = !!document.getElementById("shAllowExport")?.checked;
+      const allowActions = !!document.getElementById("shAllowActions")?.checked;
       const share = await api.createShare(
         targetType, targetId,
         Number(document.getElementById("shHours").value) || 168,
         document.getElementById("shPwd").value,
         document.getElementById("shWm").value,
-        { passcode, max_views: maxViews, allow_export: allowExport }
+        { passcode, max_views: maxViews, allow_export: allowExport, allow_actions: allowActions }
       );
       const fullUrl = `${window.location.origin}${share.url_path}`;
       const embedUrl = `${window.location.origin}/?embed=1&embedType=${targetType}&embedId=${targetId}&hideToolbar=1`;
@@ -2149,6 +2151,55 @@ function renderSceneSidebar() {
       renderWorkspaceTable();
       _refreshAiFloatContextBadge();
     });
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const code = row.dataset.sceneCode;
+      if (!code) return;
+      if (code !== state.activeScene) {
+        state.activeScene = code;
+        state.wsCatFilter = "";
+        try { localStorage.setItem("report_active_scene", code); } catch { /* ignore */ }
+        renderSceneSidebar();
+        renderWorkspaceTable();
+        _refreshAiFloatContextBadge();
+      }
+      document.getElementById("wsSceneCtxMenu")?.remove();
+      const hasEdit = Boolean(row.querySelector(`[data-sc-edit="${code}"]`));
+      const hasDel = Boolean(row.querySelector(`[data-sc-del="${code}"]`));
+      const menu = document.createElement("div");
+      menu.id = "wsSceneCtxMenu";
+      menu.className = "ctx-menu open";
+      const items = [
+        { act: "new_rpt", label: "＋ 在此场景新建表单" },
+        { act: "new_bi", label: "＋ 在此场景新建大屏" },
+        { act: "new_doc", label: "＋ 在此场景新建文档" },
+        { sep: true },
+        ...(hasEdit ? [{ act: "edit", label: "✎ 重命名 / 编辑场景" }] : []),
+        ...(hasDel ? [{ act: "del", label: "✕ 删除自定义场景", danger: true }] : []),
+      ];
+      menu.innerHTML = items.map((it) => it.sep
+        ? '<div class="ctx-sep"></div>'
+        : `<button type="button" class="ctx-item ${it.danger ? "danger" : ""}" data-sc-ctx="${it.act}">${it.label}</button>`
+      ).join("");
+      menu.style.left = `${Math.min(window.innerWidth - 190, e.clientX)}px`;
+      menu.style.top = `${Math.min(window.innerHeight - 210, e.clientY)}px`;
+      document.body.appendChild(menu);
+      const closeMenu = () => { menu.remove(); document.removeEventListener("mousedown", onOut); };
+      const onOut = (ev) => { if (!menu.contains(ev.target)) closeMenu(); };
+      setTimeout(() => document.addEventListener("mousedown", onOut), 0);
+      menu.querySelectorAll("[data-sc-ctx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const act = btn.dataset.scCtx;
+          closeMenu();
+          if (act === "new_rpt") document.getElementById("btnWsNewReport")?.click();
+          else if (act === "new_bi") document.getElementById("btnWsNewDash")?.click();
+          else if (act === "new_doc") document.getElementById("btnWsNewDoc")?.click();
+          else if (act === "edit") box.querySelector(`[data-sc-edit="${code}"]`)?.click();
+          else if (act === "del") box.querySelector(`[data-sc-del="${code}"]`)?.click();
+        });
+      });
+    });
   });
 
   box.querySelectorAll("[data-sc-edit]").forEach((btn) => {
@@ -2359,6 +2410,7 @@ function renderWorkspaceTable() {
 
 async function switchView(viewName) {
   if (viewName !== "preview") previewUI.stopTimers();
+  if (viewName !== "screenDesigner") screenDesigner?.disposeTestRuntime?.();
   if (viewName !== "sheetDesigner") sheetDesigner?._closePythonFormulaWin?.();
   if (viewName !== "docDesigner") docDesigner?._closeFloatingOverlays?.();
   document.getElementById("wlibFloatTip")?.classList.remove("show");
@@ -3411,6 +3463,7 @@ async function bootstrap() {
       const urlPasscode = urlQs.get("passcode") || "";
       const info = await api.inspectShare(shareToken, urlPasscode);
       const applySharePolicy = (meta) => {
+        window.__reportShareAllowActions = Boolean(meta && meta.allow_actions);
         if (meta && meta.allow_export === false) {
           document.body.classList.add("share-no-export");
           document.querySelectorAll("#btnPrevExportXlsx,#btnPrevExportFast,#btnPrevExportCsv,#btnPrevExportHtml,#btnPrevExportPdf,#btnPrevExportDocx,#btnPrevExportDoc,#btnPrevExportWps,#btnBatchSplitExport").forEach((el) => { el.style.display = "none"; });

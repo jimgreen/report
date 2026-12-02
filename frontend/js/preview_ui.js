@@ -60,6 +60,10 @@ export class PreviewUI {
       try { this._sseSource.close(); } catch { /* ignore */ }
       this._sseSource = null;
     }
+    if (this._screenRuntime) {
+      try { this._screenRuntime.dispose(); } catch { /* ignore */ }
+      this._screenRuntime = null;
+    }
     this._rtSubsKey = "";
   }
 
@@ -1631,6 +1635,7 @@ export class PreviewUI {
       this._screenRuntime.dispose();
       this._screenRuntime = null;
     }
+    const isShareReadonly = Boolean(window.__reportShareToken) && !window.__reportShareAllowActions;
     const screenRuntime = new ScreenRuntime({
       config: cfg,
       widgets: activePage.widgets || [],
@@ -1639,7 +1644,11 @@ export class PreviewUI {
       dashboardId: this.targetId,
       draftConfig: this.draftConfig,
       interactive: true,
+      allowActions: !isShareReadonly,
       confirmDanger: this.ctx?.confirmDanger,
+      onDataRefreshed: (dsMap) => {
+        this.dashboardData = { ...(this.dashboardData || {}), ...(dsMap || {}) };
+      },
       onSwitchScreenPage: async (idx) => {
         if (idx >= 0 && idx < pages.length) {
           this.biPageIdx = idx;
@@ -1659,6 +1668,7 @@ export class PreviewUI {
       "title", "clock", "marquee", "filter", "decoration",
       "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_checkbox",
       "ctrl_button", "ctrl_switch", "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer",
+      "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_date_range",
       ...CONTAINER_WIDGET_TYPES,
     ]);
 
@@ -1726,6 +1736,8 @@ export class PreviewUI {
             interactive: true,
             runtime: screenRuntime,
             onSignal: (srcW, sig, payload) => screenRuntime.emit(srcW.id, sig, payload),
+            onRequestWriteback: (req) => screenRuntime.openWritebackModal(req),
+            onRequestBatchWriteback: (req) => screenRuntime.openBatchWritebackModal(req),
           })
         );
       }

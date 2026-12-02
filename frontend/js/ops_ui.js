@@ -30,7 +30,7 @@ export class OpsUI {
 
   async refresh() {
     try {
-      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares, actCmds, actJobs] = await Promise.all([
+      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares, actCmds, actJobs, wbAudits] = await Promise.all([
         api.listJobs(),
         api.listJobRuns(),
         api.diagnostics(),
@@ -42,6 +42,7 @@ export class OpsUI {
         api.listShares().catch(() => []),
         api.listActionCommands().catch(() => ({ items: [] })),
         api.listActionJobs(40).catch(() => ({ items: [] })),
+        api.listWritebackAudits(30).catch(() => ({ items: [] })),
       ]);
       this.jobs = jobs;
       this.runs = runs;
@@ -54,6 +55,7 @@ export class OpsUI {
       this.shares = shares || [];
       this.actionCommands = actCmds?.items || [];
       this.actionJobs = actJobs?.items || [];
+      this.writebackAudits = wbAudits?.items || [];
       this.render();
     } catch (err) {
       showToast(err.message, "danger");
@@ -348,6 +350,34 @@ export class OpsUI {
             </div>
           </div>
         </div>
+        <div class="panel" style="margin-top:8px;min-height:0;">
+          <div class="panel-head">
+            <h2 class="panel-title">📝 组件数据修改与曲线拖拽回写审计 (${(this.writebackAudits || []).length})</h2>
+          </div>
+          <div class="table-wrap" style="max-height:230px;">
+            <table class="data-table">
+              <thead><tr><th style="width:155px;">批次号</th><th style="width:136px;">时间</th><th style="width:82px;">操作人</th><th style="width:116px;">目标表</th><th>前后值 Diff 摘要</th><th style="width:94px;">操作</th></tr></thead>
+              <tbody>
+                ${(this.writebackAudits || []).map((b) => {
+                  const diffTxt = (b.items || []).slice(0, 3).map((it) => {
+                    const f = Object.keys(it.after || {})[0] || "";
+                    return `${it.pk_value}.${f}: ${it.before?.[f] ?? "—"}→${it.after?.[f] ?? "—"}`;
+                  }).join("；") + ((b.items || []).length > 3 ? ` 等${b.count}项` : "");
+                  return `
+                    <tr>
+                      <td class="mono" style="font-size:11px;">${esc(b.batch_id)}</td>
+                      <td class="mono" style="font-size:11px;color:var(--text-secondary);">${esc(b.created_at)}</td>
+                      <td>${esc(b.username)}</td>
+                      <td class="mono">${esc(b.table_name)}</td>
+                      <td class="mono" style="font-size:11px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(diffTxt)}">${esc(diffTxt || "—")}</td>
+                      <td><button type="button" class="btn btn-xs" data-wb-rollback="${esc(b.batch_id)}">↺ 撤销回滚</button></td>
+                    </tr>
+                  `;
+                }).join("") || '<tr><td colspan="6" class="empty-cell">暂无组件数据回写记录</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
       `;
     }
 
@@ -430,6 +460,16 @@ export class OpsUI {
         this.ctx.confirmDanger("删除受控指令", "删除后关联大屏按钮将无法调用该指令，确认继续？", async () => {
           await api.deleteActionCommand(Number(btn.dataset.actDel));
           showToast("已删除受控指令", "ok");
+          await this.refresh();
+        });
+      });
+    });
+    root.querySelectorAll("[data-wb-rollback]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const bid = btn.dataset.wbRollback;
+        this.ctx.confirmDanger("撤销数据回写", `确认将批次 ${bid} 修改的数据全部恢复为修改前原值？`, async () => {
+          const res = await api.rollbackWriteback(bid);
+          showToast(`已撤销批次 ${bid}（恢复 ${res.reverted ?? res.rolled_back ?? 0} 条）`, "ok");
           await this.refresh();
         });
       });

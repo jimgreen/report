@@ -375,7 +375,13 @@ export class ScreenDesigner {
         this._testRuntime = null;
       }
       this.renderCanvas();
-      showToast(this.interactiveTestMode ? "已进入交互试跑态：可直接点击控件验证 Signal-Slot 联动" : "已返回设计编辑态", "info");
+      showToast(this.interactiveTestMode ? "已进入交互试跑态：可直接点击控件/拖拽曲线/双击单元格验证回写与联动" : "已返回设计编辑态", "info");
+    });
+    document.getElementById("btnBiWireView")?.addEventListener("click", () => {
+      this.wireViewMode = !this.wireViewMode;
+      document.getElementById("btnBiWireView")?.classList.toggle("btn-primary", this.wireViewMode);
+      this.renderCanvas();
+      showToast(this.wireViewMode ? "已开启信号-槽连线视图（点击连线可直接编辑规则）" : "已关闭连线视图", "info");
     });
     document.getElementById("biLayerFilter")?.addEventListener("input", (e) => {
       this._layerFilterText = String(e.target.value || "").trim().toLowerCase();
@@ -520,7 +526,7 @@ export class ScreenDesigner {
         const movables = this.widgets.filter((w) => moveIds.has(w.id) && !w.locked);
         if (!movables.length) return;
         e.preventDefault();
-        const step = e.shiftKey ? 1 : 10;
+        const step = e.shiftKey ? 10 : 1;
         movables.forEach((w) => {
           if (e.key === "ArrowUp") w.y = Math.max(0, w.y - step);
           if (e.key === "ArrowDown") w.y += step;
@@ -529,6 +535,12 @@ export class ScreenDesigner {
         });
         this.renderCanvas();
         this.renderInspector();
+        const lead = movables[0];
+        if (lead && typeof this._showSnapHud === "function") {
+          this._showSnapHud(lead.x, lead.y, `X:${Math.round(lead.x)} Y:${Math.round(lead.y)} (${step}px)`);
+          clearTimeout(this._kbdHudTimer);
+          this._kbdHudTimer = setTimeout(() => this._clearSnapLines?.(), 550);
+        }
       }
     });
 
@@ -2056,6 +2068,22 @@ export class ScreenDesigner {
     return { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)), w: Math.max(minW, Math.round(rw)), h: Math.max(minH, Math.round(rh)) };
   }
 
+  /** 离开大屏设计器或退出试跑时释放交互运行时 SSE 与定时器 */
+  disposeTestRuntime() {
+    if (this._testRuntime) {
+      try { this._testRuntime.dispose(); } catch { /* ignore */ }
+      this._testRuntime = null;
+    }
+    if (this.interactiveTestMode) {
+      this.interactiveTestMode = false;
+      const btn = document.getElementById("btnBiInteractiveTest");
+      if (btn) {
+        btn.classList.remove("btn-primary");
+        btn.textContent = "▶ 交互试跑";
+      }
+    }
+  }
+
   renderCanvas() {
     const canvas = document.getElementById("biCanvas");
     if (!this.dashboard) { canvas.innerHTML = ""; return; }
@@ -2084,6 +2112,9 @@ export class ScreenDesigner {
         draftConfig: this.dashboard?.config || null,
         interactive: true,
         confirmDanger: this.ctx?.confirmDanger,
+        onDataRefreshed: (dsMap) => {
+          this.datasetsMap = { ...(this.datasetsMap || {}), ...(dsMap || {}) };
+        },
         onSwitchScreenPage: (idx) => {
           if (idx >= 0 && idx < this.pages.length) {
             this.activePageIdx = idx;
@@ -2114,6 +2145,8 @@ export class ScreenDesigner {
                 interactive: true,
                 runtime: testRt,
                 onSignal: (srcW, sig, payload) => testRt.emit(srcW.id, sig, payload),
+                onRequestWriteback: (req) => testRt.openWritebackModal(req),
+                onRequestBatchWriteback: (req) => testRt.openBatchWritebackModal(req),
               })
             );
           }
@@ -2159,15 +2192,13 @@ export class ScreenDesigner {
     };
     const effDsMap = this._getEffectiveDatasetsMap();
 
-    this.widgets
-      .filter((w) => w.visible !== false)
-      .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
-      .forEach((w) => {
+    const createDesignWidgetNode = (w) => {
         const el = document.createElement("div");
         const isMulti = this.multiSelected.has(w.id);
         const frameCls = (w.style || {}).frame === "tech" ? "frame-tech" : "";
         const isCleanMedia = ["image", "iframe"].includes(w.type);
-        el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${w.groupId ? "is-grouped" : ""} ${frameCls} ${isCleanMedia ? "is-clean-media" : ""}`;
+        const isCtrl = String(w.type || "").startsWith("ctrl_");
+        el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${w.groupId ? "is-grouped" : ""} ${frameCls} ${isCleanMedia ? "is-clean-media" : ""} ${isCtrl ? "is-qctrl" : ""}`.trim();
         el.dataset.wid = w.id;
         el.style.left = `${w.x}px`;
         el.style.top = `${w.y}px`;
@@ -2175,13 +2206,15 @@ export class ScreenDesigner {
         el.style.height = `${w.h}px`;
         el.style.zIndex = String(w.zIndex || 1);
         const curLayout = (this.dashboard.config.canvas || {}).layoutMode;
-        if (curLayout === "grid24") {
-          const span24 = Number(w.gridCols || 0) || Math.max(4, Math.min(24, Math.round((w.w / ((this.dashboard.config.canvas || {}).width || 1280)) * 24)));
-          el.style.setProperty("--gcol", String(span24));
-          el.style.setProperty("--gh", `${Math.max(160, Number(w.h || 220))}px`);
-        } else if (["responsive", "grid12"].includes(curLayout)) {
-          const spanCols = Number(w.colSpan || 0) || Math.max(3, Math.min(12, Math.round((w.w / ((this.dashboard.config.canvas || {}).width || 1280)) * 12)));
-          el.style.gridColumn = `span ${spanCols}`;
+        if (!w.parentId) {
+          if (curLayout === "grid24") {
+            const span24 = Number(w.gridCols || 0) || Math.max(4, Math.min(24, Math.round((w.w / ((this.dashboard.config.canvas || {}).width || 1280)) * 24)));
+            el.style.setProperty("--gcol", String(span24));
+            el.style.setProperty("--gh", `${Math.max(160, Number(w.h || 220))}px`);
+          } else if (["responsive", "grid12"].includes(curLayout)) {
+            const spanCols = Number(w.colSpan || 0) || Math.max(3, Math.min(12, Math.round((w.w / ((this.dashboard.config.canvas || {}).width || 1280)) * 12)));
+            el.style.gridColumn = `span ${spanCols}`;
+          }
         }
         if (Array.isArray(w.alertRules) && w.alertRules.length) {
           const bell = document.createElement("span");
@@ -2335,7 +2368,6 @@ export class ScreenDesigner {
             this.renderCanvas();
             return;
           }
-          // 若点击已成组组件且未处于该组穿透态，联动选中整组方便整体移动
           if (w.groupId && !(this._groupDrillId === w.id)) {
             this._groupDrillId = null;
             this._pendingNarrowToId = null;
@@ -2350,9 +2382,6 @@ export class ScreenDesigner {
             this.renderInspector();
             return;
           }
-          // 核心修复：若当前处于多选态（如 Ctrl+A / 框选 / Shift+点）且点在其中一个已选中对象上准备拖动，
-          // 严禁在 mousedown 阶段清空 multiSelected！仅更新主锚点并标记 _pendingNarrowToId：
-          // 真正拖动时整体移动全部多选对象；若只是轻点未拖动（onUp 且 !started），再收窄为单选。
           if (this.multiSelected.size >= 2 && this.multiSelected.has(w.id)) {
             this._groupDrillId = null;
             this._pendingNarrowToId = w.id;
@@ -2378,7 +2407,6 @@ export class ScreenDesigner {
           }
         });
 
-        // 双击组件：未穿透分组时先穿透单选；否则弹出选择题式数据源绑定编辑器
         el.addEventListener("dblclick", (e) => {
           e.stopPropagation();
           if (w.groupId && this._groupDrillId !== w.id) {
@@ -2397,17 +2425,27 @@ export class ScreenDesigner {
           this._openWidgetDataModal(w);
         });
 
-        canvas.appendChild(el);
-        const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "fill" } } : w;
-        const widgetForRender = this.mockPreviewMode && !renderW.dataConfig?.datasetCode
-          ? { ...renderW, dataConfig: { ...(renderW.dataConfig || {}), datasetCode: "__mock", xField: renderW.dataConfig?.xField || "name", yField: renderW.dataConfig?.yField || "revenue", valueField: renderW.dataConfig?.valueField || "revenue" } }
-          : renderW;
-        requestAnimationFrame(() =>
-          renderBiWidget(body, widgetForRender, effDsMap, { linkParams: this.linkParams, onLinkClick: linkHandler })
-        );
-      });
+        if (!CONTAINER_WIDGET_TYPES.has(w.type)) {
+          const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "fill" } } : w;
+          const widgetForRender = this.mockPreviewMode && !renderW.dataConfig?.datasetCode
+            ? { ...renderW, dataConfig: { ...(renderW.dataConfig || {}), datasetCode: "__mock", xField: renderW.dataConfig?.xField || "name", yField: renderW.dataConfig?.yField || "revenue", valueField: renderW.dataConfig?.valueField || "revenue" } }
+            : renderW;
+          requestAnimationFrame(() =>
+            renderBiWidget(body, widgetForRender, effDsMap, { linkParams: this.linkParams, onLinkClick: linkHandler, interactive: false })
+          );
+        }
+        return el;
+    };
+
+    renderScreenWithContainers(canvas, this.widgets, createDesignWidgetNode, {
+      designMode: true,
+      onDesignTabSwitch: () => this.renderCanvas(),
+    });
     this._renderGroupResizeBox(canvas);
     this._renderMinimap();
+    if (this.wireViewMode) {
+      requestAnimationFrame(() => this._renderWireOverlay(canvas));
+    }
   }
 
   _hideBiContextMenu() {
@@ -2482,11 +2520,30 @@ export class ScreenDesigner {
     menu.className = "ctx-menu open";
     const isEc = (w.style || {}).renderer === "echarts";
     const isChart = ["bar", "line", "pie", "combo", "gauge", "radar", "funnel", "scatter"].includes(w.type);
+    const isDataEditable = ["table", "line", "bar", "kpi", "ctrl_label", "ctrl_lcd", "ctrl_progress_bar"].includes(w.type);
+    const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id);
+    const hasMulti = this.multiSelected.size >= 2;
     menu.innerHTML = [
+      { id: "config_ix", label: "⚡ 配置信号-槽联动…" },
+      { id: "view_connect", label: "🔗 查看此控件 Signal / Connect" },
+      ...(isDataEditable ? [{ id: "config_wb", label: "✎ 配置数据修改与回写…" }] : []),
+      { sep: true },
+      ...(w.parentId ? [{ id: "detach_parent", label: "↗ 移出当前 Qt 容器" }] : []),
+      ...(!w.parentId && containers.length ? containers.slice(0, 4).map((c) => ({ id: `move_into:${c.id}`, label: `❏ 移入容器：${(c.title || c.id).slice(0, 14)}` })) : []),
+      ...(w.parentId || containers.length ? [{ sep: true }] : []),
+      ...(hasMulti ? [
+        { id: "align:left", label: "⊞ 左对齐选中组件" },
+        { id: "align:top", label: "⊞ 顶对齐选中组件" },
+        { id: "align:dist_h", label: "⊞ 水平等距分布" },
+        { id: "align:dist_v", label: "⊞ 垂直等距分布" },
+        { id: "align:same_w", label: "⊞ 统一同宽" },
+        { sep: true },
+      ] : []),
       { id: "copy", label: "复制组件", kbd: "Ctrl+C" },
       { id: "cut", label: "剪切组件", kbd: "Ctrl+X" },
       { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
+      { id: "reset_size", label: "重置推荐尺寸" },
       { id: "brush", label: "复制外观样式刷" },
       { id: "save_snippet", label: "收藏为复用模块" },
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
@@ -2510,8 +2567,9 @@ export class ScreenDesigner {
       )
       .join("");
     document.body.appendChild(menu);
-    menu.style.left = `${Math.min(window.innerWidth - 200, Math.max(6, clientX))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 360, Math.max(6, clientY))}px`;
+    const mh = Math.min(menu.offsetHeight || 420, window.innerHeight - 16);
+    menu.style.left = `${Math.min(window.innerWidth - 220, Math.max(6, clientX))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - mh - 8, Math.max(6, clientY))}px`;
 
     const closeOnOut = (ev) => {
       if (!menu.contains(ev.target)) {
@@ -2527,7 +2585,56 @@ export class ScreenDesigner {
       const act = btn.dataset.bctx;
       this._hideBiContextMenu();
       window.removeEventListener("mousedown", closeOnOut, true);
-      if (act === "copy") {
+      if (act === "config_ix") {
+        this.openAddInteractionModal(w);
+      } else if (act === "view_connect") {
+        this.openInteractionsOverviewModal(w.id);
+      } else if (act === "config_wb") {
+        this.selectedId = w.id;
+        this.renderInspector();
+        const wbEl = document.getElementById("biWEditEnabled");
+        if (wbEl) {
+          wbEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          if (!wbEl.checked) {
+            wbEl.checked = true;
+            wbEl.dispatchEvent(new Event("change"));
+          }
+        }
+      } else if (act === "detach_parent") {
+        this.snapshot("移出容器");
+        delete w.parentId;
+        delete w.parentTab;
+        w.x = Math.max(16, Number(w.x || 20));
+        w.y = Math.max(16, Number(w.y || 20));
+        this.renderAll();
+        showToast("已将组件移出容器至主画布", "ok");
+      } else if (act.startsWith("move_into:")) {
+        const cid = act.slice("move_into:".length);
+        const cObj = this.widgets.find((x) => x.id === cid);
+        if (cObj) {
+          this.snapshot("移入容器");
+          w.parentId = cid;
+          w.parentTab = cObj.type === "ctrl_splitter"
+            ? "pane_a"
+            : (cObj.style?.activeTab || cObj.style?.tabs?.[0]?.key || "default");
+          w.x = 10;
+          w.y = 10;
+          this.renderAll();
+          showToast(`已移入容器「${cObj.title || cid}」`, "ok");
+        }
+      } else if (act.startsWith("align:")) {
+        const mode = act.slice(6);
+        const map = { left: "left", top: "top", dist_h: "distH", dist_v: "distV", same_w: "sameW" };
+        if (typeof this.alignSelected === "function") this.alignSelected(map[mode] || mode);
+      } else if (act === "reset_size") {
+        const meta = UNIVERSAL_WIDGET_LIBRARY.find((m) => m.type === w.type);
+        if (meta) {
+          this.snapshot("重置默认尺寸");
+          w.w = meta.w || 320;
+          w.h = meta.h || 200;
+          this.renderAll();
+        }
+      } else if (act === "copy") {
         this.selectedId = w.id;
         this.copySelectedWidgets(false, null);
       } else if (act === "cut") {
@@ -2651,9 +2758,16 @@ export class ScreenDesigner {
         if (groupItems.length && canvas) {
           this._renderGroupResizeBox(canvas);
         }
+        // v18.1 拖拽悬停 Qt 容器高亮提示（单组件拖拽时）
+        if (!groupItems.length && canvas && !CONTAINER_WIDGET_TYPES.has(w.type)) {
+          canvas.querySelectorAll(".is-drop-container-hover").forEach((n) => n.classList.remove("is-drop-container-hover"));
+          const hitCont = this._findContainerAtPoint(ev.clientX, ev.clientY, w.id);
+          if (hitCont && hitCont.containerEl) hitCont.containerEl.classList.add("is-drop-container-hover");
+        }
       };
-      const onUp = () => {
+      const onUp = (ev) => {
         this._clearSnapLines();
+        canvas?.querySelectorAll(".is-drop-container-hover").forEach((n) => n.classList.remove("is-drop-container-hover"));
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
         if (!started && this._pendingNarrowToId === w.id && !w.groupId) {
@@ -2673,8 +2787,33 @@ export class ScreenDesigner {
         }
         this._pendingNarrowToId = null;
         if (started) {
+          // v18.1 检测是否拖入新 Qt 容器或拖出原容器，自动换算相对坐标并更新 parentId
+          if (!groupItems.length && canvas && !CONTAINER_WIDGET_TYPES.has(w.type) && ev) {
+            const hit = this._findContainerAtPoint(ev.clientX, ev.clientY, w.id);
+            const curElRect = el.getBoundingClientRect();
+            if (hit && hit.containerWidget.id !== w.parentId) {
+              const hostRect = hit.bodyEl.getBoundingClientRect();
+              w.parentId = hit.containerWidget.id;
+              w.parentTab = hit.tabKey;
+              w.x = Math.max(4, Math.round((curElRect.left - hostRect.left) / (this.zoom || 1)));
+              w.y = Math.max(4, Math.round((curElRect.top - hostRect.top) / (this.zoom || 1)));
+              this.renderAll();
+              showToast(`已自动挂载到容器「${hit.containerWidget.title || hit.containerWidget.id}」`, "ok");
+              return;
+            } else if (!hit && w.parentId) {
+              const canvasRect = canvas.getBoundingClientRect();
+              delete w.parentId;
+              delete w.parentTab;
+              w.x = Math.max(0, Math.round((curElRect.left - canvasRect.left) / (this.zoom || 1)));
+              w.y = Math.max(0, Math.round((curElRect.top - canvasRect.top) / (this.zoom || 1)));
+              this.renderAll();
+              showToast("已将组件拖出容器至主画布", "info");
+              return;
+            }
+          }
           this._renderMinimap();
           this.renderInspector();
+          if (this.wireViewMode && canvas) this._renderWireOverlay(canvas);
         }
       };
       window.addEventListener("mousemove", onMove);
@@ -3208,15 +3347,286 @@ export class ScreenDesigner {
     this._appendSignalSlotInspector(box, w);
   }
 
-  /** v18.0 在右侧属性栏追加：容器归属 + QLabel/交互控件属性 + Signal-Slot 联动规则区 */
+  /** v18.1 查找指定屏幕坐标下方的 Qt 容器与挂载体（用于拖拽自动落入容器） */
+  _findContainerAtPoint(clientX, clientY, selfId) {
+    const canvas = document.getElementById("biCanvas");
+    if (!canvas) return null;
+    const candidates = [...canvas.querySelectorAll(".bi-widget.is-qt-container")].reverse();
+    for (const contEl of candidates) {
+      const cid = contEl.dataset.wid;
+      if (!cid || cid === selfId) continue;
+      const cw = this.widgets.find((x) => x.id === cid);
+      if (!cw) continue;
+      // 防止循环挂载到自身后代
+      let p = cw.parentId;
+      let isDesc = false;
+      while (p) {
+        if (p === selfId) { isDesc = true; break; }
+        p = this.widgets.find((x) => x.id === p)?.parentId;
+      }
+      if (isDesc) continue;
+      const r = contEl.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        if (cw.type === "ctrl_splitter") {
+          const paneA = contEl.querySelector(":scope > .qct-split-body > .qct-split-pane-a");
+          const paneB = contEl.querySelector(":scope > .qct-split-body > .qct-split-pane-b");
+          const rA = paneA?.getBoundingClientRect();
+          const inA = rA && clientX >= rA.left && clientX <= rA.right && clientY >= rA.top && clientY <= rA.bottom;
+          return { containerEl: contEl, containerWidget: cw, bodyEl: inA ? paneA : (paneB || contEl), tabKey: inA ? "pane_a" : "pane_b" };
+        }
+        const bodyEl = contEl.querySelector(":scope > .qct-body") || contEl;
+        const tabKey = cw.style?.activeTab || cw.style?.tabs?.[0]?.key || "default";
+        return { containerEl: contEl, containerWidget: cw, bodyEl, tabKey };
+      }
+    }
+    return null;
+  }
+
+  /** v18.1 在画布顶层渲染 SVG 信号-槽连线拓扑视图（悬停高亮，点击编辑规则） */
+  _renderWireOverlay(canvas) {
+    if (!canvas) return;
+    canvas.querySelector(".bi-wire-overlay")?.remove();
+    const ixList = Array.isArray(this.dashboard?.config?.interactions) ? this.dashboard.config.interactions : [];
+    if (!ixList.length) return;
+    const cRect = canvas.getBoundingClientRect();
+    const z = this.zoom || 1;
+    const cw = Math.max(400, Math.round(cRect.width / z));
+    const ch = Math.max(300, Math.round(cRect.height / z));
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "bi-wire-overlay");
+    svg.setAttribute("viewBox", `0 0 ${cw} ${ch}`);
+    svg.innerHTML = `
+      <defs>
+        <marker id="biWireArrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <path d="M0,1 L8,4 L0,7 Z" fill="#38BDF8" />
+        </marker>
+      </defs>
+    `;
+    const colors = ["#38BDF8", "#34D399", "#F59E0B", "#A78BFA", "#FB7185", "#22D3EE"];
+    const centerOf = (wid) => {
+      const el = canvas.querySelector(`.bi-widget[data-wid="${wid}"]`);
+      if (!el || el.style.display === "none") return null;
+      const r = el.getBoundingClientRect();
+      if (!r.width && !r.height) return null;
+      return {
+        x: (r.left - cRect.left + r.width / 2) / z,
+        y: (r.top - cRect.top + r.height / 2) / z,
+      };
+    };
+
+    ixList.forEach((ix, idx) => {
+      const p1 = centerOf(ix.sourceId);
+      const p2 = ix.targetId ? centerOf(ix.targetId) : null;
+      if (!p1 || !p2) return;
+      const col = colors[idx % colors.length];
+      const dx = Math.max(45, Math.abs(p2.x - p1.x) * 0.45);
+      const d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`;
+      const g = document.createElementNS(svgNS, "g");
+      g.setAttribute("class", "bi-wire-item");
+      const isFocused = !this.selectedId || ix.sourceId === this.selectedId || ix.targetId === this.selectedId || ix.params?.logTargetId === this.selectedId;
+      g.setAttribute("opacity", isFocused ? "1" : "0.26");
+      const path = document.createElementNS(svgNS, "path");
+      path.setAttribute("d", d);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", col);
+      path.setAttribute("stroke-width", isFocused && this.selectedId ? "2.6" : "2");
+      path.setAttribute("marker-end", "url(#biWireArrow)");
+      const mx = (p1.x + p2.x) / 2;
+      const my = (p1.y + p2.y) / 2;
+      const lbl = `${ix.signal} → ${ix.slot}`;
+      const pillW = Math.min(180, Math.max(70, lbl.length * 6.5 + 14));
+      const rect = document.createElementNS(svgNS, "rect");
+      rect.setAttribute("x", String(mx - pillW / 2));
+      rect.setAttribute("y", String(my - 10));
+      rect.setAttribute("width", String(pillW));
+      rect.setAttribute("height", "20");
+      rect.setAttribute("rx", "10");
+      rect.setAttribute("fill", "rgba(15,23,42,0.92)");
+      rect.setAttribute("stroke", col);
+      rect.setAttribute("stroke-width", "1");
+      const txt = document.createElementNS(svgNS, "text");
+      txt.setAttribute("x", String(mx));
+      txt.setAttribute("y", String(my + 3.5));
+      txt.setAttribute("text-anchor", "middle");
+      txt.setAttribute("fill", "#F8FAFC");
+      txt.setAttribute("font-size", "10");
+      txt.setAttribute("font-family", "JetBrains Mono, Consolas, monospace");
+      txt.textContent = lbl;
+      g.appendChild(path);
+      g.appendChild(rect);
+      g.appendChild(txt);
+      g.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const srcW = this.widgets.find((x) => x.id === ix.sourceId);
+        if (srcW) this.openAddInteractionModal(srcW, idx);
+      });
+      svg.appendChild(g);
+    });
+    canvas.appendChild(svg);
+  }
+
+  /** v18.1 在右侧属性栏追加：容器归属 + 全交互控件/Qt容器专属属性 + 数据直改与原路径回写配置 + Signal-Slot 联动区 */
   _appendSignalSlotInspector(box, w) {
     if (!box || !w || !this.dashboard?.config) return;
     const st = (w.style = w.style || {});
+    const dc = (w.dataConfig = w.dataConfig || {});
+    const ec = (w.editConfig = w.editConfig || {});
     const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id);
     const parentObj = containers.find((x) => x.id === w.parentId) || null;
-    const pTabs = Array.isArray(parentObj?.style?.tabs) && parentObj.style.tabs.length ? parentObj.style.tabs : [{ key: "default", label: "默认区域" }];
+    const pTabs = parentObj?.type === "ctrl_splitter"
+      ? [{ key: "pane_a", label: "分区 A (左/上)" }, { key: "pane_b", label: "分区 B (右/下)" }]
+      : (Array.isArray(parentObj?.style?.tabs) && parentObj.style.tabs.length ? parentObj.style.tabs : [{ key: "default", label: "默认区域" }]);
     const allIx = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
-    const myIx = allIx.filter((r) => r.sourceId === w.id);
+    const myIx = allIx.map((r, idx) => ({ r, idx })).filter((x) => x.r.sourceId === w.id);
+    const inIx = allIx.map((r, idx) => ({ r, idx })).filter((x) => x.r.targetId === w.id || x.r.params?.logTargetId === w.id);
+    const availSigs = WIDGET_SIGNALS[w.type] || WIDGET_SIGNALS._chart;
+    const sigCountMap = new Map();
+    myIx.forEach(({ r }) => sigCountMap.set(r.signal, (sigCountMap.get(r.signal) || 0) + 1));
+    const nameShort = (id) => {
+      const it = this.widgets.find((x) => x.id === id);
+      return it ? (it.title || it.id).slice(0, 14) : (id || "—");
+    };
+    const escA = (v) => String(v ?? "").replace(/"/g, "&quot;");
+
+    // 按控件/容器类型动态拼装专属属性表单
+    let ctrlSpecHtml = "";
+    if (w.type === "ctrl_label" || w.type === "ctrl_lcd") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">${w.type === "ctrl_lcd" ? "QLCDNumber 数码管属性" : "QLabel 实时值源"}</div>
+        <div class="prop-row"><label>值源模式</label>
+          <select class="ctrl-select" id="biWLblMode">
+            <option value="signal" ${(st.valueMode || "signal") === "signal" ? "selected" : ""}>信号传值 (Signal)</option>
+            <option value="db" ${st.valueMode === "db" ? "selected" : ""}>数据库实时值 (DB)</option>
+            <option value="expr" ${st.valueMode === "expr" ? "selected" : ""}>多变量表达式 (Expr)</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>默认/模板</label><input class="ctrl-input mono" id="biWLblTpl" value="${escA(st.valueMode === "expr" ? (st.template || "") : (st.defaultText || ""))}" placeholder="{{vars.region}} | {{w_slider.value}}" /></div>
+        ${w.type === "ctrl_lcd" ? `
+          <div class="prop-row"><label>小数位/单位</label><div style="display:flex;gap:4px;"><input type="number" class="ctrl-input mono" id="biWLcdDec" value="${st.decimals ?? 1}" min="0" max="4" style="width:58px;" /><input class="ctrl-input" id="biWLcdUnit" value="${escA(st.unit || "")}" placeholder="MW / kV" /></div></div>
+        ` : ""}
+      `;
+    } else if (w.type === "ctrl_select" || w.type === "ctrl_radio") {
+      const optStr = (Array.isArray(st.options) ? st.options : []).map((o) => (typeof o === "object" ? `${o.label || o.value}:${o.value}` : String(o))).join(",");
+      ctrlSpecHtml = `
+        <div class="prop-group-title">选项与默认值</div>
+        <div class="prop-row"><label>选项清单</label><input class="ctrl-input" id="biWCtrlOpts" value="${escA(optStr)}" placeholder="华东,华南 或 标签:值,..." /></div>
+        <div class="prop-row"><label>默认值</label><input class="ctrl-input" id="biWCtrlDef" value="${escA(st.defaultValue ?? "")}" /></div>
+        ${w.type === "ctrl_select" ? `<div class="prop-row"><label>多选模式</label><input type="checkbox" id="biWCtrlMulti" ${st.multiple ? "checked" : ""} /></div>` : ""}
+      `;
+    } else if (w.type === "ctrl_slider" || w.type === "ctrl_spinbox") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">数值范围与步长</div>
+        <div class="prop-row"><label>最小/最大</label><div style="display:flex;gap:4px;"><input type="number" class="ctrl-input mono" id="biWNumMin" value="${st.min ?? 0}" /><input type="number" class="ctrl-input mono" id="biWNumMax" value="${st.max ?? 100}" /></div></div>
+        <div class="prop-row"><label>步长/单位</label><div style="display:flex;gap:4px;"><input type="number" step="any" class="ctrl-input mono" id="biWNumStep" value="${st.step ?? 1}" /><input class="ctrl-input" id="biWNumUnit" value="${escA(st.unit || "")}" placeholder="%" /></div></div>
+        <div class="prop-row"><label>默认值</label><input type="number" step="any" class="ctrl-input mono" id="biWCtrlDef" value="${st.defaultValue ?? 50}" /></div>
+      `;
+    } else if (w.type === "ctrl_button") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">QPushButton 按钮外观</div>
+        <div class="prop-row"><label>按钮文案</label><input class="ctrl-input" id="biWBtnText" value="${escA(st.text || w.title || "执行")}" /></div>
+        <div class="prop-row"><label>风格变体</label>
+          <select class="ctrl-select" id="biWBtnVar">
+            <option value="primary" ${(st.variant || "primary") === "primary" ? "selected" : ""}>主色 (Primary)</option>
+            <option value="default" ${st.variant === "default" ? "selected" : ""}>默认 (Default)</option>
+            <option value="warn" ${st.variant === "warn" ? "selected" : ""}>警示 (Warn)</option>
+            <option value="danger" ${st.variant === "danger" ? "selected" : ""}>危险 (Danger)</option>
+          </select>
+        </div>
+      `;
+    } else if (w.type === "ctrl_progress_bar") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">QProgressBar 阈值变色</div>
+        <div class="prop-row"><label>预警/过载</label><div style="display:flex;gap:4px;"><input type="number" class="ctrl-input mono" id="biWProgWarn" value="${st.warnVal ?? 75}" /><input type="number" class="ctrl-input mono" id="biWProgDanger" value="${st.dangerVal ?? 90}" /></div></div>
+        <div class="prop-row"><label>默认/单位</label><div style="display:flex;gap:4px;"><input type="number" class="ctrl-input mono" id="biWCtrlDef" value="${st.defaultValue ?? 50}" /><input class="ctrl-input" id="biWNumUnit" value="${escA(st.unit || "%")}" /></div></div>
+      `;
+    } else if (w.type === "ctrl_led") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">QLed 信号灯配置</div>
+        <div class="prop-row"><label>默认状态</label>
+          <select class="ctrl-select" id="biWLedSt">
+            <option value="ok" ${(st.status || "ok") === "ok" ? "selected" : ""}>正常 (绿)</option>
+            <option value="warn" ${st.status === "warn" ? "selected" : ""}>预警 (黄)</option>
+            <option value="danger" ${st.status === "danger" ? "selected" : ""}>告警 (红)</option>
+            <option value="info" ${st.status === "info" ? "selected" : ""}>运行 (蓝)</option>
+            <option value="off" ${st.status === "off" ? "selected" : ""}>离线 (灰)</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>告警闪烁</label><input type="checkbox" id="biWLedBlink" ${st.blink ? "checked" : ""} /></div>
+      `;
+    } else if (w.type === "ctrl_timer") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">QTimer 定时器</div>
+        <div class="prop-row"><label>周期(秒)</label><input type="number" class="ctrl-input mono" id="biWTimerSec" value="${st.intervalSec ?? 5}" min="1" /></div>
+        <div class="prop-row"><label>自动启动</label><input type="checkbox" id="biWTimerAuto" ${st.autoStart ? "checked" : ""} /></div>
+      `;
+    } else if (w.type === "ctrl_tab_container" || w.type === "ctrl_stack_container") {
+      const tabStr = (Array.isArray(st.tabs) ? st.tabs : []).map((tb) => `${tb.key}:${tb.label}`).join("\n");
+      ctrlSpecHtml = `
+        <div class="prop-group-title">容器页签列表 (每行 key:标签)</div>
+        <textarea class="ctrl-textarea mono" id="biWContTabs" rows="3" style="font-size:11px;">${escA(tabStr)}</textarea>
+      `;
+    } else if (w.type === "ctrl_layout_box") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">QBoxLayout / QGridLayout</div>
+        <div class="prop-row"><label>排布方向</label>
+          <select class="ctrl-select" id="biWLayoutDir">
+            <option value="row" ${(st.direction || "row") === "row" ? "selected" : ""}>水平行 (QHBox)</option>
+            <option value="column" ${st.direction === "column" ? "selected" : ""}>垂直列 (QVBox)</option>
+            <option value="grid" ${st.direction === "grid" ? "selected" : ""}>自动网格 (QGrid)</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>网格列/间距</label><div style="display:flex;gap:4px;"><input type="number" class="ctrl-input mono" id="biWLayoutCols" value="${st.columns ?? 2}" min="1" max="6" /><input type="number" class="ctrl-input mono" id="biWLayoutGap" value="${st.gap ?? 8}" min="0" max="40" /></div></div>
+      `;
+    } else if (w.type === "ctrl_splitter") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">QSplitter 分割容器</div>
+        <div class="prop-row"><label>分割方向</label>
+          <select class="ctrl-select" id="biWSplitOri">
+            <option value="horizontal" ${(st.orientation || "horizontal") === "horizontal" ? "selected" : ""}>左右分割</option>
+            <option value="vertical" ${st.orientation === "vertical" ? "selected" : ""}>上下分割</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>首区占比%</label><input type="number" class="ctrl-input mono" id="biWSplitRatio" value="${st.splitRatio ?? 42}" min="15" max="85" /></div>
+      `;
+    }
+
+    const canConfigWriteback = ["table", "line", "bar", "kpi", "ctrl_label", "ctrl_lcd", "ctrl_progress_bar"].includes(w.type);
+    const wbHtml = canConfigWriteback ? `
+      <div class="prop-group-title" style="display:flex;justify-content:space-between;align-items:center;">
+        <span>✎ 数据修改与原路径回写</span>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;cursor:pointer;">
+          <input type="checkbox" id="biWEditEnabled" ${ec.enabled ? "checked" : ""} /> 启用
+        </label>
+      </div>
+      <div id="biWEditFields" style="${ec.enabled ? "" : "display:none;"}">
+        <div class="prop-row"><label>允许范围</label>
+          <select class="ctrl-select" id="biWEditScope">
+            <option value="all" ${(ec.scope || "all") === "all" ? "selected" : ""}>全部可修改</option>
+            <option value="columns" ${ec.scope === "columns" ? "selected" : ""}>仅指定列可修改</option>
+            <option value="elements" ${ec.scope === "elements" ? "selected" : ""}>仅指定元素/点可修改</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>可改列白名单</label><input class="ctrl-input mono" id="biWEditCols" value="${escA((ec.editableFields || []).join(","))}" placeholder="qty,amount,status" /></div>
+        <div class="prop-row"><label>可改元素键值</label><input class="ctrl-input mono" id="biWEditKeys" value="${escA((ec.editableKeys || []).join(","))}" placeholder="2026-01,2026-02" /></div>
+        <div class="prop-row"><label>目标表/主键</label>
+          <div style="display:flex;gap:4px;">
+            <input class="ctrl-input mono" id="biWEditTbl" value="${escA(ec.tableName || "")}" placeholder="自动溯源" />
+            <input class="ctrl-input mono" id="biWEditPk" value="${escA(ec.pkField || "")}" placeholder="主键/维键" style="width:78px;" />
+          </div>
+        </div>
+        <div class="prop-row"><label>下限/上限/步长</label>
+          <div style="display:flex;gap:4px;">
+            <input type="number" step="any" class="ctrl-input mono" id="biWEditMin" value="${ec.minVal ?? ""}" placeholder="Min" />
+            <input type="number" step="any" class="ctrl-input mono" id="biWEditMax" value="${ec.maxVal ?? ""}" placeholder="Max" />
+            <input type="number" step="any" class="ctrl-input mono" id="biWEditStep" value="${ec.step ?? ""}" placeholder="Step" />
+          </div>
+        </div>
+        ${w.type === "line" ? `<div class="prop-row"><label>曲线连续拖拽</label><input type="checkbox" id="biWEditDragCurve" ${ec.dragCurve ? "checked" : ""} /></div>` : ""}
+        <div class="prop-row"><label>强制审计备注</label><input type="checkbox" id="biWEditReason" ${ec.requireReason ? "checked" : ""} /></div>
+        <div style="margin:4px 0 6px;"><button type="button" class="btn btn-xs" id="btnBiProbeWbMeta" style="width:100%;">🔍 自动探测原刷新路径源表</button></div>
+      </div>
+    ` : "";
 
     const wrap = document.createElement("div");
     wrap.style.cssText = "margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);";
@@ -3229,45 +3639,56 @@ export class ScreenDesigner {
             ${containers.map((c) => `<option value="${c.id}" ${w.parentId === c.id ? "selected" : ""}>${c.title || c.id}</option>`).join("")}
           </select>
         </div>
-        ${parentObj ? `<div class="prop-row"><label>所属页签</label>
+        ${parentObj ? `<div class="prop-row"><label>所属分区/页签</label>
           <select class="ctrl-select" id="biWParentTab">
             ${pTabs.map((tb) => `<option value="${tb.key}" ${(w.parentTab || pTabs[0].key) === tb.key ? "selected" : ""}>${tb.label || tb.key}</option>`).join("")}
           </select>
         </div>` : ""}
       ` : ""}
-      ${w.type === "ctrl_label" ? `
-        <div class="prop-group-title">QLabel 实时值源</div>
-        <div class="prop-row"><label>值源模式</label>
-          <select class="ctrl-select" id="biWLblMode">
-            <option value="signal" ${(st.valueMode || "signal") === "signal" ? "selected" : ""}>信号传值 (Signal)</option>
-            <option value="db" ${st.valueMode === "db" ? "selected" : ""}>数据库实时值 (DB)</option>
-            <option value="expr" ${st.valueMode === "expr" ? "selected" : ""}>多变量表达式 (Expr)</option>
-          </select>
-        </div>
-        <div class="prop-row"><label>默认/模板</label><input class="ctrl-input mono" id="biWLblTpl" value="${String(st.valueMode === "expr" ? (st.template || "") : (st.defaultText || "")).replace(/"/g, "&quot;")}" placeholder="{{vars.region}} | {{w_slider.value}}" /></div>
-      ` : ""}
+      ${ctrlSpecHtml}
+      ${wbHtml}
       <div class="prop-group-title" style="display:flex;justify-content:space-between;align-items:center;">
-        <span>⚡ 信号与联动 (${myIx.length})</span>
-        <button type="button" class="btn btn-xs btn-primary" id="btnBiAddIx">+ 添加联动</button>
+        <span>⚡ 信号与 Connect (出${myIx.length} / 入${inIx.length})</span>
+        <span style="display:inline-flex;gap:4px;">
+          <button type="button" class="btn btn-xs" id="btnBiInspectConnect" title="打开全屏 Signal / Connect 关系浏览器">🔗 关系</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btnBiAddIx">+ 联动</button>
+        </span>
+      </div>
+      <div class="ix-sig-chips" style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">
+        ${availSigs.map((sg) => {
+          const cnt = sigCountMap.get(sg.id) || 0;
+          return `<button type="button" class="ix-sig-chip ${cnt ? "is-bound" : ""}" data-sig-add="${sg.id}" title="点击为 ${sg.label} 新增 Connect">${sg.id}${cnt ? ` (${cnt})` : ""}</button>`;
+        }).join("")}
       </div>
       <div id="biWidgetIxList" style="display:flex;flex-direction:column;gap:4px;">
         ${myIx.length
-          ? myIx.map((ix) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding:4px 6px;border:1px solid var(--border-subtle);border-radius:4px;font-size:11px;">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${ix.signal} → ${ix.slot}">${ix.signal} → <b>${ix.slot}</b></span>
-              <button type="button" class="btn btn-xs btn-ghost" data-del-ix="${ix.id}" style="color:var(--danger);">✕</button>
+          ? myIx.map(({ r: ix, idx }) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding:3px 6px;border:1px solid var(--border-subtle);border-radius:4px;font-size:11px;">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;" data-edit-ix="${idx}" title="发出：${ix.signal} → ${nameShort(ix.targetId)}.${ix.slot}">↗ <b>${ix.signal}</b> → ${ix.targetId ? `${nameShort(ix.targetId)}.` : ""}${ix.slot}</span>
+              <span style="display:inline-flex;gap:2px;">
+                <button type="button" class="btn btn-xs btn-ghost" data-edit-ix="${idx}" title="编辑">✎</button>
+                <button type="button" class="btn btn-xs btn-ghost" data-del-ix="${ix.id}" style="color:var(--danger);">✕</button>
+              </span>
             </div>`).join("")
-          : '<div style="font-size:11px;color:var(--text-tertiary);">暂无联动规则</div>'}
+          : '<div style="font-size:11px;color:var(--text-tertiary);">暂无发出 Connect</div>'}
+        ${inIx.length
+          ? `<div style="font-size:10.5px;color:var(--text-secondary);margin-top:4px;font-weight:600;">↙ 接收自其他控件 (${inIx.length})</div>` +
+            inIx.map(({ r: ix, idx }) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding:3px 6px;border:1px dashed var(--border-subtle);border-radius:4px;font-size:11px;">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;" data-focus-wid="${ix.sourceId}" title="点击定位源控件：${nameShort(ix.sourceId)}.${ix.signal} → ${ix.slot}">↙ ${nameShort(ix.sourceId)}.<b>${ix.signal}</b> → ${ix.slot}</span>
+              <button type="button" class="btn btn-xs btn-ghost" data-edit-ix-src="${ix.sourceId}:${idx}" title="编辑">✎</button>
+            </div>`).join("")
+          : ""}
       </div>
     `;
     box.appendChild(wrap);
 
+    // 绑定容器归属
     wrap.querySelector("#biWParentId")?.addEventListener("change", (e) => {
       this.snapshot("调整组件容器归属");
       const pid = e.target.value;
       if (pid) {
         const pObj = containers.find((c) => c.id === pid);
         w.parentId = pid;
-        w.parentTab = pObj?.style?.activeTab || pObj?.style?.tabs?.[0]?.key || "default";
+        w.parentTab = pObj?.type === "ctrl_splitter" ? "pane_a" : (pObj?.style?.activeTab || pObj?.style?.tabs?.[0]?.key || "default");
         w.x = 12;
         w.y = 12;
       } else {
@@ -3281,126 +3702,523 @@ export class ScreenDesigner {
       w.parentTab = e.target.value;
       this.renderAll();
     });
-    wrap.querySelector("#biWLblMode")?.addEventListener("change", (e) => {
-      st.valueMode = e.target.value;
+
+    // 绑定控件/容器专属属性
+    wrap.querySelector("#biWLblMode")?.addEventListener("change", (e) => { st.valueMode = e.target.value; this.renderCanvas(); this.renderInspector(); });
+    wrap.querySelector("#biWLblTpl")?.addEventListener("change", (e) => { if (st.valueMode === "expr") st.template = e.target.value; else st.defaultText = e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWLcdDec")?.addEventListener("change", (e) => { st.decimals = Number(e.target.value) || 0; this.renderCanvas(); });
+    wrap.querySelector("#biWLcdUnit")?.addEventListener("change", (e) => { st.unit = e.target.value.trim(); this.renderCanvas(); });
+    wrap.querySelector("#biWCtrlOpts")?.addEventListener("change", (e) => {
+      st.options = e.target.value.split(",").map((s) => s.trim()).filter(Boolean).map((s) => {
+        if (s.includes(":")) { const [l, v] = s.split(":"); return { label: l.trim(), value: v.trim() }; }
+        return s;
+      });
       this.renderCanvas();
-      this.renderInspector();
     });
-    wrap.querySelector("#biWLblTpl")?.addEventListener("change", (e) => {
-      if (st.valueMode === "expr") st.template = e.target.value;
-      else st.defaultText = e.target.value;
+    wrap.querySelector("#biWCtrlDef")?.addEventListener("change", (e) => { st.defaultValue = e.target.type === "number" ? Number(e.target.value) : e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWCtrlMulti")?.addEventListener("change", (e) => { st.multiple = e.target.checked; this.renderCanvas(); });
+    wrap.querySelector("#biWNumMin")?.addEventListener("change", (e) => { st.min = Number(e.target.value); this.renderCanvas(); });
+    wrap.querySelector("#biWNumMax")?.addEventListener("change", (e) => { st.max = Number(e.target.value); this.renderCanvas(); });
+    wrap.querySelector("#biWNumStep")?.addEventListener("change", (e) => { st.step = Number(e.target.value) || 1; this.renderCanvas(); });
+    wrap.querySelector("#biWNumUnit")?.addEventListener("change", (e) => { st.unit = e.target.value.trim(); this.renderCanvas(); });
+    wrap.querySelector("#biWBtnText")?.addEventListener("change", (e) => { st.text = e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWBtnVar")?.addEventListener("change", (e) => { st.variant = e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWProgWarn")?.addEventListener("change", (e) => { st.warnVal = Number(e.target.value); this.renderCanvas(); });
+    wrap.querySelector("#biWProgDanger")?.addEventListener("change", (e) => { st.dangerVal = Number(e.target.value); this.renderCanvas(); });
+    wrap.querySelector("#biWLedSt")?.addEventListener("change", (e) => { st.status = e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWLedBlink")?.addEventListener("change", (e) => { st.blink = e.target.checked; this.renderCanvas(); });
+    wrap.querySelector("#biWTimerSec")?.addEventListener("change", (e) => { st.intervalSec = Math.max(1, Number(e.target.value) || 5); this.renderCanvas(); });
+    wrap.querySelector("#biWTimerAuto")?.addEventListener("change", (e) => { st.autoStart = e.target.checked; });
+    wrap.querySelector("#biWContTabs")?.addEventListener("change", (e) => {
+      const list = e.target.value.split("\n").map((line) => line.trim()).filter(Boolean).map((line, i) => {
+        const idx = line.indexOf(":");
+        return idx > 0 ? { key: line.slice(0, idx).trim(), label: line.slice(idx + 1).trim() } : { key: `tab_${i + 1}`, label: line };
+      });
+      if (list.length) { st.tabs = list; if (!list.some((x) => x.key === st.activeTab)) st.activeTab = list[0].key; this.renderCanvas(); }
+    });
+    wrap.querySelector("#biWLayoutDir")?.addEventListener("change", (e) => { st.direction = e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWLayoutCols")?.addEventListener("change", (e) => { st.columns = Math.max(1, Number(e.target.value) || 2); this.renderCanvas(); });
+    wrap.querySelector("#biWLayoutGap")?.addEventListener("change", (e) => { st.gap = Math.max(0, Number(e.target.value) || 0); this.renderCanvas(); });
+    wrap.querySelector("#biWSplitOri")?.addEventListener("change", (e) => { st.orientation = e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWSplitRatio")?.addEventListener("change", (e) => { st.splitRatio = Math.max(15, Math.min(85, Number(e.target.value) || 42)); this.renderCanvas(); });
+
+    // 绑定数据修改与原路径回写配置
+    wrap.querySelector("#biWEditEnabled")?.addEventListener("change", (e) => {
+      ec.enabled = e.target.checked;
+      const boxF = wrap.querySelector("#biWEditFields");
+      if (boxF) boxF.style.display = ec.enabled ? "" : "none";
       this.renderCanvas();
+    });
+    wrap.querySelector("#biWEditScope")?.addEventListener("change", (e) => { ec.scope = e.target.value; });
+    wrap.querySelector("#biWEditCols")?.addEventListener("change", (e) => { ec.editableFields = e.target.value.split(",").map((s) => s.trim()).filter(Boolean); });
+    wrap.querySelector("#biWEditKeys")?.addEventListener("change", (e) => { ec.editableKeys = e.target.value.split(",").map((s) => s.trim()).filter(Boolean); });
+    wrap.querySelector("#biWEditTbl")?.addEventListener("change", (e) => { ec.tableName = e.target.value.trim(); });
+    wrap.querySelector("#biWEditPk")?.addEventListener("change", (e) => { ec.pkField = e.target.value.trim(); });
+    wrap.querySelector("#biWEditMin")?.addEventListener("change", (e) => { ec.minVal = e.target.value === "" ? null : Number(e.target.value); });
+    wrap.querySelector("#biWEditMax")?.addEventListener("change", (e) => { ec.maxVal = e.target.value === "" ? null : Number(e.target.value); });
+    wrap.querySelector("#biWEditStep")?.addEventListener("change", (e) => { ec.step = e.target.value === "" ? null : Number(e.target.value); });
+    wrap.querySelector("#biWEditDragCurve")?.addEventListener("change", (e) => { ec.dragCurve = e.target.checked; this.renderCanvas(); });
+    wrap.querySelector("#biWEditReason")?.addEventListener("change", (e) => { ec.requireReason = e.target.checked; });
+    wrap.querySelector("#btnBiProbeWbMeta")?.addEventListener("click", async () => {
+      if (!dc.datasetCode) { showToast("请先为组件绑定数据集", "warn"); return; }
+      try {
+        const meta = await api.getDatasetWritebackMeta(dc.datasetCode, ec.tableName || "", ec.pkField || "");
+        if (!meta.auto_writable) {
+          showToast(meta.reason || "无法自动溯源源表，请手动填写目标表名", "warn");
+          return;
+        }
+        ec.tableName = meta.table_name || "";
+        if (!ec.pkField && meta.pk_field) ec.pkField = meta.pk_field;
+        const tblInp = wrap.querySelector("#biWEditTbl");
+        const pkInp = wrap.querySelector("#biWEditPk");
+        if (tblInp) tblInp.value = ec.tableName;
+        if (pkInp) pkInp.value = ec.pkField || "";
+        showToast(`溯源成功：表 ${meta.table_name}（列: ${(meta.columns || []).slice(0, 6).join(",")}）`, "ok");
+      } catch (err) {
+        showToast(`探测失败: ${err.message}`, "danger");
+      }
+    });
+
+    wrap.querySelectorAll("[data-sig-add]").forEach((btn) => {
+      btn.addEventListener("click", () => this.openAddInteractionModal(w, null, btn.dataset.sigAdd));
+    });
+    wrap.querySelector("#btnBiInspectConnect")?.addEventListener("click", () => this.openInteractionsOverviewModal(w.id));
+    wrap.querySelectorAll("[data-focus-wid]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this.selectedId = el.dataset.focusWid;
+        this.renderCanvas();
+        this.renderLayers();
+        this.renderInspector();
+      });
+    });
+    wrap.querySelectorAll("[data-edit-ix-src]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [sid, iStr] = btn.dataset.editIxSrc.split(":");
+        const sw = this.widgets.find((x) => x.id === sid);
+        if (sw) this.openAddInteractionModal(sw, Number(iStr));
+      });
+    });
+    wrap.querySelectorAll("[data-edit-ix]").forEach((el) => {
+      el.addEventListener("click", () => this.openAddInteractionModal(w, Number(el.dataset.editIx)));
     });
     wrap.querySelectorAll("[data-del-ix]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this.snapshot("删除联动规则");
         this.dashboard.config.interactions = allIx.filter((r) => r.id !== btn.dataset.delIx);
         this.renderInspector();
+        if (this.wireViewMode) this.renderCanvas();
       });
     });
-    wrap.querySelector("#btnBiAddIx")?.addEventListener("click", () => this.openAddInteractionModal(w));
+    wrap.querySelector("#btnBiAddIx")?.addEventListener("click", () => this.openAddInteractionModal(w, null));
   }
 
-  /** 打开全选择题信号-槽规则配置弹窗 */
-  async openAddInteractionModal(srcWidget) {
+  /** v18.1 12 类 Slot 动态表单信号-槽规则配置/编辑弹窗（支持条件守卫、日志终端与参数映射） */
+  async openAddInteractionModal(srcWidget, editRuleIdx = null, presetSignal = "") {
     if (!this.ctx.openModal || !this.dashboard?.config) return;
+    const allIx = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
+    const editing = editRuleIdx !== null && allIx[editRuleIdx] ? allIx[editRuleIdx] : null;
+    const ep = editing?.params || {};
+    const ec = editing?.condition || {};
     let cmds = [];
     try { cmds = (await api.listActionCommands(true))?.items || []; } catch { cmds = []; }
     const sigs = WIDGET_SIGNALS[srcWidget.type] || WIDGET_SIGNALS._chart;
-    const targetOpts = `<option value="">— 无/自动 —</option>` + this.widgets.map((x) => `<option value="${x.id}">${x.title || x.id} (${x.type})</option>`).join("");
-    const cmdOpts = cmds.map((c) => `<option value="${c.code}">${c.name} (${c.code})</option>`).join("");
+    const activeSig = editing?.signal || presetSignal || sigs[0]?.id || "onChange";
+    const targetOpts = `<option value="">— 无/自动 —</option>` + this.widgets.map((x) => `<option value="${x.id}" ${editing?.targetId === x.id ? "selected" : ""}>${x.title || x.id} (${x.type})</option>`).join("");
+    const logTargets = `<option value="">— 不写终端 —</option>` + this.widgets.filter((x) => x.type === "ctrl_log").map((x) => `<option value="${x.id}" ${ep.logTargetId === x.id ? "selected" : ""}>${x.title || x.id}</option>`).join("");
+    const cmdOpts = `<option value="">— 请选择受控指令 —</option>` + cmds.map((c) => `<option value="${c.code}" ${ep.command_code === c.code ? "selected" : ""}>${c.name} (${c.code})</option>`).join("");
+    const escV = (v) => String(v ?? "").replace(/"/g, "&quot;");
 
     const body = `
-      <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+      <div class="prop-grid" style="grid-template-columns:92px 1fr;gap:6px 8px;">
         <label>源信号 Signal</label>
-        <select class="ctrl-select" id="ixSig">${sigs.map((s) => `<option value="${s.id}">${s.label}</option>`).join("")}</select>
+        <select class="ctrl-select" id="ixSig">${sigs.map((s) => `<option value="${s.id}" ${activeSig === s.id ? "selected" : ""}>${s.label}</option>`).join("")}</select>
         <label>响应槽 Slot</label>
-        <select class="ctrl-select" id="ixSlot">${SLOT_ACTIONS.map((a) => `<option value="${a.id}">${a.label}</option>`).join("")}</select>
+        <select class="ctrl-select" id="ixSlot">${SLOT_ACTIONS.map((a) => `<option value="${a.id}" ${(editing?.slot || "set_widget_value") === a.id ? "selected" : ""}>${a.label}</option>`).join("")}</select>
         <label>目标组件</label>
         <select class="ctrl-select" id="ixTarget">${targetOpts}</select>
-        <label>变量/值模板</label>
-        <input class="ctrl-input mono" id="ixVal" value="{{event.value}}" placeholder="{{event.value}} / {{vars.region}}" />
-        <label>变量名(set_var)</label>
-        <input class="ctrl-input mono" id="ixVarName" placeholder="如 region / threshold" />
-        <label>受控指令</label>
-        <select class="ctrl-select" id="ixCmdCode"><option value="">— 仅 exec_command 需选 —</option>${cmdOpts}</select>
-        <label>执行模式</label>
-        <select class="ctrl-select" id="ixCmdMode"><option value="sync">阻塞执行 (sync)</option><option value="async">非阻塞后台 (async)</option></select>
-        <label>高危确认文案</label>
-        <input class="ctrl-input" id="ixConfirm" placeholder="可选：留空直接执行，填写则弹窗二次确认" />
+      </div>
+      <div id="ixDynamicArea" class="prop-grid" style="grid-template-columns:92px 1fr;gap:6px 8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);"></div>
+      <div class="prop-grid" style="grid-template-columns:92px 1fr;gap:6px 8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);">
+        <label>条件守卫</label>
+        <div style="display:flex;gap:4px;">
+          <input class="ctrl-input mono" id="ixCondL" value="${escV(ec.left || "{{event.value}}")}" placeholder="{{event.value}}" />
+          <select class="ctrl-select" id="ixCondOp" style="width:94px;">
+            <option value="">无条件</option>
+            <option value="eq" ${ec.op === "eq" ? "selected" : ""}>=</option>
+            <option value="ne" ${ec.op === "ne" ? "selected" : ""}>≠</option>
+            <option value="gt" ${ec.op === "gt" ? "selected" : ""}>&gt;</option>
+            <option value="gte" ${ec.op === "gte" ? "selected" : ""}>≥</option>
+            <option value="lt" ${ec.op === "lt" ? "selected" : ""}>&lt;</option>
+            <option value="lte" ${ec.op === "lte" ? "selected" : ""}>≤</option>
+            <option value="contains" ${ec.op === "contains" ? "selected" : ""}>包含</option>
+            <option value="not_empty" ${ec.op === "not_empty" ? "selected" : ""}>非空</option>
+          </select>
+          <input class="ctrl-input mono" id="ixCondR" value="${escV(ec.right || "")}" placeholder="比较值" />
+        </div>
+        <label>二次确认文案</label>
+        <input class="ctrl-input" id="ixConfirm" value="${escV(editing?.confirmText || "")}" placeholder="可选：留空直接执行，填写则弹窗确认" />
       </div>
     `;
     this.ctx.openModal(
-      `⚡ 添加信号-槽联动 · ${srcWidget.title || srcWidget.id}`,
+      `⚡ ${editing ? "编辑" : "添加"}信号-槽联动 · ${srcWidget.title || srcWidget.id}`,
       body,
       `<button class="btn" id="ixCancel">取消</button><button class="btn btn-primary" id="ixSave">保存联动</button>`,
       { wide: true }
     );
+
+    const dynBox = document.getElementById("ixDynamicArea");
+    const slotSel = document.getElementById("ixSlot");
+    const renderDyn = () => {
+      const sl = slotSel?.value || "set_widget_value";
+      if (!dynBox) return;
+      if (sl === "set_var") {
+        dynBox.innerHTML = `
+          <label>变量名</label><input class="ctrl-input mono" id="ixVarName" value="${escV(ep.varName || "region")}" placeholder="region / threshold" />
+          <label>值模板</label><input class="ctrl-input mono" id="ixVal" value="${escV(ep.value ?? "{{event.value}}")}" />
+        `;
+      } else if (sl === "set_widget_value") {
+        dynBox.innerHTML = `
+          <label>写入值模板</label><input class="ctrl-input mono" id="ixVal" value="${escV(ep.value ?? "{{event.value}}")}" />
+        `;
+      } else if (sl === "refresh_widget") {
+        dynBox.innerHTML = `
+          <label>查询参数JSON</label><input class="ctrl-input mono" id="ixQParams" value="${escV(JSON.stringify(ep.queryParams || {}))}" placeholder='{"region":"{{vars.region}}"}' />
+        `;
+      } else if (sl === "switch_tab") {
+        dynBox.innerHTML = `
+          <label>目标页签Key</label><input class="ctrl-input mono" id="ixTabKey" value="${escV(ep.tabKey ?? "{{event.value}}")}" placeholder="tab_trend / {{event.value}}" />
+        `;
+      } else if (sl === "switch_screen_page") {
+        dynBox.innerHTML = `
+          <label>子页序号</label><input type="number" class="ctrl-input mono" id="ixPageIdx" value="${ep.pageIndex ?? 0}" min="0" />
+        `;
+      } else if (sl === "open_dialog" || sl === "close_dialog") {
+        dynBox.innerHTML = `<label>说明</label><div style="font-size:11.5px;color:var(--text-secondary);">请在上方「目标组件」中选择对应的 QDialog 弹窗容器</div>`;
+      } else if (sl === "set_widget_state") {
+        dynBox.innerHTML = `
+          <label>显隐控制</label>
+          <select class="ctrl-select" id="ixVis">
+            <option value="">保持不变</option>
+            <option value="true" ${ep.visible === true ? "selected" : ""}>显示</option>
+            <option value="false" ${ep.visible === false ? "selected" : ""}>隐藏</option>
+            <option value="toggle" ${ep.visible === "toggle" ? "selected" : ""}>切换显隐</option>
+          </select>
+          <label>启禁用控制</label>
+          <select class="ctrl-select" id="ixDis">
+            <option value="">保持不变</option>
+            <option value="false" ${ep.disabled === false ? "selected" : ""}>启用</option>
+            <option value="true" ${ep.disabled === true ? "selected" : ""}>禁用</option>
+            <option value="toggle" ${ep.disabled === "toggle" ? "selected" : ""}>切换状态</option>
+          </select>
+        `;
+      } else if (sl === "exec_command") {
+        dynBox.innerHTML = `
+          <label>受控指令</label><select class="ctrl-select" id="ixCmdCode">${cmdOpts}</select>
+          <label>执行模式</label><select class="ctrl-select" id="ixCmdMode"><option value="sync" ${ep.mode !== "async" ? "selected" : ""}>阻塞执行 (sync)</option><option value="async" ${ep.mode === "async" ? "selected" : ""}>非阻塞后台 (async)</option></select>
+          <label>回显终端</label><select class="ctrl-select" id="ixLogTarget">${logTargets}</select>
+          <label>指令参数JSON</label><input class="ctrl-input mono" id="ixCmdParams" value="${escV(JSON.stringify(ep.cmdParams || { region: "{{vars.region}}" }))}" />
+        `;
+      } else if (sl === "db_mutate") {
+        dynBox.innerHTML = `
+          <label>目标表/模式</label>
+          <div style="display:flex;gap:4px;">
+            <input class="ctrl-input mono" id="ixDbTbl" value="${escV(ep.table_name || "")}" placeholder="sales_orders" />
+            <select class="ctrl-select" id="ixDbMode" style="width:92px;"><option value="update" ${ep.mode !== "insert" ? "selected" : ""}>UPDATE</option><option value="insert" ${ep.mode === "insert" ? "selected" : ""}>INSERT</option></select>
+          </div>
+          <label>SET JSON</label><input class="ctrl-input mono" id="ixDbSet" value="${escV(JSON.stringify(ep.set_values || {}))}" placeholder='{"status":"已处理"}' />
+          <label>WHERE JSON</label><input class="ctrl-input mono" id="ixDbWhere" value="${escV(JSON.stringify(ep.where_values || {}))}" placeholder='{"order_no":"{{event.row.order_no}}"}' />
+          <label>回显终端</label><select class="ctrl-select" id="ixLogTarget">${logTargets}</select>
+        `;
+      } else if (sl === "send_web_message") {
+        dynBox.innerHTML = `
+          <label>消息通道</label><select class="ctrl-select" id="ixMsgCh"><option value="broadcast" ${ep.channel !== "webhook" && ep.channel !== "toast" ? "selected" : ""}>站内 SSE 广播</option><option value="toast" ${ep.channel === "toast" ? "selected" : ""}>轻量 Toast</option><option value="webhook" ${ep.channel === "webhook" ? "selected" : ""}>Webhook HTTP</option></select>
+          <label>Webhook URL</label><input class="ctrl-input mono" id="ixMsgTarget" value="${escV(ep.target || "")}" placeholder="仅 Webhook 需填" />
+          <label>消息标题</label><input class="ctrl-input" id="ixMsgTitle" value="${escV(ep.title || srcWidget.title || "大屏联动消息")}" />
+          <label>消息内容</label><input class="ctrl-input mono" id="ixMsgBody" value="${escV(ep.content ?? "{{event.value}}")}" />
+        `;
+      } else if (sl === "navigate") {
+        dynBox.innerHTML = `
+          <label>目标类型</label><select class="ctrl-select" id="ixNavType"><option value="url" ${!ep.targetType ? "selected" : ""}>外部 URL</option><option value="report" ${ep.targetType === "report" ? "selected" : ""}>内部报表</option><option value="dashboard" ${ep.targetType === "dashboard" ? "selected" : ""}>内部大屏</option><option value="document" ${ep.targetType === "document" ? "selected" : ""}>内部文档</option></select>
+          <label>URL 或 ID</label><input class="ctrl-input mono" id="ixNavVal" value="${escV(ep.url || ep.targetId || "")}" placeholder="https://... 或模板数字ID" />
+        `;
+      }
+    };
+    slotSel?.addEventListener("change", renderDyn);
+    renderDyn();
+
     document.getElementById("ixCancel")?.addEventListener("click", this.ctx.closeModal);
     document.getElementById("ixSave")?.addEventListener("click", () => {
-      const slot = document.getElementById("ixSlot")?.value || "set_widget_value";
-      const val = document.getElementById("ixVal")?.value ?? "{{event.value}}";
+      const slot = slotSel?.value || "set_widget_value";
+      const parseJ = (id, fb = {}) => {
+        try { return JSON.parse(document.getElementById(id)?.value || "{}"); } catch { return fb; }
+      };
       const params = {};
-      if (slot === "set_var") { params.varName = document.getElementById("ixVarName")?.value.trim() || "val"; params.value = val; }
-      else if (slot === "set_widget_value") { params.value = val; }
-      else if (slot === "switch_tab") { params.tabKey = val; }
-      else if (slot === "exec_command") { params.command_code = document.getElementById("ixCmdCode")?.value || ""; params.mode = document.getElementById("ixCmdMode")?.value || "sync"; params.cmdParams = { value: val }; }
-      else if (slot === "send_web_message") { params.channel = "broadcast"; params.title = srcWidget.title || "大屏消息"; params.content = val; }
-      this.snapshot("新增信号-槽联动");
-      this.dashboard.config.interactions = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
-      this.dashboard.config.interactions.push({
-        id: `ix_${Date.now().toString(36).slice(-5)}`,
+      if (slot === "set_var") {
+        params.varName = document.getElementById("ixVarName")?.value.trim() || "val";
+        params.value = document.getElementById("ixVal")?.value ?? "{{event.value}}";
+      } else if (slot === "set_widget_value") {
+        params.value = document.getElementById("ixVal")?.value ?? "{{event.value}}";
+      } else if (slot === "refresh_widget") {
+        params.queryParams = parseJ("ixQParams", {});
+      } else if (slot === "switch_tab") {
+        params.tabKey = document.getElementById("ixTabKey")?.value ?? "{{event.value}}";
+      } else if (slot === "switch_screen_page") {
+        params.pageIndex = Number(document.getElementById("ixPageIdx")?.value || 0);
+      } else if (slot === "set_widget_state") {
+        const v = document.getElementById("ixVis")?.value;
+        const d = document.getElementById("ixDis")?.value;
+        if (v) params.visible = v === "toggle" ? "toggle" : v === "true";
+        if (d) params.disabled = d === "toggle" ? "toggle" : d === "true";
+      } else if (slot === "exec_command") {
+        params.command_code = document.getElementById("ixCmdCode")?.value || "";
+        params.mode = document.getElementById("ixCmdMode")?.value || "sync";
+        params.logTargetId = document.getElementById("ixLogTarget")?.value || "";
+        params.cmdParams = parseJ("ixCmdParams", {});
+      } else if (slot === "db_mutate") {
+        params.table_name = document.getElementById("ixDbTbl")?.value.trim() || "";
+        params.mode = document.getElementById("ixDbMode")?.value || "update";
+        params.set_values = parseJ("ixDbSet", {});
+        params.where_values = parseJ("ixDbWhere", {});
+        params.logTargetId = document.getElementById("ixLogTarget")?.value || "";
+      } else if (slot === "send_web_message") {
+        params.channel = document.getElementById("ixMsgCh")?.value || "broadcast";
+        params.target = document.getElementById("ixMsgTarget")?.value.trim() || "";
+        params.title = document.getElementById("ixMsgTitle")?.value.trim() || "大屏联动消息";
+        params.content = document.getElementById("ixMsgBody")?.value ?? "{{event.value}}";
+      } else if (slot === "navigate") {
+        const nt = document.getElementById("ixNavType")?.value || "url";
+        const nv = document.getElementById("ixNavVal")?.value.trim() || "";
+        if (nt === "url") params.url = nv;
+        else { params.targetType = nt; params.targetId = Number(nv) || 0; }
+      }
+
+      const condOp = document.getElementById("ixCondOp")?.value || "";
+      const condition = condOp
+        ? { left: document.getElementById("ixCondL")?.value || "{{event.value}}", op: condOp, right: document.getElementById("ixCondR")?.value ?? "" }
+        : undefined;
+
+      const ruleObj = {
+        id: editing?.id || `ix_${Date.now().toString(36).slice(-5)}`,
         sourceId: srcWidget.id,
         signal: document.getElementById("ixSig")?.value || "onChange",
         slot,
         targetId: document.getElementById("ixTarget")?.value || "",
         confirmText: document.getElementById("ixConfirm")?.value.trim() || "",
+        ...(condition ? { condition } : {}),
         params,
-      });
+      };
+      this.snapshot(editing ? "编辑信号-槽联动" : "新增信号-槽联动");
+      this.dashboard.config.interactions = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
+      if (editing && editRuleIdx !== null) this.dashboard.config.interactions[editRuleIdx] = ruleObj;
+      else this.dashboard.config.interactions.push(ruleObj);
       this.ctx.closeModal();
       this.renderInspector();
-      showToast("已新增信号-槽联动规则", "ok");
+      if (this.wireViewMode) this.renderCanvas();
+      showToast(editing ? "已更新信号-槽联动规则" : "已新增信号-槽联动规则", "ok");
     });
   }
 
-  /** 大屏信号-槽联动总览与页面状态变量池弹窗 */
-  openInteractionsOverviewModal() {
+  /** v18.1 Qt Signal-Slot Connect 关系浏览器（Connect 关系表 / 各控件 Signal 定义 / 状态变量池） */
+  openInteractionsOverviewModal(filterWidgetId = "") {
     if (!this.ctx.openModal || !this.dashboard?.config) return;
     const ixList = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
     const varsObj = this.dashboard.config.vars || {};
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const nameOf = (id) => {
       const w = this.widgets.find((x) => x.id === id);
       return w ? `${w.title || w.type} (${id})` : (id || "—");
     };
+    const paramDigest = (ix) => {
+      const p = ix.params || {};
+      if (ix.slot === "set_var") return `${p.varName || ""}=${p.value ?? ""}`;
+      if (ix.slot === "set_widget_value") return String(p.value ?? "").slice(0, 32);
+      if (ix.slot === "switch_tab") return `tab=${p.tabKey ?? ""}`;
+      if (ix.slot === "exec_command") return `${p.command_code || ""} (${p.mode || "sync"})`;
+      if (ix.slot === "db_mutate") return `${p.mode || "update"} ${p.table_name || ""}`;
+      if (ix.slot === "send_web_message") return `${p.channel || "broadcast"}: ${p.title || ""}`;
+      return JSON.stringify(p).slice(0, 36);
+    };
+
     const body = `
-      <div style="margin-bottom:8px;">
-        <div style="font-size:12px;font-weight:600;margin-bottom:4px;">页面状态变量池 (vars JSON)</div>
-        <textarea class="ctrl-textarea mono" id="biVarsJson" rows="3" style="font-size:11.5px;">${JSON.stringify(varsObj, null, 2)}</textarea>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <div class="seg-group" id="ixBrowserTabs">
+          <button type="button" class="seg-btn active" data-ixb-tab="connects">🔗 Connect 关系表 (${ixList.length})</button>
+          <button type="button" class="seg-btn" data-ixb-tab="signals">📡 各控件 Signal 定义 (${this.widgets.length})</button>
+          <button type="button" class="seg-btn" data-ixb-tab="vars">📦 状态变量池 (${Object.keys(varsObj).length})</button>
+        </div>
+        <div style="display:inline-flex;gap:6px;align-items:center;">
+          <input type="search" class="ctrl-input" id="ixBrowserFilter" placeholder="按控件 / Signal / Slot 筛选..." value="${escH(filterWidgetId)}" style="width:200px;" />
+          <button type="button" class="btn btn-xs" id="btnIxToggleWireFromModal">${this.wireViewMode ? "隐藏画布连线" : "⚡ 画布显示连线"}</button>
+        </div>
       </div>
-      <div style="font-size:12px;font-weight:600;margin-bottom:4px;">信号-槽连接表 (${ixList.length} 条)</div>
-      <div class="table-wrap" style="max-height:240px;border:1px solid var(--border-subtle);">
+
+      <div id="ixPaneConnects" class="table-wrap" style="max-height:340px;border:1px solid var(--border-subtle);">
         <table class="data-table">
-          <thead><tr><th>源组件</th><th>Signal</th><th>Slot 动作</th><th>目标</th><th style="width:52px;">操作</th></tr></thead>
-          <tbody>
-            ${ixList.length
-              ? ixList.map((ix) => `<tr>
-                  <td>${nameOf(ix.sourceId)}</td>
-                  <td class="mono">${ix.signal}</td>
-                  <td class="mono">${ix.slot}</td>
-                  <td>${nameOf(ix.targetId)}</td>
-                  <td><button type="button" class="btn btn-xs btn-ghost" data-ov-del="${ix.id}" style="color:var(--danger);">删</button></td>
-                </tr>`).join("")
-              : '<tr><td colspan="5" class="empty-cell">暂无联动规则（选中任意组件在右侧点「+ 添加联动」）</td></tr>'}
-          </tbody>
+          <thead><tr><th>源组件</th><th>Signal</th><th>条件</th><th>Slot 动作</th><th>目标组件</th><th>参数摘要</th><th style="width:118px;">操作</th></tr></thead>
+          <tbody id="ixConnectsTbody"></tbody>
         </table>
+      </div>
+
+      <div id="ixPaneSignals" class="table-wrap" style="display:none;max-height:340px;border:1px solid var(--border-subtle);">
+        <table class="data-table">
+          <thead><tr><th>控件名称</th><th>类型</th><th>已定义内置 Signal（点击可新建 Connect）</th><th class="num" style="width:62px;">出/入</th><th style="width:68px;">操作</th></tr></thead>
+          <tbody id="ixSignalsTbody"></tbody>
+        </table>
+      </div>
+
+      <div id="ixPaneVars" style="display:none;">
+        <textarea class="ctrl-textarea mono" id="biVarsJson" rows="6" style="font-size:11.5px;margin-bottom:8px;">${escH(JSON.stringify(varsObj, null, 2))}</textarea>
+        <div class="table-wrap" style="max-height:170px;border:1px solid var(--border-subtle);">
+          <table class="data-table">
+            <thead><tr><th>变量名</th><th>初始值</th><th>写入源 (set_var)</th><th>订阅展示组件</th></tr></thead>
+            <tbody>
+              ${Object.keys(varsObj).length
+                ? Object.keys(varsObj).map((vk) => {
+                    const writers = ixList.filter((r) => r.slot === "set_var" && r.params?.varName === vk).map((r) => nameOf(r.sourceId));
+                    const readers = this.widgets.filter((w) => JSON.stringify(w.style || {}).includes(`vars.${vk}`)).map((w) => w.title || w.id);
+                    return `<tr>
+                      <td class="mono" style="font-weight:600;">vars.${escH(vk)}</td>
+                      <td class="mono">${escH(varsObj[vk])}</td>
+                      <td>${escH(writers.join("、") || "—")}</td>
+                      <td>${escH(readers.join("、") || "—")}</td>
+                    </tr>`;
+                  }).join("")
+                : '<tr><td colspan="4" class="empty-cell">暂无状态变量</td></tr>'}
+            </tbody>
+          </table>
+        </div>
       </div>
     `;
     this.ctx.openModal(
-      "⚡ 信号-槽联动总览与状态变量 (Signal-Slot)",
+      "⚡ Qt Signal-Slot Connect 关系浏览器",
       body,
       `<button class="btn" id="ixOvClose">关闭</button><button class="btn btn-primary" id="ixOvSaveVars">保存变量</button>`,
       { wide: true }
     );
+
+    const renderConnects = (kw = "") => {
+      const tb = document.getElementById("ixConnectsTbody");
+      if (!tb) return;
+      const q = kw.trim().toLowerCase();
+      const rows = ixList
+        .map((ix, idx) => ({ ix, idx }))
+        .filter(({ ix }) => {
+          if (!q) return true;
+          const hay = `${ix.sourceId} ${nameOf(ix.sourceId)} ${ix.signal} ${ix.slot} ${ix.targetId} ${nameOf(ix.targetId)} ${paramDigest(ix)}`.toLowerCase();
+          return hay.includes(q);
+        });
+      tb.innerHTML = rows.length
+        ? rows.map(({ ix, idx }) => `<tr>
+            <td>${escH(nameOf(ix.sourceId))}</td>
+            <td class="mono"><b>${escH(ix.signal)}</b></td>
+            <td class="mono" style="font-size:11px;">${ix.condition?.op ? `${escH(ix.condition.op)} ${escH(ix.condition.right)}` : "—"}</td>
+            <td class="mono">${escH(ix.slot)}</td>
+            <td>${escH(nameOf(ix.targetId))}</td>
+            <td class="mono" style="font-size:11px;max-width:160px;overflow:hidden;text-overflow:ellipsis;" title="${escH(paramDigest(ix))}">${escH(paramDigest(ix))}</td>
+            <td>
+              <span class="row-actions">
+                <button type="button" class="btn btn-xs btn-ghost" data-ov-focus="${escH(ix.sourceId)}" title="在画布选中源控件">定位</button>
+                <button type="button" class="btn btn-xs btn-ghost" data-ov-edit="${idx}">改</button>
+                <button type="button" class="btn btn-xs btn-ghost" data-ov-del="${escH(ix.id)}" style="color:var(--danger);">删</button>
+              </span>
+            </td>
+          </tr>`).join("")
+        : '<tr><td colspan="7" class="empty-cell">无匹配的 Connect 关系</td></tr>';
+
+      tb.querySelectorAll("[data-ov-focus]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.selectedId = btn.dataset.ovFocus;
+          this.ctx.closeModal();
+          this.renderCanvas();
+          this.renderLayers();
+          this.renderInspector();
+        });
+      });
+      tb.querySelectorAll("[data-ov-edit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const i = Number(btn.dataset.ovEdit);
+          const rule = ixList[i];
+          const sw = this.widgets.find((x) => x.id === rule?.sourceId);
+          if (sw) this.openAddInteractionModal(sw, i);
+        });
+      });
+      tb.querySelectorAll("[data-ov-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.snapshot("删除联动规则");
+          this.dashboard.config.interactions = ixList.filter((r) => r.id !== btn.dataset.ovDel);
+          this.openInteractionsOverviewModal(document.getElementById("ixBrowserFilter")?.value || "");
+          if (this.wireViewMode) this.renderCanvas();
+        });
+      });
+    };
+
+    const renderSignals = (kw = "") => {
+      const tb = document.getElementById("ixSignalsTbody");
+      if (!tb) return;
+      const q = kw.trim().toLowerCase();
+      const ws = (this.widgets || []).filter((w) => {
+        if (!q) return true;
+        const sigs = (WIDGET_SIGNALS[w.type] || WIDGET_SIGNALS._chart).map((s) => s.id).join(" ");
+        return `${w.id} ${w.title || ""} ${w.type} ${sigs}`.toLowerCase().includes(q);
+      });
+      tb.innerHTML = ws.length
+        ? ws.map((w) => {
+            const sigs = WIDGET_SIGNALS[w.type] || WIDGET_SIGNALS._chart;
+            const outList = ixList.filter((r) => r.sourceId === w.id);
+            const inCnt = ixList.filter((r) => r.targetId === w.id || r.params?.logTargetId === w.id).length;
+            const chips = sigs.map((s) => {
+              const cnt = outList.filter((r) => r.signal === s.id).length;
+              return `<button type="button" class="ix-sig-chip ${cnt ? "is-bound" : ""}" data-ov-sig-add="${escH(w.id)}:${escH(s.id)}" title="${escH(s.label)}">${escH(s.id)}${cnt ? ` (${cnt})` : ""}</button>`;
+            }).join(" ");
+            return `<tr>
+              <td style="font-weight:600;">${escH(w.title || w.id)} <span class="mono" style="font-size:10.5px;color:var(--text-tertiary);">(${escH(w.id)})</span></td>
+              <td class="mono">${escH(w.type)}</td>
+              <td><div style="display:flex;flex-wrap:wrap;gap:4px;">${chips}</div></td>
+              <td class="num mono">${outList.length} / ${inCnt}</td>
+              <td><button type="button" class="btn btn-xs btn-primary" data-ov-new-ix="${escH(w.id)}">+ 连线</button></td>
+            </tr>`;
+          }).join("")
+        : '<tr><td colspan="5" class="empty-cell">无匹配控件</td></tr>';
+
+      tb.querySelectorAll("[data-ov-sig-add]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [wid, sigId] = btn.dataset.ovSigAdd.split(":");
+          const sw = this.widgets.find((x) => x.id === wid);
+          if (sw) this.openAddInteractionModal(sw, null, sigId);
+        });
+      });
+      tb.querySelectorAll("[data-ov-new-ix]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sw = this.widgets.find((x) => x.id === btn.dataset.ovNewIx);
+          if (sw) this.openAddInteractionModal(sw, null);
+        });
+      });
+    };
+
+    const filterInp = document.getElementById("ixBrowserFilter");
+    renderConnects(filterWidgetId);
+    renderSignals(filterWidgetId);
+    filterInp?.addEventListener("input", () => {
+      renderConnects(filterInp.value);
+      renderSignals(filterInp.value);
+    });
+
+    document.querySelectorAll("#ixBrowserTabs [data-ixb-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.ixbTab;
+        document.querySelectorAll("#ixBrowserTabs [data-ixb-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+        document.getElementById("ixPaneConnects").style.display = tab === "connects" ? "" : "none";
+        document.getElementById("ixPaneSignals").style.display = tab === "signals" ? "" : "none";
+        document.getElementById("ixPaneVars").style.display = tab === "vars" ? "" : "none";
+      });
+    });
+
+    document.getElementById("btnIxToggleWireFromModal")?.addEventListener("click", () => {
+      this.wireViewMode = !this.wireViewMode;
+      document.getElementById("btnBiWireView")?.classList.toggle("btn-primary", this.wireViewMode);
+      this.ctx.closeModal();
+      this.renderCanvas();
+    });
     document.getElementById("ixOvClose")?.addEventListener("click", this.ctx.closeModal);
     document.getElementById("ixOvSaveVars")?.addEventListener("click", () => {
       try {
@@ -3412,13 +4230,6 @@ export class ScreenDesigner {
       } catch (err) {
         showToast(`JSON 格式错误: ${err.message}`, "danger");
       }
-    });
-    document.querySelectorAll("[data-ov-del]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.snapshot("删除联动规则");
-        this.dashboard.config.interactions = ixList.filter((r) => r.id !== btn.dataset.ovDel);
-        this.openInteractionsOverviewModal();
-      });
     });
   }
 

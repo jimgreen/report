@@ -9242,3 +9242,264 @@ td.grid-cell.py-pick-hl {
   white-space: nowrap;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
 }
+
+/* ==================== v18.1 Qt 布局容器 / 工控控件 / 数据直改 / 曲线拖拽 / Signal-Slot 连线 ==================== */
+.is-drop-container-hover {
+  outline: 2px dashed #38BDF8 !important;
+  outline-offset: -2px;
+  box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.25) !important;
+}
+
+.qct-layout-body {
+  display: flex;
+  padding: 6px;
+  overflow: auto;
+  box-sizing: border-box;
+}
+.qct-layout-body.is-dir-row { flex-direction: row; align-items: stretch; }
+.qct-layout-body.is-dir-column { flex-direction: column; align-items: stretch; }
+.qct-layout-body.is-dir-grid { display: grid; align-content: start; }
+.qct-layout-body > .bi-widget {
+  position: relative !important;
+  left: auto !important;
+  top: auto !important;
+  width: auto !important;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.qct-layout-body.is-dir-column > .bi-widget { flex: 0 0 auto; }
+
+.qct-split-body {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.qct-split-body.is-horizontal { flex-direction: row; }
+.qct-split-body.is-vertical { flex-direction: column; }
+.qct-split-pane {
+  position: relative;
+  min-width: 48px;
+  min-height: 48px;
+  overflow: auto;
+}
+.qct-split-handle {
+  flex: 0 0 6px;
+  background: rgba(56, 189, 248, 0.22);
+  transition: background 0.15s;
+}
+.qct-split-body.is-horizontal > .qct-split-handle { cursor: col-resize; }
+.qct-split-body.is-vertical > .qct-split-handle { cursor: row-resize; }
+.qct-split-handle:hover { background: rgba(56, 189, 248, 0.65); }
+
+.qct-scroll-body {
+  overflow: auto !important;
+}
+
+/* 新 Qt 工控控件 */
+.qctrl-spinbox { gap: 4px; }
+.qctrl-spin-btn { width: 24px; padding: 0; font-weight: 700; }
+.qctrl-spin-inp { text-align: center; min-width: 56px; flex: 1; }
+.qctrl-unit { font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
+
+.qctrl-progress {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 8px;
+  box-sizing: border-box;
+}
+.qctrl-progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+}
+.qctrl-progress-val { font-weight: 700; }
+.qctrl-progress-val.is-ok { color: #10B981; }
+.qctrl-progress-val.is-warn { color: #F59E0B; }
+.qctrl-progress-val.is-danger { color: #EF4444; }
+.qctrl-progress-track {
+  height: 10px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+.qctrl-progress-fill {
+  height: 100%;
+  border-radius: 5px;
+  transition: width 0.2s ease, background 0.2s ease;
+}
+.qctrl-progress-fill.is-ok { background: linear-gradient(90deg, #059669, #34D399); }
+.qctrl-progress-fill.is-warn { background: linear-gradient(90deg, #D97706, #FBBF24); }
+.qctrl-progress-fill.is-danger { background: linear-gradient(90deg, #DC2626, #FB7185); }
+
+.qctrl-led {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+.qctrl-led.is-clickable { cursor: pointer; }
+.qctrl-led-lamp {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.qctrl-led-lamp.is-ok { background: #10B981; box-shadow: 0 0 10px #10B981; }
+.qctrl-led-lamp.is-warn { background: #F59E0B; box-shadow: 0 0 10px #F59E0B; }
+.qctrl-led-lamp.is-danger { background: #EF4444; box-shadow: 0 0 12px #EF4444; }
+.qctrl-led-lamp.is-info { background: #38BDF8; box-shadow: 0 0 10px #38BDF8; }
+.qctrl-led-lamp.is-off { background: #64748B; box-shadow: none; }
+.qctrl-led-lamp.is-blink { animation: qled-blink 0.9s infinite alternate; }
+@keyframes qled-blink {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0.35; transform: scale(0.9); }
+}
+.qctrl-led-text { font-size: 12px; font-weight: 600; white-space: nowrap; }
+
+.qctrl-lcd {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+}
+.qctrl-lcd-digits {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--lcd-color, #22D3EE);
+  text-shadow: 0 0 12px color-mix(in srgb, var(--lcd-color, #22D3EE) 55%, transparent);
+}
+.qctrl-lcd-unit {
+  font-size: 12px;
+  color: #94A3B8;
+  font-weight: 600;
+}
+
+.qctrl-daterange {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  box-sizing: border-box;
+}
+.qctrl-dr-badge {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 可双击修改的单元格与元素极简微标 */
+td.is-cell-editable,
+.qctrl-label.is-cell-editable,
+.qctrl-lcd.is-cell-editable {
+  position: relative;
+  cursor: pointer;
+}
+td.is-cell-editable::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-top: 6px solid rgba(56, 189, 248, 0.75);
+  border-left: 6px solid transparent;
+  pointer-events: none;
+}
+td.is-cell-editable:hover {
+  background: rgba(56, 189, 248, 0.14) !important;
+}
+
+/* 曲线拖拽浮动确认条 */
+.curve-edit-bar {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(245, 158, 11, 0.6);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+.curve-edit-count {
+  font-size: 11px;
+  color: #FBBF24;
+  font-weight: 700;
+}
+
+/* 画布 SVG 信号-槽连线拓扑层 */
+.bi-wire-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 80;
+  overflow: visible;
+}
+.bi-wire-item {
+  pointer-events: auto;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.bi-wire-item:hover {
+  opacity: 1 !important;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.75));
+}
+
+/* Signal 徽标条 */
+.ix-sig-chip {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  line-height: 1.5;
+}
+.ix-sig-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ix-sig-chip.is-bound {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 暗色大屏下数据表格斑马纹高对比度保障 */
+.bi-scifi .data-table tbody tr:nth-child(even) td {
+  background: rgba(148, 163, 184, 0.08);
+}
+.bi-scifi .data-table tbody tr:nth-child(odd) td {
+  background: rgba(15, 23, 42, 0.25);
+}

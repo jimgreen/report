@@ -33,6 +33,8 @@ export class ScreenRuntime {
     this.onNavigate = opts.onNavigate || null;
     this.confirmDanger = opts.confirmDanger || null;
     this.interactive = opts.interactive !== false;
+    this.allowActions = opts.allowActions !== false;
+    this.onDataRefreshed = opts.onDataRefreshed || null;
 
     this.vars = { ...(this.config.vars || {}) };
     this.widgetValues = {};
@@ -40,6 +42,7 @@ export class ScreenRuntime {
     this.widgetFlags = {};
     this._timers = new Map();
     this._pollers = new Set();
+    this._throttleMap = new Map();
     this._sse = null;
     this._emitDepth = 0;
 
@@ -152,8 +155,26 @@ export class ScreenRuntime {
     if (!widgetId) return;
     if (!Array.isArray(this.widgetLogs[widgetId])) this.widgetLogs[widgetId] = [];
     const ts = new Date().toTimeString().slice(0, 8);
-    this.widgetLogs[widgetId].push({ ts, text: String(text || ""), level });
+    const entry = { ts, text: String(text || ""), level };
+    this.widgetLogs[widgetId].push(entry);
     if (this.widgetLogs[widgetId].length > 100) this.widgetLogs[widgetId].shift();
+    // 性能优化：若终端 DOM 已存在，增量 appendChild 行节点避免整块重建
+    const card = this.canvasEl?.querySelector(`.bi-widget[data-wid="${widgetId}"]`);
+    const bodyEl = card?.querySelector(".qctrl-log-body");
+    if (bodyEl) {
+      if (this.widgetLogs[widgetId].length === 1 && !bodyEl.querySelector(".qctrl-log-line")) {
+        bodyEl.innerHTML = "";
+      }
+      const line = document.createElement("div");
+      line.className = `qctrl-log-line is-${level}`;
+      line.innerHTML = `<span class="qctrl-log-ts">[${_esc(ts)}]</span> ${_esc(entry.text)}`;
+      bodyEl.appendChild(line);
+      while (bodyEl.children.length > 100) bodyEl.firstElementChild?.remove();
+      bodyEl.scrollTop = bodyEl.scrollHeight;
+      const barSpan = card.querySelector(".qctrl-log-bar span");
+      if (barSpan) barSpan.textContent = `实时执行回显 (${this.widgetLogs[widgetId].length})`;
+      return;
+    }
     this.rerenderWidget(widgetId);
   }
 
@@ -190,16 +211,45 @@ export class ScreenRuntime {
     if (!card) return;
     const body = card.querySelector(":scope > .bi-widget-body");
     if (!body) return;
+    // 性能优化：对纯展示型控件（QLabel/QLCD）做轻量文本直写，避免整块 DOM 重建闪烁
+    if (w.type === "ctrl_label" && (w.style?.valueMode === "signal" || w.style?.valueMode === "expr")) {
+      const valEl = body.querySelector(".qctrl-label-val");
+      if (valEl) {
+        const st = w.style || {};
+        const txt = st.valueMode === "expr"
+          ? this.resolveTemplate(st.template || st.defaultText || "—", {})
+          : String(this.widgetValues[w.id] ?? st.defaultText ?? "—");
+        const full = `${st.prefix || ""}${txt}${st.suffix || ""}`;
+        valEl.textContent = full;
+        valEl.title = full;
+        return;
+      }
+    }
+    if (w.type === "ctrl_lcd" && (w.style?.valueMode === "signal" || w.style?.valueMode === "expr" || !w.style?.valueMode)) {
+      const digEl = body.querySelector(".qctrl-lcd-digits");
+      if (digEl) {
+        const st = w.style || {};
+        const dec = Math.max(0, Math.min(4, Number(st.decimals ?? 1)));
+        const raw = (st.valueMode || "expr") === "expr"
+          ? this.resolveTemplate(st.template || st.defaultText || "0", {})
+          : (this.widgetValues[w.id] ?? st.defaultValue ?? "0");
+        const n = Number(raw);
+        digEl.textContent = Number.isFinite(n) && String(raw).trim() !== "" ? n.toFixed(dec) : String(raw || "0.0");
+        return;
+      }
+    }
     renderBiWidget(body, w, this.datasetsMap, {
       interactive: this.interactive,
       runtime: this,
       onSignal: (srcW, sig, payload) => this.emit(srcW.id, sig, payload),
+      onRequestWriteback: (req) => this.openWritebackModal(req),
+      onRequestBatchWriteback: (req) => this.openBatchWritebackModal(req),
     });
   }
 
   rerenderVarSubscribers() {
     (this.widgets || []).forEach((w) => {
-      if (w.type === "ctrl_label" && (w.style?.valueMode === "expr" || String(w.style?.template || "").includes("{{"))) {
+      if ((w.type === "ctrl_label" || w.type === "ctrl_lcd") && (w.style?.valueMode === "expr" || String(w.style?.template || "").includes("{{"))) {
         this.rerenderWidget(w.id);
       }
     });
@@ -207,6 +257,14 @@ export class ScreenRuntime {
 
   async emit(sourceId, signalName, payload = {}) {
     if (!this.interactive) return;
+    // 对高频滑块拖动信号 onInput 做 50ms 节流，保障丝滑无卡顿
+    if (signalName === "onInput") {
+      const k = `${sourceId}:${signalName}`;
+      const now = performance.now();
+      const prev = this._throttleMap.get(k) || 0;
+      if (now - prev < 50) return;
+      this._throttleMap.set(k, now);
+    }
     if (this._emitDepth >= 8) {
       showToast("检测到信号-槽级联深度超过上限 (8)，已自动中断防死循环", "warn");
       return;
@@ -323,6 +381,10 @@ export class ScreenRuntime {
     }
 
     if (slot === "exec_command") {
+      if (!this.allowActions) {
+        showToast("当前只读分享链接未开启后台指令执行权限", "warn");
+        return;
+      }
       const cmdCode = String(p.command_code || "").trim();
       if (!cmdCode) return;
       const mode = p.mode === "async" ? "async" : "sync";
@@ -373,6 +435,10 @@ export class ScreenRuntime {
     }
 
     if (slot === "db_mutate") {
+      if (!this.allowActions) {
+        showToast("当前只读分享链接未开启数据库修改权限", "warn");
+        return;
+      }
       try {
         const setVals = this.resolveObjectTemplates(p.set_values || {}, payload);
         const whereVals = this.resolveObjectTemplates(p.where_values || {}, payload);
@@ -479,6 +545,259 @@ export class ScreenRuntime {
         requestAnimationFrame(() => this.rerenderWidget(childEl.dataset.wid));
       });
     }
+  }
+
+  /** 按数据集原刷新路径重新拉取最新数据并刷新同屏所有同源组件 */
+  async _refreshAfterWriteback(datasetCode) {
+    if (!this.dashboardId) return;
+    try {
+      const res = await api.fetchDashboardData(this.dashboardId, this.vars, this.draftConfig);
+      if (res && res.datasets) {
+        this.datasetsMap = { ...this.datasetsMap, ...res.datasets };
+        this.onDataRefreshed?.(this.datasetsMap);
+        (this.widgets || []).forEach((w) => {
+          const wCode = w.dataConfig?.datasetCode || "";
+          if (!datasetCode || wCode === datasetCode || w.type === "ctrl_label" || w.type === "ctrl_lcd") {
+            this.rerenderWidget(w.id);
+          }
+        });
+      }
+    } catch (err) {
+      showToast(`回写后刷新失败: ${err.message}`, "warn");
+    }
+  }
+
+  /** 提交单点或批量数据修改回写，含审计日志回执与一键撤销 */
+  async executeWritebackCommit(widget, updates, reason = "") {
+    if (!this.allowActions) {
+      showToast("当前只读分享链接未开启数据回写权限", "warn");
+      return null;
+    }
+    const dc = widget.dataConfig || {};
+    const ec = widget.editConfig || {};
+    const dsCode = dc.datasetCode || "";
+    if (!dsCode) {
+      showToast("该组件未绑定数据集，无法沿原路径回写", "warn");
+      return null;
+    }
+    const payload = {
+      dataset_code: dsCode,
+      updates,
+      table_override: ec.tableName || "",
+      pk_override: ec.pkField || "",
+      allowed_fields: ec.scope === "columns" && Array.isArray(ec.editableFields) ? ec.editableFields : [],
+      min_val: ec.minVal !== undefined && ec.minVal !== null && ec.minVal !== "" ? Number(ec.minVal) : null,
+      max_val: ec.maxVal !== undefined && ec.maxVal !== null && ec.maxVal !== "" ? Number(ec.maxVal) : null,
+      reason: String(reason || "").trim(),
+      dashboard_id: this.dashboardId || null,
+      widget_id: widget.id || "",
+      widget_type: widget.type || "",
+    };
+    const res = await api.execDatasetWriteback(payload);
+    const summary = (res.diffs || [])
+      .slice(0, 3)
+      .map((d) => `${d.field}: ${d.before}→${d.after}`)
+      .join("；");
+    this._broadcastLogToAllConsoles(
+      `[回写审计 ${res.batch_id}] ${res.table_name} 影响 ${res.affected_rows} 行 | ${summary}${reason ? ` | 备注:${reason}` : ""}`,
+      "ok"
+    );
+    await this._refreshAfterWriteback(dsCode);
+    await this.emit(widget.id, "onDataWriteback", {
+      batch_id: res.batch_id,
+      table_name: res.table_name,
+      affected_rows: res.affected_rows,
+      updated_items: res.updated_items,
+      summary,
+      value: summary,
+      label: summary,
+    });
+    showToast(`已回写 ${res.table_name}（${res.affected_rows} 行）`, "ok", {
+      actionLabel: "↺ 撤销回滚",
+      duration: 7500,
+      onAction: async () => {
+        try {
+          await api.rollbackWriteback(res.batch_id, res.datasource_id || null);
+          showToast(`已撤销批次 ${res.batch_id}`, "info");
+          await this._refreshAfterWriteback(dsCode);
+        } catch (err) {
+          showToast(`撤销失败: ${err.message}`, "danger");
+        }
+      },
+    });
+    return res;
+  }
+
+  /** 双击单元格/单值元素弹窗修改并原路径回写 */
+  openWritebackModal(req) {
+    if (!this.allowActions) {
+      showToast("当前只读分享链接未开启数据回写权限", "warn");
+      return;
+    }
+    const { widget, field, oldValue, row = {}, pkField = "", xLabel = "" } = req || {};
+    if (!widget || !field) return;
+    const ec = widget.editConfig || {};
+    const dc = widget.dataConfig || {};
+    const dsCode = dc.datasetCode || "";
+    const resolvedPk = pkField || ec.pkField || (Object.prototype.hasOwnProperty.call(row, "id") ? "id" : Object.keys(row)[0] || "");
+    const pkVal = resolvedPk ? row[resolvedPk] : "";
+    if (!resolvedPk || pkVal === undefined || pkVal === "") {
+      showToast("无法定位记录主键，请在组件回写配置中指定主键列", "warn");
+      return;
+    }
+    const isNum = typeof oldValue === "number" || (ec.minVal != null || ec.maxVal != null || ec.step != null);
+    document.getElementById("rtWritebackOverlay")?.remove();
+    const ov = document.createElement("div");
+    ov.id = "rtWritebackOverlay";
+    ov.className = "modal-overlay open";
+    ov.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.62);backdrop-filter:blur(2px);";
+    ov.innerHTML = `
+      <div class="modal-dialog" style="width:420px;max-width:94vw;background:var(--bg-elevated, #ffffff);border:1px solid var(--border);border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.35);">
+        <div class="modal-head">
+          <span>✎ 修改并回写数据库</span>
+          <button type="button" class="btn btn-xs btn-ghost" data-wb-close>✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 14px;">
+          <div class="prop-grid" style="grid-template-columns:82px 1fr;gap:6px 8px;">
+            <label>原刷新路径</label>
+            <div class="mono" style="font-size:11.5px;color:var(--accent);">${_esc(dsCode)} → ${_esc(ec.tableName || "自动溯源源表")}.${_esc(field)}</div>
+            <label>定位记录</label>
+            <div class="mono" style="font-size:11.5px;">${_esc(resolvedPk)} = ${_esc(pkVal)}${xLabel ? ` (${_esc(xLabel)})` : ""}</div>
+            <label>当前原值</label>
+            <div class="mono" style="font-size:12px;color:var(--text-secondary);">${_esc(oldValue ?? "")}</div>
+            <label>修改新值</label>
+            <input id="rtWbNewVal" class="ctrl-input mono" type="${isNum ? "number" : "text"}" ${ec.step ? `step="${ec.step}"` : 'step="any"'} ${ec.minVal != null && ec.minVal !== "" ? `min="${ec.minVal}"` : ""} ${ec.maxVal != null && ec.maxVal !== "" ? `max="${ec.maxVal}"` : ""} value="${_esc(oldValue ?? "")}" />
+            <label>审计备注${ec.requireReason ? " *" : ""}</label>
+            <input id="rtWbReason" class="ctrl-input" type="text" placeholder="可选，记录到数据审计日志" />
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 14px;">
+          <button type="button" class="btn btn-xs" data-wb-close>取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="rtWbConfirm">✓ 确认回写</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelectorAll("[data-wb-close]").forEach((b) => b.addEventListener("click", close));
+    const inp = ov.querySelector("#rtWbNewVal");
+    inp?.focus();
+    inp?.select();
+    const doSave = async () => {
+      const rawNew = inp?.value ?? "";
+      const newVal = isNum && rawNew !== "" && !Number.isNaN(Number(rawNew)) ? Number(rawNew) : rawNew;
+      const reason = ov.querySelector("#rtWbReason")?.value?.trim() || "";
+      if (ec.requireReason && !reason) {
+        showToast("请填写审计备注", "warn");
+        return;
+      }
+      const btn = ov.querySelector("#rtWbConfirm");
+      if (btn) btn.disabled = true;
+      try {
+        await this.executeWritebackCommit(
+          widget,
+          [{ field, value: newVal, pk_field: resolvedPk, pk_value: pkVal, old_value: oldValue }],
+          reason
+        );
+        close();
+      } catch (err) {
+        showToast(`回写失败: ${err.message}`, "danger");
+        if (btn) btn.disabled = false;
+      }
+    };
+    ov.querySelector("#rtWbConfirm")?.addEventListener("click", doSave);
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") doSave();
+      else if (e.key === "Escape") close();
+    });
+  }
+
+  /** 曲线连续拖拽后批量 Diff 确认弹窗并单事务原路径回写 */
+  openBatchWritebackModal(req) {
+    if (!this.allowActions) {
+      showToast("当前只读分享链接未开启数据回写权限", "warn");
+      return;
+    }
+    const { widget, field, xField = "", pkField = "", changes = [] } = req || {};
+    if (!widget || !field || !changes.length) return;
+    const ec = widget.editConfig || {};
+    const dc = widget.dataConfig || {};
+    const dsCode = dc.datasetCode || "";
+    const resolvedPk = pkField || ec.pkField || xField || "id";
+
+    document.getElementById("rtWritebackOverlay")?.remove();
+    const ov = document.createElement("div");
+    ov.id = "rtWritebackOverlay";
+    ov.className = "modal-overlay open";
+    ov.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.62);backdrop-filter:blur(2px);";
+    const rowsHtml = changes
+      .map((c, idx) => {
+        const delta = Number((Number(c.newValue) - Number(c.oldValue)).toFixed(2));
+        return `<tr>
+          <td class="num mono">${idx + 1}</td>
+          <td class="mono">${_esc(c.xLabel ?? c.row?.[resolvedPk] ?? "")}</td>
+          <td class="num mono">${_esc(c.oldValue)}</td>
+          <td class="num mono" style="color:var(--accent);font-weight:700;">${_esc(c.newValue)}</td>
+          <td class="num mono" style="color:${delta >= 0 ? "#10B981" : "#EF4444"};">${delta >= 0 ? "+" : ""}${delta}</td>
+        </tr>`;
+      })
+      .join("");
+    ov.innerHTML = `
+      <div class="modal-dialog" style="width:520px;max-width:95vw;background:var(--bg-elevated, #ffffff);border:1px solid var(--border);border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.35);">
+        <div class="modal-head">
+          <span>📈 确认曲线拖拽批量回写（${changes.length} 点）</span>
+          <button type="button" class="btn btn-xs btn-ghost" data-wb-close>✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 14px;">
+          <div style="font-size:11.5px;margin-bottom:6px;" class="mono">
+            路径：${_esc(dsCode)} → ${_esc(ec.tableName || "自动溯源源表")}.${_esc(field)}（定位键：${_esc(resolvedPk)}）
+          </div>
+          <div class="table-wrap" style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:4px;">
+            <table class="data-table">
+              <thead><tr><th style="width:40px;">#</th><th>点位 (${_esc(resolvedPk)})</th><th>原值</th><th>新值</th><th>差值</th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+          <div class="prop-grid" style="grid-template-columns:82px 1fr;gap:6px 8px;margin-top:8px;">
+            <label>审计备注${ec.requireReason ? " *" : ""}</label>
+            <input id="rtWbBatchReason" class="ctrl-input" type="text" placeholder="可选，记录到数据审计日志" />
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 14px;">
+          <button type="button" class="btn btn-xs" data-wb-close>取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="rtWbBatchConfirm">✓ 原子提交回写</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelectorAll("[data-wb-close]").forEach((b) => b.addEventListener("click", close));
+    ov.querySelector("#rtWbBatchConfirm")?.addEventListener("click", async () => {
+      const reason = ov.querySelector("#rtWbBatchReason")?.value?.trim() || "";
+      if (ec.requireReason && !reason) {
+        showToast("请填写审计备注", "warn");
+        return;
+      }
+      const btn = ov.querySelector("#rtWbBatchConfirm");
+      if (btn) btn.disabled = true;
+      try {
+        const updates = changes.map((c) => {
+          const pkVal = c.row && Object.prototype.hasOwnProperty.call(c.row, resolvedPk) ? c.row[resolvedPk] : c.xLabel;
+          return {
+            field,
+            value: c.newValue,
+            pk_field: resolvedPk,
+            pk_value: pkVal,
+            old_value: c.oldValue,
+          };
+        });
+        await this.executeWritebackCommit(widget, updates, reason);
+        close();
+      } catch (err) {
+        showToast(`批量回写失败: ${err.message}`, "danger");
+        if (btn) btn.disabled = false;
+      }
+    });
   }
 }
 
@@ -596,6 +915,75 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
           ev.currentTarget.textContent = collapsed ? "▸" : "▾";
           runtime?.emit(w.id, "onToggleCollapse", { collapsed, value: collapsed });
         });
+        kids.forEach((cw) => mountOne(cw, bodyDiv));
+      } else if (w.type === "ctrl_layout_box") {
+        const dir = st.direction || "row";
+        const gap = Math.max(0, Number(st.gap ?? 8));
+        const cols = Math.max(1, Math.min(6, Number(st.columns || 2)));
+        const head = document.createElement("div");
+        head.className = "qct-grp-head";
+        head.innerHTML = `<span>${_esc(w.title || "弹性布局")}</span><span class="mono" style="font-size:10px;opacity:.7;">${dir === "grid" ? `GRID ${cols}×` : dir.toUpperCase()}</span>`;
+        const bodyDiv = document.createElement("div");
+        bodyDiv.className = `qct-body qct-layout-body is-dir-${dir}`;
+        bodyDiv.style.gap = `${gap}px`;
+        if (dir === "grid") bodyDiv.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+        node.appendChild(head);
+        node.appendChild(bodyDiv);
+        kids.forEach((cw) => mountOne(cw, bodyDiv));
+      } else if (w.type === "ctrl_splitter") {
+        const orient = st.orientation === "vertical" ? "vertical" : "horizontal";
+        const initRatio = Math.max(15, Math.min(85, Number(st.splitRatio || 42)));
+        const bodyDiv = document.createElement("div");
+        bodyDiv.className = `qct-body qct-split-body is-${orient}`;
+        const paneA = document.createElement("div");
+        paneA.className = "qct-split-pane qct-split-pane-a";
+        paneA.dataset.splitPane = "pane_a";
+        paneA.style.flexBasis = `${initRatio}%`;
+        const handle = document.createElement("div");
+        handle.className = "qct-split-handle";
+        handle.title = "拖动调整分区比例";
+        const paneB = document.createElement("div");
+        paneB.className = "qct-split-pane qct-split-pane-b";
+        paneB.dataset.splitPane = "pane_b";
+        paneB.style.flex = "1 1 0%";
+        bodyDiv.appendChild(paneA);
+        bodyDiv.appendChild(handle);
+        bodyDiv.appendChild(paneB);
+        node.appendChild(bodyDiv);
+        kids.forEach((cw, idx) => {
+          const paneKey = cw.parentTab === "pane_b" ? "pane_b" : cw.parentTab === "pane_a" ? "pane_a" : (idx === 0 ? "pane_a" : "pane_b");
+          mountOne(cw, paneKey === "pane_a" ? paneA : paneB, paneKey);
+        });
+        handle.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const rect = bodyDiv.getBoundingClientRect();
+          const onMove = (me) => {
+            const pct = orient === "horizontal"
+              ? ((me.clientX - rect.left) / Math.max(1, rect.width)) * 100
+              : ((me.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+            const clamped = Math.max(15, Math.min(85, Math.round(pct)));
+            paneA.style.flexBasis = `${clamped}%`;
+            w.style = { ...(w.style || {}), splitRatio: clamped };
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            const finalRatio = Number(w.style?.splitRatio || initRatio);
+            runtime?.emit(w.id, "onResize", { ratio: finalRatio, value: finalRatio });
+            kids.forEach((cw) => requestAnimationFrame(() => runtime?.rerenderWidget(cw.id)));
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+      } else if (w.type === "ctrl_scroll_area") {
+        const head = document.createElement("div");
+        head.className = "qct-grp-head";
+        head.innerHTML = `<span>${_esc(w.title || "滚动区域")}</span>`;
+        const bodyDiv = document.createElement("div");
+        bodyDiv.className = "qct-body qct-scroll-body";
+        node.appendChild(head);
+        node.appendChild(bodyDiv);
         kids.forEach((cw) => mountOne(cw, bodyDiv));
       }
     }

@@ -361,6 +361,7 @@ class ShareCreatePayload(BaseModel):
     password: str = ""
     passcode: str = ""
     allow_export: bool = True
+    allow_actions: bool = False
     max_views: int = Field(0, ge=0, le=100000)
     watermark_text: str = ""
 
@@ -2564,23 +2565,24 @@ def create_share_link(payload: ShareCreatePayload) -> dict[str, Any]:
         pwd_hash = hash_password(payload.password.strip()) if payload.password.strip() else ""
         passcode = payload.passcode.strip()[:32]
         allow_export = 1 if payload.allow_export else 0
+        allow_actions = 1 if payload.allow_actions else 0
         max_views = max(0, int(payload.max_views or 0))
         conn.execute(
             """
             INSERT INTO share_links (
                 token, target_type, target_id, title, expires_at, password_hash,
-                passcode, allow_export, max_views, view_count, watermark_text, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                passcode, allow_export, allow_actions, max_views, view_count, watermark_text, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
             (
                 token, payload.target_type, payload.target_id, target["name"], exp, pwd_hash,
-                passcode, allow_export, max_views, payload.watermark_text.strip(), ts,
+                passcode, allow_export, allow_actions, max_views, payload.watermark_text.strip(), ts,
             ),
         )
     return {
         "token": token, "target_type": payload.target_type, "target_id": payload.target_id,
         "title": target["name"], "expires_at": exp, "has_password": bool(pwd_hash),
-        "has_passcode": bool(passcode), "allow_export": bool(allow_export), "max_views": max_views,
+        "has_passcode": bool(passcode), "allow_export": bool(allow_export), "allow_actions": bool(allow_actions), "max_views": max_views,
         "watermark_text": payload.watermark_text.strip(), "url_path": f"/?share={token}",
     }
 
@@ -2598,6 +2600,7 @@ def inspect_share_link(token: str, passcode: str = Query("", description="可选
         max_v = int(row["max_views"] or 0) if "max_views" in keys else 0
         cur_v = int(row["view_count"] or 0) if "view_count" in keys else 0
         allow_exp = bool(row["allow_export"]) if "allow_export" in keys else True
+        allow_act = bool(row["allow_actions"]) if "allow_actions" in keys else False
         if max_v > 0 and cur_v >= max_v:
             raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
         if req_code:
@@ -2607,7 +2610,7 @@ def inspect_share_link(token: str, passcode: str = Query("", description="可选
                     "title": row["title"], "expires_at": row["expires_at"],
                     "requires_password": bool(row["password_hash"]),
                     "requires_passcode": True,
-                    "allow_export": allow_exp, "max_views": max_v, "view_count": cur_v,
+                    "allow_export": allow_exp, "allow_actions": allow_act, "max_views": max_v, "view_count": cur_v,
                     "watermark_text": row["watermark_text"],
                 }
             if passcode.strip() != req_code:
@@ -2620,7 +2623,7 @@ def inspect_share_link(token: str, passcode: str = Query("", description="可选
         "title": row["title"], "expires_at": row["expires_at"],
         "requires_password": bool(row["password_hash"]),
         "requires_passcode": bool(req_code),
-        "allow_export": allow_exp, "max_views": max_v, "view_count": cur_v,
+        "allow_export": allow_exp, "allow_actions": allow_act, "max_views": max_v, "view_count": cur_v,
         "watermark_text": row["watermark_text"],
     }
 
@@ -2638,6 +2641,7 @@ def verify_share_password(token: str, payload: ShareVerifyPayload) -> dict[str, 
         max_v = int(row["max_views"] or 0) if "max_views" in keys else 0
         cur_v = int(row["view_count"] or 0) if "view_count" in keys else 0
         allow_exp = bool(row["allow_export"]) if "allow_export" in keys else True
+        allow_act = bool(row["allow_actions"]) if "allow_actions" in keys else False
         if max_v > 0 and cur_v >= max_v:
             raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
         if req_code and (payload.passcode or payload.password or "").strip() != req_code:
@@ -2648,7 +2652,7 @@ def verify_share_password(token: str, payload: ShareVerifyPayload) -> dict[str, 
         cur_v += 1
     return {
         "ok": True, "target_type": row["target_type"], "target_id": row["target_id"],
-        "title": row["title"], "allow_export": allow_exp, "max_views": max_v, "view_count": cur_v,
+        "title": row["title"], "allow_export": allow_exp, "allow_actions": allow_act, "max_views": max_v, "view_count": cur_v,
         "watermark_text": row["watermark_text"],
     }
 

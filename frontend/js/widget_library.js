@@ -63,19 +63,31 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "ctrl_tabs", labelKey: "bi.w.ctrlTabs", fallback: "页签条 (QTabBar)", w: 300, h: 38, height: 44, needsData: false, group: "interactive" },
   { type: "ctrl_timer", labelKey: "bi.w.ctrlTimer", fallback: "定时器 (QTimer)", w: 180, h: 36, height: 42, needsData: false, group: "interactive" },
   { type: "ctrl_log", labelKey: "bi.w.ctrlLog", fallback: "指令回显终端", w: 420, h: 220, height: 200, needsData: false, group: "interactive" },
-  // v18.0 Qt 容器类组件 (4)
+  // v18.1 扩展 Qt / 工控交互控件 (5)
+  { type: "ctrl_spinbox", labelKey: "bi.w.ctrlSpinbox", fallback: "数值微调 (QSpinBox)", w: 190, h: 40, height: 46, needsData: false, group: "interactive" },
+  { type: "ctrl_progress_bar", labelKey: "bi.w.ctrlProgressBar", fallback: "进度负荷条 (QProgressBar)", w: 280, h: 52, height: 58, needsData: false, group: "interactive" },
+  { type: "ctrl_led", labelKey: "bi.w.ctrlLed", fallback: "状态信号灯 (QLed)", w: 170, h: 48, height: 52, needsData: false, group: "interactive" },
+  { type: "ctrl_lcd", labelKey: "bi.w.ctrlLcd", fallback: "数码管屏 (QLCDNumber)", w: 240, h: 74, height: 84, needsData: false, group: "interactive" },
+  { type: "ctrl_date_range", labelKey: "bi.w.ctrlDateRange", fallback: "快捷时间范围", w: 360, h: 40, height: 46, needsData: false, group: "interactive" },
+  // v18.0 + v18.1 Qt 容器与布局类组件 (7)
   { type: "ctrl_tab_container", labelKey: "bi.w.ctrlTabContainer", fallback: "页签容器 (QTabWidget)", w: 560, h: 340, height: 320, needsData: false, group: "container" },
   { type: "ctrl_group_box", labelKey: "bi.w.ctrlGroupBox", fallback: "分组框 (QGroupBox)", w: 300, h: 240, height: 220, needsData: false, group: "container" },
   { type: "ctrl_stack_container", labelKey: "bi.w.ctrlStackContainer", fallback: "堆叠容器 (QStacked)", w: 520, h: 320, height: 300, needsData: false, group: "container" },
   { type: "ctrl_dialog", labelKey: "bi.w.ctrlDialog", fallback: "模态弹窗 (QDialog)", w: 480, h: 260, height: 240, needsData: false, group: "container" },
+  { type: "ctrl_layout_box", labelKey: "bi.w.ctrlLayoutBox", fallback: "弹性布局 (QBox/Grid)", w: 460, h: 240, height: 220, needsData: false, group: "container" },
+  { type: "ctrl_splitter", labelKey: "bi.w.ctrlSplitter", fallback: "分割容器 (QSplitter)", w: 620, h: 320, height: 300, needsData: false, group: "container" },
+  { type: "ctrl_scroll_area", labelKey: "bi.w.ctrlScrollArea", fallback: "滚动区域 (QScrollArea)", w: 360, h: 280, height: 260, needsData: false, group: "container" },
 ];
 
-/** v18.0 Qt 容器组件类型集合 */
+/** v18.0 + v18.1 Qt 容器组件类型集合 */
 export const CONTAINER_WIDGET_TYPES = new Set([
   "ctrl_tab_container",
   "ctrl_group_box",
   "ctrl_stack_container",
   "ctrl_dialog",
+  "ctrl_layout_box",
+  "ctrl_splitter",
+  "ctrl_scroll_area",
 ]);
 
 /** v18.0 各组件可发射的 Signal 信号元数据（供可视化信号-槽配置器下拉选择） */
@@ -106,6 +118,11 @@ export const WIDGET_SIGNALS = {
   ctrl_tabs: [{ id: "onTabChange", label: "页签切换 (onTabChange)" }],
   ctrl_button: [{ id: "onClick", label: "点击按钮 (onClick)" }],
   ctrl_timer: [{ id: "onTick", label: "周期触发 (onTick)" }],
+  ctrl_spinbox: [{ id: "onChange", label: "数值微调变化 (onChange)" }],
+  ctrl_date_range: [{ id: "onChange", label: "时间范围变化 (onChange)" }],
+  ctrl_progress_bar: [{ id: "onThresholdExceeded", label: "超过告警阈值 (onThresholdExceeded)" }],
+  ctrl_led: [{ id: "onClick", label: "点击信号灯 (onClick)" }],
+  ctrl_splitter: [{ id: "onResize", label: "分割比例调整 (onResize)" }],
   ctrl_tab_container: [{ id: "onTabChange", label: "容器页签切换 (onTabChange)" }],
   ctrl_group_box: [{ id: "onToggleCollapse", label: "折叠切换 (onToggleCollapse)" }],
   ctrl_dialog: [
@@ -117,8 +134,13 @@ export const WIDGET_SIGNALS = {
     { id: "onCellDblClick", label: "双击单元格 (onCellDblClick)" },
     { id: "onRowClick", label: "单击行 (onRowClick)" },
     { id: "onRowDblClick", label: "双击行 (onRowDblClick)" },
+    { id: "onDataWriteback", label: "数据修改回写完成 (onDataWriteback)" },
   ],
-  _chart: [{ id: "onSeriesClick", label: "点击图表数据项 (onSeriesClick)" }],
+  _chart: [
+    { id: "onSeriesClick", label: "点击图表数据项 (onSeriesClick)" },
+    { id: "onCurveDragEnd", label: "曲线拖拽结束 (onCurveDragEnd)" },
+    { id: "onDataWriteback", label: "数据修改回写完成 (onDataWriteback)" },
+  ],
 };
 
 /** v18.0 可用的 Slot 响应槽动作清单 */

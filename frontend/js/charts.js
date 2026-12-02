@@ -325,12 +325,15 @@ function drawCapsuleLabel(ctx, text, x, y, pal) {
 }
 
 /* ==================== 1. 折线图（带动态 Crosshair 与 Tooltip） ==================== */
-function renderLineChart(container, widget, rows, pal, opts) {
+function renderLineChart(container, widget, rows, pal, opts = {}) {
   const { canvas, ctx, tip, w, h } = setupCanvas(container);
   const dc = widget.dataConfig || {};
+  const ec = widget.editConfig || {};
   const xField = dc.xField || "month";
   const y1Field = dc.yField || "revenue";
   const y2Field = dc.yField2 || "";
+  const canDragCurve = Boolean(ec.enabled && ec.dragCurve && opts?.interactive !== false && typeof opts?.onRequestBatchWriteback === "function");
+  const canDblWrite = Boolean(ec.enabled && opts?.interactive !== false && typeof opts?.onRequestWriteback === "function");
 
   if (!rows.length) {
     ctx.fillStyle = pal.secondary;
@@ -341,16 +344,85 @@ function renderLineChart(container, widget, rows, pal, opts) {
   }
 
   const labels = rows.map((r) => String(r[xField] ?? ""));
-  const vals1 = rows.map((r) => toNum(r[y1Field]));
+  const origVals1 = rows.map((r) => toNum(r[y1Field]));
+  const vals1 = [...origVals1];
   const vals2 = y2Field ? rows.map((r) => toNum(r[y2Field])) : [];
-  const allVals = [...vals1, ...vals2];
-  const maxVal = Math.max(...allVals, 1) * 1.1;
-  const minVal = Math.min(0, ...allVals);
-  const pad = { top: 20, right: 24, bottom: 26, left: 50 };
+  const allVals = [...origVals1, ...vals2];
+  const baseMax = Math.max(...allVals, 1) * 1.15;
+  const baseMin = Math.min(0, ...allVals);
+  const maxVal = ec.maxVal !== undefined && ec.maxVal !== null && ec.maxVal !== "" ? Math.max(Number(ec.maxVal), baseMax * 0.5) : baseMax;
+  const minVal = ec.minVal !== undefined && ec.minVal !== null && ec.minVal !== "" ? Math.min(Number(ec.minVal), baseMin) : baseMin;
+  const stepVal = Number(ec.step || 0);
+  const allowKeys = Array.isArray(ec.editableKeys) ? new Set(ec.editableKeys.map(String)) : null;
+  const isPointEditable = (idx) => {
+    if (!ec.enabled) return false;
+    if (ec.scope === "elements" && allowKeys && allowKeys.size) {
+      return allowKeys.has(labels[idx]);
+    }
+    return true;
+  };
+  const dirtyIdxSet = new Set();
+
+  const pad = { top: canDragCurve ? 26 : 20, right: 24, bottom: 26, left: 52 };
   const plotW = Math.max(40, w - pad.left - pad.right);
   const plotH = Math.max(30, h - pad.top - pad.bottom);
   const xAt = (i) => pad.left + (labels.length === 1 ? plotW / 2 : (plotW * i) / (labels.length - 1));
   const yAt = (v) => pad.top + plotH * (1 - (v - minVal) / (maxVal - minVal || 1));
+  const valFromY = (py) => {
+    const ratio = 1 - Math.max(0, Math.min(1, (py - pad.top) / (plotH || 1)));
+    let v = minVal + (maxVal - minVal) * ratio;
+    if (stepVal > 0) v = Math.round(v / stepVal) * stepVal;
+    else v = Math.round(v * 100) / 100;
+    if (ec.minVal !== undefined && ec.minVal !== null && ec.minVal !== "") v = Math.max(Number(ec.minVal), v);
+    if (ec.maxVal !== undefined && ec.maxVal !== null && ec.maxVal !== "") v = Math.min(Number(ec.maxVal), v);
+    return Number(v.toFixed(2));
+  };
+
+  let editBarEl = null;
+  const syncEditBar = () => {
+    if (!canDragCurve) return;
+    if (!dirtyIdxSet.size) {
+      if (editBarEl) { editBarEl.remove(); editBarEl = null; }
+      return;
+    }
+    if (!editBarEl) {
+      editBarEl = document.createElement("div");
+      editBarEl.className = "curve-edit-bar";
+      container.appendChild(editBarEl);
+    }
+    editBarEl.innerHTML = `
+      <span class="curve-edit-count mono">已改 ${dirtyIdxSet.size} 点</span>
+      <button type="button" class="btn btn-xs btn-primary" data-ce-act="save">✓ 确认回写</button>
+      <button type="button" class="btn btn-xs" data-ce-act="reset">↺ 还原</button>
+    `;
+    editBarEl.querySelector('[data-ce-act="reset"]')?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      origVals1.forEach((v, i) => { vals1[i] = v; });
+      dirtyIdxSet.clear();
+      syncEditBar();
+      draw(-1);
+    });
+    editBarEl.querySelector('[data-ce-act="save"]')?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const changes = [...dirtyIdxSet]
+        .sort((a, b) => a - b)
+        .map((idx) => ({
+          rowIndex: idx,
+          xLabel: labels[idx],
+          row: rows[idx] || {},
+          field: y1Field,
+          oldValue: origVals1[idx],
+          newValue: vals1[idx],
+        }));
+      opts.onRequestBatchWriteback({
+        widget,
+        field: y1Field,
+        xField,
+        pkField: ec.pkField || xField,
+        changes,
+      });
+    });
+  };
 
   const draw = (hoverIdx = -1) => {
     ctx.clearRect(0, 0, w, h);
@@ -395,6 +467,19 @@ function renderLineChart(container, widget, rows, pal, opts) {
       ctx.restore();
     }
 
+    // Ghost Curve：当存在曲线拖拽改动时，用半透明虚线保留原曲线参考影
+    if (dirtyIdxSet.size) {
+      ctx.save();
+      ctx.strokeStyle = pal.secondary || "#94A3B8";
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      origVals1.forEach((v, i) => (i === 0 ? ctx.moveTo(xAt(i), yAt(v)) : ctx.lineTo(xAt(i), yAt(v))));
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if ((widget.style || {}).area !== false) {
       const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
       grad.addColorStop(0, `${pal.series[0]}26`);
@@ -415,10 +500,29 @@ function renderLineChart(container, widget, rows, pal, opts) {
     ctx.stroke();
 
     vals1.forEach((v, i) => {
-      ctx.fillStyle = pal.series[0];
+      const px = xAt(i);
+      const py = yAt(v);
+      const isDirty = dirtyIdxSet.has(i);
+      const editable = canDragCurve && isPointEditable(i);
       ctx.beginPath();
-      ctx.arc(xAt(i), yAt(v), i === hoverIdx ? 4.5 : 2.6, 0, Math.PI * 2);
-      ctx.fill();
+      const rad = i === hoverIdx ? (editable ? 6 : 4.5) : (editable ? 4.2 : 2.6);
+      ctx.arc(px, py, rad, 0, Math.PI * 2);
+      if (isDirty) {
+        ctx.fillStyle = "#F59E0B";
+        ctx.fill();
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else if (editable) {
+        ctx.fillStyle = pal.surface || "#0F172A";
+        ctx.fill();
+        ctx.strokeStyle = pal.series[0];
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = pal.series[0];
+        ctx.fill();
+      }
     });
 
     if (hoverIdx >= 0 && hoverIdx < labels.length) {
@@ -448,15 +552,11 @@ function renderLineChart(container, widget, rows, pal, opts) {
     };
     const y1Lbl = dc.yLabel || resolveFieldLabel(y1Field, dc, opts);
     const y2Lbl = dc.yLabel2 || resolveFieldLabel(y2Field, dc, opts);
-    drawLegend(pal.series[0], y1Lbl);
+    drawLegend(pal.series[0], canDragCurve ? `${y1Lbl} (可拖拽修改)` : y1Lbl);
     if (y2Field) drawLegend(pal.series[1], y2Lbl);
   };
 
-  draw(-1);
-  canvas.addEventListener("mousemove", (e) => {
-    const r = canvas.getBoundingClientRect();
-    const mx = ((e.clientX - r.left) / r.width) * w;
-    const my = ((e.clientY - r.top) / r.height) * h;
+  const nearestIdx = (mx) => {
     let best = 0;
     let bestDist = Infinity;
     labels.forEach((_, i) => {
@@ -466,28 +566,128 @@ function renderLineChart(container, widget, rows, pal, opts) {
         best = i;
       }
     });
+    return best;
+  };
+
+  let isDragging = false;
+  let lastDragIdx = -1;
+  let lastDragVal = 0;
+
+  const applyDragPoint = (idx, newVal) => {
+    if (!isPointEditable(idx)) return;
+    vals1[idx] = newVal;
+    if (Math.abs(newVal - origVals1[idx]) > 1e-6) dirtyIdxSet.add(idx);
+    else dirtyIdxSet.delete(idx);
+  };
+
+  draw(-1);
+  if (canDragCurve) canvas.style.cursor = "crosshair";
+
+  canvas.addEventListener("mousedown", (e) => {
+    if (!canDragCurve || e.button !== 0) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    if (my < pad.top - 10 || my > pad.top + plotH + 10) return;
+    const idx = nearestIdx(mx);
+    if (!isPointEditable(idx)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    isDragging = true;
+    const nv = valFromY(my);
+    applyDragPoint(idx, nv);
+    lastDragIdx = idx;
+    lastDragVal = nv;
+    draw(idx);
+    syncEditBar();
+  });
+
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    const best = nearestIdx(mx);
+    if (isDragging && canDragCurve) {
+      const nv = valFromY(my);
+      if (lastDragIdx >= 0 && lastDragIdx !== best) {
+        // 横向连续拖动时对中间经过的点做线性插值，实现丝滑曲线塑形
+        const stepDir = best > lastDragIdx ? 1 : -1;
+        const span = Math.abs(best - lastDragIdx);
+        for (let k = 1; k <= span; k++) {
+          const ci = lastDragIdx + stepDir * k;
+          const interp = lastDragVal + ((nv - lastDragVal) * k) / span;
+          const qv = stepVal > 0 ? Math.round(interp / stepVal) * stepVal : Number(interp.toFixed(2));
+          applyDragPoint(ci, qv);
+        }
+      } else {
+        applyDragPoint(best, nv);
+      }
+      lastDragIdx = best;
+      lastDragVal = nv;
+      syncEditBar();
+    }
     draw(best);
     const y1Lbl = dc.yLabel || resolveFieldLabel(y1Field, dc, opts);
     const y2Lbl = dc.yLabel2 || resolveFieldLabel(y2Field, dc, opts);
-    const lines = [`<strong>${labels[best]}</strong>`, `${y1Lbl}: ${vals1[best].toLocaleString()}`];
+    const lines = [`<strong>${labels[best]}</strong>`];
+    if (dirtyIdxSet.has(best)) {
+      const delta = Number((vals1[best] - origVals1[best]).toFixed(2));
+      lines.push(`${y1Lbl}: ${origVals1[best].toLocaleString()} → <b style="color:#F59E0B;">${vals1[best].toLocaleString()}</b> (${delta >= 0 ? "+" : ""}${delta})`);
+    } else {
+      lines.push(`${y1Lbl}: ${vals1[best].toLocaleString()}`);
+    }
     if (vals2.length) lines.push(`${y2Lbl}: ${vals2[best].toLocaleString()}`);
     positionTooltip(tip, mx, my, w, h, lines.join("<br>"));
   });
+
+  const finishDrag = () => {
+    if (!isDragging) return;
+    isDragging = false;
+    lastDragIdx = -1;
+    syncEditBar();
+    if (dirtyIdxSet.size && typeof opts?.onSignal === "function") {
+      opts.onSignal(widget, "onCurveDragEnd", {
+        count: dirtyIdxSet.size,
+        value: dirtyIdxSet.size,
+        label: `曲线已调整 ${dirtyIdxSet.size} 个点`,
+      });
+    }
+  };
+  canvas.addEventListener("mouseup", finishDrag);
   canvas.addEventListener("mouseleave", () => {
+    finishDrag();
     tip.style.display = "none";
     draw(-1);
   });
-  if (opts && opts.onLinkClick) {
+
+  if (canDblWrite) {
+    canvas.addEventListener("dblclick", (e) => {
+      const r = canvas.getBoundingClientRect();
+      const mx = ((e.clientX - r.left) / r.width) * w;
+      const best = nearestIdx(mx);
+      if (!isPointEditable(best)) return;
+      opts.onRequestWriteback({
+        widget,
+        field: y1Field,
+        oldValue: vals1[best],
+        row: rows[best] || {},
+        rowIndex: best,
+        pkField: ec.pkField || xField,
+        xLabel: labels[best],
+      });
+    });
+  }
+
+  if (opts && (opts.onLinkClick || opts.onSignal) && !canDragCurve) {
     canvas.style.cursor = "pointer";
     canvas.addEventListener("click", (e) => {
       const r = canvas.getBoundingClientRect();
       const mx = ((e.clientX - r.left) / r.width) * w;
-      let best = 0, bestDist = Infinity;
-      labels.forEach((_, i) => {
-        const d = Math.abs(xAt(i) - mx);
-        if (d < bestDist) { bestDist = d; best = i; }
-      });
-      if (labels[best] != null) opts.onLinkClick(widget, labels[best]);
+      const best = nearestIdx(mx);
+      if (labels[best] != null) {
+        opts.onSignal?.(widget, "onSeriesClick", { name: labels[best], value: vals1[best], label: labels[best], row: rows[best] || {} });
+        opts.onLinkClick?.(widget, labels[best]);
+      }
     });
   }
 }
@@ -1569,6 +1769,24 @@ function renderTableWidget(container, widget, rows, opts = {}) {
     return;
   }
 
+  const ec = widget.editConfig || {};
+  const canEditTable = Boolean(ec.enabled && opts?.interactive !== false && typeof opts?.onRequestWriteback === "function");
+  const editCols = Array.isArray(ec.editableFields) ? new Set(ec.editableFields.map(String)) : null;
+  const editKeys = Array.isArray(ec.editableKeys) ? new Set(ec.editableKeys.map(String)) : null;
+  const pkCol = ec.pkField || (cols.includes("id") ? "id" : cols[0]);
+  const isCellEditable = (row, colKey) => {
+    if (!canEditTable) return false;
+    if (colKey === pkCol && ec.scope === "all") return false;
+    if (ec.scope === "columns") return Boolean(editCols && editCols.has(colKey));
+    if (ec.scope === "elements") {
+      const rk = String(row?.[pkCol] ?? "");
+      const keyHit = !editKeys || !editKeys.size || editKeys.has(rk);
+      const colHit = !editCols || !editCols.size || editCols.has(colKey);
+      return keyHit && colHit;
+    }
+    return true;
+  };
+
   const headHtml = cols.map((c) => {
     const lbl = resolveFieldLabel(c, dc, opts);
     return `<th title="${lbl}">${lbl}</th>`;
@@ -1581,11 +1799,12 @@ function renderTableWidget(container, widget, rows, opts = {}) {
           .map((c) => {
             const v = r[c] ?? "";
             const isNum = typeof v === "number";
+            const editable = isCellEditable(r, c);
             let inner = String(v);
             if (v === "告警") inner = `<span class="badge badge-danger">${v}</span>`;
             else if (v === "预警") inner = `<span class="badge badge-warn">${v}</span>`;
             else if (v === "正常") inner = `<span class="badge badge-ok">${v}</span>`;
-            return `<td class="${isNum ? "num mono" : ""}" data-ri="${ri}" data-ck="${String(c).replace(/"/g, "&quot;")}" title="${String(v).replace(/"/g, "&quot;")}">${inner}</td>`;
+            return `<td class="${isNum ? "num mono" : ""} ${editable ? "is-cell-editable" : ""}" data-ri="${ri}" data-ck="${String(c).replace(/"/g, "&quot;")}" ${editable ? 'data-editable="1"' : ""} title="${String(v).replace(/"/g, "&quot;")}">${inner}</td>`;
           })
           .join("")}</tr>`
     )
@@ -1600,7 +1819,7 @@ function renderTableWidget(container, widget, rows, opts = {}) {
     </div>
   `;
 
-  if (typeof opts?.onSignal === "function" && opts?.interactive !== false) {
+  if ((typeof opts?.onSignal === "function" || canEditTable) && opts?.interactive !== false) {
     const tbodyEl = container.querySelector("tbody");
     tbodyEl?.addEventListener("click", (ev) => {
       const td = ev.target.closest("td[data-ri][data-ck]");
@@ -1611,8 +1830,8 @@ function renderTableWidget(container, widget, rows, opts = {}) {
       const val = row[ck] ?? "";
       tbodyEl.querySelectorAll("td.is-cell-sel").forEach((n) => n.classList.remove("is-cell-sel"));
       td.classList.add("is-cell-sel");
-      opts.onSignal(widget, "onCellClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
-      opts.onSignal(widget, "onRowClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+      opts.onSignal?.(widget, "onCellClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+      opts.onSignal?.(widget, "onRowClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
     });
     tbodyEl?.addEventListener("dblclick", (ev) => {
       const td = ev.target.closest("td[data-ri][data-ck]");
@@ -1621,8 +1840,18 @@ function renderTableWidget(container, widget, rows, opts = {}) {
       const ck = td.dataset.ck;
       const row = slicedRows[ri] || {};
       const val = row[ck] ?? "";
-      opts.onSignal(widget, "onCellDblClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
-      opts.onSignal(widget, "onRowDblClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+      opts.onSignal?.(widget, "onCellDblClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+      opts.onSignal?.(widget, "onRowDblClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+      if (td.dataset.editable === "1" && typeof opts?.onRequestWriteback === "function") {
+        opts.onRequestWriteback({
+          widget,
+          field: ck,
+          oldValue: val,
+          row,
+          rowIndex: ri,
+          pkField: ec.pkField || pkCol,
+        });
+      }
     });
   }
 
@@ -2492,6 +2721,11 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     return;
   }
 
+  // v18.1 曲线开启连续拖拽修改时强制走自研交互式 Canvas 曲线编辑器，不被 ECharts 静态实例拦截
+  if (widget.type === "line" && widget.editConfig?.enabled && widget.editConfig?.dragCurve && opts?.interactive !== false) {
+    return renderLineChart(container, widget, rows, pal, opts);
+  }
+
   if (_tryRenderWithLocalECharts(container, widget, rows, pal, opts)) return;
 
   switch (widget.type) {
@@ -2641,11 +2875,18 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
     }
     const accent = st.accentColor || pal.accent || "#38BDF8";
     const fullText = `${st.prefix || ""}${displayVal}${st.suffix || ""}`;
+    const canEditLbl = Boolean(interactive && widget.editConfig?.enabled && dc.datasetCode && rows.length && typeof opts.onRequestWriteback === "function");
     container.innerHTML = `
-      <div class="qctrl-label" style="color:${accent};">
+      <div class="qctrl-label ${canEditLbl ? "is-cell-editable" : ""}" style="color:${accent};${canEditLbl ? "cursor:pointer;" : ""}">
         <div class="qctrl-label-val mono" title="${_escCtrlHtml(fullText)}">${_escCtrlHtml(fullText)}</div>
       </div>
     `;
+    if (canEditLbl) {
+      container.querySelector(".qctrl-label")?.addEventListener("dblclick", () => {
+        const fld = dc.valueField || dc.yField || Object.keys(rows[0])[0];
+        opts.onRequestWriteback({ widget, field: fld, oldValue: rows[0][fld], row: rows[0], rowIndex: 0, pkField: widget.editConfig?.pkField || "" });
+      });
+    }
     return;
   }
 
@@ -2886,6 +3127,173 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
         rt.widgetLogs[widget.id] = [];
         _renderInteractiveControlWidget(container, widget, rows, pal, opts);
       }
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_spinbox") {
+    const minV = Number(st.min ?? 0);
+    const maxV = Number(st.max ?? 100);
+    const stepV = Number(st.step ?? 1) || 1;
+    const decimals = Math.max(0, Math.min(4, Number(st.decimals ?? (Number.isInteger(stepV) ? 0 : 1))));
+    const cur = Number(getCurVal(st.defaultValue ?? minV));
+    const unit = st.unit || "";
+    container.innerHTML = `
+      <div class="qctrl-inline qctrl-spinbox">
+        ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
+        <button type="button" class="btn btn-xs qctrl-spin-btn" data-spin="-1" ${isDisabled || !interactive ? "disabled" : ""}>−</button>
+        <input type="number" class="ctrl-input mono qctrl-spin-inp" min="${minV}" max="${maxV}" step="${stepV}" value="${Number.isFinite(cur) ? cur.toFixed(decimals) : minV}" ${isDisabled || !interactive ? "disabled" : ""} />
+        <button type="button" class="btn btn-xs qctrl-spin-btn" data-spin="1" ${isDisabled || !interactive ? "disabled" : ""}>+</button>
+        ${unit ? `<span class="qctrl-unit mono">${_escCtrlHtml(unit)}</span>` : ""}
+      </div>
+    `;
+    const inp = container.querySelector(".qctrl-spin-inp");
+    const commitVal = (raw) => {
+      let n = Number(raw);
+      if (!Number.isFinite(n)) n = minV;
+      n = Math.max(minV, Math.min(maxV, n));
+      n = Number(n.toFixed(decimals));
+      if (inp) inp.value = n.toFixed(decimals);
+      emit("onChange", { value: n, label: `${n}${unit}` });
+    };
+    container.querySelectorAll("[data-spin]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dir = Number(btn.dataset.spin);
+        commitVal((Number(inp?.value || cur) || 0) + dir * stepV);
+      });
+    });
+    inp?.addEventListener("change", () => commitVal(inp.value));
+    return;
+  }
+
+  if (widget.type === "ctrl_progress_bar") {
+    const minV = Number(st.min ?? 0);
+    const maxV = Math.max(minV + 1, Number(st.max ?? 100));
+    const warnV = Number(st.warnVal ?? 75);
+    const dangerV = Number(st.dangerVal ?? 90);
+    const unit = st.unit || "%";
+    let rawV = getCurVal(st.defaultValue ?? 50);
+    if (st.valueMode === "db" && rows.length) {
+      const fld = dc.valueField || dc.yField || Object.keys(rows[0])[0];
+      const n = Number(rows[0][fld]);
+      if (Number.isFinite(n)) rawV = n;
+    }
+    const numV = Number(rawV);
+    const val = Number.isFinite(numV) ? numV : minV;
+    const pct = Math.max(0, Math.min(100, ((val - minV) / (maxV - minV)) * 100));
+    const lvl = val >= dangerV ? "danger" : val >= warnV ? "warn" : "ok";
+    container.innerHTML = `
+      <div class="qctrl-progress">
+        <div class="qctrl-progress-head">
+          <span class="qctrl-lbl">${_escCtrlHtml(st.label || widget.title || "进度")}</span>
+          <span class="qctrl-progress-val mono is-${lvl}">${val.toFixed(Number.isInteger(val) ? 0 : 1)}${_escCtrlHtml(unit)}</span>
+        </div>
+        <div class="qctrl-progress-track">
+          <div class="qctrl-progress-fill is-${lvl}" style="width:${pct.toFixed(1)}%;"></div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (widget.type === "ctrl_led") {
+    const rawSt = String(getCurVal(st.status || "ok") || "ok").toLowerCase();
+    const mapTone = (v) => {
+      if (["danger", "red", "alarm", "error", "告警", "故障", "2"].includes(v)) return "danger";
+      if (["warn", "yellow", "amber", "预警", "警告", "1"].includes(v)) return "warn";
+      if (["info", "blue", "运行", "待机"].includes(v)) return "info";
+      if (["off", "gray", "grey", "停止", "关闭", "false", "0"].includes(v)) return "off";
+      return "ok";
+    };
+    const tone = mapTone(rawSt);
+    const blink = Boolean(st.blink) || tone === "danger";
+    const lblMap = { ok: "正常", warn: "预警", danger: "告警", info: "运行", off: "离线" };
+    const lblText = st.label ? `${st.label} · ${lblMap[tone]}` : lblMap[tone];
+    container.innerHTML = `
+      <div class="qctrl-led ${interactive ? "is-clickable" : ""}" data-led-tone="${tone}">
+        <span class="qctrl-led-lamp is-${tone} ${blink ? "is-blink" : ""}"></span>
+        <span class="qctrl-led-text">${_escCtrlHtml(lblText)}</span>
+      </div>
+    `;
+    if (interactive) {
+      container.querySelector(".qctrl-led")?.addEventListener("click", () => {
+        emit("onClick", { value: tone, label: lblText });
+      });
+    }
+    return;
+  }
+
+  if (widget.type === "ctrl_lcd") {
+    const mode = st.valueMode || "expr";
+    const decimals = Math.max(0, Math.min(4, Number(st.decimals ?? 1)));
+    let rawVal = "";
+    if (mode === "db" && rows.length) {
+      const fld = dc.valueField || dc.yField || Object.keys(rows[0])[0];
+      rawVal = rows[0][fld];
+    } else if (mode === "expr") {
+      const tpl = st.template || st.defaultText || "0";
+      rawVal = rt ? rt.resolveTemplate(tpl, {}) : tpl;
+    } else {
+      rawVal = getCurVal(st.defaultValue ?? "0");
+    }
+    const n = Number(rawVal);
+    const fmtText = Number.isFinite(n) && String(rawVal).trim() !== "" ? n.toFixed(decimals) : String(rawVal || "0.0");
+    const color = st.color || "#22D3EE";
+    const canEditLcd = Boolean(interactive && widget.editConfig?.enabled && dc.datasetCode && rows.length && typeof opts.onRequestWriteback === "function");
+    container.innerHTML = `
+      <div class="qctrl-lcd ${canEditLcd ? "is-cell-editable" : ""}" style="--lcd-color:${color};">
+        <span class="qctrl-lcd-digits mono">${_escCtrlHtml(fmtText)}</span>
+        ${st.unit ? `<span class="qctrl-lcd-unit mono">${_escCtrlHtml(st.unit)}</span>` : ""}
+      </div>
+    `;
+    if (canEditLcd) {
+      container.querySelector(".qctrl-lcd")?.addEventListener("dblclick", () => {
+        const fld = dc.valueField || dc.yField || Object.keys(rows[0])[0];
+        opts.onRequestWriteback({ widget, field: fld, oldValue: rows[0][fld], row: rows[0], rowIndex: 0, pkField: widget.editConfig?.pkField || "" });
+      });
+    }
+    return;
+  }
+
+  if (widget.type === "ctrl_date_range") {
+    const presets = [
+      { id: "1h", label: "近1h" },
+      { id: "today", label: "今日" },
+      { id: "7d", label: "近7日" },
+      { id: "month", label: "本月" },
+    ];
+    const curPreset = String(rt?.widgetFlags?.[widget.id]?.preset || st.defaultPreset || "today");
+    const calcRange = (pid) => {
+      const now = new Date();
+      const pad2 = (x) => String(x).padStart(2, "0");
+      const fmtD = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+      const end = fmtD(now);
+      const s = new Date(now);
+      if (pid === "7d") s.setDate(s.getDate() - 6);
+      else if (pid === "month") s.setDate(1);
+      else if (pid === "1h") return { start: `${end} ${pad2(Math.max(0, now.getHours() - 1))}:00`, end: `${end} ${pad2(now.getHours())}:${pad2(now.getMinutes())}` };
+      return { start: fmtD(s), end };
+    };
+    const initR = calcRange(curPreset);
+    container.innerHTML = `
+      <div class="qctrl-daterange">
+        <div class="qctrl-seg-group">
+          ${presets.map((p) => `<button type="button" class="qctrl-seg-btn ${p.id === curPreset ? "active" : ""}" data-dr-p="${p.id}" ${isDisabled || !interactive ? "disabled" : ""}>${p.label}</button>`).join("")}
+        </div>
+        <span class="qctrl-dr-badge mono">${initR.start} ~ ${initR.end}</span>
+      </div>
+    `;
+    const badge = container.querySelector(".qctrl-dr-badge");
+    container.querySelectorAll("[data-dr-p]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = btn.dataset.drP;
+        const rng = calcRange(pid);
+        container.querySelectorAll("[data-dr-p]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        if (badge) badge.textContent = `${rng.start} ~ ${rng.end}`;
+        if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), preset: pid };
+        emit("onChange", { value: `${rng.start}~${rng.end}`, start: rng.start, end: rng.end, preset: pid, label: btn.textContent });
+      });
     });
     return;
   }

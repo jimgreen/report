@@ -2,14 +2,38 @@
  * Report V2.0 后端 REST API 客户端封装与轻量 Toast 提示工具
  */
 
-export function showToast(message, level = "info") {
+export function showToast(message, level = "info", opts = null) {
   const stack = document.getElementById("toastStack");
   if (!stack) return;
   const el = document.createElement("div");
   el.className = `toast-item ${level}`;
+  if (opts && opts.actionLabel && typeof opts.onAction === "function") {
+    el.style.display = "inline-flex";
+    el.style.alignItems = "center";
+    el.style.gap = "8px";
+    const span = document.createElement("span");
+    span.textContent = message;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-xs";
+    btn.textContent = opts.actionLabel;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await opts.onAction();
+      } finally {
+        el.remove();
+      }
+    });
+    el.appendChild(span);
+    el.appendChild(btn);
+    stack.appendChild(el);
+    setTimeout(() => el.remove(), Number(opts.duration || 6500));
+    return;
+  }
   el.textContent = message;
   stack.appendChild(el);
-  setTimeout(() => el.remove(), 3200);
+  setTimeout(() => el.remove(), Number(opts?.duration || 3200));
 }
 
 async function request(url, options = {}) {
@@ -562,6 +586,21 @@ export const api = {
     request("/api/actions/db-mutate", { method: "POST", body: JSON.stringify(data) }),
   sendWebMessage: (data) =>
     request("/api/actions/web-message", { method: "POST", body: JSON.stringify(data) }),
+  getDatasetWritebackMeta: (datasetCode, tableOverride = "", pkOverride = "") => {
+    const qs = new URLSearchParams({ dataset_code: datasetCode || "" });
+    if (tableOverride) qs.set("table_override", tableOverride);
+    if (pkOverride) qs.set("pk_override", pkOverride);
+    return request(`/api/actions/dataset-writeback-meta?${qs.toString()}`);
+  },
+  execDatasetWriteback: (data) =>
+    request("/api/actions/dataset-writeback", { method: "POST", body: JSON.stringify(data) }),
+  listWritebackAudits: (limit = 50) =>
+    request(`/api/actions/writeback-audit?limit=${limit}`),
+  rollbackWriteback: (batchId, datasourceId = null) =>
+    request("/api/actions/writeback-rollback", {
+      method: "POST",
+      body: JSON.stringify({ batch_id: batchId, datasource_id: datasourceId || null }),
+    }),
   listShares: () => request("/api/shares"),
   revokeShare: (token) => request(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" }),
   async exportPackage(payload = {}, fallbackName = "report_bundle.rpkg.zip") {

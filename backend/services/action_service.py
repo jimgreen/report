@@ -519,3 +519,526 @@ def send_web_message(
     })
     _write_audit("action.web_message", ch, source or "screen", f"{title}: {content[:160]}", operator)
     return {"ok": True, "channel": ch, "message": msg}
+
+
+# =========================================================================
+# 5. v18.1 分享链接只读权限校验 + 按原刷新路径安全反向回写与审计回滚
+# =========================================================================
+
+_FROM_TABLE_RE = re.compile(
+    r'\bFROM\s+(?:["`\[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\.)?["`\[]?([a-zA-Z_][a-zA-Z0-9_]*)["`\]]?',
+    re.IGNORECASE,
+)
+_COMPLEX_SQL_RE = re.compile(r"\b(JOIN|UNION|GROUP\s+BY)\b", re.IGNORECASE)
+
+
+def assert_share_actions_allowed(share_token: str | None) -> None:
+    """若请求携带外链分享令牌，则必须显式开启 allow_actions=1 才允许写库或执行受控指令。"""
+    tok = str(share_token or "").strip()
+    if not tok:
+        return
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT expires_at, allow_actions FROM share_links WHERE token = ?", (tok,)).fetchone()
+    if not row:
+        raise PermissionError("分享链接已失效或已吊销，禁止执行写库与受控指令")
+    if row["expires_at"] and row["expires_at"] < now_iso():
+        raise PermissionError("分享链接已过期，禁止执行写库与受控指令")
+    allow_act = int(row["allow_actions"] or 0) if "allow_actions" in row.keys() else 0
+    if not allow_act:
+        raise PermissionError("当前只读分享链接未开启写库与后台指令执行权限")
+
+
+def _open_writeback_sqlite_path(datasource_row: dict[str, Any] | None) -> str:
+    """解析数据集对应的 SQLite 物理文件路径。"""
+    db_path = str(get_sample_db_path())
+    if datasource_row and str(datasource_row.get("type") or "").lower() == "sqlite":
+        try:
+            cfg = json.loads(datasource_row.get("config_json") or "{}")
+            if cfg.get("path"):
+                db_path = str(cfg["path"])
+        except Exception:
+            pass
+    return db_path
+
+
+def _inspect_table_schema(datasource_row: dict[str, Any] | None, table_name: str) -> tuple[list[str], str]:
+    """探测目标数据源中物理表的真实列清单与主键列。"""
+    from backend.services.datasource_service import EXTERNAL_SQL_TYPES, _resolve_env_placeholders, ext_conn_pool
+
+    src_type = str((datasource_row or {}).get("type") or "sqlite").lower()
+    if datasource_row and src_type in EXTERNAL_SQL_TYPES:
+        src_cfg = _resolve_env_placeholders(json.loads(datasource_row.get("config_json") or "{}"))
+        pool_key, econn, protocol, driver_name = ext_conn_pool.acquire(src_type, src_cfg)
+        healthy = True
+        try:
+            cur = econn.cursor()
+            ph = "?" if (protocol in ("duckdb", "dm") or (protocol == "mssql" and driver_name == "pyodbc")) else "%s"
+            cur.execute(f"SELECT column_name FROM information_schema.columns WHERE table_name = {ph}", (table_name,))
+            cols = [str(r[0]) for r in cur.fetchall()]
+            cur.close()
+            if not cols:
+                raise ValueError(f"目标外部数据表不存在或无列信息: {table_name}")
+            pk = "id" if "id" in cols else cols[0]
+            return cols, pk
+        except Exception:
+            healthy = False
+            raise
+        finally:
+            ext_conn_pool.release(pool_key, econn, protocol, driver_name, healthy=healthy)
+
+    db_path = _open_writeback_sqlite_path(datasource_row)
+    conn = sqlite3.connect(db_path, timeout=10)
+    try:
+        exists = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table_name,)).fetchone()
+        if not exists:
+            raise ValueError(f"目标数据表不存在: {table_name}")
+        info_rows = conn.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+        cols = [str(r[1]) for r in info_rows]
+        pk = ""
+        for r in info_rows:
+            if int(r[5] or 0) == 1:
+                pk = str(r[1])
+                break
+        if not pk and "id" in cols:
+            pk = "id"
+        return cols, pk
+    finally:
+        conn.close()
+
+
+def resolve_dataset_writeback_target(
+    dataset_code: str,
+    *,
+    table_override: str = "",
+    pk_override: str = "",
+) -> dict[str, Any]:
+    """按数据集原刷新路径自动溯源出源数据源、物理表名、主键列与真实列清单。"""
+    code = str(dataset_code or "").strip()
+    if not code:
+        raise ValueError("缺少 dataset_code")
+    with get_meta_conn() as mconn:
+        ds_row = mconn.execute("SELECT * FROM datasets WHERE code = ?", (code,)).fetchone()
+        if not ds_row:
+            raise ValueError(f"数据集 '{code}' 不存在")
+        ds_dict = dict(ds_row)
+        source_dict: dict[str, Any] | None = None
+        if ds_dict.get("datasource_id"):
+            sr = mconn.execute("SELECT * FROM datasources WHERE id = ?", (int(ds_dict["datasource_id"]),)).fetchone()
+            if sr:
+                source_dict = dict(sr)
+
+    ds_type = str(ds_dict.get("type") or "sql").lower()
+    src_type = str((source_dict or {}).get("type") or "sqlite").lower()
+    query_text = str(ds_dict.get("query_text") or "").strip()
+    tbl = str(table_override or "").strip()
+    pk_ov = str(pk_override or "").strip()
+
+    if not tbl:
+        if ds_type != "sql":
+            return {
+                "ok": True,
+                "dataset_code": code,
+                "datasource_id": ds_dict.get("datasource_id"),
+                "datasource_type": src_type,
+                "table_name": "",
+                "pk_field": pk_ov,
+                "columns": [],
+                "auto_writable": False,
+                "reason": f"非 SQL 数据集（{ds_type}）不支持自动溯源，请显式指定目标表",
+            }
+        if _COMPLEX_SQL_RE.search(query_text):
+            return {
+                "ok": True,
+                "dataset_code": code,
+                "datasource_id": ds_dict.get("datasource_id"),
+                "datasource_type": src_type,
+                "table_name": "",
+                "pk_field": pk_ov,
+                "columns": [],
+                "auto_writable": False,
+                "reason": "检测到聚合/多表 JOIN/UNION 查询，为保障安全禁止自动猜表，请显式指定目标物理表与定位键",
+            }
+        m = _FROM_TABLE_RE.search(query_text)
+        if not m:
+            return {
+                "ok": True,
+                "dataset_code": code,
+                "datasource_id": ds_dict.get("datasource_id"),
+                "datasource_type": src_type,
+                "table_name": "",
+                "pk_field": pk_ov,
+                "columns": [],
+                "auto_writable": False,
+                "reason": "无法从 SQL 中解析源物理表，请显式指定目标表名",
+            }
+        tbl = m.group(1).strip()
+
+    if not _IDENT_RE.fullmatch(tbl):
+        raise ValueError(f"非法目标表名: {tbl}")
+
+    cols, auto_pk = _inspect_table_schema(source_dict, tbl)
+    final_pk = pk_ov if pk_ov else auto_pk
+    if final_pk and final_pk not in cols:
+        raise ValueError(f"定位键列 '{final_pk}' 不存在于表 '{tbl}'")
+
+    return {
+        "ok": True,
+        "dataset_code": code,
+        "datasource_id": ds_dict.get("datasource_id"),
+        "datasource_type": src_type,
+        "table_name": tbl,
+        "pk_field": final_pk,
+        "columns": cols,
+        "auto_writable": True,
+        "reason": "",
+        "_source_row": source_dict,
+    }
+
+
+def execute_dataset_writeback(
+    dataset_code: str,
+    updates: list[dict[str, Any]],
+    *,
+    table_override: str = "",
+    pk_override: str = "",
+    allowed_fields: list[str] | None = None,
+    min_val: float | None = None,
+    max_val: float | None = None,
+    reason: str = "",
+    dashboard_id: int | None = None,
+    widget_id: str = "",
+    widget_type: str = "",
+    operator: str = "system",
+) -> dict[str, Any]:
+    """按数据集原刷新路径执行单点或批量（曲线连续拖拽）原子回写，记录前后值快照、审计日志、清缓存并实时广播。"""
+    from backend.services.cache_service import query_cache
+    from backend.services.datasource_service import EXTERNAL_SQL_TYPES, _resolve_env_placeholders, ext_conn_pool
+
+    if not isinstance(updates, list) or not updates:
+        raise ValueError("updates 不能为空")
+    if len(updates) > 500:
+        raise ValueError("单次批量回写最多允许 500 个数据点")
+
+    meta = resolve_dataset_writeback_target(dataset_code, table_override=table_override, pk_override=pk_override)
+    if not meta.get("auto_writable") or not meta.get("table_name"):
+        raise ValueError(meta.get("reason") or "无法确定回写目标物理表")
+
+    tbl = str(meta["table_name"])
+    cols_set = set(meta["columns"])
+    default_pk = str(meta.get("pk_field") or "")
+    source_dict = meta.get("_source_row")
+    ds_id = meta.get("datasource_id")
+    src_type = str((source_dict or {}).get("type") or "sqlite").lower()
+
+    allow_set = {str(f).strip() for f in (allowed_fields or []) if str(f).strip()}
+
+    normalized_ops: list[dict[str, Any]] = []
+    for idx, item in enumerate(updates):
+        if not isinstance(item, dict):
+            raise ValueError(f"第 {idx + 1} 条更新项格式错误")
+        field = str(item.get("field") or "").strip()
+        if not _IDENT_RE.fullmatch(field):
+            raise ValueError(f"非法修改列名: {field}")
+        if field not in cols_set:
+            raise ValueError(f"列 '{field}' 不存在于源表 '{tbl}'")
+        if allow_set and field not in allow_set:
+            raise ValueError(f"列 '{field}' 不在允许修改白名单内")
+
+        val = item.get("value")
+        if min_val is not None or max_val is not None:
+            try:
+                num_v = float(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"列 '{field}' 要求数值，收到: {val}") from exc
+            if min_val is not None and num_v < float(min_val):
+                raise ValueError(f"列 '{field}' 数值 {num_v} 低于下限 {min_val}")
+            if max_val is not None and num_v > float(max_val):
+                raise ValueError(f"列 '{field}' 数值 {num_v} 超过上限 {max_val}")
+
+        where_keys = item.get("where_keys")
+        pk_field_used = ""
+        pk_val_used: Any = None
+        if isinstance(where_keys, dict) and where_keys:
+            wh_clean: dict[str, Any] = {}
+            for wk, wv in where_keys.items():
+                sk = str(wk).strip()
+                if not _IDENT_RE.fullmatch(sk) or sk not in cols_set:
+                    raise ValueError(f"非法定位条件列: {sk}")
+                if wv is None or str(wv) == "":
+                    raise ValueError(f"定位条件列 '{sk}' 不能为空")
+                wh_clean[sk] = wv
+            if len(wh_clean) == 1:
+                only_k, only_v = next(iter(wh_clean.items()))
+                pk_field_used = only_k
+                pk_val_used = only_v
+            else:
+                pk_field_used = "__where__"
+                pk_val_used = json.dumps(wh_clean, ensure_ascii=False, sort_keys=True)
+        else:
+            pk_f = str(item.get("pk_field") or default_pk).strip()
+            pk_v = item.get("pk_value")
+            if not pk_f or not _IDENT_RE.fullmatch(pk_f) or pk_f not in cols_set:
+                raise ValueError(f"安全拦截：第 {idx + 1} 条更新缺少合法定位键（WHERE 条件）")
+            if pk_v is None or str(pk_v) == "":
+                raise ValueError(f"安全拦截：第 {idx + 1} 条更新定位键值不能为空")
+            wh_clean = {pk_f: pk_v}
+            pk_field_used = pk_f
+            pk_val_used = pk_v
+
+        normalized_ops.append({
+            "field": field,
+            "value": val,
+            "where": wh_clean,
+            "pk_field": pk_field_used,
+            "pk_value": pk_val_used,
+        })
+
+    batch_id = f"swb_{int(time.time() * 1000)}_{secrets.token_hex(3)}"
+    diffs: list[dict[str, Any]] = []
+    hist_entries: list[tuple[str, str, str, str, str, str, str]] = []
+    total_affected = 0
+
+    if source_dict and src_type in EXTERNAL_SQL_TYPES:
+        src_cfg = _resolve_env_placeholders(json.loads(source_dict.get("config_json") or "{}"))
+        pool_key, econn, protocol, driver_name = ext_conn_pool.acquire(src_type, src_cfg)
+        ph = "?" if (protocol in ("duckdb", "dm") or (protocol == "mssql" and driver_name == "pyodbc")) else "%s"
+        healthy = True
+        try:
+            cur = econn.cursor()
+            for op in normalized_ops:
+                f = op["field"]
+                wh = op["where"]
+                wh_sql = " AND ".join(f'"{k}" = {ph}' for k in wh.keys())
+                wh_vals = list(wh.values())
+                cur.execute(f'SELECT "{f}" FROM "{tbl}" WHERE {wh_sql} LIMIT 1', tuple(wh_vals))
+                before_row = cur.fetchone()
+                before_val = before_row[0] if before_row else None
+                cur.execute(f'UPDATE "{tbl}" SET "{f}" = {ph} WHERE {wh_sql}', tuple([op["value"]] + wh_vals))
+                aff = int(cur.rowcount or 0)
+                total_affected += aff
+                diffs.append({"where": wh, "field": f, "before": before_val, "after": op["value"], "affected": aff})
+                hist_entries.append((
+                    batch_id,
+                    tbl,
+                    op["pk_field"],
+                    str(op["pk_value"]),
+                    "update",
+                    json.dumps({f: before_val}, ensure_ascii=False, default=str),
+                    json.dumps({f: op["value"]}, ensure_ascii=False, default=str),
+                ))
+            econn.commit()
+            cur.close()
+        except Exception:
+            healthy = False
+            try:
+                econn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            ext_conn_pool.release(pool_key, econn, protocol, driver_name, healthy=healthy)
+    else:
+        db_path = _open_writeback_sqlite_path(source_dict)
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            for op in normalized_ops:
+                f = op["field"]
+                wh = op["where"]
+                wh_sql = " AND ".join(f'"{k}" = ?' for k in wh.keys())
+                wh_vals = list(wh.values())
+                before_row = conn.execute(f'SELECT "{f}" FROM "{tbl}" WHERE {wh_sql} LIMIT 1', wh_vals).fetchone()
+                before_val = before_row[0] if before_row else None
+                cur = conn.execute(f'UPDATE "{tbl}" SET "{f}" = ? WHERE {wh_sql}', [op["value"]] + wh_vals)
+                aff = int(cur.rowcount or 0)
+                total_affected += aff
+                diffs.append({"where": wh, "field": f, "before": before_val, "after": op["value"], "affected": aff})
+                hist_entries.append((
+                    batch_id,
+                    tbl,
+                    op["pk_field"],
+                    str(op["pk_value"]),
+                    "update",
+                    json.dumps({f: before_val}, ensure_ascii=False, default=str),
+                    json.dumps({f: op["value"]}, ensure_ascii=False, default=str),
+                ))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    # 写入 writeback_history 供一键撤销回滚与审计追踪
+    ts = now_iso()
+    with get_meta_conn() as mconn:
+        for b_id, t_name, pk_f, pk_v, op_t, bef_j, aft_j in hist_entries:
+            mconn.execute(
+                """
+                INSERT INTO writeback_history (batch_id, table_name, pk_field, pk_value, action, before_json, after_json, username, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (b_id, t_name, pk_f, pk_v, op_t, bef_j, aft_j, operator or "system", ts),
+            )
+
+    summary_parts = [f"{d['field']}:{d['before']}->{d['after']}" for d in diffs[:4]]
+    if len(diffs) > 4:
+        summary_parts.append(f"...共{len(diffs)}项")
+    audit_detail = (
+        f"batch={batch_id} dash={dashboard_id or ''} widget={widget_id}({widget_type}) "
+        f"affected={total_affected} reason={reason[:80]} changes=[{', '.join(summary_parts)}]"
+    )
+    _write_audit("screen.data_writeback", "dataset", f"{dataset_code}->{tbl}", audit_detail, operator)
+
+    # 失效查询缓存 + 实时广播
+    query_cache.invalidate_prefix()
+    try:
+        from backend.services.realtime_service import realtime_hub
+        realtime_hub.publish_by_table(tbl, datasource_id=ds_id, reason="screen_writeback")
+    except Exception:
+        pass
+    web_message_hub.publish({
+        "channel": "broadcast",
+        "title": f"数据回写审计 · {tbl}",
+        "content": f"{operator} 修改 {len(diffs)} 项（影响 {total_affected} 行）：{', '.join(summary_parts)}",
+        "level": "ok",
+        "source": widget_id or dataset_code,
+        "payload": {"batch_id": batch_id, "table_name": tbl, "dataset_code": dataset_code, "affected_rows": total_affected},
+    })
+
+    return {
+        "ok": True,
+        "batch_id": batch_id,
+        "dataset_code": dataset_code,
+        "datasource_id": ds_id,
+        "table_name": tbl,
+        "updated_items": len(diffs),
+        "affected_rows": total_affected,
+        "diffs": diffs,
+        "reason": reason,
+    }
+
+
+def list_dataset_writeback_audits(limit: int = 50) -> list[dict[str, Any]]:
+    """按批次聚合返回最近数据回写审计记录（含前后值 Diff），供运维中心追溯与一键撤销。"""
+    lim = max(1, min(int(limit or 50), 200))
+    with get_meta_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM writeback_history ORDER BY id DESC LIMIT ?",
+            (lim * 8,),
+        ).fetchall()
+    grouped: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for r in rows:
+        d = dict(r)
+        bid = str(d.get("batch_id") or "")
+        if bid not in grouped:
+            if len(order) >= lim:
+                continue
+            order.append(bid)
+            grouped[bid] = {
+                "batch_id": bid,
+                "table_name": d.get("table_name") or "",
+                "username": d.get("username") or "system",
+                "created_at": d.get("created_at") or "",
+                "count": 0,
+                "items": [],
+            }
+        try:
+            bef = json.loads(d.get("before_json") or "{}")
+        except Exception:
+            bef = {}
+        try:
+            aft = json.loads(d.get("after_json") or "{}")
+        except Exception:
+            aft = {}
+        grouped[bid]["count"] += 1
+        grouped[bid]["items"].append({
+            "id": d.get("id"),
+            "pk_field": d.get("pk_field"),
+            "pk_value": d.get("pk_value"),
+            "op_type": d.get("action") or d.get("op_type") or "update",
+            "before": bef,
+            "after": aft,
+        })
+    return [grouped[b] for b in order]
+
+
+def rollback_dataset_writeback(
+    batch_id: str,
+    *,
+    datasource_id: int | None = None,
+    operator: str = "system",
+) -> dict[str, Any]:
+    """按批次号一键撤销数据回写（兼容常规单主键与 __where__ 复合维键），恢复修改前快照并记录审计。"""
+    from backend.services.cache_service import query_cache
+    from backend.services.datasource_service import rollback_writeback_batch
+
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少 batch_id")
+    with get_meta_conn() as mconn:
+        rows = mconn.execute(
+            "SELECT * FROM writeback_history WHERE batch_id = ? ORDER BY id DESC",
+            (bid,),
+        ).fetchall()
+    if not rows:
+        raise ValueError(f"未找到可撤销的回写批次: {bid}")
+
+    has_compound = any(str(r["pk_field"]) == "__where__" for r in rows)
+    if not has_compound:
+        res = rollback_writeback_batch(bid, datasource_id=datasource_id)
+        _write_audit("screen.data_writeback_rollback", "writeback_batch", bid, f"rolled_back={res.get('rolled_back', 0)}", operator)
+        return {"ok": True, **res}
+
+    # 复合维键 (__where__) 批次恢复
+    source_dict: dict[str, Any] | None = None
+    if datasource_id:
+        with get_meta_conn() as mconn:
+            sr = mconn.execute("SELECT * FROM datasources WHERE id = ?", (int(datasource_id),)).fetchone()
+            if sr:
+                source_dict = dict(sr)
+    db_path = _open_writeback_sqlite_path(source_dict)
+    conn = sqlite3.connect(db_path, timeout=10)
+    rolled = 0
+    touched_tables: set[str] = set()
+    try:
+        for r in rows:
+            tbl = str(r["table_name"])
+            if not _IDENT_RE.fullmatch(tbl):
+                continue
+            bef = json.loads(r["before_json"] or "{}")
+            if not isinstance(bef, dict) or not bef:
+                continue
+            pk_f = str(r["pk_field"])
+            if pk_f == "__where__":
+                wh = json.loads(r["pk_value"] or "{}")
+            else:
+                wh = {pk_f: r["pk_value"]}
+            if not wh:
+                continue
+            set_sql = ", ".join(f'"{k}" = ?' for k in bef.keys() if _IDENT_RE.fullmatch(str(k)))
+            wh_sql = " AND ".join(f'"{k}" = ?' for k in wh.keys() if _IDENT_RE.fullmatch(str(k)))
+            if not set_sql or not wh_sql:
+                continue
+            conn.execute(f'UPDATE "{tbl}" SET {set_sql} WHERE {wh_sql}', list(bef.values()) + list(wh.values()))
+            rolled += 1
+            touched_tables.add(tbl)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    with get_meta_conn() as mconn:
+        mconn.execute("DELETE FROM writeback_history WHERE batch_id = ?", (bid,))
+
+    query_cache.invalidate_prefix()
+    try:
+        from backend.services.realtime_service import realtime_hub
+        for tb in touched_tables:
+            realtime_hub.publish_by_table(tb, datasource_id=datasource_id, reason="screen_writeback_rollback")
+    except Exception:
+        pass
+    _write_audit("screen.data_writeback_rollback", "writeback_batch", bid, f"rolled_back={rolled} tables={sorted(touched_tables)}", operator)
+    return {"ok": True, "batch_id": bid, "rolled_back": rolled, "tables": sorted(touched_tables)}
