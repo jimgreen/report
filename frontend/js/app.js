@@ -3572,11 +3572,27 @@ async function bootstrap() {
       const fmt = String(d.payload?.format || "xlsx").toLowerCase();
       if (previewUI.mode === "report" && typeof previewUI.exportReport === "function") previewUI.exportReport(fmt);
       else if (previewUI.mode === "document" && typeof previewUI.exportDocument === "function") previewUI.exportDocument(fmt);
+    } else if (d.type === "report:setDeviceMode" && d.payload) {
+      const dm = String(d.payload.mode || "pc");
+      document.body.dataset.deviceMode = dm;
+      document.body.classList.toggle("mobile-mode", dm === "mobile");
+      document.body.classList.remove("mobile-frame");
+      document.body.classList.toggle("screen-wall-mode", dm === "screen");
+      if (previewUI) previewUI.rerender();
+      setTimeout(() => window.dispatchEvent(new Event("resize")), 80);
     }
   });
   if (urlQs.get("embed") === "1") {
     document.body.classList.add("embed-mode");
     if (urlQs.get("hideToolbar") === "1") document.body.classList.add("hide-toolbar");
+    if (urlQs.get("mobile") === "1") {
+      document.body.classList.add("mobile-mode");
+      document.body.classList.remove("mobile-frame");
+      document.body.dataset.deviceMode = "mobile";
+    } else if (urlQs.get("wall") === "1") {
+      document.body.classList.add("screen-wall-mode");
+      document.body.dataset.deviceMode = "screen";
+    }
     const etype = urlQs.get("embedType") || "report";
     const eid = Number(urlQs.get("embedId") || 0);
     const initParams = { ...ticketExtraParams };

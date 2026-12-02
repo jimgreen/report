@@ -7106,12 +7106,37 @@ body.share-mode #aiFabWrap,
 body.share-mode #aiFloatWin {
   display: none !important;
 }
-body.embed-mode .app-shell {
+body.embed-mode .app-shell,
+body.screen-wall-mode .app-shell {
   grid-template-rows: 1fr !important;
 }
+body.embed-mode .workbench-shell,
+body.screen-wall-mode .workbench-shell {
+  height: 100vh !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+}
 body.embed-mode #workbenchShell,
-body.mobile-mode #workbenchShell {
-  grid-template-columns: 1fr !important;
+body.mobile-mode #workbenchShell,
+body.screen-wall-mode #workbenchShell {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+body.embed-mode .main-viewport,
+body.screen-wall-mode .main-viewport {
+  padding: 0 !important;
+  height: 100vh !important;
+  overflow: hidden !important;
+}
+body.embed-mode #view-preview > .panel,
+body.screen-wall-mode #view-preview > .panel {
+  border: 0 !important;
+  border-radius: 0 !important;
+  height: 100% !important;
+}
+body.embed-mode #previewContainer,
+body.screen-wall-mode #previewContainer {
+  padding: 0 !important;
+  height: 100% !important;
+  min-height: 0 !important;
 }
 body.embed-mode.hide-toolbar #view-preview > .panel > .panel-head {
   display: none !important;
@@ -7121,21 +7146,95 @@ body.mobile-mode #sidebarResizer,
 body.mobile-mode #sidebarEdgeTrigger {
   display: none !important;
 }
+/* 固定大屏预览居中缩放舞台 */
+.bi-preview-stage {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  box-sizing: border-box;
+}
+.bi-preview-stage.is-fixed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+}
+body.embed-mode .bi-preview-stage.is-fixed,
+body.screen-wall-mode .bi-preview-stage.is-fixed {
+  padding: 2px;
+  overflow: hidden;
+}
+.bi-canvas-scaler {
+  position: relative;
+  flex-shrink: 0;
+}
+body.mobile-mode .bi-preview-stage,
+body.mobile-mode .bi-preview-stage.is-fixed {
+  display: block !important;
+  padding: 0 !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+}
+body.mobile-mode .bi-canvas-scaler {
+  width: 100% !important;
+  height: auto !important;
+}
 body.mobile-mode #previewBiCanvas {
   width: 100% !important;
   height: auto !important;
   transform: none !important;
   display: flex !important;
   flex-direction: column !important;
-  gap: 10px !important;
+  gap: 8px !important;
   padding: 8px !important;
+  box-sizing: border-box !important;
 }
 body.mobile-mode #previewBiCanvas .bi-widget {
   position: relative !important;
   left: auto !important;
   top: auto !important;
   width: 100% !important;
-  min-height: 190px;
+  height: auto !important;
+  min-height: 0;
+  box-sizing: border-box !important;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="title"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="clock"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="marquee"] {
+  min-height: 44px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="decoration"] {
+  display: none !important;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="kpi"] {
+  min-height: 96px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype^="ctrl_"] {
+  min-height: 44px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="table"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="pivot"] {
+  min-height: 220px;
+}
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="bar"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="line"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="pie"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="area"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="radar"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="scatter"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="gauge"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="funnel"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="heatmap"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="treemap"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="parallel"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="ts_curve"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="gis_map"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="map"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="topology"],
+body.mobile-mode #previewBiCanvas .bi-widget[data-wtype="svg_scada"] {
+  height: 248px !important;
+  min-height: 248px;
 }
 body.mobile-mode .preview-table td:first-child,
 body.mobile-mode .preview-table th:first-child {
@@ -7167,9 +7266,17 @@ body.mobile-mode.mobile-frame #previewContainer {
   border-radius: 26px;
   box-shadow: 0 18px 46px rgba(15, 23, 42, 0.28);
   background: var(--bg-surface);
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
   height: calc(100vh - 130px) !important;
+}
+body.mobile-mode.mobile-frame #previewContainer > .bi-preview-stage,
+body.mobile-mode.mobile-frame #previewContainer > .portal-shell {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
 }
 body.mobile-mode .doc-preview-sheet,
 body.mobile-mode .doc-paper-preview {
@@ -7180,6 +7287,7 @@ body.mobile-mode .doc-paper-preview {
 }
 body.mobile-mode .portal-shell {
   flex-direction: column !important;
+  height: 100% !important;
 }
 body.mobile-mode .portal-nav {
   width: 100% !important;
@@ -7194,12 +7302,117 @@ body.mobile-mode .portal-nav-btn {
   white-space: nowrap !important;
   flex-shrink: 0 !important;
 }
+body.mobile-mode .portal-stage {
+  flex: 1 !important;
+  min-height: 0 !important;
+}
 body.screen-wall-mode .workbench-topbar,
-body.screen-wall-mode .workbench-sidebar {
+body.screen-wall-mode .workbench-sidebar,
+body.screen-wall-mode #sidebarResizer,
+body.screen-wall-mode #sidebarEdgeTrigger,
+body.screen-wall-mode #aiFabWrap,
+body.screen-wall-mode #aiFloatWin {
   display: none !important;
 }
-body.screen-wall-mode #workbenchShell {
-  grid-template-columns: 1fr !important;
+/* 大屏墙模式：顶部工具栏收起为贴顶悬停滑出浮条，零占用正文画布高度 */
+body.screen-wall-mode:not(.embed-mode) #view-preview > .panel > .panel-head {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translate(-50%, calc(-100% + 5px));
+  z-index: 60;
+  min-width: 360px;
+  max-width: 92vw;
+  border: 1px solid var(--border-subtle);
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  background: rgba(15, 23, 42, 0.9);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  opacity: 0.38;
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), opacity 160ms ease;
+}
+body.screen-wall-mode:not(.embed-mode) #view-preview > .panel > .panel-head:hover,
+body.screen-wall-mode:not(.embed-mode) #view-preview > .panel > .panel-head:focus-within {
+  transform: translate(-50%, 0);
+  opacity: 1;
+}
+/* 门户左边缘拉耳与大屏自动隐藏左侧模板列表抽屉 */
+.portal-nav-edge-tab {
+  display: none;
+}
+body.screen-wall-mode .portal-shell {
+  position: relative !important;
+  flex-direction: row !important;
+}
+body.screen-wall-mode .portal-shell .portal-nav {
+  position: absolute !important;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 220px !important;
+  flex-direction: column !important;
+  z-index: 45;
+  background: rgba(15, 23, 42, 0.94) !important;
+  backdrop-filter: blur(10px);
+  border-right: 1px solid rgba(148, 163, 184, 0.24) !important;
+  box-shadow: 12px 0 32px rgba(0, 0, 0, 0.45);
+  transform: translateX(-100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 200ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms ease;
+}
+body.screen-wall-mode .portal-shell.is-nav-open .portal-nav {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+body.screen-wall-mode .portal-shell .portal-nav-btn {
+  color: #E2E8F0;
+}
+body.screen-wall-mode .portal-shell .portal-nav-btn:hover {
+  background: rgba(148, 163, 184, 0.2);
+  color: #FFFFFF;
+}
+body.screen-wall-mode .portal-nav-edge-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 44;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  padding: 10px 4px;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: #E2E8F0;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+  cursor: pointer;
+  opacity: 0.48;
+  transition: opacity 160ms ease, padding 160ms ease, background 160ms ease;
+}
+body.screen-wall-mode .portal-nav-edge-tab:hover {
+  opacity: 1;
+  padding: 12px 6px;
+  background: rgba(37, 99, 235, 0.88);
+}
+body.screen-wall-mode .portal-shell.is-nav-open .portal-nav-edge-tab {
+  opacity: 0;
+  pointer-events: none;
+}
+body.screen-wall-mode .portal-stage {
+  width: 100% !important;
+  height: 100% !important;
+  background: #0B1220;
+}
+body.screen-wall-mode .bi-preview-stage.is-fixed {
+  background-color: #0B1220;
 }
 /* 业务场景专属彩色矢量图标微底托 */
 .ws-scene-ico-badge {

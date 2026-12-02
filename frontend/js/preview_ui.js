@@ -105,7 +105,7 @@ export class PreviewUI {
     await this.runDocument();
   }
 
-  /** 打开企业综合数据门户（聚合多个大屏/表单/文档，支持左侧导航菜单与顶部多标签页） */
+  /** 打开企业综合数据门户（聚合多个大屏/表单/文档，支持左侧导航菜单、大屏自动隐藏抽屉与四端实时同步） */
   async openPortal(portalId) {
     this.stopTimers();
     this.mode = "portal";
@@ -126,29 +126,86 @@ export class PreviewUI {
         return;
       }
       const isTabs = portal.layout === "tabs";
-      let activeIdx = 0;
+      this._portalState = { portal, items, isTabs, activeIdx: 0 };
       const paint = () => {
-        const cur = items[activeIdx] || items[0];
-        const src = `${window.location.origin}/?embed=1&embedType=${encodeURIComponent(cur.targetType)}&embedId=${cur.targetId}&hideToolbar=1${document.body.classList.contains("mobile-mode") ? "&mobile=1" : ""}`;
+        const st = this._portalState;
+        const cur = st.items[st.activeIdx] || st.items[0];
+        const dm = this._getCurrentDeviceMode();
+        const extraQs = dm === "mobile" ? "&mobile=1" : dm === "screen" ? "&wall=1" : "";
+        const src = `${window.location.origin}/?embed=1&embedType=${encodeURIComponent(cur.targetType)}&embedId=${cur.targetId}&hideToolbar=1${extraQs}`;
         box.innerHTML = `
-          <div class="portal-shell ${isTabs ? "is-tabs" : ""}">
-            <div class="portal-nav">
-              ${items.map((it, i) => `<button type="button" class="portal-nav-btn ${i === activeIdx ? "active" : ""}" data-pni="${i}">${it.title || `#${it.targetId}`}</button>`).join("")}
+          <div class="portal-shell ${st.isTabs ? "is-tabs" : ""}" id="portalShell">
+            <button type="button" class="portal-nav-edge-tab" id="portalNavEdgeTab" title="展开模板列表">☰ 模板</button>
+            <div class="portal-nav" id="portalNavDrawer">
+              ${st.items.map((it, i) => `<button type="button" class="portal-nav-btn ${i === st.activeIdx ? "active" : ""}" data-pni="${i}">${it.title || `#${it.targetId}`}</button>`).join("")}
             </div>
-            <div class="portal-stage"><iframe src="${src}" allowfullscreen></iframe></div>
+            <div class="portal-stage"><iframe id="portalStageFrame" src="${src}" allowfullscreen></iframe></div>
           </div>`;
+        const shell = document.getElementById("portalShell");
+        const edgeTab = document.getElementById("portalNavEdgeTab");
+        const navDrawer = document.getElementById("portalNavDrawer");
+        const iframe = document.getElementById("portalStageFrame");
+        let closeTimer = null;
+        const openDrawer = () => {
+          if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+          shell?.classList.add("is-nav-open");
+        };
+        const scheduleClose = () => {
+          if (closeTimer) clearTimeout(closeTimer);
+          closeTimer = setTimeout(() => shell?.classList.remove("is-nav-open"), 220);
+        };
+        edgeTab?.addEventListener("mouseenter", openDrawer);
+        edgeTab?.addEventListener("click", () => shell?.classList.toggle("is-nav-open"));
+        navDrawer?.addEventListener("mouseenter", openDrawer);
+        navDrawer?.addEventListener("mouseleave", scheduleClose);
+        iframe?.addEventListener("load", () => {
+          try {
+            iframe.contentWindow?.postMessage({ type: "report:setDeviceMode", payload: { mode: this._getCurrentDeviceMode() } }, "*");
+          } catch { /* ignore */ }
+        });
         box.querySelectorAll("[data-pni]").forEach((btn) => {
-          btn.addEventListener("click", () => { activeIdx = Number(btn.dataset.pni); paint(); });
+          btn.addEventListener("click", () => {
+            st.activeIdx = Number(btn.dataset.pni);
+            shell?.classList.remove("is-nav-open");
+            paint();
+          });
         });
       };
+      this._paintPortal = paint;
       paint();
     } catch (err) {
       showToast(err.message, "danger");
     }
   }
 
+  _getCurrentDeviceMode() {
+    if (document.body.classList.contains("screen-wall-mode")) return "screen";
+    if (document.body.classList.contains("mobile-mode")) return "mobile";
+    return document.body.dataset.deviceMode || "pc";
+  }
+
+  _syncDeviceSegButtons() {
+    const cur = this._getCurrentDeviceMode();
+    document.getElementById("previewDeviceSeg")?.querySelectorAll("[data-dev-mode]").forEach((b) => {
+      b.classList.toggle("btn-primary", b.dataset.devMode === cur);
+    });
+  }
+
+  _syncPortalDeviceMode() {
+    this._syncDeviceSegButtons();
+    const dm = this._getCurrentDeviceMode();
+    const shell = document.getElementById("portalShell");
+    if (dm !== "screen") shell?.classList.remove("is-nav-open");
+    const iframe = document.getElementById("portalStageFrame");
+    if (iframe?.contentWindow) {
+      try {
+        iframe.contentWindow.postMessage({ type: "report:setDeviceMode", payload: { mode: dm } }, "*");
+      } catch { /* ignore */ }
+    }
+  }
+
   _renderDeviceModeSwitcher() {
-    const cur = document.body.dataset.deviceMode || (document.body.classList.contains("mobile-mode") ? "mobile" : "pc");
+    const cur = this._getCurrentDeviceMode();
     const items = [
       ["pc", "PC"],
       ["mobile", "移动"],
@@ -161,13 +218,26 @@ export class PreviewUI {
   }
 
   _bindMobileToggle() {
+    if (!this._fullscreenChangeBound) {
+      this._fullscreenChangeBound = true;
+      document.addEventListener("fullscreenchange", () => {
+        if (!document.fullscreenElement && document.body.classList.contains("screen-wall-mode") && !document.body.classList.contains("embed-mode")) {
+          document.body.dataset.deviceMode = "pc";
+          document.body.classList.remove("screen-wall-mode");
+          this._syncDeviceSegButtons();
+          this.rerender();
+          setTimeout(() => window.dispatchEvent(new Event("resize")), 100);
+        }
+      });
+    }
     document.getElementById("previewDeviceSeg")?.querySelectorAll("[data-dev-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const mode = btn.dataset.devMode || "pc";
         document.body.dataset.deviceMode = mode;
         document.body.classList.toggle("mobile-mode", mode === "mobile");
-        document.body.classList.toggle("mobile-frame", mode === "mobile" && window.innerWidth >= 768);
+        document.body.classList.toggle("mobile-frame", mode === "mobile" && window.innerWidth >= 768 && !document.body.classList.contains("embed-mode"));
         document.body.classList.toggle("screen-wall-mode", mode === "screen");
+        this._syncDeviceSegButtons();
         if (mode === "screen") {
           document.documentElement.requestFullscreen?.().catch(() => {});
         } else if (document.fullscreenElement) {
@@ -188,7 +258,9 @@ export class PreviewUI {
       const next = document.body.classList.contains("mobile-mode") ? "pc" : "mobile";
       document.body.dataset.deviceMode = next;
       document.body.classList.toggle("mobile-mode", next === "mobile");
-      document.body.classList.toggle("mobile-frame", next === "mobile" && window.innerWidth >= 768);
+      document.body.classList.toggle("mobile-frame", next === "mobile" && window.innerWidth >= 768 && !document.body.classList.contains("embed-mode"));
+      document.body.classList.remove("screen-wall-mode");
+      this._syncDeviceSegButtons();
       this.rerender();
       setTimeout(() => window.dispatchEvent(new Event("resize")), 120);
     });
@@ -323,6 +395,7 @@ export class PreviewUI {
     if (this.mode === "report" && this.renderedReport) this.renderReportView();
     if (this.mode === "dashboard" && this.dashboard) this.renderDashboardView();
     if (this.mode === "document" && this.renderedDoc) this.renderDocumentView();
+    if (this.mode === "portal") this._syncPortalDeviceMode();
   }
 
   /** 弹出类 Excel 列筛选与升降序排序浮窗（支持搜索、全选/反选、升序/降序、清除此列） */
@@ -1572,10 +1645,12 @@ export class PreviewUI {
       else document.exitFullscreen?.();
     });
 
+    if (this._biStageRo) {
+      this._biStageRo.disconnect();
+      this._biStageRo = null;
+    }
     const box = document.getElementById("previewContainer");
     const c = cfg.canvas || { width: 1280, height: 740 };
-    const availW = Math.max(640, box.clientWidth - 28);
-    const scale = Math.min(1, availW / c.width);
     const wmText = this.shareWatermark || c.watermarkText || "";
     const wmHtml = wmText ? `<div class="bi-watermark-layer">${Array.from({ length: 12 }, () => `<span class="bi-watermark-item">${wmText.replace(/</g, "&lt;")}</span>`).join("")}</div>` : "";
     const bgCss = [
@@ -1586,11 +1661,28 @@ export class PreviewUI {
     const isResp = c.layoutMode === "responsive";
     const isGrid12 = c.layoutMode === "grid12";
     const isGrid24 = c.layoutMode === "grid24";
+    const isFixedCanvas = !isResp && !isGrid12 && !isGrid24;
     const isScifi = c.theme === "scifi";
     const palAttr = isScifi ? ` data-palette="${String(c.palette || "power").replace(/"/g, "")}"` : "";
     const modeCls = [isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : ""].filter(Boolean).join(" ");
-    box.innerHTML = `<div class="bi-canvas ${modeCls}" id="previewBiCanvas"${palAttr} data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isResp || isGrid12 || isGrid24 ? "" : `width:${c.width}px;height:${c.height}px;transform:scale(${scale});`}${bgCss};">${wmHtml}</div>`;
+    const stageBg = c.bgColor ? `background-color:${c.bgColor};` : "";
+    box.innerHTML = `<div class="bi-preview-stage ${isFixedCanvas ? "is-fixed" : ""}" id="previewBiStage" style="${stageBg}"><div class="bi-canvas-scaler" id="previewBiScaler"><div class="bi-canvas ${modeCls}" id="previewBiCanvas"${palAttr} data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isFixedCanvas ? `width:${c.width}px;height:${c.height}px;` : ""}${bgCss};">${wmHtml}</div></div></div>`;
+    const stage = document.getElementById("previewBiStage");
+    const scaler = document.getElementById("previewBiScaler");
     const canvas = document.getElementById("previewBiCanvas");
+    if (isFixedCanvas && stage && scaler && canvas) {
+      const applyScale = () => this._applyBiPreviewScale(stage, canvas, scaler, c);
+      applyScale();
+      requestAnimationFrame(applyScale);
+      if (typeof ResizeObserver === "function") {
+        let rafId = 0;
+        this._biStageRo = new ResizeObserver(() => {
+          if (rafId) cancelAnimationFrame(rafId);
+          rafId = requestAnimationFrame(applyScale);
+        });
+        this._biStageRo.observe(stage);
+      }
+    }
 
     const linkHandler = async (srcWidget, val) => {
       const dc = srcWidget.dataConfig || {};
@@ -1678,6 +1770,7 @@ export class PreviewUI {
       const isCtrl = String(w.type || "").startsWith("ctrl_");
       el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""} ${isDeco ? "is-deco" : ""} ${isCtrl ? "is-qctrl" : ""}`.trim();
       el.dataset.wid = w.id;
+      el.dataset.wtype = w.type || "";
       el.style.left = `${w.x}px`;
       el.style.top = `${w.y}px`;
       el.style.width = `${w.w}px`;
@@ -1745,10 +1838,43 @@ export class PreviewUI {
       return el;
     };
 
-    renderScreenWithContainers(canvas, activePage.widgets || [], createPreviewWidgetNode, {
+    const rawWidgets = activePage.widgets || [];
+    const orderedWidgets = document.body.classList.contains("mobile-mode")
+      ? [...rawWidgets].sort((a, b) => (Number(a.y || 0) - Number(b.y || 0)) || (Number(a.x || 0) - Number(b.x || 0)))
+      : rawWidgets;
+
+    renderScreenWithContainers(canvas, orderedWidgets, createPreviewWidgetNode, {
       runtime: screenRuntime,
       designMode: false,
     });
+    if (document.body.classList.contains("mobile-mode")) {
+      setTimeout(() => window.dispatchEvent(new Event("resize")), 140);
+    }
+  }
+
+  /** 根据容器尺寸动态等比缩放固定大屏画布（大屏墙/嵌入自动放大居中铺满，移动端交由流式卡片布局） */
+  _applyBiPreviewScale(stage, canvas, scaler, c) {
+    if (!stage || !canvas || !scaler) return;
+    if (document.body.classList.contains("mobile-mode")) {
+      scaler.style.width = "100%";
+      scaler.style.height = "auto";
+      canvas.style.transform = "";
+      canvas.style.transformOrigin = "";
+      return;
+    }
+    const cw = Math.max(320, Number(c.width || 1280));
+    const ch = Math.max(240, Number(c.height || 720));
+    const isWall = document.body.classList.contains("screen-wall-mode");
+    const isEmbed = document.body.classList.contains("embed-mode");
+    const pad = isWall || isEmbed ? 8 : 20;
+    const availW = Math.max(200, stage.clientWidth - pad);
+    const availH = Math.max(200, stage.clientHeight - pad);
+    const maxScale = isWall || isEmbed ? 2.5 : 1.6;
+    const scale = Math.max(0.2, Math.min(maxScale, availW / cw, availH / ch));
+    canvas.style.transformOrigin = "0 0";
+    canvas.style.transform = `scale(${scale})`;
+    scaler.style.width = `${Math.round(cw * scale)}px`;
+    scaler.style.height = `${Math.round(ch * scale)}px`;
   }
 
   _showWidgetDataModal(w) {
