@@ -2395,7 +2395,7 @@ export function measureImageUrl(url) {
   });
 }
 
-/** 按自然尺寸 + 裁剪比例 + 旋转角度 + 缩放倍率，精确计算组件目标宽高（等比限幅、零变形） */
+/** 按自然尺寸 + 裁剪比例 + 旋转角度 + 缩放倍率，精确计算组件目标宽高（先基准适配 bounds 再乘 scale，杜绝高清图缩小弹回） */
 export function computeEffectiveImageBox(natW, natH, style = {}, bounds = {}) {
   const nw = Math.max(1, Number(natW || style?.naturalWidth || 240));
   const nh = Math.max(1, Number(natH || style?.naturalHeight || 160));
@@ -2403,23 +2403,30 @@ export function computeEffectiveImageBox(natW, natH, style = {}, bounds = {}) {
   const cR = Math.max(0, Math.min(45, Number(style?.cropRight || 0)));
   const cB = Math.max(0, Math.min(45, Number(style?.cropBottom || 0)));
   const cL = Math.max(0, Math.min(45, Number(style?.cropLeft || 0)));
-  const scale = Math.max(0.2, Math.min(4, Number(style?.scale ?? 1) || 1));
+  const scale = Math.max(0.15, Math.min(4, Number(style?.scale ?? 1) || 1));
   const rotate = Number(style?.rotate || 0);
 
-  const visW = Math.max(0.1, (100 - cL - cR) / 100) * nw;
-  const visH = Math.max(0.1, (100 - cT - cB) / 100) * nh;
   const rad = (Math.abs(rotate % 180) * Math.PI) / 180;
-  const rotW = Math.abs(visW * Math.cos(rad)) + Math.abs(visH * Math.sin(rad));
-  const rotH = Math.abs(visW * Math.sin(rad)) + Math.abs(visH * Math.cos(rad));
-
-  let rawW = rotW * scale;
-  let rawH = rotH * scale;
   const minW = Number(bounds.minW ?? 40);
   const minH = Number(bounds.minH ?? 32);
   const maxW = Number(bounds.maxW ?? 720);
   const maxH = Number(bounds.maxH ?? 540);
-  if (rawW > maxW || rawH > maxH) {
-    const k = Math.min(maxW / rawW, maxH / rawH);
+  // 先基于未裁剪自然图在当前旋转角下的包围盒计算基准适配系数（scale=1 时刚好贴合 bounds；当 maxW===maxH 时 90° 旋转零缩水）
+  const rotNatW = Math.abs(nw * Math.cos(rad)) + Math.abs(nh * Math.sin(rad));
+  const rotNatH = Math.abs(nw * Math.sin(rad)) + Math.abs(nh * Math.cos(rad));
+  const baseK = Math.min(1, maxW / Math.max(1, rotNatW), maxH / Math.max(1, rotNatH));
+
+  const visW = Math.max(0.1, (100 - cL - cR) / 100) * nw;
+  const visH = Math.max(0.1, (100 - cT - cB) / 100) * nh;
+  const rotVisW = Math.abs(visW * Math.cos(rad)) + Math.abs(visH * Math.sin(rad));
+  const rotVisH = Math.abs(visW * Math.sin(rad)) + Math.abs(visH * Math.cos(rad));
+
+  let rawW = rotVisW * baseK * scale;
+  let rawH = rotVisH * baseK * scale;
+  const maxExpandW = Number(bounds.maxExpandW ?? Math.max(maxW * 2, 1600));
+  const maxExpandH = Number(bounds.maxExpandH ?? Math.max(maxH * 2, 1200));
+  if (rawW > maxExpandW || rawH > maxExpandH) {
+    const k = Math.min(maxExpandW / rawW, maxExpandH / rawH);
     rawW *= k;
     rawH *= k;
   }
@@ -2427,6 +2434,20 @@ export function computeEffectiveImageBox(natW, natH, style = {}, bounds = {}) {
     w: Math.max(minW, Math.round(rawW)),
     h: Math.max(minH, Math.round(rawH)),
   };
+}
+
+/** 由外部原生手柄调出的目标宽高反算等价的 w.style.scale，保持原生手柄缩放与原地裁剪/旋转严格同步 */
+export function deriveImageScaleFromBox(natW, natH, style = {}, targetW = 0, targetH = 0, bounds = {}) {
+  const nw = Math.max(1, Number(natW || style?.naturalWidth || 240));
+  const nh = Math.max(1, Number(natH || style?.naturalHeight || 160));
+  const tw = Number(targetW || 0);
+  const th = Number(targetH || 0);
+  if (tw <= 0 || th <= 0) return Math.max(0.15, Math.min(4, Number(style?.scale ?? 1) || 1));
+  const base = computeEffectiveImageBox(nw, nh, { ...(style || {}), scale: 1 }, bounds);
+  const rx = tw / Math.max(1, base.w);
+  const ry = th / Math.max(1, base.h);
+  const est = Math.sqrt(Math.max(0.01, rx * ry));
+  return Math.max(0.15, Math.min(4, Math.round(est * 1000) / 1000));
 }
 
 function renderImageWidget(container, widget) {
@@ -2517,7 +2538,7 @@ export function openImageTransformModal({ openModal, closeModal, url = "", style
     }
   }
   const state = {
-    scale: Math.max(0.2, Math.min(4, Number(style?.scale ?? 1) || 1)),
+    scale: Math.max(0.15, Math.min(4, Number(style?.scale ?? 1) || 1)),
     rotate: Number(style?.rotate || 0),
     flipX: Boolean(style?.flipX),
     flipY: Boolean(style?.flipY),
@@ -2650,7 +2671,7 @@ export function openImageTransformModal({ openModal, closeModal, url = "", style
   stage?.addEventListener("wheel", (ev) => {
     ev.preventDefault();
     const delta = ev.deltaY < 0 ? 0.1 : -0.1;
-    state.scale = Math.max(0.2, Math.min(4, Math.round((state.scale + delta) * 100) / 100));
+    state.scale = Math.max(0.15, Math.min(4, Math.round((state.scale + delta) * 100) / 100));
     syncView();
   }, { passive: false });
 
@@ -2791,7 +2812,7 @@ export function activateInlineImageEditor({
   if (!isBoxResize && !cleanUrl) return null;
 
   const state = {
-    scale: Math.max(0.2, Math.min(4, Number(style?.scale ?? 1) || 1)),
+    scale: Math.max(0.15, Math.min(4, Number(style?.scale ?? 1) || 1)),
     rotate: Number(style?.rotate || 0),
     flipX: Boolean(style?.flipX),
     flipY: Boolean(style?.flipY),
@@ -2908,16 +2929,26 @@ export function activateInlineImageEditor({
   };
   anchorToTarget();
 
+  let isCommitting = false;
   const commitImageAndReanchor = async () => {
-    const patch = {
-      ...state,
-      ...(natW > 0 && natH > 0 ? { naturalWidth: natW, naturalHeight: natH } : {}),
-      autoSized: true,
-    };
-    await onCommit?.(patch);
-    requestAnimationFrame(() => {
-      if (document.body.contains(gizmo)) anchorToTarget();
-    });
+    if (isCommitting) return;
+    isCommitting = true;
+    try {
+      const patch = {
+        ...state,
+        ...(natW > 0 && natH > 0 ? { naturalWidth: natW, naturalHeight: natH } : {}),
+        autoSized: true,
+      };
+      await onCommit?.(patch);
+      requestAnimationFrame(() => {
+        if (document.body.contains(gizmo)) anchorToTarget();
+        requestAnimationFrame(() => {
+          if (document.body.contains(gizmo)) anchorToTarget();
+        });
+      });
+    } finally {
+      isCommitting = false;
+    }
   };
 
   const commitBoxAndReanchor = async (w, h, reset = false) => {
@@ -2970,7 +3001,7 @@ export function activateInlineImageEditor({
     ev.preventDefault();
     ev.stopPropagation();
     const delta = ev.deltaY < 0 ? 0.1 : -0.1;
-    state.scale = Math.max(0.2, Math.min(4, Math.round((state.scale + delta) * 100) / 100));
+    state.scale = Math.max(0.15, Math.min(4, Math.round((state.scale + delta) * 100) / 100));
     setHud(`${Math.round(state.scale * 100)}%`);
     if (wheelTimer) clearTimeout(wheelTimer);
     wheelTimer = setTimeout(async () => {
@@ -3024,8 +3055,8 @@ export function activateInlineImageEditor({
           setHud(`${curLogicW} × ${curLogicH} px`);
           return;
         }
-        const ratio = Math.max(0.25, Math.min(4, (origW + dx + (origH + dy) * (origW / origH)) / (2 * origW)));
-        const nextScale = Math.max(0.2, Math.min(4, Math.round(origScale * ratio * 100) / 100));
+        const ratio = Math.max(0.2, Math.min(4, (origW + dx + (origH + dy) * (origW / origH)) / (2 * origW)));
+        const nextScale = Math.max(0.15, Math.min(4, Math.round(origScale * ratio * 100) / 100));
         state.scale = nextScale;
         const k = nextScale / origScale;
         const nw = Math.max(32, Math.round(origW * k));

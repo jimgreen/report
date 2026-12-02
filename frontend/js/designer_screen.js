@@ -21,6 +21,7 @@ import {
   dismissInlineImageEditor,
   measureImageUrl,
   computeEffectiveImageBox,
+  deriveImageScaleFromBox,
 } from "./charts.js";
 import { isGeoEngineWidget, getGeoGeomKind } from "./geo_engines.js";
 import { ScreenRuntime, renderScreenWithContainers, resolveContainerTabs } from "./screen_runtime.js";
@@ -103,10 +104,65 @@ export class ScreenDesigner {
     return this.widgets.find((w) => w.id === this.selectedId) || null;
   }
 
+  /** 归一化多页结构与顶层 widgets 引用，确保 pages[activePageIdx].widgets 与 config.widgets 始终指向同一数组 */
+  _normalizePagesAndWidgets() {
+    if (!this.dashboard || !this.dashboard.config) return;
+    const cfg = this.dashboard.config;
+    if (!Array.isArray(cfg.pages) || !cfg.pages.length) {
+      cfg.pages = [{ name: "主屏", widgets: Array.isArray(cfg.widgets) ? cfg.widgets : [] }];
+    }
+    if (!Number.isInteger(this.activePageIdx) || this.activePageIdx < 0 || this.activePageIdx >= cfg.pages.length) {
+      this.activePageIdx = 0;
+    }
+    const pg = cfg.pages[this.activePageIdx] || cfg.pages[0];
+    if (!Array.isArray(pg.widgets)) pg.widgets = [];
+    cfg.widgets = pg.widgets;
+  }
+
+  /** 按组件 ID 从当前真相模型 this.widgets 解析最新活对象，防止任意事件闭包误改旧对象引用 */
+  _resolveLiveWidget(wOrId) {
+    const wid = typeof wOrId === "string" ? wOrId : wOrId?.id;
+    if (!wid) return typeof wOrId === "object" ? wOrId : null;
+    return this.widgets.find((it) => it.id === wid) || (typeof wOrId === "object" ? wOrId : null);
+  }
+
+  /** 构造去重后的规范配置（去掉与 pages 重复的顶层 widgets 副本，用于草稿存档与脏检查，含图体积立减 50%） */
+  getDraftConfig() {
+    if (!this.dashboard || !this.dashboard.config) return null;
+    this._normalizePagesAndWidgets();
+    const { widgets: _dupWidgets, ...rest } = this.dashboard.config;
+    return rest;
+  }
+
+  /** 构造轻量化数据拉取配置（剥离图片 data:image/ Base64，避免每次数据集查询携带数 MB 图片载荷） */
+  _buildLightConfigForDataFetch() {
+    if (!this.dashboard || !this.dashboard.config) return null;
+    const stripList = (arr) =>
+      Array.isArray(arr)
+        ? arr.map((w) => {
+            if (!w || w.type !== "image") return w;
+            const dcUrl = String(w.dataConfig?.url || "");
+            const stUrl = String(w.style?.url || "");
+            if (!dcUrl.startsWith("data:image/") && !stUrl.startsWith("data:image/")) return w;
+            return {
+              ...w,
+              dataConfig: dcUrl.startsWith("data:image/") ? { ...(w.dataConfig || {}), url: "" } : w.dataConfig,
+              style: stUrl.startsWith("data:image/") ? { ...(w.style || {}), url: "" } : w.style,
+            };
+          })
+        : arr;
+    const cfg = this.dashboard.config;
+    return {
+      ...cfg,
+      widgets: stripList(cfg.widgets),
+      ...(Array.isArray(cfg.pages) ? { pages: cfg.pages.map((p) => ({ ...p, widgets: stripList(p.widgets) })) } : {}),
+    };
+  }
+
   snapshot(label = "编辑大屏") {
     if (!this.dashboard || !this.dashboard.config) return;
     this.undoStack.push({
-      state: JSON.stringify(this.dashboard.config),
+      state: JSON.stringify(this.getDraftConfig()),
       label: String(label || "编辑大屏"),
       ts: new Date().toLocaleTimeString().slice(0, 8),
     });
@@ -119,8 +175,9 @@ export class ScreenDesigner {
     const item = this.undoStack.pop();
     const rawState = typeof item === "string" ? item : item.state;
     const lbl = typeof item === "string" ? "撤销" : item.label;
-    this.redoStack.push({ state: JSON.stringify(this.dashboard.config), label: lbl, ts: new Date().toLocaleTimeString().slice(0, 8) });
+    this.redoStack.push({ state: JSON.stringify(this.getDraftConfig()), label: lbl, ts: new Date().toLocaleTimeString().slice(0, 8) });
     this.dashboard.config = JSON.parse(rawState);
+    this._normalizePagesAndWidgets();
     this.renderAll();
   }
 
@@ -129,8 +186,9 @@ export class ScreenDesigner {
     const item = this.redoStack.pop();
     const rawState = typeof item === "string" ? item : item.state;
     const lbl = typeof item === "string" ? "重做" : item.label;
-    this.undoStack.push({ state: JSON.stringify(this.dashboard.config), label: lbl, ts: new Date().toLocaleTimeString().slice(0, 8) });
+    this.undoStack.push({ state: JSON.stringify(this.getDraftConfig()), label: lbl, ts: new Date().toLocaleTimeString().slice(0, 8) });
     this.dashboard.config = JSON.parse(rawState);
+    this._normalizePagesAndWidgets();
     this.renderAll();
   }
 
@@ -497,7 +555,7 @@ export class ScreenDesigner {
       }
     });
     window.addEventListener("resize", () => {
-      if (this.zoomMode === "fit" && this.dashboard) this.applyCanvasScale();
+      if (this.zoomMode === "fit" && this.dashboard) this.applyCanvasScale({ recalcFit: true });
     });
 
     // 画布鼠标滚轮以光标为中心缩放 + 原生滚动条驱动标尺/小地图同步 + 空白处套索框选
@@ -1257,6 +1315,8 @@ export class ScreenDesigner {
       if (!this.dashboard.config) this.dashboard.config = { canvas: { width: 1280, height: 740, gridSize: 10, refreshSec: 0, carouselSec: 0 }, widgets: [] };
       if (!this.dashboard.config.canvas) this.dashboard.config.canvas = { width: 1280, height: 740, gridSize: 10, refreshSec: 0, carouselSec: 0 };
       this.activePageIdx = 0;
+      this._fitZoomInitialized = false;
+      this._normalizePagesAndWidgets();
       this.multiSelected.clear();
       this.selectedId = (this.widgets[0] && this.widgets[0].id) || null;
       this.linkParams = {};
@@ -1268,7 +1328,7 @@ export class ScreenDesigner {
       this.renderSceneTemplateTree();
       const nameEl = document.getElementById("biNameInput");
       if (nameEl) nameEl.value = this.dashboard.name;
-      await this.refreshData();
+      await this.refreshData({ full: true });
       this._captureSavedSnapshot();
       window.dispatchEvent(new CustomEvent("report:context-change"));
     } catch (err) {
@@ -1291,13 +1351,13 @@ export class ScreenDesigner {
 
   _captureSavedSnapshot() {
     if (!this.dashboard) { this._savedSnapshot = ""; return; }
-    this._savedSnapshot = JSON.stringify({ name: this.dashboard.name || "", config: this.dashboard.config || {} });
+    this._savedSnapshot = JSON.stringify({ name: this.dashboard.name || "", config: this.getDraftConfig() || {} });
   }
 
   hasUnsavedChanges() {
     if (!this.dashboard) return false;
     const curName = document.getElementById("biNameInput")?.value ?? this.dashboard.name ?? "";
-    const curSnap = JSON.stringify({ name: curName, config: this.dashboard.config || {} });
+    const curSnap = JSON.stringify({ name: curName, config: this.getDraftConfig() || {} });
     return Boolean(this._savedSnapshot) && curSnap !== this._savedSnapshot;
   }
 
@@ -1307,14 +1367,20 @@ export class ScreenDesigner {
     showToast("已从数据库刷新大屏模板", "ok");
   }
 
-  async refreshData() {
+  async refreshData(opts = {}) {
     if (!this.dashboard) return;
     const seq = (this._refreshSeq = (this._refreshSeq || 0) + 1);
     try {
-      const res = await api.fetchDashboardData(this.dashboard.id, this.linkParams, this.dashboard.config);
+      const lightCfg = this._buildLightConfigForDataFetch();
+      const res = await api.fetchDashboardData(this.dashboard.id, this.linkParams, lightCfg);
       if (seq !== this._refreshSeq) return;
       this.datasetsMap = res.datasets || {};
-      this.renderAll();
+      if (this._isDraggingWidget) {
+        this._pendingRenderAfterDrag = true;
+        return;
+      }
+      if (opts.full) this.renderAll();
+      else this.renderCanvas();
     } catch (err) {
       if (seq === this._refreshSeq) showToast(err.message, "danger");
     }
@@ -1434,12 +1500,15 @@ export class ScreenDesigner {
     }
   }
 
-  renderAll() {
+  renderAll(opts = {}) {
     if (this._isDraggingWidget) {
       this._pendingRenderAfterDrag = true;
       return;
     }
-    this.renderPalette();
+    const palGrid = document.getElementById("biPaletteGrid");
+    if (opts.forcePalette || !palGrid || !palGrid.children.length) {
+      this.renderPalette();
+    }
     this.renderDatasetTree();
     this.renderSnippets();
     this.renderCanvas();
@@ -1783,9 +1852,10 @@ export class ScreenDesigner {
         const target = this.undoStack[targetIdx];
         if (!target) return;
         const rawState = typeof target === "string" ? target : target.state;
-        this.redoStack.push({ state: JSON.stringify(this.dashboard.config), label: "当前态", ts: new Date().toLocaleTimeString().slice(0, 8) });
+        this.redoStack.push({ state: JSON.stringify(this.getDraftConfig()), label: "当前态", ts: new Date().toLocaleTimeString().slice(0, 8) });
         this.undoStack = this.undoStack.slice(0, targetIdx);
         this.dashboard.config = JSON.parse(rawState);
+        this._normalizePagesAndWidgets();
         mask.remove();
         this.renderAll();
         showToast("已回溯到选定历史节点", "ok");
@@ -2963,6 +3033,9 @@ export class ScreenDesigner {
         el.addEventListener("contextmenu", (e) => {
           e.preventDefault();
           e.stopPropagation();
+          const liveW = this._resolveLiveWidget(w);
+          if (!liveW) return;
+          w = liveW;
           if (this.multiSelected.size >= 2 && this.multiSelected.has(w.id)) {
             this.selectedId = w.id;
           } else if (w.groupId && this._groupDrillId !== w.id) {
@@ -3039,6 +3112,9 @@ export class ScreenDesigner {
         // 先完成选区切换，再启动自由拖拽（彻底消除两个 mousedown 监听的顺序竞争）
         el.addEventListener("mousedown", (e) => {
           e.stopPropagation();
+          const liveW = this._resolveLiveWidget(w);
+          if (!liveW) return;
+          w = liveW;
           if (this.styleBrush) {
             e.preventDefault();
             this.snapshot();
@@ -3170,6 +3246,9 @@ export class ScreenDesigner {
 
         el.addEventListener("dblclick", (e) => {
           e.stopPropagation();
+          const liveW = this._resolveLiveWidget(w);
+          if (!liveW) return;
+          w = liveW;
           if (w.groupId && this._groupDrillId !== w.id) {
             this._groupDrillId = w.id;
             this.multiSelected.clear();
@@ -3477,22 +3556,35 @@ export class ScreenDesigner {
     this._deleteWidgetsByIds([wid], false);
   }
 
+  _safeBlurInspectorInput(w) {
+    const actEl = document.activeElement;
+    if (!actEl || !["INPUT", "TEXTAREA", "SELECT"].includes(actEl.tagName)) return;
+    const geomMap = { biWX: w?.x, biWY: w?.y, biWW: w?.w, biWH: w?.h };
+    if (Object.prototype.hasOwnProperty.call(geomMap, actEl.id)) {
+      if (String(actEl.value) === String(geomMap[actEl.id])) {
+        actEl.dataset.skipChange = "1";
+      }
+    }
+    try { actEl.blur(); } catch { /* ignore */ }
+  }
+
   _bindDrag(handle, el, w) {
     handle.addEventListener("mousedown", (e) => {
+      const liveW = this._resolveLiveWidget(w);
+      if (!liveW) return;
+      w = liveW;
       if (e.button !== 0 || w.locked || e.shiftKey) return;
       if (e.target.closest(".bi-handle, .bi-wire-port, .qct-tab-btn, .qct-tab-add, .qct-tab-del, .qct-split-handle")) return;
       const lMode = (this.dashboard?.config?.canvas || {}).layoutMode || "fixed";
       if (["responsive", "grid12", "grid24"].includes(lMode)) return;
-      // 阻止浏览器原生文本选区/HTML5 拖拽劫持，并先失焦属性栏输入框防止旧值 change 回写覆盖新坐标
+      // 阻止浏览器原生文本选区/HTML5 拖拽劫持，并先安全失焦属性栏输入框防止旧值 change 回写覆盖新坐标
       e.preventDefault();
       e.stopPropagation();
-      const actEl = document.activeElement;
-      if (actEl && ["INPUT", "TEXTAREA", "SELECT"].includes(actEl.tagName)) {
-        try { actEl.blur(); } catch { /* ignore */ }
-      }
+      this._safeBlurInspectorInput(w);
       if (typeof this._activeDragCleanup === "function") {
         this._activeDragCleanup();
       }
+      this._isDraggingWidget = true;
       const sx = e.clientX, sy = e.clientY;
       const ox = Number(w.x || 0), oy = Number(w.y || 0);
       const parentCont = w.parentId ? this.widgets.find((x) => x.id === w.parentId) : null;
@@ -3503,6 +3595,7 @@ export class ScreenDesigner {
       let lastHit = null;
       let lastPlacement = null;
       const canvas = document.getElementById("biCanvas");
+      const getLiveEl = () => (el.isConnected ? el : canvas?.querySelector(`.bi-widget[data-wid="${w.id}"]`) || el);
       const cleanupListeners = () => {
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
@@ -3515,10 +3608,10 @@ export class ScreenDesigner {
       };
       const onMove = (ev) => {
         if (finished) return;
+        const curEl = getLiveEl();
         if (!started) {
           if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 3) return;
           started = true;
-          this._isDraggingWidget = true;
           document.body.classList.add("is-bi-dragging");
           this._pendingNarrowToId = null;
           this.snapshot(this.multiSelected.size >= 2 ? "整体移动多选组件" : `移动「${w.title || w.type}」`);
@@ -3538,8 +3631,10 @@ export class ScreenDesigner {
           const dy = snapped.y - oy;
           w.x = snapped.x;
           w.y = snapped.y;
-          el.style.left = `${w.x}px`;
-          el.style.top = `${w.y}px`;
+          if (curEl) {
+            curEl.style.left = `${w.x}px`;
+            curEl.style.top = `${w.y}px`;
+          }
           groupItems.forEach((g) => {
             g.item.x = Math.max(0, Math.round(g.ox + dx));
             g.item.y = Math.max(0, Math.round(g.oy + dy));
@@ -3570,6 +3665,7 @@ export class ScreenDesigner {
         if (finished) return;
         finished = true;
         cleanupListeners();
+        const curEl = getLiveEl();
         if (!started && this._pendingNarrowToId === w.id && !w.groupId) {
           this._pendingNarrowToId = null;
           this.multiSelected.clear();
@@ -3589,9 +3685,9 @@ export class ScreenDesigner {
         this._pendingNarrowToId = null;
         if (started) {
           const hasPoint = ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY);
-          if (!groupItems.length && canvas && hasPoint && el.isConnected) {
+          if (!groupItems.length && canvas && hasPoint && curEl?.isConnected) {
             const hit = this._findContainerAtPoint(ev.clientX, ev.clientY, w.id) || lastHit;
-            const curElRect = el.getBoundingClientRect();
+            const curElRect = curEl.getBoundingClientRect();
             if (hit && hit.containerWidget.type === "ctrl_layout_box") {
               const pl = this._calcContainerDropPlacement(hit, ev.clientX, ev.clientY, w, null) || lastPlacement;
               const insIdx = pl?.mode === "layout" && Number.isFinite(pl.insertIndex) ? pl.insertIndex : 999999;
@@ -3656,10 +3752,14 @@ export class ScreenDesigner {
           if (this.wireViewMode && canvas) this._renderWireOverlay(canvas);
           if (this._pendingRenderAfterDrag) {
             this._pendingRenderAfterDrag = false;
-            this.renderAll();
+            this.renderCanvas();
+            this.renderInspector();
           } else {
             this.renderInspector();
           }
+        } else if (this._pendingRenderAfterDrag) {
+          this._pendingRenderAfterDrag = false;
+          this.renderCanvas();
         }
       };
       this._activeDragCleanup = cleanupListeners;
@@ -3671,22 +3771,26 @@ export class ScreenDesigner {
 
   _bindResize(handle, el, w, dir) {
     handle.addEventListener("mousedown", (e) => {
+      const liveW = this._resolveLiveWidget(w);
+      if (!liveW) return;
+      w = liveW;
       if (e.button !== 0 || w.locked) return;
-      // 阻止浏览器原生选区/图片拖拽劫持，并先失焦属性栏输入框防止旧值 change 回写覆盖新尺寸
+      // 阻止浏览器原生选区/图片拖拽劫持，并先安全失焦属性栏输入框防止旧值 change 回写覆盖新尺寸
       e.preventDefault();
       e.stopPropagation();
-      const actEl = document.activeElement;
-      if (actEl && ["INPUT", "TEXTAREA", "SELECT"].includes(actEl.tagName)) {
-        try { actEl.blur(); } catch { /* ignore */ }
-      }
+      this._safeBlurInspectorInput(w);
       if (typeof this._activeDragCleanup === "function") {
         this._activeDragCleanup();
       }
+      this._isDraggingWidget = true;
+      const canvas = document.getElementById("biCanvas");
+      const getLiveEl = () => (el.isConnected ? el : canvas?.querySelector(`.bi-widget[data-wid="${w.id}"]`) || el);
+      const initEl = getLiveEl();
       if (this.selectedId !== w.id) {
         this.multiSelected.clear();
         this.selectedId = w.id;
         document.querySelectorAll("#biCanvas .bi-widget").forEach((n) => n.classList.remove("selected", "multi-selected"));
-        el.classList.add("selected");
+        initEl?.classList.add("selected");
         this.renderLayers();
       }
       const sx = e.clientX, sy = e.clientY;
@@ -3697,9 +3801,11 @@ export class ScreenDesigner {
       let lastChildRedrawTs = 0;
       const redrawLayoutKids = () => {
         if (!isLayoutBox) return;
+        const curEl = getLiveEl();
+        if (!curEl) return;
         const effDsMap = this._getEffectiveDatasetsMap();
         this.widgets.filter((cw) => cw.parentId === w.id && !CONTAINER_WIDGET_TYPES.has(cw.type)).forEach((cw) => {
-          const cBody = el.querySelector(`.bi-widget[data-wid="${cw.id}"] > .bi-widget-body`);
+          const cBody = curEl.querySelector(`.bi-widget[data-wid="${cw.id}"] > .bi-widget-body`);
           if (cBody) {
             renderBiWidget(cBody, cw, effDsMap, { linkParams: this.linkParams, interactive: false });
           }
@@ -3716,10 +3822,10 @@ export class ScreenDesigner {
       };
       const onMove = (ev) => {
         if (finished) return;
+        const curEl = getLiveEl();
         if (!started) {
           if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 2) return;
           started = true;
-          this._isDraggingWidget = true;
           document.body.classList.add("is-bi-dragging");
           this.snapshot(`调整「${w.title || w.type}」尺寸`);
         }
@@ -3736,10 +3842,12 @@ export class ScreenDesigner {
         w.y = res.y;
         w.w = res.w;
         w.h = res.h;
-        el.style.left = `${w.x}px`;
-        el.style.top = `${w.y}px`;
-        el.style.width = `${w.w}px`;
-        el.style.height = `${w.h}px`;
+        if (curEl) {
+          curEl.style.left = `${w.x}px`;
+          curEl.style.top = `${w.y}px`;
+          curEl.style.width = `${w.w}px`;
+          curEl.style.height = `${w.h}px`;
+        }
         if (isLayoutBox) {
           const now = performance.now();
           if (now - lastChildRedrawTs > 90) {
@@ -3752,7 +3860,17 @@ export class ScreenDesigner {
         if (finished) return;
         finished = true;
         cleanupListeners();
-        if (!started) return;
+        if (!started) {
+          if (this._pendingRenderAfterDrag) {
+            this._pendingRenderAfterDrag = false;
+            this.renderCanvas();
+          }
+          return;
+        }
+        // 图片组件用原生 8 方向手柄缩放后，同步反算 w.style.scale，避免后续打开裁剪/旋转时弹回旧尺寸
+        if (w.type === "image" && w.style?.naturalWidth && w.style?.naturalHeight) {
+          w.style.scale = deriveImageScaleFromBox(w.style.naturalWidth, w.style.naturalHeight, w.style, w.w, w.h, { minW: 48, minH: 36, maxW: 960, maxH: 960 });
+        }
         const xInp = document.getElementById("biWX");
         const yInp = document.getElementById("biWY");
         const wInp = document.getElementById("biWW");
@@ -3763,13 +3881,9 @@ export class ScreenDesigner {
           if (wInp) wInp.value = String(w.w);
           if (hInp) hInp.value = String(w.h);
         }
-        if (this._pendingRenderAfterDrag) {
-          this._pendingRenderAfterDrag = false;
-          this.renderAll();
-        } else {
-          this.renderCanvas();
-          this.renderInspector();
-        }
+        this._pendingRenderAfterDrag = false;
+        this.renderCanvas();
+        this.renderInspector();
       };
       this._activeDragCleanup = cleanupListeners;
       window.addEventListener("mousemove", onMove);
@@ -3973,7 +4087,7 @@ export class ScreenDesigner {
     if (!this.dashboard) { box.innerHTML = ""; return; }
 
     const canvasCfg = (this.dashboard.config.canvas = this.dashboard.config.canvas || { width: 1280, height: 740, refreshSec: 0 });
-    const w = this.selectedWidget;
+    let w = this.selectedWidget;
     if (!w) {
       box.innerHTML = `
         <div class="prop-section">
@@ -4024,8 +4138,8 @@ export class ScreenDesigner {
     }
 
     const datasets = this.ctx.getDatasets();
-    const dc = (w.dataConfig = w.dataConfig || {});
-    const st = (w.style = w.style || {});
+    let dc = (w.dataConfig = w.dataConfig || {});
+    let st = (w.style = w.style || {});
     const curDs = datasets.find((d) => d.code === dc.datasetCode);
     const fields = (curDs && curDs.fields) || [];
     const fieldOptions = (selected, allowEmpty = false) =>
@@ -4216,7 +4330,19 @@ export class ScreenDesigner {
       </div>` : ""}
     `;
 
-    const bindVal = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("change", () => fn(el.value)); };
+    const bindVal = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", () => {
+        if (el.dataset.skipChange === "1") { delete el.dataset.skipChange; return; }
+        const liveW = this._resolveLiveWidget(w);
+        if (liveW) {
+          w = liveW;
+          dc = (w.dataConfig = w.dataConfig || {});
+          st = (w.style = w.style || {});
+        }
+        fn(el.value);
+      });
+    };
     document.getElementById("btnBiOpenFullModal")?.addEventListener("click", () => this._openWidgetDataModal(w, "props"));
     document.getElementById("btnBiOpenDataModal")?.addEventListener("click", () => this._openWidgetDataModal(w, "data"));
     bindVal("biWShowHdr", (v) => {
@@ -4322,11 +4448,25 @@ export class ScreenDesigner {
         showToast(err.message || "同步失败", "danger");
       }
     });
-    bindVal("biWTitle", (v) => { w.title = v; this.renderCanvas(); this.renderLayers(); });
-    bindVal("biWX", (v) => { w.x = Math.max(0, Number(v) || 0); this.renderCanvas(); });
-    bindVal("biWY", (v) => { w.y = Math.max(0, Number(v) || 0); this.renderCanvas(); });
-    bindVal("biWW", (v) => { w.w = Math.max(100, Number(v) || 200); this.renderCanvas(); });
-    bindVal("biWH", (v) => { w.h = Math.max(38, Number(v) || 120); this.renderCanvas(); });
+    bindVal("biWTitle", (v) => { this.snapshot("修改组件标题"); w.title = v; this.renderCanvas(); this.renderLayers(); });
+    bindVal("biWX", (v) => { this.snapshot("调整坐标尺寸"); w.x = Math.max(0, Number(v) || 0); this.renderCanvas(); });
+    bindVal("biWY", (v) => { this.snapshot("调整坐标尺寸"); w.y = Math.max(0, Number(v) || 0); this.renderCanvas(); });
+    bindVal("biWW", (v) => {
+      this.snapshot("调整坐标尺寸");
+      w.w = Math.max(w.type === "image" ? 48 : 80, Number(v) || 200);
+      if (w.type === "image" && w.style?.naturalWidth && w.style?.naturalHeight) {
+        w.style.scale = deriveImageScaleFromBox(w.style.naturalWidth, w.style.naturalHeight, w.style, w.w, w.h, { minW: 48, minH: 36, maxW: 960, maxH: 960 });
+      }
+      this.renderCanvas();
+    });
+    bindVal("biWH", (v) => {
+      this.snapshot("调整坐标尺寸");
+      w.h = Math.max(30, Number(v) || 120);
+      if (w.type === "image" && w.style?.naturalWidth && w.style?.naturalHeight) {
+        w.style.scale = deriveImageScaleFromBox(w.style.naturalWidth, w.style.naturalHeight, w.style, w.w, w.h, { minW: 48, minH: 36, maxW: 960, maxH: 960 });
+      }
+      this.renderCanvas();
+    });
     bindVal("biWFrame", (v) => { st.frame = v; this.renderCanvas(); });
     bindVal("biWText", (v) => { dc.text = v; w.title = v; this.renderCanvas(); this.renderLayers(); });
     bindVal("biWFontSize", (v) => { st.fontSize = Number(v) || 18; this.renderCanvas(); });
@@ -5039,7 +5179,8 @@ export class ScreenDesigner {
   }
 
   /** 启动大屏图片组件画布原地鼠标裁剪 / 缩放 / 旋转直操层（零弹窗） */
-  _startBiImageInlineEdit(w) {
+  async _startBiImageInlineEdit(w) {
+    w = this._resolveLiveWidget(w);
     if (!w || w.type !== "image") return;
     w.dataConfig = w.dataConfig || {};
     w.style = w.style || {};
@@ -5047,6 +5188,20 @@ export class ScreenDesigner {
     if (!url) {
       showToast("请先加载图片资源", "info");
       return;
+    }
+    if (!w.style.naturalWidth || !w.style.naturalHeight) {
+      const m = await measureImageUrl(url);
+      if (m) {
+        w.style.naturalWidth = m.naturalWidth;
+        w.style.naturalHeight = m.naturalHeight;
+      }
+    }
+    // 启动原地直操前，将当前 .bi-handle 调出的实际 w.w/w.h 同步反算回 w.style.scale，彻底消除旋转/裁剪时弹回旧尺寸
+    if (w.style.naturalWidth && w.style.naturalHeight && w.w > 0 && w.h > 0) {
+      const curBox = computeEffectiveImageBox(w.style.naturalWidth, w.style.naturalHeight, w.style, { minW: 48, minH: 36, maxW: 960, maxH: 960 });
+      if (Math.abs(curBox.w - w.w) > 4 || Math.abs(curBox.h - w.h) > 4) {
+        w.style.scale = deriveImageScaleFromBox(w.style.naturalWidth, w.style.naturalHeight, w.style, w.w, w.h, { minW: 48, minH: 36, maxW: 960, maxH: 960 });
+      }
     }
     const getTargetEl = () =>
       document.querySelector(`#biCanvas .bi-widget[data-wid="${CSS.escape(w.id)}"] .bi-widget-body`) ||
@@ -5058,9 +5213,11 @@ export class ScreenDesigner {
       style: w.style,
       zoom: this.zoom || 1,
       onCommit: async (patch) => {
+        const liveW = this._resolveLiveWidget(w);
+        if (!liveW) return;
         this.snapshot("图片裁剪缩放旋转");
-        Object.assign(w.style, patch);
-        await this._applyScreenImageBoxSize(w);
+        Object.assign(liveW.style, patch);
+        await this._applyScreenImageBoxSize(liveW);
         this.renderCanvas();
         this.renderInspector();
       },
@@ -5984,7 +6141,9 @@ export class ScreenDesigner {
         description: this.dashboard.description || "",
         config: this.dashboard.config,
       });
-      this.dashboard = updated;
+      const curCfg = this.dashboard.config;
+      this.dashboard = { ...updated, config: curCfg };
+      this._normalizePagesAndWidgets();
       this._captureSavedSnapshot();
       showToast(t("msg.saved"), "ok");
       await this.ctx.onSaved();

@@ -419,16 +419,48 @@ function draftStorageKey(kind, id) {
 function clearLocalDraft(kind, id) {
   if (!kind || !id) return;
   try { localStorage.removeItem(draftStorageKey(kind, id)); } catch { /* ignore */ }
+  _draftPrompted.delete(`${kind}:${id}`);
   document.querySelector(`.draft-recovery-bar[data-draft-key="${kind}:${id}"]`)?.remove();
+}
+
+function dismissDraftRecoveryBanners(keepTag = "") {
+  document.querySelectorAll(".draft-recovery-bar").forEach((bar) => {
+    if (!keepTag || bar.dataset.draftKey !== keepTag) bar.remove();
+  });
 }
 
 function saveLocalDraft(kind, id, name, cfg) {
   if (!kind || !id || !cfg) return;
+  const key = draftStorageKey(kind, id);
+  let raw = "";
   try {
-    const raw = JSON.stringify({ kind, id, name: name || "", ts: Date.now(), config: cfg });
-    if (raw.length > 1_800_000) return;
-    localStorage.setItem(draftStorageKey(kind, id), raw);
-  } catch { /* ignore QuotaExceededError */ }
+    raw = JSON.stringify({ kind, id, name: name || "", ts: Date.now(), config: cfg });
+  } catch { return; }
+  if (raw.length > 3_800_000) return;
+  try {
+    localStorage.setItem(key, raw);
+    return;
+  } catch {
+    // QuotaExceededError：按 ts 从旧到新 LRU 淘汰其他模板草稿并重试写入，避免静默丢档
+    try {
+      const others = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith("report_draft_") || k === key) continue;
+        let ts = 0;
+        try { ts = Number(JSON.parse(localStorage.getItem(k) || "{}").ts || 0); } catch { ts = 0; }
+        others.push({ k, ts });
+      }
+      others.sort((a, b) => a.ts - b.ts);
+      for (const item of others) {
+        localStorage.removeItem(item.k);
+        try {
+          localStorage.setItem(key, raw);
+          return;
+        } catch { /* 继续清理更旧草稿 */ }
+      }
+    } catch { /* ignore */ }
+  }
 }
 
 function maybeShowDraftRecoveryBanner(kind, id, containerEl, curConfig, onRestore) {
@@ -2734,6 +2766,7 @@ async function switchView(viewName) {
   if (viewName !== "screenDesigner") screenDesigner?.disposeTestRuntime?.();
   if (viewName !== "sheetDesigner") sheetDesigner?._closePythonFormulaWin?.();
   if (viewName !== "docDesigner") docDesigner?._closeFloatingOverlays?.();
+  dismissDraftRecoveryBanners();
   document.getElementById("wlibFloatTip")?.classList.remove("show");
   state.activeView = viewName;
   document.querySelectorAll("#mainNav .nav").forEach((b) => {
@@ -2900,7 +2933,7 @@ function initScadaShellControls() {
       localStorage.setItem(H_KEY, hidden ? "1" : "0");
 
       if (state.activeView === "screenDesigner" && screenDesigner.dashboard && screenDesigner.zoomMode === "fit") {
-        requestAnimationFrame(() => screenDesigner.applyCanvasScale());
+        requestAnimationFrame(() => screenDesigner.applyCanvasScale({ recalcFit: true }));
       }
     };
     applyState();
@@ -3299,7 +3332,7 @@ function initDesignerPanelsAndViewport() {
 function rerenderActiveForLang() {
   renderWorkspaceTable();
   if (state.activeView === "sheetDesigner" && sheetDesigner.report) sheetDesigner.renderAll();
-  if (state.activeView === "screenDesigner" && screenDesigner.dashboard) screenDesigner.renderAll();
+  if (state.activeView === "screenDesigner" && screenDesigner.dashboard) screenDesigner.renderAll({ forcePalette: true });
   if (state.activeView === "docDesigner" && docDesigner.config) docDesigner.renderAll();
   if (state.activeView === "dataCenter") dataCenterUI.render();
   if (state.activeView === "ops") opsUI.render();
@@ -3901,9 +3934,10 @@ async function bootstrap() {
   bindDirtySwitchGuard("biSelector", () => screenDesigner, () => screenDesigner.dashboard?.id, () => screenDesigner.dashboard?.name, (id) => screenDesigner.loadDashboard(id));
   bindDirtySwitchGuard("docSelector", () => docDesigner, () => docDesigner.currentDoc?.id, () => docDesigner.currentDoc?.name, (id) => docDesigner.loadDocument(id));
 
-  // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步 + 3 秒自动防崩草稿缓存与恢复横幅
+  // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步 + 防抖即时草稿落盘与过时横幅自动清理
   let _lastDraftSaveTs = 0;
-  const refreshDirtyDots = () => {
+  const flushDirtyDraftsNow = (force = false) => {
+    if (!force && screenDesigner?._isDraggingWidget) return;
     const rDirty = Boolean(sheetDesigner.report && sheetDesigner.hasUnsavedChanges?.());
     const bDirty = Boolean(screenDesigner.dashboard && screenDesigner.hasUnsavedChanges?.());
     const dDirty = Boolean(docDesigner.currentDoc && docDesigner.hasUnsavedChanges?.(true));
@@ -3911,46 +3945,78 @@ async function bootstrap() {
     document.getElementById("btnBiSave")?.classList.toggle("is-dirty", bDirty);
     document.getElementById("btnDocSave")?.classList.toggle("is-dirty", dDirty);
 
+    // 用户一旦开始新编辑，立刻移除对应模板的过时旧草稿横幅，防止误点旧草稿覆盖当前编辑
+    if (rDirty && sheetDesigner.report?.id) {
+      document.querySelector(`.draft-recovery-bar[data-draft-key="report:${sheetDesigner.report.id}"]`)?.remove();
+    }
+    if (bDirty && screenDesigner.dashboard?.id) {
+      document.querySelector(`.draft-recovery-bar[data-draft-key="dashboard:${screenDesigner.dashboard.id}"]`)?.remove();
+    }
+    if (dDirty && docDesigner.currentDoc?.id) {
+      document.querySelector(`.draft-recovery-bar[data-draft-key="document:${docDesigner.currentDoc.id}"]`)?.remove();
+    }
+
     const now = Date.now();
-    if (now - _lastDraftSaveTs >= 3000) {
+    if (force || now - _lastDraftSaveTs >= 1000) {
       _lastDraftSaveTs = now;
       if (rDirty && sheetDesigner.report?.id) {
         saveLocalDraft("report", sheetDesigner.report.id, sheetDesigner.report.name, sheetDesigner.report.config);
       }
       if (bDirty && screenDesigner.dashboard?.id) {
-        saveLocalDraft("dashboard", screenDesigner.dashboard.id, screenDesigner.dashboard.name, screenDesigner.dashboard.config);
+        const biDraftCfg = screenDesigner.getDraftConfig?.() || screenDesigner.dashboard.config;
+        saveLocalDraft("dashboard", screenDesigner.dashboard.id, screenDesigner.dashboard.name, biDraftCfg);
       }
       if (dDirty && docDesigner.currentDoc?.id) {
         saveLocalDraft("document", docDesigner.currentDoc.id, docDesigner.currentDoc.name, docDesigner.config);
       }
     }
 
-    if (state.activeView === "sheetDesigner" && sheetDesigner.report?.id && !rDirty) {
-      const host = document.getElementById("rptGridViewport")?.closest(".panel");
-      maybeShowDraftRecoveryBanner("report", sheetDesigner.report.id, host, sheetDesigner.report.config, (cfg) => {
-        sheetDesigner.snapshot?.("恢复本地草稿");
-        sheetDesigner.report.config = structuredClone(cfg);
-        sheetDesigner.activeSheetIdx = 0;
-        sheetDesigner.renderAll();
-      });
-    } else if (state.activeView === "screenDesigner" && screenDesigner.dashboard?.id && !bDirty) {
-      const host = document.getElementById("biStageWrap")?.closest(".panel");
-      maybeShowDraftRecoveryBanner("dashboard", screenDesigner.dashboard.id, host, screenDesigner.dashboard.config, (cfg) => {
-        screenDesigner.snapshot?.("恢复本地草稿");
-        screenDesigner.dashboard.config = structuredClone(cfg);
-        screenDesigner.activePageId = cfg.pages?.[0]?.id || "p1";
-        screenDesigner.renderAll();
-      });
-    } else if (state.activeView === "docDesigner" && docDesigner.currentDoc?.id && !dDirty) {
-      const host = document.getElementById("docStageViewport")?.closest(".panel");
-      maybeShowDraftRecoveryBanner("document", docDesigner.currentDoc.id, host, docDesigner.config, (cfg) => {
-        docDesigner.config = docDesigner._normalizeConfig ? docDesigner._normalizeConfig(cfg) : structuredClone(cfg);
-        docDesigner.currentDoc.config = docDesigner.config;
-        docDesigner.renderAll();
-      });
+    if (state.activeView === "sheetDesigner" && sheetDesigner.report?.id) {
+      const tag = `report:${sheetDesigner.report.id}`;
+      dismissDraftRecoveryBanners(rDirty ? "" : tag);
+      if (!rDirty) {
+        const host = document.getElementById("rptGridViewport")?.closest(".panel");
+        maybeShowDraftRecoveryBanner("report", sheetDesigner.report.id, host, sheetDesigner.report.config, (cfg) => {
+          sheetDesigner.snapshot?.("恢复本地草稿");
+          sheetDesigner.report.config = structuredClone(cfg);
+          sheetDesigner.activeSheetIdx = 0;
+          sheetDesigner.renderAll();
+        });
+      }
+    } else if (state.activeView === "screenDesigner" && screenDesigner.dashboard?.id) {
+      const tag = `dashboard:${screenDesigner.dashboard.id}`;
+      dismissDraftRecoveryBanners(bDirty ? "" : tag);
+      if (!bDirty) {
+        const host = document.getElementById("biStageWrap")?.closest(".panel");
+        const curBiCfg = screenDesigner.getDraftConfig?.() || screenDesigner.dashboard.config;
+        maybeShowDraftRecoveryBanner("dashboard", screenDesigner.dashboard.id, host, curBiCfg, (cfg) => {
+          screenDesigner.snapshot?.("恢复本地草稿");
+          screenDesigner.dashboard.config = structuredClone(cfg);
+          screenDesigner.activePageIdx = 0;
+          screenDesigner._normalizePagesAndWidgets?.();
+          screenDesigner.renderAll();
+        });
+      }
+    } else if (state.activeView === "docDesigner" && docDesigner.currentDoc?.id) {
+      const tag = `document:${docDesigner.currentDoc.id}`;
+      dismissDraftRecoveryBanners(dDirty ? "" : tag);
+      if (!dDirty) {
+        const host = document.getElementById("docStageViewport")?.closest(".panel");
+        maybeShowDraftRecoveryBanner("document", docDesigner.currentDoc.id, host, docDesigner.config, (cfg) => {
+          docDesigner.config = docDesigner._normalizeConfig ? docDesigner._normalizeConfig(cfg) : structuredClone(cfg);
+          docDesigner.currentDoc.config = docDesigner.config;
+          docDesigner.renderAll();
+        });
+      }
+    } else {
+      dismissDraftRecoveryBanners();
     }
   };
-  setInterval(refreshDirtyDots, 700);
+  setInterval(() => flushDirtyDraftsNow(false), 1000);
+  window.addEventListener("pagehide", () => flushDirtyDraftsNow(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushDirtyDraftsNow(true);
+  });
   window.addEventListener("beforeunload", (e) => {
     const dirty =
       (state.activeView === "sheetDesigner" && sheetDesigner.hasUnsavedChanges?.()) ||

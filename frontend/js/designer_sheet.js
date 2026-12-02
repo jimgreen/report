@@ -2381,19 +2381,20 @@ export class SheetDesigner {
         ) return;
         e.preventDefault();
         e.stopPropagation();
+        const liveCh = (this.sheet?.charts || [])[idx] || ch;
         stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
         card.classList.add("selected");
         if (floatHandle) floatHandle.classList.add("selected");
         this.snapshot();
         const sx = e.clientX, sy = e.clientY;
-        const ox = Number(ch.x ?? 60), oy = Number(ch.y ?? 48);
-        const curW = Number(ch.w || 360), curH = Number(ch.height || 200);
+        const ox = Number(liveCh.x ?? 60), oy = Number(liveCh.y ?? 48);
+        const curW = Number(liveCh.w || 360), curH = Number(liveCh.height || 200);
         const onMove = (mv) => {
           const rawX = Math.max(0, Math.round(ox + (mv.clientX - sx) / zoom));
           const rawY = Math.max(0, Math.round(oy + (mv.clientY - sy) / zoom));
           const snapped = this._snapReportOverlayPos(stage, idx, rawX, rawY, curW, curH, Boolean(mv.altKey));
           const nx = snapped.x, ny = snapped.y;
-          ch.x = nx; ch.y = ny;
+          liveCh.x = nx; liveCh.y = ny;
           card.style.left = `${nx}px`;
           card.style.top = `${ny}px`;
           syncFloatBackHandles(nx, ny, curW, curH);
@@ -2418,33 +2419,34 @@ export class SheetDesigner {
         handleEl.addEventListener("mousedown", (e) => {
           e.preventDefault();
           e.stopPropagation();
+          const liveCh = (this.sheet?.charts || [])[idx] || ch;
           stage.querySelectorAll(".widget-overlay-card.selected, .float-back-handle.selected").forEach((el) => el.classList.remove("selected"));
           card.classList.add("selected");
           if (floatHandle) floatHandle.classList.add("selected");
           this.snapshot();
           const sx = e.clientX, sy = e.clientY;
-          const ow = Number(ch.w || 360), oh = Number(ch.height || 200);
+          const ow = Number(liveCh.w || 360), oh = Number(liveCh.height || 200);
           let raf = 0;
           const onMove = (mv) => {
             const nw = resizeW ? Math.max(120, Math.min(1100, Math.round(ow + (mv.clientX - sx) / zoom))) : ow;
             const nh = resizeH ? Math.max(48, Math.min(640, Math.round(oh + (mv.clientY - sy) / zoom))) : oh;
             if (resizeW) {
-              ch.w = nw;
+              liveCh.w = nw;
               card.style.width = `${nw}px`;
             }
             if (resizeH) {
-              ch.height = nh;
+              liveCh.height = nh;
               card.style.height = `${nh}px`;
             }
-            syncFloatBackHandles(Number(ch.x ?? 60), Number(ch.y ?? 48), Number(ch.w || 360), Number(ch.height || 200));
+            syncFloatBackHandles(Number(liveCh.x ?? 60), Number(liveCh.y ?? 48), Number(liveCh.w || 360), Number(liveCh.height || 200));
             if (!raf) {
-              raf = requestAnimationFrame(() => { raf = 0; this._paintReportWidget(body, ch, idx); });
+              raf = requestAnimationFrame(() => { raf = 0; this._paintReportWidget(body, liveCh, idx); });
             }
           };
           const onUp = () => {
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
-            this._paintReportWidget(body, ch, idx);
+            this._paintReportWidget(body, liveCh, idx);
             this.renderInspector();
           };
           window.addEventListener("mousemove", onMove);
@@ -13106,7 +13108,8 @@ export class SheetDesigner {
         description: this.report.description || "",
         config: this.report.config,
       });
-      this.report = updated;
+      const curCfg = this.report.config;
+      this.report = { ...updated, config: curCfg };
       this._captureSavedSnapshot();
       showToast(t("msg.saved"), "ok");
       await this.ctx.onSaved();

@@ -1428,6 +1428,9 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   overflow: visible;
   cursor: move;
 }
+#biCanvas:not(.bi-interactive-mode) .bi-widget.selected {
+  z-index: 900 !important;
+}
 #biCanvas .bi-widget.locked {
   cursor: default;
 }
@@ -1478,34 +1481,51 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   line-height: 1;
 }
 
-/* 8 方向缩放控制点：四条边整边可拖拽（::after 呈现中心控制点），悬停未锁定组件边缘即可触发右/下/右下缩放 */
+/* 8 方向缩放控制点：四角 14px 透明外扩热区（::after 绘制 8px 实心方块）+ 四边 10px 整边热区，低缩放下依旧稳抓不脱手 */
 .bi-handle {
-  position: absolute; width: 7px; height: 7px; background: var(--accent);
-  border: 1px solid #FFFFFF; border-radius: 1px; z-index: 12; display: none;
+  position: absolute; width: 14px; height: 14px; background: transparent;
+  border: none; border-radius: 0; z-index: 16; display: none;
   box-sizing: border-box;
+}
+.bi-handle.nw::after,
+.bi-handle.ne::after,
+.bi-handle.se::after,
+.bi-handle.sw::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  border: 1px solid #FFFFFF;
+  border-radius: 1.5px;
+  box-sizing: border-box;
+  box-shadow: 0 0 2px rgba(15, 23, 42, 0.35);
 }
 .bi-widget.selected .bi-handle { display: block; }
 .bi-widget:hover .bi-handle.e,
 .bi-widget:hover .bi-handle.s,
 .bi-widget:hover .bi-handle.se { display: block; }
-.bi-handle.nw { left: -3px; top: -3px; cursor: nwse-resize; z-index: 14; }
-.bi-handle.ne { right: -3px; top: -3px; cursor: nesw-resize; z-index: 14; }
-.bi-handle.se { right: -3px; bottom: -3px; cursor: nwse-resize; z-index: 14; }
-.bi-handle.sw { left: -3px; bottom: -3px; cursor: nesw-resize; z-index: 14; }
+.bi-handle.nw { left: -7px; top: -7px; cursor: nwse-resize; z-index: 18; }
+.bi-handle.ne { right: -7px; top: -7px; cursor: nesw-resize; z-index: 18; }
+.bi-handle.se { right: -7px; bottom: -7px; cursor: nwse-resize; z-index: 18; }
+.bi-handle.sw { left: -7px; bottom: -7px; cursor: nesw-resize; z-index: 18; }
 .bi-handle.n,
 .bi-handle.s {
-  left: 8px; right: 8px; width: auto; height: 8px;
+  left: 8px; right: 8px; width: auto; height: 10px;
   background: transparent; border: none; border-radius: 0;
 }
-.bi-handle.n { top: -4px; cursor: ns-resize; }
-.bi-handle.s { bottom: -4px; cursor: ns-resize; }
+.bi-handle.n { top: -5px; cursor: ns-resize; }
+.bi-handle.s { bottom: -5px; cursor: ns-resize; }
 .bi-handle.e,
 .bi-handle.w {
-  top: 8px; bottom: 8px; height: auto; width: 8px;
+  top: 8px; bottom: 8px; height: auto; width: 10px;
   background: transparent; border: none; border-radius: 0;
 }
-.bi-handle.e { right: -4px; cursor: ew-resize; }
-.bi-handle.w { left: -4px; cursor: ew-resize; }
+.bi-handle.e { right: -5px; cursor: ew-resize; }
+.bi-handle.w { left: -5px; cursor: ew-resize; }
 .bi-handle.n::after,
 .bi-handle.s::after,
 .bi-handle.e::after,
@@ -4814,19 +4834,19 @@ body.share-mode .topbar-restore-pill {
   box-sizing: border-box;
 }
 .doc-stbl-wrap.is-stbl-editable {
-  padding-left: 22px;
-  padding-top: 17px;
+  padding: 0;
 }
+/* Word / WPS 同款左上角悬浮整表选择柄（默认完全隐藏、零排版占位；悬停/选中表格时浮现，左键选整表、右键弹整表菜单） */
 .doc-stbl-corner-sel {
   position: absolute;
   left: 0;
   top: 0;
-  width: 21px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   padding: 0;
   border: 1px solid var(--border-color);
-  border-radius: 3px 0 0 0;
-  background: var(--bg-subtle);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
   color: var(--text-secondary);
   font-size: 10px;
   line-height: 1;
@@ -4835,9 +4855,16 @@ body.share-mode .topbar-restore-pill {
   justify-content: center;
   cursor: pointer;
   z-index: 38;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.doc-stbl-wrap:hover .doc-stbl-corner-sel,
+.doc-atom-block.selected .doc-stbl-corner-sel,
+.doc-stbl-corner-sel.is-active {
   opacity: 0.92;
   pointer-events: auto;
-  transition: opacity 0.12s, color 0.12s, background 0.12s;
 }
 .doc-stbl-corner-sel:hover,
 .doc-stbl-corner-sel.is-active {
@@ -4846,79 +4873,49 @@ body.share-mode .topbar-restore-pill {
   color: #fff;
   opacity: 1;
 }
-/* 显式左侧行选择把手条（置于 .doc-stbl-wrap 内嵌左槽，永不被滚动容器裁切；点击选整行、拖拽选多行、右键弹行菜单） */
+/* Word / WPS 原生左侧隐形行选择热区（零额外行标题列、无数字占位；贴附第一列左缘 7px，悬停呈向右选择箭头，支持点击/拖拽多选与右键行菜单） */
 .doc-stbl-row-sel {
   position: absolute;
-  left: -22px;
+  left: -3px;
   top: 0;
   bottom: 0;
-  width: 21px;
-  cursor: pointer;
+  width: 7px;
+  padding: 0;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M2 5h7V2l6 6-6 6v-3H2z' fill='%2338BDF8' stroke='%230F172A' stroke-width='1.1'/%3E%3C/svg%3E") 13 8, e-resize;
   z-index: 12;
   user-select: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 9.5px;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  background: color-mix(in srgb, var(--bg-subtle) 92%, transparent);
-  border: 1px solid var(--border-subtle);
-  border-right: none;
-  border-radius: 2px 0 0 2px;
+  background: transparent;
+  border: none;
   box-sizing: border-box;
-  opacity: 0.92;
   pointer-events: auto;
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  transition: border-color 0.12s, background 0.12s;
 }
-.doc-stbl-row-sel:hover {
-  background: color-mix(in srgb, var(--accent) 24%, var(--bg-surface)) !important;
-  border-color: var(--accent) !important;
-  color: var(--accent) !important;
-  opacity: 1;
-}
+.doc-stbl-row-sel:hover,
 .doc-stbl-row-sel.is-active {
-  background: var(--accent) !important;
-  border-color: var(--accent) !important;
-  color: #fff !important;
-  opacity: 1;
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
-/* 显式顶部列选择把手条（置于 .doc-stbl-wrap 内嵌顶槽，永不被滚动容器裁切；点击选整列、拖拽选多列、右键弹列菜单） */
+/* Word / WPS 原生顶部隐形列选择热区（零额外列标题行、无字母占位；贴附首行上缘 7px，悬停呈向下选择箭头，支持点击/拖拽多选与右键列菜单） */
 .doc-stbl-col-sel {
   position: absolute;
   left: 0;
   right: 0;
-  top: -17px;
-  height: 16px;
-  cursor: pointer;
+  top: -3px;
+  height: 7px;
+  padding: 0;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M5 2v7H2l6 6 6-6h-3V2z' fill='%2338BDF8' stroke='%230F172A' stroke-width='1.1'/%3E%3C/svg%3E") 8 13, s-resize;
   z-index: 36;
   user-select: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 9.5px;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  background: color-mix(in srgb, var(--bg-subtle) 92%, transparent);
-  border: 1px solid var(--border-subtle);
-  border-bottom: none;
-  border-radius: 2px 2px 0 0;
+  background: transparent;
+  border: none;
   box-sizing: border-box;
-  opacity: 0.92;
   pointer-events: auto;
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  transition: border-color 0.12s, background 0.12s;
 }
-.doc-stbl-col-sel:hover {
-  background: color-mix(in srgb, var(--accent) 24%, var(--bg-surface)) !important;
-  border-color: var(--accent) !important;
-  color: var(--accent) !important;
-  opacity: 1;
-}
+.doc-stbl-col-sel:hover,
 .doc-stbl-col-sel.is-active {
-  background: var(--accent) !important;
-  border-color: var(--accent) !important;
-  color: #fff !important;
-  opacity: 1;
+  border-top: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 /* 表格选区高亮：内部柔和半透明叠加（不遮盖底色），外圈精准 2px 蓝色连续框 */

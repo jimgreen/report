@@ -4262,9 +4262,8 @@ export class DocDesigner {
           }
           const resizerHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-resizer" data-stbl-resize-bid="${esc(blk.id)}" data-stbl-resize-col="${c}" contenteditable="false" title="拖拽调整列宽"></span>` : "";
           const rowResizerHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-resizer" data-stbl-rresize-bid="${esc(blk.id)}" data-stbl-rresize-row="${r}" contenteditable="false" title="拖拽调整行高"></span>` : "";
-          const colLbl = c < 26 ? String.fromCharCode(65 + c) : `C${c + 1}`;
-          const colSelHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-sel" data-stbl-colsel-bid="${esc(blk.id)}" data-stbl-colsel="${c}" contenteditable="false" title="点击选中整列 · 拖动/Shift选多列 · 右键列菜单">${colLbl}</span>` : "";
-          const rowSelHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-sel" data-stbl-rowsel-bid="${esc(blk.id)}" data-stbl-rowsel="${r}" contenteditable="false" title="点击选中整行 · 拖动/Shift选多行 · 右键行菜单">${r + 1}</span>` : "";
+          const colSelHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-sel" data-stbl-colsel-bid="${esc(blk.id)}" data-stbl-colsel="${c}" contenteditable="false" title="点击选中整列 · 拖动/Shift选多列 · 右键列菜单"></span>` : "";
+          const rowSelHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-sel" data-stbl-rowsel-bid="${esc(blk.id)}" data-stbl-rowsel="${r}" contenteditable="false" title="点击选中整行 · 拖动/Shift选多行 · 右键行菜单"></span>` : "";
           const posCss = editable && (r === 0 || c === 0 || cellWidget) ? "position:relative;" : "";
           const selHit = editable && this._isStblCellInSel(blk.id, r, c, sp ? sp.rs : 1, sp ? sp.cs : 1);
           const tdClsArr = [];
@@ -4294,7 +4293,7 @@ export class DocDesigner {
         : "";
       const tblSizeCss = hasCustomColW ? ` style="width:${totalTblW}px;min-width:100%;max-width:none;"` : "";
       const styleCls = (g.tblStyle === "three_line" ? " is-three-line" : g.tblStyle === "borderless" ? " is-borderless" : "") + (hasCustomColW ? " has-custom-colw" : "");
-      const cornerHtml = editable ? `<button type="button" class="doc-stbl-corner-sel" data-stbl-all="${esc(blk.id)}" contenteditable="false" title="全选表格">⊞</button>` : "";
+      const cornerHtml = editable ? `<button type="button" class="doc-stbl-corner-sel" data-stbl-all="${esc(blk.id)}" contenteditable="false" title="点击全选整表 · 右键整表菜单">✥</button>` : "";
       const quickAddHtml = editable
         ? `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="row" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="left:-9px;bottom:-8px;" title="表尾快捷新增一行">+</button>` +
           `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="col" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="right:-9px;top:-8px;" title="表右快捷新增一列">+</button>`
@@ -7117,7 +7116,7 @@ export class DocDesigner {
         description: this.currentDoc.description,
         config: this.config,
       });
-      this.currentDoc = updated;
+      this.currentDoc = { ...updated, config: this.config };
       this._captureSavedSnapshot();
       await this.reloadLists();
       const sel = document.getElementById("docSelector");
