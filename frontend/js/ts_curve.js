@@ -153,19 +153,20 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
   const seriesList = _normalizeSeries(widget, rows);
 
   // 持久保存组件交互态（粒度 / 时间锚点 / 隐藏系列 / 选中编辑系列 / 未保存改动）
+  // 默认不自动选中任何编辑曲线（activeEditIdx = -1），只有显式选中某条曲线后才允许拖拽改值
   const state = (container.__tsState = container.__tsState || {
     granularity: st.granularity || "day",
     anchor: new Date(),
     displayMode: st.displayMode || "line", // line | area | stack | bar | combo
     hiddenSet: new Set(),
-    activeEditIdx: Math.max(0, seriesList.findIndex((s) => s.editable)),
+    activeEditIdx: -1,
     dirtyMap: new Map(), // key: `${seriesField}::${rowIdOrTs}` -> { row, field, xLabel, origVal, newVal, pkVal }
   });
   if (!interactive) {
     state.granularity = st.granularity || state.granularity || "day";
     state.displayMode = st.displayMode || state.displayMode || "line";
   }
-  if (state.activeEditIdx >= seriesList.length || state.activeEditIdx < 0) state.activeEditIdx = 0;
+  if (state.activeEditIdx >= seriesList.length || state.activeEditIdx < -1) state.activeEditIdx = -1;
 
   const getFilteredRows = () => {
     const src = Array.isArray(rows) ? rows : [];
@@ -230,15 +231,46 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
     document.getElementById("tsCurveCtxMenu")?.remove();
   };
 
-  const triggerSaveToDb = async () => {
-    const activeSeries = seriesList[state.activeEditIdx] || seriesList[0];
-    if (!activeSeries) return;
-    const items = getDirtyForField(activeSeries.field);
+  const getActiveEditSeries = () => {
+    if (!canEdit || state.activeEditIdx < 0) return null;
+    const s = seriesList[state.activeEditIdx];
+    if (!s || !s.editable || state.hiddenSet.has(s.field)) return null;
+    return s;
+  };
+
+  const getDirtySummary = () => {
+    const byField = new Map();
+    state.dirtyMap.forEach((item) => {
+      if (!byField.has(item.field)) byField.set(item.field, []);
+      byField.get(item.field).push(item);
+    });
+    const parts = [];
+    byField.forEach((arr, fld) => {
+      const s = seriesList.find((x) => x.field === fld);
+      parts.push(`${s?.title || fld}: ${arr.length}点`);
+    });
+    return {
+      totalCnt: state.dirtyMap.size,
+      byField,
+      seriesCount: byField.size,
+      tipText: parts.length ? `${parts.join(" / ")} · 点击保存全部修改` : "点击保存到数据库",
+    };
+  };
+
+  const triggerSaveToDb = async (scope = "all") => {
+    const activeSeries = getActiveEditSeries();
+    const items = scope === "active" && activeSeries
+      ? getDirtyForField(activeSeries.field)
+      : [...state.dirtyMap.values()];
     if (!items.length) {
-      showToast("当前曲线无待保存的修改", "info");
+      showToast("当前无待保存的曲线修改", "info");
       return;
     }
+    const seriesTitleMap = new Map(seriesList.map((s) => [s.field, s.title || s.field]));
+    const uniqFields = [...new Set(items.map((it) => it.field))];
     const changes = items.map((it) => ({
+      field: it.field,
+      seriesTitle: seriesTitleMap.get(it.field) || it.field,
       pkValue: it.pkVal,
       xLabel: it.xLabel,
       oldValue: it.origVal,
@@ -247,14 +279,15 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
     }));
     const clearSavedDirty = () => {
       items.forEach((it) => {
-        it.row[activeSeries.field] = it.newVal;
-        state.dirtyMap.delete(`${activeSeries.field}::${it.pkVal}`);
+        it.row[it.field] = it.newVal;
+        state.dirtyMap.delete(`${it.field}::${it.pkVal}`);
       });
       repaint();
     };
     const req = {
       widget,
-      field: activeSeries.field,
+      field: uniqFields.length === 1 ? uniqFields[0] : uniqFields.join(","),
+      fields: uniqFields,
       xField: timeField,
       pkField: ec.pkField || (items[0].row?.id !== undefined ? "id" : timeField),
       changes,
@@ -270,9 +303,9 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
         table_override: ec.tableName || "",
         pk_override: req.pkField,
         require_approval: Boolean(ec.requireApproval),
-        reason: "时间序列曲线拖拽修改",
+        reason: uniqFields.length > 1 ? `时间序列多曲线(${uniqFields.length}条)拖拽修改` : "时间序列曲线拖拽修改",
         updates: changes.map((c) => ({
-          field: activeSeries.field,
+          field: c.field,
           value: c.newValue,
           pk_field: req.pkField,
           pk_value: c.pkValue,
@@ -280,15 +313,17 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
         })),
       });
       clearSavedDirty();
-      showToast(res.pending_approval ? `已提交审批 (${res.approval_uid})` : `已保存 ${changes.length} 个数据点到数据库`, "ok");
+      showToast(res.pending_approval ? `已提交审批 (${res.approval_uid})` : `已保存 ${uniqFields.length} 条曲线共 ${changes.length} 个数据点到数据库`, "ok");
     } catch (err) {
       showToast(`保存失败: ${err.message}`, "danger");
     }
   };
 
   const renderShell = () => {
-    const activeSeries = seriesList[state.activeEditIdx] || seriesList[0];
-    const dirtyCnt = activeSeries ? getDirtyForField(activeSeries.field).length : 0;
+    const dirtySum = getDirtySummary();
+    const dirtyLabel = dirtySum.seriesCount > 1
+      ? `● ${dirtySum.seriesCount}线·${dirtySum.totalCnt}点未存`
+      : `● ${dirtySum.totalCnt}点未存`;
     container.innerHTML = `
       <div class="ts-curve-root">
         <div class="ts-curve-bar">
@@ -304,7 +339,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
             <button type="button" class="ts-icon-btn" data-ts-now="1" title="回到当前">◎</button>
           </div>
           <div class="ts-right-ops">
-            ${canEdit && dirtyCnt ? `<span class="ts-dirty-pill" data-ts-save="1" title="右键菜单或点击保存到数据库">● ${dirtyCnt}点未存</span>` : ""}
+            ${canEdit && dirtySum.totalCnt ? `<span class="ts-dirty-pill" data-ts-save="1" title="${_esc(dirtySum.tipText)}">${dirtyLabel}</span>` : ""}
             <select class="ts-mode-sel" data-ts-mode="1" title="切换显示样式">
               <option value="line" ${state.displayMode === "line" ? "selected" : ""}>曲线</option>
               <option value="area" ${state.displayMode === "area" ? "selected" : ""}>阴影</option>
@@ -318,9 +353,11 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
           ${seriesList.map((s, idx) => {
             const isHidden = state.hiddenSet.has(s.field);
             const isEditTarget = canEdit && s.editable && state.activeEditIdx === idx;
+            const sDirtyCnt = canEdit ? getDirtyForField(s.field).length : 0;
             return `<span class="ts-leg-item ${isHidden ? "is-hidden" : ""} ${isEditTarget ? "is-edit-active" : ""}" data-ts-leg="${idx}" title="点击隐藏/显示${canEdit && s.editable ? " · 点 ✎ 切换拖拽曲线" : ""}">
               <span class="ts-leg-swatch" style="background:${_esc(s.color)};${s.lineStyle === "dashed" ? "border-top:2px dashed " + _esc(s.color) + ";background:transparent;height:0;" : ""}"></span>
               <span class="ts-leg-title">${_esc(s.title)}${s.yAxisIndex === 1 ? " (右)" : ""}</span>
+              ${sDirtyCnt ? `<span class="ts-leg-dirty-dot mono" title="未保存 ${sDirtyCnt} 点">${sDirtyCnt}</span>` : ""}
               ${canEdit && s.editable ? `<button type="button" class="ts-leg-edit-btn ${isEditTarget ? "active" : ""}" data-ts-pick-edit="${idx}" title="选中此曲线拖拽改值">✎</button>` : ""}
             </span>`;
           }).join("")}
@@ -495,6 +532,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
     const lineSeries = resolved.filter((s) => s.effType !== "bar");
     const stackBaseLine = { 0: new Array(n).fill(0), 1: new Array(n).fill(0) };
     const bgFill = pal?.dark === false ? "#FFFFFF" : "#0B1528";
+    const seriesPtsMap = new Map();
 
     lineSeries.forEach((s) => {
       const isEditTarget = canEdit && s.editable && s._idx === state.activeEditIdx;
@@ -508,9 +546,10 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
         pts.push([xAt(i), yAt(top, s.yAxisIndex), val]);
         basePts.push([xAt(i), s.effStack ? yAt(base, s.yAxisIndex) : padT + plotH]);
       }
+      seriesPtsMap.set(s._idx, pts);
 
-      // 若当前曲线存在未保存拖拽改动，先画原值虚线参考基线
-      if (isEditTarget && getDirtyForField(s.field).length > 0) {
+      // 若曲线存在未保存拖拽改动，先画原值虚线参考基线（支持多曲线同时展示原值参考）
+      if (canEdit && getDirtyForField(s.field).length > 0) {
         ctx.save();
         ctx.beginPath();
         ctx.setLineDash([4, 4]);
@@ -560,11 +599,15 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
         ctx.restore();
       }
 
-      // 曲线描边
+      // 曲线描边（选中编辑态增加外发光高亮提示）
       ctx.save();
       traceCurve();
       ctx.strokeStyle = s.color;
-      ctx.lineWidth = isEditTarget ? s.lineWidth + 0.8 : s.lineWidth;
+      ctx.lineWidth = isEditTarget ? s.lineWidth + 1.0 : s.lineWidth;
+      if (isEditTarget) {
+        ctx.shadowColor = s.color;
+        ctx.shadowBlur = 8;
+      }
       if (s.lineStyle === "dashed") ctx.setLineDash([7, 4]);
       else if (s.lineStyle === "dotted") ctx.setLineDash([2, 3]);
       ctx.stroke();
@@ -580,7 +623,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
       });
     });
 
-    lastPlotMeta = { viewRows, padL, padR, padT, padB, plotW, plotH, rangeL, rangeR, xAt, yAt, resolved };
+    lastPlotMeta = { viewRows, padL, padR, padT, padB, plotW, plotH, rangeL, rangeR, xAt, yAt, resolved, seriesPtsMap };
   };
 
   const repaint = () => {
@@ -623,25 +666,32 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
       e.stopPropagation();
       triggerSaveToDb();
     });
-    // 点击图例标题：显隐控制（隐藏态灰显 + 删除线）
+    // 点击图例标题：显隐控制（隐藏态灰显 + 删除线；若隐藏正在选中的编辑曲线则自动退出编辑态）
     container.querySelectorAll("[data-ts-leg]").forEach((el) => {
       el.addEventListener("click", (e) => {
         if (e.target.closest("[data-ts-pick-edit]")) return;
         e.stopPropagation();
-        const s = seriesList[Number(el.dataset.tsLeg)];
+        const legIdx = Number(el.dataset.tsLeg);
+        const s = seriesList[legIdx];
         if (!s) return;
         if (state.hiddenSet.has(s.field)) state.hiddenSet.delete(s.field);
-        else state.hiddenSet.add(s.field);
+        else {
+          state.hiddenSet.add(s.field);
+          if (state.activeEditIdx === legIdx) state.activeEditIdx = -1;
+        }
         repaint();
       });
     });
-    // 切换待拖拽编辑的目标曲线
+    // 切换待拖拽编辑的目标曲线（再次点击已选中的 ✎ 则退出选中态）
     container.querySelectorAll("[data-ts-pick-edit]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        state.activeEditIdx = Number(btn.dataset.tsPickEdit);
-        const s = seriesList[state.activeEditIdx];
-        if (s) state.hiddenSet.delete(s.field);
+        const nextIdx = Number(btn.dataset.tsPickEdit);
+        state.activeEditIdx = state.activeEditIdx === nextIdx ? -1 : nextIdx;
+        if (state.activeEditIdx >= 0) {
+          const s = seriesList[state.activeEditIdx];
+          if (s) state.hiddenSet.delete(s.field);
+        }
         repaint();
       });
     });
@@ -650,12 +700,48 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
     const tipEl = container.querySelector(".ts-hover-tip");
     if (!cvs) return;
 
-    // 悬停十字准星 Tooltip
+    // 命中检测：计算鼠标 (mx, my) 到各可见可编辑曲线像素线的最近垂直距离
+    const hitTestEditableSeries = (mx, my) => {
+      const out = { activeDist: Infinity, nearestIdx: -1, nearestDist: Infinity, inPlot: false };
+      if (!lastPlotMeta) return out;
+      const { padL, plotW, padT, plotH, viewRows, seriesPtsMap } = lastPlotMeta;
+      if (mx < padL - 8 || mx > padL + plotW + 8 || my < padT - 8 || my > padT + plotH + 8) return out;
+      out.inPlot = true;
+      const n = viewRows.length;
+      if (!n) return out;
+      const tPos = n <= 1 ? 0 : Math.max(0, Math.min(n - 1, ((mx - padL) / Math.max(1, plotW)) * (n - 1)));
+      const i0 = Math.floor(tPos);
+      const i1 = Math.min(n - 1, Math.ceil(tPos));
+      const frac = tPos - i0;
+      seriesList.forEach((s, idx) => {
+        if (!s.editable || state.hiddenSet.has(s.field)) return;
+        const pts = seriesPtsMap?.get(idx);
+        if (!pts || !pts.length) return;
+        const yInterp = i0 === i1 ? pts[i0][1] : pts[i0][1] + (pts[i1][1] - pts[i0][1]) * frac;
+        const nearPtIdx = Math.round(tPos);
+        const ptDist = Math.hypot(mx - pts[nearPtIdx][0], my - pts[nearPtIdx][1]);
+        const dist = Math.min(Math.abs(my - yInterp), ptDist);
+        if (idx === state.activeEditIdx) out.activeDist = dist;
+        if (dist < out.nearestDist) {
+          out.nearestDist = dist;
+          out.nearestIdx = idx;
+        }
+      });
+      return out;
+    };
+
+    // 悬停十字准星 Tooltip + 智能编辑光标
     const updateHover = (ev) => {
       if (!lastPlotMeta || !tipEl) return;
       const rect = cvs.getBoundingClientRect();
       const mx = ev.clientX - rect.left;
       const my = ev.clientY - rect.top;
+      if (canEdit) {
+        const hit = hitTestEditableSeries(mx, my);
+        if (getActiveEditSeries() && hit.activeDist <= 28) cvs.style.cursor = "ns-resize";
+        else if (hit.nearestIdx >= 0 && hit.nearestDist <= 16) cvs.style.cursor = "pointer";
+        else cvs.style.cursor = "default";
+      }
       const { viewRows, padL, plotW, padT, plotH, resolved } = lastPlotMeta;
       if (mx < padL || mx > padL + plotW || my < padT || my > padT + plotH) {
         tipEl.style.display = "none";
@@ -677,16 +763,44 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
     cvs.addEventListener("mousemove", updateHover);
     cvs.addEventListener("mouseleave", () => { if (tipEl) tipEl.style.display = "none"; });
 
-    // 许可下：鼠标左键连续拖拽调整选中曲线数值
+    // 严格守卫：只有对曲线处于选中状态，且鼠标按在该选中曲线上，才允许做拖拽改值操作
     if (canEdit) {
-      cvs.style.cursor = "ns-resize";
+      cvs.style.cursor = "default";
       cvs.addEventListener("mousedown", (e) => {
         if (e.button !== 0 || !lastPlotMeta) return;
-        const activeSeries = seriesList[state.activeEditIdx];
-        if (!activeSeries || !activeSeries.editable || state.hiddenSet.has(activeSeries.field)) return;
+        const rect = cvs.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const hit = hitTestEditableSeries(mx, my);
+        if (!hit.inPlot) return;
+
+        const activeSeries = getActiveEditSeries();
+        // 情况 A：当前未选中任何曲线 -> 严禁拖拽；仅在点击可编辑曲线本体时选中它
+        if (!activeSeries) {
+          if (hit.nearestIdx >= 0 && hit.nearestDist <= 16) {
+            e.preventDefault();
+            e.stopPropagation();
+            state.activeEditIdx = hit.nearestIdx;
+            repaint();
+          }
+          return;
+        }
+        // 情况 B：已选中某条曲线，但鼠标未按在该选中曲线附近 -> 切换选中或退出选中，绝不误拽
+        if (hit.activeDist > 28) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (hit.nearestIdx >= 0 && hit.nearestIdx !== state.activeEditIdx && hit.nearestDist <= 16) {
+            state.activeEditIdx = hit.nearestIdx;
+          } else {
+            state.activeEditIdx = -1;
+          }
+          repaint();
+          return;
+        }
+
+        // 情况 C：曲线已处于选中状态且鼠标按在选中曲线上 -> 允许连续拖拽修改数值
         e.preventDefault();
         e.stopPropagation();
-        const rect = cvs.getBoundingClientRect();
         const { viewRows, padL, plotW, padT, plotH, rangeL, rangeR } = lastPlotMeta;
         const rg = activeSeries.yAxisIndex === 1 ? rangeR : rangeL;
         const n = viewRows.length;
@@ -694,10 +808,10 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
         let prevVal = null;
 
         const applyAt = (ev) => {
-          const mx = ev.clientX - rect.left;
-          const my = ev.clientY - rect.top;
-          const idx = n <= 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round(((mx - padL) / plotW) * (n - 1))));
-          const normY = Math.max(0, Math.min(1, 1 - (my - padT) / plotH));
+          const curX = ev.clientX - rect.left;
+          const curY = ev.clientY - rect.top;
+          const idx = n <= 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round(((curX - padL) / plotW) * (n - 1))));
+          const normY = Math.max(0, Math.min(1, 1 - (curY - padT) / plotH));
           const val = rg.min + normY * (rg.max - rg.min);
           if (prevIdx >= 0 && Math.abs(idx - prevIdx) > 1 && prevVal !== null) {
             const stepDir = idx > prevIdx ? 1 : -1;
@@ -734,19 +848,26 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
         e.preventDefault();
         e.stopPropagation();
         hideCtxMenu();
-        const activeSeries = seriesList[state.activeEditIdx] || seriesList[0];
-        const dirtyCnt = activeSeries ? getDirtyForField(activeSeries.field).length : 0;
+        const activeSeries = getActiveEditSeries();
+        const dirtySum = getDirtySummary();
+        const activeDirtyCnt = activeSeries ? getDirtyForField(activeSeries.field).length : 0;
+        const hasSel = Boolean(activeSeries);
         const menu = document.createElement("div");
         menu.id = "tsCurveCtxMenu";
         menu.className = "ctx-menu open";
-        menu.style.cssText = `position:fixed;z-index:2600;left:${Math.min(window.innerWidth - 190, e.clientX)}px;top:${Math.min(window.innerHeight - 240, e.clientY)}px;`;
+        menu.style.cssText = `position:fixed;z-index:2600;left:${Math.min(window.innerWidth - 210, e.clientX)}px;top:${Math.min(window.innerHeight - 280, e.clientY)}px;`;
+        const saveAllLbl = dirtySum.seriesCount > 1
+          ? `💾 保存全部修改 (${dirtySum.seriesCount}线·${dirtySum.totalCnt}点)`
+          : `💾 保存到数据库${dirtySum.totalCnt ? ` (${dirtySum.totalCnt})` : ""}`;
         menu.innerHTML = `
           ${canEdit ? `
-            <button type="button" class="ctx-item" data-tsc="save" ${dirtyCnt ? "" : "disabled"}>💾 保存到数据库${dirtyCnt ? ` (${dirtyCnt})` : ""}</button>
-            <button type="button" class="ctx-item" data-tsc="undo" ${dirtyCnt ? "" : "disabled"}>↶ 撤销拖拽修改</button>
-            <button type="button" class="ctx-item" data-tsc="smooth">〰 3点平滑选中曲线</button>
-            <button type="button" class="ctx-item" data-tsc="up5">↑ 选中曲线 +5%</button>
-            <button type="button" class="ctx-item" data-tsc="dn5">↓ 选中曲线 -5%</button>
+            <button type="button" class="ctx-item" data-tsc="save_all" ${dirtySum.totalCnt ? "" : "disabled"}>${saveAllLbl}</button>
+            ${dirtySum.seriesCount > 1 && activeDirtyCnt ? `<button type="button" class="ctx-item" data-tsc="save_active">💾 仅保存当前曲线 (${activeDirtyCnt}点)</button>` : ""}
+            ${dirtySum.seriesCount > 1 && activeDirtyCnt ? `<button type="button" class="ctx-item" data-tsc="undo_active">↶ 撤销当前曲线 (${activeDirtyCnt}点)</button>` : ""}
+            <button type="button" class="ctx-item" data-tsc="undo_all" ${dirtySum.totalCnt ? "" : "disabled"}>↶ 撤销${dirtySum.seriesCount > 1 ? "全部" : "拖拽"}修改</button>
+            <button type="button" class="ctx-item" data-tsc="smooth" ${hasSel ? "" : "disabled"}>〰 3点平滑选中曲线</button>
+            <button type="button" class="ctx-item" data-tsc="up5" ${hasSel ? "" : "disabled"}>↑ 选中曲线 +5%</button>
+            <button type="button" class="ctx-item" data-tsc="dn5" ${hasSel ? "" : "disabled"}>↓ 选中曲线 -5%</button>
             <div class="ctx-sep"></div>
           ` : ""}
           <button type="button" class="ctx-item" data-tsc="mode_line">📈 折线图</button>
@@ -773,9 +894,15 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
             const act = btn.dataset.tsc;
             hideCtxMenu();
             const viewRows = getFilteredRows();
-            if (act === "save") {
-              triggerSaveToDb();
-            } else if (act === "undo") {
+            if (act === "save_all") {
+              triggerSaveToDb("all");
+            } else if (act === "save_active") {
+              triggerSaveToDb("active");
+            } else if (act === "undo_active" && activeSeries) {
+              const prefix = `${activeSeries.field}::`;
+              [...state.dirtyMap.keys()].forEach((k) => { if (k.startsWith(prefix)) state.dirtyMap.delete(k); });
+              repaint();
+            } else if (act === "undo_all") {
               state.dirtyMap.clear();
               repaint();
             } else if (act === "smooth" && activeSeries && viewRows.length >= 3) {

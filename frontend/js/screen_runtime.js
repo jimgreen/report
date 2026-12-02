@@ -805,11 +805,14 @@ export class ScreenRuntime {
       return;
     }
     const { widget, field, xField = "", pkField = "", changes = [] } = req || {};
-    if (!widget || !field || !changes.length) return;
+    if (!widget || !changes.length) return;
     const ec = widget.editConfig || {};
     const dc = widget.dataConfig || {};
     const dsCode = dc.datasetCode || "";
     const resolvedPk = pkField || ec.pkField || xField || "id";
+    const uniqFields = [...new Set(changes.map((c) => c.field || field).filter(Boolean))];
+    if (!uniqFields.length) return;
+    const isMultiSeries = uniqFields.length > 1;
 
     document.getElementById("rtWritebackOverlay")?.remove();
     const ov = document.createElement("div");
@@ -821,6 +824,7 @@ export class ScreenRuntime {
         const delta = Number((Number(c.newValue) - Number(c.oldValue)).toFixed(2));
         return `<tr>
           <td class="num mono">${idx + 1}</td>
+          ${isMultiSeries ? `<td>${_esc(c.seriesTitle || c.field || field)}</td>` : ""}
           <td class="mono">${_esc(c.xLabel ?? c.row?.[resolvedPk] ?? "")}</td>
           <td class="num mono">${_esc(c.oldValue)}</td>
           <td class="num mono" style="color:var(--accent);font-weight:700;">${_esc(c.newValue)}</td>
@@ -828,19 +832,22 @@ export class ScreenRuntime {
         </tr>`;
       })
       .join("");
+    const modalTitle = isMultiSeries
+      ? `📈 确认多曲线批量回写（${uniqFields.length} 条曲线 · ${changes.length} 点）`
+      : `📈 确认曲线拖拽批量回写（${changes.length} 点）`;
     ov.innerHTML = `
-      <div class="modal-dialog" style="width:520px;max-width:95vw;background:var(--bg-elevated, #ffffff);border:1px solid var(--border);border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.35);">
+      <div class="modal-dialog" style="width:${isMultiSeries ? 600 : 520}px;max-width:95vw;background:var(--bg-elevated, #ffffff);border:1px solid var(--border);border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.35);">
         <div class="modal-head">
-          <span>📈 确认曲线拖拽批量回写（${changes.length} 点）</span>
+          <span>${modalTitle}</span>
           <button type="button" class="btn btn-xs btn-ghost" data-wb-close>✕</button>
         </div>
         <div class="modal-body" style="padding:10px 14px;">
           <div style="font-size:11.5px;margin-bottom:6px;" class="mono">
-            路径：${_esc(dsCode)} → ${_esc(ec.tableName || "自动溯源源表")}.${_esc(field)}（定位键：${_esc(resolvedPk)}）
+            路径：${_esc(dsCode)} → ${_esc(ec.tableName || "自动溯源源表")}.${_esc(uniqFields.join(" / "))}（定位键：${_esc(resolvedPk)}）
           </div>
-          <div class="table-wrap" style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:4px;">
+          <div class="table-wrap" style="max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:4px;">
             <table class="data-table">
-              <thead><tr><th style="width:40px;">#</th><th>点位 (${_esc(resolvedPk)})</th><th>原值</th><th>新值</th><th>差值</th></tr></thead>
+              <thead><tr><th style="width:40px;">#</th>${isMultiSeries ? "<th>曲线 / 字段</th>" : ""}<th>点位 (${_esc(resolvedPk)})</th><th>原值</th><th>新值</th><th>差值</th></tr></thead>
               <tbody>${rowsHtml}</tbody>
             </table>
           </div>
@@ -870,7 +877,7 @@ export class ScreenRuntime {
         const updates = changes.map((c) => {
           const pkVal = c.row && Object.prototype.hasOwnProperty.call(c.row, resolvedPk) ? c.row[resolvedPk] : c.xLabel;
           return {
-            field,
+            field: c.field || field,
             value: c.newValue,
             pk_field: resolvedPk,
             pk_value: pkVal,
@@ -878,13 +885,15 @@ export class ScreenRuntime {
           };
         });
         await this.executeWritebackCommit(widget, updates, reason);
-        // 清理时间序列曲线等持久化容器上的未存脏点标记，确保「● N点未存」徽标立即消失
+        // 清理时间序列曲线等持久化容器上本次涉及的所有曲线脏点，确保未存徽标全部清零
         const tsBody = this.canvasEl?.querySelector(`.bi-widget[data-wid="${widget.id}"] > .bi-widget-body`);
         const tsDirty = tsBody?.__tsState?.dirtyMap;
         if (tsDirty instanceof Map) {
-          const prefix = `${field}::`;
-          [...tsDirty.keys()].forEach((k) => {
-            if (String(k).startsWith(prefix)) tsDirty.delete(k);
+          uniqFields.forEach((f) => {
+            const prefix = `${f}::`;
+            [...tsDirty.keys()].forEach((k) => {
+              if (String(k).startsWith(prefix)) tsDirty.delete(k);
+            });
           });
         }
         if (typeof req.onSuccess === "function") req.onSuccess();
