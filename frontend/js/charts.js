@@ -5,6 +5,8 @@
 
 import { UNIVERSAL_WIDGET_LIBRARY } from "./widget_library.js";
 import { renderDocShapeSvg } from "./doc_shapes.js";
+import { isGeoEngineWidget, renderGeoEngineWidget } from "./geo_engines.js";
+import { renderTimeSeriesCurve } from "./ts_curve.js";
 
 const SCIFI_PALETTES = {
   power: {
@@ -2988,6 +2990,20 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
   const pal = readThemePalette(container);
   const code = (widget.dataConfig || {}).datasetCode || "";
   const rows = (datasetsMap[code] && datasetsMap[code].rows) || [];
+
+  if (isGeoEngineWidget(widget.type)) {
+    renderGeoEngineWidget(container, widget, rows, pal, opts);
+    return;
+  }
+  if (typeof container?.__geoCleanup === "function") {
+    try { container.__geoCleanup(); } catch { /* ignore */ }
+    container.__geoCleanup = null;
+  }
+
+  if (widget.type === "ts_curve") {
+    renderTimeSeriesCurve(container, widget, rows, pal, opts);
+    return;
+  }
 
   if (String(widget.type || "").startsWith("ctrl_")) {
     _renderInteractiveControlWidget(container, widget, rows, pal, opts);

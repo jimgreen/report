@@ -14,6 +14,7 @@ data/*.db-wal
 data/doc_templates/
 data/snapshots/
 data/uploads/
+data/pmtiles/
 frontend/dist/
 
 # 系统与编辑器

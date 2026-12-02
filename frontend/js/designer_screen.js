@@ -15,6 +15,7 @@ import {
   bindModalTabs,
 } from "./api.js";
 import { renderBiWidget } from "./charts.js";
+import { isGeoEngineWidget, getGeoGeomKind } from "./geo_engines.js";
 import { ScreenRuntime, renderScreenWithContainers, resolveContainerTabs } from "./screen_runtime.js";
 import {
   UNIVERSAL_WIDGET_LIBRARY,
@@ -217,12 +218,47 @@ export class ScreenDesigner {
 
       stageWrap.addEventListener("mousedown", (e) => {
         if (e.target.closest(".bi-ruler-h, .bi-ruler-v, .bi-ruler-corner, .bi-user-guide, .bi-minimap")) return;
-        if (e.button === 1 || this._spaceDown || stageWrap.classList.contains("is-pan-mode")) return;
         const isBlank =
           e.target.id === "biStageWrap" ||
           e.target.id === "biCanvasSpacer" ||
           e.target.id === "biCanvas" ||
           e.target.classList?.contains("bi-watermark-layer");
+        // 画布空白处：鼠标右键按住拖动平移视口（一直拖到边缘）；原地短击照常弹画布右键菜单
+        if (e.button === 2 && isBlank) {
+          const sx = e.clientX;
+          const sy = e.clientY;
+          const origSL = stageWrap.scrollLeft;
+          const origST = stageWrap.scrollTop;
+          let panned = false;
+          const onMove = (ev) => {
+            const dx = ev.clientX - sx;
+            const dy = ev.clientY - sy;
+            if (!panned && Math.hypot(dx, dy) < 4) return;
+            if (!panned) {
+              panned = true;
+              stageWrap.classList.add("is-panning");
+            }
+            const maxSL = Math.max(0, stageWrap.scrollWidth - stageWrap.clientWidth);
+            const maxST = Math.max(0, stageWrap.scrollHeight - stageWrap.clientHeight);
+            stageWrap.scrollLeft = Math.max(0, Math.min(maxSL, origSL - dx));
+            stageWrap.scrollTop = Math.max(0, Math.min(maxST, origST - dy));
+            this._renderBiRulers();
+            this._updateMinimapViewport();
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            stageWrap.classList.remove("is-panning");
+            if (panned) {
+              this._suppressNextStageCtxMenu = true;
+              setTimeout(() => { this._suppressNextStageCtxMenu = false; }, 300);
+            }
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+          return;
+        }
+        if (e.button === 1 || this._spaceDown || stageWrap.classList.contains("is-pan-mode")) return;
         if (e.button === 0 && isBlank) {
           e.preventDefault();
           const stageRect = stageWrap.getBoundingClientRect();
@@ -397,9 +433,23 @@ export class ScreenDesigner {
       this.renderCanvas();
       showToast(this.wireViewMode ? "已开启信号-槽连线视图（点击连线可直接编辑规则）" : "已关闭连线视图", "info");
     });
-    document.getElementById("biLayerFilter")?.addEventListener("input", (e) => {
-      this._layerFilterText = String(e.target.value || "").trim().toLowerCase();
-      this.renderLayers();
+    const layerFilterInp = document.getElementById("biLayerFilter");
+    if (layerFilterInp) {
+      layerFilterInp.addEventListener("click", (e) => e.stopPropagation());
+      layerFilterInp.addEventListener("input", (e) => {
+        this._layerFilterText = String(e.target.value || "").trim().toLowerCase();
+        this.renderLayers();
+      });
+    }
+    document.querySelectorAll("#biLeftCompPane > details.wlib-group[data-wlib-group]").forEach((det) => {
+      const k = det.dataset.wlibGroup;
+      try {
+        const saved = localStorage.getItem(`report_wlib_grp_${k}`);
+        if (saved !== null) det.open = saved === "1";
+      } catch { /* ignore */ }
+      det.addEventListener("toggle", () => {
+        try { localStorage.setItem(`report_wlib_grp_${k}`, det.open ? "1" : "0"); } catch { /* ignore */ }
+      });
     });
     document.getElementById("btnBiVersions").addEventListener("click", () => {
       if (this.dashboard && this.ctx.onShowVersions) {
@@ -579,8 +629,14 @@ export class ScreenDesigner {
       this.pasteFromClipboard(e.clipboardData);
     });
 
-    // 画布空白处右键菜单：快捷粘贴来自大屏 / 表单 / 文档的公用组件
+    // 画布空白处右键菜单：快捷粘贴来自大屏 / 表单 / 文档的公用组件（右键按住拖动平移后自动抑制菜单）
     document.getElementById("biStageWrap")?.addEventListener("contextmenu", (e) => {
+      if (this._suppressNextStageCtxMenu) {
+        this._suppressNextStageCtxMenu = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (e.target.closest(".bi-widget")) return;
       if (!this.dashboard) return;
       e.preventDefault();
@@ -1130,7 +1186,7 @@ export class ScreenDesigner {
     let list = [];
     try { list = JSON.parse(localStorage.getItem("report_bi_snippets") || "[]"); } catch { list = []; }
     if (!list.length) {
-      host.innerHTML = `<div style="font-size:11px;color:var(--text-tertiary);padding:2px 0;">右键编组/组件可收藏</div>`;
+      host.innerHTML = `<div style="font-size:11px;color:var(--text-tertiary);padding:2px 4px;" title="右键编组/组件可收藏">—</div>`;
       return;
     }
     host.innerHTML = list.map((sn, i) => `
@@ -3886,7 +3942,7 @@ export class ScreenDesigner {
       `;
     }
 
-    const canConfigWriteback = ["table", "line", "bar", "kpi", "ctrl_label", "ctrl_lcd", "ctrl_progress_bar"].includes(w.type);
+    const canConfigWriteback = ["table", "line", "bar", "kpi", "ts_curve", "ctrl_label", "ctrl_lcd", "ctrl_progress_bar"].includes(w.type);
     const wbHtml = canConfigWriteback ? `
       <div class="prop-group-title" style="display:flex;justify-content:space-between;align-items:center;">
         <span>✎ 数据修改与原路径回写</span>
@@ -5191,6 +5247,140 @@ export class ScreenDesigner {
       const curY2 = autoPick ? (smart.yField2 || "") : (dc.yField2 || "");
       const curVal = autoPick ? (smart.valueField || fields[1] || fields[0] || "") : (dc.valueField || fields[1] || fields[0] || "");
 
+      if (isGeoEngineWidget(w.type)) {
+        const gKind = getGeoGeomKind(w.type);
+        const pmtiles = this.ctx.getPmtiles ? this.ctx.getPmtiles() : [];
+        const bm = st.basemap || "offline_vector";
+        const findCol = (pref, cands) => (pref && fields.includes(pref) ? pref : cands.find((c) => fields.includes(c)) || fields[0] || "");
+        const fLon = findCol(dc.lonField, ["lon", "lng", "longitude", "center_lon"]);
+        const fLat = findCol(dc.latField, ["lat", "latitude", "center_lat"]);
+        const fVal = findCol(dc.valueField, ["capacity_mw", "flow_mw", "load_mw", "revenue", "value", "amount"]);
+        const fName = findCol(dc.nameField, ["site_name", "line_name", "zone_name", "city", "name"]);
+        const fGeo = findCol(dc.geoField, ["polygon_json", "path_json", "geojson", "geom"]);
+        const fHeight = findCol(dc.heightField, ["height_m", "load_mw", "capacity_mw", "value"]);
+        const fSLon = findCol(dc.srcLonField, ["src_lon", "from_lon", "lon"]);
+        const fSLat = findCol(dc.srcLatField, ["src_lat", "from_lat", "lat"]);
+        const fDLon = findCol(dc.dstLonField, ["dst_lon", "to_lon"]);
+        const fDLat = findCol(dc.dstLatField, ["dst_lat", "to_lat"]);
+        return `
+          <label>底图引擎</label>
+          <select class="ctrl-select" id="biMdlGeoBasemap">
+            <option value="osm_carto_dark" ${bm === "osm_carto_dark" ? "selected" : ""}>OSM 矢量暗色</option>
+            <option value="osm_carto_light" ${bm === "osm_carto_light" ? "selected" : ""}>OSM 矢量浅色</option>
+            <option value="osm_raster" ${bm === "osm_raster" ? "selected" : ""}>OSM 标准街道</option>
+            <option value="offline_vector" ${bm === "offline_vector" ? "selected" : ""}>离线中国/世界矢量</option>
+            <option value="protomaps_offline" ${bm === "protomaps_offline" ? "selected" : ""}>Protomaps 离线包</option>
+            <option value="protomaps_online" ${bm === "protomaps_online" ? "selected" : ""}>Protomaps 在线 URL</option>
+          </select>
+          <label id="biMdlPmFileLbl" style="${bm === "protomaps_offline" ? "" : "display:none;"}">离线地图包</label>
+          <select class="ctrl-select mono" id="biMdlPmFile" style="${bm === "protomaps_offline" ? "" : "display:none;"}">
+            <option value="">— 选择 .pmtiles —</option>
+            ${pmtiles.map((p) => `<option value="${esc(p.filename)}" ${st.pmtilesFile === p.filename ? "selected" : ""}>${esc(p.filename)} (${p.size_kb} KB)</option>`).join("")}
+          </select>
+          <label id="biMdlPmUrlLbl" style="${bm === "protomaps_online" ? "" : "display:none;"}">Protomaps URL</label>
+          <input class="ctrl-input mono" id="biMdlPmUrl" value="${esc(st.pmtilesUrl || "")}" placeholder="https://.../map.pmtiles" style="${bm === "protomaps_online" ? "" : "display:none;"}" />
+          <label>视角 / 配色</label>
+          <div class="prop-row2">
+            <select class="ctrl-select" id="biMdlGeoPitch">
+              <option value="0" ${Number(st.pitch ?? 45) === 0 ? "selected" : ""}>2D 俯视 (0°)</option>
+              <option value="45" ${Number(st.pitch ?? 45) === 45 ? "selected" : ""}>3D 倾斜 (45°)</option>
+              <option value="60" ${Number(st.pitch ?? 45) === 60 ? "selected" : ""}>3D 低空 (60°)</option>
+            </select>
+            <select class="ctrl-select" id="biMdlGeoScheme">
+              <option value="cyan_blue" ${(st.colorScheme || "cyan_blue") === "cyan_blue" ? "selected" : ""}>科技青蓝</option>
+              <option value="fire_heat" ${st.colorScheme === "fire_heat" ? "selected" : ""}>烈焰热力</option>
+              <option value="emerald" ${st.colorScheme === "emerald" ? "selected" : ""}>翡翠生态</option>
+              <option value="violet_gold" ${st.colorScheme === "violet_gold" ? "selected" : ""}>紫金霓虹</option>
+              <option value="load_rag" ${st.colorScheme === "load_rag" ? "selected" : ""}>负荷红黄绿</option>
+            </select>
+          </div>
+          ${gKind === "point" ? `
+            <label>经度 / 纬度</label>
+            <div class="prop-row2">
+              <select class="ctrl-select" id="biMdlGeoLon">${buildFieldSelectOptionsHtml(ds, fLon, false)}</select>
+              <select class="ctrl-select" id="biMdlGeoLat">${buildFieldSelectOptionsHtml(ds, fLat, false)}</select>
+            </div>
+          ` : gKind === "arc" ? `
+            <label>起点 经/纬</label>
+            <div class="prop-row2">
+              <select class="ctrl-select" id="biMdlGeoSLon">${buildFieldSelectOptionsHtml(ds, fSLon, false)}</select>
+              <select class="ctrl-select" id="biMdlGeoSLat">${buildFieldSelectOptionsHtml(ds, fSLat, false)}</select>
+            </div>
+            <label>终点 经/纬</label>
+            <div class="prop-row2">
+              <select class="ctrl-select" id="biMdlGeoDLon">${buildFieldSelectOptionsHtml(ds, fDLon, false)}</select>
+              <select class="ctrl-select" id="biMdlGeoDLat">${buildFieldSelectOptionsHtml(ds, fDLat, false)}</select>
+            </div>
+          ` : `
+            <label>${gKind === "polygon" ? "多边形字段" : "路径字段"}</label>
+            <select class="ctrl-select" id="biMdlGeoField">${buildFieldSelectOptionsHtml(ds, fGeo, false)}</select>
+            ${gKind === "polygon" ? `<label>3D 高度字段</label><select class="ctrl-select" id="biMdlGeoHeight">${buildFieldSelectOptionsHtml(ds, fHeight, false)}</select>` : ""}
+          `}
+          <label>指标 / 名称</label>
+          <div class="prop-row2">
+            <select class="ctrl-select" id="biMdlGeoVal">${buildFieldSelectOptionsHtml(ds, fVal, false)}</select>
+            <select class="ctrl-select" id="biMdlGeoName">${buildFieldSelectOptionsHtml(ds, fName, false)}</select>
+          </div>
+        `;
+      }
+      if (w.type === "ts_curve") {
+        const tFld = dc.timeField && fields.includes(dc.timeField) ? dc.timeField : (fields.find((f) => /time|date|ts/i.test(f)) || fields[0] || "");
+        const gFld = dc.granularityField && fields.includes(dc.granularityField) ? dc.granularityField : (fields.includes("granularity") ? "granularity" : "");
+        const curSeries = Array.isArray(st.series) && st.series.length ? st.series : [
+          { field: fields[2] || fields[1] || "", title: fields[2] || "曲线 1", seriesType: "smooth", yAxisIndex: 0, color: "#38BDF8", lineWidth: 2, lineStyle: "solid", pointShape: "circle", pointSize: 3.5, pointColor: "#38BDF8", areaFill: true, stack: false, editable: true },
+        ];
+        const mkRow = (s, idx) => `
+          <tr data-ts-srow="${idx}">
+            <td class="ix-cell-td"><select class="ix-cell-input" data-tsc-f>${buildFieldSelectOptionsHtml(ds, s.field || "", false)}</select></td>
+            <td class="ix-cell-td"><input class="ix-cell-input" data-tsc-t value="${esc(s.title || s.field || "")}" /></td>
+            <td class="ix-cell-td"><select class="ix-cell-input" data-tsc-type>
+              ${[["smooth", "平滑"], ["line", "折线"], ["step", "阶梯"], ["bar", "柱状"]].map(([v, l]) => `<option value="${v}" ${(s.seriesType || "line") === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select></td>
+            <td class="ix-cell-td"><select class="ix-cell-input" data-tsc-axis>
+              <option value="0" ${Number(s.yAxisIndex) !== 1 ? "selected" : ""}>左</option>
+              <option value="1" ${Number(s.yAxisIndex) === 1 ? "selected" : ""}>右</option>
+            </select></td>
+            <td class="ix-cell-td" style="text-align:center;"><input type="color" data-tsc-col value="${esc(s.color || "#38BDF8")}" style="width:24px;height:20px;border:0;background:transparent;cursor:pointer;" /></td>
+            <td class="ix-cell-td"><select class="ix-cell-input mono" data-tsc-lw>${[1, 1.5, 2, 2.5, 3, 4, 5].map((n) => `<option value="${n}" ${Number(s.lineWidth ?? 2) === n ? "selected" : ""}>${n}</option>`).join("")}</select></td>
+            <td class="ix-cell-td"><select class="ix-cell-input" data-tsc-ls>
+              ${[["solid", "实"], ["dashed", "虚"], ["dotted", "点"]].map(([v, l]) => `<option value="${v}" ${(s.lineStyle || "solid") === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select></td>
+            <td class="ix-cell-td"><select class="ix-cell-input" data-tsc-ps>
+              ${[["circle", "圆"], ["hollow", "空圆"], ["square", "方"], ["diamond", "菱"], ["triangle", "三角"], ["none", "无"]].map(([v, l]) => `<option value="${v}" ${(s.pointShape || "circle") === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select></td>
+            <td class="ix-cell-td"><input type="number" step="0.5" min="0" max="10" class="ix-cell-input mono" data-tsc-psz value="${Number(s.pointSize ?? 3.5)}" style="width:42px;" /></td>
+            <td class="ix-cell-td" style="text-align:center;"><input type="color" data-tsc-pcol value="${esc(s.pointColor || s.color || "#38BDF8")}" style="width:24px;height:20px;border:0;background:transparent;cursor:pointer;" /></td>
+            <td style="text-align:center;"><input type="checkbox" data-tsc-area ${s.areaFill ? "checked" : ""} /></td>
+            <td style="text-align:center;"><input type="checkbox" data-tsc-stack ${s.stack ? "checked" : ""} /></td>
+            <td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-tsc-del style="color:var(--danger);">✕</button></td>
+          </tr>`;
+        return `
+          <label>时间 / 粒度列</label>
+          <div class="prop-row2">
+            <select class="ctrl-select" id="biMdlTsTimeFld">${buildFieldSelectOptionsHtml(ds, tFld, false)}</select>
+            <select class="ctrl-select" id="biMdlTsGranFld">${buildFieldSelectOptionsHtml(ds, gFld, true, "— 无粒度列 —")}</select>
+          </div>
+          <label>默认粒度 / 形态</label>
+          <div class="prop-row2">
+            <select class="ctrl-select" id="biMdlTsGran">
+              ${[["hour", "当时"], ["day", "当日"], ["month", "当月"], ["year", "当年"]].map(([v, l]) => `<option value="${v}" ${(st.granularity || "day") === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select>
+            <select class="ctrl-select" id="biMdlTsMode">
+              ${[["line", "曲线"], ["area", "阴影面积"], ["stack", "堆叠累积"], ["bar", "柱状图"], ["combo", "柱+线混合"]].map(([v, l]) => `<option value="${v}" ${(st.displayMode || "area") === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select>
+          </div>
+          <label style="align-self:start;padding-top:4px;">曲线系列</label>
+          <div style="display:flex;flex-direction:column;gap:4px;min-width:0;">
+            <div><button type="button" class="btn btn-xs btn-primary" id="biMdlTsAddSeries">＋ 添加曲线</button></div>
+            <div class="table-wrap" style="max-height:175px;border:1px solid var(--border-subtle);">
+              <table class="data-table" style="font-size:11px;">
+                <thead><tr><th>字段</th><th>标题</th><th>形态</th><th>轴</th><th>线色</th><th>粗细</th><th>线型</th><th>点型</th><th>点大</th><th>点色</th><th>阴影</th><th>累积</th><th></th></tr></thead>
+                <tbody id="biMdlTsSeriesTbody">${curSeries.map(mkRow).join("")}</tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
       if (["kpi", "gauge", "liquid"].includes(w.type)) {
         return `
           <label>数值字段</label>
@@ -5441,6 +5631,41 @@ export class ScreenDesigner {
       document.getElementById("biMdlColsNone")?.addEventListener("click", () => {
         document.querySelectorAll('#biMdlColsGrid input[type="checkbox"]').forEach((c) => { c.checked = false; });
       });
+      const bmSel = document.getElementById("biMdlGeoBasemap");
+      bmSel?.addEventListener("change", () => {
+        const v = bmSel.value;
+        const setD = (id, show) => { const el = document.getElementById(id); if (el) el.style.display = show ? "" : "none"; };
+        setD("biMdlPmFileLbl", v === "protomaps_offline");
+        setD("biMdlPmFile", v === "protomaps_offline");
+        setD("biMdlPmUrlLbl", v === "protomaps_online");
+        setD("biMdlPmUrl", v === "protomaps_online");
+      });
+      const tsTb = document.getElementById("biMdlTsSeriesTbody");
+      tsTb?.querySelectorAll("[data-tsc-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (tsTb.querySelectorAll("tr").length <= 1) return;
+          btn.closest("tr")?.remove();
+        });
+      });
+      document.getElementById("biMdlTsAddSeries")?.addEventListener("click", () => {
+        if (!tsTb) return;
+        const firstTr = tsTb.querySelector("tr");
+        if (!firstTr) return;
+        const clone = firstTr.cloneNode(true);
+        const palette = ["#38BDF8", "#F59E0B", "#34D399", "#A855F7", "#F43F5E"];
+        const nextCol = palette[tsTb.querySelectorAll("tr").length % palette.length];
+        const cInp = clone.querySelector("[data-tsc-col]");
+        const pcInp = clone.querySelector("[data-tsc-pcol]");
+        if (cInp) cInp.value = nextCol;
+        if (pcInp) pcInp.value = nextCol;
+        const tInp = clone.querySelector("[data-tsc-t]");
+        if (tInp) tInp.value = `曲线 ${tsTb.querySelectorAll("tr").length + 1}`;
+        clone.querySelector("[data-tsc-del]")?.addEventListener("click", () => {
+          if (tsTb.querySelectorAll("tr").length <= 1) return;
+          clone.remove();
+        });
+        tsTb.appendChild(clone);
+      });
     };
     bindTableBtns();
 
@@ -5489,7 +5714,56 @@ export class ScreenDesigner {
         }
         w.dataConfig.datasetCode = nextDs;
         w.dataConfig.drillReportCode = document.getElementById("biMdlDrillRpt")?.value || "";
-        if (["kpi", "gauge", "liquid"].includes(w.type)) {
+        if (isGeoEngineWidget(w.type)) {
+          w.style.basemap = document.getElementById("biMdlGeoBasemap")?.value || "offline_vector";
+          w.style.pmtilesFile = document.getElementById("biMdlPmFile")?.value || "";
+          w.style.pmtilesUrl = document.getElementById("biMdlPmUrl")?.value?.trim() || "";
+          w.style.pitch = Number(document.getElementById("biMdlGeoPitch")?.value || 0);
+          w.style.extruded = w.style.pitch > 0;
+          w.style.colorScheme = document.getElementById("biMdlGeoScheme")?.value || "cyan_blue";
+          const gKind = getGeoGeomKind(w.type);
+          if (gKind === "point") {
+            w.dataConfig.lonField = document.getElementById("biMdlGeoLon")?.value || "";
+            w.dataConfig.latField = document.getElementById("biMdlGeoLat")?.value || "";
+          } else if (gKind === "arc") {
+            w.dataConfig.srcLonField = document.getElementById("biMdlGeoSLon")?.value || "";
+            w.dataConfig.srcLatField = document.getElementById("biMdlGeoSLat")?.value || "";
+            w.dataConfig.dstLonField = document.getElementById("biMdlGeoDLon")?.value || "";
+            w.dataConfig.dstLatField = document.getElementById("biMdlGeoDLat")?.value || "";
+          } else {
+            w.dataConfig.geoField = document.getElementById("biMdlGeoField")?.value || "";
+            const hEl = document.getElementById("biMdlGeoHeight");
+            if (hEl) w.dataConfig.heightField = hEl.value || "";
+          }
+          w.dataConfig.valueField = document.getElementById("biMdlGeoVal")?.value || "";
+          w.dataConfig.nameField = document.getElementById("biMdlGeoName")?.value || "";
+        } else if (w.type === "ts_curve") {
+          w.dataConfig.timeField = document.getElementById("biMdlTsTimeFld")?.value || "ts_time";
+          w.dataConfig.granularityField = document.getElementById("biMdlTsGranFld")?.value || "";
+          w.style.granularity = document.getElementById("biMdlTsGran")?.value || "day";
+          w.style.displayMode = document.getElementById("biMdlTsMode")?.value || "area";
+          const nextSeries = [];
+          document.querySelectorAll("#biMdlTsSeriesTbody tr").forEach((tr) => {
+            const field = tr.querySelector("[data-tsc-f]")?.value || "";
+            if (!field) return;
+            nextSeries.push({
+              field,
+              title: tr.querySelector("[data-tsc-t]")?.value?.trim() || field,
+              seriesType: tr.querySelector("[data-tsc-type]")?.value || "line",
+              yAxisIndex: Number(tr.querySelector("[data-tsc-axis]")?.value || 0),
+              color: tr.querySelector("[data-tsc-col]")?.value || "#38BDF8",
+              lineWidth: Number(tr.querySelector("[data-tsc-lw]")?.value || 2),
+              lineStyle: tr.querySelector("[data-tsc-ls]")?.value || "solid",
+              pointShape: tr.querySelector("[data-tsc-ps]")?.value || "circle",
+              pointSize: Number(tr.querySelector("[data-tsc-psz]")?.value || 3.5),
+              pointColor: tr.querySelector("[data-tsc-pcol]")?.value || "#38BDF8",
+              areaFill: Boolean(tr.querySelector("[data-tsc-area]")?.checked),
+              stack: Boolean(tr.querySelector("[data-tsc-stack]")?.checked),
+              editable: true,
+            });
+          });
+          if (nextSeries.length) w.style.series = nextSeries;
+        } else if (["kpi", "gauge", "liquid"].includes(w.type)) {
           w.dataConfig.valueField = document.getElementById("biMdlValField")?.value || "";
           w.style.agg = document.getElementById("biMdlAgg")?.value || "sum";
           w.style.unit = document.getElementById("biMdlUnit")?.value ?? "";
@@ -5568,7 +5842,9 @@ export class ScreenDesigner {
         const fSet = new Set(ds.fields || []);
         const meta = ds.field_meta || {};
 
-        if (["kpi", "gauge", "liquid"].includes(w.type)) {
+        if (isGeoEngineWidget(w.type) || w.type === "ts_curve") {
+          return;
+        } else if (["kpi", "gauge", "liquid"].includes(w.type)) {
           const vf = dc.valueField || "";
           if (!vf) {
             issues.push({ level: "error", location: wLabel, category: "数值字段缺失", message: "单值指标组件未选择数值字段，请双击组件配置。", locate: loc });

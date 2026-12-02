@@ -988,6 +988,9 @@ def seed_initial_data() -> None:
         # 11. 幂等预置 v18.0 受控指令模板与 Qt Signal-Slot 交互式调控演示大屏
         _seed_signal_slot_demo(conn, ts)
 
+        # 12. 幂等预置 v19.0 空间地理点/线/面数据集与 GIS 2D/3D 全景态势大屏
+        _seed_gis_3d_demo(conn, ts)
+
 
 def _seed_signal_slot_demo(conn: Any, ts: str) -> None:
     """幂等写入 v18.0 受控后台指令模板与「⚡ Qt Signal-Slot 交互式调控台（演示）」大屏。"""
@@ -1155,3 +1158,266 @@ def _seed_signal_slot_demo(conn: Any, ts: str) -> None:
                     ts,
                 ),
             )
+
+
+def _seed_gis_3d_demo(conn: Any, ts: str) -> None:
+    """幂等预置 v19.0 空间地理点/线/面数据集及「🗺 GIS 空间 2D/3D 全景态势大屏」。"""
+    ds_row = conn.execute("SELECT id FROM datasources WHERE type = 'sqlite' ORDER BY id ASC LIMIT 1").fetchone()
+    if not ds_row:
+        ds_row = conn.execute("SELECT id FROM datasources ORDER BY id ASC LIMIT 1").fetchone()
+    if not ds_row:
+        return
+    ds_id = ds_row["id"]
+
+    geo_datasets = [
+        (
+            "全国能源站点空间点数据",
+            "geo_points_sites",
+            "SELECT site_code, site_name, province, lon, lat, capacity_mw, load_rate, status FROM geo_power_sites",
+            ["site_code", "site_name", "province", "lon", "lat", "capacity_mw", "load_rate", "status"],
+            {
+                "site_name": {"label": "站点名称", "role": "dimension"},
+                "province": {"label": "省份", "role": "dimension"},
+                "lon": {"label": "经度", "role": "dimension"},
+                "lat": {"label": "纬度", "role": "dimension"},
+                "capacity_mw": {"label": "装机容量(MW)", "role": "measure", "unit": "MW"},
+                "load_rate": {"label": "负载率(%)", "role": "measure", "unit": "%"},
+            },
+        ),
+        (
+            "全国特高压输电走廊线数据",
+            "geo_lines_corridor",
+            "SELECT line_code, line_name, src_city, dst_city, src_lon, src_lat, dst_lon, dst_lat, path_json, flow_mw, voltage_kv FROM geo_corridor_lines",
+            ["line_code", "line_name", "src_city", "dst_city", "src_lon", "src_lat", "dst_lon", "dst_lat", "path_json", "flow_mw", "voltage_kv"],
+            {
+                "line_name": {"label": "走廊名称", "role": "dimension"},
+                "src_city": {"label": "起点城市", "role": "dimension"},
+                "dst_city": {"label": "终点城市", "role": "dimension"},
+                "flow_mw": {"label": "输送功率(MW)", "role": "measure", "unit": "MW"},
+                "voltage_kv": {"label": "电压等级(kV)", "role": "measure", "unit": "kV"},
+            },
+        ),
+        (
+            "重点能源示范片区面数据",
+            "geo_polygons_zones",
+            "SELECT zone_code, zone_name, category, center_lon, center_lat, height_m, load_mw, polygon_json FROM geo_zone_polygons",
+            ["zone_code", "zone_name", "category", "center_lon", "center_lat", "height_m", "load_mw", "polygon_json"],
+            {
+                "zone_name": {"label": "片区名称", "role": "dimension"},
+                "category": {"label": "类型", "role": "dimension"},
+                "height_m": {"label": "3D高度(m)", "role": "measure", "unit": "m"},
+                "load_mw": {"label": "片区负荷(MW)", "role": "measure", "unit": "MW"},
+            },
+        ),
+    ]
+    for name, code, sql, fields, fmeta in geo_datasets:
+        if not conn.execute("SELECT id FROM datasets WHERE code = ?", (code,)).fetchone():
+            conn.execute(
+                "INSERT INTO datasets (datasource_id, name, code, type, query_text, params_json, fields_json, config_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'sql', ?, '[]', ?, ?, ?, ?)",
+                (
+                    ds_id,
+                    name,
+                    code,
+                    sql,
+                    json.dumps(fields, ensure_ascii=False),
+                    json.dumps({"cacheTtl": 0, "fieldMeta": fmeta}, ensure_ascii=False),
+                    ts,
+                    ts,
+                ),
+            )
+
+    bi_code = "bi_gis_3d_panorama"
+    existing_gis = conn.execute("SELECT id, config_json FROM dashboards WHERE code = ?", (bi_code,)).fetchone()
+    if existing_gis:
+        raw_cfg = str(existing_gis["config_json"] or "")
+        if '"offline_vector"' in raw_cfg:
+            conn.execute(
+                "UPDATE dashboards SET config_json = ?, updated_at = ? WHERE id = ?",
+                (raw_cfg.replace('"offline_vector"', '"osm_carto_dark"'), ts, existing_gis["id"]),
+            )
+    else:
+        gis_cfg = {
+            "canvas": {"width": 1280, "height": 740, "bgColor": "#071122", "layoutMode": "free"},
+            "widgets": [
+                {
+                    "id": "w_gis_title",
+                    "type": "title",
+                    "title": "🗺 GIS 空间 2D/3D 全景态势（MapLibre + Deck.gl + AntV L7）",
+                    "x": 16, "y": 10, "w": 1052, "h": 42, "zIndex": 2,
+                    "dataConfig": {"text": "🗺 GIS 空间 2D/3D 全景态势（MapLibre + Deck.gl + AntV L7）"},
+                    "style": {"fontSize": 18, "frame": "tech"},
+                },
+                {
+                    "id": "w_gis_clock",
+                    "type": "clock",
+                    "title": "时钟",
+                    "x": 1080, "y": 10, "w": 184, "h": 42, "zIndex": 2,
+                    "dataConfig": {},
+                    "style": {"frame": "tech"},
+                },
+                {
+                    "id": "w_gis_col3d",
+                    "type": "geo_column_3d",
+                    "title": "Deck.gl 3D 能源站点立体柱",
+                    "x": 16, "y": 62, "w": 616, "h": 324, "zIndex": 2,
+                    "dataConfig": {
+                        "datasetCode": "geo_points_sites",
+                        "lonField": "lon", "latField": "lat",
+                        "valueField": "capacity_mw", "nameField": "site_name",
+                    },
+                    "style": {"frame": "tech", "basemap": "osm_carto_dark", "pitch": 45, "colorScheme": "cyan_blue"},
+                },
+                {
+                    "id": "w_gis_arc3d",
+                    "type": "geo_arc_3d",
+                    "title": "Deck.gl 3D 特高压输电飞线走廊",
+                    "x": 648, "y": 62, "w": 616, "h": 324, "zIndex": 2,
+                    "dataConfig": {
+                        "datasetCode": "geo_lines_corridor",
+                        "srcLonField": "src_lon", "srcLatField": "src_lat",
+                        "dstLonField": "dst_lon", "dstLatField": "dst_lat",
+                        "valueField": "flow_mw", "nameField": "line_name",
+                    },
+                    "style": {"frame": "tech", "basemap": "osm_carto_dark", "pitch": 45, "colorScheme": "fire_heat"},
+                },
+                {
+                    "id": "w_gis_poly3d",
+                    "type": "geo_polygon_3d",
+                    "title": "Deck.gl 3D 示范片区立体白模",
+                    "x": 16, "y": 398, "w": 616, "h": 326, "zIndex": 2,
+                    "dataConfig": {
+                        "datasetCode": "geo_polygons_zones",
+                        "geoField": "polygon_json", "heightField": "height_m",
+                        "valueField": "load_mw", "nameField": "zone_name",
+                    },
+                    "style": {"frame": "tech", "basemap": "osm_carto_dark", "pitch": 45, "extruded": True, "colorScheme": "emerald"},
+                },
+                {
+                    "id": "w_gis_l7_pt",
+                    "type": "l7_point_bubble",
+                    "title": "AntV L7 站点呼吸气泡态势",
+                    "x": 648, "y": 398, "w": 616, "h": 326, "zIndex": 2,
+                    "dataConfig": {
+                        "datasetCode": "geo_points_sites",
+                        "lonField": "lon", "latField": "lat",
+                        "valueField": "capacity_mw", "nameField": "site_name",
+                    },
+                    "style": {"frame": "tech", "basemap": "osm_carto_dark", "pitch": 0, "colorScheme": "violet_gold"},
+                },
+            ],
+        }
+        conn.execute(
+            "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) "
+            "VALUES (?, ?, 'gis', 'general', ?, ?, ?, ?)",
+            (
+                "🗺 GIS 空间 2D/3D 全景态势大屏",
+                bi_code,
+                "基于 OSM + Protomaps（在线/离线）+ MapLibre GL JS + Deck.gl + AntV L7 的点/线/面 2D/3D 空间可视化",
+                json.dumps(gis_cfg, ensure_ascii=False),
+                ts,
+                ts,
+            ),
+        )
+
+    # 预置时间序列曲线数据集与演示大屏
+    if not conn.execute("SELECT id FROM datasets WHERE code = 'ts_curve_power'").fetchone():
+        conn.execute(
+            "INSERT INTO datasets (datasource_id, name, code, type, query_text, params_json, fields_json, config_json, created_at, updated_at) "
+            "VALUES (?, ?, 'ts_curve_power', 'sql', ?, '[]', ?, ?, ?, ?)",
+            (
+                ds_id,
+                "时间序列电力调度曲线数据",
+                "SELECT id, ts_time, granularity, load_mw, pv_mw, wind_mw, plan_mw, price_yuan FROM ts_power_curve ORDER BY ts_time ASC",
+                json.dumps(["id", "ts_time", "granularity", "load_mw", "pv_mw", "wind_mw", "plan_mw", "price_yuan"], ensure_ascii=False),
+                json.dumps(
+                    {
+                        "cacheTtl": 0,
+                        "fieldMeta": {
+                            "ts_time": {"label": "时刻", "role": "dimension"},
+                            "granularity": {"label": "粒度", "role": "dimension"},
+                            "load_mw": {"label": "系统负荷(MW)", "role": "measure", "unit": "MW"},
+                            "pv_mw": {"label": "光伏出力(MW)", "role": "measure", "unit": "MW"},
+                            "wind_mw": {"label": "风电出力(MW)", "role": "measure", "unit": "MW"},
+                            "plan_mw": {"label": "调度计划(MW)", "role": "measure", "unit": "MW"},
+                            "price_yuan": {"label": "实时电价(元)", "role": "measure", "unit": "元"},
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                ts,
+                ts,
+            ),
+        )
+
+    ts_bi_code = "bi_ts_curve_demo"
+    if not conn.execute("SELECT id FROM dashboards WHERE code = ?", (ts_bi_code,)).fetchone():
+        ts_cfg = {
+            "canvas": {"width": 1280, "height": 740, "bgColor": "#071122", "layoutMode": "free"},
+            "widgets": [
+                {
+                    "id": "w_ts_title",
+                    "type": "title",
+                    "title": "📈 时间序列多曲线调度看板（双轴 / 平移 / 样式定制 / 拖拽右键回写）",
+                    "x": 16, "y": 10, "w": 1052, "h": 42, "zIndex": 2,
+                    "dataConfig": {"text": "📈 时间序列多曲线调度看板（双轴 / 平移 / 样式定制 / 拖拽右键回写）"},
+                    "style": {"fontSize": 18, "frame": "tech"},
+                },
+                {
+                    "id": "w_ts_clock",
+                    "type": "clock",
+                    "title": "时钟",
+                    "x": 1080, "y": 10, "w": 184, "h": 42, "zIndex": 2,
+                    "dataConfig": {},
+                    "style": {"frame": "tech"},
+                },
+                {
+                    "id": "w_ts_main",
+                    "type": "ts_curve",
+                    "title": "主网负荷与电价双轴曲线（支持连续拖拽+右键保存）",
+                    "x": 16, "y": 62, "w": 1248, "h": 340, "zIndex": 2,
+                    "dataConfig": {"datasetCode": "ts_curve_power", "timeField": "ts_time", "granularityField": "granularity"},
+                    "editConfig": {"enabled": True, "scope": "all", "dragCurve": True, "tableName": "ts_power_curve", "pkField": "id"},
+                    "style": {
+                        "frame": "tech",
+                        "granularity": "day",
+                        "displayMode": "area",
+                        "series": [
+                            {"field": "load_mw", "title": "系统负荷(MW)", "seriesType": "smooth", "yAxisIndex": 0, "color": "#38BDF8", "lineWidth": 2.5, "lineStyle": "solid", "pointShape": "circle", "pointSize": 4, "pointColor": "#38BDF8", "areaFill": True, "stack": False, "editable": True},
+                            {"field": "plan_mw", "title": "调度计划(MW)", "seriesType": "line", "yAxisIndex": 0, "color": "#F59E0B", "lineWidth": 2, "lineStyle": "dashed", "pointShape": "hollow", "pointSize": 3.5, "pointColor": "#F59E0B", "areaFill": False, "stack": False, "editable": True},
+                            {"field": "price_yuan", "title": "实时电价(元)", "seriesType": "step", "yAxisIndex": 1, "color": "#A855F7", "lineWidth": 2, "lineStyle": "solid", "pointShape": "diamond", "pointSize": 4, "pointColor": "#C084FC", "areaFill": False, "stack": False, "editable": False},
+                        ],
+                    },
+                },
+                {
+                    "id": "w_ts_mix",
+                    "type": "ts_curve",
+                    "title": "新能源风光堆叠柱 + 负荷曲线混合视图",
+                    "x": 16, "y": 414, "w": 1248, "h": 310, "zIndex": 2,
+                    "dataConfig": {"datasetCode": "ts_curve_power", "timeField": "ts_time", "granularityField": "granularity"},
+                    "editConfig": {"enabled": False},
+                    "style": {
+                        "frame": "tech",
+                        "granularity": "month",
+                        "displayMode": "combo",
+                        "series": [
+                            {"field": "pv_mw", "title": "光伏出力(MW)", "seriesType": "bar", "yAxisIndex": 0, "color": "#FACC15", "lineWidth": 2, "lineStyle": "solid", "pointShape": "none", "pointSize": 0, "pointColor": "#FACC15", "areaFill": False, "stack": True, "editable": False},
+                            {"field": "wind_mw", "title": "风电出力(MW)", "seriesType": "bar", "yAxisIndex": 0, "color": "#34D399", "lineWidth": 2, "lineStyle": "solid", "pointShape": "none", "pointSize": 0, "pointColor": "#34D399", "areaFill": False, "stack": True, "editable": False},
+                            {"field": "load_mw", "title": "总负荷(MW)", "seriesType": "smooth", "yAxisIndex": 0, "color": "#38BDF8", "lineWidth": 2.5, "lineStyle": "solid", "pointShape": "square", "pointSize": 4, "pointColor": "#38BDF8", "areaFill": False, "stack": False, "editable": False},
+                        ],
+                    },
+                },
+            ],
+        }
+        conn.execute(
+            "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) "
+            "VALUES (?, ?, 'analytics', 'general', ?, ?, ?, ?)",
+            (
+                "📈 时间序列多曲线调度看板",
+                ts_bi_code,
+                "支持当时/当日/当月/当年切换与左右平移、双轴多曲线样式定制、点击图例显隐及鼠标连续拖拽右键回写数据库",
+                json.dumps(ts_cfg, ensure_ascii=False),
+                ts,
+                ts,
+            ),
+        )

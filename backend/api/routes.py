@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -2880,6 +2880,152 @@ def delete_geo_map(code: str) -> dict[str, Any]:
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="离线地图不存在")
     return {"ok": True}
+
+
+# ======================== v19.0 Protomaps (.pmtiles) 离线地图包管理与 HTTP 206 Range 服务 ========================
+
+def _get_pmtiles_dir() -> Path:
+    d = get_data_dir() / "pmtiles"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _safe_pmtiles_path(filename: str) -> Path:
+    clean = Path(str(filename or "")).name
+    if not clean or clean in (".", "..") or not clean.lower().endswith(".pmtiles"):
+        raise HTTPException(status_code=400, detail="仅支持合法的 .pmtiles 文件名")
+    if not re.match(r"^[a-zA-Z0-9_\-\.\u4e00-\u9fff]+$", clean):
+        raise HTTPException(status_code=400, detail="文件名包含非法字符")
+    return _get_pmtiles_dir() / clean
+
+
+@router.get("/pmtiles")
+def list_pmtiles() -> list[dict[str, Any]]:
+    """列出本地托管的全部 Protomaps (.pmtiles) 离线地图包。"""
+    pdir = _get_pmtiles_dir()
+    items: list[dict[str, Any]] = []
+    for fp in sorted(pdir.glob("*.pmtiles"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not fp.is_file():
+            continue
+        st = fp.stat()
+        items.append(
+            {
+                "filename": fp.name,
+                "size_bytes": st.st_size,
+                "size_kb": round(st.st_size / 1024, 1),
+                "url": f"/api/pmtiles/files/{quote(fp.name)}",
+                "pmtiles_url": f"pmtiles:///api/pmtiles/files/{quote(fp.name)}",
+                "updated_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+            }
+        )
+    return items
+
+
+@router.post("/pmtiles/upload")
+async def upload_pmtiles(request: Request, filename: str = Query(..., description="离线地图包文件名（必须以 .pmtiles 结尾）")) -> dict[str, Any]:
+    """流式上传 Protomaps (.pmtiles) 离线地图包（校验 PMTiles 魔数头，零 multipart 依赖）。"""
+    target = _safe_pmtiles_path(filename)
+    tmp_path = target.with_suffix(".pmtiles.uploading")
+    total_size = 0
+    header_buf = bytearray()
+    try:
+        with tmp_path.open("wb") as fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                if len(header_buf) < 16:
+                    header_buf.extend(chunk[: 16 - len(header_buf)])
+                fh.write(chunk)
+                total_size += len(chunk)
+        if total_size < 7 or bytes(header_buf[:7]) != b"PMTiles":
+            tmp_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="无效的 Protomaps 文件：缺少 PMTiles 魔数头")
+        os.replace(tmp_path, target)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"保存离线地图包失败: {exc}") from exc
+    return {
+        "ok": True,
+        "filename": target.name,
+        "size_bytes": total_size,
+        "size_kb": round(total_size / 1024, 1),
+        "url": f"/api/pmtiles/files/{quote(target.name)}",
+        "pmtiles_url": f"pmtiles:///api/pmtiles/files/{quote(target.name)}",
+    }
+
+
+@router.head("/pmtiles/files/{filename}")
+def head_pmtiles_file(filename: str) -> Response:
+    target = _safe_pmtiles_path(filename)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="离线地图包不存在")
+    size = target.stat().st_size
+    return Response(
+        status_code=200,
+        media_type="application/octet-stream",
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(size),
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
+
+
+@router.get("/pmtiles/files/{filename}")
+def serve_pmtiles_file(filename: str, range_header: str | None = Header(default=None, alias="Range")) -> Response:
+    """支持 RFC 7233 HTTP 206 Partial Content 字节范围流，供 pmtiles.js 按需读取瓦片。"""
+    target = _safe_pmtiles_path(filename)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="离线地图包不存在")
+    file_size = target.stat().st_size
+    if not range_header:
+        return FileResponse(
+            str(target),
+            media_type="application/octet-stream",
+            headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=3600"},
+        )
+    m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
+    if not m:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+    start_s, end_s = m.group(1), m.group(2)
+    if start_s == "" and end_s == "":
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+    if start_s == "":
+        suffix_len = int(end_s)
+        start = max(0, file_size - suffix_len)
+        end = file_size - 1
+    else:
+        start = int(start_s)
+        end = int(end_s) if end_s else file_size - 1
+    if start < 0 or start >= file_size or end < start:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+    end = min(end, file_size - 1)
+    length = end - start + 1
+    with target.open("rb") as fh:
+        fh.seek(start)
+        chunk = fh.read(length)
+    return Response(
+        content=chunk,
+        status_code=206,
+        media_type="application/octet-stream",
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Content-Length": str(len(chunk)),
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
+
+
+@router.delete("/pmtiles/{filename}")
+def delete_pmtiles_file(filename: str) -> dict[str, Any]:
+    target = _safe_pmtiles_path(filename)
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="离线地图包不存在")
+    target.unlink()
+    return {"ok": True, "filename": target.name}
 
 
 @router.get("/templates/gallery")

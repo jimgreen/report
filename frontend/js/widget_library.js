@@ -34,6 +34,7 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "status", labelKey: "bi.w.status", fallback: "状态指示灯", w: 320, h: 120, height: 130, needsData: true },
   { type: "combo", labelKey: "bi.w.combo", fallback: "柱折双轴图", w: 460, h: 270, height: 230, needsData: true },
   { type: "carousel_card", labelKey: "bi.w.carouselCard", fallback: "轮播指标卡", w: 340, h: 200, height: 180, needsData: true },
+  { type: "ts_curve", labelKey: "bi.w.tsCurve", fallback: "时间序列曲线", w: 620, h: 320, height: 280, needsData: true },
   // 12 种离线 Apache ECharts 炫酷高阶可视化控件
   { type: "ec_sankey", labelKey: "bi.w.ecSankey", fallback: "桑基流向图", w: 460, h: 280, height: 240, needsData: true },
   { type: "ec_sunburst", labelKey: "bi.w.ecSunburst", fallback: "旭日钻取图", w: 360, h: 280, height: 240, needsData: true },
@@ -77,6 +78,22 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "ctrl_layout_box", labelKey: "bi.w.ctrlLayoutBox", fallback: "弹性布局 (QBox/Grid)", w: 460, h: 240, height: 220, needsData: false, group: "container" },
   { type: "ctrl_splitter", labelKey: "bi.w.ctrlSplitter", fallback: "分割容器 (QSplitter)", w: 620, h: 320, height: 300, needsData: false, group: "container" },
   { type: "ctrl_scroll_area", labelKey: "bi.w.ctrlScrollArea", fallback: "滚动区域 (QScrollArea)", w: 360, h: 280, height: 260, needsData: false, group: "container" },
+  // v19.0 Deck.gl + MapLibre 2D/3D 空间地图组件 (8)
+  { type: "geo_point_2d", labelKey: "bi.w.geoPoint2d", fallback: "地图散点气泡 (2D)", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
+  { type: "geo_column_3d", labelKey: "bi.w.geoColumn3d", fallback: "3D 空间柱状图", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
+  { type: "geo_hex_3d", labelKey: "bi.w.geoHex3d", fallback: "3D 蜂窝聚合图", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
+  { type: "geo_heatmap", labelKey: "bi.w.geoHeatmap", fallback: "地图热力图", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
+  { type: "geo_arc_3d", labelKey: "bi.w.geoArc3d", fallback: "3D 空间飞线/OD", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
+  { type: "geo_path_line", labelKey: "bi.w.geoPathLine", fallback: "地图轨迹/管网线", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
+  { type: "geo_polygon_3d", labelKey: "bi.w.geoPolygon3d", fallback: "2D/3D 区域面/白模", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
+  { type: "geo_grid_3d", labelKey: "bi.w.geoGrid3d", fallback: "3D 栅格矩阵图", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
+  // v19.0 AntV L7 地理可视化系列 (6)
+  { type: "l7_point_bubble", labelKey: "bi.w.l7PointBubble", fallback: "L7 呼吸气泡点图", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
+  { type: "l7_point_3d", labelKey: "bi.w.l7Point3d", fallback: "L7 3D 立体柱点图", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
+  { type: "l7_heatmap_3d", labelKey: "bi.w.l7Heatmap3d", fallback: "L7 3D 峰峦热力图", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
+  { type: "l7_line_arc", labelKey: "bi.w.l7LineArc", fallback: "L7 动效飞线图", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
+  { type: "l7_line_path", labelKey: "bi.w.l7LinePath", fallback: "L7 路径流光图", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
+  { type: "l7_polygon_3d", labelKey: "bi.w.l7Polygon3d", fallback: "L7 3D 区域拔高面", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
 ];
 
 /** v18.0 + v18.1 Qt 容器组件类型集合 */
@@ -141,6 +158,11 @@ export const WIDGET_SIGNALS = {
     { id: "onCurveDragEnd", label: "曲线拖拽结束" },
     { id: "onDataWriteback", label: "回写完成" },
   ],
+  ts_curve: [
+    { id: "onTimeRangeChange", label: "时间窗切换" },
+    { id: "onCurveDragEnd", label: "曲线拖拽结束" },
+    { id: "onDataWriteback", label: "回写完成" },
+  ],
 };
 
 /** v18.0 可用的 Slot 响应槽动作清单 */
@@ -195,6 +217,22 @@ export function getDefaultWidgetStyle(type) {
   if (type === "ctrl_group_box") return { collapsible: true };
   if (type === "ctrl_stack_container") return { tabs: [{ key: "layer_1", label: "视图层 1" }, { key: "layer_2", label: "视图层 2" }], activeTab: "layer_1" };
   if (type === "ctrl_dialog") return { width: 480, height: 260 };
+  if (type === "ts_curve") {
+    return {
+      granularity: "day",
+      displayMode: "area",
+      frame: "tech",
+      series: [
+        { field: "load_mw", title: "系统负荷(MW)", seriesType: "smooth", yAxisIndex: 0, color: "#38BDF8", lineWidth: 2.5, lineStyle: "solid", pointShape: "circle", pointSize: 3.5, pointColor: "#38BDF8", areaFill: true, stack: false, editable: true },
+        { field: "plan_mw", title: "调度计划(MW)", seriesType: "line", yAxisIndex: 0, color: "#F59E0B", lineWidth: 2, lineStyle: "dashed", pointShape: "hollow", pointSize: 3.5, pointColor: "#F59E0B", areaFill: false, stack: false, editable: true },
+        { field: "price_yuan", title: "实时电价(元)", seriesType: "step", yAxisIndex: 1, color: "#A855F7", lineWidth: 2, lineStyle: "solid", pointShape: "diamond", pointSize: 3.5, pointColor: "#C084FC", areaFill: false, stack: false, editable: false },
+      ],
+    };
+  }
+  if (type.startsWith("geo_") || type.startsWith("l7_")) {
+    const is3d = ["geo_column_3d", "geo_hex_3d", "geo_arc_3d", "geo_polygon_3d", "geo_grid_3d", "l7_point_3d", "l7_heatmap_3d", "l7_line_arc", "l7_polygon_3d"].includes(type);
+    return { basemap: "osm_carto_dark", pitch: is3d ? 45 : 0, extruded: is3d, colorScheme: "cyan_blue", frame: "tech" };
+  }
   return {};
 }
 
@@ -203,7 +241,15 @@ export function pickDefaultDatasetForWidget(datasets, widgetType) {
   const list = Array.isArray(datasets) ? datasets : [];
   const firstDs = list[0] || null;
   let ds = list.find((d) => d.code === "kpi_monthly") || list.find((d) => d.code === "region_summary") || firstDs;
-  if (widgetType === "map") ds = list.find((d) => d.code === "region_geo") || ds;
+  if (widgetType === "ts_curve") {
+    ds = list.find((d) => d.code === "ts_curve_power") || ds;
+  } else if (["geo_point_2d", "geo_column_3d", "geo_hex_3d", "geo_heatmap", "geo_grid_3d", "l7_point_bubble", "l7_point_3d", "l7_heatmap_3d"].includes(widgetType)) {
+    ds = list.find((d) => d.code === "geo_points_sites") || list.find((d) => d.code === "region_geo") || ds;
+  } else if (["geo_arc_3d", "geo_path_line", "l7_line_arc", "l7_line_path"].includes(widgetType)) {
+    ds = list.find((d) => d.code === "geo_lines_corridor") || ds;
+  } else if (["geo_polygon_3d", "l7_polygon_3d"].includes(widgetType)) {
+    ds = list.find((d) => d.code === "geo_polygons_zones") || ds;
+  } else if (widgetType === "map") ds = list.find((d) => d.code === "region_geo") || ds;
   else if (widgetType === "funnel") ds = list.find((d) => d.code === "funnel_stage") || ds;
   else if (widgetType === "status") ds = list.find((d) => d.code === "device_telemetry") || ds;
   else if (["bar", "pie", "progress", "wordcloud", "filter"].includes(widgetType)) {
@@ -275,6 +321,21 @@ const WIDGET_SVG_PATHS = {
   ctrl_layout_box: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 12h18"/>',
   ctrl_splitter: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M11 4v16M9 12l-2 0M15 12l2 0"/>',
   ctrl_scroll_area: '<rect x="3" y="4" width="14" height="16" rx="2"/><path d="M20 6v12M19 8l1-2 1 2M19 16l1 2 1-2"/>',
+  ts_curve: '<path d="M3 19h18M4 15l4-5 4 3 4-7 4 4"/><circle cx="8" cy="10" r="1.4" fill="currentColor"/><circle cx="16" cy="6" r="1.4" fill="currentColor"/><path d="M4 5h4M10 5h3" opacity="0.6"/>',
+  geo_point_2d: '<circle cx="12" cy="11" r="7"/><circle cx="9.5" cy="9.5" r="1.5" fill="currentColor"/><circle cx="14.5" cy="12.5" r="2" fill="currentColor"/><path d="M4 20h16"/>',
+  geo_column_3d: '<path d="M4 19l8 3 8-3"/><path d="M7 18V9h3v9M11.5 19V5h3v14M16 18v-6h3v6"/>',
+  geo_hex_3d: '<polygon points="12 3 19 7 19 15 12 19 5 15 5 7"/><path d="M12 3v8M12 11l7-4M12 11L5 7"/>',
+  geo_heatmap: '<circle cx="12" cy="12" r="8" stroke-dasharray="2 2"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="2" fill="currentColor"/>',
+  geo_arc_3d: '<path d="M4 18h16"/><path d="M5 17C8 7 16 7 19 17"/><circle cx="5" cy="17" r="1.5" fill="currentColor"/><circle cx="19" cy="17" r="1.5" fill="currentColor"/>',
+  geo_path_line: '<path d="M4 17l4-6 4 3 4-7 4 4"/><circle cx="4" cy="17" r="1.5"/><circle cx="20" cy="11" r="1.5"/>',
+  geo_polygon_3d: '<polygon points="4 14 10 9 19 11 16 18 6 19"/><path d="M10 9V4l9 2v5M4 14V9l6-5"/>',
+  geo_grid_3d: '<path d="M4 9h16M4 15h16M9 4v16M15 4v16"/><rect x="9" y="9" width="6" height="6" fill="currentColor" opacity="0.35"/>',
+  l7_point_bubble: '<circle cx="12" cy="12" r="9" opacity="0.4"/><circle cx="12" cy="12" r="5.5" opacity="0.7"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/>',
+  l7_point_3d: '<ellipse cx="12" cy="6" rx="4" ry="1.8"/><path d="M8 6v12c0 1 1.8 1.8 4 1.8s4-.8 4-1.8V6"/>',
+  l7_heatmap_3d: '<path d="M3 18c2-1 3-9 6-9s3 5 5 5 2-8 4-8 2 9 3 12H3z"/>',
+  l7_line_arc: '<path d="M4 18C7 6 17 6 20 18"/><path d="M7 18c2-7 8-7 10 0" stroke-dasharray="2.5 2"/>',
+  l7_line_path: '<path d="M3 16c4-8 6 4 10-4s5 2 8-5"/><path d="M17 7h4v4"/>',
+  l7_polygon_3d: '<polygon points="12 3 20 8 20 16 12 21 4 16 4 8"/><path d="M4 8l8 5 8-5M12 13v8"/>',
 };
 
 const WIDGET_SVG_COLORS = {
@@ -293,6 +354,11 @@ const WIDGET_SVG_COLORS = {
   ctrl_spinbox: "#0284C7", ctrl_progress_bar: "#10B981", ctrl_led: "#22C55E", ctrl_lcd: "#06B6D4", ctrl_date_range: "#6366F1",
   ctrl_tab_container: "#7C3AED", ctrl_group_box: "#0284C7", ctrl_stack_container: "#9333EA", ctrl_dialog: "#DC2626",
   ctrl_layout_box: "#0EA5E9", ctrl_splitter: "#8B5CF6", ctrl_scroll_area: "#14B8A6",
+  ts_curve: "#38BDF8",
+  geo_point_2d: "#38BDF8", geo_column_3d: "#0EA5E9", geo_hex_3d: "#6366F1", geo_heatmap: "#F97316",
+  geo_arc_3d: "#F59E0B", geo_path_line: "#10B981", geo_polygon_3d: "#14B8A6", geo_grid_3d: "#8B5CF6",
+  l7_point_bubble: "#A855F7", l7_point_3d: "#3B82F6", l7_heatmap_3d: "#EF4444",
+  l7_line_arc: "#EC4899", l7_line_path: "#06B6D4", l7_polygon_3d: "#22C55E",
 };
 
 /** 轻量级零延迟全局悬浮 Tips（避免原生 title 延迟与侧栏 overflow 裁剪） */
@@ -370,38 +436,58 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     </button>`;
   };
 
-  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_"));
+  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_") && !it.type.startsWith("geo_") && !it.type.startsWith("l7_"));
   const ecItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.type.startsWith("ec_"));
+  const geoDeckItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "geo_deck");
+  const geoL7Items = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "geo_l7");
   const showInteractive = Boolean(opts.includeInteractive);
   const ctrlItems = showInteractive ? UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "interactive") : [];
   const containerItems = showInteractive ? UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "container") : [];
 
+  const isGrpOpen = (k) => {
+    try {
+      const saved = localStorage.getItem(`report_wlib_grp_${k}`);
+      return saved === null ? true : saved === "1";
+    } catch { return true; }
+  };
+  const GRP_ICONS = {
+    interactive: { color: "#F59E0B", svg: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>' },
+    container: { color: "#8B5CF6", svg: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-3"/>' },
+    basic: { color: "#38BDF8", svg: '<path d="M4 19h16"/><rect x="6" y="11" width="3" height="8" rx="0.6"/><rect x="11" y="7" width="3" height="12" rx="0.6"/><rect x="16" y="4" width="3" height="15" rx="0.6"/>' },
+    echarts: { color: "#EC4899", svg: '<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>' },
+    geo_deck: { color: "#0EA5E9", svg: '<polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/>' },
+    geo_l7: { color: "#10B981", svg: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><ellipse cx="12" cy="12" rx="4.2" ry="9"/>' },
+  };
+  const renderGroup = (key, title, items) => {
+    const ic = GRP_ICONS[key] || { color: "#60A5FA", svg: '<rect x="4" y="4" width="16" height="16" rx="2"/>' };
+    return `
+    <details class="wlib-group" data-wlib-group="${key}" ${isGrpOpen(key) ? "open" : ""}>
+      <summary class="wlib-group-hd"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:${ic.color};" aria-hidden="true">${ic.svg}</svg><span>${title} (${items.length})</span></summary>
+      <div class="wlib-icon-grid">${items.map(renderBtn).join("")}</div>
+    </details>`;
+  };
+
   container.innerHTML = `
     <input type="search" class="ctrl-input wlib-search" placeholder="筛选组件..." aria-label="筛选组件" />
-    ${showInteractive ? `
-    <div class="wlib-group" data-wlib-group="interactive">
-      <div class="wlib-group-hd">⚡ 交互控件 (${ctrlItems.length})</div>
-      <div class="wlib-icon-grid">${ctrlItems.map(renderBtn).join("")}</div>
-    </div>
-    <div class="wlib-group" data-wlib-group="container">
-      <div class="wlib-group-hd">❏ Qt 容器 (${containerItems.length})</div>
-      <div class="wlib-icon-grid">${containerItems.map(renderBtn).join("")}</div>
-    </div>` : ""}
-    <div class="wlib-group" data-wlib-group="basic">
-      <div class="wlib-group-hd">基础组件 (${basicItems.length})</div>
-      <div class="wlib-icon-grid">${basicItems.map(renderBtn).join("")}</div>
-    </div>
-    <div class="wlib-group" data-wlib-group="echarts">
-      <div class="wlib-group-hd">ECharts 高阶 (${ecItems.length})</div>
-      <div class="wlib-icon-grid">${ecItems.map(renderBtn).join("")}</div>
-    </div>
+    ${showInteractive ? renderGroup("interactive", "交互控件", ctrlItems) + renderGroup("container", "Qt 容器", containerItems) : ""}
+    ${renderGroup("basic", "基础组件", basicItems)}
+    ${renderGroup("echarts", "ECharts 高阶", ecItems)}
+    ${renderGroup("geo_deck", "Deck.gl 空间地图", geoDeckItems)}
+    ${renderGroup("geo_l7", "AntV L7 地图", geoL7Items)}
   `;
+
+  container.querySelectorAll("details.wlib-group").forEach((det) => {
+    det.addEventListener("toggle", () => {
+      if (container.querySelector(".wlib-search")?.value?.trim()) return;
+      try { localStorage.setItem(`report_wlib_grp_${det.dataset.wlibGroup}`, det.open ? "1" : "0"); } catch { /* ignore */ }
+    });
+  });
 
   const searchInp = container.querySelector(".wlib-search");
   if (searchInp) {
     searchInp.oninput = () => {
       const q = searchInp.value.trim().toLowerCase();
-      container.querySelectorAll(".wlib-group").forEach((grp) => {
+      container.querySelectorAll("details.wlib-group").forEach((grp) => {
         let vis = 0;
         grp.querySelectorAll(".wlib-icon-btn").forEach((btn) => {
           const hit = !q || (btn.dataset.wlibKw || "").includes(q);
@@ -409,6 +495,8 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
           if (hit) vis += 1;
         });
         grp.style.display = vis > 0 ? "" : "none";
+        if (q && vis > 0) grp.open = true;
+        else if (!q) grp.open = isGrpOpen(grp.dataset.wlibGroup);
       });
     };
   }

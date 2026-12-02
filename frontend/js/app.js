@@ -1019,6 +1019,7 @@ const screenDesigner = new ScreenDesigner({
   getDashboards: () => state.dashboards,
   getReports: () => state.reports,
   getGeoMaps: () => state.geoMaps || [],
+  getPmtiles: () => state.pmtiles || [],
   getScenes: () => state.scenes,
   getActiveScene: () => state.activeScene,
   setActiveScene: syncGlobalActiveScene,
@@ -1158,9 +1159,9 @@ function syncCustomFontsStyle(fonts) {
 
 async function loadAllMeta() {
   try {
-    const [ov, scenes, reports, dashboards, documents, datasets, datasources, dictionaries, portals, geoMaps, fonts, recycleItems] = await Promise.all([
+    const [ov, scenes, reports, dashboards, documents, datasets, datasources, dictionaries, portals, geoMaps, fonts, recycleItems, pmtiles] = await Promise.all([
       api.overview(), api.listScenes().catch(() => []), api.listReports(), api.listDashboards(), api.listDocuments(), api.listDatasets(), api.listDatasources(), api.listDictionaries(),
-      api.listPortals().catch(() => []), api.listGeoMaps().catch(() => []), api.listFonts().catch(() => []), api.listRecycleBin().catch(() => []),
+      api.listPortals().catch(() => []), api.listGeoMaps().catch(() => []), api.listFonts().catch(() => []), api.listRecycleBin().catch(() => []), api.listPmtiles().catch(() => []),
     ]);
     state.scenes = Array.isArray(scenes) ? scenes : [];
     if (state.scenes.length && !state.scenes.some((s) => s.code === state.activeScene)) {
@@ -1176,6 +1177,7 @@ async function loadAllMeta() {
     state.dictionaries = dictionaries;
     state.portals = portals || [];
     state.geoMaps = geoMaps || [];
+    state.pmtiles = pmtiles || [];
     state.fonts = fonts || [];
     state.recycleItems = recycleItems || [];
     syncCustomFontsStyle(state.fonts);

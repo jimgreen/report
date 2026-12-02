@@ -21,6 +21,7 @@ export class OpsUI {
     this.users = [];
     this.fonts = [];
     this.geoMaps = [];
+    this.pmtiles = [];
     this.auditLogs = [];
     this.recycleItems = [];
     this.shares = [];
@@ -30,10 +31,10 @@ export class OpsUI {
 
   async refresh() {
     try {
-      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares, actCmds, actJobs, wbAudits, wbApprovals] = await Promise.all([
+      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares, actCmds, actJobs, wbAudits, wbApprovals, pmtiles] = await Promise.all([
         api.listJobs(),
         api.listJobRuns(),
-        api.diagnostics(),
+        api.listJobRuns ? api.diagnostics() : api.diagnostics(),
         api.listUsers(),
         api.listFonts().catch(() => []),
         api.listGeoMaps().catch(() => []),
@@ -44,6 +45,7 @@ export class OpsUI {
         api.listActionJobs(40).catch(() => ({ items: [] })),
         api.listWritebackAudits(30).catch(() => ({ items: [] })),
         api.listWritebackApprovals("", 30).catch(() => ({ items: [] })),
+        api.listPmtiles().catch(() => []),
       ]);
       this.jobs = jobs;
       this.runs = runs;
@@ -51,6 +53,7 @@ export class OpsUI {
       this.users = users;
       this.fonts = fonts || [];
       this.geoMaps = geoMaps || [];
+      this.pmtiles = pmtiles || [];
       this.auditLogs = auditLogs || [];
       this.recycleItems = recycleItems || [];
       this.shares = shares || [];
@@ -295,6 +298,33 @@ export class OpsUI {
                 `).join("") || `<tr><td colspan="4" class="empty-cell">—</td></tr>`}</tbody>
               </table>
             </div>
+          </div>
+        </div>
+        <div class="panel" style="margin-top:8px;margin-bottom:56px;min-height:0;">
+          <div class="panel-head">
+            <h2 class="panel-title">🗺 Protomaps 离线地图包 (.pmtiles) (${(this.pmtiles || []).length})</h2>
+            <div class="toolbar-inline">
+              <input type="file" id="opsPmtilesFileInp" accept=".pmtiles" style="display:none;" />
+              <button type="button" class="btn btn-xs btn-primary" id="btnOpsUploadPmtiles">+ 上传 .pmtiles</button>
+            </div>
+          </div>
+          <div class="table-wrap" style="max-height:220px;">
+            <table class="data-table">
+              <thead><tr><th>地图包文件名</th><th class="num" style="width:96px;">体积</th><th>Protomaps 地址</th><th style="width:120px;">操作</th></tr></thead>
+              <tbody id="opsPmtilesBox">${(this.pmtiles || []).map((pm) => `
+                <tr>
+                  <td class="mono" style="font-weight:600;">${esc(pm.filename)}</td>
+                  <td class="num mono">${pm.size_kb} KB</td>
+                  <td class="mono" style="font-size:11px;">${esc(pm.pmtiles_url)}</td>
+                  <td>
+                    <span class="row-actions">
+                      <button type="button" class="btn btn-xs" data-pm-copy="${esc(pm.pmtiles_url)}">复制</button>
+                      <button type="button" class="btn btn-xs btn-ghost" data-pm-del="${esc(pm.filename)}" style="color:var(--danger);">删除</button>
+                    </span>
+                  </td>
+                </tr>
+              `).join("") || `<tr><td colspan="4" class="empty-cell">—</td></tr>`}</tbody>
+            </table>
           </div>
         </div>
       `;
@@ -574,6 +604,47 @@ export class OpsUI {
         this.ctx.onFontsChanged?.();
         await this.refresh();
       } catch (err) { showToast(err.message, "danger"); }
+    });
+
+    document.getElementById("btnOpsUploadPmtiles")?.addEventListener("click", () => {
+      document.getElementById("opsPmtilesFileInp")?.click();
+    });
+    document.getElementById("opsPmtilesFileInp")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        await api.uploadPmtiles(f);
+        showToast(`离线地图包已上传: ${f.name}`, "ok");
+        await this.refresh();
+      } catch (err) {
+        showToast(err.message, "danger");
+      } finally {
+        e.target.value = "";
+      }
+    });
+    root.querySelectorAll("[data-pm-copy]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard?.writeText(btn.dataset.pmCopy);
+          showToast("已复制地址", "ok");
+        } catch {
+          showToast(btn.dataset.pmCopy, "info");
+        }
+      });
+    });
+    root.querySelectorAll("[data-pm-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const fname = btn.dataset.pmDel;
+        this.ctx.confirmDanger("删除离线地图包", `确认删除「${fname}」？`, async () => {
+          try {
+            await api.deletePmtiles(fname);
+            showToast("已删除", "ok");
+            await this.refresh();
+          } catch (err) {
+            showToast(err.message, "danger");
+          }
+        });
+      });
     });
 
     document.getElementById("btnOpsNewGeoMap")?.addEventListener("click", () => {

@@ -348,6 +348,23 @@ export const api = {
   saveGeoMap: (data) => request("/api/geo-maps", { method: "POST", body: JSON.stringify(data) }),
   deleteGeoMap: (code) => request(`/api/geo-maps/${encodeURIComponent(code)}`, { method: "DELETE" }),
 
+  // v19.0 Protomaps (.pmtiles) 离线地图包
+  listPmtiles: () => request("/api/pmtiles"),
+  uploadPmtiles: async (file) => {
+    const res = await fetch(`/api/pmtiles/upload?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    if (!res.ok) {
+      let msg = `上传失败 (${res.status})`;
+      try { const j = await res.json(); msg = j.detail || msg; } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    return res.json();
+  },
+  deletePmtiles: (filename) => request(`/api/pmtiles/${encodeURIComponent(filename)}`, { method: "DELETE" }),
+
   // 行业模板中心
   listTemplateGallery: () => request("/api/templates/gallery"),
   installGalleryTemplate: (key, title = "", dataset_code = "", scene_code = "general") =>

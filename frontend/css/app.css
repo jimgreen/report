@@ -1569,24 +1569,56 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 .wlib-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.10);
+  padding-bottom: 4px;
 }
+.wlib-group:last-child { border-bottom: 0; }
 .wlib-group-hd {
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text-tertiary);
-  padding: 1px 2px;
+  padding: 2px 3px;
   letter-spacing: 0.2px;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  user-select: none;
+  border-radius: 4px;
+}
+.wlib-group-hd::-webkit-details-marker { display: none; }
+.wlib-group-hd::before {
+  content: "▸";
+  display: inline-block;
+  font-size: 9px;
+  transition: transform 0.14s ease;
+  opacity: 0.75;
+}
+details.wlib-group[open] > .wlib-group-hd::before {
+  transform: rotate(90deg);
+}
+.wlib-group-hd:hover {
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.08);
+}
+.wlib-grp-ico {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  display: inline-block;
+  vertical-align: middle;
 }
 .palette-grid.wlib-icon-grid,
 .doc-palette-grid.wlib-icon-grid,
 .bi-deco-grid.wlib-icon-grid,
 .wlib-icon-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
   padding: 2px 1px;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 .formula-fx.formula-py {
   font-size: 10.5px;
@@ -1605,10 +1637,10 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   box-shadow: 0 3px 12px color-mix(in srgb, var(--wlib-c, var(--accent)) 32%, transparent);
 }
 .wlib-icon-btn {
-  height: 40px;
+  height: 30px;
   padding: 0;
   border: 1px solid var(--border-subtle, var(--border-color));
-  border-radius: 8px;
+  border-radius: 5px;
   background: var(--bg-elevated, var(--bg-surface));
   color: var(--wlib-c, var(--accent));
   cursor: pointer;
@@ -1618,8 +1650,8 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
   transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 .wlib-icon-btn svg {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   display: block;
   transition: transform 0.14s ease;
 }
@@ -9798,4 +9830,194 @@ td.is-cell-editable:hover {
   padding-top: 8px;
   margin-top: 8px;
   border-top: 1px solid var(--border-subtle);
+}
+
+/* ================= v19.0 GIS 2D/3D 空间地图组件容器 ================= */
+.geo-widget-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #081426;
+}
+.geo-map-canvas {
+  width: 100%;
+  height: 100%;
+}
+.geo-hud-ops {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 8;
+  display: inline-flex;
+  gap: 4px;
+}
+.geo-hud-btn {
+  height: 22px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.72);
+  color: #E2E8F0;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+.geo-hud-btn:hover {
+  border-color: var(--accent);
+  color: #38BDF8;
+}
+
+/* ================= v19.0 专业时间序列曲线组件 (ts_curve) ================= */
+.ts-curve-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 4px 6px 2px;
+  box-sizing: border-box;
+  gap: 3px;
+}
+.ts-curve-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 24px;
+  flex-shrink: 0;
+}
+.ts-seg-group,
+.ts-nav-group,
+.ts-right-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ts-seg-btn,
+.ts-icon-btn {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ts-seg-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+.ts-icon-btn:hover,
+.ts-seg-btn:hover:not(.active) {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+.ts-win-lbl {
+  font-size: 10.5px;
+  color: var(--text-primary);
+  padding: 0 4px;
+  font-weight: 600;
+}
+.ts-mode-sel {
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 10.5px;
+}
+.ts-dirty-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #F59E0B;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  cursor: pointer;
+}
+.ts-legend-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 20px;
+  flex-shrink: 0;
+  padding: 0 2px;
+}
+.ts-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-primary);
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  user-select: none;
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+.ts-leg-item:hover {
+  background: rgba(148, 163, 184, 0.1);
+}
+.ts-leg-item.is-edit-active {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.1);
+}
+.ts-leg-item.is-hidden {
+  opacity: 0.42;
+  color: var(--text-tertiary);
+}
+.ts-leg-item.is-hidden .ts-leg-title {
+  text-decoration: line-through;
+}
+.ts-leg-swatch {
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.ts-leg-edit-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.ts-leg-edit-btn.active {
+  color: #38BDF8;
+}
+.ts-canvas-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 80px;
+  width: 100%;
+}
+.ts-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.ts-hover-tip {
+  position: absolute;
+  pointer-events: none;
+  z-index: 12;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #F8FAFC;
+  font-size: 11px;
+  min-width: 126px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
 }

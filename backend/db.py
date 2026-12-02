@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -790,6 +791,56 @@ def init_sample_business_db() -> None:
                 remark TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS geo_power_sites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                site_code TEXT NOT NULL,
+                site_name TEXT NOT NULL,
+                province TEXT NOT NULL,
+                lon REAL NOT NULL,
+                lat REAL NOT NULL,
+                capacity_mw REAL NOT NULL,
+                load_rate REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'normal'
+            );
+
+            CREATE TABLE IF NOT EXISTS geo_corridor_lines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                line_code TEXT NOT NULL,
+                line_name TEXT NOT NULL,
+                src_city TEXT NOT NULL,
+                dst_city TEXT NOT NULL,
+                src_lon REAL NOT NULL,
+                src_lat REAL NOT NULL,
+                dst_lon REAL NOT NULL,
+                dst_lat REAL NOT NULL,
+                path_json TEXT NOT NULL,
+                flow_mw REAL NOT NULL,
+                voltage_kv INTEGER NOT NULL DEFAULT 500
+            );
+
+            CREATE TABLE IF NOT EXISTS geo_zone_polygons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                zone_code TEXT NOT NULL,
+                zone_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                center_lon REAL NOT NULL,
+                center_lat REAL NOT NULL,
+                height_m REAL NOT NULL,
+                load_mw REAL NOT NULL,
+                polygon_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ts_power_curve (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts_time TEXT NOT NULL,
+                granularity TEXT NOT NULL,
+                load_mw REAL NOT NULL,
+                pv_mw REAL NOT NULL,
+                wind_mw REAL NOT NULL,
+                plan_mw REAL NOT NULL,
+                price_yuan REAL NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sales_region_q ON sales_orders(region, quarter);
             CREATE INDEX IF NOT EXISTS idx_sales_date ON sales_orders(order_date);
             CREATE INDEX IF NOT EXISTS idx_sales_cat ON sales_orders(category);
@@ -923,6 +974,149 @@ def init_sample_business_db() -> None:
                     ("华南大区", "Q4", 340000.0, 356000.0, "黄启明", "储能站并网"),
                     ("西南大区", "Q4", 240000.0, 228000.0, "唐志恒", "水电巡检项目"),
                 ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM geo_power_sites").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO geo_power_sites (site_code, site_name, province, lon, lat, capacity_mw, load_rate, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("ST-SH01", "上海临港储能枢纽", "上海", 121.91, 30.89, 860.0, 82.5, "normal"),
+                    ("ST-NJ02", "南京江北500kV主变", "江苏", 118.78, 32.06, 720.0, 78.4, "normal"),
+                    ("ST-HZ03", "杭州滨江能源站", "浙江", 120.21, 30.21, 640.0, 74.2, "normal"),
+                    ("ST-BJ04", "北京通州综合能源中心", "北京", 116.66, 39.91, 910.0, 86.1, "warn"),
+                    ("ST-TJ05", "天津滨海风电汇集站", "天津", 117.71, 39.01, 580.0, 69.5, "normal"),
+                    ("ST-SZ06", "深圳前海超充微网", "广东", 113.89, 22.53, 820.0, 88.7, "warn"),
+                    ("ST-GZ07", "广州南沙智慧电网", "广东", 113.53, 22.80, 690.0, 76.0, "normal"),
+                    ("ST-CD08", "成都天府水电外送站", "四川", 104.07, 30.57, 1120.0, 91.2, "alarm"),
+                    ("ST-CQ09", "重庆两江调控枢纽", "重庆", 106.55, 29.56, 750.0, 81.0, "normal"),
+                    ("ST-WH10", "武汉光谷直流配网", "湖北", 114.40, 30.51, 680.0, 79.3, "normal"),
+                    ("ST-XA11", "西安高新风光储站", "陕西", 108.89, 34.23, 620.0, 73.8, "normal"),
+                    ("ST-LZ12", "酒泉千万千瓦风电基地", "甘肃", 98.49, 39.73, 1480.0, 84.6, "normal"),
+                    ("ST-XN13", "青海格尔木光伏基地", "青海", 94.90, 36.41, 1360.0, 79.0, "normal"),
+                    ("ST-UR14", "哈密直流换流站", "新疆", 93.51, 42.82, 1620.0, 87.5, "warn"),
+                    ("ST-HH15", "锡林郭勒风电送出站", "内蒙古", 116.09, 43.93, 1290.0, 82.1, "normal"),
+                    ("ST-SY16", "沈阳浑南热电联产", "辽宁", 123.45, 41.72, 540.0, 71.4, "normal"),
+                    ("ST-HR17", "哈尔滨冰城供热枢纽", "黑龙江", 126.64, 45.75, 490.0, 77.2, "normal"),
+                    ("ST-KM18", "昆明滇中绿电中心", "云南", 102.71, 25.04, 980.0, 85.4, "normal"),
+                    ("ST-ZZ19", "郑州中原特高压站", "河南", 113.62, 34.75, 840.0, 83.2, "normal"),
+                    ("ST-JN20", "济南齐鲁电网节点", "山东", 117.12, 36.65, 760.0, 80.1, "normal"),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM geo_corridor_lines").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO geo_corridor_lines (line_code, line_name, src_city, dst_city, src_lon, src_lat, dst_lon, dst_lat, path_json, flow_mw, voltage_kv) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("LN-01", "哈密—郑州 ±800kV特高压", "哈密", "郑州", 93.51, 42.82, 113.62, 34.75, "[[93.51,42.82],[98.49,39.73],[103.83,36.06],[108.94,34.34],[113.62,34.75]]", 6420.0, 800),
+                    ("LN-02", "白鹤滩—上海 清洁水电通道", "成都", "上海", 104.07, 30.57, 121.91, 30.89, "[[104.07,30.57],[106.55,29.56],[114.40,30.51],[118.78,32.06],[121.91,30.89]]", 7250.0, 800),
+                    ("LN-03", "锡盟—山东 1000kV交流走廊", "锡林郭勒", "济南", 116.09, 43.93, 117.12, 36.65, "[[116.09,43.93],[116.66,39.91],[117.71,39.01],[117.12,36.65]]", 4880.0, 1000),
+                    ("LN-04", "青海—河南 绿电直流工程", "格尔木", "郑州", 94.90, 36.41, 113.62, 34.75, "[[94.90,36.41],[101.78,36.62],[108.89,34.23],[113.62,34.75]]", 5640.0, 800),
+                    ("LN-05", "云南—粤港澳 西电东送主干", "昆明", "深圳", 102.71, 25.04, 113.89, 22.53, "[[102.71,25.04],[108.37,22.82],[113.53,22.80],[113.89,22.53]]", 6890.0, 800),
+                    ("LN-06", "酒泉—湖南 风光外送走廊", "酒泉", "武汉", 98.49, 39.73, 114.40, 30.51, "[[98.49,39.73],[103.83,36.06],[108.89,34.23],[114.40,30.51]]", 5120.0, 800),
+                    ("LN-07", "京津唐 环网联络线", "北京", "天津", 116.66, 39.91, 117.71, 39.01, "[[116.66,39.91],[117.20,39.42],[117.71,39.01]]", 3210.0, 500),
+                    ("LN-08", "长三角 沪宁杭环网", "南京", "杭州", 118.78, 32.06, 120.21, 30.21, "[[118.78,32.06],[120.62,31.30],[121.91,30.89],[120.21,30.21]]", 4360.0, 500),
+                    ("LN-09", "东北—华北 跨区互济通道", "沈阳", "北京", 123.45, 41.72, 116.66, 39.91, "[[123.45,41.72],[120.45,40.82],[117.71,39.01],[116.66,39.91]]", 3650.0, 500),
+                    ("LN-10", "川渝 1000kV特高压环网", "成都", "重庆", 104.07, 30.57, 106.55, 29.56, "[[104.07,30.57],[105.50,30.10],[106.55,29.56]]", 4120.0, 1000),
+                    ("LN-11", "华中—华东 跨省直流", "武汉", "杭州", 114.40, 30.51, 120.21, 30.21, "[[114.40,30.51],[117.28,31.86],[120.21,30.21]]", 3980.0, 500),
+                    ("LN-12", "黑龙江—辽宁 北电南送", "哈尔滨", "沈阳", 126.64, 45.75, 123.45, 41.72, "[[126.64,45.75],[125.32,43.82],[123.45,41.72]]", 2740.0, 500),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM geo_zone_polygons").fetchone()[0] == 0:
+            def _mk_rect(lon: float, lat: float, dx: float = 0.85, dy: float = 0.62) -> str:
+                ring = [
+                    [round(lon - dx, 4), round(lat - dy, 4)],
+                    [round(lon + dx, 4), round(lat - dy, 4)],
+                    [round(lon + dx, 4), round(lat + dy, 4)],
+                    [round(lon - dx, 4), round(lat + dy, 4)],
+                    [round(lon - dx, 4), round(lat - dy, 4)],
+                ]
+                return json.dumps(ring)
+
+            conn.executemany(
+                "INSERT INTO geo_zone_polygons (zone_code, zone_name, category, center_lon, center_lat, height_m, load_mw, polygon_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("ZN-SH", "长三角零碳示范区", "零碳园区", 121.20, 31.10, 420.0, 960.0, _mk_rect(121.20, 31.10, 1.15, 0.82)),
+                    ("ZN-BJ", "京津冀算力负荷片区", "算力中心", 116.55, 39.85, 380.0, 880.0, _mk_rect(116.55, 39.85, 1.10, 0.78)),
+                    ("ZN-GD", "粤港澳大湾区能源圈", "综合能源", 113.70, 22.70, 460.0, 1080.0, _mk_rect(113.70, 22.70, 1.15, 0.76)),
+                    ("ZN-SC", "成渝清洁能源示范带", "水电消纳", 104.90, 30.15, 340.0, 820.0, _mk_rect(104.90, 30.15, 1.25, 0.84)),
+                    ("ZN-HB", "武汉都市圈配网片区", "智慧电网", 114.35, 30.55, 290.0, 690.0, _mk_rect(114.35, 30.55, 1.05, 0.75)),
+                    ("ZN-SN", "关中风光储一体化片区", "新能源基地", 108.92, 34.28, 260.0, 610.0, _mk_rect(108.92, 34.28, 1.08, 0.74)),
+                    ("ZN-HN", "中原特高压受端片区", "特高压枢纽", 113.65, 34.72, 310.0, 740.0, _mk_rect(113.65, 34.72, 1.05, 0.76)),
+                    ("ZN-SD", "胶东海上风电并网区", "海上风电", 118.20, 36.85, 275.0, 670.0, _mk_rect(118.20, 36.85, 1.12, 0.74)),
+                    ("ZN-QH", "柴达木光伏生态园区", "光伏基地", 95.20, 36.50, 510.0, 1240.0, _mk_rect(95.20, 36.50, 1.45, 0.95)),
+                    ("ZN-NM", "锡林郭勒绿氢风电片区", "风光制氢", 116.10, 43.80, 440.0, 1120.0, _mk_rect(116.10, 43.80, 1.40, 0.92)),
+                ],
+            )
+
+        if conn.execute("SELECT COUNT(*) FROM ts_power_curve").fetchone()[0] == 0:
+            import math
+            from datetime import timedelta
+
+            now_dt = datetime.now()
+            base_day = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+            ts_rows: list[tuple] = []
+
+            # 1) 当时（当前小时及前后各 1 小时，每 5 分钟一点）
+            for h_off in (-1, 0, 1):
+                h_start = now_dt.replace(minute=0, second=0, microsecond=0) + timedelta(hours=h_off)
+                for m in range(0, 60, 5):
+                    t_str = (h_start + timedelta(minutes=m)).strftime("%Y-%m-%d %H:%M")
+                    phase = (h_start.hour + m / 60.0) / 24.0 * math.pi * 2
+                    load_v = round(420 + 135 * math.sin(phase - 1.2) + 18 * math.cos(m / 6.0) + h_off * 14, 1)
+                    pv_v = round(max(0.0, 180 * math.sin(max(0.0, (h_start.hour + m / 60.0 - 6) / 12.0 * math.pi))), 1)
+                    wind_v = round(95 + 32 * math.cos(phase + 0.5 + h_off * 0.4), 1)
+                    plan_v = round(load_v * 0.98 + 8, 1)
+                    price_v = round(0.42 + (0.38 if 8 <= h_start.hour <= 20 else 0.08) + 0.04 * math.sin(m / 10.0), 3)
+                    ts_rows.append((t_str, "hour", load_v, pv_v, wind_v, plan_v, price_v))
+
+            # 2) 当日（当日及前后各 2 天，共 5 天 × 24 小时）
+            for d_off in (-2, -1, 0, 1, 2):
+                d_start = base_day + timedelta(days=d_off)
+                for hr in range(24):
+                    t_str = (d_start + timedelta(hours=hr)).strftime("%Y-%m-%d %H:00")
+                    load_v = round(380 + 165 * math.sin((hr - 6) / 24.0 * math.pi * 2) + 42 * math.cos(hr / 3.2) + d_off * 22, 1)
+                    pv_v = round(max(0.0, 210 * math.sin((hr - 6) / 12.0 * math.pi)) if 6 <= hr <= 18 else 0.0, 1)
+                    wind_v = round(88 + 38 * math.cos((hr + d_off * 2) / 4.5), 1)
+                    plan_v = round(load_v + 12 * math.sin(hr / 2.8), 1)
+                    price_v = round(0.35 + (0.48 if 9 <= hr <= 12 or 17 <= hr <= 21 else 0.22 if 7 <= hr <= 22 else 0.05), 3)
+                    ts_rows.append((t_str, "day", load_v, pv_v, wind_v, plan_v, price_v))
+
+            # 3) 当月（当月及前后各 1 月，每月 28 天）
+            cur_ym_y, cur_ym_m = now_dt.year, now_dt.month
+            for m_off in (-1, 0, 1):
+                mm = cur_ym_m + m_off
+                yy = cur_ym_y
+                if mm <= 0:
+                    mm += 12
+                    yy -= 1
+                elif mm > 12:
+                    mm -= 12
+                    yy += 1
+                for dd in range(1, 29):
+                    t_str = f"{yy:04d}-{mm:02d}-{dd:02d}"
+                    load_v = round(460 + 85 * math.sin(dd / 4.5 + m_off) + m_off * 25, 1)
+                    pv_v = round(140 + 45 * math.cos(dd / 3.8), 1)
+                    wind_v = round(105 + 36 * math.sin(dd / 3.1 + 1.0), 1)
+                    plan_v = round(load_v * 1.01, 1)
+                    price_v = round(0.56 + 0.14 * math.sin(dd / 5.0), 3)
+                    ts_rows.append((t_str, "month", load_v, pv_v, wind_v, plan_v, price_v))
+
+            # 4) 当年（当年及前 1 年，共 2 年 × 12 月）
+            for y_off in (-1, 0):
+                yy = cur_ym_y + y_off
+                for mm in range(1, 13):
+                    t_str = f"{yy:04d}-{mm:02d}"
+                    load_v = round(520 + 120 * math.sin((mm - 3) / 12.0 * math.pi * 2) + y_off * 35, 1)
+                    pv_v = round(160 + 75 * math.sin((mm - 2) / 12.0 * math.pi * 2), 1)
+                    wind_v = round(118 + 42 * math.cos(mm / 2.2), 1)
+                    plan_v = round(load_v * 0.99 + 10, 1)
+                    price_v = round(0.52 + 0.16 * math.sin((mm - 5) / 6.0 * math.pi), 3)
+                    ts_rows.append((t_str, "year", load_v, pv_v, wind_v, plan_v, price_v))
+
+            conn.executemany(
+                "INSERT INTO ts_power_curve (ts_time, granularity, load_mw, pv_mw, wind_mw, plan_mw, price_yuan) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ts_rows,
             )
 
         conn.commit()
