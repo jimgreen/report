@@ -4864,24 +4864,31 @@ body.share-mode .topbar-restore-pill {
   position: absolute;
   left: 0;
   top: 0;
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
   padding: 0;
   border: 1px solid var(--border-color);
   border-radius: 2px;
   background: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  cursor: move;
   z-index: 38;
   opacity: 0;
   pointer-events: none;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
   transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.doc-stbl-wrap.is-whole-tbl-sel .doc-preview-tbl td {
+  cursor: move;
+}
+.doc-atom-block.is-tbl-dragging {
+  z-index: 80 !important;
+  box-shadow: 0 12px 28px rgba(37, 99, 235, 0.22);
 }
 .doc-stbl-wrap:hover .doc-stbl-corner-sel,
 .doc-atom-block.selected .doc-stbl-corner-sel,

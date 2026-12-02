@@ -4418,6 +4418,9 @@ export class DocDesigner {
     root.querySelectorAll(".doc-stbl-row-sel.is-active, .doc-stbl-col-sel.is-active, .doc-stbl-corner-sel.is-active").forEach((el) => {
       el.classList.remove("is-active");
     });
+    root.querySelectorAll("[data-stbl-wrap].is-whole-tbl-sel").forEach((el) => {
+      el.classList.remove("is-whole-tbl-sel");
+    });
     if (bid) {
       const blk = this.config?.blocks?.find((b) => b.id === bid);
       const g = blk?.staticGrid;
@@ -4448,6 +4451,9 @@ export class DocDesigner {
         });
         root.querySelectorAll(`[data-stbl-all="${CSS.escape(bid)}"]`).forEach((el) => {
           el.classList.toggle("is-active", isWholeTbl);
+        });
+        root.querySelectorAll(`[data-stbl-wrap="${CSS.escape(bid)}"]`).forEach((el) => {
+          el.classList.toggle("is-whole-tbl-sel", isWholeTbl);
         });
         if (!isWholeTbl) this._hideStblTablePopup?.();
       } else {
@@ -10153,6 +10159,31 @@ export class DocDesigner {
         }
         if (ev.button !== 0) return;
 
+        // 入口 2：整表已选中态下，按住表格任意单元格拖动即拖移整张表格跟随鼠标移动；轻点则退出全选进入该格编辑态
+        const curWholeTbl =
+          !ev.shiftKey &&
+          this._stblSel &&
+          this._stblSel.bid === bid &&
+          this._getStblNormSel(bid, g).mode === "table";
+        if (curWholeTbl) {
+          const cardEl = td.closest(".doc-atom-block[data-blk-id]");
+          if (cardEl) {
+            ev.preventDefault();
+            this._startDocTableDrag(stage, blk, cardEl, ev, {
+              threshold: 5,
+              onClickWithoutDrag: () => {
+                const rect0 = this._expandStblRectForMerges(g, sr, sc, sr + rs - 1, sc + cs - 1);
+                const mode0 = this._inferStblSelMode(g, rect0.r1, rect0.c1, rect0.r2, rect0.c2, "cell");
+                this._stblSel = { bid, ...rect0, mode: mode0 };
+                this._hideStblTablePopup();
+                this._syncStblSelectionDOM(stage, bid);
+                try { td.focus(); } catch { /* ignore */ }
+              },
+            });
+            return;
+          }
+        }
+
         if (ev.shiftKey && this._stblSel && this._stblSel.bid === bid) {
           ev.preventDefault();
           this._savedStblRange = null;
@@ -10574,7 +10605,7 @@ export class DocDesigner {
       });
     });
 
-    // 4. 左上角标一键全选整表（左键同步弹出整表快捷弹窗，右键弹出专属整表菜单）
+    // 4. 左上角标一键全选整表 & 按住拖动跟随鼠标移动（无论何种布局模式均支持；右键弹出专属整表菜单）
     stage.querySelectorAll("[data-stbl-all]").forEach((btn) => {
       btn.addEventListener("mousedown", (ev) => {
         if (ev.button !== 0 && ev.button !== 2) return;
@@ -10591,8 +10622,19 @@ export class DocDesigner {
         this._stblSel = { bid, r1: 0, c1: 0, r2: blk.staticGrid.rows - 1, c2: blk.staticGrid.cols - 1, mode: "table" };
         this._syncStblSelectionDOM(stage, bid);
         if (ev.button === 0) {
-          this._showStblTablePopup(bid);
-          this.renderProps();
+          const cardEl = btn.closest(".doc-atom-block[data-blk-id]");
+          if (cardEl) {
+            this._startDocTableDrag(stage, blk, cardEl, ev, {
+              threshold: 4,
+              onClickWithoutDrag: () => {
+                this._showStblTablePopup(bid);
+                this.renderProps();
+              },
+            });
+          } else {
+            this._showStblTablePopup(bid);
+            this.renderProps();
+          }
         } else {
           this._hideStblTablePopup();
         }
@@ -11966,6 +12008,110 @@ export class DocDesigner {
     if (layer) layer.innerHTML = "";
   }
 
+  /** 统一启动文档表格跟手拖动：兼容全部 6 种布局模式（嵌入/四周/上下/浮于上方/衬于下方），拖拽时实时跟随鼠标并支持 Ctrl+Z 还原 */
+  _startDocTableDrag(stage, blk, card, startEvent, opts = {}) {
+    if (!stage || !blk || !card || !startEvent) return;
+    const surface = stage.querySelector(".doc-word-surface");
+    if (!surface) return;
+    const zoom = this.zoom || 1;
+    const threshold = Number(opts.threshold ?? 4);
+    const startX = startEvent.clientX;
+    const startY = startEvent.clientY;
+    const wasFloat = blk.layoutMode === "float_front" || blk.layoutMode === "float_back";
+    const fbFrame = blk.layoutMode === "float_back" ? stage.querySelector(`.doc-fb-frame[data-blk-id="${CSS.escape(blk.id)}"]`) : null;
+
+    let moved = false;
+    let origX = 0;
+    let origY = 0;
+    let origW = 0;
+    let origH = 0;
+
+    const onMove = (mv) => {
+      if (!moved) {
+        if (Math.hypot(mv.clientX - startX, mv.clientY - startY) < threshold) return;
+        moved = true;
+        this._hideStblTablePopup?.();
+        this._hideContextMenu?.();
+        document.getElementById("docStblPopover")?.classList.remove("open");
+        if (document.activeElement?.closest?.("td[data-stbl-id]")) {
+          try { document.activeElement.blur(); } catch { /* ignore */ }
+        }
+        this._pushUndo();
+        const geo = this._getLayoutGeometry(this.config?.page);
+        const contentW = Math.max(160, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+        const cardRect = card.getBoundingClientRect();
+        const surfRect = surface.getBoundingClientRect();
+        origW = Math.max(80, Math.min(contentW, Math.round(cardRect.width / zoom)));
+        origH = Math.max(36, Math.round(cardRect.height / zoom));
+        if (wasFloat) {
+          origX = Math.round(Number(blk.x ?? 0));
+          origY = Math.round(Number(blk.y ?? 0));
+        } else {
+          origX = Math.max(0, Math.min(Math.max(0, contentW - origW), Math.round((cardRect.left - surfRect.left) / zoom)));
+          origY = Math.max(0, Math.round((cardRect.top - surfRect.top) / zoom));
+          blk.layoutMode = "float_front";
+          blk.x = origX;
+          blk.y = origY;
+          blk.w = origW;
+          blk.indent = 0;
+          card.classList.remove("is-wrap-left", "is-wrap-right", "is-top-bottom", "align-center", "align-right");
+          card.classList.add("is-float-front");
+          card.style.left = `${origX}px`;
+          card.style.top = `${origY}px`;
+          card.style.width = `${origW}px`;
+          card.style.marginLeft = "";
+        }
+        this._internalDocDragging = true;
+        card.classList.add("is-tbl-dragging");
+        document.body.style.cursor = "move";
+      }
+
+      const rawNx = Math.round(origX + (mv.clientX - startX) / zoom);
+      const rawNy = Math.round(origY + (mv.clientY - startY) / zoom);
+      const snapped = this._snapDocFloatPosition(stage, blk, rawNx, rawNy, origW, origH, mv.altKey);
+      blk.x = snapped.x;
+      blk.y = snapped.y;
+      card.style.left = `${snapped.x}px`;
+      card.style.top = `${snapped.y}px`;
+      if (fbFrame) {
+        fbFrame.style.left = `${snapped.x}px`;
+        fbFrame.style.top = `${snapped.y}px`;
+      }
+      this._renderDocSnapGuides(stage, snapped.guides);
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      this._internalDocDragging = false;
+      card.classList.remove("is-tbl-dragging");
+      document.body.style.cursor = "";
+      this._clearDocSnapGuides(stage);
+      if (!moved) {
+        opts.onClickWithoutDrag?.();
+        return;
+      }
+      if (!wasFloat) {
+        const curSel = this._stblSel?.bid === blk.id ? { ...this._stblSel } : null;
+        this.renderStage();
+        const nextStage = document.getElementById("docStageViewport") || stage;
+        this._selectDocBlockVisual(nextStage, blk.id);
+        if (curSel) {
+          this._stblSel = curSel;
+          this._syncStblSelectionDOM(nextStage, blk.id);
+        }
+        this.renderProps();
+      } else {
+        if (blk.layoutMode === "float_back") this._syncFloatBackOverlayRects(stage);
+        this._reflowPagination(false);
+        this.renderProps();
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
   /** 绑定文档中可视化控件的鼠标自由拖拽位置与拖拽调节宽高 */
   _bindDocWidgetDragResize(stage) {
     const paper = stage.querySelector(".doc-pages-stage") || stage.querySelector(".doc-paper");
@@ -12000,6 +12146,12 @@ export class DocDesigner {
         // 无论浮动还是嵌入/环绕，一律阻止浏览器原生拖拽 <img>/卡片产生幽灵副本
         e.preventDefault();
         e.stopPropagation();
+
+        // 入口 3：文档表格（含动态数据表格、静态表格题注/外框）统一走跟手拖动引擎
+        if (blk.type === "table") {
+          this._startDocTableDrag(stage, blk, card, e, { threshold: 4 });
+          return;
+        }
 
         const startX = e.clientX;
         const startY = e.clientY;
