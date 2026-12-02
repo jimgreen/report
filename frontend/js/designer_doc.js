@@ -7805,13 +7805,36 @@ export class DocDesigner {
           if (r === 0) cols.push("");
         }
       }
+      const geo = this._getLayoutGeometry(this.config?.page);
+      const contentW = Math.max(160, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+      const bodyH = Math.max(120, Math.floor(geo.bodyH));
+      const defColW = cCnt === 1 ? 140 : 108;
+      const idealW = cCnt * defColW;
+      const initW = idealW >= contentW - 4 ? 0 : Math.min(contentW, idealW);
+      const maxInitH = Math.max(120, bodyH - 80);
+      let initRowHeights = null;
+      if (rCnt * 32 > maxInitH) {
+        const eachRH = Math.max(18, Math.floor(maxInitH / rCnt));
+        initRowHeights = {};
+        for (let r = 0; r < rCnt; r++) initRowHeights[String(r)] = eachRH;
+      }
       blk = {
         id,
         type: "table",
         title: "",
         datasetCode: "",
         columns: cols,
-        staticGrid: { rows: rCnt, cols: cCnt, cells: gCells, merges: [], repeatHeader: false },
+        align: "left",
+        w: initW,
+        height: 0,
+        staticGrid: {
+          rows: rCnt,
+          cols: cCnt,
+          cells: gCells,
+          merges: [],
+          repeatHeader: false,
+          ...(initRowHeights ? { rowHeights: initRowHeights } : {}),
+        },
         maxRows: rCnt,
       };
     } else if (spec.type === "textbox") {
