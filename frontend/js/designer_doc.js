@@ -3357,9 +3357,16 @@ export class DocDesigner {
         const [r, c] = k.split(",").map(Number);
         nc[r >= atR ? `${r + count},${c}` : k] = v;
       });
+      const useFullBdr = g.tblStyle !== "borderless" && g.tblStyle !== "three_line";
       for (let dr = 0; dr < count; dr++) {
         for (let c = 0; c < g.cols; c++) {
-          nc[`${atR + dr},${c}`] = { display: "", value: "", style: { border: true } };
+          nc[`${atR + dr},${c}`] = {
+            display: "",
+            value: "",
+            style: useFullBdr
+              ? { border: true, borderTop: "thin", borderBottom: "thin", borderLeft: "thin", borderRight: "thin", borderColor: "#334155" }
+              : { border: true },
+          };
         }
       }
       g.cells = nc;
@@ -3379,12 +3386,15 @@ export class DocDesigner {
         const [r, c] = k.split(",").map(Number);
         nc[c >= atC ? `${r},${c + count}` : k] = v;
       });
+      const useFullBdr = g.tblStyle !== "borderless" && g.tblStyle !== "three_line";
       for (let dc = 0; dc < count; dc++) {
         for (let r = 0; r < g.rows; r++) {
           nc[`${r},${atC + dc}`] = {
             display: "",
             value: "",
-            style: { border: true },
+            style: useFullBdr
+              ? { border: true, borderTop: "thin", borderBottom: "thin", borderLeft: "thin", borderRight: "thin", borderColor: "#334155" }
+              : { border: true },
           };
         }
       }
@@ -3613,12 +3623,20 @@ export class DocDesigner {
       showToast(g.tblStyle === "three_line" ? "三线表" : g.tblStyle === "borderless" ? "无边框表" : "标准全框表", "info");
     } else if (act === "setTblStyle") {
       g.tblStyle = extra === "zebra" ? "grid" : (extra || "grid");
-      if (extra === "zebra") {
-        for (let r = 0; r < g.rows; r++) {
-          for (let c = 0; c < g.cols; c++) {
-            const k = `${r},${c}`;
-            const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
-            const st = { ...(prev.style || { border: true }) };
+      const clearCellBdrs = g.tblStyle === "three_line" || g.tblStyle === "borderless";
+      for (let r = 0; r < g.rows; r++) {
+        for (let c = 0; c < g.cols; c++) {
+          const k = `${r},${c}`;
+          const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+          const st = { ...(prev.style || { border: true }) };
+          if (clearCellBdrs) {
+            delete st.borderTop; delete st.borderBottom; delete st.borderLeft; delete st.borderRight;
+          } else {
+            st.border = true;
+            st.borderTop = "thin"; st.borderBottom = "thin"; st.borderLeft = "thin"; st.borderRight = "thin";
+            if (!st.borderColor) st.borderColor = "#334155";
+          }
+          if (extra === "zebra") {
             if (r === 0) {
               st.bg = "#1E3A8A";
               st.color = "#FFFFFF";
@@ -3627,9 +3645,11 @@ export class DocDesigner {
               st.bg = r % 2 === 0 ? "#F8FAFC" : "";
               if (st.color === "#FFFFFF") st.color = "";
             }
-            g.cells[k] = { ...prev, style: st };
           }
+          g.cells[k] = { ...prev, style: st };
         }
+      }
+      if (extra === "zebra") {
         showToast("已套用商务斑马纹表格样式", "ok");
       }
     } else if (act === "distCols") {
@@ -4570,7 +4590,8 @@ export class DocDesigner {
           const decos = [];
           if (st.underline || (st.underlineStyle && st.underlineStyle !== "none")) decos.push("underline");
           if (st.strike || st.doubleStrike) decos.push("line-through");
-          const bCol = st.borderColor || "#334155";
+          const rawBCol = st.borderColor || "#334155";
+          const bCol = this._isDarkDocPaper() && rawBCol.toLowerCase() === "#334155" ? "#64748B" : rawBCol;
           const sideBorderCss = (side, val) => {
             if (!val) return "";
             if (val === "none") return `border-${side}:none !important`;
@@ -7801,7 +7822,18 @@ export class DocDesigner {
       const cols = [];
       for (let r = 0; r < rCnt; r++) {
         for (let c = 0; c < cCnt; c++) {
-          gCells[`${r},${c}`] = { display: "", value: "", style: { border: true } };
+          gCells[`${r},${c}`] = {
+            display: "",
+            value: "",
+            style: {
+              border: true,
+              borderTop: "thin",
+              borderBottom: "thin",
+              borderLeft: "thin",
+              borderRight: "thin",
+              borderColor: "#334155",
+            },
+          };
           if (r === 0) cols.push("");
         }
       }
@@ -7832,6 +7864,7 @@ export class DocDesigner {
           cols: cCnt,
           cells: gCells,
           merges: [],
+          tblStyle: "grid",
           repeatHeader: false,
           ...(initRowHeights ? { rowHeights: initRowHeights } : {}),
         },
@@ -16118,17 +16151,25 @@ export class DocDesigner {
           const nextR = Math.max(1, Math.min(100, Number(document.getElementById("docTblRows")?.value || blk.staticGrid.rows || 3)));
           const nextC = Math.max(1, Math.min(30, Number(document.getElementById("docTblCols")?.value || blk.staticGrid.cols || 3)));
           blk.staticGrid.cells = blk.staticGrid.cells || {};
+          const nextStyle = document.getElementById("docTblStyle")?.value || "grid";
+          const useFullBdr = nextStyle !== "borderless" && nextStyle !== "three_line";
           for (let r = 0; r < nextR; r++) {
             for (let c = 0; c < nextC; c++) {
               const k = `${r},${c}`;
               if (!blk.staticGrid.cells[k]) {
-                blk.staticGrid.cells[k] = { display: "", value: "", style: { border: true } };
+                blk.staticGrid.cells[k] = {
+                  display: "",
+                  value: "",
+                  style: useFullBdr
+                    ? { border: true, borderTop: "thin", borderBottom: "thin", borderLeft: "thin", borderRight: "thin", borderColor: "#334155" }
+                    : { border: true },
+                };
               }
             }
           }
           blk.staticGrid.rows = nextR;
           blk.staticGrid.cols = nextC;
-          blk.staticGrid.tblStyle = document.getElementById("docTblStyle")?.value || "grid";
+          blk.staticGrid.tblStyle = nextStyle;
           blk.staticGrid.allowRowBreak = Boolean(document.getElementById("docTblAllowBreak")?.checked);
           blk.staticGrid.repeatHeader = Boolean(document.getElementById("docTblRepeat")?.checked);
           blk.staticGrid.rowHeightRule = document.getElementById("docTblRHRule")?.value || "atLeast";

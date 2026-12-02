@@ -8974,11 +8974,11 @@ td.grid-cell.py-pick-hl {
 .doc-stage-viewport.doc-paper-light .doc-preview-tbl th {
   background: #F1F5F9;
   color: #0F172A;
-  border-color: #CBD5E1;
+  border: 1px solid #334155;
 }
 .doc-stage-viewport.doc-paper-light .doc-preview-tbl td {
   color: #0F172A;
-  border-color: #CBD5E1;
+  border: 1px solid #334155;
 }
 .doc-stage-viewport.doc-paper-light .doc-kpi-cell {
   background: #F8FAFC !important;
