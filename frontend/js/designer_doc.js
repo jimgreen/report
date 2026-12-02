@@ -338,7 +338,7 @@ export function parseHtmlTableToGrid(tblEl, classRules = null) {
     const hVal = parseFloat(hRaw);
     if (hVal > 0) {
       const px = hRaw.toLowerCase().includes("pt") ? hVal * 1.333 : hVal;
-      rowHeights[String(rIdx)] = Math.max(20, Math.min(260, Math.round(px)));
+      rowHeights[String(rIdx)] = Math.max(16, Math.min(600, Math.round(px)));
     }
     let cIdx = 0;
     const tds = [...tr.children].filter((el) => el.tagName === "TD" || el.tagName === "TH");
@@ -3199,16 +3199,18 @@ export class DocDesigner {
       for (let r = sel.r1; r <= sel.r2; r++) {
         const line = [];
         const tds = [];
+        const rhPx = g.rowHeights?.[String(r)] ? ` style="height:${Number(g.rowHeights[String(r)])}px;"` : "";
         for (let c = sel.c1; c <= sel.c2; c++) {
           const val = String(g.cells[`${r},${c}`]?.display ?? g.cells[`${r},${c}`]?.value ?? "");
           line.push(val.replace(/\t/g, " ").replace(/\n/g, " "));
           tds.push(`<td style="border:1px solid #cbd5e1;padding:4px 6px;">${esc(val).replace(/\n/g, "<br>")}</td>`);
         }
         tsvLines.push(line.join("\t"));
-        htmlRows.push(`<tr>${tds.join("")}</tr>`);
+        htmlRows.push(`<tr${rhPx}>${tds.join("")}</tr>`);
       }
       const plain = tsvLines.join("\n");
-      const html = `<table style="border-collapse:collapse;"><tbody>${htmlRows.join("")}</tbody></table>`;
+      const isWholeTable = sel.mode === "table";
+      const baseHtml = `<table style="border-collapse:collapse;${blk.w > 0 ? `width:${Math.round(blk.w)}px;` : "width:100%;"}"><tbody>${htmlRows.join("")}</tbody></table>`;
       this._stblMemClipboard = {
         rows: rCnt,
         cols: cCnt,
@@ -3217,11 +3219,19 @@ export class DocDesigner {
           Array.from({ length: cCnt }, (_, ci) => structuredClone(g.cells[`${sel.r1 + ri},${sel.c1 + ci}`] || { display: "", value: "", style: { border: true } }))
         ),
       };
+
+      let clipHtml = baseHtml;
+      if (isWholeTable) {
+        const tblSnap = this._snapshotTableBlockForCopy(blk);
+        const marker = encodeThClip(TH_CLIP_DOC_TAG, { kind: "blocks", blocks: [tblSnap], html: baseHtml, text: plain });
+        clipHtml = wrapCfHtml(`${marker}${baseHtml}`);
+      }
+
       try {
         if (navigator.clipboard && window.ClipboardItem) {
           await navigator.clipboard.write([
             new ClipboardItem({
-              "text/html": new Blob([html], { type: "text/html" }),
+              "text/html": new Blob([clipHtml], { type: "text/html" }),
               "text/plain": new Blob([plain], { type: "text/plain" }),
             }),
           ]);
@@ -3231,7 +3241,16 @@ export class DocDesigner {
       } catch {
         await navigator.clipboard?.writeText(plain).catch(() => {});
       }
+
       if (act === "cutCells") {
+        if (isWholeTable) {
+          this._stblSel = null;
+          this._activeStblCell = null;
+          this._hideStblTablePopup?.();
+          this._handleBlockAction("del", blkIdx);
+          showToast("已剪切整个表格", "ok");
+          return;
+        }
         this._pushUndo();
         for (let r = sel.r1; r <= sel.r2; r++) {
           for (let c = sel.c1; c <= sel.c2; c++) {
@@ -3241,11 +3260,46 @@ export class DocDesigner {
         }
         this.renderStage();
       }
-      showToast(act === "cutCells" ? "已剪切选区内容" : "已复制选区内容", "ok");
+      showToast(
+        isWholeTable
+          ? "已复制整个表格（含精确尺寸与格式）"
+          : (act === "cutCells" ? "已剪切选区内容" : "已复制选区内容"),
+        "ok"
+      );
       return;
     }
 
     if (act === "pasteCells") {
+      // 全选整表态下，若剪贴板包含整张表格或文档对象块，直接粘贴出同尺寸新表格（不覆写原表文字）
+      if (sel.mode === "table") {
+        let docClip = null;
+        if (navigator.clipboard?.read) {
+          try {
+            const items = await navigator.clipboard.read();
+            for (const item of items) {
+              if (item.types.includes("text/html")) {
+                const ht = await (await item.getType("text/html")).text();
+                docClip = decodeThClipFromHtml(ht, TH_CLIP_DOC_TAG);
+                if (docClip) break;
+              }
+            }
+          } catch { /* ignore */ }
+        }
+        if (!docClip) {
+          const crossMem = readCrossTemplateClip();
+          if (crossMem?.tag === TH_CLIP_DOC_TAG && Array.isArray(crossMem.payload?.blocks) && crossMem.payload.blocks.length) {
+            docClip = crossMem.payload;
+          }
+        }
+        if (docClip && Array.isArray(docClip.blocks) && docClip.blocks.some((b) => !TEXT_FLOW_TYPES.has(b.type))) {
+          this._stblSel = null;
+          this._activeStblCell = null;
+          this._hideStblTablePopup?.();
+          this._insertBlocksAtSelection(docClip.blocks);
+          showToast("已粘贴表格（尺寸与格式已保持）", "ok");
+          return;
+        }
+      }
       let plain = "";
       try { plain = await navigator.clipboard?.readText(); } catch { /* ignore */ }
       if (!plain && this._stblMemClipboard?.plain) plain = this._stblMemClipboard.plain;
@@ -4818,7 +4872,7 @@ export class DocDesigner {
         const bid = el.dataset?.blkId;
         const orig = blkMap.get(bid);
         if (!orig) return;
-        const copy = structuredClone(orig);
+        const copy = orig.type === "table" ? this._snapshotTableBlockForCopy(orig) : structuredClone(orig);
         delete copy.olStart;
         delete copy.olReset;
         if (el.classList?.contains("doc-flow-node") && (idx === 0 || idx === hitChildren.length - 1)) {
@@ -4850,11 +4904,25 @@ export class DocDesigner {
     // 3. 单选了某个原子块（如表格/图表/图片/报表/KPI/封面）或光标停在某段
     const blk = this.selectedBlock;
     if (!blk) return null;
-    const copy = structuredClone(blk);
+    const copy = blk.type === "table" ? this._snapshotTableBlockForCopy(blk) : structuredClone(blk);
     delete copy.olStart;
     delete copy.olReset;
     const ser = this._serializeBlocksToHtmlAndText([copy]);
     return { kind: "blocks", blocks: [copy], html: ser.html, text: ser.text, singleId: blk.id };
+  }
+
+  /** 为表格块生成高保真复制快照：完整固化当前渲染宽度、列宽、行高、布局模式、对齐缩进、合并与样式 */
+  _snapshotTableBlockForCopy(blk) {
+    const copy = structuredClone(blk);
+    const mode = copy.layoutMode || "inline";
+    const isFloatOrWrap = mode === "float_front" || mode === "float_back" || mode === "wrap_left" || mode === "wrap_right";
+    if (isFloatOrWrap && !(Number(copy.w || 0) > 0)) {
+      const card = document.querySelector(`.doc-atom-block[data-blk-id="${CSS.escape(blk.id)}"]`);
+      const zoom = this.zoom || 1;
+      const rw = card ? Math.round(card.getBoundingClientRect().width / zoom) : 0;
+      if (rw > 40) copy.w = rw;
+    }
+    return copy;
   }
 
   /** 将文档富剪贴板写入系统剪贴板（结构化标记 + text/html + text/plain），剪切时同步删除源对象 */
@@ -5009,13 +5077,19 @@ export class DocDesigner {
     const clones = rawBlocks.map((b, i) => {
       const c = { ...structuredClone(b), id: mkId(b.type, i) };
       if (c.layoutMode === "float_front" || c.layoutMode === "float_back") {
+        const origW = Number(c.w || 0);
         const cl = this._clampDocBlockBounds(c, { x: Number(c.x ?? 36) + 20, y: Number(c.y ?? 80) + 20 });
         c.x = cl.x;
         c.y = cl.y;
-        c.w = cl.w;
+        c.w = origW > 0 ? Math.min(cl.contentW, origW) : cl.w;
       }
       return c;
     });
+    if (clones.some((c) => c.type === "table")) {
+      this._stblSel = null;
+      this._activeStblCell = null;
+      this._hideStblTablePopup?.();
+    }
 
     if (this._allSelected) {
       this._clearSelectAll();
@@ -10314,6 +10388,12 @@ export class DocDesigner {
           ev.preventDefault();
           ev.stopPropagation();
           this._execStaticTableAction(bid, "cutCells");
+          return;
+        }
+        if (s?.mode === "table" && (ev.ctrlKey || ev.metaKey) && k === "v") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this._execStaticTableAction(bid, "pasteCells");
           return;
         }
         ev.stopPropagation();
