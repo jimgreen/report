@@ -4117,7 +4117,7 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
     cache_dir = Path(__file__).resolve().parent.parent.parent / "data" / "manual_cache"
     cache_file = cache_dir / f"manual_{format}_{fp_hash}.cache"
     media_t = "text/html; charset=utf-8" if format == "html" else "application/pdf"
-    dl_fname = quote("Report_使用说明书_v19.1_A4.html" if format == "html" else "Report_使用说明书_v19.1_A4.pdf")
+    dl_fname = quote("Report_使用说明书_v20.1_A4.html" if format == "html" else "Report_使用说明书_v20.1_A4.pdf")
     if cache_file.exists() and cache_file.stat().st_size > 1000:
         return Response(
             content=cache_file.read_bytes(),
@@ -4181,13 +4181,13 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "cat.start": "二、快速入门与架构",
         "cat.quickstart": "二、快速开始",
         "cat.workspace": "三、模板工作台与两级场景治理",
-        "cat.data": "四、数据中心与联邦建模",
-        "cat.datacenter": "四、数据中心与联邦建模",
+        "cat.data": "四、数据中心、时序高频采集与自然语言建模",
+        "cat.datacenter": "四、数据中心、时序高频采集与自然语言建模",
         "cat.sheet": "五、表单设计器（类 Excel / WPS）",
         "cat.screen": "六、BI 大屏、GIS 空间地图、Qt 交互控件与实战教学",
         "cat.doc": "七、文档设计器（类 Word / WPS + AI 分析插件）",
         "cat.preview": "八、四端适配运行预览、批量输出与外链安全",
-        "cat.ops": "九、运维调度与企业级安全治理",
+        "cat.ops": "九、运维调度、边缘断网同步与企业级安全治理",
         "cat.ai": "十、AI 智能赋能工作台与手把手实战案例",
         "cat.dev": "十一、集成开发与故障排查",
         "cat.industry": "十二、13 大行业示范库（60 语义数据集 · 104 套大屏与全套报表文档）",
@@ -4195,6 +4195,7 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
     }
     gen_ts = now_iso().replace("T", " ")[:16]
     total_ch = sum(len(g.get("items") or []) for g in groups)
+    img_cnt = len(list(assets_dir.glob("*.jpg"))) if assets_dir.exists() else 143
     toc_lines: list[str] = []
     for grp in groups:
         g_title = group_cn.get(grp.get("titleKey", ""), grp.get("id", ""))
@@ -4206,13 +4207,13 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         {
             "type": "cover_page",
             "title": "Report 报表 · BI大屏 · 动态文档 · AI 赋能平台 使用说明书",
-            "subtitle": f"版本 v19.1（标准 A4 打印版） | 共 {len(groups)} 章 {total_ch} 节 · 140 张真机实景图",
+            "subtitle": f"版本 v20.1（标准 A4 打印版） | 共 {len(groups)} 章 {total_ch} 节 · {img_cnt} 张真机实景图",
             "highlights": [
-                "全离线 ECharts 5 + 34 种图表组件 + 14 种 2D/3D GIS（Deck.gl 8 种 + AntV L7 6 种）与 Protomaps 离线矢量底图",
-                "27 种 Qt 桌面级交互控件与布局容器：内置 Signal-Slot 信号槽事件连线，支持无代码构建调度仿真台",
-                "工业级时序曲线（ts_curve）与多对象/多日期双向存库控制台：支持曲线连续拖拽改形存库与表格单元格双向回写",
-                "AI 悬浮助手与文档 AI 插件：支持一句话新建场景/报表/大屏/文档、截图还原、Chat2BI 与文档自动分析",
-                "13 大行业示范库与企业级安全底座：覆盖能源/交通/通信/医疗/教育等行业，内置 V2 令牌、ACL/RLS 与联邦 SQL",
+                "时序数据库高频采集（TDengine / InfluxDB / ClickHouse）：独立 tsdb_cache.db 隔离存储、降采样构造、行协议写入与多指标宽表透视物化",
+                "自然语言取数（NL2SQL）与一键辅助建模草稿：纯离线精准同义词匹配 + 60s Schema 缓存，一句话生成数据集/报表/大屏/文档四件套",
+                "边缘站区断网缓存（Outbox）与总部双向同步：循环分批排空、GZip 弱网压缩、业务回写自动桥接、冲突裁决与 HQ→Edge 模板下发",
+                "76 种大屏可视化与交互组件：14 种 2D/3D GIS（Deck.gl + AntV L7）+ ts_curve 拖拽回写 + 27 种 Qt 交互控件与 Signal-Slot 联动",
+                "14 大行业示范库与企业级安全底座：104 套内置大屏、A4 零越界矢量 PDF/DOCX/OFD 导出、V2 令牌、ACL/RLS 与联邦 SQL",
             ],
             "meta": [
                 "适用读者：业务分析人员 · 报表/大屏/文档制作人员 · 系统管理员 · 集成开发工程师",
@@ -4246,13 +4247,13 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
             "marginLeftMm": 20,
             "marginRightMm": 16,
             "differentFirstPage": True,
-            "headerText": "Report 平台使用说明书 (v19.1 · A4 打印版)",
+            "headerText": "Report 平台使用说明书 (v20.1 · A4 打印版)",
             "footerText": "第 &P 页 / 共 &N 页",
             "watermarkText": "",
         },
         "blocks": pdf_blocks,
     }
-    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v19.1 · A4 打印版)")
+    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v20.1 · A4 打印版)")
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
         for old_f in cache_dir.glob("manual_pdf_*.cache"):
