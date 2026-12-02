@@ -1117,6 +1117,26 @@ const dataCenterUI = new DataCenterUI({
   getActiveScene: () => state.activeScene,
   setActiveScene: syncGlobalActiveScene,
   refreshAll: async () => { await loadAllMeta(); },
+  reloadAll: async () => { await loadAllMeta(); },
+  openAsset: async (kind, id) => {
+    await loadAllMeta();
+    if (kind === "report") {
+      await switchView("sheetDesigner");
+      await sheetDesigner.populateSelector(id);
+    } else if (kind === "dashboard") {
+      await switchView("screenDesigner");
+      await screenDesigner.populateSelector(id);
+    } else if (kind === "document") {
+      await switchView("docDesigner");
+      await docDesigner.populateSelector(id);
+    } else if (kind === "dataset") {
+      dataCenterUI.tab = "datasets";
+      document.querySelectorAll("#dcTabGroup .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dcTab === "datasets"));
+      const found = (state.datasets || []).find((x) => x.id === id);
+      if (found) dataCenterUI.selectItem(found);
+      dataCenterUI.render();
+    }
+  },
   confirmDanger,
   openModal,
   closeModal,

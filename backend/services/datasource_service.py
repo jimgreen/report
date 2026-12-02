@@ -1821,6 +1821,42 @@ def inspect_datasource_schema(ds_id: int) -> dict[str, Any]:
                 grouped.setdefault(str(r.get("table", "")), []).append({"name": str(r.get("name", "")), "type": str(r.get("type", ""))})
             return {"tables": [{"name": t, "type": "table", "columns": cols} for t, cols in grouped.items()]}
 
+        if ds_type == "tdengine":
+            if isinstance(config.get("mockRows"), list) and config["mockRows"]:
+                flds, _ = _normalize_records(config["mockRows"])
+                tname = str(config.get("stable") or config.get("table") or "meters")
+                return {"tables": [{"name": tname, "type": "stable", "columns": [{"name": c, "type": "DOUBLE" if c != "ts" else "TIMESTAMP"} for c in flds]}]}
+            _, st_rows = _execute_tdengine_query(config, "SHOW STABLES", limit=100)
+            out_tables: list[dict[str, Any]] = []
+            for r in st_rows[:50]:
+                tname = str(r.get("stable_name") or r.get("name") or next(iter(r.values()), "")).strip()
+                if not tname or not re.match(r"^[A-Za-z0-9_]+$", tname):
+                    continue
+                cols_info: list[dict[str, str]] = []
+                try:
+                    _, d_rows = _execute_tdengine_query(config, f"DESCRIBE {tname}", limit=100)
+                    for dr in d_rows:
+                        cols_info.append({"name": str(dr.get("field") or dr.get("Field") or ""), "type": str(dr.get("type") or dr.get("Type") or "")})
+                except Exception:
+                    pass
+                out_tables.append({"name": tname, "type": "stable", "columns": cols_info})
+            return {"tables": out_tables}
+
+        if ds_type == "influxdb":
+            if isinstance(config.get("mockRows"), list) and config["mockRows"]:
+                flds, _ = _normalize_records(config["mockRows"])
+                mname = str(config.get("measurement") or config.get("bucket") or "telemetry")
+                return {"tables": [{"name": mname, "type": "measurement", "columns": [{"name": c, "type": "float" if c not in ("ts", "_time") else "time"} for c in flds]}]}
+            bucket = str(config.get("bucket") or config.get("database") or "default").replace('"', "")
+            flux = f'import "influxdata/influxdb/schema"\nschema.measurements(bucket: "{bucket}")'
+            _, m_rows = _execute_influxdb_query(config, flux, limit=100)
+            out_m: list[dict[str, Any]] = []
+            for r in m_rows:
+                mname = str(r.get("_value") or r.get("measurement") or "").strip()
+                if mname:
+                    out_m.append({"name": mname, "type": "measurement", "columns": [{"name": "_time", "type": "time"}, {"name": "_field", "type": "string"}, {"name": "_value", "type": "float"}]})
+            return {"tables": out_m}
+
         if ds_type in EXTERNAL_SQL_TYPES:
             conn, protocol, _ = _open_external_sql(ds_type, config)
             try:

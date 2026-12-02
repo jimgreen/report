@@ -9,6 +9,7 @@
 import { api, showToast } from "./api.js";
 import { renderEnterpriseOpsPanels } from "./enterprise_ui.js";
 import { t } from "./i18n.js";
+import { renderEdgeSyncPanel } from "./v20_studio_ui.js";
 
 export class OpsUI {
   constructor(ctx) {
@@ -328,6 +329,8 @@ export class OpsUI {
           </div>
         </div>
       `;
+    } else if (this.activeTab === "edge_sync") {
+      bodyHtml = `<div id="opsEdgeSyncMount"></div>`;
     } else if (this.activeTab === "actions") {
       bodyHtml = `
         <div class="ops-split-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;min-height:0;flex:1;">
@@ -451,6 +454,7 @@ export class OpsUI {
           <button type="button" class="seg-btn ${this.activeTab === "users" ? "active" : ""}" data-ops-tab="users">用户与诊断</button>
           <button type="button" class="seg-btn ${this.activeTab === "assets" ? "active" : ""}" data-ops-tab="assets">字体与地图 (${this.fonts.length + this.geoMaps.length})</button>
           <button type="button" class="seg-btn ${this.activeTab === "enterprise" ? "active" : ""}" data-ops-tab="enterprise">${t("ops.enterprise")}</button>
+          <button type="button" class="seg-btn ${this.activeTab === "edge_sync" ? "active" : ""}" data-ops-tab="edge_sync">${t("ops.edgeSync")}</button>
           <button type="button" class="seg-btn ${this.activeTab === "actions" ? "active" : ""}" data-ops-tab="actions">⚡ 指令与动作 (${this.actionCommands.length})</button>
         </div>
         <span class="kpi-sep"></span>
@@ -470,6 +474,14 @@ export class OpsUI {
         this.render();
       });
     });
+
+    if (this.activeTab === "edge_sync") {
+      const mount = document.getElementById("opsEdgeSyncMount");
+      if (mount) {
+        this._edgeSyncState = this._edgeSyncState || {};
+        renderEdgeSyncPanel(mount, this.ctx, this._edgeSyncState);
+      }
+    }
 
     document.getElementById("btnOpsRefresh")?.addEventListener("click", () => this.refresh());
     document.getElementById("btnOpsNewActionCmd")?.addEventListener("click", () => {
@@ -802,6 +814,7 @@ export class OpsUI {
             <option value="doc_snapshot" ${(!j || j.job_type === "doc_snapshot") ? "selected" : ""}>doc_snapshot (文档输出)</option>
             <option value="snapshot" ${(j && j.job_type === "snapshot") ? "selected" : ""}>snapshot (表单快照)</option>
             <option value="alert" ${(j && j.job_type === "alert") ? "selected" : ""}>alert (阈值告警)</option>
+            <option value="edge_sync" ${(j && j.job_type === "edge_sync") ? "selected" : ""}>edge_sync (边缘断网补传)</option>
           </select>
           <label id="jbTargetLbl">Document</label>
           <select class="ctrl-select" id="jbTarget">${docs.map((d) => `<option value="${d.id}">${d.name}</option>`).join("")}</select>

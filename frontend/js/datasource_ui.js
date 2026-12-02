@@ -7,6 +7,7 @@
 
 import { api, showToast, renderEditorSceneControls } from "./api.js";
 import { t } from "./i18n.js";
+import { renderTsdbPanel, renderNlModelingPanel } from "./v20_studio_ui.js";
 
 const FALLBACK_SOURCE_TYPES = [
   { type: "polardb", label: "PolarDB (阿里云)", group: "domestic", default_port: 3306, compat_modes: ["mysql", "postgresql", "oracle"], default_ports: { mysql: 3306, postgresql: 5432, oracle: 1521 }, query_kind: "sql" },
@@ -61,6 +62,8 @@ export class DataCenterUI {
     this.draft = null;
     this.previewResult = null;
     this.schemaTables = [];
+    this._tsdbState = {};
+    this._nlState = {};
     this.sourceTypes = FALLBACK_SOURCE_TYPES;
     this._bound = false;
   }
@@ -148,7 +151,21 @@ export class DataCenterUI {
   }
 
   render() {
-    this.renderList();
+    const sidePanel = document.getElementById("dcSidePanel");
+    const gridWrap = document.getElementById("dcGridWrap");
+    const topActions = document.getElementById("dcTopActions");
+    const isSpecial = this.tab === "tsdb" || this.tab === "nl";
+    if (!isSpecial && this._tsdbState && this._tsdbState.timerId) {
+      clearInterval(this._tsdbState.timerId);
+      this._tsdbState.timerId = null;
+      this._tsdbState.autoRefresh = false;
+    }
+    if (sidePanel) sidePanel.style.display = isSpecial ? "none" : "";
+    if (topActions) topActions.style.display = isSpecial ? "none" : "";
+    if (gridWrap) gridWrap.style.gridTemplateColumns = isSpecial ? "1fr" : "";
+    if (!isSpecial) {
+      this.renderList();
+    }
     this.renderEditor();
   }
 
@@ -265,6 +282,14 @@ export class DataCenterUI {
 
   renderEditor() {
     const panel = document.getElementById("dcEditorPanel");
+    if (this.tab === "tsdb") {
+      renderTsdbPanel(panel, this.ctx, this._tsdbState);
+      return;
+    }
+    if (this.tab === "nl") {
+      renderNlModelingPanel(panel, this.ctx, this._nlState);
+      return;
+    }
     if (!this.draft) {
       panel.innerHTML = `<div class="empty-cell">${t("msg.noData")}</div>`;
       return;

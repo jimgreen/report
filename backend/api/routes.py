@@ -453,7 +453,7 @@ class GalleryInstallPayload(BaseModel):
 
 class JobPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
-    job_type: str = Field("snapshot", pattern="^(snapshot|doc_snapshot|alert)$")
+    job_type: str = Field("snapshot", pattern="^(snapshot|doc_snapshot|alert|edge_sync)$")
     target_id: int = 0
     dataset_code: str = ""
     interval_minutes: int = Field(60, ge=1, le=43200)
@@ -4087,13 +4087,47 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
 
 @router.get("/help/download")
 def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) -> Response:
-    """从网站独立下载最新使用说明书（HTML 自动内联 Base64 截图单文件；PDF 原生嵌入高清真机截图与矢量中文）。"""
+    """从网站独立下载最新使用说明书（带基于文件指纹的磁盘缓存：二次下载 < 30ms；HTML 内联 Base64；PDF 零越界 A4）。"""
+    import hashlib as _hl
+
     fe_dir = Path(__file__).resolve().parent.parent.parent / "frontend"
     help_path = fe_dir / "help.html"
     data_path = fe_dir / "manual_data.json"
     assets_dir = fe_dir / "manual_assets"
     if not help_path.exists():
         raise HTTPException(status_code=404, detail="使用说明书文件不存在")
+
+    # 计算内容指纹（help.html + manual_data.json + routes.py + document_export.py + manual_assets）
+    fp_parts: list[str] = [f"fmt={format}"]
+    for p_chk in (
+        help_path,
+        data_path,
+        Path(__file__).resolve(),
+        Path(__file__).resolve().parent.parent / "services" / "document_export.py",
+    ):
+        if p_chk.exists():
+            st = p_chk.stat()
+            fp_parts.append(f"{p_chk.name}:{st.st_mtime_ns}:{st.st_size}")
+    if assets_dir.exists():
+        jpgs = list(assets_dir.glob("*.jpg"))
+        max_mt = max((p.stat().st_mtime_ns for p in jpgs), default=0)
+        fp_parts.append(f"assets:{len(jpgs)}:{max_mt}")
+    fp_hash = _hl.sha256("|".join(fp_parts).encode("utf-8")).hexdigest()[:16]
+
+    cache_dir = Path(__file__).resolve().parent.parent.parent / "data" / "manual_cache"
+    cache_file = cache_dir / f"manual_{format}_{fp_hash}.cache"
+    media_t = "text/html; charset=utf-8" if format == "html" else "application/pdf"
+    dl_fname = quote("Report_使用说明书_v19.1_A4.html" if format == "html" else "Report_使用说明书_v19.1_A4.pdf")
+    if cache_file.exists() and cache_file.stat().st_size > 1000:
+        return Response(
+            content=cache_file.read_bytes(),
+            media_type=media_t,
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{dl_fname}",
+                "X-Manual-Cache": "HIT",
+            },
+        )
+
     raw_html = help_path.read_text(encoding="utf-8")
 
     # 读取单一真源 manual_data.json（若不存在则回退到 help.html 内嵌 JSON）
@@ -4124,11 +4158,22 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
             count=1,
             flags=re.DOTALL,
         )
-        fname = quote("Report_使用说明书_v19.1_A4.html")
+        html_bytes = offline_html.encode("utf-8")
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            for old_f in cache_dir.glob("manual_html_*.cache"):
+                if old_f != cache_file:
+                    old_f.unlink(missing_ok=True)
+            cache_file.write_bytes(html_bytes)
+        except Exception:
+            pass
         return Response(
-            content=offline_html.encode("utf-8"),
+            content=html_bytes,
             media_type="text/html; charset=utf-8",
-            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"},
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{dl_fname}",
+                "X-Manual-Cache": "MISS",
+            },
         )
 
     group_cn = {
@@ -4208,11 +4253,21 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "blocks": pdf_blocks,
     }
     pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v19.1 · A4 打印版)")
-    fname = quote("Report_使用说明书_v19.1_A4.pdf")
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        for old_f in cache_dir.glob("manual_pdf_*.cache"):
+            if old_f != cache_file:
+                old_f.unlink(missing_ok=True)
+        cache_file.write_bytes(pdf_bytes)
+    except Exception:
+        pass
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"},
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{dl_fname}",
+            "X-Manual-Cache": "MISS",
+        },
     )
 
 
@@ -4339,9 +4394,11 @@ from backend.api.security_ai_routes import security_ai_router  # noqa: E402
 from backend.api.enterprise_routes import enterprise_router  # noqa: E402
 from backend.api.fs_routes import fs_router  # noqa: E402
 from backend.api.action_routes import action_router  # noqa: E402
+from backend.api.v20_routes import v20_router  # noqa: E402
 from backend.db import get_meta_storage_info  # noqa: E402
 
 router.include_router(fs_router)
 router.include_router(security_ai_router)
 router.include_router(enterprise_router)
 router.include_router(action_router)
+router.include_router(v20_router)

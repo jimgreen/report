@@ -597,6 +597,65 @@ export const api = {
     request("/api/actions/exec-command", { method: "POST", body: JSON.stringify(data) }),
   listActionJobs: (limit = 40) =>
     request(`/api/actions/jobs?limit=${limit}`),
+
+  // v20.0 时序数据库高频采集（TDengine / InfluxDB / ClickHouse）
+  tsdbOverview: () => request("/api/tsdb/overview"),
+  listTsdbJobs: () => request("/api/tsdb/jobs"),
+  createTsdbJob: (data) => request("/api/tsdb/jobs", { method: "POST", body: JSON.stringify(data) }),
+  updateTsdbJob: (id, data) => request(`/api/tsdb/jobs/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteTsdbJob: (id) => request(`/api/tsdb/jobs/${id}`, { method: "DELETE" }),
+  startTsdbJob: (id) => request(`/api/tsdb/jobs/${id}/start`, { method: "POST" }),
+  stopTsdbJob: (id) => request(`/api/tsdb/jobs/${id}/stop`, { method: "POST" }),
+  pullTsdbJob: (id, simulatePoints = 0) =>
+    request(`/api/tsdb/jobs/${id}/pull`, { method: "POST", body: JSON.stringify({ simulate_points: simulatePoints }) }),
+  ingestTsdbPoints: (jobCode, data) =>
+    request(`/api/tsdb/jobs/${encodeURIComponent(jobCode)}/ingest`, { method: "POST", body: JSON.stringify(data) }),
+  queryTsdbSamples: (jobCode, params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/tsdb/jobs/${encodeURIComponent(jobCode)}/samples${qs ? `?${qs}` : ""}`);
+  },
+  materializeTsdbDataset: (id, mode = "pivot") =>
+    request(`/api/tsdb/jobs/${id}/materialize?mode=${encodeURIComponent(mode)}`, { method: "POST" }),
+  buildTsdbQuery: (data) => request("/api/tsdb/build-query", { method: "POST", body: JSON.stringify(data) }),
+
+  // v20.0 自然语言取数与辅助建模草稿
+  nlQuery: (data) => request("/api/nl/query", { method: "POST", body: JSON.stringify(data) }),
+  nlDraft: (data) => request("/api/nl/draft", { method: "POST", body: JSON.stringify(data) }),
+
+  // v20.0 边缘站区断网缓存与定时同步
+  edgeSyncOverview: () => request("/api/edge-sync/overview"),
+  listEdgeNodes: () => request("/api/edge-sync/nodes"),
+  createEdgeNode: (data) => request("/api/edge-sync/nodes", { method: "POST", body: JSON.stringify(data) }),
+  updateEdgeNode: (code, data) =>
+    request(`/api/edge-sync/nodes/${encodeURIComponent(code)}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteEdgeNode: (code) =>
+    request(`/api/edge-sync/nodes/${encodeURIComponent(code)}`, { method: "DELETE" }),
+  setEdgeNetworkMode: (code, networkMode) =>
+    request(`/api/edge-sync/nodes/${encodeURIComponent(code)}/network`, {
+      method: "POST",
+      body: JSON.stringify({ network_mode: networkMode }),
+    }),
+  enqueueEdgeBatch: (code, items) =>
+    request(`/api/edge-sync/nodes/${encodeURIComponent(code)}/enqueue`, {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
+  syncEdgeNodeNow: (code) =>
+    request(`/api/edge-sync/nodes/${encodeURIComponent(code)}/sync`, { method: "POST" }),
+  pullEdgeTemplates: (code) =>
+    request(`/api/edge-sync/nodes/${encodeURIComponent(code)}/pull-templates`, { method: "POST" }),
+  listEdgeOutbox: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/edge-sync/outbox${qs ? `?${qs}` : ""}`);
+  },
+  listEdgeLogs: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/edge-sync/logs${qs ? `?${qs}` : ""}`);
+  },
+  listEdgeHqRecords: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/edge-sync/hq-records${qs ? `?${qs}` : ""}`);
+  },
   getActionJob: (jobUid) =>
     request(`/api/actions/jobs/${encodeURIComponent(jobUid)}`),
   execDbMutate: (data) =>

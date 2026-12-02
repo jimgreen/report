@@ -43,6 +43,52 @@ def get_uploads_dir() -> Path:
     return p
 
 
+def get_tsdb_cache_db_path() -> Path:
+    """获取独立的高频时序采样缓存库路径（与主元数据库 meta.db 物理隔离，防写锁与备份膨胀）。"""
+    return get_meta_db_path().parent / "tsdb_cache.db"
+
+
+@contextmanager
+def get_tsdb_cache_conn() -> Iterator[sqlite3.Connection]:
+    """打开独立的高频时序缓存库连接（WAL + NORMAL 同步，高吞吐低锁竞争）。"""
+    db_path = get_tsdb_cache_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA busy_timeout=10000;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_tsdb_cache_db() -> None:
+    """幂等初始化独立高频时序缓存库表与时间复合索引。"""
+    with get_tsdb_cache_conn() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS tsdb_ingest_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_code TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                device_id TEXT NOT NULL DEFAULT '',
+                metric TEXT NOT NULL DEFAULT '',
+                value REAL NOT NULL DEFAULT 0,
+                quality TEXT NOT NULL DEFAULT 'good',
+                tags_json TEXT NOT NULL DEFAULT '{}',
+                ingested_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tsdb_samples_job_ts ON tsdb_ingest_samples(job_code, ts DESC);
+            """
+        )
+
+
 def get_meta_db_url() -> str:
     """获取外部元数据连接 URL（留空或 sqlite:// 默认使用单机零配置 SQLite3）。"""
     return (os.environ.get("REPORT_META_DB_URL") or "").strip()
@@ -671,6 +717,115 @@ def init_meta_db() -> None:
                 created_at TEXT NOT NULL,
                 reviewed_at TEXT NOT NULL DEFAULT ''
             );
+
+            CREATE TABLE IF NOT EXISTS tsdb_ingest_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                engine TEXT NOT NULL DEFAULT 'tdengine',
+                datasource_id INTEGER NOT NULL DEFAULT 0,
+                source_target TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                metrics_json TEXT NOT NULL DEFAULT '[]',
+                interval_ms INTEGER NOT NULL DEFAULT 2000,
+                batch_size INTEGER NOT NULL DEFAULT 200,
+                downsample_window TEXT NOT NULL DEFAULT '1m',
+                agg_fn TEXT NOT NULL DEFAULT 'avg',
+                retention_hours INTEGER NOT NULL DEFAULT 72,
+                target_dataset_code TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'idle',
+                total_points INTEGER NOT NULL DEFAULT 0,
+                last_lag_ms REAL NOT NULL DEFAULT 0,
+                last_batch_at TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tsdb_ingest_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_code TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                device_id TEXT NOT NULL DEFAULT '',
+                metric TEXT NOT NULL DEFAULT '',
+                value REAL NOT NULL DEFAULT 0,
+                quality TEXT NOT NULL DEFAULT 'good',
+                tags_json TEXT NOT NULL DEFAULT '{}',
+                ingested_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tsdb_samples_job_ts ON tsdb_ingest_samples(job_code, ts DESC);
+
+            CREATE TABLE IF NOT EXISTS edge_sync_nodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                node_code TEXT NOT NULL UNIQUE,
+                node_name TEXT NOT NULL,
+                region TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'edge',
+                hq_endpoint TEXT NOT NULL DEFAULT 'local://hq',
+                auth_token_enc TEXT NOT NULL DEFAULT '',
+                sync_tables_json TEXT NOT NULL DEFAULT '[]',
+                cron_expr TEXT NOT NULL DEFAULT '*/5 * * * *',
+                conflict_policy TEXT NOT NULL DEFAULT 'lww',
+                batch_limit INTEGER NOT NULL DEFAULT 200,
+                network_mode TEXT NOT NULL DEFAULT 'online',
+                status TEXT NOT NULL DEFAULT 'online',
+                last_heartbeat_at TEXT NOT NULL DEFAULT '',
+                last_sync_at TEXT NOT NULL DEFAULT '',
+                pending_count INTEGER NOT NULL DEFAULT 0,
+                synced_total INTEGER NOT NULL DEFAULT 0,
+                failed_total INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS edge_sync_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                node_code TEXT NOT NULL,
+                batch_id TEXT NOT NULL DEFAULT '',
+                table_name TEXT NOT NULL,
+                op_type TEXT NOT NULL DEFAULT 'upsert',
+                record_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                checksum TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                max_retries INTEGER NOT NULL DEFAULT 5,
+                next_retry_at TEXT NOT NULL DEFAULT '',
+                error_msg TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                synced_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_edge_outbox_node_st ON edge_sync_outbox(node_code, status, id);
+
+            CREATE TABLE IF NOT EXISTS edge_sync_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                node_code TEXT NOT NULL,
+                direction TEXT NOT NULL DEFAULT 'edge_to_hq',
+                batch_id TEXT NOT NULL DEFAULT '',
+                attempted INTEGER NOT NULL DEFAULT 0,
+                synced INTEGER NOT NULL DEFAULT 0,
+                conflicts INTEGER NOT NULL DEFAULT 0,
+                failed INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'ok',
+                elapsed_ms REAL NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT '',
+                ran_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hq_synced_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                node_code TEXT NOT NULL,
+                table_name TEXT NOT NULL,
+                record_key TEXT NOT NULL,
+                op_type TEXT NOT NULL DEFAULT 'upsert',
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                checksum TEXT NOT NULL DEFAULT '',
+                version INTEGER NOT NULL DEFAULT 1,
+                received_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_hq_records_uniq ON hq_synced_records(node_code, table_name, record_key);
             """
         )
 
@@ -697,6 +852,7 @@ def init_meta_db() -> None:
             _ensure_column(conn, _soft_tbl, "is_favorite", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, _soft_tbl, "scene_code", "TEXT NOT NULL DEFAULT 'general'")
         _ensure_column(conn, "datasets", "scene_code", "TEXT NOT NULL DEFAULT 'general'")
+    init_tsdb_cache_db()
 
 
 def init_sample_business_db() -> None:

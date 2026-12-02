@@ -23,18 +23,22 @@ from backend.services.auth_service import (
     set_current_user_ctx,
     verify_session,
 )
+from backend.services.edge_sync_service import ensure_default_edge_nodes
 from backend.services.realtime_service import realtime_hub
 from backend.services.scheduler_service import scheduler_loop
+from backend.services.tsdb_ingest_service import ensure_default_tsdb_jobs, tsdb_ingest_manager
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
 def bootstrap_storage() -> None:
-    """确保 SQLite 元数据库、内置示例库、预置模板与默认账户已初始化。"""
+    """确保 SQLite 元数据库、内置示例库、预置模板、默认账户与 v20 时序/边缘示范节点已初始化。"""
     init_meta_db()
     init_sample_business_db()
     seed_initial_data()
     ensure_default_users()
+    ensure_default_tsdb_jobs()
+    ensure_default_edge_nodes()
 
 
 @asynccontextmanager
@@ -44,13 +48,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     realtime_hub.set_loop(asyncio.get_running_loop())
     bg_task = asyncio.create_task(scheduler_loop(stop_event))
     rt_task = asyncio.create_task(realtime_hub.poll_loop(stop_event))
+    ts_task = asyncio.create_task(tsdb_ingest_manager.ingest_loop(stop_event))
     try:
         yield
     finally:
         stop_event.set()
         bg_task.cancel()
         rt_task.cancel()
-        for t in (bg_task, rt_task):
+        ts_task.cancel()
+        for t in (bg_task, rt_task, ts_task):
             try:
                 await t
             except asyncio.CancelledError:
@@ -69,7 +75,7 @@ import re
 _PROD_PUBLIC_POST_SUFFIXES = (
     "/render", "/export", "/export-ofd", "/query", "/data", "/preview", "/verify",
     "/auth/login", "/auth/logout", "/auth/refresh", "/auth/embed-ticket/exchange",
-    "/realtime/notify", "/param-options", "/ai/chat2bi", "/mcp",
+    "/realtime/notify", "/param-options", "/ai/chat2bi", "/mcp", "/nl/query", "/edge-sync/hq-receive",
 )
 _ACL_PATH_RE = re.compile(r"^/api/(reports|dashboards|documents|portals)/(\d+)(?:/([a-zA-Z0-9_-]+))?$")
 _ACL_TYPE_MAP = {"reports": "report", "dashboards": "dashboard", "documents": "document", "portals": "portal"}

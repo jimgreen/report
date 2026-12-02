@@ -257,7 +257,16 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
     job_params = _resolve_job_params(job["params_json"] if "params_json" in job.keys() else "{}")
 
     try:
-        if job["job_type"] == "alert":
+        if job["job_type"] == "edge_sync":
+            from backend.services.edge_sync_service import sync_edge_node_now
+
+            node_code = str(job_params.get("node_code") or job["dataset_code"] or "").strip()
+            if not node_code:
+                raise ValueError("边缘同步任务缺少目标节点编码 (node_code)")
+            sres = sync_edge_node_now(node_code, respect_backoff=False)
+            status = "ok" if sres.get("ok") else "error"
+            messages.append(str(sres.get("message") or f"边缘同步 {node_code} 完成"))
+        elif job["job_type"] == "alert":
             res = execute_dataset_by_code(job["dataset_code"], runtime_params=job_params, limit=500, use_cache=False)
             field = job["alert_field"]
             op = job["alert_op"]
@@ -391,6 +400,16 @@ async def scheduler_loop(stop_event: asyncio.Event) -> None:
                             await asyncio.to_thread(run_scheduled_job_now, int(j["id"]))
                         finally:
                             release_lease(lease_key)
+
+            # 每分钟检查一次存在待传缓存且到期 Cron 的边缘站区节点，自动执行补传同步
+            edge_lease_key = f"edge_sync_tick:{now_dt.strftime('%Y%m%d%H%M')}"
+            if try_acquire_lease(edge_lease_key, ttl_sec=55):
+                try:
+                    from backend.services.edge_sync_service import run_due_edge_sync_nodes
+
+                    await asyncio.to_thread(run_due_edge_sync_nodes, now_dt)
+                except Exception:
+                    pass
         except Exception:
             pass
 

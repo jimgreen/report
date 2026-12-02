@@ -1,9 +1,13 @@
-# Report v19.1
+# Report v20.0
 
 基于 **Python + FastAPI + SQLite3** 的轻量化企业级报表、大屏与文档报告设计平台，坚持**零 Java、零 MySQL、零 Node 构建、零外部 CDN**，单命令开箱即用。
 
 ## 核心能力全景
 
+- **时序高频采集、自然语言建模与边缘断网同步（v20.0 新增）**：
+  - **时序数据库高频采集接入**：深度增强 **TDengine / InfluxDB v2 / ClickHouse** 元数据发现、时间窗降采样查询构造（`INTERVAL`/`aggregateWindow`/`toStartOfInterval`）、Influx 行协议与 JSON 批量高频推送、毫秒/秒级周期采集调度及一键物化为平台标准数据集；
+  - **自然语言取数与初期建模辅助草稿**：直接针对数据源原始库表用自然语言生成安全只读 SQL 并试跑预览（自动识别表/维度/指标/筛选/聚合/Top-N，兼容离线与外部 LLM），一键生成「语义数据集 + 表单报表 + BI大屏 + 分析文档」草稿包并支持预审后原子落库；
+  - **边缘站区与总部中心库断网缓存及定时同步**：内置 WAL 持久化 Outbox 断网缓存队列、SHA-256 幂等校验、在线/断网演练切换、指数退避重试、网络恢复批量补传、多种冲突裁决策略（`lww`/`hq_wins`/`edge_wins`/`append_only`）与 Cron 定时补传调度。
 - **零门槛 5 秒智能出表与多源数据中心**：
   - 支持 **26 类数据源**（主流关系库、DuckDB、TDengine / InfluxDB 时序库、WebSocket / MQTT、REST API、JSON / Excel / CSV 本地建表），内置联邦跨库 JOIN、可视化 Query Builder、动态时间变量（`:_today` / `:_month_start` / `:_year`）、派生计算列与物化缓存；
   - 内置 4 套独立业务示范库（含 `全行业时空与GIS示范库 (SQLite)` 共 18 张空间/多粒度时序/多对象曲线表），合计 **60 个语义数据集**，开箱即用。
@@ -23,7 +27,7 @@
   - 覆盖通用经营、6 大能源专业领域（电力系统、新能源微电网、城市能源互联网、零碳园区、南极考察站集群、南极某考察站）及 7 大综合行业（智慧交通、通信算网、体育联赛、文化娱乐、智慧医院、建筑 BIM、智慧教育），每个应用案例均内置 **Deck.gl 3D 空间舱 + AntV L7 剖析舱 + 时间序列拖拽调度屏 + Qt 交互调控台** 4 套差异化 v19 大屏与三端基础模板，并在电力系统场景额外提供**「多对象 × 多日期曲线与表格双向存库控制台」**（`bi_v19_pg_obj_curve_studio`）综合互动标杆模板。
 - **企业级治理、AI Copilot 与标准 MCP Server**：
   - 双引擎元数据存储（默认 SQLite3 WAL，可通过 `REPORT_META_DB_URL` 切至 PostgreSQL / MySQL 集群 + 分布式调度锁）、Protomaps `.pmtiles` 离线地图包管理、RBAC/ACL/RLS、SSRF 防护、OIDC/企微/钉钉/飞书 SSO、全局浮动 AI Copilot 与 HTTP/STDIO 双模 MCP Server（详见 `docs/integrations/`）；
-  - 三套工程主题 + 简体中文（`zh-CN`）/ English（`en-US`）/ Русский（`ru-RU`）实时切换；内置 **13 章 58 节 140 张真机实景配图**全离线使用说明书（`/help`，全书 102 个操作步骤 100% 配图零遗漏，含 `6.9` 综合实战示例教学，支持一键下载离线单文件 HTML 与矢量 PDF）。
+  - 三套工程主题 + 简体中文（`zh-CN`）/ English（`en-US`）/ Русский（`ru-RU`）实时切换；内置 **13 章 61 节 143 张真机实景配图**全离线 **A4 打印版**使用说明书（`/help`，默认标准 A4 纵向 210mm × 297mm 纸面版式，带内容指纹极速缓存，支持一键「打印本节」「打印全书 A4」、下载离线单文件 HTML 与零越界矢量 A4 PDF）。
 
 ## 快速启动与部署
 
@@ -41,7 +45,7 @@ docker compose up -d --build
 # 3. 打包单文件便携版（需安装 pyinstaller）
 .\.venv\Scripts\python.exe scripts/build_portable.py
 
-# 4. 运行全量自动化测试（123+ 项）
+# 4. 运行全量自动化测试（127+ 项）
 .\.venv\Scripts\python.exe -m pytest -q
 
 # 5. 校验前端 ES Module 导入闭环并生成生产 GZip 清单

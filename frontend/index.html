@@ -1734,26 +1734,29 @@
 
       <!-- 视图 4：数据中心 -->
       <section class="view-panel" id="view-dataCenter">
-        <div class="data-center-grid">
-          <div class="panel">
+        <div class="kpi-strip" style="margin-bottom:6px;flex-shrink:0;">
+          <div class="seg-group" id="dcTabGroup">
+            <button class="seg-btn active" data-dc-tab="datasets" data-i18n="dc.datasets">数据集</button>
+            <button class="seg-btn" data-dc-tab="sources" data-i18n="dc.sources">数据源</button>
+            <button class="seg-btn" data-dc-tab="dicts" data-i18n="dc.dicts">字典</button>
+            <button class="seg-btn" data-dc-tab="tsdb" data-i18n="dc.tsdb">高频时序</button>
+            <button class="seg-btn" data-dc-tab="nl" data-i18n="dc.nl">自然语言建模</button>
+          </div>
+          <div style="flex:1;"></div>
+          <div class="toolbar-inline" id="dcTopActions">
+            <input type="file" id="dcFileUploadInput" accept=".csv,.xlsx,.xls,.xlsm,.e,.qs,.dt" style="display:none;" />
+            <button class="btn btn-xs" id="btnDcUpload" title="CSV / XLS / XLSX / E文件">↑ 导入</button>
+            <button class="btn btn-xs btn-primary" id="btnDcNew" data-i18n="act.add">新增</button>
+          </div>
+        </div>
+        <div class="data-center-grid" id="dcGridWrap" style="flex:1;min-height:0;">
+          <div class="panel" id="dcSidePanel">
             <div class="ed-scene-bar">
               <select class="ctrl-select ed-scene-select" id="dcSceneSelect" title="选择业务场景"></select>
             </div>
-            <div class="panel-head">
-              <div class="seg-group" id="dcTabGroup">
-                <button class="seg-btn active" data-dc-tab="datasets" data-i18n="dc.datasets">数据集</button>
-                <button class="seg-btn" data-dc-tab="sources" data-i18n="dc.sources">数据源</button>
-                <button class="seg-btn" data-dc-tab="dicts" data-i18n="dc.dicts">字典</button>
-              </div>
-              <div class="toolbar-inline">
-                <input type="file" id="dcFileUploadInput" accept=".csv,.xlsx,.xls,.xlsm,.e,.qs,.dt" style="display:none;" />
-                <button class="btn btn-xs" id="btnDcUpload" title="CSV / XLS / XLSX / E文件">↑</button>
-                <button class="btn btn-xs btn-primary" id="btnDcNew" data-i18n="act.add">新增</button>
-              </div>
-            </div>
             <div class="side-scroll" id="dcListContainer"></div>
           </div>
-          <div class="panel" id="dcEditorPanel"></div>
+          <div class="panel" id="dcEditorPanel" style="padding:8px;overflow:auto;"></div>
         </div>
       </section>
 

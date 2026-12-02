@@ -1061,6 +1061,11 @@ def execute_dataset_writeback(
         realtime_hub.publish_by_table(tbl, datasource_id=ds_id, reason="screen_writeback")
     except Exception:
         pass
+    try:
+        from backend.services.edge_sync_service import bridge_writeback_to_edge_nodes
+        bridge_writeback_to_edge_nodes(tbl, batch_id, diffs)
+    except Exception:
+        pass
     web_message_hub.publish({
         "channel": "broadcast",
         "title": f"数据回写审计 · {tbl}",
