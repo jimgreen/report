@@ -734,6 +734,7 @@ export class DocDesigner {
     this._closeSlashMenu?.();
     document.getElementById("docMiniToolbar")?.classList.remove("open");
     document.getElementById("docStblPopover")?.classList.remove("open");
+    this._hideStblTablePopup?.();
   }
 
   async loadDocument(docId) {
@@ -2459,15 +2460,15 @@ export class DocDesigner {
     const menu = document.getElementById("docContextMenu");
     const blk = this.config?.blocks?.find((b) => b.id === bid);
     if (!menu || !blk?.staticGrid) return;
+    this._hideStblTablePopup?.();
     const g = blk.staticGrid;
     const sel = this._getStblNormSel(bid, g);
     const rCnt = sel.r2 - sel.r1 + 1;
     const cCnt = sel.c2 - sel.c1 + 1;
     const isMultiCell = rCnt > 1 || cCnt > 1;
     const hasMergeInSel = (g.merges || []).some((m) => !(m.r2 < sel.r1 || m.r1 > sel.r2 || m.c2 < sel.c1 || m.c1 > sel.c2));
-    const isRowMode = sel.mode === "row" || (sel.c1 === 0 && sel.c2 === g.cols - 1 && rCnt < g.rows);
-    const isColMode = sel.mode === "col" || (sel.r1 === 0 && sel.r2 === g.rows - 1 && cCnt < g.cols);
-    const kind = contextKind || (sel.mode === "table" ? "table" : isColMode ? "col" : isRowMode ? "row" : "cell");
+    const inferredKind = this._inferStblSelMode(g, sel.r1, sel.c1, sel.r2, sel.c2, sel.mode);
+    const kind = contextKind || inferredKind;
     menu.dataset.stblCtxKind = kind;
 
     const scopeLbl =
@@ -2541,6 +2542,8 @@ export class DocDesigner {
           item("sortAsc", `第 ${sel.c1 + 1} 列升序 (A→Z / 1→9)`),
           item("sortDesc", `第 ${sel.c1 + 1} 列降序 (Z→A / 9→1)`),
         ].join("")),
+        isMultiCell ? item("mergeSel", "合并单元格") : "",
+        hasMergeInSel ? item("unmerge", "拆分合并单元格") : "",
         sep,
         item("cutCells", `剪切 (${scopeLbl})`, "Ctrl+X"),
         item("copyCells", `复制 (${scopeLbl})`, "Ctrl+C"),
@@ -2561,6 +2564,8 @@ export class DocDesigner {
         item("splitTable", "✂ 在此行拆分表格", "", sel.r1 <= 0 || sel.r1 >= g.rows),
         item("toggleHeaderRow", "首行标题底纹开关"),
         item("toggleRepeatHeader", g.repeatHeader === true ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
+        isMultiCell ? item("mergeSel", "合并单元格") : "",
+        hasMergeInSel ? item("unmerge", "拆分合并单元格") : "",
         sep,
         item("cutCells", `剪切 (${scopeLbl})`, "Ctrl+X"),
         item("copyCells", `复制 (${scopeLbl})`, "Ctrl+C"),
@@ -2592,7 +2597,11 @@ export class DocDesigner {
           item("toggleHeaderRow", "首行标题底纹开关"),
           item("toggleRepeatHeader", g.repeatHeader === true ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
         ].join("")),
+        sub("整表对齐方式", alignSubHtml),
+        sub("整表文字与边框底纹", fmtSubHtml),
         sep,
+        item("cutCells", "剪切 (整表)", "Ctrl+X"),
+        item("copyCells", "复制 (整表)", "Ctrl+C"),
         item("moveTblUp", "↑ 上移表格"),
         item("moveTblDown", "↓ 下移表格"),
         item("dupTable", "⧉ 复制整个表格"),
@@ -2956,6 +2965,8 @@ export class DocDesigner {
     if (act === "selTable") {
       this._stblSel = { bid, r1: 0, c1: 0, r2: g.rows - 1, c2: g.cols - 1, mode: "table" };
       this._syncStblSelectionDOM(stage, bid);
+      this._showStblTablePopup(bid);
+      this.renderProps();
       return;
     }
 
@@ -4049,18 +4060,83 @@ export class DocDesigner {
     this._getSurface()?.classList.remove("is-select-all");
   }
 
+  /** 将静态表格矩形选区按相交的合并单元格外扩为完整闭包 */
+  _expandStblRectForMerges(g, r1, c1, r2, c2) {
+    const maxR = Math.max(0, Number(g?.rows || 1) - 1);
+    const maxC = Math.max(0, Number(g?.cols || 1) - 1);
+    let nr1 = Math.max(0, Math.min(maxR, Math.min(r1, r2)));
+    let nr2 = Math.max(0, Math.min(maxR, Math.max(r1, r2)));
+    let nc1 = Math.max(0, Math.min(maxC, Math.min(c1, c2)));
+    let nc2 = Math.max(0, Math.min(maxC, Math.max(c1, c2)));
+    const merges = Array.isArray(g?.merges) ? g.merges : [];
+    if (merges.length) {
+      let changed = true;
+      let guard = 0;
+      while (changed && guard < 32) {
+        changed = false;
+        guard++;
+        for (const m of merges) {
+          const mr1 = Math.max(0, Math.min(maxR, Number(m.r1 || 0)));
+          const mr2 = Math.max(mr1, Math.min(maxR, Number(m.r2 ?? mr1)));
+          const mc1 = Math.max(0, Math.min(maxC, Number(m.c1 || 0)));
+          const mc2 = Math.max(mc1, Math.min(maxC, Number(m.c2 ?? mc1)));
+          const intersects = !(mr2 < nr1 || mr1 > nr2 || mc2 < nc1 || mc1 > nc2);
+          if (intersects) {
+            if (mr1 < nr1) { nr1 = mr1; changed = true; }
+            if (mr2 > nr2) { nr2 = mr2; changed = true; }
+            if (mc1 < nc1) { nc1 = mc1; changed = true; }
+            if (mc2 > nc2) { nc2 = mc2; changed = true; }
+          }
+        }
+      }
+    }
+    return { r1: nr1, c1: nc1, r2: nr2, c2: nc2 };
+  }
+
+  /** 根据覆盖范围自动推断静态表格选区语义（全表 -> table / 整行或多行 -> row / 整列或多列 -> col / 局部 -> cell） */
+  _inferStblSelMode(g, r1, c1, r2, c2, preferredMode = "cell") {
+    const rows = Math.max(1, Number(g?.rows || 1));
+    const cols = Math.max(1, Number(g?.cols || 1));
+    const maxR = rows - 1;
+    const maxC = cols - 1;
+    const nr1 = Math.max(0, Math.min(maxR, Math.min(r1, r2)));
+    const nr2 = Math.max(0, Math.min(maxR, Math.max(r1, r2)));
+    const nc1 = Math.max(0, Math.min(maxC, Math.min(c1, c2)));
+    const nc2 = Math.max(0, Math.min(maxC, Math.max(c1, c2)));
+    const coversAllRows = nr1 === 0 && nr2 === maxR;
+    const coversAllCols = nc1 === 0 && nc2 === maxC;
+
+    if (coversAllRows && coversAllCols) {
+      if (rows === 1 && cols === 1) return preferredMode || "cell";
+      if (rows === 1 && preferredMode === "row") return "row";
+      if (cols === 1 && preferredMode === "col") return "col";
+      return "table";
+    }
+    if (coversAllCols && !coversAllRows) {
+      if (cols > 1 || preferredMode === "row" || nr2 > nr1) return "row";
+    }
+    if (coversAllRows && !coversAllCols) {
+      if (rows > 1 || preferredMode === "col" || nc2 > nc1) return "col";
+    }
+    return "cell";
+  }
+
   /** 获取指定静态表格的规范化矩形选区 { r1, c1, r2, c2, mode } */
   _getStblNormSel(bid, g) {
     const maxR = Math.max(0, Number(g?.rows || 1) - 1);
     const maxC = Math.max(0, Number(g?.cols || 1) - 1);
     const s = this._stblSel && this._stblSel.bid === bid ? this._stblSel : null;
     if (s) {
+      const r1 = Math.max(0, Math.min(maxR, Math.min(s.r1, s.r2)));
+      const c1 = Math.max(0, Math.min(maxC, Math.min(s.c1, s.c2)));
+      const r2 = Math.max(0, Math.min(maxR, Math.max(s.r1, s.r2)));
+      const c2 = Math.max(0, Math.min(maxC, Math.max(s.c1, s.c2)));
       return {
-        r1: Math.max(0, Math.min(maxR, Math.min(s.r1, s.r2))),
-        c1: Math.max(0, Math.min(maxC, Math.min(s.c1, s.c2))),
-        r2: Math.max(0, Math.min(maxR, Math.max(s.r1, s.r2))),
-        c2: Math.max(0, Math.min(maxC, Math.max(s.c1, s.c2))),
-        mode: s.mode || "cell",
+        r1,
+        c1,
+        r2,
+        c2,
+        mode: this._inferStblSelMode(g, r1, c1, r2, c2, s.mode || "cell"),
       };
     }
     const act = this._activeStblCell && this._activeStblCell.bid === bid ? this._activeStblCell : { r: 0, c: 0 };
@@ -4141,7 +4217,12 @@ export class DocDesigner {
         root.querySelectorAll(`[data-stbl-all="${CSS.escape(bid)}"]`).forEach((el) => {
           el.classList.toggle("is-active", isWholeTbl);
         });
+        if (!isWholeTbl) this._hideStblTablePopup?.();
+      } else {
+        this._hideStblTablePopup?.();
       }
+    } else {
+      this._hideStblTablePopup?.();
     }
     root.querySelectorAll("[data-stbl-badge]").forEach((el) => {
       el.textContent = this._formatStblSelBadge(el.dataset.stblBadge) || "表格";
@@ -6231,11 +6312,17 @@ export class DocDesigner {
         e.stopPropagation();
         this._openDocBarcodeModal(blk);
       } else if (blk.type === "table") {
-        // 静态表格内直接双击单元格文字时保持原生选词编辑；双击表格顶栏/边框/外框或动态表格则弹出「表格参数配置」弹窗
+        // 静态表格在全选整表态下双击任意单元格，或双击外框/动态表格时，弹出「表格参数配置」弹窗；否则保持原生选词编辑
         const inEditableTd = (blk.staticGrid || blk.staticRows) && e.target.closest("td[data-stbl-id]") && !e.target.closest(".doc-stbl-cell-widget");
-        if (!inEditableTd) {
+        const isWholeTableSel = Boolean(
+          blk.staticGrid &&
+          this._stblSel?.bid === blk.id &&
+          this._getStblNormSel(blk.id, blk.staticGrid).mode === "table"
+        );
+        if (!inEditableTd || isWholeTableSel) {
           e.preventDefault();
           e.stopPropagation();
+          this._hideStblTablePopup?.();
           this._openDocTableModal(blk);
         }
       } else if (blk.type === "report") {
@@ -8686,20 +8773,34 @@ export class DocDesigner {
             this._activeStblCell = { bid, r: 0, c: 0 };
             this._stblSel = { bid, r1: 0, c1: 0, r2: Math.max(0, g.rows - 1), c2: Math.max(0, g.cols - 1), mode: "table" };
           } else if (colSelEl) {
-            contextKind = "col";
             const sc = Number(colSelEl.dataset.stblColsel ?? colSelEl.dataset.stblResizeCol ?? 0);
             this._activeStblCell = { bid, r: 0, c: sc };
-            const hitInColSel = cur && cur.mode === "col" && sc >= cur.c1 && sc <= cur.c2;
-            if (!hitInColSel) {
-              this._stblSel = { bid, r1: 0, c1: sc, r2: Math.max(0, g.rows - 1), c2: sc, mode: "col" };
+            if (cur && cur.mode === "table") {
+              contextKind = "table";
+            } else {
+              contextKind = "col";
+              const hitInColSel = cur && cur.mode === "col" && sc >= cur.c1 && sc <= cur.c2;
+              if (!hitInColSel) {
+                const rect = this._expandStblRectForMerges(g, 0, sc, Math.max(0, g.rows - 1), sc);
+                const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "col");
+                this._stblSel = { bid, ...rect, mode };
+                contextKind = mode;
+              }
             }
           } else if (rowSelEl) {
-            contextKind = "row";
             const sr = Number(rowSelEl.dataset.stblRowsel ?? rowSelEl.dataset.stblRresizeRow ?? 0);
             this._activeStblCell = { bid, r: sr, c: 0 };
-            const hitInRowSel = cur && cur.mode === "row" && sr >= cur.r1 && sr <= cur.r2;
-            if (!hitInRowSel) {
-              this._stblSel = { bid, r1: sr, c1: 0, r2: sr, c2: Math.max(0, g.cols - 1), mode: "row" };
+            if (cur && cur.mode === "table") {
+              contextKind = "table";
+            } else {
+              contextKind = "row";
+              const hitInRowSel = cur && cur.mode === "row" && sr >= cur.r1 && sr <= cur.r2;
+              if (!hitInRowSel) {
+                const rect = this._expandStblRectForMerges(g, sr, 0, sr, Math.max(0, g.cols - 1));
+                const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "row");
+                this._stblSel = { bid, ...rect, mode };
+                contextKind = mode;
+              }
             }
           } else if (stblTd) {
             const sr = Number(stblTd.dataset.sr);
@@ -8709,16 +8810,14 @@ export class DocDesigner {
             this._activeStblCell = { bid, r: sr, c: sc };
             const hitInSel = cur && !(sr + rs - 1 < cur.r1 || sr > cur.r2 || sc + cs - 1 < cur.c1 || sc > cur.c2);
             if (!hitInSel) {
-              this._stblSel = { bid, r1: sr, c1: sc, r2: sr + rs - 1, c2: sc + cs - 1, mode: "cell" };
-              contextKind = "cell";
-            } else if (cur.mode === "col") {
-              contextKind = "col";
-            } else if (cur.mode === "row") {
-              contextKind = "row";
-            } else if (cur.mode === "table") {
-              contextKind = "table";
+              const rect = this._expandStblRectForMerges(g, sr, sc, sr + rs - 1, sc + cs - 1);
+              const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "cell");
+              this._stblSel = { bid, ...rect, mode };
+              contextKind = mode;
             } else {
-              contextKind = "cell";
+              const inferred = this._inferStblSelMode(g, cur.r1, cur.c1, cur.r2, cur.c2, cur.mode);
+              this._stblSel = { bid, r1: cur.r1, c1: cur.c1, r2: cur.r2, c2: cur.c2, mode: inferred };
+              contextKind = inferred;
             }
           } else {
             contextKind = "table";
@@ -9642,8 +9741,19 @@ export class DocDesigner {
     const finishDrag = () => {
       if (!dragState) return;
       const doneBid = dragState.bid;
+      const wasMoved = Boolean(dragState.moved);
       dragState = null;
       window.removeEventListener("mouseup", finishDrag);
+      const doneBlk = this.config?.blocks?.find((b) => b.id === doneBid);
+      const doneSel = doneBlk?.staticGrid && this._stblSel?.bid === doneBid ? this._getStblNormSel(doneBid, doneBlk.staticGrid) : null;
+      if (doneSel && doneSel.mode === "table" && wasMoved) {
+        this._stblSel = { bid: doneBid, r1: doneSel.r1, c1: doneSel.c1, r2: doneSel.r2, c2: doneSel.c2, mode: "table" };
+        this._syncStblSelectionDOM(stage, doneBid);
+        this._showStblTablePopup(doneBid);
+        this.renderProps();
+      } else {
+        this._hideStblTablePopup();
+      }
       if (this.formatBrushStyle) {
         this.selectedBlockId = doneBid;
         const brush = this.formatBrushStyle;
@@ -9776,11 +9886,13 @@ export class DocDesigner {
         this._activeStblCell = { bid, r: sr, c: sc };
 
         if (ev.button === 2) {
-          // 右键落在已有选区内则保留多格/行列选区
+          // 右键落在已有选区内则保留多格/行列/整表选区
           const cur = this._stblSel && this._stblSel.bid === bid ? this._getStblNormSel(bid, g) : null;
           const inSel = cur && !(sr + rs - 1 < cur.r1 || sr > cur.r2 || sc + cs - 1 < cur.c1 || sc > cur.c2);
           if (!inSel) {
-            this._stblSel = { bid, r1: sr, c1: sc, r2: sr + rs - 1, c2: sc + cs - 1, mode: "cell" };
+            const rect = this._expandStblRectForMerges(g, sr, sc, sr + rs - 1, sc + cs - 1);
+            const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "cell");
+            this._stblSel = { bid, ...rect, mode };
             this._syncStblSelectionDOM(stage, bid);
           }
           return;
@@ -9790,25 +9902,33 @@ export class DocDesigner {
         if (ev.shiftKey && this._stblSel && this._stblSel.bid === bid) {
           ev.preventDefault();
           this._savedStblRange = null;
-          this._stblSel = {
-            bid,
-            r1: this._stblSel.r1,
-            c1: this._stblSel.c1,
-            r2: sr + rs - 1,
-            c2: sc + cs - 1,
-            mode: "cell",
-          };
+          const minR = Math.min(this._stblSel.r1, sr);
+          const minC = Math.min(this._stblSel.c1, sc);
+          const maxR = Math.max(this._stblSel.r1, sr + rs - 1);
+          const maxC = Math.max(this._stblSel.c1, sc + cs - 1);
+          const rect = this._expandStblRectForMerges(g, minR, minC, maxR, maxC);
+          const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "cell");
+          this._stblSel = { bid, ...rect, mode };
           try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
           this._syncStblSelectionDOM(stage, bid);
+          if (mode === "table") {
+            this._showStblTablePopup(bid);
+            this.renderProps();
+          } else {
+            this._hideStblTablePopup();
+          }
           return;
         }
 
         if (this._savedStblRange && (this._savedStblRange.bid !== bid || this._savedStblRange.sr !== sr || this._savedStblRange.sc !== sc)) {
           this._savedStblRange = null;
         }
-        this._stblSel = { bid, r1: sr, c1: sc, r2: sr + rs - 1, c2: sc + cs - 1, mode: "cell" };
+        const rect0 = this._expandStblRectForMerges(g, sr, sc, sr + rs - 1, sc + cs - 1);
+        const mode0 = this._inferStblSelMode(g, rect0.r1, rect0.c1, rect0.r2, rect0.c2, "cell");
+        this._stblSel = { bid, ...rect0, mode: mode0 };
+        this._hideStblTablePopup();
         this._syncStblSelectionDOM(stage, bid);
-        dragState = { kind: "cell", bid, startR: sr, startC: sc, g, moved: false };
+        dragState = { kind: "cell", bid, startR: rect0.r1, startC: rect0.c1, startR2: rect0.r2, startC2: rect0.c2, g, moved: false };
         window.addEventListener("mouseup", finishDrag);
       });
 
@@ -9828,22 +9948,25 @@ export class DocDesigner {
               try { document.activeElement.blur(); } catch { /* ignore */ }
             }
           }
-          this._stblSel = {
-            bid,
-            r1: dragState.startR,
-            c1: dragState.startC,
-            r2: sr + rs - 1,
-            c2: sc + cs - 1,
-            mode: "cell",
-          };
+          const minR = Math.min(dragState.startR, sr);
+          const minC = Math.min(dragState.startC, sc);
+          const maxR = Math.max(dragState.startR2 ?? dragState.startR, sr + rs - 1);
+          const maxC = Math.max(dragState.startC2 ?? dragState.startC, sc + cs - 1);
+          const rect = this._expandStblRectForMerges(g, minR, minC, maxR, maxC);
+          const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "cell");
+          this._stblSel = { bid, ...rect, mode };
           this._syncStblSelectionDOM(stage, bid);
         } else if (dragState.kind === "row") {
           this._savedStblRange = null;
-          this._stblSel = { bid, r1: dragState.startR, c1: 0, r2: sr + rs - 1, c2: g.cols - 1, mode: "row" };
+          const rect = this._expandStblRectForMerges(g, dragState.startR, 0, sr + rs - 1, g.cols - 1);
+          const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "row");
+          this._stblSel = { bid, ...rect, mode };
           this._syncStblSelectionDOM(stage, bid);
         } else if (dragState.kind === "col") {
           this._savedStblRange = null;
-          this._stblSel = { bid, r1: 0, c1: dragState.startC, r2: g.rows - 1, c2: sc + cs - 1, mode: "col" };
+          const rect = this._expandStblRectForMerges(g, 0, dragState.startC, g.rows - 1, sc + cs - 1);
+          const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "col");
+          this._stblSel = { bid, ...rect, mode };
           this._syncStblSelectionDOM(stage, bid);
         }
       });
@@ -10100,14 +10223,22 @@ export class DocDesigner {
         this._selectDocBlockVisual(stage, bid);
         this._activeStblCell = { bid, r: rIdx, c: 0 };
         const cur = this._stblSel && this._stblSel.bid === bid ? this._getStblNormSel(bid, g) : null;
-        if (ev.button === 2 && cur && cur.mode === "row" && rIdx >= cur.r1 && rIdx <= cur.r2) {
-          // 右键落在已选多行内时保留多行选区
+        if (ev.button === 2 && cur && ((cur.mode === "row" && rIdx >= cur.r1 && rIdx <= cur.r2) || cur.mode === "table")) {
+          // 右键落在已选多行或整表内时保留选区
         } else if (ev.button === 0 && ev.shiftKey && this._stblSel?.bid === bid) {
-          this._stblSel = { bid, r1: this._stblSel.r1, c1: 0, r2: rIdx, c2: g.cols - 1, mode: "row" };
+          const rect = this._expandStblRectForMerges(g, this._stblSel.r1, 0, rIdx, g.cols - 1);
+          const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "row");
+          this._stblSel = { bid, ...rect, mode };
         } else {
-          this._stblSel = { bid, r1: rIdx, c1: 0, r2: rIdx, c2: g.cols - 1, mode: "row" };
+          const rect = this._expandStblRectForMerges(g, rIdx, 0, rIdx, g.cols - 1);
+          const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "row");
+          this._stblSel = { bid, ...rect, mode };
         }
         this._syncStblSelectionDOM(stage, bid);
+        if (ev.button === 0 && this._stblSel?.mode === "table") {
+          this._showStblTablePopup(bid);
+          this.renderProps();
+        }
         if (ev.button === 0) {
           dragState = { kind: "row", bid, startR: rIdx, startC: 0, g, moved: true };
           window.addEventListener("mouseup", finishDrag);
@@ -10116,13 +10247,17 @@ export class DocDesigner {
       el.addEventListener("mouseenter", (ev) => {
         if (!dragState || dragState.kind !== "row" || dragState.bid !== bid) return;
         if (!(ev.buttons & 1)) { finishDrag(); return; }
-        this._stblSel = { bid, r1: dragState.startR, c1: 0, r2: rIdx, c2: dragState.g.cols - 1, mode: "row" };
+        const rect = this._expandStblRectForMerges(dragState.g, dragState.startR, 0, rIdx, dragState.g.cols - 1);
+        const mode = this._inferStblSelMode(dragState.g, rect.r1, rect.c1, rect.r2, rect.c2, "row");
+        this._stblSel = { bid, ...rect, mode };
         this._syncStblSelectionDOM(stage, bid);
       });
       el.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        this._showStaticTableContextMenu(ev.clientX, ev.clientY, bid, "row");
+        const blk = this.config?.blocks?.find((b) => b.id === bid);
+        const cur = blk?.staticGrid && this._stblSel?.bid === bid ? this._getStblNormSel(bid, blk.staticGrid) : null;
+        this._showStaticTableContextMenu(ev.clientX, ev.clientY, bid, cur?.mode === "table" ? "table" : "row");
       });
     });
 
@@ -10140,14 +10275,22 @@ export class DocDesigner {
         this._selectDocBlockVisual(stage, bid);
         this._activeStblCell = { bid, r: 0, c: cIdx };
         const cur = this._stblSel && this._stblSel.bid === bid ? this._getStblNormSel(bid, g) : null;
-        if (ev.button === 2 && cur && cur.mode === "col" && cIdx >= cur.c1 && cIdx <= cur.c2) {
-          // 右键落在已选多列内时保留多列选区
+        if (ev.button === 2 && cur && ((cur.mode === "col" && cIdx >= cur.c1 && cIdx <= cur.c2) || cur.mode === "table")) {
+          // 右键落在已选多列或整表内时保留选区
         } else if (ev.button === 0 && ev.shiftKey && this._stblSel?.bid === bid) {
-          this._stblSel = { bid, r1: 0, c1: this._stblSel.c1, r2: g.rows - 1, c2: cIdx, mode: "col" };
+          const rect = this._expandStblRectForMerges(g, 0, this._stblSel.c1, g.rows - 1, cIdx);
+          const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "col");
+          this._stblSel = { bid, ...rect, mode };
         } else {
-          this._stblSel = { bid, r1: 0, c1: cIdx, r2: g.rows - 1, c2: cIdx, mode: "col" };
+          const rect = this._expandStblRectForMerges(g, 0, cIdx, g.rows - 1, cIdx);
+          const mode = this._inferStblSelMode(g, rect.r1, rect.c1, rect.r2, rect.c2, "col");
+          this._stblSel = { bid, ...rect, mode };
         }
         this._syncStblSelectionDOM(stage, bid);
+        if (ev.button === 0 && this._stblSel?.mode === "table") {
+          this._showStblTablePopup(bid);
+          this.renderProps();
+        }
         if (ev.button === 0) {
           dragState = { kind: "col", bid, startR: 0, startC: cIdx, g, moved: true };
           window.addEventListener("mouseup", finishDrag);
@@ -10156,17 +10299,21 @@ export class DocDesigner {
       el.addEventListener("mouseenter", (ev) => {
         if (!dragState || dragState.kind !== "col" || dragState.bid !== bid) return;
         if (!(ev.buttons & 1)) { finishDrag(); return; }
-        this._stblSel = { bid, r1: 0, c1: dragState.startC, r2: dragState.g.rows - 1, c2: cIdx, mode: "col" };
+        const rect = this._expandStblRectForMerges(dragState.g, 0, dragState.startC, dragState.g.rows - 1, cIdx);
+        const mode = this._inferStblSelMode(dragState.g, rect.r1, rect.c1, rect.r2, rect.c2, "col");
+        this._stblSel = { bid, ...rect, mode };
         this._syncStblSelectionDOM(stage, bid);
       });
       el.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        this._showStaticTableContextMenu(ev.clientX, ev.clientY, bid, "col");
+        const blk = this.config?.blocks?.find((b) => b.id === bid);
+        const cur = blk?.staticGrid && this._stblSel?.bid === bid ? this._getStblNormSel(bid, blk.staticGrid) : null;
+        this._showStaticTableContextMenu(ev.clientX, ev.clientY, bid, cur?.mode === "table" ? "table" : "col");
       });
     });
 
-    // 4. 左上角标一键全选整表（支持右键弹出专属整表菜单）
+    // 4. 左上角标一键全选整表（左键同步弹出整表快捷弹窗，右键弹出专属整表菜单）
     stage.querySelectorAll("[data-stbl-all]").forEach((btn) => {
       btn.addEventListener("mousedown", (ev) => {
         if (ev.button !== 0 && ev.button !== 2) return;
@@ -10179,6 +10326,12 @@ export class DocDesigner {
         this._activeStblCell = { bid, r: 0, c: 0 };
         this._stblSel = { bid, r1: 0, c1: 0, r2: blk.staticGrid.rows - 1, c2: blk.staticGrid.cols - 1, mode: "table" };
         this._syncStblSelectionDOM(stage, bid);
+        if (ev.button === 0) {
+          this._showStblTablePopup(bid);
+          this.renderProps();
+        } else {
+          this._hideStblTablePopup();
+        }
       });
       btn.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
@@ -15528,6 +15681,103 @@ export class DocDesigner {
     bar.style.top = `${Math.round(top)}px`;
   }
 
+  /** 隐藏整表选中浮动快捷弹窗 */
+  _hideStblTablePopup() {
+    document.getElementById("docStblTablePopup")?.classList.remove("open");
+  }
+
+  /** 弹出整表选中浮动快捷弹窗（选满全部单元格 / 点击整表柄后即时呈现，支持一键打开表格参数弹窗与样式调整） */
+  _showStblTablePopup(bid) {
+    if (!bid || this.liveDataPreview) {
+      this._hideStblTablePopup();
+      return;
+    }
+    const blk = this.config?.blocks?.find((b) => b.id === bid);
+    const wrap = document.querySelector(`[data-stbl-wrap="${CSS.escape(bid)}"]`);
+    if (!blk?.staticGrid || !wrap) {
+      this._hideStblTablePopup();
+      return;
+    }
+    let popup = document.getElementById("docStblTablePopup");
+    if (!popup) {
+      popup = document.createElement("div");
+      popup.id = "docStblTablePopup";
+      popup.className = "doc-stbl-table-popup";
+      popup.innerHTML = `
+        <button type="button" data-tp-act="openTblModal" title="打开表格参数配置弹窗">⚙ 表格参数</button>
+        <span class="tp-sep"></span>
+        <button type="button" data-tp-pop="align" title="整表九宫格对齐">┼ 对齐</button>
+        <button type="button" data-tp-pop="bg" title="整表底纹">🎨 底纹</button>
+        <button type="button" data-tp-pop="border" title="边框与表格风格预设">⊞ 边框</button>
+        <span class="tp-sep"></span>
+        <button type="button" data-tp-act="distCols" title="平均分布各列">⇄ 均分列</button>
+        <button type="button" data-tp-act="distRows" title="平均分布各行">⇕ 均分行</button>
+        <button type="button" data-tp-act="dupTable" title="复制整个表格">⧉ 复制</button>
+        <button type="button" class="danger" data-tp-act="delTableConfirm" title="删除整个表格">✕ 删除</button>
+      `;
+      document.body.appendChild(popup);
+      popup.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+      popup.addEventListener("click", async (ev) => {
+        const curBid = popup.dataset.bid;
+        if (!curBid) return;
+        const popBtn = ev.target.closest("[data-tp-pop]");
+        if (popBtn) {
+          ev.stopPropagation();
+          this._openStblPopover(popBtn.dataset.tpPop, curBid, popBtn);
+          return;
+        }
+        const actBtn = ev.target.closest("[data-tp-act]");
+        if (!actBtn) return;
+        ev.stopPropagation();
+        const act = actBtn.dataset.tpAct;
+        if (act === "openTblModal") {
+          this._hideStblTablePopup();
+          const curBlk = this.config?.blocks?.find((b) => b.id === curBid);
+          if (curBlk) this._openDocTableModal(curBlk);
+          return;
+        }
+        if (act === "delTableConfirm") {
+          this._hideStblTablePopup();
+          this.openModal(
+            "删除表格",
+            `<div style="font-size:13px;line-height:1.6;">确认删除当前选中的整个表格？删除后可通过 <b>Ctrl+Z</b> 撤销。</div>`,
+            `<button type="button" class="btn" id="docDelTblCancel">取消</button><button type="button" class="btn btn-danger" id="docDelTblOk">删除表格</button>`
+          );
+          const cancelBtn = document.getElementById("docDelTblCancel");
+          cancelBtn?.focus();
+          cancelBtn?.addEventListener("click", () => this.closeModal?.());
+          document.getElementById("docDelTblOk")?.addEventListener("click", () => {
+            this.closeModal?.();
+            this._execStaticTableAction(curBid, "delTable");
+          });
+          return;
+        }
+        await this._execStaticTableAction(curBid, act);
+      });
+      document.addEventListener("mousedown", (ev) => {
+        if (
+          !ev.target?.closest?.("#docStblTablePopup") &&
+          !ev.target?.closest?.("#docStblPopover") &&
+          !ev.target?.closest?.("[data-stbl-wrap]")
+        ) {
+          popup.classList.remove("open");
+        }
+      });
+    }
+    popup.dataset.bid = bid;
+    popup.classList.add("open");
+    const wr = wrap.getBoundingClientRect();
+    const pw = popup.offsetWidth || 420;
+    const ph = popup.offsetHeight || 32;
+    const left = Math.max(8, Math.min(window.innerWidth - pw - 8, wr.left + wr.width / 2 - pw / 2));
+    const top = wr.top > ph + 16 ? wr.top - ph - 8 : Math.min(window.innerHeight - ph - 8, wr.bottom + 8);
+    popup.style.left = `${Math.round(left)}px`;
+    popup.style.top = `${Math.round(top)}px`;
+  }
+
   /** Word 表格上下文弹出面板（文字色 / 单元格底纹 / 9宫格对齐 / 选区边框与整表预设） */
   _openStblPopover(kind, bid, anchorEl) {
     let pop = document.getElementById("docStblPopover");
@@ -15537,7 +15787,7 @@ export class DocDesigner {
       pop.className = "doc-stbl-popover";
       document.body.appendChild(pop);
       document.addEventListener("mousedown", (ev) => {
-        if (!ev.target?.closest?.("#docStblPopover") && !ev.target?.closest?.("[data-stbl-pop]")) {
+        if (!ev.target?.closest?.("#docStblPopover") && !ev.target?.closest?.("[data-stbl-pop]") && !ev.target?.closest?.("[data-tp-pop]")) {
           pop.classList.remove("open");
         }
       });

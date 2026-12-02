@@ -8025,6 +8025,55 @@ body.screen-wall-mode .bi-preview-stage.is-fixed {
   margin: 0 2px;
 }
 
+/* 静态表格全选整表时自动弹出的紧凑浮动快捷弹窗 */
+.doc-stbl-table-popup {
+  position: fixed;
+  z-index: 1155;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 3px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
+  white-space: nowrap;
+}
+.doc-stbl-table-popup.open { display: inline-flex; }
+.doc-stbl-table-popup button {
+  height: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.doc-stbl-table-popup button:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+.doc-stbl-table-popup button.danger {
+  color: var(--danger, #dc2626);
+}
+.doc-stbl-table-popup button.danger:hover {
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--danger, #dc2626);
+}
+.doc-stbl-table-popup .tp-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-subtle);
+  margin: 0 2px;
+}
+
 /* 非阻塞可拖拽移动、可调大小的 Python 公式浮动工作窗（允许鼠标直接在底层表单网格点选/拖选取值） */
 .py-formula-float {
   position: fixed;
