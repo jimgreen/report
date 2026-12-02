@@ -1573,11 +1573,11 @@ function renderTableWidget(container, widget, rows, opts = {}) {
     const lbl = resolveFieldLabel(c, dc, opts);
     return `<th title="${lbl}">${lbl}</th>`;
   }).join("");
-  const bodyHtml = rows
-    .slice(0, maxRows)
+  const slicedRows = rows.slice(0, maxRows);
+  const bodyHtml = slicedRows
     .map(
-      (r) =>
-        `<tr>${cols
+      (r, ri) =>
+        `<tr data-ri="${ri}">${cols
           .map((c) => {
             const v = r[c] ?? "";
             const isNum = typeof v === "number";
@@ -1585,7 +1585,7 @@ function renderTableWidget(container, widget, rows, opts = {}) {
             if (v === "告警") inner = `<span class="badge badge-danger">${v}</span>`;
             else if (v === "预警") inner = `<span class="badge badge-warn">${v}</span>`;
             else if (v === "正常") inner = `<span class="badge badge-ok">${v}</span>`;
-            return `<td class="${isNum ? "num mono" : ""}" title="${String(v)}">${inner}</td>`;
+            return `<td class="${isNum ? "num mono" : ""}" data-ri="${ri}" data-ck="${String(c).replace(/"/g, "&quot;")}" title="${String(v).replace(/"/g, "&quot;")}">${inner}</td>`;
           })
           .join("")}</tr>`
     )
@@ -1599,6 +1599,32 @@ function renderTableWidget(container, widget, rows, opts = {}) {
       </table>
     </div>
   `;
+
+  if (typeof opts?.onSignal === "function" && opts?.interactive !== false) {
+    const tbodyEl = container.querySelector("tbody");
+    tbodyEl?.addEventListener("click", (ev) => {
+      const td = ev.target.closest("td[data-ri][data-ck]");
+      if (!td) return;
+      const ri = Number(td.dataset.ri);
+      const ck = td.dataset.ck;
+      const row = slicedRows[ri] || {};
+      const val = row[ck] ?? "";
+      tbodyEl.querySelectorAll("td.is-cell-sel").forEach((n) => n.classList.remove("is-cell-sel"));
+      td.classList.add("is-cell-sel");
+      opts.onSignal(widget, "onCellClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+      opts.onSignal(widget, "onRowClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+    });
+    tbodyEl?.addEventListener("dblclick", (ev) => {
+      const td = ev.target.closest("td[data-ri][data-ck]");
+      if (!td) return;
+      const ri = Number(td.dataset.ri);
+      const ck = td.dataset.ck;
+      const row = slicedRows[ri] || {};
+      const val = row[ck] ?? "";
+      opts.onSignal(widget, "onCellDblClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+      opts.onSignal(widget, "onRowDblClick", { rowIndex: ri, colKey: ck, value: val, label: String(val), row });
+    });
+  }
 
   if (st.autoScroll) {
     const wrap = container.querySelector(".table-wrap");
@@ -2432,11 +2458,24 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
     });
     ro.observe(host);
   }
-  if (typeof opts.onClickItem === "function") {
+  if (typeof opts.onClickItem === "function" || typeof opts.onSignal === "function" || typeof opts.onLinkClick === "function") {
     chart.on("click", (params) => {
       const idx = typeof params.dataIndex === "number" ? params.dataIndex : -1;
       const rec = idx >= 0 ? rows[idx] : null;
-      opts.onClickItem({ field: xField, value: params.name, record: rec, widget });
+      if (typeof opts.onClickItem === "function") {
+        opts.onClickItem({ field: xField, value: params.name, record: rec, widget });
+      }
+      if (typeof opts.onSignal === "function" && opts.interactive !== false) {
+        opts.onSignal(widget, "onSeriesClick", {
+          name: params.name,
+          value: params.value,
+          label: params.name,
+          seriesName: params.seriesName || "",
+          row: rec || {},
+        });
+      } else if (typeof opts.onLinkClick === "function" && params.name != null) {
+        opts.onLinkClick(widget, params.name);
+      }
     });
   }
   return true;
@@ -2447,6 +2486,11 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
   const pal = readThemePalette(container);
   const code = (widget.dataConfig || {}).datasetCode || "";
   const rows = (datasetsMap[code] && datasetsMap[code].rows) || [];
+
+  if (String(widget.type || "").startsWith("ctrl_")) {
+    _renderInteractiveControlWidget(container, widget, rows, pal, opts);
+    return;
+  }
 
   if (_tryRenderWithLocalECharts(container, widget, rows, pal, opts)) return;
 
@@ -2472,7 +2516,7 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     case "map": return renderGeoMap(container, widget, rows, pal, opts);
     case "combo": return renderComboChart(container, widget, rows, pal, opts);
     case "carousel_card": return renderCarouselCard(container, widget, rows, pal);
-    case "table": return renderTableWidget(container, widget, rows);
+    case "table": return renderTableWidget(container, widget, rows, opts);
     case "textbox": {
       const st = widget.style || {};
       const txt = String(st.text ?? widget.title ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
@@ -2542,4 +2586,310 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     default:
       container.innerHTML = '<div style="margin:auto;color:var(--text-tertiary);">—</div>';
   }
+}
+
+/* ==================== v18.0 Qt Signal-Slot 15 种交互与实时值控件渲染器 ==================== */
+function _escCtrlHtml(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}) {
+  const st = widget.style || {};
+  const dc = widget.dataConfig || {};
+  const rt = opts.runtime || null;
+  const interactive = opts.interactive === true;
+  const emit = (sig, payload) => {
+    if (!interactive) return;
+    if (typeof opts.onSignal === "function") opts.onSignal(widget, sig, payload);
+  };
+  const getCurVal = (fallback) => {
+    if (rt && Object.prototype.hasOwnProperty.call(rt.widgetValues, widget.id)) {
+      return rt.widgetValues[widget.id];
+    }
+    return fallback;
+  };
+  const isDisabled = Boolean(rt?.widgetFlags?.[widget.id]?.disabled);
+
+  if (widget.type === "ctrl_label") {
+    const mode = st.valueMode || "signal";
+    let displayVal = "";
+    if (mode === "db") {
+      const fld = dc.valueField || dc.yField || (rows[0] ? Object.keys(rows[0])[0] : "");
+      const nums = rows.map((r) => Number(r?.[fld])).filter((n) => !Number.isNaN(n));
+      if (nums.length) {
+        const agg = st.agg || "sum";
+        const v = agg === "avg" ? nums.reduce((a, b) => a + b, 0) / nums.length
+          : agg === "max" ? Math.max(...nums)
+          : agg === "min" ? Math.min(...nums)
+          : agg === "first" ? nums[0]
+          : nums.reduce((a, b) => a + b, 0);
+        displayVal = v.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+      } else if (rows[0] && fld) {
+        displayVal = String(rows[0][fld] ?? "—");
+      } else {
+        displayVal = st.defaultText || "—";
+      }
+      if (rt && Object.prototype.hasOwnProperty.call(rt.widgetValues, widget.id) && rt.widgetValues[widget.id] !== "") {
+        displayVal = String(rt.widgetValues[widget.id]);
+      }
+    } else if (mode === "expr") {
+      const tpl = st.template || st.defaultText || "—";
+      displayVal = rt ? rt.resolveTemplate(tpl, {}) : tpl;
+    } else {
+      const v = getCurVal(st.defaultText ?? "—");
+      displayVal = v === undefined || v === null || v === "" ? (st.defaultText || "—") : String(v);
+    }
+    const accent = st.accentColor || pal.accent || "#38BDF8";
+    const fullText = `${st.prefix || ""}${displayVal}${st.suffix || ""}`;
+    container.innerHTML = `
+      <div class="qctrl-label" style="color:${accent};">
+        <div class="qctrl-label-val mono" title="${_escCtrlHtml(fullText)}">${_escCtrlHtml(fullText)}</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (widget.type === "ctrl_select") {
+    let options = Array.isArray(st.options) ? st.options : [];
+    if (!options.length && rows.length) {
+      const fld = dc.xField || dc.valueField || Object.keys(rows[0])[0];
+      options = [...new Set(rows.map((r) => String(r?.[fld] ?? "")).filter(Boolean))];
+    }
+    const normOpts = options.map((o) => (o && typeof o === "object" ? { label: String(o.label ?? o.value ?? ""), value: String(o.value ?? "") } : { label: String(o), value: String(o) }));
+    const cur = getCurVal(st.defaultValue ?? (normOpts[0]?.value || ""));
+    const isMulti = Boolean(st.multiple);
+    const selectedSet = new Set(Array.isArray(cur) ? cur.map(String) : String(cur || "").split(",").filter(Boolean));
+    container.innerHTML = `
+      <div class="qctrl-inline">
+        ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
+        <select class="ctrl-select qctrl-fill" ${isMulti ? "multiple" : ""} ${isDisabled || !interactive ? "disabled" : ""}>
+          ${normOpts.map((o) => `<option value="${_escCtrlHtml(o.value)}" ${selectedSet.has(o.value) ? "selected" : ""}>${_escCtrlHtml(o.label)}</option>`).join("")}
+        </select>
+      </div>
+    `;
+    const sel = container.querySelector("select");
+    sel?.addEventListener("change", () => {
+      if (isMulti) {
+        const vals = [...sel.selectedOptions].map((o) => o.value);
+        emit("onChange", { value: vals.join(","), values: vals, label: [...sel.selectedOptions].map((o) => o.textContent).join(",") });
+      } else {
+        const opt = sel.selectedOptions[0];
+        emit("onChange", { value: sel.value, label: opt?.textContent || sel.value, values: [sel.value] });
+      }
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_date" || widget.type === "ctrl_time") {
+    const isDate = widget.type === "ctrl_date";
+    const cur = String(getCurVal(st.defaultValue || (isDate ? "2026-12-02" : "09:00:00")));
+    container.innerHTML = `
+      <div class="qctrl-inline">
+        ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
+        <input type="${isDate ? "date" : "time"}" ${isDate ? "" : 'step="1"'} class="ctrl-input mono qctrl-fill" value="${_escCtrlHtml(cur)}" ${isDisabled || !interactive ? "disabled" : ""} />
+      </div>
+    `;
+    const inp = container.querySelector("input");
+    inp?.addEventListener("change", () => emit("onChange", { value: inp.value, label: inp.value }));
+    return;
+  }
+
+  if (widget.type === "ctrl_input" || widget.type === "ctrl_textarea") {
+    const cur = String(getCurVal(st.defaultValue ?? ""));
+    if (widget.type === "ctrl_textarea") {
+      container.innerHTML = `<textarea class="ctrl-textarea qctrl-fill" style="width:100%;height:100%;resize:none;" placeholder="${_escCtrlHtml(st.placeholder || "")}" ${isDisabled || !interactive ? "disabled" : ""}>${_escCtrlHtml(cur)}</textarea>`;
+    } else {
+      container.innerHTML = `
+        <div class="qctrl-inline">
+          ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
+          <input type="text" class="ctrl-input qctrl-fill" value="${_escCtrlHtml(cur)}" placeholder="${_escCtrlHtml(st.placeholder || "")}" ${isDisabled || !interactive ? "disabled" : ""} />
+        </div>
+      `;
+    }
+    const inp = container.querySelector("input, textarea");
+    inp?.addEventListener("change", () => emit("onChange", { value: inp.value, label: inp.value }));
+    inp?.addEventListener("blur", () => emit("onBlur", { value: inp.value, label: inp.value }));
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && widget.type === "ctrl_input") emit("onEnter", { value: inp.value, label: inp.value });
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_checkbox" || widget.type === "ctrl_switch") {
+    const checked = Boolean(getCurVal(st.defaultValue ?? true));
+    const isSw = widget.type === "ctrl_switch";
+    container.innerHTML = `
+      <label class="qctrl-check ${isSw ? "is-switch" : ""}">
+        <input type="checkbox" ${checked ? "checked" : ""} ${isDisabled || !interactive ? "disabled" : ""} />
+        ${isSw ? '<span class="qctrl-sw-track"></span>' : ""}
+        <span>${_escCtrlHtml(st.label || widget.title || "开关")}</span>
+      </label>
+    `;
+    const chk = container.querySelector("input");
+    chk?.addEventListener("change", () => {
+      const payload = { value: chk.checked, checked: chk.checked, label: chk.checked ? "已开启" : "已关闭" };
+      emit(isSw ? "onToggle" : "onChange", payload);
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_slider") {
+    const minV = Number(st.min ?? 0);
+    const maxV = Number(st.max ?? 100);
+    const stepV = Number(st.step ?? 1);
+    const cur = Number(getCurVal(st.defaultValue ?? Math.round((minV + maxV) / 2)));
+    const unit = st.unit || "";
+    container.innerHTML = `
+      <div class="qctrl-inline">
+        ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
+        <input type="range" class="qctrl-slider" min="${minV}" max="${maxV}" step="${stepV}" value="${cur}" ${isDisabled || !interactive ? "disabled" : ""} />
+        <span class="qctrl-slider-val mono">${cur}${_escCtrlHtml(unit)}</span>
+      </div>
+    `;
+    const rng = container.querySelector("input");
+    const valEl = container.querySelector(".qctrl-slider-val");
+    rng?.addEventListener("input", () => {
+      const n = Number(rng.value);
+      if (valEl) valEl.textContent = `${n}${unit}`;
+      emit("onInput", { value: n, label: `${n}${unit}` });
+    });
+    rng?.addEventListener("change", () => {
+      const n = Number(rng.value);
+      if (valEl) valEl.textContent = `${n}${unit}`;
+      emit("onChange", { value: n, label: `${n}${unit}` });
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_radio" || widget.type === "ctrl_tabs") {
+    const rawList = widget.type === "ctrl_tabs" ? (st.tabs || []) : (st.options || []);
+    const list = rawList.map((o) => (o && typeof o === "object" ? { label: String(o.label ?? o.value ?? o.key ?? ""), value: String(o.value ?? o.key ?? o.label ?? "") } : { label: String(o), value: String(o) }));
+    const cur = String(getCurVal(st.defaultValue ?? st.activeTab ?? (list[0]?.value || "")));
+    container.innerHTML = `
+      <div class="qctrl-seg-group">
+        ${list.map((o) => `<button type="button" class="qctrl-seg-btn ${o.value === cur ? "active" : ""}" data-qval="${_escCtrlHtml(o.value)}" ${isDisabled || !interactive ? "disabled" : ""}>${_escCtrlHtml(o.label)}</button>`).join("")}
+      </div>
+    `;
+    container.querySelectorAll("[data-qval]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        container.querySelectorAll("[data-qval]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const val = btn.dataset.qval;
+        emit(widget.type === "ctrl_tabs" ? "onTabChange" : "onChange", { value: val, tabKey: val, label: btn.textContent });
+      });
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_button") {
+    const variant = st.variant || "primary";
+    const loading = Boolean(rt?.widgetFlags?.[widget.id]?.loading);
+    const btnCls = variant === "primary" ? "btn-primary" : variant === "danger" ? "btn-danger" : variant === "warn" ? "btn-warn" : "";
+    container.innerHTML = `
+      <button type="button" class="btn qctrl-btn ${btnCls}" ${isDisabled || loading || !interactive ? "disabled" : ""}>
+        ${loading ? "执行中…" : _escCtrlHtml(st.text || widget.title || "执行")}
+      </button>
+    `;
+    container.querySelector("button")?.addEventListener("click", () => {
+      emit("onClick", { value: st.text || widget.title || "click", label: st.text || widget.title || "" });
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_tree") {
+    let nodes = Array.isArray(st.nodes) ? st.nodes : [];
+    if (!nodes.length && rows.length) {
+      const f0 = dc.xField || Object.keys(rows[0])[0];
+      nodes = [...new Set(rows.map((r) => String(r?.[f0] ?? "")).filter(Boolean))].map((v, i) => ({ id: `n_${i}`, label: v, value: v }));
+    }
+    const activeNodeId = String(rt?.widgetFlags?.[widget.id]?.activeNodeId || "");
+    const renderBranch = (arr, depth = 0) =>
+      arr
+        .map((n) => {
+          const kids = Array.isArray(n.children) && n.children.length ? renderBranch(n.children, depth + 1) : "";
+          const isAct = activeNodeId && activeNodeId === String(n.id);
+          return `
+            <div class="qctrl-tree-item">
+              <div class="qctrl-tree-row ${isAct ? "active" : ""}" style="padding-left:${8 + depth * 14}px;" data-nid="${_escCtrlHtml(n.id)}" data-nval="${_escCtrlHtml(n.value ?? n.label)}" data-nlbl="${_escCtrlHtml(n.label)}">
+                <span class="qctrl-tree-dot">${kids ? "▾" : "•"}</span>
+                <span>${_escCtrlHtml(n.label)}</span>
+              </div>
+              ${kids ? `<div class="qctrl-tree-kids">${kids}</div>` : ""}
+            </div>
+          `;
+        })
+        .join("");
+    container.innerHTML = `
+      <div class="qctrl-tree-wrap">
+        <input type="search" class="ctrl-input qctrl-tree-search" placeholder="筛选树节点..." ${!interactive ? "disabled" : ""} />
+        <div class="qctrl-tree-body">${renderBranch(nodes)}</div>
+      </div>
+    `;
+    const searchInp = container.querySelector(".qctrl-tree-search");
+    searchInp?.addEventListener("input", () => {
+      const kw = searchInp.value.trim().toLowerCase();
+      container.querySelectorAll(".qctrl-tree-row").forEach((r) => {
+        const hit = !kw || (r.dataset.nlbl || "").toLowerCase().includes(kw);
+        r.style.display = hit ? "" : "none";
+      });
+    });
+    container.querySelectorAll(".qctrl-tree-row").forEach((r) => {
+      r.addEventListener("click", () => {
+        container.querySelectorAll(".qctrl-tree-row").forEach((x) => x.classList.remove("active"));
+        r.classList.add("active");
+        if (rt) {
+          rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), activeNodeId: r.dataset.nid };
+        }
+        emit("onNodeClick", { id: r.dataset.nid, value: r.dataset.nval, label: r.dataset.nlbl });
+      });
+      r.addEventListener("dblclick", () => {
+        emit("onNodeDblClick", { id: r.dataset.nid, value: r.dataset.nval, label: r.dataset.nlbl });
+      });
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_timer") {
+    const sec = Math.max(1, Number(st.intervalSec || 5));
+    const running = Boolean(rt?.widgetFlags?.[widget.id]?.timerRunning);
+    container.innerHTML = `
+      <div class="qctrl-inline">
+        <span class="qctrl-lbl">⏱ ${_escCtrlHtml(st.label || "定时")} (${sec}s)</span>
+        <button type="button" class="btn btn-xs ${running ? "btn-primary" : ""}" ${!interactive ? "disabled" : ""}>${running ? "运行中 · 暂停" : "启动"}</button>
+      </div>
+    `;
+    container.querySelector("button")?.addEventListener("click", () => {
+      if (rt) rt.toggleTimerWidget(widget);
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_log") {
+    const logs = (rt?.widgetLogs?.[widget.id] || []);
+    container.innerHTML = `
+      <div class="qctrl-log-wrap">
+        <div class="qctrl-log-bar">
+          <span>实时执行回显 (${logs.length})</span>
+          <button type="button" class="btn btn-xs btn-ghost" data-qlog-clear ${!interactive ? "disabled" : ""}>清空</button>
+        </div>
+        <div class="qctrl-log-body mono">
+          ${logs.length
+            ? logs.map((l) => `<div class="qctrl-log-line is-${_escCtrlHtml(l.level || "info")}"><span class="qctrl-log-ts">[${_escCtrlHtml(l.ts)}]</span> ${_escCtrlHtml(l.text)}</div>`).join("")
+            : '<div style="color:#64748B;">等待按钮触发后台指令或接收 Web 消息…</div>'}
+        </div>
+      </div>
+    `;
+    const bodyEl = container.querySelector(".qctrl-log-body");
+    if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+    container.querySelector("[data-qlog-clear]")?.addEventListener("click", () => {
+      if (rt) {
+        rt.widgetLogs[widget.id] = [];
+        _renderInteractiveControlWidget(container, widget, rows, pal, opts);
+      }
+    });
+    return;
+  }
+
+  // Qt 容器组件由 screen_runtime / 设计器外层渲染，此处给设计态兜底提示
+  container.innerHTML = `<div style="margin:auto;font-size:11.5px;color:var(--text-tertiary);">${_escCtrlHtml(widget.title || widget.type)}</div>`;
 }

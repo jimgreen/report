@@ -47,6 +47,94 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "ec_parallel", labelKey: "bi.w.ecParallel", fallback: "平行多维图", w: 500, h: 270, height: 230, needsData: true },
   { type: "ec_themeriver", labelKey: "bi.w.ecThemeRiver", fallback: "主题河流图", w: 500, h: 270, height: 230, needsData: true },
   { type: "ec_effect_scatter", labelKey: "bi.w.ecEffectScatter", fallback: "涟漪气泡图", w: 460, h: 280, height: 240, needsData: true },
+  // v18.0 Qt Signal-Slot 交互控件与实时值标签 (15)
+  { type: "ctrl_label", labelKey: "bi.w.ctrlLabel", fallback: "实时值标签 (QLabel)", w: 280, h: 68, height: 80, needsData: false, group: "interactive" },
+  { type: "ctrl_select", labelKey: "bi.w.ctrlSelect", fallback: "下拉列表 (单/多选)", w: 220, h: 40, height: 48, needsData: false, group: "interactive" },
+  { type: "ctrl_date", labelKey: "bi.w.ctrlDate", fallback: "日期选择器", w: 180, h: 40, height: 48, needsData: false, group: "interactive" },
+  { type: "ctrl_time", labelKey: "bi.w.ctrlTime", fallback: "时刻选择器", w: 150, h: 40, height: 48, needsData: false, group: "interactive" },
+  { type: "ctrl_tree", labelKey: "bi.w.ctrlTree", fallback: "多级列表树 (QTree)", w: 240, h: 280, height: 260, needsData: false, group: "interactive" },
+  { type: "ctrl_input", labelKey: "bi.w.ctrlInput", fallback: "单行输入 (QLineEdit)", w: 220, h: 38, height: 46, needsData: false, group: "interactive" },
+  { type: "ctrl_textarea", labelKey: "bi.w.ctrlTextarea", fallback: "多行文本 (QTextEdit)", w: 280, h: 120, height: 120, needsData: false, group: "interactive" },
+  { type: "ctrl_checkbox", labelKey: "bi.w.ctrlCheckbox", fallback: "复选框 (QCheckBox)", w: 180, h: 36, height: 42, needsData: false, group: "interactive" },
+  { type: "ctrl_button", labelKey: "bi.w.ctrlButton", fallback: "命令按钮 (QPushButton)", w: 150, h: 38, height: 44, needsData: false, group: "interactive" },
+  { type: "ctrl_switch", labelKey: "bi.w.ctrlSwitch", fallback: "拨动开关 (QSwitch)", w: 140, h: 36, height: 42, needsData: false, group: "interactive" },
+  { type: "ctrl_slider", labelKey: "bi.w.ctrlSlider", fallback: "数值滑块 (QSlider)", w: 230, h: 42, height: 48, needsData: false, group: "interactive" },
+  { type: "ctrl_radio", labelKey: "bi.w.ctrlRadio", fallback: "分段单选 (QRadio)", w: 260, h: 38, height: 46, needsData: false, group: "interactive" },
+  { type: "ctrl_tabs", labelKey: "bi.w.ctrlTabs", fallback: "页签条 (QTabBar)", w: 300, h: 38, height: 44, needsData: false, group: "interactive" },
+  { type: "ctrl_timer", labelKey: "bi.w.ctrlTimer", fallback: "定时器 (QTimer)", w: 180, h: 36, height: 42, needsData: false, group: "interactive" },
+  { type: "ctrl_log", labelKey: "bi.w.ctrlLog", fallback: "指令回显终端", w: 420, h: 220, height: 200, needsData: false, group: "interactive" },
+  // v18.0 Qt 容器类组件 (4)
+  { type: "ctrl_tab_container", labelKey: "bi.w.ctrlTabContainer", fallback: "页签容器 (QTabWidget)", w: 560, h: 340, height: 320, needsData: false, group: "container" },
+  { type: "ctrl_group_box", labelKey: "bi.w.ctrlGroupBox", fallback: "分组框 (QGroupBox)", w: 300, h: 240, height: 220, needsData: false, group: "container" },
+  { type: "ctrl_stack_container", labelKey: "bi.w.ctrlStackContainer", fallback: "堆叠容器 (QStacked)", w: 520, h: 320, height: 300, needsData: false, group: "container" },
+  { type: "ctrl_dialog", labelKey: "bi.w.ctrlDialog", fallback: "模态弹窗 (QDialog)", w: 480, h: 260, height: 240, needsData: false, group: "container" },
+];
+
+/** v18.0 Qt 容器组件类型集合 */
+export const CONTAINER_WIDGET_TYPES = new Set([
+  "ctrl_tab_container",
+  "ctrl_group_box",
+  "ctrl_stack_container",
+  "ctrl_dialog",
+]);
+
+/** v18.0 各组件可发射的 Signal 信号元数据（供可视化信号-槽配置器下拉选择） */
+export const WIDGET_SIGNALS = {
+  ctrl_select: [{ id: "onChange", label: "选项变化 (onChange)" }],
+  ctrl_date: [{ id: "onChange", label: "日期变化 (onChange)" }],
+  ctrl_time: [{ id: "onChange", label: "时刻变化 (onChange)" }],
+  ctrl_tree: [
+    { id: "onNodeClick", label: "单击节点 (onNodeClick)" },
+    { id: "onNodeDblClick", label: "双击节点 (onNodeDblClick)" },
+  ],
+  ctrl_input: [
+    { id: "onChange", label: "输入变化 (onChange)" },
+    { id: "onEnter", label: "回车提交 (onEnter)" },
+    { id: "onBlur", label: "失焦完成 (onBlur)" },
+  ],
+  ctrl_textarea: [
+    { id: "onChange", label: "文本变化 (onChange)" },
+    { id: "onBlur", label: "失焦完成 (onBlur)" },
+  ],
+  ctrl_checkbox: [{ id: "onChange", label: "勾选状态变化 (onChange)" }],
+  ctrl_switch: [{ id: "onToggle", label: "开关切换 (onToggle)" }],
+  ctrl_slider: [
+    { id: "onChange", label: "数值确认变化 (onChange)" },
+    { id: "onInput", label: "拖动实时变化 (onInput)" },
+  ],
+  ctrl_radio: [{ id: "onChange", label: "选项切换 (onChange)" }],
+  ctrl_tabs: [{ id: "onTabChange", label: "页签切换 (onTabChange)" }],
+  ctrl_button: [{ id: "onClick", label: "点击按钮 (onClick)" }],
+  ctrl_timer: [{ id: "onTick", label: "周期触发 (onTick)" }],
+  ctrl_tab_container: [{ id: "onTabChange", label: "容器页签切换 (onTabChange)" }],
+  ctrl_group_box: [{ id: "onToggleCollapse", label: "折叠切换 (onToggleCollapse)" }],
+  ctrl_dialog: [
+    { id: "onOpen", label: "弹窗打开 (onOpen)" },
+    { id: "onClose", label: "弹窗关闭 (onClose)" },
+  ],
+  table: [
+    { id: "onCellClick", label: "单击单元格 (onCellClick)" },
+    { id: "onCellDblClick", label: "双击单元格 (onCellDblClick)" },
+    { id: "onRowClick", label: "单击行 (onRowClick)" },
+    { id: "onRowDblClick", label: "双击行 (onRowDblClick)" },
+  ],
+  _chart: [{ id: "onSeriesClick", label: "点击图表数据项 (onSeriesClick)" }],
+};
+
+/** v18.0 可用的 Slot 响应槽动作清单 */
+export const SLOT_ACTIONS = [
+  { id: "set_widget_value", label: "传值刷新目标组件 (QLabel/输入框/终端)" },
+  { id: "set_var", label: "更新页面状态变量 (vars)" },
+  { id: "refresh_widget", label: "局部刷新目标图表/表格数据集" },
+  { id: "switch_tab", label: "切换容器页签/堆叠层 (QTab/QStacked)" },
+  { id: "switch_screen_page", label: "切换大屏子页面" },
+  { id: "open_dialog", label: "打开模态弹窗容器 (QDialog)" },
+  { id: "close_dialog", label: "关闭模态弹窗容器 (QDialog)" },
+  { id: "set_widget_state", label: "控制组件/分组框显隐与启禁用" },
+  { id: "exec_command", label: "执行后台受控指令 (阻塞/非阻塞)" },
+  { id: "db_mutate", label: "参数化修改数据库表字段" },
+  { id: "send_web_message", label: "发送 Web 消息 (站内广播/Webhook)" },
+  { id: "navigate", label: "页面跳转 (报表/大屏/文档/URL)" },
 ];
 
 const WIDGET_META_MAP = new Map(UNIVERSAL_WIDGET_LIBRARY.map((m) => [m.type, m]));
@@ -65,6 +153,25 @@ export function getDefaultWidgetStyle(type) {
   if (type === "filter") return { label: "区域筛选", field: "region", options: ["华东", "华北", "华南", "西南"] };
   if (type === "image") return { url: "", fit: "contain" };
   if (type === "iframe") return { url: "" };
+  if (type === "ctrl_label") return { valueMode: "signal", defaultText: "实时值 —", prefix: "", suffix: "", accentColor: "#38BDF8" };
+  if (type === "ctrl_select") return { label: "选择项", options: ["华东", "华南", "华北", "西南"], defaultValue: "华东", multiple: false };
+  if (type === "ctrl_date") return { label: "日期", defaultValue: new Date().toISOString().slice(0, 10) };
+  if (type === "ctrl_time") return { label: "时刻", defaultValue: "09:00:00" };
+  if (type === "ctrl_tree") return { nodes: [{ id: "n1", label: "华东片区", value: "华东", children: [{ id: "n1_1", label: "上海主站", value: "华东" }] }, { id: "n2", label: "华南片区", value: "华南", children: [{ id: "n2_1", label: "深圳前海站", value: "华南" }] }] };
+  if (type === "ctrl_input") return { placeholder: "请输入文本...", defaultValue: "" };
+  if (type === "ctrl_textarea") return { placeholder: "请输入多行文本或参数...", defaultValue: "" };
+  if (type === "ctrl_checkbox") return { label: "启用选项", defaultValue: true };
+  if (type === "ctrl_button") return { text: "执行操作", variant: "primary" };
+  if (type === "ctrl_switch") return { label: "自动模式", defaultValue: true };
+  if (type === "ctrl_slider") return { label: "阈值", min: 0, max: 100, step: 5, defaultValue: 75, unit: "%" };
+  if (type === "ctrl_radio") return { options: [{ label: "日", value: "day" }, { label: "周", value: "week" }, { label: "月", value: "month" }], defaultValue: "day" };
+  if (type === "ctrl_tabs") return { tabs: [{ key: "t1", label: "视图 1" }, { key: "t2", label: "视图 2" }], activeTab: "t1" };
+  if (type === "ctrl_timer") return { intervalSec: 5, autoStart: false, label: "周期定时" };
+  if (type === "ctrl_log") return { maxLines: 80 };
+  if (type === "ctrl_tab_container") return { tabs: [{ key: "tab_1", label: "页签 1" }, { key: "tab_2", label: "页签 2" }], activeTab: "tab_1" };
+  if (type === "ctrl_group_box") return { collapsible: true };
+  if (type === "ctrl_stack_container") return { tabs: [{ key: "layer_1", label: "视图层 1" }, { key: "layer_2", label: "视图层 2" }], activeTab: "layer_1" };
+  if (type === "ctrl_dialog") return { width: 480, height: 260 };
   return {};
 }
 
@@ -118,6 +225,25 @@ const WIDGET_SVG_PATHS = {
   ec_parallel: '<path d="M5 4v16M12 4v16M19 4v16M5 7l7 8 7-6M5 15l7-7 7 6"/>',
   ec_themeriver: '<path d="M3 10c4-4 7 4 11 0s4-3 7 0v5c-3 3-6-3-10 1s-5-3-8 0z"/>',
   ec_effect_scatter: '<circle cx="9" cy="13" r="2"/><circle cx="9" cy="13" r="5" opacity="0.5"/><circle cx="16" cy="8" r="1.8"/><circle cx="16" cy="8" r="4" opacity="0.5"/>',
+  ctrl_label: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4M14 10h3M14 14h3"/>',
+  ctrl_select: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h6M15 10.5l2 2 2-2"/>',
+  ctrl_date: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  ctrl_time: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
+  ctrl_tree: '<path d="M5 4v16M5 8h5M5 14h5M5 19h5"/><rect x="10" y="6" width="9" height="4" rx="1"/><rect x="10" y="12" width="9" height="4" rx="1"/>',
+  ctrl_input: '<rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 10v4"/>',
+  ctrl_textarea: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/>',
+  ctrl_checkbox: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/>',
+  ctrl_button: '<rect x="3" y="7" width="18" height="10" rx="5"/><path d="M9 12h6"/>',
+  ctrl_switch: '<rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="16" cy="12" r="2.5"/>',
+  ctrl_slider: '<path d="M3 12h18"/><circle cx="14" cy="12" r="3"/>',
+  ctrl_radio: '<rect x="3" y="7" width="18" height="10" rx="2"/><path d="M9 7v10M15 7v10"/>',
+  ctrl_tabs: '<path d="M3 18h18M4 18V9a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v9M12 10h7a2 2 0 0 1 2 2v6"/>',
+  ctrl_timer: '<circle cx="12" cy="13" r="7"/><path d="M9 3h6M12 13l3-3"/>',
+  ctrl_log: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/>',
+  ctrl_tab_container: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M5 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M13 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+  ctrl_group_box: '<rect x="3" y="5" width="18" height="15" rx="2" stroke-dasharray="3 2"/><path d="M6 5h6"/>',
+  ctrl_stack_container: '<rect x="5" y="7" width="16" height="13" rx="2"/><path d="M3 15V5a2 2 0 0 1 2-2h11"/>',
+  ctrl_dialog: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M17 7h1"/>',
 };
 
 const WIDGET_SVG_COLORS = {
@@ -129,6 +255,11 @@ const WIDGET_SVG_COLORS = {
   ec_sankey: "#8B5CF6", ec_sunburst: "#EC4899", ec_treemap: "#F97316", ec_heatmap: "#EF4444",
   ec_graph: "#6366F1", ec_polar: "#DB2777", ec_boxplot: "#D97706", ec_candlestick: "#DC2626",
   ec_pictorial: "#059669", ec_parallel: "#7C3AED", ec_themeriver: "#0891B2", ec_effect_scatter: "#4F46E5",
+  ctrl_label: "#0EA5E9", ctrl_select: "#2563EB", ctrl_date: "#0284C7", ctrl_time: "#0284C7",
+  ctrl_tree: "#10B981", ctrl_input: "#4F46E5", ctrl_textarea: "#4F46E5", ctrl_checkbox: "#16A34A",
+  ctrl_button: "#F59E0B", ctrl_switch: "#10B981", ctrl_slider: "#EC4899", ctrl_radio: "#6366F1",
+  ctrl_tabs: "#8B5CF6", ctrl_timer: "#EA580C", ctrl_log: "#0F766E",
+  ctrl_tab_container: "#7C3AED", ctrl_group_box: "#0284C7", ctrl_stack_container: "#9333EA", ctrl_dialog: "#DC2626",
 };
 
 /** 轻量级零延迟全局悬浮 Tips（避免原生 title 延迟与侧栏 overflow 裁剪） */
@@ -206,11 +337,21 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     </button>`;
   };
 
-  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_"));
+  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_"));
   const ecItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.type.startsWith("ec_"));
+  const ctrlItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "interactive");
+  const containerItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "container");
 
   container.innerHTML = `
     <input type="search" class="ctrl-input wlib-search" placeholder="筛选组件..." aria-label="筛选组件" />
+    <div class="wlib-group" data-wlib-group="interactive">
+      <div class="wlib-group-hd">⚡ 交互控件 (${ctrlItems.length})</div>
+      <div class="wlib-icon-grid">${ctrlItems.map(renderBtn).join("")}</div>
+    </div>
+    <div class="wlib-group" data-wlib-group="container">
+      <div class="wlib-group-hd">❏ Qt 容器 (${containerItems.length})</div>
+      <div class="wlib-icon-grid">${containerItems.map(renderBtn).join("")}</div>
+    </div>
     <div class="wlib-group" data-wlib-group="basic">
       <div class="wlib-group-hd">基础组件 (${basicItems.length})</div>
       <div class="wlib-icon-grid">${basicItems.map(renderBtn).join("")}</div>

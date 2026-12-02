@@ -15,9 +15,13 @@ import {
   bindModalTabs,
 } from "./api.js";
 import { renderBiWidget } from "./charts.js";
+import { ScreenRuntime, renderScreenWithContainers } from "./screen_runtime.js";
 import {
   UNIVERSAL_WIDGET_LIBRARY,
   TH_CLIP_BI_TAG,
+  CONTAINER_WIDGET_TYPES,
+  WIDGET_SIGNALS,
+  SLOT_ACTIONS,
   getDefaultWidgetStyle,
   getUniversalWidgetMeta,
   renderUniversalWidgetPalette,
@@ -52,6 +56,10 @@ export class ScreenDesigner {
     this._spaceDown = false;
     this.showRulers = true;
     this.showMinimap = true;
+    this.snapEnabled = localStorage.getItem("report_bi_snap") !== "0";
+    this.gridStep = Math.max(1, Number(localStorage.getItem("report_bi_grid_step") || 4));
+    this.interactiveTestMode = false;
+    this._testRuntime = null;
     this.styleBrush = null;
     this.mockPreviewMode = false;
     this._carouselTimer = null;
@@ -335,6 +343,40 @@ export class ScreenDesigner {
       showToast(this.mockPreviewMode ? "已开启模拟数据预览" : "已切回真实数据源", "info");
     });
     document.getElementById("btnBiCarouselToggle")?.addEventListener("click", () => this.toggleCarousel());
+    const snapBtn = document.getElementById("btnBiSnapToggle");
+    if (snapBtn) {
+      snapBtn.classList.toggle("btn-active", this.snapEnabled);
+      snapBtn.addEventListener("click", () => {
+        this.snapEnabled = !this.snapEnabled;
+        localStorage.setItem("report_bi_snap", this.snapEnabled ? "1" : "0");
+        snapBtn.classList.toggle("btn-active", this.snapEnabled);
+        showToast(this.snapEnabled ? "已开启智能辅助线与磁吸对齐（按住 Alt 可自由微调）" : "已关闭磁吸对齐", "info");
+      });
+    }
+    const gridSel = document.getElementById("biGridStepSelect");
+    if (gridSel) {
+      gridSel.value = String(this.gridStep || 4);
+      gridSel.addEventListener("change", () => {
+        this.gridStep = Math.max(1, Number(gridSel.value) || 4);
+        localStorage.setItem("report_bi_grid_step", String(this.gridStep));
+        showToast(`画布微调网格步长已设为 ${this.gridStep}px`, "info");
+      });
+    }
+    document.getElementById("btnBiInteractions")?.addEventListener("click", () => this.openInteractionsOverviewModal());
+    document.getElementById("btnBiInteractiveTest")?.addEventListener("click", () => {
+      this.interactiveTestMode = !this.interactiveTestMode;
+      const btn = document.getElementById("btnBiInteractiveTest");
+      if (btn) {
+        btn.classList.toggle("btn-primary", this.interactiveTestMode);
+        btn.textContent = this.interactiveTestMode ? "■ 退出试跑" : "▶ 交互试跑";
+      }
+      if (!this.interactiveTestMode && this._testRuntime) {
+        this._testRuntime.dispose();
+        this._testRuntime = null;
+      }
+      this.renderCanvas();
+      showToast(this.interactiveTestMode ? "已进入交互试跑态：可直接点击控件验证 Signal-Slot 联动" : "已返回设计编辑态", "info");
+    });
     document.getElementById("biLayerFilter")?.addEventListener("input", (e) => {
       this._layerFilterText = String(e.target.value || "").trim().toLowerCase();
       this.renderLayers();
@@ -1701,51 +1743,317 @@ export class ScreenDesigner {
   }
 
   _clearSnapLines() {
-    document.querySelectorAll("#biCanvas .bi-snap-line").forEach((el) => el.remove());
+    document.querySelectorAll("#biCanvas .bi-snap-line, #biCanvas .bi-snap-gap, #biCanvas .bi-snap-hud").forEach((el) => el.remove());
   }
 
-  _applySmartSnap(w, nx, ny) {
-    const threshold = 7;
-    let bestX = Math.round(nx / 10) * 10;
-    let bestY = Math.round(ny / 10) * 10;
-    let snapV = null;
-    let snapH = null;
-
-    // 1. 吸附用户自定义参考线（优先）
-    const guides = this.dashboard?.config?.guides || { v: [], h: [] };
-    for (const gx of (guides.v || [])) {
-      if (Math.abs(nx - gx) <= threshold) { bestX = gx; snapV = gx; }
-      else if (Math.abs(nx + w.w - gx) <= threshold) { bestX = gx - w.w; snapV = gx; }
+  _getSnapHostMetrics(w) {
+    const canvas = document.getElementById("biCanvas");
+    const cv = this.dashboard?.config?.canvas || { width: 1280, height: 740 };
+    if (w?.parentId) {
+      const pNode = canvas?.querySelector(`.bi-widget[data-wid="${w.parentId}"] > .qct-body`);
+      const pWidget = this.widgets.find((x) => x.id === w.parentId);
+      const hostEl = pNode || canvas;
+      const cw = pNode ? pNode.clientWidth || Number(pWidget?.w || 400) : Number(cv.width || 1280);
+      const ch = pNode ? pNode.clientHeight || Number(pWidget?.h || 240) : Number(cv.height || 740);
+      return { hostEl, cw, ch, isSub: Boolean(pNode) };
     }
-    for (const gy of (guides.h || [])) {
-      if (Math.abs(ny - gy) <= threshold) { bestY = gy; snapH = gy; }
-      else if (Math.abs(ny + w.h - gy) <= threshold) { bestY = gy - w.h; snapH = gy; }
+    return { hostEl: canvas, cw: Number(cv.width || 1280), ch: Number(cv.height || 740), isSub: false };
+  }
+
+  _getSnapSiblings(w) {
+    return this.widgets.filter((other) => {
+      if (other.id === w.id || other.visible === false) return false;
+      if (w.groupId && other.groupId === w.groupId) return false;
+      if (this.multiSelected.size >= 2 && this.multiSelected.has(w.id) && this.multiSelected.has(other.id)) return false;
+      if ((other.parentId || "") !== (w.parentId || "")) return false;
+      if (w.parentId && (other.parentTab || "") !== (w.parentTab || "")) return false;
+      return true;
+    });
+  }
+
+  _renderSnapOverlay(hostEl, { vLines = [], hLines = [], gaps = [], hudText = "", hudX = 0, hudY = 0 }) {
+    if (!hostEl) return;
+    vLines.forEach((ln) => {
+      const el = document.createElement("div");
+      el.className = `bi-snap-line v ${ln.kind || ""}`.trim();
+      el.style.left = `${Math.round(ln.pos)}px`;
+      if (ln.start != null && ln.end != null) {
+        el.style.top = `${Math.round(Math.min(ln.start, ln.end))}px`;
+        el.style.height = `${Math.max(12, Math.round(Math.abs(ln.end - ln.start)))}px`;
+        el.style.bottom = "auto";
+      }
+      hostEl.appendChild(el);
+    });
+    hLines.forEach((ln) => {
+      const el = document.createElement("div");
+      el.className = `bi-snap-line h ${ln.kind || ""}`.trim();
+      el.style.top = `${Math.round(ln.pos)}px`;
+      if (ln.start != null && ln.end != null) {
+        el.style.left = `${Math.round(Math.min(ln.start, ln.end))}px`;
+        el.style.width = `${Math.max(12, Math.round(Math.abs(ln.end - ln.start)))}px`;
+        el.style.right = "auto";
+      }
+      hostEl.appendChild(el);
+    });
+    gaps.forEach((g) => {
+      const el = document.createElement("div");
+      el.className = `bi-snap-gap ${g.dir}`;
+      if (g.dir === "h") {
+        el.style.left = `${Math.round(g.x1)}px`;
+        el.style.top = `${Math.round(g.y)}px`;
+        el.style.width = `${Math.max(4, Math.round(g.x2 - g.x1))}px`;
+      } else {
+        el.style.left = `${Math.round(g.x)}px`;
+        el.style.top = `${Math.round(g.y1)}px`;
+        el.style.height = `${Math.max(4, Math.round(g.y2 - g.y1))}px`;
+      }
+      el.innerHTML = `<span class="bi-snap-gap-pill mono">${Math.round(g.dist)}px</span>`;
+      hostEl.appendChild(el);
+    });
+    if (hudText) {
+      const hud = document.createElement("div");
+      hud.className = "bi-snap-hud mono";
+      hud.textContent = hudText;
+      hud.style.left = `${Math.max(6, Math.round(hudX))}px`;
+      hud.style.top = `${Math.max(6, Math.round(hudY))}px`;
+      hostEl.appendChild(hud);
+    }
+  }
+
+  /** Figma / Qt Designer 级智能拖拽磁吸对齐（最小距离择优 + 9组边/中轴 + 画布中心/安全边距 + 等距分布 + Alt自由微调） */
+  _applySmartSnap(w, nx, ny, opts = {}) {
+    const { hostEl, cw, ch, isSub } = this._getSnapHostMetrics(w);
+    const disableSnap = Boolean(opts.altKey) || !this.snapEnabled;
+    const step = Math.max(1, this.gridStep || 4);
+    if (disableSnap) {
+      this._clearSnapLines();
+      const fx = Math.max(0, Math.round(nx));
+      const fy = Math.max(0, Math.round(ny));
+      this._renderSnapOverlay(hostEl, { hudText: `X:${fx} Y:${fy}${opts.altKey ? " (自由)" : ""}`, hudX: fx, hudY: fy - 24 });
+      return { x: fx, y: fy };
     }
 
-    for (const other of this.widgets) {
-      if (other.id === w.id || other.visible === false || (w.groupId && other.groupId === w.groupId)) continue;
-      // 左边对齐 / 右边对齐 / 中心对齐
-      if (Math.abs(nx - other.x) <= threshold) { bestX = other.x; snapV = other.x; }
-      else if (Math.abs(nx + w.w - (other.x + other.w)) <= threshold) { bestX = other.x + other.w - w.w; snapV = other.x + other.w; }
-      if (Math.abs(ny - other.y) <= threshold) { bestY = other.y; snapH = other.y; }
-      else if (Math.abs(ny + w.h - (other.y + other.h)) <= threshold) { bestY = other.y + other.h - w.h; snapH = other.y + other.h; }
+    const threshold = Math.max(5, Math.round(7 / Math.max(0.5, this.zoom || 1)));
+    let bestX = Math.round(nx / step) * step;
+    let bestY = Math.round(ny / step) * step;
+    let minDx = threshold + 1;
+    let minDy = threshold + 1;
+    let vLine = null;
+    let hLine = null;
+
+    const trySnapX = (targetX, linePos, kind = "", start = null, end = null) => {
+      const d = Math.abs(nx - targetX);
+      if (d <= threshold && d < minDx) {
+        minDx = d;
+        bestX = Math.round(targetX);
+        vLine = { pos: linePos, kind, start, end };
+      }
+    };
+    const trySnapY = (targetY, linePos, kind = "", start = null, end = null) => {
+      const d = Math.abs(ny - targetY);
+      if (d <= threshold && d < minDy) {
+        minDy = d;
+        bestY = Math.round(targetY);
+        hLine = { pos: linePos, kind, start, end };
+      }
+    };
+
+    // 1. 用户自定义参考线
+    if (!isSub) {
+      const guides = this.dashboard?.config?.guides || { v: [], h: [] };
+      for (const gx of (guides.v || [])) {
+        trySnapX(gx, gx, "guide");
+        trySnapX(gx - w.w, gx, "guide");
+        trySnapX(gx - w.w / 2, gx, "center");
+      }
+      for (const gy of (guides.h || [])) {
+        trySnapY(gy, gy, "guide");
+        trySnapY(gy - w.h, gy, "guide");
+        trySnapY(gy - w.h / 2, gy, "center");
+      }
+    }
+
+    // 2. 画布 / 容器边缘、安全留白(12px)与画布中轴线
+    const cx = cw / 2;
+    const cy = ch / 2;
+    trySnapX(0, 0, "edge");
+    trySnapX(12, 12, "edge");
+    trySnapX(cw - w.w, cw, "edge");
+    trySnapX(cw - 12 - w.w, cw - 12, "edge");
+    trySnapX(cx - w.w / 2, cx, "center");
+    trySnapY(0, 0, "edge");
+    trySnapY(12, 12, "edge");
+    trySnapY(ch - w.h, ch, "edge");
+    trySnapY(ch - 12 - w.h, ch - 12, "edge");
+    trySnapY(cy - w.h / 2, cy, "center");
+
+    // 3. 同层兄弟组件 9 组边缘与中心线对齐（区间精准裁剪）
+    const siblings = this._getSnapSiblings(w);
+    for (const o of siblings) {
+      const oR = o.x + o.w;
+      const oB = o.y + o.h;
+      const oCx = o.x + o.w / 2;
+      const oCy = o.y + o.h / 2;
+      const spanY1 = Math.min(ny, o.y);
+      const spanY2 = Math.max(ny + w.h, oB);
+      const spanX1 = Math.min(nx, o.x);
+      const spanX2 = Math.max(nx + w.w, oR);
+
+      trySnapX(o.x, o.x, "", spanY1, spanY2);
+      trySnapX(oR, oR, "", spanY1, spanY2);
+      trySnapX(oR - w.w, oR, "", spanY1, spanY2);
+      trySnapX(o.x - w.w, o.x, "", spanY1, spanY2);
+      trySnapX(oCx - w.w / 2, oCx, "center", spanY1, spanY2);
+
+      trySnapY(o.y, o.y, "", spanX1, spanX2);
+      trySnapY(oB, oB, "", spanX1, spanX2);
+      trySnapY(oB - w.h, oB, "", spanX1, spanX2);
+      trySnapY(o.y - w.h, o.y, "", spanX1, spanX2);
+      trySnapY(oCy - w.h / 2, oCy, "center", spanX1, spanX2);
+    }
+
+    // 4. 智能等距分布吸附（检测同行左右等距 & 同列上下等距）
+    const gaps = [];
+    const curX = Math.max(0, bestX);
+    const curY = Math.max(0, bestY);
+    const hPeers = siblings.filter((o) => Math.min(curY + w.h, o.y + o.h) - Math.max(curY, o.y) > 8).sort((a, b) => a.x - b.x);
+    if (hPeers.length >= 2) {
+      const leftPeer = [...hPeers].reverse().find((o) => o.x + o.w <= curX + threshold);
+      const rightPeer = hPeers.find((o) => o.x >= curX + w.w - threshold);
+      if (leftPeer && rightPeer) {
+        const midX = (leftPeer.x + leftPeer.w + rightPeer.x - w.w) / 2;
+        if (Math.abs(nx - midX) <= threshold && Math.abs(nx - midX) < minDx) {
+          bestX = Math.round(midX);
+          vLine = null;
+          const d1 = bestX - (leftPeer.x + leftPeer.w);
+          const d2 = rightPeer.x - (bestX + w.w);
+          if (d1 >= 2 && d2 >= 2) {
+            const gy = curY + w.h / 2;
+            gaps.push({ dir: "h", x1: leftPeer.x + leftPeer.w, x2: bestX, y: gy, dist: d1 });
+            gaps.push({ dir: "h", x1: bestX + w.w, x2: rightPeer.x, y: gy, dist: d2 });
+          }
+        }
+      }
+    }
+    const vPeers = siblings.filter((o) => Math.min(curX + w.w, o.x + o.w) - Math.max(curX, o.x) > 8).sort((a, b) => a.y - b.y);
+    if (vPeers.length >= 2) {
+      const topPeer = [...vPeers].reverse().find((o) => o.y + o.h <= curY + threshold);
+      const botPeer = vPeers.find((o) => o.y >= curY + w.h - threshold);
+      if (topPeer && botPeer) {
+        const midY = (topPeer.y + topPeer.h + botPeer.y - w.h) / 2;
+        if (Math.abs(ny - midY) <= threshold && Math.abs(ny - midY) < minDy) {
+          bestY = Math.round(midY);
+          hLine = null;
+          const d1 = bestY - (topPeer.y + topPeer.h);
+          const d2 = botPeer.y - (bestY + w.h);
+          if (d1 >= 2 && d2 >= 2) {
+            const gx = curX + w.w / 2;
+            gaps.push({ dir: "v", x: gx, y1: topPeer.y + topPeer.h, y2: bestY, dist: d1 });
+            gaps.push({ dir: "v", x: gx, y1: bestY + w.h, y2: botPeer.y, dist: d2 });
+          }
+        }
+      }
+    }
+
+    const outX = Math.max(0, Math.round(bestX));
+    const outY = Math.max(0, Math.round(bestY));
+    this._clearSnapLines();
+    this._renderSnapOverlay(hostEl, {
+      vLines: vLine ? [vLine] : [],
+      hLines: hLine ? [hLine] : [],
+      gaps,
+      hudText: `X:${outX} Y:${outY}`,
+      hudX: outX,
+      hudY: outY - 24,
+    });
+    return { x: outX, y: outY };
+  }
+
+  /** 八方向缩放智能磁吸（边缘对齐 + 画布中轴 + 同宽/同高磁吸 + 实时尺寸 HUD） */
+  _applySmartResizeSnap(w, rect, dir, opts = {}) {
+    const { hostEl, cw, ch } = this._getSnapHostMetrics(w);
+    const disableSnap = Boolean(opts.altKey) || !this.snapEnabled;
+    const step = Math.max(1, this.gridStep || 4);
+    let { x, y, w: rw, h: rh } = rect;
+    const minW = 80;
+    const minH = 30;
+    if (disableSnap) {
+      rw = Math.max(minW, Math.round(rw));
+      rh = Math.max(minH, Math.round(rh));
+      x = Math.max(0, Math.round(x));
+      y = Math.max(0, Math.round(y));
+      this._clearSnapLines();
+      this._renderSnapOverlay(hostEl, { hudText: `${rw} × ${rh}${opts.altKey ? " (自由)" : ""}`, hudX: x, hudY: y - 24 });
+      return { x, y, w: rw, h: rh };
+    }
+
+    const threshold = Math.max(5, Math.round(7 / Math.max(0.5, this.zoom || 1)));
+    const siblings = this._getSnapSiblings(w);
+    const vLines = [];
+    const hLines = [];
+    let sizeHint = "";
+
+    const snapEdgeX = (val) => {
+      let best = Math.round(val / step) * step;
+      let bestD = threshold + 1;
+      let hit = null;
+      const candidates = [0, 12, cw / 2, cw - 12, cw];
+      siblings.forEach((o) => candidates.push(o.x, o.x + o.w, o.x + o.w / 2));
+      for (const c of candidates) {
+        const d = Math.abs(val - c);
+        if (d <= threshold && d < bestD) { bestD = d; best = Math.round(c); hit = c; }
+      }
+      if (hit !== null) vLines.push({ pos: hit, kind: hit === cw / 2 ? "center" : "" });
+      return best;
+    };
+    const snapEdgeY = (val) => {
+      let best = Math.round(val / step) * step;
+      let bestD = threshold + 1;
+      let hit = null;
+      const candidates = [0, 12, ch / 2, ch - 12, ch];
+      siblings.forEach((o) => candidates.push(o.y, o.y + o.h, o.y + o.h / 2));
+      for (const c of candidates) {
+        const d = Math.abs(val - c);
+        if (d <= threshold && d < bestD) { bestD = d; best = Math.round(c); hit = c; }
+      }
+      if (hit !== null) hLines.push({ pos: hit, kind: hit === ch / 2 ? "center" : "" });
+      return best;
+    };
+
+    if (dir.includes("e")) {
+      const right = snapEdgeX(x + rw);
+      rw = Math.max(minW, right - x);
+      const sameW = siblings.find((o) => Math.abs(rw - o.w) <= threshold);
+      if (sameW && !vLines.length) { rw = sameW.w; sizeHint = ` · 同宽`; }
+    }
+    if (dir.includes("w")) {
+      const rightOrig = x + rw;
+      const newX = Math.min(rightOrig - minW, Math.max(0, snapEdgeX(x)));
+      rw = rightOrig - newX;
+      x = newX;
+    }
+    if (dir.includes("s")) {
+      const bot = snapEdgeY(y + rh);
+      rh = Math.max(minH, bot - y);
+      const sameH = siblings.find((o) => Math.abs(rh - o.h) <= threshold);
+      if (sameH && !hLines.length) { rh = sameH.h; sizeHint += ` · 同高`; }
+    }
+    if (dir.includes("n")) {
+      const botOrig = y + rh;
+      const newY = Math.min(botOrig - minH, Math.max(0, snapEdgeY(y)));
+      rh = botOrig - newY;
+      y = newY;
     }
 
     this._clearSnapLines();
-    const canvas = document.getElementById("biCanvas");
-    if (snapV !== null) {
-      const l = document.createElement("div");
-      l.className = "bi-snap-line v";
-      l.style.left = `${snapV}px`;
-      canvas.appendChild(l);
-    }
-    if (snapH !== null) {
-      const l = document.createElement("div");
-      l.className = "bi-snap-line h";
-      l.style.top = `${snapH}px`;
-      canvas.appendChild(l);
-    }
-    return { x: Math.max(0, bestX), y: Math.max(0, bestY) };
+    this._renderSnapOverlay(hostEl, {
+      vLines,
+      hLines,
+      hudText: `${Math.round(rw)} × ${Math.round(rh)}${sizeHint}`,
+      hudX: x,
+      hudY: y - 24,
+    });
+    return { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)), w: Math.max(minW, Math.round(rw)), h: Math.max(minH, Math.round(rh)) };
   }
 
   renderCanvas() {
@@ -1762,6 +2070,59 @@ export class ScreenDesigner {
     if (isScifi) canvas.dataset.palette = cvCfg.palette || "power";
     else delete canvas.dataset.palette;
     canvas.innerHTML = "";
+    if (this._testRuntime) {
+      this._testRuntime.dispose();
+      this._testRuntime = null;
+    }
+    if (this.interactiveTestMode) {
+      const testRt = new ScreenRuntime({
+        config: this.dashboard.config || {},
+        widgets: this.widgets || [],
+        datasetsMap: this.datasetsMap || {},
+        canvasEl: canvas,
+        dashboardId: this.dashboard?.id || null,
+        draftConfig: this.dashboard?.config || null,
+        interactive: true,
+        confirmDanger: this.ctx?.confirmDanger,
+        onSwitchScreenPage: (idx) => {
+          if (idx >= 0 && idx < this.pages.length) {
+            this.activePageIdx = idx;
+            this.renderCanvas();
+            this.renderPagesBar();
+          }
+        },
+      });
+      this._testRuntime = testRt;
+      renderScreenWithContainers(
+        canvas,
+        this.widgets || [],
+        (w) => {
+          const el = document.createElement("div");
+          el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""} ${String(w.type || "").startsWith("ctrl_") ? "is-qctrl" : ""}`.trim();
+          el.dataset.wid = w.id;
+          el.style.left = `${w.x}px`;
+          el.style.top = `${w.y}px`;
+          el.style.width = `${w.w}px`;
+          el.style.height = `${w.h}px`;
+          el.style.zIndex = String(w.zIndex || 1);
+          const body = document.createElement("div");
+          body.className = "bi-widget-body";
+          el.appendChild(body);
+          if (!CONTAINER_WIDGET_TYPES.has(w.type)) {
+            requestAnimationFrame(() =>
+              renderBiWidget(body, w, this.datasetsMap || {}, {
+                interactive: true,
+                runtime: testRt,
+                onSignal: (srcW, sig, payload) => testRt.emit(srcW.id, sig, payload),
+              })
+            );
+          }
+          return el;
+        },
+        { runtime: testRt, designMode: false }
+      );
+      return;
+    }
     this._renderUserGuides(canvas);
     const wmTxt = (this.dashboard.config.canvas || {}).watermarkText || "";
     if (wmTxt) {
@@ -2272,7 +2633,7 @@ export class ScreenDesigner {
         }
         const rawX = ox + (ev.clientX - sx) / this.zoom;
         const rawY = oy + (ev.clientY - sy) / this.zoom;
-        const snapped = this._applySmartSnap(w, rawX, rawY);
+        const snapped = this._applySmartSnap(w, rawX, rawY, { altKey: ev.altKey });
         const dx = snapped.x - ox;
         const dy = snapped.y - oy;
         w.x = snapped.x;
@@ -2335,28 +2696,26 @@ export class ScreenDesigner {
       this.snapshot();
       const sx = e.clientX, sy = e.clientY;
       const ox = w.x, oy = w.y, ow = w.w, oh = w.h;
-      const snap = (v) => Math.round(v / 10) * 10;
       const onMove = (ev) => {
         const dx = (ev.clientX - sx) / this.zoom;
         const dy = (ev.clientY - sy) / this.zoom;
-        if (dir.includes("e")) w.w = Math.max(120, snap(ow + dx));
-        if (dir.includes("s")) w.h = Math.max(38, snap(oh + dy));
-        if (dir.includes("w")) {
-          const nw = Math.max(120, snap(ow - dx));
-          w.x = Math.max(0, ox + (ow - nw));
-          w.w = nw;
-        }
-        if (dir.includes("n")) {
-          const nh = Math.max(38, snap(oh - dy));
-          w.y = Math.max(0, oy + (oh - nh));
-          w.h = nh;
-        }
+        const rawRect = { x: ox, y: oy, w: ow, h: oh };
+        if (dir.includes("e")) rawRect.w = ow + dx;
+        if (dir.includes("s")) rawRect.h = oh + dy;
+        if (dir.includes("w")) { rawRect.x = ox + dx; rawRect.w = ow - dx; }
+        if (dir.includes("n")) { rawRect.y = oy + dy; rawRect.h = oh - dy; }
+        const res = this._applySmartResizeSnap(w, rawRect, dir, { altKey: ev.altKey });
+        w.x = res.x;
+        w.y = res.y;
+        w.w = res.w;
+        w.h = res.h;
         el.style.left = `${w.x}px`;
         el.style.top = `${w.y}px`;
         el.style.width = `${w.w}px`;
         el.style.height = `${w.h}px`;
       };
       const onUp = () => {
+        this._clearSnapLines();
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
         this.renderCanvas();
@@ -2846,6 +3205,221 @@ export class ScreenDesigner {
     bindVal("biWUnit", (v) => { st.unit = v; this.renderCanvas(); });
     bindVal("biWMax", (v) => { st.max = Number(v) || 100; this.renderCanvas(); });
     bindVal("biWCols", (v) => { dc.columns = v.split(",").map((s) => s.trim()).filter(Boolean); this.renderCanvas(); });
+    this._appendSignalSlotInspector(box, w);
+  }
+
+  /** v18.0 在右侧属性栏追加：容器归属 + QLabel/交互控件属性 + Signal-Slot 联动规则区 */
+  _appendSignalSlotInspector(box, w) {
+    if (!box || !w || !this.dashboard?.config) return;
+    const st = (w.style = w.style || {});
+    const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id);
+    const parentObj = containers.find((x) => x.id === w.parentId) || null;
+    const pTabs = Array.isArray(parentObj?.style?.tabs) && parentObj.style.tabs.length ? parentObj.style.tabs : [{ key: "default", label: "默认区域" }];
+    const allIx = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
+    const myIx = allIx.filter((r) => r.sourceId === w.id);
+
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);";
+    wrap.innerHTML = `
+      ${containers.length ? `
+        <div class="prop-group-title">❏ 容器归属 (Qt Container)</div>
+        <div class="prop-row"><label>所属容器</label>
+          <select class="ctrl-select" id="biWParentId">
+            <option value="">主画布 (顶级)</option>
+            ${containers.map((c) => `<option value="${c.id}" ${w.parentId === c.id ? "selected" : ""}>${c.title || c.id}</option>`).join("")}
+          </select>
+        </div>
+        ${parentObj ? `<div class="prop-row"><label>所属页签</label>
+          <select class="ctrl-select" id="biWParentTab">
+            ${pTabs.map((tb) => `<option value="${tb.key}" ${(w.parentTab || pTabs[0].key) === tb.key ? "selected" : ""}>${tb.label || tb.key}</option>`).join("")}
+          </select>
+        </div>` : ""}
+      ` : ""}
+      ${w.type === "ctrl_label" ? `
+        <div class="prop-group-title">QLabel 实时值源</div>
+        <div class="prop-row"><label>值源模式</label>
+          <select class="ctrl-select" id="biWLblMode">
+            <option value="signal" ${(st.valueMode || "signal") === "signal" ? "selected" : ""}>信号传值 (Signal)</option>
+            <option value="db" ${st.valueMode === "db" ? "selected" : ""}>数据库实时值 (DB)</option>
+            <option value="expr" ${st.valueMode === "expr" ? "selected" : ""}>多变量表达式 (Expr)</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>默认/模板</label><input class="ctrl-input mono" id="biWLblTpl" value="${String(st.valueMode === "expr" ? (st.template || "") : (st.defaultText || "")).replace(/"/g, "&quot;")}" placeholder="{{vars.region}} | {{w_slider.value}}" /></div>
+      ` : ""}
+      <div class="prop-group-title" style="display:flex;justify-content:space-between;align-items:center;">
+        <span>⚡ 信号与联动 (${myIx.length})</span>
+        <button type="button" class="btn btn-xs btn-primary" id="btnBiAddIx">+ 添加联动</button>
+      </div>
+      <div id="biWidgetIxList" style="display:flex;flex-direction:column;gap:4px;">
+        ${myIx.length
+          ? myIx.map((ix) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding:4px 6px;border:1px solid var(--border-subtle);border-radius:4px;font-size:11px;">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${ix.signal} → ${ix.slot}">${ix.signal} → <b>${ix.slot}</b></span>
+              <button type="button" class="btn btn-xs btn-ghost" data-del-ix="${ix.id}" style="color:var(--danger);">✕</button>
+            </div>`).join("")
+          : '<div style="font-size:11px;color:var(--text-tertiary);">暂无联动规则</div>'}
+      </div>
+    `;
+    box.appendChild(wrap);
+
+    wrap.querySelector("#biWParentId")?.addEventListener("change", (e) => {
+      this.snapshot("调整组件容器归属");
+      const pid = e.target.value;
+      if (pid) {
+        const pObj = containers.find((c) => c.id === pid);
+        w.parentId = pid;
+        w.parentTab = pObj?.style?.activeTab || pObj?.style?.tabs?.[0]?.key || "default";
+        w.x = 12;
+        w.y = 12;
+      } else {
+        delete w.parentId;
+        delete w.parentTab;
+      }
+      this.renderAll();
+    });
+    wrap.querySelector("#biWParentTab")?.addEventListener("change", (e) => {
+      this.snapshot();
+      w.parentTab = e.target.value;
+      this.renderAll();
+    });
+    wrap.querySelector("#biWLblMode")?.addEventListener("change", (e) => {
+      st.valueMode = e.target.value;
+      this.renderCanvas();
+      this.renderInspector();
+    });
+    wrap.querySelector("#biWLblTpl")?.addEventListener("change", (e) => {
+      if (st.valueMode === "expr") st.template = e.target.value;
+      else st.defaultText = e.target.value;
+      this.renderCanvas();
+    });
+    wrap.querySelectorAll("[data-del-ix]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.snapshot("删除联动规则");
+        this.dashboard.config.interactions = allIx.filter((r) => r.id !== btn.dataset.delIx);
+        this.renderInspector();
+      });
+    });
+    wrap.querySelector("#btnBiAddIx")?.addEventListener("click", () => this.openAddInteractionModal(w));
+  }
+
+  /** 打开全选择题信号-槽规则配置弹窗 */
+  async openAddInteractionModal(srcWidget) {
+    if (!this.ctx.openModal || !this.dashboard?.config) return;
+    let cmds = [];
+    try { cmds = (await api.listActionCommands(true))?.items || []; } catch { cmds = []; }
+    const sigs = WIDGET_SIGNALS[srcWidget.type] || WIDGET_SIGNALS._chart;
+    const targetOpts = `<option value="">— 无/自动 —</option>` + this.widgets.map((x) => `<option value="${x.id}">${x.title || x.id} (${x.type})</option>`).join("");
+    const cmdOpts = cmds.map((c) => `<option value="${c.code}">${c.name} (${c.code})</option>`).join("");
+
+    const body = `
+      <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+        <label>源信号 Signal</label>
+        <select class="ctrl-select" id="ixSig">${sigs.map((s) => `<option value="${s.id}">${s.label}</option>`).join("")}</select>
+        <label>响应槽 Slot</label>
+        <select class="ctrl-select" id="ixSlot">${SLOT_ACTIONS.map((a) => `<option value="${a.id}">${a.label}</option>`).join("")}</select>
+        <label>目标组件</label>
+        <select class="ctrl-select" id="ixTarget">${targetOpts}</select>
+        <label>变量/值模板</label>
+        <input class="ctrl-input mono" id="ixVal" value="{{event.value}}" placeholder="{{event.value}} / {{vars.region}}" />
+        <label>变量名(set_var)</label>
+        <input class="ctrl-input mono" id="ixVarName" placeholder="如 region / threshold" />
+        <label>受控指令</label>
+        <select class="ctrl-select" id="ixCmdCode"><option value="">— 仅 exec_command 需选 —</option>${cmdOpts}</select>
+        <label>执行模式</label>
+        <select class="ctrl-select" id="ixCmdMode"><option value="sync">阻塞执行 (sync)</option><option value="async">非阻塞后台 (async)</option></select>
+        <label>高危确认文案</label>
+        <input class="ctrl-input" id="ixConfirm" placeholder="可选：留空直接执行，填写则弹窗二次确认" />
+      </div>
+    `;
+    this.ctx.openModal(
+      `⚡ 添加信号-槽联动 · ${srcWidget.title || srcWidget.id}`,
+      body,
+      `<button class="btn" id="ixCancel">取消</button><button class="btn btn-primary" id="ixSave">保存联动</button>`,
+      { wide: true }
+    );
+    document.getElementById("ixCancel")?.addEventListener("click", this.ctx.closeModal);
+    document.getElementById("ixSave")?.addEventListener("click", () => {
+      const slot = document.getElementById("ixSlot")?.value || "set_widget_value";
+      const val = document.getElementById("ixVal")?.value ?? "{{event.value}}";
+      const params = {};
+      if (slot === "set_var") { params.varName = document.getElementById("ixVarName")?.value.trim() || "val"; params.value = val; }
+      else if (slot === "set_widget_value") { params.value = val; }
+      else if (slot === "switch_tab") { params.tabKey = val; }
+      else if (slot === "exec_command") { params.command_code = document.getElementById("ixCmdCode")?.value || ""; params.mode = document.getElementById("ixCmdMode")?.value || "sync"; params.cmdParams = { value: val }; }
+      else if (slot === "send_web_message") { params.channel = "broadcast"; params.title = srcWidget.title || "大屏消息"; params.content = val; }
+      this.snapshot("新增信号-槽联动");
+      this.dashboard.config.interactions = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
+      this.dashboard.config.interactions.push({
+        id: `ix_${Date.now().toString(36).slice(-5)}`,
+        sourceId: srcWidget.id,
+        signal: document.getElementById("ixSig")?.value || "onChange",
+        slot,
+        targetId: document.getElementById("ixTarget")?.value || "",
+        confirmText: document.getElementById("ixConfirm")?.value.trim() || "",
+        params,
+      });
+      this.ctx.closeModal();
+      this.renderInspector();
+      showToast("已新增信号-槽联动规则", "ok");
+    });
+  }
+
+  /** 大屏信号-槽联动总览与页面状态变量池弹窗 */
+  openInteractionsOverviewModal() {
+    if (!this.ctx.openModal || !this.dashboard?.config) return;
+    const ixList = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
+    const varsObj = this.dashboard.config.vars || {};
+    const nameOf = (id) => {
+      const w = this.widgets.find((x) => x.id === id);
+      return w ? `${w.title || w.type} (${id})` : (id || "—");
+    };
+    const body = `
+      <div style="margin-bottom:8px;">
+        <div style="font-size:12px;font-weight:600;margin-bottom:4px;">页面状态变量池 (vars JSON)</div>
+        <textarea class="ctrl-textarea mono" id="biVarsJson" rows="3" style="font-size:11.5px;">${JSON.stringify(varsObj, null, 2)}</textarea>
+      </div>
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;">信号-槽连接表 (${ixList.length} 条)</div>
+      <div class="table-wrap" style="max-height:240px;border:1px solid var(--border-subtle);">
+        <table class="data-table">
+          <thead><tr><th>源组件</th><th>Signal</th><th>Slot 动作</th><th>目标</th><th style="width:52px;">操作</th></tr></thead>
+          <tbody>
+            ${ixList.length
+              ? ixList.map((ix) => `<tr>
+                  <td>${nameOf(ix.sourceId)}</td>
+                  <td class="mono">${ix.signal}</td>
+                  <td class="mono">${ix.slot}</td>
+                  <td>${nameOf(ix.targetId)}</td>
+                  <td><button type="button" class="btn btn-xs btn-ghost" data-ov-del="${ix.id}" style="color:var(--danger);">删</button></td>
+                </tr>`).join("")
+              : '<tr><td colspan="5" class="empty-cell">暂无联动规则（选中任意组件在右侧点「+ 添加联动」）</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+    this.ctx.openModal(
+      "⚡ 信号-槽联动总览与状态变量 (Signal-Slot)",
+      body,
+      `<button class="btn" id="ixOvClose">关闭</button><button class="btn btn-primary" id="ixOvSaveVars">保存变量</button>`,
+      { wide: true }
+    );
+    document.getElementById("ixOvClose")?.addEventListener("click", this.ctx.closeModal);
+    document.getElementById("ixOvSaveVars")?.addEventListener("click", () => {
+      try {
+        const parsed = JSON.parse(document.getElementById("biVarsJson")?.value || "{}");
+        this.snapshot("更新大屏状态变量池");
+        this.dashboard.config.vars = parsed;
+        showToast("已保存页面状态变量池", "ok");
+        this.ctx.closeModal();
+      } catch (err) {
+        showToast(`JSON 格式错误: ${err.message}`, "danger");
+      }
+    });
+    document.querySelectorAll("[data-ov-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.snapshot("删除联动规则");
+        this.dashboard.config.interactions = ixList.filter((r) => r.id !== btn.dataset.ovDel);
+        this.openInteractionsOverviewModal();
+      });
+    });
   }
 
   exportConfigJson() {

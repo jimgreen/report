@@ -991,12 +991,24 @@
               <div class="btn-drop-wrap" data-global-drop>
                 <button type="button" class="btn btn-xs" data-global-drop-trigger>视图 ▾</button>
                 <div class="btn-drop-menu">
+                  <button type="button" class="btn btn-xs btn-active" id="btnBiSnapToggle" title="开启 / 关闭智能辅助线与磁吸对齐（按住 Alt 可临时自由微调）">磁吸辅助线</button>
+                  <div style="display:flex;align-items:center;gap:4px;padding:2px 6px;font-size:11px;color:var(--text-secondary);">
+                    <span>步长</span>
+                    <select class="ctrl-select" id="biGridStepSelect" style="height:20px;flex:1;font-size:11px;">
+                      <option value="1">1px (自由)</option>
+                      <option value="4" selected>4px</option>
+                      <option value="8">8px</option>
+                      <option value="10">10px</option>
+                    </select>
+                  </div>
                   <button type="button" class="btn btn-xs btn-active" id="btnBiRulerToggle" title="显示 / 隐藏画布标尺与参考线">标尺参考线</button>
                   <button type="button" class="btn btn-xs btn-active" id="btnBiMinimapToggle" title="显示 / 隐藏右下角缩略图导航小地图">导航小地图</button>
                   <button type="button" class="btn btn-xs" id="btnBiMockData" title="模拟数据预览（空数据源自动注入样例）">模拟数据预览</button>
                   <button type="button" class="btn btn-xs" id="btnBiCarouselToggle" title="多页自动轮播演示">多页轮播</button>
                 </div>
               </div>
+              <button type="button" class="btn btn-xs" id="btnBiInteractions" title="信号-槽联动总览与页面状态变量池 (Signal-Slot)">⚡ 联动</button>
+              <button type="button" class="btn btn-xs" id="btnBiInteractiveTest" title="在设计器画布内直接试跑交互控件与信号-槽联动">▶ 交互试跑</button>
               <span class="tool-sep"></span>
               <button class="btn btn-xs" id="btnBiDup" data-i18n="bi.dup">复刻</button>
               <button class="btn btn-xs" id="btnBiRefreshData" data-i18n="act.refresh">刷新</button>

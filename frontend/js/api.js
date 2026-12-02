@@ -543,6 +543,25 @@ export const api = {
     request("/api/reports/eval-python-formula", { method: "POST", body: JSON.stringify(payload) }),
   aiGenPyFormula: (payload) =>
     request("/api/ai/gen-py-formula", { method: "POST", body: JSON.stringify(payload) }),
+  // v18.0 Qt Signal-Slot 受控动作引擎 API
+  listActionCommands: (onlyEnabled = false) =>
+    request(`/api/actions/commands${onlyEnabled ? "?only_enabled=true" : ""}`),
+  createActionCommand: (data) =>
+    request("/api/actions/commands", { method: "POST", body: JSON.stringify(data) }),
+  updateActionCommand: (id, data) =>
+    request(`/api/actions/commands/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteActionCommand: (id) =>
+    request(`/api/actions/commands/${id}`, { method: "DELETE" }),
+  execActionCommand: (data) =>
+    request("/api/actions/exec-command", { method: "POST", body: JSON.stringify(data) }),
+  listActionJobs: (limit = 40) =>
+    request(`/api/actions/jobs?limit=${limit}`),
+  getActionJob: (jobUid) =>
+    request(`/api/actions/jobs/${encodeURIComponent(jobUid)}`),
+  execDbMutate: (data) =>
+    request("/api/actions/db-mutate", { method: "POST", body: JSON.stringify(data) }),
+  sendWebMessage: (data) =>
+    request("/api/actions/web-message", { method: "POST", body: JSON.stringify(data) }),
   listShares: () => request("/api/shares"),
   revokeShare: (token) => request(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" }),
   async exportPackage(payload = {}, fallbackName = "report_bundle.rpkg.zip") {

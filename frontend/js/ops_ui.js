@@ -24,11 +24,13 @@ export class OpsUI {
     this.auditLogs = [];
     this.recycleItems = [];
     this.shares = [];
+    this.actionCommands = [];
+    this.actionJobs = [];
   }
 
   async refresh() {
     try {
-      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares] = await Promise.all([
+      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares, actCmds, actJobs] = await Promise.all([
         api.listJobs(),
         api.listJobRuns(),
         api.diagnostics(),
@@ -38,6 +40,8 @@ export class OpsUI {
         api.listAuditLogs(80, this.auditKeyword).catch(() => []),
         api.listRecycleBin().catch(() => []),
         api.listShares().catch(() => []),
+        api.listActionCommands().catch(() => ({ items: [] })),
+        api.listActionJobs(40).catch(() => ({ items: [] })),
       ]);
       this.jobs = jobs;
       this.runs = runs;
@@ -48,6 +52,8 @@ export class OpsUI {
       this.auditLogs = auditLogs || [];
       this.recycleItems = recycleItems || [];
       this.shares = shares || [];
+      this.actionCommands = actCmds?.items || [];
+      this.actionJobs = actJobs?.items || [];
       this.render();
     } catch (err) {
       showToast(err.message, "danger");
@@ -241,7 +247,7 @@ export class OpsUI {
       `;
     } else if (this.activeTab === "enterprise") {
       bodyHtml = `<div id="opsEnterprisePane" style="margin-top:8px;"></div>`;
-    } else {
+    } else if (this.activeTab === "assets") {
       bodyHtml = `
         <div class="ops-grid">
           <div class="panel" style="min-height:0;">
@@ -288,6 +294,61 @@ export class OpsUI {
           </div>
         </div>
       `;
+    } else if (this.activeTab === "actions") {
+      bodyHtml = `
+        <div class="ops-split-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;min-height:0;flex:1;">
+          <div class="panel" style="min-height:0;">
+            <div class="panel-head">
+              <h2 class="panel-title">⚡ 受控指令注册表 (${this.actionCommands.length})</h2>
+              <button type="button" class="btn btn-xs btn-primary" id="btnOpsNewActionCmd">+ 新增受控指令</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>编码</th><th>名称</th><th>类型</th><th>操作</th></tr></thead>
+                <tbody>
+                  ${this.actionCommands.map((c) => `
+                    <tr>
+                      <td class="mono">${esc(c.code)}</td>
+                      <td style="font-weight:600;">${esc(c.name)}</td>
+                      <td><span class="badge badge-accent">${esc(c.kind)}</span></td>
+                      <td>
+                        <span class="row-actions">
+                          <button type="button" class="btn btn-xs" data-act-run-sync="${esc(c.code)}">同步试跑</button>
+                          <button type="button" class="btn btn-xs" data-act-run-async="${esc(c.code)}">异步</button>
+                          <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-act-del="${c.id}">删</button>
+                        </span>
+                      </td>
+                    </tr>
+                  `).join("") || '<tr><td colspan="4" class="empty-cell">暂无受控指令</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel" style="min-height:0;">
+            <div class="panel-head">
+              <h2 class="panel-title">执行回执与审计日志 (${this.actionJobs.length})</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>任务ID</th><th>指令</th><th>模式</th><th>状态</th><th class="num">耗时</th><th>输出摘要</th></tr></thead>
+                <tbody>
+                  ${this.actionJobs.map((j) => `
+                    <tr>
+                      <td class="mono">${esc(j.job_uid)}</td>
+                      <td class="mono">${esc(j.command_code)}</td>
+                      <td>${esc(j.mode)}</td>
+                      <td><span class="badge ${j.status === "success" ? "badge-ok" : j.status === "running" ? "badge-warn" : "badge-danger"}">${esc(j.status)}</span></td>
+                      <td class="num mono">${j.duration_ms}ms</td>
+                      <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(j.output_value || j.stdout || j.stderr)}">${esc(j.output_value || j.stdout || j.stderr || "—")}</td>
+                    </tr>
+                  `).join("") || '<tr><td colspan="6" class="empty-cell">暂无执行记录</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
     }
 
     root.innerHTML = `
@@ -298,6 +359,7 @@ export class OpsUI {
           <button type="button" class="seg-btn ${this.activeTab === "users" ? "active" : ""}" data-ops-tab="users">用户与诊断</button>
           <button type="button" class="seg-btn ${this.activeTab === "assets" ? "active" : ""}" data-ops-tab="assets">字体与地图 (${this.fonts.length + this.geoMaps.length})</button>
           <button type="button" class="seg-btn ${this.activeTab === "enterprise" ? "active" : ""}" data-ops-tab="enterprise">${t("ops.enterprise")}</button>
+          <button type="button" class="seg-btn ${this.activeTab === "actions" ? "active" : ""}" data-ops-tab="actions">⚡ 指令与动作 (${this.actionCommands.length})</button>
         </div>
         <span class="kpi-sep"></span>
         <div class="kpi-item"><span class="kpi-label">RAM</span><span class="kpi-val mono">${d.memory_mb}</span><span class="kpi-unit">MB</span></div>
@@ -318,6 +380,60 @@ export class OpsUI {
     });
 
     document.getElementById("btnOpsRefresh")?.addEventListener("click", () => this.refresh());
+    document.getElementById("btnOpsNewActionCmd")?.addEventListener("click", () => {
+      this.ctx.openModal(
+        "⚡ 新增受控后台指令",
+        `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>指令编码</label><input class="ctrl-input mono" id="actCmdCode" placeholder="cmd_custom_check" />
+          <label>指令名称</label><input class="ctrl-input" id="actCmdName" placeholder="自定义诊断任务" />
+          <label>执行引擎</label><select class="ctrl-select" id="actCmdKind"><option value="python">Python 沙箱</option><option value="http">HTTP 回调</option><option value="sql">SQL 参数化查询</option></select>
+          <label>指令模板</label><textarea class="ctrl-textarea mono" id="actCmdTpl" rows="4">result = f"收到参数: {param('value', 'ok')}"</textarea>
+        </div>`,
+        `<button class="btn" id="actCmdCancel">取消</button><button class="btn btn-primary" id="actCmdSave">保存指令</button>`,
+        { wide: true }
+      );
+      document.getElementById("actCmdCancel")?.addEventListener("click", this.ctx.closeModal);
+      document.getElementById("actCmdSave")?.addEventListener("click", async () => {
+        try {
+          await api.createActionCommand({
+            code: document.getElementById("actCmdCode")?.value.trim() || "",
+            name: document.getElementById("actCmdName")?.value.trim() || "",
+            kind: document.getElementById("actCmdKind")?.value || "python",
+            template: document.getElementById("actCmdTpl")?.value || "",
+          });
+          this.ctx.closeModal();
+          showToast("受控指令已注册", "ok");
+          await this.refresh();
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+    root.querySelectorAll("[data-act-run-sync]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await api.execActionCommand({ command_code: btn.dataset.actRunSync, mode: "sync", params: { region: "华东", threshold: 80 } });
+          showToast(res.output_value || res.stdout || "执行完成", res.ok ? "ok" : "danger");
+          await this.refresh();
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+    root.querySelectorAll("[data-act-run-async]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const res = await api.execActionCommand({ command_code: btn.dataset.actRunAsync, mode: "async", params: { region: "华东" } });
+          showToast(`已提交非阻塞任务 ${res.job_uid}`, "info");
+          setTimeout(() => this.refresh(), 900);
+        } catch (err) { showToast(err.message, "danger"); }
+      });
+    });
+    root.querySelectorAll("[data-act-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.ctx.confirmDanger("删除受控指令", "删除后关联大屏按钮将无法调用该指令，确认继续？", async () => {
+          await api.deleteActionCommand(Number(btn.dataset.actDel));
+          showToast("已删除受控指令", "ok");
+          await this.refresh();
+        });
+      });
+    });
     document.getElementById("btnNewJob")?.addEventListener("click", () => this.openCreateJobModal());
     document.getElementById("btnOpsTestSmtp")?.addEventListener("click", () => {
       this.ctx.openModal(

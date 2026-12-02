@@ -4139,8 +4139,10 @@ def move_asset_scene(asset_type: str, asset_id: int, payload: SceneMovePayload) 
 from backend.api.security_ai_routes import security_ai_router  # noqa: E402
 from backend.api.enterprise_routes import enterprise_router  # noqa: E402
 from backend.api.fs_routes import fs_router  # noqa: E402
+from backend.api.action_routes import action_router  # noqa: E402
 from backend.db import get_meta_storage_info  # noqa: E402
 
 router.include_router(fs_router)
 router.include_router(security_ai_router)
 router.include_router(enterprise_router)
+router.include_router(action_router)

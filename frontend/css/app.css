@@ -8887,3 +8887,358 @@ td.grid-cell.py-pick-hl {
   font-size: 11px;
   color: var(--text-tertiary);
 }
+
+/* ======================== v18.0 Qt Signal-Slot 交互控件、容器与智能辅助线 ======================== */
+.bi-widget.is-qctrl {
+  overflow: visible;
+}
+.bi-widget.is-ctrl-disabled {
+  opacity: 0.52;
+  pointer-events: none;
+}
+.qctrl-label {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 4px 10px;
+  overflow: hidden;
+}
+.qctrl-label-val {
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+.qctrl-inline {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+}
+.qctrl-lbl {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.qctrl-fill {
+  flex: 1;
+  min-width: 0;
+  height: 26px !important;
+  font-size: 12px;
+}
+.qctrl-btn {
+  width: 100%;
+  height: 100%;
+  justify-content: center;
+  font-weight: 600;
+}
+.btn-warn {
+  background: #F59E0B;
+  border-color: #D97706;
+  color: #FFFFFF;
+}
+.btn-warn:hover {
+  background: #D97706;
+}
+.qctrl-check {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.qctrl-check.is-switch input {
+  display: none;
+}
+.qctrl-sw-track {
+  width: 30px;
+  height: 16px;
+  border-radius: 99px;
+  background: #64748B;
+  position: relative;
+  transition: background 0.16s;
+  flex-shrink: 0;
+}
+.qctrl-sw-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  transition: transform 0.16s;
+}
+.qctrl-check.is-switch input:checked + .qctrl-sw-track {
+  background: #10B981;
+}
+.qctrl-check.is-switch input:checked + .qctrl-sw-track::after {
+  transform: translateX(14px);
+}
+.qctrl-slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.qctrl-slider-val {
+  font-size: 11.5px;
+  font-weight: 600;
+  min-width: 34px;
+  text-align: right;
+  color: var(--accent);
+}
+.qctrl-seg-group {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: color-mix(in srgb, var(--bg-canvas) 82%, transparent);
+  border-radius: 5px;
+}
+.qctrl-seg-btn {
+  flex: 1;
+  height: 100%;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.qctrl-seg-btn.active {
+  background: var(--accent);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+.qctrl-tree-wrap {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px;
+}
+.qctrl-tree-search {
+  height: 24px !important;
+  font-size: 11.5px;
+}
+.qctrl-tree-body {
+  flex: 1;
+  overflow: auto;
+  font-size: 12px;
+}
+.qctrl-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.qctrl-tree-row:hover {
+  background: var(--accent-soft);
+}
+.qctrl-tree-row.active {
+  background: var(--accent);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+.qctrl-tree-dot {
+  font-size: 10px;
+  opacity: 0.7;
+}
+.qctrl-log-wrap {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #0B1220;
+  color: #CBD5E1;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.qctrl-log-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 8px;
+  height: 24px;
+  background: #111C31;
+  font-size: 11px;
+  color: #94A3B8;
+  border-bottom: 1px solid #1E293B;
+}
+.qctrl-log-body {
+  flex: 1;
+  overflow: auto;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.qctrl-log-line.is-ok { color: #34D399; }
+.qctrl-log-line.is-danger { color: #F87171; }
+.qctrl-log-line.is-warn { color: #FBBF24; }
+.qctrl-log-ts { color: #64748B; margin-right: 4px; }
+.data-table td.is-cell-sel {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--accent-soft);
+}
+
+/* Qt 容器样式 (QTabWidget / QGroupBox / QStackedWidget / QDialog) */
+.bi-widget.is-qt-container {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.qct-tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 3px 6px 0;
+  background: color-mix(in srgb, var(--bg-elevated) 86%, transparent);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.qct-tab-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.qct-tab-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.qct-grp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  flex-shrink: 0;
+}
+.qct-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.qct-dialog-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 600;
+  background: rgba(2, 6, 23, 0.56);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.qct-dialog-backdrop[hidden] {
+  display: none !important;
+}
+.qct-dialog-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.qct-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+/* Figma / Qt 级智能辅助线、等距标注与实时 HUD */
+.bi-snap-line.center {
+  border-style: dashed !important;
+  border-color: #06B6D4 !important;
+  background: transparent !important;
+}
+.bi-snap-line.v.center {
+  width: 0 !important;
+  border-left: 1.5px dashed #06B6D4 !important;
+}
+.bi-snap-line.h.center {
+  height: 0 !important;
+  border-top: 1.5px dashed #06B6D4 !important;
+}
+.bi-snap-line.guide {
+  background: #A855F7 !important;
+}
+.bi-snap-gap {
+  position: absolute;
+  z-index: 95;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bi-snap-gap.h {
+  height: 1px;
+  background: #F97316;
+}
+.bi-snap-gap.v {
+  width: 1px;
+  background: #F97316;
+}
+.bi-snap-gap-pill {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #F97316;
+  color: #FFFFFF;
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.bi-snap-hud {
+  position: absolute;
+  z-index: 120;
+  pointer-events: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #0F172A;
+  color: #38BDF8;
+  border: 1px solid #38BDF8;
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}

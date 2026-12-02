@@ -8,6 +8,8 @@ import { api, showToast } from "./api.js";
 import { captureChartImagesFromDom, getChinaRegions, openPrintCalibrationModal } from "./enterprise_ui.js";
 import { shouldUseVirtualTable, mountVirtualTable } from "./virtual_table.js";
 import { evaluateWidgetAlerts, exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
+import { ScreenRuntime, renderScreenWithContainers } from "./screen_runtime.js";
+import { CONTAINER_WIDGET_TYPES } from "./widget_library.js";
 import { t } from "./i18n.js";
 
 export class PreviewUI {
@@ -1625,19 +1627,53 @@ export class PreviewUI {
     };
     this._dashboardLinkHandler = linkHandler;
 
-    (activePage.widgets || [])
-      .filter((w) => w.visible !== false)
-      .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
-      .forEach((w) => {
-        const el = document.createElement("div");
-        const isDeco = w.type === "decoration";
-        el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""} ${isDeco ? "is-deco" : ""}`.trim();
-        el.dataset.wid = w.id;
-        el.style.left = `${w.x}px`;
-        el.style.top = `${w.y}px`;
-        el.style.width = `${w.w}px`;
-        el.style.height = `${w.h}px`;
-        el.style.zIndex = String(w.zIndex || 1);
+    if (this._screenRuntime) {
+      this._screenRuntime.dispose();
+      this._screenRuntime = null;
+    }
+    const screenRuntime = new ScreenRuntime({
+      config: cfg,
+      widgets: activePage.widgets || [],
+      datasetsMap: this.dashboardData,
+      canvasEl: canvas,
+      dashboardId: this.targetId,
+      draftConfig: this.draftConfig,
+      interactive: true,
+      confirmDanger: this.ctx?.confirmDanger,
+      onSwitchScreenPage: async (idx) => {
+        if (idx >= 0 && idx < pages.length) {
+          this.biPageIdx = idx;
+          await this._ensureBiPageLoaded(idx);
+          this.renderDashboardView();
+        }
+      },
+      onNavigate: async ({ targetType, targetId, params }) => {
+        if (targetType === "report" && targetId) await this.openReport(targetId, null, params || {});
+        else if (targetType === "dashboard" && targetId) await this.openDashboard(targetId);
+        else if (targetType === "document" && targetId) await this.openDocument(targetId, null, params || {});
+      },
+    });
+    this._screenRuntime = screenRuntime;
+
+    const noHeadTypes = new Set([
+      "title", "clock", "marquee", "filter", "decoration",
+      "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_checkbox",
+      "ctrl_button", "ctrl_switch", "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer",
+      ...CONTAINER_WIDGET_TYPES,
+    ]);
+
+    const createPreviewWidgetNode = (w) => {
+      const el = document.createElement("div");
+      const isDeco = w.type === "decoration";
+      const isCtrl = String(w.type || "").startsWith("ctrl_");
+      el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""} ${isDeco ? "is-deco" : ""} ${isCtrl ? "is-qctrl" : ""}`.trim();
+      el.dataset.wid = w.id;
+      el.style.left = `${w.x}px`;
+      el.style.top = `${w.y}px`;
+      el.style.width = `${w.w}px`;
+      el.style.height = `${w.h}px`;
+      el.style.zIndex = String(w.zIndex || 1);
+      if (!w.parentId) {
         if (isGrid24) {
           const span24 = Number(w.gridCols || 0) || Math.max(4, Math.min(24, Math.round((w.w / (c.width || 1280)) * 24)));
           el.style.setProperty("--gcol", String(span24));
@@ -1646,44 +1682,60 @@ export class PreviewUI {
           const spanCols = Number(w.colSpan || 0) || Math.max(3, Math.min(12, Math.round((w.w / (c.width || 1280)) * 12)));
           el.style.gridColumn = `span ${spanCols}`;
         }
+      }
 
-        const dsCode = (w.dataConfig || {}).datasetCode || "";
-        const dsRows = (this.dashboardData[dsCode] && this.dashboardData[dsCode].rows) || [];
-        const alertHit = evaluateWidgetAlerts(w, dsRows);
-        if (alertHit) {
-          const isCrit = alertHit.level === "crit" || alertHit.level === "critical";
-          el.classList.add(isCrit ? "bi-alert-crit" : "bi-alert-warn");
-          const pill = document.createElement("span");
-          pill.className = `bi-alert-pill ${isCrit ? "crit" : "warn"}`;
-          pill.textContent = alertHit.value != null ? `${alertHit.label} (${alertHit.value})` : alertHit.label;
-          el.appendChild(pill);
-        }
+      const dsCode = (w.dataConfig || {}).datasetCode || "";
+      const dsRows = (this.dashboardData[dsCode] && this.dashboardData[dsCode].rows) || [];
+      const alertHit = evaluateWidgetAlerts(w, dsRows);
+      if (alertHit) {
+        const isCrit = alertHit.level === "crit" || alertHit.level === "critical";
+        el.classList.add(isCrit ? "bi-alert-crit" : "bi-alert-warn");
+        const pill = document.createElement("span");
+        pill.className = `bi-alert-pill ${isCrit ? "crit" : "warn"}`;
+        pill.textContent = alertHit.value != null ? `${alertHit.label} (${alertHit.value})` : alertHit.label;
+        el.appendChild(pill);
+      }
 
-        const body = document.createElement("div");
-        body.className = "bi-widget-body";
+      const body = document.createElement("div");
+      body.className = "bi-widget-body";
 
-        if (!["title", "clock", "marquee", "filter", "decoration"].includes(w.type)) {
-          const head = document.createElement("div");
-          head.className = "bi-widget-head";
-          head.style.cursor = "default";
-          head.innerHTML = `<span class="bi-widget-title" style="overflow:hidden;text-overflow:ellipsis;">${w.title || ""}</span>
-            <span class="widget-head-acts no-print">
-              ${(w.dataConfig || {}).drillReportCode ? `<button class="widget-mini-btn" data-act="drill" title="钻取明细表单">↗</button>` : ""}
-              <button class="widget-mini-btn" data-act="data" title="View Data">⊞</button>
-              <button class="widget-mini-btn" data-act="png" title="Export PNG">⤓</button>
-            </span>`;
-          head.querySelector('[data-act="drill"]')?.addEventListener("click", () => linkHandler(w, ""));
-          head.querySelector('[data-act="png"]').addEventListener("click", () => {
-            if (!exportWidgetCanvasPng(body, `${w.title || w.id}.png`)) showToast("当前控件无 Canvas 图表", "warn");
-          });
-          head.querySelector('[data-act="data"]').addEventListener("click", () => this._showWidgetDataModal(w));
-          el.appendChild(head);
-        }
+      if (!noHeadTypes.has(w.type)) {
+        const head = document.createElement("div");
+        head.className = "bi-widget-head";
+        head.style.cursor = "default";
+        head.innerHTML = `<span class="bi-widget-title" style="overflow:hidden;text-overflow:ellipsis;">${w.title || ""}</span>
+          ${!isCtrl ? `<span class="widget-head-acts no-print">
+            ${(w.dataConfig || {}).drillReportCode ? `<button class="widget-mini-btn" data-act="drill" title="钻取明细表单">↗</button>` : ""}
+            <button class="widget-mini-btn" data-act="data" title="View Data">⊞</button>
+            <button class="widget-mini-btn" data-act="png" title="Export PNG">⤓</button>
+          </span>` : ""}`;
+        head.querySelector('[data-act="drill"]')?.addEventListener("click", () => linkHandler(w, ""));
+        head.querySelector('[data-act="png"]')?.addEventListener("click", () => {
+          if (!exportWidgetCanvasPng(body, `${w.title || w.id}.png`)) showToast("当前控件无 Canvas 图表", "warn");
+        });
+        head.querySelector('[data-act="data"]')?.addEventListener("click", () => this._showWidgetDataModal(w));
+        el.appendChild(head);
+      }
 
-        el.appendChild(body);
-        canvas.appendChild(el);
-        requestAnimationFrame(() => renderBiWidget(body, w, this.dashboardData, { linkParams: this.linkParams, onLinkClick: linkHandler }));
-      });
+      el.appendChild(body);
+      if (!CONTAINER_WIDGET_TYPES.has(w.type)) {
+        requestAnimationFrame(() =>
+          renderBiWidget(body, w, this.dashboardData, {
+            linkParams: this.linkParams,
+            onLinkClick: linkHandler,
+            interactive: true,
+            runtime: screenRuntime,
+            onSignal: (srcW, sig, payload) => screenRuntime.emit(srcW.id, sig, payload),
+          })
+        );
+      }
+      return el;
+    };
+
+    renderScreenWithContainers(canvas, activePage.widgets || [], createPreviewWidgetNode, {
+      runtime: screenRuntime,
+      designMode: false,
+    });
   }
 
   _showWidgetDataModal(w) {

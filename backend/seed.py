@@ -984,3 +984,146 @@ def seed_initial_data() -> None:
         # 10. 幂等预置 7 大多行业示范库（交通/通信/体育/娱乐/医院/建筑/教育）与 63 套 ECharts 炫酷三端模板
         from backend.seed_industries import seed_seven_industry_examples
         seed_seven_industry_examples(conn, ts)
+
+        # 11. 幂等预置 v18.0 受控指令模板与 Qt Signal-Slot 交互式调控演示大屏
+        _seed_signal_slot_demo(conn, ts)
+
+
+def _seed_signal_slot_demo(conn: Any, ts: str) -> None:
+    """幂等写入 v18.0 受控后台指令模板与「⚡ Qt Signal-Slot 交互式调控台（演示）」大屏。"""
+    cmds_seed = [
+        (
+            "cmd_device_check",
+            "区域设备巡检诊断 (同步)",
+            "python",
+            'reg = str(param("region", "全网"))\nth = num(param("threshold", 80), 80)\nnode = str(param("node", "主控单元"))\nstatus = "正常受控" if th >= 60 else "高敏感预警"\nresult = f"[{reg}/{node}] 巡检完成 · 阈值={th}% · 结论={status}"',
+            json.dumps([{"name": "region", "label": "区域"}, {"name": "node", "label": "节点"}, {"name": "threshold", "label": "阈值"}], ensure_ascii=False),
+            10, 1, "根据传入区域/节点/阈值在安全沙箱执行同步诊断并返回结论",
+        ),
+        (
+            "cmd_async_dispatch",
+            "异步调度任务下发 (非阻塞)",
+            "python",
+            '#@sleep_ms:600\nreg = str(param("region", "华东"))\nnote = str(param("note", "常规调度"))\nresult = f"异步任务已完成 · 目标区域={reg} · 指令备注={note}"',
+            json.dumps([{"name": "region", "label": "区域"}, {"name": "note", "label": "备注"}], ensure_ascii=False),
+            15, 1, "模拟 600ms 后台异步作业并在完成后推送站内回执与日志",
+        ),
+        (
+            "cmd_calc_load",
+            "滑块负荷预测计算",
+            "python",
+            'base = num(param("base_val", 1200), 1200)\nfactor = num(param("factor", 80), 80)\npred = round(base * (factor / 100.0), 1)\nlvl = "重载预警" if factor >= 85 else "运行平稳"\nresult = f"预测负荷 {pred} MW ({lvl})"',
+            json.dumps([{"name": "base_val", "label": "基准值"}, {"name": "factor", "label": "系数%"}], ensure_ascii=False),
+            10, 1, "联动数值滑块实时计算预测负荷与运行等级",
+        ),
+    ]
+    for c_code, c_name, c_kind, c_tpl, c_schema, c_to, c_async, c_desc in cmds_seed:
+        if not conn.execute("SELECT id FROM action_commands WHERE code = ?", (c_code,)).fetchone():
+            conn.execute(
+                """
+                INSERT INTO action_commands (code, name, kind, template, params_schema_json, timeout_sec, allow_async, description, enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (c_code, c_name, c_kind, c_tpl, c_schema, c_to, c_async, c_desc, ts, ts),
+            )
+
+    demo_code = "bi_signal_slot_demo"
+    if not conn.execute("SELECT id FROM dashboards WHERE code = ?", (demo_code,)).fetchone():
+        demo_cfg = {
+            "canvas": {"width": 1280, "height": 740, "bgColor": "#071122", "theme": "scifi", "palette": "power", "layoutMode": "fixed"},
+            "vars": {
+                "region": "华东",
+                "selected_node": "华东 / 主控中心",
+                "threshold": 75,
+                "auto_mode": True,
+                "biz_date": "2026-12-02",
+                "biz_time": "09:30:00",
+                "remark": "常规巡检调度",
+                "cell_detail": "双击右侧明细表单元格查看详情",
+            },
+            "pages": [
+                {
+                    "name": "主控台",
+                    "widgets": [
+                        {"id": "w_title", "type": "title", "title": "主标题", "x": 16, "y": 10, "w": 1248, "h": 44, "zIndex": 2, "style": {"text": "⚡ Qt Signal-Slot 交互式调控台（信号-槽全链路演示）", "subtitle": "多级树 · 下拉/日期/时刻 · 滑块/开关 · QLabel实时值 · QTabWidget/QGroupBox/QStackedWidget/QDialog · 阻塞/非阻塞指令", "align": "center", "frame": "tech"}},
+                        # 顶部 3 个 QLabel 实时值展示（数据库值 / 信号传值 / 模板表达式）
+                        {"id": "w_lbl_db", "type": "ctrl_label", "title": "数据库实时营收 (QLabel·DB)", "x": 16, "y": 64, "w": 300, "h": 72, "zIndex": 3, "dataConfig": {"datasetCode": "region_summary", "valueField": "total_amount"}, "style": {"valueMode": "db", "agg": "sum", "prefix": "¥ ", "suffix": " 元", "accentColor": "#38BDF8", "frame": "tech"}},
+                        {"id": "w_lbl_sig", "type": "ctrl_label", "title": "信号传值回显 (QLabel·Signal)", "x": 328, "y": 64, "w": 450, "h": 72, "zIndex": 3, "style": {"valueMode": "signal", "defaultText": "点击左侧树节点 / 单元格 / 执行按钮查看实时传值", "accentColor": "#34D399", "frame": "tech"}},
+                        {"id": "w_lbl_expr", "type": "ctrl_label", "title": "多变量状态表达式 (QLabel·Expr)", "x": 790, "y": 64, "w": 474, "h": 72, "zIndex": 3, "style": {"valueMode": "expr", "template": "区域: {{vars.region}} | 阈值: {{vars.threshold}}% | 日期: {{vars.biz_date}} {{vars.biz_time}}", "accentColor": "#F59E0B", "frame": "tech"}},
+                        # 左侧多级列表树 (QTreeWidget)
+                        {"id": "w_tree", "type": "ctrl_tree", "title": "多级区域设备树 (QTreeWidget)", "x": 16, "y": 148, "w": 240, "h": 310, "zIndex": 3, "style": {"frame": "tech", "nodes": [
+                            {"id": "n_hd", "label": "华东片区", "value": "华东", "children": [{"id": "n_hd_1", "label": "上海主站 #1", "value": "华东"}, {"id": "n_hd_2", "label": "杭州储能站 #2", "value": "华东"}]},
+                            {"id": "n_hn", "label": "华南片区", "value": "华南", "children": [{"id": "n_hn_1", "label": "深圳前海站 #3", "value": "华南"}, {"id": "n_hn_2", "label": "广州调度站 #4", "value": "华南"}]},
+                            {"id": "n_hb", "label": "华北片区", "value": "华北", "children": [{"id": "n_hb_1", "label": "北京亦庄站 #5", "value": "华北"}]},
+                            {"id": "n_xn", "label": "西南片区", "value": "西南", "children": [{"id": "n_xn_1", "label": "成都天府站 #6", "value": "西南"}]},
+                        ]}},
+                        # 左下 QGroupBox 分组控制区 + 内部子组件
+                        {"id": "w_grp_ctrl", "type": "ctrl_group_box", "title": "QGroupBox · 参数与指令下发区", "x": 16, "y": 468, "w": 240, "h": 260, "zIndex": 3, "style": {"frame": "tech", "collapsible": True}},
+                        {"id": "w_sel_region", "type": "ctrl_select", "title": "目标区域", "parentId": "w_grp_ctrl", "parentTab": "default", "x": 8, "y": 8, "w": 222, "h": 36, "zIndex": 4, "style": {"label": "区域", "options": ["华东", "华南", "华北", "西南"], "defaultValue": "华东", "multiple": False}},
+                        {"id": "w_slider", "type": "ctrl_slider", "title": "预警阈值", "parentId": "w_grp_ctrl", "parentTab": "default", "x": 8, "y": 50, "w": 222, "h": 38, "zIndex": 4, "style": {"label": "阈值%", "min": 20, "max": 100, "step": 5, "defaultValue": 75, "unit": "%"}},
+                        {"id": "w_switch", "type": "ctrl_switch", "title": "自动巡检", "parentId": "w_grp_ctrl", "parentTab": "default", "x": 8, "y": 94, "w": 110, "h": 32, "zIndex": 4, "style": {"label": "自动模式", "defaultValue": True}},
+                        {"id": "w_chk", "type": "ctrl_checkbox", "title": "告警推送", "parentId": "w_grp_ctrl", "parentTab": "default", "x": 122, "y": 94, "w": 108, "h": 32, "zIndex": 4, "style": {"label": "开启推送", "defaultValue": True}},
+                        {"id": "w_input_note", "type": "ctrl_input", "title": "调度备注", "parentId": "w_grp_ctrl", "parentTab": "default", "x": 8, "y": 132, "w": 222, "h": 32, "zIndex": 4, "style": {"placeholder": "输入调度备注...", "defaultValue": "常规巡检调度"}},
+                        {"id": "w_btn_sync", "type": "ctrl_button", "title": "同步巡检", "parentId": "w_grp_ctrl", "parentTab": "default", "x": 8, "y": 172, "w": 108, "h": 32, "zIndex": 4, "style": {"text": "▶ 阻塞巡检", "variant": "primary"}},
+                        {"id": "w_btn_async", "type": "ctrl_button", "title": "异步调度", "parentId": "w_grp_ctrl", "parentTab": "default", "x": 122, "y": 172, "w": 108, "h": 32, "zIndex": 4, "style": {"text": "⚡ 非阻塞下发", "variant": "warn"}},
+                        # 中上快捷筛选栏（日期 + 时刻 + 分段单选 + Web消息按钮）
+                        {"id": "w_date", "type": "ctrl_date", "title": "业务日期", "x": 268, "y": 148, "w": 170, "h": 40, "zIndex": 3, "style": {"label": "日期", "defaultValue": "2026-12-02"}},
+                        {"id": "w_time", "type": "ctrl_time", "title": "执行时刻", "x": 448, "y": 148, "w": 146, "h": 40, "zIndex": 3, "style": {"label": "时刻", "defaultValue": "09:30:00"}},
+                        {"id": "w_radio", "type": "ctrl_radio", "title": "视图切换", "x": 604, "y": 148, "w": 270, "h": 40, "zIndex": 3, "style": {"options": [{"label": "趋势分析", "value": "tab_trend"}, {"label": "明细台账", "value": "tab_table"}, {"label": "指令回显", "value": "tab_log"}], "defaultValue": "tab_trend"}},
+                        {"id": "w_btn_msg", "type": "ctrl_button", "title": "发送Web消息", "x": 884, "y": 148, "w": 184, "h": 40, "zIndex": 3, "style": {"text": "📣 发送站内广播", "variant": "default"}},
+                        {"id": "w_btn_dlg", "type": "ctrl_button", "title": "打开弹窗", "x": 1078, "y": 148, "w": 186, "h": 40, "zIndex": 3, "style": {"text": "❏ 打开调控弹窗 (QDialog)", "variant": "primary"}},
+                        # 主视口 QTabWidget 多页签容器（3 页签）
+                        {"id": "w_tabs_main", "type": "ctrl_tab_container", "title": "QTabWidget · 多视图工作区", "x": 268, "y": 198, "w": 996, "h": 530, "zIndex": 2, "style": {"frame": "tech", "activeTab": "tab_trend", "tabs": [
+                            {"key": "tab_trend", "label": "📈 趋势与对比分析"},
+                            {"key": "tab_table", "label": "📋 交互明细台账（双击单元格弹 QDialog）"},
+                            {"key": "tab_log", "label": "⌨ 指令回显与 Web 消息终端"},
+                        ]}},
+                        # Tab 1 子组件：柱状图 + 折线图
+                        {"id": "w_bar_reg", "type": "bar", "title": "区域营收对比 (点击柱子联动 QLabel)", "parentId": "w_tabs_main", "parentTab": "tab_trend", "x": 10, "y": 10, "w": 480, "h": 465, "zIndex": 3, "dataConfig": {"datasetCode": "region_summary", "xField": "region", "yField": "total_amount"}, "style": {"renderer": "echarts"}},
+                        {"id": "w_line_kpi", "type": "line", "title": "月度经营趋势", "parentId": "w_tabs_main", "parentTab": "tab_trend", "x": 502, "y": 10, "w": 480, "h": 465, "zIndex": 3, "dataConfig": {"datasetCode": "kpi_monthly", "xField": "month", "yField": "revenue"}, "style": {"renderer": "echarts"}},
+                        # Tab 2 子组件：可点击/双击单元格的明细表
+                        {"id": "w_tbl_orders", "type": "table", "title": "销售订单台账（单击传值 QLabel / 双击弹出 QDialog）", "parentId": "w_tabs_main", "parentTab": "tab_table", "x": 10, "y": 10, "w": 972, "h": 465, "zIndex": 3, "dataConfig": {"datasetCode": "sales", "columns": ["order_no", "region", "product", "qty", "amount", "status"]}, "style": {"autoScroll": False}},
+                        # Tab 3 子组件：实时执行回显终端 + 文本框
+                        {"id": "w_log_console", "type": "ctrl_log", "title": "指令执行与站内消息实时回显终端", "parentId": "w_tabs_main", "parentTab": "tab_log", "x": 10, "y": 10, "w": 660, "h": 465, "zIndex": 3, "style": {"maxLines": 80}},
+                        {"id": "w_textarea_cmd", "type": "ctrl_textarea", "title": "多行参数 / 调度说明 (QTextEdit)", "parentId": "w_tabs_main", "parentTab": "tab_log", "x": 682, "y": 10, "w": 300, "h": 465, "zIndex": 3, "style": {"placeholder": "可在此编辑多行调度说明，失焦自动更新 vars.remark...", "defaultValue": "1. 优先保障华东重载节点\n2. 阈值超过85%自动告警"}},
+                        # QDialog 模态弹窗容器（运行态默认隐藏，点击按钮或双击表格单元格弹出）
+                        {"id": "w_dlg_detail", "type": "ctrl_dialog", "title": "QDialog · 节点详情与受控操作弹窗", "x": 380, "y": 180, "w": 520, "h": 280, "zIndex": 20, "style": {"width": 520, "height": 260}},
+                        {"id": "w_dlg_lbl", "type": "ctrl_label", "title": "当前选中上下文", "parentId": "w_dlg_detail", "parentTab": "default", "x": 12, "y": 10, "w": 492, "h": 72, "zIndex": 21, "style": {"valueMode": "expr", "template": "上下文：{{vars.cell_detail}} | 区域={{vars.region}} | 阈值={{vars.threshold}}%", "accentColor": "#38BDF8"}},
+                        {"id": "w_dlg_btn_run", "type": "ctrl_button", "title": "弹窗执行巡检", "parentId": "w_dlg_detail", "parentTab": "default", "x": 12, "y": 100, "w": 236, "h": 36, "zIndex": 21, "style": {"text": "▶ 立即执行同步巡检", "variant": "primary"}},
+                        {"id": "w_dlg_btn_close", "type": "ctrl_button", "title": "关闭弹窗", "parentId": "w_dlg_detail", "parentTab": "default", "x": 268, "y": 100, "w": 236, "h": 36, "zIndex": 21, "style": {"text": "关闭窗口", "variant": "default"}},
+                    ],
+                }
+            ],
+            "interactions": [
+                {"id": "ix_1", "sourceId": "w_tree", "signal": "onNodeClick", "slot": "set_var", "params": {"varName": "region", "value": "{{event.value}}"}},
+                {"id": "ix_2", "sourceId": "w_tree", "signal": "onNodeClick", "slot": "set_widget_value", "targetId": "w_lbl_sig", "params": {"value": "树节点单击：{{event.label}}（区域={{event.value}}）"}},
+                {"id": "ix_3", "sourceId": "w_sel_region", "signal": "onChange", "slot": "set_var", "params": {"varName": "region", "value": "{{event.value}}"}},
+                {"id": "ix_4", "sourceId": "w_slider", "signal": "onChange", "slot": "set_var", "params": {"varName": "threshold", "value": "{{event.value}}"}},
+                {"id": "ix_5", "sourceId": "w_date", "signal": "onChange", "slot": "set_var", "params": {"varName": "biz_date", "value": "{{event.value}}"}},
+                {"id": "ix_6", "sourceId": "w_time", "signal": "onChange", "slot": "set_var", "params": {"varName": "biz_time", "value": "{{event.value}}"}},
+                {"id": "ix_7", "sourceId": "w_input_note", "signal": "onChange", "slot": "set_var", "params": {"varName": "remark", "value": "{{event.value}}"}},
+                {"id": "ix_8", "sourceId": "w_radio", "signal": "onChange", "slot": "switch_tab", "targetId": "w_tabs_main", "params": {"tabKey": "{{event.value}}"}},
+                {"id": "ix_9", "sourceId": "w_switch", "signal": "onToggle", "slot": "set_widget_value", "targetId": "w_lbl_sig", "params": {"value": "自动模式已切换为：{{event.label}}"}},
+                {"id": "ix_10", "sourceId": "w_tbl_orders", "signal": "onCellClick", "slot": "set_widget_value", "targetId": "w_lbl_sig", "params": {"value": "单击单元格 [{{event.colKey}}] = {{event.value}}"}},
+                {"id": "ix_11", "sourceId": "w_tbl_orders", "signal": "onCellDblClick", "slot": "set_var", "params": {"varName": "cell_detail", "value": "订单 {{event.row.order_no}} · {{event.colKey}}={{event.value}}"}},
+                {"id": "ix_12", "sourceId": "w_tbl_orders", "signal": "onCellDblClick", "slot": "open_dialog", "targetId": "w_dlg_detail", "params": {}},
+                {"id": "ix_13", "sourceId": "w_btn_sync", "signal": "onClick", "slot": "exec_command", "targetId": "w_lbl_sig", "params": {"command_code": "cmd_device_check", "mode": "sync", "logTargetId": "w_log_console", "cmdParams": {"region": "{{vars.region}}", "threshold": "{{vars.threshold}}", "node": "{{vars.selected_node}}"}}},
+                {"id": "ix_14", "sourceId": "w_btn_async", "signal": "onClick", "slot": "exec_command", "targetId": "w_lbl_sig", "params": {"command_code": "cmd_async_dispatch", "mode": "async", "logTargetId": "w_log_console", "cmdParams": {"region": "{{vars.region}}", "note": "{{vars.remark}}"}}},
+                {"id": "ix_15", "sourceId": "w_btn_msg", "signal": "onClick", "slot": "send_web_message", "targetId": "w_log_console", "params": {"channel": "broadcast", "title": "调度广播 · {{vars.region}}", "content": "阈值={{vars.threshold}}%，备注={{vars.remark}}"}},
+                {"id": "ix_16", "sourceId": "w_btn_dlg", "signal": "onClick", "slot": "open_dialog", "targetId": "w_dlg_detail", "params": {}},
+                {"id": "ix_17", "sourceId": "w_dlg_btn_run", "signal": "onClick", "slot": "exec_command", "targetId": "w_lbl_sig", "params": {"command_code": "cmd_device_check", "mode": "sync", "logTargetId": "w_log_console", "cmdParams": {"region": "{{vars.region}}", "threshold": "{{vars.threshold}}"}}},
+                {"id": "ix_18", "sourceId": "w_dlg_btn_close", "signal": "onClick", "slot": "close_dialog", "targetId": "w_dlg_detail", "params": {}},
+                {"id": "ix_19", "sourceId": "w_bar_reg", "signal": "onSeriesClick", "slot": "set_var", "params": {"varName": "region", "value": "{{event.name}}"}},
+            ],
+        }
+        conn.execute(
+            "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, 'interactive', 'general', ?, ?, ?, ?)",
+            (
+                "⚡ Qt Signal-Slot 交互式调控台（演示）",
+                demo_code,
+                "演示多级树、下拉、日期时刻、滑块开关、QLabel实时值、QTabWidget/QGroupBox/QDialog 与阻塞/非阻塞后台指令联动",
+                json.dumps(demo_cfg, ensure_ascii=False),
+                ts,
+                ts,
+            ),
+        )

@@ -616,6 +616,39 @@ def init_meta_db() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS action_commands (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'python',
+                template TEXT NOT NULL DEFAULT '',
+                params_schema_json TEXT NOT NULL DEFAULT '[]',
+                timeout_sec INTEGER NOT NULL DEFAULT 15,
+                allow_async INTEGER NOT NULL DEFAULT 1,
+                description TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS action_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_uid TEXT UNIQUE NOT NULL,
+                command_code TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'sync',
+                status TEXT NOT NULL DEFAULT 'running',
+                params_json TEXT NOT NULL DEFAULT '{}',
+                exit_code INTEGER NOT NULL DEFAULT 0,
+                stdout TEXT NOT NULL DEFAULT '',
+                stderr TEXT NOT NULL DEFAULT '',
+                output_value TEXT NOT NULL DEFAULT '',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                trigger_source TEXT NOT NULL DEFAULT '',
+                operator TEXT NOT NULL DEFAULT 'system',
+                created_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL DEFAULT ''
+            );
             """
         )
 
