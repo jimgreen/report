@@ -74,14 +74,15 @@ def test_v19_all_14_scenes_56_screens_data_render_and_writeback():
     with TestClient(app) as client:
         dashes = client.get("/api/dashboards").json()
         v19_dashes = [d for d in dashes if str(d.get("code") or "").startswith("bi_v19_")]
-        assert len(v19_dashes) == 56, f"expected 56 bi_v19_* dashboards, got {len(v19_dashes)}"
+        assert len(v19_dashes) == 57, f"expected 57 bi_v19_* dashboards, got {len(v19_dashes)}"
 
         by_scene: dict[str, list[dict]] = {}
         for d in v19_dashes:
             by_scene.setdefault(d["scene_code"], []).append(d)
 
         for sc in EXPECTED_SCENES:
-            assert len(by_scene.get(sc, [])) == 4, f"scene {sc} expected 4 v19 screens, got {len(by_scene.get(sc, []))}"
+            expected_n = 5 if sc == "power_grid" else 4
+            assert len(by_scene.get(sc, [])) == expected_n, f"scene {sc} expected {expected_n} v19 screens, got {len(by_scene.get(sc, []))}"
 
         # 逐一请求 56 套大屏的 /data 接口，确保每个配置了 datasetCode 的组件均查出非空数据行
         for d in v19_dashes:
@@ -129,31 +130,133 @@ def test_v19_all_14_scenes_56_screens_data_render_and_writeback():
 
 
 def test_v19_manual_updated_html_and_pdf():
-    """校验 v19.1 更新后的使用说明书（在线 /help、JSON 真源、6 张新实景 JPEG、离线单文件 HTML 与矢量 PDF）。"""
+    """校验 v19.1 使用说明书零遗漏门禁：57 节全有图、96+ 操作步骤全有图、14 GIS + 27 Qt 全收录、134 张 JPEG 合法、离线 HTML & 矢量 PDF 均 200。"""
+    import re as _re
+
     with TestClient(app) as client:
         mj = client.get("/static/manual_data.json")
         assert mj.status_code == 200
         groups = mj.json()
-        all_ids = {it["id"] for g in groups for it in g.get("items", [])}
-        assert {"screen-gis-2d3d", "screen-ts-curve", "screen-qt-signal-slot", "v19-spatiotemporal-screens"} <= all_ids
+        all_items = [it for g in groups for it in g.get("items", [])]
+        all_ids = {it["id"] for it in all_items}
+        assert {"screen-gis-2d3d", "screen-ts-curve", "screen-qt-signal-slot", "screen-obj-curve-tutorial", "v19-spatiotemporal-screens"} <= all_ids
 
-        for img_name in (
-            "v19_palette_collapse.jpg",
-            "v19_gis_panorama.jpg",
-            "v19_ts_curve_diff.jpg",
-            "v19_traffic_l7.jpg",
-            "v19_powergrid_qt.jpg",
-            "v19_ops_pmtiles.jpg",
+        # 1. 全书 57 节 100% 有图，零无图章节
+        no_img_secs = [it["id"] for it in all_items if "<img " not in it.get("html", "")]
+        assert not no_img_secs, f"sections without img: {no_img_secs}"
+
+        # 2. 全书 100% step-card 零遗漏配图
+        total_sc = 0
+        missing_sc = []
+        for it in all_items:
+            h = it.get("html", "")
+            p = 0
+            while True:
+                s = h.find('<div class="step-card">', p)
+                if s == -1:
+                    break
+                depth = 0
+                end = -1
+                for m in _re.finditer(r"<div\b|</div>", h[s:]):
+                    if m.group(0).startswith("<div"):
+                        depth += 1
+                    else:
+                        depth -= 1
+                        if depth == 0:
+                            end = s + m.end()
+                            break
+                total_sc += 1
+                if "<img " not in h[s:end]:
+                    missing_sc.append((it["id"], total_sc))
+                p = end if end != -1 else s + 20
+        assert total_sc >= 90 and not missing_sc, f"step-cards without img: {missing_sc}"
+
+        # 3. 14 种 GIS 编码与 27 种 Qt 编码 100% 收录
+        raw_txt = mj.text
+        for code in (
+            "geo_point_2d", "geo_column_3d", "geo_hex_3d", "geo_heatmap",
+            "geo_arc_3d", "geo_path_line", "geo_polygon_3d", "geo_grid_3d",
+            "l7_point_bubble", "l7_point_3d", "l7_heatmap_3d", "l7_line_arc",
+            "l7_line_path", "l7_polygon_3d",
+            "ctrl_label", "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_tree",
+            "ctrl_input", "ctrl_textarea", "ctrl_checkbox", "ctrl_button", "ctrl_switch",
+            "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer", "ctrl_log",
+            "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_lcd", "ctrl_date_range",
+            "ctrl_tab_container", "ctrl_group_box", "ctrl_stack_container", "ctrl_dialog",
+            "ctrl_layout_box", "ctrl_splitter", "ctrl_scroll_area",
         ):
+            assert code in raw_txt, f"manual missing widget doc: {code}"
+
+        # 4. 全书引用的全部 JPEG 资产均返回 200 且合法 JPEG（含 6.9 教学 6 张专属图）
+        imgs = sorted(set(_re.findall(r"/static/manual_assets/([A-Za-z0-9_\-\.]+)", raw_txt)))
+        assert len(imgs) >= 136
+        for tut_img in (
+            "tut_01_dataset_params.jpg",
+            "tut_02_designer_layout.jpg",
+            "tut_03_wire_topology.jpg",
+            "tut_04_preview_switch.jpg",
+            "tut_05_curve_drag_save.jpg",
+            "tut_06_table_cell_writeback.jpg",
+        ):
+            assert tut_img in imgs, f"missing tutorial screenshot ref: {tut_img}"
+        for img_name in imgs:
             r = client.get(f"/static/manual_assets/{img_name}")
             assert r.status_code == 200 and r.content.startswith(b"\xff\xd8"), f"bad manual image: {img_name}"
 
+        # 5. 离线单文件 HTML Base64 全内联 + 矢量 PDF 导出均 200
         dl_html = client.get("/api/help/download?format=html")
         assert dl_html.status_code == 200
         htxt = dl_html.text
         assert "/static/manual_assets/" not in htxt
-        for kw in ("Deck.gl", "AntV L7", "ts_curve", "Protomaps", "bi_v19_pg_qt_agc", "st_geo_antarctic"):
+        for kw in ("Deck.gl", "AntV L7", "ts_curve", "Protomaps", "bi_v19_pg_qt_agc", "st_geo_antarctic", "ctrl_lcd"):
             assert kw in htxt, f"offline manual HTML missing {kw}"
 
         dl_pdf = client.get("/api/help/download?format=pdf")
         assert dl_pdf.status_code == 200 and dl_pdf.content.startswith(b"%PDF-") and len(dl_pdf.content) > 80_000
+
+
+def test_v19_obj_curve_studio_switching_and_writeback():
+    """校验 bi_v19_pg_obj_curve_studio 按不同对象与日期参数切换曲线/表格数据，以及曲线与台账双表原路径存库回滚。"""
+    with TestClient(app) as client:
+        dashes = client.get("/api/dashboards").json()
+        studio = next((d for d in dashes if d["code"] == "bi_v19_pg_obj_curve_studio"), None)
+        assert studio is not None, "missing bi_v19_pg_obj_curve_studio"
+
+        # 1. 不同对象与日期参数应返回截然不同的 24h 曲线与明细数据
+        r1 = client.post(
+            f"/api/dashboards/{studio['id']}/data",
+            json={"params": {"obj_name": "#1主变(220kV)", "biz_date": "2026-12-02"}},
+        )
+        r2 = client.post(
+            f"/api/dashboards/{studio['id']}/data",
+            json={"params": {"obj_name": "东区光伏阵列", "biz_date": "2026-12-01"}},
+        )
+        assert r1.status_code == 200 and r2.status_code == 200
+        rows1 = r1.json()["datasets"]["st_obj_daily_curves"]["rows"]
+        rows2 = r2.json()["datasets"]["st_obj_daily_curves"]["rows"]
+        assert len(rows1) == 24 and len(rows2) == 24
+        assert all(x["obj_name"] == "#1主变(220kV)" and x["biz_date"] == "2026-12-02" for x in rows1)
+        assert all(x["obj_name"] == "东区光伏阵列" and x["biz_date"] == "2026-12-01" for x in rows2)
+        assert rows1[0]["actual_mw"] != rows2[0]["actual_mw"]
+
+        # 2. 校验曲线/逐时明细表（st_obj_daily_curves）与对象台账表（st_obj_catalog）双向原路径回写与回滚
+        for ds_code, tbl_name, field in [
+            ("st_obj_daily_curves", "st_obj_daily_curves", "actual_mw"),
+            ("st_obj_catalog", "st_obj_catalog", "target_mw"),
+        ]:
+            q = client.post(f"/api/datasets/code/{ds_code}/query", json={}).json()["rows"]
+            row0 = q[0]
+            old_v = float(row0[field])
+            wb = client.post(
+                "/api/actions/dataset-writeback",
+                json={
+                    "dataset_code": ds_code,
+                    "table_override": tbl_name,
+                    "pk_override": "id",
+                    "reason": "pytest多对象曲线与台账双表存库测试",
+                    "updates": [{"field": field, "value": round(old_v + 6.5, 1), "pk_field": "id", "pk_value": row0["id"], "old_value": old_v}],
+                },
+            )
+            assert wb.status_code == 200, wb.text
+            rb = client.post("/api/actions/writeback-rollback", json={"batch_id": wb.json()["batch_id"]})
+            assert rb.status_code == 200, rb.text

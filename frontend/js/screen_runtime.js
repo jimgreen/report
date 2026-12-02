@@ -123,6 +123,10 @@ export class ScreenRuntime {
         const v = _getPath(eventPayload, k.slice(6));
         return v === undefined || v === null ? "" : String(v);
       }
+      if (eventPayload && Object.prototype.hasOwnProperty.call(eventPayload, k)) {
+        const v = eventPayload[k];
+        return v === undefined || v === null ? "" : String(v);
+      }
       if (k.endsWith(".value")) {
         const wid = k.slice(0, -6);
         const v = this.widgetValues[wid];
@@ -243,9 +247,12 @@ export class ScreenRuntime {
       if (digEl) {
         const st = w.style || {};
         const dec = Math.max(0, Math.min(4, Number(st.decimals ?? 1)));
-        const raw = (st.valueMode || "expr") === "expr"
-          ? this.resolveTemplate(st.template || st.defaultText || "0", {})
-          : (this.widgetValues[w.id] ?? st.defaultValue ?? "0");
+        const hasPushed = Object.prototype.hasOwnProperty.call(this.widgetValues || {}, w.id) && this.widgetValues[w.id] !== undefined;
+        const raw = hasPushed
+          ? this.widgetValues[w.id]
+          : (st.valueMode === "expr" && st.template)
+            ? this.resolveTemplate(st.template, {})
+            : (st.defaultValue ?? st.defaultText ?? "0");
         const n = Number(raw);
         digEl.textContent = Number.isFinite(n) && String(raw).trim() !== "" ? n.toFixed(dec) : String(raw || "0.0");
         return;
@@ -327,6 +334,12 @@ export class ScreenRuntime {
       return;
     }
 
+    if (slot === "append_log" && targetId) {
+      const msg = this.resolveTemplate(p.text ?? p.value ?? "{{event.value}}", payload);
+      this.appendLog(targetId, msg, p.level || "info");
+      return;
+    }
+
     if (slot === "set_widget_value" && targetId) {
       const val = this.resolveTemplate(p.value ?? "{{event.value}}", payload);
       const tw = (this.widgets || []).find((x) => x.id === targetId);
@@ -346,7 +359,7 @@ export class ScreenRuntime {
           const res = await api.fetchDashboardData(this.dashboardId, qParams, this.draftConfig);
           this.datasetsMap = { ...this.datasetsMap, ...(res.datasets || {}) };
         }
-        const targets = targetId ? [targetId] : (Array.isArray(p.targets) ? p.targets : []);
+        const targets = [...new Set([...(targetId ? [targetId] : []), ...(Array.isArray(p.targets) ? p.targets : [])])];
         targets.forEach((tid) => this.rerenderWidget(tid));
       } catch (err) {
         showToast(`局部刷新失败: ${err.message}`, "danger");

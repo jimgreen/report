@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Report 使用说明书与操作导引 · v15.0</title>
+  <title>Report 使用说明书与操作导引 · v19.1</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='15' fill='%23FFFFFF'%3ER%3C/text%3E%3C/svg%3E" />
   <style>
     :root, [data-theme="minimalist-light"] {
@@ -396,6 +396,29 @@
     .step-content { flex: 1; min-width: 0; }
     .step-title { font-weight: 700; font-size: 15.5px; color: var(--text-primary); margin-bottom: 6px; line-height: 1.45; }
     .step-desc { font-size: 14.5px; line-height: 1.78; color: var(--text-secondary); }
+    .step-shot {
+      margin: 10px 0 2px 0;
+      padding: 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle, rgba(148, 163, 184, 0.06));
+    }
+    .step-shot img {
+      display: block;
+      max-width: 100%;
+      max-height: 280px;
+      width: auto;
+      height: auto;
+      margin: 0 auto;
+      border-radius: 4px;
+      cursor: zoom-in;
+    }
+    .step-shot figcaption {
+      font-size: 12px;
+      color: var(--text-tertiary);
+      text-align: center;
+      margin-top: 5px;
+    }
     .ui-path {
       display: inline-block; font-size: 13px; font-weight: 600;
       color: var(--accent); background: var(--accent-soft);
@@ -772,7 +795,7 @@
     <a class="brand" href="#__cover__" id="brandLink">
       <span class="brand-badge">R</span>
       <span data-i18n="brand.title">Report 使用说明书</span>
-      <span class="ver-pill">v15.0</span>
+      <span class="ver-pill">v19.1</span>
     </a>
 
     <nav class="top-nav" id="topQuickNav" aria-label="顶部模块导航"></nav>
@@ -809,7 +832,7 @@
     <main class="doc-main" id="docMain">
       <article class="doc-article">
         <header class="doc-page-header" id="docPageHeader">
-          <span class="doc-page-header-left" id="docHdrLeft">Report 使用说明书 · v15.0</span>
+          <span class="doc-page-header-left" id="docHdrLeft">Report 使用说明书 · v19.1</span>
           <span class="doc-page-header-right" id="docHdrRight">封面</span>
         </header>
         <div class="breadcrumb" id="docBreadcrumb"></div>
@@ -1127,7 +1150,7 @@
       const docCnt = FLAT_DOCS.length;
       return `
         <section class="manual-cover">
-          <div class="manual-cover-kicker"><span>REPORT PLATFORM MANUAL</span><span>·</span><span>v15.0</span></div>
+          <div class="manual-cover-kicker"><span>REPORT PLATFORM MANUAL</span><span>·</span><span>v19.1</span></div>
           <h1 class="manual-cover-title">Report 报表 · BI大屏 · 动态文档平台<br/>使用说明书</h1>
           <p class="manual-cover-sub">一本写给业务同事、模板制作人员和现场实施工程师的离线操作手册。从接入数据源、做第一张表、搭指挥大屏到导出正式 Word/PDF，按平时干活的顺序一步步讲清楚。</p>
           <div class="manual-cover-note">
@@ -1183,7 +1206,7 @@
         }
         const isCover = docId === "__cover__";
         document.title = `${isCover ? t("nav.cover") : t("nav.toc")} · ${t("brand.title")}`;
-        if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v15.0`;
+        if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v19.1`;
         if (hdrRight) hdrRight.textContent = isCover ? t("nav.cover") : t("nav.toc");
         if (ftrLeft) ftrLeft.textContent = `${t("brand.title")} · 在线与离线同步版`;
         if (ftrRight) ftrRight.textContent = isCover ? t("nav.cover") : `${t("nav.toc")} · 共 ${FLAT_DOCS.length} 节`;
@@ -1226,7 +1249,7 @@
         history.replaceState(null, "", `#${doc.id}`);
       }
       document.title = `${doc.title} · ${t("brand.title")}`;
-      if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v15.0`;
+      if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v19.1`;
       if (hdrRight) hdrRight.textContent = t(doc.groupTitleKey);
       if (ftrLeft) ftrLeft.textContent = `${t("brand.title")} · 在线与离线同步版`;
       if (ftrRight) ftrRight.textContent = `第 ${idx + 1} 节 / 共 ${FLAT_DOCS.length} 节`;
@@ -1417,7 +1440,7 @@
         const blob = new Blob(["<!DOCTYPE html>\n" + document.documentElement.outerHTML], { type: "text/html;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
-        a.href = url; a.download = "Report_使用说明书_v15.0.html";
+        a.href = url; a.download = "Report_使用说明书_v19.1.html";
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });

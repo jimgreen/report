@@ -36,7 +36,7 @@ from typing import Any
 from backend.db import get_spatiotemporal_db_path
 from backend.seed_energy import _w
 
-V19_SCREENS_SEED_VER = "v19_14scenes_56screens_r2"
+V19_SCREENS_SEED_VER = "v19_14scenes_57screens_r4"
 
 
 def _make_rect_poly(lon: float, lat: float, dlon: float = 0.45, dlat: float = 0.32) -> str:
@@ -289,6 +289,79 @@ def _init_spatiotemporal_db() -> str:
                     _build_ts_rows(cdefs, seed_off),
                 )
 
+        # 3) 多对象 × 多日期 24 小时曲线联动与双向存库专用表（6 对象 × 7 天 × 24h = 1008 行）
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS st_obj_catalog (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                obj_name TEXT NOT NULL,
+                obj_type TEXT NOT NULL,
+                region TEXT NOT NULL,
+                rated_mw REAL NOT NULL,
+                target_mw REAL NOT NULL,
+                avg_load_mw REAL NOT NULL,
+                load_rate_pct REAL NOT NULL,
+                status TEXT NOT NULL
+            )
+            """
+        )
+        if conn.execute("SELECT COUNT(*) FROM st_obj_catalog").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO st_obj_catalog (obj_name, obj_type, region, rated_mw, target_mw, avg_load_mw, load_rate_pct, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("#1主变(220kV)", "变电设备", "华北主网", 240.0, 185.0, 178.5, 74.4, "正常"),
+                    ("#2主变(220kV)", "变电设备", "华北主网", 220.0, 165.0, 152.0, 69.1, "正常"),
+                    ("东区光伏阵列", "新能源场站", "华东片区", 160.0, 110.0, 68.2, 42.6, "正常"),
+                    ("西区风电机组", "新能源场站", "西北片区", 180.0, 125.0, 112.4, 62.4, "正常"),
+                    ("储能电站A", "储能调节", "华中片区", 120.0, 90.0, 48.6, 40.5, "充放中"),
+                    ("工业园总进线", "重点负荷", "华南片区", 200.0, 160.0, 156.8, 78.4, "重载预警"),
+                ],
+            )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS st_obj_daily_curves (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                obj_name TEXT NOT NULL,
+                biz_date TEXT NOT NULL,
+                ts_time TEXT NOT NULL,
+                granularity TEXT NOT NULL,
+                actual_mw REAL NOT NULL,
+                plan_mw REAL NOT NULL,
+                target_mw REAL NOT NULL,
+                eff_pct REAL NOT NULL
+            )
+            """
+        )
+        if conn.execute("SELECT COUNT(*) FROM st_obj_daily_curves").fetchone()[0] == 0:
+            days = [
+                ("2026-11-28", 0.88), ("2026-11-29", 0.92), ("2026-11-30", 0.96),
+                ("2026-12-01", 1.05), ("2026-12-02", 1.00), ("2026-12-03", 1.10), ("2026-12-04", 0.94),
+            ]
+            curve_rows: list[tuple[Any, ...]] = []
+            for d_idx, (bdate, dfactor) in enumerate(days):
+                for h in range(24):
+                    ts_str = f"{bdate} {h:02d}:00"
+                    # 6 个对象各具截然不同的波形特征，便于切换对象/日期时一眼辨识
+                    profiles = [
+                        ("#1主变(220kV)", 168 + 38 * math.sin((h - 7) * math.pi / 12.0) + 18 * math.sin((h - 16) * math.pi / 6.0), 185.0, 96.2 - 1.5 * math.cos(h * 0.25)),
+                        ("#2主变(220kV)", 142 + 30 * math.sin((h - 8) * math.pi / 12.0) + 12 * math.cos(h * 0.4), 165.0, 95.4 - 1.8 * math.sin(h * 0.3)),
+                        ("东区光伏阵列", max(0.0, 138 * math.sin((h - 6) * math.pi / 12.0)) if 6 <= h <= 18 else 0.0, 110.0, 94.5 if 7 <= h <= 17 else 78.0),
+                        ("西区风电机组", 118 + 42 * math.cos((h - 2) * math.pi / 12.0) + 14 * math.sin(h * 0.5 + d_idx), 125.0, 92.8 + 2.4 * math.cos(h * 0.25)),
+                        ("储能电站A", 52 + 44 * math.sin((h - 14) * math.pi / 8.0) - 22 * math.cos((h - 3) * math.pi / 6.0), 90.0, 91.5 + 3.2 * math.sin(h * 0.35)),
+                        ("工业园总进线", (174 + 16 * math.sin((h - 9) * math.pi / 10.0)) if 8 <= h <= 20 else (102 + 10 * math.cos(h * 0.4)), 160.0, 93.6 - 2.1 * math.sin(h * 0.3)),
+                    ]
+                    for oname, raw_act, tgt, eff in profiles:
+                        act = round(max(0.0, raw_act * dfactor), 1)
+                        pln = round(max(0.0, (raw_act * 0.96 + 4.0) * dfactor), 1)
+                        curve_rows.append((oname, bdate, ts_str, "day", act, pln, round(tgt, 1), round(eff, 1)))
+            conn.executemany(
+                "INSERT INTO st_obj_daily_curves (obj_name, biz_date, ts_time, granularity, actual_mw, plan_mw, target_mw, eff_pct) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                curve_rows,
+            )
+
         conn.commit()
     finally:
         conn.close()
@@ -464,8 +537,8 @@ def _build_qt_control_screen(s: dict[str, Any]) -> dict[str, Any]:
         _w("qt_slider", "ctrl_slider", s["qt_slider_lbl"], 14, 130, 326, 72, {}, {"min": 0, "max": 100, "step": 1, "defaultValue": 72, "unit": "%"}),
         _w("qt_switch", "ctrl_switch", s["qt_switch_lbl"], 14, 210, 158, 66, {}, {"defaultValue": True, "onText": "投入", "offText": "退出"}),
         _w("qt_btn", "ctrl_button", s["qt_btn_lbl"], 182, 210, 158, 66, {}, {"btnText": s["qt_btn_lbl"], "variant": "primary"}),
-        _w("qt_lcd", "ctrl_lcd", s["qt_lcd_lbl"], 14, 284, 326, 86, {}, {"defaultValue": "72.0", "unit": "%", "digits": 5, "color": s["accent"]}),
-        _w("qt_prog", "progress", s["qt_prog_lbl"], 14, 378, 326, 66, {"datasetCode": s["aux_d"]["ds"], "valueField": s["aux_d"]["vf"]}, {"agg": "avg", "max": 100, "unit": "%", "accentColor": s["accent"]}),
+        _w("qt_lcd", "ctrl_lcd", s["qt_lcd_lbl"], 14, 284, 326, 86, {}, {"valueMode": "signal", "defaultValue": "72.0", "unit": "%", "digits": 5, "color": s["accent"]}),
+        _w("qt_prog", "ctrl_progress_bar", s["qt_prog_lbl"], 14, 378, 326, 66, {"datasetCode": s["aux_d"]["ds"], "valueField": s["aux_d"]["vf"]}, {"label": s["qt_prog_lbl"], "valueMode": "db", "min": 0, "max": 100, "warnVal": 80, "dangerVal": 92, "defaultValue": 72, "unit": "%"}),
         _w("qt_log", "ctrl_log", "指令与联动日志", 14, 452, 326, 256, {}, {"maxLines": 40}),
         # 右侧空间地图 + 时序曲线融合监控区（914px 宽）
         _w("qt_geo", q_geo_type, s["qt_geo_title"], 352, 56, 914, 344, q_geo_dc, {"basemap": "osm_carto_dark", "pitch": 35 if "3d" in q_geo_type else 0, "extruded": True, "colorScheme": s["qt_scheme"], **extra_geo_style}),
@@ -487,10 +560,13 @@ def _build_qt_control_screen(s: dict[str, Any]) -> dict[str, Any]:
     ]
 
     interactions = [
-        {"id": "ix_sld_lcd", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_lcd", "slot": "set_widget_value", "params": {"value": "{{value}}"}},
-        {"id": "ix_sld_log", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_slider_lbl']} 设定为 {{{{value}}}}%"}},
-        {"id": "ix_sw_log", "enabled": True, "sourceId": "qt_switch", "signal": "onChange", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_switch_lbl']} 状态切换 -> {{{{value}}}}"}},
-        {"id": "ix_sel_log", "enabled": True, "sourceId": "qt_mode", "signal": "onChange", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_select_lbl']} 切换为 {{{{value}}}}"}},
+        {"id": "ix_sld_in_lcd", "enabled": True, "sourceId": "qt_slider", "signal": "onInput", "targetId": "qt_lcd", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
+        {"id": "ix_sld_in_prog", "enabled": True, "sourceId": "qt_slider", "signal": "onInput", "targetId": "qt_prog", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
+        {"id": "ix_sld_lcd", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_lcd", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
+        {"id": "ix_sld_prog", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_prog", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
+        {"id": "ix_sld_log", "enabled": True, "sourceId": "qt_slider", "signal": "onChange", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_slider_lbl']} 设定为 {{{{event.value}}}}%"}},
+        {"id": "ix_sw_log", "enabled": True, "sourceId": "qt_switch", "signal": "onToggle", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_switch_lbl']} 状态切换 -> {{{{event.value}}}}"}},
+        {"id": "ix_sel_log", "enabled": True, "sourceId": "qt_mode", "signal": "onChange", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"{s['qt_select_lbl']} 切换为 {{{{event.value}}}}"}},
         {"id": "ix_btn_ref", "enabled": True, "sourceId": "qt_btn", "signal": "onClick", "targetId": "qt_ts", "slot": "refresh_widget", "params": {}},
         {"id": "ix_btn_log", "enabled": True, "sourceId": "qt_btn", "signal": "onClick", "targetId": "qt_log", "slot": "append_log", "params": {"text": f"已执行 [{s['qt_btn_lbl']}] 并刷新态势曲线"}},
     ]
@@ -1079,3 +1155,149 @@ def seed_v19_scene_screens(conn: Any, ts: str) -> None:
                         "UPDATE dashboards SET name = ?, category = ?, scene_code = ?, config_json = ?, updated_at = ? WHERE id = ?",
                         (name, cat, sc, cfg_str, ts, exist["id"]),
                     )
+
+    # 4. 幂等注册多对象多日期参数化数据集与标杆交互存库大屏（bi_v19_pg_obj_curve_studio）
+    if not conn.execute("SELECT id FROM datasets WHERE code = 'st_obj_catalog'").fetchone():
+        conn.execute(
+            "INSERT INTO datasets (datasource_id, name, code, type, query_text, params_json, fields_json, config_json, created_at, updated_at) "
+            "VALUES (?, ?, 'st_obj_catalog', 'sql', ?, '[]', ?, ?, ?, ?)",
+            (
+                st_ds_id,
+                "监测对象台账列表（支持双击切对象/改目标存库）",
+                "SELECT id, obj_name, obj_type, region, rated_mw, target_mw, avg_load_mw, load_rate_pct, status FROM st_obj_catalog ORDER BY id ASC",
+                json.dumps(["id", "obj_name", "obj_type", "region", "rated_mw", "target_mw", "avg_load_mw", "load_rate_pct", "status"], ensure_ascii=False),
+                json.dumps({"cacheTtl": 0, "fieldMeta": {"obj_name": {"label": "监测对象"}, "obj_type": {"label": "类别"}, "rated_mw": {"label": "额定(MW)"}, "target_mw": {"label": "目标值(MW)"}, "avg_load_mw": {"label": "均负荷(MW)"}, "load_rate_pct": {"label": "负载率(%)"}}}, ensure_ascii=False),
+                ts,
+                ts,
+            ),
+        )
+
+    if not conn.execute("SELECT id FROM datasets WHERE code = 'st_obj_daily_curves'").fetchone():
+        conn.execute(
+            "INSERT INTO datasets (datasource_id, name, code, type, query_text, params_json, fields_json, config_json, created_at, updated_at) "
+            "VALUES (?, ?, 'st_obj_daily_curves', 'sql', ?, ?, ?, ?, ?, ?)",
+            (
+                st_ds_id,
+                "多对象多日期24小时曲线与明细（按对象/日期联动）",
+                "SELECT id, obj_name, biz_date, ts_time, granularity, actual_mw, plan_mw, target_mw, eff_pct "
+                "FROM st_obj_daily_curves "
+                "WHERE (:obj_name = '' OR obj_name = :obj_name) AND (:biz_date = '' OR biz_date = :biz_date) "
+                "ORDER BY ts_time ASC",
+                json.dumps([
+                    {"name": "obj_name", "label": "监测对象", "type": "select", "default": "#1主变(220kV)", "options": ["#1主变(220kV)", "#2主变(220kV)", "东区光伏阵列", "西区风电机组", "储能电站A", "工业园总进线"]},
+                    {"name": "biz_date", "label": "业务日期", "type": "date", "default": "2026-12-02"},
+                ], ensure_ascii=False),
+                json.dumps(["id", "obj_name", "biz_date", "ts_time", "granularity", "actual_mw", "plan_mw", "target_mw", "eff_pct"], ensure_ascii=False),
+                json.dumps({"cacheTtl": 0, "fieldMeta": {"ts_time": {"label": "时刻"}, "obj_name": {"label": "对象"}, "actual_mw": {"label": "实测出力(MW)"}, "plan_mw": {"label": "调度计划(MW)"}, "target_mw": {"label": "目标基线(MW)"}, "eff_pct": {"label": "效率(%)"}}}, ensure_ascii=False),
+                ts,
+                ts,
+            ),
+        )
+
+    studio_code = "bi_v19_pg_obj_curve_studio"
+    studio_name = "多对象多日期曲线与表格双向存库控制台"
+    obj_curve_w = _w(
+        "w_obj_curve",
+        "ts_curve",
+        "选中对象 24h 双轴曲线（支持鼠标连续拖拽 + 右键保存到数据库）",
+        316, 106, 950, 306,
+        {"datasetCode": "st_obj_daily_curves", "timeField": "ts_time", "granularityField": "granularity"},
+        {
+            "granularity": "day",
+            "displayMode": "area",
+            "series": [
+                {"field": "actual_mw", "title": "实测出力(MW)", "seriesType": "smooth", "yAxisIndex": 0, "color": "#38BDF8", "lineWidth": 2.6, "lineStyle": "solid", "pointShape": "circle", "pointSize": 4, "pointColor": "#38BDF8", "areaFill": True, "stack": False, "editable": True},
+                {"field": "plan_mw", "title": "调度计划(MW)", "seriesType": "line", "yAxisIndex": 0, "color": "#F59E0B", "lineWidth": 2.0, "lineStyle": "dashed", "pointShape": "hollow", "pointSize": 3.5, "pointColor": "#F59E0B", "areaFill": False, "stack": False, "editable": True},
+                {"field": "target_mw", "title": "目标基线(MW)", "seriesType": "line", "yAxisIndex": 0, "color": "#10B981", "lineWidth": 1.6, "lineStyle": "dotted", "pointShape": "none", "pointSize": 0, "pointColor": "#10B981", "areaFill": False, "stack": False, "editable": False},
+                {"field": "eff_pct", "title": "运行效率(%)", "seriesType": "step", "yAxisIndex": 1, "color": "#A855F7", "lineWidth": 1.8, "lineStyle": "solid", "pointShape": "diamond", "pointSize": 3.5, "pointColor": "#C084FC", "areaFill": False, "stack": False, "editable": False},
+            ],
+        },
+    )
+    obj_curve_w["editConfig"] = {"enabled": True, "scope": "all", "dragCurve": True, "tableName": "st_obj_daily_curves", "pkField": "id"}
+
+    tbl_objects_w = _w(
+        "tbl_objects",
+        "table",
+        "监测对象台账（双击任意行切对象 · 双击目标值/均负荷可改存库）",
+        316, 422, 456, 286,
+        {"datasetCode": "st_obj_catalog", "columns": ["obj_name", "obj_type", "rated_mw", "target_mw", "avg_load_mw", "status"]},
+        {},
+    )
+    tbl_objects_w["editConfig"] = {"enabled": True, "scope": "selected", "fields": ["target_mw", "avg_load_mw"], "tableName": "st_obj_catalog", "pkField": "id"}
+
+    tbl_detail_w = _w(
+        "tbl_detail",
+        "table",
+        "逐时运行明细（随对象/日期联动 · 双击数值单元格修改并存库）",
+        784, 422, 482, 286,
+        {"datasetCode": "st_obj_daily_curves", "columns": ["ts_time", "obj_name", "actual_mw", "plan_mw", "target_mw", "eff_pct"]},
+        {},
+    )
+    tbl_detail_w["editConfig"] = {"enabled": True, "scope": "selected", "fields": ["actual_mw", "plan_mw", "target_mw", "eff_pct"], "tableName": "st_obj_daily_curves", "pkField": "id"}
+
+    studio_widgets = [
+        _w("t_hdr", "title", "多对象 × 多日期交互曲线与双向存库控制台", 14, 8, 1068, 40, {"text": "多对象 × 多日期交互曲线与双向存库控制台"}, {"fontSize": 17, "frame": "tech"}),
+        _w("t_clk", "clock", "时钟", 1094, 8, 172, 40, {}, {"frame": "tech"}),
+        _w("ctrl_obj_sel", "ctrl_select", "选择监测对象", 14, 56, 290, 62, {}, {"options": ["#1主变(220kV)", "#2主变(220kV)", "东区光伏阵列", "西区风电机组", "储能电站A", "工业园总进线"], "defaultValue": "#1主变(220kV)"}),
+        _w("ctrl_biz_date", "ctrl_date", "切换业务日期", 14, 126, 290, 62, {}, {"defaultValue": "2026-12-02"}),
+        _w("ctrl_obj_tree", "ctrl_tree", "对象分组列表", 14, 196, 290, 260, {}, {
+            "nodes": [
+                {"id": "g_sub", "label": "变电设备", "value": "#1主变(220kV)", "children": [
+                    {"id": "n_t1", "label": "#1主变(220kV)", "value": "#1主变(220kV)"},
+                    {"id": "n_t2", "label": "#2主变(220kV)", "value": "#2主变(220kV)"},
+                ]},
+                {"id": "g_ren", "label": "新能源场站", "value": "东区光伏阵列", "children": [
+                    {"id": "n_pv", "label": "东区光伏阵列", "value": "东区光伏阵列"},
+                    {"id": "n_wd", "label": "西区风电机组", "value": "西区风电机组"},
+                ]},
+                {"id": "g_es", "label": "储能与重点负荷", "value": "储能电站A", "children": [
+                    {"id": "n_es", "label": "储能电站A", "value": "储能电站A"},
+                    {"id": "n_ld", "label": "工业园总进线", "value": "工业园总进线"},
+                ]},
+            ],
+        }),
+        _w("ctrl_log_box", "ctrl_log", "联动与存库日志", 14, 466, 290, 242, {}, {"maxLines": 50}),
+        _w("lbl_cur_sel", "ctrl_label", "当前视图", 316, 56, 950, 42, {}, {"valueMode": "expr", "template": "当前监测对象：{{vars.obj_name}}    |    业务日期：{{vars.biz_date}}", "fontSize": 14, "color": "#38BDF8"}),
+        obj_curve_w,
+        tbl_objects_w,
+        tbl_detail_w,
+    ]
+    studio_interactions = [
+        {"id": "ix_sel_var", "enabled": True, "sourceId": "ctrl_obj_sel", "signal": "onChange", "targetId": "", "slot": "set_var", "params": {"varName": "obj_name", "value": "{{event.value}}"}},
+        {"id": "ix_sel_ref", "enabled": True, "sourceId": "ctrl_obj_sel", "signal": "onChange", "targetId": "", "slot": "refresh_widget", "params": {"targets": ["w_obj_curve", "tbl_detail"]}},
+        {"id": "ix_sel_log", "enabled": True, "sourceId": "ctrl_obj_sel", "signal": "onChange", "targetId": "ctrl_log_box", "slot": "append_log", "params": {"text": "下拉切换对象 -> {{event.value}}"}},
+        {"id": "ix_tree_var", "enabled": True, "sourceId": "ctrl_obj_tree", "signal": "onNodeClick", "targetId": "", "slot": "set_var", "params": {"varName": "obj_name", "value": "{{event.value}}"}},
+        {"id": "ix_tree_sel", "enabled": True, "sourceId": "ctrl_obj_tree", "signal": "onNodeClick", "targetId": "ctrl_obj_sel", "slot": "set_widget_value", "params": {"value": "{{event.value}}"}},
+        {"id": "ix_tree_ref", "enabled": True, "sourceId": "ctrl_obj_tree", "signal": "onNodeClick", "targetId": "", "slot": "refresh_widget", "params": {"targets": ["w_obj_curve", "tbl_detail"]}},
+        {"id": "ix_tree_log", "enabled": True, "sourceId": "ctrl_obj_tree", "signal": "onNodeClick", "targetId": "ctrl_log_box", "slot": "append_log", "params": {"text": "列表树切换对象 -> {{event.value}}"}},
+        {"id": "ix_date_var", "enabled": True, "sourceId": "ctrl_biz_date", "signal": "onChange", "targetId": "", "slot": "set_var", "params": {"varName": "biz_date", "value": "{{event.value}}"}},
+        {"id": "ix_date_ref", "enabled": True, "sourceId": "ctrl_biz_date", "signal": "onChange", "targetId": "", "slot": "refresh_widget", "params": {"targets": ["w_obj_curve", "tbl_detail"]}},
+        {"id": "ix_date_log", "enabled": True, "sourceId": "ctrl_biz_date", "signal": "onChange", "targetId": "ctrl_log_box", "slot": "append_log", "params": {"text": "日期控件切换 -> {{event.value}}"}},
+        {"id": "ix_tbl_var", "enabled": True, "sourceId": "tbl_objects", "signal": "onCellDblClick", "targetId": "", "slot": "set_var", "params": {"varName": "obj_name", "value": "{{event.row.obj_name}}"}},
+        {"id": "ix_tbl_sel", "enabled": True, "sourceId": "tbl_objects", "signal": "onCellDblClick", "targetId": "ctrl_obj_sel", "slot": "set_widget_value", "params": {"value": "{{event.row.obj_name}}"}},
+        {"id": "ix_tbl_ref", "enabled": True, "sourceId": "tbl_objects", "signal": "onCellDblClick", "targetId": "", "slot": "refresh_widget", "params": {"targets": ["w_obj_curve", "tbl_detail"]}},
+        {"id": "ix_tbl_log", "enabled": True, "sourceId": "tbl_objects", "signal": "onCellDblClick", "targetId": "ctrl_log_box", "slot": "append_log", "params": {"text": "双击台账切对象 -> {{event.row.obj_name}}"}},
+        {"id": "ix_det_wb", "enabled": True, "sourceId": "tbl_detail", "signal": "onDataWriteback", "targetId": "", "slot": "refresh_widget", "params": {"targets": ["w_obj_curve", "tbl_detail"]}},
+        {"id": "ix_det_log", "enabled": True, "sourceId": "tbl_detail", "signal": "onDataWriteback", "targetId": "ctrl_log_box", "slot": "append_log", "params": {"text": "逐时明细数值已存库并同步刷新曲线"}},
+        {"id": "ix_obj_wb", "enabled": True, "sourceId": "tbl_objects", "signal": "onDataWriteback", "targetId": "ctrl_log_box", "slot": "append_log", "params": {"text": "对象台账参数已存库"}},
+    ]
+    studio_cfg = _dash_shell("#061224", studio_widgets, studio_interactions)
+    studio_cfg["vars"] = {"obj_name": "#1主变(220kV)", "biz_date": "2026-12-02"}
+    studio_cfg_str = json.dumps(studio_cfg, ensure_ascii=False)
+    ex_st = conn.execute("SELECT id, config_json FROM dashboards WHERE code = ?", (studio_code,)).fetchone()
+    if not ex_st:
+        conn.execute(
+            "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) "
+            "VALUES (?, ?, 'qt_interactive', 'power_grid', ?, ?, ?, ?)",
+            (studio_name, studio_code, "下拉框/列表树/日期控件/双击台账单元格四路联动切换曲线与明细表，支持曲线连续拖拽存库与表格数值修改存库", studio_cfg_str, ts, ts),
+        )
+    else:
+        try:
+            old_v = json.loads(ex_st["config_json"] or "{}").get("seedVersion", "")
+        except Exception:
+            old_v = ""
+        if old_v != V19_SCREENS_SEED_VER:
+            conn.execute(
+                "UPDATE dashboards SET name = ?, config_json = ?, updated_at = ? WHERE id = ?",
+                (studio_name, studio_cfg_str, ts, ex_st["id"]),
+            )

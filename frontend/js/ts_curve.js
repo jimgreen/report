@@ -174,8 +174,20 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
     let pool = granField ? src.filter((r) => String(r[granField] || "").toLowerCase() === g) : src;
     if (!pool.length) pool = src;
     const prefix = _formatWindowKey(state.anchor, g);
-    const matched = pool.filter((r) => String(r[timeField] || "").startsWith(prefix));
+    let matched = pool.filter((r) => String(r[timeField] || "").startsWith(prefix));
     if (matched.length) return matched;
+    // 若外部日期控件刷新了新日期的数据集，自动将锚点同步到新数据首行日期
+    const firstTs = String(pool[0]?.[timeField] || "");
+    const dm = /^(\d{4})-(\d{2})-(\d{2})/.exec(firstTs);
+    if (dm) {
+      const synced = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), state.anchor.getHours(), 0, 0);
+      if (!Number.isNaN(synced.getTime())) {
+        state.anchor = synced;
+        const nextPrefix = _formatWindowKey(state.anchor, g);
+        matched = pool.filter((r) => String(r[timeField] || "").startsWith(nextPrefix));
+        if (matched.length) return matched;
+      }
+    }
     // 若所选时间窗刚好超出样例范围，按最接近的窗口分组切片并展示
     const sliceLen = g === "hour" ? 12 : g === "day" ? 24 : g === "month" ? 28 : 12;
     return pool.slice(0, sliceLen);

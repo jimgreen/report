@@ -3536,17 +3536,19 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
   }
 
   if (widget.type === "ctrl_lcd") {
-    const mode = st.valueMode || "expr";
+    const mode = st.valueMode || "signal";
     const decimals = Math.max(0, Math.min(4, Number(st.decimals ?? 1)));
+    const hasPushed = Boolean(rt && Object.prototype.hasOwnProperty.call(rt.widgetValues || {}, widget.id) && rt.widgetValues[widget.id] !== undefined);
     let rawVal = "";
-    if (mode === "db" && rows.length) {
+    if (hasPushed) {
+      rawVal = rt.widgetValues[widget.id];
+    } else if (mode === "db" && rows.length) {
       const fld = dc.valueField || dc.yField || Object.keys(rows[0])[0];
       rawVal = rows[0][fld];
-    } else if (mode === "expr") {
-      const tpl = st.template || st.defaultText || "0";
-      rawVal = rt ? rt.resolveTemplate(tpl, {}) : tpl;
+    } else if (mode === "expr" && st.template) {
+      rawVal = rt ? rt.resolveTemplate(st.template, {}) : st.template;
     } else {
-      rawVal = getCurVal(st.defaultValue ?? "0");
+      rawVal = getCurVal(st.defaultValue ?? st.defaultText ?? "0");
     }
     const n = Number(rawVal);
     const fmtText = Number.isFinite(n) && String(rawVal).trim() !== "" ? n.toFixed(decimals) : String(rawVal || "0.0");
