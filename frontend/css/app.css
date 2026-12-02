@@ -2048,7 +2048,13 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
 .doc-preview-tbl-wrap {
   width: 100%;
   max-width: 100%;
-  overflow-x: auto;
+  overflow: visible;
+}
+.doc-stbl-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow: visible !important;
+  box-sizing: border-box;
 }
 .doc-preview-tbl {
   width: 100%;
@@ -2058,7 +2064,7 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
   font-size: 11.5px;
 }
 .doc-preview-tbl.has-custom-colw {
-  max-width: none !important;
+  max-width: 100% !important;
 }
 .doc-preview-tbl th, .doc-preview-tbl td {
   border: 1px solid var(--border-color);
@@ -4827,11 +4833,28 @@ body.share-mode .topbar-restore-pill {
 .doc-stbl-sel-badge:empty {
   display: none;
 }
+.doc-atom-block.is-doc-table-block .doc-chart-placeholder {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
 .doc-stbl-wrap {
   position: relative;
   width: 100%;
-  margin-top: 2px;
+  margin: 0;
   box-sizing: border-box;
+}
+.doc-stbl-wrap .doc-preview-tbl tr {
+  height: 32px;
+}
+.doc-stbl-wrap .doc-preview-tbl td {
+  padding: 4px 8px;
+  box-sizing: border-box;
+}
+.doc-stbl-wrap .doc-preview-tbl tr.is-compact-row td {
+  padding: 1px 6px;
+  line-height: 1.15;
+  font-size: 11px;
 }
 .doc-stbl-wrap.is-stbl-editable {
   padding: 0;
@@ -4873,13 +4896,13 @@ body.share-mode .topbar-restore-pill {
   color: #fff;
   opacity: 1;
 }
-/* Word / WPS 原生左侧隐形行选择热区（零额外行标题列、无数字占位；贴附第一列左缘 7px，悬停呈向右选择箭头，支持点击/拖拽多选与右键行菜单） */
+/* Word / WPS 原生左侧隐形行选择热区（零额外行标题列、无数字占位；贴附第一列左缘 6px，悬停呈向右选择箭头，支持点击/拖拽多选与右键行菜单） */
 .doc-stbl-row-sel {
   position: absolute;
-  left: -3px;
+  left: 0;
   top: 0;
   bottom: 0;
-  width: 7px;
+  width: 6px;
   padding: 0;
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M2 5h7V2l6 6-6 6v-3H2z' fill='%2338BDF8' stroke='%230F172A' stroke-width='1.1'/%3E%3C/svg%3E") 13 8, e-resize;
   z-index: 12;
@@ -4895,13 +4918,13 @@ body.share-mode .topbar-restore-pill {
   border-left: 2px solid var(--accent);
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
-/* Word / WPS 原生顶部隐形列选择热区（零额外列标题行、无字母占位；贴附首行上缘 7px，悬停呈向下选择箭头，支持点击/拖拽多选与右键列菜单） */
+/* Word / WPS 原生顶部隐形列选择热区（零额外列标题行、无字母占位；贴附首行上缘 6px，悬停呈向下选择箭头，支持点击/拖拽多选与右键列菜单） */
 .doc-stbl-col-sel {
   position: absolute;
   left: 0;
   right: 0;
-  top: -3px;
-  height: 7px;
+  top: 0;
+  height: 6px;
   padding: 0;
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M5 2v7H2l6 6 6-6h-3V2z' fill='%2338BDF8' stroke='%230F172A' stroke-width='1.1'/%3E%3C/svg%3E") 8 13, s-resize;
   z-index: 36;
@@ -6988,8 +7011,8 @@ body.is-bi-dragging * {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -2px;
-  height: 5px;
+  bottom: 0;
+  height: 4px;
   cursor: row-resize;
   z-index: 6;
 }
@@ -7014,7 +7037,8 @@ body.is-bi-dragging * {
   z-index: 12;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.15);
 }
-.doc-stbl-wrap:hover .doc-stbl-quick-add {
+.doc-stbl-wrap:hover .doc-stbl-quick-add,
+.doc-atom-block.is-doc-table-block:hover .doc-stbl-quick-add {
   opacity: 0.85;
 }
 .doc-stbl-quick-add:hover {
@@ -8072,6 +8096,90 @@ body.screen-wall-mode .bi-preview-stage.is-fixed {
   height: 14px;
   background: var(--border-subtle);
   margin: 0 2px;
+}
+
+/* Word 5 页签「表格属性」弹窗样式 */
+.doc-wtbl-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 420px;
+}
+.doc-wtbl-sec {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-subtle) 55%, transparent);
+  margin-bottom: 8px;
+}
+.doc-wtbl-sec:last-child { margin-bottom: 0; }
+.doc-wtbl-sec-hd {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 7px;
+}
+.doc-wtbl-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.doc-wtbl-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.doc-wtbl-row-split {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.doc-wtbl-card-group {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.doc-wtbl-card {
+  width: 68px;
+  height: 60px;
+  padding: 6px 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+.doc-wtbl-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+.doc-wtbl-card.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.doc-wtbl-ico {
+  font-size: 18px;
+  line-height: 1;
+}
+.doc-wtbl-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 /* 非阻塞可拖拽移动、可调大小的 Python 公式浮动工作窗（允许鼠标直接在底层表单网格点选/拖选取值） */

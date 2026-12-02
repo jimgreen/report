@@ -2529,106 +2529,158 @@ export class DocDesigner {
       item("clearFmt", "清除选区格式"),
     ].join("");
 
+    const insertSubHtml = [
+      item("addColLeft", kind === "col" ? `← 在左侧插入 ${cCnt} 列` : "← 在左侧插入列"),
+      item("addColRight", kind === "col" ? `→ 在右侧插入 ${cCnt} 列` : "→ 在右侧插入列"),
+      item("addRowAbove", kind === "row" ? `↑ 在上方插入 ${rCnt} 行` : "↑ 在上方插入行"),
+      item("addRowBelow", kind === "row" ? `↓ 在下方插入 ${rCnt} 行` : "↓ 在下方插入行"),
+    ].join("");
+
+    const borderSubHtml = [
+      item("setBorder", "选区全框线", "", false, false, "all"),
+      item("setBorder", "选区外框线", "", false, false, "outer"),
+      item("setBorder", "选区粗外框", "", false, false, "thickOuter"),
+      item("setBorder", "选区下框线", "", false, false, "bottom"),
+      item("setBorder", "选区无框线", "", false, false, "none"),
+      sep,
+      item("setTblStyle", "标准全框网格", "", false, false, "grid"),
+      item("setTblStyle", "学术公文三线表", "", false, false, "three_line"),
+      item("setTblStyle", "商务斑马纹表", "", false, false, "zebra"),
+      item("setTblStyle", "无边框表", "", false, false, "borderless"),
+    ].join("");
+
+    const textDirSubHtml = [
+      item("setTextDir", "→ 水平方向（默认）", "", false, false, "horizontal-tb"),
+      item("setTextDir", "↓ 竖排（从右向左）", "", false, false, "vertical-rl"),
+      item("setTextDir", "↓ 竖排（从左向右）", "", false, false, "vertical-lr"),
+    ].join("");
+
+    const autoFitSubHtml = [
+      item("autoFit", "根据窗口自动调整"),
+      item("distRows", "平均分布各行"),
+      item("distCols", "平均分布各列"),
+      sep,
+      item("toggleHeaderRow", "首行标题底纹开关"),
+      item("toggleRepeatHeader", g.repeatHeader === true ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
+    ].join("");
+
     let menuItems = [];
     if (kind === "col") {
-      // 1. 列专属右键菜单
+      // 1. Word 风格列专属右键菜单（图 7）
       menuItems = [
-        item("addColLeft", `← 在左侧插入 ${cCnt} 列`),
-        item("addColRight", `→ 在右侧插入 ${cCnt} 列`),
-        item("delCol", `✕ 删除选中列 (${cCnt}列)`, "", g.cols <= cCnt, true),
+        item("cutCells", `✂ 剪切 (${scopeLbl})`, "Ctrl+X"),
+        item("copyCells", `⧉ 复制 (${scopeLbl})`, "Ctrl+C"),
+        item("pasteCells", "📋 粘贴到选中列", "Ctrl+V"),
         sep,
+        sub("⊞ 插入", insertSubHtml),
+        item("delCol", `✕ 删除列 (${cCnt}列)`, "", g.cols <= cCnt, true),
+        isMultiCell ? item("mergeSel", "⊞ 合并单元格") : "",
+        hasMergeInSel ? item("unmerge", "⊞ 拆分单元格") : "",
+        item("distRows", "⇕ 平均分布各行"),
         item("distCols", "⇄ 平均分布各列"),
+        sep,
+        sub("⊞ 边框样式", borderSubHtml),
+        sub("┼ 对齐方式", alignSubHtml),
+        sub("🎨 文字与底纹", fmtSubHtml),
+        sub("↕ 文字方向", textDirSubHtml),
         sub("↕ 按当前列排序", [
           item("sortAsc", `第 ${sel.c1 + 1} 列升序 (A→Z / 1→9)`),
           item("sortDesc", `第 ${sel.c1 + 1} 列降序 (Z→A / 9→1)`),
         ].join("")),
-        isMultiCell ? item("mergeSel", "合并单元格") : "",
-        hasMergeInSel ? item("unmerge", "拆分合并单元格") : "",
         sep,
-        item("cutCells", `剪切 (${scopeLbl})`, "Ctrl+X"),
-        item("copyCells", `复制 (${scopeLbl})`, "Ctrl+C"),
-        item("pasteCells", "粘贴到选中列", "Ctrl+V"),
-        item("clearCells", "清空列内容", "Del"),
-        sep,
-        sub("列对齐方式", alignSubHtml),
-        sub("列文字与边框底纹", fmtSubHtml),
+        item("openTblModal", "⚙ 表格属性...", "", false, false, "col"),
+        item("openComment", "💬 新建批注"),
       ];
     } else if (kind === "row") {
-      // 2. 行专属右键菜单
+      // 2. Word 风格行专属右键菜单（图 8）
       menuItems = [
-        item("addRowAbove", `↑ 在上方插入 ${rCnt} 行`),
-        item("addRowBelow", `↓ 在下方插入 ${rCnt} 行`),
-        item("delRow", `✕ 删除选中行 (${rCnt}行)`, "", g.rows <= rCnt, true),
+        item("cutCells", `✂ 剪切 (${scopeLbl})`, "Ctrl+X"),
+        item("copyCells", `⧉ 复制 (${scopeLbl})`, "Ctrl+C"),
+        item("pasteCells", "📋 粘贴到选中行", "Ctrl+V"),
         sep,
+        sub("⊞ 插入", insertSubHtml),
+        item("delRow", `✕ 删除行 (${rCnt}行)`, "", g.rows <= rCnt, true),
+        isMultiCell ? item("mergeSel", "⊞ 合并单元格") : "",
+        hasMergeInSel ? item("unmerge", "⊞ 拆分单元格") : "",
         item("distRows", "⇕ 平均分布各行"),
+        item("distCols", "⇄ 平均分布各列"),
         item("splitTable", "✂ 在此行拆分表格", "", sel.r1 <= 0 || sel.r1 >= g.rows),
+        sep,
+        sub("⊞ 边框样式", borderSubHtml),
+        sub("┼ 对齐方式", alignSubHtml),
+        sub("🎨 文字与底纹", fmtSubHtml),
+        sub("↕ 文字方向", textDirSubHtml),
         item("toggleHeaderRow", "首行标题底纹开关"),
         item("toggleRepeatHeader", g.repeatHeader === true ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
-        isMultiCell ? item("mergeSel", "合并单元格") : "",
-        hasMergeInSel ? item("unmerge", "拆分合并单元格") : "",
         sep,
-        item("cutCells", `剪切 (${scopeLbl})`, "Ctrl+X"),
-        item("copyCells", `复制 (${scopeLbl})`, "Ctrl+C"),
-        item("pasteCells", "粘贴到选中行", "Ctrl+V"),
-        item("clearCells", "清空行内容", "Del"),
-        sep,
-        sub("行对齐方式", alignSubHtml),
-        sub("行文字与边框底纹", fmtSubHtml),
+        item("openTblModal", "⚙ 表格属性...", "", false, false, "row"),
+        item("openComment", "💬 新建批注"),
       ];
     } else if (kind === "table") {
-      // 3. 整表专属右键菜单
+      // 3. Word 风格整表专属右键菜单（图 5 / 图 6）
       menuItems = [
-        item("openTblModal", "⚙ 表格参数配置..."),
+        item("cutCells", "✂ 剪切 (整表)", "Ctrl+X"),
+        item("copyCells", "⧉ 复制 (整表)", "Ctrl+C"),
+        item("pasteCells", "📋 粘贴", "Ctrl+V"),
+        sep,
+        sub("⊞ 插入", insertSubHtml),
+        item("delTable", "✕ 删除表格", "Del", false, true),
+        item("distRows", "⇕ 平均分布各行"),
+        item("distCols", "⇄ 平均分布各列"),
+        sep,
+        sub("⊞ 边框样式", borderSubHtml),
+        sub("⤢ 自动调整", autoFitSubHtml),
         sub("⊞ 文字环绕 / 布局模式", WORD_LAYOUT_OPTIONS.map((o) =>
           item("setLayout", `${(blk.layoutMode || "inline") === o.mode ? "✓ " : ""}${o.label}`, "", false, false, o.mode)
         ).join("")),
+        sub("┼ 整表对齐与底纹", alignSubHtml + sep + fmtSubHtml),
+        sub("↕ 文字方向", textDirSubHtml),
         sep,
-        sub("⊞ 表格样式预设", [
-          item("setTblStyle", "标准全框网格", "", false, false, "grid"),
-          item("setTblStyle", "学术公文三线表", "", false, false, "three_line"),
-          item("setTblStyle", "商务斑马纹表", "", false, false, "zebra"),
-          item("setTblStyle", "无边框表", "", false, false, "borderless"),
+        item("insertCaption", blk.autoCaption ? "✓ 隐藏表格题注" : "🏷 插入题注..."),
+        item("openTblModal", "⚙ 表格属性...", "", false, false, "table"),
+        item("openComment", "💬 新建批注"),
+        sep,
+        sub("⇅ 表格位置与清理", [
+          item("moveTblUp", "↑ 上移表格"),
+          item("moveTblDown", "↓ 下移表格"),
+          item("dupTable", "⧉ 复制整个表格"),
+          item("clearCells", "清空整表内容"),
         ].join("")),
-        sub("⤢ 自动调整与分布", [
-          item("distCols", "平均分布各列"),
-          item("distRows", "平均分布各行"),
-          item("autoFit", "根据窗口自动调整"),
-          sep,
-          item("toggleHeaderRow", "首行标题底纹开关"),
-          item("toggleRepeatHeader", g.repeatHeader === true ? "✓ 跨页重复表头（已开启）" : "开启跨页重复表头"),
-        ].join("")),
-        sub("整表对齐方式", alignSubHtml),
-        sub("整表文字与边框底纹", fmtSubHtml),
-        sep,
-        item("cutCells", "剪切 (整表)", "Ctrl+X"),
-        item("copyCells", "复制 (整表)", "Ctrl+C"),
-        item("moveTblUp", "↑ 上移表格"),
-        item("moveTblDown", "↓ 下移表格"),
-        item("dupTable", "⧉ 复制整个表格"),
-        item("clearCells", "清空整表内容", "Del"),
-        sep,
-        item("delTable", "✕ 删除整个表格", "", false, true),
       ];
     } else {
-      // 4. 单元格专属右键菜单
+      // 4. Word 风格单元格专属右键菜单（图 9 / 图 10）
       menuItems = [
-        item("cutCells", `剪切 (${scopeLbl})`, "Ctrl+X"),
-        item("copyCells", `复制 (${scopeLbl})`, "Ctrl+C"),
-        item("pasteCells", "粘贴到选区", "Ctrl+V"),
-        item("clearCells", "清空内容", "Del"),
+        item("cutCells", `✂ 剪切 (${scopeLbl})`, "Ctrl+X"),
+        item("copyCells", `⧉ 复制 (${scopeLbl})`, "Ctrl+C"),
+        item("pasteCells", "📋 粘贴", "Ctrl+V"),
         sep,
-        item("mergeSel", "合并单元格", "", !isMultiCell),
-        item("unmerge", hasMergeInSel ? "拆分合并单元格" : "拆分当前单元格", ""),
+        sub("⊞ 插入", insertSubHtml),
+        sub("✕ 删除单元格", [
+          item("delRow", "删除当前行", "", g.rows <= 1, true),
+          item("delCol", "删除当前列", "", g.cols <= 1, true),
+          item("clearCells", "清空单元格内容"),
+          sep,
+          item("delTable", "删除整个表格", "", false, true),
+        ].join("")),
+        isMultiCell ? item("mergeSel", "⊞ 合并单元格") : "",
+        item("unmerge", hasMergeInSel ? "⊞ 拆分合并单元格" : "⊞ 拆分单元格"),
         sep,
-        sub("单元格对齐方式", alignSubHtml),
-        sub("文字与边框底纹", fmtSubHtml),
-        sub("插入汇总公式", [
+        sub("⊞ 边框样式", borderSubHtml),
+        sub("┼ 对齐方式", alignSubHtml),
+        sub("🎨 文字与底纹", fmtSubHtml),
+        sub("↕ 文字方向", textDirSubHtml),
+        sep,
+        item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
+        item("openHyperlink", "🔗 链接..."),
+        item("openComment", "💬 新建批注"),
+        sep,
+        sub("∑ 插入汇总公式", [
           item("insertFormula", "纵向求和 =SUM(ABOVE)", "", false, false, "=SUM(ABOVE)"),
           item("insertFormula", "横向求和 =SUM(LEFT)", "", false, false, "=SUM(LEFT)"),
           item("insertFormula", "纵向均值 =AVERAGE(ABOVE)", "", false, false, "=AVERAGE(ABOVE)"),
           item("insertFormula", "纵向计数 =COUNT(ABOVE)", "", false, false, "=COUNT(ABOVE)"),
         ].join("")),
-        sub("嵌入组件到单元格", [
+        sub("⊞ 嵌入组件到单元格", [
           item("embedCellWidget", "柱状图", "", false, false, "bar"),
           item("embedCellWidget", "折线图", "", false, false, "line"),
           item("embedCellWidget", "饼图", "", false, false, "pie"),
@@ -2637,8 +2689,7 @@ export class DocDesigner {
           item("embedCellWidget", "图片 / Logo", "", false, false, "image"),
         ].join("")),
         g.cells?.[`${sel.r1},${sel.c1}`]?.widget ? item("removeCellWidget", "✕ 移除单元格组件", "", false, true) : "",
-        sep,
-        sub("选择范围", [
+        sub("⊞ 选择范围", [
           item("selRow", "选中整行"),
           item("selCol", "选中整列"),
           item("selTable", "选中整个表格"),
@@ -2869,6 +2920,145 @@ export class DocDesigner {
     return true;
   }
 
+  /** 插入列时按页面左右边框自动扩张表格宽度；左右均无法增加时平均/等比压缩各列宽 */
+  _fitStaticTableColsOnInsert(blk, atC, count, preferSide = "right") {
+    const g = blk?.staticGrid;
+    if (!g || count <= 0) return;
+    const oldCols = Math.max(1, Number(g.cols || 1));
+    const newCols = oldCols + count;
+    const geo = this._getLayoutGeometry(this.config?.page);
+    const contentW = Math.max(160, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+    const isFloat = blk.layoutMode === "float_front" || blk.layoutMode === "float_back";
+    const card = document.querySelector(`.doc-atom-block[data-blk-id="${CSS.escape(blk.id)}"]`);
+    const zoom = this.zoom || 1;
+    const measuredW = card ? Math.round(card.getBoundingClientRect().width / zoom) : 0;
+    const curW = Math.max(60, Math.min(contentW, Number(blk.w || 0) || measuredW || contentW));
+
+    let curX = 0;
+    let availLeft = 0;
+    let availRight = 0;
+    if (isFloat) {
+      curX = Math.max(0, Math.min(Math.max(0, contentW - curW), Math.round(Number(blk.x || 0))));
+      availLeft = curX;
+      availRight = Math.max(0, contentW - curX - curW);
+    } else if (Number(blk.w || 0) > 0 && curW < contentW - 1) {
+      const al = blk.align || "left";
+      if (al === "right" || blk.layoutMode === "wrap_right") {
+        availLeft = Math.max(0, contentW - curW);
+        availRight = 0;
+      } else if (al === "center") {
+        availLeft = Math.floor((contentW - curW) / 2);
+        availRight = Math.max(0, contentW - curW - availLeft);
+      } else {
+        availLeft = 0;
+        availRight = Math.max(0, contentW - curW);
+      }
+    }
+
+    const hasCustomW = Boolean(g.colWidths && Object.keys(g.colWidths).length > 0);
+    let oldWs;
+    if (hasCustomW) {
+      const defCW = Math.max(36, Math.round(curW / oldCols));
+      const raw = Array.from({ length: oldCols }, (_, ci) => Math.max(24, Number(g.colWidths[String(ci)] || defCW)));
+      const rawSum = raw.reduce((a, b) => a + b, 0) || 1;
+      oldWs = raw.map((w) => (w / rawSum) * curW);
+    } else {
+      oldWs = Array.from({ length: oldCols }, () => curW / oldCols);
+    }
+
+    const refIdx = Math.min(oldCols - 1, Math.max(0, atC > 0 ? atC - 1 : 0));
+    const refColW = Math.max(36, Math.round(oldWs[refIdx] || curW / oldCols));
+    const needW = refColW * count;
+
+    let growL = 0;
+    let growR = 0;
+    if (preferSide === "left") {
+      growL = Math.min(needW, availLeft);
+      growR = Math.min(Math.max(0, needW - growL), availRight);
+    } else {
+      growR = Math.min(needW, availRight);
+      growL = Math.min(Math.max(0, needW - growR), availLeft);
+    }
+
+    const nextW = Math.min(contentW, curW + growL + growR);
+    if (isFloat) {
+      blk.x = Math.max(0, Math.round(curX - growL));
+    }
+    blk.w = !isFloat && nextW >= contentW - 1 ? 0 : Math.round(nextW);
+
+    const rawNextWs = [
+      ...oldWs.slice(0, atC),
+      ...Array.from({ length: count }, () => refColW),
+      ...oldWs.slice(atC),
+    ];
+    const rawSum = rawNextWs.reduce((a, b) => a + b, 0) || 1;
+    if (!hasCustomW && rawSum >= nextW - 1) {
+      delete g.colWidths;
+    } else {
+      const scale = rawSum > nextW ? nextW / rawSum : 1;
+      const nextMap = {};
+      for (let ci = 0; ci < newCols; ci++) {
+        nextMap[String(ci)] = Math.max(20, Math.round(rawNextWs[ci] * scale));
+      }
+      g.colWidths = nextMap;
+    }
+  }
+
+  /** 插入行时表格高度向下增加直至对齐当前页底边框；触底后不再增高，改为平均压缩各行高度 */
+  _fitStaticTableRowsOnInsert(blk, atR, count) {
+    const g = blk?.staticGrid;
+    if (!g || count <= 0) return;
+    const oldRows = Math.max(1, Number(g.rows || 1));
+    const newRows = oldRows + count;
+    const geo = this._getLayoutGeometry(this.config?.page);
+    const bodyH = Math.max(120, Math.floor(geo.bodyH));
+    const stride = Math.max(bodyH, Math.floor(geo.stride));
+    const isFloat = blk.layoutMode === "float_front" || blk.layoutMode === "float_back";
+    const card = document.querySelector(`.doc-atom-block[data-blk-id="${CSS.escape(blk.id)}"]`);
+    const zoom = this.zoom || 1;
+
+    let localTop = 0;
+    if (isFloat) {
+      localTop = Math.max(0, Math.round(Number(blk.y || 0))) % stride;
+    } else if (card) {
+      localTop = Math.max(0, Math.round(card.offsetTop || 0)) % stride;
+    }
+    const maxAvailH = Math.max(48, Math.floor(bodyH - localTop - 2));
+
+    const DEF_ROW_H = 32;
+    const hasCustomRH = Boolean(g.rowHeights && Object.keys(g.rowHeights).length > 0);
+    const oldHs = Array.from({ length: oldRows }, (_, r) => {
+      const saved = Number(g.rowHeights?.[String(r)] || 0);
+      if (saved > 0) return saved;
+      const trEl = card?.querySelector(`tr[data-stbl-row="${r}"]`);
+      const domH = trEl ? Math.round(trEl.getBoundingClientRect().height / zoom) : 0;
+      return domH > 0 ? domH : DEF_ROW_H;
+    });
+
+    const refIdx = Math.min(oldRows - 1, Math.max(0, atR > 0 ? atR - 1 : 0));
+    const refRowH = Math.max(20, Math.round(oldHs[refIdx] || DEF_ROW_H));
+    const rawNextHs = [
+      ...oldHs.slice(0, atR),
+      ...Array.from({ length: count }, () => refRowH),
+      ...oldHs.slice(atR),
+    ];
+    const desiredH = rawNextHs.reduce((a, b) => a + b, 0);
+
+    blk.height = 0;
+    if (desiredH <= maxAvailH) {
+      if (hasCustomRH) {
+        const nextRH = {};
+        for (let r = 0; r < newRows; r++) nextRH[String(r)] = Math.max(16, Math.round(rawNextHs[r]));
+        g.rowHeights = nextRH;
+      }
+    } else {
+      const compressedH = Math.max(16, Math.floor(maxAvailH / newRows));
+      const nextRH = {};
+      for (let r = 0; r < newRows; r++) nextRH[String(r)] = compressedH;
+      g.rowHeights = nextRH;
+    }
+  }
+
   /** 执行文档静态表格全部 Word/WPS 级批量操作（支持单格/区域/多行/多列/整表） */
   async _execStaticTableAction(bid, act, extra = "") {
     const blkIdx = (this.config?.blocks || []).findIndex((b) => b.id === bid);
@@ -2881,7 +3071,37 @@ export class DocDesigner {
 
     const stage = document.getElementById("docStageViewport");
     if (act === "openTblModal") {
-      this._openDocTableModal(blk);
+      this._openDocTableModal(blk, extra || "table");
+      return;
+    }
+    if (act === "openComment") {
+      this._openCommentModal(blk.id);
+      return;
+    }
+    if (act === "openHyperlink") {
+      this._openHyperlinkModal?.();
+      return;
+    }
+    if (act === "insertCaption") {
+      this._pushUndo();
+      blk.autoCaption = !blk.autoCaption;
+      if (blk.autoCaption && !blk.title) blk.title = "表格";
+      this.renderStage();
+      this.renderProps();
+      showToast(blk.autoCaption ? "已插入表格题注" : "已隐藏表格题注", "ok");
+      return;
+    }
+    if (act === "setTextDir") {
+      this._pushUndo();
+      const wm = extra || "horizontal-tb";
+      for (let r = sel.r1; r <= sel.r2; r++) {
+        for (let c = sel.c1; c <= sel.c2; c++) {
+          const k = `${r},${c}`;
+          const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+          g.cells[k] = { ...prev, style: { ...(prev.style || { border: true }), writingMode: wm } };
+        }
+      }
+      this.renderStage();
       return;
     }
     if (act === "setLayout") {
@@ -2963,6 +3183,9 @@ export class DocDesigner {
       return;
     }
     if (act === "selTable") {
+      if (document.activeElement?.closest?.("td[data-stbl-id]")) {
+        try { document.activeElement.blur(); } catch { /* ignore */ }
+      }
       this._stblSel = { bid, r1: 0, c1: 0, r2: g.rows - 1, c2: g.cols - 1, mode: "table" };
       this._syncStblSelectionDOM(stage, bid);
       this._showStblTablePopup(bid);
@@ -3065,6 +3288,8 @@ export class DocDesigner {
 
     if (act === "delTable") {
       this._stblSel = null;
+      this._activeStblCell = null;
+      this._hideStblTablePopup?.();
       this._handleBlockAction("del", blkIdx);
       return;
     }
@@ -3072,6 +3297,7 @@ export class DocDesigner {
     this._pushUndo();
 
     const insertRowsAt = (atR, count) => {
+      this._fitStaticTableRowsOnInsert(blk, atR, count);
       const nc = {};
       Object.entries(g.cells || {}).forEach(([k, v]) => {
         const [r, c] = k.split(",").map(Number);
@@ -3092,7 +3318,8 @@ export class DocDesigner {
       this._stblSel = { bid, r1: atR, c1: sel.c1, r2: atR + count - 1, c2: sel.c2, mode: sel.mode };
     };
 
-    const insertColsAt = (atC, count) => {
+    const insertColsAt = (atC, count, preferSide = "right") => {
+      this._fitStaticTableColsOnInsert(blk, atC, count, preferSide);
       const nc = {};
       Object.entries(g.cells || {}).forEach(([k, v]) => {
         const [r, c] = k.split(",").map(Number);
@@ -3109,14 +3336,6 @@ export class DocDesigner {
       }
       g.cells = nc;
       g.cols += count;
-      if (g.colWidths) {
-        const nw = {};
-        Object.entries(g.colWidths).forEach(([ck, wv]) => {
-          const ci = Number(ck);
-          nw[String(ci >= atC ? ci + count : ci)] = wv;
-        });
-        g.colWidths = nw;
-      }
       g.merges = (g.merges || []).map((m) => {
         if (m.c1 >= atC) return { ...m, c1: m.c1 + count, c2: m.c2 + count };
         if (m.c2 >= atC) return { ...m, c2: m.c2 + count };
@@ -3141,6 +3360,15 @@ export class DocDesigner {
         else if (r > sel.r2) nc[`${r - rCnt},${c}`] = v;
       });
       g.cells = nc;
+      if (g.rowHeights) {
+        const nrh = {};
+        Object.entries(g.rowHeights).forEach(([rk, hv]) => {
+          const ri = Number(rk);
+          if (ri < sel.r1) nrh[String(ri)] = hv;
+          else if (ri > sel.r2) nrh[String(ri - rCnt)] = hv;
+        });
+        g.rowHeights = nrh;
+      }
       g.rows -= rCnt;
       g.merges = (g.merges || [])
         .filter((m) => m.r2 < sel.r1 || m.r1 > sel.r2)
@@ -3148,9 +3376,9 @@ export class DocDesigner {
       const nr = Math.min(sel.r1, g.rows - 1);
       this._stblSel = { bid, r1: nr, c1: sel.c1, r2: nr, c2: sel.c2, mode: "cell" };
     } else if (act === "addColLeft") {
-      insertColsAt(sel.c1, cCnt);
+      insertColsAt(sel.c1, cCnt, "left");
     } else if (act === "addColRight" || act === "addCol") {
-      insertColsAt(act === "addCol" ? g.cols : sel.c2 + 1, act === "addCol" ? 1 : cCnt);
+      insertColsAt(act === "addCol" ? g.cols : sel.c2 + 1, act === "addCol" ? 1 : cCnt, "right");
     } else if (act === "delCol") {
       if (g.cols <= cCnt) {
         showToast("表格至少保留 1 列", "info");
@@ -3356,8 +3584,12 @@ export class DocDesigner {
       const eachW = Math.max(48, Math.floor(contentW / Math.max(1, g.cols)));
       g.colWidths = {};
       for (let c = 0; c < g.cols; c++) g.colWidths[String(c)] = eachW;
-    } else if (act === "distRows" || act === "autoFit") {
+    } else if (act === "distRows") {
+      delete g.rowHeights;
+      blk.height = 0;
+    } else if (act === "autoFit") {
       delete g.colWidths;
+      blk.w = 0;
     } else if (act === "toggleRepeatHeader") {
       g.repeatHeader = g.repeatHeader === true ? false : true;
       showToast(g.repeatHeader ? "已开启跨页重复表头（打印与 Word 导出同步生效）" : "已关闭跨页重复表头", "ok");
@@ -4305,6 +4537,7 @@ export class DocDesigner {
             st.lineHeight ? `line-height:${st.lineHeight}` : "",
             st.align ? `text-align:${st.align}` : "",
             st.valign ? `vertical-align:${st.valign}` : "",
+            st.writingMode && st.writingMode !== "horizontal-tb" ? `writing-mode:${st.writingMode};text-orientation:mixed` : "",
             Number(st.indent || 0) > 0 ? `padding-left:${8 + Number(st.indent) * 14}px` : "",
             sideBorderCss("top", st.borderTop),
             sideBorderCss("bottom", st.borderBottom),
@@ -4341,7 +4574,7 @@ export class DocDesigner {
               }
             }
           }
-          const resizerHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-resizer" data-stbl-resize-bid="${esc(blk.id)}" data-stbl-resize-col="${c}" contenteditable="false" title="拖拽调整列宽"></span>` : "";
+          const resizerHtml = canEdit && r === 0 && c < gC - 1 ? `<span class="doc-stbl-col-resizer" data-stbl-resize-bid="${esc(blk.id)}" data-stbl-resize-col="${c}" contenteditable="false" title="拖拽调整列宽"></span>` : "";
           const rowResizerHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-resizer" data-stbl-rresize-bid="${esc(blk.id)}" data-stbl-rresize-row="${r}" contenteditable="false" title="拖拽调整行高"></span>` : "";
           const colSelHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-sel" data-stbl-colsel-bid="${esc(blk.id)}" data-stbl-colsel="${c}" contenteditable="false" title="点击选中整列 · 拖动/Shift选多列 · 右键列菜单"></span>` : "";
           const rowSelHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-sel" data-stbl-rowsel-bid="${esc(blk.id)}" data-stbl-rowsel="${r}" contenteditable="false" title="点击选中整行 · 拖动/Shift选多行 · 右键行菜单"></span>` : "";
@@ -4353,8 +4586,10 @@ export class DocDesigner {
           const tdCls = tdClsArr.length ? ` class="${tdClsArr.join(" ")}"` : "";
           tds += `<td${tdCls}${spAttr}${edAttr} style="${posCss}${css}">${rowSelHtml}${colSelHtml}${innerCell}${resizerHtml}${rowResizerHtml}</td>`;
         }
-        const rhPx = g.rowHeights && g.rowHeights[String(r)] ? ` style="height:${Number(g.rowHeights[String(r)])}px;"` : "";
-        const rowHtml = `<tr data-stbl-row="${r}"${rhPx}>${tds}</tr>`;
+        const rhVal = g.rowHeights && g.rowHeights[String(r)] ? Number(g.rowHeights[String(r)]) : 0;
+        const rhPx = rhVal > 0 ? ` style="height:${rhVal}px;"` : "";
+        const rowCls = rhVal > 0 && rhVal < 28 ? ` class="is-compact-row"` : "";
+        const rowHtml = `<tr data-stbl-row="${r}"${rowCls}${rhPx}>${tds}</tr>`;
         if (r === 0 && g.repeatHeader === true && g.rows > 1) {
           theadTr = rowHtml;
         } else {
@@ -4364,23 +4599,20 @@ export class DocDesigner {
       const colWMap = g.colWidths || {};
       const hasCustomColW = Object.keys(colWMap).length > 0;
       const defaultColW = Math.max(84, Math.round(600 / Math.max(1, g.cols)));
-      let totalTblW = 0;
-      const colgroup = hasCustomColW
-        ? `<colgroup>${Array.from({ length: g.cols }, (_, ci) => {
-            const cwPx = Math.max(48, Number(colWMap[String(ci)] || defaultColW));
-            totalTblW += cwPx;
-            return `<col style="width:${cwPx}px">`;
-          }).join("")}</colgroup>`
-        : "";
-      const tblSizeCss = hasCustomColW ? ` style="width:${totalTblW}px;min-width:100%;max-width:none;"` : "";
-      const styleCls = (g.tblStyle === "three_line" ? " is-three-line" : g.tblStyle === "borderless" ? " is-borderless" : "") + (hasCustomColW ? " has-custom-colw" : "");
+      const eqPct = (100 / Math.max(1, g.cols)).toFixed(4);
+      let colgroup = "";
+      if (hasCustomColW) {
+        const rawWs = Array.from({ length: g.cols }, (_, ci) => Math.max(36, Number(colWMap[String(ci)] || defaultColW)));
+        const sumW = rawWs.reduce((a, b) => a + b, 0) || 1;
+        colgroup = `<colgroup>${rawWs.map((w) => `<col style="width:${((w / sumW) * 100).toFixed(4)}%">`).join("")}</colgroup>`;
+      } else {
+        colgroup = `<colgroup>${Array.from({ length: g.cols }, () => `<col style="width:${eqPct}%">`).join("")}</colgroup>`;
+      }
+      const tblSizeCss = ` style="width:100%;max-width:100%;"`;
+      const styleCls = g.tblStyle === "three_line" ? " is-three-line" : g.tblStyle === "borderless" ? " is-borderless" : "";
       const cornerHtml = editable ? `<button type="button" class="doc-stbl-corner-sel" data-stbl-all="${esc(blk.id)}" contenteditable="false" title="点击全选整表 · 右键整表菜单">✥</button>` : "";
-      const quickAddHtml = editable
-        ? `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="row" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="left:-9px;bottom:-8px;" title="表尾快捷新增一行">+</button>` +
-          `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="col" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="right:-9px;top:-8px;" title="表右快捷新增一列">+</button>`
-        : "";
       const theadHtml = theadTr ? `<thead>${theadTr}</thead>` : "";
-      return `<div class="doc-stbl-wrap${editable ? " is-stbl-editable" : ""}" data-stbl-wrap="${esc(blk.id)}">${cornerHtml}${quickAddHtml}<table class="doc-preview-tbl${styleCls}" data-stbl-table="${esc(blk.id)}"${tblSizeCss}>${colgroup}${theadHtml}<tbody>${trs}</tbody></table></div>`;
+      return `<div class="doc-stbl-wrap${editable ? " is-stbl-editable" : ""}" data-stbl-wrap="${esc(blk.id)}">${cornerHtml}<table class="doc-preview-tbl${styleCls}" data-stbl-table="${esc(blk.id)}"${tblSizeCss}>${colgroup}${theadHtml}<tbody>${trs}</tbody></table></div>`;
     }
     const cols = blk.columns || [];
     const rows = blk.staticRows || [];
@@ -6913,7 +7145,15 @@ export class DocDesigner {
         // 若当前静态表格处于多格 / 整行 / 整列 / 整表选区态，优先由表格批量操作接管 Ctrl+C/X/V 与 Delete/Backspace
         const stSel = this._stblSel;
         if (stSel && this.selectedBlockId === stSel.bid) {
-          const isStMulti = stSel.mode !== "cell" || stSel.r1 !== stSel.r2 || stSel.c1 !== stSel.c2;
+          const stBlk = (this.config?.blocks || []).find((b) => b.id === stSel.bid);
+          const normSel = stBlk?.staticGrid ? this._getStblNormSel(stSel.bid, stBlk.staticGrid) : stSel;
+          const isStMulti = normSel.mode !== "cell" || normSel.r1 !== normSel.r2 || normSel.c1 !== normSel.c2;
+          if (normSel.mode === "table" && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
+            e.preventDefault();
+            e.stopPropagation();
+            this._execStaticTableAction(stSel.bid, "delTable");
+            return;
+          }
           if (isStMulti) {
             if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) {
               e.preventDefault();
@@ -8302,6 +8542,7 @@ export class DocDesigner {
     const mlCounters = [0, 0, 0, 0, 0, 0];
     const olCounters = [0, 0, 0, 0, 0, 0];
     let figCounter = 0;
+    let tblCounter = 0;
 
     const blocksHtml = this.config.blocks
       .map((blk, idx) => {
@@ -8435,13 +8676,23 @@ export class DocDesigner {
             .join("");
           inner = `<div class="doc-kpi-row">${cells}</div>`;
         } else if (blk.type === "table") {
+          tblCounter++;
           const boxCfg = this._computeWordBlockBox(blk);
           wrapExtraCls = `${boxCfg.cls} is-single-frame-block is-doc-table-block`;
-          wrapExtraStyle = boxCfg.style;
+          const indCss =
+            (!blk.layoutMode || blk.layoutMode === "inline") && (blk.align || "left") === "left" && Number(blk.indent || 0) > 0
+              ? `margin-left:${Math.round(Number(blk.indent))}px;`
+              : "";
+          wrapExtraStyle = `${boxCfg.style}${indCss}`;
+          const tblCapHtml = blk.autoCaption ? `<div class="doc-caption-line" style="margin-bottom:4px;">表 ${tblCounter} · ${esc(blk.title || "表格")}</div>` : "";
           const hCss = Number(blk.height || 0) > 0 ? `height:${Number(blk.height)}px;overflow:auto;` : "overflow-x:auto;";
           if (blk.staticGrid || blk.staticRows) {
-            inner = `<div class="doc-chart-placeholder" style="padding:0;overflow:visible;">
-              <div class="doc-stbl-scroll" style="${hCss}">${this._renderStaticTableHtml(blk, true)}</div>
+            const quickAddOuter =
+              `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="row" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="left:-9px;bottom:-8px;" title="表尾快捷新增一行">+</button>` +
+              `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="col" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="right:-9px;top:-8px;" title="表右快捷新增一列">+</button>`;
+            inner = `${tblCapHtml}<div class="doc-chart-placeholder" style="padding:0;overflow:visible;position:relative;">
+              ${quickAddOuter}
+              <div class="doc-stbl-scroll" style="overflow:visible;">${this._renderStaticTableHtml(blk, true)}</div>
               <div class="widget-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" title="拖拽调节表格宽度"></div>
               <div class="widget-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" title="拖拽调节表格高度"></div>
               <div class="widget-resize-handle" data-doc-wresize="${idx}" data-resize-axis="se" title="拖拽调节表格大小"></div>
@@ -8464,7 +8715,7 @@ export class DocDesigner {
               tbodyHtml = `<tr>${(cols.length ? cols : ["—"]).map((c) => `<td class="mono">#{${esc(c)}}</td>`).join("")}</tr>`;
             }
             inner = `<div class="doc-chart-placeholder" style="padding:0;overflow:visible;">
-              <div class="doc-preview-tbl-wrap" style="${hCss}"><table class="doc-preview-tbl"><thead><tr>${ths || "<th>—</th>"}</tr></thead><tbody>${tbodyHtml}</tbody></table></div>
+              <div class="doc-preview-tbl-wrap" style="overflow:visible;"><table class="doc-preview-tbl"><thead><tr>${ths || "<th>—</th>"}</tr></thead><tbody>${tbodyHtml}</tbody></table></div>
               <div class="widget-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" title="拖拽调节表格宽度"></div>
               <div class="widget-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" title="拖拽调节表格高度"></div>
               <div class="widget-resize-handle" data-doc-wresize="${idx}" data-resize-axis="se" title="拖拽调节表格大小"></div>
@@ -9747,6 +9998,9 @@ export class DocDesigner {
       const doneBlk = this.config?.blocks?.find((b) => b.id === doneBid);
       const doneSel = doneBlk?.staticGrid && this._stblSel?.bid === doneBid ? this._getStblNormSel(doneBid, doneBlk.staticGrid) : null;
       if (doneSel && doneSel.mode === "table" && wasMoved) {
+        if (document.activeElement?.closest?.("td[data-stbl-id]")) {
+          try { document.activeElement.blur(); } catch { /* ignore */ }
+        }
         this._stblSel = { bid: doneBid, r1: doneSel.r1, c1: doneSel.c1, r2: doneSel.r2, c2: doneSel.c2, mode: "table" };
         this._syncStblSelectionDOM(stage, doneBid);
         this._showStblTablePopup(doneBid);
@@ -10004,8 +10258,15 @@ export class DocDesigner {
         }
         // 放行 Ctrl+S / Ctrl+Z / Ctrl+Y / Ctrl+B / Ctrl+I / Ctrl+U 交由全局保存、撤销与格式引擎处理
         if ((ev.ctrlKey || ev.metaKey) && ["s", "z", "y", "b", "i", "u"].includes(k)) return;
-        const s = this._stblSel && this._stblSel.bid === bid ? this._stblSel : null;
+        const blkK = this.config?.blocks?.find((b) => b.id === bid);
+        const s = this._stblSel && this._stblSel.bid === bid ? (blkK?.staticGrid ? this._getStblNormSel(bid, blkK.staticGrid) : this._stblSel) : null;
         const isMultiSel = Boolean(s && (s.mode !== "cell" || s.r1 !== s.r2 || s.c1 !== s.c2));
+        if (s?.mode === "table" && (ev.key === "Delete" || ev.key === "Backspace")) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this._execStaticTableAction(bid, "delTable");
+          return;
+        }
         if (isMultiSel && (ev.key === "Delete" || ev.key === "Backspace")) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -10322,6 +10583,9 @@ export class DocDesigner {
         const bid = btn.dataset.stblAll;
         const blk = this.config?.blocks?.find((b) => b.id === bid);
         if (!blk?.staticGrid) return;
+        if (document.activeElement?.closest?.("td[data-stbl-id]")) {
+          try { document.activeElement.blur(); } catch { /* ignore */ }
+        }
         this._selectDocBlockVisual(stage, bid);
         this._activeStblCell = { bid, r: 0, c: 0 };
         this._stblSel = { bid, r1: 0, c1: 0, r2: blk.staticGrid.rows - 1, c2: blk.staticGrid.cols - 1, mode: "table" };
@@ -10358,7 +10622,7 @@ export class DocDesigner {
       });
     });
 
-    // 6. 静态表格表头列分隔线拖拽调整列宽（双击均分各列宽）
+    // 6. 静态表格列分隔线拖拽调整列宽（Word 风格：在当前列与右邻列间联动分配，总宽恒定 100%、永不出横向滚动条；双击均分各列宽）
     stage.querySelectorAll("[data-stbl-resize-col]").forEach((h) => {
       h.addEventListener("dblclick", (ev) => {
         ev.preventDefault();
@@ -10371,16 +10635,33 @@ export class DocDesigner {
         const bid = h.dataset.stblResizeBid;
         const cIdx = Number(h.dataset.stblResizeCol);
         const blk = this.config?.blocks?.find((b) => b.id === bid);
-        const td = h.closest("td");
-        if (!blk?.staticGrid || !td) return;
+        const tbl = h.closest("table");
+        if (!blk?.staticGrid || !tbl) return;
+        const g = blk.staticGrid;
+        if (cIdx < 0 || cIdx >= g.cols - 1) return;
         this._pushUndo();
+        const zoomVal = this.zoom || 1;
+        const colsEls = [...tbl.querySelectorAll("colgroup > col")];
+        const firstRowTds = [...tbl.querySelectorAll("tr[data-stbl-row='0'] > td")];
+        const baseWs = Array.from({ length: g.cols }, (_, ci) => {
+          const el = colsEls[ci] || firstRowTds[ci];
+          const w = el ? el.getBoundingClientRect().width / zoomVal : 100;
+          return Math.max(36, Math.round(w));
+        });
+        const totalW = baseWs.reduce((a, b) => a + b, 0) || 1;
+        const pairSum = baseWs[cIdx] + baseWs[cIdx + 1];
         const startX = ev.clientX;
-        const startW = td.getBoundingClientRect().width / (this.zoom || 1);
-        blk.staticGrid.colWidths = blk.staticGrid.colWidths || {};
+        g.colWidths = g.colWidths || {};
+        baseWs.forEach((w, ci) => { g.colWidths[String(ci)] = w; });
         const onMove = (mv) => {
-          const nw = Math.max(40, Math.min(480, Math.round(startW + (mv.clientX - startX) / (this.zoom || 1))));
-          blk.staticGrid.colWidths[String(cIdx)] = nw;
-          td.style.width = `${nw}px`;
+          const dx = (mv.clientX - startX) / zoomVal;
+          const minCol = 36;
+          const nextL = Math.max(minCol, Math.min(pairSum - minCol, Math.round(baseWs[cIdx] + dx)));
+          const nextR = Math.max(minCol, pairSum - nextL);
+          g.colWidths[String(cIdx)] = nextL;
+          g.colWidths[String(cIdx + 1)] = nextR;
+          if (colsEls[cIdx]) colsEls[cIdx].style.width = `${((nextL / totalW) * 100).toFixed(4)}%`;
+          if (colsEls[cIdx + 1]) colsEls[cIdx + 1].style.width = `${((nextR / totalW) * 100).toFixed(4)}%`;
         };
         const onUp = () => {
           window.removeEventListener("mousemove", onMove);
@@ -12087,11 +12368,25 @@ export class DocDesigner {
             if (resizeH) nh = Math.max(minH, Math.min(Math.round(maxH), rsSnap.h));
             this._renderDocSnapGuides(stage, rsSnap.guides);
           }
-          if (resizeW) blk.w = nw;
-          if (resizeH) blk.height = nh;
-          if (blk.type === "textbox" || blk.type === "shape") {
-            if (resizeW) card.style.width = `${nw}px`;
+          if (blk.type === "table" && blk.staticGrid) {
+            if (resizeW) {
+              blk.w = nw;
+              card.style.width = `${nw}px`;
+            }
             if (resizeH) {
+              const rowsN = Math.max(1, Number(blk.staticGrid.rows || 1));
+              const perRowH = Math.max(28, Math.floor(nh / rowsN));
+              blk.staticGrid.rowHeights = blk.staticGrid.rowHeights || {};
+              for (let r = 0; r < rowsN; r++) blk.staticGrid.rowHeights[String(r)] = perRowH;
+              host.querySelectorAll("tr[data-stbl-row]").forEach((trEl) => { trEl.style.height = `${perRowH}px`; });
+              blk.height = 0;
+              host.style.height = "auto";
+              host.style.overflow = "visible";
+            }
+          } else if (blk.type === "textbox" || blk.type === "shape") {
+            if (resizeW) { blk.w = nw; card.style.width = `${nw}px`; }
+            if (resizeH) {
+              blk.height = nh;
               if (blk.type === "textbox") {
                 host.style.minHeight = `${nh}px`;
                 const ed = host.querySelector(".doc-textbox-ed");
@@ -12101,8 +12396,8 @@ export class DocDesigner {
               }
             }
           } else {
-            if (resizeW) card.style.width = `${nw}px`;
-            if (resizeH) host.style.height = `${nh}px`;
+            if (resizeW) { blk.w = nw; card.style.width = `${nw}px`; }
+            if (resizeH) { blk.height = nh; host.style.height = `${nh}px`; }
           }
           if (blk.type === "report" && resizeH) host.style.overflow = "auto";
           this._syncFloatBackOverlayRects(stage);
@@ -15139,8 +15434,8 @@ export class DocDesigner {
     });
   }
 
-  /** 双击或右键「表格参数配置」：统一支持静态表格与动态数据表格的参数、布局模式与数据源配置 */
-  _openDocTableModal(blk) {
+  /** 双击或右键「表格属性」：静态表格提供 Word 5 页签（表格/行/列/单元格/替代文字）属性弹窗；动态数据表提供参数与数据源配置 */
+  _openDocTableModal(blk, defaultTab = "table") {
     if (!blk || !this.openModal) return;
     const isStatic = Boolean(blk.staticGrid || blk.staticRows);
     const curLayout = blk.layoutMode || "inline";
@@ -15171,51 +15466,395 @@ export class DocDesigner {
 
     if (isStatic) {
       const g = blk.staticGrid || { rows: Math.max(1, (blk.staticRows || []).length), cols: Math.max(1, (blk.columns || []).length), cells: {}, merges: [] };
+      const sel = this._getStblNormSel(blk.id, g);
+      const geo = this._getLayoutGeometry(this.config?.page);
+      const contentW = Math.max(160, Math.floor(geo.m.wPx - geo.m.padLeftPx - geo.m.padRightPx));
+      const PX_PER_CM = 37.795;
+      const pxToUnit = (px, u) => u === "cm" ? +(px / PX_PER_CM).toFixed(2) : u === "pct" ? +((px / contentW) * 100).toFixed(1) : Math.round(px);
+      const unitToPx = (val, u) => u === "cm" ? Math.round(val * PX_PER_CM) : u === "pct" ? Math.round((val / 100) * contentW) : Math.round(val);
+
       const curStyle = g.tblStyle || "grid";
+      const curAlign = blk.align || "left";
+      const isWrapOn = curLayout !== "inline";
+      const wrapModeInit = isWrapOn ? curLayout : "float_front";
+      const initWpx = Number(blk.w || 0);
+      const useWInit = initWpx > 0;
+      const activeTab = ["table", "row", "col", "cell", "alt"].includes(defaultTab) ? defaultTab : "table";
+
+      // 逐行/逐列草稿态（支持在弹窗内点击 上一行/下一行、前一列/后一列 连续微调）
+      const draftRH = { ...(g.rowHeights || {}) };
+      const draftCW = { ...(g.colWidths || {}) };
+      let editRowIdx = Math.max(0, Math.min(g.rows - 1, sel.r1));
+      let editColIdx = Math.max(0, Math.min(g.cols - 1, sel.c1));
+      const curCellSt = g.cells?.[`${sel.r1},${sel.c1}`]?.style || {};
+      const initValign = curCellSt.valign || "middle";
+      const initWriteMode = curCellSt.writingMode || "horizontal-tb";
+
+      const tabCls = (id) => `mdl-tab-btn${activeTab === id ? " active" : ""}`;
+      const paneSty = (id) => (activeTab === id ? "" : "display:none;");
+      const wrapOpts = WORD_LAYOUT_OPTIONS.filter((o) => o.mode !== "inline")
+        .map((o) => `<option value="${o.mode}" ${wrapModeInit === o.mode ? "selected" : ""}>${o.label}</option>`)
+        .join("");
+
       const bodyHtml = `
-        <div class="prop-grid" style="grid-template-columns:92px 1fr;">
-          ${commonLayoutGrid}
-          <label>行数 / 列数</label>
-          <div class="prop-row2">
-            <input type="number" class="ctrl-input mono" id="docTblRows" value="${Number(g.rows || 3)}" min="1" max="100" title="行数" />
-            <input type="number" class="ctrl-input mono" id="docTblCols" value="${Number(g.cols || 3)}" min="1" max="30" title="列数" />
+        <div class="doc-wtbl-modal">
+          <div class="mdl-tab-bar" style="margin-bottom:10px;">
+            <button type="button" class="${tabCls("table")}" data-mdl-tab="table">表格(T)</button>
+            <button type="button" class="${tabCls("row")}" data-mdl-tab="row">行(R)</button>
+            <button type="button" class="${tabCls("col")}" data-mdl-tab="col">列(U)</button>
+            <button type="button" class="${tabCls("cell")}" data-mdl-tab="cell">单元格(E)</button>
+            <button type="button" class="${tabCls("alt")}" data-mdl-tab="alt">替代文字(A)</button>
           </div>
-          <label>表格风格</label>
-          <select class="ctrl-select" id="docTblStyle">
-            <option value="grid" ${curStyle === "grid" ? "selected" : ""}>标准全框网格</option>
-            <option value="three_line" ${curStyle === "three_line" ? "selected" : ""}>学术公文三线表</option>
-            <option value="zebra" ${curStyle === "zebra" ? "selected" : ""}>商务斑马纹表</option>
-            <option value="borderless" ${curStyle === "borderless" ? "selected" : ""}>无边框表</option>
-          </select>
-          <label>跨页表头</label>
-          <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-            <input type="checkbox" id="docTblRepeat" ${g.repeatHeader === true ? "checked" : ""} />
-            <span>跨页自动重复首行表头</span>
-          </label>
+
+          <!-- 1. 表格页签 -->
+          <div data-mdl-pane="table" style="${paneSty("table")}">
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd">尺寸与行列</div>
+              <div class="doc-wtbl-inline">
+                <label class="doc-wtbl-chk"><input type="checkbox" id="docTblUseW" ${useWInit ? "checked" : ""} />指定宽度(W):</label>
+                <input type="number" step="0.1" class="ctrl-input mono" id="docTblWVal" value="${useWInit ? initWpx : contentW}" min="60" max="1200" style="width:90px;" ${useWInit ? "" : "disabled"} />
+                <select class="ctrl-select" id="docTblWUnit" style="width:86px;" ${useWInit ? "" : "disabled"}>
+                  <option value="px" selected>像素</option>
+                  <option value="cm">厘米</option>
+                  <option value="pct">百分比</option>
+                </select>
+              </div>
+              <div class="doc-wtbl-inline" style="margin-top:6px;">
+                <span style="font-size:12px;color:var(--text-secondary);">行数:</span>
+                <input type="number" class="ctrl-input mono" id="docTblRows" value="${Number(g.rows || 3)}" min="1" max="100" style="width:72px;" />
+                <span style="font-size:12px;color:var(--text-secondary);">列数:</span>
+                <input type="number" class="ctrl-input mono" id="docTblCols" value="${Number(g.cols || 3)}" min="1" max="30" style="width:72px;" />
+                <span style="font-size:12px;color:var(--text-secondary);">样式:</span>
+                <select class="ctrl-select" id="docTblStyle" style="flex:1;min-width:110px;">
+                  <option value="grid" ${curStyle === "grid" ? "selected" : ""}>标准全框网格</option>
+                  <option value="three_line" ${curStyle === "three_line" ? "selected" : ""}>学术公文三线表</option>
+                  <option value="zebra" ${curStyle === "zebra" ? "selected" : ""}>商务斑马纹表</option>
+                  <option value="borderless" ${curStyle === "borderless" ? "selected" : ""}>无边框表</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd">对齐方式</div>
+              <div class="doc-wtbl-row-split">
+                <div class="doc-wtbl-card-group" id="docTblAlignCards">
+                  <button type="button" class="doc-wtbl-card ${curAlign === "left" ? "active" : ""}" data-wtbl-align="left">
+                    <span class="doc-wtbl-ico">◧</span><span>左对齐</span>
+                  </button>
+                  <button type="button" class="doc-wtbl-card ${curAlign === "center" ? "active" : ""}" data-wtbl-align="center">
+                    <span class="doc-wtbl-ico">▣</span><span>居中</span>
+                  </button>
+                  <button type="button" class="doc-wtbl-card ${curAlign === "right" ? "active" : ""}" data-wtbl-align="right">
+                    <span class="doc-wtbl-ico">◨</span><span>右对齐</span>
+                  </button>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;min-width:116px;">
+                  <label style="font-size:11px;color:var(--text-secondary);">左缩进 (px):</label>
+                  <input type="number" class="ctrl-input mono" id="docTblIndent" value="${Math.round(Number(blk.indent || 0))}" min="0" max="400" ${curAlign === "left" && !isWrapOn ? "" : "disabled"} />
+                </div>
+              </div>
+              <input type="hidden" id="docTblAlign" value="${curAlign}" />
+            </div>
+
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd">文字环绕与定位</div>
+              <div class="doc-wtbl-row-split">
+                <div class="doc-wtbl-card-group" id="docTblWrapCards">
+                  <button type="button" class="doc-wtbl-card ${!isWrapOn ? "active" : ""}" data-wtbl-wrap="none">
+                    <span class="doc-wtbl-ico">▤</span><span>无(N)</span>
+                  </button>
+                  <button type="button" class="doc-wtbl-card ${isWrapOn ? "active" : ""}" data-wtbl-wrap="around">
+                    <span class="doc-wtbl-ico">⊞</span><span>环绕(A)</span>
+                  </button>
+                </div>
+                <div id="docTblWrapDetail" style="flex:1;display:${isWrapOn ? "flex" : "none"};flex-direction:column;gap:6px;">
+                  <select class="ctrl-select" id="docTblLayout">${wrapOpts}</select>
+                  <div id="docTblXYWrap" class="doc-wtbl-inline" style="${isFloatInit ? "" : "display:none;"}">
+                    <span style="font-size:11px;color:var(--text-secondary);">X:</span>
+                    <input type="number" class="ctrl-input mono" id="docTblX" value="${Number(blk.x ?? 36)}" min="0" max="1100" style="width:72px;" />
+                    <span style="font-size:11px;color:var(--text-secondary);">Y:</span>
+                    <input type="number" class="ctrl-input mono" id="docTblY" value="${Number(blk.y ?? 80)}" min="0" max="2400" style="width:72px;" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. 行页签 -->
+          <div data-mdl-pane="row" style="${paneSty("row")}">
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd" id="docTblRowTitle">第 ${editRowIdx + 1} 行 (共 ${g.rows} 行)</div>
+              <div class="doc-wtbl-inline">
+                <label class="doc-wtbl-chk"><input type="checkbox" id="docTblUseRH" />指定高度(S):</label>
+                <input type="number" step="0.1" class="ctrl-input mono" id="docTblRHVal" value="32" min="16" max="600" style="width:88px;" />
+                <select class="ctrl-select" id="docTblRHUnit" style="width:74px;">
+                  <option value="px" selected>像素</option>
+                  <option value="cm">厘米</option>
+                </select>
+                <select class="ctrl-select" id="docTblRHRule" style="width:88px;">
+                  <option value="atLeast" ${(g.rowHeightRule || "atLeast") === "atLeast" ? "selected" : ""}>最小值</option>
+                  <option value="exact" ${g.rowHeightRule === "exact" ? "selected" : ""}>固定值</option>
+                </select>
+              </div>
+              <div class="doc-wtbl-nav-row">
+                <button type="button" class="btn btn-sm" id="docTblPrevRow">▲ 上一行(P)</button>
+                <button type="button" class="btn btn-sm" id="docTblNextRow">▼ 下一行(N)</button>
+              </div>
+            </div>
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd">选项(O)</div>
+              <label class="doc-wtbl-chk" style="margin-bottom:6px;">
+                <input type="checkbox" id="docTblAllowBreak" ${g.allowRowBreak !== false ? "checked" : ""} />
+                <span>允许跨页断行(K)</span>
+              </label>
+              <label class="doc-wtbl-chk">
+                <input type="checkbox" id="docTblRepeat" ${g.repeatHeader === true ? "checked" : ""} />
+                <span>在各页顶端以标题行形式重复出现(H)</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 3. 列页签 -->
+          <div data-mdl-pane="col" style="${paneSty("col")}">
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd" id="docTblColTitle">第 ${editColIdx + 1} 列 (共 ${g.cols} 列)</div>
+              <div class="doc-wtbl-inline">
+                <label class="doc-wtbl-chk"><input type="checkbox" id="docTblUseCW" />指定宽度(W):</label>
+                <input type="number" step="0.1" class="ctrl-input mono" id="docTblCWVal" value="${Math.round(contentW / Math.max(1, g.cols))}" min="24" max="1000" style="width:92px;" />
+                <select class="ctrl-select" id="docTblCWUnit" style="width:86px;">
+                  <option value="px" selected>像素</option>
+                  <option value="cm">厘米</option>
+                  <option value="pct">百分比</option>
+                </select>
+              </div>
+              <div class="doc-wtbl-nav-row">
+                <button type="button" class="btn btn-sm" id="docTblPrevCol">← 前一列(P)</button>
+                <button type="button" class="btn btn-sm" id="docTblNextCol">→ 后一列(N)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. 单元格页签 -->
+          <div data-mdl-pane="cell" style="${paneSty("cell")}">
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd">垂直对齐方式（作用于当前选区）</div>
+              <div class="doc-wtbl-card-group" id="docTblValignCards">
+                <button type="button" class="doc-wtbl-card ${initValign === "top" ? "active" : ""}" data-wtbl-valign="top">
+                  <span class="doc-wtbl-ico">⬒</span><span>上(P)</span>
+                </button>
+                <button type="button" class="doc-wtbl-card ${initValign === "middle" ? "active" : ""}" data-wtbl-valign="middle">
+                  <span class="doc-wtbl-ico">⊟</span><span>居中(C)</span>
+                </button>
+                <button type="button" class="doc-wtbl-card ${initValign === "bottom" ? "active" : ""}" data-wtbl-valign="bottom">
+                  <span class="doc-wtbl-ico">⬓</span><span>底端对齐(B)</span>
+                </button>
+              </div>
+              <input type="hidden" id="docTblCellValign" value="${initValign}" />
+            </div>
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd">文字方向</div>
+              <select class="ctrl-select" id="docTblCellDir">
+                <option value="horizontal-tb" ${initWriteMode === "horizontal-tb" ? "selected" : ""}>水平方向（默认）</option>
+                <option value="vertical-rl" ${initWriteMode === "vertical-rl" ? "selected" : ""}>竖排（从右向左）</option>
+                <option value="vertical-lr" ${initWriteMode === "vertical-lr" ? "selected" : ""}>竖排（从左向右）</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- 5. 替代文字页签 -->
+          <div data-mdl-pane="alt" style="${paneSty("alt")}">
+            <div class="doc-wtbl-sec">
+              <div class="doc-wtbl-sec-hd">标题与说明</div>
+              <div class="prop-grid" style="grid-template-columns:64px 1fr;">
+                <label>标题</label>
+                <input class="ctrl-input" id="docTblTitle" value="${esc(blk.title || "")}" placeholder="可选表格标题（用于题注与替代文字）" />
+                <label>说明</label>
+                <textarea class="ctrl-input" id="docTblAltDesc" rows="3" placeholder="可选表格说明文字">${esc(blk.altDesc || "")}</textarea>
+              </div>
+              <label class="doc-wtbl-chk" style="margin-top:8px;">
+                <input type="checkbox" id="docTblAutoCaption" ${blk.autoCaption ? "checked" : ""} />
+                <span>在表格上方显示自动题注编号</span>
+              </label>
+            </div>
+          </div>
         </div>
       `;
+
       this.openModal(
-        `编辑表格参数 · ${blk.title || "表格"}`,
+        "表格属性",
         bodyHtml,
-        `<button type="button" class="btn" id="docTblCancel">取消</button><button type="button" class="btn btn-primary" id="docTblOk">应用</button>`
+        `<button type="button" class="btn" id="docTblCancel">取消</button><button type="button" class="btn btn-primary" id="docTblOk">确定</button>`
       );
+      bindModalTabs(document.getElementById("modalBody") || document);
+
+      // 1) 表格页签交互：宽度开关与单位换算、对齐卡片、环绕卡片
+      let lastWUnit = "px";
+      const useWEl = document.getElementById("docTblUseW");
+      const wValEl = document.getElementById("docTblWVal");
+      const wUnitEl = document.getElementById("docTblWUnit");
+      const indentEl = document.getElementById("docTblIndent");
+      const alignHid = document.getElementById("docTblAlign");
       const layoutEl = document.getElementById("docTblLayout");
-      layoutEl?.addEventListener("change", () => {
-        const showXY = layoutEl.value === "float_front" || layoutEl.value === "float_back";
-        const lb = document.getElementById("docTblXYLabel");
-        const wr = document.getElementById("docTblXYWrap");
-        if (lb) lb.style.display = showXY ? "" : "none";
-        if (wr) wr.style.display = showXY ? "" : "none";
+      const wrapDetailEl = document.getElementById("docTblWrapDetail");
+      const xyWrapEl = document.getElementById("docTblXYWrap");
+      let wrapActive = isWrapOn;
+
+      useWEl?.addEventListener("change", () => {
+        const on = Boolean(useWEl.checked);
+        if (wValEl) wValEl.disabled = !on;
+        if (wUnitEl) wUnitEl.disabled = !on;
       });
+      wUnitEl?.addEventListener("change", () => {
+        const px = unitToPx(Number(wValEl?.value || contentW), lastWUnit);
+        lastWUnit = wUnitEl.value;
+        if (wValEl) wValEl.value = String(pxToUnit(px, lastWUnit));
+      });
+      const syncIndentDisabled = () => {
+        if (indentEl) indentEl.disabled = wrapActive || (alignHid?.value || "left") !== "left";
+      };
+      document.querySelectorAll("#docTblAlignCards [data-wtbl-align]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#docTblAlignCards .doc-wtbl-card").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          if (alignHid) alignHid.value = btn.dataset.wtblAlign;
+          syncIndentDisabled();
+        });
+      });
+      const syncXYVis = () => {
+        const showXY = wrapActive && (layoutEl?.value === "float_front" || layoutEl?.value === "float_back");
+        if (xyWrapEl) xyWrapEl.style.display = showXY ? "flex" : "none";
+      };
+      document.querySelectorAll("#docTblWrapCards [data-wtbl-wrap]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#docTblWrapCards .doc-wtbl-card").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          wrapActive = btn.dataset.wtblWrap === "around";
+          if (wrapDetailEl) wrapDetailEl.style.display = wrapActive ? "flex" : "none";
+          syncXYVis();
+          syncIndentDisabled();
+        });
+      });
+      layoutEl?.addEventListener("change", syncXYVis);
+
+      // 2) 行页签交互：上一行/下一行与高度单位换算
+      let lastRHUnit = "px";
+      const useRHEl = document.getElementById("docTblUseRH");
+      const rhValEl = document.getElementById("docTblRHVal");
+      const rhUnitEl = document.getElementById("docTblRHUnit");
+      const rowTitleEl = document.getElementById("docTblRowTitle");
+      const loadRowUI = () => {
+        if (rowTitleEl) rowTitleEl.textContent = `第 ${editRowIdx + 1} 行 (共 ${g.rows} 行)`;
+        const saved = Number(draftRH[String(editRowIdx)] || 0);
+        if (useRHEl) useRHEl.checked = saved > 0;
+        if (rhValEl) {
+          rhValEl.disabled = !(saved > 0);
+          rhValEl.value = String(pxToUnit(saved > 0 ? saved : 32, lastRHUnit));
+        }
+        if (rhUnitEl) rhUnitEl.disabled = !(saved > 0);
+      };
+      const commitRowUI = () => {
+        if (useRHEl?.checked) {
+          draftRH[String(editRowIdx)] = Math.max(16, unitToPx(Number(rhValEl?.value || 32), lastRHUnit));
+        } else {
+          delete draftRH[String(editRowIdx)];
+        }
+      };
+      useRHEl?.addEventListener("change", () => {
+        const on = Boolean(useRHEl.checked);
+        if (rhValEl) rhValEl.disabled = !on;
+        if (rhUnitEl) rhUnitEl.disabled = !on;
+        commitRowUI();
+      });
+      rhValEl?.addEventListener("change", commitRowUI);
+      rhUnitEl?.addEventListener("change", () => {
+        const px = unitToPx(Number(rhValEl?.value || 32), lastRHUnit);
+        lastRHUnit = rhUnitEl.value;
+        if (rhValEl) rhValEl.value = String(pxToUnit(px, lastRHUnit));
+      });
+      document.getElementById("docTblPrevRow")?.addEventListener("click", () => {
+        commitRowUI();
+        editRowIdx = Math.max(0, editRowIdx - 1);
+        loadRowUI();
+      });
+      document.getElementById("docTblNextRow")?.addEventListener("click", () => {
+        commitRowUI();
+        editRowIdx = Math.min(g.rows - 1, editRowIdx + 1);
+        loadRowUI();
+      });
+      loadRowUI();
+
+      // 3) 列页签交互：前一列/后一列与宽度单位换算
+      let lastCWUnit = "px";
+      const useCWEl = document.getElementById("docTblUseCW");
+      const cwValEl = document.getElementById("docTblCWVal");
+      const cwUnitEl = document.getElementById("docTblCWUnit");
+      const colTitleEl = document.getElementById("docTblColTitle");
+      const loadColUI = () => {
+        if (colTitleEl) colTitleEl.textContent = `第 ${editColIdx + 1} 列 (共 ${g.cols} 列)`;
+        const saved = Number(draftCW[String(editColIdx)] || 0);
+        const defW = Math.round(contentW / Math.max(1, g.cols));
+        if (useCWEl) useCWEl.checked = saved > 0;
+        if (cwValEl) {
+          cwValEl.disabled = !(saved > 0);
+          cwValEl.value = String(pxToUnit(saved > 0 ? saved : defW, lastCWUnit));
+        }
+        if (cwUnitEl) cwUnitEl.disabled = !(saved > 0);
+      };
+      const commitColUI = () => {
+        if (useCWEl?.checked) {
+          draftCW[String(editColIdx)] = Math.max(24, unitToPx(Number(cwValEl?.value || 100), lastCWUnit));
+        } else {
+          delete draftCW[String(editColIdx)];
+        }
+      };
+      useCWEl?.addEventListener("change", () => {
+        const on = Boolean(useCWEl.checked);
+        if (cwValEl) cwValEl.disabled = !on;
+        if (cwUnitEl) cwUnitEl.disabled = !on;
+        commitColUI();
+      });
+      cwValEl?.addEventListener("change", commitColUI);
+      cwUnitEl?.addEventListener("change", () => {
+        const px = unitToPx(Number(cwValEl?.value || 100), lastCWUnit);
+        lastCWUnit = cwUnitEl.value;
+        if (cwValEl) cwValEl.value = String(pxToUnit(px, lastCWUnit));
+      });
+      document.getElementById("docTblPrevCol")?.addEventListener("click", () => {
+        commitColUI();
+        editColIdx = Math.max(0, editColIdx - 1);
+        loadColUI();
+      });
+      document.getElementById("docTblNextCol")?.addEventListener("click", () => {
+        commitColUI();
+        editColIdx = Math.min(g.cols - 1, editColIdx + 1);
+        loadColUI();
+      });
+      loadColUI();
+
+      // 4) 单元格页签交互：垂直对齐卡片
+      const valignHid = document.getElementById("docTblCellValign");
+      document.querySelectorAll("#docTblValignCards [data-wtbl-valign]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#docTblValignCards .doc-wtbl-card").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          if (valignHid) valignHid.value = btn.dataset.wtblValign;
+        });
+      });
+
       document.getElementById("docTblCancel")?.addEventListener("click", () => this.closeModal?.());
       document.getElementById("docTblOk")?.addEventListener("click", () => {
+        commitRowUI();
+        commitColUI();
         this._pushUndo?.();
         const prevMode = blk.layoutMode || "inline";
-        const nextLayout = document.getElementById("docTblLayout")?.value || "inline";
+        const nextLayout = wrapActive ? (layoutEl?.value || "float_front") : "inline";
         blk.title = document.getElementById("docTblTitle")?.value ?? blk.title;
-        blk.align = document.getElementById("docTblAlign")?.value || "left";
-        blk.w = Math.max(0, Number(document.getElementById("docTblW")?.value || 0));
-        blk.height = Math.max(0, Number(document.getElementById("docTblH")?.value || 0));
+        blk.altDesc = document.getElementById("docTblAltDesc")?.value ?? "";
+        blk.autoCaption = Boolean(document.getElementById("docTblAutoCaption")?.checked);
+        blk.align = alignHid?.value || "left";
+        blk.indent = !wrapActive && blk.align === "left" ? Math.max(0, Math.round(Number(indentEl?.value || 0))) : 0;
+        blk.w = useWEl?.checked ? Math.max(60, Math.min(contentW, unitToPx(Number(wValEl?.value || contentW), lastWUnit))) : 0;
+        blk.height = 0;
         if (nextLayout === "float_front" || nextLayout === "float_back") {
           blk.x = Math.max(0, Number(document.getElementById("docTblX")?.value || 36));
           blk.y = Math.max(0, Number(document.getElementById("docTblY")?.value || 80));
@@ -15228,18 +15867,36 @@ export class DocDesigner {
             for (let c = 0; c < nextC; c++) {
               const k = `${r},${c}`;
               if (!blk.staticGrid.cells[k]) {
-                blk.staticGrid.cells[k] = {
-                  display: "",
-                  value: "",
-                  style: { border: true },
-                };
+                blk.staticGrid.cells[k] = { display: "", value: "", style: { border: true } };
               }
             }
           }
           blk.staticGrid.rows = nextR;
           blk.staticGrid.cols = nextC;
           blk.staticGrid.tblStyle = document.getElementById("docTblStyle")?.value || "grid";
+          blk.staticGrid.allowRowBreak = Boolean(document.getElementById("docTblAllowBreak")?.checked);
           blk.staticGrid.repeatHeader = Boolean(document.getElementById("docTblRepeat")?.checked);
+          blk.staticGrid.rowHeightRule = document.getElementById("docTblRHRule")?.value || "atLeast";
+          if (Object.keys(draftRH).length) blk.staticGrid.rowHeights = draftRH;
+          else delete blk.staticGrid.rowHeights;
+          if (Object.keys(draftCW).length) blk.staticGrid.colWidths = draftCW;
+          else delete blk.staticGrid.colWidths;
+
+          // 应用单元格页签的垂直对齐与文字方向到当前选区
+          const nextValign = valignHid?.value || "middle";
+          const nextDir = document.getElementById("docTblCellDir")?.value || "horizontal-tb";
+          if (nextValign !== initValign || nextDir !== initWriteMode) {
+            for (let r = sel.r1; r <= Math.min(sel.r2, nextR - 1); r++) {
+              for (let c = sel.c1; c <= Math.min(sel.c2, nextC - 1); c++) {
+                const k = `${r},${c}`;
+                const prev = blk.staticGrid.cells[k] || { display: "", value: "", style: { border: true } };
+                blk.staticGrid.cells[k] = {
+                  ...prev,
+                  style: { ...(prev.style || { border: true }), valign: nextValign, writingMode: nextDir },
+                };
+              }
+            }
+          }
         }
         this.closeModal?.();
         if (nextLayout !== prevMode) {
@@ -15248,7 +15905,7 @@ export class DocDesigner {
           this.renderStage();
           this.renderProps();
         }
-        showToast("表格参数已更新", "ok");
+        showToast("表格属性已更新", "ok");
       });
       return;
     }
@@ -15704,16 +16361,18 @@ export class DocDesigner {
       popup.id = "docStblTablePopup";
       popup.className = "doc-stbl-table-popup";
       popup.innerHTML = `
-        <button type="button" data-tp-act="openTblModal" title="打开表格参数配置弹窗">⚙ 表格参数</button>
+        <button type="button" data-tp-act="bold" title="加粗"><b>B</b></button>
+        <button type="button" data-tp-act="italic" title="斜体"><i>I</i></button>
         <span class="tp-sep"></span>
-        <button type="button" data-tp-pop="align" title="整表九宫格对齐">┼ 对齐</button>
-        <button type="button" data-tp-pop="bg" title="整表底纹">🎨 底纹</button>
-        <button type="button" data-tp-pop="border" title="边框与表格风格预设">⊞ 边框</button>
+        <button type="button" data-tp-pop="align" title="九宫格对齐">┼ 对齐</button>
+        <button type="button" data-tp-pop="fg" title="文字颜色">A 文字色</button>
+        <button type="button" data-tp-pop="bg" title="单元格底纹">🎨 底纹</button>
+        <button type="button" data-tp-pop="border" title="边框与表格样式">⊞ 边框</button>
         <span class="tp-sep"></span>
-        <button type="button" data-tp-act="distCols" title="平均分布各列">⇄ 均分列</button>
-        <button type="button" data-tp-act="distRows" title="平均分布各行">⇕ 均分行</button>
-        <button type="button" data-tp-act="dupTable" title="复制整个表格">⧉ 复制</button>
-        <button type="button" class="danger" data-tp-act="delTableConfirm" title="删除整个表格">✕ 删除</button>
+        <button type="button" data-tp-pop="insert" title="插入行或列">⊞ 插入▾</button>
+        <button type="button" class="danger" data-tp-pop="delete" title="删除行/列/表格">✕ 删除▾</button>
+        <button type="button" data-tp-act="distCols" title="平均分布各列">⇄ 分布列</button>
+        <button type="button" data-tp-act="openTblModal" title="打开表格属性弹窗">⚙ 表格属性</button>
       `;
       document.body.appendChild(popup);
       popup.addEventListener("mousedown", (ev) => {
@@ -15874,7 +16533,47 @@ export class DocDesigner {
           <button type="button" data-pop-act="setTblStyle" data-pop-val="borderless">无框表</button>
         </div>
       `;
+    } else if (kind === "insert") {
+      pop.innerHTML = `
+        <div class="doc-stbl-pop-hd">插入行列</div>
+        <div class="doc-stbl-bdr-grid" style="grid-template-columns:1fr;">
+          <button type="button" data-pop-act="addColLeft">← 在左侧插入列</button>
+          <button type="button" data-pop-act="addColRight">→ 在右侧插入列</button>
+          <button type="button" data-pop-act="addRowAbove">↑ 在上方插入行</button>
+          <button type="button" data-pop-act="addRowBelow">↓ 在下方插入行</button>
+        </div>
+      `;
+    } else if (kind === "delete") {
+      pop.innerHTML = `
+        <div class="doc-stbl-pop-hd">删除操作</div>
+        <div class="doc-stbl-bdr-grid" style="grid-template-columns:1fr;">
+          <button type="button" data-pop-act="delRow">删除选中行</button>
+          <button type="button" data-pop-act="delCol">删除选中列</button>
+          <button type="button" data-pop-act="clearCells">清空表格内容</button>
+          <button type="button" data-pop-deltbl="1" style="color:var(--danger,#dc2626);">✕ 删除整个表格</button>
+        </div>
+      `;
     }
+
+    pop.querySelectorAll("[data-pop-deltbl]").forEach((btn) => {
+      btn.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+      btn.addEventListener("click", () => {
+        pop.classList.remove("open");
+        this._hideStblTablePopup();
+        this.openModal(
+          "删除表格",
+          `<div style="font-size:13px;line-height:1.6;">确认删除当前选中的整个表格？删除后可通过 <b>Ctrl+Z</b> 撤销。</div>`,
+          `<button type="button" class="btn" id="docDelTblCancel">取消</button><button type="button" class="btn btn-danger" id="docDelTblOk">删除表格</button>`
+        );
+        const cancelBtn = document.getElementById("docDelTblCancel");
+        cancelBtn?.focus();
+        cancelBtn?.addEventListener("click", () => this.closeModal?.());
+        document.getElementById("docDelTblOk")?.addEventListener("click", () => {
+          this.closeModal?.();
+          this._execStaticTableAction(bid, "delTable");
+        });
+      });
+    });
 
     pop.querySelectorAll("[data-pop-act]").forEach((btn) => {
       btn.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); });
