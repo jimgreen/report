@@ -203,16 +203,67 @@ def test_v19_manual_updated_html_and_pdf():
             r = client.get(f"/static/manual_assets/{img_name}")
             assert r.status_code == 200 and r.content.startswith(b"\xff\xd8"), f"bad manual image: {img_name}"
 
-        # 5. 离线单文件 HTML Base64 全内联 + 矢量 PDF 导出均 200
+        # 5. 离线单文件 HTML Base64 全内联 + A4 版式 + 矢量 PDF 导出均 200
+        help_page = client.get("/help")
+        assert help_page.status_code == 200
+        for a4_kw in ('data-layout="a4"', "size: A4 portrait", 'id="btnPrintAll"', 'id="btnLayoutToggle"', 'id="a4PrintBook"'):
+            assert a4_kw in help_page.text, f"/help missing A4 print marker: {a4_kw}"
+
         dl_html = client.get("/api/help/download?format=html")
         assert dl_html.status_code == 200
         htxt = dl_html.text
         assert "/static/manual_assets/" not in htxt
-        for kw in ("Deck.gl", "AntV L7", "ts_curve", "Protomaps", "bi_v19_pg_qt_agc", "st_geo_antarctic", "ctrl_lcd"):
+        for kw in ("Deck.gl", "AntV L7", "ts_curve", "Protomaps", "bi_v19_pg_qt_agc", "st_geo_antarctic", "ctrl_lcd", "size: A4 portrait", 'id="a4PrintBook"'):
             assert kw in htxt, f"offline manual HTML missing {kw}"
 
         dl_pdf = client.get("/api/help/download?format=pdf")
         assert dl_pdf.status_code == 200 and dl_pdf.content.startswith(b"%PDF-") and len(dl_pdf.content) > 80_000
+        assert b"/MediaBox [0 0 595.28 841.89]" in dl_pdf.content, "PDF MediaBox is not standard A4 portrait"
+        assert dl_pdf.content.count(b"/Subtype /Image") >= 135, "PDF missing manual JPEG images"
+
+        # 6. PDF 全页几何边界硬门禁：严禁任意矩形或文本冲出 A4 右页边距
+        import zlib as _zlib
+        from backend.services.document_export import _text_visual_width
+
+        max_right_x = 595.28 - 16.0 * 2.8346 + 4.0  # A4 宽 595.28pt - 右边距 16mm(45.35pt) + 4pt 容差
+        rect_overflows: list[tuple[float, float, float]] = []
+        text_overflows: list[tuple[float, float, str]] = []
+        for sm in _re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", dl_pdf.content, _re.DOTALL):
+            raw_s = sm.group(1)
+            # 跳过 JPEG/图像二进制流，仅检验页面文本与矢量内容流
+            if raw_s.startswith(b"\xff\xd8"):
+                continue
+            try:
+                decoded = _zlib.decompress(raw_s).decode("latin1", errors="ignore")
+            except Exception:
+                decoded = raw_s.decode("latin1", errors="ignore")
+            if "Tm" not in decoded and " re" not in decoded:
+                continue
+            for rm in _re.finditer(r"([\-0-9.]+)\s+([\-0-9.]+)\s+([\-0-9.]+)\s+([\-0-9.]+)\s+re\b", decoded):
+                rx, rw = float(rm.group(1)), float(rm.group(3))
+                if rx + rw > max_right_x:
+                    rect_overflows.append((rx, rw, rx + rw))
+            for bm in _re.finditer(r"BT\s+.*?1\s+0\s+0\s+1\s+([\-0-9.]+)\s+([\-0-9.]+)\s+Tm\s+(.*?)\s+ET", decoded):
+                tx = float(bm.group(1))
+                ops = bm.group(3)
+                line_w = 0.0
+                sample_txt = []
+                for om in _re.finditer(r"(/F[1-4])\s+([0-9.]+)\s+Tf\s+(?:<([0-9A-Fa-f]+)>|\(((?:\\.|[^\\)])*)\))\s+Tj", ops):
+                    fname, fsz = om.group(1), float(om.group(2))
+                    if om.group(3) is not None:
+                        seg = bytes.fromhex(om.group(3)).decode("utf-16-be", errors="replace")
+                        line_w += _text_visual_width(seg, fsz, bold=(fname == "/F3"), mono=(fname == "/F4"))
+                        sample_txt.append(seg)
+                    else:
+                        lit = om.group(4)
+                        seg = _re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), lit)
+                        seg = seg.replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\")
+                        line_w += _text_visual_width(seg, fsz, bold=(fname == "/F3"), mono=(fname == "/F4"))
+                        sample_txt.append(seg)
+                if tx + line_w > max_right_x + 6.0:
+                    text_overflows.append((round(tx, 1), round(tx + line_w, 1), "".join(sample_txt)[:40]))
+        assert not rect_overflows, f"PDF 矩形超出 A4 右边界: {rect_overflows[:5]}"
+        assert not text_overflows, f"PDF 文本超出 A4 右边界: {text_overflows[:5]}"
 
 
 def test_v19_obj_curve_studio_switching_and_writeback():

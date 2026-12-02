@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="minimalist-light">
+<html lang="zh-CN" data-theme="minimalist-light" data-layout="a4">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Report 使用说明书与操作导引 · v19.1</title>
+  <title>Report 使用说明书与操作导引 · v19.1 (A4)</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='15' fill='%23FFFFFF'%3ER%3C/text%3E%3C/svg%3E" />
   <style>
     :root, [data-theme="minimalist-light"] {
@@ -780,12 +780,345 @@
       padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--border-subtle);
     }
 
+    /* 顶栏激活态按钮（如 A4 版面开关） */
+    .icon-btn.is-active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* ======================== 标准 A4 纸面阅读版式（210mm × 297mm） ======================== */
+    html[data-layout="a4"] .doc-main {
+      background: #E6EAF0;
+      padding: 24px 20px 64px 20px;
+    }
+    html[data-theme="precision-dark"][data-layout="a4"] .doc-main {
+      background: #070B14;
+    }
+    html[data-layout="a4"] .doc-article {
+      width: 210mm;
+      max-width: 100%;
+      min-height: 297mm;
+      margin: 0 auto;
+      padding: 18mm 16mm 18mm 20mm;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      box-shadow: 0 6px 24px rgba(15, 23, 42, 0.08);
+    }
+    html[data-theme="precision-dark"][data-layout="a4"] .doc-article {
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    }
+    html[data-layout="a4"] .article-head {
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }
+    html[data-layout="a4"] .article-head h1 {
+      font-size: 23px;
+      line-height: 1.35;
+      margin-bottom: 8px;
+    }
+    html[data-layout="a4"] .doc-body {
+      font-size: 14px;
+      line-height: 1.75;
+    }
+    html[data-layout="a4"] .doc-body h2 {
+      font-size: 16.5px;
+      margin: 24px 0 12px 0;
+      padding: 7px 12px;
+    }
+    html[data-layout="a4"] .doc-body h3 {
+      font-size: 14.5px;
+      margin: 18px 0 8px 0;
+    }
+    html[data-layout="a4"] .doc-body p {
+      margin: 9px 0;
+      line-height: 1.75;
+    }
+    html[data-layout="a4"] .doc-body li {
+      margin: 5px 0;
+      line-height: 1.72;
+    }
+    html[data-layout="a4"] .doc-body code {
+      font-size: 12.5px;
+      overflow-wrap: anywhere;
+    }
+    html[data-layout="a4"] .doc-table-wrap {
+      overflow-x: visible;
+      margin: 14px 0 18px 0;
+    }
+    html[data-layout="a4"] .doc-table {
+      font-size: 12.5px;
+      line-height: 1.55;
+      table-layout: auto;
+      width: 100%;
+    }
+    html[data-layout="a4"] .doc-table th,
+    html[data-layout="a4"] .doc-table td {
+      padding: 7px 9px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    html[data-layout="a4"] .doc-table th {
+      white-space: normal;
+    }
+    html[data-layout="a4"] .widget-grid {
+      grid-template-columns: 1fr;
+      gap: 14px;
+      margin: 14px 0 18px 0;
+    }
+    html[data-layout="a4"] .widget-card {
+      padding: 13px 15px;
+      gap: 8px;
+    }
+    html[data-layout="a4"] .widget-shot img {
+      max-height: 220px;
+    }
+    html[data-layout="a4"] .step-card {
+      padding: 12px 14px;
+      gap: 12px;
+    }
+    html[data-layout="a4"] .step-title {
+      font-size: 14.5px;
+      margin-bottom: 4px;
+    }
+    html[data-layout="a4"] .step-desc {
+      font-size: 13.5px;
+      line-height: 1.7;
+    }
+    html[data-layout="a4"] .step-shot img {
+      max-height: 240px;
+    }
+    html[data-layout="a4"] .code-wrap pre {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 12px;
+      line-height: 1.58;
+      padding: 10px 12px;
+    }
+    html[data-layout="a4"] .manual-cover {
+      border: none;
+      border-top: 4px solid var(--accent);
+      border-radius: 4px;
+      box-shadow: none;
+      padding: 32px 12px 24px;
+      min-height: 228mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    html[data-layout="a4"] .manual-cover-title {
+      font-size: 28px;
+    }
+    html[data-layout="a4"] .manual-toc-page {
+      border: none;
+      padding: 8px 4px;
+    }
+    @media (max-width: 820px) {
+      html[data-layout="a4"] .doc-main { padding: 12px; }
+      html[data-layout="a4"] .doc-article { width: 100%; min-height: auto; padding: 16px; }
+      html[data-layout="a4"] .manual-cover { min-height: auto; padding: 20px 8px; }
+    }
+
+    /* 全书 A4 合并打印隐藏容器 */
+    .a4-print-book {
+      display: none;
+    }
+    .a4-chapter-banner {
+      padding: 12px 16px;
+      margin: 0 0 14px 0;
+      border-left: 5px solid #2563EB;
+      background: #EFF6FF;
+      border-radius: 0 6px 6px 0;
+    }
+    .a4-chapter-banner h1 {
+      margin: 0 0 4px 0;
+      font-size: 20px;
+      color: #0F172A;
+    }
+    .a4-chapter-banner .a4-chapter-sub {
+      font-size: 12px;
+      color: #475569;
+    }
+    .a4-book-section {
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid #E2E8F0;
+    }
+    .a4-book-section:last-child {
+      border-bottom: none;
+    }
+    .a4-sec-head {
+      margin: 0 0 10px 0;
+      padding-bottom: 8px;
+      border-bottom: 1.5px solid #CBD5E1;
+    }
+    .a4-sec-head h1 {
+      margin: 0 0 6px 0;
+      font-size: 18px;
+      color: #0F172A;
+    }
+
+    /* ======================== 出版级 A4 打印规则 ======================== */
+    @page {
+      size: A4 portrait;
+      margin: 16mm 16mm 18mm 20mm;
+      @top-left {
+        content: "Report 平台使用说明书 · v19.1 (A4)";
+        font-size: 8.5pt;
+        color: #64748B;
+      }
+      @top-right {
+        content: "标准 A4 打印版";
+        font-size: 8.5pt;
+        color: #64748B;
+      }
+      @bottom-center {
+        content: "第 " counter(page) " 页 / 共 " counter(pages) " 页";
+        font-size: 8.5pt;
+        color: #64748B;
+      }
+    }
+    @page :first {
+      margin: 14mm 16mm;
+      @top-left { content: none; }
+      @top-right { content: none; }
+      @bottom-center { content: none; }
+    }
+
     @media print {
-      .doc-topbar, .doc-sidebar, .sidebar-resizer, .doc-toc, .pager-nav, .manual-cover-actions { display: none !important; }
-      html, body, .doc-shell, .doc-main { height: auto !important; overflow: visible !important; }
-      .doc-main { padding: 0 !important; }
-      .doc-article { max-width: 100% !important; }
-      .doc-page-header, .doc-page-footer { display: flex !important; }
+      :root,
+      html,
+      html[data-theme="precision-dark"],
+      html[data-theme="minimalist-light"] {
+        color-scheme: light !important;
+        --bg-canvas: #FFFFFF !important;
+        --bg-surface: #FFFFFF !important;
+        --bg-subtle: #F8FAFC !important;
+        --bg-hover: #F1F5F9 !important;
+        --table-stripe: #F8FAFC !important;
+        --text-primary: #0F172A !important;
+        --text-secondary: #334155 !important;
+        --text-tertiary: #64748B !important;
+        --accent: #1D4ED8 !important;
+        --accent-soft: #EFF6FF !important;
+        --ok: #0F766E !important;
+        --ok-soft: #F0FDFA !important;
+        --warn: #B45309 !important;
+        --warn-soft: #FFFBEB !important;
+        --border: #CBD5E1 !important;
+        --border-subtle: #E2E8F0 !important;
+        --code-bg: #F8FAFC !important;
+        --code-border: #CBD5E1 !important;
+        --code-text: #0F172A !important;
+        --shadow-sm: none !important;
+      }
+      * {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .doc-topbar,
+      .doc-sidebar,
+      .sidebar-resizer,
+      .doc-toc,
+      .pager-nav,
+      .manual-cover-actions,
+      .copy-btn,
+      .lightbox-mask {
+        display: none !important;
+      }
+      html, body, .doc-shell, .doc-main {
+        height: auto !important;
+        overflow: visible !important;
+        background: #FFFFFF !important;
+      }
+      .doc-main {
+        padding: 0 !important;
+      }
+      .doc-article,
+      html[data-layout="a4"] .doc-article {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-height: auto !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: none !important;
+        box-shadow: none !important;
+        background: #FFFFFF !important;
+      }
+      .doc-page-header, .doc-page-footer {
+        display: flex !important;
+      }
+      .doc-body {
+        font-size: 10.5pt !important;
+        line-height: 1.65 !important;
+      }
+      .doc-table-wrap {
+        overflow: visible !important;
+      }
+      .doc-table {
+        font-size: 9pt !important;
+        width: 100% !important;
+      }
+      .doc-table th, .doc-table td {
+        padding: 5px 7px !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere !important;
+        word-break: break-word !important;
+      }
+      thead {
+        display: table-header-group !important;
+      }
+      .widget-grid {
+        grid-template-columns: 1fr !important;
+      }
+      .code-wrap pre {
+        white-space: pre-wrap !important;
+        word-break: break-word !important;
+        font-size: 8.5pt !important;
+      }
+      .shot-card figcaption::after,
+      .widget-shot figcaption::after {
+        display: none !important;
+        content: none !important;
+      }
+      img {
+        max-width: 100% !important;
+        max-height: 145mm !important;
+        object-fit: contain !important;
+      }
+      h1, h2, h3, h4, .review-head, .a4-chapter-banner, .a4-sec-head {
+        break-after: avoid !important;
+        page-break-after: avoid !important;
+      }
+      .step-card, .shot-card, .step-shot, .widget-card, .callout, .review-box, .code-wrap, .faq-item, tr {
+        break-inside: avoid !important;
+        page-break-inside: avoid !important;
+      }
+      /* 全书合并打印模式：隐藏常规外壳，仅输出完整 A4 书籍流 */
+      body.printing-full-book .doc-shell {
+        display: none !important;
+      }
+      body.printing-full-book #a4PrintBook {
+        display: block !important;
+      }
+      .a4-book-cover {
+        break-after: page !important;
+        page-break-after: always !important;
+      }
+      .a4-book-toc {
+        break-after: page !important;
+        page-break-after: always !important;
+      }
+      .a4-book-chapter {
+        break-before: page !important;
+        page-break-before: always !important;
+      }
+      .a4-book-chapter:first-of-type {
+        break-before: auto !important;
+        page-break-before: auto !important;
+      }
     }
   </style>
 </head>
@@ -808,8 +1141,9 @@
     </div>
 
     <div class="top-actions">
-      <a class="link-btn" id="btnDlHtml" href="/api/help/download?format=html" download data-i18n="act.dlHtml" title="下载单文件离线 HTML 使用说明书">下载 HTML</a>
-      <a class="link-btn" id="btnDlPdf" href="/api/help/download?format=pdf" download data-i18n="act.dlPdf" title="下载完整矢量中文 PDF 使用说明书">下载 PDF</a>
+      <button type="button" class="icon-btn is-active" id="btnLayoutToggle" data-i18n="act.layoutA4" title="切换标准 A4 纸面 / 宽屏阅读">A4 版面</button>
+      <a class="link-btn" id="btnDlHtml" href="/api/help/download?format=html" download data-i18n="act.dlHtml" title="下载单文件离线 HTML 使用说明书（内置 A4 打印版式）">下载 HTML</a>
+      <a class="link-btn" id="btnDlPdf" href="/api/help/download?format=pdf" download data-i18n="act.dlPdf" title="下载标准 A4 矢量中文 PDF 使用说明书">下载 PDF</a>
       <a class="link-btn" id="btnBackApp" href="/" target="_self" data-i18n="act.backApp">返回平台</a>
       <button type="button" class="icon-btn" id="btnThemeToggle" title="切换明亮/暗黑主题">☀</button>
       <select class="lang-sel" id="langSelect" aria-label="Language">
@@ -817,7 +1151,8 @@
         <option value="en-US">EN</option>
         <option value="ru-RU">RU</option>
       </select>
-      <button type="button" class="icon-btn" id="btnPrintDoc" data-i18n="act.print">打印</button>
+      <button type="button" class="icon-btn" id="btnPrintDoc" data-i18n="act.printSec" title="按标准 A4 格式打印当前章节">打印本节</button>
+      <button type="button" class="icon-btn" id="btnPrintAll" data-i18n="act.printAll" title="将封面、目录与全部章节合并按标准 A4 分页打印">打印全书 A4</button>
     </div>
   </header>
 
@@ -855,6 +1190,9 @@
     </aside>
   </div>
 
+  <!-- 全书 A4 合并打印挂载容器（仅打印全书时启用） -->
+  <div id="a4PrintBook" class="a4-print-book" aria-hidden="true"></div>
+
   <!-- 高清截图灯箱 -->
   <div class="lightbox-mask" id="shotLightbox" role="dialog" aria-modal="true" aria-label="高清界面截图放大预览">
     <button type="button" class="lightbox-close" id="lightboxClose" aria-label="关闭">✕</button>
@@ -872,9 +1210,14 @@
         "search.placeholder": "搜索功能、公式、操作步骤...",
         "search.empty": "未找到匹配章节，请更换关键词",
         "act.backApp": "返回平台",
+        "act.layoutA4": "A4 版面",
+        "act.layoutWide": "宽屏阅读",
         "act.dlHtml": "下载 HTML",
         "act.dlPdf": "下载 PDF",
         "act.print": "打印",
+        "act.printSec": "打印本节",
+        "act.printAll": "打印全书 A4",
+        "act.printBusy": "准备 A4 全书…",
         "act.copy": "复制",
         "act.copied": "已复制",
         "toc.title": "本页大纲",
@@ -906,9 +1249,14 @@
         "search.placeholder": "Search features, formulas, guides...",
         "search.empty": "No matching chapters found",
         "act.backApp": "Back to App",
+        "act.layoutA4": "A4 Page",
+        "act.layoutWide": "Wide View",
         "act.dlHtml": "HTML",
         "act.dlPdf": "PDF",
         "act.print": "Print",
+        "act.printSec": "Print Page",
+        "act.printAll": "Print Full A4",
+        "act.printBusy": "Preparing A4…",
         "act.copy": "Copy",
         "act.copied": "Copied",
         "toc.title": "On This Page",
@@ -940,9 +1288,14 @@
         "search.placeholder": "Поиск функций, формул, шагов...",
         "search.empty": "Совпадений не найдено",
         "act.backApp": "В систему",
+        "act.layoutA4": "Формат A4",
+        "act.layoutWide": "Широкий",
         "act.dlHtml": "HTML",
         "act.dlPdf": "PDF",
         "act.print": "Печать",
+        "act.printSec": "Печать разд.",
+        "act.printAll": "Вся книга A4",
+        "act.printBusy": "Сборка A4…",
         "act.copy": "Копировать",
         "act.copied": "Скопировано",
         "toc.title": "Содержание",
@@ -980,9 +1333,24 @@
     let curLang = localStorage.getItem("report_help_lang") || "zh-CN";
     if (!I18N_DICT[curLang]) curLang = "zh-CN";
     let curTheme = localStorage.getItem("report_help_theme") || "minimalist-light";
+    let curLayout = localStorage.getItem("report_help_layout") || "a4";
+    if (curLayout !== "a4" && curLayout !== "wide") curLayout = "a4";
     let curDocId = (location.hash || "").replace(/^#/, "") || "";
 
     const t = (k) => (I18N_DICT[curLang] && I18N_DICT[curLang][k]) || I18N_DICT["zh-CN"][k] || k;
+
+    function applyLayout(layout) {
+      curLayout = layout === "wide" ? "wide" : "a4";
+      document.documentElement.setAttribute("data-layout", curLayout);
+      localStorage.setItem("report_help_layout", curLayout);
+      const btn = document.getElementById("btnLayoutToggle");
+      if (btn) {
+        const key = curLayout === "a4" ? "act.layoutA4" : "act.layoutWide";
+        btn.dataset.i18n = key;
+        btn.textContent = t(key);
+        btn.classList.toggle("is-active", curLayout === "a4");
+      }
+    }
 
     function applyTheme(theme) {
       curTheme = theme === "precision-dark" ? "precision-dark" : "minimalist-light";
@@ -1150,17 +1518,17 @@
       const docCnt = FLAT_DOCS.length;
       return `
         <section class="manual-cover">
-          <div class="manual-cover-kicker"><span>REPORT PLATFORM MANUAL</span><span>·</span><span>v19.1</span></div>
+          <div class="manual-cover-kicker"><span>REPORT PLATFORM MANUAL</span><span>·</span><span>v19.1 · A4 打印版</span></div>
           <h1 class="manual-cover-title">Report 报表 · BI大屏 · 动态文档平台<br/>使用说明书</h1>
           <p class="manual-cover-sub">一本写给业务同事、模板制作人员和现场实施工程师的离线操作手册。从接入数据源、做第一张表、搭指挥大屏到导出正式 Word/PDF，按平时干活的顺序一步步讲清楚。</p>
           <div class="manual-cover-note">
-            <strong>阅读说明：</strong>不需要从头到尾一口气看完。初次接触建议先翻第 1～2 章了解整体脉络；日常制作报表、大屏或文档时，直接从左侧目录或顶部搜索栏（<code>Ctrl+K</code>）按需要查阅对应小节即可。
+            <strong>阅读与打印说明：</strong>本手册默认采用标准 A4 纵向纸面版式（210mm × 297mm，左侧 20mm 装订留白）。日常查阅可用左侧目录或 <code>Ctrl+K</code> 即时检索；需纸质归档时点击顶栏「打印本节」「打印全书 A4」或「下载 PDF」即可。
           </div>
           <div class="manual-cover-meta">
             <div class="manual-cover-meta-item"><label>手册规模</label><span>共 ${grpCnt} 章 · ${docCnt} 节</span></div>
-            <div class="manual-cover-meta-item"><label>运行环境</label><span>Python · FastAPI · SQLite3（全离线）</span></div>
+            <div class="manual-cover-meta-item"><label>纸张规格</label><span>标准 A4 纵向（210mm × 297mm）</span></div>
             <div class="manual-cover-meta-item"><label>适用读者</label><span>业务分析 · 模板制作 · 实施与运维</span></div>
-            <div class="manual-cover-meta-item"><label>获取方式</label><span>在线查阅 · 离线 HTML · 矢量 PDF</span></div>
+            <div class="manual-cover-meta-item"><label>获取方式</label><span>A4 在线打印 · 离线 HTML · 矢量 PDF</span></div>
           </div>
           <div class="manual-cover-actions">
             <button type="button" class="cover-btn primary" data-go-special="__toc__">查看全书目录</button>
@@ -1267,8 +1635,8 @@
         card.addEventListener("click", () => renderDoc(card.dataset.jump, true));
       });
 
-      // 绑定高清截图点击灯箱放大
-      body.querySelectorAll(".shot-card img, .widget-shot img").forEach((img) => {
+      // 绑定高清截图点击灯箱放大（含章节大图、组件图与操作步骤图）
+      body.querySelectorAll(".shot-card img, .widget-shot img, .step-shot img").forEach((img) => {
         img.addEventListener("click", () => {
           const lb = document.getElementById("shotLightbox");
           const lbImg = document.getElementById("lightboxImg");
@@ -1410,7 +1778,100 @@
       });
     })();
 
+    /** 构建全书 A4 合并打印 DOM（封面 + 总目录 + 全部章节 + 自动展开 FAQ） */
+    function buildFullA4PrintBook() {
+      const root = document.getElementById("a4PrintBook");
+      if (!root) return null;
+      const chaptersHtml = DOC_GROUPS.map((g, gi) => {
+        const gTitle = t(g.titleKey);
+        const items = g.items || [];
+        const secsHtml = items.map((doc) => `
+          <article class="a4-book-section">
+            <div class="a4-sec-head">
+              <h1>${doc.title}</h1>
+              <div class="meta-bar">
+                <span class="meta-tag accent">${t("meta.path")}: ${doc.path || "—"}</span>
+                <span class="meta-tag">${t("meta.role")}: ${doc.role || "—"}</span>
+                <span class="meta-tag">${t("meta.time")}: ${doc.time || "—"}</span>
+              </div>
+            </div>
+            <div class="doc-body">${doc.html || ""}</div>
+          </article>
+        `).join("");
+        return `
+          <section class="a4-book-chapter" data-chapter-idx="${gi + 1}">
+            <div class="a4-chapter-banner">
+              <h1>第 ${gi + 1} 章 · ${gTitle}</h1>
+              <div class="a4-chapter-sub">Report 平台使用说明书 v19.1（A4 打印版） · 本章共 ${items.length} 节</div>
+            </div>
+            ${secsHtml}
+          </section>
+        `;
+      }).join("");
+
+      root.innerHTML = `
+        <section class="a4-book-page a4-book-cover">${renderCoverPage()}</section>
+        <section class="a4-book-page a4-book-toc">
+          <div class="a4-chapter-banner">
+            <h1>${t("nav.toc")}（共 ${DOC_GROUPS.length} 章 · ${FLAT_DOCS.length} 节）</h1>
+            <div class="a4-chapter-sub">Report 平台使用说明书 v19.1 · 标准 A4 纵向（210mm × 297mm）</div>
+          </div>
+          ${renderFullTocPage()}
+        </section>
+        ${chaptersHtml}
+      `;
+      root.querySelectorAll("details.faq-item").forEach((d) => { d.open = true; });
+      return root;
+    }
+
+    function cleanupFullBookPrint() {
+      document.body.classList.remove("printing-full-book");
+      const root = document.getElementById("a4PrintBook");
+      if (root) root.innerHTML = "";
+      const btn = document.getElementById("btnPrintAll");
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = t("act.printAll");
+      }
+    }
+
+    async function printFullManualA4() {
+      const btn = document.getElementById("btnPrintAll");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = t("act.printBusy");
+      }
+      const root = buildFullA4PrintBook();
+      if (!root) {
+        cleanupFullBookPrint();
+        return;
+      }
+      const imgs = [...root.querySelectorAll("img")];
+      const waitImgs = Promise.all(
+        imgs.map((img) => {
+          if (img.complete) return Promise.resolve();
+          return new Promise((resolve) => {
+            img.addEventListener("load", resolve, { once: true });
+            img.addEventListener("error", resolve, { once: true });
+          });
+        })
+      );
+      await Promise.race([waitImgs, new Promise((r) => setTimeout(r, 3000))]);
+      document.body.classList.add("printing-full-book");
+      window.addEventListener("afterprint", cleanupFullBookPrint, { once: true });
+      window.print();
+      // 兜底：部分浏览器取消打印后不触发 afterprint，延迟清理
+      setTimeout(() => {
+        if (document.body.classList.contains("printing-full-book")) cleanupFullBookPrint();
+      }, 1500);
+    }
+
+    window.__buildFullA4PrintBook = buildFullA4PrintBook;
+
     // 事件绑定与初始化
+    document.getElementById("btnLayoutToggle")?.addEventListener("click", () => {
+      applyLayout(curLayout === "a4" ? "wide" : "a4");
+    });
     document.getElementById("btnThemeToggle").addEventListener("click", () => {
       applyTheme(curTheme === "precision-dark" ? "minimalist-light" : "precision-dark");
     });
@@ -1418,7 +1879,13 @@
       curLang = e.target.value;
       applyI18n();
     });
-    document.getElementById("btnPrintDoc").addEventListener("click", () => window.print());
+    document.getElementById("btnPrintDoc").addEventListener("click", () => {
+      document.body.classList.remove("printing-full-book");
+      window.print();
+    });
+    document.getElementById("btnPrintAll")?.addEventListener("click", () => {
+      printFullManualA4();
+    });
     document.getElementById("btnMobileMenu").addEventListener("click", () => {
       document.getElementById("docSidebar")?.classList.toggle("mobile-open");
     });
@@ -1440,7 +1907,7 @@
         const blob = new Blob(["<!DOCTYPE html>\n" + document.documentElement.outerHTML], { type: "text/html;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
-        a.href = url; a.download = "Report_使用说明书_v19.1.html";
+        a.href = url; a.download = "Report_使用说明书_v19.1_A4.html";
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });
@@ -1488,6 +1955,7 @@
         curDocId = "__cover__";
       }
       applyTheme(curTheme);
+      applyLayout(curLayout);
       applyI18n();
     }
 

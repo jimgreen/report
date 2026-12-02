@@ -3789,7 +3789,7 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
             self.step_desc_buf: list[str] = []
             self.pending_img_src = ""
             self.pending_img_alt = ""
-            self.pending_img_is_widget = False
+            self.pending_img_kind = "full"
             self.in_figcaption = False
             self.figcaption_buf: list[str] = []
             self.code_lang = "CODE"
@@ -3797,6 +3797,11 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
             self.widget_name_buf: list[str] = []
             self.in_widget_code = False
             self.widget_code_buf: list[str] = []
+            self.in_wcard_head = False
+            self.wcard_head_title: list[str] = []
+            self.wcard_head_code: list[str] = []
+            self.in_wcard_strong = False
+            self.in_wcard_tag = False
             self.in_div_para = False
             self.div_para_buf: list[str] = []
             self.in_lead = False
@@ -3813,10 +3818,10 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
                 return
             src = self.pending_img_src
             cap = (caption or self.pending_img_alt or "系统界面截图").replace("（点击图片可放大查看细节）", "").strip()
-            is_w = self.pending_img_is_widget
+            kind = self.pending_img_kind
             self.pending_img_src = ""
             self.pending_img_alt = ""
-            self.pending_img_is_widget = False
+            self.pending_img_kind = "full"
             data_url = ""
             if src.startswith("data:image/jpeg;base64,"):
                 data_url = src
@@ -3827,9 +3832,15 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
                     data_url = "data:image/jpeg;base64," + base64.b64encode(fp.read_bytes()).decode("ascii")
             if data_url:
                 st_img: dict[str, Any] = {"url": data_url}
-                if is_w:
+                if kind == "widget":
                     st_img["maxWidthRatio"] = 0.62
                     st_img["maxHeightPt"] = 185.0
+                elif kind == "step":
+                    st_img["maxWidthRatio"] = 0.80
+                    st_img["maxHeightPt"] = 215.0
+                else:
+                    st_img["maxWidthRatio"] = 0.94
+                    st_img["maxHeightPt"] = 265.0
                 blocks.append({
                     "type": "chart",
                     "chartType": "image",
@@ -3846,7 +3857,21 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
             if self.in_svg:
                 return
             if tag == "figure" and "widget-shot" in cls:
-                self.pending_img_is_widget = True
+                self.pending_img_kind = "widget"
+                return
+            if tag == "figure" and "step-shot" in cls:
+                self.pending_img_kind = "step"
+                return
+            if tag == "div" and "widget-card-head" in cls:
+                self.in_wcard_head = True
+                self.wcard_head_title = []
+                self.wcard_head_code = []
+                return
+            if self.in_wcard_head:
+                if tag == "strong":
+                    self.in_wcard_strong = True
+                elif "widget-type-tag" in cls:
+                    self.in_wcard_tag = True
                 return
             if tag == "img":
                 self.pending_img_src = str(amap.get("src") or "")
@@ -3917,6 +3942,18 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
                 return
             if tag == "figure" and self.pending_img_src:
                 self._flush_img("")
+                return
+            if self.in_wcard_head:
+                if tag == "strong":
+                    self.in_wcard_strong = False
+                elif tag in ("span", "code") and self.in_wcard_tag:
+                    self.in_wcard_tag = False
+                elif tag == "div":
+                    self.in_wcard_head = False
+                    wt = " ".join("".join(self.wcard_head_title).split())
+                    wc = " ".join("".join(self.wcard_head_code).split())
+                    if wt or wc:
+                        blocks.append({"type": "heading", "level": 4, "align": "left", "text": f"{wt}  [{wc}]" if wc else wt})
                 return
             if self.in_table:
                 if tag in ("th", "td") and self.in_cell:
@@ -4008,6 +4045,12 @@ def _parse_manual_html_to_blocks(html_fragment: str, assets_dir: Path | None = N
         def handle_data(self, data: str) -> None:
             if self.in_svg:
                 return
+            if self.in_wcard_head:
+                if self.in_wcard_strong:
+                    self.wcard_head_title.append(data)
+                elif self.in_wcard_tag:
+                    self.wcard_head_code.append(data)
+                return
             if self.in_lead:
                 self.lead_buf.append(data)
                 return
@@ -4081,7 +4124,7 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
             count=1,
             flags=re.DOTALL,
         )
-        fname = quote("Report_使用说明书_v15.0.html")
+        fname = quote("Report_使用说明书_v19.1_A4.html")
         return Response(
             content=offline_html.encode("utf-8"),
             media_type="text/html; charset=utf-8",
@@ -4096,13 +4139,13 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "cat.data": "四、数据中心与联邦建模",
         "cat.datacenter": "四、数据中心与联邦建模",
         "cat.sheet": "五、表单设计器（类 Excel / WPS）",
-        "cat.screen": "六、BI 大屏与 34 种离线/ECharts 组件大全",
+        "cat.screen": "六、BI 大屏、GIS 空间地图、Qt 交互控件与实战教学",
         "cat.doc": "七、文档设计器（类 Word / WPS + AI 分析插件）",
         "cat.preview": "八、四端适配运行预览、批量输出与外链安全",
         "cat.ops": "九、运维调度与企业级安全治理",
         "cat.ai": "十、AI 智能赋能工作台与手把手实战案例",
         "cat.dev": "十一、集成开发与故障排查",
-        "cat.industry": "十二、13 大行业示范库（能源 54 套 + 7 大新行业 63 套 = 117 套模板）",
+        "cat.industry": "十二、13 大行业示范库（60 语义数据集 · 104 套大屏与全套报表文档）",
         "cat.summary": "十三、项目总结与展望",
     }
     gen_ts = now_iso().replace("T", " ")[:16]
@@ -4118,23 +4161,25 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         {
             "type": "cover_page",
             "title": "Report 报表 · BI大屏 · 动态文档 · AI 赋能平台 使用说明书",
-            "subtitle": f"版本 v15.0  |  共 {len(groups)} 章 {total_ch} 节  ·  含 34 种组件、13 大行业案例与 AI 实战教程",
+            "subtitle": f"版本 v19.1（标准 A4 打印版） | 共 {len(groups)} 章 {total_ch} 节 · 140 张真机实景图",
             "highlights": [
-                "全离线 ECharts 5 + 34 种组件：内置桑基/旭日/矩形树图/热力/拓扑/极坐标玫瑰/箱线/K线/象形柱/平行坐标/主题河流/涟漪气泡",
-                "AI 悬浮助手与文档 AI 插件：支持一句话新建场景/报表/大屏/文档、截图还原、Chat2BI、对话修改及文档内嵌 AI 自动分析",
-                "一次开发四端适配：PC 桌面 / 移动 H5 卡片重排 / 全屏大屏墙 / 行业门户无缝切换，支持嵌入 SDK 2.0 短期免登",
-                "13 大行业 117 套示范模板：能源 6 场景（54 套）+ 交通/通信/体育/娱乐/医院/建筑/教育（63 套）+ 13 套专属门户",
-                "企业级安全与大数据底座：V2 令牌吊销、凭据静态加密、ACL/RLS 行级权限、多源联邦 SQL 与流式大表 XLSX 导出",
+                "全离线 ECharts 5 + 34 种图表组件 + 14 种 2D/3D GIS（Deck.gl 8 种 + AntV L7 6 种）与 Protomaps 离线矢量底图",
+                "27 种 Qt 桌面级交互控件与布局容器：内置 Signal-Slot 信号槽事件连线，支持无代码构建调度仿真台",
+                "工业级时序曲线（ts_curve）与多对象/多日期双向存库控制台：支持曲线连续拖拽改形存库与表格单元格双向回写",
+                "AI 悬浮助手与文档 AI 插件：支持一句话新建场景/报表/大屏/文档、截图还原、Chat2BI 与文档自动分析",
+                "13 大行业示范库与企业级安全底座：覆盖能源/交通/通信/医疗/教育等行业，内置 V2 令牌、ACL/RLS 与联邦 SQL",
             ],
             "meta": [
                 "适用读者：业务分析人员 · 报表/大屏/文档制作人员 · 系统管理员 · 集成开发工程师",
-                f"更新日期：{gen_ts}  |  全离线图文版",
+                f"纸张规格：标准 A4 纵向（210mm × 297mm） | 更新日期：{gen_ts} | 全离线图文版",
             ],
         },
-        {"type": "toc_preview", "title": f"目  录（共 {len(groups)} 章）", "items": toc_lines},
+        {"type": "toc_preview", "title": f"目  录（共 {len(groups)} 章 · {total_ch} 节）", "items": toc_lines},
         {"type": "pagebreak"},
     ]
-    for grp in groups:
+    for grp_idx, grp in enumerate(groups):
+        if grp_idx > 0:
+            pdf_blocks.append({"type": "pagebreak"})
         g_title = group_cn.get(grp.get("titleKey", ""), grp.get("id", ""))
         ch_cnt = len(grp.get("items") or [])
         pdf_blocks.append({"type": "part_banner", "title": g_title, "subtitle": f"本章共 {ch_cnt} 节"})
@@ -4150,16 +4195,20 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "page": {
             "paper": "A4",
             "orientation": "portrait",
-            "marginMm": 19,
+            "marginMm": 18,
+            "marginTopMm": 18,
+            "marginBottomMm": 18,
+            "marginLeftMm": 20,
+            "marginRightMm": 16,
             "differentFirstPage": True,
-            "headerText": "Report 平台使用说明书 (v15.0)",
+            "headerText": "Report 平台使用说明书 (v19.1 · A4 打印版)",
             "footerText": "第 &P 页 / 共 &N 页",
             "watermarkText": "",
         },
         "blocks": pdf_blocks,
     }
-    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v15.0)")
-    fname = quote("Report_使用说明书_v15.0.pdf")
+    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v19.1 · A4 打印版)")
+    fname = quote("Report_使用说明书_v19.1_A4.pdf")
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
