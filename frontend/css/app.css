@@ -7099,7 +7099,11 @@ body.share-no-export #btnBatchSplitExport {
 body.embed-mode .workbench-topbar,
 body.embed-mode .workbench-sidebar,
 body.embed-mode #sidebarResizer,
-body.embed-mode #sidebarEdgeTrigger {
+body.embed-mode #sidebarEdgeTrigger,
+body.embed-mode #aiFabWrap,
+body.embed-mode #aiFloatWin,
+body.share-mode #aiFabWrap,
+body.share-mode #aiFloatWin {
   display: none !important;
 }
 body.embed-mode .app-shell {
