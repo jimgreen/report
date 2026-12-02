@@ -127,9 +127,170 @@ function _initModalInteractions() {
   });
 }
 
+/** 采集模态框内当前所有可编辑字段值快照，用于关闭/按 Esc 时判断是否含未保存修改 */
+function _snapshotModalFields(modalEl) {
+  if (!modalEl) return "";
+  const nodes = modalEl.querySelectorAll("input, textarea, select, [contenteditable='true']");
+  const arr = [];
+  let idx = 0;
+  nodes.forEach((el) => {
+    if (el.disabled) return;
+    const tag = el.tagName;
+    if (tag === "INPUT") {
+      const tp = (el.type || "text").toLowerCase();
+      if (["file", "button", "submit", "reset", "hidden"].includes(tp)) return;
+      if (tp === "checkbox" || tp === "radio") {
+        arr.push([idx++, el.id || el.name || tp, Boolean(el.checked)]);
+      } else {
+        arr.push([idx++, el.id || el.name || tp, String(el.value ?? "")]);
+      }
+    } else if (tag === "TEXTAREA" || tag === "SELECT") {
+      arr.push([idx++, el.id || el.name || tag, String(el.value ?? "")]);
+    } else {
+      arr.push([idx++, el.id || "ce", String(el.textContent ?? "")]);
+    }
+  });
+  return JSON.stringify(arr);
+}
+
+/** 判定弹窗是否存在用户未保存的编辑改动 */
+function _isModalDirty(modalEl) {
+  if (!modalEl || modalEl.dataset.noDirtyGuard === "1") return false;
+  if (typeof modalEl.dataset.initSnap !== "string") return false;
+  return _snapshotModalFields(modalEl) !== modalEl.dataset.initSnap;
+}
+
+/** 弹出独立顶层未保存修改警告确认框（绝不覆盖底层正在编辑的弹窗） */
+function _showUnsavedModalConfirm(onDiscard) {
+  const existing = document.getElementById("unsavedCloseConfirm");
+  if (existing) return;
+  const mask = document.createElement("div");
+  mask.id = "unsavedCloseConfirm";
+  mask.className = "modal-backdrop open";
+  mask.dataset.noDirtyGuard = "1";
+  mask.style.zIndex = "10800";
+  mask.innerHTML = `
+    <div class="modal-box no-resize" style="width:380px;max-width:92vw;">
+      <div class="modal-head">
+        <span>未保存的修改</span>
+        <div class="modal-head-actions">
+          <button type="button" class="btn btn-xs btn-ghost" data-uc-act="stay" title="继续编辑">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" style="padding:14px 16px;font-size:13px;color:var(--text-primary);">
+        当前窗口存在未保存的修改，确定放弃修改并关闭吗？
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnUcStay" data-uc-act="stay">继续编辑</button>
+        <button type="button" class="btn btn-danger" id="btnUcDiscard" data-uc-act="discard">放弃关闭</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(mask);
+  const stayBtn = mask.querySelector("#btnUcStay");
+  stayBtn?.focus();
+  mask.addEventListener("click", (ev) => {
+    const act = ev.target.closest("[data-uc-act]")?.dataset?.ucAct;
+    if (act === "stay") {
+      mask.remove();
+    } else if (act === "discard") {
+      mask.remove();
+      onDiscard?.();
+    }
+  });
+}
+
+/** 强制关闭指定模态框（不弹未保存提示） */
+function _forceCloseModalEl(modalEl) {
+  if (!modalEl) return;
+  if (modalEl.id === "appModal") {
+    closeModal();
+    return;
+  }
+  const closeBtn =
+    modalEl.querySelector("[data-close], .modal-close, #btnClose, #btnCancel, #mdlCancel") ||
+    [...modalEl.querySelectorAll("button")].find((b) => {
+      if (b.classList.contains("btn-primary") || b.classList.contains("btn-danger")) return false;
+      const txt = (b.textContent || "").trim();
+      return txt === "✕" || txt === "×" || txt === "取消" || txt === "关闭";
+    });
+  if (closeBtn) {
+    try { closeBtn.click(); } catch { /* ignore */ }
+  }
+  if (document.body.contains(modalEl)) {
+    modalEl.classList.remove("open");
+    modalEl.remove();
+  }
+}
+
+/** 统一请求关闭模态框（Esc 键与点击关闭按钮 ✕ 100% 等效；含未保存改动时先弹警告） */
+function _requestCloseModalEl(modalEl) {
+  if (!modalEl) return;
+  if (_isModalDirty(modalEl)) {
+    _showUnsavedModalConfirm(() => _forceCloseModalEl(modalEl));
+  } else {
+    _forceCloseModalEl(modalEl);
+  }
+}
+
+let _globalModalGuardBound = false;
+function _initGlobalModalEscAndDirtyGuard() {
+  if (_globalModalGuardBound) return;
+  _globalModalGuardBound = true;
+
+  const scheduleSnap = (el) => {
+    if (!el || el.id === "unsavedCloseConfirm" || el.dataset.noDirtyGuard === "1") return;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (document.body.contains(el) && el.classList.contains("open") && el.dataset.noDirtyGuard !== "1") {
+          el.dataset.initSnap = _snapshotModalFields(el);
+        }
+      });
+    });
+  };
+
+  // 监听所有动态创建的独立弹窗（api.js / designer_sheet.js / designer_doc.js / designer_screen.js）
+  if (typeof MutationObserver !== "undefined") {
+    const mo = new MutationObserver((mutations) => {
+      mutations.forEach((m) => {
+        m.addedNodes.forEach((node) => {
+          if (node.nodeType === 1 && node.classList?.contains("modal-backdrop") && node.id !== "unsavedCloseConfirm") {
+            scheduleSnap(node);
+          }
+        });
+      });
+    });
+    mo.observe(document.body, { childList: true });
+  }
+
+  // 全站捕获阶段监听 Esc：最顶层弹窗直接等效点击关闭按钮（含未保存警告）
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const uc = document.getElementById("unsavedCloseConfirm");
+    if (uc) {
+      e.preventDefault();
+      e.stopPropagation();
+      uc.remove();
+      return;
+    }
+    const openModals = [...document.querySelectorAll(".modal-backdrop.open")].filter((el) => {
+      if (el.id === "unsavedCloseConfirm") return false;
+      const cs = window.getComputedStyle(el);
+      return cs.display !== "none" && cs.visibility !== "hidden";
+    });
+    if (!openModals.length) return;
+    const topModal = openModals[openModals.length - 1];
+    e.preventDefault();
+    e.stopPropagation();
+    _requestCloseModalEl(topModal);
+  }, true);
+}
+
 function closeModal() {
   const modal = document.getElementById("appModal");
   modal.classList.remove("open");
+  delete modal.dataset.initSnap;
+  delete modal.dataset.noDirtyGuard;
   const box = modal.querySelector(".modal-box");
   if (box) {
     box.classList.remove("modal-wide", "modal-xl", "is-maximized", "no-resize");
@@ -146,10 +307,16 @@ function closeModal() {
 
 function openModal(title, bodyHtml, footHtml, opts = {}) {
   _initModalInteractions();
+  _initGlobalModalEscAndDirtyGuard();
   document.getElementById("modalTitle").textContent = title;
   document.getElementById("modalBody").innerHTML = bodyHtml;
   document.getElementById("modalFoot").innerHTML = footHtml;
   const modal = document.getElementById("appModal");
+  delete modal.dataset.initSnap;
+  delete modal.dataset.noDirtyGuard;
+  if (opts.skipDirtyGuard) {
+    modal.dataset.noDirtyGuard = "1";
+  }
   const box = modal.querySelector(".modal-box");
   if (box) {
     box.classList.remove("modal-wide", "modal-xl", "is-maximized", "no-resize");
@@ -168,6 +335,15 @@ function openModal(title, bodyHtml, footHtml, opts = {}) {
   const maxBtn = document.getElementById("modalMaxBtn");
   if (maxBtn) maxBtn.textContent = "⛶";
   modal.classList.add("open");
+  if (!opts.skipDirtyGuard) {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (modal.classList.contains("open") && modal.dataset.noDirtyGuard !== "1") {
+          modal.dataset.initSnap = _snapshotModalFields(modal);
+        }
+      });
+    });
+  }
 }
 
 function confirmDanger(title, message, onConfirm) {
@@ -176,7 +352,7 @@ function confirmDanger(title, message, onConfirm) {
     `<div style="font-size:13px;color:var(--text-primary);">${message}</div>`,
     `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
      <button class="btn btn-danger" id="mdlConfirm">${t("act.confirm")}</button>`,
-    { resizable: false }
+    { resizable: false, skipDirtyGuard: true }
   );
   const cancelBtn = document.getElementById("mdlCancel");
   cancelBtn.focus();
@@ -3469,7 +3645,8 @@ async function bootstrap() {
   initAiFloatCopilot();
   initGlobalDropAndCommandPalette();
   initWorkspaceContextMenu();
-  document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
+  _initGlobalModalEscAndDirtyGuard();
+  document.getElementById("modalCloseBtn").addEventListener("click", () => _requestCloseModalEl(document.getElementById("appModal")));
   document.getElementById("btnAuthToggle").addEventListener("click", () => {
     if (state.user.authenticated) {
       localStorage.removeItem("report_token");

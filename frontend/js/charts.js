@@ -2453,23 +2453,47 @@ function renderImageWidget(container, widget) {
   const autoSized = Boolean(st.autoSized);
 
   if (autoSized) {
-    // 外框已按 crop + scale + rotate 精准同步尺寸：此处零黑边铺满，避免双重 scale
+    // 外框已按 crop + scale + rotate 精准同步尺寸：此处零黑边铺满，避免双重 scale 与旋转后被 object-fit:contain 缩水
+    const fx = Math.max(0.1, (100 - cL - cR) / 100);
+    const fy = Math.max(0.1, (100 - cT - cB) / 100);
+    const imgW = +(100 / fx).toFixed(3);
+    const imgH = +(100 / fy).toFixed(3);
+    const imgL = +(-cL / fx).toFixed(3);
+    const imgT = +(-cT / fy).toFixed(3);
+    const natW = Number(st.naturalWidth || 0);
+    const natH = Number(st.naturalHeight || 0);
+    const rotMod = Math.abs(rotate % 180);
+
+    if (natW > 0 && natH > 0 && rotMod > 0.01) {
+      // 关键几何保真：按旋转前可视尺寸与旋转后包围盒之比构造内部居中旋转盒，旋转 90°/270° 或任意角均严丝合缝铺满容器，绝不变小
+      const visW = natW * fx;
+      const visH = natH * fy;
+      const radA = (rotMod * Math.PI) / 180;
+      const rotW = Math.abs(visW * Math.cos(radA)) + Math.abs(visH * Math.sin(radA));
+      const rotH = Math.abs(visW * Math.sin(radA)) + Math.abs(visH * Math.cos(radA));
+      const innerW = +((visW / Math.max(1, rotW)) * 100).toFixed(3);
+      const innerH = +((visH / Math.max(1, rotH)) * 100).toFixed(3);
+      const txList = ["translate(-50%, -50%)"];
+      if (offX || offY) txList.push(`translate(${offX}%, ${offY}%)`);
+      txList.push(`rotate(${rotate}deg)`);
+      if (flipX !== 1 || flipY !== 1) txList.push(`scale(${flipX}, ${flipY})`);
+      const boxCss = `position:absolute;left:50%;top:50%;width:${innerW}%;height:${innerH}%;overflow:hidden;border-radius:${rad}px;transform:${txList.join(" ")};transform-origin:center center;`;
+      const innerImg = hasCrop
+        ? `<img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="position:absolute;left:${imgL}%;top:${imgT}%;width:${imgW}%;height:${imgH}%;object-fit:fill;display:block;user-select:none;-webkit-user-drag:none;" />`
+        : `<img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="width:100%;height:100%;object-fit:contain;display:block;user-select:none;-webkit-user-drag:none;" />`;
+      container.innerHTML = `<div class="bi-img-stage" style="position:relative;width:100%;height:100%;overflow:hidden;border-radius:${rad}px;"><div style="${boxCss}">${innerImg}</div></div>`;
+      return;
+    }
+
     const txParts = [];
     if (offX || offY) txParts.push(`translate(${offX}%, ${offY}%)`);
     if (rotate) txParts.push(`rotate(${rotate}deg)`);
     if (flipX !== 1 || flipY !== 1) txParts.push(`scale(${flipX}, ${flipY})`);
     const txCss = txParts.length ? `transform:${txParts.join(" ")};transform-origin:center center;` : "";
     if (hasCrop) {
-      const fx = Math.max(0.1, (100 - cL - cR) / 100);
-      const fy = Math.max(0.1, (100 - cT - cB) / 100);
-      const imgW = +(100 / fx).toFixed(3);
-      const imgH = +(100 / fy).toFixed(3);
-      const imgL = +(-cL / fx).toFixed(3);
-      const imgT = +(-cT / fy).toFixed(3);
       container.innerHTML = `<div class="bi-img-stage" style="position:relative;width:100%;height:100%;overflow:hidden;border-radius:${rad}px;"><div style="position:relative;width:100%;height:100%;${txCss}"><img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="position:absolute;left:${imgL}%;top:${imgT}%;width:${imgW}%;height:${imgH}%;object-fit:fill;display:block;user-select:none;-webkit-user-drag:none;" /></div></div>`;
     } else {
-      const effFit = rotate % 180 !== 0 ? "contain" : "fill";
-      container.innerHTML = `<div class="bi-img-stage" style="position:relative;width:100%;height:100%;overflow:hidden;border-radius:${rad}px;"><img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="width:100%;height:100%;object-fit:${effFit};display:block;user-select:none;-webkit-user-drag:none;${txCss}" /></div>`;
+      container.innerHTML = `<div class="bi-img-stage" style="position:relative;width:100%;height:100%;overflow:hidden;border-radius:${rad}px;"><img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="width:100%;height:100%;object-fit:contain;display:block;user-select:none;-webkit-user-drag:none;${txCss}" /></div>`;
     }
     return;
   }
@@ -2718,6 +2742,509 @@ export function openImageTransformModal({ openModal, closeModal, url = "", style
       autoSized: true,
     });
   });
+}
+
+let _activeInlineImgGizmoCleanup = null;
+
+/** 主动关闭当前激活的画布原地直操层（拖拽跨格/打开弹窗/删除组件时调用） */
+export function dismissInlineImageEditor() {
+  if (_activeInlineImgGizmoCleanup) {
+    _activeInlineImgGizmoCleanup();
+    _activeInlineImgGizmoCleanup = null;
+  }
+}
+
+/**
+ * 三端统一原地所见即所得（WYSIWYG）鼠标直操层：
+ * - mode="image"：四角等比缩放、四边实时暗影裁剪、顶部 360° 磁性吸附旋转柄、滚轮缩放、快捷胶囊（↶ ↷ ⇄ ↺ ✓）
+ * - mode="box-resize"（allowCrop=false, allowRotate=false）：仅四角自由/等比缩放 + 四边单轴缩放，禁用裁剪与旋转，适用于文档表格/表单单元格普通组件
+ */
+export function activateInlineImageEditor({
+  targetEl,
+  getTargetEl,
+  mode = "image",
+  allowCrop,
+  allowRotate,
+  url = "",
+  style = {},
+  zoom = 1,
+  minW = 48,
+  minH = 36,
+  maxW = 680,
+  maxH = 560,
+  defaultBox = { w: 220, h: 160 },
+  onCommit,
+}) {
+  dismissInlineImageEditor();
+  const isBoxResize = mode === "box-resize";
+  const canCrop = allowCrop !== undefined ? Boolean(allowCrop) : !isBoxResize;
+  const canRotate = allowRotate !== undefined ? Boolean(allowRotate) : !isBoxResize;
+  const zoomScale = Math.max(0.25, Number(zoom || 1));
+
+  const resolveEl = () => {
+    const el = getTargetEl?.() || targetEl;
+    return el && document.body.contains(el) ? el : null;
+  };
+  const initEl = resolveEl();
+  const cleanUrl = String(url || "").trim();
+  if (!initEl) return null;
+  if (!isBoxResize && !cleanUrl) return null;
+
+  const state = {
+    scale: Math.max(0.2, Math.min(4, Number(style?.scale ?? 1) || 1)),
+    rotate: Number(style?.rotate || 0),
+    flipX: Boolean(style?.flipX),
+    flipY: Boolean(style?.flipY),
+    offsetX: Number(style?.offsetX || 0),
+    offsetY: Number(style?.offsetY || 0),
+    cropTop: Math.max(0, Math.min(45, Number(style?.cropTop || 0))),
+    cropRight: Math.max(0, Math.min(45, Number(style?.cropRight || 0))),
+    cropBottom: Math.max(0, Math.min(45, Number(style?.cropBottom || 0))),
+    cropLeft: Math.max(0, Math.min(45, Number(style?.cropLeft || 0))),
+    borderRadius: Math.max(0, Math.min(120, Number(style?.borderRadius ?? 4))),
+    fit: style?.fit || "contain",
+  };
+  let natW = Number(style?.naturalWidth || 0);
+  let natH = Number(style?.naturalHeight || 0);
+  if (!isBoxResize && (!natW || !natH) && cleanUrl) {
+    measureImageUrl(cleanUrl).then((m) => {
+      if (m) {
+        natW = m.naturalWidth;
+        natH = m.naturalHeight;
+      }
+    });
+  }
+
+  const gizmo = document.createElement("div");
+  gizmo.id = "imgInlineGizmo";
+  gizmo.className = `img-inline-gizmo${isBoxResize ? " is-box-resize" : ""}`;
+  gizmo.dataset.gizmoMode = isBoxResize ? "box-resize" : "image";
+
+  const barBtnsHtml = isBoxResize
+    ? `
+      <button type="button" data-ig-act="reset" title="重置默认尺寸">↺</button>
+      <button type="button" data-ig-act="done" class="is-done" title="完成退出 (Esc)">✓</button>
+    `
+    : `
+      ${canRotate ? `<button type="button" data-ig-act="rotL" title="逆时针旋转 90°">↶</button>
+      <button type="button" data-ig-act="rotR" title="顺时针旋转 90°">↷</button>
+      <button type="button" data-ig-act="flipX" title="水平翻转">⇄</button>` : ""}
+      <button type="button" data-ig-act="reset" title="重置原图大小/裁剪/旋转">↺</button>
+      <button type="button" data-ig-act="done" class="is-done" title="完成退出 (Esc)">✓</button>
+    `;
+
+  const cropHtml = !isBoxResize && canCrop
+    ? `
+      <div class="img-gizmo-crop-mask" style="display:none;">
+        <div class="img-gizmo-crop-window"></div>
+      </div>
+      <div class="img-gizmo-crop is-t" data-ig-crop="top" title="按住向下拖动裁剪上边缘"></div>
+      <div class="img-gizmo-crop is-b" data-ig-crop="bottom" title="按住向上拖动裁剪下边缘"></div>
+      <div class="img-gizmo-crop is-l" data-ig-crop="left" title="按住向右拖动裁剪左边缘"></div>
+      <div class="img-gizmo-crop is-r" data-ig-crop="right" title="按住向左拖动裁剪右边缘"></div>
+    `
+    : "";
+
+  const rotHtml = !isBoxResize && canRotate
+    ? `
+      <div class="img-gizmo-rot-stem"></div>
+      <div class="img-gizmo-rot" data-ig-rot="1" title="按住拖动 360° 旋转（靠近 90° 自动吸附）">↻</div>
+    `
+    : "";
+
+  const boxEdgeHtml = isBoxResize
+    ? `
+      <div class="img-gizmo-resize-edge is-t" data-ig-edge="n" title="拖动调整高度"></div>
+      <div class="img-gizmo-resize-edge is-b" data-ig-edge="s" title="拖动调整高度"></div>
+      <div class="img-gizmo-resize-edge is-l" data-ig-edge="w" title="拖动调整宽度"></div>
+      <div class="img-gizmo-resize-edge is-r" data-ig-edge="e" title="拖动调整宽度"></div>
+    `
+    : "";
+
+  const scaleTip = isBoxResize ? "按住拖动缩放（按住 Shift 等比）" : "按住拖动等比缩放";
+  gizmo.innerHTML = `
+    ${cropHtml}
+    <div class="img-gizmo-hud mono" style="display:none;"></div>
+    <div class="img-gizmo-bar" title="${isBoxResize ? "缩放操作" : "原地图片快捷操作"}">
+      ${barBtnsHtml}
+    </div>
+    ${rotHtml}
+    <div class="img-gizmo-scale is-nw" data-ig-scale="nw" title="${scaleTip}"></div>
+    <div class="img-gizmo-scale is-ne" data-ig-scale="ne" title="${scaleTip}"></div>
+    <div class="img-gizmo-scale is-sw" data-ig-scale="sw" title="${scaleTip}"></div>
+    <div class="img-gizmo-scale is-se" data-ig-scale="se" title="${scaleTip}"></div>
+    ${boxEdgeHtml}
+  `;
+  document.body.appendChild(gizmo);
+
+  const hudEl = gizmo.querySelector(".img-gizmo-hud");
+  const cropMask = gizmo.querySelector(".img-gizmo-crop-mask");
+  const cropWin = gizmo.querySelector(".img-gizmo-crop-window");
+  let isInteracting = false;
+  let wheelTimer = 0;
+
+  const setHud = (txt) => {
+    if (!hudEl) return;
+    if (txt) {
+      hudEl.textContent = txt;
+      hudEl.style.display = "block";
+    } else {
+      hudEl.style.display = "none";
+    }
+  };
+
+  const anchorToTarget = () => {
+    const el = resolveEl();
+    if (!el) {
+      cleanup();
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    gizmo.style.left = `${Math.round(r.left)}px`;
+    gizmo.style.top = `${Math.round(r.top)}px`;
+    gizmo.style.width = `${Math.max(24, Math.round(r.width))}px`;
+    gizmo.style.height = `${Math.max(24, Math.round(r.height))}px`;
+    gizmo.style.transform = "";
+  };
+  anchorToTarget();
+
+  const commitImageAndReanchor = async () => {
+    const patch = {
+      ...state,
+      ...(natW > 0 && natH > 0 ? { naturalWidth: natW, naturalHeight: natH } : {}),
+      autoSized: true,
+    };
+    await onCommit?.(patch);
+    requestAnimationFrame(() => {
+      if (document.body.contains(gizmo)) anchorToTarget();
+    });
+  };
+
+  const commitBoxAndReanchor = async (w, h, reset = false) => {
+    const logicW = Math.max(minW, Math.min(maxW, Math.round(w)));
+    const logicH = Math.max(minH, Math.min(maxH, Math.round(h)));
+    await onCommit?.({ w: logicW, h: logicH, reset });
+    requestAnimationFrame(() => {
+      if (document.body.contains(gizmo)) anchorToTarget();
+    });
+  };
+
+  // 阻止操控层手柄/胶囊上的 mousedown 穿透到底层表格/卡片触发拖拽
+  gizmo.addEventListener("mousedown", (ev) => {
+    ev.stopPropagation();
+  });
+
+  // 迷你快捷胶囊按钮
+  gizmo.querySelectorAll("[data-ig-act]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const act = btn.dataset.igAct;
+      if (act === "done") {
+        cleanup();
+        return;
+      }
+      if (isBoxResize) {
+        if (act === "reset") {
+          await commitBoxAndReanchor(defaultBox?.w || 220, defaultBox?.h || 160, true);
+        }
+        return;
+      }
+      if (act === "rotL") state.rotate = (state.rotate - 90) % 360;
+      else if (act === "rotR") state.rotate = (state.rotate + 90) % 360;
+      else if (act === "flipX") state.flipX = !state.flipX;
+      else if (act === "reset") {
+        Object.assign(state, { scale: 1, rotate: 0, flipX: false, flipY: false, offsetX: 0, offsetY: 0, cropTop: 0, cropRight: 0, cropBottom: 0, cropLeft: 0 });
+      }
+      await commitImageAndReanchor();
+    });
+  });
+
+  // 图片模式：滚轮在目标图片区域直接放大 / 缩小（所见即所得）
+  const onTargetWheel = (ev) => {
+    if (isBoxResize || !document.body.contains(gizmo)) return;
+    const el = resolveEl();
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const delta = ev.deltaY < 0 ? 0.1 : -0.1;
+    state.scale = Math.max(0.2, Math.min(4, Math.round((state.scale + delta) * 100) / 100));
+    setHud(`${Math.round(state.scale * 100)}%`);
+    if (wheelTimer) clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(async () => {
+      wheelTimer = 0;
+      await commitImageAndReanchor();
+      setHud("");
+    }, 120);
+  };
+  if (!isBoxResize) {
+    window.addEventListener("wheel", onTargetWheel, { passive: false, capture: true });
+  }
+
+  // 四角缩放手柄
+  gizmo.querySelectorAll("[data-ig-scale]").forEach((h) => {
+    h.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      isInteracting = true;
+      const corner = h.dataset.igScale;
+      const rect = gizmo.getBoundingClientRect();
+      const origW = Math.max(24, rect.width);
+      const origH = Math.max(24, rect.height);
+      const origScale = state.scale;
+      const sx = ev.clientX;
+      const sy = ev.clientY;
+      const signX = corner.includes("w") ? -1 : 1;
+      const signY = corner.includes("n") ? -1 : 1;
+      let curLogicW = Math.round(origW / zoomScale);
+      let curLogicH = Math.round(origH / zoomScale);
+
+      const onMove = (mv) => {
+        const dx = (mv.clientX - sx) * signX;
+        const dy = (mv.clientY - sy) * signY;
+        if (isBoxResize) {
+          let nextW = origW + dx;
+          let nextH = origH + dy;
+          if (mv.shiftKey) {
+            const ratio = Math.max(0.2, (nextW / origW + nextH / origH) / 2);
+            nextW = origW * ratio;
+            nextH = origH * ratio;
+          }
+          curLogicW = Math.max(minW, Math.min(maxW, Math.round(nextW / zoomScale)));
+          curLogicH = Math.max(minH, Math.min(maxH, Math.round(nextH / zoomScale)));
+          const dispW = Math.round(curLogicW * zoomScale);
+          const dispH = Math.round(curLogicH * zoomScale);
+          gizmo.style.width = `${dispW}px`;
+          gizmo.style.height = `${dispH}px`;
+          if (corner.includes("w")) gizmo.style.left = `${Math.round(rect.right - dispW)}px`;
+          if (corner.includes("n")) gizmo.style.top = `${Math.round(rect.bottom - dispH)}px`;
+          setHud(`${curLogicW} × ${curLogicH} px`);
+          return;
+        }
+        const ratio = Math.max(0.25, Math.min(4, (origW + dx + (origH + dy) * (origW / origH)) / (2 * origW)));
+        const nextScale = Math.max(0.2, Math.min(4, Math.round(origScale * ratio * 100) / 100));
+        state.scale = nextScale;
+        const k = nextScale / origScale;
+        const nw = Math.max(32, Math.round(origW * k));
+        const nh = Math.max(24, Math.round(origH * k));
+        gizmo.style.width = `${nw}px`;
+        gizmo.style.height = `${nh}px`;
+        if (corner.includes("w")) gizmo.style.left = `${Math.round(rect.right - nw)}px`;
+        if (corner.includes("n")) gizmo.style.top = `${Math.round(rect.bottom - nh)}px`;
+        setHud(`${Math.round(nextScale * 100)}% · ${nw}×${nh}`);
+      };
+      const onUp = async () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        isInteracting = false;
+        setHud("");
+        if (isBoxResize) {
+          await commitBoxAndReanchor(curLogicW, curLogicH, false);
+        } else {
+          await commitImageAndReanchor();
+        }
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  });
+
+  // 普通组件纯缩放模式：四边单轴缩放手柄（n / s / w / e）
+  if (isBoxResize) {
+    gizmo.querySelectorAll("[data-ig-edge]").forEach((h) => {
+      h.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        isInteracting = true;
+        const edge = h.dataset.igEdge;
+        const rect = gizmo.getBoundingClientRect();
+        const origW = Math.max(24, rect.width);
+        const origH = Math.max(24, rect.height);
+        const sx = ev.clientX;
+        const sy = ev.clientY;
+        let curLogicW = Math.round(origW / zoomScale);
+        let curLogicH = Math.round(origH / zoomScale);
+
+        const onMove = (mv) => {
+          const dx = mv.clientX - sx;
+          const dy = mv.clientY - sy;
+          if (edge === "e") {
+            curLogicW = Math.max(minW, Math.min(maxW, Math.round((origW + dx) / zoomScale)));
+            gizmo.style.width = `${Math.round(curLogicW * zoomScale)}px`;
+          } else if (edge === "w") {
+            curLogicW = Math.max(minW, Math.min(maxW, Math.round((origW - dx) / zoomScale)));
+            const dispW = Math.round(curLogicW * zoomScale);
+            gizmo.style.width = `${dispW}px`;
+            gizmo.style.left = `${Math.round(rect.right - dispW)}px`;
+          } else if (edge === "s") {
+            curLogicH = Math.max(minH, Math.min(maxH, Math.round((origH + dy) / zoomScale)));
+            gizmo.style.height = `${Math.round(curLogicH * zoomScale)}px`;
+          } else if (edge === "n") {
+            curLogicH = Math.max(minH, Math.min(maxH, Math.round((origH - dy) / zoomScale)));
+            const dispH = Math.round(curLogicH * zoomScale);
+            gizmo.style.height = `${dispH}px`;
+            gizmo.style.top = `${Math.round(rect.bottom - dispH)}px`;
+          }
+          setHud(`${curLogicW} × ${curLogicH} px`);
+        };
+        const onUp = async () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          isInteracting = false;
+          setHud("");
+          await commitBoxAndReanchor(curLogicW, curLogicH, false);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    });
+  }
+
+  // 图片模式：四边鼠标直接实时裁剪
+  if (!isBoxResize && canCrop) {
+    gizmo.querySelectorAll("[data-ig-crop]").forEach((h) => {
+      h.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        isInteracting = true;
+        const edge = h.dataset.igCrop;
+        const rect = gizmo.getBoundingClientRect();
+        const origW = Math.max(24, rect.width);
+        const origH = Math.max(24, rect.height);
+        const sx = ev.clientX;
+        const sy = ev.clientY;
+        const orig = { ...state };
+        const origFx = Math.max(0.1, (100 - orig.cropLeft - orig.cropRight) / 100);
+        const origFy = Math.max(0.1, (100 - orig.cropTop - orig.cropBottom) / 100);
+        let dTop = 0, dBottom = 0, dLeft = 0, dRight = 0;
+
+        if (cropMask && cropWin) {
+          cropMask.style.display = "block";
+          cropWin.style.inset = "0%";
+        }
+
+        const onMove = (mv) => {
+          const dxPct = ((mv.clientX - sx) / origW) * 100;
+          const dyPct = ((mv.clientY - sy) / origH) * 100;
+          if (edge === "top") {
+            dTop = Math.max(0, Math.min(80, dyPct));
+            state.cropTop = Math.max(0, Math.min(45, Math.round(orig.cropTop + dTop * origFy)));
+            setHud(`裁剪上 ${state.cropTop}%`);
+          } else if (edge === "bottom") {
+            dBottom = Math.max(0, Math.min(80, -dyPct));
+            state.cropBottom = Math.max(0, Math.min(45, Math.round(orig.cropBottom + dBottom * origFy)));
+            setHud(`裁剪下 ${state.cropBottom}%`);
+          } else if (edge === "left") {
+            dLeft = Math.max(0, Math.min(80, dxPct));
+            state.cropLeft = Math.max(0, Math.min(45, Math.round(orig.cropLeft + dLeft * origFx)));
+            setHud(`裁剪左 ${state.cropLeft}%`);
+          } else if (edge === "right") {
+            dRight = Math.max(0, Math.min(80, -dxPct));
+            state.cropRight = Math.max(0, Math.min(45, Math.round(orig.cropRight + dRight * origFx)));
+            setHud(`裁剪右 ${state.cropRight}%`);
+          }
+          if (cropWin) {
+            cropWin.style.top = `${Math.max(0, Math.min(80, dTop))}%`;
+            cropWin.style.bottom = `${Math.max(0, Math.min(80, dBottom))}%`;
+            cropWin.style.left = `${Math.max(0, Math.min(80, dLeft))}%`;
+            cropWin.style.right = `${Math.max(0, Math.min(80, dRight))}%`;
+          }
+        };
+        const onUp = async () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          if (cropMask) cropMask.style.display = "none";
+          isInteracting = false;
+          setHud("");
+          await commitImageAndReanchor();
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    });
+  }
+
+  // 图片模式：顶部旋转柄 360° 鼠标直接旋转（靠近 0/90/180/270 ±5° 自动吸附）
+  if (!isBoxResize && canRotate) {
+    gizmo.querySelector("[data-ig-rot]")?.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      isInteracting = true;
+      const rect = gizmo.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const startAngle = Math.atan2(ev.clientY - cy, ev.clientX - cx) * (180 / Math.PI);
+      const origRot = state.rotate;
+
+      const onMove = (mv) => {
+        const curAngle = Math.atan2(mv.clientY - cy, mv.clientX - cx) * (180 / Math.PI);
+        let nextRot = Math.round(origRot + (curAngle - startAngle));
+        nextRot = ((nextRot % 360) + 360) % 360;
+        for (const snap of [0, 90, 180, 270, 360]) {
+          if (Math.abs(nextRot - snap) <= 5) {
+            nextRot = snap % 360;
+            break;
+          }
+        }
+        state.rotate = nextRot;
+        gizmo.style.transform = `rotate(${nextRot - origRot}deg)`;
+        setHud(`${nextRot}°`);
+      };
+      const onUp = async () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        gizmo.style.transform = "";
+        isInteracting = false;
+        setHud("");
+        await commitImageAndReanchor();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
+  const onOutsideDown = (ev) => {
+    if (isInteracting) return;
+    if (gizmo.contains(ev.target)) return;
+    const curEl = resolveEl();
+    if (curEl && curEl.contains(ev.target)) return;
+    cleanup();
+  };
+  const onKeyDown = (ev) => {
+    if (ev.key === "Escape") {
+      if (document.querySelector(".modal-backdrop.open")) return;
+      cleanup();
+    }
+  };
+  const onScrollOrResize = () => {
+    if (!isInteracting) anchorToTarget();
+  };
+
+  setTimeout(() => {
+    window.addEventListener("mousedown", onOutsideDown, true);
+  }, 0);
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("scroll", onScrollOrResize, true);
+  window.addEventListener("resize", onScrollOrResize);
+
+  function cleanup() {
+    if (wheelTimer) clearTimeout(wheelTimer);
+    if (!isBoxResize) window.removeEventListener("wheel", onTargetWheel, { capture: true });
+    window.removeEventListener("mousedown", onOutsideDown, true);
+    window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("scroll", onScrollOrResize, true);
+    window.removeEventListener("resize", onScrollOrResize);
+    gizmo.remove();
+    if (_activeInlineImgGizmoCleanup === cleanup) _activeInlineImgGizmoCleanup = null;
+  }
+  _activeInlineImgGizmoCleanup = cleanup;
+  return cleanup;
 }
 
 function renderIframeWidget(container, widget) {

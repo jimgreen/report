@@ -14,7 +14,14 @@ import {
   runBindingDiagnosticsAndShow,
   bindModalTabs,
 } from "./api.js";
-import { renderBiWidget, openImageTransformModal, measureImageUrl, computeEffectiveImageBox } from "./charts.js";
+import {
+  renderBiWidget,
+  openImageTransformModal,
+  activateInlineImageEditor,
+  dismissInlineImageEditor,
+  measureImageUrl,
+  computeEffectiveImageBox,
+} from "./charts.js";
 import { isGeoEngineWidget, getGeoGeomKind } from "./geo_engines.js";
 import { ScreenRuntime, renderScreenWithContainers, resolveContainerTabs } from "./screen_runtime.js";
 import {
@@ -890,8 +897,9 @@ export class ScreenDesigner {
       e.preventDefault();
       e.stopPropagation();
       const canvasEl = document.getElementById("biCanvas");
-      const cw = Number(this.canvasCfg?.width || 1920);
-      const ch = Number(this.canvasCfg?.height || 1080);
+      const cCfg = this.dashboard?.config?.canvas || {};
+      const cw = Number(cCfg.width || 1280);
+      const ch = Number(cCfg.height || 740);
       const calcStagePos = (wPx, hPx) => {
         if (!canvasEl) return null;
         const rect = canvasEl.getBoundingClientRect();
@@ -1301,12 +1309,14 @@ export class ScreenDesigner {
 
   async refreshData() {
     if (!this.dashboard) return;
+    const seq = (this._refreshSeq = (this._refreshSeq || 0) + 1);
     try {
       const res = await api.fetchDashboardData(this.dashboard.id, this.linkParams, this.dashboard.config);
+      if (seq !== this._refreshSeq) return;
       this.datasetsMap = res.datasets || {};
       this.renderAll();
     } catch (err) {
-      showToast(err.message, "danger");
+      if (seq === this._refreshSeq) showToast(err.message, "danger");
     }
   }
 
@@ -1416,7 +1426,12 @@ export class ScreenDesigner {
 
     this.selectedId = w.id;
     this.multiSelected.clear();
-    await this.refreshData();
+    // 立即同步落位渲染（不阻塞、不扰动已有组件坐标）；仅当新组件绑定了尚未缓存的数据集时才后台拉取
+    this.renderAll();
+    const needFetchDs = Boolean(w.dataConfig?.datasetCode && !this.datasetsMap?.[w.dataConfig.datasetCode]);
+    if (needFetchDs) {
+      await this.refreshData();
+    }
   }
 
   renderAll() {
@@ -2405,9 +2420,12 @@ export class ScreenDesigner {
     const ch = Math.max(150, Number(c.height || 740));
     if (shell) shell.classList.toggle("has-rulers", Boolean(this.showRulers));
     if (this.zoomMode === "fit" && stage) {
-      const availW = Math.max(240, stage.clientWidth - 48);
-      const availH = Math.max(200, stage.clientHeight - 48);
-      this.zoom = Math.max(0.25, Math.min(1, availW / cw, availH / ch));
+      if (opts.recalcFit || !this._fitZoomInitialized) {
+        const availW = Math.max(240, stage.clientWidth - 48);
+        const availH = Math.max(200, stage.clientHeight - 48);
+        this.zoom = Math.max(0.25, Math.min(1, availW / cw, availH / ch));
+        this._fitZoomInitialized = true;
+      }
     } else if (this.zoomMode !== "custom") {
       this.zoom = Math.max(0.25, Math.min(2.5, Number(this.zoomMode) || 0.8));
     }
@@ -2453,7 +2471,7 @@ export class ScreenDesigner {
       canvas.style.top = `${offY}px`;
       canvas.style.transformOrigin = "0 0";
       canvas.style.transform = `scale(${z})`;
-      if (stage && (opts.resetScroll || this.zoomMode === "fit")) {
+      if (stage && opts.resetScroll) {
         stage.scrollLeft = 0;
         stage.scrollTop = 0;
       }
@@ -3279,6 +3297,7 @@ export class ScreenDesigner {
       ...(canGroup || hasGrouped ? [{ sep: true }] : []),
       { id: "config_ix", label: "⚡ 配置信号-槽联动…" },
       { id: "view_connect", label: "🔗 查看此控件 Signal / Connect" },
+      ...(w.type === "image" ? [{ id: "img_tx", label: "✂ 裁剪 / 缩放 / 旋转" }] : []),
       ...(isDataEditable ? [{ id: "config_wb", label: "✎ 配置数据修改与回写…" }] : []),
       { sep: true },
       ...(w.parentId ? [{ id: "detach_parent", label: "↗ 移出当前 Qt 容器" }] : []),
@@ -3339,6 +3358,8 @@ export class ScreenDesigner {
         this.openAddInteractionModal(w);
       } else if (act === "view_connect") {
         this.openInteractionsOverviewModal(w.id);
+      } else if (act === "img_tx") {
+        this._startBiImageInlineEdit(w);
       } else if (act === "config_wb") {
         this.selectedId = w.id;
         w.editConfig = { ...(w.editConfig || {}), enabled: true };
@@ -3651,7 +3672,16 @@ export class ScreenDesigner {
   _bindResize(handle, el, w, dir) {
     handle.addEventListener("mousedown", (e) => {
       if (e.button !== 0 || w.locked) return;
+      // 阻止浏览器原生选区/图片拖拽劫持，并先失焦属性栏输入框防止旧值 change 回写覆盖新尺寸
+      e.preventDefault();
       e.stopPropagation();
+      const actEl = document.activeElement;
+      if (actEl && ["INPUT", "TEXTAREA", "SELECT"].includes(actEl.tagName)) {
+        try { actEl.blur(); } catch { /* ignore */ }
+      }
+      if (typeof this._activeDragCleanup === "function") {
+        this._activeDragCleanup();
+      }
       if (this.selectedId !== w.id) {
         this.multiSelected.clear();
         this.selectedId = w.id;
@@ -3659,10 +3689,11 @@ export class ScreenDesigner {
         el.classList.add("selected");
         this.renderLayers();
       }
-      this.snapshot();
       const sx = e.clientX, sy = e.clientY;
-      const ox = w.x, oy = w.y, ow = w.w, oh = w.h;
+      const ox = Number(w.x || 0), oy = Number(w.y || 0), ow = Number(w.w || 200), oh = Number(w.h || 120);
       const isLayoutBox = w.type === "ctrl_layout_box";
+      let started = false;
+      let finished = false;
       let lastChildRedrawTs = 0;
       const redrawLayoutKids = () => {
         if (!isLayoutBox) return;
@@ -3674,9 +3705,27 @@ export class ScreenDesigner {
           }
         });
       };
+      const cleanupListeners = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        window.removeEventListener("blur", onUp);
+        this._activeDragCleanup = null;
+        this._isDraggingWidget = false;
+        document.body.classList.remove("is-bi-dragging");
+        this._clearSnapLines();
+      };
       const onMove = (ev) => {
-        const dx = (ev.clientX - sx) / this.zoom;
-        const dy = (ev.clientY - sy) / this.zoom;
+        if (finished) return;
+        if (!started) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 2) return;
+          started = true;
+          this._isDraggingWidget = true;
+          document.body.classList.add("is-bi-dragging");
+          this.snapshot(`调整「${w.title || w.type}」尺寸`);
+        }
+        const z = this.zoom || 1;
+        const dx = (ev.clientX - sx) / z;
+        const dy = (ev.clientY - sy) / z;
         const rawRect = { x: ox, y: oy, w: ow, h: oh };
         if (dir.includes("e")) rawRect.w = ow + dx;
         if (dir.includes("s")) rawRect.h = oh + dy;
@@ -3700,14 +3749,32 @@ export class ScreenDesigner {
         }
       };
       const onUp = () => {
-        this._clearSnapLines();
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-        this.renderCanvas();
-        this.renderInspector();
+        if (finished) return;
+        finished = true;
+        cleanupListeners();
+        if (!started) return;
+        const xInp = document.getElementById("biWX");
+        const yInp = document.getElementById("biWY");
+        const wInp = document.getElementById("biWW");
+        const hInp = document.getElementById("biWH");
+        if (this.selectedId === w.id) {
+          if (xInp) xInp.value = String(w.x);
+          if (yInp) yInp.value = String(w.y);
+          if (wInp) wInp.value = String(w.w);
+          if (hInp) hInp.value = String(w.h);
+        }
+        if (this._pendingRenderAfterDrag) {
+          this._pendingRenderAfterDrag = false;
+          this.renderAll();
+        } else {
+          this.renderCanvas();
+          this.renderInspector();
+        }
       };
+      this._activeDragCleanup = cleanupListeners;
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup", onUp);
+      window.addEventListener("blur", onUp);
     });
   }
 
@@ -4268,21 +4335,7 @@ export class ScreenDesigner {
     bindVal("biWUrl", (v) => { dc.url = v.trim(); st.url = v.trim(); this.renderCanvas(); });
     document.getElementById("btnBiPickWImg")?.addEventListener("click", () => document.getElementById("biWImgFile")?.click());
     document.getElementById("btnBiWImgTx")?.addEventListener("click", () => {
-      openImageTransformModal({
-        openModal: this.ctx.openModal,
-        closeModal: this.ctx.closeModal,
-        url: dc.url || st.url || "",
-        style: st,
-        title: `大屏图片裁剪 · 缩放 · 旋转 · ${this._displayWidgetTitle(w)}`,
-        onApply: async (patch) => {
-          this.snapshot("图片裁剪缩放旋转");
-          Object.assign(st, patch);
-          await this._applyScreenImageBoxSize(w);
-          this.renderCanvas();
-          this.renderInspector();
-          showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
-        },
-      });
+      this._startBiImageInlineEdit(w);
     });
     document.getElementById("biWImgFile")?.addEventListener("change", (ev) => {
       const f = ev.target.files?.[0];
@@ -4979,10 +5032,39 @@ export class ScreenDesigner {
       }
     }
     if (!w.style.naturalWidth || !w.style.naturalHeight) return;
-    const box = computeEffectiveImageBox(w.style.naturalWidth, w.style.naturalHeight, w.style, { minW: 48, minH: 36, maxW: 960, maxH: 640 });
+    const box = computeEffectiveImageBox(w.style.naturalWidth, w.style.naturalHeight, w.style, { minW: 48, minH: 36, maxW: 960, maxH: 960 });
     w.style.autoSized = true;
     w.w = box.w;
     w.h = box.h;
+  }
+
+  /** 启动大屏图片组件画布原地鼠标裁剪 / 缩放 / 旋转直操层（零弹窗） */
+  _startBiImageInlineEdit(w) {
+    if (!w || w.type !== "image") return;
+    w.dataConfig = w.dataConfig || {};
+    w.style = w.style || {};
+    const url = String(w.dataConfig.url || w.style.url || "").trim();
+    if (!url) {
+      showToast("请先加载图片资源", "info");
+      return;
+    }
+    const getTargetEl = () =>
+      document.querySelector(`#biCanvas .bi-widget[data-wid="${CSS.escape(w.id)}"] .bi-widget-body`) ||
+      document.querySelector(`#biCanvas .bi-widget[data-wid="${CSS.escape(w.id)}"]`);
+    activateInlineImageEditor({
+      mode: "image",
+      getTargetEl,
+      url,
+      style: w.style,
+      zoom: this.zoom || 1,
+      onCommit: async (patch) => {
+        this.snapshot("图片裁剪缩放旋转");
+        Object.assign(w.style, patch);
+        await this._applyScreenImageBoxSize(w);
+        this.renderCanvas();
+        this.renderInspector();
+      },
+    });
   }
 
   _displayWidgetTitle(w) {
@@ -7118,21 +7200,8 @@ export class ScreenDesigner {
         w.dataConfig = w.dataConfig || {};
         w.style = w.style || {};
         if (curU) { w.dataConfig.url = curU; w.style.url = curU; }
-        openImageTransformModal({
-          openModal: this.ctx.openModal,
-          closeModal: this.ctx.closeModal,
-          url: curU,
-          style: w.style,
-          title: `大屏图片裁剪 · 缩放 · 旋转 · ${this._displayWidgetTitle(w)}`,
-          onApply: async (patch) => {
-            this.snapshot("图片裁剪缩放旋转");
-            Object.assign(w.style, patch);
-            await this._applyScreenImageBoxSize(w);
-            this.renderCanvas();
-            this.renderInspector();
-            showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
-          },
-        });
+        this.ctx.closeModal?.();
+        this._startBiImageInlineEdit(w);
       });
       document.getElementById("btnBiMdlClearImg")?.addEventListener("click", () => {
         if (urlInp) { urlInp.value = ""; urlInp.dataset.dataUrl = ""; urlInp.placeholder = "https://... 或点击右侧从本地加载"; }

@@ -17,7 +17,15 @@ import {
   runBindingDiagnosticsAndShow,
   bindModalTabs,
 } from "./api.js";
-import { renderBiWidget, SHARED_BI_WIDGET_TYPES, openImageTransformModal, measureImageUrl, computeEffectiveImageBox } from "./charts.js";
+import {
+  renderBiWidget,
+  SHARED_BI_WIDGET_TYPES,
+  openImageTransformModal,
+  activateInlineImageEditor,
+  dismissInlineImageEditor,
+  measureImageUrl,
+  computeEffectiveImageBox,
+} from "./charts.js";
 import {
   TH_CLIP_BI_TAG,
   getDefaultWidgetStyle,
@@ -633,6 +641,7 @@ export class SheetDesigner {
         e.preventDefault();
         this._editCellComment(this.normSel.r1, this.normSel.c1);
       } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (document.querySelector(".modal-backdrop.open")) return;
         if (document.activeElement?.isContentEditable) return;
         if (this._allSheetSelected) {
           e.preventDefault();
@@ -640,10 +649,11 @@ export class SheetDesigner {
           return;
         }
         const vp = document.getElementById("rptGridViewport");
-        const selCard = vp?.querySelector(".widget-overlay-card.selected[data-rw-idx]");
+        const selCard = vp?.querySelector(".widget-overlay-card.selected[data-rw-idx], .float-back-handle.selected[data-rw-idx]");
         if (selCard && this.sheet && Array.isArray(this.sheet.charts)) {
           const idx = Number(selCard.dataset.rwIdx);
           if (idx >= 0 && idx < this.sheet.charts.length) {
+            dismissInlineImageEditor();
             e.preventDefault();
             this.snapshot();
             this.sheet.charts.splice(idx, 1);
@@ -1807,7 +1817,13 @@ export class SheetDesigner {
     ch.cellCol = dstMaster.c;
     ch.layoutMode = "inline";
     this._removeInlineWidgetsAtCell(dstMaster.r, dstMaster.c, ch);
-    if (!dstMaster.isMerged) {
+    if (ch.type === "image" && (ch.style?.url || ch.url)) {
+      this._applySheetImageBoxSize(ch).then(() => {
+        this.renderGrid();
+        this.renderLiveWidgetsPreview();
+        this.renderInspector();
+      });
+    } else if (!dstMaster.isMerged) {
       this.sheet.rowHeights = this.sheet.rowHeights || {};
       if (Number(this.sheet.rowHeights[String(dstMaster.r)] || 26) < 100) {
         this.sheet.rowHeights[String(dstMaster.r)] = Math.min(260, Math.max(140, Number(ch.height || 160)));
@@ -1827,8 +1843,77 @@ export class SheetDesigner {
     return true;
   }
 
+  /** 表单单元格内嵌组件安全同步行列宽/行高：嵌入时只撑大不压缩原格，缩小时取同行最大行高与同列最大列宽保护其他组件 */
+  _syncSheetCellTrackBounds(ch, reqW, reqH, { allowShrink = false } = {}) {
+    if (!ch || !this.sheet) return;
+    if ((ch.layoutMode && ch.layoutMode !== "inline") || ch.cellRow == null || ch.cellCol == null) return;
+    const master = this._resolveMasterCell(Number(ch.cellRow), Number(ch.cellCol));
+    this.sheet.colWidths = this.sheet.colWidths || {};
+    this.sheet.rowHeights = this.sheet.rowHeights || {};
+    const r1 = master.r;
+    const c1 = master.c;
+    const r2 = master.r2 != null ? master.r2 : r1;
+    const c2 = master.c2 != null ? master.c2 : c1;
+
+    // 扫描同行/同列其他内嵌单元格组件的最大需求宽高作为保护底线
+    const colFloor = {};
+    const rowFloor = {};
+    for (let cc = c1; cc <= c2; cc++) colFloor[cc] = 0;
+    for (let rr = r1; rr <= r2; rr++) rowFloor[rr] = 0;
+    for (const other of this.sheet.charts || []) {
+      if (!other || other === ch) continue;
+      if ((other.layoutMode && other.layoutMode !== "inline") || other.cellRow == null || other.cellCol == null) continue;
+      const om = this._resolveMasterCell(Number(other.cellRow), Number(other.cellCol));
+      const or2 = om.r2 != null ? om.r2 : om.r;
+      const oc2 = om.c2 != null ? om.c2 : om.c;
+      const oCs = Math.max(1, oc2 - om.c + 1);
+      const oRs = Math.max(1, or2 - om.r + 1);
+      const owNeed = Number(other.w || 0) > 0 ? Math.round((Number(other.w) + 8) / oCs) : 0;
+      const ohNeed = Number(other.height || 0) > 0 ? Math.round((Number(other.height) + 6) / oRs) : 0;
+      for (let cc = Math.max(c1, om.c); cc <= Math.min(c2, oc2); cc++) {
+        if (owNeed > (colFloor[cc] || 0)) colFloor[cc] = owNeed;
+      }
+      for (let rr = Math.max(r1, om.r); rr <= Math.min(r2, or2); rr++) {
+        if (ohNeed > (rowFloor[rr] || 0)) rowFloor[rr] = ohNeed;
+      }
+    }
+
+    const needW = reqW > 0 ? Math.round(reqW) + 8 : 0;
+    const needH = reqH > 0 ? Math.round(reqH) + 6 : 0;
+
+    if (c1 === c2 && r1 === r2) {
+      const curColW = Number(this.sheet.colWidths[String(c1)] || 100);
+      const curRowH = Number(this.sheet.rowHeights[String(r1)] || 26);
+      const finalColW = allowShrink
+        ? Math.max(needW, colFloor[c1] || 0, 64)
+        : Math.max(curColW, needW, colFloor[c1] || 0, 64);
+      const finalRowH = allowShrink
+        ? Math.max(needH, rowFloor[r1] || 0, 36)
+        : Math.max(curRowH, needH, rowFloor[r1] || 0, 36);
+      this.sheet.colWidths[String(c1)] = Math.min(728, finalColW);
+      this.sheet.rowHeights[String(r1)] = Math.min(568, finalRowH);
+      return;
+    }
+
+    // 合并单元格：跨列/跨行均分的同时遵守不压缩与同行/同列其他组件保护底线
+    const cs = Math.max(1, c2 - c1 + 1);
+    const rs = Math.max(1, r2 - r1 + 1);
+    const perW = Math.max(48, Math.round(needW / cs));
+    const perH = Math.max(28, Math.round(needH / rs));
+    for (let cc = c1; cc <= c2; cc++) {
+      const curW = Number(this.sheet.colWidths[String(cc)] || 100);
+      const targetW = allowShrink ? Math.max(perW, colFloor[cc] || 0, 48) : Math.max(curW, perW, colFloor[cc] || 0, 48);
+      this.sheet.colWidths[String(cc)] = Math.min(728, targetW);
+    }
+    for (let rr = r1; rr <= r2; rr++) {
+      const curH = Number(this.sheet.rowHeights[String(rr)] || 26);
+      const targetH = allowShrink ? Math.max(perH, rowFloor[rr] || 0, 28) : Math.max(curH, perH, rowFloor[rr] || 0, 28);
+      this.sheet.rowHeights[String(rr)] = Math.min(568, targetH);
+    }
+  }
+
   /** 按图片自然尺寸 + 缩放/裁剪/旋转，自动同步表单图片组件（及嵌入单元格行列）宽高 */
-  async _applySheetImageBoxSize(ch) {
+  async _applySheetImageBoxSize(ch, opts = {}) {
     if (!ch || ch.type !== "image") return;
     const st = ch.style || (ch.style = {});
     const url = String(st.url || ch.url || "").trim();
@@ -1841,19 +1926,81 @@ export class SheetDesigner {
       }
     }
     if (!st.naturalWidth || !st.naturalHeight) return;
-    const box = computeEffectiveImageBox(st.naturalWidth, st.naturalHeight, st, { minW: 48, minH: 36, maxW: 640, maxH: 480 });
+    const box = computeEffectiveImageBox(st.naturalWidth, st.naturalHeight, st, { minW: 48, minH: 36, maxW: 560, maxH: 560 });
     st.autoSized = true;
     ch.w = box.w;
     ch.height = box.h;
-    if ((!ch.layoutMode || ch.layoutMode === "inline") && ch.cellRow != null && ch.cellCol != null && this.sheet) {
-      const master = this._resolveMasterCell(Number(ch.cellRow), Number(ch.cellCol));
-      if (!master.isMerged) {
-        this.sheet.rowHeights = this.sheet.rowHeights || {};
-        this.sheet.colWidths = this.sheet.colWidths || {};
-        this.sheet.rowHeights[String(master.r)] = Math.max(36, Math.min(480, box.h + 6));
-        this.sheet.colWidths[String(master.c)] = Math.max(64, Math.min(480, box.w + 8));
+    this._syncSheetCellTrackBounds(ch, box.w, box.h, { allowShrink: Boolean(opts?.allowShrink) });
+  }
+
+  /** 同步表单单元格内嵌非图片组件的宽高及所在单元格列宽/行高（支持合并格均分与同行/同列最大值保护） */
+  _applySheetCellWidgetSize(ch, w, h, reset = false, opts = {}) {
+    if (!ch || !this.sheet) return;
+    const nw = reset ? 220 : Math.max(60, Math.min(720, Math.round(Number(w) || 220)));
+    const nh = reset ? 160 : Math.max(36, Math.min(560, Math.round(Number(h) || 160)));
+    ch.w = nw;
+    ch.height = nh;
+    this._syncSheetCellTrackBounds(ch, nw, nh, { allowShrink: opts.allowShrink !== false });
+  }
+
+  /** 启动表单组件画布原地直操层（图片全功能裁剪/缩放/旋转；单元格内嵌非图片组件纯缩放） */
+  _startSheetWidgetInlineEdit(idx) {
+    const ch = (this.sheet?.charts || [])[idx];
+    if (!ch) return;
+    const isInline = !ch.layoutMode || ch.layoutMode === "inline";
+    const getTargetEl = () =>
+      isInline
+        ? (ch.type === "image"
+            ? document.querySelector(`#rptGridViewport .cell-widget-wrap[data-cw-idx="${idx}"] .cell-widget-canvas-host`) ||
+              document.querySelector(`#rptGridViewport .cell-widget-wrap[data-cw-idx="${idx}"]`)
+            : document.querySelector(`#rptGridViewport .cell-widget-wrap[data-cw-idx="${idx}"]`) ||
+              document.querySelector(`.cell-widget-wrap[data-cw-idx="${idx}"]`))
+        : document.querySelector(`#rptGridViewport .widget-overlay-card[data-rw-idx="${idx}"] .rpt-ov-body`) ||
+          document.querySelector(`#rptGridViewport .widget-overlay-card[data-rw-idx="${idx}"]`);
+    if (ch.type === "image") {
+      ch.style = ch.style || {};
+      const url = String(ch.style.url || ch.url || "").trim();
+      if (!url) {
+        showToast("请先双击加载图片", "info");
+        return;
       }
+      activateInlineImageEditor({
+        mode: "image",
+        getTargetEl,
+        url,
+        style: ch.style,
+        zoom: this.zoom || 1,
+        onCommit: async (patch) => {
+          this.snapshot();
+          Object.assign(ch.style, patch);
+          await this._applySheetImageBoxSize(ch, { allowShrink: true });
+          this.renderGrid();
+          this.renderLiveWidgetsPreview();
+          this.renderInspector();
+        },
+      });
+      return;
     }
+    if (!isInline) return;
+    activateInlineImageEditor({
+      mode: "box-resize",
+      allowCrop: false,
+      allowRotate: false,
+      getTargetEl,
+      zoom: this.zoom || 1,
+      minW: 60,
+      minH: 36,
+      maxW: 720,
+      maxH: 560,
+      defaultBox: { w: 220, h: 160 },
+      onCommit: async ({ w, h, reset }) => {
+        this.snapshot();
+        this._applySheetCellWidgetSize(ch, w, h, reset, { allowShrink: true });
+        this.renderGrid();
+        this.renderLiveWidgetsPreview();
+        this.renderInspector();
+      },
+    });
   }
 
   /** 表单悬浮/内嵌控件右键上下文菜单（集成属性编辑、嵌入/浮上/沉下、删除） */
@@ -1867,7 +2014,11 @@ export class SheetDesigner {
       `<button type="button" class="ctx-item ${extraCls}" data-sw-cmd="${cmd}"><span>${icon} ${label}</span></button>`;
     menu.innerHTML = [
       mkItem("edit", "⚙", "属性与数据源"),
-      ch.type === "image" ? mkItem("img_tx", "✂", "裁剪 / 缩放 / 旋转") : "",
+      ch.type === "image"
+        ? mkItem("img_tx", "✂", "裁剪 / 缩放 / 旋转")
+        : curMode === "inline"
+        ? mkItem("box_resize", "⤢", "鼠标缩放尺寸")
+        : "",
       `<div class="ctx-sep"></div>`,
       mkItem("layer_inline", curMode === "inline" ? "✓" : "·", "嵌入单元格"),
       mkItem("layer_front", curMode === "float_front" ? "✓" : "·", "浮于上方"),
@@ -1889,25 +2040,10 @@ export class SheetDesigner {
         const cmd = btn.dataset.swCmd;
         this.hideContextMenu();
         if (cmd === "edit") {
+          dismissInlineImageEditor();
           this._openSheetWidgetModal(idx);
-        } else if (cmd === "img_tx") {
-          ch.style = ch.style || {};
-          openImageTransformModal({
-            openModal: this.ctx.openModal,
-            closeModal: this.ctx.closeModal,
-            url: ch.style.url || ch.url || "",
-            style: ch.style,
-            title: `表单图片裁剪 · 缩放 · 旋转 · ${ch.title || "图片"}`,
-            onApply: async (patch) => {
-              this.snapshot();
-              Object.assign(ch.style, patch);
-              await this._applySheetImageBoxSize(ch);
-              this.renderGrid();
-              this.renderLiveWidgetsPreview();
-              this.renderInspector();
-              showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
-            },
-          });
+        } else if (cmd === "img_tx" || cmd === "box_resize") {
+          this._startSheetWidgetInlineEdit(idx);
         } else if (cmd === "layer_inline") {
           this._setSheetWidgetLayer(idx, "inline", opts);
         } else if (cmd === "layer_front") {
@@ -7563,8 +7699,13 @@ export class SheetDesigner {
           const { ch, idx: wIdx } = cwEntry;
           cls.push("has-cell-widget");
           const safeTitle = String(ch.title || ch.type || "").replace(/</g, "&lt;");
-          const cwHtml = `<div class="cell-widget-wrap" data-cw-idx="${wIdx}" title="${safeTitle}（拖拽可移至其他单元格 · 右键：层级/删除 · 双击：属性）">
-            <div class="cell-widget-canvas-host" data-cw-host="${wIdx}"></div>
+          const imgHostStyle =
+            ch.type === "image" && Number(ch.w || 0) > 0 && Number(ch.height || 0) > 0
+              ? ` style="width:${Math.round(ch.w)}px;height:${Math.round(ch.height)}px;max-width:100%;max-height:100%;"`
+              : "";
+          const wrapStyle = ch.type === "image" ? ` style="display:flex;align-items:center;justify-content:center;"` : "";
+          const cwHtml = `<div class="cell-widget-wrap" data-cw-idx="${wIdx}"${wrapStyle} title="${safeTitle}（单击缩放 · 拖拽跨格 · 右键：层级/删除 · 双击：属性）">
+            <div class="cell-widget-canvas-host" data-cw-host="${wIdx}"${imgHostStyle}></div>
           </div>`;
           rowCells += `<td class="${cls.join(" ")}" data-r="${r}" data-c="${c}"${spanAttrs} style="${css.join(";")}">${cwHtml}${handleHtml}</td>`;
         } else {
@@ -7824,6 +7965,8 @@ export class SheetDesigner {
 
             const startX = e.clientX;
             const startY = e.clientY;
+            const isFirstClick = e.detail === 1;
+            let moved = false;
             let pendingTarget = null;
             let lastHighlightTd = null;
 
@@ -7839,6 +7982,10 @@ export class SheetDesigner {
 
             const onMove = (mv) => {
               if (Math.hypot(mv.clientX - startX, mv.clientY - startY) < 5) return;
+              if (!moved) {
+                moved = true;
+                dismissInlineImageEditor();
+              }
               const elUnder = document.elementFromPoint(mv.clientX, mv.clientY);
               const hitTd = elUnder?.closest?.("td.grid-cell");
               if (!hitTd || !vp.contains(hitTd)) {
@@ -7873,6 +8020,10 @@ export class SheetDesigner {
               window.removeEventListener("mouseup", onUp);
               const finalTarget = pendingTarget;
               clearDropHint();
+              if (!moved && !finalTarget) {
+                if (isFirstClick) this._startSheetWidgetInlineEdit(wIdx);
+                return;
+              }
               if (!finalTarget || (finalTarget.r === srcMaster.r && finalTarget.c === srcMaster.c)) return;
               this._moveInlineWidgetToCell(wIdx, finalTarget.r, finalTarget.c);
             };
@@ -8051,6 +8202,7 @@ export class SheetDesigner {
           if (idx >= 0) {
             e.preventDefault();
             e.stopPropagation();
+            dismissInlineImageEditor();
             this._openSheetWidgetModal(idx);
           }
           return;
@@ -10930,25 +11082,7 @@ export class SheetDesigner {
     });
     box.querySelectorAll("[data-rch-img-tx]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const ch = (this.sheet.charts || [])[Number(btn.dataset.rchImgTx)];
-        if (!ch) return;
-        ch.style = ch.style || {};
-        openImageTransformModal({
-          openModal: this.ctx.openModal,
-          closeModal: this.ctx.closeModal,
-          url: ch.style.url || ch.url || "",
-          style: ch.style,
-          title: `表单图片裁剪 · 缩放 · 旋转 · ${ch.title || "图片"}`,
-          onApply: async (patch) => {
-            this.snapshot();
-            Object.assign(ch.style, patch);
-            await this._applySheetImageBoxSize(ch);
-            this.renderGrid();
-            this.renderLiveWidgetsPreview();
-            this.renderInspector();
-            showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
-          },
-        });
+        this._startSheetWidgetInlineEdit(Number(btn.dataset.rchImgTx));
       });
     });
     box.querySelectorAll("[data-rch-img-file]").forEach((inp) => {
@@ -13326,22 +13460,8 @@ export class SheetDesigner {
         const curU = (urlInp?.dataset?.dataUrl || urlInp?.value || ch.style?.url || ch.url || "").trim();
         ch.style = ch.style || {};
         if (curU) ch.style.url = curU;
-        openImageTransformModal({
-          openModal: this.ctx.openModal,
-          closeModal: this.ctx.closeModal,
-          url: curU,
-          style: ch.style,
-          title: `表单图片裁剪 · 缩放 · 旋转 · ${ch.title || "图片"}`,
-          onApply: async (patch) => {
-            this.snapshot();
-            Object.assign(ch.style, patch);
-            await this._applySheetImageBoxSize(ch);
-            this.renderGrid();
-            this.renderLiveWidgetsPreview();
-            this.renderInspector();
-            showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
-          },
-        });
+        this.ctx.closeModal?.();
+        this._startSheetWidgetInlineEdit(idx);
       });
       document.getElementById("btnShMdlClearImg")?.addEventListener("click", () => {
         if (urlInp) { urlInp.value = ""; urlInp.dataset.dataUrl = ""; urlInp.placeholder = "https://... 或点击右侧从本地加载"; }
