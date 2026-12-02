@@ -17,7 +17,7 @@ import {
   runBindingDiagnosticsAndShow,
   bindModalTabs,
 } from "./api.js";
-import { renderBiWidget, SHARED_BI_WIDGET_TYPES } from "./charts.js";
+import { renderBiWidget, SHARED_BI_WIDGET_TYPES, openImageTransformModal, measureImageUrl, computeEffectiveImageBox } from "./charts.js";
 import {
   TH_CLIP_BI_TAG,
   getDefaultWidgetStyle,
@@ -1791,6 +1791,71 @@ export class SheetDesigner {
     this.renderInspector();
   }
 
+  /** 将处于嵌入单元格状态（inline）的表单组件迁移至另一目标单元格（落入合并格自动归位主格；留在原格内无动作） */
+  _moveInlineWidgetToCell(idx, targetR, targetC) {
+    const curCharts = this.sheet?.charts || [];
+    const ch = curCharts[idx];
+    if (!ch || (ch.layoutMode && ch.layoutMode !== "inline")) return false;
+    const srcMaster =
+      ch.cellRow != null && ch.cellCol != null
+        ? this._resolveMasterCell(Number(ch.cellRow), Number(ch.cellCol))
+        : null;
+    const dstMaster = this._resolveMasterCell(Number(targetR), Number(targetC));
+    if (srcMaster && srcMaster.r === dstMaster.r && srcMaster.c === dstMaster.c) return false;
+    this.snapshot();
+    ch.cellRow = dstMaster.r;
+    ch.cellCol = dstMaster.c;
+    ch.layoutMode = "inline";
+    this._removeInlineWidgetsAtCell(dstMaster.r, dstMaster.c, ch);
+    if (!dstMaster.isMerged) {
+      this.sheet.rowHeights = this.sheet.rowHeights || {};
+      if (Number(this.sheet.rowHeights[String(dstMaster.r)] || 26) < 100) {
+        this.sheet.rowHeights[String(dstMaster.r)] = Math.min(260, Math.max(140, Number(ch.height || 160)));
+      }
+    }
+    this.sel = {
+      r1: dstMaster.r,
+      c1: dstMaster.c,
+      r2: dstMaster.r2 != null ? dstMaster.r2 : dstMaster.r,
+      c2: dstMaster.c2 != null ? dstMaster.c2 : dstMaster.c,
+    };
+    this.extraSelections = [];
+    this.renderGrid();
+    this.renderLiveWidgetsPreview();
+    this.renderInspector();
+    showToast(`已将组件移至 ${toA1(dstMaster.r, dstMaster.c)}`, "ok");
+    return true;
+  }
+
+  /** 按图片自然尺寸 + 缩放/裁剪/旋转，自动同步表单图片组件（及嵌入单元格行列）宽高 */
+  async _applySheetImageBoxSize(ch) {
+    if (!ch || ch.type !== "image") return;
+    const st = ch.style || (ch.style = {});
+    const url = String(st.url || ch.url || "").trim();
+    if (!url) return;
+    if (!st.naturalWidth || !st.naturalHeight) {
+      const m = await measureImageUrl(url);
+      if (m) {
+        st.naturalWidth = m.naturalWidth;
+        st.naturalHeight = m.naturalHeight;
+      }
+    }
+    if (!st.naturalWidth || !st.naturalHeight) return;
+    const box = computeEffectiveImageBox(st.naturalWidth, st.naturalHeight, st, { minW: 48, minH: 36, maxW: 640, maxH: 480 });
+    st.autoSized = true;
+    ch.w = box.w;
+    ch.height = box.h;
+    if ((!ch.layoutMode || ch.layoutMode === "inline") && ch.cellRow != null && ch.cellCol != null && this.sheet) {
+      const master = this._resolveMasterCell(Number(ch.cellRow), Number(ch.cellCol));
+      if (!master.isMerged) {
+        this.sheet.rowHeights = this.sheet.rowHeights || {};
+        this.sheet.colWidths = this.sheet.colWidths || {};
+        this.sheet.rowHeights[String(master.r)] = Math.max(36, Math.min(480, box.h + 6));
+        this.sheet.colWidths[String(master.c)] = Math.max(64, Math.min(480, box.w + 8));
+      }
+    }
+  }
+
   /** 表单悬浮/内嵌控件右键上下文菜单（集成属性编辑、嵌入/浮上/沉下、删除） */
   _showSheetWidgetContextMenu(clientX, clientY, idx, opts = {}) {
     const curCharts = this.sheet?.charts || [];
@@ -1802,13 +1867,14 @@ export class SheetDesigner {
       `<button type="button" class="ctx-item ${extraCls}" data-sw-cmd="${cmd}"><span>${icon} ${label}</span></button>`;
     menu.innerHTML = [
       mkItem("edit", "⚙", "属性与数据源"),
+      ch.type === "image" ? mkItem("img_tx", "✂", "裁剪 / 缩放 / 旋转") : "",
       `<div class="ctx-sep"></div>`,
       mkItem("layer_inline", curMode === "inline" ? "✓" : "·", "嵌入单元格"),
       mkItem("layer_front", curMode === "float_front" ? "✓" : "·", "浮于上方"),
       mkItem("layer_back", curMode === "float_back" ? "✓" : "·", "衬于下方"),
       `<div class="ctx-sep"></div>`,
       mkItem("delete", "✕", "删除组件", "danger"),
-    ].join("");
+    ].filter(Boolean).join("");
     menu.classList.add("open");
     const mw = menu.offsetWidth || 168;
     const mh = menu.offsetHeight || 200;
@@ -1824,6 +1890,24 @@ export class SheetDesigner {
         this.hideContextMenu();
         if (cmd === "edit") {
           this._openSheetWidgetModal(idx);
+        } else if (cmd === "img_tx") {
+          ch.style = ch.style || {};
+          openImageTransformModal({
+            openModal: this.ctx.openModal,
+            closeModal: this.ctx.closeModal,
+            url: ch.style.url || ch.url || "",
+            style: ch.style,
+            title: `表单图片裁剪 · 缩放 · 旋转 · ${ch.title || "图片"}`,
+            onApply: async (patch) => {
+              this.snapshot();
+              Object.assign(ch.style, patch);
+              await this._applySheetImageBoxSize(ch);
+              this.renderGrid();
+              this.renderLiveWidgetsPreview();
+              this.renderInspector();
+              showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
+            },
+          });
         } else if (cmd === "layer_inline") {
           this._setSheetWidgetLayer(idx, "inline", opts);
         } else if (cmd === "layer_front") {
@@ -7479,7 +7563,7 @@ export class SheetDesigner {
           const { ch, idx: wIdx } = cwEntry;
           cls.push("has-cell-widget");
           const safeTitle = String(ch.title || ch.type || "").replace(/</g, "&lt;");
-          const cwHtml = `<div class="cell-widget-wrap" data-cw-idx="${wIdx}" title="${safeTitle}（右键：层级/删除，双击：属性）">
+          const cwHtml = `<div class="cell-widget-wrap" data-cw-idx="${wIdx}" title="${safeTitle}（拖拽可移至其他单元格 · 右键：层级/删除 · 双击：属性）">
             <div class="cell-widget-canvas-host" data-cw-host="${wIdx}"></div>
           </div>`;
           rowCells += `<td class="${cls.join(" ")}" data-r="${r}" data-c="${c}"${spanAttrs} style="${css.join(";")}">${cwHtml}${handleHtml}</td>`;
@@ -7707,6 +7791,96 @@ export class SheetDesigner {
           const [vr, vc] = valBtn.dataset.valDrop.split(",").map(Number);
           this._openValidationPicker(vr, vc, valBtn);
           return;
+        }
+        // 嵌入单元格组件：按住鼠标拖拽迁移至其他单元格；实时高亮当前拟拽进单元格；留在旧嵌入单元格内则无动作、无响应
+        const cwWrap = e.target.closest(".cell-widget-wrap[data-cw-idx]");
+        if (
+          cwWrap &&
+          !e.shiftKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !this.formatBrushStyle &&
+          !this._pyPickSession &&
+          !this._formulaEditing &&
+          e.detail < 2 &&
+          !e.target.closest("button, [data-fill-handle]")
+        ) {
+          const wIdx = Number(cwWrap.dataset.cwIdx);
+          const ch = (this.sheet?.charts || [])[wIdx];
+          if (ch && (!ch.layoutMode || ch.layoutMode === "inline")) {
+            const srcMaster = this._resolveMasterCell(r, c);
+            this.extraSelections = [];
+            this.sel = {
+              r1: srcMaster.r,
+              c1: srcMaster.c,
+              r2: srcMaster.r2 != null ? srcMaster.r2 : srcMaster.r,
+              c2: srcMaster.c2 != null ? srcMaster.c2 : srcMaster.c,
+            };
+            this.selMode = "cell";
+            this._updateSelectionDomInPlace();
+            this.syncSelectionUI();
+            e.preventDefault();
+            e.stopPropagation();
+
+            const startX = e.clientX;
+            const startY = e.clientY;
+            let pendingTarget = null;
+            let lastHighlightTd = null;
+
+            const clearDropHint = () => {
+              if (lastHighlightTd) {
+                lastHighlightTd.classList.remove("cw-drop-target");
+                delete lastHighlightTd.dataset.dropHint;
+                lastHighlightTd = null;
+              }
+              cwWrap.classList.remove("is-cw-dragging");
+              document.body.style.cursor = "";
+            };
+
+            const onMove = (mv) => {
+              if (Math.hypot(mv.clientX - startX, mv.clientY - startY) < 5) return;
+              const elUnder = document.elementFromPoint(mv.clientX, mv.clientY);
+              const hitTd = elUnder?.closest?.("td.grid-cell");
+              if (!hitTd || !vp.contains(hitTd)) {
+                clearDropHint();
+                pendingTarget = null;
+                return;
+              }
+              const dstMaster = this._resolveMasterCell(Number(hitTd.dataset.r), Number(hitTd.dataset.c));
+              // 鼠标依然在旧嵌入单元格内：无动作、无高亮提示、无响应
+              if (dstMaster.r === srcMaster.r && dstMaster.c === srcMaster.c) {
+                clearDropHint();
+                pendingTarget = null;
+                return;
+              }
+              const dstTd = vp.querySelector(`td.grid-cell[data-r="${dstMaster.r}"][data-c="${dstMaster.c}"]`) || hitTd;
+              if (lastHighlightTd !== dstTd) {
+                if (lastHighlightTd) {
+                  lastHighlightTd.classList.remove("cw-drop-target");
+                  delete lastHighlightTd.dataset.dropHint;
+                }
+                dstTd.classList.add("cw-drop-target");
+                dstTd.dataset.dropHint = `移入 ${toA1(dstMaster.r, dstMaster.c)}`;
+                lastHighlightTd = dstTd;
+              }
+              cwWrap.classList.add("is-cw-dragging");
+              document.body.style.cursor = "grabbing";
+              pendingTarget = dstMaster;
+            };
+
+            const onUp = () => {
+              window.removeEventListener("mousemove", onMove);
+              window.removeEventListener("mouseup", onUp);
+              const finalTarget = pendingTarget;
+              clearDropHint();
+              if (!finalTarget || (finalTarget.r === srcMaster.r && finalTarget.c === srcMaster.c)) return;
+              this._moveInlineWidgetToCell(wIdx, finalTarget.r, finalTarget.c);
+            };
+
+            window.addEventListener("mousemove", onMove);
+            window.addEventListener("mouseup", onUp);
+            return;
+          }
         }
         // Excel 同款：拖拽已选区四周边框直接搬移（按住 Ctrl 拖拽则复制）
         if (!e.shiftKey && isPointOnSelBorder(td, r, c, e)) {
@@ -10423,7 +10597,10 @@ export class SheetDesigner {
               .map((w) => `<option value="${w.type}" ${ch.type === w.type ? "selected" : ""}>${t(w.labelKey) || w.fallback}</option>`)
               .join("");
             let extraRow = "";
-            if (ch.type === "image" || ch.type === "iframe") {
+            if (ch.type === "image") {
+              const isLocalImg = String(st.url || "").startsWith("data:image/");
+              extraRow = `<div style="display:flex;gap:3px;align-items:center;"><input class="ctrl-input mono" data-rch-st="${idx}" data-rk="url" value="${isLocalImg ? "" : (st.url || "")}" placeholder="${isLocalImg ? "[已加载本地图片]" : "https://..."}" style="height:21px;font-size:11px;flex:1;min-width:0;" /><button type="button" class="btn btn-xs" data-rch-pick-img="${idx}" title="从本地文件目录加载图片" style="height:21px;padding:0 5px;">📁</button><button type="button" class="btn btn-xs" data-rch-img-tx="${idx}" title="裁剪 / 缩放 / 旋转" style="height:21px;padding:0 5px;">✂</button><input type="file" data-rch-img-file="${idx}" accept="image/*" style="display:none;" /></div>`;
+            } else if (ch.type === "iframe") {
               extraRow = `<input class="ctrl-input mono" data-rch-st="${idx}" data-rk="url" value="${st.url || ""}" placeholder="https://..." style="height:21px;font-size:11px;" />`;
             } else if (ch.type === "marquee") {
               extraRow = `<input class="ctrl-input" data-rch-st="${idx}" data-rk="text" value="${st.text || ""}" placeholder="公告内容..." style="height:21px;font-size:11px;" />`;
@@ -10744,6 +10921,59 @@ export class SheetDesigner {
         ch.style[k] = k === "max" ? Number(el.value) || 100 : el.value;
         this.renderGrid();
         this.renderLiveWidgetsPreview();
+      });
+    });
+    box.querySelectorAll("[data-rch-pick-img]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        box.querySelector(`[data-rch-img-file="${btn.dataset.rchPickImg}"]`)?.click();
+      });
+    });
+    box.querySelectorAll("[data-rch-img-tx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ch = (this.sheet.charts || [])[Number(btn.dataset.rchImgTx)];
+        if (!ch) return;
+        ch.style = ch.style || {};
+        openImageTransformModal({
+          openModal: this.ctx.openModal,
+          closeModal: this.ctx.closeModal,
+          url: ch.style.url || ch.url || "",
+          style: ch.style,
+          title: `表单图片裁剪 · 缩放 · 旋转 · ${ch.title || "图片"}`,
+          onApply: async (patch) => {
+            this.snapshot();
+            Object.assign(ch.style, patch);
+            await this._applySheetImageBoxSize(ch);
+            this.renderGrid();
+            this.renderLiveWidgetsPreview();
+            this.renderInspector();
+            showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
+          },
+        });
+      });
+    });
+    box.querySelectorAll("[data-rch-img-file]").forEach((inp) => {
+      inp.addEventListener("change", (ev) => {
+        const f = ev.target.files?.[0];
+        const ch = (this.sheet.charts || [])[Number(inp.dataset.rchImgFile)];
+        if (!f || !ch) return;
+        if (f.size > 8 * 1024 * 1024) { showToast("图片超过 8MB，请压缩后再加载", "err"); ev.target.value = ""; return; }
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const dataUrl = String(reader.result || "");
+          if (!dataUrl.startsWith("data:image/")) return;
+          this.snapshot();
+          ch.style = ch.style || {};
+          ch.style.url = dataUrl;
+          delete ch.style.naturalWidth;
+          delete ch.style.naturalHeight;
+          await this._applySheetImageBoxSize(ch);
+          this.renderGrid();
+          this.renderLiveWidgetsPreview();
+          this.renderInspector();
+          showToast(`已加载本地图片 ${f.name}`, "ok");
+        };
+        reader.readAsDataURL(f);
+        ev.target.value = "";
       });
     });
     box.querySelectorAll("[data-rch-del]").forEach((btn) => {
@@ -12949,7 +13179,25 @@ export class SheetDesigner {
       const curY2 = autoPick ? (smart.yField2 || "") : (ch.yField2 || "");
       const curVal = autoPick ? (smart.valueField || fields[1] || fields[0] || "") : (ch.valueField || ch.yField || fields[1] || fields[0] || "");
 
-      if (["image", "iframe"].includes(wType)) {
+      if (wType === "image") {
+        const rawUrl = String(st.url || ch.url || "");
+        const isLocal = rawUrl.startsWith("data:image/");
+        return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>图片来源</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input class="ctrl-input mono" id="shMdlUrl" value="${esc(isLocal ? "" : rawUrl)}" data-data-url="${isLocal ? esc(rawUrl) : ""}" placeholder="${isLocal ? "[已加载本地图片，可输入云端 URL 覆盖]" : "https://... 或点击右侧从本地加载"}" style="flex:1;min-width:0;" />
+            <button type="button" class="btn btn-sm" id="btnShMdlPickImg" title="从本地文件目录选择图片">📁 本地选择</button>
+            <button type="button" class="btn btn-sm" id="btnShMdlImgTx" title="裁剪 / 放大 / 缩小 / 旋转">✂ 裁剪/旋转</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnShMdlClearImg" title="清空图片" style="padding:0 8px;">✕</button>
+            <input type="file" id="shMdlImgFile" accept="image/*" style="display:none;" />
+          </div>
+          <label>预览</label>
+          <div id="shMdlImgPreview" style="min-height:48px;max-height:110px;border:1px dashed var(--border-subtle);border-radius:6px;display:flex;align-items:center;justify-content:center;gap:10px;padding:6px;background:var(--bg-subtle);overflow:hidden;">
+            ${rawUrl ? `<img src="${esc(rawUrl)}" style="max-height:92px;max-width:65%;object-fit:contain;border-radius:4px;" /><span style="font-size:11px;color:var(--text-secondary);">${isLocal ? `本地图片 (${Math.max(1, Math.round(rawUrl.length * 0.75 / 1024))} KB)` : "云端 / 站内 URL"}</span>` : `<span style="font-size:11.5px;color:var(--text-tertiary);">— 支持输入云资源 URL 或从本地文件目录加载 —</span>`}
+          </div>
+        </div>`;
+      }
+      if (wType === "iframe") {
         return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
           <label>资源 URL</label><input class="ctrl-input mono" id="shMdlUrl" value="${esc(st.url || ch.url || "")}" placeholder="https://... 或 /static/..." />
         </div>`;
@@ -13064,6 +13312,65 @@ export class SheetDesigner {
       document.getElementById("shMdlColsNone")?.addEventListener("click", () => {
         document.querySelectorAll('#shMdlColsGrid input[type="checkbox"]').forEach((c) => { c.checked = false; });
       });
+      const urlInp = document.getElementById("shMdlUrl");
+      const fileInp = document.getElementById("shMdlImgFile");
+      const prevBox = document.getElementById("shMdlImgPreview");
+      const syncImgPrev = (src, label) => {
+        if (!prevBox) return;
+        prevBox.innerHTML = src
+          ? `<img src="${esc(src)}" style="max-height:92px;max-width:65%;object-fit:contain;border-radius:4px;" /><span style="font-size:11px;color:var(--text-secondary);">${esc(label || "")}</span>`
+          : `<span style="font-size:11.5px;color:var(--text-tertiary);">— 支持输入云资源 URL 或从本地文件目录加载 —</span>`;
+      };
+      document.getElementById("btnShMdlPickImg")?.addEventListener("click", () => fileInp?.click());
+      document.getElementById("btnShMdlImgTx")?.addEventListener("click", () => {
+        const curU = (urlInp?.dataset?.dataUrl || urlInp?.value || ch.style?.url || ch.url || "").trim();
+        ch.style = ch.style || {};
+        if (curU) ch.style.url = curU;
+        openImageTransformModal({
+          openModal: this.ctx.openModal,
+          closeModal: this.ctx.closeModal,
+          url: curU,
+          style: ch.style,
+          title: `表单图片裁剪 · 缩放 · 旋转 · ${ch.title || "图片"}`,
+          onApply: async (patch) => {
+            this.snapshot();
+            Object.assign(ch.style, patch);
+            await this._applySheetImageBoxSize(ch);
+            this.renderGrid();
+            this.renderLiveWidgetsPreview();
+            this.renderInspector();
+            showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
+          },
+        });
+      });
+      document.getElementById("btnShMdlClearImg")?.addEventListener("click", () => {
+        if (urlInp) { urlInp.value = ""; urlInp.dataset.dataUrl = ""; urlInp.placeholder = "https://... 或点击右侧从本地加载"; }
+        syncImgPrev("", "");
+      });
+      urlInp?.addEventListener("input", () => {
+        if (urlInp.dataset.dataUrl) urlInp.dataset.dataUrl = "";
+        const v = urlInp.value.trim();
+        syncImgPrev(v, v ? "云端 / 站内 URL" : "");
+      });
+      fileInp?.addEventListener("change", (ev) => {
+        const f = ev.target.files?.[0];
+        if (!f) return;
+        if (f.size > 8 * 1024 * 1024) { showToast("图片超过 8MB，请压缩后再加载", "err"); ev.target.value = ""; return; }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || "");
+          if (!dataUrl.startsWith("data:image/")) return;
+          if (urlInp) {
+            urlInp.value = "";
+            urlInp.dataset.dataUrl = dataUrl;
+            urlInp.placeholder = `[本地图片] ${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`;
+          }
+          syncImgPrev(dataUrl, `${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`);
+          showToast(`已从本地加载 ${f.name}`, "ok");
+        };
+        reader.readAsDataURL(f);
+        ev.target.value = "";
+      });
     };
     bindDynEvents();
     typeSel?.addEventListener("change", () => {
@@ -13085,7 +13392,15 @@ export class SheetDesigner {
       ch.height = Math.max(48, Number(document.getElementById("shMdlH")?.value || ch.height || 200));
       ch.style = ch.style || {};
       if (["image", "iframe"].includes(nextType)) {
-        ch.style.url = document.getElementById("shMdlUrl")?.value?.trim() || "";
+        const urlEl = document.getElementById("shMdlUrl");
+        const nextUrl = (urlEl?.dataset?.dataUrl || urlEl?.value || "").trim();
+        const urlChanged = nextUrl !== String(ch.style.url || "");
+        ch.style.url = nextUrl;
+        if (nextType === "image" && nextUrl && (urlChanged || !ch.style.naturalWidth)) {
+          delete ch.style.naturalWidth;
+          delete ch.style.naturalHeight;
+          await this._applySheetImageBoxSize(ch);
+        }
       } else if (["title", "marquee", "textbox"].includes(nextType)) {
         ch.style.text = document.getElementById("shMdlText")?.value ?? "";
       } else if (!["clock", "decoration"].includes(nextType)) {

@@ -293,6 +293,7 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
             eval_cells[k] = {
                 "display": disp,
                 **({"html": safe_ch} if safe_ch else {}),
+                **({"widget": cv["widget"]} if isinstance(cv.get("widget"), dict) else {}),
                 "style": cv.get("style") if isinstance(cv.get("style"), dict) else {},
             }
         grid_matrix = [

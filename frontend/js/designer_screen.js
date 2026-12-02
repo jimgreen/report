@@ -14,7 +14,7 @@ import {
   runBindingDiagnosticsAndShow,
   bindModalTabs,
 } from "./api.js";
-import { renderBiWidget } from "./charts.js";
+import { renderBiWidget, openImageTransformModal, measureImageUrl, computeEffectiveImageBox } from "./charts.js";
 import { isGeoEngineWidget, getGeoGeomKind } from "./geo_engines.js";
 import { ScreenRuntime, renderScreenWithContainers, resolveContainerTabs } from "./screen_runtime.js";
 import {
@@ -3983,12 +3983,26 @@ export class ScreenDesigner {
           <input class="ctrl-input" id="biWFilterOpts" value="${(dc.options || []).join(",")}" />
         </div>
       `;
-    } else if (["image", "iframe"].includes(w.type)) {
+    } else if (w.type === "image") {
+      const rawUrl = String(dc.url || st.url || "");
+      const isLocal = rawUrl.startsWith("data:image/");
+      dataSection = `
+        <div class="prop-grid">
+          <label>图片来源</label>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <input class="ctrl-input mono" id="biWUrl" value="${isLocal ? "" : rawUrl}" placeholder="${isLocal ? "[已加载本地图片]" : "https://... 或 /static/..."}" style="flex:1;min-width:0;" />
+            <button type="button" class="btn btn-xs" id="btnBiPickWImg" title="从本地文件目录加载图片">📁</button>
+            <button type="button" class="btn btn-xs" id="btnBiWImgTx" title="裁剪 / 放大 / 缩小 / 旋转">✂</button>
+            <input type="file" id="biWImgFile" accept="image/*" style="display:none;" />
+          </div>
+          <label>Fit</label><select class="ctrl-select" id="biWFit"><option value="contain" ${(st.fit || "contain") === "contain" ? "selected" : ""}>Contain</option><option value="cover" ${st.fit === "cover" ? "selected" : ""}>Cover</option></select>
+        </div>
+      `;
+    } else if (w.type === "iframe") {
       dataSection = `
         <div class="prop-grid">
           <label>URL</label>
           <input class="ctrl-input mono" id="biWUrl" value="${dc.url || ""}" placeholder="https://... 或 /static/..." />
-          ${w.type === "image" ? `<label>Fit</label><select class="ctrl-select" id="biWFit"><option value="contain" ${(st.fit || "contain") === "contain" ? "selected" : ""}>Contain</option><option value="cover" ${st.fit === "cover" ? "selected" : ""}>Cover</option></select>` : ""}
         </div>
       `;
     } else if (w.type === "clock") {
@@ -4251,7 +4265,46 @@ export class ScreenDesigner {
     bindVal("biWFontSize", (v) => { st.fontSize = Number(v) || 18; this.renderCanvas(); });
     bindVal("biWParamName", (v) => { dc.paramName = v.trim(); this.renderCanvas(); });
     bindVal("biWFilterOpts", (v) => { dc.options = v.split(",").map((s) => s.trim()); this.renderCanvas(); });
-    bindVal("biWUrl", (v) => { dc.url = v.trim(); this.renderCanvas(); });
+    bindVal("biWUrl", (v) => { dc.url = v.trim(); st.url = v.trim(); this.renderCanvas(); });
+    document.getElementById("btnBiPickWImg")?.addEventListener("click", () => document.getElementById("biWImgFile")?.click());
+    document.getElementById("btnBiWImgTx")?.addEventListener("click", () => {
+      openImageTransformModal({
+        openModal: this.ctx.openModal,
+        closeModal: this.ctx.closeModal,
+        url: dc.url || st.url || "",
+        style: st,
+        title: `大屏图片裁剪 · 缩放 · 旋转 · ${this._displayWidgetTitle(w)}`,
+        onApply: async (patch) => {
+          this.snapshot("图片裁剪缩放旋转");
+          Object.assign(st, patch);
+          await this._applyScreenImageBoxSize(w);
+          this.renderCanvas();
+          this.renderInspector();
+          showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
+        },
+      });
+    });
+    document.getElementById("biWImgFile")?.addEventListener("change", (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      if (f.size > 8 * 1024 * 1024) { showToast("图片超过 8MB，请压缩后再加载", "err"); ev.target.value = ""; return; }
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = String(reader.result || "");
+        if (!dataUrl.startsWith("data:image/")) return;
+        this.snapshot("加载本地图片");
+        dc.url = dataUrl;
+        st.url = dataUrl;
+        delete st.naturalWidth;
+        delete st.naturalHeight;
+        await this._applyScreenImageBoxSize(w);
+        this.renderCanvas();
+        this.renderInspector();
+        showToast(`已加载本地图片 ${f.name}`, "ok");
+      };
+      reader.readAsDataURL(f);
+      ev.target.value = "";
+    });
     bindVal("biWFit", (v) => { st.fit = v; this.renderCanvas(); });
     bindVal("biWLinkParam", (v) => { dc.linkParam = v.trim(); this.renderCanvas(); });
     bindVal("biWDrillRpt", (v) => { dc.drillReportCode = v.trim(); });
@@ -4911,6 +4964,27 @@ export class ScreenDesigner {
 
   /** v18.2 13 类 Slot 动态表单信号-槽规则配置/编辑弹窗（支持条件守卫、日志终端、call_report_py 与拖线预填目标） */
   /** 解析组件展示名称（自动翻译旧数据中的 bi.w.* 词条键） */
+  /** 按图片自然尺寸 + 缩放/裁剪/旋转，自动同步大屏图片组件宽高 */
+  async _applyScreenImageBoxSize(w) {
+    if (!w || w.type !== "image") return;
+    w.dataConfig = w.dataConfig || {};
+    w.style = w.style || {};
+    const url = String(w.dataConfig.url || w.style.url || "").trim();
+    if (!url) return;
+    if (!w.style.naturalWidth || !w.style.naturalHeight) {
+      const m = await measureImageUrl(url);
+      if (m) {
+        w.style.naturalWidth = m.naturalWidth;
+        w.style.naturalHeight = m.naturalHeight;
+      }
+    }
+    if (!w.style.naturalWidth || !w.style.naturalHeight) return;
+    const box = computeEffectiveImageBox(w.style.naturalWidth, w.style.naturalHeight, w.style, { minW: 48, minH: 36, maxW: 960, maxH: 640 });
+    w.style.autoSized = true;
+    w.w = box.w;
+    w.h = box.h;
+  }
+
   _displayWidgetTitle(w) {
     if (!w) return "—";
     const raw = String(w.title || "").trim();
@@ -6485,11 +6559,29 @@ export class ScreenDesigner {
         <input class="ctrl-input" id="biMdlText" value="${esc(dc.text || st.text || this._displayWidgetTitle(w))}" />
         ${w.type === "title" ? `<label>字号(px)</label><input type="number" class="ctrl-input mono" id="biMdlFontSize" value="${Number(st.fontSize || 18)}" />` : ""}
       `;
-    } else if (["image", "iframe"].includes(w.type)) {
+    } else if (w.type === "image") {
+      const rawImgUrl = String(dc.url || st.url || "");
+      const isLocalImg = rawImgUrl.startsWith("data:image/");
+      extraPropHtml = `
+        <label>图片来源</label>
+        <div style="grid-column:2 / -1;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input class="ctrl-input mono" id="biMdlUrl" value="${esc(isLocalImg ? "" : rawImgUrl)}" data-data-url="${isLocalImg ? esc(rawImgUrl) : ""}" placeholder="${isLocalImg ? "[已加载本地图片，可输入云端 URL 覆盖]" : "https://... 或点击右侧从本地加载"}" style="flex:1;min-width:0;" />
+            <button type="button" class="btn btn-sm" id="btnBiMdlPickImg" title="从本地文件目录选择图片">📁 本地选择</button>
+            <button type="button" class="btn btn-sm" id="btnBiMdlImgTx" title="裁剪 / 放大 / 缩小 / 旋转">✂ 裁剪/旋转</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnBiMdlClearImg" title="清空图片" style="padding:0 8px;">✕</button>
+            <input type="file" id="biMdlImgFile" accept="image/*" style="display:none;" />
+          </div>
+          <div id="biMdlImgPreview" style="min-height:44px;max-height:96px;border:1px dashed var(--border-subtle);border-radius:6px;display:flex;align-items:center;justify-content:center;gap:10px;padding:4px 6px;background:var(--bg-subtle);overflow:hidden;">
+            ${rawImgUrl ? `<img src="${esc(rawImgUrl)}" style="max-height:82px;max-width:65%;object-fit:contain;border-radius:4px;" /><span style="font-size:11px;color:var(--text-secondary);">${isLocalImg ? `本地图片 (${Math.max(1, Math.round(rawImgUrl.length * 0.75 / 1024))} KB)` : "云端 / 站内 URL"}</span>` : `<span style="font-size:11.5px;color:var(--text-tertiary);">— 支持输入云资源 URL 或从本地文件目录加载 —</span>`}
+          </div>
+        </div>
+        <label>填充方式</label><select class="ctrl-select" id="biMdlFit"><option value="contain" ${(st.fit || "contain") === "contain" ? "selected" : ""}>完整适应</option><option value="cover" ${st.fit === "cover" ? "selected" : ""}>裁剪铺满</option><option value="fill" ${st.fit === "fill" ? "selected" : ""}>拉伸填充</option></select>
+      `;
+    } else if (w.type === "iframe") {
       extraPropHtml = `
         <label>资源 URL</label>
         <input class="ctrl-input mono" id="biMdlUrl" value="${esc(dc.url || st.url || "")}" placeholder="https://..." />
-        ${w.type === "image" ? `<label>填充方式</label><select class="ctrl-select" id="biMdlFit"><option value="contain" ${(st.fit || "contain") === "contain" ? "selected" : ""}>完整适应</option><option value="cover" ${st.fit === "cover" ? "selected" : ""}>裁剪铺满</option><option value="fill" ${st.fit === "fill" ? "selected" : ""}>拉伸填充</option></select>` : ""}
       `;
     } else if (w.type === "decoration") {
       extraPropHtml = `<label>装饰文字</label><input class="ctrl-input" id="biMdlDecoText" value="${esc(st.text || this._displayWidgetTitle(w))}" />`;
@@ -7010,6 +7102,67 @@ export class ScreenDesigner {
       }
     });
     document.getElementById("biMdlCancel")?.addEventListener("click", () => this.ctx.closeModal?.());
+    {
+      const urlInp = document.getElementById("biMdlUrl");
+      const fileInp = document.getElementById("biMdlImgFile");
+      const prevBox = document.getElementById("biMdlImgPreview");
+      const syncBiImgPrev = (src, label) => {
+        if (!prevBox) return;
+        prevBox.innerHTML = src
+          ? `<img src="${esc(src)}" style="max-height:82px;max-width:65%;object-fit:contain;border-radius:4px;" /><span style="font-size:11px;color:var(--text-secondary);">${esc(label || "")}</span>`
+          : `<span style="font-size:11.5px;color:var(--text-tertiary);">— 支持输入云资源 URL 或从本地文件目录加载 —</span>`;
+      };
+      document.getElementById("btnBiMdlPickImg")?.addEventListener("click", () => fileInp?.click());
+      document.getElementById("btnBiMdlImgTx")?.addEventListener("click", () => {
+        const curU = (urlInp?.dataset?.dataUrl || urlInp?.value || dc.url || st.url || "").trim();
+        w.dataConfig = w.dataConfig || {};
+        w.style = w.style || {};
+        if (curU) { w.dataConfig.url = curU; w.style.url = curU; }
+        openImageTransformModal({
+          openModal: this.ctx.openModal,
+          closeModal: this.ctx.closeModal,
+          url: curU,
+          style: w.style,
+          title: `大屏图片裁剪 · 缩放 · 旋转 · ${this._displayWidgetTitle(w)}`,
+          onApply: async (patch) => {
+            this.snapshot("图片裁剪缩放旋转");
+            Object.assign(w.style, patch);
+            await this._applyScreenImageBoxSize(w);
+            this.renderCanvas();
+            this.renderInspector();
+            showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
+          },
+        });
+      });
+      document.getElementById("btnBiMdlClearImg")?.addEventListener("click", () => {
+        if (urlInp) { urlInp.value = ""; urlInp.dataset.dataUrl = ""; urlInp.placeholder = "https://... 或点击右侧从本地加载"; }
+        syncBiImgPrev("", "");
+      });
+      urlInp?.addEventListener("input", () => {
+        if (urlInp.dataset.dataUrl) urlInp.dataset.dataUrl = "";
+        const v = urlInp.value.trim();
+        syncBiImgPrev(v, v ? "云端 / 站内 URL" : "");
+      });
+      fileInp?.addEventListener("change", (ev) => {
+        const f = ev.target.files?.[0];
+        if (!f) return;
+        if (f.size > 8 * 1024 * 1024) { showToast("图片超过 8MB，请压缩后再加载", "err"); ev.target.value = ""; return; }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || "");
+          if (!dataUrl.startsWith("data:image/")) return;
+          if (urlInp) {
+            urlInp.value = "";
+            urlInp.dataset.dataUrl = dataUrl;
+            urlInp.placeholder = `[本地图片] ${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`;
+          }
+          syncBiImgPrev(dataUrl, `${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`);
+          showToast(`已从本地加载 ${f.name}`, "ok");
+        };
+        reader.readAsDataURL(f);
+        ev.target.value = "";
+      });
+    }
     document.getElementById("biMdlOk")?.addEventListener("click", async () => {
       this.snapshot("修改组件属性与配置");
       w.dataConfig = w.dataConfig || {};
@@ -7073,11 +7226,18 @@ export class ScreenDesigner {
         const fsEl = document.getElementById("biMdlFontSize");
         if (fsEl) w.style.fontSize = Number(fsEl.value) || 18;
       } else if (["image", "iframe"].includes(w.type)) {
-        const u = document.getElementById("biMdlUrl")?.value?.trim() || "";
+        const urlEl = document.getElementById("biMdlUrl");
+        const u = (urlEl?.dataset?.dataUrl || urlEl?.value || "").trim();
+        const urlChanged = u !== String(w.dataConfig.url || w.style.url || "");
         w.dataConfig.url = u;
         w.style.url = u;
         const fitEl = document.getElementById("biMdlFit");
         if (fitEl) w.style.fit = fitEl.value || "contain";
+        if (w.type === "image" && u && (urlChanged || !w.style.naturalWidth)) {
+          delete w.style.naturalWidth;
+          delete w.style.naturalHeight;
+          await this._applyScreenImageBoxSize(w);
+        }
       } else if (w.type === "decoration") {
         w.style.text = document.getElementById("biMdlDecoText")?.value ?? "";
       }

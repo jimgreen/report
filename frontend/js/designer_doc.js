@@ -18,7 +18,7 @@ import {
   runBindingDiagnosticsAndShow,
   bindModalTabs,
 } from "./api.js";
-import { renderBiWidget, SHARED_BI_WIDGET_TYPES } from "./charts.js";
+import { renderBiWidget, SHARED_BI_WIDGET_TYPES, openImageTransformModal, measureImageUrl, computeEffectiveImageBox } from "./charts.js";
 import {
   TH_CLIP_BI_TAG,
   getDefaultWidgetStyle,
@@ -2483,6 +2483,11 @@ export class DocDesigner {
       : "";
 
     menu.innerHTML = [
+      item("openTblModal", "⚙ 表格参数配置..."),
+      sub("文字环绕 / 布局模式", WORD_LAYOUT_OPTIONS.map((o) =>
+        item("setLayout", `${(blk.layoutMode || "inline") === o.mode ? "✓ " : ""}${o.label}`, "", false, false, o.mode)
+      ).join("")),
+      sep,
       item("cutCells", `剪切 (${scopeLbl})`, "Ctrl+X"),
       item("copyCells", `复制 (${scopeLbl})`, "Ctrl+C"),
       item("pasteCells", "粘贴到选区", "Ctrl+V"),
@@ -2538,6 +2543,13 @@ export class DocDesigner {
         item("bold", "加粗 / 取消加粗"),
         item("italic", "斜体 / 取消斜体"),
         sep,
+        item("fgColor", "默认文字色", "", false, false, ""),
+        item("fgColor", "深蓝文字", "", false, false, "#1D4ED8"),
+        item("fgColor", "红色文字", "", false, false, "#DC2626"),
+        item("fgColor", "绿色文字", "", false, false, "#059669"),
+        item("fgColor", "橙色文字", "", false, false, "#D97706"),
+        item("fgColor", "灰色文字", "", false, false, "#64748B"),
+        sep,
         item("shade", "无底纹", "", false, false, ""),
         item("shade", "淡蓝底纹", "", false, false, "#EFF6FF"),
         item("shade", "浅灰底纹", "", false, false, "#F1F5F9"),
@@ -2567,6 +2579,23 @@ export class DocDesigner {
         item("insertFormula", "横向求和 =SUM(LEFT)", "", false, false, "=SUM(LEFT)"),
         item("insertFormula", "纵向均值 =AVERAGE(ABOVE)", "", false, false, "=AVERAGE(ABOVE)"),
         item("insertFormula", "纵向计数 =COUNT(ABOVE)", "", false, false, "=COUNT(ABOVE)"),
+      ].join("")),
+      sep,
+      sub("嵌入组件到单元格", [
+        item("embedCellWidget", "柱状图", "", false, false, "bar"),
+        item("embedCellWidget", "折线图", "", false, false, "line"),
+        item("embedCellWidget", "饼图", "", false, false, "pie"),
+        item("embedCellWidget", "KPI 指标卡", "", false, false, "kpi"),
+        item("embedCellWidget", "仪表盘", "", false, false, "gauge"),
+      ].join("")),
+      g.cells?.[`${sel.r1},${sel.c1}`]?.widget ? item("removeCellWidget", "✕ 移除单元格组件", "", false, true) : "",
+      sep,
+      sub("表格位置与块操作", [
+        item("moveTblUp", "↑ 上移表格"),
+        item("moveTblDown", "↓ 下移表格"),
+        item("dupTable", "⧉ 复制整个表格"),
+        sep,
+        item("delTable", "✕ 删除整个表格", "", false, true),
       ].join("")),
     ].filter(Boolean).join("");
 
@@ -2599,6 +2628,201 @@ export class DocDesigner {
     };
   }
 
+  /** 单元格内嵌组件专属右键菜单（点击单元格内组件时右键穿透到组件本身） */
+  _showDocCellWidgetContextMenu(x, y, bid, r, c) {
+    const menu = document.getElementById("docContextMenu");
+    const blkIdx = (this.config?.blocks || []).findIndex((b) => b.id === bid);
+    const blk = blkIdx >= 0 ? this.config.blocks[blkIdx] : null;
+    if (!menu || !blk?.staticGrid) return;
+    const g = blk.staticGrid;
+    const m = this._resolveStblMasterCell(g, r, c);
+    const cell = g.cells?.[`${m.r},${m.c}`];
+    if (!cell?.widget) {
+      this._showStaticTableContextMenu(x, y, bid);
+      return;
+    }
+    const item = (act, label, extra = "", danger = false) =>
+      `<button type="button" class="ctx-item ${danger ? "danger" : ""}" data-dcw-ctx="${act}"${extra ? ` data-dcw-extra="${esc(extra)}"` : ""}><span>${label}</span></button>`;
+    const sub = (label, ch) =>
+      `<div class="ctx-sub"><div class="ctx-item ctx-sub-trigger"><span>${label}</span><span class="ctx-arrow">▸</span></div><div class="ctx-submenu">${ch}</div></div>`;
+    const sep = `<div class="ctx-sep"></div>`;
+    const isImgCw = cell.widget.chartType === "image";
+    menu.innerHTML = [
+      item("edit", "⚙ 组件属性与数据源..."),
+      isImgCw ? item("imgTx", "✂ 裁剪 / 缩放 / 旋转") : "",
+      item("popout", "↗ 移出到文档正文"),
+      sep,
+      sub("⊞ 所属表格操作", [
+        item("tblModal", "⚙ 表格参数配置..."),
+        sep,
+        ...WORD_LAYOUT_OPTIONS.map((o) =>
+          item("tblLayout", `${(blk.layoutMode || "inline") === o.mode ? "✓ " : ""}${o.label}`, o.mode)
+        ),
+      ].join("")),
+      sep,
+      item("del", "✕ 删除该组件", "", true),
+    ].filter(Boolean).join("");
+    menu.classList.add("open");
+    const mw = menu.offsetWidth || 210;
+    const mh = Math.min(menu.offsetHeight || 260, window.innerHeight - 16);
+    const left = Math.min(x, window.innerWidth - mw - 8);
+    const top = Math.min(y, window.innerHeight - mh - 8);
+    menu.style.left = `${Math.max(6, left)}px`;
+    menu.style.top = `${Math.max(6, top)}px`;
+    const flipLeft = left + mw + 196 > window.innerWidth;
+    menu.querySelectorAll(".ctx-sub").forEach((s) => {
+      s.classList.toggle("flip-left", flipLeft);
+    });
+    const stage = document.getElementById("docStageViewport");
+    menu.onclick = (ev) => {
+      const btn = ev.target.closest("[data-dcw-ctx]");
+      if (!btn) return;
+      const act = btn.dataset.dcwCtx;
+      const extra = btn.dataset.dcwExtra || "";
+      this._hideContextMenu();
+      if (act === "edit") {
+        this._openDocCellWidgetModal(bid, m.r, m.c);
+      } else if (act === "imgTx") {
+        const cw = cell.widget;
+        cw.style = cw.style || {};
+        openImageTransformModal({
+          openModal: this.openModal,
+          closeModal: this.closeModal,
+          url: cw.style.url || "",
+          style: cw.style,
+          title: `单元格图片裁剪 · 缩放 · 旋转 (R${m.r + 1}C${m.c + 1})`,
+          onApply: async (patch) => {
+            this._pushUndo();
+            Object.assign(cw.style, patch);
+            await this._applyDocImageBoxSize(cw, true);
+            this.renderStage();
+            this.renderProps();
+            showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
+          },
+        });
+      } else if (act === "popout") {
+        const cw = cell.widget;
+        this._pushUndo();
+        delete cell.widget;
+        const newBlk = {
+          id: `b_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          type: "chart",
+          chartType: cw.chartType || "bar",
+          title: cw.title || "",
+          datasetCode: cw.datasetCode || "",
+          xField: cw.xField || "",
+          yField: cw.yField || "",
+          yField2: cw.yField2 || "",
+          valueField: cw.valueField || "",
+          columns: cw.columns || [],
+          layoutMode: "inline",
+          align: "center",
+          w: 0,
+          height: Math.max(160, Number(cw.height || 220)),
+          style: structuredClone(cw.style || {}),
+        };
+        this.config.blocks.splice(blkIdx + 1, 0, newBlk);
+        this.selectedBlockId = newBlk.id;
+        this.renderStage();
+        this.renderProps();
+        showToast("已将组件移出到文档正文", "ok");
+      } else if (act === "tblModal") {
+        this._openDocTableModal(blk);
+      } else if (act === "tblLayout") {
+        this._applyBlockLayoutMode(blk, extra || "inline", stage);
+      } else if (act === "del") {
+        this._pushUndo();
+        delete cell.widget;
+        this.renderStage();
+        this.renderProps();
+        showToast("已删除单元格组件", "ok");
+      }
+    };
+  }
+
+  /** 解析文档静态表格单元格归属主格（落入合并格时归位到左上角主格） */
+  _resolveStblMasterCell(g, r, c) {
+    const rr = Number(r);
+    const cc = Number(c);
+    for (const m of g?.merges || []) {
+      if (rr >= m.r1 && rr <= m.r2 && cc >= m.c1 && cc <= m.c2) {
+        return { r: m.r1, c: m.c1, r2: m.r2, c2: m.c2, isMerged: true };
+      }
+    }
+    return { r: rr, c: cc, r2: rr, c2: cc, isMerged: false };
+  }
+
+  /** 构造文档表格单元格内嵌组件默认配置 */
+  _createDefaultCellWidget(wType = "bar") {
+    const meta = SHARED_BI_WIDGET_TYPES.find((w) => w.type === wType) || SHARED_BI_WIDGET_TYPES[0];
+    const targetDs = pickDefaultDatasetForWidget(this.datasets || [], wType);
+    const firstDs = (this.datasets || [])[0];
+    const tf = targetDs?.fields || firstDs?.fields || [];
+    const smart = pickSmartDatasetFields(targetDs || firstDs, wType);
+    const st = getDefaultWidgetStyle(wType);
+    return {
+      id: `cw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      chartType: wType,
+      title: `${t(meta?.labelKey || "") || meta?.fallback || wType}`,
+      datasetCode: meta?.needsData && targetDs ? targetDs.code : (targetDs?.code || firstDs?.code || ""),
+      xField: smart.xField || "",
+      yField: smart.yField || "",
+      yField2: "",
+      valueField: smart.valueField || "",
+      columns: tf.slice(0, 6),
+      height: Math.min(200, Math.max(120, Number(meta?.height || 160))),
+      style: st,
+    };
+  }
+
+  /** 将组件嵌入文档静态表格的指定单元格 */
+  _embedWidgetIntoStblCell(bid, r, c, widgetObj) {
+    const blk = (this.config?.blocks || []).find((b) => b.id === bid);
+    if (!blk?.staticGrid || !widgetObj) return false;
+    const g = blk.staticGrid;
+    g.cells = g.cells || {};
+    const m = this._resolveStblMasterCell(g, r, c);
+    const k = `${m.r},${m.c}`;
+    this._pushUndo();
+    const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+    g.cells[k] = { ...prev, widget: widgetObj };
+    this._activeStblCell = { bid, r: m.r, c: m.c };
+    this._stblSel = { bid, r1: m.r, c1: m.c, r2: m.r2, c2: m.c2, mode: "cell" };
+    this.selectedBlockId = bid;
+    this.renderStage();
+    this.renderProps();
+    showToast(`已将组件嵌入 R${m.r + 1}C${m.c + 1}`, "ok");
+    return true;
+  }
+
+  /** 将文档表格单元格中的内嵌组件迁移至另一个单元格（同表/跨表均支持；鼠标留在原格内无动作） */
+  _moveStblCellWidget(srcBid, srcR, srcC, dstBid, dstR, dstC) {
+    const blocks = this.config?.blocks || [];
+    const srcBlk = blocks.find((b) => b.id === srcBid);
+    const dstBlk = blocks.find((b) => b.id === dstBid);
+    if (!srcBlk?.staticGrid || !dstBlk?.staticGrid) return false;
+    const srcM = this._resolveStblMasterCell(srcBlk.staticGrid, srcR, srcC);
+    const dstM = this._resolveStblMasterCell(dstBlk.staticGrid, dstR, dstC);
+    if (srcBid === dstBid && srcM.r === dstM.r && srcM.c === dstM.c) return false;
+    const srcKey = `${srcM.r},${srcM.c}`;
+    const srcCell = srcBlk.staticGrid.cells?.[srcKey];
+    if (!srcCell?.widget) return false;
+    const movedWidget = srcCell.widget;
+    this._pushUndo();
+    delete srcCell.widget;
+    dstBlk.staticGrid.cells = dstBlk.staticGrid.cells || {};
+    const dstKey = `${dstM.r},${dstM.c}`;
+    const prevDst = dstBlk.staticGrid.cells[dstKey] || { display: "", value: "", style: { border: true } };
+    dstBlk.staticGrid.cells[dstKey] = { ...prevDst, widget: movedWidget };
+    this._activeStblCell = { bid: dstBid, r: dstM.r, c: dstM.c };
+    this._stblSel = { bid: dstBid, r1: dstM.r, c1: dstM.c, r2: dstM.r2, c2: dstM.c2, mode: "cell" };
+    this.selectedBlockId = dstBid;
+    this.renderStage();
+    this.renderProps();
+    showToast(`已将组件移至 R${dstM.r + 1}C${dstM.c + 1}`, "ok");
+    return true;
+  }
+
   /** 执行文档静态表格全部 Word/WPS 级批量操作（支持单格/区域/多行/多列/整表） */
   async _execStaticTableAction(bid, act, extra = "") {
     const blkIdx = (this.config?.blocks || []).findIndex((b) => b.id === bid);
@@ -2610,6 +2834,73 @@ export class DocDesigner {
     const cCnt = sel.c2 - sel.c1 + 1;
 
     const stage = document.getElementById("docStageViewport");
+    if (act === "openTblModal") {
+      this._openDocTableModal(blk);
+      return;
+    }
+    if (act === "setLayout") {
+      this._applyBlockLayoutMode(blk, extra || "inline", stage);
+      return;
+    }
+    if (act === "fgColor") {
+      this._pushUndo();
+      for (let r = sel.r1; r <= sel.r2; r++) {
+        for (let c = sel.c1; c <= sel.c2; c++) {
+          const k = `${r},${c}`;
+          const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+          prev.style = { ...(prev.style || { border: true }) };
+          if (extra) prev.style.color = extra;
+          else delete prev.style.color;
+          g.cells[k] = prev;
+        }
+      }
+      this.renderStage();
+      return;
+    }
+    if (act === "moveTblUp" && blkIdx > 0) {
+      this._pushUndo();
+      const blocks = this.config.blocks;
+      [blocks[blkIdx - 1], blocks[blkIdx]] = [blocks[blkIdx], blocks[blkIdx - 1]];
+      this.renderStage();
+      return;
+    }
+    if (act === "moveTblDown" && blkIdx < (this.config.blocks?.length || 0) - 1) {
+      this._pushUndo();
+      const blocks = this.config.blocks;
+      [blocks[blkIdx + 1], blocks[blkIdx]] = [blocks[blkIdx], blocks[blkIdx + 1]];
+      this.renderStage();
+      return;
+    }
+    if (act === "dupTable") {
+      this._pushUndo();
+      const copy = structuredClone(blk);
+      copy.id = `b_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      if (copy.layoutMode === "float_front" || copy.layoutMode === "float_back") {
+        copy.x = Number(copy.x ?? 36) + 20;
+        copy.y = Number(copy.y ?? 80) + 20;
+      }
+      this.config.blocks.splice(blkIdx + 1, 0, copy);
+      this.selectedBlockId = copy.id;
+      this.renderStage();
+      this.renderProps();
+      return;
+    }
+    if (act === "embedCellWidget") {
+      this._embedWidgetIntoStblCell(bid, sel.r1, sel.c1, this._createDefaultCellWidget(extra || "bar"));
+      return;
+    }
+    if (act === "removeCellWidget") {
+      const m = this._resolveStblMasterCell(g, sel.r1, sel.c1);
+      const cell = g.cells?.[`${m.r},${m.c}`];
+      if (cell?.widget) {
+        this._pushUndo();
+        delete cell.widget;
+        this.renderStage();
+        this.renderProps();
+        showToast(`已移除 R${m.r + 1}C${m.c + 1} 内嵌组件`, "ok");
+      }
+      return;
+    }
     if (act === "selCell") {
       this._stblSel = { bid, r1: sel.r1, c1: sel.c1, r2: sel.r1, c2: sel.c1, mode: "cell" };
       this._syncStblSelectionDOM(stage, bid);
@@ -3863,31 +4154,46 @@ export class DocDesigner {
             sideBorderCss("left", st.borderLeft),
             sideBorderCss("right", st.borderRight),
           ].filter(Boolean).join(";");
-          const edAttr = canEdit ? ` contenteditable="true" spellcheck="false" data-stbl-id="${esc(blk.id)}" data-sr="${r}" data-sc="${c}" data-rs="${sp ? sp.rs : 1}" data-cs="${sp ? sp.cs : 1}"` : "";
+          const cellWidget = cell.widget && typeof cell.widget === "object" ? cell.widget : null;
+          const edAttr = canEdit
+            ? ` contenteditable="${cellWidget ? "false" : "true"}" spellcheck="false" data-stbl-id="${esc(blk.id)}" data-sr="${r}" data-sc="${c}" data-rs="${sp ? sp.rs : 1}" data-cs="${sp ? sp.cs : 1}"`
+            : "";
           const rawTxt = String(cell.display ?? cell.value ?? "");
           // 仅当 cell.html 解码后的纯文本与最新 display 一致时才沿用富文本，防止历史残留旧 html 盖掉新编辑，同时兼容 HTML 实体与多行换行
           let useHtml = false;
-          if (cell.html) {
+          if (!cellWidget && cell.html) {
             const plainHtml = htmlToPlainText(cell.html).trim();
             const normRaw = rawTxt.replace(/\r/g, "").replace(/\u00A0/g, " ").trim();
             useHtml = plainHtml === normRaw;
           }
-          let innerCell = useHtml ? cell.html : esc(rawTxt).replace(/\n/g, "<br>");
-          if (!useLiveGrid && this.docDisplayMode === "semantic") {
-            if (rawTxt.includes("#{")) {
-              innerCell = this._decorateExprHtmlForSemantic(innerCell, stIsLight);
-            } else if (rawTxt.trim().startsWith("=")) {
-              const fxCol = stIsLight ? "#1D4ED8" : "#7DD3FC";
-              innerCell = `<span class="doc-expr-chip" contenteditable="false" data-raw-expr="${esc(rawTxt.trim())}" style="background:transparent;border:none;padding:0;color:${fxCol};font-weight:600;" title="${esc(rawTxt.trim())}"><span class="rpt-fx-badge">ƒ</span>${esc(rawTxt.trim().slice(1))}</span>`;
+          let innerCell = "";
+          if (cellWidget) {
+            const isImgCw = cellWidget.chartType === "image";
+            const cwH = isImgCw ? Math.max(36, Number(cellWidget.height || 140)) : Math.max(96, Number(cellWidget.height || 160));
+            const cwWStyle = isImgCw && Number(cellWidget.w || 0) > 0 ? `width:${Math.round(cellWidget.w)}px;max-width:100%;margin:0 auto;` : "";
+            const cwTitle = String(cellWidget.title || cellWidget.chartType || "组件");
+            innerCell = `<div class="doc-stbl-cell-widget" data-doc-cw-bid="${esc(blk.id)}" data-doc-cw-r="${r}" data-doc-cw-c="${c}" contenteditable="false" style="${cwWStyle}" title="${esc(cwTitle)}（拖拽可移至其他单元格 · 双击/右键：组件属性与编辑）"><div class="doc-stbl-cw-host" data-doc-cw-host="${esc(blk.id)}|${r},${c}" style="width:100%;height:${cwH}px;"></div></div>`;
+          } else {
+            innerCell = useHtml ? cell.html : esc(rawTxt).replace(/\n/g, "<br>");
+            if (!useLiveGrid && this.docDisplayMode === "semantic") {
+              if (rawTxt.includes("#{")) {
+                innerCell = this._decorateExprHtmlForSemantic(innerCell, stIsLight);
+              } else if (rawTxt.trim().startsWith("=")) {
+                const fxCol = stIsLight ? "#1D4ED8" : "#7DD3FC";
+                innerCell = `<span class="doc-expr-chip" contenteditable="false" data-raw-expr="${esc(rawTxt.trim())}" style="background:transparent;border:none;padding:0;color:${fxCol};font-weight:600;" title="${esc(rawTxt.trim())}"><span class="rpt-fx-badge">ƒ</span>${esc(rawTxt.trim().slice(1))}</span>`;
+              }
             }
           }
           const resizerHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-resizer" data-stbl-resize-bid="${esc(blk.id)}" data-stbl-resize-col="${c}" contenteditable="false" title="拖拽调整列宽"></span>` : "";
           const rowResizerHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-resizer" data-stbl-rresize-bid="${esc(blk.id)}" data-stbl-rresize-row="${r}" contenteditable="false" title="拖拽调整行高"></span>` : "";
           const colSelHtml = canEdit && r === 0 ? `<span class="doc-stbl-col-sel" data-stbl-colsel-bid="${esc(blk.id)}" data-stbl-colsel="${c}" contenteditable="false" title="点击选中整列，拖动选多列"></span>` : "";
           const rowSelHtml = canEdit && c === 0 ? `<span class="doc-stbl-row-sel" data-stbl-rowsel-bid="${esc(blk.id)}" data-stbl-rowsel="${r}" contenteditable="false" title="点击选中整行，拖动选多行"></span>` : "";
-          const posCss = editable && (r === 0 || c === 0) ? "position:relative;" : "";
+          const posCss = editable && (r === 0 || c === 0 || cellWidget) ? "position:relative;" : "";
           const selHit = editable && this._isStblCellInSel(blk.id, r, c, sp ? sp.rs : 1, sp ? sp.cs : 1);
-          const tdCls = selHit ? ' class="is-stbl-sel"' : "";
+          const tdClsArr = [];
+          if (selHit) tdClsArr.push("is-stbl-sel");
+          if (cellWidget) tdClsArr.push("has-doc-cell-widget");
+          const tdCls = tdClsArr.length ? ` class="${tdClsArr.join(" ")}"` : "";
           tds += `<td${tdCls}${spAttr}${edAttr} style="${posCss}${css}">${rowSelHtml}${colSelHtml}${innerCell}${resizerHtml}${rowResizerHtml}</td>`;
         }
         const rhPx = g.rowHeights && g.rowHeights[String(r)] ? ` style="height:${Number(g.rowHeights[String(r)])}px;"` : "";
@@ -5301,49 +5607,52 @@ export class DocDesigner {
     showToast(`已将当前样式同步至全文 ${cnt} 处「${clsName}」`, "ok");
   }
 
-  /** 图片块非破坏性裁剪与圆角配置模态框（通过 clip-path: inset(...) 渲染，随时可重置） */
+  /** 按图片自然尺寸 + 缩放/裁剪/旋转，自动同步文档正文或单元格内嵌图片组件的宽高 */
+  async _applyDocImageBoxSize(targetObj, isCellWidget = false, maxWOverride = 0) {
+    if (!targetObj) return;
+    const st = targetObj.style || (targetObj.style = {});
+    const url = String(st.url || "").trim();
+    if (!url) return;
+    if (!st.naturalWidth || !st.naturalHeight) {
+      const m = await measureImageUrl(url);
+      if (m) {
+        st.naturalWidth = m.naturalWidth;
+        st.naturalHeight = m.naturalHeight;
+      }
+    }
+    if (!st.naturalWidth || !st.naturalHeight) return;
+    const surface = document.querySelector("#docStageViewport .doc-paged-surface");
+    const pageMaxW = Math.max(240, Math.min(640, (surface?.clientWidth || 640) - 8));
+    const bounds = isCellWidget
+      ? { minW: 48, minH: 36, maxW: maxWOverride || Math.min(340, pageMaxW), maxH: 360 }
+      : { minW: 48, minH: 36, maxW: maxWOverride || pageMaxW, maxH: 520 };
+    const box = computeEffectiveImageBox(st.naturalWidth, st.naturalHeight, st, bounds);
+    st.autoSized = true;
+    targetObj.w = box.w;
+    targetObj.height = box.h;
+  }
+
+  /** 图片块可视化裁剪 / 放大缩小 / 旋转 / 翻转配置模态框（三端统一，随时可重置） */
   _openImageCropModal(blk) {
     if (!blk || blk.type !== "chart" || blk.chartType !== "image") return;
     const st = blk.style || (blk.style = {});
-    const cT = Number(st.cropTop || 0);
-    const cR = Number(st.cropRight || 0);
-    const cB = Number(st.cropBottom || 0);
-    const cL = Number(st.cropLeft || 0);
-    const rad = Number(st.borderRadius || 0);
-    const html = `<div style="display:grid;gap:8px;">
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-        <label class="field-lbl">上裁剪 (%) <input type="number" class="ctrl-input" id="imgCropT" min="0" max="45" value="${cT}" /></label>
-        <label class="field-lbl">下裁剪 (%) <input type="number" class="ctrl-input" id="imgCropB" min="0" max="45" value="${cB}" /></label>
-        <label class="field-lbl">左裁剪 (%) <input type="number" class="ctrl-input" id="imgCropL" min="0" max="45" value="${cL}" /></label>
-        <label class="field-lbl">右裁剪 (%) <input type="number" class="ctrl-input" id="imgCropR" min="0" max="45" value="${cR}" /></label>
-      </div>
-      <label class="field-lbl">圆角半径 (px) <input type="number" class="ctrl-input" id="imgCropRad" min="0" max="120" value="${rad}" /></label>
-      <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:4px;">
-        <button type="button" class="btn btn-xs" id="btnImgCropReset">重置裁剪</button>
-        <button type="button" class="btn btn-xs btn-primary" id="btnImgCropApply">应用</button>
-      </div>
-    </div>`;
-    if (this.openModal) {
-      this.openModal("图片裁剪与圆角", html);
-      document.getElementById("btnImgCropReset")?.addEventListener("click", () => {
+    const initStyle = { ...st, rotate: st.rotate ?? blk.rotate ?? 0 };
+    openImageTransformModal({
+      openModal: this.openModal,
+      closeModal: this.closeModal,
+      url: st.url || "",
+      style: initStyle,
+      title: `图片裁剪 · 缩放 · 旋转 · ${blk.title || "图片"}`,
+      onApply: async (patch) => {
         this._pushUndo();
-        delete st.cropTop; delete st.cropRight; delete st.cropBottom; delete st.cropLeft; delete st.borderRadius;
-        this.closeModal?.();
+        Object.assign(st, patch);
+        blk.rotate = 0; // 统一由 renderImageWidget 内 st.rotate 渲染，避免双重旋转
+        await this._applyDocImageBoxSize(blk, false);
         this.renderStage();
-        showToast("已重置图片裁剪", "info");
-      });
-      document.getElementById("btnImgCropApply")?.addEventListener("click", () => {
-        this._pushUndo();
-        st.cropTop = Math.max(0, Math.min(45, Number(document.getElementById("imgCropT")?.value || 0)));
-        st.cropRight = Math.max(0, Math.min(45, Number(document.getElementById("imgCropR")?.value || 0)));
-        st.cropBottom = Math.max(0, Math.min(45, Number(document.getElementById("imgCropB")?.value || 0)));
-        st.cropLeft = Math.max(0, Math.min(45, Number(document.getElementById("imgCropL")?.value || 0)));
-        st.borderRadius = Math.max(0, Math.min(120, Number(document.getElementById("imgCropRad")?.value || 0)));
-        this.closeModal?.();
-        this.renderStage();
-        showToast("已应用图片裁剪与圆角", "ok");
-      });
-    }
+        this.renderProps();
+        showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
+      },
+    });
   }
 
   /** 一键替换图片内容，完整保留原宽高、坐标与环绕模式 */
@@ -5638,6 +5947,14 @@ export class DocDesigner {
         return;
       }
       if (e.target.closest("button, select, input, a")) return;
+      // 表格单元格内一旦嵌入了组件，双击直接穿透到该组件的属性与数据源配置弹窗
+      const docCwEl = e.target.closest(".doc-stbl-cell-widget[data-doc-cw-bid]");
+      if (docCwEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        this._openDocCellWidgetModal(docCwEl.dataset.docCwBid, Number(docCwEl.dataset.docCwR), Number(docCwEl.dataset.docCwC));
+        return;
+      }
       const blkEl = e.target.closest("[data-blk-id], [data-bid], [data-block-id]");
       if (!blkEl) return;
       const bid = blkEl.dataset.blkId || blkEl.dataset.bid || blkEl.dataset.blockId || "";
@@ -5651,10 +5968,14 @@ export class DocDesigner {
         e.preventDefault();
         e.stopPropagation();
         this._openDocBarcodeModal(blk);
-      } else if (blk.type === "table" && !(blk.staticGrid || blk.staticRows)) {
-        e.preventDefault();
-        e.stopPropagation();
-        this._openDocTableModal(blk);
+      } else if (blk.type === "table") {
+        // 静态表格内直接双击单元格文字时保持原生选词编辑；双击表格顶栏/边框/外框或动态表格则弹出「表格参数配置」弹窗
+        const inEditableTd = (blk.staticGrid || blk.staticRows) && e.target.closest("td[data-stbl-id]") && !e.target.closest(".doc-stbl-cell-widget");
+        if (!inEditableTd) {
+          e.preventDefault();
+          e.stopPropagation();
+          this._openDocTableModal(blk);
+        }
       } else if (blk.type === "report") {
         e.preventDefault();
         e.stopPropagation();
@@ -6303,15 +6624,49 @@ export class DocDesigner {
         e.preventDefault();
       }
     });
+    let _extDropTd = null;
+    const clearExtDropTd = () => {
+      if (_extDropTd) {
+        _extDropTd.classList.remove("cw-drop-target");
+        delete _extDropTd.dataset.dropHint;
+        _extDropTd = null;
+      }
+      stageEl?.querySelectorAll("td.cw-drop-target").forEach((td) => {
+        td.classList.remove("cw-drop-target");
+        delete td.dataset.dropHint;
+      });
+    };
+    const resolveDropTd = (e) => {
+      const rawEl = e.target?.nodeType === 1 ? e.target : e.target?.parentElement;
+      return rawEl?.closest?.("td[data-stbl-id]") || document.elementFromPoint(e.clientX, e.clientY)?.closest?.("td[data-stbl-id]") || null;
+    };
+    window.addEventListener("dragend", clearExtDropTd);
     stageEl?.addEventListener("dragover", (e) => {
       if (this._internalDocDragging) return;
       const types = [...(e.dataTransfer?.types || [])];
       if (types.includes("application/x-report-uwidget") || types.includes("Files")) {
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        if (types.includes("application/x-report-uwidget")) {
+          const hitTd = resolveDropTd(e);
+          if (hitTd) {
+            if (_extDropTd !== hitTd) {
+              clearExtDropTd();
+              hitTd.classList.add("cw-drop-target");
+              hitTd.dataset.dropHint = `嵌入 R${Number(hitTd.dataset.sr) + 1}C${Number(hitTd.dataset.sc) + 1}`;
+              _extDropTd = hitTd;
+            }
+          } else {
+            clearExtDropTd();
+          }
+        }
       }
     });
+    stageEl?.addEventListener("dragleave", (e) => {
+      if (!e.relatedTarget || !stageEl.contains(e.relatedTarget)) clearExtDropTd();
+    });
     stageEl?.addEventListener("drop", (e) => {
+      clearExtDropTd();
       if (this._internalDocDragging) {
         e.preventDefault();
         e.stopPropagation();
@@ -6321,6 +6676,11 @@ export class DocDesigner {
       if (uwidget && this.config) {
         e.preventDefault();
         e.stopPropagation();
+        const hitTd = resolveDropTd(e);
+        if (hitTd) {
+          this._embedWidgetIntoStblCell(hitTd.dataset.stblId, Number(hitTd.dataset.sr), Number(hitTd.dataset.sc), this._createDefaultCellWidget(uwidget));
+          return;
+        }
         this._addBlock({ type: "chart", chartType: uwidget });
         return;
       }
@@ -6397,7 +6757,7 @@ export class DocDesigner {
   _extractStblTdContent(td) {
     if (!td) return { text: "", html: "" };
     const clone = td.cloneNode(true);
-    clone.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer, .doc-stbl-row-resizer").forEach((n) => n.remove());
+    clone.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer, .doc-stbl-row-resizer, .doc-stbl-cell-widget").forEach((n) => n.remove());
     const cleanHtml = sanitizeInlineRichNode(clone).replace(/(?:<br\s*\/?>)+$/i, "");
     const text = htmlToPlainText(cleanHtml);
     const hasRichTag = INLINE_HTML_TAG_RE.test(cleanHtml);
@@ -6429,6 +6789,7 @@ export class DocDesigner {
       const k = `${sr},${sc}`;
       const prev = blk.staticGrid.cells[k] || { style: { border: true } };
       const nextCell = { ...prev, display: parsed.text, value: parsed.text };
+      if (prev.widget) nextCell.widget = prev.widget;
       if (parsed.html) nextCell.html = parsed.html;
       else delete nextCell.html;
       blk.staticGrid.cells[k] = nextCell;
@@ -7582,7 +7943,7 @@ export class DocDesigner {
     const isLand = pg.orientation === "landscape";
     const allHeadings = (this.config.blocks || []).filter((b) => b.type === "heading" && b.text).map((b) => b.text);
     const hasBackWidget = (this.config.blocks || []).some(
-      (b) => ["chart", "report", "textbox", "shape"].includes(b.type) && b.layoutMode === "float_back"
+      (b) => ["chart", "report", "textbox", "shape", "table"].includes(b.type) && b.layoutMode === "float_back"
     );
 
     const mlCounters = [0, 0, 0, 0, 0, 0];
@@ -7659,7 +8020,7 @@ export class DocDesigner {
         // 2. 非文本原子嵌入对象（可视化控件 / 嵌入表单 / 表格 / KPI / 条码 / 封面 / 目录 / 分页符 / 签批栏）
         const selCls = blk.id === this.selectedBlockId ? "selected" : "";
         const isStaticTbl = blk.type === "table" && Boolean(blk.staticGrid || blk.staticRows);
-        const hasDragBar = ["report", "chart", "textbox", "shape"].includes(blk.type) || isStaticTbl;
+        const hasDragBar = ["report", "chart", "textbox", "shape", "table"].includes(blk.type);
         const inlineBarActs = `<span class="widget-drag-bar-acts">
           <button type="button" class="btn btn-xs" data-blk-act="up" data-idx="${idx}" title="上移">↑</button>
           <button type="button" class="btn btn-xs" data-blk-act="down" data-idx="${idx}" title="下移">↓</button>
@@ -7735,36 +8096,24 @@ export class DocDesigner {
             .join("");
           inner = `<div class="doc-kpi-row">${cells}</div>`;
         } else if (blk.type === "table") {
+          const boxCfg = this._computeWordBlockBox(blk);
+          wrapExtraCls = `${boxCfg.cls} is-single-frame-block is-doc-table-block`;
+          wrapExtraStyle = boxCfg.style;
+          const hCss = Number(blk.height || 0) > 0 ? `height:${Number(blk.height)}px;overflow:auto;` : "overflow-x:auto;";
           if (blk.staticGrid || blk.staticRows) {
             const isDynSheet = Boolean(blk.staticGrid?.dynamicSheet);
-            const titleTxt = blk.title ? `<span class="doc-stbl-title">${esc(blk.title)}</span>` : `<span class="doc-stbl-title">表格</span>`;
             const dynBadge = isDynSheet ? `<span class="badge badge-ok" style="font-size:10px;padding:0 5px;">动态表单</span>` : "";
-            const selBadge = `<span class="doc-stbl-sel-badge mono" data-stbl-badge="${esc(blk.id)}" data-stbl-act="selTable" data-stbl-bid="${esc(blk.id)}" title="当前选区（点击全选整表）">${esc(this._formatStblSelBadge(blk.id) || "表格")}</span>`;
-            inner = `<div class="doc-stbl-bar">
-                <span class="doc-stbl-left">${dynBadge}${selBadge}</span>
-                <span class="doc-stbl-acts">
-                  <button type="button" class="btn btn-xs" data-stbl-act="addRowAbove" data-stbl-bid="${esc(blk.id)}" title="在上方插入行">+↑</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="addRowBelow" data-stbl-bid="${esc(blk.id)}" title="在下方插入行">+↓</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="delRow" data-stbl-bid="${esc(blk.id)}" title="删除选中行">-行</button>
-                  <span class="stbl-sep"></span>
-                  <button type="button" class="btn btn-xs" data-stbl-act="addColLeft" data-stbl-bid="${esc(blk.id)}" title="在左侧插入列">+←</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="addColRight" data-stbl-bid="${esc(blk.id)}" title="在右侧插入列">+→</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="delCol" data-stbl-bid="${esc(blk.id)}" title="删除选中列">-列</button>
-                  <span class="stbl-sep"></span>
-                  <button type="button" class="btn btn-xs" data-stbl-act="mergeSel" data-stbl-bid="${esc(blk.id)}" title="合并选中单元格">合并</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="unmerge" data-stbl-bid="${esc(blk.id)}" title="拆分单元格">拆分</button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="distCols" data-stbl-bid="${esc(blk.id)}" title="平均分布列宽">均分</button>
-                  <span class="stbl-sep"></span>
-                  <button type="button" class="btn btn-xs" data-stbl-act="bold" data-stbl-bid="${esc(blk.id)}" title="加粗"><b>B</b></button>
-                  <button type="button" class="btn btn-xs" data-stbl-act="italic" data-stbl-bid="${esc(blk.id)}" title="斜体"><i>I</i></button>
-                  <button type="button" class="btn btn-xs" data-stbl-pop="fg" data-stbl-bid="${esc(blk.id)}" title="文字颜色">A▾</button>
-                  <button type="button" class="btn btn-xs" data-stbl-pop="bg" data-stbl-bid="${esc(blk.id)}" title="单元格底纹">底色▾</button>
-                  <button type="button" class="btn btn-xs" data-stbl-pop="align" data-stbl-bid="${esc(blk.id)}" title="九宫格对齐（水平×垂直）">对齐▾</button>
-                  <button type="button" class="btn btn-xs" data-stbl-pop="border" data-stbl-bid="${esc(blk.id)}" title="选区边框与表格样式">边框▾</button>
-                  <span class="stbl-sep"></span>
-                  ${inlineBarActs}
-                </span>
-              </div>${this._renderStaticTableHtml(blk, true)}`;
+            const selBadge = `<span class="badge mono" data-stbl-badge="${esc(blk.id)}" title="当前选区">${esc(this._formatStblSelBadge(blk.id) || "TABLE")}</span>`;
+            inner = `<div class="doc-chart-placeholder" style="padding:0;overflow:visible;">
+              <div class="widget-drag-bar" data-doc-wdrag="${idx}" style="cursor:move;" title="拖动移动表格 · 双击设置表格参数 · 右键打开表格菜单">
+                <span class="widget-drag-bar-title">${esc(blk.title || "表格")} ${dynBadge}${selBadge}</span>
+                <span class="widget-drag-bar-right">${this._renderWordLayoutMenu(blk, idx)}${inlineBarActs}</span>
+              </div>
+              <div class="doc-stbl-scroll" style="${hCss}">${this._renderStaticTableHtml(blk, true)}</div>
+              <div class="widget-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" title="拖拽调节表格宽度"></div>
+              <div class="widget-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" title="拖拽调节表格高度"></div>
+              <div class="widget-resize-handle" data-doc-wresize="${idx}" data-resize-axis="se" title="拖拽调节表格大小"></div>
+            </div>`;
           } else {
             const dsObj = (this.datasets || []).find((d) => d.code === blk.datasetCode);
             const onLight = !this._isDarkDocPaper();
@@ -7782,8 +8131,16 @@ export class DocDesigner {
             } else {
               tbodyHtml = `<tr>${(cols.length ? cols : ["—"]).map((c) => `<td class="mono">#{${esc(c)}}</td>`).join("")}</tr>`;
             }
-            inner = `<div class="doc-mini-title">${esc(blk.title || blk.datasetCode)} <span class="badge">${esc(dsObj?.name || blk.datasetCode)} · ≤${blk.maxRows || 20}</span></div>
-              <div class="doc-preview-tbl-wrap"><table class="doc-preview-tbl"><thead><tr>${ths || "<th>—</th>"}</tr></thead><tbody>${tbodyHtml}</tbody></table></div>`;
+            inner = `<div class="doc-chart-placeholder" style="padding:0;overflow:visible;">
+              <div class="widget-drag-bar" data-doc-wdrag="${idx}" style="cursor:move;" title="拖动移动表格 · 双击设置表格参数与数据源 · 右键打开表格菜单">
+                <span class="widget-drag-bar-title">${esc(blk.title || blk.datasetCode || "数据表")} <span class="badge">${esc(dsObj?.name || blk.datasetCode || "TABLE")} · ≤${blk.maxRows || 20}</span></span>
+                <span class="widget-drag-bar-right">${this._renderWordLayoutMenu(blk, idx)}${inlineBarActs}</span>
+              </div>
+              <div class="doc-preview-tbl-wrap" style="${hCss}"><table class="doc-preview-tbl"><thead><tr>${ths || "<th>—</th>"}</tr></thead><tbody>${tbodyHtml}</tbody></table></div>
+              <div class="widget-resize-e" data-doc-wresize="${idx}" data-resize-axis="e" title="拖拽调节表格宽度"></div>
+              <div class="widget-resize-s" data-doc-wresize="${idx}" data-resize-axis="s" title="拖拽调节表格高度"></div>
+              <div class="widget-resize-handle" data-doc-wresize="${idx}" data-resize-axis="se" title="拖拽调节表格大小"></div>
+            </div>`;
           }
         } else if (blk.type === "report") {
           const rptMeta = this.reports.find((r) => r.id === Number(blk.reportId) || (blk.reportCode && r.code === blk.reportCode));
@@ -7999,7 +8356,7 @@ export class DocDesigner {
     // 为所有「衬于文字下方」的对象生成独立顶层控制层（脱离低层 stacking context，永远不被正文遮挡）
     const floatBackOverlayHtml = (this.config.blocks || [])
       .map((blk, idx) => {
-        if (!["chart", "report", "textbox", "shape"].includes(blk.type) || blk.layoutMode !== "float_back") return "";
+        if (!["chart", "report", "textbox", "shape", "table"].includes(blk.type) || blk.layoutMode !== "float_back") return "";
         const isSel = blk.id === this.selectedBlockId ? "selected" : "";
         const x = Number(blk.x ?? 36);
         const y = Number(blk.y ?? 80);
@@ -8009,6 +8366,8 @@ export class DocDesigner {
           blk.title ||
           (blk.type === "report"
             ? "嵌入表单"
+            : blk.type === "table"
+            ? "表格"
             : blk.type === "textbox"
             ? "文本框"
             : blk.type === "shape"
@@ -8063,11 +8422,32 @@ export class DocDesigner {
     const surface = stage.querySelector(".doc-word-surface");
 
     stage.oncontextmenu = (e) => {
-      // 静态表格内右键：精准保留多格/多行/多列/整表选区并弹出 Word/WPS 风格表格专属右键菜单
+      // 表格单元格内一旦嵌入了组件，右键直接穿透到组件专属右键菜单
+      const docCwEl = e.target.closest(".doc-stbl-cell-widget[data-doc-cw-bid]");
+      if (docCwEl) {
+        const cwBid = docCwEl.dataset.docCwBid;
+        const cwR = Number(docCwEl.dataset.docCwR);
+        const cwC = Number(docCwEl.dataset.docCwC);
+        const cwBlk = this.config?.blocks?.find((b) => b.id === cwBid);
+        if (cwBlk?.staticGrid) {
+          e.preventDefault();
+          e.stopPropagation();
+          this._selectDocBlockVisual(stage, cwBid);
+          const m = this._resolveStblMasterCell(cwBlk.staticGrid, cwR, cwC);
+          this._activeStblCell = { bid: cwBid, r: m.r, c: m.c };
+          this._stblSel = { bid: cwBid, r1: m.r, c1: m.c, r2: m.r2, c2: m.c2, mode: "cell" };
+          this._syncStblSelectionDOM(stage, cwBid);
+          this._showDocCellWidgetContextMenu(e.clientX, e.clientY, cwBid, m.r, m.c);
+          return;
+        }
+      }
+
+      // 静态表格（含顶栏/边框/单元格）右键：精准保留选区并弹出完整表格右键菜单
       const stblTd = e.target.closest("td[data-stbl-id]");
       const stblWrap = e.target.closest("[data-stbl-wrap]");
-      if (stblTd || stblWrap) {
-        const bid = stblTd?.dataset?.stblId || stblWrap?.dataset?.stblWrap;
+      const tblCard = e.target.closest(".is-doc-table-block[data-blk-id]");
+      if (stblTd || stblWrap || tblCard) {
+        const bid = stblTd?.dataset?.stblId || stblWrap?.dataset?.stblWrap || tblCard?.dataset?.blkId;
         const blk = this.config?.blocks?.find((b) => b.id === bid);
         if (blk?.staticGrid) {
           e.preventDefault();
@@ -8087,6 +8467,49 @@ export class DocDesigner {
             this._syncStblSelectionDOM(stage, bid);
           }
           this._showStaticTableContextMenu(e.clientX, e.clientY, bid);
+          return;
+        }
+        if (blk?.type === "table") {
+          e.preventDefault();
+          e.stopPropagation();
+          this._selectDocBlockVisual(stage, bid);
+          this.renderProps();
+          const menu = document.getElementById("docContextMenu");
+          if (menu) {
+            const idx = (this.config?.blocks || []).findIndex((b) => b.id === bid);
+            const item = (act, label, extra = "", danger = false) =>
+              `<button type="button" class="ctx-item ${danger ? "danger" : ""}" data-dtbl-ctx="${act}"${extra ? ` data-dtbl-extra="${esc(extra)}"` : ""}><span>${label}</span></button>`;
+            const sub = (label, ch) =>
+              `<div class="ctx-sub"><div class="ctx-item ctx-sub-trigger"><span>${label}</span><span class="ctx-arrow">▸</span></div><div class="ctx-submenu">${ch}</div></div>`;
+            menu.innerHTML = [
+              item("modal", "⚙ 表格参数与数据源..."),
+              sub("文字环绕 / 布局模式", WORD_LAYOUT_OPTIONS.map((o) =>
+                item("layout", `${(blk.layoutMode || "inline") === o.mode ? "✓ " : ""}${o.label}`, o.mode)
+              ).join("")),
+              `<div class="ctx-sep"></div>`,
+              item("up", "↑ 上移表格"),
+              item("down", "↓ 下移表格"),
+              item("dup", "⧉ 复制表格"),
+              `<div class="ctx-sep"></div>`,
+              item("del", "✕ 删除表格", "", true),
+            ].join("");
+            menu.classList.add("open");
+            menu.style.left = `${Math.max(6, Math.min(e.clientX, window.innerWidth - 220))}px`;
+            menu.style.top = `${Math.max(6, Math.min(e.clientY, window.innerHeight - 260))}px`;
+            menu.onclick = (ev2) => {
+              const b = ev2.target.closest("[data-dtbl-ctx]");
+              if (!b) return;
+              const act = b.dataset.dtblCtx;
+              const ex = b.dataset.dtblExtra || "";
+              this._hideContextMenu();
+              if (act === "modal") this._openDocTableModal(blk);
+              else if (act === "layout") this._applyBlockLayoutMode(blk, ex || "inline", stage);
+              else if (act === "up" && idx > 0) { this._pushUndo(); [this.config.blocks[idx - 1], this.config.blocks[idx]] = [this.config.blocks[idx], this.config.blocks[idx - 1]]; this.renderStage(); }
+              else if (act === "down" && idx < this.config.blocks.length - 1) { this._pushUndo(); [this.config.blocks[idx + 1], this.config.blocks[idx]] = [this.config.blocks[idx], this.config.blocks[idx + 1]]; this.renderStage(); }
+              else if (act === "dup") { this._pushUndo(); const cp = structuredClone(blk); cp.id = `b_${Date.now().toString(36)}`; this.config.blocks.splice(idx + 1, 0, cp); this.selectedBlockId = cp.id; this.renderStage(); this.renderProps(); }
+              else if (act === "del") { this._pushUndo(); this.config.blocks.splice(idx, 1); this.selectedBlockId = null; this.renderStage(); this.renderProps(); }
+            };
+          }
           return;
         }
       }
@@ -8450,8 +8873,10 @@ export class DocDesigner {
         }
       });
       surface.addEventListener("drop", (e) => {
+        const types = [...(e.dataTransfer?.types || [])];
         const hasExtImgFiles = [...(e.dataTransfer?.files || [])].some((f) => f.type.startsWith("image/") && f.size > 0);
-        if (!hasExtImgFiles) {
+        const hasUwidget = types.includes("application/x-report-uwidget");
+        if (!hasExtImgFiles && !hasUwidget) {
           e.preventDefault();
           e.stopPropagation();
         }
@@ -8969,6 +9394,97 @@ export class DocDesigner {
       }
     };
 
+    // 0. 文档静态表格内嵌单元格组件：鼠标按住拖拽跨单元格迁移；实时高亮拟拽进单元格；留在旧嵌入单元格内无动作、无响应
+    stage.querySelectorAll(".doc-stbl-cell-widget[data-doc-cw-bid]").forEach((cwEl) => {
+      cwEl.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0 || ev.detail >= 2) return;
+        if (ev.target.closest("button, .doc-stbl-col-resizer, .doc-stbl-row-resizer, .doc-stbl-row-sel, .doc-stbl-col-sel")) return;
+        const srcBid = cwEl.dataset.docCwBid;
+        const srcR0 = Number(cwEl.dataset.docCwR);
+        const srcC0 = Number(cwEl.dataset.docCwC);
+        const srcBlk = this.config?.blocks?.find((b) => b.id === srcBid);
+        if (!srcBlk?.staticGrid) return;
+        const srcMaster = this._resolveStblMasterCell(srcBlk.staticGrid, srcR0, srcC0);
+
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._selectDocBlockVisual(stage, srcBid);
+        this._activeStblCell = { bid: srcBid, r: srcMaster.r, c: srcMaster.c };
+        this._stblSel = { bid: srcBid, r1: srcMaster.r, c1: srcMaster.c, r2: srcMaster.r2, c2: srcMaster.c2, mode: "cell" };
+        this._syncStblSelectionDOM(stage, srcBid);
+
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        let pendingTarget = null;
+        let lastHighlightTd = null;
+        this._internalDocDragging = true;
+
+        const clearDropHint = () => {
+          if (lastHighlightTd) {
+            lastHighlightTd.classList.remove("cw-drop-target");
+            delete lastHighlightTd.dataset.dropHint;
+            lastHighlightTd = null;
+          }
+          cwEl.classList.remove("is-cw-dragging");
+          document.body.style.cursor = "";
+        };
+
+        const onMove = (mv) => {
+          if (Math.hypot(mv.clientX - startX, mv.clientY - startY) < 5) return;
+          const elUnder = document.elementFromPoint(mv.clientX, mv.clientY);
+          const hitTd = elUnder?.closest?.("td[data-stbl-id]");
+          if (!hitTd || !stage.contains(hitTd)) {
+            clearDropHint();
+            pendingTarget = null;
+            return;
+          }
+          const dstBid = hitTd.dataset.stblId;
+          const dstBlk = this.config?.blocks?.find((b) => b.id === dstBid);
+          if (!dstBlk?.staticGrid) {
+            clearDropHint();
+            pendingTarget = null;
+            return;
+          }
+          const dstMaster = this._resolveStblMasterCell(dstBlk.staticGrid, Number(hitTd.dataset.sr), Number(hitTd.dataset.sc));
+          // 鼠标依然在旧嵌入单元格内：无动作、无高亮提示、无响应
+          if (dstBid === srcBid && dstMaster.r === srcMaster.r && dstMaster.c === srcMaster.c) {
+            clearDropHint();
+            pendingTarget = null;
+            return;
+          }
+          const dstTd =
+            stage.querySelector(`td[data-stbl-id="${CSS.escape(dstBid)}"][data-sr="${dstMaster.r}"][data-sc="${dstMaster.c}"]`) ||
+            hitTd;
+          if (lastHighlightTd !== dstTd) {
+            if (lastHighlightTd) {
+              lastHighlightTd.classList.remove("cw-drop-target");
+              delete lastHighlightTd.dataset.dropHint;
+            }
+            dstTd.classList.add("cw-drop-target");
+            dstTd.dataset.dropHint = `移入 R${dstMaster.r + 1}C${dstMaster.c + 1}`;
+            lastHighlightTd = dstTd;
+          }
+          cwEl.classList.add("is-cw-dragging");
+          document.body.style.cursor = "grabbing";
+          pendingTarget = { bid: dstBid, r: dstMaster.r, c: dstMaster.c };
+        };
+
+        const onUp = () => {
+          this._internalDocDragging = false;
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          const finalTarget = pendingTarget;
+          clearDropHint();
+          if (!finalTarget) return;
+          if (finalTarget.bid === srcBid && finalTarget.r === srcMaster.r && finalTarget.c === srcMaster.c) return;
+          this._moveStblCellWidget(srcBid, srcMaster.r, srcMaster.c, finalTarget.bid, finalTarget.r, finalTarget.c);
+        };
+
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    });
+
     // 1. 单元格点击 / 跨格矩形拖选 / Shift+点击扩选 / 键盘批量操作
     stage.querySelectorAll("td[data-stbl-id]").forEach((td) => {
       const bid = td.dataset.stblId;
@@ -8979,6 +9495,7 @@ export class DocDesigner {
 
       td.addEventListener("mousedown", (ev) => {
         if (ev.target.closest(".doc-stbl-col-resizer, .doc-stbl-row-sel, .doc-stbl-col-sel")) return;
+        if (ev.button === 0 && ev.target.closest(".doc-stbl-cell-widget")) return;
         ev.stopPropagation();
         const blk = this.config?.blocks?.find((b) => b.id === bid);
         if (!blk?.staticGrid) return;
@@ -10680,6 +11197,8 @@ export class DocDesigner {
           e.target.closest("button") ||
           e.target.closest(".word-layout-popover") ||
           e.target.closest("[data-doc-wresize]") ||
+          e.target.closest(".doc-stbl-cell-widget") ||
+          e.target.closest("td[data-stbl-id]") ||
           ((isFloatFront || isFloatBack) && e.target.closest("[data-doc-wdrag]")) ||
           (editableInsideCard && card.contains(editableInsideCard))
         ) {
@@ -10728,14 +11247,23 @@ export class DocDesigner {
           return;
         }
 
-        // 嵌入型 / 左环绕 / 右环绕 / 上下型：支持鼠标拖拽到文档中任意段落/对象前或后
+        // 嵌入型 / 左环绕 / 右环绕 / 上下型：支持鼠标拖拽到文档中任意段落/对象前或后；若为图表组件且悬停表格单元格则可直拖嵌入单元格
         const surface = stage.querySelector(".doc-word-surface");
         if (!surface) return;
         let moved = false;
         let dropLine = null;
         let targetBlkId = null;
         let placeAfter = false;
+        let dropStblCell = null; // { bid, r, c, td }
         this._internalDocDragging = true;
+
+        const clearFlowCellHint = () => {
+          if (dropStblCell?.td) {
+            dropStblCell.td.classList.remove("cw-drop-target");
+            delete dropStblCell.td.dataset.dropHint;
+          }
+          dropStblCell = null;
+        };
 
         const getFlowTargets = () =>
           [...surface.children].filter(
@@ -10755,6 +11283,25 @@ export class DocDesigner {
             dropLine = document.createElement("div");
             dropLine.className = "doc-drag-drop-line";
             paper.appendChild(dropLine);
+          }
+          // 若拖的是图表/图片块且悬停在静态表格单元格上，实时高亮目标格
+          if (blk.type === "chart") {
+            const hitTd = document.elementFromPoint(mv.clientX, mv.clientY)?.closest?.("td[data-stbl-id]");
+            if (hitTd && stage.contains(hitTd)) {
+              const dstBid = hitTd.dataset.stblId;
+              const dstR = Number(hitTd.dataset.sr);
+              const dstC = Number(hitTd.dataset.sc);
+              if (dropStblCell?.td !== hitTd) {
+                clearFlowCellHint();
+                hitTd.classList.add("cw-drop-target");
+                hitTd.dataset.dropHint = `移入 R${dstR + 1}C${dstC + 1}`;
+                dropStblCell = { bid: dstBid, r: dstR, c: dstC, td: hitTd };
+              }
+              if (dropLine) dropLine.style.display = "none";
+              return;
+            }
+            clearFlowCellHint();
+            if (dropLine) dropLine.style.display = "";
           }
           const targets = getFlowTargets();
           if (!targets.length || !dropLine) return;
@@ -10797,8 +11344,46 @@ export class DocDesigner {
           card.classList.remove("is-flow-dragging");
           document.body.style.cursor = "";
           dropLine?.remove();
+          const finalStblCell = dropStblCell ? { bid: dropStblCell.bid, r: dropStblCell.r, c: dropStblCell.c } : null;
+          clearFlowCellHint();
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
+          if (moved && finalStblCell && blk.type === "chart") {
+            const blocks = this.config?.blocks || [];
+            const srcIdx = blocks.findIndex((b) => b.id === bid);
+            const dstBlk = blocks.find((b) => b.id === finalStblCell.bid);
+            if (srcIdx >= 0 && dstBlk?.staticGrid) {
+              this._pushUndo();
+              const [movedBlk] = blocks.splice(srcIdx, 1);
+              const m = this._resolveStblMasterCell(dstBlk.staticGrid, finalStblCell.r, finalStblCell.c);
+              dstBlk.staticGrid.cells = dstBlk.staticGrid.cells || {};
+              const k = `${m.r},${m.c}`;
+              const prevDst = dstBlk.staticGrid.cells[k] || { display: "", value: "", style: { border: true } };
+              dstBlk.staticGrid.cells[k] = {
+                ...prevDst,
+                widget: {
+                  id: movedBlk.id || `cw_${Date.now().toString(36)}`,
+                  chartType: movedBlk.chartType || "bar",
+                  title: movedBlk.title || "",
+                  datasetCode: movedBlk.datasetCode || "",
+                  xField: movedBlk.xField || "",
+                  yField: movedBlk.yField || "",
+                  yField2: movedBlk.yField2 || "",
+                  valueField: movedBlk.valueField || "",
+                  columns: movedBlk.columns || [],
+                  height: Math.min(220, Math.max(110, Number(movedBlk.height || 160))),
+                  style: movedBlk.style || {},
+                },
+              };
+              this.selectedBlockId = dstBlk.id;
+              this._activeStblCell = { bid: dstBlk.id, r: m.r, c: m.c };
+              this._stblSel = { bid: dstBlk.id, r1: m.r, c1: m.c, r2: m.r2, c2: m.c2, mode: "cell" };
+              this.renderStage();
+              this.renderProps();
+              showToast(`已将组件嵌入 R${m.r + 1}C${m.c + 1}`, "ok");
+            }
+            return;
+          }
           if (!moved || !targetBlkId || targetBlkId === bid) return;
           const blocks = this.config?.blocks || [];
           const srcIdx = blocks.findIndex((b) => b.id === bid);
@@ -10892,7 +11477,7 @@ export class DocDesigner {
         const card =
           handle.closest(".doc-block") ||
           (blk ? stage.querySelector(`.doc-word-surface > .doc-atom-block[data-blk-id="${CSS.escape(blk.id)}"]`) : null);
-        const host = card?.querySelector(".doc-live-widget") || card?.querySelector(".doc-live-report") || card?.querySelector(".doc-shape-card") || card?.querySelector(".doc-textbox-card");
+        const host = card?.querySelector(".doc-live-widget") || card?.querySelector(".doc-live-report") || card?.querySelector(".doc-shape-card") || card?.querySelector(".doc-textbox-card") || card?.querySelector(".doc-stbl-scroll") || card?.querySelector(".doc-preview-tbl-wrap");
         if (!blk || !card || !host) return;
         e.preventDefault();
         e.stopPropagation();
@@ -11067,23 +11652,10 @@ export class DocDesigner {
         },
       };
       renderBiWidget(host, widget, { [dsCode]: dsObj }, {});
-      // 图片块加载完成后，应用非破坏性裁剪/圆角，若未手动设定宽度则按原图自然宽高比精确贴合外框宽度
+      // 图片块加载完成后，若未手动设定宽度则按原图自然宽高比精确贴合外框宽度（裁剪/缩放/旋转已统一由 renderImageWidget 渲染）
       if (isImg) {
         const imgEl = host.querySelector("img");
         const card = host.closest(".doc-atom-block");
-        const stImg = blk.style || {};
-        if (imgEl) {
-          const cT = Number(stImg.cropTop || 0);
-          const cR = Number(stImg.cropRight || 0);
-          const cB = Number(stImg.cropBottom || 0);
-          const cL = Number(stImg.cropLeft || 0);
-          const rad = Number(stImg.borderRadius || 0);
-          if (cT || cR || cB || cL) {
-            imgEl.style.clipPath = `inset(${cT}% ${cR}% ${cB}% ${cL}%${rad ? ` round ${rad}px` : ""})`;
-          } else if (rad) {
-            imgEl.style.borderRadius = `${rad}px`;
-          }
-        }
         const syncImgTightBox = () => {
           if (!imgEl || !card || !imgEl.naturalWidth || !imgEl.naturalHeight) return;
           if (!blk.w || Number(blk.w) <= 0) {
@@ -11103,6 +11675,89 @@ export class DocDesigner {
         }
       }
     });
+
+    // 1.5 文档静态表格单元格内嵌组件实时渲染
+    const cwHosts = [...stage.querySelectorAll("[data-doc-cw-host]")];
+    if (cwHosts.length) {
+      const cwItems = [];
+      const cwNeedDs = new Set();
+      cwHosts.forEach((host) => {
+        const spec = String(host.dataset.docCwHost || "");
+        const sepIdx = spec.lastIndexOf("|");
+        if (sepIdx < 0) return;
+        const bid = spec.slice(0, sepIdx);
+        const key = spec.slice(sepIdx + 1);
+        const blk = blocks.find((b) => b.id === bid);
+        const cw = blk?.staticGrid?.cells?.[key]?.widget;
+        if (!cw) return;
+        cwItems.push({ host, cw });
+        if (cw.datasetCode && !this._dsDataCache.has(cw.datasetCode)) cwNeedDs.add(cw.datasetCode);
+      });
+      if (cwNeedDs.size) {
+        await Promise.all(
+          [...cwNeedDs].map(async (code) => {
+            try {
+              const res = await api.queryDatasetByCode(code, {});
+              this._dsDataCache.set(code, { fields: res.fields || [], rows: (res.rows || []).slice(0, 60) });
+            } catch {
+              this._dsDataCache.set(code, { fields: [], rows: [] });
+            }
+          })
+        );
+      }
+      if (this._docCwResizeObservers) {
+        this._docCwResizeObservers.forEach((ro) => ro.disconnect());
+      }
+      this._docCwResizeObservers = [];
+      cwItems.forEach(({ host, cw }) => {
+        if (!document.body.contains(host)) return;
+        const dsCode = cw.datasetCode || "__empty";
+        const dsObj = this._dsDataCache.get(cw.datasetCode) || { fields: [], rows: [] };
+        const wStyle = cw.chartType === "image" ? { ...(cw.style || {}), fit: cw.style?.fit || "fill" } : cw.style || {};
+        const widgetPayload = {
+          id: cw.id || `doc_cw_${Math.random().toString(36).slice(2, 7)}`,
+          type: cw.chartType === "donut" ? "pie" : cw.chartType || "bar",
+          title: cw.title || "",
+          style: wStyle,
+          dataConfig: {
+            datasetCode: dsCode,
+            xField: cw.xField || "",
+            yField: cw.yField || "",
+            yField2: cw.yField2 || "",
+            valueField: cw.valueField || cw.yField || "",
+            columns: (Array.isArray(cw.columns) && cw.columns.length ? cw.columns : dsObj.fields.slice(0, 6)),
+          },
+        };
+        const paintOne = () => {
+          if (!document.body.contains(host)) return;
+          renderBiWidget(host, widgetPayload, { [dsCode]: dsObj }, {});
+        };
+        paintOne();
+        if (typeof ResizeObserver !== "undefined") {
+          let raf = 0;
+          let lastW = host.clientWidth;
+          let lastH = host.clientHeight;
+          const ro = new ResizeObserver((entries) => {
+            const rect = entries[0]?.contentRect;
+            if (!rect) return;
+            const nw = Math.round(rect.width);
+            const nh = Math.round(rect.height);
+            if (Math.abs(nw - lastW) < 2 && Math.abs(nh - lastH) < 2) return;
+            lastW = nw;
+            lastH = nh;
+            if (!raf) {
+              raf = requestAnimationFrame(() => {
+                raf = 0;
+                paintOne();
+              });
+            }
+          });
+          ro.observe(host);
+          this._docCwResizeObservers.push(ro);
+        }
+      });
+      this._schedulePaginationReflow();
+    }
 
     // 2. 嵌入报表实时表格预览
     const rHosts = [...stage.querySelectorAll("[data-live-report]")];
@@ -11405,15 +12060,46 @@ export class DocDesigner {
         .join("");
       body = `${itemsHtml}<button class="btn btn-xs" id="btnDpAddKpi">+ 指标项</button>`;
     } else if (blk.type === "table") {
-      const cols = new Set(blk.columns || []);
-      const checks = fields
-        .map((f) => `<label class="chk-pill"><input type="checkbox" class="dp-tbl-col" value="${esc(f)}" ${cols.has(f) ? "checked" : ""} /> ${esc(f)}</label>`)
-        .join("");
-      body = `
-        <div class="prop-row"><label>标题</label><input class="ctrl-input" id="dpTitle" value="${esc(blk.title || "")}" /></div>
-        <div class="prop-row"><label>数据集</label><select class="ctrl-select" id="dpDs">${dsOpts}</select></div>
-        <div class="prop-row"><label>最大行数</label><input type="number" class="ctrl-input" id="dpMaxRows" value="${blk.maxRows || 20}" min="1" max="200" /></div>
-        <div class="prop-row"><label>列字段</label><div class="chk-wrap">${checks || "—"}</div></div>`;
+      const lMode = blk.layoutMode || "inline";
+      const isFloat = lMode === "float_front" || lMode === "float_back";
+      const layoutPropsHtml = `
+        <div class="prop-row prop-row-2">
+          <div><label>文字环绕</label><select class="ctrl-select" id="dpLayoutMode">
+            ${WORD_LAYOUT_OPTIONS.map((o) => `<option value="${o.mode}" ${lMode === o.mode ? "selected" : ""}>${o.label}</option>`).join("")}
+          </select></div>
+          <div><label>对齐</label><select class="ctrl-select" id="dpAlign">
+            <option value="left" ${(blk.align || "left") === "left" ? "selected" : ""}>居左</option>
+            <option value="center" ${blk.align === "center" ? "selected" : ""}>居中</option>
+            <option value="right" ${blk.align === "right" ? "selected" : ""}>居右</option>
+          </select></div>
+        </div>
+        <div class="prop-row prop-row-2">
+          <div><label>宽(px,0=自动)</label><input type="number" class="ctrl-input" id="dpWidth" value="${blk.w || 0}" min="0" max="1100" /></div>
+          <div><label>高(px,0=自动)</label><input type="number" class="ctrl-input" id="dpHeight" value="${blk.height || 0}" min="0" max="680" /></div>
+        </div>
+        ${isFloat ? `<div class="prop-row prop-row-2">
+          <div><label>X 坐标(px)</label><input type="number" class="ctrl-input" id="dpPosX" value="${blk.x ?? 36}" min="0" max="1100" /></div>
+          <div><label>Y 坐标(px)</label><input type="number" class="ctrl-input" id="dpPosY" value="${blk.y ?? 80}" min="0" max="2400" /></div>
+        </div>` : ""}`;
+      if (blk.staticGrid || blk.staticRows) {
+        const g = blk.staticGrid || { rows: (blk.staticRows || []).length, cols: (blk.columns || []).length };
+        body = `
+          <div class="prop-row"><label>表格标题</label><input class="ctrl-input" id="dpTitle" value="${esc(blk.title || "")}" /></div>
+          ${layoutPropsHtml}
+          <div class="prop-row"><label>规格</label><div class="mono" style="font-size:12px;color:var(--text-secondary);">${g.rows || 0} 行 × ${g.cols || 0} 列 · 风格：${esc(g.tblStyle || "grid")}</div></div>
+          <div class="prop-row"><button type="button" class="btn btn-sm btn-primary" id="btnDpOpenTblModal" style="width:100%;">⚙ 打开表格参数配置弹窗</button></div>`;
+      } else {
+        const cols = new Set(blk.columns || []);
+        const checks = fields
+          .map((f) => `<label class="chk-pill"><input type="checkbox" class="dp-tbl-col" value="${esc(f)}" ${cols.has(f) ? "checked" : ""} /> ${esc(f)}</label>`)
+          .join("");
+        body = `
+          <div class="prop-row"><label>标题</label><input class="ctrl-input" id="dpTitle" value="${esc(blk.title || "")}" /></div>
+          ${layoutPropsHtml}
+          <div class="prop-row"><label>数据集</label><select class="ctrl-select" id="dpDs">${dsOpts}</select></div>
+          <div class="prop-row"><label>最大行数</label><input type="number" class="ctrl-input" id="dpMaxRows" value="${blk.maxRows || 20}" min="1" max="200" /></div>
+          <div class="prop-row"><label>列字段</label><div class="chk-wrap">${checks || "—"}</div></div>`;
+      }
     } else if (blk.type === "report") {
       const rOpts = [`<option value="">—</option>`]
         .concat(this.reports.map((r) => `<option value="${r.id}" ${Number(blk.reportId) === r.id || (blk.reportCode && blk.reportCode === r.code) ? "selected" : ""}>${esc(r.name)} (${esc(r.code)})</option>`))
@@ -11456,7 +12142,11 @@ export class DocDesigner {
           .concat(fields.map((f) => `<option value="${esc(f)}" ${val === f ? "selected" : ""}>${esc(f)}</option>`))
           .join("");
       let styleExtra = "";
-      if (curW === "image" || curW === "iframe") {
+      if (curW === "image") {
+        const isLocalImg = String(st.url || "").startsWith("data:image/");
+        styleExtra = `<div class="prop-row"><label>图片源</label><div style="display:flex;gap:4px;align-items:center;"><input class="ctrl-input mono" id="dpWUrl" value="${esc(isLocalImg ? "" : (st.url || ""))}" placeholder="${isLocalImg ? "[已加载本地图片]" : "https://..."}" style="flex:1;min-width:0;" /><button type="button" class="btn btn-xs" id="btnDpPickWImg" title="从本地文件目录加载图片">📁</button><input type="file" id="dpWImgFile" accept="image/*" style="display:none;" /></div></div>
+        <div class="prop-row"><label>图片编辑</label><button type="button" class="btn btn-xs" id="btnDpImgTx" style="width:100%;">✂ 裁剪 / 放大 / 缩小 / 旋转</button></div>`;
+      } else if (curW === "iframe") {
         styleExtra = `<div class="prop-row"><label>URL</label><input class="ctrl-input mono" id="dpWUrl" value="${esc(st.url || "")}" placeholder="https://..." /></div>`;
       } else if (curW === "marquee") {
         styleExtra = `<div class="prop-row"><label>公告内容</label><input class="ctrl-input" id="dpWText" value="${esc(st.text || "")}" /></div>`;
@@ -11712,7 +12402,8 @@ export class DocDesigner {
       this._applyBlockLayoutMode(blk, v);
     }, true);
     bindVal("dpWidth", (v) => (blk.w = Math.max(0, Number(v) || 0)));
-    bindVal("dpHeight", (v) => (blk.height = blk.type === "report" ? Math.max(0, Number(v) || 0) : blk.type === "textbox" || blk.type === "shape" ? Math.max(24, Number(v) || 76) : Math.max(64, Number(v) || 220)));
+    bindVal("dpHeight", (v) => (blk.height = (blk.type === "report" || blk.type === "table") ? Math.max(0, Number(v) || 0) : blk.type === "textbox" || blk.type === "shape" ? Math.max(24, Number(v) || 76) : Math.max(64, Number(v) || 220)));
+    box.querySelector("#btnDpOpenTblModal")?.addEventListener("click", () => this._openDocTableModal(blk));
     bindVal("dpRotate", (v) => (blk.rotate = Number(v) || 0));
     box.querySelector("#dpAutoCaption")?.addEventListener("change", (e) => {
       this._pushUndo();
@@ -11730,6 +12421,30 @@ export class DocDesigner {
     bindVal("dpYField", (v) => { blk.yField = v; blk.valueField = v; });
     bindVal("dpYField2", (v) => (blk.yField2 = v));
     bindVal("dpWUrl", (v) => { blk.style = blk.style || {}; blk.style.url = v; });
+    box.querySelector("#btnDpImgTx")?.addEventListener("click", () => this._openImageCropModal(blk));
+    box.querySelector("#btnDpPickWImg")?.addEventListener("click", () => box.querySelector("#dpWImgFile")?.click());
+    box.querySelector("#dpWImgFile")?.addEventListener("change", (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      if (f.size > 8 * 1024 * 1024) { showToast("图片超过 8MB，请压缩后再加载", "err"); ev.target.value = ""; return; }
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = String(reader.result || "");
+        if (!dataUrl.startsWith("data:image/")) return;
+        this._pushUndo();
+        blk.style = blk.style || {};
+        blk.style.url = dataUrl;
+        delete blk.style.naturalWidth;
+        delete blk.style.naturalHeight;
+        if (!blk.title || blk.title === "图片/Logo") blk.title = f.name.replace(/\.[^.]+$/, "");
+        await this._applyDocImageBoxSize(blk, false);
+        this.renderStage();
+        this.renderProps();
+        showToast(`已加载本地图片 ${f.name}`, "ok");
+      };
+      reader.readAsDataURL(f);
+      ev.target.value = "";
+    });
     bindVal("dpWText", (v) => { blk.style = blk.style || {}; blk.style.text = v; });
     bindVal("dpWAgg", (v) => { blk.style = blk.style || {}; blk.style.agg = v; });
     bindVal("dpWUnit", (v) => { blk.style = blk.style || {}; blk.style.unit = v; });
@@ -13259,7 +13974,25 @@ export class DocDesigner {
       const curY2 = autoPick ? (smart.yField2 || "") : (blk.yField2 || "");
       const curVal = autoPick ? (smart.valueField || fields[1] || fields[0] || "") : (blk.valueField || blk.yField || fields[1] || fields[0] || "");
 
-      if (["image", "iframe"].includes(wType)) {
+      if (wType === "image") {
+        const rawUrl = String(st.url || "");
+        const isLocal = rawUrl.startsWith("data:image/");
+        return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>图片来源</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input class="ctrl-input mono" id="docMdlUrl" value="${esc(isLocal ? "" : rawUrl)}" data-data-url="${isLocal ? esc(rawUrl) : ""}" placeholder="${isLocal ? "[已加载本地图片，可输入云端 URL 覆盖]" : "https://... 或点击右侧从本地加载"}" style="flex:1;min-width:0;" />
+            <button type="button" class="btn btn-sm" id="btnDocMdlPickImg" title="从本地文件目录选择图片">📁 本地选择</button>
+            <button type="button" class="btn btn-sm" id="btnDocMdlImgTx" title="裁剪 / 放大 / 缩小 / 旋转">✂ 裁剪/旋转</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnDocMdlClearImg" title="清空图片" style="padding:0 8px;">✕</button>
+            <input type="file" id="docMdlImgFile" accept="image/*" style="display:none;" />
+          </div>
+          <label>预览</label>
+          <div id="docMdlImgPreview" style="min-height:48px;max-height:110px;border:1px dashed var(--border-subtle);border-radius:6px;display:flex;align-items:center;justify-content:center;gap:10px;padding:6px;background:var(--bg-subtle);overflow:hidden;">
+            ${rawUrl ? `<img src="${esc(rawUrl)}" style="max-height:92px;max-width:65%;object-fit:contain;border-radius:4px;" /><span style="font-size:11px;color:var(--text-secondary);">${isLocal ? `本地图片 (${Math.max(1, Math.round(rawUrl.length * 0.75 / 1024))} KB)` : "云端 / 站内 URL"}</span>` : `<span style="font-size:11.5px;color:var(--text-tertiary);">— 支持输入云资源 URL 或从本地文件目录加载 —</span>`}
+          </div>
+        </div>`;
+      }
+      if (wType === "iframe") {
         return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
           <label>资源 URL</label><input class="ctrl-input mono" id="docMdlUrl" value="${esc(st.url || "")}" placeholder="https://..." />
         </div>`;
@@ -13391,6 +14124,50 @@ export class DocDesigner {
       document.getElementById("docMdlColsNone")?.addEventListener("click", () => {
         document.querySelectorAll('#docMdlColsGrid input[type="checkbox"]').forEach((c) => { c.checked = false; });
       });
+      const urlInp = document.getElementById("docMdlUrl");
+      const fileInp = document.getElementById("docMdlImgFile");
+      const prevBox = document.getElementById("docMdlImgPreview");
+      const syncImgPrev = (src, label) => {
+        if (!prevBox) return;
+        prevBox.innerHTML = src
+          ? `<img src="${esc(src)}" style="max-height:92px;max-width:65%;object-fit:contain;border-radius:4px;" /><span style="font-size:11px;color:var(--text-secondary);">${esc(label || "")}</span>`
+          : `<span style="font-size:11.5px;color:var(--text-tertiary);">— 支持输入云资源 URL 或从本地文件目录加载 —</span>`;
+      };
+      document.getElementById("btnDocMdlPickImg")?.addEventListener("click", () => fileInp?.click());
+      document.getElementById("btnDocMdlImgTx")?.addEventListener("click", () => {
+        const curU = (urlInp?.dataset?.dataUrl || urlInp?.value || blk.style?.url || "").trim();
+        blk.style = blk.style || {};
+        if (curU) blk.style.url = curU;
+        this._openImageCropModal(blk);
+      });
+      document.getElementById("btnDocMdlClearImg")?.addEventListener("click", () => {
+        if (urlInp) { urlInp.value = ""; urlInp.dataset.dataUrl = ""; urlInp.placeholder = "https://... 或点击右侧从本地加载"; }
+        syncImgPrev("", "");
+      });
+      urlInp?.addEventListener("input", () => {
+        if (urlInp.dataset.dataUrl) urlInp.dataset.dataUrl = "";
+        const v = urlInp.value.trim();
+        syncImgPrev(v, v ? "云端 / 站内 URL" : "");
+      });
+      fileInp?.addEventListener("change", (ev) => {
+        const f = ev.target.files?.[0];
+        if (!f) return;
+        if (f.size > 8 * 1024 * 1024) { showToast("图片超过 8MB，请压缩后再加载", "err"); ev.target.value = ""; return; }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || "");
+          if (!dataUrl.startsWith("data:image/")) return;
+          if (urlInp) {
+            urlInp.value = "";
+            urlInp.dataset.dataUrl = dataUrl;
+            urlInp.placeholder = `[本地图片] ${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`;
+          }
+          syncImgPrev(dataUrl, `${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`);
+          showToast(`已从本地加载 ${f.name}`, "ok");
+        };
+        reader.readAsDataURL(f);
+        ev.target.value = "";
+      });
     };
     bindDyn();
     typeSel?.addEventListener("change", () => {
@@ -13402,7 +14179,7 @@ export class DocDesigner {
     });
 
     document.getElementById("docMdlCancel")?.addEventListener("click", () => this.closeModal?.());
-    document.getElementById("docMdlOk")?.addEventListener("click", () => {
+    document.getElementById("docMdlOk")?.addEventListener("click", async () => {
       this._pushUndo?.();
       const nextType = typeSel?.value || curW;
       blk.title = document.getElementById("docMdlTitle")?.value ?? blk.title;
@@ -13415,7 +14192,15 @@ export class DocDesigner {
       blk.autoCaption = document.getElementById("docMdlCaption")?.value === "1";
       blk.style = blk.style || {};
       if (["image", "iframe"].includes(nextType)) {
-        blk.style.url = document.getElementById("docMdlUrl")?.value?.trim() || "";
+        const urlEl = document.getElementById("docMdlUrl");
+        const nextUrl = (urlEl?.dataset?.dataUrl || urlEl?.value || "").trim();
+        const urlChanged = nextUrl !== String(blk.style.url || "");
+        blk.style.url = nextUrl;
+        if (nextType === "image" && nextUrl && (urlChanged || !blk.style.naturalWidth)) {
+          delete blk.style.naturalWidth;
+          delete blk.style.naturalHeight;
+          await this._applyDocImageBoxSize(blk, false);
+        }
       } else if (["title", "marquee"].includes(nextType)) {
         blk.style.text = document.getElementById("docMdlText")?.value ?? "";
       } else if (!["clock", "decoration"].includes(nextType)) {
@@ -13444,6 +14229,278 @@ export class DocDesigner {
       this.renderStage();
       this.renderProps();
       showToast("组件属性与数据源已更新", "ok");
+    });
+  }
+
+  /** 双击或右键「编辑单元格内嵌组件」：与正文组件保持一致的双页签属性与数据源配置（含图片本地加载） */
+  _openDocCellWidgetModal(bid, r, c) {
+    const blk = (this.config?.blocks || []).find((b) => b.id === bid);
+    if (!blk?.staticGrid || !this.openModal) return;
+    const m = this._resolveStblMasterCell(blk.staticGrid, r, c);
+    const cell = blk.staticGrid.cells?.[`${m.r},${m.c}`];
+    const cw = cell?.widget;
+    if (!cw) return;
+
+    const datasets = this.datasets || [];
+    const activeScene = this.getActiveScene?.() || "";
+    const curW = cw.chartType === "donut" ? "pie" : cw.chartType || "bar";
+    const st = cw.style || {};
+    const unitPresets = ["", "%", "元", "万元", "亿元", "kW", "MW", "kWh", "MWh", "℃", "V", "A", "Hz", "人", "次", "台", "ms"];
+    const wOpts = SHARED_BI_WIDGET_TYPES
+      .map((w) => `<option value="${w.type}" ${curW === w.type ? "selected" : ""}>${esc(t(w.labelKey) || w.fallback)}</option>`)
+      .join("");
+
+    const renderDyn = (wType, dsCode, autoPick = false) => {
+      const ds = datasets.find((d) => d.code === dsCode);
+      const fields = ds?.fields || [];
+      const meta = ds?.field_meta || {};
+      const smart = autoPick ? pickSmartDatasetFields(ds, wType) : {};
+      const curX = autoPick ? (smart.xField || fields[0] || "") : (cw.xField || fields[0] || "");
+      const curY = autoPick ? (smart.yField || fields[1] || fields[0] || "") : (cw.yField || fields[1] || fields[0] || "");
+      const curY2 = autoPick ? (smart.yField2 || "") : (cw.yField2 || "");
+      const curVal = autoPick ? (smart.valueField || fields[1] || fields[0] || "") : (cw.valueField || cw.yField || fields[1] || fields[0] || "");
+
+      if (wType === "image") {
+        const rawUrl = String(st.url || "");
+        const isLocal = rawUrl.startsWith("data:image/");
+        return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>图片来源</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input class="ctrl-input mono" id="docCwUrl" value="${esc(isLocal ? "" : rawUrl)}" data-data-url="${isLocal ? esc(rawUrl) : ""}" placeholder="${isLocal ? "[已加载本地图片，可输入云端 URL 覆盖]" : "https://... 或点击右侧从本地加载"}" style="flex:1;min-width:0;" />
+            <button type="button" class="btn btn-sm" id="btnDocCwPickImg" title="从本地文件目录选择图片">📁 本地选择</button>
+            <button type="button" class="btn btn-sm" id="btnDocCwImgTx" title="裁剪 / 放大 / 缩小 / 旋转">✂ 裁剪/旋转</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnDocCwClearImg" title="清空图片" style="padding:0 8px;">✕</button>
+            <input type="file" id="docCwImgFile" accept="image/*" style="display:none;" />
+          </div>
+          <label>预览</label>
+          <div id="docCwImgPreview" style="min-height:48px;max-height:110px;border:1px dashed var(--border-subtle);border-radius:6px;display:flex;align-items:center;justify-content:center;gap:10px;padding:6px;background:var(--bg-subtle);overflow:hidden;">
+            ${rawUrl ? `<img src="${esc(rawUrl)}" style="max-height:92px;max-width:65%;object-fit:contain;border-radius:4px;" /><span style="font-size:11px;color:var(--text-secondary);">${isLocal ? `本地图片 (${Math.max(1, Math.round(rawUrl.length * 0.75 / 1024))} KB)` : "云端 / 站内 URL"}</span>` : `<span style="font-size:11.5px;color:var(--text-tertiary);">— 支持输入云资源 URL 或从本地文件目录加载 —</span>`}
+          </div>
+        </div>`;
+      }
+      if (wType === "iframe") {
+        return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>资源 URL</label><input class="ctrl-input mono" id="docCwUrl" value="${esc(st.url || "")}" placeholder="https://..." />
+        </div>`;
+      }
+      if (["title", "marquee"].includes(wType)) {
+        return `<div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>显示文本</label><input class="ctrl-input" id="docCwText" value="${esc(st.text || cw.title || "")}" />
+        </div>`;
+      }
+      if (["clock", "decoration"].includes(wType)) {
+        return `<div style="font-size:12px;color:var(--text-tertiary);">该组件无需绑定数据集。</div>`;
+      }
+      let fHtml = "";
+      if (["kpi", "gauge", "liquid"].includes(wType)) {
+        fHtml = `
+          <label>数值字段</label>
+          <select class="ctrl-select" id="docCwValField">${buildFieldSelectOptionsHtml(ds, curVal, false)}</select>
+          <label>聚合方式</label>
+          <select class="ctrl-select" id="docCwAgg">
+            ${[["sum", "求和 SUM"], ["avg", "均值 AVG"], ["max", "最大值 MAX"], ["min", "最小值 MIN"], ["count", "计数 COUNT"]]
+              .map(([v, lbl]) => `<option value="${v}" ${(st.agg || "sum") === v ? "selected" : ""}>${lbl}</option>`).join("")}
+          </select>
+          <label>显示单位</label>
+          <select class="ctrl-select" id="docCwUnit">
+            ${unitPresets.map((u) => `<option value="${esc(u)}" ${(st.unit || "") === u ? "selected" : ""}>${u ? esc(u) : "— 无单位 —"}</option>`).join("")}
+          </select>
+          ${["gauge", "liquid"].includes(wType) ? `<label>目标上限</label><input type="number" class="ctrl-input mono" id="docCwMax" value="${Number(st.max || 100)}" />` : ""}
+        `;
+      } else if (wType === "table") {
+        const curCols = autoPick ? fields.slice(0, 6) : (Array.isArray(cw.columns) && cw.columns.length ? cw.columns : fields.slice(0, 6));
+        const colSet = new Set(curCols);
+        fHtml = `
+          <label style="align-self:start;padding-top:4px;">展示列</label>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-xs" id="docCwColsAll">全选</button>
+              <button type="button" class="btn btn-xs" id="docCwColsNone">清空</button>
+            </div>
+            <div class="ds-col-check-grid" id="docCwColsGrid">
+              ${fields.map((f) => {
+                const lbl = meta[f]?.label && String(meta[f].label).trim();
+                const text = lbl && lbl !== f ? `${lbl} (${f})` : f;
+                return `<label class="ds-col-check-item"><input type="checkbox" value="${esc(f)}" ${colSet.has(f) ? "checked" : ""} /><span>${esc(text)}</span></label>`;
+              }).join("") || `<div style="font-size:12px;color:var(--text-tertiary);">请先选择数据集</div>`}
+            </div>
+          </div>
+        `;
+      } else {
+        fHtml = `
+          <label>维度/X轴</label>
+          <select class="ctrl-select" id="docCwXField">${buildFieldSelectOptionsHtml(ds, curX, false)}</select>
+          <label>指标/Y轴</label>
+          <select class="ctrl-select" id="docCwYField">${buildFieldSelectOptionsHtml(ds, curY, false)}</select>
+          ${["line", "scatter", "combo"].includes(wType) ? `<label>第二指标 Y2</label><select class="ctrl-select" id="docCwYField2">${buildFieldSelectOptionsHtml(ds, curY2, true, "— 不启用 —")}</select>` : ""}
+        `;
+      }
+      return `
+        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>数据集</label>
+          <select class="ctrl-select" id="docCwDs">${buildDatasetSelectOptionsHtml(datasets, dsCode, activeScene, true)}</select>
+          ${fHtml}
+        </div>
+      `;
+    };
+
+    const bodyHtml = `
+      <div>
+        <div class="mdl-tab-bar">
+          <button type="button" class="mdl-tab-btn active" data-mdl-tab="props">基础属性</button>
+          <button type="button" class="mdl-tab-btn" data-mdl-tab="data">关联数据源</button>
+        </div>
+        <div data-mdl-pane="props">
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+            <label>组件标题</label>
+            <input class="ctrl-input" id="docCwTitle" value="${esc(cw.title || "")}" />
+            <label>控件类型</label>
+            <select class="ctrl-select" id="docCwType">${wOpts}</select>
+            <label>高度 (px)</label>
+            <input type="number" class="ctrl-input mono" id="docCwH" value="${Number(cw.height || 160)}" min="96" max="520" />
+            <label>所在单元格</label>
+            <div class="mono" style="font-size:12px;color:var(--text-secondary);">R${m.r + 1}C${m.c + 1}</div>
+          </div>
+        </div>
+        <div data-mdl-pane="data" style="display:none;">
+          <div id="docCwDynArea">${renderDyn(curW, cw.datasetCode || "", false)}</div>
+        </div>
+      </div>
+    `;
+    this.openModal(
+      `编辑单元格组件属性与数据源 · R${m.r + 1}C${m.c + 1} (${cw.title || curW})`,
+      bodyHtml,
+      `<button type="button" class="btn" id="docCwCancel">取消</button><button type="button" class="btn btn-primary" id="docCwOk">应用</button>`
+    );
+    bindModalTabs(document.getElementById("modalBody") || document);
+
+    const dynArea = document.getElementById("docCwDynArea");
+    const typeSel = document.getElementById("docCwType");
+    const bindDyn = () => {
+      document.getElementById("docCwDs")?.addEventListener("change", (e) => {
+        if (dynArea) {
+          dynArea.innerHTML = renderDyn(typeSel?.value || curW, e.target.value, true);
+          bindDyn();
+        }
+      });
+      document.getElementById("docCwColsAll")?.addEventListener("click", () => {
+        document.querySelectorAll('#docCwColsGrid input[type="checkbox"]').forEach((cb) => { cb.checked = true; });
+      });
+      document.getElementById("docCwColsNone")?.addEventListener("click", () => {
+        document.querySelectorAll('#docCwColsGrid input[type="checkbox"]').forEach((cb) => { cb.checked = false; });
+      });
+      const urlInp = document.getElementById("docCwUrl");
+      const fileInp = document.getElementById("docCwImgFile");
+      const prevBox = document.getElementById("docCwImgPreview");
+      const syncImgPrev = (src, label) => {
+        if (!prevBox) return;
+        prevBox.innerHTML = src
+          ? `<img src="${esc(src)}" style="max-height:92px;max-width:65%;object-fit:contain;border-radius:4px;" /><span style="font-size:11px;color:var(--text-secondary);">${esc(label || "")}</span>`
+          : `<span style="font-size:11.5px;color:var(--text-tertiary);">— 支持输入云资源 URL 或从本地文件目录加载 —</span>`;
+      };
+      document.getElementById("btnDocCwPickImg")?.addEventListener("click", () => fileInp?.click());
+      document.getElementById("btnDocCwImgTx")?.addEventListener("click", () => {
+        const curU = (urlInp?.dataset?.dataUrl || urlInp?.value || cw.style?.url || "").trim();
+        cw.style = cw.style || {};
+        if (curU) cw.style.url = curU;
+        openImageTransformModal({
+          openModal: this.openModal,
+          closeModal: this.closeModal,
+          url: curU,
+          style: cw.style,
+          title: `单元格图片裁剪 · 缩放 · 旋转 (R${m.r + 1}C${m.c + 1})`,
+          onApply: async (patch) => {
+            this._pushUndo?.();
+            Object.assign(cw.style, patch);
+            await this._applyDocImageBoxSize(cw, true);
+            this.renderStage();
+            this.renderProps();
+            showToast("已应用图片裁剪/缩放/旋转并同步尺寸", "ok");
+          },
+        });
+      });
+      document.getElementById("btnDocCwClearImg")?.addEventListener("click", () => {
+        if (urlInp) { urlInp.value = ""; urlInp.dataset.dataUrl = ""; urlInp.placeholder = "https://... 或点击右侧从本地加载"; }
+        syncImgPrev("", "");
+      });
+      urlInp?.addEventListener("input", () => {
+        if (urlInp.dataset.dataUrl) urlInp.dataset.dataUrl = "";
+        const v = urlInp.value.trim();
+        syncImgPrev(v, v ? "云端 / 站内 URL" : "");
+      });
+      fileInp?.addEventListener("change", (ev) => {
+        const f = ev.target.files?.[0];
+        if (!f) return;
+        if (f.size > 8 * 1024 * 1024) { showToast("图片超过 8MB，请压缩后再加载", "err"); ev.target.value = ""; return; }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || "");
+          if (!dataUrl.startsWith("data:image/")) return;
+          if (urlInp) {
+            urlInp.value = "";
+            urlInp.dataset.dataUrl = dataUrl;
+            urlInp.placeholder = `[本地图片] ${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`;
+          }
+          syncImgPrev(dataUrl, `${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`);
+          showToast(`已从本地加载 ${f.name}`, "ok");
+        };
+        reader.readAsDataURL(f);
+        ev.target.value = "";
+      });
+    };
+    bindDyn();
+    typeSel?.addEventListener("change", () => {
+      const curDs = document.getElementById("docCwDs")?.value || cw.datasetCode || "";
+      if (dynArea) {
+        dynArea.innerHTML = renderDyn(typeSel.value, curDs, false);
+        bindDyn();
+      }
+    });
+
+    document.getElementById("docCwCancel")?.addEventListener("click", () => this.closeModal?.());
+    document.getElementById("docCwOk")?.addEventListener("click", async () => {
+      this._pushUndo?.();
+      const nextType = typeSel?.value || curW;
+      cw.title = document.getElementById("docCwTitle")?.value ?? cw.title;
+      cw.chartType = nextType;
+      cw.height = Math.max(36, Math.min(520, Number(document.getElementById("docCwH")?.value || 160)));
+      cw.style = cw.style || {};
+      if (["image", "iframe"].includes(nextType)) {
+        const urlEl = document.getElementById("docCwUrl");
+        const nextUrl = (urlEl?.dataset?.dataUrl || urlEl?.value || "").trim();
+        const urlChanged = nextUrl !== String(cw.style.url || "");
+        cw.style.url = nextUrl;
+        if (nextType === "image" && nextUrl && (urlChanged || !cw.style.naturalWidth)) {
+          delete cw.style.naturalWidth;
+          delete cw.style.naturalHeight;
+          await this._applyDocImageBoxSize(cw, true);
+        }
+      } else if (["title", "marquee"].includes(nextType)) {
+        cw.style.text = document.getElementById("docCwText")?.value ?? "";
+      } else if (!["clock", "decoration"].includes(nextType)) {
+        const nextDs = document.getElementById("docCwDs")?.value || "";
+        if (nextDs) cw.datasetCode = nextDs;
+        if (["kpi", "gauge", "liquid"].includes(nextType)) {
+          cw.valueField = document.getElementById("docCwValField")?.value || "";
+          cw.yField = cw.valueField;
+          cw.style.agg = document.getElementById("docCwAgg")?.value || "sum";
+          cw.style.unit = document.getElementById("docCwUnit")?.value ?? "";
+          const maxEl = document.getElementById("docCwMax");
+          if (maxEl) cw.style.max = Number(maxEl.value) || 100;
+        } else if (nextType === "table") {
+          const checked = [...document.querySelectorAll('#docCwColsGrid input[type="checkbox"]:checked')].map((cb) => cb.value);
+          if (checked.length) cw.columns = checked;
+        } else {
+          cw.xField = document.getElementById("docCwXField")?.value || "";
+          cw.yField = document.getElementById("docCwYField")?.value || "";
+          const y2El = document.getElementById("docCwYField2");
+          if (y2El) cw.yField2 = y2El.value || "";
+        }
+      }
+      this.closeModal?.();
+      this.renderStage();
+      this.renderProps();
+      showToast("单元格组件属性与数据源已更新", "ok");
     });
   }
 
@@ -13567,9 +14624,120 @@ export class DocDesigner {
     });
   }
 
-  /** 双击文档动态表格块：弹出「属性 + 关联数据源与列勾选」配置框 */
+  /** 双击或右键「表格参数配置」：统一支持静态表格与动态数据表格的参数、布局模式与数据源配置 */
   _openDocTableModal(blk) {
     if (!blk || !this.openModal) return;
+    const isStatic = Boolean(blk.staticGrid || blk.staticRows);
+    const curLayout = blk.layoutMode || "inline";
+    const isFloatInit = curLayout === "float_front" || curLayout === "float_back";
+    const layoutSelectHtml = WORD_LAYOUT_OPTIONS.map(
+      (o) => `<option value="${o.mode}" ${curLayout === o.mode ? "selected" : ""}>${o.label}</option>`
+    ).join("");
+    const commonLayoutGrid = `
+      <label>表格标题</label><input class="ctrl-input" id="docTblTitle" value="${esc(blk.title || "")}" placeholder="可选表格名称" />
+      <label>布局模式</label><select class="ctrl-select" id="docTblLayout">${layoutSelectHtml}</select>
+      <label>水平对齐</label>
+      <select class="ctrl-select" id="docTblAlign">
+        <option value="left" ${(blk.align || "left") === "left" ? "selected" : ""}>居左</option>
+        <option value="center" ${blk.align === "center" ? "selected" : ""}>居中</option>
+        <option value="right" ${blk.align === "right" ? "selected" : ""}>居右</option>
+      </select>
+      <label>宽 / 高 (px)</label>
+      <div class="prop-row2">
+        <input type="number" class="ctrl-input mono" id="docTblW" value="${Number(blk.w || 0)}" min="0" max="1100" placeholder="0=自动" title="宽度(px，0为自动)" />
+        <input type="number" class="ctrl-input mono" id="docTblH" value="${Number(blk.height || 0)}" min="0" max="680" placeholder="0=自动" title="高度(px，0为自动)" />
+      </div>
+      <label id="docTblXYLabel" style="${isFloatInit ? "" : "display:none;"}">浮动 X / Y</label>
+      <div id="docTblXYWrap" class="prop-row2" style="${isFloatInit ? "" : "display:none;"}">
+        <input type="number" class="ctrl-input mono" id="docTblX" value="${Number(blk.x ?? 36)}" min="0" max="1100" title="X 坐标(px)" />
+        <input type="number" class="ctrl-input mono" id="docTblY" value="${Number(blk.y ?? 80)}" min="0" max="2400" title="Y 坐标(px)" />
+      </div>
+    `;
+
+    if (isStatic) {
+      const g = blk.staticGrid || { rows: Math.max(1, (blk.staticRows || []).length), cols: Math.max(1, (blk.columns || []).length), cells: {}, merges: [] };
+      const curStyle = g.tblStyle || "grid";
+      const bodyHtml = `
+        <div class="prop-grid" style="grid-template-columns:92px 1fr;">
+          ${commonLayoutGrid}
+          <label>行数 / 列数</label>
+          <div class="prop-row2">
+            <input type="number" class="ctrl-input mono" id="docTblRows" value="${Number(g.rows || 3)}" min="1" max="100" title="行数" />
+            <input type="number" class="ctrl-input mono" id="docTblCols" value="${Number(g.cols || 3)}" min="1" max="30" title="列数" />
+          </div>
+          <label>表格风格</label>
+          <select class="ctrl-select" id="docTblStyle">
+            <option value="grid" ${curStyle === "grid" ? "selected" : ""}>标准全框网格</option>
+            <option value="three_line" ${curStyle === "three_line" ? "selected" : ""}>学术公文三线表</option>
+            <option value="zebra" ${curStyle === "zebra" ? "selected" : ""}>商务斑马纹表</option>
+            <option value="borderless" ${curStyle === "borderless" ? "selected" : ""}>无边框表</option>
+          </select>
+          <label>跨页表头</label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+            <input type="checkbox" id="docTblRepeat" ${g.repeatHeader !== false ? "checked" : ""} />
+            <span>跨页自动重复首行表头</span>
+          </label>
+        </div>
+      `;
+      this.openModal(
+        `编辑表格参数 · ${blk.title || "表格"}`,
+        bodyHtml,
+        `<button type="button" class="btn" id="docTblCancel">取消</button><button type="button" class="btn btn-primary" id="docTblOk">应用</button>`
+      );
+      const layoutEl = document.getElementById("docTblLayout");
+      layoutEl?.addEventListener("change", () => {
+        const showXY = layoutEl.value === "float_front" || layoutEl.value === "float_back";
+        const lb = document.getElementById("docTblXYLabel");
+        const wr = document.getElementById("docTblXYWrap");
+        if (lb) lb.style.display = showXY ? "" : "none";
+        if (wr) wr.style.display = showXY ? "" : "none";
+      });
+      document.getElementById("docTblCancel")?.addEventListener("click", () => this.closeModal?.());
+      document.getElementById("docTblOk")?.addEventListener("click", () => {
+        this._pushUndo?.();
+        const prevMode = blk.layoutMode || "inline";
+        const nextLayout = document.getElementById("docTblLayout")?.value || "inline";
+        blk.title = document.getElementById("docTblTitle")?.value ?? blk.title;
+        blk.align = document.getElementById("docTblAlign")?.value || "left";
+        blk.w = Math.max(0, Number(document.getElementById("docTblW")?.value || 0));
+        blk.height = Math.max(0, Number(document.getElementById("docTblH")?.value || 0));
+        if (nextLayout === "float_front" || nextLayout === "float_back") {
+          blk.x = Math.max(0, Number(document.getElementById("docTblX")?.value || 36));
+          blk.y = Math.max(0, Number(document.getElementById("docTblY")?.value || 80));
+        }
+        if (blk.staticGrid) {
+          const nextR = Math.max(1, Math.min(100, Number(document.getElementById("docTblRows")?.value || blk.staticGrid.rows || 3)));
+          const nextC = Math.max(1, Math.min(30, Number(document.getElementById("docTblCols")?.value || blk.staticGrid.cols || 3)));
+          blk.staticGrid.cells = blk.staticGrid.cells || {};
+          for (let r = 0; r < nextR; r++) {
+            for (let c = 0; c < nextC; c++) {
+              const k = `${r},${c}`;
+              if (!blk.staticGrid.cells[k]) {
+                blk.staticGrid.cells[k] = {
+                  display: r === 0 ? `列${c + 1}` : "",
+                  value: r === 0 ? `列${c + 1}` : "",
+                  style: r === 0 ? { bold: true, bg: "#EFF6FF", border: true } : { border: true },
+                };
+              }
+            }
+          }
+          blk.staticGrid.rows = nextR;
+          blk.staticGrid.cols = nextC;
+          blk.staticGrid.tblStyle = document.getElementById("docTblStyle")?.value || "grid";
+          blk.staticGrid.repeatHeader = Boolean(document.getElementById("docTblRepeat")?.checked);
+        }
+        this.closeModal?.();
+        if (nextLayout !== prevMode) {
+          this._applyBlockLayoutMode(blk, nextLayout, document.getElementById("docStageViewport"));
+        } else {
+          this.renderStage();
+          this.renderProps();
+        }
+        showToast("表格参数已更新", "ok");
+      });
+      return;
+    }
+
     const datasets = this.datasets || [];
     const activeScene = this.getActiveScene?.() || "";
     const renderCols = (dsCode, autoPick = false) => {
@@ -13587,12 +14755,12 @@ export class DocDesigner {
     const bodyHtml = `
       <div>
         <div class="mdl-tab-bar">
-          <button type="button" class="mdl-tab-btn active" data-mdl-tab="props">基础属性</button>
+          <button type="button" class="mdl-tab-btn active" data-mdl-tab="props">基础属性与布局</button>
           <button type="button" class="mdl-tab-btn" data-mdl-tab="data">关联数据源</button>
         </div>
         <div data-mdl-pane="props">
-          <div class="prop-grid" style="grid-template-columns:86px 1fr;">
-            <label>表格标题</label><input class="ctrl-input" id="docTblTitle" value="${esc(blk.title || "")}" />
+          <div class="prop-grid" style="grid-template-columns:92px 1fr;">
+            ${commonLayoutGrid}
             <label>最大行数</label><input type="number" class="ctrl-input mono" id="docTblMaxRows" value="${Number(blk.maxRows || 20)}" min="1" max="200" />
           </div>
         </div>
@@ -13613,11 +14781,19 @@ export class DocDesigner {
       </div>
     `;
     this.openModal(
-      `编辑动态表格属性与数据源 · ${blk.title || "数据表"}`,
+      `编辑动态表格参数与数据源 · ${blk.title || "数据表"}`,
       bodyHtml,
       `<button type="button" class="btn" id="docTblCancel">取消</button><button type="button" class="btn btn-primary" id="docTblOk">应用</button>`
     );
     bindModalTabs(document.getElementById("modalBody") || document);
+    const layoutEl = document.getElementById("docTblLayout");
+    layoutEl?.addEventListener("change", () => {
+      const showXY = layoutEl.value === "float_front" || layoutEl.value === "float_back";
+      const lb = document.getElementById("docTblXYLabel");
+      const wr = document.getElementById("docTblXYWrap");
+      if (lb) lb.style.display = showXY ? "" : "none";
+      if (wr) wr.style.display = showXY ? "" : "none";
+    });
     document.getElementById("docTblDs")?.addEventListener("change", (e) => {
       const g = document.getElementById("docTblGrid");
       if (g) g.innerHTML = renderCols(e.target.value, true);
@@ -13634,14 +14810,27 @@ export class DocDesigner {
       const checked = [...document.querySelectorAll('#docTblGrid input[type="checkbox"]:checked')].map((c) => c.value);
       if (!nextDs || !checked.length) { showToast("请选择数据集并至少勾选 1 列", "err"); return; }
       this._pushUndo?.();
+      const prevMode = blk.layoutMode || "inline";
+      const nextLayout = document.getElementById("docTblLayout")?.value || "inline";
       blk.title = document.getElementById("docTblTitle")?.value ?? blk.title;
+      blk.align = document.getElementById("docTblAlign")?.value || "left";
+      blk.w = Math.max(0, Number(document.getElementById("docTblW")?.value || 0));
+      blk.height = Math.max(0, Number(document.getElementById("docTblH")?.value || 0));
+      if (nextLayout === "float_front" || nextLayout === "float_back") {
+        blk.x = Math.max(0, Number(document.getElementById("docTblX")?.value || 36));
+        blk.y = Math.max(0, Number(document.getElementById("docTblY")?.value || 80));
+      }
       blk.maxRows = Math.max(1, Number(document.getElementById("docTblMaxRows")?.value || 20));
       blk.datasetCode = nextDs;
       blk.columns = checked;
       this.closeModal?.();
-      this.renderStage();
-      this.renderProps();
-      showToast("动态表格属性与数据源已更新", "ok");
+      if (nextLayout !== prevMode) {
+        this._applyBlockLayoutMode(blk, nextLayout, document.getElementById("docStageViewport"));
+      } else {
+        this.renderStage();
+        this.renderProps();
+      }
+      showToast("动态表格参数与数据源已更新", "ok");
     });
   }
 

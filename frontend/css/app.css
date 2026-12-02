@@ -2936,6 +2936,46 @@ td.has-cell-widget {
   flex-direction: column;
   overflow: hidden;
   background: var(--bg-surface);
+  cursor: grab;
+}
+.cell-widget-wrap.is-cw-dragging,
+.doc-stbl-cell-widget.is-cw-dragging {
+  opacity: 0.42;
+  outline: 1.5px dashed #0EA5E9;
+  outline-offset: -1.5px;
+  cursor: grabbing;
+}
+.doc-preview-tbl td.has-doc-cell-widget {
+  padding: 3px !important;
+  vertical-align: middle !important;
+  overflow: hidden !important;
+}
+.doc-stbl-cell-widget {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 64px;
+  box-sizing: border-box;
+  position: relative;
+  border-radius: 4px;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  background: var(--bg-surface);
+}
+.doc-stbl-cw-host {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  position: relative;
+  overflow: hidden;
+  pointer-events: none;
+}
+.doc-stbl-cw-host canvas,
+.doc-stbl-cw-host svg {
+  max-width: 100% !important;
+  max-height: 100% !important;
+  display: block;
 }
 .cell-widget-wrap.is-all-selected {
   outline: 2px solid var(--accent);
@@ -2950,6 +2990,7 @@ td.has-cell-widget {
   position: relative;
   padding: 2px;
   overflow: hidden;
+  pointer-events: none;
 }
 .cell-widget-hoverbar {
   position: absolute;
@@ -6383,6 +6424,33 @@ table.excel-grid td.grid-cell.move-preview {
   background: color-mix(in srgb, #10B981 14%, var(--bg-elevated)) !important;
   outline: 1.5px dashed #10B981;
   outline-offset: -1.5px;
+}
+/* 表单 / 文档表格：嵌入单元格组件拖拽时，当前鼠标所在拟拽进目标单元格的明显高亮与坐标提示 */
+table.excel-grid td.grid-cell.cw-drop-target,
+.doc-preview-tbl td.cw-drop-target {
+  position: relative !important;
+  background: rgba(14, 165, 233, 0.22) !important;
+  box-shadow: inset 0 0 0 2.5px #0EA5E9, inset 0 0 18px rgba(14, 165, 233, 0.30) !important;
+  z-index: 6;
+}
+table.excel-grid td.grid-cell.cw-drop-target::after,
+.doc-preview-tbl td.cw-drop-target::after {
+  content: attr(data-drop-hint);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: #0284C7;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 2px 8px;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.45);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 30;
 }
 /* Excel 左上角公式错误诊断绿/红角标 */
 table.excel-grid td.grid-cell.has-formula-error::before {

@@ -2378,14 +2378,346 @@ export function exportReportPaperPng(paperEl, filename = "report.png") {
 }
 
 /* ==================== 15. 图片 / Iframe / 多状态指示灯组件 ==================== */
+/** 异步测量图片自然像素尺寸（兼容 DataURL、站内相对路径与云端 URL） */
+export function measureImageUrl(url) {
+  return new Promise((resolve) => {
+    const u = String(url || "").trim();
+    if (!u || typeof Image === "undefined") {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      resolve(img.naturalWidth > 0 && img.naturalHeight > 0 ? { naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight } : null);
+    };
+    img.onerror = () => resolve(null);
+    img.src = u;
+  });
+}
+
+/** 按自然尺寸 + 裁剪比例 + 旋转角度 + 缩放倍率，精确计算组件目标宽高（等比限幅、零变形） */
+export function computeEffectiveImageBox(natW, natH, style = {}, bounds = {}) {
+  const nw = Math.max(1, Number(natW || style?.naturalWidth || 240));
+  const nh = Math.max(1, Number(natH || style?.naturalHeight || 160));
+  const cT = Math.max(0, Math.min(45, Number(style?.cropTop || 0)));
+  const cR = Math.max(0, Math.min(45, Number(style?.cropRight || 0)));
+  const cB = Math.max(0, Math.min(45, Number(style?.cropBottom || 0)));
+  const cL = Math.max(0, Math.min(45, Number(style?.cropLeft || 0)));
+  const scale = Math.max(0.2, Math.min(4, Number(style?.scale ?? 1) || 1));
+  const rotate = Number(style?.rotate || 0);
+
+  const visW = Math.max(0.1, (100 - cL - cR) / 100) * nw;
+  const visH = Math.max(0.1, (100 - cT - cB) / 100) * nh;
+  const rad = (Math.abs(rotate % 180) * Math.PI) / 180;
+  const rotW = Math.abs(visW * Math.cos(rad)) + Math.abs(visH * Math.sin(rad));
+  const rotH = Math.abs(visW * Math.sin(rad)) + Math.abs(visH * Math.cos(rad));
+
+  let rawW = rotW * scale;
+  let rawH = rotH * scale;
+  const minW = Number(bounds.minW ?? 40);
+  const minH = Number(bounds.minH ?? 32);
+  const maxW = Number(bounds.maxW ?? 720);
+  const maxH = Number(bounds.maxH ?? 540);
+  if (rawW > maxW || rawH > maxH) {
+    const k = Math.min(maxW / rawW, maxH / rawH);
+    rawW *= k;
+    rawH *= k;
+  }
+  return {
+    w: Math.max(minW, Math.round(rawW)),
+    h: Math.max(minH, Math.round(rawH)),
+  };
+}
+
 function renderImageWidget(container, widget) {
   const dc = widget.dataConfig || {};
   const st = widget.style || {};
   const url = String(dc.url || st.url || "").trim();
   const fit = st.fit || "contain";
-  container.innerHTML = url
-    ? `<img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="width:100%;height:100%;object-fit:${fit};border-radius:4px;display:block;user-select:none;-webkit-user-drag:none;" />`
-    : `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">未配置图片</div>`;
+  if (!url) {
+    container.innerHTML = `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">未配置图片</div>`;
+    return;
+  }
+  const scale = Math.max(0.2, Math.min(4, Number(st.scale ?? 1) || 1));
+  const rotate = Number(st.rotate || 0);
+  const flipX = st.flipX ? -1 : 1;
+  const flipY = st.flipY ? -1 : 1;
+  const offX = Number(st.offsetX || 0);
+  const offY = Number(st.offsetY || 0);
+  const cT = Math.max(0, Math.min(45, Number(st.cropTop || 0)));
+  const cR = Math.max(0, Math.min(45, Number(st.cropRight || 0)));
+  const cB = Math.max(0, Math.min(45, Number(st.cropBottom || 0)));
+  const cL = Math.max(0, Math.min(45, Number(st.cropLeft || 0)));
+  const rad = Math.max(0, Math.min(120, Number(st.borderRadius ?? 4)));
+  const hasCrop = cT > 0 || cR > 0 || cB > 0 || cL > 0;
+  const autoSized = Boolean(st.autoSized);
+
+  if (autoSized) {
+    // 外框已按 crop + scale + rotate 精准同步尺寸：此处零黑边铺满，避免双重 scale
+    const txParts = [];
+    if (offX || offY) txParts.push(`translate(${offX}%, ${offY}%)`);
+    if (rotate) txParts.push(`rotate(${rotate}deg)`);
+    if (flipX !== 1 || flipY !== 1) txParts.push(`scale(${flipX}, ${flipY})`);
+    const txCss = txParts.length ? `transform:${txParts.join(" ")};transform-origin:center center;` : "";
+    if (hasCrop) {
+      const fx = Math.max(0.1, (100 - cL - cR) / 100);
+      const fy = Math.max(0.1, (100 - cT - cB) / 100);
+      const imgW = +(100 / fx).toFixed(3);
+      const imgH = +(100 / fy).toFixed(3);
+      const imgL = +(-cL / fx).toFixed(3);
+      const imgT = +(-cT / fy).toFixed(3);
+      container.innerHTML = `<div class="bi-img-stage" style="position:relative;width:100%;height:100%;overflow:hidden;border-radius:${rad}px;"><div style="position:relative;width:100%;height:100%;${txCss}"><img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="position:absolute;left:${imgL}%;top:${imgT}%;width:${imgW}%;height:${imgH}%;object-fit:fill;display:block;user-select:none;-webkit-user-drag:none;" /></div></div>`;
+    } else {
+      const effFit = rotate % 180 !== 0 ? "contain" : "fill";
+      container.innerHTML = `<div class="bi-img-stage" style="position:relative;width:100%;height:100%;overflow:hidden;border-radius:${rad}px;"><img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="width:100%;height:100%;object-fit:${effFit};display:block;user-select:none;-webkit-user-drag:none;${txCss}" /></div>`;
+    }
+    return;
+  }
+
+  const clipCss = hasCrop ? `clip-path:inset(${cT}% ${cR}% ${cB}% ${cL}% round ${rad}px);` : "";
+  const txParts = [];
+  if (offX || offY) txParts.push(`translate(${offX}%, ${offY}%)`);
+  if (rotate) txParts.push(`rotate(${rotate}deg)`);
+  if (scale !== 1 || flipX !== 1 || flipY !== 1) txParts.push(`scale(${+(scale * flipX).toFixed(3)}, ${+(scale * flipY).toFixed(3)})`);
+  const txCss = txParts.length ? `transform:${txParts.join(" ")};transform-origin:center center;` : "";
+  container.innerHTML = `<div class="bi-img-stage" style="position:relative;width:100%;height:100%;overflow:hidden;border-radius:${rad}px;${clipCss}"><img src="${url.replace(/"/g, "&quot;")}" alt="" draggable="false" style="width:100%;height:100%;object-fit:${fit};display:block;user-select:none;-webkit-user-drag:none;${txCss}" /></div>`;
+}
+
+/** 三端统一可视化图片编辑弹窗：支持交互式裁剪、放大/缩小（按钮/滑块/滚轮）、旋转（±90°/任意角度）、水平/垂直翻转、平移与一键重置 */
+export function openImageTransformModal({ openModal, closeModal, url = "", style = {}, title = "图片裁剪 · 缩放 · 旋转", onApply }) {
+  if (!openModal) return;
+  const cleanUrl = String(url || "").trim();
+  if (!cleanUrl) {
+    if (typeof window !== "undefined" && window.alert) {
+      // 尽量通过轻量提示，若有外部 toast 由调用方或弹窗提示
+    }
+  }
+  const state = {
+    scale: Math.max(0.2, Math.min(4, Number(style?.scale ?? 1) || 1)),
+    rotate: Number(style?.rotate || 0),
+    flipX: Boolean(style?.flipX),
+    flipY: Boolean(style?.flipY),
+    offsetX: Number(style?.offsetX || 0),
+    offsetY: Number(style?.offsetY || 0),
+    cropTop: Math.max(0, Math.min(45, Number(style?.cropTop || 0))),
+    cropRight: Math.max(0, Math.min(45, Number(style?.cropRight || 0))),
+    cropBottom: Math.max(0, Math.min(45, Number(style?.cropBottom || 0))),
+    cropLeft: Math.max(0, Math.min(45, Number(style?.cropLeft || 0))),
+    borderRadius: Math.max(0, Math.min(120, Number(style?.borderRadius ?? 4))),
+    fit: style?.fit || "contain",
+  };
+
+  const bodyHtml = `
+    <div style="display:flex;flex-direction:column;gap:8px;min-width:460px;">
+      <div id="imgTxStage" style="position:relative;width:100%;height:240px;border:1px solid var(--border-subtle);border-radius:6px;overflow:hidden;background:repeating-conic-gradient(rgba(148,163,184,0.16) 0% 25%, transparent 0% 50%) 50% / 16px 16px;cursor:grab;user-select:none;">
+        ${cleanUrl
+          ? `<div id="imgTxClip" style="position:absolute;inset:0;overflow:hidden;"><img id="imgTxPreview" src="${cleanUrl.replace(/"/g, "&quot;")}" draggable="false" style="width:100%;height:100%;object-fit:${state.fit};display:block;pointer-events:none;" /></div>`
+          : `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--text-tertiary);font-size:12px;">请先配置图片 URL 或从本地加载图片</div>`}
+        <div id="imgTxSizeBadge" class="mono" style="position:absolute;top:6px;right:8px;z-index:5;padding:1px 6px;border-radius:4px;font-size:11px;background:rgba(15,23,42,0.72);color:#E2E8F0;pointer-events:none;">—</div>
+        <div id="imgTxCropBox" style="position:absolute;border:1.5px dashed #38BDF8;box-shadow:0 0 0 9999px rgba(15,23,42,0.42);pointer-events:none;box-sizing:border-box;">
+          <div data-crop-edge="top" style="position:absolute;left:0;right:0;top:-5px;height:10px;cursor:ns-resize;pointer-events:auto;"></div>
+          <div data-crop-edge="bottom" style="position:absolute;left:0;right:0;bottom:-5px;height:10px;cursor:ns-resize;pointer-events:auto;"></div>
+          <div data-crop-edge="left" style="position:absolute;top:0;bottom:0;left:-5px;width:10px;cursor:ew-resize;pointer-events:auto;"></div>
+          <div data-crop-edge="right" style="position:absolute;top:0;bottom:0;right:-5px;width:10px;cursor:ew-resize;pointer-events:auto;"></div>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-xs" id="btnImgTxZoomOut" title="缩小 10%">− 缩小</button>
+        <input type="range" id="imgTxScaleRng" min="20" max="300" step="5" value="${Math.round(state.scale * 100)}" style="flex:1;min-width:90px;" />
+        <button type="button" class="btn btn-xs" id="btnImgTxZoomIn" title="放大 10%">+ 放大</button>
+        <span class="mono" id="imgTxScaleLbl" style="font-size:11.5px;min-width:42px;text-align:right;">${Math.round(state.scale * 100)}%</span>
+        <button type="button" class="btn btn-xs" id="btnImgTxZoom100" title="还原 100%">100%</button>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-xs" id="btnImgTxRotL">↶ -90°</button>
+        <button type="button" class="btn btn-xs" id="btnImgTxRotR">↷ +90°</button>
+        <input type="number" class="ctrl-input mono" id="imgTxRotInp" min="-360" max="360" step="5" value="${state.rotate}" style="width:68px;height:24px;font-size:11.5px;" title="旋转角度(°)" />
+        <span style="font-size:11px;color:var(--text-tertiary);">°</span>
+        <button type="button" class="btn btn-xs ${state.flipX ? "btn-active" : ""}" id="btnImgTxFlipX">⇄ 水平翻转</button>
+        <button type="button" class="btn btn-xs ${state.flipY ? "btn-active" : ""}" id="btnImgTxFlipY">⇅ 垂直翻转</button>
+        <button type="button" class="btn btn-xs" id="btnImgTxReset" style="margin-left:auto;">↺ 全部重置</button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;align-items:center;">
+        <label style="font-size:11px;display:flex;flex-direction:column;gap:2px;">上裁剪%<input type="number" class="ctrl-input mono" id="imgTxCropT" min="0" max="45" value="${state.cropTop}" style="height:24px;font-size:11.5px;" /></label>
+        <label style="font-size:11px;display:flex;flex-direction:column;gap:2px;">下裁剪%<input type="number" class="ctrl-input mono" id="imgTxCropB" min="0" max="45" value="${state.cropBottom}" style="height:24px;font-size:11.5px;" /></label>
+        <label style="font-size:11px;display:flex;flex-direction:column;gap:2px;">左裁剪%<input type="number" class="ctrl-input mono" id="imgTxCropL" min="0" max="45" value="${state.cropLeft}" style="height:24px;font-size:11.5px;" /></label>
+        <label style="font-size:11px;display:flex;flex-direction:column;gap:2px;">右裁剪%<input type="number" class="ctrl-input mono" id="imgTxCropR" min="0" max="45" value="${state.cropRight}" style="height:24px;font-size:11.5px;" /></label>
+        <label style="font-size:11px;display:flex;flex-direction:column;gap:2px;">圆角px<input type="number" class="ctrl-input mono" id="imgTxRad" min="0" max="120" value="${state.borderRadius}" style="height:24px;font-size:11.5px;" /></label>
+      </div>
+    </div>
+  `;
+
+  openModal(
+    title,
+    bodyHtml,
+    `<button type="button" class="btn" id="btnImgTxCancel">取消</button><button type="button" class="btn btn-primary" id="btnImgTxApply">✓ 应用</button>`
+  );
+
+  const stage = document.getElementById("imgTxStage");
+  const clipEl = document.getElementById("imgTxClip");
+  const imgEl = document.getElementById("imgTxPreview");
+  const cropBox = document.getElementById("imgTxCropBox");
+  const scaleRng = document.getElementById("imgTxScaleRng");
+  const scaleLbl = document.getElementById("imgTxScaleLbl");
+  const rotInp = document.getElementById("imgTxRotInp");
+  const flipXBtn = document.getElementById("btnImgTxFlipX");
+  const flipYBtn = document.getElementById("btnImgTxFlipY");
+  const cTInp = document.getElementById("imgTxCropT");
+  const cBInp = document.getElementById("imgTxCropB");
+  const cLInp = document.getElementById("imgTxCropL");
+  const cRInp = document.getElementById("imgTxCropR");
+  const radInp = document.getElementById("imgTxRad");
+  const sizeBadge = document.getElementById("imgTxSizeBadge");
+  let natW = Number(style?.naturalWidth || 0);
+  let natH = Number(style?.naturalHeight || 0);
+
+  const syncView = () => {
+    const pct = Math.round(state.scale * 100);
+    if (scaleRng) scaleRng.value = String(Math.min(300, Math.max(20, pct)));
+    if (scaleLbl) scaleLbl.textContent = `${pct}%`;
+    if (rotInp) rotInp.value = String(state.rotate);
+    flipXBtn?.classList.toggle("btn-active", state.flipX);
+    flipYBtn?.classList.toggle("btn-active", state.flipY);
+    if (cTInp) cTInp.value = String(Math.round(state.cropTop));
+    if (cBInp) cBInp.value = String(Math.round(state.cropBottom));
+    if (cLInp) cLInp.value = String(Math.round(state.cropLeft));
+    if (cRInp) cRInp.value = String(Math.round(state.cropRight));
+    if (radInp) radInp.value = String(Math.round(state.borderRadius));
+    if (sizeBadge && natW > 0 && natH > 0) {
+      const eff = computeEffectiveImageBox(natW, natH, state, { minW: 40, minH: 32, maxW: 960, maxH: 640 });
+      sizeBadge.textContent = `${eff.w} × ${eff.h} px`;
+    }
+    if (cropBox) {
+      cropBox.style.top = `${state.cropTop}%`;
+      cropBox.style.right = `${state.cropRight}%`;
+      cropBox.style.bottom = `${state.cropBottom}%`;
+      cropBox.style.left = `${state.cropLeft}%`;
+      cropBox.style.borderRadius = `${state.borderRadius}px`;
+    }
+    if (clipEl) {
+      clipEl.style.borderRadius = `${state.borderRadius}px`;
+      const hasCrop = state.cropTop > 0 || state.cropRight > 0 || state.cropBottom > 0 || state.cropLeft > 0;
+      clipEl.style.clipPath = hasCrop ? `inset(${state.cropTop}% ${state.cropRight}% ${state.cropBottom}% ${state.cropLeft}% round ${state.borderRadius}px)` : "";
+    }
+    if (imgEl) {
+      const fx = state.flipX ? -1 : 1;
+      const fy = state.flipY ? -1 : 1;
+      imgEl.style.transform = `translate(${state.offsetX}%, ${state.offsetY}%) rotate(${state.rotate}deg) scale(${+(state.scale * fx).toFixed(3)}, ${+(state.scale * fy).toFixed(3)})`;
+      imgEl.style.transformOrigin = "center center";
+    }
+  };
+  syncView();
+  if (imgEl) {
+    const captureNat = () => {
+      if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+        natW = imgEl.naturalWidth;
+        natH = imgEl.naturalHeight;
+        syncView();
+      }
+    };
+    if (imgEl.complete) captureNat();
+    else imgEl.addEventListener("load", captureNat, { once: true });
+  }
+
+  // 滚轮缩放
+  stage?.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const delta = ev.deltaY < 0 ? 0.1 : -0.1;
+    state.scale = Math.max(0.2, Math.min(4, Math.round((state.scale + delta) * 100) / 100));
+    syncView();
+  }, { passive: false });
+
+  // 拖拽裁剪边或平移画面
+  stage?.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
+    const edge = ev.target?.dataset?.cropEdge || "";
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    ev.preventDefault();
+    const sx = ev.clientX;
+    const sy = ev.clientY;
+    const orig = { ...state };
+    const onMove = (mv) => {
+      const dxPct = ((mv.clientX - sx) / rect.width) * 100;
+      const dyPct = ((mv.clientY - sy) / rect.height) * 100;
+      if (edge === "top") state.cropTop = Math.max(0, Math.min(45, Math.round(orig.cropTop + dyPct)));
+      else if (edge === "bottom") state.cropBottom = Math.max(0, Math.min(45, Math.round(orig.cropBottom - dyPct)));
+      else if (edge === "left") state.cropLeft = Math.max(0, Math.min(45, Math.round(orig.cropLeft + dxPct)));
+      else if (edge === "right") state.cropRight = Math.max(0, Math.min(45, Math.round(orig.cropRight - dxPct)));
+      else {
+        state.offsetX = Math.max(-50, Math.min(50, Math.round(orig.offsetX + dxPct)));
+        state.offsetY = Math.max(-50, Math.min(50, Math.round(orig.offsetY + dyPct)));
+      }
+      syncView();
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
+  document.getElementById("btnImgTxZoomOut")?.addEventListener("click", () => {
+    state.scale = Math.max(0.2, Math.round((state.scale - 0.1) * 100) / 100);
+    syncView();
+  });
+  document.getElementById("btnImgTxZoomIn")?.addEventListener("click", () => {
+    state.scale = Math.min(4, Math.round((state.scale + 0.1) * 100) / 100);
+    syncView();
+  });
+  document.getElementById("btnImgTxZoom100")?.addEventListener("click", () => {
+    state.scale = 1;
+    state.offsetX = 0;
+    state.offsetY = 0;
+    syncView();
+  });
+  scaleRng?.addEventListener("input", () => {
+    state.scale = Math.max(0.2, Math.min(4, Number(scaleRng.value || 100) / 100));
+    syncView();
+  });
+  document.getElementById("btnImgTxRotL")?.addEventListener("click", () => {
+    state.rotate = ((state.rotate - 90) % 360);
+    syncView();
+  });
+  document.getElementById("btnImgTxRotR")?.addEventListener("click", () => {
+    state.rotate = ((state.rotate + 90) % 360);
+    syncView();
+  });
+  rotInp?.addEventListener("input", () => {
+    state.rotate = Number(rotInp.value || 0) % 360;
+    syncView();
+  });
+  flipXBtn?.addEventListener("click", () => { state.flipX = !state.flipX; syncView(); });
+  flipYBtn?.addEventListener("click", () => { state.flipY = !state.flipY; syncView(); });
+  [
+    [cTInp, "cropTop", 45],
+    [cBInp, "cropBottom", 45],
+    [cLInp, "cropLeft", 45],
+    [cRInp, "cropRight", 45],
+    [radInp, "borderRadius", 120],
+  ].forEach(([el, k, mx]) => {
+    el?.addEventListener("input", () => {
+      state[k] = Math.max(0, Math.min(mx, Number(el.value || 0)));
+      syncView();
+    });
+  });
+  document.getElementById("btnImgTxReset")?.addEventListener("click", () => {
+    Object.assign(state, { scale: 1, rotate: 0, flipX: false, flipY: false, offsetX: 0, offsetY: 0, cropTop: 0, cropRight: 0, cropBottom: 0, cropLeft: 0, borderRadius: 4 });
+    syncView();
+  });
+  document.getElementById("btnImgTxCancel")?.addEventListener("click", () => closeModal?.());
+  document.getElementById("btnImgTxApply")?.addEventListener("click", () => {
+    closeModal?.();
+    onApply?.({
+      ...state,
+      ...(natW > 0 && natH > 0 ? { naturalWidth: natW, naturalHeight: natH } : {}),
+      autoSized: true,
+    });
+  });
 }
 
 function renderIframeWidget(container, widget) {

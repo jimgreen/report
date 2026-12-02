@@ -4117,7 +4117,7 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
     cache_dir = Path(__file__).resolve().parent.parent.parent / "data" / "manual_cache"
     cache_file = cache_dir / f"manual_{format}_{fp_hash}.cache"
     media_t = "text/html; charset=utf-8" if format == "html" else "application/pdf"
-    dl_fname = quote("Report_使用说明书_v20.1_A4.html" if format == "html" else "Report_使用说明书_v20.1_A4.pdf")
+    dl_fname = quote("Report_使用说明书_v20.2_A4.html" if format == "html" else "Report_使用说明书_v20.2_A4.pdf")
     if cache_file.exists() and cache_file.stat().st_size > 1000:
         return Response(
             content=cache_file.read_bytes(),
@@ -4190,12 +4190,12 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "cat.ops": "九、运维调度、边缘断网同步与企业级安全治理",
         "cat.ai": "十、AI 智能赋能工作台与手把手实战案例",
         "cat.dev": "十一、集成开发与故障排查",
-        "cat.industry": "十二、13 大行业示范库（60 语义数据集 · 104 套大屏与全套报表文档）",
+        "cat.industry": "十二、14 大应用场景示范库（62 语义数据集 · 159 套大屏与全套报表文档）",
         "cat.summary": "十三、项目总结与展望",
     }
     gen_ts = now_iso().replace("T", " ")[:16]
     total_ch = sum(len(g.get("items") or []) for g in groups)
-    img_cnt = len(list(assets_dir.glob("*.jpg"))) if assets_dir.exists() else 143
+    img_cnt = len(list(assets_dir.glob("*.jpg"))) if assets_dir.exists() else 150
     toc_lines: list[str] = []
     for grp in groups:
         g_title = group_cn.get(grp.get("titleKey", ""), grp.get("id", ""))
@@ -4207,13 +4207,13 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         {
             "type": "cover_page",
             "title": "Report 报表 · BI大屏 · 动态文档 · AI 赋能平台 使用说明书",
-            "subtitle": f"版本 v20.1（标准 A4 打印版） | 共 {len(groups)} 章 {total_ch} 节 · {img_cnt} 张真机实景图",
+            "subtitle": f"版本 v20.2（标准 A4 打印版） | 共 {len(groups)} 章 {total_ch} 节 · {img_cnt} 张真机实景图",
             "highlights": [
-                "时序数据库高频采集（TDengine / InfluxDB / ClickHouse）：独立 tsdb_cache.db 隔离存储、降采样构造、行协议写入与多指标宽表透视物化",
-                "自然语言取数（NL2SQL）与一键辅助建模草稿：纯离线精准同义词匹配 + 60s Schema 缓存，一句话生成数据集/报表/大屏/文档四件套",
-                "边缘站区断网缓存（Outbox）与总部双向同步：循环分批排空、GZip 弱网压缩、业务回写自动桥接、冲突裁决与 HQ→Edge 模板下发",
-                "76 种大屏可视化与交互组件：14 种 2D/3D GIS（Deck.gl + AntV L7）+ ts_curve 拖拽回写 + 27 种 Qt 交互控件与 Signal-Slot 联动",
-                "14 大行业示范库与企业级安全底座：104 套内置大屏、A4 零越界矢量 PDF/DOCX/OFD 导出、V2 令牌、ACL/RLS 与联邦 SQL",
+                "大屏设计器体验重构（v20.2）：纯净容器外置微角标、全站纯中文命名、组合/容器直拖落点与弹性伸缩、5 种科技装饰精准拖拽、右栏上下分栏可调图层列表",
+                "ts_curve 选中态防误拖与多曲线一次原子批量回写：仅选中曲线可拖拽/局部调整，支持多曲线独立未存角标、右上角汇总胶囊与单事务原子落库清零",
+                "14 大应用场景 × 159 套差异化高交互大屏（全 77+5 组件 >= 4 次覆盖）：6 套示范库、62 语义数据集，全面涵盖多级树联表、按钮弹窗、列表联图与单元格控设备",
+                "时序数据库高频采集（TDengine / InfluxDB / ClickHouse）、自然语言取数（NL2SQL）一键建模与边缘站区 Outbox 断网双向同步",
+                "企业级全离线安全底座：A4 零越界矢量 PDF/DOCX/OFD 导出、四端自适应、V2 令牌、ACL/RLS 与联邦 SQL",
             ],
             "meta": [
                 "适用读者：业务分析人员 · 报表/大屏/文档制作人员 · 系统管理员 · 集成开发工程师",
@@ -4247,13 +4247,13 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
             "marginLeftMm": 20,
             "marginRightMm": 16,
             "differentFirstPage": True,
-            "headerText": "Report 平台使用说明书 (v20.1 · A4 打印版)",
+            "headerText": "Report 平台使用说明书 (v20.2 · A4 打印版)",
             "footerText": "第 &P 页 / 共 &N 页",
             "watermarkText": "",
         },
         "blocks": pdf_blocks,
     }
-    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v20.1 · A4 打印版)")
+    pdf_bytes = export_document_to_pdf(doc_rendered, title="Report 平台使用说明书 (v20.2 · A4 打印版)")
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
         for old_f in cache_dir.glob("manual_pdf_*.cache"):
