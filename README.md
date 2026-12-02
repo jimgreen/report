@@ -1,62 +1,57 @@
-# Report V3.1
+# Report v19.1
 
-基于 **Python + FastAPI + SQLite3** 的轻量化企业级报表、大屏与文档报告设计平台，核心能力——**零 Java、零 MySQL、零 Node 构建、零外部 CDN**，单命令开箱即用。
+基于 **Python + FastAPI + SQLite3** 的轻量化企业级报表、大屏与文档报告设计平台，坚持**零 Java、零 MySQL、零 Node 构建、零外部 CDN**，单命令开箱即用。
 
 ## 核心能力全景
 
-- **零门槛 5 秒智能出表**：选中任意数据集（或上传本地 `.csv`/`.xlsx`），纯离线一键智能生成分组汇总报表（含内嵌图表）或高密度 大屏；内置可视化 SQL 生成器（Query Builder）、动态时间变量（`:_today` / `:_month_start` / `:_year`）、安全派生计算列与可选 AI SQL 辅助（支持本地 Ollama / OpenAI 兼容 API）。
-- **专业类 Excel 报表设计器**：
-  - 完整类 Excel 右键菜单（剪切/复制/粘贴/选择性粘贴/格式刷、插删行列、合并拆分、边框清除、冻结窗格、快速求和、插条码/二维码/迷你图）；
-  - 拖拽填充柄（AutoFill）、`Shift` 连续扩选、`Ctrl+F` 查找替换、40 步撤销/重做（`Ctrl+Z`/`Ctrl+Y`）、版本历史快照与一键回滚；
-  - 二级嵌套分组、组内小计（防总计重复累加）、报表点击钻取、数据字典翻译、条件预警、单元格**数据条（Data Bar）与趋势图标集（Icon Set）**、同页内嵌图表浮层；
-  - 票据套打增强：人民币金额大写 `=RMBUPPER()`、每页固定行数自动补空行、动态页眉页脚、防伪平铺水印、套打底图与离线高清矢量 `Code128` 条码 / `QR` 二维码；
-  - **Web 在线数据填报**：指定列支持在线编辑并直接校验写回 SQLite 业务表。
-- **17 种离线控件的 大屏设计器**：
-  - 标题栏、KPI 数字翻牌器、折线图（悬停 Crosshair/Tooltip）、柱状图、环形/饼图、仪表盘、雷达图、滚屏表格、转化漏斗、气泡散点、波浪水球、权重词云、进度排行、离线中国大区飞线地图、实时时钟、跑马灯、画布联动筛选器；
-  - 8 方向缩放、智能磁吸辅助线、`Shift` 多选批量对齐分布、科技感四角边框预设、一键布局骨架、多页自动轮播、多组件点击联动、定时刷新、单图导出高清 PNG / 查看底层明细与全屏沉浸演示。
-- **类 Word 文档设计器与 Word/WPS 标准母版无损注入**：
-  - **自由排版模式**：仿 A4 纸张所见即所得编排 10 种文档块（H1/H2/H3 标题、正文、摘要高亮框、KPI 指标条、动态表格、内嵌折线/柱状/环形图表、条码/二维码、分割线、分页符、签字栏），支持 `#{ds.sum(field)}` / `=RMBUPPER(...)` 动态表达式；
-  - **Word/WPS 原模板注入模式**：直接上传 Word 或 WPS 画好的标准 `.docx` / `.wps` 母版（**完整保留固定样式、正式封面、自动目录 TOC、页眉页脚与原图片**），自动扫描文档占位符并通过可视化下拉绑定填充实时业务数据、动态表格与高清图表，并写入自动更新目录页码域；
-  - **零依赖原生多格式输出与定时归档**：纯 Python 原生导出 **DOCX / WPS / DOC / 矢量中文 PDF / HTML**，接入调度中心实现按计划定时输出归档与 Webhook 推送。
-- **多库连接、调度运维与轻量化安全**：
-  - 元数据 100% SQLite3（WAL + 索引 + LRU/TTL 缓存 + GZip 压缩），数据源插件化按需支持 MySQL / PostgreSQL / DuckDB / SQL Server / REST API / JSON / CSV；
-  - 内置轻量 `asyncio` 定时任务调度（定时报表快照归档、定时文档 DOCX/WPS/DOC/PDF 输出、指标阈值告警与钉钉/企微/飞书 Webhook 推送）；
-  - 可选本地 RBAC 账户与 `REPORT_MODE=prod` 生产只读模式、带访问密码与防伪水印的只读分享链接（`/?share=<token>`）、系统内存/慢查询诊断与一键数据库备份。
-- **多主题与三语支持**：`冷灰工程` / `精密暗黑` / `深海工业蓝` 主题，以及简体中文 (`zh-CN`) / English (`en-US`) / Русский (`ru-RU`) 实时切换。
+- **零门槛 5 秒智能出表与多源数据中心**：
+  - 支持 **26 类数据源**（主流关系库、DuckDB、TDengine / InfluxDB 时序库、WebSocket / MQTT、REST API、JSON / Excel / CSV 本地建表），内置联邦跨库 JOIN、可视化 Query Builder、动态时间变量（`:_today` / `:_month_start` / `:_year`）、派生计算列与物化缓存；
+  - 内置 4 套独立业务示范库（含 `全行业时空与GIS示范库 (SQLite)` 共 16 张空间/多粒度时序表），合计 **58 个语义数据集**，开箱即用。
+- **专业类 Excel 表格报表设计器**：
+  - 完整右键菜单（悬浮工具栏已集成进右键菜单，视图零遮挡）、拖拽填充柄、`Shift` 连续扩选、`Ctrl+F` 查找替换、40 步撤销/重做、历史版本快照对比与一键回滚；
+  - 二级嵌套分组、组内小计、交叉透视、点击钻取、数据字典翻译、数据条与趋势图标集、**安全沙箱 Python 语句公式（`=PY(...)` / `=PY:`）**、票据套打（`=RMBUPPER()`、离线矢量 `Code128` / `QR` 二维码）与主子表在线填报事务写回/撤销。
+- **76 种组件的大屏可视化与交互式调控设计器**：
+  - **14 种 2D/3D 空间地理 GIS 组件**：以 **MapLibre GL JS** 为底图内核，融合开源免费免 Key 的 **OpenStreetMap（OpenFreeMap 暗色/浅色矢量 + OSM 标准街道）**、随包内置离线中国 35 省/全球 177 国矢量双层兜底与 **Protomaps（`.pmtiles` 在线/离线 HTTP 206 Range）**，同时内置 **Deck.gl（8 种：2D 散点 / 3D 立体柱 / 3D 六边形蜂窝 / 热力 / 3D 飞线 / 轨迹管网线 / 2D-3D 白模面 / 3D 栅格）** 与 **AntV L7（6 种：呼吸气泡 / 3D 柱 / 3D 峰峦热力 / 3D 弧线 / 流光轨迹 / 3D 体块）**，直接映射数据库点/线/面（含 GeoJSON / WKT）；
+  - **专业时间序列曲线组件（`ts_curve`）**：支持当时/当日/当月/当年切换与 `◀`/`▶`/`◎` 左右平移，逐条定制双轴/颜色/粗细/线型/点型/阴影/堆叠累积与折线-平滑-阶梯-柱状-柱线混合，点击图例显隐（隐藏态灰显带删除线），许可下支持**鼠标连续拖拽调值与右键原路径安全回写数据库**（带 Diff 确认窗与一键回滚）；
+  - **20 种 Qt 交互控件 + 7 种 Qt 布局容器 + Signal-Slot 信号槽联动**：可视化连线视图、全选择题化联动编排、受控指令执行、实时终端日志与「交互试跑」（文档与表单设计器自动隔离交互控件与 Qt 容器）；
+  - **12 种离线 Apache ECharts 高阶控件 + 22 种通用基础组件**；
+  - **高效画布操控**：放大态画布空白处**按住鼠标右键拖动可平滑平移视口直至边缘**（短击右键照常弹出菜单）、缩略图精准控制视口、紧凑 5 列小图标组件库与全部 9 分组统一 SVG 图标独立折叠记忆、全局弹窗可拖拽缩放与最大化。
+- **类 Word 文档设计器与 Word/WPS 母版无损注入**：
+  - 自由排版 + 原生 `.docx` / `.wps` 母版无损注入（保留封面、目录 TOC、页眉页脚），内嵌 AI 分析插件与动态语义胶囊；
+  - 纯 Python 原生导出 **DOCX / WPS / DOC / 矢量中文 PDF / 国家标准 OFD（GB/T 33190-2016）/ HTML**。
+- **14 大行业应用案例 × 103 套内置大屏模板**：
+  - 覆盖通用经营、6 大能源专业领域（电力系统、新能源微电网、城市能源互联网、零碳园区、南极考察站集群、南极某考察站）及 7 大综合行业（智慧交通、通信算网、体育联赛、文化娱乐、智慧医院、建筑 BIM、智慧教育），每个应用案例均内置 **Deck.gl 3D 空间舱 + AntV L7 剖析舱 + 时间序列拖拽调度屏 + Qt 交互调控台** 4 套差异化 v19 大屏与三端基础模板。
+- **企业级治理、AI Copilot 与标准 MCP Server**：
+  - 双引擎元数据存储（默认 SQLite3 WAL，可通过 `REPORT_META_DB_URL` 切至 PostgreSQL / MySQL 集群 + 分布式调度锁）、Protomaps `.pmtiles` 离线地图包管理、RBAC/ACL/RLS、SSRF 防护、OIDC/企微/钉钉/飞书 SSO、全局浮动 AI Copilot 与 HTTP/STDIO 双模 MCP Server（详见 `docs/integrations/`）；
+  - 三套工程主题 + 简体中文（`zh-CN`）/ English（`en-US`）/ Русский（`ru-RU`）实时切换；内置 13 章 57 节 106+ 图全离线使用说明书（`/help`，支持一键下载离线单文件 HTML 与矢量 PDF）。
 
 ## 快速启动与部署
 
 > 运行环境要求：**Python 3.11**（推荐使用项目独立 `.venv` 虚拟环境，避免影响系统其他 Python 服务）。
 
 ```bash
-# 使用 Python 3.11 创建并启用项目虚拟环境（Windows PowerShell 示例）
+# 1. 使用 Python 3.11 创建并启用项目虚拟环境（Windows PowerShell 示例）
 D:\Python\Python311\python.exe -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe run.py
 
-# 容器部署（内置 python:3.11-slim）
+# 2. 容器部署（内置 python:3.11-slim）
 docker compose up -d --build
 
-# 打包单文件便携版（需安装 pyinstaller）
+# 3. 打包单文件便携版（需安装 pyinstaller）
 .\.venv\Scripts\python.exe scripts/build_portable.py
 
-# 运行全量自动化测试
-.\.venv\Scripts\python.exe -m pytest -v
+# 4. 运行全量自动化测试（123+ 项）
+.\.venv\Scripts\python.exe -m pytest -q
 
-# 按需安装外部数据库/时序/实时驱动
-.\.venv\Scripts\python.exe -m pip install -e ".[pg,mysql,timeseries,nosql]"
+# 5. 校验前端 ES Module 导入闭环并生成生产 GZip 清单
+.\.venv\Scripts\python.exe scripts/build_frontend.py
 
-# 启动标准 MCP Server（供 Claude Code / Antigravity / Cursor 直连）
+# 6. 启动标准 MCP Server（供 Claude Code / Antigravity / Cursor 直连）
 .\.venv\Scripts\python.exe scripts/run_mcp.py
 
-# 校验前端 ES Module 导入闭环并生成生产 GZip 清单
-.\.venv\Scripts\python.exe scripts/build_frontend.py
+# 7. 按需安装外部数据库/时序/实时驱动
+.\.venv\Scripts\python.exe -m pip install -e ".[pg,mysql,timeseries,nosql]"
 ```
 
-## v16.0 企业级增强特性
-- **双引擎元数据存储与分布式调度锁**：默认 SQLite3 WAL 零配置，通过 `REPORT_META_DB_URL` 可选切至 PostgreSQL/MySQL 集群；内置 `scheduler_leases` 分布式租约锁防多副本任务抢跑。
-- **国家标准 OFD 版式导出 & ECharts 所见即所得**：纯 Python 输出符合 GB/T 33190-2016 的 `.ofd`（含电子签章占位），在线导出 DOCX/PDF/OFD 自动附带前端 ECharts 高清渲染图。
-- **安全与统一认证**：API / Webhook SSRF 内网拦截与白名单管理、OIDC / OAuth2 / 企业微信 / 钉钉 / 飞书 SSO 适配器、填报附件上传与省市区三级级联。
-- **26 类数据源 + 标准 MCP Server + 多语言集成套件**：新增 TDengine / InfluxDB / WebSocket / MQTT 接入；内置 HTTP/STDIO 双模 MCP Server；详见 `docs/integrations/`（Java Spring Boot / Node Express / Go Gin / MCP 客户端配置）。
-
-默认访问：`http://127.0.0.1:18085`（默认演示账号：`admin / admin123`、`viewer / viewer123`）。
+默认访问：`http://127.0.0.1:18085`（使用说明书：`http://127.0.0.1:18085/help`，默认演示账号：`admin / admin123`、`viewer / viewer123`）。

@@ -126,3 +126,34 @@ def test_v19_all_14_scenes_56_screens_data_render_and_writeback():
             assert wb.status_code == 200, wb.text
             rb = client.post("/api/actions/writeback-rollback", json={"batch_id": wb.json()["batch_id"]})
             assert rb.status_code == 200, rb.text
+
+
+def test_v19_manual_updated_html_and_pdf():
+    """校验 v19.1 更新后的使用说明书（在线 /help、JSON 真源、6 张新实景 JPEG、离线单文件 HTML 与矢量 PDF）。"""
+    with TestClient(app) as client:
+        mj = client.get("/static/manual_data.json")
+        assert mj.status_code == 200
+        groups = mj.json()
+        all_ids = {it["id"] for g in groups for it in g.get("items", [])}
+        assert {"screen-gis-2d3d", "screen-ts-curve", "screen-qt-signal-slot", "v19-spatiotemporal-screens"} <= all_ids
+
+        for img_name in (
+            "v19_palette_collapse.jpg",
+            "v19_gis_panorama.jpg",
+            "v19_ts_curve_diff.jpg",
+            "v19_traffic_l7.jpg",
+            "v19_powergrid_qt.jpg",
+            "v19_ops_pmtiles.jpg",
+        ):
+            r = client.get(f"/static/manual_assets/{img_name}")
+            assert r.status_code == 200 and r.content.startswith(b"\xff\xd8"), f"bad manual image: {img_name}"
+
+        dl_html = client.get("/api/help/download?format=html")
+        assert dl_html.status_code == 200
+        htxt = dl_html.text
+        assert "/static/manual_assets/" not in htxt
+        for kw in ("Deck.gl", "AntV L7", "ts_curve", "Protomaps", "bi_v19_pg_qt_agc", "st_geo_antarctic"):
+            assert kw in htxt, f"offline manual HTML missing {kw}"
+
+        dl_pdf = client.get("/api/help/download?format=pdf")
+        assert dl_pdf.status_code == 200 and dl_pdf.content.startswith(b"%PDF-") and len(dl_pdf.content) > 80_000
