@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import re
+import textwrap
 from collections import OrderedDict
 from typing import Any
 
@@ -88,9 +90,103 @@ def format_display_value(value: Any, fmt: str | None, hide_zero: bool = False) -
     return str(value)
 
 
+_PY_FORMULA_HEAD_RE = re.compile(r"^=\s*(?:PY|PYTHON)\s*(?:\(|:)", re.IGNORECASE)
+_PY_CALL_REF_RE = re.compile(
+    r"""(\b(?:cell|raw|rng|nums)\s*\(\s*['"])([^'"!]+)(['"]\s*\))"""
+)
+
+
+def _is_py_formula(formula: str) -> bool:
+    """判断公式是否为 =PY(...) / =PY: / =PYTHON(...) / =PYTHON: 沙箱公式。"""
+    return isinstance(formula, str) and bool(_PY_FORMULA_HEAD_RE.match(formula.strip()))
+
+
+def _rewrite_py_formula_rows(formula: str, row_map: dict[int, tuple[int, int]]) -> str:
+    """针对 =PY() / =PY: 的安全行号改写：
+    1) 仅重写 cell()/raw()/rng()/nums() 字符串参数中的非跨表坐标；
+    2) 结合 AST 识别未赋值的大写单元格标识符（排除小写局部变量如 x1/c2），按 row_map 精确改写。
+    """
+    body_all = formula[1:].strip()
+    m_call = re.match(r"^(?:PY|PYTHON)\s*\((.*)\)\s*$", body_all, re.IGNORECASE | re.DOTALL)
+    m_colon = None if m_call else re.match(r"^(?:PY|PYTHON)\s*:\s*(.+)$", body_all, re.IGNORECASE | re.DOTALL)
+    if m_call:
+        prefix, inner, suffix = formula[: formula.find("(") + 1], m_call.group(1), ")"
+    elif m_colon:
+        colon_idx = formula.find(":")
+        prefix, inner, suffix = formula[: colon_idx + 1], formula[colon_idx + 1 :], ""
+    else:
+        return formula
+
+    def _map_range_str(ref_s: str) -> str:
+        s = ref_s.strip()
+        m_r = re.fullmatch(r"\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)", s)
+        if m_r:
+            c1, r1_s, c2, r2_s = m_r.groups()
+            r1, r2 = int(r1_s) - 1, int(r2_s) - 1
+            nr1 = row_map[r1][0] if r1 in row_map else r1
+            nr2 = row_map[r2][1] if r2 in row_map else r2
+            return f"{c1}{nr1 + 1}:{c2}{nr2 + 1}"
+        m_c = re.fullmatch(r"\$?([A-Z]{1,3})\$?(\d+)", s)
+        if m_c:
+            col_l, r_s = m_c.groups()
+            orig_r = int(r_s) - 1
+            if orig_r in row_map and row_map[orig_r][0] == row_map[orig_r][1]:
+                return f"{col_l}{row_map[orig_r][0] + 1}"
+        return ref_s
+
+    # 1. 重写 cell("B2") / raw("B2") / rng("B2:B10") / nums("B2:B10") 参数
+    out_inner = _PY_CALL_REF_RE.sub(
+        lambda m: f"{m.group(1)}{_map_range_str(m.group(2))}{m.group(3)}",
+        inner,
+    )
+
+    # 2. 通过 AST 识别未作为局部变量赋值的纯大写裸坐标（如 B2、AA12），避免误改 x1/c2 等变量名
+    try:
+        tree = ast.parse(textwrap.dedent(out_inner), mode="exec")
+    except SyntaxError:
+        return f"{prefix}{out_inner}{suffix}"
+
+    assigned: set[str] = set()
+    bare_upper_refs: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            assigned.add(node.name)
+        elif isinstance(node, ast.arg):
+            assigned.add(node.arg)
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Store):
+                assigned.add(node.id)
+            elif isinstance(node.ctx, ast.Load) and re.fullmatch(r"[A-Z]{1,3}\d+", node.id):
+                bare_upper_refs.add(node.id)
+
+    targets = bare_upper_refs - assigned
+    if targets:
+        # 跳过字符串字面量区域，只替换代码段中的目标大写裸坐标
+        parts = re.split(r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')', out_inner)
+        for i in range(0, len(parts), 2):
+            def _sub_bare(m: re.Match[str]) -> str:
+                tok = m.group(0)
+                if tok not in targets:
+                    return tok
+                m_c = re.fullmatch(r"([A-Z]{1,3})(\d+)", tok)
+                if not m_c:
+                    return tok
+                orig_r = int(m_c.group(2)) - 1
+                if orig_r in row_map and row_map[orig_r][0] == row_map[orig_r][1]:
+                    return f"{m_c.group(1)}{row_map[orig_r][0] + 1}"
+                return tok
+
+            parts[i] = re.sub(r"\b[A-Z]{1,3}\d+\b", _sub_bare, parts[i])
+        out_inner = "".join(parts)
+
+    return f"{prefix}{out_inner}{suffix}"
+
+
 def _rewrite_formula_rows(formula: str, row_map: dict[int, tuple[int, int]]) -> str:
     if not isinstance(formula, str) or not formula.startswith("="):
         return formula
+    if _is_py_formula(formula):
+        return _rewrite_py_formula_rows(formula, row_map)
 
     def _sub_range(m: re.Match[str]) -> str:
         c1, r1_str, c2, r2_str = m.group(1), m.group(2), m.group(3), m.group(4)
@@ -164,6 +260,7 @@ def _render_crosstab_sheet(
     dict_cache: dict[str, dict[str, Any]],
     get_other_sheet_cell: Any = None,
     named_ranges: dict[str, str] | None = None,
+    py_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     across_r, across_c, ds_code, across_field = across_pos
     rows_data = datasets_data.get(ds_code, [])
@@ -343,6 +440,7 @@ def _render_crosstab_sheet(
         row_groups=sheet.get("rowGroups") or [],
         get_other_sheet_cell=get_other_sheet_cell,
         named_ranges=named_ranges,
+        py_params=py_params,
     )
 
 
@@ -353,6 +451,7 @@ def _render_standard_sheet(
     fixed_rows_per_page: int = 0,
     get_other_sheet_cell: Any = None,
     named_ranges: dict[str, str] | None = None,
+    py_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     orig_cells: dict[str, dict[str, Any]] = sheet.get("cells", {})
     orig_merges: list[dict[str, int]] = sheet.get("merges", [])
@@ -754,6 +853,7 @@ def _render_standard_sheet(
         protected=bool(sheet.get("protected", False)),
         auto_filter=sheet.get("autoFilter") if isinstance(sheet.get("autoFilter"), dict) else None,
         hidden=bool(sheet.get("hidden", False)),
+        py_params={**(py_params or {}), **(sheet.get("pyVars") if isinstance(sheet.get("pyVars"), dict) else {})},
     )
 
 
@@ -787,9 +887,12 @@ def _finalize_sheet(
     protected: bool = False,
     auto_filter: dict[str, Any] | None = None,
     hidden: bool = False,
+    py_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     cache: dict[tuple[int, int], Any] = {}
     visiting: set[tuple[int, int]] = set()
+
+    formula_errors: dict[tuple[int, int], str] = {}
 
     def _get_val(r: int, c: int) -> Any:
         coord = (r, c)
@@ -804,6 +907,8 @@ def _finalize_sheet(
         if isinstance(raw, str) and raw.startswith("="):
             visiting.add(coord)
             res = evaluator.evaluate_formula(raw, cur_row=r)
+            if evaluator.last_error:
+                formula_errors[coord] = evaluator.last_error
             visiting.discard(coord)
             cache[coord] = res
             return res
@@ -816,6 +921,7 @@ def _finalize_sheet(
         datasets_data=datasets_data,
         get_other_sheet_cell=get_other_sheet_cell,
         named_ranges=named_ranges,
+        py_params=py_params,
     )
 
     # 先求值一遍并统计 dataBar / iconSet / colorScale 列的极值与均值
@@ -968,8 +1074,15 @@ def _finalize_sheet(
             cell_out["validation"] = cell["validation"]
         if cell.get("richHtml"):
             cell_out["richHtml"] = str(cell["richHtml"])
+        if (r, c) in formula_errors:
+            cell_out["formulaError"] = formula_errors[(r, c)]
         orig_cell_val = cell.get("value")
-        if isinstance(orig_cell_val, str) and orig_cell_val.startswith("=") and not orig_cell_val.startswith("=#{"):
+        if (
+            isinstance(orig_cell_val, str)
+            and orig_cell_val.startswith("=")
+            and not orig_cell_val.startswith("=#{")
+            and not _is_py_formula(orig_cell_val)
+        ):
             cell_out["formula"] = orig_cell_val
 
         # 单元格数据条、三色阶热力图与趋势图标集计算
@@ -1244,9 +1357,9 @@ def render_report(
                 across_pos = (r, c, am.group(1), am.group(2))
                 break
         if across_pos:
-            out_sh = _render_crosstab_sheet(sh, datasets_data, across_pos, dict_cache, get_other_sheet_cell=other_getter, named_ranges=named_ranges)
+            out_sh = _render_crosstab_sheet(sh, datasets_data, across_pos, dict_cache, get_other_sheet_cell=other_getter, named_ranges=named_ranges, py_params=runtime_params)
         else:
-            out_sh = _render_standard_sheet(sh, datasets_data, dict_cache, fixed_rows, get_other_sheet_cell=other_getter, named_ranges=named_ranges)
+            out_sh = _render_standard_sheet(sh, datasets_data, dict_cache, fixed_rows, get_other_sheet_cell=other_getter, named_ranges=named_ranges, py_params=runtime_params)
         _apply_dynamic_hide_rules(sh, out_sh)
         return out_sh
 

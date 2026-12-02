@@ -8755,3 +8755,135 @@ td.grid-cell.py-pick-hl {
 .btn-drop-menu > .btn:hover {
   background: var(--bg-subtle);
 }
+
+/* ======================== v17.2 公式错误角标 & AI 浮球贴边折叠 ======================== */
+.report-table td.has-formula-err {
+  position: relative;
+  background-color: color-mix(in srgb, #EF4444 10%, transparent);
+  color: #DC2626;
+  cursor: help;
+}
+.report-table td.has-formula-err::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 7px 7px 0;
+  border-color: transparent #DC2626 transparent transparent;
+  pointer-events: none;
+}
+
+.ai-fab-wrap {
+  position: fixed;
+  right: 16px;
+  bottom: 18px;
+  z-index: 950;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  transition: transform 0.18s ease, right 0.18s ease;
+}
+.ai-fab-wrap .ai-fab {
+  position: static;
+}
+.ai-fab-dock-btn {
+  width: 18px;
+  height: 28px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-card);
+}
+.ai-fab-dock-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.ai-fab-wrap.is-docked {
+  right: 0;
+  gap: 0;
+}
+.ai-fab-wrap.is-docked .ai-fab {
+  display: none;
+}
+.ai-fab-wrap.is-docked .ai-fab-dock-btn {
+  width: 18px;
+  height: 44px;
+  border-radius: 6px 0 0 6px;
+  background: var(--accent);
+  color: #FFFFFF;
+  border-color: var(--accent);
+}
+
+/* ======================== v17.3 全局命令面板 (Ctrl+K) & 大屏工具栏折叠 ======================== */
+.rpt-toolbar.is-collapsed {
+  display: none !important;
+}
+.cmd-palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2200;
+  background: rgba(15, 23, 42, 0.36);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 11vh;
+}
+.cmd-palette-box {
+  width: min(560px, 92vw);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28);
+  overflow: hidden;
+}
+.cmd-palette-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+.cmd-palette-list {
+  max-height: 320px;
+  overflow: auto;
+  padding: 4px;
+}
+.cmd-palette-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+.cmd-palette-item:hover,
+.cmd-palette-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.cmd-palette-tag {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}

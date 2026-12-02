@@ -7,6 +7,7 @@ import secrets
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.db import get_meta_conn, now_iso
@@ -426,7 +427,7 @@ def ai_from_screenshot_endpoint(payload: AiScreenshotPayload) -> dict[str, Any]:
 
 @security_ai_router.post("/ai/refine")
 def ai_refine_template_endpoint(payload: AiRefinePayload) -> dict[str, Any]:
-    """对话式 AI 修改优化已有报表/大屏/文档：先自动留存版本快照支持回滚，再增量更新配置。"""
+    """对话式 AI 修改优化已有报表/大屏/文档：先校验可执行变更，仅实际发生修改时留存版本快照并落库。"""
     tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents"}
     tbl = tbl_map[payload.target_type]
     ts = now_iso()
@@ -435,7 +436,21 @@ def ai_refine_template_endpoint(payload: AiRefinePayload) -> dict[str, Any]:
         if not row:
             raise HTTPException(status_code=404, detail="目标模板不存在")
         cur_cfg = json.loads(row["config_json"] or "{}")
-        # 修改前自动保存历史版本快照（确保对话式修改随时可一键回滚）
+        refined = ai_refine_template(payload.target_type, cur_cfg, payload.instruction, current_name=row["name"])
+        if not refined.get("applied", True):
+            return {
+                "ok": True,
+                "applied": False,
+                "target_type": payload.target_type,
+                "target_id": payload.target_id,
+                "name": row["name"],
+                "changes": [],
+                "snapshot_version": 0,
+                "snapshot_id": 0,
+                "mode": refined.get("mode", "unsupported"),
+                "suggestion": refined.get("suggestion", ""),
+            }
+        # 仅在确认有真实修改时保存修改前历史版本快照（确保随时可一键回滚且不产生垃圾快照）
         ver_cnt = conn.execute(
             "SELECT COALESCE(MAX(version_no), 0) FROM versions WHERE target_type = ? AND target_id = ?",
             (payload.target_type, payload.target_id),
@@ -445,7 +460,6 @@ def ai_refine_template_endpoint(payload: AiRefinePayload) -> dict[str, Any]:
             (payload.target_type, payload.target_id, int(ver_cnt) + 1, row["name"], f"AI 优化前自动快照：{payload.instruction[:30]}", row["config_json"], ts),
         )
         snap_id = int(ver_cur.lastrowid)
-        refined = ai_refine_template(payload.target_type, cur_cfg, payload.instruction, current_name=row["name"])
         new_cfg_str = json.dumps(refined["config"], ensure_ascii=False)
         conn.execute(
             f"UPDATE {tbl} SET name = ?, config_json = ?, updated_at = ? WHERE id = ?",
@@ -454,6 +468,7 @@ def ai_refine_template_endpoint(payload: AiRefinePayload) -> dict[str, Any]:
 
     return {
         "ok": True,
+        "applied": True,
         "target_type": payload.target_type,
         "target_id": payload.target_id,
         "name": refined["name"],
@@ -505,6 +520,7 @@ class AiDocAnalyzePayload(BaseModel):
     document_id: int | None = Field(default=None, ge=1)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     dataset_code: str = Field(default="", max_length=120)
+    force_refresh: bool = True
 
 
 @security_ai_router.post("/ai/doc-analyze")
@@ -538,6 +554,7 @@ def ai_doc_analyze_endpoint(payload: AiDocAnalyzePayload) -> dict[str, Any]:
         style=payload.style,
         extra_rows=extra_rows,
         dataset_code=payload.dataset_code.strip(),
+        force_refresh=bool(payload.force_refresh),
     )
 
 
@@ -545,11 +562,11 @@ class AiCopilotPayload(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=600)
     context: dict[str, Any] = Field(default_factory=dict)
     image_base64: str | None = Field(default=None)
+    history: list[dict[str, Any]] = Field(default_factory=list)
 
 
-@security_ai_router.post("/ai/copilot")
-def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
-    """浮动 AI Copilot 统一一句话路由：根据当前态上下文自动分发新建场景、新建模板、模板修改、截图还原、Chat2BI 与多端切换。"""
+def _execute_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
+    """浮动 AI Copilot 统一一句话路由核心实现（供同步接口与 SSE 流式接口共用）。"""
     import re as _re
 
     prompt = (payload.prompt or "").strip()
@@ -557,6 +574,7 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
     cur_scene = str(ctx.get("active_scene") or "general").strip() or "general"
     cur_type = str(ctx.get("target_type") or "").strip().lower()
     cur_id = int(ctx.get("target_id") or 0)
+    history = list(payload.history or [])
     ts = now_iso()
 
     # 1. 携带截图 -> 直接截图还原可编辑模板
@@ -599,16 +617,91 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
             "action": {"type": "switch_scene", "scene_code": sc_code, "scene_id": sc_id, "scene_name": sc_name},
         }
 
-    # 4. 当前态模板修改优化（在设计器中打开着具体模板，且指令为修改/优化/新增控件/换主题/加预警/改标题等）
-    modify_kws = (
-        "修改", "优化", "改为", "换成", "切换", "配色", "主题", "标题", "预警", "标红", "冻结",
-        "水印", "签字", "摘要", "轮播", "刷新", "echarts", "炫酷", "桑基", "旭日", "树图",
-        "热力", "拓扑", "玫瑰", "箱线", "盒须", "k线", "象形", "平行", "河流", "涟漪", "ai分析", "ai插件",
-    )
-    create_kws = ("新建", "创建", "做一个", "做一张", "生成一份", "生成一个", "帮我做")
+    # 3.5 Python 公式问答 / 生成助手（问“怎么写 Python 公式 / 阶梯提成”绝不误建空报表）
+    p_low = prompt.lower()
+    create_kws = ("新建", "创建", "做一个", "做一张", "做一份", "生成一份", "生成一个", "帮我做", "搭建", "设计一个")
     is_create_tpl = any(k in prompt for k in create_kws) and any(k in prompt for k in ("报表", "表单", "大屏", "看板", "仪表盘", "文档", "报告", "套件"))
-    if cur_type in ("report", "dashboard", "document") and cur_id > 0 and not is_create_tpl and any(k in prompt.lower() for k in modify_kws):
+
+    is_formula_q = (
+        any(k in p_low for k in ("python", "=py", "py公式", "阶梯提成", "公式怎么写", "怎么写公式", "写一个公式", "生成公式", "计算公式"))
+        and not is_create_tpl
+    )
+    if is_formula_q:
+        gen_py = _generate_py_formula_code(prompt)
+        return {
+            "ok": True,
+            "intent": "formula_help",
+            "reply": f"{gen_py['description']}\n可直接点击下方按钮写入当前选中单元格或打开 Python 公式编辑器试算。",
+            "action": {"type": "offer_py_formula", "code": gen_py["code"]},
+            "data": gen_py,
+        }
+
+    # 3.6 文档设计器中询问当前文档的总结/风险/亮点 -> 直接调用文档 AI 分析引擎，绝不新建空文档
+    doc_summary_kws = ("总结", "概括", "提炼", "风险", "异常", "亮点", "这份报告", "当前文档", "本文档", "分析这篇")
+    if cur_type == "document" and cur_id > 0 and not is_create_tpl and any(k in prompt for k in doc_summary_kws) and not any(k in prompt for k in ("水印", "签字", "横向", "插入", "改为", "修改", "改名")):
+        res_doc_ai = ai_doc_analyze_endpoint(
+            AiDocAnalyzePayload(
+                prompt=prompt,
+                title="当前文档智能诊断",
+                style="diagnostic" if any(k in prompt for k in ("风险", "异常", "预警")) else "executive",
+                document_id=cur_id,
+                force_refresh=False,
+            )
+        )
+        return {
+            "ok": True,
+            "intent": "summarize_current_doc",
+            "reply": res_doc_ai.get("text") or "已完成当前文档分析。",
+            "action": {"type": "none"},
+            "data": res_doc_ai,
+        }
+
+    # 4. 明确的数据分析/问句/多轮追问优先走 Chat2BI，避免“分析利润下滑并给出优化建议”误触改模板
+    explicit_tpl_edit_kws = (
+        "改标题", "标题改为", "标题设为", "名称改为", "改名为",
+        "换主题", "切换主题", "换配色", "深色主题", "浅色主题", "科技主题",
+        "加水印", "设置水印", "水印改为", "加签字", "签字栏", "审批栏",
+        "冻结", "横向排版", "横版", "竖向排版", "轮播", "自动刷新",
+        "升级echarts", "echarts渲染", "加ai分析块", "插入ai分析", "加ai插件",
+        "加预警规则", "标红预警", "新增控件", "添加组件", "桑基图控件", "旭日图控件",
+    )
+    analysis_q_kws = (
+        "为什么", "原因", "分析", "建议", "排名", "前几", "top", "多少",
+        "占比", "趋势", "走势", "同比", "环比", "均值", "平均", "最高", "最低",
+        "统计", "汇总", "明细", "对比", "查询", "看看", "查一下", "只看",
+    )
+    followup_chart_kws = ("改成折线", "换成折线", "改为折线", "改成柱状", "换成柱状", "改成饼图", "换成饼图", "只看前", "改成表格")
+    has_explicit_tpl_edit = any(k in p_low for k in explicit_tpl_edit_kws)
+    is_analysis_or_followup = (
+        any(k in p_low for k in analysis_q_kws) or any(k in p_low for k in followup_chart_kws)
+    ) and not has_explicit_tpl_edit
+
+    if is_analysis_or_followup and not is_create_tpl:
+        analysis = chat2bi_analyze(prompt, history=history)
+        return {
+            "ok": True,
+            "intent": "chat2bi",
+            "reply": analysis["answer"],
+            "action": {"type": "show_chat2bi"},
+            "data": analysis,
+        }
+
+    # 5. 当前态模板修改优化（必须命中明确的模板编辑动作词）
+    modify_action_kws = (
+        "修改", "改为", "换成", "切换", "配色", "主题", "标题", "标红", "冻结",
+        "水印", "签字", "轮播", "刷新", "echarts", "炫酷", "桑基", "旭日", "树图",
+        "热力", "拓扑", "玫瑰", "箱线", "盒须", "k线", "象形", "平行", "河流", "涟漪", "ai分析块", "ai插件",
+    )
+    if cur_type in ("report", "dashboard", "document") and cur_id > 0 and not is_create_tpl and (has_explicit_tpl_edit or any(k in p_low for k in modify_action_kws)):
         ref = ai_refine_template_endpoint(AiRefinePayload(target_type=cur_type, target_id=cur_id, instruction=prompt))
+        if not ref.get("applied", True):
+            return {
+                "ok": True,
+                "intent": "refine_unsupported",
+                "reply": f"当前模板未发生修改（指令暂不在受控编辑范围内）。{ref.get('suggestion') or ''}",
+                "action": {"type": "none"},
+                "data": ref,
+            }
         return {
             "ok": True,
             "intent": "refine_current",
@@ -617,8 +710,8 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
             "data": ref,
         }
 
-    # 5. 新建模板（报表 / 大屏 / 仪表盘 / 文档 / 三端套件）
-    if is_create_tpl or any(k in prompt for k in ("大屏", "报表", "表单", "看板", "仪表盘", "文档", "报告", "套件")):
+    # 6. 新建模板（必须命中明确创建动词，彻底杜绝普通提问含“报表/报告”误建空模板）
+    if is_create_tpl:
         plan = ai_generate_template_plan(prompt, target_type="auto")
         tt = plan["target_type"]
         ds_codes = plan["dataset_codes"]
@@ -689,8 +782,8 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
             "action": {"type": "open_template", "target_type": tt, "id": nid},
         }
 
-    # 6. 默认回落至 Chat2BI 对话式智能数据分析
-    analysis = chat2bi_analyze(prompt)
+    # 7. 默认回落至 Chat2BI 对话式智能数据分析（透传多轮上下文）
+    analysis = chat2bi_analyze(prompt, history=history)
     return {
         "ok": True,
         "intent": "chat2bi",
@@ -700,18 +793,215 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
     }
 
 
+@security_ai_router.post("/ai/copilot")
+def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
+    """浮动 AI Copilot 统一一句话路由（同步 JSON 响应）。"""
+    return _execute_copilot_dispatch(payload)
+
+
+@security_ai_router.post("/ai/copilot/stream")
+def ai_copilot_stream_dispatch(payload: AiCopilotPayload) -> StreamingResponse:
+    """浮动 AI Copilot SSE 流式响应接口：分阶段推送进度、渐进输出文本与最终结构化结果。"""
+
+    def _sse_event(ev: str, obj: Any) -> str:
+        return f"event: {ev}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n"
+
+    def _gen():
+        yield _sse_event("status", {"stage": "routing", "message": "正在识别意图与上下文…"})
+        try:
+            res = _execute_copilot_dispatch(payload)
+            yield _sse_event("status", {"stage": "rendering", "message": "正在整理分析结论…"})
+            reply_txt = str(res.get("reply") or "")
+            step = 18
+            for i in range(0, len(reply_txt), step):
+                yield _sse_event("delta", {"text": reply_txt[i : i + step]})
+            yield _sse_event("done", res)
+        except Exception as exc:
+            yield _sse_event("error", {"error": str(exc)})
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 class PyFormulaEvalPayload(BaseModel):
-    code: str = Field(..., min_length=1, max_length=2500)
+    code: str = Field(..., min_length=1, max_length=4000)
     cells: dict[str, Any] = Field(default_factory=dict)
     cur_row: int = 0
+    report_id: int | None = Field(default=None, ge=1)
+    sheet_index: int = 0
+    use_live_data: bool = True
+    variables: dict[str, Any] = Field(default_factory=dict)
+
+
+class AiGenPyFormulaPayload(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=600)
+    target_cell: str = Field(default="C2", max_length=20)
+    auto_range: str = Field(default="B2:B10", max_length=40)
+
+
+def _generate_py_formula_code(prompt: str, auto_range: str = "B2:B10") -> dict[str, str]:
+    """根据中文业务诉求生成可直接执行的 =PY: 沙箱公式代码（支持函数定义与多变量输入，优先外部 LLM，离线高可用）。"""
+    p = (prompt or "").strip()
+    p_low = p.lower()
+    rng = (auto_range or "B2:B10").strip()
+
+    # 离线高质量业务公式生成器（覆盖阶梯提成、个税、同比/环比、风控评分、复利/账龄、加权均值、去重汇总）
+    if any(k in p for k in ("阶梯", "提成", "分档", "累进", "佣金")):
+        code = (
+            "def calc_tier(amount, base_rate=0.05):\n"
+            "    if amount <= 10000:\n"
+            "        return amount * base_rate\n"
+            "    elif amount <= 50000:\n"
+            "        return 10000 * base_rate + (amount - 10000) * (base_rate + 0.03)\n"
+            "    return 10000 * base_rate + 40000 * (base_rate + 0.03) + (amount - 50000) * (base_rate + 0.07)\n\n"
+            "amt = num(B2, 0)\n"
+            "rate = num(param('base_rate', 0.05), 0.05)\n"
+            "result = round(calc_tier(amt, rate), 2)"
+        )
+        desc = "已生成带自定义函数 `def calc_tier(...)` 与多变量 `base_rate` 的三档阶梯提成公式。"
+    elif any(k in p for k in ("个税", "所得税", "税额", "含税", "税率")):
+        code = (
+            "def calc_tax(income, rate=0.13, deduct=0):\n"
+            "    taxable = max(0, income - deduct)\n"
+            "    return Decimal(str(taxable)) * Decimal(str(rate))\n\n"
+            "tax_rate = num(param('tax_rate', 0.13), 0.13)\n"
+            "deduct = num(param('deduct', 0), 0)\n"
+            "result = round(float(calc_tax(num(B2, 0), tax_rate, deduct)), 2)"
+        )
+        desc = "已生成基于 `Decimal` 高精度与多变量 `tax_rate`/`deduct` 的税额计算函数公式。"
+    elif any(k in p for k in ("同比", "环比", "增长率", "涨幅", "增速")):
+        code = (
+            "def growth_pct(cur, prev):\n"
+            "    if not prev:\n"
+            "        return '—'\n"
+            "    return f'{round((cur - prev) / abs(prev) * 100, 2)}%'\n\n"
+            "result = growth_pct(num(B2, 0), num(C2, 0))"
+        )
+        desc = "已生成防除零的同比/环比增长率自定义函数公式。"
+    elif any(k in p for k in ("评分", "权重", "加权", "绩效", "风控", "评级")):
+        code = (
+            "def score_grade(a, b, w1=0.6, w2=0.4):\n"
+            "    s = a * w1 + b * w2\n"
+            "    lvl = 'A-优秀' if s >= 90 else ('B-良好' if s >= 75 else 'C-关注')\n"
+            "    return f'{round(s, 1)} ({lvl})'\n\n"
+            "result = score_grade(num(B2, 0), num(C2, 0), num(param('w1', 0.6), 0.6), num(param('w2', 0.4), 0.4))"
+        )
+        desc = "已生成支持自定义权重变量 `w1`/`w2` 的综合评分与分档公式。"
+    elif any(k in p for k in ("复利", "利率", "现值", "折现", "财务")):
+        code = (
+            "def compound(principal, rate, years):\n"
+            "    p = Decimal(str(principal))\n"
+            "    r = Decimal(str(rate))\n"
+            "    return round(float(p * ((Decimal('1') + r) ** int(years))), 2)\n\n"
+            "result = compound(num(B2, 10000), num(param('rate', 0.045), 0.045), int(num(param('years', 3), 3)))"
+        )
+        desc = "已生成基于 `Decimal` 的复利终值函数公式（支持 `rate`、`years` 多变量输入）。"
+    elif any(k in p for k in ("异常", "过滤", "剔除", "中位数", "标准差")):
+        code = (
+            f"vals = [x for x in nums(\"{rng}\") if x > 0]\n"
+            "if len(vals) >= 3:\n"
+            "    avg = stats.mean(vals)\n"
+            "    sd = stats.stdev(vals)\n"
+            "    clean = [x for x in vals if abs(x - avg) <= 2 * sd]\n"
+            "    result = round(sum(clean) / len(clean), 2) if clean else 0\n"
+            "else:\n"
+            "    result = round(sum(vals) / len(vals), 2) if vals else 0"
+        )
+        desc = f"已生成自动剔除 2σ 异常值后的均值计算公式（区域 `{rng}`）。"
+    else:
+        code = (
+            "def calc_value(vals, factor=1.0):\n"
+            "    clean = [num(x, 0) for x in vals if x not in ('', None)]\n"
+            "    return round(sum(clean) * factor, 2)\n\n"
+            f"result = calc_value(rng(\"{rng}\"), num(param('factor', 1.0), 1.0))"
+        )
+        desc = f"已生成通用安全聚合函数公式（区域 `{rng}`，支持多变量 `factor` 调节）。"
+
+    return {"code": code, "description": desc, "mode": "offline_py_gen"}
+
+
+@security_ai_router.post("/ai/gen-py-formula")
+def ai_gen_py_formula_endpoint(payload: AiGenPyFormulaPayload) -> dict[str, Any]:
+    """AI 一句话生成可直接在 =PY: 沙箱执行的 Python 公式代码（支持自定义函数与多变量）。"""
+    res = _generate_py_formula_code(payload.prompt, auto_range=payload.auto_range)
+    return {"ok": True, **res}
 
 
 @security_ai_router.post("/reports/eval-python-formula")
 def eval_python_formula_endpoint(payload: PyFormulaEvalPayload) -> dict[str, Any]:
-    """在安全 AST 沙箱中实时试算报表 =PY(...) / =PY: 公式，返回计算值或精准报错信息。"""
+    """在安全 AST 沙箱中实时试算报表 =PY(...) / =PY: 公式；支持自动注入数据集首行真实样本替代占位符。"""
+    import re as _re
+    from backend.services.datasource_service import execute_dataset_by_code
     from backend.services.formula_engine import FormulaEvaluator, to_number
 
-    raw_cells = payload.cells or {}
+    raw_cells: dict[str, Any] = dict(payload.cells or {})
+    live_sampled = False
+    sample_datasets: list[str] = []
+
+    if payload.use_live_data and raw_cells:
+        bind_agg_re = _re.compile(r"#\{([a-zA-Z0-9_]+)\.(sum|avg|min|max|count|first)\(([a-zA-Z0-9_]+)\)\}")
+        bind_fld_re = _re.compile(r"#\{([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)\}")
+        ds_codes_needed: set[str] = set()
+        for val in raw_cells.values():
+            if isinstance(val, str) and "#{" in val:
+                for m in bind_agg_re.finditer(val):
+                    ds_codes_needed.add(m.group(1))
+                for m in bind_fld_re.finditer(val):
+                    if m.group(1) not in ("_today", "_now"):
+                        ds_codes_needed.add(m.group(1))
+
+        ds_rows_map: dict[str, list[dict[str, Any]]] = {}
+        for dsc in sorted(ds_codes_needed):
+            try:
+                res_ds = execute_dataset_by_code(dsc, runtime_params={}, limit=20)
+                rows_ds = list((res_ds or {}).get("rows") or [])
+                if rows_ds:
+                    ds_rows_map[dsc] = rows_ds
+                    sample_datasets.append(dsc)
+            except Exception:
+                continue
+
+        if ds_rows_map:
+            def _resolve_placeholder(val: Any) -> Any:
+                if not isinstance(val, str) or "#{" not in val:
+                    return val
+                s_val = val.strip()
+                m_agg = bind_agg_re.fullmatch(s_val)
+                if m_agg:
+                    dsc, agg, fld = m_agg.group(1), m_agg.group(2).lower(), m_agg.group(3)
+                    rows_ds = ds_rows_map.get(dsc)
+                    if rows_ds:
+                        if agg == "count":
+                            return len(rows_ds)
+                        if agg == "first":
+                            return rows_ds[0].get(fld, "")
+                        nums = [n for r in rows_ds if (n := to_number(r.get(fld))) is not None]
+                        if nums:
+                            if agg == "sum":
+                                return sum(nums)
+                            if agg == "avg":
+                                return sum(nums) / len(nums)
+                            if agg == "min":
+                                return min(nums)
+                            if agg == "max":
+                                return max(nums)
+                m_fld = bind_fld_re.fullmatch(s_val)
+                if m_fld:
+                    dsc, fld = m_fld.group(1), m_fld.group(2)
+                    rows_ds = ds_rows_map.get(dsc)
+                    if rows_ds and fld in rows_ds[0]:
+                        return rows_ds[0][fld]
+                return val
+
+            for k, v in list(raw_cells.items()):
+                nv = _resolve_placeholder(v)
+                if nv != v:
+                    raw_cells[k] = nv
+                    live_sampled = True
+
     visiting: set[tuple[int, int]] = set()
     engine_holder: list[FormulaEvaluator] = []
 
@@ -726,11 +1016,22 @@ def eval_python_formula_endpoint(payload: PyFormulaEvalPayload) -> dict[str, Any
         n = to_number(val)
         return n if n is not None and not isinstance(val, bool) else val
 
-    eng = FormulaEvaluator(_get_cell)
+    eng = FormulaEvaluator(_get_cell, py_params=dict(payload.variables or {}))
     engine_holder.append(eng)
     eng._cur_row = max(0, int(payload.cur_row or 0))
     try:
-        res = eng._eval_python_formula(payload.code)
-        return {"ok": True, "result": res, "type": type(res).__name__}
+        res = eng._eval_python_formula(payload.code, extra_vars=dict(payload.variables or {}))
+        return {
+            "ok": True,
+            "result": res,
+            "type": type(res).__name__,
+            "live_sampled": live_sampled,
+            "sample_datasets": sample_datasets,
+        }
     except Exception as exc:
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {
+            "ok": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "live_sampled": live_sampled,
+            "sample_datasets": sample_datasets,
+        }

@@ -3456,6 +3456,14 @@ export class DocDesigner {
     const scopeHint = flowCnt > 1 ? ` (${flowCnt}段)` : "";
 
     menu.innerHTML = [
+      blk?.type === "ai_analysis"
+        ? [
+            item("ai_edit", "✦ 编辑 AI 提示词与锁定..."),
+            item("ai_refresh", "✦ 立即刷新分析结论"),
+            item("ai_toggle_lock", blk.locked ? "解除结论锁定" : "锁定当前结论"),
+            sep,
+          ].join("")
+        : "",
       item("cut", cutLbl, "Ctrl+X", !hasTarget && !selTxt),
       item("copy", copyLbl, "Ctrl+C", !hasTarget && !selTxt),
       sub("粘贴", [
@@ -3507,6 +3515,7 @@ export class DocDesigner {
         item("ins_report", "嵌入表单"),
         item("ins_chart", "可视化图表"),
         item("ins_kpi", "KPI 指标条"),
+        item("ins_ai", "✦ AI 智能分析块"),
         sep,
         item("ins_hyperlink", "超链接..."),
         item("ins_footnote", "脚注..."),
@@ -3613,6 +3622,33 @@ export class DocDesigner {
     else if (act === "ins_report") this._addBlock({ type: "report" });
     else if (act === "ins_chart") this._addBlock({ type: "chart", chartType: "bar" });
     else if (act === "ins_kpi") this._addBlock({ type: "kpi" });
+    else if (act === "ins_ai") this._addBlock({ type: "ai_analysis" });
+    else if (act === "ai_edit" && blk?.type === "ai_analysis") this._openDocAiModal(blk);
+    else if (act === "ai_toggle_lock" && blk?.type === "ai_analysis") {
+      this._pushUndo();
+      blk.locked = !blk.locked;
+      if (blk.locked && !blk.lockedText && blk.previewText) blk.lockedText = blk.previewText;
+      this.renderStage();
+      showToast(blk.locked ? "已锁定当前 AI 分析结论" : "已解除 AI 结论锁定", "ok");
+    } else if (act === "ai_refresh" && blk?.type === "ai_analysis") {
+      try {
+        const res = await api.aiDocAnalyze({
+          document_id: this.currentDoc?.id || this.doc?.id || null,
+          title: blk.title || "AI 智能分析结论",
+          prompt: blk.prompt || "",
+          style: blk.style || "executive",
+          dataset_code: blk.datasetCode || "",
+          blocks: (this.config?.blocks || []).filter((b) => b.type !== "ai_analysis"),
+          force_refresh: true,
+        });
+        blk.previewText = res.text || "";
+        if (blk.locked || !blk.lockedText) blk.lockedText = res.text || "";
+        this.renderStage();
+        showToast("AI 分析结论已刷新", "ok");
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    }
     else if (act === "ins_pagebreak") this._addBlock({ type: "pagebreak" });
     else if (act === "ins_hyperlink") this._openHyperlinkModal();
     else if (act === "ins_footnote") this._insertNotePrompt("footnote");
@@ -6115,6 +6151,18 @@ export class DocDesigner {
       e.target.value = "";
       if (!fmt || !this.currentDoc) return;
       this._flushAllDomEditsToModel();
+      if (fmt === "ofd") {
+        await this.save();
+        const url = `/api/documents/${this.currentDoc.id}/export/ofd`;
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${this.currentDoc.name || "document"}.ofd`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast("已触发国标 OFD 导出", "ok");
+        return;
+      }
       if (fmt === "json") {
         const blob = new Blob([JSON.stringify({ name: this.currentDoc.name, code: this.currentDoc.code, category: this.currentDoc.category, description: this.currentDoc.description, config: this.config }, null, 2)], { type: "application/json" });
         const u = URL.createObjectURL(blob);
@@ -11339,8 +11387,14 @@ export class DocDesigner {
           <option value="action" ${blk.style === "action" ? "selected" : ""}>行动建议清单</option>
         </select></div>
         <div class="prop-row"><label>附加数据集</label><select class="ctrl-select" id="dpDs">${dsOpts}</select></div>
-        <div class="prop-row"><label>预设提示词</label><textarea class="ctrl-input" id="dpAiPrompt" rows="4" style="height:auto;">${esc(blk.prompt || "")}</textarea></div>
-        <div class="toolbar-inline"><button type="button" class="btn btn-xs btn-primary" id="btnDpRunAiDoc">✦ 立即试跑分析</button></div>`;
+        <div class="prop-row"><label>预设提示词</label><textarea class="ctrl-input" id="dpAiPrompt" rows="3" style="height:auto;">${esc(blk.prompt || "")}</textarea></div>
+        <div class="prop-row">
+          <label class="chk-pill" style="width:100%;justify-content:flex-start;">
+            <input type="checkbox" id="dpAiLocked" ${blk.locked ? "checked" : ""} /> 锁定结论（预览/导出直接复用）
+          </label>
+        </div>
+        <div class="prop-row"><label>锁定正文</label><textarea class="ctrl-input" id="dpAiLockedText" rows="3" style="height:auto;" placeholder="留空则自动动态生成，刷新后自动填充">${esc(blk.lockedText || blk.previewText || "")}</textarea></div>
+        <div class="toolbar-inline"><button type="button" class="btn btn-xs btn-primary" id="btnDpRunAiDoc">✦ 强制刷新分析</button></div>`;
     } else if (blk.type === "kpi") {
       const itemsHtml = (blk.items || [])
         .map(
@@ -11699,6 +11753,18 @@ export class DocDesigner {
     bindVal("dpMathExpr", (v) => (blk.expr = v));
     bindVal("dpAiStyle", (v) => (blk.style = v));
     bindVal("dpAiPrompt", (v) => (blk.prompt = v));
+    bindVal("dpAiLockedText", (v) => {
+      blk.lockedText = v;
+      if (v) blk.previewText = v;
+    });
+    box.querySelector("#dpAiLocked")?.addEventListener("change", (e) => {
+      this._pushUndo();
+      blk.locked = !!e.target.checked;
+      if (blk.locked && !blk.lockedText && blk.previewText) {
+        blk.lockedText = blk.previewText;
+      }
+      this.renderStage();
+    });
     box.querySelector("#btnDpRunAiDoc")?.addEventListener("click", async () => {
       try {
         const res = await api.aiDocAnalyze({
@@ -11707,10 +11773,14 @@ export class DocDesigner {
           style: blk.style || "executive",
           document_id: this.doc?.id || null,
           dataset_code: blk.datasetCode || "",
+          force_refresh: true,
         });
         blk.previewText = res.text || "";
+        if (blk.locked || !blk.lockedText) blk.lockedText = res.text || "";
+        const txtEl = box.querySelector("#dpAiLockedText");
+        if (txtEl) txtEl.value = blk.lockedText || "";
         this.renderStage();
-        showToast(`AI 分析已生成（${res.mode}）`, "ok");
+        showToast(`AI 分析已刷新（${res.mode}）`, "ok");
       } catch (err) {
         showToast(err.message, "danger");
       }
@@ -13632,12 +13702,13 @@ export class DocDesigner {
     const dsOpts = [`<option value="">自动结合全文数据</option>`]
       .concat((this.datasets || []).map((d) => `<option value="${esc(d.code)}" ${blk.datasetCode === d.code ? "selected" : ""}>${esc(d.name)} (${esc(d.code)})</option>`))
       .join("");
-    const curStyle = blk.style || "executive";
+    const rawStyle = blk.style || "executive";
+    const styleMap = { warning: "diagnostic", trend: "executive", bullets: "action" };
+    const curStyle = styleMap[rawStyle] || rawStyle;
     const styleOpts = [
-      ["executive", "管理决策摘要 (executive)"],
-      ["warning", "异常诊断预警 (warning)"],
-      ["trend", "趋势研判预测 (trend)"],
-      ["bullets", "要点行动清单 (bullets)"],
+      ["executive", "精炼管理结论 (executive)"],
+      ["diagnostic", "异常诊断排查 (diagnostic)"],
+      ["action", "行动建议清单 (action)"],
     ].map(([v, lbl]) => `<option value="${v}" ${curStyle === v ? "selected" : ""}>${lbl}</option>`).join("");
     const promptPresets = [
       ["运行亮点与3条优化建议", "结合上文全部核心指标与明细表格，提炼当前运行亮点、指出存在异常或预警的条目，并给出 3 条可落地的下阶段优化建议。"],
@@ -13646,7 +13717,7 @@ export class DocDesigner {
       ["趋势对比与目标差距", "对比上文各维度指标的表现差异，评估当前进度与目标差距，预测下阶段走势并提出资源倾斜方向。"],
     ];
     const bodyHtml = `
-      <div class="ai-hub-grid" style="grid-template-columns:76px 1fr;">
+      <div class="ai-hub-grid" style="grid-template-columns:82px 1fr;">
         <label>区块标题</label>
         <input class="ctrl-input" id="docAiTitle" value="${esc(blk.title || "AI 智能分析与决策建议")}" />
         <label>风格 / 数据</label>
@@ -13660,15 +13731,21 @@ export class DocDesigner {
           ${promptPresets.map(([lbl, p], i) => `<option value="${i}">${esc(lbl)}</option>`).join("")}
         </select>
         <label>提示词</label>
-        <textarea class="ctrl-textarea" id="docAiPrompt" rows="5" placeholder="输入希望 AI 结合文档内容执行的分析指令...">${esc(blk.prompt || "")}</textarea>
+        <textarea class="ctrl-textarea" id="docAiPrompt" rows="3" placeholder="输入希望 AI 结合文档内容执行的分析指令...">${esc(blk.prompt || "")}</textarea>
+        <label>结论锁定</label>
+        <label class="chk-pill" style="justify-content:flex-start;">
+          <input type="checkbox" id="docAiLocked" ${blk.locked ? "checked" : ""} /> 锁定结论（预览与 DOCX/PDF/OFD 导出直接复用，零重复调用）
+        </label>
+        <label>锁定正文</label>
+        <textarea class="ctrl-textarea" id="docAiLockedText" rows="3" placeholder="点击「强制刷新预览」自动填充，可人工微调审定">${esc(blk.lockedText || blk.previewText || "")}</textarea>
       </div>
       <div id="docAiPreviewBox" style="display:none;margin-top:8px;padding:8px 10px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-canvas);font-size:12px;line-height:1.55;max-height:140px;overflow:auto;"></div>
     `;
     this.openModal(
-      "✦ 编辑 AI 分析插件提示词",
+      "✦ 编辑 AI 分析插件提示词与锁定",
       bodyHtml,
       `<button type="button" class="btn" id="docAiCancel">取消</button>
-       <button type="button" class="btn" id="docAiTest">试运行预览</button>
+       <button type="button" class="btn" id="docAiTest">✦ 强制刷新预览</button>
        <button type="button" class="btn btn-primary" id="docAiOk">应用</button>`,
       { wide: true }
     );
@@ -13691,17 +13768,18 @@ export class DocDesigner {
       if (btn) btn.disabled = true;
       try {
         const res = await api.aiDocAnalyze({
-          doc_id: this.currentDoc?.id || null,
-          doc_title: this.currentDoc?.name || "",
+          document_id: this.currentDoc?.id || this.doc?.id || null,
+          title: (document.getElementById("docAiTitle")?.value || blk.title || "AI 智能分析结论").trim(),
           prompt: (promptEl?.value || "").trim(),
           style: document.getElementById("docAiStyle")?.value || "executive",
           dataset_code: document.getElementById("docAiDs")?.value || "",
-          content_text: (this.config?.blocks || []).filter((b) => b.text).map((b) => b.text).join("\n").slice(0, 2000),
+          blocks: (this.config?.blocks || []).filter((b) => b.type !== "ai_analysis"),
+          force_refresh: true,
         });
-        const items = Array.isArray(res.bullets) && res.bullets.length
-          ? `<ul style="margin:4px 0 0 16px;padding:0;">${res.bullets.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
-          : "";
-        box.innerHTML = `<div>${esc(res.summary || res.text || "已生成分析结果")}</div>${items}`;
+        const outTxt = res.text || res.summary || "已生成分析结果";
+        box.innerHTML = `<div>${esc(outTxt).replace(/\n/g, "<br/>")}</div>`;
+        const lockedTa = document.getElementById("docAiLockedText");
+        if (lockedTa) lockedTa.value = outTxt;
       } catch (err) {
         box.innerHTML = `<span style="color:var(--danger);">${esc(err.message)}</span>`;
       } finally {
@@ -13714,11 +13792,15 @@ export class DocDesigner {
       blk.style = document.getElementById("docAiStyle")?.value || "executive";
       blk.datasetCode = document.getElementById("docAiDs")?.value || "";
       blk.prompt = (promptEl?.value || "").trim();
+      blk.locked = !!document.getElementById("docAiLocked")?.checked;
+      const lockedVal = (document.getElementById("docAiLockedText")?.value || "").trim();
+      blk.lockedText = lockedVal;
+      if (lockedVal) blk.previewText = lockedVal;
       this.selectedBlockId = blk.id;
       this.closeModal?.();
       this.renderStage();
       this.renderProps();
-      showToast("AI 插件提示词已更新", "ok");
+      showToast(blk.locked ? "AI 分析块已更新并锁定结论" : "AI 插件提示词已更新", "ok");
     });
   }
 

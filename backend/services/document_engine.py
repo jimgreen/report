@@ -1526,6 +1526,24 @@ def render_document(doc_config: dict[str, Any], runtime_params: dict[str, Any] |
             ai_prompt = resolve_doc_text(str(blk.get("prompt") or ""), ds_cache)
             ai_style = str(blk.get("style") or "executive")
             ai_ds = str(blk.get("datasetCode") or "").strip()
+            is_locked = bool(blk.get("locked"))
+            locked_txt = str(blk.get("lockedText") or blk.get("previewText") or "").strip()
+            if is_locked and locked_txt:
+                rendered_blocks.append({
+                    "id": blk.get("id", f"ai_{idx}"),
+                    "type": "ai_analysis",
+                    "title": ai_title,
+                    "prompt": ai_prompt,
+                    "style": ai_style,
+                    "datasetCode": ai_ds,
+                    "text": locked_txt,
+                    "mode": "locked",
+                    "locked": True,
+                    "cached": True,
+                    "contextBlocks": len(rendered_blocks),
+                })
+                continue
+
             extra_rows = None
             if ai_ds:
                 try:
@@ -1542,6 +1560,7 @@ def render_document(doc_config: dict[str, Any], runtime_params: dict[str, Any] |
                 style=ai_style,
                 extra_rows=extra_rows,
                 dataset_code=ai_ds,
+                force_refresh=bool(blk.get("forceRefresh", False)),
             )
             rendered_blocks.append({
                 "id": blk.get("id", f"ai_{idx}"),
@@ -1552,6 +1571,8 @@ def render_document(doc_config: dict[str, Any], runtime_params: dict[str, Any] |
                 "datasetCode": ai_ds,
                 "text": res_ai["text"],
                 "mode": res_ai["mode"],
+                "locked": False,
+                "cached": bool(res_ai.get("cached", False)),
                 "contextBlocks": res_ai["context_blocks"],
             })
             continue

@@ -25,7 +25,8 @@
       </div>
 
       <div class="header-tools">
-        <button type="button" class="btn btn-xs btn-primary" id="btnGlobalAiHub" title="AI 助手：一句话/截图生成 · Chat2BI · 对话优化 · 模型配置">✦ AI 助手</button>
+        <button type="button" class="btn btn-xs mono" id="btnGlobalCmdPalette" title="全局命令与快速定位 (Ctrl+K)">⌘K</button>
+        <button type="button" class="btn btn-xs btn-primary" id="btnGlobalAiHub" title="AI 浮动助手：一句话/截图生成 · Chat2BI · 对话优化 · 公式生成 (Ctrl+Shift+A)">✦ AI 助手</button>
         <span id="connection" class="status ok" role="status" data-i18n="status.connected">SQLite3 已连接</span>
         <button class="btn btn-xs" id="btnAuthToggle" data-i18n="act.login">登录</button>
         <div class="ui-global-controls">
@@ -193,9 +194,14 @@
             <div class="toolbar-inline">
               <input type="file" id="wsImportJsonInput" accept=".json" style="display:none;" />
               <input type="file" id="wsImportPkgInput" accept=".zip,.rpkg" style="display:none;" />
-              <button class="btn btn-xs" id="btnWsRefresh" data-i18n="act.refresh">刷新</button>
-              <button class="btn btn-xs" id="btnWsClearCache" data-i18n="ws.clearCache">清缓存</button>
-              <button class="btn btn-xs" id="btnWsRecycle" title="查看与还原已删除模板">回收站</button>
+              <div class="ws-menu-wrap" data-ws-menu>
+                <button type="button" class="btn btn-xs" data-ws-menu-trigger>维护 ▾</button>
+                <div class="ws-menu-pop">
+                  <button type="button" class="btn btn-xs" id="btnWsRefresh" data-i18n="act.refresh">刷新列表</button>
+                  <button type="button" class="btn btn-xs" id="btnWsClearCache" data-i18n="ws.clearCache">清理缓存</button>
+                  <button type="button" class="btn btn-xs" id="btnWsRecycle" title="查看与还原已删除模板">回收站</button>
+                </div>
+              </div>
               <button class="btn btn-xs" id="btnTemplateGallery">模板中心</button>
               <div class="ws-menu-wrap" data-ws-menu>
                 <button type="button" class="btn btn-xs" data-ws-menu-trigger>迁移 ▾</button>
@@ -929,16 +935,24 @@
               </div>
               <div class="toolbar-inline">
                 <input type="file" id="biLoadJsonInput" accept=".json" style="display:none;" />
-                <button class="btn btn-xs" id="btnBiLoadJson" data-i18n="act.loadJson" title="从 JSON 文件导入大屏模板">导入模板</button>
-                <button class="btn btn-xs" id="btnBiExportCfg" data-i18n="act.saveJson" title="导出大屏模板为 JSON 文件">导出模板</button>
-                <button class="btn btn-xs" id="btnBiVersions" data-i18n="act.versions">版本</button>
-                <button class="btn btn-xs" id="btnBiShare" data-i18n="act.share">分享</button>
+                <div class="btn-drop-wrap" data-global-drop>
+                  <button type="button" class="btn btn-xs" data-global-drop-trigger>更多 ▾</button>
+                  <div class="btn-drop-menu">
+                    <button type="button" class="btn btn-xs" id="btnBiLoadJson" data-i18n="act.loadJson" title="从 JSON 文件导入大屏模板">导入模板</button>
+                    <button type="button" class="btn btn-xs" id="btnBiExportCfg" data-i18n="act.saveJson" title="导出大屏模板为 JSON 文件">导出模板</button>
+                    <button type="button" class="btn btn-xs" id="btnBiVersions" data-i18n="act.versions">版本历史</button>
+                    <button type="button" class="btn btn-xs" id="btnBiShare" data-i18n="act.share">外链分享</button>
+                  </div>
+                </div>
                 <button class="btn btn-xs" id="btnBiCheck" title="检查本大屏数据源有效性与组件绑定合规性">✓ 检查</button>
                 <button class="btn btn-xs" id="btnBiPreview" data-i18n="act.preview">预览</button>
                 <button class="btn btn-xs btn-primary" id="btnBiSave" data-i18n="act.save">保存</button>
+                <button type="button" class="rib-icon-btn rib-collapse-btn" id="btnBiToolbarCollapse" title="折叠 / 展开画布工具栏">
+                  <svg viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg>
+                </button>
               </div>
             </div>
-            <div class="rpt-toolbar">
+            <div class="rpt-toolbar" id="biToolbar">
               <button class="btn btn-xs" id="btnBiUndo" title="撤销 (Ctrl+Z)">↶</button>
               <button class="btn btn-xs" id="btnBiRedo" title="重做 (Ctrl+Y)">↷</button>
               <span class="tool-sep"></span>
@@ -973,11 +987,16 @@
               <button class="btn btn-xs" id="btnBiGroup" title="选中 2 个以上组件成组 (Ctrl+G)">成组</button>
               <button class="btn btn-xs" id="btnBiUngroup" title="解组 (Ctrl+Shift+G)">解组</button>
               <button class="btn btn-xs" id="btnBiStyleBrush" title="组件样式刷：复制外观一键刷给其他组件">样式刷</button>
-              <button class="btn btn-xs btn-active" id="btnBiRulerToggle" title="显示 / 隐藏画布标尺与参考线">标尺</button>
-              <button class="btn btn-xs btn-active" id="btnBiMinimapToggle" title="显示 / 隐藏右下角缩略图导航小地图">小地图</button>
               <button class="btn btn-xs" id="btnBiHistory" title="查看并一键回溯历史操作时间轴">历史</button>
-              <button class="btn btn-xs" id="btnBiMockData" title="模拟数据预览（空数据源自动注入样例）">模拟数据</button>
-              <button class="btn btn-xs" id="btnBiCarouselToggle" title="多页自动轮播演示">轮播</button>
+              <div class="btn-drop-wrap" data-global-drop>
+                <button type="button" class="btn btn-xs" data-global-drop-trigger>视图 ▾</button>
+                <div class="btn-drop-menu">
+                  <button type="button" class="btn btn-xs btn-active" id="btnBiRulerToggle" title="显示 / 隐藏画布标尺与参考线">标尺参考线</button>
+                  <button type="button" class="btn btn-xs btn-active" id="btnBiMinimapToggle" title="显示 / 隐藏右下角缩略图导航小地图">导航小地图</button>
+                  <button type="button" class="btn btn-xs" id="btnBiMockData" title="模拟数据预览（空数据源自动注入样例）">模拟数据预览</button>
+                  <button type="button" class="btn btn-xs" id="btnBiCarouselToggle" title="多页自动轮播演示">多页轮播</button>
+                </div>
+              </div>
               <span class="tool-sep"></span>
               <button class="btn btn-xs" id="btnBiDup" data-i18n="bi.dup">复刻</button>
               <button class="btn btn-xs" id="btnBiRefreshData" data-i18n="act.refresh">刷新</button>
@@ -1081,6 +1100,7 @@
                     <option value="wps">WPS (金山)</option>
                     <option value="doc">DOC (兼容)</option>
                     <option value="pdf">PDF (矢量)</option>
+                    <option value="ofd">OFD (国标公文)</option>
                     <option value="html">HTML</option>
                   </select>
                   <button type="button" class="btn btn-xs" id="btnDocSplitPreview" title="左右分屏实时预览">分屏预览</button>
@@ -1754,8 +1774,11 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <!-- 非阻塞可拖拽浮动 AI Copilot 窗口（随时调取，在当前态下一句话完成新建场景/建模板/修改优化/Chat2BI） -->
-  <button type="button" class="ai-fab no-print" id="aiCopilotFab" title="AI 浮动助手 (Ctrl+Shift+A)">✦ AI</button>
+  <!-- 非阻塞可拖拽浮动 AI Copilot 窗口（随时调取，支持贴边折叠不遮挡底部编辑区） -->
+  <div class="ai-fab-wrap no-print" id="aiFabWrap">
+    <button type="button" class="ai-fab" id="aiCopilotFab" title="AI 浮动助手 (Ctrl+Shift+A)">✦ AI</button>
+    <button type="button" class="ai-fab-dock-btn" id="btnAiFabDock" title="折叠贴边 / 展开浮球">›</button>
+  </div>
   <aside class="ai-float-win no-print" id="aiFloatWin" hidden>
     <div class="ai-float-resize-nw" id="aiFloatResizeNw" title="拖拽调整浮窗宽高"></div>
     <div class="ai-float-head" id="aiFloatDragHandle">
@@ -1764,6 +1787,7 @@
         <span class="ai-ctx-pill mono" id="aiFloatCtxBadge">当前态：工作台</span>
       </div>
       <div style="display:flex;gap:4px;">
+        <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClear" title="清空当前多轮对话上下文">清空</button>
         <button type="button" class="btn btn-xs" id="btnAiFloatCfg" title="AI 参数配置与高级工作台">⚙ 配置</button>
         <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClose" title="收起浮窗">✕</button>
       </div>

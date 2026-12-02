@@ -216,6 +216,32 @@ export class DataCenterUI {
           this.render();
         }
       });
+      row.addEventListener("contextmenu", (ev) => {
+        const found = items.find((x) => x.id === Number(row.dataset.itemId));
+        if (!found || typeof window.__openGlobalCtxMenu !== "function") return;
+        ev.preventDefault();
+        this.selectItem(found);
+        this.render();
+        const menuItems = [
+          {
+            label: "复制编码 / 名称",
+            onClick: () => navigator.clipboard?.writeText(found.code || found.name || "").then(() => showToast(`已复制 ${found.code || found.name}`, "ok")),
+          },
+        ];
+        if (this.tab === "datasets") {
+          menuItems.unshift({
+            label: "▶ 试跑预览数据",
+            onClick: () => document.getElementById("btnDcRunPreview")?.click(),
+          });
+        }
+        menuItems.push({ sep: true });
+        menuItems.push({
+          label: "删除该项",
+          danger: true,
+          onClick: () => document.getElementById("btnDcDelete")?.click(),
+        });
+        window.__openGlobalCtxMenu(ev.clientX, ev.clientY, menuItems);
+      });
     });
   }
 

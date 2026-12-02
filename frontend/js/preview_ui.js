@@ -1042,7 +1042,11 @@ export class PreviewUI {
         const extraCls = [];
         if (isStickyCol) extraCls.push("sticky-col");
         if (cell.comment) extraCls.push("has-comment");
-        const cmtTitleAttr = cell.comment ? ` title="${String(cell.comment).replace(/"/g, "&quot;")}"` : "";
+        if (cell.formulaError) extraCls.push("has-formula-err");
+        const titleParts = [];
+        if (cell.formulaError) titleParts.push(`公式错误: ${cell.formulaError}`);
+        if (cell.comment) titleParts.push(String(cell.comment));
+        const cmtTitleAttr = titleParts.length ? ` title="${titleParts.join("\n").replace(/"/g, "&quot;")}"` : "";
 
         const cwEntry = cellChartMap.get(key);
         if (cwEntry) {
@@ -1182,6 +1186,59 @@ export class PreviewUI {
       && !(sheet.merges || []).some((m) => Number(m.r2) > Number(m.r1));
 
     const bodyTrList = trs ? trs.split("</tr>").filter((x) => x.trim()).map((x) => `${x}</tr>`) : [];
+    box.oncontextmenu = (ev) => {
+      const td = ev.target.closest("td[data-r][data-c]");
+      if (!td || typeof window.__openGlobalCtxMenu !== "function") return;
+      ev.preventDefault();
+      const rr = Number(td.dataset.r);
+      const cc = Number(td.dataset.c);
+      const cObj = (sheet.cells || {})[`${rr},${cc}`] || {};
+      const cellTxt = String(cObj.display ?? td.textContent ?? "").trim();
+      const trEl = td.closest("tr");
+      const items = [
+        {
+          label: "复制单元格内容",
+          kbd: "Ctrl+C",
+          onClick: () => navigator.clipboard?.writeText(cellTxt).then(() => showToast("已复制单元格内容", "ok")),
+        },
+        {
+          label: "复制整行 (TSV)",
+          onClick: () => {
+            const rowTxt = trEl ? [...trEl.querySelectorAll("td[data-c]")].map((el) => el.textContent.trim()).join("\t") : cellTxt;
+            navigator.clipboard?.writeText(rowTxt).then(() => showToast("已复制整行数据", "ok"));
+          },
+        },
+        { sep: true },
+        {
+          label: cellTxt ? `高亮匹配「${cellTxt.slice(0, 12)}」` : "高亮匹配空值",
+          onClick: () => {
+            let hit = 0;
+            box.querySelectorAll(".report-table td[data-c]").forEach((el) => {
+              const matched = el.textContent.trim() === cellTxt;
+              el.style.outline = matched ? "2px solid var(--accent)" : "";
+              el.style.outlineOffset = matched ? "-2px" : "";
+              if (matched) hit++;
+            });
+            showToast(`已高亮 ${hit} 个相同值单元格`, "ok");
+          },
+        },
+        {
+          label: "清除高亮",
+          onClick: () => {
+            box.querySelectorAll(".report-table td[data-c]").forEach((el) => { el.style.outline = ""; });
+          },
+        },
+      ];
+      if (cObj.formulaError) {
+        items.push({ sep: true });
+        items.push({
+          label: "查看公式错误详情",
+          danger: true,
+          onClick: () => showToast(`公式错误：${cObj.formulaError}`, "danger"),
+        });
+      }
+      window.__openGlobalCtxMenu(ev.clientX, ev.clientY, items);
+    };
     box.innerHTML = `
       ${sheetSwitcher}
       <div class="print-paper ${multiColCls}">

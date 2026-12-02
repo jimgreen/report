@@ -4,19 +4,59 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
+import ipaddress
 import json
 import os
 import re
 import secrets
 import struct
+import threading
+import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from backend.db import get_meta_conn, now_iso
 from backend.services.auth_service import decrypt_secret_value, encrypt_secret_value
-from backend.services.datasource_service import execute_dataset_by_code, infer_field_meta
+from backend.services.datasource_service import execute_dataset_by_code, infer_field_meta, validate_api_url_ssrf
 from backend.services.formula_engine import index_to_col_letters, to_number
+
+_DOC_AI_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_DOC_AI_CACHE_LOCK = threading.Lock()
+_DOC_AI_CACHE_MAX = 256
+
+
+def _validate_ai_api_url(api_url: str, provider: str = "") -> None:
+    """校验 AI 接口地址安全性：阻断云元数据与非法协议，显式放行本机 Ollama，其余遵循 SSRF 策略。"""
+    u = (api_url or "").strip()
+    if not u:
+        return
+    parsed = urlparse(u)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"AI 接口地址仅支持 http/https 协议，当前为: {scheme or '空'}")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("AI 接口地址缺少有效主机名")
+
+    # 无条件阻断云元数据与链路本地地址
+    if host in ("169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "fd00:ec2::254"):
+        raise ValueError(f"AI 安全防护拦截：禁止访问云元数据地址 ({host})")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_link_local:
+            raise ValueError(f"AI 安全防护拦截：禁止访问链路本地地址 ({host})")
+    except ValueError as exc:
+        if "AI 安全防护拦截" in str(exc):
+            raise
+
+    # 本机私有部署 Ollama 显式放行回环地址
+    if (provider or "").strip().lower() == "ollama" and host in ("127.0.0.1", "localhost", "::1"):
+        return
+
+    validate_api_url_ssrf(u)
 
 AI_PROVIDER_PRESETS: list[dict[str, str]] = [
     {"provider": "offline", "label": "内置离线智能引擎（零依赖）", "api_url": "", "model": "offline-semantic-v2", "vision_model": "offline-vision-v1"},
@@ -86,9 +126,14 @@ def save_ai_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
         else:
             enc_key = ""
 
+        provider_val = str(payload.get("provider") or "offline").strip().lower()
+        api_url_val = str(payload.get("api_url") or "").strip()
+        if provider_val != "offline" and api_url_val:
+            _validate_ai_api_url(api_url_val, provider=provider_val)
+
         to_save = {
-            "provider": str(payload.get("provider") or "offline").strip().lower(),
-            "api_url": str(payload.get("api_url") or "").strip(),
+            "provider": provider_val,
+            "api_url": api_url_val,
             "api_key": enc_key,
             "model": str(payload.get("model") or "").strip() or "offline-semantic-v2",
             "vision_model": str(payload.get("vision_model") or "").strip() or "offline-vision-v1",
@@ -125,6 +170,7 @@ def test_ai_runtime_config(override: dict[str, Any] | None = None) -> dict[str, 
             "model": "offline-semantic-v2",
             "message": "内置离线智能引擎已就绪（零外网依赖，支持一句话建表、截图结构识别、Chat2BI 与对话式模板优化）",
         }
+    _validate_ai_api_url(api_url, provider=provider)
     headers = {"Content-Type": "application/json"}
     if cfg.get("api_key"):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
@@ -910,8 +956,9 @@ def chat2bi_analyze(
     dataset_code: str | None = None,
     *,
     limit: int = 500,
+    history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Chat2BI 对话式智能分析（纯离线精准语义统计 + 可选外部 LLM 摘要润色）。
+    """Chat2BI 对话式智能分析（纯离线精准语义统计 + 多轮上下文继承 + 可选外部 LLM 摘要润色）。
 
     结合数据集语义元数据自动识别维度、度量、聚合意图与 Top-N，在安全沙箱内执行查询，
     返回自然语言结论、等价只读 SQL、聚合数据、推荐图表组件配置与后续追问建议。
@@ -920,10 +967,27 @@ def chat2bi_analyze(
     if not q:
         raise ValueError("请输入分析问题")
 
+    hist_list = [h for h in (history or []) if isinstance(h, dict)][-6:]
+    is_followup_q = any(
+        k in q for k in ("改成", "换成", "改为", "只看", "前", "top", "降序", "升序", "折线", "柱状", "饼图", "漏斗", "表格", "明细", "再看看", "刚才", "上面")
+    )
+
     picked_code = (dataset_code or "").strip()
+    if not picked_code and is_followup_q and hist_list:
+        for h in reversed(hist_list):
+            hc = str(h.get("dataset_code") or "").strip()
+            if hc:
+                picked_code = hc
+                break
     if not picked_code:
         plan = ai_generate_template_plan(q, target_type="dashboard")
         picked_code = (plan.get("dataset_codes") or [""])[0]
+    if not picked_code and hist_list:
+        for h in reversed(hist_list):
+            hc = str(h.get("dataset_code") or "").strip()
+            if hc:
+                picked_code = hc
+                break
     if not picked_code:
         raise ValueError("未找到匹配的分析数据集")
 
@@ -932,7 +996,44 @@ def chat2bi_analyze(
     rows = list(res.get("rows") or [])
     cls = _classify_fields(fields, rows, meta)
 
+    # 0. 自动识别提问中的维度枚举值筛选（如“只看华东区”“筛选北京”），执行真实 WHERE 行级过滤
+    applied_filters: list[tuple[str, str]] = []
+    if rows and cls["dims"]:
+        for df in cls["dims"]:
+            distinct_vals: list[str] = []
+            seen_v: set[str] = set()
+            for r in rows:
+                sv = str(r.get(df) or "").strip()
+                if len(sv) >= 2 and sv not in seen_v:
+                    seen_v.add(sv)
+                    distinct_vals.append(sv)
+            # 优先匹配更长的枚举名避免子串冲突
+            matched_vals = [v for v in sorted(distinct_vals, key=len, reverse=True) if v in q]
+            if matched_vals and len(matched_vals) < len(distinct_vals):
+                keep_set = set(matched_vals)
+                rows = [r for r in rows if str(r.get(df) or "").strip() in keep_set]
+                for mv in matched_vals:
+                    applied_filters.append((df, mv))
+    where_sql = ""
+    where_note = ""
+    if applied_filters:
+        where_sql = " WHERE " + " AND ".join(f"{col} = '{val}'" for col, val in applied_filters)
+        where_note = "（已筛选 " + "、".join(f"{_f_label(meta, col)}={val}" for col, val in applied_filters) + "）"
+
     q_low = q.lower()
+
+    # 显式图表类型覆盖（便于多轮追问“改成折线图/换成饼图/看柱状图”）
+    explicit_chart = ""
+    if any(k in q for k in ("折线图", "折线", "曲线图", "曲线")):
+        explicit_chart = "line"
+    elif any(k in q for k in ("饼图", "环形图", "圆环图")):
+        explicit_chart = "pie"
+    elif any(k in q for k in ("柱状图", "柱图", "条形图")):
+        explicit_chart = "bar"
+    elif any(k in q for k in ("漏斗图", "漏斗")):
+        explicit_chart = "funnel"
+    elif any(k in q for k in ("表格", "明细表")):
+        explicit_chart = "table"
 
     # 1. 匹配提问中显式提到的维度与度量字段
     def _pick_field(candidates: list[str], fallback: list[str]) -> str:
@@ -945,8 +1046,8 @@ def chat2bi_analyze(
     is_trend = any(k in q for k in ("趋势", "走势", "变化", "按月", "每月", "逐月", "按日", "时间", "同比", "环比"))
     is_pie = any(k in q for k in ("占比", "比例", "分布", "构成", "份额"))
     is_funnel = any(k in q for k in ("漏斗", "转化"))
-    is_detail = any(k in q for k in ("明细", "列表", "清单", "全部记录"))
-    is_asc = any(k in q for k in ("最低", "最小", "倒数", "垫底"))
+    is_detail = (explicit_chart == "table") or any(k in q for k in ("明细", "列表", "清单", "全部记录"))
+    is_asc = any(k in q for k in ("最低", "最小", "倒数", "垫底", "升序"))
     is_avg = any(k in q for k in ("平均", "均值", "均价", "平均率"))
 
     top_n = 0
@@ -1003,7 +1104,9 @@ def chat2bi_analyze(
         out_fields = [dim_field, metric_field]
         out_rows = [{dim_field: r[dim_field], metric_field: r[metric_field]} for r in agg_rows]
 
-        if is_funnel:
+        if explicit_chart in ("line", "bar", "pie", "funnel"):
+            chart_type = explicit_chart
+        elif is_funnel:
             chart_type = "funnel"
         elif is_pie:
             chart_type = "pie"
@@ -1021,7 +1124,7 @@ def chat2bi_analyze(
         lim_sql = f" LIMIT {top_n}" if top_n > 0 else ""
         sql_preview = (
             f"SELECT {dim_field}, ROUND({agg_sql_fn}({metric_field}), 2) AS {metric_field} "
-            f"FROM {picked_code} GROUP BY {dim_field} ORDER BY "
+            f"FROM {picked_code}{where_sql} GROUP BY {dim_field} ORDER BY "
             f"{dim_field if is_trend else metric_field} {order_dir}{lim_sql}"
         )
 
@@ -1033,7 +1136,7 @@ def chat2bi_analyze(
             lead_word = "最低" if is_asc else "最高"
             share_txt = f"（占比 {share_pct:.1f}%）" if share_pct > 0 else ""
             answer = (
-                f"基于「{ds_info.get('name') or picked_code}」按{dim_lbl}统计{met_lbl}（{agg_cn}），"
+                f"基于「{ds_info.get('name') or picked_code}」{where_note}按{dim_lbl}统计{met_lbl}（{agg_cn}），"
                 f"共 {len(out_rows)} 个分组；总值 {total_val:,.2f}{met_unit}，均值 {avg_val:,.2f}{met_unit}；"
                 f"{lead_word}项为「{lead[dim_field]}」（{float(lead[metric_field]):,.2f}{met_unit}{share_txt}）。"
             )
@@ -1389,12 +1492,110 @@ def ai_refine_template(
             cfg.setdefault("page", {})["orientation"] = "landscape"
             changes.append("已将文档页面切换为 A4 横向排版")
 
+    # 若离线规则未命中且已配置外部 LLM，尝试由 LLM 返回受控 JSON Patch 并校验落库
+    mode_used = "offline_refine"
     if not changes:
-        # 兜底语义标注，确保每次对话优化都有明确反馈与留痕
-        cfg["aiLastRefineNote"] = ins[:120]
-        changes.append(f"已记录并应用 AI 优化指令：「{ins[:60]}」")
+        ai_cfg = get_ai_runtime_config(mask_key=False)
+        api_url = str(ai_cfg.get("api_url") or "").strip() if ai_cfg.get("provider") != "offline" else ""
+        if api_url:
+            try:
+                _validate_ai_api_url(api_url, provider=str(ai_cfg.get("provider") or ""))
+                headers = {"Content-Type": "application/json"}
+                if ai_cfg.get("api_key"):
+                    headers["Authorization"] = f"Bearer {ai_cfg['api_key']}"
+                sys_p = (
+                    "你是报表/大屏/文档模板编辑助手。根据用户指令输出严格 JSON 对象（不要多余文本），"
+                    "仅允许以下可选字段：{\"rename\": str, \"watermark\": str, \"orientation\": \"portrait\"|\"landscape\", "
+                    "\"theme\": \"scifi\"|\"light\", \"add_sign_footer\": bool, \"add_ai_block\": bool, \"toggle_echarts\": bool}。"
+                    "若指令超出以上受控操作，请返回 {\"unsupported\": true}。"
+                )
+                with httpx.Client(timeout=float(ai_cfg.get("timeout_sec") or 18.0)) as client:
+                    resp = client.post(
+                        api_url,
+                        headers=headers,
+                        json={
+                            "model": ai_cfg.get("model") or "gpt-4o-mini",
+                            "messages": [
+                                {"role": "system", "content": sys_p},
+                                {"role": "user", "content": f"模板类型：{tt}；当前名称：{current_name}；指令：{ins}"},
+                            ],
+                            "temperature": 0.1,
+                            "max_tokens": 512,
+                        },
+                    )
+                    resp.raise_for_status()
+                    raw_txt = resp.json()["choices"][0]["message"]["content"]
+                    m_js = re.search(r"\{.*\}", raw_txt, re.DOTALL)
+                    if m_js:
+                        patch = json.loads(m_js.group(0))
+                        if isinstance(patch, dict) and not patch.get("unsupported"):
+                            if isinstance(patch.get("rename"), str) and patch["rename"].strip():
+                                new_name = patch["rename"].strip()[:40]
+                                changes.append(f"LLM 精修：模板名称已更新为「{new_name}」")
+                            if isinstance(patch.get("watermark"), str) and patch["watermark"].strip():
+                                wm_v = patch["watermark"].strip()[:24]
+                                if tt == "document":
+                                    cfg.setdefault("page", {})["watermarkText"] = wm_v
+                                elif tt == "report":
+                                    (cfg.get("sheets") or [{}])[0].setdefault("pageSetup", {})["watermarkText"] = wm_v
+                                changes.append(f"LLM 精修：已设置防伪水印「{wm_v}」")
+                            if patch.get("orientation") in ("portrait", "landscape"):
+                                ori = patch["orientation"]
+                                if tt == "document":
+                                    cfg.setdefault("page", {})["orientation"] = ori
+                                elif tt == "report":
+                                    (cfg.get("sheets") or [{}])[0].setdefault("pageSetup", {})["orientation"] = ori
+                                changes.append(f"LLM 精修：已切换页面方向为 {ori}")
+                            if patch.get("theme") in ("scifi", "light") and tt == "dashboard":
+                                th = patch["theme"]
+                                cfg.setdefault("canvas", {})["theme"] = th
+                                cfg["canvas"]["bg"] = "#071122" if th == "scifi" else "#F8FAFC"
+                                changes.append(f"LLM 精修：画布主题已切换为 {th}")
+                            if patch.get("add_ai_block") and tt == "document":
+                                cfg.setdefault("blocks", []).append({
+                                    "id": f"ai_plug_{secrets.token_hex(2)}",
+                                    "type": "ai_analysis",
+                                    "title": "AI 智能诊断与决策建议",
+                                    "style": "executive",
+                                    "prompt": ins,
+                                })
+                                changes.append("LLM 精修：已追加 AI 智能分析块")
+                            if patch.get("add_sign_footer") and tt == "document":
+                                cfg.setdefault("blocks", []).append({
+                                    "id": f"sign_{secrets.token_hex(2)}",
+                                    "type": "sign_footer",
+                                    "left": "制表人：___________",
+                                    "center": "审核人：___________",
+                                    "right": "日期：#{_today}",
+                                })
+                                changes.append("LLM 精修：已追加三栏签字审批栏")
+                            if patch.get("toggle_echarts") and tt == "dashboard":
+                                pages = cfg.get("pages") or [{"name": "主屏", "widgets": cfg.get("widgets") or []}]
+                                for w in (pages[0].get("widgets") or []):
+                                    if w.get("type") in ("line", "bar", "pie", "gauge", "radar", "funnel", "scatter", "combo"):
+                                        w.setdefault("style", {})["renderer"] = "echarts"
+                                changes.append("LLM 精修：已将图表切换为离线 ECharts 渲染")
+                            if changes:
+                                mode_used = "llm_refine"
+            except Exception:
+                pass
 
-    return {"config": cfg, "name": new_name, "changes": changes, "mode": "offline_refine"}
+    if not changes:
+        suggest_map = {
+            "report": "支持指令示例：「把标题改为季度销售汇总」「开启首行冻结」「设置水印 内部机密」「切换为横向排版」",
+            "dashboard": "支持指令示例：「切换为科技深色主题」「切换为浅色主题」「把所有图表升级为 ECharts 渲染」「把标题改为运营监控大屏」",
+            "document": "支持指令示例：「在文档末尾增加签字栏」「插入 AI 智能分析块」「设置水印 内部资料」「切换为 A4 横向排版」",
+        }
+        return {
+            "config": current_config,
+            "name": current_name,
+            "changes": [],
+            "applied": False,
+            "mode": "unsupported",
+            "suggestion": suggest_map.get(tt, "请明确指定要修改的属性（如标题、主题配色、水印、方向、签字栏或 AI 分析块）。"),
+        }
+
+    return {"config": cfg, "name": new_name, "changes": changes, "applied": True, "mode": mode_used}
 
 
 def ai_auto_create_table_and_dataset(prompt: str) -> dict[str, Any]:
@@ -1511,6 +1712,8 @@ def ai_analyze_document_context(
     style: str = "executive",
     extra_rows: list[dict[str, Any]] | None = None,
     dataset_code: str = "",
+    force_refresh: bool = False,
+    cache_ttl: int = 600,
 ) -> dict[str, Any]:
     """文档模板内嵌 AI 分析插件核心引擎：
     根据用户预设提示词 + 自动汇总整篇文档已渲染内容（标题、正文、KPI 数值、明细表格与预警状态），
@@ -1582,14 +1785,39 @@ def ai_analyze_document_context(
         ] if part
     )
 
-    # 1. 若已配置外部 LLM，调用外部大模型基于整篇文档上下文深度生成
+    # 0. 读取运行配置并按 (provider + model + prompt + style + dataset + 内容摘要) 做 SHA-256 哈希缓存
     cfg = get_ai_runtime_config(mask_key=False)
-    api_url = str(cfg.get("api_url") or "").strip() if cfg.get("provider") != "offline" else ""
+    provider = str(cfg.get("provider") or "offline")
+    model_name = str(cfg.get("model") or "offline-semantic-v2")
+    cache_raw = f"{provider}|{model_name}|{title}|{style}|{dataset_code}|{user_prompt}|{context_digest}"
+    cache_key = hashlib.sha256(cache_raw.encode("utf-8")).hexdigest()
+    now_ts = time.monotonic()
+    if not force_refresh and cache_ttl > 0:
+        with _DOC_AI_CACHE_LOCK:
+            hit = _DOC_AI_CACHE.get(cache_key)
+            if hit and (now_ts - hit[0]) <= float(cache_ttl):
+                cached_res = copy.deepcopy(hit[1])
+                cached_res["cached"] = True
+                return cached_res
+
+    def _store_and_return(res_obj: dict[str, Any]) -> dict[str, Any]:
+        res_obj["cached"] = False
+        if cache_ttl > 0:
+            with _DOC_AI_CACHE_LOCK:
+                if len(_DOC_AI_CACHE) >= _DOC_AI_CACHE_MAX:
+                    oldest_k = min(_DOC_AI_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                    _DOC_AI_CACHE.pop(oldest_k, None)
+                _DOC_AI_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(res_obj))
+        return res_obj
+
+    # 1. 若已配置外部 LLM，调用外部大模型基于整篇文档上下文深度生成
+    api_url = str(cfg.get("api_url") or "").strip() if provider != "offline" else ""
     if api_url:
         headers = {"Content-Type": "application/json"}
         if cfg.get("api_key"):
             headers["Authorization"] = f"Bearer {cfg['api_key']}"
         try:
+            _validate_ai_api_url(api_url, provider=provider)
             with httpx.Client(timeout=float(cfg.get("timeout_sec") or 20.0)) as client:
                 resp = client.post(
                     api_url,
@@ -1607,13 +1835,13 @@ def ai_analyze_document_context(
                 resp.raise_for_status()
                 ai_txt = resp.json()["choices"][0]["message"]["content"].strip()
                 if ai_txt:
-                    return {
+                    return _store_and_return({
                         "title": title,
                         "text": ai_txt,
                         "mode": "llm",
-                        "provider": cfg.get("provider"),
+                        "provider": provider,
                         "context_blocks": len(rendered_blocks),
-                    }
+                    })
         except Exception:
             pass
 
@@ -1638,10 +1866,10 @@ def ai_analyze_document_context(
     else:
         lines.append(f"【响应预设分析指令（{user_prompt[:36]}）】建议保持高频数据自动同步机制，对波动率前 20% 的关键单元实施重点跟踪与周期复盘。")
 
-    return {
+    return _store_and_return({
         "title": title,
         "text": "\n".join(lines),
         "mode": "offline_analysis",
         "provider": "offline",
         "context_blocks": len(rendered_blocks),
-    }
+    })

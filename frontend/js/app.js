@@ -1639,9 +1639,36 @@ function initAiFloatCopilot() {
   const input = document.getElementById("aiFloatInput");
   if (!win || !fab || !feed || !input) return;
 
-  fab.addEventListener("click", () => toggleAiFloatWindow());
+  const fabWrap = document.getElementById("aiFabWrap");
+  const dockBtn = document.getElementById("btnAiFabDock");
+  const applyDockState = (docked) => {
+    if (!fabWrap) return;
+    fabWrap.classList.toggle("is-docked", !!docked);
+    if (dockBtn) {
+      dockBtn.textContent = docked ? "‹" : "›";
+      dockBtn.title = docked ? "展开 AI 浮球" : "折叠贴边";
+    }
+    localStorage.setItem("report_ai_fab_docked", docked ? "1" : "0");
+  };
+  applyDockState(localStorage.getItem("report_ai_fab_docked") === "1");
+  dockBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyDockState(!fabWrap?.classList.contains("is-docked"));
+  });
+
+  fab.addEventListener("click", () => {
+    if (fabWrap?.classList.contains("is-docked")) applyDockState(false);
+    toggleAiFloatWindow();
+  });
   document.getElementById("btnAiFloatClose")?.addEventListener("click", () => toggleAiFloatWindow(false));
   document.getElementById("btnAiFloatCfg")?.addEventListener("click", () => openAiGenerateModal("cfg"));
+
+  let copilotHistory = [];
+  document.getElementById("btnAiFloatClear")?.addEventListener("click", () => {
+    copilotHistory = [];
+    feed.innerHTML = "";
+    showToast("已清空多轮对话上下文", "ok");
+  });
 
   // 全局快捷键 Ctrl+Shift+A 随时呼出/收起浮动 AI 助手
   window.addEventListener("keydown", (e) => {
@@ -1783,14 +1810,37 @@ function initAiFloatCopilot() {
     renderShotPreview();
     const escText = sendText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br/>");
     appendMsg("is-user", escText + (shotToSend ? `<img class="ai-msg-shot" src="${shotToSend}" alt="已附截图" />` : ""));
-    const loading = appendMsg("is-bot", `<span style="color:var(--text-tertiary);">AI 正在当前态执行…</span>`);
+    const loading = appendMsg("is-bot", `<span style="color:var(--text-tertiary);">AI 正在分析意图…</span>`);
+    let streamBuf = "";
     try {
-      const res = await api.aiCopilot({
-        prompt: sendText,
-        context: _collectAiCopilotContext(),
-        image_base64: shotToSend || null,
+      const res = await api.aiCopilotStream(
+        {
+          prompt: sendText,
+          context: _collectAiCopilotContext(),
+          image_base64: shotToSend || null,
+          history: copilotHistory.slice(-5),
+        },
+        {
+          onStatus: (st) => {
+            if (!streamBuf && st?.message) {
+              loading.innerHTML = `<span style="color:var(--text-tertiary);">${String(st.message).replace(/</g, "&lt;")}</span>`;
+            }
+          },
+          onDelta: (chunk) => {
+            streamBuf += chunk;
+            loading.innerHTML = `<div>${streamBuf.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br/>")}</div>`;
+            feed.scrollTop = feed.scrollHeight;
+          },
+        }
+      );
+      loading.innerHTML = `<div>${(res.reply || "已完成").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br/>")}</div>`;
+      copilotHistory.push({
+        role: "user",
+        content: sendText,
+        intent: res.intent || "",
+        dataset_code: res.data?.dataset_code || "",
       });
-      loading.innerHTML = `<div>${res.reply || "已完成"}</div>`;
+      if (copilotHistory.length > 10) copilotHistory = copilotHistory.slice(-10);
       const act = res.action || {};
       if (act.type === "switch_scene" && act.scene_code) {
         await loadAllMeta();
@@ -1836,6 +1886,36 @@ function initAiFloatCopilot() {
         document.body.classList.toggle("mobile-mode", isMob);
         document.body.classList.toggle("mobile-frame", isMob && window.innerWidth >= 768);
         setTimeout(() => window.dispatchEvent(new Event("resize")), 100);
+      } else if (act.type === "offer_py_formula" && act.code) {
+        const pre = document.createElement("pre");
+        pre.className = "mono";
+        pre.style.cssText = "margin:6px 0 0;padding:6px 8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:4px;font-size:11px;overflow:auto;max-height:150px;white-space:pre-wrap;";
+        pre.textContent = act.code;
+        loading.appendChild(pre);
+        const bar = document.createElement("div");
+        bar.style.cssText = "display:flex;gap:6px;margin-top:6px;";
+        const insBtn = document.createElement("button");
+        insBtn.type = "button";
+        insBtn.className = "btn btn-xs btn-primary";
+        insBtn.textContent = "写入当前单元格 / 打开 PY 编辑器";
+        insBtn.addEventListener("click", async () => {
+          if (state.view !== "sheetDesigner") await switchView("sheetDesigner");
+          sheetDesigner.openPythonFormulaModal();
+          setTimeout(() => {
+            const ta = document.getElementById("pyFnCode");
+            if (ta) { ta.value = act.code; ta.focus(); }
+          }, 40);
+        });
+        const cpBtn = document.createElement("button");
+        cpBtn.type = "button";
+        cpBtn.className = "btn btn-xs";
+        cpBtn.textContent = "复制代码";
+        cpBtn.addEventListener("click", () => {
+          navigator.clipboard?.writeText(act.code).then(() => showToast("已复制 Python 公式代码", "ok"));
+        });
+        bar.appendChild(insBtn);
+        bar.appendChild(cpBtn);
+        loading.appendChild(bar);
       } else if (act.type === "show_chat2bi" && res.data) {
         const chartDiv = document.createElement("div");
         chartDiv.style.cssText = "width:100%;height:165px;margin-top:6px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:4px;";
@@ -3197,6 +3277,8 @@ async function bootstrap() {
   document.getElementById("btnAiGenerate")?.addEventListener("click", () => openAiGenerateModal("gen"));
   document.getElementById("btnGlobalAiHub")?.addEventListener("click", () => toggleAiFloatWindow(true));
   initAiFloatCopilot();
+  initGlobalDropAndCommandPalette();
+  initWorkspaceContextMenu();
   document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
   document.getElementById("btnAuthToggle").addEventListener("click", () => {
     if (state.user.authenticated) {
@@ -3606,6 +3688,232 @@ async function bootstrap() {
 
   await refreshAuthUI();
   await loadAllMeta();
+}
+
+/** 全站统一轻量右键菜单弹出器（支持分割线、快捷键、危险项与防边缘溢出） */
+window.__openGlobalCtxMenu = function openGlobalCtxMenu(clientX, clientY, items = []) {
+  document.getElementById("globalCtxMenu")?.remove();
+  const validItems = (items || []).filter(Boolean);
+  if (!validItems.length) return;
+  const menu = document.createElement("div");
+  menu.id = "globalCtxMenu";
+  menu.className = "ctx-menu open";
+  menu.innerHTML = validItems
+    .map((it, idx) =>
+      it.sep
+        ? '<div class="ctx-sep"></div>'
+        : `<button type="button" class="ctx-item ${it.danger ? "danger" : ""}" data-gctx-idx="${idx}" ${it.disabled ? "disabled" : ""}><span>${String(it.label || "").replace(/</g, "&lt;")}</span>${it.kbd ? `<span class="ctx-kbd">${String(it.kbd).replace(/</g, "&lt;")}</span>` : ""}</button>`
+    )
+    .join("");
+  document.body.appendChild(menu);
+  const mw = menu.offsetWidth || 190;
+  const mh = Math.min(menu.offsetHeight || 280, window.innerHeight - 16);
+  menu.style.left = `${Math.max(6, Math.min(window.innerWidth - mw - 8, clientX))}px`;
+  menu.style.top = `${Math.max(6, Math.min(window.innerHeight - mh - 8, clientY))}px`;
+
+  const closeMenu = () => {
+    menu.remove();
+    window.removeEventListener("mousedown", onOutside, true);
+    window.removeEventListener("keydown", onEsc, true);
+  };
+  const onOutside = (ev) => {
+    if (!menu.contains(ev.target)) closeMenu();
+  };
+  const onEsc = (ev) => {
+    if (ev.key === "Escape") closeMenu();
+  };
+  window.addEventListener("mousedown", onOutside, true);
+  window.addEventListener("keydown", onEsc, true);
+  menu.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-gctx-idx]");
+    if (!btn || btn.disabled) return;
+    const item = validItems[Number(btn.dataset.gctxIdx)];
+    closeMenu();
+    if (item && typeof item.onClick === "function") item.onClick();
+  });
+};
+
+/** 顶栏统一分组下拉 + 大屏工具栏折叠 + Ctrl+K 全局命令面板 */
+function initGlobalDropAndCommandPalette() {
+  document.addEventListener("click", (e) => {
+    const trig = e.target.closest("[data-global-drop-trigger]");
+    if (trig) {
+      e.stopPropagation();
+      const wrap = trig.closest("[data-global-drop]");
+      const willOpen = !wrap?.classList.contains("open");
+      document.querySelectorAll("[data-global-drop].open").forEach((el) => el.classList.remove("open"));
+      if (willOpen) wrap?.classList.add("open");
+      return;
+    }
+    if (!e.target.closest("[data-global-drop]")) {
+      document.querySelectorAll("[data-global-drop].open").forEach((el) => el.classList.remove("open"));
+    } else if (e.target.closest(".btn-drop-menu .btn")) {
+      document.querySelectorAll("[data-global-drop].open").forEach((el) => el.classList.remove("open"));
+    }
+  });
+
+  // 大屏工具栏一键折叠/展开
+  const biColBtn = document.getElementById("btnBiToolbarCollapse");
+  const biToolbar = document.getElementById("biToolbar");
+  if (biColBtn && biToolbar) {
+    const applyBiCol = (collapsed) => {
+      biToolbar.classList.toggle("is-collapsed", !!collapsed);
+      biColBtn.style.transform = collapsed ? "rotate(180deg)" : "";
+      localStorage.setItem("report_bi_tb_collapsed", collapsed ? "1" : "0");
+    };
+    applyBiCol(localStorage.getItem("report_bi_tb_collapsed") === "1");
+    biColBtn.addEventListener("click", () => applyBiCol(!biToolbar.classList.contains("is-collapsed")));
+  }
+
+  // 全局命令面板 (Ctrl+K)
+  const openCmdPalette = () => {
+    document.getElementById("globalCmdPalette")?.remove();
+    const bd = document.createElement("div");
+    bd.id = "globalCmdPalette";
+    bd.className = "cmd-palette-backdrop no-print";
+    bd.innerHTML = `
+      <div class="cmd-palette-box">
+        <input class="cmd-palette-input" id="cmdPaletteInput" placeholder="输入关键词搜索模板、数据集、页面或快捷命令… (↑↓选择 · Enter执行 · Esc关闭)" autocomplete="off" />
+        <div class="cmd-palette-list" id="cmdPaletteList"></div>
+      </div>
+    `;
+    document.body.appendChild(bd);
+    const inp = bd.querySelector("#cmdPaletteInput");
+    const listEl = bd.querySelector("#cmdPaletteList");
+    let activeIdx = 0;
+
+    const buildEntries = () => {
+      const entries = [
+        { label: "切换到：工作台", tag: "视图", kw: "workspace 工作台 首页", run: () => switchView("workspace") },
+        { label: "切换到：运行预览", tag: "视图", kw: "preview 运行预览", run: () => switchView("preview") },
+        { label: "切换到：表单设计器", tag: "视图", kw: "sheet 表单设计器 excel", run: () => switchView("sheetDesigner") },
+        { label: "切换到：大屏设计器", tag: "视图", kw: "screen dashboard 大屏设计器 bi", run: () => switchView("screenDesigner") },
+        { label: "切换到：文档设计器", tag: "视图", kw: "doc 文档设计器 word", run: () => switchView("docDesigner") },
+        { label: "切换到：数据中心", tag: "视图", kw: "data 数据中心 数据集 数据源", run: () => switchView("dataCenter") },
+        { label: "切换到：运维与调度", tag: "视图", kw: "ops 运维 调度 安全", run: () => switchView("ops") },
+        { label: "✦ 打开 AI 浮动助手", tag: "AI", kw: "ai copilot 助手 对话", run: () => toggleAiFloatWindow(true) },
+        { label: "打开 Python 语句公式 (=PY) 编辑器", tag: "公式", kw: "python py 公式 函数", run: async () => { await switchView("sheetDesigner"); sheetDesigner.openPythonFormulaModal(); } },
+        { label: "打开模板中心", tag: "模板", kw: "gallery 模板中心", run: () => document.getElementById("btnTemplateGallery")?.click() },
+        { label: "清理查询缓存", tag: "维护", kw: "cache 清理缓存", run: () => document.getElementById("btnWsClearCache")?.click() },
+      ];
+      (state.reports || []).slice(0, 60).forEach((r) => {
+        entries.push({ label: `表单：${r.name}`, tag: r.code, kw: `report 表单 ${r.name} ${r.code}`, run: async () => { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(r.id); } });
+      });
+      (state.dashboards || []).slice(0, 60).forEach((d) => {
+        entries.push({ label: `大屏：${d.name}`, tag: d.code, kw: `dashboard 大屏 ${d.name} ${d.code}`, run: async () => { await switchView("screenDesigner"); await screenDesigner.populateSelector(d.id); } });
+      });
+      (state.documents || []).slice(0, 60).forEach((d) => {
+        entries.push({ label: `文档：${d.name}`, tag: d.code, kw: `document 文档 ${d.name} ${d.code}`, run: async () => { await switchView("docDesigner"); await docDesigner.populateSelector(d.id); } });
+      });
+      (state.datasets || []).slice(0, 60).forEach((ds) => {
+        entries.push({ label: `数据集：${ds.name}`, tag: ds.code, kw: `dataset 数据集 ${ds.name} ${ds.code}`, run: async () => { await switchView("dataCenter"); } });
+      });
+      return entries;
+    };
+
+    const allEntries = buildEntries();
+    let curFiltered = allEntries.slice(0, 18);
+
+    const renderList = () => {
+      const q = (inp?.value || "").trim().toLowerCase();
+      curFiltered = (q ? allEntries.filter((e) => (e.label + " " + e.kw).toLowerCase().includes(q)) : allEntries).slice(0, 18);
+      if (activeIdx >= curFiltered.length) activeIdx = 0;
+      listEl.innerHTML = curFiltered.length
+        ? curFiltered
+            .map((e, i) => `<button type="button" class="cmd-palette-item ${i === activeIdx ? "is-active" : ""}" data-cmd-i="${i}"><span>${e.label.replace(/</g, "&lt;")}</span><span class="cmd-palette-tag mono">${String(e.tag || "").replace(/</g, "&lt;")}</span></button>`)
+            .join("")
+        : `<div style="padding:12px;text-align:center;font-size:12px;color:var(--text-tertiary);">未找到匹配项</div>`;
+    };
+    const close = () => bd.remove();
+    const execIdx = (i) => {
+      const item = curFiltered[i];
+      close();
+      if (item && typeof item.run === "function") item.run();
+    };
+
+    renderList();
+    inp?.focus();
+    bd.addEventListener("mousedown", (ev) => { if (ev.target === bd) close(); });
+    inp?.addEventListener("input", () => { activeIdx = 0; renderList(); });
+    inp?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); close(); }
+      else if (ev.key === "ArrowDown") { ev.preventDefault(); activeIdx = (activeIdx + 1) % Math.max(1, curFiltered.length); renderList(); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); activeIdx = (activeIdx - 1 + Math.max(1, curFiltered.length)) % Math.max(1, curFiltered.length); renderList(); }
+      else if (ev.key === "Enter") { ev.preventDefault(); execIdx(activeIdx); }
+    });
+    listEl?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-cmd-i]");
+      if (btn) execIdx(Number(btn.dataset.cmdI));
+    });
+  };
+
+  document.getElementById("btnGlobalCmdPalette")?.addEventListener("click", openCmdPalette);
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.activeView !== "sheetDesigner") {
+      e.preventDefault();
+      openCmdPalette();
+    }
+  });
+}
+
+/** 工作台模板列表右键菜单 */
+function initWorkspaceContextMenu() {
+  const tbody = document.getElementById("wsTableBody");
+  if (!tbody) return;
+  tbody.addEventListener("contextmenu", (e) => {
+    const tr = e.target.closest("tr");
+    if (!tr) return;
+    const actBtn = tr.querySelector("[data-act],[data-pt-act]");
+    if (!actBtn) return;
+    const id = Number(actBtn.dataset.id || 0);
+    if (!id) return;
+    e.preventDefault();
+    const tab = state.wsTab;
+    if (tab === "portals") {
+      window.__openGlobalCtxMenu(e.clientX, e.clientY, [
+        { label: "打开数据门户", onClick: () => tr.querySelector('[data-pt-act="preview"]')?.click() },
+        { label: "编排门户页面", onClick: () => tr.querySelector('[data-pt-act="edit"]')?.click() },
+        { sep: true },
+        { label: "删除门户", danger: true, onClick: () => tr.querySelector('[data-pt-act="delete"]')?.click() },
+      ]);
+      return;
+    }
+    const targetType = tab === "reports" ? "report" : tab === "documents" ? "document" : "dashboard";
+    const list = tab === "reports" ? state.reports : tab === "documents" ? state.documents : state.dashboards;
+    const item = (list || []).find((x) => Number(x.id) === id);
+    const favBtn = tr.querySelector("[data-ws-fav]");
+    window.__openGlobalCtxMenu(e.clientX, e.clientY, [
+      { label: "打开设计器", onClick: () => tr.querySelector('[data-act="design"]')?.click() },
+      { label: "运行预览", onClick: () => tr.querySelector('[data-act="preview"]')?.click() },
+      { label: item?.is_favorite ? "取消收藏置顶" : "★ 收藏置顶", onClick: () => favBtn?.click() },
+      { sep: true },
+      { label: "外链分享", onClick: () => tr.querySelector('[data-act="share"]')?.click() },
+      { label: "切换业务场景", onClick: () => tr.querySelector('[data-act="scene"]')?.click() },
+      { label: "复制副本", onClick: () => tr.querySelector('[data-act="clone"]')?.click() },
+      {
+        label: "复制模板编码",
+        onClick: () => {
+          if (item?.code) navigator.clipboard?.writeText(item.code).then(() => showToast(`已复制编码 ${item.code}`, "ok"));
+        },
+      },
+      {
+        label: "导出 JSON 模板",
+        onClick: async () => {
+          try {
+            const full = targetType === "report" ? await api.getReport(id) : targetType === "document" ? await api.getDocument(id) : await api.getDashboard(id);
+            const blob = new Blob([JSON.stringify(full, null, 2)], { type: "application/json" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = `${item?.code || targetType}_${id}.json`;
+            a.click();
+            showToast("已导出 JSON 模板", "ok");
+          } catch (err) { showToast(err.message, "danger"); }
+        },
+      },
+      { sep: true },
+      { label: "删除模板", danger: true, onClick: () => tr.querySelector('[data-act="delete"]')?.click() },
+    ]);
+  });
 }
 
 bootstrap();

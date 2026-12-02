@@ -1078,7 +1078,10 @@ export class SheetDesigner {
     else if (mColon) initCode = mColon[1].trim();
 
     const presets = [
-      { name: "区域求和（保留2位小数）", code: `round(sum(nums("${autoRng}")), 2)` },
+      { name: "区域求和（保留2位小数）", code: `round(sum(rng("${autoRng}")), 2)` },
+      { name: "自定义函数：三档阶梯提成 (def)", code: `def calc_tier(amt, rate=0.05):\n    if amt <= 10000:\n        return amt * rate\n    elif amt <= 50000:\n        return 10000 * rate + (amt - 10000) * (rate + 0.03)\n    return 10000 * rate + 40000 * (rate + 0.03) + (amt - 50000) * (rate + 0.07)\n\nresult = round(calc_tier(num(B2, 25000), num(param("rate", 0.05), 0.05)), 2)` },
+      { name: "多变量输入：含税净利与奖金 (params)", code: `tax_rate = num(param("tax_rate", 0.13), 0.13)\nbonus = num(param("bonus", 500), 500)\nbase = num(B2, 10000)\nresult = round(base * (1 - tax_rate) + bonus, 2)` },
+      { name: "高精度财务：复利终值计算 (Decimal + def)", code: `def compound(p, r, years):\n    return round(float(Decimal(str(p)) * ((Decimal("1") + Decimal(str(r))) ** int(years))), 2)\n\nresult = compound(num(B2, 10000), num(param("rate", 0.045), 0.045), int(num(param("years", 3), 3)))` },
       { name: "中位数与均值对比", code: `vals = nums("${autoRng}")\nresult = round(stats.median(vals), 2) if vals else 0` },
       { name: "条件分档评级（多行 if/elif）", code: `v = num(cell("${r1 > 0 ? toA1(r1 - 1, c1) : "B2"}"))\nif v >= 90:\n    result = "优秀"\nelif v >= 75:\n    result = "良好"\nelse:\n    result = "待提升"` },
       { name: "区域异常值过滤求和（推导式）", code: `vals = [x for x in nums("${autoRng}") if x > 0]\nresult = round(sum(vals) / len(vals), 2) if vals else 0` },
@@ -1087,11 +1090,15 @@ export class SheetDesigner {
     ];
     const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const snippets = [
+      { label: "def fn():", code: "def calc(x):\n    return x\n" },
+      { label: `param("k", 0)`, code: `param("k", 0)` },
+      { label: `rng("${autoRng}")`, code: `rng("${autoRng}")` },
       { label: `nums("${autoRng}")`, code: `nums("${autoRng}")` },
       { label: `cell("B2")`, code: `cell("B2")` },
-      { label: `rng("${autoRng}")`, code: `rng("${autoRng}")` },
+      { label: "Decimal()", code: 'Decimal("0")' },
+      { label: "nsum()", code: "nsum()" },
+      { label: `col("ds","f")`, code: 'col("sales", "amount")' },
       { label: "stats.median()", code: "stats.median()" },
-      { label: "math.sqrt()", code: "math.sqrt()" },
       { label: "rmb()", code: "rmb()" },
       { label: "row()", code: "row()" },
     ];
@@ -1130,9 +1137,20 @@ export class SheetDesigner {
             ${snippets.map((s, i) => `<button type="button" class="btn btn-xs mono" data-py-snip="${i}">${esc(s.label)}</button>`).join("")}
           </div>
         </div>
+        <div class="py-formula-row">
+          <label>多变量输入</label>
+          <input class="ctrl-input mono" id="pyFnVars" style="height:24px;font-size:11.5px;" placeholder='可选试算变量，如 tax_rate=0.13, bonus=500 或 {"rate":0.05}' />
+        </div>
+        <div class="py-formula-row">
+          <label>✦ AI 帮写</label>
+          <div style="display:flex;gap:4px;flex:1;">
+            <input class="ctrl-input" id="pyFnAiPrompt" style="height:24px;font-size:11.5px;flex:1;" placeholder="一句话生成复杂函数公式，如：按B2金额计算三档阶梯提成" />
+            <button type="button" class="btn btn-xs" id="btnPyFnAiGen">生成</button>
+          </div>
+        </div>
         <div class="py-formula-code-row">
           <label>Python 代码</label>
-          <textarea class="ctrl-textarea mono" id="pyFnCode" spellcheck="false" placeholder="单行直接返回；多行给 result 赋值；可直接点击/拖选表单单元格取值（Ctrl+Enter 写入）">${esc(initCode)}</textarea>
+          <textarea class="ctrl-textarea mono" id="pyFnCode" spellcheck="false" placeholder="支持 def 自定义函数、while/for/try、Decimal 与多变量输入；多行给 result 赋值（Ctrl+Enter 写入）">${esc(initCode)}</textarea>
         </div>
       </div>
       <div class="py-formula-foot">
@@ -1196,11 +1214,43 @@ export class SheetDesigner {
       });
       if (evalBtn) evalBtn.disabled = true;
       if (outEl) { outEl.style.color = "var(--text-tertiary)"; outEl.textContent = "试算中…"; }
+      const parsePyVars = () => {
+        const raw = (win.querySelector("#pyFnVars")?.value || "").trim();
+        if (!raw) return {};
+        if (raw.startsWith("{")) {
+          try { const o = JSON.parse(raw); return o && typeof o === "object" ? o : {}; } catch { return {}; }
+        }
+        const out = {};
+        raw.split(/[,，;；\n]+/).forEach((seg) => {
+          const idx = seg.indexOf("=");
+          if (idx <= 0) return;
+          const k = seg.slice(0, idx).trim();
+          const vRaw = seg.slice(idx + 1).trim();
+          if (!k) return;
+          if (vRaw === "true") out[k] = true;
+          else if (vRaw === "false") out[k] = false;
+          else if (vRaw !== "" && !Number.isNaN(Number(vRaw))) out[k] = Number(vRaw);
+          else out[k] = vRaw.replace(/^["']|["']$/g, "");
+        });
+        return out;
+      };
       try {
-        const res = await api.evalPythonFormula({ code, cells: snapCells, cur_row: r1 });
+        const res = await api.evalPythonFormula({
+          code,
+          cells: snapCells,
+          cur_row: r1,
+          report_id: this.currentId || null,
+          use_live_data: true,
+          variables: parsePyVars(),
+        });
         if (res.ok) {
           const disp = typeof res.result === "object" ? JSON.stringify(res.result) : String(res.result ?? "");
-          if (outEl) { outEl.style.color = "#16A34A"; outEl.textContent = `= ${disp}`; outEl.title = `结果 (${res.type})：${disp}`; }
+          const liveTag = res.live_sampled ? " [实数样本]" : "";
+          if (outEl) {
+            outEl.style.color = "#16A34A";
+            outEl.textContent = `= ${disp}${liveTag}`;
+            outEl.title = `结果 (${res.type})${liveTag}：${disp}`;
+          }
         } else {
           if (outEl) { outEl.style.color = "var(--danger)"; outEl.textContent = res.error || "执行出错"; outEl.title = res.error || ""; }
         }
@@ -1209,6 +1259,29 @@ export class SheetDesigner {
       } finally {
         if (evalBtn) evalBtn.disabled = false;
       }
+    });
+    const runAiGenPy = async () => {
+      const pInp = win.querySelector("#pyFnAiPrompt");
+      const genBtn = win.querySelector("#btnPyFnAiGen");
+      const q = (pInp?.value || "").trim();
+      if (!q) { showToast("请输入公式需求描述", "warn"); pInp?.focus(); return; }
+      if (genBtn) genBtn.disabled = true;
+      try {
+        const res = await api.aiGenPyFormula({ prompt: q, target_cell: targetAddr, auto_range: autoRng });
+        if (res.code && ta) {
+          ta.value = res.code;
+          ta.focus();
+          showToast(res.description || "已生成 Python 公式代码", "ok");
+        }
+      } catch (err) {
+        showToast(err.message, "danger");
+      } finally {
+        if (genBtn) genBtn.disabled = false;
+      }
+    };
+    win.querySelector("#btnPyFnAiGen")?.addEventListener("click", runAiGenPy);
+    win.querySelector("#pyFnAiPrompt")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); runAiGenPy(); }
     });
     win.querySelector("#pyFnPreset")?.addEventListener("change", (e) => {
       const idx = Number(e.target.value);
@@ -4745,6 +4818,8 @@ export class SheetDesigner {
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
+        { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
+        { ico: "table", id: "copySelMarkdown", label: "复制选区为 Markdown" },
         {
           ico: "table",
           label: "分组、分页与冻结",
@@ -4794,6 +4869,8 @@ export class SheetDesigner {
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
+        { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
+        { ico: "table", id: "copySelMarkdown", label: "复制选区为 Markdown" },
         {
           ico: "table",
           label: "排序、拆表与冻结",
@@ -4904,6 +4981,8 @@ export class SheetDesigner {
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
+        { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
+        { ico: "table", id: "copySelMarkdown", label: "复制选区为 Markdown" },
         {
           ico: "size",
           label: "行高与列宽",
@@ -5203,6 +5282,24 @@ export class SheetDesigner {
           case "openCellFormat": this._openCellFormatModal(); break;
           case "openRichText": this._openCellRichTextModal(r1, c1); break;
           case "openPyFormula": this.openPythonFormulaModal(); break;
+          case "openPyFormulaAi":
+            this.openPythonFormulaModal();
+            setTimeout(() => document.getElementById("pyFnAiPrompt")?.focus(), 40);
+            break;
+          case "copySelMarkdown": {
+            const { r1, c1, r2, c2 } = this.normSel;
+            const rowsMd = [];
+            for (let rr = r1; rr <= r2; rr++) {
+              const vals = [];
+              for (let cc = c1; cc <= c2; cc++) {
+                vals.push(String((this.sheet?.cells || {})[`${rr},${cc}`]?.value ?? "").replace(/\|/g, "\\|").replace(/\n/g, " "));
+              }
+              rowsMd.push(`| ${vals.join(" | ")} |`);
+              if (rr === r1) rowsMd.push(`| ${vals.map(() => "---").join(" | ")} |`);
+            }
+            navigator.clipboard?.writeText(rowsMd.join("\n")).then(() => showToast("已复制选区为 Markdown 表格", "ok")).catch(() => showToast("复制失败", "warn"));
+            break;
+          }
           case "openHyperlink": this._openHyperlinkModal(); break;
           case "insRowColor":
             this.snapshot();

@@ -154,13 +154,13 @@ def get_version_diff(
     """结构化版本历史差异对比（未指定 to_version_id 时自动与当前线上最新版本对比）。"""
     tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents"}
     with get_meta_conn() as conn:
-        v_from = conn.execute("SELECT * FROM template_versions WHERE id = ?", (from_version_id,)).fetchone()
+        v_from = conn.execute("SELECT * FROM versions WHERE id = ?", (from_version_id,)).fetchone()
         if not v_from:
             raise HTTPException(status_code=404, detail=f"历史版本 #{from_version_id} 不存在")
         old_cfg = json.loads(v_from["config_json"] or "{}")
         from_label = f"v{v_from['version_no']} ({v_from['created_at']})"
         if to_version_id:
-            v_to = conn.execute("SELECT * FROM template_versions WHERE id = ?", (to_version_id,)).fetchone()
+            v_to = conn.execute("SELECT * FROM versions WHERE id = ?", (to_version_id,)).fetchone()
             if not v_to:
                 raise HTTPException(status_code=404, detail=f"目标版本 #{to_version_id} 不存在")
             new_cfg = json.loads(v_to["config_json"] or "{}")

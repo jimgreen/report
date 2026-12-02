@@ -452,6 +452,49 @@ export const api = {
   aiAutoTable: (data) => request("/api/ai/auto-table", { method: "POST", body: JSON.stringify(data) }),
   aiDocAnalyze: (data) => request("/api/ai/doc-analyze", { method: "POST", body: JSON.stringify(data) }),
   aiCopilot: (data) => request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) }),
+  async aiCopilotStream(data, { onStatus, onDelta } = {}) {
+    try {
+      const res = await fetch("/api/ai/copilot/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      if (!res.ok || !res.body) {
+        return await request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) });
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      let finalPayload = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const frames = buf.split("\n\n");
+        buf = frames.pop() || "";
+        for (const frame of frames) {
+          let ev = "message";
+          let dataLine = "";
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) ev = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+          }
+          if (!dataLine) continue;
+          let obj = null;
+          try { obj = JSON.parse(dataLine); } catch { continue; }
+          if (ev === "status" && onStatus) onStatus(obj);
+          else if (ev === "delta" && onDelta) onDelta(obj.text || "");
+          else if (ev === "done") finalPayload = obj;
+          else if (ev === "error") throw new Error(obj.error || "AI 执行失败");
+        }
+      }
+      if (finalPayload) return finalPayload;
+      return await request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) });
+    } catch (err) {
+      if (err && /AI 执行失败/.test(String(err.message || ""))) throw err;
+      return await request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) });
+    }
+  },
   listUsers: () => request("/api/users"),
   createUser: (data) => request("/api/users", { method: "POST", body: JSON.stringify(data) }),
   deleteUser: (id) => request(`/api/users/${id}`, { method: "DELETE" }),
@@ -498,6 +541,8 @@ export const api = {
     request("/api/ops/test-smtp", { method: "POST", body: JSON.stringify({ to_addrs }) }),
   evalPythonFormula: (payload) =>
     request("/api/reports/eval-python-formula", { method: "POST", body: JSON.stringify(payload) }),
+  aiGenPyFormula: (payload) =>
+    request("/api/ai/gen-py-formula", { method: "POST", body: JSON.stringify(payload) }),
   listShares: () => request("/api/shares"),
   revokeShare: (token) => request(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" }),
   async exportPackage(payload = {}, fallbackName = "report_bundle.rpkg.zip") {

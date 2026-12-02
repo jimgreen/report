@@ -2058,10 +2058,32 @@ export class ScreenDesigner {
     const menu = document.createElement("div");
     menu.id = "biContextMenu";
     menu.className = "ctx-menu open";
-    menu.innerHTML = `<button class="ctx-item" data-bctx="paste"><span>粘贴组件</span><span class="ctx-kbd">Ctrl+V</span></button>`;
+    menu.innerHTML = [
+      { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
+      { id: "sel_all", label: "全选画布组件", kbd: "Ctrl+A" },
+      { sep: true },
+      { id: "add_kpi", label: "+ KPI 指标卡" },
+      { id: "add_bar", label: "+ 柱状图 (ECharts)" },
+      { id: "add_line", label: "+ 折线图 (ECharts)" },
+      { id: "add_pie", label: "+ 环形/饼图 (ECharts)" },
+      { id: "add_table", label: "+ 明细数据表" },
+      { id: "add_title", label: "+ 大屏标题栏" },
+      { sep: true },
+      { id: "zoom_fit", label: "画布自适应缩放 (Fit)" },
+      { id: "toggle_ruler", label: "显示 / 隐藏标尺参考线" },
+      { id: "toggle_minimap", label: "显示 / 隐藏导航小地图" },
+      { id: "toggle_mock", label: "切换模拟数据预览" },
+    ]
+      .map((it) =>
+        it.sep
+          ? '<div class="ctx-sep"></div>'
+          : `<button class="ctx-item" data-bctx="${it.id}"><span>${it.label}</span>${it.kbd ? `<span class="ctx-kbd">${it.kbd}</span>` : ""}</button>`
+      )
+      .join("");
     document.body.appendChild(menu);
-    menu.style.left = `${Math.min(window.innerWidth - 200, Math.max(6, clientX))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 100, Math.max(6, clientY))}px`;
+    const mh = Math.min(menu.offsetHeight || 360, window.innerHeight - 16);
+    menu.style.left = `${Math.min(window.innerWidth - 210, Math.max(6, clientX))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - mh - 8, Math.max(6, clientY))}px`;
     const closeOnOut = (ev) => {
       if (!menu.contains(ev.target)) {
         this._hideBiContextMenu();
@@ -2072,9 +2094,23 @@ export class ScreenDesigner {
     menu.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-bctx]");
       if (!btn) return;
+      const act = btn.dataset.bctx;
       this._hideBiContextMenu();
       window.removeEventListener("mousedown", closeOnOut, true);
-      if (btn.dataset.bctx === "paste") this.pasteFromClipboard(null);
+      if (act === "paste") this.pasteFromClipboard(null);
+      else if (act === "sel_all") {
+        this.multiSelected = new Set((this.widgets || []).map((x) => x.id));
+        this.selectedId = this.widgets?.[0]?.id || null;
+        this.renderCanvas();
+      } else if (act.startsWith("add_")) {
+        const wType = act.slice(4);
+        if (typeof this.addWidget === "function") this.addWidget(wType);
+      } else if (act === "zoom_fit") {
+        const zSel = document.getElementById("biZoomSelect");
+        if (zSel) { zSel.value = "fit"; zSel.dispatchEvent(new Event("change")); }
+      } else if (act === "toggle_ruler") document.getElementById("btnBiRulerToggle")?.click();
+      else if (act === "toggle_minimap") document.getElementById("btnBiMinimapToggle")?.click();
+      else if (act === "toggle_mock") document.getElementById("btnBiMockData")?.click();
     });
   }
 
@@ -2083,6 +2119,8 @@ export class ScreenDesigner {
     const menu = document.createElement("div");
     menu.id = "biContextMenu";
     menu.className = "ctx-menu open";
+    const isEc = (w.style || {}).renderer === "echarts";
+    const isChart = ["bar", "line", "pie", "combo", "gauge", "radar", "funnel", "scatter"].includes(w.type);
     menu.innerHTML = [
       { id: "copy", label: "复制组件", kbd: "Ctrl+C" },
       { id: "cut", label: "剪切组件", kbd: "Ctrl+X" },
@@ -2090,10 +2128,14 @@ export class ScreenDesigner {
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
       { id: "brush", label: "复制外观样式刷" },
       { id: "save_snippet", label: "收藏为复用模块" },
+      ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
+      { id: "export_png", label: "导出此组件为 PNG" },
       { sep: true },
       { id: "group", label: "编组选中组件", kbd: "Ctrl+G" },
       { id: "ungroup", label: "解散分组", kbd: "Ctrl+Shift+G" },
       { sep: true },
+      { id: "up", label: "上移一层" },
+      { id: "down", label: "下移一层" },
       { id: "top", label: "置于顶层" },
       { id: "bottom", label: "置于底层" },
       { id: "lock", label: w.locked ? "解除锁定" : "锁定位置" },
@@ -2144,6 +2186,31 @@ export class ScreenDesigner {
         this.groupSelected();
       } else if (act === "ungroup") {
         this.ungroupSelected();
+      } else if (act === "up") {
+        this.snapshot();
+        w.zIndex = Number(w.zIndex || 1) + 1;
+        this.renderCanvas();
+      } else if (act === "down") {
+        this.snapshot();
+        w.zIndex = Math.max(1, Number(w.zIndex || 1) - 1);
+        this.renderCanvas();
+      } else if (act === "toggle_ec") {
+        this.snapshot();
+        w.style = w.style || {};
+        w.style.renderer = w.style.renderer === "echarts" ? "canvas" : "echarts";
+        this.renderAll();
+        showToast(`已切换为 ${w.style.renderer === "echarts" ? "ECharts" : "原生 Canvas"} 渲染`, "ok");
+      } else if (act === "export_png") {
+        const card = document.querySelector(`.bi-widget-card[data-wid="${w.id}"] canvas`);
+        if (card) {
+          const a = document.createElement("a");
+          a.href = card.toDataURL("image/png");
+          a.download = `${w.title || w.id}.png`;
+          a.click();
+          showToast("已导出组件 PNG 图片", "ok");
+        } else {
+          showToast("该组件当前无 Canvas 画面可导出", "warn");
+        }
       } else if (act === "top") {
         this.snapshot();
         w.zIndex = Math.max(...this.widgets.map((x) => x.zIndex || 1), 1) + 1;
