@@ -1738,6 +1738,7 @@ export class PreviewUI {
             onSignal: (srcW, sig, payload) => screenRuntime.emit(srcW.id, sig, payload),
             onRequestWriteback: (req) => screenRuntime.openWritebackModal(req),
             onRequestBatchWriteback: (req) => screenRuntime.openBatchWritebackModal(req),
+            onRequestInsertRow: (req) => screenRuntime.openInsertRowModal(req),
           })
         );
       }

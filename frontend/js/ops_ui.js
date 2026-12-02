@@ -30,7 +30,7 @@ export class OpsUI {
 
   async refresh() {
     try {
-      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares, actCmds, actJobs, wbAudits] = await Promise.all([
+      const [jobs, runs, diag, users, fonts, geoMaps, auditLogs, recycleItems, shares, actCmds, actJobs, wbAudits, wbApprovals] = await Promise.all([
         api.listJobs(),
         api.listJobRuns(),
         api.diagnostics(),
@@ -43,6 +43,7 @@ export class OpsUI {
         api.listActionCommands().catch(() => ({ items: [] })),
         api.listActionJobs(40).catch(() => ({ items: [] })),
         api.listWritebackAudits(30).catch(() => ({ items: [] })),
+        api.listWritebackApprovals("", 30).catch(() => ({ items: [] })),
       ]);
       this.jobs = jobs;
       this.runs = runs;
@@ -56,6 +57,7 @@ export class OpsUI {
       this.actionCommands = actCmds?.items || [];
       this.actionJobs = actJobs?.items || [];
       this.writebackAudits = wbAudits?.items || [];
+      this.writebackApprovals = wbApprovals?.items || [];
       this.render();
     } catch (err) {
       showToast(err.message, "danger");
@@ -352,6 +354,36 @@ export class OpsUI {
         </div>
         <div class="panel" style="margin-top:8px;min-height:0;">
           <div class="panel-head">
+            <h2 class="panel-title">✅ 待审批数据回写队列 (${(this.writebackApprovals || []).filter((x) => x.status === "pending").length} 待审 / ${(this.writebackApprovals || []).length})</h2>
+          </div>
+          <div class="table-wrap" style="max-height:190px;">
+            <table class="data-table">
+              <thead><tr><th style="width:150px;">审批单号</th><th style="width:130px;">提交时间</th><th style="width:82px;">提交人</th><th style="width:108px;">目标表</th><th>变更摘要</th><th style="width:74px;">状态</th><th style="width:130px;">操作</th></tr></thead>
+              <tbody>
+                ${(this.writebackApprovals || []).map((a) => `
+                  <tr>
+                    <td class="mono" style="font-size:11px;">${esc(a.approval_uid)}</td>
+                    <td class="mono" style="font-size:11px;color:var(--text-secondary);">${esc(a.created_at)}</td>
+                    <td>${esc(a.submitter)}</td>
+                    <td class="mono">${esc(a.table_name)}</td>
+                    <td style="font-size:11.5px;">${esc(a.summary)}${a.reason ? ` · ${esc(a.reason)}` : ""}</td>
+                    <td><span class="badge ${a.status === "approved" ? "badge-ok" : a.status === "rejected" ? "badge-danger" : "badge-warn"}">${esc(a.status)}</span></td>
+                    <td>
+                      ${a.status === "pending"
+                        ? `<span class="row-actions">
+                            <button type="button" class="btn btn-xs btn-primary" data-apv-ok="${esc(a.approval_uid)}">✓ 批准</button>
+                            <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-apv-no="${esc(a.approval_uid)}">驳回</button>
+                          </span>`
+                        : `<span class="mono" style="font-size:10.5px;color:var(--text-tertiary);">${esc(a.reviewer || "—")}</span>`}
+                    </td>
+                  </tr>
+                `).join("") || '<tr><td colspan="7" class="empty-cell">暂无数据回写审批单</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel" style="margin-top:8px;margin-bottom:64px;min-height:0;">
+          <div class="panel-head">
             <h2 class="panel-title">📝 组件数据修改与曲线拖拽回写审计 (${(this.writebackAudits || []).length})</h2>
           </div>
           <div class="table-wrap" style="max-height:230px;">
@@ -470,6 +502,26 @@ export class OpsUI {
         this.ctx.confirmDanger("撤销数据回写", `确认将批次 ${bid} 修改的数据全部恢复为修改前原值？`, async () => {
           const res = await api.rollbackWriteback(bid);
           showToast(`已撤销批次 ${bid}（恢复 ${res.reverted ?? res.rolled_back ?? 0} 条）`, "ok");
+          await this.refresh();
+        });
+      });
+    });
+    root.querySelectorAll("[data-apv-ok]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const uid = btn.dataset.apvOk;
+        this.ctx.confirmDanger("批准数据落库", `确认批准审批单 ${uid} 并将数据正式写入业务数据库？`, async () => {
+          const res = await api.reviewWritebackApproval(uid, true, "运维中心批准");
+          showToast(`已批准落库（批次 ${res.writeback?.batch_id || ""}）`, "ok");
+          await this.refresh();
+        });
+      });
+    });
+    root.querySelectorAll("[data-apv-no]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const uid = btn.dataset.apvNo;
+        this.ctx.confirmDanger("驳回数据变更", `确认驳回审批单 ${uid}？`, async () => {
+          await api.reviewWritebackApproval(uid, false, "运维中心驳回");
+          showToast(`已驳回审批单 ${uid}`, "info");
           await this.refresh();
         });
       });

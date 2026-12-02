@@ -930,6 +930,231 @@ def ai_gen_py_formula_endpoint(payload: AiGenPyFormulaPayload) -> dict[str, Any]
     return {"ok": True, **res}
 
 
+class AiGenInteractionsPayload(BaseModel):
+    prompt: str = Field(..., min_length=2, max_length=1200)
+    widgets: list[dict[str, Any]] = Field(default_factory=list)
+    vars: dict[str, Any] = Field(default_factory=dict)
+
+
+@security_ai_router.post("/ai/gen-interactions")
+def ai_gen_interactions_endpoint(payload: AiGenInteractionsPayload) -> dict[str, Any]:
+    """v18.2 AI 一句话生成大屏 Qt Signal-Slot 联动规则（支持离线语义规则引擎，精准匹配画布组件与条件守卫）。"""
+    import re as _re
+    import secrets as _sec
+
+    text = str(payload.prompt or "").strip()
+    widgets = [w for w in (payload.widgets or []) if isinstance(w, dict) and w.get("id")]
+
+    def _find_widget(keywords: list[str], preferred_types: list[str] | None = None, exclude_id: str = "") -> dict[str, Any] | None:
+        # 优先匹配标题/ID 直接命中
+        for w in widgets:
+            if w["id"] == exclude_id:
+                continue
+            hay = f"{w.get('title', '')} {w.get('id', '')}".lower()
+            if any(k.lower() in hay for k in keywords if k):
+                return w
+        # 其次匹配组件类型
+        if preferred_types:
+            for pt in preferred_types:
+                for w in widgets:
+                    if w["id"] != exclude_id and w.get("type") == pt:
+                        return w
+        return None
+
+    # 识别源组件与信号
+    src_candidates = [
+        (["滑块", "slider", "阈值"], ["ctrl_slider"], "onChange"),
+        (["微调", "spinbox", "定值"], ["ctrl_spinbox"], "onChange"),
+        (["按钮", "button", "点击"], ["ctrl_button"], "onClick"),
+        (["下拉", "select", "选择"], ["ctrl_select"], "onChange"),
+        (["树", "tree", "节点"], ["ctrl_tree"], "onNodeClick"),
+        (["开关", "switch"], ["ctrl_switch"], "onToggle"),
+        (["复选", "checkbox"], ["ctrl_checkbox"], "onChange"),
+        (["输入", "input", "文本"], ["ctrl_input", "ctrl_textarea"], "onChange"),
+        (["表格", "台账", "table", "单元格"], ["table"], "onCellClick"),
+        (["时间范围", "daterange"], ["ctrl_date_range"], "onChange"),
+        (["日期", "date"], ["ctrl_date"], "onChange"),
+    ]
+    src_w: dict[str, Any] | None = None
+    src_sig = "onChange"
+    for kws, types, sig in src_candidates:
+        if any(k in text.lower() for k in kws):
+            cand = _find_widget(kws, types)
+            if cand:
+                src_w = cand
+                src_sig = sig
+                break
+    if not src_w and widgets:
+        src_w = next((w for w in widgets if str(w.get("type", "")).startswith("ctrl_")), widgets[0])
+        if src_w.get("type") == "ctrl_button":
+            src_sig = "onClick"
+        elif src_w.get("type") == "ctrl_tree":
+            src_sig = "onNodeClick"
+        elif src_w.get("type") == "ctrl_switch":
+            src_sig = "onToggle"
+
+    if "双击" in text and src_w:
+        if src_w.get("type") == "table":
+            src_sig = "onCellDblClick"
+        elif src_w.get("type") == "ctrl_tree":
+            src_sig = "onNodeDblClick"
+
+    # 解析条件守卫（如 "超过 90" / "大于 80" / "低于 30"）
+    cond: dict[str, str] | None = None
+    m_cond = _re.search(r"(超过|大于等于|大于|高于|>=|>|低于|小于等于|小于|<=|<|等于|=)\s*(-?\d+(?:\.\d+)?)", text)
+    if m_cond:
+        op_raw, num_s = m_cond.group(1), m_cond.group(2)
+        op_map = {
+            "超过": "gt", "大于": "gt", "高于": "gt", ">": "gt",
+            "大于等于": "gte", ">=": "gte",
+            "低于": "lt", "小于": "lt", "<": "lt",
+            "小于等于": "lte", "<=": "lte",
+            "等于": "eq", "=": "eq",
+        }
+        cond = {"left": "{{event.value}}", "op": op_map.get(op_raw, "gt"), "right": num_s}
+
+    generated: list[dict[str, Any]] = []
+    src_id = src_w["id"] if src_w else ""
+
+    # 识别多个目标动作
+    if any(k in text for k in ["进度条", "负荷条", "progress"]):
+        tw = _find_widget(["进度", "负荷", "progress"], ["ctrl_progress_bar"], exclude_id=src_id)
+        if tw and src_id:
+            generated.append({
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "set_widget_value",
+                "targetId": tw["id"],
+                "params": {"value": "{{event.value}}"},
+            })
+
+    if any(k in text for k in ["数码管", "lcd"]):
+        tw = _find_widget(["数码管", "lcd"], ["ctrl_lcd"], exclude_id=src_id)
+        if tw and src_id:
+            generated.append({
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "set_widget_value",
+                "targetId": tw["id"],
+                "params": {"value": "{{event.value}}"},
+            })
+
+    if any(k in text for k in ["信号灯", "状态灯", "led", "变红", "告警灯", "变绿"]):
+        tw = _find_widget(["信号灯", "状态灯", "led"], ["ctrl_led"], exclude_id=src_id)
+        if tw and src_id:
+            val_led = "danger" if any(k in text for k in ["红", "告警", "过载", "超"]) else ("warn" if "黄" in text or "预警" in text else "ok")
+            rule_led: dict[str, Any] = {
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "set_widget_value",
+                "targetId": tw["id"],
+                "params": {"value": val_led},
+            }
+            if cond:
+                rule_led["condition"] = cond
+            generated.append(rule_led)
+
+    if any(k in text for k in ["终端", "日志", "回显", "log"]):
+        tw = _find_widget(["终端", "日志", "回显", "log"], ["ctrl_log"], exclude_id=src_id)
+        if tw and src_id:
+            rule_log: dict[str, Any] = {
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "set_widget_value",
+                "targetId": tw["id"],
+                "params": {"value": f"[{src_w.get('title') or src_id}] 触发 {src_sig} = {{{{event.value}}}}", "level": "warn" if cond else "info"},
+            }
+            if cond:
+                rule_log["condition"] = cond
+            generated.append(rule_log)
+
+    if any(k in text for k in ["弹窗", "dialog", "打开窗口"]):
+        tw = _find_widget(["弹窗", "dialog"], ["ctrl_dialog"], exclude_id=src_id)
+        if tw and src_id:
+            generated.append({
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "open_dialog",
+                "targetId": tw["id"],
+                "params": {},
+            })
+
+    if any(k in text for k in ["页签", "切换tab", "tab"]):
+        tw = _find_widget(["页签", "tab", "工作区"], ["ctrl_tab_container", "ctrl_stack_container"], exclude_id=src_id)
+        if tw and src_id:
+            generated.append({
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "switch_tab",
+                "targetId": tw["id"],
+                "params": {"tabKey": "{{event.value}}"},
+            })
+
+    if any(k in text for k in ["广播", "消息", "通知"]):
+        tw = _find_widget(["终端", "log"], ["ctrl_log"], exclude_id=src_id)
+        if src_id:
+            rule_msg: dict[str, Any] = {
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "send_web_message",
+                "targetId": tw["id"] if tw else "",
+                "params": {"channel": "broadcast", "title": "AI 生成联动通知", "content": "当前值={{event.value}}"},
+            }
+            if cond:
+                rule_msg["condition"] = cond
+            generated.append(rule_msg)
+
+    if any(k in text for k in ["刷新", "图表", "refresh"]):
+        tw = _find_widget(["图表", "趋势", "对比", "台账"], ["line", "bar", "table"], exclude_id=src_id)
+        if tw and src_id:
+            generated.append({
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "refresh_widget",
+                "targetId": tw["id"],
+                "params": {"queryParams": {}},
+            })
+
+    # 兜底：若未命中具体目标关键词，连向第一个 QLabel 或更新状态变量
+    if not generated and src_id:
+        tw_lbl = _find_widget(["标签", "label", "回显"], ["ctrl_label"], exclude_id=src_id)
+        if tw_lbl:
+            rule_fb: dict[str, Any] = {
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "set_widget_value",
+                "targetId": tw_lbl["id"],
+                "params": {"value": "{{event.value}}"},
+            }
+            if cond:
+                rule_fb["condition"] = cond
+            generated.append(rule_fb)
+        else:
+            generated.append({
+                "id": f"ix_ai_{_sec.token_hex(3)}",
+                "sourceId": src_id,
+                "signal": src_sig,
+                "slot": "set_var",
+                "targetId": "",
+                "params": {"varName": "val", "value": "{{event.value}}"},
+            })
+
+    return {
+        "ok": True,
+        "interactions": generated,
+        "explanation": f"已基于画布组件自动生成 {len(generated)} 条 Signal-Slot 联动规则（源控件：{src_w.get('title') if src_w else src_id}）。",
+    }
+
+
 @security_ai_router.post("/reports/eval-python-formula")
 def eval_python_formula_endpoint(payload: PyFormulaEvalPayload) -> dict[str, Any]:
     """在安全 AST 沙箱中实时试算报表 =PY(...) / =PY: 公式；支持自动注入数据集首行真实样本替代占位符。"""

@@ -601,6 +601,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ batch_id: batchId, datasource_id: datasourceId || null }),
     }),
+  listWritebackApprovals: (status = "", limit = 50) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (status) qs.set("status", status);
+    return request(`/api/actions/writeback-approvals?${qs.toString()}`);
+  },
+  reviewWritebackApproval: (approvalUid, approve = true, reviewNote = "") =>
+    request(`/api/actions/writeback-approvals/${encodeURIComponent(approvalUid)}/review`, {
+      method: "POST",
+      body: JSON.stringify({ approve: Boolean(approve), review_note: reviewNote }),
+    }),
+  callReportPy: (data) =>
+    request("/api/actions/call-report-py", { method: "POST", body: JSON.stringify(data) }),
+  aiGenInteractions: (data) =>
+    request("/api/ai/gen-interactions", { method: "POST", body: JSON.stringify(data) }),
   listShares: () => request("/api/shares"),
   revokeShare: (token) => request(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" }),
   async exportPackage(payload = {}, fallbackName = "report_bundle.rpkg.zip") {

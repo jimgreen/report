@@ -548,6 +548,43 @@ def assert_share_actions_allowed(share_token: str | None) -> None:
         raise PermissionError("当前只读分享链接未开启写库与后台指令执行权限")
 
 
+def assert_action_role_allowed(
+    user: dict[str, Any] | None,
+    *,
+    allowed_roles: tuple[str, ...] = ("admin", "designer", "dba", "operator"),
+) -> None:
+    """RBAC 角色守卫：禁止只读 viewer 账号执行写库、回滚、审批或后台受控指令。"""
+    role = str((user or {}).get("role") or "viewer").strip().lower()
+    if role not in allowed_roles:
+        raise PermissionError(f"当前角色 ({role}) 无权执行写库、回滚或受控指令操作")
+
+
+def _invalidate_dataset_cache_by_table(dataset_code: str = "", table_name: str = "") -> int:
+    """按受影响数据集及引用目标物理表的关联数据集精准失效缓存，避免全站缓存击穿。"""
+    from backend.services.cache_service import query_cache
+
+    codes: set[str] = set()
+    if dataset_code:
+        codes.add(str(dataset_code).strip())
+    tbl = str(table_name or "").strip().lower()
+    if tbl:
+        try:
+            with get_meta_conn() as conn:
+                rows = conn.execute("SELECT code, query_text FROM datasets").fetchall()
+            for r in rows:
+                qt = str(r["query_text"] or "").lower()
+                if re.search(rf"\b{re.escape(tbl)}\b", qt):
+                    codes.add(str(r["code"]).strip())
+        except Exception:
+            pass
+    if not codes:
+        return query_cache.invalidate_prefix()
+    cleared = 0
+    for c in codes:
+        cleared += query_cache.invalidate_prefix(f"ds:{c}:")
+    return cleared
+
+
 def _open_writeback_sqlite_path(datasource_row: dict[str, Any] | None) -> str:
     """解析数据集对应的 SQLite 物理文件路径。"""
     db_path = str(get_sample_db_path())
@@ -708,16 +745,20 @@ def execute_dataset_writeback(
     dashboard_id: int | None = None,
     widget_id: str = "",
     widget_type: str = "",
+    mode: str = "update",
+    require_approval: bool = False,
     operator: str = "system",
 ) -> dict[str, Any]:
-    """按数据集原刷新路径执行单点或批量（曲线连续拖拽）原子回写，记录前后值快照、审计日志、清缓存并实时广播。"""
-    from backend.services.cache_service import query_cache
+    """按数据集原刷新路径执行单点/批量更新、行内新增或提交审批队列，记录前后值快照、审计日志、精准清缓存并实时广播。"""
     from backend.services.datasource_service import EXTERNAL_SQL_TYPES, _resolve_env_placeholders, ext_conn_pool
 
     if not isinstance(updates, list) or not updates:
         raise ValueError("updates 不能为空")
     if len(updates) > 500:
         raise ValueError("单次批量回写最多允许 500 个数据点")
+    op_mode = str(mode or "update").strip().lower()
+    if op_mode not in ("update", "insert"):
+        raise ValueError(f"不支持的回写模式: {op_mode}")
 
     meta = resolve_dataset_writeback_target(dataset_code, table_override=table_override, pk_override=pk_override)
     if not meta.get("auto_writable") or not meta.get("table_name"):
@@ -729,8 +770,132 @@ def execute_dataset_writeback(
     source_dict = meta.get("_source_row")
     ds_id = meta.get("datasource_id")
     src_type = str((source_dict or {}).get("type") or "sqlite").lower()
-
     allow_set = {str(f).strip() for f in (allowed_fields or []) if str(f).strip()}
+
+    # 若启用「审批后落库」模式：校验通过后写入待审批队列，不直接写业务库
+    if require_approval:
+        approval_uid = f"apv_{int(time.time() * 1000)}_{secrets.token_hex(3)}"
+        saved_payload = {
+            "dataset_code": dataset_code,
+            "updates": updates,
+            "table_override": table_override,
+            "pk_override": pk_override,
+            "allowed_fields": list(allow_set),
+            "min_val": min_val,
+            "max_val": max_val,
+            "reason": reason,
+            "dashboard_id": dashboard_id,
+            "widget_id": widget_id,
+            "widget_type": widget_type,
+            "mode": op_mode,
+        }
+        summary = f"[{op_mode.upper()}] {tbl} 共 {len(updates)} 项"
+        ts = now_iso()
+        with get_meta_conn() as mconn:
+            mconn.execute(
+                """
+                INSERT INTO writeback_approvals (
+                    approval_uid, dataset_code, table_name, payload_json, summary, reason, status, submitter, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                """,
+                (approval_uid, dataset_code, tbl, json.dumps(saved_payload, ensure_ascii=False), summary, reason[:300], operator or "system", ts),
+            )
+        _write_audit("screen.writeback_submit_approval", "dataset", f"{dataset_code}->{tbl}", f"uid={approval_uid} {summary} reason={reason[:80]}", operator)
+        web_message_hub.publish({
+            "channel": "broadcast",
+            "title": f"待审批数据变更 · {tbl}",
+            "content": f"{operator} 提交了 {len(updates)} 项变更待管理员审核（{approval_uid}）",
+            "level": "info",
+            "source": widget_id or dataset_code,
+            "payload": {"approval_uid": approval_uid, "table_name": tbl},
+        })
+        return {
+            "ok": True,
+            "pending_approval": True,
+            "approval_uid": approval_uid,
+            "dataset_code": dataset_code,
+            "table_name": tbl,
+            "updated_items": len(updates),
+            "affected_rows": 0,
+            "diffs": [],
+            "reason": reason,
+        }
+
+    # 行内新增记录模式 (mode="insert")
+    if op_mode == "insert":
+        batch_id = f"swb_{int(time.time() * 1000)}_{secrets.token_hex(3)}"
+        insert_rows: list[dict[str, Any]] = []
+        for idx, item in enumerate(updates):
+            vals = item.get("values") if isinstance(item, dict) and isinstance(item.get("values"), dict) else item
+            if not isinstance(vals, dict) or not vals:
+                raise ValueError(f"第 {idx + 1} 条新增记录不能为空")
+            clean_row: dict[str, Any] = {}
+            for k, v in vals.items():
+                sk = str(k).strip()
+                if not _IDENT_RE.fullmatch(sk) or sk not in cols_set:
+                    raise ValueError(f"非法新增列名: {sk}")
+                clean_row[sk] = v
+            insert_rows.append(clean_row)
+
+        db_path = _open_writeback_sqlite_path(source_dict)
+        conn = sqlite3.connect(db_path, timeout=10)
+        hist_entries: list[tuple[str, str, str, str, str, str, str]] = []
+        diffs: list[dict[str, Any]] = []
+        total_affected = 0
+        try:
+            # 自动为未在前端表单中展示的 NOT NULL 且无默认值的列补齐安全零值，防止行内新增被隐藏列拦截
+            info_rows = conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+            notnull_defaults: dict[str, Any] = {}
+            for r_info in info_rows:
+                c_name, c_type, c_notnull, c_dflt, c_pk = str(r_info[1]), str(r_info[2] or "").upper(), int(r_info[3] or 0), r_info[4], int(r_info[5] or 0)
+                if c_notnull and c_dflt is None and not c_pk:
+                    notnull_defaults[c_name] = 0 if any(t in c_type for t in ("INT", "REAL", "NUM", "DEC", "FLOAT", "DOUBLE")) else ""
+            for row_dict in insert_rows:
+                for req_col, fb_val in notnull_defaults.items():
+                    if req_col not in row_dict:
+                        row_dict[req_col] = fb_val
+                cols_sql = ", ".join(f'"{k}"' for k in row_dict.keys())
+                phs = ", ".join("?" for _ in row_dict)
+                cur = conn.execute(f'INSERT INTO "{tbl}" ({cols_sql}) VALUES ({phs})', list(row_dict.values()))
+                total_affected += int(cur.rowcount or 1)
+                pk_f = default_pk if default_pk and default_pk in row_dict else (default_pk or "rowid")
+                pk_v = row_dict.get(pk_f, cur.lastrowid)
+                diffs.append({"where": {pk_f: pk_v}, "field": "INSERT", "before": None, "after": row_dict, "affected": 1})
+                hist_entries.append((
+                    batch_id, tbl, pk_f, str(pk_v), "insert", "{}", json.dumps(row_dict, ensure_ascii=False, default=str),
+                ))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+        ts = now_iso()
+        with get_meta_conn() as mconn:
+            for b_id, t_name, pk_f, pk_v, op_t, bef_j, aft_j in hist_entries:
+                mconn.execute(
+                    "INSERT INTO writeback_history (batch_id, table_name, pk_field, pk_value, action, before_json, after_json, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (b_id, t_name, pk_f, pk_v, op_t, bef_j, aft_j, operator or "system", ts),
+                )
+        _write_audit("screen.data_writeback", "dataset", f"{dataset_code}->{tbl}", f"batch={batch_id} mode=insert affected={total_affected} reason={reason[:80]}", operator)
+        _invalidate_dataset_cache_by_table(dataset_code=dataset_code, table_name=tbl)
+        try:
+            from backend.services.realtime_service import realtime_hub
+            realtime_hub.publish_by_table(tbl, datasource_id=ds_id, reason="screen_writeback_insert")
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "batch_id": batch_id,
+            "dataset_code": dataset_code,
+            "datasource_id": ds_id,
+            "table_name": tbl,
+            "updated_items": len(diffs),
+            "affected_rows": total_affected,
+            "diffs": diffs,
+            "reason": reason,
+        }
 
     normalized_ops: list[dict[str, Any]] = []
     for idx, item in enumerate(updates):
@@ -889,8 +1054,8 @@ def execute_dataset_writeback(
     )
     _write_audit("screen.data_writeback", "dataset", f"{dataset_code}->{tbl}", audit_detail, operator)
 
-    # 失效查询缓存 + 实时广播
-    query_cache.invalidate_prefix()
+    # 精准失效受影响数据集与关联表缓存 + 实时广播
+    _invalidate_dataset_cache_by_table(dataset_code=dataset_code, table_name=tbl)
     try:
         from backend.services.realtime_service import realtime_hub
         realtime_hub.publish_by_table(tbl, datasource_id=ds_id, reason="screen_writeback")
@@ -1033,7 +1198,8 @@ def rollback_dataset_writeback(
     with get_meta_conn() as mconn:
         mconn.execute("DELETE FROM writeback_history WHERE batch_id = ?", (bid,))
 
-    query_cache.invalidate_prefix()
+    for tb in touched_tables:
+        _invalidate_dataset_cache_by_table(table_name=tb)
     try:
         from backend.services.realtime_service import realtime_hub
         for tb in touched_tables:
@@ -1042,3 +1208,159 @@ def rollback_dataset_writeback(
         pass
     _write_audit("screen.data_writeback_rollback", "writeback_batch", bid, f"rolled_back={rolled} tables={sorted(touched_tables)}", operator)
     return {"ok": True, "batch_id": bid, "rolled_back": rolled, "tables": sorted(touched_tables)}
+
+
+# =========================================================================
+# 6. v18.2 回写审批队列管理 & 大屏调用报表 =PY() 模型测算引擎
+# =========================================================================
+
+def list_writeback_approvals(status: str = "", limit: int = 50) -> list[dict[str, Any]]:
+    """查询待审批/已处理的数据回写申请列表。"""
+    lim = max(1, min(int(limit or 50), 200))
+    st = str(status or "").strip().lower()
+    with get_meta_conn() as conn:
+        if st:
+            rows = conn.execute(
+                "SELECT * FROM writeback_approvals WHERE status = ? ORDER BY id DESC LIMIT ?",
+                (st, lim),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM writeback_approvals ORDER BY id DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["payload"] = json.loads(d.get("payload_json") or "{}")
+        except Exception:
+            d["payload"] = {}
+        out.append(d)
+    return out
+
+
+def review_writeback_approval(
+    approval_uid: str,
+    *,
+    approve: bool,
+    reviewer: str = "admin",
+    review_note: str = "",
+) -> dict[str, Any]:
+    """审批通过（执行真实落库与审计）或驳回待审批的数据回写申请。"""
+    uid = str(approval_uid or "").strip()
+    if not uid:
+        raise ValueError("缺少 approval_uid")
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM writeback_approvals WHERE approval_uid = ?", (uid,)).fetchone()
+    if not row:
+        raise ValueError(f"审批单不存在: {uid}")
+    if row["status"] != "pending":
+        raise ValueError(f"审批单 {uid} 已处理（当前状态: {row['status']}）")
+
+    ts = now_iso()
+    if not approve:
+        with get_meta_conn() as conn:
+            conn.execute(
+                "UPDATE writeback_approvals SET status='rejected', reviewer=?, review_note=?, reviewed_at=? WHERE approval_uid=?",
+                (reviewer or "admin", review_note[:300], ts, uid),
+            )
+        _write_audit("screen.writeback_reject", "writeback_approval", uid, f"note={review_note[:120]}", reviewer)
+        return {"ok": True, "approval_uid": uid, "status": "rejected"}
+
+    payload = json.loads(row["payload_json"] or "{}")
+    res = execute_dataset_writeback(
+        payload.get("dataset_code") or row["dataset_code"],
+        payload.get("updates") or [],
+        table_override=payload.get("table_override") or "",
+        pk_override=payload.get("pk_override") or "",
+        allowed_fields=payload.get("allowed_fields") or None,
+        min_val=payload.get("min_val"),
+        max_val=payload.get("max_val"),
+        reason=f"[审批通过:{uid}] {payload.get('reason') or review_note}".strip(),
+        dashboard_id=payload.get("dashboard_id"),
+        widget_id=payload.get("widget_id") or "",
+        widget_type=payload.get("widget_type") or "",
+        mode=payload.get("mode") or "update",
+        require_approval=False,
+        operator=reviewer or "admin",
+    )
+    with get_meta_conn() as conn:
+        conn.execute(
+            "UPDATE writeback_approvals SET status='approved', reviewer=?, review_note=?, batch_id=?, reviewed_at=? WHERE approval_uid=?",
+            (reviewer or "admin", review_note[:300], str(res.get("batch_id") or ""), ts, uid),
+        )
+    _write_audit("screen.writeback_approve", "writeback_approval", uid, f"batch={res.get('batch_id')} affected={res.get('affected_rows')}", reviewer)
+    return {"ok": True, "approval_uid": uid, "status": "approved", "writeback": res}
+
+
+def _a1_to_rc(a1: str) -> tuple[int, int] | None:
+    m = re.fullmatch(r"\s*([A-Za-z]{1,3})(\d{1,5})\s*", str(a1 or ""))
+    if not m:
+        return None
+    col_str, row_str = m.group(1).upper(), int(m.group(2))
+    col_idx = 0
+    for ch in col_str:
+        col_idx = col_idx * 26 + (ord(ch) - ord("A") + 1)
+    return row_str - 1, col_idx - 1
+
+
+def execute_call_report_py(
+    report_id: int,
+    params: dict[str, Any] | None = None,
+    *,
+    target_cells: list[str] | None = None,
+    sheet_index: int = 0,
+    operator: str = "system",
+) -> dict[str, Any]:
+    """将大屏状态变量作为多变量传入指定含 =PY() 的报表进行实时测算，提取目标单元格值回填大屏。"""
+    from backend.services.report_engine import render_report
+
+    t0 = time.perf_counter()
+    with get_meta_conn() as conn:
+        row = conn.execute("SELECT id, name, config_json FROM reports WHERE id = ?", (int(report_id),)).fetchone()
+    if not row:
+        raise ValueError(f"报表 #{report_id} 不存在")
+    cfg = json.loads(row["config_json"] or "{}")
+    rendered = render_report(cfg, runtime_params=dict(params or {}))
+    sheets = rendered.get("sheets") or []
+    if not sheets:
+        raise ValueError("报表无可用工作表")
+    s_idx = max(0, min(int(sheet_index or 0), len(sheets) - 1))
+    sheet = sheets[s_idx]
+    cells_map = sheet.get("cells") or {}
+
+    req_cells = [str(c).strip().upper() for c in (target_cells or []) if str(c).strip()]
+    out_cells: dict[str, Any] = {}
+    if req_cells:
+        for a1 in req_cells:
+            rc = _a1_to_rc(a1)
+            if not rc:
+                continue
+            cell = cells_map.get(f"{rc[0]},{rc[1]}") or {}
+            out_cells[a1] = cell.get("raw") if "raw" in cell else cell.get("value")
+    else:
+        # 未指定单元格时自动收集所有含 =PY 公式的单元格结果
+        orig_cells = ((cfg.get("sheets") or [{}])[s_idx].get("cells") or {})
+        for k, v in orig_cells.items():
+            raw_v = str((v or {}).get("value") or "").strip().upper()
+            if raw_v.startswith("=PY"):
+                rc_parts = k.split(",")
+                if len(rc_parts) == 2:
+                    r_i, c_i = int(rc_parts[0]), int(rc_parts[1])
+                    col_lbl = chr(ord("A") + (c_i % 26))
+                    a1_lbl = f"{col_lbl}{r_i + 1}"
+                    cell = cells_map.get(k) or {}
+                    out_cells[a1_lbl] = cell.get("raw") if "raw" in cell else cell.get("value")
+
+    primary_val = next(iter(out_cells.values()), "")
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    _write_audit("action.call_report_py", "report", str(report_id), f"cells={list(out_cells.keys())} ms={elapsed_ms}", operator)
+    return {
+        "ok": True,
+        "report_id": int(report_id),
+        "report_name": row["name"],
+        "cells": out_cells,
+        "primary_value": primary_val,
+        "elapsed_ms": elapsed_ms,
+    }

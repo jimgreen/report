@@ -649,6 +649,22 @@ def init_meta_db() -> None:
                 created_at TEXT NOT NULL,
                 finished_at TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS writeback_approvals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                approval_uid TEXT NOT NULL UNIQUE,
+                dataset_code TEXT NOT NULL,
+                table_name TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                submitter TEXT NOT NULL DEFAULT 'system',
+                reviewer TEXT NOT NULL DEFAULT '',
+                review_note TEXT NOT NULL DEFAULT '',
+                batch_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                reviewed_at TEXT NOT NULL DEFAULT ''
+            );
             """
         )
 

@@ -244,6 +244,7 @@ export class ScreenRuntime {
       onSignal: (srcW, sig, payload) => this.emit(srcW.id, sig, payload),
       onRequestWriteback: (req) => this.openWritebackModal(req),
       onRequestBatchWriteback: (req) => this.openBatchWritebackModal(req),
+      onRequestInsertRow: (req) => this.openInsertRowModal(req),
     });
   }
 
@@ -482,6 +483,44 @@ export class ScreenRuntime {
       return;
     }
 
+    if (slot === "call_report_py") {
+      if (!this.allowActions) {
+        showToast("当前只读分享链接未开启报表测算调用权限", "warn");
+        return;
+      }
+      const reportId = Number(p.report_id || 0);
+      if (!reportId) return;
+      try {
+        const callParams = { ...this.vars, ...this.resolveObjectTemplates(p.params || {}, payload) };
+        const cells = Array.isArray(p.target_cells)
+          ? p.target_cells
+          : String(p.target_cells || "").split(",").map((s) => s.trim()).filter(Boolean);
+        const res = await api.callReportPy({
+          report_id: reportId,
+          params: callParams,
+          target_cells: cells,
+          sheet_index: Number(p.sheet_index || 0),
+        });
+        const val = res.primary_value ?? JSON.stringify(res.cells || {});
+        if (p.varName) {
+          this.vars[p.varName] = val;
+          this.rerenderVarSubscribers();
+        }
+        if (targetId) {
+          const tw = (this.widgets || []).find((x) => x.id === targetId);
+          if (tw?.type === "ctrl_log") this.appendLog(targetId, `[=PY测算 #${reportId} · ${res.elapsed_ms}ms] ${JSON.stringify(res.cells)}`, "ok");
+          else {
+            this.widgetValues[targetId] = val;
+            this.rerenderWidget(targetId);
+          }
+        }
+        showToast(`报表 #${reportId} =PY() 测算完成 (${res.elapsed_ms}ms)`, "ok");
+      } catch (err) {
+        showToast(`报表 =PY() 测算失败: ${err.message}`, "danger");
+      }
+      return;
+    }
+
     if (slot === "navigate") {
       const url = this.resolveTemplate(p.url || "", payload);
       if (url && /^https?:\/\//i.test(url)) {
@@ -524,8 +563,11 @@ export class ScreenRuntime {
     card.querySelectorAll(":scope > .qct-tab-bar [data-qct-tab]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.qctTab === tabKey);
     });
-    card.querySelectorAll(":scope > .qct-body > .bi-widget[data-parent-tab]").forEach((childEl) => {
-      const show = childEl.dataset.parentTab === tabKey;
+    const childNodes = [...card.querySelectorAll(":scope > .qct-body > .bi-widget[data-parent-tab]")];
+    const hasExactMatch = childNodes.some((n) => n.dataset.parentTab === tabKey);
+    childNodes.forEach((childEl) => {
+      // 若为数据库动态页签且当前页签下无专属子组件，则共享展示默认模板子组件并触发重绘
+      const show = childEl.dataset.parentTab === "__shared__" || (hasExactMatch ? childEl.dataset.parentTab === tabKey : true);
       childEl.style.display = show ? "" : "none";
       if (show) {
         const cid = childEl.dataset.wid;
@@ -547,11 +589,12 @@ export class ScreenRuntime {
     }
   }
 
-  /** 按数据集原刷新路径重新拉取最新数据并刷新同屏所有同源组件 */
+  /** 按数据集原刷新路径局部重拉受影响数据集并刷新同屏所有同源组件（性能优化：only_datasets） */
   async _refreshAfterWriteback(datasetCode) {
     if (!this.dashboardId) return;
     try {
-      const res = await api.fetchDashboardData(this.dashboardId, this.vars, this.draftConfig);
+      const opts = datasetCode ? { only_datasets: [datasetCode] } : {};
+      const res = await api.fetchDashboardData(this.dashboardId, this.vars, this.draftConfig, opts);
       if (res && res.datasets) {
         this.datasetsMap = { ...this.datasetsMap, ...res.datasets };
         this.onDataRefreshed?.(this.datasetsMap);
@@ -567,8 +610,8 @@ export class ScreenRuntime {
     }
   }
 
-  /** 提交单点或批量数据修改回写，含审计日志回执与一键撤销 */
-  async executeWritebackCommit(widget, updates, reason = "") {
+  /** 提交单点/批量更新、行内新增或提交审批队列，含审计日志回执与一键撤销 */
+  async executeWritebackCommit(widget, updates, reason = "", mode = "update") {
     if (!this.allowActions) {
       showToast("当前只读分享链接未开启数据回写权限", "warn");
       return null;
@@ -585,15 +628,25 @@ export class ScreenRuntime {
       updates,
       table_override: ec.tableName || "",
       pk_override: ec.pkField || "",
-      allowed_fields: ec.scope === "columns" && Array.isArray(ec.editableFields) ? ec.editableFields : [],
+      allowed_fields: mode === "update" && ec.scope === "columns" && Array.isArray(ec.editableFields) ? ec.editableFields : [],
       min_val: ec.minVal !== undefined && ec.minVal !== null && ec.minVal !== "" ? Number(ec.minVal) : null,
       max_val: ec.maxVal !== undefined && ec.maxVal !== null && ec.maxVal !== "" ? Number(ec.maxVal) : null,
       reason: String(reason || "").trim(),
       dashboard_id: this.dashboardId || null,
       widget_id: widget.id || "",
       widget_type: widget.type || "",
+      mode,
+      require_approval: Boolean(ec.requireApproval),
     };
     const res = await api.execDatasetWriteback(payload);
+    if (res.pending_approval) {
+      this._broadcastLogToAllConsoles(
+        `[待审批 ${res.approval_uid}] ${res.table_name} 提交 ${res.updated_items} 项变更等待管理员审核`,
+        "info"
+      );
+      showToast(`已提交审批队列 (${res.approval_uid})，待管理员审核后落库`, "info");
+      return res;
+    }
     const summary = (res.diffs || [])
       .slice(0, 3)
       .map((d) => `${d.field}: ${d.before}→${d.after}`)
@@ -799,6 +852,82 @@ export class ScreenRuntime {
       }
     });
   }
+
+  /** 表格行内快捷新增记录弹窗（mode="insert"） */
+  openInsertRowModal(req) {
+    if (!this.allowActions) {
+      showToast("当前只读分享链接未开启数据写入权限", "warn");
+      return;
+    }
+    const { widget, columns = [] } = req || {};
+    if (!widget || !columns.length) return;
+    document.getElementById("rtWritebackOverlay")?.remove();
+    const ov = document.createElement("div");
+    ov.id = "rtWritebackOverlay";
+    ov.className = "modal-overlay open";
+    ov.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.62);backdrop-filter:blur(2px);";
+    ov.innerHTML = `
+      <div class="modal-dialog" style="width:440px;max-width:94vw;background:var(--bg-elevated,#fff);border:1px solid var(--border);border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.35);">
+        <div class="modal-head"><span>＋ 新增数据库记录</span><button type="button" class="btn btn-xs btn-ghost" data-wb-close>✕</button></div>
+        <div class="modal-body" style="padding:10px 14px;max-height:60vh;overflow:auto;">
+          <div class="prop-grid" style="grid-template-columns:96px 1fr;gap:6px 8px;">
+            ${columns.map((c) => `<label class="mono">${_esc(c)}</label><input class="ctrl-input mono" data-ins-col="${_esc(c)}" placeholder="${_esc(c)}" />`).join("")}
+            <label>审计备注</label><input class="ctrl-input" id="rtInsReason" placeholder="可选" />
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 14px;">
+          <button type="button" class="btn btn-xs" data-wb-close>取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="rtInsConfirm">✓ 确认新增</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelectorAll("[data-wb-close]").forEach((b) => b.addEventListener("click", close));
+    ov.querySelector("#rtInsConfirm")?.addEventListener("click", async () => {
+      const values = {};
+      ov.querySelectorAll("[data-ins-col]").forEach((inp) => {
+        const v = inp.value.trim();
+        if (v !== "") values[inp.dataset.insCol] = !Number.isNaN(Number(v)) && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+      });
+      if (!Object.keys(values).length) { showToast("请至少填写一个字段值", "warn"); return; }
+      const btn = ov.querySelector("#rtInsConfirm");
+      if (btn) btn.disabled = true;
+      try {
+        await this.executeWritebackCommit(widget, [{ values }], ov.querySelector("#rtInsReason")?.value?.trim() || "", "insert");
+        close();
+      } catch (err) {
+        showToast(`新增失败: ${err.message}`, "danger");
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+}
+
+/**
+ * 解析容器页签列表：支持人工指定 (manual) 与从数据库数据集动态获取 (dataset)
+ */
+export function resolveContainerTabs(w, datasetsMap = {}) {
+  const st = w?.style || {};
+  const dc = w?.dataConfig || {};
+  if (st.tabSource === "dataset" && dc.datasetCode) {
+    const rows = datasetsMap?.[dc.datasetCode]?.rows || [];
+    if (rows.length) {
+      const keyFld = st.tabKeyField || dc.xField || Object.keys(rows[0])[0];
+      const lblFld = st.tabLabelField || keyFld;
+      const seen = new Set();
+      const dynTabs = [];
+      for (const r of rows) {
+        const k = String(r?.[keyFld] ?? "").trim();
+        if (!k || seen.has(k)) continue;
+        seen.add(k);
+        dynTabs.push({ key: k, label: String(r?.[lblFld] ?? k) });
+        if (dynTabs.length >= 30) break;
+      }
+      if (dynTabs.length) return dynTabs;
+    }
+  }
+  return Array.isArray(st.tabs) && st.tabs.length ? st.tabs : [{ key: "tab_1", label: "页签 1" }];
 }
 
 /**
@@ -807,6 +936,7 @@ export class ScreenRuntime {
 export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn, options = {}) {
   const runtime = options.runtime || null;
   const designMode = Boolean(options.designMode);
+  const datasetsMap = options.datasetsMap || runtime?.datasetsMap || {};
   const visibleList = (widgets || []).filter((w) => w.visible !== false).sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
   const idSet = new Set(visibleList.map((w) => w.id));
 
@@ -868,16 +998,37 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
       const kids = childrenByParent.get(w.id) || [];
 
       if (w.type === "ctrl_tab_container" || w.type === "ctrl_stack_container") {
-        const tabs = Array.isArray(st.tabs) && st.tabs.length ? st.tabs : [{ key: "tab_1", label: "页签 1" }];
-        const activeTab = runtime?.widgetFlags?.[w.id]?.activeTab || st.activeTab || tabs[0].key;
+        const tabs = resolveContainerTabs(w, datasetsMap);
+        const isDynDs = st.tabSource === "dataset";
+        const activeTab = runtime?.widgetFlags?.[w.id]?.activeTab || (tabs.some((tb) => tb.key === st.activeTab) ? st.activeTab : tabs[0].key);
         if (w.type === "ctrl_tab_container" || designMode) {
           const bar = document.createElement("div");
           bar.className = "qct-tab-bar";
           bar.innerHTML = tabs
-            .map((tb) => `<button type="button" class="qct-tab-btn ${tb.key === activeTab ? "active" : ""}" data-qct-tab="${_esc(tb.key)}">${_esc(tb.label || tb.key)}</button>`)
-            .join("");
+            .map((tb) => {
+              const isAct = tb.key === activeTab;
+              const delBtn = designMode && !isDynDs && tabs.length > 1
+                ? `<span class="qct-tab-del" data-qct-tab-del="${_esc(tb.key)}" title="删除此页签">×</span>`
+                : "";
+              return `<button type="button" class="qct-tab-btn ${isAct ? "active" : ""}" data-qct-tab="${_esc(tb.key)}" title="${designMode && !isDynDs ? "单击切换，双击改名" : _esc(tb.label || tb.key)}"><span class="qct-tab-lbl">${_esc(tb.label || tb.key)}</span>${delBtn}</button>`;
+            })
+            .join("") +
+            (designMode && !isDynDs ? `<button type="button" class="qct-tab-add" data-qct-tab-add title="新增一个页签">＋</button>` : "") +
+            (designMode && isDynDs ? `<span class="qct-tab-ds-tag mono" title="页签由数据库数据集动态生成">DB:${_esc(w.dataConfig?.datasetCode || "未选")}</span>` : "");
           node.appendChild(bar);
           bar.addEventListener("click", (ev) => {
+            const addBtn = ev.target.closest("[data-qct-tab-add]");
+            if (addBtn && designMode) {
+              ev.stopPropagation();
+              options.onDesignTabsChange?.(w, "add", {});
+              return;
+            }
+            const delSpan = ev.target.closest("[data-qct-tab-del]");
+            if (delSpan && designMode) {
+              ev.stopPropagation();
+              options.onDesignTabsChange?.(w, "delete", { key: delSpan.dataset.qctTabDel });
+              return;
+            }
             const btn = ev.target.closest("[data-qct-tab]");
             if (!btn) return;
             ev.stopPropagation();
@@ -887,18 +1038,33 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
               options.onDesignTabSwitch?.(w, tk);
             } else {
               runtime?.switchContainerTab(w.id, tk);
-              runtime?.emit(w.id, "onTabChange", { tabKey: tk, value: tk, label: btn.textContent });
+              runtime?.emit(w.id, "onTabChange", { tabKey: tk, value: tk, label: btn.querySelector(".qct-tab-lbl")?.textContent || btn.textContent });
             }
           });
+          if (designMode && !isDynDs) {
+            bar.addEventListener("dblclick", (ev) => {
+              const btn = ev.target.closest("[data-qct-tab]");
+              if (!btn) return;
+              ev.stopPropagation();
+              const tk = btn.dataset.qctTab;
+              const curLbl = btn.querySelector(".qct-tab-lbl")?.textContent || tk;
+              const nextLbl = window.prompt("修改页签名称：", curLbl);
+              if (nextLbl !== null && nextLbl.trim()) {
+                options.onDesignTabsChange?.(w, "rename", { key: tk, label: nextLbl.trim() });
+              }
+            });
+          }
         }
         const bodyDiv = document.createElement("div");
         bodyDiv.className = "qct-body";
         node.appendChild(bodyDiv);
+        const hasExactKid = kids.some((cw) => (cw.parentTab || tabs[0].key) === activeTab);
         kids.forEach((cw) => {
           const cTab = cw.parentTab || tabs[0].key;
           mountOne(cw, bodyDiv, cTab);
           const cNode = bodyDiv.querySelector(`:scope > .bi-widget[data-wid="${cw.id}"]`);
-          if (cNode && cTab !== activeTab) cNode.style.display = "none";
+          const shouldHide = isDynDs && !hasExactKid ? false : (cTab !== "__shared__" && cTab !== activeTab);
+          if (cNode && shouldHide) cNode.style.display = "none";
         });
       } else if (w.type === "ctrl_group_box" || w.type === "ctrl_dialog") {
         const head = document.createElement("div");

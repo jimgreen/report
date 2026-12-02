@@ -11,16 +11,20 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.services.action_service import (
+    assert_action_role_allowed,
     assert_share_actions_allowed,
     delete_action_command,
     execute_action_command,
+    execute_call_report_py,
     execute_dataset_writeback,
     execute_db_mutate,
     get_action_job,
     list_action_commands,
     list_action_jobs,
     list_dataset_writeback_audits,
+    list_writeback_approvals,
     resolve_dataset_writeback_target,
+    review_writeback_approval,
     rollback_dataset_writeback,
     send_web_message,
     upsert_action_command,
@@ -80,11 +84,25 @@ class DatasetWritebackPayload(BaseModel):
     dashboard_id: int | None = None
     widget_id: str = Field(default="", max_length=80)
     widget_type: str = Field(default="", max_length=40)
+    mode: str = Field(default="update", pattern="^(update|insert)$")
+    require_approval: bool = False
 
 
 class WritebackRollbackPayload(BaseModel):
     batch_id: str = Field(..., min_length=1, max_length=120)
     datasource_id: int | None = None
+
+
+class WritebackReviewPayload(BaseModel):
+    approve: bool = True
+    review_note: str = Field(default="", max_length=300)
+
+
+class CallReportPyPayload(BaseModel):
+    report_id: int = Field(..., ge=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+    target_cells: list[str] = Field(default_factory=list)
+    sheet_index: int = Field(default=0, ge=0)
 
 
 @action_router.get("/commands")
@@ -94,24 +112,37 @@ def api_list_action_commands(only_enabled: bool = Query(default=False)) -> dict[
 
 @action_router.post("/commands")
 def api_create_action_command(payload: ActionCommandPayload) -> dict[str, Any]:
+    user = get_current_user_ctx()
     try:
+        assert_action_role_allowed(user, allowed_roles=("admin", "designer", "dba"))
         item = upsert_action_command(payload.model_dump())
         return {"ok": True, "item": item}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @action_router.put("/commands/{cmd_id}")
 def api_update_action_command(cmd_id: int, payload: ActionCommandPayload) -> dict[str, Any]:
+    user = get_current_user_ctx()
     try:
+        assert_action_role_allowed(user, allowed_roles=("admin", "designer", "dba"))
         item = upsert_action_command(payload.model_dump(), cmd_id=cmd_id)
         return {"ok": True, "item": item}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @action_router.delete("/commands/{cmd_id}")
 def api_delete_action_command(cmd_id: int) -> dict[str, Any]:
+    user = get_current_user_ctx()
+    try:
+        assert_action_role_allowed(user, allowed_roles=("admin", "designer", "dba"))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     if not delete_action_command(cmd_id):
         raise HTTPException(status_code=404, detail="受控指令不存在")
     return {"ok": True}
@@ -125,6 +156,7 @@ def api_exec_action_command(
     user = get_current_user_ctx()
     try:
         assert_share_actions_allowed(x_share_token)
+        assert_action_role_allowed(user)
         return execute_action_command(
             payload.command_code,
             payload.params,
@@ -159,6 +191,7 @@ def api_exec_db_mutate(
     user = get_current_user_ctx()
     try:
         assert_share_actions_allowed(x_share_token)
+        assert_action_role_allowed(user)
         return execute_db_mutate(
             payload.table_name,
             payload.set_values,
@@ -195,6 +228,7 @@ def api_exec_dataset_writeback(
     user = get_current_user_ctx()
     try:
         assert_share_actions_allowed(x_share_token)
+        assert_action_role_allowed(user)
         return execute_dataset_writeback(
             payload.dataset_code,
             payload.updates,
@@ -207,6 +241,8 @@ def api_exec_dataset_writeback(
             dashboard_id=payload.dashboard_id,
             widget_id=payload.widget_id,
             widget_type=payload.widget_type,
+            mode=payload.mode,
+            require_approval=payload.require_approval,
             operator=str(user.get("username") or "system"),
         )
     except PermissionError as exc:
@@ -228,9 +264,59 @@ def api_rollback_writeback(
     user = get_current_user_ctx()
     try:
         assert_share_actions_allowed(x_share_token)
+        assert_action_role_allowed(user)
         return rollback_dataset_writeback(
             payload.batch_id,
             datasource_id=payload.datasource_id,
+            operator=str(user.get("username") or "system"),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@action_router.get("/writeback-approvals")
+def api_list_writeback_approvals(
+    status: str = Query(default=""),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    return {"items": list_writeback_approvals(status=status, limit=limit)}
+
+
+@action_router.post("/writeback-approvals/{approval_uid}/review")
+def api_review_writeback_approval(
+    approval_uid: str,
+    payload: WritebackReviewPayload,
+) -> dict[str, Any]:
+    user = get_current_user_ctx()
+    try:
+        assert_action_role_allowed(user, allowed_roles=("admin", "designer", "dba"))
+        return review_writeback_approval(
+            approval_uid,
+            approve=payload.approve,
+            reviewer=str(user.get("username") or "admin"),
+            review_note=payload.review_note,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@action_router.post("/call-report-py")
+def api_call_report_py(
+    payload: CallReportPyPayload,
+    x_share_token: str | None = Header(default=None, alias="X-Share-Token"),
+) -> dict[str, Any]:
+    user = get_current_user_ctx()
+    try:
+        assert_share_actions_allowed(x_share_token)
+        return execute_call_report_py(
+            payload.report_id,
+            payload.params,
+            target_cells=payload.target_cells or None,
+            sheet_index=payload.sheet_index,
             operator=str(user.get("username") or "system"),
         )
     except PermissionError as exc:

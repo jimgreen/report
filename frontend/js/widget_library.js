@@ -156,6 +156,7 @@ export const SLOT_ACTIONS = [
   { id: "exec_command", label: "执行后台受控指令 (阻塞/非阻塞)" },
   { id: "db_mutate", label: "参数化修改数据库表字段" },
   { id: "send_web_message", label: "发送 Web 消息 (站内广播/Webhook)" },
+  { id: "call_report_py", label: "调用报表 =PY() 模型测算并回填结果" },
   { id: "navigate", label: "页面跳转 (报表/大屏/文档/URL)" },
 ];
 

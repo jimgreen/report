@@ -346,8 +346,15 @@ function renderLineChart(container, widget, rows, pal, opts = {}) {
   const labels = rows.map((r) => String(r[xField] ?? ""));
   const origVals1 = rows.map((r) => toNum(r[y1Field]));
   const vals1 = [...origVals1];
-  const vals2 = y2Field ? rows.map((r) => toNum(r[y2Field])) : [];
-  const allVals = [...origVals1, ...vals2];
+  const origVals2 = y2Field ? rows.map((r) => toNum(r[y2Field])) : [];
+  const vals2 = [...origVals2];
+  let activeSeries = 1; // 1 = y1Field, 2 = y2Field
+  let lockTotalMode = false;
+  const undoStack = [];
+  const getCurVals = () => (activeSeries === 2 && y2Field ? vals2 : vals1);
+  const getOrigVals = () => (activeSeries === 2 && y2Field ? origVals2 : origVals1);
+  const getActiveField = () => (activeSeries === 2 && y2Field ? y2Field : y1Field);
+  const allVals = [...origVals1, ...origVals2];
   const baseMax = Math.max(...allVals, 1) * 1.15;
   const baseMin = Math.min(0, ...allVals);
   const maxVal = ec.maxVal !== undefined && ec.maxVal !== null && ec.maxVal !== "" ? Math.max(Number(ec.maxVal), baseMax * 0.5) : baseMax;
@@ -362,20 +369,33 @@ function renderLineChart(container, widget, rows, pal, opts = {}) {
     return true;
   };
   const dirtyIdxSet = new Set();
+  const recomputeDirty = () => {
+    dirtyIdxSet.clear();
+    const cur = getCurVals();
+    const org = getOrigVals();
+    cur.forEach((v, i) => {
+      if (Math.abs(v - org[i]) > 1e-6) dirtyIdxSet.add(i);
+    });
+  };
+  const pushUndo = () => {
+    undoStack.push([...getCurVals()]);
+    if (undoStack.length > 30) undoStack.shift();
+  };
+  const clampVal = (v) => {
+    let nv = stepVal > 0 ? Math.round(v / stepVal) * stepVal : Math.round(v * 100) / 100;
+    if (ec.minVal !== undefined && ec.minVal !== null && ec.minVal !== "") nv = Math.max(Number(ec.minVal), nv);
+    if (ec.maxVal !== undefined && ec.maxVal !== null && ec.maxVal !== "") nv = Math.min(Number(ec.maxVal), nv);
+    return Number(nv.toFixed(2));
+  };
 
-  const pad = { top: canDragCurve ? 26 : 20, right: 24, bottom: 26, left: 52 };
+  const pad = { top: canDragCurve ? 32 : 20, right: 24, bottom: 26, left: 52 };
   const plotW = Math.max(40, w - pad.left - pad.right);
   const plotH = Math.max(30, h - pad.top - pad.bottom);
   const xAt = (i) => pad.left + (labels.length === 1 ? plotW / 2 : (plotW * i) / (labels.length - 1));
   const yAt = (v) => pad.top + plotH * (1 - (v - minVal) / (maxVal - minVal || 1));
   const valFromY = (py) => {
     const ratio = 1 - Math.max(0, Math.min(1, (py - pad.top) / (plotH || 1)));
-    let v = minVal + (maxVal - minVal) * ratio;
-    if (stepVal > 0) v = Math.round(v / stepVal) * stepVal;
-    else v = Math.round(v * 100) / 100;
-    if (ec.minVal !== undefined && ec.minVal !== null && ec.minVal !== "") v = Math.max(Number(ec.minVal), v);
-    if (ec.maxVal !== undefined && ec.maxVal !== null && ec.maxVal !== "") v = Math.min(Number(ec.maxVal), v);
-    return Number(v.toFixed(2));
+    return clampVal(minVal + (maxVal - minVal) * ratio);
   };
 
   let editBarEl = null;
@@ -397,32 +417,95 @@ function renderLineChart(container, widget, rows, pal, opts = {}) {
     `;
     editBarEl.querySelector('[data-ce-act="reset"]')?.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      origVals1.forEach((v, i) => { vals1[i] = v; });
+      const cur = getCurVals();
+      const org = getOrigVals();
+      org.forEach((v, i) => { cur[i] = v; });
+      undoStack.length = 0;
       dirtyIdxSet.clear();
       syncEditBar();
       draw(-1);
     });
     editBarEl.querySelector('[data-ce-act="save"]')?.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      const cur = getCurVals();
+      const org = getOrigVals();
+      const activeFld = getActiveField();
       const changes = [...dirtyIdxSet]
         .sort((a, b) => a - b)
         .map((idx) => ({
           rowIndex: idx,
           xLabel: labels[idx],
           row: rows[idx] || {},
-          field: y1Field,
-          oldValue: origVals1[idx],
-          newValue: vals1[idx],
+          field: activeFld,
+          oldValue: org[idx],
+          newValue: cur[idx],
         }));
       opts.onRequestBatchWriteback({
         widget,
-        field: y1Field,
+        field: activeFld,
         xField,
         pkField: ec.pkField || xField,
         changes,
       });
     });
   };
+
+  // v18.2 工业调度级曲线快捷编辑工具条（等比缩放 / 3点平滑 / 总额守恒 / 局部撤销 / 双曲线切换）
+  if (canDragCurve) {
+    const toolBar = document.createElement("div");
+    toolBar.className = "curve-tool-bar";
+    toolBar.innerHTML = `
+      ${y2Field ? `<button type="button" class="btn btn-xs" data-ct-act="series" title="切换编辑曲线序列">序列1</button>` : ""}
+      <button type="button" class="btn btn-xs" data-ct-act="scale_dn" title="整线缩放 -5%">−5%</button>
+      <button type="button" class="btn btn-xs" data-ct-act="scale_up" title="整线缩放 +5%">+5%</button>
+      <button type="button" class="btn btn-xs" data-ct-act="smooth" title="3点滑动平均平滑曲线">平滑</button>
+      <button type="button" class="btn btn-xs" data-ct-act="lock_total" title="开启后调高单点自动按比例压减其余点，保持总和恒定">🔒 总额守恒</button>
+      <button type="button" class="btn btn-xs" data-ct-act="undo" title="撤销上一步曲线调整 (Ctrl+Z)">↶</button>
+    `;
+    container.appendChild(toolBar);
+    toolBar.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-ct-act]");
+      if (!btn) return;
+      ev.stopPropagation();
+      const act = btn.dataset.ctAct;
+      const cur = getCurVals();
+      if (act === "series" && y2Field) {
+        activeSeries = activeSeries === 1 ? 2 : 1;
+        btn.textContent = activeSeries === 1 ? "序列1" : "序列2";
+        undoStack.length = 0;
+        recomputeDirty();
+        syncEditBar();
+        draw(-1);
+      } else if (act === "scale_up" || act === "scale_dn") {
+        pushUndo();
+        const factor = act === "scale_up" ? 1.05 : 0.95;
+        cur.forEach((v, i) => { if (isPointEditable(i)) cur[i] = clampVal(v * factor); });
+        recomputeDirty();
+        syncEditBar();
+        draw(-1);
+      } else if (act === "smooth") {
+        pushUndo();
+        const snap = [...cur];
+        for (let i = 1; i < cur.length - 1; i++) {
+          if (isPointEditable(i)) cur[i] = clampVal((snap[i - 1] + snap[i] * 2 + snap[i + 1]) / 4);
+        }
+        recomputeDirty();
+        syncEditBar();
+        draw(-1);
+      } else if (act === "lock_total") {
+        lockTotalMode = !lockTotalMode;
+        btn.classList.toggle("btn-primary", lockTotalMode);
+      } else if (act === "undo") {
+        if (undoStack.length) {
+          const prev = undoStack.pop();
+          prev.forEach((v, i) => { cur[i] = v; });
+          recomputeDirty();
+          syncEditBar();
+          draw(-1);
+        }
+      }
+    });
+  }
 
   const draw = (hoverIdx = -1) => {
     ctx.clearRect(0, 0, w, h);
@@ -575,8 +658,34 @@ function renderLineChart(container, widget, rows, pal, opts = {}) {
 
   const applyDragPoint = (idx, newVal) => {
     if (!isPointEditable(idx)) return;
-    vals1[idx] = newVal;
-    if (Math.abs(newVal - origVals1[idx]) > 1e-6) dirtyIdxSet.add(idx);
+    const cur = getCurVals();
+    const org = getOrigVals();
+    const prevVal = cur[idx];
+    const clamped = clampVal(newVal);
+    const delta = clamped - prevVal;
+    cur[idx] = clamped;
+    // 总额守恒联动模式：单点变化 delta，其余可编辑点按当前权重反向补偿 -delta
+    if (lockTotalMode && Math.abs(delta) > 1e-6) {
+      const others = [];
+      let sumOther = 0;
+      for (let i = 0; i < cur.length; i++) {
+        if (i !== idx && isPointEditable(i)) {
+          others.push(i);
+          sumOther += Math.max(0, cur[i]);
+        }
+      }
+      if (others.length) {
+        let remaining = -delta;
+        others.forEach((oi, k) => {
+          const share = sumOther > 1e-6 ? (Math.max(0, cur[oi]) / sumOther) * (-delta) : (-delta / others.length);
+          const applied = k === others.length - 1 ? remaining : share;
+          const nextV = clampVal(cur[oi] + applied);
+          remaining -= (nextV - cur[oi]);
+          cur[oi] = nextV;
+        });
+      }
+    }
+    if (Math.abs(cur[idx] - org[idx]) > 1e-6 || lockTotalMode) recomputeDirty();
     else dirtyIdxSet.delete(idx);
   };
 
@@ -593,6 +702,7 @@ function renderLineChart(container, widget, rows, pal, opts = {}) {
     if (!isPointEditable(idx)) return;
     e.preventDefault();
     e.stopPropagation();
+    pushUndo();
     isDragging = true;
     const nv = valFromY(my);
     applyDragPoint(idx, nv);
@@ -775,13 +885,87 @@ function renderBarChart(container, widget, rows, pal, opts) {
     });
   };
 
+  const ec = widget.editConfig || {};
+  const canDragBar = Boolean(ec.enabled && ec.dragCurve && opts?.interactive !== false && typeof opts?.onRequestBatchWriteback === "function");
+  const canDblBar = Boolean(ec.enabled && opts?.interactive !== false && typeof opts?.onRequestWriteback === "function");
+  const origBarVals = [...vals];
+  const dirtyBarSet = new Set();
+  const barStep = Number(ec.step || 0);
+  const clampBar = (v) => {
+    let nv = barStep > 0 ? Math.round(v / barStep) * barStep : Math.round(v * 100) / 100;
+    if (ec.minVal != null && ec.minVal !== "") nv = Math.max(Number(ec.minVal), nv);
+    else nv = Math.max(0, nv);
+    if (ec.maxVal != null && ec.maxVal !== "") nv = Math.min(Number(ec.maxVal), nv);
+    return Number(nv.toFixed(2));
+  };
+  let barEditEl = null;
+  const syncBarEdit = () => {
+    if (!canDragBar) return;
+    if (!dirtyBarSet.size) { barEditEl?.remove(); barEditEl = null; return; }
+    if (!barEditEl) {
+      barEditEl = document.createElement("div");
+      barEditEl.className = "curve-edit-bar";
+      container.appendChild(barEditEl);
+    }
+    barEditEl.innerHTML = `
+      <span class="curve-edit-count mono">已调 ${dirtyBarSet.size} 柱</span>
+      <button type="button" class="btn btn-xs btn-primary" data-be-act="save">✓ 确认回写</button>
+      <button type="button" class="btn btn-xs" data-be-act="reset">↺ 还原</button>
+    `;
+    barEditEl.querySelector('[data-be-act="reset"]')?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      origBarVals.forEach((v, i) => { vals[i] = v; });
+      dirtyBarSet.clear();
+      syncBarEdit();
+      draw(-1);
+    });
+    barEditEl.querySelector('[data-be-act="save"]')?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const changes = [...dirtyBarSet].sort((a, b) => a - b).map((idx) => ({
+        rowIndex: idx,
+        xLabel: labels[idx],
+        row: rows[idx] || {},
+        field: yField,
+        oldValue: origBarVals[idx],
+        newValue: vals[idx],
+      }));
+      opts.onRequestBatchWriteback({ widget, field: yField, xField, pkField: ec.pkField || xField, changes });
+    });
+  };
+
   draw(-1);
-  if (dc.linkParam && opts && opts.onLinkClick) canvas.style.cursor = "pointer";
+  if (canDragBar) canvas.style.cursor = "ns-resize";
+  else if (dc.linkParam && opts && opts.onLinkClick) canvas.style.cursor = "pointer";
+
+  let dragBarIdx = -1;
+  canvas.addEventListener("mousedown", (e) => {
+    if (!canDragBar || e.button !== 0) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - r.left) / r.width) * w;
+    const my = ((e.clientY - r.top) / r.height) * h;
+    const hit = hitBoxes.find((b) => mx >= b.x - 4 && mx <= b.x + b.w + 4 && my >= pad.top && my <= pad.top + plotH);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragBarIdx = hit.idx;
+  });
 
   canvas.addEventListener("mousemove", (e) => {
     const r = canvas.getBoundingClientRect();
     const mx = ((e.clientX - r.left) / r.width) * w;
     const my = ((e.clientY - r.top) / r.height) * h;
+    if (dragBarIdx >= 0 && canDragBar) {
+      const ratio = 1 - Math.max(0, Math.min(1, (my - pad.top) / (plotH || 1)));
+      const nv = clampBar(maxVal * ratio);
+      vals[dragBarIdx] = nv;
+      if (Math.abs(nv - origBarVals[dragBarIdx]) > 1e-6) dirtyBarSet.add(dragBarIdx);
+      else dirtyBarSet.delete(dragBarIdx);
+      syncBarEdit();
+      draw(dragBarIdx);
+      const yLbl = dc.yLabel || resolveFieldLabel(yField, dc, opts);
+      positionTooltip(tip, mx, my, w, h, `<strong>${labels[dragBarIdx]}</strong><br>${yLbl}: ${origBarVals[dragBarIdx].toLocaleString()} → <b style="color:#F59E0B;">${nv.toLocaleString()}</b>`);
+      return;
+    }
     const hit = hitBoxes.find((b) => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
     if (hit) {
       draw(hit.idx);
@@ -792,17 +976,41 @@ function renderBarChart(container, widget, rows, pal, opts) {
       draw(-1);
     }
   });
+  canvas.addEventListener("mouseup", () => { dragBarIdx = -1; });
   canvas.addEventListener("mouseleave", () => {
+    dragBarIdx = -1;
     tip.style.display = "none";
     draw(-1);
   });
+  if (canDblBar) {
+    canvas.addEventListener("dblclick", (e) => {
+      const r = canvas.getBoundingClientRect();
+      const mx = ((e.clientX - r.left) / r.width) * w;
+      const my = ((e.clientY - r.top) / r.height) * h;
+      const hit = hitBoxes.find((b) => mx >= b.x - 4 && mx <= b.x + b.w + 4 && my >= pad.top && my <= pad.top + plotH);
+      if (!hit) return;
+      opts.onRequestWriteback({
+        widget,
+        field: yField,
+        oldValue: vals[hit.idx],
+        row: rows[hit.idx] || {},
+        rowIndex: hit.idx,
+        pkField: ec.pkField || xField,
+        xLabel: labels[hit.idx],
+      });
+    });
+  }
   canvas.addEventListener("click", (e) => {
-    if (!opts || !opts.onLinkClick) return;
+    if (canDragBar) return;
+    if (!opts || (!opts.onLinkClick && !opts.onSignal)) return;
     const r = canvas.getBoundingClientRect();
     const mx = ((e.clientX - r.left) / r.width) * w;
     const my = ((e.clientY - r.top) / r.height) * h;
     const hit = hitBoxes.find((b) => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
-    if (hit) opts.onLinkClick(widget, labels[hit.idx]);
+    if (hit) {
+      opts.onSignal?.(widget, "onSeriesClick", { name: labels[hit.idx], value: vals[hit.idx], label: labels[hit.idx], row: rows[hit.idx] || {} });
+      opts.onLinkClick?.(widget, labels[hit.idx]);
+    }
   });
 }
 
@@ -1706,13 +1914,14 @@ function renderProgressList(container, widget, rows, pal, opts) {
 }
 
 /* ==================== 12. KPI 数字翻牌器（带递增动效与趋势徽标） ==================== */
-function renderKpiCard(container, widget, rows, pal) {
+function renderKpiCard(container, widget, rows, pal, opts = {}) {
   const dc = widget.dataConfig || {};
   const st = widget.style || {};
   const targetVal = aggregate(rows, dc.valueField || "revenue", st.agg || "sum");
   const accent = st.accent || pal.accent;
   const trend = st.trend || "";
   const valId = `kv_${widget.id}_${Math.random().toString(36).slice(2, 6)}`;
+  const canEditKpi = Boolean(widget.editConfig?.enabled && opts?.interactive !== false && dc.datasetCode && rows.length && typeof opts?.onRequestWriteback === "function");
 
   const cardW = container.clientWidth || widget.w || 300;
   const isCompact = cardW < 190;
@@ -1721,7 +1930,7 @@ function renderKpiCard(container, widget, rows, pal) {
   const padX = isCompact ? "8px" : "12px";
 
   container.innerHTML = `
-    <div style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 ${padX};border-left:3px solid ${accent};overflow:hidden;">
+    <div class="${canEditKpi ? "is-cell-editable" : ""}" style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 ${padX};border-left:3px solid ${accent};overflow:hidden;">
       <div class="mono" style="font-size:${numSize};font-weight:700;color:var(--text-primary);line-height:1.15;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
         <span id="${valId}">${fmtCompact(targetVal)}</span>
         <span style="font-size:${unitSize};font-weight:500;color:var(--text-tertiary);margin-left:3px;">${st.unit || ""}</span>
@@ -1750,6 +1959,12 @@ function renderKpiCard(container, widget, rows, pal) {
       else el.textContent = fmtCompact(targetVal);
     };
     requestAnimationFrame(step);
+  }
+  if (canEditKpi) {
+    container.firstElementChild?.addEventListener("dblclick", () => {
+      const fld = dc.valueField || Object.keys(rows[0])[0];
+      opts.onRequestWriteback({ widget, field: fld, oldValue: rows[0][fld], row: rows[0], rowIndex: 0, pkField: widget.editConfig?.pkField || "" });
+    });
   }
 }
 
@@ -1811,6 +2026,10 @@ function renderTableWidget(container, widget, rows, opts = {}) {
     .join("");
 
   container.innerHTML = `
+    ${canEditTable ? `<div class="tbl-edit-tools">
+      <button type="button" class="btn btn-xs" data-te-act="paste" title="从 Excel 粘贴多行多列数据批量回写">📋 粘贴回写</button>
+      ${typeof opts?.onRequestInsertRow === "function" ? `<button type="button" class="btn btn-xs btn-primary" data-te-act="insert" title="新增一条数据库记录">＋ 新增行</button>` : ""}
+    </div>` : ""}
     <div class="table-wrap">
       <table class="data-table">
         <thead><tr>${headHtml}</tr></thead>
@@ -1818,6 +2037,60 @@ function renderTableWidget(container, widget, rows, opts = {}) {
       </table>
     </div>
   `;
+
+  if (canEditTable) {
+    container.querySelector('[data-te-act="insert"]')?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      opts.onRequestInsertRow?.({ widget, columns: cols, pkField: ec.pkField || pkCol });
+    });
+    container.querySelector('[data-te-act="paste"]')?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      document.getElementById("tblPasteOverlay")?.remove();
+      const ov = document.createElement("div");
+      ov.id = "tblPasteOverlay";
+      ov.className = "modal-overlay open";
+      ov.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.62);";
+      const editableColList = cols.filter((c) => c !== pkCol && (!editCols || !editCols.size || editCols.has(c)));
+      ov.innerHTML = `
+        <div class="modal-dialog" style="width:480px;max-width:94vw;background:var(--bg-elevated,#fff);border:1px solid var(--border);border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.35);">
+          <div class="modal-head"><span>📋 批量粘贴回写 (${_escCtrlHtml(pkCol)} + 字段)</span><button type="button" class="btn btn-xs btn-ghost" data-tp-close>✕</button></div>
+          <div class="modal-body" style="padding:10px 14px;">
+            <div class="prop-grid" style="grid-template-columns:86px 1fr;gap:6px 8px;margin-bottom:8px;">
+              <label>目标修改列</label>
+              <select class="ctrl-select" id="tpColSel">${editableColList.map((c) => `<option value="${_escCtrlHtml(c)}">${_escCtrlHtml(c)}</option>`).join("")}</select>
+            </div>
+            <textarea class="ctrl-textarea mono" id="tpRawText" rows="6" placeholder="每行：${_escCtrlHtml(pkCol)}[Tab或逗号]新值&#10;例如：SO-001\t25"></textarea>
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 14px;">
+            <button type="button" class="btn btn-xs" data-tp-close>取消</button>
+            <button type="button" class="btn btn-xs btn-primary" id="tpNextDiff">预览 Diff 并回写</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(ov);
+      ov.querySelectorAll("[data-tp-close]").forEach((b) => b.addEventListener("click", () => ov.remove()));
+      ov.querySelector("#tpNextDiff")?.addEventListener("click", () => {
+        const targetCol = ov.querySelector("#tpColSel")?.value || editableColList[0];
+        const lines = (ov.querySelector("#tpRawText")?.value || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const rowByPk = new Map(slicedRows.map((r) => [String(r[pkCol] ?? ""), r]));
+        const changes = [];
+        lines.forEach((line, idx) => {
+          const parts = line.includes("\t") ? line.split("\t") : line.split(",");
+          if (parts.length < 2) return;
+          const pkV = parts[0].trim();
+          const rawNew = parts[1].trim();
+          const matched = rowByPk.get(pkV) || { [pkCol]: pkV };
+          const oldV = matched[targetCol] ?? "";
+          const newV = typeof oldV === "number" && !Number.isNaN(Number(rawNew)) ? Number(rawNew) : rawNew;
+          changes.push({ rowIndex: idx, xLabel: pkV, row: matched, field: targetCol, oldValue: oldV, newValue: newV });
+        });
+        ov.remove();
+        if (changes.length && typeof opts?.onRequestBatchWriteback === "function") {
+          opts.onRequestBatchWriteback({ widget, field: targetCol, xField: pkCol, pkField: ec.pkField || pkCol, changes });
+        }
+      });
+    });
+  }
 
   if ((typeof opts?.onSignal === "function" || canEditTable) && opts?.interactive !== false) {
     const tbodyEl = container.querySelector("tbody");
@@ -2721,9 +2994,12 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     return;
   }
 
-  // v18.1 曲线开启连续拖拽修改时强制走自研交互式 Canvas 曲线编辑器，不被 ECharts 静态实例拦截
+  // v18.1 + v18.2 曲线或柱状图开启数据直改/拖拽时强制走自研交互式 Canvas 编辑器
   if (widget.type === "line" && widget.editConfig?.enabled && widget.editConfig?.dragCurve && opts?.interactive !== false) {
     return renderLineChart(container, widget, rows, pal, opts);
+  }
+  if (widget.type === "bar" && widget.editConfig?.enabled && opts?.interactive !== false) {
+    return renderBarChart(container, widget, rows, pal, opts);
   }
 
   if (_tryRenderWithLocalECharts(container, widget, rows, pal, opts)) return;
@@ -2736,7 +3012,7 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     case "image": return renderImageWidget(container, widget);
     case "iframe": return renderIframeWidget(container, widget);
     case "status": return renderStatusLampWidget(container, widget, rows);
-    case "kpi": return renderKpiCard(container, widget, rows, pal);
+    case "kpi": return renderKpiCard(container, widget, rows, pal, opts);
     case "line": return renderLineChart(container, widget, rows, pal, opts);
     case "bar": return renderBarChart(container, widget, rows, pal, opts);
     case "pie": return renderPieChart(container, widget, rows, pal, opts);
@@ -3003,7 +3279,20 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
   }
 
   if (widget.type === "ctrl_radio" || widget.type === "ctrl_tabs") {
-    const rawList = widget.type === "ctrl_tabs" ? (st.tabs || []) : (st.options || []);
+    let rawList = widget.type === "ctrl_tabs" ? (st.tabs || []) : (st.options || []);
+    if (widget.type === "ctrl_tabs" && st.tabSource === "dataset" && rows.length) {
+      const kFld = st.tabKeyField || dc.xField || Object.keys(rows[0])[0];
+      const lFld = st.tabLabelField || kFld;
+      const seen = new Set();
+      rawList = [];
+      for (const r of rows) {
+        const k = String(r?.[kFld] ?? "").trim();
+        if (!k || seen.has(k)) continue;
+        seen.add(k);
+        rawList.push({ key: k, value: k, label: String(r?.[lFld] ?? k) });
+        if (rawList.length >= 30) break;
+      }
+    }
     const list = rawList.map((o) => (o && typeof o === "object" ? { label: String(o.label ?? o.value ?? o.key ?? ""), value: String(o.value ?? o.key ?? o.label ?? "") } : { label: String(o), value: String(o) }));
     const cur = String(getCurVal(st.defaultValue ?? st.activeTab ?? (list[0]?.value || "")));
     container.innerHTML = `
@@ -3182,8 +3471,9 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
     const val = Number.isFinite(numV) ? numV : minV;
     const pct = Math.max(0, Math.min(100, ((val - minV) / (maxV - minV)) * 100));
     const lvl = val >= dangerV ? "danger" : val >= warnV ? "warn" : "ok";
+    const canEditProg = Boolean(interactive && widget.editConfig?.enabled && dc.datasetCode && rows.length && typeof opts.onRequestWriteback === "function");
     container.innerHTML = `
-      <div class="qctrl-progress">
+      <div class="qctrl-progress ${canEditProg ? "is-cell-editable" : ""}">
         <div class="qctrl-progress-head">
           <span class="qctrl-lbl">${_escCtrlHtml(st.label || widget.title || "进度")}</span>
           <span class="qctrl-progress-val mono is-${lvl}">${val.toFixed(Number.isInteger(val) ? 0 : 1)}${_escCtrlHtml(unit)}</span>
@@ -3193,6 +3483,12 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
         </div>
       </div>
     `;
+    if (canEditProg) {
+      container.querySelector(".qctrl-progress")?.addEventListener("dblclick", () => {
+        const fld = dc.valueField || dc.yField || Object.keys(rows[0])[0];
+        opts.onRequestWriteback({ widget, field: fld, oldValue: rows[0][fld], row: rows[0], rowIndex: 0, pkField: widget.editConfig?.pkField || "" });
+      });
+    }
     return;
   }
 
