@@ -33,7 +33,7 @@
 
 ## 快速启动与部署
 
-> 运行环境要求：**Python 3.11**（推荐使用项目独立 `.venv` 虚拟环境，避免影响系统其他 Python 服务）。
+> 运行环境要求：**Python 3.11+**（推荐使用 Python 3.11 独立 `.venv` 虚拟环境，避免影响系统其他 Python 服务）。
 
 ```bash
 # 1. 使用 Python 3.11 创建并启用项目虚拟环境（Windows PowerShell 示例）
