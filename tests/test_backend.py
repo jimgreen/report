@@ -3896,6 +3896,92 @@ def test_excel_python_formula_sandbox_and_dynamic_expand(client: TestClient) -> 
     assert client.delete(f"/api/reports/{rpt['id']}").status_code == 200
 
 
+def test_upload_dedup_and_doc_table_full_export(client: TestClient) -> None:
+    """校验 /api/uploads SHA-256 去重以及文档新表格属性（styleOpts/自定义边框/非满宽/斜线表头/媒体短链）在 DOCX/HTML/PDF 导出闭环。"""
+    import zipfile
+    import io as _io
+
+    png_1x1_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    u1 = client.post("/api/uploads", json={"filename": "dot.png", "content_type": "image/png", "content_base64": png_1x1_b64})
+    assert u1.status_code == 200
+    d1 = u1.json()
+    assert d1["url"].startswith("/api/uploads/")
+
+    u2 = client.post("/api/uploads", json={"filename": "dot_copy.png", "content_type": "image/png", "content_base64": png_1x1_b64})
+    assert u2.status_code == 200
+    d2 = u2.json()
+    assert d2["url"] == d1["url"] and d2.get("deduplicated") is True
+
+    doc_cfg = {
+        "page": {"paper": "A4", "orientation": "portrait"},
+        "blocks": [
+            {
+                "id": "b_tbl_t1",
+                "type": "table",
+                "title": "全属性测试表",
+                "w": 360,
+                "align": "center",
+                "staticGrid": {
+                    "rows": 3,
+                    "cols": 3,
+                    "tblStyle": "grid",
+                    "tblStyleKey": "zebra",
+                    "repeatHeader": True,
+                    "styleOpts": {"headerRow": True, "totalRow": True, "bandedRows": True},
+                    "rowHeights": {"0": 38, "1": 30, "2": 34},
+                    "colWidths": {"0": 120, "1": 120, "2": 120},
+                    "cells": {
+                        "0,0": {"display": "指标 / 部门", "diagonal": {"mode": "two", "topRight": "指标", "bottomLeft": "部门"}, "style": {"borderTop": "thin", "borderBottom": "thin", "borderLeft": "thin", "borderRight": "thin", "borderColor": "#334155"}},
+                        "0,1": {"display": "电量", "style": {"align": "center", "valign": "middle"}},
+                        "0,2": {"display": "负荷", "style": {"align": "right", "writingMode": "vertical-rl"}},
+                        "1,0": {"display": "A区", "style": {"borderTop": "dashed", "borderColor": "#DC2626", "borderWidth": "2px"}},
+                        "1,1": {"display": "120", "style": {}},
+                        "1,2": {"display": "80", "style": {}},
+                        "2,0": {"display": "合计", "style": {}},
+                        "2,1": {"display": "120", "style": {}},
+                        "2,2": {"display": "80", "style": {}},
+                    },
+                    "merges": [],
+                },
+            },
+            {
+                "id": "b_img_t1",
+                "type": "chart",
+                "chartType": "image",
+                "title": "短链图片",
+                "w": 180,
+                "height": 120,
+                "style": {"url": d1["url"]},
+            },
+        ],
+    }
+    created = client.post("/api/documents", json={"name": "全属性导出校验文档", "code": "doc_full_tbl_exp_t1", "config": doc_cfg})
+    assert created.status_code == 200
+    did = created.json()["id"]
+    try:
+        # 1. HTML 导出：应含居中非满宽 width:360px、斜线 SVG、以及内嵌 data:image/png
+        r_html = client.post(f"/api/documents/{did}/export", json={"format": "html", "config": doc_cfg, "params": {}})
+        assert r_html.status_code == 200
+        h_txt = r_html.text
+        assert "width:360px" in h_txt and "margin:0 auto" in h_txt
+        assert "<line x1=\"0\" y1=\"0\" x2=\"100\" y2=\"100\"" in h_txt
+        assert "data:image/png;base64," in h_txt
+
+        # 2. DOCX 导出：应含 tl2br 斜线、textDirection tbRl、1E3A8A 斑马表头与内嵌 PNG 媒体
+        r_docx = client.post(f"/api/documents/{did}/export", json={"format": "docx", "config": doc_cfg, "params": {}})
+        assert r_docx.status_code == 200 and len(r_docx.content) > 1000
+        with zipfile.ZipFile(_io.BytesIO(r_docx.content)) as zf:
+            xml_s = zf.read("word/document.xml").decode("utf-8")
+            assert "tl2br" in xml_s and "tbRl" in xml_s and "1E3A8A" in xml_s
+            assert any(n.startswith("word/media/") for n in zf.namelist())
+
+        # 3. PDF 导出：HTTP 200 且有效 PDF 头
+        r_pdf = client.post(f"/api/documents/{did}/export", json={"format": "pdf", "config": doc_cfg, "params": {}})
+        assert r_pdf.status_code == 200 and r_pdf.content.startswith(b"%PDF-")
+    finally:
+        client.delete(f"/api/documents/{did}")
+
+
 
 
 

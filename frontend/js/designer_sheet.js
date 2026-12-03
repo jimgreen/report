@@ -26,6 +26,7 @@ import {
   measureImageUrl,
   computeEffectiveImageBox,
 } from "./charts.js";
+import { uploadDataUrlAsAsset } from "./media_assets.js";
 import {
   TH_CLIP_BI_TAG,
   getDefaultWidgetStyle,
@@ -860,12 +861,13 @@ export class SheetDesigner {
       }
       files.forEach((f) => {
         const reader = new FileReader();
-        reader.onload = () => {
+        reader.onload = async () => {
           const dataUrl = String(reader.result || "");
           if (!dataUrl.startsWith("data:image/")) return;
+          const assetUrl = await uploadDataUrlAsAsset(dataUrl, f.name);
           this._insertReportExternalResource({
             kind: "image",
-            url: dataUrl,
+            url: assetUrl,
             title: f.name.replace(/\.[^.]+$/, "") || "本地图片",
             layoutMode: "inline",
           });
@@ -7502,8 +7504,53 @@ export class SheetDesigner {
       if (!isRowCollapsedPre) cumRowTop += Number(rowHeights[String(r)] || 26);
     }
 
+    // 大表单（>= 250 行且无跨多行合并）自动启用画布行窗口虚拟滚动，保障 500~2000 行流畅编辑
+    const hasTallMerge = merges.some((m) => m.r2 - m.r1 >= 1);
+    const useGridVirtual = rows >= 250 && !hasTallMerge;
+    let visStart = 0;
+    let visEnd = rows;
+    let topSpacerH = 0;
+    let botSpacerH = 0;
+    if (useGridVirtual) {
+      const scrollTop = vp.scrollTop || 0;
+      const viewH = vp.clientHeight || 560;
+      const overscan = 25;
+      let sIdx = 0;
+      while (sIdx < rows - 1 && rowTops[sIdx] + Number(rowHeights[String(sIdx)] || 26) < scrollTop) sIdx++;
+      let eIdx = sIdx;
+      while (eIdx < rows && rowTops[eIdx] < scrollTop + viewH) eIdx++;
+      visStart = Math.max(freeze.row || 0, sIdx - overscan);
+      visEnd = Math.min(rows, eIdx + overscan);
+      topSpacerH = Math.max(0, rowTops[visStart] - rowTops[freeze.row || 0]);
+      botSpacerH = Math.max(0, cumRowTop - (visEnd < rows ? rowTops[visEnd] : cumRowTop));
+      if (!vp.__rptVirtScrollBound) {
+        vp.__rptVirtScrollBound = true;
+        let virtRaf = 0;
+        vp.addEventListener("scroll", () => {
+          if (!this.sheet || (this.sheet.rows || 0) < 250) return;
+          if (virtRaf) return;
+          virtRaf = requestAnimationFrame(() => {
+            virtRaf = 0;
+            const curS = Math.floor((vp.scrollTop || 0) / 26);
+            if (Math.abs(curS - (this._lastVirtScrollRow || 0)) >= 12) {
+              this._lastVirtScrollRow = curS;
+              this.renderGrid();
+            }
+          });
+        }, { passive: true });
+      }
+    }
+
     let bodyHtml = "";
-    for (let r = 0; r < rows; r++) {
+    const rowIndicesToRender = [];
+    if (useGridVirtual) {
+      for (let fr = 0; fr < Math.min(rows, freeze.row || 0); fr++) rowIndicesToRender.push(fr);
+      if (topSpacerH > 0) bodyHtml += `<tr aria-hidden="true" class="rpt-virt-spacer"><td colspan="${cols + 1}" style="height:${topSpacerH}px;padding:0;border:none;background:transparent;"></td></tr>`;
+      for (let rr = visStart; rr < visEnd; rr++) rowIndicesToRender.push(rr);
+    } else {
+      for (let rr = 0; rr < rows; rr++) rowIndicesToRender.push(rr);
+    }
+    for (const r of rowIndicesToRender) {
       const isRowCollapsed = collapsedRowSet.has(r) || afHiddenRowSet.has(r);
       const rh = Number(rowHeights[String(r)] || 26);
       const rAct = r >= rMin && r <= rMax ? " hdr-active" : "";
@@ -7600,9 +7647,21 @@ export class SheetDesigner {
               bgCss = `linear-gradient(90deg, rgba(37,99,235,0.22) ${pct}%, ${baseBg} ${pct}%)`;
             }
             if (st.iconSet) {
-              if (numV > cStat.avg * 1.05) trendHtml = '<span class="rpt-design-trend up">▲</span>';
-              else if (numV < cStat.avg * 0.95) trendHtml = '<span class="rpt-design-trend down">▼</span>';
-              else trendHtml = '<span class="rpt-design-trend flat">●</span>';
+              const mode = String(st.iconSet);
+              const spanR = Math.max(1e-9, cStat.hi - cStat.lo);
+              const pctR = (numV - cStat.lo) / spanR;
+              if (mode === "traffic") {
+                trendHtml = pctR >= 0.66
+                  ? '<span class="rpt-iconset-badge" style="color:#16A34A;">●</span>'
+                  : (pctR <= 0.33 ? '<span class="rpt-iconset-badge" style="color:#DC2626;">●</span>' : '<span class="rpt-iconset-badge" style="color:#D97706;">●</span>');
+              } else if (mode === "stars") {
+                const stars = Math.max(1, Math.min(5, Math.round(pctR * 4) + 1));
+                trendHtml = `<span class="rpt-iconset-badge" style="color:#F59E0B;">${"★".repeat(stars)}</span>`;
+              } else {
+                if (numV > cStat.avg * 1.05) trendHtml = '<span class="rpt-design-trend up">▲</span>';
+                else if (numV < cStat.avg * 0.95) trendHtml = '<span class="rpt-design-trend down">▼</span>';
+                else trendHtml = '<span class="rpt-design-trend flat">●</span>';
+              }
             }
           }
         }
@@ -7740,6 +7799,9 @@ export class SheetDesigner {
       }
       const pbSet = new Set(this.sheet.pageBreakRows || []);
       bodyHtml += `<tr class="${pbSet.has(r) ? "rpt-page-break-row" : ""}" style="height:${rh}px;${isRowCollapsed ? "display:none;" : ""}">${rowCells}</tr>`;
+    }
+    if (useGridVirtual && botSpacerH > 0) {
+      bodyHtml += `<tr aria-hidden="true" class="rpt-virt-spacer"><td colspan="${cols + 1}" style="height:${botSpacerH}px;padding:0;border:none;background:transparent;"></td></tr>`;
     }
 
     const zoomCss = this.zoom && this.zoom !== 1 ? ` style="zoom:${this.zoom};"` : "";

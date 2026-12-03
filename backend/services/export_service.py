@@ -572,12 +572,12 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
         charts = sheet.get("charts") or []
         if charts:
             try:
-                from backend.services.document_export import render_chart_png
+                from backend.services.document_export import render_chart_png, resolve_upload_img_to_data_url
 
                 for ch in charts:
                     ch_style = ch.get("style") or {}
                     ch_type = str(ch.get("type") or "bar").lower()
-                    img_url = str(ch_style.get("url") or "").strip()
+                    img_url = resolve_upload_img_to_data_url(str(ch_style.get("url") or "").strip())
                     if ch_type == "image" and (img_url.startswith("data:image/") or img_url.startswith("http://") or img_url.startswith("https://")):
                         img_tag = f'<img src="{html.escape(img_url)}" alt="{html.escape(str(ch.get("title", "")))}" style="width:100%;height:100%;object-fit:contain;display:block;"/>'
                         if ch.get("renderedRow") is not None and ch.get("renderedCol") is not None and (ch.get("layoutMode") or "inline") == "inline":

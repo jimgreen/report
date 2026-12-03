@@ -3934,16 +3934,17 @@ async function bootstrap() {
   bindDirtySwitchGuard("biSelector", () => screenDesigner, () => screenDesigner.dashboard?.id, () => screenDesigner.dashboard?.name, (id) => screenDesigner.loadDashboard(id));
   bindDirtySwitchGuard("docSelector", () => docDesigner, () => docDesigner.currentDoc?.id, () => docDesigner.currentDoc?.name, (id) => docDesigner.loadDocument(id));
 
-  // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步 + 防抖即时草稿落盘与过时横幅自动清理
+  // 三端顶栏保存按钮未保存状态圆点（Dirty Dot）实时同步 + 视图隔离增量检查与 2s 防抖草稿落盘
   let _lastDraftSaveTs = 0;
   const flushDirtyDraftsNow = (force = false) => {
     if (!force && screenDesigner?._isDraggingWidget) return;
-    const rDirty = Boolean(sheetDesigner.report && sheetDesigner.hasUnsavedChanges?.());
-    const bDirty = Boolean(screenDesigner.dashboard && screenDesigner.hasUnsavedChanges?.());
-    const dDirty = Boolean(docDesigner.currentDoc && docDesigner.hasUnsavedChanges?.(true));
-    document.getElementById("btnRptSave")?.classList.toggle("is-dirty", rDirty);
-    document.getElementById("btnBiSave")?.classList.toggle("is-dirty", bDirty);
-    document.getElementById("btnDocSave")?.classList.toggle("is-dirty", dDirty);
+    const view = state.activeView;
+    const rDirty = (force || view === "sheetDesigner") ? Boolean(sheetDesigner.report && sheetDesigner.hasUnsavedChanges?.()) : document.getElementById("btnRptSave")?.classList.contains("is-dirty");
+    const bDirty = (force || view === "screenDesigner") ? Boolean(screenDesigner.dashboard && screenDesigner.hasUnsavedChanges?.()) : document.getElementById("btnBiSave")?.classList.contains("is-dirty");
+    const dDirty = (force || view === "docDesigner") ? Boolean(docDesigner.currentDoc && docDesigner.hasUnsavedChanges?.(true)) : document.getElementById("btnDocSave")?.classList.contains("is-dirty");
+    if (force || view === "sheetDesigner") document.getElementById("btnRptSave")?.classList.toggle("is-dirty", Boolean(rDirty));
+    if (force || view === "screenDesigner") document.getElementById("btnBiSave")?.classList.toggle("is-dirty", Boolean(bDirty));
+    if (force || view === "docDesigner") document.getElementById("btnDocSave")?.classList.toggle("is-dirty", Boolean(dDirty));
 
     // 用户一旦开始新编辑，立刻移除对应模板的过时旧草稿横幅，防止误点旧草稿覆盖当前编辑
     if (rDirty && sheetDesigner.report?.id) {
@@ -3957,16 +3958,16 @@ async function bootstrap() {
     }
 
     const now = Date.now();
-    if (force || now - _lastDraftSaveTs >= 1000) {
+    if (force || now - _lastDraftSaveTs >= 2000) {
       _lastDraftSaveTs = now;
-      if (rDirty && sheetDesigner.report?.id) {
+      if ((force || view === "sheetDesigner") && rDirty && sheetDesigner.report?.id) {
         saveLocalDraft("report", sheetDesigner.report.id, sheetDesigner.report.name, sheetDesigner.report.config);
       }
-      if (bDirty && screenDesigner.dashboard?.id) {
+      if ((force || view === "screenDesigner") && bDirty && screenDesigner.dashboard?.id) {
         const biDraftCfg = screenDesigner.getDraftConfig?.() || screenDesigner.dashboard.config;
         saveLocalDraft("dashboard", screenDesigner.dashboard.id, screenDesigner.dashboard.name, biDraftCfg);
       }
-      if (dDirty && docDesigner.currentDoc?.id) {
+      if ((force || view === "docDesigner") && dDirty && docDesigner.currentDoc?.id) {
         saveLocalDraft("document", docDesigner.currentDoc.id, docDesigner.currentDoc.name, docDesigner.config);
       }
     }

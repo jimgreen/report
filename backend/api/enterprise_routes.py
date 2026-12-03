@@ -266,11 +266,31 @@ def api_upload_file(payload: UploadBase64Payload) -> dict[str, Any]:
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=400, detail="上传文件超过 10MB 限制")
 
-    fid = uuid.uuid4().hex
-    storage_name = f"{fid}{ext}"
+    import hashlib as _hl
+
+    sha_hex = _hl.sha256(raw).hexdigest()
+    storage_name = f"{sha_hex[:24]}{ext}"
     dest = get_uploads_dir() / storage_name
-    dest.write_bytes(raw)
     ctype = payload.content_type.strip() or (mimetypes.guess_type(orig_name)[0] or "application/octet-stream")
+    with get_meta_conn() as conn:
+        existing = conn.execute(
+            "SELECT id, filename, content_type, size_bytes, storage_path, created_at FROM upload_files WHERE storage_path = ? ORDER BY created_at DESC LIMIT 1",
+            (storage_name,),
+        ).fetchone()
+    if existing and dest.exists():
+        return {
+            "id": existing["id"],
+            "filename": existing["filename"],
+            "content_type": existing["content_type"],
+            "size_bytes": existing["size_bytes"],
+            "url": f"/api/uploads/{existing['id']}",
+            "created_at": existing["created_at"],
+            "deduplicated": True,
+        }
+
+    fid = uuid.uuid4().hex
+    if not dest.exists():
+        dest.write_bytes(raw)
     ctx = get_current_user_ctx()
     ts = now_iso()
     with get_meta_conn() as conn:
@@ -285,6 +305,7 @@ def api_upload_file(payload: UploadBase64Payload) -> dict[str, Any]:
         "size_bytes": len(raw),
         "url": f"/api/uploads/{fid}",
         "created_at": ts,
+        "deduplicated": False,
     }
 
 

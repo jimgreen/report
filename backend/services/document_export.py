@@ -566,6 +566,34 @@ def _ooxml_table_element(columns: list[str], rows: list[list[str]]) -> ET.Elemen
     return tbl
 
 
+def resolve_upload_img_to_data_url(url: str) -> str:
+    """将 /api/uploads/{id} 媒体短链接解析为自包含 data:image/...;base64,...，供离线 DOCX/HTML/PDF 导出无缝内嵌。"""
+    s = str(url or "").strip()
+    if not s or s.startswith("data:image/"):
+        return s
+    if s.startswith("/api/uploads/"):
+        fid = s.split("/api/uploads/", 1)[1].split("?", 1)[0].strip().strip("/")
+        if fid:
+            try:
+                import base64 as _b64
+                from pathlib import Path as _Path
+                from backend.db import get_meta_conn, get_uploads_dir
+
+                with get_meta_conn() as conn:
+                    row = conn.execute("SELECT content_type, storage_path FROM upload_files WHERE id = ?", (fid,)).fetchone()
+                if row:
+                    fpath = get_uploads_dir() / _Path(row["storage_path"]).name
+                    if fpath.exists():
+                        ctype = str(row["content_type"] or "image/png")
+                        if not ctype.startswith("image/"):
+                            ctype = "image/png"
+                        b64 = _b64.b64encode(fpath.read_bytes()).decode("ascii")
+                        return f"data:{ctype};base64,{b64}"
+            except Exception:
+                return s
+    return s
+
+
 def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
     """将含合并单元格与单元格配色的 reportGrid 高保真转换为原生 Word <w:tbl>。"""
     rows_cnt = max(1, int(grid.get("rows") or 1))
@@ -590,8 +618,15 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
 
     tbl = ET.Element(f"{W_PREFIX}tbl")
     tbl_pr = ET.SubElement(tbl, f"{W_PREFIX}tblPr")
-    ET.SubElement(tbl_pr, f"{W_PREFIX}tblW", {f"{W_PREFIX}w": "9200", f"{W_PREFIX}type": "dxa"})
+    tbl_w_px = int(grid.get("tableWidthPx") or 0)
+    tbl_w_dxa = max(1800, min(9200, int(round(tbl_w_px * 14)))) if tbl_w_px > 0 else 9200
+    ET.SubElement(tbl_pr, f"{W_PREFIX}tblW", {f"{W_PREFIX}w": str(tbl_w_dxa), f"{W_PREFIX}type": "dxa"})
+    tbl_al = str(grid.get("tableAlign") or "").lower()
+    if tbl_al in ("left", "center", "right"):
+        ET.SubElement(tbl_pr, f"{W_PREFIX}jc", {f"{W_PREFIX}val": tbl_al})
     tbl_style = str(grid.get("tblStyle") or "grid")
+    tbl_style_key = str(grid.get("tblStyleKey") or tbl_style)
+    style_opts = grid.get("styleOpts") if isinstance(grid.get("styleOpts"), dict) else {}
     borders = ET.SubElement(tbl_pr, f"{W_PREFIX}tblBorders")
     if tbl_style == "three_line":
         ET.SubElement(borders, f"{W_PREFIX}top", {f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "12", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": "0F172A"})
@@ -602,9 +637,10 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
         for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
             ET.SubElement(borders, f"{W_PREFIX}{side}", {f"{W_PREFIX}val": "none"})
     else:
+        default_bdr_hex = "047857" if tbl_style_key == "green_grid" else ("475569" if tbl_style_key == "header_accent" else "334155")
         for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
             ET.SubElement(borders, f"{W_PREFIX}{side}", {
-                f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "4", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": "CBD5E1"
+                f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "4", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": default_bdr_hex
             })
 
     raw_cw = grid.get("colWidths")
@@ -650,9 +686,39 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
             tc_pr = ET.SubElement(tc, f"{W_PREFIX}tcPr")
             if c in col_w_dxa:
                 ET.SubElement(tc_pr, f"{W_PREFIX}tcW", {f"{W_PREFIX}w": str(col_w_dxa[c]), f"{W_PREFIX}type": "dxa"})
-            if tbl_style == "three_line" and r == 0:
+            # 单元格级边框 / 三线表首行底线 / 斜线表头
+            bdr_sides = {
+                "top": st.get("borderTop"),
+                "bottom": st.get("borderBottom"),
+                "left": st.get("borderLeft"),
+                "right": st.get("borderRight"),
+            }
+            diag_cfg = cell.get("diagonal") if isinstance(cell.get("diagonal"), dict) else None
+            has_custom_bdr = any(bdr_sides.values()) or (tbl_style == "three_line" and r == 0) or (style_opts.get("totalRow") and r == rows_cnt - 1) or bool(diag_cfg and diag_cfg.get("mode") in ("two", "three"))
+            if has_custom_bdr:
                 tc_bdr = ET.SubElement(tc_pr, f"{W_PREFIX}tcBorders")
-                ET.SubElement(tc_bdr, f"{W_PREFIX}bottom", {f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "6", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": "0F172A"})
+                b_hex = _css_color_to_hex6(st.get("borderColor")) or "334155"
+                bw_str = str(st.get("borderWidth") or "1px")
+                bw_sz = "18" if "3" in bw_str else ("12" if "2" in bw_str else ("6" if "1.5" in bw_str else "4"))
+                for s_name, s_val in bdr_sides.items():
+                    if not s_val:
+                        continue
+                    if s_val == "none":
+                        ET.SubElement(tc_bdr, f"{W_PREFIX}{s_name}", {f"{W_PREFIX}val": "none"})
+                    elif s_val == "dashed":
+                        ET.SubElement(tc_bdr, f"{W_PREFIX}{s_name}", {f"{W_PREFIX}val": "dashed", f"{W_PREFIX}sz": bw_sz, f"{W_PREFIX}space": "0", f"{W_PREFIX}color": b_hex})
+                    elif s_val == "double":
+                        ET.SubElement(tc_bdr, f"{W_PREFIX}{s_name}", {f"{W_PREFIX}val": "double", f"{W_PREFIX}sz": "6", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": b_hex})
+                    elif s_val == "thick":
+                        ET.SubElement(tc_bdr, f"{W_PREFIX}{s_name}", {f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "12", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": b_hex})
+                    else:
+                        ET.SubElement(tc_bdr, f"{W_PREFIX}{s_name}", {f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": bw_sz, f"{W_PREFIX}space": "0", f"{W_PREFIX}color": b_hex})
+                if tbl_style == "three_line" and r == 0 and not bdr_sides.get("bottom"):
+                    ET.SubElement(tc_bdr, f"{W_PREFIX}bottom", {f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "6", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": "0F172A"})
+                if style_opts.get("totalRow") and r == rows_cnt - 1 and not bdr_sides.get("top"):
+                    ET.SubElement(tc_bdr, f"{W_PREFIX}top", {f"{W_PREFIX}val": "double", f"{W_PREFIX}sz": "6", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": "334155"})
+                if diag_cfg and diag_cfg.get("mode") in ("two", "three"):
+                    ET.SubElement(tc_bdr, f"{W_PREFIX}tl2br", {f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "4", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": b_hex})
             if (r, c) in span_map:
                 ET.SubElement(tc_pr, f"{W_PREFIX}gridSpan", {f"{W_PREFIX}val": str(span_map[(r, c)])})
             vm = vmerge_map.get((r, c))
@@ -660,7 +726,37 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
                 ET.SubElement(tc_pr, f"{W_PREFIX}vMerge", {f"{W_PREFIX}val": "restart"})
             elif vm == "continue":
                 ET.SubElement(tc_pr, f"{W_PREFIX}vMerge")
-            bg = str(st.get("bg") or "").strip().lstrip("#")
+            valign = str(st.get("valign") or "").lower()
+            if valign in ("top", "middle", "center", "bottom"):
+                ET.SubElement(tc_pr, f"{W_PREFIX}vAlign", {f"{W_PREFIX}val": "center" if valign == "middle" else valign})
+            if str(st.get("writingMode") or "").startswith("vertical"):
+                ET.SubElement(tc_pr, f"{W_PREFIX}textDirection", {f"{W_PREFIX}val": "tbRl"})
+            # 单元格底纹：优先用户手工 st.bg，其次 styleOpts + 主题预设
+            bg = _css_color_to_hex6(st.get("bg")) or ""
+            opt_bold = False
+            opt_fg = ""
+            if not bg:
+                if style_opts.get("headerRow") and r == 0:
+                    opt_bold = True
+                    if tbl_style_key == "zebra":
+                        bg, opt_fg = "1E3A8A", "FFFFFF"
+                    elif tbl_style_key == "header_accent":
+                        bg, opt_fg = "334155", "FFFFFF"
+                    elif tbl_style_key == "green_grid":
+                        bg, opt_fg = "059669", "FFFFFF"
+                    else:
+                        bg = "EEF2FF"
+                elif style_opts.get("totalRow") and r == rows_cnt - 1:
+                    opt_bold = True
+                    bg = "F1F5F9"
+                elif style_opts.get("bandedRows") and r % 2 == 1:
+                    bg = "ECFDF5" if tbl_style_key == "green_grid" else "F8FAFC"
+                elif style_opts.get("bandedCols") and c % 2 == 1:
+                    bg = "F8FAFC"
+                if (style_opts.get("firstCol") and c == 0) or (style_opts.get("lastCol") and c == cols_cnt - 1):
+                    opt_bold = True
+                    if not bg:
+                        bg = "F8FAFC"
             if len(bg) == 6:
                 ET.SubElement(tc_pr, f"{W_PREFIX}shd", {f"{W_PREFIX}val": "clear", f"{W_PREFIX}fill": bg.upper()})
             p = ET.SubElement(tc, f"{W_PREFIX}p")
@@ -670,10 +766,20 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
                 ET.SubElement(ppr, f"{W_PREFIX}jc", {f"{W_PREFIX}val": al})
             if vm != "continue":
                 fs = max(16, min(40, int(float(st.get("fontSize") or 10) * 1.8)))
-                fg = _css_color_to_hex6(st.get("color")) or "1E293B"
+                fg = _css_color_to_hex6(st.get("color")) or opt_fg or "1E293B"
+                if diag_cfg and diag_cfg.get("mode") in ("two", "three"):
+                    parts_d = [str(diag_cfg.get("topRight") or ""), str(diag_cfg.get("mid") or ""), str(diag_cfg.get("bottomLeft") or "")]
+                    d_txt = " / ".join(x for x in parts_d if x) or str(cell.get("display", ""))
+                    run = ET.SubElement(p, f"{W_PREFIX}r")
+                    rpr = ET.SubElement(run, f"{W_PREFIX}rPr")
+                    ET.SubElement(rpr, f"{W_PREFIX}sz", {f"{W_PREFIX}val": str(fs)})
+                    ET.SubElement(rpr, f"{W_PREFIX}color", {f"{W_PREFIX}val": fg})
+                    t_el = ET.SubElement(run, f"{W_PREFIX}t")
+                    t_el.text = d_txt
+                    continue
                 cell_html = str(cell.get("html") or "").strip()
                 if cell_html:
-                    base_r = {"bold": bool(st.get("bold")), "italic": bool(st.get("italic")), "underline": False, "strike": False, "vert": "", "sz": fs, "color": fg, "bg": "", "href": ""}
+                    base_r = {"bold": bool(st.get("bold") or opt_bold), "italic": bool(st.get("italic")), "underline": False, "strike": False, "vert": "", "sz": fs, "color": fg, "bg": "", "href": ""}
                     for r_it in _parse_inline_html_runs(cell_html, base_r):
                         if r_it.get("br"):
                             ET.SubElement(ET.SubElement(p, f"{W_PREFIX}r"), f"{W_PREFIX}br")
@@ -1780,7 +1886,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
             ch = int(blk.get("height") or 240)
             png_w = max(280, min(680, cw or 640))
             png_h = max(140, min(460, ch or 260))
-            img_url = str(blk.get("imageDataUrl") or (blk.get("style") or {}).get("url") or "")
+            img_url = resolve_upload_img_to_data_url(str(blk.get("imageDataUrl") or (blk.get("style") or {}).get("url") or ""))
             img_bytes: bytes | None = None
             img_ext = "png"
             if ((blk.get("chartType") or "").lower() == "image" or blk.get("imageDataUrl")) and img_url.startswith("data:image/") and ";base64," in img_url:
@@ -2429,9 +2535,13 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
                             if (rr, cc) != (r1, c1):
                                 skip_s.add((rr, cc))
                 tbl_st_name = str(g.get("tblStyle") or "grid")
+                tbl_st_key = str(g.get("tblStyleKey") or tbl_st_name)
+                s_opts_h = g.get("styleOpts") if isinstance(g.get("styleOpts"), dict) else {}
+                raw_rh_h = g.get("rowHeights") if isinstance(g.get("rowHeights"), dict) else {}
                 raw_cw_h = g.get("colWidths")
                 if isinstance(raw_cw_h, dict) and raw_cw_h:
-                    cg_html = "<colgroup>" + "".join(f'<col style="width:{int(raw_cw_h[str(ci)])}px">' if raw_cw_h.get(str(ci)) else "<col>" for ci in range(g_cols)) + "</colgroup>"
+                    tot_cw_h = sum(max(24.0, float(raw_cw_h.get(str(ci)) or 90)) for ci in range(g_cols)) or 1.0
+                    cg_html = "<colgroup>" + "".join(f'<col style="width:{(max(24.0, float(raw_cw_h.get(str(ci)) or 90)) / tot_cw_h) * 100:.2f}%">' for ci in range(g_cols)) + "</colgroup>"
                 elif isinstance(raw_cw_h, list) and raw_cw_h:
                     cg_html = "<colgroup>" + "".join(
                         f'<col style="width:{float(raw_cw_h[ci]):.1f}%">' if ci < len(raw_cw_h) and raw_cw_h[ci] else "<col>"
@@ -2460,17 +2570,74 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
                         elif tbl_st_name == "borderless":
                             bdr_s = "border:none;"
                         else:
-                            bdr_s = "border:1px solid #CBD5E1;"
-                        c_css = f"{bdr_s}padding:5px 7px;font-size:12px;text-align:{st.get('align','left')};"
-                        if st.get("bg"):
-                            c_css += f"background:{html.escape(str(st['bg']))};"
-                        if st.get("color"):
-                            c_css += f"color:{html.escape(str(st['color']))};"
-                        if st.get("bold"):
+                            b_col_h = html.escape(str(st.get("borderColor") or ("#047857" if tbl_st_key == "green_grid" else ("#475569" if tbl_st_key == "header_accent" else "#334155"))))
+                            bw_h = html.escape(str(st.get("borderWidth") or "1px"))
+                            bdr_s = f"border:1px solid {b_col_h};"
+                            for s_k, s_css in (("borderTop", "top"), ("borderBottom", "bottom"), ("borderLeft", "left"), ("borderRight", "right")):
+                                sv = st.get(s_k)
+                                if sv == "none":
+                                    bdr_s += f"border-{s_css}:none;"
+                                elif sv == "dashed":
+                                    bdr_s += f"border-{s_css}:{bw_h} dashed {b_col_h};"
+                                elif sv == "double":
+                                    bdr_s += f"border-{s_css}:3px double {b_col_h};"
+                                elif sv == "thick":
+                                    bdr_s += f"border-{s_css}:2px solid {b_col_h};"
+                                elif sv == "thin":
+                                    bdr_s += f"border-{s_css}:{bw_h} solid {b_col_h};"
+                        c_css = f"{bdr_s}padding:5px 7px;font-size:12px;text-align:{st.get('align','left')};vertical-align:{st.get('valign','middle')};"
+                        if st.get("writingMode") and st.get("writingMode") != "horizontal-tb":
+                            c_css += f"writing-mode:{html.escape(str(st['writingMode']))};"
+                        bg_eff = str(st.get("bg") or "")
+                        fg_eff = str(st.get("color") or "")
+                        bold_eff = bool(st.get("bold"))
+                        if not bg_eff:
+                            if s_opts_h.get("headerRow") and rr == 0:
+                                bold_eff = True
+                                if tbl_st_key == "zebra":
+                                    bg_eff, fg_eff = "#1E3A8A", fg_eff or "#FFFFFF"
+                                elif tbl_st_key == "header_accent":
+                                    bg_eff, fg_eff = "#334155", fg_eff or "#FFFFFF"
+                                elif tbl_st_key == "green_grid":
+                                    bg_eff, fg_eff = "#059669", fg_eff or "#FFFFFF"
+                                else:
+                                    bg_eff = "#EEF2FF"
+                            elif s_opts_h.get("totalRow") and rr == g_rows - 1:
+                                bold_eff = True
+                                bg_eff = "#F1F5F9"
+                                c_css += "border-top:2px double #334155;"
+                            elif s_opts_h.get("bandedRows") and rr % 2 == 1:
+                                bg_eff = "#ECFDF5" if tbl_st_key == "green_grid" else "#F8FAFC"
+                            elif s_opts_h.get("bandedCols") and cc % 2 == 1:
+                                bg_eff = "#F8FAFC"
+                            if (s_opts_h.get("firstCol") and cc == 0) or (s_opts_h.get("lastCol") and cc == g_cols - 1):
+                                bold_eff = True
+                                bg_eff = bg_eff or "#F8FAFC"
+                        if bg_eff:
+                            c_css += f"background:{html.escape(bg_eff)};"
+                        if fg_eff:
+                            c_css += f"color:{html.escape(fg_eff)};"
+                        if bold_eff:
                             c_css += "font-weight:700;"
-                        tds_g.append(f'<td{sp_attr} style="{c_css}">{cell.get("svg") or cell.get("html") or html.escape(str(cell.get("display", "")))}</td>')
-                    trs_g.append(f"<tr>{''.join(tds_g)}</tr>")
-                tbl_block = f'{t_title}<table style="width:100%;border-collapse:collapse;">{cg_html}<tbody>{"".join(trs_g)}</tbody></table>'
+                        diag_h = cell.get("diagonal") if isinstance(cell.get("diagonal"), dict) else None
+                        if diag_h and diag_h.get("mode") in ("two", "three"):
+                            tr_t = html.escape(str(diag_h.get("topRight") or ""))
+                            bl_t = html.escape(str(diag_h.get("bottomLeft") or ""))
+                            mid_t = html.escape(str(diag_h.get("mid") or ""))
+                            lines_svg = '<line x1="0" y1="0" x2="100" y2="100" stroke="#334155" stroke-width="1"/>' if diag_h.get("mode") == "two" else '<line x1="0" y1="0" x2="100" y2="55" stroke="#334155" stroke-width="1"/><line x1="0" y1="0" x2="55" y2="100" stroke="#334155" stroke-width="1"/>'
+                            inner_h = f'<div style="position:relative;min-height:36px;"><svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;">{lines_svg}</svg><span style="position:absolute;top:1px;right:3px;font-size:10.5px;">{tr_t}</span>{f"<span style=position:absolute;top:40%;left:36%;font-size:10px;>{mid_t}</span>" if diag_h.get("mode") == "three" else ""}<span style="position:absolute;bottom:1px;left:3px;font-size:10.5px;">{bl_t}</span></div>'
+                            c_css += "padding:0;position:relative;"
+                        else:
+                            inner_h = cell.get("svg") or cell.get("html") or html.escape(str(cell.get("display", "")))
+                        tds_g.append(f'<td{sp_attr} style="{c_css}">{inner_h}</td>')
+                    rh_h = raw_rh_h.get(str(rr))
+                    tr_st = f' style="height:{int(float(rh_h))}px;"' if rh_h else ""
+                    trs_g.append(f"<tr{tr_st}>{''.join(tds_g)}</tr>")
+                tw_px = int(g.get("tableWidthPx") or blk.get("w") or 0)
+                tal_h = str(g.get("tableAlign") or blk.get("align") or "left").lower()
+                margin_css = "margin:0 auto;" if tal_h == "center" else ("margin-left:auto;" if tal_h == "right" else "")
+                tw_css = f"width:{tw_px}px;max-width:100%;" if tw_px > 0 else "width:100%;"
+                tbl_block = f'{t_title}<table style="{tw_css}border-collapse:collapse;{margin_css}">{cg_html}<tbody>{"".join(trs_g)}</tbody></table>'
             else:
                 ths = "".join(f'<th style="border:1px solid #CBD5E1;background:#EFF6FF;color:#1E3A8A;padding:7px 8px;text-align:left;font-size:12.5px">{html.escape(str(c))}</th>' for c in (blk.get("columns") or []))
                 trs = []
@@ -2490,7 +2657,7 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
             rot_css = f"transform:rotate({rot_deg}deg);" if rot_deg else ""
             html_fig_counter += 1
             cap_h = f'<div style="text-align:center;font-size:11.5px;color:#64748B;margin-top:4px;">图 {html_fig_counter} · {html.escape(blk.get("title", ""))}</div>' if blk.get("autoCaption") else ""
-            img_url = str((blk.get("style") or {}).get("url") or "")
+            img_url = resolve_upload_img_to_data_url(str((blk.get("style") or {}).get("url") or ""))
             if (blk.get("chartType") or "").lower() == "image" and (img_url.startswith("data:image/") or img_url.startswith("http://") or img_url.startswith("https://")):
                 blocks_html.append(f'<div style="{_word_box_style(blk, 420)}"><img src="{html.escape(img_url)}" style="max-width:100%;max-height:{ch}px;display:block;margin:0 auto;object-fit:contain;{rot_css}" />{cap_h}</div>')
             else:
@@ -3204,12 +3371,29 @@ def export_document_to_pdf(
                 g_rows = max(1, int(g.get("rows") or 1))
                 g_cols = max(1, int(g.get("cols") or 1))
                 g_cells = g.get("cells") or {}
+                tbl_st_pdf = str(g.get("tblStyle") or "grid")
+                tbl_key_pdf = str(g.get("tblStyleKey") or tbl_st_pdf)
+                s_opts_pdf = g.get("styleOpts") if isinstance(g.get("styleOpts"), dict) else {}
+                raw_rh_pdf = g.get("rowHeights") if isinstance(g.get("rowHeights"), dict) else {}
+                raw_cw_pdf = g.get("colWidths")
                 if blk.get("title"):
                     _ensure_space(20)
                     _draw_text(margin, y - 12, blk["title"], size=11, rgb=(0.06, 0.16, 0.26))
                     y -= 18
-                cw = content_w / g_cols
-                row_h = 20.0
+                tw_px_pdf = int(g.get("tableWidthPx") or blk.get("w") or 0)
+                eff_tbl_w = min(content_w, max(120.0, tw_px_pdf * 0.75)) if tw_px_pdf > 0 else content_w
+                tal_pdf = str(g.get("tableAlign") or blk.get("align") or "left").lower()
+                tbl_start_x = margin + (content_w - eff_tbl_w) / 2.0 if tal_pdf == "center" else (margin + (content_w - eff_tbl_w) if tal_pdf == "right" else margin)
+                if isinstance(raw_cw_pdf, dict) and raw_cw_pdf:
+                    raw_ws = [max(24.0, float(raw_cw_pdf.get(str(ci)) or 90)) for ci in range(g_cols)]
+                    w_tot = sum(raw_ws) or 1.0
+                    col_ws_pdf = [eff_tbl_w * (wv / w_tot) for wv in raw_ws]
+                else:
+                    col_ws_pdf = [eff_tbl_w / g_cols] * g_cols
+                col_xs_pdf = [tbl_start_x]
+                for wv in col_ws_pdf[:-1]:
+                    col_xs_pdf.append(col_xs_pdf[-1] + wv)
+                row_hs_pdf = [max(18.0, float(raw_rh_pdf.get(str(rr)) or 26.0) * 0.75) for rr in range(g_rows)]
                 skip_m: set[tuple[int, int]] = set()
                 span_m: dict[tuple[int, int], tuple[int, int]] = {}
                 for mg in (g.get("merges") or []):
@@ -3221,30 +3405,54 @@ def export_document_to_pdf(
                         for cc in range(mc1, mc1 + cs):
                             if (rr, cc) != (mr1, mc1):
                                 skip_m.add((rr, cc))
-                total_h = g_rows * row_h
+                total_h = sum(row_hs_pdf)
                 if total_h <= (top_y - bottom_y):
                     _ensure_space(total_h + 6)
-                grid_top_y = y
+                cur_y_pdf = y
+                row_tops_pdf: list[float] = []
                 for rr in range(g_rows):
-                    if grid_top_y - (rr + 1) * row_h < bottom_y:
+                    rh_cur = row_hs_pdf[rr]
+                    if cur_y_pdf - rh_cur < bottom_y:
                         _new_page()
-                        grid_top_y = y + rr * row_h
+                        cur_y_pdf = y
+                    row_tops_pdf.append(cur_y_pdf)
                     for cc in range(g_cols):
                         if (rr, cc) in skip_m:
                             continue
                         rs, cs = span_m.get((rr, cc), (1, 1))
                         c_obj = g_cells.get(f"{rr},{cc}") or {}
                         c_st = c_obj.get("style") or {}
-                        bg_rgb = _hex6_to_pdf_rgb(c_st.get("bg")) or ((0.94, 0.96, 1.0) if rr == 0 else (1.0, 1.0, 1.0))
+                        bg_rgb = _hex6_to_pdf_rgb(c_st.get("bg"))
                         fg_rgb = _hex6_to_pdf_rgb(c_st.get("color")) or (0.12, 0.16, 0.23)
-                        rx = margin + cc * cw
-                        rw = cs * cw
-                        rh = rs * row_h
-                        ry = grid_top_y - (rr + rs) * row_h
-                        _draw_rect(rx, ry, rw, rh, fill=bg_rgb, stroke=(0.8, 0.84, 0.88))
+                        if not bg_rgb:
+                            if s_opts_pdf.get("headerRow") and rr == 0:
+                                bg_rgb = (0.12, 0.23, 0.54) if tbl_key_pdf == "zebra" else ((0.20, 0.25, 0.33) if tbl_key_pdf == "header_accent" else ((0.02, 0.59, 0.41) if tbl_key_pdf == "green_grid" else (0.93, 0.95, 1.0)))
+                                if tbl_key_pdf in ("zebra", "header_accent", "green_grid"):
+                                    fg_rgb = (1.0, 1.0, 1.0)
+                            elif s_opts_pdf.get("totalRow") and rr == g_rows - 1:
+                                bg_rgb = (0.95, 0.96, 0.98)
+                            elif s_opts_pdf.get("bandedRows") and rr % 2 == 1:
+                                bg_rgb = (0.93, 0.99, 0.96) if tbl_key_pdf == "green_grid" else (0.97, 0.98, 0.99)
+                            elif (s_opts_pdf.get("firstCol") and cc == 0) or (s_opts_pdf.get("lastCol") and cc == g_cols - 1):
+                                bg_rgb = (0.97, 0.98, 0.99)
+                            else:
+                                bg_rgb = (1.0, 1.0, 1.0)
+                        rx = col_xs_pdf[cc]
+                        rw = sum(col_ws_pdf[cc:cc + cs])
+                        rh = sum(row_hs_pdf[rr:min(g_rows, rr + rs)])
+                        ry = cur_y_pdf - rh
+                        stroke_rgb = None if tbl_st_pdf in ("borderless", "three_line") else (_hex6_to_pdf_rgb(c_st.get("borderColor")) or (0.20, 0.25, 0.33))
+                        _draw_rect(rx, ry, rw, rh, fill=bg_rgb, stroke=stroke_rgb)
+                        if tbl_st_pdf == "three_line":
+                            if rr == 0:
+                                _draw_line(rx, cur_y_pdf, rx + rw, cur_y_pdf, rgb=(0.06, 0.09, 0.16), lw=1.4)
+                                _draw_line(rx, ry, rx + rw, ry, rgb=(0.06, 0.09, 0.16), lw=0.8)
+                            if rr + rs >= g_rows:
+                                _draw_line(rx, ry, rx + rw, ry, rgb=(0.06, 0.09, 0.16), lw=1.4)
                         txt_c = str(c_obj.get("display", "") or "")[:max(8, int(rw / 5.5))]
                         _draw_text(rx + 4, ry + rh / 2.0 - 3.5, txt_c, size=8.8, rgb=fg_rgb)
-                y = grid_top_y - g_rows * row_h - 10
+                    cur_y_pdf -= rh_cur
+                y = cur_y_pdf - 10
             else:
                 cols = blk.get("columns") or []
                 rows = blk.get("rows") or []
@@ -3320,7 +3528,7 @@ def export_document_to_pdf(
                         y -= row_h
                     y -= 9
         elif bt == "chart":
-            img_url = str(blk.get("imageDataUrl") or (blk.get("style") or {}).get("url") or "")
+            img_url = resolve_upload_img_to_data_url(str(blk.get("imageDataUrl") or (blk.get("style") or {}).get("url") or ""))
             is_jpeg = img_url.startswith("data:image/jpeg;base64,") or img_url.startswith("data:image/jpg;base64,")
             is_png = img_url.startswith("data:image/png;base64,")
             if ((blk.get("chartType") or "").lower() == "image" or blk.get("imageDataUrl")) and (is_jpeg or is_png):

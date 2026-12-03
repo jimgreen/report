@@ -273,7 +273,12 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
                     "merges": list(sh0.get("merges") or []),
                     "colWidths": dict(sh0.get("colWidths") or {}),
                     "rowHeights": dict(sh0.get("rowHeights") or {}),
+                    "repeatHeader": bool(static_grid.get("repeatHeader", False)),
+                    **({"styleOpts": dict(static_grid["styleOpts"])} if isinstance(static_grid.get("styleOpts"), dict) else {}),
                     **({"tblStyle": str(static_grid["tblStyle"])} if static_grid.get("tblStyle") else {}),
+                    **({"tblStyleKey": str(static_grid["tblStyleKey"])} if static_grid.get("tblStyleKey") else {}),
+                    **({"tableWidthPx": int(cfg["w"])} if cfg.get("w") else {}),
+                    **({"tableAlign": str(cfg["align"])} if cfg.get("align") else {}),
                 },
             }
 
@@ -294,6 +299,7 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
                 "display": disp,
                 **({"html": safe_ch} if safe_ch else {}),
                 **({"widget": cv["widget"]} if isinstance(cv.get("widget"), dict) else {}),
+                **({"diagonal": cv["diagonal"]} if isinstance(cv.get("diagonal"), dict) else {}),
                 "style": cv.get("style") if isinstance(cv.get("style"), dict) else {},
             }
         grid_matrix = [
@@ -315,7 +321,13 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
                 "cells": eval_cells,
                 "merges": list(static_grid.get("merges") or []),
                 **({"colWidths": dict(static_grid["colWidths"])} if isinstance(static_grid.get("colWidths"), dict) else ({"colWidths": list(static_grid["colWidths"])} if isinstance(static_grid.get("colWidths"), list) else {})),
+                **({"rowHeights": dict(static_grid["rowHeights"])} if isinstance(static_grid.get("rowHeights"), dict) else {}),
+                "repeatHeader": bool(static_grid.get("repeatHeader", False)),
+                **({"styleOpts": dict(static_grid["styleOpts"])} if isinstance(static_grid.get("styleOpts"), dict) else {}),
                 **({"tblStyle": str(static_grid["tblStyle"])} if static_grid.get("tblStyle") else {}),
+                **({"tblStyleKey": str(static_grid["tblStyleKey"])} if static_grid.get("tblStyleKey") else {}),
+                **({"tableWidthPx": int(cfg["w"])} if cfg.get("w") else {}),
+                **({"tableAlign": str(cfg["align"])} if cfg.get("align") else {}),
             },
         }
 

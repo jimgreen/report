@@ -28,6 +28,14 @@ import {
   computeEffectiveImageBox,
 } from "./charts.js";
 import {
+  buildDiagonalCellHtml,
+  buildDiagonalModalHtml,
+  evalStaticTableFormula,
+  formatTableCellNumber,
+  buildExcelCompatibleTableHtml,
+} from "./doc_table_tools.js";
+import { uploadDataUrlAsAsset } from "./media_assets.js";
+import {
   TH_CLIP_BI_TAG,
   getDefaultWidgetStyle,
   pickDefaultDatasetForWidget,
@@ -934,7 +942,8 @@ export class DocDesigner {
   _switchRibbonTab(tab) {
     if (!tab) return;
     this._closeRibbonPopover();
-    if (tab !== "hf" && tab !== "tbl_design" && tab !== "tbl_layout") {
+    const ctxTabs = ["hf", "tbl_design", "tbl_layout", "img_format", "obj_format"];
+    if (!ctxTabs.includes(tab)) {
       this._prevRibbonTab = tab;
     }
     this.activeRibbonTab = tab;
@@ -948,6 +957,8 @@ export class DocDesigner {
     if (tab === "tbl_design" || tab === "tbl_layout") {
       const tblBlk = this._getActiveTableBlock();
       if (tblBlk) this._syncTableRibbonValues(tblBlk);
+    } else if (tab === "img_format" || tab === "obj_format") {
+      this._syncImgObjRibbonValues();
     }
   }
 
@@ -981,28 +992,189 @@ export class DocDesigner {
     }
   }
 
-  /** 同步顶栏「表设计」「表布局」两个上下文选项卡显隐与当前态 */
+  /** 获取当前选中的图片上下文（支持正文图片块与表格单元格内嵌图片） */
+  _getActiveImageContext() {
+    if (!this.config || this.hfEditMode) return null;
+    const blk = this.selectedBlock;
+    if (!blk) return null;
+    if (blk.type === "chart" && blk.chartType === "image") {
+      return { kind: "block", blk, target: blk };
+    }
+    if (blk.type === "table" && blk.staticGrid && this._activeStblCell?.bid === blk.id) {
+      const m = this._resolveStblMasterCell(blk.staticGrid, this._activeStblCell.r, this._activeStblCell.c);
+      const cw = blk.staticGrid.cells?.[`${m.r},${m.c}`]?.widget;
+      if (cw && cw.chartType === "image") {
+        return { kind: "cell", blk, r: m.r, c: m.c, target: cw };
+      }
+    }
+    return null;
+  }
+
+  /** 获取当前选中的图形/文本框/非图片图表上下文 */
+  _getActiveObjContext() {
+    if (!this.config || this.hfEditMode) return null;
+    const blk = this.selectedBlock;
+    if (!blk) return null;
+    if (blk.type === "shape" || blk.type === "textbox" || (blk.type === "chart" && blk.chartType !== "image")) {
+      return blk;
+    }
+    return null;
+  }
+
+  /** 同步顶栏所有上下文选项卡显隐与当前态（表设计/表布局/图片格式/图形格式） */
   _syncTableRibbonContext(opts = {}) {
     const dTab = document.getElementById("docRibTabTblDesign");
     const lTab = document.getElementById("docRibTabTblLayout");
+    const iTab = document.getElementById("docRibTabImgFmt");
+    const oTab = document.getElementById("docRibTabObjFmt");
     if (!dTab || !lTab) return;
-    const wasVisible = dTab.style.display !== "none";
+
+    const wasTblVis = dTab.style.display !== "none";
+    const wasImgVis = Boolean(iTab && iTab.style.display !== "none");
+    const wasObjVis = Boolean(oTab && oTab.style.display !== "none");
+
     const tblBlk = this._getActiveTableBlock();
+    const imgCtx = this._getActiveImageContext();
+    const objBlk = this._getActiveObjContext();
     const inTable = Boolean(tblBlk);
+    const inImg = Boolean(imgCtx);
+    const inObj = Boolean(objBlk);
+
     dTab.style.display = inTable ? "" : "none";
     lTab.style.display = inTable ? "" : "none";
-    if (inTable) {
-      if ((!wasVisible || opts.autoActivate) && this.activeRibbonTab !== "tbl_design" && this.activeRibbonTab !== "tbl_layout") {
+    if (iTab) iTab.style.display = inImg ? "" : "none";
+    if (oTab) oTab.style.display = inObj ? "" : "none";
+
+    if (inImg && (!wasImgVis || opts.autoActivateImg)) {
+      if (imgCtx.kind === "block") {
+        this._switchRibbonTab("img_format");
+      } else if (!inTable) {
+        this._switchRibbonTab("img_format");
+      }
+      this._syncImgObjRibbonValues();
+    } else if (inObj && (!wasObjVis || opts.autoActivateObj)) {
+      this._switchRibbonTab("obj_format");
+      this._syncImgObjRibbonValues();
+    } else if (inTable) {
+      if ((!wasTblVis || opts.autoActivate) && this.activeRibbonTab !== "tbl_design" && this.activeRibbonTab !== "tbl_layout" && this.activeRibbonTab !== "img_format") {
         this._switchRibbonTab("tbl_design");
       } else {
         this._syncTableRibbonValues(tblBlk);
       }
+      if (inImg) this._syncImgObjRibbonValues();
     } else {
       if (this._tblBorderBrush) this._setTblBorderBrush(false);
-      if (this.activeRibbonTab === "tbl_design" || this.activeRibbonTab === "tbl_layout") {
+      if (
+        (this.activeRibbonTab === "tbl_design" || this.activeRibbonTab === "tbl_layout") && !inTable
+      ) {
+        this._switchRibbonTab(this._prevRibbonTab || "home");
+      } else if (this.activeRibbonTab === "img_format" && !inImg) {
+        this._switchRibbonTab(this._prevRibbonTab || "home");
+      } else if (this.activeRibbonTab === "obj_format" && !inObj) {
         this._switchRibbonTab(this._prevRibbonTab || "home");
       }
+      if (inImg || inObj) this._syncImgObjRibbonValues();
     }
+  }
+
+  /** 将当前图片/图形属性同步到「图片格式」「图形格式」功能带 */
+  _syncImgObjRibbonValues() {
+    const imgCtx = this._getActiveImageContext();
+    if (imgCtx) {
+      const t = imgCtx.target;
+      const st = t.style || {};
+      const chkB = document.getElementById("ribImgBdrChk");
+      if (chkB) chkB.checked = Boolean(st.borderWidth && Number(st.borderWidth) > 0);
+      const colB = document.getElementById("ribImgBdrCol");
+      if (colB && document.activeElement !== colB) colB.value = st.borderColor || "#CBD5E1";
+      const radEl = document.getElementById("ribImgRadius");
+      if (radEl && document.activeElement !== radEl) radEl.value = String(st.borderRadius ?? 0);
+      const shEl = document.getElementById("ribImgShadowChk");
+      if (shEl) shEl.checked = Boolean(st.shadow);
+      const layEl = document.getElementById("ribImgLayout");
+      if (layEl && document.activeElement !== layEl) {
+        layEl.value = t.layoutMode || "inline";
+        layEl.disabled = imgCtx.kind === "cell";
+      }
+      const wEl = document.getElementById("ribImgW");
+      if (wEl && document.activeElement !== wEl) wEl.value = String(Math.round(Number(t.w || 320)));
+      const hEl = document.getElementById("ribImgH");
+      if (hEl && document.activeElement !== hEl) hEl.value = String(Math.round(Number(t.height || 200)));
+      document.querySelectorAll("[data-rib-imgalign]").forEach((b) => {
+        b.classList.toggle("btn-active", (t.align || "center") === b.dataset.ribImgalign);
+      });
+    }
+    const objBlk = this._getActiveObjContext();
+    if (objBlk) {
+      const fillEl = document.getElementById("ribObjFillCol");
+      if (fillEl && document.activeElement !== fillEl) fillEl.value = (objBlk.bg && /^#[0-9a-f]{6}$/i.test(objBlk.bg)) ? objBlk.bg : "#EFF6FF";
+      const bdrEl = document.getElementById("ribObjBdrCol");
+      if (bdrEl && document.activeElement !== bdrEl) bdrEl.value = (objBlk.borderColor && /^#[0-9a-f]{6}$/i.test(objBlk.borderColor)) ? objBlk.borderColor : "#2563EB";
+      const bwEl = document.getElementById("ribObjBdrW");
+      if (bwEl && document.activeElement !== bwEl) bwEl.value = String(objBlk.borderWidth ?? 1.5);
+      const layEl = document.getElementById("ribObjLayout");
+      if (layEl && document.activeElement !== layEl) layEl.value = objBlk.layoutMode || "inline";
+      const wEl = document.getElementById("ribObjW");
+      if (wEl && document.activeElement !== wEl) wEl.value = String(Math.round(Number(objBlk.w || 260)));
+      const hEl = document.getElementById("ribObjH");
+      if (hEl && document.activeElement !== hEl) hEl.value = String(Math.round(Number(objBlk.height || 120)));
+      document.querySelectorAll("[data-rib-objalign]").forEach((b) => {
+        b.classList.toggle("btn-active", (objBlk.align || "left") === b.dataset.ribObjalign);
+      });
+    }
+  }
+
+  /** 局部 DOM 补丁刷新单张静态表格（纯视觉修改跳过整篇文档 renderStage 与 ECharts 重建） */
+  _patchStaticTableDOM(bid) {
+    const stage = document.getElementById("docStageViewport");
+    const blk = (this.config?.blocks || []).find((b) => b.id === bid);
+    if (!stage || !blk?.staticGrid) {
+      this.renderStage();
+      return;
+    }
+    const hostScroll = stage.querySelector(`[data-stbl-wrap="${CSS.escape(bid)}"]`)?.parentElement;
+    if (!hostScroll) {
+      this.renderStage();
+      return;
+    }
+    hostScroll.innerHTML = this._renderStaticTableHtml(blk, true);
+    this._bindStaticTableEvents(hostScroll);
+    this._syncStblSelectionDOM(stage, bid);
+    this._syncTableRibbonContext();
+  }
+
+  /** 打开单元格斜线表头配置弹窗 */
+  _openDiagonalModal(bid) {
+    const blk = (this.config?.blocks || []).find((b) => b.id === bid);
+    const g = blk?.staticGrid;
+    if (!g || !this.openModal) return;
+    const sel = this._getStblNormSel(bid, g);
+    const k = `${sel.r1},${sel.c1}`;
+    const curDiag = g.cells?.[k]?.diagonal || null;
+    this.openModal(
+      "斜线表头设置",
+      buildDiagonalModalHtml(curDiag),
+      `<button type="button" class="btn" id="docDiagCancel">取消</button>
+       <button type="button" class="btn btn-primary" id="docDiagOk">确定</button>`
+    );
+    const modeSel = document.getElementById("docDiagMode");
+    const syncMid = () => {
+      const isThree = modeSel?.value === "three";
+      const lbl = document.getElementById("docDiagMidLbl");
+      const inp = document.getElementById("docDiagMid");
+      if (lbl) lbl.style.display = isThree ? "" : "none";
+      if (inp) inp.style.display = isThree ? "" : "none";
+    };
+    modeSel?.addEventListener("change", syncMid);
+    document.getElementById("docDiagCancel")?.addEventListener("click", () => this.closeModal?.());
+    document.getElementById("docDiagOk")?.addEventListener("click", () => {
+      const mode = modeSel?.value || "none";
+      const topRight = (document.getElementById("docDiagTR")?.value || "").trim();
+      const mid = (document.getElementById("docDiagMid")?.value || "").trim();
+      const bottomLeft = (document.getElementById("docDiagBL")?.value || "").trim();
+      this.closeModal?.();
+      this._execStaticTableAction(bid, "setDiagonal", JSON.stringify({ mode, topRight, mid, bottomLeft }));
+    });
   }
 
   /** Word 风格「拆分单元格」模态弹窗：指定拟拆分的列数与行数 */
@@ -1427,6 +1599,15 @@ export class DocDesigner {
         <button type="button" class="rib-pop-item" data-pop-tblfx="=AVERAGE(ABOVE)">上方均值 <span class="mono">AVERAGE(ABOVE)</span></button>
         <button type="button" class="rib-pop-item" data-pop-tblfx="=AVERAGE(LEFT)">左侧均值 <span class="mono">AVERAGE(LEFT)</span></button>
         <button type="button" class="rib-pop-item" data-pop-tblfx="=COUNT(ABOVE)">上方计数 <span class="mono">COUNT(ABOVE)</span></button>
+        <button type="button" class="rib-pop-item" data-pop-tblfx="__custom__" style="border-top:1px solid var(--border-subtle);margin-top:2px;color:var(--accent);">自定义坐标公式 (如 =SUM(B2:B5))...</button>
+      </div>`;
+    } else if (kind === "tblNumFmt") {
+      html = `<div class="rib-pop-list">
+        <button type="button" class="rib-pop-item" data-pop-tblfmt="">常规（自动）</button>
+        <button type="button" class="rib-pop-item" data-pop-tblfmt="#,##0">千分位整数 <span class="mono">1,234</span></button>
+        <button type="button" class="rib-pop-item" data-pop-tblfmt="#,##0.00">两位小数 <span class="mono">1,234.50</span></button>
+        <button type="button" class="rib-pop-item" data-pop-tblfmt="0.0%">百分比 <span class="mono">85.2%</span></button>
+        <button type="button" class="rib-pop-item" data-pop-tblfmt="¥#,##0.00">货币金额 <span class="mono">¥1,234.50</span></button>
       </div>`;
     }
 
@@ -1522,8 +1703,28 @@ export class DocDesigner {
         else showToast("仅静态表格支持该操作", "info");
       } else if (b.dataset.popTblfx) {
         const tb = this._getActiveTableBlock();
-        if (tb?.staticGrid) this._execStaticTableAction(tb.id, "insertFormula", b.dataset.popTblfx);
-        else showToast("仅静态表格支持单元格公式", "info");
+        if (!tb?.staticGrid) { showToast("仅静态表格支持单元格公式", "info"); return; }
+        if (b.dataset.popTblfx === "__custom__") {
+          const sel = this._getStblNormSel(tb.id, tb.staticGrid);
+          const curVal = tb.staticGrid.cells?.[`${sel.r1},${sel.c1}`]?.formula || "=SUM(B2:B5)";
+          this.openModal(
+            "插入单元格公式",
+            `<div class="prop-row"><label>公式表达式</label><input class="ctrl-input mono" id="docTblFxInp" value="${esc(curVal)}" placeholder="=SUM(B2:B5) 或 =A2*B2" /></div>`,
+            `<button type="button" class="btn" id="docTblFxCancel">取消</button><button type="button" class="btn btn-primary" id="docTblFxOk">插入</button>`
+          );
+          document.getElementById("docTblFxCancel")?.addEventListener("click", () => this.closeModal?.());
+          document.getElementById("docTblFxOk")?.addEventListener("click", () => {
+            const expr = (document.getElementById("docTblFxInp")?.value || "").trim();
+            this.closeModal?.();
+            if (expr) this._execStaticTableAction(tb.id, "insertFormula", expr.startsWith("=") ? expr : `=${expr}`);
+          });
+        } else {
+          this._execStaticTableAction(tb.id, "insertFormula", b.dataset.popTblfx);
+        }
+      } else if ("popTblfmt" in b.dataset) {
+        const tb = this._getActiveTableBlock();
+        if (tb?.staticGrid) this._execStaticTableAction(tb.id, "setNumFmt", b.dataset.popTblfmt);
+        else showToast("仅静态表格支持数值格式", "info");
       } else if (b.dataset.popTbldel) {
         const tb = this._getActiveTableBlock();
         if (tb) {
@@ -3585,7 +3786,7 @@ export class DocDesigner {
       }
       const plain = tsvLines.join("\n");
       const isWholeTable = sel.mode === "table";
-      const baseHtml = `<table style="border-collapse:collapse;${blk.w > 0 ? `width:${Math.round(blk.w)}px;` : "width:100%;"}"><tbody>${htmlRows.join("")}</tbody></table>`;
+      const baseHtml = buildExcelCompatibleTableHtml(blk, g, sel);
       this._stblMemClipboard = {
         rows: rCnt,
         cols: cCnt,
@@ -4056,22 +4257,39 @@ export class DocDesigner {
         if (r < splitR) topCells[k] = v;
         else botCells[`${r - splitR},${c}`] = structuredClone(v);
       });
+      const botRowHeights = {};
+      if (g.rowHeights && typeof g.rowHeights === "object") {
+        Object.entries(g.rowHeights).forEach(([rk, rv]) => {
+          const rn = Number(rk);
+          if (rn >= splitR) botRowHeights[String(rn - splitR)] = rv;
+        });
+      }
       const botGrid = {
         rows: g.rows - splitR,
         cols: g.cols,
         cells: botCells,
         merges: (g.merges || []).filter((m) => m.r1 >= splitR).map((m) => ({ ...m, r1: m.r1 - splitR, r2: m.r2 - splitR })),
         colWidths: g.colWidths ? structuredClone(g.colWidths) : undefined,
+        rowHeights: Object.keys(botRowHeights).length ? botRowHeights : undefined,
         tblStyle: g.tblStyle || "grid",
+        tblStyleKey: g.tblStyleKey || g.tblStyle || "grid",
+        styleOpts: g.styleOpts ? structuredClone(g.styleOpts) : undefined,
+        repeatHeader: Boolean(g.repeatHeader),
       };
       g.cells = topCells;
       g.rows = splitR;
       g.merges = (g.merges || []).filter((m) => m.r2 < splitR);
+      if (g.rowHeights && typeof g.rowHeights === "object") {
+        Object.keys(g.rowHeights).forEach((rk) => { if (Number(rk) >= splitR) delete g.rowHeights[rk]; });
+      }
       const newTbl = {
         id: `b_tbl_${Date.now().toString(36)}`,
         type: "table",
         title: "",
         datasetCode: "",
+        align: blk.align || "left",
+        layoutMode: blk.layoutMode || "inline",
+        w: Number(blk.w || 0),
         columns: Array.from({ length: botGrid.cols }, (_, ci) => botGrid.cells[`0,${ci}`]?.display || ""),
         staticGrid: botGrid,
         maxRows: botGrid.rows,
@@ -4171,11 +4389,18 @@ export class DocDesigner {
       g.tblStyleKey = preset;
       g.tblStyle = preset === "three_line" || preset === "borderless" ? preset : "grid";
       const clearCellBdrs = g.tblStyle === "three_line" || g.tblStyle === "borderless";
-      const themeCfg = {
-        zebra: { hdrBg: "#1E3A8A", hdrFg: "#FFFFFF", evenBg: "#F8FAFC", bdrCol: "#334155" },
-        header_accent: { hdrBg: "#334155", hdrFg: "#FFFFFF", evenBg: "", bdrCol: "#475569" },
-        green_grid: { hdrBg: "#059669", hdrFg: "#FFFFFF", evenBg: "#ECFDF5", bdrCol: "#047857" },
-      }[preset] || null;
+      const themeBorderCol = { zebra: "#334155", header_accent: "#475569", green_grid: "#047857" }[preset] || "#334155";
+      if (!g.styleOpts || typeof g.styleOpts !== "object") g.styleOpts = {};
+      if (preset === "zebra" || preset === "green_grid") {
+        g.styleOpts.headerRow = true;
+        g.styleOpts.bandedRows = true;
+      } else if (preset === "header_accent") {
+        g.styleOpts.headerRow = true;
+        g.styleOpts.bandedRows = false;
+      } else if (preset === "grid" || preset === "borderless") {
+        g.styleOpts.headerRow = false;
+        g.styleOpts.bandedRows = false;
+      }
       for (let r = 0; r < g.rows; r++) {
         for (let c = 0; c < g.cols; c++) {
           const k = `${r},${c}`;
@@ -4183,28 +4408,46 @@ export class DocDesigner {
           const st = { ...(prev.style || { border: true }) };
           if (clearCellBdrs) {
             delete st.borderTop; delete st.borderBottom; delete st.borderLeft; delete st.borderRight;
-            st.bg = "";
-            if (st.color === "#FFFFFF") st.color = "";
           } else {
             st.border = true;
             st.borderTop = "thin"; st.borderBottom = "thin"; st.borderLeft = "thin"; st.borderRight = "thin";
-            st.borderColor = themeCfg ? themeCfg.bdrCol : "#334155";
+            st.borderColor = themeBorderCol;
             delete st.borderWidth;
-            if (themeCfg) {
-              if (r === 0) {
-                st.bg = themeCfg.hdrBg;
-                st.color = themeCfg.hdrFg;
-                st.bold = true;
-              } else {
-                st.bg = r % 2 === 0 ? themeCfg.evenBg : "";
-                if (st.color === "#FFFFFF") st.color = "";
-              }
-            } else {
-              st.bg = "";
-              if (st.color === "#FFFFFF") st.color = "";
-            }
+          }
+          // 清理历史主题硬编码底色，让样式库主题类与 6 项 styleOpts 无冲突协同
+          if (["#1E3A8A", "#334155", "#059669", "#F8FAFC", "#ECFDF5"].includes(String(st.bg || "").toUpperCase())) {
+            st.bg = "";
+            if (String(st.color || "").toUpperCase() === "#FFFFFF") st.color = "";
           }
           g.cells[k] = { ...prev, style: st };
+        }
+      }
+    } else if (act === "setDiagonal") {
+      let diagObj = null;
+      try { diagObj = JSON.parse(String(extra || "{}")); } catch { diagObj = null; }
+      const k = `${sel.r1},${sel.c1}`;
+      const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+      if (!diagObj || diagObj.mode === "none") {
+        delete prev.diagonal;
+        g.cells[k] = { ...prev };
+      } else {
+        const dTxt = [diagObj.topRight, diagObj.mid, diagObj.bottomLeft].filter(Boolean).join(" / ");
+        g.cells[k] = { ...prev, diagonal: diagObj, display: dTxt, value: dTxt };
+        delete g.cells[k].html;
+      }
+    } else if (act === "setNumFmt") {
+      const fmt = String(extra || "");
+      for (let r = sel.r1; r <= sel.r2; r++) {
+        for (let c = sel.c1; c <= sel.c2; c++) {
+          const k = `${r},${c}`;
+          const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+          prev.numFmt = fmt;
+          if (!prev.formula) {
+            const rawV = String(prev.value ?? prev.display ?? "");
+            prev.display = formatTableCellNumber(rawV, fmt);
+          }
+          delete prev.html;
+          g.cells[k] = { ...prev };
         }
       }
     } else if (act === "setStyleOpt") {
@@ -4315,53 +4558,38 @@ export class DocDesigner {
     this._recalcStaticTableFormulas(blk);
     blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
     blk.maxRows = g.rows;
-    this.renderStage();
+    const visualOnlyActs = new Set([
+      "setStyleOpt", "setTblStyle", "tblStyle", "setBorder", "shade", "tint",
+      "bold", "italic", "center", "align9", "setTextColor", "toggleTextDir",
+      "clearFmt", "clearCells", "setDiagonal", "setNumFmt", "insertFormula",
+    ]);
+    if (visualOnlyActs.has(act)) {
+      this._patchStaticTableDOM(bid);
+    } else {
+      this.renderStage();
+    }
   }
 
-  /** 重算静态表格中所有 =SUM/AVERAGE/COUNT(ABOVE|LEFT) 内置公式并更新 display 结果 */
+  /** 重算静态表格中所有公式（兼容 ABOVE/LEFT 与 A1 坐标区间 + 安全四则运算，并支持 numFmt 格式化） */
   _recalcStaticTableFormulas(blk) {
     const g = blk?.staticGrid;
     if (!g || !g.cells) return;
     const rows = Number(g.rows || 0);
     const cols = Number(g.cols || 0);
-    const parseCellNum = (r, c) => {
-      const cell = g.cells[`${r},${c}`];
-      if (!cell) return null;
-      const raw = String(cell.display ?? cell.value ?? "").trim();
-      if (!raw || raw.startsWith("=")) return null;
-      const n = Number(raw.replace(/[,¥$￥%\s]/g, ""));
-      return Number.isFinite(n) ? n : null;
-    };
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const k = `${r},${c}`;
         const cell = g.cells[k];
         if (!cell) continue;
-        const fRaw = String(cell.formula || (String(cell.value ?? "").trim().startsWith("=") ? cell.value : "")).trim().toUpperCase();
-        const m = /^=(SUM|AVERAGE|AVG|COUNT)\((ABOVE|LEFT)\)$/.exec(fRaw);
-        if (!m) continue;
-        cell.formula = fRaw;
-        const fn = m[1];
-        const dir = m[2];
-        const nums = [];
-        if (dir === "ABOVE") {
-          for (let rr = r - 1; rr >= 0; rr--) {
-            const n = parseCellNum(rr, c);
-            if (n !== null) nums.push(n);
-          }
-        } else {
-          for (let cc = c - 1; cc >= 0; cc--) {
-            const n = parseCellNum(r, cc);
-            if (n !== null) nums.push(n);
-          }
+        const fRaw = String(cell.formula || (String(cell.value ?? "").trim().startsWith("=") ? cell.value : "")).trim();
+        if (!fRaw.startsWith("=")) continue;
+        const ans = evalStaticTableFormula(fRaw, g, r, c);
+        if (ans !== null) {
+          cell.formula = fRaw;
+          cell.display = formatTableCellNumber(ans, cell.numFmt || "");
+          cell.value = fRaw;
+          delete cell.html;
         }
-        let ans = 0;
-        if (fn === "COUNT") ans = nums.length;
-        else if (fn === "SUM") ans = nums.reduce((a, b) => a + b, 0);
-        else ans = nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
-        const rounded = Number.isInteger(ans) ? String(ans) : String(Number(ans.toFixed(2)));
-        cell.display = rounded;
-        cell.value = fRaw;
       }
     }
   }
@@ -5235,13 +5463,14 @@ export class DocDesigner {
             sideBorderCss("right", st.borderRight),
           ].filter(Boolean).join(";");
           const cellWidget = cell.widget && typeof cell.widget === "object" ? cell.widget : null;
+          const cellDiag = cell.diagonal && cell.diagonal.mode && cell.diagonal.mode !== "none" ? cell.diagonal : null;
           const edAttr = canEdit
-            ? ` contenteditable="${cellWidget ? "false" : "true"}" spellcheck="false" data-stbl-id="${esc(blk.id)}" data-sr="${r}" data-sc="${c}" data-rs="${sp ? sp.rs : 1}" data-cs="${sp ? sp.cs : 1}"`
+            ? ` contenteditable="${cellWidget || cellDiag ? "false" : "true"}" spellcheck="false" data-stbl-id="${esc(blk.id)}" data-sr="${r}" data-sc="${c}" data-rs="${sp ? sp.rs : 1}" data-cs="${sp ? sp.cs : 1}"`
             : "";
           const rawTxt = String(cell.display ?? cell.value ?? "");
           // 仅当 cell.html 解码后的纯文本与最新 display 一致时才沿用富文本，防止历史残留旧 html 盖掉新编辑，同时兼容 HTML 实体与多行换行
           let useHtml = false;
-          if (!cellWidget && cell.html) {
+          if (!cellWidget && !cellDiag && cell.html) {
             const plainHtml = htmlToPlainText(cell.html).trim();
             const normRaw = rawTxt.replace(/\r/g, "").replace(/\u00A0/g, " ").trim();
             useHtml = plainHtml === normRaw;
@@ -5253,6 +5482,8 @@ export class DocDesigner {
             const cwWStyle = Number(cellWidget.w || 0) > 0 ? `width:${Math.round(cellWidget.w)}px;max-width:100%;margin:0 auto;` : "";
             const cwTitle = String(cellWidget.title || cellWidget.chartType || "组件");
             innerCell = `<div class="doc-stbl-cell-widget" data-doc-cw-bid="${esc(blk.id)}" data-doc-cw-r="${r}" data-doc-cw-c="${c}" contenteditable="false" style="${cwWStyle}" title="${esc(cwTitle)}（单击缩放 · 拖拽跨格 · 双击属性 · 右键菜单）"><div class="doc-stbl-cw-host" data-doc-cw-host="${esc(blk.id)}|${r},${c}" style="width:100%;height:${cwH}px;"></div></div>`;
+          } else if (cellDiag) {
+            innerCell = buildDiagonalCellHtml(cellDiag, bCol);
           } else {
             innerCell = useHtml ? cell.html : esc(rawTxt).replace(/\n/g, "<br>");
             if (!useLiveGrid && this.docDisplayMode === "semantic") {
@@ -5273,6 +5504,7 @@ export class DocDesigner {
           const tdClsArr = [];
           if (selHit) tdClsArr.push("is-stbl-sel");
           if (cellWidget) tdClsArr.push("has-doc-cell-widget");
+          if (cellDiag) tdClsArr.push("has-stbl-diag");
           const tdCls = tdClsArr.length ? ` class="${tdClsArr.join(" ")}"` : "";
           tds += `<td${tdCls}${spAttr}${edAttr} style="${posCss}${css}">${rowSelHtml}${colSelHtml}${innerCell}${resizerHtml}${rowResizerHtml}</td>`;
         }
@@ -5300,6 +5532,7 @@ export class DocDesigner {
       }
       const tblSizeCss = ` style="width:100%;max-width:100%;"`;
       const styleCls = g.tblStyle === "three_line" ? " is-three-line" : g.tblStyle === "borderless" ? " is-borderless" : "";
+      const themeCls = ["zebra", "header_accent", "green_grid"].includes(g.tblStyleKey) ? ` tbl-theme-${g.tblStyleKey}` : "";
       const sOpts = g.styleOpts || {};
       const optCls = [
         sOpts.headerRow ? "opt-hdr-row" : "",
@@ -5311,7 +5544,7 @@ export class DocDesigner {
       ].filter(Boolean).join(" ");
       const cornerHtml = editable ? `<button type="button" class="doc-stbl-corner-sel" data-stbl-all="${esc(blk.id)}" contenteditable="false" title="点击全选整表 · 右键整表菜单">✥</button>` : "";
       const theadHtml = theadTr ? `<thead>${theadTr}</thead>` : "";
-      return `<div class="doc-stbl-wrap${editable ? " is-stbl-editable" : ""}" data-stbl-wrap="${esc(blk.id)}">${cornerHtml}<table class="doc-preview-tbl${styleCls}${optCls ? ` ${optCls}` : ""}" data-stbl-table="${esc(blk.id)}"${tblSizeCss}>${colgroup}${theadHtml}<tbody>${trs}</tbody></table></div>`;
+      return `<div class="doc-stbl-wrap${editable ? " is-stbl-editable" : ""}" data-stbl-wrap="${esc(blk.id)}">${cornerHtml}<table class="doc-preview-tbl${styleCls}${themeCls}${optCls ? ` ${optCls}` : ""}" data-stbl-table="${esc(blk.id)}"${tblSizeCss}>${colgroup}${theadHtml}<tbody>${trs}</tbody></table></div>`;
     }
     const cols = blk.columns || [];
     const rows = blk.staticRows || [];
@@ -7690,9 +7923,9 @@ export class DocDesigner {
       }
     });
 
-    // 点击顶栏「表设计 / 表布局」按钮时阻止单元格失焦，保护当前表格/单元格选区
+    // 点击顶栏上下文按钮时阻止失焦，保护当前表格/图片/图形选区
     $("docFormatBar")?.addEventListener("mousedown", (e) => {
-      const inTblCtx = e.target.closest('[data-rib-pane="tbl_design"], [data-rib-pane="tbl_layout"], #docRibTabTblDesign, #docRibTabTblLayout');
+      const inTblCtx = e.target.closest('[data-rib-pane="tbl_design"], [data-rib-pane="tbl_layout"], [data-rib-pane="img_format"], [data-rib-pane="obj_format"], #docRibTabTblDesign, #docRibTabTblLayout, #docRibTabImgFmt, #docRibTabObjFmt');
       if (!inTblCtx) return;
       if (e.target.closest("input, select, option, textarea, label")) return;
       e.preventDefault();
@@ -7738,13 +7971,190 @@ export class DocDesigner {
         } else if (cmd === "convertToText") {
           if (!tb.staticGrid) { showToast("仅静态表格支持转换为文本", "info"); return; }
           this._openConvertTableToTextModal(tb);
+        } else if (cmd === "openDiagonal") {
+          if (!tb.staticGrid) { showToast("仅静态表格支持斜线表头", "info"); return; }
+          this._openDiagonalModal(tb.id);
         } else if (tb.staticGrid) {
           this._execStaticTableAction(tb.id, cmd);
         } else {
           showToast("仅静态表格支持该操作", "info");
         }
+        return;
+      }
+
+      // 图片格式上下文工具带命令（兼容正文图片块与单元格内嵌图片）
+      const imgCmdBtn = e.target.closest("[data-rib-imgcmd]");
+      if (imgCmdBtn) {
+        const ic = imgCmdBtn.dataset.ribImgcmd;
+        const ctx = this._getActiveImageContext();
+        if (!ctx) return;
+        const t = ctx.target;
+        if (ic === "replace") {
+          const inp = document.createElement("input");
+          inp.type = "file";
+          inp.accept = "image/*";
+          inp.onchange = () => {
+            const f = inp.files?.[0];
+            if (!f) return;
+            const rd = new FileReader();
+            rd.onload = async () => {
+              const rawUrl = String(rd.result || "");
+              if (!rawUrl.startsWith("data:image/")) return;
+              const assetUrl = await uploadDataUrlAsAsset(rawUrl, f.name);
+              this._pushUndo();
+              if (!t.style) t.style = {};
+              t.style.url = assetUrl;
+              this.renderStage();
+              this.renderProps();
+              showToast("已替换图片", "ok");
+            };
+            rd.readAsDataURL(f);
+          };
+          inp.click();
+        } else if (ic === "crop") {
+          const stage = document.getElementById("docStageViewport");
+          const imgEl = ctx.kind === "cell"
+            ? stage?.querySelector(`[data-doc-cw-bid="${CSS.escape(ctx.blk.id)}"][data-doc-cw-r="${ctx.r}"][data-doc-cw-c="${ctx.c}"] img`)
+            : stage?.querySelector(`.doc-atom-block[data-blk-id="${CSS.escape(ctx.blk.id)}"] img`);
+          if (imgEl) {
+            activateInlineImageEditor(imgEl, t.style || {}, (nextSt) => {
+              this._pushUndo();
+              t.style = { ...(t.style || {}), ...nextSt };
+              this.renderStage();
+              this.renderProps();
+            });
+          } else {
+            openImageTransformModal(t.style || {}, (nextSt) => {
+              this._pushUndo();
+              t.style = { ...(t.style || {}), ...nextSt };
+              this.renderStage();
+              this.renderProps();
+            });
+          }
+        } else if (ic === "reset") {
+          this._pushUndo();
+          if (t.style) {
+            delete t.style.crop;
+            delete t.style.borderRadius;
+            delete t.style.shadow;
+            delete t.style.borderWidth;
+            delete t.style.borderColor;
+          }
+          t.rotate = 0;
+          const nw = Number(t.style?.naturalWidth || 360);
+          const nh = Number(t.style?.naturalHeight || 220);
+          const scale = nw > 560 ? 560 / nw : 1;
+          t.w = Math.round(nw * scale);
+          t.height = Math.round(nh * scale);
+          this.renderStage();
+          this.renderProps();
+          this._syncImgObjRibbonValues();
+        } else if (ic === "rotate90") {
+          this._pushUndo();
+          t.rotate = (Number(t.rotate || 0) + 90) % 360;
+          this.renderStage();
+          this.renderProps();
+        }
+        return;
+      }
+
+      const imgAlBtn = e.target.closest("[data-rib-imgalign]");
+      if (imgAlBtn) {
+        const ctx = this._getActiveImageContext();
+        if (!ctx) return;
+        this._pushUndo();
+        ctx.target.align = imgAlBtn.dataset.ribImgalign;
+        this.renderStage();
+        this._syncImgObjRibbonValues();
+        return;
+      }
+
+      // 图形/图表格式上下文工具带命令
+      const objCmdBtn = e.target.closest("[data-rib-objcmd]");
+      if (objCmdBtn) {
+        const oc = objCmdBtn.dataset.ribObjcmd;
+        const ob = this._getActiveObjContext();
+        if (!ob) return;
+        if (oc === "openProps") {
+          this._openBlockPropertyModal(ob);
+        } else if (oc === "rotate90") {
+          this._pushUndo();
+          ob.rotate = (Number(ob.rotate || 0) + 90) % 360;
+          this.renderStage();
+          this.renderProps();
+        }
+        return;
+      }
+
+      const objAlBtn = e.target.closest("[data-rib-objalign]");
+      if (objAlBtn) {
+        const ob = this._getActiveObjContext();
+        if (!ob) return;
+        this._pushUndo();
+        ob.align = objAlBtn.dataset.ribObjalign;
+        this.renderStage();
+        this._syncImgObjRibbonValues();
+        return;
       }
     });
+
+    // 图片格式 / 图形格式上下文输入控件绑定
+    const applyImgProp = (fn) => {
+      const ctx = this._getActiveImageContext();
+      if (!ctx) return;
+      this._pushUndo();
+      fn(ctx);
+      this.renderStage();
+      this.renderProps();
+      this._syncImgObjRibbonValues();
+    };
+    $("ribImgBdrChk")?.addEventListener("change", (e) => applyImgProp((c) => {
+      if (!c.target.style) c.target.style = {};
+      c.target.style.borderWidth = e.target.checked ? 2 : 0;
+      if (e.target.checked && !c.target.style.borderColor) c.target.style.borderColor = $("ribImgBdrCol")?.value || "#CBD5E1";
+    }));
+    $("ribImgBdrCol")?.addEventListener("input", (e) => applyImgProp((c) => {
+      if (!c.target.style) c.target.style = {};
+      c.target.style.borderColor = e.target.value;
+      if (!c.target.style.borderWidth) c.target.style.borderWidth = 2;
+    }));
+    $("ribImgRadius")?.addEventListener("change", (e) => applyImgProp((c) => {
+      if (!c.target.style) c.target.style = {};
+      c.target.style.borderRadius = Number(e.target.value) || 0;
+    }));
+    $("ribImgShadowChk")?.addEventListener("change", (e) => applyImgProp((c) => {
+      if (!c.target.style) c.target.style = {};
+      c.target.style.shadow = Boolean(e.target.checked);
+    }));
+    $("ribImgLayout")?.addEventListener("change", (e) => applyImgProp((c) => {
+      if (c.kind === "block") this._applyBlockLayoutMode(c.blk, e.target.value, document.getElementById("docStageViewport"));
+    }));
+    $("ribImgW")?.addEventListener("change", (e) => applyImgProp((c) => {
+      const v = Math.max(32, Math.min(1100, Math.round(Number(e.target.value) || 320)));
+      c.target.w = v;
+    }));
+    $("ribImgH")?.addEventListener("change", (e) => applyImgProp((c) => {
+      const v = Math.max(24, Math.min(900, Math.round(Number(e.target.value) || 200)));
+      c.target.height = v;
+    }));
+
+    const applyObjProp = (fn) => {
+      const ob = this._getActiveObjContext();
+      if (!ob) return;
+      this._pushUndo();
+      fn(ob);
+      this.renderStage();
+      this.renderProps();
+      this._syncImgObjRibbonValues();
+    };
+    $("ribObjFillCol")?.addEventListener("input", (e) => applyObjProp((ob) => { ob.bg = e.target.value; }));
+    $("ribObjBdrCol")?.addEventListener("input", (e) => applyObjProp((ob) => { ob.borderColor = e.target.value; }));
+    $("ribObjBdrW")?.addEventListener("change", (e) => applyObjProp((ob) => { ob.borderWidth = Number(e.target.value) || 0; }));
+    $("ribObjLayout")?.addEventListener("change", (e) => applyObjProp((ob) => {
+      this._applyBlockLayoutMode(ob, e.target.value, document.getElementById("docStageViewport"));
+    }));
+    $("ribObjW")?.addEventListener("change", (e) => applyObjProp((ob) => { ob.w = Math.max(40, Math.min(1100, Math.round(Number(e.target.value) || 260))); }));
+    $("ribObjH")?.addEventListener("change", (e) => applyObjProp((ob) => { ob.height = Math.max(24, Math.min(900, Math.round(Number(e.target.value) || 120))); }));
 
     document.querySelectorAll("#docFormatBar [data-rib-tblopt]").forEach((chk) => {
       chk.addEventListener("change", () => {
@@ -9571,8 +9981,8 @@ export class DocDesigner {
           const hCss = Number(blk.height || 0) > 0 ? `height:${Number(blk.height)}px;overflow:auto;` : "overflow-x:auto;";
           if (blk.staticGrid || blk.staticRows) {
             const quickAddOuter =
-              `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="row" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="left:-9px;bottom:-8px;" title="表尾快捷新增一行">+</button>` +
-              `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="col" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="right:-9px;top:-8px;" title="表右快捷新增一列">+</button>`;
+              `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="row" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="left:-14px;bottom:2px;z-index:12;" title="表尾快捷新增一行">+</button>` +
+              `<button type="button" class="doc-stbl-quick-add" data-stbl-qadd="col" data-stbl-qbid="${esc(blk.id)}" contenteditable="false" style="right:-9px;top:-8px;z-index:12;" title="表右快捷新增一列">+</button>`;
             inner = `${tblCapHtml}<div class="doc-chart-placeholder" style="padding:0;overflow:visible;position:relative;">
               ${quickAddOuter}
               <div class="doc-stbl-scroll" style="overflow:visible;">${this._renderStaticTableHtml(blk, true)}</div>
@@ -10922,6 +11332,9 @@ export class DocDesigner {
         this._activeStblCell = { bid: srcBid, r: srcMaster.r, c: srcMaster.c };
         this._stblSel = { bid: srcBid, r1: srcMaster.r, c1: srcMaster.c, r2: srcMaster.r2, c2: srcMaster.c2, mode: "cell" };
         this._syncStblSelectionDOM(stage, srcBid);
+        if (srcBlk?.staticGrid?.cells?.[`${srcMaster.r},${srcMaster.c}`]?.widget?.chartType === "image") {
+          this._syncTableRibbonContext({ autoActivateImg: true });
+        }
 
         const startX = ev.clientX;
         const startY = ev.clientY;
@@ -11190,6 +11603,7 @@ export class DocDesigner {
           ev.preventDefault();
           ev.stopPropagation();
           this._execStaticTableAction(bid, "delTable");
+          showToast("已删除表格（按 Ctrl+Z 可撤销）", "info");
           return;
         }
         if (isMultiSel && (ev.key === "Delete" || ev.key === "Backspace")) {
@@ -11260,11 +11674,12 @@ export class DocDesigner {
             }
           }
         }
-        // 单行单元格内按 ArrowUp / ArrowDown 直接跨行跳到上/下相邻格（对齐 Word 表格键盘体验）
+        // 单行单元格内按 ArrowUp / ArrowDown 直接跨行跳到上/下相邻格；首行向上或末行向下自动跳出表格进入相邻正文段落
         if (!ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
           const plainTxt = (this._extractStblTdContent(td).text || "");
           if (!plainTxt.includes("\n")) {
-            const nextR = sr + (ev.key === "ArrowUp" ? -1 : 1);
+            const dir = ev.key === "ArrowUp" ? -1 : 1;
+            const nextR = sr + dir;
             const targetTd = stage.querySelector(`td[data-stbl-id="${CSS.escape(bid)}"][data-sr="${nextR}"][data-sc="${sc}"]`);
             if (targetTd) {
               ev.preventDefault();
@@ -11272,7 +11687,29 @@ export class DocDesigner {
               this._activeStblCell = { bid, r: nextR, c: sc };
               this._stblSel = { bid, r1: nextR, c1: sc, r2: nextR, c2: sc, mode: "cell" };
               this._syncStblSelectionDOM(stage, bid);
+              this._syncTableRibbonContext();
               return;
+            }
+            // 首行向上 / 末行向下：跳出表格进入相邻正文段落并隐藏表工具栏
+            const blocksArr = this.config?.blocks || [];
+            const bPos = blocksArr.findIndex((b) => b.id === bid);
+            if (bPos >= 0) {
+              let destBlk = null;
+              for (let i = bPos + dir; i >= 0 && i < blocksArr.length; i += dir) {
+                if (TEXT_FLOW_TYPES.has(blocksArr[i].type)) { destBlk = blocksArr[i]; break; }
+              }
+              if (destBlk) {
+                ev.preventDefault();
+                const flowEl = this._getSurface()?.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(destBlk.id)}"]`);
+                if (flowEl) {
+                  this._clearAtomSelectionVisual(stage);
+                  this.selectedBlockId = destBlk.id;
+                  this._placeCaretInFlowNode(flowEl, dir < 0);
+                  this.syncToolbarUI();
+                  this.renderProps();
+                  return;
+                }
+              }
             }
           }
         }
@@ -11288,6 +11725,7 @@ export class DocDesigner {
             this._activeStblCell = { bid, r: nr, c: nc };
             this._stblSel = { bid, r1: nr, c1: nc, r2: nr, c2: nc, mode: "cell" };
             this._syncStblSelectionDOM(stage, bid);
+            this._syncTableRibbonContext();
             const sel = window.getSelection();
             const rng = document.createRange();
             rng.selectNodeContents(nextTd);
@@ -11359,8 +11797,9 @@ export class DocDesigner {
         const k = `${sr},${sc}`;
         const prev = blk.staticGrid.cells[k] || { style: { border: true } };
         const txt = String(parsed.text || "");
+        if (prev.formula && txt.trim() === String(prev.display || "").trim()) return;
         const nextCell = { ...prev, display: txt, value: txt };
-        if (/^=(SUM|AVERAGE|AVG|COUNT)\((ABOVE|LEFT)\)$/i.test(txt.trim())) {
+        if (txt.trim().startsWith("=")) {
           nextCell.formula = txt.trim().toUpperCase();
         } else {
           delete nextCell.formula;

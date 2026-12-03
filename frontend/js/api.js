@@ -877,12 +877,25 @@ export function openExternalResourceModal(opts = {}) {
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || "");
+    reader.onload = async () => {
+      const rawUrl = String(reader.result || "");
+      let finalUrl = rawUrl;
+      if (rawUrl.startsWith("data:image/") && rawUrl.includes(";base64,")) {
+        try {
+          const up = await api.uploadAttachment({
+            filename: file.name || `img_${Date.now().toString(36)}.png`,
+            content_type: file.type || "image/png",
+            content_base64: rawUrl,
+          });
+          if (up && typeof up.url === "string" && up.url.startsWith("/api/uploads/")) {
+            finalUrl = up.url;
+          }
+        } catch { /* 离线降级保留原 dataUrl */ }
+      }
       const img = new Image();
-      img.onload = () => setLocalPreview({ dataUrl, filename: file.name, width: img.naturalWidth, height: img.naturalHeight, sizeBytes: file.size });
-      img.onerror = () => setLocalPreview({ dataUrl, filename: file.name, width: 0, height: 0, sizeBytes: file.size });
-      img.src = dataUrl;
+      img.onload = () => setLocalPreview({ dataUrl: finalUrl, filename: file.name, width: img.naturalWidth, height: img.naturalHeight, sizeBytes: file.size });
+      img.onerror = () => setLocalPreview({ dataUrl: finalUrl, filename: file.name, width: 0, height: 0, sizeBytes: file.size });
+      img.src = rawUrl;
     };
     reader.readAsDataURL(file);
   };

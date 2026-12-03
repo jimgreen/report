@@ -161,7 +161,33 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
     hiddenSet: new Set(),
     activeEditIdx: -1,
     dirtyMap: new Map(), // key: `${seriesField}::${rowIdOrTs}` -> { row, field, xLabel, origVal, newVal, pkVal }
+    dragUndoStack: [], // 拖拽/批量改值单次撤销历史栈（支持 Ctrl+Z）
   });
+  if (!Array.isArray(state.dragUndoStack)) state.dragUndoStack = [];
+  const pushDragUndo = () => {
+    const snap = new Map();
+    state.dirtyMap.forEach((v, k) => snap.set(k, { ...v }));
+    state.dragUndoStack.push(snap);
+    if (state.dragUndoStack.length > 30) state.dragUndoStack.shift();
+  };
+  const popDragUndo = () => {
+    if (!state.dragUndoStack.length) return false;
+    const prev = state.dragUndoStack.pop();
+    state.dirtyMap.clear();
+    prev.forEach((v, k) => state.dirtyMap.set(k, v));
+    return true;
+  };
+  if (interactive && !container.__tsUndoKeyBound) {
+    container.__tsUndoKeyBound = true;
+    container.tabIndex = container.tabIndex >= 0 ? container.tabIndex : 0;
+    container.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && state.dragUndoStack.length) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (popDragUndo()) container.__tsRepaint?.();
+      }
+    });
+  }
   if (!interactive) {
     state.granularity = st.granularity || state.granularity || "day";
     state.displayMode = st.displayMode || state.displayMode || "line";
@@ -320,6 +346,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
   };
 
   const renderShell = () => {
+    container.__tsRepaint = repaint;
     const dirtySum = getDirtySummary();
     const dirtyLabel = dirtySum.seriesCount > 1
       ? `● ${dirtySum.seriesCount}线·${dirtySum.totalCnt}点未存`
@@ -804,6 +831,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
         const { viewRows, padL, plotW, padT, plotH, rangeL, rangeR } = lastPlotMeta;
         const rg = activeSeries.yAxisIndex === 1 ? rangeR : rangeL;
         const n = viewRows.length;
+        pushDragUndo();
         let prevIdx = -1;
         let prevVal = null;
 
@@ -863,8 +891,12 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
           ${canEdit ? `
             <button type="button" class="ctx-item" data-tsc="save_all" ${dirtySum.totalCnt ? "" : "disabled"}>${saveAllLbl}</button>
             ${dirtySum.seriesCount > 1 && activeDirtyCnt ? `<button type="button" class="ctx-item" data-tsc="save_active">💾 仅保存当前曲线 (${activeDirtyCnt}点)</button>` : ""}
+            <button type="button" class="ctx-item" data-tsc="undo_step" ${state.dragUndoStack.length ? "" : "disabled"}>↩ 撤销上次改值 (Ctrl+Z)</button>
             ${dirtySum.seriesCount > 1 && activeDirtyCnt ? `<button type="button" class="ctx-item" data-tsc="undo_active">↶ 撤销当前曲线 (${activeDirtyCnt}点)</button>` : ""}
             <button type="button" class="ctx-item" data-tsc="undo_all" ${dirtySum.totalCnt ? "" : "disabled"}>↶ 撤销${dirtySum.seriesCount > 1 ? "全部" : "拖拽"}修改</button>
+            <div class="ctx-sep"></div>
+            <button type="button" class="ctx-item" data-tsc="interp_seg" ${hasSel ? "" : "disabled"}>📈 区段线性插值</button>
+            <button type="button" class="ctx-item" data-tsc="shift_offset" ${hasSel ? "" : "disabled"}>↕ 整段整体平移...</button>
             <button type="button" class="ctx-item" data-tsc="smooth" ${hasSel ? "" : "disabled"}>〰 3点平滑选中曲线</button>
             <button type="button" class="ctx-item" data-tsc="up5" ${hasSel ? "" : "disabled"}>↑ 选中曲线 +5%</button>
             <button type="button" class="ctx-item" data-tsc="dn5" ${hasSel ? "" : "disabled"}>↓ 选中曲线 -5%</button>
@@ -898,20 +930,58 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
               triggerSaveToDb("all");
             } else if (act === "save_active") {
               triggerSaveToDb("active");
+            } else if (act === "undo_step") {
+              if (popDragUndo()) repaint();
             } else if (act === "undo_active" && activeSeries) {
+              pushDragUndo();
               const prefix = `${activeSeries.field}::`;
               [...state.dirtyMap.keys()].forEach((k) => { if (k.startsWith(prefix)) state.dirtyMap.delete(k); });
               repaint();
             } else if (act === "undo_all") {
+              pushDragUndo();
               state.dirtyMap.clear();
               repaint();
+            } else if (act === "interp_seg" && activeSeries && viewRows.length >= 2) {
+              pushDragUndo();
+              const dirtyIndices = [];
+              viewRows.forEach((r, idx) => {
+                const pk = r[pkField] ?? r[timeField] ?? idx;
+                if (state.dirtyMap.has(`${activeSeries.field}::${pk}`)) dirtyIndices.push(idx);
+              });
+              const anchors = dirtyIndices.length >= 2 ? dirtyIndices : [0, viewRows.length - 1];
+              for (let a = 0; a < anchors.length - 1; a++) {
+                const i1 = anchors[a], i2 = anchors[a + 1];
+                if (i2 - i1 <= 1) continue;
+                const v1 = getEffectiveVal(viewRows[i1], activeSeries.field);
+                const v2 = getEffectiveVal(viewRows[i2], activeSeries.field);
+                for (let ii = i1 + 1; ii < i2; ii++) {
+                  setDirtyVal(viewRows[ii], activeSeries.field, v1 + ((v2 - v1) * (ii - i1)) / (i2 - i1));
+                }
+              }
+              repaint();
+            } else if (act === "shift_offset" && activeSeries && viewRows.length) {
+              const raw = window.prompt("输入整段平移量（如 +5 / -10，或百分比 *1.08）：", "+5");
+              if (raw != null && raw.trim()) {
+                const s = raw.trim();
+                pushDragUndo();
+                if (s.startsWith("*")) {
+                  const fac = Number(s.slice(1));
+                  if (Number.isFinite(fac)) viewRows.forEach((r) => setDirtyVal(r, activeSeries.field, getEffectiveVal(r, activeSeries.field) * fac));
+                } else {
+                  const delta = Number(s);
+                  if (Number.isFinite(delta)) viewRows.forEach((r) => setDirtyVal(r, activeSeries.field, getEffectiveVal(r, activeSeries.field) + delta));
+                }
+                repaint();
+              }
             } else if (act === "smooth" && activeSeries && viewRows.length >= 3) {
+              pushDragUndo();
               const vals = viewRows.map((r) => getEffectiveVal(r, activeSeries.field));
               for (let i = 1; i < vals.length - 1; i++) {
                 setDirtyVal(viewRows[i], activeSeries.field, (vals[i - 1] + vals[i] + vals[i + 1]) / 3);
               }
               repaint();
             } else if ((act === "up5" || act === "dn5") && activeSeries) {
+              pushDragUndo();
               const factor = act === "up5" ? 1.05 : 0.95;
               viewRows.forEach((r) => setDirtyVal(r, activeSeries.field, getEffectiveVal(r, activeSeries.field) * factor));
               repaint();

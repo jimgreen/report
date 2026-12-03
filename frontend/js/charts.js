@@ -3847,10 +3847,20 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
 
   chart.setOption(option);
   if (typeof ResizeObserver !== "undefined") {
+    try { host.__ecRo?.disconnect(); } catch { /* ignore */ }
     const ro = new ResizeObserver(() => {
       try { if (!chart.isDisposed()) chart.resize(); } catch { /* ignore */ }
     });
     ro.observe(host);
+    host.__ecRo = ro;
+    const origDispose = chart.dispose?.bind(chart);
+    if (origDispose) {
+      chart.dispose = () => {
+        try { ro.disconnect(); } catch { /* ignore */ }
+        if (host.__ecRo === ro) host.__ecRo = null;
+        return origDispose();
+      };
+    }
   }
   if (typeof opts.onClickItem === "function" || typeof opts.onSignal === "function" || typeof opts.onLinkClick === "function") {
     chart.on("click", (params) => {

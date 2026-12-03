@@ -5495,6 +5495,115 @@ body.share-mode .topbar-restore-pill {
   cursor: crosshair !important;
 }
 
+/* 表格主题预设（与 6 项样式选项协同，不再写死单元格内联底色） */
+.doc-preview-tbl.tbl-theme-zebra.opt-hdr-row thead tr:first-child td,
+.doc-preview-tbl.tbl-theme-zebra.opt-hdr-row tbody tr:first-child td {
+  background: #1e3a8a;
+  color: #ffffff;
+  font-weight: 700;
+}
+.doc-preview-tbl.tbl-theme-zebra.opt-band-row tbody tr:nth-child(even) td {
+  background: #f8fafc;
+}
+.doc-preview-tbl.tbl-theme-header_accent.opt-hdr-row thead tr:first-child td,
+.doc-preview-tbl.tbl-theme-header_accent.opt-hdr-row tbody tr:first-child td {
+  background: #334155;
+  color: #ffffff;
+  font-weight: 700;
+}
+.doc-preview-tbl.tbl-theme-green_grid.opt-hdr-row thead tr:first-child td,
+.doc-preview-tbl.tbl-theme-green_grid.opt-hdr-row tbody tr:first-child td {
+  background: #059669;
+  color: #ffffff;
+  font-weight: 700;
+}
+.doc-preview-tbl.tbl-theme-green_grid.opt-band-row tbody tr:nth-child(even) td {
+  background: #ecfdf5;
+}
+
+/* 单元格斜线表头 */
+.doc-preview-tbl td.has-stbl-diag {
+  padding: 0 !important;
+  position: relative;
+}
+.doc-stbl-diag {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 36px;
+  user-select: none;
+}
+.doc-stbl-diag-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.doc-stbl-diag .diag-tr {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  font-size: 10.5px;
+  line-height: 1.1;
+  font-weight: 600;
+}
+.doc-stbl-diag .diag-mid {
+  position: absolute;
+  top: 40%;
+  left: 38%;
+  font-size: 10px;
+  line-height: 1.1;
+  font-weight: 600;
+}
+.doc-stbl-diag .diag-bl {
+  position: absolute;
+  bottom: 2px;
+  left: 4px;
+  font-size: 10.5px;
+  line-height: 1.1;
+  font-weight: 600;
+}
+
+/* 大屏多选快捷对齐与等距分布浮条 */
+.bi-multi-align-bar {
+  display: none;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-color);
+  font-size: 11.5px;
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+.bi-multi-align-bar.open {
+  display: flex;
+}
+.bi-multi-align-bar .rib-sm-btn {
+  height: 21px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+/* 表单单元格迷你图与条件图标集 */
+.rpt-sparkline-svg {
+  display: block;
+  width: 100%;
+  height: 20px;
+  overflow: visible;
+}
+.rpt-iconset-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 4px;
+  font-size: 11px;
+  line-height: 1;
+  vertical-align: middle;
+}
+
 .doc-stbl-col-resizer {
   position: absolute;
   top: 0;

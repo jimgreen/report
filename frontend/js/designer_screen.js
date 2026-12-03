@@ -24,6 +24,7 @@ import {
   deriveImageScaleFromBox,
 } from "./charts.js";
 import { isGeoEngineWidget, getGeoGeomKind } from "./geo_engines.js";
+import { uploadDataUrlAsAsset } from "./media_assets.js";
 import { ScreenRuntime, renderScreenWithContainers, resolveContainerTabs } from "./screen_runtime.js";
 import {
   UNIVERSAL_WIDGET_LIBRARY,
@@ -554,8 +555,12 @@ export class ScreenDesigner {
         this.setZoom(Number(val) || 1, { mode: val, resetScroll: true });
       }
     });
+    let _resizeTimer = 0;
     window.addEventListener("resize", () => {
-      if (this.zoomMode === "fit" && this.dashboard) this.applyCanvasScale({ recalcFit: true });
+      clearTimeout(_resizeTimer);
+      _resizeTimer = setTimeout(() => {
+        if (this.zoomMode === "fit" && this.dashboard) this.applyCanvasScale({ recalcFit: true });
+      }, 120);
     });
 
     // 画布鼠标滚轮以光标为中心缩放 + 原生滚动条驱动标尺/小地图同步 + 空白处套索框选
@@ -739,6 +744,15 @@ export class ScreenDesigner {
     });
     document.getElementById("btnBiGroup")?.addEventListener("click", () => this.groupSelected());
     document.getElementById("btnBiUngroup")?.addEventListener("click", () => this.ungroupSelected());
+    document.getElementById("biMultiAlignBar")?.addEventListener("click", (e) => {
+      const mAl = e.target.closest("[data-bi-malign]");
+      if (mAl) { this.alignSelected(mAl.dataset.biMalign); return; }
+      const mAct = e.target.closest("[data-bi-mact]");
+      if (mAct) {
+        if (mAct.dataset.biMact === "group") this.groupSelected();
+        else if (mAct.dataset.biMact === "snippet") this._saveSelectionAsSnippet();
+      }
+    });
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -4083,6 +4097,13 @@ export class ScreenDesigner {
   }
 
   renderInspector() {
+    const mBar = document.getElementById("biMultiAlignBar");
+    if (mBar) {
+      const mCnt = this.multiSelected ? this.multiSelected.size : 0;
+      mBar.classList.toggle("open", mCnt >= 2);
+      const lbl = document.getElementById("biMultiSelCount");
+      if (lbl && mCnt >= 2) lbl.textContent = `已选 ${mCnt} 项`;
+    }
     const box = document.getElementById("biPropInspector");
     if (!this.dashboard) { box.innerHTML = ""; return; }
 
@@ -4485,9 +4506,10 @@ export class ScreenDesigner {
       reader.onload = async () => {
         const dataUrl = String(reader.result || "");
         if (!dataUrl.startsWith("data:image/")) return;
+        const assetUrl = await uploadDataUrlAsAsset(dataUrl, f.name);
         this.snapshot("加载本地图片");
-        dc.url = dataUrl;
-        st.url = dataUrl;
+        dc.url = assetUrl;
+        st.url = assetUrl;
         delete st.naturalWidth;
         delete st.naturalHeight;
         await this._applyScreenImageBoxSize(w);
@@ -6133,6 +6155,17 @@ export class ScreenDesigner {
 
   async save() {
     if (!this.dashboard) return false;
+    // 保存前主动提交当前聚焦在属性栏/弹窗中的输入框修改，防止未失焦键入漏存
+    const actEl = document.activeElement;
+    if (actEl && (actEl.tagName === "INPUT" || actEl.tagName === "TEXTAREA" || actEl.tagName === "SELECT")) {
+      const inInspector = actEl.closest?.("#biPropInspector, .modal-backdrop");
+      if (inInspector) {
+        try {
+          actEl.dispatchEvent(new Event("change", { bubbles: true }));
+          actEl.blur();
+        } catch { /* ignore */ }
+      }
+    }
     try {
       const updated = await api.updateDashboard(this.dashboard.id, {
         name: this.dashboard.name,
