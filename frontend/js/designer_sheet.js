@@ -16,6 +16,7 @@ import {
   openExprBindModal,
   runBindingDiagnosticsAndShow,
   bindModalTabs,
+  openQuickFormModal,
 } from "./api.js";
 import {
   renderBiWidget,
@@ -290,12 +291,38 @@ export class SheetDesigner {
       const v = e.target.value;
       if (v === "__custom__") {
         const cur = (this.getCell(this.sel.r1, this.sel.c1).style || {}).format || '0.0"万元"';
-        const custom = window.prompt('输入自定义数字格式（例如 0.0"万元" 或 #,##0.00"元"）', cur === "general" ? '0.0"万元"' : cur);
-        if (custom !== null && custom.trim()) {
-          this.applyStyle({ format: custom.trim() });
-        } else {
-          this.syncSelectionUI();
-        }
+        const initFmt = cur === "general" ? '0.0"万元"' : cur;
+        openQuickFormModal({
+          title: "自定义数字格式",
+          fields: [
+            {
+              name: "preset",
+              label: "常用预设",
+              type: "select",
+              value: "",
+              options: [
+                { value: "", label: "— 选择预设 —" },
+                { value: '0.0"万元"', label: '万元 (0.0"万元")' },
+                { value: '#,##0.00"元"', label: '金额 (#,##0.00"元")' },
+                { value: "0.00%", label: "两位百分比 (0.00%)" },
+                { value: "#,##0", label: "千分位整数 (#,##0)" },
+                { value: "yyyy-mm-dd", label: "日期 (yyyy-mm-dd)" },
+              ],
+            },
+            { name: "fmt", label: "格式代码", type: "text", mono: true, value: initFmt, placeholder: '如 0.0"万元" 或 #,##0.00' },
+          ],
+          onRender: (mask) => {
+            const pSel = mask.querySelector('[data-qfm-key="preset"]');
+            const fInp = mask.querySelector('[data-qfm-key="fmt"]');
+            pSel?.addEventListener("change", () => { if (pSel.value && fInp) fInp.value = pSel.value; });
+          },
+          onConfirm: (vals) => {
+            const custom = String(vals.fmt || "").trim();
+            if (custom) this.applyStyle({ format: custom });
+            else this.syncSelectionUI();
+          },
+        });
+        this.syncSelectionUI();
         return;
       }
       this.applyStyle({ format: v || "general" });
@@ -1482,30 +1509,52 @@ export class SheetDesigner {
   /** 文本分列：按指定分隔符将选中首列拆分至右侧列 */
   _textToColumnsSelection() {
     if (!this.sheet) return;
-    const sep = window.prompt("输入分列分隔符（如 ,  ;  |  空格 或 \\t）", ",");
-    if (sep === null || sep === "") return;
-    const realSep = sep === "\\t" ? "\t" : sep;
-    const { r1, c1, r2 } = this.normSel;
-    this.snapshot();
-    if (!this.sheet.cells) this.sheet.cells = {};
-    let maxParts = 1;
-    for (let r = r1; r <= r2; r++) {
-      const src = this.getCell(r, c1);
-      const raw = String(src.value ?? "");
-      if (!raw.includes(realSep)) continue;
-      const parts = raw.split(realSep).map((p) => p.trim());
-      maxParts = Math.max(maxParts, parts.length);
-      parts.forEach((p, idx) => {
-        const existing = this.sheet.cells[`${r},${c1 + idx}`] || { value: "", style: JSON.parse(JSON.stringify(src.style || {})) };
-        existing.value = p;
-        this.sheet.cells[`${r},${c1 + idx}`] = existing;
-      });
-    }
-    if (c1 + maxParts > (this.sheet.cols || 10)) {
-      this.sheet.cols = c1 + maxParts;
-    }
-    this.renderAll();
-    showToast(`已完成文本分列（最多拆分为 ${maxParts} 列）`, "ok");
+    openQuickFormModal({
+      title: "文本分列",
+      fields: [
+        {
+          name: "sepPreset",
+          label: "分隔符",
+          type: "select",
+          value: ",",
+          options: [
+            { value: ",", label: "逗号 (,)" },
+            { value: ";", label: "分号 (;)" },
+            { value: "|", label: "竖线 (|)" },
+            { value: " ", label: "空格" },
+            { value: "\\t", label: "制表符 (Tab)" },
+            { value: "__custom__", label: "自定义字符" },
+          ],
+        },
+        { name: "customSep", label: "自定义", type: "text", value: "", placeholder: "选择自定义时填写" },
+      ],
+      onConfirm: (vals) => {
+        const sep = vals.sepPreset === "__custom__" ? vals.customSep : vals.sepPreset;
+        if (!sep) { showToast("请选择或输入分隔符", "warn"); return false; }
+        const realSep = sep === "\\t" ? "\t" : sep;
+        const { r1, c1, r2 } = this.normSel;
+        this.snapshot();
+        if (!this.sheet.cells) this.sheet.cells = {};
+        let maxParts = 1;
+        for (let r = r1; r <= r2; r++) {
+          const src = this.getCell(r, c1);
+          const raw = String(src.value ?? "");
+          if (!raw.includes(realSep)) continue;
+          const parts = raw.split(realSep).map((p) => p.trim());
+          maxParts = Math.max(maxParts, parts.length);
+          parts.forEach((p, idx) => {
+            const existing = this.sheet.cells[`${r},${c1 + idx}`] || { value: "", style: JSON.parse(JSON.stringify(src.style || {})) };
+            existing.value = p;
+            this.sheet.cells[`${r},${c1 + idx}`] = existing;
+          });
+        }
+        if (c1 + maxParts > (this.sheet.cols || 10)) {
+          this.sheet.cols = c1 + maxParts;
+        }
+        this.renderAll();
+        showToast(`已完成文本分列（最多拆分为 ${maxParts} 列）`, "ok");
+      },
+    });
   }
 
   /** 工作簿命名区域管理弹窗（查看 / 新增当前选区 / 删除） */
@@ -5447,26 +5496,36 @@ export class SheetDesigner {
           case "splitByCol": this._splitSheetByCol(c1); break;
           case "setRowH": {
             const curH = Number((this.sheet.rowHeights || {})[String(r1)] || 26);
-            const v = window.prompt("行高 (px)", String(curH));
-            if (v !== null && Number(v) >= 16) {
-              this.snapshot();
-              this.sheet.rowHeights = this.sheet.rowHeights || {};
-              for (let rr = r1; rr <= r2; rr++) this.sheet.rowHeights[String(rr)] = Math.min(240, Math.round(Number(v)));
-              this.renderGrid();
-              this.renderInspector();
-            }
+            openQuickFormModal({
+              title: "设置行高",
+              fields: [{ name: "h", label: "行高 (px)", type: "number", value: curH, min: 16, max: 240 }],
+              onConfirm: (vals) => {
+                const v = Number(vals.h);
+                if (!Number.isFinite(v) || v < 16) { showToast("行高需不小于 16px", "warn"); return false; }
+                this.snapshot();
+                this.sheet.rowHeights = this.sheet.rowHeights || {};
+                for (let rr = r1; rr <= r2; rr++) this.sheet.rowHeights[String(rr)] = Math.min(240, Math.round(v));
+                this.renderGrid();
+                this.renderInspector();
+              },
+            });
             break;
           }
           case "setColW": {
             const curW = Number((this.sheet.colWidths || {})[String(c1)] || 100);
-            const v = window.prompt("列宽 (px)", String(curW));
-            if (v !== null && Number(v) >= 36) {
-              this.snapshot();
-              this.sheet.colWidths = this.sheet.colWidths || {};
-              for (let cc = c1; cc <= c2; cc++) this.sheet.colWidths[String(cc)] = Math.min(520, Math.round(Number(v)));
-              this.renderGrid();
-              this.renderInspector();
-            }
+            openQuickFormModal({
+              title: "设置列宽",
+              fields: [{ name: "w", label: "列宽 (px)", type: "number", value: curW, min: 36, max: 520 }],
+              onConfirm: (vals) => {
+                const v = Number(vals.w);
+                if (!Number.isFinite(v) || v < 36) { showToast("列宽需不小于 36px", "warn"); return false; }
+                this.snapshot();
+                this.sheet.colWidths = this.sheet.colWidths || {};
+                for (let cc = c1; cc <= c2; cc++) this.sheet.colWidths[String(cc)] = Math.min(520, Math.round(v));
+                this.renderGrid();
+                this.renderInspector();
+              },
+            });
             break;
           }
           case "hideRow": {
@@ -7187,39 +7246,49 @@ export class SheetDesigner {
   _editCellComment(r, c) {
     if (!this.sheet) return;
     const cell = this.getCell(r, c);
-    const next = window.prompt(`单元格 ${toA1(r, c)} 批注内容（留空清除）`, cell.comment || "");
-    if (next === null) return;
-    this.snapshot();
-    this.sheet.cells = this.sheet.cells || {};
-    const target = this.sheet.cells[`${r},${c}`] || { value: "", style: {} };
-    if (next.trim()) target.comment = next.trim();
-    else delete target.comment;
-    this.sheet.cells[`${r},${c}`] = target;
-    this.renderGrid();
-    showToast(next.trim() ? "单元格批注已保存" : "批注已清除", "ok");
+    openQuickFormModal({
+      title: `批注 · ${toA1(r, c)}`,
+      fields: [{ name: "comment", label: "批注内容", type: "textarea", rows: 3, value: cell.comment || "", placeholder: "输入批注内容，留空清除" }],
+      onConfirm: (vals) => {
+        const next = String(vals.comment || "").trim();
+        this.snapshot();
+        this.sheet.cells = this.sheet.cells || {};
+        const target = this.sheet.cells[`${r},${c}`] || { value: "", style: {} };
+        if (next) target.comment = next;
+        else delete target.comment;
+        this.sheet.cells[`${r},${c}`] = target;
+        this.renderGrid();
+        showToast(next ? "单元格批注已保存" : "批注已清除", "ok");
+      },
+    });
   }
 
   _editCellValidation(r, c) {
     if (!this.sheet) return;
     const cell = this.getCell(r, c);
     const curOpts = Array.isArray(cell.validation?.options) ? cell.validation.options.join(",") : "";
-    const raw = window.prompt(`设置 ${toA1(r, c)} 下拉数据有效性选项（逗号分隔，留空清除）`, curOpts || "待审批,已通过,已驳回");
-    if (raw === null) return;
-    const opts = raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-    this.snapshot();
-    this.sheet.cells = this.sheet.cells || {};
-    const { r1, c1, r2, c2 } = this.normSel;
-    for (let rr = r1; rr <= r2; rr++) {
-      for (let cc = c1; cc <= c2; cc++) {
-        const k = `${rr},${cc}`;
-        const tCell = this.sheet.cells[k] || { value: "", style: {} };
-        if (opts.length) tCell.validation = { type: "list", options: opts };
-        else delete tCell.validation;
-        this.sheet.cells[k] = tCell;
-      }
-    }
-    this.renderGrid();
-    showToast(opts.length ? `已为选区配置 ${opts.length} 个下拉有效性选项` : "已清除数据有效性", "ok");
+    openQuickFormModal({
+      title: `数据有效性 · ${toA1(r, c)}`,
+      fields: [{ name: "raw", label: "下拉选项", type: "textarea", rows: 3, value: curOpts || "待审批,已通过,已驳回", placeholder: "逗号分隔选项，留空清除" }],
+      onConfirm: (vals) => {
+        const raw = String(vals.raw || "");
+        const opts = raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+        this.snapshot();
+        this.sheet.cells = this.sheet.cells || {};
+        const { r1, c1, r2, c2 } = this.normSel;
+        for (let rr = r1; rr <= r2; rr++) {
+          for (let cc = c1; cc <= c2; cc++) {
+            const k = `${rr},${cc}`;
+            const tCell = this.sheet.cells[k] || { value: "", style: {} };
+            if (opts.length) tCell.validation = { type: "list", options: opts };
+            else delete tCell.validation;
+            this.sheet.cells[k] = tCell;
+          }
+        }
+        this.renderGrid();
+        showToast(opts.length ? `已为选区配置 ${opts.length} 个下拉有效性选项` : "已清除数据有效性", "ok");
+      },
+    });
   }
 
   _openValidationPicker(r, c, anchorEl) {
@@ -9901,13 +9970,21 @@ export class SheetDesigner {
         } else if (cmd === "insSparkline") {
           this._openSparklineModal();
         } else if (cmd === "insHyperlinkModal") {
-          const url = window.prompt("输入链接 URL 地址", "https://example.com");
-          if (url && url.trim()) {
-            const lbl = window.prompt("输入显示文字", "查看详情") || url.trim();
-            this.snapshot();
-            this.setCellValue(r1, c1, `=HYPERLINK('${url.trim().replace(/'/g, "")}', '${lbl.trim().replace(/'/g, "")}')`);
-            this.renderAll();
-          }
+          openQuickFormModal({
+            title: "插入超链接",
+            fields: [
+              { name: "url", label: "链接地址", type: "text", mono: true, value: "https://example.com", placeholder: "https://..." },
+              { name: "lbl", label: "显示文字", type: "text", value: "查看详情", placeholder: "单元格显示文字" },
+            ],
+            onConfirm: (vals) => {
+              const url = String(vals.url || "").trim();
+              if (!url) { showToast("请输入链接地址", "warn"); return false; }
+              const lbl = String(vals.lbl || "").trim() || url;
+              this.snapshot();
+              this.setCellValue(r1, c1, `=HYPERLINK('${url.replace(/'/g, "")}', '${lbl.replace(/'/g, "")}')`);
+              this.renderAll();
+            },
+          });
         } else if (cmd === "insImageModal") {
           this._openReportImageResourceModal("inline");
         } else if (cmd === "setBgImage") {
@@ -10182,7 +10259,9 @@ export class SheetDesigner {
         <button type="button" class="rib-pop-item" data-rpop-cf="lt_zero">小于 0 预警红</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="databar">当前列数据条 (DataBar)</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="colorscale">当前列三色阶热力图 (红-黄-绿)</button>
-        <button type="button" class="rib-pop-item" data-rpop-cf="iconset">当前列红黄绿图标集</button>
+        <button type="button" class="rib-pop-item" data-rpop-cf="iconset_arrows">趋势箭头图标集 (▲ ● ▼)</button>
+        <button type="button" class="rib-pop-item" data-rpop-cf="iconset_traffic">红黄绿交通灯 (🟢 🟡 🔴)</button>
+        <button type="button" class="rib-pop-item" data-rpop-cf="iconset_stars">五档星级评分 (★★★★★)</button>
         <button type="button" class="rib-pop-item" style="border-top:1px solid var(--border-subtle);margin-top:2px;color:var(--accent);" data-rpop-cf="manage">管理条件格式规则 (含公式条件)...</button>
         <button type="button" class="rib-pop-item" style="color:var(--danger);" data-rpop-cf="clear_vis">清除选区数据条/色阶/图标集</button>
       </div>`;
@@ -10304,7 +10383,9 @@ export class SheetDesigner {
         const cf = b.dataset.rpopCf;
         if (cf === "databar") this.applyStyle({ dataBar: true });
         else if (cf === "colorscale") this.applyStyle({ colorScale: true });
-        else if (cf === "iconset") this.applyStyle({ iconSet: true });
+        else if (cf === "iconset" || cf === "iconset_arrows") this.applyStyle({ iconSet: "arrows" });
+        else if (cf === "iconset_traffic") this.applyStyle({ iconSet: "traffic" });
+        else if (cf === "iconset_stars") this.applyStyle({ iconSet: "stars" });
         else if (cf === "manage") this._openCondFormatManagerModal();
         else if (cf === "clear_vis") this.applyStyle({ dataBar: false, colorScale: false, iconSet: false });
         else {
@@ -10490,8 +10571,17 @@ export class SheetDesigner {
           this.activeSheetIdx += 1;
           this.renderAll();
         } else if (act === "renSheet") {
-          const nv = window.prompt("工作表名称", this.sheet.name);
-          if (nv && nv.trim()) { this.snapshot(); this.sheet.name = nv.trim(); this.renderSheetTabs(); }
+          openQuickFormModal({
+            title: "重命名工作表",
+            fields: [{ name: "name", label: "工作表名称", type: "text", value: this.sheet.name, placeholder: "输入工作表名称" }],
+            onConfirm: (vals) => {
+              const nv = String(vals.name || "").trim();
+              if (!nv) { showToast("请输入工作表名称", "warn"); return false; }
+              this.snapshot();
+              this.sheet.name = nv;
+              this.renderSheetTabs();
+            },
+          });
         } else if (act === "delSheet" && sheets.length > 1) {
           this.snapshot();
           sheets.splice(this.activeSheetIdx, 1);
@@ -10566,8 +10656,10 @@ export class SheetDesigner {
               <option value="1" ${st.dataBar ? "selected" : ""}>Bar ON</option>
             </select>
             <select class="ctrl-select" id="propIconSet" title="${t("rpt.iconSet")}">
-              <option value="0" ${!st.iconSet ? "selected" : ""}>Icon OFF</option>
-              <option value="1" ${st.iconSet ? "selected" : ""}>Icon ON</option>
+              <option value="" ${!st.iconSet ? "selected" : ""}>图标集：关</option>
+              <option value="arrows" ${st.iconSet === true || st.iconSet === "arrows" ? "selected" : ""}>趋势箭头 ▲●▼</option>
+              <option value="traffic" ${st.iconSet === "traffic" ? "selected" : ""}>交通灯 🟢🟡🔴</option>
+              <option value="stars" ${st.iconSet === "stars" ? "selected" : ""}>星级评分 ★</option>
             </select>
           </div>
           <label>斜线表头</label>
@@ -10959,7 +11051,7 @@ export class SheetDesigner {
     document.getElementById("btnPropNamedRanges")?.addEventListener("click", () => this._openNamedRangesModal());
     document.getElementById("propHideZero").addEventListener("change", (e) => this.applyStyle({ hideZero: e.target.value === "1" }));
     document.getElementById("propDataBar").addEventListener("change", (e) => this.applyStyle({ dataBar: e.target.value === "1" }));
-    document.getElementById("propIconSet").addEventListener("change", (e) => this.applyStyle({ iconSet: e.target.value === "1" }));
+    document.getElementById("propIconSet").addEventListener("change", (e) => this.applyStyle({ iconSet: e.target.value || false }));
     document.getElementById("propDiagonal").addEventListener("change", (e) => this.applyStyle({ diagonal: e.target.value === "1" }));
     document.getElementById("propDictCode").addEventListener("change", (e) => this.applyStyle({ dictCode: e.target.value }));
     document.getElementById("propDrillRpt").addEventListener("change", (e) => this.applyStyle({ drillReportCode: e.target.value }));
@@ -11604,25 +11696,30 @@ export class SheetDesigner {
   _fillArithmeticSeries() {
     if (!this.sheet) return;
     const { r1, c1, r2, c2 } = this.normSel;
-    const startRaw = window.prompt("等差序列初值", String(this.getCell(r1, c1).value || "1"));
-    if (startRaw === null) return;
-    const stepRaw = window.prompt("等差步长", "1");
-    if (stepRaw === null) return;
-    const startN = Number(startRaw) || 0;
-    const stepN = Number(stepRaw) || 1;
-    this.snapshot();
-    this.sheet.cells = this.sheet.cells || {};
-    let idx = 0;
-    for (let r = r1; r <= r2; r++) {
-      for (let c = c1; c <= c2; c++) {
-        const cur = this.sheet.cells[`${r},${c}`] || { value: "", style: {} };
-        cur.value = Math.round((startN + stepN * idx) * 10000) / 10000;
-        this.sheet.cells[`${r},${c}`] = cur;
-        idx++;
-      }
-    }
-    this.renderAll();
-    showToast(`已生成 ${idx} 格等差序列`, "ok");
+    openQuickFormModal({
+      title: "等差序列填充",
+      fields: [
+        { name: "start", label: "序列初值", type: "number", value: String(this.getCell(r1, c1).value || "1"), step: "any" },
+        { name: "step", label: "等差步长", type: "number", value: "1", step: "any" },
+      ],
+      onConfirm: (vals) => {
+        const startN = Number(vals.start) || 0;
+        const stepN = Number(vals.step) || 1;
+        this.snapshot();
+        this.sheet.cells = this.sheet.cells || {};
+        let idx = 0;
+        for (let r = r1; r <= r2; r++) {
+          for (let c = c1; c <= c2; c++) {
+            const cur = this.sheet.cells[`${r},${c}`] || { value: "", style: {} };
+            cur.value = Math.round((startN + stepN * idx) * 10000) / 10000;
+            this.sheet.cells[`${r},${c}`] = cur;
+            idx++;
+          }
+        }
+        this.renderAll();
+        showToast(`已生成 ${idx} 格等差序列`, "ok");
+      },
+    });
   }
 
   /** 多套商务/财务表格美化弹窗（6 套主题色卡 + 标题行/汇总行/斑马纹/首列/末列开关） */
@@ -11834,26 +11931,50 @@ export class SheetDesigner {
   /** 插入浮动文本框或红色业务印章标注 */
   _insertFloatingTextboxOrStamp() {
     if (!this.sheet) return;
-    const mode = window.prompt("输入标注类型：1 = 浮动文本框，2 = 业务红色印章（如 已审核/机密）", "1");
-    if (!mode) return;
-    const isStamp = mode.trim() === "2";
-    const text = window.prompt(isStamp ? "输入印章文字" : "输入文本框内容", isStamp ? "已审核" : "备注说明：本表数据按月度口径统计");
-    if (text === null) return;
-    this.snapshot();
-    this.sheet.charts = this.sheet.charts || [];
-    this.sheet.charts.push({
-      id: `tb_${Date.now().toString(36)}`,
-      type: isStamp ? "stamp" : "textbox",
-      title: isStamp ? "印章" : "文本框",
-      layoutMode: "float_front",
-      x: 120,
-      y: 60,
-      w: isStamp ? 160 : 260,
-      height: isStamp ? 72 : 90,
-      style: { text: text.trim() || (isStamp ? "已审核" : "文本框"), bg: "#FEF9C3", color: isStamp ? "#DC2626" : "#1E293B", borderColor: isStamp ? "#DC2626" : "#F59E0B" },
+    openQuickFormModal({
+      title: "插入文本框 / 业务印章",
+      fields: [
+        {
+          name: "kind",
+          label: "标注类型",
+          type: "select",
+          value: "textbox",
+          options: [
+            { value: "textbox", label: "浮动文本框" },
+            { value: "stamp", label: "业务红色印章" },
+          ],
+        },
+        { name: "text", label: "显示文字", type: "textarea", rows: 2, value: "备注说明：本表数据按月度口径统计", placeholder: "输入标注文字" },
+      ],
+      onRender: (mask) => {
+        const kSel = mask.querySelector('[data-qfm-key="kind"]');
+        const tInp = mask.querySelector('[data-qfm-key="text"]');
+        kSel?.addEventListener("change", () => {
+          if (!tInp) return;
+          if (kSel.value === "stamp" && tInp.value.startsWith("备注说明")) tInp.value = "已审核";
+          else if (kSel.value === "textbox" && tInp.value === "已审核") tInp.value = "备注说明：本表数据按月度口径统计";
+        });
+      },
+      onConfirm: (vals) => {
+        const isStamp = vals.kind === "stamp";
+        const text = String(vals.text || "").trim() || (isStamp ? "已审核" : "文本框");
+        this.snapshot();
+        this.sheet.charts = this.sheet.charts || [];
+        this.sheet.charts.push({
+          id: `tb_${Date.now().toString(36)}`,
+          type: isStamp ? "stamp" : "textbox",
+          title: isStamp ? "印章" : "文本框",
+          layoutMode: "float_front",
+          x: 120,
+          y: 60,
+          w: isStamp ? 160 : 260,
+          height: isStamp ? 72 : 90,
+          style: { text, bg: "#FEF9C3", color: isStamp ? "#DC2626" : "#1E293B", borderColor: isStamp ? "#DC2626" : "#F59E0B" },
+        });
+        this.renderAll();
+        showToast(isStamp ? "已插入业务印章（可自由拖动缩放）" : "已插入浮动文本框（可点击直编与拖动）", "ok");
+      },
     });
-    this.renderAll();
-    showToast(isStamp ? "已插入业务印章（可自由拖动缩放）" : "已插入浮动文本框（可点击直编与拖动）", "ok");
   }
 
   /** 可搜索分类 fx 函数向导弹窗 */

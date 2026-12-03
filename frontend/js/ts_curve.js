@@ -6,7 +6,7 @@
  * - 许可下对选中曲线鼠标连续拖拽调整数值，并支持右键菜单保存到数据库（原路径批量 Diff 审计回写）
  */
 
-import { api, showToast } from "./api.js";
+import { api, showToast, openQuickFormModal } from "./api.js";
 
 const DEFAULT_COLORS = ["#38BDF8", "#F59E0B", "#34D399", "#A855F7", "#F43F5E", "#60A5FA", "#FACC15", "#2DD4BF"];
 
@@ -960,19 +960,34 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
               }
               repaint();
             } else if (act === "shift_offset" && activeSeries && viewRows.length) {
-              const raw = window.prompt("输入整段平移量（如 +5 / -10，或百分比 *1.08）：", "+5");
-              if (raw != null && raw.trim()) {
-                const s = raw.trim();
-                pushDragUndo();
-                if (s.startsWith("*")) {
-                  const fac = Number(s.slice(1));
-                  if (Number.isFinite(fac)) viewRows.forEach((r) => setDirtyVal(r, activeSeries.field, getEffectiveVal(r, activeSeries.field) * fac));
-                } else {
-                  const delta = Number(s);
-                  if (Number.isFinite(delta)) viewRows.forEach((r) => setDirtyVal(r, activeSeries.field, getEffectiveVal(r, activeSeries.field) + delta));
-                }
-                repaint();
-              }
+              openQuickFormModal({
+                title: "整段整体平移 / 缩放",
+                fields: [
+                  {
+                    name: "mode",
+                    label: "调整方式",
+                    type: "select",
+                    value: "add",
+                    options: [
+                      { value: "add", label: "整体加减平移 (+ / -)" },
+                      { value: "pct", label: "按比例增减 (%)" },
+                    ],
+                  },
+                  { name: "val", label: "调整数值", type: "number", value: "5", step: "any", placeholder: "如 5 或 -10" },
+                ],
+                onConfirm: (vals) => {
+                  const num = Number(vals.val);
+                  if (!Number.isFinite(num)) return false;
+                  pushDragUndo();
+                  if (vals.mode === "pct") {
+                    const fac = 1 + num / 100;
+                    viewRows.forEach((r) => setDirtyVal(r, activeSeries.field, getEffectiveVal(r, activeSeries.field) * fac));
+                  } else {
+                    viewRows.forEach((r) => setDirtyVal(r, activeSeries.field, getEffectiveVal(r, activeSeries.field) + num));
+                  }
+                  repaint();
+                },
+              });
             } else if (act === "smooth" && activeSeries && viewRows.length >= 3) {
               pushDragUndo();
               const vals = viewRows.map((r) => getEffectiveVal(r, activeSeries.field));

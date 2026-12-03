@@ -1741,3 +1741,115 @@ export function bindModalTabs(container = document) {
     });
   });
 }
+
+/**
+ * 平台统一轻量化表单模态窗（全面替代浏览器原生 window.prompt）：
+ * 支持 text / number / select / textarea / color 字段，自动聚焦、Enter 提交、Esc 关闭。
+ */
+export function openQuickFormModal({
+  title = "参数设置",
+  fields = [],
+  okText = "确定",
+  cancelText = "取消",
+  width = 390,
+  onRender = null,
+  onConfirm = null,
+} = {}) {
+  const escA = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  document.getElementById("appQuickFormMask")?.remove();
+  const mask = document.createElement("div");
+  mask.id = "appQuickFormMask";
+  mask.className = "modal-backdrop open";
+  mask.style.zIndex = "3200";
+  const rowsHtml = fields
+    .map((f, idx) => {
+      const id = `qfm_f_${idx}`;
+      const lbl = `<label for="${id}" style="font-size:12px;color:var(--text-secondary);">${escA(f.label || f.name)}</label>`;
+      let ctrl = "";
+      if (f.type === "select") {
+        const opts = (f.options || [])
+          .map((o) => {
+            const v = typeof o === "object" ? o.value : o;
+            const l = typeof o === "object" ? (o.label ?? o.value) : o;
+            return `<option value="${escA(v)}" ${String(f.value ?? "") === String(v) ? "selected" : ""}>${escA(l)}</option>`;
+          })
+          .join("");
+        ctrl = `<select class="ctrl-select" id="${id}" data-qfm-key="${escA(f.name)}">${opts}</select>`;
+      } else if (f.type === "textarea") {
+        ctrl = `<textarea class="ctrl-input" id="${id}" data-qfm-key="${escA(f.name)}" rows="${Number(f.rows || 3)}" style="height:auto;resize:vertical;" placeholder="${escA(f.placeholder || "")}">${escA(f.value ?? "")}</textarea>`;
+      } else if (f.type === "number") {
+        const minA = f.min != null ? ` min="${f.min}"` : "";
+        const maxA = f.max != null ? ` max="${f.max}"` : "";
+        const stepA = f.step != null ? ` step="${f.step}"` : "";
+        ctrl = `<input type="number" class="ctrl-input mono" id="${id}" data-qfm-key="${escA(f.name)}" value="${escA(f.value ?? "")}" placeholder="${escA(f.placeholder || "")}"${minA}${maxA}${stepA} />`;
+      } else if (f.type === "color") {
+        ctrl = `<input type="color" id="${id}" data-qfm-key="${escA(f.name)}" value="${escA(f.value || "#2563EB")}" style="width:42px;height:26px;padding:0;border:1px solid var(--border-color);border-radius:4px;cursor:pointer;" />`;
+      } else {
+        ctrl = `<input type="text" class="ctrl-input${f.mono ? " mono" : ""}" id="${id}" data-qfm-key="${escA(f.name)}" value="${escA(f.value ?? "")}" placeholder="${escA(f.placeholder || "")}" />`;
+      }
+      return `<div class="qfm-row" data-qfm-row="${escA(f.name)}" style="display:grid;grid-template-columns:84px 1fr;gap:8px;align-items:center;">${lbl}${ctrl}</div>`;
+    })
+    .join("");
+
+  mask.innerHTML = `
+    <div class="modal-box no-resize" style="width:${width}px;max-width:92vw;">
+      <div class="modal-head">
+        <span>${escA(title)}</span>
+        <div class="modal-head-actions"><button type="button" class="btn btn-xs btn-ghost" data-qfm-close="1">✕</button></div>
+      </div>
+      <div class="modal-body" style="padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
+        ${rowsHtml}
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-qfm-close="1">${escA(cancelText)}</button>
+        <button type="button" class="btn btn-primary" data-qfm-ok="1">${escA(okText)}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+
+  const cleanup = () => {
+    window.removeEventListener("keydown", onKey, true);
+    mask.remove();
+  };
+  const collect = () => {
+    const out = {};
+    mask.querySelectorAll("[data-qfm-key]").forEach((el) => {
+      out[el.dataset.qfmKey] = el.value;
+    });
+    return out;
+  };
+  const submit = () => {
+    const vals = collect();
+    if (typeof onConfirm === "function") {
+      const keepOpen = onConfirm(vals, mask);
+      if (keepOpen === false) return;
+    }
+    cleanup();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      cleanup();
+    } else if (ev.key === "Enter" && document.activeElement?.tagName !== "TEXTAREA") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      submit();
+    }
+  };
+  window.addEventListener("keydown", onKey, true);
+  mask.addEventListener("click", (ev) => {
+    if (ev.target === mask || ev.target.closest("[data-qfm-close]")) cleanup();
+    else if (ev.target.closest("[data-qfm-ok]")) submit();
+  });
+  if (typeof onRender === "function") onRender(mask);
+  const firstInp = mask.querySelector("input, select, textarea");
+  firstInp?.focus();
+  if (firstInp && (firstInp.type === "text" || firstInp.type === "number")) firstInp.select?.();
+  return mask;
+}

@@ -6,7 +6,7 @@
  * - 4 类 Qt 容器（QTabWidget / QGroupBox / QStackedWidget / QDialog）扁平 parentId+parentTab 逻辑挂载渲染
  */
 
-import { api, showToast } from "./api.js";
+import { api, showToast, openQuickFormModal } from "./api.js";
 import { renderBiWidget } from "./charts.js";
 import { t } from "./i18n.js";
 import { CONTAINER_WIDGET_TYPES } from "./widget_library.js";
@@ -1100,10 +1100,14 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
               ev.stopPropagation();
               const tk = btn.dataset.qctTab;
               const curLbl = btn.querySelector(".qct-tab-lbl")?.textContent || tk;
-              const nextLbl = window.prompt("修改页签名称：", curLbl);
-              if (nextLbl !== null && nextLbl.trim()) {
-                options.onDesignTabsChange?.(w, "rename", { key: tk, label: nextLbl.trim() });
-              }
+              openQuickFormModal({
+                title: "修改页签名称",
+                fields: [{ name: "label", label: "页签名称", type: "text", value: curLbl, placeholder: "输入页签标题" }],
+                onConfirm: (vals) => {
+                  const nextLbl = String(vals.label || "").trim();
+                  if (nextLbl) options.onDesignTabsChange?.(w, "rename", { key: tk, label: nextLbl });
+                },
+              });
             });
           }
         }

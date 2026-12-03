@@ -17,6 +17,7 @@ import {
   openExprBindModal,
   runBindingDiagnosticsAndShow,
   bindModalTabs,
+  openQuickFormModal,
 } from "./api.js";
 import {
   renderBiWidget,
@@ -1141,6 +1142,71 @@ export class DocDesigner {
     this._bindStaticTableEvents(hostScroll);
     this._syncStblSelectionDOM(stage, bid);
     this._syncTableRibbonContext();
+  }
+
+  /** 统一块级对象属性弹窗分发（覆盖形状/图表/图片/文本框/表格/报表/条码/AI块/签字栏） */
+  _openBlockPropertyModal(blk) {
+    if (!blk) return;
+    if (blk.type === "shape") { this._openShapeFormatModal(blk.id); return; }
+    if (blk.type === "chart") { this._openDocChartModal(blk); return; }
+    if (blk.type === "table") { this._openDocTableModal(blk); return; }
+    if (blk.type === "report") { this._openDocReportModal(blk); return; }
+    if (blk.type === "barcode") { this._openDocBarcodeModal(blk); return; }
+    if (blk.type === "ai_analysis") { this._openDocAiModal(blk); return; }
+    if (blk.type === "textbox") {
+      openQuickFormModal({
+        title: "文本框格式设置",
+        fields: [
+          { name: "bg", label: "填充颜色", type: "color", value: /^#[0-9a-f]{6}$/i.test(blk.bg || "") ? blk.bg : "#EFF6FF" },
+          { name: "borderColor", label: "边框颜色", type: "color", value: /^#[0-9a-f]{6}$/i.test(blk.borderColor || "") ? blk.borderColor : "#2563EB" },
+          {
+            name: "borderWidth",
+            label: "边框线宽",
+            type: "select",
+            value: String(blk.borderWidth ?? 1.5),
+            options: [
+              { value: "0", label: "无边框" },
+              { value: "1", label: "1 px" },
+              { value: "1.5", label: "1.5 px" },
+              { value: "2", label: "2 px" },
+              { value: "3", label: "3 px" },
+            ],
+          },
+          { name: "w", label: "宽度 (px)", type: "number", value: Math.round(Number(blk.w || 320)), min: 80, max: 1100 },
+          { name: "height", label: "高度 (px)", type: "number", value: Math.round(Number(blk.height || 90)), min: 32, max: 800 },
+        ],
+        onConfirm: (vals) => {
+          this._pushUndo();
+          blk.bg = vals.bg;
+          blk.borderColor = vals.borderColor;
+          blk.borderWidth = Number(vals.borderWidth) || 0;
+          blk.w = Math.max(80, Math.min(1100, Math.round(Number(vals.w) || 320)));
+          blk.height = Math.max(32, Math.min(800, Math.round(Number(vals.height) || 90)));
+          this.renderStage();
+          this.renderProps();
+          this._syncImgObjRibbonValues();
+        },
+      });
+      return;
+    }
+    if (blk.type === "signature") {
+      openQuickFormModal({
+        title: "签字审批栏设置",
+        fields: [
+          { name: "left", label: "左侧栏位", type: "text", value: blk.left || "编制：___________" },
+          { name: "center", label: "中间栏位", type: "text", value: blk.center || "复核：___________" },
+          { name: "right", label: "右侧栏位", type: "text", value: blk.right || "日期：#{_today}" },
+        ],
+        onConfirm: (vals) => {
+          this._pushUndo();
+          blk.left = vals.left;
+          blk.center = vals.center;
+          blk.right = vals.right;
+          this.renderStage();
+          this.renderProps();
+        },
+      });
+    }
   }
 
   /** 打开单元格斜线表头配置弹窗 */
@@ -3240,6 +3306,7 @@ export class DocDesigner {
         ].join("")),
         isMultiCell ? item("mergeSel", "⊞ 合并单元格") : "",
         item("unmerge", hasMergeInSel ? "⊞ 拆分合并单元格" : "⊞ 拆分单元格"),
+        item("openDiagonal", "◫ 斜线表头..."),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3926,6 +3993,10 @@ export class DocDesigner {
 
     if (act === "unmerge") {
       this._openSplitCellsModal(bid);
+      return;
+    }
+    if (act === "openDiagonal") {
+      this._openDiagonalModal(bid);
       return;
     }
 
@@ -7476,6 +7547,20 @@ export class DocDesigner {
         return;
       }
       if (e.target.closest("button, select, input, a")) return;
+      // 表格斜线表头单元格双击直接弹出「斜线表头设置」弹窗
+      const diagEl = e.target.closest(".doc-stbl-diag");
+      if (diagEl) {
+        const tdDiag = diagEl.closest("td[data-stbl-id]");
+        if (tdDiag) {
+          e.preventDefault();
+          e.stopPropagation();
+          const dBid = tdDiag.dataset.stblId;
+          const dr = Number(tdDiag.dataset.sr), dc = Number(tdDiag.dataset.sc);
+          this._stblSel = { bid: dBid, r1: dr, c1: dc, r2: dr, c2: dc, mode: "cell" };
+          this._openDiagonalModal(dBid);
+          return;
+        }
+      }
       // 表格单元格内一旦嵌入了组件，双击直接穿透到该组件的属性与数据源配置弹窗
       const docCwEl = e.target.closest(".doc-stbl-cell-widget[data-doc-cw-bid]");
       if (docCwEl) {
@@ -7520,6 +7605,18 @@ export class DocDesigner {
         e.preventDefault();
         e.stopPropagation();
         this._openDocAiModal(blk);
+      } else if (blk.type === "shape" && !e.target.closest("[data-edit-box]")) {
+        e.preventDefault();
+        e.stopPropagation();
+        this._openShapeFormatModal(blk.id);
+      } else if (blk.type === "textbox" && !e.target.closest("[data-edit-box]")) {
+        e.preventDefault();
+        e.stopPropagation();
+        this._openBlockPropertyModal(blk);
+      } else if (blk.type === "signature") {
+        e.preventDefault();
+        e.stopPropagation();
+        this._openBlockPropertyModal(blk);
       }
     });
     if (!this._docThemeObserver && typeof MutationObserver !== "undefined") {
@@ -15335,13 +15432,19 @@ export class DocDesigner {
         spaceAfter: src.spaceAfter || "",
       });
       const defaultName = `自定义样式 ${new Date().toLocaleTimeString().slice(0, 5)}`;
-      const name = window.prompt ? (window.prompt("请输入自定义样式集名称：", defaultName) || "").trim() : defaultName;
-      if (!name) return;
-      let list = [];
-      try { list = JSON.parse(localStorage.getItem("report_doc_custom_stylesets") || "[]"); } catch { list = []; }
-      list.push({ name, h1: pick(h1), h2: pick(h2), p: pick(p) });
-      localStorage.setItem("report_doc_custom_stylesets", JSON.stringify(list.slice(-12)));
-      showToast(`已保存自定义样式集「${name}」`, "ok");
+      openQuickFormModal({
+        title: "保存自定义样式集",
+        fields: [{ name: "name", label: "样式集名称", type: "text", value: defaultName, placeholder: "输入自定义样式集名称" }],
+        onConfirm: (vals) => {
+          const name = String(vals.name || "").trim();
+          if (!name) { showToast("请输入样式集名称", "warn"); return false; }
+          let list = [];
+          try { list = JSON.parse(localStorage.getItem("report_doc_custom_stylesets") || "[]"); } catch { list = []; }
+          list.push({ name, h1: pick(h1), h2: pick(h2), p: pick(p) });
+          localStorage.setItem("report_doc_custom_stylesets", JSON.stringify(list.slice(-12)));
+          showToast(`已保存自定义样式集「${name}」`, "ok");
+        },
+      });
       return;
     }
     if (String(preset).startsWith("custom:")) {
@@ -15429,13 +15532,18 @@ export class DocDesigner {
   _insertBookmarkPrompt() {
     const blk = this.selectedBlock;
     if (!blk || !TEXT_FLOW_TYPES.has(blk.type)) { showToast("请先选中标题或正文段落", "info"); return; }
-    const name = window.prompt("输入书签名称（用于交叉引用跳转，留空清除）", blk.bookmark || "");
-    if (name === null) return;
-    this._pushUndo();
-    if (name.trim()) blk.bookmark = name.trim();
-    else delete blk.bookmark;
-    this.renderStage();
-    showToast(name.trim() ? `已设置书签：${name.trim()}` : "已清除书签", "ok");
+    openQuickFormModal({
+      title: "设置书签",
+      fields: [{ name: "name", label: "书签名称", type: "text", value: blk.bookmark || "", placeholder: "用于交叉引用跳转，留空清除" }],
+      onConfirm: (vals) => {
+        const name = String(vals.name || "").trim();
+        this._pushUndo();
+        if (name) blk.bookmark = name;
+        else delete blk.bookmark;
+        this.renderStage();
+        showToast(name ? `已设置书签：${name}` : "已清除书签", "ok");
+      },
+    });
   }
 
   _insertAttachmentFile() {
@@ -15473,19 +15581,24 @@ export class DocDesigner {
 
   _insertNotePrompt(type) {
     const isEnd = type === "endnote";
-    const txt = window.prompt(`输入${isEnd ? "尾注" : "脚注"}说明内容`, "");
-    if (!txt || !txt.trim()) return;
-    const cnt = (this.config.blocks || []).filter((b) => b.type === type).length + 1;
-    // 在当前光标处插入对应上标编号
-    const surface = this._getSurface();
-    if (surface && this._savedRange && surface.contains(this._savedRange.commonAncestorContainer)) {
-      this._restoreSelection();
-      document.execCommand("insertHTML", false, `<sup>[${isEnd ? "i" + cnt : cnt}]</sup>`);
-      this._syncBlocksFromSurface(surface);
-    }
-    const insertIdx = isEnd ? this.config.blocks.length : undefined;
-    this._addBlock({ type, marker: isEnd ? `i${cnt}` : String(cnt), text: txt.trim() }, insertIdx);
-    showToast(`已插入${isEnd ? "尾注" : "脚注"} [${isEnd ? "i" + cnt : cnt}]`, "ok");
+    openQuickFormModal({
+      title: isEnd ? "插入尾注" : "插入脚注",
+      fields: [{ name: "txt", label: "说明内容", type: "textarea", rows: 3, value: "", placeholder: `输入${isEnd ? "尾注" : "脚注"}内容` }],
+      onConfirm: (vals) => {
+        const txt = String(vals.txt || "").trim();
+        if (!txt) { showToast("请输入说明内容", "warn"); return false; }
+        const cnt = (this.config.blocks || []).filter((b) => b.type === type).length + 1;
+        const surface = this._getSurface();
+        if (surface && this._savedRange && surface.contains(this._savedRange.commonAncestorContainer)) {
+          this._restoreSelection();
+          document.execCommand("insertHTML", false, `<sup>[${isEnd ? "i" + cnt : cnt}]</sup>`);
+          this._syncBlocksFromSurface(surface);
+        }
+        const insertIdx = isEnd ? this.config.blocks.length : undefined;
+        this._addBlock({ type, marker: isEnd ? `i${cnt}` : String(cnt), text: txt }, insertIdx);
+        showToast(`已插入${isEnd ? "尾注" : "脚注"} [${isEnd ? "i" + cnt : cnt}]`, "ok");
+      },
+    });
   }
 
   _jumpNote(dir) {

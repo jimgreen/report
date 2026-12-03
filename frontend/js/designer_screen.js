@@ -13,6 +13,7 @@ import {
   buildFieldSelectOptionsHtml,
   runBindingDiagnosticsAndShow,
   bindModalTabs,
+  openQuickFormModal,
 } from "./api.js";
 import {
   renderBiWidget,
@@ -457,6 +458,12 @@ export class ScreenDesigner {
     if (btnUngrp) {
       btnUngrp.classList.toggle("btn-primary", hasGrouped);
       btnUngrp.disabled = !hasGrouped;
+    }
+    const mBar = document.getElementById("biMultiAlignBar");
+    if (mBar) {
+      mBar.classList.toggle("open", ids.size >= 2);
+      const lbl = document.getElementById("biMultiSelCount");
+      if (lbl && ids.size >= 2) lbl.textContent = `已选 ${ids.size} 项`;
     }
   }
 
@@ -1785,22 +1792,28 @@ export class ScreenDesigner {
     const items = this.widgets.filter((w) => ids.has(w.id));
     if (!items.length) { showToast("请先选中要收藏的组件或编组", "info"); return; }
     const defName = items.length > 1 ? `组合模块(${items.length}项)` : (items[0].title || items[0].type);
-    const name = (window.prompt ? window.prompt("请输入复用模块名称：", defName) : defName)?.trim();
-    if (!name) return;
-    const minX = Math.min(...items.map((w) => w.x));
-    const minY = Math.min(...items.map((w) => w.y));
-    const norm = items.map((w) => {
-      const c = JSON.parse(JSON.stringify(w));
-      c._dx = w.x - minX;
-      c._dy = w.y - minY;
-      return c;
+    openQuickFormModal({
+      title: "收藏为复用模块",
+      fields: [{ name: "name", label: "模块名称", type: "text", value: defName, placeholder: "输入复用模块名称" }],
+      onConfirm: (vals) => {
+        const name = String(vals.name || "").trim();
+        if (!name) { showToast("请输入模块名称", "warn"); return false; }
+        const minX = Math.min(...items.map((w) => w.x));
+        const minY = Math.min(...items.map((w) => w.y));
+        const norm = items.map((w) => {
+          const c = JSON.parse(JSON.stringify(w));
+          c._dx = w.x - minX;
+          c._dy = w.y - minY;
+          return c;
+        });
+        let list = [];
+        try { list = JSON.parse(localStorage.getItem("report_bi_snippets") || "[]"); } catch { list = []; }
+        list.push({ name, items: norm });
+        localStorage.setItem("report_bi_snippets", JSON.stringify(list.slice(-20)));
+        this.renderSnippets();
+        showToast(`已保存复用模块「${name}」`, "ok");
+      },
     });
-    let list = [];
-    try { list = JSON.parse(localStorage.getItem("report_bi_snippets") || "[]"); } catch { list = []; }
-    list.push({ name, items: norm });
-    localStorage.setItem("report_bi_snippets", JSON.stringify(list.slice(-20)));
-    this.renderSnippets();
-    showToast(`已保存复用模块「${name}」`, "ok");
   }
 
   _insertSnippet(idx) {
