@@ -1,8 +1,17 @@
 {
   "mcpServers": {
-    "report": {
-      "command": "python",
+    "report-streamable-http": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:18085/mcp"
+    },
+    "report-stdio-local": {
+      "command": "d:/codex/report/.venv/Scripts/python.exe",
       "args": ["scripts/run_mcp.py"],
+      "cwd": "d:/codex/report"
+    },
+    "report-stdio-bridge": {
+      "command": "d:/codex/report/.venv/Scripts/python.exe",
+      "args": ["scripts/run_mcp.py", "--url", "http://127.0.0.1:18085/mcp"],
       "cwd": "d:/codex/report"
     }
   }

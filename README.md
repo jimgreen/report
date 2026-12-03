@@ -28,8 +28,8 @@
   - 覆盖通用经营、6 大能源专业领域（电力系统、新能源微电网、城市能源互联网、零碳园区、南极考察站集群、南极某考察站）及 7 大综合行业（智慧交通、通信算网、体育联赛、文化娱乐、智慧医院、建筑 BIM、智慧教育），除 v19 时空 GIS / 曲线 / 调控四件套外，v20.2 为全部 14 场景再新增 **42 + 1 套布局差异化高交互 Playbook 大屏**，实现全平台 **77 种组件 + 5 种装饰素材均 `>= 4` 次真实 SQLite 数据库覆盖**，并在电力系统场景提供**「多对象 × 多日期曲线与表格双向存库控制台」**（`bi_v19_pg_obj_curve_studio`）及通用场景交互编排标杆（`bi_interactive_ops_playbook`）。
   - **一次开发四端自适应（PC / 移动 H5 / 大屏墙 / 企业门户）**：移动端自动按 `(y, x)` 顺序重排为单列流式卡片（`412px` 手机真机框、全类型组件分档高度、GIS 地图与时序曲线完整渲染且工具栏自动折行）；大屏墙模式自动隐藏顶栏/侧栏/AI 浮动球并解除 `<= 1` 缩放限制，通过 `ResizeObserver` 在 1080P/2K/4K 大屏等比放大居中铺满，门户大屏模式下默认仅全屏显示右侧绘图区、左侧模板列表自动隐藏为浮层抽屉（悬停/点击左边缘 `☰ 模板` 滑出切页），按 `Esc` 自动退出大屏模式。
 - **企业级治理、AI Copilot 与标准 MCP Server**：
-  - 双引擎元数据存储（默认 SQLite3 WAL，可通过 `REPORT_META_DB_URL` 切至 PostgreSQL / MySQL 集群 + 分布式调度锁）、Protomaps `.pmtiles` 离线地图包管理、RBAC/ACL/RLS、SSRF 防护、OIDC/企微/钉钉/飞书 SSO、全局浮动 AI Copilot 与 HTTP/STDIO 双模 MCP Server（详见 `docs/integrations/`）；
-  - 三套工程主题 + 简体中文（`zh-CN`）/ English（`en-US`）/ Русский（`ru-RU`）实时切换；内置 **13 章 62 节 150 张真机实景配图**全离线 **A4 打印版**使用说明书（`/help`，默认标准 A4 纵向 210mm × 297mm 纸面版式，带内容指纹极速缓存，支持一键「打印本节」「打印全书 A4」、下载离线单文件 HTML 与零越界矢量 A4 PDF）。
+  - 双引擎元数据存储（默认 SQLite3 WAL，可通过 `REPORT_META_DB_URL` 切至 PostgreSQL / MySQL 集群 + 分布式调度锁）、Protomaps `.pmtiles` 离线地图包管理、RBAC/ACL/RLS、SSRF 防护、OIDC/企微/钉钉/飞书 SSO、全局浮动 AI Copilot 与 **全功能标准 MCP Server**（支持 **Streamable HTTP** `POST/GET/DELETE /mcp` 与 `/api/mcp` 及 STDIO 双模，14 模块 48 项 `<module>_<action>` 工具、Resources/Templates/Prompts、高危写库与控机工具显式标注及 `confirm: true` 二次确认护栏，详见 `docs/integrations/mcp/README.md`）；
+  - 三套工程主题 + 简体中文（`zh-CN`）/ English（`en-US`）/ Русский（`ru-RU`）实时切换；内置 **13 章 63 节 150 张真机实景配图**全离线 **A4 打印版**使用说明书（`/help`，默认标准 A4 纵向 210mm × 297mm 纸面版式，带内容指纹极速缓存，支持一键「打印本节」「打印全书 A4」、下载离线单文件 HTML 与零越界矢量 A4 PDF）。
 
 ## 快速启动与部署
 
@@ -47,14 +47,14 @@ docker compose up -d --build
 # 3. 打包单文件便携版（需安装 pyinstaller）
 .\.venv\Scripts\python.exe scripts/build_portable.py
 
-# 4. 运行全量自动化测试（129 项）
+# 4. 运行全量自动化测试（134 项）
 .\.venv\Scripts\python.exe -m pytest -q
 
 # 5. 校验前端 ES Module 导入闭环并生成生产 GZip 清单
 .\.venv\Scripts\python.exe scripts/build_frontend.py
 
-# 6. 启动标准 MCP Server（供 Claude Code / Antigravity / Cursor 直连）
-.\.venv\Scripts\python.exe scripts/run_mcp.py
+# 6. 启动标准 MCP Server（推荐 Streamable HTTP：http://127.0.0.1:18085/mcp，或本地 STDIO / HTTP 桥接）
+.\.venv\Scripts\python.exe scripts/run_mcp.py --url http://127.0.0.1:18085/mcp
 
 # 7. 按需安装外部数据库/时序/实时驱动
 .\.venv\Scripts\python.exe -m pip install -e ".[pg,mysql,timeseries,nosql]"

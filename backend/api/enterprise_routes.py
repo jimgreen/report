@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import mimetypes
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.db import get_meta_conn, get_meta_storage_info, get_uploads_dir, now_iso
@@ -23,7 +24,15 @@ from backend.services.datasource_service import (
 )
 from backend.services.diff_service import compute_version_diff
 from backend.services.document_engine import render_document
-from backend.services.mcp_server import MCP_TOOLS, SERVER_INFO, handle_mcp_rpc
+from backend.services.mcp_server import (
+    MCP_PROTOCOL_VERSION,
+    MCP_TOOLS,
+    SERVER_INFO,
+    get_mcp_server_metadata,
+    handle_mcp_http_payload,
+    handle_mcp_rpc,
+    mcp_session_manager,
+)
 from backend.services.ofd_export import export_document_to_ofd
 from backend.services.scheduler_service import list_active_leases
 from backend.services.sso_service import (
@@ -336,33 +345,134 @@ def api_cluster_status() -> dict[str, Any]:
     }
 
 
+async def _mcp_streamable_post(request: Request) -> Response:
+    """标准 MCP Streamable HTTP POST 端点处理器（支持单条/批量 JSON-RPC、Notification 202 与 SSE 响应）。"""
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"无效的 JSON 请求体: {exc}") from exc
+
+    try:
+        resp_body, is_init, _is_batch = handle_mcp_http_payload(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    session_id = (request.headers.get("mcp-session-id") or "").strip()
+    protocol_ver = MCP_PROTOCOL_VERSION
+    if isinstance(resp_body, dict) and isinstance(resp_body.get("result"), dict):
+        pv = resp_body["result"].get("protocolVersion")
+        if pv:
+            protocol_ver = str(pv)
+
+    if is_init:
+        session_id = mcp_session_manager.create_session(protocol_ver)
+    elif session_id:
+        mcp_session_manager.touch(session_id)
+
+    headers: dict[str, str] = {
+        "MCP-Protocol-Version": protocol_ver,
+        "Cache-Control": "no-cache",
+    }
+    if session_id:
+        headers["Mcp-Session-Id"] = session_id
+
+    # 纯 Notification（如 notifications/initialized）无响应体，按 Streamable HTTP 规范返回 202 Accepted
+    if resp_body is None:
+        return Response(status_code=202, headers=headers)
+
+    accept = (request.headers.get("accept") or "").lower()
+    want_sse = (
+        request.query_params.get("stream") in ("1", "true")
+        or ("text/event-stream" in accept and "application/json" not in accept)
+    )
+    if want_sse:
+        frames = resp_body if isinstance(resp_body, list) else [resp_body]
+
+        async def _sse_gen() -> AsyncIterator[str]:
+            for item in frames:
+                yield f"event: message\ndata: {json.dumps(item, ensure_ascii=False, default=str)}\n\n"
+
+        headers["X-Accel-Buffering"] = "no"
+        return StreamingResponse(_sse_gen(), media_type="text/event-stream", headers=headers)
+
+    return JSONResponse(content=resp_body, headers=headers)
+
+
+async def _mcp_streamable_get(request: Request) -> Response:
+    """标准 MCP Streamable HTTP GET 端点：Accept 含 text/event-stream 时返回 SSE 保活流，否则返回元信息 JSON。"""
+    accept = (request.headers.get("accept") or "").lower()
+    if "text/event-stream" in accept:
+        session_id = (request.headers.get("mcp-session-id") or "").strip() or mcp_session_manager.create_session()
+        headers = {
+            "Mcp-Session-Id": session_id,
+            "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        }
+
+        async def _sse_keepalive() -> AsyncIterator[str]:
+            yield f": connected session={session_id}\n\n"
+            for _ in range(120):
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(15)
+                yield ": ping\n\n"
+
+        return StreamingResponse(_sse_keepalive(), media_type="text/event-stream", headers=headers)
+
+    base = str(request.base_url).rstrip("/")
+    return JSONResponse(
+        content=get_mcp_server_metadata(base),
+        headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
+    )
+
+
+async def _mcp_streamable_delete(request: Request) -> Response:
+    """标准 MCP Streamable HTTP DELETE 端点：主动销毁指定 Mcp-Session-Id 会话。"""
+    session_id = (request.headers.get("mcp-session-id") or "").strip()
+    if session_id:
+        mcp_session_manager.delete(session_id)
+    return Response(status_code=204, headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION})
+
+
 @enterprise_router.get("/mcp/info")
 def api_mcp_info(request: Request) -> dict[str, Any]:
     base = str(request.base_url).rstrip("/")
-    return {
-        "server": SERVER_INFO,
-        "http_endpoint": f"{base}/api/mcp",
-        "stdio_command": "python scripts/run_mcp.py",
-        "tool_count": len(MCP_TOOLS),
-        "tools": [{"name": t["name"], "description": t["description"]} for t in MCP_TOOLS],
-        "client_config_example": {
-            "mcpServers": {
-                "report": {
-                    "command": "python",
-                    "args": ["scripts/run_mcp.py"],
-                    "cwd": str(Path(__file__).resolve().parent.parent.parent),
-                }
-            }
-        },
-    }
+    return get_mcp_server_metadata(base)
 
 
 @enterprise_router.post("/mcp")
-async def api_mcp_rpc(request: Request) -> dict[str, Any]:
-    payload = await request.json()
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="无效的 JSON-RPC 请求体")
-    return handle_mcp_rpc(payload)
+async def api_mcp_rpc(request: Request) -> Response:
+    return await _mcp_streamable_post(request)
+
+
+@enterprise_router.get("/mcp")
+async def api_mcp_get(request: Request) -> Response:
+    return await _mcp_streamable_get(request)
+
+
+@enterprise_router.delete("/mcp")
+async def api_mcp_delete(request: Request) -> Response:
+    return await _mcp_streamable_delete(request)
+
+
+# 根路径 /mcp 专用路由（挂载于 FastAPI 顶层 app，与 /api/mcp 完全等价）
+mcp_root_router = APIRouter(tags=["MCP Streamable HTTP"])
+
+
+@mcp_root_router.post("/mcp")
+async def root_mcp_post(request: Request) -> Response:
+    return await _mcp_streamable_post(request)
+
+
+@mcp_root_router.get("/mcp")
+async def root_mcp_get(request: Request) -> Response:
+    return await _mcp_streamable_get(request)
+
+
+@mcp_root_router.delete("/mcp")
+async def root_mcp_delete(request: Request) -> Response:
+    return await _mcp_streamable_delete(request)
 
 
 class WritebackValidationRule(BaseModel):

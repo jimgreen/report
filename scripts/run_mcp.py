@@ -1,36 +1,129 @@
-"""Report 独立 MCP Server（stdio 模式启动入口）。
+"""Report 标准 MCP Server 命令行入口（支持本地 STDIO 直连与 Streamable HTTP 代理桥接双模）。
 
-可直接配置到 Claude Desktop / Claude Code / Antigravity / Cursor：
-    python scripts/run_mcp.py
+用法：
+1. 本地直连（不依赖 Web 进程）：
+   python scripts/run_mcp.py
+2. 桥接运行中的 Report Streamable HTTP 服务（推荐，共享实时会话与缓存）：
+   python scripts/run_mcp.py --url http://127.0.0.1:18085/mcp [--token <ACCESS_TOKEN>]
 """
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import json
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.main import bootstrap_storage
-from backend.services.mcp_server import handle_mcp_rpc
+
+def _write_stdout_json(obj: Any) -> None:
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
+    sys.stdout.flush()
 
 
-def main() -> None:
-    bootstrap_storage()
+def _run_local_stdio() -> None:
+    """本地直连模式：初始化期间屏蔽 stdout 杂讯，严格遵循 JSON-RPC 2.0 Notification 规范。"""
+    with contextlib.redirect_stdout(sys.stderr):
+        from backend.main import bootstrap_storage
+        from backend.services.mcp_server import handle_mcp_http_payload
+
+        bootstrap_storage()
+
     for line in sys.stdin:
         raw = line.strip()
         if not raw:
             continue
         try:
             req = json.loads(raw)
-            resp = handle_mcp_rpc(req)
         except Exception as exc:
-            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
-        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+            _write_stdout_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}})
+            continue
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                resp_body, _is_init, _is_batch = handle_mcp_http_payload(req)
+        except Exception as exc:
+            req_id = req.get("id") if isinstance(req, dict) else None
+            _write_stdout_json({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": str(exc)}})
+            continue
+        # 纯 Notification（如 notifications/initialized）无响应，禁止向 stdout 输出
+        if resp_body is not None:
+            _write_stdout_json(resp_body)
+
+
+def _run_http_bridge(endpoint_url: str, token: str = "") -> None:
+    """Streamable HTTP 桥接模式：将本地 stdin JSON-RPC 转发至远端 /mcp 或 /api/mcp。"""
+    session_id = ""
+    for line in sys.stdin:
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            req_obj = json.loads(raw)
+        except Exception as exc:
+            _write_stdout_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}})
+            continue
+
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        http_req = urllib.request.Request(
+            endpoint_url,
+            data=raw.encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(http_req, timeout=120) as resp:
+                new_sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
+                if new_sid:
+                    session_id = new_sid.strip()
+                if resp.status == 202:
+                    continue
+                body = resp.read().decode("utf-8", errors="replace").strip()
+                if not body:
+                    continue
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "text/event-stream" in ctype:
+                    for ev_line in body.splitlines():
+                        if ev_line.startswith("data:"):
+                            payload_str = ev_line[5:].strip()
+                            if payload_str:
+                                _write_stdout_json(json.loads(payload_str))
+                else:
+                    _write_stdout_json(json.loads(body))
+        except urllib.error.HTTPError as exc:
+            req_id = req_obj.get("id") if isinstance(req_obj, dict) else None
+            err_body = exc.read().decode("utf-8", errors="replace")
+            _write_stdout_json(
+                {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": f"HTTP {exc.code}: {err_body}"}}
+            )
+        except Exception as exc:
+            req_id = req_obj.get("id") if isinstance(req_obj, dict) else None
+            _write_stdout_json({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Report 平台标准 MCP Server（STDIO / Streamable HTTP 桥接）")
+    parser.add_argument("--url", default="", help="可选：远端 Streamable HTTP 端点（如 http://127.0.0.1:18085/mcp）")
+    parser.add_argument("--token", default="", help="可选：生产模式 Bearer Access Token")
+    args = parser.parse_args()
+    if args.url.strip():
+        _run_http_bridge(args.url.strip(), token=args.token.strip())
+    else:
+        _run_local_stdio()
 
 
 if __name__ == "__main__":

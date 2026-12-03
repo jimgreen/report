@@ -282,8 +282,9 @@ def test_v16_mcp_server_jsonrpc() -> None:
 
     tools_r = client.post("/api/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}).json()
     tool_names = {t["name"] for t in tools_r["result"]["tools"]}
-    assert {"list_datasets", "query_dataset", "eval_python_formula", "export_document_artifact"}.issubset(tool_names)
+    assert {"dataset_list", "dataset_query", "report_eval_python", "document_export"}.issubset(tool_names)
 
+    # 验证 v16 旧工具名通过兼容别名仍可正常调用
     py_r = client.post(
         "/api/mcp",
         json={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "eval_python_formula", "arguments": {"formula": "=PY(sum([10, 20, 30]))"}}},

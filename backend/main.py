@@ -12,6 +12,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.api.enterprise_routes import mcp_root_router
 from backend.api.routes import router as api_router
 from backend.db import init_meta_db, init_sample_business_db
 from backend.seed import seed_initial_data
@@ -159,6 +160,7 @@ async def prod_rbac_guard(request: Request, call_next):
 
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.include_router(api_router)
+app.include_router(mcp_root_router)
 
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
