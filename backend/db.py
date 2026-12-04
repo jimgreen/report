@@ -323,6 +323,11 @@ def get_spatiotemporal_db_path() -> Path:
     return get_data_dir() / "spatiotemporal_demo.db"
 
 
+def get_v22_showcase_db_path() -> Path:
+    """获取独立的高阶工程与商业分析示范业务数据库路径（覆盖 Office 补缺图表 / 3D WebGL / 专业引擎 / XY 特性曲线 / Qt 控件）。"""
+    return get_data_dir() / "v22_showcase.db"
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 

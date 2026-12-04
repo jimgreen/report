@@ -1003,6 +1003,10 @@ def seed_initial_data() -> None:
         from backend.seed_v21_qt_suite import seed_v21_qt_pro_screens
         seed_v21_qt_pro_screens(conn, ts)
 
+        # 16. 幂等预置 v22.7 高阶工程与商业分析示范库 + 9 套跨行业实战案例（全平台 111 种组件 >= 4 次全覆盖）
+        from backend.seed_v22_showcase import seed_v22_full_coverage_showcase
+        seed_v22_full_coverage_showcase(conn, ts)
+
 
 def _seed_signal_slot_demo(conn: Any, ts: str) -> None:
     """幂等写入 v18.0 受控后台指令模板与「⚡ Qt Signal-Slot 交互式调控台（演示）」大屏。"""
