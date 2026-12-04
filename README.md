@@ -35,7 +35,7 @@
 - **企业级治理、v22.6 专业 AI 控制台（≥50 人并发隔离）与标准 MCP Server**：
   - **专业 AI 控制台窗口 + DeepSeek V3/R1 Agent Harness + ≥50 人独立并发隔离引擎（v22.6）**：支持五向自由缩放/最大化、100% 跟随主画面 14 套主题实时换肤、左侧历史指令栏（嵌入/悬浮/显隐/调宽/筛选/二次确认删除）、日志/独立结果页/宽窗分屏、多指令自动排队与 **`↳ 插入当前`（Steer）实时纠偏**、协作中止（Cancel）及高危工具人工审批卡；后端原生适配 **DeepSeek V3 / R1**（R1 自适应 ≥90s 超时与 ≥4096 `max_tokens`），采用 `async` 非阻塞 SSE 桥接、**96 并发执行池 / 2048 活跃会话 / 128 复用 HTTP 连接池**、物理隔离独立历史库 **`data/ai_history.db`**（WAL + 写锁）与 `client_id` 强会话隔离，实测 **60 人真并发零串话、零锁库**；
   - 双引擎元数据存储（默认 SQLite3 WAL，可通过 `REPORT_META_DB_URL` 切至 PostgreSQL / MySQL 集群 + 分布式调度锁）、Protomaps `.pmtiles` 离线地图包管理、RBAC/ACL/RLS、SSRF 防护、OIDC/企微/钉钉/飞书 SSO 与 **全功能标准 MCP Server v22.3.0**（支持 **Streamable HTTP** `POST/GET/DELETE /mcp` 与 `/api/mcp` 及 STDIO 双模，**16 模块 61 项 `<module>_<action>` 工具、11 静态资源 / 6 资源模板 / 6 Prompts**，9 项高危写库/控机/删站工具显式标注及 `confirm: true` 二次确认护栏，详见 `docs/integrations/mcp/README.md`）；
-  - 14 套工程/主题体系 + 简体中文（`zh-CN`）/ English（`en-US`）/ Русский（`ru-RU`）实时切换；内置 **13 章 68 节 150+ 张真机实景配图**全离线 **A4 打印版**使用说明书（`/help`，v22.6，默认标准 A4 纵向 210mm × 297mm 纸面版式，带内容指纹极速缓存，支持一键「打印本节」「打印全书 A4」、下载离线单文件 HTML 与零越界矢量 A4 PDF）。
+  - 14 套工程/主题体系 + 简体中文（`zh-CN`）/ English（`en-US`）/ Русский（`ru-RU`）实时切换；内置 **14 章 69 节 150+ 张真机实景配图**全离线 **A4 打印版**使用说明书（`/help`，v22.6，默认标准 A4 纵向 210mm × 297mm 纸面版式，带内容指纹极速缓存，支持一键「打印本节」「打印全书 A4」、下载离线单文件 HTML 与零越界矢量 A4 PDF）。
 
 ## 快速启动与部署
 

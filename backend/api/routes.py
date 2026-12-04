@@ -4185,13 +4185,14 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
         "cat.datacenter": "四、数据中心、时序高频采集与自然语言建模",
         "cat.sheet": "五、表单设计器（类 Excel / WPS）",
         "cat.screen": "六、BI 大屏、GIS 空间地图、Qt 交互控件与实战教学",
-        "cat.doc": "七、文档设计器（类 Word / WPS + AI 分析插件）",
-        "cat.preview": "八、四端适配运行预览、批量输出与外链安全",
-        "cat.ops": "九、运维调度、边缘断网同步与企业级安全治理",
-        "cat.ai": "十、AI 智能赋能工作台与手把手实战案例",
-        "cat.dev": "十一、集成开发与故障排查",
-        "cat.industry": "十二、14 大应用场景示范库（62 语义数据集 · 159 套大屏与全套报表文档）",
-        "cat.summary": "十三、项目总结与展望",
+        "cat.doc": "七、文档设计器（类 Word / WPS + 151 种矢量形状）",
+        "cat.website": "八、快速建站与 100% 离线门户打包发布",
+        "cat.preview": "九、四端适配运行预览、批量输出与外链安全",
+        "cat.ops": "十、运维调度、边缘断网同步与企业级安全治理",
+        "cat.ai": "十一、AI 控制台（≥50 人并发隔离）与 DeepSeek Harness",
+        "cat.dev": "十二、标准 MCP Server（61 工具）、集成开发与故障排查",
+        "cat.industry": "十三、14 大应用场景示范库（62 语义数据集 · 168 套大屏与全套报表文档）",
+        "cat.summary": "十四、项目总结与展望",
     }
     gen_ts = now_iso().replace("T", " ")[:16]
     total_ch = sum(len(g.get("items") or []) for g in groups)
@@ -4206,17 +4207,17 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
     pdf_blocks: list[dict[str, Any]] = [
         {
             "type": "cover_page",
-            "title": "Report 报表 · BI大屏 · 动态文档 · AI 赋能平台 使用说明书",
-            "subtitle": f"版本 v20.2（标准 A4 打印版） | 共 {len(groups)} 章 {total_ch} 节 · {img_cnt} 张真机实景图",
+            "title": "Report 报表 · BI大屏 · 动态文档 · 快速建站平台 使用说明书",
+            "subtitle": f"版本 v22.6（标准 A4 打印版） | 共 {len(groups)} 章 {total_ch} 节 · {img_cnt} 张真机实景图",
             "highlights": [
-                "大屏设计器体验重构（v20.2）：纯净容器外置微角标、全站纯中文命名、组合/容器直拖落点与弹性伸缩、5 种科技装饰精准拖拽、右栏上下分栏可调图层列表",
-                "ts_curve 选中态防误拖与多曲线一次原子批量回写：仅选中曲线可拖拽/局部调整，支持多曲线独立未存角标、右上角汇总胶囊与单事务原子落库清零",
-                "14 大应用场景 × 159 套差异化高交互大屏（全 77+5 组件 >= 4 次覆盖）：6 套示范库、62 语义数据集，全面涵盖多级树联表、按钮弹窗、列表联图与单元格控设备",
-                "时序数据库高频采集（TDengine / InfluxDB / ClickHouse）、自然语言取数（NL2SQL）一键建模与边缘站区 Outbox 断网双向同步",
-                "企业级全离线安全底座：A4 零越界矢量 PDF/DOCX/OFD 导出、四端自适应、V2 令牌、ACL/RLS 与联邦 SQL",
+                "快速建站与 100% 离线 ZIP 打包发布（v22.6）：按场景 3 秒一键建站、12 套主题与 12 种布局、全布局三重左栏调出、多级目录字号阶梯与断网独立运行",
+                "9 款 Office/WPS 补缺图表全离线导出 + 8 大类 151 种三端共享矢量形状（高密度 6/8 列小图标面板、DOCX 原生可编辑形状与 PDF 真矢量输出）",
+                "全新专业 AI 控制台 + DeepSeek V3/R1 Agent Harness + ≥50 人独立并发隔离引擎（五向缩放/分屏/指令排队/实时 Steer 插入/独立 ai_history.db，60 人压测 0 冲突）",
+                "标准 MCP Server v22.3.0（16 模块 61 工具 / 11 资源 / 6 模板 / 6 Prompts / 9 项高危二次确认护栏），全面覆盖表单/大屏/文档/网站全链路自动化操控",
+                "企业级全离线安全底座：14 大应用场景示范库、时序高频采集与边缘断网双向同步、A4 零越界矢量 PDF/DOCX/OFD 导出、V2 令牌与 ACL/RLS",
             ],
             "meta": [
-                "适用读者：业务分析人员 · 报表/大屏/文档制作人员 · 系统管理员 · 集成开发工程师",
+                "适用读者：业务分析人员 · 报表/大屏/文档/网站制作人员 · 系统管理员 · 集成开发工程师",
                 f"纸张规格：标准 A4 纵向（210mm × 297mm） | 更新日期：{gen_ts} | 全离线图文版",
             ],
         },
