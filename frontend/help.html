@@ -317,6 +317,18 @@
     .doc-body ul, .doc-body ol { margin: 12px 0 16px 0; padding-left: 22px; color: var(--text-secondary); }
     .doc-body li { margin: 8px 0; line-height: 1.8; }
     .doc-body strong { color: var(--text-primary); }
+    .doc-body img,
+    .doc-article img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+    }
+    .doc-body > img {
+      margin: 14px 0 18px 0;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      cursor: zoom-in;
+    }
     .doc-body code {
       font-family: var(--font-mono); font-size: 13.5px;
       background: var(--code-bg); border: 1px solid var(--code-border);
@@ -1638,8 +1650,8 @@
         card.addEventListener("click", () => renderDoc(card.dataset.jump, true));
       });
 
-      // 绑定高清截图点击灯箱放大（含章节大图、组件图与操作步骤图）
-      body.querySelectorAll(".shot-card img, .widget-shot img, .step-shot img").forEach((img) => {
+      // 绑定高清截图点击灯箱放大（含章节大图、组件图、操作步骤图及所有正文图片）
+      body.querySelectorAll("img").forEach((img) => {
         img.addEventListener("click", () => {
           const lb = document.getElementById("shotLightbox");
           const lbImg = document.getElementById("lightboxImg");
