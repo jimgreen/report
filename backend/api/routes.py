@@ -37,6 +37,7 @@ from backend.services.auth_service import (
     authenticate_user,
     check_login_rate_limit,
     clear_login_failures,
+    decrypt_sensitive_config,
     encrypt_sensitive_config,
     get_current_user_ctx,
     get_runtime_mode,
@@ -491,6 +492,9 @@ class TestSmtpPayload(BaseModel):
 class PackageExportPayload(BaseModel):
     items: list[dict[str, Any]] = Field(default_factory=list)
     include_datasets: bool = True
+    include_datasources: bool = True
+    include_api_configs: bool = True
+    include_secrets: bool = True
     include_dictionaries: bool = True
     include_geomaps: bool = True
     include_fonts: bool = False
@@ -504,6 +508,8 @@ class PackageImportPayload(BaseModel):
     content_base64: str = Field(..., min_length=1)
     overwrite: bool = False
     datasource_id: int | None = None
+    import_datasources: bool = True
+    import_api_configs: bool = True
 
 
 class MasterDetailWritebackPayload(BaseModel):
@@ -3473,12 +3479,17 @@ def _extract_ds_codes_from_obj(obj: Any) -> set[str]:
 
 @router.post("/packages/export")
 def export_migration_package(payload: PackageExportPayload) -> Response:
-    """将选定模板（不选则全量）及其依赖的数据集、字典、离线地图打包为 .rpkg.zip 跨环境迁移包。"""
+    """将选定模板（不选则全量）及其依赖的数据源(数据库/API)、AI/系统API配置、数据集、字典、离线地图打包为 .rpkg.zip 跨环境迁移包。"""
+    from backend.services.smart_generator import get_ai_runtime_config
+
     tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents", "portal": "portals"}
     manifest: dict[str, Any] = {
         "format": "report-rpkg",
-        "version": "14.0",
+        "version": "23.3",
         "exported_at": now_iso(),
+        "includes_secrets": bool(payload.include_secrets),
+        "datasources": [],
+        "api_configs": {},
         "reports": [],
         "dashboards": [],
         "documents": [],
@@ -3488,6 +3499,7 @@ def export_migration_package(payload: PackageExportPayload) -> Response:
         "geo_maps": [],
     }
     referenced_ds_codes: set[str] = set()
+    referenced_source_ids: set[int] = set()
 
     with get_meta_conn() as conn:
         if payload.items:
@@ -3537,6 +3549,45 @@ def export_migration_package(payload: PackageExportPayload) -> Response:
                 manifest["datasets"] = [ds_by_code[c] for c in sorted(referenced_ds_codes) if c in ds_by_code]
             else:
                 manifest["datasets"] = [dict(r) for r in all_ds]
+            for d_rec in manifest["datasets"]:
+                if d_rec.get("datasource_id"):
+                    referenced_source_ids.add(int(d_rec["datasource_id"]))
+
+        # 同步导出数据源连接配置（数据库 / REST API / 时序 / NoSQL 等）
+        if payload.include_datasources:
+            src_rows = conn.execute("SELECT * FROM datasources ORDER BY id ASC").fetchall()
+            exported_sources: list[dict[str, Any]] = []
+            for sr in src_rows:
+                sd = dict(sr)
+                if payload.items and referenced_source_ids and int(sd["id"]) not in referenced_source_ids:
+                    continue
+                try:
+                    raw_cfg = json.loads(sd.get("config_json") or "{}")
+                except Exception:
+                    raw_cfg = {}
+                dec_cfg = decrypt_sensitive_config(raw_cfg)
+                out_cfg = dec_cfg if payload.include_secrets else mask_sensitive_config(dec_cfg)
+                sd["config"] = out_cfg
+                sd["config_json"] = json.dumps(out_cfg, ensure_ascii=False)
+                exported_sources.append(sd)
+            manifest["datasources"] = exported_sources
+
+        # 同步导出 AI 大模型与系统 API 配置（SMTP / SSO / Webhook / 其他接口设置）
+        if payload.include_api_configs:
+            api_cfgs: dict[str, Any] = {}
+            api_cfgs["ai_config"] = get_ai_runtime_config(mask_key=not payload.include_secrets)
+            for srow in conn.execute("SELECT key, value_json FROM system_settings ORDER BY key ASC").fetchall():
+                sk = str(srow["key"] or "")
+                if not sk or sk == "ai_config" or sk.endswith("_seed_ver"):
+                    continue
+                raw_v = srow["value_json"] or ""
+                try:
+                    parsed_v = json.loads(raw_v)
+                    dec_v = decrypt_sensitive_config(parsed_v)
+                    api_cfgs[sk] = dec_v if payload.include_secrets else mask_sensitive_config(dec_v)
+                except Exception:
+                    api_cfgs[sk] = raw_v
+            manifest["api_configs"] = api_cfgs
 
         if payload.include_dictionaries:
             manifest["dictionaries"] = [dict(r) for r in conn.execute("SELECT * FROM dictionaries ORDER BY id ASC").fetchall()]
@@ -3576,11 +3627,15 @@ def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
         if manifest.get("format") != "report-rpkg":
             raise HTTPException(status_code=400, detail="无效的 .rpkg 迁移包格式")
         fonts = [Path(n).name for n in zf.namelist() if n.startswith("fonts/") and not n.endswith("/")]
+        api_cfgs = manifest.get("api_configs") if isinstance(manifest.get("api_configs"), dict) else {}
         return {
             "ok": True,
             "version": manifest.get("version", ""),
             "exported_at": manifest.get("exported_at", ""),
+            "includes_secrets": bool(manifest.get("includes_secrets", False)),
             "counts": {
+                "datasources": len(manifest.get("datasources") or []),
+                "api_configs": len(api_cfgs),
                 "reports": len(manifest.get("reports") or []),
                 "dashboards": len(manifest.get("dashboards") or []),
                 "documents": len(manifest.get("documents") or []),
@@ -3590,6 +3645,8 @@ def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
                 "geo_maps": len(manifest.get("geo_maps") or []),
                 "fonts": len(fonts),
             },
+            "datasources": [{"id": s.get("id"), "name": s.get("name"), "type": s.get("type")} for s in (manifest.get("datasources") or [])],
+            "api_config_keys": sorted(api_cfgs.keys()),
             "datasets": [{"name": d.get("name"), "code": d.get("code"), "type": d.get("type")} for d in (manifest.get("datasets") or [])],
             "templates": [
                 {"type": t, "name": x.get("name"), "code": x.get("code")}
@@ -3601,7 +3658,9 @@ def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
 
 @router.post("/packages/import")
 def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
-    """解析 .rpkg.zip 跨环境迁移包并按 code 幂等导入模板、数据集、字典、离线地图与字体。"""
+    """解析 .rpkg.zip 跨环境迁移包并按名称/code 幂等导入数据源(数据库/API)、AI/系统API配置、模板、数据集、字典、离线地图与字体。"""
+    from backend.services.smart_generator import save_ai_runtime_config
+
     try:
         raw = base64.b64decode(payload.content_base64)
         zf = zipfile.ZipFile(io.BytesIO(raw), "r")
@@ -3616,8 +3675,90 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="无效的 .rpkg 迁移包格式")
 
         ts = now_iso()
-        summary = {"datasets": 0, "dictionaries": 0, "geo_maps": 0, "reports": 0, "dashboards": 0, "documents": 0, "portals": 0, "fonts": 0, "skipped": 0}
+        summary = {
+            "datasources": 0, "api_configs": 0, "datasets": 0, "dictionaries": 0,
+            "geo_maps": 0, "reports": 0, "dashboards": 0, "documents": 0, "portals": 0,
+            "fonts": 0, "skipped": 0,
+        }
+        source_id_map: dict[int, int] = {}
         with get_meta_conn() as conn:
+            # 1. 优先导入数据源（数据库 / REST API / 时序 / NoSQL）并构建 old_id -> new_id 映射
+            if payload.import_datasources:
+                for src in manifest.get("datasources") or []:
+                    s_name = str(src.get("name") or "").strip()
+                    s_type = str(src.get("type") or "sqlite").strip()
+                    if not s_name:
+                        continue
+                    old_id = src.get("id")
+                    raw_cfg = src.get("config")
+                    if raw_cfg is None:
+                        try:
+                            raw_cfg = json.loads(src.get("config_json") or "{}")
+                        except Exception:
+                            raw_cfg = {}
+                    existing = conn.execute(
+                        "SELECT id, config_json FROM datasources WHERE name = ? AND type = ? ORDER BY id LIMIT 1",
+                        (s_name, s_type),
+                    ).fetchone()
+                    if existing:
+                        new_id = int(existing["id"])
+                        if old_id is not None:
+                            source_id_map[int(old_id)] = new_id
+                        if not payload.overwrite:
+                            summary["skipped"] += 1
+                            continue
+                        try:
+                            prev_cfg = json.loads(existing["config_json"] or "{}")
+                        except Exception:
+                            prev_cfg = {}
+                        enc_cfg = encrypt_sensitive_config(raw_cfg, prev_cfg)
+                        conn.execute(
+                            "UPDATE datasources SET config_json=?, description=?, updated_at=? WHERE id=?",
+                            (json.dumps(enc_cfg, ensure_ascii=False), src.get("description", ""), ts, new_id),
+                        )
+                        summary["datasources"] += 1
+                    else:
+                        enc_cfg = encrypt_sensitive_config(raw_cfg)
+                        cur = conn.execute(
+                            "INSERT INTO datasources (name, type, config_json, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                            (s_name, s_type, json.dumps(enc_cfg, ensure_ascii=False), src.get("description", ""), ts, ts),
+                        )
+                        new_id = int(cur.lastrowid)
+                        if old_id is not None:
+                            source_id_map[int(old_id)] = new_id
+                        summary["datasources"] += 1
+
+            # 2. 同步导入非 AI 的系统 API 配置（SMTP / SSO / Webhook 等）
+            imported_ai_cfg = None
+            if payload.import_api_configs and isinstance(manifest.get("api_configs"), dict):
+                for sk, sv in manifest["api_configs"].items():
+                    if not sk or sk.endswith("_seed_ver"):
+                        continue
+                    if sk == "ai_config":
+                        if isinstance(sv, dict):
+                            imported_ai_cfg = sv
+                        continue
+                    exists_set = conn.execute("SELECT value_json FROM system_settings WHERE key = ?", (sk,)).fetchone()
+                    if exists_set and not payload.overwrite:
+                        summary["skipped"] += 1
+                        continue
+                    if isinstance(sv, (dict, list)):
+                        prev_v = None
+                        if exists_set:
+                            try:
+                                prev_v = json.loads(exists_set["value_json"] or "{}")
+                            except Exception:
+                                prev_v = None
+                        val_str = json.dumps(encrypt_sensitive_config(sv, prev_v), ensure_ascii=False)
+                    else:
+                        val_str = str(sv)
+                    conn.execute(
+                        "INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                        (sk, val_str, ts),
+                    )
+                    summary["api_configs"] += 1
+
             target_src_id = payload.datasource_id
             if target_src_id is not None:
                 chk = conn.execute("SELECT id FROM datasources WHERE id = ?", (target_src_id,)).fetchone()
@@ -3636,7 +3777,8 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                 if exists and not payload.overwrite:
                     summary["skipped"] += 1
                     continue
-                ds_bind_id = None if ds.get("type") == "federated" else default_src_id
+                mapped_src = source_id_map.get(int(ds["datasource_id"])) if ds.get("datasource_id") is not None else None
+                ds_bind_id = None if ds.get("type") == "federated" else (payload.datasource_id or mapped_src or default_src_id)
                 if exists:
                     conn.execute(
                         """
@@ -3744,6 +3886,17 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                         (p.get("name", code), code, p.get("layout", "sidebar"), p.get("nav_items_json", "[]"), p.get("description", ""), ts, ts),
                     )
                 summary["portals"] += 1
+
+        # 恢复 AI 模型与 API 运行配置（跨机自动按本机密钥重新静态加密并热生效）
+        if imported_ai_cfg is not None:
+            has_existing_ai = False
+            with get_meta_conn() as _aconn:
+                has_existing_ai = _aconn.execute("SELECT 1 FROM system_settings WHERE key = 'ai_config'").fetchone() is not None
+            if payload.overwrite or not has_existing_ai:
+                save_ai_runtime_config(imported_ai_cfg)
+                summary["api_configs"] += 1
+            else:
+                summary["skipped"] += 1
 
         # 恢复内嵌字体
         fdir = get_data_dir() / "fonts"

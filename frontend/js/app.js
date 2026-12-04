@@ -3042,16 +3042,23 @@ async function bootstrap() {
       `<div class="prop-grid" style="grid-template-columns:110px 1fr;">
         <label>打包范围</label>
         <select class="ctrl-select" id="pkgScopeSel">
-          <option value="all">全部模板 + 全部数据集 + 字典 + 地图</option>
-          <option value="tab">仅当前页签全部模板 + 依赖数据集</option>
+          <option value="all">全部模板 + 数据源/API配置 + 数据集 + 字典 + 地图</option>
+          <option value="tab">仅当前页签模板 + 依赖数据源/数据集 + API配置</option>
         </select>
         <label>附带内容</label>
-        <div style="display:flex;gap:12px;align-items:center;font-size:12px;">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:12px;">
+          <label><input type="checkbox" id="pkgIncSrc" checked /> 数据源(数据库/API)</label>
+          <label><input type="checkbox" id="pkgIncApi" checked /> AI与系统API配置</label>
           <label><input type="checkbox" id="pkgIncDs" checked /> 数据集</label>
           <label><input type="checkbox" id="pkgIncDict" checked /> 字典</label>
           <label><input type="checkbox" id="pkgIncGeo" checked /> 地图</label>
           <label><input type="checkbox" id="pkgIncFont" /> 字体</label>
         </div>
+        <label>密钥与密码</label>
+        <select class="ctrl-select" id="pkgSecretModeSel">
+          <option value="full" selected>保留完整数据库密码与 API Key（仅本地迁移）</option>
+          <option value="masked">自动脱敏占位（导入后手动重填）</option>
+        </select>
       </div>`,
       `<button class="btn" id="mdlPkgCancel">取消</button>
        <button class="btn btn-primary" id="mdlPkgConfirm">导出 .rpkg.zip</button>`
@@ -3068,13 +3075,16 @@ async function bootstrap() {
         }
         await api.exportPackage({
           items,
+          include_datasources: !!document.getElementById("pkgIncSrc")?.checked,
+          include_api_configs: !!document.getElementById("pkgIncApi")?.checked,
+          include_secrets: (document.getElementById("pkgSecretModeSel")?.value || "full") === "full",
           include_datasets: !!document.getElementById("pkgIncDs")?.checked,
           include_dictionaries: !!document.getElementById("pkgIncDict")?.checked,
           include_geomaps: !!document.getElementById("pkgIncGeo")?.checked,
           include_fonts: !!document.getElementById("pkgIncFont")?.checked,
         });
         closeModal();
-        showToast("已导出 .rpkg.zip 迁移包", "ok");
+        showToast("已导出 .rpkg.zip 迁移包（含数据源与 API 配置）", "ok");
       } catch (err) { showToast(err.message, "danger"); }
     });
   });
@@ -3093,29 +3103,37 @@ async function bootstrap() {
       return;
     }
     const c = inspectInfo.counts || {};
-    const dsOpts = [`<option value="">默认 SQLite 示例库</option>`]
-      .concat((state.datasources || []).map((s) => `<option value="${s.id}">${s.name} (${s.type})</option>`))
+    const dsOpts = [`<option value="">自动按包内数据源精确还原（缺省用 SQLite）</option>`]
+      .concat((state.datasources || []).map((s) => `<option value="${s.id}">强制映射至：${s.name} (${s.type})</option>`))
       .join("");
     openModal(
       "导入跨环境迁移包 (.rpkg.zip)",
       `<div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
         <div>文件：<b>${file.name}</b> <span class="mono" style="color:var(--text-secondary);">(${inspectInfo.exported_at || ""})</span></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <span class="badge badge-ok">数据源 ${c.datasources || 0}</span>
+          <span class="badge badge-ok">API配置 ${c.api_configs || 0}</span>
+          <span class="badge ${inspectInfo.includes_secrets ? "badge-warn" : ""}">${inspectInfo.includes_secrets ? "含完整密钥" : "密钥已脱敏"}</span>
           <span class="badge badge-accent">表单 ${c.reports || 0}</span>
           <span class="badge badge-accent">大屏 ${c.dashboards || 0}</span>
           <span class="badge badge-accent">文档 ${c.documents || 0}</span>
           <span class="badge badge-accent">门户 ${c.portals || 0}</span>
-          <span class="badge badge-ok">数据集 ${c.datasets || 0}</span>
+          <span class="badge">数据集 ${c.datasets || 0}</span>
           <span class="badge">字典 ${c.dictionaries || 0}</span>
           <span class="badge">地图 ${c.geo_maps || 0}</span>
           <span class="badge">字体 ${c.fonts || 0}</span>
         </div>
         <div class="prop-grid" style="grid-template-columns:104px 1fr;">
+          <label>导入配置项</label>
+          <div style="display:flex;gap:12px;align-items:center;">
+            <label><input type="checkbox" id="pkgImpSrc" checked /> 还原数据源(数据库/API)</label>
+            <label><input type="checkbox" id="pkgImpApi" checked /> 还原 AI/API 配置</label>
+          </div>
           <label>目标数据源映射</label>
           <select class="ctrl-select" id="pkgTargetDsSel">${dsOpts}</select>
           <label>冲突处理策略</label>
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" id="pkgImportOverwrite" /> 若编码 (code) 已存在，强制覆盖更新
+            <input type="checkbox" id="pkgImportOverwrite" /> 若编码/名称已存在，强制覆盖更新
           </label>
         </div>
       </div>`,
@@ -3127,11 +3145,14 @@ async function bootstrap() {
       try {
         const overwrite = !!document.getElementById("pkgImportOverwrite")?.checked;
         const dsId = document.getElementById("pkgTargetDsSel")?.value || null;
-        const res = await api.importPackage(file, overwrite, dsId);
+        const res = await api.importPackage(file, overwrite, dsId, {
+          import_datasources: !!document.getElementById("pkgImpSrc")?.checked,
+          import_api_configs: !!document.getElementById("pkgImpApi")?.checked,
+        });
         const s = res.summary || {};
         closeModal();
         await loadAllMeta();
-        showToast(`导入完成：表单 ${s.reports || 0} / 大屏 ${s.dashboards || 0} / 文档 ${s.documents || 0} / 数据集 ${s.datasets || 0}（跳过 ${s.skipped || 0}）`, "ok");
+        showToast(`导入完成：数据源 ${s.datasources || 0} / API配置 ${s.api_configs || 0} / 表单 ${s.reports || 0} / 大屏 ${s.dashboards || 0} / 文档 ${s.documents || 0} / 数据集 ${s.datasets || 0}（跳过 ${s.skipped || 0}）`, "ok");
       } catch (err) { showToast(err.message, "danger"); }
     });
   });

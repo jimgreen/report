@@ -775,7 +775,7 @@ export const api = {
       body: JSON.stringify({ content_base64: btoa(chunks.join("")) }),
     });
   },
-  async importPackage(file, overwrite = false, datasource_id = null) {
+  async importPackage(file, overwrite = false, datasource_id = null, opts = {}) {
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     const chunks = [];
@@ -785,6 +785,8 @@ export const api = {
       body: JSON.stringify({
         content_base64: btoa(chunks.join("")),
         overwrite: !!overwrite,
+        import_datasources: opts.import_datasources !== false,
+        import_api_configs: opts.import_api_configs !== false,
         ...(datasource_id ? { datasource_id: Number(datasource_id) } : {}),
       }),
     });
