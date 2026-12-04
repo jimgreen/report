@@ -1619,11 +1619,12 @@ def render_published_site_html(
         new URLSearchParams(node.queryParams.replace(/^\\?/, "")).forEach((v, k) => {{ qParams[k] = v; }});
       }}
 
-      // 大屏：在线优先，独立包模式（或在线失败时）无缝加载包内完整固化大屏配置与真实数据集
+      // 大屏：在线模式或通过独立全栈 start_site.py (http/https) 启动时优先请求实时数据库/API 接口，纯静态或断连时无缝降级快照
       if (node.nodeType === "dashboard" && (node.targetId || node.targetCode)) {{
         host.innerHTML = `<div class="ws-empty">正在加载大屏...</div>`;
         let dash = null, datasetsMap = {{}};
-        if (!WS_STANDALONE || apiBase) {{
+        const canTryLiveApi = !WS_STANDALONE || Boolean(apiBase) || /^https?:$/i.test(window.location.protocol);
+        if (canTryLiveApi) {{
           try {{
             const [dRes, dataRes] = await Promise.all([
               fetch(`${{apiBase}}/api/dashboards/${{node.targetId}}`),
@@ -1803,15 +1804,34 @@ def _detect_extra_vendors(all_widget_types: set[str]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tuple[str, bytes]:
-    """将指定站点一键打包为真正可 100% 离线独立运行的完整发布包（含静态运行时、真实大屏数据、预渲染报表/文档 HTML 及一键启动脚本）。"""
+def build_web_site_package_zip(
+    site_id: int,
+    include_runtime: bool = True,
+    include_datasources: bool = True,
+    include_sqlite_db: bool = True,
+    include_api_configs: bool = True,
+    include_secrets: bool = True,
+) -> tuple[str, bytes]:
+    """将指定站点一键打包为可独立部署运行的完整全栈发布包：
+    - 静态前端与全量离线运行时（index.html + static/）
+    - 完整数据源定义（config/datasources.json）、数据集定义（config/datasets.json）、API 配置（config/api_config.json）
+    - 关联 SQLite 业务库文件（db/*.db，自动改写相对路径）
+    - 零第三方依赖独立后端服务 start_site.py（内置实时 SQLite/关系库/REST API 查询接口 + 快照自动兜底）
+    """
     from urllib.parse import parse_qs
 
+    from backend.services.auth_service import decrypt_sensitive_config, mask_sensitive_config
     from backend.services.datasource_service import execute_datasets_parallel
     from backend.services.document_engine import render_document
     from backend.services.document_export import export_document_to_html
     from backend.services.export_service import export_report_to_html
     from backend.services.report_engine import render_report
+    from backend.services.smart_generator import get_ai_runtime_config
+    from backend.services.standalone_site_server import (
+        extract_dataset_codes_recursive,
+        render_standalone_start_py,
+        render_standalone_start_sh,
+    )
 
     site = get_web_site(site_id)
     if not site:
@@ -1845,6 +1865,7 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tu
     pages_inline_index: dict[str, Any] = {}
     html_pages_to_pack: list[tuple[str, bytes]] = []
     all_widget_types: set[str] = set()
+    all_dataset_codes: set[str] = set()
     leaves = _flatten_nav_leaves(cfg.get("navTree") or [])
 
     with get_meta_conn() as conn:
@@ -1857,7 +1878,9 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tu
                 r = conn.execute("SELECT id, code, name, category, config_json FROM dashboards WHERE id = ?", (int(tid),)).fetchone()
                 if r:
                     dcfg = json.loads(r["config_json"] or "{}")
-                    # 收集组件类型以便按需打包 vendor，并改写大屏图片资源路径
+                    # 收集组件类型以便按需打包 vendor，并改写大屏底图与图片资源路径
+                    if isinstance(dcfg.get("canvas"), dict) and isinstance(dcfg["canvas"].get("bgImageUrl"), str) and "/api/uploads/" in dcfg["canvas"]["bgImageUrl"]:
+                        dcfg["canvas"]["bgImageUrl"] = _bundle_upload_url(dcfg["canvas"]["bgImageUrl"], f"bg_{r['id']}")
                     for w in list(dcfg.get("widgets") or []) + [ww for pg in (dcfg.get("pages") or []) for ww in (pg.get("widgets") or [])]:
                         if isinstance(w, dict):
                             if w.get("type"):
@@ -1865,7 +1888,11 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tu
                             st = w.get("style") or {}
                             if isinstance(st, dict) and isinstance(st.get("url"), str) and "/api/uploads/" in st["url"]:
                                 st["url"] = _bundle_upload_url(st["url"], f"w_{r['id']}")
+                            dc = w.get("dataConfig") or {}
+                            if isinstance(dc, dict) and isinstance(dc.get("url"), str) and "/api/uploads/" in dc["url"]:
+                                dc["url"] = _bundle_upload_url(dc["url"], f"w_{r['id']}")
                     ds_codes = _collect_dashboard_dataset_codes(dcfg)
+                    all_dataset_codes.update(ds_codes)
                     ds_map: dict[str, Any] = {}
                     if ds_codes:
                         try:
@@ -1890,6 +1917,7 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tu
                     rel_html = f"pages/report_{r['id']}.html"
                     try:
                         rcfg = json.loads(r["config_json"] or "{}")
+                        all_dataset_codes |= extract_dataset_codes_recursive(rcfg)
                         rendered_r = render_report(rcfg, runtime_params=q_params)
                         html_bytes = export_report_to_html(rendered_r, title=str(r["name"]))
                         if isinstance(html_bytes, str):
@@ -1907,6 +1935,7 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tu
                     rel_html = f"pages/doc_{r['id']}.html"
                     try:
                         doc_cfg = json.loads(r["config_json"] or "{}")
+                        all_dataset_codes |= extract_dataset_codes_recursive(doc_cfg)
                         rendered_d = render_document(doc_cfg, runtime_params=q_params)
                         html_bytes = export_document_to_html(rendered_d, title=str(r["name"]))
                         if isinstance(html_bytes, str):
@@ -1919,18 +1948,130 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tu
                     pages_snapshot[f"document:{r['id']}"] = entry
                     pages_inline_index[tcode] = entry
 
+        # 收集站点关联数据集（含联邦子数据集）、数据源连接定义、SQLite 数据库文件与 API 配置
+        exported_datasets: list[dict[str, Any]] = []
+        exported_datasources: list[dict[str, Any]] = []
+        sqlite_dbs_to_pack: list[tuple[str, bytes]] = []
+        packed_db_names: set[str] = set()
+        exported_api_configs: dict[str, Any] = {}
+
+        if include_datasources:
+            all_dset_rows = conn.execute("SELECT * FROM datasets ORDER BY id ASC").fetchall()
+            dset_by_code = {str(r["code"]): dict(r) for r in all_dset_rows}
+            # 递归展开联邦数据集依赖
+            q_codes = list(all_dataset_codes)
+            while q_codes:
+                cur_c = q_codes.pop(0)
+                rec = dset_by_code.get(cur_c)
+                if rec and rec.get("type") == "federated":
+                    try:
+                        fs = json.loads(rec.get("query_text") or "{}")
+                        for sub in (fs.get("left"), fs.get("right")):
+                            if sub and sub not in all_dataset_codes:
+                                all_dataset_codes.add(str(sub))
+                                q_codes.append(str(sub))
+                    except Exception:
+                        pass
+            needed_src_ids: set[int] = set()
+            for c_code in sorted(all_dataset_codes):
+                rec = dset_by_code.get(c_code)
+                if not rec:
+                    continue
+                if rec.get("datasource_id") is not None:
+                    needed_src_ids.add(int(rec["datasource_id"]))
+                try:
+                    p_list = json.loads(rec.get("params_json") or "[]")
+                except Exception:
+                    p_list = []
+                try:
+                    f_list = json.loads(rec.get("fields_json") or "[]")
+                except Exception:
+                    f_list = []
+                try:
+                    f_meta = json.loads(rec.get("field_meta_json") or "{}")
+                except Exception:
+                    f_meta = {}
+                try:
+                    d_cfg = json.loads(rec.get("config_json") or "{}")
+                except Exception:
+                    d_cfg = {}
+                exported_datasets.append({
+                    "id": int(rec["id"]),
+                    "code": str(rec["code"]),
+                    "name": str(rec.get("name") or rec["code"]),
+                    "type": str(rec.get("type") or "sql"),
+                    "datasource_id": rec.get("datasource_id"),
+                    "scene_code": str(rec.get("scene_code") or "general"),
+                    "query_text": str(rec.get("query_text") or ""),
+                    "params": p_list,
+                    "fields": f_list,
+                    "field_meta": f_meta,
+                    "config": d_cfg,
+                })
+
+            src_rows = conn.execute("SELECT * FROM datasources ORDER BY id ASC").fetchall()
+            for sr in src_rows:
+                sid = int(sr["id"])
+                if needed_src_ids and sid not in needed_src_ids:
+                    continue
+                try:
+                    raw_cfg = json.loads(sr["config_json"] or "{}")
+                except Exception:
+                    raw_cfg = {}
+                dec_cfg = decrypt_sensitive_config(raw_cfg)
+                out_cfg = copy.deepcopy(dec_cfg) if include_secrets else mask_sensitive_config(dec_cfg)
+                s_type = str(sr["type"] or "sqlite").lower()
+                # 若为本地 SQLite 文件且开启打包数据库文件，则拷贝至 db/<name> 并改写为相对路径
+                if s_type == "sqlite" and include_sqlite_db and isinstance(out_cfg, dict) and out_cfg.get("path"):
+                    db_fp = Path(str(out_cfg["path"]))
+                    if db_fp.is_file() and db_fp.stat().st_size <= 50 * 1024 * 1024:
+                        rel_db = f"db/{db_fp.name}"
+                        if rel_db not in packed_db_names:
+                            packed_db_names.add(rel_db)
+                            sqlite_dbs_to_pack.append((rel_db, db_fp.read_bytes()))
+                        out_cfg["path"] = f"./{rel_db}"
+                exported_datasources.append({
+                    "id": sid,
+                    "name": str(sr["name"]),
+                    "type": s_type,
+                    "description": str(sr["description"] or ""),
+                    "config": out_cfg,
+                })
+
+        if include_api_configs:
+            exported_api_configs["ai_config"] = get_ai_runtime_config(mask_key=not include_secrets)
+            for srow in conn.execute("SELECT key, value_json FROM system_settings ORDER BY key ASC").fetchall():
+                sk = str(srow["key"] or "")
+                if not sk or sk == "ai_config" or sk.endswith("_seed_ver"):
+                    continue
+                raw_v = srow["value_json"] or ""
+                try:
+                    parsed_v = json.loads(raw_v)
+                    dec_v = decrypt_sensitive_config(parsed_v)
+                    exported_api_configs[sk] = dec_v if include_secrets else mask_sensitive_config(dec_v)
+                except Exception:
+                    exported_api_configs[sk] = raw_v
+
     site_for_pkg = {**site, "config": cfg}
     full_bundle = {
         "exported_at": _now_str(),
         "site": {"code": site["code"], "name": site["name"], "scene_code": site["scene_code"]},
         "config": cfg,
         "pages": pages_snapshot,
+        "meta": {
+            "datasources": len(exported_datasources),
+            "datasets": len(exported_datasets),
+            "sqlite_dbs": len(sqlite_dbs_to_pack),
+            "api_configs": len(exported_api_configs),
+            "includes_secrets": bool(include_secrets),
+        },
     }
     inline_stub = {
         "exported_at": full_bundle["exported_at"],
         "bundleUrl": "./data/site_bundle.json",
         "site": full_bundle["site"],
         "pages": pages_inline_index,
+        "meta": full_bundle["meta"],
     }
     index_html = render_published_site_html(
         site_for_pkg,
@@ -1939,123 +2080,51 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tu
         include_runtime=include_runtime,
     )
 
-    start_py = """#!/usr/bin/env python3
-\"\"\"一键本地启动已打包的 Report 独立站点（零依赖，支持离线运行与可选 --api-proxy 动态数据代理）。\"\"\"
-import argparse
-import http.server
-import mimetypes
-import os
-import socketserver
-import urllib.request
-import webbrowser
-
-mimetypes.add_type("application/javascript", ".js")
-mimetypes.add_type("application/javascript", ".mjs")
-mimetypes.add_type("text/css", ".css")
-mimetypes.add_type("application/json", ".json")
-mimetypes.add_type("application/geo+json", ".geojson")
-mimetypes.add_type("image/svg+xml", ".svg")
-
-
-def make_handler(api_proxy: str):
-    class SiteHandler(http.server.SimpleHTTPRequestHandler):
-        extensions_map = {
-            **http.server.SimpleHTTPRequestHandler.extensions_map,
-            ".js": "application/javascript; charset=utf-8",
-            ".mjs": "application/javascript; charset=utf-8",
-            ".css": "text/css; charset=utf-8",
-            ".json": "application/json; charset=utf-8",
-            ".geojson": "application/json; charset=utf-8",
-            ".svg": "image/svg+xml",
-        }
-
-        def _proxy_api(self):
-            target = api_proxy.rstrip("/") + self.path
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            body = self.rfile.read(length) if length > 0 else None
-            req = urllib.request.Request(target, data=body, method=self.command)
-            if self.headers.get("Content-Type"):
-                req.add_header("Content-Type", self.headers["Content-Type"])
-            try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw = resp.read()
-                    self.send_response(resp.status)
-                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.end_headers()
-                    self.wfile.write(raw)
-            except Exception as exc:
-                msg = str(exc).encode("utf-8")
-                self.send_response(502)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.send_header("Content-Length", str(len(msg)))
-                self.end_headers()
-                self.wfile.write(msg)
-
-        def do_GET(self):
-            if api_proxy and self.path.startswith("/api/"):
-                return self._proxy_api()
-            return super().do_GET()
-
-        def do_POST(self):
-            if api_proxy and self.path.startswith("/api/"):
-                return self._proxy_api()
-            self.send_error(405, "Method Not Allowed")
-
-    return SiteHandler
-
-
-def main():
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))
-    ap = argparse.ArgumentParser(description="Report 独立站点本地启动器")
-    ap.add_argument("--port", type=int, default=8088, help="监听端口（默认 8088）")
-    ap.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
-    ap.add_argument("--api-proxy", default="", help="可选：代理动态 API 至 Report 后端，如 http://127.0.0.1:18085")
-    ap.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
-    args = ap.parse_args()
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer((args.host, args.port), make_handler(args.api_proxy)) as httpd:
-        url = f"http://{args.host}:{args.port}/"
-        print(f"Report Standalone Site running at {url}")
-        if not args.no_browser:
-            webbrowser.open(url)
-        httpd.serve_forever()
-
-
-if __name__ == "__main__":
-    main()
-"""
+    start_py = render_standalone_start_py(str(site["code"]), str(site["name"]))
+    start_sh = render_standalone_start_sh(str(site["code"]))
     start_bat = """@echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-echo 正在启动独立站点本地服务 (http://127.0.0.1:8088) ...
+echo 正在启动独立全栈站点服务 (http://127.0.0.1:8088，内置数据库与API接口) ...
 python start_site.py
 pause
 """
-    nginx_conf = f"""# Nginx 独立站点部署示例（站点：{site['code']}）
+    nginx_conf = f"""# Nginx 独立全栈站点部署示例（站点：{site['code']}）
 server {{
     listen 80;
     server_name _;
     root /var/www/site_{site['code']};
     index index.html;
     location / {{ try_files $uri $uri/ /index.html; }}
-    # 如需实时连接主平台动态数据，取消下行注释：
-    # location /api/ {{ proxy_pass http://127.0.0.1:18085/api/; }}
+    # 反向代理至本站点自带的 start_site.py 数据库与 API 查询服务：
+    location /api/ {{
+        proxy_pass http://127.0.0.1:8088/api/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }}
 }}
 """
-    deploy_md = f"""# {site['name']}（离线可独立运行完整发布包）
+    deploy_md = f"""# {site['name']}（完整独立全栈发布包）
 
 - **站点编码**：`{site['code']}` · **场景**：`{site['scene_code']}` · **打包时间**：`{_now_str()}`
-- **包内完整内容**：
-  - `index.html`：独立门户入口（在线/离线双活运行时）
-  - `static/`：完整 CSS、全量 ES Module 运行时与 ECharts / 离线地图库
-  - `data/site_bundle.json`：所有关联大屏配置与打包时刻的真实数据集快照
-  - `pages/`：所有关联表单与文档的高清预渲染离线 HTML
-  - `assets/`：自定义 Logo、底图与大屏上传图片资源
+- **随包完整资产**：
+  - `index.html` & `static/`：独立门户前端与全量离线运行时（优先调用本包实时数据库 API，断连或纯静态打开时自动降级快照）
+  - `config/datasources.json`：**{len(exported_datasources)} 个数据源连接定义**（SQLite 路径已自动映射为 `./db/*.db`，MySQL/PG/REST API 可直接按生产环境修改连接）
+  - `config/datasets.json`：**{len(exported_datasets)} 个数据集 SQL / REST API 查询与字段定义**
+  - `config/api_config.json`：系统与 AI API 配置（`includes_secrets={include_secrets}`）
+  - `db/`：**{len(sqlite_dbs_to_pack)} 个内嵌 SQLite 业务数据库文件**（开箱直连实时 SQL 查询）
+  - `data/site_bundle.json`：所有关联大屏配置与打包时刻的静态数据快照兜底
+  - `pages/` & `assets/`：预渲染表单/文档 HTML 及自定义 Logo/底图/上传图片
+- **内置数据库与 API 接口（启动 `start_site.py` 即刻生效）**：
+  - `GET  /api/health` — 健康检查与数据源/数据集统计
+  - `GET  /api/datasources` — 查看已加载数据源清单（密码自动脱敏）
+  - `GET  /api/datasets` — 查看全部数据集定义与字段列表
+  - `GET/POST /api/datasets/{{code}}/query` — 实时执行 SQLite / 关系库 / REST API / JSON 查询（支持 URL 或 JSON 参数）
+  - `GET  /api/dashboards/{{id}}` & `POST /api/dashboards/{{id}}/data` — 实时并发拉取大屏最新数据
 - **一键启动**：
-  - Windows 双击 `start_site.bat`，或命令行运行 `python start_site.py`（自动打开 `http://127.0.0.1:8088`）
-  - 如需连接主平台获取实时动态数据：`python start_site.py --api-proxy http://主平台IP:18085`
-  - 生产部署：直接将解压目录放至 Nginx / IIS / Apache 静态站点根目录即可。
+  - Windows：双击 `start_site.bat` 或运行 `python start_site.py`（默认 `http://127.0.0.1:8088`）
+  - Linux/macOS：执行 `bash start_site.sh`
+  - 若连接 MySQL / PostgreSQL，请在目标服务器安装对应驱动：`pip install sqlalchemy pymysql psycopg2-binary`
 """
 
     buf = io.BytesIO()
@@ -2063,8 +2132,16 @@ server {{
         zf.writestr("index.html", index_html.encode("utf-8"))
         zf.writestr("site_config.json", json.dumps(inline_stub, ensure_ascii=False, indent=2).encode("utf-8"))
         zf.writestr("data/site_bundle.json", json.dumps(full_bundle, ensure_ascii=False).encode("utf-8"))
+        if include_datasources:
+            zf.writestr("config/datasources.json", json.dumps(exported_datasources, ensure_ascii=False, indent=2).encode("utf-8"))
+            zf.writestr("config/datasets.json", json.dumps(exported_datasets, ensure_ascii=False, indent=2).encode("utf-8"))
+        if include_api_configs:
+            zf.writestr("config/api_config.json", json.dumps(exported_api_configs, ensure_ascii=False, indent=2).encode("utf-8"))
+        for rel_db, db_bytes in sqlite_dbs_to_pack:
+            zf.writestr(rel_db, db_bytes)
         zf.writestr("start_site.py", start_py.encode("utf-8"))
         zf.writestr("start_site.bat", start_bat.encode("utf-8"))
+        zf.writestr("start_site.sh", start_sh.encode("utf-8"))
         zf.writestr("nginx.conf.example", nginx_conf.encode("utf-8"))
         zf.writestr("DEPLOY_README.md", deploy_md.encode("utf-8"))
         for rel_path, raw_bytes in assets_to_pack:

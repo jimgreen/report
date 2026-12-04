@@ -436,23 +436,43 @@ export class WebSiteDesigner {
   async downloadPackage() {
     if (!this.currentSite) return;
     await this.saveCurrentSite(true);
-    const incRt = this.currentSite.config?.site?.bundleRuntime !== false;
-    try {
-      const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?include_runtime=${incRt ? 1 : 0}`, { method: "POST" });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `site_${this.currentSite.code}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-      showToast(`已生成并下载独立发布包 site_${this.currentSite.code}.zip`, "ok");
-    } catch (e) {
-      showToast(`打包下载失败: ${e.message}`, "err");
-    }
+    const defRt = this.currentSite.config?.site?.bundleRuntime !== false;
+    openQuickFormModal({
+      title: `打包独立全栈网站 · ${this.currentSite.name}`,
+      confirmText: "打包下载 ZIP",
+      fields: [
+        { name: "include_runtime", label: "前端离线运行时", type: "select", value: defRt ? "1" : "0", options: [{ value: "1", label: "包含 (static/ 离线可独立运行)" }, { value: "0", label: "不包含 (轻量包)" }] },
+        { name: "include_datasources", label: "数据源与API服务", type: "select", value: "1", options: [{ value: "1", label: "包含 (config/ + 内置数据库API接口)" }, { value: "0", label: "仅静态快照" }] },
+        { name: "include_sqlite_db", label: "内嵌 SQLite 库", type: "select", value: "1", options: [{ value: "1", label: "打包关联 SQLite 数据库 (db/*.db)" }, { value: "0", label: "不打包本地 .db 文件" }] },
+        { name: "include_api_configs", label: "AI/系统 API 配置", type: "select", value: "1", options: [{ value: "1", label: "包含 (config/api_config.json)" }, { value: "0", label: "不包含" }] },
+        { name: "include_secrets", label: "密钥与密码", type: "select", value: "1", options: [{ value: "1", label: "保留完整密码与 API Key（独立直连）" }, { value: "0", label: "自动脱敏占位（部署后手填）" }] },
+      ],
+      onConfirm: async (vals) => {
+        try {
+          const qs = new URLSearchParams({
+            include_runtime: vals.include_runtime || "1",
+            include_datasources: vals.include_datasources || "1",
+            include_sqlite_db: vals.include_sqlite_db || "1",
+            include_api_configs: vals.include_api_configs || "1",
+            include_secrets: vals.include_secrets || "1",
+          });
+          const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?${qs.toString()}`, { method: "POST" });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `site_${this.currentSite.code}.zip`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+          showToast(`已导出完整独立全栈站点 site_${this.currentSite.code}.zip（含数据源定义与数据库API服务）`, "ok");
+        } catch (e) {
+          showToast(`打包下载失败: ${e.message}`, "err");
+        }
+      },
+    });
   }
 
   confirmDeleteCurrentSite() {

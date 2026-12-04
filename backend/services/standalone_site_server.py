@@ -1,0 +1,474 @@
+"""独立部署网站全栈后端生成器（供快速建站打包 ZIP 内嵌使用）。
+
+负责生成零第三方依赖即可运行的独立站点后端服务 `start_site.py` 及 `start_site.sh`：
+- 原生支持读取 `config/datasources.json`、`config/datasets.json`、`config/api_config.json`
+- 内置实时数据库与 REST API 查询接口：
+  - `GET  /api/health`                   健康检查（返回已加载数据源与数据集统计）
+  - `GET  /api/datasources`              查看已加载数据源清单（密码自动脱敏）
+  - `GET  /api/datasets`                 查看全部数据集定义与字段列表
+  - `GET/POST /api/datasets/{code}/query` 实时执行 SQLite / MySQL / PG / REST API / JSON 查询（支持 `:param` 参数与防注入校验）
+  - `GET  /api/dashboards/{id}`          获取大屏配置
+  - `POST /api/dashboards/{id}/data`     实时并发查询大屏全部绑定数据集（若外部库暂不可达则无缝降级快照）
+  - `POST /api/reports/{id}/export`      返回表单 HTML（支持 `--api-proxy` 透传）
+  - `POST /api/documents/{id}/export`    返回文档 HTML（支持 `--api-proxy` 透传）
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+
+def extract_dataset_codes_recursive(obj: Any) -> set[str]:
+    """递归提取大屏/表单/文档配置 JSON 中引用的全部 datasetCode 编码。"""
+    codes: set[str] = set()
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("datasetCode", "dataset_code", "dsCode") and isinstance(v, str) and v.strip():
+                codes.add(v.strip())
+            elif k == "expr" and isinstance(v, str):
+                for m in re.finditer(r"#\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\.", v):
+                    codes.add(m.group(1))
+            else:
+                codes |= extract_dataset_codes_recursive(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            codes |= extract_dataset_codes_recursive(item)
+    elif isinstance(obj, str):
+        for m in re.finditer(r"(?:\$\{|#\{)\s*([a-zA-Z_][a-zA-Z0-9_]*)\.", obj):
+            codes.add(m.group(1))
+    return codes
+
+
+def render_standalone_start_py(site_code: str, site_name: str) -> str:
+    """生成完整独立运行的 Python 全栈 Web + 数据库/API 查询服务器源码（零第三方依赖标准库可跑）。"""
+    safe_code = site_code.replace('"', '\\"')
+    safe_name = site_name.replace('"', '\\"')
+    return f'''#!/usr/bin/env python3
+"""{safe_name} ({safe_code}) — 独立全栈运行服务（静态前端 + 数据源配置 + 实时数据库/REST API 接口）。
+
+特性：
+1. 零第三方依赖开箱即跑（标准库支持 SQLite 实时 SQL 查询、REST HTTP API 取数、JSON 数据源与静态快照兜底）；
+2. 若目标服务器已安装 pymysql / psycopg2 / sqlalchemy，自动原生直连 MySQL / PostgreSQL / Oracle / MSSQL；
+3. 支持 `--api-proxy http://主平台:18085` 将未命中本地的接口透传至主平台。
+"""
+from __future__ import annotations
+
+import argparse
+import http.server
+import json
+import mimetypes
+import os
+import re
+import socketserver
+import sqlite3
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/json", ".json")
+mimetypes.add_type("application/geo+json", ".geojson")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+BASE_DIR = Path(__file__).resolve().parent
+SITE_CODE = "{safe_code}"
+SITE_NAME = "{safe_name}"
+
+_DANGEROUS_SQL_RE = re.compile(
+    r"\\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|GRANT|REVOKE)\\b",
+    re.IGNORECASE,
+)
+
+
+def _load_json(rel_path: str, default: Any) -> Any:
+    fp = BASE_DIR / rel_path
+    if not fp.is_file():
+        return default
+    try:
+        return json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _mask_cfg(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        out = {{}}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if any(w in kl for w in ("password", "passwd", "secret", "token", "api_key", "apikey")) and isinstance(v, str) and v:
+                out[k] = "******"
+            else:
+                out[k] = _mask_cfg(v)
+        return out
+    if isinstance(obj, list):
+        return [_mask_cfg(x) for x in obj]
+    return obj
+
+
+class StandaloneDataEngine:
+    """独立站内置实时数据库 & REST API 查询引擎（带快照兜底）。"""
+
+    def __init__(self) -> None:
+        self.datasources: list[dict[str, Any]] = _load_json("config/datasources.json", [])
+        self.datasets: list[dict[str, Any]] = _load_json("config/datasets.json", [])
+        self.api_config: dict[str, Any] = _load_json("config/api_config.json", {{}})
+        self.bundle: dict[str, Any] = _load_json("data/site_bundle.json", {{}})
+        self.ds_by_id: dict[int, dict[str, Any]] = {{int(s["id"]): s for s in self.datasources if s.get("id") is not None}}
+        self.dset_by_code: dict[str, dict[str, Any]] = {{str(d["code"]): d for d in self.datasets if d.get("code")}}
+        self.dash_by_id: dict[str, dict[str, Any]] = {{}}
+        self.snapshot_ds_by_code: dict[str, dict[str, Any]] = {{}}
+        for _, pg in (self.bundle.get("pages") or {{}}).items():
+            if not isinstance(pg, dict):
+                continue
+            if pg.get("type") == "dashboard" and pg.get("id") is not None:
+                self.dash_by_id[str(pg["id"])] = pg
+                for code, ds_obj in (pg.get("datasets") or {{}}).items():
+                    if isinstance(ds_obj, dict):
+                        self.snapshot_ds_by_code[str(code)] = ds_obj
+
+    def _resolve_params(self, dset: dict[str, Any], runtime_params: dict[str, Any]) -> dict[str, Any]:
+        params: dict[str, Any] = {{}}
+        for pdef in (dset.get("params") or []):
+            if isinstance(pdef, dict) and pdef.get("name"):
+                params[str(pdef["name"])] = pdef.get("default", "")
+        for k, v in (runtime_params or {{}}).items():
+            params[str(k)] = "" if v is None else v
+        return params
+
+    def _check_readonly_sql(self, sql: str) -> str:
+        clean = (sql or "").strip().rstrip(";")
+        if not clean:
+            raise ValueError("SQL 语句为空")
+        if _DANGEROUS_SQL_RE.search(clean):
+            raise ValueError("独立站点仅允许只读 SELECT / WITH 查询")
+        return clean
+
+    def _query_sqlite(self, src_cfg: dict[str, Any], sql: str, params: dict[str, Any], limit: int) -> tuple[list[str], list[dict[str, Any]]]:
+        raw_p = str(src_cfg.get("path") or "").strip()
+        db_path = (BASE_DIR / raw_p).resolve() if not Path(raw_p).is_absolute() else Path(raw_p)
+        if not db_path.is_file():
+            # 兜底尝试 db/<basename>
+            cand = BASE_DIR / "db" / Path(raw_p).name
+            if cand.is_file():
+                db_path = cand
+            else:
+                raise FileNotFoundError(f"SQLite 数据库文件不存在: {{raw_p}}")
+        safe_sql = self._check_readonly_sql(sql)
+        # 补齐 SQL 中所有 :param 占位符默认空串，防止绑定缺参报错
+        bind = dict(params)
+        for pname in set(re.findall(r":([a-zA-Z_][a-zA-Z0-9_]*)", safe_sql)):
+            bind.setdefault(pname, "")
+        conn = sqlite3.connect(f"file:{{db_path}}?mode=ro", uri=True, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            cur = conn.execute(safe_sql, bind)
+            raw_rows = cur.fetchmany(max(1, min(limit, 5000)))
+            fields = [d[0] for d in (cur.description or [])]
+            rows = [{{k: r[k] for k in fields}} for r in raw_rows]
+            return fields, rows
+        finally:
+            conn.close()
+
+    def _query_sqlalchemy(self, s_type: str, src_cfg: dict[str, Any], sql: str, params: dict[str, Any], limit: int) -> tuple[list[str], list[dict[str, Any]]]:
+        import sqlalchemy as sa
+
+        url = str(src_cfg.get("url") or "").strip()
+        if not url:
+            host = src_cfg.get("host", "127.0.0.1")
+            port = src_cfg.get("port")
+            user = urllib.parse.quote_plus(str(src_cfg.get("user") or src_cfg.get("username") or ""))
+            pwd = urllib.parse.quote_plus(str(src_cfg.get("password") or ""))
+            dbn = src_cfg.get("database") or src_cfg.get("dbname") or ""
+            driver = {{"mysql": "mysql+pymysql", "postgresql": "postgresql+psycopg2", "postgres": "postgresql+psycopg2"}}.get(s_type, s_type)
+            auth = f"{{user}}:{{pwd}}@" if user else ""
+            p_part = f":{{port}}" if port else ""
+            url = f"{{driver}}://{{auth}}{{host}}{{p_part}}/{{dbn}}"
+        safe_sql = self._check_readonly_sql(sql)
+        bind = dict(params)
+        for pname in set(re.findall(r":([a-zA-Z_][a-zA-Z0-9_]*)", safe_sql)):
+            bind.setdefault(pname, "")
+        eng = sa.create_engine(url, pool_pre_ping=True)
+        try:
+            with eng.connect() as conn:
+                res = conn.execute(sa.text(safe_sql), bind)
+                fields = list(res.keys())
+                rows = [dict(zip(fields, r)) for r in res.fetchmany(max(1, min(limit, 5000)))]
+                return fields, rows
+        finally:
+            eng.dispose()
+
+    def _query_rest_api(self, src_cfg: dict[str, Any], dset: dict[str, Any], params: dict[str, Any], limit: int) -> tuple[list[str], list[dict[str, Any]]]:
+        base_url = str(src_cfg.get("base_url") or src_cfg.get("url") or "").rstrip("/")
+        path = str(dset.get("query_text") or "").strip()
+        full_url = path if path.startswith(("http://", "https://")) else (f"{{base_url}}/{{path.lstrip('/')}}" if path else base_url)
+        for k, v in params.items():
+            full_url = full_url.replace(f"{{{{{{k}}}}}}", urllib.parse.quote(str(v))).replace(f":{{k}}", urllib.parse.quote(str(v)))
+        headers = dict(src_cfg.get("headers") or {{}}) if isinstance(src_cfg.get("headers"), dict) else {{}}
+        token = str(src_cfg.get("token") or src_cfg.get("api_key") or "").strip()
+        if token and "Authorization" not in headers:
+            headers["Authorization"] = f"Bearer {{token}}"
+        req = urllib.request.Request(full_url, headers=headers, method=str(src_cfg.get("method") or "GET").upper())
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        data_path = str((dset.get("config") or {{}}).get("dataPath") or src_cfg.get("dataPath") or "").strip()
+        cur = payload
+        if data_path:
+            for seg in data_path.split("."):
+                cur = cur.get(seg, []) if isinstance(cur, dict) else []
+        elif isinstance(cur, dict):
+            cur = cur.get("rows") or cur.get("data") or cur.get("items") or [cur]
+        rows = [r for r in (cur if isinstance(cur, list) else []) if isinstance(r, dict)][:limit]
+        fields = list(rows[0].keys()) if rows else list(dset.get("fields") or [])
+        return fields, rows
+
+    def execute_dataset(self, code: str, runtime_params: dict[str, Any] | None = None, limit: int = 1000) -> dict[str, Any]:
+        dset = self.dset_by_code.get(code)
+        if not dset:
+            snap = self.snapshot_ds_by_code.get(code)
+            if snap:
+                return {{**snap, "source": "snapshot_only"}}
+            raise KeyError(f"数据集不存在: {{code}}")
+        params = self._resolve_params(dset, runtime_params or {{}})
+        src = self.ds_by_id.get(int(dset["datasource_id"])) if dset.get("datasource_id") is not None else None
+        s_type = str((src or {{}}).get("type") or dset.get("type") or "sqlite").lower()
+        src_cfg = (src or {{}}).get("config") or {{}}
+        try:
+            if s_type == "json":
+                raw_data = src_cfg.get("data") or []
+                rows = [r for r in raw_data if isinstance(r, dict)][:limit]
+                fields = list(rows[0].keys()) if rows else list(dset.get("fields") or [])
+            elif s_type == "sqlite":
+                fields, rows = self._query_sqlite(src_cfg, str(dset.get("query_text") or ""), params, limit)
+            elif s_type in ("rest", "http", "api"):
+                fields, rows = self._query_rest_api(src_cfg, dset, params, limit)
+            elif s_type in ("mysql", "postgresql", "postgres", "oracle", "mssql", "clickhouse"):
+                fields, rows = self._query_sqlalchemy(s_type, src_cfg, str(dset.get("query_text") or ""), params, limit)
+            else:
+                raise RuntimeError(f"暂不支持直连的数据源类型: {{s_type}}")
+            return {{
+                "code": code,
+                "name": dset.get("name", code),
+                "fields": fields,
+                "field_meta": dset.get("field_meta") or {{}},
+                "rows": rows,
+                "row_count": len(rows),
+                "source": f"live:{{s_type}}",
+            }}
+        except Exception as exc:
+            snap = self.snapshot_ds_by_code.get(code)
+            if snap:
+                return {{**snap, "source": "snapshot_fallback", "fallback_reason": str(exc)}}
+            raise
+
+    def query_dashboard_data(self, dash_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        dash = self.dash_by_id.get(str(dash_id))
+        if not dash:
+            raise KeyError(f"大屏不存在: {{dash_id}}")
+        ds_codes = set((dash.get("datasets") or {{}}).keys())
+        cfg = dash.get("config") or {{}}
+        for w in list(cfg.get("widgets") or []) + [ww for pg in (cfg.get("pages") or []) for ww in (pg.get("widgets") or [])]:
+            dc = (w or {{}}).get("dataConfig") or {{}}
+            if dc.get("datasetCode"):
+                ds_codes.add(str(dc["datasetCode"]))
+        result: dict[str, Any] = {{}}
+        for code in sorted(ds_codes):
+            try:
+                result[code] = self.execute_dataset(code, runtime_params=params or {{}})
+            except Exception as exc:
+                result[code] = {{"fields": [], "rows": [], "error": str(exc)}}
+        return {{"dashboard_id": dash.get("id"), "datasets": result}}
+
+
+def make_handler(engine: StandaloneDataEngine, api_proxy: str):
+    class SiteHandler(http.server.SimpleHTTPRequestHandler):
+        extensions_map = {{
+            **http.server.SimpleHTTPRequestHandler.extensions_map,
+            ".js": "application/javascript; charset=utf-8",
+            ".mjs": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".geojson": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml",
+        }}
+
+        def _send_json(self, obj: Any, status: int = 200) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0:
+                return {{}}
+            try:
+                return json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                return {{}}
+
+        def _proxy_api(self, body: bytes | None = None) -> None:
+            target = api_proxy.rstrip("/") + self.path
+            req = urllib.request.Request(target, data=body, method=self.command)
+            if self.headers.get("Content-Type"):
+                req.add_header("Content-Type", self.headers["Content-Type"])
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    raw = resp.read()
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+            except Exception as exc:
+                self._send_json({{"detail": str(exc)}}, status=502)
+
+        def _handle_local_api(self, method: str) -> bool:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = {{k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items() if v}}
+
+            if path == "/api/health":
+                self._send_json({{
+                    "status": "ok",
+                    "mode": "standalone_live_api",
+                    "site_code": SITE_CODE,
+                    "site_name": SITE_NAME,
+                    "datasources": len(engine.datasources),
+                    "datasets": len(engine.datasets),
+                    "dashboards": len(engine.dash_by_id),
+                }})
+                return True
+
+            if path == "/api/datasources" and method == "GET":
+                self._send_json([
+                    {{"id": s.get("id"), "name": s.get("name"), "type": s.get("type"), "description": s.get("description", ""), "config": _mask_cfg(s.get("config") or {{}})}}
+                    for s in engine.datasources
+                ])
+                return True
+
+            if path == "/api/datasets" and method == "GET":
+                self._send_json([
+                    {{"code": d.get("code"), "name": d.get("name"), "type": d.get("type"), "datasource_id": d.get("datasource_id"), "fields": d.get("fields") or []}}
+                    for d in engine.datasets
+                ])
+                return True
+
+            m_ds = re.match(r"^/api/datasets/([^/]+)/query$", path)
+            if m_ds:
+                code = urllib.parse.unquote(m_ds.group(1))
+                body = self._read_json_body() if method == "POST" else {{}}
+                params = {{**qs, **(body.get("params") if isinstance(body.get("params"), dict) else body)}}
+                limit = int(body.get("limit") or qs.get("limit") or 1000)
+                try:
+                    self._send_json(engine.execute_dataset(code, runtime_params=params, limit=limit))
+                except KeyError as exc:
+                    self._send_json({{"detail": str(exc)}}, status=404)
+                except Exception as exc:
+                    self._send_json({{"detail": str(exc)}}, status=400)
+                return True
+
+            m_dash = re.match(r"^/api/dashboards/([^/]+)$", path)
+            if m_dash and method == "GET":
+                dash = engine.dash_by_id.get(m_dash.group(1))
+                if not dash:
+                    self._send_json({{"detail": "大屏不存在"}}, status=404)
+                else:
+                    self._send_json({{"id": dash["id"], "code": dash["code"], "name": dash["name"], "category": dash.get("category", ""), "config": dash["config"]}})
+                return True
+
+            m_dash_data = re.match(r"^/api/dashboards/([^/]+)/data$", path)
+            if m_dash_data and method == "POST":
+                body = self._read_json_body()
+                params = body.get("params") if isinstance(body.get("params"), dict) else {{}}
+                try:
+                    self._send_json(engine.query_dashboard_data(m_dash_data.group(1), params=params))
+                except KeyError as exc:
+                    self._send_json({{"detail": str(exc)}}, status=404)
+                except Exception as exc:
+                    self._send_json({{"detail": str(exc)}}, status=500)
+                return True
+
+            m_exp = re.match(r"^/api/(reports|documents)/([^/]+)/export$", path)
+            if m_exp and method == "POST":
+                kind = "report" if m_exp.group(1) == "reports" else "document"
+                tid = m_exp.group(2)
+                pg = (engine.bundle.get("pages") or {{}}).get(f"{{kind}}:{{tid}}")
+                if pg and pg.get("htmlPath"):
+                    fp = BASE_DIR / str(pg["htmlPath"]).lstrip("./")
+                    if fp.is_file():
+                        raw_h = fp.read_bytes()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(raw_h)))
+                        self.end_headers()
+                        self.wfile.write(raw_h)
+                        return True
+                return False
+
+            return False
+
+        def do_GET(self):
+            if self.path.startswith("/api/"):
+                if self._handle_local_api("GET"):
+                    return
+                if api_proxy:
+                    return self._proxy_api()
+                return self._send_json({{"detail": "API Endpoint Not Found"}}, status=404)
+            return super().do_GET()
+
+        def do_POST(self):
+            if self.path.startswith("/api/"):
+                if self._handle_local_api("POST"):
+                    return
+                if api_proxy:
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                    return self._proxy_api(self.rfile.read(length) if length > 0 else None)
+                return self._send_json({{"detail": "API Endpoint Not Found"}}, status=404)
+            self.send_error(405, "Method Not Allowed")
+
+    return SiteHandler
+
+
+def main():
+    os.chdir(str(BASE_DIR))
+    ap = argparse.ArgumentParser(description="Report 独立全栈网站启动器（内置数据库与 API 实时查询引擎）")
+    ap.add_argument("--port", type=int, default=8088, help="监听端口（默认 8088）")
+    ap.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    ap.add_argument("--api-proxy", default="", help="可选：未命中本地接口时代理至主平台，如 http://127.0.0.1:18085")
+    ap.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
+    args = ap.parse_args()
+    engine = StandaloneDataEngine()
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    with socketserver.ThreadingTCPServer((args.host, args.port), make_handler(engine, args.api_proxy)) as httpd:
+        url = f"http://{{args.host}}:{{args.port}}/"
+        print(f"[Report Standalone Fullstack] {{SITE_NAME}} ({{SITE_CODE}}) running at {{url}}")
+        print(f"  - Datasources: {{len(engine.datasources)}} | Datasets: {{len(engine.datasets)}} | Live API: {{url}}api/health")
+        if not args.no_browser:
+            webbrowser.open(url)
+        httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def render_standalone_start_sh(site_code: str) -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -e\n"
+        'cd "$(dirname "$0")"\n'
+        f'echo "Starting Report Standalone Fullstack Site ({site_code}) on http://0.0.0.0:8088 ..."\n'
+        "python3 start_site.py --host 0.0.0.0 --port 8088 --no-browser\n"
+    )

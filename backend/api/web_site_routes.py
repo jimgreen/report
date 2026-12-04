@@ -129,9 +129,23 @@ def api_publish_web_site(site_id: int, body: WebSitePublishBody = WebSitePublish
 
 
 @web_site_router.post("/{site_id}/package")
-def api_package_web_site(site_id: int, include_runtime: int = Query(default=1)) -> Response:
+def api_package_web_site(
+    site_id: int,
+    include_runtime: int = Query(default=1),
+    include_datasources: int = Query(default=1),
+    include_sqlite_db: int = Query(default=1),
+    include_api_configs: int = Query(default=1),
+    include_secrets: int = Query(default=1),
+) -> Response:
     try:
-        filename, data = build_web_site_package_zip(site_id, include_runtime=bool(include_runtime))
+        filename, data = build_web_site_package_zip(
+            site_id,
+            include_runtime=bool(include_runtime),
+            include_datasources=bool(include_datasources),
+            include_sqlite_db=bool(include_sqlite_db),
+            include_api_configs=bool(include_api_configs),
+            include_secrets=bool(include_secrets),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return Response(
