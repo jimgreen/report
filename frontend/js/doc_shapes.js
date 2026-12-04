@@ -24,8 +24,9 @@ function escSvgText(s) {
 export function renderDocShapeSvg(opts = {}) {
   const meta = getShapeMeta(opts.shapeType || "rect");
   const stp = meta.id;
-  const w = Math.max(20, Number(opts.w || meta.defW || 180));
-  const h = Math.max(16, Number(opts.h || opts.height || meta.defH || 76));
+  const isThumb = Boolean(opts.thumb);
+  const w = Math.max(isThumb ? 12 : 20, Number(opts.w || meta.defW || 180));
+  const h = Math.max(isThumb ? 12 : 16, Number(opts.h || opts.height || meta.defH || 76));
   const rawBg = opts.bg === undefined ? "#EFF6FF" : String(opts.bg || "");
   const fill = !rawBg || rawBg === "none" || rawBg === "transparent" ? "none" : rawBg;
   const bStyle = String(opts.borderStyle || "solid");
@@ -37,14 +38,13 @@ export function renderDocShapeSvg(opts = {}) {
   const fsz = Number(opts.fontSize || 13);
   const rot = ((Number(opts.rotate || 0) % 360) + 360) % 360;
   const opacity = opts.opacity != null ? Math.max(0.08, Math.min(1, Number(opts.opacity))) : 1;
-  const isThumb = Boolean(opts.thumb);
   const showText = !isThumb && opts.showText !== false;
   const lineOnly = Boolean(meta.lineOnly);
 
   const mid = `m_${stp}_${Math.round(w)}_${Math.round(h)}_${rot}_${String(stroke).replace(/[^a-zA-Z0-9]/g, "")}`;
   let defs = "";
   if ((meta.arrowStart || meta.arrowEnd) && !noStroke) {
-    const ms = isThumb ? 5 : 8;
+    const ms = isThumb ? 4 : 8;
     defs = `<defs>
       <marker id="${mid}_e" markerWidth="${ms}" markerHeight="${ms}" refX="${ms - 1}" refY="${ms / 2}" orient="auto" markerUnits="userSpaceOnUse">
         <path d="M0,0 L${ms},${ms / 2} L0,${ms} z" fill="${stroke}"/>
@@ -55,7 +55,7 @@ export function renderDocShapeSvg(opts = {}) {
     </defs>`;
   }
 
-  const effSw = isThumb ? 1.5 : Math.max(1.2, sw);
+  const effSw = isThumb ? 1.35 : Math.max(1.2, sw);
   const pathsHtml = (meta.paths || []).map((pth, idx) => {
     if (!pth?.d) return "";
     const pFill = pth.fill && !lineOnly ? fill : "none";
@@ -73,8 +73,9 @@ export function renderDocShapeSvg(opts = {}) {
       ? `<text x="50" y="53" text-anchor="middle" font-size="${Math.max(6, (fsz * 100) / Math.max(h, 40)).toFixed(1)}" font-weight="600" fill="${col}">${escSvgText(opts.text)}</text>`
       : "";
   const opStyle = opacity < 1 ? `opacity:${opacity};` : "";
-  const sizeAttr = isThumb ? `width="${w}" height="${h}"` : `class="doc-shape-svg" width="100%" height="100%" preserveAspectRatio="none"`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" ${sizeAttr} viewBox="0 0 100 100" style="display:block;width:100%;height:100%;${opStyle}">${defs}${shapeGroup}${textSvg}</svg>`;
+  const sizeAttr = isThumb ? `width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"` : `class="doc-shape-svg" width="100%" height="100%" preserveAspectRatio="none"`;
+  const dimStyle = isThumb ? `width:${w}px;height:${h}px;max-width:100%;max-height:100%;flex-shrink:0;` : `width:100%;height:100%;`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" ${sizeAttr} viewBox="0 0 100 100" style="display:block;${dimStyle}${opStyle}">${defs}${shapeGroup}${textSvg}</svg>`;
 }
 
 /** 生成 8 大类 151 种形状分类可视化宫格 HTML（带顶部关键字快搜，三端通用） */
@@ -97,9 +98,9 @@ export function buildShapePickerHtml(opts = {}) {
               (it) =>
                 `<button type="button" class="doc-shape-tile" ${attrName}="${prefix}${it.id}" data-shape-kw="${escSvgText((g.group + " " + it.name + " " + it.id).toLowerCase())}" title="${escSvgText(g.group + " · " + it.name)}">${renderDocShapeSvg({
                   shapeType: it.id,
-                  w: 32,
-                  h: 22,
-                  borderWidth: 1.4,
+                  w: 16,
+                  h: 14,
+                  borderWidth: 1.3,
                   bg: "#EFF6FF",
                   borderColor: "#2563EB",
                   thumb: true,

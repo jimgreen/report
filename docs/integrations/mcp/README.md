@@ -1,6 +1,6 @@
 # Report 平台标准 MCP Server 接入指南
 
-Report v20.3 内置完整的 **MCP（Model Context Protocol, JSON-RPC 2.0, `2025-03-26` / 向下兼容 `2024-11-05`）** 服务端，将平台全部核心能力按模块封装为标准 AI 工具（Tools）、资源（Resources / Resource Templates）与提示词模板（Prompts）。
+Report v22.6 内置完整的 **MCP（Model Context Protocol, JSON-RPC 2.0, `2025-03-26` / 向下兼容 `2024-11-05`）** 服务端（MCP Server **v22.3.0**），将平台全部核心能力按 **16 个模块**封装为 **61 项标准 AI 工具（Tools）**、**11 项静态资源（Resources）**、**6 项资源模板（Resource Templates）** 与 **6 项提示词模板（Prompts）**。
 
 ---
 
@@ -56,7 +56,9 @@ Report 服务启动后（默认 `http://127.0.0.1:18085`），自动暴露两个
 | `scene` | `scene_list`, `scene_create` | 业务场景列表与新建 |
 | `datasource` | `datasource_list`, `datasource_test`, `datasource_schema` | 脱敏数据源清单、连通性测试、库表 Schema 探查 |
 | `dataset` | `dataset_list`, `dataset_get`, `dataset_query`, `dataset_create`, `dataset_schema_drift` | 数据集定义、参数化只读查询、建集、字段漂移检测 |
-| `template` | `template_list`, `template_gallery_list`, `template_gallery_install`, `template_delete` | 三端/门户资产检索、模板中心安装、软删除 |
+| `template` | `template_list`, `template_gallery_list`, `template_gallery_install`, `template_delete` | 表单/大屏/文档/网站（`web_site`）与门户资产检索、模板中心安装、软删除 |
+| `website` | `website_presets`, `website_list`, `website_get`, `website_generate_from_scene`, `website_save`, `website_clone`, `website_publish`, `website_package`, `website_delete` | 网站预设查询、按场景一键建站、目录树保存、克隆、发布上线、导出 100% 离线 ZIP 包与删站 |
+| `widget` | `widget_catalog`, `widget_shapes_catalog` | 全平台可视化组件/9 款 Office 图表目录检索与 151 种标准矢量形状编码查询 |
 | `report` | `report_get`, `report_save`, `report_render`, `report_export`, `report_smart_generate`, `report_eval_python` | 报表读写、渲染、多格式导出（返回可下载 URL）、智能生成、`=PY(...)` 试算 |
 | `dashboard` | `dashboard_get`, `dashboard_save`, `dashboard_data`, `dashboard_smart_generate` | 大屏读写、全组件并发取数、智能生成 |
 | `document` | `document_get`, `document_save`, `document_render`, `document_export`, `document_smart_generate` | 类 Word 文档读写、渲染、DOCX/WPS/DOC/PDF/OFD/HTML 导出、智能生成 |
@@ -68,6 +70,8 @@ Report 服务启动后（默认 `http://127.0.0.1:18085`），自动暴露两个
 | `action` | `action_list_commands`, `action_exec_command`, `action_dataset_writeback`, `action_db_mutate`, `action_writeback_rollback` | 受控命令白名单、控机执行、在线数据写回、业务表变更、批次回滚 |
 
 > 向后兼容：`tools/call` 自动兼容 v16.0 历史无前缀工具名（`list_datasets`、`query_dataset`、`list_templates`、`smart_generate_*`、`eval_python_formula`、`export_document_artifact`）。
+>
+> **内置 6 个 Prompts**：`build_report_from_requirement`、`build_dashboard_from_requirement`、`build_document_from_requirement`、`build_website_from_scene`、`analyze_business_data`、`safe_writeback_and_control`。
 
 ---
 
@@ -76,9 +80,9 @@ Report 服务启动后（默认 `http://127.0.0.1:18085`），自动暴露两个
 1. **显式风险标注**：
    - 只读工具：`x-risk-level: "safe"`、`annotations.readOnlyHint: true`，描述前缀 `[只读]`；
    - 普通写工具：`x-risk-level: "write"`、`annotations.readOnlyHint: false`，描述前缀 `[写操作]`；
-   - 高危写库/控机/删除/回滚工具：`x-risk-level: "high_risk"`、`annotations.destructiveHint: true`、`x-confirm-required: true`，描述前缀 `[高危·控机命令]` / `[高危·写库]` / `[高危·变更]`。
+   - 高危写库/控机/删除/回滚工具：`x-risk-level: "high_risk"`、`annotations.destructiveHint: true`、`x-confirm-required: true`，描述前缀 `[高危·控机命令]` / `[高危·写库]` / `[高危·变更]` / `[高危·删站]`。
 2. **强制二次确认（`confirm: true`）**：
-   - 以下 8 个高危工具未显式传 `confirm: true` 时一律拦截并返回风险确认提示：`template_delete`、`tsdb_job_control`、`edge_sync_control`、`version_restore`、`action_exec_command`、`action_dataset_writeback`、`action_db_mutate`、`action_writeback_rollback`。
+   - 以下 9 个高危工具未显式传 `confirm: true` 时一律拦截并返回风险确认提示：`template_delete`、`tsdb_job_control`、`edge_sync_control`、`version_restore`、`action_exec_command`、`action_dataset_writeback`、`action_db_mutate`、`action_writeback_rollback`、`website_delete`。
 3. **全局只读开关与生产 RBAC**：
    - 启动服务前设置 `REPORT_MCP_READONLY=1` 可一键禁用所有非只读工具，适合生产巡检 AI 接入；
    - 生产模式（`REPORT_MODE=prod`）需在 HTTP 请求头传递 `Authorization: Bearer <token>`，未登录或 `viewer` 角色仅允许只读工具；

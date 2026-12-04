@@ -523,8 +523,12 @@ export class WebSiteDesigner {
       const isGrp = n.nodeType === "group" || Array.isArray(n.children);
       const ico = isGrp ? "▾" : (n.nodeType === "report" ? "▦" : n.nodeType === "document" ? "▤" : n.nodeType === "iframe" ? "↗" : "▣");
       const homeMark = !isGrp && n.id === defId ? `<span class="badge" style="font-size:9.5px;padding:0 4px;">首</span>` : "";
+      const fz = isGrp ? (depth === 0 ? 14 : depth === 1 ? 13 : 12) : (depth === 0 ? 13 : depth === 1 ? 12 : depth === 2 ? 11.5 : 11);
+      const fw = isGrp ? (depth === 0 ? 700 : 600) : (active ? 600 : depth === 0 ? 500 : 400);
+      const col = active ? "var(--accent)" : (isGrp || depth === 0 ? "var(--text-primary)" : "var(--text-secondary)");
+      const indentBorder = depth > 0 ? "border-left:1px solid rgba(148,163,184,0.25);" : "";
       return `
-        <div data-wnode="${esc(n.id)}" draggable="true" style="position:relative;display:flex;align-items:center;gap:5px;padding:5px 7px;padding-left:${7 + depth * 14}px;border-radius:7px;cursor:pointer;font-size:12px;background:${active ? "rgba(56,189,248,0.14)" : "transparent"};box-shadow:${active ? "inset 3px 0 0 var(--accent)" : "none"};margin-bottom:2px;transition:background .15s ease;">
+        <div data-wnode="${esc(n.id)}" data-depth="${Math.min(3, depth)}" draggable="true" style="position:relative;display:flex;align-items:center;gap:5px;padding:5px 7px;padding-left:${7 + depth * 14}px;border-radius:7px;cursor:pointer;font-size:${fz}px;font-weight:${fw};color:${col};${indentBorder}background:${active ? "rgba(56,189,248,0.14)" : "transparent"};box-shadow:${active ? "inset 3px 0 0 var(--accent)" : "none"};margin-bottom:2px;transition:background .15s ease;">
           <span style="color:var(--text-tertiary);cursor:grab;font-size:10px;opacity:0.65;" title="拖拽排序">⋮⋮</span>
           <span style="color:var(--text-tertiary);">${ico}</span>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(n.title)}</span>

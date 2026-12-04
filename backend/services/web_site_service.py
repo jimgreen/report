@@ -673,17 +673,20 @@ def render_published_site_html(
     .ws-actions {{ display: flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; }}
     .ws-badge {{ padding: 2px 8px; border-radius: 999px; font-size: 11px; background: rgba(16,185,129,0.14); color: #34D399; border: 1px solid rgba(16,185,129,0.28); }}
     .ws-clock {{ font-family: "JetBrains Mono", Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--ws-muted); padding: 0 4px; }}
-    .ws-btn, .ws-sel {{ height: 26px; padding: 0 8px; border-radius: var(--ws-radius, 6px); border: 1px solid var(--ws-border); background: var(--ws-surface); color: var(--ws-text); font-size: 11.5px; cursor: pointer; transition: border-color .16s ease, color .16s ease, background .16s ease; }}
+    .ws-btn, .ws-sel {{ height: 26px; padding: 0 8px; border-radius: var(--ws-radius, 6px); border: 1px solid var(--ws-border); background: var(--ws-surface); color: var(--ws-text); font-size: 11.5px; cursor: pointer; transition: border-color .16s ease, color .16s ease, background .16s ease, box-shadow .16s ease; }}
     .ws-btn:hover {{ border-color: var(--ws-accent); color: var(--ws-accent); }}
+    .ws-menu-btn {{ display: inline-flex; align-items: center; gap: 5px; font-weight: 600; flex-shrink: 0; }}
+    .ws-menu-btn.is-collapsed {{ border-color: var(--ws-accent); color: var(--ws-accent); background: rgba(56,189,248,0.16); box-shadow: 0 0 0 1px rgba(56,189,248,0.24); }}
+    .ws-menu-btn.is-open {{ border-color: rgba(56,189,248,0.38); color: var(--ws-accent); }}
     .ws-body {{ flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }}
     .ws-body.side-right {{ flex-direction: row-reverse; }}
     .ws-rail {{ width: 54px; background: var(--ws-header); border-right: 1px solid var(--ws-border); display: none; flex-direction: column; align-items: center; padding: 8px 4px; gap: 6px; flex-shrink: 0; }}
     .ws-rail-btn {{ width: 42px; height: 38px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--ws-muted); font-size: 10.5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; transition: background .16s ease, color .16s ease; }}
     .ws-rail-btn.active, .ws-rail-btn:hover {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); }}
     /* 高质感柔和多态侧边栏（嵌入 / 悬浮 / 图标轨 / 隐藏 + 滑动指示器 + 手风琴 + 拖拽调宽） */
-    .ws-sidebar-backdrop {{ position: absolute; inset: 0; z-index: 9; background: rgba(2,6,23,0.10); opacity: 0; pointer-events: none; transition: opacity 180ms ease; }}
+    .ws-sidebar-backdrop {{ position: absolute; inset: 0; z-index: 28; background: rgba(2,6,23,0.16); opacity: 0; pointer-events: none; transition: opacity 180ms ease; }}
     .ws-sidebar-backdrop.show {{ opacity: 1; pointer-events: auto; }}
-    .ws-sidebar {{ position: relative; display: flex; flex-direction: column; background: var(--ws-surface); border-right: 1px solid var(--ws-border); flex-shrink: 0; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 2px 0 18px rgba(0,0,0,0.08); transition: width 210ms cubic-bezier(0.2,0,0,1), transform 220ms cubic-bezier(0.2,0,0,1), opacity 180ms ease; overflow: visible; z-index: 10; }}
+    .ws-sidebar {{ position: relative; display: flex; flex-direction: column; background: var(--ws-surface); border-right: 1px solid var(--ws-border); flex-shrink: 0; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 2px 0 18px rgba(0,0,0,0.08); transition: width 210ms cubic-bezier(0.2,0,0,1), transform 220ms cubic-bezier(0.2,0,0,1), opacity 180ms ease; overflow: visible; z-index: 30; }}
     .ws-body.side-right .ws-sidebar {{ border-right: 0; border-left: 1px solid var(--ws-border); box-shadow: -2px 0 18px rgba(0,0,0,0.08); }}
     .ws-sidebar.is-hidden {{ width: 0 !important; border: 0 !important; opacity: 0; pointer-events: none; overflow: hidden; }}
     .ws-sidebar.is-floating {{ position: absolute; left: 10px; top: 10px; bottom: 10px; border-radius: 12px; border: 1px solid var(--ws-border); box-shadow: 0 14px 40px rgba(0,0,0,0.34), 0 2px 8px rgba(0,0,0,0.18); }}
@@ -696,8 +699,9 @@ def render_published_site_html(
     .ws-sidebar.is-rail .ws-side-head .ws-side-act-pin, .ws-sidebar.is-rail .ws-side-head .ws-side-act-hide {{ display: none; }}
     .ws-sidebar.is-rail .ws-nav-item {{ justify-content: center; padding: 8px 0; }}
     .ws-sidebar.is-rail .ws-grp-hd {{ justify-content: center; padding: 6px 0; }}
+    .ws-sidebar.is-rail .ws-grp-inner {{ margin-left: 0; padding-left: 0; border-left: 0; }}
     .ws-side-head {{ display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 8px 10px 6px; flex-shrink: 0; }}
-    .ws-side-title {{ font-size: 14px; font-weight: 600; color: var(--ws-text); letter-spacing: 0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .ws-side-title {{ font-size: 15.5px; font-weight: 700; color: var(--ws-text); letter-spacing: 0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .ws-side-acts {{ display: flex; align-items: center; gap: 2px; flex-shrink: 0; }}
     .ws-side-ico-btn {{ width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: var(--ws-muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background .15s ease, color .15s ease; }}
     .ws-side-ico-btn:hover, .ws-side-ico-btn.active {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); }}
@@ -708,7 +712,10 @@ def render_published_site_html(
     .ws-nav-indicator {{ position: absolute; left: 8px; top: 0; width: 3px; border-radius: 999px; background: var(--ws-accent); box-shadow: 0 0 8px rgba(56,189,248,0.45); pointer-events: none; opacity: 0; transform: translate3d(0,0,0); transition: transform 200ms cubic-bezier(0.2,0,0,1), height 200ms cubic-bezier(0.2,0,0,1), opacity 150ms ease; z-index: 2; }}
     .ws-nav-indicator.is-ready {{ opacity: 1; }}
     .ws-grp {{ margin-bottom: 4px; }}
-    .ws-grp-hd {{ display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; font-size: 13px; font-weight: 600; color: var(--ws-text); padding: 7px 8px; border-radius: 7px; cursor: pointer; text-align: left; letter-spacing: 0.2px; transition: background .15s ease, color .15s ease; }}
+    .ws-grp-hd {{ display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; font-size: 14.5px; font-weight: 700; color: var(--ws-text); padding: 7px 8px; border-radius: 7px; cursor: pointer; text-align: left; letter-spacing: 0.2px; transition: background .15s ease, color .15s ease; }}
+    .ws-grp[data-depth="0"] > .ws-grp-hd {{ font-size: 14.5px; font-weight: 700; color: var(--ws-text); padding: 8px 8px; }}
+    .ws-grp[data-depth="1"] > .ws-grp-hd {{ font-size: 13px; font-weight: 600; color: var(--ws-text); opacity: 0.92; padding: 6px 8px; }}
+    .ws-grp[data-depth="2"] > .ws-grp-hd, .ws-grp[data-depth="3"] > .ws-grp-hd {{ font-size: 12px; font-weight: 600; color: var(--ws-muted); padding: 5px 8px; }}
     .ws-grp-hd:hover {{ background: rgba(148,163,184,0.12); color: var(--ws-accent); }}
     .ws-grp-hd-lbl {{ flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
     .ws-grp-cnt {{ font-size: 11px; font-weight: 400; color: var(--ws-muted); opacity: 0.72; font-variant-numeric: tabular-nums; flex-shrink: 0; }}
@@ -716,10 +723,14 @@ def render_published_site_html(
     .ws-grp.is-open > .ws-grp-hd .ws-grp-caret {{ transform: rotate(90deg); }}
     .ws-grp-children {{ display: grid; grid-template-rows: 0fr; transition: grid-template-rows 200ms cubic-bezier(0.2,0,0,1); }}
     .ws-grp.is-open > .ws-grp-children {{ grid-template-rows: 1fr; }}
-    .ws-grp-inner {{ min-height: 0; overflow: hidden; padding: 1px 0 3px 14px; }}
-    .ws-nav-item {{ position: relative; display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; padding: 6px 10px; margin-bottom: 2px; border-radius: 8px; border: 0; background: transparent; color: var(--ws-muted); font-size: 12px; font-weight: 400; line-height: 1.35; cursor: pointer; transition: background .16s ease, color .16s ease; }}
-    .ws-nav-item:hover {{ background: rgba(56,189,248,0.10); color: var(--ws-text); }}
-    .ws-nav-item.active {{ background: rgba(56,189,248,0.15); color: var(--ws-accent); font-weight: 600; }}
+    .ws-grp-inner {{ min-height: 0; overflow: hidden; margin-left: 11px; padding: 2px 0 4px 10px; border-left: 1px solid rgba(148,163,184,0.22); }}
+    .ws-nav-item {{ position: relative; display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; padding: 6px 10px; margin-bottom: 2px; border-radius: 8px; border: 0; background: transparent; color: var(--ws-muted); font-size: 12.5px; font-weight: 400; line-height: 1.35; cursor: pointer; transition: background .16s ease, color .16s ease; }}
+    .ws-nav-item[data-depth="0"] {{ font-size: 13.5px; font-weight: 500; color: var(--ws-text); }}
+    .ws-nav-item[data-depth="1"] {{ font-size: 12.5px; font-weight: 400; color: var(--ws-muted); }}
+    .ws-nav-item[data-depth="2"] {{ font-size: 11.5px; font-weight: 400; color: var(--ws-muted); opacity: 0.92; padding: 5px 9px; }}
+    .ws-nav-item[data-depth="3"] {{ font-size: 11px; font-weight: 400; color: var(--ws-muted); opacity: 0.88; padding: 4px 8px; }}
+    .ws-nav-item:hover {{ background: rgba(56,189,248,0.10); color: var(--ws-text); opacity: 1; }}
+    .ws-nav-item.active {{ background: rgba(56,189,248,0.15); color: var(--ws-accent); font-weight: 600; opacity: 1; }}
     .ws-nav-ico {{ width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; opacity: 0.8; }}
     .ws-nav-ico svg {{ width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }}
     .ws-nav-lbl {{ flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: opacity 150ms ease; }}
@@ -734,10 +745,12 @@ def render_published_site_html(
     /* 图标轨浮出子菜单 */
     .ws-flyout {{ position: fixed; z-index: 60; min-width: 196px; max-width: 260px; max-height: 70vh; overflow-y: auto; padding: 6px; border-radius: 10px; background: var(--ws-header); border: 1px solid var(--ws-border); backdrop-filter: blur(18px); box-shadow: 0 12px 32px rgba(0,0,0,0.36); }}
     .ws-flyout-hd {{ font-size: 11px; font-weight: 700; color: var(--ws-muted); padding: 4px 8px 6px; border-bottom: 1px solid var(--ws-border); margin-bottom: 4px; }}
-    /* 隐藏态左侧微呼出把手 */
-    .ws-edge-peek {{ position: absolute; left: 6px; top: 50%; transform: translateY(-50%); z-index: 12; width: 22px; height: 46px; border-radius: 999px; border: 1px solid var(--ws-border); background: var(--ws-header); color: var(--ws-muted); display: none; align-items: center; justify-content: center; cursor: pointer; backdrop-filter: blur(10px); box-shadow: 0 4px 14px rgba(0,0,0,0.25); transition: color .15s ease, border-color .15s ease; }}
-    .ws-edge-peek:hover {{ color: var(--ws-accent); border-color: var(--ws-accent); }}
-    .ws-body.side-right .ws-edge-peek {{ left: auto; right: 6px; }}
+    /* 隐藏态高辨识度贴边「目录」胶囊拉耳 */
+    .ws-edge-peek {{ position: absolute; left: 0; top: 50%; transform: translateY(-50%); z-index: 35; min-width: 28px; padding: 10px 5px; border-radius: 0 10px 10px 0; border: 1px solid var(--ws-accent); border-left: 0; background: var(--ws-header); color: var(--ws-accent); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; cursor: pointer; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 2px 4px 16px rgba(0,0,0,0.32); font-size: 11px; font-weight: 600; line-height: 1.15; transition: padding-left .15s ease, padding-right .15s ease, background .15s ease, box-shadow .15s ease; }}
+    .ws-edge-peek:hover {{ padding-left: 9px; background: rgba(56,189,248,0.18); box-shadow: 4px 6px 20px rgba(56,189,248,0.28); }}
+    .ws-edge-peek .ws-peek-txt {{ writing-mode: vertical-rl; letter-spacing: 2px; }}
+    .ws-body.side-right .ws-edge-peek {{ left: auto; right: 0; border-left: 1px solid var(--ws-accent); border-right: 0; border-radius: 10px 0 0 10px; }}
+    .ws-body.side-right .ws-edge-peek:hover {{ padding-left: 5px; padding-right: 9px; }}
     .ws-main-col {{ flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }}
     .ws-tabbar {{ display: none; align-items: center; gap: 4px; padding: 4px 8px; background: var(--ws-header); border-bottom: 1px solid var(--ws-border); overflow-x: auto; flex-shrink: 0; }}
     .ws-tab {{ display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: var(--ws-radius, 6px); border: 1px solid var(--ws-border); background: var(--ws-surface); color: var(--ws-text); font-size: 11.5px; cursor: pointer; white-space: nowrap; }}
@@ -815,10 +828,30 @@ def render_published_site_html(
     let curNodeId = cfg.site?.defaultNodeId || "";
     let activeGroupId = (cfg.navTree || [])[0]?.id || "";
     const _lsKey = (k) => `ws_${{WS_SITE.code}}_${{k}}`;
-    let sideDisplayMode = localStorage.getItem(_lsKey("side_mode")) || (cfg.layout === "floating_drawer" ? "floating" : (cfg.sidebar?.displayMode || "docked"));
-    let sideHidden = Boolean(cfg.sidebar?.defaultCollapsed || sideDisplayMode === "floating");
+    const _isDrawerOnlyLayout = (ly) => ["top_nav", "command_center", "carousel_wall", "hero_banner", "kiosk_pure", "floating_drawer"].includes(ly);
+    let sideDisplayMode = localStorage.getItem(_lsKey("side_mode")) || (_isDrawerOnlyLayout(cfg.layout || "sidebar_left") ? "floating" : (cfg.sidebar?.displayMode || "docked"));
+    let sideHidden = Boolean(cfg.sidebar?.defaultCollapsed || sideDisplayMode === "floating" || _isDrawerOnlyLayout(cfg.layout || "sidebar_left"));
     let sideRailMode = localStorage.getItem(_lsKey("side_rail")) === "1";
     let sideWidth = Number(localStorage.getItem(_lsKey("side_w")) || cfg.sidebar?.width || 236);
+    function syncMenuBtnState() {{
+      const btn = document.getElementById("wsToggleSide");
+      if (btn) {{
+        btn.classList.toggle("is-collapsed", sideHidden);
+        btn.classList.toggle("is-open", !sideHidden);
+        btn.title = sideHidden ? "展开左侧目录栏 (Ctrl+B / Alt+M)" : "收起左侧目录栏 (Ctrl+B / Alt+M)";
+      }}
+    }}
+    function toggleSidebarOpen(forceOpen = null) {{
+      if (forceOpen === true || (forceOpen === null && (sideHidden || sideRailMode))) {{
+        sideHidden = false;
+        sideRailMode = false;
+      }} else {{
+        sideHidden = true;
+      }}
+      renderSidebar();
+      syncMenuBtnState();
+      setTimeout(() => window.dispatchEvent(new Event("resize")), 230);
+    }}
     const openGroups = new Set();
     let openTabs = [];
     let carouselPlaying = true;
@@ -977,7 +1010,8 @@ def render_published_site_html(
         el.style.display = "none";
         heroEl.style.display = "none";
         kioskEl.style.display = "flex";
-        kioskEl.innerHTML = `<button type="button" class="ws-btn" id="wsKPrev">${{ui.prev}}</button><button type="button" class="ws-btn" id="wsKNext">${{ui.next}}</button><button type="button" class="ws-btn" id="wsKFull">${{ui.full}}</button>`;
+        kioskEl.innerHTML = `<button type="button" class="ws-btn ws-menu-btn" id="wsKMenu">${{ui.menu}}</button><button type="button" class="ws-btn" id="wsKPrev">${{ui.prev}}</button><button type="button" class="ws-btn" id="wsKNext">${{ui.next}}</button><button type="button" class="ws-btn" id="wsKFull">${{ui.full}}</button>`;
+        kioskEl.querySelector("#wsKMenu")?.addEventListener("click", () => toggleSidebarOpen());
         kioskEl.querySelector("#wsKPrev")?.addEventListener("click", () => stepNode(-1));
         kioskEl.querySelector("#wsKNext")?.addEventListener("click", () => stepNode(1));
         kioskEl.querySelector("#wsKFull")?.addEventListener("click", () => document.documentElement.requestFullscreen?.());
@@ -998,10 +1032,10 @@ def render_published_site_html(
         topNavHtml = `<div class="ws-top-nav">${{(cfg.navTree || []).map((g) => `<button type="button" class="ws-top-nav-btn ${{g.id === activeGroupId ? "active" : ""}}" data-grp-id="${{g.id}}">${{tNode(g)}}</button>`).join("")}}</div>`;
       }}
 
-      const needMenuBtn = !["top_nav", "command_center", "carousel_wall", "hero_banner"].includes(ly) && cfg.sidebar?.collapsible !== false;
+      const needMenuBtn = _isDrawerOnlyLayout(ly) || cfg.sidebar?.collapsible !== false;
       const langs = cfg.i18n?.enabledLangs || ["zh-CN", "en-US", "ru-RU"];
       el.innerHTML = `
-        ${{needMenuBtn ? `<button type="button" class="ws-btn" id="wsToggleSide">${{ui.menu}}</button>` : ""}}
+        ${{needMenuBtn ? `<button type="button" class="ws-btn ws-menu-btn ${{sideHidden ? "is-collapsed" : "is-open"}}" id="wsToggleSide" title="${{sideHidden ? "展开左侧目录栏 (Ctrl+B / Alt+M)" : "收起左侧目录栏 (Ctrl+B / Alt+M)"}}">${{ui.menu}}</button>` : ""}}
         <div class="ws-brand">
           <div class="ws-logo">${{logoHtml}}</div>
           <div class="ws-title-wrap">
@@ -1030,11 +1064,7 @@ def render_published_site_html(
         heroEl.style.display = "none";
       }}
 
-      el.querySelector("#wsToggleSide")?.addEventListener("click", () => {{
-        sideHidden = !sideHidden;
-        renderSidebar();
-        setTimeout(() => window.dispatchEvent(new Event("resize")), 230);
-      }});
+      el.querySelector("#wsToggleSide")?.addEventListener("click", () => toggleSidebarOpen());
       el.querySelector("#wsLangSel")?.addEventListener("change", (e) => {{ curLang = e.target.value; renderAllChrome(); }});
       el.querySelector("#wsThemeSel")?.addEventListener("change", (e) => {{
         curTheme = e.target.value;
@@ -1115,11 +1145,8 @@ def render_published_site_html(
 
       bodyEl.className = `ws-body ${{ly === "sidebar_right" ? "side-right" : ""}}`;
 
-      // 指挥舱底部浮坞 & 展厅自动轮播控制坞
+      // 指挥舱底部浮坞 & 展厅自动轮播控制坞（同时保留可随时呼出的悬浮目录抽屉）
       if (ly === "command_center" || ly === "carousel_wall") {{
-        sb.style.display = "none";
-        bd.classList.remove("show");
-        peek.style.display = "none";
         rail.style.display = "none";
         dock.style.display = "flex";
         dock.innerHTML = (ly === "carousel_wall"
@@ -1130,50 +1157,44 @@ def render_published_site_html(
         dock.querySelector("#wsCarNext")?.addEventListener("click", () => stepNode(1));
         dock.querySelector("#wsCarToggle")?.addEventListener("click", () => {{ carouselPlaying = !carouselPlaying; renderSidebar(); }});
         tabbar.style.display = "none";
-        return;
-      }}
-      dock.style.display = "none";
-
-      // 双栏窄轨
-      if (ly === "dual_rail") {{
-        rail.style.display = "flex";
-        rail.innerHTML = (cfg.navTree || []).map((g, i) => `<button type="button" class="ws-rail-btn ${{g.id === activeGroupId ? "active" : ""}}" data-rail-grp="${{g.id}}" title="${{tNode(g)}}"><span>${{["◈","▣","▦","▤"][i%4]}}</span><span style="max-width:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{tNode(g).slice(0,3)}}</span></button>`).join("");
-        rail.querySelectorAll("[data-rail-grp]").forEach((b) => b.addEventListener("click", () => {{ activeGroupId = b.dataset.railGrp; renderSidebar(); }}));
       }} else {{
-        rail.style.display = "none";
+        dock.style.display = "none";
+
+        // 双栏窄轨
+        if (ly === "dual_rail") {{
+          rail.style.display = "flex";
+          rail.innerHTML = (cfg.navTree || []).map((g, i) => `<button type="button" class="ws-rail-btn ${{g.id === activeGroupId ? "active" : ""}}" data-rail-grp="${{g.id}}" title="${{tNode(g)}}"><span>${{["◈","▣","▦","▤"][i%4]}}</span><span style="max-width:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{tNode(g).slice(0,3)}}</span></button>`).join("");
+          rail.querySelectorAll("[data-rail-grp]").forEach((b) => b.addEventListener("click", () => {{ activeGroupId = b.dataset.railGrp; renderSidebar(); }}));
+        }} else {{
+          rail.style.display = "none";
+        }}
+
+        // 多页签工作台 TabBar
+        if (ly === "multi_tabs") {{
+          tabbar.style.display = "flex";
+          tabbar.innerHTML = openTabs.map((tid) => {{
+            const nd = allLeaves.find((x) => x.id === tid);
+            if (!nd) return "";
+            return `<div class="ws-tab ${{tid === curNodeId ? "active" : ""}}" data-tab-open="${{tid}}"><span>${{tNode(nd)}}</span>${{openTabs.length > 1 ? `<span data-tab-close="${{tid}}" style="opacity:0.65;">✕</span>` : ""}}</div>`;
+          }}).join("");
+          tabbar.querySelectorAll("[data-tab-open]").forEach((tEl) => tEl.addEventListener("click", (e) => {{
+            const cls = e.target.closest("[data-tab-close]");
+            if (cls) {{
+              const cid = cls.dataset.tabClose;
+              openTabs = openTabs.filter((x) => x !== cid);
+              if (curNodeId === cid && openTabs.length) selectNode(openTabs[openTabs.length - 1]);
+              else renderSidebar();
+              return;
+            }}
+            selectNode(tEl.dataset.tabOpen);
+          }}));
+        }} else {{
+          tabbar.style.display = "none";
+        }}
       }}
 
-      // 多页签工作台 TabBar
-      if (ly === "multi_tabs") {{
-        tabbar.style.display = "flex";
-        tabbar.innerHTML = openTabs.map((tid) => {{
-          const nd = allLeaves.find((x) => x.id === tid);
-          if (!nd) return "";
-          return `<div class="ws-tab ${{tid === curNodeId ? "active" : ""}}" data-tab-open="${{tid}}"><span>${{tNode(nd)}}</span>${{openTabs.length > 1 ? `<span data-tab-close="${{tid}}" style="opacity:0.65;">✕</span>` : ""}}</div>`;
-        }}).join("");
-        tabbar.querySelectorAll("[data-tab-open]").forEach((tEl) => tEl.addEventListener("click", (e) => {{
-          const cls = e.target.closest("[data-tab-close]");
-          if (cls) {{
-            const cid = cls.dataset.tabClose;
-            openTabs = openTabs.filter((x) => x !== cid);
-            if (curNodeId === cid && openTabs.length) selectNode(openTabs[openTabs.length - 1]);
-            else renderSidebar();
-            return;
-          }}
-          selectNode(tEl.dataset.tabOpen);
-        }}));
-      }} else {{
-        tabbar.style.display = "none";
-      }}
-
-      if (["top_nav", "hero_banner", "kiosk_pure"].includes(ly)) {{
-        sb.style.display = "none";
-        bd.classList.remove("show");
-        peek.style.display = "none";
-        return;
-      }}
-
-      const isFloating = sideDisplayMode === "floating" || ly === "floating_drawer";
+      const isDrawerOnly = _isDrawerOnlyLayout(ly);
+      const isFloating = isDrawerOnly ? (sideDisplayMode !== "docked") : (sideDisplayMode === "floating");
       const minW = Number(cfg.sidebar?.minWidth || 170);
       const maxW = Number(cfg.sidebar?.maxWidth || 380);
       const sw = Math.max(minW, Math.min(maxW, Number(sideWidth || cfg.sidebar?.width || 236)));
@@ -1182,22 +1203,37 @@ def render_published_site_html(
       sb.className = `ws-sidebar ${{isFloating ? "is-floating" : ""}} ${{sideRailMode ? "is-rail" : ""}} ${{sideHidden ? "is-hidden" : ""}}`;
       bd.classList.toggle("show", isFloating && !sideHidden);
       peek.style.display = sideHidden ? "flex" : "none";
-      peek.textContent = ly === "sidebar_right" ? "‹" : "›";
-      peek.onclick = () => {{ sideHidden = false; renderSidebar(); setTimeout(() => window.dispatchEvent(new Event("resize")), 230); }};
-      bd.onclick = () => {{ sideHidden = true; renderSidebar(); }};
+      const shortMenu = ui.menu.replace(/^☰\\s*/, "");
+      peek.innerHTML = `<span>☰</span><span class="ws-peek-txt">${{shortMenu}}</span><span>${{ly === "sidebar_right" ? "‹" : "›"}}</span>`;
+      peek.title = `展开${{shortMenu}} (Ctrl+B / Alt+M)`;
+      peek.onclick = () => toggleSidebarOpen(true);
+      bd.onclick = () => toggleSidebarOpen(false);
+      syncMenuBtnState();
 
       const treeData = (ly === "mix_top_side" || ly === "dual_rail")
         ? ((cfg.navTree || []).filter((g) => g.id === activeGroupId))
         : (cfg.navTree || []);
 
-      // 确保当前激活页所属父分组自动展开
+      // 递归确保当前激活页所属全部祖先分组自动展开
       const ensureActiveGroupOpen = (nodes) => (nodes || []).forEach((n) => {{
         if (n.nodeType === "group" || Array.isArray(n.children)) {{
           const hasAct = flattenLeaves(n.children || []).some((lf) => lf.id === curNodeId);
           if (hasAct) openGroups.add(n.id);
+          ensureActiveGroupOpen(n.children || []);
         }}
       }});
       ensureActiveGroupOpen(treeData);
+
+      const _findGrpById = (nodes, gid) => {{
+        for (const n of (nodes || [])) {{
+          if (n.id === gid) return n;
+          if (Array.isArray(n.children)) {{
+            const hit = _findGrpById(n.children, gid);
+            if (hit) return hit;
+          }}
+        }}
+        return null;
+      }};
 
       const _icoSvg = (kind) => {{
         if (kind === "sheet") return '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 9v12"/></svg>';
@@ -1207,22 +1243,23 @@ def render_published_site_html(
       }};
       const _caretSvg = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
 
-      const renderTree = (nodes) => (nodes || []).filter((x) => !x.hidden).map((n) => {{
+      const renderTree = (nodes, depth = 0) => (nodes || []).filter((x) => !x.hidden).map((n) => {{
+        const lv = Math.min(3, depth);
         if (n.nodeType === "group" || Array.isArray(n.children)) {{
           const visKids = (n.children || []).filter((c) => !c.hidden);
           if (!visKids.length) return "";
           const isOpen = openGroups.has(n.id);
-          return `<div class="ws-grp ${{isOpen ? "is-open" : ""}}" data-grp-box="${{n.id}}">
+          return `<div class="ws-grp ${{isOpen ? "is-open" : ""}}" data-grp-box="${{n.id}}" data-depth="${{lv}}">
             <button type="button" class="ws-grp-hd" data-grp-toggle="${{n.id}}" aria-expanded="${{isOpen ? "true" : "false"}}" title="${{tNode(n)}}">
               <span class="ws-grp-caret">${{_caretSvg}}</span>
               <span class="ws-grp-hd-lbl">${{tNode(n)}}</span>
               <span class="ws-grp-cnt">${{visKids.length}}</span>
             </button>
-            <div class="ws-grp-children"><div class="ws-grp-inner">${{renderTree(visKids)}}</div></div>
+            <div class="ws-grp-children"><div class="ws-grp-inner">${{renderTree(visKids, depth + 1)}}</div></div>
           </div>`;
         }}
         const bdg = n.badge ? `<span class="ws-node-badge">${{n.badge}}</span>` : "";
-        return `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}" data-kw="${{(tNode(n) + " " + (n.targetCode || "")).toLowerCase()}}" title="${{tNode(n)}}"><span class="ws-nav-ico">${{_icoSvg(n.icon || n.nodeType)}}</span><span class="ws-nav-lbl">${{tNode(n)}}</span>${{bdg}}</button>`;
+        return `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}" data-depth="${{lv}}" data-kw="${{(tNode(n) + " " + (n.targetCode || "")).toLowerCase()}}" title="${{tNode(n)}}"><span class="ws-nav-ico">${{_icoSvg(n.icon || n.nodeType)}}</span><span class="ws-nav-lbl">${{tNode(n)}}</span>${{bdg}}</button>`;
       }}).join("");
 
       const canResize = cfg.sidebar?.resizable !== false && !sideRailMode;
@@ -1238,8 +1275,8 @@ def render_published_site_html(
         ${{cfg.sidebar?.showSearch !== false ? `<div class="ws-side-search"><input type="search" id="wsSideSearch" placeholder="${{ui.search}}" /></div>` : ""}}
         <div class="ws-nav-list">
           <div class="ws-nav-indicator" id="wsNavIndicator"></div>
-          ${{ly === "split_portal" ? `<button type="button" class="ws-nav-item ${{curNodeId === "__portal__" ? "active" : ""}}" data-nav-id="__portal__" title="${{ui.portal}}"><span class="ws-nav-ico">❖</span><span class="ws-nav-lbl">${{ui.portal}}</span></button>` : ""}}
-          ${{renderTree(treeData)}}
+          ${{ly === "split_portal" ? `<button type="button" class="ws-nav-item ${{curNodeId === "__portal__" ? "active" : ""}}" data-nav-id="__portal__" data-depth="0" title="${{ui.portal}}"><span class="ws-nav-ico">❖</span><span class="ws-nav-lbl">${{ui.portal}}</span></button>` : ""}}
+          ${{renderTree(treeData, 0)}}
         </div>
         ${{canResize ? `<div class="ws-side-resizer" id="wsSideResizer" title="拖拽调节宽度（双击复位）"></div>` : ""}}`;
 
@@ -1266,7 +1303,7 @@ def render_published_site_html(
         const gid = btn.dataset.grpToggle;
         btn.addEventListener("click", () => {{
           if (sideRailMode) {{
-            const gObj = (cfg.navTree || []).find((x) => x.id === gid);
+            const gObj = _findGrpById(cfg.navTree || [], gid);
             if (gObj) showFlyoutFor(btn, tNode(gObj), flattenLeaves(gObj.children || []));
             return;
           }}
@@ -1280,7 +1317,7 @@ def render_published_site_html(
         }});
         if (sideRailMode) {{
           btn.addEventListener("mouseenter", () => {{
-            const gObj = (cfg.navTree || []).find((x) => x.id === gid);
+            const gObj = _findGrpById(cfg.navTree || [], gid);
             if (gObj) showFlyoutFor(btn, tNode(gObj), flattenLeaves(gObj.children || []));
           }});
           btn.addEventListener("mouseleave", scheduleHideFlyout);
@@ -1660,9 +1697,21 @@ def render_published_site_html(
       if (!d || d.type !== "ws-live-patch" || !d.config) return;
       const prevSig = _curNodeSig();
       const prevNodeId = curNodeId;
+      const prevLayout = cfg.layout || "sidebar_left";
       cfg = d.config;
       curTheme = cfg.theme || curTheme;
-      if (cfg.sidebar?.displayMode) sideDisplayMode = cfg.sidebar.displayMode;
+      const nextLayout = cfg.layout || "sidebar_left";
+      if (nextLayout !== prevLayout) {{
+        if (_isDrawerOnlyLayout(nextLayout)) {{
+          sideDisplayMode = "floating";
+          sideHidden = true;
+        }} else {{
+          sideDisplayMode = cfg.sidebar?.displayMode || "docked";
+          sideHidden = Boolean(cfg.sidebar?.defaultCollapsed || sideDisplayMode === "floating");
+        }}
+      }} else {{
+        if (cfg.sidebar?.displayMode) sideDisplayMode = cfg.sidebar.displayMode;
+      }}
       if (cfg.sidebar?.width) sideWidth = Number(cfg.sidebar.width) || sideWidth;
       if (cfg.i18n?.defaultLang && !(cfg.i18n.enabledLangs || []).includes(curLang)) curLang = cfg.i18n.defaultLang;
       allLeaves = flattenLeaves(cfg.navTree || []);
@@ -1689,12 +1738,24 @@ def render_published_site_html(
     if (autoRefSec >= 5) {{
       setInterval(() => loadActiveNode(), autoRefSec * 1000);
     }}
-    if (cfg.interaction?.enableHotkeys !== false) {{
-      window.addEventListener("keydown", (e) => {{
+    window.addEventListener("keydown", (e) => {{
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
+      const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable);
+      if (!inInput && (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") || (e.altKey && e.key.toLowerCase() === "m"))) {{
+        e.preventDefault();
+        toggleSidebarOpen();
+        return;
+      }}
+      if (e.key === "Escape" && !sideHidden) {{
+        const lyNow = cfg.layout || "sidebar_left";
+        const isFloatNow = _isDrawerOnlyLayout(lyNow) ? (sideDisplayMode !== "docked") : (sideDisplayMode === "floating");
+        if (isFloatNow) {{ toggleSidebarOpen(false); return; }}
+      }}
+      if (cfg.interaction?.enableHotkeys !== false && !inInput) {{
         if (e.altKey && e.key === "ArrowLeft") {{ e.preventDefault(); stepNode(-1); }}
         else if (e.altKey && e.key === "ArrowRight") {{ e.preventDefault(); stepNode(1); }}
-      }});
-    }}
+      }}
+    }});
 
     applyThemeAndBg();
     renderAuthGateIfNeeded();

@@ -634,7 +634,7 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
           ${g.items.map((it) => {
             const kw = `${g.group} ${it.name} ${it.id} 形状 shape`.toLowerCase();
             const tip = `${g.group} · ${it.name}`;
-            const thumb = renderDocShapeSvg({ shapeType: it.id, w: 28, h: 20, borderWidth: 1.4, bg: "rgba(56,189,248,0.18)", borderColor: "#38BDF8", thumb: true });
+            const thumb = renderDocShapeSvg({ shapeType: it.id, w: 15, h: 13, borderWidth: 1.3, bg: "rgba(56,189,248,0.18)", borderColor: "#38BDF8", thumb: true });
             return `<button type="button" class="wlib-icon-btn wlib-shape-btn" data-uwidget="shape:${it.id}" data-wlib-kw="${kw}" data-wlib-tip="${tip}" aria-label="${tip}" draggable="true">${thumb}</button>`;
           }).join("")}
         </div>

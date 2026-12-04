@@ -1595,9 +1595,9 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 }
 .wlib-group:last-child { border-bottom: 0; }
 .wlib-group-hd {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   padding: 2px 3px;
   letter-spacing: 0.2px;
   cursor: pointer;
@@ -1688,6 +1688,18 @@ details.wlib-group[open] > .wlib-group-hd::before {
 }
 .wlib-icon-btn:active {
   transform: translateY(0) scale(0.96);
+}
+.wlib-icon-grid.wlib-shape-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px;
+}
+.wlib-icon-btn.wlib-shape-btn {
+  height: 24px;
+  border-radius: 4px;
+}
+.wlib-icon-btn.wlib-shape-btn svg {
+  width: 15px !important;
+  height: 13px !important;
 }
 .wlib-float-tip {
   position: fixed;
@@ -6163,13 +6175,18 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
   border-bottom: 1px solid var(--border-subtle);
 }
 .doc-shape-cat-title:first-child { margin-top: 0; }
+.wlib-shape-sub .doc-shape-cat-title {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
 .doc-shape-grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(8, 1fr);
   gap: 3px;
 }
 .doc-shape-tile {
-  height: 32px;
+  height: 26px;
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
   background: var(--bg-elevated);
@@ -6177,7 +6194,7 @@ body.rpt-fullscreen-mode .workbench-body { grid-template-columns: 1fr !important
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  padding: 2px;
+  padding: 3px;
 }
 .doc-shape-tile:hover {
   border-color: var(--accent);

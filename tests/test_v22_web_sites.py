@@ -55,10 +55,12 @@ def test_v22_web_sites_presets_and_seed_sites() -> None:
         assert tok in r_live.text, f"missing sidebar/runtime feature: {tok}"
     assert 'el.style.position = "absolute"' not in r_live.text
     assert "backdrop-filter: blur(2px)" not in r_live.text
-    # 校验单调递减字号阶梯：顶栏 16px > 目录标题 14px > 上级分组 13px > 下级子节点 12px > 计数 11px
-    assert ".ws-side-title { font-size: 14px;" in r_live.text
-    assert ".ws-grp-hd {" in r_live.text and "font-size: 13px; font-weight: 600;" in r_live.text
-    assert ".ws-nav-item {" in r_live.text and "font-size: 12px; font-weight: 400;" in r_live.text
+    # 校验多级目录单调递减字号阶梯：侧栏标题 15.5px > 一级分组 14.5px > 二级分组 13px > 一级子项 12.5px > 二级子项 11.5px > 三级子项 11px
+    assert ".ws-side-title { font-size: 15.5px;" in r_live.text
+    assert '.ws-grp[data-depth="0"] > .ws-grp-hd { font-size: 14.5px; font-weight: 700;' in r_live.text
+    assert '.ws-grp[data-depth="1"] > .ws-grp-hd { font-size: 13px; font-weight: 600;' in r_live.text
+    assert '.ws-nav-item[data-depth="1"] { font-size: 12.5px; font-weight: 400;' in r_live.text
+    assert '.ws-nav-item[data-depth="2"] { font-size: 11.5px; font-weight: 400;' in r_live.text
 
 
 def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
@@ -190,3 +192,23 @@ def test_v223_document_export_office_charts_and_xy_curve() -> None:
         png = render_chart_png(sample)
         assert svg.startswith("<svg") and svg.endswith("</svg>"), f"{ct} SVG invalid"
         assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) > 500, f"{ct} PNG invalid"
+
+
+def test_v226_website_sidebar_always_accessible_all_layouts() -> None:
+    """校验所有布局（含 command_center / carousel_wall / multi_tabs）均具备顶栏目录按钮、贴边拉耳与快捷键调出左栏。"""
+    with TestClient(app) as client:
+        for code in ("site_city_energy", "site_exhibition_wall", "site_general_bi"):
+            r = client.get(f"/site/{code}")
+            assert r.status_code == 200, f"/site/{code} failed: {r.status_code}"
+            html = r.text
+            assert "wsToggleSide" in html
+            assert "wsEdgePeek" in html
+            assert "ws-peek-txt" in html
+            assert "toggleSidebarOpen" in html
+            assert "_isDrawerOnlyLayout" in html
+            assert "Ctrl+B" in html
+            # 校验多级目录逐级字号阶梯（一级 > 二级 > 三级 > 叶子节点）
+            assert '.ws-grp[data-depth="0"] > .ws-grp-hd' in html and "14.5px" in html
+            assert '.ws-grp[data-depth="1"] > .ws-grp-hd' in html and "13px" in html
+            assert '.ws-nav-item[data-depth="1"]' in html and "12.5px" in html
+            assert '.ws-nav-item[data-depth="2"]' in html and "11.5px" in html
