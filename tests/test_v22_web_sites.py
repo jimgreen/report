@@ -42,7 +42,7 @@ def test_v22_web_sites_presets_and_seed_sites() -> None:
         "site_exhibition_wall",
     }.issubset(codes)
 
-    # 校验预置独立发布页可直接 200 访问且正确引入运行时与热更新监听
+    # 校验预置独立发布页可直接 200 访问且正确引入运行时、热更新监听与柔和多态侧栏
     r_live = client.get("/site/site_power_grid")
     assert r_live.status_code == 200
     assert "电力系统调度运行门户" in r_live.text
@@ -51,6 +51,8 @@ def test_v22_web_sites_presets_and_seed_sites() -> None:
     assert "/static/css/app.css" in r_live.text
     assert "ws-live-patch" in r_live.text
     assert 'method: "POST"' in r_live.text
+    for tok in ("ws-nav-indicator", "ws-side-resizer", "ws-flyout", "wsSidePinBtn", "loadSeq", "ws-subpages"):
+        assert tok in r_live.text, f"missing sidebar/runtime feature: {tok}"
 
 
 def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
@@ -98,23 +100,38 @@ def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
     assert "gov_red_gold" in r_html.text
     assert "迎峰度夏值班通知" in r_html.text
 
-    # 4. 一键打包独立部署 ZIP
+    # 4. 一键打包真正可离线独立运行的完整 ZIP（默认 include_runtime=1）
     r_pkg = client.post(f"/api/web-sites/{sid}/package")
     assert r_pkg.status_code == 200
     assert "application/zip" in r_pkg.headers.get("content-type", "")
     with zipfile.ZipFile(io.BytesIO(r_pkg.content)) as zf:
         names = set(zf.namelist())
-        assert {"index.html", "site_config.json", "start_site.py", "nginx.conf.example", "DEPLOY_README.md"}.issubset(names)
-        snap = json.loads(zf.read("site_config.json").decode("utf-8"))
-        assert snap["site"]["code"] == "site_test_gen_v22"
-        assert snap["config"]["theme"] == "gov_red_gold"
-
-    # 4.5 校验含离线静态运行时打包 ZIP
-    r_pkg_rt = client.post(f"/api/web-sites/{sid}/package?include_runtime=1")
-    assert r_pkg_rt.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(r_pkg_rt.content)) as zf_rt:
-        rt_names = set(zf_rt.namelist())
-        assert "static/css/app.css" in rt_names and "static/js/screen_runtime.js" in rt_names
+        assert {
+            "index.html",
+            "site_config.json",
+            "data/site_bundle.json",
+            "start_site.py",
+            "start_site.bat",
+            "nginx.conf.example",
+            "DEPLOY_README.md",
+            "static/css/app.css",
+            "static/vendor/echarts.min.js",
+            "static/js/screen_runtime.js",
+            "static/js/widget_library.js",
+            "static/js/charts.js",
+        }.issubset(names)
+        idx_pkg_html = zf.read("index.html").decode("utf-8")
+        assert "./static/css/app.css" in idx_pkg_html
+        assert "./static/vendor/echarts.min.js" in idx_pkg_html
+        assert './static/js/screen_runtime.js' in idx_pkg_html
+        bundle = json.loads(zf.read("data/site_bundle.json").decode("utf-8"))
+        assert bundle["site"]["code"] == "site_test_gen_v22"
+        assert bundle["config"]["theme"] == "gov_red_gold"
+        assert len(bundle["pages"]) >= 1
+        # 校验至少有预渲染的报表/文档离线 HTML 或大屏真实数据集
+        has_dash_ds = any(isinstance(v, dict) and v.get("type") == "dashboard" and isinstance(v.get("datasets"), dict) for v in bundle["pages"].values())
+        has_html_pages = any(n.startswith("pages/") and n.endswith(".html") for n in names)
+        assert has_dash_ds or has_html_pages
 
     # 5. 软删除测试站
     r_del = client.delete(f"/api/web-sites/{sid}")
@@ -129,3 +146,33 @@ def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
     all_secs = [it for g in groups for it in g["items"]]
     sec = next((it for it in all_secs if it["id"] == "web-site-builder"), None)
     assert sec is not None and "<img " in sec["html"] and "/site/" in sec["html"]
+
+
+def test_v223_document_export_office_charts_and_xy_curve() -> None:
+    """校验文档离线导出（SVG 与 PNG）原生支持 xy_curve 与 9 款 Office 补缺图表。"""
+    from backend.services.document_export import render_chart_png, render_chart_svg
+
+    chart_types = [
+        "xy_curve",
+        "ec_hbar",
+        "ec_race_bar",
+        "ec_stacked_bar",
+        "ec_area_stack",
+        "ec_nested_pie",
+        "ec_radial_bar",
+        "ec_histogram_pareto",
+        "ec_dumbbell",
+        "ec_mindmap",
+    ]
+    for ct in chart_types:
+        sample = {
+            "chartType": ct,
+            "title": f"测试_{ct}",
+            "labels": ["华东", "华北", "华南", "西南"],
+            "values": [120.0, 95.0, 82.0, 64.0],
+            "values2": [90.0, 70.0, 68.0, 50.0],
+        }
+        svg = render_chart_svg(sample)
+        png = render_chart_png(sample)
+        assert svg.startswith("<svg") and svg.endswith("</svg>"), f"{ct} SVG invalid"
+        assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) > 500, f"{ct} PNG invalid"

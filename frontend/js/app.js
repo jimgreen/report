@@ -2025,12 +2025,39 @@ function initAiFloatCopilot() {
   });
   document.getElementById("btnAiFloatClose")?.addEventListener("click", () => toggleAiFloatWindow(false));
   document.getElementById("btnAiFloatCfg")?.addEventListener("click", () => openAiGenerateModal("cfg"));
+  document.getElementById("aiFloatModelBadge")?.addEventListener("click", () => openAiGenerateModal("cfg"));
 
   let copilotHistory = [];
-  document.getElementById("btnAiFloatClear")?.addEventListener("click", () => {
+  let harnessSessionId = localStorage.getItem("report_ai_harness_sid") || `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  try { localStorage.setItem("report_ai_harness_sid", harnessSessionId); } catch { /* ignore */ }
+  let activeAbortCtrl = null;
+
+  const refreshHarnessModelBadge = async () => {
+    const b = document.getElementById("aiFloatModelBadge");
+    if (!b) return;
+    try {
+      const st = await api.aiHarnessStatus();
+      if (st?.live_llm) {
+        b.textContent = `${st.model} · Harness (${st.harness_tool_count}工具)`;
+        b.style.color = "#34D399";
+        b.style.background = "rgba(16,185,129,0.14)";
+      } else {
+        b.textContent = `离线 Harness · 点此配 DeepSeek`;
+        b.style.color = "var(--accent)";
+        b.style.background = "rgba(56,189,248,0.12)";
+      }
+    } catch { /* ignore */ }
+  };
+  refreshHarnessModelBadge();
+
+  document.getElementById("btnAiFloatClear")?.addEventListener("click", async () => {
+    const oldSid = harnessSessionId;
     copilotHistory = [];
+    harnessSessionId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    try { localStorage.setItem("report_ai_harness_sid", harnessSessionId); } catch { /* ignore */ }
     feed.innerHTML = "";
-    showToast("已清空多轮对话上下文", "ok");
+    api.aiHarnessClearSession(oldSid).catch(() => {});
+    showToast("已开启新对话并清空上下文", "ok");
   });
 
   // 全局快捷键 Ctrl+Shift+A 随时呼出/收起浮动 AI 助手
@@ -2160,7 +2187,101 @@ function initAiFloatCopilot() {
     return div;
   };
 
+  const _escHtml = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const _renderAiMd = (raw) => {
+    const esc = _escHtml(raw || "");
+    const blocks = [];
+    let txt = esc.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
+      const idx = blocks.length;
+      blocks.push(`<pre class="mono" style="margin:6px 0;padding:6px 8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:6px;font-size:11px;overflow:auto;max-height:180px;white-space:pre-wrap;">${code.trim()}</pre>`);
+      return `__AI_CODE_BLK_${idx}__`;
+    });
+    txt = txt
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+      .replace(/`([^`\n]+)`/g, `<code class="mono" style="padding:0 4px;border-radius:4px;background:rgba(148,163,184,0.16);font-size:11px;">$1</code>`)
+      .replace(/^- (.+)$/gm, `<div style="padding-left:10px;">• $1</div>`)
+      .replace(/\n/g, "<br/>");
+    blocks.forEach((b, i) => { txt = txt.replace(`__AI_CODE_BLK_${i}__`, b); });
+    return txt;
+  };
+
+  const _renderHarnessActionsBar = (hostEl, actions) => {
+    if (!Array.isArray(actions) || !actions.length) return;
+    const bar = document.createElement("div");
+    bar.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;";
+    actions.forEach((a) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-xs btn-primary";
+      btn.textContent = a.label || a.type;
+      btn.addEventListener("click", async () => {
+        if (a.type === "open_website" && a.site_id) {
+          await switchView("webDesigner");
+          await webDesigner.init(a.site_id);
+        } else if (a.type === "open_url" && a.url) {
+          window.open(a.url, "_blank", "noopener");
+        } else if (a.type === "download_url" && a.url) {
+          const link = document.createElement("a");
+          link.href = a.url;
+          if (a.filename) link.download = a.filename;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+        } else if (a.type === "open_template" && a.id) {
+          await loadAllMeta();
+          if (a.target_type === "report") { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(a.id); }
+          else if (a.target_type === "dashboard") { await switchView("screenDesigner"); await screenDesigner.populateSelector(a.id); }
+          else if (a.target_type === "document") { await switchView("docDesigner"); await docDesigner.populateSelector(a.id); }
+        } else if (a.type === "switch_scene" && a.scene_code) {
+          await loadAllMeta();
+          syncGlobalActiveScene(a.scene_code);
+          renderWorkspace();
+        }
+      });
+      bar.appendChild(btn);
+    });
+    hostEl.appendChild(bar);
+  };
+
+  const _renderApprovalCard = (hostEl, apr) => {
+    if (!apr || !apr.approval_id) return;
+    const card = document.createElement("div");
+    card.style.cssText = "margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(239,68,68,0.55);background:rgba(239,68,68,0.08);font-size:11.5px;";
+    card.innerHTML = `
+      <div style="font-weight:700;color:var(--danger);margin-bottom:4px;">⚠ ${ _escHtml(apr.risk_tag || "[高危操作]") } · ${_escHtml(apr.tool_title || apr.tool_name)}</div>
+      <div class="mono" style="font-size:10.5px;color:var(--text-secondary);background:rgba(0,0,0,0.16);padding:4px 6px;border-radius:4px;margin-bottom:7px;word-break:break-all;">${_escHtml(JSON.stringify(apr.masked_arguments || {}))}</div>
+      <div style="display:flex;gap:6px;justify-content:flex-end;">
+        <button type="button" class="btn btn-xs" data-apr-act="deny">取消</button>
+        <button type="button" class="btn btn-xs" data-apr-act="ok" style="background:var(--danger);border-color:var(--danger);color:#fff;">确认执行</button>
+      </div>`;
+    const denyBtn = card.querySelector('[data-apr-act="deny"]');
+    const okBtn = card.querySelector('[data-apr-act="ok"]');
+    const handleDecision = async (approved) => {
+      denyBtn.disabled = true;
+      okBtn.disabled = true;
+      try {
+        const res = await api.aiHarnessApprove({ approval_id: apr.approval_id, approved, session_id: harnessSessionId });
+        card.innerHTML = `<div style="color:${res.ok && approved ? "#34D399" : "var(--text-secondary)"};">${_renderAiMd(res.reply || (approved ? "已执行" : "已取消"))}</div>`;
+        if (res.actions?.length) _renderHarnessActionsBar(card, res.actions);
+        if (approved && res.ok) { await loadAllMeta(); if (state.view === "webDesigner") await webDesigner.reloadSites(); }
+      } catch (err) {
+        card.innerHTML = `<div style="color:var(--danger);">审批执行失败：${_escHtml(err.message)}</div>`;
+      }
+    };
+    denyBtn.addEventListener("click", () => handleDecision(false));
+    okBtn.addEventListener("click", () => handleDecision(true));
+    hostEl.appendChild(card);
+    setTimeout(() => denyBtn.focus(), 20);
+  };
+
+  const sendBtnEl = document.getElementById("btnAiFloatSend");
   const sendCopilot = async (textOverride = null) => {
+    if (activeAbortCtrl) {
+      activeAbortCtrl.abort();
+      activeAbortCtrl = null;
+      if (sendBtnEl) sendBtnEl.textContent = "发送";
+      return;
+    }
     const text = (textOverride ?? input.value).trim();
     if (!text && !pendingShot) return;
     const sendText = text || "根据上传截图还原为可编辑模板";
@@ -2171,39 +2292,134 @@ function initAiFloatCopilot() {
     pendingShotName = "";
     pendingShotSize = 0;
     renderShotPreview();
-    const escText = sendText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br/>");
-    appendMsg("is-user", escText + (shotToSend ? `<img class="ai-msg-shot" src="${shotToSend}" alt="已附截图" />` : ""));
-    const loading = appendMsg("is-bot", `<span style="color:var(--text-tertiary);">AI 正在分析意图…</span>`);
+    appendMsg("is-user", _escHtml(sendText).replace(/\n/g, "<br/>") + (shotToSend ? `<img class="ai-msg-shot" src="${shotToSend}" alt="已附截图" />` : ""));
+
+    const loading = appendMsg("is-bot", `
+      <details class="ai-reasoning-box" style="display:none;margin-bottom:6px;font-size:11px;color:var(--text-tertiary);border-left:2px solid var(--border-subtle);padding-left:6px;">
+        <summary style="cursor:pointer;user-select:none;">💭 深度思考过程</summary>
+        <div class="ai-reasoning-txt" style="margin-top:4px;white-space:pre-wrap;"></div>
+      </details>
+      <details class="ai-tool-trace" style="display:none;margin-bottom:6px;font-size:11px;border:1px solid var(--border-subtle);border-radius:6px;padding:4px 7px;background:rgba(15,23,42,0.22);">
+        <summary style="cursor:pointer;user-select:none;color:var(--accent);">🔧 工具执行轨迹 (<span class="ai-tool-cnt">0</span>)</summary>
+        <div class="ai-tool-list" style="margin-top:4px;display:flex;flex-direction:column;gap:3px;"></div>
+      </details>
+      <div class="ai-status-line" style="color:var(--text-tertiary);font-size:11.5px;">AI Harness 正在分析意图…</div>
+      <div class="ai-reply-body"></div>`);
+
+    const reasonBox = loading.querySelector(".ai-reasoning-box");
+    const reasonTxt = loading.querySelector(".ai-reasoning-txt");
+    const traceBox = loading.querySelector(".ai-tool-trace");
+    const traceCnt = loading.querySelector(".ai-tool-cnt");
+    const traceList = loading.querySelector(".ai-tool-list");
+    const statusLine = loading.querySelector(".ai-status-line");
+    const replyBody = loading.querySelector(".ai-reply-body");
+
     let streamBuf = "";
+    let reasonBuf = "";
+    let toolCount = 0;
+    const activeToolRows = new Map();
+    activeAbortCtrl = new AbortController();
+    if (sendBtnEl) sendBtnEl.textContent = "⏹ 停止";
+
     try {
+      const ctxNow = _collectAiCopilotContext();
+      if (state.view === "webDesigner" && webDesigner.currentSite?.id) ctxNow.site_id = webDesigner.currentSite.id;
       const res = await api.aiCopilotStream(
         {
           prompt: sendText,
-          context: _collectAiCopilotContext(),
+          context: ctxNow,
           image_base64: shotToSend || null,
-          history: copilotHistory.slice(-5),
+          history: copilotHistory.slice(-6),
+          session_id: harnessSessionId,
         },
         {
+          signal: activeAbortCtrl.signal,
           onStatus: (st) => {
-            if (!streamBuf && st?.message) {
-              loading.innerHTML = `<span style="color:var(--text-tertiary);">${String(st.message).replace(/</g, "&lt;")}</span>`;
+            if (statusLine && st?.message) {
+              statusLine.style.display = "block";
+              statusLine.textContent = String(st.message);
             }
           },
+          onReasoning: (chunk) => {
+            reasonBuf += chunk;
+            if (reasonBox && reasonTxt) {
+              reasonBox.style.display = "block";
+              reasonTxt.textContent = reasonBuf;
+              feed.scrollTop = feed.scrollHeight;
+            }
+          },
+          onToolStart: (ev) => {
+            toolCount += 1;
+            if (traceBox) traceBox.style.display = "block";
+            if (traceCnt) traceCnt.textContent = String(toolCount);
+            const row = document.createElement("div");
+            row.className = "mono";
+            row.style.cssText = "font-size:10.5px;color:var(--text-secondary);";
+            row.textContent = `⏳ ${ev.title || ev.tool}…`;
+            traceList?.appendChild(row);
+            activeToolRows.set(ev.tool, row);
+            feed.scrollTop = feed.scrollHeight;
+          },
+          onToolResult: (ev) => {
+            const row = activeToolRows.get(ev.tool);
+            const ok = ev.status === "ok";
+            const txt = `${ok ? "✓" : "✕"} ${ev.title || ev.tool} (${ev.elapsed_ms ?? 0}ms) · ${String(ev.summary || "").slice(0, 72)}`;
+            if (row) {
+              row.style.color = ok ? "#34D399" : "var(--danger)";
+              row.textContent = txt;
+            } else if (traceList) {
+              const r2 = document.createElement("div");
+              r2.className = "mono";
+              r2.style.cssText = `font-size:10.5px;color:${ok ? "#34D399" : "var(--danger)"};`;
+              r2.textContent = txt;
+              traceList.appendChild(r2);
+            }
+            feed.scrollTop = feed.scrollHeight;
+          },
+          onApproval: (apr) => {
+            _renderApprovalCard(loading, apr);
+            feed.scrollTop = feed.scrollHeight;
+          },
           onDelta: (chunk) => {
+            if (statusLine) statusLine.style.display = "none";
             streamBuf += chunk;
-            loading.innerHTML = `<div>${streamBuf.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br/>")}</div>`;
+            if (replyBody) replyBody.innerHTML = _renderAiMd(streamBuf);
             feed.scrollTop = feed.scrollHeight;
           },
         }
       );
-      loading.innerHTML = `<div>${(res.reply || "已完成").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br/>")}</div>`;
-      copilotHistory.push({
-        role: "user",
-        content: sendText,
-        intent: res.intent || "",
-        dataset_code: res.data?.dataset_code || "",
-      });
-      if (copilotHistory.length > 10) copilotHistory = copilotHistory.slice(-10);
+      if (statusLine) statusLine.style.display = "none";
+      if (res.session_id) {
+        harnessSessionId = res.session_id;
+        try { localStorage.setItem("report_ai_harness_sid", harnessSessionId); } catch { /* ignore */ }
+      }
+      if (replyBody) replyBody.innerHTML = _renderAiMd(res.reply || streamBuf || "已完成");
+      if (res.llm_fallback_reason) {
+        const note = document.createElement("div");
+        note.style.cssText = "margin-top:4px;font-size:10.5px;color:var(--warn, #F59E0B);";
+        note.textContent = `注：外部模型暂不可用（${String(res.llm_fallback_reason).slice(0, 80)}），已自动降级本地 Harness。`;
+        loading.appendChild(note);
+      }
+      if (Array.isArray(res.actions) && res.actions.length) {
+        _renderHarnessActionsBar(loading, res.actions);
+      }
+      if (Array.isArray(res.suggested_prompts) && res.suggested_prompts.length) {
+        const sugBar = document.createElement("div");
+        sugBar.style.cssText = "display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;";
+        res.suggested_prompts.forEach((sp) => {
+          const sb = document.createElement("button");
+          sb.type = "button";
+          sb.className = "btn btn-xs btn-ghost";
+          sb.style.cssText = "border:1px dashed var(--border-subtle);font-size:10.5px;";
+          sb.textContent = `↳ ${sp}`;
+          sb.addEventListener("click", () => sendCopilot(sp));
+          sugBar.appendChild(sb);
+        });
+        loading.appendChild(sugBar);
+      }
+      copilotHistory.push({ role: "user", content: sendText, intent: res.intent || "", dataset_code: res.data?.dataset_code || "" });
+      copilotHistory.push({ role: "assistant", content: String(res.reply || "").slice(0, 600) });
+      if (copilotHistory.length > 16) copilotHistory = copilotHistory.slice(-16);
       const act = res.action || {};
       if (act.type === "switch_scene" && act.scene_code) {
         await loadAllMeta();
@@ -2304,8 +2520,18 @@ function initAiFloatCopilot() {
         loading.appendChild(pinBtn);
       }
       _refreshAiFloatContextBadge();
+      refreshHarnessModelBadge();
     } catch (err) {
-      loading.innerHTML = `<span style="color:var(--danger);">${err.message}</span>`;
+      if (err?.name === "AbortError") {
+        if (statusLine) { statusLine.style.display = "block"; statusLine.textContent = "已停止生成。"; }
+      } else if (replyBody) {
+        replyBody.innerHTML = `<span style="color:var(--danger);">${_escHtml(err.message)}</span>`;
+      } else {
+        loading.innerHTML = `<span style="color:var(--danger);">${_escHtml(err.message)}</span>`;
+      }
+    } finally {
+      activeAbortCtrl = null;
+      if (sendBtnEl) sendBtnEl.textContent = "发送";
     }
   };
 
@@ -2809,8 +3035,8 @@ async function switchView(viewName) {
   } else if (viewName === "docDesigner") {
     await docDesigner.init();
   } else if (viewName === "webDesigner") {
-    await webDesigner.init();
-    await docDesigner.syncActiveSceneDoc?.(state.activeScene);
+    if (!state.dashboards.length && !state.reports.length) await loadAllMeta();
+    await webDesigner.init(null, state.activeScene);
   } else if (viewName === "dataCenter") {
     dataCenterUI.init();
     dataCenterUI.render();

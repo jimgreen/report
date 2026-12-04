@@ -13577,13 +13577,34 @@ export class SheetDesigner {
             </div>
           </div>
         `;
+      } else if (wType === "xy_curve") {
+        fHtml = `
+          <label>数据形态</label>
+          <select class="ctrl-select" id="shMdlXyLayout">
+            ${[["auto", "自动识别"], ["wide_pairs", "成对横表(p1,o1..pN,oN)"], ["tall", "纵表(X,Y列)"]].map(([v, l]) => `<option value="${v}" ${(st.xyLayout || "auto") === v ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+          <label>平滑样条</label>
+          <select class="ctrl-select" id="shMdlXySmooth">
+            <option value="1" ${st.smooth !== false ? "selected" : ""}>平滑样条</option>
+            <option value="0" ${st.smooth === false ? "selected" : ""}>直线折线</option>
+          </select>
+          <label>X / Y 前缀</label>
+          <div class="prop-row2">
+            <input class="ctrl-input mono" id="shMdlXyXPref" value="${esc(st.xyXPrefix || "")}" placeholder="X前缀如 p" />
+            <input class="ctrl-input mono" id="shMdlXyYPref" value="${esc(st.xyYPrefix || "")}" placeholder="Y前缀如 o" />
+          </div>
+          <label>点数字段</label>
+          <select class="ctrl-select" id="shMdlXyCntFld">${buildFieldSelectOptionsHtml(ds, st.xyCountField || "", true, "— 自动识别 —")}</select>
+        `;
       } else {
         fHtml = `
           <label>维度/X轴</label>
           <select class="ctrl-select" id="shMdlXField">${buildFieldSelectOptionsHtml(ds, curX, false)}</select>
           <label>指标/Y轴</label>
           <select class="ctrl-select" id="shMdlYField">${buildFieldSelectOptionsHtml(ds, curY, false)}</select>
-          ${["line", "scatter", "combo"].includes(wType) ? `<label>第二指标 Y2</label><select class="ctrl-select" id="shMdlYField2">${buildFieldSelectOptionsHtml(ds, curY2, true, "— 不启用 —")}</select>` : ""}
+          ${["line", "scatter", "combo", "ec_stacked_bar", "ec_area_stack", "ec_dumbbell", "ec_nested_pie"].includes(wType) ? `<label>第二指标 Y2</label><select class="ctrl-select" id="shMdlYField2">${buildFieldSelectOptionsHtml(ds, curY2, true, "— 不启用 —")}</select>` : ""}
+          ${wType === "ec_stacked_bar" ? `<label>堆积模式</label><select class="ctrl-select" id="shMdlStackPct"><option value="0" ${!st.stackPct ? "selected" : ""}>标准绝对值堆积</option><option value="1" ${st.stackPct ? "selected" : ""}>100% 百分比堆积</option></select>` : ""}
+          ${wType === "ec_mindmap" ? `<label>导图布局</label><select class="ctrl-select" id="shMdlMindmapLayout"><option value="orthogonal" ${(st.mindmapLayout || "orthogonal") === "orthogonal" ? "selected" : ""}>正交树状</option><option value="radial" ${st.mindmapLayout === "radial" ? "selected" : ""}>径向发散</option></select>` : ""}
         `;
       }
       return `
@@ -13736,11 +13757,21 @@ export class SheetDesigner {
           const checked = [...document.querySelectorAll('#shMdlColsGrid input[type="checkbox"]:checked')].map((c) => c.value);
           if (!checked.length) { showToast("请至少勾选 1 个展示列", "err"); return; }
           ch.columns = checked;
+        } else if (nextType === "xy_curve") {
+          ch.style.xyLayout = document.getElementById("shMdlXyLayout")?.value || "auto";
+          ch.style.smooth = document.getElementById("shMdlXySmooth")?.value !== "0";
+          ch.style.xyXPrefix = document.getElementById("shMdlXyXPref")?.value?.trim() || "";
+          ch.style.xyYPrefix = document.getElementById("shMdlXyYPref")?.value?.trim() || "";
+          ch.style.xyCountField = document.getElementById("shMdlXyCntFld")?.value || "";
         } else {
           ch.xField = document.getElementById("shMdlXField")?.value || "";
           ch.yField = document.getElementById("shMdlYField")?.value || "";
           const y2El = document.getElementById("shMdlYField2");
           if (y2El) ch.yField2 = y2El.value || "";
+          const spEl = document.getElementById("shMdlStackPct");
+          if (spEl) ch.style.stackPct = spEl.value === "1";
+          const mmEl = document.getElementById("shMdlMindmapLayout");
+          if (mmEl) ch.style.mindmapLayout = mmEl.value || "orthogonal";
         }
       }
       this.ctx.closeModal?.();

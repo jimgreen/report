@@ -60,8 +60,9 @@ def _validate_ai_api_url(api_url: str, provider: str = "") -> None:
 
 AI_PROVIDER_PRESETS: list[dict[str, str]] = [
     {"provider": "offline", "label": "内置离线智能引擎（零依赖）", "api_url": "", "model": "offline-semantic-v2", "vision_model": "offline-vision-v1"},
+    {"provider": "deepseek", "label": "DeepSeek V3（deepseek-chat · 推荐工具调用）", "api_url": "https://api.deepseek.com/v1/chat/completions", "model": "deepseek-chat", "vision_model": "deepseek-chat"},
+    {"provider": "deepseek_r1", "label": "DeepSeek R1（deepseek-reasoner · 深度推理）", "api_url": "https://api.deepseek.com/v1/chat/completions", "model": "deepseek-reasoner", "vision_model": "deepseek-chat"},
     {"provider": "ollama", "label": "本地 Ollama（私有部署）", "api_url": "http://127.0.0.1:11434/v1/chat/completions", "model": "qwen2.5:14b", "vision_model": "llava:13b"},
-    {"provider": "deepseek", "label": "DeepSeek（深度求索）", "api_url": "https://api.deepseek.com/v1/chat/completions", "model": "deepseek-chat", "vision_model": "deepseek-chat"},
     {"provider": "qwen", "label": "通义千问 DashScope", "api_url": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "model": "qwen-plus", "vision_model": "qwen-vl-plus"},
     {"provider": "openai", "label": "OpenAI 兼容接口", "api_url": "https://api.openai.com/v1/chat/completions", "model": "gpt-4o-mini", "vision_model": "gpt-4o"},
     {"provider": "custom", "label": "自定义 OpenAI 兼容端点", "api_url": "", "model": "", "vision_model": ""},
@@ -69,16 +70,18 @@ AI_PROVIDER_PRESETS: list[dict[str, str]] = [
 
 
 def get_ai_runtime_config(*, mask_key: bool = False) -> dict[str, Any]:
-    """读取持久化 AI 模型参数（数据库优先，环境变量兜底，api_key 自动解密/脱敏）。"""
-    env_url = os.environ.get("REPORT_AI_URL", "").strip()
-    env_key = os.environ.get("REPORT_AI_KEY", "").strip()
-    env_model = os.environ.get("REPORT_AI_MODEL", "").strip() or "gpt-4o-mini"
+    """读取持久化 AI 模型参数（数据库优先，环境变量 DEEPSEEK_API_KEY / REPORT_AI_* 兜底，api_key 自动解密/脱敏）。"""
+    ds_env_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    env_url = os.environ.get("REPORT_AI_URL", "").strip() or ("https://api.deepseek.com/v1/chat/completions" if ds_env_key else "")
+    env_key = os.environ.get("REPORT_AI_KEY", "").strip() or ds_env_key
+    env_model = os.environ.get("REPORT_AI_MODEL", "").strip() or ("deepseek-chat" if ds_env_key else "gpt-4o-mini")
+    default_provider = "deepseek" if (ds_env_key and not os.environ.get("REPORT_AI_URL", "").strip()) else ("custom" if env_url else "offline")
     cfg: dict[str, Any] = {
-        "provider": "custom" if env_url else "offline",
+        "provider": default_provider,
         "api_url": env_url,
         "api_key": env_key,
         "model": env_model if env_url else "offline-semantic-v2",
-        "vision_model": os.environ.get("REPORT_AI_VISION_MODEL", "").strip() or ("gpt-4o" if env_url else "offline-vision-v1"),
+        "vision_model": os.environ.get("REPORT_AI_VISION_MODEL", "").strip() or ("deepseek-chat" if ds_env_key else ("gpt-4o" if env_url else "offline-vision-v1")),
         "temperature": 0.2,
         "max_tokens": 2048,
         "timeout_sec": 20,

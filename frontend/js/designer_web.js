@@ -38,7 +38,7 @@ export class WebSiteDesigner {
     this._previewTimer = null;
   }
 
-  async init(targetSiteId = null) {
+  async init(targetSiteId = null, preferScene = "") {
     this._bindEventsOnce();
     if (!this.presets.themes.length) {
       try {
@@ -47,13 +47,113 @@ export class WebSiteDesigner {
         showToast(`加载站点预设失败: ${e.message}`, "err");
       }
     }
-    this._renderSceneFilter();
+    this._renderSceneFilter(preferScene);
     await this.reloadSites(targetSiteId);
+  }
+
+  _applyDesignerLeftPanel() {
+    const aside = document.getElementById("webLeftAside");
+    const modeBtn = document.getElementById("btnWebLeftMode");
+    const togBtn = document.getElementById("btnWebLeftToggle");
+    if (!aside) return;
+    const isFloat = this._leftMode === "floating";
+    const isHidden = Boolean(this._leftHidden);
+    const w = Math.max(180, Math.min(380, Number(this._leftWidth || 256)));
+    if (isHidden) {
+      aside.style.width = "0px";
+      aside.style.minWidth = "0px";
+      aside.style.opacity = "0";
+      aside.style.pointerEvents = "none";
+      aside.style.borderRight = "0";
+      aside.style.overflow = "hidden";
+    } else {
+      aside.style.width = `${w}px`;
+      aside.style.minWidth = "180px";
+      aside.style.opacity = "1";
+      aside.style.pointerEvents = "auto";
+      aside.style.borderRight = isFloat ? "1px solid var(--border-subtle)" : "1px solid var(--border-subtle)";
+      aside.style.overflow = "visible";
+    }
+    if (isFloat) {
+      aside.style.position = "absolute";
+      aside.style.left = "8px";
+      aside.style.top = "8px";
+      aside.style.bottom = "8px";
+      aside.style.borderRadius = "10px";
+      aside.style.boxShadow = "0 14px 36px rgba(0,0,0,0.34)";
+      aside.style.backdropFilter = "blur(16px)";
+    } else {
+      aside.style.position = "relative";
+      aside.style.left = "";
+      aside.style.top = "";
+      aside.style.bottom = "";
+      aside.style.borderRadius = "0";
+      aside.style.boxShadow = "";
+      aside.style.backdropFilter = "";
+    }
+    if (modeBtn) {
+      modeBtn.classList.toggle("active", isFloat);
+      modeBtn.title = isFloat ? "当前：悬浮抽屉（点击切回嵌入）" : "当前：嵌入固定（点击切为悬浮抽屉）";
+    }
+    if (togBtn) togBtn.classList.toggle("active", !isHidden);
   }
 
   _bindEventsOnce() {
     if (this.bound) return;
     this.bound = true;
+    this._leftWidth = Number(localStorage.getItem("report_web_left_w") || 256);
+    this._leftMode = localStorage.getItem("report_web_left_mode") || "docked";
+    this._leftHidden = false;
+    this._applyDesignerLeftPanel();
+
+    document.getElementById("btnWebLeftToggle")?.addEventListener("click", () => {
+      this._leftHidden = !this._leftHidden;
+      this._applyDesignerLeftPanel();
+    });
+    document.getElementById("btnWebLeftMode")?.addEventListener("click", () => {
+      this._leftMode = this._leftMode === "floating" ? "docked" : "floating";
+      this._leftHidden = false;
+      try { localStorage.setItem("report_web_left_mode", this._leftMode); } catch { /* ignore */ }
+      this._applyDesignerLeftPanel();
+    });
+
+    const resizer = document.getElementById("webLeftResizer");
+    const aside = document.getElementById("webLeftAside");
+    if (resizer && aside) {
+      resizer.addEventListener("dblclick", () => {
+        this._leftWidth = 256;
+        try { localStorage.removeItem("report_web_left_w"); } catch { /* ignore */ }
+        this._applyDesignerLeftPanel();
+      });
+      resizer.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = aside.getBoundingClientRect().width;
+        aside.style.transition = "none";
+        document.body.style.userSelect = "none";
+        document.body.style.cursor = "col-resize";
+        resizer.setPointerCapture?.(e.pointerId);
+        const onMove = (mv) => {
+          this._leftWidth = Math.max(180, Math.min(380, Math.round(startW + (mv.clientX - startX))));
+          aside.style.width = `${this._leftWidth}px`;
+        };
+        const onUp = () => {
+          aside.style.transition = "width .18s cubic-bezier(0.2,0,0,1),transform .18s cubic-bezier(0.2,0,0,1),opacity .16s ease";
+          document.body.style.userSelect = "";
+          document.body.style.cursor = "";
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          try { localStorage.setItem("report_web_left_w", String(this._leftWidth)); } catch { /* ignore */ }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+    }
+
+    window.addEventListener("click", (e) => {
+      const m = document.getElementById("webNavCtxMenu");
+      if (m && m.classList.contains("open") && !m.contains(e.target)) m.classList.remove("open");
+    });
 
     document.getElementById("webSceneFilter")?.addEventListener("change", () => this.reloadSites());
     document.getElementById("webSiteSelect")?.addEventListener("change", (e) => {
@@ -103,7 +203,7 @@ export class WebSiteDesigner {
     });
   }
 
-  _renderSceneFilter() {
+  _renderSceneFilter(preferScene = "") {
     const sel = document.getElementById("webSceneFilter");
     if (!sel) return;
     const scenes = this.ctx.getScenes?.() || [
@@ -115,7 +215,25 @@ export class WebSiteDesigner {
     ];
     const cur = sel.value || "all";
     sel.innerHTML = `<option value="all">全部场景</option>` + scenes.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
-    sel.value = cur;
+    if (preferScene && preferScene !== "all" && scenes.some((s) => s.code === preferScene)) {
+      sel.value = preferScene;
+    } else {
+      sel.value = cur;
+    }
+  }
+
+  _syncTopActionState() {
+    const has = Boolean(this.currentSite);
+    ["btnWebSave", "btnWebPublish", "btnWebOpenLive", "btnWebPackage"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !has;
+    });
+    const pubBtn = document.getElementById("btnWebPublish");
+    if (pubBtn) {
+      const isPub = this.currentSite?.status === "published";
+      pubBtn.textContent = isPub ? "⏸ 撤回草稿" : "🚀 发布";
+      pubBtn.title = isPub ? "当前已发布，点击撤回为草稿状态" : "发布上线 /site/{code}";
+    }
   }
 
   async reloadSites(preferId = null) {
@@ -142,6 +260,7 @@ export class WebSiteDesigner {
       this.loadSite(pick);
     } else {
       this.currentSite = null;
+      this._syncTopActionState();
       this.renderNavTree();
       this.renderNodeEditor();
       this.renderPropPanel();
@@ -154,6 +273,7 @@ export class WebSiteDesigner {
     this.currentSite.config.navTree = this.currentSite.config.navTree || [];
     const firstLeaf = this._flattenLeaves(this.currentSite.config.navTree)[0];
     this.selectedNodeId = firstLeaf ? firstLeaf.id : (this.currentSite.config.navTree[0]?.id || "");
+    this._syncTopActionState();
     this.renderNavTree();
     this.renderNodeEditor();
     this.renderPropPanel();
@@ -316,7 +436,7 @@ export class WebSiteDesigner {
   async downloadPackage() {
     if (!this.currentSite) return;
     await this.saveCurrentSite(true);
-    const incRt = !!this.currentSite.config?.site?.bundleRuntime;
+    const incRt = this.currentSite.config?.site?.bundleRuntime !== false;
     try {
       const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?include_runtime=${incRt ? 1 : 0}`, { method: "POST" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -404,7 +524,8 @@ export class WebSiteDesigner {
       const ico = isGrp ? "▾" : (n.nodeType === "report" ? "▦" : n.nodeType === "document" ? "▤" : n.nodeType === "iframe" ? "↗" : "▣");
       const homeMark = !isGrp && n.id === defId ? `<span class="badge" style="font-size:9.5px;padding:0 4px;">首</span>` : "";
       return `
-        <div data-wnode="${esc(n.id)}" style="display:flex;align-items:center;gap:4px;padding:4px 6px;padding-left:${6 + depth * 12}px;border-radius:4px;cursor:pointer;font-size:12px;background:${active ? "rgba(56,189,248,0.16)" : "transparent"};border:1px solid ${active ? "rgba(56,189,248,0.4)" : "transparent"};margin-bottom:2px;">
+        <div data-wnode="${esc(n.id)}" draggable="true" style="position:relative;display:flex;align-items:center;gap:5px;padding:5px 7px;padding-left:${7 + depth * 14}px;border-radius:7px;cursor:pointer;font-size:12px;background:${active ? "rgba(56,189,248,0.14)" : "transparent"};box-shadow:${active ? "inset 3px 0 0 var(--accent)" : "none"};margin-bottom:2px;transition:background .15s ease;">
+          <span style="color:var(--text-tertiary);cursor:grab;font-size:10px;opacity:0.65;" title="拖拽排序">⋮⋮</span>
           <span style="color:var(--text-tertiary);">${ico}</span>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(n.title)}</span>
           ${homeMark}
@@ -416,12 +537,66 @@ export class WebSiteDesigner {
     }).join("");
 
     host.innerHTML = renderList(this.currentSite.config.navTree || []);
+    let dragSrcId = "";
     host.querySelectorAll("[data-wnode]").forEach((row) => {
+      const nid = row.dataset.wnode;
       row.addEventListener("click", (e) => {
         if (e.target.closest("button")) return;
-        this.selectedNodeId = row.dataset.wnode;
+        this.selectedNodeId = nid;
         this.renderNavTree();
         this.renderNodeEditor();
+      });
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        this.selectedNodeId = nid;
+        this.renderNavTree();
+        this.renderNodeEditor();
+        this._showNavContextMenu(e.clientX, e.clientY, nid);
+      });
+      row.addEventListener("dragstart", (e) => {
+        dragSrcId = nid;
+        row.style.opacity = "0.42";
+        if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", nid); }
+      });
+      row.addEventListener("dragend", () => {
+        dragSrcId = "";
+        row.style.opacity = "1";
+        host.querySelectorAll("[data-wnode]").forEach((r) => { r.style.borderTop = ""; r.style.borderBottom = ""; });
+      });
+      row.addEventListener("dragover", (e) => {
+        if (!dragSrcId || dragSrcId === nid) return;
+        e.preventDefault();
+        const rect = row.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        row.style.borderTop = after ? "" : "2px solid var(--accent)";
+        row.style.borderBottom = after ? "2px solid var(--accent)" : "";
+      });
+      row.addEventListener("dragleave", () => { row.style.borderTop = ""; row.style.borderBottom = ""; });
+      row.addEventListener("drop", (e) => {
+        e.preventDefault();
+        row.style.borderTop = "";
+        row.style.borderBottom = "";
+        if (!dragSrcId || dragSrcId === nid) return;
+        const srcHit = this._findNodeAndParent(this.currentSite.config.navTree, dragSrcId);
+        const dstHit = this._findNodeAndParent(this.currentSite.config.navTree, nid);
+        if (!srcHit || !dstHit) return;
+        const srcIsGrp = srcHit.node.nodeType === "group" || Array.isArray(srcHit.node.children);
+        const dstIsGrp = dstHit.node.nodeType === "group" || Array.isArray(dstHit.node.children);
+        if (srcIsGrp && dstHit.parent) return; // 分组不嵌套进子分组
+        const rect = row.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        srcHit.list.splice(srcHit.index, 1);
+        const freshDst = this._findNodeAndParent(this.currentSite.config.navTree, nid);
+        if (!freshDst) return;
+        if (dstIsGrp && !srcIsGrp && after) {
+          freshDst.node.children = freshDst.node.children || [];
+          freshDst.node.children.unshift(srcHit.node);
+        } else {
+          freshDst.list.splice(freshDst.index + (after ? 1 : 0), 0, srcHit.node);
+        }
+        this.renderNavTree();
+        this.renderNodeEditor();
+        this._scheduleSaveAndPreview();
       });
     });
     host.querySelectorAll("[data-wmove-up],[data-wmove-dn]").forEach((btn) => {
@@ -459,6 +634,64 @@ export class WebSiteDesigner {
         });
       });
     });
+  }
+
+  _showNavContextMenu(x, y, nid) {
+    const menu = document.getElementById("webNavCtxMenu");
+    if (!menu || !this.currentSite) return;
+    const hit = this._findNodeAndParent(this.currentSite.config.navTree, nid);
+    if (!hit) return;
+    const isGrp = hit.node.nodeType === "group" || Array.isArray(hit.node.children);
+    menu.innerHTML = [
+      !isGrp ? `<button type="button" class="ctx-item" data-wctx="home"><span>★ 设为默认首页</span></button>` : "",
+      `<button type="button" class="ctx-item" data-wctx="rename"><span>✎ 重命名节点</span></button>`,
+      `<button type="button" class="ctx-item" data-wctx="dup"><span>⧉ 复制节点</span></button>`,
+      `<div class="ctx-sep"></div>`,
+      `<button type="button" class="ctx-item" data-wctx="up"><span>↑ 上移一位</span></button>`,
+      `<button type="button" class="ctx-item" data-wctx="down"><span>↓ 下移一位</span></button>`,
+      `<div class="ctx-sep"></div>`,
+      `<button type="button" class="ctx-item danger" data-wctx="del"><span>✕ 删除节点</span></button>`,
+    ].filter(Boolean).join("");
+    menu.classList.add("open");
+    menu.style.left = `${Math.min(window.innerWidth - 180, Math.max(8, x))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 220, Math.max(8, y))}px`;
+    menu.onclick = (ev) => {
+      const btn = ev.target.closest("[data-wctx]");
+      if (!btn) return;
+      const act = btn.dataset.wctx;
+      menu.classList.remove("open");
+      if (act === "home") {
+        this.currentSite.config.site = this.currentSite.config.site || {};
+        this.currentSite.config.site.defaultNodeId = nid;
+        this.renderNavTree();
+        this._scheduleSaveAndPreview();
+        showToast(`已设「${hit.node.title}」为默认首页`, "ok");
+      } else if (act === "rename") {
+        document.getElementById("wnTitle")?.focus();
+        document.getElementById("wnTitle")?.select();
+      } else if (act === "dup") {
+        const clone = JSON.parse(JSON.stringify(hit.node));
+        clone.id = `nav_${Date.now().toString(36)}`;
+        clone.title = `${clone.title} 副本`;
+        if (Array.isArray(clone.children)) {
+          clone.children.forEach((c, i) => { c.id = `${clone.id}_${i}`; });
+        }
+        hit.list.splice(hit.index + 1, 0, clone);
+        this.selectedNodeId = clone.id;
+        this.renderNavTree();
+        this.renderNodeEditor();
+        this._scheduleSaveAndPreview();
+      } else if (act === "up" || act === "down") {
+        const ni = hit.index + (act === "up" ? -1 : 1);
+        if (ni >= 0 && ni < hit.list.length) {
+          [hit.list[hit.index], hit.list[ni]] = [hit.list[ni], hit.list[hit.index]];
+          this.renderNavTree();
+          this._scheduleSaveAndPreview();
+        }
+      } else if (act === "del") {
+        document.querySelector(`[data-wdel="${CSS.escape(nid)}"]`)?.click();
+      }
+    };
   }
 
   renderNodeEditor() {
@@ -607,12 +840,19 @@ export class WebSiteDesigner {
         </div>
         <b>左栏目录配置</b>
         <div class="prop-row2">
-          <input type="number" min="170" max="320" class="ctrl-input mono" id="wpSideW" value="${Number(cfg.sidebar.width || 236)}" placeholder="宽度px" />
+          <select class="ctrl-select" id="wpSideMode" title="左栏呈现方式">
+            <option value="docked" ${(cfg.sidebar.displayMode || "docked") === "docked" ? "selected" : ""}>嵌入固定</option>
+            <option value="floating" ${cfg.sidebar.displayMode === "floating" ? "selected" : ""}>悬浮抽屉</option>
+          </select>
+          <input type="number" min="170" max="380" class="ctrl-input mono" id="wpSideW" value="${Number(cfg.sidebar.width || 236)}" placeholder="宽度px" />
+        </div>
+        <div class="prop-row2">
           <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wpSideSearch" ${cfg.sidebar.showSearch !== false ? "checked" : ""} />目录搜索</label>
+          <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wpSideResize" ${cfg.sidebar.resizable !== false ? "checked" : ""} />拖拽调宽</label>
         </div>
         <div class="prop-row2">
           <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wpSideCollapse" ${cfg.sidebar.collapsible !== false ? "checked" : ""} />允许折叠</label>
-          <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wpSideDefCol" ${cfg.sidebar.defaultCollapsed ? "checked" : ""} />默认收起</label>
+          <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wpSideDefCol" ${cfg.sidebar.defaultCollapsed ? "checked" : ""} />默认隐藏</label>
         </div>`;
       body.querySelectorAll("[data-pick-theme]").forEach((b) => b.addEventListener("click", () => { cfg.theme = b.dataset.pickTheme; this.renderPropPanel(); this._scheduleSaveAndPreview(); }));
       body.querySelector("#wpLayout")?.addEventListener("change", (e) => { cfg.layout = e.target.value; this._scheduleSaveAndPreview(); });
@@ -621,8 +861,10 @@ export class WebSiteDesigner {
       body.querySelector("#wtFont")?.addEventListener("change", (e) => { ct.fontFamily = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wtRadius")?.addEventListener("change", (e) => { ct.radiusPx = Number(e.target.value); this._scheduleSaveAndPreview(); });
       body.querySelector("#wtPad")?.addEventListener("change", (e) => { ct.contentPadding = Number(e.target.value); this._scheduleSaveAndPreview(); });
+      body.querySelector("#wpSideMode")?.addEventListener("change", (e) => { cfg.sidebar.displayMode = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpSideW")?.addEventListener("change", (e) => { cfg.sidebar.width = Number(e.target.value) || 236; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpSideSearch")?.addEventListener("change", (e) => { cfg.sidebar.showSearch = e.target.checked; this._scheduleSaveAndPreview(); });
+      body.querySelector("#wpSideResize")?.addEventListener("change", (e) => { cfg.sidebar.resizable = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpSideCollapse")?.addEventListener("change", (e) => { cfg.sidebar.collapsible = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpSideDefCol")?.addEventListener("change", (e) => { cfg.sidebar.defaultCollapsed = e.target.checked; this._scheduleSaveAndPreview(); });
     } else if (this.activeTab === "header") {
@@ -804,7 +1046,7 @@ export class WebSiteDesigner {
         <b>发布地址与独立打包 API 指向</b>
         <input class="ctrl-input mono" value="${esc(this.currentSite.publish_url || `/site/${this.currentSite.code}`)}" readonly />
         <input class="ctrl-input mono" id="wpApiBase" value="${esc(cfg.site.apiBase || "")}" placeholder="独立部署包后端地址(可选如 http://host:18085)" />
-        <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wpBundleRt" ${cfg.site.bundleRuntime ? "checked" : ""} />ZIP 打包内含离线静态运行时</label>`;
+        <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wpBundleRt" ${cfg.site.bundleRuntime !== false ? "checked" : ""} />ZIP 打包内含完整离线运行时与数据</label>`;
       body.querySelector("#wpDefLang")?.addEventListener("change", (e) => { cfg.i18n.defaultLang = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelectorAll("[data-wlang]").forEach((cb) => cb.addEventListener("change", () => {
         const picked = [...body.querySelectorAll("[data-wlang]:checked")].map((x) => x.dataset.wlang);

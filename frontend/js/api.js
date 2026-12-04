@@ -507,13 +507,17 @@ export const api = {
   aiRefine: (data) => request("/api/ai/refine", { method: "POST", body: JSON.stringify(data) }),
   aiAutoTable: (data) => request("/api/ai/auto-table", { method: "POST", body: JSON.stringify(data) }),
   aiDocAnalyze: (data) => request("/api/ai/doc-analyze", { method: "POST", body: JSON.stringify(data) }),
+  aiHarnessStatus: () => request("/api/ai/harness/status"),
+  aiHarnessApprove: (data) => request("/api/ai/harness/approve", { method: "POST", body: JSON.stringify(data) }),
+  aiHarnessClearSession: (sid) => request(`/api/ai/harness/session/${encodeURIComponent(sid)}`, { method: "DELETE" }),
   aiCopilot: (data) => request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) }),
-  async aiCopilotStream(data, { onStatus, onDelta } = {}) {
+  async aiCopilotStream(data, { onStatus, onReasoning, onToolStart, onToolResult, onApproval, onDelta, signal } = {}) {
     try {
       const res = await fetch("/api/ai/copilot/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
+        signal,
       });
       if (!res.ok || !res.body) {
         return await request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) });
@@ -539,6 +543,10 @@ export const api = {
           let obj = null;
           try { obj = JSON.parse(dataLine); } catch { continue; }
           if (ev === "status" && onStatus) onStatus(obj);
+          else if (ev === "reasoning" && onReasoning) onReasoning(obj.text || "");
+          else if (ev === "tool_start" && onToolStart) onToolStart(obj);
+          else if (ev === "tool_result" && onToolResult) onToolResult(obj);
+          else if (ev === "approval_required" && onApproval) onApproval(obj);
           else if (ev === "delta" && onDelta) onDelta(obj.text || "");
           else if (ev === "done") finalPayload = obj;
           else if (ev === "error") throw new Error(obj.error || "AI 执行失败");

@@ -155,6 +155,7 @@ function _mountEChart(container, buildOptionFn, onClickCb, needsGL = false) {
       }
       if (typeof ResizeObserver !== "undefined") {
         ro = new ResizeObserver(() => {
+          if (!host.isConnected) { ro?.disconnect(); try { chart?.dispose(); } catch {} return; }
           try { chart?.resize(); } catch { /* ignore */ }
         });
         ro.observe(host);
@@ -413,6 +414,7 @@ function _renderUplotScope(container, widget, rows, _palette, _opts) {
       plot = new window.uPlot(optsU, [xs, ...ys], host);
       if (typeof ResizeObserver !== "undefined") {
         ro = new ResizeObserver(() => {
+          if (!host.isConnected) { ro?.disconnect(); try { plot?.destroy(); } catch {} return; }
           const r2 = host.getBoundingClientRect();
           if (plot && r2.width > 80 && r2.height > 60) {
             plot.setSize({ width: Math.floor(r2.width), height: Math.floor(r2.height - 24) });
@@ -1480,6 +1482,11 @@ function _renderEcRaceBar(container, widget, rows, palette, opts) {
   const startTimer = () => {
     if (timerId) clearInterval(timerId);
     timerId = setInterval(() => {
+      if (!host.isConnected) {
+        clearInterval(timerId);
+        timerId = null;
+        return;
+      }
       if (!playing) return;
       if (!ecInst && typeof window !== "undefined" && window.echarts) {
         ecInst = window.echarts.getInstanceByDom(host);

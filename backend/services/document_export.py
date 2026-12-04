@@ -393,7 +393,63 @@ def render_chart_png(chart: dict[str, Any], width: int = 640, height: int = 280)
     c.rect(pad_l, pad_t + ph, width - pad_r, pad_t + ph, (148, 163, 184))
 
     n = len(vals1)
-    if ctype == "line":
+    if ctype in ("ec_hbar", "ec_race_bar"):
+        # 水平条形排行图
+        slot_h = ph / max(1, n)
+        bh = max(8, int(slot_h * 0.56))
+        for i in range(n):
+            cy = int(pad_t + slot_h * (i + 0.5))
+            bw = int((max(0.0, vals1[i]) / max_v) * pw)
+            col = _PALETTE_RGB[i % len(_PALETTE_RGB)]
+            c.rect(pad_l + 1, cy - bh // 2, pad_l + 1 + max(2, bw), cy + bh // 2, col)
+    elif ctype == "ec_stacked_bar":
+        # 堆积柱状图
+        slot = pw / max(1, n)
+        bar_w = max(10, int(slot * 0.52))
+        s_max = max([(vals1[i] + (vals2[i] if i < len(vals2) else 0.0)) for i in range(n)] or [1.0]) * 1.12
+        for i in range(n):
+            cx = int(pad_l + slot * (i + 0.5))
+            h1 = int((max(0.0, vals1[i]) / max(1.0, s_max)) * ph)
+            h2 = int((max(0.0, vals2[i]) / max(1.0, s_max)) * ph) if i < len(vals2) else 0
+            c.rect(cx - bar_w // 2, pad_t + ph - h1, cx + bar_w // 2, pad_t + ph - 1, _PALETTE_RGB[0])
+            if h2 > 0:
+                c.rect(cx - bar_w // 2, pad_t + ph - h1 - h2, cx + bar_w // 2, pad_t + ph - h1 - 1, _PALETTE_RGB[1])
+    elif ctype == "ec_dumbbell":
+        # 哑铃区间对比图
+        slot_h = ph / max(1, n)
+        for i in range(n):
+            cy = int(pad_t + slot_h * (i + 0.5))
+            x1 = pad_l + int((max(0.0, vals1[i]) / max_v) * pw)
+            x2 = pad_l + int((max(0.0, vals2[i] if i < len(vals2) else vals1[i] * 0.72) / max_v) * pw)
+            c.line(min(x1, x2), cy, max(x1, x2), cy, (148, 163, 184), width=3)
+            c.circle(x1, cy, 5, _PALETTE_RGB[0])
+            c.circle(x2, cy, 5, _PALETTE_RGB[3])
+    elif ctype == "ec_histogram_pareto":
+        # 直方图 + 帕累托累计折线
+        slot = pw / max(1, n)
+        bar_w = max(8, int(slot * 0.58))
+        total = sum(max(0.0, v) for v in vals1) or 1.0
+        acc = 0.0
+        pts_p: list[tuple[int, int]] = []
+        for i in range(n):
+            cx = int(pad_l + slot * (i + 0.5))
+            h1 = int((max(0.0, vals1[i]) / max_v) * ph)
+            c.rect(cx - bar_w // 2, pad_t + ph - h1, cx + bar_w // 2, pad_t + ph - 1, _PALETTE_RGB[0])
+            acc += max(0.0, vals1[i])
+            pts_p.append((cx, pad_t + ph - int((acc / total) * ph)))
+        for i in range(len(pts_p) - 1):
+            c.line(pts_p[i][0], pts_p[i][1], pts_p[i + 1][0], pts_p[i + 1][1], _PALETTE_RGB[3], width=2)
+    elif ctype == "ec_mindmap":
+        # 思维导图/树图
+        rx, ry = pad_l + 38, pad_t + ph // 2
+        c.rect(rx - 32, ry - 12, rx + 32, ry + 12, _PALETTE_RGB[0])
+        cnt = min(6, max(1, n))
+        for i in range(cnt):
+            ny = pad_t + int(ph * (i + 0.5) / cnt)
+            nx = width - pad_r - 78
+            c.line(rx + 32, ry, nx - 8, ny, _PALETTE_RGB[1], width=2)
+            c.rect(nx - 8, ny - 10, width - pad_r - 4, ny + 10, _PALETTE_RGB[(i + 1) % len(_PALETTE_RGB)])
+    elif ctype in ("line", "xy_curve", "ec_area_stack"):
         pts1: list[tuple[int, int]] = []
         pts2: list[tuple[int, int]] = []
         for i in range(n):
@@ -455,7 +511,7 @@ def render_chart_svg(chart: dict[str, Any], width: int = 620, height: int = 230)
         parts.append(f'<text x="{width//2}" y="{height//2}" text-anchor="middle" font-size="12" fill="#94A3B8">暂无数据</text></svg>')
         return "".join(parts)
 
-    if ctype in ("pie", "donut"):
+    if ctype in ("pie", "donut", "ec_nested_pie", "ec_radial_bar"):
         cx, cy = width // 2 - 70, height // 2 + 10
         r = min(width, height) // 2 - 34
         total = sum(max(0.0, v) for v in vals1) or 1.0
@@ -474,8 +530,10 @@ def render_chart_svg(chart: dict[str, Any], width: int = 620, height: int = 230)
             if ly < height - 10:
                 parts.append(f'<rect x="{cx + r + 26}" y="{ly - 10}" width="10" height="10" rx="2" fill="{col}"/>')
                 parts.append(f'<text x="{cx + r + 42}" y="{ly - 1}" font-size="11" fill="#334155">{lbl} ({frac*100:.1f}%)</text>')
-        if ctype == "donut":
+        if ctype in ("donut", "ec_nested_pie", "ec_radial_bar"):
             parts.append(f'<circle cx="{cx}" cy="{cy}" r="{int(r * 0.54)}" fill="#FCFDFD"/>')
+        if ctype == "ec_nested_pie":
+            parts.append(f'<circle cx="{cx}" cy="{cy}" r="{int(r * 0.34)}" fill="none" stroke="{_PALETTE_HEX[1]}" stroke-width="6" stroke-dasharray="18 6"/>')
         parts.append("</svg>")
         return "".join(parts)
 
@@ -491,7 +549,63 @@ def render_chart_svg(chart: dict[str, Any], width: int = 620, height: int = 230)
         parts.append(f'<text x="{pad_l - 6}" y="{gy + 4:.1f}" text-anchor="end" font-size="10" fill="#64748B">{_short_num(tv)}</text>')
 
     n = len(vals1)
-    if ctype == "line":
+    if ctype in ("ec_hbar", "ec_race_bar"):
+        slot_h = ph / max(1, n)
+        bh = max(8, slot_h * 0.56)
+        for i in range(n):
+            cy = pad_t + slot_h * (i + 0.5)
+            bw = (max(0.0, vals1[i]) / max_v) * pw
+            col = _PALETTE_HEX[i % len(_PALETTE_HEX)]
+            parts.append(f'<rect x="{pad_l}" y="{cy - bh/2:.1f}" width="{max(2.0, bw):.1f}" height="{bh:.1f}" rx="3" fill="{col}"/>')
+            lbl = html.escape((labels[i] if i < len(labels) else f"项{i+1}")[:8])
+            parts.append(f'<text x="{pad_l - 6}" y="{cy + 4:.1f}" text-anchor="end" font-size="10" fill="#334155">{lbl}</text>')
+    elif ctype == "ec_stacked_bar":
+        slot = pw / max(1, n)
+        bw = max(10, slot * 0.52)
+        s_max = max([(vals1[i] + (vals2[i] if i < len(vals2) else 0.0)) for i in range(n)] or [1.0]) * 1.12
+        for i in range(n):
+            cx = pad_l + slot * (i + 0.5)
+            h1 = (max(0.0, vals1[i]) / max(1.0, s_max)) * ph
+            h2 = (max(0.0, vals2[i]) / max(1.0, s_max)) * ph if i < len(vals2) else 0.0
+            parts.append(f'<rect x="{cx - bw/2:.1f}" y="{pad_t + ph - h1:.1f}" width="{bw:.1f}" height="{h1:.1f}" rx="2" fill="{_PALETTE_HEX[0]}"/>')
+            if h2 > 0:
+                parts.append(f'<rect x="{cx - bw/2:.1f}" y="{pad_t + ph - h1 - h2:.1f}" width="{bw:.1f}" height="{h2:.1f}" rx="2" fill="{_PALETTE_HEX[1]}"/>')
+    elif ctype == "ec_dumbbell":
+        slot_h = ph / max(1, n)
+        for i in range(n):
+            cy = pad_t + slot_h * (i + 0.5)
+            x1 = pad_l + (max(0.0, vals1[i]) / max_v) * pw
+            x2 = pad_l + (max(0.0, vals2[i] if i < len(vals2) else vals1[i] * 0.72) / max_v) * pw
+            parts.append(f'<line x1="{min(x1, x2):.1f}" y1="{cy:.1f}" x2="{max(x1, x2):.1f}" y2="{cy:.1f}" stroke="#94A3B8" stroke-width="2.5"/>')
+            parts.append(f'<circle cx="{x1:.1f}" cy="{cy:.1f}" r="4.5" fill="{_PALETTE_HEX[0]}"/>')
+            parts.append(f'<circle cx="{x2:.1f}" cy="{cy:.1f}" r="4.5" fill="{_PALETTE_HEX[3]}"/>')
+    elif ctype == "ec_histogram_pareto":
+        slot = pw / max(1, n)
+        bw = max(10, slot * 0.58)
+        total = sum(max(0.0, v) for v in vals1) or 1.0
+        acc = 0.0
+        pts_p = []
+        for i in range(n):
+            cx = pad_l + slot * (i + 0.5)
+            bh = (max(0.0, vals1[i]) / max_v) * ph
+            parts.append(f'<rect x="{cx - bw/2:.1f}" y="{pad_t + ph - bh:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="2" fill="{_PALETTE_HEX[0]}"/>')
+            acc += max(0.0, vals1[i])
+            pts_p.append((cx, pad_t + ph - (acc / total) * ph))
+        parts.append(f'<polyline fill="none" stroke="{_PALETTE_HEX[3]}" stroke-width="2.2" points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts_p)}"/>')
+    elif ctype == "ec_mindmap":
+        rx, ry = pad_l + 48, pad_t + ph / 2
+        parts.append(f'<rect x="{rx - 44}" y="{ry - 14:.1f}" width="88" height="28" rx="6" fill="{_PALETTE_HEX[0]}"/>')
+        parts.append(f'<text x="{rx}" y="{ry + 4:.1f}" text-anchor="middle" font-size="11" fill="#FFFFFF">{title[:8] or "中心主题"}</text>')
+        cnt = min(6, max(1, n))
+        for i in range(cnt):
+            ny = pad_t + ph * (i + 0.5) / cnt
+            nx = width - pad_r - 108
+            lbl = html.escape((labels[i] if i < len(labels) else f"分支{i+1}")[:10])
+            col = _PALETTE_HEX[(i + 1) % len(_PALETTE_HEX)]
+            parts.append(f'<path d="M {rx + 44} {ry:.1f} C {rx + 96} {ry:.1f}, {nx - 52} {ny:.1f}, {nx} {ny:.1f}" fill="none" stroke="{col}" stroke-width="1.8"/>')
+            parts.append(f'<rect x="{nx}" y="{ny - 11:.1f}" width="100" height="22" rx="5" fill="{col}" fill-opacity="0.16" stroke="{col}"/>')
+            parts.append(f'<text x="{nx + 50}" y="{ny + 4:.1f}" text-anchor="middle" font-size="10.5" fill="#0F172A">{lbl}</text>')
+    elif ctype in ("line", "xy_curve", "ec_area_stack"):
         pts1, pts2 = [], []
         for i in range(n):
             px = pad_l + (pw * i / max(1, n - 1) if n > 1 else pw / 2)
@@ -503,6 +617,9 @@ def render_chart_svg(chart: dict[str, Any], width: int = 620, height: int = 230)
             if n <= 12 or i % max(1, n // 8) == 0:
                 lbl = html.escape((labels[i] if i < len(labels) else "")[:8])
                 parts.append(f'<text x="{px:.1f}" y="{height - 10}" text-anchor="middle" font-size="10" fill="#64748B">{lbl}</text>')
+        if ctype == "ec_area_stack" and pts1:
+            area_d = f"M {pts1[0][0]:.1f} {pad_t + ph:.1f} " + " ".join(f"L {x:.1f} {y:.1f}" for x, y in pts1) + f" L {pts1[-1][0]:.1f} {pad_t + ph:.1f} Z"
+            parts.append(f'<path d="{area_d}" fill="#38BDF8" fill-opacity="0.22"/>')
         if pts2:
             d2 = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts2)
             parts.append(f'<polyline fill="none" stroke="#F59E0B" stroke-width="2" stroke-dasharray="4,3" points="{d2}"/>')

@@ -124,6 +124,7 @@ def test_mcp_tool_naming_annotations_and_high_risk_guards() -> None:
         "action_dataset_writeback",
         "action_db_mutate",
         "action_writeback_rollback",
+        "website_delete",
     }
     assert expected_high_risk.issubset(high_risk_names)
 
@@ -293,3 +294,65 @@ def test_mcp_stdio_subprocess_communication() -> None:
     r2 = json.loads(out_lines[1])
     assert r1["id"] == 1 and r1["result"]["serverInfo"]["name"] == "report-mcp-server"
     assert r2["id"] == 2 and r2["result"]["structuredContent"]["result"] == 42
+
+
+def test_mcp_v223_website_and_widget_shape_tools() -> None:
+    """验证 MCP v22.3 网站设计器 9 工具、三端组件与 151 形状目录、新 Resources 与 Prompt。"""
+    import io
+    import zipfile
+
+    init_r = _rpc("/mcp", "initialize", {"protocolVersion": "2025-03-26"}).json()
+    assert init_r["result"]["serverInfo"]["version"] == "22.3.0"
+
+    # 1. website_presets
+    r_pre = _rpc("/mcp", "tools/call", {"name": "website_presets", "arguments": {}}).json()["result"]
+    assert r_pre.get("isError") is not True
+    sc_pre = r_pre["structuredContent"]
+    assert sc_pre["theme_count"] >= 12 and sc_pre["layout_count"] >= 12 and sc_pre["scene_template_count"] >= 14
+
+    # 2. website_generate_from_scene -> website_save -> website_publish -> website_package -> website_delete
+    r_gen = _rpc(
+        "/mcp",
+        "tools/call",
+        {"name": "website_generate_from_scene", "arguments": {"scene_code": "general", "name": "MCP测试门户", "overwrite_code": "site_mcp_v223_t1"}},
+    ).json()["result"]
+    assert r_gen.get("isError") is not True
+    site = r_gen["structuredContent"]
+    sid = site["id"]
+
+    cfg = site["config"]
+    cfg["sidebar"]["displayMode"] = "floating"
+    r_save = _rpc("/mcp", "tools/call", {"name": "website_save", "arguments": {"site_id": sid, "config": cfg}}).json()["result"]
+    assert r_save.get("isError") is not True and r_save["structuredContent"]["action"] == "updated"
+
+    r_pub = _rpc("/mcp", "tools/call", {"name": "website_publish", "arguments": {"site_id": sid, "publish": True}}).json()["result"]
+    assert r_pub.get("isError") is not True and r_pub["structuredContent"]["status"] == "published"
+
+    r_pkg = _rpc("/mcp", "tools/call", {"name": "website_package", "arguments": {"site_id": sid, "include_runtime": True}}).json()["result"]
+    assert r_pkg.get("isError") is not True
+    dl_url = r_pkg["structuredContent"]["download_url"]
+    dl_resp = client.get(dl_url)
+    assert dl_resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(dl_resp.content)) as zf:
+        znames = set(zf.namelist())
+        assert {"index.html", "data/site_bundle.json", "static/css/app.css", "static/js/screen_runtime.js", "start_site.py"}.issubset(znames)
+
+    # 未传 confirm=true 删除必须被拦
+    r_del_blk = _rpc("/mcp", "tools/call", {"name": "website_delete", "arguments": {"site_id": sid}}).json()["result"]
+    assert r_del_blk["isError"] is True and r_del_blk["structuredContent"]["reason"] == "confirmation_required"
+    # 传 confirm=true 正常删除
+    r_del_ok = _rpc("/mcp", "tools/call", {"name": "website_delete", "arguments": {"site_id": sid, "confirm": True}}).json()["result"]
+    assert r_del_ok.get("isError") is not True and r_del_ok["structuredContent"]["deleted"] is True
+
+    # 3. widget_catalog 与 widget_shapes_catalog (151 种)
+    r_wcat = _rpc("/mcp", "tools/call", {"name": "widget_catalog", "arguments": {"group": "office_charts"}}).json()["result"]
+    assert r_wcat.get("isError") is not True and r_wcat["structuredContent"]["total_widgets"] == 9
+    r_scat = _rpc("/mcp", "tools/call", {"name": "widget_shapes_catalog", "arguments": {}}).json()["result"]
+    assert r_scat.get("isError") is not True and r_scat["structuredContent"]["catalog_total"] == 151
+
+    # 4. 新 Resources / Resource Templates / Prompt
+    for uri in ("report://websites", "report://websites/presets", "report://widgets/catalog", "report://shapes/catalog"):
+        rr = _rpc("/mcp", "resources/read", {"uri": uri}).json()
+        assert "result" in rr and len(rr["result"]["contents"][0]["text"]) > 20
+    pr = _rpc("/mcp", "prompts/get", {"name": "build_website_from_scene", "arguments": {"scene_code": "power_grid"}}).json()
+    assert "website_package" in pr["result"]["messages"][0]["content"]["text"]

@@ -14668,6 +14668,10 @@ export class DocDesigner {
           <div><label>Y / 数值</label><select class="ctrl-select" id="dpYField">${fOpts(blk.yField, true)}</select></div>
         </div>
         <div class="prop-row"><label>对比 Y2</label><select class="ctrl-select" id="dpYField2">${fOpts(blk.yField2, true)}</select></div>
+        ${wt === "ec_stacked_bar" ? `<div class="prop-row"><label>堆积模式</label><select class="ctrl-select" id="dpWStackPct"><option value="0" ${!st.stackPct ? "selected" : ""}>标准绝对值堆积</option><option value="1" ${st.stackPct ? "selected" : ""}>100% 百分比堆积</option></select></div>` : ""}
+        ${wt === "ec_mindmap" ? `<div class="prop-row"><label>导图布局</label><select class="ctrl-select" id="dpWMindmapLayout"><option value="orthogonal" ${(st.mindmapLayout || "orthogonal") === "orthogonal" ? "selected" : ""}>正交树状</option><option value="radial" ${st.mindmapLayout === "radial" ? "selected" : ""}>径向发散</option></select></div>` : ""}
+        ${wt === "xy_curve" ? `<div class="prop-row prop-row-2"><div><label>X 列前缀</label><input class="ctrl-input mono" id="dpWXyXPref" value="${esc(st.xyXPrefix || "")}" placeholder="如 p" /></div><div><label>Y 列前缀</label><input class="ctrl-input mono" id="dpWXyYPref" value="${esc(st.xyYPrefix || "")}" placeholder="如 o" /></div></div>
+        <div class="prop-row prop-row-2"><div><label>数据形态</label><select class="ctrl-select" id="dpWXyLayout"><option value="auto" ${(st.xyLayout || "auto") === "auto" ? "selected" : ""}>自动识别</option><option value="wide_pairs" ${st.xyLayout === "wide_pairs" ? "selected" : ""}>成对横表</option><option value="tall" ${st.xyLayout === "tall" ? "selected" : ""}>纵表(X,Y)</option></select></div><div><label>平滑</label><select class="ctrl-select" id="dpWXySmooth"><option value="1" ${st.smooth !== false ? "selected" : ""}>平滑样条</option><option value="0" ${st.smooth === false ? "selected" : ""}>直线折线</option></select></div></div>` : ""}
         ${styleExtra}`;
     } else if (blk.type === "textbox") {
       body = `
@@ -14916,6 +14920,12 @@ export class DocDesigner {
     bindVal("dpWAgg", (v) => { blk.style = blk.style || {}; blk.style.agg = v; });
     bindVal("dpWUnit", (v) => { blk.style = blk.style || {}; blk.style.unit = v; });
     bindVal("dpWMax", (v) => { blk.style = blk.style || {}; blk.style.max = Number(v) || 100; });
+    bindVal("dpWStackPct", (v) => { blk.style = blk.style || {}; blk.style.stackPct = v === "1"; });
+    bindVal("dpWMindmapLayout", (v) => { blk.style = blk.style || {}; blk.style.mindmapLayout = v || "orthogonal"; });
+    bindVal("dpWXyXPref", (v) => { blk.style = blk.style || {}; blk.style.xyXPrefix = v.trim(); });
+    bindVal("dpWXyYPref", (v) => { blk.style = blk.style || {}; blk.style.xyYPrefix = v.trim(); });
+    bindVal("dpWXyLayout", (v) => { blk.style = blk.style || {}; blk.style.xyLayout = v || "auto"; });
+    bindVal("dpWXySmooth", (v) => { blk.style = blk.style || {}; blk.style.smooth = v !== "0"; });
     bindVal("dpRptId", (v) => {
       const r = this.reports.find((x) => x.id === Number(v));
       blk.reportId = r ? r.id : null;

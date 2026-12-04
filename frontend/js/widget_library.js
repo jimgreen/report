@@ -346,6 +346,8 @@ export function pickDefaultDatasetForWidget(datasets, widgetType) {
   let ds = list.find((d) => d.code === "kpi_monthly") || list.find((d) => d.code === "region_summary") || firstDs;
   if (widgetType === "ts_curve") {
     ds = list.find((d) => d.code === "ts_curve_power") || ds;
+  } else if (widgetType === "xy_curve") {
+    ds = list.find((d) => /xy|diesel|curve|fuel/i.test(String(d.code || ""))) || ds;
   } else if (["geo_point_2d", "geo_column_3d", "geo_hex_3d", "geo_heatmap", "geo_grid_3d", "l7_point_bubble", "l7_point_3d", "l7_heatmap_3d"].includes(widgetType)) {
     ds = list.find((d) => d.code === "geo_points_sites") || list.find((d) => d.code === "region_geo") || ds;
   } else if (["geo_arc_3d", "geo_path_line", "l7_line_arc", "l7_line_path"].includes(widgetType)) {
@@ -355,8 +357,10 @@ export function pickDefaultDatasetForWidget(datasets, widgetType) {
   } else if (widgetType === "map") ds = list.find((d) => d.code === "region_geo") || ds;
   else if (widgetType === "funnel") ds = list.find((d) => d.code === "funnel_stage") || ds;
   else if (widgetType === "status") ds = list.find((d) => d.code === "device_telemetry") || ds;
-  else if (["bar", "pie", "progress", "wordcloud", "filter"].includes(widgetType)) {
+  else if (["bar", "pie", "progress", "wordcloud", "filter", "ec_hbar", "ec_stacked_bar", "ec_nested_pie", "ec_radial_bar", "ec_race_bar", "ec_mindmap"].includes(widgetType)) {
     ds = list.find((d) => d.code === "region_summary") || ds;
+  } else if (["ec_area_stack", "ec_histogram_pareto", "ec_dumbbell"].includes(widgetType)) {
+    ds = list.find((d) => d.code === "kpi_monthly") || ds;
   }
   return ds;
 }

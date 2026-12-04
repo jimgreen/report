@@ -559,10 +559,17 @@ def ai_doc_analyze_endpoint(payload: AiDocAnalyzePayload) -> dict[str, Any]:
 
 
 class AiCopilotPayload(BaseModel):
-    prompt: str = Field(..., min_length=1, max_length=600)
+    prompt: str = Field(..., min_length=1, max_length=2000)
     context: dict[str, Any] = Field(default_factory=dict)
     image_base64: str | None = Field(default=None)
     history: list[dict[str, Any]] = Field(default_factory=list)
+    session_id: str = Field(default="", max_length=80)
+
+
+class AiHarnessApprovePayload(BaseModel):
+    approval_id: str = Field(..., min_length=4, max_length=80)
+    approved: bool = False
+    session_id: str = Field(default="", max_length=80)
 
 
 def _execute_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
@@ -799,23 +806,53 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
     return _execute_copilot_dispatch(payload)
 
 
+@security_ai_router.get("/ai/harness/status")
+def ai_harness_status_endpoint() -> dict[str, Any]:
+    """查询 DeepSeek + MCP Agent Harness 运行态、模型与工具统计。"""
+    from backend.services.ai_harness import get_harness_status
+
+    return get_harness_status()
+
+
+@security_ai_router.post("/ai/harness/approve")
+def ai_harness_approve_endpoint(payload: AiHarnessApprovePayload) -> dict[str, Any]:
+    """处理前端高危操作 Human-in-the-Loop 确认或拒绝动作。"""
+    from backend.services.ai_harness import resolve_harness_approval
+
+    return resolve_harness_approval(
+        payload.approval_id,
+        approved=bool(payload.approved),
+        session_id=payload.session_id,
+    )
+
+
+@security_ai_router.delete("/ai/harness/session/{session_id}")
+def ai_harness_clear_session_endpoint(session_id: str) -> dict[str, Any]:
+    """清空指定 AI Harness 多轮会话上下文。"""
+    from backend.services.ai_harness import harness_store
+
+    return {"ok": True, "cleared": harness_store.clear_session(session_id)}
+
+
 @security_ai_router.post("/ai/copilot/stream")
 def ai_copilot_stream_dispatch(payload: AiCopilotPayload) -> StreamingResponse:
-    """浮动 AI Copilot SSE 流式响应接口：分阶段推送进度、渐进输出文本与最终结构化结果。"""
+    """浮动 AI Copilot SSE 流式响应接口：优先走 DeepSeek + MCP Agent Harness 真流式多步工具调用。"""
+    from backend.services.ai_harness import run_harness_stream
 
     def _sse_event(ev: str, obj: Any) -> str:
-        return f"event: {ev}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n"
+        return f"event: {ev}\ndata: {json.dumps(obj, ensure_ascii=False, default=str)}\n\n"
 
     def _gen():
-        yield _sse_event("status", {"stage": "routing", "message": "正在识别意图与上下文…"})
         try:
-            res = _execute_copilot_dispatch(payload)
-            yield _sse_event("status", {"stage": "rendering", "message": "正在整理分析结论…"})
-            reply_txt = str(res.get("reply") or "")
-            step = 18
-            for i in range(0, len(reply_txt), step):
-                yield _sse_event("delta", {"text": reply_txt[i : i + step]})
-            yield _sse_event("done", res)
+            for ev_name, ev_obj in run_harness_stream(
+                prompt=payload.prompt,
+                context=payload.context,
+                image_base64=payload.image_base64,
+                history=payload.history,
+                session_id=payload.session_id,
+                fallback_dispatcher=lambda: _execute_copilot_dispatch(payload),
+            ):
+                yield _sse_event(ev_name, ev_obj)
         except Exception as exc:
             yield _sse_event("error", {"error": str(exc)})
 

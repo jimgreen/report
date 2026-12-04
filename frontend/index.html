@@ -2114,10 +2114,12 @@
       <section class="view-panel" id="view-webDesigner">
         <div style="display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;">
           <div style="display:flex;align-items:center;gap:5px;padding:4px 8px;height:36px;border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);flex-shrink:0;overflow-x:auto;">
-            <select class="ctrl-select" id="webSceneFilter" style="width:120px;height:25px;" title="按场景筛选"></select>
-            <select class="ctrl-select" id="webSiteSelect" style="width:176px;height:25px;" title="切换网站"></select>
+            <button type="button" class="btn btn-xs" id="btnWebLeftToggle" title="显示 / 隐藏左侧目录栏">☰</button>
+            <button type="button" class="btn btn-xs" id="btnWebLeftMode" title="切换左侧目录栏：嵌入 / 悬浮">⧉</button>
+            <select class="ctrl-select" id="webSceneFilter" style="width:118px;height:25px;" title="按场景筛选"></select>
+            <select class="ctrl-select" id="webSiteSelect" style="width:172px;height:25px;" title="切换网站"></select>
             <button type="button" class="btn btn-xs btn-primary" id="btnWebGenScene" title="按当前场景一键建站">⚡ 一键建站</button>
-            <select class="ctrl-select" id="webQuickAction" style="width:104px;height:25px;" title="更多建站操作">
+            <select class="ctrl-select" id="webQuickAction" style="width:102px;height:25px;" title="更多建站操作">
               <option value="">站点操作 ▾</option>
               <option value="gallery">📋 场景模板库</option>
               <option value="new">＋ 新建空白站</option>
@@ -2129,15 +2131,15 @@
             <button type="button" class="btn btn-xs btn-primary" id="btnWebSave">💾 保存</button>
             <button type="button" class="btn btn-xs" id="btnWebPublish">🚀 发布</button>
             <button type="button" class="btn btn-xs" id="btnWebOpenLive" title="在新标签页打开线上独立站">↗ 线上站</button>
-            <button type="button" class="btn btn-xs" id="btnWebPackage" title="导出独立部署 ZIP 包">📦 打包 .zip</button>
+            <button type="button" class="btn btn-xs" id="btnWebPackage" title="导出离线可独立运行的完整 ZIP 发布包">📦 打包 .zip</button>
             <div style="margin-left:auto;display:flex;align-items:center;gap:3px;flex-shrink:0;">
               <button type="button" class="btn btn-xs active" data-web-vp="desktop">桌面</button>
               <button type="button" class="btn btn-xs" data-web-vp="wall" title="16:9 指挥大屏墙模拟">16:9</button>
               <button type="button" class="btn btn-xs" data-web-vp="mobile">手机</button>
             </div>
           </div>
-          <div style="flex:1;min-height:0;display:grid;grid-template-columns:256px minmax(0,1fr) 298px;overflow:hidden;">
-            <aside style="border-right:1px solid var(--border-subtle);background:var(--bg-surface);display:flex;flex-direction:column;min-height:0;overflow:hidden;">
+          <div id="webDesignerBody" style="flex:1;min-height:0;display:flex;position:relative;overflow:hidden;">
+            <aside id="webLeftAside" style="position:relative;width:256px;min-width:180px;max-width:380px;flex-shrink:0;border-right:1px solid var(--border-subtle);background:var(--bg-surface);display:flex;flex-direction:column;min-height:0;overflow:visible;z-index:12;transition:width .18s cubic-bezier(0.2,0,0,1),transform .18s cubic-bezier(0.2,0,0,1),opacity .16s ease;">
               <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-bottom:1px solid var(--border-subtle);">
                 <b style="font-size:12px;">目录树与模板绑定</b>
                 <div style="display:flex;gap:3px;">
@@ -2148,11 +2150,12 @@
               </div>
               <div id="webNavTreeHost" style="flex:1;overflow-y:auto;padding:6px;"></div>
               <div id="webNodeEditorHost" style="border-top:1px solid var(--border-subtle);padding:8px;background:var(--bg-elevated);max-height:260px;overflow-y:auto;"></div>
+              <div id="webLeftResizer" title="拖拽调节左栏宽度（双击恢复默认）" style="position:absolute;top:0;right:-3px;bottom:0;width:6px;cursor:col-resize;z-index:20;"></div>
             </aside>
-            <div style="position:relative;display:flex;align-items:center;justify-content:center;background:#020617;overflow:auto;padding:8px;min-width:0;">
-              <iframe id="webPreviewFrame" title="Web 站点实时预览" style="width:100%;height:100%;border:1px solid var(--border-subtle);border-radius:6px;background:#071226;transition:width .2s;"></iframe>
+            <div style="flex:1;position:relative;display:flex;align-items:center;justify-content:center;background:#020617;overflow:auto;padding:8px;min-width:0;">
+              <iframe id="webPreviewFrame" title="网站实时预览" style="width:100%;height:100%;border:1px solid var(--border-subtle);border-radius:8px;background:#071226;transition:width .2s;"></iframe>
             </div>
-            <aside style="border-left:1px solid var(--border-subtle);background:var(--bg-surface);display:flex;flex-direction:column;min-height:0;overflow:hidden;">
+            <aside style="width:298px;flex-shrink:0;border-left:1px solid var(--border-subtle);background:var(--bg-surface);display:flex;flex-direction:column;min-height:0;overflow:hidden;">
               <div id="webPropTabs" style="display:grid;grid-template-columns:repeat(5,1fr);border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);">
                 <button type="button" class="btn btn-xs active" data-wptab="style" style="border:0;border-radius:0;height:30px;padding:0 2px;">风格布局</button>
                 <button type="button" class="btn btn-xs" data-wptab="header" style="border:0;border-radius:0;height:30px;padding:0 2px;">顶栏页脚</button>
@@ -2162,6 +2165,7 @@
               </div>
               <div id="webPropBody" style="flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;font-size:12px;"></div>
             </aside>
+            <div class="ctx-menu no-print" id="webNavCtxMenu" role="menu"></div>
           </div>
         </div>
       </section>
@@ -2255,25 +2259,27 @@
     <div class="ai-float-resize-nw" id="aiFloatResizeNw" title="拖拽调整浮窗宽高"></div>
     <div class="ai-float-head" id="aiFloatDragHandle">
       <div class="ai-float-title">
-        <span>✦ AI 浮动助手</span>
+        <span>✦ AI 助手</span>
+        <button type="button" class="ai-ctx-pill mono" id="aiFloatModelBadge" title="点击配置 DeepSeek API Key 与推理模型" style="cursor:pointer;border:1px solid var(--border-subtle);background:rgba(56,189,248,0.12);color:var(--accent);">Harness</button>
         <span class="ai-ctx-pill mono" id="aiFloatCtxBadge">当前态：工作台</span>
       </div>
       <div style="display:flex;gap:4px;">
-        <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClear" title="清空当前多轮对话上下文">清空</button>
-        <button type="button" class="btn btn-xs" id="btnAiFloatCfg" title="AI 参数配置与高级工作台">⚙ 配置</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClear" title="新建对话并清空上下文">新对话</button>
+        <button type="button" class="btn btn-xs" id="btnAiFloatCfg" title="配置 DeepSeek API Key 与模型参数">⚙ DeepSeek</button>
         <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClose" title="收起浮窗">✕</button>
       </div>
     </div>
     <div class="ai-float-quick">
       <select class="ctrl-select" id="aiFloatQuickSel" style="height:24px;font-size:11.5px;">
-        <option value="">— 快捷一句话指令 —</option>
+        <option value="">— 快捷 Agent 任务指令 —</option>
+        <option value="按电力系统场景一键建站、发布上线并打包离线可运行 ZIP">⚡ 一键按电力场景建站 + 打包离线 ZIP</option>
+        <option value="查看平台资产运行概览">📊 查看平台资产运行概览</option>
+        <option value="列出全部 9 款 Office 补缺图表与特性曲线">📈 查询 9 款 Office 图表与特性曲线</option>
+        <option value="查询流程图类矢量形状 ID">🔷 查询 151 种矢量形状（流程图）</option>
         <option value="新建智慧农业业务场景">新建智慧农业业务场景</option>
         <option value="根据城市交通主通道与客流生成一个交通态势监控大屏">一句话生成交通监控大屏</option>
         <option value="做一个按区域汇总的销售统计报表">一句话生成区域销售汇总报表</option>
-        <option value="将全部图表升级为 ECharts 炫酷渐变渲染并新增一个桑基流向图">优化当前大屏：升级ECharts + 新增桑基图</option>
-        <option value="插入 AI 分析插件并追加防伪水印和签字审批栏">优化当前文档：插AI分析插件 + 签字栏</option>
         <option value="按区域统计订单金额排行前3">Chat2BI：按区域统计金额 TOP3</option>
-        <option value="切换到移动视图">切换至移动 H5 视图</option>
       </select>
     </div>
     <div class="ai-float-body" id="aiFloatFeed"></div>

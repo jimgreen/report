@@ -235,6 +235,7 @@ def build_default_site_config(
             "subtitle": meta.get("subtitle") or "实时监测 · 交互调控 · 智能分析",
             "defaultNodeId": first_leaf_id,
             "apiBase": "",
+            "bundleRuntime": True,
         },
         "theme": theme_override or meta["theme"],
         "layout": layout_override or meta.get("layout", "sidebar_left"),
@@ -290,7 +291,11 @@ def build_default_site_config(
         },
         "sidebar": {
             "width": 236,
+            "minWidth": 170,
+            "maxWidth": 380,
+            "displayMode": "docked",  # docked | floating
             "collapsible": True,
+            "resizable": True,
             "defaultCollapsed": False,
             "showSearch": True,
             "style": "frosted",
@@ -514,8 +519,9 @@ def render_published_site_html(
     site: dict[str, Any],
     standalone: bool = False,
     snapshot_bundle: dict[str, Any] | None = None,
+    include_runtime: bool = True,
 ) -> str:
-    """生成完整支持 12 主题、12 布局、公告/页脚/口令门禁/轮播/自定义 Token 的独立网站 HTML。"""
+    """生成完整支持 12 主题、12 布局、柔和多态侧边栏、公告/页脚/口令门禁/轮播及在线离线双活的独立网站 HTML。"""
     cfg = copy.deepcopy(site.get("config") or {})
     site_meta = cfg.get("site") or {}
     title = str(site_meta.get("title") or site.get("name") or "Report Web Portal")
@@ -524,25 +530,28 @@ def render_published_site_html(
     bgs_json = json.dumps(WEB_BG_PRESETS, ensure_ascii=False)
     logos_json = json.dumps(WEB_LOGO_PRESETS, ensure_ascii=False)
     site_json = json.dumps({"id": site.get("id"), "code": site.get("code"), "name": site.get("name"), "scene_code": site.get("scene_code"), "config": cfg}, ensure_ascii=False)
+    # 在线模式为空对象；离线独立包内联精简索引，详细数据优先从 ./data/site_bundle.json 异步加载（内联兜底）
     snap_json = json.dumps(snapshot_bundle or {}, ensure_ascii=False)
 
+    static_prefix = "./static" if standalone else "/static"
+    load_runtime = (not standalone) or bool(include_runtime)
     online_head_links = (
-        ""
-        if standalone
-        else """  <link rel="stylesheet" href="/static/css/app.css" />
-  <script src="/static/vendor/echarts.min.js"></script>"""
+        f"""  <link rel="stylesheet" href="{static_prefix}/css/app.css" />
+  <script src="{static_prefix}/vendor/echarts.min.js"></script>"""
+        if load_runtime
+        else ""
     )
     online_imports = (
-        ""
-        if standalone
-        else """
+        f"""
   <script type="module">
-    import { ScreenRuntime, renderScreenWithContainers } from "/static/js/screen_runtime.js";
-    import { CONTAINER_WIDGET_TYPES } from "/static/js/widget_library.js";
-    import { renderBiWidget } from "/static/js/charts.js";
-    window.__WS_RUNTIME = { ScreenRuntime, renderScreenWithContainers, CONTAINER_WIDGET_TYPES, renderBiWidget };
+    import {{ ScreenRuntime, renderScreenWithContainers }} from "{static_prefix}/js/screen_runtime.js";
+    import {{ CONTAINER_WIDGET_TYPES }} from "{static_prefix}/js/widget_library.js";
+    import {{ renderBiWidget }} from "{static_prefix}/js/charts.js";
+    window.__WS_RUNTIME = {{ ScreenRuntime, renderScreenWithContainers, CONTAINER_WIDGET_TYPES, renderBiWidget }};
     window.dispatchEvent(new CustomEvent("ws-runtime-ready"));
   </script>"""
+        if load_runtime
+        else ""
     )
 
     return f"""<!DOCTYPE html>
@@ -554,67 +563,118 @@ def render_published_site_html(
 {online_head_links}
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    html, body {{ width: 100%; height: 100%; overflow: hidden; font-family: var(--ws-font, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif); background: var(--ws-bg, #071226); color: var(--ws-text, #E2E8F0); }}
+    html, body {{ width: 100%; height: 100%; overflow: hidden; font-size: 13px; font-family: var(--ws-font, "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif); background: var(--ws-bg, #071226); color: var(--ws-text, #E2E8F0); }}
+    ::-webkit-scrollbar {{ width: 6px; height: 6px; }}
+    ::-webkit-scrollbar-track {{ background: transparent; }}
+    ::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,0.28); border-radius: 999px; }}
+    ::-webkit-scrollbar-thumb:hover {{ background: rgba(148,163,184,0.48); }}
     .ws-bg-layer {{ position: fixed; inset: 0; z-index: 0; pointer-events: none; background-position: center; background-repeat: no-repeat; transition: all .25s ease; }}
     .ws-bg-overlay {{ position: fixed; inset: 0; z-index: 1; pointer-events: none; }}
     .ws-app {{ position: relative; z-index: 2; display: flex; flex-direction: column; width: 100%; height: 100%; }}
     .ws-ann {{ display: none; align-items: center; gap: 8px; padding: 3px 14px; font-size: 11.5px; flex-shrink: 0; border-bottom: 1px solid var(--ws-border); }}
-    .ws-ann.info {{ background: rgba(14,165,233,0.16); color: var(--ws-accent); }}
-    .ws-ann.warn {{ background: rgba(245,158,11,0.18); color: #FBBF24; }}
-    .ws-ann.danger {{ background: rgba(239,68,68,0.20); color: #F87171; }}
-    .ws-header {{ display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--ws-header); border-bottom: 1px solid var(--ws-border); flex-shrink: 0; backdrop-filter: blur(10px); }}
-    .ws-header.tech_border {{ box-shadow: inset 0 -2px 0 var(--ws-accent), 0 4px 18px rgba(0,0,0,0.28); }}
-    .ws-header.command-arc {{ justify-content: space-between; border-bottom: 2px solid var(--ws-accent); background: linear-gradient(180deg, rgba(14,165,233,0.16), var(--ws-header)); }}
+    .ws-ann.info {{ background: rgba(14,165,233,0.14); color: var(--ws-accent); }}
+    .ws-ann.warn {{ background: rgba(245,158,11,0.16); color: #FBBF24; }}
+    .ws-ann.danger {{ background: rgba(239,68,68,0.18); color: #F87171; }}
+    .ws-header {{ display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--ws-header); border-bottom: 1px solid var(--ws-border); flex-shrink: 0; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }}
+    .ws-header.tech_border {{ box-shadow: inset 0 -2px 0 var(--ws-accent), 0 4px 18px rgba(0,0,0,0.22); }}
+    .ws-header.command-arc {{ justify-content: space-between; border-bottom: 2px solid var(--ws-accent); background: linear-gradient(180deg, rgba(14,165,233,0.14), var(--ws-header)); }}
     .ws-brand {{ display: flex; align-items: center; gap: 9px; min-width: 0; }}
     .ws-logo {{ width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--ws-accent); flex-shrink: 0; }}
-    .ws-logo img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; }}
+    .ws-logo img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }}
     .ws-title-wrap {{ display: flex; flex-direction: column; min-width: 0; }}
-    .ws-title {{ font-size: 15px; font-weight: 700; letter-spacing: 0.4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .ws-title {{ font-size: 15px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .ws-sub {{ font-size: 11px; color: var(--ws-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .ws-header.align-center .ws-brand {{ margin: 0 auto; }}
     .ws-top-nav {{ display: flex; align-items: center; gap: 4px; overflow-x: auto; flex: 1; margin: 0 10px; }}
-    .ws-top-nav-btn {{ padding: 4px 10px; border-radius: var(--ws-radius, 6px); border: 1px solid transparent; background: transparent; color: var(--ws-text); font-size: 12px; cursor: pointer; white-space: nowrap; }}
-    .ws-top-nav-btn.active, .ws-top-nav-btn:hover {{ background: rgba(56,189,248,0.18); border-color: var(--ws-border); color: var(--ws-accent); font-weight: 600; }}
+    .ws-top-nav-btn {{ padding: 4px 10px; border-radius: var(--ws-radius, 7px); border: 1px solid transparent; background: transparent; color: var(--ws-text); font-size: 12px; cursor: pointer; white-space: nowrap; transition: background .16s ease, color .16s ease; }}
+    .ws-top-nav-btn.active, .ws-top-nav-btn:hover {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); font-weight: 600; }}
     .ws-actions {{ display: flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; }}
-    .ws-badge {{ padding: 2px 8px; border-radius: 999px; font-size: 11px; background: rgba(16,185,129,0.16); color: #34D399; border: 1px solid rgba(16,185,129,0.35); }}
-    .ws-clock {{ font-family: Consolas, monospace; font-size: 12px; color: var(--ws-muted); padding: 0 4px; }}
-    .ws-btn, .ws-sel {{ height: 26px; padding: 0 8px; border-radius: var(--ws-radius, 5px); border: 1px solid var(--ws-border); background: var(--ws-surface); color: var(--ws-text); font-size: 11.5px; cursor: pointer; }}
+    .ws-badge {{ padding: 2px 8px; border-radius: 999px; font-size: 11px; background: rgba(16,185,129,0.14); color: #34D399; border: 1px solid rgba(16,185,129,0.28); }}
+    .ws-clock {{ font-family: "JetBrains Mono", Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--ws-muted); padding: 0 4px; }}
+    .ws-btn, .ws-sel {{ height: 26px; padding: 0 8px; border-radius: var(--ws-radius, 6px); border: 1px solid var(--ws-border); background: var(--ws-surface); color: var(--ws-text); font-size: 11.5px; cursor: pointer; transition: border-color .16s ease, color .16s ease, background .16s ease; }}
     .ws-btn:hover {{ border-color: var(--ws-accent); color: var(--ws-accent); }}
     .ws-body {{ flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }}
     .ws-body.side-right {{ flex-direction: row-reverse; }}
     .ws-rail {{ width: 54px; background: var(--ws-header); border-right: 1px solid var(--ws-border); display: none; flex-direction: column; align-items: center; padding: 8px 4px; gap: 6px; flex-shrink: 0; }}
-    .ws-rail-btn {{ width: 42px; height: 38px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--ws-muted); font-size: 10.5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }}
-    .ws-rail-btn.active, .ws-rail-btn:hover {{ background: rgba(56,189,248,0.16); border-color: var(--ws-border); color: var(--ws-accent); }}
-    .ws-sidebar {{ display: flex; flex-direction: column; background: var(--ws-surface); border-right: 1px solid var(--ws-border); flex-shrink: 0; backdrop-filter: blur(12px); transition: width .2s ease; overflow: hidden; z-index: 5; }}
-    .ws-body.side-right .ws-sidebar {{ border-right: 0; border-left: 1px solid var(--ws-border); }}
-    .ws-sidebar.collapsed {{ width: 0 !important; border: 0; }}
-    .ws-sidebar.drawer {{ position: absolute; left: 0; top: 0; bottom: 0; box-shadow: 8px 0 28px rgba(0,0,0,0.45); }}
-    .ws-side-search {{ padding: 8px; border-bottom: 1px solid var(--ws-border); }}
-    .ws-side-search input {{ width: 100%; height: 26px; padding: 0 8px; border-radius: var(--ws-radius, 5px); border: 1px solid var(--ws-border); background: rgba(0,0,0,0.18); color: var(--ws-text); font-size: 12px; }}
-    .ws-nav-list {{ flex: 1; overflow-y: auto; padding: 6px; }}
-    .ws-grp-hd {{ font-size: 11px; font-weight: 700; color: var(--ws-muted); padding: 6px 8px 3px; letter-spacing: 0.4px; }}
-    .ws-nav-item {{ display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; padding: 6px 9px; margin-bottom: 2px; border-radius: var(--ws-radius, 6px); border: 1px solid transparent; background: transparent; color: var(--ws-text); font-size: 12.5px; cursor: pointer; }}
-    .ws-nav-item:hover {{ background: rgba(56,189,248,0.10); }}
-    .ws-nav-item.active {{ background: rgba(56,189,248,0.18); border-color: var(--ws-border); color: var(--ws-accent); font-weight: 600; }}
-    .ws-node-badge {{ margin-left: auto; font-size: 9.5px; padding: 0 5px; border-radius: 999px; background: rgba(245,158,11,0.2); color: #FBBF24; border: 1px solid rgba(245,158,11,0.4); }}
+    .ws-rail-btn {{ width: 42px; height: 38px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--ws-muted); font-size: 10.5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; transition: background .16s ease, color .16s ease; }}
+    .ws-rail-btn.active, .ws-rail-btn:hover {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); }}
+    /* 高质感柔和多态侧边栏（嵌入 / 悬浮 / 图标轨 / 隐藏 + 滑动指示器 + 手风琴 + 拖拽调宽） */
+    .ws-sidebar-backdrop {{ position: absolute; inset: 0; z-index: 9; background: rgba(2,6,23,0.32); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity 200ms ease; }}
+    .ws-sidebar-backdrop.show {{ opacity: 1; pointer-events: auto; }}
+    .ws-sidebar {{ position: relative; display: flex; flex-direction: column; background: var(--ws-surface); border-right: 1px solid var(--ws-border); flex-shrink: 0; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 2px 0 18px rgba(0,0,0,0.08); transition: width 210ms cubic-bezier(0.2,0,0,1), transform 220ms cubic-bezier(0.2,0,0,1), opacity 180ms ease; overflow: visible; z-index: 10; }}
+    .ws-body.side-right .ws-sidebar {{ border-right: 0; border-left: 1px solid var(--ws-border); box-shadow: -2px 0 18px rgba(0,0,0,0.08); }}
+    .ws-sidebar.is-hidden {{ width: 0 !important; border: 0 !important; opacity: 0; pointer-events: none; overflow: hidden; }}
+    .ws-sidebar.is-floating {{ position: absolute; left: 10px; top: 10px; bottom: 10px; border-radius: 12px; border: 1px solid var(--ws-border); box-shadow: 0 14px 40px rgba(0,0,0,0.34), 0 2px 8px rgba(0,0,0,0.18); }}
+    .ws-body.side-right .ws-sidebar.is-floating {{ left: auto; right: 10px; }}
+    .ws-sidebar.is-floating.is-hidden {{ transform: translateX(-18px); }}
+    .ws-body.side-right .ws-sidebar.is-floating.is-hidden {{ transform: translateX(18px); }}
+    .ws-sidebar.is-rail {{ width: 56px !important; }}
+    .ws-sidebar.is-rail .ws-side-search, .ws-sidebar.is-rail .ws-grp-hd-lbl, .ws-sidebar.is-rail .ws-grp-caret, .ws-sidebar.is-rail .ws-nav-lbl, .ws-sidebar.is-rail .ws-node-badge, .ws-sidebar.is-rail .ws-side-title {{ opacity: 0; width: 0; overflow: hidden; pointer-events: none; margin: 0; padding: 0; }}
+    .ws-sidebar.is-rail .ws-side-head {{ justify-content: center; padding: 8px 4px; }}
+    .ws-sidebar.is-rail .ws-side-head .ws-side-act-pin, .ws-sidebar.is-rail .ws-side-head .ws-side-act-hide {{ display: none; }}
+    .ws-sidebar.is-rail .ws-nav-item {{ justify-content: center; padding: 8px 0; }}
+    .ws-sidebar.is-rail .ws-grp-hd {{ justify-content: center; padding: 6px 0; }}
+    .ws-side-head {{ display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 8px 10px 6px; flex-shrink: 0; }}
+    .ws-side-title {{ font-size: 11px; font-weight: 600; color: var(--ws-muted); letter-spacing: 0.4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .ws-side-acts {{ display: flex; align-items: center; gap: 2px; flex-shrink: 0; }}
+    .ws-side-ico-btn {{ width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: var(--ws-muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background .15s ease, color .15s ease; }}
+    .ws-side-ico-btn:hover, .ws-side-ico-btn.active {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); }}
+    .ws-side-search {{ padding: 2px 10px 8px; flex-shrink: 0; }}
+    .ws-side-search input {{ width: 100%; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--ws-border); background: rgba(128,128,128,0.08); color: var(--ws-text); font-size: 12px; outline: none; transition: border-color .16s ease, box-shadow .16s ease; }}
+    .ws-side-search input:focus {{ border-color: var(--ws-accent); box-shadow: 0 0 0 2px rgba(56,189,248,0.16); }}
+    .ws-nav-list {{ position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 4px 8px 10px; scrollbar-width: thin; }}
+    .ws-nav-indicator {{ position: absolute; left: 8px; top: 0; width: 3px; border-radius: 999px; background: var(--ws-accent); box-shadow: 0 0 8px rgba(56,189,248,0.45); pointer-events: none; opacity: 0; transform: translate3d(0,0,0); transition: transform 200ms cubic-bezier(0.2,0,0,1), height 200ms cubic-bezier(0.2,0,0,1), opacity 150ms ease; z-index: 2; }}
+    .ws-nav-indicator.is-ready {{ opacity: 1; }}
+    .ws-grp {{ margin-bottom: 4px; }}
+    .ws-grp-hd {{ display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; font-size: 11px; font-weight: 600; color: var(--ws-muted); padding: 6px 8px 4px; border-radius: 7px; cursor: pointer; text-align: left; letter-spacing: 0.3px; transition: background .15s ease, color .15s ease; }}
+    .ws-grp-hd:hover {{ background: rgba(148,163,184,0.10); color: var(--ws-text); }}
+    .ws-grp-caret {{ width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: transform 180ms cubic-bezier(0.2,0,0,1); }}
+    .ws-grp.is-open > .ws-grp-hd .ws-grp-caret {{ transform: rotate(90deg); }}
+    .ws-grp-children {{ display: grid; grid-template-rows: 0fr; transition: grid-template-rows 200ms cubic-bezier(0.2,0,0,1); }}
+    .ws-grp.is-open > .ws-grp-children {{ grid-template-rows: 1fr; }}
+    .ws-grp-inner {{ min-height: 0; overflow: hidden; padding-left: 4px; }}
+    .ws-nav-item {{ position: relative; display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 10px; margin-bottom: 2px; border-radius: 8px; border: 0; background: transparent; color: var(--ws-text); font-size: 12.5px; cursor: pointer; transition: background .16s ease, color .16s ease; }}
+    .ws-nav-item:hover {{ background: rgba(56,189,248,0.09); }}
+    .ws-nav-item.active {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); font-weight: 600; }}
+    .ws-nav-ico {{ width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; opacity: 0.85; }}
+    .ws-nav-lbl {{ flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: opacity 150ms ease; }}
+    .ws-node-badge {{ margin-left: auto; font-size: 9.5px; padding: 1px 6px; border-radius: 999px; background: rgba(245,158,11,0.16); color: #FBBF24; flex-shrink: 0; }}
+    /* 外缘拖拽调宽热区（双击恢复默认宽度） */
+    .ws-side-resizer {{ position: absolute; top: 0; right: -3px; bottom: 0; width: 6px; cursor: col-resize; z-index: 25; }}
+    .ws-body.side-right .ws-side-resizer {{ right: auto; left: -3px; }}
+    .ws-side-resizer::after {{ content: ""; position: absolute; top: 8px; bottom: 8px; left: 2px; width: 2px; border-radius: 999px; background: transparent; transition: background 150ms ease; }}
+    .ws-side-resizer:hover::after, .ws-side-resizer.is-dragging::after {{ background: var(--ws-accent); }}
+    body.is-resizing-col {{ cursor: col-resize !important; user-select: none !important; }}
+    body.is-resizing-col .ws-sidebar {{ transition: none !important; }}
+    /* 图标轨浮出子菜单 */
+    .ws-flyout {{ position: fixed; z-index: 60; min-width: 196px; max-width: 260px; max-height: 70vh; overflow-y: auto; padding: 6px; border-radius: 10px; background: var(--ws-header); border: 1px solid var(--ws-border); backdrop-filter: blur(18px); box-shadow: 0 12px 32px rgba(0,0,0,0.36); }}
+    .ws-flyout-hd {{ font-size: 11px; font-weight: 700; color: var(--ws-muted); padding: 4px 8px 6px; border-bottom: 1px solid var(--ws-border); margin-bottom: 4px; }}
+    /* 隐藏态左侧微呼出把手 */
+    .ws-edge-peek {{ position: absolute; left: 6px; top: 50%; transform: translateY(-50%); z-index: 12; width: 22px; height: 46px; border-radius: 999px; border: 1px solid var(--ws-border); background: var(--ws-header); color: var(--ws-muted); display: none; align-items: center; justify-content: center; cursor: pointer; backdrop-filter: blur(10px); box-shadow: 0 4px 14px rgba(0,0,0,0.25); transition: color .15s ease, border-color .15s ease; }}
+    .ws-edge-peek:hover {{ color: var(--ws-accent); border-color: var(--ws-accent); }}
+    .ws-body.side-right .ws-edge-peek {{ left: auto; right: 6px; }}
     .ws-main-col {{ flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }}
     .ws-tabbar {{ display: none; align-items: center; gap: 4px; padding: 4px 8px; background: var(--ws-header); border-bottom: 1px solid var(--ws-border); overflow-x: auto; flex-shrink: 0; }}
-    .ws-tab {{ display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: var(--ws-radius, 5px); border: 1px solid var(--ws-border); background: var(--ws-surface); color: var(--ws-text); font-size: 11.5px; cursor: pointer; white-space: nowrap; }}
+    .ws-tab {{ display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: var(--ws-radius, 6px); border: 1px solid var(--ws-border); background: var(--ws-surface); color: var(--ws-text); font-size: 11.5px; cursor: pointer; white-space: nowrap; }}
     .ws-tab.active {{ border-color: var(--ws-accent); color: var(--ws-accent); font-weight: 600; }}
-    .ws-hero {{ display: none; padding: 14px 20px; border-bottom: 1px solid var(--ws-border); background: linear-gradient(120deg, rgba(56,189,248,0.18), rgba(168,85,247,0.12)); flex-shrink: 0; }}
-    .ws-crumb {{ display: none; padding: 3px 12px; font-size: 11px; color: var(--ws-muted); border-bottom: 1px solid var(--ws-border); background: rgba(0,0,0,0.12); flex-shrink: 0; }}
-    .ws-main {{ flex: 1; min-width: 0; position: relative; overflow: auto; display: flex; align-items: stretch; justify-content: center; padding: var(--ws-pad, 8px); }}
-    .ws-stage-host {{ width: 100%; height: 100%; position: relative; overflow: auto; display: flex; align-items: center; justify-content: center; }}
+    .ws-hero {{ display: none; padding: 14px 20px; border-bottom: 1px solid var(--ws-border); background: linear-gradient(120deg, rgba(56,189,248,0.16), rgba(168,85,247,0.10)); flex-shrink: 0; }}
+    .ws-crumb {{ display: none; padding: 3px 12px; font-size: 11px; color: var(--ws-muted); border-bottom: 1px solid var(--ws-border); background: rgba(0,0,0,0.08); flex-shrink: 0; }}
+    .ws-main {{ flex: 1; min-width: 0; position: relative; overflow: auto; display: flex; flex-direction: column; align-items: stretch; justify-content: center; padding: var(--ws-pad, 8px); }}
+    .ws-stage-host {{ width: 100%; height: 100%; flex: 1; min-height: 0; position: relative; overflow: auto; display: flex; align-items: center; justify-content: center; }}
+    .ws-subpages {{ display: none; align-items: center; justify-content: center; gap: 6px; padding: 4px 10px; border-top: 1px solid var(--ws-border); background: var(--ws-header); flex-shrink: 0; }}
+    .ws-subpage-btn {{ padding: 2px 10px; border-radius: 999px; border: 1px solid var(--ws-border); background: transparent; color: var(--ws-muted); font-size: 11.5px; cursor: pointer; }}
+    .ws-subpage-btn.active, .ws-subpage-btn:hover {{ border-color: var(--ws-accent); color: var(--ws-accent); background: rgba(56,189,248,0.14); font-weight: 600; }}
     .ws-dock {{ position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 8; display: none; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--ws-header); border: 1px solid var(--ws-accent); backdrop-filter: blur(14px); box-shadow: 0 8px 28px rgba(0,0,0,0.45); max-width: 92%; overflow-x: auto; }}
     .ws-kiosk-pill {{ position: fixed; right: 12px; bottom: 12px; z-index: 20; display: none; gap: 4px; padding: 4px 8px; border-radius: 999px; background: rgba(15,23,42,0.72); border: 1px solid var(--ws-border); backdrop-filter: blur(8px); }}
     .ws-footer {{ display: none; align-items: center; justify-content: space-between; padding: 0 14px; height: 26px; font-size: 11px; color: var(--ws-muted); background: var(--ws-header); border-top: 1px solid var(--ws-border); flex-shrink: 0; }}
     .ws-portal-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; padding: 14px; width: 100%; align-content: start; }}
-    .ws-portal-card {{ padding: 14px; border-radius: var(--ws-radius, 8px); border: 1px solid var(--ws-border); background: var(--ws-surface); cursor: pointer; }}
-    .ws-portal-card:hover {{ border-color: var(--ws-accent); }}
+    .ws-portal-card {{ padding: 14px; border-radius: var(--ws-radius, 10px); border: 1px solid var(--ws-border); background: var(--ws-surface); cursor: pointer; transition: border-color .16s ease, transform .16s ease; }}
+    .ws-portal-card:hover {{ border-color: var(--ws-accent); transform: translateY(-1px); }}
     .ws-auth-gate {{ position: fixed; inset: 0; z-index: 99; display: none; align-items: center; justify-content: center; background: rgba(2,6,23,0.88); backdrop-filter: blur(16px); }}
     .ws-auth-box {{ width: 340px; padding: 24px; border-radius: 12px; border: 1px solid var(--ws-accent); background: var(--ws-surface); display: flex; flex-direction: column; gap: 10px; }}
-    .ws-doc-frame, .ws-ext-frame {{ width: 100%; height: 100%; border: 0; background: #fff; border-radius: var(--ws-radius, 6px); }}
+    .ws-doc-frame, .ws-ext-frame {{ width: 100%; height: 100%; border: 0; background: #fff; border-radius: var(--ws-radius, 8px); }}
     .ws-empty {{ padding: 32px; text-align: center; color: var(--ws-muted); font-size: 13px; }}
+    @media (prefers-reduced-motion: reduce) {{ .ws-sidebar, .ws-nav-indicator, .ws-grp-children, .ws-grp-caret {{ transition: none !important; }} }}
     {custom_css}
   </style>
 </head>
@@ -622,18 +682,22 @@ def render_published_site_html(
   <div class="ws-bg-layer" id="wsBgLayer"></div>
   <div class="ws-bg-overlay" id="wsBgOverlay"></div>
   <div class="ws-auth-gate" id="wsAuthGate"></div>
+  <div class="ws-flyout" id="wsFlyout" hidden></div>
   <div class="ws-app" id="wsApp">
     <div class="ws-ann" id="wsAnnBar"></div>
     <header class="ws-header" id="wsHeader"></header>
     <div class="ws-hero" id="wsHeroBar"></div>
     <div class="ws-body" id="wsBody">
+      <div class="ws-sidebar-backdrop" id="wsSideBackdrop"></div>
       <div class="ws-rail" id="wsRail"></div>
       <aside class="ws-sidebar" id="wsSidebar"></aside>
+      <button type="button" class="ws-edge-peek" id="wsEdgePeek" title="展开导航栏">›</button>
       <div class="ws-main-col">
         <div class="ws-tabbar" id="wsTabbar"></div>
         <div class="ws-crumb" id="wsCrumb"></div>
         <main class="ws-main" id="wsMain">
           <div class="ws-stage-host" id="wsStageHost"><div class="ws-empty">正在加载站点内容...</div></div>
+          <div class="ws-subpages" id="wsSubpages"></div>
           <div class="ws-dock" id="wsDock"></div>
         </main>
       </div>
@@ -665,11 +729,30 @@ def render_published_site_html(
     let curLang = cfg.i18n?.defaultLang || "zh-CN";
     let curNodeId = cfg.site?.defaultNodeId || "";
     let activeGroupId = (cfg.navTree || [])[0]?.id || "";
-    let sideCollapsed = Boolean(cfg.sidebar?.defaultCollapsed || cfg.layout === "floating_drawer");
+    const _lsKey = (k) => `ws_${{WS_SITE.code}}_${{k}}`;
+    let sideDisplayMode = localStorage.getItem(_lsKey("side_mode")) || (cfg.layout === "floating_drawer" ? "floating" : (cfg.sidebar?.displayMode || "docked"));
+    let sideHidden = Boolean(cfg.sidebar?.defaultCollapsed || sideDisplayMode === "floating");
+    let sideRailMode = localStorage.getItem(_lsKey("side_rail")) === "1";
+    let sideWidth = Number(localStorage.getItem(_lsKey("side_w")) || cfg.sidebar?.width || 236);
+    const openGroups = new Set();
     let openTabs = [];
     let carouselPlaying = true;
     let carouselTimer = null;
     let activeRuntime = null;
+    let loadSeq = 0;
+    let offlineBundlePromise = null;
+    let curDashSubPageIdx = 0;
+    let linkParams = {{}};
+
+    function getOfflineBundle() {{
+      if (!WS_STANDALONE) return Promise.resolve(null);
+      if (!offlineBundlePromise) {{
+        offlineBundlePromise = fetch(WS_SNAPSHOT.bundleUrl || "./data/site_bundle.json")
+          .then((r) => (r.ok ? r.json() : WS_SNAPSHOT))
+          .catch(() => WS_SNAPSHOT);
+      }}
+      return offlineBundlePromise;
+    }}
 
     function flattenLeaves(nodes) {{
       const out = [];
@@ -683,6 +766,7 @@ def render_published_site_html(
     let allLeaves = flattenLeaves(cfg.navTree || []);
     if (!curNodeId && allLeaves.length) curNodeId = cfg.layout === "split_portal" ? "__portal__" : allLeaves[0].id;
     if (curNodeId && curNodeId !== "__portal__") openTabs = [curNodeId];
+    (cfg.navTree || []).forEach((g) => {{ if (g.nodeType === "group" || Array.isArray(g.children)) openGroups.add(g.id); }});
 
     function tNode(n) {{
       if (curLang === "en-US") return n.titleEn || n.title || "";
@@ -698,6 +782,7 @@ def render_published_site_html(
 
     function applyThemeAndBg() {{
       const th = WS_THEMES.find((x) => x.id === curTheme) || WS_THEMES[0];
+      document.documentElement.style.colorScheme = th.dark === false ? "light" : "dark";
       Object.entries(th.vars || {{}}).forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
       const ct = cfg.customTokens || {{}};
       if (ct.accentColor) document.documentElement.style.setProperty("--ws-accent", ct.accentColor);
@@ -848,7 +933,11 @@ def render_published_site_html(
         heroEl.style.display = "none";
       }}
 
-      el.querySelector("#wsToggleSide")?.addEventListener("click", () => {{ sideCollapsed = !sideCollapsed; renderSidebar(); }});
+      el.querySelector("#wsToggleSide")?.addEventListener("click", () => {{
+        sideHidden = !sideHidden;
+        renderSidebar();
+        setTimeout(() => window.dispatchEvent(new Event("resize")), 230);
+      }});
       el.querySelector("#wsLangSel")?.addEventListener("change", (e) => {{ curLang = e.target.value; renderAllChrome(); }});
       el.querySelector("#wsThemeSel")?.addEventListener("change", (e) => {{ curTheme = e.target.value; applyThemeAndBg(); }});
       el.querySelector("#wsRefreshBtn")?.addEventListener("click", () => loadActiveNode());
@@ -864,20 +953,71 @@ def render_published_site_html(
       }}));
     }}
 
+    const _flyoutEl = document.getElementById("wsFlyout");
+    let _flyoutTimer = null;
+    function hideFlyoutNow() {{ if (_flyoutEl) _flyoutEl.hidden = true; }}
+    function scheduleHideFlyout() {{
+      if (_flyoutTimer) clearTimeout(_flyoutTimer);
+      _flyoutTimer = setTimeout(hideFlyoutNow, 150);
+    }}
+    _flyoutEl?.addEventListener("mouseenter", () => {{ if (_flyoutTimer) clearTimeout(_flyoutTimer); }});
+    _flyoutEl?.addEventListener("mouseleave", scheduleHideFlyout);
+
+    function showFlyoutFor(triggerEl, title, items) {{
+      if (!_flyoutEl || !items.length) return;
+      if (_flyoutTimer) clearTimeout(_flyoutTimer);
+      _flyoutEl.innerHTML = `<div class="ws-flyout-hd">${{title}}</div>` + items.map((n) => `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-fly-nid="${{n.id}}"><span class="ws-nav-ico">${{n.icon === "sheet" ? "▦" : n.icon === "doc" ? "▤" : n.icon === "link" ? "↗" : "▣"}}</span><span class="ws-nav-lbl">${{tNode(n)}}</span></button>`).join("");
+      _flyoutEl.hidden = false;
+      const r = triggerEl.getBoundingClientRect();
+      const fh = _flyoutEl.offsetHeight || 180;
+      const fw = _flyoutEl.offsetWidth || 210;
+      const top = Math.min(window.innerHeight - fh - 8, Math.max(8, r.top));
+      const left = (r.right + 8 + fw <= window.innerWidth) ? (r.right + 8) : Math.max(8, r.left - fw - 8);
+      _flyoutEl.style.top = `${{top}}px`;
+      _flyoutEl.style.left = `${{left}}px`;
+      _flyoutEl.querySelectorAll("[data-fly-nid]").forEach((b) => b.addEventListener("click", () => {{
+        hideFlyoutNow();
+        selectNode(b.dataset.flyNid);
+      }}));
+    }}
+
+    function syncNavIndicator(instant = false) {{
+      const navEl = document.querySelector("#wsSidebar .ws-nav-list");
+      const indEl = document.getElementById("wsNavIndicator");
+      if (!navEl || !indEl) return;
+      const actEl = navEl.querySelector(".ws-nav-item.active");
+      if (!actEl || actEl.offsetParent === null) {{ indEl.style.opacity = "0"; return; }}
+      const nr = navEl.getBoundingClientRect();
+      const ir = actEl.getBoundingClientRect();
+      const y = ir.top - nr.top + navEl.scrollTop + 4;
+      const h = Math.max(16, ir.height - 8);
+      if (instant) indEl.style.transition = "none";
+      indEl.style.transform = `translate3d(0, ${{Math.round(y)}}px, 0)`;
+      indEl.style.height = `${{Math.round(h)}}px`;
+      indEl.classList.add("is-ready");
+      indEl.style.opacity = "1";
+      if (instant) {{ indEl.getBoundingClientRect(); indEl.style.transition = ""; }}
+    }}
+
     function renderSidebar() {{
       const ly = cfg.layout || "sidebar_left";
       const bodyEl = document.getElementById("wsBody");
       const sb = document.getElementById("wsSidebar");
+      const bd = document.getElementById("wsSideBackdrop");
+      const peek = document.getElementById("wsEdgePeek");
       const rail = document.getElementById("wsRail");
       const dock = document.getElementById("wsDock");
       const tabbar = document.getElementById("wsTabbar");
       const ui = I18N_UI[curLang] || I18N_UI["zh-CN"];
+      hideFlyoutNow();
 
       bodyEl.className = `ws-body ${{ly === "sidebar_right" ? "side-right" : ""}}`;
 
       // 指挥舱底部浮坞 & 展厅自动轮播控制坞
       if (ly === "command_center" || ly === "carousel_wall") {{
         sb.style.display = "none";
+        bd.classList.remove("show");
+        peek.style.display = "none";
         rail.style.display = "none";
         dock.style.display = "flex";
         dock.innerHTML = (ly === "carousel_wall"
@@ -926,41 +1066,166 @@ def render_published_site_html(
 
       if (["top_nav", "hero_banner", "kiosk_pure"].includes(ly)) {{
         sb.style.display = "none";
+        bd.classList.remove("show");
+        peek.style.display = "none";
         return;
       }}
+
+      const isFloating = sideDisplayMode === "floating" || ly === "floating_drawer";
+      const minW = Number(cfg.sidebar?.minWidth || 170);
+      const maxW = Number(cfg.sidebar?.maxWidth || 380);
+      const sw = Math.max(minW, Math.min(maxW, Number(sideWidth || cfg.sidebar?.width || 236)));
       sb.style.display = "flex";
-      const sw = Math.max(170, Math.min(320, Number(cfg.sidebar?.width || 236)));
-      sb.style.width = `${{sw}}px`;
-      sb.className = `ws-sidebar ${{ly === "floating_drawer" ? "drawer" : ""}} ${{sideCollapsed ? "collapsed" : ""}}`;
+      sb.style.width = sideRailMode ? "56px" : `${{sw}}px`;
+      sb.className = `ws-sidebar ${{isFloating ? "is-floating" : ""}} ${{sideRailMode ? "is-rail" : ""}} ${{sideHidden ? "is-hidden" : ""}}`;
+      bd.classList.toggle("show", isFloating && !sideHidden);
+      peek.style.display = sideHidden ? "flex" : "none";
+      peek.textContent = ly === "sidebar_right" ? "‹" : "›";
+      peek.onclick = () => {{ sideHidden = false; renderSidebar(); setTimeout(() => window.dispatchEvent(new Event("resize")), 230); }};
+      bd.onclick = () => {{ sideHidden = true; renderSidebar(); }};
 
       const treeData = (ly === "mix_top_side" || ly === "dual_rail")
         ? ((cfg.navTree || []).filter((g) => g.id === activeGroupId))
         : (cfg.navTree || []);
 
+      // 确保当前激活页所属父分组自动展开
+      const ensureActiveGroupOpen = (nodes) => (nodes || []).forEach((n) => {{
+        if (n.nodeType === "group" || Array.isArray(n.children)) {{
+          const hasAct = flattenLeaves(n.children || []).some((lf) => lf.id === curNodeId);
+          if (hasAct) openGroups.add(n.id);
+        }}
+      }});
+      ensureActiveGroupOpen(treeData);
+
       const renderTree = (nodes) => (nodes || []).filter((x) => !x.hidden).map((n) => {{
         if (n.nodeType === "group" || Array.isArray(n.children)) {{
-          return `<div class="ws-grp"><div class="ws-grp-hd">${{tNode(n)}}</div>${{renderTree(n.children || [])}}</div>`;
+          const isOpen = openGroups.has(n.id);
+          return `<div class="ws-grp ${{isOpen ? "is-open" : ""}}" data-grp-box="${{n.id}}">
+            <button type="button" class="ws-grp-hd" data-grp-toggle="${{n.id}}" aria-expanded="${{isOpen ? "true" : "false"}}" title="${{tNode(n)}}">
+              <span class="ws-grp-caret">▸</span>
+              <span class="ws-nav-ico">◈</span>
+              <span class="ws-grp-hd-lbl">${{tNode(n)}}</span>
+            </button>
+            <div class="ws-grp-children"><div class="ws-grp-inner">${{renderTree(n.children || [])}}</div></div>
+          </div>`;
         }}
         const ico = n.icon === "sheet" ? "▦" : n.icon === "doc" ? "▤" : n.icon === "link" ? "↗" : "▣";
         const bdg = n.badge ? `<span class="ws-node-badge">${{n.badge}}</span>` : "";
-        return `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}" data-kw="${{(tNode(n) + " " + (n.targetCode || "")).toLowerCase()}}"><span>${{ico}}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{tNode(n)}}</span>${{bdg}}</button>`;
+        return `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}" data-kw="${{(tNode(n) + " " + (n.targetCode || "")).toLowerCase()}}" title="${{tNode(n)}}"><span class="ws-nav-ico">${{ico}}</span><span class="ws-nav-lbl">${{tNode(n)}}</span>${{bdg}}</button>`;
       }}).join("");
 
+      const canResize = cfg.sidebar?.resizable !== false && !sideRailMode;
       sb.innerHTML = `
+        <div class="ws-side-head">
+          <span class="ws-side-title">${{ui.menu.replace(/^☰\\s*/, "")}}</span>
+          <div class="ws-side-acts">
+            <button type="button" class="ws-side-ico-btn ws-side-act-pin ${{isFloating ? "active" : ""}}" id="wsSidePinBtn" title="${{isFloating ? "切换为嵌入模式" : "切换为悬浮抽屉"}}">${{isFloating ? "📌" : "⧉"}}</button>
+            <button type="button" class="ws-side-ico-btn" id="wsSideRailBtn" title="${{sideRailMode ? "展开完整侧栏" : "折叠为图标轨"}}">${{sideRailMode ? "»" : "«"}}</button>
+            <button type="button" class="ws-side-ico-btn ws-side-act-hide" id="wsSideHideBtn" title="隐藏导航栏">✕</button>
+          </div>
+        </div>
         ${{cfg.sidebar?.showSearch !== false ? `<div class="ws-side-search"><input type="search" id="wsSideSearch" placeholder="${{ui.search}}" /></div>` : ""}}
         <div class="ws-nav-list">
-          ${{ly === "split_portal" ? `<button type="button" class="ws-nav-item ${{curNodeId === "__portal__" ? "active" : ""}}" data-nav-id="__portal__"><span>❖</span><span>${{ui.portal}}</span></button>` : ""}}
+          <div class="ws-nav-indicator" id="wsNavIndicator"></div>
+          ${{ly === "split_portal" ? `<button type="button" class="ws-nav-item ${{curNodeId === "__portal__" ? "active" : ""}}" data-nav-id="__portal__" title="${{ui.portal}}"><span class="ws-nav-ico">❖</span><span class="ws-nav-lbl">${{ui.portal}}</span></button>` : ""}}
           ${{renderTree(treeData)}}
-        </div>`;
+        </div>
+        ${{canResize ? `<div class="ws-side-resizer" id="wsSideResizer" title="拖拽调节宽度（双击复位）"></div>` : ""}}`;
 
-      sb.querySelectorAll("[data-nav-id]").forEach((b) => b.addEventListener("click", () => {{
-        selectNode(b.dataset.navId);
-        if (ly === "floating_drawer") {{ sideCollapsed = true; renderSidebar(); }}
-      }}));
+      sb.querySelector("#wsSidePinBtn")?.addEventListener("click", () => {{
+        sideDisplayMode = isFloating ? "docked" : "floating";
+        try {{ localStorage.setItem(_lsKey("side_mode"), sideDisplayMode); }} catch {{}}
+        renderSidebar();
+        setTimeout(() => window.dispatchEvent(new Event("resize")), 230);
+      }});
+      sb.querySelector("#wsSideRailBtn")?.addEventListener("click", () => {{
+        sideRailMode = !sideRailMode;
+        try {{ localStorage.setItem(_lsKey("side_rail"), sideRailMode ? "1" : "0"); }} catch {{}}
+        renderSidebar();
+        setTimeout(() => window.dispatchEvent(new Event("resize")), 230);
+      }});
+      sb.querySelector("#wsSideHideBtn")?.addEventListener("click", () => {{
+        sideHidden = true;
+        renderSidebar();
+        setTimeout(() => window.dispatchEvent(new Event("resize")), 230);
+      }});
+
+      // 手风琴展开/收起 & 图标轨浮出菜单
+      sb.querySelectorAll("[data-grp-toggle]").forEach((btn) => {{
+        const gid = btn.dataset.grpToggle;
+        btn.addEventListener("click", () => {{
+          if (sideRailMode) {{
+            const gObj = (cfg.navTree || []).find((x) => x.id === gid);
+            if (gObj) showFlyoutFor(btn, tNode(gObj), flattenLeaves(gObj.children || []));
+            return;
+          }}
+          if (openGroups.has(gid)) openGroups.delete(gid);
+          else openGroups.add(gid);
+          const box = btn.closest("[data-grp-box]");
+          const isNowOpen = openGroups.has(gid);
+          box?.classList.toggle("is-open", isNowOpen);
+          btn.setAttribute("aria-expanded", isNowOpen ? "true" : "false");
+          setTimeout(() => syncNavIndicator(false), 210);
+        }});
+        if (sideRailMode) {{
+          btn.addEventListener("mouseenter", () => {{
+            const gObj = (cfg.navTree || []).find((x) => x.id === gid);
+            if (gObj) showFlyoutFor(btn, tNode(gObj), flattenLeaves(gObj.children || []));
+          }});
+          btn.addEventListener("mouseleave", scheduleHideFlyout);
+        }}
+      }});
+
+      sb.querySelectorAll("[data-nav-id]").forEach((b) => {{
+        b.addEventListener("click", () => {{
+          selectNode(b.dataset.navId);
+          if (isFloating) {{ sideHidden = true; renderSidebar(); }}
+        }});
+      }});
+
       sb.querySelector("#wsSideSearch")?.addEventListener("input", (e) => {{
         const q = e.target.value.trim().toLowerCase();
         sb.querySelectorAll(".ws-nav-item").forEach((it) => {{ it.style.display = !q || (it.dataset.kw || "").includes(q) ? "" : "none"; }});
+        if (q) sb.querySelectorAll("[data-grp-box]").forEach((g) => g.classList.add("is-open"));
+        syncNavIndicator(true);
       }});
+
+      // 拖拽调节宽度（Pointer Events + 双击复位）
+      const resizer = sb.querySelector("#wsSideResizer");
+      if (resizer) {{
+        resizer.addEventListener("dblclick", () => {{
+          sideWidth = Number(cfg.sidebar?.width || 236);
+          try {{ localStorage.removeItem(_lsKey("side_w")); }} catch {{}}
+          sb.style.width = `${{sideWidth}}px`;
+          window.dispatchEvent(new Event("resize"));
+        }});
+        resizer.addEventListener("pointerdown", (e) => {{
+          e.preventDefault();
+          const startX = e.clientX;
+          const startW = sb.getBoundingClientRect().width;
+          const dir = ly === "sidebar_right" ? -1 : 1;
+          resizer.classList.add("is-dragging");
+          document.body.classList.add("is-resizing-col");
+          resizer.setPointerCapture?.(e.pointerId);
+          const onMove = (mv) => {{
+            const nextW = Math.max(minW, Math.min(maxW, Math.round(startW + (mv.clientX - startX) * dir)));
+            sideWidth = nextW;
+            sb.style.width = `${{nextW}}px`;
+          }};
+          const onUp = () => {{
+            resizer.classList.remove("is-dragging");
+            document.body.classList.remove("is-resizing-col");
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            try {{ localStorage.setItem(_lsKey("side_w"), String(sideWidth)); }} catch {{}}
+            window.dispatchEvent(new Event("resize"));
+          }};
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        }});
+      }}
+
+      requestAnimationFrame(() => syncNavIndicator(true));
     }}
 
     function renderBreadcrumb() {{
@@ -990,17 +1255,119 @@ def render_published_site_html(
       const nd = allLeaves.find((x) => x.id === nid);
       if (nd && nd.openMode === "newtab" && nd.url) {{ window.open(nd.url, "_blank", "noopener"); return; }}
       curNodeId = nid;
+      curDashSubPageIdx = 0;
+      linkParams = {{}};
       if (nid !== "__portal__" && !openTabs.includes(nid)) openTabs.push(nid);
       renderAllChrome();
       loadActiveNode();
     }}
 
+    function _renderDashboardStage(host, subEl, dash, datasetsMap, seq) {{
+      if (seq !== loadSeq) return;
+      const dcfg = dash.config || {{}};
+      const pages = Array.isArray(dcfg.pages) && dcfg.pages.length ? dcfg.pages : [{{ name: "主视图", widgets: dcfg.widgets || [] }}];
+      const pIdx = Math.max(0, Math.min(pages.length - 1, curDashSubPageIdx));
+      curDashSubPageIdx = pIdx;
+      const widgets = pages[pIdx].widgets || dcfg.widgets || [];
+      const cw = Number(dcfg.width || 1280), ch = Number(dcfg.height || 720);
+      const bgStyle = dcfg.bgColor || "transparent";
+
+      if (pages.length > 1) {{
+        subEl.style.display = "flex";
+        subEl.innerHTML = pages.map((pg, i) => `<button type="button" class="ws-subpage-btn ${{i === pIdx ? "active" : ""}}" data-sub-idx="${{i}}">${{pg.name || `页面 ${{i + 1}}`}}</button>`).join("");
+        subEl.querySelectorAll("[data-sub-idx]").forEach((b) => b.addEventListener("click", () => {{
+          curDashSubPageIdx = Number(b.dataset.subIdx) || 0;
+          if (activeRuntime?.destroy) {{ try {{ activeRuntime.destroy(); }} catch {{}} activeRuntime = null; }}
+          _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
+        }}));
+      }} else {{
+        subEl.style.display = "none";
+      }}
+
+      host.innerHTML = `<div id="wsCanvasStage" class="bi-canvas" style="position:relative;width:${{cw}}px;height:${{ch}}px;background:${{bgStyle}};transform-origin:top left;flex-shrink:0;"></div>`;
+      const stage = document.getElementById("wsCanvasStage");
+      const fit = () => {{
+        if (!stage) return;
+        const sc = Math.min((host.clientWidth - 12) / cw, (host.clientHeight - 12) / ch);
+        stage.style.transform = `scale(${{Math.max(0.25, sc)}})`;
+      }};
+      fit();
+      window.onresize = fit;
+
+      const RT = window.__WS_RUNTIME;
+      if (!RT?.renderScreenWithContainers || !RT?.renderBiWidget) return;
+      const runtime = RT.ScreenRuntime ? new RT.ScreenRuntime({{
+        config: dcfg,
+        widgets,
+        datasetsMap,
+        canvasEl: stage,
+        dashboardId: dash.id,
+        interactive: true,
+        onSwitchScreenPage: (idx) => {{
+          curDashSubPageIdx = Number(idx) || 0;
+          if (activeRuntime?.destroy) {{ try {{ activeRuntime.destroy(); }} catch {{}} activeRuntime = null; }}
+          _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
+        }},
+      }}) : null;
+      activeRuntime = runtime;
+      const containerTypes = RT.CONTAINER_WIDGET_TYPES || new Set(["ctrl_tab_container", "ctrl_group_box", "ctrl_stack_container", "ctrl_dialog", "ctrl_layout_box", "ctrl_splitter", "ctrl_scroll_area"]);
+      const noHeadTypes = new Set(["kpi", "text", "decoration", "shape", "image", "clock", "marquee", "countdown", "video", "iframe"]);
+      const createWidgetNode = (w) => {{
+        const el = document.createElement("div");
+        const isDeco = w.type === "decoration" || w.type === "shape";
+        const isCtrl = String(w.type || "").startsWith("ctrl_");
+        el.className = `bi-widget ${{(w.style || {{}}).frame === "tech" ? "frame-tech" : ""}} ${{isDeco ? "is-deco" : ""}} ${{isCtrl ? "is-qctrl" : ""}}`.trim();
+        el.dataset.wid = w.id;
+        el.dataset.wtype = w.type || "";
+        el.style.position = "absolute";
+        el.style.left = `${{w.x || 0}}px`;
+        el.style.top = `${{w.y || 0}}px`;
+        el.style.width = `${{w.w || 320}}px`;
+        el.style.height = `${{w.h || 200}}px`;
+        el.style.zIndex = String(w.zIndex || 1);
+        const showHead = !noHeadTypes.has(w.type) && (w.style || {{}}).showHeader !== false && w.title;
+        if (showHead) {{
+          const head = document.createElement("div");
+          head.className = "bi-widget-head";
+          head.innerHTML = `<span class="bi-widget-title">${{w.title || ""}}</span>`;
+          el.appendChild(head);
+        }}
+        const body = document.createElement("div");
+        body.className = "bi-widget-body";
+        el.appendChild(body);
+        if (!containerTypes.has(w.type)) {{
+          requestAnimationFrame(() => RT.renderBiWidget(body, w, datasetsMap, {{
+            linkParams,
+            interactive: true,
+            runtime,
+            onLinkClick: (srcW, val) => {{
+              const lp = (srcW.dataConfig || {{}}).linkParam;
+              if (lp) {{
+                linkParams[lp] = linkParams[lp] === val ? "" : val;
+                _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
+              }}
+            }},
+            onSignal: (srcW, sig, payload) => runtime?.emit?.(srcW.id, sig, payload),
+            onRequestWriteback: (req) => runtime?.openWritebackModal?.(req),
+            onRequestBatchWriteback: (req) => runtime?.openBatchWritebackModal?.(req),
+          }}));
+        }}
+        return el;
+      }};
+      RT.renderScreenWithContainers(stage, widgets, createWidgetNode, {{ runtime, datasetsMap, designMode: false }});
+      runtime?.startTimers?.();
+    }}
+
     async function loadActiveNode() {{
+      const seq = ++loadSeq;
       if (activeRuntime?.destroy) {{
         try {{ activeRuntime.destroy(); }} catch {{}}
         activeRuntime = null;
       }}
       const host = document.getElementById("wsStageHost");
+      const subEl = document.getElementById("wsSubpages");
+      if (subEl) subEl.style.display = "none";
+
       if (curNodeId === "__portal__") {{
         host.innerHTML = `<div class="ws-portal-grid">${{allLeaves.map((n) => `<div class="ws-portal-card" data-open-nid="${{n.id}}"><div style="font-weight:700;margin-bottom:6px;">${{tNode(n)}}</div><div style="font-size:11px;color:var(--ws-muted);">${{n.nodeType}} · ${{n.targetCode || ""}}</div></div>`).join("")}}</div>`;
         host.querySelectorAll("[data-open-nid]").forEach((c) => c.addEventListener("click", () => selectNode(c.dataset.openNid)));
@@ -1014,127 +1381,93 @@ def render_published_site_html(
       }}
 
       const apiBase = (cfg.site?.apiBase || "").replace(/\\/$/, "");
-      if (WS_STANDALONE && !apiBase) {{
-        const snap = (WS_SNAPSHOT.pages || {{}})[node.targetCode || node.id] || {{}};
-        host.innerHTML = `<div style="padding:20px;max-width:980px;width:100%;margin:0 auto;">
-          <h2 style="margin-bottom:8px;">${{tNode(node)}}</h2>
-          <div style="font-size:12px;color:var(--ws-muted);margin-bottom:14px;">离线静态发布包快照模式 · 类型: ${{node.nodeType}} · 编码: ${{node.targetCode || "—"}}</div>
-          <pre style="padding:14px;border-radius:8px;border:1px solid var(--ws-border);background:var(--ws-surface);overflow:auto;max-height:70vh;font-size:12px;">${{JSON.stringify(snap, null, 2)}}</pre>
-        </div>`;
-        return;
-      }}
-
       const qParams = {{}};
       if (node.queryParams) {{
         new URLSearchParams(node.queryParams.replace(/^\\?/, "")).forEach((v, k) => {{ qParams[k] = v; }});
       }}
 
-      if (node.nodeType === "dashboard" && node.targetId) {{
+      // 大屏：在线优先，独立包模式（或在线失败时）无缝加载包内完整固化大屏配置与真实数据集
+      if (node.nodeType === "dashboard" && (node.targetId || node.targetCode)) {{
         host.innerHTML = `<div class="ws-empty">正在加载大屏...</div>`;
-        try {{
-          const [dRes, dataRes] = await Promise.all([
-            fetch(`${{apiBase}}/api/dashboards/${{node.targetId}}`),
-            fetch(`${{apiBase}}/api/dashboards/${{node.targetId}}/data`, {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ params: qParams }}) }}),
-          ]);
-          if (!dRes.ok) throw new Error(`大屏定义加载失败 HTTP ${{dRes.status}}`);
-          const dash = await dRes.json();
-          const dataPack = dataRes.ok ? await dataRes.json() : {{}};
-          const dcfg = dash.config || {{}};
-          const datasetsMap = dataPack.datasets || {{}};
-          const pages = Array.isArray(dcfg.pages) && dcfg.pages.length ? dcfg.pages : [{{ widgets: dcfg.widgets || [] }}];
-          const widgets = pages[0].widgets || dcfg.widgets || [];
-          const cw = Number(dcfg.width || 1280), ch = Number(dcfg.height || 720);
-          const bgStyle = dcfg.bgColor || "transparent";
-          host.innerHTML = `<div id="wsCanvasStage" class="bi-canvas" style="position:relative;width:${{cw}}px;height:${{ch}}px;background:${{bgStyle}};transform-origin:top left;flex-shrink:0;"></div>`;
-          const stage = document.getElementById("wsCanvasStage");
-          const fit = () => {{
-            const sc = Math.min((host.clientWidth - 12) / cw, (host.clientHeight - 12) / ch);
-            stage.style.transform = `scale(${{Math.max(0.25, sc)}})`;
-          }};
-          fit();
-          window.onresize = fit;
-          const RT = window.__WS_RUNTIME;
-          if (RT?.renderScreenWithContainers && RT?.renderBiWidget) {{
-            const runtime = RT.ScreenRuntime ? new RT.ScreenRuntime({{
-              config: dcfg,
-              widgets,
-              datasetsMap,
-              canvasEl: stage,
-              dashboardId: dash.id,
-              interactive: true,
-            }}) : null;
-            activeRuntime = runtime;
-            const containerTypes = RT.CONTAINER_WIDGET_TYPES || new Set(["container_tabs", "container_panel", "container_scroll", "container_splitter"]);
-            const noHeadTypes = new Set(["kpi", "text", "decoration", "shape", "image", "clock", "marquee", "countdown", "video", "iframe"]);
-            const createWidgetNode = (w) => {{
-              const el = document.createElement("div");
-              const isDeco = w.type === "decoration" || w.type === "shape";
-              const isCtrl = String(w.type || "").startsWith("ctrl_");
-              el.className = `bi-widget ${{(w.style || {{}}).frame === "tech" ? "frame-tech" : ""}} ${{isDeco ? "is-deco" : ""}} ${{isCtrl ? "is-qctrl" : ""}}`.trim();
-              el.dataset.wid = w.id;
-              el.dataset.wtype = w.type || "";
-              el.style.position = "absolute";
-              el.style.left = `${{w.x || 0}}px`;
-              el.style.top = `${{w.y || 0}}px`;
-              el.style.width = `${{w.w || 320}}px`;
-              el.style.height = `${{w.h || 200}}px`;
-              el.style.zIndex = String(w.zIndex || 1);
-              const showHead = !noHeadTypes.has(w.type) && (w.style || {{}}).showHeader !== false && w.title;
-              if (showHead) {{
-                const head = document.createElement("div");
-                head.className = "bi-widget-head";
-                head.innerHTML = `<span class="bi-widget-title">${{w.title || ""}}</span>`;
-                el.appendChild(head);
-              }}
-              const body = document.createElement("div");
-              body.className = "bi-widget-body";
-              el.appendChild(body);
-              if (!containerTypes.has(w.type)) {{
-                requestAnimationFrame(() => RT.renderBiWidget(body, w, datasetsMap, {{
-                  interactive: true,
-                  runtime,
-                  onSignal: (srcW, sig, payload) => runtime?.emit?.(srcW.id, sig, payload),
-                }}));
-              }}
-              return el;
-            }};
-            RT.renderScreenWithContainers(stage, widgets, createWidgetNode, {{ runtime, datasetsMap, designMode: false }});
-            runtime?.startTimers?.();
+        let dash = null, datasetsMap = {{}};
+        if (!WS_STANDALONE || apiBase) {{
+          try {{
+            const [dRes, dataRes] = await Promise.all([
+              fetch(`${{apiBase}}/api/dashboards/${{node.targetId}}`),
+              fetch(`${{apiBase}}/api/dashboards/${{node.targetId}}/data`, {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ params: qParams }}) }}),
+            ]);
+            if (dRes.ok) {{
+              dash = await dRes.json();
+              datasetsMap = dataRes.ok ? ((await dataRes.json()).datasets || {{}}) : {{}};
+            }}
+          }} catch {{}}
+        }}
+        if (!dash && WS_STANDALONE) {{
+          const bundle = await getOfflineBundle();
+          const pagesMap = (bundle && bundle.pages) || {{}};
+          const snap = pagesMap[node.targetCode] || pagesMap[`dashboard:${{node.targetId}}`] || pagesMap[node.id] || null;
+          if (snap && snap.config) {{
+            dash = snap;
+            datasetsMap = snap.datasets || {{}};
           }}
-        }} catch (err) {{
-          host.innerHTML = `<div class="ws-empty">大屏加载失败: ${{err.message || err}}</div>`;
         }}
-      }} else if ((node.nodeType === "document" || node.nodeType === "report") && node.targetId) {{
+        if (seq !== loadSeq) return;
+        if (!dash) {{ host.innerHTML = `<div class="ws-empty">大屏加载失败或未打包该大屏快照</div>`; return; }}
+        _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
+      }} else if ((node.nodeType === "document" || node.nodeType === "report") && (node.targetId || node.targetCode)) {{
         const label = node.nodeType === "document" ? "文档" : "表单";
-        host.innerHTML = `<div class="ws-empty">正在生成${{label}}预览...</div>`;
-        try {{
-          const ep = node.nodeType === "document"
-            ? `${{apiBase}}/api/documents/${{node.targetId}}/export`
-            : `${{apiBase}}/api/reports/${{node.targetId}}/export`;
-          const resp = await fetch(ep, {{
-            method: "POST",
-            headers: {{ "Content-Type": "application/json" }},
-            body: JSON.stringify({{ format: "html", params: qParams }}),
-          }});
-          if (!resp.ok) throw new Error(`HTTP ${{resp.status}}`);
-          const htmlText = await resp.text();
-          host.innerHTML = `<iframe class="ws-doc-frame"></iframe>`;
-          host.querySelector("iframe").srcdoc = htmlText;
-        }} catch (err) {{
-          host.innerHTML = `<div class="ws-empty">${{label}}加载失败: ${{err.message || err}}</div>`;
+        host.innerHTML = `<div class="ws-empty">正在加载${{label}}...</div>`;
+        if (!WS_STANDALONE || apiBase) {{
+          try {{
+            const ep = node.nodeType === "document"
+              ? `${{apiBase}}/api/documents/${{node.targetId}}/export`
+              : `${{apiBase}}/api/reports/${{node.targetId}}/export`;
+            const resp = await fetch(ep, {{
+              method: "POST",
+              headers: {{ "Content-Type": "application/json" }},
+              body: JSON.stringify({{ format: "html", params: qParams }}),
+            }});
+            if (seq !== loadSeq) return;
+            if (resp.ok) {{
+              const htmlText = await resp.text();
+              host.innerHTML = `<iframe class="ws-doc-frame"></iframe>`;
+              host.querySelector("iframe").srcdoc = htmlText;
+              return;
+            }}
+          }} catch {{}}
         }}
+        if (WS_STANDALONE) {{
+          const bundle = await getOfflineBundle();
+          const pagesMap = (bundle && bundle.pages) || {{}};
+          const snap = pagesMap[node.targetCode] || pagesMap[`${{node.nodeType}}:${{node.targetId}}`] || pagesMap[node.id] || null;
+          if (seq !== loadSeq) return;
+          if (snap && snap.htmlPath) {{
+            host.innerHTML = `<iframe class="ws-doc-frame" src="${{snap.htmlPath}}"></iframe>`;
+            return;
+          }}
+        }}
+        host.innerHTML = `<div class="ws-empty">${{label}}加载失败</div>`;
       }} else {{
         host.innerHTML = `<div class="ws-empty">未绑定有效模板</div>`;
       }}
     }}
 
-    // 接收网站设计器的实时热更新补丁（0ms 无刷新更新风格、布局、顶栏、底图与目录树）
+    function _curNodeSig() {{
+      const nd = allLeaves.find((x) => x.id === curNodeId);
+      if (!nd) return "";
+      return [nd.id, nd.nodeType, nd.targetId, nd.targetCode, nd.url, nd.queryParams].join("|");
+    }}
+
+    // 接收网站设计器的实时热更新补丁（0ms 无刷新更新风格、布局、顶栏、底图、侧栏与目录树；当前节点模板变化时自动重载）
     window.addEventListener("message", (ev) => {{
       const d = ev.data;
       if (!d || d.type !== "ws-live-patch" || !d.config) return;
+      const prevSig = _curNodeSig();
       const prevNodeId = curNodeId;
       cfg = d.config;
       curTheme = cfg.theme || curTheme;
+      if (cfg.sidebar?.displayMode) sideDisplayMode = cfg.sidebar.displayMode;
+      if (cfg.sidebar?.width) sideWidth = Number(cfg.sidebar.width) || sideWidth;
       if (cfg.i18n?.defaultLang && !(cfg.i18n.enabledLangs || []).includes(curLang)) curLang = cfg.i18n.defaultLang;
       allLeaves = flattenLeaves(cfg.navTree || []);
       if (!allLeaves.find((x) => x.id === curNodeId) && curNodeId !== "__portal__") {{
@@ -1144,7 +1477,7 @@ def render_published_site_html(
       applyThemeAndBg();
       renderAuthGateIfNeeded();
       renderAllChrome();
-      if (curNodeId !== prevNodeId) loadActiveNode();
+      if (curNodeId !== prevNodeId || _curNodeSig() !== prevSig) loadActiveNode();
     }});
 
     setInterval(() => {{
@@ -1177,14 +1510,59 @@ def render_published_site_html(
 </html>"""
 
 
-def build_web_site_package_zip(site_id: int, include_runtime: bool = False) -> tuple[str, bytes]:
-    """将指定 Web 站点一键打包为标准可独立部署的 ZIP 发布包（可选内含静态运行时）。"""
+def _collect_dashboard_dataset_codes(dcfg: dict[str, Any]) -> list[str]:
+    """提取大屏所有单页与多子页引用的数据集编码列表。"""
+    all_w: list[dict[str, Any]] = list(dcfg.get("widgets") or [])
+    for pg in (dcfg.get("pages") or []):
+        if isinstance(pg, dict):
+            all_w.extend(pg.get("widgets") or [])
+    codes = {
+        str((w.get("dataConfig") or {}).get("datasetCode") or "").strip()
+        for w in all_w
+        if isinstance(w, dict) and (w.get("dataConfig") or {}).get("datasetCode")
+    }
+    return sorted(codes)
+
+
+def _detect_extra_vendors(all_widget_types: set[str]) -> list[str]:
+    """根据大屏实际使用的组件类型，按需补充对应的离线 vendor 资源。"""
+    out = [
+        "vendor/echarts.min.js",
+        "vendor/china_provinces.geojson",
+        "vendor/world_land.geojson",
+    ]
+    if any(t.startswith("gl_") for t in all_widget_types):
+        out.append("vendor/echarts-gl.min.js")
+    if "viz_uplot_scope" in all_widget_types:
+        out.extend(["vendor/uPlot.iife.min.js", "vendor/uPlot.min.css"])
+    if "viz_mermaid" in all_widget_types:
+        out.append("vendor/mermaid.min.js")
+    if "viz_cyto_topo" in all_widget_types:
+        out.append("vendor/cytoscape.min.js")
+    if any(t.startswith("geo_") for t in all_widget_types):
+        out.extend(["vendor/deck.gl.min.js", "vendor/maplibre-gl.js", "vendor/maplibre-gl.css", "vendor/pmtiles.js"])
+    if any(t.startswith("l7_") for t in all_widget_types):
+        out.extend(["vendor/l7.min.js", "vendor/maplibre-gl.js", "vendor/maplibre-gl.css"])
+    return list(dict.fromkeys(out))
+
+
+def build_web_site_package_zip(site_id: int, include_runtime: bool = True) -> tuple[str, bytes]:
+    """将指定站点一键打包为真正可 100% 离线独立运行的完整发布包（含静态运行时、真实大屏数据、预渲染报表/文档 HTML 及一键启动脚本）。"""
+    from urllib.parse import parse_qs
+
+    from backend.services.datasource_service import execute_datasets_parallel
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_html
+    from backend.services.export_service import export_report_to_html
+    from backend.services.report_engine import render_report
+
     site = get_web_site(site_id)
     if not site:
         raise ValueError("站点不存在")
 
     cfg = copy.deepcopy(site.get("config") or {})
     assets_to_pack: list[tuple[str, bytes]] = []
+    packed_asset_names: set[str] = set()
     uploads_dir = get_uploads_dir()
 
     def _bundle_upload_url(url: str, prefix: str) -> str:
@@ -1195,8 +1573,10 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = False) -> t
         for cand in uploads_dir.glob(f"{uid}*"):
             if cand.is_file():
                 rel = f"assets/{prefix}_{cand.name}"
-                assets_to_pack.append((rel, cand.read_bytes()))
-                return rel
+                if rel not in packed_asset_names:
+                    packed_asset_names.add(rel)
+                    assets_to_pack.append((rel, cand.read_bytes()))
+                return f"./{rel}"
         return url
 
     if isinstance(cfg.get("header"), dict) and cfg["header"].get("logoUrl"):
@@ -1205,35 +1585,195 @@ def build_web_site_package_zip(site_id: int, include_runtime: bool = False) -> t
         cfg["background"]["imageUrl"] = _bundle_upload_url(cfg["background"]["imageUrl"], "bg")
 
     pages_snapshot: dict[str, Any] = {}
+    pages_inline_index: dict[str, Any] = {}
+    html_pages_to_pack: list[tuple[str, bytes]] = []
+    all_widget_types: set[str] = set()
     leaves = _flatten_nav_leaves(cfg.get("navTree") or [])
+
     with get_meta_conn() as conn:
         for lf in leaves:
             ntype, tid, tcode = lf.get("nodeType"), lf.get("targetId"), lf.get("targetCode") or lf.get("id")
+            q_raw = str(lf.get("queryParams") or "").lstrip("?")
+            q_params = {k: v[-1] for k, v in parse_qs(q_raw).items() if v} if q_raw else {}
+
             if ntype == "dashboard" and tid:
                 r = conn.execute("SELECT id, code, name, category, config_json FROM dashboards WHERE id = ?", (int(tid),)).fetchone()
                 if r:
-                    pages_snapshot[tcode] = {"type": "dashboard", "id": r["id"], "code": r["code"], "name": r["name"], "category": r["category"], "config": json.loads(r["config_json"] or "{}")}
+                    dcfg = json.loads(r["config_json"] or "{}")
+                    # 收集组件类型以便按需打包 vendor，并改写大屏图片资源路径
+                    for w in list(dcfg.get("widgets") or []) + [ww for pg in (dcfg.get("pages") or []) for ww in (pg.get("widgets") or [])]:
+                        if isinstance(w, dict):
+                            if w.get("type"):
+                                all_widget_types.add(str(w["type"]))
+                            st = w.get("style") or {}
+                            if isinstance(st, dict) and isinstance(st.get("url"), str) and "/api/uploads/" in st["url"]:
+                                st["url"] = _bundle_upload_url(st["url"], f"w_{r['id']}")
+                    ds_codes = _collect_dashboard_dataset_codes(dcfg)
+                    ds_map: dict[str, Any] = {}
+                    if ds_codes:
+                        try:
+                            ds_map, _ = execute_datasets_parallel(ds_codes, runtime_params=q_params, limit=1000)
+                        except Exception:
+                            ds_map = {}
+                    page_entry = {
+                        "type": "dashboard",
+                        "id": int(r["id"]),
+                        "code": str(r["code"]),
+                        "name": str(r["name"]),
+                        "category": str(r["category"] or ""),
+                        "config": dcfg,
+                        "datasets": ds_map,
+                    }
+                    pages_snapshot[tcode] = page_entry
+                    pages_snapshot[f"dashboard:{r['id']}"] = page_entry
+                    pages_inline_index[tcode] = {"type": "dashboard", "id": int(r["id"]), "code": str(r["code"]), "name": str(r["name"])}
             elif ntype == "report" and tid:
-                r = conn.execute("SELECT id, code, name FROM reports WHERE id = ?", (int(tid),)).fetchone()
+                r = conn.execute("SELECT id, code, name, config_json FROM reports WHERE id = ?", (int(tid),)).fetchone()
                 if r:
-                    pages_snapshot[tcode] = {"type": "report", "id": r["id"], "code": r["code"], "name": r["name"]}
+                    rel_html = f"pages/report_{r['id']}.html"
+                    try:
+                        rcfg = json.loads(r["config_json"] or "{}")
+                        rendered_r = render_report(rcfg, runtime_params=q_params)
+                        html_bytes = export_report_to_html(rendered_r, title=str(r["name"]))
+                        if isinstance(html_bytes, str):
+                            html_bytes = html_bytes.encode("utf-8")
+                        html_pages_to_pack.append((rel_html, html_bytes))
+                    except Exception as exc:
+                        html_pages_to_pack.append((rel_html, f"<!doctype html><meta charset='utf-8'><body style='padding:24px;font-family:sans-serif'><h3>{html.escape(str(r['name']))}</h3><p>离线预渲染降级：{html.escape(str(exc))}</p></body>".encode("utf-8")))
+                    entry = {"type": "report", "id": int(r["id"]), "code": str(r["code"]), "name": str(r["name"]), "htmlPath": f"./{rel_html}"}
+                    pages_snapshot[tcode] = entry
+                    pages_snapshot[f"report:{r['id']}"] = entry
+                    pages_inline_index[tcode] = entry
             elif ntype == "document" and tid:
-                r = conn.execute("SELECT id, code, name FROM documents WHERE id = ?", (int(tid),)).fetchone()
+                r = conn.execute("SELECT id, code, name, config_json FROM documents WHERE id = ?", (int(tid),)).fetchone()
                 if r:
-                    pages_snapshot[tcode] = {"type": "document", "id": r["id"], "code": r["code"], "name": r["name"]}
+                    rel_html = f"pages/doc_{r['id']}.html"
+                    try:
+                        doc_cfg = json.loads(r["config_json"] or "{}")
+                        rendered_d = render_document(doc_cfg, runtime_params=q_params)
+                        html_bytes = export_document_to_html(rendered_d, title=str(r["name"]))
+                        if isinstance(html_bytes, str):
+                            html_bytes = html_bytes.encode("utf-8")
+                        html_pages_to_pack.append((rel_html, html_bytes))
+                    except Exception as exc:
+                        html_pages_to_pack.append((rel_html, f"<!doctype html><meta charset='utf-8'><body style='padding:24px;font-family:sans-serif'><h3>{html.escape(str(r['name']))}</h3><p>离线预渲染降级：{html.escape(str(exc))}</p></body>".encode("utf-8")))
+                    entry = {"type": "document", "id": int(r["id"]), "code": str(r["code"]), "name": str(r["name"]), "htmlPath": f"./{rel_html}"}
+                    pages_snapshot[tcode] = entry
+                    pages_snapshot[f"document:{r['id']}"] = entry
+                    pages_inline_index[tcode] = entry
 
     site_for_pkg = {**site, "config": cfg}
-    snapshot_bundle = {"exported_at": _now_str(), "site": {"code": site["code"], "name": site["name"], "scene_code": site["scene_code"]}, "config": cfg, "pages": pages_snapshot}
-    index_html = render_published_site_html(site_for_pkg, standalone=True, snapshot_bundle=snapshot_bundle)
+    full_bundle = {
+        "exported_at": _now_str(),
+        "site": {"code": site["code"], "name": site["name"], "scene_code": site["scene_code"]},
+        "config": cfg,
+        "pages": pages_snapshot,
+    }
+    inline_stub = {
+        "exported_at": full_bundle["exported_at"],
+        "bundleUrl": "./data/site_bundle.json",
+        "site": full_bundle["site"],
+        "pages": pages_inline_index,
+    }
+    index_html = render_published_site_html(
+        site_for_pkg,
+        standalone=True,
+        snapshot_bundle=inline_stub,
+        include_runtime=include_runtime,
+    )
 
     start_py = """#!/usr/bin/env python3
-\"\"\"一键本地启动已打包的 Report Web 站点（零依赖，默认端口 8088）。\"\"\"
-import http.server, socketserver, webbrowser
-PORT = 8088
-with socketserver.TCPServer(("127.0.0.1", PORT), http.server.SimpleHTTPRequestHandler) as httpd:
-    print(f"Report Web Site running at http://127.0.0.1:{PORT}")
-    webbrowser.open(f"http://127.0.0.1:{PORT}")
-    httpd.serve_forever()
+\"\"\"一键本地启动已打包的 Report 独立站点（零依赖，支持离线运行与可选 --api-proxy 动态数据代理）。\"\"\"
+import argparse
+import http.server
+import mimetypes
+import os
+import socketserver
+import urllib.request
+import webbrowser
+
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/json", ".json")
+mimetypes.add_type("application/geo+json", ".geojson")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+
+def make_handler(api_proxy: str):
+    class SiteHandler(http.server.SimpleHTTPRequestHandler):
+        extensions_map = {
+            **http.server.SimpleHTTPRequestHandler.extensions_map,
+            ".js": "application/javascript; charset=utf-8",
+            ".mjs": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".geojson": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml",
+        }
+
+        def _proxy_api(self):
+            target = api_proxy.rstrip("/") + self.path
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(length) if length > 0 else None
+            req = urllib.request.Request(target, data=body, method=self.command)
+            if self.headers.get("Content-Type"):
+                req.add_header("Content-Type", self.headers["Content-Type"])
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    raw = resp.read()
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+            except Exception as exc:
+                msg = str(exc).encode("utf-8")
+                self.send_response(502)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
+
+        def do_GET(self):
+            if api_proxy and self.path.startswith("/api/"):
+                return self._proxy_api()
+            return super().do_GET()
+
+        def do_POST(self):
+            if api_proxy and self.path.startswith("/api/"):
+                return self._proxy_api()
+            self.send_error(405, "Method Not Allowed")
+
+    return SiteHandler
+
+
+def main():
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    ap = argparse.ArgumentParser(description="Report 独立站点本地启动器")
+    ap.add_argument("--port", type=int, default=8088, help="监听端口（默认 8088）")
+    ap.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    ap.add_argument("--api-proxy", default="", help="可选：代理动态 API 至 Report 后端，如 http://127.0.0.1:18085")
+    ap.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
+    args = ap.parse_args()
+    socketserver.TCPServer.allow_reuse_address = True
+    with socketserver.TCPServer((args.host, args.port), make_handler(args.api_proxy)) as httpd:
+        url = f"http://{args.host}:{args.port}/"
+        print(f"Report Standalone Site running at {url}")
+        if not args.no_browser:
+            webbrowser.open(url)
+        httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+"""
+    start_bat = """@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+echo 正在启动独立站点本地服务 (http://127.0.0.1:8088) ...
+python start_site.py
+pause
 """
     nginx_conf = f"""# Nginx 独立站点部署示例（站点：{site['code']}）
 server {{
@@ -1242,33 +1782,50 @@ server {{
     root /var/www/site_{site['code']};
     index index.html;
     location / {{ try_files $uri $uri/ /index.html; }}
+    # 如需实时连接主平台动态数据，取消下行注释：
     # location /api/ {{ proxy_pass http://127.0.0.1:18085/api/; }}
 }}
 """
-    deploy_md = f"""# {site['name']}（独立发布包）
+    deploy_md = f"""# {site['name']}（离线可独立运行完整发布包）
 
-- 站点编码：`{site['code']}` · 场景：`{site['scene_code']}` · 打包时间：`{_now_str()}`
-- 启动方式：解压后运行 `python start_site.py` 或部署至 Nginx/IIS 根目录。
+- **站点编码**：`{site['code']}` · **场景**：`{site['scene_code']}` · **打包时间**：`{_now_str()}`
+- **包内完整内容**：
+  - `index.html`：独立门户入口（在线/离线双活运行时）
+  - `static/`：完整 CSS、全量 ES Module 运行时与 ECharts / 离线地图库
+  - `data/site_bundle.json`：所有关联大屏配置与打包时刻的真实数据集快照
+  - `pages/`：所有关联表单与文档的高清预渲染离线 HTML
+  - `assets/`：自定义 Logo、底图与大屏上传图片资源
+- **一键启动**：
+  - Windows 双击 `start_site.bat`，或命令行运行 `python start_site.py`（自动打开 `http://127.0.0.1:8088`）
+  - 如需连接主平台获取实时动态数据：`python start_site.py --api-proxy http://主平台IP:18085`
+  - 生产部署：直接将解压目录放至 Nginx / IIS / Apache 静态站点根目录即可。
 """
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("index.html", index_html.encode("utf-8"))
-        zf.writestr("site_config.json", json.dumps(snapshot_bundle, ensure_ascii=False, indent=2).encode("utf-8"))
+        zf.writestr("site_config.json", json.dumps(inline_stub, ensure_ascii=False, indent=2).encode("utf-8"))
+        zf.writestr("data/site_bundle.json", json.dumps(full_bundle, ensure_ascii=False).encode("utf-8"))
         zf.writestr("start_site.py", start_py.encode("utf-8"))
+        zf.writestr("start_site.bat", start_bat.encode("utf-8"))
         zf.writestr("nginx.conf.example", nginx_conf.encode("utf-8"))
         zf.writestr("DEPLOY_README.md", deploy_md.encode("utf-8"))
         for rel_path, raw_bytes in assets_to_pack:
             zf.writestr(rel_path, raw_bytes)
+        for rel_path, raw_bytes in html_pages_to_pack:
+            zf.writestr(rel_path, raw_bytes)
         if include_runtime:
             fe_root = Path(__file__).resolve().parents[2] / "frontend"
-            for sub in ("css/app.css", "vendor/echarts.min.js"):
-                fp = fe_root / sub
-                if fp.is_file():
-                    zf.writestr(f"static/{sub}", fp.read_bytes())
+            css_fp = fe_root / "css" / "app.css"
+            if css_fp.is_file():
+                zf.writestr("static/css/app.css", css_fp.read_bytes())
             js_dir = fe_root / "js"
             if js_dir.is_dir():
                 for jf in js_dir.glob("*.js"):
                     zf.writestr(f"static/js/{jf.name}", jf.read_bytes())
+            for v_rel in _detect_extra_vendors(all_widget_types):
+                v_fp = fe_root / v_rel
+                if v_fp.is_file():
+                    zf.writestr(f"static/{v_rel}", v_fp.read_bytes())
 
     return f"site_{site['code']}.zip", buf.getvalue()

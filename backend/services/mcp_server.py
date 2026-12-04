@@ -46,6 +46,7 @@ from backend.services.datasource_service import (
     validate_readonly_sql,
 )
 from backend.services.diff_service import compute_version_diff
+from backend.services.doc_shapes_catalog import DOC_SHAPES_FLAT, DOC_SHAPES_GROUPS
 from backend.services.document_engine import render_document
 from backend.services.document_export import (
     export_document_to_doc,
@@ -93,13 +94,26 @@ from backend.services.tsdb_ingest_service import (
     query_tsdb_samples,
     tsdb_ingest_manager,
 )
+from backend.services.web_site_service import (
+    build_web_site_package_zip,
+    clone_web_site,
+    create_web_site,
+    delete_web_site,
+    generate_site_from_scene,
+    get_web_site,
+    get_web_site_by_code,
+    get_web_site_presets,
+    list_web_sites,
+    publish_web_site,
+    update_web_site,
+)
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SERVER_INFO: dict[str, Any] = {
     "name": "report-mcp-server",
-    "version": "20.3.0",
-    "title": "Report 企业级报表/大屏/文档平台 MCP 服务",
+    "version": "22.3.0",
+    "title": "Report 企业级报表/大屏/文档/网站设计器平台 MCP 服务",
 }
 
 # 向后兼容 v16.0 历史无前缀工具名映射（tools/call 透明路由）
@@ -493,6 +507,8 @@ def _tool_platform_overview(_args: dict[str, Any]) -> dict[str, Any]:
             "dashboards": conn.execute("SELECT COUNT(*) FROM dashboards WHERE deleted_at = ''").fetchone()[0],
             "documents": conn.execute("SELECT COUNT(*) FROM documents WHERE deleted_at = ''").fetchone()[0],
             "portals": conn.execute("SELECT COUNT(*) FROM portals WHERE deleted_at = ''").fetchone()[0],
+            "web_sites": conn.execute("SELECT COUNT(*) FROM web_sites WHERE deleted_at = ''").fetchone()[0],
+            "vector_shapes": len(DOC_SHAPES_FLAT),
             "scheduled_jobs": conn.execute("SELECT COUNT(*) FROM scheduled_jobs").fetchone()[0],
             "action_commands": conn.execute("SELECT COUNT(*) FROM action_commands").fetchone()[0],
         }
@@ -772,7 +788,13 @@ def _tool_template_list(args: dict[str, Any]) -> dict[str, Any]:
     tt = str(args.get("target_type") or "all").lower()
     scene = str(args.get("scene_code") or "").strip()
     kw = str(args.get("keyword") or "").strip().lower()
-    tbls = [("report", "reports"), ("dashboard", "dashboards"), ("document", "documents"), ("portal", "portals")]
+    tbls = [
+        ("report", "reports"),
+        ("dashboard", "dashboards"),
+        ("document", "documents"),
+        ("portal", "portals"),
+        ("web_site", "web_sites"),
+    ]
     if tt != "all":
         tbls = [(k, v) for k, v in tbls if k == tt]
     out: list[dict[str, Any]] = []
@@ -814,10 +836,16 @@ def _tool_template_gallery_install(args: dict[str, Any]) -> dict[str, Any]:
 def _tool_template_delete(args: dict[str, Any]) -> dict[str, Any]:
     tt = str(args.get("target_type") or "").lower()
     tid = int(args["target_id"])
-    tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents", "portal": "portals"}
+    tbl_map = {
+        "report": "reports",
+        "dashboard": "dashboards",
+        "document": "documents",
+        "portal": "portals",
+        "web_site": "web_sites",
+    }
     tbl = tbl_map.get(tt)
     if not tbl:
-        raise ValueError("target_type 仅支持 report / dashboard / document / portal")
+        raise ValueError("target_type 仅支持 report / dashboard / document / portal / web_site")
     ts = now_iso()
     with get_meta_conn() as conn:
         cur = conn.execute(f"UPDATE {tbl} SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, tid))
@@ -2312,6 +2340,413 @@ registry.register(
     idempotent=False,
 )
 
+# ======================== v22.3 网站设计器 & 三端可视化/形状目录工具 ========================
+
+_WIDGET_CATALOG_GROUPS: list[dict[str, Any]] = [
+    {
+        "group": "industrial_curves",
+        "title": "工业曲线与包络带",
+        "items": [
+            {"type": "ts_curve", "name": "多尺度交互式时序曲线", "features": "支持纵表与横表(v1..v96/val1..val24/d1..d31)、行级point_count、双形态包络带(l1,p1,u1与多行配对)、越限红圈、拖拽调曲线单条SQL原子写回与回滚"},
+            {"type": "xy_curve", "name": "特性曲线 (XY)", "features": "支持成对横表(p1,o1..pN,oN如柴发功率-油耗曲线)与纵表(X,Y列)、平滑样条、按point_count动态点数截断"},
+        ],
+    },
+    {
+        "group": "office_charts",
+        "title": "Excel/WPS 补缺 9 款 Office 图表（三端共享）",
+        "items": [
+            {"type": "ec_histogram_pareto", "name": "直方图/柏拉图", "features": "柱状频次+累计百分比折线双轴"},
+            {"type": "ec_stacked_bar", "name": "堆积柱状图", "features": "支持标准绝对值堆积与100%百分比堆积(style.stackPct)"},
+            {"type": "ec_hbar", "name": "条形排行图", "features": "水平排序柱状图，适合TopN对比"},
+            {"type": "ec_area_stack", "name": "堆积面积图", "features": "多系列平滑堆积面积趋势"},
+            {"type": "ec_nested_pie", "name": "多层嵌套环图", "features": "内外双环对比占比"},
+            {"type": "ec_radial_bar", "name": "玉珏径向柱图", "features": "极坐标圆弧排行对比"},
+            {"type": "ec_dumbbell", "name": "哑铃/区间图", "features": "起止值/双指标差值区间对比"},
+            {"type": "ec_mindmap", "name": "思维导图/树图", "features": "支持正交树状(orthogonal)与径向发散(radial)布局(style.mindmapLayout)"},
+            {"type": "ec_race_bar", "name": "动态排行条形图", "features": "时间帧自动轮播动态排行，带播放/暂停"},
+        ],
+    },
+    {
+        "group": "basic_and_echarts",
+        "title": "基础图表与 ECharts 高阶",
+        "items": [
+            {"type": "bar", "name": "柱状图"}, {"type": "line", "name": "折线图"}, {"type": "pie", "name": "环形/饼图"},
+            {"type": "combo", "name": "柱线双轴组合图"}, {"type": "gauge", "name": "仪表盘"}, {"type": "liquid", "name": "波浪水球"},
+            {"type": "radar", "name": "雷达图"}, {"type": "funnel", "name": "转化漏斗"}, {"type": "scatter", "name": "气泡散点"},
+            {"type": "table", "name": "滚屏/交互数据表"}, {"type": "kpi", "name": "KPI 指标卡"},
+            {"type": "ec_sankey", "name": "桑基图"}, {"type": "ec_sunburst", "name": "旭日图"}, {"type": "ec_treemap", "name": "矩形树图"},
+            {"type": "ec_heatmap", "name": "矩阵热力图"}, {"type": "ec_waterfall", "name": "瀑布图"}, {"type": "ec_bullet", "name": "子弹图"},
+            {"type": "ec_calendar_heat", "name": "日历热力图"}, {"type": "ec_boxplot", "name": "箱线图"}, {"type": "ec_candlestick", "name": "K线图"},
+        ],
+    },
+    {
+        "group": "pro_and_3d_geo",
+        "title": "3D / 专业引擎与空间地图",
+        "items": [
+            {"type": "gl_bar3d", "name": "3D柱状图(ECharts-GL)"}, {"type": "gl_surface3d", "name": "3D曲面图"},
+            {"type": "gl_scatter3d", "name": "3D散点图"}, {"type": "gl_globe", "name": "3D地球飞线"},
+            {"type": "viz_uplot_scope", "name": "高频示波器(uPlot)"}, {"type": "viz_mermaid", "name": "流程图/架构图(Mermaid)"},
+            {"type": "viz_cyto_topo", "name": "网络拓扑图(Cytoscape)"}, {"type": "viz_gantt", "name": "甘特排程图"},
+            {"type": "viz_timeline", "name": "时序事件轴"}, {"type": "map", "name": "离线飞线地图"},
+            {"type": "geo_point_2d", "name": "Deck.gl 点图层"}, {"type": "geo_arc_3d", "name": "Deck.gl 3D弧线"},
+            {"type": "l7_point_bubble", "name": "AntV L7 气泡图"}, {"type": "l7_line_arc", "name": "AntV L7 航线图"},
+        ],
+    },
+    {
+        "group": "qt_controls_and_shapes",
+        "title": "Qt 专业交互控件 / 容器与 151 矢量形状",
+        "items": [
+            {"type": "ctrl_input", "name": "输入框"}, {"type": "ctrl_select", "name": "下拉框"}, {"type": "ctrl_button", "name": "按钮"},
+            {"type": "ctrl_switch", "name": "开关"}, {"type": "ctrl_slider", "name": "滑块"}, {"type": "ctrl_dial", "name": "旋钮(QDial)"},
+            {"type": "ctrl_tree", "name": "树形导航"}, {"type": "ctrl_tree_table", "name": "树表格"}, {"type": "ctrl_prop_table", "name": "属性表"},
+            {"type": "ctrl_tab_container", "name": "多页签容器"}, {"type": "ctrl_splitter", "name": "分割容器"}, {"type": "ctrl_dialog", "name": "弹窗容器"},
+            {"type": "shape", "name": "三端共享矢量形状", "features": f"支持 8 大类 {len(DOC_SHAPES_FLAT)} 种 Word/WPS 矢量形状，通过 style.shapeType 指定 ID，详见 widget_shapes_catalog"},
+        ],
+    },
+]
+
+
+def _tool_website_presets(_args: dict[str, Any]) -> dict[str, Any]:
+    pre = get_web_site_presets()
+    return {
+        "theme_count": len(pre.get("themes") or []),
+        "layout_count": len(pre.get("layouts") or []),
+        "background_count": len(pre.get("backgrounds") or []),
+        "logo_count": len(pre.get("logos") or []),
+        "scene_template_count": len(pre.get("sceneTemplates") or []),
+        "sidebar_modes": ["docked", "floating"],
+        "sidebar_features": ["sliding_indicator", "collapsible_rail", "accordion_groups", "rail_flyout", "drag_resize_width", "hide_with_edge_peek"],
+        **pre,
+    }
+
+
+def _tool_website_list(args: dict[str, Any]) -> dict[str, Any]:
+    scene = str(args.get("scene_code") or "").strip()
+    kw = str(args.get("keyword") or "").strip().lower()
+    items = list_web_sites(scene_code=scene)
+    if kw:
+        items = [it for it in items if kw in str(it.get("name") or "").lower() or kw in str(it.get("code") or "").lower()]
+    summary = [
+        {
+            "id": it["id"],
+            "code": it["code"],
+            "name": it["name"],
+            "scene_code": it["scene_code"],
+            "status": it["status"],
+            "publish_url": it["publish_url"],
+            "theme": (it.get("config") or {}).get("theme", ""),
+            "layout": (it.get("config") or {}).get("layout", ""),
+            "updated_at": it["updated_at"],
+        }
+        for it in items
+    ]
+    return {"count": len(summary), "items": summary}
+
+
+def _tool_website_get(args: dict[str, Any]) -> dict[str, Any]:
+    sid = args.get("site_id")
+    code = str(args.get("code") or "").strip()
+    site = get_web_site(int(sid)) if sid is not None else (get_web_site_by_code(code) if code else None)
+    if not site:
+        raise ValueError("站点不存在，请提供有效的 site_id 或 code")
+    return site
+
+
+def _tool_website_generate_from_scene(args: dict[str, Any]) -> dict[str, Any]:
+    scene_code = str(args.get("scene_code") or "general").strip() or "general"
+    return generate_site_from_scene(
+        scene_code,
+        name=str(args.get("name") or ""),
+        overwrite_code=str(args.get("overwrite_code") or ""),
+        layout=str(args.get("layout") or ""),
+        theme=str(args.get("theme") or ""),
+    )
+
+
+def _tool_website_save(args: dict[str, Any]) -> dict[str, Any]:
+    sid = args.get("site_id")
+    payload: dict[str, Any] = {}
+    for k in ("name", "code", "scene_code", "description", "status", "config", "layout", "theme"):
+        if k in args and args[k] is not None:
+            payload[k] = args[k]
+    if sid is not None:
+        updated = update_web_site(int(sid), payload)
+        if not updated:
+            raise ValueError(f"站点 #{sid} 不存在")
+        return {"action": "updated", **updated}
+    created = create_web_site(payload)
+    return {"action": "created", **created}
+
+
+def _tool_website_clone(args: dict[str, Any]) -> dict[str, Any]:
+    sid = int(args["site_id"])
+    cloned = clone_web_site(sid, new_name=str(args.get("name") or ""), new_code=str(args.get("code") or ""))
+    if not cloned:
+        raise ValueError(f"站点 #{sid} 不存在")
+    return cloned
+
+
+def _tool_website_publish(args: dict[str, Any]) -> dict[str, Any]:
+    sid = int(args["site_id"])
+    pub = bool(args.get("publish", True))
+    res = publish_web_site(sid, publish=pub)
+    if not res:
+        raise ValueError(f"站点 #{sid} 不存在")
+    return res
+
+
+def _tool_website_package(args: dict[str, Any]) -> dict[str, Any]:
+    sid = int(args["site_id"])
+    include_runtime = bool(args.get("include_runtime", True))
+    include_b64 = bool(args.get("include_base64", False))
+    filename, raw_bytes = build_web_site_package_zip(sid, include_runtime=include_runtime)
+    artifact = _persist_export_artifact(filename, raw_bytes, "application/zip", include_base64=include_b64)
+    return {
+        "site_id": sid,
+        "include_runtime": include_runtime,
+        "standalone_ready": include_runtime,
+        **artifact,
+    }
+
+
+def _tool_website_delete(args: dict[str, Any]) -> dict[str, Any]:
+    sid = int(args["site_id"])
+    if not delete_web_site(sid):
+        raise ValueError(f"站点 #{sid} 不存在或已删除")
+    return {"ok": True, "deleted": True, "site_id": sid}
+
+
+def _tool_widget_catalog(args: dict[str, Any]) -> dict[str, Any]:
+    grp_filter = str(args.get("group") or "").strip().lower()
+    kw = str(args.get("keyword") or "").strip().lower()
+    groups_out: list[dict[str, Any]] = []
+    total = 0
+    for g in _WIDGET_CATALOG_GROUPS:
+        if grp_filter and grp_filter != g["group"].lower():
+            continue
+        items = g["items"]
+        if kw:
+            items = [
+                it for it in items
+                if kw in str(it.get("type", "")).lower()
+                or kw in str(it.get("name", "")).lower()
+                or kw in str(it.get("features", "")).lower()
+            ]
+        if items:
+            groups_out.append({"group": g["group"], "title": g["title"], "count": len(items), "items": items})
+            total += len(items)
+    return {"total_widgets": total, "vector_shapes_total": len(DOC_SHAPES_FLAT), "groups": groups_out}
+
+
+def _tool_widget_shapes_catalog(args: dict[str, Any]) -> dict[str, Any]:
+    grp_filter = str(args.get("group") or "").strip().lower()
+    kw = str(args.get("keyword") or "").strip().lower()
+    groups_out: list[dict[str, Any]] = []
+    total = 0
+    for g in DOC_SHAPES_GROUPS:
+        gname = str(g.get("group") or "")
+        if grp_filter and grp_filter not in gname.lower():
+            continue
+        items = [
+            {
+                "id": it["id"],
+                "name": it["name"],
+                "prst": it.get("prst", "rect"),
+                "lineOnly": bool(it.get("lineOnly", False)),
+                "defW": it.get("defW", 180),
+                "defH": it.get("defH", 90),
+            }
+            for it in (g.get("items") or [])
+            if not kw or kw in str(it.get("id", "")).lower() or kw in str(it.get("name", "")).lower() or kw in gname.lower()
+        ]
+        if items:
+            groups_out.append({"group": gname, "count": len(items), "items": items})
+            total += len(items)
+    return {"total_shapes": total, "catalog_total": len(DOC_SHAPES_FLAT), "groups": groups_out}
+
+
+registry.register(
+    module="website",
+    action="presets",
+    title="查询网站设计器预设库",
+    description="查询 12 套主题皮肤、12 种布局壳层、10 套科技底图、10 套行业 Logo、14 行业场景模板及柔和多态侧边栏配置",
+    input_schema={"type": "object", "properties": {}},
+    handler=_tool_website_presets,
+    risk="safe",
+)
+registry.register(
+    module="website",
+    action="list",
+    title="列出已建网站门户",
+    description="按场景编码或关键词列出所有已创建的场景 Web 站点及其在线发布路径 /site/{code}",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "scene_code": {"type": "string", "description": "可选：按业务场景编码筛选"},
+            "keyword": {"type": "string", "description": "可选：按站点名称或编码过滤"},
+        },
+    },
+    handler=_tool_website_list,
+    risk="safe",
+)
+registry.register(
+    module="website",
+    action="get",
+    title="读取网站完整配置",
+    description="按 site_id 或 code 读取指定网站的完整配置（目录树、模板绑定、皮肤、布局、侧栏模式、底图、公告与门禁）",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "site_id": {"type": "integer", "description": "站点 ID"},
+            "code": {"type": "string", "description": "站点访问编码（与 site_id 二选一）"},
+        },
+    },
+    handler=_tool_website_get,
+    risk="safe",
+)
+registry.register(
+    module="website",
+    action="generate_from_scene",
+    title="按场景一键建站",
+    description="根据业务场景编码自动聚合该场景下的大屏、表单、文档模板，一键生成完整门户网站与多级目录树",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "scene_code": {"type": "string", "description": "行业场景编码（如 power_grid/microgrid/city_energy/zero_carbon/general）"},
+            "name": {"type": "string", "description": "可选：自定义网站名称"},
+            "overwrite_code": {"type": "string", "description": "可选：覆盖或复用指定站点编码"},
+            "layout": {"type": "string", "description": "可选：覆盖默认布局壳层 ID"},
+            "theme": {"type": "string", "description": "可选：覆盖默认主题皮肤 ID"},
+        },
+        "required": ["scene_code"],
+    },
+    handler=_tool_website_generate_from_scene,
+    risk="write",
+    idempotent=False,
+)
+registry.register(
+    module="website",
+    action="save",
+    title="新建或更新网站配置",
+    description="创建新网站或更新已有网站配置（支持定制目录树、柔和多态侧栏 docked/floating、顶栏、底图、Token、多语言与门禁）",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "site_id": {"type": "integer", "description": "可选：传入则更新已有站点，不传则新建"},
+            "name": {"type": "string"},
+            "code": {"type": "string"},
+            "scene_code": {"type": "string"},
+            "description": {"type": "string"},
+            "layout": {"type": "string"},
+            "theme": {"type": "string"},
+            "config": {"type": "object", "description": "完整站点 JSON 配置"},
+        },
+    },
+    handler=_tool_website_save,
+    risk="write",
+    idempotent=False,
+)
+registry.register(
+    module="website",
+    action="clone",
+    title="一键克隆网站",
+    description="将指定网站完整克隆为新站点副本，便于快速派生多版本门户",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "site_id": {"type": "integer", "description": "源站点 ID"},
+            "name": {"type": "string", "description": "可选：新站点名称"},
+            "code": {"type": "string", "description": "可选：新站点编码"},
+        },
+        "required": ["site_id"],
+    },
+    handler=_tool_website_clone,
+    risk="write",
+    idempotent=False,
+)
+registry.register(
+    module="website",
+    action="publish",
+    title="发布上线或撤回网站",
+    description="切换网站发布状态（published/draft），上线后可直接通过 /site/{code} 访问独立门户",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "site_id": {"type": "integer", "description": "站点 ID"},
+            "publish": {"type": "boolean", "description": "true=发布上线，false=撤回草稿，默认 true"},
+        },
+        "required": ["site_id"],
+    },
+    handler=_tool_website_publish,
+    risk="write",
+)
+registry.register(
+    module="website",
+    action="package",
+    title="打包可离线独立运行的网站 ZIP",
+    description="将指定网站一键打包为 100% 可离线独立运行的完整 ZIP 发布包（内含静态运行时、真实大屏数据集、预渲染表单/文档 HTML 及 start_site.py/start_site.bat）并返回 download_url",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "site_id": {"type": "integer", "description": "站点 ID"},
+            "include_runtime": {"type": "boolean", "description": "是否打包完整离线静态运行时与数据，默认 true"},
+            "include_base64": {"type": "boolean", "description": "是否内联 Base64（小于 5MB 时生效），默认 false"},
+        },
+        "required": ["site_id"],
+    },
+    handler=_tool_website_package,
+    risk="safe",
+)
+registry.register(
+    module="website",
+    action="delete",
+    title="删除场景网站",
+    description="删除指定网站，删除后无法通过 /site/{code} 访问该站点",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "site_id": {"type": "integer", "description": "待删除站点 ID"},
+        },
+        "required": ["site_id"],
+    },
+    handler=_tool_website_delete,
+    risk="high_risk",
+    risk_tag="[高危·删站]",
+    confirm_required=True,
+    destructive=True,
+    idempotent=False,
+)
+registry.register(
+    module="widget",
+    action="catalog",
+    title="查询三端共享可视化组件目录",
+    description="查询平台全部三端共享组件清单（含横表/包络带曲线 ts_curve、成对横表特性曲线 xy_curve、9 款 Office 补缺图表、3D/专业引擎、Qt 控件与 151 种矢量形状）",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "group": {"type": "string", "description": "可选分组：industrial_curves / office_charts / basic_and_echarts / pro_and_3d_geo / qt_controls_and_shapes"},
+            "keyword": {"type": "string", "description": "可选：按类型或特性关键词搜索"},
+        },
+    },
+    handler=_tool_widget_catalog,
+    risk="safe",
+)
+registry.register(
+    module="widget",
+    action="shapes_catalog",
+    title="查询 151 种三端共享矢量形状目录",
+    description="查询全平台三端共享 8 大类 151 种 Word/WPS 矢量形状 ID、名称、OOXML 预设与默认尺寸",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "group": {"type": "string", "description": "可选：按形状分类名称过滤（如 流程图 / 箭头 / 标注 / 星与旗帜）"},
+            "keyword": {"type": "string", "description": "可选：按形状 ID 或中文名搜索"},
+        },
+    },
+    handler=_tool_widget_shapes_catalog,
+    risk="safe",
+)
+
 MCP_TOOLS: list[dict[str, Any]] = registry.list_definitions()
 
 
@@ -2323,7 +2758,11 @@ MCP_RESOURCES: list[dict[str, Any]] = [
     {"uri": "report://scenes", "name": "业务场景目录", "description": "全部业务场景及各场景资产统计", "mimeType": "application/json"},
     {"uri": "report://datasources", "name": "平台数据源清单（脱敏）", "description": "已注册数据源配置摘要", "mimeType": "application/json"},
     {"uri": "report://datasets", "name": "平台数据集清单", "description": "全部已注册数据集列表", "mimeType": "application/json"},
-    {"uri": "report://templates", "name": "平台三端模板清单", "description": "报表、大屏、文档与门户模板列表", "mimeType": "application/json"},
+    {"uri": "report://templates", "name": "平台四端模板清单", "description": "报表、大屏、文档、门户与网站列表", "mimeType": "application/json"},
+    {"uri": "report://websites", "name": "场景网站门户清单", "description": "已创建的全部场景 Web 站点及在线地址", "mimeType": "application/json"},
+    {"uri": "report://websites/presets", "name": "网站设计器预设库", "description": "12 套主题、12 种布局、10 套底图、10 套 Logo 与 14 行业场景模板", "mimeType": "application/json"},
+    {"uri": "report://widgets/catalog", "name": "三端共享可视化组件目录", "description": "全平台图表、横表曲线、特性曲线、9 款 Office 图表、Qt 控件与矢量形状清单", "mimeType": "application/json"},
+    {"uri": "report://shapes/catalog", "name": "151 种矢量形状目录", "description": "8 大类 151 种 Word/WPS 三端共享矢量形状 ID 清单", "mimeType": "application/json"},
     {"uri": "report://manual/toc", "name": "使用说明书章节目录", "description": "Report 平台内置使用说明书目录", "mimeType": "application/json"},
     {"uri": "report://security/high-risk-tools", "name": "高危写库与控机工具清单", "description": "所有需二次确认的高危 MCP 工具说明", "mimeType": "application/json"},
 ]
@@ -2333,6 +2772,7 @@ MCP_RESOURCE_TEMPLATES: list[dict[str, Any]] = [
     {"uriTemplate": "report://report/{id}", "name": "报表模板完整配置", "description": "按 ID 读取类 Excel 报表 JSON 配置", "mimeType": "application/json"},
     {"uriTemplate": "report://dashboard/{id}", "name": "大屏模板完整配置", "description": "按 ID 读取大屏画布与组件 JSON 配置", "mimeType": "application/json"},
     {"uriTemplate": "report://document/{id}", "name": "文档模板完整配置", "description": "按 ID 读取类 Word 文档 JSON 配置", "mimeType": "application/json"},
+    {"uriTemplate": "report://website/{id}", "name": "场景网站完整配置", "description": "按 ID 读取网站设计器完整 JSON 配置与目录树", "mimeType": "application/json"},
     {"uriTemplate": "report://manual/{section_id}", "name": "使用说明书指定章节", "description": "按 section_id 读取使用说明书正文", "mimeType": "text/plain"},
 ]
 
@@ -2347,18 +2787,26 @@ MCP_PROMPTS: list[dict[str, Any]] = [
     },
     {
         "name": "build_dashboard_from_requirement",
-        "description": "引导 AI 构建 BI 可视化大屏并验证全部组件绑定数据可用性",
+        "description": "引导 AI 构建 BI 可视化大屏（可选用 9 款 Office 图表、成对横表特性曲线与 151 种矢量形状）并验证数据可用性",
         "arguments": [
             {"name": "requirement", "description": "大屏监控需求描述", "required": True},
-            {"name": "scene_code", "description": "目标业务场景编码", "required": False},
+            {"name": "scene_code", "description": "目标业务场景编码，默认 general", "required": False},
         ],
     },
     {
         "name": "build_document_from_requirement",
-        "description": "引导 AI 构建类 Word 动态分析报告并导出 DOCX / PDF / OFD 交付链接",
+        "description": "引导 AI 构建类 Word 动态分析报告（支持 9 款 Office 图表与 151 种真矢量形状）并导出 DOCX / PDF / OFD",
         "arguments": [
             {"name": "requirement", "description": "分析报告主题与要求", "required": True},
             {"name": "format", "description": "期望导出格式（docx/pdf/ofd/html）", "required": False},
+        ],
+    },
+    {
+        "name": "build_website_from_scene",
+        "description": "引导 AI 按标准流程（查预设 -> 按场景一键建站 -> 定制柔和多态侧栏/皮肤/目录 -> 发布上线 -> 打包离线独立运行 ZIP）完成场景网站交付",
+        "arguments": [
+            {"name": "scene_code", "description": "目标行业场景编码（如 power_grid/microgrid/city_energy/zero_carbon/general）", "required": True},
+            {"name": "site_name", "description": "可选：自定义网站名称", "required": False},
         ],
     },
     {
@@ -2393,6 +2841,18 @@ def _read_resource(uri: str) -> dict[str, Any]:
         return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
     if uri == "report://templates":
         data = _tool_template_list({"target_type": "all"})
+        return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
+    if uri == "report://websites":
+        data = _tool_website_list({})
+        return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
+    if uri == "report://websites/presets":
+        data = _tool_website_presets({})
+        return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
+    if uri == "report://widgets/catalog":
+        data = _tool_widget_catalog({})
+        return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
+    if uri == "report://shapes/catalog":
+        data = _tool_widget_shapes_catalog({})
         return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
     if uri == "report://manual/toc":
         groups = _load_manual_groups()
@@ -2429,6 +2889,11 @@ def _read_resource(uri: str) -> dict[str, Any]:
     m_doc = re.match(r"^report://document/(\d+)$", uri)
     if m_doc:
         data = _tool_document_get({"document_id": int(m_doc.group(1))})
+        return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
+
+    m_web = re.match(r"^report://website/(\d+)$", uri)
+    if m_web:
+        data = _tool_website_get({"site_id": int(m_web.group(1))})
         return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
 
     m_man = re.match(r"^report://manual/([^/]+)$", uri)
@@ -2479,6 +2944,19 @@ def _get_prompt(name: str, args: dict[str, Any]) -> dict[str, Any]:
             f"4. 调用 `document_export`（format=`{fmt}`）并返回 `download_url`。"
         )
         return {"description": "标准文档生成与导出工作流", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+
+    if name == "build_website_from_scene":
+        scene = str(args.get("scene_code") or "power_grid")
+        sname = str(args.get("site_name") or "")
+        text = (
+            f"请为场景 `{scene}` 构建并发布可独立运行的门户网站" + (f"「{sname}」" if sname else "") + "：\n"
+            "1. 先调用 `website_presets` 了解可用的 12 套皮肤、12 种布局、10 套底图与 14 场景预设；\n"
+            f"2. 调用 `website_generate_from_scene`（scene_code=`{scene}`）一键生成门户站点与多级目录树；\n"
+            "3. 如需调整柔和多态侧栏（`sidebar.displayMode`: `docked`/`floating`）、公告条、页脚或口令门禁，调用 `website_save` 更新配置；\n"
+            "4. 调用 `website_publish` 发布上线并返回 `/site/{code}`；\n"
+            "5. 调用 `website_package`（`include_runtime=true`）生成 100% 离线可独立运行的 ZIP 发布包并将 `download_url` 交付给用户。"
+        )
+        return {"description": "场景一键建站与离线打包发布工作流", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
 
     if name == "analyze_business_data":
         q = str(args.get("question") or "")
