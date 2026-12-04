@@ -106,10 +106,11 @@ function _ensureScript(src, globalCheck) {
 }
 
 async function _ensureMapLibreCore() {
-  _ensureCss("/static/vendor/maplibre-gl.css");
+  const _vendorUrl = (file) => new URL(`../vendor/${file}`, import.meta.url).href;
+  _ensureCss(_vendorUrl("maplibre-gl.css"));
   await Promise.all([
-    _ensureScript("/static/vendor/maplibre-gl.js", () => Boolean(window.maplibregl)),
-    _ensureScript("/static/vendor/pmtiles.js", () => Boolean(window.pmtiles)),
+    _ensureScript(_vendorUrl("maplibre-gl.js"), () => Boolean(window.maplibregl)),
+    _ensureScript(_vendorUrl("pmtiles.js"), () => Boolean(window.pmtiles)),
   ]);
   if (!_pmtilesRegistered && window.maplibregl && window.pmtiles?.Protocol) {
     try {
@@ -124,12 +125,12 @@ async function _ensureMapLibreCore() {
 
 async function _ensureDeckBundle() {
   await _ensureMapLibreCore();
-  await _ensureScript("/static/vendor/deck.gl.min.js", () => Boolean(window.deck));
+  await _ensureScript(new URL("../vendor/deck.gl.min.js", import.meta.url).href, () => Boolean(window.deck));
 }
 
 async function _ensureL7Bundle() {
   await _ensureMapLibreCore();
-  await _ensureScript("/static/vendor/l7.min.js", () => Boolean(window.L7));
+  await _ensureScript(new URL("../vendor/l7.min.js", import.meta.url).href, () => Boolean(window.L7));
 }
 
 async function _loadOfflineBaseGeo() {
@@ -165,8 +166,8 @@ async function _loadOfflineBaseGeo() {
       return fallback;
     };
     const [china, world] = await Promise.all([
-      fetchSafe("/static/vendor/china_provinces.geojson", fallbackChina),
-      fetchSafe("/static/vendor/world_land.geojson", emptyFc),
+      fetchSafe(new URL("../vendor/china_provinces.geojson", import.meta.url).href, fallbackChina),
+      fetchSafe(new URL("../vendor/world_land.geojson", import.meta.url).href, emptyFc),
     ]);
     _baseGeoCache = { china, world };
     return _baseGeoCache;

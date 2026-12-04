@@ -51,8 +51,14 @@ def test_v22_web_sites_presets_and_seed_sites() -> None:
     assert "/static/css/app.css" in r_live.text
     assert "ws-live-patch" in r_live.text
     assert 'method: "POST"' in r_live.text
-    for tok in ("ws-nav-indicator", "ws-side-resizer", "ws-flyout", "wsSidePinBtn", "loadSeq", "ws-subpages"):
+    for tok in ("ws-nav-indicator", "ws-side-resizer", "ws-flyout", "wsSidePinBtn", "loadSeq", "ws-subpages", "bi-canvas-scaler", "bi-preview-stage", "data-theme"):
         assert tok in r_live.text, f"missing sidebar/runtime feature: {tok}"
+    assert 'el.style.position = "absolute"' not in r_live.text
+    assert "backdrop-filter: blur(2px)" not in r_live.text
+    # 校验单调递减字号阶梯：顶栏 16px > 目录标题 14px > 上级分组 13px > 下级子节点 12px > 计数 11px
+    assert ".ws-side-title { font-size: 14px;" in r_live.text
+    assert ".ws-grp-hd {" in r_live.text and "font-size: 13px; font-weight: 600;" in r_live.text
+    assert ".ws-nav-item {" in r_live.text and "font-size: 12px; font-weight: 400;" in r_live.text
 
 
 def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
@@ -99,6 +105,10 @@ def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
     assert "定制经营指挥门户" in r_html.text
     assert "gov_red_gold" in r_html.text
     assert "迎峰度夏值班通知" in r_html.text
+    assert "/static/css/themes.css" in r_html.text
+    assert "dispose?.()" in r_html.text
+    assert "hashchange" in r_html.text
+    assert '"ctrl_prop_table"' in r_html.text
 
     # 4. 一键打包真正可离线独立运行的完整 ZIP（默认 include_runtime=1）
     r_pkg = client.post(f"/api/web-sites/{sid}/package")
@@ -114,6 +124,7 @@ def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
             "start_site.bat",
             "nginx.conf.example",
             "DEPLOY_README.md",
+            "static/css/themes.css",
             "static/css/app.css",
             "static/vendor/echarts.min.js",
             "static/js/screen_runtime.js",
@@ -121,6 +132,7 @@ def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
             "static/js/charts.js",
         }.issubset(names)
         idx_pkg_html = zf.read("index.html").decode("utf-8")
+        assert "./static/css/themes.css" in idx_pkg_html
         assert "./static/css/app.css" in idx_pkg_html
         assert "./static/vendor/echarts.min.js" in idx_pkg_html
         assert './static/js/screen_runtime.js' in idx_pkg_html
@@ -157,6 +169,8 @@ def test_v223_document_export_office_charts_and_xy_curve() -> None:
         "ec_hbar",
         "ec_race_bar",
         "ec_stacked_bar",
+        "ec_waterfall",
+        "ec_bullet",
         "ec_area_stack",
         "ec_nested_pie",
         "ec_radial_bar",

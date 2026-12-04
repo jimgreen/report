@@ -133,6 +133,81 @@ def _slugify_code(raw: str) -> str:
     return s[:48] or f"site_{int(datetime.now().timestamp())}"
 
 
+_CATEGORY_CN_MAP: dict[str, str] = {
+    "screen": "监控大屏",
+    "overview": "监控大屏",
+    "dashboard": "监控大屏",
+    "monitor": "监控大屏",
+    "bi": "监控大屏",
+    "analytics": "经营分析",
+    "business": "经营分析",
+    "finance": "经营分析",
+    "sales": "经营分析",
+    "interactive": "交互调控台",
+    "qt_interactive": "交互调控台",
+    "qt": "交互调控台",
+    "control": "交互调控台",
+    "qt专业调控台": "交互调控台",
+    "ts_curve": "时序曲线",
+    "curve": "时序曲线",
+    "tsdb": "时序曲线",
+    "digital_twin": "三维与拓扑",
+    "topo": "三维与拓扑",
+    "3d": "三维与拓扑",
+    "开源3d与专业引擎": "三维与拓扑",
+    "gis": "空间地理",
+    "gis_l7": "空间地理",
+    "gis_deck": "空间地理",
+    "map": "空间地理",
+    "ai_auto": "AI 智能看板",
+    "ai": "AI 智能看板",
+}
+
+_LEADING_EMOJI_RE = re.compile(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF\u2300-\u23FF\s]+")
+
+
+def _normalize_category_label(raw_cat: str) -> str:
+    s = str(raw_cat or "").strip()
+    if not s:
+        return "监控大屏"
+    return _CATEGORY_CN_MAP.get(s.lower(), s)
+
+
+def _clean_node_title(raw_title: str) -> str:
+    s = _LEADING_EMOJI_RE.sub("", str(raw_title or "")).strip()
+    return s or str(raw_title or "").strip()
+
+
+def _normalize_nav_tree_items(nav_tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """幂等清洗目录树：合并英文/同义分组为中文、清理冗余 Emoji、自动去除空分组。"""
+    grouped: dict[str, dict[str, Any]] = {}
+    out: list[dict[str, Any]] = []
+    for n in (nav_tree or []):
+        if not isinstance(n, dict) or n.get("hidden"):
+            continue
+        if n.get("nodeType") == "group" or isinstance(n.get("children"), list):
+            raw_children = [c for c in (n.get("children") or []) if isinstance(c, dict) and not c.get("hidden")]
+            if not raw_children:
+                continue
+            cn_title = _normalize_category_label(str(n.get("title") or "监控大屏"))
+            cleaned_children = []
+            for c in raw_children:
+                cc = dict(c)
+                cc["title"] = _clean_node_title(str(cc.get("title") or ""))
+                cleaned_children.append(cc)
+            if cn_title in grouped:
+                grouped[cn_title]["children"].extend(cleaned_children)
+            else:
+                g_copy = {**n, "title": cn_title, "children": cleaned_children}
+                grouped[cn_title] = g_copy
+                out.append(g_copy)
+        else:
+            cc = dict(n)
+            cc["title"] = _clean_node_title(str(cc.get("title") or ""))
+            out.append(cc)
+    return out
+
+
 def build_default_site_config(
     conn: Any,
     scene_code: str = "general",
@@ -171,15 +246,16 @@ def build_default_site_config(
     cat_map: dict[str, list[dict[str, Any]]] = {}
     first_leaf_id = ""
     for d in dash_rows:
-        cat = str(d["category"] or "监控大屏").strip() or "监控大屏"
+        cat = _normalize_category_label(str(d["category"] or "监控大屏"))
         nid = f"nav_dash_{d['id']}"
+        clean_t = _clean_node_title(str(d["name"]))
         if not first_leaf_id:
             first_leaf_id = nid
         cat_map.setdefault(cat, []).append({
             "id": nid,
-            "title": str(d["name"]),
-            "titleEn": str(d["name"]),
-            "titleRu": str(d["name"]),
+            "title": clean_t,
+            "titleEn": clean_t,
+            "titleRu": clean_t,
             "icon": "screen",
             "nodeType": "dashboard",
             "targetId": int(d["id"]),
@@ -191,6 +267,8 @@ def build_default_site_config(
             "hidden": False,
         })
     for g_idx, (cat_name, children) in enumerate(cat_map.items()):
+        if not children:
+            continue
         nav_tree.append({
             "id": f"grp_dash_{g_idx + 1}",
             "title": cat_name,
@@ -523,6 +601,8 @@ def render_published_site_html(
 ) -> str:
     """生成完整支持 12 主题、12 布局、柔和多态侧边栏、公告/页脚/口令门禁/轮播及在线离线双活的独立网站 HTML。"""
     cfg = copy.deepcopy(site.get("config") or {})
+    if isinstance(cfg.get("navTree"), list):
+        cfg["navTree"] = _normalize_nav_tree_items(cfg["navTree"])
     site_meta = cfg.get("site") or {}
     title = str(site_meta.get("title") or site.get("name") or "Report Web Portal")
     custom_css = str((cfg.get("interaction") or {}).get("customCss") or "")
@@ -536,7 +616,8 @@ def render_published_site_html(
     static_prefix = "./static" if standalone else "/static"
     load_runtime = (not standalone) or bool(include_runtime)
     online_head_links = (
-        f"""  <link rel="stylesheet" href="{static_prefix}/css/app.css" />
+        f"""  <link rel="stylesheet" href="{static_prefix}/css/themes.css" />
+  <link rel="stylesheet" href="{static_prefix}/css/app.css" />
   <script src="{static_prefix}/vendor/echarts.min.js"></script>"""
         if load_runtime
         else ""
@@ -563,7 +644,8 @@ def render_published_site_html(
 {online_head_links}
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    html, body {{ width: 100%; height: 100%; overflow: hidden; font-size: 13px; font-family: var(--ws-font, "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif); background: var(--ws-bg, #071226); color: var(--ws-text, #E2E8F0); }}
+    html, body {{ width: 100%; height: 100%; overflow: hidden; font-size: 13px; font-family: var(--ws-font, "PingFang SC", "Microsoft YaHei", "Inter", system-ui, -apple-system, sans-serif); -webkit-font-smoothing: antialiased; background: var(--ws-bg, #071226); color: var(--ws-text, #E2E8F0); }}
+    .ws-app button, .ws-app input, .ws-app select {{ font-family: inherit; }}
     ::-webkit-scrollbar {{ width: 6px; height: 6px; }}
     ::-webkit-scrollbar-track {{ background: transparent; }}
     ::-webkit-scrollbar-thumb {{ background: rgba(148,163,184,0.28); border-radius: 999px; }}
@@ -582,7 +664,7 @@ def render_published_site_html(
     .ws-logo {{ width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--ws-accent); flex-shrink: 0; }}
     .ws-logo img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }}
     .ws-title-wrap {{ display: flex; flex-direction: column; min-width: 0; }}
-    .ws-title {{ font-size: 15px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .ws-title {{ font-size: 16px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .ws-sub {{ font-size: 11px; color: var(--ws-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .ws-header.align-center .ws-brand {{ margin: 0 auto; }}
     .ws-top-nav {{ display: flex; align-items: center; gap: 4px; overflow-x: auto; flex: 1; margin: 0 10px; }}
@@ -599,7 +681,7 @@ def render_published_site_html(
     .ws-rail-btn {{ width: 42px; height: 38px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--ws-muted); font-size: 10.5px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; transition: background .16s ease, color .16s ease; }}
     .ws-rail-btn.active, .ws-rail-btn:hover {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); }}
     /* 高质感柔和多态侧边栏（嵌入 / 悬浮 / 图标轨 / 隐藏 + 滑动指示器 + 手风琴 + 拖拽调宽） */
-    .ws-sidebar-backdrop {{ position: absolute; inset: 0; z-index: 9; background: rgba(2,6,23,0.32); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity 200ms ease; }}
+    .ws-sidebar-backdrop {{ position: absolute; inset: 0; z-index: 9; background: rgba(2,6,23,0.10); opacity: 0; pointer-events: none; transition: opacity 180ms ease; }}
     .ws-sidebar-backdrop.show {{ opacity: 1; pointer-events: auto; }}
     .ws-sidebar {{ position: relative; display: flex; flex-direction: column; background: var(--ws-surface); border-right: 1px solid var(--ws-border); flex-shrink: 0; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 2px 0 18px rgba(0,0,0,0.08); transition: width 210ms cubic-bezier(0.2,0,0,1), transform 220ms cubic-bezier(0.2,0,0,1), opacity 180ms ease; overflow: visible; z-index: 10; }}
     .ws-body.side-right .ws-sidebar {{ border-right: 0; border-left: 1px solid var(--ws-border); box-shadow: -2px 0 18px rgba(0,0,0,0.08); }}
@@ -615,7 +697,7 @@ def render_published_site_html(
     .ws-sidebar.is-rail .ws-nav-item {{ justify-content: center; padding: 8px 0; }}
     .ws-sidebar.is-rail .ws-grp-hd {{ justify-content: center; padding: 6px 0; }}
     .ws-side-head {{ display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 8px 10px 6px; flex-shrink: 0; }}
-    .ws-side-title {{ font-size: 11px; font-weight: 600; color: var(--ws-muted); letter-spacing: 0.4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .ws-side-title {{ font-size: 14px; font-weight: 600; color: var(--ws-text); letter-spacing: 0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
     .ws-side-acts {{ display: flex; align-items: center; gap: 2px; flex-shrink: 0; }}
     .ws-side-ico-btn {{ width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: var(--ws-muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background .15s ease, color .15s ease; }}
     .ws-side-ico-btn:hover, .ws-side-ico-btn.active {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); }}
@@ -626,17 +708,20 @@ def render_published_site_html(
     .ws-nav-indicator {{ position: absolute; left: 8px; top: 0; width: 3px; border-radius: 999px; background: var(--ws-accent); box-shadow: 0 0 8px rgba(56,189,248,0.45); pointer-events: none; opacity: 0; transform: translate3d(0,0,0); transition: transform 200ms cubic-bezier(0.2,0,0,1), height 200ms cubic-bezier(0.2,0,0,1), opacity 150ms ease; z-index: 2; }}
     .ws-nav-indicator.is-ready {{ opacity: 1; }}
     .ws-grp {{ margin-bottom: 4px; }}
-    .ws-grp-hd {{ display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; font-size: 11px; font-weight: 600; color: var(--ws-muted); padding: 6px 8px 4px; border-radius: 7px; cursor: pointer; text-align: left; letter-spacing: 0.3px; transition: background .15s ease, color .15s ease; }}
-    .ws-grp-hd:hover {{ background: rgba(148,163,184,0.10); color: var(--ws-text); }}
-    .ws-grp-caret {{ width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: transform 180ms cubic-bezier(0.2,0,0,1); }}
+    .ws-grp-hd {{ display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; font-size: 13px; font-weight: 600; color: var(--ws-text); padding: 7px 8px; border-radius: 7px; cursor: pointer; text-align: left; letter-spacing: 0.2px; transition: background .15s ease, color .15s ease; }}
+    .ws-grp-hd:hover {{ background: rgba(148,163,184,0.12); color: var(--ws-accent); }}
+    .ws-grp-hd-lbl {{ flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .ws-grp-cnt {{ font-size: 11px; font-weight: 400; color: var(--ws-muted); opacity: 0.72; font-variant-numeric: tabular-nums; flex-shrink: 0; }}
+    .ws-grp-caret {{ width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--ws-muted); opacity: 0.85; transition: transform 180ms cubic-bezier(0.2,0,0,1); }}
     .ws-grp.is-open > .ws-grp-hd .ws-grp-caret {{ transform: rotate(90deg); }}
     .ws-grp-children {{ display: grid; grid-template-rows: 0fr; transition: grid-template-rows 200ms cubic-bezier(0.2,0,0,1); }}
     .ws-grp.is-open > .ws-grp-children {{ grid-template-rows: 1fr; }}
-    .ws-grp-inner {{ min-height: 0; overflow: hidden; padding-left: 4px; }}
-    .ws-nav-item {{ position: relative; display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 10px; margin-bottom: 2px; border-radius: 8px; border: 0; background: transparent; color: var(--ws-text); font-size: 12.5px; cursor: pointer; transition: background .16s ease, color .16s ease; }}
-    .ws-nav-item:hover {{ background: rgba(56,189,248,0.09); }}
-    .ws-nav-item.active {{ background: rgba(56,189,248,0.14); color: var(--ws-accent); font-weight: 600; }}
-    .ws-nav-ico {{ width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; opacity: 0.85; }}
+    .ws-grp-inner {{ min-height: 0; overflow: hidden; padding: 1px 0 3px 14px; }}
+    .ws-nav-item {{ position: relative; display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; padding: 6px 10px; margin-bottom: 2px; border-radius: 8px; border: 0; background: transparent; color: var(--ws-muted); font-size: 12px; font-weight: 400; line-height: 1.35; cursor: pointer; transition: background .16s ease, color .16s ease; }}
+    .ws-nav-item:hover {{ background: rgba(56,189,248,0.10); color: var(--ws-text); }}
+    .ws-nav-item.active {{ background: rgba(56,189,248,0.15); color: var(--ws-accent); font-weight: 600; }}
+    .ws-nav-ico {{ width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; opacity: 0.8; }}
+    .ws-nav-ico svg {{ width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }}
     .ws-nav-lbl {{ flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: opacity 150ms ease; }}
     .ws-node-badge {{ margin-left: auto; font-size: 9.5px; padding: 1px 6px; border-radius: 999px; background: rgba(245,158,11,0.16); color: #FBBF24; flex-shrink: 0; }}
     /* 外缘拖拽调宽热区（双击恢复默认宽度） */
@@ -764,6 +849,16 @@ def render_published_site_html(
       return out;
     }}
     let allLeaves = flattenLeaves(cfg.navTree || []);
+    const _readHashNode = () => {{
+      try {{
+        const h = (window.location.hash || "").replace(/^#/, "");
+        return new URLSearchParams(h).get("node") || "";
+      }} catch {{ return ""; }}
+    }};
+    const _initHashNode = _readHashNode();
+    if (_initHashNode && (_initHashNode === "__portal__" || allLeaves.some((x) => x.id === _initHashNode))) {{
+      curNodeId = _initHashNode;
+    }}
     if (!curNodeId && allLeaves.length) curNodeId = cfg.layout === "split_portal" ? "__portal__" : allLeaves[0].id;
     if (curNodeId && curNodeId !== "__portal__") openTabs = [curNodeId];
     (cfg.navTree || []).forEach((g) => {{ if (g.nodeType === "group" || Array.isArray(g.children)) openGroups.add(g.id); }});
@@ -782,7 +877,9 @@ def render_published_site_html(
 
     function applyThemeAndBg() {{
       const th = WS_THEMES.find((x) => x.id === curTheme) || WS_THEMES[0];
-      document.documentElement.style.colorScheme = th.dark === false ? "light" : "dark";
+      const isLight = th.dark === false;
+      document.documentElement.style.colorScheme = isLight ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", isLight ? "minimal-light" : "precision-dark");
       Object.entries(th.vars || {{}}).forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
       const ct = cfg.customTokens || {{}};
       if (ct.accentColor) document.documentElement.style.setProperty("--ws-accent", ct.accentColor);
@@ -939,7 +1036,12 @@ def render_published_site_html(
         setTimeout(() => window.dispatchEvent(new Event("resize")), 230);
       }});
       el.querySelector("#wsLangSel")?.addEventListener("change", (e) => {{ curLang = e.target.value; renderAllChrome(); }});
-      el.querySelector("#wsThemeSel")?.addEventListener("change", (e) => {{ curTheme = e.target.value; applyThemeAndBg(); }});
+      el.querySelector("#wsThemeSel")?.addEventListener("change", (e) => {{
+        curTheme = e.target.value;
+        applyThemeAndBg();
+        const nd = allLeaves.find((x) => x.id === curNodeId);
+        if (nd && nd.nodeType === "dashboard") loadActiveNode();
+      }});
       el.querySelector("#wsRefreshBtn")?.addEventListener("click", () => loadActiveNode());
       el.querySelector("#wsFullBtn")?.addEventListener("click", () => {{
         if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
@@ -1097,21 +1199,30 @@ def render_published_site_html(
       }});
       ensureActiveGroupOpen(treeData);
 
+      const _icoSvg = (kind) => {{
+        if (kind === "sheet") return '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 9v12"/></svg>';
+        if (kind === "doc") return '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>';
+        if (kind === "link") return '<svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/></svg>';
+        return '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8M12 18v2"/></svg>';
+      }};
+      const _caretSvg = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
+
       const renderTree = (nodes) => (nodes || []).filter((x) => !x.hidden).map((n) => {{
         if (n.nodeType === "group" || Array.isArray(n.children)) {{
+          const visKids = (n.children || []).filter((c) => !c.hidden);
+          if (!visKids.length) return "";
           const isOpen = openGroups.has(n.id);
           return `<div class="ws-grp ${{isOpen ? "is-open" : ""}}" data-grp-box="${{n.id}}">
             <button type="button" class="ws-grp-hd" data-grp-toggle="${{n.id}}" aria-expanded="${{isOpen ? "true" : "false"}}" title="${{tNode(n)}}">
-              <span class="ws-grp-caret">▸</span>
-              <span class="ws-nav-ico">◈</span>
+              <span class="ws-grp-caret">${{_caretSvg}}</span>
               <span class="ws-grp-hd-lbl">${{tNode(n)}}</span>
+              <span class="ws-grp-cnt">${{visKids.length}}</span>
             </button>
-            <div class="ws-grp-children"><div class="ws-grp-inner">${{renderTree(n.children || [])}}</div></div>
+            <div class="ws-grp-children"><div class="ws-grp-inner">${{renderTree(visKids)}}</div></div>
           </div>`;
         }}
-        const ico = n.icon === "sheet" ? "▦" : n.icon === "doc" ? "▤" : n.icon === "link" ? "↗" : "▣";
         const bdg = n.badge ? `<span class="ws-node-badge">${{n.badge}}</span>` : "";
-        return `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}" data-kw="${{(tNode(n) + " " + (n.targetCode || "")).toLowerCase()}}" title="${{tNode(n)}}"><span class="ws-nav-ico">${{ico}}</span><span class="ws-nav-lbl">${{tNode(n)}}</span>${{bdg}}</button>`;
+        return `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}" data-kw="${{(tNode(n) + " " + (n.targetCode || "")).toLowerCase()}}" title="${{tNode(n)}}"><span class="ws-nav-ico">${{_icoSvg(n.icon || n.nodeType)}}</span><span class="ws-nav-lbl">${{tNode(n)}}</span>${{bdg}}</button>`;
       }}).join("");
 
       const canResize = cfg.sidebar?.resizable !== false && !sideRailMode;
@@ -1225,7 +1336,10 @@ def render_published_site_html(
         }});
       }}
 
-      requestAnimationFrame(() => syncNavIndicator(true));
+      const navListEl = sb.querySelector(".ws-nav-list");
+      navListEl?.addEventListener("scroll", () => syncNavIndicator(true), {{ passive: true }});
+      navListEl?.addEventListener("transitionend", () => syncNavIndicator(true));
+      requestAnimationFrame(() => {{ syncNavIndicator(true); setTimeout(() => syncNavIndicator(true), 230); }});
     }}
 
     function renderBreadcrumb() {{
@@ -1258,41 +1372,107 @@ def render_published_site_html(
       curDashSubPageIdx = 0;
       linkParams = {{}};
       if (nid !== "__portal__" && !openTabs.includes(nid)) openTabs.push(nid);
+      try {{ history.replaceState(null, "", `#node=${{encodeURIComponent(nid)}}`); }} catch {{}}
       renderAllChrome();
       loadActiveNode();
     }}
 
+    window.addEventListener("hashchange", () => {{
+      const hNode = _readHashNode();
+      if (hNode && hNode !== curNodeId && (hNode === "__portal__" || allLeaves.some((x) => x.id === hNode))) {{
+        selectNode(hNode);
+      }}
+    }});
+
+    let _wsStageRo = null;
+    let _wsResizeHandler = null;
+    function _disposeStageResources() {{
+      if (activeRuntime) {{
+        try {{ activeRuntime.dispose?.(); activeRuntime.destroy?.(); }} catch {{}}
+        activeRuntime = null;
+      }}
+      if (_wsStageRo) {{
+        try {{ _wsStageRo.disconnect(); }} catch {{}}
+        _wsStageRo = null;
+      }}
+      if (_wsResizeHandler) {{
+        try {{ window.removeEventListener("resize", _wsResizeHandler); }} catch {{}}
+        _wsResizeHandler = null;
+      }}
+      const hostEl = document.getElementById("wsStageHost");
+      if (hostEl && window.echarts?.getInstanceByDom) {{
+        hostEl.querySelectorAll("[_echarts_instance_], .bi-widget-body, .bi-widget-body *").forEach((el) => {{
+          try {{
+            const inst = window.echarts.getInstanceByDom(el);
+            if (inst && !inst.isDisposed?.()) inst.dispose();
+          }} catch {{}}
+        }});
+      }}
+    }}
+
     function _renderDashboardStage(host, subEl, dash, datasetsMap, seq) {{
       if (seq !== loadSeq) return;
+      _disposeStageResources();
       const dcfg = dash.config || {{}};
+      const c = dcfg.canvas || dcfg;
       const pages = Array.isArray(dcfg.pages) && dcfg.pages.length ? dcfg.pages : [{{ name: "主视图", widgets: dcfg.widgets || [] }}];
       const pIdx = Math.max(0, Math.min(pages.length - 1, curDashSubPageIdx));
       curDashSubPageIdx = pIdx;
       const widgets = pages[pIdx].widgets || dcfg.widgets || [];
-      const cw = Number(dcfg.width || 1280), ch = Number(dcfg.height || 720);
-      const bgStyle = dcfg.bgColor || "transparent";
+      const cw = Math.max(320, Number(c.width || dcfg.width || 1280));
+      const ch = Math.max(240, Number(c.height || dcfg.height || 720));
+      const isResp = c.layoutMode === "responsive";
+      const isGrid12 = c.layoutMode === "grid12";
+      const isGrid24 = c.layoutMode === "grid24";
+      const isFixedCanvas = !isResp && !isGrid12 && !isGrid24;
+      const isScifi = c.theme === "scifi";
+      const palAttr = isScifi ? ` data-palette="${{String(c.palette || "power").replace(/"/g, "")}}"` : "";
+      const modeCls = [isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : ""].filter(Boolean).join(" ");
+      const bgCss = [
+        c.bgColor ? `background-color:${{c.bgColor}}` : "background-color:transparent",
+        c.bgImageUrl ? `background-image:url('${{String(c.bgImageUrl).replace(/'/g, "\\'")}}');background-size:cover;background-position:center` : "background-image:none",
+      ].filter(Boolean).join(";");
 
       if (pages.length > 1) {{
         subEl.style.display = "flex";
         subEl.innerHTML = pages.map((pg, i) => `<button type="button" class="ws-subpage-btn ${{i === pIdx ? "active" : ""}}" data-sub-idx="${{i}}">${{pg.name || `页面 ${{i + 1}}`}}</button>`).join("");
         subEl.querySelectorAll("[data-sub-idx]").forEach((b) => b.addEventListener("click", () => {{
           curDashSubPageIdx = Number(b.dataset.subIdx) || 0;
-          if (activeRuntime?.destroy) {{ try {{ activeRuntime.destroy(); }} catch {{}} activeRuntime = null; }}
+          _disposeStageResources();
           _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
         }}));
       }} else {{
         subEl.style.display = "none";
       }}
 
-      host.innerHTML = `<div id="wsCanvasStage" class="bi-canvas" style="position:relative;width:${{cw}}px;height:${{ch}}px;background:${{bgStyle}};transform-origin:top left;flex-shrink:0;"></div>`;
+      host.innerHTML = `<div class="bi-preview-stage ${{isFixedCanvas ? "is-fixed" : ""}}" id="wsPreviewStage" style="width:100%;height:100%;${{c.bgColor ? `background-color:${{c.bgColor}};` : ""}}"><div class="bi-canvas-scaler" id="wsCanvasScaler"><div id="wsCanvasStage" class="bi-canvas ${{modeCls}}"${{palAttr}} style="${{isFixedCanvas ? `width:${{cw}}px;height:${{ch}}px;` : ""}}${{bgCss}};"></div></div></div>`;
+      const previewStage = document.getElementById("wsPreviewStage");
+      const scaler = document.getElementById("wsCanvasScaler");
       const stage = document.getElementById("wsCanvasStage");
-      const fit = () => {{
-        if (!stage) return;
-        const sc = Math.min((host.clientWidth - 12) / cw, (host.clientHeight - 12) / ch);
-        stage.style.transform = `scale(${{Math.max(0.25, sc)}})`;
-      }};
-      fit();
-      window.onresize = fit;
+      if (isFixedCanvas && previewStage && scaler && stage) {{
+        const fit = () => {{
+          if (!previewStage || !scaler || !stage) return;
+          const availW = Math.max(240, previewStage.clientWidth - 16);
+          const availH = Math.max(200, previewStage.clientHeight - 16);
+          const sc = Math.max(0.2, Math.min(2.0, availW / cw, availH / ch));
+          stage.style.transformOrigin = "0 0";
+          stage.style.transform = `scale(${{sc}})`;
+          scaler.style.width = `${{Math.round(cw * sc)}}px`;
+          scaler.style.height = `${{Math.round(ch * sc)}}px`;
+        }};
+        fit();
+        requestAnimationFrame(fit);
+        _wsResizeHandler = fit;
+        window.addEventListener("resize", _wsResizeHandler);
+        if (typeof ResizeObserver === "function") {{
+          let rafId = 0;
+          _wsStageRo = new ResizeObserver(() => {{
+            if (rafId) cancelAnimationFrame(rafId);
+            rafId = requestAnimationFrame(fit);
+          }});
+          _wsStageRo.observe(previewStage);
+        }}
+      }}
 
       const RT = window.__WS_RUNTIME;
       if (!RT?.renderScreenWithContainers || !RT?.renderBiWidget) return;
@@ -1305,13 +1485,21 @@ def render_published_site_html(
         interactive: true,
         onSwitchScreenPage: (idx) => {{
           curDashSubPageIdx = Number(idx) || 0;
-          if (activeRuntime?.destroy) {{ try {{ activeRuntime.destroy(); }} catch {{}} activeRuntime = null; }}
+          _disposeStageResources();
           _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
         }},
       }}) : null;
       activeRuntime = runtime;
-      const containerTypes = RT.CONTAINER_WIDGET_TYPES || new Set(["ctrl_tab_container", "ctrl_group_box", "ctrl_stack_container", "ctrl_dialog", "ctrl_layout_box", "ctrl_splitter", "ctrl_scroll_area"]);
-      const noHeadTypes = new Set(["kpi", "text", "decoration", "shape", "image", "clock", "marquee", "countdown", "video", "iframe"]);
+      const containerTypes = RT.CONTAINER_WIDGET_TYPES || new Set(["ctrl_tab_container", "ctrl_group_box", "ctrl_stack_container", "ctrl_dialog", "ctrl_layout_box", "ctrl_splitter", "ctrl_scroll_area", "ctrl_toolbox", "ctrl_dock", "ctrl_wizard", "ctrl_mdi"]);
+      const noHeadTypes = new Set([
+        "title", "kpi", "text", "decoration", "shape", "image", "clock", "marquee", "countdown", "video", "iframe", "filter",
+        "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_textarea", "ctrl_checkbox",
+        "ctrl_button", "ctrl_switch", "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer",
+        "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_date_range", "ctrl_label",
+        "ctrl_split_button", "ctrl_status_bar", "ctrl_dial", "ctrl_range_slider", "ctrl_calendar",
+        "ctrl_prop_table",
+        ...containerTypes,
+      ]);
       const createWidgetNode = (w) => {{
         const el = document.createElement("div");
         const isDeco = w.type === "decoration" || w.type === "shape";
@@ -1319,16 +1507,27 @@ def render_published_site_html(
         el.className = `bi-widget ${{(w.style || {{}}).frame === "tech" ? "frame-tech" : ""}} ${{isDeco ? "is-deco" : ""}} ${{isCtrl ? "is-qctrl" : ""}}`.trim();
         el.dataset.wid = w.id;
         el.dataset.wtype = w.type || "";
-        el.style.position = "absolute";
         el.style.left = `${{w.x || 0}}px`;
         el.style.top = `${{w.y || 0}}px`;
         el.style.width = `${{w.w || 320}}px`;
         el.style.height = `${{w.h || 200}}px`;
         el.style.zIndex = String(w.zIndex || 1);
-        const showHead = !noHeadTypes.has(w.type) && (w.style || {{}}).showHeader !== false && w.title;
+        if (!w.parentId) {{
+          if (isGrid24) {{
+            const span24 = Number(w.gridCols || 0) || Math.max(4, Math.min(24, Math.round(((w.w || 320) / cw) * 24)));
+            el.style.setProperty("--gcol", String(span24));
+            el.style.setProperty("--gh", `${{Math.max(160, Number(w.h || 220))}}px`);
+          }} else if (isResp || isGrid12) {{
+            const spanCols = Number(w.colSpan || 0) || Math.max(3, Math.min(12, Math.round(((w.w || 320) / cw) * 12)));
+            el.style.gridColumn = `span ${{spanCols}}`;
+          }}
+        }}
+        const stShowHdr = (w.style || {{}}).showHeader;
+        const showHead = !noHeadTypes.has(w.type) && stShowHdr !== false && Boolean(w.title);
         if (showHead) {{
           const head = document.createElement("div");
           head.className = "bi-widget-head";
+          head.style.cursor = "default";
           head.innerHTML = `<span class="bi-widget-title">${{w.title || ""}}</span>`;
           el.appendChild(head);
         }}
@@ -1360,10 +1559,7 @@ def render_published_site_html(
 
     async function loadActiveNode() {{
       const seq = ++loadSeq;
-      if (activeRuntime?.destroy) {{
-        try {{ activeRuntime.destroy(); }} catch {{}}
-        activeRuntime = null;
-      }}
+      _disposeStageResources();
       const host = document.getElementById("wsStageHost");
       const subEl = document.getElementById("wsSubpages");
       if (subEl) subEl.style.display = "none";
@@ -1816,9 +2012,10 @@ server {{
             zf.writestr(rel_path, raw_bytes)
         if include_runtime:
             fe_root = Path(__file__).resolve().parents[2] / "frontend"
-            css_fp = fe_root / "css" / "app.css"
-            if css_fp.is_file():
-                zf.writestr("static/css/app.css", css_fp.read_bytes())
+            for css_name in ("themes.css", "app.css"):
+                css_fp = fe_root / "css" / css_name
+                if css_fp.is_file():
+                    zf.writestr(f"static/css/{css_name}", css_fp.read_bytes())
             js_dir = fe_root / "js"
             if js_dir.is_dir():
                 for jf in js_dir.glob("*.js"):

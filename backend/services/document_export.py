@@ -414,6 +414,52 @@ def render_chart_png(chart: dict[str, Any], width: int = 640, height: int = 280)
             c.rect(cx - bar_w // 2, pad_t + ph - h1, cx + bar_w // 2, pad_t + ph - 1, _PALETTE_RGB[0])
             if h2 > 0:
                 c.rect(cx - bar_w // 2, pad_t + ph - h1 - h2, cx + bar_w // 2, pad_t + ph - h1 - 1, _PALETTE_RGB[1])
+    elif ctype == "ec_waterfall":
+        # 瀑布增减图（累计阶梯）
+        slot = pw / max(1, n)
+        bar_w = max(10, int(slot * 0.52))
+        running = 0.0
+        span_vals = [0.0]
+        for i in range(n):
+            v = float(vals1[i])
+            if i == n - 1 and n > 2 and v >= running * 0.85:
+                span_vals.append(v)
+            else:
+                running += v
+                span_vals.append(running)
+        w_max = max(max(span_vals), 1.0) * 1.12
+        running = 0.0
+        for i in range(n):
+            cx = int(pad_l + slot * (i + 0.5))
+            v = float(vals1[i])
+            if i == 0 or (i == n - 1 and n > 2 and v >= running * 0.85):
+                y_bot = pad_t + ph - 1
+                y_top = pad_t + ph - int((max(0.0, v) / w_max) * ph)
+                col = (37, 99, 235)
+                if i == 0:
+                    running = v
+            else:
+                y0 = pad_t + ph - int((max(0.0, running) / w_max) * ph)
+                running += v
+                y1 = pad_t + ph - int((max(0.0, running) / w_max) * ph)
+                y_top, y_bot = min(y0, y1), max(y0, y1)
+                col = (16, 185, 129) if v >= 0 else (239, 68, 68)
+            c.rect(cx - bar_w // 2, y_top, cx + bar_w // 2, max(y_top + 2, y_bot), col)
+    elif ctype == "ec_bullet":
+        # 目标达成子弹图
+        slot_h = ph / max(1, n)
+        bg_h = max(10, int(slot_h * 0.62))
+        fg_h = max(5, int(bg_h * 0.48))
+        for i in range(n):
+            cy = int(pad_t + slot_h * (i + 0.5))
+            c.rect(pad_l + 1, cy - bg_h // 2, pad_l + 1 + pw, cy + bg_h // 2, (226, 232, 240))
+            c.rect(pad_l + 1, cy - bg_h // 2, pad_l + 1 + int(pw * 0.78), cy + bg_h // 2, (203, 213, 225))
+            c.rect(pad_l + 1, cy - bg_h // 2, pad_l + 1 + int(pw * 0.52), cy + bg_h // 2, (148, 163, 184))
+            bw = int((max(0.0, vals1[i]) / max_v) * pw)
+            c.rect(pad_l + 1, cy - fg_h // 2, pad_l + 1 + max(2, bw), cy + fg_h // 2, _PALETTE_RGB[0])
+            tgt = vals2[i] if i < len(vals2) else max_v * 0.78
+            tx = pad_l + 1 + int((max(0.0, tgt) / max_v) * pw)
+            c.rect(tx - 1, cy - bg_h // 2 - 2, tx + 1, cy + bg_h // 2 + 2, (239, 68, 68))
     elif ctype == "ec_dumbbell":
         # 哑铃区间对比图
         slot_h = ph / max(1, n)
@@ -570,6 +616,52 @@ def render_chart_svg(chart: dict[str, Any], width: int = 620, height: int = 230)
             parts.append(f'<rect x="{cx - bw/2:.1f}" y="{pad_t + ph - h1:.1f}" width="{bw:.1f}" height="{h1:.1f}" rx="2" fill="{_PALETTE_HEX[0]}"/>')
             if h2 > 0:
                 parts.append(f'<rect x="{cx - bw/2:.1f}" y="{pad_t + ph - h1 - h2:.1f}" width="{bw:.1f}" height="{h2:.1f}" rx="2" fill="{_PALETTE_HEX[1]}"/>')
+    elif ctype == "ec_waterfall":
+        slot = pw / max(1, n)
+        bw = max(10, slot * 0.52)
+        running = 0.0
+        span_vals = [0.0]
+        for i in range(n):
+            v = float(vals1[i])
+            if i == n - 1 and n > 2 and v >= running * 0.85:
+                span_vals.append(v)
+            else:
+                running += v
+                span_vals.append(running)
+        w_max = max(max(span_vals), 1.0) * 1.12
+        running = 0.0
+        for i in range(n):
+            cx = pad_l + slot * (i + 0.5)
+            v = float(vals1[i])
+            if i == 0 or (i == n - 1 and n > 2 and v >= running * 0.85):
+                y_bot = pad_t + ph
+                y_top = pad_t + ph - (max(0.0, v) / w_max) * ph
+                col = "#2563EB"
+                if i == 0:
+                    running = v
+            else:
+                y0 = pad_t + ph - (max(0.0, running) / w_max) * ph
+                running += v
+                y1 = pad_t + ph - (max(0.0, running) / w_max) * ph
+                y_top, y_bot = min(y0, y1), max(y0, y1)
+                col = "#10B981" if v >= 0 else "#EF4444"
+            parts.append(f'<rect x="{cx - bw/2:.1f}" y="{y_top:.1f}" width="{bw:.1f}" height="{max(2.0, y_bot - y_top):.1f}" rx="2" fill="{col}"/>')
+    elif ctype == "ec_bullet":
+        slot_h = ph / max(1, n)
+        bg_h = max(10.0, slot_h * 0.62)
+        fg_h = max(5.0, bg_h * 0.48)
+        for i in range(n):
+            cy = pad_t + slot_h * (i + 0.5)
+            parts.append(f'<rect x="{pad_l}" y="{cy - bg_h/2:.1f}" width="{pw:.1f}" height="{bg_h:.1f}" rx="2" fill="#E2E8F0"/>')
+            parts.append(f'<rect x="{pad_l}" y="{cy - bg_h/2:.1f}" width="{pw * 0.78:.1f}" height="{bg_h:.1f}" rx="2" fill="#CBD5E1"/>')
+            parts.append(f'<rect x="{pad_l}" y="{cy - bg_h/2:.1f}" width="{pw * 0.52:.1f}" height="{bg_h:.1f}" rx="2" fill="#94A3B8"/>')
+            bw = (max(0.0, vals1[i]) / max_v) * pw
+            parts.append(f'<rect x="{pad_l}" y="{cy - fg_h/2:.1f}" width="{max(2.0, bw):.1f}" height="{fg_h:.1f}" rx="2" fill="{_PALETTE_HEX[0]}"/>')
+            tgt = vals2[i] if i < len(vals2) else max_v * 0.78
+            tx = pad_l + (max(0.0, tgt) / max_v) * pw
+            parts.append(f'<line x1="{tx:.1f}" y1="{cy - bg_h/2 - 2:.1f}" x2="{tx:.1f}" y2="{cy + bg_h/2 + 2:.1f}" stroke="#EF4444" stroke-width="2.5"/>')
+            lbl = html.escape((labels[i] if i < len(labels) else f"项{i+1}")[:8])
+            parts.append(f'<text x="{pad_l - 6}" y="{cy + 4:.1f}" text-anchor="end" font-size="10" fill="#334155">{lbl}</text>')
     elif ctype == "ec_dumbbell":
         slot_h = ph / max(1, n)
         for i in range(n):

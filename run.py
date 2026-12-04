@@ -20,7 +20,7 @@ def main() -> None:
     port = int(os.environ.get("REPORT_PORT") or os.environ.get("THREPORT_PORT", "18085"))
     reload_flag = (os.environ.get("REPORT_RELOAD") or os.environ.get("THREPORT_RELOAD", "0")) == "1"
     print(f"Report 启动中 -> http://{host}:{port} (root={PROJECT_ROOT})")
-    uvicorn.run("backend.main:app", host=host, port=port, reload=reload_flag)
+    uvicorn.run("backend.main:app", host=host, port=port, reload=reload_flag, limit_concurrency=256, backlog=2048)
 
 
 if __name__ == "__main__":

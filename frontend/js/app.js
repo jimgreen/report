@@ -4,6 +4,7 @@
  */
 
 import { api, showToast, bindModalTabs, renderSceneIconSvg, openQuickImportTableModal, openRebindDatasetModal } from "./api.js";
+import { initAiConsole } from "./ai_console.js";
 import { renderBiWidget } from "./charts.js";
 import { ScreenDesigner } from "./designer_screen.js";
 import { DataCenterUI } from "./datasource_ui.js";
@@ -1888,6 +1889,7 @@ async function openAiGenerateModal(defaultTab = "gen") {
       const chk = document.getElementById("aiUseAutoTable");
       if (chk) chk.disabled = !saved.auto_table_enabled;
       document.getElementById("aiCfgMsg").textContent = `✓ 已保存（${saved.provider} / ${saved.model} / autoTable=${saved.auto_table_enabled}）`;
+      window.__refreshHarnessModelBadge?.();
       showToast("AI 参数配置已保存生效", "ok");
     } catch (err) { showToast(err.message, "danger"); }
   });
@@ -1915,6 +1917,12 @@ function _collectAiCopilotContext() {
     ctx.target_type = "document";
     ctx.target_id = dObj.id;
     ctx.target_name = dObj.name || "";
+  } else if (state.activeView === "webDesigner" && webDesigner?.currentSite?.id) {
+    ctx.target_type = "web_site";
+    ctx.target_id = webDesigner.currentSite.id;
+    ctx.target_name = webDesigner.currentSite.name || "";
+    ctx.site_id = webDesigner.currentSite.id;
+    ctx.site_code = webDesigner.currentSite.code || "";
   } else if (state.activeView === "preview" && previewUI?.targetId) {
     ctx.target_type = previewUI.mode || "";
     ctx.target_id = previewUI.targetId || 0;
@@ -1940,6 +1948,12 @@ const AI_QUICK_BY_VIEW = {
     ["生成一份医院临床质量分析文档", "生成一份医院临床质量与床位周转分析报告文档"],
     ["Chat2BI：按区域统计金额 TOP3", "按区域统计订单金额排行前3"],
     ["切换到移动 H5 视图", "切换到移动视图"],
+  ],
+  webDesigner: [
+    ["按当前场景一键建站并打包离线 ZIP", "按当前场景一键建站并发布打包离线 zip"],
+    ["列出全部已建网站门户", "列出全部已建网站"],
+    ["查询 151 种矢量形状目录", "查询矢量形状目录"],
+    ["查看平台资产运行概览", "查看平台概览"],
   ],
   workspace: [
     ["新建智慧农业业务场景", "新建智慧农业业务场景"],
@@ -1969,7 +1983,7 @@ function _refreshAiFloatContextBadge() {
   const badge = document.getElementById("aiFloatCtxBadge");
   if (badge) {
     if (ctx.target_type && ctx.target_id) {
-      const mapCn = { report: "表单", dashboard: "大屏", document: "文档", portal: "门户" };
+      const mapCn = { report: "表单", dashboard: "大屏", document: "文档", portal: "门户", web_site: "网站" };
       badge.textContent = `${scLabel} · ${mapCn[ctx.target_type] || ctx.target_type} #${ctx.target_id}`;
       badge.title = `当前场景：${scLabel} (${ctx.active_scene}) | 模板：${ctx.target_name || `#${ctx.target_id}`}`;
     } else {
@@ -1996,631 +2010,21 @@ function toggleAiFloatWindow(forceOpen = null) {
 }
 
 function initAiFloatCopilot() {
-  const win = document.getElementById("aiFloatWin");
-  const fab = document.getElementById("aiCopilotFab");
-  const feed = document.getElementById("aiFloatFeed");
-  const input = document.getElementById("aiFloatInput");
-  if (!win || !fab || !feed || !input) return;
-
-  const fabWrap = document.getElementById("aiFabWrap");
-  const dockBtn = document.getElementById("btnAiFabDock");
-  const applyDockState = (docked) => {
-    if (!fabWrap) return;
-    fabWrap.classList.toggle("is-docked", !!docked);
-    if (dockBtn) {
-      dockBtn.textContent = docked ? "‹" : "›";
-      dockBtn.title = docked ? "展开 AI 浮球" : "折叠贴边";
-    }
-    localStorage.setItem("report_ai_fab_docked", docked ? "1" : "0");
-  };
-  applyDockState(localStorage.getItem("report_ai_fab_docked") === "1");
-  dockBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    applyDockState(!fabWrap?.classList.contains("is-docked"));
+  initAiConsole({
+    state,
+    openAiGenerateModal,
+    collectContext: _collectAiCopilotContext,
+    refreshContextBadge: _refreshAiFloatContextBadge,
+    toggleWindow: toggleAiFloatWindow,
+    loadAllMeta,
+    switchView,
+    syncGlobalActiveScene,
+    renderWorkspace: renderWorkspaceTable,
+    sheetDesigner,
+    screenDesigner,
+    docDesigner,
+    webDesigner,
   });
-
-  fab.addEventListener("click", () => {
-    if (fabWrap?.classList.contains("is-docked")) applyDockState(false);
-    toggleAiFloatWindow();
-  });
-  document.getElementById("btnAiFloatClose")?.addEventListener("click", () => toggleAiFloatWindow(false));
-  document.getElementById("btnAiFloatCfg")?.addEventListener("click", () => openAiGenerateModal("cfg"));
-  document.getElementById("aiFloatModelBadge")?.addEventListener("click", () => openAiGenerateModal("cfg"));
-
-  let copilotHistory = [];
-  let harnessSessionId = localStorage.getItem("report_ai_harness_sid") || `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  try { localStorage.setItem("report_ai_harness_sid", harnessSessionId); } catch { /* ignore */ }
-  let activeAbortCtrl = null;
-
-  const refreshHarnessModelBadge = async () => {
-    const b = document.getElementById("aiFloatModelBadge");
-    if (!b) return;
-    try {
-      const st = await api.aiHarnessStatus();
-      if (st?.live_llm) {
-        b.textContent = `${st.model} · Harness (${st.harness_tool_count}工具)`;
-        b.style.color = "#34D399";
-        b.style.background = "rgba(16,185,129,0.14)";
-      } else {
-        b.textContent = `离线 Harness · 点此配 DeepSeek`;
-        b.style.color = "var(--accent)";
-        b.style.background = "rgba(56,189,248,0.12)";
-      }
-    } catch { /* ignore */ }
-  };
-  refreshHarnessModelBadge();
-
-  document.getElementById("btnAiFloatClear")?.addEventListener("click", async () => {
-    const oldSid = harnessSessionId;
-    copilotHistory = [];
-    harnessSessionId = `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    try { localStorage.setItem("report_ai_harness_sid", harnessSessionId); } catch { /* ignore */ }
-    feed.innerHTML = "";
-    api.aiHarnessClearSession(oldSid).catch(() => {});
-    showToast("已开启新对话并清空上下文", "ok");
-  });
-
-  // 全局快捷键 Ctrl+Shift+A 随时呼出/收起浮动 AI 助手
-  window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "a") {
-      e.preventDefault();
-      toggleAiFloatWindow();
-    }
-  });
-
-  // 标题栏自由拖拽（不阻塞主画布操作）
-  const handle = document.getElementById("aiFloatDragHandle");
-  if (handle) {
-    handle.addEventListener("mousedown", (ev) => {
-      if (ev.target.closest("button")) return;
-      const rect = win.getBoundingClientRect();
-      const ox = ev.clientX - rect.left;
-      const oy = ev.clientY - rect.top;
-      const onMove = (m) => {
-        const nx = Math.max(8, Math.min(window.innerWidth - rect.width - 8, m.clientX - ox));
-        const ny = Math.max(8, Math.min(window.innerHeight - rect.height - 8, m.clientY - oy));
-        win.style.left = `${nx}px`;
-        win.style.top = `${ny}px`;
-        win.style.right = "auto";
-        win.style.bottom = "auto";
-      };
-      const onUp = () => {
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-      };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
-    });
-  }
-
-  let pendingShot = "";
-  let pendingShotName = "";
-  let pendingShotSize = 0;
-  const shotPreviewEl = document.getElementById("aiFloatShotPreview");
-  const shotBtnEl = document.getElementById("aiFloatShotBtn");
-  const shotBtnTextEl = document.getElementById("aiFloatShotBtnText");
-  const shotFileEl = document.getElementById("aiFloatShotFile");
-
-  const renderShotPreview = () => {
-    if (!shotPreviewEl) return;
-    if (!pendingShot) {
-      shotPreviewEl.hidden = true;
-      shotPreviewEl.innerHTML = "";
-      shotBtnEl?.classList.remove("has-shot");
-      if (shotBtnTextEl) shotBtnTextEl.textContent = "插图";
-      return;
-    }
-    const kb = pendingShotSize ? `${Math.max(1, Math.round(pendingShotSize / 1024))} KB` : "";
-    const safeName = String(pendingShotName || "已粘贴截图.png").replace(/[<>&"]/g, "");
-    shotPreviewEl.hidden = false;
-    shotPreviewEl.innerHTML = `
-      <img class="ai-shot-thumb" src="${pendingShot}" alt="截图预览" />
-      <div class="ai-shot-meta">
-        <span class="ai-shot-name" title="${safeName}">${safeName}</span>
-        <span class="ai-shot-sub">✓ 已附截图${kb ? ` · ${kb}` : ""}</span>
-      </div>
-      <button type="button" class="btn btn-xs btn-ghost" id="btnAiClearShot" title="移除截图">✕</button>
-    `;
-    shotPreviewEl.querySelector("#btnAiClearShot")?.addEventListener("click", () => {
-      pendingShot = "";
-      pendingShotName = "";
-      pendingShotSize = 0;
-      renderShotPreview();
-    });
-    shotBtnEl?.classList.add("has-shot");
-    if (shotBtnTextEl) shotBtnTextEl.textContent = "已附(1)";
-  };
-
-  const loadShotFile = (f) => {
-    if (!f || !String(f.type || "").startsWith("image/")) {
-      showToast("请选择 PNG / JPG / WebP 图片文件", "warn");
-      return;
-    }
-    const rd = new FileReader();
-    rd.onload = () => {
-      pendingShot = String(rd.result || "");
-      pendingShotName = f.name || "剪贴板截图.png";
-      pendingShotSize = Number(f.size || 0);
-      renderShotPreview();
-      input.focus();
-      showToast(`已载入截图 ${pendingShotName}`, "ok");
-    };
-    rd.readAsDataURL(f);
-  };
-
-  shotFileEl?.addEventListener("change", (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";
-    if (f) loadShotFile(f);
-  });
-  input.addEventListener("paste", (e) => {
-    const items = e.clipboardData?.items || [];
-    for (const it of items) {
-      if (it.kind === "file" && it.type.startsWith("image/")) {
-        const f = it.getAsFile();
-        if (f) {
-          e.preventDefault();
-          loadShotFile(f);
-          return;
-        }
-      }
-    }
-  });
-  input.addEventListener("dragover", (e) => {
-    if (Array.from(e.dataTransfer?.types || []).includes("Files")) e.preventDefault();
-  });
-  input.addEventListener("drop", (e) => {
-    const f = e.dataTransfer?.files?.[0];
-    if (f && f.type.startsWith("image/")) {
-      e.preventDefault();
-      loadShotFile(f);
-    }
-  });
-
-  const appendMsg = (cls, html) => {
-    feed.querySelector(".ai-empty-chips")?.remove();
-    const div = document.createElement("div");
-    div.className = `ai-msg ${cls}`;
-    div.innerHTML = html;
-    feed.appendChild(div);
-    feed.scrollTop = feed.scrollHeight;
-    return div;
-  };
-
-  const _escHtml = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const _renderAiMd = (raw) => {
-    const esc = _escHtml(raw || "");
-    const blocks = [];
-    let txt = esc.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
-      const idx = blocks.length;
-      blocks.push(`<pre class="mono" style="margin:6px 0;padding:6px 8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:6px;font-size:11px;overflow:auto;max-height:180px;white-space:pre-wrap;">${code.trim()}</pre>`);
-      return `__AI_CODE_BLK_${idx}__`;
-    });
-    txt = txt
-      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
-      .replace(/`([^`\n]+)`/g, `<code class="mono" style="padding:0 4px;border-radius:4px;background:rgba(148,163,184,0.16);font-size:11px;">$1</code>`)
-      .replace(/^- (.+)$/gm, `<div style="padding-left:10px;">• $1</div>`)
-      .replace(/\n/g, "<br/>");
-    blocks.forEach((b, i) => { txt = txt.replace(`__AI_CODE_BLK_${i}__`, b); });
-    return txt;
-  };
-
-  const _renderHarnessActionsBar = (hostEl, actions) => {
-    if (!Array.isArray(actions) || !actions.length) return;
-    const bar = document.createElement("div");
-    bar.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;";
-    actions.forEach((a) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "btn btn-xs btn-primary";
-      btn.textContent = a.label || a.type;
-      btn.addEventListener("click", async () => {
-        if (a.type === "open_website" && a.site_id) {
-          await switchView("webDesigner");
-          await webDesigner.init(a.site_id);
-        } else if (a.type === "open_url" && a.url) {
-          window.open(a.url, "_blank", "noopener");
-        } else if (a.type === "download_url" && a.url) {
-          const link = document.createElement("a");
-          link.href = a.url;
-          if (a.filename) link.download = a.filename;
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-        } else if (a.type === "open_template" && a.id) {
-          await loadAllMeta();
-          if (a.target_type === "report") { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(a.id); }
-          else if (a.target_type === "dashboard") { await switchView("screenDesigner"); await screenDesigner.populateSelector(a.id); }
-          else if (a.target_type === "document") { await switchView("docDesigner"); await docDesigner.populateSelector(a.id); }
-        } else if (a.type === "switch_scene" && a.scene_code) {
-          await loadAllMeta();
-          syncGlobalActiveScene(a.scene_code);
-          renderWorkspace();
-        }
-      });
-      bar.appendChild(btn);
-    });
-    hostEl.appendChild(bar);
-  };
-
-  const _renderApprovalCard = (hostEl, apr) => {
-    if (!apr || !apr.approval_id) return;
-    const card = document.createElement("div");
-    card.style.cssText = "margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(239,68,68,0.55);background:rgba(239,68,68,0.08);font-size:11.5px;";
-    card.innerHTML = `
-      <div style="font-weight:700;color:var(--danger);margin-bottom:4px;">⚠ ${ _escHtml(apr.risk_tag || "[高危操作]") } · ${_escHtml(apr.tool_title || apr.tool_name)}</div>
-      <div class="mono" style="font-size:10.5px;color:var(--text-secondary);background:rgba(0,0,0,0.16);padding:4px 6px;border-radius:4px;margin-bottom:7px;word-break:break-all;">${_escHtml(JSON.stringify(apr.masked_arguments || {}))}</div>
-      <div style="display:flex;gap:6px;justify-content:flex-end;">
-        <button type="button" class="btn btn-xs" data-apr-act="deny">取消</button>
-        <button type="button" class="btn btn-xs" data-apr-act="ok" style="background:var(--danger);border-color:var(--danger);color:#fff;">确认执行</button>
-      </div>`;
-    const denyBtn = card.querySelector('[data-apr-act="deny"]');
-    const okBtn = card.querySelector('[data-apr-act="ok"]');
-    const handleDecision = async (approved) => {
-      denyBtn.disabled = true;
-      okBtn.disabled = true;
-      try {
-        const res = await api.aiHarnessApprove({ approval_id: apr.approval_id, approved, session_id: harnessSessionId });
-        card.innerHTML = `<div style="color:${res.ok && approved ? "#34D399" : "var(--text-secondary)"};">${_renderAiMd(res.reply || (approved ? "已执行" : "已取消"))}</div>`;
-        if (res.actions?.length) _renderHarnessActionsBar(card, res.actions);
-        if (approved && res.ok) { await loadAllMeta(); if (state.view === "webDesigner") await webDesigner.reloadSites(); }
-      } catch (err) {
-        card.innerHTML = `<div style="color:var(--danger);">审批执行失败：${_escHtml(err.message)}</div>`;
-      }
-    };
-    denyBtn.addEventListener("click", () => handleDecision(false));
-    okBtn.addEventListener("click", () => handleDecision(true));
-    hostEl.appendChild(card);
-    setTimeout(() => denyBtn.focus(), 20);
-  };
-
-  const sendBtnEl = document.getElementById("btnAiFloatSend");
-  const sendCopilot = async (textOverride = null) => {
-    if (activeAbortCtrl) {
-      activeAbortCtrl.abort();
-      activeAbortCtrl = null;
-      if (sendBtnEl) sendBtnEl.textContent = "发送";
-      return;
-    }
-    const text = (textOverride ?? input.value).trim();
-    if (!text && !pendingShot) return;
-    const sendText = text || "根据上传截图还原为可编辑模板";
-    input.value = "";
-    _refreshAiFloatContextBadge();
-    const shotToSend = pendingShot;
-    pendingShot = "";
-    pendingShotName = "";
-    pendingShotSize = 0;
-    renderShotPreview();
-    appendMsg("is-user", _escHtml(sendText).replace(/\n/g, "<br/>") + (shotToSend ? `<img class="ai-msg-shot" src="${shotToSend}" alt="已附截图" />` : ""));
-
-    const loading = appendMsg("is-bot", `
-      <details class="ai-reasoning-box" style="display:none;margin-bottom:6px;font-size:11px;color:var(--text-tertiary);border-left:2px solid var(--border-subtle);padding-left:6px;">
-        <summary style="cursor:pointer;user-select:none;">💭 深度思考过程</summary>
-        <div class="ai-reasoning-txt" style="margin-top:4px;white-space:pre-wrap;"></div>
-      </details>
-      <details class="ai-tool-trace" style="display:none;margin-bottom:6px;font-size:11px;border:1px solid var(--border-subtle);border-radius:6px;padding:4px 7px;background:rgba(15,23,42,0.22);">
-        <summary style="cursor:pointer;user-select:none;color:var(--accent);">🔧 工具执行轨迹 (<span class="ai-tool-cnt">0</span>)</summary>
-        <div class="ai-tool-list" style="margin-top:4px;display:flex;flex-direction:column;gap:3px;"></div>
-      </details>
-      <div class="ai-status-line" style="color:var(--text-tertiary);font-size:11.5px;">AI Harness 正在分析意图…</div>
-      <div class="ai-reply-body"></div>`);
-
-    const reasonBox = loading.querySelector(".ai-reasoning-box");
-    const reasonTxt = loading.querySelector(".ai-reasoning-txt");
-    const traceBox = loading.querySelector(".ai-tool-trace");
-    const traceCnt = loading.querySelector(".ai-tool-cnt");
-    const traceList = loading.querySelector(".ai-tool-list");
-    const statusLine = loading.querySelector(".ai-status-line");
-    const replyBody = loading.querySelector(".ai-reply-body");
-
-    let streamBuf = "";
-    let reasonBuf = "";
-    let toolCount = 0;
-    const activeToolRows = new Map();
-    activeAbortCtrl = new AbortController();
-    if (sendBtnEl) sendBtnEl.textContent = "⏹ 停止";
-
-    try {
-      const ctxNow = _collectAiCopilotContext();
-      if (state.view === "webDesigner" && webDesigner.currentSite?.id) ctxNow.site_id = webDesigner.currentSite.id;
-      const res = await api.aiCopilotStream(
-        {
-          prompt: sendText,
-          context: ctxNow,
-          image_base64: shotToSend || null,
-          history: copilotHistory.slice(-6),
-          session_id: harnessSessionId,
-        },
-        {
-          signal: activeAbortCtrl.signal,
-          onStatus: (st) => {
-            if (statusLine && st?.message) {
-              statusLine.style.display = "block";
-              statusLine.textContent = String(st.message);
-            }
-          },
-          onReasoning: (chunk) => {
-            reasonBuf += chunk;
-            if (reasonBox && reasonTxt) {
-              reasonBox.style.display = "block";
-              reasonTxt.textContent = reasonBuf;
-              feed.scrollTop = feed.scrollHeight;
-            }
-          },
-          onToolStart: (ev) => {
-            toolCount += 1;
-            if (traceBox) traceBox.style.display = "block";
-            if (traceCnt) traceCnt.textContent = String(toolCount);
-            const row = document.createElement("div");
-            row.className = "mono";
-            row.style.cssText = "font-size:10.5px;color:var(--text-secondary);";
-            row.textContent = `⏳ ${ev.title || ev.tool}…`;
-            traceList?.appendChild(row);
-            activeToolRows.set(ev.tool, row);
-            feed.scrollTop = feed.scrollHeight;
-          },
-          onToolResult: (ev) => {
-            const row = activeToolRows.get(ev.tool);
-            const ok = ev.status === "ok";
-            const txt = `${ok ? "✓" : "✕"} ${ev.title || ev.tool} (${ev.elapsed_ms ?? 0}ms) · ${String(ev.summary || "").slice(0, 72)}`;
-            if (row) {
-              row.style.color = ok ? "#34D399" : "var(--danger)";
-              row.textContent = txt;
-            } else if (traceList) {
-              const r2 = document.createElement("div");
-              r2.className = "mono";
-              r2.style.cssText = `font-size:10.5px;color:${ok ? "#34D399" : "var(--danger)"};`;
-              r2.textContent = txt;
-              traceList.appendChild(r2);
-            }
-            feed.scrollTop = feed.scrollHeight;
-          },
-          onApproval: (apr) => {
-            _renderApprovalCard(loading, apr);
-            feed.scrollTop = feed.scrollHeight;
-          },
-          onDelta: (chunk) => {
-            if (statusLine) statusLine.style.display = "none";
-            streamBuf += chunk;
-            if (replyBody) replyBody.innerHTML = _renderAiMd(streamBuf);
-            feed.scrollTop = feed.scrollHeight;
-          },
-        }
-      );
-      if (statusLine) statusLine.style.display = "none";
-      if (res.session_id) {
-        harnessSessionId = res.session_id;
-        try { localStorage.setItem("report_ai_harness_sid", harnessSessionId); } catch { /* ignore */ }
-      }
-      if (replyBody) replyBody.innerHTML = _renderAiMd(res.reply || streamBuf || "已完成");
-      if (res.llm_fallback_reason) {
-        const note = document.createElement("div");
-        note.style.cssText = "margin-top:4px;font-size:10.5px;color:var(--warn, #F59E0B);";
-        note.textContent = `注：外部模型暂不可用（${String(res.llm_fallback_reason).slice(0, 80)}），已自动降级本地 Harness。`;
-        loading.appendChild(note);
-      }
-      if (Array.isArray(res.actions) && res.actions.length) {
-        _renderHarnessActionsBar(loading, res.actions);
-      }
-      if (Array.isArray(res.suggested_prompts) && res.suggested_prompts.length) {
-        const sugBar = document.createElement("div");
-        sugBar.style.cssText = "display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;";
-        res.suggested_prompts.forEach((sp) => {
-          const sb = document.createElement("button");
-          sb.type = "button";
-          sb.className = "btn btn-xs btn-ghost";
-          sb.style.cssText = "border:1px dashed var(--border-subtle);font-size:10.5px;";
-          sb.textContent = `↳ ${sp}`;
-          sb.addEventListener("click", () => sendCopilot(sp));
-          sugBar.appendChild(sb);
-        });
-        loading.appendChild(sugBar);
-      }
-      copilotHistory.push({ role: "user", content: sendText, intent: res.intent || "", dataset_code: res.data?.dataset_code || "" });
-      copilotHistory.push({ role: "assistant", content: String(res.reply || "").slice(0, 600) });
-      if (copilotHistory.length > 16) copilotHistory = copilotHistory.slice(-16);
-      const act = res.action || {};
-      if (act.type === "switch_scene" && act.scene_code) {
-        await loadAllMeta();
-        syncGlobalActiveScene(act.scene_code);
-        renderWorkspace();
-      } else if (act.type === "open_template" && act.id) {
-        await loadAllMeta();
-        if (act.target_type === "report") { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(act.id); }
-        else if (act.target_type === "dashboard") { await switchView("screenDesigner"); await screenDesigner.populateSelector(act.id); }
-        else if (act.target_type === "document") { await switchView("docDesigner"); await docDesigner.populateSelector(act.id); }
-      } else if (act.type === "reload_current" && act.id) {
-        await loadAllMeta();
-        if (act.target_type === "report") await sheetDesigner.populateSelector(act.id);
-        else if (act.target_type === "dashboard") await screenDesigner.populateSelector(act.id);
-        else if (act.target_type === "document") await docDesigner.populateSelector(act.id);
-        const snapId = Number(res.data?.snapshot_id || 0);
-        if (snapId > 0) {
-          const rbBtn = document.createElement("button");
-          rbBtn.type = "button";
-          rbBtn.className = "btn btn-xs";
-          rbBtn.style.marginTop = "6px";
-          rbBtn.textContent = `↶ 撤销本次 AI 修改 (回滚 v${res.data?.snapshot_version || 1})`;
-          rbBtn.addEventListener("click", async () => {
-            rbBtn.disabled = true;
-            try {
-              await api.restoreVersion(snapId);
-              await loadAllMeta();
-              if (act.target_type === "report") await sheetDesigner.populateSelector(act.id);
-              else if (act.target_type === "dashboard") await screenDesigner.populateSelector(act.id);
-              else if (act.target_type === "document") await docDesigner.populateSelector(act.id);
-              rbBtn.textContent = "✓ 已回滚至优化前快照";
-              showToast("已撤销本次 AI 修改", "ok");
-            } catch (err) {
-              rbBtn.disabled = false;
-              showToast(err.message, "danger");
-            }
-          });
-          loading.appendChild(rbBtn);
-        }
-      } else if (act.type === "set_device") {
-        const isMob = act.device === "mobile";
-        document.body.dataset.deviceMode = act.device;
-        document.body.classList.toggle("mobile-mode", isMob);
-        document.body.classList.toggle("mobile-frame", isMob && window.innerWidth >= 768);
-        setTimeout(() => window.dispatchEvent(new Event("resize")), 100);
-      } else if (act.type === "offer_py_formula" && act.code) {
-        const pre = document.createElement("pre");
-        pre.className = "mono";
-        pre.style.cssText = "margin:6px 0 0;padding:6px 8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:4px;font-size:11px;overflow:auto;max-height:150px;white-space:pre-wrap;";
-        pre.textContent = act.code;
-        loading.appendChild(pre);
-        const bar = document.createElement("div");
-        bar.style.cssText = "display:flex;gap:6px;margin-top:6px;";
-        const insBtn = document.createElement("button");
-        insBtn.type = "button";
-        insBtn.className = "btn btn-xs btn-primary";
-        insBtn.textContent = "写入当前单元格 / 打开 PY 编辑器";
-        insBtn.addEventListener("click", async () => {
-          if (state.view !== "sheetDesigner") await switchView("sheetDesigner");
-          sheetDesigner.openPythonFormulaModal();
-          setTimeout(() => {
-            const ta = document.getElementById("pyFnCode");
-            if (ta) { ta.value = act.code; ta.focus(); }
-          }, 40);
-        });
-        const cpBtn = document.createElement("button");
-        cpBtn.type = "button";
-        cpBtn.className = "btn btn-xs";
-        cpBtn.textContent = "复制代码";
-        cpBtn.addEventListener("click", () => {
-          navigator.clipboard?.writeText(act.code).then(() => showToast("已复制 Python 公式代码", "ok"));
-        });
-        bar.appendChild(insBtn);
-        bar.appendChild(cpBtn);
-        loading.appendChild(bar);
-      } else if (act.type === "show_chat2bi" && res.data) {
-        const chartDiv = document.createElement("div");
-        chartDiv.style.cssText = "width:100%;height:165px;margin-top:6px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:4px;";
-        loading.appendChild(chartDiv);
-        const rec = res.data.recommended_chart || {};
-        renderBiWidget(
-          chartDiv,
-          { type: rec.type || "bar", title: rec.title || sendText, style: { renderer: "echarts" }, dataConfig: { datasetCode: res.data.dataset_code, xField: rec.xField, yField: rec.yField, yFields: rec.yFields, columns: rec.columns } },
-          { [res.data.dataset_code]: { fields: res.data.fields, rows: res.data.rows } },
-        );
-        const pinBtn = document.createElement("button");
-        pinBtn.type = "button";
-        pinBtn.className = "btn btn-xs btn-primary";
-        pinBtn.style.marginTop = "6px";
-        pinBtn.textContent = "一键钉入大屏";
-        pinBtn.addEventListener("click", async () => {
-          const pin = await api.pinChat2bi({ question: res.data.question, dataset_code: res.data.dataset_code });
-          await loadAllMeta();
-          await switchView("screenDesigner");
-          await screenDesigner.populateSelector(pin.dashboard_id);
-          showToast(`已钉入大屏「${pin.dashboard_name}」`, "ok");
-        });
-        loading.appendChild(pinBtn);
-      }
-      _refreshAiFloatContextBadge();
-      refreshHarnessModelBadge();
-    } catch (err) {
-      if (err?.name === "AbortError") {
-        if (statusLine) { statusLine.style.display = "block"; statusLine.textContent = "已停止生成。"; }
-      } else if (replyBody) {
-        replyBody.innerHTML = `<span style="color:var(--danger);">${_escHtml(err.message)}</span>`;
-      } else {
-        loading.innerHTML = `<span style="color:var(--danger);">${_escHtml(err.message)}</span>`;
-      }
-    } finally {
-      activeAbortCtrl = null;
-      if (sendBtnEl) sendBtnEl.textContent = "发送";
-    }
-  };
-
-  // 历史栏与输入区可拖拽分隔条（上下调节输入区高度并记忆）
-  const splitter = document.getElementById("aiFloatSplitter");
-  const foot = document.getElementById("aiFloatFoot");
-  if (splitter && foot) {
-    const savedH = Number(localStorage.getItem("report_ai_foot_h") || 0);
-    if (savedH >= 76 && savedH <= 320) foot.style.height = `${savedH}px`;
-    splitter.addEventListener("pointerdown", (ev) => {
-      ev.preventDefault();
-      const startY = ev.clientY;
-      const startH = foot.getBoundingClientRect().height;
-      const maxH = Math.max(120, Math.round(win.getBoundingClientRect().height * 0.65));
-      splitter.classList.add("dragging");
-      try { splitter.setPointerCapture(ev.pointerId); } catch {}
-      const onMove = (m) => {
-        const nextH = Math.round(Math.max(76, Math.min(maxH, startH + (startY - m.clientY))));
-        foot.style.height = `${nextH}px`;
-      };
-      const onUp = () => {
-        splitter.classList.remove("dragging");
-        localStorage.setItem("report_ai_foot_h", String(Math.round(foot.getBoundingClientRect().height)));
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-    });
-  }
-
-  document.getElementById("btnAiFloatSend")?.addEventListener("click", () => sendCopilot());
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      sendCopilot();
-    }
-  });
-  document.getElementById("aiFloatQuickSel")?.addEventListener("change", (e) => {
-    const v = e.target.value;
-    if (v) { e.target.value = ""; sendCopilot(v); }
-  });
-  feed.addEventListener("click", (e) => {
-    const chip = e.target.closest("[data-ai-chip]");
-    if (chip?.dataset.aiChip) sendCopilot(chip.dataset.aiChip);
-  });
-
-  // 左上角手柄拖拽调节整个浮窗宽高并持久化
-  const resizeNw = document.getElementById("aiFloatResizeNw");
-  const savedW = Number(localStorage.getItem("report_ai_win_w") || 0);
-  const savedWinH = Number(localStorage.getItem("report_ai_win_h") || 0);
-  if (savedW >= 340 && savedW <= 760) win.style.width = `${savedW}px`;
-  if (savedWinH >= 360 && savedWinH <= 840) win.style.height = `${savedWinH}px`;
-  resizeNw?.addEventListener("pointerdown", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    const rect = win.getBoundingClientRect();
-    const startX = ev.clientX;
-    const startY = ev.clientY;
-    const startW = rect.width;
-    const startH = rect.height;
-    const fixedRight = window.innerWidth - rect.right;
-    const fixedBottom = window.innerHeight - rect.bottom;
-    try { resizeNw.setPointerCapture(ev.pointerId); } catch {}
-    const onMove = (m) => {
-      const nextW = Math.round(Math.max(340, Math.min(window.innerWidth - 24, startW + (startX - m.clientX))));
-      const nextH = Math.round(Math.max(360, Math.min(window.innerHeight - 64, startH + (startY - m.clientY))));
-      win.style.width = `${nextW}px`;
-      win.style.height = `${nextH}px`;
-      win.style.left = "auto";
-      win.style.top = "auto";
-      win.style.right = `${Math.max(8, Math.round(fixedRight))}px`;
-      win.style.bottom = `${Math.max(8, Math.round(fixedBottom))}px`;
-    };
-    const onUp = () => {
-      const r = win.getBoundingClientRect();
-      localStorage.setItem("report_ai_win_w", String(Math.round(r.width)));
-      localStorage.setItem("report_ai_win_h", String(Math.round(r.height)));
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  });
-
   window.addEventListener("report:context-change", () => _refreshAiFloatContextBadge());
 }
 

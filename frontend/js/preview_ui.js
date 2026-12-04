@@ -1761,6 +1761,8 @@ export class PreviewUI {
       "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_textarea", "ctrl_checkbox",
       "ctrl_button", "ctrl_switch", "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer",
       "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_date_range", "ctrl_label",
+      "ctrl_split_button", "ctrl_status_bar", "ctrl_dial", "ctrl_range_slider", "ctrl_calendar",
+      "ctrl_prop_table",
       ...CONTAINER_WIDGET_TYPES,
     ]);
     const isDefaultTypeTitle = (w) => {

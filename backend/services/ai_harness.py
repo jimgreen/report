@@ -10,17 +10,61 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import os
 import re
 import threading
 import time
 import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
 
 import httpx
 
+from backend.db import get_ai_history_conn
 from backend.services.mcp_server import _check_tool_security, _mask_secrets, _write_mcp_audit, registry
 from backend.services.smart_generator import _validate_ai_api_url, get_ai_runtime_config
+
+# 多用户高并发专用线程池（默认 96 路并发，轻松支撑 >=50 人独立并发 SSE 交互不冲突）
+MAX_HARNESS_CONCURRENCY = max(64, int(os.environ.get("REPORT_AI_MAX_CONCURRENCY", "96") or 96))
+_HARNESS_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=MAX_HARNESS_CONCURRENCY,
+    thread_name_prefix="ai-harness",
+)
+_AI_HISTORY_WRITE_LOCK = threading.Lock()
+_HTTP_CLIENT_LOCK = threading.Lock()
+_SHARED_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _get_shared_http_client() -> httpx.Client:
+    """获取复用连接池的共享 httpx.Client（128 并发连接 / 64 保活连接，适配 50+ 人并发调用 DeepSeek）。"""
+    global _SHARED_HTTP_CLIENT
+    if _SHARED_HTTP_CLIENT is None:
+        with _HTTP_CLIENT_LOCK:
+            if _SHARED_HTTP_CLIENT is None:
+                _SHARED_HTTP_CLIENT = httpx.Client(
+                    limits=httpx.Limits(max_connections=128, max_keepalive_connections=64),
+                    timeout=httpx.Timeout(120.0, connect=15.0),
+                )
+    return _SHARED_HTTP_CLIENT
+
+
+def get_harness_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """获取多用户 AI Harness 专用并发线程池。"""
+    return _HARNESS_EXECUTOR
+
+
+def _now_iso_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def normalize_client_id(raw: str | None) -> str:
+    """标准化多用户客户端隔离标识，保证同机/多人并发互不串台。"""
+    s = re.sub(r"[^a-zA-Z0-9_.:@-]+", "", str(raw or "").strip())
+    return s[:64] or "default"
 
 # 精选高频核心工具集（控制 DeepSeek Tool Calling prompt token 成本，同时覆盖四端创作、数据查询、导出、建站与高危控机）
 _HARNESS_CORE_TOOLS: tuple[str, ...] = (
@@ -68,31 +112,54 @@ _HARNESS_CORE_TOOLS: tuple[str, ...] = (
 )
 
 
-# ======================== 线程安全会话与高危审批存储 ========================
+# ======================== 线程安全多用户隔离会话、并发任务池与高危审批存储 ========================
+
+
+@dataclass
+class ActiveTask:
+    """单个正在执行的 AI 任务隔离上下文（支持实时插入指令与协作式取消）。"""
+
+    req_id: str
+    client_id: str
+    session_id: str
+    prompt: str
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    steer_queue: deque[str] = field(default_factory=deque)
+    steers: list[str] = field(default_factory=list)
+    started_at: float = field(default_factory=time.time)
 
 
 class _HarnessStore:
-    """线程安全多轮会话记忆与高危操作审批挂起池。"""
+    """线程安全多用户（512+ 会话）隔离记忆、运行中任务池与高危操作审批挂起池。"""
 
-    def __init__(self, max_sessions: int = 128, approval_ttl_sec: int = 900) -> None:
+    def __init__(self, max_sessions: int = 2048, approval_ttl_sec: int = 900) -> None:
         self._lock = threading.Lock()
         self._max_sessions = max_sessions
         self._approval_ttl = approval_ttl_sec
         self._sessions: dict[str, dict[str, Any]] = {}
         self._approvals: dict[str, dict[str, Any]] = {}
+        self._active_tasks: dict[str, ActiveTask] = {}
 
-    def get_history(self, session_id: str) -> list[dict[str, Any]]:
+    @staticmethod
+    def _sess_key(session_id: str, client_id: str = "default") -> str:
+        cid = normalize_client_id(client_id)
+        sid = str(session_id or "default").strip()[:80] or "default"
+        return f"{cid}::{sid}"
+
+    def get_history(self, session_id: str, client_id: str = "default") -> list[dict[str, Any]]:
+        key = self._sess_key(session_id, client_id)
         with self._lock:
-            s = self._sessions.get(session_id)
+            s = self._sessions.get(key)
             if not s:
                 return []
             s["ts"] = time.time()
             return list(s.get("messages") or [])
 
-    def append_turn(self, session_id: str, user_msg: str, assistant_msg: str) -> None:
+    def append_turn(self, session_id: str, user_msg: str, assistant_msg: str, client_id: str = "default") -> None:
+        key = self._sess_key(session_id, client_id)
         with self._lock:
             now = time.time()
-            s = self._sessions.setdefault(session_id, {"ts": now, "messages": []})
+            s = self._sessions.setdefault(key, {"ts": now, "messages": [], "client_id": normalize_client_id(client_id)})
             s["ts"] = now
             msgs: list[dict[str, Any]] = s["messages"]
             if user_msg:
@@ -102,18 +169,97 @@ class _HarnessStore:
             if len(msgs) > 24:
                 s["messages"] = msgs[-24:]
             if len(self._sessions) > self._max_sessions:
-                oldest = sorted(self._sessions.items(), key=lambda kv: kv[1]["ts"])[:16]
+                oldest = sorted(self._sessions.items(), key=lambda kv: kv[1]["ts"])[:32]
                 for k, _ in oldest:
                     self._sessions.pop(k, None)
 
-    def clear_session(self, session_id: str) -> bool:
+    def clear_session(self, session_id: str, client_id: str = "default") -> bool:
+        key = self._sess_key(session_id, client_id)
         with self._lock:
-            return self._sessions.pop(session_id, None) is not None
+            removed = self._sessions.pop(key, None) is not None
+            if not removed and client_id == "default":
+                # 兼容旧调用仅传 session_id
+                suffix = f"::{str(session_id or '').strip()}"
+                for k in [k for k in self._sessions if k.endswith(suffix)]:
+                    self._sessions.pop(k, None)
+                    removed = True
+            return removed
+
+    def register_task(self, req_id: str, client_id: str, session_id: str, prompt: str) -> ActiveTask:
+        cid = normalize_client_id(client_id)
+        task = ActiveTask(req_id=req_id, client_id=cid, session_id=session_id, prompt=prompt)
+        with self._lock:
+            self._active_tasks[req_id] = task
+        return task
+
+    def finish_task(self, req_id: str) -> None:
+        with self._lock:
+            self._active_tasks.pop(req_id, None)
+
+    def list_active_req_ids(self, client_id: str) -> list[str]:
+        cid = normalize_client_id(client_id)
+        with self._lock:
+            return [t.req_id for t in self._active_tasks.values() if t.client_id == cid]
+
+    def steer_task(self, client_id: str, text: str, target_req_id: str = "") -> dict[str, Any]:
+        """向指定用户正在执行的任务实时插入补充/修正指令（严格按 client_id 隔离）。"""
+        cid = normalize_client_id(client_id)
+        clean = str(text or "").strip()
+        if not clean:
+            return {"ok": False, "injected": False, "error": "补充指令不能为空"}
+        with self._lock:
+            task: ActiveTask | None = None
+            if target_req_id and target_req_id in self._active_tasks:
+                cand = self._active_tasks[target_req_id]
+                if cand.client_id == cid:
+                    task = cand
+            if task is None:
+                cands = [t for t in self._active_tasks.values() if t.client_id == cid]
+                if cands:
+                    cands.sort(key=lambda x: x.started_at, reverse=True)
+                    task = cands[0]
+            if task is None:
+                return {"ok": True, "injected": False, "req_id": ""}
+            task.steer_queue.append(clean)
+            task.steers.append(clean)
+            return {"ok": True, "injected": True, "req_id": task.req_id, "steers": list(task.steers)}
+
+    def cancel_task(self, client_id: str, target_req_id: str = "") -> dict[str, Any]:
+        """协作式中止指定用户的运行中任务（绝不影响其他用户）。"""
+        cid = normalize_client_id(client_id)
+        cancelled: list[str] = []
+        with self._lock:
+            for t in self._active_tasks.values():
+                if t.client_id != cid:
+                    continue
+                if target_req_id and t.req_id != target_req_id:
+                    continue
+                t.cancel_event.set()
+                cancelled.append(t.req_id)
+        return {"ok": True, "cancelled_req_ids": cancelled}
+
+    def drain_steers(self, task: ActiveTask) -> list[str]:
+        out: list[str] = []
+        with self._lock:
+            while task.steer_queue:
+                out.append(task.steer_queue.popleft())
+        return out
+
+    def get_concurrency_stats(self) -> dict[str, Any]:
+        with self._lock:
+            clients = {t.client_id for t in self._active_tasks.values()}
+            return {
+                "active_tasks": len(self._active_tasks),
+                "active_clients": len(clients),
+                "active_sessions": len(self._sessions),
+                "max_concurrency": MAX_HARNESS_CONCURRENCY,
+            }
 
     def create_approval(
         self,
         *,
         session_id: str,
+        client_id: str = "default",
         tool_name: str,
         tool_title: str,
         risk_tag: str,
@@ -124,6 +270,7 @@ class _HarnessStore:
         item = {
             "approval_id": aid,
             "session_id": session_id,
+            "client_id": normalize_client_id(client_id),
             "tool_name": tool_name,
             "tool_title": tool_title,
             "risk_tag": risk_tag,
@@ -141,17 +288,229 @@ class _HarnessStore:
             self._approvals[aid] = item
         return item
 
-    def pop_approval(self, approval_id: str) -> dict[str, Any] | None:
+    def pop_approval(self, approval_id: str, client_id: str = "") -> tuple[dict[str, Any] | None, str]:
+        req_cid = normalize_client_id(client_id) if str(client_id or "").strip() else ""
         with self._lock:
-            item = self._approvals.pop(approval_id, None)
+            item = self._approvals.get(approval_id)
             if not item:
-                return None
+                return None, "not_found"
             if time.time() - item["created_at"] > self._approval_ttl:
-                return None
-            return item
+                self._approvals.pop(approval_id, None)
+                return None, "expired"
+            owner_cid = item.get("client_id") or "default"
+            if req_cid and owner_cid != "default" and req_cid != owner_cid:
+                return None, "forbidden"
+            self._approvals.pop(approval_id, None)
+            return item, "ok"
 
 
 harness_store = _HarnessStore()
+
+
+# ======================== 多用户独立历史记录 SQLite 持久化 ========================
+
+
+def _ensure_history_table(conn: Any) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ai_harness_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            req_id TEXT NOT NULL UNIQUE,
+            client_id TEXT NOT NULL,
+            session_id TEXT NOT NULL DEFAULT '',
+            prompt TEXT NOT NULL,
+            steers_json TEXT NOT NULL DEFAULT '[]',
+            reply TEXT NOT NULL DEFAULT '',
+            reasoning TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'done',
+            model TEXT NOT NULL DEFAULT '',
+            mode TEXT NOT NULL DEFAULT '',
+            tool_trace_json TEXT NOT NULL DEFAULT '[]',
+            actions_json TEXT NOT NULL DEFAULT '[]',
+            data_json TEXT NOT NULL DEFAULT '{}',
+            elapsed_ms INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+def save_history_entry(
+    *,
+    req_id: str,
+    client_id: str,
+    session_id: str,
+    prompt: str,
+    steers: list[str] | None = None,
+    reply: str = "",
+    reasoning: str = "",
+    status: str = "done",
+    model: str = "",
+    mode: str = "",
+    tool_trace: list[dict[str, Any]] | None = None,
+    actions: list[dict[str, Any]] | None = None,
+    data: dict[str, Any] | None = None,
+    elapsed_ms: int = 0,
+) -> None:
+    """按 (client_id, req_id) 幂等落盘 AI 交互历史，支持多人高并发写入无冲突。"""
+    cid = normalize_client_id(client_id)
+    now = _now_iso_utc()
+    try:
+        data_s = json.dumps(data or {}, ensure_ascii=False, default=str)
+        if len(data_s) > 32000:
+            data_s = "{}"
+        with _AI_HISTORY_WRITE_LOCK:
+            with get_ai_history_conn() as conn:
+                _ensure_history_table(conn)
+                conn.execute(
+                    """
+                    INSERT INTO ai_harness_history (
+                        req_id, client_id, session_id, prompt, steers_json, reply, reasoning,
+                        status, model, mode, tool_trace_json, actions_json, data_json,
+                        elapsed_ms, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(req_id) DO UPDATE SET
+                        steers_json = excluded.steers_json,
+                        reply = excluded.reply,
+                        reasoning = excluded.reasoning,
+                        status = excluded.status,
+                        model = excluded.model,
+                        mode = excluded.mode,
+                        tool_trace_json = excluded.tool_trace_json,
+                        actions_json = excluded.actions_json,
+                        data_json = excluded.data_json,
+                        elapsed_ms = excluded.elapsed_ms,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        req_id,
+                        cid,
+                        str(session_id or ""),
+                        str(prompt or ""),
+                        json.dumps(list(steers or []), ensure_ascii=False),
+                        str(reply or ""),
+                        str(reasoning or "")[:8000],
+                        str(status or "done"),
+                        str(model or ""),
+                        str(mode or ""),
+                        json.dumps(list(tool_trace or []), ensure_ascii=False, default=str),
+                        json.dumps(list(actions or []), ensure_ascii=False, default=str),
+                        data_s,
+                        int(elapsed_ms or 0),
+                        now,
+                        now,
+                    ),
+                )
+    except Exception:
+        pass
+
+
+def list_history(
+    client_id: str,
+    *,
+    keyword: str = "",
+    status: str = "all",
+    time_range: str = "all",
+    limit: int = 80,
+) -> list[dict[str, Any]]:
+    """按 client_id 严格隔离查询个人历史指令与结果。"""
+    cid = normalize_client_id(client_id)
+    lim = max(1, min(200, int(limit or 80)))
+    conds = ["client_id = ?"]
+    params: list[Any] = [cid]
+    st = str(status or "all").strip().lower()
+    if st and st != "all":
+        conds.append("status = ?")
+        params.append(st)
+    tr = str(time_range or "all").strip().lower()
+    now_dt = datetime.now(timezone.utc)
+    if tr == "today":
+        conds.append("created_at >= ?")
+        params.append(now_dt.strftime("%Y-%m-%d 00:00:00"))
+    elif tr == "24h":
+        conds.append("created_at >= ?")
+        params.append((now_dt - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S"))
+    elif tr == "7d":
+        conds.append("created_at >= ?")
+        params.append((now_dt - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S"))
+    elif tr == "30d":
+        conds.append("created_at >= ?")
+        params.append((now_dt - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S"))
+    kw = str(keyword or "").strip()
+    if kw:
+        like = f"%{kw}%"
+        conds.append("(prompt LIKE ? OR reply LIKE ? OR steers_json LIKE ?)")
+        params.extend([like, like, like])
+    params.append(lim)
+
+    with get_ai_history_conn() as conn:
+        _ensure_history_table(conn)
+        rows = conn.execute(
+            f"SELECT * FROM ai_harness_history WHERE {' AND '.join(conds)} ORDER BY id DESC LIMIT ?",
+            tuple(params),
+        ).fetchall()
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        def _jload(raw: Any, default: Any) -> Any:
+            try:
+                return json.loads(raw) if raw else default
+            except Exception:
+                return default
+
+        out.append(
+            {
+                "id": r["id"],
+                "req_id": r["req_id"],
+                "client_id": r["client_id"],
+                "session_id": r["session_id"],
+                "prompt": r["prompt"],
+                "steers": _jload(r["steers_json"], []),
+                "reply": r["reply"],
+                "reasoning": r["reasoning"],
+                "status": r["status"],
+                "model": r["model"],
+                "mode": r["mode"],
+                "tool_trace": _jload(r["tool_trace_json"], []),
+                "actions": _jload(r["actions_json"], []),
+                "data": _jload(r["data_json"], {}),
+                "elapsed_ms": r["elapsed_ms"],
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+        )
+    return out
+
+
+def delete_history_item(client_id: str, req_id: str) -> bool:
+    """严格按 (client_id, req_id) 删除个人单条历史指令（运行中任务禁止删除）。"""
+    cid = normalize_client_id(client_id)
+    if req_id in harness_store.list_active_req_ids(cid):
+        return False
+    with _AI_HISTORY_WRITE_LOCK:
+        with get_ai_history_conn() as conn:
+            _ensure_history_table(conn)
+            cur = conn.execute("DELETE FROM ai_harness_history WHERE client_id = ? AND req_id = ?", (cid, req_id))
+            return cur.rowcount > 0
+
+
+def clear_history(client_id: str) -> int:
+    """严格按 client_id 清空个人历史（自动保留该用户正在执行的任务）。"""
+    cid = normalize_client_id(client_id)
+    active_ids = harness_store.list_active_req_ids(cid)
+    with _AI_HISTORY_WRITE_LOCK:
+        with get_ai_history_conn() as conn:
+            _ensure_history_table(conn)
+            if active_ids:
+                ph = ",".join("?" for _ in active_ids)
+                cur = conn.execute(
+                    f"DELETE FROM ai_harness_history WHERE client_id = ? AND req_id NOT IN ({ph})",
+                    tuple([cid, *active_ids]),
+                )
+            else:
+                cur = conn.execute("DELETE FROM ai_harness_history WHERE client_id = ?", (cid,))
+            return int(cur.rowcount or 0)
 
 
 # ======================== MCP -> OpenAI Tools 转换与 UI 动作提取 ========================
@@ -190,6 +549,7 @@ def get_harness_status() -> dict[str, Any]:
     has_key = bool(cfg.get("has_api_key"))
     is_live_llm = provider != "offline" and bool(api_url) and (has_key or provider == "ollama")
     all_tools = registry.list_definitions()
+    stats = harness_store.get_concurrency_stats()
     return {
         "ok": True,
         "provider": provider,
@@ -201,6 +561,7 @@ def get_harness_status() -> dict[str, Any]:
         "tool_count": len(all_tools),
         "harness_tool_count": len(build_harness_openai_tools()),
         "high_risk_count": len(registry.high_risk_tools()),
+        **stats,
     }
 
 
@@ -250,7 +611,7 @@ def _extract_ui_actions_from_tool(tool_name: str, result: Any) -> list[dict[str,
 
 
 def _summarize_tool_result(result: Any, max_len: int = 360) -> str:
-    """将工具返回结果压缩为简短摘要，供前端轨迹展示与回传 LLM。"""
+    """将工具返回结果压缩为简短摘要，供前端轨迹展示。"""
     try:
         txt = json.dumps(result, ensure_ascii=False, default=str)
     except Exception:
@@ -260,11 +621,67 @@ def _summarize_tool_result(result: Any, max_len: int = 360) -> str:
     return txt[:max_len] + f"…(共 {len(txt)} 字符)"
 
 
+def _compact_tool_result_for_llm(result: Any, max_chars: int = 3200) -> str:
+    """将工具返回结果压缩为始终合法的 JSON 字符串回传给 LLM，避免暴力截断破坏 JSON 结构。"""
+    try:
+        raw = json.dumps(result, ensure_ascii=False, default=str)
+    except Exception:
+        return json.dumps({"preview": str(result)[: max(256, max_chars - 64)], "_truncated": True}, ensure_ascii=False)
+    if len(raw) <= max_chars:
+        return raw
+
+    if isinstance(result, dict):
+        compact: dict[str, Any] = {}
+        list_keys = ("rows", "items", "groups", "widgets", "pages", "datasets", "data", "tables", "columns")
+        for k, v in result.items():
+            if isinstance(v, list) and (k in list_keys or len(v) > 8):
+                keep = 6 if len(v) > 6 else len(v)
+                compact[k] = v[:keep]
+                if len(v) > keep:
+                    compact[f"{k}_truncated"] = True
+                    compact[f"{k}_total_count"] = len(v)
+            elif isinstance(v, str) and len(v) > 600:
+                compact[k] = v[:600] + "…"
+            elif isinstance(v, dict):
+                sub_s = json.dumps(v, ensure_ascii=False, default=str)
+                if len(sub_s) > 800:
+                    compact[k] = {"_summary_keys": list(v.keys())[:16], "_truncated": True}
+                else:
+                    compact[k] = v
+            else:
+                compact[k] = v
+        compact["_truncated"] = True
+        out = json.dumps(compact, ensure_ascii=False, default=str)
+        if len(out) <= max_chars:
+            return out
+        # 二次收紧：只保留顶层标量与计数
+        slim: dict[str, Any] = {"_truncated": True, "_original_chars": len(raw)}
+        for k, v in compact.items():
+            if isinstance(v, (int, float, bool)) or v is None:
+                slim[k] = v
+            elif isinstance(v, str):
+                slim[k] = v[:180]
+            elif isinstance(v, list):
+                slim[f"{k}_count"] = len(v)
+        out2 = json.dumps(slim, ensure_ascii=False, default=str)
+        if len(out2) <= max_chars:
+            return out2
+
+    if isinstance(result, list):
+        keep = min(len(result), 5)
+        out_l = json.dumps({"items": result[:keep], "_truncated": True, "_total_count": len(result)}, ensure_ascii=False, default=str)
+        if len(out_l) <= max_chars:
+            return out_l
+
+    return json.dumps({"_truncated": True, "_original_chars": len(raw), "preview": raw[: max(256, max_chars - 120)]}, ensure_ascii=False)
+
+
 def _execute_harness_tool(
     tool_name: str,
     arguments: dict[str, Any],
     *,
     session_id: str,
+    client_id: str = "default",
     approved: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """通过 MCP 安全护栏执行单个工具。
@@ -285,6 +702,7 @@ def _execute_harness_tool(
         summary = f"{tool.risk_tag} {tool.definition.get('annotations', {}).get('title', tool.name)}"
         apr = harness_store.create_approval(
             session_id=session_id,
+            client_id=client_id,
             tool_name=tool.name,
             tool_title=str(tool.definition.get("annotations", {}).get("title") or tool.name),
             risk_tag=tool.risk_tag,
@@ -314,23 +732,32 @@ def _execute_harness_tool(
         return "error", {"error": str(exc), "elapsed_ms": ms}
 
 
-def resolve_harness_approval(approval_id: str, *, approved: bool, session_id: str = "") -> dict[str, Any]:
-    """处理前端用户在高危确认卡片上的点击（确认执行或拒绝）。"""
-    apr = harness_store.pop_approval(approval_id)
+def resolve_harness_approval(
+    approval_id: str,
+    *,
+    approved: bool,
+    session_id: str = "",
+    client_id: str = "",
+) -> dict[str, Any]:
+    """处理前端用户在高危确认卡片上的点击（确认执行或拒绝，严格校验 client_id 归属）。"""
+    apr, reason = harness_store.pop_approval(approval_id, client_id=client_id)
+    if reason == "forbidden":
+        return {"ok": False, "error": "无权操作其他用户的确认单。"}
     if not apr:
         return {"ok": False, "error": "该确认单不存在或已过期，请重新发起指令。"}
     sid = session_id or apr["session_id"]
+    cid = apr.get("client_id") or normalize_client_id(client_id)
     if not approved:
         msg = f"已取消高危操作：{apr['tool_title']}（`{apr['tool_name']}`），未产生任何变更。"
-        harness_store.append_turn(sid, "", msg)
+        harness_store.append_turn(sid, "", msg, client_id=cid)
         return {"ok": True, "approved": False, "tool_name": apr["tool_name"], "reply": msg, "actions": []}
 
-    st, payload = _execute_harness_tool(apr["tool_name"], apr["arguments"], session_id=sid, approved=True)
+    st, payload = _execute_harness_tool(apr["tool_name"], apr["arguments"], session_id=sid, client_id=cid, approved=True)
     if st == "ok":
         res = payload["result"]
         actions = _extract_ui_actions_from_tool(apr["tool_name"], res)
         msg = f"已确认并执行 `{apr['tool_name']}`（耗时 {payload.get('elapsed_ms', 0)}ms）。\n结果：{_summarize_tool_result(res, 260)}"
-        harness_store.append_turn(sid, "", msg)
+        harness_store.append_turn(sid, "", msg, client_id=cid)
         return {"ok": True, "approved": True, "tool_name": apr["tool_name"], "result": res, "reply": msg, "actions": actions}
     err_msg = payload.get("message") or payload.get("error") or "执行失败"
     return {"ok": False, "approved": True, "tool_name": apr["tool_name"], "error": err_msg, "reply": f"执行失败：{err_msg}"}
@@ -366,8 +793,9 @@ def _stream_llm_round(
     temperature: float,
     max_tokens: int,
     timeout_sec: float,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[tuple[str, Any]]:
-    """发起单轮 DeepSeek / OpenAI 兼容流式请求，实时产出 reasoning / delta，最后产出 turn_end。"""
+    """发起单轮 DeepSeek / OpenAI 兼容流式请求（复用高并发连接池），实时产出 reasoning / delta，最后产出 turn_end。"""
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -389,53 +817,61 @@ def _stream_llm_round(
     reasoning_parts: list[str] = []
     tool_calls_acc: dict[int, dict[str, Any]] = {}
 
-    with httpx.Client(timeout=httpx.Timeout(timeout_sec, connect=15.0)) as client:
-        with client.stream("POST", api_url, headers=headers, json=body) as resp:
-            if resp.status_code >= 400:
-                err_txt = resp.read().decode("utf-8", errors="ignore")[:320]
-                raise RuntimeError(f"LLM HTTP {resp.status_code}: {err_txt}")
+    client = _get_shared_http_client()
+    with client.stream(
+        "POST",
+        api_url,
+        headers=headers,
+        json=body,
+        timeout=httpx.Timeout(timeout_sec, connect=15.0),
+    ) as resp:
+        if resp.status_code >= 400:
+            err_txt = resp.read().decode("utf-8", errors="ignore")[:320]
+            raise RuntimeError(f"LLM HTTP {resp.status_code}: {err_txt}")
 
-            for raw_line in resp.iter_lines():
-                if not raw_line:
-                    continue
-                line = raw_line.strip()
-                if not line.startswith("data:"):
-                    continue
-                data_s = line[5:].strip()
-                if data_s == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data_s)
-                except Exception:
-                    continue
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
+        for raw_line in resp.iter_lines():
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            if not raw_line:
+                continue
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            data_s = line[5:].strip()
+            if data_s == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_s)
+            except Exception:
+                continue
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
 
-                rc = delta.get("reasoning_content")
-                if rc:
-                    reasoning_parts.append(str(rc))
-                    yield ("reasoning", str(rc))
+            rc = delta.get("reasoning_content")
+            if rc:
+                reasoning_parts.append(str(rc))
+                yield ("reasoning", str(rc))
 
-                ct = delta.get("content")
-                if ct:
-                    content_parts.append(str(ct))
-                    yield ("delta", str(ct))
+            ct = delta.get("content")
+            if ct:
+                content_parts.append(str(ct))
+                yield ("delta", str(ct))
 
-                for tc in (delta.get("tool_calls") or []):
-                    idx = int(tc.get("index", 0))
-                    acc = tool_calls_acc.setdefault(
-                        idx,
-                        {"id": tc.get("id") or f"call_{idx}_{uuid.uuid4().hex[:6]}", "type": "function", "function": {"name": "", "arguments": ""}},
-                    )
-                    if tc.get("id"):
-                        acc["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        acc["function"]["name"] += str(fn["name"])
-                    if fn.get("arguments"):
-                        acc["function"]["arguments"] += str(fn["arguments"])
+            for tc in (delta.get("tool_calls") or []):
+                idx = int(tc.get("index", 0))
+                acc = tool_calls_acc.setdefault(
+                    idx,
+                    {"id": tc.get("id") or f"call_{idx}_{uuid.uuid4().hex[:6]}", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if tc.get("id"):
+                    acc["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    acc["function"]["name"] += str(fn["name"])
+                if fn.get("arguments"):
+                    acc["function"]["arguments"] += str(fn["arguments"])
 
     ordered_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc.keys()) if tool_calls_acc[i]["function"]["name"]]
     yield (
@@ -458,6 +894,9 @@ def _run_offline_harness_stream(
     image_base64: str | None,
     history: list[dict[str, Any]],
     session_id: str,
+    client_id: str = "default",
+    req_id: str = "",
+    task: ActiveTask | None = None,
     fallback_dispatcher: Callable[[], dict[str, Any]],
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """未配置外部 LLM Key 时的本地智能 Harness：优先识别高频新工具直接执行并推送标准事件流，其余无缝回退原离线引擎。"""
@@ -471,6 +910,15 @@ def _run_offline_harness_stream(
         title = str(tmeta.definition.get("annotations", {}).get("title") or tname) if tmeta else tname
         yield_start = {"tool": tname, "title": title, "arguments": _mask_secrets(targs)}
         return title, yield_start
+
+    def _done_wrap(payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **payload,
+            "req_id": req_id,
+            "client_id": client_id,
+            "session_id": session_id,
+            "steers": list(task.steers) if task else [],
+        }
 
     # 场景映射辅助
     scene_kw_map = [
@@ -489,12 +937,12 @@ def _run_offline_harness_stream(
         sid = int(m_del_site.group(1)) if m_del_site else int(context.get("site_id") or 0)
         title, start_ev = _run_one("website_delete", {"site_id": sid})
         yield ("tool_start", start_ev)
-        st, payload = _execute_harness_tool("website_delete", {"site_id": sid}, session_id=session_id)
+        st, payload = _execute_harness_tool("website_delete", {"site_id": sid}, session_id=session_id, client_id=client_id)
         if st == "approval_required":
             yield ("approval_required", payload)
             reply = f"检测到高危操作「{title}」（站点 `#{sid}`），已暂停执行，请在下方卡片确认或取消。"
             yield ("delta", {"text": reply})
-            yield ("done", {"ok": True, "session_id": session_id, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": [], "pending_approval": payload})
+            yield ("done", _done_wrap({"ok": True, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": [], "pending_approval": payload}))
             return
 
     # 2. 按场景一键建站（支持顺便发布并打包离线 ZIP）
@@ -505,7 +953,7 @@ def _run_offline_harness_stream(
         targs = {"scene_code": picked_scene}
         title, start_ev = _run_one("website_generate_from_scene", targs)
         yield ("tool_start", start_ev)
-        st, payload = _execute_harness_tool("website_generate_from_scene", targs, session_id=session_id)
+        st, payload = _execute_harness_tool("website_generate_from_scene", targs, session_id=session_id, client_id=client_id)
         if st == "ok":
             site = payload["result"]
             tool_trace.append({"tool": "website_generate_from_scene", "title": title, "status": "ok", "elapsed_ms": payload["elapsed_ms"], "summary": f"已生成站点 {site['name']} (#{site['id']})"})
@@ -517,7 +965,7 @@ def _run_offline_harness_stream(
             if want_pub:
                 t2, s2 = _run_one("website_publish", {"site_id": sid, "publish": True})
                 yield ("tool_start", s2)
-                st2, p2 = _execute_harness_tool("website_publish", {"site_id": sid, "publish": True}, session_id=session_id)
+                st2, p2 = _execute_harness_tool("website_publish", {"site_id": sid, "publish": True}, session_id=session_id, client_id=client_id)
                 if st2 == "ok":
                     tool_trace.append({"tool": "website_publish", "title": t2, "status": "ok", "elapsed_ms": p2["elapsed_ms"], "summary": "已发布上线"})
                     yield ("tool_result", tool_trace[-1])
@@ -526,7 +974,7 @@ def _run_offline_harness_stream(
             if want_pkg:
                 t3, s3 = _run_one("website_package", {"site_id": sid, "include_runtime": True})
                 yield ("tool_start", s3)
-                st3, p3 = _execute_harness_tool("website_package", {"site_id": sid, "include_runtime": True}, session_id=session_id)
+                st3, p3 = _execute_harness_tool("website_package", {"site_id": sid, "include_runtime": True}, session_id=session_id, client_id=client_id)
                 if st3 == "ok":
                     pkg = p3["result"]
                     tool_trace.append({"tool": "website_package", "title": t3, "status": "ok", "elapsed_ms": p3["elapsed_ms"], "summary": f"ZIP {pkg['bytes']//1024}KB"})
@@ -535,11 +983,10 @@ def _run_offline_harness_stream(
                     lines.append(f"- 已打包离线可独立运行 ZIP：`{pkg['filename']}`（{pkg['bytes']//1024} KB）")
 
             reply = "\n".join(lines)
-            harness_store.append_turn(session_id, prompt, reply)
+            harness_store.append_turn(session_id, prompt, reply, client_id=client_id)
             yield ("delta", {"text": reply})
-            yield ("done", {
+            yield ("done", _done_wrap({
                 "ok": True,
-                "session_id": session_id,
                 "mode": "offline_harness",
                 "model": "offline-harness-v22",
                 "intent": "website_generate",
@@ -547,14 +994,14 @@ def _run_offline_harness_stream(
                 "tool_trace": tool_trace,
                 "actions": ui_actions,
                 "suggested_prompts": ["列出全部已建网站门户", "查看平台资产运行概览"],
-            })
+            }))
             return
 
     # 3. 列出全部已建网站
     if any(k in prompt for k in ("列出网站", "全部网站", "已建网站", "网站列表", "站点列表")):
         title, start_ev = _run_one("website_list", {})
         yield ("tool_start", start_ev)
-        st, payload = _execute_harness_tool("website_list", {}, session_id=session_id)
+        st, payload = _execute_harness_tool("website_list", {}, session_id=session_id, client_id=client_id)
         if st == "ok":
             res = payload["result"]
             tool_trace.append({"tool": "website_list", "title": title, "status": "ok", "elapsed_ms": payload["elapsed_ms"], "summary": f"共 {res['count']} 个站点"})
@@ -566,9 +1013,9 @@ def _run_offline_harness_stream(
                 first = res["items"][0]
                 ui_actions.append({"type": "open_website", "label": f"🌐 打开「{first['name']}」", "site_id": int(first["id"]), "code": first["code"]})
             reply = "\n".join(lines)
-            harness_store.append_turn(session_id, prompt, reply)
+            harness_store.append_turn(session_id, prompt, reply, client_id=client_id)
             yield ("delta", {"text": reply})
-            yield ("done", {"ok": True, "session_id": session_id, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": ui_actions})
+            yield ("done", _done_wrap({"ok": True, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": ui_actions}))
             return
 
     # 4. 查询 151 种矢量形状目录
@@ -581,7 +1028,7 @@ def _run_offline_harness_stream(
         targs = {"group": grp_kw} if grp_kw else {}
         title, start_ev = _run_one("widget_shapes_catalog", targs)
         yield ("tool_start", start_ev)
-        st, payload = _execute_harness_tool("widget_shapes_catalog", targs, session_id=session_id)
+        st, payload = _execute_harness_tool("widget_shapes_catalog", targs, session_id=session_id, client_id=client_id)
         if st == "ok":
             res = payload["result"]
             tool_trace.append({"tool": "widget_shapes_catalog", "title": title, "status": "ok", "elapsed_ms": payload["elapsed_ms"], "summary": f"匹配 {res['total_shapes']} / {res['catalog_total']} 种形状"})
@@ -591,9 +1038,9 @@ def _run_offline_harness_stream(
                 sample = "、".join(f"`{x['id']}`({x['name']})" for x in (g.get("items") or [])[:5])
                 lines.append(f"- **{g['group']}**（{g['count']} 种）：{sample}…")
             reply = "\n".join(lines)
-            harness_store.append_turn(session_id, prompt, reply)
+            harness_store.append_turn(session_id, prompt, reply, client_id=client_id)
             yield ("delta", {"text": reply})
-            yield ("done", {"ok": True, "session_id": session_id, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": []})
+            yield ("done", _done_wrap({"ok": True, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": []}))
             return
 
     # 5. 查询三端共享可视化组件目录 / 9 款 Office 图表
@@ -601,7 +1048,7 @@ def _run_offline_harness_stream(
         targs = {"group": "office_charts"} if "office" in prompt.lower() or "补缺" in prompt else {}
         title, start_ev = _run_one("widget_catalog", targs)
         yield ("tool_start", start_ev)
-        st, payload = _execute_harness_tool("widget_catalog", targs, session_id=session_id)
+        st, payload = _execute_harness_tool("widget_catalog", targs, session_id=session_id, client_id=client_id)
         if st == "ok":
             res = payload["result"]
             tool_trace.append({"tool": "widget_catalog", "title": title, "status": "ok", "elapsed_ms": payload["elapsed_ms"], "summary": f"共 {res['total_widgets']} 款组件"})
@@ -610,16 +1057,16 @@ def _run_offline_harness_stream(
             for g in res.get("groups") or []:
                 lines.append(f"**{g['title']}**：" + "、".join(f"`{x['type']}`({x['name']})" for x in g["items"][:10]))
             reply = "\n".join(lines)
-            harness_store.append_turn(session_id, prompt, reply)
+            harness_store.append_turn(session_id, prompt, reply, client_id=client_id)
             yield ("delta", {"text": reply})
-            yield ("done", {"ok": True, "session_id": session_id, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": []})
+            yield ("done", _done_wrap({"ok": True, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": []}))
             return
 
     # 6. 平台运行概览
     if any(k in prompt for k in ("平台概览", "资产运行概览", "系统概览", "资产统计")):
         title, start_ev = _run_one("platform_overview", {})
         yield ("tool_start", start_ev)
-        st, payload = _execute_harness_tool("platform_overview", {}, session_id=session_id)
+        st, payload = _execute_harness_tool("platform_overview", {}, session_id=session_id, client_id=client_id)
         if st == "ok":
             res = payload["result"]
             cnt = res.get("counts") or {}
@@ -631,28 +1078,30 @@ def _run_offline_harness_stream(
                 f"- 表单模板：`{cnt.get('reports', 0)}` · 大屏模板：`{cnt.get('dashboards', 0)}` · 文档模板：`{cnt.get('documents', 0)}` · 网站门户：`{cnt.get('web_sites', 0)}`\n"
                 f"- 三端矢量形状：`{cnt.get('vector_shapes', 151)}` 种"
             )
-            harness_store.append_turn(session_id, prompt, reply)
+            harness_store.append_turn(session_id, prompt, reply, client_id=client_id)
             yield ("delta", {"text": reply})
-            yield ("done", {"ok": True, "session_id": session_id, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": []})
+            yield ("done", _done_wrap({"ok": True, "mode": "offline_harness", "model": "offline-harness-v22", "reply": reply, "tool_trace": tool_trace, "actions": []}))
             return
 
     # 7. 回退到既有离线智能引擎（截图还原 / 场景 / 报表大屏文档生成 / 优化 / PY 公式 / Chat2BI）
     yield ("status", {"stage": "routing", "message": "离线引擎正在处理需求…"})
     legacy = fallback_dispatcher()
     reply_txt = str(legacy.get("reply") or "已完成")
-    harness_store.append_turn(session_id, prompt, reply_txt)
+    harness_store.append_turn(session_id, prompt, reply_txt, client_id=client_id)
     step = 24
     for i in range(0, len(reply_txt), step):
+        if task is not None and task.cancel_event.is_set():
+            yield ("done", _done_wrap({"ok": False, "cancelled": True, "mode": "offline_harness", "model": "offline-semantic-v2", "reply": "已中止当前指令。", "tool_trace": tool_trace, "actions": ui_actions}))
+            return
         yield ("delta", {"text": reply_txt[i : i + step]})
-    legacy_out = {
+    legacy_out = _done_wrap({
         **legacy,
-        "session_id": session_id,
         "mode": "offline_harness",
         "model": "offline-semantic-v2",
         "tool_trace": tool_trace,
         "actions": ui_actions,
         "suggested_prompts": suggested,
-    }
+    })
     yield ("done", legacy_out)
 
 
@@ -666,187 +1115,280 @@ def run_harness_stream(
     image_base64: str | None = None,
     history: list[dict[str, Any]] | None = None,
     session_id: str = "",
+    client_id: str = "default",
+    req_id: str = "",
     fallback_dispatcher: Callable[[], dict[str, Any]] | None = None,
     max_steps: int = 8,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
-    """DeepSeek + MCP Agent Harness 统一流式生成器。"""
+    """DeepSeek + MCP Agent Harness 统一流式生成器（支持 >=50 人独立并发、实时插入指令与协作式取消）。"""
+    cid = normalize_client_id(client_id)
     sid = (session_id or "").strip() or f"s_{uuid.uuid4().hex[:10]}"
-    cfg = get_ai_runtime_config(mask_key=False)
-    provider = str(cfg.get("provider") or "offline").lower()
-    api_url = str(cfg.get("api_url") or "").strip()
-    api_key = str(cfg.get("api_key") or "").strip()
-    model = str(cfg.get("model") or "deepseek-chat").strip() or "deepseek-chat"
-    timeout_sec = float(cfg.get("timeout_sec") or 45)
-    temperature = float(cfg.get("temperature") if cfg.get("temperature") is not None else 0.2)
-    max_tokens = int(cfg.get("max_tokens") or 2048)
+    rid = (req_id or "").strip() or f"req_{uuid.uuid4().hex[:12]}"
+    t0 = time.perf_counter()
+    task = harness_store.register_task(rid, cid, sid, prompt)
 
-    # 若附带截图还原或未配置可用外部 LLM，走离线 Harness（确保零报错高可用）
-    use_live_llm = (
-        not (image_base64 and len(image_base64) > 32)
-        and provider != "offline"
-        and bool(api_url)
-        and (bool(api_key) or provider == "ollama")
+    save_history_entry(
+        req_id=rid,
+        client_id=cid,
+        session_id=sid,
+        prompt=prompt,
+        status="working",
     )
+    yield ("ack", {"req_id": rid, "client_id": cid, "session_id": sid, "ts": int(time.time() * 1000)})
 
-    if not use_live_llm:
-        assert fallback_dispatcher is not None
-        yield from _run_offline_harness_stream(
-            prompt=prompt,
-            context=context,
-            image_base64=image_base64,
-            history=history or [],
-            session_id=sid,
-            fallback_dispatcher=fallback_dispatcher,
-        )
-        return
+    final_status = "done"
+    final_done_obj: dict[str, Any] = {}
 
     try:
-        _validate_ai_api_url(api_url, provider=provider)
-    except Exception as exc:
-        yield ("error", {"error": f"AI 接口地址校验失败：{exc}"})
-        return
+        cfg = get_ai_runtime_config(mask_key=False)
+        provider = str(cfg.get("provider") or "offline").lower()
+        api_url = str(cfg.get("api_url") or "").strip()
+        api_key = str(cfg.get("api_key") or "").strip()
+        model = str(cfg.get("model") or "deepseek-chat").strip() or "deepseek-chat"
+        is_r1 = "reasoner" in model.lower() or "r1" in model.lower()
+        timeout_sec = max(float(cfg.get("timeout_sec") or 45), 90.0 if is_r1 else 45.0)
+        temperature = float(cfg.get("temperature") if cfg.get("temperature") is not None else 0.2)
+        max_tokens = max(int(cfg.get("max_tokens") or 2048), 4096 if is_r1 else 2048)
 
-    mode_name = "deepseek_harness" if "deepseek" in (provider + model).lower() else "llm_harness"
-    yield ("status", {"stage": "thinking", "message": f"正在连接 {model}（Agent Harness）…"})
+        # 若附带截图还原或未配置可用外部 LLM，走离线 Harness（确保零报错高可用）
+        use_live_llm = (
+            not (image_base64 and len(image_base64) > 32)
+            and provider != "offline"
+            and bool(api_url)
+            and (bool(api_key) or provider == "ollama")
+        )
 
-    messages: list[dict[str, Any]] = [{"role": "system", "content": _build_system_prompt(context, cfg)}]
-    saved_hist = harness_store.get_history(sid)
-    if saved_hist:
-        messages.extend(saved_hist[-12:])
-    elif history:
-        for h in history[-6:]:
-            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
-                messages.append({"role": h["role"], "content": str(h["content"])})
-    messages.append({"role": "user", "content": prompt})
-
-    tools = build_harness_openai_tools()
-    tool_trace: list[dict[str, Any]] = []
-    ui_actions: list[dict[str, Any]] = []
-    all_reasoning: list[str] = []
-    final_reply = ""
-    pending_approval: dict[str, Any] | None = None
-
-    for step_idx in range(1, max_steps + 1):
-        turn_content = ""
-        turn_reasoning = ""
-        turn_tool_calls: list[dict[str, Any]] = []
-        try:
-            for ev_type, ev_val in _stream_llm_round(
-                api_url=api_url,
-                api_key=api_key,
-                model=model,
-                messages=messages,
-                tools=tools,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                timeout_sec=timeout_sec,
+        if not use_live_llm:
+            assert fallback_dispatcher is not None
+            for ev_name, ev_obj in _run_offline_harness_stream(
+                prompt=prompt,
+                context=context,
+                image_base64=image_base64,
+                history=history or [],
+                session_id=sid,
+                client_id=cid,
+                req_id=rid,
+                task=task,
+                fallback_dispatcher=fallback_dispatcher,
             ):
-                if ev_type == "reasoning":
-                    yield ("reasoning", {"text": ev_val})
-                elif ev_type == "delta":
-                    yield ("delta", {"text": ev_val})
-                elif ev_type == "turn_end":
-                    turn_content = ev_val["content"]
-                    turn_reasoning = ev_val["reasoning"]
-                    turn_tool_calls = ev_val["tool_calls"]
-        except Exception as exc:
-            # 外部 DeepSeek 失败时优雅降级并附带清晰错误提示
-            if step_idx == 1 and fallback_dispatcher is not None:
-                yield ("status", {"stage": "fallback", "message": f"{model} 调用异常，自动降级至本地 Harness…"})
-                for ev_name, ev_obj in _run_offline_harness_stream(
-                    prompt=prompt,
-                    context=context,
-                    image_base64=image_base64,
-                    history=history or [],
-                    session_id=sid,
-                    fallback_dispatcher=fallback_dispatcher,
-                ):
-                    if ev_name == "done":
-                        ev_obj["llm_fallback_reason"] = str(exc)
-                    yield (ev_name, ev_obj)
-                return
-            yield ("error", {"error": f"{model} 请求失败：{exc}"})
+                if ev_name == "done":
+                    final_done_obj = ev_obj
+                    final_status = "cancelled" if ev_obj.get("cancelled") else ("done" if ev_obj.get("ok", True) else "error")
+                yield (ev_name, ev_obj)
             return
 
-        if turn_reasoning:
-            all_reasoning.append(turn_reasoning)
+        try:
+            _validate_ai_api_url(api_url, provider=provider)
+        except Exception as exc:
+            final_status = "error"
+            final_done_obj = {"reply": f"AI 接口地址校验失败：{exc}", "model": model, "mode": "llm_harness"}
+            yield ("error", {"error": f"AI 接口地址校验失败：{exc}", "req_id": rid})
+            return
 
-        if not turn_tool_calls:
-            final_reply = turn_content or "已完成。"
-            break
+        mode_name = "deepseek_harness" if "deepseek" in (provider + model).lower() else "llm_harness"
+        yield ("status", {"stage": "thinking", "message": f"正在连接 {model}（Agent Harness）…"})
 
-        # 模型发起了工具调用：写入 assistant message 并逐个执行 MCP 工具
-        assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn_content or "", "tool_calls": turn_tool_calls}
-        if turn_reasoning and ("reasoner" in model.lower() or "r1" in model.lower()):
-            assistant_msg["reasoning_content"] = turn_reasoning
-        messages.append(assistant_msg)
+        messages: list[dict[str, Any]] = [{"role": "system", "content": _build_system_prompt(context, cfg)}]
+        saved_hist = harness_store.get_history(sid, client_id=cid)
+        if saved_hist:
+            messages.extend(saved_hist[-12:])
+        elif history:
+            for h in history[-6:]:
+                if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
+                    messages.append({"role": h["role"], "content": str(h["content"])})
+        messages.append({"role": "user", "content": prompt})
 
-        for tc in turn_tool_calls:
-            tname = tc["function"]["name"]
-            raw_arg_s = tc["function"].get("arguments") or "{}"
+        tools = build_harness_openai_tools()
+        tool_trace: list[dict[str, Any]] = []
+        ui_actions: list[dict[str, Any]] = []
+        all_reasoning: list[str] = []
+        final_reply = ""
+        pending_approval: dict[str, Any] | None = None
+
+        for step_idx in range(1, max_steps + 1):
+            if task.cancel_event.is_set():
+                final_status = "cancelled"
+                final_done_obj = {
+                    "ok": False,
+                    "cancelled": True,
+                    "req_id": rid,
+                    "client_id": cid,
+                    "session_id": sid,
+                    "mode": mode_name,
+                    "model": model,
+                    "reply": "已中止当前指令。",
+                    "reasoning": "\n".join(all_reasoning),
+                    "tool_trace": tool_trace,
+                    "actions": ui_actions,
+                    "steers": list(task.steers),
+                }
+                yield ("done", final_done_obj)
+                return
+
+            # 每轮推理前排空实时插入的补充/修正指令
+            for st_txt in harness_store.drain_steers(task):
+                messages.append({"role": "user", "content": f"【实时补充/修正指令】{st_txt}"})
+                yield ("steer_applied", {"req_id": rid, "text": st_txt, "steers": list(task.steers)})
+
+            turn_content = ""
+            turn_reasoning = ""
+            turn_tool_calls: list[dict[str, Any]] = []
             try:
-                targs = json.loads(raw_arg_s) if isinstance(raw_arg_s, str) else dict(raw_arg_s)
-            except Exception:
-                targs = {}
-            tmeta = registry.get(tname)
-            ttitle = str(tmeta.definition.get("annotations", {}).get("title") or tname) if tmeta else tname
+                for ev_type, ev_val in _stream_llm_round(
+                    api_url=api_url,
+                    api_key=api_key,
+                    model=model,
+                    messages=messages,
+                    tools=tools,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout_sec=timeout_sec,
+                    cancel_event=task.cancel_event,
+                ):
+                    if task.cancel_event.is_set():
+                        break
+                    if ev_type == "reasoning":
+                        yield ("reasoning", {"text": ev_val})
+                    elif ev_type == "delta":
+                        yield ("delta", {"text": ev_val})
+                    elif ev_type == "turn_end":
+                        turn_content = ev_val["content"]
+                        turn_reasoning = ev_val["reasoning"]
+                        turn_tool_calls = ev_val["tool_calls"]
+            except Exception as exc:
+                # 外部 DeepSeek 失败时优雅降级并附带清晰错误提示
+                if step_idx == 1 and fallback_dispatcher is not None:
+                    yield ("status", {"stage": "fallback", "message": f"{model} 调用异常，自动降级至本地 Harness…"})
+                    for ev_name, ev_obj in _run_offline_harness_stream(
+                        prompt=prompt,
+                        context=context,
+                        image_base64=image_base64,
+                        history=history or [],
+                        session_id=sid,
+                        client_id=cid,
+                        req_id=rid,
+                        task=task,
+                        fallback_dispatcher=fallback_dispatcher,
+                    ):
+                        if ev_name == "done":
+                            ev_obj["llm_fallback_reason"] = str(exc)
+                            final_done_obj = ev_obj
+                            final_status = "cancelled" if ev_obj.get("cancelled") else ("done" if ev_obj.get("ok", True) else "error")
+                        yield (ev_name, ev_obj)
+                    return
+                final_status = "error"
+                final_done_obj = {"reply": f"{model} 请求失败：{exc}", "model": model, "mode": mode_name}
+                yield ("error", {"error": f"{model} 请求失败：{exc}", "req_id": rid})
+                return
 
-            yield ("status", {"stage": "tool", "message": f"第 {step_idx} 步：正在执行 `{ttitle}`…"})
-            yield ("tool_start", {"tool": tname, "title": ttitle, "arguments": _mask_secrets(targs)})
+            if task.cancel_event.is_set():
+                final_status = "cancelled"
+                final_done_obj = {
+                    "ok": False,
+                    "cancelled": True,
+                    "req_id": rid,
+                    "client_id": cid,
+                    "session_id": sid,
+                    "mode": mode_name,
+                    "model": model,
+                    "reply": "已中止当前指令。",
+                    "reasoning": "\n".join(all_reasoning),
+                    "tool_trace": tool_trace,
+                    "actions": ui_actions,
+                    "steers": list(task.steers),
+                }
+                yield ("done", final_done_obj)
+                return
 
-            st, payload = _execute_harness_tool(tname, targs, session_id=sid, approved=False)
-            if st == "approval_required":
-                pending_approval = payload
-                yield ("approval_required", payload)
-                tool_trace.append({"tool": tname, "title": ttitle, "status": "pending_approval", "summary": "等待人工二次确认"})
-                final_reply = f"操作「{ttitle}」（`{tname}`）属于高危变更，已暂停并生成确认单，请在下方点击「确认执行」或「取消」。"
-                yield ("delta", {"text": final_reply})
+            if turn_reasoning:
+                all_reasoning.append(turn_reasoning)
+
+            if not turn_tool_calls:
+                # 若模型刚结束本轮但期间用户插入了新的补充指令，立即追加并继续下一轮
+                late_steers = harness_store.drain_steers(task)
+                if late_steers and step_idx < max_steps:
+                    messages.append({"role": "assistant", "content": turn_content or ""})
+                    for st_txt in late_steers:
+                        messages.append({"role": "user", "content": f"【实时补充/修正指令】{st_txt}"})
+                        yield ("steer_applied", {"req_id": rid, "text": st_txt, "steers": list(task.steers)})
+                    continue
+                final_reply = turn_content or "已完成。"
                 break
 
-            if st == "ok":
-                res = payload["result"]
-                ui_actions.extend(_extract_ui_actions_from_tool(tname, res))
-                summary = _summarize_tool_result(res, 220)
-                trace_item = {"tool": tname, "title": ttitle, "status": "ok", "elapsed_ms": payload.get("elapsed_ms", 0), "summary": summary}
-                tool_trace.append(trace_item)
-                yield ("tool_result", trace_item)
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc["id"],
-                    "content": _summarize_tool_result(res, 3200),
-                })
-            else:
-                err_s = str(payload.get("message") or payload.get("error") or "执行失败")
-                trace_item = {"tool": tname, "title": ttitle, "status": "error", "elapsed_ms": payload.get("elapsed_ms", 0), "summary": err_s}
-                tool_trace.append(trace_item)
-                yield ("tool_result", trace_item)
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc["id"],
-                    "content": json.dumps({"error": err_s}, ensure_ascii=False),
-                })
+            # 模型发起了工具调用：写入 assistant message 并逐个执行 MCP 工具
+            assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn_content or "", "tool_calls": turn_tool_calls}
+            if turn_reasoning and ("reasoner" in model.lower() or "r1" in model.lower()):
+                assistant_msg["reasoning_content"] = turn_reasoning
+            messages.append(assistant_msg)
 
-        if pending_approval is not None:
-            break
-    else:
-        if not final_reply:
-            final_reply = "已达到单轮最大工具执行步数上限，请查看上方工具执行轨迹或继续追问。"
-            yield ("delta", {"text": final_reply})
+            for tc in turn_tool_calls:
+                if task.cancel_event.is_set():
+                    break
+                tname = tc["function"]["name"]
+                raw_arg_s = tc["function"].get("arguments") or "{}"
+                try:
+                    targs = json.loads(raw_arg_s) if isinstance(raw_arg_s, str) else dict(raw_arg_s)
+                except Exception:
+                    targs = {}
+                tmeta = registry.get(tname)
+                ttitle = str(tmeta.definition.get("annotations", {}).get("title") or tname) if tmeta else tname
 
-    harness_store.append_turn(sid, prompt, final_reply)
-    # 去重 UI 动作按钮
-    dedup_actions: list[dict[str, Any]] = []
-    seen_act: set[str] = set()
-    for a in ui_actions:
-        key = f"{a.get('type')}:{a.get('id') or a.get('site_id') or a.get('url') or a.get('scene_code')}"
-        if key not in seen_act:
-            seen_act.add(key)
-            dedup_actions.append(a)
+                yield ("status", {"stage": "tool", "message": f"第 {step_idx} 步：正在执行 `{ttitle}`…"})
+                yield ("tool_start", {"tool": tname, "title": ttitle, "arguments": _mask_secrets(targs)})
 
-    yield (
-        "done",
-        {
+                st, payload = _execute_harness_tool(tname, targs, session_id=sid, client_id=cid, approved=False)
+                if st == "approval_required":
+                    pending_approval = payload
+                    yield ("approval_required", payload)
+                    tool_trace.append({"tool": tname, "title": ttitle, "status": "pending_approval", "summary": "等待人工二次确认"})
+                    final_reply = f"操作「{ttitle}」（`{tname}`）属于高危变更，已暂停并生成确认单，请在下方点击「确认执行」或「取消」。"
+                    yield ("delta", {"text": final_reply})
+                    break
+
+                if st == "ok":
+                    res = payload["result"]
+                    ui_actions.extend(_extract_ui_actions_from_tool(tname, res))
+                    summary = _summarize_tool_result(res, 220)
+                    trace_item = {"tool": tname, "title": ttitle, "status": "ok", "elapsed_ms": payload.get("elapsed_ms", 0), "summary": summary}
+                    tool_trace.append(trace_item)
+                    yield ("tool_result", trace_item)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": _compact_tool_result_for_llm(res, 3200),
+                    })
+                else:
+                    err_s = str(payload.get("message") or payload.get("error") or "执行失败")
+                    trace_item = {"tool": tname, "title": ttitle, "status": "error", "elapsed_ms": payload.get("elapsed_ms", 0), "summary": err_s}
+                    tool_trace.append(trace_item)
+                    yield ("tool_result", trace_item)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": json.dumps({"error": err_s}, ensure_ascii=False),
+                    })
+
+            if pending_approval is not None:
+                break
+        else:
+            if not final_reply:
+                final_reply = "已达到单轮最大工具执行步数上限，请查看上方工具执行轨迹或继续追问。"
+                yield ("delta", {"text": final_reply})
+
+        harness_store.append_turn(sid, prompt, final_reply, client_id=cid)
+        # 去重 UI 动作按钮
+        dedup_actions: list[dict[str, Any]] = []
+        seen_act: set[str] = set()
+        for a in ui_actions:
+            key = f"{a.get('type')}:{a.get('id') or a.get('site_id') or a.get('url') or a.get('scene_code')}"
+            if key not in seen_act:
+                seen_act.add(key)
+                dedup_actions.append(a)
+
+        final_done_obj = {
             "ok": True,
+            "req_id": rid,
+            "client_id": cid,
             "session_id": sid,
             "mode": mode_name,
             "model": model,
@@ -854,6 +1396,26 @@ def run_harness_stream(
             "reasoning": "\n".join(all_reasoning),
             "tool_trace": tool_trace,
             "actions": dedup_actions,
+            "steers": list(task.steers),
             "pending_approval": pending_approval,
-        },
-    )
+        }
+        yield ("done", final_done_obj)
+    finally:
+        harness_store.finish_task(rid)
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        save_history_entry(
+            req_id=rid,
+            client_id=cid,
+            session_id=sid,
+            prompt=prompt,
+            steers=list(task.steers),
+            reply=str(final_done_obj.get("reply") or ""),
+            reasoning=str(final_done_obj.get("reasoning") or ""),
+            status=final_status,
+            model=str(final_done_obj.get("model") or ""),
+            mode=str(final_done_obj.get("mode") or ""),
+            tool_trace=list(final_done_obj.get("tool_trace") or []),
+            actions=list(final_done_obj.get("actions") or []),
+            data=final_done_obj.get("data") if isinstance(final_done_obj.get("data"), dict) else {},
+            elapsed_ms=elapsed_ms,
+        )

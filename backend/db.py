@@ -48,6 +48,61 @@ def get_tsdb_cache_db_path() -> Path:
     return get_meta_db_path().parent / "tsdb_cache.db"
 
 
+def get_ai_history_db_path() -> Path:
+    """获取独立的 AI 多人交互历史库路径（与主元数据库 meta.db 物理隔离，支撑 50+ 并发零写锁冲突）。"""
+    return get_meta_db_path().parent / "ai_history.db"
+
+
+@contextmanager
+def get_ai_history_conn() -> Iterator[sqlite3.Connection]:
+    """打开独立的 AI 交互历史库连接（WAL + 30s busy_timeout，支持 50+ 并发读写不阻塞主业务）。"""
+    db_path = get_ai_history_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA busy_timeout=30000;")
+    conn.execute("PRAGMA temp_store=MEMORY;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_ai_history_db() -> None:
+    """幂等初始化独立 AI 多人历史库表与索引。"""
+    with get_ai_history_conn() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS ai_harness_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                req_id TEXT NOT NULL UNIQUE,
+                client_id TEXT NOT NULL,
+                session_id TEXT NOT NULL DEFAULT '',
+                prompt TEXT NOT NULL,
+                steers_json TEXT NOT NULL DEFAULT '[]',
+                reply TEXT NOT NULL DEFAULT '',
+                reasoning TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'done',
+                model TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT '',
+                tool_trace_json TEXT NOT NULL DEFAULT '[]',
+                actions_json TEXT NOT NULL DEFAULT '[]',
+                data_json TEXT NOT NULL DEFAULT '{}',
+                elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_hist_client_ts ON ai_harness_history(client_id, id DESC);
+            """
+        )
+
+
 @contextmanager
 def get_tsdb_cache_conn() -> Iterator[sqlite3.Connection]:
     """打开独立的高频时序缓存库连接（WAL + NORMAL 同步，高吞吐低锁竞争）。"""
@@ -320,7 +375,7 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute("PRAGMA busy_timeout=15000;")
     conn.execute("PRAGMA cache_size=-16000;")
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.execute("PRAGMA temp_store=MEMORY;")
@@ -840,6 +895,27 @@ def init_meta_db() -> None:
                 updated_at TEXT NOT NULL
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_hq_records_uniq ON hq_synced_records(node_code, table_name, record_key);
+
+            CREATE TABLE IF NOT EXISTS ai_harness_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                req_id TEXT NOT NULL UNIQUE,
+                client_id TEXT NOT NULL,
+                session_id TEXT NOT NULL DEFAULT '',
+                prompt TEXT NOT NULL,
+                steers_json TEXT NOT NULL DEFAULT '[]',
+                reply TEXT NOT NULL DEFAULT '',
+                reasoning TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'done',
+                model TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT '',
+                tool_trace_json TEXT NOT NULL DEFAULT '[]',
+                actions_json TEXT NOT NULL DEFAULT '[]',
+                data_json TEXT NOT NULL DEFAULT '{}',
+                elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_hist_client_ts ON ai_harness_history(client_id, id DESC);
             """
         )
 

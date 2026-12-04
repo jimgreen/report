@@ -2250,51 +2250,167 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <!-- 非阻塞可拖拽浮动 AI Copilot 窗口（随时调取，支持贴边折叠不遮挡底部编辑区） -->
+  <!-- 非阻塞可拖拽专业 AI 控制台窗口（五向缩放 · 主题跟随 · 历史侧栏 · 日志/结果/分屏 · 等候队列与插入指令） -->
   <div class="ai-fab-wrap no-print" id="aiFabWrap">
     <button type="button" class="ai-fab" id="aiCopilotFab" title="AI 浮动助手 (Ctrl+Shift+A)">✦ AI</button>
     <button type="button" class="ai-fab-dock-btn" id="btnAiFabDock" title="折叠贴边 / 展开浮球">›</button>
   </div>
   <aside class="ai-float-win no-print" id="aiFloatWin" hidden>
-    <div class="ai-float-resize-nw" id="aiFloatResizeNw" title="拖拽调整浮窗宽高"></div>
+    <!-- 五向缩放手柄 -->
+    <div class="ai-float-resize ai-float-resize-nw" data-ai-resize="nw" id="aiFloatResizeNw" title="拖拽调整浮窗宽高"></div>
+    <div class="ai-float-resize ai-float-resize-n" data-ai-resize="n"></div>
+    <div class="ai-float-resize ai-float-resize-w" data-ai-resize="w"></div>
+    <div class="ai-float-resize ai-float-resize-e" data-ai-resize="e"></div>
+    <div class="ai-float-resize ai-float-resize-s" data-ai-resize="s"></div>
+
+    <!-- 紧凑顶栏（拖拽移动 / 双击最大化） -->
     <div class="ai-float-head" id="aiFloatDragHandle">
       <div class="ai-float-title">
-        <span>✦ AI 助手</span>
-        <button type="button" class="ai-ctx-pill mono" id="aiFloatModelBadge" title="点击配置 DeepSeek API Key 与推理模型" style="cursor:pointer;border:1px solid var(--border-subtle);background:rgba(56,189,248,0.12);color:var(--accent);">Harness</button>
-        <span class="ai-ctx-pill mono" id="aiFloatCtxBadge">当前态：工作台</span>
+        <button type="button" class="ai-ico-btn" id="btnAiToggleSidebar" title="显示 / 隐藏历史指令栏" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        </button>
+        <span class="ai-brand-txt">✦ AI 控制台</span>
+        <button type="button" class="ai-ctx-pill mono" id="aiFloatModelBadge" title="点击配置 DeepSeek API Key 与推理模型">Harness</button>
+        <span class="ai-ctx-pill mono" id="aiFloatCtxBadge">工作台</span>
+        <button type="button" class="ai-ctx-pill mono ai-cid-pill" id="aiFloatClientBadge" title="本机独立并发 ID（点击复制 / 右键换新 ID）">u_—</button>
       </div>
-      <div style="display:flex;gap:4px;">
-        <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClear" title="新建对话并清空上下文">新对话</button>
-        <button type="button" class="btn btn-xs" id="btnAiFloatCfg" title="配置 DeepSeek API Key 与模型参数">⚙ DeepSeek</button>
-        <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClose" title="收起浮窗">✕</button>
+      <div class="ai-head-acts">
+        <button type="button" class="btn btn-xs btn-ghost" id="btnAiFloatClear" title="开启新对话并清空会话记忆">新对话</button>
+        <button type="button" class="btn btn-xs" id="btnAiFloatCfg" title="配置 DeepSeek API Key 与模型参数">⚙ 配置</button>
+        <button type="button" class="ai-ico-btn" id="btnAiFloatMax" title="放大 / 还原窗口">⤢</button>
+        <button type="button" class="ai-ico-btn" id="btnAiFloatClose" title="收起浮窗">✕</button>
       </div>
     </div>
-    <div class="ai-float-quick">
-      <select class="ctrl-select" id="aiFloatQuickSel" style="height:24px;font-size:11.5px;">
-        <option value="">— 快捷 Agent 任务指令 —</option>
-        <option value="按电力系统场景一键建站、发布上线并打包离线可运行 ZIP">⚡ 一键按电力场景建站 + 打包离线 ZIP</option>
-        <option value="查看平台资产运行概览">📊 查看平台资产运行概览</option>
-        <option value="列出全部 9 款 Office 补缺图表与特性曲线">📈 查询 9 款 Office 图表与特性曲线</option>
-        <option value="查询流程图类矢量形状 ID">🔷 查询 151 种矢量形状（流程图）</option>
-        <option value="新建智慧农业业务场景">新建智慧农业业务场景</option>
-        <option value="根据城市交通主通道与客流生成一个交通态势监控大屏">一句话生成交通监控大屏</option>
-        <option value="做一个按区域汇总的销售统计报表">一句话生成区域销售汇总报表</option>
-        <option value="按区域统计订单金额排行前3">Chat2BI：按区域统计金额 TOP3</option>
-      </select>
+
+    <!-- 主体外壳：左侧历史指令栏（嵌入 / 悬浮 / 显隐 / 调宽） + 右侧主工作台 -->
+    <div class="ai-body-shell sb-hidden" id="aiBodyShell">
+      <div class="ai-sb-backdrop" id="aiSbBackdrop"></div>
+      <section class="ai-hist-sidebar" id="aiHistSidebar" aria-label="历史指令栏">
+        <div class="ai-sb-head">
+          <div class="ai-sb-title-wrap">
+            <span class="ai-sb-title">历史指令</span>
+            <span class="ai-sb-count mono" id="aiSbCount">0</span>
+          </div>
+          <div class="ai-sb-acts">
+            <button type="button" class="ai-ico-btn" id="btnAiSbSync" title="同步服务端个人历史">↻</button>
+            <button type="button" class="ai-ico-btn" id="btnAiSbMode" title="切换悬浮抽屉 / 嵌入侧栏">⧉</button>
+            <button type="button" class="ai-ico-btn" id="btnAiSbClose" title="隐藏历史栏">✕</button>
+          </div>
+        </div>
+        <div class="ai-sb-filter">
+          <div class="ai-sb-search-row">
+            <input type="search" class="ai-sb-search" id="aiSbSearch" placeholder="筛选历史指令…" />
+            <button type="button" class="ai-ico-btn ai-sb-reset" id="btnAiSbReset" title="重置筛选" hidden>✕</button>
+          </div>
+          <div class="ai-sb-sel-row">
+            <select class="ctrl-select ai-sb-sel" id="aiSbTimeFilter" title="按时间过滤">
+              <option value="all">全部时间</option>
+              <option value="today">今天</option>
+              <option value="24h">近24h</option>
+              <option value="7d">近7天</option>
+            </select>
+            <select class="ctrl-select ai-sb-sel" id="aiSbStatusFilter" title="按状态过滤">
+              <option value="all">全部状态</option>
+              <option value="done">已完成</option>
+              <option value="working">处理中</option>
+              <option value="error">失败</option>
+              <option value="cancelled">已中止</option>
+            </select>
+          </div>
+        </div>
+        <div class="ai-sb-list" id="aiSbList" role="listbox">
+          <div class="ai-sb-indicator" id="aiSbIndicator"></div>
+        </div>
+        <div class="ai-sb-resizer" id="aiSbResizer" title="拖拽调节历史栏宽度（双击复位）"></div>
+      </section>
+
+      <!-- 右侧工作台：单行三态分页栏 + 日志/结果舞台 + 等候队列与输入区 -->
+      <section class="ai-stage-main">
+        <div class="ai-stage-tabbar">
+          <div class="ai-tab-group" role="tablist">
+            <button type="button" class="ai-tab-btn active" id="aiTabLog" role="tab" aria-selected="true">
+              <span>日志</span>
+              <span class="ai-tab-pill mono" id="aiBadgeLog" hidden></span>
+            </button>
+            <button type="button" class="ai-tab-btn" id="aiTabResult" role="tab" aria-selected="false">
+              <span>结果</span>
+              <span class="ai-tab-pill ai-tab-pill-ok mono" id="aiBadgeResult" hidden></span>
+            </button>
+            <button type="button" class="ai-tab-btn ai-tab-btn-split" id="aiTabSplit" role="tab" aria-selected="false" title="宽窗并排查看日志与结果">
+              <span>分屏</span>
+            </button>
+          </div>
+          <div class="ai-res-tools" id="aiResultTools" hidden>
+            <button type="button" class="ai-ico-btn" id="btnAiResPrev" title="上一份结果" disabled>‹</button>
+            <button type="button" class="ai-ico-btn" id="btnAiResNext" title="下一份结果" disabled>›</button>
+            <span class="ai-res-title mono" id="aiResTitle">—</span>
+            <button type="button" class="btn btn-xs btn-ghost" id="btnAiResCopy" title="复制完整结果">复制</button>
+            <button type="button" class="btn btn-xs btn-ghost" id="btnAiResPrint" title="打印 / 另存 PDF">打印</button>
+            <button type="button" class="btn btn-xs btn-primary" id="btnAiResOpenExt" title="在新窗口打开独立结果页">新窗口</button>
+          </div>
+        </div>
+
+        <div class="ai-stage-body" id="aiStageBody">
+          <div class="ai-tab-pane active" id="aiPaneLog" role="tabpanel">
+            <div class="ai-float-body" id="aiFloatFeed"></div>
+            <button type="button" class="ai-scroll-bottom" id="btnAiScrollBottom" title="回到底部" hidden>↓</button>
+          </div>
+          <div class="ai-split-resizer" id="aiSplitResizer" title="拖拽调节分屏比例（双击复位）"></div>
+          <div class="ai-tab-pane" id="aiPaneResult" role="tabpanel">
+            <div class="ai-result-viewport" id="aiResultViewport">
+              <div class="ai-result-empty">—</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 底部固定区：等候队列 + 快捷指令 + 分隔条 + 输入区 -->
+        <div class="ai-composer">
+          <div class="ai-queue-panel" id="aiQueuePanel" hidden>
+            <div class="ai-queue-head" id="aiQueueHead">
+              <span class="ai-queue-title">等候队列 <span class="ai-queue-count mono" id="aiQueueCount">0</span></span>
+              <span class="ai-queue-caret" id="aiQueueCaret">▾</span>
+            </div>
+            <div class="ai-queue-list" id="aiQueueList"></div>
+          </div>
+          <div class="ai-float-quick">
+            <select class="ctrl-select" id="aiFloatQuickSel" style="height:24px;font-size:11.5px;width:100%;">
+              <option value="">— 快捷 Agent 任务指令 —</option>
+              <option value="按电力系统场景一键建站、发布上线并打包离线可运行 ZIP">⚡ 一键按电力场景建站 + 打包离线 ZIP</option>
+              <option value="查看平台资产运行概览">📊 查看平台资产运行概览</option>
+              <option value="列出全部 9 款 Office 补缺图表与特性曲线">📈 查询 9 款 Office 图表与特性曲线</option>
+              <option value="查询流程图类矢量形状 ID">🔷 查询 151 种矢量形状（流程图）</option>
+              <option value="列出全部已建网站">🌐 列出全部已建网站门户</option>
+              <option value="按区域统计订单金额排行前3">Chat2BI：按区域统计金额 TOP3</option>
+            </select>
+          </div>
+          <div class="ai-float-splitter" id="aiFloatSplitter" title="上下拖拽调整输入区高度"></div>
+          <div class="ai-float-foot" id="aiFloatFoot">
+            <div class="ai-shot-preview" id="aiFloatShotPreview" hidden></div>
+            <textarea class="ai-float-textarea" id="aiFloatInput" placeholder="输入指令（Enter 发送 / 运行中发送自动排队 / ↑↓ 翻阅历史）" title="Enter 发送 / Shift+Enter 换行 / ↑↓ 历史指令 / Ctrl+V 贴图"></textarea>
+            <div class="ai-float-foot-bar">
+              <label class="btn btn-xs ai-shot-btn" id="aiFloatShotBtn" title="上传或粘贴截图自动还原可编辑模板" style="cursor:pointer;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5-6 6-3-3-4 4"/></svg>
+                <span id="aiFloatShotBtnText">插图</span>
+                <input type="file" id="aiFloatShotFile" accept="image/png,image/jpeg,image/webp" hidden />
+              </label>
+              <div style="display:flex;align-items:center;gap:5px;">
+                <button type="button" class="btn btn-xs ai-btn-stop" id="btnAiFloatStop" hidden title="中止当前正在执行的指令">⏹ 中止</button>
+                <button type="button" class="btn btn-xs btn-primary" id="btnAiFloatSend">发送</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
-    <div class="ai-float-body" id="aiFloatFeed"></div>
-    <div class="ai-float-splitter" id="aiFloatSplitter" title="上下拖拽调整输入区高度"></div>
-    <div class="ai-float-foot" id="aiFloatFoot">
-      <div class="ai-shot-preview" id="aiFloatShotPreview" hidden></div>
-      <textarea class="ai-float-textarea" id="aiFloatInput" placeholder="描述需求，Enter 发送" title="Enter 发送 / Shift+Enter 换行，支持 Ctrl+V 粘贴截图"></textarea>
-      <div class="ai-float-foot-bar">
-        <label class="btn btn-xs ai-shot-btn" id="aiFloatShotBtn" title="上传或粘贴截图自动还原可编辑模板" style="cursor:pointer;">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5-6 6-3-3-4 4"/></svg>
-          <span id="aiFloatShotBtnText">插图</span>
-          <input type="file" id="aiFloatShotFile" accept="image/png,image/jpeg,image/webp" hidden />
-        </label>
-        <button type="button" class="btn btn-xs btn-primary" id="btnAiFloatSend">发送</button>
-      </div>
+
+    <!-- 历史栏右键菜单 -->
+    <div class="ai-ctx-menu" id="aiSbCtxMenu" role="menu" hidden>
+      <button type="button" class="ai-ctx-item" id="aiCtxReuse" hidden>✎ 填入编辑重发</button>
+      <button type="button" class="ai-ctx-item is-danger" id="aiCtxDelOne" hidden>✕ 删除该条历史</button>
+      <button type="button" class="ai-ctx-item is-danger" id="aiCtxDelFiltered" hidden>✕ 删除当前筛选</button>
+      <button type="button" class="ai-ctx-item" id="aiCtxSync">↻ 同步服务端历史</button>
+      <div class="ai-ctx-sep"></div>
+      <button type="button" class="ai-ctx-item is-danger" id="aiCtxClearAll">清空全部历史</button>
     </div>
   </aside>
 

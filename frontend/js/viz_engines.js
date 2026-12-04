@@ -21,6 +21,7 @@ export function isVizEngineWidget(type) {
 }
 
 const _vendorScriptPromises = new Map();
+const _vendorUrl = (file) => new URL(`../vendor/${file}`, import.meta.url).href;
 
 function _loadVendorCss(href) {
   if (typeof document === "undefined") return;
@@ -55,13 +56,13 @@ function _loadVendorScript(src) {
 
 async function _ensureECharts() {
   if (typeof window !== "undefined" && window.echarts) return window.echarts;
-  await _loadVendorScript("/static/vendor/echarts.min.js");
+  await _loadVendorScript(_vendorUrl("echarts.min.js"));
   return window.echarts;
 }
 
 async function _ensureEChartsGL() {
   const ec = await _ensureECharts();
-  await _loadVendorScript("/static/vendor/echarts-gl.min.js");
+  await _loadVendorScript(_vendorUrl("echarts-gl.min.js"));
   return ec;
 }
 
@@ -364,7 +365,7 @@ function _renderGlGlobe(container, widget, _rows, _palette, _opts) {
 // ==================== 2. 专业开源引擎与工程排程系列 (5) ====================
 
 function _renderUplotScope(container, widget, rows, _palette, _opts) {
-  _loadVendorCss("/static/vendor/uPlot.min.css");
+  _loadVendorCss(_vendorUrl("uPlot.min.css"));
   const st = widget.style || {};
   const numCols = _pickNumCols(rows);
   const dark = _isDarkTheme();
@@ -392,7 +393,7 @@ function _renderUplotScope(container, widget, rows, _palette, _opts) {
   let disposed = false;
   let ro = null;
 
-  _loadVendorScript("/static/vendor/uPlot.iife.min.js")
+  _loadVendorScript(_vendorUrl("uPlot.iife.min.js"))
     .then(() => {
       if (disposed || !host.isConnected || !window.uPlot) return;
       const rect = host.getBoundingClientRect();
@@ -454,7 +455,7 @@ function _renderMermaidWidget(container, widget, rows, _palette, _opts) {
   const host = container.querySelector(".viz-mermaid-host");
   let disposed = false;
 
-  _loadVendorScript("/static/vendor/mermaid.min.js")
+  _loadVendorScript(_vendorUrl("mermaid.min.js"))
     .then(async () => {
       if (disposed || !host.isConnected || !window.mermaid) return;
       window.mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "default", securityLevel: "loose" });
@@ -529,7 +530,7 @@ function _renderCytoTopo(container, widget, rows, _palette, opts) {
   let cy = null;
   let disposed = false;
 
-  _loadVendorScript("/static/vendor/cytoscape.min.js")
+  _loadVendorScript(_vendorUrl("cytoscape.min.js"))
     .then(() => {
       if (disposed || !host.isConnected || !window.cytoscape) return;
       cy = window.cytoscape({
@@ -975,7 +976,7 @@ function _renderXyCurve(container, widget, rows, palette, opts) {
   const yName = st.xyYTitle || (wideSpec && wideSpec.yPref === "o" ? "油耗 (L/h)" : "Y");
   const smooth = st.smooth !== false;
 
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1064,7 +1065,7 @@ function _renderEcHistogramPareto(container, widget, rows, palette, opts) {
     acc += Math.max(0, v);
     return Number(((acc / total) * 100).toFixed(1));
   });
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1125,7 +1126,7 @@ function _renderEcStackedBar(container, widget, rows, palette, opts) {
       return Number(((v / sum) * 100).toFixed(1));
     }),
   }));
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1179,7 +1180,7 @@ function _renderEcHbar(container, widget, rows, palette, opts) {
         data: slice.length ? slice.map((r) => Number(r[numCols[0]]) || 0) : [420, 360, 290, 210, 155],
       },
     ];
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1219,7 +1220,7 @@ function _renderEcAreaStack(container, widget, rows, palette, opts) {
       { name: "线上", type: "line", stack: "area", smooth: true, areaStyle: { opacity: 0.35 }, data: [120, 150, 180, 210, 240, 290] },
       { name: "渠道", type: "line", stack: "area", smooth: true, areaStyle: { opacity: 0.35 }, data: [80, 95, 110, 130, 125, 160] },
     ];
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1259,7 +1260,7 @@ function _renderEcNestedPie(container, widget, rows, palette, opts) {
     innerData = [{ name: "华东", value: 420 }, { name: "华南", value: 310 }, { name: "华北", value: 220 }];
     outerData = [{ name: "上海", value: 240 }, { name: "杭州", value: 180 }, { name: "深圳", value: 190 }, { name: "广州", value: 120 }, { name: "北京", value: 220 }];
   }
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1284,7 +1285,7 @@ function _renderEcRadialBar(container, widget, rows, palette, opts) {
   const cats = slice.length ? slice.map((r) => String(r[dim] ?? "")) : ["华东", "华南", "华北", "西南", "西北"];
   const vals = slice.length && y1 ? slice.map((r) => Math.max(0, Number(r[y1]) || 0)) : [92, 85, 76, 68, 54];
   const maxV = Math.max(100, ...vals) * 1.15;
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1318,7 +1319,7 @@ function _renderEcDumbbell(container, widget, rows, palette, opts) {
   const f1 = numCols[0], f2 = numCols[1];
   const v1 = slice.length && f1 ? slice.map((r) => Number(r[f1]) || 0) : [180, 145, 160, 120, 95];
   const v2 = slice.length && f2 ? slice.map((r) => Number(r[f2]) || 0) : v1.map((x, i) => Number((x * (i % 2 === 0 ? 1.18 : 0.86)).toFixed(2)));
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1384,7 +1385,7 @@ function _renderEcMindmap(container, widget, rows, palette, opts) {
       };
     }
   }
-  _mountECharts(
+  _mountEChart(
     container,
     () => ({
       backgroundColor: "transparent",
@@ -1472,7 +1473,7 @@ function _renderEcRaceBar(container, widget, rows, palette, opts) {
     animationEasingUpdate: "linear",
   });
 
-  _mountECharts(
+  _mountEChart(
     host,
     () => buildOpt(frames[0]),
     (p) => opts.onSignal?.(widget, "onSeriesClick", { value: p.name, val: p.value }),

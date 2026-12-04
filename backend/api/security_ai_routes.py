@@ -6,7 +6,7 @@ import json
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -564,12 +564,41 @@ class AiCopilotPayload(BaseModel):
     image_base64: str | None = Field(default=None)
     history: list[dict[str, Any]] = Field(default_factory=list)
     session_id: str = Field(default="", max_length=80)
+    client_id: str = Field(default="", max_length=64)
+    req_id: str = Field(default="", max_length=64)
 
 
 class AiHarnessApprovePayload(BaseModel):
     approval_id: str = Field(..., min_length=4, max_length=80)
     approved: bool = False
     session_id: str = Field(default="", max_length=80)
+    client_id: str = Field(default="", max_length=64)
+
+
+class AiHarnessSteerPayload(BaseModel):
+    client_id: str = Field(default="", max_length=64)
+    text: str = Field(..., min_length=1, max_length=2000)
+    target_req_id: str = Field(default="", max_length=64)
+
+
+class AiHarnessCancelPayload(BaseModel):
+    client_id: str = Field(default="", max_length=64)
+    target_req_id: str = Field(default="", max_length=64)
+
+
+def _resolve_ai_client_id(request: Request, explicit_cid: str = "") -> str:
+    """按 显式参数 -> X-Client-Id 请求头 -> 当前认证用户 -> default 提取隔离身份。"""
+    from backend.services.ai_harness import normalize_client_id
+
+    if explicit_cid and explicit_cid.strip():
+        return normalize_client_id(explicit_cid)
+    hdr = request.headers.get("X-Client-Id", "").strip()
+    if hdr:
+        return normalize_client_id(hdr)
+    user = getattr(request.state, "user", None)
+    if isinstance(user, dict) and user.get("username"):
+        return normalize_client_id(f"usr_{user['username']}")
+    return "default"
 
 
 def _execute_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
@@ -807,42 +836,126 @@ def ai_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
 
 
 @security_ai_router.get("/ai/harness/status")
-def ai_harness_status_endpoint() -> dict[str, Any]:
-    """查询 DeepSeek + MCP Agent Harness 运行态、模型与工具统计。"""
+async def ai_harness_status_endpoint() -> dict[str, Any]:
+    """查询 DeepSeek + MCP Agent Harness 运行态、并发池与工具统计。"""
     from backend.services.ai_harness import get_harness_status
 
     return get_harness_status()
 
 
 @security_ai_router.post("/ai/harness/approve")
-def ai_harness_approve_endpoint(payload: AiHarnessApprovePayload) -> dict[str, Any]:
-    """处理前端高危操作 Human-in-the-Loop 确认或拒绝动作。"""
+async def ai_harness_approve_endpoint(request: Request, payload: AiHarnessApprovePayload) -> dict[str, Any]:
+    """处理前端高危操作 Human-in-the-Loop 确认或拒绝动作（按 client_id 严格隔离）。"""
     from backend.services.ai_harness import resolve_harness_approval
 
+    cid = _resolve_ai_client_id(request, payload.client_id)
     return resolve_harness_approval(
         payload.approval_id,
         approved=bool(payload.approved),
         session_id=payload.session_id,
+        client_id=cid,
     )
 
 
+@security_ai_router.post("/ai/harness/steer")
+async def ai_harness_steer_endpoint(request: Request, payload: AiHarnessSteerPayload) -> dict[str, Any]:
+    """向当前用户正在执行的 AI 任务实时插入补充/修正指令（绝不干扰他人）。"""
+    from backend.services.ai_harness import harness_store
+
+    cid = _resolve_ai_client_id(request, payload.client_id)
+    return harness_store.steer_task(cid, payload.text, target_req_id=payload.target_req_id)
+
+
+@security_ai_router.post("/ai/harness/cancel")
+async def ai_harness_cancel_endpoint(request: Request, payload: AiHarnessCancelPayload) -> dict[str, Any]:
+    """协作式中止当前用户正在执行的 AI 任务（绝不干扰他人）。"""
+    from backend.services.ai_harness import harness_store
+
+    cid = _resolve_ai_client_id(request, payload.client_id)
+    return harness_store.cancel_task(cid, target_req_id=payload.target_req_id)
+
+
+@security_ai_router.get("/ai/harness/history")
+async def ai_harness_history_list_endpoint(
+    request: Request,
+    client_id: str = Query(default=""),
+    keyword: str = Query(default=""),
+    status: str = Query(default="all"),
+    time_range: str = Query(default="all"),
+    limit: int = Query(default=80, ge=1, le=200),
+) -> dict[str, Any]:
+    """按 client_id 独立查询个人 AI 历史指令与结果。"""
+    from backend.services.ai_harness import list_history
+
+    cid = _resolve_ai_client_id(request, client_id)
+    items = list_history(cid, keyword=keyword, status=status, time_range=time_range, limit=limit)
+    return {"ok": True, "client_id": cid, "count": len(items), "items": items}
+
+
+@security_ai_router.delete("/ai/harness/history/{req_id}")
+async def ai_harness_history_delete_endpoint(
+    request: Request,
+    req_id: str,
+    client_id: str = Query(default=""),
+) -> dict[str, Any]:
+    """按 (client_id, req_id) 删除个人单条 AI 历史指令。"""
+    from backend.services.ai_harness import delete_history_item
+
+    cid = _resolve_ai_client_id(request, client_id)
+    deleted = delete_history_item(cid, req_id)
+    return {"ok": True, "deleted": deleted, "client_id": cid, "req_id": req_id}
+
+
+@security_ai_router.delete("/ai/harness/history")
+async def ai_harness_history_clear_endpoint(
+    request: Request,
+    client_id: str = Query(default=""),
+) -> dict[str, Any]:
+    """按 client_id 清空个人 AI 历史指令（自动保留运行中任务，不影响他人）。"""
+    from backend.services.ai_harness import clear_history
+
+    cid = _resolve_ai_client_id(request, client_id)
+    removed = clear_history(cid)
+    return {"ok": True, "deleted_count": removed, "client_id": cid}
+
+
 @security_ai_router.delete("/ai/harness/session/{session_id}")
-def ai_harness_clear_session_endpoint(session_id: str) -> dict[str, Any]:
+async def ai_harness_clear_session_endpoint(
+    request: Request,
+    session_id: str,
+    client_id: str = Query(default=""),
+) -> dict[str, Any]:
     """清空指定 AI Harness 多轮会话上下文。"""
     from backend.services.ai_harness import harness_store
 
-    return {"ok": True, "cleared": harness_store.clear_session(session_id)}
+    cid = _resolve_ai_client_id(request, client_id)
+    return {"ok": True, "cleared": harness_store.clear_session(session_id, client_id=cid)}
 
 
 @security_ai_router.post("/ai/copilot/stream")
-def ai_copilot_stream_dispatch(payload: AiCopilotPayload) -> StreamingResponse:
-    """浮动 AI Copilot SSE 流式响应接口：优先走 DeepSeek + MCP Agent Harness 真流式多步工具调用。"""
-    from backend.services.ai_harness import run_harness_stream
+async def ai_copilot_stream_dispatch(request: Request, payload: AiCopilotPayload) -> StreamingResponse:
+    """浮动 AI Copilot 非阻塞高并发 SSE 流式接口（96 并发线程池 + asyncio.Queue，支持 >=50 人独立并发交互）。"""
+    import asyncio
+    import uuid as _uuid
+
+    from backend.services.ai_harness import get_harness_executor, harness_store, run_harness_stream
+
+    cid = _resolve_ai_client_id(request, payload.client_id)
+    rid = (payload.req_id or "").strip() or f"req_{_uuid.uuid4().hex[:12]}"
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=256)
 
     def _sse_event(ev: str, obj: Any) -> str:
         return f"event: {ev}\ndata: {json.dumps(obj, ensure_ascii=False, default=str)}\n\n"
 
-    def _gen():
+    def _put_blocking(item: str | None) -> None:
+        fut = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+        try:
+            fut.result(timeout=30.0)
+        except Exception:
+            pass
+
+    def _producer() -> None:
         try:
             for ev_name, ev_obj in run_harness_stream(
                 prompt=payload.prompt,
@@ -850,11 +963,28 @@ def ai_copilot_stream_dispatch(payload: AiCopilotPayload) -> StreamingResponse:
                 image_base64=payload.image_base64,
                 history=payload.history,
                 session_id=payload.session_id,
+                client_id=cid,
+                req_id=rid,
                 fallback_dispatcher=lambda: _execute_copilot_dispatch(payload),
             ):
-                yield _sse_event(ev_name, ev_obj)
+                _put_blocking(_sse_event(ev_name, ev_obj))
         except Exception as exc:
-            yield _sse_event("error", {"error": str(exc)})
+            _put_blocking(_sse_event("error", {"error": str(exc), "req_id": rid}))
+        finally:
+            _put_blocking(None)
+
+    get_harness_executor().submit(_producer)
+
+    async def _gen():
+        try:
+            while True:
+                chunk = await queue.get()
+                if chunk is None:
+                    break
+                yield chunk
+        except asyncio.CancelledError:
+            harness_store.cancel_task(cid, rid)
+            raise
 
     return StreamingResponse(
         _gen(),

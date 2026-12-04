@@ -1658,7 +1658,7 @@ registry.register(
     input_schema={
         "type": "object",
         "properties": {
-            "target_type": {"type": "string", "enum": ["report", "dashboard", "document", "portal", "all"]},
+            "target_type": {"type": "string", "enum": ["report", "dashboard", "document", "portal", "web_site", "all"]},
             "scene_code": {"type": "string"},
             "keyword": {"type": "string"},
         },
@@ -1702,7 +1702,7 @@ registry.register(
     input_schema={
         "type": "object",
         "properties": {
-            "target_type": {"type": "string", "enum": ["report", "dashboard", "document", "portal"]},
+            "target_type": {"type": "string", "enum": ["report", "dashboard", "document", "portal", "web_site"]},
             "target_id": {"type": "integer", "description": "目标资产 ID"},
         },
         "required": ["target_type", "target_id"],

@@ -509,13 +509,41 @@ export const api = {
   aiDocAnalyze: (data) => request("/api/ai/doc-analyze", { method: "POST", body: JSON.stringify(data) }),
   aiHarnessStatus: () => request("/api/ai/harness/status"),
   aiHarnessApprove: (data) => request("/api/ai/harness/approve", { method: "POST", body: JSON.stringify(data) }),
-  aiHarnessClearSession: (sid) => request(`/api/ai/harness/session/${encodeURIComponent(sid)}`, { method: "DELETE" }),
+  aiHarnessSteer: (data) => request("/api/ai/harness/steer", { method: "POST", body: JSON.stringify(data) }),
+  aiHarnessCancel: (data) => request("/api/ai/harness/cancel", { method: "POST", body: JSON.stringify(data) }),
+  aiHarnessHistory: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    });
+    return request(`/api/ai/harness/history${qs.toString() ? `?${qs.toString()}` : ""}`);
+  },
+  aiHarnessDeleteHistory: (reqId, clientId = "") =>
+    request(
+      `/api/ai/harness/history/${encodeURIComponent(reqId)}${clientId ? `?client_id=${encodeURIComponent(clientId)}` : ""}`,
+      { method: "DELETE" },
+    ),
+  aiHarnessClearHistory: (clientId = "") =>
+    request(
+      `/api/ai/harness/history${clientId ? `?client_id=${encodeURIComponent(clientId)}` : ""}`,
+      { method: "DELETE" },
+    ),
+  aiHarnessClearSession: (sid, clientId = "") =>
+    request(
+      `/api/ai/harness/session/${encodeURIComponent(sid)}${clientId ? `?client_id=${encodeURIComponent(clientId)}` : ""}`,
+      { method: "DELETE" },
+    ),
   aiCopilot: (data) => request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) }),
-  async aiCopilotStream(data, { onStatus, onReasoning, onToolStart, onToolResult, onApproval, onDelta, signal } = {}) {
+  async aiCopilotStream(
+    data,
+    { onAck, onStatus, onReasoning, onToolStart, onToolResult, onApproval, onSteerApplied, onDelta, signal } = {},
+  ) {
     try {
+      const headers = { "Content-Type": "application/json" };
+      if (data?.client_id) headers["X-Client-Id"] = String(data.client_id);
       const res = await fetch("/api/ai/copilot/stream", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(data),
         signal,
       });
@@ -542,11 +570,13 @@ export const api = {
           if (!dataLine) continue;
           let obj = null;
           try { obj = JSON.parse(dataLine); } catch { continue; }
-          if (ev === "status" && onStatus) onStatus(obj);
+          if (ev === "ack" && onAck) onAck(obj);
+          else if (ev === "status" && onStatus) onStatus(obj);
           else if (ev === "reasoning" && onReasoning) onReasoning(obj.text || "");
           else if (ev === "tool_start" && onToolStart) onToolStart(obj);
           else if (ev === "tool_result" && onToolResult) onToolResult(obj);
           else if (ev === "approval_required" && onApproval) onApproval(obj);
+          else if (ev === "steer_applied" && onSteerApplied) onSteerApplied(obj);
           else if (ev === "delta" && onDelta) onDelta(obj.text || "");
           else if (ev === "done") finalPayload = obj;
           else if (ev === "error") throw new Error(obj.error || "AI 执行失败");
@@ -555,6 +585,7 @@ export const api = {
       if (finalPayload) return finalPayload;
       return await request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) });
     } catch (err) {
+      if (err?.name === "AbortError") throw err;
       if (err && /AI 执行失败/.test(String(err.message || ""))) throw err;
       return await request("/api/ai/copilot", { method: "POST", body: JSON.stringify(data) });
     }
