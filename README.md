@@ -31,12 +31,28 @@
 
 ## 实景界面画廊
 
-| 快速建站三栏工作台（14 场景模板 · 0ms 热更新预览） | 独立门户网站（双主题换肤 · 全布局左栏调出） |
+### 空间地理 GIS 与 3D 立体地图
+
+| MapLibre + Deck.gl + AntV L7 四联 2D/3D GIS 全景 | AntV L7 交通拥堵 3D 峰峦热力与智慧高速流光路网 |
+| :---: | :---: |
+| ![GIS空间2D/3D全景态势](frontend/manual_assets/v19_gis_panorama.jpg) | ![AntV L7 3D峰峦热力与流光路网](frontend/manual_assets/v19_traffic_l7.jpg) |
+| **Deck.gl 分布式风光储 3D 六边形蜂窝与离线矢量 3D 白模** | **Deck.gl 城际 3D OD 飞线走廊与主干道拥堵轨迹态势** |
+| ![Deck.gl 3D六边形蜂窝与白模](frontend/manual_assets/step_screen_gis_deck_extra.jpg) | ![Deck.gl 3D OD飞线与轨迹态势](frontend/manual_assets/step_screen_gis_grid_path.jpg) |
+
+### 3D WebGL、拓扑指挥舱与高阶商业图表
+
+| ECharts-GL 3D 柱/曲面/散点 · 拓扑 · 录波 · 甘特 · XY 曲线 | 5G-A 与算力核心网交互拓扑 · 渐变桑基 · 矩形树图指挥中心 |
+| :---: | :---: |
+| ![3D WebGL与专业引擎](frontend/manual_assets/v22_showcase_3d_xy_bim.jpg) | ![5G-A与算力核心网拓扑指挥中心](frontend/manual_assets/ind_telecom_cmd.jpg) |
+| **极地微电网在线监控与保电指挥舱（双轴 · 水球 · 健康矩阵）** | **12 款 Office / ECharts 高阶补缺图表全览实战（智慧交通）** |
+| ![极地微电网保电指挥舱](frontend/manual_assets/17_energy_antarctic.jpg) | ![12款Office高阶图表全览](frontend/manual_assets/v22_showcase_office_tr.jpg) |
+
+### 快速建站、Qt 工程交互与 ≥50 人并发 AI 控制台
+
+| 快速建站三栏工作台（14 场景模板 · 0ms 热更新预览） | 独立门户网站双主题换肤（全布局左栏调出 · 离线 ZIP） |
 | :---: | :---: |
 | ![快速建站三栏工作台](frontend/manual_assets/v22_web_designer_main.jpg) | ![独立门户网站](frontend/manual_assets/v22_web_site_live.jpg) |
-| **12 款 Office / ECharts 高阶图表实战（智慧交通）** | **4 款 3D WebGL + 5 款专业引擎 + XY 特性曲线（BIM）** |
-| ![Office高阶图表](frontend/manual_assets/v22_showcase_office_tr.jpg) | ![3D与专业引擎](frontend/manual_assets/v22_showcase_3d_xy_bim.jpg) |
-| **Qt 专业向导 / MDI / 树表 / XY 曲线工程台（城市能源）** | **v22.6 专业 AI 控制台（宽窗分屏 · ≥50 人并发隔离）** |
+| **Qt 专业工程台（向导 · MDI 多子窗 · 树表 · XY 特性曲线）** | **v22.6 专业 AI 控制台（宽窗分屏 · ≥50 人并发隔离）** |
 | ![Qt工程控制台](frontend/manual_assets/v22_showcase_qt_pump_ce.jpg) | ![专业AI控制台](frontend/manual_assets/v22_ai_console_dark.jpg) |
 
 ---
