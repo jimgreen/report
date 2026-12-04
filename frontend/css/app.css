@@ -12100,3 +12100,445 @@ td.is-cell-editable:hover {
 .viz-tl-pill.is-info { background: #0EA5E9; }
 .viz-tl-pill.is-warn { background: #F59E0B; }
 .viz-tl-pill.is-danger { background: #EF4444; }
+
+
+/* ==================== v23.0 大屏精装皮肤、画布底纹与 7 类复合微件样式 ==================== */
+.bi-canvas.bi-pat-grid_blue {
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.14), transparent 58%),
+    linear-gradient(rgba(56, 189, 248, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 28px 28px, 28px 28px;
+}
+.bi-canvas.bi-pat-dots_gold {
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(232, 184, 109, 0.15), transparent 56%),
+    radial-gradient(rgba(232, 184, 109, 0.14) 1px, transparent 1px);
+  background-size: 100% 100%, 22px 22px;
+}
+.bi-canvas.bi-pat-grid_green {
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(45, 212, 191, 0.14), transparent 55%),
+    linear-gradient(rgba(45, 212, 191, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(45, 212, 191, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 26px 26px, 26px 26px;
+}
+.bi-canvas.bi-pat-scan_cyan {
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(34, 211, 238, 0.16), transparent 60%),
+    repeating-linear-gradient(0deg, rgba(34, 211, 238, 0.04) 0px, rgba(34, 211, 238, 0.04) 1px, transparent 1px, transparent 4px);
+}
+.bi-canvas.bi-pat-grid_light {
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+/* 深色精装大屏皮肤变量与玻璃态卡片（彻底消除浅色 IDE 主题下的刺眼白底块） */
+.bi-canvas.bi-skin-deep_blue,
+.bi-canvas.bi-skin-black_gold,
+.bi-canvas.bi-skin-emerald_industrial,
+.bi-canvas.bi-skin-cyber_cyan,
+.bi-canvas.bi-skin-carbon_amber {
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-tertiary: #94A3B8;
+  --bg-surface: rgba(10, 22, 44, 0.58);
+  --bg-elevated: rgba(12, 26, 52, 0.72);
+  --border-color: rgba(56, 189, 248, 0.28);
+  color: #F1F5F9;
+}
+.bi-canvas.bi-skin-black_gold {
+  --bg-surface: rgba(24, 19, 14, 0.68);
+  --border-color: rgba(232, 184, 109, 0.34);
+  --text-primary: #FDF6E9;
+  --text-secondary: #E6CFA8;
+}
+.bi-canvas.bi-skin-emerald_industrial {
+  --bg-surface: rgba(6, 26, 22, 0.66);
+  --border-color: rgba(45, 212, 191, 0.32);
+  --text-primary: #ECFDF5;
+}
+.bi-canvas.bi-skin-deep_blue .bi-widget,
+.bi-canvas.bi-skin-black_gold .bi-widget,
+.bi-canvas.bi-skin-emerald_industrial .bi-widget,
+.bi-canvas.bi-skin-cyber_cyan .bi-widget,
+.bi-canvas.bi-skin-carbon_amber .bi-widget {
+  background: var(--bg-surface);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+  backdrop-filter: blur(5px);
+}
+.bi-canvas.bi-skin-deep_blue .bi-widget-head,
+.bi-canvas.bi-skin-black_gold .bi-widget-head,
+.bi-canvas.bi-skin-emerald_industrial .bi-widget-head,
+.bi-canvas.bi-skin-cyber_cyan .bi-widget-head,
+.bi-canvas.bi-skin-carbon_amber .bi-widget-head {
+  color: var(--text-primary);
+  border-bottom-color: var(--border-color);
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.14), transparent 75%);
+}
+/* 装饰件 / 分页导航 / 透明浮层组件与图片图层：默认完全透明融入底图，选中时高亮边框 */
+.bi-widget.is-deco,
+.bi-widget.is-transparent,
+.bi-widget.is-clean-media {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+.bi-widget.is-deco:hover,
+.bi-widget.is-transparent:hover,
+.bi-widget.is-clean-media:hover {
+  border-color: rgba(56, 189, 248, 0.45) !important;
+}
+.bi-widget.is-deco.selected,
+.bi-widget.is-transparent.selected,
+.bi-widget.is-clean-media.selected {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px var(--accent-soft) !important;
+}
+.bi-canvas.bi-skin-clean_light {
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-tertiary: #64748B;
+  --bg-surface: rgba(255, 255, 255, 0.92);
+  --border: rgba(148, 163, 184, 0.32);
+  color: #0F172A;
+}
+
+/* 3 套新增精装外框：黑金典雅 / 黄绿工业 / 浅色玻璃 */
+.bi-widget.frame-gold {
+  background: linear-gradient(180deg, rgba(30, 24, 18, 0.88), rgba(16, 13, 10, 0.92)) !important;
+  border: 1px solid rgba(232, 184, 109, 0.38) !important;
+  box-shadow: inset 0 0 18px rgba(232, 184, 109, 0.08), 0 4px 18px rgba(0, 0, 0, 0.45) !important;
+  border-radius: 3px;
+}
+.bi-widget.frame-gold::before,
+.bi-widget.frame-gold::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  border-color: #E8B86D;
+  border-style: solid;
+}
+.bi-widget.frame-gold::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+.bi-widget.frame-gold::after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+.bi-widget.frame-gold .bi-widget-head {
+  border-bottom: 1px solid rgba(232, 184, 109, 0.25);
+  background: linear-gradient(90deg, rgba(232, 184, 109, 0.16), transparent 72%);
+  color: #FDF6E9;
+}
+
+.bi-widget.frame-industrial {
+  background: linear-gradient(180deg, rgba(8, 30, 26, 0.86), rgba(5, 18, 16, 0.92)) !important;
+  border: 1px solid rgba(45, 212, 191, 0.34) !important;
+  box-shadow: inset 0 0 14px rgba(45, 212, 191, 0.08), 0 4px 14px rgba(0, 0, 0, 0.38) !important;
+  border-radius: 3px;
+}
+.bi-widget.frame-industrial .bi-widget-head {
+  border-bottom: 1px solid rgba(45, 212, 191, 0.26);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.14), rgba(45, 212, 191, 0.08) 45%, transparent 80%);
+  color: #ECFDF5;
+}
+.bi-widget.frame-industrial .bi-widget-title::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 11px;
+  margin-right: 6px;
+  vertical-align: middle;
+  background: linear-gradient(180deg, #F59E0B, #2DD4BF);
+  border-radius: 1px;
+}
+
+.bi-widget.frame-glass_light {
+  background: rgba(255, 255, 255, 0.94) !important;
+  border: 1px solid rgba(148, 163, 184, 0.28) !important;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06) !important;
+  border-radius: 8px;
+  color: #0F172A;
+}
+.bi-widget.frame-glass_light .bi-widget-head {
+  border-bottom: 1px solid rgba(226, 232, 240, 0.9);
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.05), transparent 65%);
+  color: #0F172A;
+}
+
+/* 1. 大屏分页导航栏 (page_nav) */
+.bi-pnav-bar {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+  overflow-x: auto;
+}
+.bi-pnav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  color: rgba(226, 232, 240, 0.85);
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid color-mix(in srgb, var(--pnav-c, #38BDF8) 38%, transparent);
+}
+.bi-pnav-btn .bi-pnav-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pnav-c, #38BDF8);
+  opacity: 0.55;
+}
+.bi-pnav-btn.is-capsule { border-radius: 999px; }
+.bi-pnav-btn.is-capsule.active,
+.bi-pnav-btn.is-capsule:hover {
+  color: #FFFFFF;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--pnav-c, #38BDF8) 38%, transparent), color-mix(in srgb, var(--pnav-c, #38BDF8) 14%, transparent));
+  border-color: var(--pnav-c, #38BDF8);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--pnav-c, #38BDF8) 45%, transparent), inset 0 0 10px color-mix(in srgb, var(--pnav-c, #38BDF8) 28%, transparent);
+}
+.bi-pnav-btn.is-gold_chamfer {
+  clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
+  border-radius: 0;
+  padding: 0 18px;
+  color: #E8D5B5;
+  background: rgba(28, 22, 16, 0.78);
+  border: 1px solid rgba(232, 184, 109, 0.35);
+}
+.bi-pnav-btn.is-gold_chamfer.active,
+.bi-pnav-btn.is-gold_chamfer:hover {
+  color: #1A1208;
+  background: linear-gradient(135deg, #F8D99B, #C88C34);
+  border-color: #FFE4A3;
+  box-shadow: 0 0 14px rgba(232, 184, 109, 0.45);
+}
+.bi-pnav-btn.is-gold_chamfer.active .bi-pnav-dot { background: #1A1208; opacity: 1; }
+.bi-pnav-btn.is-industrial_pill {
+  border-radius: 3px;
+  border-left: 3px solid var(--pnav-c, #2DD4BF);
+  background: rgba(6, 26, 22, 0.78);
+  color: #CCFBF1;
+}
+.bi-pnav-btn.is-industrial_pill.active,
+.bi-pnav-btn.is-industrial_pill:hover {
+  background: linear-gradient(90deg, rgba(45, 212, 191, 0.28), rgba(245, 158, 11, 0.14));
+  border-color: #2DD4BF;
+  border-left-color: #F59E0B;
+  color: #FFFFFF;
+}
+.bi-pnav-btn.is-light_pill {
+  border-radius: 6px;
+  background: #FFFFFF;
+  color: #475569;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+.bi-pnav-btn.is-light_pill.active,
+.bi-pnav-btn.is-light_pill:hover {
+  background: var(--pnav-c, #2563EB);
+  color: #FFFFFF;
+  border-color: var(--pnav-c, #2563EB);
+}
+.bi-pnav-btn.active .bi-pnav-dot { opacity: 1; }
+
+/* 2. 双向对称 PK 对比条 (pk_bar) */
+.bi-pk-wrap { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 6px; padding: 6px 10px; overflow: hidden; }
+.bi-pk-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 4px; border-bottom: 1px dashed rgba(148, 163, 184, 0.24); }
+.bi-pk-team { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; font-weight: 600; }
+.bi-pk-team strong { font-size: 15px; }
+.bi-pk-vs { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 22px; border-radius: 999px; font-size: 10px; font-weight: 800; color: #F8FAFC; background: linear-gradient(135deg, #0EA5E9, #F59E0B); flex-shrink: 0; }
+.bi-pk-list { flex: 1; display: flex; flex-direction: column; justify-content: space-around; gap: 5px; overflow: hidden; }
+.bi-pk-row { display: grid; grid-template-columns: 1fr 78px 1fr; align-items: center; gap: 6px; font-size: 11.5px; }
+.bi-pk-side { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bi-pk-side.is-left { justify-content: flex-end; }
+.bi-pk-track { flex: 1; height: 8px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); overflow: hidden; display: flex; }
+.bi-pk-side.is-left .bi-pk-track { justify-content: flex-end; }
+.bi-pk-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
+.bi-pk-val { font-size: 11px; min-width: 36px; text-align: right; opacity: 0.9; }
+.bi-pk-side.is-right .bi-pk-val { text-align: left; }
+.bi-pk-mid { text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; opacity: 0.86; }
+
+/* 3. 多环并列仪表盘组 (multi_gauge) */
+.bi-mg-wrap { width: 100%; height: 100%; display: flex; align-items: center; justify-content: space-around; gap: 8px; padding: 6px 8px; }
+.bi-mg-item { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.bi-mg-ring { position: relative; width: 92px; height: 92px; max-width: 100%; }
+.bi-mg-ring svg { width: 100%; height: 100%; display: block; }
+.bi-mg-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.bi-mg-center strong { font-size: 15px; line-height: 1.1; }
+.bi-mg-center span { font-size: 10px; opacity: 0.78; margin-top: 2px; }
+.bi-mg-sub { font-size: 10.5px; opacity: 0.76; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* 4. 中心环四象限复合卡 (quad_kpi) */
+.bi-qk-wrap { width: 100%; height: 100%; display: grid; grid-template-columns: 1fr 104px 1fr; align-items: center; gap: 8px; padding: 8px 10px; }
+.bi-qk-col { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; height: 100%; min-width: 0; }
+.bi-qk-card {
+  flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  padding: 6px 10px; border-radius: 6px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--qk-c, #38BDF8) 16%, transparent), transparent);
+  border-left: 3px solid var(--qk-c, #38BDF8);
+}
+.bi-qk-card.is-right {
+  text-align: right; border-left: none; border-right: 3px solid var(--qk-c, #38BDF8);
+  background: linear-gradient(270deg, color-mix(in srgb, var(--qk-c, #38BDF8) 16%, transparent), transparent);
+}
+.bi-qk-label { font-size: 11px; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bi-qk-val { font-size: 16px; font-weight: 800; line-height: 1.15; }
+.bi-qk-val small { font-size: 10px; margin-left: 2px; opacity: 0.75; }
+.bi-qk-pct { font-size: 10.5px; opacity: 0.68; }
+.bi-qk-hub { position: relative; width: 100px; height: 100px; margin: auto; }
+.bi-qk-hub svg { width: 100%; height: 100%; display: block; }
+.bi-qk-hub-txt { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.bi-qk-hub-txt strong { font-size: 14px; font-weight: 800; }
+.bi-qk-hub-txt span { font-size: 9.5px; opacity: 0.72; }
+
+/* 5. 预警事件滚动卡 (alert_feed) */
+.bi-af-wrap { width: 100%; height: 100%; overflow-y: auto; padding: 6px 8px; }
+.bi-af-list { display: flex; flex-direction: column; gap: 6px; }
+.bi-af-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px;
+  background: rgba(148, 163, 184, 0.08); border-left: 3px solid #10B981;
+}
+.bi-af-item.is-warn { border-left-color: #F59E0B; background: rgba(245, 158, 11, 0.09); }
+.bi-af-item.is-danger { border-left-color: #EF4444; background: rgba(239, 68, 68, 0.12); }
+.bi-af-dot { width: 8px; height: 8px; border-radius: 50%; background: #10B981; flex-shrink: 0; box-shadow: 0 0 8px currentColor; }
+.bi-af-item.is-warn .bi-af-dot { background: #F59E0B; color: #F59E0B; }
+.bi-af-item.is-danger .bi-af-dot { background: #EF4444; color: #EF4444; }
+.bi-af-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bi-af-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.bi-af-title { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bi-af-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(16, 185, 129, 0.18); color: #34D399; flex-shrink: 0; }
+.bi-af-item.is-warn .bi-af-badge { background: rgba(245, 158, 11, 0.2); color: #FBBF24; }
+.bi-af-item.is-danger .bi-af-badge { background: rgba(239, 68, 68, 0.22); color: #F87171; }
+.bi-af-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; opacity: 0.72; }
+.bi-af-sub span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 6. 设备状态灯牌清单 (device_lamp) */
+.bi-dl-wrap { width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: space-around; gap: 5px; padding: 6px 8px; overflow-y: auto; }
+.bi-dl-row {
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 4px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--dl-c, #38BDF8) 14%, transparent), rgba(15, 23, 42, 0.22));
+  border: 1px solid color-mix(in srgb, var(--dl-c, #38BDF8) 28%, transparent);
+  font-size: 11.5px;
+}
+.bi-dl-ico { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 4px; color: var(--dl-c, #38BDF8); background: color-mix(in srgb, var(--dl-c, #38BDF8) 18%, transparent); flex-shrink: 0; }
+.bi-dl-name { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bi-dl-stat { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; white-space: nowrap; }
+.bi-dl-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.bi-dl-dot.is-ok { background: #10B981; box-shadow: 0 0 6px #10B981; }
+.bi-dl-dot.is-err { background: #F59E0B; box-shadow: 0 0 6px #F59E0B; }
+.bi-dl-pct { font-size: 11px; font-weight: 700; color: var(--dl-c, #38BDF8); min-width: 34px; text-align: right; }
+
+/* 7. 精装 KPI 变体 */
+.bi-kpi-pro {
+  flex: 1; width: 100%; height: 100%; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-radius: 6px; overflow: hidden;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--kpi-c, #38BDF8) 14%, transparent), transparent 78%);
+  border-bottom: 2px solid color-mix(in srgb, var(--kpi-c, #38BDF8) 55%, transparent);
+}
+.bi-kpi-pro.is-gold_badge {
+  background: linear-gradient(135deg, rgba(232, 184, 109, 0.16), rgba(20, 16, 12, 0.65));
+  border: 1px solid rgba(232, 184, 109, 0.36);
+}
+.bi-kpi-pro.is-industrial_tile {
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.08), rgba(45, 212, 191, 0.18));
+  border-bottom: 2.5px solid #2DD4BF;
+}
+.bi-kpi-ico {
+  width: 36px; height: 36px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  color: var(--kpi-c, #38BDF8); background: color-mix(in srgb, var(--kpi-c, #38BDF8) 18%, transparent);
+  box-shadow: inset 0 0 10px color-mix(in srgb, var(--kpi-c, #38BDF8) 26%, transparent);
+}
+.bi-kpi-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bi-kpi-val { font-size: 22px; font-weight: 800; line-height: 1.15; color: var(--kpi-c, #38BDF8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bi-kpi-val small { font-size: 11px; margin-left: 3px; opacity: 0.78; font-weight: 500; }
+.bi-kpi-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; opacity: 0.78; }
+
+/* 8. 富状态监控表内嵌进度条、迷你环与状态灯珠（单元格统一垂直居中） */
+.bi-widget .data-table th,
+.bi-widget .data-table td { vertical-align: middle; }
+.bi-tcell-bar { display: inline-flex; align-items: center; gap: 6px; width: 100%; min-width: 78px; }
+.bi-tcell-track { flex: 1; height: 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.22); overflow: hidden; }
+.bi-tcell-track i { display: block; height: 100%; border-radius: 999px; }
+.bi-tcell-ring { display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; }
+.bi-tcell-ring svg { width: 20px; height: 20px; flex-shrink: 0; display: block; }
+.bi-tcell-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+.bi-tcell-dot.is-ok { background: #10B981; }
+.bi-tcell-dot.is-warn { background: #F59E0B; }
+.bi-tcell-dot.is-err { background: #EF4444; }
+
+
+/* ==================== v23.1 AI 照片一键解构大屏交互与待绑数据角标 ==================== */
+#aiFloatShotPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#aiFloatShotPreview[hidden] { display: none; }
+.ai-shot-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.ai-shot-deconstruct-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
+}
+.ai-shot-deconstruct-bar .ctrl-select {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 4px;
+  flex: 1;
+  min-width: 0;
+}
+.ai-dec-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.ai-dec-chips code {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+}
+.bi-need-bind-tag {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 12;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.72);
+  background: rgba(245, 158, 11, 0.22);
+  color: #FBBF24;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 17px;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+.bi-need-bind-tag:hover {
+  background: #F59E0B;
+  color: #111827;
+}
+.bi-canvas.bi-skin-clean_light .bi-need-bind-tag {
+  background: #FEF3C7;
+  color: #B45309;
+  border-color: #F59E0B;
+}

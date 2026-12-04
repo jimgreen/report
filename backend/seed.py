@@ -1007,6 +1007,10 @@ def seed_initial_data() -> None:
         from backend.seed_v22_showcase import seed_v22_full_coverage_showcase
         seed_v22_full_coverage_showcase(conn, ts)
 
+        # 17. 幂等预置 v23.0 3 套商业级精装皮肤与高频复合微件旗舰示范大屏（黑金 / 黄绿工业超宽屏 / 极简商务白）
+        from backend.seed_v23_showcase import seed_v23_pro_screens
+        seed_v23_pro_screens(conn, ts)
+
 
 def _seed_signal_slot_demo(conn: Any, ts: str) -> None:
     """幂等写入 v18.0 受控后台指令模板与「⚡ Qt Signal-Slot 交互式调控台（演示）」大屏。"""

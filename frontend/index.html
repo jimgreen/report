@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Report · 表单 · 大屏 · 文档设计平台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='14' fill='%23FFFFFF'%3ETH%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/css/themes.css?v=14.1" />
-  <link rel="stylesheet" href="/static/css/app.css?v=14.1" />
+  <link rel="stylesheet" href="/static/css/themes.css?v=23.2" />
+  <link rel="stylesheet" href="/static/css/app.css?v=23.2" />
   <script src="/static/vendor/echarts.min.js?v=5.5.1"></script>
 </head>
 <body class="workbench">
@@ -899,24 +899,8 @@
             <div class="side-scroll" id="biLeftCompPane">
               <div class="palette-grid" id="biPaletteGrid"></div>
               <details class="wlib-group" data-wlib-group="bi_deco" open style="margin-top:6px;">
-                <summary class="wlib-group-hd"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#06B6D4;" aria-hidden="true"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></svg><span>科技装饰素材 (5)</span></summary>
-                <div class="bi-deco-grid wlib-icon-grid" id="biDecoGrid">
-                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="border_tech" data-wlib-tip="科技角框" aria-label="科技角框" style="--wlib-c:#0EA5E9;">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4"/><rect x="7.5" y="7.5" width="9" height="9" rx="1" opacity="0.45"/></svg>
-                  </button>
-                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="border_glow" data-wlib-tip="发光边框" aria-label="发光边框" style="--wlib-c:#3B82F6;">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><rect x="6" y="8" width="12" height="8" rx="1" opacity="0.45"/></svg>
-                  </button>
-                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="title_bar" data-wlib-tip="标题底座" aria-label="标题底座" style="--wlib-c:#6366F1;">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l3-4h12l3 4-3 4H6l-3-4z"/><path d="M8 10h8M6 17h12"/></svg>
-                  </button>
-                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="divider_flow" data-wlib-tip="流光分割" aria-label="流光分割" style="--wlib-c:#06B6D4;">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h6M16 12h6"/><polygon points="12 8 16 12 12 16 8 12 12 8"/></svg>
-                  </button>
-                  <button type="button" class="wlib-icon-btn" draggable="true" data-bi-deco="corner_pulse" data-wlib-tip="脉冲徽标" aria-label="脉冲徽标" style="--wlib-c:#8B5CF6;">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="12" r="6" opacity="0.65"/><circle cx="12" cy="12" r="9.5" stroke-dasharray="3 3" opacity="0.5"/></svg>
-                  </button>
-                </div>
+                <summary class="wlib-group-hd"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#06B6D4;" aria-hidden="true"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></svg><span>科技装饰素材 (16)</span></summary>
+                <div class="bi-deco-grid wlib-icon-grid" id="biDecoGrid"></div>
               </details>
               <details class="wlib-group" data-wlib-group="bi_snippets" open style="margin-top:4px;">
                 <summary class="wlib-group-hd"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#F59E0B;" aria-hidden="true"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg><span>我的复用模块</span></summary>
@@ -978,12 +962,13 @@
               <select class="ctrl-select" id="biSkeletonSelect" style="height:22px;width:76px;" title="快速套用大屏骨架">
                 <option value="">骨架布局</option><option value="kpi4_grid2x2">4KPI+2×2</option><option value="map_command">态势指挥</option>
               </select>
-              <select class="ctrl-select" id="biThemePresetSelect" style="height:22px;width:82px;" title="一键大屏全局配色换肤">
-                <option value="">配色换肤</option>
+              <select class="ctrl-select" id="biThemePresetSelect" style="height:22px;width:96px;" title="一键大屏全局精装换肤">
+                <option value="">精装换肤</option>
                 <option value="deep_blue">深海科技蓝</option>
-                <option value="carbon_amber">碳黑琥珀金</option>
+                <option value="black_gold">典雅黑金风</option>
+                <option value="emerald_industrial">黄绿工业风</option>
                 <option value="cyber_cyan">赛博电光青</option>
-                <option value="emerald_grid">翠绿能源绿</option>
+                <option value="carbon_amber">碳黑琥珀金</option>
                 <option value="clean_light">极简商务白</option>
               </select>
               <span class="tool-sep"></span>

@@ -1181,8 +1181,32 @@ def chat2bi_analyze(
     }
 
 
+_SCREEN_SKIN_SPECS: dict[str, dict[str, Any]] = {
+    "deep_blue": {
+        "bg": "#071226", "bgPattern": "grid_blue", "frame": "tech", "color": "#38BDF8", "accent": "#0EA5E9",
+        "textColor": "#E2E8F0", "decoTitle": "title_bar_wing", "navStyle": "capsule",
+        "palette": ["#38BDF8", "#0EA5E9", "#6366F1", "#22D3EE", "#F59E0B", "#10B981"],
+    },
+    "black_gold": {
+        "bg": "#0E0C0A", "bgPattern": "dots_gold", "frame": "gold", "color": "#E8B86D", "accent": "#C58B32",
+        "textColor": "#FDF6E9", "decoTitle": "title_bar_gold", "navStyle": "gold_chamfer",
+        "palette": ["#F5C77E", "#D99B43", "#FDE68A", "#FB923C", "#B45309", "#A8A29E"],
+    },
+    "emerald_industrial": {
+        "bg": "#071412", "bgPattern": "grid_green", "frame": "industrial", "color": "#2DD4BF", "accent": "#F59E0B",
+        "textColor": "#ECFDF5", "decoTitle": "title_bar_nav", "navStyle": "industrial_pill",
+        "palette": ["#2DD4BF", "#F59E0B", "#10B981", "#38BDF8", "#FBBF24", "#34D399"],
+    },
+    "clean_light": {
+        "bg": "#F1F5F9", "bgPattern": "grid_light", "frame": "glass_light", "color": "#2563EB", "accent": "#4F46E5",
+        "textColor": "#0F172A", "decoTitle": "title_bar_nav", "navStyle": "light_pill",
+        "palette": ["#2563EB", "#0EA5E9", "#10B981", "#F59E0B", "#8B5CF6", "#EC4899"],
+    },
+}
+
+
 def _probe_image_signature(image_b64: str) -> dict[str, Any]:
-    """纯标准库解析 PNG/JPEG 截图尺寸与画幅方向，用于零依赖离线视觉结构推断。"""
+    """解析 PNG/JPEG 截图尺寸、画幅方向、超宽比例与主色调皮肤倾向（支持 Pillow 采样并可零依赖降级）。"""
     raw_s = (image_b64 or "").strip()
     if "," in raw_s and raw_s.startswith("data:"):
         raw_s = raw_s.split(",", 1)[1]
@@ -1210,7 +1234,108 @@ def _probe_image_signature(image_b64: str) -> dict[str, Any]:
             i += 2 + seg_len
     aspect = round(w / max(1, h), 2)
     orientation = "landscape" if aspect >= 1.35 else ("portrait" if aspect <= 0.85 else "square")
-    return {"format": fmt, "width": int(w), "height": int(h), "aspect": aspect, "orientation": orientation, "size_bytes": len(raw)}
+    is_ultrawide = aspect >= 2.2
+
+    # 轻量采样主色调与明暗度，用于精准匹配精装皮肤（clean_light / black_gold / emerald_industrial / deep_blue）
+    detected_skin = "deep_blue"
+    avg_luma = 36.0
+    if raw:
+        try:
+            import io
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw)) as im:
+                rgb = im.convert("RGB").resize((48, 27))
+                px = list(rgb.getdata())
+                if px:
+                    n = len(px)
+                    avg_luma = round(sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in px) / n, 1)
+                    if avg_luma >= 168:
+                        detected_skin = "clean_light"
+                    else:
+                        gold_cnt = sum(1 for r, g, b in px if r > 115 and g > 75 and b < 95 and (r - b) > 45)
+                        green_cnt = sum(1 for r, g, b in px if g > 95 and g >= r + 18 and g >= b - 10 and r < 110)
+                        blue_cnt = sum(1 for r, g, b in px if b > 95 and b >= r + 25)
+                        if gold_cnt >= max(18, int(n * 0.035)) and gold_cnt > blue_cnt * 0.7:
+                            detected_skin = "black_gold"
+                        elif green_cnt >= max(16, int(n * 0.03)) and green_cnt > blue_cnt * 0.8:
+                            detected_skin = "emerald_industrial"
+                        else:
+                            detected_skin = "deep_blue"
+        except Exception:
+            pass
+
+    return {
+        "format": fmt,
+        "width": int(w),
+        "height": int(h),
+        "aspect": aspect,
+        "orientation": orientation,
+        "is_ultrawide": is_ultrawide,
+        "avg_luma": avg_luma,
+        "detected_skin": detected_skin,
+        "size_bytes": len(raw),
+    }
+
+
+def _apply_skin_and_pro_upgrades(gen_cfg: dict[str, Any], skin_key: str, title: str, is_ultrawide: bool = False) -> None:
+    """为 AI 截图还原生成的大屏自动套用精装皮肤、纯 SVG 顶栏、超宽画幅适配与富状态监控列。"""
+    spec = _SCREEN_SKIN_SPECS.get(skin_key) or _SCREEN_SKIN_SPECS["deep_blue"]
+    canvas = gen_cfg.setdefault("canvas", {"width": 1280, "height": 740, "layoutMode": "fixed"})
+    canvas["bgColor"] = spec["bg"]
+    canvas["bgPattern"] = spec["bgPattern"]
+    canvas["skinKey"] = skin_key
+    if is_ultrawide and int(canvas.get("width") or 1280) < 1600:
+        old_w = max(1, int(canvas.get("width") or 1280))
+        canvas["width"] = 1920
+        scale_x = 1920.0 / old_w
+        for pg in (gen_cfg.get("pages") or [{"widgets": gen_cfg.get("widgets") or []}]):
+            for w in (pg.get("widgets") or []):
+                w["x"] = int(round(int(w.get("x") or 0) * scale_x))
+                w["w"] = int(round(int(w.get("w") or 320) * scale_x))
+
+    def _upgrade_list(wlist: list[dict[str, Any]]) -> None:
+        has_deco_top = any(w.get("type") == "decoration" for w in wlist)
+        for idx, w in enumerate(wlist):
+            wtype = str(w.get("type") or "")
+            st = w.setdefault("style", {})
+            st["color"] = spec["color"]
+            st["accentColor"] = spec["accent"]
+            st["textColor"] = spec["textColor"]
+            st["palette"] = list(spec["palette"])
+            if wtype not in ("decoration", "page_nav"):
+                st["frame"] = spec["frame"]
+            if wtype == "title" and not has_deco_top and skin_key != "clean_light":
+                w["type"] = "decoration"
+                st["decoKind"] = spec["decoTitle"]
+                st["text"] = title
+                st["fontSize"] = 20
+                st["frame"] = ""
+                has_deco_top = True
+            elif wtype in ("bar", "line", "pie", "combo"):
+                st["renderer"] = "echarts"
+            elif wtype == "kpi":
+                if skin_key == "black_gold":
+                    st["variant"] = "gold_badge"
+                elif skin_key == "emerald_industrial":
+                    st["variant"] = "industrial_tile"
+                else:
+                    st["variant"] = "glow_card"
+            elif wtype == "gauge":
+                st["variant"] = "black_gold" if skin_key == "black_gold" else "arc_tick"
+            elif wtype == "liquid":
+                st["variant"] = "pedestal3d"
+            elif wtype == "table":
+                st["richCells"] = True
+            elif wtype == "progress" and idx % 2 == 1:
+                w["type"] = "pk_bar"
+
+    if gen_cfg.get("pages"):
+        for pg in gen_cfg["pages"]:
+            _upgrade_list(pg.get("widgets") or [])
+        gen_cfg["widgets"] = gen_cfg["pages"][0].get("widgets") or []
+    elif gen_cfg.get("widgets"):
+        _upgrade_list(gen_cfg["widgets"])
 
 
 def ai_generate_from_screenshot(
@@ -1219,7 +1344,7 @@ def ai_generate_from_screenshot(
     target_type: str = "auto",
     dataset_code: str | None = None,
 ) -> dict[str, Any]:
-    """AI 截图逆向建表/建大屏/建文档：支持外部视觉大模型（配置时）或纯离线图像画幅与语义推断。"""
+    """AI 截图逆向建表/建大屏/建文档：支持外部视觉大模型（配置时）或纯离线画幅/主色调/精装皮肤推断。"""
     sig = _probe_image_signature(image_b64)
     hint = (prompt or "").strip()
 
@@ -1238,11 +1363,12 @@ def ai_generate_from_screenshot(
         else:
             tt = "report"
 
-    # 若已配置多模态视觉大模型，尝试提取标题、风格与图表建议
+    # 若已配置多模态视觉大模型，提取标题、页面类型与视觉皮肤风格
     cfg = get_ai_runtime_config(mask_key=False)
     llm_note = ""
     mode_used = "offline_vision"
     vision_title = ""
+    vision_skin = ""
     api_url = str(cfg.get("api_url") or "").strip() if cfg.get("provider") != "offline" else ""
     if api_url and image_b64 and len(image_b64) > 32:
         data_url = image_b64 if image_b64.startswith("data:") else f"data:image/{sig['format'] if sig['format'] != 'unknown' else 'png'};base64,{image_b64}"
@@ -1260,7 +1386,15 @@ def ai_generate_from_screenshot(
                             {
                                 "role": "user",
                                 "content": [
-                                    {"type": "text", "text": f"识别这张业务截图的主题标题、页面类型(report/dashboard/document)与核心指标，返回简短JSON：{{\"title\":\"...\",\"target_type\":\"...\"}}。补充说明：{hint}"},
+                                    {
+                                        "type": "text",
+                                        "text": (
+                                            "识别这张业务截图的主题标题、页面类型(report/dashboard/document)与视觉皮肤"
+                                            "(deep_blue/black_gold/emerald_industrial/clean_light)，"
+                                            "返回简短JSON：{\"title\":\"...\",\"target_type\":\"...\",\"skin\":\"...\"}。"
+                                            f"补充说明：{hint}"
+                                        ),
+                                    },
                                     {"type": "image_url", "image_url": {"url": data_url}},
                                 ],
                             }
@@ -1276,9 +1410,20 @@ def ai_generate_from_screenshot(
                     vision_title = str(parsed.get("title") or "").strip()
                     if target_type == "auto" and parsed.get("target_type") in ("report", "dashboard", "document"):
                         tt = parsed["target_type"]
+                    if parsed.get("skin") in _SCREEN_SKIN_SPECS:
+                        vision_skin = str(parsed["skin"])
                     mode_used = "llm_vision"
         except Exception as exc:
             llm_note = str(exc)
+
+    # 结合提示词关键词 + 视觉识别 + 像素主色调综合确定精装皮肤
+    skin_key = vision_skin or sig.get("detected_skin") or "deep_blue"
+    if any(k in hint for k in ("黑金", "琥珀", "高端金")):
+        skin_key = "black_gold"
+    elif any(k in hint for k in ("绿", "工业", "能源", "工厂", "水厂")):
+        skin_key = "emerald_industrial"
+    elif any(k in hint for k in ("白底", "浅色", "商务白", "简约白")):
+        skin_key = "clean_light"
 
     plan = ai_generate_template_plan(hint or vision_title or ("截图识别业务大屏" if tt == "dashboard" else "截图识别业务报表"), target_type=tt)
     ds_code = (dataset_code or "").strip() or (plan.get("dataset_codes") or ["sales"])[0]
@@ -1286,15 +1431,7 @@ def ai_generate_from_screenshot(
 
     if tt == "dashboard":
         gen_cfg = generate_smart_dashboard_config(ds_code, title=title, style=plan.get("style") or "overview", dataset_codes=[ds_code])
-        # 自动升级其中一个主图表为离线 ECharts 炫酷渲染
-        for w in (gen_cfg.get("widgets") or []):
-            if w.get("type") in ("bar", "line", "pie", "combo"):
-                w.setdefault("style", {})["renderer"] = "echarts"
-        if gen_cfg.get("pages"):
-            for pg in gen_cfg["pages"]:
-                for w in (pg.get("widgets") or []):
-                    if w.get("type") in ("bar", "line", "pie", "combo"):
-                        w.setdefault("style", {})["renderer"] = "echarts"
+        _apply_skin_and_pro_upgrades(gen_cfg, skin_key, title, is_ultrawide=bool(sig.get("is_ultrawide")))
     elif tt == "document":
         gen_cfg = generate_smart_document_config(ds_code, title=title, style=plan.get("style") or "report", dataset_codes=[ds_code])
     else:
@@ -1304,6 +1441,7 @@ def ai_generate_from_screenshot(
         "target_type": tt,
         "title": title,
         "dataset_code": ds_code,
+        "skin_key": skin_key,
         "config": gen_cfg,
         "detected": sig,
         "mode": mode_used,

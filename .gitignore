@@ -15,6 +15,7 @@ data/doc_templates/
 data/snapshots/
 data/uploads/
 data/pmtiles/
+data/manual_cache/
 frontend/dist/
 
 # 系统与编辑器
@@ -23,3 +24,10 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# 外部设计参考图与大体积素材包（严禁提交至代码库）
+可视化大屏素材/
+*.fvs
+*.zip
+*.rar
+*.7z

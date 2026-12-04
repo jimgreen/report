@@ -26,6 +26,7 @@ import {
 } from "./charts.js";
 import { isGeoEngineWidget, getGeoGeomKind } from "./geo_engines.js";
 import { DOC_SHAPE_GROUPS, getShapeMeta } from "./doc_shapes.js";
+import { getScreenDecorationMeta, renderDecoPaletteHtml, getScreenSkinPreset } from "./screen_skins.js";
 import { uploadDataUrlAsAsset } from "./media_assets.js";
 import { ScreenRuntime, renderScreenWithContainers, resolveContainerTabs } from "./screen_runtime.js";
 import {
@@ -782,11 +783,15 @@ export class ScreenDesigner {
       this._renderMinimap();
     });
     document.getElementById("btnBiHistory")?.addEventListener("click", () => this.openHistoryTimelineModal());
-    document.getElementById("biDecoGrid")?.addEventListener("click", (e) => {
+    const decoGridEl = document.getElementById("biDecoGrid");
+    if (decoGridEl && !decoGridEl.children.length) {
+      decoGridEl.innerHTML = renderDecoPaletteHtml();
+    }
+    decoGridEl?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-bi-deco]");
       if (btn) this.addDecoration(btn.dataset.biDeco);
     });
-    document.getElementById("biDecoGrid")?.addEventListener("dragstart", (e) => {
+    decoGridEl?.addEventListener("dragstart", (e) => {
       const btn = e.target.closest("[data-bi-deco]");
       if (!btn) return;
       const decoKind = btn.dataset.biDeco;
@@ -1459,7 +1464,7 @@ export class ScreenDesigner {
     const defaultDs = pickDefaultDatasetForWidget(datasets, normType) || datasets[0] || null;
     const fields = (defaultDs && defaultDs.fields) || [];
     const offset = (this.widgets.length % 6) * 20;
-    const noDs = ["title", "clock", "marquee", "filter", "image", "iframe", "decoration", "shape"].includes(normType) || normType.startsWith("ctrl_");
+    const noDs = ["title", "clock", "marquee", "filter", "image", "iframe", "decoration", "shape", "page_nav"].includes(normType) || normType.startsWith("ctrl_");
     const isGeo = normType.startsWith("geo_") || normType.startsWith("l7_");
     const isTs = normType === "ts_curve";
     const defStyle = getDefaultWidgetStyle(rawType);
@@ -1737,17 +1742,9 @@ export class ScreenDesigner {
     showToast(`已生成「${w.title}」(${wType})`, "ok");
   }
 
-  /** 获取科技装饰素材的默认名称与尺寸 */
+  /** 获取科技装饰素材的默认名称与尺寸（v23.0 16 种纯 SVG 装饰） */
   _getDecoMeta(decoKind = "border_tech") {
-    const names = {
-      border_tech: "科技角框",
-      border_glow: "发光边框",
-      title_bar: "标题底座",
-      divider_flow: "流光分割",
-      corner_pulse: "脉冲徽标",
-    };
-    const dims = decoKind === "title_bar" ? [560, 56] : decoKind === "divider_flow" ? [460, 26] : decoKind === "corner_pulse" ? [180, 40] : [360, 220];
-    return { title: names[decoKind] || "科技装饰", w: dims[0], h: dims[1] };
+    return getScreenDecorationMeta(decoKind);
   }
 
   /** 添加离线 SVG 科技装饰组件（支持点击插入、拖拽至画布精确坐标或直接拖入 Qt 容器） */
@@ -1755,6 +1752,9 @@ export class ScreenDesigner {
     if (!this.dashboard) return;
     const meta = this._getDecoMeta(decoKind);
     this.snapshot(`插入装饰：${meta.title}`);
+    const skin = getScreenSkinPreset(this.dashboard?.config?.canvas?.skinKey || "");
+    const defCol = meta.color || skin?.color || "#38BDF8";
+    const defAccent = skin?.accent || (decoKind === "sub_title_green" ? "#F59E0B" : decoKind.includes("gold") ? "#B8863B" : "#0EA5E9");
     const w = {
       id: `deco_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 4)}`,
       type: "decoration",
@@ -1763,10 +1763,17 @@ export class ScreenDesigner {
       y: pos && Number.isFinite(pos.y) ? pos.y : 40 + (this.widgets.length % 5) * 20,
       w: meta.w,
       h: meta.h,
-      zIndex: opts.containerHit?.containerWidget ? this.widgets.length + 2 : (decoKind.startsWith("border") ? 1 : this.widgets.length + 2),
+      zIndex: opts.containerHit?.containerWidget ? this.widgets.length + 2 : (decoKind.startsWith("border") || decoKind === "pedestal_3d" || decoKind === "halo_ring" ? 1 : this.widgets.length + 2),
       visible: true,
       locked: false,
-      style: { decoKind, color: "#38BDF8", accentColor: "#0EA5E9", text: "智慧运营指挥中心", fontSize: 18 },
+      style: {
+        decoKind,
+        color: defCol,
+        accentColor: defAccent,
+        text: decoKind.startsWith("sub_title") ? "核心指标概览" : decoKind === "status_corner" ? "异常告警" : "智慧运营指挥中心",
+        subText: decoKind === "sub_title_bar" ? "OVERVIEW" : "",
+        fontSize: decoKind.startsWith("sub_title") ? 14 : 20,
+      },
       dataConfig: {},
     };
     this.widgets.push(w);
@@ -2234,25 +2241,38 @@ export class ScreenDesigner {
     document.getElementById("biStageWrap")?.classList.toggle("is-style-brushing", Boolean(this.styleBrush));
   }
 
-  /** 一键切换大屏全局配色预设（同步画布背景与全部组件风格/色板） */
+  /** 一键切换大屏全局精装皮肤（同步画布背景/网格底纹、边框风格、ECharts 渐变色板与分页导航样式） */
   applyThemePreset(presetKey) {
     if (!this.dashboard) return;
-    const presets = {
-      deep_blue: { bg: "#0B1221", frame: "tech", color: "#38BDF8", accent: "#0EA5E9", textColor: "#E2E8F0", label: "深海科技蓝" },
-      carbon_amber: { bg: "#111318", frame: "tech", color: "#F59E0B", accent: "#D97706", textColor: "#FEF3C7", label: "碳黑琥珀金" },
-      cyber_cyan: { bg: "#04121A", frame: "tech", color: "#22D3EE", accent: "#06B6D4", textColor: "#CFFAFE", label: "赛博电光青" },
-      emerald_grid: { bg: "#061A14", frame: "tech", color: "#10B981", accent: "#059669", textColor: "#D1FAE5", label: "翠绿能源绿" },
-      clean_light: { bg: "#F8FAFC", frame: "", color: "#2563EB", accent: "#1D4ED8", textColor: "#0F172A", label: "极简商务白" },
-    };
-    const p = presets[presetKey];
+    const keyMap = { emerald_grid: "emerald_industrial" };
+    const p = getScreenSkinPreset(keyMap[presetKey] || presetKey);
     if (!p) return;
-    this.snapshot();
-    this.dashboard.config.canvas = { ...(this.dashboard.config.canvas || { width: 1280, height: 740 }), bgColor: p.bg };
-    this.widgets.forEach((w) => {
-      w.style = { ...(w.style || {}), frame: p.frame, accentColor: p.accent, color: p.color, textColor: p.textColor };
+    this.snapshot(`切换大屏皮肤：${p.label}`);
+    this.dashboard.config.canvas = {
+      ...(this.dashboard.config.canvas || { width: 1280, height: 740 }),
+      bgColor: p.bg,
+      bgPattern: p.bgPattern,
+      skinKey: p.key,
+    };
+    const allPages = this.pages;
+    allPages.forEach((pg) => {
+      (pg.widgets || []).forEach((w) => {
+        const nextSt = {
+          ...(w.style || {}),
+          frame: ["decoration", "page_nav"].includes(w.type) ? "" : p.frame,
+          accentColor: p.accent,
+          color: p.color,
+          textColor: p.textColor,
+          palette: [...p.palette],
+        };
+        if (w.type === "page_nav") nextSt.navStyle = p.navStyle;
+        if (w.type === "kpi" && p.key === "black_gold") nextSt.variant = "gold_badge";
+        else if (w.type === "kpi" && p.key === "emerald_industrial") nextSt.variant = "industrial_tile";
+        w.style = nextSt;
+      });
     });
     this.renderAll();
-    showToast(`已切换大屏全局配色「${p.label}」`, "ok");
+    showToast(`已切换大屏精装皮肤「${p.label}」`, "ok");
   }
 
   /** 多页自动轮播演示开关（按画布配置或默认 8 秒自动切换页面） */
@@ -2967,6 +2987,11 @@ export class ScreenDesigner {
     canvas.classList.toggle("bi-grid24", lMode === "grid24");
     canvas.classList.toggle("bi-responsive-grid", lMode === "responsive");
     canvas.classList.toggle("bi-scifi", isScifi);
+    [...canvas.classList].forEach((cls) => {
+      if (cls.startsWith("bi-pat-") || cls.startsWith("bi-skin-")) canvas.classList.remove(cls);
+    });
+    if (cvCfg.bgPattern && !cvCfg.bgImageUrl) canvas.classList.add(`bi-pat-${String(cvCfg.bgPattern).replace(/[^a-zA-Z0-9_-]/g, "")}`);
+    if (cvCfg.skinKey) canvas.classList.add(`bi-skin-${String(cvCfg.skinKey).replace(/[^a-zA-Z0-9_-]/g, "")}`);
     if (isScifi) canvas.dataset.palette = cvCfg.palette || "power";
     else delete canvas.dataset.palette;
     canvas.innerHTML = "";
@@ -3001,7 +3026,9 @@ export class ScreenDesigner {
         this.widgets || [],
         (w) => {
           const el = document.createElement("div");
-          el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""} ${String(w.type || "").startsWith("ctrl_") ? "is-qctrl" : ""}`.trim();
+          const fKey = (w.style || {}).frame || "";
+          const isDecoOrTrans = ["decoration", "page_nav", "image"].includes(w.type) || Boolean((w.style || {}).transparent);
+          el.className = `bi-widget ${fKey ? `frame-${fKey}` : ""} ${isDecoOrTrans ? "is-deco is-transparent" : ""} ${String(w.type || "").startsWith("ctrl_") ? "is-qctrl" : ""}`.trim();
           el.dataset.wid = w.id;
           el.style.left = `${w.x}px`;
           el.style.top = `${w.y}px`;
@@ -3016,6 +3043,15 @@ export class ScreenDesigner {
               renderBiWidget(body, w, this.datasetsMap || {}, {
                 interactive: true,
                 runtime: testRt,
+                pages: this.pages,
+                activePageIdx: this.activePageIdx,
+                onSwitchPage: (idx) => {
+                  if (idx >= 0 && idx < this.pages.length) {
+                    this.activePageIdx = idx;
+                    this.renderCanvas();
+                    this.renderPagesBar();
+                  }
+                },
                 onSignal: (srcW, sig, payload) => testRt.emit(srcW.id, sig, payload),
                 onRequestWriteback: (req) => testRt.openWritebackModal(req),
                 onRequestBatchWriteback: (req) => testRt.openBatchWritebackModal(req),
@@ -3068,11 +3104,13 @@ export class ScreenDesigner {
     const createDesignWidgetNode = (w) => {
         const el = document.createElement("div");
         const isMulti = this.multiSelected.has(w.id);
-        const frameCls = (w.style || {}).frame === "tech" ? "frame-tech" : "";
-        const isCleanMedia = ["image", "iframe"].includes(w.type);
+        const fKey = (w.style || {}).frame || "";
+        const frameCls = fKey ? `frame-${fKey}` : "";
+        const isCleanMedia = ["image", "iframe", "page_nav", "decoration"].includes(w.type);
+        const isTrans = Boolean((w.style || {}).transparent);
         const isCtrl = String(w.type || "").startsWith("ctrl_");
         const isContainer = CONTAINER_WIDGET_TYPES.has(w.type);
-        el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${w.groupId ? "is-grouped" : ""} ${frameCls} ${isCleanMedia ? "is-clean-media" : ""} ${isCtrl ? "is-qctrl" : ""} ${isContainer ? "is-container" : ""}`.trim();
+        el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${w.groupId ? "is-grouped" : ""} ${frameCls} ${isCleanMedia ? "is-clean-media is-deco" : ""} ${isTrans ? "is-transparent" : ""} ${isCtrl ? "is-qctrl" : ""} ${isContainer ? "is-container" : ""}`.trim();
         el.dataset.wid = w.id;
         el.style.left = `${w.x}px`;
         el.style.top = `${w.y}px`;
@@ -3397,12 +3435,41 @@ export class ScreenDesigner {
         });
 
         if (!CONTAINER_WIDGET_TYPES.has(w.type)) {
+          const wMeta = getUniversalWidgetMeta(w.type);
+          if (w.aiDeconstructed && wMeta?.needsData && !(w.dataConfig || {}).datasetCode) {
+            const bindTag = document.createElement("button");
+            bindTag.type = "button";
+            bindTag.className = "bi-need-bind-tag";
+            bindTag.title = "点击关联数据集与字段";
+            bindTag.textContent = "待绑数据";
+            bindTag.addEventListener("mousedown", (ev) => ev.stopPropagation());
+            bindTag.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              const liveW = this._resolveLiveWidget(w) || w;
+              this._openWidgetDataModal(liveW, "data");
+            });
+            el.appendChild(bindTag);
+          }
           const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "fill" } } : w;
           const widgetForRender = this.mockPreviewMode && !renderW.dataConfig?.datasetCode
             ? { ...renderW, dataConfig: { ...(renderW.dataConfig || {}), datasetCode: "__mock", xField: renderW.dataConfig?.xField || "name", yField: renderW.dataConfig?.yField || "revenue", valueField: renderW.dataConfig?.valueField || "revenue" } }
             : renderW;
           requestAnimationFrame(() =>
-            renderBiWidget(body, widgetForRender, effDsMap, { linkParams: this.linkParams, onLinkClick: linkHandler, interactive: false })
+            renderBiWidget(body, widgetForRender, effDsMap, {
+              linkParams: this.linkParams,
+              onLinkClick: linkHandler,
+              interactive: false,
+              pages: this.pages,
+              activePageIdx: this.activePageIdx,
+              onSwitchPage: (idx) => {
+                if (idx >= 0 && idx < this.pages.length && idx !== this.activePageIdx) {
+                  this.activePageIdx = idx;
+                  this.selectedId = null;
+                  this.multiSelected.clear();
+                  this.renderAll();
+                }
+              },
+            })
           );
         }
         return el;
@@ -6864,7 +6931,7 @@ export class ScreenDesigner {
     const dc = w.dataConfig || {};
     const st = w.style || {};
     const ec = w.editConfig || {};
-    const isDeco = ["title", "clock", "marquee", "image", "iframe", "decoration"].includes(w.type);
+    const isDeco = ["title", "clock", "marquee", "image", "iframe", "decoration", "page_nav"].includes(w.type);
     const isCtrlWidget = String(w.type || "").startsWith("ctrl_");
     const isPureContainer = CONTAINER_WIDGET_TYPES.has(w.type);
     const showDataTab = !isDeco && !isPureContainer;
@@ -7196,6 +7263,22 @@ export class ScreenDesigner {
             </select>
           </div>
           ${["gauge", "liquid"].includes(w.type) ? `<label>目标上限</label><input type="number" class="ctrl-input mono" id="biMdlMax" value="${Number(st.max || 100)}" />` : ""}
+          <label>精装样式</label>
+          <select class="ctrl-select" id="biMdlVariant">
+            ${w.type === "kpi"
+              ? `<option value="standard" ${(st.variant || "standard") === "standard" ? "selected" : ""}>标准极简翻牌</option>
+                 <option value="glow_card" ${st.variant === "glow_card" ? "selected" : ""}>科技蓝发光图标卡</option>
+                 <option value="gold_badge" ${st.variant === "gold_badge" ? "selected" : ""}>典雅黑金尊享卡</option>
+                 <option value="industrial_tile" ${st.variant === "industrial_tile" ? "selected" : ""}>黄绿工业底座卡</option>
+                 <option value="weather_card" ${st.variant === "weather_card" ? "selected" : ""}>气象环境双标卡</option>`
+              : w.type === "gauge"
+                ? `<option value="standard" ${(st.variant || "standard") === "standard" ? "selected" : ""}>标准环形仪表</option>
+                   <option value="arc_tick" ${st.variant === "arc_tick" ? "selected" : ""}>半圆刻度指针盘</option>
+                   <option value="black_gold" ${st.variant === "black_gold" ? "selected" : ""}>典雅黑金双弧盘</option>`
+                : `<option value="standard" ${(st.variant || "standard") === "standard" ? "selected" : ""}>标准波浪水球</option>
+                   <option value="pedestal3d" ${st.variant === "pedestal3d" ? "selected" : ""}>3D全息底座水球</option>
+                   <option value="ring_dual" ${st.variant === "ring_dual" ? "selected" : ""}>双光圈工业水球</option>`}
+          </select>
         `;
       }
       if (w.type === "table") {
@@ -7221,6 +7304,11 @@ export class ScreenDesigner {
             <option value="0" ${!st.autoScroll ? "selected" : ""}>关闭</option>
             <option value="1" ${st.autoScroll ? "selected" : ""}>开启</option>
           </select>
+          <label>富状态列</label>
+          <select class="ctrl-select" id="biMdlRichCells">
+            <option value="0" ${!st.richCells ? "selected" : ""}>纯文本数值</option>
+            <option value="1" ${st.richCells ? "selected" : ""}>智能进度条/告警灯/涨跌徽章</option>
+          </select>
         `;
       }
       if (w.type === "filter") {
@@ -7235,7 +7323,7 @@ export class ScreenDesigner {
           <select class="ctrl-select" id="biMdlXField">${buildFieldSelectOptionsHtml(ds, curX, false)}</select>
           <select class="ctrl-select" id="biMdlYField">${buildFieldSelectOptionsHtml(ds, curY, false)}</select>
         </div>
-        ${["line", "scatter", "combo", "ec_stacked_bar", "ec_area_stack", "ec_dumbbell", "ec_nested_pie"].includes(w.type) ? `<label>第二指标 Y2</label><select class="ctrl-select" id="biMdlYField2">${buildFieldSelectOptionsHtml(ds, curY2, true, "—")}</select>` : ""}
+        ${["line", "scatter", "combo", "ec_stacked_bar", "ec_area_stack", "ec_dumbbell", "ec_nested_pie", "pk_bar", "multi_gauge", "device_lamp"].includes(w.type) ? `<label>第二指标 Y2</label><select class="ctrl-select" id="biMdlYField2">${buildFieldSelectOptionsHtml(ds, curY2, true, "—")}</select>` : ""}
         ${w.type === "ec_stacked_bar" ? `<label>堆积模式</label><select class="ctrl-select" id="biMdlStackPct"><option value="0" ${!st.stackPct ? "selected" : ""}>标准绝对值堆积</option><option value="1" ${st.stackPct ? "selected" : ""}>100% 百分比堆积</option></select>` : ""}
         ${w.type === "ec_mindmap" ? `<label>导图布局</label><select class="ctrl-select" id="biMdlMindmapLayout"><option value="orthogonal" ${(st.mindmapLayout || "orthogonal") === "orthogonal" ? "selected" : ""}>正交树状（左右）</option><option value="radial" ${st.mindmapLayout === "radial" ? "selected" : ""}>径向发散（中心辐射）</option></select>` : ""}
         ${w.type === "map" ? `<label>离线地图</label><select class="ctrl-select" id="biMdlGeoCode"><option value="">内置中国轮廓</option>${geoMaps.map((gm) => `<option value="${esc(gm.code)}" ${dc.geoMapCode === gm.code ? "selected" : ""}>${esc(gm.name)}</option>`).join("")}</select>` : ""}
@@ -7274,7 +7362,29 @@ export class ScreenDesigner {
         <input class="ctrl-input mono" id="biMdlUrl" value="${esc(dc.url || st.url || "")}" placeholder="https://..." />
       `;
     } else if (w.type === "decoration") {
-      extraPropHtml = `<label>装饰文字</label><input class="ctrl-input" id="biMdlDecoText" value="${esc(st.text || this._displayWidgetTitle(w))}" />`;
+      extraPropHtml = `
+        <label>装饰文字</label><input class="ctrl-input" id="biMdlDecoText" value="${esc(st.text || this._displayWidgetTitle(w))}" />
+        <label>副标题/英文</label><input class="ctrl-input" id="biMdlDecoSub" value="${esc(st.subText || "")}" placeholder="OVERVIEW" />
+        <label>主色 / 辅色</label>
+        <div class="prop-row2">
+          <input type="color" class="ctrl-input" id="biMdlDecoCol" value="${esc(st.color || "#38BDF8")}" style="padding:1px 3px;height:28px;" />
+          <input type="color" class="ctrl-input" id="biMdlDecoAcc" value="${esc(st.accentColor || "#0EA5E9")}" style="padding:1px 3px;height:28px;" />
+        </div>`;
+    } else if (w.type === "page_nav") {
+      extraPropHtml = `
+        <label>导航皮肤</label>
+        <select class="ctrl-select" id="biMdlNavStyle">
+          <option value="capsule" ${(st.navStyle || "capsule") === "capsule" ? "selected" : ""}>科技蓝发光胶囊</option>
+          <option value="gold_chamfer" ${st.navStyle === "gold_chamfer" ? "selected" : ""}>典雅黑金切角框</option>
+          <option value="industrial_pill" ${st.navStyle === "industrial_pill" ? "selected" : ""}>黄绿工业灯条</option>
+          <option value="light_pill" ${st.navStyle === "light_pill" ? "selected" : ""}>极简商务白页签</option>
+        </select>
+        <label>对齐方式</label>
+        <select class="ctrl-select" id="biMdlNavAlign">
+          <option value="left" ${st.align === "left" ? "selected" : ""}>左对齐</option>
+          <option value="center" ${(st.align || "center") === "center" ? "selected" : ""}>居中对齐</option>
+          <option value="right" ${st.align === "right" ? "selected" : ""}>右对齐</option>
+        </select>`;
     }
 
     const hdrVal = st.showHeader === true ? "show" : st.showHeader === false ? "hide" : "auto";
@@ -7387,8 +7497,11 @@ export class ScreenDesigner {
             </div>
             <label>边框风格</label>
             <select class="ctrl-select" id="biMdlFrame">
-              <option value="" ${st.frame !== "tech" ? "selected" : ""}>默认边框</option>
+              <option value="" ${!st.frame ? "selected" : ""}>默认边框</option>
               <option value="tech" ${st.frame === "tech" ? "selected" : ""}>科技角框</option>
+              <option value="gold" ${st.frame === "gold" ? "selected" : ""}>黑金典雅框</option>
+              <option value="industrial" ${st.frame === "industrial" ? "selected" : ""}>黄绿工业框</option>
+              <option value="glass_light" ${st.frame === "glass_light" ? "selected" : ""}>浅色玻璃卡</option>
             </select>
             ${canvasCfg.layoutMode === "grid24" ? `
               <label>栅格列宽(24)</label>
@@ -7917,6 +8030,14 @@ export class ScreenDesigner {
         }
       } else if (w.type === "decoration") {
         w.style.text = document.getElementById("biMdlDecoText")?.value ?? "";
+        w.style.subText = document.getElementById("biMdlDecoSub")?.value ?? "";
+        const dcol = document.getElementById("biMdlDecoCol")?.value;
+        const dacc = document.getElementById("biMdlDecoAcc")?.value;
+        if (dcol) w.style.color = dcol;
+        if (dacc) w.style.accentColor = dacc;
+      } else if (w.type === "page_nav") {
+        w.style.navStyle = document.getElementById("biMdlNavStyle")?.value || "capsule";
+        w.style.align = document.getElementById("biMdlNavAlign")?.value || "center";
       }
 
       if (showDataTab) {
@@ -8018,6 +8139,8 @@ export class ScreenDesigner {
           w.style.unit = document.getElementById("biMdlUnit")?.value ?? "";
           const maxEl = document.getElementById("biMdlMax");
           if (maxEl) w.style.max = Number(maxEl.value) || 100;
+          const varEl = document.getElementById("biMdlVariant");
+          if (varEl) w.style.variant = varEl.value || "standard";
         } else if (w.type === "table") {
           const checked = [...document.querySelectorAll('#biMdlColsGrid input[type="checkbox"]:checked')].map((c) => c.value);
           if (!checked.length) {
@@ -8026,6 +8149,7 @@ export class ScreenDesigner {
           }
           w.dataConfig.columns = checked;
           w.style.autoScroll = document.getElementById("biMdlAutoScroll")?.value === "1";
+          w.style.richCells = document.getElementById("biMdlRichCells")?.value === "1";
         } else if (w.type === "filter") {
           const xf = document.getElementById("biMdlXField")?.value || "";
           w.dataConfig.xField = xf;

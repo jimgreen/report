@@ -8,6 +8,8 @@ import { renderDocShapeSvg } from "./doc_shapes.js";
 import { isGeoEngineWidget, renderGeoEngineWidget } from "./geo_engines.js";
 import { isVizEngineWidget, renderVizEngineWidget } from "./viz_engines.js";
 import { renderTimeSeriesCurve } from "./ts_curve.js";
+import { renderScreenDecoration } from "./screen_skins.js";
+import { isScreenProWidget, renderScreenProWidget } from "./screen_pro_widgets.js";
 
 const SCIFI_PALETTES = {
   power: {
@@ -1131,14 +1133,120 @@ function renderPieChart(container, widget, rows, pal, opts) {
   }
 }
 
-/* ==================== 4. 仪表盘 ==================== */
+/* ==================== 4. 仪表盘（支持 standard / arc_tick / black_gold 精装变体） ==================== */
 function renderGaugeChart(container, widget, rows, pal) {
   const { ctx, w, h } = setupCanvas(container);
   const dc = widget.dataConfig || {};
   const st = widget.style || {};
-  const val = aggregate(rows, dc.valueField || "achieve_rate", st.agg || "avg");
-  const maxVal = toNum(st.max) || 100;
+  const hasRows = Array.isArray(rows) && rows.length > 0;
+  const val = hasRows
+    ? aggregate(rows, dc.valueField || "achieve_rate", st.agg || "avg")
+    : (st.demoValue !== undefined && st.demoValue !== null ? toNum(st.demoValue) : 0);
+  const maxVal = Math.max(1, toNum(st.max) || (val > 100 ? Math.ceil(val * 1.25) : 100));
   const ratio = Math.max(0, Math.min(1, val / maxVal));
+  const variant = st.variant || "standard";
+
+  if (variant === "arc_tick") {
+    const cx = w / 2, cy = h * 0.72;
+    const r = Math.max(36, Math.min(w * 0.41, h * 0.58));
+    const startA = Math.PI, endA = Math.PI * 2;
+    const col = st.color || pal.accent || "#38BDF8";
+    // 外虚线光弧
+    ctx.save();
+    ctx.strokeStyle = `${col}66`;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 9, startA, endA);
+    ctx.stroke();
+    ctx.restore();
+    // 刻度线
+    for (let i = 0; i <= 20; i++) {
+      const a = startA + ((endA - startA) * i) / 20;
+      const major = i % 5 === 0;
+      const r1 = r - (major ? 12 : 7);
+      const r2 = r + 1;
+      ctx.strokeStyle = i / 20 <= ratio ? col : `${pal.secondary}66`;
+      ctx.lineWidth = major ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+      ctx.stroke();
+    }
+    // 进度发光弧
+    ctx.lineCap = "round";
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = `${col}22`;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 18, startA, endA);
+    ctx.stroke();
+    ctx.strokeStyle = col;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 18, startA, startA + (endA - startA) * ratio);
+    ctx.stroke();
+    // 指针
+    const ang = startA + (endA - startA) * ratio;
+    ctx.strokeStyle = "#38BDF8";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(ang) * (r - 14), cy + Math.sin(ang) * (r - 14));
+    ctx.stroke();
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = st.textColor || pal.text;
+    ctx.font = '700 22px "JetBrains Mono", Consolas, monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const numTxt = Number.isInteger(val) ? String(val) : val.toFixed(1);
+    ctx.fillText(`${numTxt}${st.unit || ""}`, cx, cy - r * 0.36);
+    if (widget.title) {
+      ctx.fillStyle = st.textColor ? `${st.textColor}BB` : pal.secondary;
+      ctx.font = "11px sans-serif";
+      ctx.fillText(String(widget.title).slice(0, 12), cx, cy + 18);
+    }
+    return;
+  }
+
+  if (variant === "black_gold") {
+    const cx = w / 2, cy = h * 0.54;
+    const r = Math.max(32, Math.min(w * 0.35, h * 0.42));
+    const gold = st.color || "#E8B86D";
+    const startA = Math.PI * 0.75, endA = Math.PI * 2.25;
+    ctx.save();
+    ctx.strokeStyle = `${gold}44`;
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    ctx.lineCap = "round";
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = "rgba(232,184,109,0.14)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, startA, endA);
+    ctx.stroke();
+    const grad = ctx.createLinearGradient(cx - r, cy, cx + r, cy);
+    grad.addColorStop(0, "#B8863B");
+    grad.addColorStop(1, "#FFE4A3");
+    ctx.strokeStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, startA, startA + (endA - startA) * ratio);
+    ctx.stroke();
+    ctx.fillStyle = "#FFF4D6";
+    ctx.font = '700 22px "JetBrains Mono", Consolas, monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`${val.toFixed(1)}${st.unit || "%"}`, cx, cy - 2);
+    ctx.fillStyle = gold;
+    ctx.font = "11px sans-serif";
+    ctx.fillText(`目标 ${maxVal}${st.unit || ""}`, cx, cy + 22);
+    return;
+  }
+
   const cx = w / 2, cy = h * 0.58;
   const r = Math.max(30, Math.min(w * 0.36, h * 0.45));
   const startA = Math.PI * 0.8, endA = Math.PI * 2.2;
@@ -1392,17 +1500,42 @@ function renderScatterChart(container, widget, rows, pal) {
   });
 }
 
-/* ==================== 8. 波浪水球图（新增） ==================== */
+/* ==================== 8. 波浪水球图（支持 standard / pedestal3d / ring_dual 变体） ==================== */
 function renderLiquidChart(container, widget, rows, pal) {
   const { ctx, w, h } = setupCanvas(container);
   const dc = widget.dataConfig || {};
   const st = widget.style || {};
-  const val = aggregate(rows, dc.valueField || "achieve_rate", st.agg || "avg");
+  const hasRows = Array.isArray(rows) && rows.length > 0;
+  const val = hasRows
+    ? aggregate(rows, dc.valueField || "achieve_rate", st.agg || "avg")
+    : (st.demoValue !== undefined && st.demoValue !== null ? toNum(st.demoValue) : 0);
   const maxVal = toNum(st.max) || 100;
   const pct = Math.max(0.05, Math.min(0.95, val / maxVal));
-  const cx = w / 2, cy = h / 2;
-  const r = Math.max(32, Math.min(w, h) * 0.39);
+  const variant = st.variant || "standard";
+  const mainCol = st.color || pal.series[0] || "#38BDF8";
+  const isPedestal = variant === "pedestal3d";
+  const cx = w / 2, cy = isPedestal ? h * 0.42 : h / 2;
+  const r = Math.max(28, Math.min(w, h) * (isPedestal ? 0.32 : 0.39));
   const waterY = cy + r - pct * (2 * r);
+
+  // 3D 全息悬浮底座
+  if (isPedestal) {
+    const py = cy + r + Math.max(10, r * 0.22);
+    const rx = r * 1.38;
+    const ry = Math.max(9, r * 0.28);
+    const rg = ctx.createRadialGradient(cx, py, 4, cx, py, rx);
+    rg.addColorStop(0, `${mainCol}77`);
+    rg.addColorStop(1, `${mainCol}00`);
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.ellipse(cx, py, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `${mainCol}AA`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(cx, py - 2, rx * 0.78, ry * 0.62, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 
   ctx.save();
   ctx.beginPath();
@@ -1417,7 +1550,7 @@ function renderLiquidChart(container, widget, rows, pal) {
   }
   ctx.lineTo(cx + r, cy + r);
   ctx.closePath();
-  ctx.fillStyle = `${pal.series[0]}55`;
+  ctx.fillStyle = `${mainCol}55`;
   ctx.fill();
 
   // 前层波浪
@@ -1428,18 +1561,28 @@ function renderLiquidChart(container, widget, rows, pal) {
   }
   ctx.lineTo(cx + r, cy + r);
   ctx.closePath();
-  ctx.fillStyle = `${pal.series[0]}AA`;
+  ctx.fillStyle = `${mainCol}AA`;
   ctx.fill();
   ctx.restore();
 
-  // 外环
-  ctx.strokeStyle = pal.series[0];
+  // 外环与双光圈变体
+  if (variant === "ring_dual") {
+    ctx.save();
+    ctx.strokeStyle = `${st.accentColor || "#F59E0B"}88`;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.strokeStyle = mainCol;
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.fillStyle = pal.text;
+  ctx.fillStyle = st.textColor || pal.text;
   ctx.font = '700 20px "JetBrains Mono", Consolas, monospace';
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -1916,13 +2059,17 @@ function renderProgressList(container, widget, rows, pal, opts) {
   }
 }
 
-/* ==================== 12. KPI 数字翻牌器（带递增动效与趋势徽标） ==================== */
+/* ==================== 12. KPI 数字翻牌器（支持 standard / glow_card / gold_badge / industrial_tile / weather_card） ==================== */
 function renderKpiCard(container, widget, rows, pal, opts = {}) {
   const dc = widget.dataConfig || {};
   const st = widget.style || {};
-  const targetVal = aggregate(rows, dc.valueField || "revenue", st.agg || "sum");
-  const accent = st.accent || pal.accent;
+  const hasRows = Array.isArray(rows) && rows.length > 0;
+  const targetVal = hasRows
+    ? aggregate(rows, dc.valueField || "revenue", st.agg || "sum")
+    : (st.demoValue !== undefined && st.demoValue !== null ? toNum(st.demoValue) : 0);
+  const accent = st.color || st.accent || pal.accent || "#38BDF8";
   const trend = st.trend || "";
+  const variant = st.variant || "standard";
   const valId = `kv_${widget.id}_${Math.random().toString(36).slice(2, 6)}`;
   const canEditKpi = Boolean(widget.editConfig?.enabled && opts?.interactive !== false && dc.datasetCode && rows.length && typeof opts?.onRequestWriteback === "function");
 
@@ -1932,22 +2079,43 @@ function renderKpiCard(container, widget, rows, pal, opts = {}) {
   const unitSize = isCompact ? "10.5px" : "11.5px";
   const padX = isCompact ? "8px" : "12px";
 
-  container.innerHTML = `
-    <div class="${canEditKpi ? "is-cell-editable" : ""}" style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 ${padX};border-left:3px solid ${accent};overflow:hidden;">
-      <div class="mono" style="font-size:${numSize};font-weight:700;color:var(--text-primary);line-height:1.15;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        <span id="${valId}">${fmtCompact(targetVal)}</span>
-        <span style="font-size:${unitSize};font-weight:500;color:var(--text-tertiary);margin-left:3px;">${st.unit || ""}</span>
+  if (variant === "gold_badge" || variant === "industrial_tile" || variant === "glow_card" || variant === "weather_card") {
+    const col = variant === "gold_badge" ? (st.color || "#E8B86D") : variant === "industrial_tile" ? (st.color || "#2DD4BF") : accent;
+    const iconSvg = variant === "weather_card"
+      ? '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="10" r="4"/><path d="M7 18h10a3.5 3.5 0 0 0 0-7h-.4A5 5 0 1 0 7 18z"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 18h16"/><rect x="6" y="10" width="3" height="8" rx="0.8"/><rect x="11" y="6" width="3" height="12" rx="0.8"/><rect x="16" y="12" width="3" height="6" rx="0.8"/></svg>';
+    container.innerHTML = `
+      <div class="bi-kpi-pro is-${variant} ${canEditKpi ? "is-cell-editable" : ""}" style="--kpi-c:${col};">
+        <div class="bi-kpi-ico">${iconSvg}</div>
+        <div class="bi-kpi-body">
+          <div class="bi-kpi-val mono">
+            <span id="${valId}">${fmtCompact(targetVal)}</span>
+            <small>${_escCtrlHtml(st.unit || "")}</small>
+          </div>
+          <div class="bi-kpi-meta">
+            <span>${_escCtrlHtml(st.subLabel || (st.agg || "sum").toUpperCase())}</span>
+            ${trend ? `<span class="badge badge-ok mono">${_escCtrlHtml(trend)}</span>` : ""}
+          </div>
+        </div>
+      </div>`;
+  } else {
+    container.innerHTML = `
+      <div class="${canEditKpi ? "is-cell-editable" : ""}" style="flex:1;display:flex;align-items:center;justify-content:space-between;padding:0 ${padX};border-left:3px solid ${accent};overflow:hidden;">
+        <div class="mono" style="font-size:${numSize};font-weight:700;color:var(--text-primary);line-height:1.15;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          <span id="${valId}">${fmtCompact(targetVal)}</span>
+          <span style="font-size:${unitSize};font-weight:500;color:var(--text-tertiary);margin-left:3px;">${st.unit || ""}</span>
+        </div>
+        ${
+          isCompact
+            ? (trend ? `<span class="badge badge-ok mono" style="font-size:10px;">${trend}</span>` : "")
+            : `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0;">
+                <span class="mono" style="font-size:10px;color:var(--text-tertiary);letter-spacing:0.06em;opacity:0.75;">${(st.agg || "sum").toUpperCase()}</span>
+                ${trend ? `<span class="badge badge-ok mono">${trend}</span>` : ""}
+              </div>`
+        }
       </div>
-      ${
-        isCompact
-          ? (trend ? `<span class="badge badge-ok mono" style="font-size:10px;">${trend}</span>` : "")
-          : `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0;">
-              <span class="mono" style="font-size:10px;color:var(--text-tertiary);letter-spacing:0.06em;opacity:0.75;">${(st.agg || "sum").toUpperCase()}</span>
-              ${trend ? `<span class="badge badge-ok mono">${trend}</span>` : ""}
-            </div>`
-      }
-    </div>
-  `;
+    `;
+  }
 
   // 轻量数字翻牌过渡
   const el = container.querySelector(`#${valId}`);
@@ -2010,6 +2178,25 @@ function renderTableWidget(container, widget, rows, opts = {}) {
     return `<th title="${lbl}">${lbl}</th>`;
   }).join("");
   const slicedRows = rows.slice(0, maxRows);
+  // v23.0 富状态监控表单元格渲染器（渐变进度条 bar / 迷你圆环 ring / 状态灯珠 status / 涨跌徽章 delta）
+  const cellRenderers = st.cellRenderers && typeof st.cellRenderers === "object" ? st.cellRenderers : {};
+  const richAuto = Boolean(st.richCells);
+  const colMaxMap = {};
+  cols.forEach((c) => {
+    const nums = slicedRows.map((r) => toNum(r[c])).filter((n) => Number.isFinite(n));
+    colMaxMap[c] = nums.length ? Math.max(1, ...nums) : 100;
+  });
+  const resolveCellMode = (c) => {
+    if (cellRenderers[c]) return cellRenderers[c];
+    if (!richAuto) return "";
+    const low = String(c).toLowerCase();
+    if (/rate|pct|ratio|percent|margin|progress|achieve|pass|yield|share/.test(low)) return "bar";
+    if (/yoy|mom|delta|growth|change/.test(low)) return "delta";
+    if (/status|state|health|alarm|level/.test(low)) return "status";
+    return "";
+  };
+  const accentBar = st.color || st.accentColor || "#38BDF8";
+
   const bodyHtml = slicedRows
     .map(
       (r, ri) =>
@@ -2018,10 +2205,33 @@ function renderTableWidget(container, widget, rows, opts = {}) {
             const v = r[c] ?? "";
             const isNum = typeof v === "number";
             const editable = isCellEditable(r, c);
-            let inner = String(v);
-            if (v === "告警") inner = `<span class="badge badge-danger">${v}</span>`;
-            else if (v === "预警") inner = `<span class="badge badge-warn">${v}</span>`;
-            else if (v === "正常") inner = `<span class="badge badge-ok">${v}</span>`;
+            const mode = resolveCellMode(c);
+            let inner = _escCtrlHtml(v);
+            if (mode === "bar" && (isNum || (!Number.isNaN(Number(v)) && v !== ""))) {
+              const nv = toNum(v);
+              const denom = colMaxMap[c] <= 1.05 ? 1 : colMaxMap[c] <= 105 ? 100 : colMaxMap[c];
+              const pct = Math.max(2, Math.min(100, (nv / Math.max(1e-6, denom)) * 100));
+              const disp = colMaxMap[c] <= 1.05 ? `${(nv * 100).toFixed(1)}%` : (colMaxMap[c] <= 105 ? `${nv.toFixed(1)}%` : fmtCompact(nv));
+              inner = `<div class="bi-tcell-bar"><div class="bi-tcell-track"><i style="width:${pct.toFixed(1)}%;background:linear-gradient(90deg,${accentBar}66,${accentBar});"></i></div><span class="mono">${disp}</span></div>`;
+            } else if (mode === "ring" && (isNum || (!Number.isNaN(Number(v)) && v !== ""))) {
+              const nv = toNum(v);
+              const denom = colMaxMap[c] <= 1.05 ? 1 : colMaxMap[c] <= 105 ? 100 : colMaxMap[c];
+              const pct = Math.max(0, Math.min(100, (nv / Math.max(1e-6, denom)) * 100));
+              const circ = 2 * Math.PI * 8;
+              const off = (circ * (1 - pct / 100)).toFixed(1);
+              const disp = colMaxMap[c] <= 1.05 ? `${(nv * 100).toFixed(0)}%` : `${nv.toFixed(1)}%`;
+              inner = `<div class="bi-tcell-ring"><svg viewBox="0 0 22 22"><circle cx="11" cy="11" r="8" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="2.6"/><circle cx="11" cy="11" r="8" fill="none" stroke="${accentBar}" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${off}" transform="rotate(-90 11 11)"/></svg><span class="mono">${disp}</span></div>`;
+            } else if (mode === "delta" && (isNum || (!Number.isNaN(Number(v)) && v !== ""))) {
+              const nv = toNum(v);
+              const cls = nv > 0 ? "badge-ok" : nv < 0 ? "badge-danger" : "";
+              inner = `<span class="badge ${cls} mono">${nv > 0 ? "▲ +" : nv < 0 ? "▼ " : ""}${nv.toFixed(1)}%</span>`;
+            } else if (v === "告警" || v === "严重" || v === "故障") {
+              inner = `<span class="badge badge-danger"><i class="bi-tcell-dot is-err"></i>${_escCtrlHtml(v)}</span>`;
+            } else if (v === "预警" || v === "异常" || v === "注意" || v === "繁忙") {
+              inner = `<span class="badge badge-warn"><i class="bi-tcell-dot is-warn"></i>${_escCtrlHtml(v)}</span>`;
+            } else if (v === "正常" || v === "畅通" || v === "已回款" || v === "优良") {
+              inner = `<span class="badge badge-ok"><i class="bi-tcell-dot is-ok"></i>${_escCtrlHtml(v)}</span>`;
+            }
             return `<td class="${isNum ? "num mono" : ""} ${editable ? "is-cell-editable" : ""}" data-ri="${ri}" data-ck="${String(c).replace(/"/g, "&quot;")}" ${editable ? 'data-editable="1"' : ""} title="${String(v).replace(/"/g, "&quot;")}">${inner}</td>`;
           })
           .join("")}</tr>`
@@ -3376,6 +3586,7 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
 
   const dc = widget.dataConfig || {};
   const st = widget.style || widget.styleConfig || {};
+  if (wtype === "gauge" && (st.variant === "arc_tick" || st.variant === "black_gold")) return false;
   const sampleKeys = rows[0] ? Object.keys(rows[0]) : [];
   const numKeys = sampleKeys.filter((k) => rows.some((r) => typeof r[k] === "number" || (!Number.isNaN(Number(r[k])) && r[k] !== "" && r[k] !== null)));
   const strKeys = sampleKeys.filter((k) => !numKeys.includes(k));
@@ -3394,7 +3605,7 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
   container.appendChild(host);
   const chart = ec.init(host, null, { renderer: "canvas" });
 
-  const colors = pal.series || ["#38BDF8", "#F59E0B", "#10B981", "#A855F7", "#EC4899", "#60A5FA"];
+  const colors = (Array.isArray(st.palette) && st.palette.length ? st.palette : null) || pal.series || ["#38BDF8", "#F59E0B", "#10B981", "#A855F7", "#EC4899", "#60A5FA"];
   const tipStyle = {
     backgroundColor: pal.isScifi ? "rgba(8, 17, 36, 0.94)" : "rgba(15, 23, 42, 0.92)",
     borderColor: pal.accent || "#38BDF8",
@@ -3914,6 +4125,11 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     return;
   }
 
+  if (isScreenProWidget(widget.type)) {
+    renderScreenProWidget(container, widget, rows, pal, opts);
+    return;
+  }
+
   if (String(widget.type || "").startsWith("ctrl_")) {
     _renderInteractiveControlWidget(container, widget, rows, pal, opts);
     return;
@@ -3955,7 +4171,12 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     case "textbox": {
       const st = widget.style || {};
       const txt = String(st.text ?? widget.title ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
-      container.innerHTML = `<div style="width:100%;height:100%;padding:8px 10px;overflow:auto;background:${st.bg || "#F8FAFC"};color:${st.color || pal.text};border:${Number(st.borderWidth ?? 1.5)}px ${st.borderStyle || "solid"} ${st.borderColor || "#2563EB"};border-radius:4px;font-size:${Number(st.fontSize || 13)}px;line-height:1.5;">${txt || "—"}</div>`;
+      const isTrans = st.transparent || st.bg === "transparent";
+      const bg = isTrans ? "transparent" : (st.bg || "#F8FAFC");
+      const bw = isTrans ? 0 : Number(st.borderWidth ?? 1.5);
+      const bcol = isTrans ? "transparent" : (st.borderColor || "#2563EB");
+      const align = st.align || (isTrans ? "center" : "left");
+      container.innerHTML = `<div style="width:100%;height:100%;padding:4px 8px;display:flex;align-items:center;justify-content:${align === "center" ? "center" : align === "right" ? "flex-end" : "flex-start"};text-align:${align};overflow:auto;background:${bg};color:${st.color || st.textColor || pal.text};border:${bw}px ${st.borderStyle || "solid"} ${bcol};border-radius:4px;font-size:${Number(st.fontSize || 13)}px;line-height:1.45;">${txt || "—"}</div>`;
       return;
     }
     case "stamp": {
@@ -3988,37 +4209,7 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
       return;
     }
     case "decoration": {
-      const st = widget.style || {};
-      const kind = st.decoKind || "border_tech";
-      const col = st.color || "#38BDF8";
-      const glow = st.accentColor || "#0EA5E9";
-      const label = String(st.text ?? widget.title ?? "智慧指挥中心").replace(/&/g, "&amp;").replace(/</g, "&lt;");
-      if (kind === "divider_flow") {
-        container.innerHTML = `<svg viewBox="0 0 400 24" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">
-          <defs><linearGradient id="df_${widget.id}" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="${col}" stop-opacity="0"/><stop offset="50%" stop-color="${col}" stop-opacity="1"/><stop offset="100%" stop-color="${glow}" stop-opacity="0"/></linearGradient></defs>
-          <line x1="0" y1="12" x2="400" y2="12" stroke="url(#df_${widget.id})" stroke-width="2"/>
-          <polygon points="190,7 210,7 205,17 195,17" fill="${col}"/>
-        </svg>`;
-      } else if (kind === "title_bar") {
-        container.innerHTML = `<div style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;">
-          <svg viewBox="0 0 600 54" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;">
-            <path d="M10,48 L52,6 L548,6 L590,48 Z" fill="${col}" fill-opacity="0.12" stroke="${col}" stroke-width="1.5"/>
-            <path d="M90,48 L120,42 L480,42 L510,48" fill="none" stroke="${glow}" stroke-width="2.5"/>
-          </svg>
-          <span style="position:relative;z-index:1;font-weight:700;font-size:${Number(st.fontSize || 18)}px;letter-spacing:2px;color:${st.textColor || col};text-shadow:0 0 10px ${col}66;">${label}</span>
-        </div>`;
-      } else if (kind === "border_glow") {
-        container.innerHTML = `<div style="width:100%;height:100%;border-radius:8px;border:1.5px solid ${col};box-shadow:inset 0 0 18px ${col}33, 0 0 12px ${col}44;background:${col}0a;"></div>`;
-      } else if (kind === "corner_pulse") {
-        container.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;gap:8px;color:${col};font-weight:700;font-size:13px;">
-          <span class="bi-pulse-dot" style="width:10px;height:10px;border-radius:50%;background:${col};"></span><span>${label}</span>
-        </div>`;
-      } else {
-        container.innerHTML = `<svg viewBox="0 0 300 200" preserveAspectRatio="none" style="width:100%;height:100%;display:block;">
-          <rect x="3" y="3" width="294" height="194" rx="4" fill="${col}" fill-opacity="0.05" stroke="${col}" stroke-opacity="0.35" stroke-width="1"/>
-          <path d="M3,24 L3,3 L24,3 M276,3 L297,3 L297,24 M297,176 L297,197 L276,197 M24,197 L3,197 L3,176" fill="none" stroke="${col}" stroke-width="3"/>
-        </svg>`;
-      }
+      renderScreenDecoration(container, widget);
       return;
     }
     default:

@@ -1108,17 +1108,117 @@ export function initAiConsole(deps) {
     const kb = pendingShotSize ? `${Math.max(1, Math.round(pendingShotSize / 1024))} KB` : "";
     shotPreviewEl.hidden = false;
     shotPreviewEl.innerHTML = `
-      <img class="ai-shot-thumb" src="${pendingShot}" alt="截图" />
-      <div class="ai-shot-meta">
-        <span class="ai-shot-name">${_esc(pendingShotName || "截图.png")}</span>
-        <span class="ai-shot-sub">✓ 已附截图${kb ? ` · ${kb}` : ""}</span>
+      <div class="ai-shot-top">
+        <img class="ai-shot-thumb" src="${pendingShot}" alt="截图" />
+        <div class="ai-shot-meta">
+          <span class="ai-shot-name">${_esc(pendingShotName || "照片.png")}</span>
+          <span class="ai-shot-sub">${kb || "已就绪"}</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-ghost" id="btnAiClearShot" title="移除图片">✕</button>
       </div>
-      <button type="button" class="btn btn-xs btn-ghost" id="btnAiClearShot">✕</button>`;
+      <div class="ai-shot-deconstruct-bar">
+        <select class="ctrl-select" id="aiShotBgMode" title="底图解构模式">
+          <option value="clean_blur" selected>柔化氛围底图</option>
+          <option value="original">原图透底参照</option>
+          <option value="skin_only">纯皮肤底纹</option>
+        </select>
+        <select class="ctrl-select" id="aiShotBindMode" title="数据关联模式">
+          <option value="unbound" selected>留空待关联</option>
+          <option value="auto_sample">预填样例数据</option>
+        </select>
+        <button type="button" class="btn btn-xs btn-primary" id="btnAiDeconstructScreen">🧩 解构大屏</button>
+      </div>`;
     shotPreviewEl.querySelector("#btnAiClearShot")?.addEventListener("click", () => {
       pendingShot = ""; pendingShotName = ""; pendingShotSize = 0; renderShotPreview();
     });
+    shotPreviewEl.querySelector("#btnAiDeconstructScreen")?.addEventListener("click", () => runPhotoDeconstruct());
     shotBtnEl?.classList.add("has-shot");
     if (shotBtnTextEl) shotBtnTextEl.textContent = "已附(1)";
+  };
+
+  /** 一键将照片解构为「底图/背景样式 + 系列可视化组件」并自动加载至大屏编辑器 */
+  const runPhotoDeconstruct = async () => {
+    if (!pendingShot) return;
+    const bgMode = document.getElementById("aiShotBgMode")?.value || "clean_blur";
+    const bindMode = document.getElementById("aiShotBindMode")?.value || "unbound";
+    const promptTxt = (input.value || "").trim();
+    const shotData = pendingShot;
+    const shotName = pendingShotName || "照片.png";
+    const ctxNow = collectContext();
+    pendingShot = ""; pendingShotName = ""; pendingShotSize = 0;
+    renderShotPreview();
+    input.value = "";
+
+    const bgLabelMap = { clean_blur: "柔化氛围底图", original: "原图透底参照", skin_only: "纯皮肤底纹" };
+    const bindLabelMap = { unbound: "留空待关联", auto_sample: "预填样例数据" };
+    const nowTs = Date.now();
+    appendMsg(
+      "is-user",
+      `🧩 解构照片为大屏模板 · ${bgLabelMap[bgMode] || bgMode} · ${bindLabelMap[bindMode] || bindMode}${promptTxt ? `<br/>${_esc(promptTxt)}` : ""}<img class="ai-msg-shot" src="${shotData}" alt="${_esc(shotName)}" />`
+    );
+    const botCard = appendMsg("is-bot", `
+      <div class="ai-msg-meta mono">
+        <span>${_fmtClock(nowTs)}</span>
+        <span class="ai-ack-pill acked" data-role="ack">解构中</span>
+      </div>
+      <div class="ai-step-card">
+        <div class="ai-step-row is-active" data-role="status"><span>⏳ 提取底图背景样式与空间组件区块…</span></div>
+      </div>
+      <div class="ai-md-body" data-role="reply"></div>`);
+    const ackEl = botCard.querySelector('[data-role="ack"]');
+    const statusRow = botCard.querySelector('[data-role="status"]');
+    const replyEl = botCard.querySelector('[data-role="reply"]');
+
+    try {
+      const t0 = performance.now();
+      const res = await api.aiDeconstructScreen({
+        image_base64: shotData,
+        prompt: promptTxt,
+        bg_mode: bgMode,
+        bind_mode: bindMode,
+        scene_code: ctxNow.active_scene || "general",
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      if (ackEl) { ackEl.className = "ai-ack-pill done"; ackEl.textContent = "完成"; }
+      if (statusRow) {
+        statusRow.className = "ai-step-row is-ok";
+        statusRow.innerHTML = `<span>✓ 解构完成 · ${res.widget_count || 0} 个组件 · ${res.skin_key || ""}</span><span class="mono">${elapsed}ms</span>`;
+      }
+      const comps = (res.widget_summary || []).map((it) => `<code>${_esc(it.title)}</code>`).join(" ");
+      const md = [
+        `已解构生成大屏模板 **「${res.title}」**（#${res.id}），正在大屏编辑器中加载：`,
+        `- **底图/皮肤**：${bgLabelMap[res.bg_mode] || res.bg_mode} · \`${res.skin_key}\` · \`${res.detected?.width || 1280}×${res.detected?.height || 740}\``,
+        `- **拆解组件（${res.widget_count || 0}）**：${(res.widget_summary || []).map((it) => `${it.title}(${it.type})`).join("、")}`,
+        res.bind_mode === "unbound"
+          ? `- **数据关联**：${res.data_widget_count || 0} 个可视化组件已标示「待绑数据」，双击任意组件即可关联数据集与字段。`
+          : `- **数据关联**：已预填样例数据，双击任意组件可替换为真实业务数据集。`,
+      ].join("\n");
+      if (replyEl) replyEl.innerHTML = `${_renderMd(md)}${comps ? `<div class="ai-dec-chips">${comps}</div>` : ""}`;
+
+      // 快捷打开/重新加载按钮
+      const foot = document.createElement("div");
+      foot.className = "ai-msg-actions";
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn btn-xs btn-primary";
+      openBtn.textContent = "打开大屏编辑器";
+      openBtn.addEventListener("click", async () => {
+        await switchView("screenDesigner");
+        await screenDesigner.populateSelector(res.id);
+      });
+      foot.appendChild(openBtn);
+      botCard.appendChild(foot);
+
+      // 自动切换至大屏编辑器并加载新解构的模板
+      await loadAllMeta();
+      await switchView("screenDesigner");
+      await screenDesigner.populateSelector(res.id);
+      showToast(`照片已解构为大屏「${res.title}」（${res.widget_count} 组件），双击组件关联数据`, "ok");
+    } catch (err) {
+      if (ackEl) { ackEl.className = "ai-ack-pill failed"; ackEl.textContent = "失败"; }
+      if (statusRow) { statusRow.className = "ai-step-row is-err"; statusRow.innerHTML = `<span>✕ ${_esc(err?.message || "照片解构失败")}</span>`; }
+      if (replyEl) replyEl.innerHTML = `<span style="color:var(--danger);">${_esc(err?.message || "照片解构失败")}</span>`;
+    }
   };
 
   const loadShotFile = (f) => {

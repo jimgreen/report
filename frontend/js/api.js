@@ -504,6 +504,7 @@ export const api = {
   saveAiConfig: (data) => request("/api/ai/config", { method: "PUT", body: JSON.stringify(data) }),
   testAiConfig: (data = null) => request("/api/ai/config/test", { method: "POST", body: data ? JSON.stringify(data) : undefined }),
   aiFromScreenshot: (data) => request("/api/ai/from-screenshot", { method: "POST", body: JSON.stringify(data) }),
+  aiDeconstructScreen: (data) => request("/api/ai/deconstruct-screen", { method: "POST", body: JSON.stringify(data) }),
   aiRefine: (data) => request("/api/ai/refine", { method: "POST", body: JSON.stringify(data) }),
   aiAutoTable: (data) => request("/api/ai/auto-table", { method: "POST", body: JSON.stringify(data) }),
   aiDocAnalyze: (data) => request("/api/ai/doc-analyze", { method: "POST", body: JSON.stringify(data) }),

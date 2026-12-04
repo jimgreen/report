@@ -37,6 +37,14 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "carousel_card", labelKey: "bi.w.carouselCard", fallback: "轮播指标卡", w: 340, h: 200, height: 180, needsData: true },
   { type: "ts_curve", labelKey: "bi.w.tsCurve", fallback: "时间序列曲线", w: 620, h: 320, height: 280, needsData: true },
   { type: "xy_curve", labelKey: "bi.w.xyCurve", fallback: "XY 特性曲线", w: 540, h: 300, height: 260, needsData: true },
+  // v23.0 大屏精装复合与高颜值业务微件 (7)
+  { type: "page_nav", labelKey: "bi.w.pageNav", fallback: "大屏分页导航", w: 460, h: 46, height: 52, needsData: false, group: "screen_pro" },
+  { type: "pk_bar", labelKey: "bi.w.pkBar", fallback: "双向PK对比条", w: 440, h: 250, height: 220, needsData: true, group: "screen_pro" },
+  { type: "peak_bar", labelKey: "bi.w.peakBar", fallback: "尖峰渐变柱图", w: 440, h: 250, height: 220, needsData: true, group: "screen_pro" },
+  { type: "multi_gauge", labelKey: "bi.w.multiGauge", fallback: "多环仪表盘组", w: 440, h: 220, height: 200, needsData: true, group: "screen_pro" },
+  { type: "quad_kpi", labelKey: "bi.w.quadKpi", fallback: "中心环四象限卡", w: 460, h: 260, height: 230, needsData: true, group: "screen_pro" },
+  { type: "alert_feed", labelKey: "bi.w.alertFeed", fallback: "预警事件滚动卡", w: 420, h: 240, height: 220, needsData: true, group: "screen_pro" },
+  { type: "device_lamp", labelKey: "bi.w.deviceLamp", fallback: "设备状态灯牌", w: 380, h: 230, height: 210, needsData: true, group: "screen_pro" },
   // 12 种离线 Apache ECharts 炫酷高阶可视化控件
   { type: "ec_sankey", labelKey: "bi.w.ecSankey", fallback: "桑基流向图", w: 460, h: 280, height: 240, needsData: true },
   { type: "ec_sunburst", labelKey: "bi.w.ecSunburst", fallback: "旭日钻取图", w: 360, h: 280, height: 240, needsData: true },
@@ -283,8 +291,15 @@ export function getDefaultWidgetStyle(type) {
     return { shapeType: stp, bg: "", borderColor: "#38BDF8", borderWidth: 2, borderStyle: "solid", color: "", text: "", rotate: 0, fontSize: 13 };
   }
   if (type === "title") return { text: "数据监控标题栏", subtitle: "实时运行指标总览", align: "center" };
-  if (type === "kpi") return { agg: "sum", unit: "" };
-  if (type === "gauge" || type === "liquid") return { agg: "avg", max: 100, unit: "%" };
+  if (type === "kpi") return { agg: "sum", unit: "", variant: "standard" };
+  if (type === "gauge" || type === "liquid") return { agg: "avg", max: 100, unit: "%", variant: "standard" };
+  if (type === "page_nav") return { navStyle: "capsule", align: "center", showIcon: true };
+  if (type === "pk_bar") return { leftLabel: "指标A", rightLabel: "指标B", leftColor: "#38BDF8", rightColor: "#F59E0B" };
+  if (type === "peak_bar") return { topColor: "#F59E0B", bottomColor: "#2DD4BF", showValue: true };
+  if (type === "multi_gauge") return { max: 100, unit: "%", ringCount: 3, showDetail: true };
+  if (type === "quad_kpi") return { centerLabel: "核心总量", unit: "" };
+  if (type === "alert_feed") return { maxRows: 8, autoScroll: true, showTime: true };
+  if (type === "device_lamp") return { maxRows: 6, showRatio: true };
   if (type === "marquee") return { text: "实时数据运行正常 · Report 通用可视化组件" };
   if (type === "filter") return { label: "区域筛选", field: "region", options: ["华东", "华北", "华南", "西南"] };
   if (type === "image") return { url: "", fit: "contain" };
@@ -478,6 +493,13 @@ const WIDGET_SVG_PATHS = {
   viz_cyto_topo: '<circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M10.8 6.8L6.2 16.2M13.2 6.8l4.6 9.4M7.2 18h9.6"/>',
   viz_gantt: '<path d="M4 5v14M4 8h8M8 12h10M11 16h9"/><path d="M13 4v16" stroke-dasharray="2 2"/>',
   viz_timeline: '<path d="M3 7h18M3 12h18M3 17h18" opacity="0.3"/><rect x="5" y="5.5" width="6" height="3" rx="1.5" fill="currentColor"/><rect x="12" y="10.5" width="7" height="3" rx="1.5" fill="currentColor"/><rect x="7" y="15.5" width="8" height="3" rx="1.5" fill="currentColor"/>',
+  page_nav: '<rect x="2.5" y="8" width="5.5" height="8" rx="2.5"/><rect x="9.3" y="8" width="5.5" height="8" rx="2.5" fill="currentColor" opacity="0.3"/><rect x="16" y="8" width="5.5" height="8" rx="2.5"/>',
+  pk_bar: '<line x1="12" y1="4" x2="12" y2="20" stroke-dasharray="2 2"/><rect x="4" y="6" width="6" height="3" rx="1.2"/><rect x="14" y="6" width="7" height="3" rx="1.2"/><rect x="6" y="11" width="4" height="3" rx="1.2"/><rect x="14" y="11" width="5" height="3" rx="1.2"/><rect x="3" y="16" width="7" height="3" rx="1.2"/><rect x="14" y="16" width="6" height="3" rx="1.2"/>',
+  peak_bar: '<path d="M3 19h18"/><path d="M5 19L7.5 8 10 19M10.5 19L13 5 15.5 19M16 19L18.5 10 21 19"/>',
+  multi_gauge: '<circle cx="7.5" cy="12" r="4.5" stroke-dasharray="18 10"/><circle cx="16.5" cy="12" r="4.5" stroke-dasharray="20 8"/>',
+  quad_kpi: '<circle cx="12" cy="12" r="3.5"/><rect x="3" y="4" width="5" height="4" rx="1"/><rect x="16" y="4" width="5" height="4" rx="1"/><rect x="3" y="16" width="5" height="4" rx="1"/><rect x="16" y="16" width="5" height="4" rx="1"/>',
+  alert_feed: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="7" cy="9" r="1.3" fill="currentColor"/><path d="M10 9h8"/><circle cx="7" cy="13" r="1.3" fill="currentColor"/><path d="M10 13h7"/><circle cx="7" cy="17" r="1.3" fill="currentColor"/><path d="M10 17h6"/>',
+  device_lamp: '<rect x="3" y="5" width="18" height="4" rx="1.2"/><circle cx="6.5" cy="7" r="1" fill="currentColor"/><rect x="3" y="11" width="18" height="4" rx="1.2"/><circle cx="6.5" cy="13" r="1" fill="currentColor"/><rect x="3" y="17" width="18" height="3.5" rx="1.2"/>',
 };
 
 const WIDGET_SVG_COLORS = {
@@ -512,6 +534,7 @@ const WIDGET_SVG_COLORS = {
   xy_curve: "#06B6D4", shape: "#60A5FA",
   gl_bar3d: "#38BDF8", gl_surface3d: "#8B5CF6", gl_scatter3d: "#EC4899", gl_globe: "#0EA5E9",
   viz_uplot_scope: "#22D3EE", viz_mermaid: "#A855F7", viz_cyto_topo: "#10B981", viz_gantt: "#F59E0B", viz_timeline: "#6366F1",
+  page_nav: "#E8B86D", pk_bar: "#38BDF8", peak_bar: "#2DD4BF", multi_gauge: "#F59E0B", quad_kpi: "#6366F1", alert_feed: "#F97316", device_lamp: "#10B981",
 };
 
 /** 轻量级零延迟全局悬浮 Tips（避免原生 title 延迟与侧栏 overflow 裁剪） */
@@ -589,7 +612,8 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     </button>`;
   };
 
-  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_") && !it.type.startsWith("geo_") && !it.type.startsWith("l7_") && !it.type.startsWith("gl_") && !it.type.startsWith("viz_") && it.type !== "shape");
+  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_") && !it.type.startsWith("geo_") && !it.type.startsWith("l7_") && !it.type.startsWith("gl_") && !it.type.startsWith("viz_") && it.type !== "shape" && it.group !== "screen_pro");
+  const screenProItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "screen_pro");
   const ecItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.type.startsWith("ec_"));
   const viz3dItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "viz_3d");
   const vizProItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "viz_pro");
@@ -610,6 +634,7 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     interactive: { color: "#F59E0B", svg: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>' },
     container: { color: "#8B5CF6", svg: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-3"/>' },
     basic: { color: "#38BDF8", svg: '<path d="M4 19h16"/><rect x="6" y="11" width="3" height="8" rx="0.6"/><rect x="11" y="7" width="3" height="12" rx="0.6"/><rect x="16" y="4" width="3" height="15" rx="0.6"/>' },
+    screen_pro: { color: "#E8B86D", svg: '<polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/>' },
     echarts: { color: "#EC4899", svg: '<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>' },
     viz_3d: { color: "#38BDF8", svg: '<polygon points="12 3 20 8 20 16 12 21 4 16 4 8"/><path d="M4 8l8 5 8-5M12 13v8"/>' },
     viz_pro: { color: "#A855F7", svg: '<path d="M2 12h3l2-6 3 12 3-10 2 6 2-3h5"/>' },
@@ -661,6 +686,7 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
   container.innerHTML = `
     <input type="search" class="ctrl-input wlib-search" placeholder="筛选组件/形状..." aria-label="筛选组件" />
     ${showInteractive ? renderGroup("interactive", "交互控件", ctrlItems) + renderGroup("container", "Qt 容器", containerItems) : ""}
+    ${renderGroup("screen_pro", "精装复合微件", screenProItems)}
     ${renderGroup("basic", "基础组件", basicItems)}
     ${renderGroup("echarts", "ECharts 高阶", ecItems)}
     ${renderGroup("viz_3d", "ECharts-GL 3D", viz3dItems)}

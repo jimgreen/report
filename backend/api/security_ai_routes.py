@@ -21,6 +21,7 @@ from backend.services.auth_service import (
     verify_session,
 )
 from backend.services.cache_service import query_cache
+from backend.services.photo_deconstruct import deconstruct_photo_to_dashboard
 from backend.services.smart_generator import (
     ai_analyze_document_context,
     ai_auto_create_table_and_dataset,
@@ -350,6 +351,15 @@ class AiScreenshotPayload(BaseModel):
     scene_code: str = Field(default="general", max_length=64)
 
 
+class AiDeconstructScreenPayload(BaseModel):
+    image_base64: str = Field(..., min_length=16)
+    prompt: str = Field(default="", max_length=500)
+    bg_mode: str = Field(default="clean_blur", pattern="^(clean_blur|original|skin_only)$")
+    bind_mode: str = Field(default="unbound", pattern="^(unbound|auto_sample)$")
+    dataset_code: str | None = Field(default=None, max_length=120)
+    scene_code: str = Field(default="general", max_length=64)
+
+
 class AiRefinePayload(BaseModel):
     target_type: str = Field(..., pattern="^(report|dashboard|document)$")
     target_id: int = Field(..., ge=1)
@@ -422,6 +432,55 @@ def ai_from_screenshot_endpoint(payload: AiScreenshotPayload) -> dict[str, Any]:
         "dataset_code": gen["dataset_code"],
         "detected": gen["detected"],
         "mode": gen["mode"],
+    }
+
+
+@security_ai_router.post("/ai/deconstruct-screen")
+def ai_deconstruct_screen_endpoint(payload: AiDeconstructScreenPayload) -> dict[str, Any]:
+    """照片一键解构大屏模板：自动拆解为底图/背景样式 + 系列可编辑可视化组件，落库供大屏编辑器直接加载与数据关联。"""
+    try:
+        dec = deconstruct_photo_to_dashboard(
+            payload.image_base64,
+            prompt=payload.prompt,
+            bg_mode=payload.bg_mode,
+            bind_mode=payload.bind_mode,
+            dataset_code=payload.dataset_code,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    code = f"bi_dec_{secrets.token_hex(3)}"
+    ts = now_iso()
+    sc = (payload.scene_code or "general").strip() or "general"
+    cfg_str = json.dumps(dec["config"], ensure_ascii=False)
+    desc = (
+        f"AI 照片解构模板（{dec['detected']['width']}×{dec['detected']['height']} · "
+        f"皮肤:{dec['skin_key']} · 底图:{dec['bg_mode']} · {dec['widget_count']} 组件）"
+    )
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) "
+            "VALUES (?, ?, 'ai_deconstruct', ?, ?, ?, ?, ?)",
+            (dec["title"], code, sc, desc, cfg_str, ts, ts),
+        )
+        new_id = int(cur.lastrowid)
+
+    return {
+        "ok": True,
+        "target_type": "dashboard",
+        "id": new_id,
+        "code": code,
+        "title": dec["title"],
+        "skin_key": dec["skin_key"],
+        "bg_mode": dec["bg_mode"],
+        "bg_url": dec["bg_url"],
+        "bind_mode": dec["bind_mode"],
+        "layout_pattern": dec["layout_pattern"],
+        "widget_count": dec["widget_count"],
+        "data_widget_count": dec["data_widget_count"],
+        "widget_summary": dec["widget_summary"],
+        "detected": dec["detected"],
+        "mode": dec["mode"],
     }
 
 
@@ -613,8 +672,46 @@ def _execute_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
     history = list(payload.history or [])
     ts = now_iso()
 
-    # 1. 携带截图 -> 直接截图还原可编辑模板
+    # 1. 携带照片/截图 -> 优先走「照片解构大屏」引擎（除非明确要求生成文档或报表）
     if payload.image_base64 and len(payload.image_base64) > 32:
+        wants_non_screen = any(k in prompt for k in ("文档", "Word", "报告", "报表", "Excel", "填报")) and not any(
+            k in prompt for k in ("大屏", "看板", "驾驶舱", "解构", "底图")
+        )
+        if not wants_non_screen:
+            bg_mode = "original" if any(k in prompt for k in ("原图", "透底", "1:1")) else (
+                "skin_only" if any(k in prompt for k in ("不要底图", "无底图", "纯皮肤")) else "clean_blur"
+            )
+            bind_mode = "auto_sample" if any(k in prompt for k in ("样例", "模拟数据", "演示数据", "填数据", "自动绑定")) else "unbound"
+            dec_res = ai_deconstruct_screen_endpoint(
+                AiDeconstructScreenPayload(
+                    image_base64=payload.image_base64,
+                    prompt=prompt,
+                    bg_mode=bg_mode,
+                    bind_mode=bind_mode,
+                    scene_code=cur_scene,
+                )
+            )
+            bg_lbl = {"clean_blur": "柔化氛围底图", "original": "原图透底参照", "skin_only": "纯提炼皮肤底纹"}.get(bg_mode, bg_mode)
+            bind_hint = (
+                f"已预留 {dec_res['data_widget_count']} 个数据组件（标注「待绑数据」），在大屏编辑器中双击任意组件即可关联您的业务数据集。"
+                if bind_mode == "unbound"
+                else f"已为 {dec_res['data_widget_count']} 个数据组件预填内置样例数据，双击组件可随时替换为真实数据集。"
+            )
+            comp_list = "、".join(f"{it['title']}({it['type']})" for it in (dec_res.get("widget_summary") or [])[:10])
+            reply_txt = (
+                f"已将照片自动解构为大屏模板「{dec_res['title']}」（#{dec_res['id']}），并加载至大屏编辑器：\n"
+                f"- **底图/背景样式**：{bg_lbl} · 皮肤 `{dec_res['skin_key']}` · 布局 `{dec_res['layout_pattern']}`\n"
+                f"- **解构组件（共 {dec_res['widget_count']} 个）**：{comp_list}\n"
+                f"- **数据关联**：{bind_hint}"
+            )
+            return {
+                "ok": True,
+                "intent": "deconstruct_screen",
+                "reply": reply_txt,
+                "action": {"type": "open_template", "target_type": "dashboard", "id": dec_res["id"]},
+                "data": dec_res,
+            }
+
         shot_res = ai_from_screenshot_endpoint(
             AiScreenshotPayload(image_base64=payload.image_base64, prompt=prompt, target_type="auto", scene_code=cur_scene)
         )

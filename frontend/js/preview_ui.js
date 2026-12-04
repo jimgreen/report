@@ -1655,7 +1655,9 @@ export class PreviewUI {
     const wmHtml = wmText ? `<div class="bi-watermark-layer">${Array.from({ length: 12 }, () => `<span class="bi-watermark-item">${wmText.replace(/</g, "&lt;")}</span>`).join("")}</div>` : "";
     const bgCss = [
       c.bgColor ? `background-color:${c.bgColor}` : "",
-      c.bgImageUrl ? `background-image:url('${String(c.bgImageUrl).replace(/'/g, "\\'")}');background-size:cover;background-position:center` : "background-image:none",
+      c.bgImageUrl
+        ? `background-image:url('${String(c.bgImageUrl).replace(/'/g, "\\'")}');background-size:cover;background-position:center`
+        : (c.bgPattern ? "" : "background-image:none"),
     ].filter(Boolean).join(";");
 
     const isResp = c.layoutMode === "responsive";
@@ -1664,7 +1666,9 @@ export class PreviewUI {
     const isFixedCanvas = !isResp && !isGrid12 && !isGrid24;
     const isScifi = c.theme === "scifi";
     const palAttr = isScifi ? ` data-palette="${String(c.palette || "power").replace(/"/g, "")}"` : "";
-    const modeCls = [isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : ""].filter(Boolean).join(" ");
+    const patCls = c.bgPattern && !c.bgImageUrl ? `bi-pat-${String(c.bgPattern).replace(/[^a-zA-Z0-9_-]/g, "")}` : "";
+    const skinCls = c.skinKey ? `bi-skin-${String(c.skinKey).replace(/[^a-zA-Z0-9_-]/g, "")}` : "";
+    const modeCls = [isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : "", patCls, skinCls].filter(Boolean).join(" ");
     const stageBg = c.bgColor ? `background-color:${c.bgColor};` : "";
     box.innerHTML = `<div class="bi-preview-stage ${isFixedCanvas ? "is-fixed" : ""}" id="previewBiStage" style="${stageBg}"><div class="bi-canvas-scaler" id="previewBiScaler"><div class="bi-canvas ${modeCls}" id="previewBiCanvas"${palAttr} data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isFixedCanvas ? `width:${c.width}px;height:${c.height}px;` : ""}${bgCss};">${wmHtml}</div></div></div>`;
     const stage = document.getElementById("previewBiStage");
@@ -1757,7 +1761,7 @@ export class PreviewUI {
     this._screenRuntime = screenRuntime;
 
     const noHeadTypes = new Set([
-      "title", "clock", "marquee", "filter", "decoration", "image", "iframe",
+      "title", "clock", "marquee", "filter", "decoration", "image", "iframe", "page_nav",
       "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_textarea", "ctrl_checkbox",
       "ctrl_button", "ctrl_switch", "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer",
       "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_date_range", "ctrl_label",
@@ -1778,9 +1782,11 @@ export class PreviewUI {
 
     const createPreviewWidgetNode = (w) => {
       const el = document.createElement("div");
-      const isDeco = w.type === "decoration";
+      const isDeco = ["decoration", "page_nav", "image"].includes(w.type) || Boolean((w.style || {}).transparent);
       const isCtrl = String(w.type || "").startsWith("ctrl_");
-      el.className = `bi-widget ${(w.style || {}).frame === "tech" ? "frame-tech" : ""} ${isDeco ? "is-deco" : ""} ${isCtrl ? "is-qctrl" : ""}`.trim();
+      const fKey = (w.style || {}).frame || "";
+      const frameCls = fKey ? `frame-${fKey}` : "";
+      el.className = `bi-widget ${frameCls} ${isDeco ? "is-deco is-transparent" : ""} ${isCtrl ? "is-qctrl" : ""}`.trim();
       el.dataset.wid = w.id;
       el.dataset.wtype = w.type || "";
       el.style.left = `${w.x}px`;
@@ -1842,6 +1848,15 @@ export class PreviewUI {
             onLinkClick: linkHandler,
             interactive: true,
             runtime: screenRuntime,
+            pages,
+            activePageIdx: this.biPageIdx,
+            onSwitchPage: async (idx) => {
+              if (idx >= 0 && idx < pages.length && idx !== this.biPageIdx) {
+                this.biPageIdx = idx;
+                await this._ensureBiPageLoaded(idx);
+                this.renderDashboardView();
+              }
+            },
             onSignal: (srcW, sig, payload) => screenRuntime.emit(srcW.id, sig, payload),
             onRequestWriteback: (req) => screenRuntime.openWritebackModal(req),
             onRequestBatchWriteback: (req) => screenRuntime.openBatchWritebackModal(req),
