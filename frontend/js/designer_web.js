@@ -42,9 +42,9 @@ export class WebSiteDesigner {
     this._bindEventsOnce();
     if (!this.presets.themes.length) {
       try {
-        this.presets = await api("/api/web-sites/presets");
+        this.presets = await api.webSitePresets();
       } catch (e) {
-        showToast(`加载 Web 预设失败: ${e.message}`, "err");
+        showToast(`加载站点预设失败: ${e.message}`, "err");
       }
     }
     this._renderSceneFilter();
@@ -62,6 +62,15 @@ export class WebSiteDesigner {
       if (hit) this.loadSite(hit);
     });
     document.getElementById("btnWebGenScene")?.addEventListener("click", () => this.generateForCurrentScene());
+    document.getElementById("webQuickAction")?.addEventListener("change", (e) => {
+      const act = e.target.value;
+      e.target.value = "";
+      if (act === "gallery") this.openSceneTemplateGallery();
+      else if (act === "new") this.openCreateModal();
+      else if (act === "clone") this.cloneCurrentSite();
+      else if (act === "refresh") this.refreshPreview();
+      else if (act === "delete") this.confirmDeleteCurrentSite();
+    });
     document.getElementById("btnWebTplGallery")?.addEventListener("click", () => this.openSceneTemplateGallery());
     document.getElementById("btnWebNew")?.addEventListener("click", () => this.openCreateModal());
     document.getElementById("btnWebClone")?.addEventListener("click", () => this.cloneCurrentSite());
@@ -111,12 +120,11 @@ export class WebSiteDesigner {
 
   async reloadSites(preferId = null) {
     const sc = document.getElementById("webSceneFilter")?.value || "all";
-    const qs = sc && sc !== "all" ? `?scene_code=${encodeURIComponent(sc)}` : "";
     try {
-      const res = await api(`/api/web-sites${qs}`);
+      const res = await api.listWebSites(sc && sc !== "all" ? sc : "");
       this.sites = res.items || [];
     } catch (e) {
-      showToast(`加载 Web 站点列表失败: ${e.message}`, "err");
+      showToast(`加载站点列表失败: ${e.message}`, "err");
       this.sites = [];
     }
     const sel = document.getElementById("webSiteSelect");
@@ -177,12 +185,9 @@ export class WebSiteDesigner {
     const sc = document.getElementById("webSceneFilter")?.value;
     const targetScene = (sc && sc !== "all") ? sc : (this.currentSite?.scene_code || "power_grid");
     try {
-      const created = await api("/api/web-sites/generate-from-scene", {
-        method: "POST",
-        body: JSON.stringify({
-          scene_code: targetScene,
-          overwrite_code: overwriteCurrent && this.currentSite ? this.currentSite.code : "",
-        }),
+      const created = await api.generateWebSiteFromScene({
+        scene_code: targetScene,
+        overwrite_code: overwriteCurrent && this.currentSite ? this.currentSite.code : "",
       });
       showToast(`已按场景 [${targetScene}] 生成门户站点：${created.name}`, "ok");
       await this.reloadSites(created.id);
@@ -195,10 +200,7 @@ export class WebSiteDesigner {
     if (!this.currentSite) return;
     await this.saveCurrentSite(true);
     try {
-      const cloned = await api(`/api/web-sites/${this.currentSite.id}/clone`, {
-        method: "POST",
-        body: JSON.stringify({}),
-      });
+      const cloned = await api.cloneWebSite(this.currentSite.id, {});
       showToast(`已克隆站点：${cloned.name}`, "ok");
       await this.reloadSites(cloned.id);
     } catch (e) {
@@ -241,14 +243,11 @@ export class WebSiteDesigner {
       ],
       onConfirm: async (vals) => {
         try {
-          const created = await api("/api/web-sites/generate-from-scene", {
-            method: "POST",
-            body: JSON.stringify({
-              scene_code: vals.scene_code,
-              name: vals.name || "",
-              layout: vals.layout || "",
-              theme: vals.theme || "",
-            }),
+          const created = await api.generateWebSiteFromScene({
+            scene_code: vals.scene_code,
+            name: vals.name || "",
+            layout: vals.layout || "",
+            theme: vals.theme || "",
           });
           showToast(`已生成门户站点：${created.name}`, "ok");
           await this.reloadSites(created.id);
@@ -263,7 +262,7 @@ export class WebSiteDesigner {
   openCreateModal() {
     const scenes = this.ctx.getScenes?.() || [{ code: "general", name: "通用经营分析" }, { code: "power_grid", name: "电力系统" }, { code: "microgrid", name: "新能源微电网" }];
     openQuickFormModal({
-      title: "新建场景 Web 网站",
+      title: "新建场景网站",
       fields: [
         { name: "scene_code", label: "所属场景", type: "select", value: this.currentSite?.scene_code || "power_grid", options: scenes.map((s) => ({ value: s.code, label: s.name })) },
         { name: "name", label: "网站名称", type: "text", value: "", placeholder: "如 华东电网调度运行门户" },
@@ -271,10 +270,7 @@ export class WebSiteDesigner {
       ],
       onConfirm: async (vals) => {
         try {
-          const created = await api("/api/web-sites", {
-            method: "POST",
-            body: JSON.stringify({ scene_code: vals.scene_code, name: vals.name, code: vals.code }),
-          });
+          const created = await api.createWebSite({ scene_code: vals.scene_code, name: vals.name, code: vals.code });
           showToast(`已创建站点：${created.name}`, "ok");
           await this.reloadSites(created.id);
         } catch (e) {
@@ -285,21 +281,19 @@ export class WebSiteDesigner {
     });
   }
 
-  async saveCurrentSite(silent = false) {
+  async saveCurrentSite(silent = false, reloadFrame = false) {
     if (!this.currentSite) return;
     try {
-      const saved = await api(`/api/web-sites/${this.currentSite.id}`, {
-        method: "PUT",
-        body: JSON.stringify({
-          name: this.currentSite.config?.site?.title || this.currentSite.name,
-          scene_code: this.currentSite.scene_code,
-          description: this.currentSite.description || "",
-          config: this.currentSite.config,
-        }),
+      const saved = await api.updateWebSite(this.currentSite.id, {
+        name: this.currentSite.config?.site?.title || this.currentSite.name,
+        scene_code: this.currentSite.scene_code,
+        description: this.currentSite.description || "",
+        config: this.currentSite.config,
       });
       this.currentSite = saved;
-      if (!silent) showToast("Web 站点配置已保存", "ok");
-      this.refreshPreview();
+      if (!silent) showToast("站点配置已保存", "ok");
+      if (reloadFrame) this.refreshPreview();
+      else this._pushLivePatch();
     } catch (e) {
       showToast(`保存失败: ${e.message}`, "err");
     }
@@ -310,10 +304,7 @@ export class WebSiteDesigner {
     await this.saveCurrentSite(true);
     try {
       const nextPub = this.currentSite.status !== "published";
-      const res = await api(`/api/web-sites/${this.currentSite.id}/publish`, {
-        method: "POST",
-        body: JSON.stringify({ publish: nextPub }),
-      });
+      const res = await api.publishWebSite(this.currentSite.id, nextPub);
       this.currentSite = res;
       showToast(nextPub ? `已发布上线：${res.publish_url}` : "已切换为草稿状态", "ok");
       await this.reloadSites(res.id);
@@ -325,8 +316,9 @@ export class WebSiteDesigner {
   async downloadPackage() {
     if (!this.currentSite) return;
     await this.saveCurrentSite(true);
+    const incRt = !!this.currentSite.config?.site?.bundleRuntime;
     try {
-      const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package`, { method: "POST" });
+      const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?include_runtime=${incRt ? 1 : 0}`, { method: "POST" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
@@ -352,7 +344,7 @@ export class WebSiteDesigner {
       fields: [{ name: "confirm_note", label: "后果提示", type: "text", value: "删除后将无法通过 /site/ 访问该站点", readonly: true }],
       onConfirm: async () => {
         try {
-          await api(`/api/web-sites/${this.currentSite.id}`, { method: "DELETE" });
+          await api.deleteWebSite(this.currentSite.id);
           showToast("站点已删除", "ok");
           this.currentSite = null;
           await this.reloadSites();
@@ -480,6 +472,8 @@ export class WebSiteDesigner {
     const rpts = this.ctx.getReports?.() || [];
     const docs = this.ctx.getDocuments?.() || [];
     const curPool = n.nodeType === "report" ? rpts : (n.nodeType === "document" ? docs : dashes);
+    const groups = (this.currentSite.config.navTree || []).filter((x) => x.nodeType === "group" || Array.isArray(x.children));
+    const curParentId = hit.parent ? hit.parent.id : "";
 
     host.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;">
@@ -493,6 +487,10 @@ export class WebSiteDesigner {
           <input class="ctrl-input" id="wnTitleRu" value="${esc(n.titleRu || "")}" placeholder="Русский" />
         </div>
         ${!isGrp ? `
+          <select class="ctrl-select" id="wnParent" title="所属目录分组">
+            <option value="" ${!curParentId ? "selected" : ""}>目录归属：顶层</option>
+            ${groups.map((g) => `<option value="${esc(g.id)}" ${curParentId === g.id ? "selected" : ""}>归属分组：${esc(g.title)}</option>`).join("")}
+          </select>
           <select class="ctrl-select" id="wnType">
             ${[["dashboard", "关联大屏模板"], ["report", "关联表单模板"], ["document", "关联文档模板"], ["iframe", "外部链接 URL"]].map(([v, l]) => `<option value="${v}" ${n.nodeType === v ? "selected" : ""}>${l}</option>`).join("")}
           </select>
@@ -517,6 +515,25 @@ export class WebSiteDesigner {
     host.querySelector("#wnTitle")?.addEventListener("input", (e) => { n.title = e.target.value; this.renderNavTree(); this._scheduleSaveAndPreview(); });
     host.querySelector("#wnTitleEn")?.addEventListener("input", (e) => { n.titleEn = e.target.value; this._scheduleSaveAndPreview(); });
     host.querySelector("#wnTitleRu")?.addEventListener("input", (e) => { n.titleRu = e.target.value; this._scheduleSaveAndPreview(); });
+    host.querySelector("#wnParent")?.addEventListener("change", (e) => {
+      const targetPid = e.target.value;
+      if (targetPid === curParentId) return;
+      hit.list.splice(hit.index, 1);
+      if (!targetPid) {
+        this.currentSite.config.navTree.push(n);
+      } else {
+        const gHit = groups.find((g) => g.id === targetPid);
+        if (gHit) {
+          gHit.children = gHit.children || [];
+          gHit.children.push(n);
+        } else {
+          this.currentSite.config.navTree.push(n);
+        }
+      }
+      this.renderNavTree();
+      this.renderNodeEditor();
+      this._scheduleSaveAndPreview();
+    });
     host.querySelector("#wnType")?.addEventListener("change", (e) => {
       n.nodeType = e.target.value;
       n.icon = n.nodeType === "report" ? "sheet" : (n.nodeType === "document" ? "doc" : (n.nodeType === "iframe" ? "link" : "screen"));
@@ -786,7 +803,8 @@ export class WebSiteDesigner {
         <input class="ctrl-input" id="wpTitleRu" value="${esc(cfg.site.titleRu || "")}" placeholder="Русское название" />
         <b>发布地址与独立打包 API 指向</b>
         <input class="ctrl-input mono" value="${esc(this.currentSite.publish_url || `/site/${this.currentSite.code}`)}" readonly />
-        <input class="ctrl-input mono" id="wpApiBase" value="${esc(cfg.site.apiBase || "")}" placeholder="独立部署包后端地址(可选如 http://host:18085)" />`;
+        <input class="ctrl-input mono" id="wpApiBase" value="${esc(cfg.site.apiBase || "")}" placeholder="独立部署包后端地址(可选如 http://host:18085)" />
+        <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wpBundleRt" ${cfg.site.bundleRuntime ? "checked" : ""} />ZIP 打包内含离线静态运行时</label>`;
       body.querySelector("#wpDefLang")?.addEventListener("change", (e) => { cfg.i18n.defaultLang = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelectorAll("[data-wlang]").forEach((cb) => cb.addEventListener("change", () => {
         const picked = [...body.querySelectorAll("[data-wlang]:checked")].map((x) => x.dataset.wlang);
@@ -796,6 +814,7 @@ export class WebSiteDesigner {
       body.querySelector("#wpTitleEn")?.addEventListener("input", (e) => { cfg.site.titleEn = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpTitleRu")?.addEventListener("input", (e) => { cfg.site.titleRu = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpApiBase")?.addEventListener("input", (e) => { cfg.site.apiBase = e.target.value.trim(); this._scheduleSaveAndPreview(); });
+      body.querySelector("#wpBundleRt")?.addEventListener("change", (e) => { cfg.site.bundleRuntime = e.target.checked; this._scheduleSaveAndPreview(); });
     }
   }
 
@@ -804,19 +823,39 @@ export class WebSiteDesigner {
     if (!frame) return;
     if (this.viewportMode === "mobile") {
       frame.style.width = "412px";
+      frame.style.maxWidth = "412px";
       frame.style.height = "94%";
+      frame.style.aspectRatio = "";
     } else if (this.viewportMode === "wall") {
       frame.style.width = "100%";
-      frame.style.height = "100%";
+      frame.style.maxWidth = "1280px";
+      frame.style.height = "auto";
+      frame.style.maxHeight = "100%";
+      frame.style.aspectRatio = "16 / 9";
     } else {
       frame.style.width = "100%";
+      frame.style.maxWidth = "100%";
       frame.style.height = "100%";
+      frame.style.maxHeight = "100%";
+      frame.style.aspectRatio = "";
+    }
+  }
+
+  _pushLivePatch() {
+    const frame = document.getElementById("webPreviewFrame");
+    if (!frame || !frame.contentWindow || !this.currentSite) return false;
+    try {
+      frame.contentWindow.postMessage({ type: "ws-live-patch", config: this.currentSite.config }, "*");
+      return true;
+    } catch {
+      return false;
     }
   }
 
   _scheduleSaveAndPreview() {
+    this._pushLivePatch();
     if (this._previewTimer) clearTimeout(this._previewTimer);
-    this._previewTimer = setTimeout(() => this.saveCurrentSite(true), 450);
+    this._previewTimer = setTimeout(() => this.saveCurrentSite(true, false), 600);
   }
 
   refreshPreview() {

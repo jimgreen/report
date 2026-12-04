@@ -44,7 +44,7 @@ import {
   toDocBlockFromBi,
   toDocBlockFromReport,
 } from "./widget_library.js";
-import { DOC_SHAPE_FLAT, getShapeMeta, renderDocShapeSvg, buildShapePickerHtml, convertChineseScript } from "./doc_shapes.js";
+import { DOC_SHAPE_GROUPS, DOC_SHAPE_FLAT, getShapeMeta, renderDocShapeSvg, buildShapePickerHtml, convertChineseScript } from "./doc_shapes.js";
 import { t } from "./i18n.js";
 
 const BLOCK_PALETTE = [
@@ -4697,6 +4697,7 @@ export class DocDesigner {
     const swDot = (c) => `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px;background:${c === "none" ? "transparent" : c};border:1px solid #94A3B8;"></span>`;
     menu.innerHTML = [
       !sMeta.lineOnly ? item("editText", "编辑文字") : "",
+      item("changeShape", "更改形状 (151种)...", ""),
       item("formatModal", "设置形状格式...", ""),
       sep,
       item("cut", "剪切", "Ctrl+X"),
@@ -4781,6 +4782,29 @@ export class DocDesigner {
           sel?.removeAllRanges();
           sel?.addRange(rng);
         }
+        return;
+      }
+      if (act === "changeShape") {
+        openQuickFormModal({
+          title: "无损更改矢量形状（保留尺寸、颜色与文字）",
+          confirmText: "应用形状",
+          fields: [
+            {
+              name: "shapeType",
+              label: "目标形状 (151种)",
+              type: "select",
+              value: blk.shapeType || "rect",
+              options: DOC_SHAPE_GROUPS.flatMap((g) => g.items.map((it) => ({ value: it.id, label: `${g.group} · ${it.name}` }))),
+            },
+          ],
+          onConfirm: (vals) => {
+            if (!vals.shapeType || vals.shapeType === blk.shapeType) return;
+            this._pushUndo();
+            blk.shapeType = vals.shapeType;
+            this.renderCanvas();
+            showToast(`已切换形状为：${getShapeMeta(vals.shapeType).name}`, "ok");
+          },
+        });
         return;
       }
       if (act === "formatModal") {

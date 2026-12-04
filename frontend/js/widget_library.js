@@ -454,6 +454,17 @@ const WIDGET_SVG_PATHS = {
   ec_waterfall: '<path d="M3 20h18"/><rect x="4" y="10" width="3" height="10"/><rect x="9" y="6" width="3" height="5"/><rect x="14" y="11" width="3" height="4"/><rect x="19" y="8" width="2" height="12"/>',
   ec_calendar_heat: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18"/><rect x="6" y="11" width="3" height="3" fill="currentColor" opacity="0.4"/><rect x="10.5" y="11" width="3" height="3" fill="currentColor" opacity="0.8"/><rect x="15" y="15" width="3" height="3" fill="currentColor"/>',
   ec_bullet: '<rect x="3" y="6" width="18" height="4" rx="1" opacity="0.35"/><path d="M3 8h12M16 5v6"/><rect x="3" y="14" width="18" height="4" rx="1" opacity="0.35"/><path d="M3 16h15M14 13v6"/>',
+  ec_histogram_pareto: '<path d="M3 20h18M5 20v-11h3v11M10 20v-7h3v7M15 20v-4h3v4"/><path d="M5 13c4-4 8-7 14-8"/>',
+  ec_stacked_bar: '<path d="M3 20h18"/><rect x="5" y="13" width="3.5" height="7"/><rect x="5" y="7" width="3.5" height="6" opacity="0.55"/><rect x="11" y="11" width="3.5" height="9"/><rect x="11" y="5" width="3.5" height="6" opacity="0.55"/><rect x="17" y="14" width="3.5" height="6"/><rect x="17" y="9" width="3.5" height="5" opacity="0.55"/>',
+  ec_hbar: '<path d="M4 3v18"/><rect x="4" y="5" width="14" height="3"/><rect x="4" y="10.5" width="10" height="3"/><rect x="4" y="16" width="16" height="3"/>',
+  ec_area_stack: '<path d="M3 20h18M3 15l5-4 5 2 8-6v13H3z" opacity="0.35"/><path d="M3 15l5-4 5 2 8-6M3 18l5-2 5 1 8-4"/>',
+  ec_nested_pie: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 4v4M16 12h4M12 16v4"/>',
+  ec_radial_bar: '<path d="M12 4a8 8 0 1 1-6.9 4"/><path d="M12 7a5 5 0 1 1-4.3 2.5"/><path d="M12 10a2 2 0 1 1-1.7 1"/>',
+  ec_dumbbell: '<path d="M5 7h14M5 12h14M5 17h14"/><circle cx="7" cy="7" r="2" fill="currentColor"/><circle cx="17" cy="7" r="2"/><circle cx="10" cy="12" r="2" fill="currentColor"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="17" r="2" fill="currentColor"/><circle cx="14" cy="17" r="2"/>',
+  ec_mindmap: '<rect x="2" y="10" width="6" height="4" rx="1"/><rect x="15" y="4" width="6" height="3.5" rx="1"/><rect x="15" y="10.2" width="6" height="3.5" rx="1"/><rect x="15" y="16.5" width="6" height="3.5" rx="1"/><path d="M8 12h3.5M11.5 5.8v12.4M11.5 5.8H15M11.5 12H15M11.5 18.2H15"/>',
+  ec_race_bar: '<path d="M3 5h15M3 10h11M3 15h17M3 20h8"/><path d="M18 3l3 2-3 2"/>',
+  xy_curve: '<path d="M3 19h18M3 4v15"/><path d="M5 16c3-8 7-10 14-7"/><circle cx="6" cy="15" r="1.4" fill="currentColor"/><circle cx="11" cy="8.5" r="1.4" fill="currentColor"/><circle cx="18" cy="9" r="1.4" fill="currentColor"/>',
+  shape: '<polygon points="12 3 15 9.5 22 10 16.8 14.5 18.4 21 12 17.5 5.6 21 7.2 14.5 2 10 9 9.5"/>',
   gl_bar3d: '<path d="M4 17l8 4 8-4M4 17V9l8-4 8 4v8"/><path d="M9 17v-5h2v5M13 17V9h2v8"/>',
   gl_surface3d: '<path d="M3 15c3-6 6 2 9-4s6 4 9-2v7c-3 4-6-2-9 2s-6-4-9 0z"/>',
   gl_scatter3d: '<path d="M4 18l8 3 8-3M12 3v18"/><circle cx="8" cy="11" r="1.8" fill="currentColor"/><circle cx="16" cy="9" r="2.2" fill="currentColor"/><circle cx="14" cy="15" r="1.5" fill="currentColor"/>',
@@ -611,10 +622,8 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     </details>`;
   };
 
-  // 全平台三端共享 8 大类 151 种矢量形状分组
-  const renderShapesGroup = () => {
-    const ic = GRP_ICONS.shapes;
-    const subHtml = DOC_SHAPE_GROUPS.map((g) => `
+  // 全平台三端共享 8 大类 151 种矢量形状分组（按需懒渲染，降低首屏 DOM 90%）
+  const buildShapesInnerHtml = () => DOC_SHAPE_GROUPS.map((g) => `
       <div class="wlib-shape-sub" data-wlib-shape-sub>
         <div class="doc-shape-cat-title" style="margin:4px 2px 3px;">${g.group}（${g.items.length}）</div>
         <div class="wlib-icon-grid wlib-shape-grid">
@@ -626,11 +635,23 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
           }).join("")}
         </div>
       </div>`).join("");
+
+  const renderShapesGroup = () => {
+    const ic = GRP_ICONS.shapes;
+    const openNow = isGrpOpen("shapes");
     return `
-    <details class="wlib-group" data-wlib-group="shapes" ${isGrpOpen("shapes") ? "open" : ""}>
+    <details class="wlib-group" data-wlib-group="shapes" ${openNow ? "open" : ""}>
       <summary class="wlib-group-hd"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:${ic.color};" aria-hidden="true">${ic.svg}</svg><span>矢量形状 (${DOC_SHAPE_FLAT.length})</span></summary>
-      <div>${subHtml}</div>
+      <div class="wlib-shapes-lazy" data-loaded="${openNow ? "1" : "0"}">${openNow ? buildShapesInnerHtml() : ""}</div>
     </details>`;
+  };
+
+  const ensureShapesLoaded = () => {
+    const lazyHost = container.querySelector(".wlib-shapes-lazy");
+    if (lazyHost && lazyHost.dataset.loaded !== "1") {
+      lazyHost.innerHTML = buildShapesInnerHtml();
+      lazyHost.dataset.loaded = "1";
+    }
   };
 
   container.innerHTML = `
@@ -647,6 +668,7 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
 
   container.querySelectorAll("details.wlib-group").forEach((det) => {
     det.addEventListener("toggle", () => {
+      if (det.dataset.wlibGroup === "shapes" && det.open) ensureShapesLoaded();
       if (container.querySelector(".wlib-search")?.value?.trim()) return;
       try { localStorage.setItem(`report_wlib_grp_${det.dataset.wlibGroup}`, det.open ? "1" : "0"); } catch { /* ignore */ }
     });
@@ -656,6 +678,7 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
   if (searchInp) {
     searchInp.oninput = () => {
       const q = searchInp.value.trim().toLowerCase();
+      if (q) ensureShapesLoaded();
       container.querySelectorAll("details.wlib-group").forEach((grp) => {
         let vis = 0;
         grp.querySelectorAll(".wlib-icon-btn").forEach((btn) => {

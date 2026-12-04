@@ -75,6 +75,21 @@ export const api = {
   overview: () => request("/api/overview"),
   clearCache: () => request("/api/cache/clear", { method: "POST" }),
 
+  // v22.0 网站设计器与一键打包发布
+  webSitePresets: () => request("/api/web-sites/presets"),
+  webSceneTemplates: () => request("/api/web-sites/scene-templates"),
+  listWebSites: (sceneCode = "") =>
+    request(`/api/web-sites${sceneCode && sceneCode !== "all" ? `?scene_code=${encodeURIComponent(sceneCode)}` : ""}`),
+  createWebSite: (data) => request("/api/web-sites", { method: "POST", body: JSON.stringify(data) }),
+  updateWebSite: (id, data) => request(`/api/web-sites/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteWebSite: (id) => request(`/api/web-sites/${id}`, { method: "DELETE" }),
+  publishWebSite: (id, publish = true) =>
+    request(`/api/web-sites/${id}/publish`, { method: "POST", body: JSON.stringify({ publish }) }),
+  cloneWebSite: (id, data = {}) =>
+    request(`/api/web-sites/${id}/clone`, { method: "POST", body: JSON.stringify(data) }),
+  generateWebSiteFromScene: (data) =>
+    request("/api/web-sites/generate-from-scene", { method: "POST", body: JSON.stringify(data) }),
+
   // 数据源
   listDatasourceTypes: () => request("/api/datasources/types"),
   listDatasources: () => request("/api/datasources"),
@@ -1750,11 +1765,14 @@ export function openQuickFormModal({
   title = "参数设置",
   fields = [],
   okText = "确定",
+  confirmText = "",
   cancelText = "取消",
+  danger = false,
   width = 390,
   onRender = null,
   onConfirm = null,
 } = {}) {
+  const effOkText = confirmText || okText;
   const escA = (s) =>
     String(s ?? "")
       .replace(/&/g, "&amp;")
@@ -1790,12 +1808,14 @@ export function openQuickFormModal({
       } else if (f.type === "color") {
         ctrl = `<input type="color" id="${id}" data-qfm-key="${escA(f.name)}" value="${escA(f.value || "#2563EB")}" style="width:42px;height:26px;padding:0;border:1px solid var(--border-color);border-radius:4px;cursor:pointer;" />`;
       } else {
-        ctrl = `<input type="text" class="ctrl-input${f.mono ? " mono" : ""}" id="${id}" data-qfm-key="${escA(f.name)}" value="${escA(f.value ?? "")}" placeholder="${escA(f.placeholder || "")}" />`;
+        const ro = f.readonly ? " readonly" : "";
+        ctrl = `<input type="text" class="ctrl-input${f.mono ? " mono" : ""}" id="${id}" data-qfm-key="${escA(f.name)}" value="${escA(f.value ?? "")}" placeholder="${escA(f.placeholder || "")}"${ro} />`;
       }
       return `<div class="qfm-row" data-qfm-row="${escA(f.name)}" style="display:grid;grid-template-columns:84px 1fr;gap:8px;align-items:center;">${lbl}${ctrl}</div>`;
     })
     .join("");
 
+  const okBtnStyle = danger ? ' style="background:#DC2626;border-color:#DC2626;color:#fff;"' : "";
   mask.innerHTML = `
     <div class="modal-box no-resize" style="width:${width}px;max-width:92vw;">
       <div class="modal-head">
@@ -1807,7 +1827,7 @@ export function openQuickFormModal({
       </div>
       <div class="modal-foot">
         <button type="button" class="btn" data-qfm-close="1">${escA(cancelText)}</button>
-        <button type="button" class="btn btn-primary" data-qfm-ok="1">${escA(okText)}</button>
+        <button type="button" class="btn btn-primary" data-qfm-ok="1"${okBtnStyle}>${escA(effOkText)}</button>
       </div>
     </div>`;
   document.body.appendChild(mask);
@@ -1848,8 +1868,13 @@ export function openQuickFormModal({
     else if (ev.target.closest("[data-qfm-ok]")) submit();
   });
   if (typeof onRender === "function") onRender(mask);
-  const firstInp = mask.querySelector("input, select, textarea");
-  firstInp?.focus();
-  if (firstInp && (firstInp.type === "text" || firstInp.type === "number")) firstInp.select?.();
+  if (danger) {
+    // 高危不可逆操作默认聚焦安全取消项，防止误按 Enter 销毁
+    mask.querySelector(".modal-foot [data-qfm-close]")?.focus();
+  } else {
+    const firstInp = mask.querySelector("input:not([readonly]), select, textarea");
+    firstInp?.focus();
+    if (firstInp && (firstInp.type === "text" || firstInp.type === "number")) firstInp.select?.();
+  }
   return mask;
 }

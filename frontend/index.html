@@ -126,7 +126,7 @@
           </button>
           <button type="button" class="nav" data-view="webDesigner">
             <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><ellipse cx="12" cy="12" rx="4.2" ry="9"/></svg></span>
-            <b data-i18n="nav.webDesigner">Web 建站</b>
+            <b data-i18n="nav.webDesigner">网站设计器</b>
           </button>
 
           <div class="side-title" data-i18n="side.ops">数据与运维</div>
@@ -2110,24 +2110,29 @@
         </div>
       </section>
 
-      <!-- 视图 3.5：Web 场景建站与一键打包发布（与 sheet / screen / doc 并列） -->
+      <!-- 视图 3.5：网站设计器（与 sheet / screen / doc 并列） -->
       <section class="view-panel" id="view-webDesigner">
         <div style="display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;">
-          <div style="display:flex;align-items:center;gap:6px;padding:4px 8px;height:38px;border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);flex-shrink:0;overflow-x:auto;">
-            <select class="ctrl-select" id="webSceneFilter" style="width:136px;height:26px;" title="按场景筛选"></select>
-            <select class="ctrl-select" id="webSiteSelect" style="width:190px;height:26px;" title="切换网站"></select>
-            <button type="button" class="btn btn-xs btn-primary" id="btnWebGenScene">⚡ 一键建站</button>
-            <button type="button" class="btn btn-xs" id="btnWebTplGallery">📋 场景模板库</button>
-            <button type="button" class="btn btn-xs" id="btnWebNew">＋ 新建</button>
-            <button type="button" class="btn btn-xs" id="btnWebClone">📑 克隆</button>
+          <div style="display:flex;align-items:center;gap:5px;padding:4px 8px;height:36px;border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);flex-shrink:0;overflow-x:auto;">
+            <select class="ctrl-select" id="webSceneFilter" style="width:120px;height:25px;" title="按场景筛选"></select>
+            <select class="ctrl-select" id="webSiteSelect" style="width:176px;height:25px;" title="切换网站"></select>
+            <button type="button" class="btn btn-xs btn-primary" id="btnWebGenScene" title="按当前场景一键建站">⚡ 一键建站</button>
+            <select class="ctrl-select" id="webQuickAction" style="width:104px;height:25px;" title="更多建站操作">
+              <option value="">站点操作 ▾</option>
+              <option value="gallery">📋 场景模板库</option>
+              <option value="new">＋ 新建空白站</option>
+              <option value="clone">📑 克隆当前站</option>
+              <option value="refresh">↻ 刷新预览</option>
+              <option value="delete">✕ 删除当前站</option>
+            </select>
+            <span class="tool-sep"></span>
             <button type="button" class="btn btn-xs btn-primary" id="btnWebSave">💾 保存</button>
-            <button type="button" class="btn btn-xs" id="btnWebPublish">🚀 发布上线</button>
-            <button type="button" class="btn btn-xs" id="btnWebOpenLive">↗ 打开线上站</button>
-            <button type="button" class="btn btn-xs" id="btnWebPackage">📦 打包下载 .zip</button>
-            <button type="button" class="btn btn-xs" id="btnWebDelete" style="color:var(--danger);">删除</button>
-            <div style="margin-left:auto;display:flex;align-items:center;gap:4px;">
+            <button type="button" class="btn btn-xs" id="btnWebPublish">🚀 发布</button>
+            <button type="button" class="btn btn-xs" id="btnWebOpenLive" title="在新标签页打开线上独立站">↗ 线上站</button>
+            <button type="button" class="btn btn-xs" id="btnWebPackage" title="导出独立部署 ZIP 包">📦 打包 .zip</button>
+            <div style="margin-left:auto;display:flex;align-items:center;gap:3px;flex-shrink:0;">
               <button type="button" class="btn btn-xs active" data-web-vp="desktop">桌面</button>
-              <button type="button" class="btn btn-xs" data-web-vp="wall">大屏墙</button>
+              <button type="button" class="btn btn-xs" data-web-vp="wall" title="16:9 指挥大屏墙模拟">16:9</button>
               <button type="button" class="btn btn-xs" data-web-vp="mobile">手机</button>
             </div>
           </div>

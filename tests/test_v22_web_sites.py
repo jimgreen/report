@@ -42,11 +42,15 @@ def test_v22_web_sites_presets_and_seed_sites() -> None:
         "site_exhibition_wall",
     }.issubset(codes)
 
-    # 校验预置独立发布页可直接 200 访问
+    # 校验预置独立发布页可直接 200 访问且正确引入运行时与热更新监听
     r_live = client.get("/site/site_power_grid")
     assert r_live.status_code == 200
     assert "电力系统调度运行门户" in r_live.text
     assert "WS_SITE" in r_live.text
+    assert 'from "/static/js/widget_library.js"' in r_live.text
+    assert "/static/css/app.css" in r_live.text
+    assert "ws-live-patch" in r_live.text
+    assert 'method: "POST"' in r_live.text
 
 
 def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
@@ -104,6 +108,13 @@ def test_v22_web_site_scene_generate_customize_publish_and_package() -> None:
         snap = json.loads(zf.read("site_config.json").decode("utf-8"))
         assert snap["site"]["code"] == "site_test_gen_v22"
         assert snap["config"]["theme"] == "gov_red_gold"
+
+    # 4.5 校验含离线静态运行时打包 ZIP
+    r_pkg_rt = client.post(f"/api/web-sites/{sid}/package?include_runtime=1")
+    assert r_pkg_rt.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_pkg_rt.content)) as zf_rt:
+        rt_names = set(zf_rt.namelist())
+        assert "static/css/app.css" in rt_names and "static/js/screen_runtime.js" in rt_names
 
     # 5. 软删除测试站
     r_del = client.delete(f"/api/web-sites/{sid}")

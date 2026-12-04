@@ -1472,6 +1472,17 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
         pushDragUndo();
         let prevIdx = -1;
         let prevVal = null;
+        let dragRafId = 0;
+        let lastMoveEv = null;
+
+        const scheduleDragPaint = () => {
+          if (dragRafId) return;
+          dragRafId = requestAnimationFrame(() => {
+            dragRafId = 0;
+            paintCanvas();
+            if (lastMoveEv) updateHover(lastMoveEv);
+          });
+        };
 
         const applyAt = (ev) => {
           const curX = ev.clientX - rect.left;
@@ -1492,13 +1503,17 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
           }
           prevIdx = idx;
           prevVal = val;
-          paintCanvas();
-          updateHover(ev);
+          lastMoveEv = ev;
+          scheduleDragPaint();
         };
 
         applyAt(e);
         const onMove = (mv) => applyAt(mv);
         const onUp = () => {
+          if (dragRafId) {
+            cancelAnimationFrame(dragRafId);
+            dragRafId = 0;
+          }
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
           repaint();

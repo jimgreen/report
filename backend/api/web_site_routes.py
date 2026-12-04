@@ -129,9 +129,9 @@ def api_publish_web_site(site_id: int, body: WebSitePublishBody = WebSitePublish
 
 
 @web_site_router.post("/{site_id}/package")
-def api_package_web_site(site_id: int) -> Response:
+def api_package_web_site(site_id: int, include_runtime: int = Query(default=0)) -> Response:
     try:
-        filename, data = build_web_site_package_zip(site_id)
+        filename, data = build_web_site_package_zip(site_id, include_runtime=bool(include_runtime))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return Response(

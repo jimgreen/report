@@ -3521,6 +3521,9 @@ export class ScreenDesigner {
           ["ctrl_input", "ctrl_spinbox", "ctrl_select", "ctrl_slider", "ctrl_dial"],
           ["ctrl_label", "ctrl_lcd", "ctrl_led", "ctrl_progress_bar"],
           ["ctrl_button", "ctrl_split_button"],
+          ["bar", "line", "combo", "ec_stacked_bar", "ec_hbar", "ec_area_stack", "ec_histogram_pareto", "ec_race_bar"],
+          ["pie", "ec_nested_pie", "ec_radial_bar", "ec_sunburst", "ec_treemap"],
+          ["ec_dumbbell", "ec_bullet", "ec_waterfall"],
         ].find((grp) => grp.includes(w.type));
         if (!fam || hasMulti) return [];
         return fam
@@ -7232,7 +7235,9 @@ export class ScreenDesigner {
           <select class="ctrl-select" id="biMdlXField">${buildFieldSelectOptionsHtml(ds, curX, false)}</select>
           <select class="ctrl-select" id="biMdlYField">${buildFieldSelectOptionsHtml(ds, curY, false)}</select>
         </div>
-        ${["line", "scatter", "combo"].includes(w.type) ? `<label>第二指标 Y2</label><select class="ctrl-select" id="biMdlYField2">${buildFieldSelectOptionsHtml(ds, curY2, true, "—")}</select>` : ""}
+        ${["line", "scatter", "combo", "ec_stacked_bar", "ec_area_stack", "ec_dumbbell", "ec_nested_pie"].includes(w.type) ? `<label>第二指标 Y2</label><select class="ctrl-select" id="biMdlYField2">${buildFieldSelectOptionsHtml(ds, curY2, true, "—")}</select>` : ""}
+        ${w.type === "ec_stacked_bar" ? `<label>堆积模式</label><select class="ctrl-select" id="biMdlStackPct"><option value="0" ${!st.stackPct ? "selected" : ""}>标准绝对值堆积</option><option value="1" ${st.stackPct ? "selected" : ""}>100% 百分比堆积</option></select>` : ""}
+        ${w.type === "ec_mindmap" ? `<label>导图布局</label><select class="ctrl-select" id="biMdlMindmapLayout"><option value="orthogonal" ${(st.mindmapLayout || "orthogonal") === "orthogonal" ? "selected" : ""}>正交树状（左右）</option><option value="radial" ${st.mindmapLayout === "radial" ? "selected" : ""}>径向发散（中心辐射）</option></select>` : ""}
         ${w.type === "map" ? `<label>离线地图</label><select class="ctrl-select" id="biMdlGeoCode"><option value="">内置中国轮廓</option>${geoMaps.map((gm) => `<option value="${esc(gm.code)}" ${dc.geoMapCode === gm.code ? "selected" : ""}>${esc(gm.name)}</option>`).join("")}</select>` : ""}
       `;
     };
@@ -8030,6 +8035,10 @@ export class ScreenDesigner {
           w.dataConfig.yField = document.getElementById("biMdlYField")?.value || "";
           const y2El = document.getElementById("biMdlYField2");
           if (y2El) w.dataConfig.yField2 = y2El.value || "";
+          const stackEl = document.getElementById("biMdlStackPct");
+          if (stackEl) w.style.stackPct = stackEl.value === "1";
+          const mmEl = document.getElementById("biMdlMindmapLayout");
+          if (mmEl) w.style.mindmapLayout = mmEl.value || "orthogonal";
           const geoEl = document.getElementById("biMdlGeoCode");
           if (geoEl) w.dataConfig.geoMapCode = geoEl.value || "";
         }

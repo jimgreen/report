@@ -16,6 +16,7 @@ import json
 import re
 import zipfile
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from backend.db import get_meta_conn, get_uploads_dir
@@ -525,14 +526,21 @@ def render_published_site_html(
     site_json = json.dumps({"id": site.get("id"), "code": site.get("code"), "name": site.get("name"), "scene_code": site.get("scene_code"), "config": cfg}, ensure_ascii=False)
     snap_json = json.dumps(snapshot_bundle or {}, ensure_ascii=False)
 
+    online_head_links = (
+        ""
+        if standalone
+        else """  <link rel="stylesheet" href="/static/css/app.css" />
+  <script src="/static/vendor/echarts.min.js"></script>"""
+    )
     online_imports = (
         ""
         if standalone
         else """
   <script type="module">
-    import { renderScreenWithContainers } from "/static/js/screen_runtime.js";
+    import { ScreenRuntime, renderScreenWithContainers } from "/static/js/screen_runtime.js";
+    import { CONTAINER_WIDGET_TYPES } from "/static/js/widget_library.js";
     import { renderBiWidget } from "/static/js/charts.js";
-    window.__WS_RUNTIME = { renderScreenWithContainers, renderBiWidget };
+    window.__WS_RUNTIME = { ScreenRuntime, renderScreenWithContainers, CONTAINER_WIDGET_TYPES, renderBiWidget };
     window.dispatchEvent(new CustomEvent("ws-runtime-ready"));
   </script>"""
     )
@@ -543,6 +551,7 @@ def render_published_site_html(
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{html.escape(title)}</title>
+{online_head_links}
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     html, body {{ width: 100%; height: 100%; overflow: hidden; font-family: var(--ws-font, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif); background: var(--ws-bg, #071226); color: var(--ws-text, #E2E8F0); }}
@@ -651,7 +660,7 @@ def render_published_site_html(
       serif: 'Georgia, "Songti SC", "SimSun", serif',
     }};
 
-    const cfg = WS_SITE.config || {{}};
+    let cfg = WS_SITE.config || {{}};
     let curTheme = cfg.theme || "scada_navy";
     let curLang = cfg.i18n?.defaultLang || "zh-CN";
     let curNodeId = cfg.site?.defaultNodeId || "";
@@ -660,6 +669,7 @@ def render_published_site_html(
     let openTabs = [];
     let carouselPlaying = true;
     let carouselTimer = null;
+    let activeRuntime = null;
 
     function flattenLeaves(nodes) {{
       const out = [];
@@ -670,7 +680,7 @@ def render_published_site_html(
       }});
       return out;
     }}
-    const allLeaves = flattenLeaves(cfg.navTree || []);
+    let allLeaves = flattenLeaves(cfg.navTree || []);
     if (!curNodeId && allLeaves.length) curNodeId = cfg.layout === "split_portal" ? "__portal__" : allLeaves[0].id;
     if (curNodeId && curNodeId !== "__portal__") openTabs = [curNodeId];
 
@@ -986,6 +996,10 @@ def render_published_site_html(
     }}
 
     async function loadActiveNode() {{
+      if (activeRuntime?.destroy) {{
+        try {{ activeRuntime.destroy(); }} catch {{}}
+        activeRuntime = null;
+      }}
       const host = document.getElementById("wsStageHost");
       if (curNodeId === "__portal__") {{
         host.innerHTML = `<div class="ws-portal-grid">${{allLeaves.map((n) => `<div class="ws-portal-card" data-open-nid="${{n.id}}"><div style="font-weight:700;margin-bottom:6px;">${{tNode(n)}}</div><div style="font-size:11px;color:var(--ws-muted);">${{n.nodeType}} · ${{n.targetCode || ""}}</div></div>`).join("")}}</div>`;
@@ -1022,11 +1036,16 @@ def render_published_site_html(
             fetch(`${{apiBase}}/api/dashboards/${{node.targetId}}`),
             fetch(`${{apiBase}}/api/dashboards/${{node.targetId}}/data`, {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ params: qParams }}) }}),
           ]);
+          if (!dRes.ok) throw new Error(`大屏定义加载失败 HTTP ${{dRes.status}}`);
           const dash = await dRes.json();
-          const dataPack = await dataRes.json();
+          const dataPack = dataRes.ok ? await dataRes.json() : {{}};
           const dcfg = dash.config || {{}};
+          const datasetsMap = dataPack.datasets || {{}};
+          const pages = Array.isArray(dcfg.pages) && dcfg.pages.length ? dcfg.pages : [{{ widgets: dcfg.widgets || [] }}];
+          const widgets = pages[0].widgets || dcfg.widgets || [];
           const cw = Number(dcfg.width || 1280), ch = Number(dcfg.height || 720);
-          host.innerHTML = `<div id="wsCanvasStage" style="position:relative;width:${{cw}}px;height:${{ch}}px;transform-origin:top left;"></div>`;
+          const bgStyle = dcfg.bgColor || "transparent";
+          host.innerHTML = `<div id="wsCanvasStage" class="bi-canvas" style="position:relative;width:${{cw}}px;height:${{ch}}px;background:${{bgStyle}};transform-origin:top left;flex-shrink:0;"></div>`;
           const stage = document.getElementById("wsCanvasStage");
           const fit = () => {{
             const sc = Math.min((host.clientWidth - 12) / cw, (host.clientHeight - 12) / ch);
@@ -1034,20 +1053,99 @@ def render_published_site_html(
           }};
           fit();
           window.onresize = fit;
-          if (window.__WS_RUNTIME?.renderScreenWithContainers) {{
-            window.__WS_RUNTIME.renderScreenWithContainers(stage, dash, dataPack.widgets || {{}}, {{ interactive: true }});
+          const RT = window.__WS_RUNTIME;
+          if (RT?.renderScreenWithContainers && RT?.renderBiWidget) {{
+            const runtime = RT.ScreenRuntime ? new RT.ScreenRuntime({{
+              config: dcfg,
+              widgets,
+              datasetsMap,
+              canvasEl: stage,
+              dashboardId: dash.id,
+              interactive: true,
+            }}) : null;
+            activeRuntime = runtime;
+            const containerTypes = RT.CONTAINER_WIDGET_TYPES || new Set(["container_tabs", "container_panel", "container_scroll", "container_splitter"]);
+            const noHeadTypes = new Set(["kpi", "text", "decoration", "shape", "image", "clock", "marquee", "countdown", "video", "iframe"]);
+            const createWidgetNode = (w) => {{
+              const el = document.createElement("div");
+              const isDeco = w.type === "decoration" || w.type === "shape";
+              const isCtrl = String(w.type || "").startsWith("ctrl_");
+              el.className = `bi-widget ${{(w.style || {{}}).frame === "tech" ? "frame-tech" : ""}} ${{isDeco ? "is-deco" : ""}} ${{isCtrl ? "is-qctrl" : ""}}`.trim();
+              el.dataset.wid = w.id;
+              el.dataset.wtype = w.type || "";
+              el.style.position = "absolute";
+              el.style.left = `${{w.x || 0}}px`;
+              el.style.top = `${{w.y || 0}}px`;
+              el.style.width = `${{w.w || 320}}px`;
+              el.style.height = `${{w.h || 200}}px`;
+              el.style.zIndex = String(w.zIndex || 1);
+              const showHead = !noHeadTypes.has(w.type) && (w.style || {{}}).showHeader !== false && w.title;
+              if (showHead) {{
+                const head = document.createElement("div");
+                head.className = "bi-widget-head";
+                head.innerHTML = `<span class="bi-widget-title">${{w.title || ""}}</span>`;
+                el.appendChild(head);
+              }}
+              const body = document.createElement("div");
+              body.className = "bi-widget-body";
+              el.appendChild(body);
+              if (!containerTypes.has(w.type)) {{
+                requestAnimationFrame(() => RT.renderBiWidget(body, w, datasetsMap, {{
+                  interactive: true,
+                  runtime,
+                  onSignal: (srcW, sig, payload) => runtime?.emit?.(srcW.id, sig, payload),
+                }}));
+              }}
+              return el;
+            }};
+            RT.renderScreenWithContainers(stage, widgets, createWidgetNode, {{ runtime, datasetsMap, designMode: false }});
+            runtime?.startTimers?.();
           }}
         }} catch (err) {{
-          host.innerHTML = `<div class="ws-empty">大屏加载失败: ${{err}}</div>`;
+          host.innerHTML = `<div class="ws-empty">大屏加载失败: ${{err.message || err}}</div>`;
         }}
-      }} else if (node.nodeType === "document" && node.targetId) {{
-        host.innerHTML = `<iframe class="ws-doc-frame" src="${{apiBase}}/api/documents/${{node.targetId}}/export?format=html"></iframe>`;
-      }} else if (node.nodeType === "report" && node.targetId) {{
-        host.innerHTML = `<iframe class="ws-doc-frame" src="${{apiBase}}/api/reports/${{node.targetId}}/export?format=html"></iframe>`;
+      }} else if ((node.nodeType === "document" || node.nodeType === "report") && node.targetId) {{
+        const label = node.nodeType === "document" ? "文档" : "表单";
+        host.innerHTML = `<div class="ws-empty">正在生成${{label}}预览...</div>`;
+        try {{
+          const ep = node.nodeType === "document"
+            ? `${{apiBase}}/api/documents/${{node.targetId}}/export`
+            : `${{apiBase}}/api/reports/${{node.targetId}}/export`;
+          const resp = await fetch(ep, {{
+            method: "POST",
+            headers: {{ "Content-Type": "application/json" }},
+            body: JSON.stringify({{ format: "html", params: qParams }}),
+          }});
+          if (!resp.ok) throw new Error(`HTTP ${{resp.status}}`);
+          const htmlText = await resp.text();
+          host.innerHTML = `<iframe class="ws-doc-frame"></iframe>`;
+          host.querySelector("iframe").srcdoc = htmlText;
+        }} catch (err) {{
+          host.innerHTML = `<div class="ws-empty">${{label}}加载失败: ${{err.message || err}}</div>`;
+        }}
       }} else {{
         host.innerHTML = `<div class="ws-empty">未绑定有效模板</div>`;
       }}
     }}
+
+    // 接收网站设计器的实时热更新补丁（0ms 无刷新更新风格、布局、顶栏、底图与目录树）
+    window.addEventListener("message", (ev) => {{
+      const d = ev.data;
+      if (!d || d.type !== "ws-live-patch" || !d.config) return;
+      const prevNodeId = curNodeId;
+      cfg = d.config;
+      curTheme = cfg.theme || curTheme;
+      if (cfg.i18n?.defaultLang && !(cfg.i18n.enabledLangs || []).includes(curLang)) curLang = cfg.i18n.defaultLang;
+      allLeaves = flattenLeaves(cfg.navTree || []);
+      if (!allLeaves.find((x) => x.id === curNodeId) && curNodeId !== "__portal__") {{
+        curNodeId = cfg.site?.defaultNodeId || (allLeaves[0]?.id || "");
+      }}
+      if (!activeGroupId && (cfg.navTree || []).length) activeGroupId = cfg.navTree[0].id;
+      applyThemeAndBg();
+      renderAuthGateIfNeeded();
+      renderAllChrome();
+      if (curNodeId !== prevNodeId) loadActiveNode();
+    }});
 
     setInterval(() => {{
       const ck = document.getElementById("wsClock");
@@ -1079,8 +1177,8 @@ def render_published_site_html(
 </html>"""
 
 
-def build_web_site_package_zip(site_id: int) -> tuple[str, bytes]:
-    """将指定 Web 站点一键打包为标准可独立部署的 ZIP 发布包。"""
+def build_web_site_package_zip(site_id: int, include_runtime: bool = False) -> tuple[str, bytes]:
+    """将指定 Web 站点一键打包为标准可独立部署的 ZIP 发布包（可选内含静态运行时）。"""
     site = get_web_site(site_id)
     if not site:
         raise ValueError("站点不存在")
@@ -1162,5 +1260,15 @@ server {{
         zf.writestr("DEPLOY_README.md", deploy_md.encode("utf-8"))
         for rel_path, raw_bytes in assets_to_pack:
             zf.writestr(rel_path, raw_bytes)
+        if include_runtime:
+            fe_root = Path(__file__).resolve().parents[2] / "frontend"
+            for sub in ("css/app.css", "vendor/echarts.min.js"):
+                fp = fe_root / sub
+                if fp.is_file():
+                    zf.writestr(f"static/{sub}", fp.read_bytes())
+            js_dir = fe_root / "js"
+            if js_dir.is_dir():
+                for jf in js_dir.glob("*.js"):
+                    zf.writestr(f"static/js/{jf.name}", jf.read_bytes())
 
     return f"site_{site['code']}.zip", buf.getvalue()
