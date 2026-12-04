@@ -53,33 +53,49 @@ export class ScreenRuntime {
     this.widgetValues = {};
     this.widgetLogs = {};
     this.widgetFlags = {};
+    this.stateMachine = this.config.stateMachine || null;
+    this.actions = Array.isArray(this.config.actions) ? this.config.actions : [];
+    this.actionDisabled = {};
+    this.proxyFilters = {};
     this._timers = new Map();
     this._pollers = new Set();
     this._throttleMap = new Map();
     this._sse = null;
+    this._shortcutHandler = null;
     this._emitDepth = 0;
 
     // 初始化交互控件默认值与容器激活 Tab
     (this.widgets || []).forEach((w) => {
       const st = w.style || {};
       if (st.defaultValue !== undefined) this.widgetValues[w.id] = st.defaultValue;
-      if (w.type === "ctrl_tab_container" || w.type === "ctrl_stack_container") {
+      if (w.type === "ctrl_tab_container" || w.type === "ctrl_stack_container" || w.type === "ctrl_toolbox" || w.type === "ctrl_wizard") {
         const tabs = Array.isArray(st.tabs) ? st.tabs : [];
         this.widgetFlags[w.id] = { activeTab: st.activeTab || tabs[0]?.key || "tab_1" };
       } else if (w.type === "ctrl_dialog") {
         this.widgetFlags[w.id] = { dialogOpen: false };
       } else if (w.type === "ctrl_group_box") {
         this.widgetFlags[w.id] = { collapsed: false, disabled: false };
+      } else if (w.type === "ctrl_dock") {
+        this.widgetFlags[w.id] = { dockSide: st.dockSide || "right", collapsed: Boolean(st.collapsed) };
+      } else if (w.type === "ctrl_mdi") {
+        this.widgetFlags[w.id] = { layoutMode: st.layoutMode || "tile" };
       }
     });
+    if (this.stateMachine?.currentState) {
+      this.vars._ui_state = this.stateMachine.currentState;
+    }
 
     if (this.interactive) {
       this._connectMessageStream();
+      this._bindActionShortcuts();
       (this.widgets || []).forEach((w) => {
         if (w.type === "ctrl_timer" && w.style?.autoStart) {
           this.toggleTimerWidget(w, true);
         }
       });
+      if (this.stateMachine?.currentState) {
+        requestAnimationFrame(() => this.applyUiState(this.stateMachine.currentState, true));
+      }
     }
   }
 
@@ -104,10 +120,111 @@ export class ScreenRuntime {
       try { this._sse.close(); } catch { /* ignore */ }
       this._sse = null;
     }
+    if (this._shortcutHandler && typeof window !== "undefined") {
+      window.removeEventListener("keydown", this._shortcutHandler);
+      this._shortcutHandler = null;
+    }
     this._timers.forEach((tid) => clearInterval(tid));
     this._timers.clear();
     this._pollers.forEach((tid) => clearTimeout(tid));
     this._pollers.clear();
+  }
+
+  _bindActionShortcuts() {
+    if (typeof window === "undefined" || !this.actions.length) return;
+    const normKey = (ev) => {
+      const parts = [];
+      if (ev.ctrlKey) parts.push("ctrl");
+      if (ev.altKey) parts.push("alt");
+      if (ev.shiftKey) parts.push("shift");
+      parts.push(String(ev.key || "").toLowerCase());
+      return parts.join("+");
+    };
+    this._shortcutHandler = (ev) => {
+      const tag = (ev.target?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const pressed = normKey(ev);
+      const act = this.actions.find((a) => a && a.shortcut && String(a.shortcut).trim().toLowerCase() === pressed);
+      if (!act || this.isActionDisabled(act.code)) return;
+      ev.preventDefault();
+      this.execAction(act.code, { value: act.code, label: act.label || act.code, via: "shortcut" });
+    };
+    window.addEventListener("keydown", this._shortcutHandler);
+  }
+
+  isActionDisabled(actionCode) {
+    return Boolean(this.actionDisabled[actionCode]);
+  }
+
+  setActionState(actionCode, disabled) {
+    if (!actionCode) return;
+    this.actionDisabled[actionCode] = Boolean(disabled);
+    (this.widgets || []).forEach((w) => {
+      if (w.style?.actionCode === actionCode) this.rerenderWidget(w.id);
+    });
+  }
+
+  async execAction(actionCode, payload = {}) {
+    const act = this.actions.find((a) => a && a.code === actionCode);
+    if (!act || this.isActionDisabled(actionCode)) return;
+    if (act.slot) {
+      await this._execSlot({ sourceId: `action:${actionCode}`, targetId: act.targetId || "", slot: act.slot, params: act.params || {} }, payload);
+    } else {
+      showToast(`已触发动作：${act.label || actionCode}`, "info");
+    }
+  }
+
+  applyUiState(stateId, silent = false) {
+    const sm = this.stateMachine;
+    if (!sm || !Array.isArray(sm.states)) return;
+    const stObj = sm.states.find((s) => s && s.id === stateId);
+    if (!stObj) return;
+    sm.currentState = stateId;
+    this.vars._ui_state = stObj.label || stateId;
+    this.vars._ui_state_id = stateId;
+    (stObj.rules || []).forEach((r) => {
+      if (!r || !r.widgetId) return;
+      const card = this.canvasEl?.querySelector(`.bi-widget[data-wid="${r.widgetId}"]`);
+      if (r.visible !== undefined && card) {
+        card.style.display = r.visible ? "" : "none";
+      }
+      if (r.disabled !== undefined) {
+        this.widgetFlags[r.widgetId] = { ...(this.widgetFlags[r.widgetId] || {}), disabled: Boolean(r.disabled) };
+        card?.classList.toggle("is-ctrl-disabled", Boolean(r.disabled));
+        this.rerenderWidget(r.widgetId);
+      }
+      if (r.actionCode && r.actionDisabled !== undefined) {
+        this.setActionState(r.actionCode, Boolean(r.actionDisabled));
+      }
+    });
+    this.rerenderVarSubscribers();
+    if (!silent) showToast(`界面状态切换至：${stObj.label || stateId}`, "info");
+  }
+
+  _getDatasetsForWidget(w) {
+    const pf = this.proxyFilters[w.id];
+    const code = w.dataConfig?.datasetCode;
+    if (!pf || !code || !this.datasetsMap?.[code]?.rows) return this.datasetsMap;
+    const orig = this.datasetsMap[code];
+    const filtered = (orig.rows || []).filter((row) => {
+      const rv = row?.[pf.field];
+      if (pf.op === "eq") return String(rv ?? "") === String(pf.value ?? "");
+      if (pf.op === "contains") return String(rv ?? "").toLowerCase().includes(String(pf.value ?? "").toLowerCase());
+      if (pf.op === "in") {
+        const arr = Array.isArray(pf.value) ? pf.value.map(String) : String(pf.value || "").split(",").map((s) => s.trim()).filter(Boolean);
+        return !arr.length || arr.includes(String(rv ?? ""));
+      }
+      if (pf.op === "between") {
+        const parts = Array.isArray(pf.value) ? pf.value : String(pf.value || "").split(",");
+        const lo = Number(parts[0]);
+        const hi = Number(parts[1]);
+        const n = Number(rv);
+        if (!Number.isFinite(n)) return false;
+        return (!Number.isFinite(lo) || n >= lo) && (!Number.isFinite(hi) || n <= hi);
+      }
+      return true;
+    });
+    return { ...this.datasetsMap, [code]: { ...orig, rows: filtered } };
   }
 
   resolveTemplate(input, eventPayload = {}) {
@@ -115,8 +232,8 @@ export class ScreenRuntime {
     if (typeof input !== "string") return input;
     return input.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, expr) => {
       const k = String(expr || "").trim();
-      if (k.startsWith("vars.")) {
-        const v = _getPath(this.vars, k.slice(5));
+      if (k.startsWith("vars.") || k.startsWith("var.")) {
+        const v = _getPath(this.vars, k.slice(k.indexOf(".") + 1));
         return v === undefined || v === null ? "" : String(v);
       }
       if (k.startsWith("event.")) {
@@ -258,7 +375,7 @@ export class ScreenRuntime {
         return;
       }
     }
-    renderBiWidget(body, w, this.datasetsMap, {
+    renderBiWidget(body, w, this._getDatasetsForWidget(w), {
       interactive: this.interactive,
       runtime: this,
       onSignal: (srcW, sig, payload) => this.emit(srcW.id, sig, payload),
@@ -270,7 +387,10 @@ export class ScreenRuntime {
 
   rerenderVarSubscribers() {
     (this.widgets || []).forEach((w) => {
-      if ((w.type === "ctrl_label" || w.type === "ctrl_lcd") && (w.style?.valueMode === "expr" || String(w.style?.template || "").includes("{{"))) {
+      if (
+        w.type === "ctrl_status_bar" ||
+        ((w.type === "ctrl_label" || w.type === "ctrl_lcd") && (w.style?.valueMode === "expr" || String(w.style?.template || "").includes("{{")))
+      ) {
         this.rerenderWidget(w.id);
       }
     });
@@ -554,6 +674,37 @@ export class ScreenRuntime {
       } else if (typeof this.onNavigate === "function") {
         await this.onNavigate({ targetType: p.targetType, targetId: Number(p.targetId || 0), params: this.vars });
       }
+      return;
+    }
+
+    if (slot === "switch_state") {
+      const stateId = String(this.resolveTemplate(p.stateId ?? "{{event.value}}", payload) || "").trim();
+      if (stateId) this.applyUiState(stateId);
+      return;
+    }
+
+    if (slot === "exec_action") {
+      const actCode = String(this.resolveTemplate(p.actionCode ?? "{{event.value}}", payload) || "").trim();
+      if (actCode) await this.execAction(actCode, payload);
+      return;
+    }
+
+    if (slot === "set_action_state") {
+      const actCode = String(p.actionCode || "").trim();
+      if (actCode) this.setActionState(actCode, p.disabled !== undefined ? Boolean(p.disabled) : !this.isActionDisabled(actCode));
+      return;
+    }
+
+    if (slot === "filter_widget" && targetId) {
+      const val = this.resolveTemplate(p.value ?? "{{event.value}}", payload);
+      const fld = String(p.field || "").trim();
+      const op = String(p.op || "contains");
+      if (!fld || val === "" || val === "全部") {
+        delete this.proxyFilters[targetId];
+      } else {
+        this.proxyFilters[targetId] = { field: fld, op, value: val };
+      }
+      this.rerenderWidget(targetId);
     }
   }
 
@@ -819,19 +970,21 @@ export class ScreenRuntime {
     ov.id = "rtWritebackOverlay";
     ov.className = "modal-overlay open";
     ov.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.62);backdrop-filter:blur(2px);";
-    const rowsHtml = changes
+    const previewChanges = changes.slice(0, 60);
+    const rowsHtml = previewChanges
       .map((c, idx) => {
         const delta = Number((Number(c.newValue) - Number(c.oldValue)).toFixed(2));
+        const colTag = c.dbField && c.dbField !== c.field ? ` [${c.dbField}]` : "";
         return `<tr>
           <td class="num mono">${idx + 1}</td>
-          ${isMultiSeries ? `<td>${_esc(c.seriesTitle || c.field || field)}</td>` : ""}
-          <td class="mono">${_esc(c.xLabel ?? c.row?.[resolvedPk] ?? "")}</td>
+          ${isMultiSeries ? `<td>${_esc((c.seriesTitle || c.field || field) + colTag)}</td>` : ""}
+          <td class="mono">${_esc(c.xLabel ?? c.row?.[resolvedPk] ?? "")}${!isMultiSeries && colTag ? _esc(colTag) : ""}</td>
           <td class="num mono">${_esc(c.oldValue)}</td>
           <td class="num mono" style="color:var(--accent);font-weight:700;">${_esc(c.newValue)}</td>
           <td class="num mono" style="color:${delta >= 0 ? "#10B981" : "#EF4444"};">${delta >= 0 ? "+" : ""}${delta}</td>
         </tr>`;
       })
-      .join("");
+      .join("") + (changes.length > 60 ? `<tr><td colspan="${isMultiSeries ? 6 : 5}" style="text-align:center;color:var(--text-tertiary);">… 其余 ${changes.length - 60} 个点位省略预览，提交时将全部原子写入</td></tr>` : "");
     const modalTitle = isMultiSeries
       ? `📈 确认多曲线批量回写（${uniqFields.length} 条曲线 · ${changes.length} 点）`
       : `📈 确认曲线拖拽批量回写（${changes.length} 点）`;
@@ -875,9 +1028,18 @@ export class ScreenRuntime {
       if (btn) btn.disabled = true;
       try {
         const updates = changes.map((c) => {
+          const targetField = c.dbField || c.field || field;
+          if (c.whereKeys && typeof c.whereKeys === "object" && Object.keys(c.whereKeys).length) {
+            return {
+              field: targetField,
+              value: c.newValue,
+              where_keys: c.whereKeys,
+              old_value: c.oldValue,
+            };
+          }
           const pkVal = c.row && Object.prototype.hasOwnProperty.call(c.row, resolvedPk) ? c.row[resolvedPk] : c.xLabel;
           return {
-            field: c.field || field,
+            field: targetField,
             value: c.newValue,
             pk_field: resolvedPk,
             pk_value: pkVal,
@@ -1195,7 +1357,228 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
           const ob = Number.isFinite(Number(b.layoutOrder)) ? Number(b.layoutOrder) : 999999;
           return oa - ob;
         });
-        orderedKids.forEach((cw) => mountOne(cw, bodyDiv));
+        orderedKids.forEach((cw) => {
+          mountOne(cw, bodyDiv);
+          const stretch = Number(cw.style?.layoutStretch || 0);
+          if (stretch > 0 && dir !== "grid") {
+            const cNode = bodyDiv.querySelector(`:scope > .bi-widget[data-wid="${cw.id}"]`);
+            if (cNode) cNode.style.flex = `${stretch} 1 0%`;
+          }
+        });
+      } else if (w.type === "ctrl_toolbox") {
+        const tabs = resolveContainerTabs(w, datasetsMap);
+        const activeTab = runtime?.widgetFlags?.[w.id]?.activeTab || (tabs.some((tb) => tb.key === st.activeTab) ? st.activeTab : tabs[0].key);
+        const bodyDiv = document.createElement("div");
+        bodyDiv.className = "qct-body qct-toolbox-body";
+        node.appendChild(bodyDiv);
+        const tabKeySet = new Set(tabs.map((tb) => tb.key));
+        tabs.forEach((tb) => {
+          const isAct = tb.key === activeTab;
+          const sec = document.createElement("div");
+          sec.className = `qct-tb-sec ${isAct ? "is-open" : ""}`;
+          sec.innerHTML = `<button type="button" class="qct-tb-head" data-tb-key="${_esc(tb.key)}"><span>${isAct ? "▾" : "▸"} ${_esc(tb.label || tb.key)}</span></button><div class="qct-tb-pane" ${isAct ? "" : "hidden"}></div>`;
+          bodyDiv.appendChild(sec);
+          const pane = sec.querySelector(".qct-tb-pane");
+          kids
+            .filter((cw) => (tabKeySet.has(cw.parentTab) ? cw.parentTab : tabs[0].key) === tb.key)
+            .forEach((cw) => mountOne(cw, pane, tb.key));
+          sec.querySelector(".qct-tb-head")?.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            if (designMode) {
+              w.style = { ...(w.style || {}), activeTab: tb.key };
+              options.onDesignTabSwitch?.(w, tb.key);
+            } else {
+              if (runtime) runtime.widgetFlags[w.id] = { ...(runtime.widgetFlags[w.id] || {}), activeTab: tb.key };
+              bodyDiv.querySelectorAll(".qct-tb-sec").forEach((sEl) => {
+                const k = sEl.querySelector(".qct-tb-head")?.dataset.tbKey;
+                const open = k === tb.key;
+                sEl.classList.toggle("is-open", open);
+                const pEl = sEl.querySelector(".qct-tb-pane");
+                if (pEl) pEl.hidden = !open;
+                const hSp = sEl.querySelector(".qct-tb-head span");
+                const lbl = tabs.find((x) => x.key === k)?.label || k;
+                if (hSp) hSp.textContent = `${open ? "▾" : "▸"} ${lbl}`;
+              });
+              runtime?.emit(w.id, "onTabChange", { tabKey: tb.key, value: tb.key, label: tb.label || tb.key });
+            }
+          });
+        });
+      } else if (w.type === "ctrl_dock") {
+        const dockSide = runtime?.widgetFlags?.[w.id]?.dockSide || st.dockSide || "right";
+        const collapsed = Boolean(runtime?.widgetFlags?.[w.id]?.collapsed ?? st.collapsed);
+        const head = document.createElement("div");
+        head.className = "qct-grp-head qct-dock-head";
+        head.innerHTML = `
+          <span>${_esc(_resolveWidgetTitle(w, "可停靠面板"))}</span>
+          <span class="qct-dock-btns">
+            <button type="button" class="btn btn-xs btn-ghost" data-dock-op="left" title="停靠左侧">◧</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-dock-op="right" title="停靠右侧">◨</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-dock-op="bottom" title="停靠底部">⬓</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-dock-op="float" title="悬浮窗">❐</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-dock-op="collapse" title="折叠/展开">${collapsed ? "▸" : "▾"}</button>
+          </span>
+        `;
+        const bodyDiv = document.createElement("div");
+        bodyDiv.className = "qct-body qct-dock-body";
+        if (collapsed) bodyDiv.style.display = "none";
+        node.appendChild(head);
+        node.appendChild(bodyDiv);
+        node.dataset.dockSide = dockSide;
+        kids.forEach((cw) => mountOne(cw, bodyDiv));
+        head.querySelectorAll("[data-dock-op]").forEach((btn) => {
+          btn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const op = btn.dataset.dockOp;
+            if (op === "collapse") {
+              const nextCol = bodyDiv.style.display !== "none";
+              bodyDiv.style.display = nextCol ? "none" : "";
+              btn.textContent = nextCol ? "▸" : "▾";
+              if (runtime) runtime.widgetFlags[w.id] = { ...(runtime.widgetFlags[w.id] || {}), collapsed: nextCol };
+              runtime?.emit(w.id, "onDockChange", { side: node.dataset.dockSide, collapsed: nextCol, value: nextCol ? "collapsed" : "expanded" });
+              return;
+            }
+            node.dataset.dockSide = op;
+            if (!designMode) {
+              node.classList.remove("is-dock-left", "is-dock-right", "is-dock-bottom", "is-dock-float");
+              node.classList.add(`is-dock-${op}`);
+            } else {
+              w.style = { ...(w.style || {}), dockSide: op };
+            }
+            if (runtime) runtime.widgetFlags[w.id] = { ...(runtime.widgetFlags[w.id] || {}), dockSide: op };
+            runtime?.emit(w.id, "onDockChange", { side: op, value: op });
+          });
+        });
+      } else if (w.type === "ctrl_wizard") {
+        const tabs = resolveContainerTabs(w, datasetsMap);
+        const activeTab = runtime?.widgetFlags?.[w.id]?.activeTab || (tabs.some((tb) => tb.key === st.activeTab) ? st.activeTab : tabs[0].key);
+        let curIdx = Math.max(0, tabs.findIndex((tb) => tb.key === activeTab));
+        const head = document.createElement("div");
+        head.className = "qct-wiz-steps";
+        const bodyDiv = document.createElement("div");
+        bodyDiv.className = "qct-body qct-wiz-body";
+        const foot = document.createElement("div");
+        foot.className = "qct-wiz-foot";
+        node.appendChild(head);
+        node.appendChild(bodyDiv);
+        node.appendChild(foot);
+        const tabKeySet = new Set(tabs.map((tb) => tb.key));
+        kids.forEach((cw) => {
+          const cTab = tabKeySet.has(cw.parentTab) ? cw.parentTab : tabs[0].key;
+          mountOne(cw, bodyDiv, cTab);
+        });
+        const syncWizard = () => {
+          const curTab = tabs[curIdx]?.key || tabs[0].key;
+          head.innerHTML = tabs
+            .map((tb, i) => `<button type="button" class="qct-wiz-step ${i === curIdx ? "active" : i < curIdx ? "done" : ""}" data-wiz-i="${i}"><span class="qct-wiz-num mono">${i + 1}</span><span>${_esc(tb.label || tb.key)}</span></button>`)
+            .join("");
+          bodyDiv.querySelectorAll(":scope > .bi-widget[data-parent-tab]").forEach((el) => {
+            el.style.display = el.dataset.parentTab === curTab ? "" : "none";
+          });
+          foot.innerHTML = `
+            <button type="button" class="btn btn-xs" data-wiz-nav="prev" ${curIdx <= 0 ? "disabled" : ""}>上一步</button>
+            <span class="mono" style="font-size:11px;color:var(--text-tertiary);">${curIdx + 1} / ${tabs.length}</span>
+            ${curIdx < tabs.length - 1
+              ? `<button type="button" class="btn btn-xs btn-primary" data-wiz-nav="next">下一步</button>`
+              : `<button type="button" class="btn btn-xs btn-primary" data-wiz-nav="finish">${_esc(st.finishText || "完成")}</button>`}
+          `;
+          head.querySelectorAll("[data-wiz-i]").forEach((b) => {
+            b.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              const nextI = Number(b.dataset.wizI);
+              curIdx = nextI;
+              const tk = tabs[curIdx].key;
+              if (designMode) {
+                w.style = { ...(w.style || {}), activeTab: tk };
+                options.onDesignTabSwitch?.(w, tk);
+              } else {
+                if (runtime) runtime.widgetFlags[w.id] = { ...(runtime.widgetFlags[w.id] || {}), activeTab: tk };
+                syncWizard();
+                runtime?.emit(w.id, "onStepChange", { step: curIdx + 1, tabKey: tk, value: tk });
+              }
+            });
+          });
+          foot.querySelectorAll("[data-wiz-nav]").forEach((b) => {
+            b.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              const nav = b.dataset.wizNav;
+              if (nav === "prev" && curIdx > 0) {
+                curIdx -= 1;
+              } else if (nav === "next" || nav === "finish") {
+                if (!designMode && bodyDiv.querySelector(".bi-widget:not([style*='display: none']) .is-invalid")) {
+                  showToast("当前步骤存在未通过校验的输入项，请修正后再继续", "warn");
+                  return;
+                }
+                if (nav === "finish") {
+                  runtime?.emit(w.id, "onFinish", { step: curIdx + 1, value: "finished", label: st.finishText || "完成" });
+                  showToast("向导操作已完成", "ok");
+                  return;
+                }
+                curIdx = Math.min(tabs.length - 1, curIdx + 1);
+              }
+              const tk = tabs[curIdx].key;
+              if (designMode) {
+                w.style = { ...(w.style || {}), activeTab: tk };
+                options.onDesignTabSwitch?.(w, tk);
+              } else {
+                if (runtime) runtime.widgetFlags[w.id] = { ...(runtime.widgetFlags[w.id] || {}), activeTab: tk };
+                syncWizard();
+                runtime?.emit(w.id, "onStepChange", { step: curIdx + 1, tabKey: tk, value: tk });
+              }
+            });
+          });
+        };
+        syncWizard();
+      } else if (w.type === "ctrl_mdi") {
+        let layoutMode = runtime?.widgetFlags?.[w.id]?.layoutMode || st.layoutMode || "tile";
+        const head = document.createElement("div");
+        head.className = "qct-grp-head qct-mdi-head";
+        head.innerHTML = `
+          <span>${_esc(_resolveWidgetTitle(w, "多子窗工作区"))}</span>
+          <span class="qct-dock-btns">
+            <button type="button" class="btn btn-xs btn-ghost ${layoutMode === "tile" ? "btn-active" : ""}" data-mdi-op="tile">平铺</button>
+            <button type="button" class="btn btn-xs btn-ghost ${layoutMode === "cascade" ? "btn-active" : ""}" data-mdi-op="cascade">层叠</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-mdi-op="restore">还原</button>
+          </span>
+        `;
+        const bodyDiv = document.createElement("div");
+        bodyDiv.className = `qct-body qct-mdi-body is-mdi-${layoutMode}`;
+        node.appendChild(head);
+        node.appendChild(bodyDiv);
+        kids.forEach((cw, idx) => {
+          const subWin = document.createElement("div");
+          subWin.className = "qct-mdi-win";
+          subWin.style.setProperty("--mdi-idx", String(idx));
+          subWin.innerHTML = `<div class="qct-mdi-win-bar"><span>${_esc(_resolveWidgetTitle(cw, `子窗 ${idx + 1}`))}</span><span class="qct-dock-btns"><button type="button" class="btn btn-xs btn-ghost" data-mwin="min">_</button><button type="button" class="btn btn-xs btn-ghost" data-mwin="max">□</button></span></div><div class="qct-mdi-win-body"></div>`;
+          bodyDiv.appendChild(subWin);
+          mountOne(cw, subWin.querySelector(".qct-mdi-win-body"));
+          subWin.querySelector('[data-mwin="min"]')?.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            subWin.classList.toggle("is-minimized");
+            subWin.classList.remove("is-maximized");
+          });
+          subWin.querySelector('[data-mwin="max"]')?.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            subWin.classList.toggle("is-maximized");
+            subWin.classList.remove("is-minimized");
+            requestAnimationFrame(() => runtime?.rerenderWidget(cw.id));
+          });
+        });
+        head.querySelectorAll("[data-mdi-op]").forEach((btn) => {
+          btn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const op = btn.dataset.mdiOp;
+            if (op === "restore") {
+              bodyDiv.querySelectorAll(".qct-mdi-win").forEach((sw) => sw.classList.remove("is-minimized", "is-maximized"));
+              return;
+            }
+            layoutMode = op;
+            bodyDiv.classList.toggle("is-mdi-tile", op === "tile");
+            bodyDiv.classList.toggle("is-mdi-cascade", op === "cascade");
+            head.querySelectorAll("[data-mdi-op]").forEach((b) => b.classList.toggle("btn-active", b.dataset.mdiOp === op));
+            if (runtime) runtime.widgetFlags[w.id] = { ...(runtime.widgetFlags[w.id] || {}), layoutMode: op };
+            runtime?.emit(w.id, "onLayoutChange", { layout: op, value: op });
+          });
+        });
       } else if (w.type === "ctrl_splitter") {
         const orient = st.orientation === "vertical" ? "vertical" : "horizontal";
         const initRatio = Math.max(15, Math.min(85, Number(st.splitRatio || 42)));

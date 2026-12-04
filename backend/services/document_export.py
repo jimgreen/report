@@ -19,6 +19,12 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from backend.db import get_doc_templates_dir
+from backend.services.doc_shapes_catalog import (
+    get_shape_ooxml_prst,
+    get_shape_pdf_paths,
+    get_shape_spec,
+    render_shape_svg_py,
+)
 from backend.services.document_engine import EXPR_RE, MUSTACHE_RE, W_NS, W_PREFIX
 
 # 注册全部常见 OOXML 命名空间，防止修改原模板 XML 时前缀变化
@@ -28,6 +34,7 @@ _OOXML_NS = {
     "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
+    "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
     "w14": "http://schemas.microsoft.com/office/word/2010/wordml",
     "w15": "http://schemas.microsoft.com/office/word/2012/wordml",
@@ -1938,31 +1945,65 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
             _add_p("", space_before=0, space_after=60)
         elif btype == "shape":
             stp = str(blk.get("shapeType") or "rect")
+            s_spec = get_shape_spec(stp)
+            prst = get_shape_ooxml_prst(stp)
+            line_only = bool(s_spec.get("lineOnly"))
+            w_px = max(24.0, min(620.0, float(blk.get("w") or s_spec.get("defW") or 180)))
+            h_px = max(16.0, min(420.0, float(blk.get("height") or s_spec.get("defH") or 76)))
+            cx_emu = int(round(w_px * 9525))
+            cy_emu = int(round(h_px * 9525))
+            rot_val = int(round((int(blk.get("rotate") or 0) % 360) * 60000))
+            rot_attr = f' rot="{rot_val}"' if rot_val else ""
+
+            raw_bg = blk.get("bg")
+            no_fill = line_only or (raw_bg is not None and str(raw_bg).strip().lower() in ("none", "transparent", ""))
+            sh_bg = _css_color_to_hex6(raw_bg) or "EFF6FF"
+            fill_xml = "<a:noFill/>" if no_fill else f'<a:solidFill><a:srgbClr val="{sh_bg}"/></a:solidFill>'
+
+            bst = str(blk.get("borderStyle") or "solid")
+            no_stroke = bst == "none" or (blk.get("borderWidth") is not None and float(blk.get("borderWidth") or 0) == 0)
             sh_bdr = _css_color_to_hex6(blk.get("borderColor")) or "2563EB"
-            if stp == "line":
-                body_el.append(ET.fromstring(
-                    f'<w:p xmlns:w="{W_NS}"><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="1" w:color="{sh_bdr}"/></w:pBdr></w:pPr></w:p>'
-                ))
-            else:
-                sh_bg = _css_color_to_hex6(blk.get("bg")) or "EFF6FF"
-                sh_col = _css_color_to_hex6(blk.get("color")) or "1E3A8A"
-                sh_w = max(2000, min(9200, int(round(float(blk.get("w") or 220) * 15))))
-                sh_jc = {"left": "left", "center": "center", "right": "right"}.get(blk.get("align", "center"), "center")
-                lbl_prefix = "→ " if stp == "arrow_right" else ("↔ " if stp == "arrow_both" else "")
-                sh_xml = (
-                    f'<w:tbl xmlns:w="{W_NS}"><w:tblPr><w:tblW w:w="{sh_w}" w:type="dxa"/><w:jc w:val="{sh_jc}"/>'
-                    f'<w:tblBorders>'
-                    f'<w:top w:val="single" w:sz="10" w:space="0" w:color="{sh_bdr}"/>'
-                    f'<w:left w:val="single" w:sz="10" w:space="0" w:color="{sh_bdr}"/>'
-                    f'<w:bottom w:val="single" w:sz="10" w:space="0" w:color="{sh_bdr}"/>'
-                    f'<w:right w:val="single" w:sz="10" w:space="0" w:color="{sh_bdr}"/>'
-                    f'</w:tblBorders></w:tblPr><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:fill="{sh_bg}"/></w:tcPr>'
-                    f'<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="100" w:after="100"/></w:pPr>'
-                    f'<w:r><w:rPr><w:b/><w:sz w:val="20"/><w:color w:val="{sh_col}"/></w:rPr>'
-                    f'<w:t xml:space="preserve">{xml_escape(lbl_prefix + str(blk.get("text") or ""))}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+            ln_w_emu = int(round(max(1.0, float(blk.get("borderWidth") if blk.get("borderWidth") is not None else 2)) * 9525))
+            dash_xml = '<a:prstDash val="dash"/>' if bst == "dashed" else ('<a:prstDash val="sysDot"/>' if bst == "dotted" else "")
+            head_xml = '<a:headEnd type="triangle" w="med" len="med"/>' if s_spec.get("arrowStart") else ""
+            tail_xml = '<a:tailEnd type="triangle" w="med" len="med"/>' if s_spec.get("arrowEnd") else ""
+            ln_xml = (
+                "<a:ln><a:noFill/></a:ln>"
+                if no_stroke
+                else f'<a:ln w="{ln_w_emu}"><a:solidFill><a:srgbClr val="{sh_bdr}"/></a:solidFill>{dash_xml}{head_xml}{tail_xml}</a:ln>'
+            )
+
+            sh_txt = str(blk.get("text") or "").strip()
+            sh_col = _css_color_to_hex6(blk.get("color")) or "1E3A8A"
+            sh_sz = max(14, min(64, int(round(float(blk.get("fontSize") or 13) * 1.5))))
+            txbx_xml = ""
+            if sh_txt and not line_only:
+                txbx_xml = (
+                    f'<wps:txbx><w:txbxContent><w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
+                    f'<w:r><w:rPr><w:b/><w:sz w:val="{sh_sz}"/><w:color w:val="{sh_col}"/></w:rPr>'
+                    f'<w:t xml:space="preserve">{xml_escape(sh_txt)}</w:t></w:r></w:p></w:txbxContent></wps:txbx>'
                 )
-                body_el.append(ET.fromstring(sh_xml))
-                _add_p("", space_before=0, space_after=60)
+
+            sh_jc = {"left": "left", "center": "center", "right": "right"}.get(blk.get("align", "center"), "center")
+            doc_pr_id = 5000 + len(body_el) + 1
+            wps_ns = _OOXML_NS["wps"]
+            wp_ns = _OOXML_NS["wp"]
+            a_ns = _OOXML_NS["a"]
+            sh_xml = (
+                f'<w:p xmlns:w="{W_NS}" xmlns:wp="{wp_ns}" xmlns:a="{a_ns}" xmlns:wps="{wps_ns}">'
+                f'<w:pPr><w:jc w:val="{sh_jc}"/><w:spacing w:before="60" w:after="80"/></w:pPr>'
+                f'<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+                f'<wp:extent cx="{cx_emu}" cy="{cy_emu}"/>'
+                f'<wp:docPr id="{doc_pr_id}" name="shape_{xml_escape(stp)}_{doc_pr_id}"/>'
+                f'<a:graphic><a:graphicData uri="{wps_ns}">'
+                f'<wps:wsp><wps:cNvSpPr/><wps:spPr>'
+                f'<a:xfrm{rot_attr}><a:off x="0" y="0"/><a:ext cx="{cx_emu}" cy="{cy_emu}"/></a:xfrm>'
+                f'<a:prstGeom prst="{xml_escape(prst)}"><a:avLst/></a:prstGeom>'
+                f'{fill_xml}{ln_xml}</wps:spPr>{txbx_xml}'
+                f'<wps:bodyPr rot="0" vert="horz" wrap="square" lIns="45720" tIns="22860" rIns="45720" bIns="22860" anchor="ctr"/>'
+                f'</wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+            )
+            body_el.append(ET.fromstring(sh_xml))
         elif btype == "section_break":
             # 结束当前节（保留当前节纸张方向），后续块切换至分节符指定的新方向
             sect_p = ET.fromstring(f'<w:p xmlns:w="{W_NS}" xmlns:r="{R_NS}"><w:pPr>{_build_sect_pr_xml(cur_sect_land)}</w:pPr></w:p>')
@@ -2342,111 +2383,8 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
         return ";".join(parts)
 
     def _render_shape_svg(b: dict[str, Any]) -> str:
-        """渲染全部 30 种标准矢量形状 SVG（与前端画布 1:1 对齐）。"""
-        w = max(24, int(b.get("w") or 220))
-        h = max(18, int(b.get("height") or 76))
-        fill = html.escape(str(b.get("bg") or "#EFF6FF"))
-        stroke = html.escape(str(b.get("borderColor") or "#2563EB"))
-        sw = max(1.0, float(b.get("borderWidth") if b.get("borderWidth") is not None else 2))
-        bst = str(b.get("borderStyle") or "solid")
-        dash = ' stroke-dasharray="6,4"' if bst == "dashed" else (' stroke-dasharray="2,3"' if bst == "dotted" else "")
-        col = html.escape(str(b.get("color") or "#1E3A8A"))
-        fsz = float(b.get("fontSize") or 13)
-        rot = int(b.get("rotate") or 0)
-        stp = str(b.get("shapeType") or "rect")
-        is_line_only = stp in ("line", "line_arrow", "line_arrow_both", "elbow_arrow", "curve")
-        p = sw + 2
-        iw, ih = max(8.0, w - p * 2), max(8.0, h - p * 2)
-        cx, cy = w / 2.0, h / 2.0
-        defs = ""
-        mid = f"arr_{abs(hash((stp, w, h, stroke))) % 100000}"
-        if stp in ("line_arrow", "line_arrow_both", "elbow_arrow"):
-            defs = (
-                f'<defs><marker id="{mid}" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">'
-                f'<path d="M0,0 L8,3.5 L0,7 z" fill="{stroke}"/></marker>'
-                f'<marker id="{mid}_s" markerWidth="10" markerHeight="10" refX="2" refY="3.5" orient="auto" markerUnits="strokeWidth">'
-                f'<path d="M8,0 L0,3.5 L8,7 z" fill="{stroke}"/></marker></defs>'
-            )
-        if stp == "line":
-            body = f'<line x1="{p}" y1="{cy}" x2="{w-p}" y2="{cy}" stroke="{stroke}" stroke-width="{max(2.0, sw)}"{dash}/>'
-        elif stp == "line_arrow":
-            body = f'<line x1="{p}" y1="{cy}" x2="{w-p-4}" y2="{cy}" stroke="{stroke}" stroke-width="{max(2.0, sw)}"{dash} marker-end="url(#{mid})"/>'
-        elif stp == "line_arrow_both":
-            body = f'<line x1="{p+4}" y1="{cy}" x2="{w-p-4}" y2="{cy}" stroke="{stroke}" stroke-width="{max(2.0, sw)}"{dash} marker-start="url(#{mid}_s)" marker-end="url(#{mid})"/>'
-        elif stp == "elbow_arrow":
-            body = f'<polyline points="{p},{p+4} {cx},{p+4} {cx},{h-p-4} {w-p-4},{h-p-4}" fill="none" stroke="{stroke}" stroke-width="{max(2.0, sw)}"{dash} marker-end="url(#{mid})"/>'
-        elif stp == "curve":
-            body = f'<path d="M{p},{h-p} Q{cx},{p-ih*0.35} {w-p},{p}" fill="none" stroke="{stroke}" stroke-width="{max(2.0, sw)}"{dash}/>'
-        elif stp == "round_rect":
-            body = f'<rect x="{p}" y="{p}" width="{iw}" height="{ih}" rx="{min(16, ih*0.28):.1f}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "ellipse":
-            body = f'<ellipse cx="{cx}" cy="{cy}" rx="{iw/2}" ry="{ih/2}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "triangle":
-            body = f'<polygon points="{cx},{p} {w-p},{h-p} {p},{h-p}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "right_triangle":
-            body = f'<polygon points="{p},{p} {w-p},{h-p} {p},{h-p}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp in ("diamond", "flow_decision"):
-            body = f'<polygon points="{cx},{p} {w-p},{cy} {cx},{h-p} {p},{cy}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp in ("parallelogram", "flow_data"):
-            off = iw * 0.18
-            body = f'<polygon points="{p+off},{p} {w-p},{p} {w-p-off},{h-p} {p},{h-p}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "trapezoid":
-            off = iw * 0.16
-            body = f'<polygon points="{p+off},{p} {w-p-off},{p} {w-p},{h-p} {p},{h-p}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "hexagon":
-            off = iw * 0.2
-            body = f'<polygon points="{p+off},{p} {w-p-off},{p} {w-p},{cy} {w-p-off},{h-p} {p+off},{h-p} {p},{cy}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "arrow_right":
-            body = f'<polygon points="{p},{h*0.28} {w*0.68},{h*0.28} {w*0.68},{p} {w-p},{cy} {w*0.68},{h-p} {w*0.68},{h*0.72} {p},{h*0.72}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "arrow_left":
-            body = f'<polygon points="{w-p},{h*0.28} {w*0.32},{h*0.28} {w*0.32},{p} {p},{cy} {w*0.32},{h-p} {w*0.32},{h*0.72} {w-p},{h*0.72}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "arrow_up":
-            body = f'<polygon points="{cx},{p} {w-p},{h*0.38} {w*0.68},{h*0.38} {w*0.68},{h-p} {w*0.32},{h-p} {w*0.32},{h*0.38} {p},{h*0.38}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "arrow_down":
-            body = f'<polygon points="{w*0.32},{p} {w*0.68},{p} {w*0.68},{h*0.62} {w-p},{h*0.62} {cx},{h-p} {p},{h*0.62} {w*0.32},{h*0.62}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "arrow_both":
-            body = f'<polygon points="{p},{cy} {w*0.22},{p} {w*0.22},{h*0.3} {w*0.78},{h*0.3} {w*0.78},{p} {w-p},{cy} {w*0.78},{h-p} {w*0.78},{h*0.7} {w*0.22},{h*0.7} {w*0.22},{h-p}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "chevron":
-            off = iw * 0.22
-            body = f'<polygon points="{p},{p} {w-p-off},{p} {w-p},{cy} {w-p-off},{h-p} {p},{h-p} {p+off},{cy}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "flow_terminator":
-            body = f'<rect x="{p}" y="{p}" width="{iw}" height="{ih}" rx="{ih/2:.1f}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "flow_process":
-            body = (
-                f'<rect x="{p}" y="{p}" width="{iw}" height="{ih}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-                f'<line x1="{p+iw*0.12}" y1="{p}" x2="{p+iw*0.12}" y2="{h-p}" stroke="{stroke}" stroke-width="{sw}"/>'
-                f'<line x1="{w-p-iw*0.12}" y1="{p}" x2="{w-p-iw*0.12}" y2="{h-p}" stroke="{stroke}" stroke-width="{sw}"/>'
-            )
-        elif stp == "cylinder":
-            ry = max(6.0, ih * 0.16)
-            body = (
-                f'<path d="M{p},{p+ry} A{iw/2},{ry} 0 0,1 {w-p},{p+ry} L{w-p},{h-p-ry} A{iw/2},{ry} 0 0,1 {p},{h-p-ry} Z" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-                f'<ellipse cx="{cx}" cy="{p+ry}" rx="{iw/2}" ry="{ry}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-            )
-        elif stp == "callout_bubble":
-            bh = ih * 0.78
-            body = f'<path d="M{p+10},{p} H{w-p-10} Q{w-p},{p} {w-p},{p+10} V{p+bh-10} Q{w-p},{p+bh} {w-p-10},{p+bh} H{p+iw*0.36} L{p+iw*0.18},{h-p} L{p+iw*0.22},{p+bh} H{p+10} Q{p},{p+bh} {p},{p+bh-10} V{p+10} Q{p},{p} {p+10},{p} Z" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp in ("star5", "star8"):
-            n_pts = 5 if stp == "star5" else 8
-            rx_o, ry_o = iw / 2.0, ih / 2.0
-            rx_i, ry_i = rx_o * (0.42 if n_pts == 5 else 0.56), ry_o * (0.42 if n_pts == 5 else 0.56)
-            pts = []
-            for k in range(n_pts * 2):
-                ang = -math.pi / 2 + k * math.pi / n_pts
-                rx, ry = (rx_o, ry_o) if k % 2 == 0 else (rx_i, ry_i)
-                pts.append(f"{cx + rx * math.cos(ang):.1f},{cy + ry * math.sin(ang):.1f}")
-            body = f'<polygon points="{" ".join(pts)}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "cross":
-            x1, x2 = p + iw * 0.33, p + iw * 0.67
-            y1, y2 = p + ih * 0.33, p + ih * 0.67
-            body = f'<polygon points="{x1},{p} {x2},{p} {x2},{y1} {w-p},{y1} {w-p},{y2} {x2},{y2} {x2},{h-p} {x1},{h-p} {x1},{y2} {p},{y2} {p},{y1} {x1},{y1}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        elif stp == "ribbon":
-            body = f'<polygon points="{p},{p} {w-p},{p} {w-p-iw*0.08},{cy} {w-p},{h-p} {p},{h-p} {p+iw*0.08},{cy}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        else:
-            body = f'<rect x="{p}" y="{p}" width="{iw}" height="{ih}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"{dash}/>'
-        lbl_svg = "" if is_line_only else f'<text x="{cx}" y="{cy + fsz*0.35:.1f}" text-anchor="middle" font-size="{fsz}" font-weight="600" fill="{col}">{html.escape(str(b.get("text") or ""))}</text>'
-        rot_css = f"transform:rotate({rot}deg);" if rot else ""
-        return f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" style="display:block;max-width:100%;{rot_css}">{defs}{body}{lbl_svg}</svg>'
+        """渲染全部 8 大类 151 种标准矢量形状 SVG（与前端画布 1:1 对齐）。"""
+        return render_shape_svg_py(b)
 
     html_ol_counter = 0
     html_ml_counters = [0, 0, 0]
@@ -3647,22 +3585,48 @@ def export_document_to_pdf(
                 cy -= 15
             y -= bh + 10
         elif bt == "shape":
-            sw_pt = min(content_w, max(80.0, float(blk.get("w") or 220) * 0.75))
-            sh_pt = max(18.0, min(260.0, float(blk.get("height") or 76) * 0.75))
+            stp = str(blk.get("shapeType") or "rect")
+            s_spec = get_shape_spec(stp)
+            sw_pt = min(content_w, max(60.0, float(blk.get("w") or s_spec.get("defW") or 180) * 0.75))
+            sh_pt = max(18.0, min(260.0, float(blk.get("height") or s_spec.get("defH") or 76) * 0.75))
             _ensure_space(sh_pt + 10)
             al = blk.get("align", "center")
             sx = margin + (content_w - sw_pt) / 2.0 if al == "center" else (margin + content_w - sw_pt if al == "right" else margin)
-            bg_c = _hex6_to_pdf_rgb(blk.get("bg")) or (0.94, 0.96, 1.0)
+            raw_bg = blk.get("bg")
+            no_fill = bool(s_spec.get("lineOnly")) or (raw_bg is not None and str(raw_bg).strip().lower() in ("none", "transparent", ""))
+            bg_c = None if no_fill else (_hex6_to_pdf_rgb(raw_bg) or (0.94, 0.96, 1.0))
             bd_c = _hex6_to_pdf_rgb(blk.get("borderColor")) or (0.15, 0.39, 0.92)
             fg_c = _hex6_to_pdf_rgb(blk.get("color")) or (0.12, 0.23, 0.54)
-            stp = str(blk.get("shapeType") or "rect")
-            if stp in ("line", "line_arrow", "line_arrow_both", "elbow_arrow", "curve"):
-                _draw_line(sx, y - sh_pt / 2.0, sx + sw_pt, y - sh_pt / 2.0, rgb=bd_c, lw=max(1.2, float(blk.get("borderWidth") or 1.6)))
+            lw_pt = max(0.8, float(blk.get("borderWidth") or 1.4))
+            pdf_paths = get_shape_pdf_paths(stp)
+            if pdf_paths:
+                for pth in pdf_paths:
+                    poly = pth.get("poly") or []
+                    if len(poly) < 2:
+                        continue
+                    ops: list[str] = [f"{lw_pt:.2f} w"]
+                    do_fill = bool(pth.get("fill") and bg_c and pth.get("closed", True))
+                    if do_fill and bg_c:
+                        ops.append(f"{bg_c[0]:.3f} {bg_c[1]:.3f} {bg_c[2]:.3f} rg")
+                    ops.append(f"{bd_c[0]:.3f} {bd_c[1]:.3f} {bd_c[2]:.3f} RG")
+                    x0 = sx + (poly[0][0] / 100.0) * sw_pt
+                    y0 = y - (poly[0][1] / 100.0) * sh_pt
+                    ops.append(f"{x0:.2f} {y0:.2f} m")
+                    for px, py in poly[1:]:
+                        ops.append(f"{sx + (px / 100.0) * sw_pt:.2f} {y - (py / 100.0) * sh_pt:.2f} l")
+                    if pth.get("closed", True):
+                        ops.append("h")
+                        ops.append("B" if do_fill else "S")
+                    else:
+                        ops.append("S")
+                    cur_cmds.append(" ".join(ops))
             else:
-                _draw_rect(sx, y - sh_pt, sw_pt, sh_pt, fill=bg_c, stroke=bd_c, lw=max(0.8, float(blk.get("borderWidth") or 1.5)))
-                lbl_s = ("→ " if stp == "arrow_right" else ("↔ " if stp == "arrow_both" else "")) + str(blk.get("text") or "")
-                tw = sum(_char_visual_width(c) for c in lbl_s) * 9.5
-                _draw_text(sx + max(6.0, (sw_pt - tw) / 2.0), y - sh_pt / 2.0 - 3.5, lbl_s, size=9.5, rgb=fg_c)
+                _draw_rect(sx, y - sh_pt, sw_pt, sh_pt, fill=bg_c, stroke=bd_c, lw=lw_pt)
+            if not s_spec.get("lineOnly"):
+                lbl_s = str(blk.get("text") or "").strip()
+                if lbl_s:
+                    tw = sum(_char_visual_width(c) for c in lbl_s) * 9.5
+                    _draw_text(sx + max(6.0, (sw_pt - tw) / 2.0), y - sh_pt / 2.0 - 3.5, lbl_s, size=9.5, rgb=fg_c)
             y -= sh_pt + 10
         elif bt == "wordart":
             _ensure_space(34)

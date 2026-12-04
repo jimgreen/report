@@ -6,6 +6,7 @@
 import { UNIVERSAL_WIDGET_LIBRARY } from "./widget_library.js";
 import { renderDocShapeSvg } from "./doc_shapes.js";
 import { isGeoEngineWidget, renderGeoEngineWidget } from "./geo_engines.js";
+import { isVizEngineWidget, renderVizEngineWidget } from "./viz_engines.js";
 import { renderTimeSeriesCurve } from "./ts_curve.js";
 
 const SCIFI_PALETTES = {
@@ -3895,9 +3896,17 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     renderGeoEngineWidget(container, widget, rows, pal, opts);
     return;
   }
+  if (isVizEngineWidget(widget.type)) {
+    renderVizEngineWidget(container, widget, rows, pal, opts);
+    return;
+  }
   if (typeof container?.__geoCleanup === "function") {
     try { container.__geoCleanup(); } catch { /* ignore */ }
     container.__geoCleanup = null;
+  }
+  if (typeof container?.__vizCleanup === "function") {
+    try { container.__vizCleanup(); } catch { /* ignore */ }
+    container.__vizCleanup = null;
   }
 
   if (widget.type === "ts_curve") {
@@ -3957,18 +3966,21 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     }
     case "shape": {
       const st = widget.style || {};
-      const cw = Math.max(60, container.clientWidth || Number(widget.w || 180));
-      const ch = Math.max(36, container.clientHeight || Number(widget.h || 80));
+      const cw = Math.max(40, container.clientWidth || Number(widget.w || 180));
+      const ch = Math.max(24, container.clientHeight || Number(widget.h || 80));
+      const isDark = pal?.dark !== false;
       const svg = renderDocShapeSvg({
         shapeType: st.shapeType || "rect",
         w: cw,
         h: ch,
-        bg: st.bg ?? "#EFF6FF",
-        borderColor: st.borderColor ?? "#2563EB",
+        bg: st.bg !== undefined && st.bg !== "" ? st.bg : (isDark ? "rgba(37,99,235,0.18)" : "#EFF6FF"),
+        borderColor: st.borderColor ?? (isDark ? "#38BDF8" : "#2563EB"),
         borderWidth: st.borderWidth ?? 2,
         borderStyle: st.borderStyle || "solid",
-        color: st.color || "#1E3A8A",
+        color: st.color || (isDark ? "#E2E8F0" : "#1E3A8A"),
         text: st.text || "",
+        rotate: Number(st.rotate || 0),
+        opacity: st.opacity,
         fontSize: st.fontSize || 13,
         showText: true,
       });
@@ -4130,21 +4142,97 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
 
   if (widget.type === "ctrl_input" || widget.type === "ctrl_textarea") {
     const cur = String(getCurVal(st.defaultValue ?? ""));
+    const tabAttr = Number(widget.tabIndex) > 0 ? `tabindex="${Number(widget.tabIndex)}"` : "";
     if (widget.type === "ctrl_textarea") {
-      container.innerHTML = `<textarea class="ctrl-textarea qctrl-fill" style="width:100%;height:100%;resize:none;" placeholder="${_escCtrlHtml(st.placeholder || "")}" ${isDisabled || !interactive ? "disabled" : ""}>${_escCtrlHtml(cur)}</textarea>`;
+      container.innerHTML = `<textarea class="ctrl-textarea qctrl-fill" style="width:100%;height:100%;resize:none;" placeholder="${_escCtrlHtml(st.placeholder || "")}" ${tabAttr} ${isDisabled || !interactive ? "disabled" : ""}>${_escCtrlHtml(cur)}</textarea>`;
     } else {
+      const dlId = `qdl_${String(widget.id || "inp").replace(/[^a-zA-Z0-9_-]/g, "")}`;
+      let suggs = Array.isArray(st.suggestions) ? st.suggestions.map(String) : [];
+      if (!suggs.length && rows.length && (st.autocompleteField || dc.xField)) {
+        const af = st.autocompleteField || dc.xField;
+        suggs = [...new Set(rows.map((r) => String(r?.[af] ?? "").trim()).filter(Boolean))].slice(0, 40);
+      }
+      const listAttr = suggs.length ? `list="${dlId}"` : "";
+      const dlHtml = suggs.length ? `<datalist id="${dlId}">${suggs.map((s) => `<option value="${_escCtrlHtml(s)}"></option>`).join("")}</datalist>` : "";
       container.innerHTML = `
         <div class="qctrl-inline">
           ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
-          <input type="text" class="ctrl-input qctrl-fill" value="${_escCtrlHtml(cur)}" placeholder="${_escCtrlHtml(st.placeholder || "")}" ${isDisabled || !interactive ? "disabled" : ""} />
+          <input type="text" class="ctrl-input qctrl-fill" value="${_escCtrlHtml(cur)}" placeholder="${_escCtrlHtml(st.placeholder || st.inputMask || "")}" ${listAttr} ${tabAttr} ${isDisabled || !interactive ? "disabled" : ""} />
+          ${dlHtml}
         </div>
       `;
     }
     const inp = container.querySelector("input, textarea");
-    inp?.addEventListener("change", () => emit("onChange", { value: inp.value, label: inp.value }));
-    inp?.addEventListener("blur", () => emit("onBlur", { value: inp.value, label: inp.value }));
+    const applyMask = (raw) => {
+      const mask = String(st.inputMask || "").trim();
+      if (!mask || !raw) return raw;
+      const clean = raw.replace(/[^a-zA-Z0-9]/g, "");
+      let out = "";
+      let ci = 0;
+      for (let i = 0; i < mask.length && ci < clean.length; i += 1) {
+        const m = mask[i];
+        if (m === "9" || m === "0") {
+          while (ci < clean.length && !/\d/.test(clean[ci])) ci += 1;
+          if (ci < clean.length) out += clean[ci++];
+        } else if (m === "A" || m === "a") {
+          while (ci < clean.length && !/[a-zA-Z]/.test(clean[ci])) ci += 1;
+          if (ci < clean.length) out += m === "A" ? clean[ci++].toUpperCase() : clean[ci++].toLowerCase();
+        } else {
+          out += m;
+        }
+      }
+      return out || raw;
+    };
+    const validateVal = (val) => {
+      const vt = String(st.validatorType || "none").toLowerCase();
+      if (vt === "none" || val === "") return { ok: true, msg: "" };
+      if (vt === "int") {
+        if (!/^-?\d+$/.test(val)) return { ok: false, msg: "须为整数" };
+        const n = Number(val);
+        if (st.min !== undefined && st.min !== "" && n < Number(st.min)) return { ok: false, msg: `不能小于 ${st.min}` };
+        if (st.max !== undefined && st.max !== "" && n > Number(st.max)) return { ok: false, msg: `不能大于 ${st.max}` };
+      } else if (vt === "double") {
+        if (!/^-?\d+(\.\d+)?$/.test(val)) return { ok: false, msg: "须为数值" };
+        const n = Number(val);
+        if (st.min !== undefined && st.min !== "" && n < Number(st.min)) return { ok: false, msg: `不能小于 ${st.min}` };
+        if (st.max !== undefined && st.max !== "" && n > Number(st.max)) return { ok: false, msg: `不能大于 ${st.max}` };
+      } else if (vt === "ip") {
+        const parts = val.split(".");
+        const okIp = parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+        if (!okIp) return { ok: false, msg: "IPv4 格式错误" };
+      } else if (vt === "regex" && st.pattern) {
+        try {
+          if (!new RegExp(st.pattern).test(val)) return { ok: false, msg: `不匹配规则 ${st.pattern}` };
+        } catch { /* ignore invalid regex */ }
+      }
+      return { ok: true, msg: "" };
+    };
+    const syncValidity = (notify = true) => {
+      if (!inp || widget.type !== "ctrl_input") return true;
+      const res = validateVal(inp.value);
+      inp.classList.toggle("is-invalid", !res.ok);
+      inp.title = res.ok ? "" : res.msg;
+      if (notify) emit("onValidityChange", { valid: res.ok, value: inp.value, message: res.msg });
+      return res.ok;
+    };
+    if (widget.type === "ctrl_input") syncValidity(false);
+    inp?.addEventListener("input", () => {
+      if (widget.type === "ctrl_input" && st.inputMask) {
+        const masked = applyMask(inp.value);
+        if (masked !== inp.value) inp.value = masked;
+      }
+      syncValidity(true);
+    });
+    inp?.addEventListener("change", () => {
+      if (syncValidity(true)) emit("onChange", { value: inp.value, label: inp.value });
+    });
+    inp?.addEventListener("blur", () => {
+      if (syncValidity(false)) emit("onBlur", { value: inp.value, label: inp.value });
+    });
     inp?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && widget.type === "ctrl_input") emit("onEnter", { value: inp.value, label: inp.value });
+      if (e.key === "Enter" && widget.type === "ctrl_input" && syncValidity(true)) {
+        emit("onEnter", { value: inp.value, label: inp.value });
+      }
     });
     return;
   }
@@ -4231,14 +4319,19 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
   if (widget.type === "ctrl_button") {
     const variant = st.variant || "primary";
     const loading = Boolean(rt?.widgetFlags?.[widget.id]?.loading);
+    const actCode = String(st.actionCode || "").trim();
+    const actDisabled = Boolean(actCode && rt?.isActionDisabled?.(actCode));
     const btnCls = variant === "primary" ? "btn-primary" : variant === "danger" ? "btn-danger" : variant === "warn" ? "btn-warn" : "";
+    const tabAttr = Number(widget.tabIndex) > 0 ? `tabindex="${Number(widget.tabIndex)}"` : "";
     container.innerHTML = `
-      <button type="button" class="btn qctrl-btn ${btnCls}" ${isDisabled || loading || !interactive ? "disabled" : ""}>
+      <button type="button" class="btn qctrl-btn ${btnCls}" ${tabAttr} ${isDisabled || actDisabled || loading || !interactive ? "disabled" : ""}>
         ${loading ? "执行中…" : _escCtrlHtml(st.text || widget.title || "执行")}
       </button>
     `;
     container.querySelector("button")?.addEventListener("click", () => {
-      emit("onClick", { value: st.text || widget.title || "click", label: st.text || widget.title || "" });
+      const pl = { value: st.text || widget.title || "click", label: st.text || widget.title || "" };
+      if (actCode && rt?.execAction) rt.execAction(actCode, pl);
+      emit("onClick", pl);
     });
     return;
   }
@@ -4520,6 +4613,462 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
         if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), preset: pid };
         emit("onChange", { value: `${rng.start}~${rng.end}`, start: rng.start, end: rng.end, preset: pid, label: btn.textContent });
       });
+    });
+    return;
+  }
+
+  // ==================== v21.0 P0/P1/P2 Qt 进阶交互控件 ====================
+
+  if (widget.type === "ctrl_tree_table") {
+    const srcRows = rows.length ? rows : [
+      { area: "华东片区", name: "1号主变", load_mw: 182.4, status: "正常" },
+      { area: "华东片区", name: "2号主变", load_mw: 164.8, status: "正常" },
+      { area: "华南片区", name: "储能阵列A", load_mw: 92.5, status: "预警" },
+      { area: "华南片区", name: "光伏逆变B", load_mw: 76.2, status: "正常" },
+    ];
+    const allKeys = Object.keys(srcRows[0] || {});
+    const grpFld = st.groupField && allKeys.includes(st.groupField) ? st.groupField : allKeys[0];
+    const lblFld = st.labelField && allKeys.includes(st.labelField) ? st.labelField : (allKeys[1] || allKeys[0]);
+    const extraCols = (Array.isArray(st.columns) && st.columns.length ? st.columns : allKeys.filter((k) => k !== grpFld && k !== lblFld).slice(0, 3));
+    const actLbl = st.actionLabel !== undefined ? String(st.actionLabel) : "操控";
+    const groups = new Map();
+    srcRows.slice(0, 80).forEach((r, idx) => {
+      const gk = String(r?.[grpFld] ?? "默认分组");
+      if (!groups.has(gk)) groups.set(gk, []);
+      groups.get(gk).push({ row: r, idx });
+    });
+    const collapsedSet = new Set(rt?.widgetFlags?.[widget.id]?.collapsedGroups || []);
+    const activeVal = String(rt?.widgetFlags?.[widget.id]?.activeRowVal || "");
+    const renderTreeTable = () => {
+      let bodyHtml = "";
+      groups.forEach((items, gk) => {
+        const isCol = collapsedSet.has(gk);
+        bodyHtml += `<tr class="qctrl-tt-group" data-tt-grp="${_escCtrlHtml(gk)}">
+          <td colspan="${extraCols.length + (actLbl ? 2 : 1)}"><span class="qctrl-tt-arrow">${isCol ? "▸" : "▾"}</span><strong>${_escCtrlHtml(gk)}</strong> <span class="qctrl-tt-cnt mono">(${items.length})</span></td>
+        </tr>`;
+        if (!isCol) {
+          items.forEach(({ row: r, idx }) => {
+            const val = String(r?.[lblFld] ?? "");
+            const isAct = activeVal && activeVal === val;
+            bodyHtml += `<tr class="qctrl-tt-leaf ${isAct ? "active" : ""}" data-tt-idx="${idx}" data-tt-val="${_escCtrlHtml(val)}" data-tt-grpval="${_escCtrlHtml(gk)}">
+              <td class="qctrl-tt-name">${_escCtrlHtml(val)}</td>
+              ${extraCols.map((c) => `<td class="mono">${_escCtrlHtml(r?.[c] ?? "—")}</td>`).join("")}
+              ${actLbl ? `<td class="qctrl-tt-act-cell"><button type="button" class="btn btn-xs btn-primary qctrl-tt-act" data-tt-act="${idx}" ${isDisabled || !interactive ? "disabled" : ""}>${_escCtrlHtml(actLbl)}</button></td>` : ""}
+            </tr>`;
+          });
+        }
+      });
+      container.innerHTML = `
+        <div class="qctrl-tree-table-wrap">
+          <table class="qctrl-tree-table">
+            <thead><tr><th>${_escCtrlHtml(lblFld)}</th>${extraCols.map((c) => `<th>${_escCtrlHtml(c)}</th>`).join("")}${actLbl ? "<th>操作</th>" : ""}</tr></thead>
+            <tbody>${bodyHtml}</tbody>
+          </table>
+        </div>
+      `;
+      container.querySelectorAll("[data-tt-grp]").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          const gk = tr.dataset.ttGrp;
+          if (collapsedSet.has(gk)) collapsedSet.delete(gk);
+          else collapsedSet.add(gk);
+          if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), collapsedGroups: [...collapsedSet] };
+          renderTreeTable();
+        });
+      });
+      container.querySelectorAll(".qctrl-tt-leaf").forEach((tr) => {
+        tr.addEventListener("click", (ev) => {
+          if (ev.target.closest("[data-tt-act]")) return;
+          const idx = Number(tr.dataset.ttIdx);
+          const row = srcRows[idx] || {};
+          const val = tr.dataset.ttVal;
+          if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), activeRowVal: val };
+          container.querySelectorAll(".qctrl-tt-leaf").forEach((x) => x.classList.toggle("active", x === tr));
+          emit("onNodeClick", { value: val, label: val, group: tr.dataset.ttGrpval, row });
+        });
+      });
+      container.querySelectorAll("[data-tt-act]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const idx = Number(btn.dataset.ttAct);
+          const row = srcRows[idx] || {};
+          const val = String(row?.[lblFld] ?? "");
+          emit("onRowAction", { value: val, label: val, action: actLbl, row });
+        });
+      });
+    };
+    renderTreeTable();
+    return;
+  }
+
+  if (widget.type === "ctrl_split_button") {
+    const variant = st.variant || "primary";
+    const btnCls = variant === "primary" ? "btn-primary" : variant === "danger" ? "btn-danger" : variant === "warn" ? "btn-warn" : "";
+    const actCode = String(st.actionCode || "").trim();
+    const actDisabled = Boolean(actCode && rt?.isActionDisabled?.(actCode));
+    const menuItems = (Array.isArray(st.menuItems) && st.menuItems.length ? st.menuItems : [
+      { value: "dry_run", label: "仅预演校验" },
+      { value: "commit", label: "下发并固化" },
+    ]).map((m) => (typeof m === "object" ? { value: String(m.value ?? m.label ?? ""), label: String(m.label ?? m.value ?? ""), actionCode: m.actionCode || "" } : { value: String(m), label: String(m), actionCode: "" }));
+    const dis = isDisabled || actDisabled || !interactive;
+    container.innerHTML = `
+      <div class="qctrl-split-btn">
+        <button type="button" class="btn qctrl-split-main ${btnCls}" ${dis ? "disabled" : ""}>${_escCtrlHtml(st.text || widget.title || "执行")}</button>
+        <button type="button" class="btn qctrl-split-caret ${btnCls}" ${dis ? "disabled" : ""} title="更多动作">▾</button>
+        <div class="qctrl-split-menu" hidden>
+          ${menuItems.map((m, i) => `<button type="button" class="qctrl-split-item" data-sp-idx="${i}">${_escCtrlHtml(m.label)}</button>`).join("")}
+        </div>
+      </div>
+    `;
+    const menuEl = container.querySelector(".qctrl-split-menu");
+    container.querySelector(".qctrl-split-main")?.addEventListener("click", () => {
+      const pl = { value: st.text || "click", label: st.text || widget.title || "" };
+      if (actCode && rt?.execAction) rt.execAction(actCode, pl);
+      emit("onClick", pl);
+    });
+    container.querySelector(".qctrl-split-caret")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (menuEl) menuEl.hidden = !menuEl.hidden;
+    });
+    container.querySelectorAll("[data-sp-idx]").forEach((itemBtn) => {
+      itemBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const item = menuItems[Number(itemBtn.dataset.spIdx)];
+        if (menuEl) menuEl.hidden = true;
+        if (!item) return;
+        if (item.actionCode && rt?.execAction) rt.execAction(item.actionCode, item);
+        emit("onMenuSelect", { value: item.value, label: item.label });
+      });
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_status_bar") {
+    const resolveTpl = (raw) => {
+      const s = String(raw || "");
+      return rt ? rt.resolveTemplate(s, {}) : s.replace(/\{\{var\._ui_state\}\}/g, "运行态");
+    };
+    const uiState = rt?.vars?._ui_state || st.stateLabel || "正常";
+    const leftTxt = resolveTpl(st.leftText || "系统在线");
+    const centerTxt = resolveTpl(st.centerText || `当前联锁状态：${uiState}`);
+    const rightTxt = resolveTpl(st.rightText || "就绪");
+    const clockTxt = st.showClock !== false ? new Date().toLocaleTimeString("zh-CN", { hour12: false }) : "";
+    container.innerHTML = `
+      <div class="qctrl-statusbar">
+        <span class="qctrl-sb-left"><span class="qctrl-sb-dot"></span>${_escCtrlHtml(leftTxt)}</span>
+        <span class="qctrl-sb-center">${_escCtrlHtml(centerTxt)}</span>
+        <span class="qctrl-sb-right mono">${_escCtrlHtml(rightTxt)}${clockTxt ? ` · ${clockTxt}` : ""}</span>
+      </div>
+    `;
+    return;
+  }
+
+  if (widget.type === "ctrl_dial") {
+    const minV = Number(st.min ?? 0);
+    const maxV = Math.max(minV + 1, Number(st.max ?? 100));
+    const stepV = Math.max(0.01, Number(st.step ?? 5) || 1);
+    const unit = st.unit || "";
+    const accent = st.accentColor || "#38BDF8";
+    const curVal = Math.max(minV, Math.min(maxV, Number(getCurVal(st.defaultValue ?? Math.round((minV + maxV) / 2))) || minV));
+    const valToDeg = (v) => -135 + ((v - minV) / (maxV - minV)) * 270;
+    const renderDialSvg = (val) => {
+      const deg = valToDeg(val);
+      const ratio = (val - minV) / (maxV - minV);
+      const r = 42;
+      const arcLen = 2 * Math.PI * r * 0.75;
+      const dash = `${(arcLen * ratio).toFixed(1)} ${(arcLen * 2).toFixed(1)}`;
+      return `
+        <div class="qctrl-dial ${isDisabled || !interactive ? "is-disabled" : ""}">
+          <svg viewBox="0 0 120 120" class="qctrl-dial-svg">
+            <circle cx="60" cy="60" r="${r}" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="8" stroke-dasharray="${arcLen.toFixed(1)} 999" stroke-linecap="round" transform="rotate(135 60 60)"/>
+            <circle cx="60" cy="60" r="${r}" fill="none" stroke="${accent}" stroke-width="8" stroke-dasharray="${dash}" stroke-linecap="round" transform="rotate(135 60 60)"/>
+            <g transform="rotate(${deg.toFixed(1)} 60 60)">
+              <circle cx="60" cy="60" r="26" fill="var(--bg-elevated)" stroke="var(--border)" stroke-width="1.5"/>
+              <line x1="60" y1="60" x2="60" y2="38" stroke="${accent}" stroke-width="3" stroke-linecap="round"/>
+            </g>
+            <text x="60" y="65" text-anchor="middle" class="qctrl-dial-val mono">${Number.isInteger(stepV) ? Math.round(val) : val.toFixed(1)}</text>
+            <text x="60" y="106" text-anchor="middle" class="qctrl-dial-lbl">${_escCtrlHtml((st.label || widget.title || "定值") + (unit ? ` (${unit})` : ""))}</text>
+          </svg>
+        </div>
+      `;
+    };
+    let liveVal = curVal;
+    container.innerHTML = renderDialSvg(liveVal);
+    if (interactive && !isDisabled) {
+      const updateVal = (next, isFinal) => {
+        const snapped = Math.round((Math.max(minV, Math.min(maxV, next)) - minV) / stepV) * stepV + minV;
+        liveVal = Number(snapped.toFixed(2));
+        container.innerHTML = renderDialSvg(liveVal);
+        bindDial();
+        emit(isFinal ? "onChange" : "onInput", { value: liveVal, label: `${liveVal}${unit}` });
+      };
+      const bindDial = () => {
+        const svg = container.querySelector(".qctrl-dial-svg");
+        if (!svg) return;
+        svg.addEventListener("wheel", (ev) => {
+          ev.preventDefault();
+          updateVal(liveVal + (ev.deltaY < 0 ? stepV : -stepV), true);
+        }, { passive: false });
+        svg.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          const rect = svg.getBoundingClientRect();
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const calcFromPtr = (me) => {
+            let ang = (Math.atan2(me.clientY - cy, me.clientX - cx) * 180) / Math.PI + 90;
+            if (ang > 180) ang -= 360;
+            const clamped = Math.max(-135, Math.min(135, ang));
+            return minV + ((clamped + 135) / 270) * (maxV - minV);
+          };
+          const onMove = (me) => updateVal(calcFromPtr(me), false);
+          const onUp = (me) => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            updateVal(calcFromPtr(me), true);
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+      };
+      bindDial();
+    }
+    return;
+  }
+
+  if (widget.type === "ctrl_range_slider") {
+    const minV = Number(st.min ?? 0);
+    const maxV = Math.max(minV + 1, Number(st.max ?? 100));
+    const stepV = Math.max(0.1, Number(st.step ?? 1) || 1);
+    const unit = st.unit || "";
+    const curObj = rt?.widgetFlags?.[widget.id]?.range || { low: Number(st.low ?? 20), high: Number(st.high ?? 80) };
+    let lo = Math.max(minV, Math.min(maxV, curObj.low));
+    let hi = Math.max(lo, Math.min(maxV, curObj.high));
+    const pct = (v) => ((v - minV) / (maxV - minV)) * 100;
+    container.innerHTML = `
+      <div class="qctrl-range-wrap">
+        <div class="qctrl-range-head">
+          <span class="qctrl-lbl">${_escCtrlHtml(st.label || widget.title || "区间")}</span>
+          <span class="qctrl-range-val mono">${lo} ~ ${hi}${_escCtrlHtml(unit)}</span>
+        </div>
+        <div class="qctrl-range-track-box">
+          <div class="qctrl-range-track"></div>
+          <div class="qctrl-range-fill" style="left:${pct(lo).toFixed(1)}%;width:${Math.max(0, pct(hi) - pct(lo)).toFixed(1)}%;"></div>
+          <input type="range" class="qctrl-range-inp" data-rng="lo" min="${minV}" max="${maxV}" step="${stepV}" value="${lo}" ${isDisabled || !interactive ? "disabled" : ""} />
+          <input type="range" class="qctrl-range-inp" data-rng="hi" min="${minV}" max="${maxV}" step="${stepV}" value="${hi}" ${isDisabled || !interactive ? "disabled" : ""} />
+        </div>
+      </div>
+    `;
+    const loInp = container.querySelector('[data-rng="lo"]');
+    const hiInp = container.querySelector('[data-rng="hi"]');
+    const fillEl = container.querySelector(".qctrl-range-fill");
+    const valEl = container.querySelector(".qctrl-range-val");
+    const syncRange = (commit) => {
+      lo = Number(loInp?.value ?? lo);
+      hi = Number(hiInp?.value ?? hi);
+      if (lo > hi) {
+        const tmp = lo;
+        lo = hi;
+        hi = tmp;
+      }
+      if (fillEl) {
+        fillEl.style.left = `${pct(lo).toFixed(1)}%`;
+        fillEl.style.width = `${Math.max(0, pct(hi) - pct(lo)).toFixed(1)}%`;
+      }
+      if (valEl) valEl.textContent = `${lo} ~ ${hi}${unit}`;
+      if (commit) {
+        if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), range: { low: lo, high: hi } };
+        emit("onChange", { low: lo, high: hi, value: `${lo},${hi}`, label: `${lo}~${hi}${unit}` });
+      }
+    };
+    [loInp, hiInp].forEach((el) => {
+      el?.addEventListener("input", () => syncRange(false));
+      el?.addEventListener("change", () => syncRange(true));
+    });
+    return;
+  }
+
+  if (widget.type === "ctrl_calendar") {
+    const now = new Date();
+    const state = rt?.widgetFlags?.[widget.id]?.cal || { year: now.getFullYear(), month: now.getMonth(), selected: now.toISOString().slice(0, 10) };
+    const eventCounts = new Map();
+    if (rows.length) {
+      const df = st.dateField || Object.keys(rows[0]).find((k) => /date|day|time|ts/i.test(k)) || Object.keys(rows[0])[0];
+      rows.forEach((r) => {
+        const raw = String(r?.[df] ?? "").slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) eventCounts.set(raw, (eventCounts.get(raw) || 0) + 1);
+      });
+    }
+    const renderCal = () => {
+      const y = state.year;
+      const m = state.month;
+      const firstDay = new Date(y, m, 1).getDay();
+      const daysInMonth = new Date(y, m + 1, 0).getDate();
+      const pad2 = (n) => String(n).padStart(2, "0");
+      let cellsHtml = ["日", "一", "二", "三", "四", "五", "六"].map((d) => `<span class="qctrl-cal-wk">${d}</span>`).join("");
+      for (let i = 0; i < firstDay; i += 1) cellsHtml += `<span class="qctrl-cal-day is-empty"></span>`;
+      for (let d = 1; d <= daysInMonth; d += 1) {
+        const ds = `${y}-${pad2(m + 1)}-${pad2(d)}`;
+        const cnt = eventCounts.get(ds) || 0;
+        const isSel = state.selected === ds;
+        cellsHtml += `<button type="button" class="qctrl-cal-day ${isSel ? "active" : ""} ${cnt ? "has-ev" : ""}" data-cal-d="${ds}" ${isDisabled || !interactive ? "disabled" : ""}><span>${d}</span>${cnt ? `<i class="qctrl-cal-dot" title="${cnt}条记录"></i>` : ""}</button>`;
+      }
+      container.innerHTML = `
+        <div class="qctrl-calendar">
+          <div class="qctrl-cal-head">
+            <button type="button" class="btn btn-xs btn-ghost" data-cal-nav="-1" ${!interactive ? "disabled" : ""}>◀</button>
+            <span class="mono">${y}-${pad2(m + 1)}</span>
+            <button type="button" class="btn btn-xs btn-ghost" data-cal-nav="0" ${!interactive ? "disabled" : ""}>今</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-cal-nav="1" ${!interactive ? "disabled" : ""}>▶</button>
+          </div>
+          <div class="qctrl-cal-grid">${cellsHtml}</div>
+        </div>
+      `;
+      container.querySelectorAll("[data-cal-nav]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const dir = Number(btn.dataset.calNav);
+          if (dir === 0) {
+            state.year = now.getFullYear();
+            state.month = now.getMonth();
+          } else {
+            const dt = new Date(state.year, state.month + dir, 1);
+            state.year = dt.getFullYear();
+            state.month = dt.getMonth();
+          }
+          if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), cal: state };
+          renderCal();
+        });
+      });
+      container.querySelectorAll("[data-cal-d]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ds = btn.dataset.calD;
+          state.selected = ds;
+          if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), cal: state };
+          renderCal();
+          emit("onDateClick", { value: ds, date: ds, count: eventCounts.get(ds) || 0, label: ds });
+        });
+      });
+    };
+    renderCal();
+    return;
+  }
+
+  if (widget.type === "ctrl_transfer") {
+    let allItems = Array.isArray(st.items) && st.items.length ? st.items.map(String) : [];
+    if (rows.length) {
+      const f0 = dc.xField || Object.keys(rows[0])[0];
+      const fromDs = [...new Set(rows.map((r) => String(r?.[f0] ?? "").trim()).filter(Boolean))].slice(0, 40);
+      if (fromDs.length) allItems = fromDs;
+    }
+    if (!allItems.length) allItems = ["1号机组", "2号机组", "3号机组", "储能单元A", "光伏阵列B"];
+    const initSel = Array.isArray(rt?.widgetFlags?.[widget.id]?.selected)
+      ? rt.widgetFlags[widget.id].selected
+      : (Array.isArray(st.selected) ? st.selected.map(String).filter((x) => allItems.includes(x)) : allItems.slice(0, 2));
+    let selected = [...initSel];
+    let kw = "";
+    const renderTransfer = () => {
+      const selSet = new Set(selected);
+      const leftList = allItems.filter((x) => !selSet.has(x) && (!kw || x.toLowerCase().includes(kw)));
+      const rightList = selected.filter((x) => !kw || x.toLowerCase().includes(kw));
+      container.innerHTML = `
+        <div class="qctrl-transfer">
+          <div class="qctrl-tf-col">
+            <div class="qctrl-tf-head">${_escCtrlHtml(st.leftTitle || "待选")} <span class="mono">(${leftList.length})</span></div>
+            <input type="text" class="ctrl-input qctrl-tf-search" value="${_escCtrlHtml(kw)}" placeholder="过滤…" ${!interactive ? "disabled" : ""} />
+            <div class="qctrl-tf-list" data-tf-side="left">
+              ${leftList.map((x) => `<label class="qctrl-tf-item"><input type="checkbox" value="${_escCtrlHtml(x)}" ${isDisabled || !interactive ? "disabled" : ""} /><span>${_escCtrlHtml(x)}</span></label>`).join("")}
+            </div>
+          </div>
+          <div class="qctrl-tf-ops">
+            <button type="button" class="btn btn-xs" data-tf-op="add" ${isDisabled || !interactive ? "disabled" : ""}>&gt;</button>
+            <button type="button" class="btn btn-xs" data-tf-op="add_all" ${isDisabled || !interactive ? "disabled" : ""}>&gt;&gt;</button>
+            <button type="button" class="btn btn-xs" data-tf-op="rem" ${isDisabled || !interactive ? "disabled" : ""}>&lt;</button>
+            <button type="button" class="btn btn-xs" data-tf-op="rem_all" ${isDisabled || !interactive ? "disabled" : ""}>&lt;&lt;</button>
+          </div>
+          <div class="qctrl-tf-col">
+            <div class="qctrl-tf-head">${_escCtrlHtml(st.rightTitle || "已选")} <span class="mono">(${rightList.length})</span></div>
+            <div class="qctrl-tf-list" data-tf-side="right">
+              ${rightList.map((x) => `<label class="qctrl-tf-item"><input type="checkbox" value="${_escCtrlHtml(x)}" ${isDisabled || !interactive ? "disabled" : ""} /><span>${_escCtrlHtml(x)}</span></label>`).join("")}
+            </div>
+          </div>
+        </div>
+      `;
+      container.querySelector(".qctrl-tf-search")?.addEventListener("input", (ev) => {
+        kw = ev.target.value.trim().toLowerCase();
+        renderTransfer();
+      });
+      container.querySelectorAll("[data-tf-op]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const op = btn.dataset.tfOp;
+          if (op === "add") {
+            const picks = [...container.querySelectorAll('[data-tf-side="left"] input:checked')].map((c) => c.value);
+            selected = [...new Set([...selected, ...picks])];
+          } else if (op === "add_all") {
+            selected = [...allItems];
+          } else if (op === "rem") {
+            const drops = new Set([...container.querySelectorAll('[data-tf-side="right"] input:checked')].map((c) => c.value));
+            selected = selected.filter((x) => !drops.has(x));
+          } else if (op === "rem_all") {
+            selected = [];
+          }
+          if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), selected };
+          renderTransfer();
+          emit("onChange", { selected, value: selected.join(","), count: selected.length, label: `已选 ${selected.length} 项` });
+        });
+      });
+    };
+    renderTransfer();
+    return;
+  }
+
+  if (widget.type === "ctrl_prop_table") {
+    let fields = Array.isArray(st.fields) && st.fields.length ? st.fields.map((f) => ({ ...f })) : [];
+    if (!fields.length && rows.length) {
+      fields = Object.entries(rows[0]).slice(0, 8).map(([k, v]) => ({
+        key: k,
+        label: k,
+        type: typeof v === "boolean" ? "switch" : typeof v === "number" ? "number" : "text",
+        value: v,
+      }));
+    }
+    const liveMap = { ...(rt?.widgetFlags?.[widget.id]?.propValues || {}) };
+    fields.forEach((f) => {
+      if (liveMap[f.key] === undefined) liveMap[f.key] = f.value ?? "";
+    });
+    const renderCellCtrl = (f) => {
+      const val = liveMap[f.key];
+      const dis = isDisabled || !interactive ? "disabled" : "";
+      if (f.type === "select" && Array.isArray(f.options)) {
+        return `<select class="qctrl-pt-ctrl" data-pt-key="${_escCtrlHtml(f.key)}" ${dis}>${f.options.map((o) => `<option value="${_escCtrlHtml(o)}" ${String(o) === String(val) ? "selected" : ""}>${_escCtrlHtml(o)}</option>`).join("")}</select>`;
+      }
+      if (f.type === "switch" || f.type === "boolean") {
+        return `<label class="qctrl-pt-chk"><input type="checkbox" data-pt-key="${_escCtrlHtml(f.key)}" ${val ? "checked" : ""} ${dis} /><span>${val ? "开" : "关"}</span></label>`;
+      }
+      return `<input type="${f.type === "number" ? "number" : "text"}" class="qctrl-pt-ctrl mono" data-pt-key="${_escCtrlHtml(f.key)}" value="${_escCtrlHtml(val)}" ${dis} />`;
+    };
+    container.innerHTML = `
+      <div class="qctrl-prop-table-wrap">
+        <div class="qctrl-pt-head">
+          <span>${_escCtrlHtml(widget.title || "属性键值表")}</span>
+          <button type="button" class="btn btn-xs btn-primary qctrl-pt-apply" ${isDisabled || !interactive ? "disabled" : ""}>应用</button>
+        </div>
+        <table class="qctrl-prop-table">
+          <tbody>
+            ${fields.map((f) => `<tr><th>${_escCtrlHtml(f.label || f.key)}</th><td>${renderCellCtrl(f)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+    container.querySelectorAll("[data-pt-key]").forEach((el) => {
+      el.addEventListener("change", () => {
+        const k = el.dataset.ptKey;
+        const v = el.type === "checkbox" ? el.checked : (el.type === "number" ? Number(el.value) : el.value);
+        liveMap[k] = v;
+        if (el.type === "checkbox" && el.nextElementSibling) el.nextElementSibling.textContent = v ? "开" : "关";
+        if (rt) rt.widgetFlags[widget.id] = { ...(rt.widgetFlags[widget.id] || {}), propValues: { ...liveMap } };
+        emit("onChange", { key: k, value: v, values: { ...liveMap }, label: `${k}=${v}` });
+      });
+    });
+    container.querySelector(".qctrl-pt-apply")?.addEventListener("click", () => {
+      emit("onApply", { values: { ...liveMap }, value: JSON.stringify(liveMap), label: "已应用属性变更" });
     });
     return;
   }

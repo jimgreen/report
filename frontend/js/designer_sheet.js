@@ -28,6 +28,7 @@ import {
   computeEffectiveImageBox,
 } from "./charts.js";
 import { uploadDataUrlAsAsset } from "./media_assets.js";
+import { getShapeMeta } from "./doc_shapes.js";
 import {
   TH_CLIP_BI_TAG,
   getDefaultWidgetStyle,
@@ -11631,13 +11632,24 @@ export class SheetDesigner {
   addEmbeddedChart(widgetType = "bar") {
     if (!this.sheet) return;
     this.snapshot();
+    const rawType = String(widgetType || "bar");
+    const shapeTypeFromPick = rawType.startsWith("shape:") ? rawType.slice(6) : "";
+    const normType = shapeTypeFromPick ? "shape" : rawType;
     const dsList = this.ctx.getDatasets();
-    const meta = SHARED_BI_WIDGET_TYPES.find((w) => w.type === widgetType) || SHARED_BI_WIDGET_TYPES[0];
-    const ds = pickDefaultDatasetForWidget(dsList, widgetType);
+    const meta = SHARED_BI_WIDGET_TYPES.find((w) => w.type === normType) || SHARED_BI_WIDGET_TYPES[0];
+    const ds = normType === "shape" ? null : pickDefaultDatasetForWidget(dsList, normType);
     const fields = (ds && ds.fields) || [];
-    const smart = pickSmartDatasetFields(ds, widgetType);
+    const smart = pickSmartDatasetFields(ds, normType);
     if (!Array.isArray(this.sheet.charts)) this.sheet.charts = [];
-    const style = getDefaultWidgetStyle(widgetType);
+    const style = getDefaultWidgetStyle(rawType);
+    if (normType === "shape") {
+      style.shapeType = shapeTypeFromPick || style.shapeType || "rect";
+      style.bg = style.bg || "#EFF6FF";
+      style.borderColor = style.borderColor || "#2563EB";
+      style.color = style.color || "#1E3A8A";
+    }
+    const displayLabel = shapeTypeFromPick ? getShapeMeta(shapeTypeFromPick).name : (t(meta.labelKey) || meta.fallback);
+    widgetType = normType;
 
     // 默认直接嵌入当前选中单元格（如框选了多格且未合并，自动合并选区并铺满嵌入）
     const { r1, c1, r2, c2 } = this.normSel;
@@ -11669,7 +11681,7 @@ export class SheetDesigner {
     this.sheet.charts.push({
       id: `rc_${Date.now().toString(36)}`,
       type: widgetType,
-      title: `${t(meta.labelKey) || meta.fallback}${ds && meta.needsData ? ` · ${ds.name}` : ""}`,
+      title: `${displayLabel}${ds && meta.needsData ? ` · ${ds.name}` : ""}`,
       layoutMode: "inline",
       cellRow: master.r,
       cellCol: master.c,

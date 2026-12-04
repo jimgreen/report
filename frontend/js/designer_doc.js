@@ -1515,7 +1515,7 @@ export class DocDesigner {
         <div class="doc-grid-picker" id="docGtPicker">${cells}</div>
       </div>`;
     } else if (kind === "shapes") {
-      html = `<div style="width:248px;max-height:360px;overflow-y:auto;padding:2px;" title="点击形状后在页面拖拉绘制">
+      html = `<div class="doc-shape-pop-wrap" style="width:348px;max-height:440px;overflow-y:auto;padding:4px 6px;" title="点击形状后在页面拖拉绘制">
         ${buildShapePickerHtml()}
       </div>`;
     } else if (kind === "pasteMode") {
@@ -1706,6 +1706,22 @@ export class DocDesigner {
         const rr = Number(cell.dataset.gtR), cc = Number(cell.dataset.gtC);
         this._closeRibbonPopover();
         this._addBlock({ type: "static_table", rows: rr, cols: cc });
+      });
+    }
+
+    const shpSearch = pop.querySelector(".doc-shape-search");
+    if (shpSearch) {
+      shpSearch.addEventListener("input", () => {
+        const q = shpSearch.value.trim().toLowerCase();
+        pop.querySelectorAll(".doc-shape-cat-wrap").forEach((cat) => {
+          let vis = 0;
+          cat.querySelectorAll(".doc-shape-tile").forEach((tile) => {
+            const hit = !q || (tile.dataset.shapeKw || "").includes(q);
+            tile.style.display = hit ? "" : "none";
+            if (hit) vis += 1;
+          });
+          cat.style.display = vis > 0 ? "" : "none";
+        });
       });
     }
 
@@ -8843,10 +8859,16 @@ export class DocDesigner {
 
     const wPal = document.getElementById("docWidgetPaletteGrid");
     if (wPal) {
-      renderUniversalWidgetPalette(wPal, (wtype) => this._addBlock({ type: "chart", chartType: wtype }), {
-        itemClass: "doc-pal-card",
-        withIcon: true,
-      });
+      renderUniversalWidgetPalette(
+        wPal,
+        (wtype) => (String(wtype || "").startsWith("shape:")
+          ? this._addBlock({ type: "shape", shapeType: String(wtype).slice(6) })
+          : this._addBlock({ type: "chart", chartType: wtype })),
+        {
+          itemClass: "doc-pal-card",
+          withIcon: true,
+        }
+      );
     }
 
     const tree = document.getElementById("docDatasetTree");

@@ -999,6 +999,10 @@ def seed_initial_data() -> None:
         from backend.seed_v20_playbooks import seed_v20_diverse_playbooks
         seed_v20_diverse_playbooks(conn, ts)
 
+        # 15. 幂等预置 v21.0 4 套 Qt P0+P1+P2 专业交互控件与工程机制场景实战大屏
+        from backend.seed_v21_qt_suite import seed_v21_qt_pro_screens
+        seed_v21_qt_pro_screens(conn, ts)
+
 
 def _seed_signal_slot_demo(conn: Any, ts: str) -> None:
     """幂等写入 v18.0 受控后台指令模板与「⚡ Qt Signal-Slot 交互式调控台（演示）」大屏。"""

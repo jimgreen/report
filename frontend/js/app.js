@@ -8,6 +8,7 @@ import { renderBiWidget } from "./charts.js";
 import { ScreenDesigner } from "./designer_screen.js";
 import { DataCenterUI } from "./datasource_ui.js";
 import { DocDesigner } from "./designer_doc.js";
+import { WebSiteDesigner } from "./designer_web.js";
 import { SheetDesigner } from "./designer_sheet.js";
 import { applyI18nDOM, getLang, setLang, t } from "./i18n.js";
 import { OpsUI } from "./ops_ui.js";
@@ -1269,6 +1270,13 @@ const screenDesigner = new ScreenDesigner({
   }),
   openModal,
   closeModal,
+});
+
+const webDesigner = new WebSiteDesigner({
+  getDashboards: () => state.dashboards,
+  getReports: () => state.reports,
+  getDocuments: () => state.documents,
+  getScenes: () => state.scenes,
 });
 
 const docDesigner = new DocDesigner({
@@ -2800,6 +2808,8 @@ async function switchView(viewName) {
     }
   } else if (viewName === "docDesigner") {
     await docDesigner.init();
+  } else if (viewName === "webDesigner") {
+    await webDesigner.init();
     await docDesigner.syncActiveSceneDoc?.(state.activeScene);
   } else if (viewName === "dataCenter") {
     dataCenterUI.init();

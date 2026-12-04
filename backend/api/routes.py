@@ -4395,7 +4395,8 @@ from backend.api.security_ai_routes import security_ai_router  # noqa: E402
 from backend.api.enterprise_routes import enterprise_router  # noqa: E402
 from backend.api.fs_routes import fs_router  # noqa: E402
 from backend.api.action_routes import action_router  # noqa: E402
-from backend.api.v20_routes import v20_router  # noqa: E402
+from backend.api.v20_routes import v20_router
+from backend.api.web_site_routes import web_site_router  # noqa: E402
 from backend.db import get_meta_storage_info  # noqa: E402
 
 router.include_router(fs_router)
@@ -4403,3 +4404,4 @@ router.include_router(security_ai_router)
 router.include_router(enterprise_router)
 router.include_router(action_router)
 router.include_router(v20_router)
+router.include_router(web_site_router)

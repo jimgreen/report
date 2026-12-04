@@ -9,7 +9,7 @@ from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.enterprise_routes import mcp_root_router
@@ -28,6 +28,7 @@ from backend.services.edge_sync_service import ensure_default_edge_nodes
 from backend.services.realtime_service import realtime_hub
 from backend.services.scheduler_service import scheduler_loop
 from backend.services.tsdb_ingest_service import ensure_default_tsdb_jobs, tsdb_ingest_manager
+from backend.services.web_site_service import get_web_site_by_code, render_published_site_html, seed_default_web_sites
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -40,6 +41,10 @@ def bootstrap_storage() -> None:
     ensure_default_users()
     ensure_default_tsdb_jobs()
     ensure_default_edge_nodes()
+    from datetime import datetime, timezone
+    from backend.db import get_meta_conn
+    with get_meta_conn() as _wconn:
+        seed_default_web_sites(_wconn, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
 
 
 @asynccontextmanager
@@ -175,3 +180,15 @@ def serve_index() -> FileResponse:
 def serve_help_manual() -> FileResponse:
     """提供交互式 HTML 使用说明书与操作导引页面。"""
     return FileResponse(str(FRONTEND_DIR / "help.html"))
+
+
+@app.get("/site/{site_code}", include_in_schema=False)
+def serve_published_web_site(site_code: str) -> HTMLResponse:
+    """提供独立发布的场景 Web 门户网站运行页（零设计器壳层，支持在线动态刷新）。"""
+    site = get_web_site_by_code(site_code)
+    if not site:
+        return HTMLResponse("<h3>404 - Web 站点不存在或已下线</h3>", status_code=404)
+    return HTMLResponse(
+        content=render_published_site_html(site, standalone=False),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )

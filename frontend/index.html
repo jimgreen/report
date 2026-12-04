@@ -124,6 +124,10 @@
             <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg></span>
             <b data-i18n="nav.docDesigner">文档设计器</b>
           </button>
+          <button type="button" class="nav" data-view="webDesigner">
+            <span aria-hidden="true"><svg class="ui-nav-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><ellipse cx="12" cy="12" rx="4.2" ry="9"/></svg></span>
+            <b data-i18n="nav.webDesigner">Web 建站</b>
+          </button>
 
           <div class="side-title" data-i18n="side.ops">数据与运维</div>
           <button type="button" class="nav" data-view="dataCenter">
@@ -1006,8 +1010,10 @@
                   <button type="button" class="btn btn-xs" id="btnBiCarouselToggle" title="多页自动轮播演示">多页轮播</button>
                 </div>
               </div>
-              <button type="button" class="btn btn-xs" id="btnBiInteractions" title="信号-槽联动总览与页面状态变量池 (Signal-Slot)">⚡ 联动</button>
+              <button type="button" class="btn btn-xs" id="btnBiInteractions" title="信号-槽联动总览、状态机联锁与动作中心">⚡ 联动</button>
               <button type="button" class="btn btn-xs" id="btnBiWireView" title="在画布上以 SVG 连线直观显示所有信号-槽拓扑关系">⚡ 联动连线</button>
+              <button type="button" class="btn btn-xs" id="btnBiWireConnect" title="F4 拖线连信号槽模式：从源控件拖动连线至目标控件快速配对">🔌 拖线(F4)</button>
+              <button type="button" class="btn btn-xs" id="btnBiTabOrder" title="键盘 Tab 焦点序编排模式：按期望顺序依次点击输入控件">⌨ 焦点序</button>
               <button type="button" class="btn btn-xs" id="btnBiInteractiveTest" title="在设计器画布内直接试跑交互控件与信号-槽联动">▶ 交互试跑</button>
               <span class="tool-sep"></span>
               <button class="btn btn-xs" id="btnBiDup" data-i18n="bi.dup">复刻</button>
@@ -2100,6 +2106,57 @@
             <div class="doc-ruler-wrap" id="docRulerBar"></div>
             <div class="doc-stage-viewport" id="docStageViewport"></div>
             <div class="doc-status-bar" id="docStatusBar"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 3.5：Web 场景建站与一键打包发布（与 sheet / screen / doc 并列） -->
+      <section class="view-panel" id="view-webDesigner">
+        <div style="display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;">
+          <div style="display:flex;align-items:center;gap:6px;padding:4px 8px;height:38px;border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);flex-shrink:0;overflow-x:auto;">
+            <select class="ctrl-select" id="webSceneFilter" style="width:136px;height:26px;" title="按场景筛选"></select>
+            <select class="ctrl-select" id="webSiteSelect" style="width:190px;height:26px;" title="切换网站"></select>
+            <button type="button" class="btn btn-xs btn-primary" id="btnWebGenScene">⚡ 一键建站</button>
+            <button type="button" class="btn btn-xs" id="btnWebTplGallery">📋 场景模板库</button>
+            <button type="button" class="btn btn-xs" id="btnWebNew">＋ 新建</button>
+            <button type="button" class="btn btn-xs" id="btnWebClone">📑 克隆</button>
+            <button type="button" class="btn btn-xs btn-primary" id="btnWebSave">💾 保存</button>
+            <button type="button" class="btn btn-xs" id="btnWebPublish">🚀 发布上线</button>
+            <button type="button" class="btn btn-xs" id="btnWebOpenLive">↗ 打开线上站</button>
+            <button type="button" class="btn btn-xs" id="btnWebPackage">📦 打包下载 .zip</button>
+            <button type="button" class="btn btn-xs" id="btnWebDelete" style="color:var(--danger);">删除</button>
+            <div style="margin-left:auto;display:flex;align-items:center;gap:4px;">
+              <button type="button" class="btn btn-xs active" data-web-vp="desktop">桌面</button>
+              <button type="button" class="btn btn-xs" data-web-vp="wall">大屏墙</button>
+              <button type="button" class="btn btn-xs" data-web-vp="mobile">手机</button>
+            </div>
+          </div>
+          <div style="flex:1;min-height:0;display:grid;grid-template-columns:256px minmax(0,1fr) 298px;overflow:hidden;">
+            <aside style="border-right:1px solid var(--border-subtle);background:var(--bg-surface);display:flex;flex-direction:column;min-height:0;overflow:hidden;">
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-bottom:1px solid var(--border-subtle);">
+                <b style="font-size:12px;">目录树与模板绑定</b>
+                <div style="display:flex;gap:3px;">
+                  <button type="button" class="btn btn-xs" id="btnWebAddGrp">+组</button>
+                  <button type="button" class="btn btn-xs btn-primary" id="btnWebAddNode">+页</button>
+                  <button type="button" class="btn btn-xs" id="btnWebImportScene" title="按当前场景一键导入目录">导入</button>
+                </div>
+              </div>
+              <div id="webNavTreeHost" style="flex:1;overflow-y:auto;padding:6px;"></div>
+              <div id="webNodeEditorHost" style="border-top:1px solid var(--border-subtle);padding:8px;background:var(--bg-elevated);max-height:260px;overflow-y:auto;"></div>
+            </aside>
+            <div style="position:relative;display:flex;align-items:center;justify-content:center;background:#020617;overflow:auto;padding:8px;min-width:0;">
+              <iframe id="webPreviewFrame" title="Web 站点实时预览" style="width:100%;height:100%;border:1px solid var(--border-subtle);border-radius:6px;background:#071226;transition:width .2s;"></iframe>
+            </div>
+            <aside style="border-left:1px solid var(--border-subtle);background:var(--bg-surface);display:flex;flex-direction:column;min-height:0;overflow:hidden;">
+              <div id="webPropTabs" style="display:grid;grid-template-columns:repeat(5,1fr);border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);">
+                <button type="button" class="btn btn-xs active" data-wptab="style" style="border:0;border-radius:0;height:30px;padding:0 2px;">风格布局</button>
+                <button type="button" class="btn btn-xs" data-wptab="header" style="border:0;border-radius:0;height:30px;padding:0 2px;">顶栏页脚</button>
+                <button type="button" class="btn btn-xs" data-wptab="bg" style="border:0;border-radius:0;height:30px;padding:0 2px;">底图</button>
+                <button type="button" class="btn btn-xs" data-wptab="interact" style="border:0;border-radius:0;height:30px;padding:0 2px;">交互门禁</button>
+                <button type="button" class="btn btn-xs" data-wptab="publish" style="border:0;border-radius:0;height:30px;padding:0 2px;">多语发布</button>
+              </div>
+              <div id="webPropBody" style="flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;font-size:12px;"></div>
+            </aside>
           </div>
         </div>
       </section>

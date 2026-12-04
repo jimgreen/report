@@ -1,70 +1,15 @@
 /**
- * Report 文档 30 种标准矢量形状库 + 简繁互转工具（零依赖）
- * 与后端 document_export._render_shape_svg 1:1 几何对齐
+ * 全平台（大屏 / 表单 / 文档）三端共享 8 大类 151 种标准矢量形状引擎 + 简繁互转工具（零依赖）
+ * 与后端 backend/services/doc_shapes_catalog.py 1:1 几何与 OOXML prstGeom 对齐
  */
 
-export const DOC_SHAPE_GROUPS = [
-  {
-    group: "线条",
-    items: [
-      { id: "line", name: "直线", lineOnly: true, defW: 180, defH: 24 },
-      { id: "line_arrow", name: "箭头线", lineOnly: true, defW: 180, defH: 26 },
-      { id: "line_arrow_both", name: "双向箭头线", lineOnly: true, defW: 180, defH: 26 },
-      { id: "elbow_arrow", name: "肘形连接箭", lineOnly: true, defW: 160, defH: 80 },
-      { id: "curve", name: "弧形曲线", lineOnly: true, defW: 160, defH: 64 },
-    ],
-  },
-  {
-    group: "基本形状",
-    items: [
-      { id: "rect", name: "矩形", defW: 180, defH: 84 },
-      { id: "round_rect", name: "圆角矩形", defW: 180, defH: 84 },
-      { id: "ellipse", name: "椭圆 / 圆形", defW: 150, defH: 96 },
-      { id: "triangle", name: "等腰三角形", defW: 130, defH: 104 },
-      { id: "right_triangle", name: "直角三角形", defW: 130, defH: 104 },
-      { id: "diamond", name: "菱形", defW: 140, defH: 96 },
-      { id: "parallelogram", name: "平行四边形", defW: 170, defH: 80 },
-      { id: "trapezoid", name: "梯形", defW: 170, defH: 80 },
-      { id: "hexagon", name: "六边形", defW: 150, defH: 92 },
-    ],
-  },
-  {
-    group: "箭头总汇",
-    items: [
-      { id: "arrow_right", name: "右箭头", defW: 180, defH: 68 },
-      { id: "arrow_left", name: "左箭头", defW: 180, defH: 68 },
-      { id: "arrow_up", name: "上箭头", defW: 84, defH: 130 },
-      { id: "arrow_down", name: "下箭头", defW: 84, defH: 130 },
-      { id: "arrow_both", name: "双向箭头", defW: 200, defH: 68 },
-      { id: "chevron", name: "燕尾箭头", defW: 180, defH: 68 },
-    ],
-  },
-  {
-    group: "流程图与标注",
-    items: [
-      { id: "flow_terminator", name: "起止端", defW: 160, defH: 64 },
-      { id: "flow_process", name: "子流程", defW: 170, defH: 76 },
-      { id: "flow_decision", name: "判断菱形", defW: 148, defH: 96 },
-      { id: "flow_data", name: "数据输入", defW: 170, defH: 76 },
-      { id: "cylinder", name: "数据库圆柱", defW: 116, defH: 116 },
-      { id: "callout_bubble", name: "对话标注框", defW: 186, defH: 96 },
-    ],
-  },
-  {
-    group: "星与徽章",
-    items: [
-      { id: "star5", name: "五角星", defW: 110, defH: 110 },
-      { id: "star8", name: "八角星", defW: 110, defH: 110 },
-      { id: "cross", name: "十字星", defW: 100, defH: 100 },
-      { id: "ribbon", name: "双燕尾旗帜", defW: 180, defH: 68 },
-    ],
-  },
-];
+export const DOC_SHAPE_GROUPS = [{"group":"线条","items":[{"id":"line","name":"直线","prst":"line","defW":180,"defH":24,"paths":[{"d":"M4,50 L96,50","fill":false}],"lineOnly":true},{"id":"line_arrow","name":"箭头线","prst":"line","defW":180,"defH":26,"paths":[{"d":"M4,50 L92,50","fill":false}],"lineOnly":true,"arrowEnd":true},{"id":"line_arrow_both","name":"双向箭头线","prst":"line","defW":180,"defH":26,"paths":[{"d":"M8,50 L92,50","fill":false}],"lineOnly":true,"arrowStart":true,"arrowEnd":true},{"id":"elbow","name":"肘形连接符","prst":"bentConnector3","defW":160,"defH":80,"paths":[{"d":"M4,14 L50,14 L50,86 L96,86","fill":false}],"lineOnly":true},{"id":"elbow_arrow","name":"肘形箭头连接符","prst":"bentConnector3","defW":160,"defH":80,"paths":[{"d":"M4,14 L50,14 L50,86 L92,86","fill":false}],"lineOnly":true,"arrowEnd":true},{"id":"elbow_arrow_both","name":"肘形双箭头连接符","prst":"bentConnector3","defW":160,"defH":80,"paths":[{"d":"M8,14 L50,14 L50,86 L92,86","fill":false}],"lineOnly":true,"arrowStart":true,"arrowEnd":true},{"id":"curve","name":"曲线连接符","prst":"curvedConnector3","defW":160,"defH":64,"paths":[{"d":"M4,86 C52,86 48,14 96,14","fill":false}],"lineOnly":true},{"id":"curve_arrow","name":"曲线箭头连接符","prst":"curvedConnector3","defW":160,"defH":64,"paths":[{"d":"M4,86 C52,86 48,14 92,14","fill":false}],"lineOnly":true,"arrowEnd":true},{"id":"curve_arrow_both","name":"曲线双箭头连接符","prst":"curvedConnector3","defW":160,"defH":64,"paths":[{"d":"M8,86 C52,86 48,14 92,14","fill":false}],"lineOnly":true,"arrowStart":true,"arrowEnd":true},{"id":"arc_line","name":"弧形线","prst":"arc","defW":150,"defH":64,"paths":[{"d":"M8,86 Q50,6 92,86","fill":false}],"lineOnly":true}]},{"group":"矩形","items":[{"id":"rect","name":"矩形","prst":"rect","defW":180,"defH":84,"paths":[{"d":"M2,2 L98,2 L98,98 L2,98 Z","fill":true}]},{"id":"round_rect","name":"圆角矩形","prst":"roundRect","defW":180,"defH":84,"paths":[{"d":"M2,20 L2.9,14.4 L5.4,9.4 L9.4,5.4 L14.4,2.9 L20,2 L80,2 L85.6,2.9 L90.6,5.4 L94.6,9.4 L97.1,14.4 L98,20 L98,80 L97.1,85.6 L94.6,90.6 L90.6,94.6 L85.6,97.1 L80,98 L20,98 L14.4,97.1 L9.4,94.6 L5.4,90.6 L2.9,85.6 L2,80 Z","fill":true}]},{"id":"snip1_rect","name":"剪去单角的矩形","prst":"snip1Rect","defW":180,"defH":84,"paths":[{"d":"M2,2 L80,2 L98,20 L98,98 L2,98 Z","fill":true}]},{"id":"snip2_same_rect","name":"剪去同侧角的矩形","prst":"snip2SameRect","defW":180,"defH":84,"paths":[{"d":"M2,20 L20,2 L80,2 L98,20 L98,98 L2,98 Z","fill":true}]},{"id":"snip2_diag_rect","name":"剪去对角的矩形","prst":"snip2DiagRect","defW":180,"defH":84,"paths":[{"d":"M2,20 L20,2 L98,2 L98,80 L80,98 L2,98 Z","fill":true}]},{"id":"snip_round_rect","name":"单剪单圆角矩形","prst":"snipRoundRect","defW":180,"defH":84,"paths":[{"d":"M2,20 L2.9,14.4 L5.4,9.4 L9.4,5.4 L14.4,2.9 L20,2 L80,2 L98,20 L98,98 L2,98 Z","fill":true}]},{"id":"round1_rect","name":"单圆角矩形","prst":"round1Rect","defW":180,"defH":84,"paths":[{"d":"M2,2 L80,2 L85.6,2.9 L90.6,5.4 L94.6,9.4 L97.1,14.4 L98,20 L98,98 L2,98 Z","fill":true}]},{"id":"round2_same_rect","name":"同侧圆角矩形","prst":"round2SameRect","defW":180,"defH":84,"paths":[{"d":"M2,20 L2.9,14.4 L5.4,9.4 L9.4,5.4 L14.4,2.9 L20,2 L80,2 L85.6,2.9 L90.6,5.4 L94.6,9.4 L97.1,14.4 L98,20 L98,98 L2,98 Z","fill":true}]},{"id":"round2_diag_rect","name":"对角圆角矩形","prst":"round2DiagRect","defW":180,"defH":84,"paths":[{"d":"M2,20 L2.9,14.4 L5.4,9.4 L9.4,5.4 L14.4,2.9 L20,2 L98,2 L98,80 L97.1,85.6 L94.6,90.6 L90.6,94.6 L85.6,97.1 L80,98 L2,98 Z","fill":true}]}]},{"group":"基本形状","items":[{"id":"text_box_shape","name":"文本框形状","prst":"rect","defW":180,"defH":84,"paths":[{"d":"M2,2 L98,2 L98,98 L2,98 Z","fill":true},{"d":"M16,30 L84,30","fill":false},{"d":"M16,52 L76,52","fill":false},{"d":"M16,74 L62,74","fill":false}]},{"id":"ellipse","name":"椭圆 / 圆形","prst":"ellipse","defW":150,"defH":96,"paths":[{"d":"M98,50 L96.8,60.7 L93.2,70.8 L87.5,79.9 L79.9,87.5 L70.8,93.2 L60.7,96.8 L50,98 L39.3,96.8 L29.2,93.2 L20.1,87.5 L12.5,79.9 L6.8,70.8 L3.2,60.7 L2,50 L3.2,39.3 L6.8,29.2 L12.5,20.1 L20.1,12.5 L29.2,6.8 L39.3,3.2 L50,2 L60.7,3.2 L70.8,6.8 L79.9,12.5 L87.5,20.1 L93.2,29.2 L96.8,39.3 L98,50 Z","fill":true}]},{"id":"triangle","name":"等腰三角形","prst":"triangle","defW":130,"defH":104,"paths":[{"d":"M50,4 L96,96 L4,96 Z","fill":true}]},{"id":"right_triangle","name":"直角三角形","prst":"rtTriangle","defW":130,"defH":104,"paths":[{"d":"M4,4 L96,96 L4,96 Z","fill":true}]},{"id":"parallelogram","name":"平行四边形","prst":"parallelogram","defW":170,"defH":80,"paths":[{"d":"M20,4 L96,4 L80,96 L4,96 Z","fill":true}]},{"id":"trapezoid","name":"梯形","prst":"trapezoid","defW":170,"defH":80,"paths":[{"d":"M18,4 L82,4 L96,96 L4,96 Z","fill":true}]},{"id":"diamond","name":"菱形","prst":"diamond","defW":140,"defH":96,"paths":[{"d":"M50,4 L96,50 L50,96 L4,50 Z","fill":true}]},{"id":"pentagon","name":"正五边形","prst":"pentagon","defW":130,"defH":120,"paths":[{"d":"M50,2 L95.7,35.2 L78.2,88.8 L21.8,88.8 L4.3,35.2 Z","fill":true}]},{"id":"hexagon","name":"六边形","prst":"hexagon","defW":150,"defH":92,"paths":[{"d":"M22,4 L78,4 L96,50 L78,96 L22,96 L4,50 Z","fill":true}]},{"id":"heptagon","name":"七边形","prst":"heptagon","defW":130,"defH":120,"paths":[{"d":"M50,2 L87.5,20.1 L96.8,60.7 L70.8,93.2 L29.2,93.2 L3.2,60.7 L12.5,20.1 Z","fill":true}]},{"id":"octagon","name":"八边形","prst":"octagon","defW":130,"defH":120,"paths":[{"d":"M68.4,5.7 L94.3,31.6 L94.3,68.4 L68.4,94.3 L31.6,94.3 L5.7,68.4 L5.7,31.6 L31.6,5.7 Z","fill":true}]},{"id":"decagon","name":"十边形","prst":"decagon","defW":130,"defH":120,"paths":[{"d":"M50,2 L78.2,11.2 L95.7,35.2 L95.7,64.8 L78.2,88.8 L50,98 L21.8,88.8 L4.3,64.8 L4.3,35.2 L21.8,11.2 Z","fill":true}]},{"id":"dodecagon","name":"十二边形","prst":"dodecagon","defW":130,"defH":120,"paths":[{"d":"M50,2 L74,8.4 L91.6,26 L98,50 L91.6,74 L74,91.6 L50,98 L26,91.6 L8.4,74 L2,50 L8.4,26 L26,8.4 Z","fill":true}]},{"id":"pie","name":"饼形","prst":"pie","defW":120,"defH":120,"paths":[{"d":"M50,50 L96,50 L94.7,60.7 L91,70.9 L85,79.9 L77,87.2 L67.6,92.5 L57.2,95.4 L46.4,95.9 L35.8,93.7 L26,89.2 L17.5,82.5 L10.8,74 L6.3,64.2 L4.1,53.6 L4.6,42.8 L7.5,32.4 L12.8,23 L20.1,15 L29.1,9 L39.3,5.3 L50,4 Z","fill":true}]},{"id":"chord","name":"弦形","prst":"chord","defW":120,"defH":120,"paths":[{"d":"M93.2,65.7 L89.2,74 L83.6,81.4 L76.7,87.4 L68.7,92 L60,94.9 L50.8,96 L41.6,95.2 L32.8,92.7 L24.6,88.4 L17.5,82.5 L11.6,75.4 L7.3,67.2 L4.8,58.4 L4,49.2 L5.1,40 L8,31.3 L12.6,23.3 L18.6,16.4 L26,10.8 L34.3,6.8 Z","fill":true}]},{"id":"teardrop","name":"泪滴形","prst":"teardrop","defW":120,"defH":120,"paths":[{"d":"M94,6 L92,52 L90.5,63.4 L86.1,74 L79.1,83.1 L70,90.1 L59.4,94.5 L48,96 L36.6,94.5 L26,90.1 L16.9,83.1 L9.9,74 L5.5,63.4 L4,52 L5.5,40.6 L9.9,30 L16.9,20.9 L26,13.9 L36.6,9.5 L48,8 Z","fill":true}]},{"id":"frame","name":"空心框架","prst":"frame","defW":150,"defH":96,"paths":[{"d":"M4,4 L96,4 L96,96 L4,96 Z","fill":true},{"d":"M20,20 L80,20 L80,80 L20,80 Z","fill":false}]},{"id":"half_frame","name":"半闭框","prst":"halfFrame","defW":140,"defH":100,"paths":[{"d":"M4,4 L96,4 L76,24 L24,24 L24,76 L4,96 Z","fill":true}]},{"id":"corner_l","name":"L 形","prst":"corner","defW":130,"defH":110,"paths":[{"d":"M4,4 L32,4 L32,68 L96,68 L96,96 L4,96 Z","fill":true}]},{"id":"diag_stripe","name":"斜条纹","prst":"diagStripe","defW":140,"defH":100,"paths":[{"d":"M4,52 L52,4 L96,4 L4,96 Z","fill":true}]},{"id":"cross","name":"十字形","prst":"plus","defW":100,"defH":100,"paths":[{"d":"M33,4 L67,4 L67,33 L96,33 L96,67 L67,67 L67,96 L33,96 L33,67 L4,67 L4,33 L33,33 Z","fill":true}]},{"id":"donut","name":"同心圆 / 圆环","prst":"donut","defW":120,"defH":120,"paths":[{"d":"M98,50 L96.8,60.7 L93.2,70.8 L87.5,79.9 L79.9,87.5 L70.8,93.2 L60.7,96.8 L50,98 L39.3,96.8 L29.2,93.2 L20.1,87.5 L12.5,79.9 L6.8,70.8 L3.2,60.7 L2,50 L3.2,39.3 L6.8,29.2 L12.5,20.1 L20.1,12.5 L29.2,6.8 L39.3,3.2 L50,2 L60.7,3.2 L70.8,6.8 L79.9,12.5 L87.5,20.1 L93.2,29.2 L96.8,39.3 L98,50 Z","fill":true},{"d":"M74,50 L72.8,57.4 L69.4,64.1 L64.1,69.4 L57.4,72.8 L50,74 L42.6,72.8 L35.9,69.4 L30.6,64.1 L27.2,57.4 L26,50 L27.2,42.6 L30.6,35.9 L35.9,30.6 L42.6,27.2 L50,26 L57.4,27.2 L64.1,30.6 L69.4,35.9 L72.8,42.6 L74,50 Z","fill":false}]},{"id":"no_smoking","name":"禁止符","prst":"noSmoking","defW":120,"defH":120,"paths":[{"d":"M98,50 L96.8,60.7 L93.2,70.8 L87.5,79.9 L79.9,87.5 L70.8,93.2 L60.7,96.8 L50,98 L39.3,96.8 L29.2,93.2 L20.1,87.5 L12.5,79.9 L6.8,70.8 L3.2,60.7 L2,50 L3.2,39.3 L6.8,29.2 L12.5,20.1 L20.1,12.5 L29.2,6.8 L39.3,3.2 L50,2 L60.7,3.2 L70.8,6.8 L79.9,12.5 L87.5,20.1 L93.2,29.2 L96.8,39.3 L98,50 Z","fill":true},{"d":"M82,50 L80.4,59.9 L75.9,68.8 L68.8,75.9 L59.9,80.4 L50,82 L40.1,80.4 L31.2,75.9 L24.1,68.8 L19.6,59.9 L18,50 L19.6,40.1 L24.1,31.2 L31.2,24.1 L40.1,19.6 L50,18 L59.9,19.6 L68.8,24.1 L75.9,31.2 L80.4,40.1 L82,50 Z","fill":false},{"d":"M24,24 L76,76","fill":false}]},{"id":"cube","name":"立方体","prst":"cube","defW":130,"defH":116,"paths":[{"d":"M4,24 L24,4 L96,4 L96,76 L76,96 L4,96 Z","fill":true},{"d":"M4,24 L76,24 L96,4","fill":false},{"d":"M76,24 L76,96","fill":false}]},{"id":"cylinder","name":"圆柱形","prst":"can","defW":116,"defH":116,"paths":[{"d":"M6,18 L6,18 L7.5,14.4 L11.9,11 L18.9,8.1 L28,5.9 L38.6,4.5 L50,4 L61.4,4.5 L72,5.9 L81.1,8.1 L88.1,11 L92.5,14.4 L94,18 L94,82 L94,82 L92.5,85.6 L88.1,89 L81.1,91.9 L72,94.1 L61.4,95.5 L50,96 L38.6,95.5 L28,94.1 L18.9,91.9 L11.9,89 L7.5,85.6 L6,82 Z","fill":true},{"d":"M94,18 L91.3,22.8 L83.7,27 L72,30.1 L57.6,31.8 L42.4,31.8 L28,30.1 L16.3,27 L8.7,22.8 L6,18 L8.7,13.2 L16.3,9 L28,5.9 L42.4,4.2 L57.6,4.2 L72,5.9 L83.7,9 L91.3,13.2 L94,18 Z","fill":false}]},{"id":"folded_corner","name":"折角形","prst":"foldedCorner","defW":150,"defH":96,"paths":[{"d":"M4,4 L96,4 L96,74 L74,96 L4,96 Z","fill":true},{"d":"M74,96 L74,74 L96,74","fill":false}]},{"id":"smiley_face","name":"笑脸","prst":"smileyFace","defW":120,"defH":120,"paths":[{"d":"M98,50 L96.8,60.7 L93.2,70.8 L87.5,79.9 L79.9,87.5 L70.8,93.2 L60.7,96.8 L50,98 L39.3,96.8 L29.2,93.2 L20.1,87.5 L12.5,79.9 L6.8,70.8 L3.2,60.7 L2,50 L3.2,39.3 L6.8,29.2 L12.5,20.1 L20.1,12.5 L29.2,6.8 L39.3,3.2 L50,2 L60.7,3.2 L70.8,6.8 L79.9,12.5 L87.5,20.1 L93.2,29.2 L96.8,39.3 L98,50 Z","fill":true},{"d":"M38,38 L36.8,40.8 L34,42 L31.2,40.8 L30,38 L31.2,35.2 L34,34 L36.8,35.2 L38,38 Z","fill":false},{"d":"M70,38 L68.8,40.8 L66,42 L63.2,40.8 L62,38 L63.2,35.2 L66,34 L68.8,35.2 L70,38 Z","fill":false},{"d":"M70.7,60.2 L68.7,63.4 L66,66.4 L62.6,68.7 L58.7,70.5 L54.4,71.6 L50,72 L45.6,71.6 L41.3,70.5 L37.4,68.7 L34,66.4 L31.3,63.4 L29.3,60.2","fill":false}]},{"id":"heart","name":"心形","prst":"heart","defW":120,"defH":114,"paths":[{"d":"M50,92 L18,64 L6,42 L8,24 L20,12 L36,12 L50,26 L64,12 L80,12 L92,24 L94,42 L82,64 Z","fill":true}]},{"id":"lightning_bolt","name":"闪电","prst":"lightningBolt","defW":110,"defH":120,"paths":[{"d":"M38,4 L74,4 L54,40 L78,40 L26,96 L42,54 L20,54 Z","fill":true}]},{"id":"sun","name":"太阳","prst":"sun","defW":120,"defH":120,"paths":[{"d":"M50,4 L58.6,18 L73,10.2 L73.4,26.6 L89.8,27 L82,41.4 L96,50 L82,58.6 L89.8,73 L73.4,73.4 L73,89.8 L58.6,82 L50,96 L41.4,82 L27,89.8 L26.6,73.4 L10.2,73 L18,58.6 L4,50 L18,41.4 L10.2,27 L26.6,26.6 L27,10.2 L41.4,18 Z","fill":true},{"d":"M76,50 L74.4,58.9 L69.9,66.7 L63,72.5 L54.5,75.6 L45.5,75.6 L37,72.5 L30.1,66.7 L25.6,58.9 L24,50 L25.6,41.1 L30.1,33.3 L37,27.5 L45.5,24.4 L54.5,24.4 L63,27.5 L69.9,33.3 L74.4,41.1 L76,50 Z","fill":false}]},{"id":"moon","name":"新月","prst":"moon","defW":110,"defH":120,"paths":[{"d":"M32,10.2 L27.2,13.5 L22.9,17.5 L19.1,22 L15.9,27 L13.3,32.4 L11.5,38.1 L10.4,44 L10,50 L10.4,56 L11.5,61.9 L13.3,67.6 L15.9,73 L19.1,78 L22.9,82.5 L27.2,86.5 L32,89.8 L52.5,82.8 L48.3,78.7 L44.7,73.9 L41.8,68.5 L39.7,62.6 L38.4,56.4 L38,50 L38.4,43.6 L39.7,37.4 L41.8,31.5 L44.7,26.1 L48.3,21.3 L52.5,17.2 Z","fill":true}]},{"id":"cloud","name":"云形","prst":"cloud","defW":170,"defH":100,"paths":[{"d":"M24,78 L12,74 L6,60 L10,44 L22,36 L26,20 L42,12 L58,14 L68,24 L82,24 L92,36 L94,54 L88,70 L76,78 L62,82 L42,82 Z","fill":true}]},{"id":"arc_basic","name":"弧形","prst":"arc","defW":150,"defH":76,"paths":[{"d":"M4,92 L4.7,77.4 L6.8,63.3 L10.2,50 L14.8,38 L20.4,27.7 L27,19.3 L34.3,13.1 L42,9.3 L50,8 L58,9.3 L65.7,13.1 L73,19.3 L79.6,27.7 L85.2,38 L89.8,50 L93.2,63.3 L95.3,77.4 L96,92","fill":false}],"lineOnly":true},{"id":"bracket_pair","name":"双中括号","prst":"bracketPair","defW":160,"defH":90,"paths":[{"d":"M24,6 L8,6 L8,94 L24,94","fill":false},{"d":"M76,6 L92,6 L92,94 L76,94","fill":false}]},{"id":"brace_pair","name":"双大括号","prst":"bracePair","defW":160,"defH":90,"paths":[{"d":"M24,6 L14,12 L14,44 L6,50 L14,56 L14,88 L24,94","fill":false},{"d":"M76,6 L86,12 L86,44 L94,50 L86,56 L86,88 L76,94","fill":false}]},{"id":"left_bracket","name":"左中括号","prst":"leftBracket","defW":46,"defH":110,"paths":[{"d":"M72,6 L28,6 L28,94 L72,94","fill":false}],"lineOnly":true},{"id":"right_bracket","name":"右中括号","prst":"rightBracket","defW":46,"defH":110,"paths":[{"d":"M28,6 L72,6 L72,94 L28,94","fill":false}],"lineOnly":true},{"id":"left_brace","name":"左大括号","prst":"leftBrace","defW":46,"defH":110,"paths":[{"d":"M72,6 L48,12 L48,44 L24,50 L48,56 L48,88 L72,94","fill":false}],"lineOnly":true},{"id":"right_brace","name":"右大括号","prst":"rightBrace","defW":46,"defH":110,"paths":[{"d":"M28,6 L52,12 L52,44 L76,50 L52,56 L52,88 L28,94","fill":false}],"lineOnly":true}]},{"group":"箭头总汇","items":[{"id":"arrow_right","name":"右箭头","prst":"rightArrow","defW":180,"defH":68,"paths":[{"d":"M2,28 L66,28 L66,4 L98,50 L66,96 L66,72 L2,72 Z","fill":true}]},{"id":"arrow_left","name":"左箭头","prst":"leftArrow","defW":180,"defH":68,"paths":[{"d":"M98,28 L34,28 L34,4 L2,50 L34,96 L34,72 L98,72 Z","fill":true}]},{"id":"arrow_up","name":"上箭头","prst":"upArrow","defW":84,"defH":130,"paths":[{"d":"M28,98 L28,34 L4,34 L50,2 L96,34 L72,34 L72,98 Z","fill":true}]},{"id":"arrow_down","name":"下箭头","prst":"downArrow","defW":84,"defH":130,"paths":[{"d":"M72,2 L72,66 L96,66 L50,98 L4,66 L28,66 L28,2 Z","fill":true}]},{"id":"arrow_both","name":"左右双向箭头","prst":"leftRightArrow","defW":200,"defH":68,"paths":[{"d":"M2,50 L24,6 L24,30 L76,30 L76,6 L98,50 L76,94 L76,70 L24,70 L24,94 Z","fill":true}]},{"id":"arrow_up_down","name":"上下双向箭头","prst":"upDownArrow","defW":84,"defH":140,"paths":[{"d":"M50,2 L94,24 L70,24 L70,76 L94,76 L50,98 L6,76 L30,76 L30,24 L6,24 Z","fill":true}]},{"id":"arrow_quad","name":"十字箭头","prst":"quadArrow","defW":120,"defH":120,"paths":[{"d":"M50,2 L66,20 L58,20 L58,42 L80,42 L80,34 L98,50 L80,66 L80,58 L58,58 L58,80 L66,80 L50,98 L34,80 L42,80 L42,58 L20,58 L20,66 L2,50 L20,34 L20,42 L42,42 L42,20 L34,20 Z","fill":true}]},{"id":"arrow_left_right_up","name":"左右上箭头","prst":"leftRightUpArrow","defW":150,"defH":110,"paths":[{"d":"M50,2 L68,24 L58,24 L58,56 L78,56 L78,46 L98,66 L78,86 L78,76 L22,76 L22,86 L2,66 L22,46 L22,56 L42,56 L42,24 L32,24 Z","fill":true}]},{"id":"arrow_bent_up","name":"直角上折箭头","prst":"bentUpArrow","defW":140,"defH":110,"paths":[{"d":"M4,70 L62,70 L62,30 L48,30 L74,4 L96,30 L82,30 L82,90 L4,90 Z","fill":true}]},{"id":"arrow_uturn","name":"U 形箭头","prst":"uturnArrow","defW":130,"defH":110,"paths":[{"d":"M10,94 L10,34 L24,10 L56,10 L74,34 L74,62 L90,62 L62,94 L34,62 L50,62 L50,36 L34,36 L34,94 Z","fill":true}]},{"id":"arrow_left_up","name":"直角双向箭头","prst":"leftUpArrow","defW":130,"defH":120,"paths":[{"d":"M68,4 L94,28 L78,28 L78,78 L28,78 L28,94 L4,68 L28,42 L28,58 L58,58 L58,28 L42,28 Z","fill":true}]},{"id":"arrow_bent","name":"折弯右箭头","prst":"bentArrow","defW":140,"defH":110,"paths":[{"d":"M8,94 L8,36 L62,36 L62,16 L96,48 L62,80 L62,60 L32,60 L32,94 Z","fill":true}]},{"id":"arrow_curved_right","name":"弯曲右箭头","prst":"curvedRightArrow","defW":140,"defH":100,"paths":[{"d":"M8,14 L32,14 L52,22 L68,38 L74,58 L88,58 L64,92 L36,58 L50,58 L44,40 L28,30 L8,28 Z","fill":true}]},{"id":"arrow_curved_left","name":"弯曲左箭头","prst":"curvedLeftArrow","defW":140,"defH":100,"paths":[{"d":"M92,14 L68,14 L48,22 L32,38 L26,58 L12,58 L36,92 L64,58 L50,58 L56,40 L72,30 L92,28 Z","fill":true}]},{"id":"arrow_curved_up","name":"弯曲上箭头","prst":"curvedUpArrow","defW":110,"defH":130,"paths":[{"d":"M14,92 L14,68 L22,48 L38,32 L58,26 L58,12 L92,36 L58,64 L58,50 L40,56 L30,72 L28,92 Z","fill":true}]},{"id":"arrow_curved_down","name":"弯曲下箭头","prst":"curvedDownArrow","defW":110,"defH":130,"paths":[{"d":"M86,8 L86,32 L78,52 L62,68 L42,74 L42,88 L8,64 L42,36 L42,50 L60,44 L70,28 L72,8 Z","fill":true}]},{"id":"arrow_striped_right","name":"条纹右箭头","prst":"stripedRightArrow","defW":180,"defH":68,"paths":[{"d":"M4,28 L12,28 L12,72 L4,72 Z","fill":true},{"d":"M18,28 L28,28 L28,72 L18,72 Z","fill":true},{"d":"M34,28 L68,28 L68,6 L98,50 L68,94 L68,72 L34,72 Z","fill":true}]},{"id":"arrow_notched_right","name":"燕尾形右箭头","prst":"notchedRightArrow","defW":180,"defH":68,"paths":[{"d":"M4,26 L68,26 L68,6 L98,50 L68,94 L68,74 L4,74 L18,50 Z","fill":true}]},{"id":"arrow_pentagon","name":"五边形箭头","prst":"homePlate","defW":180,"defH":72,"paths":[{"d":"M4,12 L76,12 L98,50 L76,88 L4,88 Z","fill":true}]},{"id":"chevron","name":"V 形燕尾箭头","prst":"chevron","defW":180,"defH":68,"paths":[{"d":"M4,10 L76,10 L98,50 L76,90 L4,90 L26,50 Z","fill":true}]},{"id":"arrow_callout_right","name":"右箭头标注","prst":"rightArrowCallout","defW":180,"defH":88,"paths":[{"d":"M2,8 L66,8 L66,36 L82,36 L82,22 L98,50 L82,78 L82,64 L66,64 L66,92 L2,92 Z","fill":true}]},{"id":"arrow_callout_left","name":"左箭头标注","prst":"leftArrowCallout","defW":180,"defH":88,"paths":[{"d":"M98,8 L34,8 L34,36 L18,36 L18,22 L2,50 L18,78 L18,64 L34,64 L34,92 L98,92 Z","fill":true}]},{"id":"arrow_callout_up","name":"上箭头标注","prst":"upArrowCallout","defW":150,"defH":110,"paths":[{"d":"M8,98 L8,34 L36,34 L36,18 L22,18 L50,2 L78,18 L64,18 L64,34 L92,34 L92,98 Z","fill":true}]},{"id":"arrow_callout_down","name":"下箭头标注","prst":"downArrowCallout","defW":150,"defH":110,"paths":[{"d":"M92,2 L92,66 L64,66 L64,82 L78,82 L50,98 L22,82 L36,82 L36,66 L8,66 L8,2 Z","fill":true}]},{"id":"arrow_callout_lr","name":"左右箭头标注","prst":"leftRightArrowCallout","defW":200,"defH":88,"paths":[{"d":"M22,10 L78,10 L78,38 L86,38 L86,26 L98,50 L86,74 L86,62 L78,62 L78,90 L22,90 L22,62 L14,62 L14,74 L2,50 L14,26 L14,38 L22,38 Z","fill":true}]},{"id":"arrow_callout_quad","name":"十字箭头标注","prst":"quadArrowCallout","defW":150,"defH":130,"paths":[{"d":"M24,24 L42,24 L42,14 L34,14 L50,2 L66,14 L58,14 L58,24 L76,24 L76,42 L86,42 L86,34 L98,50 L86,66 L86,58 L76,58 L76,76 L58,76 L58,86 L66,86 L50,98 L34,86 L42,86 L42,76 L24,76 L24,58 L14,58 L14,66 L2,50 L14,34 L14,42 L24,42 Z","fill":true}]},{"id":"arrow_circular","name":"圆弧循环箭头","prst":"circularArrow","defW":120,"defH":120,"paths":[{"d":"M11.9,28 L8.2,36.3 L6.3,45.2 L6.2,54.3 L8,63.2 L11.7,71.6 L16.9,79 L23.6,85.2 L31.4,89.9 L40,92.9 L49,94 L58.1,93.2 L66.8,90.7 L74.8,86.3 L81.8,80.4 L87.4,73.2 L91.3,65 L96,72 L76,76 L78,54 L74.4,58.9 L71.7,64.4 L67.7,69.1 L62.7,72.7 L57,75 L51,76 L44.8,75.5 L39,73.6 L33.8,70.3 L29.5,66 L26.3,60.7 L24.5,54.8 L24,48.7 L25.1,42.6 L27.5,37 Z","fill":true}]}]},{"group":"公式形状","items":[{"id":"math_plus","name":"加号","prst":"mathPlus","defW":96,"defH":96,"paths":[{"d":"M38,8 L62,8 L62,38 L92,38 L92,62 L62,62 L62,92 L38,92 L38,62 L8,62 L8,38 L38,38 Z","fill":true}]},{"id":"math_minus","name":"减号","prst":"mathMinus","defW":110,"defH":72,"paths":[{"d":"M8,38 L92,38 L92,62 L8,62 Z","fill":true}]},{"id":"math_multiply","name":"乘号","prst":"mathMultiply","defW":96,"defH":96,"paths":[{"d":"M71.2,11.8 L88.2,28.8 L67,50 L88.2,71.2 L71.2,88.2 L50,67 L28.8,88.2 L11.8,71.2 L33,50 L11.8,28.8 L28.8,11.8 L50,33 Z","fill":true}]},{"id":"math_divide","name":"除号","prst":"mathDivide","defW":96,"defH":96,"paths":[{"d":"M8,40 L92,40 L92,60 L8,60 Z","fill":true},{"d":"M60,20 L58.7,25 L55,28.7 L50,30 L45,28.7 L41.3,25 L40,20 L41.3,15 L45,11.3 L50,10 L55,11.3 L58.7,15 L60,20 Z","fill":true},{"d":"M60,80 L58.7,85 L55,88.7 L50,90 L45,88.7 L41.3,85 L40,80 L41.3,75 L45,71.3 L50,70 L55,71.3 L58.7,75 L60,80 Z","fill":true}]},{"id":"math_equal","name":"等号","prst":"mathEqual","defW":110,"defH":80,"paths":[{"d":"M8,22 L92,22 L92,42 L8,42 Z","fill":true},{"d":"M8,58 L92,58 L92,78 L8,78 Z","fill":true}]},{"id":"math_not_equal","name":"不等号","prst":"mathNotEqual","defW":110,"defH":90,"paths":[{"d":"M8,22 L92,22 L92,42 L8,42 Z","fill":true},{"d":"M8,58 L92,58 L92,78 L8,78 Z","fill":true},{"d":"M66,6 L80,12 L34,94 L20,88 Z","fill":true}]}]},{"group":"流程图","items":[{"id":"flow_step","name":"流程：过程","prst":"flowChartProcess","defW":170,"defH":76,"paths":[{"d":"M4,8 L96,8 L96,92 L4,92 Z","fill":true}]},{"id":"flow_alt_process","name":"流程：可选过程","prst":"flowChartAlternateProcess","defW":170,"defH":76,"paths":[{"d":"M2,16 L2.7,11.7 L4.7,7.8 L7.8,4.7 L11.7,2.7 L16,2 L84,2 L88.3,2.7 L92.2,4.7 L95.3,7.8 L97.3,11.7 L98,16 L98,84 L97.3,88.3 L95.3,92.2 L92.2,95.3 L88.3,97.3 L84,98 L16,98 L11.7,97.3 L7.8,95.3 L4.7,92.2 L2.7,88.3 L2,84 Z","fill":true}]},{"id":"flow_decision","name":"流程：判断","prst":"flowChartDecision","defW":148,"defH":96,"paths":[{"d":"M50,4 L96,50 L50,96 L4,50 Z","fill":true}]},{"id":"flow_data","name":"流程：数据","prst":"flowChartInputOutput","defW":170,"defH":76,"paths":[{"d":"M20,8 L96,8 L80,92 L4,92 Z","fill":true}]},{"id":"flow_process","name":"流程：预定义过程","prst":"flowChartPredefinedProcess","defW":170,"defH":76,"paths":[{"d":"M4,8 L96,8 L96,92 L4,92 Z","fill":true},{"d":"M18,8 L18,92","fill":false},{"d":"M82,8 L82,92","fill":false}]},{"id":"flow_internal_storage","name":"流程：内部存储","prst":"flowChartInternalStorage","defW":150,"defH":90,"paths":[{"d":"M4,8 L96,8 L96,92 L4,92 Z","fill":true},{"d":"M20,8 L20,92","fill":false},{"d":"M4,26 L96,26","fill":false}]},{"id":"flow_document","name":"流程：文档","prst":"flowChartDocument","defW":160,"defH":90,"paths":[{"d":"M4,6 L96,6 L96,78 L74,70 L50,84 L26,94 L4,84 Z","fill":true}]},{"id":"flow_multidocument","name":"流程：多文档","prst":"flowChartMultidocument","defW":164,"defH":94,"paths":[{"d":"M14,4 L96,4 L96,70 L84,70 L84,16 L14,16 Z","fill":true},{"d":"M4,16 L84,16 L84,80 L64,74 L44,86 L24,94 L4,84 Z","fill":true}]},{"id":"flow_terminator","name":"流程：终止 / 起止端","prst":"flowChartTerminator","defW":160,"defH":64,"paths":[{"d":"M2,44 L4.1,31 L10,19.3 L19.3,10 L31,4.1 L44,2 L56,2 L69,4.1 L80.7,10 L90,19.3 L95.9,31 L98,44 L98,56 L95.9,69 L90,80.7 L80.7,90 L69,95.9 L56,98 L44,98 L31,95.9 L19.3,90 L10,80.7 L4.1,69 L2,56 Z","fill":true}]},{"id":"flow_preparation","name":"流程：准备","prst":"flowChartPreparation","defW":160,"defH":80,"paths":[{"d":"M20,8 L80,8 L96,50 L80,92 L20,92 L4,50 Z","fill":true}]},{"id":"flow_manual_input","name":"流程：手动输入","prst":"flowChartManualInput","defW":160,"defH":84,"paths":[{"d":"M4,28 L96,8 L96,92 L4,92 Z","fill":true}]},{"id":"flow_manual_op","name":"流程：手动操作","prst":"flowChartManualOperation","defW":160,"defH":84,"paths":[{"d":"M4,8 L96,8 L80,92 L20,92 Z","fill":true}]},{"id":"flow_connector","name":"流程：连接","prst":"flowChartConnector","defW":76,"defH":76,"paths":[{"d":"M98,50 L96.8,60.7 L93.2,70.8 L87.5,79.9 L79.9,87.5 L70.8,93.2 L60.7,96.8 L50,98 L39.3,96.8 L29.2,93.2 L20.1,87.5 L12.5,79.9 L6.8,70.8 L3.2,60.7 L2,50 L3.2,39.3 L6.8,29.2 L12.5,20.1 L20.1,12.5 L29.2,6.8 L39.3,3.2 L50,2 L60.7,3.2 L70.8,6.8 L79.9,12.5 L87.5,20.1 L93.2,29.2 L96.8,39.3 L98,50 Z","fill":true}]},{"id":"flow_offpage","name":"流程：离页连接","prst":"flowChartOffpageConnector","defW":100,"defH":100,"paths":[{"d":"M4,4 L96,4 L96,62 L50,96 L4,62 Z","fill":true}]},{"id":"flow_punched_card","name":"流程：卡片","prst":"flowChartPunchedCard","defW":150,"defH":90,"paths":[{"d":"M24,4 L96,4 L96,96 L4,96 L4,24 Z","fill":true}]},{"id":"flow_punched_tape","name":"流程：穿孔带","prst":"flowChartPunchedTape","defW":160,"defH":84,"paths":[{"d":"M2,22 L18,8 L34,14 L50,24 L66,34 L82,36 L98,22 L98,78 L82,92 L66,86 L50,76 L34,66 L18,64 L2,78 Z","fill":true}]},{"id":"flow_summing","name":"流程：汇总连接","prst":"flowChartSummingJunction","defW":90,"defH":90,"paths":[{"d":"M98,50 L96.8,60.7 L93.2,70.8 L87.5,79.9 L79.9,87.5 L70.8,93.2 L60.7,96.8 L50,98 L39.3,96.8 L29.2,93.2 L20.1,87.5 L12.5,79.9 L6.8,70.8 L3.2,60.7 L2,50 L3.2,39.3 L6.8,29.2 L12.5,20.1 L20.1,12.5 L29.2,6.8 L39.3,3.2 L50,2 L60.7,3.2 L70.8,6.8 L79.9,12.5 L87.5,20.1 L93.2,29.2 L96.8,39.3 L98,50 Z","fill":true},{"d":"M16,16 L84,84","fill":false},{"d":"M84,16 L16,84","fill":false}]},{"id":"flow_or","name":"流程：或者","prst":"flowChartOr","defW":90,"defH":90,"paths":[{"d":"M98,50 L96.8,60.7 L93.2,70.8 L87.5,79.9 L79.9,87.5 L70.8,93.2 L60.7,96.8 L50,98 L39.3,96.8 L29.2,93.2 L20.1,87.5 L12.5,79.9 L6.8,70.8 L3.2,60.7 L2,50 L3.2,39.3 L6.8,29.2 L12.5,20.1 L20.1,12.5 L29.2,6.8 L39.3,3.2 L50,2 L60.7,3.2 L70.8,6.8 L79.9,12.5 L87.5,20.1 L93.2,29.2 L96.8,39.3 L98,50 Z","fill":true},{"d":"M50,2 L50,98","fill":false},{"d":"M2,50 L98,50","fill":false}]},{"id":"flow_collate","name":"流程：对照","prst":"flowChartCollate","defW":100,"defH":110,"paths":[{"d":"M6,6 L94,6 L50,50 L94,94 L6,94 L50,50 Z","fill":true}]},{"id":"flow_sort","name":"流程：排序","prst":"flowChartSort","defW":110,"defH":110,"paths":[{"d":"M50,4 L96,50 L50,96 L4,50 Z","fill":true},{"d":"M4,50 L96,50","fill":false}]},{"id":"flow_extract","name":"流程：摘录","prst":"flowChartExtract","defW":110,"defH":100,"paths":[{"d":"M50,6 L94,94 L6,94 Z","fill":true}]},{"id":"flow_merge","name":"流程：合并","prst":"flowChartMerge","defW":110,"defH":100,"paths":[{"d":"M6,6 L94,6 L50,94 Z","fill":true}]},{"id":"flow_online_storage","name":"流程：存储数据","prst":"flowChartOnlineStorage","defW":160,"defH":84,"paths":[{"d":"M24,94 L18.8,92.5 L14,88.1 L9.9,81.1 L6.7,72 L4.7,61.4 L4,50 L4.7,38.6 L6.7,28 L9.9,18.9 L14,11.9 L18.8,7.5 L24,6 L94,6 L94,6 L89.9,7.5 L86,11.9 L82.7,18.9 L80.1,28 L78.5,38.6 L78,50 L78.5,61.4 L80.1,72 L82.7,81.1 L86,88.1 L89.9,92.5 L94,94 Z","fill":true}]},{"id":"flow_delay","name":"流程：延期","prst":"flowChartDelay","defW":150,"defH":84,"paths":[{"d":"M4,6 L56,6 L56,6 L64.9,7.1 L73.4,10.4 L80.9,15.6 L87.3,22.6 L92,30.9 L95,40.2 L96,50 L95,59.8 L92,69.1 L87.3,77.4 L80.9,84.4 L73.4,89.6 L64.9,92.9 L56,94 L4,94 Z","fill":true}]},{"id":"flow_mag_tape","name":"流程：顺序访问存储器","prst":"flowChartMagneticTape","defW":100,"defH":100,"paths":[{"d":"M98,50 L96.8,60.7 L93.2,70.8 L87.5,79.9 L79.9,87.5 L70.8,93.2 L60.7,96.8 L50,98 L39.3,96.8 L29.2,93.2 L20.1,87.5 L12.5,79.9 L6.8,70.8 L3.2,60.7 L2,50 L3.2,39.3 L6.8,29.2 L12.5,20.1 L20.1,12.5 L29.2,6.8 L39.3,3.2 L50,2 L60.7,3.2 L70.8,6.8 L79.9,12.5 L87.5,20.1 L93.2,29.2 L96.8,39.3 L98,50 Z","fill":true},{"d":"M50,96 L96,96","fill":false}]},{"id":"flow_mag_disk","name":"流程：磁盘数据库","prst":"flowChartMagneticDisk","defW":116,"defH":116,"paths":[{"d":"M6,18 L6,18 L7.5,14.4 L11.9,11 L18.9,8.1 L28,5.9 L38.6,4.5 L50,4 L61.4,4.5 L72,5.9 L81.1,8.1 L88.1,11 L92.5,14.4 L94,18 L94,82 L94,82 L92.5,85.6 L88.1,89 L81.1,91.9 L72,94.1 L61.4,95.5 L50,96 L38.6,95.5 L28,94.1 L18.9,91.9 L11.9,89 L7.5,85.6 L6,82 Z","fill":true},{"d":"M94,18 L92.5,21.6 L88.1,25 L81.1,27.9 L72,30.1 L61.4,31.5 L50,32 L38.6,31.5 L28,30.1 L18.9,27.9 L11.9,25 L7.5,21.6 L6,18","fill":false},{"d":"M94,32 L92.5,35.6 L88.1,39 L81.1,41.9 L72,44.1 L61.4,45.5 L50,46 L38.6,45.5 L28,44.1 L18.9,41.9 L11.9,39 L7.5,35.6 L6,32","fill":false}]},{"id":"flow_mag_drum","name":"流程：直接访问存储器","prst":"flowChartMagneticDrum","defW":160,"defH":86,"paths":[{"d":"M18,6 L82,6 L82,6 L85.6,7.5 L89,11.9 L91.9,18.9 L94.1,28 L95.5,38.6 L96,50 L95.5,61.4 L94.1,72 L91.9,81.1 L89,88.1 L85.6,92.5 L82,94 L18,94 L18,94 L14.4,92.5 L11,88.1 L8.1,81.1 L5.9,72 L4.5,61.4 L4,50 L4.5,38.6 L5.9,28 L8.1,18.9 L11,11.9 L14.4,7.5 L18,6 Z","fill":true},{"d":"M82,94 L78.4,92.5 L75,88.1 L72.1,81.1 L69.9,72 L68.5,61.4 L68,50 L68.5,38.6 L69.9,28 L72.1,18.9 L75,11.9 L78.4,7.5 L82,6","fill":false}]},{"id":"flow_display","name":"流程：显示","prst":"flowChartDisplay","defW":160,"defH":84,"paths":[{"d":"M24,6 L76,6 L76,6 L81.2,7.5 L86,11.9 L90.1,18.9 L93.3,28 L95.3,38.6 L96,50 L95.3,61.4 L93.3,72 L90.1,81.1 L86,88.1 L81.2,92.5 L76,94 L24,94 L4,50 Z","fill":true}]}]},{"group":"星与旗帜","items":[{"id":"explosion1","name":"爆炸形 1","prst":"irregularSeal1","defW":124,"defH":116,"paths":[{"d":"M50,4 L60,26 L80,10 L74,34 L96,36 L80,52 L94,72 L70,70 L74,94 L52,76 L34,96 L34,72 L8,78 L22,56 L4,38 L28,36 L18,12 L42,26 Z","fill":true}]},{"id":"explosion2","name":"爆炸形 2","prst":"irregularSeal2","defW":124,"defH":116,"paths":[{"d":"M50,2 L55.8,24.7 L70.8,6.8 L66.2,29.7 L87.5,20.1 L73.4,38.8 L96.8,39.3 L75.9,50 L96.8,60.7 L73.4,61.2 L87.5,79.9 L66.2,70.3 L70.8,93.2 L55.8,75.3 L50,98 L44.2,75.3 L29.2,93.2 L33.8,70.3 L12.5,79.9 L26.6,61.2 L3.2,60.7 L24.1,50 L3.2,39.3 L26.6,38.8 L12.5,20.1 L33.8,29.7 L29.2,6.8 L44.2,24.7 Z","fill":true}]},{"id":"star4","name":"四角星","prst":"star4","defW":110,"defH":110,"paths":[{"d":"M50,2 L61.5,38.5 L98,50 L61.5,61.5 L50,98 L38.5,61.5 L2,50 L38.5,38.5 Z","fill":true}]},{"id":"star5","name":"五角星","prst":"star5","defW":110,"defH":110,"paths":[{"d":"M50,2 L61.8,33.7 L95.7,35.2 L69.2,56.2 L78.2,88.8 L50,70.2 L21.8,88.8 L30.8,56.2 L4.3,35.2 L38.2,33.7 Z","fill":true}]},{"id":"star6","name":"六角星","prst":"star6","defW":110,"defH":110,"paths":[{"d":"M50,2 L62.5,28.4 L91.6,26 L75,50 L91.6,74 L62.5,71.6 L50,98 L37.5,71.6 L8.4,74 L25,50 L8.4,26 L37.5,28.4 Z","fill":true}]},{"id":"star7","name":"七角星","prst":"star7","defW":110,"defH":110,"paths":[{"d":"M50,2 L61.2,26.6 L87.5,20.1 L75.3,44.2 L96.8,60.7 L70.3,66.2 L70.8,93.2 L50,75.9 L29.2,93.2 L29.7,66.2 L3.2,60.7 L24.7,44.2 L12.5,20.1 L38.8,26.6 Z","fill":true}]},{"id":"star8","name":"八角星","prst":"star8","defW":110,"defH":110,"paths":[{"d":"M50,2 L60.7,24.3 L83.9,16.1 L75.7,39.3 L98,50 L75.7,60.7 L83.9,83.9 L60.7,75.7 L50,98 L39.3,75.7 L16.1,83.9 L24.3,60.7 L2,50 L24.3,39.3 L16.1,16.1 L39.3,24.3 Z","fill":true}]},{"id":"star10","name":"十角星","prst":"star10","defW":110,"defH":110,"paths":[{"d":"M50,2 L59.2,21.7 L78.2,11.2 L74.1,32.5 L95.7,35.2 L79.8,50 L95.7,64.8 L74.1,67.5 L78.2,88.8 L59.2,78.3 L50,98 L40.8,78.3 L21.8,88.8 L25.9,67.5 L4.3,64.8 L20.2,50 L4.3,35.2 L25.9,32.5 L21.8,11.2 L40.8,21.7 Z","fill":true}]},{"id":"star12","name":"十二角星","prst":"star12","defW":110,"defH":110,"paths":[{"d":"M50,2 L58.2,19.4 L74,8.4 L72.4,27.6 L91.6,26 L80.6,41.8 L98,50 L80.6,58.2 L91.6,74 L72.4,72.4 L74,91.6 L58.2,80.6 L50,98 L41.8,80.6 L26,91.6 L27.6,72.4 L8.4,74 L19.4,58.2 L2,50 L19.4,41.8 L8.4,26 L27.6,27.6 L26,8.4 L41.8,19.4 Z","fill":true}]},{"id":"star16","name":"十六角星","prst":"star16","defW":116,"defH":116,"paths":[{"d":"M50,2 L56.7,16.1 L68.4,5.7 L69.2,21.3 L83.9,16.1 L78.7,30.8 L94.3,31.6 L83.9,43.3 L98,50 L83.9,56.7 L94.3,68.4 L78.7,69.2 L83.9,83.9 L69.2,78.7 L68.4,94.3 L56.7,83.9 L50,98 L43.3,83.9 L31.6,94.3 L30.8,78.7 L16.1,83.9 L21.3,69.2 L5.7,68.4 L16.1,56.7 L2,50 L16.1,43.3 L5.7,31.6 L21.3,30.8 L16.1,16.1 L30.8,21.3 L31.6,5.7 L43.3,16.1 Z","fill":true}]},{"id":"star24","name":"二十四角星","prst":"star24","defW":116,"defH":116,"paths":[{"d":"M50,2 L54.9,12.9 L62.4,3.6 L64.3,15.4 L74,8.4 L72.8,20.3 L83.9,16.1 L79.7,27.2 L91.6,26 L84.6,35.7 L96.4,37.6 L87.1,45.1 L98,50 L87.1,54.9 L96.4,62.4 L84.6,64.3 L91.6,74 L79.7,72.8 L83.9,83.9 L72.8,79.7 L74,91.6 L64.3,84.6 L62.4,96.4 L54.9,87.1 L50,98 L45.1,87.1 L37.6,96.4 L35.7,84.6 L26,91.6 L27.2,79.7 L16.1,83.9 L20.3,72.8 L8.4,74 L15.4,64.3 L3.6,62.4 L12.9,54.9 L2,50 L12.9,45.1 L3.6,37.6 L15.4,35.7 L8.4,26 L20.3,27.2 L16.1,16.1 L27.2,20.3 L26,8.4 L35.7,15.4 L37.6,3.6 L45.1,12.9 Z","fill":true}]},{"id":"star32","name":"三十二角星","prst":"star32","defW":116,"defH":116,"paths":[{"d":"M50,2 L53.9,10.8 L59.4,2.9 L61.4,12.3 L68.4,5.7 L68.6,15.3 L76.7,10.1 L75,19.6 L83.9,16.1 L80.4,25 L89.9,23.3 L84.7,31.4 L94.3,31.6 L87.7,38.6 L97.1,40.6 L89.2,46.1 L98,50 L89.2,53.9 L97.1,59.4 L87.7,61.4 L94.3,68.4 L84.7,68.6 L89.9,76.7 L80.4,75 L83.9,83.9 L75,80.4 L76.7,89.9 L68.6,84.7 L68.4,94.3 L61.4,87.7 L59.4,97.1 L53.9,89.2 L50,98 L46.1,89.2 L40.6,97.1 L38.6,87.7 L31.6,94.3 L31.4,84.7 L23.3,89.9 L25,80.4 L16.1,83.9 L19.6,75 L10.1,76.7 L15.3,68.6 L5.7,68.4 L12.3,61.4 L2.9,59.4 L10.8,53.9 L2,50 L10.8,46.1 L2.9,40.6 L12.3,38.6 L5.7,31.6 L15.3,31.4 L10.1,23.3 L19.6,25 L16.1,16.1 L25,19.6 L23.3,10.1 L31.4,15.3 L31.6,5.7 L38.6,12.3 L40.6,2.9 L46.1,10.8 Z","fill":true}]},{"id":"ribbon_up","name":"上卷形旗帜","prst":"ribbon2","defW":180,"defH":74,"paths":[{"d":"M4,24 L20,24 L20,8 L80,8 L80,24 L96,24 L88,56 L96,88 L72,88 L72,72 L28,72 L28,88 L4,88 L12,56 Z","fill":true}]},{"id":"ribbon","name":"下卷形双燕尾旗帜","prst":"ribbon","defW":180,"defH":74,"paths":[{"d":"M4,12 L28,12 L28,28 L72,28 L72,12 L96,12 L88,44 L96,76 L80,76 L80,92 L20,92 L20,76 L4,76 L12,44 Z","fill":true}]},{"id":"scroll_vert","name":"竖卷形","prst":"verticalScroll","defW":130,"defH":110,"paths":[{"d":"M16,4 L92,4 L92,84 L84,96 L8,96 L8,16 Z","fill":true},{"d":"M8,16 L84,16 L84,96","fill":false}]},{"id":"scroll_horiz","name":"横卷形","prst":"horizontalScroll","defW":160,"defH":88,"paths":[{"d":"M4,16 L16,8 L96,8 L96,84 L84,92 L4,92 Z","fill":true},{"d":"M16,8 L16,84 L96,84","fill":false}]},{"id":"wave","name":"波形旗帜","prst":"wave","defW":170,"defH":76,"paths":[{"d":"M2,22 L18,8 L34,14 L50,24 L66,34 L82,36 L98,22 L98,78 L82,92 L66,86 L50,76 L34,66 L18,64 L2,78 Z","fill":true}]},{"id":"double_wave","name":"双波形旗帜","prst":"doubleWave","defW":170,"defH":76,"paths":[{"d":"M2,24 L14,10 L26,24 L38,36 L50,24 L62,10 L74,24 L86,36 L98,24 L98,76 L86,90 L74,76 L62,64 L50,76 L38,90 L26,76 L14,64 L2,76 Z","fill":true}]}]},{"group":"标注","items":[{"id":"callout_rect","name":"矩形标注","prst":"wedgeRectCallout","defW":186,"defH":96,"paths":[{"d":"M4,4 L96,4 L96,74 L42,74 L18,96 L26,74 L4,74 Z","fill":true}]},{"id":"callout_bubble","name":"圆角矩形标注","prst":"wedgeRoundRectCallout","defW":186,"defH":96,"paths":[{"d":"M12,4 L88,4 L96,12 L96,66 L88,74 L42,74 L18,96 L26,74 L12,74 L4,66 L4,12 Z","fill":true}]},{"id":"callout_ellipse","name":"椭圆形标注","prst":"wedgeEllipseCallout","defW":186,"defH":96,"paths":[{"d":"M12.3,59.5 L6.7,51.5 L4.1,42.7 L4.8,33.7 L8.6,25.1 L15.4,17.6 L24.5,11.7 L35.5,7.7 L47.4,6.1 L59.6,6.7 L71.1,9.8 L81.1,14.9 L88.9,21.8 L94,30 L96,38.9 L94.7,47.9 L90.4,56.3 L83.2,63.6 L73.6,69.2 L62.4,72.7 L50.4,74 L38.3,72.9 L27,69.4 L18,96 L34,70 Z","fill":true}]},{"id":"callout_cloud","name":"云形标注","prst":"cloudCallout","defW":190,"defH":104,"paths":[{"d":"M24,64 L12,60.7 L6,49.2 L10,36.1 L22,29.5 L26,16.4 L42,9.8 L58,11.5 L68,19.7 L82,19.7 L92,29.5 L94,44.3 L88,57.4 L76,64 L62,67.2 L42,67.2 Z","fill":true},{"d":"M33,80 L31.7,83.5 L28.2,85.7 L23.8,85.7 L20.3,83.5 L19,80 L20.3,76.5 L23.8,74.3 L28.2,74.3 L31.7,76.5 L33,80 Z","fill":true},{"d":"M18,92 L16.8,94.8 L14,96 L11.2,94.8 L10,92 L11.2,89.2 L14,88 L16.8,89.2 L18,92 Z","fill":true}]},{"id":"callout_line1","name":"线形标注 1","prst":"borderCallout1","defW":186,"defH":96,"paths":[{"d":"M28,6 L96,6 L96,68 L28,68 Z","fill":true},{"d":"M28,38 L6,92","fill":false}]},{"id":"callout_line2","name":"线形标注 2","prst":"borderCallout2","defW":186,"defH":96,"paths":[{"d":"M28,6 L96,6 L96,68 L28,68 Z","fill":true},{"d":"M28,38 L16,38 L6,92","fill":false}]},{"id":"callout_line3","name":"线形标注 3","prst":"borderCallout3","defW":186,"defH":96,"paths":[{"d":"M32,6 L96,6 L96,64 L32,64 Z","fill":true},{"d":"M32,34 L18,34 L18,86 L6,94","fill":false}]},{"id":"callout_noborder1","name":"无边框线形标注 1","prst":"callout1","defW":186,"defH":96,"paths":[{"d":"M28,6 L96,6 L96,68 L28,68 Z","fill":true},{"d":"M28,38 L6,92","fill":false}]},{"id":"callout_noborder2","name":"无边框线形标注 2","prst":"callout2","defW":186,"defH":96,"paths":[{"d":"M28,6 L96,6 L96,68 L28,68 Z","fill":true},{"d":"M28,38 L16,38 L6,92","fill":false}]},{"id":"callout_noborder3","name":"无边框线形标注 3","prst":"callout3","defW":186,"defH":96,"paths":[{"d":"M32,6 L96,6 L96,64 L32,64 Z","fill":true},{"d":"M32,34 L18,34 L18,86 L6,94","fill":false}]},{"id":"callout_accent1","name":"强调线标注 1","prst":"accentCallout1","defW":186,"defH":96,"paths":[{"d":"M28,6 L96,6 L96,68 L28,68 Z","fill":true},{"d":"M28,6 L28,68","fill":false},{"d":"M28,38 L6,92","fill":false}]},{"id":"callout_accent2","name":"强调线标注 2","prst":"accentCallout2","defW":186,"defH":96,"paths":[{"d":"M28,6 L96,6 L96,68 L28,68 Z","fill":true},{"d":"M28,6 L28,68","fill":false},{"d":"M28,38 L16,38 L6,92","fill":false}]},{"id":"callout_accent3","name":"强调线标注 3","prst":"accentCallout3","defW":186,"defH":96,"paths":[{"d":"M32,6 L96,6 L96,64 L32,64 Z","fill":true},{"d":"M32,6 L32,64","fill":false},{"d":"M32,34 L18,34 L18,86 L6,94","fill":false}]},{"id":"callout_accent_border1","name":"双线强调框标注","prst":"accentBorderCallout1","defW":186,"defH":96,"paths":[{"d":"M28,6 L96,6 L96,68 L28,68 Z","fill":true},{"d":"M34,6 L34,68","fill":false},{"d":"M28,38 L6,92","fill":false}]}]}];
 
-export const DOC_SHAPE_FLAT = DOC_SHAPE_GROUPS.flatMap((g) => g.items);
+export const DOC_SHAPE_FLAT = DOC_SHAPE_GROUPS.flatMap((g) => g.items.map((it) => ({ ...it, group: g.group })));
+const _SHAPE_MAP = new Map(DOC_SHAPE_FLAT.map((s) => [s.id, s]));
 
 export function getShapeMeta(shapeType) {
-  return DOC_SHAPE_FLAT.find((s) => s.id === shapeType) || DOC_SHAPE_FLAT[5];
+  return _SHAPE_MAP.get(String(shapeType || "rect")) || _SHAPE_MAP.get("rect") || DOC_SHAPE_FLAT[0];
 }
 
 function escSvgText(s) {
@@ -75,11 +20,12 @@ function escSvgText(s) {
     .replace(/"/g, "&quot;");
 }
 
-/** 渲染 30 种矢量形状 SVG（支持任意宽高、描边样式、旋转角度与内嵌文字） */
+/** 渲染全部 151 种标准矢量形状 SVG（支持任意宽高、描边样式、旋转角度、透明度与内嵌文字） */
 export function renderDocShapeSvg(opts = {}) {
-  const stp = String(opts.shapeType || "rect");
-  const w = Math.max(20, Number(opts.w || 180));
-  const h = Math.max(16, Number(opts.h || opts.height || 76));
+  const meta = getShapeMeta(opts.shapeType || "rect");
+  const stp = meta.id;
+  const w = Math.max(20, Number(opts.w || meta.defW || 180));
+  const h = Math.max(16, Number(opts.h || opts.height || meta.defH || 76));
   const rawBg = opts.bg === undefined ? "#EFF6FF" : String(opts.bg || "");
   const fill = !rawBg || rawBg === "none" || rawBg === "transparent" ? "none" : rawBg;
   const bStyle = String(opts.borderStyle || "solid");
@@ -90,31 +36,17 @@ export function renderDocShapeSvg(opts = {}) {
   const col = opts.color || "#1E3A8A";
   const fsz = Number(opts.fontSize || 13);
   const rot = ((Number(opts.rotate || 0) % 360) + 360) % 360;
-  const opacity = opts.opacity != null ? Math.max(0.1, Math.min(1, Number(opts.opacity))) : 1;
+  const opacity = opts.opacity != null ? Math.max(0.08, Math.min(1, Number(opts.opacity))) : 1;
   const isThumb = Boolean(opts.thumb);
   const showText = !isThumb && opts.showText !== false;
-  const lineOnly = ["line", "line_arrow", "line_arrow_both", "elbow_arrow", "curve"].includes(stp);
+  const lineOnly = Boolean(meta.lineOnly);
 
-  // 在 SVG viewBox="0 0 w h" 内部完成旋转映射，保证任意角度下图形本体与外框/操作栏/缩放手柄严格对齐，绝不溢出
-  const isRightAngle = rot === 90 || rot === 270;
-  const dw = isRightAngle ? h : w;
-  const dh = isRightAngle ? w : h;
-
-  // 描边严格贴合外框边缘，避免内缩形成双重外边框
-  const p = isThumb ? 2.5 : Math.max(0.5, sw / 2);
-  const iw = Math.max(6, dw - p * 2);
-  const ih = Math.max(6, dh - p * 2);
-  const cx = dw / 2;
-  const cy = dh / 2;
-  const bw = dw;
-  const bh = dh;
-
-  const mid = `m_${stp}_${Math.round(bw)}_${Math.round(bh)}_${rot}_${String(stroke).replace(/[^a-zA-Z0-9]/g, "")}`;
+  const mid = `m_${stp}_${Math.round(w)}_${Math.round(h)}_${rot}_${String(stroke).replace(/[^a-zA-Z0-9]/g, "")}`;
   let defs = "";
-  if (stp === "line_arrow" || stp === "line_arrow_both" || stp === "elbow_arrow") {
-    const ms = isThumb ? 6 : 9;
+  if ((meta.arrowStart || meta.arrowEnd) && !noStroke) {
+    const ms = isThumb ? 5 : 8;
     defs = `<defs>
-      <marker id="${mid}" markerWidth="${ms}" markerHeight="${ms}" refX="${ms - 1}" refY="${ms / 2}" orient="auto" markerUnits="userSpaceOnUse">
+      <marker id="${mid}_e" markerWidth="${ms}" markerHeight="${ms}" refX="${ms - 1}" refY="${ms / 2}" orient="auto" markerUnits="userSpaceOnUse">
         <path d="M0,0 L${ms},${ms / 2} L0,${ms} z" fill="${stroke}"/>
       </marker>
       <marker id="${mid}_s" markerWidth="${ms}" markerHeight="${ms}" refX="1" refY="${ms / 2}" orient="auto" markerUnits="userSpaceOnUse">
@@ -123,133 +55,61 @@ export function renderDocShapeSvg(opts = {}) {
     </defs>`;
   }
 
-  let body = "";
-  const lsw = isThumb ? 1.8 : Math.max(2, sw);
-  if (stp === "line") {
-    body = `<line x1="${p}" y1="${cy}" x2="${bw - p}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash}/>`;
-  } else if (stp === "line_arrow") {
-    body = `<line x1="${p}" y1="${cy}" x2="${bw - p - 3}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-end="url(#${mid})"/>`;
-  } else if (stp === "line_arrow_both") {
-    body = `<line x1="${p + 3}" y1="${cy}" x2="${bw - p - 3}" y2="${cy}" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-start="url(#${mid}_s)" marker-end="url(#${mid})"/>`;
-  } else if (stp === "elbow_arrow") {
-    body = `<polyline points="${p},${p + 2} ${cx},${p + 2} ${cx},${bh - p - 2} ${bw - p - 3},${bh - p - 2}" fill="none" stroke="${stroke}" stroke-width="${lsw}"${dash} marker-end="url(#${mid})"/>`;
-  } else if (stp === "curve") {
-    body = `<path d="M${p},${bh - p} Q${cx},${p - ih * 0.35} ${bw - p},${p}" fill="none" stroke="${stroke}" stroke-width="${lsw}"${dash}/>`;
-  } else if (stp === "round_rect") {
-    body = `<rect x="${p}" y="${p}" width="${iw}" height="${ih}" rx="${Math.min(16, ih * 0.28).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "ellipse") {
-    body = `<ellipse cx="${cx}" cy="${cy}" rx="${iw / 2}" ry="${ih / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "triangle") {
-    body = `<polygon points="${cx},${p} ${bw - p},${bh - p} ${p},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "right_triangle") {
-    body = `<polygon points="${p},${p} ${bw - p},${bh - p} ${p},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "diamond" || stp === "flow_decision") {
-    body = `<polygon points="${cx},${p} ${bw - p},${cy} ${cx},${bh - p} ${p},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "parallelogram" || stp === "flow_data") {
-    const off = iw * 0.18;
-    body = `<polygon points="${p + off},${p} ${bw - p},${p} ${bw - p - off},${bh - p} ${p},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "trapezoid") {
-    const off = iw * 0.16;
-    body = `<polygon points="${p + off},${p} ${bw - p - off},${p} ${bw - p},${bh - p} ${p},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "hexagon") {
-    const off = iw * 0.2;
-    body = `<polygon points="${p + off},${p} ${bw - p - off},${p} ${bw - p},${cy} ${bw - p - off},${bh - p} ${p + off},${bh - p} ${p},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "arrow_right") {
-    body = `<polygon points="${p},${bh * 0.28} ${bw * 0.68},${bh * 0.28} ${bw * 0.68},${p} ${bw - p},${cy} ${bw * 0.68},${bh - p} ${bw * 0.68},${bh * 0.72} ${p},${bh * 0.72}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "arrow_left") {
-    body = `<polygon points="${bw - p},${bh * 0.28} ${bw * 0.32},${bh * 0.28} ${bw * 0.32},${p} ${p},${cy} ${bw * 0.32},${bh - p} ${bw * 0.32},${bh * 0.72} ${bw - p},${bh * 0.72}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "arrow_up") {
-    body = `<polygon points="${cx},${p} ${bw - p},${bh * 0.38} ${bw * 0.68},${bh * 0.38} ${bw * 0.68},${bh - p} ${bw * 0.32},${bh - p} ${bw * 0.32},${bh * 0.38} ${p},${bh * 0.38}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "arrow_down") {
-    body = `<polygon points="${bw * 0.32},${p} ${bw * 0.68},${p} ${bw * 0.68},${bh * 0.62} ${bw - p},${bh * 0.62} ${cx},${bh - p} ${p},${bh * 0.62} ${bw * 0.32},${bh * 0.62}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "arrow_both") {
-    body = `<polygon points="${p},${cy} ${bw * 0.22},${p} ${bw * 0.22},${bh * 0.3} ${bw * 0.78},${bh * 0.3} ${bw * 0.78},${p} ${bw - p},${cy} ${bw * 0.78},${bh - p} ${bw * 0.78},${bh * 0.7} ${bw * 0.22},${bh * 0.7} ${bw * 0.22},${bh - p}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "chevron") {
-    const off = iw * 0.22;
-    body = `<polygon points="${p},${p} ${bw - p - off},${p} ${bw - p},${cy} ${bw - p - off},${bh - p} ${p},${bh - p} ${p + off},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "flow_terminator") {
-    body = `<rect x="${p}" y="${p}" width="${iw}" height="${ih}" rx="${(ih / 2).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "flow_process") {
-    body = `<rect x="${p}" y="${p}" width="${iw}" height="${ih}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
-      <line x1="${p + iw * 0.14}" y1="${p}" x2="${p + iw * 0.14}" y2="${bh - p}" stroke="${stroke}" stroke-width="${sw}"/>
-      <line x1="${bw - p - iw * 0.14}" y1="${p}" x2="${bw - p - iw * 0.14}" y2="${bh - p}" stroke="${stroke}" stroke-width="${sw}"/>`;
-  } else if (stp === "cylinder") {
-    const ry = Math.max(3, ih * 0.17);
-    body = `<path d="M${p},${p + ry} A${iw / 2},${ry} 0 0,1 ${bw - p},${p + ry} L${bw - p},${bh - p - ry} A${iw / 2},${ry} 0 0,1 ${p},${bh - p - ry} Z" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
-      <ellipse cx="${cx}" cy="${p + ry}" rx="${iw / 2}" ry="${ry}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "callout_bubble") {
-    const cbh = ih * 0.76;
-    const r = Math.min(8, cbh * 0.22);
-    body = `<path d="M${p + r},${p} H${bw - p - r} Q${bw - p},${p} ${bw - p},${p + r} V${p + cbh - r} Q${bw - p},${p + cbh} ${bw - p - r},${p + cbh} H${p + iw * 0.36} L${p + iw * 0.18},${bh - p} L${p + iw * 0.22},${p + cbh} H${p + r} Q${p},${p + cbh} ${p},${p + cbh - r} V${p + r} Q${p},${p} ${p + r},${p} Z" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "star5" || stp === "star8") {
-    const nPts = stp === "star5" ? 5 : 8;
-    const rxO = iw / 2;
-    const ryO = ih / 2;
-    const rxI = rxO * (nPts === 5 ? 0.42 : 0.56);
-    const ryI = ryO * (nPts === 5 ? 0.42 : 0.56);
-    const pts = [];
-    for (let k = 0; k < nPts * 2; k++) {
-      const ang = -Math.PI / 2 + (k * Math.PI) / nPts;
-      const rx = k % 2 === 0 ? rxO : rxI;
-      const ry = k % 2 === 0 ? ryO : ryI;
-      pts.push(`${(cx + rx * Math.cos(ang)).toFixed(1)},${(cy + ry * Math.sin(ang)).toFixed(1)}`);
+  const effSw = isThumb ? 1.5 : Math.max(1.2, sw);
+  const pathsHtml = (meta.paths || []).map((pth, idx) => {
+    if (!pth?.d) return "";
+    const pFill = pth.fill && !lineOnly ? fill : "none";
+    let mAttr = "";
+    if (idx === 0 && !noStroke) {
+      if (meta.arrowStart) mAttr += ` marker-start="url(#${mid}_s)"`;
+      if (meta.arrowEnd) mAttr += ` marker-end="url(#${mid}_e)"`;
     }
-    body = `<polygon points="${pts.join(" ")}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "cross") {
-    const x1 = p + iw * 0.33, x2 = p + iw * 0.67;
-    const y1 = p + ih * 0.33, y2 = p + ih * 0.67;
-    body = `<polygon points="${x1},${p} ${x2},${p} ${x2},${y1} ${bw - p},${y1} ${bw - p},${y2} ${x2},${y2} ${x2},${bh - p} ${x1},${bh - p} ${x1},${y2} ${p},${y2} ${p},${y1} ${x1},${y1}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else if (stp === "ribbon") {
-    body = `<polygon points="${p},${p} ${bw - p - iw * 0.08},${p} ${bw - p},${cy} ${bw - p - iw * 0.08},${bh - p} ${p},${bh - p} ${p + iw * 0.08},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  } else {
-    body = `<rect x="${p}" y="${p}" width="${iw}" height="${ih}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-  }
+    return `<path d="${pth.d}" fill="${pFill}" stroke="${stroke}" stroke-width="${effSw}" vector-effect="non-scaling-stroke"${dash}${mAttr}/>`;
+  }).join("");
 
-  // 在 viewBox 内通过 <g transform> 完成旋转（0/90/180/270 满铺无损，任意角度自动内切防出界）
-  let shapeGroup = body;
-  if (rot !== 0) {
-    let sc = 1;
-    if (rot % 90 !== 0) {
-      const rad = (rot * Math.PI) / 180;
-      const cos = Math.abs(Math.cos(rad));
-      const sin = Math.abs(Math.sin(rad));
-      sc = Math.min(w / (bw * cos + bh * sin), h / (bw * sin + bh * cos));
-    }
-    const scPart = sc < 0.999 ? ` scale(${sc.toFixed(4)})` : "";
-    shapeGroup = `<g transform="translate(${(w / 2).toFixed(2)}, ${(h / 2).toFixed(2)}) rotate(${rot})${scPart} translate(${(-bw / 2).toFixed(2)}, ${(-bh / 2).toFixed(2)})">${body}</g>`;
-  }
-
+  const shapeGroup = rot !== 0 ? `<g transform="rotate(${rot} 50 50)">${pathsHtml}</g>` : pathsHtml;
   const textSvg =
     showText && !lineOnly && opts.text
-      ? `<text x="${w / 2}" y="${h / 2 + fsz * 0.35}" text-anchor="middle" font-size="${fsz}" font-weight="600" fill="${col}">${escSvgText(opts.text)}</text>`
+      ? `<text x="50" y="53" text-anchor="middle" font-size="${Math.max(6, (fsz * 100) / Math.max(h, 40)).toFixed(1)}" font-weight="600" fill="${col}">${escSvgText(opts.text)}</text>`
       : "";
   const opStyle = opacity < 1 ? `opacity:${opacity};` : "";
   const sizeAttr = isThumb ? `width="${w}" height="${h}"` : `class="doc-shape-svg" width="100%" height="100%" preserveAspectRatio="none"`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" ${sizeAttr} viewBox="0 0 ${w} ${h}" style="display:block;width:100%;height:100%;${opStyle}">${defs}${shapeGroup}${textSvg}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" ${sizeAttr} viewBox="0 0 100 100" style="display:block;width:100%;height:100%;${opStyle}">${defs}${shapeGroup}${textSvg}</svg>`;
 }
 
-/** 生成 30 种形状分类可视化宫格 HTML（点击任意图标立即进入鼠标跟踪自由绘制模式） */
-export function buildShapePickerHtml() {
-  return DOC_SHAPE_GROUPS.map(
+/** 生成 8 大类 151 种形状分类可视化宫格 HTML（带顶部关键字快搜，三端通用） */
+export function buildShapePickerHtml(opts = {}) {
+  const attrName = opts.attrName || "data-pop-draw-shape";
+  const prefix = opts.valuePrefix || "";
+  const showSearch = opts.showSearch !== false;
+  const searchHtml = showSearch
+    ? `<div style="position:sticky;top:0;z-index:2;background:var(--bg-elevated, #1E293B);padding:2px 0 6px;">
+        <input type="search" class="ctrl-input doc-shape-search" placeholder="筛选形状（如 箭头 / 星 / 流程 / 标注）..." style="width:100%;height:26px;font-size:12px;" />
+      </div>`
+    : "";
+  const groupsHtml = DOC_SHAPE_GROUPS.map(
     (g) => `
-      <div class="doc-shape-cat-title">${g.group}（${g.items.length}）</div>
-      <div class="doc-shape-grid">
-        ${g.items
-          .map(
-            (it) =>
-              `<button type="button" class="doc-shape-tile" data-pop-draw-shape="${it.id}" title="${it.name}（点击后在页面拖动绘制）">${renderDocShapeSvg({
-                shapeType: it.id,
-                w: 34,
-                h: 22,
-                borderWidth: 1.4,
-                bg: "#EFF6FF",
-                borderColor: "#2563EB",
-                thumb: true,
-              })}</button>`
-          )
-          .join("")}
+      <div class="doc-shape-cat-wrap" data-shape-cat="${escSvgText(g.group)}">
+        <div class="doc-shape-cat-title">${g.group}（${g.items.length}）</div>
+        <div class="doc-shape-grid">
+          ${g.items
+            .map(
+              (it) =>
+                `<button type="button" class="doc-shape-tile" ${attrName}="${prefix}${it.id}" data-shape-kw="${escSvgText((g.group + " " + it.name + " " + it.id).toLowerCase())}" title="${escSvgText(g.group + " · " + it.name)}">${renderDocShapeSvg({
+                  shapeType: it.id,
+                  w: 32,
+                  h: 22,
+                  borderWidth: 1.4,
+                  bg: "#EFF6FF",
+                  borderColor: "#2563EB",
+                  thumb: true,
+                })}</button>`
+            )
+            .join("")}
+        </div>
       </div>`
   ).join("");
+  return searchHtml + groupsHtml;
 }
 
 // 高频办公/公文/财务/技术文档简体 <-> 繁体严格成对映射（每 2 字符为一对 [简,繁]，永绝错位偏移）

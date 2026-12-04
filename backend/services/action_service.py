@@ -715,8 +715,11 @@ def resolve_dataset_writeback_target(
 
     cols, auto_pk = _inspect_table_schema(source_dict, tbl)
     final_pk = pk_ov if pk_ov else auto_pk
-    if final_pk and final_pk not in cols:
-        raise ValueError(f"定位键列 '{final_pk}' 不存在于表 '{tbl}'")
+    if final_pk:
+        pk_parts = [p.strip() for p in final_pk.split(",") if p.strip()]
+        for part in pk_parts:
+            if part not in cols:
+                raise ValueError(f"定位键列 '{part}' 不存在于表 '{tbl}'")
 
     return {
         "ok": True,
@@ -754,8 +757,8 @@ def execute_dataset_writeback(
 
     if not isinstance(updates, list) or not updates:
         raise ValueError("updates 不能为空")
-    if len(updates) > 500:
-        raise ValueError("单次批量回写最多允许 500 个数据点")
+    if len(updates) > 2000:
+        raise ValueError("单次批量回写最多允许 2000 个数据点")
     op_mode = str(mode or "update").strip().lower()
     if op_mode not in ("update", "insert"):
         raise ValueError(f"不支持的回写模式: {op_mode}")
@@ -963,6 +966,21 @@ def execute_dataset_writeback(
     hist_entries: list[tuple[str, str, str, str, str, str, str]] = []
     total_affected = 0
 
+    # 按相同定位键（where）合并同一行的多列更新，横表一次改 96/1440 点仅执行 1 条多列 UPDATE
+    grouped_rows: list[dict[str, Any]] = []
+    group_idx_map: dict[str, int] = {}
+    for op in normalized_ops:
+        gkey = json.dumps(op["where"], ensure_ascii=False, sort_keys=True, default=str)
+        if gkey not in group_idx_map:
+            group_idx_map[gkey] = len(grouped_rows)
+            grouped_rows.append({
+                "where": op["where"],
+                "pk_field": op["pk_field"],
+                "pk_value": op["pk_value"],
+                "fields": {},
+            })
+        grouped_rows[group_idx_map[gkey]]["fields"][op["field"]] = op["value"]
+
     if source_dict and src_type in EXTERNAL_SQL_TYPES:
         src_cfg = _resolve_env_placeholders(json.loads(source_dict.get("config_json") or "{}"))
         pool_key, econn, protocol, driver_name = ext_conn_pool.acquire(src_type, src_cfg)
@@ -970,26 +988,30 @@ def execute_dataset_writeback(
         healthy = True
         try:
             cur = econn.cursor()
-            for op in normalized_ops:
-                f = op["field"]
-                wh = op["where"]
+            for grp in grouped_rows:
+                f_names = list(grp["fields"].keys())
+                f_vals = [grp["fields"][fn] for fn in f_names]
+                wh = grp["where"]
                 wh_sql = " AND ".join(f'"{k}" = {ph}' for k in wh.keys())
                 wh_vals = list(wh.values())
-                cur.execute(f'SELECT "{f}" FROM "{tbl}" WHERE {wh_sql} LIMIT 1', tuple(wh_vals))
+                sel_cols = ", ".join(f'"{fn}"' for fn in f_names)
+                cur.execute(f'SELECT {sel_cols} FROM "{tbl}" WHERE {wh_sql} LIMIT 1', tuple(wh_vals))
                 before_row = cur.fetchone()
-                before_val = before_row[0] if before_row else None
-                cur.execute(f'UPDATE "{tbl}" SET "{f}" = {ph} WHERE {wh_sql}', tuple([op["value"]] + wh_vals))
+                before_map = {fn: (before_row[i] if before_row else None) for i, fn in enumerate(f_names)}
+                set_sql = ", ".join(f'"{fn}" = {ph}' for fn in f_names)
+                cur.execute(f'UPDATE "{tbl}" SET {set_sql} WHERE {wh_sql}', tuple(f_vals + wh_vals))
                 aff = int(cur.rowcount or 0)
                 total_affected += aff
-                diffs.append({"where": wh, "field": f, "before": before_val, "after": op["value"], "affected": aff})
+                for fn in f_names:
+                    diffs.append({"where": wh, "field": fn, "before": before_map[fn], "after": grp["fields"][fn], "affected": aff})
                 hist_entries.append((
                     batch_id,
                     tbl,
-                    op["pk_field"],
-                    str(op["pk_value"]),
+                    grp["pk_field"],
+                    str(grp["pk_value"]),
                     "update",
-                    json.dumps({f: before_val}, ensure_ascii=False, default=str),
-                    json.dumps({f: op["value"]}, ensure_ascii=False, default=str),
+                    json.dumps(before_map, ensure_ascii=False, default=str),
+                    json.dumps(grp["fields"], ensure_ascii=False, default=str),
                 ))
             econn.commit()
             cur.close()
@@ -1006,25 +1028,29 @@ def execute_dataset_writeback(
         db_path = _open_writeback_sqlite_path(source_dict)
         conn = sqlite3.connect(db_path, timeout=10)
         try:
-            for op in normalized_ops:
-                f = op["field"]
-                wh = op["where"]
+            for grp in grouped_rows:
+                f_names = list(grp["fields"].keys())
+                f_vals = [grp["fields"][fn] for fn in f_names]
+                wh = grp["where"]
                 wh_sql = " AND ".join(f'"{k}" = ?' for k in wh.keys())
                 wh_vals = list(wh.values())
-                before_row = conn.execute(f'SELECT "{f}" FROM "{tbl}" WHERE {wh_sql} LIMIT 1', wh_vals).fetchone()
-                before_val = before_row[0] if before_row else None
-                cur = conn.execute(f'UPDATE "{tbl}" SET "{f}" = ? WHERE {wh_sql}', [op["value"]] + wh_vals)
+                sel_cols = ", ".join(f'"{fn}"' for fn in f_names)
+                before_row = conn.execute(f'SELECT {sel_cols} FROM "{tbl}" WHERE {wh_sql} LIMIT 1', wh_vals).fetchone()
+                before_map = {fn: (before_row[i] if before_row else None) for i, fn in enumerate(f_names)}
+                set_sql = ", ".join(f'"{fn}" = ?' for fn in f_names)
+                cur = conn.execute(f'UPDATE "{tbl}" SET {set_sql} WHERE {wh_sql}', f_vals + wh_vals)
                 aff = int(cur.rowcount or 0)
                 total_affected += aff
-                diffs.append({"where": wh, "field": f, "before": before_val, "after": op["value"], "affected": aff})
+                for fn in f_names:
+                    diffs.append({"where": wh, "field": fn, "before": before_map[fn], "after": grp["fields"][fn], "affected": aff})
                 hist_entries.append((
                     batch_id,
                     tbl,
-                    op["pk_field"],
-                    str(op["pk_value"]),
+                    grp["pk_field"],
+                    str(grp["pk_value"]),
                     "update",
-                    json.dumps({f: before_val}, ensure_ascii=False, default=str),
-                    json.dumps({f: op["value"]}, ensure_ascii=False, default=str),
+                    json.dumps(before_map, ensure_ascii=False, default=str),
+                    json.dumps(grp["fields"], ensure_ascii=False, default=str),
                 ))
             conn.commit()
         except Exception:

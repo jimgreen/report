@@ -1738,7 +1738,7 @@ def test_v54_v55_cross_sheet_formulas_doc_shapes_and_exports(client):
     doc_html = export_document_to_html(doc_rd, title="V54Doc").decode("utf-8")
     assert "1. 一级条目" in doc_html and "1.1. 二级条目" in doc_html
     assert "letter-spacing:1.5px" in doc_html and "独立文本框内容" in doc_html
-    assert "<polygon" in doc_html and "审批流程" in doc_html and "图 1 · 营收图" in doc_html
+    assert ("<polygon" in doc_html or "<path" in doc_html) and "审批流程" in doc_html and "图 1 · 营收图" in doc_html
 
     doc_docx = export_document_to_docx(doc_cfg, doc_rd, title="V54Doc")
     with zipfile.ZipFile(io.BytesIO(doc_docx), "r") as zf:

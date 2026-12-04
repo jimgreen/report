@@ -6,6 +6,7 @@
  */
 
 import { t } from "./i18n.js";
+import { DOC_SHAPE_GROUPS, DOC_SHAPE_FLAT, getShapeMeta, renderDocShapeSvg } from "./doc_shapes.js";
 
 /** 大屏 / 通用组件剪贴板协议标记（与 REPORT_DOC_V1 / REPORT_RPT_V1 协同） */
 export const TH_CLIP_BI_TAG = "REPORT_BI_V1";
@@ -35,6 +36,7 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "combo", labelKey: "bi.w.combo", fallback: "柱折双轴图", w: 460, h: 270, height: 230, needsData: true },
   { type: "carousel_card", labelKey: "bi.w.carouselCard", fallback: "轮播指标卡", w: 340, h: 200, height: 180, needsData: true },
   { type: "ts_curve", labelKey: "bi.w.tsCurve", fallback: "时间序列曲线", w: 620, h: 320, height: 280, needsData: true },
+  { type: "xy_curve", labelKey: "bi.w.xyCurve", fallback: "XY 特性曲线", w: 540, h: 300, height: 260, needsData: true },
   // 12 种离线 Apache ECharts 炫酷高阶可视化控件
   { type: "ec_sankey", labelKey: "bi.w.ecSankey", fallback: "桑基流向图", w: 460, h: 280, height: 240, needsData: true },
   { type: "ec_sunburst", labelKey: "bi.w.ecSunburst", fallback: "旭日钻取图", w: 360, h: 280, height: 240, needsData: true },
@@ -48,6 +50,19 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "ec_parallel", labelKey: "bi.w.ecParallel", fallback: "平行多维图", w: 500, h: 270, height: 230, needsData: true },
   { type: "ec_themeriver", labelKey: "bi.w.ecThemeRiver", fallback: "主题河流图", w: 500, h: 270, height: 230, needsData: true },
   { type: "ec_effect_scatter", labelKey: "bi.w.ecEffectScatter", fallback: "涟漪气泡图", w: 460, h: 280, height: 240, needsData: true },
+  { type: "ec_waterfall", labelKey: "bi.w.ecWaterfall", fallback: "瀑布增减图", w: 460, h: 260, height: 220, needsData: true },
+  { type: "ec_calendar_heat", labelKey: "bi.w.ecCalendarHeat", fallback: "年度日历热力图", w: 520, h: 220, height: 200, needsData: true },
+  { type: "ec_bullet", labelKey: "bi.w.ecBullet", fallback: "目标达成子弹图", w: 440, h: 240, height: 210, needsData: true },
+  // v21.3 Excel / WPS 补缺高颜值三端共享图表 (9)
+  { type: "ec_histogram_pareto", labelKey: "bi.w.ecHistPareto", fallback: "直方帕累托图", w: 480, h: 260, height: 220, needsData: true },
+  { type: "ec_stacked_bar", labelKey: "bi.w.ecStackedBar", fallback: "堆叠百分比柱图", w: 460, h: 260, height: 220, needsData: true },
+  { type: "ec_hbar", labelKey: "bi.w.ecHbar", fallback: "水平双向对比条", w: 460, h: 260, height: 220, needsData: true },
+  { type: "ec_area_stack", labelKey: "bi.w.ecAreaStack", fallback: "堆叠面积演进图", w: 480, h: 260, height: 220, needsData: true },
+  { type: "ec_nested_pie", labelKey: "bi.w.ecNestedPie", fallback: "子母嵌套双环图", w: 380, h: 270, height: 230, needsData: true },
+  { type: "ec_radial_bar", labelKey: "bi.w.ecRadialBar", fallback: "极坐标玉玦图", w: 360, h: 270, height: 230, needsData: true },
+  { type: "ec_dumbbell", labelKey: "bi.w.ecDumbbell", fallback: "哑铃差值对比图", w: 460, h: 250, height: 220, needsData: true },
+  { type: "ec_mindmap", labelKey: "bi.w.ecMindmap", fallback: "思维导图组织树", w: 520, h: 290, height: 250, needsData: true },
+  { type: "ec_race_bar", labelKey: "bi.w.ecRaceBar", fallback: "动态排位图表", w: 500, h: 280, height: 240, needsData: true },
   // v18.0 Qt Signal-Slot 交互控件与实时值标签 (15)
   { type: "ctrl_label", labelKey: "bi.w.ctrlLabel", fallback: "实时值标签", w: 280, h: 68, height: 80, needsData: false, group: "interactive" },
   { type: "ctrl_select", labelKey: "bi.w.ctrlSelect", fallback: "下拉列表", w: 220, h: 40, height: 48, needsData: false, group: "interactive" },
@@ -70,7 +85,16 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "ctrl_led", labelKey: "bi.w.ctrlLed", fallback: "状态信号灯", w: 170, h: 48, height: 52, needsData: false, group: "interactive" },
   { type: "ctrl_lcd", labelKey: "bi.w.ctrlLcd", fallback: "数码管屏", w: 240, h: 74, height: 84, needsData: false, group: "interactive" },
   { type: "ctrl_date_range", labelKey: "bi.w.ctrlDateRange", fallback: "快捷时间范围", w: 360, h: 40, height: 46, needsData: false, group: "interactive" },
-  // v18.0 + v18.1 Qt 容器与布局类组件 (7)
+  // v21.0 P0/P1/P2 Qt 专业交互控件 (8)
+  { type: "ctrl_tree_table", labelKey: "bi.w.ctrlTreeTable", fallback: "多列属性树表", w: 520, h: 280, height: 260, needsData: true, group: "interactive" },
+  { type: "ctrl_split_button", labelKey: "bi.w.ctrlSplitButton", fallback: "分割菜单按钮", w: 180, h: 38, height: 44, needsData: false, group: "interactive" },
+  { type: "ctrl_status_bar", labelKey: "bi.w.ctrlStatusBar", fallback: "底部状态栏", w: 900, h: 34, height: 38, needsData: false, group: "interactive" },
+  { type: "ctrl_dial", labelKey: "bi.w.ctrlDial", fallback: "旋转刻度旋钮", w: 160, h: 160, height: 160, needsData: false, group: "interactive" },
+  { type: "ctrl_range_slider", labelKey: "bi.w.ctrlRangeSlider", fallback: "双滑块区间条", w: 280, h: 48, height: 54, needsData: false, group: "interactive" },
+  { type: "ctrl_calendar", labelKey: "bi.w.ctrlCalendar", fallback: "月历排班面板", w: 310, h: 280, height: 260, needsData: true, group: "interactive" },
+  { type: "ctrl_transfer", labelKey: "bi.w.ctrlTransfer", fallback: "双列穿梭框", w: 440, h: 240, height: 230, needsData: true, group: "interactive" },
+  { type: "ctrl_prop_table", labelKey: "bi.w.ctrlPropTable", fallback: "属性键值表", w: 360, h: 260, height: 250, needsData: true, group: "interactive" },
+  // v18.0 + v18.1 + v21.0 Qt 容器与布局类组件 (11)
   { type: "ctrl_tab_container", labelKey: "bi.w.ctrlTabContainer", fallback: "页签容器", w: 560, h: 340, height: 320, needsData: false, group: "container" },
   { type: "ctrl_group_box", labelKey: "bi.w.ctrlGroupBox", fallback: "分组框", w: 300, h: 240, height: 220, needsData: false, group: "container" },
   { type: "ctrl_stack_container", labelKey: "bi.w.ctrlStackContainer", fallback: "堆叠容器", w: 520, h: 320, height: 300, needsData: false, group: "container" },
@@ -78,6 +102,10 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "ctrl_layout_box", labelKey: "bi.w.ctrlLayoutBox", fallback: "弹性布局", w: 460, h: 240, height: 220, needsData: false, group: "container" },
   { type: "ctrl_splitter", labelKey: "bi.w.ctrlSplitter", fallback: "分割容器", w: 620, h: 320, height: 300, needsData: false, group: "container" },
   { type: "ctrl_scroll_area", labelKey: "bi.w.ctrlScrollArea", fallback: "滚动区域", w: 360, h: 280, height: 260, needsData: false, group: "container" },
+  { type: "ctrl_toolbox", labelKey: "bi.w.ctrlToolBox", fallback: "手风琴抽屉", w: 340, h: 320, height: 300, needsData: false, group: "container" },
+  { type: "ctrl_dock", labelKey: "bi.w.ctrlDock", fallback: "可停靠面板", w: 360, h: 300, height: 280, needsData: false, group: "container" },
+  { type: "ctrl_wizard", labelKey: "bi.w.ctrlWizard", fallback: "多步向导", w: 560, h: 340, height: 320, needsData: false, group: "container" },
+  { type: "ctrl_mdi", labelKey: "bi.w.ctrlMdi", fallback: "多子窗工作区", w: 720, h: 420, height: 380, needsData: false, group: "container" },
   // v19.0 Deck.gl + MapLibre 2D/3D 空间地图组件 (8)
   { type: "geo_point_2d", labelKey: "bi.w.geoPoint2d", fallback: "地图散点气泡 (2D)", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
   { type: "geo_column_3d", labelKey: "bi.w.geoColumn3d", fallback: "3D 空间柱状图", w: 540, h: 320, height: 280, needsData: true, group: "geo_deck" },
@@ -94,9 +122,22 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "l7_line_arc", labelKey: "bi.w.l7LineArc", fallback: "L7 动效飞线图", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
   { type: "l7_line_path", labelKey: "bi.w.l7LinePath", fallback: "L7 路径流光图", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
   { type: "l7_polygon_3d", labelKey: "bi.w.l7Polygon3d", fallback: "L7 3D 区域拔高面", w: 540, h: 320, height: 280, needsData: true, group: "geo_l7" },
+  // v21.1 ECharts-GL 3D WebGL 引擎 (4)
+  { type: "gl_bar3d", labelKey: "bi.w.glBar3d", fallback: "3D 立体柱状矩阵", w: 480, h: 300, height: 260, needsData: true, group: "viz_3d" },
+  { type: "gl_surface3d", labelKey: "bi.w.glSurface3d", fallback: "3D 连续曲面场", w: 480, h: 300, height: 260, needsData: true, group: "viz_3d" },
+  { type: "gl_scatter3d", labelKey: "bi.w.glScatter3d", fallback: "3D 空间散点气泡", w: 480, h: 300, height: 260, needsData: true, group: "viz_3d" },
+  { type: "gl_globe", labelKey: "bi.w.glGlobe", fallback: "3D 科技地球飞线", w: 500, h: 340, height: 300, needsData: false, group: "viz_3d" },
+  // v21.1 专业开源可视化与排程引擎 (5)
+  { type: "viz_uplot_scope", labelKey: "bi.w.vizUplotScope", fallback: "uPlot 高频示波图", w: 560, h: 260, height: 230, needsData: true, group: "viz_pro" },
+  { type: "viz_mermaid", labelKey: "bi.w.vizMermaid", fallback: "Mermaid 架构流程图", w: 520, h: 280, height: 250, needsData: false, group: "viz_pro" },
+  { type: "viz_cyto_topo", labelKey: "bi.w.vizCytoTopo", fallback: "Cytoscape 交互拓扑", w: 520, h: 300, height: 270, needsData: true, group: "viz_pro" },
+  { type: "viz_gantt", labelKey: "bi.w.vizGantt", fallback: "交互式甘特排程图", w: 560, h: 260, height: 240, needsData: true, group: "viz_pro" },
+  { type: "viz_timeline", labelKey: "bi.w.vizTimeline", fallback: "多轨事件时间轴", w: 560, h: 240, height: 220, needsData: true, group: "viz_pro" },
+  // v21.3 全平台三端共享标准矢量形状（8 大类 151 种）
+  { type: "shape", labelKey: "bi.w.shape", fallback: "矢量形状", w: 180, h: 90, height: 110, needsData: false, group: "shapes" },
 ];
 
-/** v18.0 + v18.1 Qt 容器组件类型集合 */
+/** v18.0 + v18.1 + v21.0 Qt 容器组件类型集合 */
 export const CONTAINER_WIDGET_TYPES = new Set([
   "ctrl_tab_container",
   "ctrl_group_box",
@@ -105,6 +146,10 @@ export const CONTAINER_WIDGET_TYPES = new Set([
   "ctrl_layout_box",
   "ctrl_splitter",
   "ctrl_scroll_area",
+  "ctrl_toolbox",
+  "ctrl_dock",
+  "ctrl_wizard",
+  "ctrl_mdi",
 ]);
 
 /** v18.0 各组件可发射的 Signal 信号元数据（供可视化信号-槽配置器下拉选择） */
@@ -120,6 +165,7 @@ export const WIDGET_SIGNALS = {
     { id: "onChange", label: "输入变化" },
     { id: "onEnter", label: "回车提交" },
     { id: "onBlur", label: "失焦完成" },
+    { id: "onValidityChange", label: "校验状态变化" },
   ],
   ctrl_textarea: [
     { id: "onChange", label: "文本变化" },
@@ -146,6 +192,39 @@ export const WIDGET_SIGNALS = {
     { id: "onOpen", label: "弹窗打开" },
     { id: "onClose", label: "弹窗关闭" },
   ],
+  xy_curve: [{ id: "onSeriesClick", label: "点击数据点" }],
+  ctrl_tree_table: [
+    { id: "onNodeClick", label: "单击树行" },
+    { id: "onRowAction", label: "行内操作" },
+  ],
+  ctrl_split_button: [
+    { id: "onClick", label: "主按钮点击" },
+    { id: "onMenuSelect", label: "下拉菜单项选择" },
+  ],
+  ctrl_dial: [
+    { id: "onInput", label: "旋钮拖动" },
+    { id: "onChange", label: "旋钮确认" },
+  ],
+  ctrl_range_slider: [{ id: "onChange", label: "区间变化" }],
+  ctrl_calendar: [{ id: "onDateClick", label: "点击日期" }],
+  ctrl_transfer: [{ id: "onChange", label: "已选列表变化" }],
+  ctrl_prop_table: [
+    { id: "onChange", label: "单项属性修改" },
+    { id: "onApply", label: "应用属性变更" },
+  ],
+  ctrl_toolbox: [{ id: "onTabChange", label: "抽屉切换" }],
+  ctrl_dock: [{ id: "onDockChange", label: "停靠位切换" }],
+  ctrl_wizard: [
+    { id: "onStepChange", label: "步骤切换" },
+    { id: "onFinish", label: "向导完成" },
+  ],
+  ctrl_mdi: [{ id: "onLayoutChange", label: "子窗排版切换" }],
+  viz_cyto_topo: [{ id: "onNodeClick", label: "点击拓扑节点" }],
+  viz_gantt: [{ id: "onTaskClick", label: "点击甘特任务" }],
+  viz_timeline: [{ id: "onEventClick", label: "点击时间轴事件" }],
+  gl_bar3d: [{ id: "onSeriesClick", label: "点击3D柱体" }],
+  ec_waterfall: [{ id: "onSeriesClick", label: "点击瀑布项" }],
+  ec_bullet: [{ id: "onSeriesClick", label: "点击子弹项" }],
   table: [
     { id: "onCellClick", label: "单击单元格" },
     { id: "onCellDblClick", label: "双击单元格" },
@@ -180,17 +259,29 @@ export const SLOT_ACTIONS = [
   { id: "send_web_message", label: "发送消息" },
   { id: "call_report_py", label: "调用报表测算" },
   { id: "navigate", label: "页面跳转" },
+  { id: "switch_state", label: "切换状态机联锁" },
+  { id: "exec_action", label: "触发动作中心" },
+  { id: "set_action_state", label: "启禁用动作入口" },
+  { id: "filter_widget", label: "本地代理筛选" },
 ];
 
 const WIDGET_META_MAP = new Map(UNIVERSAL_WIDGET_LIBRARY.map((m) => [m.type, m]));
 
-/** 按组件类型获取元数据 */
+/** 按组件类型获取元数据（兼容 "shape:<shapeId>" 三端共享矢量形状） */
 export function getUniversalWidgetMeta(type) {
+  if (typeof type === "string" && type.startsWith("shape:")) {
+    const sm = getShapeMeta(type.slice(6));
+    return { type: "shape", shapeType: sm.id, labelKey: "bi.w.shape", fallback: sm.name, w: sm.defW || 180, h: sm.defH || 90, height: Math.max(96, sm.defH || 96), needsData: false, group: "shapes" };
+  }
   return WIDGET_META_MAP.get(type) || UNIVERSAL_WIDGET_LIBRARY[0];
 }
 
 /** 获取各组件类型的默认 style 预设（确保插入后立即可见、可用） */
 export function getDefaultWidgetStyle(type) {
+  if (type === "shape" || (typeof type === "string" && type.startsWith("shape:"))) {
+    const stp = typeof type === "string" && type.startsWith("shape:") ? type.slice(6) : "rect";
+    return { shapeType: stp, bg: "", borderColor: "#38BDF8", borderWidth: 2, borderStyle: "solid", color: "", text: "", rotate: 0, fontSize: 13 };
+  }
   if (type === "title") return { text: "数据监控标题栏", subtitle: "实时运行指标总览", align: "center" };
   if (type === "kpi") return { agg: "sum", unit: "" };
   if (type === "gauge" || type === "liquid") return { agg: "avg", max: 100, unit: "%" };
@@ -217,6 +308,18 @@ export function getDefaultWidgetStyle(type) {
   if (type === "ctrl_group_box") return { collapsible: true };
   if (type === "ctrl_stack_container") return { tabs: [{ key: "layer_1", label: "视图层 1" }, { key: "layer_2", label: "视图层 2" }], activeTab: "layer_1" };
   if (type === "ctrl_dialog") return { width: 480, height: 260 };
+  if (type === "ctrl_tree_table") return { groupField: "", labelField: "", actionLabel: "操控", columns: [] };
+  if (type === "ctrl_split_button") return { text: "执行下发", variant: "primary", menuItems: [{ value: "dry_run", label: "仅预演校验" }, { value: "commit", label: "下发并固化" }, { value: "broadcast", label: "全站同步下发" }] };
+  if (type === "ctrl_status_bar") return { leftText: "系统在线", centerText: "当前状态：{{var._ui_state}}", rightText: "就绪", showClock: true };
+  if (type === "ctrl_dial") return { label: "定值", min: 0, max: 100, step: 5, defaultValue: 50, unit: "MW", accentColor: "#38BDF8" };
+  if (type === "ctrl_range_slider") return { label: "区间", min: 0, max: 100, step: 1, low: 20, high: 80, unit: "%" };
+  if (type === "ctrl_calendar") return { dateField: "", labelField: "" };
+  if (type === "ctrl_transfer") return { leftTitle: "待选对象", rightTitle: "已选对象", items: ["1号机组", "2号机组", "3号机组", "储能单元A", "光伏阵列B"], selected: ["1号机组", "储能单元A"] };
+  if (type === "ctrl_prop_table") return { fields: [{ key: "rated_mw", label: "额定功率(MW)", type: "number", value: 120 }, { key: "mode", label: "运行模式", type: "select", value: "自动", options: ["自动", "手动", "检修"] }, { key: "agc_on", label: "AGC投运", type: "switch", value: true }] };
+  if (type === "ctrl_toolbox") return { tabs: [{ key: "sec_1", label: "运行参数" }, { key: "sec_2", label: "告警阈值" }, { key: "sec_3", label: "联锁策略" }], activeTab: "sec_1" };
+  if (type === "ctrl_dock") return { dockSide: "right", collapsed: false, title: "停靠面板" };
+  if (type === "ctrl_wizard") return { tabs: [{ key: "step_1", label: "1. 选择对象" }, { key: "step_2", label: "2. 配置参数" }, { key: "step_3", label: "3. 确认执行" }], activeTab: "step_1", finishText: "确认执行" };
+  if (type === "ctrl_mdi") return { layoutMode: "tile" };
   if (type === "ts_curve") {
     return {
       granularity: "day",
@@ -321,6 +424,18 @@ const WIDGET_SVG_PATHS = {
   ctrl_layout_box: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 12h18"/>',
   ctrl_splitter: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M11 4v16M9 12l-2 0M15 12l2 0"/>',
   ctrl_scroll_area: '<rect x="3" y="4" width="14" height="16" rx="2"/><path d="M20 6v12M19 8l1-2 1 2M19 16l1 2 1-2"/>',
+  ctrl_tree_table: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M11 9v11M6 12h3M6 16h3M14 13h4M14 17h4"/>',
+  ctrl_split_button: '<rect x="3" y="7" width="18" height="10" rx="2"/><path d="M15 7v10M17 11l1.5 2 1.5-2M6 12h6"/>',
+  ctrl_status_bar: '<rect x="2" y="14" width="20" height="6" rx="1.5"/><circle cx="6" cy="17" r="1.2" fill="currentColor"/><path d="M9 17h6M18 17h2"/>',
+  ctrl_dial: '<circle cx="12" cy="12" r="8"/><path d="M12 12l4.5-4.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/>',
+  ctrl_range_slider: '<path d="M3 12h18"/><circle cx="8" cy="12" r="2.6"/><circle cx="16" cy="12" r="2.6"/><path d="M8 12h8" stroke-width="2.6"/>',
+  ctrl_calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/><circle cx="8" cy="14" r="1.2" fill="currentColor"/><circle cx="12" cy="14" r="1.2" fill="currentColor"/><circle cx="16" cy="17" r="1.2" fill="currentColor"/>',
+  ctrl_transfer: '<rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5"/><path d="M10.5 10h3M12.5 8.5l1.5 1.5-1.5 1.5M13.5 14h-3M11.5 12.5L10 14l1.5 1.5"/>',
+  ctrl_prop_table: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M10 4v16M3 9h18M3 14h18"/>',
+  ctrl_toolbox: '<rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="6" rx="1"/><rect x="3" y="18" width="18" height="2.5" rx="1"/>',
+  ctrl_dock: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16M16 8h3M16 12h3"/>',
+  ctrl_wizard: '<circle cx="6" cy="7" r="2"/><circle cx="12" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><path d="M8 7h2M14 7h2"/><rect x="4" y="12" width="16" height="8" rx="1.5"/>',
+  ctrl_mdi: '<rect x="3" y="4" width="12" height="10" rx="1.5"/><path d="M3 7.5h12"/><rect x="9" y="10" width="12" height="10" rx="1.5"/><path d="M9 13.5h12"/>',
   ts_curve: '<path d="M3 19h18M4 15l4-5 4 3 4-7 4 4"/><circle cx="8" cy="10" r="1.4" fill="currentColor"/><circle cx="16" cy="6" r="1.4" fill="currentColor"/><path d="M4 5h4M10 5h3" opacity="0.6"/>',
   geo_point_2d: '<circle cx="12" cy="11" r="7"/><circle cx="9.5" cy="9.5" r="1.5" fill="currentColor"/><circle cx="14.5" cy="12.5" r="2" fill="currentColor"/><path d="M4 20h16"/>',
   geo_column_3d: '<path d="M4 19l8 3 8-3"/><path d="M7 18V9h3v9M11.5 19V5h3v14M16 18v-6h3v6"/>',
@@ -336,6 +451,18 @@ const WIDGET_SVG_PATHS = {
   l7_line_arc: '<path d="M4 18C7 6 17 6 20 18"/><path d="M7 18c2-7 8-7 10 0" stroke-dasharray="2.5 2"/>',
   l7_line_path: '<path d="M3 16c4-8 6 4 10-4s5 2 8-5"/><path d="M17 7h4v4"/>',
   l7_polygon_3d: '<polygon points="12 3 20 8 20 16 12 21 4 16 4 8"/><path d="M4 8l8 5 8-5M12 13v8"/>',
+  ec_waterfall: '<path d="M3 20h18"/><rect x="4" y="10" width="3" height="10"/><rect x="9" y="6" width="3" height="5"/><rect x="14" y="11" width="3" height="4"/><rect x="19" y="8" width="2" height="12"/>',
+  ec_calendar_heat: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18"/><rect x="6" y="11" width="3" height="3" fill="currentColor" opacity="0.4"/><rect x="10.5" y="11" width="3" height="3" fill="currentColor" opacity="0.8"/><rect x="15" y="15" width="3" height="3" fill="currentColor"/>',
+  ec_bullet: '<rect x="3" y="6" width="18" height="4" rx="1" opacity="0.35"/><path d="M3 8h12M16 5v6"/><rect x="3" y="14" width="18" height="4" rx="1" opacity="0.35"/><path d="M3 16h15M14 13v6"/>',
+  gl_bar3d: '<path d="M4 17l8 4 8-4M4 17V9l8-4 8 4v8"/><path d="M9 17v-5h2v5M13 17V9h2v8"/>',
+  gl_surface3d: '<path d="M3 15c3-6 6 2 9-4s6 4 9-2v7c-3 4-6-2-9 2s-6-4-9 0z"/>',
+  gl_scatter3d: '<path d="M4 18l8 3 8-3M12 3v18"/><circle cx="8" cy="11" r="1.8" fill="currentColor"/><circle cx="16" cy="9" r="2.2" fill="currentColor"/><circle cx="14" cy="15" r="1.5" fill="currentColor"/>',
+  gl_globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M6 8c4-4 8-4 12 0" stroke-width="2.2"/>',
+  viz_uplot_scope: '<path d="M2 12h3l2-6 3 12 3-10 2 6 2-3h5"/>',
+  viz_mermaid: '<rect x="3" y="4" width="6" height="4" rx="1"/><rect x="15" y="4" width="6" height="4" rx="1"/><rect x="9" y="16" width="6" height="4" rx="1"/><path d="M6 8v4h12V8M12 12v4"/>',
+  viz_cyto_topo: '<circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M10.8 6.8L6.2 16.2M13.2 6.8l4.6 9.4M7.2 18h9.6"/>',
+  viz_gantt: '<path d="M4 5v14M4 8h8M8 12h10M11 16h9"/><path d="M13 4v16" stroke-dasharray="2 2"/>',
+  viz_timeline: '<path d="M3 7h18M3 12h18M3 17h18" opacity="0.3"/><rect x="5" y="5.5" width="6" height="3" rx="1.5" fill="currentColor"/><rect x="12" y="10.5" width="7" height="3" rx="1.5" fill="currentColor"/><rect x="7" y="15.5" width="8" height="3" rx="1.5" fill="currentColor"/>',
 };
 
 const WIDGET_SVG_COLORS = {
@@ -354,11 +481,22 @@ const WIDGET_SVG_COLORS = {
   ctrl_spinbox: "#0284C7", ctrl_progress_bar: "#10B981", ctrl_led: "#22C55E", ctrl_lcd: "#06B6D4", ctrl_date_range: "#6366F1",
   ctrl_tab_container: "#7C3AED", ctrl_group_box: "#0284C7", ctrl_stack_container: "#9333EA", ctrl_dialog: "#DC2626",
   ctrl_layout_box: "#0EA5E9", ctrl_splitter: "#8B5CF6", ctrl_scroll_area: "#14B8A6",
+  ctrl_tree_table: "#0EA5E9", ctrl_split_button: "#F59E0B", ctrl_status_bar: "#475569",
+  ctrl_dial: "#38BDF8", ctrl_range_slider: "#EC4899", ctrl_calendar: "#6366F1",
+  ctrl_transfer: "#10B981", ctrl_prop_table: "#0284C7",
+  ctrl_toolbox: "#8B5CF6", ctrl_dock: "#0D9488", ctrl_wizard: "#2563EB", ctrl_mdi: "#7C3AED",
   ts_curve: "#38BDF8",
   geo_point_2d: "#38BDF8", geo_column_3d: "#0EA5E9", geo_hex_3d: "#6366F1", geo_heatmap: "#F97316",
   geo_arc_3d: "#F59E0B", geo_path_line: "#10B981", geo_polygon_3d: "#14B8A6", geo_grid_3d: "#8B5CF6",
   l7_point_bubble: "#A855F7", l7_point_3d: "#3B82F6", l7_heatmap_3d: "#EF4444",
   l7_line_arc: "#EC4899", l7_line_path: "#06B6D4", l7_polygon_3d: "#22C55E",
+  ec_waterfall: "#10B981", ec_calendar_heat: "#3B82F6", ec_bullet: "#F59E0B",
+  ec_histogram_pareto: "#0EA5E9", ec_stacked_bar: "#6366F1", ec_hbar: "#14B8A6",
+  ec_area_stack: "#38BDF8", ec_nested_pie: "#EC4899", ec_radial_bar: "#8B5CF6",
+  ec_dumbbell: "#F97316", ec_mindmap: "#10B981", ec_race_bar: "#EF4444",
+  xy_curve: "#06B6D4", shape: "#60A5FA",
+  gl_bar3d: "#38BDF8", gl_surface3d: "#8B5CF6", gl_scatter3d: "#EC4899", gl_globe: "#0EA5E9",
+  viz_uplot_scope: "#22D3EE", viz_mermaid: "#A855F7", viz_cyto_topo: "#10B981", viz_gantt: "#F59E0B", viz_timeline: "#6366F1",
 };
 
 /** 轻量级零延迟全局悬浮 Tips（避免原生 title 延迟与侧栏 overflow 裁剪） */
@@ -436,8 +574,10 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     </button>`;
   };
 
-  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_") && !it.type.startsWith("geo_") && !it.type.startsWith("l7_"));
+  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_") && !it.type.startsWith("geo_") && !it.type.startsWith("l7_") && !it.type.startsWith("gl_") && !it.type.startsWith("viz_") && it.type !== "shape");
   const ecItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.type.startsWith("ec_"));
+  const viz3dItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "viz_3d");
+  const vizProItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "viz_pro");
   const geoDeckItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "geo_deck");
   const geoL7Items = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "geo_l7");
   const showInteractive = Boolean(opts.includeInteractive);
@@ -447,16 +587,20 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
   const isGrpOpen = (k) => {
     try {
       const saved = localStorage.getItem(`report_wlib_grp_${k}`);
-      return saved === null ? true : saved === "1";
-    } catch { return true; }
+      if (saved === null) return k !== "shapes";
+      return saved === "1";
+    } catch { return k !== "shapes"; }
   };
   const GRP_ICONS = {
     interactive: { color: "#F59E0B", svg: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>' },
     container: { color: "#8B5CF6", svg: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-3"/>' },
     basic: { color: "#38BDF8", svg: '<path d="M4 19h16"/><rect x="6" y="11" width="3" height="8" rx="0.6"/><rect x="11" y="7" width="3" height="12" rx="0.6"/><rect x="16" y="4" width="3" height="15" rx="0.6"/>' },
     echarts: { color: "#EC4899", svg: '<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>' },
+    viz_3d: { color: "#38BDF8", svg: '<polygon points="12 3 20 8 20 16 12 21 4 16 4 8"/><path d="M4 8l8 5 8-5M12 13v8"/>' },
+    viz_pro: { color: "#A855F7", svg: '<path d="M2 12h3l2-6 3 12 3-10 2 6 2-3h5"/>' },
     geo_deck: { color: "#0EA5E9", svg: '<polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/>' },
     geo_l7: { color: "#10B981", svg: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><ellipse cx="12" cy="12" rx="4.2" ry="9"/>' },
+    shapes: { color: "#60A5FA", svg: '<polygon points="12 2 15 9 22 9 16.5 13.5 18.5 21 12 16.5 5.5 21 7.5 13.5 2 9 9 9"/>' },
   };
   const renderGroup = (key, title, items) => {
     const ic = GRP_ICONS[key] || { color: "#60A5FA", svg: '<rect x="4" y="4" width="16" height="16" rx="2"/>' };
@@ -467,13 +611,38 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     </details>`;
   };
 
+  // 全平台三端共享 8 大类 151 种矢量形状分组
+  const renderShapesGroup = () => {
+    const ic = GRP_ICONS.shapes;
+    const subHtml = DOC_SHAPE_GROUPS.map((g) => `
+      <div class="wlib-shape-sub" data-wlib-shape-sub>
+        <div class="doc-shape-cat-title" style="margin:4px 2px 3px;">${g.group}（${g.items.length}）</div>
+        <div class="wlib-icon-grid wlib-shape-grid">
+          ${g.items.map((it) => {
+            const kw = `${g.group} ${it.name} ${it.id} 形状 shape`.toLowerCase();
+            const tip = `${g.group} · ${it.name}`;
+            const thumb = renderDocShapeSvg({ shapeType: it.id, w: 28, h: 20, borderWidth: 1.4, bg: "rgba(56,189,248,0.18)", borderColor: "#38BDF8", thumb: true });
+            return `<button type="button" class="wlib-icon-btn wlib-shape-btn" data-uwidget="shape:${it.id}" data-wlib-kw="${kw}" data-wlib-tip="${tip}" aria-label="${tip}" draggable="true">${thumb}</button>`;
+          }).join("")}
+        </div>
+      </div>`).join("");
+    return `
+    <details class="wlib-group" data-wlib-group="shapes" ${isGrpOpen("shapes") ? "open" : ""}>
+      <summary class="wlib-group-hd"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:${ic.color};" aria-hidden="true">${ic.svg}</svg><span>矢量形状 (${DOC_SHAPE_FLAT.length})</span></summary>
+      <div>${subHtml}</div>
+    </details>`;
+  };
+
   container.innerHTML = `
-    <input type="search" class="ctrl-input wlib-search" placeholder="筛选组件..." aria-label="筛选组件" />
+    <input type="search" class="ctrl-input wlib-search" placeholder="筛选组件/形状..." aria-label="筛选组件" />
     ${showInteractive ? renderGroup("interactive", "交互控件", ctrlItems) + renderGroup("container", "Qt 容器", containerItems) : ""}
     ${renderGroup("basic", "基础组件", basicItems)}
     ${renderGroup("echarts", "ECharts 高阶", ecItems)}
+    ${renderGroup("viz_3d", "ECharts-GL 3D", viz3dItems)}
+    ${renderGroup("viz_pro", "专业引擎与排程", vizProItems)}
     ${renderGroup("geo_deck", "Deck.gl 空间地图", geoDeckItems)}
     ${renderGroup("geo_l7", "AntV L7 地图", geoL7Items)}
+    ${renderShapesGroup()}
   `;
 
   container.querySelectorAll("details.wlib-group").forEach((det) => {
@@ -493,6 +662,10 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
           const hit = !q || (btn.dataset.wlibKw || "").includes(q);
           btn.style.display = hit ? "" : "none";
           if (hit) vis += 1;
+        });
+        grp.querySelectorAll("[data-wlib-shape-sub]").forEach((sub) => {
+          const hasSubVis = [...sub.querySelectorAll(".wlib-icon-btn")].some((b) => b.style.display !== "none");
+          sub.style.display = hasSubVis ? "" : "none";
         });
         grp.style.display = vis > 0 ? "" : "none";
         if (q && vis > 0) grp.open = true;
