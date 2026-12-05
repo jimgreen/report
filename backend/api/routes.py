@@ -25,12 +25,14 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.db import (
+    flush_audit_logs,
     get_data_dir,
     get_doc_templates_dir,
     get_meta_conn,
     get_meta_db_path,
     get_sample_db_path,
     get_snapshots_dir,
+    get_uploads_dir,
     now_iso,
 )
 from backend.services.auth_service import (
@@ -497,6 +499,8 @@ class PackageExportPayload(BaseModel):
     include_secrets: bool = True
     include_dictionaries: bool = True
     include_geomaps: bool = True
+    include_web_sites: bool = True
+    include_uploads: bool = True
     include_fonts: bool = False
 
 
@@ -3214,6 +3218,7 @@ def empty_recycle_bin() -> dict[str, Any]:
 
 @router.get("/audit-logs")
 def list_audit_logs(limit: int = Query(100, ge=1, le=500), keyword: str = Query("")) -> list[dict[str, Any]]:
+    flush_audit_logs(1.5)
     kw = keyword.strip()
     with get_meta_conn() as conn:
         if kw:
@@ -3231,6 +3236,7 @@ def list_audit_logs(limit: int = Query(100, ge=1, le=500), keyword: str = Query(
 def export_audit_logs_csv() -> Response:
     import csv as _csv
 
+    flush_audit_logs(1.5)
     with get_meta_conn() as conn:
         rows = conn.execute("SELECT id, created_at, username, role, tenant_id, method, path, status_code, client_ip FROM audit_logs ORDER BY id DESC LIMIT 1000").fetchall()
     buf = io.StringIO()
@@ -3482,10 +3488,16 @@ def export_migration_package(payload: PackageExportPayload) -> Response:
     """将选定模板（不选则全量）及其依赖的数据源(数据库/API)、AI/系统API配置、数据集、字典、离线地图打包为 .rpkg.zip 跨环境迁移包。"""
     from backend.services.smart_generator import get_ai_runtime_config
 
-    tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents", "portal": "portals"}
+    tbl_map = {
+        "report": "reports",
+        "dashboard": "dashboards",
+        "document": "documents",
+        "portal": "portals",
+        "web_site": "web_sites",
+    }
     manifest: dict[str, Any] = {
         "format": "report-rpkg",
-        "version": "23.3",
+        "version": "23.5",
         "exported_at": now_iso(),
         "includes_secrets": bool(payload.include_secrets),
         "datasources": [],
@@ -3494,6 +3506,8 @@ def export_migration_package(payload: PackageExportPayload) -> Response:
         "dashboards": [],
         "documents": [],
         "portals": [],
+        "web_sites": [],
+        "upload_files": [],
         "datasets": [],
         "dictionaries": [],
         "geo_maps": [],
@@ -3593,10 +3607,48 @@ def export_migration_package(payload: PackageExportPayload) -> Response:
             manifest["dictionaries"] = [dict(r) for r in conn.execute("SELECT * FROM dictionaries ORDER BY id ASC").fetchall()]
         if payload.include_geomaps:
             manifest["geo_maps"] = [dict(r) for r in conn.execute("SELECT * FROM geo_maps ORDER BY id ASC").fetchall()]
+        if payload.include_web_sites and not payload.items:
+            ws_rows = conn.execute("SELECT * FROM web_sites WHERE deleted_at = '' ORDER BY id ASC").fetchall()
+            for wr in ws_rows:
+                wd = dict(wr)
+                try:
+                    wd["config"] = json.loads(wd.get("config_json") or "{}")
+                except Exception:
+                    wd["config"] = {}
+                manifest["web_sites"].append(wd)
+
+        # 扫描模板与网站配置中引用的 /api/uploads/{id} 资产（无选定项时全量导出已存在的上传资产）
+        upload_files_to_pack: list[tuple[str, Path]] = []
+        if payload.include_uploads:
+            ref_upload_ids: set[str] = set()
+            if payload.items:
+                blob_str = json.dumps(
+                    {k: manifest[k] for k in ("reports", "dashboards", "documents", "portals", "web_sites")},
+                    ensure_ascii=False,
+                )
+                for m_up in re.finditer(r"/api/uploads/([a-fA-F0-9]{16,64})", blob_str):
+                    ref_upload_ids.add(m_up.group(1))
+            up_dir = get_uploads_dir()
+            up_rows = conn.execute("SELECT * FROM upload_files ORDER BY created_at ASC").fetchall()
+            for ur in up_rows:
+                ud = dict(ur)
+                uid = str(ud.get("id") or "")
+                if payload.items and uid not in ref_upload_ids:
+                    continue
+                sp = str(ud.get("storage_path") or "")
+                fp = up_dir / sp if sp else None
+                if fp and fp.is_file() and fp.stat().st_size <= 20 * 1024 * 1024:
+                    manifest["upload_files"].append(ud)
+                    upload_files_to_pack.append((f"uploads/{sp}", fp))
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        packed_up: set[str] = set()
+        for arc_up, fp_up in upload_files_to_pack:
+            if arc_up not in packed_up:
+                packed_up.add(arc_up)
+                zf.write(fp_up, arcname=arc_up)
         if payload.include_fonts:
             fdir = get_data_dir() / "fonts"
             if fdir.exists():
@@ -3640,6 +3692,8 @@ def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
                 "dashboards": len(manifest.get("dashboards") or []),
                 "documents": len(manifest.get("documents") or []),
                 "portals": len(manifest.get("portals") or []),
+                "web_sites": len(manifest.get("web_sites") or []),
+                "upload_files": len(manifest.get("upload_files") or []),
                 "datasets": len(manifest.get("datasets") or []),
                 "dictionaries": len(manifest.get("dictionaries") or []),
                 "geo_maps": len(manifest.get("geo_maps") or []),
@@ -3650,7 +3704,7 @@ def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
             "datasets": [{"name": d.get("name"), "code": d.get("code"), "type": d.get("type")} for d in (manifest.get("datasets") or [])],
             "templates": [
                 {"type": t, "name": x.get("name"), "code": x.get("code")}
-                for t in ("reports", "dashboards", "documents", "portals")
+                for t in ("reports", "dashboards", "documents", "portals", "web_sites")
                 for x in (manifest.get(t) or [])
             ],
         }
@@ -3678,7 +3732,7 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
         summary = {
             "datasources": 0, "api_configs": 0, "datasets": 0, "dictionaries": 0,
             "geo_maps": 0, "reports": 0, "dashboards": 0, "documents": 0, "portals": 0,
-            "fonts": 0, "skipped": 0,
+            "web_sites": 0, "upload_files": 0, "fonts": 0, "skipped": 0,
         }
         source_id_map: dict[int, int] = {}
         with get_meta_conn() as conn:
@@ -3886,6 +3940,58 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                         (p.get("name", code), code, p.get("layout", "sidebar"), p.get("nav_items_json", "[]"), p.get("description", ""), ts, ts),
                     )
                 summary["portals"] += 1
+
+            for ws in manifest.get("web_sites") or []:
+                code = str(ws.get("code") or "").strip()
+                if not code:
+                    continue
+                cfg_str = ws.get("config_json") or json.dumps(ws.get("config") or {}, ensure_ascii=False)
+                exists = conn.execute("SELECT id FROM web_sites WHERE code = ?", (code,)).fetchone()
+                if exists and not payload.overwrite:
+                    summary["skipped"] += 1
+                    continue
+                if exists:
+                    conn.execute(
+                        "UPDATE web_sites SET name=?, scene_code=?, status=?, description=?, config_json=?, deleted_at='', updated_at=? WHERE code=?",
+                        (ws.get("name", code), ws.get("scene_code", "general"), ws.get("status", "published"), ws.get("description", ""), cfg_str, ts, code),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO web_sites (name, code, scene_code, status, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (ws.get("name", code), code, ws.get("scene_code", "general"), ws.get("status", "published"), ws.get("description", ""), cfg_str, ts, ts),
+                    )
+                summary["web_sites"] += 1
+
+            up_dir = get_uploads_dir()
+            up_dir.mkdir(parents=True, exist_ok=True)
+            for uf in manifest.get("upload_files") or []:
+                uid = str(uf.get("id") or "").strip()
+                sp = Path(str(uf.get("storage_path") or "")).name
+                if not uid or not sp:
+                    continue
+                arc = f"uploads/{sp}"
+                if arc not in zf.namelist():
+                    continue
+                exists = conn.execute("SELECT id FROM upload_files WHERE id = ?", (uid,)).fetchone()
+                dest_fp = up_dir / sp
+                if exists and dest_fp.is_file() and not payload.overwrite:
+                    summary["skipped"] += 1
+                    continue
+                dest_fp.write_bytes(zf.read(arc))
+                if not exists:
+                    conn.execute(
+                        "INSERT INTO upload_files (id, filename, content_type, size_bytes, storage_path, uploader, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            uid,
+                            str(uf.get("filename") or sp),
+                            str(uf.get("content_type") or "application/octet-stream"),
+                            int(uf.get("size_bytes") or dest_fp.stat().st_size),
+                            sp,
+                            str(uf.get("uploader") or "rpkg_import"),
+                            str(uf.get("created_at") or ts),
+                        ),
+                    )
+                summary["upload_files"] += 1
 
         # 恢复 AI 模型与 API 运行配置（跨机自动按本机密钥重新静态加密并热生效）
         if imported_ai_cfg is not None:

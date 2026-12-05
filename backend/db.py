@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import queue
 import re
 import sqlite3
+import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -332,6 +336,152 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
+_META_CONN_LOCAL = threading.local()
+_META_CONN_LOCK = threading.Lock()
+_ALL_CACHED_CONNS: list[tuple[str, sqlite3.Connection]] = []
+_WAL_READY_PATHS: set[str] = set()
+
+_AUDIT_QUEUE: queue.Queue[tuple[str, str, str, str, str, int, str, str, str]] = queue.Queue(maxsize=4096)
+_AUDIT_WORKER_LOCK = threading.Lock()
+_AUDIT_WORKER_STARTED = False
+
+
+def _use_sqlite_pool() -> bool:
+    return str(os.environ.get("REPORT_SQLITE_POOL", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def close_cached_meta_conns(target_path: str | None = None) -> None:
+    """关闭已缓存的线程局部 SQLite 元数据库连接（支持按路径定向回收或全量关闭）。"""
+    norm_target = str(Path(target_path).resolve()) if target_path else None
+    with _META_CONN_LOCK:
+        kept: list[tuple[str, sqlite3.Connection]] = []
+        for p_str, conn in _ALL_CACHED_CONNS:
+            if norm_target is None or p_str == norm_target:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                kept.append((p_str, conn))
+        _ALL_CACHED_CONNS[:] = kept
+        if norm_target is None:
+            _WAL_READY_PATHS.clear()
+        else:
+            _WAL_READY_PATHS.discard(norm_target)
+    cur_p = getattr(_META_CONN_LOCAL, "db_path", None)
+    if norm_target is None or cur_p == norm_target:
+        _META_CONN_LOCAL.db_path = None
+        _META_CONN_LOCAL.conn = None
+
+
+def _open_meta_sqlite_conn(cur_path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(cur_path, timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    need_wal = cur_path not in _WAL_READY_PATHS
+    if need_wal:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        with _META_CONN_LOCK:
+            _WAL_READY_PATHS.add(cur_path)
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA busy_timeout=15000;")
+    conn.execute("PRAGMA cache_size=-16000;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA temp_store=MEMORY;")
+    return conn
+
+
+def _audit_worker_loop() -> None:
+    """后台单线程批量落盘审计日志，彻底消除主请求链路同步 fsync 阻塞。"""
+    while True:
+        first = _AUDIT_QUEUE.get()
+        batch = [first]
+        while len(batch) < 64:
+            try:
+                batch.append(_AUDIT_QUEUE.get_nowait())
+            except queue.Empty:
+                break
+        try:
+            with get_meta_conn() as conn:
+                conn.executemany(
+                    "INSERT INTO audit_logs (username, role, tenant_id, method, path, status_code, summary, client_ip, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    batch,
+                )
+        except Exception:
+            pass
+        finally:
+            for _ in batch:
+                try:
+                    _AUDIT_QUEUE.task_done()
+                except ValueError:
+                    break
+
+
+def _ensure_audit_worker() -> None:
+    global _AUDIT_WORKER_STARTED
+    if _AUDIT_WORKER_STARTED:
+        return
+    with _AUDIT_WORKER_LOCK:
+        if _AUDIT_WORKER_STARTED:
+            return
+        t = threading.Thread(target=_audit_worker_loop, name="report-audit-writer", daemon=True)
+        t.start()
+        _AUDIT_WORKER_STARTED = True
+
+
+def enqueue_audit_log(
+    username: str,
+    role: str,
+    tenant_id: str,
+    method: str,
+    path: str,
+    status_code: int,
+    summary: str,
+    client_ip: str = "",
+    created_at: str = "",
+) -> None:
+    """非阻塞异步入队一条审计日志（主链路耗时 < 0.01 ms）。"""
+    try:
+        _ensure_audit_worker()
+        _AUDIT_QUEUE.put_nowait(
+            (
+                username or "anonymous",
+                role or "dev",
+                tenant_id or "default",
+                method or "MCP",
+                path or "",
+                int(status_code),
+                (summary or "")[:240],
+                client_ip or "",
+                created_at or now_iso(),
+            )
+        )
+    except queue.Full:
+        pass
+    except Exception:
+        pass
+
+
+def flush_audit_logs(timeout: float = 2.0) -> None:
+    """等待后台审计队列落盘完成（供审计查询接口与进程退出前强一致读取）。"""
+    if not _AUDIT_WORKER_STARTED:
+        return
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    while _AUDIT_QUEUE.unfinished_tasks > 0 and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+
+def _shutdown_meta_resources() -> None:
+    try:
+        flush_audit_logs(1.0)
+    except Exception:
+        pass
+    close_cached_meta_conns()
+
+
+atexit.register(_shutdown_meta_resources)
+
+
 @contextmanager
 def get_meta_conn() -> Iterator[sqlite3.Connection]:
     url = get_meta_db_url()
@@ -376,22 +526,56 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
             proxy.close()
         return
 
-    conn = sqlite3.connect(str(get_meta_db_path()), timeout=15.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA busy_timeout=15000;")
-    conn.execute("PRAGMA cache_size=-16000;")
-    conn.execute("PRAGMA foreign_keys=ON;")
-    conn.execute("PRAGMA temp_store=MEMORY;")
+    cur_path = str(get_meta_db_path().resolve())
+    if not _use_sqlite_pool():
+        conn = _open_meta_sqlite_conn(cur_path)
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return
+
+    cached_path = getattr(_META_CONN_LOCAL, "db_path", None)
+    conn: sqlite3.Connection | None = getattr(_META_CONN_LOCAL, "conn", None)
+    if cached_path != cur_path or conn is None:
+        if conn is not None and cached_path:
+            close_cached_meta_conns(cached_path)
+        # 若其他线程仍缓存着非当前路径的旧库（如测试切换 REPORT_DATA_DIR），先回收旧路径连接防文件锁
+        with _META_CONN_LOCK:
+            stale_paths = {p for p, _ in _ALL_CACHED_CONNS if p != cur_path}
+        for sp in stale_paths:
+            close_cached_meta_conns(sp)
+        conn = _open_meta_sqlite_conn(cur_path)
+        _META_CONN_LOCAL.db_path = cur_path
+        _META_CONN_LOCAL.conn = conn
+        with _META_CONN_LOCK:
+            _ALL_CACHED_CONNS.append((cur_path, conn))
+
+    broken = False
     try:
         yield conn
         conn.commit()
+    except sqlite3.ProgrammingError:
+        broken = True
+        raise
     except Exception:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:
+            broken = True
         raise
     finally:
-        conn.close()
+        if broken:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            _META_CONN_LOCAL.db_path = None
+            _META_CONN_LOCAL.conn = None
 
 
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_ddl: str) -> None:

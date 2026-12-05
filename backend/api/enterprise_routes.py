@@ -353,7 +353,7 @@ async def _mcp_streamable_post(request: Request) -> Response:
         raise HTTPException(status_code=400, detail=f"无效的 JSON 请求体: {exc}") from exc
 
     try:
-        resp_body, is_init, _is_batch = handle_mcp_http_payload(payload)
+        resp_body, is_init, _is_batch = await asyncio.to_thread(handle_mcp_http_payload, payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -1464,7 +1464,14 @@ def render_published_site_html(
       const isFixedCanvas = !isResp && !isGrid12 && !isGrid24;
       const isScifi = c.theme === "scifi";
       const palAttr = isScifi ? ` data-palette="${{String(c.palette || "power").replace(/"/g, "")}}"` : "";
-      const modeCls = [isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : ""].filter(Boolean).join(" ");
+      const skinKey = String(c.skinKey || "").replace(/[^a-z0-9_-]/gi, "");
+      const bgPat = String(c.bgPattern || "").replace(/[^a-z0-9_-]/gi, "");
+      const modeCls = [
+        isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "",
+        isScifi ? "bi-scifi" : "",
+        skinKey ? `bi-skin-${{skinKey}}` : "",
+        (bgPat && !c.bgImageUrl) ? `bi-pat-${{bgPat}}` : "",
+      ].filter(Boolean).join(" ");
       const bgCss = [
         c.bgColor ? `background-color:${{c.bgColor}}` : "background-color:transparent",
         c.bgImageUrl ? `background-image:url('${{String(c.bgImageUrl).replace(/'/g, "\\'")}}');background-size:cover;background-position:center` : "background-image:none",
@@ -1529,7 +1536,7 @@ def render_published_site_html(
       activeRuntime = runtime;
       const containerTypes = RT.CONTAINER_WIDGET_TYPES || new Set(["ctrl_tab_container", "ctrl_group_box", "ctrl_stack_container", "ctrl_dialog", "ctrl_layout_box", "ctrl_splitter", "ctrl_scroll_area", "ctrl_toolbox", "ctrl_dock", "ctrl_wizard", "ctrl_mdi"]);
       const noHeadTypes = new Set([
-        "title", "kpi", "text", "decoration", "shape", "image", "clock", "marquee", "countdown", "video", "iframe", "filter",
+        "title", "kpi", "text", "textbox", "decoration", "shape", "image", "page_nav", "clock", "marquee", "countdown", "video", "iframe", "filter",
         "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_textarea", "ctrl_checkbox",
         "ctrl_button", "ctrl_switch", "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer",
         "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_date_range", "ctrl_label",
@@ -1539,9 +1546,12 @@ def render_published_site_html(
       ]);
       const createWidgetNode = (w) => {{
         const el = document.createElement("div");
-        const isDeco = w.type === "decoration" || w.type === "shape";
+        const stObj = w.style || {{}};
+        const isTrans = Boolean(stObj.transparent);
+        const isDeco = w.type === "decoration" || w.type === "shape" || w.type === "page_nav" || w.type === "image" || isTrans;
         const isCtrl = String(w.type || "").startsWith("ctrl_");
-        el.className = `bi-widget ${{(w.style || {{}}).frame === "tech" ? "frame-tech" : ""}} ${{isDeco ? "is-deco" : ""}} ${{isCtrl ? "is-qctrl" : ""}}`.trim();
+        const frameCls = stObj.frame ? `frame-${{String(stObj.frame).replace(/[^a-z0-9_-]/gi, "")}}` : "";
+        el.className = `bi-widget ${{frameCls}} ${{isDeco ? "is-deco" : ""}} ${{isTrans ? "is-transparent" : ""}} ${{isCtrl ? "is-qctrl" : ""}}`.trim();
         el.dataset.wid = w.id;
         el.dataset.wtype = w.type || "";
         el.style.left = `${{w.x || 0}}px`;
@@ -2028,7 +2038,7 @@ def build_web_site_package_zip(
                         rel_db = f"db/{db_fp.name}"
                         if rel_db not in packed_db_names:
                             packed_db_names.add(rel_db)
-                            sqlite_dbs_to_pack.append((rel_db, db_fp.read_bytes()))
+                            sqlite_dbs_to_pack.append((rel_db, db_fp))
                         out_cfg["path"] = f"./{rel_db}"
                 exported_datasources.append({
                     "id": sid,
@@ -2095,6 +2105,11 @@ server {{
     server_name _;
     root /var/www/site_{site['code']};
     index index.html;
+    # 安全防护：禁止公网直接下载配置、内嵌数据库与启动/容器文件
+    location ~ ^/(config|db|start_site|Dockerfile|docker-compose) {{
+        deny all;
+        return 403;
+    }}
     location / {{ try_files $uri $uri/ /index.html; }}
     # 反向代理至本站点自带的 start_site.py 数据库与 API 查询服务：
     location /api/ {{
@@ -2103,6 +2118,20 @@ server {{
         proxy_set_header X-Real-IP $remote_addr;
     }}
 }}
+"""
+    dockerfile_txt = """FROM python:3.11-slim
+WORKDIR /app
+COPY . /app
+EXPOSE 8088
+CMD ["python", "start_site.py", "--host", "0.0.0.0", "--port", "8088", "--no-browser"]
+"""
+    docker_compose_yml = f"""services:
+  site_{re.sub(r'[^a-zA-Z0-9_]', '_', str(site['code']))}:
+    build: .
+    container_name: report_site_{re.sub(r'[^a-zA-Z0-9_-]', '_', str(site['code']))}
+    ports:
+      - "8088:8088"
+    restart: unless-stopped
 """
     deploy_md = f"""# {site['name']}（完整独立全栈发布包）
 
@@ -2137,12 +2166,14 @@ server {{
             zf.writestr("config/datasets.json", json.dumps(exported_datasets, ensure_ascii=False, indent=2).encode("utf-8"))
         if include_api_configs:
             zf.writestr("config/api_config.json", json.dumps(exported_api_configs, ensure_ascii=False, indent=2).encode("utf-8"))
-        for rel_db, db_bytes in sqlite_dbs_to_pack:
-            zf.writestr(rel_db, db_bytes)
+        for rel_db, db_fp in sqlite_dbs_to_pack:
+            zf.write(db_fp, arcname=rel_db)
         zf.writestr("start_site.py", start_py.encode("utf-8"))
         zf.writestr("start_site.bat", start_bat.encode("utf-8"))
         zf.writestr("start_site.sh", start_sh.encode("utf-8"))
         zf.writestr("nginx.conf.example", nginx_conf.encode("utf-8"))
+        zf.writestr("Dockerfile", dockerfile_txt.encode("utf-8"))
+        zf.writestr("docker-compose.yml", docker_compose_yml.encode("utf-8"))
         zf.writestr("DEPLOY_README.md", deploy_md.encode("utf-8"))
         for rel_path, raw_bytes in assets_to_pack:
             zf.writestr(rel_path, raw_bytes)

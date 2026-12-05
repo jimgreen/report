@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from typing import Any
@@ -435,9 +436,8 @@ def ai_from_screenshot_endpoint(payload: AiScreenshotPayload) -> dict[str, Any]:
     }
 
 
-@security_ai_router.post("/ai/deconstruct-screen")
-def ai_deconstruct_screen_endpoint(payload: AiDeconstructScreenPayload) -> dict[str, Any]:
-    """照片一键解构大屏模板：自动拆解为底图/背景样式 + 系列可编辑可视化组件，落库供大屏编辑器直接加载与数据关联。"""
+def _deconstruct_screen_sync(payload: AiDeconstructScreenPayload) -> dict[str, Any]:
+    """同步执行照片解构与落库逻辑，供异步路由线程池与对话路由复用。"""
     try:
         dec = deconstruct_photo_to_dashboard(
             payload.image_base64,
@@ -481,7 +481,14 @@ def ai_deconstruct_screen_endpoint(payload: AiDeconstructScreenPayload) -> dict[
         "widget_summary": dec["widget_summary"],
         "detected": dec["detected"],
         "mode": dec["mode"],
+        "pillow_available": bool(dec.get("pillow_available", False)),
     }
+
+
+@security_ai_router.post("/ai/deconstruct-screen")
+async def ai_deconstruct_screen_endpoint(payload: AiDeconstructScreenPayload) -> dict[str, Any]:
+    """照片一键解构大屏模板：非阻塞线程池执行图像拆解与落库，避免阻塞主事件循环。"""
+    return await asyncio.to_thread(_deconstruct_screen_sync, payload)
 
 
 @security_ai_router.post("/ai/refine")
@@ -682,7 +689,7 @@ def _execute_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
                 "skin_only" if any(k in prompt for k in ("不要底图", "无底图", "纯皮肤")) else "clean_blur"
             )
             bind_mode = "auto_sample" if any(k in prompt for k in ("样例", "模拟数据", "演示数据", "填数据", "自动绑定")) else "unbound"
-            dec_res = ai_deconstruct_screen_endpoint(
+            dec_res = _deconstruct_screen_sync(
                 AiDeconstructScreenPayload(
                     image_base64=payload.image_base64,
                     prompt=prompt,

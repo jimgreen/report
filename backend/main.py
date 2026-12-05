@@ -131,28 +131,24 @@ async def prod_rbac_guard(request: Request, call_next):
             if not check_resource_acl(res_type, res_id, req_perm):
                 return JSONResponse(status_code=403, content={"detail": f"无权访问该资源（需要 {req_perm} 权限）"})
         response = await call_next(request)
-        # 对非只读 API 写操作自动记录轻量审计日志（异常静默降级不阻断业务）
+        # 对非只读 API 写操作异步入队记录轻量审计日志（/mcp 已由 MCP 引擎记录更精准的工具级审计，豁免重复写库）
         if request.method in ("POST", "PUT", "DELETE") and request.url.path.startswith("/api/"):
-            if not any(request.url.path.endswith(sfx) for sfx in ("/render", "/export", "/query", "/data", "/preview", "/param-options")):
+            if not any(request.url.path.endswith(sfx) for sfx in ("/render", "/export", "/query", "/data", "/preview", "/param-options", "/mcp")):
                 try:
-                    from backend.db import get_meta_conn, now_iso
+                    from backend.db import enqueue_audit_log, now_iso
 
                     client_ip = request.client.host if request.client else ""
-                    with get_meta_conn() as aconn:
-                        aconn.execute(
-                            "INSERT INTO audit_logs (username, role, tenant_id, method, path, status_code, summary, client_ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (
-                                sess["username"] if sess else "anonymous",
-                                sess["role"] if sess else "dev",
-                                sess.get("tenant_id", "default") if sess else "default",
-                                request.method,
-                                request.url.path,
-                                response.status_code,
-                                f"{request.method} {request.url.path}",
-                                client_ip,
-                                now_iso(),
-                            ),
-                        )
+                    enqueue_audit_log(
+                        sess["username"] if sess else "anonymous",
+                        sess["role"] if sess else "dev",
+                        sess.get("tenant_id", "default") if sess else "default",
+                        request.method,
+                        request.url.path,
+                        response.status_code,
+                        f"{request.method} {request.url.path}",
+                        client_ip,
+                        now_iso(),
+                    )
                 except Exception:
                     pass
         if request.url.path in ("/", "/help") or request.url.path.startswith("/static/"):

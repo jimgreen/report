@@ -57,10 +57,12 @@ def render_standalone_start_py(site_code: str, site_name: str) -> str:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import http.server
 import json
 import mimetypes
 import os
+import posixpath
 import re
 import socketserver
 import sqlite3
@@ -211,6 +213,12 @@ class StandaloneDataEngine:
         full_url = path if path.startswith(("http://", "https://")) else (f"{{base_url}}/{{path.lstrip('/')}}" if path else base_url)
         for k, v in params.items():
             full_url = full_url.replace(f"{{{{{{k}}}}}}", urllib.parse.quote(str(v))).replace(f":{{k}}", urllib.parse.quote(str(v)))
+        parsed_u = urllib.parse.urlparse(full_url)
+        if parsed_u.scheme not in ("http", "https"):
+            raise ValueError("REST API 仅允许 http/https 协议")
+        host_l = (parsed_u.hostname or "").strip().lower()
+        if not host_l or host_l in ("169.254.169.254", "metadata.google.internal", "100.100.100.200"):
+            raise ValueError(f"安全拦截：禁止访问云元数据地址 ({{host_l}})")
         headers = dict(src_cfg.get("headers") or {{}}) if isinstance(src_cfg.get("headers"), dict) else {{}}
         token = str(src_cfg.get("token") or src_cfg.get("api_key") or "").strip()
         if token and "Authorization" not in headers:
@@ -279,15 +287,71 @@ class StandaloneDataEngine:
             if dc.get("datasetCode"):
                 ds_codes.add(str(dc["datasetCode"]))
         result: dict[str, Any] = {{}}
-        for code in sorted(ds_codes):
-            try:
-                result[code] = self.execute_dataset(code, runtime_params=params or {{}})
-            except Exception as exc:
-                result[code] = {{"fields": [], "rows": [], "error": str(exc)}}
+        codes_sorted = sorted(ds_codes)
+        if len(codes_sorted) <= 1:
+            for code in codes_sorted:
+                try:
+                    result[code] = self.execute_dataset(code, runtime_params=params or {{}})
+                except Exception as exc:
+                    result[code] = {{"fields": [], "rows": [], "error": str(exc)}}
+        else:
+            with ThreadPoolExecutor(max_workers=min(8, len(codes_sorted))) as pool:
+                fut_map = {{
+                    pool.submit(self.execute_dataset, code, params or {{}}): code
+                    for code in codes_sorted
+                }}
+                for fut in as_completed(fut_map):
+                    code = fut_map[fut]
+                    try:
+                        result[code] = fut.result()
+                    except Exception as exc:
+                        result[code] = {{"fields": [], "rows": [], "error": str(exc)}}
         return {{"dashboard_id": dash.get("id"), "datasets": result}}
 
+    def execute_writeback(self, datasource_id: int, sql_text: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """受控写回接口（仅当以 --allow-write 启动时开放）：仅允许单条 UPDATE ... WHERE ... 语句。"""
+        clean_sql = (sql_text or "").strip().rstrip(";")
+        if not re.match(r"^UPDATE\\s+[a-zA-Z_][a-zA-Z0-9_]*\\s+SET\\s+.+\\s+WHERE\\s+.+$", clean_sql, re.I | re.S):
+            raise ValueError("安全拦截：独立站写回仅允许带 WHERE 条件的单表 UPDATE 语句")
+        if ";" in clean_sql or re.search(r"\\b(DROP|ALTER|ATTACH|DETACH|DELETE|INSERT|PRAGMA|UNION|VACUUM)\\b", clean_sql, re.I):
+            raise ValueError("安全拦截：包含禁止执行的危险 SQL 关键字")
+        src = self.ds_by_id.get(int(datasource_id))
+        if not src:
+            raise KeyError(f"数据源不存在: {{datasource_id}}")
+        if str(src.get("type") or "").lower() != "sqlite":
+            raise ValueError("受控写回当前仅支持内嵌 SQLite 数据源")
+        src_cfg = src.get("config") or {{}}
+        db_fp = Path(str(src_cfg.get("path") or ""))
+        if not db_fp.is_absolute():
+            db_fp = (BASE_DIR / db_fp).resolve()
+        if not db_fp.is_file():
+            raise FileNotFoundError(f"SQLite 数据库文件不存在: {{db_fp}}")
+        conn = sqlite3.connect(str(db_fp), timeout=10)
+        try:
+            cur = conn.execute(clean_sql, params or {{}})
+            conn.commit()
+            return {{"ok": True, "affected_rows": cur.rowcount}}
+        finally:
+            conn.close()
 
-def make_handler(engine: StandaloneDataEngine, api_proxy: str):
+
+_FORBIDDEN_PREFIXES = ("/config", "/db", "/start_site", "/dockerfile", "/docker-compose")
+
+
+def _is_forbidden_static_path(raw_path: str) -> bool:
+    """拦截对敏感配置、数据库文件与启动/容器脚本的直接 HTTP 静态下载。"""
+    parsed = urllib.parse.urlparse(raw_path or "/")
+    unquoted = urllib.parse.unquote(parsed.path or "/")
+    norm = posixpath.normpath(unquoted.replace("\\\\", "/")).lower()
+    if not norm.startswith("/"):
+        norm = "/" + norm
+    for pref in _FORBIDDEN_PREFIXES:
+        if norm == pref or norm.startswith(pref + "/") or norm.startswith(pref + "."):
+            return True
+    return False
+
+
+def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool = False):
     class SiteHandler(http.server.SimpleHTTPRequestHandler):
         extensions_map = {{
             **http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -298,6 +362,12 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str):
             ".geojson": "application/json; charset=utf-8",
             ".svg": "image/svg+xml",
         }}
+
+        def end_headers(self):
+            p = urllib.parse.urlparse(self.path or "/").path
+            if p.startswith(("/static/", "/assets/")):
+                self.send_header("Cache-Control", "public, max-age=3600")
+            super().end_headers()
 
         def _send_json(self, obj: Any, status: int = 200) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -399,6 +469,24 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str):
                     self._send_json({{"detail": str(exc)}}, status=500)
                 return True
 
+            if path == "/api/standalone/writeback" and method == "POST":
+                if not allow_write:
+                    self._send_json({{"detail": "当前独立站为只读模式；如需启用受控写回请以 --allow-write 启动"}}, status=403)
+                    return True
+                body = self._read_json_body()
+                try:
+                    res = engine.execute_writeback(
+                        int(body.get("datasource_id") or 0),
+                        str(body.get("sql") or ""),
+                        body.get("params") if isinstance(body.get("params"), dict) else {{}},
+                    )
+                    self._send_json(res)
+                except KeyError as exc:
+                    self._send_json({{"detail": str(exc)}}, status=404)
+                except Exception as exc:
+                    self._send_json({{"detail": str(exc)}}, status=400)
+                return True
+
             m_exp = re.match(r"^/api/(reports|documents)/([^/]+)/export$", path)
             if m_exp and method == "POST":
                 kind = "report" if m_exp.group(1) == "reports" else "document"
@@ -425,7 +513,16 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str):
                 if api_proxy:
                     return self._proxy_api()
                 return self._send_json({{"detail": "API Endpoint Not Found"}}, status=404)
+            if _is_forbidden_static_path(self.path):
+                self.send_error(403, "Forbidden: protected server resource")
+                return
             return super().do_GET()
+
+        def do_HEAD(self):
+            if _is_forbidden_static_path(self.path):
+                self.send_error(403, "Forbidden: protected server resource")
+                return
+            return super().do_HEAD()
 
         def do_POST(self):
             if self.path.startswith("/api/"):
@@ -447,10 +544,11 @@ def main():
     ap.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
     ap.add_argument("--api-proxy", default="", help="可选：未命中本地接口时代理至主平台，如 http://127.0.0.1:18085")
     ap.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
+    ap.add_argument("--allow-write", action="store_true", help="允许受控的单表 UPDATE 写回接口（默认只读）")
     args = ap.parse_args()
     engine = StandaloneDataEngine()
     socketserver.ThreadingTCPServer.allow_reuse_address = True
-    with socketserver.ThreadingTCPServer((args.host, args.port), make_handler(engine, args.api_proxy)) as httpd:
+    with socketserver.ThreadingTCPServer((args.host, args.port), make_handler(engine, args.api_proxy, allow_write=bool(args.allow_write))) as httpd:
         url = f"http://{{args.host}}:{{args.port}}/"
         print(f"[Report Standalone Fullstack] {{SITE_NAME}} ({{SITE_CODE}}) running at {{url}}")
         print(f"  - Datasources: {{len(engine.datasources)}} | Datasets: {{len(engine.datasets)}} | Live API: {{url}}api/health")

@@ -25,7 +25,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from backend.db import PROJECT_ROOT, get_meta_conn, get_meta_storage_info, get_uploads_dir, now_iso
+from backend.db import (
+    PROJECT_ROOT,
+    enqueue_audit_log,
+    flush_audit_logs,
+    get_meta_conn,
+    get_meta_storage_info,
+    get_uploads_dir,
+    now_iso,
+)
 from backend.services.action_service import (
     execute_action_command,
     execute_dataset_writeback,
@@ -346,12 +354,23 @@ def _strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
+_MANUAL_CACHE_MTIME_NS: int = -1
+_MANUAL_CACHE_GROUPS: list[dict[str, Any]] = []
+
+
 def _load_manual_groups() -> list[dict[str, Any]]:
+    global _MANUAL_CACHE_MTIME_NS, _MANUAL_CACHE_GROUPS
     if not _MANUAL_PATH.exists():
         return []
     try:
+        mtime_ns = _MANUAL_PATH.stat().st_mtime_ns
+        if mtime_ns == _MANUAL_CACHE_MTIME_NS and _MANUAL_CACHE_GROUPS:
+            return _MANUAL_CACHE_GROUPS
         data = json.loads(_MANUAL_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
+        groups = data if isinstance(data, list) else []
+        _MANUAL_CACHE_MTIME_NS = mtime_ns
+        _MANUAL_CACHE_GROUPS = groups
+        return groups
     except Exception:
         return []
 
@@ -428,24 +447,20 @@ def _persist_export_artifact(
 
 
 def _write_mcp_audit(tool_name: str, status_code: int, summary: str) -> None:
-    """记录每次 MCP 工具调用的轻量审计日志（异常静默降级不阻断主流程）。"""
+    """非阻塞异步入队记录每次 MCP 工具调用的轻量审计日志（零主链路等待）。"""
     try:
         ctx = get_current_user_ctx()
-        with get_meta_conn() as conn:
-            conn.execute(
-                "INSERT INTO audit_logs (username, role, tenant_id, method, path, status_code, summary, client_ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    ctx.get("username") or "mcp",
-                    ctx.get("role") or "dev",
-                    ctx.get("tenant_id") or "default",
-                    "MCP",
-                    f"/mcp/{tool_name}",
-                    status_code,
-                    summary[:240],
-                    "mcp",
-                    now_iso(),
-                ),
-            )
+        enqueue_audit_log(
+            ctx.get("username") or "mcp",
+            ctx.get("role") or "dev",
+            ctx.get("tenant_id") or "default",
+            "MCP",
+            f"/mcp/{tool_name}",
+            status_code,
+            summary[:240],
+            "mcp",
+            now_iso(),
+        )
     except Exception:
         pass
 
@@ -558,6 +573,7 @@ def _tool_platform_manual_search(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tool_platform_audit_logs(args: dict[str, Any]) -> dict[str, Any]:
+    flush_audit_logs(1.5)
     method = str(args.get("method") or "").strip().upper()
     keyword = str(args.get("keyword") or "").strip()
     limit = max(1, min(200, int(args.get("limit") or 30)))
@@ -2403,6 +2419,35 @@ _WIDGET_CATALOG_GROUPS: list[dict[str, Any]] = [
             {"type": "shape", "name": "三端共享矢量形状", "features": f"支持 8 大类 {len(DOC_SHAPES_FLAT)} 种 Word/WPS 矢量形状，通过 style.shapeType 指定 ID，详见 widget_shapes_catalog"},
         ],
     },
+    {
+        "group": "v23_pro_composite",
+        "title": "v23 精装复合微件（商业级大屏高频组件）",
+        "items": [
+            {"type": "page_nav", "name": "多页联动导航条", "features": "支持 capsule / gold_chamfer / industrial_pill / light_pill 四套导航外观，支持切页联动"},
+            {"type": "pk_bar", "name": "双向对称 PK 条", "features": "左右双指标镜像对比柱条，支持自定义左右标题与配色"},
+            {"type": "peak_bar", "name": "尖峰渐变柱图", "features": "山峰三角渐变柱+顶点高光脉冲，适配能源/算力峰值态势"},
+            {"type": "multi_gauge", "name": "多环仪表盘组", "features": "同卡多环（2~4环）达成率监控仪表盘"},
+            {"type": "quad_kpi", "name": "四象限中心环卡", "features": "中心汇总圆环 + 四象限子指标分布卡"},
+            {"type": "alert_feed", "name": "预警事件滚动流", "features": "分级红/黄/蓝实时告警滚屏事件卡片"},
+            {"type": "device_lamp", "name": "设备状态灯牌", "features": "工业/算力设备在线/告警/离线状态灯牌阵列"},
+        ],
+    },
+]
+
+_V23_PRO_SKINS = [
+    {"key": "deep_blue", "name": "深海科技蓝"},
+    {"key": "black_gold", "name": "典雅黑金风"},
+    {"key": "emerald_industrial", "name": "黄绿工业风"},
+    {"key": "cyber_cyan", "name": "赛博电光青"},
+    {"key": "carbon_amber", "name": "碳黑琥珀金"},
+    {"key": "clean_light", "name": "极简商务白"},
+]
+
+_V23_SVG_DECORATIONS = [
+    "border_tech", "border_glow", "border_chamfer", "border_gold", "border_hud",
+    "title_bar", "title_bar_wing", "title_bar_nav", "title_bar_gold",
+    "sub_title_bar", "sub_title_green",
+    "divider_flow", "corner_pulse", "pedestal_3d", "halo_ring", "status_corner",
 ]
 
 
@@ -2535,7 +2580,13 @@ def _tool_widget_catalog(args: dict[str, Any]) -> dict[str, Any]:
         if items:
             groups_out.append({"group": g["group"], "title": g["title"], "count": len(items), "items": items})
             total += len(items)
-    return {"total_widgets": total, "vector_shapes_total": len(DOC_SHAPES_FLAT), "groups": groups_out}
+    return {
+        "total_widgets": total,
+        "vector_shapes_total": len(DOC_SHAPES_FLAT),
+        "pro_skins": _V23_PRO_SKINS,
+        "svg_decorations": _V23_SVG_DECORATIONS,
+        "groups": groups_out,
+    }
 
 
 def _tool_widget_shapes_catalog(args: dict[str, Any]) -> dict[str, Any]:

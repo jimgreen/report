@@ -240,8 +240,82 @@ def _build_light_ops_board() -> dict[str, Any]:
     }
 
 
+def _build_cyber_dispatch_hub() -> dict[str, Any]:
+    """旗舰模板 4：赛博电光青·算力网络与全栈应急调度指挥中心（1280×740 双页，补齐 peak_bar / alert_feed / device_lamp ≥4 次全覆盖）"""
+    cyber_pal = ["#38BDF8", "#A855F7", "#22D3EE", "#F472B6", "#34D399", "#FACC15"]
+    p1_widgets = [
+        _w("cy_top", "decoration", "算力网络与全栈应急调度指挥中心", 16, 8, 1248, 52, {}, {
+            "decoKind": "title_bar_wing", "text": "算力网络与全栈应急调度指挥中心", "subText": "CYBER DISPATCH COMMAND", "color": "#38BDF8", "accentColor": "#A855F7", "fontSize": 20,
+        }, z=5),
+        _w("cy_nav", "page_nav", "调度分页导航", 860, 12, 390, 40, {}, {
+            "navStyle": "capsule", "align": "right", "color": "#38BDF8", "showIcon": True,
+        }, z=6),
+        _w("cy_lamp1", "device_lamp", "核心集群节点状态灯牌", 16, 70, 396, 206, {"datasetCode": "equip_metrics", "xField": "device_type"}, {
+            "frame": "tech", "color": "#38BDF8", "accentColor": "#A855F7", "textColor": "#F0F9FF",
+        }),
+        _w("cy_alert1", "alert_feed", "实时链路告警滚动流", 16, 288, 396, 212, {"datasetCode": "equip_metrics", "xField": "station", "yField": "device_code", "levelField": "health_status"}, {
+            "frame": "tech", "autoScroll": True, "maxRows": 8, "color": "#F472B6", "textColor": "#F0F9FF",
+        }),
+        _w("cy_quad", "quad_kpi", "算力区域负载四象限", 16, 512, 396, 212, {"datasetCode": "category_share", "xField": "category", "yField": "total_amount"}, {
+            "frame": "tech", "centerLabel": "全网算力", "color": "#38BDF8", "accentColor": "#A855F7", "textColor": "#F0F9FF", "palette": cyber_pal,
+        }),
+        _w("cy_k1", "kpi", "集群总吞吐", 426, 70, 206, 80, {"datasetCode": "equip_metrics", "valueField": "load_kw"}, {
+            "frame": "tech", "variant": "glow_card", "agg": "sum", "unit": "TFLOPS", "trend": "+11.2%", "color": "#38BDF8", "subLabel": "THROUGHPUT",
+        }),
+        _w("cy_k2", "kpi", "平均健康度", 644, 70, 206, 80, {"datasetCode": "equip_metrics", "valueField": "efficiency_pct"}, {
+            "frame": "tech", "variant": "glow_card", "agg": "avg", "unit": "%", "trend": "稳定", "color": "#A855F7", "subLabel": "HEALTH AVG",
+        }),
+        _w("cy_peak", "peak_bar", "月度算力峰值脉冲趋势", 426, 162, 424, 274, {"datasetCode": "energy_power_monthly", "xField": "month", "yField": "supply_mwh"}, {
+            "frame": "tech", "topColor": "#F472B6", "bottomColor": "#38BDF8", "textColor": "#F0F9FF",
+        }),
+        _w("cy_tbl", "table", "核心节点在线监控台账", 426, 448, 424, 276, {
+            "datasetCode": "equip_metrics", "columns": ["station", "device_code", "load_kw", "efficiency_pct", "health_status"],
+        }, {
+            "frame": "tech", "richCells": True, "autoScroll": True, "maxRows": 8, "color": "#38BDF8",
+            "cellRenderers": {"efficiency_pct": "bar", "health_status": "status"},
+        }),
+        _w("cy_mg", "multi_gauge", "多区容灾 SLA 达标环组", 864, 70, 400, 206, {"datasetCode": "dept_budget", "xField": "dept", "yField": "rate", "yField2": "actual"}, {
+            "frame": "tech", "ringCount": 3, "max": 120, "unit": "%", "color": "#38BDF8", "accentColor": "#F472B6", "textColor": "#F0F9FF",
+        }),
+        _w("cy_pk", "pk_bar", "主备中心吞吐 vs 峰荷 PK", 864, 288, 400, 212, {"datasetCode": "energy_power_monthly", "xField": "month", "yField": "supply_mwh", "yField2": "peak_load_mw"}, {
+            "frame": "tech", "leftLabel": "主中心", "rightLabel": "备中心", "leftColor": "#38BDF8", "rightColor": "#A855F7", "textColor": "#F0F9FF",
+        }),
+        _w("cy_lamp2", "device_lamp", "边缘网关灯牌阵列", 864, 512, 400, 212, {"datasetCode": "equip_metrics", "xField": "station"}, {
+            "frame": "tech", "color": "#22D3EE", "accentColor": "#34D399", "textColor": "#F0F9FF",
+        }),
+    ]
+    p2_widgets = [
+        _w("cy2_top", "decoration", "应急告警处置与容灾演练看板", 16, 8, 1248, 52, {}, {
+            "decoKind": "title_bar_wing", "text": "应急告警处置与容灾演练看板", "subText": "INCIDENT & RECOVERY", "color": "#38BDF8", "accentColor": "#A855F7", "fontSize": 20,
+        }, z=5),
+        _w("cy2_nav", "page_nav", "调度分页导航", 860, 12, 390, 40, {}, {
+            "navStyle": "capsule", "align": "right", "color": "#38BDF8", "showIcon": True,
+        }, z=6),
+        _w("cy2_alert2", "alert_feed", "高优先级安全应急事件流", 16, 74, 616, 310, {"datasetCode": "equip_metrics", "xField": "station", "yField": "device_type", "levelField": "health_status"}, {
+            "frame": "tech", "autoScroll": True, "maxRows": 10, "color": "#F472B6", "textColor": "#F0F9FF",
+        }),
+        _w("cy2_line", "line", "全网可用性与响应延迟趋势", 648, 74, 616, 310, {"datasetCode": "energy_power_monthly", "xField": "month", "yField": "voltage_qual_pct", "yField2": "reliability_pct"}, {
+            "frame": "tech", "renderer": "echarts", "color": "#38BDF8", "palette": cyber_pal,
+        }),
+        _w("cy2_tbl", "table", "应急处置与演练记录明细", 16, 398, 1248, 326, {
+            "datasetCode": "energy_power_monthly", "columns": ["month", "supply_mwh", "peak_load_mw", "line_loss_pct", "voltage_qual_pct", "reliability_pct"],
+        }, {
+            "frame": "tech", "richCells": True, "color": "#38BDF8",
+            "cellRenderers": {"voltage_qual_pct": "ring", "reliability_pct": "bar"},
+        }),
+    ]
+    return {
+        "canvas": {"width": 1280, "height": 740, "bgColor": "#070B1A", "bgPattern": "scan_cyan", "skinKey": "cyber_cyan", "layoutMode": "fixed"},
+        "pages": [
+            {"name": "算力总控", "widgets": p1_widgets},
+            {"name": "应急处置", "widgets": p2_widgets},
+        ],
+        "widgets": p1_widgets,
+    }
+
+
 def seed_v23_pro_screens(conn: sqlite3.Connection, ts: str) -> None:
-    """幂等写入 3 套 v23.0 精装皮肤与复合微件旗舰示范大屏。"""
+    """幂等写入 4 套 v23.x 精装皮肤与复合微件旗舰示范大屏。"""
     items = [
         (
             "bi_v23_black_gold_exec",
@@ -267,12 +341,25 @@ def seed_v23_pro_screens(conn: sqlite3.Connection, ts: str) -> None:
             "极简商务白浅色玻璃皮肤 + 双向对称 PK 条 + 四象限指标卡 + 半圆刻度指针盘 + 环形进度表",
             _build_light_ops_board(),
         ),
+        (
+            "bi_v23_cyber_dispatch_hub",
+            "⚡ 霓虹赛博·算力网络与全栈应急调度指挥中心",
+            "monitor",
+            "telecom",
+            "霓虹赛博皮肤 + 双页调度导航 + 尖峰脉冲柱 + 双预警事件流 + 双设备状态灯牌 + 多环 SLA 仪表",
+            _build_cyber_dispatch_hub(),
+        ),
     ]
     for code, name, cat, scene, desc, cfg in items:
-        exists = conn.execute("SELECT id FROM dashboards WHERE code = ?", (code,)).fetchone()
+        exists = conn.execute("SELECT id, config_json FROM dashboards WHERE code = ?", (code,)).fetchone()
         if not exists:
             conn.execute(
                 "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (name, code, cat, scene, desc, json.dumps(cfg, ensure_ascii=False), ts, ts),
+            )
+        elif code == "bi_v23_cyber_dispatch_hub" and '"cyber_neon"' in str(exists[1] or ""):
+            conn.execute(
+                "UPDATE dashboards SET config_json = ?, description = ?, updated_at = ? WHERE code = ?",
+                (json.dumps(cfg, ensure_ascii=False), desc, ts, code),
             )

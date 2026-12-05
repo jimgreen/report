@@ -445,6 +445,62 @@ def render_chart_png(chart: dict[str, Any], width: int = 640, height: int = 280)
                 y_top, y_bot = min(y0, y1), max(y0, y1)
                 col = (16, 185, 129) if v >= 0 else (239, 68, 68)
             c.rect(cx - bar_w // 2, y_top, cx + bar_w // 2, max(y_top + 2, y_bot), col)
+    elif ctype == "peak_bar":
+        # 尖峰渐变柱图
+        slot = pw / max(1, n)
+        bar_w = max(8, int(slot * 0.54))
+        for i in range(n):
+            cx = int(pad_l + slot * (i + 0.5))
+            bh = max(4, int((max(0.0, vals1[i]) / max_v) * ph))
+            top_y = pad_t + ph - bh
+            col = _PALETTE_RGB[i % len(_PALETTE_RGB)]
+            c.rect(cx - bar_w // 2, top_y + 4, cx + bar_w // 2, pad_t + ph, col)
+            c.circle(cx, top_y + 4, max(3, bar_w // 3), (245, 158, 11))
+    elif ctype == "pk_bar":
+        # 双向对称 PK 对比条
+        slot_h = ph / max(1, n)
+        bh = max(8, int(slot_h * 0.46))
+        mid_x = pad_l + pw // 2
+        half_w = max(20, pw // 2 - 12)
+        c.line(mid_x, pad_t, mid_x, pad_t + ph, (148, 163, 184), width=1)
+        for i in range(n):
+            cy = int(pad_t + slot_h * (i + 0.5))
+            lw = max(4, int((max(0.0, vals1[i]) / max_v) * half_w))
+            v2 = vals2[i] if i < len(vals2) else vals1[i] * 0.78
+            rw = max(4, int((max(0.0, v2) / max_v) * half_w))
+            c.rect(mid_x - lw, cy - bh // 2, mid_x - 2, cy + bh // 2, _PALETTE_RGB[0])
+            c.rect(mid_x + 2, cy - bh // 2, mid_x + rw, cy + bh // 2, _PALETTE_RGB[3])
+    elif ctype == "multi_gauge":
+        # 多环仪表盘组（3环并排）
+        cnt = max(1, min(3, n))
+        slot = pw / cnt
+        rad = max(18, min(int(slot * 0.36), ph // 2 - 12))
+        cy = pad_t + ph // 2
+        for i in range(cnt):
+            cx = int(pad_l + slot * (i + 0.5))
+            c.circle(cx, cy, rad, (226, 232, 240))
+            c.circle(cx, cy, max(10, rad - 8), (255, 255, 255))
+            c.circle(cx, cy, max(6, rad - 13), _PALETTE_RGB[i % len(_PALETTE_RGB)])
+    elif ctype == "quad_kpi":
+        # 四象限中心环指标卡
+        qw = max(30, (pw - 16) // 2)
+        qh = max(24, (ph - 16) // 2)
+        for i in range(min(4, max(1, n))):
+            gx = pad_l + (i % 2) * (qw + 16)
+            gy = pad_t + (i // 2) * (qh + 16)
+            c.rect(gx, gy, gx + qw, gy + qh, (241, 245, 249))
+            c.rect(gx, gy, gx + 5, gy + qh, _PALETTE_RGB[i % len(_PALETTE_RGB)])
+        c.circle(pad_l + pw // 2, pad_t + ph // 2, max(16, min(pw, ph) // 7), _PALETTE_RGB[0])
+    elif ctype in ("alert_feed", "device_lamp", "page_nav"):
+        # 预警滚动流 / 设备状态灯牌 / 多页导航条
+        cnt = max(2, min(6, n))
+        slot_h = ph / cnt
+        for i in range(cnt):
+            y0 = int(pad_t + i * slot_h + 4)
+            y1 = int(pad_t + (i + 1) * slot_h - 4)
+            c.rect(pad_l + 2, y0, pad_l + pw - 2, max(y0 + 8, y1), (241, 245, 249))
+            dot_col = (239, 68, 68) if ctype == "alert_feed" and i == 0 else ((16, 185, 129) if i % 2 == 0 else (245, 158, 11))
+            c.circle(pad_l + 16, (y0 + max(y0 + 8, y1)) // 2, 5, dot_col)
     elif ctype == "ec_bullet":
         # 目标达成子弹图
         slot_h = ph / max(1, n)
@@ -646,6 +702,70 @@ def render_chart_svg(chart: dict[str, Any], width: int = 620, height: int = 230)
                 y_top, y_bot = min(y0, y1), max(y0, y1)
                 col = "#10B981" if v >= 0 else "#EF4444"
             parts.append(f'<rect x="{cx - bw/2:.1f}" y="{y_top:.1f}" width="{bw:.1f}" height="{max(2.0, y_bot - y_top):.1f}" rx="2" fill="{col}"/>')
+    elif ctype == "peak_bar":
+        slot = pw / max(1, n)
+        bw = max(10.0, slot * 0.54)
+        for i in range(n):
+            cx = pad_l + slot * (i + 0.5)
+            bh = max(4.0, (max(0.0, vals1[i]) / max_v) * ph)
+            top_y = pad_t + ph - bh
+            col = _PALETTE_HEX[i % len(_PALETTE_HEX)]
+            parts.append(f'<polygon points="{cx - bw/2:.1f},{pad_t + ph:.1f} {cx:.1f},{top_y:.1f} {cx + bw/2:.1f},{pad_t + ph:.1f}" fill="{col}" fill-opacity="0.88"/>')
+            parts.append(f'<circle cx="{cx:.1f}" cy="{top_y:.1f}" r="3.5" fill="#F59E0B"/>')
+            lbl = html.escape((labels[i] if i < len(labels) else f"项{i+1}")[:6])
+            parts.append(f'<text x="{cx:.1f}" y="{pad_t + ph + 14:.1f}" text-anchor="middle" font-size="9" fill="#475569">{lbl}</text>')
+    elif ctype == "pk_bar":
+        slot_h = ph / max(1, n)
+        bh = max(8.0, slot_h * 0.48)
+        mid_x = pad_l + pw / 2.0
+        half_w = max(24.0, pw / 2.0 - 14.0)
+        parts.append(f'<line x1="{mid_x:.1f}" y1="{pad_t:.1f}" x2="{mid_x:.1f}" y2="{pad_t + ph:.1f}" stroke="#94A3B8" stroke-width="1"/>')
+        for i in range(n):
+            cy = pad_t + slot_h * (i + 0.5)
+            lw = max(4.0, (max(0.0, vals1[i]) / max_v) * half_w)
+            v2 = vals2[i] if i < len(vals2) else vals1[i] * 0.78
+            rw = max(4.0, (max(0.0, v2) / max_v) * half_w)
+            parts.append(f'<rect x="{mid_x - lw:.1f}" y="{cy - bh/2:.1f}" width="{lw - 2:.1f}" height="{bh:.1f}" rx="2" fill="{_PALETTE_HEX[0]}"/>')
+            parts.append(f'<rect x="{mid_x + 2:.1f}" y="{cy - bh/2:.1f}" width="{rw - 2:.1f}" height="{bh:.1f}" rx="2" fill="{_PALETTE_HEX[3]}"/>')
+            lbl = html.escape((labels[i] if i < len(labels) else f"项{i+1}")[:8])
+            parts.append(f'<text x="{pad_l - 6}" y="{cy + 4:.1f}" text-anchor="end" font-size="10" fill="#334155">{lbl}</text>')
+    elif ctype == "multi_gauge":
+        cnt = max(1, min(3, n))
+        slot = pw / cnt
+        rad = max(20.0, min(slot * 0.34, ph / 2.0 - 16.0))
+        cy = pad_t + ph / 2.0
+        for i in range(cnt):
+            cx = pad_l + slot * (i + 0.5)
+            pct = min(1.0, max(0.0, vals1[i] / max_v))
+            circ = 2 * math.pi * rad
+            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rad:.1f}" fill="none" stroke="#E2E8F0" stroke-width="8"/>')
+            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rad:.1f}" fill="none" stroke="{_PALETTE_HEX[i % len(_PALETTE_HEX)]}" stroke-width="8" stroke-dasharray="{circ * pct:.1f} {circ:.1f}" transform="rotate(-90 {cx:.1f} {cy:.1f})"/>')
+            lbl = html.escape((labels[i] if i < len(labels) else f"环{i+1}")[:8])
+            parts.append(f'<text x="{cx:.1f}" y="{cy + 4:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#0F172A">{vals1[i]:.1f}</text>')
+            parts.append(f'<text x="{cx:.1f}" y="{cy + rad + 16:.1f}" text-anchor="middle" font-size="10" fill="#475569">{lbl}</text>')
+    elif ctype == "quad_kpi":
+        qw = max(40.0, (pw - 18.0) / 2.0)
+        qh = max(32.0, (ph - 18.0) / 2.0)
+        for i in range(min(4, max(1, n))):
+            gx = pad_l + (i % 2) * (qw + 18.0)
+            gy = pad_t + (i // 2) * (qh + 18.0)
+            col = _PALETTE_HEX[i % len(_PALETTE_HEX)]
+            lbl = html.escape((labels[i] if i < len(labels) else f"指标{i+1}")[:10])
+            parts.append(f'<rect x="{gx:.1f}" y="{gy:.1f}" width="{qw:.1f}" height="{qh:.1f}" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>')
+            parts.append(f'<rect x="{gx:.1f}" y="{gy:.1f}" width="4" height="{qh:.1f}" rx="2" fill="{col}"/>')
+            parts.append(f'<text x="{gx + 12:.1f}" y="{gy + 20:.1f}" font-size="10" fill="#64748B">{lbl}</text>')
+            parts.append(f'<text x="{gx + 12:.1f}" y="{gy + qh - 12:.1f}" font-size="14" font-weight="700" fill="#0F172A">{vals1[i]:.1f}</text>')
+    elif ctype in ("alert_feed", "device_lamp", "page_nav"):
+        cnt = max(2, min(6, n))
+        slot_h = ph / cnt
+        for i in range(cnt):
+            y0 = pad_t + i * slot_h + 4
+            rh = max(14.0, slot_h - 8)
+            dot = "#EF4444" if ctype == "alert_feed" and i == 0 else ("#10B981" if i % 2 == 0 else "#F59E0B")
+            lbl = html.escape((labels[i] if i < len(labels) else f"条目{i+1}")[:24])
+            parts.append(f'<rect x="{pad_l}" y="{y0:.1f}" width="{pw:.1f}" height="{rh:.1f}" rx="4" fill="#F8FAFC" stroke="#E2E8F0"/>')
+            parts.append(f'<circle cx="{pad_l + 12:.1f}" cy="{y0 + rh/2:.1f}" r="4.5" fill="{dot}"/>')
+            parts.append(f'<text x="{pad_l + 24:.1f}" y="{y0 + rh/2 + 4:.1f}" font-size="10" fill="#1E293B">{lbl}</text>')
     elif ctype == "ec_bullet":
         slot_h = ph / max(1, n)
         bg_h = max(10.0, slot_h * 0.62)

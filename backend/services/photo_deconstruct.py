@@ -564,6 +564,17 @@ def _build_cv_layout_blocks(
     return blocks
 
 
+def _check_pillow_available() -> bool:
+    try:
+        import PIL  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+_MAX_PHOTO_UPLOAD_BYTES = 12 * 1024 * 1024
+
+
 def deconstruct_photo_to_dashboard(
     image_b64: str,
     prompt: str = "",
@@ -575,6 +586,9 @@ def deconstruct_photo_to_dashboard(
     raw = _decode_image_bytes(image_b64)
     if len(raw) < 32:
         raise ValueError("无效的图片数据，请重新上传 PNG/JPG/WebP 照片")
+    if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:
+        raise ValueError("图片体积超过 12MB 上限，请压缩或裁剪后重新上传")
+    pillow_ok = _check_pillow_available()
 
     sig = _probe_image_signature(image_b64)
     hint = (prompt or "").strip()
@@ -764,5 +778,6 @@ def deconstruct_photo_to_dashboard(
         "widget_summary": [{"id": w["id"], "type": w["type"], "title": w["title"], "bound": bool((w.get("dataConfig") or {}).get("datasetCode"))} for w in widgets],
         "detected": sig,
         "mode": mode_used,
+        "pillow_available": pillow_ok,
         "config": config,
     }

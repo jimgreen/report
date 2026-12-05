@@ -28,33 +28,65 @@ def _write_stdout_json(obj: Any) -> None:
     sys.stdout.flush()
 
 
+def _is_meta_db_ready() -> bool:
+    """快速探测元数据库是否已初始化就绪，避免 STDIO 每次启动重复导入 FastAPI 与全量 seed。"""
+    import sqlite3
+    from backend.db import get_meta_db_path, get_meta_db_url
+
+    if get_meta_db_url():
+        return False
+    db_fp = get_meta_db_path()
+    if not db_fp.is_file() or db_fp.stat().st_size < 4096:
+        return False
+    try:
+        conn = sqlite3.connect(str(db_fp), timeout=5.0)
+        try:
+            rows = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('datasets','dashboards','web_sites')"
+                ).fetchall()
+            }
+            return len(rows) == 3
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
 def _run_local_stdio() -> None:
     """本地直连模式：初始化期间屏蔽 stdout 杂讯，严格遵循 JSON-RPC 2.0 Notification 规范。"""
     with contextlib.redirect_stdout(sys.stderr):
-        from backend.main import bootstrap_storage
+        if not _is_meta_db_ready():
+            from backend.main import bootstrap_storage
+
+            bootstrap_storage()
+        from backend.db import close_cached_meta_conns, flush_audit_logs
         from backend.services.mcp_server import handle_mcp_http_payload
 
-        bootstrap_storage()
-
-    for line in sys.stdin:
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            req = json.loads(raw)
-        except Exception as exc:
-            _write_stdout_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}})
-            continue
-        try:
-            with contextlib.redirect_stdout(sys.stderr):
-                resp_body, _is_init, _is_batch = handle_mcp_http_payload(req)
-        except Exception as exc:
-            req_id = req.get("id") if isinstance(req, dict) else None
-            _write_stdout_json({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": str(exc)}})
-            continue
-        # 纯 Notification（如 notifications/initialized）无响应，禁止向 stdout 输出
-        if resp_body is not None:
-            _write_stdout_json(resp_body)
+    try:
+        for line in sys.stdin:
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                req = json.loads(raw)
+            except Exception as exc:
+                _write_stdout_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}})
+                continue
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    resp_body, _is_init, _is_batch = handle_mcp_http_payload(req)
+            except Exception as exc:
+                req_id = req.get("id") if isinstance(req, dict) else None
+                _write_stdout_json({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": str(exc)}})
+                continue
+            # 纯 Notification（如 notifications/initialized）无响应，禁止向 stdout 输出
+            if resp_body is not None:
+                _write_stdout_json(resp_body)
+    finally:
+        flush_audit_logs(1.0)
+        close_cached_meta_conns()
 
 
 def _run_http_bridge(endpoint_url: str, token: str = "") -> None:
