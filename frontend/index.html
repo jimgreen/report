@@ -2112,7 +2112,10 @@
             <button type="button" class="btn btn-xs" id="btnWebLeftMode" title="切换左侧目录栏：嵌入 / 悬浮">⧉</button>
             <select class="ctrl-select" id="webSceneFilter" style="width:118px;height:25px;" title="按场景筛选"></select>
             <select class="ctrl-select" id="webSiteSelect" style="width:172px;height:25px;" title="切换网站"></select>
-            <button type="button" class="btn btn-xs btn-primary" id="btnWebGenScene" title="按当前场景一键建站">⚡ 一键建站</button>
+            <button type="button" class="btn btn-xs btn-primary" id="btnWebWizard" title="30秒小白向导：可视化选场景、皮肤、Logo与门户首页">✨ 30秒向导</button>
+            <button type="button" class="btn btn-xs" id="btnWebGenScene" title="按当前场景一键建站">⚡ 一键建站</button>
+            <button type="button" class="btn btn-xs" id="btnWebUndo" title="撤销站点配置 (Ctrl+Z)">↶</button>
+            <button type="button" class="btn btn-xs" id="btnWebRedo" title="重做站点配置 (Ctrl+Y)">↷</button>
             <select class="ctrl-select" id="webQuickAction" style="width:102px;height:25px;" title="更多建站操作">
               <option value="">站点操作 ▾</option>
               <option value="gallery">📋 场景模板库</option>
@@ -2129,6 +2132,7 @@
             <div style="margin-left:auto;display:flex;align-items:center;gap:3px;flex-shrink:0;">
               <button type="button" class="btn btn-xs active" data-web-vp="desktop">桌面</button>
               <button type="button" class="btn btn-xs" data-web-vp="wall" title="16:9 指挥大屏墙模拟">16:9</button>
+              <button type="button" class="btn btn-xs" data-web-vp="tablet" title="平板 768px 响应式预览">平板</button>
               <button type="button" class="btn btn-xs" data-web-vp="mobile">手机</button>
             </div>
           </div>

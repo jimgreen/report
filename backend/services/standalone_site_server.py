@@ -537,21 +537,42 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
     return SiteHandler
 
 
+def _find_free_port(host: str, start_port: int, max_tries: int = 50) -> int:
+    """自动顺延探测可用空闲端口，避免 8088 被占用导致启动崩溃。"""
+    import socket
+
+    bind_host = host if host not in ("", "0.0.0.0", "::") else "127.0.0.1"
+    for offset in range(max_tries):
+        cand = start_port + offset
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind((bind_host, cand))
+                return cand
+            except OSError:
+                continue
+    return start_port
+
+
 def main():
     os.chdir(str(BASE_DIR))
     ap = argparse.ArgumentParser(description="Report 独立全栈网站启动器（内置数据库与 API 实时查询引擎）")
-    ap.add_argument("--port", type=int, default=8088, help="监听端口（默认 8088）")
+    ap.add_argument("--port", type=int, default=8088, help="起始监听端口（默认 8088，占用时自动顺延）")
     ap.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
     ap.add_argument("--api-proxy", default="", help="可选：未命中本地接口时代理至主平台，如 http://127.0.0.1:18085")
     ap.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
     ap.add_argument("--allow-write", action="store_true", help="允许受控的单表 UPDATE 写回接口（默认只读）")
     args = ap.parse_args()
     engine = StandaloneDataEngine()
+    port = _find_free_port(args.host, int(args.port or 8088))
+    if port != int(args.port or 8088):
+        print(f"[Info] 端口 {{args.port}} 已被占用，已自动切换至空闲端口 {{port}}")
     socketserver.ThreadingTCPServer.allow_reuse_address = True
-    with socketserver.ThreadingTCPServer((args.host, args.port), make_handler(engine, args.api_proxy, allow_write=bool(args.allow_write))) as httpd:
-        url = f"http://{{args.host}}:{{args.port}}/"
+    with socketserver.ThreadingTCPServer((args.host, port), make_handler(engine, args.api_proxy, allow_write=bool(args.allow_write))) as httpd:
+        open_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+        url = f"http://{{open_host}}:{{port}}/"
         print(f"[Report Standalone Fullstack] {{SITE_NAME}} ({{SITE_CODE}}) running at {{url}}")
         print(f"  - Datasources: {{len(engine.datasources)}} | Datasets: {{len(engine.datasets)}} | Live API: {{url}}api/health")
+        print("  - 按 Ctrl+C 停止服务")
         if not args.no_browser:
             webbrowser.open(url)
         httpd.serve_forever()
@@ -562,11 +583,62 @@ if __name__ == "__main__":
 '''
 
 
+def render_standalone_start_bat(site_name: str, site_code: str) -> str:
+    """生成 Windows 小白双击启动脚本（自动探测 Python，无 Python 时自动降级直接打开纯静态 index.html）。"""
+    safe_name = (site_name or site_code or "Web门户").replace('"', "")
+    return (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        f"title {safe_name} - 一键启动\r\n"
+        "cd /d \"%~dp0\"\r\n"
+        f"echo ====================================================\r\n"
+        f"echo   正在启动：{safe_name} ({site_code})\r\n"
+        f"echo ====================================================\r\n"
+        "set PY_CMD=\r\n"
+        "where py >nul 2>nul && (py -3 --version >nul 2>nul && set PY_CMD=py -3)\r\n"
+        "if not defined PY_CMD (where python >nul 2>nul && (python --version >nul 2>nul && set PY_CMD=python))\r\n"
+        "if not defined PY_CMD (where python3 >nul 2>nul && (python3 --version >nul 2>nul && set PY_CMD=python3))\r\n"
+        "if defined PY_CMD (\r\n"
+        "  echo [OK] 已检测到 Python 环境，正在启动全栈本地服务（自动寻找空闲端口并打开浏览器）...\r\n"
+        "  %PY_CMD% start_site.py --port 8088\r\n"
+        "  pause\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo [提示] 本机未检测到 Python 环境，已自动降级为纯静态离线模式直接用浏览器打开 index.html ...\r\n"
+        "echo [提示] 如需启用内置数据库实时查询，安装 Python 3 后再次双击本脚本即可。\r\n"
+        "start \"\" \"%~dp0index.html\"\r\n"
+        "timeout /t 4 >nul\r\n"
+    )
+
+
+def render_standalone_start_command(site_name: str, site_code: str) -> str:
+    """生成 macOS 双击即用的 .command 启动脚本。"""
+    safe_name = (site_name or site_code or "Web门户").replace('"', "")
+    return (
+        "#!/usr/bin/env bash\n"
+        'cd "$(dirname "$0")"\n'
+        f'echo "正在启动：{safe_name} ({site_code}) ..."\n'
+        "if command -v python3 >/dev/null 2>&1; then\n"
+        "  python3 start_site.py --port 8088\n"
+        "elif command -v python >/dev/null 2>&1; then\n"
+        "  python start_site.py --port 8088\n"
+        "else\n"
+        '  echo "未检测到 Python 3，正在降级直接打开纯静态 index.html ..."\n'
+        "  open index.html\n"
+        "fi\n"
+    )
+
+
 def render_standalone_start_sh(site_code: str) -> str:
     return (
         "#!/usr/bin/env bash\n"
         "set -e\n"
         'cd "$(dirname "$0")"\n'
-        f'echo "Starting Report Standalone Fullstack Site ({site_code}) on http://0.0.0.0:8088 ..."\n'
-        "python3 start_site.py --host 0.0.0.0 --port 8088 --no-browser\n"
+        'PY_BIN="$(command -v python3 || command -v python || true)"\n'
+        'if [ -z "$PY_BIN" ]; then\n'
+        '  echo "[Error] 未检测到 Python 3，请安装后重试，或直接用浏览器打开 index.html 浏览静态快照。"\n'
+        "  exit 1\n"
+        "fi\n"
+        f'echo "Starting Report Standalone Fullstack Site ({site_code}) ..."\n'
+        '"$PY_BIN" start_site.py --host 0.0.0.0 --port 8088 --no-browser "$@"\n'
     )

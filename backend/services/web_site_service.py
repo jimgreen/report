@@ -178,28 +178,24 @@ def _clean_node_title(raw_title: str) -> str:
     return s or str(raw_title or "").strip()
 
 
-def _normalize_nav_tree_items(nav_tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """幂等清洗目录树：合并英文/同义分组为中文、清理冗余 Emoji、自动去除空分组。"""
+def _normalize_nav_tree_items(nav_tree: list[dict[str, Any]], depth: int = 0) -> list[dict[str, Any]]:
+    """递归清洗多级目录树（支持最多 3 级嵌套）：合并同义分组、清理冗余 Emoji、自动去除空分组。"""
     grouped: dict[str, dict[str, Any]] = {}
     out: list[dict[str, Any]] = []
     for n in (nav_tree or []):
         if not isinstance(n, dict) or n.get("hidden"):
             continue
-        if n.get("nodeType") == "group" or isinstance(n.get("children"), list):
-            raw_children = [c for c in (n.get("children") or []) if isinstance(c, dict) and not c.get("hidden")]
-            if not raw_children:
+        if (n.get("nodeType") == "group" or isinstance(n.get("children"), list)) and depth < 2:
+            cleaned_children = _normalize_nav_tree_items(n.get("children") or [], depth + 1)
+            if not cleaned_children:
                 continue
-            cn_title = _normalize_category_label(str(n.get("title") or "监控大屏"))
-            cleaned_children = []
-            for c in raw_children:
-                cc = dict(c)
-                cc["title"] = _clean_node_title(str(cc.get("title") or ""))
-                cleaned_children.append(cc)
-            if cn_title in grouped:
+            cn_title = _normalize_category_label(str(n.get("title") or "监控大屏")) if depth == 0 else _clean_node_title(str(n.get("title") or "子分组"))
+            if depth == 0 and cn_title in grouped:
                 grouped[cn_title]["children"].extend(cleaned_children)
             else:
-                g_copy = {**n, "title": cn_title, "children": cleaned_children}
-                grouped[cn_title] = g_copy
+                g_copy = {**n, "nodeType": "group", "title": cn_title, "children": cleaned_children}
+                if depth == 0:
+                    grouped[cn_title] = g_copy
                 out.append(g_copy)
         else:
             cc = dict(n)
@@ -524,17 +520,88 @@ def delete_web_site(site_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def _build_default_portal_home_node(cfg: dict[str, Any]) -> dict[str, Any]:
+    """生成高展示度可视化门户欢迎首页节点（Hero + KPI 数字墙 + 业务卡片入口 + 联系信息）。"""
+    site_m = cfg.get("site") or {}
+    leaves = _flatten_nav_leaves(cfg.get("navTree") or [])
+    first_dash = next((x for x in leaves if x.get("nodeType") == "dashboard"), leaves[0] if leaves else {})
+    dash_cnt = sum(1 for x in leaves if x.get("nodeType") == "dashboard")
+    rpt_cnt = sum(1 for x in leaves if x.get("nodeType") == "report")
+    doc_cnt = sum(1 for x in leaves if x.get("nodeType") == "document")
+    return {
+        "id": "n_portal_home",
+        "nodeType": "portal_blocks",
+        "title": "门户首页",
+        "titleEn": "Portal Home",
+        "titleRu": "Главная",
+        "icon": "home",
+        "blocks": [
+            {
+                "kind": "hero",
+                "title": site_m.get("title") or "可视化业务门户",
+                "subtitle": site_m.get("subtitle") or "实时监测 · 交互调控 · 报表分析 · 动态文档一站式平台",
+                "ctaText": f"立即进入 {first_dash.get('title') or '核心大屏'}",
+                "ctaNodeId": first_dash.get("id") or "",
+            },
+            {
+                "kind": "kpi_strip",
+                "items": [
+                    {"label": "可视化大屏", "value": str(dash_cnt), "unit": "套"},
+                    {"label": "统计报表", "value": str(rpt_cnt), "unit": "张"},
+                    {"label": "动态文档", "value": str(doc_cnt), "unit": "份"},
+                    {"label": "系统可用率", "value": "99.9", "unit": "%"},
+                ],
+            },
+            {
+                "kind": "feature_cards",
+                "title": "核心业务快捷入口",
+                "items": [
+                    {
+                        "title": lf.get("title") or "业务页面",
+                        "desc": f"{lf.get('nodeType')} · {lf.get('targetCode') or '点击直达'}",
+                        "targetNodeId": lf.get("id") or "",
+                    }
+                    for lf in leaves[:6]
+                ],
+            },
+            {
+                "kind": "contact_card",
+                "title": f"{site_m.get('title') or '运行保障中心'} · 值班与技术支持",
+                "address": "7×24 小时实时运行监控与数据服务",
+                "phone": "400-800-2026",
+                "email": "ops@portal.local",
+            },
+        ],
+    }
+
+
 def generate_site_from_scene(
     scene_code: str,
     name: str = "",
     overwrite_code: str = "",
     layout: str = "",
     theme: str = "",
+    subtitle: str = "",
+    logo_preset: str = "",
+    logo_url: str = "",
+    include_portal_home: bool = False,
 ) -> dict[str, Any]:
     sc = str(scene_code or "general").strip() or "general"
     ts = _now_str()
     with get_meta_conn() as conn:
         cfg = build_default_site_config(conn, sc, name, layout_override=layout, theme_override=theme)
+        if subtitle.strip():
+            cfg.setdefault("site", {})["subtitle"] = subtitle.strip()
+        if logo_url.strip():
+            cfg.setdefault("header", {})["logoMode"] = "image"
+            cfg["header"]["logoUrl"] = logo_url.strip()
+        elif logo_preset.strip():
+            cfg.setdefault("header", {})["logoMode"] = "preset"
+            cfg["header"]["logoPreset"] = logo_preset.strip()
+        if include_portal_home:
+            home_node = _build_default_portal_home_node(cfg)
+            cfg["navTree"] = [home_node] + list(cfg.get("navTree") or [])
+            cfg.setdefault("site", {})["defaultNodeId"] = home_node["id"]
         target_code = _slugify_code(overwrite_code or f"site_{sc}")
         existing = conn.execute("SELECT id FROM web_sites WHERE code = ?", (target_code,)).fetchone()
         if existing:
@@ -599,28 +666,48 @@ def render_published_site_html(
     snapshot_bundle: dict[str, Any] | None = None,
     include_runtime: bool = True,
 ) -> str:
-    """生成完整支持 12 主题、12 布局、柔和多态侧边栏、公告/页脚/口令门禁/轮播及在线离线双活的独立网站 HTML。"""
+    """生成完整支持 12 主题、12 布局、门户区块页、Ctrl+K 全局搜索、安全门禁及开包即用双轨离线的独立网站 HTML。"""
+    import hashlib
+
     cfg = copy.deepcopy(site.get("config") or {})
     if isinstance(cfg.get("navTree"), list):
         cfg["navTree"] = _normalize_nav_tree_items(cfg["navTree"])
+
+    # 安全加固：口令门禁不在前端 HTML 中暴露明文 passcode，仅注入加盐 SHA-256 与同步指纹
+    ag = cfg.get("authGate")
+    if isinstance(ag, dict) and ag.get("passcode"):
+        raw_pass = str(ag.get("passcode") or "")
+        ag["passcodeHash"] = hashlib.sha256(f"ws_gate_v24:{raw_pass}".encode("utf-8")).hexdigest()
+        # 轻量同步指纹供 file:// 非安全上下文降级比对（非明文）
+        h_val = 2166136261
+        for ch in f"ws_gate_v24:{raw_pass}":
+            h_val = ((h_val ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+        ag["passcodeFnv"] = f"{h_val:08x}"
+        ag.pop("passcode", None)
+
     site_meta = cfg.get("site") or {}
     title = str(site_meta.get("title") or site.get("name") or "Report Web Portal")
+    seo_desc = str(site_meta.get("seoDescription") or site_meta.get("subtitle") or "")
+    favicon_url = str(site_meta.get("faviconUrl") or "").strip()
     custom_css = str((cfg.get("interaction") or {}).get("customCss") or "")
     themes_json = json.dumps(WEB_THEME_PRESETS, ensure_ascii=False)
     bgs_json = json.dumps(WEB_BG_PRESETS, ensure_ascii=False)
     logos_json = json.dumps(WEB_LOGO_PRESETS, ensure_ascii=False)
     site_json = json.dumps({"id": site.get("id"), "code": site.get("code"), "name": site.get("name"), "scene_code": site.get("scene_code"), "config": cfg}, ensure_ascii=False)
-    # 在线模式为空对象；离线独立包内联精简索引，详细数据优先从 ./data/site_bundle.json 异步加载（内联兜底）
     snap_json = json.dumps(snapshot_bundle or {}, ensure_ascii=False)
 
     static_prefix = "./static" if standalone else "/static"
     load_runtime = (not standalone) or bool(include_runtime)
+    favicon_tag = f'\n  <link rel="icon" href="{html.escape(favicon_url)}" />' if favicon_url else ""
+    seo_tag = f'\n  <meta name="description" content="{html.escape(seo_desc[:200])}" />' if seo_desc else ""
+    standalone_data_script = '\n  <script src="./data/site_bundle.js"></script>' if standalone else ""
+    file_fallback_script = f'\n  <script src="{static_prefix}/js/ws_file_runtime.js"></script>' if (standalone and load_runtime) else ""
     online_head_links = (
         f"""  <link rel="stylesheet" href="{static_prefix}/css/themes.css" />
   <link rel="stylesheet" href="{static_prefix}/css/app.css" />
-  <script src="{static_prefix}/vendor/echarts.min.js"></script>"""
+  <script src="{static_prefix}/vendor/echarts.min.js"></script>{standalone_data_script}{file_fallback_script}"""
         if load_runtime
-        else ""
+        else f"{standalone_data_script}"
     )
     online_imports = (
         f"""
@@ -639,7 +726,7 @@ def render_published_site_html(
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />{seo_tag}{favicon_tag}
   <title>{html.escape(title)}</title>
 {online_head_links}
   <style>
@@ -864,12 +951,43 @@ def render_published_site_html(
 
     function getOfflineBundle() {{
       if (!WS_STANDALONE) return Promise.resolve(null);
+      if (typeof window !== "undefined" && window.__WS_OFFLINE_BUNDLE__ && window.__WS_OFFLINE_BUNDLE__.pages) {{
+        return Promise.resolve(window.__WS_OFFLINE_BUNDLE__);
+      }}
       if (!offlineBundlePromise) {{
         offlineBundlePromise = fetch(WS_SNAPSHOT.bundleUrl || "./data/site_bundle.json")
           .then((r) => (r.ok ? r.json() : WS_SNAPSHOT))
           .catch(() => WS_SNAPSHOT);
       }}
       return offlineBundlePromise;
+    }}
+    function escHtml(s) {{
+      return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }}
+    function safeUrl(u) {{
+      const s = String(u || "").trim();
+      if (!s) return "";
+      if (/^(https?:\\/\\/|\\.?\\/|#)/i.test(s)) return s;
+      return "";
+    }}
+    function _fnvHash(str) {{
+      let h = 2166136261 >>> 0;
+      for (let i = 0; i < str.length; i++) {{
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+      }}
+      return h.toString(16).padStart(8, "0");
+    }}
+    async function _verifyGatePass(ag, inputVal) {{
+      if (ag.passcodeHash && window.crypto?.subtle) {{
+        try {{
+          const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode("ws_gate_v24:" + inputVal));
+          const hex = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+          return hex === ag.passcodeHash;
+        }} catch {{}}
+      }}
+      if (ag.passcodeFnv) return _fnvHash("ws_gate_v24:" + inputVal) === ag.passcodeFnv;
+      return !ag.passcode || inputVal === ag.passcode;
     }}
 
     function flattenLeaves(nodes) {{
@@ -948,10 +1066,15 @@ def render_published_site_html(
     function renderAnnouncementAndFooter() {{
       const ann = cfg.announcement || {{}};
       const annEl = document.getElementById("wsAnnBar");
-      if (ann.enabled && ann.text) {{
+      if (ann.enabled && ann.text && !window.__wsAnnDismissed) {{
         annEl.style.display = "flex";
         annEl.className = `ws-ann ${{ann.level || "info"}}`;
-        annEl.innerHTML = `<b>📣</b><marquee scrollamount="4" style="flex:1;">${{ann.text}}</marquee>`;
+        const annLink = safeUrl(ann.linkUrl);
+        const annTxt = annLink
+          ? `<a href="${{escHtml(annLink)}}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;">${{escHtml(ann.text)}}</a>`
+          : `<span>${{escHtml(ann.text)}}</span>`;
+        annEl.innerHTML = `<b>📣</b><div style="flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;">${{annTxt}}</div><button type="button" id="wsAnnClose" style="background:none;border:none;color:inherit;cursor:pointer;opacity:.75;padding:0 4px;" title="关闭公告">✕</button>`;
+        annEl.querySelector("#wsAnnClose")?.addEventListener("click", () => {{ window.__wsAnnDismissed = true; annEl.style.display = "none"; }});
       }} else {{
         annEl.style.display = "none";
       }}
@@ -959,7 +1082,14 @@ def render_published_site_html(
       const ftEl = document.getElementById("wsFooter");
       if (ft.visible !== false && cfg.layout !== "kiosk_pure") {{
         ftEl.style.display = "flex";
-        ftEl.innerHTML = `<span>${{ft.leftText || tSiteTitle()}}</span><span>${{ft.centerText || ""}}</span><span>${{ft.rightText || ""}}</span>`;
+        const linksHtml = Array.isArray(ft.links) && ft.links.length
+          ? `<span style="display:inline-flex;gap:10px;align-items:center;">${{ft.links.slice(0, 6).map((lk) => {{
+              const lu = safeUrl(lk?.url);
+              return lu ? `<a href="${{escHtml(lu)}}" target="_blank" rel="noopener" style="color:var(--ws-accent);text-decoration:none;">${{escHtml(lk.label || lu)}}</a>` : "";
+            }}).join("")}}</span>`
+          : "";
+        const rightTxt = [ft.rightText || "", ft.icp || ""].filter(Boolean).join(" · ");
+        ftEl.innerHTML = `<span>${{escHtml(ft.leftText || tSiteTitle())}}</span><span style="display:inline-flex;gap:12px;align-items:center;">${{escHtml(ft.centerText || "")}}${{linksHtml}}</span><span>${{escHtml(rightTxt)}}</span>`;
       }} else {{
         ftEl.style.display = "none";
       }}
@@ -974,8 +1104,8 @@ def render_published_site_html(
       }}
       gate.style.display = "flex";
       gate.innerHTML = `<div class="ws-auth-box">
-        <div style="font-size:17px;font-weight:700;color:var(--ws-accent);">${{ag.title || tSiteTitle()}}</div>
-        <div style="font-size:12px;color:var(--ws-muted);">${{ag.subtitle || "请输入访问口令"}}</div>
+        <div style="font-size:17px;font-weight:700;color:var(--ws-accent);">${{escHtml(ag.title || tSiteTitle())}}</div>
+        <div style="font-size:12px;color:var(--ws-muted);">${{escHtml(ag.subtitle || "请输入访问口令")}}</div>
         <input type="password" id="wsGatePass" class="ws-sel" style="height:34px;width:100%;" placeholder="访问口令" />
         <div style="display:flex;gap:8px;">
           <button type="button" id="wsGateEnter" class="ws-btn" style="flex:1;height:32px;border-color:var(--ws-accent);color:var(--ws-accent);font-weight:600;">进入站点</button>
@@ -983,11 +1113,19 @@ def render_published_site_html(
         </div>
         <div id="wsGateErr" style="font-size:11px;color:#F87171;"></div>
       </div>`;
-      gate.querySelector("#wsGateEnter")?.addEventListener("click", () => {{
+      const doEnter = async () => {{
         const val = gate.querySelector("#wsGatePass")?.value || "";
-        if (!ag.passcode || val === ag.passcode) {{
+        const ok = await _verifyGatePass(ag, val);
+        if (ok) {{
           sessionStorage.setItem(`ws_auth_${{WS_SITE.code}}`, "1");
           gate.style.display = "none";
+        }} else {{
+          const errEl = gate.querySelector("#wsGateErr");
+          if (errEl) errEl.textContent = "访问口令不正确，请重试";
+        }}
+      }};
+      gate.querySelector("#wsGateEnter")?.addEventListener("click", doEnter);
+      gate.querySelector("#wsGatePass")?.addEventListener("keydown", (e) => {{ if (e.key === "Enter") doEnter(); }});
         }} else {{
           gate.querySelector("#wsGateErr").textContent = "口令不正确";
         }}
@@ -1404,15 +1542,62 @@ def render_published_site_html(
 
     function selectNode(nid) {{
       const nd = allLeaves.find((x) => x.id === nid);
-      if (nd && nd.openMode === "newtab" && nd.url) {{ window.open(nd.url, "_blank", "noopener"); return; }}
+      if (nd && nd.openMode === "newtab" && nd.url) {{
+        const u = safeUrl(nd.url);
+        if (u) window.open(u, "_blank", "noopener");
+        return;
+      }}
       curNodeId = nid;
       curDashSubPageIdx = 0;
       linkParams = {{}};
       if (nid !== "__portal__" && !openTabs.includes(nid)) openTabs.push(nid);
       try {{ history.replaceState(null, "", `#node=${{encodeURIComponent(nid)}}`); }} catch {{}}
+      try {{ if (window.parent && window.parent !== window) window.parent.postMessage({{ type: "ws-node-selected", nodeId: nid }}, "*"); }} catch {{}}
       renderAllChrome();
       loadActiveNode();
     }}
+
+    function openGlobalSearchPalette() {{
+      document.getElementById("wsCmdSearchMask")?.remove();
+      const mask = document.createElement("div");
+      mask.id = "wsCmdSearchMask";
+      mask.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,.6);backdrop-filter:blur(4px);display:flex;align-items:flex-start;justify-content:center;padding-top:12vh;";
+      mask.innerHTML = `<div style="width:460px;max-width:92vw;background:var(--ws-surface,#0F1D35);border:1px solid var(--ws-border,rgba(56,189,248,.25));border-radius:10px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.5);">
+        <div style="display:flex;align-items:center;padding:8px 12px;border-bottom:1px solid var(--ws-border,rgba(148,163,184,.18));gap:8px;">
+          <span>🔍</span>
+          <input id="wsCmdSearchInp" placeholder="搜索全站页面 / 大屏 / 报表 / 文档 (Esc 关闭)..." style="flex:1;background:transparent;border:none;outline:none;color:var(--ws-text,#E2E8F0);font-size:13px;" />
+        </div>
+        <div id="wsCmdSearchList" style="max-height:300px;overflow:auto;padding:6px;"></div>
+      </div>`;
+      document.body.appendChild(mask);
+      const inp = mask.querySelector("#wsCmdSearchInp");
+      const listEl = mask.querySelector("#wsCmdSearchList");
+      const drawList = () => {{
+        const kw = (inp.value || "").trim().toLowerCase();
+        const hits = allLeaves.filter((n) => !kw || tNode(n).toLowerCase().includes(kw) || String(n.nodeType || "").toLowerCase().includes(kw));
+        listEl.innerHTML = hits.length
+          ? hits.slice(0, 20).map((n) => `<div data-cs-id="${{escHtml(n.id)}}" style="padding:7px 10px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:12.5px;">
+              <span>${{escHtml(tNode(n))}}</span><span style="font-size:10.5px;opacity:.65;">${{escHtml(n.nodeType)}}</span>
+            </div>`).join("")
+          : `<div style="padding:18px;text-align:center;opacity:.6;font-size:12px;">无匹配页面</div>`;
+        listEl.querySelectorAll("[data-cs-id]").forEach((row) => {{
+          row.onmouseenter = () => {{ row.style.background = "rgba(56,189,248,.16)"; }};
+          row.onmouseleave = () => {{ row.style.background = ""; }};
+          row.onclick = () => {{ mask.remove(); selectNode(row.dataset.csId); }};
+        }});
+      }};
+      drawList();
+      inp.focus();
+      inp.oninput = drawList;
+      mask.onclick = (e) => {{ if (e.target === mask) mask.remove(); }};
+      inp.onkeydown = (e) => {{ if (e.key === "Escape") mask.remove(); }};
+    }}
+    window.addEventListener("keydown", (e) => {{
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && cfg.interaction?.globalSearch !== false) {{
+        e.preventDefault();
+        openGlobalSearchPalette();
+      }}
+    }});
 
     window.addEventListener("hashchange", () => {{
       const hNode = _readHashNode();
@@ -1530,7 +1715,12 @@ def render_published_site_html(
       }}
 
       const RT = window.__WS_RUNTIME;
-      if (!RT?.renderScreenWithContainers || !RT?.renderBiWidget) return;
+      if (!RT?.renderScreenWithContainers || !RT?.renderBiWidget) {{
+        if (window.__WS_FILE_FALLBACK_RUNTIME?.renderDashboard) {{
+          activeRuntime = window.__WS_FILE_FALLBACK_RUNTIME.renderDashboard(stage, widgets, datasetsMap);
+        }}
+        return;
+      }}
       const runtime = RT.ScreenRuntime ? new RT.ScreenRuntime({{
         config: dcfg,
         widgets,
@@ -1542,8 +1732,8 @@ def render_published_site_html(
         onDataRefreshed: (dsMap) => {{ Object.assign(datasetsMap, dsMap || {{}}); }},
         onNavigate: (nav) => {{
           if (nav?.targetId) {{
-            const hit = (siteNodes || []).find((n) => String(n.targetId) === String(nav.targetId));
-            if (hit) {{ activeNodeId = hit.id; loadActiveNode(); }}
+            const hit = (allLeaves || []).find((n) => String(n.targetId) === String(nav.targetId));
+            if (hit) selectNode(hit.id);
           }}
         }},
         onSwitchScreenPage: (idx) => {{
@@ -1620,8 +1810,10 @@ def render_published_site_html(
                 if (lp) {{
                   linkParams[lp] = linkParams[lp] === val ? "" : val;
                   try {{
-                    if (dash.id && !window.__OFFLINE_SITE_BUNDLE__) {{
-                      const r = await fetch(`/api/dashboards/${{dash.id}}/data`, {{
+                    const _apiBase = (cfg.site?.apiBase || "").replace(/\\/$/, "");
+                    const _canLive = !WS_STANDALONE || Boolean(_apiBase) || /^https?:$/i.test(window.location.protocol);
+                    if (dash.id && _canLive) {{
+                      const r = await fetch(`${{_apiBase}}/api/dashboards/${{dash.id}}/data`, {{
                         method: "POST",
                         headers: {{ "Content-Type": "application/json" }},
                         body: JSON.stringify({{ params: linkParams }}),
@@ -1655,14 +1847,97 @@ def render_published_site_html(
       if (subEl) subEl.style.display = "none";
 
       if (curNodeId === "__portal__") {{
-        host.innerHTML = `<div class="ws-portal-grid">${{allLeaves.map((n) => `<div class="ws-portal-card" data-open-nid="${{n.id}}"><div style="font-weight:700;margin-bottom:6px;">${{tNode(n)}}</div><div style="font-size:11px;color:var(--ws-muted);">${{n.nodeType}} · ${{n.targetCode || ""}}</div></div>`).join("")}}</div>`;
+        const dashCnt = allLeaves.filter((n) => n.nodeType === "dashboard").length;
+        const rptCnt = allLeaves.filter((n) => n.nodeType === "report").length;
+        const docCnt = allLeaves.filter((n) => n.nodeType === "document").length;
+        host.innerHTML = `<div style="padding:20px;max-width:1280px;margin:0 auto;overflow:auto;height:100%;">
+          <div style="padding:24px 28px;border-radius:12px;background:linear-gradient(135deg,color-mix(in srgb,var(--ws-accent,#38BDF8) 22%,transparent),rgba(15,23,42,.55));border:1px solid var(--ws-border,rgba(56,189,248,.22));margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;">
+            <div>
+              <div style="font-size:22px;font-weight:800;letter-spacing:.3px;">${{escHtml(tSiteTitle())}}</div>
+              <div style="font-size:13px;opacity:.8;margin-top:6px;">${{escHtml(cfg.site?.subtitle || "一站式可视化监测、报表分析与动态文档门户")}}</div>
+            </div>
+            <div style="display:flex;gap:14px;">
+              <div style="text-align:center;padding:8px 14px;border-radius:8px;background:rgba(15,23,42,.45);"><div style="font-size:20px;font-weight:800;color:var(--ws-accent);">${{dashCnt}}</div><div style="font-size:11px;opacity:.75;">大屏看板</div></div>
+              <div style="text-align:center;padding:8px 14px;border-radius:8px;background:rgba(15,23,42,.45);"><div style="font-size:20px;font-weight:800;color:#10B981;">${{rptCnt}}</div><div style="font-size:11px;opacity:.75;">统计表单</div></div>
+              <div style="text-align:center;padding:8px 14px;border-radius:8px;background:rgba(15,23,42,.45);"><div style="font-size:20px;font-weight:800;color:#F59E0B;">${{docCnt}}</div><div style="font-size:11px;opacity:.75;">动态文档</div></div>
+            </div>
+          </div>
+          <div class="ws-portal-grid">${{allLeaves.map((n) => `<div class="ws-portal-card" data-open-nid="${{escHtml(n.id)}}"><div style="font-weight:700;margin-bottom:6px;">${{escHtml(tNode(n))}}</div><div style="font-size:11px;color:var(--ws-muted);">${{escHtml(n.nodeType)}} · ${{escHtml(n.targetCode || "")}}</div></div>`).join("")}}</div>
+        </div>`;
         host.querySelectorAll("[data-open-nid]").forEach((c) => c.addEventListener("click", () => selectNode(c.dataset.openNid)));
         return;
       }}
       const node = allLeaves.find((x) => x.id === curNodeId);
       if (!node) {{ host.innerHTML = `<div class="ws-empty">${{(I18N_UI[curLang] || I18N_UI["zh-CN"]).empty}}</div>`; return; }}
+      if (node.nodeType === "portal_blocks") {{
+        const blocks = Array.isArray(node.blocks) && node.blocks.length ? node.blocks : [
+          {{ kind: "hero", title: tSiteTitle(), subtitle: cfg.site?.subtitle || "实时监测 · 交互调控 · 智能分析", ctaText: "进入核心大屏", ctaNodeId: (allLeaves.find((x) => x.nodeType === "dashboard") || {{}}).id || "" }},
+          {{ kind: "kpi_strip", items: [{{ label: "在线页面", value: String(allLeaves.length), unit: "个" }}, {{ label: "数据大屏", value: String(allLeaves.filter((x) => x.nodeType === "dashboard").length), unit: "套" }}, {{ label: "统计报表", value: String(allLeaves.filter((x) => x.nodeType === "report").length), unit: "张" }}, {{ label: "运行状态", value: "99.9", unit: "%" }}] }},
+          {{ kind: "feature_cards", title: "快速业务入口", items: allLeaves.filter((x) => x.id !== node.id).slice(0, 6).map((x) => ({{ title: tNode(x), desc: `${{x.nodeType}} · ${{x.targetCode || "业务模块"}}`, targetNodeId: x.id }})) }},
+        ];
+        const renderBlock = (bk) => {{
+          const k = bk?.kind || "hero";
+          if (k === "hero") {{
+            const bgImg = safeUrl(bk.imageUrl);
+            const ctaBtn = bk.ctaText ? `<button type="button" class="ws-btn" data-pb-goto="${{escHtml(bk.ctaNodeId || "")}}" style="height:34px;padding:0 16px;border-color:var(--ws-accent);background:var(--ws-accent);color:#061224;font-weight:700;margin-top:12px;">${{escHtml(bk.ctaText)}} →</button>` : "";
+            return `<section style="padding:28px 32px;border-radius:12px;margin-bottom:16px;border:1px solid var(--ws-border,rgba(56,189,248,.22));background:${{bgImg ? `linear-gradient(90deg,rgba(7,18,38,.86),rgba(7,18,38,.55)),url('${{escHtml(bgImg)}}') center/cover` : "linear-gradient(135deg,color-mix(in srgb,var(--ws-accent,#38BDF8) 24%,transparent),rgba(15,23,42,.6))"}};">
+              <div style="font-size:24px;font-weight:800;">${{escHtml(bk.title || tSiteTitle())}}</div>
+              <div style="font-size:13.5px;opacity:.85;margin-top:6px;max-width:680px;line-height:1.6;">${{escHtml(bk.subtitle || "")}}</div>
+              ${{ctaBtn}}
+            </section>`;
+          }}
+          if (k === "kpi_strip") {{
+            const its = Array.isArray(bk.items) ? bk.items : [];
+            return `<section style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px;">${{its.map((it) => `<div style="padding:14px 16px;border-radius:10px;background:var(--ws-surface,rgba(15,23,42,.55));border:1px solid var(--ws-border,rgba(148,163,184,.18));">
+              <div style="font-size:11.5px;opacity:.75;">${{escHtml(it.label || "")}}</div>
+              <div style="font-size:22px;font-weight:800;color:var(--ws-accent);margin-top:4px;font-family:monospace;">${{escHtml(it.value || "0")}}<span style="font-size:12px;margin-left:3px;opacity:.8;">${{escHtml(it.unit || "")}}</span></div>
+            </div>`).join("")}}</section>`;
+          }}
+          if (k === "feature_cards") {{
+            const its = Array.isArray(bk.items) ? bk.items : [];
+            return `<section style="margin-bottom:16px;">${{bk.title ? `<div style="font-size:15px;font-weight:700;margin-bottom:10px;">${{escHtml(bk.title)}}</div>` : ""}}
+              <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;">${{its.map((it) => `<div data-pb-goto="${{escHtml(it.targetNodeId || "")}}" style="padding:14px 16px;border-radius:10px;cursor:pointer;background:var(--ws-surface,rgba(15,23,42,.5));border:1px solid var(--ws-border,rgba(148,163,184,.18));">
+                <div style="font-weight:700;font-size:13.5px;margin-bottom:4px;">${{escHtml(it.title || "")}}</div>
+                <div style="font-size:12px;opacity:.75;line-height:1.5;">${{escHtml(it.desc || "")}}</div>
+              </div>`).join("")}}</div></section>`;
+          }}
+          if (k === "split_media") {{
+            const img = safeUrl(bk.imageUrl);
+            return `<section style="display:grid;grid-template-columns:1.1fr 0.9fr;gap:16px;padding:18px;border-radius:10px;margin-bottom:16px;background:var(--ws-surface,rgba(15,23,42,.5));border:1px solid var(--ws-border,rgba(148,163,184,.18));align-items:center;">
+              <div><div style="font-size:16px;font-weight:700;margin-bottom:6px;">${{escHtml(bk.title || "")}}</div><div style="font-size:13px;opacity:.85;line-height:1.65;">${{escHtml(bk.body || "")}}</div></div>
+              <div>${{img ? `<img src="${{escHtml(img)}}" style="width:100%;max-height:200px;object-fit:cover;border-radius:8px;" />` : `<div style="height:140px;border-radius:8px;background:rgba(56,189,248,.1);display:flex;align-items:center;justify-content:center;opacity:.65;">图文展示区</div>`}}</div>
+            </section>`;
+          }}
+          if (k === "timeline_news") {{
+            const its = Array.isArray(bk.items) ? bk.items : [];
+            return `<section style="padding:16px;border-radius:10px;margin-bottom:16px;background:var(--ws-surface,rgba(15,23,42,.5));border:1px solid var(--ws-border,rgba(148,163,184,.18));">
+              <div style="font-size:14px;font-weight:700;margin-bottom:8px;">${{escHtml(bk.title || "最新动态")}}</div>
+              ${{its.map((it) => `<div style="display:flex;gap:12px;padding:6px 0;border-bottom:1px dashed rgba(148,163,184,.16);font-size:12.5px;"><span style="opacity:.65;font-family:monospace;min-width:86px;">${{escHtml(it.date || "")}}</span><span>${{escHtml(it.text || "")}}</span></div>`).join("")}}
+            </section>`;
+          }}
+          if (k === "contact_card") {{
+            return `<section style="padding:16px 20px;border-radius:10px;margin-bottom:16px;background:var(--ws-surface,rgba(15,23,42,.5));border:1px solid var(--ws-border,rgba(148,163,184,.18));display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;font-size:12.5px;">
+              <div><b>${{escHtml(bk.title || "联系与值班信息")}}</b><div style="opacity:.8;margin-top:4px;">${{escHtml(bk.address || "")}}</div></div>
+              <div style="opacity:.85;">📞 ${{escHtml(bk.phone || "—")}} &nbsp; ✉ ${{escHtml(bk.email || "—")}}</div>
+            </section>`;
+          }}
+          return "";
+        }};
+        host.innerHTML = `<div style="padding:18px 22px;max-width:1280px;margin:0 auto;overflow:auto;height:100%;">${{blocks.map(renderBlock).join("")}}</div>`;
+        host.querySelectorAll("[data-pb-goto]").forEach((el) => {{
+          el.addEventListener("click", () => {{ if (el.dataset.pbGoto) selectNode(el.dataset.pbGoto); }});
+        }});
+        return;
+      }}
+      if (node.nodeType === "custom_html") {{
+        const rawHtml = String(node.htmlContent || node.content || "").replace(/<script[\\s\\S]*?<\\/script>/gi, "").replace(/\\son[a-z]+\\s*=\\s*("[^"]*"|'[^']*'|[^\\s>]+)/gi, "");
+        host.innerHTML = `<div style="padding:20px 26px;max-width:1180px;margin:0 auto;overflow:auto;height:100%;line-height:1.7;">${{rawHtml || '<div class="ws-empty">请在设计器中编辑自定义图文内容</div>'}}</div>`;
+        return;
+      }}
       if (node.nodeType === "iframe" && node.url) {{
-        host.innerHTML = `<iframe class="ws-ext-frame" src="${{node.url}}"></iframe>`;
+        const su = safeUrl(node.url);
+        if (!su) {{ host.innerHTML = `<div class="ws-empty">已拦截不安全的外部链接协议</div>`; return; }}
+        host.innerHTML = `<iframe class="ws-ext-frame" src="${{escHtml(su)}}"></iframe>`;
         return;
       }}
 
@@ -1704,7 +1979,8 @@ def render_published_site_html(
       }} else if ((node.nodeType === "document" || node.nodeType === "report") && (node.targetId || node.targetCode)) {{
         const label = node.nodeType === "document" ? "文档" : "表单";
         host.innerHTML = `<div class="ws-empty">正在加载${{label}}...</div>`;
-        if (!WS_STANDALONE || apiBase) {{
+        const canLiveDoc = !WS_STANDALONE || Boolean(apiBase) || /^https?:$/i.test(window.location.protocol);
+        if (canLiveDoc) {{
           try {{
             const ep = node.nodeType === "document"
               ? `${{apiBase}}/api/documents/${{node.targetId}}/export`
@@ -1776,6 +2052,14 @@ def render_published_site_html(
       applyThemeAndBg();
       renderAuthGateIfNeeded();
       renderAllChrome();
+      // 热更新自定义 CSS 与自动轮播定时器
+      const cssEl = document.getElementById("wsCustomCss");
+      if (cssEl) cssEl.textContent = String(cfg.interaction?.customCss || "");
+      if (carouselTimer) {{ clearInterval(carouselTimer); carouselTimer = null; }}
+      const nextAutoPlay = Number(cfg.interaction?.autoPlaySec || 0);
+      if (nextAutoPlay >= 5 || cfg.layout === "carousel_wall") {{
+        carouselTimer = setInterval(() => {{ if (carouselPlaying) stepNode(1); }}, Math.max(5, nextAutoPlay || 20) * 1000);
+      }}
       if (curNodeId !== prevNodeId || _curNodeSig() !== prevSig) loadActiveNode();
     }});
 
@@ -1915,10 +2199,17 @@ def build_web_site_package_zip(
                 return f"./{rel}"
         return url
 
+    if isinstance(cfg.get("site"), dict) and cfg["site"].get("faviconUrl"):
+        cfg["site"]["faviconUrl"] = _bundle_upload_url(cfg["site"]["faviconUrl"], "favicon")
     if isinstance(cfg.get("header"), dict) and cfg["header"].get("logoUrl"):
         cfg["header"]["logoUrl"] = _bundle_upload_url(cfg["header"]["logoUrl"], "logo")
     if isinstance(cfg.get("background"), dict) and cfg["background"].get("imageUrl"):
         cfg["background"]["imageUrl"] = _bundle_upload_url(cfg["background"]["imageUrl"], "bg")
+    for lf_img in _flatten_nav_leaves(cfg.get("navTree") or []):
+        if lf_img.get("nodeType") == "portal_blocks" and isinstance(lf_img.get("blocks"), list):
+            for bi_idx, blk in enumerate(lf_img["blocks"]):
+                if isinstance(blk, dict) and isinstance(blk.get("imageUrl"), str) and "/api/uploads/" in blk["imageUrl"]:
+                    blk["imageUrl"] = _bundle_upload_url(blk["imageUrl"], f"pb_{lf_img.get('id', 'p')}_{bi_idx}")
 
     pages_snapshot: dict[str, Any] = {}
     pages_inline_index: dict[str, Any] = {}
@@ -2139,15 +2430,14 @@ def build_web_site_package_zip(
         include_runtime=include_runtime,
     )
 
+    from backend.services.standalone_site_server import (
+        render_standalone_start_bat,
+        render_standalone_start_command,
+    )
     start_py = render_standalone_start_py(str(site["code"]), str(site["name"]))
     start_sh = render_standalone_start_sh(str(site["code"]))
-    start_bat = """@echo off
-chcp 65001 >nul
-cd /d "%~dp0"
-echo 正在启动独立全栈站点服务 (http://127.0.0.1:8088，内置数据库与API接口) ...
-python start_site.py
-pause
-"""
+    start_bat = render_standalone_start_bat(str(site["name"]), str(site["code"]))
+    start_cmd = render_standalone_start_command(str(site["name"]), str(site["code"]))
     nginx_conf = f"""# Nginx 独立全栈站点部署示例（站点：{site['code']}）
 server {{
     listen 80;
@@ -2205,11 +2495,25 @@ CMD ["python", "start_site.py", "--host", "0.0.0.0", "--port", "8088", "--no-bro
   - 若连接 MySQL / PostgreSQL，请在目标服务器安装对应驱动：`pip install sqlalchemy pymysql psycopg2-binary`
 """
 
+    def _write_exec_file(zf_obj: zipfile.ZipFile, arcname: str, content_bytes: bytes) -> None:
+        zi = zipfile.ZipInfo(arcname)
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.external_attr = (0o100755 & 0xFFFF) << 16
+        zf_obj.writestr(zi, content_bytes)
+
+    _RUNTIME_JS_ALLOWLIST = {
+        "screen_runtime.js", "widget_library.js", "charts.js", "viz_engines.js",
+        "geo_engines.js", "ts_curve.js", "screen_pro_widgets.js", "screen_skins.js",
+        "doc_shapes.js", "i18n.js", "api.js", "virtual_table.js", "ws_file_runtime.js",
+    }
+
+    full_bundle_json_str = json.dumps(full_bundle, ensure_ascii=False)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("index.html", index_html.encode("utf-8"))
         zf.writestr("site_config.json", json.dumps(inline_stub, ensure_ascii=False, indent=2).encode("utf-8"))
-        zf.writestr("data/site_bundle.json", json.dumps(full_bundle, ensure_ascii=False).encode("utf-8"))
+        zf.writestr("data/site_bundle.json", full_bundle_json_str.encode("utf-8"))
+        zf.writestr("data/site_bundle.js", f"window.__WS_OFFLINE_BUNDLE__ = {full_bundle_json_str};\n".encode("utf-8"))
         if include_datasources:
             zf.writestr("config/datasources.json", json.dumps(exported_datasources, ensure_ascii=False, indent=2).encode("utf-8"))
             zf.writestr("config/datasets.json", json.dumps(exported_datasets, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -2218,8 +2522,10 @@ CMD ["python", "start_site.py", "--host", "0.0.0.0", "--port", "8088", "--no-bro
         for rel_db, db_fp in sqlite_dbs_to_pack:
             zf.write(db_fp, arcname=rel_db)
         zf.writestr("start_site.py", start_py.encode("utf-8"))
+        zf.writestr("启动网站.bat", start_bat.encode("utf-8"))
         zf.writestr("start_site.bat", start_bat.encode("utf-8"))
-        zf.writestr("start_site.sh", start_sh.encode("utf-8"))
+        _write_exec_file(zf, "启动网站.command", start_cmd.encode("utf-8"))
+        _write_exec_file(zf, "start_site.sh", start_sh.encode("utf-8"))
         zf.writestr("nginx.conf.example", nginx_conf.encode("utf-8"))
         zf.writestr("Dockerfile", dockerfile_txt.encode("utf-8"))
         zf.writestr("docker-compose.yml", docker_compose_yml.encode("utf-8"))
@@ -2236,8 +2542,10 @@ CMD ["python", "start_site.py", "--host", "0.0.0.0", "--port", "8088", "--no-bro
                     zf.writestr(f"static/css/{css_name}", css_fp.read_bytes())
             js_dir = fe_root / "js"
             if js_dir.is_dir():
-                for jf in js_dir.glob("*.js"):
-                    zf.writestr(f"static/js/{jf.name}", jf.read_bytes())
+                for jname in sorted(_RUNTIME_JS_ALLOWLIST):
+                    jf = js_dir / jname
+                    if jf.is_file():
+                        zf.writestr(f"static/js/{jf.name}", jf.read_bytes())
             for v_rel in _detect_extra_vendors(all_widget_types):
                 v_fp = fe_root / v_rel
                 if v_fp.is_file():

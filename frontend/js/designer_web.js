@@ -110,6 +110,22 @@ export class WebSiteDesigner {
       this._leftHidden = !this._leftHidden;
       this._applyDesignerLeftPanel();
     });
+    document.getElementById("btnWebWizard")?.addEventListener("click", () => this.openQuickWizard());
+    document.getElementById("btnWebUndo")?.addEventListener("click", () => this.undoConfig());
+    document.getElementById("btnWebRedo")?.addEventListener("click", () => this.redoConfig());
+    this._undoStack = [];
+    this._redoStack = [];
+    // 监听预览区点击目录发来的双向联动消息，反向选中左栏节点
+    window.addEventListener("message", (ev) => {
+      const d = ev.data;
+      if (d && d.type === "ws-node-selected" && d.nodeId && this.currentSite) {
+        if (this.selectedNodeId !== d.nodeId) {
+          this.selectedNodeId = d.nodeId;
+          this.renderNavTree();
+          this.renderNodeEditor();
+        }
+      }
+    });
     document.getElementById("btnWebLeftMode")?.addEventListener("click", () => {
       this._leftMode = this._leftMode === "floating" ? "docked" : "floating";
       this._leftHidden = false;
@@ -328,55 +344,167 @@ export class WebSiteDesigner {
     }
   }
 
-  openSceneTemplateGallery() {
+  _pushHistorySnapshot() {
+    if (!this.currentSite?.config) return;
+    const snap = JSON.stringify(this.currentSite.config);
+    if (this._undoStack.length && this._undoStack[this._undoStack.length - 1] === snap) return;
+    this._undoStack.push(snap);
+    if (this._undoStack.length > 30) this._undoStack.shift();
+    this._redoStack = [];
+  }
+
+  undoConfig() {
+    if (!this.currentSite || !this._undoStack?.length) { showToast("暂无可撤销的历史步骤", "info"); return; }
+    this._redoStack.push(JSON.stringify(this.currentSite.config));
+    this.currentSite.config = JSON.parse(this._undoStack.pop());
+    this.renderNavTree();
+    this.renderNodeEditor();
+    this.renderPropPanel();
+    this._pushLivePatch();
+    this.saveCurrentSite(true, false);
+    showToast("已撤销上一步网站配置", "ok");
+  }
+
+  redoConfig() {
+    if (!this.currentSite || !this._redoStack?.length) { showToast("暂无可重做的步骤", "info"); return; }
+    this._undoStack.push(JSON.stringify(this.currentSite.config));
+    this.currentSite.config = JSON.parse(this._redoStack.pop());
+    this.renderNavTree();
+    this.renderNodeEditor();
+    this.renderPropPanel();
+    this._pushLivePatch();
+    this.saveCurrentSite(true, false);
+    showToast("已重做网站配置", "ok");
+  }
+
+  /** 30 秒小白可视化建站向导（选行业卡片 -> 站名与Logo -> 皮肤与布局 -> 门户首页一键生成） */
+  openQuickWizard() {
     const tpls = this.presets.sceneTemplates || [];
-    if (!tpls.length) {
-      showToast("暂无可用场景模板", "err");
-      return;
-    }
-    openQuickFormModal({
-      title: "14 行业场景建站模板库（一键生成）",
-      confirmText: "立即生成站点",
-      fields: [
-        {
-          name: "scene_code",
-          label: "行业场景模板",
-          type: "select",
-          value: this.currentSite?.scene_code || tpls[0].scene_code,
-          options: tpls.map((t) => ({ value: t.scene_code, label: `${t.name} [${t.layout} / ${t.theme}]` })),
-        },
-        {
-          name: "layout",
-          label: "布局壳层覆盖",
-          type: "select",
-          value: "",
-          options: [{ value: "", label: "使用场景推荐布局" }, ...(this.presets.layouts || []).map((l) => ({ value: l.id, label: l.name }))],
-        },
-        {
-          name: "theme",
-          label: "主题皮肤覆盖",
-          type: "select",
-          value: "",
-          options: [{ value: "", label: "使用场景推荐主题" }, ...(this.presets.themes || []).map((th) => ({ value: th.id, label: th.name }))],
-        },
-        { name: "name", label: "自定义站名(可选)", type: "text", value: "", placeholder: "留空使用场景默认名称" },
-      ],
-      onConfirm: async (vals) => {
-        try {
-          const created = await api.generateWebSiteFromScene({
-            scene_code: vals.scene_code,
-            name: vals.name || "",
-            layout: vals.layout || "",
-            theme: vals.theme || "",
-          });
-          showToast(`已生成门户站点：${created.name}`, "ok");
-          await this.reloadSites(created.id);
-        } catch (e) {
-          showToast(`生成失败: ${e.message}`, "err");
-          return false;
+    const themes = this.presets.themes || [];
+    const layouts = this.presets.layouts || [];
+    const logos = this.presets.logos || [];
+    if (!tpls.length) { showToast("暂无可用场景模板", "err"); return; }
+    document.getElementById("wsQuickWizardModal")?.remove();
+    const wrap = document.createElement("div");
+    wrap.id = "wsQuickWizardModal";
+    wrap.className = "modal-mask open";
+
+    let selScene = this.currentSite?.scene_code || tpls[0].scene_code;
+    const initTpl = tpls.find((x) => x.scene_code === selScene) || tpls[0];
+    let selTheme = initTpl.theme || themes[0]?.id || "scada_navy";
+    let selLayout = initTpl.layout || layouts[0]?.id || "sidebar_left";
+    let selLogo = initTpl.logo || logos[0]?.id || "grid";
+
+    const themeMap = Object.fromEntries(themes.map((t) => [t.id, t]));
+    const layoutMap = Object.fromEntries(layouts.map((l) => [l.id, l.name]));
+
+    wrap.innerHTML = `
+      <div class="modal-card" style="width:760px;max-width:95vw;">
+        <div class="modal-head">
+          <span>✨ 30 秒小白快速建站向导（所见即所得 · 开包即用）</span>
+          <button type="button" class="btn btn-xs btn-ghost" id="wswClose">✕</button>
+        </div>
+        <div class="modal-body" style="display:grid;gap:10px;max-height:74vh;overflow:auto;">
+          <div>
+            <b style="font-size:12px;">① 选择行业场景模板（点击卡片即套用推荐配色与布局）</b>
+            <div id="wswSceneGrid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px;">
+              ${tpls.map((tp) => {
+                const th = themeMap[tp.theme] || themes[0];
+                const cols = th?.preview || ["#071226", "#0F1D35", "#38BDF8"];
+                return `<button type="button" class="btn btn-xs" data-wsw-sc="${esc(tp.scene_code)}" style="display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:7px 8px;height:auto;text-align:left;border-color:${tp.scene_code === selScene ? "var(--accent)" : "var(--border-subtle)"};background:${tp.scene_code === selScene ? "rgba(56,189,248,.14)" : "transparent"};">
+                  <div style="display:flex;align-items:center;gap:5px;width:100%;">
+                    <span style="width:14px;height:10px;border-radius:2px;background:linear-gradient(90deg,${cols[0]} 50%,${cols[2]} 50%);flex-shrink:0;"></span>
+                    <b style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tp.name)}</b>
+                  </div>
+                  <span style="font-size:10px;color:var(--text-tertiary);">${esc(layoutMap[tp.layout] || tp.layout)} · ${esc(th?.name || tp.theme)}</span>
+                </button>`;
+              }).join("")}
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="prop-grid" style="grid-template-columns:72px 1fr;">
+              <label>站点名称</label><input class="ctrl-input" id="wswName" value="${esc(initTpl.name)}" placeholder="输入您的门户网站标题" />
+              <label>副标题</label><input class="ctrl-input" id="wswSub" value="${esc(initTpl.subtitle || "")}" placeholder="一句话展示门户定位" />
+            </div>
+            <div class="prop-grid" style="grid-template-columns:72px 1fr;">
+              <label>主题皮肤</label>
+              <select class="ctrl-select" id="wswTheme">${themes.map((th) => `<option value="${esc(th.id)}" ${th.id === selTheme ? "selected" : ""}>${esc(th.name)}</option>`).join("")}</select>
+              <label>布局壳层</label>
+              <select class="ctrl-select" id="wswLayout">${layouts.map((l) => `<option value="${esc(l.id)}" ${l.id === selLayout ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 10px;border-radius:6px;background:var(--bg-elevated);border:1px solid var(--border-subtle);">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-size:11.5px;font-weight:600;">图标：</span>
+              ${logos.slice(0, 8).map((lg) => `<button type="button" class="btn btn-xs" data-wsw-logo="${esc(lg.id)}" title="${esc(lg.name)}" style="border-color:${lg.id === selLogo ? "var(--accent)" : "var(--border-subtle)"};">${esc(lg.name.slice(0, 4))}</button>`).join("")}
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--accent);cursor:pointer;">
+              <input type="checkbox" id="wswPortalHome" checked /> 自动生成高展示度门户欢迎首页（Hero + KPI + 业务入口）
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-sm" id="wswCancel">取消</button>
+          <button type="button" class="btn btn-sm btn-primary" id="wswRun">🚀 一键生成门户网站</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const close = () => wrap.remove();
+    wrap.querySelector("#wswClose").onclick = close;
+    wrap.querySelector("#wswCancel").onclick = close;
+
+    wrap.querySelectorAll("[data-wsw-sc]").forEach((btn) => {
+      btn.onclick = () => {
+        selScene = btn.dataset.wswSc;
+        const tp = tpls.find((x) => x.scene_code === selScene);
+        if (tp) {
+          selTheme = tp.theme || selTheme;
+          selLayout = tp.layout || selLayout;
+          selLogo = tp.logo || selLogo;
+          wrap.querySelector("#wswName").value = tp.name || "";
+          wrap.querySelector("#wswSub").value = tp.subtitle || "";
+          wrap.querySelector("#wswTheme").value = selTheme;
+          wrap.querySelector("#wswLayout").value = selLayout;
         }
-      },
+        wrap.querySelectorAll("[data-wsw-sc]").forEach((b) => {
+          b.style.borderColor = b === btn ? "var(--accent)" : "var(--border-subtle)";
+          b.style.background = b === btn ? "rgba(56,189,248,.14)" : "transparent";
+        });
+      };
     });
+    wrap.querySelectorAll("[data-wsw-logo]").forEach((btn) => {
+      btn.onclick = () => {
+        selLogo = btn.dataset.wswLogo;
+        wrap.querySelectorAll("[data-wsw-logo]").forEach((b) => { b.style.borderColor = b === btn ? "var(--accent)" : "var(--border-subtle)"; });
+      };
+    });
+    wrap.querySelector("#wswRun").onclick = async () => {
+      const btn = wrap.querySelector("#wswRun");
+      btn.disabled = true;
+      btn.textContent = "生成中…";
+      try {
+        const created = await api.generateWebSiteFromScene({
+          scene_code: selScene,
+          name: wrap.querySelector("#wswName").value.trim(),
+          subtitle: wrap.querySelector("#wswSub").value.trim(),
+          theme: wrap.querySelector("#wswTheme").value,
+          layout: wrap.querySelector("#wswLayout").value,
+          logo_preset: selLogo,
+          include_portal_home: Boolean(wrap.querySelector("#wswPortalHome")?.checked),
+        });
+        close();
+        showToast(`已生成门户网站「${created.name}」`, "ok");
+        await this.reloadSites(created.id);
+      } catch (e) {
+        showToast(`生成失败: ${e.message}`, "err");
+        btn.disabled = false;
+        btn.textContent = "🚀 一键生成门户网站";
+      }
+    };
+  }
+
+  openSceneTemplateGallery() {
+    this.openQuickWizard();
   }
 
   openCreateModal() {
@@ -436,25 +564,31 @@ export class WebSiteDesigner {
   async downloadPackage() {
     if (!this.currentSite) return;
     await this.saveCurrentSite(true);
-    const defRt = this.currentSite.config?.site?.bundleRuntime !== false;
     openQuickFormModal({
-      title: `打包独立全栈网站 · ${this.currentSite.name}`,
-      confirmText: "打包下载 ZIP",
+      title: `导出开包即用独立网站 · ${this.currentSite.name}`,
+      confirmText: "📦 一键打包下载 ZIP",
       fields: [
-        { name: "include_runtime", label: "前端离线运行时", type: "select", value: defRt ? "1" : "0", options: [{ value: "1", label: "包含 (static/ 离线可独立运行)" }, { value: "0", label: "不包含 (轻量包)" }] },
-        { name: "include_datasources", label: "数据源与API服务", type: "select", value: "1", options: [{ value: "1", label: "包含 (config/ + 内置数据库API接口)" }, { value: "0", label: "仅静态快照" }] },
-        { name: "include_sqlite_db", label: "内嵌 SQLite 库", type: "select", value: "1", options: [{ value: "1", label: "打包关联 SQLite 数据库 (db/*.db)" }, { value: "0", label: "不打包本地 .db 文件" }] },
-        { name: "include_api_configs", label: "AI/系统 API 配置", type: "select", value: "1", options: [{ value: "1", label: "包含 (config/api_config.json)" }, { value: "0", label: "不包含" }] },
-        { name: "include_secrets", label: "密钥与密码", type: "select", value: "1", options: [{ value: "1", label: "保留完整密码与 API Key（独立直连）" }, { value: "0", label: "自动脱敏占位（部署后手填）" }] },
+        {
+          name: "pack_preset",
+          label: "导出模式",
+          type: "select",
+          value: "easy_fullstack",
+          options: [
+            { value: "easy_fullstack", label: "一键小白开包即用包（双击「启动网站.bat」或直接双击 index.html）" },
+            { value: "prod_masked", label: "生产服务器部署包（Docker+Nginx，密钥自动脱敏）" },
+            { value: "static_lite", label: "纯静态演示快照包（不含数据库 .db，体积最小）" },
+          ],
+        },
       ],
       onConfirm: async (vals) => {
+        const mode = vals.pack_preset || "easy_fullstack";
         try {
           const qs = new URLSearchParams({
-            include_runtime: vals.include_runtime || "1",
-            include_datasources: vals.include_datasources || "1",
-            include_sqlite_db: vals.include_sqlite_db || "1",
-            include_api_configs: vals.include_api_configs || "1",
-            include_secrets: vals.include_secrets || "1",
+            include_runtime: "1",
+            include_datasources: mode === "static_lite" ? "0" : "1",
+            include_sqlite_db: mode === "static_lite" ? "0" : "1",
+            include_api_configs: mode === "static_lite" ? "0" : "1",
+            include_secrets: mode === "prod_masked" ? "0" : "1",
           });
           const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?${qs.toString()}`, { method: "POST" });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -467,7 +601,7 @@ export class WebSiteDesigner {
           a.click();
           a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 1500);
-          showToast(`已导出完整独立全栈站点 site_${this.currentSite.code}.zip（含数据源定义与数据库API服务）`, "ok");
+          showToast(`已导出 site_${this.currentSite.code}.zip（解压双击「启动网站.bat」或直接打开 index.html 即可访问）`, "ok");
         } catch (e) {
           showToast(`打包下载失败: ${e.message}`, "err");
         }
@@ -729,8 +863,41 @@ export class WebSiteDesigner {
     const rpts = this.ctx.getReports?.() || [];
     const docs = this.ctx.getDocuments?.() || [];
     const curPool = n.nodeType === "report" ? rpts : (n.nodeType === "document" ? docs : dashes);
-    const groups = (this.currentSite.config.navTree || []).filter((x) => x.nodeType === "group" || Array.isArray(x.children));
+    const groups = [];
+    const collectGroups = (arr, prefix = "") => {
+      (arr || []).forEach((x) => {
+        if ((x.nodeType === "group" || Array.isArray(x.children)) && x.id !== n.id) {
+          groups.push({ id: x.id, title: prefix + (x.title || "分组"), ref: x });
+          collectGroups(x.children || [], `${prefix}↳ `);
+        }
+      });
+    };
+    collectGroups(this.currentSite.config.navTree || []);
     const curParentId = hit.parent ? hit.parent.id : "";
+
+    const typeOpts = [
+      ["dashboard", "关联大屏模板"],
+      ["report", "关联表单模板"],
+      ["document", "关联文档模板"],
+      ["portal_blocks", "🏠 门户区块页 (Hero/KPI/入口)"],
+      ["custom_html", "📝 自定义图文 / HTML 页"],
+      ["iframe", "外部链接 URL"],
+    ];
+    let targetEditorHtml = "";
+    if (n.nodeType === "iframe") {
+      targetEditorHtml = `<input class="ctrl-input mono" id="wnUrl" value="${esc(n.url || "")}" placeholder="https://..." />`;
+    } else if (n.nodeType === "portal_blocks") {
+      const blks = Array.isArray(n.blocks) ? n.blocks : [];
+      targetEditorHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+          <span>已配区块：<b>${blks.length}</b> 个</span>
+          <button type="button" class="btn btn-xs btn-primary" id="btnWnEditBlocks">🧩 编辑门户积木</button>
+        </div>`;
+    } else if (n.nodeType === "custom_html") {
+      targetEditorHtml = `<textarea class="ctrl-input mono" id="wnCustomHtml" rows="3" placeholder="输入安全 HTML 图文内容，如 <h2>欢迎访问</h2><p>...</p>">${esc(n.htmlContent || "")}</textarea>`;
+    } else {
+      targetEditorHtml = `<select class="ctrl-select" id="wnTarget">${curPool.map((it) => `<option value="${it.id}|${esc(it.code)}" ${Number(n.targetId) === Number(it.id) ? "selected" : ""}>${esc(it.name)} (${esc(it.scene_code || "")})</option>`).join("")}</select>`;
+    }
 
     host.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;">
@@ -749,12 +916,9 @@ export class WebSiteDesigner {
             ${groups.map((g) => `<option value="${esc(g.id)}" ${curParentId === g.id ? "selected" : ""}>归属分组：${esc(g.title)}</option>`).join("")}
           </select>
           <select class="ctrl-select" id="wnType">
-            ${[["dashboard", "关联大屏模板"], ["report", "关联表单模板"], ["document", "关联文档模板"], ["iframe", "外部链接 URL"]].map(([v, l]) => `<option value="${v}" ${n.nodeType === v ? "selected" : ""}>${l}</option>`).join("")}
+            ${typeOpts.map(([v, l]) => `<option value="${v}" ${n.nodeType === v ? "selected" : ""}>${l}</option>`).join("")}
           </select>
-          ${n.nodeType === "iframe"
-            ? `<input class="ctrl-input mono" id="wnUrl" value="${esc(n.url || "")}" placeholder="https://..." />`
-            : `<select class="ctrl-select" id="wnTarget">${curPool.map((it) => `<option value="${it.id}|${esc(it.code)}" ${Number(n.targetId) === Number(it.id) ? "selected" : ""}>${esc(it.name)} (${esc(it.scene_code || "")})</option>`).join("")}</select>`
-          }
+          ${targetEditorHtml}
           <div class="prop-row2">
             <input class="ctrl-input" id="wnBadge" value="${esc(n.badge || "")}" placeholder="角标如 NEW/HOT" />
             <select class="ctrl-select" id="wnOpenMode">
@@ -779,7 +943,7 @@ export class WebSiteDesigner {
       if (!targetPid) {
         this.currentSite.config.navTree.push(n);
       } else {
-        const gHit = groups.find((g) => g.id === targetPid);
+        const gHit = groups.find((g) => g.id === targetPid)?.ref;
         if (gHit) {
           gHit.children = gHit.children || [];
           gHit.children.push(n);
@@ -793,11 +957,19 @@ export class WebSiteDesigner {
     });
     host.querySelector("#wnType")?.addEventListener("change", (e) => {
       n.nodeType = e.target.value;
-      n.icon = n.nodeType === "report" ? "sheet" : (n.nodeType === "document" ? "doc" : (n.nodeType === "iframe" ? "link" : "screen"));
+      n.icon = n.nodeType === "report" ? "sheet" : (n.nodeType === "document" ? "doc" : (n.nodeType === "iframe" ? "link" : (n.nodeType === "portal_blocks" ? "home" : "screen")));
+      if (n.nodeType === "portal_blocks" && !Array.isArray(n.blocks)) {
+        n.blocks = [
+          { kind: "hero", title: this.currentSite?.name || "业务门户首页", subtitle: "实时监测 · 智能决策 · 一站式数据门户", ctaText: "查看核心大屏", ctaNodeId: "" },
+          { kind: "kpi_strip", items: [{ label: "核心指标", value: "99.8", unit: "%" }, { label: "在线站点", value: "24", unit: "座" }, { label: "日均请求", value: "12.6", unit: "万" }] },
+        ];
+      }
       this.renderNodeEditor();
       this.renderNavTree();
       this._scheduleSaveAndPreview();
     });
+    host.querySelector("#wnCustomHtml")?.addEventListener("input", (e) => { n.htmlContent = e.target.value; this._scheduleSaveAndPreview(); });
+    host.querySelector("#btnWnEditBlocks")?.addEventListener("click", () => this.openPortalBlocksModal(n));
     host.querySelector("#wnTarget")?.addEventListener("change", (e) => {
       const [tid, tcode] = String(e.target.value || "").split("|");
       n.targetId = Number(tid) || 0;
@@ -862,6 +1034,12 @@ export class WebSiteDesigner {
           <label>圆角(px)<input type="number" min="0" max="16" class="ctrl-input mono" id="wtRadius" value="${Number(ct.radiusPx ?? 6)}" /></label>
           <label>内容边距(px)<input type="number" min="0" max="24" class="ctrl-input mono" id="wtPad" value="${Number(ct.contentPadding ?? 8)}" /></label>
         </div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
+          <label style="font-size:10px;">背景<input type="color" class="ctrl-input" id="wtBg" value="${/^#[0-9a-f]{6}$/i.test(ct.bgColor || "") ? ct.bgColor : "#071226"}" style="height:24px;padding:1px;" /></label>
+          <label style="font-size:10px;">顶栏<input type="color" class="ctrl-input" id="wtHdr" value="${/^#[0-9a-f]{6}$/i.test(ct.headerBg || "") ? ct.headerBg : "#0B192E"}" style="height:24px;padding:1px;" /></label>
+          <label style="font-size:10px;">侧栏<input type="color" class="ctrl-input" id="wtSide" value="${/^#[0-9a-f]{6}$/i.test(ct.sidebarBg || "") ? ct.sidebarBg : "#0F1D35"}" style="height:24px;padding:1px;" /></label>
+          <label style="font-size:10px;">文字<input type="color" class="ctrl-input" id="wtTxt" value="${/^#[0-9a-f]{6}$/i.test(ct.textColor || "") ? ct.textColor : "#E2E8F0"}" style="height:24px;padding:1px;" /></label>
+        </div>
         <b>左栏目录配置</b>
         <div class="prop-row2">
           <select class="ctrl-select" id="wpSideMode" title="左栏呈现方式">
@@ -885,6 +1063,10 @@ export class WebSiteDesigner {
       body.querySelector("#wtFont")?.addEventListener("change", (e) => { ct.fontFamily = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wtRadius")?.addEventListener("change", (e) => { ct.radiusPx = Number(e.target.value); this._scheduleSaveAndPreview(); });
       body.querySelector("#wtPad")?.addEventListener("change", (e) => { ct.contentPadding = Number(e.target.value); this._scheduleSaveAndPreview(); });
+      body.querySelector("#wtBg")?.addEventListener("input", (e) => { ct.bgColor = e.target.value; this._scheduleSaveAndPreview(); });
+      body.querySelector("#wtHdr")?.addEventListener("input", (e) => { ct.headerBg = e.target.value; this._scheduleSaveAndPreview(); });
+      body.querySelector("#wtSide")?.addEventListener("input", (e) => { ct.sidebarBg = e.target.value; this._scheduleSaveAndPreview(); });
+      body.querySelector("#wtTxt")?.addEventListener("input", (e) => { ct.textColor = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpSideMode")?.addEventListener("change", (e) => { cfg.sidebar.displayMode = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpSideW")?.addEventListener("change", (e) => { cfg.sidebar.width = Number(e.target.value) || 236; this._scheduleSaveAndPreview(); });
       body.querySelector("#wpSideSearch")?.addEventListener("change", (e) => { cfg.sidebar.showSearch = e.target.checked; this._scheduleSaveAndPreview(); });
@@ -917,6 +1099,10 @@ export class WebSiteDesigner {
           <label class="btn btn-xs" style="text-align:center;cursor:pointer;">上传Logo<input type="file" id="whLogoFile" accept="image/*" style="display:none;" /></label>
         </div>
         <input class="ctrl-input mono" id="whLogoUrl" value="${esc(cfg.header.logoUrl || "")}" placeholder="自定义 Logo URL（留空用预设）" />
+        <div class="prop-row2">
+          <input class="ctrl-input mono" id="whFavUrl" value="${esc(cfg.site.faviconUrl || "")}" placeholder="浏览器标签 Favicon URL" />
+          <label class="btn btn-xs" style="text-align:center;cursor:pointer;">上传图标<input type="file" id="whFavFile" accept="image/*" style="display:none;" /></label>
+        </div>
         <input class="ctrl-input" id="whBadge" value="${esc(cfg.header.statusBadge || "")}" placeholder="右上状态徽标（如 系统在线）" />
         <b>顶栏交互控件</b>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
@@ -933,13 +1119,14 @@ export class WebSiteDesigner {
             ${[["info", "通知蓝"], ["warn", "预警橙"], ["danger", "告警红"]].map(([v, l]) => `<option value="${v}" ${(cfg.announcement.level || "info") === v ? "selected" : ""}>${l}</option>`).join("")}
           </select>
         </div>
-        <input class="ctrl-input" id="waTxt" value="${esc(cfg.announcement.text || "")}" placeholder="公告跑马灯内容" />
-        <b>底部版权页脚</b>
+        <input class="ctrl-input" id="waTxt" value="${esc(cfg.announcement.text || "")}" placeholder="公告内容（支持关闭与点击跳转）" />
+        <input class="ctrl-input mono" id="waLink" value="${esc(cfg.announcement.linkUrl || "")}" placeholder="可选：公告点击跳转链接 https://..." />
+        <b>底部版权与备案页脚</b>
         <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wfVis" ${cfg.footer.visible !== false ? "checked" : ""} />显示底部页脚</label>
         <input class="ctrl-input" id="wfLeft" value="${esc(cfg.footer.leftText || "")}" placeholder="左下角文案" />
         <div class="prop-row2">
           <input class="ctrl-input" id="wfCenter" value="${esc(cfg.footer.centerText || "")}" placeholder="居中版权" />
-          <input class="ctrl-input" id="wfRight" value="${esc(cfg.footer.rightText || "")}" placeholder="右侧版本" />
+          <input class="ctrl-input" id="wfRight" value="${esc(cfg.footer.rightText || "")}" placeholder="右侧版本 / 备案号" />
         </div>`;
       body.querySelector("#whVis")?.addEventListener("change", (e) => { cfg.header.visible = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#whH")?.addEventListener("change", (e) => { cfg.header.height = Number(e.target.value) || 48; this._scheduleSaveAndPreview(); });
@@ -949,6 +1136,21 @@ export class WebSiteDesigner {
       body.querySelector("#whSub")?.addEventListener("input", (e) => { cfg.site.subtitle = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#whLogoPreset")?.addEventListener("change", (e) => { cfg.header.logoPreset = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#whLogoUrl")?.addEventListener("input", (e) => { cfg.header.logoUrl = e.target.value.trim(); this._scheduleSaveAndPreview(); });
+      body.querySelector("#whFavUrl")?.addEventListener("input", (e) => { cfg.site.faviconUrl = e.target.value.trim(); this._scheduleSaveAndPreview(); });
+      body.querySelector("#whFavFile")?.addEventListener("change", async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        try {
+          const dataUrl = await readFileAsDataUrl(f);
+          const url = await uploadDataUrlAsAsset(dataUrl, f.name);
+          cfg.site.faviconUrl = url;
+          this.renderPropPanel();
+          this._scheduleSaveAndPreview();
+          showToast("浏览器 Favicon 已上传", "ok");
+        } catch (err) {
+          showToast(`上传失败: ${err.message}`, "err");
+        }
+      });
       body.querySelector("#whLogoFile")?.addEventListener("change", async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
@@ -970,6 +1172,7 @@ export class WebSiteDesigner {
       body.querySelector("#waEn")?.addEventListener("change", (e) => { cfg.announcement.enabled = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#waLvl")?.addEventListener("change", (e) => { cfg.announcement.level = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#waTxt")?.addEventListener("input", (e) => { cfg.announcement.text = e.target.value; this._scheduleSaveAndPreview(); });
+      body.querySelector("#waLink")?.addEventListener("input", (e) => { cfg.announcement.linkUrl = e.target.value.trim(); this._scheduleSaveAndPreview(); });
       body.querySelector("#wfVis")?.addEventListener("change", (e) => { cfg.footer.visible = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#wfLeft")?.addEventListener("input", (e) => { cfg.footer.leftText = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wfCenter")?.addEventListener("input", (e) => { cfg.footer.centerText = e.target.value; this._scheduleSaveAndPreview(); });
@@ -985,6 +1188,8 @@ export class WebSiteDesigner {
           <label><input type="checkbox" id="wiKeys" ${cfg.interaction.enableHotkeys !== false ? "checked" : ""} /> Alt+←/→ 翻页</label>
           <label><input type="checkbox" id="wiCrumb" ${cfg.interaction.showBreadcrumb !== false ? "checked" : ""} /> 面包屑导航</label>
         </div>
+        <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="wiGlobalSearch" ${cfg.interaction.globalSearch !== false ? "checked" : ""} /> 启用 Ctrl+K 全站快捷搜索面板</label>
+        <input class="ctrl-input" id="wiSeoDesc" value="${esc(cfg.site.seoDescription || "")}" placeholder="站点 SEO / 分享摘要描述" />
         <b>访问口令门禁 / 演示欢迎页</b>
         <div class="prop-row2">
           <label><input type="checkbox" id="wgEn" ${cfg.authGate.enabled ? "checked" : ""} /> 开启访问门禁</label>
@@ -999,6 +1204,8 @@ export class WebSiteDesigner {
       body.querySelector("#wiRef")?.addEventListener("change", (e) => { cfg.interaction.autoRefreshSec = Number(e.target.value) || 0; this._scheduleSaveAndPreview(); });
       body.querySelector("#wiKeys")?.addEventListener("change", (e) => { cfg.interaction.enableHotkeys = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#wiCrumb")?.addEventListener("change", (e) => { cfg.interaction.showBreadcrumb = e.target.checked; this._scheduleSaveAndPreview(); });
+      body.querySelector("#wiGlobalSearch")?.addEventListener("change", (e) => { cfg.interaction.globalSearch = e.target.checked; this._scheduleSaveAndPreview(); });
+      body.querySelector("#wiSeoDesc")?.addEventListener("input", (e) => { cfg.site.seoDescription = e.target.value.trim(); this._scheduleSaveAndPreview(); });
       body.querySelector("#wgEn")?.addEventListener("change", (e) => { cfg.authGate.enabled = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#wgGuest")?.addEventListener("change", (e) => { cfg.authGate.allowGuest = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#wgTitle")?.addEventListener("input", (e) => { cfg.authGate.title = e.target.value; this._scheduleSaveAndPreview(); });
@@ -1011,10 +1218,14 @@ export class WebSiteDesigner {
         <select class="ctrl-select" id="wbMode">
           ${[["preset", "内置科技底图预设"], ["image", "自定义底图图片"], ["color", "纯色背景"], ["theme_default", "跟随主题默认"]].map(([v, l]) => `<option value="${v}" ${(cfg.background.mode || "preset") === v ? "selected" : ""}>${l}</option>`).join("")}
         </select>
-        <b>预设底图</b>
-        <select class="ctrl-select" id="wbPreset">
-          ${(this.presets.backgrounds || []).map((b) => `<option value="${esc(b.id)}" ${cfg.background.presetId === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
-        </select>
+        <b>预设底图（点击缩略图直换）</b>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
+          ${(this.presets.backgrounds || []).map((b) => `
+            <button type="button" class="btn btn-xs" data-pick-bg="${esc(b.id)}" style="display:flex;align-items:center;gap:6px;padding:4px 6px;border-color:${cfg.background.presetId === b.id && (cfg.background.mode || "preset") === "preset" ? "var(--accent)" : "var(--border-subtle)"};">
+              <span style="width:22px;height:14px;border-radius:2px;background-color:#071226;background-image:${b.css};background-size:10px 10px;border:1px solid rgba(148,163,184,.3);flex-shrink:0;"></span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;">${esc(b.name)}</span>
+            </button>`).join("")}
+        </div>
         <b>自定义底图（上传或 URL）</b>
         <div class="prop-row2">
           <input class="ctrl-input mono" id="wbImgUrl" value="${esc(cfg.background.imageUrl || "")}" placeholder="/api/uploads/..." />
@@ -1032,7 +1243,12 @@ export class WebSiteDesigner {
         </div>
         <input class="ctrl-input mono" id="wbOverlay" value="${esc(cfg.background.overlayColor || "rgba(7,18,38,0.35)")}" placeholder="前景遮罩色 rgba(...)" />`;
       body.querySelector("#wbMode")?.addEventListener("change", (e) => { cfg.background.mode = e.target.value; this._scheduleSaveAndPreview(); });
-      body.querySelector("#wbPreset")?.addEventListener("change", (e) => { cfg.background.presetId = e.target.value; cfg.background.mode = "preset"; this._scheduleSaveAndPreview(); });
+      body.querySelectorAll("[data-pick-bg]").forEach((btn) => btn.addEventListener("click", () => {
+        cfg.background.presetId = btn.dataset.pickBg;
+        cfg.background.mode = "preset";
+        this.renderPropPanel();
+        this._scheduleSaveAndPreview();
+      }));
       body.querySelector("#wbImgUrl")?.addEventListener("input", (e) => { cfg.background.imageUrl = e.target.value.trim(); if (cfg.background.imageUrl) cfg.background.mode = "image"; this._scheduleSaveAndPreview(); });
       body.querySelector("#wbImgFile")?.addEventListener("change", async (e) => {
         const f = e.target.files?.[0];
@@ -1084,6 +1300,94 @@ export class WebSiteDesigner {
     }
   }
 
+  /** 门户区块积木编辑器弹窗（支持 6 种高展示度区块增删改序） */
+  openPortalBlocksModal(node) {
+    document.getElementById("wsPortalBlocksModal")?.remove();
+    const wrap = document.createElement("div");
+    wrap.id = "wsPortalBlocksModal";
+    wrap.className = "modal-mask open";
+    const blks = Array.isArray(node.blocks) ? JSON.parse(JSON.stringify(node.blocks)) : [];
+    const kindLabels = {
+      hero: "巨幕横幅 (Hero)", kpi_strip: "成果数字墙 (KPI)", feature_cards: "业务入口卡片",
+      split_media: "左右图文介绍", timeline_news: "动态时间轴", contact_card: "联系与值班卡",
+    };
+    const draw = () => {
+      wrap.innerHTML = `
+        <div class="modal-card" style="width:660px;max-width:94vw;">
+          <div class="modal-head">
+            <span>🧩 门户区块积木编排 · ${esc(node.title || "门户首页")}</span>
+            <button type="button" class="btn btn-xs btn-ghost" id="wpbClose">✕</button>
+          </div>
+          <div class="modal-body" style="display:grid;gap:8px;max-height:68vh;overflow:auto;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              ${Object.entries(kindLabels).map(([k, l]) => `<button type="button" class="btn btn-xs" data-wpb-add="${k}">+ ${l}</button>`).join("")}
+            </div>
+            <div style="display:grid;gap:6px;">
+              ${blks.map((b, idx) => `
+                <div style="padding:8px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-elevated);display:grid;gap:5px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <b style="font-size:12px;">#${idx + 1} ${esc(kindLabels[b.kind] || b.kind)}</b>
+                    <div style="display:flex;gap:3px;">
+                      <button type="button" class="btn btn-xs" data-wpb-up="${idx}">↑</button>
+                      <button type="button" class="btn btn-xs" data-wpb-dn="${idx}">↓</button>
+                      <button type="button" class="btn btn-xs btn-ghost" data-wpb-del="${idx}" style="color:var(--danger);">✕</button>
+                    </div>
+                  </div>
+                  <div class="prop-row2">
+                    <input class="ctrl-input" data-wpb-f="title" data-wpb-i="${idx}" value="${esc(b.title || "")}" placeholder="区块标题" />
+                    <input class="ctrl-input" data-wpb-f="subtitle" data-wpb-i="${idx}" value="${esc(b.subtitle || b.body || b.address || "")}" placeholder="副标题 / 正文 / 地址" />
+                  </div>
+                </div>`).join("") || `<div style="padding:20px;text-align:center;color:var(--text-tertiary);">点击上方按钮添加展示区块</div>`}
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-sm" id="wpbCancel">取消</button>
+            <button type="button" class="btn btn-sm btn-primary" id="wpbSave">应用区块配置</button>
+          </div>
+        </div>`;
+      wrap.querySelector("#wpbClose").onclick = () => wrap.remove();
+      wrap.querySelector("#wpbCancel").onclick = () => wrap.remove();
+      wrap.querySelectorAll("[data-wpb-add]").forEach((btn) => {
+        btn.onclick = () => {
+          const k = btn.dataset.wpbAdd;
+          if (k === "kpi_strip") blks.push({ kind: k, items: [{ label: "核心指标", value: "99.9", unit: "%" }, { label: "活跃终端", value: "128", unit: "台" }, { label: "日吞吐量", value: "4.8", unit: "GWh" }] });
+          else if (k === "feature_cards") blks.push({ kind: k, title: "业务快捷入口", items: [{ title: "实时监控大屏", desc: "全网态势一览" }, { title: "统计分析报表", desc: "多维经营台账" }] });
+          else if (k === "timeline_news") blks.push({ kind: k, title: "最新运行动态", items: [{ date: "2026-12-05", text: "全网调度指标平稳达标" }, { date: "2026-12-01", text: "完成新版本大屏上线" }] });
+          else if (k === "contact_card") blks.push({ kind: k, title: "运行值班中心", address: "全天候运维保障", phone: "400-800-2026", email: "ops@portal.local" });
+          else blks.push({ kind: k, title: kindLabels[k], subtitle: "输入展示描述文案" });
+          draw();
+        };
+      });
+      wrap.querySelectorAll("[data-wpb-up]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.wpbUp); if (i > 0) { [blks[i - 1], blks[i]] = [blks[i], blks[i - 1]]; draw(); } };
+      });
+      wrap.querySelectorAll("[data-wpb-dn]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.wpbDn); if (i < blks.length - 1) { [blks[i + 1], blks[i]] = [blks[i], blks[i + 1]]; draw(); } };
+      });
+      wrap.querySelectorAll("[data-wpb-del]").forEach((btn) => {
+        btn.onclick = () => { blks.splice(Number(btn.dataset.wpbDel), 1); draw(); };
+      });
+      wrap.querySelectorAll("[data-wpb-f]").forEach((inp) => {
+        inp.oninput = () => {
+          const i = Number(inp.dataset.wpbI);
+          const f = inp.dataset.wpbF;
+          if (f === "subtitle" && blks[i].kind === "split_media") blks[i].body = inp.value;
+          else if (f === "subtitle" && blks[i].kind === "contact_card") blks[i].address = inp.value;
+          else blks[i][f] = inp.value;
+        };
+      });
+      wrap.querySelector("#wpbSave").onclick = () => {
+        node.blocks = blks;
+        wrap.remove();
+        this.renderNodeEditor();
+        this._scheduleSaveAndPreview();
+        showToast(`已更新 ${blks.length} 个门户区块`, "ok");
+      };
+    };
+    document.body.appendChild(wrap);
+    draw();
+  }
+
   _applyViewportSize() {
     const frame = document.getElementById("webPreviewFrame");
     if (!frame) return;
@@ -1091,6 +1395,11 @@ export class WebSiteDesigner {
       frame.style.width = "412px";
       frame.style.maxWidth = "412px";
       frame.style.height = "94%";
+      frame.style.aspectRatio = "";
+    } else if (this.viewportMode === "tablet") {
+      frame.style.width = "768px";
+      frame.style.maxWidth = "768px";
+      frame.style.height = "96%";
       frame.style.aspectRatio = "";
     } else if (this.viewportMode === "wall") {
       frame.style.width = "100%";
@@ -1119,6 +1428,7 @@ export class WebSiteDesigner {
   }
 
   _scheduleSaveAndPreview() {
+    this._pushHistorySnapshot();
     this._pushLivePatch();
     if (this._previewTimer) clearTimeout(this._previewTimer);
     this._previewTimer = setTimeout(() => this.saveCurrentSite(true, false), 600);
@@ -1128,6 +1438,6 @@ export class WebSiteDesigner {
     const frame = document.getElementById("webPreviewFrame");
     if (!frame || !this.currentSite) return;
     this._applyViewportSize();
-    frame.src = `/site/${encodeURIComponent(this.currentSite.code)}?_t=${Date.now()}`;
+    frame.src = `/site/${encodeURIComponent(this.currentSite.code)}?preview=1&_t=${Date.now()}`;
   }
 }

@@ -179,11 +179,21 @@ def serve_help_manual() -> FileResponse:
 
 
 @app.get("/site/{site_code}", include_in_schema=False)
-def serve_published_web_site(site_code: str) -> HTMLResponse:
-    """提供独立发布的场景 Web 门户网站运行页（零设计器壳层，支持在线动态刷新）。"""
+def serve_published_web_site(site_code: str, preview: int = 0) -> HTMLResponse:
+    """提供独立发布的场景 Web 门户网站运行页（草稿态仅允许 ?preview=1 设计器预览）。"""
     site = get_web_site_by_code(site_code)
     if not site:
         return HTMLResponse("<h3>404 - Web 站点不存在或已下线</h3>", status_code=404)
+    if str(site.get("status") or "draft") != "published" and not preview:
+        return HTMLResponse(
+            "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='UTF-8'/><title>站点尚未发布</title></head>"
+            "<body style='font-family:system-ui,sans-serif;background:#071226;color:#E2E8F0;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;'>"
+            "<div style='text-align:center;padding:28px 36px;border:1px solid rgba(56,189,248,.25);border-radius:12px;background:rgba(15,23,42,.85);'>"
+            "<h3 style='margin:0 0 8px;color:#38BDF8;'>该 Web 站点当前处于草稿状态</h3>"
+            "<p style='margin:0;font-size:13px;color:#94A3B8;'>请在「快速建站」设计器中点击「发布」后再对外访问。</p>"
+            "</div></body></html>",
+            status_code=403,
+        )
     return HTMLResponse(
         content=render_published_site_html(site, standalone=False),
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},

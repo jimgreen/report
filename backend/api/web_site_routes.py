@@ -47,6 +47,10 @@ class WebSiteGenerateBody(BaseModel):
     overwrite_code: str = ""
     layout: str = ""
     theme: str = ""
+    subtitle: str = ""
+    logo_preset: str = ""
+    logo_url: str = ""
+    include_portal_home: bool = False
 
 
 class WebSiteCloneBody(BaseModel):
@@ -86,6 +90,10 @@ def api_generate_web_site_from_scene(body: WebSiteGenerateBody) -> dict[str, Any
         overwrite_code=body.overwrite_code,
         layout=body.layout,
         theme=body.theme,
+        subtitle=body.subtitle,
+        logo_preset=body.logo_preset,
+        logo_url=body.logo_url,
+        include_portal_home=body.include_portal_home,
     )
 
 
