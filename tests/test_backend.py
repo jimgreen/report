@@ -1596,7 +1596,7 @@ def test_v53_excel_sheet_template_inspect_and_import(client):
     assert sh["cells"]["2,1"]["style"]["format"] == "currency"
     assert sh["cells"]["2,1"]["style"]["wrap"] is True
     assert sh["cells"]["2,2"]["value"] == "=B3/B4"
-    assert sh["cells"]["2,2"]["style"]["format"] == "percent"
+    assert sh["cells"]["2,2"]["style"]["format"] == "percent_ratio"
     assert sh["cells"]["3,1"]["value"] == "=SUM(B3:B3)"
     assert sh["cells"]["3,1"]["style"]["borderBottom"] == "double"
     assert sh["freeze"] == {"row": 2, "col": 0}

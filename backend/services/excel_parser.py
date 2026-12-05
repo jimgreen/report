@@ -330,13 +330,15 @@ def _map_excel_num_fmt(nf: str | None) -> str:
     s = raw.lower()
     if not s or s == "general" or s == "@":
         return ""
-    if s in ('0.00"%"', '0.0"%"', '0"%"', "0.00%", "0.0%", "0%"):
+    if s in ('0.00"%"', '0.0"%"', '0"%"'):
         return "percent"
+    if s in ("0.00%", "0.0%", "0%"):
+        return "percent_ratio"
     # 含自定义引号文字（如 0.0"万元"、#,##0"件"）优先原样保留自定义格式串
     if '"' in raw:
         return raw
     if "%" in s:
-        return "percent"
+        return "percent_ratio"
     if "¥" in s or "￥" in s or "$" in s or "cny" in s:
         return "currency"
     if any(k in s for k in ("yyyy", "yy-mm", "mm-dd", "yyyy/mm", "m/d")):
@@ -586,7 +588,7 @@ def parse_excel_sheet_to_report_template(
                         hidden_cols.append(c)
                     w_val = getattr(cd, "width", None)
                     if w_val and w_val > 0:
-                        col_widths[str(c)] = max(42, min(420, int(round(float(w_val) * 8.2))))
+                        col_widths[str(c)] = max(42, min(420, int(round(float(w_val) * 7.6))))
 
             row_heights: dict[str, int] = {}
             hidden_rows: list[int] = []
@@ -624,7 +626,8 @@ def parse_excel_sheet_to_report_template(
                     val: Any = ""
                     if raw_v is not None:
                         if hasattr(raw_v, "strftime"):
-                            val = raw_v.strftime("%Y-%m-%d")
+                            has_time = bool(getattr(raw_v, "hour", 0) or getattr(raw_v, "minute", 0) or getattr(raw_v, "second", 0))
+                            val = raw_v.strftime("%Y-%m-%d %H:%M:%S" if has_time else "%Y-%m-%d")
                         elif isinstance(raw_v, (int, float)):
                             val = raw_v
                         else:
@@ -642,7 +645,7 @@ def parse_excel_sheet_to_report_template(
                         if fnt.strike:
                             st["strike"] = True
                         if fnt.size and int(round(float(fnt.size))) != 11:
-                            st["fontSize"] = max(9, min(32, int(round(float(fnt.size) * 1.1))))
+                            st["fontSize"] = max(9, min(32, int(round(float(fnt.size)))))
                         if fnt.name and fnt.name not in ("Calibri", "宋体", "SimSun", "等线"):
                             st["fontFamily"] = fnt.name
                         fc = _openpyxl_color_to_hex(fnt.color)
@@ -704,13 +707,16 @@ def parse_excel_sheet_to_report_template(
                         st["format"] = nf_mapped
 
                     cmt_text = str(xl_c.comment.text).strip() if getattr(xl_c, "comment", None) and xl_c.comment.text else ""
-                    if val != "" or st or cmt_text:
+                    hl_target = str(getattr(getattr(xl_c, "hyperlink", None), "target", "") or "").strip()
+                    if val != "" or st or cmt_text or hl_target:
                         cell_entry: dict[str, Any] = {"value": val, "style": st}
                         if cmt_text:
                             cell_entry["comment"] = cmt_text
+                        if hl_target:
+                            cell_entry["hyperlink"] = hl_target
                         cells[f"{r},{c}"] = cell_entry
 
-            # 提取列表型数据有效性（DataValidation type="list"）
+            # 提取列表型数据有效性（DataValidation type="list"，支持字面列表与单元格区域引用）
             dvs = getattr(getattr(ws, "data_validations", None), "dataValidation", None) or []
             for dv in dvs:
                 if str(getattr(dv, "type", "") or "").lower() != "list":
@@ -724,6 +730,33 @@ def parse_excel_sheet_to_report_template(
                     opts = [x.strip() for x in f1.split(",") if x.strip()]
                 else:
                     opts = []
+                    ref_body = f1[1:].strip()
+                    ref_ws = ws
+                    if "!" in ref_body:
+                        sh_part, ref_body = ref_body.split("!", 1)
+                        sh_clean = sh_part.strip().strip("'")
+                        if sh_clean in wb.sheetnames:
+                            ref_ws = wb[sh_clean]
+                    ref_clean = ref_body.replace("$", "").strip()
+                    try:
+                        ref_cells = ref_ws[ref_clean]
+                        flat_cells = []
+                        if isinstance(ref_cells, tuple):
+                            for row_or_c in ref_cells:
+                                if isinstance(row_or_c, tuple):
+                                    flat_cells.extend(row_or_c)
+                                else:
+                                    flat_cells.append(row_or_c)
+                        else:
+                            flat_cells.append(ref_cells)
+                        for rc_obj in flat_cells:
+                            rv = getattr(rc_obj, "value", None)
+                            if rv is not None and str(rv).strip():
+                                opts.append(str(rv).strip())
+                            if len(opts) >= 100:
+                                break
+                    except Exception:
+                        opts = []
                 if not opts:
                     continue
                 sqref = getattr(dv, "sqref", None)
@@ -784,10 +817,29 @@ def parse_excel_sheet_to_report_template(
                 sheet_obj["printArea"] = print_area
             if row_groups:
                 sheet_obj["rowGroups"] = row_groups
+            af_ref = str(getattr(getattr(ws, "auto_filter", None), "ref", "") or "").strip()
+            if af_ref:
+                sheet_obj["autoFilter"] = af_ref
+            if getattr(ws, "sheet_state", "visible") == "hidden":
+                sheet_obj["hidden"] = True
+            if bool(getattr(getattr(ws, "protection", None), "sheet", False)):
+                sheet_obj["protected"] = True
+
+            named_ranges: dict[str, str] = {}
+            try:
+                for dn_name, dn_obj in (getattr(wb, "defined_names", None) or {}).items():
+                    attr_txt = str(getattr(dn_obj, "attr_text", "") or "").strip()
+                    if dn_name and attr_txt and not str(dn_name).startswith("_xlnm."):
+                        named_ranges[str(dn_name)] = attr_txt.replace("$", "")
+            except Exception:
+                pass
+            if named_ranges:
+                sheet_obj["namedRanges"] = named_ranges
             return {
                 "sourceFormat": "xlsx",
                 "sheetName": target_name,
                 "sheet": sheet_obj,
+                "namedRanges": named_ranges,
                 "printConfig": {"paper": paper, "orientation": orient, "marginMm": 12},
             }
         finally:

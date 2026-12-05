@@ -1684,8 +1684,14 @@ def _parse_inline_html_runs(raw_html: str, base: dict[str, Any]) -> list[dict[st
                 cur["italic"] = True
             elif t == "u":
                 cur["underline"] = True
+            elif t == "ins":
+                cur["underline"] = True
+                if "doc-rev-ins" in attr_map.get("class", ""):
+                    cur["color"] = "DC2626"
             elif t in ("s", "del", "strike"):
                 cur["strike"] = True
+                if t == "del" and "doc-rev-del" in attr_map.get("class", ""):
+                    cur["color"] = "DC2626"
             elif t == "sup":
                 cur["vert"] = "superscript"
             elif t == "sub":
@@ -1903,7 +1909,21 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
             if show_ftr:
                 s_refs.append('<w:footerReference w:type="even" r:id="rId8"/>')
         t_pg = "<w:titlePg/>" if diff_first else ""
-        pn_xml = f'<w:pgNumType w:start="{page_num_start}"/>' if page_num_start > 1 else ""
+        pn_fmt_map = {
+            "roman": "upperRoman",
+            "upperRoman": "upperRoman",
+            "lowerRoman": "lowerRoman",
+            "chinese": "chineseCountingThousand",
+            "arabic": "decimal",
+        }
+        pn_fmt_raw = str(page.get("pageNumFormat") or "arabic")
+        pn_fmt = pn_fmt_map.get(pn_fmt_raw, "decimal")
+        pn_attrs = []
+        if pn_fmt != "decimal":
+            pn_attrs.append(f'w:fmt="{pn_fmt}"')
+        if page_num_start > 1:
+            pn_attrs.append(f'w:start="{page_num_start}"')
+        pn_xml = f'<w:pgNumType {" ".join(pn_attrs)}/>' if pn_attrs else ""
         c_xml = f'<w:cols w:num="{cols_num}" w:space="425"/>' if cols_num in (2, 3) else ""
         td_xml = '<w:textDirection w:val="tbRl"/>' if page.get("textDirection") == "vertical" else ""
         ln_xml = '<w:lnNumType w:countBy="1" w:restart="newPage"/>' if page.get("showLineNumbers") else ""
@@ -2090,13 +2110,48 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         body_el.append(p_node)
         return p_node
 
+    def _px_to_half_pt(val: Any, default_pt: float) -> int:
+        if val in (None, ""):
+            return int(round(default_pt * 2))
+        try:
+            fv = float(val)
+            # 前端字号下拉按 CSS px 存储（如 14px = 10.5pt），换算为 Word half-pt（px * 0.75 * 2 = px * 1.5）
+            return max(14, min(96, int(round(fv * 1.5))))
+        except (TypeError, ValueError):
+            return int(round(default_pt * 2))
+
+    def _format_ol_prefix(counter: int, indent_lvl: int) -> str:
+        if indent_lvl == 1:
+            ch = chr(ord("a") + ((counter - 1) % 26))
+            return f"{ch}. "
+        if indent_lvl >= 2:
+            romans = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii"]
+            return f"{romans[(counter - 1) % len(romans)]}. "
+        return f"{counter}. "
+
+    bm_seq = 100
+
+    def _attach_bookmark_to_p(p_node: ET.Element, bm_name: str) -> None:
+        nonlocal bm_seq
+        safe_bm = re.sub(r"[^A-Za-z0-9_\u4e00-\u9fff]", "_", str(bm_name or "").strip())[:40]
+        if not safe_bm:
+            return
+        bm_seq += 1
+        p_node.insert(0, ET.fromstring(f'<w:bookmarkStart xmlns:w="{W_NS}" w:id="{bm_seq}" w:name="{xml_escape(safe_bm)}"/>'))
+        p_node.append(ET.fromstring(f'<w:bookmarkEnd xmlns:w="{W_NS}" w:id="{bm_seq}"/>'))
+
     ol_counter = 0
     ml_counters = [0, 0, 0]
     fig_counter = 0
     for blk in rendered.get("blocks") or []:
         btype = blk.get("type", "paragraph")
         if btype == "paragraph" and blk.get("listType") == "ol":
-            if blk.get("olReset"):
+            if blk.get("olStart") not in (None, ""):
+                try:
+                    ol_counter = max(1, int(blk.get("olStart"))) - 1
+                except (TypeError, ValueError):
+                    pass
+            elif blk.get("olReset"):
                 ol_counter = 0
             ol_counter += 1
         elif not (btype == "chart" and blk.get("chartType") == "image"):
@@ -2134,11 +2189,11 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         elif btype == "heading":
             lvl = max(1, min(4, int(blk.get("level", 2) or 2)))
             def_pt = {1: 20, 2: 15, 3: 13, 4: 11.5}[lvl]
-            sz = int((blk.get("fontSize") or def_pt) * 2)
+            sz = _px_to_half_pt(blk.get("fontSize"), def_pt)
             col = _css_color_to_hex6(blk.get("color")) or ("0F2942" if lvl == 1 else "1E3A8A")
             sb = int(float(blk["spaceBefore"]) * 15) if blk.get("spaceBefore") not in (None, "") else 220
             sa = int(float(blk["spaceAfter"]) * 15) if blk.get("spaceAfter") not in (None, "") else 120
-            _add_p(
+            h_el = _add_p(
                 blk.get("text", ""),
                 rich_html=str(blk.get("html") or ""),
                 bold=blk.get("bold", True) is not False,
@@ -2166,11 +2221,13 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 p_style=f"Heading{lvl}",
                 outline_lvl=lvl - 1,
             )
+            if blk.get("bookmark"):
+                _attach_bookmark_to_p(h_el, str(blk["bookmark"]))
         elif btype == "paragraph":
             col = _css_color_to_hex6(blk.get("color")) or "1E293B"
             bg = _css_color_to_hex6(blk.get("paraBg") or blk.get("bg"))
-            sz = int((blk.get("fontSize") or 10.5) * 2)
-            prefix = "• " if blk.get("listType") == "ul" else (f"{ol_counter}. " if blk.get("listType") == "ol" else (ml_prefix if blk.get("listType") == "ml" else ""))
+            sz = _px_to_half_pt(blk.get("fontSize"), 10.5)
+            prefix = "• " if blk.get("listType") == "ul" else (_format_ol_prefix(ol_counter, int(blk.get("indent") or 0)) if blk.get("listType") == "ol" else (ml_prefix if blk.get("listType") == "ml" else ""))
             sb = int(float(blk["spaceBefore"]) * 15) if blk.get("spaceBefore") not in (None, "") else 80
             sa = int(float(blk["spaceAfter"]) * 15) if blk.get("spaceAfter") not in (None, "") else 120
             p_el = _add_p(
@@ -2203,6 +2260,8 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 space_before=sb,
                 space_after=sa,
             )
+            if blk.get("bookmark"):
+                _attach_bookmark_to_p(p_el, str(blk["bookmark"]))
             _attach_comments_to_p(p_el, blk.get("comments"))
         elif btype == "callout":
             _add_p(
@@ -2262,8 +2321,8 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
             mname = f"media/report_chart_{rid_seq}.{img_ext}"
             media_files[f"word/{mname}"] = img_bytes
             rels_items.append((rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", mname, False))
-            cx_emu = min(5600000, max(2200000, int(png_w * 8600)))
-            cy_emu = min(4200000, max(1200000, int(png_h * 8600)))
+            cx_emu = min(5600000, max(450000, int((cw or png_w) * 8600)))
+            cy_emu = min(4200000, max(320000, int((ch or png_h) * 8600)))
             mode = blk.get("layoutMode") or "inline"
             img_align = "left" if mode == "wrap_left" else ("right" if mode == "wrap_right" else (blk.get("align") or "center"))
             fig_counter += 1
@@ -2640,8 +2699,10 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
     page_bg = html.escape(str(page.get("pageBg") or "#FFFFFF"))
     show_pg_bdr = bool(page.get("showPageBorder", False))
 
+    est_pages = max(1, 1 + sum(1 for b in (rendered.get("blocks") or []) if b.get("type") in ("pagebreak", "section_break", "cover_banner") or b.get("pageBreakBefore")))
+
     def _sub_pn(s: str) -> str:
-        return html.escape(s.replace("&P", str(page_num_start)).replace("&N", "1"))
+        return html.escape(s.replace("&P", str(page_num_start)).replace("&N", str(est_pages)))
 
     hl, hc, hr = _extract_hf_slots(page, "header", fallback=title)
     fl, fc, fr = _extract_hf_slots(page, "footer", fallback="")
@@ -3083,6 +3144,8 @@ body {{ font-family: {fam_prefix}"Microsoft YaHei", "Segoe UI", sans-serif; colo
 .doc-cols {{ {cols_css}{vdir_css} }}
 p.drop-cap::first-letter {{ float: left; font-size: 2.8em; line-height: 0.9; padding-right: 6px; font-weight: 700; color: #1D4ED8; }}
 @media print {{ body {{ background: #FFF; padding: 0; }} .sheet {{ box-shadow: none; padding: 0; max-width: none; }} }}
+  ins.doc-rev-ins {{ color: #DC2626; background: #FEF2F2; text-decoration: underline; }}
+  del.doc-rev-del {{ color: #DC2626; text-decoration: line-through; opacity: 0.85; }}
 </style>
 </head>
 <body>
@@ -3604,20 +3667,37 @@ def export_document_to_pdf(
                     _draw_line(margin, y + 1, margin + content_w, y + 1, rgb=(0.11, 0.31, 0.85), lw=1.1)
                 y -= 8
         elif bt == "paragraph":
-            sz = 11.0
+            if blk.get("pageBreakBefore") and y < top_y - 12:
+                _new_page()
+            raw_fs = blk.get("fontSize")
+            sz = max(7.5, min(28.0, float(raw_fs) * 0.75)) if raw_fs not in (None, "") else 11.0
+            lh_mult = max(1.1, min(2.8, float(blk.get("lineHeight") or 1.65)))
+            step_lh = max(sz * 1.25, sz * lh_mult)
+            sb_pt = max(0.0, float(blk.get("spaceBefore") or 0) * 0.75)
+            sa_pt = max(4.0, float(blk.get("spaceAfter") or 8) * 0.75)
+            if sb_pt > 0:
+                y -= sb_pt
+            p_rgb = _hex6_to_pdf_rgb(blk.get("color")) or (0.12, 0.16, 0.23)
+            p_bold = bool(blk.get("bold"))
             list_pfx = "• " if blk.get("listType") == "ul" else (f"{pdf_ol_counter}. " if blk.get("listType") == "ol" else (pdf_ml_pfx if blk.get("listType") == "ml" else ""))
             first_ind = "　" * int(round(float(blk.get("firstLineIndent") or 0)))
             indent_px = int(blk.get("indent") or 0) * 14.0
             avail_w = max(80.0, content_w - indent_px)
-            lines = _wrap_text(first_ind + list_pfx + blk.get("text", ""), (avail_w - 2.0) / sz)
+            lines = _wrap_text(first_ind + list_pfx + blk.get("text", ""), (avail_w - 2.0) / sz, bold=p_bold)
+            p_align = str(blk.get("align") or "left")
             for ln in lines:
-                _ensure_space(20)
-                tw = _text_visual_width(ln, sz)
+                _ensure_space(step_lh + 2)
+                tw = _text_visual_width(ln, sz, bold=p_bold)
                 base_x = margin + indent_px
-                tx = base_x + (avail_w - tw) / 2 if blk.get("align") == "center" else base_x
-                _draw_text(max(base_x, tx), y - sz, ln, size=sz)
-                y -= 18.5
-            y -= 6.5
+                if p_align == "center":
+                    tx = base_x + (avail_w - tw) / 2.0
+                elif p_align == "right":
+                    tx = base_x + avail_w - tw
+                else:
+                    tx = base_x
+                _draw_text(max(base_x, tx), y - sz, ln, size=sz, rgb=p_rgb, bold=p_bold)
+                y -= step_lh
+            y -= sa_pt
         elif bt in ("callout", "ai_analysis"):
             sz = 10.4
             step_lh = 16.8
@@ -3730,9 +3810,9 @@ def export_document_to_pdf(
                                 wrapped.append("")
                             else:
                                 wrapped.extend(_wrap_text(seg, max_chars_line) or [""])
-                        cell_lines_map[(rr, cc)] = wrapped[:8]
+                        cell_lines_map[(rr, cc)] = wrapped[:20]
                         if rs == 1 and len(wrapped) > 1:
-                            row_hs_pdf[rr] = max(row_hs_pdf[rr], len(wrapped[:8]) * 11.5 + 8.0)
+                            row_hs_pdf[rr] = max(row_hs_pdf[rr], len(wrapped[:20]) * 11.5 + 8.0)
 
                 total_h = sum(row_hs_pdf)
                 if total_h <= (top_y - bottom_y):
@@ -3777,8 +3857,17 @@ def export_document_to_pdf(
                         lns = cell_lines_map.get((rr_draw, cc)) or [""]
                         tot_txt_h = len(lns) * 11.2
                         base_y = ry + (rh + tot_txt_h) / 2.0 - 9.0
+                        c_al = str(c_st.get("align") or "left")
+                        c_bold = bool(c_st.get("bold"))
                         for li, ltxt in enumerate(lns):
-                            _draw_text(rx + 4, base_y - li * 11.2, ltxt, size=8.8, rgb=fg_rgb)
+                            tw_l = _text_visual_width(ltxt, 8.8, bold=c_bold)
+                            if c_al == "center":
+                                lx = rx + max(2.0, (rw - tw_l) / 2.0)
+                            elif c_al == "right":
+                                lx = rx + max(2.0, rw - tw_l - 4.0)
+                            else:
+                                lx = rx + 4.0
+                            _draw_text(lx, base_y - li * 11.2, ltxt, size=8.8, rgb=fg_rgb, bold=c_bold)
 
                 for rr in range(g_rows):
                     rh_cur = row_hs_pdf[rr]
@@ -3903,15 +3992,27 @@ def export_document_to_pdf(
                     ratio = float((blk.get("style") or {}).get("maxWidthRatio") or 0.92)
                     ratio = max(0.35, min(1.0, ratio))
                     max_img_h = float((blk.get("style") or {}).get("maxHeightPt") or 270.0)
-                    draw_w = min(content_w * ratio, 470.0)
+                    user_w_pt = float(blk.get("w") or 0) * 0.75
+                    draw_w = min(content_w * ratio, user_w_pt if user_w_pt >= 40.0 else 470.0)
                     draw_h = min(max_img_h, draw_w * (jh / max(1.0, float(jw))))
                     draw_w = draw_h * (jw / max(1.0, float(jh)))
-                    cap_txt = str(blk.get("title") or "").replace("（点击图片可放大查看细节）", "").strip()
+                    raw_cap = str(blk.get("title") or "").replace("（点击图片可放大查看细节）", "").strip()
+                    if blk.get("autoCaption"):
+                        pdf_fig_counter += 1
+                        cap_txt = f"图 {pdf_fig_counter} · {raw_cap}" if raw_cap else f"图 {pdf_fig_counter}"
+                    else:
+                        cap_txt = raw_cap
                     need_h = draw_h + (20.0 if cap_txt else 8.0)
                     _ensure_space(need_h + 6.0)
                     img_name = f"Im{len(pdf_images) + 1}"
                     pdf_images.append((img_name, jw, jh, stream_bytes, pdf_filter))
-                    ix = margin + max(0.0, (content_w - draw_w) / 2.0)
+                    img_al = str(blk.get("align") or "center")
+                    if img_al == "left":
+                        ix = margin
+                    elif img_al == "right":
+                        ix = margin + max(0.0, content_w - draw_w)
+                    else:
+                        ix = margin + max(0.0, (content_w - draw_w) / 2.0)
                     iy = y - draw_h
                     cur_cmds.append(f"q {draw_w:.2f} 0 0 {draw_h:.2f} {ix:.2f} {iy:.2f} cm /{img_name} Do Q")
                     _draw_rect(ix, iy, draw_w, draw_h, stroke=(0.82, 0.85, 0.90), lw=0.6)

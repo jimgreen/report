@@ -67,6 +67,8 @@ def format_display_value(value: Any, fmt: str | None, hide_zero: bool = False) -
         return f"¥{num:,.2f}"
     if fmt == "accounting":
         return f"¥ {num:,.2f}"
+    if fmt == "percent_ratio":
+        return f"{num * 100:.2f}%"
     if fmt == "percent":
         return f"{num:.2f}%"
     if fmt == "scientific":
@@ -1483,6 +1485,7 @@ def render_report(
         "sheets": rendered_sheets,
         "params": resolved_params,
         "printConfig": print_cfg,
+        "namedRanges": dict(report_config.get("namedRanges") or {}),
         "errors": dataset_errors,
         "truncatedDatasets": truncated_datasets,
     }

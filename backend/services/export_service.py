@@ -136,6 +136,7 @@ def _excel_num_format(fmt: str | None) -> str:
         "currency": "¥#,##0.00",
         "accounting": '_ "¥"* #,##0.00_ ;_ "¥"* -#,##0.00_ ;_ "¥"* "-"??_ ;_ @_ ',
         "percent": '0.00"%"',
+        "percent_ratio": "0.00%",
         "scientific": "0.00E+00",
         "date": "yyyy-mm-dd",
         "time": "hh:mm:ss",
@@ -196,7 +197,7 @@ def _export_report_to_xlsx_stream(
                     if c < 0 or c >= limit_c:
                         continue
                     formula_str = str(cd.get("formula") or "").strip() if isinstance(cd, dict) else ""
-                    if keep_formulas and formula_str.startswith("="):
+                    if keep_formulas and formula_str.startswith("=") and not formula_str.startswith("=#{") and not _NON_EXCEL_PRIVATE_FN_RE.search(formula_str):
                         line_vals[c] = formula_str
                     else:
                         raw_v = cd.get("raw") if isinstance(cd, dict) else cd
@@ -204,6 +205,30 @@ def _export_report_to_xlsx_stream(
                         num = to_number(raw_v)
                         line_vals[c] = num if (num is not None and raw_v not in ("", None)) else disp_v
                 ws.append(line_vals)
+
+    # 写入工作簿级命名区域（DefinedName）并开启打开时自动重算
+    named_ranges_all: dict[str, str] = dict(rendered.get("namedRanges") or {})
+    for sh in sheets:
+        if isinstance(sh.get("namedRanges"), dict):
+            named_ranges_all.update(sh["namedRanges"])
+    if named_ranges_all:
+        try:
+            from openpyxl.workbook.defined_name import DefinedName
+            first_sheet_title = wb.sheetnames[0] if wb.sheetnames else "Sheet1"
+            for dn_key, dn_ref in named_ranges_all.items():
+                dn_name = str(dn_key or "").strip()
+                dn_val = str(dn_ref or "").strip()
+                if not dn_name or not dn_val:
+                    continue
+                if "!" not in dn_val:
+                    dn_val = f"'{first_sheet_title}'!{dn_val}"
+                wb.defined_names[dn_name] = DefinedName(name=dn_name, attr_text=dn_val)
+        except Exception:
+            pass
+    try:
+        wb.calculation.fullCalcOnLoad = True
+    except Exception:
+        pass
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -258,6 +283,8 @@ def export_report_to_xlsx(
             r_end = min(total_rows, r_start + chunk_size)
             ws_title = base_name if chunk_idx == 0 else f"{base_name}_{chunk_idx + 1}"
             ws = wb.create_sheet(title=ws_title[:31])
+            if sheet.get("hidden"):
+                ws.sheet_state = "hidden"
             tab_hex = _clean_hex(sheet.get("tabColor"))
             if tab_hex:
                 ws.sheet_properties.tabColor = tab_hex
@@ -357,7 +384,7 @@ def export_report_to_xlsx(
                         val = _html_to_cell_richtext(str(cell_obj["richHtml"]), font_name_r, max(9, min(font_size_r, 28)))
                     else:
                         val = cell_obj.get("raw", "")
-                        if fmt in ("int", "number0", "number1", "number2", "number3", "number4", "currency", "percent") or (
+                        if fmt in ("int", "number0", "number1", "number2", "number3", "number4", "currency", "percent", "percent_ratio") or (
                             isinstance(fmt, str) and fmt not in ("general", "date") and any(ch in fmt for ch in ("0", "#"))
                         ):
                             num = to_number(val)
@@ -447,7 +474,7 @@ def export_report_to_xlsx(
                             cur_nf = xl_cell.number_format if xl_cell.number_format != "General" else "#,##0.##"
                             xl_cell.number_format = f'"{pfx}"{cur_nf}'
 
-            # 写入原生 Excel 条件格式数据条（DataBarRule）
+            # 写入原生 Excel 条件格式数据条（DataBarRule）与规则条件格式（CellIsRule / ColorScaleRule / IconSetRule）
             if mode == "styled" and databar_cols:
                 for col_idx, row_list in databar_cols.items():
                     if not row_list:
@@ -458,6 +485,63 @@ def export_report_to_xlsx(
                         rng_ref,
                         DataBarRule(start_type="min", end_type="max", color="2563EB", showValue=True),
                     )
+            if mode == "styled" and chunk_idx == 0:
+                try:
+                    from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, IconSetRule
+                    op_map = {
+                        "gt": "greaterThan",
+                        "gte": "greaterThanOrEqual",
+                        "lt": "lessThan",
+                        "lte": "lessThanOrEqual",
+                        "eq": "equal",
+                        "neq": "notEqual",
+                        "between": "between",
+                    }
+                    for cf in (sheet.get("conditionalFormats") or []):
+                        if not isinstance(cf, dict):
+                            continue
+                        cf_rng = str(cf.get("range") or "").strip()
+                        if not cf_rng:
+                            r1_cf = int(cf.get("r1", 0))
+                            c1_cf = int(cf.get("c1", 0))
+                            r2_cf = int(cf.get("r2", r1_cf))
+                            c2_cf = int(cf.get("c2", c1_cf))
+                            cf_rng = f"{get_column_letter(c1_cf + 1)}{r1_cf + 1}:{get_column_letter(c2_cf + 1)}{r2_cf + 1}"
+                        cf_type = str(cf.get("type") or "cellIs").lower()
+                        if cf_type == "colorscale":
+                            ws.conditional_formatting.add(
+                                cf_rng,
+                                ColorScaleRule(
+                                    start_type="min", start_color=_clean_hex(cf.get("minColor")) or "F87171",
+                                    mid_type="percentile", mid_value=50, mid_color=_clean_hex(cf.get("midColor")) or "FDE047",
+                                    end_type="max", end_color=_clean_hex(cf.get("maxColor")) or "34D399",
+                                ),
+                            )
+                        elif cf_type == "iconset":
+                            ws.conditional_formatting.add(
+                                cf_rng,
+                                IconSetRule(icon_style=str(cf.get("iconStyle") or "3Arrows"), type="percent", values=[0, 33, 67]),
+                            )
+                        else:
+                            xl_op = op_map.get(str(cf.get("operator") or cf.get("op") or "gt").lower())
+                            if not xl_op:
+                                continue
+                            f_vals = [str(cf.get("value", 0))]
+                            if xl_op == "between" and cf.get("value2") is not None:
+                                f_vals.append(str(cf.get("value2")))
+                            cf_fill_hex = _clean_hex((cf.get("style") or {}).get("bg") or cf.get("bg"))
+                            cf_font_hex = _clean_hex((cf.get("style") or {}).get("color") or cf.get("color"))
+                            ws.conditional_formatting.add(
+                                cf_rng,
+                                CellIsRule(
+                                    operator=xl_op,
+                                    formula=f_vals,
+                                    fill=PatternFill(fill_type="solid", start_color=cf_fill_hex, end_color=cf_fill_hex) if cf_fill_hex else None,
+                                    font=Font(color=cf_font_hex) if cf_font_hex else None,
+                                ),
+                            )
+                except Exception:
+                    pass
 
             # 写入原生 Excel 列表下拉数据有效性（DataValidation）
             if dv_groups:
@@ -547,6 +631,30 @@ def export_report_to_xlsx(
                             next_anchor_r += 14
                         ws.add_chart(xl_ch, anchor_ref)
                         col_cursor += 3
+
+    # 写入工作簿级命名区域（DefinedName）并开启打开时自动重算
+    named_ranges_all: dict[str, str] = dict(rendered.get("namedRanges") or {})
+    for sh in sheets:
+        if isinstance(sh.get("namedRanges"), dict):
+            named_ranges_all.update(sh["namedRanges"])
+    if named_ranges_all:
+        try:
+            from openpyxl.workbook.defined_name import DefinedName
+            first_sheet_title = wb.sheetnames[0] if wb.sheetnames else "Sheet1"
+            for dn_key, dn_ref in named_ranges_all.items():
+                dn_name = str(dn_key or "").strip()
+                dn_val = str(dn_ref or "").strip()
+                if not dn_name or not dn_val:
+                    continue
+                if "!" not in dn_val:
+                    dn_val = f"'{first_sheet_title}'!{dn_val}"
+                wb.defined_names[dn_name] = DefinedName(name=dn_name, attr_text=dn_val)
+        except Exception:
+            pass
+    try:
+        wb.calculation.fullCalcOnLoad = True
+    except Exception:
+        pass
 
     buf = io.BytesIO()
     wb.save(buf)

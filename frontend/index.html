@@ -853,10 +853,11 @@
             <div class="rpt-find-all-list" id="rptFindAllList"></div>
 
             <div class="rpt-formula-bar" id="rptFormulaBarWrap" style="position:relative;">
-              <input class="cell-addr mono" id="rptCellAddr" value="A1" title="名称框（输入地址如 D5、B2:E6 或输入新名称回车创建命名区域）" />
+              <input class="cell-addr mono" id="rptCellAddr" list="rptNamedRangeList" value="A1" title="名称框（输入地址如 D5、B2:E6，下拉选择已有命名区域，或输入新名称回车创建）" />
+              <datalist id="rptNamedRangeList"></datalist>
               <button type="button" class="formula-fx" id="btnRptFx" title="快速插入函数">fx</button>
               <button type="button" class="formula-fx formula-py" id="btnRptPyFx" title="Python 语句公式编辑器 (=PY)">PY</button>
-              <textarea class="formula-input" id="rptFormulaInput" rows="1" placeholder="=SUM(H4:H4) / =RMBUPPER(G6) / =PY(round(sum(nums(&quot;D4:D4&quot;))*1.13,2))"></textarea>
+              <textarea class="formula-input" id="rptFormulaInput" rows="1" placeholder="= 公式 / #{字段}"></textarea>
               <button type="button" class="formula-expand-btn" id="btnRptFormulaExpand" title="展开 / 收起多行编辑栏">▾</button>
               <div class="rpt-view-switch" title="切换单元格设计态显示模式">
                 <div class="seg-group" id="rptDispModeSeg">
@@ -1284,14 +1285,6 @@
                     <button type="button" class="doc-style-chip is-h3" data-doc-style-chip="h3">标题3</button>
                     <button type="button" class="doc-style-chip is-h4" data-doc-style-chip="h4">标题4</button>
                   </div>
-                  <select class="ctrl-select" id="docStyleSel" style="display:none;">
-                    <option value="p">正文</option>
-                    <option value="h1">标题 1</option>
-                    <option value="h2">标题 2</option>
-                    <option value="h3">标题 3</option>
-                    <option value="h4">标题 4</option>
-                    <option value="callout">摘要框</option>
-                  </select>
                   <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rib-pop="styleSets" title="一键套用公文/商务/学术样式集">样式集 ▾</button>
                     <button type="button" class="rib-sm-btn" data-rib-cmd="autoFormat" title="一键规范排版（去多余空行、首行缩进、统一正文行距）">一键排版</button>
@@ -2005,6 +1998,7 @@
                       <span class="rib-tbl-sz-lbl">高</span>
                       <input type="number" class="ctrl-input mono rib-tbl-sz-inp" id="ribImgH" step="10" min="24" max="900" />
                       <span class="rib-tbl-sz-unit">px</span>
+                      <button type="button" class="btn btn-xs btn-primary" id="btnRibImgLockRatio" data-locked="1" title="锁定图片纵横比" style="padding:0 5px;height:20px;margin-left:2px;">🔒</button>
                     </div>
                   </div>
                 </div>

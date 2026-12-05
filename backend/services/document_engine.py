@@ -567,7 +567,34 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
                     fv = shd.attrib.get(f"{W_PREFIX}fill", "").strip().upper()
                     if len(fv) == 6 and fv not in ("AUTO", "FFFFFF"):
                         st["bg"] = f"#{fv}"
-            # 读取首个有效 run 的字号/粗斜/颜色作为段落主样式
+                ind = ppr.find(f"{W_PREFIX}ind")
+                if ind is not None:
+                    try:
+                        fl_tw = int(ind.attrib.get(f"{W_PREFIX}firstLine", "0") or 0)
+                        if fl_tw > 0:
+                            st["firstLineIndent"] = round(fl_tw / 210.0, 1)
+                        lf_tw = int(ind.attrib.get(f"{W_PREFIX}left", "0") or 0)
+                        if lf_tw >= 360:
+                            st["indent"] = min(6, max(1, int(round(lf_tw / 420.0))))
+                    except ValueError:
+                        pass
+                spc = ppr.find(f"{W_PREFIX}spacing")
+                if spc is not None:
+                    try:
+                        ln_v = int(spc.attrib.get(f"{W_PREFIX}line", "0") or 0)
+                        if ln_v >= 240:
+                            st["lineHeight"] = round(max(1.0, min(3.0, ln_v / 240.0)), 2)
+                        bf_v = int(spc.attrib.get(f"{W_PREFIX}before", "0") or 0)
+                        if bf_v > 0:
+                            st["spaceBefore"] = round(bf_v / 15.0, 1)
+                        af_v = int(spc.attrib.get(f"{W_PREFIX}after", "0") or 0)
+                        if af_v > 0:
+                            st["spaceAfter"] = round(af_v / 15.0, 1)
+                    except ValueError:
+                        pass
+                if ppr.find(f"{W_PREFIX}numPr") is not None:
+                    st["listType"] = "ul"
+            # 读取首个有效 run 的字号/粗斜/颜色/字体作为段落主样式
             for r_el in p_el.findall(f"{W_PREFIX}r"):
                 rpr = r_el.find(f"{W_PREFIX}rPr")
                 if rpr is None:
@@ -578,6 +605,11 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
                     st["italic"] = True
                 if rpr.find(f"{W_PREFIX}u") is not None:
                     st["underline"] = True
+                rfonts = rpr.find(f"{W_PREFIX}rFonts")
+                if rfonts is not None:
+                    fn_ea = (rfonts.attrib.get(f"{W_PREFIX}eastAsia") or rfonts.attrib.get(f"{W_PREFIX}ascii") or "").strip()
+                    if fn_ea:
+                        st["fontFamily"] = fn_ea
                 col_el = rpr.find(f"{W_PREFIX}color")
                 if col_el is not None:
                     cv = col_el.attrib.get(f"{W_PREFIX}val", "").strip().upper()
@@ -715,7 +747,7 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
             seen_first_page_text = False
             for idx, elem in enumerate(body):
                 tag = elem.tag.split("}")[-1]
-                if tag == "tbl" and part_name == "word/document.xml" and len(outline) < 90:
+                if tag == "tbl" and part_name == "word/document.xml" and len(outline) < 1000:
                     sg = _extract_tbl_static_grid(elem)
                     if sg:
                         outline.append({"kind": "table", "level": 0, "text": "", "staticGrid": sg, "pIndex": idx})
@@ -732,13 +764,15 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
                         page_break_count += 1
                         if page_break_count == 1 and seen_first_page_text:
                             has_cover = True
+                        if part_name == "word/document.xml" and not txt and len(outline) < 1000:
+                            outline.append({"kind": "pagebreak", "level": 0, "text": "", "pIndex": idx})
 
                     # 提取段落中内嵌的真实图片 (word/media/*)
                     if part_name == "word/document.xml" and rid_media_map:
                         for blip in elem.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip"):
                             emb_rid = blip.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed", "")
                             mpath = rid_media_map.get(emb_rid)
-                            if mpath and len(outline) < 90:
+                            if mpath and len(outline) < 1000:
                                 try:
                                     import base64 as _b64
                                     raw_img = zf.read(mpath)
@@ -765,7 +799,7 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
                             outline.append({"kind": "cover", "level": 0, "text": txt, "style": p_st, "pIndex": idx})
                         elif MUSTACHE_RE.search(txt) or EXPR_RE.search(txt):
                             outline.append({"kind": "placeholder", "level": 0, "text": txt, "style": p_st, "pIndex": idx})
-                        elif len(outline) < 90:
+                        elif len(outline) < 1000:
                             outline.append({"kind": "paragraph", "level": 0, "text": txt, "style": p_st, "pIndex": idx})
 
                 # 提取所有 {{key}} 与 #{expr} 占位符
@@ -951,6 +985,9 @@ def docx_meta_to_blocks(meta: dict[str, Any], bindings: dict[str, Any] | None = 
                 "maxRows": int(sg.get("rows") or 1),
                 "pIndex": p_idx,
             })
+            continue
+        if kind == "pagebreak":
+            blocks.append({"id": _next_id("pb"), "type": "pagebreak", "pIndex": p_idx})
             continue
         if kind == "image" and item.get("imageUrl"):
             blocks.append({
@@ -1346,6 +1383,7 @@ def normalize_doc_page(page_raw: dict[str, Any] | None, ds_cache: _DatasetCache 
         "evenFooterCenter": eval_fn(raw.get("evenFooterCenter", "")),
         "evenFooterRight": eval_fn(raw.get("evenFooterRight", "")),
         "pageNumberStart": max(1, int(raw.get("pageNumberStart", 1) or 1)),
+        "pageNumFormat": raw.get("pageNumFormat") if raw.get("pageNumFormat") in ("arabic", "roman", "chinese", "upperRoman", "lowerRoman") else "arabic",
         "columns": max(1, min(3, int(raw.get("columns", 1) or 1))),
         "textDirection": "vertical" if raw.get("textDirection") == "vertical" else "horizontal",
         "showLineNumbers": bool(raw.get("showLineNumbers", False)),
@@ -1527,11 +1565,16 @@ def render_document(doc_config: dict[str, Any], runtime_params: dict[str, Any] |
     raw_bindings = doc_config.get("templateBindings") or {}
     resolved_b = resolve_template_bindings(doc_config.get("templatePlaceholders") or [], raw_bindings, ds_cache) if raw_bindings else None
     rendered_blocks: list[dict[str, Any]] = []
-    # 动态刷新目录项为当前最新标题
-    all_headings = [b.get("text", "") for b in (doc_config.get("blocks") or []) if b.get("type") == "heading" and b.get("text")]
+    # 动态刷新标题目录项（严格按 maxLevel 过滤，且绝不覆写图表目录）
+    all_heading_blks = [b for b in (doc_config.get("blocks") or []) if b.get("type") == "heading" and b.get("text")]
     for idx, blk in enumerate(doc_config.get("blocks") or []):
-        if blk.get("type") == "toc_preview" and all_headings:
-            blk = {**blk, "items": all_headings}
+        if blk.get("type") == "toc_preview" and all_heading_blks:
+            is_fig_toc = str(blk.get("tocKind") or "").lower() == "figure" or ("图表目录" in str(blk.get("title") or ""))
+            if not is_fig_toc:
+                max_lvl = max(1, min(4, int(blk.get("maxLevel") or 3)))
+                filtered_h = [b.get("text", "") for b in all_heading_blks if int(b.get("level") or 2) <= max_lvl]
+                if filtered_h:
+                    blk = {**blk, "items": filtered_h}
         if blk.get("type") == "ai_analysis":
             from backend.services.smart_generator import ai_analyze_document_context
 

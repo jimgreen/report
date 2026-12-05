@@ -130,6 +130,23 @@ export class SheetDesigner {
     this.redoStack = [];
   }
 
+  _clampSheetAndSelection() {
+    const sheets = this.report?.config?.sheets || [];
+    if (!sheets.length) return;
+    this.activeSheetIdx = Math.max(0, Math.min(sheets.length - 1, Number(this.activeSheetIdx || 0)));
+    const sh = sheets[this.activeSheetIdx];
+    const maxR = Math.max(0, (sh?.rows || 14) - 1);
+    const maxC = Math.max(0, (sh?.cols || 10) - 1);
+    const s = this.sel || { r1: 0, c1: 0, r2: 0, c2: 0 };
+    this.sel = {
+      r1: Math.max(0, Math.min(maxR, Number(s.r1 || 0))),
+      c1: Math.max(0, Math.min(maxC, Number(s.c1 || 0))),
+      r2: Math.max(0, Math.min(maxR, Number(s.r2 || 0))),
+      c2: Math.max(0, Math.min(maxC, Number(s.c2 || 0))),
+    };
+    this.extraSelections = [];
+  }
+
   undo() {
     if (!this.undoStack.length || !this.report) {
       showToast("没有可撤销的表单修改", "info");
@@ -137,6 +154,7 @@ export class SheetDesigner {
     }
     this.redoStack.push(JSON.stringify(this.report.config));
     this.report.config = JSON.parse(this.undoStack.pop());
+    this._clampSheetAndSelection();
     this.renderAll();
     showToast(`已撤销（剩余 ${this.undoStack.length} 步）`, "info");
   }
@@ -148,6 +166,7 @@ export class SheetDesigner {
     }
     this.undoStack.push(JSON.stringify(this.report.config));
     this.report.config = JSON.parse(this.redoStack.pop());
+    this._clampSheetAndSelection();
     this.renderAll();
     showToast(`已重做（剩余 ${this.redoStack.length} 步）`, "info");
   }
@@ -489,6 +508,30 @@ export class SheetDesigner {
         this.renderGrid();
         return;
       }
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+        e.preventDefault();
+        clearTimeout(this._formulaRenderTimer);
+        let fillRaw = String(fInput.value || "");
+        if (fillRaw.startsWith("=")) fillRaw = this._autoCloseFormulaParens(fillRaw);
+        const { r1, c1, r2, c2 } = this.normSel;
+        const baseR = this.sel.r1, baseC = this.sel.c1;
+        this.snapshot();
+        for (let rr = r1; rr <= r2; rr++) {
+          for (let cc = c1; cc <= c2; cc++) {
+            if (this._isCellProtectedLocked(rr, cc)) continue;
+            const fv = fillRaw.startsWith("=") ? this._shiftFormulaRefs(fillRaw, rr - baseR, cc - baseC) : fillRaw;
+            this.setCellValue(rr, cc, fv);
+          }
+        }
+        this._formulaEditing = false;
+        this._activeFormulaInput = null;
+        this._clearFormulaRefHighlights();
+        fInput.blur();
+        this.renderGrid();
+        this.syncSelectionUI();
+        showToast(`已 Ctrl+Enter 批量填充 ${(r2 - r1 + 1) * (c2 - c1 + 1)} 个单元格`, "ok");
+        return;
+      }
       if ((e.key === "Enter" && !e.isComposing) || e.key === "Escape") {
         e.preventDefault();
         clearTimeout(this._formulaRenderTimer);
@@ -704,13 +747,23 @@ export class SheetDesigner {
         } else {
           this.startInlineEdit(this.sel.r1, this.sel.c1, null);
         }
+      } else if (e.key === "F4" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (this._lastStyleAction) {
+          e.preventDefault();
+          this._replayLastStyleAction();
+        }
       } else if (e.key === "Tab") {
         e.preventDefault();
         this._clearAllSheetSelectedFlag();
         const maxC = (this.sheet.cols || 10) - 1;
-        const nc = Math.max(0, Math.min(maxC, this.sel.c1 + (e.shiftKey ? -1 : 1)));
+        const curM = this._findMergeCovering(this.sel.r1, this.sel.c1);
+        const stepC = e.shiftKey
+          ? (curM ? curM.c1 - 1 : this.sel.c1 - 1)
+          : (curM ? curM.c2 + 1 : this.sel.c1 + 1);
+        const rawC = Math.max(0, Math.min(maxC, stepC));
+        const dest = this._resolveMasterCell(this.sel.r1, rawC);
         this.extraSelections = [];
-        this.sel = { r1: this.sel.r1, c1: nc, r2: this.sel.r1, c2: nc };
+        this.sel = { r1: dest.r, c1: dest.c, r2: dest.r, c2: dest.c };
         this._updateSelectionDomInPlace(true);
         this.syncSelectionUI();
         this.renderInspector();
@@ -804,8 +857,21 @@ export class SheetDesigner {
           nr = edge.r;
           nc = edge.c;
         } else {
-          nr = Math.max(0, Math.min(maxR, baseR + dr));
-          nc = Math.max(0, Math.min(maxC, baseC + dc));
+          const curM = !e.shiftKey ? this._findMergeCovering(baseR, baseC) : null;
+          if (curM) {
+            nr = dr < 0 ? curM.r1 - 1 : (dr > 0 ? curM.r2 + 1 : baseR);
+            nc = dc < 0 ? curM.c1 - 1 : (dc > 0 ? curM.c2 + 1 : baseC);
+          } else {
+            nr = baseR + dr;
+            nc = baseC + dc;
+          }
+          nr = Math.max(0, Math.min(maxR, nr));
+          nc = Math.max(0, Math.min(maxC, nc));
+          if (!e.shiftKey) {
+            const master = this._resolveMasterCell(nr, nc);
+            nr = master.r;
+            nc = master.c;
+          }
         }
         if (e.shiftKey) {
           this.sel = { r1: this.sel.r1, c1: this.sel.c1, r2: nr, c2: nc };
@@ -2689,15 +2755,22 @@ export class SheetDesigner {
   /** 按目标粘贴行列偏移自动重写公式中的相对单元格引用（如 =SUM(B2:B5) 右移一列变为 =SUM(C2:C5)） */
   _shiftFormulaRefs(val, dRow, dCol) {
     if (typeof val !== "string" || !val.startsWith("=") || (dRow === 0 && dCol === 0)) return val;
-    // 跳过双引号内的字符串常量，仅偏移公式表达式中的相对单元格坐标
-    return val.replace(/"(?:[^"\\]|\\.)*"|(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/g, (full, absC, colStr, absR, rowStr) => {
-      if (!colStr) return full;
-      const parsed = fromA1(`${colStr}${rowStr}`);
-      if (!parsed || parsed.c > 700 || parsed.r > 20000) return full;
-      const nc = absC ? parsed.c : Math.max(0, parsed.c + dCol);
-      const nr = absR ? parsed.r : Math.max(0, parsed.r + dRow);
-      return `${absC}${colToLetters(nc)}${absR}${nr + 1}`;
-    });
+    // 跳过引号内字符串常量与带 ! 前缀的跨表引用，仅偏移当前表相对坐标
+    const segs = val.split(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'(?!\s*!))/g);
+    for (let i = 0; i < segs.length; i += 2) {
+      segs[i] = segs[i].replace(
+        /((?:'[^']+'|[A-Za-z0-9_\u4e00-\u9fff]+)!(\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?))|(?<![A-Za-z0-9_!])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/g,
+        (full, crossRef, _crBody, absC, colStr, absR, rowStr) => {
+          if (crossRef || !colStr) return full;
+          const parsed = fromA1(`${colStr.toUpperCase()}${rowStr}`);
+          if (!parsed || parsed.c > 700 || parsed.r > 20000) return full;
+          const nc = absC ? parsed.c : Math.max(0, parsed.c + dCol);
+          const nr = absR ? parsed.r : Math.max(0, parsed.r + dRow);
+          return `${absC}${colToLetters(nc)}${absR}${nr + 1}`;
+        }
+      );
+    }
+    return segs.join("");
   }
 
   /** 将当前报表选区序列化为标准带真实边框/格式/图表快照的 HTML <table> 与 RFC-4180 TSV（高保真粘贴至 Excel / WPS / 文档设计器） */
@@ -3711,7 +3784,8 @@ export class SheetDesigner {
         const src = this.sheet.cells[`${r},${c}`];
         if (!src) continue;
         const clone = JSON.parse(JSON.stringify(src));
-        if (typeof clone.value === "string" && clone.value.startsWith("=")) {
+        // Excel 规则：复制时偏移相对公式，剪切移动时保留被移动格自身公式不偏移
+        if (isCopy && typeof clone.value === "string" && clone.value.startsWith("=")) {
           clone.value = this._shiftFormulaRefs(clone.value, actDr, actDc);
         }
         staged.push({ r: r + actDr, c: c + actDc, cell: clone });
@@ -3810,35 +3884,71 @@ export class SheetDesigner {
       return idx >= pivot ? idx + delta : idx;
     };
     const shiftToken = (absC, colStr, absR, rowStr) => {
-      const p = fromA1(`${colStr}${rowStr}`);
+      const p = fromA1(`${colStr.toUpperCase()}${rowStr}`);
       if (!p) return `${absC}${colStr}${absR}${rowStr}`;
       if (isRow) {
         const nr = mapIdx(p.r);
         if (nr === null) return "#REF!";
-        return `${absC}${colStr}${absR}${Math.max(1, nr + 1)}`;
+        return `${absC}${colStr.toUpperCase()}${absR}${Math.max(1, nr + 1)}`;
       }
       const nc = mapIdx(p.c);
       if (nc === null) return "#REF!";
       return `${absC}${colToLetters(Math.max(0, nc))}${absR}${rowStr}`;
     };
+    const shiftRangePair = (ac1, cs1, ar1, rs1, ac2, cs2, ar2, rs2) => {
+      const p1 = fromA1(`${cs1.toUpperCase()}${rs1}`);
+      const p2 = fromA1(`${cs2.toUpperCase()}${rs2}`);
+      if (!p1 || !p2) return `${ac1}${cs1}${ar1}${rs1}:${ac2}${cs2}${ar2}${rs2}`;
+      if (isRow) {
+        let r1 = Math.min(p1.r, p2.r);
+        let r2 = Math.max(p1.r, p2.r);
+        if (delTo !== null) {
+          if (r1 >= pivot && r2 <= delTo) return "#REF!";
+          if (r2 >= pivot && r1 <= delTo) {
+            const overlap = Math.min(r2, delTo) - Math.max(r1, pivot) + 1;
+            const nr1 = r1 >= pivot ? pivot : r1;
+            const nr2 = r2 - overlap;
+            return `${ac1}${cs1.toUpperCase()}${ar1}${Math.max(1, nr1 + 1)}:${ac2}${cs2.toUpperCase()}${ar2}${Math.max(1, nr2 + 1)}`;
+          }
+        }
+        return `${shiftToken(ac1, cs1, ar1, rs1)}:${shiftToken(ac2, cs2, ar2, rs2)}`;
+      }
+      let c1 = Math.min(p1.c, p2.c);
+      let c2 = Math.max(p1.c, p2.c);
+      if (delTo !== null) {
+        if (c1 >= pivot && c2 <= delTo) return "#REF!";
+        if (c2 >= pivot && c1 <= delTo) {
+          const overlap = Math.min(c2, delTo) - Math.max(c1, pivot) + 1;
+          const nc1 = c1 >= pivot ? pivot : c1;
+          const nc2 = c2 - overlap;
+          return `${ac1}${colToLetters(Math.max(0, nc1))}${ar1}${rs1}:${ac2}${colToLetters(Math.max(0, nc2))}${ar2}${rs2}`;
+        }
+      }
+      return `${shiftToken(ac1, cs1, ar1, rs1)}:${shiftToken(ac2, cs2, ar2, rs2)}`;
+    };
     const rewriteFormulaText = (expr, targetSheetName) => {
       if (typeof expr !== "string" || !expr.startsWith("=")) return expr;
-      // 跳过引号字符串字面量，避免误改文本内容
       const segs = expr.split(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'(?!\s*!))/g);
       const escName = targetSheetName ? targetSheetName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
       for (let i = 0; i < segs.length; i += 2) {
         let part = segs[i];
         if (!targetSheetName) {
-          // 当前表：仅重写未带 ! 前缀的本表坐标
-          part = part.replace(/(?<![A-Za-z0-9_!])(\$?)([A-Z]{1,3})(\$?)(\d+)(?!\s*\()/g, (m, ac, cs, ar, rs) => shiftToken(ac, cs, ar, rs));
+          // 当前表：先整体跳过所有带 ! 的跨表引用/区间，再重写本表区间与单格坐标（支持大小写）
+          part = part.replace(
+            /((?:'[^']+'|[A-Za-z0-9_\u4e00-\u9fff]+)!(\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?))|(?<![A-Za-z0-9_!])(\$?)([A-Za-z]{1,3})(\$?)(\d+):(\$?)([A-Za-z]{1,3})(\$?)(\d+)|(?<![A-Za-z0-9_!])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?!\s*\()/gi,
+            (m, crossRef, _crBody, ac1, cs1, ar1, rs1, ac2, cs2, ar2, rs2, ac, cs, ar, rs) => {
+              if (crossRef) return m;
+              if (cs1 && cs2) return shiftRangePair(ac1, cs1, ar1, rs1, ac2, cs2, ar2, rs2);
+              if (cs) return shiftToken(ac, cs, ar, rs);
+              return m;
+            }
+          );
         } else {
           // 其他表：仅重写指向 targetSheetName! 的跨表坐标或区域
-          const reCross = new RegExp(`((?:'${escName}'|${escName})!)(\\$?)([A-Z]{1,3})(\\$?)(\\d+)(?::(\\$?)([A-Z]{1,3})(\\$?)(\\d+))?`, "g");
+          const reCross = new RegExp(`((?:'${escName}'|${escName})!)(\\$?)([A-Za-z]{1,3})(\\$?)(\\d+)(?::(\\$?)([A-Za-z]{1,3})(\\$?)(\\d+))?`, "gi");
           part = part.replace(reCross, (m, pfx, ac1, cs1, ar1, rs1, ac2, cs2, ar2, rs2) => {
-            const first = shiftToken(ac1, cs1, ar1, rs1);
-            if (!cs2) return `${pfx}${first}`;
-            const second = shiftToken(ac2, cs2, ar2, rs2);
-            return `${pfx}${first}:${second}`;
+            if (!cs2) return `${pfx}${shiftToken(ac1, cs1, ar1, rs1)}`;
+            return `${pfx}${shiftRangePair(ac1, cs1, ar1, rs1, ac2, cs2, ar2, rs2)}`;
           });
         }
         segs[i] = part;
@@ -3906,6 +4016,16 @@ export class SheetDesigner {
         });
       });
     }
+    if (this.sheet.freeze?.row > 0) {
+      const nfr = mapRow(this.sheet.freeze.row - 1);
+      this.sheet.freeze.row = nfr === null ? Math.max(0, pivotRow) : nfr + 1;
+    }
+    if (this.sheet.autoFilter && typeof this.sheet.autoFilter === "string") {
+      this.sheet.autoFilter = this.sheet.autoFilter.replace(/([A-Za-z]+)(\d+)/g, (_, col, rowStr) => {
+        const nr = mapRow(Number(rowStr) - 1);
+        return `${col}${Math.max(1, (nr === null ? pivotRow : nr) + 1)}`;
+      });
+    }
     this._rewriteAllFormulasOnRowColChange(true, pivotRow, delta, delToRow);
   }
 
@@ -3934,11 +4054,38 @@ export class SheetDesigner {
         if (nc !== null) hr.col = nc;
       });
     }
+    if (Array.isArray(this.sheet.conditionalFormats)) {
+      this.sheet.conditionalFormats.forEach((cf) => {
+        if (!cf.range) return;
+        cf.range = String(cf.range).replace(/([A-Za-z]+)(\d+)/g, (_, col, rowStr) => {
+          const p = fromA1(`${col.toUpperCase()}${rowStr}`);
+          if (!p) return `${col}${rowStr}`;
+          const nc = mapCol(p.c);
+          return `${colToLetters(Math.max(0, nc === null ? pivotCol : nc))}${rowStr}`;
+        });
+      });
+    }
+    if (this.sheet.freeze?.col > 0) {
+      const nfc = mapCol(this.sheet.freeze.col - 1);
+      this.sheet.freeze.col = nfc === null ? Math.max(0, pivotCol) : nfc + 1;
+    }
+    if (this.sheet.autoFilter && typeof this.sheet.autoFilter === "string") {
+      this.sheet.autoFilter = this.sheet.autoFilter.replace(/([A-Za-z]+)(\d+)/g, (_, col, rowStr) => {
+        const p = fromA1(`${col.toUpperCase()}${rowStr}`);
+        if (!p) return `${col}${rowStr}`;
+        const nc = mapCol(p.c);
+        return `${colToLetters(Math.max(0, nc === null ? pivotCol : nc))}${rowStr}`;
+      });
+    }
     this._rewriteAllFormulasOnRowColChange(false, pivotCol, delta, delToCol);
   }
 
   insertRows(atRow, count = 1) {
     if (!this.sheet) return;
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法插入行", "warn");
+      return;
+    }
     this.snapshot();
     const oldCells = this.sheet.cells || {};
     const newCells = {};
@@ -3967,10 +4114,24 @@ export class SheetDesigner {
 
   deleteRows(fromRow, toRow) {
     if (!this.sheet) return;
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法删除行", "warn");
+      return;
+    }
     const count = toRow - fromRow + 1;
     if ((this.sheet.rows || 14) - count < 3) return;
     this.snapshot();
     const oldCells = this.sheet.cells || {};
+    // 若删除行覆盖合并单元格首行但合并区仍有存活行，先将主格内容与样式迁移到首个存活行
+    (this.sheet.merges || []).forEach((m) => {
+      if (m.r1 >= fromRow && m.r1 <= toRow && m.r2 > toRow) {
+        const masterKey = `${m.r1},${m.c1}`;
+        const survivorKey = `${toRow + 1},${m.c1}`;
+        if (oldCells[masterKey] && !oldCells[survivorKey]) {
+          oldCells[survivorKey] = deepClone(oldCells[masterKey]);
+        }
+      }
+    });
     const newCells = {};
     for (const [k, v] of Object.entries(oldCells)) {
       const [r, c] = k.split(",").map(Number);
@@ -4006,6 +4167,10 @@ export class SheetDesigner {
 
   insertCols(atCol, count = 1) {
     if (!this.sheet) return;
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法插入列", "warn");
+      return;
+    }
     this.snapshot();
     const oldCells = this.sheet.cells || {};
     const newCells = {};
@@ -4034,10 +4199,24 @@ export class SheetDesigner {
 
   deleteCols(fromCol, toCol) {
     if (!this.sheet) return;
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法删除列", "warn");
+      return;
+    }
     const count = toCol - fromCol + 1;
     if ((this.sheet.cols || 10) - count < 2) return;
     this.snapshot();
     const oldCells = this.sheet.cells || {};
+    // 若删除列覆盖合并单元格首列但合并区仍有存活列，先将主格内容与样式迁移到首个存活列
+    (this.sheet.merges || []).forEach((m) => {
+      if (m.c1 >= fromCol && m.c1 <= toCol && m.c2 > toCol) {
+        const masterKey = `${m.r1},${m.c1}`;
+        const survivorKey = `${m.r1},${toCol + 1}`;
+        if (oldCells[masterKey] && !oldCells[survivorKey]) {
+          oldCells[survivorKey] = deepClone(oldCells[masterKey]);
+        }
+      }
+    });
     const newCells = {};
     for (const [k, v] of Object.entries(oldCells)) {
       const [r, c] = k.split(",").map(Number);
@@ -4383,6 +4562,7 @@ export class SheetDesigner {
     if (fmt === "number4") return num.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
     if (fmt === "currency") return `¥${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     if (fmt === "accounting") return `¥ ${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (fmt === "percent_ratio") return `${(num * 100).toFixed(2)}%`;
     if (fmt === "percent") return `${num.toFixed(2)}%`;
     if (fmt === "scientific") return num.toExponential(2).toUpperCase();
     if (fmt === "fraction") {
@@ -5095,42 +5275,76 @@ export class SheetDesigner {
     showToast(`已插入并粘贴 ${cnt} 列`, "ok");
   }
 
-  /** 自适应选中行的最佳行高 */
+  /** 自适应选中行的最佳行高（支持自动换行按当前列宽估算真实折行行数） */
   _autoFitRows(r1, r2) {
     if (!this.sheet) return;
     this.snapshot();
     this.sheet.rowHeights = this.sheet.rowHeights || {};
     const cols = this.sheet.cols || 10;
+    const colWidths = this.sheet.colWidths || {};
     for (let rr = r1; rr <= r2; rr++) {
       let maxH = 26;
       for (let c = 0; c < cols; c++) {
         const cell = (this.sheet.cells || {})[`${rr},${c}`];
         if (!cell) continue;
-        const val = String(cell.value ?? "");
+        let rawVal = cell.value ?? "";
+        if (typeof rawVal === "string" && rawVal.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(rawVal)) {
+          try {
+            const ev = this._evalDesignStaticFormula(rawVal);
+            if (ev !== null && ev !== undefined && ev !== "") rawVal = ev;
+          } catch { /* ignore */ }
+        }
+        const val = this._formatPreviewVal(rawVal, cell.style?.format);
         const sz = Number(cell.style?.fontSize || 12);
-        const lines = Math.max(1, val.split("\n").length);
-        maxH = Math.max(maxH, Math.ceil(lines * (sz * 1.45) + 10));
+        const colW = Math.max(40, Number(colWidths[String(c)] || 100) - 12);
+        let totalLines = 0;
+        for (const para of String(val).split("\n")) {
+          if (!cell.style?.wrap) {
+            totalLines += 1;
+          } else {
+            let units = 0;
+            for (const ch of para) units += ch.charCodeAt(0) > 255 ? 1.05 : 0.6;
+            const pxLen = units * sz;
+            totalLines += Math.max(1, Math.ceil(pxLen / colW));
+          }
+        }
+        maxH = Math.max(maxH, Math.ceil(Math.max(1, totalLines) * (sz * 1.45) + 10));
       }
-      this.sheet.rowHeights[String(rr)] = Math.min(220, maxH);
+      this.sheet.rowHeights[String(rr)] = Math.min(240, maxH);
     }
     this.renderGrid();
   }
 
-  /** 自适应选中列的最佳列宽 */
+  /** 自适应选中列的最佳列宽（使用公式求值与格式化文本，自动跳过跨列合并标题格避免撑爆首列） */
   _autoFitCols(c1, c2) {
     if (!this.sheet) return;
     this.snapshot();
     this.sheet.colWidths = this.sheet.colWidths || {};
     const rows = this.sheet.rows || 14;
+    const merges = this.sheet.merges || [];
     for (let cc = c1; cc <= c2; cc++) {
       let maxW = 58;
       for (let r = 0; r < rows; r++) {
-        const val = String((this.sheet.cells || {})[`${r},${cc}`]?.value ?? "");
+        const cell = (this.sheet.cells || {})[`${r},${cc}`];
+        if (!cell) continue;
+        // 跳过跨多列合并的大标题格，避免把第一列撑到 360px
+        const sp = merges.find((m) => m.r1 === r && m.c1 === cc && m.c2 > m.c1);
+        if (sp) continue;
+        let rawVal = cell.value ?? "";
+        if (typeof rawVal === "string" && rawVal.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(rawVal)) {
+          try {
+            const ev = this._evalDesignStaticFormula(rawVal);
+            if (ev !== null && ev !== undefined && ev !== "") rawVal = ev;
+          } catch { /* ignore */ }
+        }
+        const val = this._formatPreviewVal(rawVal, cell.style?.format);
         if (!val) continue;
-        const sz = Number((this.sheet.cells || {})[`${r},${cc}`]?.style?.fontSize || 12);
-        let units = 0;
-        for (const ch of val.split("\n")[0]) units += ch.charCodeAt(0) > 255 ? 1.05 : 0.6;
-        maxW = Math.max(maxW, Math.ceil(units * sz + 22));
+        const sz = Number(cell.style?.fontSize || 12);
+        for (const line of String(val).split("\n")) {
+          let units = 0;
+          for (const ch of line) units += ch.charCodeAt(0) > 255 ? 1.05 : 0.6;
+          maxW = Math.max(maxW, Math.ceil(units * sz + 22));
+        }
       }
       this.sheet.colWidths[String(cc)] = Math.min(360, maxW);
     }
@@ -6082,6 +6296,7 @@ export class SheetDesigner {
 
   applyStyle(patch) {
     if (!this.sheet) return;
+    this._lastStyleAction = { ...patch };
     this.snapshot();
     if (!this.sheet.cells) this.sheet.cells = {};
     for (const box of this._allSelections()) {
@@ -6100,6 +6315,42 @@ export class SheetDesigner {
     }
     this.renderGrid();
     this.syncSelectionUI();
+  }
+
+  /** 非编辑态 F4：一键重放上一次高频样式操作至当前选区 */
+  _replayLastStyleAction() {
+    if (!this._lastStyleAction || !this.sheet) return;
+    this.applyStyle(this._lastStyleAction);
+    showToast("已按 F4 重复上一次格式设置", "info");
+  }
+
+  /** 重命名工作表后同步更新全工作簿跨表公式引用与命名区域前缀 */
+  _renameSheetReferences(oldName, newName) {
+    if (!oldName || !newName || oldName === newName || !this.report?.config) return;
+    const escOld = String(oldName).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const safeNew = /[\s!+\-*/]/.test(newName) ? `'${newName}'` : newName;
+    const reSheet = new RegExp(`(?:'${escOld}'|${escOld})!`, "g");
+    (this.report.config.sheets || []).forEach((sh) => {
+      Object.values(sh.cells || {}).forEach((cell) => {
+        if (typeof cell?.value === "string" && cell.value.startsWith("=")) {
+          const segs = cell.value.split(/("(?:[^"\\]|\\.)*")/g);
+          for (let i = 0; i < segs.length; i += 2) {
+            segs[i] = segs[i].replace(reSheet, `${safeNew}!`);
+          }
+          cell.value = segs.join("");
+        }
+      });
+      if (sh.namedRanges && typeof sh.namedRanges === "object") {
+        Object.keys(sh.namedRanges).forEach((k) => {
+          sh.namedRanges[k] = String(sh.namedRanges[k] || "").replace(reSheet, `${safeNew}!`);
+        });
+      }
+    });
+    if (this.report.config.namedRanges && typeof this.report.config.namedRanges === "object") {
+      Object.keys(this.report.config.namedRanges).forEach((k) => {
+        this.report.config.namedRanges[k] = String(this.report.config.namedRanges[k] || "").replace(reSheet, `${safeNew}!`);
+      });
+    }
   }
 
   /** 解析当前公式中的所有单元格/区域引用并高亮对应的彩色边框（含右下角可拖拽改范围手柄） */
@@ -6898,6 +7149,48 @@ export class SheetDesigner {
             }
             return "0";
           }
+          if (f === "HLOOKUP") {
+            const keyV = evalArgVal(args[0]);
+            const box = parseRefWithSheet(args[1]);
+            const rOff = Math.max(1, Number(evalArgVal(args[2] || 1)) || 1) - 1;
+            if (box) {
+              for (let cc = box.c1; cc <= box.c2; cc++) {
+                const hv = getRawVal(box.sh, box.r1, cc);
+                if (String(hv) === String(keyV) || (toNum(hv) !== null && toNum(hv) === toNum(keyV))) {
+                  const rv = getRawVal(box.sh, Math.min(box.r2, box.r1 + rOff), cc);
+                  return toNum(rv) !== null ? String(toNum(rv)) : JSON.stringify(String(rv));
+                }
+              }
+            }
+            return JSON.stringify("#N/A");
+          }
+          if (f === "COUNTBLANK") {
+            let blankCnt = 0;
+            args.forEach((p) => {
+              iterRangeVals(p).forEach((v) => { if (String(v ?? "").trim() === "") blankCnt++; });
+            });
+            return String(blankCnt);
+          }
+          if (f === "CEILING" || f === "CEIL" || f === "FLOOR") {
+            const n0 = toNum(evalArgVal(args[0])) ?? 0;
+            return String(f === "FLOOR" ? Math.floor(n0) : Math.ceil(n0));
+          }
+          if (f === "VALUE") {
+            const n0 = toNum(evalArgVal(args[0]));
+            return n0 !== null ? String(n0) : JSON.stringify("#VALUE!");
+          }
+          if (f === "REPT") {
+            const txt = String(evalArgVal(args[0]) ?? "");
+            const cnt = Math.max(0, Math.min(200, Number(evalArgVal(args[1])) || 0));
+            return JSON.stringify(txt.repeat(cnt));
+          }
+          if (f === "FIND" || f === "SEARCH") {
+            const sub = String(evalArgVal(args[0]) ?? "");
+            const hay = String(evalArgVal(args[1]) ?? "");
+            const start = Math.max(1, Number(evalArgVal(args[2] || 1)) || 1) - 1;
+            const pos = f === "SEARCH" ? hay.toLowerCase().indexOf(sub.toLowerCase(), start) : hay.indexOf(sub, start);
+            return pos >= 0 ? String(pos + 1) : JSON.stringify("#VALUE!");
+          }
           if (["ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "INT"].includes(f)) {
             const v0 = evalArgVal(args[0]);
             const n0 = toNum(v0);
@@ -6957,21 +7250,25 @@ export class SheetDesigner {
 
       if (hasDynRef) return null;
 
-      // 替换跨 Sheet 单元格引用与本表单元格引用
-      s = s.replace(/((?:'[^']+'|[A-Za-z0-9_\u4e00-\u9fa5]+)!\$?[A-Z]{1,3}\$?\d+)/g, (tok) => {
-        const box = parseRefWithSheet(tok);
-        if (!box) return "0";
-        const v = getRawVal(box.sh, box.r1, box.c1);
-        const n = toNum(v);
-        return n !== null ? String(n) : JSON.stringify(String(v));
-      });
-      s = s.replace(/(?<![A-Za-z0-9_"])\$?([A-Z]{1,3})\$?(\d+)\b/g, (_, colL, rowS) => {
-        const p = fromA1(`${colL}${rowS}`);
-        if (!p) return "0";
-        const v = getRawVal(curSheet, p.r, p.c);
-        const n = toNum(v);
-        return n !== null ? String(n) : JSON.stringify(String(v));
-      });
+      // 替换跨 Sheet 单元格引用与本表单元格引用（仅在引号外替换，防止 "A1" 文本常量被误替）
+      const refSegs = s.split(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'(?!\s*!))/g);
+      for (let ri = 0; ri < refSegs.length; ri += 2) {
+        refSegs[ri] = refSegs[ri].replace(/((?:'[^']+'|[A-Za-z0-9_\u4e00-\u9fa5]+)!\$?[A-Z]{1,3}\$?\d+)/g, (tok) => {
+          const box = parseRefWithSheet(tok);
+          if (!box) return "0";
+          const v = getRawVal(box.sh, box.r1, box.c1);
+          const n = toNum(v);
+          return n !== null ? String(n) : JSON.stringify(String(v));
+        });
+        refSegs[ri] = refSegs[ri].replace(/(?<![A-Za-z0-9_!"'])\$?([A-Z]{1,3})\$?(\d+)\b/g, (_, colL, rowS) => {
+          const p = fromA1(`${colL}${rowS}`);
+          if (!p) return "0";
+          const v = getRawVal(curSheet, p.r, p.c);
+          const n = toNum(v);
+          return n !== null ? String(n) : JSON.stringify(String(v));
+        });
+      }
+      s = refSegs.join("");
       if (hasDynRef) return null;
       if (/^"[^"]*"$/.test(s)) return s.slice(1, -1);
       // 支持 Excel & 文本拼接运算
@@ -7676,7 +7973,14 @@ export class SheetDesigner {
         let keep = true;
         for (const [colKey, allowedArr] of Object.entries(af.activeFilters)) {
           if (!Array.isArray(allowedArr)) continue;
-          const val = String((cells[`${rr},${colKey}`] || {}).value ?? "");
+          let rawAf = (cells[`${rr},${colKey}`] || {}).value ?? "";
+          if (typeof rawAf === "string" && rawAf.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(rawAf)) {
+            try {
+              const evAf = this._evalDesignStaticFormula(rawAf);
+              if (evAf !== null && evAf !== undefined) rawAf = evAf;
+            } catch { /* ignore */ }
+          }
+          const val = String(rawAf);
           if (!allowedArr.includes(val)) { keep = false; break; }
         }
         if (!keep) afHiddenRowSet.add(rr);
@@ -8057,14 +8361,14 @@ export class SheetDesigner {
           this.dragAnchor = { r, c: 0 };
         }
         this.selMode = "row";
-        this.renderGrid();
+        this._updateSelectionDomInPlace();
         this.syncSelectionUI();
         this.renderInspector();
       });
       th.addEventListener("mouseenter", () => {
         if (this.headerDragMode !== "row" || !this.dragAnchor) return;
         this.sel = { r1: this.dragAnchor.r, c1: 0, r2: r, c2: cols - 1 };
-        this.renderGrid();
+        this._updateSelectionDomInPlace();
         this.syncSelectionUI();
       });
       th.addEventListener("contextmenu", (e) => {
@@ -8108,14 +8412,14 @@ export class SheetDesigner {
           this.dragAnchor = { r: 0, c };
         }
         this.selMode = "col";
-        this.renderGrid();
+        this._updateSelectionDomInPlace();
         this.syncSelectionUI();
         this.renderInspector();
       });
       th.addEventListener("mouseenter", () => {
         if (this.headerDragMode !== "col" || !this.dragAnchor) return;
         this.sel = { r1: 0, c1: this.dragAnchor.c, r2: rows - 1, c2: c };
-        this.renderGrid();
+        this._updateSelectionDomInPlace();
         this.syncSelectionUI();
       });
       th.addEventListener("contextmenu", (e) => {
@@ -9013,7 +9317,18 @@ export class SheetDesigner {
       this._updateFormulaFnHint("", 0);
       this._closeFormulaAutocomplete();
 
-      if (save && nextVal !== origVal) {
+      if (save && moveDir === "ctrl_fill") {
+        // Excel 同款 Ctrl+Enter：把当前输入值/相对公式批量填充至整个选中区域
+        const { r1, c1, r2, c2 } = this.normSel;
+        this.snapshot();
+        for (let rr = r1; rr <= r2; rr++) {
+          for (let cc = c1; cc <= c2; cc++) {
+            if (this._isCellProtectedLocked(rr, cc)) continue;
+            const fillV = String(nextVal).startsWith("=") ? this._shiftFormulaRefs(nextVal, rr - r, cc - c) : nextVal;
+            this.setCellValue(rr, cc, fillV);
+          }
+        }
+      } else if (save && nextVal !== origVal) {
         this.snapshot();
         this.setCellValue(r, c, nextVal);
         // 包含格内换行时自动开启自动换行并适配行高
@@ -9027,10 +9342,20 @@ export class SheetDesigner {
       }
       if (moveDir === "down") {
         const nr = Math.min((this.sheet.rows || 14) - 1, r + 1);
-        this.sel = { r1: nr, c1: c, r2: nr, c2: c };
+        const dest = this._resolveMasterCell(nr, c);
+        this.sel = { r1: dest.r, c1: dest.c, r2: dest.r, c2: dest.c };
+      } else if (moveDir === "up") {
+        const nr = Math.max(0, r - 1);
+        const dest = this._resolveMasterCell(nr, c);
+        this.sel = { r1: dest.r, c1: dest.c, r2: dest.r, c2: dest.c };
       } else if (moveDir === "right") {
         const nc = Math.min((this.sheet.cols || 10) - 1, c + 1);
-        this.sel = { r1: r, c1: nc, r2: r, c2: nc };
+        const dest = this._resolveMasterCell(r, nc);
+        this.sel = { r1: dest.r, c1: dest.c, r2: dest.r, c2: dest.c };
+      } else if (moveDir === "left") {
+        const nc = Math.max(0, c - 1);
+        const dest = this._resolveMasterCell(r, nc);
+        this.sel = { r1: dest.r, c1: dest.c, r2: dest.r, c2: dest.c };
       }
       this.renderGrid();
       this.syncSelectionUI();
@@ -9057,7 +9382,8 @@ export class SheetDesigner {
         autoResizeEditor();
         return;
       }
-      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); finish(true, "down"); }
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); finish(true, "ctrl_fill"); }
+      else if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); finish(true, e.shiftKey ? "up" : "down"); }
       else if (e.key === "Tab") { e.preventDefault(); finish(true, e.shiftKey ? "left" : "right"); }
       else if (e.key === "Escape") { e.preventDefault(); finish(false); }
     });
@@ -9257,7 +9583,9 @@ export class SheetDesigner {
       const nv = inp.value.trim();
       if (save && nv && nv !== orig) {
         this.snapshot();
-        sh.name = nv.slice(0, 28);
+        const finalName = nv.slice(0, 28);
+        sh.name = finalName;
+        this._renameSheetReferences(orig, finalName);
       }
       this.renderSheetTabs();
       this.renderInspector();
@@ -9595,6 +9923,13 @@ export class SheetDesigner {
     if (fh && handleTd) {
       if (fh.parentElement !== handleTd) handleTd.appendChild(fh);
     } else if (!fh || !handleTd) {
+      // 虚拟滚动下目标格不在当前窗口时，先将视口滚动至目标行再重绘
+      if (scrollActiveIntoView && !activeTd && this.sheet) {
+        const rh = this.sheet.rowHeights || {};
+        let estTop = 0;
+        for (let rr = 0; rr < this.sel.r1; rr++) estTop += Number(rh[String(rr)] || 26);
+        vp.scrollTop = Math.max(0, estTop - Math.floor((vp.clientHeight || 360) * 0.35));
+      }
       this.renderGrid();
       return;
     }
@@ -9614,6 +9949,17 @@ export class SheetDesigner {
         if (document.activeElement !== addrEl) addrEl.value = addrStr;
       } else {
         addrEl.textContent = addrStr;
+      }
+    }
+    const nrList = document.getElementById("rptNamedRangeList");
+    if (nrList) {
+      const nrs = { ...(this.report?.config?.namedRanges || {}), ...(this.sheet?.namedRanges || {}) };
+      const nrSig = Object.keys(nrs).join("|");
+      if (nrList.dataset.sig !== nrSig) {
+        nrList.dataset.sig = nrSig;
+        nrList.innerHTML = Object.entries(nrs)
+          .map(([k, v]) => `<option value="${k}">${k} (${v})</option>`)
+          .join("");
       }
     }
     const cell = this.getCell(this.sel.r1, this.sel.c1);
@@ -9694,6 +10040,15 @@ export class SheetDesigner {
 
   /** 底栏选区实时聚合统计与冻结/筛选/公式/保护状态快捷徽标 */
   _updateSelectionStatsBar() {
+    if (this.dragging || this.headerDragMode) {
+      clearTimeout(this._selStatsTimer);
+      this._selStatsTimer = setTimeout(() => this._updateSelectionStatsBarNow(), 60);
+      return;
+    }
+    this._updateSelectionStatsBarNow();
+  }
+
+  _updateSelectionStatsBarNow() {
     const el = document.getElementById("rptSelStats");
     if (!el || !this.sheet) return;
     const ranges = [this.normSel, ...(this.extraSelections || []).map((s) => ({
@@ -10706,22 +11061,30 @@ export class SheetDesigner {
           this.activeSheetIdx += 1;
           this.renderAll();
         } else if (act === "renSheet") {
+          const oldSheetName = this.sheet.name;
           openQuickFormModal({
             title: "重命名工作表",
-            fields: [{ name: "name", label: "工作表名称", type: "text", value: this.sheet.name, placeholder: "输入工作表名称" }],
+            fields: [{ name: "name", label: "工作表名称", type: "text", value: oldSheetName, placeholder: "输入工作表名称" }],
             onConfirm: (vals) => {
               const nv = String(vals.name || "").trim();
               if (!nv) { showToast("请输入工作表名称", "warn"); return false; }
               this.snapshot();
-              this.sheet.name = nv;
+              const finalName = nv.slice(0, 28);
+              this.sheet.name = finalName;
+              this._renameSheetReferences(oldSheetName, finalName);
               this.renderSheetTabs();
             },
           });
         } else if (act === "delSheet" && sheets.length > 1) {
-          this.snapshot();
-          sheets.splice(this.activeSheetIdx, 1);
-          this.activeSheetIdx = Math.max(0, this.activeSheetIdx - 1);
-          this.renderAll();
+          const delName = this.sheet?.name || `Sheet${this.activeSheetIdx + 1}`;
+          confirmDanger(`确认删除工作表「${delName}」？删除后可通过 Ctrl+Z 撤销。`, "删除工作表").then((ok) => {
+            if (!ok || sheets.length <= 1) return;
+            this.snapshot();
+            sheets.splice(this.activeSheetIdx, 1);
+            this.activeSheetIdx = Math.max(0, this.activeSheetIdx - 1);
+            this.renderAll();
+            showToast(`已删除工作表「${delName}」`, "info");
+          });
         }
       }
     };
@@ -12459,7 +12822,14 @@ export class SheetDesigner {
     const uniq = [];
     const seen = new Set();
     for (let r = af.headerRow + 1; r < rows; r++) {
-      const v = String((this.sheet.cells || {})[`${r},${colIdx}`]?.value ?? "");
+      let rawV = (this.sheet.cells || {})[`${r},${colIdx}`]?.value ?? "";
+      if (typeof rawV === "string" && rawV.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(rawV)) {
+        try {
+          const ev = this._evalDesignStaticFormula(rawV);
+          if (ev !== null && ev !== undefined) rawV = ev;
+        } catch { /* ignore */ }
+      }
+      const v = String(rawV);
       if (!seen.has(v)) { seen.add(v); uniq.push(v); }
     }
     const active = af.activeFilters?.[String(colIdx)];
@@ -12470,6 +12840,10 @@ export class SheetDesigner {
     pop.className = "rib-popover open";
     pop.style.cssText = "position:fixed;z-index:2650;width:210px;padding:8px;";
     pop.innerHTML = `
+      <div style="display:flex;gap:4px;margin-bottom:6px;">
+        <button type="button" class="btn btn-xs" id="afSortAsc" style="flex:1;">↑ 升序</button>
+        <button type="button" class="btn btn-xs" id="afSortDesc" style="flex:1;">↓ 降序</button>
+      </div>
       <input class="ctrl-input" id="afSearch" placeholder="搜索值..." style="height:22px;margin-bottom:6px;" />
       <div style="max-height:170px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;font-size:12px;" id="afVals">
         ${uniq.map((v, i) => `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;" data-afv="${String(v).toLowerCase().replace(/"/g, "&quot;")}"><input type="checkbox" data-af-idx="${i}" ${checkedSet.has(v) ? "checked" : ""} /><span>${(v || "（空白）").replace(/</g, "&lt;")}</span></label>`).join("")}
@@ -12486,6 +12860,16 @@ export class SheetDesigner {
     const close = () => { pop.remove(); window.removeEventListener("mousedown", onOut, true); };
     const onOut = (ev) => { if (!pop.contains(ev.target)) close(); };
     window.addEventListener("mousedown", onOut, true);
+    pop.querySelector("#afSortAsc")?.addEventListener("click", () => {
+      this.sel = { r1: af.headerRow, c1: colIdx, r2: rows - 1, c2: Math.max(colIdx, af.c2) };
+      close();
+      this.sortSelection(true, true);
+    });
+    pop.querySelector("#afSortDesc")?.addEventListener("click", () => {
+      this.sel = { r1: af.headerRow, c1: colIdx, r2: rows - 1, c2: Math.max(colIdx, af.c2) };
+      close();
+      this.sortSelection(false, true);
+    });
     pop.querySelector("#afSearch").oninput = (e) => {
       const q = e.target.value.trim().toLowerCase();
       pop.querySelectorAll("[data-afv]").forEach((lb) => { lb.style.display = (!q || lb.dataset.afv.includes(q)) ? "flex" : "none"; });

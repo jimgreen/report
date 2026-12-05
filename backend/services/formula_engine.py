@@ -222,7 +222,10 @@ def _safe_eval_arithmetic(expr: str) -> Any:
     }
     normalized = _replace_outside_quotes(expr, "<>", "!=")
     normalized = _replace_outside_quotes(normalized, "^", "**")
-    normalized = re.sub(r"(?<![<>!=])=(?!=)", "==", normalized)
+    segs = re.split(r'("[^"]*"|\'[^\']*\')', normalized)
+    for i in range(0, len(segs), 2):
+        segs[i] = re.sub(r"(?<![<>!=])=(?!=)", "==", segs[i])
+    normalized = "".join(segs)
     tree = ast.parse(normalized, mode="eval")
 
     def _visit(node: ast.AST) -> Any:
@@ -316,6 +319,15 @@ class FormulaEvaluator:
             for c in range(c1, c2 + 1):
                 vals.append(self._read_cell(sname, r, c))
         return vals
+
+    def _iter_range_matrix(self, range_expr: str) -> list[list[Any]]:
+        """将区域引用（如 A1:C5 或 Sheet2!A1:C5）解析为按行组织的二维矩阵，供 HLOOKUP/INDEX 等函数使用。"""
+        sname, pure_rng = self._split_sheet_ref(range_expr)
+        if ":" not in pure_rng:
+            r, c = parse_a1(pure_rng)
+            return [[self._read_cell(sname, r, c)]]
+        r1, c1, r2, c2 = parse_range(pure_rng)
+        return [[self._read_cell(sname, r, c) for c in range(c1, c2 + 1)] for r in range(r1, r2 + 1)]
 
     def _collect_numbers(self, args: list[str]) -> list[float]:
         nums: list[float] = []
@@ -625,7 +637,7 @@ class FormulaEvaluator:
                 return ""
             try:
                 v = self.evaluate_expr(args[0])
-                if v in ("#ERR", None):
+                if v is None or (isinstance(v, str) and v in ("#ERR", "#N/A", "#REF!", "#VALUE!", "#NUM!", "#DIV/0!", "#NAME?")):
                     return self.evaluate_expr(args[1])
                 return v
             except Exception:
@@ -969,16 +981,75 @@ class FormulaEvaluator:
                 segs[i] = seg
             text = "".join(segs)
 
-        func_pattern = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)")
+        def _find_unquoted_func_call(src: str) -> tuple[int, int, str, str] | None:
+            """在引号外部查找最内层函数调用（支持 STDEV.S 等带点函数名，忽略引号内的括号如 "A(1)"）。"""
+            n = len(src)
+            in_q: str | None = None
+            i = 0
+            while i < n:
+                ch = src[i]
+                if in_q:
+                    if ch == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if ch == in_q:
+                        in_q = None
+                    i += 1
+                    continue
+                if ch in ('"', "'"):
+                    in_q = ch
+                    i += 1
+                    continue
+                if ch.isalpha() or ch == "_":
+                    if i > 0 and (src[i - 1].isalnum() or src[i - 1] in ("_", ".")):
+                        i += 1
+                        continue
+                    j = i + 1
+                    while j < n and (src[j].isalnum() or src[j] in ("_", ".")):
+                        j += 1
+                    if j < n and src[j] == "(":
+                        # 扫描参数直到匹配的 ')'，期间引号内允许任意括号，引号外若出现 '(' 则说明不是最内层
+                        k = j + 1
+                        q2: str | None = None
+                        nested = False
+                        while k < n:
+                            c2 = src[k]
+                            if q2:
+                                if c2 == "\\" and k + 1 < n:
+                                    k += 2
+                                    continue
+                                if c2 == q2:
+                                    q2 = None
+                                k += 1
+                                continue
+                            if c2 in ('"', "'"):
+                                q2 = c2
+                                k += 1
+                                continue
+                            if c2 == "(":
+                                nested = True
+                                break
+                            if c2 == ")":
+                                return (i, k + 1, src[i:j], src[j + 1 : k])
+                            k += 1
+                        if nested:
+                            i = j + 1
+                            continue
+                    i = j
+                    continue
+                i += 1
+            return None
+
         guard = 0
         while True:
-            match = func_pattern.search(text)
-            if not match or guard > 50:
+            found = _find_unquoted_func_call(text)
+            if not found or guard > 50:
                 break
             guard += 1
-            res = self._eval_function(match.group(1), match.group(2))
+            s_idx, e_idx, fn_name, raw_args = found
+            res = self._eval_function(fn_name, raw_args)
             replacement = repr(res) if isinstance(res, str) else str(res)
-            text = text[: match.start()] + replacement + text[match.end() :]
+            text = text[:s_idx] + replacement + text[e_idx:]
 
         def _replace_cross_cell(m: re.Match[str]) -> str:
             sname = m.group(1) or m.group(2)
