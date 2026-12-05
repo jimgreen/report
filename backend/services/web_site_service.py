@@ -1474,7 +1474,7 @@ def render_published_site_html(
       ].filter(Boolean).join(" ");
       const bgCss = [
         c.bgColor ? `background-color:${{c.bgColor}}` : "background-color:transparent",
-        c.bgImageUrl ? `background-image:url('${{String(c.bgImageUrl).replace(/'/g, "\\'")}}');background-size:cover;background-position:center` : "background-image:none",
+        c.bgImageUrl ? `background-image:url('${{String(c.bgImageUrl).replace(/'/g, "\\'")}}');background-size:cover;background-position:center` : (bgPat ? "" : "background-image:none"),
       ].filter(Boolean).join(";");
 
       if (pages.length > 1) {{
@@ -1586,6 +1586,13 @@ def render_published_site_html(
             linkParams,
             interactive: true,
             runtime,
+            pages,
+            activePageIdx: pIdx,
+            onSwitchPage: (ni) => {{
+              curDashSubPageIdx = Math.max(0, Math.min(pages.length - 1, Number(ni) || 0));
+              _disposeStageResources();
+              _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
+            }},
             onLinkClick: (srcW, val) => {{
               const lp = (srcW.dataConfig || {{}}).linkParam;
               if (lp) {{
@@ -1601,7 +1608,6 @@ def render_published_site_html(
         return el;
       }};
       RT.renderScreenWithContainers(stage, widgets, createWidgetNode, {{ runtime, datasetsMap, designMode: false }});
-      runtime?.startTimers?.();
     }}
 
     async function loadActiveNode() {{

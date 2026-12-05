@@ -3596,11 +3596,17 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
   const yFields = Array.isArray(dc.yFields) && dc.yFields.length ? dc.yFields : (yField2 && (wtype === "line" || wtype === "combo" || wtype === "bar") ? [yField, yField2] : [yField]);
 
   try {
-    const prev = ec.getInstanceByDom?.(container);
+    const oldHost = container.querySelector("[data-ec-host]") || container.firstElementChild;
+    const prev = (oldHost && ec.getInstanceByDom?.(oldHost)) || ec.getInstanceByDom?.(container);
+    if (oldHost?.__ecRo) {
+      oldHost.__ecRo.disconnect();
+      oldHost.__ecRo = null;
+    }
     if (prev) prev.dispose();
   } catch { /* ignore */ }
   container.innerHTML = "";
   const host = document.createElement("div");
+  host.dataset.ecHost = "1";
   host.style.cssText = "width:100%;height:100%;min-height:110px;";
   container.appendChild(host);
   const chart = ec.init(host, null, { renderer: "canvas" });
@@ -4296,10 +4302,11 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
     const isMulti = Boolean(st.multiple);
     const curStr = String(cur ?? "");
     const selectedSet = new Set(Array.isArray(cur) ? cur.map(String) : curStr.split(",").filter(Boolean));
+    const tabAttr = Number(widget.tabIndex) > 0 ? `tabindex="${Number(widget.tabIndex)}"` : "";
     container.innerHTML = `
       <div class="qctrl-inline">
         ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
-        <select class="ctrl-select qctrl-fill" ${isMulti ? "multiple" : ""} ${isDisabled || !interactive ? "disabled" : ""}>
+        <select class="ctrl-select qctrl-fill" ${tabAttr} ${isMulti ? "multiple" : ""} ${isDisabled || !interactive ? "disabled" : ""}>
           ${normOpts.map((o) => `<option value="${_escCtrlHtml(o.value)}" ${(isMulti ? selectedSet.has(o.value) : curStr === o.value) ? "selected" : ""}>${_escCtrlHtml(o.label)}</option>`).join("")}
         </select>
       </div>
@@ -4320,10 +4327,11 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
   if (widget.type === "ctrl_date" || widget.type === "ctrl_time") {
     const isDate = widget.type === "ctrl_date";
     const cur = String(getCurVal(st.defaultValue || (isDate ? "2026-12-02" : "09:00:00")));
+    const tabAttr = Number(widget.tabIndex) > 0 ? `tabindex="${Number(widget.tabIndex)}"` : "";
     container.innerHTML = `
       <div class="qctrl-inline">
         ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
-        <input type="${isDate ? "date" : "time"}" ${isDate ? "" : 'step="1"'} class="ctrl-input mono qctrl-fill" value="${_escCtrlHtml(cur)}" ${isDisabled || !interactive ? "disabled" : ""} />
+        <input type="${isDate ? "date" : "time"}" ${isDate ? "" : 'step="1"'} class="ctrl-input mono qctrl-fill" ${tabAttr} value="${_escCtrlHtml(cur)}" ${isDisabled || !interactive ? "disabled" : ""} />
       </div>
     `;
     const inp = container.querySelector("input");
@@ -4431,9 +4439,10 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
   if (widget.type === "ctrl_checkbox" || widget.type === "ctrl_switch") {
     const checked = Boolean(getCurVal(st.defaultValue ?? true));
     const isSw = widget.type === "ctrl_switch";
+    const tabAttr = Number(widget.tabIndex) > 0 ? `tabindex="${Number(widget.tabIndex)}"` : "";
     container.innerHTML = `
       <label class="qctrl-check ${isSw ? "is-switch" : ""}">
-        <input type="checkbox" ${checked ? "checked" : ""} ${isDisabled || !interactive ? "disabled" : ""} />
+        <input type="checkbox" ${tabAttr} ${checked ? "checked" : ""} ${isDisabled || !interactive ? "disabled" : ""} />
         ${isSw ? '<span class="qctrl-sw-track"></span>' : ""}
         <span>${_escCtrlHtml(st.label || widget.title || "开关")}</span>
       </label>
@@ -4452,10 +4461,11 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
     const stepV = Number(st.step ?? 1);
     const cur = Number(getCurVal(st.defaultValue ?? Math.round((minV + maxV) / 2)));
     const unit = st.unit || "";
+    const tabAttr = Number(widget.tabIndex) > 0 ? `tabindex="${Number(widget.tabIndex)}"` : "";
     container.innerHTML = `
       <div class="qctrl-inline">
         ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
-        <input type="range" class="qctrl-slider" min="${minV}" max="${maxV}" step="${stepV}" value="${cur}" ${isDisabled || !interactive ? "disabled" : ""} />
+        <input type="range" class="qctrl-slider" ${tabAttr} min="${minV}" max="${maxV}" step="${stepV}" value="${cur}" ${isDisabled || !interactive ? "disabled" : ""} />
         <span class="qctrl-slider-val mono">${cur}${_escCtrlHtml(unit)}</span>
       </div>
     `;
@@ -4491,9 +4501,10 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
     }
     const list = rawList.map((o) => (o && typeof o === "object" ? { label: String(o.label ?? o.value ?? o.key ?? ""), value: String(o.value ?? o.key ?? o.label ?? "") } : { label: String(o), value: String(o) }));
     const cur = String(getCurVal(st.defaultValue ?? st.activeTab ?? (list[0]?.value || "")));
+    const tabAttr = Number(widget.tabIndex) > 0 ? `tabindex="${Number(widget.tabIndex)}"` : "";
     container.innerHTML = `
       <div class="qctrl-seg-group">
-        ${list.map((o) => `<button type="button" class="qctrl-seg-btn ${o.value === cur ? "active" : ""}" data-qval="${_escCtrlHtml(o.value)}" ${isDisabled || !interactive ? "disabled" : ""}>${_escCtrlHtml(o.label)}</button>`).join("")}
+        ${list.map((o) => `<button type="button" class="qctrl-seg-btn ${o.value === cur ? "active" : ""}" ${tabAttr} data-qval="${_escCtrlHtml(o.value)}" ${isDisabled || !interactive ? "disabled" : ""}>${_escCtrlHtml(o.label)}</button>`).join("")}
       </div>
     `;
     container.querySelectorAll("[data-qval]").forEach((btn) => {
@@ -4639,11 +4650,12 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
     const decimals = Math.max(0, Math.min(4, Number(st.decimals ?? (Number.isInteger(stepV) ? 0 : 1))));
     const cur = Number(getCurVal(st.defaultValue ?? minV));
     const unit = st.unit || "";
+    const tabAttr = Number(widget.tabIndex) > 0 ? `tabindex="${Number(widget.tabIndex)}"` : "";
     container.innerHTML = `
       <div class="qctrl-inline qctrl-spinbox">
         ${st.label ? `<span class="qctrl-lbl">${_escCtrlHtml(st.label)}</span>` : ""}
         <button type="button" class="btn btn-xs qctrl-spin-btn" data-spin="-1" ${isDisabled || !interactive ? "disabled" : ""}>−</button>
-        <input type="number" class="ctrl-input mono qctrl-spin-inp" min="${minV}" max="${maxV}" step="${stepV}" value="${Number.isFinite(cur) ? cur.toFixed(decimals) : minV}" ${isDisabled || !interactive ? "disabled" : ""} />
+        <input type="number" class="ctrl-input mono qctrl-spin-inp" ${tabAttr} min="${minV}" max="${maxV}" step="${stepV}" value="${Number.isFinite(cur) ? cur.toFixed(decimals) : minV}" ${isDisabled || !interactive ? "disabled" : ""} />
         <button type="button" class="btn btn-xs qctrl-spin-btn" data-spin="1" ${isDisabled || !interactive ? "disabled" : ""}>+</button>
         ${unit ? `<span class="qctrl-unit mono">${_escCtrlHtml(unit)}</span>` : ""}
       </div>

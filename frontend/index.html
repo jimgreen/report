@@ -1051,7 +1051,10 @@
               </div>
               <div class="bi-right-resizer" id="biRightSplitResizer" title="上下拖动调节高度"></div>
               <div class="bi-right-bottom" id="biRightPropsPane">
-                <div class="panel-head bi-right-subhead"><h2 class="panel-title" data-i18n="bi.props">组件通用配置</h2></div>
+                <div class="panel-head bi-right-subhead" style="gap:5px;">
+                  <h2 class="panel-title" data-i18n="bi.props" style="flex:1;min-width:0;">组件通用配置</h2>
+                  <input class="ctrl-input" id="biPropFilter" style="height:20px;width:96px;font-size:11px;padding:0 5px;" placeholder="筛选属性..." />
+                </div>
                 <div class="side-scroll" id="biPropInspector"></div>
               </div>
             </div>
