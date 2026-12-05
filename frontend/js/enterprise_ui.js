@@ -328,16 +328,19 @@ export async function renderEnterpriseOpsPanels(container, ctx) {
     });
 
     host.querySelectorAll("[data-sso-del]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const pid = Number(btn.dataset.ssoDel);
         if (!pid) return;
-        const ok = ctx.confirmAction
-          ? await ctx.confirmAction({ title: "删除 SSO 配置", message: "确认删除该统一认证提供商？", confirmText: "删除", danger: true })
-          : true;
-        if (!ok) return;
-        await api.deleteSsoProvider(pid);
-        showToast("已删除 SSO 配置", "ok");
-        renderEnterpriseOpsPanels(container, ctx);
+        const doDel = async () => {
+          await api.deleteSsoProvider(pid);
+          showToast("已删除 SSO 配置", "ok");
+          renderEnterpriseOpsPanels(container, ctx);
+        };
+        if (ctx.confirmDanger) {
+          ctx.confirmDanger("删除 SSO 配置", "确认删除该统一认证提供商？此操作不可撤销。", doDel);
+        } else {
+          doDel();
+        }
       });
     });
   } catch {

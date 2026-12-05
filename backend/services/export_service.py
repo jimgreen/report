@@ -202,7 +202,14 @@ def _export_report_to_xlsx_stream(
                     else:
                         raw_v = cd.get("raw") if isinstance(cd, dict) else cd
                         disp_v = cd.get("display", "") if isinstance(cd, dict) else str(cd)
-                        num = to_number(raw_v)
+                        st_fmt = str(((cd.get("style") or {}).get("format") or "") if isinstance(cd, dict) else "").lower()
+                        raw_str = str(raw_v).strip() if isinstance(raw_v, str) else ""
+                        keep_as_text = (
+                            st_fmt == "text"
+                            or (raw_str.isdigit() and len(raw_str) > 1 and raw_str.startswith("0"))
+                            or (raw_str.isdigit() and len(raw_str) >= 16)
+                        )
+                        num = None if keep_as_text else to_number(raw_v)
                         line_vals[c] = num if (num is not None and raw_v not in ("", None)) else disp_v
                 ws.append(line_vals)
 
@@ -489,12 +496,12 @@ def export_report_to_xlsx(
                 try:
                     from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, IconSetRule
                     op_map = {
-                        "gt": "greaterThan",
-                        "gte": "greaterThanOrEqual",
-                        "lt": "lessThan",
-                        "lte": "lessThanOrEqual",
-                        "eq": "equal",
-                        "neq": "notEqual",
+                        "gt": "greaterThan", ">": "greaterThan",
+                        "gte": "greaterThanOrEqual", ">=": "greaterThanOrEqual",
+                        "lt": "lessThan", "<": "lessThan",
+                        "lte": "lessThanOrEqual", "<=": "lessThanOrEqual",
+                        "eq": "equal", "=": "equal", "==": "equal",
+                        "neq": "notEqual", "!=": "notEqual", "<>": "notEqual",
                         "between": "between",
                     }
                     for cf in (sheet.get("conditionalFormats") or []):
@@ -527,8 +534,14 @@ def export_report_to_xlsx(
                             if not xl_op:
                                 continue
                             f_vals = [str(cf.get("value", 0))]
-                            if xl_op == "between" and cf.get("value2") is not None:
-                                f_vals.append(str(cf.get("value2")))
+                            if xl_op == "between":
+                                if cf.get("value2") is not None:
+                                    f_vals.append(str(cf.get("value2")))
+                                elif "," in f_vals[0]:
+                                    parts_b = [p.strip() for p in f_vals[0].split(",", 1)]
+                                    f_vals = [parts_b[0], parts_b[1]]
+                                else:
+                                    f_vals.append(f_vals[0])
                             cf_fill_hex = _clean_hex((cf.get("style") or {}).get("bg") or cf.get("bg"))
                             cf_font_hex = _clean_hex((cf.get("style") or {}).get("color") or cf.get("color"))
                             ws.conditional_formatting.add(

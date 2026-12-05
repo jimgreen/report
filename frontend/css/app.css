@@ -1941,13 +1941,14 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
 }
 .toast-item.ok { border-left-color: var(--ok); }
 .toast-item.warn { border-left-color: var(--warn); }
-.toast-item.danger { border-left-color: var(--danger); }
+.toast-item.danger, .toast-item.err, .toast-item.error { border-left-color: var(--danger); }
+.btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
 .empty-cell { text-align: center; color: var(--text-tertiary); padding: 20px !important; }
 
 /* ================= 所见即所得打印样式 ================= */
 @media print {
   html, body { height: auto !important; overflow: visible !important; background: #FFFFFF !important; }
-  .topbar, .no-print, .toast-stack, .modal-backdrop, .ctx-menu { display: none !important; }
+  .topbar, .no-print, .toast-stack, .modal-backdrop, .modal-mask, .ctx-menu { display: none !important; }
   .app-shell, .main-viewport, .view-panel.active, .panel, .preview-sheet-wrap {
     display: block !important; height: auto !important; overflow: visible !important;
     padding: 0 !important; margin: 0 !important; border: 0 !important; box-shadow: none !important; background: #FFFFFF !important;

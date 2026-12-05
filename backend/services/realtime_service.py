@@ -252,36 +252,55 @@ def _collect_datasets_in_document_cfg(cfg: dict[str, Any]) -> set[str]:
     return out
 
 
+def find_datasets_usage_batch(dataset_codes: list[str]) -> dict[str, dict[str, Any]]:
+    """一次扫描全站未删除的表单、大屏、文档模板，批量返回多个数据集的引用血缘（消除 N+1）。"""
+    clean_codes = [str(c or "").strip() for c in dataset_codes if str(c or "").strip()]
+    target_set = set(clean_codes)
+    result: dict[str, dict[str, Any]] = {
+        c: {"dataset_code": c, "reports": [], "dashboards": [], "documents": [], "total": 0}
+        for c in clean_codes
+    }
+    if not target_set:
+        return result
+
+    with get_meta_conn() as conn:
+        for row in conn.execute("SELECT id, name, code, config_json FROM reports WHERE deleted_at = '' ORDER BY id").fetchall():
+            cfg = json.loads(row["config_json"] or "{}")
+            hits = target_set & _collect_datasets_in_report_cfg(cfg)
+            if hits:
+                item = {"id": row["id"], "name": row["name"], "code": row["code"]}
+                for c in hits:
+                    result[c]["reports"].append(item)
+
+        for row in conn.execute("SELECT id, name, code, config_json FROM dashboards WHERE deleted_at = '' ORDER BY id").fetchall():
+            cfg = json.loads(row["config_json"] or "{}")
+            hits = target_set & _collect_datasets_in_dashboard_cfg(cfg)
+            if hits:
+                item = {"id": row["id"], "name": row["name"], "code": row["code"]}
+                for c in hits:
+                    result[c]["dashboards"].append(item)
+
+        for row in conn.execute("SELECT id, name, code, config_json FROM documents WHERE deleted_at = '' ORDER BY id").fetchall():
+            cfg = json.loads(row["config_json"] or "{}")
+            hits = target_set & _collect_datasets_in_document_cfg(cfg)
+            if hits:
+                item = {"id": row["id"], "name": row["name"], "code": row["code"]}
+                for c in hits:
+                    result[c]["documents"].append(item)
+
+    for entry in result.values():
+        entry["total"] = len(entry["reports"]) + len(entry["dashboards"]) + len(entry["documents"])
+    return result
+
+
 def find_dataset_usage(dataset_code: str) -> dict[str, Any]:
     """扫描全站表单、大屏、文档模板，返回指定数据集的引用血缘清单。"""
     code = str(dataset_code or "").strip()
-    rep_hits: list[dict[str, Any]] = []
-    dash_hits: list[dict[str, Any]] = []
-    doc_hits: list[dict[str, Any]] = []
-
-    with get_meta_conn() as conn:
-        for row in conn.execute("SELECT id, name, code, config_json FROM reports ORDER BY id").fetchall():
-            cfg = json.loads(row["config_json"] or "{}")
-            if code in _collect_datasets_in_report_cfg(cfg):
-                rep_hits.append({"id": row["id"], "name": row["name"], "code": row["code"]})
-
-        for row in conn.execute("SELECT id, name, code, config_json FROM dashboards ORDER BY id").fetchall():
-            cfg = json.loads(row["config_json"] or "{}")
-            if code in _collect_datasets_in_dashboard_cfg(cfg):
-                dash_hits.append({"id": row["id"], "name": row["name"], "code": row["code"]})
-
-        for row in conn.execute("SELECT id, name, code, config_json FROM documents ORDER BY id").fetchall():
-            cfg = json.loads(row["config_json"] or "{}")
-            if code in _collect_datasets_in_document_cfg(cfg):
-                doc_hits.append({"id": row["id"], "name": row["name"], "code": row["code"]})
-
-    return {
-        "dataset_code": code,
-        "reports": rep_hits,
-        "dashboards": dash_hits,
-        "documents": doc_hits,
-        "total": len(rep_hits) + len(dash_hits) + len(doc_hits),
-    }
+    if not code:
+        return {"dataset_code": "", "reports": [], "dashboards": [], "documents": [], "total": 0}
+    return find_datasets_usage_batch([code]).get(
+        code, {"dataset_code": code, "reports": [], "dashboards": [], "documents": [], "total": 0}
+    )
 
 
 def _replace_ds_in_text(text: str, from_code: str, to_code: str) -> tuple[str, int]:

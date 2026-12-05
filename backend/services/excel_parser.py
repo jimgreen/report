@@ -628,8 +628,12 @@ def parse_excel_sheet_to_report_template(
                         if hasattr(raw_v, "strftime"):
                             has_time = bool(getattr(raw_v, "hour", 0) or getattr(raw_v, "minute", 0) or getattr(raw_v, "second", 0))
                             val = raw_v.strftime("%Y-%m-%d %H:%M:%S" if has_time else "%Y-%m-%d")
+                        elif isinstance(raw_v, bool):
+                            val = "TRUE" if raw_v else "FALSE"
                         elif isinstance(raw_v, (int, float)):
                             val = raw_v
+                        elif hasattr(raw_v, "text") and isinstance(getattr(raw_v, "text", None), str):
+                            val = raw_v.text
                         else:
                             val = str(raw_v)
 

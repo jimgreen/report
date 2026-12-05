@@ -559,7 +559,9 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
 
   // 持久保存组件交互态（粒度 / 时间锚点 / 隐藏系列 / 选中编辑系列 / 未保存改动 / 横表视窗缩放）
   // 默认不自动选中任何编辑曲线（activeEditIdx = -1），只有显式选中某条曲线后才允许拖拽改值
+  const curDsCode = String(dc.datasetCode || "");
   const state = (container.__tsState = container.__tsState || {
+    datasetCode: curDsCode,
     granularity: st.granularity || "day",
     anchor: new Date(),
     displayMode: st.displayMode || "line", // line | area | stack | bar | combo
@@ -570,6 +572,12 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
     zoomStart: 0,
     zoomEnd: 1,
   });
+  if (state.datasetCode !== curDsCode) {
+    state.datasetCode = curDsCode;
+    state.dirtyMap.clear();
+    state.dragUndoStack = [];
+    state.activeEditIdx = -1;
+  }
   if (typeof state.zoomStart !== "number") state.zoomStart = 0;
   if (typeof state.zoomEnd !== "number") state.zoomEnd = 1;
   if (!Array.isArray(state.dragUndoStack)) state.dragUndoStack = [];
@@ -1516,10 +1524,12 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
           }
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
+          window.removeEventListener("blur", onUp);
           repaint();
         };
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
+        window.addEventListener("blur", onUp);
       });
     }
 
@@ -1577,6 +1587,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
           btn.addEventListener("click", (ev) => {
             ev.stopPropagation();
             const act = btn.dataset.tsc;
+            window.removeEventListener("mousedown", closeOnOutside);
             hideCtxMenu();
             const viewRows = getFilteredRows();
             if (act === "save_all") {

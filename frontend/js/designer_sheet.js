@@ -2844,6 +2844,7 @@ export class SheetDesigner {
       number4: "#\\,\\#\\#0\\.0000",
       currency: "¥#\\,\\#\\#0\\.00",
       percent: "0\\.00%",
+      percent_ratio: "0\\.00%",
       date: "yyyy\\-mm\\-dd",
     };
 
@@ -4753,7 +4754,7 @@ export class SheetDesigner {
       if (f === "time" || f.startsWith("hh:")) return "time";
       if (f === "accounting" || /^[¥$€£]\s/.test(f)) return "accounting";
       if (f === "currency" || /^[¥$€£]/.test(f)) return "currency";
-      if (f === "percent" || f.endsWith("%")) return "percent";
+      if (f === "percent" || f === "percent_ratio" || f.endsWith("%")) return "percent";
       if (f === "fraction") return "fraction";
       if (f === "scientific" || /E\+00$/i.test(f)) return "scientific";
       if (f === "special_rmb" || f === "special_zip") return "special";
@@ -6090,7 +6091,7 @@ export class SheetDesigner {
         <button type="button" class="rpt-mini-btn ${st.border ? "active" : ""}" data-mini="borderAll" title="切换所有框线">田</button>
         <button type="button" class="rpt-mini-btn ${st.wrap ? "active" : ""}" data-mini="wrap" title="自动换行">↩</button>
         <button type="button" class="rpt-mini-btn" data-mini="merge" title="${multi ? "合并居中" : "取消合并"}">${multi ? "合并" : "拆分"}</button>
-        <button type="button" class="rpt-mini-btn ${st.format === "percent" ? "active" : ""}" data-mini="fmtPercent" title="百分比">%</button>
+        <button type="button" class="rpt-mini-btn ${st.format === "percent" || st.format === "percent_ratio" ? "active" : ""}" data-mini="fmtPercent" title="百分比">%</button>
         <button type="button" class="rpt-mini-btn ${st.format === "currency" ? "active" : ""}" data-mini="fmtCurrency" title="货币">¥</button>
       </div>
       <div class="rpt-mini-row is-foot">
@@ -6137,7 +6138,7 @@ export class SheetDesigner {
         else if (cmd === "alignCenter") { this.applyStyle({ align: "center" }); refreshMini(); }
         else if (cmd === "alignRight") { this.applyStyle({ align: "right" }); refreshMini(); }
         else if (cmd === "borderAll") { this.applyStyle({ border: !st.border, borderBottom: "" }); refreshMini(); }
-        else if (cmd === "fmtPercent") { this.applyStyle({ format: st.format === "percent" ? "general" : "percent" }); refreshMini(); }
+        else if (cmd === "fmtPercent") { this.applyStyle({ format: (st.format === "percent" || st.format === "percent_ratio") ? "general" : "percent" }); refreshMini(); }
         else if (cmd === "fmtCurrency") { this.applyStyle({ format: st.format === "currency" ? "general" : "currency" }); refreshMini(); }
         else if (cmd === "clearBg") { this.applyStyle({ bg: "" }); refreshMini(); }
         else if (cmd === "clearStyle") { this.clearSelection("style"); refreshMini(); }
@@ -6370,41 +6371,54 @@ export class SheetDesigner {
   }
 
   applyStyle(patch) {
-    if (!this.sheet) return;
-    this._lastStyleAction = { ...patch };
-    this.snapshot();
-    if (!this.sheet.cells) this.sheet.cells = {};
+    if (!this.sheet) return false;
+    const boxes = this._allSelections();
+    const editableCoords = [];
     let skippedLocked = 0;
-    for (const box of this._allSelections()) {
+    for (const box of boxes) {
       for (let r = box.r1; r <= box.r2; r++) {
         for (let c = box.c1; c <= box.c2; c++) {
           if (this._isCellProtectedLocked(r, c)) {
             skippedLocked++;
-            continue;
+          } else {
+            editableCoords.push([r, c]);
           }
-          const key = `${r},${c}`;
-          const cell = this.sheet.cells[key] || { value: "", style: {} };
-          cell.style = { ...(cell.style || {}), ...patch };
-          if (patch.bg === "") delete cell.style.bg;
-          if (patch.textRotate === "") delete cell.style.textRotate;
-          if (patch.dictCode === "") delete cell.style.dictCode;
-          if (patch.drillReportCode === "") delete cell.style.drillReportCode;
-          this.sheet.cells[key] = cell;
         }
       }
+    }
+    if (!editableCoords.length) {
+      if (skippedLocked > 0) {
+        showToast(`选区全部 ${skippedLocked} 个单元格均受保护锁定，无法修改格式`, "warn");
+      }
+      return false;
+    }
+    this._lastStyleAction = { ...patch };
+    this.snapshot();
+    if (!this.sheet.cells) this.sheet.cells = {};
+    for (const [r, c] of editableCoords) {
+      const key = `${r},${c}`;
+      const cell = this.sheet.cells[key] || { value: "", style: {} };
+      cell.style = { ...(cell.style || {}), ...patch };
+      if (patch.bg === "") delete cell.style.bg;
+      if (patch.textRotate === "") delete cell.style.textRotate;
+      if (patch.dictCode === "") delete cell.style.dictCode;
+      if (patch.drillReportCode === "") delete cell.style.drillReportCode;
+      this.sheet.cells[key] = cell;
     }
     if (skippedLocked > 0) {
       showToast(`已跳过 ${skippedLocked} 个受保护/锁定单元格`, "info");
     }
     this.renderGrid();
     this.syncSelectionUI();
+    return true;
   }
 
   /** 非编辑态 F4：一键重放上一次高频样式操作至当前选区 */
   _replayLastStyleAction() {
     if (!this._lastStyleAction || !this.sheet) return;
-    this.applyStyle(this._lastStyleAction);
-    showToast("已按 F4 重复上一次格式设置", "info");
+    if (this.applyStyle(this._lastStyleAction)) {
+      showToast("已按 F4 重复上一次格式设置", "info");
+    }
   }
 
   /** 重命名工作表后同步更新全工作簿跨表公式引用与命名区域前缀 */
@@ -10332,11 +10346,15 @@ export class SheetDesigner {
           this.snapshot();
           this.report.config.namedRanges = this.report.config.namedRanges || {};
           const ns = this.normSel;
+          const rawSh = String(this.sheet.name || "Sheet1");
+          const safeSh = /[\s!'!+\-*/()\[\]]/.test(rawSh) ? `'${rawSh.replace(/'/g, "''")}'` : rawSh;
           const refStr = ns.r1 === ns.r2 && ns.c1 === ns.c2
-            ? `${this.sheet.name}!${toA1(ns.r1, ns.c1)}`
-            : `${this.sheet.name}!${toA1(ns.r1, ns.c1)}:${toA1(ns.r2, ns.c2)}`;
+            ? `${safeSh}!${toA1(ns.r1, ns.c1)}`
+            : `${safeSh}!${toA1(ns.r1, ns.c1)}:${toA1(ns.r2, ns.c2)}`;
           this.report.config.namedRanges[inputRaw] = refStr;
+          this._addrJumpSuppressChange = true;
           addrEl.blur();
+          this.syncSelectionUI();
           showToast(`已定义命名区域「${inputRaw}」→ ${refStr}`, "ok");
           return;
         }
@@ -10351,6 +10369,7 @@ export class SheetDesigner {
         r2: Math.min(maxR, p2.r),
         c2: Math.min(maxC, p2.c),
       };
+      this._addrJumpSuppressChange = true;
       addrEl.blur();
       this.renderAll();
       const vp = document.getElementById("rptGridViewport");
@@ -10364,7 +10383,13 @@ export class SheetDesigner {
       e.preventDefault();
       handleAddrJump(true);
     });
-    addrEl?.addEventListener("change", () => handleAddrJump(false));
+    addrEl?.addEventListener("change", () => {
+      if (this._addrJumpSuppressChange) {
+        this._addrJumpSuppressChange = false;
+        return;
+      }
+      handleAddrJump(false);
+    });
 
     // 3. fx / PY 按钮点击弹出常用函数速选浮窗或 Python 语句公式编辑器
     $("btnRptFx")?.addEventListener("click", (e) => {
@@ -12902,9 +12927,14 @@ export class SheetDesigner {
   }
 
   _clearAutoFilter() {
-    if (!this.sheet?.autoFilter) return;
+    const af = this.sheet?.autoFilter;
+    if (!af) return;
     this.snapshot();
-    this.sheet.autoFilter.activeFilters = {};
+    if (typeof af === "object") {
+      af.activeFilters = {};
+    } else {
+      this.sheet.autoFilter = null;
+    }
     this.renderGrid();
     showToast("已显示全部筛选行", "ok");
   }

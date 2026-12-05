@@ -342,9 +342,19 @@ export class WebSiteDesigner {
     return null;
   }
 
-  async generateForCurrentScene(overwriteCurrent = false) {
+  async generateForCurrentScene(overwriteCurrent = false, confirmed = false) {
     const sc = document.getElementById("webSceneFilter")?.value;
     const targetScene = (sc && sc !== "all") ? sc : (this.currentSite?.scene_code || "power_grid");
+    const targetCode = overwriteCurrent && this.currentSite ? this.currentSite.code : `site_${targetScene}`;
+    const existing = (this.sites || []).find((s) => s.code === targetCode);
+    if (!confirmed && !overwriteCurrent && existing && this.ctx?.confirmDanger) {
+      this.ctx.confirmDanger(
+        "覆盖已有场景站点",
+        `站点「${existing.name}」(${existing.code}) 已存在，按场景重新生成将覆盖其目录与配置，是否继续？`,
+        () => this.generateForCurrentScene(overwriteCurrent, true),
+      );
+      return;
+    }
     try {
       const created = await api.generateWebSiteFromScene({
         scene_code: targetScene,
@@ -509,7 +519,7 @@ export class WebSiteDesigner {
         wrap.querySelectorAll("[data-wsw-logo]").forEach((b) => { b.style.borderColor = b === btn ? "var(--accent)" : "var(--border-subtle)"; });
       };
     });
-    wrap.querySelector("#wswRun").onclick = async () => {
+    const doWizardCreate = async () => {
       const btn = wrap.querySelector("#wswRun");
       btn.disabled = true;
       btn.textContent = "生成中…";
@@ -531,6 +541,18 @@ export class WebSiteDesigner {
         btn.disabled = false;
         btn.textContent = "🚀 一键生成门户网站";
       }
+    };
+    wrap.querySelector("#wswRun").onclick = () => {
+      const dupSite = (this.sites || []).find((s) => s.code === `site_${selScene}`);
+      if (dupSite && this.ctx?.confirmDanger) {
+        this.ctx.confirmDanger(
+          "覆盖已有场景站点",
+          `已存在同场景站点「${dupSite.name}」(${dupSite.code})，继续生成将覆盖其目录与主题配置，确认继续？`,
+          () => { doWizardCreate(); },
+        );
+        return;
+      }
+      doWizardCreate();
     };
   }
 
@@ -621,7 +643,7 @@ export class WebSiteDesigner {
             include_api_configs: mode === "static_lite" ? "0" : "1",
             include_secrets: mode === "prod_masked" ? "0" : "1",
           });
-          const tok = localStorage.getItem("report_auth_token") || "";
+          const tok = localStorage.getItem("report_token") || "";
           const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
           const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?${qs.toString()}`, { method: "POST", headers });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -779,12 +801,34 @@ export class WebSiteDesigner {
           return root.children.some((ch) => ch.id === tid || isDescendant(ch, tid));
         };
         if (srcIsGrp && isDescendant(srcHit.node, nid)) return;
+        const getDepth = (list, targetId, d = 1) => {
+          for (const it of (list || [])) {
+            if (it.id === targetId) return d;
+            if (Array.isArray(it.children)) {
+              const found = getDepth(it.children, targetId, d + 1);
+              if (found > 0) return found;
+            }
+          }
+          return 0;
+        };
+        const getSubtreeHeight = (node) => {
+          if (!node || !Array.isArray(node.children) || !node.children.length) return 1;
+          return 1 + Math.max(...node.children.map((ch) => getSubtreeHeight(ch)));
+        };
         const rect = row.getBoundingClientRect();
         const after = e.clientY > rect.top + rect.height / 2;
+        const dstDepth = getDepth(this.currentSite.config.navTree, nid, 1) || 1;
+        const insertIntoDst = dstIsGrp && !srcIsGrp && after;
+        const targetStartDepth = insertIntoDst ? (dstDepth + 1) : dstDepth;
+        const srcHeight = getSubtreeHeight(srcHit.node);
+        if (targetStartDepth + srcHeight - 1 > 3) {
+          showToast("目录最多支持 3 级嵌套，请调整拖拽落点", "warn");
+          return;
+        }
         srcHit.list.splice(srcHit.index, 1);
         const freshDst = this._findNodeAndParent(this.currentSite.config.navTree, nid);
         if (!freshDst) return;
-        if (dstIsGrp && !srcIsGrp && after) {
+        if (insertIntoDst) {
           freshDst.node.children = freshDst.node.children || [];
           freshDst.node.children.unshift(srcHit.node);
         } else {
@@ -849,13 +893,30 @@ export class WebSiteDesigner {
       `<button type="button" class="ctx-item danger" data-wctx="del"><span>✕ 删除节点</span></button>`,
     ].filter(Boolean).join("");
     menu.classList.add("open");
-    menu.style.left = `${Math.min(window.innerWidth - 180, Math.max(8, x))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 220, Math.max(8, y))}px`;
+    const mw = menu.offsetWidth || 180;
+    const mh = menu.offsetHeight || 220;
+    menu.style.left = `${Math.min(window.innerWidth - mw - 8, Math.max(8, x))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - mh - 8, Math.max(8, y))}px`;
+    if (this._navCtxKeyHandler) {
+      document.removeEventListener("keydown", this._navCtxKeyHandler);
+      this._navCtxKeyHandler = null;
+    }
+    const closeNavMenu = () => {
+      menu.classList.remove("open");
+      if (this._navCtxKeyHandler) {
+        document.removeEventListener("keydown", this._navCtxKeyHandler);
+        this._navCtxKeyHandler = null;
+      }
+    };
+    this._navCtxKeyHandler = (kev) => {
+      if (kev.key === "Escape") closeNavMenu();
+    };
+    document.addEventListener("keydown", this._navCtxKeyHandler);
     menu.onclick = (ev) => {
       const btn = ev.target.closest("[data-wctx]");
       if (!btn) return;
       const act = btn.dataset.wctx;
-      menu.classList.remove("open");
+      closeNavMenu();
       if (act === "home") {
         this.currentSite.config.site = this.currentSite.config.site || {};
         this.currentSite.config.site.defaultNodeId = nid;
@@ -867,11 +928,17 @@ export class WebSiteDesigner {
         document.getElementById("wnTitle")?.select();
       } else if (act === "dup") {
         const clone = JSON.parse(JSON.stringify(hit.node));
-        clone.id = `nav_${Date.now().toString(36)}`;
+        const baseId = `nav_${Date.now().toString(36)}`;
+        let seq = 0;
+        const rewriteIds = (node) => {
+          node.id = seq === 0 ? baseId : `${baseId}_${seq}`;
+          seq++;
+          if (Array.isArray(node.children)) {
+            node.children.forEach((ch) => rewriteIds(ch));
+          }
+        };
+        rewriteIds(clone);
         clone.title = `${clone.title} 副本`;
-        if (Array.isArray(clone.children)) {
-          clone.children.forEach((c, i) => { c.id = `${clone.id}_${i}`; });
-        }
         hit.list.splice(hit.index + 1, 0, clone);
         this.selectedNodeId = clone.id;
         this.renderNavTree();
@@ -1505,6 +1572,8 @@ export class WebSiteDesigner {
     const frame = document.getElementById("webPreviewFrame");
     if (!frame || !this.currentSite) return;
     this._applyViewportSize();
-    frame.src = `/site/${encodeURIComponent(this.currentSite.code)}?preview=1&_t=${Date.now()}`;
+    const tok = localStorage.getItem("report_token") || "";
+    const tokQ = tok ? `&token=${encodeURIComponent(tok)}` : "";
+    frame.src = `/site/${encodeURIComponent(this.currentSite.code)}?preview=1${tokQ}&_t=${Date.now()}`;
   }
 }

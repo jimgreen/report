@@ -752,9 +752,11 @@ export class ScreenDesigner {
             stageWrap.style.cursor = "";
             window.removeEventListener("mousemove", onPanMove);
             window.removeEventListener("mouseup", onPanUp);
+            window.removeEventListener("blur", onPanUp);
           };
           window.addEventListener("mousemove", onPanMove);
           window.addEventListener("mouseup", onPanUp);
+          window.addEventListener("blur", onPanUp);
           return;
         }
         if (e.button === 0 && isBlank) {
@@ -834,7 +836,8 @@ export class ScreenDesigner {
 
     window.addEventListener("keydown", (e) => {
       const activeScreen = document.getElementById("view-screenDesigner")?.classList.contains("active");
-      if (e.code === "Space" && activeScreen && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
+      const hasOpenModal = Boolean(document.querySelector(".modal-backdrop.open, .modal-mask.open, .cmd-palette-backdrop"));
+      if (e.code === "Space" && activeScreen && !hasOpenModal && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
         e.preventDefault();
         this._spaceDown = true;
       }
@@ -1660,7 +1663,10 @@ export class ScreenDesigner {
     const defaultDs = pickDefaultDatasetForWidget(datasets, normType) || datasets[0] || null;
     const fields = (defaultDs && defaultDs.fields) || [];
     const offset = (this.widgets.length % 6) * 20;
-    const noDs = ["title", "clock", "marquee", "filter", "image", "iframe", "decoration", "shape", "page_nav", "viz_hls_video"].includes(normType) || normType.startsWith("ctrl_");
+    const noDs = [
+      "title", "clock", "marquee", "filter", "image", "iframe", "decoration", "shape",
+      "page_nav", "viz_hls_video", "divider", "spacer", "corner_bracket", "kpi_badge", "status_lamp", "tech_border",
+    ].includes(normType) || normType.startsWith("ctrl_");
     const isGeo = normType.startsWith("geo_") || normType.startsWith("l7_");
     const isTs = normType === "ts_curve";
     const defStyle = getDefaultWidgetStyle(rawType);
@@ -3655,7 +3661,13 @@ export class ScreenDesigner {
           if (this.styleBrush) {
             e.preventDefault();
             this.snapshot();
-            w.style = { ...(w.style || {}), ...JSON.parse(JSON.stringify(this.styleBrush)) };
+            const brushCopy = JSON.parse(JSON.stringify(this.styleBrush));
+            const bizKeys = [
+              "datasetCode", "field", "valueField", "xField", "yField", "title", "text", "content",
+              "url", "streamUrl", "camLabel", "imageUrl", "bgImageUrl", "shapeType", "defaultValue", "tabs", "items",
+            ];
+            bizKeys.forEach((k) => { delete brushCopy[k]; });
+            w.style = { ...(w.style || {}), ...brushCopy };
             this._setStyleBrush(null);
             this.selectedId = w.id;
             this.renderAll();
@@ -3859,6 +3871,10 @@ export class ScreenDesigner {
 
   _hideBiContextMenu() {
     document.getElementById("biContextMenu")?.remove();
+    if (this._biCtxCloseHandler) {
+      window.removeEventListener("mousedown", this._biCtxCloseHandler, true);
+      this._biCtxCloseHandler = null;
+    }
   }
 
   _showBiCanvasContextMenu(clientX, clientY) {
@@ -3903,16 +3919,15 @@ export class ScreenDesigner {
     const closeOnOut = (ev) => {
       if (!menu.contains(ev.target)) {
         this._hideBiContextMenu();
-        window.removeEventListener("mousedown", closeOnOut, true);
       }
     };
+    this._biCtxCloseHandler = closeOnOut;
     window.addEventListener("mousedown", closeOnOut, true);
     menu.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-bctx]");
       if (!btn) return;
       const act = btn.dataset.bctx;
       this._hideBiContextMenu();
-      window.removeEventListener("mousedown", closeOnOut, true);
       if (act === "paste") this.pasteFromClipboard(null);
       else if (act === "sel_all") {
         const topWs = (this.widgets || []).filter((x) => !x.parentId && x.visible !== false);
@@ -9302,7 +9317,7 @@ export class ScreenDesigner {
 
       if (showDataTab) {
         const nextDs = dsSel?.value || "";
-        if (!nextDs && !isCtrlWidget) {
+        if (!nextDs && !isCtrlWidget && w.type !== "shape") {
           showToast("请先选择一个有效数据集", "err");
           return;
         }

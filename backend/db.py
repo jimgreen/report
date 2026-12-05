@@ -364,6 +364,13 @@ def close_cached_meta_conns(target_path: str | None = None) -> None:
             else:
                 kept.append((p_str, conn))
         _ALL_CACHED_CONNS[:] = kept
+        if hasattr(get_meta_conn, "_tid_conns"):
+            tid_map = get_meta_conn._tid_conns
+            if norm_target is None:
+                tid_map.clear()
+            else:
+                for k_tid in [k for k, (p_s, _) in tid_map.items() if p_s == norm_target]:
+                    tid_map.pop(k_tid, None)
         if norm_target is None:
             _WAL_READY_PATHS.clear()
         else:
@@ -541,6 +548,27 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
 
     cached_path = getattr(_META_CONN_LOCAL, "db_path", None)
     conn: sqlite3.Connection | None = getattr(_META_CONN_LOCAL, "conn", None)
+    now_mono = time.monotonic()
+    last_sweep = float(getattr(get_meta_conn, "_last_dead_sweep", 0.0) or 0.0)
+    if now_mono - last_sweep >= 60.0:
+        get_meta_conn._last_dead_sweep = now_mono
+        if hasattr(get_meta_conn, "_tid_conns") and get_meta_conn._tid_conns:
+            alive_now = {t.ident for t in threading.enumerate()}
+            swept: list[sqlite3.Connection] = []
+            with _META_CONN_LOCK:
+                tmap = get_meta_conn._tid_conns
+                for old_tid in list(tmap.keys()):
+                    if old_tid not in alive_now:
+                        _, old_c = tmap.pop(old_tid)
+                        swept.append(old_c)
+                if swept:
+                    swept_ids = {id(c) for c in swept}
+                    _ALL_CACHED_CONNS[:] = [(p, c) for p, c in _ALL_CACHED_CONNS if id(c) not in swept_ids]
+            for sc in swept:
+                try:
+                    sc.close()
+                except Exception:
+                    pass
     if cached_path != cur_path or conn is None:
         if conn is not None and cached_path:
             close_cached_meta_conns(cached_path)

@@ -1742,13 +1742,27 @@ export class PreviewUI {
       const targets = Array.isArray(dc.linkTargets) ? dc.linkTargets.filter(Boolean) : [];
       if (targets.length) {
         try {
-          const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.draftConfig);
+          const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.draftConfig, { page_index: this.biPageIdx });
           this.dashboardData = res.datasets || this.dashboardData;
+          const rt = this._screenRuntime;
+          if (rt) rt.datasetsMap = this.dashboardData;
           targets.forEach((tid) => {
             const tw = (activePage.widgets || []).find((it) => it.id === tid);
             const tbody = canvas.querySelector(`.bi-widget[data-wid="${tid}"] .bi-widget-body`);
             if (tw && tbody) {
-              renderBiWidget(tbody, tw, this.dashboardData, { linkParams: this.linkParams, onLinkClick: linkHandler });
+              rt?._disposeNodeResources?.(tbody);
+              renderBiWidget(tbody, tw, this.dashboardData, {
+                linkParams: this.linkParams,
+                onLinkClick: linkHandler,
+                interactive: true,
+                runtime: rt,
+                pages,
+                activePageIdx: this.biPageIdx,
+                onSignal: rt ? (srcW, sig, payload) => rt.emit(srcW.id, sig, payload) : undefined,
+                onRequestWriteback: rt ? (req) => rt.openWritebackModal(req) : undefined,
+                onRequestBatchWriteback: rt ? (req) => rt.openBatchWritebackModal(req) : undefined,
+                onRequestInsertRow: rt ? (req) => rt.openInsertRowModal(req) : undefined,
+              });
             }
           });
           showToast(`已联动刷新 ${targets.length} 个指定组件`, "info");
@@ -2739,11 +2753,27 @@ export class PreviewUI {
         const activePage = pages[this.biPageIdx] || pages[0];
         const canvas = document.getElementById("previewBiCanvas");
         if (canvas) {
+          const rt = this._screenRuntime;
+          if (rt) rt.datasetsMap = this.dashboardData;
           (activePage.widgets || []).forEach((w) => {
             const ds = w.dataConfig?.datasetCode || "";
             if (hitList.length && !hitList.includes(ds)) return;
             const tbody = canvas.querySelector(`.bi-widget[data-wid="${w.id}"] .bi-widget-body`);
-            if (tbody) renderBiWidget(tbody, w, this.dashboardData, { linkParams: this.linkParams, onLinkClick: this._dashboardLinkHandler });
+            if (tbody) {
+              rt?._disposeNodeResources?.(tbody);
+              renderBiWidget(tbody, w, this.dashboardData, {
+                linkParams: this.linkParams,
+                onLinkClick: this._dashboardLinkHandler,
+                interactive: true,
+                runtime: rt,
+                pages,
+                activePageIdx: this.biPageIdx,
+                onSignal: rt ? (srcW, sig, payload) => rt.emit(srcW.id, sig, payload) : undefined,
+                onRequestWriteback: rt ? (req) => rt.openWritebackModal(req) : undefined,
+                onRequestBatchWriteback: rt ? (req) => rt.openBatchWritebackModal(req) : undefined,
+                onRequestInsertRow: rt ? (req) => rt.openInsertRowModal(req) : undefined,
+              });
+            }
           });
         }
       } else if (this.mode === "report" && this.renderedReport) {

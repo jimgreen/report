@@ -93,6 +93,10 @@ def build_tsdb_downsample_query(
     if not metrics:
         metrics = ["val"]
 
+    safe_start = str(start_expr or "-24h").strip()
+    if not re.match(r"^-?\d+\s*[smhdwMy]$", safe_start):
+        safe_start = "-24h"
+    start_expr = safe_start
     if eng == "tdengine":
         sql_fn = SQL_AGG_MAP[agg]
         if win == "raw":
@@ -465,7 +469,7 @@ def ingest_batch_points(
         now_m = time.monotonic()
         if now_m - _LAST_PRUNE_MONO.get(job_code, 0.0) >= 60.0:
             _LAST_PRUNE_MONO[job_code] = now_m
-            cutoff = (datetime.now(timezone.utc).astimezone() - timedelta(hours=ret_hours)).isoformat()
+            cutoff = (datetime.now(timezone.utc).astimezone() - timedelta(hours=ret_hours)).strftime("%Y-%m-%d %H:%M:%S")
             tconn.execute("DELETE FROM tsdb_ingest_samples WHERE job_code = ? AND ts < ?", (job_code, cutoff))
 
     lag_ms = round((time.perf_counter() - t0) * 1000.0, 2)

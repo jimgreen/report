@@ -342,6 +342,9 @@ class _OfdPageBuilder:
         footer_text: str = "",
         page_num_start: int = 1,
         page_num_format: str = "arabic",
+        show_header: bool = True,
+        show_footer: bool = True,
+        different_first_page: bool = False,
     ) -> list[str]:
         from backend.services.document_export import format_page_num
         out: list[str] = []
@@ -350,9 +353,10 @@ class _OfdPageBuilder:
         tot_lbl = format_page_num(total_p, page_num_format)
         for idx, objs in enumerate(self.pages_objs):
             extra: list[str] = []
+            skip_hf = bool(different_first_page and idx == 0)
             cur_lbl = format_page_num(start_no + idx, page_num_format)
             sub_pn = lambda s: s.replace("&P", cur_lbl).replace("&N", tot_lbl)
-            if header_text:
+            if show_header and not skip_hf and header_text:
                 hid = self._next_id()
                 extra.append(
                     f'      <ofd:TextObject ID="{hid}" Boundary="{self.mx:.2f} 6.00 {self.content_w:.2f} 5.00" Font="1" Size="2.60">\n'
@@ -360,16 +364,17 @@ class _OfdPageBuilder:
                     f'        <ofd:TextCode X="0" Y="2.80">{xml_escape(_strip_html(sub_pn(header_text)))}</ofd:TextCode>\n'
                     "      </ofd:TextObject>"
                 )
-            page_lbl = f"第 {cur_lbl} 页 / 共 {tot_lbl} 页"
-            ftr_base = _strip_html(sub_pn(footer_text)) if footer_text else ""
-            ftr_full = f"{ftr_base}   {page_lbl}".strip() if (ftr_base and "&P" not in footer_text) else (ftr_base or page_lbl)
-            fid = self._next_id()
-            extra.append(
-                f'      <ofd:TextObject ID="{fid}" Boundary="{self.mx:.2f} {self.h - 10.0:.2f} {self.content_w:.2f} 5.00" Font="1" Size="2.60">\n'
-                '        <ofd:FillColor Value="110 124 142"/>\n'
-                f'        <ofd:TextCode X="0" Y="2.80">{xml_escape(ftr_full)}</ofd:TextCode>\n'
-                "      </ofd:TextObject>"
-            )
+            if show_footer and not skip_hf:
+                page_lbl = f"第 {cur_lbl} 页 / 共 {tot_lbl} 页"
+                ftr_base = _strip_html(sub_pn(footer_text)) if footer_text else ""
+                ftr_full = f"{ftr_base}   {page_lbl}".strip() if (ftr_base and "&P" not in footer_text) else (ftr_base or page_lbl)
+                fid = self._next_id()
+                extra.append(
+                    f'      <ofd:TextObject ID="{fid}" Boundary="{self.mx:.2f} {self.h - 10.0:.2f} {self.content_w:.2f} 5.00" Font="1" Size="2.60">\n'
+                    '        <ofd:FillColor Value="110 124 142"/>\n'
+                    f'        <ofd:TextCode X="0" Y="2.80">{xml_escape(ftr_full)}</ofd:TextCode>\n'
+                    "      </ofd:TextObject>"
+                )
             body = "\n".join(objs + extra)
             pxml = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -414,8 +419,54 @@ def export_document_to_ofd(
             lvl = int(b.get("level") or 2)
             sz = 6.2 if lvl == 1 else (4.6 if lvl == 2 else 3.9)
             pb.add_text(b.get("text") or "", size_mm=sz, bold=True, color="15 44 92")
-        elif bt in ("paragraph", "callout", "ai_insight"):
-            pb.add_text(b.get("text") or b.get("content") or "", size_mm=3.5)
+        elif bt in ("paragraph", "callout", "ai_insight", "ai_analysis"):
+            txt = b.get("text") or b.get("content") or b.get("summary") or ""
+            if b.get("title") and bt in ("callout", "ai_insight", "ai_analysis"):
+                pb.add_text(str(b.get("title")), size_mm=3.8, bold=True, color="15 44 92")
+            if txt:
+                pb.add_text(str(txt), size_mm=3.5)
+        elif bt == "cover_banner":
+            if b.get("title"):
+                pb.add_text(str(b.get("title")), size_mm=7.2, bold=True, color="15 44 92")
+            if b.get("subtitle"):
+                pb.add_text(str(b.get("subtitle")), size_mm=4.2, color="71 85 105")
+            meta_parts = [str(b.get(k)) for k in ("author", "org", "date", "docNo") if b.get(k)]
+            if meta_parts:
+                pb.add_text("    ".join(meta_parts), size_mm=3.2, color="100 116 139")
+        elif bt == "toc_preview":
+            pb.add_text(str(b.get("title") or "目    录"), size_mm=4.8, bold=True, color="15 44 92")
+            for item in (b.get("items") or []):
+                if isinstance(item, dict):
+                    lvl = max(1, int(item.get("level") or 1))
+                    indent = "  " * (lvl - 1)
+                    it_txt = str(item.get("text") or item.get("title") or "")
+                    pg_no = item.get("page") or ""
+                    line = f"{indent}{it_txt}" + (f" ...... {pg_no}" if pg_no else "")
+                else:
+                    line = str(item)
+                if line.strip():
+                    pb.add_text(line, size_mm=3.3)
+        elif bt == "image":
+            img_raw = _decode_data_url_png(b.get("src") or b.get("dataUrl") or "")
+            cap = str(b.get("caption") or b.get("title") or "")
+            if img_raw:
+                h_mm = max(20.0, min(140.0, float(b.get("heightMm") or 52.0)))
+                pb.add_image(img_raw, caption=cap, height_mm=h_mm)
+            elif cap:
+                pb.add_text(f"[图片] {cap}", size_mm=3.3, color="71 85 105")
+        elif bt == "textbox":
+            if b.get("title"):
+                pb.add_text(str(b.get("title")), size_mm=3.7, bold=True, color="15 44 92")
+            pb.add_text(str(b.get("text") or b.get("content") or ""), size_mm=3.4)
+        elif bt == "code":
+            lang = str(b.get("language") or b.get("lang") or "").strip()
+            if lang:
+                pb.add_text(f"[{lang}]", size_mm=2.9, bold=True, color="71 85 105")
+            pb.add_text(str(b.get("code") or b.get("text") or ""), size_mm=3.1, color="30 41 59")
+        elif bt == "math":
+            formula_txt = str(b.get("latex") or b.get("formula") or b.get("text") or "")
+            if formula_txt:
+                pb.add_text(formula_txt, size_mm=3.6, color="15 23 42")
         elif bt == "kpi":
             items = b.get("items") or []
             if items:
@@ -450,15 +501,26 @@ def export_document_to_ofd(
         elif bt == "signature":
             pb.add_text(f"签字栏：{b.get('leftLabel', '制表人')} ________    {b.get('rightLabel', '审核人')} ________", size_mm=3.3)
 
-    hdr_txt = str(page_cfg.get("headerText") or title or "")
-    ftr_txt = str(page_cfg.get("footerText") or "")
+    hdr_txt = str(page_cfg.get("headerText") or page_cfg.get("headerCenter") or page_cfg.get("headerRight") or title or "")
+    ftr_txt = str(page_cfg.get("footerText") or page_cfg.get("footerCenter") or page_cfg.get("footerRight") or "")
     pn_start = max(1, int(page_cfg.get("pageNumberStart", 1) or 1))
     pn_fmt = str(page_cfg.get("pageNumFormat") or "arabic")
+    show_hdr = bool(page_cfg.get("showHeader", True))
+    show_ftr = bool(page_cfg.get("showFooter", True))
+    diff_first = bool(page_cfg.get("differentFirstPage", False))
     return _build_ofd_zip(
         title=title or rendered.get("title") or "Report",
         paper_w_mm=pw,
         paper_h_mm=ph,
-        pages_xml=pb.build_pages_xml(header_text=hdr_txt, footer_text=ftr_txt, page_num_start=pn_start, page_num_format=pn_fmt),
+        pages_xml=pb.build_pages_xml(
+            header_text=hdr_txt,
+            footer_text=ftr_txt,
+            page_num_start=pn_start,
+            page_num_format=pn_fmt,
+            show_header=show_hdr,
+            show_footer=show_ftr,
+            different_first_page=diff_first,
+        ),
         image_resources=pb.images,
         seal_box=seal_box,
         signer_callback=signer_callback,

@@ -1301,15 +1301,27 @@ def _replace_paragraph_text_preserve_style(
     new_text: str,
     style_override: dict[str, Any] | None = None,
 ) -> None:
-    """替换段落全部文本，保留原 <w:rPr> 样式，并无损合并用户在纸面修改的富文本样式覆盖。"""
+    """替换段落纯文本 Run，完整保留原 <w:rPr> 样式以及同段内图片(<w:drawing>)、页码域(<w:fldChar>/<w:instrText>)与分页符(<w:br>)。"""
+    _PRESERVE_TAGS = (
+        f"{W_PREFIX}drawing",
+        f"{W_PREFIX}pict",
+        f"{W_PREFIX}fldChar",
+        f"{W_PREFIX}instrText",
+        f"{W_PREFIX}br",
+        f"{W_PREFIX}object",
+    )
     runs = p_elem.findall(f"{W_PREFIX}r")
     first_rpr = None
+    text_runs: list[ET.Element] = []
     for r in runs:
-        rpr = r.find(f"{W_PREFIX}rPr")
-        if rpr is not None:
-            first_rpr = copy.deepcopy(rpr)
-            break
-    for r in runs:
+        if any(r.find(tag) is not None for tag in _PRESERVE_TAGS):
+            continue
+        text_runs.append(r)
+        if first_rpr is None:
+            rpr = r.find(f"{W_PREFIX}rPr")
+            if rpr is not None:
+                first_rpr = copy.deepcopy(rpr)
+    for r in text_runs:
         p_elem.remove(r)
 
     st = style_override or {}
@@ -1692,11 +1704,18 @@ def _extract_hf_slots(page: dict[str, Any], kind: str, fallback: str = "") -> tu
     return "", str(page.get("footerText") or fallback), ""
 
 
-def _ooxml_hf_runs_xml(text: str, sz_half_pt: int, color_hex: str) -> str:
+def _ooxml_hf_runs_xml(text: str, sz_half_pt: int, color_hex: str, page_num_format: str = "arabic") -> str:
     """将含 &P / &N 令牌的文本转换为带原生 Word PAGE / NUMPAGES 域的 OOXML <w:r> 序列。"""
     if not text:
         return ""
     rpr = f'<w:rPr><w:sz w:val="{sz_half_pt}"/><w:color w:val="{color_hex}"/></w:rPr>'
+    fmt_switch_map = {
+        "roman": r" \* ROMAN",
+        "upperRoman": r" \* ROMAN",
+        "lowerRoman": r" \* roman",
+        "chinese": r" \* CHINESENUM3",
+    }
+    num_switch = fmt_switch_map.get(str(page_num_format or "arabic"), "")
     parts: list[str] = []
     tokens = re.split(r"(&P|&N)", text)
     for tok in tokens:
@@ -1713,7 +1732,7 @@ def _ooxml_hf_runs_xml(text: str, sz_half_pt: int, color_hex: str) -> str:
         elif tok == "&N":
             parts.append(
                 f'<w:r>{rpr}<w:fldChar w:fldCharType="begin"/></w:r>'
-                f'<w:r>{rpr}<w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r>'
+                f'<w:r>{rpr}<w:instrText xml:space="preserve"> NUMPAGES{num_switch} </w:instrText></w:r>'
                 f'<w:r>{rpr}<w:fldChar w:fldCharType="separate"/></w:r>'
                 f'<w:r>{rpr}<w:t>1</w:t></w:r>'
                 f'<w:r>{rpr}<w:fldChar w:fldCharType="end"/></w:r>'
@@ -1847,6 +1866,7 @@ def _build_ooxml_hf_part(
     color: str = "#64748B",
     watermark_text: str = "",
     center_width_pct: int = 34,
+    page_num_format: str = "arabic",
 ) -> str:
     """生成 Word 原生三栏页眉 (<w:hdr>) 或页脚 (<w:ftr>) XML，自动支持动态页码域、边框分隔线与斜向水印。"""
     root_tag = "w:hdr" if kind == "header" else "w:ftr"
@@ -1883,7 +1903,7 @@ def _build_ooxml_hf_part(
 
     if len(non_empty) == 1:
         al, txt = non_empty[0]
-        runs = _ooxml_hf_runs_xml(txt, sz_half, col_hex)
+        runs = _ooxml_hf_runs_xml(txt, sz_half, col_hex, page_num_format=page_num_format)
         return (
             f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             f'<{root_tag} {ns_attrs}>{wm_xml}<w:p><w:pPr><w:jc w:val="{al}"/>{bdr_xml}</w:pPr>{runs}</w:p></{root_tag}>'
@@ -1897,7 +1917,7 @@ def _build_ooxml_hf_part(
     col_widths = (side_w, mid_w, side_w)
     cells = []
     for (al, txt), w_pct in zip((("left", left), ("center", center), ("right", right)), col_widths):
-        runs = _ooxml_hf_runs_xml(txt, sz_half, col_hex)
+        runs = _ooxml_hf_runs_xml(txt, sz_half, col_hex, page_num_format=page_num_format)
         cells.append(
             f'<w:tc><w:tcPr><w:tcW w:w="{w_pct}" w:type="pct"/></w:tcPr>'
             f'<w:p><w:pPr><w:jc w:val="{al}"/><w:spacing w:before="0" w:after="40"/></w:pPr>{runs}</w:p></w:tc>'
@@ -1996,6 +2016,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
             "upperRoman": "upperRoman",
             "lowerRoman": "lowerRoman",
             "chinese": "chineseCountingThousand",
+            "dash": "numberInDash",
             "arabic": "decimal",
         }
         pn_fmt_raw = str(page.get("pageNumFormat") or "arabic")
@@ -2629,6 +2650,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
 
     hdr_center_pct = max(14, min(82, int(float(page.get("headerCenterWidth", 34) or 34))))
     ftr_center_pct = max(14, min(82, int(float(page.get("footerCenterWidth", 34) or 34))))
+    pn_fmt_str = str(page.get("pageNumFormat") or "arabic")
     header_xml = _build_ooxml_hf_part(
         "header",
         h_left,
@@ -2639,6 +2661,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         color=str(page.get("headerColor") or "#64748B"),
         watermark_text=wm_text,
         center_width_pct=hdr_center_pct,
+        page_num_format=pn_fmt_str,
     )
     footer_xml = _build_ooxml_hf_part(
         "footer",
@@ -2649,6 +2672,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         font_size_px=float(page.get("footerFontSize", 11) or 11),
         color=str(page.get("footerColor") or "#64748B"),
         center_width_pct=ftr_center_pct,
+        page_num_format=pn_fmt_str,
     )
     empty_hdr_xml = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="{W_NS}"><w:p/></w:hdr>'
     empty_ftr_xml = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="{W_NS}"><w:p/></w:ftr>'
@@ -2683,6 +2707,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                     color=str(page.get("headerColor") or "#64748B"),
                     watermark_text=wm_text,
                     center_width_pct=hdr_center_pct,
+                    page_num_format=pn_fmt_str,
                 ))
             if show_ftr:
                 zf.writestr("word/footerEven.xml", _build_ooxml_hf_part(
@@ -2691,6 +2716,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                     font_size_px=float(page.get("footerFontSize", 11) or 11),
                     color=str(page.get("footerColor") or "#64748B"),
                     center_width_pct=ftr_center_pct,
+                    page_num_format=pn_fmt_str,
                 ))
         if doc_comments:
             cmt_items = "".join(

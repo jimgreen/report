@@ -933,7 +933,8 @@ export function initAiConsole(deps) {
     const cur = historyItems.find((x) => x.req_id === activeResultReqId);
     if (!cur) return;
     const theme = document.documentElement.getAttribute("data-theme") || "minimalist-light";
-    const html = `<!doctype html><html lang="zh-CN" data-theme="${_esc(theme)}"><head><meta charset="utf-8"><title>${_esc(cur.prompt || "AI 结果")}</title><link rel="stylesheet" href="/static/css/themes.css"><link rel="stylesheet" href="/static/css/app.css"><style>body{overflow:auto;height:auto;max-width:960px;margin:0 auto;padding:24px;background:var(--bg-canvas);color:var(--text-primary);}</style></head><body><div class="ai-result-card"><div class="ai-result-hdr"><div class="ai-result-prompt">${_esc(cur.prompt)}</div><div class="ai-result-meta mono">${_esc(cur.model || "harness")}</div></div><div class="ai-md-body">${_renderMd(cur.reply)}</div></div></body></html>`;
+    const origin = window.location.origin;
+    const html = `<!doctype html><html lang="zh-CN" data-theme="${_esc(theme)}"><head><meta charset="utf-8"><title>${_esc(cur.prompt || "AI 结果")}</title><link rel="stylesheet" href="${origin}/static/css/themes.css"><link rel="stylesheet" href="${origin}/static/css/app.css"><style>body{overflow:auto;height:auto;max-width:960px;margin:0 auto;padding:24px;background:var(--bg-canvas);color:var(--text-primary);}</style></head><body><div class="ai-result-card"><div class="ai-result-hdr"><div class="ai-result-prompt">${_esc(cur.prompt)}</div><div class="ai-result-meta mono">${_esc(cur.model || "harness")}</div></div><div class="ai-md-body">${_renderMd(cur.reply)}</div></div></body></html>`;
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     window.open(url, "_blank", "noopener");
@@ -1050,20 +1051,21 @@ export function initAiConsole(deps) {
     }
     renderActiveSteers(activeTask);
     updateBadges();
+    const targetTask = activeTask;
     try {
-      const res = await api.aiHarnessSteer({ client_id: clientId, text: item.text, target_req_id: activeTask.reqId });
+      const res = await api.aiHarnessSteer({ client_id: clientId, text: item.text, target_req_id: targetTask.reqId });
       if (res?.injected) {
         steerObj.status = "injected";
-        renderActiveSteers(activeTask);
+        if (targetTask) renderActiveSteers(targetTask);
         showToast("已实时注入当前任务", "ok");
       } else {
         // 原任务刚巧结束，作为新指令发出
-        activeTask.steers = activeTask.steers.filter((s) => s !== steerObj);
+        if (targetTask?.steers) targetTask.steers = targetTask.steers.filter((s) => s !== steerObj);
         sendCopilot(item.text, { fromQueue: true, shot: item.shot });
       }
     } catch {
       steerObj.status = "failed";
-      renderActiveSteers(activeTask);
+      if (targetTask) renderActiveSteers(targetTask);
     }
   };
 
@@ -1475,7 +1477,10 @@ export function initAiConsole(deps) {
           signal: abortCtrl.signal,
           onAck: (ev) => {
             if (ackEl) { ackEl.className = "ai-ack-pill acked"; ackEl.textContent = "✓ 已达服务器"; }
-            if (ev?.req_id && ev.req_id !== reqId) histRec.req_id = ev.req_id;
+            if (ev?.req_id && ev.req_id !== reqId) {
+              histRec.req_id = ev.req_id;
+              if (activeTask && activeTask.reqId === reqId) activeTask.reqId = ev.req_id;
+            }
           },
           onStatus: (st) => {
             if (statusRow && st?.message) statusRow.innerHTML = `<span>⏳ ${_esc(st.message)}</span>`;

@@ -466,7 +466,7 @@ def sync_edge_node_now(
                 for r in cur_batch:
                     next_retry = int(r["retry_count"] or 0) + 1
                     backoff_s = min(600, 30 * (2 ** min(4, next_retry - 1)))
-                    next_at = (now_dt + timedelta(seconds=backoff_s)).replace(microsecond=0).isoformat()
+                    next_at = (now_dt + timedelta(seconds=backoff_s)).strftime("%Y-%m-%d %H:%M:%S")
                     conn.execute(
                         "UPDATE edge_sync_outbox SET status = 'failed', retry_count = ?, next_retry_at = ?, error_msg = ? WHERE id = ?",
                         (next_retry, next_at, err_s, r["id"]),

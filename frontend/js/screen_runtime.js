@@ -63,6 +63,7 @@ export class ScreenRuntime {
     this._sse = null;
     this._shortcutHandler = null;
     this._emitDepth = 0;
+    this._disposed = false;
 
     // 初始化交互控件默认值与容器激活 Tab
     (this.widgets || []).forEach((w) => {
@@ -94,7 +95,10 @@ export class ScreenRuntime {
         }
       });
       if (this.stateMachine?.currentState) {
-        requestAnimationFrame(() => this.applyUiState(this.stateMachine.currentState, true));
+        requestAnimationFrame(() => {
+          if (this._disposed) return;
+          this.applyUiState(this.stateMachine.currentState, true);
+        });
       }
     }
   }
@@ -331,6 +335,7 @@ export class ScreenRuntime {
     if (shouldRun) {
       const ms = Math.max(1000, Number(widget.style?.intervalSec || 5) * 1000);
       const tid = setInterval(() => {
+        if (this._disposed) { clearInterval(tid); return; }
         this.emit(wid, "onTick", { value: new Date().toTimeString().slice(0, 8), label: "tick" });
       }, ms);
       this._timers.set(wid, tid);
@@ -364,7 +369,7 @@ export class ScreenRuntime {
   _resizeNestedCharts(containerEl) {
     if (!containerEl) return;
     requestAnimationFrame(() => {
-      if (!containerEl.isConnected) return;
+      if (this._disposed || !containerEl.isConnected) return;
       const ec = window.echarts;
       if (!ec?.getInstanceByDom) return;
       containerEl.querySelectorAll("[data-ec-host], [_echarts_instance_]").forEach((h) => {
@@ -532,6 +537,7 @@ export class ScreenRuntime {
         const qParams = { ...this.vars, ...this.resolveObjectTemplates(p.queryParams || {}, payload) };
         if (this.dashboardId) {
           const res = await api.fetchDashboardData(this.dashboardId, qParams, this.draftConfig);
+          if (this._disposed) return;
           this.datasetsMap = { ...this.datasetsMap, ...(res.datasets || {}) };
         }
         const targets = [...new Set([...(targetId ? [targetId] : []), ...(Array.isArray(p.targets) ? p.targets : [])])];
@@ -604,6 +610,7 @@ export class ScreenRuntime {
           params: cmdParams,
           trigger_source: rule.sourceId,
         });
+        if (this._disposed) return;
         if (mode === "sync") {
           const outText = res.output_value || res.stdout || res.stderr || (res.ok ? "执行成功" : "执行失败");
           if (targetId) {
@@ -628,7 +635,7 @@ export class ScreenRuntime {
         if (logTargetId) this.appendLog(logTargetId, `[错误 ${cmdCode}] ${err.message}`, "danger");
         showToast(`指令执行异常: ${err.message}`, "danger");
       } finally {
-        if (mode === "sync") {
+        if (mode === "sync" && !this._disposed) {
           this.widgetFlags[rule.sourceId] = { ...(this.widgetFlags[rule.sourceId] || {}), loading: false };
           this.rerenderWidget(rule.sourceId);
         }
@@ -651,6 +658,7 @@ export class ScreenRuntime {
           set_values: setVals,
           where_values: whereVals,
         });
+        if (this._disposed) return;
         const msg = `数据库修改成功：${res.table_name} 影响 ${res.affected_rows} 行`;
         showToast(msg, "ok");
         if (targetId) {
@@ -677,6 +685,7 @@ export class ScreenRuntime {
           level: p.level || "info",
           source: rule.sourceId,
         });
+        if (this._disposed) return;
         if (targetId) this.appendLog(targetId, `[Web消息已发] ${title}：${content}`, "ok");
       } catch (err) {
         showToast(`消息发送失败: ${err.message}`, "danger");
@@ -702,6 +711,7 @@ export class ScreenRuntime {
           target_cells: cells,
           sheet_index: Number(p.sheet_index || 0),
         });
+        if (this._disposed) return;
         const val = res.primary_value ?? JSON.stringify(res.cells || {});
         if (p.varName) {
           this.vars[p.varName] = val;
@@ -809,12 +819,12 @@ export class ScreenRuntime {
       if (show) {
         shownAny = true;
         const cid = childEl.dataset.wid;
-        requestAnimationFrame(() => this.rerenderWidget(cid));
+        requestAnimationFrame(() => { if (!this._disposed) this.rerenderWidget(cid); });
       }
     });
     if (shownAny) {
       this._resizeNestedCharts(card);
-      setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
+      setTimeout(() => { if (!this._disposed) window.dispatchEvent(new Event("resize")); }, 60);
     }
   }
 
@@ -826,17 +836,18 @@ export class ScreenRuntime {
     wrap.hidden = !open;
     if (open) {
       wrap.querySelectorAll(".bi-widget[data-wid]").forEach((childEl) => {
-        requestAnimationFrame(() => this.rerenderWidget(childEl.dataset.wid));
+        requestAnimationFrame(() => { if (!this._disposed) this.rerenderWidget(childEl.dataset.wid); });
       });
     }
   }
 
   /** 按数据集原刷新路径局部重拉受影响数据集并刷新同屏所有同源组件（性能优化：only_datasets） */
   async _refreshAfterWriteback(datasetCode) {
-    if (!this.dashboardId) return;
+    if (!this.dashboardId || this._disposed) return;
     try {
       const opts = datasetCode ? { only_datasets: [datasetCode] } : {};
       const res = await api.fetchDashboardData(this.dashboardId, this.vars, this.draftConfig, opts);
+      if (this._disposed) return;
       if (res && res.datasets) {
         this.datasetsMap = { ...this.datasetsMap, ...res.datasets };
         this.onDataRefreshed?.(this.datasetsMap);
@@ -881,6 +892,7 @@ export class ScreenRuntime {
       require_approval: Boolean(ec.requireApproval),
     };
     const res = await api.execDatasetWriteback(payload);
+    if (this._disposed) return res;
     if (res.pending_approval) {
       this._broadcastLogToAllConsoles(
         `[待审批 ${res.approval_uid}] ${res.table_name} 提交 ${res.updated_items} 项变更等待管理员审核`,

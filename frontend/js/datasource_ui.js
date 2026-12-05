@@ -9,6 +9,13 @@ import { api, showToast, renderEditorSceneControls } from "./api.js";
 import { t } from "./i18n.js";
 import { renderTsdbPanel, renderNlModelingPanel } from "./v20_studio_ui.js";
 
+const _escDc = (s) => String(s ?? "")
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;")
+  .replace(/'/g, "&#39;");
+
 const FALLBACK_SOURCE_TYPES = [
   { type: "polardb", label: "PolarDB (阿里云)", group: "domestic", default_port: 3306, compat_modes: ["mysql", "postgresql", "oracle"], default_ports: { mysql: 3306, postgresql: 5432, oracle: 1521 }, query_kind: "sql" },
   { type: "oceanbase", label: "OceanBase (蚂蚁集团)", group: "domestic", default_port: 2881, compat_modes: ["mysql", "oracle"], default_ports: { mysql: 2881, oracle: 2881 }, query_kind: "sql" },
@@ -216,10 +223,10 @@ export class DataCenterUI {
         return `
           <div class="layer-item ${active ? "active" : ""}" data-item-id="${item.id}" style="padding:6px 8px;">
             <div style="min-width:0;overflow:hidden;">
-              <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${item.name}">${item.name}</div>
-              <div class="mono" style="font-size:11px;color:var(--text-secondary);">${sub}</div>
+              <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${_escDc(item.name)}">${_escDc(item.name)}</div>
+              <div class="mono" style="font-size:11px;color:var(--text-secondary);">${_escDc(sub)}</div>
             </div>
-            <span class="badge badge-accent">${(item.type || "").toUpperCase()}</span>
+            <span class="badge badge-accent">${_escDc((item.type || "").toUpperCase())}</span>
           </div>
         `;
       })
@@ -248,14 +255,15 @@ export class DataCenterUI {
         if (this.tab === "datasets") {
           menuItems.unshift({
             label: "▶ 试跑预览数据",
-            onClick: () => document.getElementById("btnDcRunPreview")?.click(),
+            onClick: () => document.getElementById("btnDsRun")?.click(),
           });
         }
         menuItems.push({ sep: true });
+        const delBtnId = this.tab === "sources" ? "btnSrcDel" : this.tab === "dicts" ? "btnDictDel" : "btnDsDel";
         menuItems.push({
           label: "删除该项",
           danger: true,
-          onClick: () => document.getElementById("btnDcDelete")?.click(),
+          onClick: () => document.getElementById(delBtnId)?.click(),
         });
         window.__openGlobalCtxMenu(ev.clientX, ev.clientY, menuItems);
       });
@@ -894,10 +902,13 @@ export class DataCenterUI {
     let previewHtml = `<tr><td class="empty-cell">${t("msg.noData")}</td></tr>`;
     let previewHead = "";
     if (this.previewResult && this.previewResult.fields && this.previewResult.fields.length) {
-      previewHead = `<tr>${this.previewResult.fields.map((f) => `<th class="mono">${f}</th>`).join("")}</tr>`;
+      previewHead = `<tr>${this.previewResult.fields.map((f) => `<th class="mono">${_escDc(f)}</th>`).join("")}</tr>`;
       previewHtml = this.previewResult.rows
         .slice(0, 50)
-        .map((r) => `<tr>${this.previewResult.fields.map((f) => `<td class="${typeof r[f] === "number" ? "num mono" : ""}" title="${String(r[f] ?? "")}">${String(r[f] ?? "")}</td>`).join("")}</tr>`)
+        .map((r) => `<tr>${this.previewResult.fields.map((f) => {
+          const val = _escDc(r[f] ?? "");
+          return `<td class="${typeof r[f] === "number" ? "num mono" : ""}" title="${val}">${val}</td>`;
+        }).join("")}</tr>`)
         .join("");
     }
 

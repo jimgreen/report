@@ -153,7 +153,7 @@ export class OpsUI {
               <div class="toolbar-inline">
                 <input class="ctrl-input" id="opsAuditSearch" value="${esc(this.auditKeyword)}" placeholder="用户 / 路径筛选..." style="width:150px;height:24px;" />
                 <button class="btn btn-xs" id="btnOpsAuditQuery">筛选</button>
-                <a class="btn btn-xs" href="/api/audit-logs/export" download>导出 CSV</a>
+                <a class="btn btn-xs" href="/api/audit-logs/export${localStorage.getItem("report_token") ? `?token=${encodeURIComponent(localStorage.getItem("report_token"))}` : ""}" download>导出 CSV</a>
               </div>
             </div>
             <div class="table-wrap">
@@ -462,7 +462,7 @@ export class OpsUI {
         <div class="kpi-item"><span class="kpi-label">DB</span><span class="kpi-val mono">${d.meta_db_kb}</span><span class="kpi-unit">KB</span></div>
         <div class="kpi-item"><span class="kpi-label">Cache</span><span class="kpi-val mono">${(d.cache && d.cache.hit_rate_pct) || 0}%</span></div>
         <div style="flex:1;"></div>
-        <a class="btn btn-xs" href="/api/system/backup" download>${t("act.backup")}</a>
+        <a class="btn btn-xs" href="/api/system/backup${localStorage.getItem("report_token") ? `?token=${encodeURIComponent(localStorage.getItem("report_token"))}` : ""}" download>${t("act.backup")}</a>
         <button class="btn btn-xs" id="btnOpsRefresh">${t("act.refresh")}</button>
       </div>
       ${bodyHtml}

@@ -19,6 +19,7 @@ from backend.seed import seed_initial_data
 from backend.services.auth_service import (
     check_resource_acl,
     ensure_default_users,
+    get_current_user_ctx,
     get_runtime_mode,
     reset_current_user_ctx,
     set_current_user_ctx,
@@ -122,7 +123,13 @@ async def prod_rbac_guard(request: Request, call_next):
             elif request.method in ("POST", "PUT", "DELETE"):
                 if not any(path.endswith(sfx) for sfx in _PROD_PUBLIC_POST_SUFFIXES):
                     is_ds_path = path.startswith("/api/datasources") or path.startswith("/api/datasets")
-                    is_admin_only = path.startswith("/api/users") or path.startswith("/api/security/") or path.startswith("/api/sso/providers") or path.startswith("/api/system/")
+                    is_admin_only = (
+                        path.startswith("/api/users")
+                        or path.startswith("/api/security/")
+                        or path.startswith("/api/sso/providers")
+                        or path.startswith("/api/system/")
+                        or path.startswith("/api/packages/")
+                    )
                     allowed = (
                         role == "admin"
                         or (role == "dba" and is_ds_path)

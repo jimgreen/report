@@ -573,6 +573,12 @@ def _tool_platform_manual_search(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tool_platform_audit_logs(args: dict[str, Any]) -> dict[str, Any]:
+    from backend.services.auth_service import get_current_user_ctx, get_runtime_mode
+
+    if get_runtime_mode() == "prod":
+        role = str(get_current_user_ctx().get("role") or "viewer")
+        if role not in ("admin", "dba"):
+            raise PermissionError("生产安全策略：platform_audit_logs 仅限 admin / dba 角色调用")
     flush_audit_logs(1.5)
     method = str(args.get("method") or "").strip().upper()
     keyword = str(args.get("keyword") or "").strip()
@@ -728,7 +734,7 @@ def _tool_dataset_query(args: dict[str, Any]) -> dict[str, Any]:
     rows = res.get("rows") or []
     return {
         "dataset_code": code,
-        "columns": res.get("columns", []),
+        "columns": res.get("fields") or res.get("columns") or [],
         "total": len(rows),
         "truncated": bool(res.get("truncated", False)),
         "rows": rows[:lim],

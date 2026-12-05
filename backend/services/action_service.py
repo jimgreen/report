@@ -263,6 +263,8 @@ def _run_command_core(cmd: dict[str, Any], params: dict[str, Any]) -> tuple[int,
         sql_txt = tpl.strip()
         if ";" in sql_txt.rstrip(";"):
             raise ValueError("受控 SQL 指令禁止多语句执行")
+        if re.search(r"\b(ATTACH|DETACH|PRAGMA|DROP|VACUUM)\b", sql_txt, re.IGNORECASE):
+            raise ValueError("受控 SQL 指令禁止执行 ATTACH / DETACH / PRAGMA / DROP / VACUUM 等高危语句")
         conn = sqlite3.connect(str(get_sample_db_path()), timeout=10)
         conn.row_factory = sqlite3.Row
         try:

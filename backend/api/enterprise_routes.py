@@ -280,7 +280,14 @@ def api_upload_file(payload: UploadBase64Payload) -> dict[str, Any]:
     sha_hex = _hl.sha256(raw).hexdigest()
     storage_name = f"{sha_hex[:24]}{ext}"
     dest = get_uploads_dir() / storage_name
-    ctype = payload.content_type.strip() or (mimetypes.guess_type(orig_name)[0] or "application/octet-stream")
+    _SAFE_UPLOAD_MIME = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+        ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon", ".svg": "image/svg+xml",
+        ".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".csv": "text/csv",
+        ".txt": "text/plain", ".json": "application/json", ".zip": "application/zip",
+    }
+    ctype = _SAFE_UPLOAD_MIME.get(ext, "application/octet-stream")
     with get_meta_conn() as conn:
         existing = conn.execute(
             "SELECT id, filename, content_type, size_bytes, storage_path, created_at FROM upload_files WHERE storage_path = ? ORDER BY created_at DESC LIMIT 1",
@@ -327,7 +334,12 @@ def api_download_upload(file_id: str) -> FileResponse:
     fpath = get_uploads_dir() / Path(row["storage_path"]).name
     if not fpath.exists():
         raise HTTPException(status_code=404, detail="附件物理文件已丢失")
-    return FileResponse(str(fpath), media_type=row["content_type"], filename=row["filename"])
+    ext = fpath.suffix.lower()
+    headers = {"X-Content-Type-Options": "nosniff"}
+    disp = "attachment" if ext in (".svg", ".html", ".htm", ".xml") else None
+    if ext in (".svg", ".html", ".htm", ".xml"):
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    return FileResponse(str(fpath), media_type=row["content_type"], filename=row["filename"], headers=headers, content_disposition_type=disp or "inline")
 
 
 @enterprise_router.get("/geo/regions")
@@ -542,8 +554,14 @@ def _validate_writeback_rules(
             _check_val(str(ch["field"]), ch.get("value"), f"修改行#{i+1}")
     for i, ins in enumerate(inserts):
         if isinstance(ins, dict):
+            checked_fields: set[str] = set()
             for k, v in ins.items():
-                _check_val(str(k), v, f"新增行#{i+1}")
+                sk = str(k)
+                checked_fields.add(sk)
+                _check_val(sk, v, f"新增行#{i+1}")
+            for req_f, rule in rule_map.items():
+                if rule.required and req_f not in checked_fields:
+                    _check_val(str(req_f), None, f"新增行#{i+1}")
     return errs
 
 
@@ -616,36 +634,54 @@ def api_list_writeback_submissions(status: str = "", report_id: int | None = Non
 
 @enterprise_router.post("/writeback/submissions/{sub_id}/review")
 def api_review_writeback_submission(sub_id: int, payload: WritebackReviewPayload) -> dict[str, Any]:
-    """审核填报单：通过后自动执行真实写回落库并支持 SSRF 校验后的 Webhook 通知。"""
+    """审核填报单：通过后自动执行真实写回落库并支持 SSRF 校验后的 Webhook 通知（原子状态占位防并发双写）。"""
     from backend.services.datasource_service import apply_writeback_updates
 
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM writeback_submissions WHERE id = ?", (sub_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="填报审核单不存在")
-    if row["status"] in ("approved", "rejected"):
-        raise HTTPException(status_code=400, detail=f"该审核单已终态 ({row['status']})")
+    if row["status"] != "pending":
+        raise HTTPException(status_code=400, detail=f"仅待审状态 (pending) 允许审批，当前状态为 ({row['status']})")
+
+    if payload.action == "approve" and payload.after_webhook.strip():
+        validate_api_url_ssrf(payload.after_webhook.strip())
 
     ctx = get_current_user_ctx()
     ts = now_iso()
-    wb_result = None
     next_status = "approved" if payload.action == "approve" else "rejected"
+    # 原子抢占 pending 状态，彻底防止并发双击审批导致重复落库
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "UPDATE writeback_submissions SET status = ?, reviewer = ?, review_note = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+            ("approving" if payload.action == "approve" else "rejected", ctx.get("username") or "admin", payload.note.strip(), ts, sub_id),
+        )
+        if (cur.rowcount or 0) != 1:
+            raise HTTPException(status_code=409, detail="该审核单已被其他请求处理，请刷新后查看")
+
+    wb_result = None
     if payload.action == "approve":
         body = json.loads(row["payload_json"] or "{}")
-        wb_result = apply_writeback_updates(
-            table_name=body["table"],
-            pk_field=body.get("pk_field") or "id",
-            changes=body.get("changes") or [],
-            inserts=body.get("inserts") or [],
-            deletes=body.get("deletes") or [],
-            datasource_id=body.get("datasource_id"),
-        )
+        try:
+            wb_result = apply_writeback_updates(
+                table=body["table"],
+                pk_field=body.get("pk_field") or "id",
+                changes=body.get("changes") or [],
+                inserts=body.get("inserts") or [],
+                deletes=body.get("deletes") or [],
+                datasource_id=body.get("datasource_id"),
+            )
+        except Exception:
+            with get_meta_conn() as conn:
+                conn.execute("UPDATE writeback_submissions SET status = 'pending', updated_at = ? WHERE id = ?", (now_iso(), sub_id))
+            raise
+        with get_meta_conn() as conn:
+            conn.execute("UPDATE writeback_submissions SET status = 'approved', updated_at = ? WHERE id = ?", (now_iso(), sub_id))
         if payload.after_webhook.strip():
-            validate_api_url_ssrf(payload.after_webhook.strip())
             try:
                 import httpx
 
-                with httpx.Client(timeout=6.0) as hc:
+                with httpx.Client(timeout=6.0, follow_redirects=False) as hc:
                     hc.post(
                         payload.after_webhook.strip(),
                         json={"event": "writeback.approved", "submission_id": sub_id, "result": wb_result},
@@ -653,9 +689,4 @@ def api_review_writeback_submission(sub_id: int, payload: WritebackReviewPayload
             except Exception:
                 pass
 
-    with get_meta_conn() as conn:
-        conn.execute(
-            "UPDATE writeback_submissions SET status = ?, reviewer = ?, review_note = ?, updated_at = ? WHERE id = ?",
-            (next_status, ctx.get("username") or "admin", payload.note.strip(), ts, sub_id),
-        )
     return {"id": sub_id, "status": next_status, "writeback_result": wb_result, "updated_at": ts}

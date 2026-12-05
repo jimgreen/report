@@ -59,11 +59,13 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import http.server
+import ipaddress
 import json
 import mimetypes
 import os
 import posixpath
 import re
+import socket
 import socketserver
 import sqlite3
 import urllib.error
@@ -221,6 +223,28 @@ class StandaloneDataEngine:
         host_l = (parsed_u.hostname or "").strip().lower()
         if not host_l or host_l in ("169.254.169.254", "metadata.google.internal", "100.100.100.200"):
             raise ValueError(f"安全拦截：禁止访问云元数据地址 ({{host_l}})")
+        if os.environ.get("SITE_ALLOW_PRIVATE_API", "").strip() != "1":
+            if host_l in ("localhost", "0.0.0.0") or host_l.endswith((".local", ".internal")):
+                raise ValueError(f"安全拦截：禁止访问本机/内网地址 ({{host_l}})")
+            try:
+                infos = socket.getaddrinfo(host_l, parsed_u.port or (443 if parsed_u.scheme == "https" else 80), type=socket.SOCK_STREAM)
+                if not infos:
+                    raise ValueError(f"安全拦截：域名无法解析 ({{host_l}})")
+                for info in infos:
+                    ip_obj = ipaddress.ip_address(info[4][0])
+                    if (
+                        ip_obj.is_private
+                        or ip_obj.is_loopback
+                        or ip_obj.is_link_local
+                        or ip_obj.is_reserved
+                        or ip_obj.is_multicast
+                        or ip_obj.is_unspecified
+                    ):
+                        raise ValueError(f"安全拦截：禁止访问内网/回环地址 ({{ip_obj}})")
+            except ValueError:
+                raise
+            except OSError as exc:
+                raise ValueError(f"安全拦截：域名解析失败 ({{host_l}}): {{exc}}") from exc
         headers = dict(src_cfg.get("headers") or {{}}) if isinstance(src_cfg.get("headers"), dict) else {{}}
         token = str(src_cfg.get("token") or src_cfg.get("api_key") or "").strip()
         if token and "Authorization" not in headers:

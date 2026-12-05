@@ -698,17 +698,18 @@ class AiHarnessCancelPayload(BaseModel):
 
 
 def _resolve_ai_client_id(request: Request, explicit_cid: str = "") -> str:
-    """按 显式参数 -> X-Client-Id 请求头 -> 当前认证用户 -> default 提取隔离身份。"""
+    """按 当前已认证用户 -> 显式参数 -> X-Client-Id 请求头 -> default 提取隔离身份（防跨用户伪造 client_id）。"""
     from backend.services.ai_harness import normalize_client_id
 
+    ctx = get_current_user_ctx()
+    uname = str(ctx.get("username") or "").strip()
+    if uname and uname != "anonymous":
+        return normalize_client_id(f"usr_{uname}")
     if explicit_cid and explicit_cid.strip():
         return normalize_client_id(explicit_cid)
     hdr = request.headers.get("X-Client-Id", "").strip()
     if hdr:
         return normalize_client_id(hdr)
-    user = getattr(request.state, "user", None)
-    if isinstance(user, dict) and user.get("username"):
-        return normalize_client_id(f"usr_{user['username']}")
     return "default"
 
 
@@ -1122,7 +1123,8 @@ async def ai_copilot_stream_dispatch(request: Request, payload: AiCopilotPayload
         finally:
             _put_blocking(None)
 
-    get_harness_executor().submit(_producer)
+    import contextvars as _cv
+    get_harness_executor().submit(_cv.copy_context().run, _producer)
 
     async def _gen():
         try:

@@ -887,7 +887,10 @@ export function renderGeoEngineWidget(container, widget, rows, pal, opts = {}) {
   const renderToken = (container.__geoToken = (container.__geoToken || 0) + 1);
   const dc = widget.dataConfig || {};
   const style = widget.style || {};
-  const isDark = pal?.dark !== false;
+  const skinLight = Boolean(container.closest?.(".bi-skin-clean_light"));
+  const docTheme = document.documentElement?.getAttribute?.("data-theme") || "";
+  const themeLight = ["minimalist-light", "paper-ink", "gov-red"].includes(docTheme);
+  const isDark = pal?.dark !== undefined ? Boolean(pal.dark) : !(skinLight || (themeLight && !container.closest?.(".bi-scifi")));
   const interactive = opts.interactive !== false;
 
   const dataBundle = {
@@ -1038,7 +1041,8 @@ export function renderGeoEngineWidget(container, widget, rows, pal, opts = {}) {
               }
             });
           } catch {
-            // 若 L7 封装异常，平滑回退 Deck.gl / Canvas 保证零报错
+            // 若 L7 封装异常，先释放已创建的 MapLibre 上下文再平滑回退 Canvas 保证零泄漏
+            cleanup();
             _renderGeoCanvasFallback(container, widget, dataBundle, baseGeo.china, pal);
           }
         } else {

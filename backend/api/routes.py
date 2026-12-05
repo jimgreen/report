@@ -102,6 +102,7 @@ from backend.services.model_service import (
 )
 from backend.services.realtime_service import (
     find_dataset_usage,
+    find_datasets_usage_batch,
     normalize_realtime_cfg,
     parse_datasource_uri,
     realtime_hub,
@@ -1194,8 +1195,9 @@ def get_datasource_usage_endpoint(ds_id: int) -> dict[str, Any]:
         ]
     refs: list[dict[str, Any]] = []
     seen_ref: set[tuple[str, int]] = set()
+    usage_map = find_datasets_usage_batch([item["code"] for item in ds_items])
     for item in ds_items:
-        u = find_dataset_usage(item["code"])
+        u = usage_map.get(item["code"]) or {}
         for ttype in ("reports", "dashboards", "documents"):
             for ref in u.get(ttype) or []:
                 key = (ttype, int(ref.get("id", 0)))
@@ -1904,13 +1906,21 @@ def delete_report(report_id: int) -> dict[str, Any]:
     return {"ok": True, "recycled": True}
 
 
+def _resolve_effective_config(payload_config: dict[str, Any] | None, stored_json: str) -> dict[str, Any]:
+    """解析渲染/导出有效配置：prod 模式下仅允许 admin/designer 传入自定义 payload.config，匿名与 viewer 强制使用落盘配置。"""
+    if payload_config is not None:
+        if get_runtime_mode() != "prod" or str(get_current_user_ctx().get("role") or "") in ("admin", "designer"):
+            return payload_config
+    return json.loads(stored_json or "{}")
+
+
 @router.post("/reports/{report_id}/render")
 def render_report_endpoint(report_id: int, payload: ReportRenderPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="报表不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    cfg = _resolve_effective_config(payload.config, row["config_json"] or "{}")
     rendered = render_report(cfg, runtime_params=payload.params)
     rendered["report"] = {"id": row["id"], "name": row["name"], "code": row["code"]}
     return rendered
@@ -1939,11 +1949,11 @@ def export_report_endpoint(
 ) -> Response:
     _guard_share_export(x_share_token)
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="报表不存在")
 
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    cfg = _resolve_effective_config(payload.config, row["config_json"] or "{}")
     rendered = render_report(cfg, runtime_params=payload.params)
     safe_base = quote(f"{row['name']}")
 
@@ -2080,10 +2090,10 @@ def delete_dashboard(dash_id: int) -> dict[str, Any]:
 @router.post("/dashboards/{dash_id}/data")
 def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (dash_id,)).fetchone()
+        row = conn.execute("SELECT * FROM dashboards WHERE id = ? AND deleted_at = ''", (dash_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="大屏不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    cfg = _resolve_effective_config(payload.config, row["config_json"])
     pages = cfg.get("pages") or []
     if payload.page_index is not None and isinstance(pages, list) and 0 <= payload.page_index < len(pages):
         all_widgets = list(pages[payload.page_index].get("widgets") or [])
@@ -2138,17 +2148,27 @@ def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[st
 
 @router.get("/documents")
 def list_documents(scene_code: str = "") -> list[dict[str, Any]]:
+    from backend.db import get_meta_db_url
+
     where_sql, params = _saas_where_clause(exclude_deleted=True)
     if scene_code.strip():
         where_sql = f"{where_sql} AND scene_code = ?" if where_sql else " WHERE scene_code = ?"
         params = list(params) + [scene_code.strip()]
+    is_sqlite = not bool(get_meta_db_url())
     with get_meta_conn() as conn:
-        rows = conn.execute(
-            f"SELECT id, name, code, category, scene_code, description, is_favorite, created_at, updated_at, "
-            f"json_extract(config_json, '$.mode') AS doc_mode, json_extract(config_json, '$.templateName') AS doc_tpl_name "
-            f"FROM documents{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC",
-            params,
-        ).fetchall()
+        if is_sqlite:
+            rows = conn.execute(
+                f"SELECT id, name, code, category, scene_code, description, is_favorite, created_at, updated_at, "
+                f"json_extract(config_json, '$.mode') AS doc_mode, json_extract(config_json, '$.templateName') AS doc_tpl_name "
+                f"FROM documents{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC",
+                params,
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT id, name, code, category, scene_code, description, is_favorite, created_at, updated_at, config_json "
+                f"FROM documents{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC",
+                params,
+            ).fetchall()
     return [_serialize_document(r, include_config=False) for r in rows]
 
 
@@ -2427,10 +2447,10 @@ def load_sample_word_template(doc_id: int) -> dict[str, Any]:
 @router.post("/documents/{doc_id}/render")
 def render_document_endpoint(doc_id: int, payload: DocumentRenderPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    cfg = _resolve_effective_config(payload.config, row["config_json"])
     rendered = render_document(cfg, runtime_params=payload.params)
     rendered["document"] = {"id": row["id"], "name": row["name"], "code": row["code"]}
     return rendered
@@ -2444,10 +2464,10 @@ def export_document_endpoint(
 ) -> Response:
     _guard_share_export(x_share_token)
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    cfg = _resolve_effective_config(payload.config, row["config_json"])
     rendered = render_document(cfg, runtime_params=payload.params)
     safe_base = quote(f"{row['name']}")
     fmt = payload.format.lower()
@@ -2493,10 +2513,10 @@ def export_document_endpoint(
 @router.post("/documents/{doc_id}/mail-merge")
 def mail_merge_document_endpoint(doc_id: int, payload: DocumentMailMergePayload) -> Response:
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    cfg = _resolve_effective_config(payload.config, row["config_json"])
     try:
         ds_res = execute_dataset_by_code(payload.dataset_code, limit=min(200, max(1, payload.limit)))
     except ValueError as exc:
@@ -2639,7 +2659,12 @@ def inspect_share_link(token: str, passcode: str = Query("", description="可选
             if passcode.strip() != req_code:
                 raise HTTPException(status_code=403, detail="提取码不正确")
         if not row["password_hash"]:
-            conn.execute("UPDATE share_links SET view_count = view_count + 1 WHERE token = ?", (token,))
+            cur_u = conn.execute(
+                "UPDATE share_links SET view_count = view_count + 1 WHERE token = ? AND (max_views = 0 OR view_count < max_views)",
+                (token,),
+            )
+            if (cur_u.rowcount or 0) != 1:
+                raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
             cur_v += 1
     return {
         "token": row["token"], "target_type": row["target_type"], "target_id": row["target_id"],
@@ -2671,7 +2696,12 @@ def verify_share_password(token: str, payload: ShareVerifyPayload) -> dict[str, 
             raise HTTPException(status_code=403, detail="提取码不正确")
         if row["password_hash"] and not verify_password(payload.password, row["password_hash"]):
             raise HTTPException(status_code=403, detail="访问密码不正确")
-        conn.execute("UPDATE share_links SET view_count = view_count + 1 WHERE token = ?", (token,))
+        cur_u = conn.execute(
+            "UPDATE share_links SET view_count = view_count + 1 WHERE token = ? AND (max_views = 0 OR view_count < max_views)",
+            (token,),
+        )
+        if (cur_u.rowcount or 0) != 1:
+            raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
         cur_v += 1
     return {
         "ok": True, "target_type": row["target_type"], "target_id": row["target_id"],
@@ -2951,15 +2981,18 @@ async def upload_pmtiles(request: Request, filename: str = Query(..., descriptio
     tmp_path = target.with_suffix(".pmtiles.uploading")
     total_size = 0
     header_buf = bytearray()
+    max_pmtiles_bytes = max(1, int(os.environ.get("REPORT_PMTILES_MAX_MB", "512") or 512)) * 1024 * 1024
     try:
         with tmp_path.open("wb") as fh:
             async for chunk in request.stream():
                 if not chunk:
                     continue
+                total_size += len(chunk)
+                if total_size > max_pmtiles_bytes:
+                    raise HTTPException(status_code=413, detail=f"离线地图包超过体积上限 ({max_pmtiles_bytes // (1024 * 1024)}MB)")
                 if len(header_buf) < 16:
                     header_buf.extend(chunk[: 16 - len(header_buf)])
                 fh.write(chunk)
-                total_size += len(chunk)
         if total_size < 7 or bytes(header_buf[:7]) != b"PMTiles":
             tmp_path.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="无效的 Protomaps 文件：缺少 PMTiles 魔数头")
@@ -3799,7 +3832,7 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
             imported_ai_cfg = None
             if payload.import_api_configs and isinstance(manifest.get("api_configs"), dict):
                 for sk, sv in manifest["api_configs"].items():
-                    if not sk or sk.endswith("_seed_ver"):
+                    if not sk or sk.endswith("_seed_ver") or sk.startswith("security."):
                         continue
                     if sk == "ai_config":
                         if isinstance(sv, dict):

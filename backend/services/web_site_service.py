@@ -1051,9 +1051,12 @@ def render_published_site_html(
       bgEl.style.filter = bg.blur ? `blur(${{Number(bg.blur)}}px)` : "";
       bgEl.style.opacity = String(Math.max(0.05, Math.min(1, Number(bg.opacity ?? 100) / 100)));
       if (bg.mode === "image" && bg.imageUrl) {{
-        bgEl.style.backgroundImage = `url("${{bg.imageUrl}}")`;
-        bgEl.style.backgroundSize = bg.fit === "repeat" ? "auto" : (bg.fit || "cover");
-        bgEl.style.backgroundRepeat = bg.fit === "repeat" ? "repeat" : "no-repeat";
+        const safeBgUrl = safeUrl(bg.imageUrl);
+        if (safeBgUrl) {{
+          bgEl.style.backgroundImage = `url("${{safeBgUrl.replace(/"/g, '\\"')}}")`;
+          bgEl.style.backgroundSize = bg.fit === "repeat" ? "auto" : (bg.fit || "cover");
+          bgEl.style.backgroundRepeat = bg.fit === "repeat" ? "repeat" : "no-repeat";
+        }}
       }} else if (bg.mode === "preset") {{
         const p = WS_BGS.find((x) => x.id === bg.presetId) || WS_BGS[0];
         bgEl.style.backgroundImage = p.css;
@@ -1224,8 +1227,8 @@ def render_published_site_html(
       if (ly === "hero_banner") {{
         heroEl.style.display = "block";
         heroEl.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <div><div style="font-size:18px;font-weight:700;">${{tSiteTitle()}}</div><div style="font-size:12px;color:var(--ws-muted);margin-top:2px;">${{cfg.site?.subtitle || ""}}</div></div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">${{allLeaves.slice(0, 4).map((n) => `<button type="button" class="ws-btn" data-nav-id="${{n.id}}">${{tNode(n)}}</button>`).join("")}}</div>
+          <div><div style="font-size:18px;font-weight:700;">${{escHtml(tSiteTitle())}}</div><div style="font-size:12px;color:var(--ws-muted);margin-top:2px;">${{escHtml(cfg.site?.subtitle || "")}}</div></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">${{allLeaves.slice(0, 4).map((n) => `<button type="button" class="ws-btn" data-nav-id="${{escHtml(n.id)}}">${{escHtml(tNode(n))}}</button>`).join("")}}</div>
         </div>`;
         heroEl.querySelectorAll("[data-nav-id]").forEach((b) => b.addEventListener("click", () => selectNode(b.dataset.navId)));
       }} else {{
@@ -1266,7 +1269,7 @@ def render_published_site_html(
     function showFlyoutFor(triggerEl, title, items) {{
       if (!_flyoutEl || !items.length) return;
       if (_flyoutTimer) clearTimeout(_flyoutTimer);
-      _flyoutEl.innerHTML = `<div class="ws-flyout-hd">${{title}}</div>` + items.map((n) => `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-fly-nid="${{n.id}}"><span class="ws-nav-ico">${{n.icon === "sheet" ? "▦" : n.icon === "doc" ? "▤" : n.icon === "link" ? "↗" : "▣"}}</span><span class="ws-nav-lbl">${{tNode(n)}}</span></button>`).join("");
+      _flyoutEl.innerHTML = `<div class="ws-flyout-hd">${{escHtml(title)}}</div>` + items.map((n) => `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-fly-nid="${{escHtml(n.id)}}"><span class="ws-nav-ico">${{n.icon === "sheet" ? "▦" : n.icon === "doc" ? "▤" : n.icon === "link" ? "↗" : "▣"}}</span><span class="ws-nav-lbl">${{escHtml(tNode(n))}}</span></button>`).join("");
       _flyoutEl.hidden = false;
       const r = triggerEl.getBoundingClientRect();
       const fh = _flyoutEl.offsetHeight || 180;
@@ -1318,8 +1321,8 @@ def render_published_site_html(
         rail.style.display = "none";
         dock.style.display = "flex";
         dock.innerHTML = (ly === "carousel_wall"
-          ? `<button type="button" class="ws-btn" id="wsCarPrev">${{ui.prev}}</button><button type="button" class="ws-btn" id="wsCarToggle">${{carouselPlaying ? ui.pause : ui.play}}</button><button type="button" class="ws-btn" id="wsCarNext">${{ui.next}}</button>`
-          : "") + allLeaves.map((n) => `<button type="button" class="ws-top-nav-btn ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}">${{tNode(n)}}</button>`).join("");
+          ? `<button type="button" class="ws-btn" id="wsCarPrev">${{escHtml(ui.prev)}}</button><button type="button" class="ws-btn" id="wsCarToggle">${{escHtml(carouselPlaying ? ui.pause : ui.play)}}</button><button type="button" class="ws-btn" id="wsCarNext">${{escHtml(ui.next)}}</button>`
+          : "") + allLeaves.map((n) => `<button type="button" class="ws-top-nav-btn ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{escHtml(n.id)}}">${{escHtml(tNode(n))}}</button>`).join("");
         dock.querySelectorAll("[data-nav-id]").forEach((b) => b.addEventListener("click", () => selectNode(b.dataset.navId)));
         dock.querySelector("#wsCarPrev")?.addEventListener("click", () => stepNode(-1));
         dock.querySelector("#wsCarNext")?.addEventListener("click", () => stepNode(1));
@@ -1331,7 +1334,7 @@ def render_published_site_html(
         // 双栏窄轨
         if (ly === "dual_rail") {{
           rail.style.display = "flex";
-          rail.innerHTML = (cfg.navTree || []).map((g, i) => `<button type="button" class="ws-rail-btn ${{g.id === activeGroupId ? "active" : ""}}" data-rail-grp="${{g.id}}" title="${{tNode(g)}}"><span>${{["◈","▣","▦","▤"][i%4]}}</span><span style="max-width:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{tNode(g).slice(0,3)}}</span></button>`).join("");
+          rail.innerHTML = (cfg.navTree || []).map((g, i) => `<button type="button" class="ws-rail-btn ${{g.id === activeGroupId ? "active" : ""}}" data-rail-grp="${{escHtml(g.id)}}" title="${{escHtml(tNode(g))}}"><span>${{["◈","▣","▦","▤"][i%4]}}</span><span style="max-width:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(tNode(g).slice(0,3))}}</span></button>`).join("");
           rail.querySelectorAll("[data-rail-grp]").forEach((b) => b.addEventListener("click", () => {{ activeGroupId = b.dataset.railGrp; renderSidebar(); }}));
         }} else {{
           rail.style.display = "none";
@@ -1343,7 +1346,7 @@ def render_published_site_html(
           tabbar.innerHTML = openTabs.map((tid) => {{
             const nd = allLeaves.find((x) => x.id === tid);
             if (!nd) return "";
-            return `<div class="ws-tab ${{tid === curNodeId ? "active" : ""}}" data-tab-open="${{tid}}"><span>${{tNode(nd)}}</span>${{openTabs.length > 1 ? `<span data-tab-close="${{tid}}" style="opacity:0.65;">✕</span>` : ""}}</div>`;
+            return `<div class="ws-tab ${{tid === curNodeId ? "active" : ""}}" data-tab-open="${{escHtml(tid)}}"><span>${{escHtml(tNode(nd))}}</span>${{openTabs.length > 1 ? `<span data-tab-close="${{escHtml(tid)}}" style="opacity:0.65;">✕</span>` : ""}}</div>`;
           }}).join("");
           tabbar.querySelectorAll("[data-tab-open]").forEach((tEl) => tEl.addEventListener("click", (e) => {{
             const cls = e.target.closest("[data-tab-close]");
@@ -1417,17 +1420,17 @@ def render_published_site_html(
           const visKids = (n.children || []).filter((c) => !c.hidden);
           if (!visKids.length) return "";
           const isOpen = openGroups.has(n.id);
-          return `<div class="ws-grp ${{isOpen ? "is-open" : ""}}" data-grp-box="${{n.id}}" data-depth="${{lv}}">
-            <button type="button" class="ws-grp-hd" data-grp-toggle="${{n.id}}" aria-expanded="${{isOpen ? "true" : "false"}}" title="${{tNode(n)}}">
+          return `<div class="ws-grp ${{isOpen ? "is-open" : ""}}" data-grp-box="${{escHtml(n.id)}}" data-depth="${{lv}}">
+            <button type="button" class="ws-grp-hd" data-grp-toggle="${{escHtml(n.id)}}" aria-expanded="${{isOpen ? "true" : "false"}}" title="${{escHtml(tNode(n))}}">
               <span class="ws-grp-caret">${{_caretSvg}}</span>
-              <span class="ws-grp-hd-lbl">${{tNode(n)}}</span>
+              <span class="ws-grp-hd-lbl">${{escHtml(tNode(n))}}</span>
               <span class="ws-grp-cnt">${{visKids.length}}</span>
             </button>
             <div class="ws-grp-children"><div class="ws-grp-inner">${{renderTree(visKids, depth + 1)}}</div></div>
           </div>`;
         }}
-        const bdg = n.badge ? `<span class="ws-node-badge">${{n.badge}}</span>` : "";
-        return `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}" data-depth="${{lv}}" data-kw="${{(tNode(n) + " " + (n.targetCode || "")).toLowerCase()}}" title="${{tNode(n)}}"><span class="ws-nav-ico">${{_icoSvg(n.icon || n.nodeType)}}</span><span class="ws-nav-lbl">${{tNode(n)}}</span>${{bdg}}</button>`;
+        const bdg = n.badge ? `<span class="ws-node-badge">${{escHtml(n.badge)}}</span>` : "";
+        return `<button type="button" class="ws-nav-item ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{escHtml(n.id)}}" data-depth="${{lv}}" data-kw="${{escHtml((tNode(n) + " " + (n.targetCode || "")).toLowerCase())}}" title="${{escHtml(tNode(n))}}"><span class="ws-nav-ico">${{_icoSvg(n.icon || n.nodeType)}}</span><span class="ws-nav-lbl">${{escHtml(tNode(n))}}</span>${{bdg}}</button>`;
       }}).join("");
 
       const canResize = cfg.sidebar?.resizable !== false && !sideRailMode;
@@ -1701,7 +1704,7 @@ def render_published_site_html(
 
       if (pages.length > 1) {{
         subEl.style.display = "flex";
-        subEl.innerHTML = pages.map((pg, i) => `<button type="button" class="ws-subpage-btn ${{i === pIdx ? "active" : ""}}" data-sub-idx="${{i}}">${{pg.name || `页面 ${{i + 1}}`}}</button>`).join("");
+        subEl.innerHTML = pages.map((pg, i) => `<button type="button" class="ws-subpage-btn ${{i === pIdx ? "active" : ""}}" data-sub-idx="${{i}}">${{escHtml(pg.name || `页面 ${{i + 1}}`)}}</button>`).join("");
         subEl.querySelectorAll("[data-sub-idx]").forEach((b) => b.addEventListener("click", () => {{
           curDashSubPageIdx = Number(b.dataset.subIdx) || 0;
           _disposeStageResources();
@@ -1960,7 +1963,11 @@ def render_published_site_html(
         return;
       }}
       if (node.nodeType === "custom_html") {{
-        const rawHtml = String(node.htmlContent || node.content || "").replace(/<script[\\s\\S]*?<\\/script>/gi, "").replace(/\\son[a-z]+\\s*=\\s*("[^"]*"|'[^']*'|[^\\s>]+)/gi, "");
+        const rawHtml = String(node.htmlContent || node.content || "")
+          .replace(/<(script|iframe|object|embed|form|style|meta|link|base)[\\s\\S]*?<\\/\\1>/gi, "")
+          .replace(/<(script|iframe|object|embed|form|style|meta|link|base)\\b[^>]*\\/?>/gi, "")
+          .replace(/\\son[a-z0-9_]+\\s*=\\s*("[^"]*"|'[^']*'|[^\\s>]+)/gi, "")
+          .replace(/(href|src|action|formaction|xlink:href)\\s*=\\s*(['"]?)\\s*(?:javascript|vbscript|data\\s*:\\s*text\\/html)[^\\s>'"]*\\2/gi, '$1="#"');
         host.innerHTML = `<div style="padding:20px 26px;max-width:1180px;margin:0 auto;overflow:auto;height:100%;line-height:1.7;">${{rawHtml || '<div class="ws-empty">请在设计器中编辑自定义图文内容</div>'}}</div>`;
         return;
       }}
@@ -2048,11 +2055,17 @@ def render_published_site_html(
     function _curNodeSig() {{
       const nd = allLeaves.find((x) => x.id === curNodeId);
       if (!nd) return "";
-      return [nd.id, nd.nodeType, nd.targetId, nd.targetCode, nd.url, nd.queryParams].join("|");
+      return [
+        nd.id, nd.nodeType, nd.targetId, nd.targetCode, nd.url, nd.queryParams,
+        nd.htmlContent || "",
+        Array.isArray(nd.blocks) ? JSON.stringify(nd.blocks) : "",
+      ].join("|");
     }}
 
-    // 接收网站设计器的实时热更新补丁（0ms 无刷新更新风格、布局、顶栏、底图、侧栏与目录树；当前节点模板变化时自动重载）
+    // 接收网站设计器的实时热更新补丁（仅允许同源预览态，0ms 无刷新更新风格、布局、顶栏、底图、侧栏与目录树；当前节点内容变化时自动重载）
     window.addEventListener("message", (ev) => {{
+      if (ev.origin !== window.location.origin) return;
+      if (new URLSearchParams(window.location.search).get("preview") !== "1") return;
       const d = ev.data;
       if (!d || d.type !== "ws-live-patch" || !d.config) return;
       const prevSig = _curNodeSig();
@@ -2483,8 +2496,8 @@ server {{
     server_name _;
     root /var/www/site_{site['code']};
     index index.html;
-    # 安全防护：禁止公网直接下载配置、内嵌数据库与启动/容器文件
-    location ~ ^/(config|db|start_site|Dockerfile|docker-compose) {{
+    # 安全防护：禁止公网直接下载配置、内嵌数据库、部署脚本与说明文件（不区分大小写）
+    location ~* ^/(config|db|start_site|启动网站|Dockerfile|docker-compose|site_config\\.json|nginx\\.conf|DEPLOY_README\\.md) {{
         deny all;
         return 403;
     }}

@@ -2404,8 +2404,15 @@ function _renderHlsVideo(container, widget, _rows, _palette, _opts) {
       </div>
     </div>`;
     const clk = container.querySelector("[data-hls-clock]");
-    timer = setInterval(() => { if (clk && clk.isConnected) clk.textContent = new Date().toLocaleTimeString(); }, 1000);
-    container.__vizCleanup = () => { disposed = true; if (timer) clearInterval(timer); };
+    timer = setInterval(() => {
+      if (!clk || !clk.isConnected) {
+        clearInterval(timer);
+        timer = null;
+        return;
+      }
+      clk.textContent = new Date().toLocaleTimeString();
+    }, 1000);
+    container.__vizCleanup = () => { disposed = true; if (timer) { clearInterval(timer); timer = null; } };
     return;
   }
 
@@ -2420,7 +2427,12 @@ function _renderHlsVideo(container, widget, _rows, _palette, _opts) {
     <video muted autoplay playsinline controls style="width:100%;flex:1;min-height:110px;object-fit:contain;background:#000;"></video>
   </div>`;
   const video = container.querySelector("video");
-  container.querySelector("[data-hls-mute]")?.addEventListener("click", () => { if (video) video.muted = !video.muted; });
+  const muteBtn = container.querySelector("[data-hls-mute]");
+  muteBtn?.addEventListener("click", () => {
+    if (!video) return;
+    video.muted = !video.muted;
+    muteBtn.textContent = video.muted ? "🔇静音" : "🔊有声";
+  });
   container.querySelector("[data-hls-fs]")?.addEventListener("click", () => { video?.requestFullscreen?.().catch(() => {}); });
 
   if (/\.m3u8(\?|$)/i.test(streamUrl)) {

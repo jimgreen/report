@@ -349,9 +349,14 @@ function openModal(title, bodyHtml, footHtml, opts = {}) {
 }
 
 function confirmDanger(title, message, onConfirm) {
+  const safeMsg = String(message ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\n/g, "<br/>");
   openModal(
     title,
-    `<div style="font-size:13px;color:var(--text-primary);">${message}</div>`,
+    `<div style="font-size:13px;color:var(--text-primary);line-height:1.6;">${safeMsg}</div>`,
     `<button class="btn" id="mdlCancel">${t("act.cancel")}</button>
      <button class="btn btn-danger" id="mdlConfirm">${t("act.confirm")}</button>`,
     { resizable: false, skipDirtyGuard: true }
@@ -2189,9 +2194,9 @@ function renderSceneSidebar() {
         btn.addEventListener("click", () => {
           const act = btn.dataset.scCtx;
           closeMenu();
-          if (act === "new_rpt") document.getElementById("btnWsNewReport")?.click();
-          else if (act === "new_bi") document.getElementById("btnWsNewDash")?.click();
-          else if (act === "new_doc") document.getElementById("btnWsNewDoc")?.click();
+          if (act === "new_rpt") document.getElementById("btnNewReport")?.click();
+          else if (act === "new_bi") document.getElementById("btnNewDashboard")?.click();
+          else if (act === "new_doc") document.getElementById("btnNewDocument")?.click();
           else if (act === "edit") box.querySelector(`[data-sc-edit="${code}"]`)?.click();
           else if (act === "del") box.querySelector(`[data-sc-del="${code}"]`)?.click();
         });
@@ -3496,8 +3501,8 @@ async function bootstrap() {
     const initParams = { ...ticketExtraParams };
     urlQs.forEach((v, k) => { if (k.startsWith("p_")) initParams[k.slice(2)] = v; });
     await switchView("preview");
-    if (etype === "dashboard" && eid) await previewUI.openDashboard(eid, null, "");
-    else if (etype === "document" && eid) await previewUI.openDocument(eid, null, initParams, "");
+    if (etype === "dashboard" && eid) await previewUI.openDashboard(eid, null, "", { initParams });
+    else if (etype === "document" && eid) await previewUI.openDocument(eid, null, "", { initParams });
     else if (etype === "portal" && eid) await previewUI.openPortal(eid);
     else if (eid) await previewUI.openReport(eid, null, initParams, "");
     try {
@@ -3764,7 +3769,18 @@ async function bootstrap() {
           ["组件位置微调 (10px / 1px)", "方向键 / Shift+方向键"],
           ["取消菜单或样式刷", "Esc"],
         ]
-      : [
+      : isWeb
+      ? [
+          ["保存当前网站配置", "Ctrl + S"],
+          ["刷新当前站点配置", "F5"],
+          ["撤销 / 重做配置", "Ctrl + Z / Y"],
+          ["打开命令面板", "Ctrl + K"],
+          ["目录树右键菜单", "节点上右键"],
+          ["拖拽调整目录层级", "鼠标拖放（最多 3 级）"],
+          ["取消弹窗或菜单", "Esc"],
+        ]
+      : isDoc
+      ? [
           ["保存文档模板", "Ctrl + S"],
           ["从数据库刷新模板", "F5"],
           ["撤销 / 重做", "Ctrl + Z / Y"],
@@ -3777,6 +3793,13 @@ async function bootstrap() {
           ["表格跳格 / 末格自动增行", "Tab / Shift + Tab"],
           ["取消格式刷 / 浮窗", "Esc"],
           ["跨端复制粘贴对象", "Ctrl + C / V"],
+        ]
+      : [
+          ["全局命令面板（切换视图/模板）", "Ctrl + K"],
+          ["快捷键速查表", "Ctrl + /"],
+          ["保存当前设计器模板", "Ctrl + S"],
+          ["刷新当前编辑器", "F5"],
+          ["取消弹窗或菜单", "Esc"],
         ];
     const html = `<div class="kbd-sheet-grid">${rows
       .map(([lbl, k]) => `<div class="kbd-sheet-row"><span>${lbl}</span><span class="kbd-pill">${k}</span></div>`)
@@ -3812,6 +3835,12 @@ async function bootstrap() {
           e.preventDefault();
           e.stopPropagation();
           handleEditorF5Refresh(screenDesigner, screenDesigner.dashboard.name);
+          return;
+        }
+        if (state.activeView === "webDesigner" && webDesigner?.currentSite) {
+          e.preventDefault();
+          e.stopPropagation();
+          webDesigner.reloadSites(webDesigner.currentSite.id);
           return;
         }
       }
@@ -3938,6 +3967,7 @@ function initGlobalDropAndCommandPalette() {
         { label: "切换到：表单设计器", tag: "视图", kw: "sheet 表单设计器 excel", run: () => switchView("sheetDesigner") },
         { label: "切换到：大屏设计器", tag: "视图", kw: "screen dashboard 大屏设计器 bi", run: () => switchView("screenDesigner") },
         { label: "切换到：文档设计器", tag: "视图", kw: "doc 文档设计器 word", run: () => switchView("docDesigner") },
+        { label: "切换到：快速建站", tag: "视图", kw: "web site 快速建站 独立站 门户", run: () => switchView("webDesigner") },
         { label: "切换到：数据中心", tag: "视图", kw: "data 数据中心 数据集 数据源", run: () => switchView("dataCenter") },
         { label: "切换到：运维与调度", tag: "视图", kw: "ops 运维 调度 安全", run: () => switchView("ops") },
         { label: "✦ 打开 AI 浮动助手", tag: "AI", kw: "ai copilot 助手 对话", run: () => toggleAiFloatWindow(true) },

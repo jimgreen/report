@@ -79,16 +79,19 @@ def list_active_leases() -> list[dict[str, Any]]:
 
 
 def _send_webhook(url: str, title: str, content: str) -> str:
-    """向钉钉 / 企业微信 / 飞书 / 通用 Webhook 发送结构化通知。"""
+    """向钉钉 / 企业微信 / 飞书 / 通用 Webhook 发送结构化通知（强制 SSRF 校验）。"""
     if not url.strip():
         return ""
+    from backend.services.datasource_service import validate_api_url_ssrf
+
+    validate_api_url_ssrf(url.strip())
     payload = {
         "msgtype": "text",
         "text": {"content": f"[Report] {title}\n{content}"},
         "title": title,
         "content": content,
     }
-    with httpx.Client(timeout=8.0) as client:
+    with httpx.Client(timeout=8.0, follow_redirects=False) as client:
         resp = client.post(url.strip(), json=payload)
         resp.raise_for_status()
         return f"Webhook HTTP {resp.status_code}"

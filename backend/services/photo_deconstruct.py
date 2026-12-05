@@ -1682,11 +1682,20 @@ def deconstruct_photo_to_document(
                     "text": str(blk.get("text") or f"章节 {idx + 1}"),
                 })
             elif bt == "table" and isinstance(blk.get("headers"), list):
+                hdrs = [str(h) for h in blk["headers"][:10]]
+                raw_rows = [[str(c) for c in r[:len(hdrs)]] for r in (blk.get("rows") or [])[:15] if isinstance(r, list)]
+                cols_def = [{"field": f"c{ci}", "label": h} for ci, h in enumerate(hdrs)]
+                static_rows = [
+                    {f"c{ci}": (r[ci] if ci < len(r) else "") for ci in range(len(hdrs))}
+                    for r in raw_rows
+                ]
                 doc_blocks.append({
                     "id": f"doc_vlm_t_{idx + 1}",
                     "type": "table",
-                    "headers": [str(h) for h in blk["headers"][:10]],
-                    "rows": [[str(c) for c in r[:10]] for r in (blk.get("rows") or [])[:15] if isinstance(r, list)],
+                    "columns": cols_def,
+                    "staticRows": static_rows,
+                    "headers": hdrs,
+                    "rows": raw_rows,
                 })
             else:
                 doc_blocks.append({
@@ -1718,15 +1727,19 @@ def deconstruct_photo_to_document(
                         "rows": [[f"#{{{ds_code_doc}.{f}}}" for f in ds_doc_fields[:6]]],
                     })
                 else:
+                    fb_hdrs = ["指标项", "计划值", "实际完成", "达成率", "状态"]
+                    fb_rows = [
+                        ["核心营收", "1200 万", "1286 万", "107.2%", "达标"],
+                        ["重点交付", "95 项", "92 项", "96.8%", "正常"],
+                        ["综合能效", "90.0%", "91.4%", "101.6%", "优良"],
+                    ]
                     doc_blocks.append({
                         "id": "doc_tbl_1",
                         "type": "table",
-                        "headers": ["指标项", "计划值", "实际完成", "达成率", "状态"],
-                        "rows": [
-                            ["核心营收", "1200 万", "1286 万", "107.2%", "达标"],
-                            ["重点交付", "95 项", "92 项", "96.8%", "正常"],
-                            ["综合能效", "90.0%", "91.4%", "101.6%", "优良"],
-                        ],
+                        "columns": [{"field": f"c{ci}", "label": h} for ci, h in enumerate(fb_hdrs)],
+                        "staticRows": [{f"c{ci}": r[ci] for ci in range(len(fb_hdrs))} for r in fb_rows],
+                        "headers": fb_hdrs,
+                        "rows": fb_rows,
                     })
 
     config = {

@@ -606,8 +606,9 @@ def validate_api_url_ssrf(url: str, *, force_check: bool = False) -> None:
                     ip_objs.append(ipaddress.ip_address(addr))
                 except ValueError:
                     pass
-        except OSError:
-            pass
+        except OSError as exc:
+            if not _host_in_whitelist(host, [], policy.get("whitelist") or []):
+                raise ValueError(f"SSRF 防护拦截：目标主机 DNS 解析失败 ({host}): {exc}") from exc
 
     if _host_in_whitelist(host, ip_objs, policy.get("whitelist") or []):
         return
@@ -1146,7 +1147,8 @@ def _clickhouse_http_query(config: dict[str, Any], sql: str, limit: int = 2000) 
     body_sql = sql.strip().rstrip(";")
     if "FORMAT " not in body_sql.upper():
         body_sql = f"{body_sql} FORMAT JSON"
-    with httpx.Client(timeout=12.0) as client:
+    validate_api_url_ssrf(base_url)
+    with httpx.Client(timeout=12.0, follow_redirects=False) as client:
         resp = client.post(base_url, params=params, headers=headers, content=body_sql.encode("utf-8"))
         if resp.status_code >= 400:
             raise RuntimeError(f"ClickHouse HTTP {resp.status_code}: {resp.text[:300]}")
@@ -1221,8 +1223,10 @@ def _milvus_rest_call(config: dict[str, Any], endpoint: str, body: dict[str, Any
     req_body = dict(body)
     if db_name and "dbName" not in req_body:
         req_body["dbName"] = db_name
-    with httpx.Client(timeout=12.0) as client:
-        resp = client.post(f"{base}{endpoint}", headers=headers, json=req_body)
+    target_url = f"{base}{endpoint}"
+    validate_api_url_ssrf(target_url)
+    with httpx.Client(timeout=12.0, follow_redirects=False) as client:
+        resp = client.post(target_url, headers=headers, json=req_body)
         if resp.status_code >= 400:
             raise RuntimeError(f"Milvus HTTP {resp.status_code}: {resp.text[:300]}")
         data = resp.json()
@@ -2336,7 +2340,8 @@ def execute_dataset_by_record(
             headers = ds_cfg.get("headers") or source_cfg.get("headers") or {}
             data_path = ds_cfg.get("dataPath") or source_cfg.get("dataPath") or ""
             req_params = {k: v for k, v in (runtime_params or {}).items() if k != "__filters"}
-            with httpx.Client(timeout=10.0) as client:
+            validate_api_url_ssrf(url)
+            with httpx.Client(timeout=10.0, follow_redirects=False) as client:
                 resp = client.post(url, headers=headers, json=req_params) if method == "POST" else client.get(url, headers=headers, params=req_params)
                 resp.raise_for_status()
                 payload = resp.json()
@@ -2893,7 +2898,8 @@ def resolve_dictionary(code: str) -> dict[str, Any]:
         url = str(api_cfg.get("url") or "").strip()
         if url:
             try:
-                with httpx.Client(timeout=8.0) as client:
+                validate_api_url_ssrf(url)
+                with httpx.Client(timeout=8.0, follow_redirects=False) as client:
                     resp = client.get(url)
                     resp.raise_for_status()
                     payload = resp.json()
@@ -3020,10 +3026,13 @@ def apply_writeback_updates(
         url = str(acfg.get("url") or "").strip()
         if not url:
             raise ValueError("API 写回处理器缺少提交 URL")
+        validate_api_url_ssrf(url)
         method = str(acfg.get("method") or "POST").upper()
+        if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            raise ValueError(f"不支持的 API 写回 HTTP 方法: {method}")
         headers = acfg.get("headers") if isinstance(acfg.get("headers"), dict) else {}
         body = {"table": table, "pk_field": pk_field, "changes": changes, "inserts": inserts, "deletes": deletes}
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, follow_redirects=False) as client:
             resp = client.request(method, url, headers=headers, json=body)
             resp.raise_for_status()
             data = resp.json() if resp.content else {"ok": True}
@@ -3149,7 +3158,10 @@ def apply_writeback_updates(
         finally:
             ext_conn_pool.release(pool_key, econn, protocol, driver_name, healthy=healthy)
     else:
+        from backend.db import get_meta_db_path
         target_path = _resolve_sqlite_path(src_cfg.get("path", "")) if (src_row and src_cfg.get("path")) else get_sample_db_path()
+        if Path(target_path).resolve() == get_meta_db_path().resolve():
+            raise ValueError("安全策略拦截：禁止将平台系统元数据库 (report.db) 作为业务填报写回目标")
         conn = sqlite3.connect(str(target_path), timeout=15.0)
         try:
             valid_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()}
@@ -3593,12 +3605,19 @@ def apply_master_detail_writeback(
         raise ValueError("主表名或主键字段非法")
 
     src_cfg: dict[str, Any] = {}
+    src_type = "sqlite"
     if datasource_id:
         with get_meta_conn() as mconn:
-            r = mconn.execute("SELECT config_json FROM datasources WHERE id = ?", (datasource_id,)).fetchone()
+            r = mconn.execute("SELECT type, config_json FROM datasources WHERE id = ?", (datasource_id,)).fetchone()
             if r:
+                src_type = str(r["type"] or "sqlite").lower()
                 src_cfg = _resolve_env_placeholders(json.loads(r["config_json"] or "{}"))
+    if src_type != "sqlite":
+        raise ValueError(f"主子表联动写回当前仅支持 SQLite 业务库，禁止对外部数据源 ({src_type}) 静默降级写入本地示例库")
+    from backend.db import get_meta_db_path
     target_path = _resolve_sqlite_path(src_cfg.get("path", "")) if src_cfg.get("path") else get_sample_db_path()
+    if Path(target_path).resolve() == get_meta_db_path().resolve():
+        raise ValueError("安全策略拦截：禁止将平台系统元数据库 (report.db) 作为主子表填报写回目标")
 
     touched_tables: set[str] = {m_table}
     detail_summary: list[dict[str, Any]] = []

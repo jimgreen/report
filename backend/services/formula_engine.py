@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import calendar
+import copy
 import fnmatch
 import functools
 import math
@@ -1137,6 +1138,24 @@ class FormulaEvaluator:
             return a * b
 
         def _py_safe_str_call(obj: Any, attr: str, *args: Any, **kwargs: Any) -> Any:
+            if attr in ("format", "format_map") and isinstance(obj, str):
+                # 严禁格式串内部使用属性遍历(.)、下标访问([ ])或私有/魔术名(_)，彻底阻断 __globals__ 等沙箱逃逸链
+                for field_m in re.finditer(r"\{([^{}]*)\}", obj):
+                    expr_part = field_m.group(1).split(":", 1)[0].split("!", 1)[0]
+                    if any(ch in expr_part for ch in (".", "[", "]", "_")):
+                        raise PermissionError("Python 公式沙箱禁止在 format 占位符中访问属性或下标")
+                for spec_m in re.finditer(r":([^}]*)\}", obj):
+                    nums = [int(n) for n in re.findall(r"\d+", spec_m.group(1))]
+                    if any(n > _PY_MAX_STR_LEN for n in nums):
+                        raise ValueError(f"Python 公式格式化宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+            if attr in ("ljust", "rjust", "center", "zfill", "expandtabs") and args:
+                try:
+                    if int(args[0]) > _PY_MAX_STR_LEN:
+                        raise ValueError(f"Python 公式字符串填充宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+                except ValueError:
+                    raise
+                except Exception:
+                    pass
             fn = getattr(obj, attr)
             out = fn(*args, **kwargs)
             if isinstance(out, (str, bytes)) and len(out) > _PY_MAX_STR_LEN:
@@ -1449,6 +1468,28 @@ class _PyFormulaGuardTransformer(ast.NodeTransformer):
                 args=[node.func.value, ast.Constant(value=node.func.attr)] + list(node.args),
                 keywords=node.keywords,
             )
+        return node
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.op, (ast.Pow, ast.Mult)):
+            helper = "_py_pow" if isinstance(node.op, ast.Pow) else "_py_mul"
+            load_target = copy.deepcopy(node.target)
+            if isinstance(load_target, (ast.Name, ast.Attribute, ast.Subscript)):
+                load_target.ctx = ast.Load()
+            return ast.Assign(
+                targets=[node.target],
+                value=ast.Call(func=ast.Name(id=helper, ctx=ast.Load()), args=[load_target, node.value], keywords=[]),
+            )
+        return node
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> ast.AST:
+        self.generic_visit(node)
+        if node.format_spec is not None:
+            for sub in ast.walk(node.format_spec):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    if any(int(n) > _PY_MAX_STR_LEN for n in re.findall(r"\d+", sub.value)):
+                        raise ValueError(f"Python 公式 f-string 格式化宽度超出安全上限 ({_PY_MAX_STR_LEN})")
         return node
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
