@@ -1231,7 +1231,10 @@ export class PreviewUI {
         const cwEntry = cellChartMap.get(key);
         if (cwEntry) {
           extraCls.push("has-cell-widget");
-          tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><div class="cell-widget-wrap"><div class="cell-widget-canvas-host" id="rptEmbCh_${cwEntry.idx}"></div></div></td>`;
+          const isImgCw = cwEntry.ch?.type === "image";
+          const wrapCls = isImgCw ? "cell-widget-wrap is-image-wrap" : "cell-widget-wrap";
+          const hostCls = isImgCw ? "cell-widget-canvas-host is-image-host" : "cell-widget-canvas-host";
+          tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><div class="${wrapCls}"><div class="${hostCls}" id="rptEmbCh_${cwEntry.idx}"></div></div></td>`;
         } else if (cell.editable && !isShare) {
           const ed = cell.editable;
           const isNum = typeof cell.raw === "number";
@@ -1549,9 +1552,26 @@ export class PreviewUI {
     charts.forEach((ch, idx) => {
       const host = document.getElementById(`rptEmbCh_${idx}`);
       if (!host) return;
+      const wrap = host.closest(".cell-widget-wrap");
+      const fitImgBox = () => {
+        if (ch.type !== "image" || !wrap) return;
+        const aw = Math.max(20, (wrap.clientWidth || 0) - 4);
+        const ah = Math.max(16, (wrap.clientHeight || 0) - 4);
+        const tw = Number(ch.w || 0);
+        const th = Number(ch.height || 0);
+        if (tw > 0 && th > 0 && aw > 0 && ah > 0) {
+          const k = Math.min(1, aw / tw, ah / th);
+          host.style.width = `${Math.max(20, Math.round(tw * k))}px`;
+          host.style.height = `${Math.max(16, Math.round(th * k))}px`;
+        } else if (aw > 0 && ah > 0) {
+          host.style.width = `${aw}px`;
+          host.style.height = `${ah}px`;
+        }
+      };
       const dsCode = ch.datasetCode || "__rpt_empty";
       const paint = () => {
         if (!document.body.contains(host)) return;
+        fitImgBox();
         renderBiWidget(
           host,
           {
@@ -1574,8 +1594,9 @@ export class PreviewUI {
       requestAnimationFrame(paint);
       if (typeof ResizeObserver !== "undefined" && host.classList.contains("cell-widget-canvas-host")) {
         let raf = 0;
-        let lw = host.clientWidth;
-        let lh = host.clientHeight;
+        const obsTarget = ch.type === "image" && wrap ? wrap : host;
+        let lw = obsTarget.clientWidth;
+        let lh = obsTarget.clientHeight;
         const ro = new ResizeObserver((entries) => {
           const rect = entries[0]?.contentRect;
           if (!rect) return;
@@ -1584,7 +1605,7 @@ export class PreviewUI {
           lw = nw; lh = nh;
           if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); });
         });
-        ro.observe(host);
+        ro.observe(obsTarget);
         this._prevResizeObs.push(ro);
       }
     });

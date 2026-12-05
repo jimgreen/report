@@ -954,8 +954,27 @@ export class SheetDesigner {
       true
     );
 
-    // 支持直接从本地文件夹拖拽图片到表单画布任意单元格，自动转 Base64 嵌入保存
+    // 支持直接从本地文件夹拖拽图片到表单画布任意单元格，实时高亮落格并自动转存资产嵌入保存
     const rptViewport = document.getElementById("rptGridViewport");
+    const isDroppedImageFile = (f) =>
+      Boolean(f && f.size > 0 && (/^image\//i.test(f.type || "") || /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i.test(f.name || "")));
+    let _extDropTd = null;
+    const clearExtDropTd = () => {
+      if (_extDropTd) {
+        _extDropTd.classList.remove("cw-drop-target");
+        delete _extDropTd.dataset.dropHint;
+        _extDropTd = null;
+      }
+      rptViewport?.querySelectorAll("td.grid-cell.cw-drop-target").forEach((td) => {
+        td.classList.remove("cw-drop-target");
+        delete td.dataset.dropHint;
+      });
+    };
+    const resolveDropGridTd = (e) => {
+      const rawEl = e.target?.nodeType === 1 ? e.target : e.target?.parentElement;
+      return rawEl?.closest?.("td.grid-cell[data-r][data-c]") || document.elementFromPoint(e.clientX, e.clientY)?.closest?.("td.grid-cell[data-r][data-c]") || null;
+    };
+    window.addEventListener("dragend", clearExtDropTd);
     // 禁止网格内图片与控件触发浏览器原生拖图，避免拖出幽灵副本或误触发 drop
     rptViewport?.addEventListener("dragstart", (e) => {
       if (e.target?.closest?.(".cell-widget-wrap, .widget-overlay-card") || e.target?.tagName === "IMG") {
@@ -964,17 +983,36 @@ export class SheetDesigner {
     });
     rptViewport?.addEventListener("dragover", (e) => {
       const types = [...(e.dataTransfer?.types || [])];
-      if (types.includes("application/x-report-uwidget") || types.includes("Files")) {
+      const isUwidget = types.includes("application/x-report-uwidget");
+      const isFiles = types.includes("Files");
+      if (isUwidget || isFiles) {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
+        const hitTd = resolveDropGridTd(e);
+        if (hitTd) {
+          const rr = Number(hitTd.dataset.r);
+          const cc = Number(hitTd.dataset.c);
+          if (_extDropTd !== hitTd) {
+            clearExtDropTd();
+            hitTd.classList.add("cw-drop-target");
+            hitTd.dataset.dropHint = `${isFiles ? "嵌入图片" : "嵌入"} ${toA1(rr, cc)}`;
+            _extDropTd = hitTd;
+          }
+        } else {
+          clearExtDropTd();
+        }
       }
     });
+    rptViewport?.addEventListener("dragleave", (e) => {
+      if (!e.relatedTarget || !rptViewport.contains(e.relatedTarget)) clearExtDropTd();
+    });
     rptViewport?.addEventListener("drop", (e) => {
+      clearExtDropTd();
       const uwidget = e.dataTransfer?.getData?.("application/x-report-uwidget");
       if (uwidget && this.sheet) {
         e.preventDefault();
         e.stopPropagation();
-        const td = e.target?.closest?.("td.grid-cell[data-r][data-c]");
+        const td = resolveDropGridTd(e);
         if (td) {
           const rr = Number(td.dataset.r);
           const cc = Number(td.dataset.c);
@@ -986,20 +1024,25 @@ export class SheetDesigner {
         this.addEmbeddedChart(uwidget);
         return;
       }
-      const files = [...(e.dataTransfer?.files || [])].filter((f) => /^image\//i.test(f.type));
+      const files = [...(e.dataTransfer?.files || [])].filter(isDroppedImageFile);
       if (!files.length || !this.sheet) return;
       e.preventDefault();
       e.stopPropagation();
-      // 若拖到具体单元格上则先将选区定位至该格
-      const td = e.target?.closest?.("td.grid-cell[data-r][data-c]");
+      // 同步锁定拖拽落点单元格坐标，避免异步上传期间选区漂移或多图互相覆盖
+      const td = resolveDropGridTd(e);
+      let baseR = this.normSel.r1;
+      let baseC = this.normSel.c1;
       if (td) {
         const rr = Number(td.dataset.r);
         const cc = Number(td.dataset.c);
         if (!Number.isNaN(rr) && !Number.isNaN(cc)) {
+          baseR = rr;
+          baseC = cc;
           this.sel = { r1: rr, c1: cc, r2: rr, c2: cc };
+          this.extraSelections = [];
         }
       }
-      files.forEach((f) => {
+      files.forEach((f, fi) => {
         const reader = new FileReader();
         reader.onload = async () => {
           const dataUrl = String(reader.result || "");
@@ -1010,6 +1053,8 @@ export class SheetDesigner {
             url: assetUrl,
             title: f.name.replace(/\.[^.]+$/, "") || "本地图片",
             layoutMode: "inline",
+            cellRow: baseR,
+            cellCol: baseC + fi,
           });
         };
         reader.readAsDataURL(f);
@@ -1913,6 +1958,23 @@ export class SheetDesigner {
     return this._resolveMasterCell(this.sel.r1, this.sel.c1);
   }
 
+  /** 按单元格实际可用空间与图片目标宽高做等比求交，确保图片宿主盒严格贴合画面、杜绝窄列或高行上下白边 */
+  _fitCellImageHostBox(wrap, host, ch) {
+    if (!wrap || !host || !ch || ch.type !== "image") return;
+    const availW = Math.max(20, (wrap.clientWidth || 0) - 4);
+    const availH = Math.max(16, (wrap.clientHeight || 0) - 4);
+    const tw = Number(ch.w || 0);
+    const th = Number(ch.height || 0);
+    if (tw > 0 && th > 0 && availW > 0 && availH > 0) {
+      const k = Math.min(1, availW / tw, availH / th);
+      host.style.width = `${Math.max(20, Math.round(tw * k))}px`;
+      host.style.height = `${Math.max(16, Math.round(th * k))}px`;
+    } else if (availW > 0 && availH > 0) {
+      host.style.width = `${availW}px`;
+      host.style.height = `${availH}px`;
+    }
+  }
+
   /** 将单元格内嵌控件直接挂载到对应 <td> 并绑定 ResizeObserver 自动跟随单元格缩放 */
   async _mountGridCellWidgets(vp) {
     const mountSeq = (this._cellMountSeq = (this._cellMountSeq || 0) + 1);
@@ -1933,13 +1995,17 @@ export class SheetDesigner {
       if (!document.body.contains(host)) return;
       const wrap = host.closest(".cell-widget-wrap");
       if (wrap) wrap.classList.toggle("is-all-selected", Boolean(this._allSheetSelected));
+      if (ch.type === "image" && wrap) {
+        this._fitCellImageHostBox(wrap, host, ch);
+      }
       this._paintReportWidget(host, ch, idx);
 
-      // 绑定 ResizeObserver：无论拖拽列宽、行高、右键设尺寸还是缩放，控件都随单元格自动缩放重绘
+      // 绑定 ResizeObserver：图片监听外层 wrap 以便列宽/行高伸缩时实时重算等比宿主盒，其他组件监听 host
       if (typeof ResizeObserver !== "undefined") {
         let raf = 0;
-        let lastW = host.clientWidth;
-        let lastH = host.clientHeight;
+        const obsTarget = ch.type === "image" && wrap ? wrap : host;
+        let lastW = obsTarget.clientWidth;
+        let lastH = obsTarget.clientHeight;
         const ro = new ResizeObserver((entries) => {
           const rect = entries[0]?.contentRect;
           if (!rect) return;
@@ -1951,11 +2017,13 @@ export class SheetDesigner {
           if (!raf) {
             raf = requestAnimationFrame(() => {
               raf = 0;
-              if (document.body.contains(host)) this._paintReportWidget(host, ch, idx);
+              if (!document.body.contains(host)) return;
+              if (ch.type === "image" && wrap) this._fitCellImageHostBox(wrap, host, ch);
+              this._paintReportWidget(host, ch, idx);
             });
           }
         });
-        ro.observe(host);
+        ro.observe(obsTarget);
         this._cellResizeObservers.push(ro);
       }
     });
@@ -2189,6 +2257,7 @@ export class SheetDesigner {
         url,
         style: ch.style,
         zoom: this.zoom || 1,
+        bounds: { minW: 48, minH: 36, maxW: 560, maxH: 560 },
         onCommit: async (patch) => {
           this.snapshot();
           Object.assign(ch.style, patch);
@@ -8455,13 +8524,27 @@ export class SheetDesigner {
           const { ch, idx: wIdx } = cwEntry;
           cls.push("has-cell-widget");
           const safeTitle = String(ch.title || ch.type || "").replace(/</g, "&lt;");
-          const imgHostStyle =
-            ch.type === "image" && Number(ch.w || 0) > 0 && Number(ch.height || 0) > 0
-              ? ` style="width:${Math.round(ch.w)}px;height:${Math.round(ch.height)}px;max-width:100%;max-height:100%;"`
-              : "";
-          const wrapStyle = ch.type === "image" ? ` style="display:flex;align-items:center;justify-content:center;"` : "";
-          const cwHtml = `<div class="cell-widget-wrap" data-cw-idx="${wIdx}"${wrapStyle} title="${safeTitle}（单击缩放 · 拖拽跨格 · 右键：层级/删除 · 双击：属性）">
-            <div class="cell-widget-canvas-host" data-cw-host="${wIdx}"${imgHostStyle}></div>
+          const isImgCw = ch.type === "image";
+          let imgHostStyle = "";
+          if (isImgCw && Number(ch.w || 0) > 0 && Number(ch.height || 0) > 0) {
+            // 按当前单元格（含合并格）实际可用宽高与图片逻辑宽高等比求交，首帧即严格贴合图片边缘
+            let cellAvailW = 0;
+            for (let cc = c; cc <= endC; cc++) cellAvailW += Number(colWidths[String(cc)] || 100);
+            let cellAvailH = 0;
+            for (let rr = r; rr <= endR; rr++) cellAvailH += Number(rowHeights[String(rr)] || 26);
+            const aw = Math.max(20, cellAvailW - 4);
+            const ah = Math.max(16, cellAvailH - 4);
+            const tw = Number(ch.w);
+            const th = Number(ch.height);
+            const k = Math.min(1, aw / tw, ah / th);
+            const dispW = Math.max(20, Math.round(tw * k));
+            const dispH = Math.max(16, Math.round(th * k));
+            imgHostStyle = ` style="width:${dispW}px;height:${dispH}px;"`;
+          }
+          const wrapCls = isImgCw ? "cell-widget-wrap is-image-wrap" : "cell-widget-wrap";
+          const hostCls = isImgCw ? "cell-widget-canvas-host is-image-host" : "cell-widget-canvas-host";
+          const cwHtml = `<div class="${wrapCls}" data-cw-idx="${wIdx}" title="${safeTitle}（单击缩放 · 拖拽跨格 · 右键：层级/删除 · 双击：属性）">
+            <div class="${hostCls}" data-cw-host="${wIdx}"${imgHostStyle}></div>
           </div>`;
           rowCells += `<td class="${cls.join(" ")}" data-r="${r}" data-c="${c}"${spanAttrs} style="${css.join(";")}">${cwHtml}${handleHtml}</td>`;
         } else {
@@ -13436,10 +13519,20 @@ export class SheetDesigner {
   _insertReportExternalResource(res) {
     if (!this.sheet || !res?.url) return;
     this.snapshot();
-    const { r1, c1, r2, c2 } = this.normSel;
+    const hasExplicitCell = res.cellRow != null && res.cellCol != null && Number.isFinite(Number(res.cellRow)) && Number.isFinite(Number(res.cellCol));
+    let { r1, c1, r2, c2 } = this.normSel;
+    if (hasExplicitCell) {
+      r1 = Math.max(0, Number(res.cellRow));
+      c1 = Math.max(0, Number(res.cellCol));
+      if (r1 >= Number(this.sheet.rows || 20)) this.sheet.rows = r1 + 1;
+      if (c1 >= Number(this.sheet.cols || 10)) this.sheet.cols = c1 + 1;
+      r2 = r1;
+      c2 = c1;
+    }
     const isIframe = res.kind === "iframe";
     const layoutMode = res.layoutMode || "inline";
     if (!Array.isArray(this.sheet.charts)) this.sheet.charts = [];
+    let newCh = null;
     if (layoutMode === "inline") {
       if (r2 > r1 || c2 > c1) {
         const existsMerge = (this.sheet.merges || []).some((m) => m.r1 === r1 && m.c1 === c1 && m.r2 === r2 && m.c2 === c2);
@@ -13454,8 +13547,8 @@ export class SheetDesigner {
         this.sheet.rowHeights[String(master.r)] = isIframe ? 220 : 140;
       }
       this._removeInlineWidgetsAtCell(master.r, master.c);
-      this.sheet.charts.push({
-        id: `res_${Date.now().toString(36)}`,
+      newCh = {
+        id: `res_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
         type: isIframe ? "iframe" : "image",
         title: res.title || (isIframe ? "外部网页" : "本地图片"),
         layoutMode: "inline",
@@ -13466,10 +13559,11 @@ export class SheetDesigner {
         w: res.width ? Math.min(480, res.width) : 320,
         height: res.height ? Math.max(80, Math.min(360, res.height)) : (isIframe ? 240 : 160),
         style: { url: res.url },
-      });
+      };
+      this.sheet.charts.push(newCh);
     } else {
-      this.sheet.charts.push({
-        id: `res_${Date.now().toString(36)}`,
+      newCh = {
+        id: `res_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
         type: isIframe ? "iframe" : "image",
         title: res.title || (isIframe ? "外部网页" : "本地图片"),
         layoutMode,
@@ -13478,10 +13572,19 @@ export class SheetDesigner {
         w: res.width ? Math.min(520, Math.max(160, res.width)) : 320,
         height: res.height ? Math.max(80, Math.min(400, res.height)) : (isIframe ? 260 : 180),
         style: { url: res.url },
-      });
+      };
+      this.sheet.charts.push(newCh);
     }
     this.renderAll();
-    showToast(`已插入${isIframe ? "外部网页" : "图片 (Base64 已内嵌保存)"}`, "ok");
+    if (!isIframe && newCh) {
+      // 自动测量原图自然尺寸并开启 autoSized，确保首帧即按真实比例适配单元格与选框
+      this._applySheetImageBoxSize(newCh).then(() => {
+        this.renderGrid();
+        this.renderLiveWidgetsPreview();
+        this.renderInspector();
+      });
+    }
+    showToast(`已插入${isIframe ? "外部网页" : "本地图片"}`, "ok");
   }
 
   /** 设计器直出导出多格式（自动先保存再通过标准 POST /api/reports/{id}/export 触发文件下载） */

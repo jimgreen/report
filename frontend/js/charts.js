@@ -3033,6 +3033,7 @@ export function activateInlineImageEditor({
   minH = 36,
   maxW = 680,
   maxH = 560,
+  bounds = null,
   defaultBox = { w: 220, h: 160 },
   onCommit,
 }) {
@@ -3041,6 +3042,7 @@ export function activateInlineImageEditor({
   const canCrop = allowCrop !== undefined ? Boolean(allowCrop) : !isBoxResize;
   const canRotate = allowRotate !== undefined ? Boolean(allowRotate) : !isBoxResize;
   const zoomScale = Math.max(0.25, Number(zoom || 1));
+  const effBounds = bounds && typeof bounds === "object" ? bounds : { minW, minH, maxW, maxH };
 
   const resolveEl = () => {
     const el = getTargetEl?.() || targetEl;
@@ -3072,6 +3074,7 @@ export function activateInlineImageEditor({
       if (m) {
         natW = m.naturalWidth;
         natH = m.naturalHeight;
+        if (!isInteracting && document.body.contains(gizmo)) anchorToTarget();
       }
     });
   }
@@ -3154,13 +3157,42 @@ export function activateInlineImageEditor({
     }
   };
 
+  /** 计算目标图片在视口中的真实可见内容矩形（自动扣除 object-fit:contain 产生的上下/左右留白，杜绝选框长出空边） */
+  const getRenderedImageRect = (el) => {
+    const base = el.getBoundingClientRect();
+    if (isBoxResize || !base.width || !base.height) return base;
+    const hasCrop = state.cropTop > 0 || state.cropRight > 0 || state.cropBottom > 0 || state.cropLeft > 0;
+    const rotMod = Math.abs((state.rotate || 0) % 180);
+    if (hasCrop || rotMod > 0.01) return base;
+    const imgEl = el.tagName === "IMG" ? el : el.querySelector("img");
+    if (!imgEl) return base;
+    const ir = imgEl.getBoundingClientRect();
+    const fitVal = String(imgEl.style?.objectFit || getComputedStyle(imgEl).objectFit || "").toLowerCase();
+    const iw = imgEl.naturalWidth || natW;
+    const ih = imgEl.naturalHeight || natH;
+    if (fitVal === "contain" && iw > 0 && ih > 0 && ir.width > 0 && ir.height > 0) {
+      const k = Math.min(ir.width / iw, ir.height / ih);
+      const rw = iw * k;
+      const rh = ih * k;
+      return {
+        left: ir.left + (ir.width - rw) / 2,
+        top: ir.top + (ir.height - rh) / 2,
+        width: rw,
+        height: rh,
+        right: ir.left + (ir.width + rw) / 2,
+        bottom: ir.top + (ir.height + rh) / 2,
+      };
+    }
+    return ir.width > 0 && ir.height > 0 ? ir : base;
+  };
+
   const anchorToTarget = () => {
     const el = resolveEl();
     if (!el) {
       cleanup();
       return;
     }
-    const r = el.getBoundingClientRect();
+    const r = getRenderedImageRect(el);
     gizmo.style.left = `${Math.round(r.left)}px`;
     gizmo.style.top = `${Math.round(r.top)}px`;
     gizmo.style.width = `${Math.max(24, Math.round(r.width))}px`;
@@ -3231,15 +3263,21 @@ export function activateInlineImageEditor({
     });
   });
 
-  // 图片模式：滚轮在目标图片区域直接放大 / 缩小（所见即所得）
+  // 图片模式：滚轮在目标图片区域直接放大 / 缩小（所见即所得，窄列受限时从当前实际显示倍率起步）
   const onTargetWheel = (ev) => {
     if (isBoxResize || !document.body.contains(gizmo)) return;
     const el = resolveEl();
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    const r = getRenderedImageRect(el);
     if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (!wheelTimer && natW > 0 && natH > 0 && r.width > 0 && r.height > 0) {
+      const dispScale = deriveImageScaleFromBox(natW, natH, state, r.width / zoomScale, r.height / zoomScale, effBounds);
+      if (Math.abs(dispScale - state.scale) > 0.08) {
+        state.scale = dispScale;
+      }
+    }
     const delta = ev.deltaY < 0 ? 0.1 : -0.1;
     state.scale = Math.max(0.15, Math.min(4, Math.round((state.scale + delta) * 100) / 100));
     setHud(`${Math.round(state.scale * 100)}%`);
@@ -3295,17 +3333,29 @@ export function activateInlineImageEditor({
           setHud(`${curLogicW} × ${curLogicH} px`);
           return;
         }
-        const ratio = Math.max(0.2, Math.min(4, (origW + dx + (origH + dy) * (origW / origH)) / (2 * origW)));
-        const nextScale = Math.max(0.15, Math.min(4, Math.round(origScale * ratio * 100) / 100));
+        const ratio = Math.max(0.15, Math.min(6, (origW + dx + (origH + dy) * (origW / origH)) / (2 * origW)));
+        const rawNw = Math.max(28, Math.round(origW * ratio));
+        const rawNh = Math.max(20, Math.round(origH * ratio));
+        let nextScale;
+        if (natW > 0 && natH > 0) {
+          // 按拖拽后的实际逻辑像素宽高反算精确 scale，确保窄列/受限格缩放指哪打哪、零跳变
+          nextScale = deriveImageScaleFromBox(natW, natH, state, rawNw / zoomScale, rawNh / zoomScale, effBounds);
+        } else {
+          nextScale = Math.max(0.15, Math.min(4, Math.round(origScale * ratio * 100) / 100));
+        }
         state.scale = nextScale;
-        const k = nextScale / origScale;
-        const nw = Math.max(32, Math.round(origW * k));
-        const nh = Math.max(24, Math.round(origH * k));
+        let nw = rawNw;
+        let nh = rawNh;
+        if (natW > 0 && natH > 0) {
+          const effBox = computeEffectiveImageBox(natW, natH, state, effBounds);
+          nw = Math.max(28, Math.round(effBox.w * zoomScale));
+          nh = Math.max(20, Math.round(effBox.h * zoomScale));
+        }
         gizmo.style.width = `${nw}px`;
         gizmo.style.height = `${nh}px`;
         if (corner.includes("w")) gizmo.style.left = `${Math.round(rect.right - nw)}px`;
         if (corner.includes("n")) gizmo.style.top = `${Math.round(rect.bottom - nh)}px`;
-        setHud(`${Math.round(nextScale * 100)}% · ${nw}×${nh}`);
+        setHud(`${Math.round(nextScale * 100)}% · ${Math.round(nw / zoomScale)}×${Math.round(nh / zoomScale)}`);
       };
       const onUp = async () => {
         window.removeEventListener("mousemove", onMove);

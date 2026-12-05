@@ -2314,7 +2314,7 @@ function renderWorkspaceTable() {
     const newRow = `<tr><td colspan="6" style="text-align:right;padding:4px 8px;"><button class="btn btn-xs btn-primary" id="btnNewPortalInline">+ 新建数据门户</button></td></tr>`;
     tbody.innerHTML = newRow + (list.length ? list.map((item) => `
       <tr>
-        <td style="font-weight:600;"><button type="button" class="ws-star-btn${item.is_favorite ? " is-fav" : ""}" data-ws-fav="${item.id}" title="${item.is_favorite ? "取消收藏" : "收藏置顶"}">${item.is_favorite ? "★" : "☆"}</button>${item.name}</td>
+        <td style="font-weight:500;"><button type="button" class="ws-star-btn${item.is_favorite ? " is-fav" : ""}" data-ws-fav="${item.id}" title="${item.is_favorite ? "取消收藏" : "收藏置顶"}">${item.is_favorite ? "★" : "☆"}</button>${item.name}</td>
         <td class="mono">${item.code}</td>
         <td><span class="badge badge-accent">${item.layout === "tabs" ? "标签门户" : "菜单门户"}</span></td>
         <td style="color:var(--text-secondary);">${item.description || `${(item.nav_items || []).length} 个聚合页`}</td>
@@ -2358,7 +2358,7 @@ function renderWorkspaceTable() {
     .map(
       (item) => `
     <tr>
-      <td style="font-weight:600;" title="${item.name}"><button type="button" class="ws-star-btn${item.is_favorite ? " is-fav" : ""}" data-ws-fav="${item.id}" title="${item.is_favorite ? "取消收藏" : "收藏置顶"}">${item.is_favorite ? "★" : "☆"}</button>${item.name}${item.mode === "template" ? ` <span class="badge badge-ok" style="margin-left:4px;">Word母版</span>` : ""}</td>
+      <td style="font-weight:500;" title="${item.name}"><button type="button" class="ws-star-btn${item.is_favorite ? " is-fav" : ""}" data-ws-fav="${item.id}" title="${item.is_favorite ? "取消收藏" : "收藏置顶"}">${item.is_favorite ? "★" : "☆"}</button>${item.name}${item.mode === "template" ? ` <span class="badge badge-ok" style="margin-left:4px;">Word母版</span>` : ""}</td>
       <td class="mono">${item.code}</td>
       <td><span class="badge badge-accent">${item.category}</span></td>
       <td style="color:var(--text-secondary);" title="${item.description || ""}">${item.description || "—"}</td>

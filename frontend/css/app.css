@@ -361,10 +361,10 @@ body.layout-resizing { cursor: col-resize !important; user-select: none; }
 
 /* ================= 高密度数据表格（单元格垂直居中 + 无框内嵌控件） ================= */
 .table-wrap { flex: 1; min-height: 0; overflow: auto; }
-table.data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+table.data-table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 table.data-table thead th {
   position: sticky; top: 0; z-index: 2; background: var(--bg-subtle); color: var(--text-secondary);
-  font-size: 12px; font-weight: 600; text-align: left; padding: 5px 8px; height: 28px;
+  font-size: 11px; font-weight: 600; text-align: left; padding: 4px 8px; height: 26px;
   vertical-align: middle; border-bottom: 1px solid var(--border-color); white-space: nowrap;
 }
 table.data-table thead th.num { text-align: right; }
@@ -374,16 +374,17 @@ table.data-table tbody tr:hover { background: var(--table-hover); }
 table.data-table tbody tr.selected { background: var(--bg-selected); }
 table.data-table tbody tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 table.data-table td {
-  padding: 4px 8px; height: 28px; vertical-align: middle; color: var(--text-primary);
+  padding: 3px 8px; height: 26px; vertical-align: middle; color: var(--text-primary);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px;
 }
+table.data-table td.mono { font-size: 11px; }
 
 table.data-table td.cell-edit { padding: 0; }
 table.data-table td.cell-edit input,
 table.data-table td.cell-edit select {
-  width: 100%; height: 28px; padding: 0 7px; border: 0; border-radius: 0;
+  width: 100%; height: 26px; padding: 0 7px; border: 0; border-radius: 0;
   background: transparent; color: var(--text-primary); font-family: inherit;
-  font-size: 12.5px; box-shadow: none; outline: none;
+  font-size: 11.5px; box-shadow: none; outline: none;
 }
 table.data-table td.cell-edit input:hover,
 table.data-table td.cell-edit select:hover { background: var(--bg-hover); }
@@ -391,7 +392,7 @@ table.data-table td.cell-edit input:focus,
 table.data-table td.cell-edit select:focus { box-shadow: inset 0 0 0 1.5px var(--accent); background: var(--bg-elevated); }
 table.data-table td.cell-edit input:invalid { box-shadow: inset 0 0 0 1.5px var(--danger); background: var(--danger-soft); }
 
-.badge { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; white-space: nowrap; }
 .badge-accent { background: var(--accent-soft); color: var(--accent); }
 .badge-ok { background: var(--ok-soft); color: var(--ok); }
 .badge-warn { background: var(--warn-soft); color: var(--warn); }
@@ -2988,6 +2989,10 @@ td.has-cell-widget {
   background: var(--bg-surface);
   cursor: grab;
 }
+.cell-widget-wrap.is-image-wrap {
+  align-items: center;
+  justify-content: center;
+}
 .cell-widget-wrap.is-cw-dragging,
 .doc-stbl-cell-widget.is-cw-dragging {
   opacity: 0.42;
@@ -3196,6 +3201,21 @@ td.has-cell-widget {
   padding: 2px;
   overflow: hidden;
   pointer-events: none;
+}
+.cell-widget-canvas-host.is-image-host {
+  flex: 0 0 auto;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 0;
+}
+.doc-stbl-cell-widget.is-image-cw {
+  min-width: 24px;
+  background: transparent;
+}
+.doc-stbl-cell-widget.is-image-cw .doc-stbl-cw-host {
+  height: auto;
 }
 .cell-widget-hoverbar {
   position: absolute;

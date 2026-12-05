@@ -5623,10 +5623,15 @@ export class DocDesigner {
           let innerCell = "";
           if (cellWidget) {
             const isImgCw = cellWidget.chartType === "image";
+            const cwW = isImgCw ? Math.max(36, Number(cellWidget.w || 180)) : Number(cellWidget.w || 0);
             const cwH = isImgCw ? Math.max(36, Number(cellWidget.height || 140)) : Math.max(48, Number(cellWidget.height || 160));
-            const cwWStyle = Number(cellWidget.w || 0) > 0 ? `width:${Math.round(cellWidget.w)}px;max-width:100%;margin:0 auto;` : "";
+            const cwWStyle = cwW > 0 ? `width:${Math.round(cwW)}px;max-width:100%;margin:0 auto;` : "";
+            const cwHostStyle = isImgCw
+              ? `width:100%;aspect-ratio:${Math.round(cwW)} / ${Math.round(cwH)};max-height:${Math.round(cwH)}px;`
+              : `width:100%;height:${cwH}px;`;
+            const cwCls = isImgCw ? "doc-stbl-cell-widget is-image-cw" : "doc-stbl-cell-widget";
             const cwTitle = String(cellWidget.title || cellWidget.chartType || "组件");
-            innerCell = `<div class="doc-stbl-cell-widget" data-doc-cw-bid="${esc(blk.id)}" data-doc-cw-r="${r}" data-doc-cw-c="${c}" contenteditable="false" style="${cwWStyle}" title="${esc(cwTitle)}（单击缩放 · 拖拽跨格 · 双击属性 · 右键菜单）"><div class="doc-stbl-cw-host" data-doc-cw-host="${esc(blk.id)}|${r},${c}" style="width:100%;height:${cwH}px;"></div></div>`;
+            innerCell = `<div class="${cwCls}" data-doc-cw-bid="${esc(blk.id)}" data-doc-cw-r="${r}" data-doc-cw-c="${c}" contenteditable="false" style="${cwWStyle}" title="${esc(cwTitle)}（单击缩放 · 拖拽跨格 · 双击属性 · 右键菜单）"><div class="doc-stbl-cw-host" data-doc-cw-host="${esc(blk.id)}|${r},${c}" style="${cwHostStyle}"></div></div>`;
           } else if (cellDiag) {
             innerCell = buildDiagonalCellHtml(cellDiag, bCol);
           } else {
@@ -7325,6 +7330,7 @@ export class DocDesigner {
         url,
         style: cw.style,
         zoom: this.zoom || 1,
+        bounds: { minW: 48, minH: 36, maxW: 480, maxH: 480 },
         onCommit: async (patch) => {
           this._pushUndo();
           Object.assign(cw.style, patch);
@@ -7369,12 +7375,15 @@ export class DocDesigner {
     const getTargetEl = () =>
       document.querySelector(`#docStageViewport [data-blk-id="${CSS.escape(blk.id)}"] .doc-live-widget`) ||
       document.querySelector(`#docStageViewport [data-blk-id="${CSS.escape(blk.id)}"]`);
+    const surface = document.querySelector("#docStageViewport .doc-paged-surface");
+    const pageMaxW = Math.max(240, Math.min(640, (surface?.clientWidth || 640) - 8));
     activateInlineImageEditor({
       mode: "image",
       getTargetEl,
       url,
       style: initStyle,
       zoom: this.zoom || 1,
+      bounds: { minW: 48, minH: 36, maxW: pageMaxW, maxH: Math.max(520, pageMaxW) },
       onCommit: async (patch) => {
         this._pushUndo();
         Object.assign(st, patch);
@@ -8883,25 +8892,27 @@ export class DocDesigner {
       const rawEl = e.target?.nodeType === 1 ? e.target : e.target?.parentElement;
       return rawEl?.closest?.("td[data-stbl-id]") || document.elementFromPoint(e.clientX, e.clientY)?.closest?.("td[data-stbl-id]") || null;
     };
+    const isDroppedImageFile = (f) =>
+      Boolean(f && f.size > 0 && (/^image\//i.test(f.type || "") || /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i.test(f.name || "")));
     window.addEventListener("dragend", clearExtDropTd);
     stageEl?.addEventListener("dragover", (e) => {
       if (this._internalDocDragging) return;
       const types = [...(e.dataTransfer?.types || [])];
-      if (types.includes("application/x-report-uwidget") || types.includes("Files")) {
+      const isUwidget = types.includes("application/x-report-uwidget");
+      const isFiles = types.includes("Files");
+      if (isUwidget || isFiles) {
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-        if (types.includes("application/x-report-uwidget")) {
-          const hitTd = resolveDropTd(e);
-          if (hitTd) {
-            if (_extDropTd !== hitTd) {
-              clearExtDropTd();
-              hitTd.classList.add("cw-drop-target");
-              hitTd.dataset.dropHint = `嵌入 R${Number(hitTd.dataset.sr) + 1}C${Number(hitTd.dataset.sc) + 1}`;
-              _extDropTd = hitTd;
-            }
-          } else {
+        const hitTd = resolveDropTd(e);
+        if (hitTd) {
+          if (_extDropTd !== hitTd) {
             clearExtDropTd();
+            hitTd.classList.add("cw-drop-target");
+            hitTd.dataset.dropHint = `${isFiles ? "嵌入图片" : "嵌入"} R${Number(hitTd.dataset.sr) + 1}C${Number(hitTd.dataset.sc) + 1}`;
+            _extDropTd = hitTd;
           }
+        } else {
+          clearExtDropTd();
         }
       }
     });
@@ -8927,27 +8938,52 @@ export class DocDesigner {
         this._addBlock({ type: "chart", chartType: uwidget });
         return;
       }
-      const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/") && f.size > 0);
+      const files = [...(e.dataTransfer?.files || [])].filter(isDroppedImageFile);
       if (!files.length || !this.config) return;
       e.preventDefault();
       e.stopPropagation();
-      files.forEach((file) => {
+      // 同步捕获是否落入文档静态表格单元格，支持直接把本地图片拖入表格格内
+      const hitTd = resolveDropTd(e);
+      const dropTarget = hitTd
+        ? { bid: hitTd.dataset.stblId, r: Number(hitTd.dataset.sr), c: Number(hitTd.dataset.sc) }
+        : null;
+      files.forEach((file, fi) => {
         const reader = new FileReader();
-        reader.onload = () => {
+        reader.onload = async () => {
           const dataUrl = String(reader.result || "");
           if (!dataUrl.startsWith("data:image/")) return;
+          const assetUrl = await uploadDataUrlAsAsset(dataUrl, file.name);
+          const cleanTitle = file.name.replace(/\.[^.]+$/, "") || "本地图片";
+          if (dropTarget && dropTarget.bid && Number.isFinite(dropTarget.r) && Number.isFinite(dropTarget.c)) {
+            const blk = (this.config?.blocks || []).find((b) => b.id === dropTarget.bid);
+            const gCols = Math.max(1, Number(blk?.staticGrid?.cols || 1));
+            const gRows = Math.max(1, Number(blk?.staticGrid?.rows || 1));
+            const targetC = Math.min(gCols - 1, dropTarget.c + fi);
+            const targetR = Math.min(gRows - 1, dropTarget.r);
+            const imgWidget = {
+              id: `cw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+              chartType: "image",
+              title: cleanTitle,
+              datasetCode: "",
+              w: 180,
+              height: 140,
+              style: { url: assetUrl },
+            };
+            this._embedWidgetIntoStblCell(dropTarget.bid, targetR, targetC, imgWidget);
+            return;
+          }
           this._addBlock({
             type: "chart",
             chartType: "image",
-            title: file.name.replace(/\.[^.]+$/, ""),
+            title: cleanTitle,
             datasetCode: "",
             layoutMode: "inline",
             align: "center",
             w: 0,
             height: 240,
-            style: { url: dataUrl },
+            style: { url: assetUrl },
           });
-          showToast(`已拖入本地图片 ${file.name} (Base64)`, "ok");
+          showToast(`已拖入本地图片 ${file.name}`, "ok");
         };
         reader.readAsDataURL(file);
       });
@@ -11275,7 +11311,9 @@ export class DocDesigner {
       });
       surface.addEventListener("drop", (e) => {
         const types = [...(e.dataTransfer?.types || [])];
-        const hasExtImgFiles = [...(e.dataTransfer?.files || [])].some((f) => f.type.startsWith("image/") && f.size > 0);
+        const hasExtImgFiles = [...(e.dataTransfer?.files || [])].some(
+          (f) => f && f.size > 0 && (/^image\//i.test(f.type || "") || /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i.test(f.name || ""))
+        );
         const hasUwidget = types.includes("application/x-report-uwidget");
         if (!hasExtImgFiles && !hasUwidget) {
           e.preventDefault();
