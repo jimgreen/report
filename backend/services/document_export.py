@@ -3111,7 +3111,13 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
                                     bdr_s += f"border-{s_css}:2px solid {b_col_h};"
                                 elif sv == "thin":
                                     bdr_s += f"border-{s_css}:{bw_h} solid {b_col_h};"
-                        c_css = f"{bdr_s}padding:5px 7px;font-size:12px;text-align:{st.get('align','left')};vertical-align:{st.get('valign','middle')};"
+                        safe_al = str(st.get("align", "left")).strip().lower()
+                        if safe_al not in ("left", "center", "right", "justify"):
+                            safe_al = "left"
+                        safe_val = str(st.get("valign", "middle")).strip().lower()
+                        if safe_val not in ("top", "middle", "bottom"):
+                            safe_val = "middle"
+                        c_css = f"{bdr_s}padding:5px 7px;font-size:12px;text-align:{safe_al};vertical-align:{safe_val};"
                         if st.get("writingMode") and st.get("writingMode") != "horizontal-tb":
                             c_css += f"writing-mode:{html.escape(str(st['writingMode']))};"
                         bg_eff = str(st.get("bg") or "")

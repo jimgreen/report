@@ -162,7 +162,7 @@ export class DataCenterUI {
     const gridWrap = document.getElementById("dcGridWrap");
     const topActions = document.getElementById("dcTopActions");
     const isSpecial = this.tab === "tsdb" || this.tab === "nl";
-    if (!isSpecial && this._tsdbState && this._tsdbState.timerId) {
+    if (this.tab !== "tsdb" && this._tsdbState && this._tsdbState.timerId) {
       clearInterval(this._tsdbState.timerId);
       this._tsdbState.timerId = null;
       this._tsdbState.autoRefresh = false;
@@ -1213,14 +1213,14 @@ export class DataCenterUI {
           <label>左关联字段</label>
           <div style="display:flex;gap:4px;">
             <select class="ctrl-select mono" id="fedLeftKeySel" style="flex:1;"></select>
-            <input class="ctrl-input mono" id="fedLeftKey" value="${curSpec.leftKey || ""}" placeholder="或手填字段" style="width:110px;display:none;" />
+            <input class="ctrl-input mono" id="fedLeftKey" value="${esc(curSpec.leftKey || "")}" placeholder="或手填字段" style="width:110px;display:none;" />
           </div>
           <label>右关联字段</label>
           <div style="display:flex;gap:4px;">
             <select class="ctrl-select mono" id="fedRightKeySel" style="flex:1;"></select>
-            <input class="ctrl-input mono" id="fedRightKey" value="${curSpec.rightKey || ""}" placeholder="或手填字段" style="width:110px;display:none;" />
+            <input class="ctrl-input mono" id="fedRightKey" value="${esc(curSpec.rightKey || "")}" placeholder="或手填字段" style="width:110px;display:none;" />
           </div>
-          <label>右表冲突前缀</label><input class="ctrl-input mono" id="fedPrefix" value="${curSpec.rightPrefix ?? "r_"}" placeholder="r_" />
+          <label>右表冲突前缀</label><input class="ctrl-input mono" id="fedPrefix" value="${esc(curSpec.rightPrefix ?? "r_")}" placeholder="r_" />
         </div>`,
         `<button class="btn" id="mdlFedCancel">${t("act.cancel")}</button>
          <button class="btn btn-primary" id="mdlFedApply">生成并试运行</button>`
@@ -1231,7 +1231,7 @@ export class DataCenterUI {
         const sel = document.getElementById(selId);
         const inp = document.getElementById(inpId);
         if (!sel || !inp) return;
-        sel.innerHTML = flds.map((f) => `<option value="${f}">${f}</option>`).join("") + `<option value="__custom__">自定义输入...</option>`;
+        sel.innerHTML = flds.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("") + `<option value="__custom__">自定义输入...</option>`;
         if (preferred && flds.includes(preferred)) {
           sel.value = preferred;
           inp.style.display = "none";
@@ -1347,13 +1347,13 @@ export class DataCenterUI {
         `
           <div class="prop-grid" style="grid-template-columns:76px 1fr;">
             <label>Table</label>
-            <select class="ctrl-select" id="qbTbl">${tables.map((tb) => `<option value="${tb.name}">${tb.name}</option>`).join("")}</select>
+            <select class="ctrl-select" id="qbTbl">${tables.map((tb) => `<option value="${esc(tb.name)}">${esc(tb.name)}</option>`).join("")}</select>
             <label>Group Col</label>
-            <select class="ctrl-select" id="qbDim"><option value="">—</option>${firstTbl.columns.map((c) => `<option value="${c.name}">${c.name}</option>`).join("")}</select>
+            <select class="ctrl-select" id="qbDim"><option value="">—</option>${firstTbl.columns.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("")}</select>
             <label>Agg Col</label>
             <div class="prop-row2">
               <select class="ctrl-select" id="qbAggOp"><option value="">None</option><option value="SUM">SUM</option><option value="AVG">AVG</option><option value="COUNT">COUNT</option></select>
-              <select class="ctrl-select" id="qbAggCol">${firstTbl.columns.map((c) => `<option value="${c.name}">${c.name}</option>`).join("")}</select>
+              <select class="ctrl-select" id="qbAggCol">${firstTbl.columns.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("")}</select>
             </div>
             <label>Limit</label>
             <input type="number" class="ctrl-input mono" id="qbLim" value="100" />
@@ -1364,7 +1364,7 @@ export class DataCenterUI {
       );
       document.getElementById("qbTbl").addEventListener("change", (e) => {
         const tb = tables.find((x) => x.name === e.target.value) || firstTbl;
-        const opts = tb.columns.map((c) => `<option value="${c.name}">${c.name}</option>`).join("");
+        const opts = tb.columns.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("");
         document.getElementById("qbDim").innerHTML = `<option value="">—</option>${opts}`;
         document.getElementById("qbAggCol").innerHTML = opts;
       });

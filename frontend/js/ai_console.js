@@ -818,14 +818,18 @@ export function initAiConsole(deps) {
           await switchView("webDesigner");
           await webDesigner.init(a.site_id);
         } else if (a.type === "open_url" && a.url) {
-          window.open(a.url, "_blank", "noopener");
+          if (/^(https?:\/\/|\/(?!\/))/i.test(String(a.url).trim())) {
+            window.open(a.url, "_blank", "noopener,noreferrer");
+          }
         } else if (a.type === "download_url" && a.url) {
-          const link = document.createElement("a");
-          link.href = a.url;
-          if (a.filename) link.download = a.filename;
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
+          if (/^(https?:\/\/|\/(?!\/))/i.test(String(a.url).trim())) {
+            const link = document.createElement("a");
+            link.href = a.url;
+            if (a.filename) link.download = a.filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+          }
         } else if (a.type === "open_template" && a.id) {
           await loadAllMeta();
           if (a.target_type === "report") { await switchView("sheetDesigner"); await sheetDesigner.populateSelector(a.id); }

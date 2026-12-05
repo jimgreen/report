@@ -210,7 +210,10 @@ def _export_report_to_xlsx_stream(
                             or (raw_str.lstrip("-").isdigit() and len(raw_str.lstrip("-")) >= 16)
                         )
                         num = None if keep_as_text else to_number(raw_v)
-                        line_vals[c] = (raw_str if (keep_as_text and raw_str) else (num if (num is not None and raw_v not in ("", None)) else disp_v))
+                        cell_out = (raw_str if (keep_as_text and raw_str) else (num if (num is not None and raw_v not in ("", None)) else disp_v))
+                        if not keep_formulas and isinstance(cell_out, str) and cell_out.startswith("="):
+                            cell_out = "'" + cell_out
+                        line_vals[c] = cell_out
                 ws.append(line_vals)
 
     # 写入工作簿级命名区域（DefinedName）并开启打开时自动重算
@@ -391,21 +394,36 @@ def export_report_to_xlsx(
                         val = _html_to_cell_richtext(str(cell_obj["richHtml"]), font_name_r, max(9, min(font_size_r, 28)))
                     else:
                         val = cell_obj.get("raw", "")
-                        if fmt in ("int", "number0", "number1", "number2", "number3", "number4", "currency", "percent", "percent_ratio") or (
+                        val_s = str(val).strip() if isinstance(val, (str, int)) and not isinstance(val, bool) else ""
+                        keep_text_long = (
+                            str(fmt or "").lower() == "text"
+                            or (isinstance(val, str) and val_s.isdigit() and len(val_s) > 1 and val_s.startswith("0"))
+                            or (val_s.lstrip("-").isdigit() and len(val_s.lstrip("-")) >= 16)
+                        )
+                        if keep_text_long and val_s:
+                            val = val_s
+                        elif fmt in ("int", "number0", "number1", "number2", "number3", "number4", "currency", "percent", "percent_ratio") or (
                             isinstance(fmt, str) and fmt not in ("general", "date") and any(ch in fmt for ch in ("0", "#"))
                         ):
                             num = to_number(val)
                             if num is not None:
                                 val = num
 
+                    is_formula_val = keep_formulas and isinstance(val, str) and val.startswith("=") and not val.startswith("=#{") and not _NON_EXCEL_PRIVATE_FN_RE.search(val)
+                    if not is_formula_val and isinstance(val, str) and val.startswith("="):
+                        val = "'" + val
                     xl_cell = ws.cell(row=out_r, column=c + 1, value=val)
+                    if isinstance(val, str) and val.lstrip("-").isdigit() and len(val.lstrip("-")) >= 16:
+                        xl_cell.number_format = "@"
                     if is_sheet_protected or style.get("locked") or style.get("unlocked"):
                         xl_cell.protection = Protection(
                             locked=bool(style.get("locked")) or (is_sheet_protected and not bool(style.get("unlocked"))),
                             hidden=bool(style.get("hiddenFormula")),
                         )
                     if cell_obj.get("linkUrl"):
-                        xl_cell.hyperlink = str(cell_obj["linkUrl"])
+                        _hl = str(cell_obj["linkUrl"]).strip()
+                        if _hl.lower().startswith(("http://", "https://", "mailto:")):
+                            xl_cell.hyperlink = _hl
                     if cell_obj.get("comment"):
                         xl_cell.comment = Comment(str(cell_obj["comment"]), "Report")
                     val_rule = cell_obj.get("validation")
@@ -676,6 +694,18 @@ def export_report_to_xlsx(
     return buf.getvalue()
 
 
+def _sanitize_csv_cell(val: Any) -> str:
+    """防御 CSV 公式/DDE 注入：对以 =/+/-/@/Tab/CR 开头的非纯数值文本前置单引号。"""
+    s = "" if val is None else str(val)
+    if not s:
+        return s
+    if s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        if to_number(s) is not None and s[0] in ("+", "-"):
+            return s
+        return "'" + s
+    return s
+
+
 def export_report_to_csv(rendered: dict[str, Any], sheet_index: int = 0) -> bytes:
     sheets = rendered.get("sheets") or []
     if not sheets or sheet_index >= len(sheets):
@@ -690,7 +720,7 @@ def export_report_to_csv(rendered: dict[str, Any], sheet_index: int = 0) -> byte
         if r in hidden_rows:
             continue
         writer.writerow([
-            (cells.get(f"{r},{c}") or {}).get("display", "")
+            _sanitize_csv_cell((cells.get(f"{r},{c}") or {}).get("display", ""))
             for c in range(int(sheet.get("cols", 0)))
             if c not in hidden_cols
         ])
@@ -698,13 +728,16 @@ def export_report_to_csv(rendered: dict[str, Any], sheet_index: int = 0) -> byte
 
 
 def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> bytes:
+    from backend.services.document_export import resolve_upload_img_to_data_url
+
     print_cfg = rendered.get("printConfig") or {}
     paper = print_cfg.get("paper", "A4")
     orient = print_cfg.get("orientation", "landscape")
     margin_mm = int(print_cfg.get("marginMm", 10))
     offset_x_mm = float(print_cfg.get("offsetXmm") or 0.0)
     offset_y_mm = float(print_cfg.get("offsetYmm") or 0.0)
-    bg_url = html.escape(str(print_cfg.get("bgImageUrl") or ""))
+    raw_bg = resolve_upload_img_to_data_url(str(print_cfg.get("bgImageUrl") or "").strip())
+    bg_url = html.escape(raw_bg) if raw_bg.startswith(("data:image/", "http://", "https://", "/")) else ""
     bg_opacity = float(print_cfg.get("bgOpacity") or 0.18)
     watermark = html.escape(str(print_cfg.get("watermarkText") or ""))
     header_txt = html.escape(str(print_cfg.get("headerText") or ""))
@@ -731,11 +764,16 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
         merge_map: dict[tuple[int, int], tuple[int, int]] = {}
         covered: set[tuple[int, int]] = set()
         for m in merges:
-            r1, c1, r2, c2 = m["r1"], m["c1"], m["r2"], m["c2"]
-            merge_map[(r1, c1)] = (r2 - r1 + 1, c2 - c1 + 1)
-            for rr in range(r1, r2 + 1):
-                for cc in range(c1, c2 + 1):
-                    if (rr, cc) != (r1, c1):
+            r1, c1, r2, c2 = int(m["r1"]), int(m["c1"]), int(m["r2"]), int(m["c2"])
+            vis_rs = [rr for rr in range(r1, r2 + 1) if rr not in hidden_rows]
+            vis_cs = [cc for cc in range(c1, c2 + 1) if cc not in hidden_cols]
+            if not vis_rs or not vis_cs:
+                continue
+            ar, ac = vis_rs[0], vis_cs[0]
+            merge_map[(ar, ac)] = (len(vis_rs), len(vis_cs))
+            for rr in vis_rs:
+                for cc in vis_cs:
+                    if (rr, cc) != (ar, ac):
                         covered.add((rr, cc))
 
         # 准备报表内嵌/表尾图表 Base64 PNG
@@ -812,11 +850,16 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
                     continue
                 cell = cells.get(f"{r},{c}") or {}
                 style = cell.get("style") or {}
-                css_parts = [f"text-align:{style.get('align', 'left')};"]
+                safe_align = str(style.get("align", "left")).strip().lower()
+                if safe_align not in ("left", "center", "right", "justify"):
+                    safe_align = "left"
+                css_parts = [f"text-align:{safe_align};"]
                 if print_grid and not style.get("border"):
                     css_parts.append("border:1px solid #E2E8F0;")
                 if style.get("valign"):
-                    css_parts.append(f"vertical-align:{html.escape(str(style['valign']))};")
+                    safe_valign = str(style["valign"]).strip().lower()
+                    if safe_valign in ("top", "middle", "bottom"):
+                        css_parts.append(f"vertical-align:{safe_valign};")
                 if style.get("fontFamily"):
                     css_parts.append(f"font-family:{html.escape(str(style['fontFamily']))};")
                 if style.get("bold"):

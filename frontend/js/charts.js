@@ -3,6 +3,7 @@
  * 零 CDN 依赖，全量响应深浅主题变量，内置动态 Crosshair/Tooltip、点击联动回调、数字翻牌动效与滚屏表格。
  */
 
+import { buildAuthHeaders } from "./api.js";
 import { UNIVERSAL_WIDGET_LIBRARY } from "./widget_library.js";
 import { renderDocShapeSvg } from "./doc_shapes.js";
 import { isGeoEngineWidget, renderGeoEngineWidget } from "./geo_engines.js";
@@ -1649,14 +1650,20 @@ function renderGeoMap(container, widget, rows, pal, opts) {
   let customGeo = geoCode && _GEOJSON_CACHE.has(geoCode) ? _GEOJSON_CACHE.get(geoCode) : null;
   if (geoCode && !_GEOJSON_CACHE.has(geoCode)) {
     _GEOJSON_CACHE.set(geoCode, null);
-    fetch(`/api/geo-maps/${encodeURIComponent(geoCode)}`)
-      .then((r) => (r.ok ? r.json() : null))
+    fetch(`/api/geo-maps/${encodeURIComponent(geoCode)}`, { headers: buildAuthHeaders() })
+      .then((r) => {
+        if (!r.ok) {
+          _GEOJSON_CACHE.delete(geoCode);
+          return null;
+        }
+        return r.json();
+      })
       .then((data) => {
         const gj = data && data.geojson && Array.isArray(data.geojson.features) && data.geojson.features.length ? data.geojson : null;
-        _GEOJSON_CACHE.set(geoCode, gj);
+        if (gj) _GEOJSON_CACHE.set(geoCode, gj);
         if (gj && container.isConnected) renderGeoMap(container, widget, rows, pal, opts);
       })
-      .catch(() => {});
+      .catch(() => { _GEOJSON_CACHE.delete(geoCode); });
   }
 
   // 若绑定了有效离线 GeoJSON 矢量边界，动态计算包围盒投影；否则用内置中国区域投影
@@ -2347,6 +2354,11 @@ function renderTableWidget(container, widget, rows, opts = {}) {
     wrap.addEventListener("mouseenter", () => (paused = true));
     wrap.addEventListener("mouseleave", () => (paused = false));
     container._timerId = setInterval(() => {
+      if (!container.isConnected) {
+        clearInterval(container._timerId);
+        container._timerId = null;
+        return;
+      }
       if (paused || wrap.scrollHeight <= wrap.clientHeight + 4) return;
       if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 2) wrap.scrollTop = 0;
       else wrap.scrollTop += 1;
@@ -2355,13 +2367,17 @@ function renderTableWidget(container, widget, rows, opts = {}) {
 }
 
 /* ==================== 14-17. 标题栏 / 实时时钟 / 跑马灯 / 联动筛选器 ==================== */
+function _escW(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 function renderTitleWidget(container, widget) {
   const st = widget.style || {};
   const dc = widget.dataConfig || {};
   const text = dc.text || st.text || widget.title || "";
   container.innerHTML = `<div style="flex:1;display:flex;align-items:center;justify-content:${
     st.align === "left" ? "flex-start" : st.align === "right" ? "flex-end" : "center"
-  };font-size:${st.fontSize || 17}px;font-weight:700;letter-spacing:0.03em;padding:0 10px;">${text}</div>`;
+  };font-size:${Number(st.fontSize) || 17}px;font-weight:700;letter-spacing:0.03em;padding:0 10px;">${_escW(text)}</div>`;
 }
 
 function renderClockWidget(container) {
@@ -2370,6 +2386,11 @@ function renderClockWidget(container) {
   el.className = "mono";
   el.style.cssText = "flex:1;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:var(--accent);";
   const tick = () => {
+    if (!container.isConnected) {
+      clearInterval(container._timerId);
+      container._timerId = null;
+      return;
+    }
     const d = new Date();
     const p = (n) => String(n).padStart(2, "0");
     el.textContent = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
@@ -2384,7 +2405,7 @@ function renderMarqueeWidget(container, widget) {
   const dc = widget.dataConfig || {};
   const st = widget.style || {};
   const text = dc.text || st.text || widget.title || "Report Live";
-  container.innerHTML = `<div style="flex:1;display:flex;align-items:center;overflow:hidden;padding:0 8px;color:var(--accent);font-size:12.5px;font-weight:600;"><span class="marquee-track">${text}</span></div>`;
+  container.innerHTML = `<div style="flex:1;display:flex;align-items:center;overflow:hidden;padding:0 8px;color:var(--accent);font-size:12.5px;font-weight:600;"><span class="marquee-track">${_escW(text)}</span></div>`;
 }
 
 function renderFilterWidget(container, widget, opts) {
@@ -2395,9 +2416,9 @@ function renderFilterWidget(container, widget, opts) {
 
   container.innerHTML = `
     <div style="flex:1;display:flex;align-items:center;gap:6px;padding:0 6px;">
-      <span style="font-size:11.5px;color:var(--text-secondary);white-space:nowrap;">${widget.title || paramName}</span>
+      <span style="font-size:11.5px;color:var(--text-secondary);white-space:nowrap;">${_escW(widget.title || paramName)}</span>
       <select class="ctrl-select" style="flex:1;height:24px;">
-        ${options.map((o) => `<option value="${o}" ${String(o) === String(current) ? "selected" : ""}>${o === "" ? "全部" : o}</option>`).join("")}
+        ${options.map((o) => `<option value="${_escW(o)}" ${String(o) === String(current) ? "selected" : ""}>${o === "" ? "全部" : _escW(o)}</option>`).join("")}
       </select>
     </div>
   `;

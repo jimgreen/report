@@ -89,7 +89,7 @@ SITE_CODE = {site_code_lit}
 SITE_NAME = {site_name_lit}
 
 _DANGEROUS_SQL_RE = re.compile(
-    r"\\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|ATTACH|DETACH|PRAGMA|VACUUM|GRANT|REVOKE)\\b|\\bREPLACE\\s+INTO\\b",
+    r"\\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|ATTACH|DETACH|PRAGMA|VACUUM|GRANT|REVOKE|CREATE|CALL|EXEC|EXECUTE|MERGE|COPY|LOAD_FILE)\\b|\\bINTO\\s+(OUTFILE|DUMPFILE)\\b|\\bREPLACE\\s+INTO\\b",
     re.IGNORECASE,
 )
 
@@ -109,9 +109,9 @@ def _mask_cfg(obj: Any) -> Any:
         out = {{}}
         for k, v in obj.items():
             kl = str(k).lower()
-            if any(w in kl for w in ("password", "passwd", "secret", "token", "api_key", "apikey")) and isinstance(v, str) and v:
+            if any(w in kl for w in ("password", "passwd", "secret", "token", "api_key", "apikey", "authorization", "cookie", "auth", "private_key", "access_key", "credential")) and isinstance(v, str) and v:
                 out[k] = "******"
-            elif kl in ("url", "uri", "dsn", "connection_string") and isinstance(v, str) and "://" in v and "@" in v:
+            elif isinstance(v, str) and "://" in v and "@" in v:
                 out[k] = re.sub(r"(://[^:/@]+:)[^@]+(@)", r"\\1******\\2", v)
             else:
                 out[k] = _mask_cfg(v)
@@ -236,15 +236,10 @@ class StandaloneDataEngine:
                     raise ValueError(f"安全拦截：域名无法解析 ({{host_l}})")
                 for info in infos:
                     ip_obj = ipaddress.ip_address(info[4][0])
-                    if (
-                        ip_obj.is_private
-                        or ip_obj.is_loopback
-                        or ip_obj.is_link_local
-                        or ip_obj.is_reserved
-                        or ip_obj.is_multicast
-                        or ip_obj.is_unspecified
-                    ):
-                        raise ValueError(f"安全拦截：禁止访问内网/回环地址 ({{ip_obj}})")
+                    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+                        ip_obj = ip_obj.ipv4_mapped
+                    if not ip_obj.is_global or ip_obj.is_loopback:
+                        raise ValueError(f"安全拦截：禁止访问非公网/内网/元数据地址 ({{ip_obj}})")
             except ValueError:
                 raise
             except OSError as exc:
@@ -260,7 +255,10 @@ class StandaloneDataEngine:
         req = urllib.request.Request(full_url, headers=headers, method=str(src_cfg.get("method") or "GET").upper())
         opener = urllib.request.build_opener(_NoRedirectHandler())
         with opener.open(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            raw_bytes = resp.read(10 * 1024 * 1024 + 1)
+            if len(raw_bytes) > 10 * 1024 * 1024:
+                raise ValueError("REST API 响应体超过 10MB 安全上限")
+            payload = json.loads(raw_bytes.decode("utf-8"))
         data_path = str((dset.get("config") or {{}}).get("dataPath") or src_cfg.get("dataPath") or "").strip()
         cur = payload
         if data_path:
@@ -421,21 +419,37 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
             self.send_error(403, "Forbidden")
             return None
 
-        def _read_json_body(self) -> dict[str, Any]:
+        def _read_raw_body(self, max_bytes: int = 10 * 1024 * 1024) -> bytes | None:
             try:
                 length = int(self.headers.get("Content-Length", "0") or "0")
             except ValueError:
-                return {{}}
-            if length <= 0 or length > 10 * 1024 * 1024:
+                return b""
+            if length < 0 or length > max_bytes:
+                return None
+            return self.rfile.read(length) if length > 0 else b""
+
+        def _read_json_body(self) -> dict[str, Any]:
+            raw = self._read_raw_body(10 * 1024 * 1024)
+            if not raw:
                 return {{}}
             try:
-                return json.loads(self.rfile.read(length).decode("utf-8"))
+                return json.loads(raw.decode("utf-8"))
             except Exception:
                 return {{}}
 
         def _proxy_api(self, body: bytes | None = None) -> None:
             parsed_p = urllib.parse.urlparse(self.path or "/")
-            norm_p = posixpath.normpath(urllib.parse.unquote(parsed_p.path or "/"))
+            dec_p = parsed_p.path or "/"
+            for _ in range(3):
+                nxt = urllib.parse.unquote(dec_p)
+                if nxt == dec_p:
+                    break
+                dec_p = nxt
+            dec_p = dec_p.replace("\\\\", "/")
+            if any(ord(ch) < 32 for ch in dec_p) or ".." in dec_p.split("/"):
+                self._send_json({{"detail": "非法代理路径"}}, status=403)
+                return
+            norm_p = posixpath.normpath(dec_p)
             if not norm_p.startswith("/api/"):
                 self._send_json({{"detail": "非法代理路径"}}, status=403)
                 return
@@ -444,9 +458,16 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
             req = urllib.request.Request(target, data=body, method=self.command)
             if self.headers.get("Content-Type"):
                 req.add_header("Content-Type", self.headers["Content-Type"])
+            class _ProxyNoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    raise ValueError(f"代理禁止自动重定向 ({{code}})")
             try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw = resp.read()
+                opener = urllib.request.build_opener(_ProxyNoRedirect())
+                with opener.open(req, timeout=20) as resp:
+                    raw = resp.read(20 * 1024 * 1024 + 1)
+                    if len(raw) > 20 * 1024 * 1024:
+                        self._send_json({{"detail": "代理响应超过 20MB 安全上限"}}, status=502)
+                        return
                     self.send_response(resp.status)
                     self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json"))
                     self.send_header("Content-Length", str(len(raw)))
@@ -581,8 +602,10 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
                 if self._handle_local_api("POST"):
                     return
                 if api_proxy:
-                    length = int(self.headers.get("Content-Length", "0") or "0")
-                    return self._proxy_api(self.rfile.read(length) if length > 0 else None)
+                    raw_body = self._read_raw_body(10 * 1024 * 1024)
+                    if raw_body is None:
+                        return self._send_json({{"detail": "请求体超过 10MB 限制"}}, status=413)
+                    return self._proxy_api(raw_body if raw_body else None)
                 return self._send_json({{"detail": "API Endpoint Not Found"}}, status=404)
             self.send_error(405, "Method Not Allowed")
 

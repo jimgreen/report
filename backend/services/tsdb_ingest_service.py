@@ -126,9 +126,12 @@ def build_tsdb_downsample_query(
 
     # ClickHouse
     ch_fn = "argMax" if agg == "last" else SQL_AGG_MAP[agg].lower()
+    m_st = re.match(r"^-(\d+)([smhdwy])$", safe_start)
+    ch_unit_map = {"s": "SECOND", "m": "MINUTE", "h": "HOUR", "d": "DAY", "w": "WEEK", "y": "YEAR"}
+    ch_where = f"WHERE {tcol} >= now() - INTERVAL {m_st.group(1)} {ch_unit_map[m_st.group(2)]} " if m_st else ""
     if win == "raw":
         cols = ", ".join([tcol] + metrics)
-        return f"SELECT {cols} FROM {tbl} ORDER BY {tcol} DESC LIMIT {lim}"
+        return f"SELECT {cols} FROM {tbl} {ch_where}ORDER BY {tcol} DESC LIMIT {lim}"
     ch_iv = CH_INTERVAL_MAP.get(win, "1 MINUTE")
     if ch_fn == "argMax":
         sel = ", ".join(f"argMax({m}, {tcol}) AS {m}" for m in metrics)
@@ -136,8 +139,32 @@ def build_tsdb_downsample_query(
         sel = ", ".join(f"{ch_fn}({m}) AS {m}" for m in metrics)
     return (
         f"SELECT toStartOfInterval({tcol}, INTERVAL {ch_iv}) AS bucket_ts, {sel} "
-        f"FROM {tbl} GROUP BY bucket_ts ORDER BY bucket_ts DESC LIMIT {lim}"
+        f"FROM {tbl} {ch_where}GROUP BY bucket_ts ORDER BY bucket_ts DESC LIMIT {lim}"
     )
+
+
+def _normalize_ts_str(raw_ts: Any, fallback: str) -> str:
+    """将任意 ISO/UTC/epoch 时间戳规整为本地时区 YYYY-MM-DD HH:MM:SS 格式，确保排序与清理一致。"""
+    s = str(raw_ts or "").strip()
+    if not s:
+        return fallback
+    local_tz = datetime.now(timezone.utc).astimezone().tzinfo
+    try:
+        if s.isdigit():
+            num = int(s)
+            if num > 10**15:
+                sec = num / 1e9
+            elif num > 10**12:
+                sec = num / 1e3
+            else:
+                sec = float(num)
+            return datetime.fromtimestamp(sec, tz=local_tz).strftime("%Y-%m-%d %H:%M:%S")
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(local_tz)
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return s[:19].replace("T", " ") if len(s) >= 19 else fallback
 
 
 def parse_influx_line_protocol(text: str) -> list[dict[str, Any]]:
@@ -451,7 +478,7 @@ def ingest_batch_points(
             val = float(p.get("value", 0))
         except (TypeError, ValueError):
             continue
-        ts_val = str(p.get("ts") or ing_at)
+        ts_val = _normalize_ts_str(p.get("ts"), ing_at)
         dev = str(p.get("device_id") or p.get("device") or "DEV-01")[:64]
         met = str(p.get("metric") or p.get("field") or "value")[:64]
         qual = str(p.get("quality") or "good")[:24]
@@ -480,7 +507,7 @@ def ingest_batch_points(
         )
     if ds_code:
         try:
-            realtime_hub.notify_dataset_change(ds_code)
+            realtime_hub.publish_datasets_debounced([ds_code], reason="tsdb_ingest")
         except Exception:
             pass
     return {"ok": True, "job_code": job_code, "ingested": len(batch_rows), "lag_ms": lag_ms, "ingested_at": ing_at, "storage": "tsdb_cache.db"}
@@ -525,7 +552,7 @@ def pull_tsdb_job_once(job_id: int, *, simulate_points: int = 0) -> dict[str, An
                 rows = []
             mode = "live"
             for r in rows:
-                ts_v = str(r.get("ts") or r.get("_time") or r.get("bucket_ts") or now_iso())
+                ts_v = _normalize_ts_str(r.get("ts") or r.get("_time") or r.get("bucket_ts"), now_iso())
                 dev = str(r.get("device_id") or r.get("station_id") or r.get("host") or job["source_target"] or "NODE-01")
                 for k, v in r.items():
                     if k in ("ts", "_time", "bucket_ts", "device_id", "station_id", "host", "result", "table", "_start", "_stop", "_measurement"):
@@ -603,15 +630,20 @@ def query_tsdb_samples(
         }
 
     step_s = WINDOW_SECONDS[win]
+    local_tz = datetime.now(timezone.utc).astimezone().tzinfo
     buckets: dict[tuple[str, str, str], list[float]] = {}
     for r in raw_rows:
         try:
             dt = datetime.fromisoformat(str(r["ts"]).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=local_tz)
+            else:
+                dt = dt.astimezone(local_tz)
             epoch = int(dt.timestamp())
             b_epoch = (epoch // step_s) * step_s
-            b_ts = datetime.fromtimestamp(b_epoch, tz=dt.tzinfo or timezone.utc).replace(microsecond=0).isoformat()
+            b_ts = datetime.fromtimestamp(b_epoch, tz=local_tz).strftime("%Y-%m-%d %H:%M:%S")
         except Exception:
-            b_ts = str(r["ts"])[:16]
+            b_ts = str(r["ts"])[:19].replace("T", " ")
         key = (b_ts, str(r["device_id"]), str(r["metric"]))
         buckets.setdefault(key, []).append(float(r["value"]))
 
@@ -669,7 +701,7 @@ def materialize_tsdb_dataset(job_id: int, *, mode: str = "pivot") -> dict[str, A
 
         if mat_mode == "pivot" and metrics:
             pivot_cols = ", ".join(
-                f"ROUND(MAX(CASE WHEN metric = '{m}' THEN value END), 3) AS {m}" for m in metrics[:12]
+                f'ROUND(MAX(CASE WHEN metric = \'{m}\' THEN value END), 3) AS "{m}"' for m in metrics[:12]
             )
             sql_txt = (
                 f"SELECT substr(ts, 1, 19) AS ts, device_id, {pivot_cols} "

@@ -330,6 +330,8 @@ class FormulaEvaluator:
             r, c = parse_a1(pure_rng)
             return [[self._read_cell(sname, r, c)]]
         r1, c1, r2, c2 = parse_range(pure_rng)
+        if (r2 - r1 + 1) * (c2 - c1 + 1) > 200000:
+            raise ValueError("公式矩阵引用单元格数量超出安全上限 (200000)")
         return [[self._read_cell(sname, r, c) for c in range(c1, c2 + 1)] for r in range(r1, r2 + 1)]
 
     def _collect_numbers(self, args: list[str]) -> list[float]:
@@ -520,6 +522,8 @@ class FormulaEvaluator:
             sign = 1 if d2 >= d1 else -1
             lo, hi = (d1, d2) if d2 >= d1 else (d2, d1)
             days = (hi - lo).days + 1
+            if days > 36600:
+                raise ValueError("NETWORKDAYS 日期跨度超出安全上限 (36600 天)")
             wd = sum(1 for k in range(days) if (lo + _td(days=k)).weekday() < 5)
             return wd * sign
         if fn == "WORKDAY":
@@ -528,6 +532,8 @@ class FormulaEvaluator:
             step = int(to_number(self.evaluate_expr(args[1])) or 0) if len(args) > 1 else 0
             if not d0:
                 return ""
+            if abs(step) > 36600:
+                raise ValueError("WORKDAY 工作日偏移量超出安全上限 (36600)")
             cur = d0
             rem = abs(step)
             delta = 1 if step >= 0 else -1
@@ -703,6 +709,8 @@ class FormulaEvaluator:
             lookup_val = self.evaluate_expr(args[0])
             sname, pure_rng = self._split_sheet_ref(args[1])
             r1, c1, r2, c2 = parse_range(pure_rng)
+            if (r2 - r1 + 1) * (c2 - c1 + 1) > 200000:
+                raise ValueError("VLOOKUP 引用单元格数量超出安全上限 (200000)")
             col_offset = int(to_number(self.evaluate_expr(args[2])) or 1) - 1
             if col_offset < 0 or c1 + col_offset > c2:
                 return ""
@@ -1132,6 +1140,9 @@ class FormulaEvaluator:
             return a ** b
 
         def _py_mul(a: Any, b: Any) -> Any:
+            if isinstance(a, int) and isinstance(b, int) and not isinstance(a, bool) and not isinstance(b, bool):
+                if a != 0 and b != 0 and (a.bit_length() + b.bit_length() > 4096):
+                    raise ValueError("Python 公式整数乘法位宽超出安全上限 (4096 bits)")
             if isinstance(a, (str, bytes, list, tuple)) and isinstance(b, int):
                 if b > 0 and len(a) * b > _PY_MAX_SEQ_LEN:
                     raise ValueError(f"Python 公式序列重复长度超出安全上限 ({_PY_MAX_SEQ_LEN})")
@@ -1149,8 +1160,10 @@ class FormulaEvaluator:
         def _py_mod(a: Any, b: Any) -> Any:
             if isinstance(a, (str, bytes)):
                 s_fmt = a.decode("utf-8", "ignore") if isinstance(a, bytes) else a
-                if any(int(n) > _PY_MAX_STR_LEN for n in re.findall(r"%[^a-zA-Z%]*?(\d+)", s_fmt)):
-                    raise ValueError(f"Python 公式 % 格式化宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+                for m_spec in re.finditer(r"%(?:\([^)]*\))?[#0\- +]*(\*|\d+)?(?:\.(\*|\d+))?[a-zA-Z]", s_fmt):
+                    for g in (m_spec.group(1), m_spec.group(2)):
+                        if g and g.isdigit() and int(g) > _PY_MAX_STR_LEN:
+                            raise ValueError(f"Python 公式 % 格式化宽度超出安全上限 ({_PY_MAX_STR_LEN})")
                 if isinstance(b, tuple):
                     for item in b:
                         if isinstance(item, int) and abs(item) > _PY_MAX_STR_LEN and "*" in s_fmt:
@@ -1183,16 +1196,39 @@ class FormulaEvaluator:
                     if "{" in format_spec:
                         _check_format_template(format_spec, depth + 1)
 
+        def _py_guard_lambda(fn: Any) -> Any:
+            def _wrapped(*l_args: Any, **l_kwargs: Any) -> Any:
+                _py_enter()
+                try:
+                    return fn(*l_args, **l_kwargs)
+                finally:
+                    _py_exit()
+            return _wrapped
+
         def _py_safe_str_call(obj: Any, attr: str, *args: Any, **kwargs: Any) -> Any:
+            if attr == "extend" and isinstance(obj, list):
+                if args:
+                    ext_items = list(args[0]) if not isinstance(args[0], (list, tuple)) else args[0]
+                    if len(obj) + len(ext_items) > _PY_MAX_SEQ_LEN:
+                        raise ValueError(f"Python 公式列表扩展长度超出安全上限 ({_PY_MAX_SEQ_LEN})")
+                    obj.extend(ext_items)
+                    return None
             if attr in ("format", "format_map"):
                 fmt_target = obj if isinstance(obj, str) else (args[0] if (obj is str and args and isinstance(args[0], str)) else None)
                 if fmt_target is not None:
                     _check_format_template(fmt_target)
-                    for a in (args[1:] if obj is str else args):
-                        if isinstance(a, int) and abs(a) > _PY_MAX_STR_LEN and "{" in fmt_target:
-                            pass
+                    has_dynamic_spec = ":" in fmt_target and "{" in fmt_target
+                    val_args = args[1:] if obj is str else args
+                    if attr == "format_map" and val_args and isinstance(val_args[0], dict):
+                        for mv in val_args[0].values():
+                            if isinstance(mv, int) and abs(mv) > _PY_MAX_STR_LEN and has_dynamic_spec:
+                                raise ValueError(f"Python 公式格式化参数宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+                    else:
+                        for a in val_args:
+                            if isinstance(a, int) and abs(a) > _PY_MAX_STR_LEN and has_dynamic_spec:
+                                raise ValueError(f"Python 公式格式化参数宽度超出安全上限 ({_PY_MAX_STR_LEN})")
                     for kv in kwargs.values():
-                        if isinstance(kv, int) and abs(kv) > _PY_MAX_STR_LEN and ":" in fmt_target:
+                        if isinstance(kv, int) and abs(kv) > _PY_MAX_STR_LEN and has_dynamic_spec:
                             raise ValueError(f"Python 公式格式化参数宽度超出安全上限 ({_PY_MAX_STR_LEN})")
             if attr in ("ljust", "rjust", "center", "zfill", "expandtabs"):
                 width_arg = args[1] if (obj is str and len(args) >= 2) else (args[0] if (not (obj is str) and args) else None)
@@ -1316,6 +1352,7 @@ class FormulaEvaluator:
             "_py_iter": _py_iter, "_py_pow": _py_pow, "_py_mul": _py_mul,
             "_py_add": _py_add, "_py_mod": _py_mod, "_py_check_fspec": _py_check_fspec,
             "_py_safe_str_call": _py_safe_str_call,
+            "_py_guard_lambda": _py_guard_lambda,
         }
 
         # 注入合法多变量输入到顶层命名空间（不覆盖内置函数与保留名）
@@ -1509,10 +1546,18 @@ class _PyFormulaGuardTransformer(ast.NodeTransformer):
         )
         return node
 
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        self.generic_visit(node)
+        return ast.Call(
+            func=ast.Name(id="_py_guard_lambda", ctx=ast.Load()),
+            args=[node],
+            keywords=[],
+        )
+
     def visit_Call(self, node: ast.Call) -> ast.AST:
         _GUARDED_STR_METHODS = (
             "replace", "join", "format", "format_map",
-            "ljust", "rjust", "center", "zfill", "expandtabs",
+            "ljust", "rjust", "center", "zfill", "expandtabs", "extend",
         )
         if isinstance(node.func, ast.Attribute) and node.func.attr in _GUARDED_STR_METHODS:
             # 先递归处理 value 与 args/keywords，避免把 node.func 误判为裸绑定方法引用

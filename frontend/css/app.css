@@ -1933,7 +1933,7 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
 .modal-box.no-resize [data-modal-resize],
 .modal-box.no-resize #modalMaxBtn { display: none; }
 
-.toast-stack { position: fixed; bottom: 14px; right: 14px; z-index: 1300; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.toast-stack { position: fixed; bottom: 14px; right: 14px; z-index: 9999; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
 .toast-item {
   padding: 7px 12px; border-radius: var(--radius-btn); background: var(--bg-surface); color: var(--text-primary);
   border: 1px solid var(--border-color); border-left: 3px solid var(--accent); box-shadow: var(--shadow-card);
@@ -7601,10 +7601,12 @@ body.is-bi-dragging * {
   vertical-align: middle;
 }
 
-/* 只读分享禁导出模式：持久隐藏全部导出入口 */
+/* 只读分享禁导出模式：持久隐藏全部导出与直连打印入口 */
 body.share-no-export #btnExpXlsx,
 body.share-no-export #btnExpXlsxFast,
 body.share-no-export #btnExpPdf,
+body.share-no-export #btnExpOfd,
+body.share-no-export #btnExpDocOfd,
 body.share-no-export #btnExpDocx,
 body.share-no-export #btnExpCsv,
 body.share-no-export #btnExpHtml,
@@ -7613,7 +7615,11 @@ body.share-no-export #btnExpWps,
 body.share-no-export #btnExpDoc,
 body.share-no-export #btnExpDocHtml,
 body.share-no-export #btnBiPrevPng,
-body.share-no-export #btnBatchSplitExport {
+body.share-no-export #btnBatchSplitExport,
+body.share-no-export #btnSilentPrint,
+body.share-no-export #btnPrintReport,
+body.share-no-export #btnPrintDoc,
+body.share-no-export .widget-mini-btn[data-act="png"] {
   display: none !important;
 }
 

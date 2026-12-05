@@ -105,12 +105,14 @@ def _build_ofd_zip(
         "</ofd:OFD>\n"
     )
 
+    max_obj_in_xml = max((int(m) for pxml in pages_xml for m in re.findall(r'\bID="(\d+)"', pxml)), default=10)
+    max_res_id = max((rid for rid, _, _ in image_resources), default=10)
+    page_id_base = max(max_obj_in_xml, max_res_id, 10) + 1
     page_refs = "\n".join(
-        f'    <ofd:Page ID="{idx + 1}" BaseLoc="Pages/Page_{idx}/Content.xml"/>'
+        f'    <ofd:Page ID="{page_id_base + idx}" BaseLoc="Pages/Page_{idx}/Content.xml"/>'
         for idx in range(len(pages_xml))
     )
-    max_obj_in_xml = max((int(m) for pxml in pages_xml for m in re.findall(r'\bID="(\d+)"', pxml)), default=1000)
-    max_unit_id = max(1000 + len(pages_xml) * 200 + len(image_resources) * 10, max_obj_in_xml + 200)
+    max_unit_id = page_id_base + len(pages_xml) + 100
 
     document_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -139,9 +141,16 @@ def _build_ofd_zip(
         "</ofd:Res>\n"
     )
 
+    def _img_fmt(raw_b: bytes) -> str:
+        if raw_b.startswith(b"\xff\xd8\xff"):
+            return "JPEG"
+        if raw_b.startswith((b"GIF87a", b"GIF89a")):
+            return "GIF"
+        return "PNG"
+
     media_items = "\n".join(
-        f'    <ofd:MultiMedia ID="{res_id}" Type="Image" Format="PNG"><ofd:MediaFile>{fname}</ofd:MediaFile></ofd:MultiMedia>'
-        for res_id, fname, _ in image_resources
+        f'    <ofd:MultiMedia ID="{res_id}" Type="Image" Format="{_img_fmt(raw_b)}"><ofd:MediaFile>{fname}</ofd:MediaFile></ofd:MultiMedia>'
+        for res_id, fname, raw_b in image_resources
     )
     doc_res_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -222,13 +231,31 @@ class _OfdPageBuilder:
         self.content_w = max(40.0, width_mm - margin_mm * 2)
         self.y = self.my
         self.obj_id = 10
-        self.res_id = 500
         self.pages_objs: list[list[str]] = [[]]
         self.images: list[tuple[int, str, bytes]] = []
 
     def _next_id(self) -> int:
         self.obj_id += 1
         return self.obj_id
+
+    def add_divider(self, color_hex: str = "#CBD5E1", height_px: float = 1.5) -> None:
+        self._ensure_space(4.0)
+        hx = str(color_hex or "#CBD5E1").strip().lstrip("#")
+        rgb = "203 213 225"
+        if len(hx) == 6:
+            try:
+                rgb = f"{int(hx[0:2], 16)} {int(hx[2:4], 16)} {int(hx[4:6], 16)}"
+            except ValueError:
+                pass
+        lw = max(0.25, min(2.0, float(height_px or 1.5) * 0.264))
+        oid = self._next_id()
+        self.pages_objs[-1].append(
+            f'      <ofd:PathObject ID="{oid}" Boundary="{self.mx:.2f} {self.y:.2f} {self.content_w:.2f} {lw + 1.0:.2f}" LineWidth="{lw:.2f}" Stroke="true" Fill="false">\n'
+            f'        <ofd:StrokeColor Value="{rgb}"/>\n'
+            f'        <ofd:AbbreviatedData>M 0 {lw / 2:.2f} L {self.content_w:.2f} {lw / 2:.2f}</ofd:AbbreviatedData>\n'
+            "      </ofd:PathObject>"
+        )
+        self.y += lw + 2.5
 
     def new_page(self) -> None:
         if self.pages_objs[-1]:
@@ -293,7 +320,8 @@ class _OfdPageBuilder:
                         covered.add((rr, cc))
 
         for ri, (vals, is_hdr) in enumerate(all_rows):
-            self._ensure_space(row_h)
+            max_rs = max((span_map.get((ri, ci), (1, 1))[0] for ci in range(ncols) if (ri, ci) not in covered), default=1)
+            self._ensure_space(row_h * max_rs)
             for ci in range(ncols):
                 if (ri, ci) in covered:
                     continue
@@ -328,9 +356,9 @@ class _OfdPageBuilder:
         if not png_bytes:
             return
         self._ensure_space(height_mm + 6.0)
-        self.res_id += 1
-        rid = self.res_id
-        fname = f"img_{rid}.png"
+        rid = self._next_id()
+        ext = "jpg" if png_bytes.startswith(b"\xff\xd8\xff") else ("gif" if png_bytes.startswith((b"GIF87a", b"GIF89a")) else "png")
+        fname = f"img_{rid}.{ext}"
         self.images.append((rid, fname, png_bytes))
         oid = self._next_id()
         w = self.content_w
@@ -381,6 +409,7 @@ class _OfdPageBuilder:
                     f'        <ofd:TextCode X="0" Y="2.80">{xml_escape(ftr_full)}</ofd:TextCode>\n'
                     "      </ofd:TextObject>"
                 )
+            layer_id = self._next_id()
             body = "\n".join(objs + extra)
             pxml = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -389,7 +418,7 @@ class _OfdPageBuilder:
                 f"    <ofd:PhysicalBox>0 0 {self.w:.2f} {self.h:.2f}</ofd:PhysicalBox>\n"
                 "  </ofd:Area>\n"
                 "  <ofd:Content>\n"
-                f'    <ofd:Layer ID="{idx + 100}">\n'
+                f'    <ofd:Layer ID="{layer_id}">\n'
                 f"{body}\n"
                 "    </ofd:Layer>\n"
                 "  </ofd:Content>\n"
@@ -490,7 +519,10 @@ def export_document_to_ofd(
                     norm_rows.append([str(x) for x in r])
             if b.get("title"):
                 pb.add_text(str(b.get("title")), size_mm=3.6, bold=True)
-            pb.add_table(cols, norm_rows)
+            rg_merges = (b.get("reportGrid") or {}).get("merges") if isinstance(b.get("reportGrid"), dict) else None
+            pb.add_table(cols, norm_rows, merges=rg_merges)
+        elif bt == "divider":
+            pb.add_divider(str(b.get("color") or "#CBD5E1"), float(b.get("height") or 1.5))
         elif bt == "chart":
             ctitle = str(b.get("title") or "")
             if b.get("chartType") == "image":
@@ -587,12 +619,18 @@ def export_report_to_ofd(
                 if not isinstance(mg, dict):
                     continue
                 r1, r2 = int(mg.get("r1", 0)), int(mg.get("r2", 0))
+                c1, c2 = int(mg.get("c1", 0)), int(mg.get("c2", 0))
+                if c1 >= cols_n or c2 < c1:
+                    continue
+                c2 = min(c2, cols_n - 1)
                 mapped_rs = [row_remap[rr] for rr in range(r1, r2 + 1) if rr in row_remap]
                 if mapped_rs:
                     remapped_merges.append({
                         **mg,
                         "r1": min(mapped_rs),
                         "r2": max(mapped_rs),
+                        "c1": c1,
+                        "c2": c2,
                     })
             pb.add_table(grid_rows[0], grid_rows[1:], merges=remapped_merges)
 

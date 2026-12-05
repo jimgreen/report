@@ -156,6 +156,10 @@ class McpSessionManager:
         expired = [sid for sid, meta in self._sessions.items() if now_ts - meta["last_seen"] > self._ttl]
         for sid in expired:
             self._sessions.pop(sid, None)
+        if len(self._sessions) >= 2048:
+            oldest = sorted(self._sessions.items(), key=lambda kv: kv[1].get("last_seen", 0.0))[: max(1, len(self._sessions) - 1536)]
+            for sid, _ in oldest:
+                self._sessions.pop(sid, None)
 
     def create_session(self, protocol_version: str = MCP_PROTOCOL_VERSION) -> str:
         now_ts = time.time()
@@ -2928,7 +2932,18 @@ MCP_PROMPTS: list[dict[str, Any]] = [
 ]
 
 
+def _require_mcp_prod_auth() -> None:
+    """生产模式下强制要求 MCP 请求携带有效认证令牌（除非显式设置 REPORT_MCP_ALLOW_ANON=1）。"""
+    if get_runtime_mode() == "prod" and str(os.environ.get("REPORT_MCP_ALLOW_ANON") or "").strip() != "1":
+        ctx_cur = get_current_user_ctx()
+        if str(ctx_cur.get("username") or "anonymous") == "anonymous":
+            raise PermissionError("生产模式下调用 MCP 接口必须携带有效认证令牌（Authorization: Bearer <token>）。")
+
+
 def _read_resource(uri: str) -> dict[str, Any]:
+    from backend.services.auth_service import check_resource_acl
+
+    _require_mcp_prod_auth()
     if uri == "report://overview":
         data = _tool_platform_overview({})
         return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
@@ -2980,17 +2995,26 @@ def _read_resource(uri: str) -> dict[str, Any]:
 
     m_rep = re.match(r"^report://report/(\d+)$", uri)
     if m_rep:
-        data = _tool_report_get({"report_id": int(m_rep.group(1))})
+        rid = int(m_rep.group(1))
+        if not check_resource_acl("report", rid, "view"):
+            raise PermissionError("无权读取该受限报表资源")
+        data = _tool_report_get({"report_id": rid})
         return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
 
     m_dash = re.match(r"^report://dashboard/(\d+)$", uri)
     if m_dash:
-        data = _tool_dashboard_get({"dashboard_id": int(m_dash.group(1))})
+        did = int(m_dash.group(1))
+        if not check_resource_acl("dashboard", did, "view"):
+            raise PermissionError("无权读取该受限大屏资源")
+        data = _tool_dashboard_get({"dashboard_id": did})
         return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
 
     m_doc = re.match(r"^report://document/(\d+)$", uri)
     if m_doc:
-        data = _tool_document_get({"document_id": int(m_doc.group(1))})
+        doc_id = int(m_doc.group(1))
+        if not check_resource_acl("document", doc_id, "view"):
+            raise PermissionError("无权读取该受限文档资源")
+        data = _tool_document_get({"document_id": doc_id})
         return {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, default=str)}]}
 
     m_web = re.match(r"^report://website/(\d+)$", uri)
@@ -3170,15 +3194,19 @@ def handle_mcp_rpc(payload: dict[str, Any]) -> dict[str, Any] | None:
                 "isError": is_err,
             }
         elif method == "resources/list":
+            _require_mcp_prod_auth()
             result = {"resources": MCP_RESOURCES}
         elif method == "resources/templates/list":
+            _require_mcp_prod_auth()
             result = {"resourceTemplates": MCP_RESOURCE_TEMPLATES}
         elif method == "resources/read":
+            _require_mcp_prod_auth()
             uri = str(params.get("uri") or "").strip()
             result = _read_resource(uri)
         elif method == "prompts/list":
             result = {"prompts": MCP_PROMPTS}
         elif method == "prompts/get":
+            _require_mcp_prod_auth()
             pname = str(params.get("name") or "").strip()
             pargs = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             result = _get_prompt(pname, pargs)

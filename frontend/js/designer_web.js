@@ -5,7 +5,7 @@
  * - 支持三端视口实时预览、平台内一键发布 `/site/{code}` 与下载独立部署 `.zip` 压缩包
  */
 
-import { api, showToast, openQuickFormModal } from "./api.js";
+import { api, buildAuthHeaders, showToast, openQuickFormModal } from "./api.js";
 import { uploadDataUrlAsAsset } from "./media_assets.js";
 
 function esc(s) {
@@ -132,6 +132,7 @@ export class WebSiteDesigner {
     });
     // 监听预览区点击目录发来的双向联动消息，反向选中左栏节点
     window.addEventListener("message", (ev) => {
+      if (ev.origin !== window.location.origin) return;
       const d = ev.data;
       if (d && d.type === "ws-node-selected" && d.nodeId && this.currentSite) {
         if (this.selectedNodeId !== d.nodeId) {
@@ -187,8 +188,15 @@ export class WebSiteDesigner {
     });
 
     document.getElementById("webSceneFilter")?.addEventListener("change", () => this.reloadSites());
-    document.getElementById("webSiteSelect")?.addEventListener("change", (e) => {
+    document.getElementById("webSiteSelect")?.addEventListener("change", async (e) => {
       const sid = Number(e.target.value);
+      if (this._previewTimer) {
+        clearTimeout(this._previewTimer);
+        this._previewTimer = null;
+        if (this.currentSite && this.currentSite.id !== sid) {
+          await this.saveCurrentSite(true);
+        }
+      }
       const hit = this.sites.find((s) => s.id === sid);
       if (hit) this.loadSite(hit);
     });
@@ -306,6 +314,10 @@ export class WebSiteDesigner {
   }
 
   loadSite(site) {
+    if (this._previewTimer) {
+      clearTimeout(this._previewTimer);
+      this._previewTimer = null;
+    }
     this.currentSite = JSON.parse(JSON.stringify(site));
     this.currentSite.config = this.currentSite.config || {};
     this.currentSite.config.navTree = this.currentSite.config.navTree || [];
@@ -599,6 +611,15 @@ export class WebSiteDesigner {
       this.currentSite.updated_at = saved.updated_at;
       this.currentSite.name = saved.name;
       this.currentSite.status = saved.status;
+      // 同步回写 sites 缓存与下拉选项，防止切站后回滚旧配置
+      const idx = this.sites.findIndex((s) => s.id === siteId);
+      if (idx >= 0) {
+        this.sites[idx] = JSON.parse(JSON.stringify(this.currentSite));
+      }
+      const selOpt = document.querySelector(`#webSiteSelect option[value="${siteId}"]`);
+      if (selOpt) {
+        selOpt.textContent = `${this.currentSite.name} (${this.currentSite.code})`;
+      }
       if (!silent) showToast("站点配置已保存", "ok");
       if (reloadFrame) this.refreshPreview();
       else this._pushLivePatch();
@@ -643,15 +664,15 @@ export class WebSiteDesigner {
       onConfirm: async (vals) => {
         const mode = vals.pack_preset || "easy_fullstack";
         try {
+          const bundleRt = this.currentSite.config?.site?.bundleRuntime !== false ? "1" : "0";
           const qs = new URLSearchParams({
-            include_runtime: "1",
+            include_runtime: bundleRt,
             include_datasources: mode === "static_lite" ? "0" : "1",
             include_sqlite_db: mode === "static_lite" ? "0" : "1",
-            include_api_configs: mode === "static_lite" ? "0" : "1",
-            include_secrets: mode === "prod_masked" ? "0" : "1",
+            include_api_configs: "0",
+            include_secrets: "0",
           });
-          const tok = localStorage.getItem("report_token") || "";
-          const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
+          const headers = buildAuthHeaders();
           const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?${qs.toString()}`, { method: "POST", headers });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const blob = await resp.blob();
@@ -1079,6 +1100,12 @@ export class WebSiteDesigner {
     host.querySelector("#wnType")?.addEventListener("change", (e) => {
       n.nodeType = e.target.value;
       n.icon = n.nodeType === "report" ? "sheet" : (n.nodeType === "document" ? "doc" : (n.nodeType === "iframe" ? "link" : (n.nodeType === "portal_blocks" ? "home" : "screen")));
+      if (n.nodeType === "dashboard" || n.nodeType === "report" || n.nodeType === "document") {
+        const pool = n.nodeType === "dashboard" ? (this.ctx.dashboards || []) : (n.nodeType === "report" ? (this.ctx.reports || []) : (this.ctx.documents || []));
+        const first = pool[0];
+        n.targetId = first ? Number(first.id) || 0 : 0;
+        n.targetCode = first ? String(first.code || "") : "";
+      }
       if (n.nodeType === "portal_blocks" && !Array.isArray(n.blocks)) {
         n.blocks = [
           { kind: "hero", title: this.currentSite?.name || "业务门户首页", subtitle: "实时监测 · 智能决策 · 一站式数据门户", ctaText: "查看核心大屏", ctaNodeId: "" },

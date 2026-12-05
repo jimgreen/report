@@ -779,8 +779,8 @@ function openLoginModal() {
     t("act.login"),
     `
       <div class="prop-grid" style="grid-template-columns:76px 1fr;">
-        <label>User</label><input class="ctrl-input mono" id="lgUser" value="admin" />
-        <label>Pass</label><input type="password" class="ctrl-input" id="lgPass" value="admin123" />
+        <label>User</label><input class="ctrl-input mono" id="lgUser" placeholder="请输入用户名（如 admin）" />
+        <label>Pass</label><input type="password" class="ctrl-input" id="lgPass" placeholder="请输入密码" />
       </div>
       <div id="lgSsoArea" style="margin-top:10px;"></div>
     `,
@@ -2425,6 +2425,7 @@ async function switchView(viewName) {
   if (viewName !== "dataCenter" && dataCenterUI?._tsdbState?.timerId) {
     clearInterval(dataCenterUI._tsdbState.timerId);
     dataCenterUI._tsdbState.timerId = null;
+    dataCenterUI._tsdbState.autoRefresh = false;
   }
   if (viewName !== "screenDesigner") {
     screenDesigner?.disposeTestRuntime?.();
@@ -3387,8 +3388,9 @@ async function bootstrap() {
   initWorkspaceContextMenu();
   _initGlobalModalEscAndDirtyGuard();
   document.getElementById("modalCloseBtn").addEventListener("click", () => _requestCloseModalEl(document.getElementById("appModal")));
-  document.getElementById("btnAuthToggle").addEventListener("click", () => {
+  document.getElementById("btnAuthToggle").addEventListener("click", async () => {
     if (state.user.authenticated) {
+      await api.logout().catch(() => {});
       localStorage.removeItem("report_token");
       refreshAuthUI();
       showToast(t("act.logout"), "info");
@@ -3469,6 +3471,9 @@ async function bootstrap() {
     document.body.classList.add("mobile-mode");
   }
   window.addEventListener("message", async (ev) => {
+    const isEmbed = document.body.classList.contains("embed-mode");
+    if (!isEmbed && ev.origin !== window.location.origin) return;
+    if (isEmbed && ev.origin !== window.location.origin && ev.source !== window.parent) return;
     const d = ev.data;
     if (!d || typeof d !== "object") return;
     if (d.type === "report:setParams" && d.payload && previewUI) {
@@ -3537,7 +3542,6 @@ async function bootstrap() {
         window.__reportShareAllowActions = Boolean(meta && meta.allow_actions);
         if (meta && meta.allow_export === false) {
           document.body.classList.add("share-no-export");
-          document.querySelectorAll("#btnPrevExportXlsx,#btnPrevExportFast,#btnPrevExportCsv,#btnPrevExportHtml,#btnPrevExportPdf,#btnPrevExportDocx,#btnPrevExportDoc,#btnPrevExportWps,#btnBatchSplitExport").forEach((el) => { el.style.display = "none"; });
         }
       };
       if (info.requires_password || (info.requires_passcode && !urlPasscode)) {
@@ -3556,13 +3560,13 @@ async function bootstrap() {
             const code = document.getElementById("unlockCode")?.value || "";
             const verified = await api.verifyShare(shareToken, pwd, code);
             closeModal();
-            await openShareView(verified);
             applySharePolicy(verified);
+            await openShareView(verified);
           } catch (err) { showToast(err.message, "danger"); }
         });
       } else {
-        await openShareView(info);
         applySharePolicy(info);
+        await openShareView(info);
       }
       return;
     } catch (err) { showToast(err.message, "danger"); }
@@ -3884,7 +3888,11 @@ async function bootstrap() {
 
 /** 全站统一轻量右键菜单弹出器（支持分割线、快捷键、危险项与防边缘溢出） */
 window.__openGlobalCtxMenu = function openGlobalCtxMenu(clientX, clientY, items = []) {
-  document.getElementById("globalCtxMenu")?.remove();
+  const prevMenu = document.getElementById("globalCtxMenu");
+  if (prevMenu) {
+    if (typeof prevMenu._cleanup === "function") prevMenu._cleanup();
+    else prevMenu.remove();
+  }
   const validItems = (items || []).filter(Boolean);
   if (!validItems.length) return;
   const menu = document.createElement("div");
@@ -3908,6 +3916,7 @@ window.__openGlobalCtxMenu = function openGlobalCtxMenu(clientX, clientY, items 
     window.removeEventListener("mousedown", onOutside, true);
     window.removeEventListener("keydown", onEsc, true);
   };
+  menu._cleanup = closeMenu;
   const onOutside = (ev) => {
     if (!menu.contains(ev.target)) closeMenu();
   };

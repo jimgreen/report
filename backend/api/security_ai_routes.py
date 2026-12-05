@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from backend.db import get_meta_conn, now_iso
 from backend.services.auth_service import (
+    check_resource_acl,
     consume_embed_ticket,
     get_current_user_ctx,
     get_secret_security_status,
@@ -143,6 +144,9 @@ def create_embed_ticket(payload: EmbedTicketIssuePayload) -> dict[str, Any]:
             raise HTTPException(status_code=403, detail="非管理员禁止跨租户签发嵌入票据")
         if req_role not in ("viewer", "designer") or role_rank.get(req_role, 99) > role_rank.get(cur_role, 1):
             raise HTTPException(status_code=403, detail="禁止签发高于当前角色或特权角色的嵌入票据")
+    if payload.target_type and payload.target_id:
+        if not check_resource_acl(str(payload.target_type), int(payload.target_id), "view"):
+            raise HTTPException(status_code=403, detail="无权为该受限资源签发嵌入免登票据")
     uname = payload.username or cur_user
     role = req_role
     tenant_id = (payload.tenant_id or cur_tenant) if cur_role == "admin" else cur_tenant
@@ -295,6 +299,8 @@ def pin_chat2bi_to_dashboard(payload: Chat2BiPinPayload) -> dict[str, Any]:
 
     with get_meta_conn() as conn:
         if payload.dashboard_id:
+            if not check_resource_acl("dashboard", int(payload.dashboard_id), "edit"):
+                raise HTTPException(status_code=403, detail="无权修改目标大屏（需要 edit 权限）")
             row = conn.execute("SELECT * FROM dashboards WHERE id = ? AND deleted_at = ''", (payload.dashboard_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="目标大屏不存在")
@@ -544,6 +550,8 @@ async def ai_deconstruct_screen_endpoint(payload: AiDeconstructScreenPayload) ->
 @security_ai_router.post("/ai/refine")
 def ai_refine_template_endpoint(payload: AiRefinePayload) -> dict[str, Any]:
     """对话式 AI 修改优化已有报表/大屏/文档：先校验可执行变更，仅实际发生修改时留存版本快照并落库。"""
+    if not check_resource_acl(payload.target_type, int(payload.target_id), "edit"):
+        raise HTTPException(status_code=403, detail="无权修改该模板（需要 edit 权限）")
     tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents"}
     tbl = tbl_map[payload.target_type]
     ts = now_iso()
@@ -647,8 +655,10 @@ def ai_doc_analyze_endpoint(payload: AiDocAnalyzePayload) -> dict[str, Any]:
 
     ctx_blocks = list(payload.blocks or [])
     if payload.document_id and not ctx_blocks:
+        if not check_resource_acl("document", int(payload.document_id), "view"):
+            raise HTTPException(status_code=403, detail="无权访问目标文档（需要 view 权限）")
         with get_meta_conn() as conn:
-            row = conn.execute("SELECT config_json FROM documents WHERE id = ?", (payload.document_id,)).fetchone()
+            row = conn.execute("SELECT config_json FROM documents WHERE id = ? AND deleted_at = ''", (payload.document_id,)).fetchone()
         if row:
             cfg = json.loads(row["config_json"] or "{}")
             # 过滤掉 ai_analysis 自身避免递归

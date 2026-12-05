@@ -2158,6 +2158,7 @@ export class ScreenDesigner {
           this.datasetsMap = res.datasets || this.datasetsMap;
           const cardBody = document.querySelector(`#biCanvas .bi-widget[data-wid="${w.id}"] .bi-widget-body`);
           if (cardBody) {
+            this._disposeCanvasResources(cardBody);
             renderBiWidget(cardBody, w, this._getEffectiveDatasetsMap(), { linkParams: this.linkParams });
           }
         } catch { /* ignore */ }
@@ -2365,9 +2366,10 @@ export class ScreenDesigner {
     const bar = document.getElementById("biPagesBar");
     if (!bar || !this.dashboard) return;
     const pgs = this.pages;
+    const _escTab = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     bar.innerHTML =
       pgs
-        .map((p, i) => `<button class="sheet-tab ${i === this.activePageIdx ? "active" : ""}" data-pidx="${i}">${p.name}</button>`)
+        .map((p, i) => `<button class="sheet-tab ${i === this.activePageIdx ? "active" : ""}" data-pidx="${i}">${_escTab(p.name)}</button>`)
         .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>`;
     bar.querySelectorAll("[data-pidx]").forEach((btn) => {
       btn.addEventListener("click", () => {

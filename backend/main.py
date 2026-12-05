@@ -81,30 +81,65 @@ import re
 
 _PROD_PUBLIC_POST_RES = (
     re.compile(r"^/api/(reports|documents)/\d+/(render|export|export-ofd)$"),
+    re.compile(r"^/api/reports/\d+/param-options$"),
     re.compile(r"^/api/dashboards/\d+/data$"),
-    re.compile(r"^/api/datasets/[^/]+/query$"),
+    re.compile(r"^/api/datasets/(?:code/)?[^/]+/query$"),
     re.compile(r"^/api/shares/[^/]+/verify$"),
     re.compile(r"^/api/sso/callback/\d+$"),
     re.compile(r"^/api/auth/(login|logout|refresh|embed-ticket/exchange)$"),
-    re.compile(r"^/api/(realtime/notify|param-options|ai/chat2bi|nl/query|edge-sync/hq-receive|mcp)$"),
+    re.compile(r"^/api/(realtime/notify|ai/chat2bi|edge-sync/hq-receive|mcp)$"),
 )
 _PROD_ADMIN_GET_PREFIXES = (
     "/api/system/backup",
     "/api/fs/",
-    "/api/shares",
     "/api/users",
     "/api/audit-logs",
     "/api/security/",
     "/api/sso/providers",
-    "/api/ai/settings",
+    "/api/ai/config",
     "/api/actions/commands",
     "/api/actions/jobs",
     "/api/actions/writeback-audit",
     "/api/actions/writeback-approvals",
     "/api/writeback/submissions",
+    "/api/writeback/history",
+    "/api/snapshots/",
+    "/api/tsdb/",
+    "/api/edge-sync/",
+)
+_PROD_STAFF_GET_PREFIXES = (
+    "/api/web-sites",
+    "/api/jobs",
+    "/api/datasources",
+    "/api/recycle-bin",
 )
 _ACL_PATH_RE = re.compile(r"^/api/(reports|dashboards|documents|portals)/(\d+)(?:/([a-zA-Z0-9_-]+))?(?:/.*)?$")
 _ACL_TYPE_MAP = {"reports": "report", "dashboards": "dashboard", "documents": "document", "portals": "portal"}
+
+
+def _is_truthy_qp(val: str | None) -> bool:
+    """Fail-Closed 判定查询参数真值，任何非显式假值（如 '2'/'yes'）均视为 True。"""
+    return str(val or "").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _check_embed_scope_allowed(scope: str, method: str, path: str) -> bool:
+    """校验嵌入作用域 Token（格式 target_type:target_id）是否被允许访问当前请求。"""
+    if not scope or ":" not in scope:
+        return True
+    st, sid_s = scope.split(":", 1)
+    if method in ("PUT", "PATCH", "DELETE"):
+        return False
+    m_res = _ACL_PATH_RE.match(path)
+    if m_res:
+        req_type = _ACL_TYPE_MAP.get(m_res.group(1), "")
+        req_id = m_res.group(2)
+        if req_type != st or req_id != sid_s:
+            return False
+    if method == "POST":
+        if any(rx.match(path) for rx in _PROD_PUBLIC_POST_RES):
+            return True
+        return False
+    return method in ("GET", "HEAD")
 
 
 @app.middleware("http")
@@ -124,12 +159,21 @@ async def prod_rbac_guard(request: Request, call_next):
         "lang": lang,
     })
     try:
+        # 嵌入免登作用域 Token 严格限制仅访问目标资源与只读查询接口
+        if sess and sess.get("scope") and request.url.path.startswith("/api/"):
+            if not _check_embed_scope_allowed(str(sess.get("scope") or ""), request.method, request.url.path):
+                return JSONResponse(status_code=403, content={"detail": "嵌入会话令牌作用域受限，禁止越界或写操作"})
         if get_runtime_mode() == "prod" and request.url.path.startswith("/api/"):
             path = request.url.path
             role = sess.get("role") if sess else ""
-            if request.method == "GET" and any(path.startswith(pfx) for pfx in _PROD_ADMIN_GET_PREFIXES):
+            if request.method in ("GET", "HEAD") and (
+                path == "/api/shares" or any(path.startswith(pfx) for pfx in _PROD_ADMIN_GET_PREFIXES)
+            ):
                 if not sess or role not in ("admin", "dba"):
                     return JSONResponse(status_code=403, content={"detail": "生产安全策略：该管理接口仅限管理员或 DBA 访问"})
+            elif request.method in ("GET", "HEAD") and any(path.startswith(pfx) for pfx in _PROD_STAFF_GET_PREFIXES):
+                if not sess or role not in ("admin", "dba", "designer"):
+                    return JSONResponse(status_code=403, content={"detail": "生产安全策略：该工作台接口需要登录且具备设计/管理权限"})
             elif request.method in ("POST", "PUT", "PATCH", "DELETE"):
                 is_packages = path.startswith("/api/packages/")
                 is_public_post = (
@@ -142,8 +186,8 @@ async def prod_rbac_guard(request: Request, call_next):
                     is_web_pkg_secret = (
                         bool(re.match(r"^/api/web-sites/\d+/package$", path))
                         and (
-                            str(request.query_params.get("include_secrets") or "0") in ("1", "true", "True")
-                            or str(request.query_params.get("include_api_configs") or "0") in ("1", "true", "True")
+                            _is_truthy_qp(request.query_params.get("include_secrets"))
+                            or _is_truthy_qp(request.query_params.get("include_api_configs"))
                         )
                     )
                     is_admin_only = (
@@ -153,7 +197,8 @@ async def prod_rbac_guard(request: Request, call_next):
                         or path.startswith("/api/security/")
                         or path.startswith("/api/sso/providers")
                         or path.startswith("/api/system/")
-                        or path.startswith("/api/ai/settings")
+                        or path.startswith("/api/ai/config")
+                        or path.startswith("/api/ai/auto-table")
                         or path.startswith("/api/fs/")
                         or path.startswith("/api/actions/commands")
                         or path.startswith("/api/actions/db-mutate")
@@ -185,7 +230,7 @@ async def prod_rbac_guard(request: Request, call_next):
                 return JSONResponse(status_code=403, content={"detail": f"无权访问该资源（需要 {req_perm} 权限）"})
         response = await call_next(request)
         # 对非只读 API 写操作异步入队记录轻量审计日志（/mcp 已由 MCP 引擎记录更精准的工具级审计，豁免重复写库）
-        if request.method in ("POST", "PUT", "DELETE") and request.url.path.startswith("/api/"):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/"):
             if not any(request.url.path.endswith(sfx) for sfx in ("/render", "/export", "/query", "/data", "/preview", "/param-options", "/mcp")):
                 try:
                     from backend.db import enqueue_audit_log, now_iso

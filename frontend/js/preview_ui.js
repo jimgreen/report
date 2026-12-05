@@ -79,9 +79,15 @@ export class PreviewUI {
     if (this._rtReconnectTimer) { clearTimeout(this._rtReconnectTimer); this._rtReconnectTimer = null; }
     if (this._rtDebounceTimer) { clearTimeout(this._rtDebounceTimer); this._rtDebounceTimer = null; }
     if (this._prevResizeObs) {
-      try { this._prevResizeObs.disconnect(); } catch { /* ignore */ }
+      if (Array.isArray(this._prevResizeObs)) {
+        this._prevResizeObs.forEach((ro) => { try { ro.disconnect(); } catch { /* ignore */ } });
+      } else {
+        try { this._prevResizeObs.disconnect(); } catch { /* ignore */ }
+      }
       this._prevResizeObs = null;
     }
+    document.getElementById("previewEnhanceStyle")?.remove();
+    this._lastEnhSig = "";
     if (this._biStageRo) {
       try { this._biStageRo.disconnect(); } catch { /* ignore */ }
       this._biStageRo = null;
@@ -124,7 +130,7 @@ export class PreviewUI {
     this.mode = "dashboard";
     this.targetId = dashId;
     this.draftConfig = draftConfig;
-    this.linkParams = {};
+    this.linkParams = opts?.initParams && typeof opts.initParams === "object" ? { ...opts.initParams } : {};
     this.biPageIdx = 0;
     if (typeof shareWatermark === "string" && shareWatermark) this.shareWatermark = shareWatermark;
     await this.runDashboard();
@@ -136,6 +142,7 @@ export class PreviewUI {
     this.mode = "document";
     this.targetId = docId;
     this.draftConfig = draftConfig;
+    this.runtimeParams = opts?.initParams && typeof opts.initParams === "object" ? { ...opts.initParams } : {};
     if (typeof shareWatermark === "string" && shareWatermark) this.shareWatermark = shareWatermark;
     await this.runDocument();
   }
@@ -172,7 +179,7 @@ export class PreviewUI {
           <div class="portal-shell ${st.isTabs ? "is-tabs" : ""}" id="portalShell">
             <button type="button" class="portal-nav-edge-tab" id="portalNavEdgeTab" title="展开模板列表">☰ 模板</button>
             <div class="portal-nav" id="portalNavDrawer">
-              ${st.items.map((it, i) => `<button type="button" class="portal-nav-btn ${i === st.activeIdx ? "active" : ""}" data-pni="${i}">${it.title || `#${it.targetId}`}</button>`).join("")}
+              ${st.items.map((it, i) => `<button type="button" class="portal-nav-btn ${i === st.activeIdx ? "active" : ""}" data-pni="${i}">${String(it.title || `#${it.targetId}`).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")}</button>`).join("")}
             </div>
             <div class="portal-stage"><iframe id="portalStageFrame" src="${src}" allowfullscreen></iframe></div>
           </div>`;
@@ -313,7 +320,9 @@ export class PreviewUI {
       document.head.appendChild(st);
     }
     if (enh.js && String(enh.js).trim()) {
-      if (document.body.classList.contains("share-mode") && !window.__reportShareAllowActions) {
+      // 安全加固：默认禁止预览运行态直接 new Function 执行模板内嵌 JS（防止存储型 XSS 与提权）；
+      // 仅当管理员显式开启全局白名单标志 window.__ALLOW_UNSAFE_ENHANCE_JS === true 且非分享态时放行
+      if (!window.__ALLOW_UNSAFE_ENHANCE_JS || document.body.classList.contains("share-mode")) {
         return;
       }
       try {
@@ -1224,7 +1233,10 @@ export class PreviewUI {
           else if (cell.iconTrend === "down") iconHtml = '<span style="color:#DC2626;margin-right:3px;">▼</span>';
           let inner = cell.svg ? cell.svg : `${iconHtml}${String(cell.display ?? "").replace(/</g, "&lt;")}`;
           if (cell.linkUrl && !cell.svg) {
-            inner = `<a href="${String(cell.linkUrl).replace(/"/g, "&quot;")}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline;">${inner}</a>`;
+            const rawHref = String(cell.linkUrl).trim();
+            if (/^(https?:\/\/|mailto:|\/(?!\/))/i.test(rawHref)) {
+              inner = `<a href="${rawHref.replace(/"/g, "&quot;")}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline;">${inner}</a>`;
+            }
           }
           if (["90", "45", "-45"].includes(String(st.textRotate || "")) && !cell.svg) {
             inner = `<span style="display:inline-block;transform:rotate(${-Number(st.textRotate)}deg);">${inner}</span>`;
@@ -1269,16 +1281,22 @@ export class PreviewUI {
             ${totalPages > 1 ? `<button class="btn btn-xs" id="btnRptPrevPg" ${this.reportPageNum <= 1 ? "disabled" : ""}>‹</button><span class="mono" style="font-size:11.5px;">${this.reportPageNum}/${totalPages}</span><button class="btn btn-xs" id="btnRptNextPg" ${this.reportPageNum >= totalPages ? "disabled" : ""}>›</button>` : ""}
           </div>`
         : "";
-    const bgHtml = pc.bgImageUrl ? `<img class="print-bg-img" src="${pc.bgImageUrl}" style="opacity:${pc.bgOpacity ?? 0.18};" alt="" />` : "";
+    const _escPrev = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const _safePrevUrl = (u) => {
+      const s = String(u || "").trim();
+      return /^(https?:\/\/|data:image\/(png|jpe?g|gif|webp);base64,|\/(?!\/))/i.test(s) ? s : "";
+    };
+    const safePcBg = _safePrevUrl(pc.bgImageUrl);
+    const bgHtml = safePcBg ? `<img class="print-bg-img" src="${_escPrev(safePcBg)}" style="opacity:${Number(pc.bgOpacity ?? 0.18)};" alt="" />` : "";
     const wmText = this.shareWatermark || pc.watermarkText || "";
-    const wmHtml = wmText ? `<div class="watermark-layer">${Array.from({ length: 9 }, () => `<span>${wmText}</span>`).join("")}</div>` : "";
-    const hdrHtml = pc.headerText ? `<div style="font-size:11px;color:#64748B;margin-bottom:6px;">${pc.headerText}</div>` : "";
-    const ftrHtml = pc.footerText ? `<div style="font-size:11px;color:#64748B;margin-top:6px;text-align:right;">${pc.footerText.replace("&P", "1").replace("&N", "1")}</div>` : "";
+    const wmHtml = wmText ? `<div class="watermark-layer">${Array.from({ length: 9 }, () => `<span>${_escPrev(wmText)}</span>`).join("")}</div>` : "";
+    const hdrHtml = pc.headerText ? `<div style="font-size:11px;color:#64748B;margin-bottom:6px;">${_escPrev(pc.headerText)}</div>` : "";
+    const ftrHtml = pc.footerText ? `<div style="font-size:11px;color:#64748B;margin-top:6px;text-align:right;">${_escPrev(String(pc.footerText).replace("&P", "1").replace("&N", "1"))}</div>` : "";
 
     const sheetSwitcher =
       sheets.length > 1
         ? `<div class="no-print" style="margin-bottom:8px;display:flex;gap:4px;">${sheets
-            .map((s, i) => `<button class="btn btn-xs ${i === this.activeSheetIdx ? "btn-primary" : ""}" data-psidx="${i}"${s.tabColor ? ` style="border-bottom:3px solid ${String(s.tabColor).replace(/"/g, "")};"` : ""}>${s.name}</button>`)
+            .map((s, i) => `<button class="btn btn-xs ${i === this.activeSheetIdx ? "btn-primary" : ""}" data-psidx="${i}"${s.tabColor && /^#[0-9a-fA-F]{3,8}$|^[a-zA-Z]{3,24}$/.test(String(s.tabColor).trim()) ? ` style="border-bottom:3px solid ${String(s.tabColor).trim()};"` : ""}>${_escPrev(s.name)}</button>`)
             .join("")}</div>`
         : "";
 
@@ -1290,7 +1308,7 @@ export class PreviewUI {
         const x = Number(ch.x ?? 60);
         const y = Number(ch.y ?? 48);
         return `<div class="widget-overlay-card mode-${mode}" style="left:${x}px;top:${y}px;width:${w}px;height:${h + 26}px;">
-          <div class="panel-head" style="height:26px;"><span style="font-size:11.5px;font-weight:600;">${ch.title || ch.type}</span></div>
+          <div class="panel-head" style="height:26px;"><span style="font-size:11.5px;font-weight:600;">${_escPrev(ch.title || ch.type)}</span></div>
           <div id="rptEmbCh_${idx}" style="height:${h}px;position:relative;padding:4px;overflow:hidden;"></div>
         </div>`;
       })
@@ -1301,7 +1319,7 @@ export class PreviewUI {
       ? `<div class="rpt-embedded-charts">${unanchoredInlineCharts
           .map(({ ch, idx }) => {
             const wCss = ch.w && Number(ch.w) > 0 && Number(ch.span) !== 2 ? `style="width:${Number(ch.w)}px;max-width:100%;"` : "";
-            return `<div class="rpt-chart-card ${Number(ch.span) === 2 ? "span-2" : ""}" ${wCss}><div class="panel-head" style="height:28px;"><span style="font-size:12px;font-weight:600;">${ch.title || ch.type}</span></div><div id="rptEmbCh_${idx}" style="height:${ch.height || 220}px;position:relative;padding:6px;"></div></div>`;
+            return `<div class="rpt-chart-card ${Number(ch.span) === 2 ? "span-2" : ""}" ${wCss}><div class="panel-head" style="height:28px;"><span style="font-size:12px;font-weight:600;">${_escPrev(ch.title || ch.type)}</span></div><div id="rptEmbCh_${idx}" style="height:${ch.height || 220}px;position:relative;padding:6px;"></div></div>`;
           })
           .join("")}</div>`
       : "";
@@ -1701,10 +1719,15 @@ export class PreviewUI {
     const c = cfg.canvas || { width: 1280, height: 740 };
     const wmText = this.shareWatermark || c.watermarkText || "";
     const wmHtml = wmText ? `<div class="bi-watermark-layer">${Array.from({ length: 12 }, () => `<span class="bi-watermark-item">${wmText.replace(/</g, "&lt;")}</span>`).join("")}</div>` : "";
+    const safeBgColor = /^#[0-9a-fA-F]{3,8}$|^rgba?\([0-9.,\s%]+\)$|^[a-zA-Z]{3,24}$/.test(String(c.bgColor || "").trim()) ? String(c.bgColor).trim() : "";
+    const rawBgImg = String(c.bgImageUrl || "").trim();
+    const safeBgImg = /^(https?:\/\/|data:image\/(png|jpe?g|gif|webp);base64,|\/(?!\/))/i.test(rawBgImg)
+      ? rawBgImg.replace(/['"()\\\s<>]/g, (ch) => encodeURIComponent(ch))
+      : "";
     const bgCss = [
-      c.bgColor ? `background-color:${c.bgColor}` : "",
-      c.bgImageUrl
-        ? `background-image:url('${String(c.bgImageUrl).replace(/'/g, "\\'")}');background-size:cover;background-position:center`
+      safeBgColor ? `background-color:${safeBgColor}` : "",
+      safeBgImg
+        ? `background-image:url('${safeBgImg}');background-size:cover;background-position:center`
         : (c.bgPattern ? "" : "background-image:none"),
     ].filter(Boolean).join(";");
 
@@ -1713,11 +1736,11 @@ export class PreviewUI {
     const isGrid24 = c.layoutMode === "grid24";
     const isFixedCanvas = !isResp && !isGrid12 && !isGrid24;
     const isScifi = c.theme === "scifi";
-    const palAttr = isScifi ? ` data-palette="${String(c.palette || "power").replace(/"/g, "")}"` : "";
+    const palAttr = isScifi ? ` data-palette="${String(c.palette || "power").replace(/[^a-zA-Z0-9_-]/g, "")}"` : "";
     const patCls = c.bgPattern && !c.bgImageUrl ? `bi-pat-${String(c.bgPattern).replace(/[^a-zA-Z0-9_-]/g, "")}` : "";
     const skinCls = c.skinKey ? `bi-skin-${String(c.skinKey).replace(/[^a-zA-Z0-9_-]/g, "")}` : "";
     const modeCls = [isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : "", patCls, skinCls].filter(Boolean).join(" ");
-    const stageBg = c.bgColor ? `background-color:${c.bgColor};` : "";
+    const stageBg = safeBgColor ? `background-color:${safeBgColor};` : "";
     this._disposePreviewResources(box);
     box.innerHTML = `<div class="bi-preview-stage ${isFixedCanvas ? "is-fixed" : ""}" id="previewBiStage" style="${stageBg}"><div class="bi-canvas-scaler" id="previewBiScaler"><div class="bi-canvas ${modeCls}" id="previewBiCanvas"${palAttr} data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isFixedCanvas ? `width:${c.width}px;height:${c.height}px;` : ""}${bgCss};">${wmHtml}</div></div></div>`;
     const stage = document.getElementById("previewBiStage");
@@ -1976,11 +1999,12 @@ export class PreviewUI {
     const code = (w.dataConfig || {}).datasetCode || "";
     const ds = this.dashboardData[code] || { fields: [], rows: [] };
     const cols = ds.fields && ds.fields.length ? ds.fields : ds.rows[0] ? Object.keys(ds.rows[0]) : [];
+    const _escCell = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const tbl = cols.length
       ? `<div class="table-wrap" style="max-height:320px;border:1px solid var(--border-subtle);">
           <table class="data-table">
-            <thead><tr>${cols.map((c) => `<th class="mono">${c}</th>`).join("")}</tr></thead>
-            <tbody>${ds.rows.slice(0, 50).map((r) => `<tr>${cols.map((c) => `<td class="${typeof r[c] === "number" ? "num mono" : ""}">${r[c] ?? ""}</td>`).join("")}</tr>`).join("")}</tbody>
+            <thead><tr>${cols.map((c) => `<th class="mono">${_escCell(c)}</th>`).join("")}</tr></thead>
+            <tbody>${ds.rows.slice(0, 50).map((r) => `<tr>${cols.map((c) => `<td class="${typeof r[c] === "number" ? "num mono" : ""}">${_escCell(r[c] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody>
           </table>
         </div>`
       : `<div class="empty-cell">${t("msg.noData")}</div>`;
@@ -2656,7 +2680,9 @@ export class PreviewUI {
       this._handleRealtimeDatasetUpdate("*");
     });
     this._bindMobileToggle();
-    const enhCfg = this.mode === "dashboard" ? this.dashboard?.config : (this.draftConfig || null);
+    const enhCfg = this.mode === "dashboard"
+      ? this.dashboard?.config
+      : (this.draftConfig || this.renderedReport?.report?.config || this.renderedDoc?.document?.config || null);
     if (enhCfg?.enhance) {
       const sig = `${this.mode}:${this.targetId}:${enhCfg.enhance.js || ""}`;
       if (this._lastEnhSig !== sig) {
@@ -2665,6 +2691,9 @@ export class PreviewUI {
       } else if (enhCfg.enhance.css) {
         this._applyEnhance({ enhance: { css: enhCfg.enhance.css, js: "" } });
       }
+    } else {
+      document.getElementById("previewEnhanceStyle")?.remove();
+      this._lastEnhSig = "";
     }
   }
 
@@ -2893,13 +2922,14 @@ export class PreviewUI {
       const activeId = this._activePresetByScope.get(scopeKey) || 0;
       const validActive = list.some((p) => p.id === activeId) ? activeId : 0;
       if (!validActive) this._activePresetByScope.delete(scopeKey);
+      const isShareMode = document.body.classList.contains("share-mode");
       hostEl.innerHTML = `
         <select class="ctrl-select" id="selQueryPreset" style="width:118px;height:24px;" title="常用查询方案书签">
           <option value="">查询方案 (${list.length})</option>
           ${list.map((p) => `<option value="${p.id}" ${p.id === validActive ? "selected" : ""}>${escH(p.name)}</option>`).join("")}
         </select>
-        <button type="button" class="btn btn-xs" id="btnSaveQueryPreset" title="将当前查询条件存为书签">存方案</button>
-        ${list.length ? `<button type="button" class="btn btn-xs btn-ghost" id="btnDelQueryPreset" style="color:var(--danger);" title="删除选中的查询方案">✕</button>` : ""}
+        ${isShareMode ? "" : `<button type="button" class="btn btn-xs" id="btnSaveQueryPreset" title="将当前查询条件存为书签">存方案</button>`}
+        ${!isShareMode && list.length ? `<button type="button" class="btn btn-xs btn-ghost" id="btnDelQueryPreset" style="color:var(--danger);" title="删除选中的查询方案">✕</button>` : ""}
       `;
       const sel = hostEl.querySelector("#selQueryPreset");
       sel?.addEventListener("change", () => {
@@ -2940,16 +2970,24 @@ export class PreviewUI {
           } catch (err) { showToast(err.message, "danger"); }
         });
       });
-      hostEl.querySelector("#btnDelQueryPreset")?.addEventListener("click", async () => {
+      hostEl.querySelector("#btnDelQueryPreset")?.addEventListener("click", () => {
         const pid = Number(sel?.value || this._activePresetByScope.get(scopeKey) || 0);
         if (!pid) { showToast("请先在下拉框中选择要删除的方案", "warn"); return; }
-        try {
-          await api.deleteQueryPreset(pid);
-          this._activePresetByScope.delete(scopeKey);
-          showToast("已删除查询方案", "ok");
-          const nextList = await api.listQueryPresets(this.mode, this.targetId).catch(() => []);
-          renderBox(nextList);
-        } catch (err) { showToast(err.message, "danger"); }
+        const hit = list.find((x) => x.id === pid);
+        const doDel = async () => {
+          try {
+            await api.deleteQueryPreset(pid);
+            this._activePresetByScope.delete(scopeKey);
+            showToast("已删除查询方案", "ok");
+            const nextList = await api.listQueryPresets(this.mode, this.targetId).catch(() => []);
+            renderBox(nextList);
+          } catch (err) { showToast(err.message, "danger"); }
+        };
+        if (this.ctx.confirmDanger) {
+          this.ctx.confirmDanger("删除查询方案", `确定删除查询方案「${hit?.name || pid}」吗？`, doDel);
+        } else {
+          doDel();
+        }
       });
     };
     const presets = await api.listQueryPresets(this.mode, this.targetId).catch(() => []);

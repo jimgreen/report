@@ -266,10 +266,13 @@ def _run_command_core(cmd: dict[str, Any], params: dict[str, Any]) -> tuple[int,
             raise ValueError("受控 SQL 指令禁止多语句执行")
         cleaned_sql = re.sub(r"/\*[\s\S]*?\*/", " ", sql_txt)
         cleaned_sql = re.sub(r"--[^\r\n]*", " ", cleaned_sql).strip()
-        if re.search(r"\b(ATTACH|DETACH|PRAGMA|DROP|VACUUM|ALTER|CREATE|REINDEX|REPLACE)\b", cleaned_sql, re.IGNORECASE):
+        sql_no_str = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"", "''", cleaned_sql)
+        if re.search(r"\b(ATTACH|DETACH|PRAGMA|DROP|VACUUM|ALTER|CREATE|REINDEX|REPLACE)\b", sql_no_str, re.IGNORECASE):
             raise ValueError("受控 SQL 指令禁止执行 DDL / ATTACH / PRAGMA / DROP / VACUUM 等高危语句")
-        if re.match(r"^DELETE\b", cleaned_sql, re.IGNORECASE) and not re.search(r"\bWHERE\b", cleaned_sql, re.IGNORECASE):
-            raise ValueError("受控 SQL 指令禁止无 WHERE 条件的全表 DELETE")
+        if re.match(r"^WITH\b", sql_no_str, re.IGNORECASE) and re.search(r"\b(DELETE|UPDATE|INSERT)\b", sql_no_str, re.IGNORECASE):
+            raise ValueError("受控 SQL 指令禁止使用 WITH CTE 执行写回/删除语句")
+        if re.search(r"\b(DELETE|UPDATE)\b", sql_no_str, re.IGNORECASE) and not re.search(r"\bWHERE\b", sql_no_str, re.IGNORECASE):
+            raise ValueError("受控 SQL 指令禁止无 WHERE 条件的全表 DELETE 或 UPDATE")
         conn = sqlite3.connect(str(get_sample_db_path()), timeout=10)
         conn.row_factory = sqlite3.Row
         try:

@@ -661,6 +661,19 @@ def _flatten_nav_leaves(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return leaves
 
 
+def _sanitize_auth_gate_cfg(cfg: dict[str, Any], site_code: str) -> None:
+    """统一脱敏 authGate.passcode（无论 enabled 真假），生成带站点盐的 SHA-256 哈希并移除明文口令。"""
+    if not isinstance(cfg, dict):
+        return
+    ag = cfg.get("authGate")
+    if isinstance(ag, dict):
+        raw_pass = str(ag.get("passcode") or "")
+        if raw_pass:
+            ag["passcodeHash"] = hashlib.sha256(f"ws_gate_v24:{site_code}:{raw_pass}".encode("utf-8")).hexdigest()
+        ag.pop("passcode", None)
+        ag.pop("passcodeFnv", None)
+
+
 def render_published_site_html(
     site: dict[str, Any],
     standalone: bool = False,
@@ -668,23 +681,12 @@ def render_published_site_html(
     include_runtime: bool = True,
 ) -> str:
     """生成完整支持 12 主题、12 布局、门户区块页、Ctrl+K 全局搜索、安全门禁及开包即用双轨离线的独立网站 HTML。"""
-    import hashlib
-
     cfg = copy.deepcopy(site.get("config") or {})
     if isinstance(cfg.get("navTree"), list):
         cfg["navTree"] = _normalize_nav_tree_items(cfg["navTree"])
 
-    # 安全加固：口令门禁不在前端 HTML 中暴露明文 passcode，仅注入加盐 SHA-256 与同步指纹
-    ag = cfg.get("authGate")
-    if isinstance(ag, dict) and ag.get("passcode"):
-        raw_pass = str(ag.get("passcode") or "")
-        ag["passcodeHash"] = hashlib.sha256(f"ws_gate_v24:{raw_pass}".encode("utf-8")).hexdigest()
-        # 轻量同步指纹供 file:// 非安全上下文降级比对（非明文）
-        h_val = 2166136261
-        for ch in f"ws_gate_v24:{raw_pass}":
-            h_val = ((h_val ^ ord(ch)) * 16777619) & 0xFFFFFFFF
-        ag["passcodeFnv"] = f"{h_val:08x}"
-        ag.pop("passcode", None)
+    # 安全加固：口令门禁不在前端 HTML 中暴露明文 passcode，统一使用站点加盐 SHA-256
+    _sanitize_auth_gate_cfg(cfg, str(site.get("code") or ""))
 
     site_meta = cfg.get("site") or {}
     title = str(site_meta.get("title") or site.get("name") or "Report Web Portal")
@@ -972,24 +974,102 @@ def render_published_site_html(
       if (/^(https?:\\/\\/|\\.?\\/|#)/i.test(s)) return s;
       return "";
     }}
-    function _fnvHash(str) {{
-      let h = 2166136261 >>> 0;
-      for (let i = 0; i < str.length; i++) {{
-        h ^= str.charCodeAt(i);
-        h = Math.imul(h, 16777619) >>> 0;
+    function _sha256Hex(str) {{
+      const bytes = new TextEncoder().encode(String(str || ""));
+      const K = [
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ];
+      let H0=0x6a09e667,H1=0xbb67ae85,H2=0x3c6ef372,H3=0xa54ff53a,H4=0x510e527f,H5=0x9b05688c,H6=0x1f83d9ab,H7=0x5be0cd19;
+      const bitLen = bytes.length * 8;
+      const padLen = ((bytes.length + 9 + 63) >> 6) << 6;
+      const buf = new Uint8Array(padLen);
+      buf.set(bytes);
+      buf[bytes.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+      dv.setUint32(padLen - 4, bitLen >>> 0, false);
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let off = 0; off < padLen; off += 64) {{
+        for (let i = 0; i < 16; i++) W[i] = dv.getUint32(off + i * 4, false);
+        for (let i = 16; i < 64; i++) {{
+          const s0 = rotr(W[i-15], 7) ^ rotr(W[i-15], 18) ^ (W[i-15] >>> 3);
+          const s1 = rotr(W[i-2], 17) ^ rotr(W[i-2], 19) ^ (W[i-2] >>> 10);
+          W[i] = (W[i-16] + s0 + W[i-7] + s1) >>> 0;
+        }}
+        let a=H0,b=H1,c=H2,d=H3,e=H4,f=H5,g=H6,h=H7;
+        for (let i = 0; i < 64; i++) {{
+          const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+          const ch = (e & f) ^ (~e & g);
+          const t1 = (h + S1 + ch + K[i] + W[i]) >>> 0;
+          const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const t2 = (S0 + maj) >>> 0;
+          h=g; g=f; f=e; e=(d + t1) >>> 0; d=c; c=b; b=a; a=(t1 + t2) >>> 0;
+        }}
+        H0=(H0+a)>>>0; H1=(H1+b)>>>0; H2=(H2+c)>>>0; H3=(H3+d)>>>0;
+        H4=(H4+e)>>>0; H5=(H5+f)>>>0; H6=(H6+g)>>>0; H7=(H7+h)>>>0;
       }}
-      return h.toString(16).padStart(8, "0");
+      return [H0,H1,H2,H3,H4,H5,H6,H7].map((x) => x.toString(16).padStart(8, "0")).join("");
     }}
     async function _verifyGatePass(ag, inputVal) {{
-      if (ag.passcodeHash && window.crypto?.subtle) {{
-        try {{
-          const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode("ws_gate_v24:" + inputVal));
-          const hex = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
-          return hex === ag.passcodeHash;
-        }} catch {{}}
+      if (!ag || !ag.enabled) return true;
+      if (ag.passcodeHash) {{
+        const salted = "ws_gate_v24:" + String(WS_SITE.code || "") + ":" + String(inputVal || "");
+        return _sha256Hex(salted) === String(ag.passcodeHash);
       }}
-      if (ag.passcodeFnv) return _fnvHash("ws_gate_v24:" + inputVal) === ag.passcodeFnv;
-      return !ag.passcode || inputVal === ag.passcode;
+      // Fail-Closed：启用门禁但无有效哈希时绝不放行
+      return false;
+    }}
+    function _sanitizeCssUrl(u) {{
+      const s = safeUrl(u);
+      return s ? s.replace(/['"()\\\\\\s<>]/g, (ch) => encodeURIComponent(ch)) : "";
+    }}
+    function _sanitizeCustomHtml(raw) {{
+      const s = String(raw || "").trim();
+      if (!s) return "";
+      try {{
+        const doc = new DOMParser().parseFromString(s, "text/html");
+        const ALLOWED_TAGS = new Set(["DIV","P","SPAN","H1","H2","H3","H4","H5","H6","UL","OL","LI","TABLE","THEAD","TBODY","TFOOT","TR","TH","TD","A","IMG","STRONG","B","EM","I","U","S","BR","HR","BLOCKQUOTE","PRE","CODE","SMALL","SUB","SUP","MARK","SECTION","ARTICLE","HEADER","FOOTER"]);
+        const ALLOWED_ATTRS = new Set(["class","title","alt","colspan","rowspan","target","rel","width","height","href","src"]);
+        const walk = (node) => {{
+          Array.from(node.childNodes).forEach((ch) => {{
+            if (ch.nodeType === 1) {{
+              if (!ALLOWED_TAGS.has(ch.tagName)) {{
+                ch.remove();
+                return;
+              }}
+              Array.from(ch.attributes).forEach((attr) => {{
+                const an = attr.name.toLowerCase();
+                if (!ALLOWED_ATTRS.has(an)) {{
+                  ch.removeAttribute(attr.name);
+                  return;
+                }}
+                if (an === "href" || an === "src") {{
+                  const su = safeUrl(attr.value);
+                  if (!su) ch.removeAttribute(attr.name);
+                  else ch.setAttribute(attr.name, su);
+                }}
+                if (an === "target" && attr.value === "_blank") {{
+                  ch.setAttribute("rel", "noopener noreferrer");
+                }}
+              }});
+              walk(ch);
+            }}
+          }});
+        }};
+        walk(doc.body);
+        return doc.body.innerHTML;
+      }} catch {{
+        return escHtml(s);
+      }}
     }}
 
     function flattenLeaves(nodes) {{
@@ -1052,9 +1132,9 @@ def render_published_site_html(
       bgEl.style.filter = bg.blur ? `blur(${{Number(bg.blur)}}px)` : "";
       bgEl.style.opacity = String(Math.max(0.05, Math.min(1, Number(bg.opacity ?? 100) / 100)));
       if (bg.mode === "image" && bg.imageUrl) {{
-        const safeBgUrl = safeUrl(bg.imageUrl);
+        const safeBgUrl = _sanitizeCssUrl(bg.imageUrl);
         if (safeBgUrl) {{
-          bgEl.style.backgroundImage = `url("${{safeBgUrl.replace(/"/g, '\\"')}}")`;
+          bgEl.style.backgroundImage = `url("${{safeBgUrl}}")`;
           bgEl.style.backgroundSize = bg.fit === "repeat" ? "auto" : (bg.fit || "cover");
           bgEl.style.backgroundRepeat = bg.fit === "repeat" ? "repeat" : "no-repeat";
         }}
@@ -1124,6 +1204,7 @@ def render_published_site_html(
         if (ok) {{
           sessionStorage.setItem(`ws_auth_${{WS_SITE.code}}`, "1");
           gate.style.display = "none";
+          if (typeof _bootLoadOnce === "function") _bootLoadOnce();
         }} else {{
           const errEl = gate.querySelector("#wsGateErr");
           if (errEl) errEl.textContent = "访问口令不正确，请重试";
@@ -1134,6 +1215,7 @@ def render_published_site_html(
       gate.querySelector("#wsGateGuest")?.addEventListener("click", () => {{
         sessionStorage.setItem(`ws_auth_${{WS_SITE.code}}`, "1");
         gate.style.display = "none";
+        if (typeof _bootLoadOnce === "function") _bootLoadOnce();
       }});
     }}
 
@@ -1699,10 +1781,10 @@ def render_published_site_html(
         (bgPat && !c.bgImageUrl) ? `bi-pat-${{bgPat}}` : "",
       ].filter(Boolean).join(" ");
       const safeBgColor = /^#[0-9a-fA-F]{{3,8}}$|^rgba?\\([0-9.,\\s%]+\\)$|^[a-zA-Z]{{3,24}}$/.test(String(c.bgColor || "").trim()) ? String(c.bgColor).trim() : "";
-      const safeDashBgImg = c.bgImageUrl ? safeUrl(c.bgImageUrl) : "";
+      const safeDashBgImg = c.bgImageUrl ? _sanitizeCssUrl(c.bgImageUrl) : "";
       const bgCss = [
         safeBgColor ? `background-color:${{safeBgColor}}` : "background-color:transparent",
-        safeDashBgImg ? `background-image:url('${{escHtml(safeDashBgImg).replace(/'/g, "%27")}}');background-size:cover;background-position:center` : (bgPat ? "" : "background-image:none"),
+        safeDashBgImg ? `background-image:url('${{escHtml(safeDashBgImg)}}');background-size:cover;background-position:center` : (bgPat ? "" : "background-image:none"),
       ].filter(Boolean).join(";");
 
       if (pages.length > 1) {{
@@ -1914,7 +1996,7 @@ def render_published_site_html(
         const renderBlock = (bk) => {{
           const k = bk?.kind || "hero";
           if (k === "hero") {{
-            const bgImg = safeUrl(bk.imageUrl);
+            const bgImg = _sanitizeCssUrl(bk.imageUrl);
             const ctaBtn = bk.ctaText ? `<button type="button" class="ws-btn" data-pb-goto="${{escHtml(bk.ctaNodeId || "")}}" style="height:34px;padding:0 16px;border-color:var(--ws-accent);background:var(--ws-accent);color:#061224;font-weight:700;margin-top:12px;">${{escHtml(bk.ctaText)}} →</button>` : "";
             return `<section style="padding:28px 32px;border-radius:12px;margin-bottom:16px;border:1px solid var(--ws-border,rgba(56,189,248,.22));background:${{bgImg ? `linear-gradient(90deg,rgba(7,18,38,.86),rgba(7,18,38,.55)),url('${{escHtml(bgImg)}}') center/cover` : "linear-gradient(135deg,color-mix(in srgb,var(--ws-accent,#38BDF8) 24%,transparent),rgba(15,23,42,.6))"}};">
               <div style="font-size:24px;font-weight:800;">${{escHtml(bk.title || tSiteTitle())}}</div>
@@ -1966,11 +2048,7 @@ def render_published_site_html(
         return;
       }}
       if (node.nodeType === "custom_html") {{
-        const rawHtml = String(node.htmlContent || node.content || "")
-          .replace(/<(script|iframe|object|embed|form|style|meta|link|base)[\\s\\S]*?<\\/\\1>/gi, "")
-          .replace(/<(script|iframe|object|embed|form|style|meta|link|base)\\b[^>]*\\/?>/gi, "")
-          .replace(/\\son[a-z0-9_]+\\s*=\\s*("[^"]*"|'[^']*'|[^\\s>]+)/gi, "")
-          .replace(/(href|src|action|formaction|xlink:href)\\s*=\\s*(['"]?)\\s*(?:javascript|vbscript|data\\s*:\\s*text\\/html)[^\\s>'"]*\\2/gi, '$1="#"');
+        const rawHtml = _sanitizeCustomHtml(node.htmlContent || node.content || "");
         host.innerHTML = `<div style="padding:20px 26px;max-width:1180px;margin:0 auto;overflow:auto;height:100%;line-height:1.7;">${{rawHtml || '<div class="ws-empty">请在设计器中编辑自定义图文内容</div>'}}</div>`;
         return;
       }}
@@ -2107,7 +2185,12 @@ def render_published_site_html(
       if (carouselTimer) {{ clearInterval(carouselTimer); carouselTimer = null; }}
       const nextAutoPlay = Number(cfg.interaction?.autoPlaySec || 0);
       if (nextAutoPlay >= 5 || cfg.layout === "carousel_wall") {{
-        carouselTimer = setInterval(() => {{ if (carouselPlaying) stepNode(1); }}, Math.max(5, nextAutoPlay || 20) * 1000);
+        carouselTimer = setInterval(() => {{ if (carouselPlaying && !document.hidden) stepNode(1); }}, Math.max(5, nextAutoPlay || 20) * 1000);
+      }}
+      if (autoRefreshTimer) {{ clearInterval(autoRefreshTimer); autoRefreshTimer = null; }}
+      const nextRefSec = Number(cfg.interaction?.autoRefreshSec || 0);
+      if (nextRefSec >= 5) {{
+        autoRefreshTimer = setInterval(() => {{ if (!document.hidden) loadActiveNode(); }}, nextRefSec * 1000);
       }}
       if (curNodeId !== prevNodeId || _curNodeSig() !== prevSig) loadActiveNode();
     }});
@@ -2117,13 +2200,14 @@ def render_published_site_html(
       if (ck) ck.textContent = new Date().toLocaleTimeString("zh-CN", {{ hour12: false }});
     }}, 1000);
 
+    let autoRefreshTimer = null;
     const autoPlaySec = Number(cfg.interaction?.autoPlaySec || 0);
     if (autoPlaySec >= 5 || cfg.layout === "carousel_wall") {{
-      carouselTimer = setInterval(() => {{ if (carouselPlaying) stepNode(1); }}, Math.max(5, autoPlaySec || 20) * 1000);
+      carouselTimer = setInterval(() => {{ if (carouselPlaying && !document.hidden) stepNode(1); }}, Math.max(5, autoPlaySec || 20) * 1000);
     }}
     const autoRefSec = Number(cfg.interaction?.autoRefreshSec || 0);
     if (autoRefSec >= 5) {{
-      setInterval(() => loadActiveNode(), autoRefSec * 1000);
+      autoRefreshTimer = setInterval(() => {{ if (!document.hidden) loadActiveNode(); }}, autoRefSec * 1000);
     }}
     window.addEventListener("keydown", (e) => {{
       const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
@@ -2144,16 +2228,19 @@ def render_published_site_html(
       }}
     }});
 
+    let _bootLoaded = false;
+    const _isGateLocked = () => Boolean(cfg.authGate?.enabled && sessionStorage.getItem(`ws_auth_${{WS_SITE.code}}`) !== "1");
+    const _bootLoadOnce = () => {{ if (_bootLoaded || _isGateLocked()) return; _bootLoaded = true; loadActiveNode(); }};
     applyThemeAndBg();
     renderAuthGateIfNeeded();
     renderAllChrome();
-    let _bootLoaded = false;
-    const _bootLoadOnce = () => {{ if (_bootLoaded) return; _bootLoaded = true; loadActiveNode(); }};
-    if (window.__WS_RUNTIME || (WS_STANDALONE && /^file:/i.test(window.location.protocol))) {{
-      _bootLoadOnce();
-    }} else {{
-      window.addEventListener("ws-runtime-ready", _bootLoadOnce, {{ once: true }});
-      if (WS_STANDALONE) setTimeout(_bootLoadOnce, 1500);
+    if (!_isGateLocked()) {{
+      if (window.__WS_RUNTIME || (WS_STANDALONE && /^file:/i.test(window.location.protocol))) {{
+        _bootLoadOnce();
+      }} else {{
+        window.addEventListener("ws-runtime-ready", _bootLoadOnce, {{ once: true }});
+        if (WS_STANDALONE) setTimeout(_bootLoadOnce, 1500);
+      }}
     }}
   </script>
 </body>
@@ -2207,8 +2294,8 @@ def build_web_site_package_zip(
     include_runtime: bool = True,
     include_datasources: bool = True,
     include_sqlite_db: bool = True,
-    include_api_configs: bool = True,
-    include_secrets: bool = True,
+    include_api_configs: bool = False,
+    include_secrets: bool = False,
 ) -> tuple[str, bytes]:
     """将指定站点一键打包为可独立部署运行的完整全栈发布包：
     - 静态前端与全量离线运行时（index.html + static/）
@@ -2429,12 +2516,16 @@ def build_web_site_package_zip(
                 dec_cfg = decrypt_sensitive_config(raw_cfg)
                 out_cfg = copy.deepcopy(dec_cfg) if include_secrets else mask_sensitive_config(dec_cfg)
                 s_type = str(sr["type"] or "sqlite").lower()
-                # 若为本地 SQLite 文件且开启打包数据库文件，则拷贝至 db/<name> 并改写为相对路径（严禁打包主元数据库 report.db）
-                if s_type == "sqlite" and include_sqlite_db and isinstance(out_cfg, dict) and out_cfg.get("path"):
-                    from backend.services.datasource_service import _is_meta_db_file
-                    db_fp = Path(str(out_cfg["path"]))
+                # 若为本地 SQLite 文件且开启打包数据库文件，则拷贝至 db/ds<id>_<name> 并改写为相对路径（严禁打包主元数据库 report.db）
+                if s_type == "sqlite" and include_sqlite_db and isinstance(out_cfg, dict):
+                    from backend.services.datasource_service import _is_meta_db_file, _resolve_sqlite_path
+                    raw_p = str(out_cfg.get("path") or "").strip()
+                    try:
+                        db_fp = _resolve_sqlite_path(raw_p)
+                    except Exception:
+                        db_fp = Path(raw_p) if raw_p else Path("__invalid__")
                     if db_fp.is_file() and not _is_meta_db_file(db_fp) and db_fp.stat().st_size <= 50 * 1024 * 1024:
-                        rel_db = f"db/{db_fp.name}"
+                        rel_db = f"db/ds{sid}_{db_fp.name}"
                         if rel_db not in packed_db_names:
                             packed_db_names.add(rel_db)
                             sqlite_dbs_to_pack.append((rel_db, db_fp))
@@ -2461,12 +2552,9 @@ def build_web_site_package_zip(
                 except Exception:
                     exported_api_configs[sk] = raw_v
 
-    # 打包前统一脱敏 authGate.passcode，严禁明文口令写入 data/site_bundle.json 或 site_bundle.js
+    # 打包前统一脱敏 authGate.passcode（无论 enabled 真假），严禁明文口令写入 data/site_bundle.json 或 site_bundle.js
     bundle_cfg = copy.deepcopy(cfg)
-    ag_pkg = bundle_cfg.get("authGate")
-    if isinstance(ag_pkg, dict) and ag_pkg.get("enabled") and ag_pkg.get("passcode"):
-        raw_pc = str(ag_pkg.pop("passcode"))
-        ag_pkg["passcodeHash"] = hashlib.sha256(f"ws-gate:{site.get('code', '')}:{raw_pc}".encode("utf-8")).hexdigest()
+    _sanitize_auth_gate_cfg(bundle_cfg, str(site.get("code") or ""))
     site_for_pkg = {**site, "config": bundle_cfg}
     full_bundle = {
         "exported_at": _now_str(),

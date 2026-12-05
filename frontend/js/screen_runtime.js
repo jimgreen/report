@@ -104,9 +104,18 @@ export class ScreenRuntime {
   }
 
   _connectMessageStream() {
-    if (typeof EventSource === "undefined") return;
+    if (typeof EventSource === "undefined" || window.__WS_STANDALONE) return;
     try {
       this._sse = new EventSource("/api/actions/messages/stream");
+      let errCnt = 0;
+      this._sse.addEventListener("error", () => {
+        errCnt += 1;
+        if (errCnt >= 2 && this._sse) {
+          try { this._sse.close(); } catch { /* ignore */ }
+          this._sse = null;
+        }
+      });
+      this._sse.addEventListener("open", () => { errCnt = 0; });
       this._sse.addEventListener("message", (ev) => {
         if (this._disposed) return;
         try {

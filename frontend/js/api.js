@@ -1830,7 +1830,11 @@ export function openQuickFormModal({
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
-  document.getElementById("appQuickFormMask")?.remove();
+  const prevMask = document.getElementById("appQuickFormMask");
+  if (prevMask) {
+    if (typeof prevMask._cleanup === "function") prevMask._cleanup();
+    else prevMask.remove();
+  }
   const mask = document.createElement("div");
   mask.id = "appQuickFormMask";
   mask.className = "modal-backdrop open";
@@ -1887,6 +1891,7 @@ export function openQuickFormModal({
     window.removeEventListener("keydown", onKey, true);
     mask.remove();
   };
+  mask._cleanup = cleanup;
   const collect = () => {
     const out = {};
     mask.querySelectorAll("[data-qfm-key]").forEach((el) => {

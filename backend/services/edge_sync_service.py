@@ -151,7 +151,11 @@ def upsert_edge_node(payload: dict[str, Any], *, node_code: str | None = None) -
                     sync_tables = json.loads(old["sync_tables_json"])
                 except Exception:
                     sync_tables = []
-            enc_tok = old["auth_token_enc"] if raw_tok in ("", "******") else encrypt_secret_value(raw_tok)
+            old_ep = str(old["hq_endpoint"] or "").strip()
+            if endpoint != old_ep and raw_tok in ("", "******"):
+                enc_tok = ""
+            else:
+                enc_tok = old["auth_token_enc"] if raw_tok in ("", "******") else encrypt_secret_value(raw_tok)
             conn.execute(
                 """
                 UPDATE edge_sync_nodes
@@ -555,7 +559,10 @@ def bridge_writeback_to_edge_nodes(table_name: str, batch_id: str, diffs: list[d
             continue
         items = []
         for idx, d in enumerate(diffs):
-            pk_val = str(d.get("pk_value") or f"{batch_id}_{idx}")
+            if isinstance(d.get("where"), dict) and d["where"]:
+                pk_val = json.dumps(d["where"], sort_keys=True, ensure_ascii=False)
+            else:
+                pk_val = str(d.get("pk_value") or f"{batch_id}_{idx}")
             fld = str(d.get("field") or "val")
             items.append({
                 "table_name": tbl,

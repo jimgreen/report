@@ -67,8 +67,8 @@ def _resolve_env_placeholders(val: Any) -> Any:
             return val
         def _safe_env_sub(m: re.Match) -> str:
             var_name = m.group(1)
-            # 严禁在数据源配置中展开平台敏感系统密钥环境变量
-            if var_name in ("REPORT_SECRET", "REPORT_ADMIN_PASSWORD", "SECRET_KEY"):
+            # 仅允许显式白名单前缀环境变量展开，彻底阻断宿主敏感密钥（DEEPSEEK_API_KEY/REPORT_SECRET 等）外泄
+            if not var_name.startswith(("REPORT_DS_", "DS_ENV_", "REPORT_TEST_")):
                 return ""
             return os.environ.get(var_name, "")
         return _ENV_VAR_RE.sub(_safe_env_sub, val)
@@ -759,11 +759,12 @@ def normalize_sql_and_params(
         if pname:
             defaults[pname] = p.get("default", "")
 
+    _SYS_RESERVED_PARAMS = frozenset({"sys_user", "sys_role", "sys_tenant", "sys_lang"})
     bound: dict[str, Any] = dict(defaults)
     multi_lists: dict[str, list[str]] = {}
     if runtime_params:
         for k, v in runtime_params.items():
-            if v is None or k == "__filters":
+            if v is None or k == "__filters" or str(k) in _SYS_RESERVED_PARAMS:
                 continue
             if isinstance(v, list):
                 cleaned = [str(x).strip() for x in v if str(x).strip() != ""]
@@ -782,6 +783,9 @@ def normalize_sql_and_params(
                     parts = [x.strip() for x in sv.split(",") if x.strip()]
                     if len(parts) > 1:
                         multi_lists[k] = parts
+    # 强制还原系统只读上下文变量，杜绝任何参数定义或请求载荷覆写
+    for _sk in _SYS_RESERVED_PARAMS:
+        bound[_sk] = defaults[_sk]
 
     macro_idx = 0
 
@@ -2691,7 +2695,7 @@ def execute_dataset_by_record(
         from backend.services.auth_service import get_current_user_ctx, get_saas_mode, has_dataset_rls_rules
         uctx = get_current_user_ctx()
         role_tag = "masked" if (force_mask or uctx.get("role") != "admin") else "raw"
-        has_sys_var = bool(re.search(r":sys_(?:user|role|tenant|lang)\b", query_text or "", re.IGNORECASE))
+        has_sys_var = bool(re.search(r"(?::|#\{)\s*sys_(?:user|role|tenant|lang)\b", query_text or "", re.IGNORECASE))
         need_scope = has_dataset_rls_rules(ds_code) or has_sys_var or get_saas_mode() != "none"
         rls_scope = f"{uctx.get('username')}:{uctx.get('role')}:{uctx.get('tenant_id')}" if need_scope else ""
         cache_key = query_cache.make_key(

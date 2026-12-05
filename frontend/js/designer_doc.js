@@ -8,6 +8,7 @@
 
 import {
   api,
+  buildAuthHeaders,
   showToast,
   openExternalResourceModal,
   renderEditorSceneControls,
@@ -6640,11 +6641,7 @@ export class DocDesigner {
         if (surface) {
           this._pushUndo();
           this._restoreSelection();
-          const safeClipHtml = String(docClip.html || "")
-            .replace(/<\s*(script|style|iframe|object|embed|svg|math|form)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
-            .replace(/<\s*(script|style|iframe|object|embed|svg|math|form)\b[^>]*\/?>/gi, "")
-            .replace(/[\s/]+on[a-z0-9_]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-            .replace(/\b(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/gi, "");
+          const safeClipHtml = this._sanitizePasteInlineHtml(docClip.html || "");
           document.execCommand("insertHTML", false, safeClipHtml);
           this._saveSelection();
           this._syncBlocksFromSurface(surface);
@@ -6828,8 +6825,48 @@ export class DocDesigner {
     if (plainStr) this._pastePlainText(plainStr);
   }
 
+  /** 基于 DOMParser 的行内粘贴 HTML 白名单净化器，彻底拦截事件属性与危险协议 */
+  _sanitizePasteInlineHtml(rawHtml) {
+    const s = String(rawHtml || "").trim();
+    if (!s) return "";
+    try {
+      const doc = new DOMParser().parseFromString(s, "text/html");
+      const ALLOWED = new Set(["B", "STRONG", "I", "EM", "U", "S", "STRIKE", "SPAN", "SUB", "SUP", "MARK", "BR", "A", "INS", "DEL", "P", "DIV", "FONT"]);
+      const walk = (root) => {
+        Array.from(root.childNodes).forEach((ch) => {
+          if (ch.nodeType === 1) {
+            if (!ALLOWED.has(ch.tagName)) {
+              ch.remove();
+              return;
+            }
+            Array.from(ch.attributes).forEach((attr) => {
+              const an = attr.name.toLowerCase();
+              if (an.startsWith("on")) { ch.removeAttribute(attr.name); return; }
+              if (an === "href" && ch.tagName === "A") {
+                if (!/^(https?:\/\/|mailto:)/i.test(String(attr.value || "").trim())) ch.removeAttribute(attr.name);
+              } else if (an === "style") {
+                if (/(expression|javascript:|vbscript:|data:|url\s*\(|@import)/i.test(attr.value)) ch.removeAttribute(attr.name);
+              } else if (!["class", "title", "color", "data-author", "data-time", "data-rev-id"].includes(an)) {
+                ch.removeAttribute(attr.name);
+              }
+            });
+            walk(ch);
+          }
+        });
+      };
+      walk(doc.body);
+      return doc.body.innerHTML;
+    } catch {
+      return s.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+  }
+
   /** 右键菜单/按钮触发粘贴（优先读取系统富剪贴板 HTML/图片，回退内存结构化剪贴板与纯文本） */
   async _pasteFromSystemOrMemory() {
+    if (this.locked) {
+      showToast("文档已锁定，无法粘贴", "warn");
+      return;
+    }
     if (navigator.clipboard?.read) {
       try {
         const items = await navigator.clipboard.read();
@@ -6858,7 +6895,7 @@ export class DocDesigner {
         if (surface) {
           this._pushUndo();
           this._restoreSelection();
-          document.execCommand("insertHTML", false, mem.payload.html);
+          document.execCommand("insertHTML", false, this._sanitizePasteInlineHtml(mem.payload.html));
           this._saveSelection();
           this._syncBlocksFromSurface(surface);
           return;
@@ -9759,9 +9796,10 @@ export class DocDesigner {
     try {
       const resp = await fetch("/api/documents/resolve-clip-images", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ paths }),
       });
+      if (!resp.ok) return;
       const data = await resp.json().catch(() => ({}));
       const imgMap = data.images || {};
       let okCnt = 0;
@@ -16208,7 +16246,7 @@ export class DocDesigner {
     (this.config.blocks || []).forEach((b) => {
       if (b.type === "table" && b.staticGrid?.cells && typeof b.staticGrid.cells === "object") {
         Object.entries(b.staticGrid.cells).forEach(([k, cell]) => {
-          if (cell && (hasRevHtml(cell.html) || hasRevHtml(cell.text))) {
+          if (cell && (hasRevHtml(cell.html) || hasRevHtml(cell.display) || hasRevHtml(cell.value) || hasRevHtml(cell.text))) {
             revTableCells.push({ cell, key: k });
           }
         });
@@ -16621,7 +16659,7 @@ export class DocDesigner {
       this._flushAllDomEditsToModel();
       const res = await fetch(`/api/documents/${this.currentDoc.id}/export`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ format: "html", params: {}, config: this.config }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -16634,7 +16672,8 @@ export class DocDesigner {
       }
       if (iframe) iframe.srcdoc = htmlStr;
     } catch (err) {
-      body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${err.message}</div>`;
+      const safeErr = String(err?.message || err || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${safeErr}</div>`;
     }
   }
 

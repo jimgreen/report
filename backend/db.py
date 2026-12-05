@@ -234,6 +234,29 @@ def translate_ddl_for_dialect(sql: str, dialect: str) -> str:
     return out
 
 
+def _replace_qmark_outside_strings(sql: str) -> str:
+    """将 SQL 中不在单引号字面量内的 '?' 占位符安全替换为 '%s'。"""
+    out: list[str] = []
+    in_sq = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_sq and i + 1 < n and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_sq = not in_sq
+        elif ch == "?" and not in_sq:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def translate_dml_for_dialect(sql: str, dialect: str) -> str:
     """将 SQLite 风格占位符与 INSERT OR IGNORE 翻译为 PostgreSQL / MySQL 方言。"""
     d = (dialect or "sqlite").lower()
@@ -245,10 +268,10 @@ def translate_dml_for_dialect(sql: str, dialect: str) -> str:
             out = re.sub(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", out, count=1, flags=re.IGNORECASE)
             if "ON CONFLICT" not in out.upper():
                 out = out.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
-        out = out.replace("?", "%s")
+        out = _replace_qmark_outside_strings(out)
     elif d == "mysql":
         out = re.sub(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT IGNORE INTO", out, count=1, flags=re.IGNORECASE)
-        out = out.replace("?", "%s")
+        out = _replace_qmark_outside_strings(out)
     return out
 
 
@@ -284,12 +307,15 @@ class MetaConnProxy:
                 if row:
                     proxy_cur.lastrowid = row[0]
                 return proxy_cur
-            except Exception:
+            except Exception as exc:
                 try:
                     cur.execute("ROLLBACK TO SAVEPOINT _sp_auto_ret")
                     cur.execute("RELEASE SAVEPOINT _sp_auto_ret")
                 except Exception:
                     pass
+                err_low = str(exc).lower()
+                if "column \"id\" does not exist" not in err_low and "undefinedcolumn" not in err_low:
+                    raise
         cur.execute(tsql, tuple(params) if params else ())
         return _MetaCursorProxy(cur)
 
@@ -614,20 +640,33 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
             _ALL_CACHED_CONNS.append((cur_path, conn))
             get_meta_conn._tid_conns[threading.get_ident()] = (cur_path, conn)
 
+    depth = int(getattr(_META_CONN_LOCAL, "depth", 0) or 0) + 1
+    _META_CONN_LOCAL.depth = depth
+    sp_name = f"_meta_sp_{depth}" if depth > 1 else ""
     broken = False
     try:
+        if sp_name:
+            conn.execute(f"SAVEPOINT {sp_name}")
         yield conn
-        conn.commit()
+        if sp_name:
+            conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        else:
+            conn.commit()
     except sqlite3.ProgrammingError:
         broken = True
         raise
     except Exception:
         try:
-            conn.rollback()
+            if sp_name:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+            else:
+                conn.rollback()
         except Exception:
             broken = True
         raise
     finally:
+        _META_CONN_LOCAL.depth = max(0, int(getattr(_META_CONN_LOCAL, "depth", 1) or 1) - 1)
         if broken:
             with _META_CONN_LOCK:
                 _ALL_CACHED_CONNS[:] = [(p, c) for p, c in _ALL_CACHED_CONNS if c is not conn]
@@ -1188,7 +1227,7 @@ def init_meta_db() -> None:
         _ensure_column(conn, "scheduled_jobs", "cron_expr", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "scheduled_jobs", "mail_to", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "scheduled_jobs", "params_json", "TEXT NOT NULL DEFAULT '{}'")
-        for _tbl in ("datasources", "datasets", "reports", "dashboards", "documents", "portals"):
+        for _tbl in ("datasources", "datasets", "reports", "dashboards", "documents", "portals", "web_sites"):
             _ensure_column(conn, _tbl, "tenant_id", "TEXT NOT NULL DEFAULT 'default'")
             _ensure_column(conn, _tbl, "owner_id", "TEXT NOT NULL DEFAULT 'admin'")
         for _soft_tbl in ("reports", "dashboards", "documents", "portals"):

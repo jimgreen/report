@@ -944,17 +944,36 @@ def _finalize_sheet(
     }
 
     expanded_cf: list[tuple[int, int, int, int, dict[str, Any]]] = []
+    mapped_cond_formats: list[dict[str, Any]] = []
     for cf in cond_formats:
-        rng = cf.get("range", "")
-        if not rng:
+        if not isinstance(cf, dict):
             continue
+        rng = str(cf.get("range") or "").strip()
         try:
-            r1, c1, r2, c2 = parse_range(rng)
+            if rng:
+                r1, c1, r2, c2 = parse_range(rng)
+            elif all(k in cf for k in ("r1", "c1", "r2", "c2")):
+                r1, c1, r2, c2 = int(cf["r1"]), int(cf["c1"]), int(cf["r2"]), int(cf["c2"])
+            else:
+                continue
             nr1 = row_map[r1][0] if r1 in row_map else r1
             nr2 = row_map[r2][1] if r2 in row_map else r2
             expanded_cf.append((nr1, c1, nr2, c2, cf))
+            mapped_cond_formats.append({
+                **cf,
+                "r1": nr1, "c1": c1, "r2": nr2, "c2": c2,
+                "range": f"{format_a1(nr1, c1)}:{format_a1(nr2, c2)}",
+            })
         except Exception:
             continue
+
+    def _cf_target_val(cf_obj: dict[str, Any]) -> Any:
+        op_s = str(cf_obj.get("operator") or cf_obj.get("op") or "").strip().lower()
+        v1 = cf_obj.get("value", "")
+        v2 = cf_obj.get("value2")
+        if op_s == "between" and v2 not in (None, "") and "," not in str(v1):
+            return f"{v1},{v2}"
+        return v1
 
     rendered_cells: dict[str, dict[str, Any]] = {}
     row_color_overrides: dict[int, dict[str, str]] = {}
@@ -983,7 +1002,7 @@ def _finalize_sheet(
         if r not in subtotal_rows:
             for nr1, nc1, nr2, nc2, cf in expanded_cf:
                 if cf.get("wholeRow") and nr1 <= r <= nr2 and nc1 <= c <= nc2:
-                    if check_conditional_rule(val, cf.get("operator") or cf.get("op") or "", cf.get("value", "")):
+                    if check_conditional_rule(val, cf.get("operator") or cf.get("op") or "", _cf_target_val(cf)):
                         whole_row_cf[r] = {"color": cf.get("color", ""), "bg": cf.get("bg", "")}
 
     # 按条件动态隐藏行（rowHideRules: [{col, operator, value}]）
@@ -1034,7 +1053,7 @@ def _finalize_sheet(
         if r not in subtotal_rows:
             for nr1, nc1, nr2, nc2, cf in expanded_cf:
                 if nr1 <= r <= nr2 and nc1 <= c <= nc2:
-                    if check_conditional_rule(val, cf.get("operator") or cf.get("op") or "", cf.get("value", "")):
+                    if check_conditional_rule(val, cf.get("operator") or cf.get("op") or "", _cf_target_val(cf)):
                         if cf.get("color"):
                             style["color"] = cf["color"]
                         if cf.get("bg"):
@@ -1158,6 +1177,7 @@ def _finalize_sheet(
         "rowHeights": {str(r): int(row_heights.get(str(r), 26)) for r in range(total_rows)},
         "freeze": freeze,
         "merges": merges,
+        "conditionalFormats": mapped_cond_formats,
         "subtotalRows": sorted(subtotal_rows),
         "hiddenRows": sorted(dyn_hidden_rows),
         "hiddenCols": sorted({int(x) for x in (hidden_cols or [])}),
@@ -1389,9 +1409,27 @@ def render_report(
             smap = sheet_val_map.get(sname) or sheet_val_map.get(sname.lower())
             return smap.get((r, c), "") if smap else ""
 
-        for idx, sh in enumerate(sheets_cfg):
-            if has_cross_named or any(isinstance(cell.get("value"), str) and cell["value"].startswith("=") and "!" in cell["value"] for cell in (sh.get("cells") or {}).values()):
-                rendered_sheets[idx] = _render_one(sh, _get_other)
+        def _sync_sheet_val_map(rsh_item: dict[str, Any]) -> bool:
+            sname = str(rsh_item.get("name") or "")
+            old_map = sheet_val_map.get(sname) or {}
+            smap: dict[tuple[int, int], Any] = {}
+            for k, cv in (rsh_item.get("cells") or {}).items():
+                rr, cc = map(int, k.split(","))
+                smap[(rr, cc)] = cv.get("raw", "")
+            changed = smap != old_map
+            sheet_val_map[sname] = smap
+            sheet_val_map[sname.lower()] = smap
+            return changed
+
+        for _round in range(4):
+            any_changed = False
+            for idx, sh in enumerate(sheets_cfg):
+                if has_cross_named or any(isinstance(cell.get("value"), str) and cell["value"].startswith("=") and "!" in cell["value"] for cell in (sh.get("cells") or {}).values()):
+                    rendered_sheets[idx] = _render_one(sh, _get_other)
+                    if _sync_sheet_val_map(rendered_sheets[idx]):
+                        any_changed = True
+            if not any_changed:
+                break
 
     def _inspect_cell_hierarchy(sh_cfg: dict[str, Any]) -> dict[str, Any]:
         """解析显式左父格/上父格（leftParent/topParent）依赖图并检测环依赖。"""

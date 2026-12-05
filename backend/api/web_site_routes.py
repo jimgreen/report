@@ -145,6 +145,11 @@ def api_package_web_site(
     include_api_configs: int = Query(default=0),
     include_secrets: int = Query(default=0),
 ) -> Response:
+    from backend.services.auth_service import get_current_user_ctx, get_runtime_mode
+
+    if (bool(include_secrets) or bool(include_api_configs)) and get_runtime_mode() == "prod":
+        if str(get_current_user_ctx().get("role") or "") != "admin":
+            raise HTTPException(status_code=403, detail="生产安全策略：仅管理员可导出含凭据或外部 API 配置的独立站点包")
     try:
         filename, data = build_web_site_package_zip(
             site_id,

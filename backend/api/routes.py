@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import threading
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -122,6 +124,51 @@ from backend.services.smart_generator import (
 from backend.services.template_hub import install_gallery_template, list_template_gallery
 
 router = APIRouter(prefix="/api", tags=["Report"])
+
+
+def _current_tenant_owner() -> tuple[str, str]:
+    """返回当前请求上下文的 (tenant_id, owner_id)。"""
+    uctx = get_current_user_ctx()
+    return (
+        str(uctx.get("tenant_id") or "default").strip() or "default",
+        str(uctx.get("username") or "admin").strip() or "admin",
+    )
+
+
+def _assert_saas_ownership(row: Any) -> None:
+    """多租户/多所有者模式下校验单条记录归属，防止跨租户 IDOR（admin 豁免）。"""
+    mode = get_saas_mode()
+    if mode == "none" or row is None:
+        return
+    uctx = get_current_user_ctx()
+    if str(uctx.get("role") or "") == "admin":
+        return
+    keys = row.keys() if hasattr(row, "keys") else ()
+    if mode == "tenant" and "tenant_id" in keys:
+        row_tid = str(row["tenant_id"] or "default")
+        cur_tid = str(uctx.get("tenant_id") or "default")
+        if row_tid != cur_tid:
+            raise HTTPException(status_code=403, detail="多租户隔离策略：禁止跨租户访问或修改资源")
+    elif mode == "owner" and "owner_id" in keys:
+        row_owner = str(row["owner_id"] or "")
+        cur_user = str(uctx.get("username") or "anonymous")
+        if row_owner and row_owner != cur_user:
+            raise HTTPException(status_code=403, detail="多用户隔离策略：仅资源所有者可访问或修改")
+
+
+def _safe_zip_read(zf: zipfile.ZipFile, member: str, budget: list[int]) -> bytes:
+    """流式读取 ZIP 成员并按实际解压字节扣减全局预算，防御伪造 Header file_size 的 Zip Bomb。"""
+    chunks: list[bytes] = []
+    with zf.open(member, "r") as fh:
+        while True:
+            buf = fh.read(65536)
+            if not buf:
+                break
+            budget[0] -= len(buf)
+            if budget[0] < 0:
+                raise HTTPException(status_code=400, detail="迁移包实际解压体积超出安全上限（256MB）")
+            chunks.append(buf)
+    return b"".join(chunks)
 
 
 def _saas_where_clause(exclude_deleted: bool = False) -> tuple[str, tuple[Any, ...]]:
@@ -985,10 +1032,18 @@ def smart_ai_sql(payload: AiSqlPayload) -> dict[str, Any]:
 
 @router.get("/versions/detail/{version_id}")
 def get_version_detail(version_id: int) -> dict[str, Any]:
+    from backend.services.auth_service import check_resource_acl
+
     with get_meta_conn() as conn:
         v = conn.execute("SELECT * FROM versions WHERE id = ?", (version_id,)).fetchone()
-    if not v:
-        raise HTTPException(status_code=404, detail="版本快照不存在")
+        if not v:
+            raise HTTPException(status_code=404, detail="版本快照不存在")
+        if not check_resource_acl(str(v["target_type"]), int(v["target_id"]), "view"):
+            raise HTTPException(status_code=403, detail="无权查看该受限资源的版本快照")
+        tbl = {"report": "reports", "dashboard": "dashboards", "document": "documents"}.get(v["target_type"])
+        if tbl:
+            owner_row = conn.execute(f"SELECT * FROM {tbl} WHERE id = ?", (v["target_id"],)).fetchone()
+            _assert_saas_ownership(owner_row)
     return {
         "id": v["id"],
         "target_type": v["target_type"],
@@ -1003,7 +1058,15 @@ def get_version_detail(version_id: int) -> dict[str, Any]:
 
 @router.get("/versions/{target_type}/{target_id}")
 def list_versions(target_type: str, target_id: int) -> list[dict[str, Any]]:
+    from backend.services.auth_service import check_resource_acl
+
+    if not check_resource_acl(target_type, int(target_id), "view"):
+        raise HTTPException(status_code=403, detail="无权查看该受限资源的版本列表")
     with get_meta_conn() as conn:
+        tbl = {"report": "reports", "dashboard": "dashboards", "document": "documents"}.get(target_type)
+        if tbl:
+            owner_row = conn.execute(f"SELECT * FROM {tbl} WHERE id = ?", (target_id,)).fetchone()
+            _assert_saas_ownership(owner_row)
         rows = conn.execute(
             "SELECT id, target_type, target_id, version_no, name, note, created_at FROM versions WHERE target_type = ? AND target_id = ? ORDER BY version_no DESC",
             (target_type, target_id),
@@ -1013,12 +1076,20 @@ def list_versions(target_type: str, target_id: int) -> list[dict[str, Any]]:
 
 @router.post("/versions/{version_id}/restore")
 def restore_version(version_id: int) -> dict[str, Any]:
+    from backend.services.auth_service import check_resource_acl
+
     ts = now_iso()
     with get_meta_conn() as conn:
         v = conn.execute("SELECT * FROM versions WHERE id = ?", (version_id,)).fetchone()
         if not v:
             raise HTTPException(status_code=404, detail="版本快照不存在")
+        if not check_resource_acl(str(v["target_type"]), int(v["target_id"]), "edit"):
+            raise HTTPException(status_code=403, detail="无权回滚该受限资源（需要 edit 权限）")
         table = {"report": "reports", "dashboard": "dashboards", "document": "documents"}.get(v["target_type"], "reports")
+        owner_row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (v["target_id"],)).fetchone()
+        if not owner_row:
+            raise HTTPException(status_code=404, detail="目标对象已不存在")
+        _assert_saas_ownership(owner_row)
         cur = conn.execute(
             f"UPDATE {table} SET name = ?, config_json = ?, updated_at = ? WHERE id = ?",
             (v["name"], v["config_json"], ts, v["target_id"]),
@@ -1773,6 +1844,7 @@ def get_report_by_code(code: str) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM reports WHERE code = ? AND deleted_at = ''", (code,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail=f"报表 '{code}' 不存在")
+    _assert_saas_ownership(row)
     return _serialize_report(row, include_config=True)
 
 
@@ -1782,12 +1854,14 @@ def get_report(report_id: int) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="报表不存在")
+    _assert_saas_ownership(row)
     return _serialize_report(row, include_config=True)
 
 
 @router.post("/reports")
 def create_report(payload: ReportPayload) -> dict[str, Any]:
     ts = now_iso()
+    cur_tid, cur_owner = _current_tenant_owner()
     default_cfg = payload.config or {
         "datasetCodes": [], "params": [],
         "printConfig": {"paper": "A4", "orientation": "landscape", "marginMm": 10, "showPageBreak": True, "fixedRowsPerPage": 0, "watermarkText": "", "bgImageUrl": "", "bgOpacity": 0.18},
@@ -1797,8 +1871,8 @@ def create_report(payload: ReportPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO reports (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, ts, ts),
+                "INSERT INTO reports (name, code, category, scene_code, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
             )
             _record_version(conn, "report", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -1810,6 +1884,7 @@ def create_report(payload: ReportPayload) -> dict[str, Any]:
 @router.post("/reports/import")
 def import_report_template(payload: TemplateImportPayload) -> dict[str, Any]:
     ts = now_iso()
+    cur_tid, cur_owner = _current_tenant_owner()
     suffix = secrets.token_hex(2)
     code = payload.code.strip() or f"rpt_imp_{suffix}"
     cfg_str = json.dumps(payload.config, ensure_ascii=False)
@@ -1817,8 +1892,8 @@ def import_report_template(payload: TemplateImportPayload) -> dict[str, Any]:
         if conn.execute("SELECT id FROM reports WHERE code = ?", (code,)).fetchone():
             code = f"{code}_{suffix}"
         cur = conn.execute(
-            "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (payload.name, code, payload.category, payload.description, cfg_str, ts, ts),
+            "INSERT INTO reports (name, code, category, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (payload.name, code, payload.category, payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
         )
         _record_version(conn, "report", cur.lastrowid, payload.name, cfg_str, "JSON 导入")
         row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -1898,6 +1973,10 @@ def update_report(report_id: int, payload: ReportPayload) -> dict[str, Any]:
     ts = now_iso()
     cfg_str = json.dumps(payload.config, ensure_ascii=False)
     with get_meta_conn() as conn:
+        old = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
+        if not old:
+            raise HTTPException(status_code=404, detail="报表不存在")
+        _assert_saas_ownership(old)
         try:
             cur = conn.execute(
                 "UPDATE reports SET name = ?, code = ?, category = ?, description = ?, config_json = ?, updated_at = ? WHERE id = ?",
@@ -1915,14 +1994,16 @@ def update_report(report_id: int, payload: ReportPayload) -> dict[str, Any]:
 @router.post("/reports/{report_id}/clone")
 def clone_report(report_id: int) -> dict[str, Any]:
     ts = now_iso()
+    cur_tid, cur_owner = _current_tenant_owner()
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="报表不存在")
+        _assert_saas_ownership(row)
         new_code = f"{row['code']}_copy_{secrets.token_hex(2)}"
         cur = conn.execute(
-            "INSERT INTO reports (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], ts, ts),
+            "INSERT INTO reports (name, code, category, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], cur_tid, cur_owner, ts, ts),
         )
         new_row = conn.execute("SELECT * FROM reports WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _serialize_report(new_row, include_config=True)
@@ -1932,9 +2013,11 @@ def clone_report(report_id: int) -> dict[str, Any]:
 def delete_report(report_id: int) -> dict[str, Any]:
     ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute("UPDATE reports SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, report_id))
-        if cur.rowcount == 0:
+        old = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
+        if not old:
             raise HTTPException(status_code=404, detail="报表不存在")
+        _assert_saas_ownership(old)
+        conn.execute("UPDATE reports SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, report_id))
     return {"ok": True, "recycled": True}
 
 
@@ -1952,6 +2035,7 @@ def render_report_endpoint(report_id: int, payload: ReportRenderPayload) -> dict
         row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="报表不存在")
+    _assert_saas_ownership(row)
     cfg = _resolve_effective_config(payload.config, row["config_json"] or "{}")
     rendered = render_report(cfg, runtime_params=payload.params)
     rendered["report"] = {"id": row["id"], "name": row["name"], "code": row["code"]}
@@ -2035,19 +2119,21 @@ def get_dashboard(dash_id: int) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM dashboards WHERE id = ? AND deleted_at = ''", (dash_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="大屏不存在")
+    _assert_saas_ownership(row)
     return _serialize_dashboard(row, include_config=True)
 
 
 @router.post("/dashboards")
 def create_dashboard(payload: DashboardPayload) -> dict[str, Any]:
     ts = now_iso()
+    cur_tid, cur_owner = _current_tenant_owner()
     default_cfg = payload.config or {"canvas": {"width": 1280, "height": 740, "gridSize": 10, "refreshSec": 0, "carouselSec": 0}, "pages": [{"name": "主屏", "widgets": []}], "widgets": []}
     cfg_str = json.dumps(default_cfg, ensure_ascii=False)
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, ts, ts),
+                "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
             )
             _record_version(conn, "dashboard", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -2059,6 +2145,7 @@ def create_dashboard(payload: DashboardPayload) -> dict[str, Any]:
 @router.post("/dashboards/import")
 def import_dashboard_template(payload: TemplateImportPayload) -> dict[str, Any]:
     ts = now_iso()
+    cur_tid, cur_owner = _current_tenant_owner()
     suffix = secrets.token_hex(2)
     code = payload.code.strip() or f"bi_imp_{suffix}"
     cfg_str = json.dumps(payload.config, ensure_ascii=False)
@@ -2066,8 +2153,8 @@ def import_dashboard_template(payload: TemplateImportPayload) -> dict[str, Any]:
         if conn.execute("SELECT id FROM dashboards WHERE code = ?", (code,)).fetchone():
             code = f"{code}_{suffix}"
         cur = conn.execute(
-            "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (payload.name, code, payload.category, payload.description, cfg_str, ts, ts),
+            "INSERT INTO dashboards (name, code, category, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (payload.name, code, payload.category, payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
         )
         _record_version(conn, "dashboard", cur.lastrowid, payload.name, cfg_str, "JSON 导入")
         row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -2079,6 +2166,10 @@ def update_dashboard(dash_id: int, payload: DashboardPayload) -> dict[str, Any]:
     ts = now_iso()
     cfg_str = json.dumps(payload.config, ensure_ascii=False)
     with get_meta_conn() as conn:
+        old = conn.execute("SELECT * FROM dashboards WHERE id = ? AND deleted_at = ''", (dash_id,)).fetchone()
+        if not old:
+            raise HTTPException(status_code=404, detail="大屏不存在")
+        _assert_saas_ownership(old)
         try:
             cur = conn.execute(
                 "UPDATE dashboards SET name = ?, code = ?, category = ?, description = ?, config_json = ?, updated_at = ? WHERE id = ?",
@@ -2096,14 +2187,16 @@ def update_dashboard(dash_id: int, payload: DashboardPayload) -> dict[str, Any]:
 @router.post("/dashboards/{dash_id}/clone")
 def clone_dashboard(dash_id: int) -> dict[str, Any]:
     ts = now_iso()
+    cur_tid, cur_owner = _current_tenant_owner()
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (dash_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="大屏不存在")
+        _assert_saas_ownership(row)
         new_code = f"{row['code']}_copy_{secrets.token_hex(2)}"
         cur = conn.execute(
-            "INSERT INTO dashboards (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], ts, ts),
+            "INSERT INTO dashboards (name, code, category, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], cur_tid, cur_owner, ts, ts),
         )
         new_row = conn.execute("SELECT * FROM dashboards WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _serialize_dashboard(new_row, include_config=True)
@@ -2113,9 +2206,11 @@ def clone_dashboard(dash_id: int) -> dict[str, Any]:
 def delete_dashboard(dash_id: int) -> dict[str, Any]:
     ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute("UPDATE dashboards SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, dash_id))
-        if cur.rowcount == 0:
+        old = conn.execute("SELECT * FROM dashboards WHERE id = ? AND deleted_at = ''", (dash_id,)).fetchone()
+        if not old:
             raise HTTPException(status_code=404, detail="大屏不存在")
+        _assert_saas_ownership(old)
+        conn.execute("UPDATE dashboards SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, dash_id))
     return {"ok": True, "soft_deleted": True}
 
 
@@ -2125,6 +2220,7 @@ def fetch_dashboard_data(dash_id: int, payload: DashboardDataPayload) -> dict[st
         row = conn.execute("SELECT * FROM dashboards WHERE id = ? AND deleted_at = ''", (dash_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="大屏不存在")
+    _assert_saas_ownership(row)
     cfg = _resolve_effective_config(payload.config, row["config_json"])
     pages = cfg.get("pages") or []
     if payload.page_index is not None and isinstance(pages, list) and 0 <= payload.page_index < len(pages):
@@ -2222,12 +2318,14 @@ def get_document(doc_id: int) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
+    _assert_saas_ownership(row)
     return _serialize_document(row, include_config=True)
 
 
 @router.post("/documents")
 def create_document(payload: DocumentPayload) -> dict[str, Any]:
     ts = now_iso()
+    cur_tid, cur_owner = _current_tenant_owner()
     default_cfg = payload.config or {
         "mode": "blocks",
         "templateFile": "",
@@ -2247,8 +2345,8 @@ def create_document(payload: DocumentPayload) -> dict[str, Any]:
     with get_meta_conn() as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO documents (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, ts, ts),
+                "INSERT INTO documents (name, code, category, scene_code, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
             )
             _record_version(conn, "document", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -2263,12 +2361,13 @@ def import_document_template(payload: TemplateImportPayload) -> dict[str, Any]:
     suffix = secrets.token_hex(2)
     code = payload.code.strip() or f"doc_imp_{suffix}"
     cfg_str = json.dumps(payload.config, ensure_ascii=False)
+    cur_tid, cur_owner = _current_tenant_owner()
     with get_meta_conn() as conn:
         if conn.execute("SELECT id FROM documents WHERE code = ?", (code,)).fetchone():
             code = f"{code}_{suffix}"
         cur = conn.execute(
-            "INSERT INTO documents (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (payload.name, code, payload.category, payload.description, cfg_str, ts, ts),
+            "INSERT INTO documents (name, code, category, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (payload.name, code, payload.category, payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
         )
         _record_version(conn, "document", cur.lastrowid, payload.name, cfg_str, "JSON 导入")
         row = conn.execute("SELECT * FROM documents WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -2280,6 +2379,10 @@ def update_document(doc_id: int, payload: DocumentPayload) -> dict[str, Any]:
     ts = now_iso()
     cfg_str = json.dumps(payload.config, ensure_ascii=False)
     with get_meta_conn() as conn:
+        old = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
+        if not old:
+            raise HTTPException(status_code=404, detail="文档模板不存在")
+        _assert_saas_ownership(old)
         try:
             cur = conn.execute(
                 "UPDATE documents SET name = ?, code = ?, category = ?, description = ?, config_json = ?, updated_at = ? WHERE id = ?",
@@ -2297,14 +2400,16 @@ def update_document(doc_id: int, payload: DocumentPayload) -> dict[str, Any]:
 @router.post("/documents/{doc_id}/clone")
 def clone_document(doc_id: int) -> dict[str, Any]:
     ts = now_iso()
+    cur_tid, cur_owner = _current_tenant_owner()
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="文档模板不存在")
+        _assert_saas_ownership(row)
         new_code = f"{row['code']}_copy_{secrets.token_hex(2)}"
         cur = conn.execute(
-            "INSERT INTO documents (name, code, category, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], ts, ts),
+            "INSERT INTO documents (name, code, category, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (f"{row['name']} (副本)", new_code, row["category"], row["description"], row["config_json"], cur_tid, cur_owner, ts, ts),
         )
         new_row = conn.execute("SELECT * FROM documents WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _serialize_document(new_row, include_config=True)
@@ -2314,9 +2419,11 @@ def clone_document(doc_id: int) -> dict[str, Any]:
 def delete_document(doc_id: int) -> dict[str, Any]:
     ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute("UPDATE documents SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, doc_id))
-        if cur.rowcount == 0:
+        old = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
+        if not old:
             raise HTTPException(status_code=404, detail="文档模板不存在")
+        _assert_saas_ownership(old)
+        conn.execute("UPDATE documents SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, doc_id))
     return {"ok": True, "soft_deleted": True}
 
 
@@ -2797,8 +2904,13 @@ def realtime_webhook_notify(
     x_webhook_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
     expected_tok = os.getenv("REPORT_WEBHOOK_TOKEN", "").strip()
-    if expected_tok and x_webhook_token != expected_tok:
-        raise HTTPException(status_code=403, detail="Webhook 鉴权令牌无效")
+    if expected_tok:
+        if not hmac.compare_digest(str(x_webhook_token or ""), expected_tok):
+            raise HTTPException(status_code=403, detail="Webhook 鉴权令牌无效")
+    elif get_runtime_mode() == "prod":
+        uctx = get_current_user_ctx()
+        if str(uctx.get("username") or "anonymous") == "anonymous" or str(uctx.get("role") or "") not in ("admin", "dba", "designer"):
+            raise HTTPException(status_code=403, detail="生产模式未配置 REPORT_WEBHOOK_TOKEN 时仅允许已认证管理员或设计员触发实时推送")
 
     notified: list[str] = []
     delivered = 0
@@ -2830,10 +2942,11 @@ def realtime_stats() -> dict[str, Any]:
 def get_report_cascade_param_options(report_id: int, payload: ReportRenderPayload) -> dict[str, Any]:
     """根据当前父参数值动态刷新报表的级联查询参数下拉选项。"""
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT config_json FROM reports WHERE id = ?", (report_id,)).fetchone()
+        row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="报表不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    _assert_saas_ownership(row)
+    cfg = _resolve_effective_config(payload.config, row["config_json"] or "{}")
     return {"params": resolve_report_params(cfg, runtime_params=payload.params)}
 
 
@@ -3039,6 +3152,7 @@ async def upload_pmtiles(request: Request, filename: str = Query(..., descriptio
             raise HTTPException(status_code=400, detail="无效的 Protomaps 文件：缺少 PMTiles 魔数头")
         os.replace(tmp_path, target)
     except HTTPException:
+        tmp_path.unlink(missing_ok=True)
         raise
     except Exception as exc:
         tmp_path.unlink(missing_ok=True)
@@ -3100,17 +3214,26 @@ def serve_pmtiles_file(filename: str, range_header: str | None = Header(default=
         return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
     end = min(end, file_size - 1)
     length = end - start + 1
-    with target.open("rb") as fh:
-        fh.seek(start)
-        chunk = fh.read(length)
-    return Response(
-        content=chunk,
+
+    def _range_stream():
+        rem = length
+        with target.open("rb") as fh:
+            fh.seek(start)
+            while rem > 0:
+                buf = fh.read(min(65536, rem))
+                if not buf:
+                    break
+                rem -= len(buf)
+                yield buf
+
+    return StreamingResponse(
+        _range_stream(),
         status_code=206,
         media_type="application/octet-stream",
         headers={
             "Accept-Ranges": "bytes",
             "Content-Range": f"bytes {start}-{end}/{file_size}",
-            "Content-Length": str(len(chunk)),
+            "Content-Length": str(length),
             "Cache-Control": "public, max-age=3600",
         },
     )
@@ -3340,24 +3463,40 @@ def export_audit_logs_csv() -> Response:
 
 
 _PRINT_TICKETS: dict[str, dict[str, Any]] = {}
+_PRINT_TICKETS_LOCK = threading.Lock()
 
 
 @router.post("/print/ticket")
 def create_silent_print_ticket(payload: PrintTicketPayload) -> dict[str, Any]:
     """签发短期防篡改静默直连打印票据（有效期 120 秒，供本地 print_bridge.py 拉取 PDF 送印）。"""
     import time as _t
+    from backend.services.auth_service import check_resource_acl
+
+    if not check_resource_acl(payload.target_type, int(payload.target_id), "export"):
+        raise HTTPException(status_code=403, detail="无权为该受限资源签发打印票据（需要 export 权限）")
+    tbl = "reports" if payload.target_type == "report" else "documents"
+    with get_meta_conn() as conn:
+        owner_row = conn.execute(f"SELECT * FROM {tbl} WHERE id = ? AND deleted_at = ''", (payload.target_id,)).fetchone()
+    if not owner_row:
+        raise HTTPException(status_code=404, detail="目标打印资源不存在")
+    _assert_saas_ownership(owner_row)
 
     now_ts = _t.time()
-    # 顺带清理过期票据
-    for k in [tk for tk, v in _PRINT_TICKETS.items() if v["exp"] < now_ts]:
-        _PRINT_TICKETS.pop(k, None)
     tk = secrets.token_urlsafe(18)
-    _PRINT_TICKETS[tk] = {
-        "target_type": payload.target_type,
-        "target_id": payload.target_id,
-        "params": payload.params or {},
-        "exp": now_ts + 120.0,
-    }
+    with _PRINT_TICKETS_LOCK:
+        # 顺带清理过期票据与容量淘汰
+        for k in [k0 for k0, v in _PRINT_TICKETS.items() if v["exp"] < now_ts]:
+            _PRINT_TICKETS.pop(k, None)
+        if len(_PRINT_TICKETS) >= 2048:
+            oldest = sorted(_PRINT_TICKETS.items(), key=lambda kv: kv[1].get("exp", 0.0))[:512]
+            for k0, _ in oldest:
+                _PRINT_TICKETS.pop(k0, None)
+        _PRINT_TICKETS[tk] = {
+            "target_type": payload.target_type,
+            "target_id": payload.target_id,
+            "params": payload.params or {},
+            "exp": now_ts + 120.0,
+        }
     return {"ok": True, "ticket": tk, "url_path": f"/api/print/ticket/{tk}", "expires_in": 120}
 
 
@@ -3366,10 +3505,11 @@ def download_silent_print_pdf(ticket: str) -> Response:
     """凭短期打印票据输出 PDF 字节流供本地静默打印代理直出。"""
     import time as _t
 
-    info = _PRINT_TICKETS.get(ticket)
-    if not info or info["exp"] < _t.time():
-        _PRINT_TICKETS.pop(ticket, None)
-        raise HTTPException(status_code=404, detail="打印票据不存在或已过期")
+    with _PRINT_TICKETS_LOCK:
+        info = _PRINT_TICKETS.get(ticket)
+        if not info or info["exp"] < _t.time():
+            _PRINT_TICKETS.pop(ticket, None)
+            raise HTTPException(status_code=404, detail="打印票据不存在或已过期")
     tt = info["target_type"]
     tid = int(info["target_id"])
     params = info["params"]
@@ -3754,6 +3894,8 @@ def export_migration_package(payload: PackageExportPayload) -> Response:
 @router.post("/packages/inspect")
 def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
     """只读预检 .rpkg.zip 迁移包内容摘要，供导入前确认清单与目标数据源映射。"""
+    if len(payload.content_base64) > 128 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="迁移包 Base64 载荷超过 128MB 安全上限")
     try:
         raw = base64.b64decode(payload.content_base64)
         zf = zipfile.ZipFile(io.BytesIO(raw), "r")
@@ -3765,7 +3907,8 @@ def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="迁移包解压体积或文件数量超出安全上限")
         if "manifest.json" not in zf.namelist():
             raise HTTPException(status_code=400, detail="迁移包缺少 manifest.json")
-        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        budget = [256 * 1024 * 1024]
+        manifest = json.loads(_safe_zip_read(zf, "manifest.json", budget).decode("utf-8"))
         if manifest.get("format") != "report-rpkg":
             raise HTTPException(status_code=400, detail="无效的 .rpkg 迁移包格式")
         fonts = [Path(n).name for n in zf.namelist() if n.startswith("fonts/") and not n.endswith("/")]
@@ -3805,6 +3948,8 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
     """解析 .rpkg.zip 跨环境迁移包并按名称/code 幂等导入数据源(数据库/API)、AI/系统API配置、模板、数据集、字典、离线地图与字体。"""
     from backend.services.smart_generator import save_ai_runtime_config
 
+    if len(payload.content_base64) > 128 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="迁移包 Base64 载荷超过 128MB 安全上限")
     try:
         raw = base64.b64decode(payload.content_base64)
         zf = zipfile.ZipFile(io.BytesIO(raw), "r")
@@ -3817,7 +3962,8 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="迁移包解压体积或文件数量超出安全上限")
         if "manifest.json" not in zf.namelist():
             raise HTTPException(status_code=400, detail="迁移包缺少 manifest.json")
-        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        budget = [256 * 1024 * 1024]
+        manifest = json.loads(_safe_zip_read(zf, "manifest.json", budget).decode("utf-8"))
         if manifest.get("format") != "report-rpkg":
             raise HTTPException(status_code=400, detail="无效的 .rpkg 迁移包格式")
 
@@ -4079,7 +4225,7 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                 if exists and dest_fp.is_file() and not payload.overwrite:
                     summary["skipped"] += 1
                     continue
-                dest_fp.write_bytes(zf.read(arc))
+                dest_fp.write_bytes(_safe_zip_read(zf, arc, budget))
                 if not exists:
                     conn.execute(
                         "INSERT INTO upload_files (id, filename, content_type, size_bytes, storage_path, uploader, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -4113,7 +4259,7 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                 fdir.mkdir(parents=True, exist_ok=True)
                 safe_fn = Path(name).name
                 if Path(safe_fn).suffix.lower() in (".ttf", ".otf", ".woff2", ".ttc"):
-                    (fdir / safe_fn).write_bytes(zf.read(name))
+                    (fdir / safe_fn).write_bytes(_safe_zip_read(zf, name, budget))
                     summary["fonts"] += 1
 
     query_cache.invalidate_prefix()

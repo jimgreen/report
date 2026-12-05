@@ -137,11 +137,14 @@ class DocumentOfdPayload(BaseModel):
 @enterprise_router.post("/documents/{doc_id}/export-ofd")
 def export_document_ofd_endpoint(doc_id: int, payload: DocumentOfdPayload) -> Response:
     """将动态文档导出为国家标准 OFD 版式文件（支持前端 ECharts 图与电子签章占位）。"""
+    from backend.api.routes import _assert_saas_ownership, _resolve_effective_config
+
     with get_meta_conn() as conn:
-        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    _assert_saas_ownership(row)
+    cfg = _resolve_effective_config(payload.config, row["config_json"] or "{}")
     rendered = render_document(cfg, runtime_params=payload.params)
     content = export_document_to_ofd(
         cfg, rendered, title=row["name"], chart_images=payload.chart_images, seal_box=payload.seal_box
@@ -161,24 +164,33 @@ def get_version_diff(
     to_version_id: int | None = Query(default=None, ge=1),
 ) -> dict[str, Any]:
     """结构化版本历史差异对比（未指定 to_version_id 时自动与当前线上最新版本对比）。"""
+    from backend.api.routes import _assert_saas_ownership
+    from backend.services.auth_service import check_resource_acl
+
     tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents"}
     with get_meta_conn() as conn:
         v_from = conn.execute("SELECT * FROM versions WHERE id = ?", (from_version_id,)).fetchone()
         if not v_from:
             raise HTTPException(status_code=404, detail=f"历史版本 #{from_version_id} 不存在")
+        tid = int(v_from["target_id"])
+        if not check_resource_acl(str(v_from["target_type"]), tid, "view"):
+            raise HTTPException(status_code=403, detail="无权查看该受限资源的版本差异")
+        owner_row = conn.execute(f"SELECT * FROM {tbl_map[target_type]} WHERE id = ?", (tid,)).fetchone()
+        if owner_row:
+            _assert_saas_ownership(owner_row)
         old_cfg = json.loads(v_from["config_json"] or "{}")
         from_label = f"v{v_from['version_no']} ({v_from['created_at']})"
         if to_version_id:
             v_to = conn.execute("SELECT * FROM versions WHERE id = ?", (to_version_id,)).fetchone()
             if not v_to:
                 raise HTTPException(status_code=404, detail=f"目标版本 #{to_version_id} 不存在")
+            if int(v_to["target_id"]) != tid or str(v_to["target_type"]) != str(v_from["target_type"]):
+                if not check_resource_acl(str(v_to["target_type"]), int(v_to["target_id"]), "view"):
+                    raise HTTPException(status_code=403, detail="无权查看目标版本的受限资源")
             new_cfg = json.loads(v_to["config_json"] or "{}")
             to_label = f"v{v_to['version_no']} ({v_to['created_at']})"
         else:
-            cur_row = conn.execute(
-                f"SELECT config_json, updated_at FROM {tbl_map[target_type]} WHERE id = ?",
-                (int(v_from["target_id"]),),
-            ).fetchone()
+            cur_row = owner_row
             if not cur_row:
                 raise HTTPException(status_code=404, detail="当前模板不存在")
             new_cfg = json.loads(cur_row["config_json"] or "{}")

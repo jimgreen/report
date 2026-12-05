@@ -7,6 +7,7 @@
 
 import {
   api,
+  buildAuthHeaders,
   showToast,
   openExternalResourceModal,
   renderEditorSceneControls,
@@ -3177,12 +3178,33 @@ export class SheetDesigner {
     }
     const copyCondFormats = [];
     (this.sheet.conditionalFormats || []).forEach((cf) => {
-      const cr1 = Math.max(r1, Number(cf.r1 ?? 0));
-      const cr2 = Math.min(r2, Number(cf.r2 ?? 0));
-      const cc1 = Math.max(c1, Number(cf.c1 ?? 0));
-      const cc2 = Math.min(c2, Number(cf.c2 ?? 0));
+      let sR1 = cf.r1;
+      let sC1 = cf.c1;
+      let sR2 = cf.r2;
+      let sC2 = cf.c2;
+      if (cf.range && typeof cf.range === "string") {
+        const parts = cf.range.split(":");
+        const p1 = fromA1(parts[0]?.trim());
+        const p2 = fromA1((parts[1] || parts[0])?.trim());
+        if (p1 && p2) {
+          sR1 = Math.min(p1.r, p2.r);
+          sR2 = Math.max(p1.r, p2.r);
+          sC1 = Math.min(p1.c, p2.c);
+          sC2 = Math.max(p1.c, p2.c);
+        }
+      }
+      if (sR1 == null || sC1 == null || sR2 == null || sC2 == null) return;
+      const cr1 = Math.max(r1, Number(sR1));
+      const cr2 = Math.min(r2, Number(sR2));
+      const cc1 = Math.max(c1, Number(sC1));
+      const cc2 = Math.min(c2, Number(sC2));
       if (cr1 <= cr2 && cc1 <= cc2) {
-        copyCondFormats.push({ ...JSON.parse(JSON.stringify(cf)), r1: cr1 - r1, r2: cr2 - r1, c1: cc1 - c1, c2: cc2 - c1 });
+        const nr1 = cr1 - r1, nr2 = cr2 - r1, nc1 = cc1 - c1, nc2 = cc2 - c1;
+        copyCondFormats.push({
+          ...JSON.parse(JSON.stringify(cf)),
+          r1: nr1, r2: nr2, c1: nc1, c2: nc2,
+          range: `${colToLetters(nc1)}${nr1 + 1}:${colToLetters(nc2)}${nr2 + 1}`,
+        });
       }
     });
     let copyGroupSubtotal = undefined;
@@ -4056,13 +4078,26 @@ export class SheetDesigner {
         .filter(Boolean);
     }
     if (Array.isArray(this.sheet.conditionalFormats)) {
-      this.sheet.conditionalFormats.forEach((cf) => {
-        if (!cf.range) return;
-        cf.range = String(cf.range).replace(/([A-Za-z]+)(\d+)/g, (_, col, rowStr) => {
-          const nr = mapRow(Number(rowStr) - 1);
-          return `${col}${Math.max(1, (nr === null ? pivotRow : nr) + 1)}`;
-        });
-      });
+      this.sheet.conditionalFormats = this.sheet.conditionalFormats
+        .map((cf) => {
+          if (!cf?.range) return cf;
+          const parts = String(cf.range).split(":");
+          const p1 = fromA1(parts[0]?.trim());
+          const p2 = fromA1((parts[1] || parts[0])?.trim());
+          if (!p1 || !p2) return cf;
+          const lo = Math.min(p1.r, p2.r), hi = Math.max(p1.r, p2.r);
+          if (delToRow !== null && lo >= pivotRow && hi <= delToRow) return null;
+          let nr1 = mapRow(lo);
+          let nr2 = mapRow(hi);
+          if (nr1 === null) nr1 = pivotRow;
+          if (nr2 === null) nr2 = Math.max(nr1, pivotRow - 1);
+          if (nr2 < nr1) return null;
+          const cLo = Math.min(p1.c, p2.c), cHi = Math.max(p1.c, p2.c);
+          cf.r1 = nr1; cf.r2 = nr2; cf.c1 = cLo; cf.c2 = cHi;
+          cf.range = `${colToLetters(cLo)}${nr1 + 1}:${colToLetters(cHi)}${nr2 + 1}`;
+          return cf;
+        })
+        .filter(Boolean);
     }
     if (this.sheet.freeze?.row > 0) {
       const nfr = mapRow(this.sheet.freeze.row - 1);
@@ -4111,15 +4146,26 @@ export class SheetDesigner {
       });
     }
     if (Array.isArray(this.sheet.conditionalFormats)) {
-      this.sheet.conditionalFormats.forEach((cf) => {
-        if (!cf.range) return;
-        cf.range = String(cf.range).replace(/([A-Za-z]+)(\d+)/g, (_, col, rowStr) => {
-          const p = fromA1(`${col.toUpperCase()}${rowStr}`);
-          if (!p) return `${col}${rowStr}`;
-          const nc = mapCol(p.c);
-          return `${colToLetters(Math.max(0, nc === null ? pivotCol : nc))}${rowStr}`;
-        });
-      });
+      this.sheet.conditionalFormats = this.sheet.conditionalFormats
+        .map((cf) => {
+          if (!cf?.range) return cf;
+          const parts = String(cf.range).split(":");
+          const p1 = fromA1(parts[0]?.trim());
+          const p2 = fromA1((parts[1] || parts[0])?.trim());
+          if (!p1 || !p2) return cf;
+          const lo = Math.min(p1.c, p2.c), hi = Math.max(p1.c, p2.c);
+          if (delToCol !== null && lo >= pivotCol && hi <= delToCol) return null;
+          let nc1 = mapCol(lo);
+          let nc2 = mapCol(hi);
+          if (nc1 === null) nc1 = pivotCol;
+          if (nc2 === null) nc2 = Math.max(nc1, pivotCol - 1);
+          if (nc2 < nc1) return null;
+          const rLo = Math.min(p1.r, p2.r), rHi = Math.max(p1.r, p2.r);
+          cf.r1 = rLo; cf.r2 = rHi; cf.c1 = nc1; cf.c2 = nc2;
+          cf.range = `${colToLetters(nc1)}${rLo + 1}:${colToLetters(nc2)}${rHi + 1}`;
+          return cf;
+        })
+        .filter(Boolean);
     }
     if (this.sheet.freeze?.col > 0) {
       const nfc = mapCol(this.sheet.freeze.col - 1);
@@ -13383,9 +13429,7 @@ export class SheetDesigner {
     if (!this.report) return;
     await this.save();
     try {
-      const headers = { "Content-Type": "application/json" };
-      const tok = localStorage.getItem("report_access_token") || localStorage.getItem("th_auth_token") || "";
-      if (tok) headers.Authorization = `Bearer ${tok}`;
+      const headers = buildAuthHeaders({ "Content-Type": "application/json" });
       const resp = await fetch(`/api/reports/${this.report.id}/export`, {
         method: "POST",
         headers,
@@ -13903,7 +13947,7 @@ export class SheetDesigner {
     try {
       const res = await fetch(`/api/reports/${this.report.id}/export`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ format: "html", params: {}, config: this.report.config, sheet_index: this.activeSheetIdx }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -13916,7 +13960,8 @@ export class SheetDesigner {
       }
       if (iframe) iframe.srcdoc = htmlStr;
     } catch (err) {
-      body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${err.message}</div>`;
+      const safeErr = String(err?.message || err || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      body.innerHTML = `<div style="color:#DC2626;padding:8px;">实时预览失败：${safeErr}</div>`;
     }
   }
 

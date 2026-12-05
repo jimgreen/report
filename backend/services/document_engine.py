@@ -246,11 +246,12 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
                 disp_s = str(cv.get("display", ""))
                 if "#{" in disp_s:
                     disp_s = resolve_doc_text(disp_s, ds_cache)
+                safe_rich_h = _sanitize_doc_inline_html(str(cv["richHtml"])) if cv.get("richHtml") else ""
                 eval_cells[k] = {
                     "display": disp_s,
                     "raw": cv.get("raw"),
                     **({"svg": cv["svg"]} if cv.get("svg") else {}),
-                    **({"html": cv["richHtml"]} if cv.get("richHtml") else {}),
+                    **({"html": safe_rich_h} if safe_rich_h else {}),
                     "style": cv.get("style") if isinstance(cv.get("style"), dict) else {},
                 }
             grid_matrix = [
@@ -291,12 +292,7 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
                 continue
             disp = resolve_doc_text(str(cv.get("display", cv.get("value", "")) or ""), ds_cache)
             raw_ch = str(cv.get("html") or "").strip()
-            safe_ch = ""
-            if raw_ch:
-                safe_ch = re.sub(r"<\s*(script|style|iframe|object|embed|svg|math|form)[^>]*>[\s\S]*?<\s*/\s*\1\s*>", "", raw_ch, flags=re.IGNORECASE)
-                safe_ch = re.sub(r"<\s*(script|style|iframe|object|embed|svg|math|form)\b[^>]*\/?>", "", safe_ch, flags=re.IGNORECASE)
-                safe_ch = re.sub(r"[\s/]+on[a-z0-9_]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", safe_ch, flags=re.IGNORECASE)
-                safe_ch = re.sub(r"\b(?:javascript|vbscript|data\s*:\s*text/html)\s*:", "", safe_ch, flags=re.IGNORECASE)
+            safe_ch = _sanitize_doc_inline_html(raw_ch) if raw_ch else ""
             eval_cells[k] = {
                 "display": disp,
                 **({"html": safe_ch} if safe_ch else {}),
@@ -363,15 +359,19 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
     max_rows = max(1, min(int(cfg.get("maxRows", 30) or 30), 200))
     ds_res = ds_cache.get(ds_code, limit=max_rows)
     all_fields = ds_res.get("fields", [])
-    cols = [c for c in (cfg.get("columns") or []) if c]
-    if not cols:
-        cols = all_fields[:8]
+    raw_cols_dyn = [c for c in (cfg.get("columns") or []) if c]
+    if not raw_cols_dyn:
+        col_keys_dyn = list(all_fields[:8])
+        col_labels_dyn = list(col_keys_dyn)
+    else:
+        col_keys_dyn = [str(c.get("field") or c.get("label") or "") if isinstance(c, dict) else str(c) for c in raw_cols_dyn]
+        col_labels_dyn = [str(c.get("label") or c.get("field") or "") if isinstance(c, dict) else str(c) for c in raw_cols_dyn]
     rows_raw = ds_res.get("rows", [])[:max_rows]
     rows: list[list[str]] = []
     for r in rows_raw:
         row_vals = []
-        for c in cols:
-            v = r.get(c, "")
+        for c in col_keys_dyn:
+            v = r.get(c, "") if isinstance(r, dict) else ""
             if isinstance(v, float):
                 row_vals.append(_fmt_num(v))
             elif v is None:
@@ -382,10 +382,79 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
     return {
         "title": cfg.get("title", ""),
         "datasetCode": ds_code,
-        "columns": cols,
+        "columns": col_labels_dyn,
         "rows": rows,
         "totalRows": len(rows),
     }
+
+
+def _sanitize_doc_inline_html(raw_html: str, text_eval_fn: Any = None) -> str:
+    """基于 HTMLParser 的白名单行内富文本清洗器，彻底拦截 script/svg/on*/data:text/html 等 XSS 向量。"""
+    from html.parser import HTMLParser
+
+    s = str(raw_html or "").strip()
+    if not s:
+        return ""
+    allowed_tags = {"b", "strong", "i", "em", "u", "s", "strike", "span", "sub", "sup", "mark", "br", "a", "ins", "del", "font", "p", "div"}
+    void_tags = {"br"}
+    skip_content_tags = {"script", "style"}
+
+    class _SafeInlineParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.out: list[str] = []
+            self.skip_depth = 0
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tl = tag.lower()
+            if tl in skip_content_tags:
+                self.skip_depth += 1
+                return
+            if self.skip_depth > 0 or tl not in allowed_tags:
+                return
+            attr_parts: list[str] = []
+            for k, v in attrs:
+                kl = str(k or "").lower().strip()
+                vs = "" if v is None else str(v).strip()
+                if not kl or kl.startswith("on"):
+                    continue
+                if kl == "href" and tl == "a":
+                    if re.match(r"^(https?://|mailto:)", vs, flags=re.IGNORECASE):
+                        attr_parts.append(f'href="{xml_escape(vs)}" target="_blank" rel="noopener"')
+                elif kl == "class":
+                    safe_cls = re.sub(r"[^a-zA-Z0-9_\-\s]", "", vs)
+                    if safe_cls:
+                        attr_parts.append(f'class="{safe_cls}"')
+                elif kl == "style":
+                    if not re.search(r"(expression|javascript:|vbscript:|data:|url\s*\(|@import)", vs, flags=re.IGNORECASE):
+                        attr_parts.append(f'style="{xml_escape(vs)}"')
+                elif kl in ("data-author", "data-time", "data-rev-id", "title", "color"):
+                    attr_parts.append(f'{kl}="{xml_escape(vs)}"')
+            a_str = (" " + " ".join(attr_parts)) if attr_parts else ""
+            self.out.append(f"<{tl}{a_str}{'/' if tl in void_tags else ''}>")
+
+        def handle_endtag(self, tag: str) -> None:
+            tl = tag.lower()
+            if tl in skip_content_tags:
+                self.skip_depth = max(0, self.skip_depth - 1)
+                return
+            if self.skip_depth > 0 or tl not in allowed_tags or tl in void_tags:
+                return
+            self.out.append(f"</{tl}>")
+
+        def handle_data(self, data: str) -> None:
+            if self.skip_depth > 0:
+                return
+            txt = text_eval_fn(data) if callable(text_eval_fn) else data
+            self.out.append(xml_escape(str(txt)))
+
+    parser = _SafeInlineParser()
+    try:
+        parser.feed(s)
+        parser.close()
+        return "".join(parser.out)
+    except Exception:
+        return xml_escape(text_eval_fn(s) if callable(text_eval_fn) else s)
 
 
 def _extract_embedded_report_table(cfg: dict[str, Any], runtime_params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1159,28 +1228,7 @@ def _render_single_block(
         s = str(raw_html or "").strip()
         if not s:
             return ""
-        # 仅保留安全的行内富文本标签（过滤 script / on* 事件 / 危险协议），并对文本节点中的动态表达式实时求值
-        s = re.sub(r"<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*/\s*\1\s*>", "", s, flags=re.IGNORECASE)
-        s = re.sub(r"\son[a-z]+\s*=\s*(['\"]).*?\1", "", s, flags=re.IGNORECASE)
-        s = re.sub(r"\b(?:javascript|vbscript|data)\s*:", "", s, flags=re.IGNORECASE)
-        parts = re.split(r"(<[^>]+>)", s)
-        out_parts: list[str] = []
-        for seg in parts:
-            if not seg:
-                continue
-            if seg.startswith("<") and seg.endswith(">"):
-                if re.match(r"^<\s*a\b", seg, flags=re.IGNORECASE):
-                    m_href = re.search(r'href\s*=\s*["\']([^"\']+)["\']', seg, flags=re.IGNORECASE)
-                    href = (m_href.group(1).strip() if m_href else "")
-                    if re.match(r"^(https?://|mailto:)", href, flags=re.IGNORECASE):
-                        out_parts.append(f'<a href="{xml_escape(href)}" target="_blank" rel="noopener">')
-                    else:
-                        out_parts.append("<span>")
-                else:
-                    out_parts.append(seg)
-            else:
-                out_parts.append(_eval_txt(seg))
-        return "".join(out_parts)
+        return _sanitize_doc_inline_html(s, text_eval_fn=_eval_txt)
 
     if btype == "heading":
         rich_h = _eval_rich_html(blk.get("html", ""))
@@ -1322,7 +1370,26 @@ def _render_single_block(
             "type": "section_break",
             "orientation": "landscape" if blk.get("orientation") == "landscape" else "portrait",
         }
-    if btype in ("divider", "pagebreak"):
+    if btype == "image":
+        return {
+            "id": bid,
+            "type": "image",
+            "src": str(blk.get("src") or blk.get("dataUrl") or ""),
+            "dataUrl": str(blk.get("dataUrl") or blk.get("src") or ""),
+            "caption": _eval_txt(blk.get("caption", "")),
+            "heightMm": float(blk.get("heightMm") or 56.0),
+            "align": str(blk.get("align") or "center"),
+            **({"w": int(blk["w"])} if blk.get("w") else {}),
+        }
+    if btype == "divider":
+        st = blk.get("style") if isinstance(blk.get("style"), dict) else {}
+        return {
+            "id": bid,
+            "type": "divider",
+            "color": str(blk.get("color") or st.get("color") or ""),
+            "height": float(blk.get("height") or st.get("height") or 0) or None,
+        }
+    if btype == "pagebreak":
         return {"id": bid, "type": btype}
     return None
 

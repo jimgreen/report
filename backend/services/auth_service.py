@@ -64,12 +64,33 @@ def _get_secret() -> bytes:
         if str(os.environ.get("REPORT_STRICT_SECRET") or "").strip().lower() in ("1", "true", "yes"):
             raise RuntimeError("生产模式已启用 REPORT_STRICT_SECRET=1，必须配置强环境变量 REPORT_SECRET")
         if _PROD_EPHEMERAL_SECRET is None:
-            _PROD_EPHEMERAL_SECRET = secrets.token_hex(32).encode("utf-8")
+            # 尝试在元库同目录持久化随机密钥（跨重启保持历史 enc:v1: 可解密）
+            key_bytes: bytes | None = None
+            try:
+                from pathlib import Path
+                from backend.db import get_meta_db_path
+                kf = Path(get_meta_db_path()).resolve().parent / ".report_secret.key"
+                if kf.exists():
+                    raw_k = kf.read_text(encoding="utf-8").strip()
+                    if len(raw_k) >= 32:
+                        key_bytes = raw_k.encode("utf-8")
+                if key_bytes is None:
+                    gen_k = secrets.token_hex(32)
+                    kf.parent.mkdir(parents=True, exist_ok=True)
+                    kf.write_text(gen_k, encoding="utf-8")
+                    try:
+                        os.chmod(kf, 0o600)
+                    except Exception:
+                        pass
+                    key_bytes = gen_k.encode("utf-8")
+            except Exception:
+                key_bytes = secrets.token_hex(32).encode("utf-8")
+            _PROD_EPHEMERAL_SECRET = key_bytes
             if not _PROD_SECRET_WARNED:
                 _PROD_SECRET_WARNED = True
                 import logging
                 logging.getLogger("report.security").warning(
-                    "REPORT_MODE=prod 未配置 REPORT_SECRET，已自动生成进程级随机密钥（重启后历史会话将失效），请尽快配置 REPORT_SECRET。"
+                    "REPORT_MODE=prod 未配置 REPORT_SECRET，已自动生成并持久化随机密钥，建议在生产环境显式配置 REPORT_SECRET。"
                 )
         return _PROD_EPHEMERAL_SECRET
     return _DEFAULT_SECRET.encode("utf-8")
@@ -273,26 +294,38 @@ def sign_session(
     role: str,
     tenant_id: str = "default",
     ttl_sec: int | None = None,
+    *,
+    scope: str = "",
 ) -> str:
-    """签发 V2 会话令牌（含过期时间戳 exp 与唯一 jti，支持服务端主动吊销）。"""
+    """签发 V2 会话令牌（含过期时间戳 exp、唯一 jti 与可选嵌入作用域 scope，支持服务端主动吊销）。"""
     tid = str(tenant_id or "default").strip() or "default"
     ttl = get_token_ttl_sec() if ttl_sec is None else max(1, int(ttl_sec))
     exp = int(time.time()) + ttl
     jti = secrets.token_hex(8)
-    payload = f"{username}:{role}:{tid}:{exp}:{jti}"
+    sc = str(scope or "").strip().replace(":", "|")
+    if sc:
+        payload = f"{username}:{role}:{tid}:{exp}:{jti}:{sc}"
+    else:
+        payload = f"{username}:{role}:{tid}:{exp}:{jti}"
     sig = hmac.new(_get_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
     return f"{payload}:{sig}"
 
 
 def verify_session(token: str | None) -> dict[str, Any] | None:
-    """校验会话令牌（支持 V2 6 段令牌并向后兼容历史 3/4 段令牌）。"""
+    """校验会话令牌（支持 V2 6/7 段令牌并向后兼容历史 3/4 段令牌）。"""
     if not token:
         return None
     parts = token.split(":")
     secret = _get_secret()
-    if len(parts) == 6:
-        username, role, tenant_id, exp_s, jti, sig = parts
-        payload = f"{username}:{role}:{tenant_id}:{exp_s}:{jti}"
+    if len(parts) in (6, 7):
+        if len(parts) == 7:
+            username, role, tenant_id, exp_s, jti, sc_raw, sig = parts
+            payload = f"{username}:{role}:{tenant_id}:{exp_s}:{jti}:{sc_raw}"
+            scope = sc_raw.replace("|", ":")
+        else:
+            username, role, tenant_id, exp_s, jti, sig = parts
+            payload = f"{username}:{role}:{tenant_id}:{exp_s}:{jti}"
+            scope = ""
         expected = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
         if not hmac.compare_digest(sig, expected):
             return None
@@ -304,13 +337,16 @@ def verify_session(token: str | None) -> dict[str, Any] | None:
             return None
         if _is_token_revoked(jti):
             return None
-        return {
+        res_sess: dict[str, Any] = {
             "username": username,
             "role": role,
             "tenant_id": tenant_id,
             "exp": exp,
             "jti": jti,
         }
+        if scope:
+            res_sess["scope"] = scope
+        return res_sess
     # 生产模式默认拒绝无 exp/jti 的历史 3/4 段不可吊销令牌（除非显式设置 REPORT_ALLOW_LEGACY_TOKEN=1）
     if get_runtime_mode() == "prod" and str(os.environ.get("REPORT_ALLOW_LEGACY_TOKEN") or "").strip() != "1":
         return None
@@ -511,13 +547,19 @@ def apply_dataset_rls_rows(
     filtered: list[dict[str, Any]] = []
     for row in rows:
         ok = True
+        lower_key_map = {str(k).lower(): k for k in row.keys()}
         for rule in active_rules:
             fld = str(rule.get("field_name") or "").strip()
-            if not fld or fld not in row:
+            if not fld:
                 continue
+            real_key = fld if fld in row else lower_key_map.get(fld.lower())
+            if real_key is None:
+                # Fail-Closed：启用 RLS 规则但结果行缺少目标列时剔除该行，防止绕过
+                ok = False
+                break
             op = str(rule.get("operator") or "=").strip().lower()
             target = _resolve_rls_value(str(rule.get("value_expr") or ""), ctx)
-            cell_s = "" if row.get(fld) is None else str(row.get(fld)).strip()
+            cell_s = "" if row.get(real_key) is None else str(row.get(real_key)).strip()
             if op in ("=", "==", "eq"):
                 if cell_s != target:
                     ok = False
@@ -618,13 +660,26 @@ def consume_embed_ticket(ticket: str, *, peek_only: bool = False) -> dict[str, A
             if (cur.rowcount or 0) != 1:
                 return None
     remain = max(60, int(row["expires_at"]) - now_ts)
-    sess_token = sign_session(row["username"], row["role"], row["tenant_id"] or "default", ttl_sec=remain)
+    tt = str(row["target_type"] or "").strip().lower()
+    tid_int = int(row["target_id"] or 0)
+    emb_scope = f"{tt}:{tid_int}" if (tt and tid_int > 0) else ""
+    eff_role = str(row["role"] or "viewer").strip().lower()
+    if emb_scope and eff_role not in ("admin",):
+        eff_role = "viewer"
+    sess_token = sign_session(
+        row["username"],
+        eff_role,
+        row["tenant_id"] or "default",
+        ttl_sec=remain,
+        scope=emb_scope,
+    )
     return {
         "username": row["username"],
-        "role": row["role"],
+        "role": eff_role,
         "tenant_id": row["tenant_id"] or "default",
         "target_type": row["target_type"],
-        "target_id": int(row["target_id"] or 0),
+        "target_id": tid_int,
+        "scope": emb_scope,
         "params": json.loads(row["params_json"] or "{}"),
         "expires_at": int(row["expires_at"]),
         "token": sess_token,

@@ -89,7 +89,9 @@ def resolve_vision_channel(cfg: dict[str, Any]) -> dict[str, Any]:
 
     if v_url:
         eff_url = v_url
-        eff_key = v_key or str(cfg.get("api_key") or "").strip()
+        main_url = str(cfg.get("api_url") or "").strip()
+        same_origin = bool(main_url and urlparse(v_url).netloc.lower() == urlparse(main_url).netloc.lower())
+        eff_key = v_key or (str(cfg.get("api_key") or "").strip() if same_origin else "")
         eff_provider = v_provider or ("ollama" if ("127.0.0.1" in v_url or "localhost" in v_url) else "custom")
         eff_model = v_model or "gpt-4o"
         if eff_model.lower().startswith("offline-vision") or eff_model.lower() in _TEXT_ONLY_VISION_MODELS:
@@ -186,9 +188,15 @@ def save_ai_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
             except Exception:
                 prev_raw = {}
 
+        provider_val = str(payload.get("provider") or "offline").strip().lower()
+        api_url_val = str(payload.get("api_url") or "").strip()
+        v_url_val = str(payload.get("vision_api_url") or "").strip()
+        prev_api_url = str(prev_raw.get("api_url") or "").strip()
+        prev_v_url = str(prev_raw.get("vision_api_url") or "").strip()
+
         raw_key = str(payload.get("api_key") or "").strip()
         if raw_key == "******":
-            enc_key = str(prev_raw.get("api_key") or "")
+            enc_key = "" if (api_url_val and prev_api_url and api_url_val != prev_api_url) else str(prev_raw.get("api_key") or "")
         elif raw_key:
             enc_key = encrypt_secret_value(raw_key)
         else:
@@ -197,16 +205,14 @@ def save_ai_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
         if "vision_api_key" in payload:
             raw_vkey = str(payload.get("vision_api_key") or "").strip()
             if raw_vkey == "******":
-                enc_vkey = str(prev_raw.get("vision_api_key") or "")
+                enc_vkey = "" if (v_url_val and prev_v_url and v_url_val != prev_v_url) else str(prev_raw.get("vision_api_key") or "")
             elif raw_vkey:
                 enc_vkey = encrypt_secret_value(raw_vkey)
             else:
                 enc_vkey = ""
         else:
-            enc_vkey = str(prev_raw.get("vision_api_key") or "")
+            enc_vkey = "" if (v_url_val and prev_v_url and v_url_val != prev_v_url) else str(prev_raw.get("vision_api_key") or "")
 
-        provider_val = str(payload.get("provider") or "offline").strip().lower()
-        api_url_val = str(payload.get("api_url") or "").strip()
         if provider_val != "offline" and api_url_val:
             _validate_ai_api_url(api_url_val, provider=provider_val)
 
@@ -1003,6 +1009,7 @@ def ai_suggest_sql(prompt: str, schema_summary: str) -> dict[str, Any]:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         try:
+            _validate_ai_api_url(api_url, provider=str(cfg.get("provider") or ""))
             with httpx.Client(timeout=float(cfg.get("timeout_sec") or 15.0)) as client:
                 resp = client.post(
                     api_url,
@@ -1707,11 +1714,15 @@ def ai_refine_template(
                 canvas["theme"] = "scifi"
                 canvas["palette"] = pal_k
                 canvas["bg"] = bg_hex
+                canvas["bgColor"] = bg_hex
+                canvas["skinKey"] = "deep_blue"
                 changes.append(f"画布主题与配色已切换为「{pal_k}」({bg_hex})")
                 break
         if any(k in ins for k in ("浅色", "亮色", "白底")):
             canvas["theme"] = "light"
             canvas["bg"] = "#F8FAFC"
+            canvas["bgColor"] = "#F8FAFC"
+            canvas["skinKey"] = "clean_light"
             changes.append("画布已切换为极简浅色风格")
 
         # 改大屏标题栏文字
@@ -1789,10 +1800,14 @@ def ai_refine_template(
             if m_title and "0,0" in cells:
                 cells["0,0"]["value"] = m_title.group(1).strip()
             if any(k in ins for k in ("预警", "标红", "高亮", "条件格式")):
-                cf = sh.setdefault("condFormats", [])
+                cf = sh.setdefault("conditionalFormats", [])
                 m_th = re.search(r"(\d+(?:\.\d+)?)", ins)
                 th = float(m_th.group(1)) if m_th else 80.0
-                cf.append({"col": max(1, int(sh.get("cols") or 3) - 1), "op": "gte", "value": th, "bg": "#fee2e2", "color": "#b91c1c", "bold": True})
+                c_idx = max(1, int(sh.get("cols") or 3) - 1)
+                r_end = max(2, int(sh.get("rows") or 20) - 1)
+                from backend.services.formula_engine import format_a1
+                rng_s = f"{format_a1(1, c_idx)}:{format_a1(r_end, c_idx)}"
+                cf.append({"range": rng_s, "r1": 1, "c1": c_idx, "r2": r_end, "c2": c_idx, "operator": "gte", "op": "gte", "value": th, "bg": "#fee2e2", "color": "#b91c1c", "bold": True})
                 changes.append(f"已追加条件格式预警规则（>= {th} 自动红底粗体高亮）")
             if any(k in ins for k in ("冻结", "表头固定")):
                 sh["freeze"] = {"row": 2, "col": 1}
@@ -1897,19 +1912,26 @@ def ai_refine_template(
                                 if tt == "document":
                                     cfg.setdefault("page", {})["watermarkText"] = wm_v
                                 elif tt == "report":
-                                    (cfg.get("sheets") or [{}])[0].setdefault("pageSetup", {})["watermarkText"] = wm_v
+                                    cfg.setdefault("printConfig", {})["watermarkText"] = wm_v
+                                    if cfg.get("sheets"):
+                                        cfg["sheets"][0].setdefault("pageSetup", {})["watermarkText"] = wm_v
                                 changes.append(f"LLM 精修：已设置防伪水印「{wm_v}」")
                             if patch.get("orientation") in ("portrait", "landscape"):
                                 ori = patch["orientation"]
                                 if tt == "document":
                                     cfg.setdefault("page", {})["orientation"] = ori
                                 elif tt == "report":
-                                    (cfg.get("sheets") or [{}])[0].setdefault("pageSetup", {})["orientation"] = ori
+                                    cfg.setdefault("printConfig", {})["orientation"] = ori
+                                    if cfg.get("sheets"):
+                                        cfg["sheets"][0].setdefault("pageSetup", {})["orientation"] = ori
                                 changes.append(f"LLM 精修：已切换页面方向为 {ori}")
                             if patch.get("theme") in ("scifi", "light") and tt == "dashboard":
                                 th = patch["theme"]
+                                bg_hex = "#071122" if th == "scifi" else "#F8FAFC"
                                 cfg.setdefault("canvas", {})["theme"] = th
-                                cfg["canvas"]["bg"] = "#071122" if th == "scifi" else "#F8FAFC"
+                                cfg["canvas"]["bg"] = bg_hex
+                                cfg["canvas"]["bgColor"] = bg_hex
+                                cfg["canvas"]["skinKey"] = "deep_blue" if th == "scifi" else "clean_light"
                                 changes.append(f"LLM 精修：画布主题已切换为 {th}")
                             if patch.get("add_ai_block") and tt == "document":
                                 cfg.setdefault("blocks", []).append({
@@ -1923,7 +1945,7 @@ def ai_refine_template(
                             if patch.get("add_sign_footer") and tt == "document":
                                 cfg.setdefault("blocks", []).append({
                                     "id": f"sign_{secrets.token_hex(2)}",
-                                    "type": "sign_footer",
+                                    "type": "signature",
                                     "left": "制表人：___________",
                                     "center": "审核人：___________",
                                     "right": "日期：#{_today}",

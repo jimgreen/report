@@ -6,7 +6,7 @@
  * - assets：自定义字体管理与离线 GeoJSON 地图库
  */
 
-import { api, showToast } from "./api.js";
+import { api, buildAuthHeaders, showToast } from "./api.js";
 import { renderEnterpriseOpsPanels } from "./enterprise_ui.js";
 import { t } from "./i18n.js";
 import { renderEdgeSyncPanel } from "./v20_studio_ui.js";
@@ -153,7 +153,7 @@ export class OpsUI {
               <div class="toolbar-inline">
                 <input class="ctrl-input" id="opsAuditSearch" value="${esc(this.auditKeyword)}" placeholder="用户 / 路径筛选..." style="width:150px;height:24px;" />
                 <button class="btn btn-xs" id="btnOpsAuditQuery">筛选</button>
-                <a class="btn btn-xs" href="/api/audit-logs/export${localStorage.getItem("report_token") ? `?token=${encodeURIComponent(localStorage.getItem("report_token"))}` : ""}" download>导出 CSV</a>
+                <button type="button" class="btn btn-xs" id="btnOpsAuditExportCsv">导出 CSV</button>
               </div>
             </div>
             <div class="table-wrap">
@@ -462,7 +462,7 @@ export class OpsUI {
         <div class="kpi-item"><span class="kpi-label">DB</span><span class="kpi-val mono">${d.meta_db_kb}</span><span class="kpi-unit">KB</span></div>
         <div class="kpi-item"><span class="kpi-label">Cache</span><span class="kpi-val mono">${(d.cache && d.cache.hit_rate_pct) || 0}%</span></div>
         <div style="flex:1;"></div>
-        <a class="btn btn-xs" href="/api/system/backup${localStorage.getItem("report_token") ? `?token=${encodeURIComponent(localStorage.getItem("report_token"))}` : ""}" download>${t("act.backup")}</a>
+        <button type="button" class="btn btn-xs" id="btnOpsSystemBackup">${t("act.backup")}</button>
         <button class="btn btn-xs" id="btnOpsRefresh">${t("act.refresh")}</button>
       </div>
       ${bodyHtml}
@@ -474,6 +474,26 @@ export class OpsUI {
         this.render();
       });
     });
+
+    const _downloadAuthBlob = async (url, fallbackName) => {
+      try {
+        const resp = await fetch(url, { headers: buildAuthHeaders() });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download = fallbackName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+      } catch (err) {
+        showToast(`下载失败: ${err?.message || err}`, "danger");
+      }
+    };
+    document.getElementById("btnOpsAuditExportCsv")?.addEventListener("click", () => _downloadAuthBlob("/api/audit-logs/export", "audit_logs.csv"));
+    document.getElementById("btnOpsSystemBackup")?.addEventListener("click", () => _downloadAuthBlob("/api/system/backup", "report_backup.db"));
 
     if (this.activeTab === "edge_sync") {
       const mount = document.getElementById("opsEdgeSyncMount");
@@ -587,10 +607,10 @@ export class OpsUI {
         if (!to) { showToast("请输入测试收件人邮箱", "warn"); return; }
         try {
           const res = await api.testSmtp(to);
-          if (box) box.innerHTML = `<span style="color:${res.ok ? "var(--ok)" : "var(--warn)"};">${res.message || ""}</span>`;
+          if (box) box.innerHTML = `<span style="color:${res.ok ? "var(--ok)" : "var(--warn)"};">${esc(res.message || "")}</span>`;
           showToast(res.ok ? "测试邮件发送成功" : (res.message || "未配置 SMTP"), res.ok ? "ok" : "warn");
         } catch (err) {
-          if (box) box.innerHTML = `<span style="color:var(--danger);">${err.message}</span>`;
+          if (box) box.innerHTML = `<span style="color:var(--danger);">${esc(err?.message || err)}</span>`;
           showToast(err.message, "danger");
         }
       });
@@ -817,9 +837,9 @@ export class OpsUI {
             <option value="edge_sync" ${(j && j.job_type === "edge_sync") ? "selected" : ""}>edge_sync (边缘断网补传)</option>
           </select>
           <label id="jbTargetLbl">Document</label>
-          <select class="ctrl-select" id="jbTarget">${docs.map((d) => `<option value="${d.id}">${d.name}</option>`).join("")}</select>
+          <select class="ctrl-select" id="jbTarget">${docs.map((d) => `<option value="${d.id}">${escAttr(d.name)}</option>`).join("")}</select>
           <label>Dataset</label>
-          <select class="ctrl-select" id="jbDs">${datasets.map((d) => `<option value="${d.code}" ${(j && j.dataset_code === d.code) ? "selected" : ""}>${d.name}</option>`).join("")}</select>
+          <select class="ctrl-select" id="jbDs">${datasets.map((d) => `<option value="${escAttr(d.code)}" ${(j && j.dataset_code === d.code) ? "selected" : ""}>${escAttr(d.name)}</option>`).join("")}</select>
           <label>CRON 预设</label>
           <select class="ctrl-select" id="jbCronPreset">
             <option value="">按分钟间隔执行</option>
@@ -872,11 +892,11 @@ export class OpsUI {
       const jt = typeSel.value;
       if (jt === "doc_snapshot") {
         targetLbl.textContent = "Document";
-        targetSel.innerHTML = docs.map((d) => `<option value="${d.id}">${d.name}</option>`).join("");
+        targetSel.innerHTML = docs.map((d) => `<option value="${d.id}">${escAttr(d.name)}</option>`).join("");
         fmtSel.innerHTML = `<option value="docx">docx (Word)</option><option value="wps">wps (WPS)</option><option value="doc">doc</option><option value="pdf">pdf</option><option value="ofd">ofd (国标版式)</option><option value="html">html</option>`;
       } else {
         targetLbl.textContent = "Report";
-        targetSel.innerHTML = reports.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
+        targetSel.innerHTML = reports.map((r) => `<option value="${r.id}">${escAttr(r.name)}</option>`).join("");
         fmtSel.innerHTML = `<option value="xlsx">xlsx</option><option value="ofd">ofd (国标版式)</option><option value="html">html</option>`;
       }
       if (j && j.target_id) targetSel.value = String(j.target_id);
