@@ -6,7 +6,7 @@ import json
 from backend.db import get_meta_conn, get_sample_db_path, now_iso
 
 
-SEED_ALL_VERSION = "v24.4"
+SEED_ALL_VERSION = "v24.9"
 _BUILTIN_SQLITE_NAMES = (
     "sample_business.db",
     "energy_demo.db",

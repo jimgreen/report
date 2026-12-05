@@ -208,7 +208,10 @@ export const WIDGET_SIGNALS = {
   ctrl_group_box: [{ id: "onToggleCollapse", label: "折叠切换" }],
   ctrl_dialog: [
     { id: "onOpen", label: "弹窗打开" },
-    { id: "onClose", label: "弹窗关闭" },
+    { id: "onAccept", label: "确认提交 (Accepted)" },
+    { id: "onReject", label: "取消关闭 (Rejected)" },
+    { id: "onActionButton", label: "点击自定义按钮" },
+    { id: "onClose", label: "弹窗关闭（任意结果）" },
   ],
   xy_curve: [{ id: "onSeriesClick", label: "点击数据点" }],
   ctrl_tree_table: [
@@ -275,9 +278,12 @@ export const SLOT_ACTIONS = [
   { id: "set_var", label: "更新状态变量" },
   { id: "refresh_widget", label: "刷新目标数据" },
   { id: "switch_tab", label: "切换容器页签" },
-  { id: "switch_screen_page", label: "切换大屏子页" },
+  { id: "switch_screen_page", label: "切换大屏子页（可传参）" },
+  { id: "page_back", label: "返回上一子页" },
+  { id: "call_page", label: "跨页调用与传参" },
   { id: "open_dialog", label: "打开弹窗容器" },
-  { id: "close_dialog", label: "关闭弹窗容器" },
+  { id: "close_dialog", label: "关闭弹窗容器（可提交/取消）" },
+  { id: "confirm_branch", label: "确认/取消双分支弹窗" },
   { id: "set_widget_state", label: "显隐与启禁用" },
   { id: "exec_command", label: "执行受控指令" },
   { id: "db_mutate", label: "写入数据库表" },
@@ -339,7 +345,18 @@ export function getDefaultWidgetStyle(type) {
   if (type === "ctrl_tab_container") return { tabs: [{ key: "tab_1", label: "页签 1" }, { key: "tab_2", label: "页签 2" }], activeTab: "tab_1" };
   if (type === "ctrl_group_box") return { collapsible: true };
   if (type === "ctrl_stack_container") return { tabs: [{ key: "layer_1", label: "视图层 1" }, { key: "layer_2", label: "视图层 2" }], activeTab: "layer_1" };
-  if (type === "ctrl_dialog") return { width: 480, height: 260 };
+  if (type === "ctrl_dialog") {
+    return {
+      width: 480,
+      height: 280,
+      showFooter: true,
+      okText: "确认",
+      cancelText: "取消",
+      okDanger: false,
+      closeOnMask: true,
+      extraButtons: [],
+    };
+  }
   if (type === "ctrl_tree_table") return { groupField: "", labelField: "", actionLabel: "操控", columns: [] };
   if (type === "ctrl_split_button") return { text: "执行下发", variant: "primary", menuItems: [{ value: "dry_run", label: "仅预演校验" }, { value: "commit", label: "下发并固化" }, { value: "broadcast", label: "全站同步下发" }] };
   if (type === "ctrl_status_bar") return { leftText: "系统在线", centerText: "当前状态：{{var._ui_state}}", rightText: "就绪", showClock: true };

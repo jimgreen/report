@@ -28,7 +28,7 @@ import { isGeoEngineWidget, getGeoGeomKind } from "./geo_engines.js";
 import { DOC_SHAPE_GROUPS, getShapeMeta } from "./doc_shapes.js";
 import { getScreenDecorationMeta, renderDecoPaletteHtml, getScreenSkinPreset } from "./screen_skins.js";
 import { uploadDataUrlAsAsset } from "./media_assets.js";
-import { ScreenRuntime, renderScreenWithContainers, resolveContainerTabs } from "./screen_runtime.js";
+import { ScreenRuntime, createScreenSharedState, renderScreenWithContainers, resolveContainerTabs } from "./screen_runtime.js";
 import {
   UNIVERSAL_WIDGET_LIBRARY,
   TH_CLIP_BI_TAG,
@@ -74,6 +74,7 @@ export class ScreenDesigner {
     this.gridStep = Math.max(1, Number(localStorage.getItem("report_bi_grid_step") || 4));
     this.interactiveTestMode = false;
     this._testRuntime = null;
+    this._testSharedState = null;
     this.styleBrush = null;
     this.mockPreviewMode = false;
     this._carouselTimer = null;
@@ -945,9 +946,14 @@ export class ScreenDesigner {
         btn.classList.toggle("btn-primary", this.interactiveTestMode);
         btn.textContent = this.interactiveTestMode ? "■ 退出试跑" : "▶ 交互试跑";
       }
-      if (!this.interactiveTestMode && this._testRuntime) {
-        this._testRuntime.dispose();
-        this._testRuntime = null;
+      if (!this.interactiveTestMode) {
+        if (this._testRuntime) {
+          this._testRuntime.dispose();
+          this._testRuntime = null;
+        }
+        this._testSharedState = null;
+      } else {
+        this._testSharedState = createScreenSharedState(this.dashboard?.config || {});
       }
       document.getElementById("biCanvas")?.classList.toggle("bi-interactive-mode", this.interactiveTestMode);
       this.renderCanvas();
@@ -3327,6 +3333,7 @@ export class ScreenDesigner {
       try { this._testRuntime.dispose(); } catch { /* ignore */ }
       this._testRuntime = null;
     }
+    this._testSharedState = null;
     const canvas = document.getElementById("biCanvas");
     canvas?.classList.remove("bi-interactive-mode");
     if (this.interactiveTestMode) {
@@ -3373,6 +3380,9 @@ export class ScreenDesigner {
       this._testRuntime = null;
     }
     if (this.interactiveTestMode) {
+      if (!this._testSharedState) {
+        this._testSharedState = createScreenSharedState(this.dashboard.config || {});
+      }
       const testRt = new ScreenRuntime({
         config: this.dashboard.config || {},
         widgets: this.widgets || [],
@@ -3381,6 +3391,8 @@ export class ScreenDesigner {
         dashboardId: this.dashboard?.id || null,
         draftConfig: this.dashboard?.config || null,
         interactive: true,
+        sharedState: this._testSharedState,
+        activePageIdx: this.activePageIdx,
         confirmDanger: this.ctx?.confirmDanger,
         onDataRefreshed: (dsMap) => {
           this.datasetsMap = { ...(this.datasetsMap || {}), ...(dsMap || {}) };
@@ -3437,6 +3449,9 @@ export class ScreenDesigner {
         },
         { runtime: testRt, datasetsMap: this.datasetsMap || {}, designMode: false }
       );
+      requestAnimationFrame(() => {
+        if (this._testRuntime === testRt) testRt.flushPendingPageCalls();
+      });
       return;
     }
     this._renderUserGuides(canvas);
@@ -6363,6 +6378,16 @@ export class ScreenDesigner {
         <div class="prop-group-title">QGroupBox 分组框</div>
         <div class="prop-row"><label>允许折叠</label><input type="checkbox" id="biWGrpCollapse" ${st.collapsible ? "checked" : ""} /></div>
       `;
+    } else if (w.type === "ctrl_dialog") {
+      ctrlSpecHtml = `
+        <div class="prop-group-title">QDialog 页面内弹窗</div>
+        <div class="prop-row"><label>底部按钮栏</label><input type="checkbox" id="biWDlgFooter" ${st.showFooter !== false ? "checked" : ""} /></div>
+        <div class="prop-row"><label>确认按钮</label><input class="ctrl-input" id="biWDlgOkText" value="${escA(st.okText ?? "确认")}" /></div>
+        <div class="prop-row"><label>取消按钮</label><input class="ctrl-input" id="biWDlgCancelText" value="${escA(st.cancelText ?? "取消")}" /></div>
+        <div class="prop-row"><label>高危确认</label><input type="checkbox" id="biWDlgOkDanger" ${st.okDanger ? "checked" : ""} /></div>
+        <div class="prop-row"><label>遮罩关闭</label><input type="checkbox" id="biWDlgMaskClose" ${st.closeOnMask !== false ? "checked" : ""} /></div>
+        <div class="prop-row"><label>附加按钮</label><textarea class="ctrl-textarea mono" id="biWDlgExtraBtns" rows="2" style="font-size:10.5px;" placeholder='[{"key":"draft","label":"暂存"}]'>${escA(JSON.stringify(Array.isArray(st.extraButtons) ? st.extraButtons : []))}</textarea></div>
+      `;
     } else if (w.type === "ctrl_date_range") {
       ctrlSpecHtml = `
         <div class="prop-group-title">快捷时间范围</div>
@@ -6575,6 +6600,17 @@ export class ScreenDesigner {
     wrap.querySelector("#biWInpPat")?.addEventListener("change", (e) => { st.pattern = e.target.value.trim(); this.renderCanvas(); });
     wrap.querySelector("#biWCtrlDefChk")?.addEventListener("change", (e) => { st.defaultValue = e.target.checked; this.renderCanvas(); });
     wrap.querySelector("#biWGrpCollapse")?.addEventListener("change", (e) => { st.collapsible = e.target.checked; this.renderCanvas(); });
+    wrap.querySelector("#biWDlgFooter")?.addEventListener("change", (e) => { st.showFooter = e.target.checked; this.renderCanvas(); });
+    wrap.querySelector("#biWDlgOkText")?.addEventListener("change", (e) => { st.okText = e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWDlgCancelText")?.addEventListener("change", (e) => { st.cancelText = e.target.value; this.renderCanvas(); });
+    wrap.querySelector("#biWDlgOkDanger")?.addEventListener("change", (e) => { st.okDanger = e.target.checked; this.renderCanvas(); });
+    wrap.querySelector("#biWDlgMaskClose")?.addEventListener("change", (e) => { st.closeOnMask = e.target.checked; });
+    wrap.querySelector("#biWDlgExtraBtns")?.addEventListener("change", (e) => {
+      try {
+        const arr = JSON.parse(e.target.value || "[]");
+        if (Array.isArray(arr)) { st.extraButtons = arr; this.renderCanvas(); }
+      } catch { showToast("附加按钮 JSON 格式有误", "warn"); }
+    });
     wrap.querySelector("#biWDrPreset")?.addEventListener("change", (e) => { st.defaultPreset = e.target.value; this.renderCanvas(); });
     wrap.querySelector("#biWTreeJson")?.addEventListener("change", (e) => {
       try { const arr = JSON.parse(e.target.value || "[]"); if (Array.isArray(arr)) { st.nodes = arr; this.renderCanvas(); } } catch { showToast("树节点 JSON 格式有误", "warn"); }
@@ -6777,6 +6813,21 @@ export class ScreenDesigner {
     return tables;
   }
 
+  /** 收集全部子页组件列表（附带页索引与页名，供跨页交互与弹窗选择） */
+  _getAllPageWidgets() {
+    const pages = Array.isArray(this.pages) && this.pages.length
+      ? this.pages
+      : [{ name: "主页面", widgets: this.widgets || [] }];
+    const out = [];
+    pages.forEach((pg, pi) => {
+      const pName = pg?.name || `页面 ${pi + 1}`;
+      (pg?.widgets || []).forEach((w) => {
+        out.push({ widget: w, pageIdx: pi, pageName: pName });
+      });
+    });
+    return out;
+  }
+
   /** 生成「值来源」全选择题下拉 + 选自定义才展开的短输入 */
   _buildValuePickerHtml(idPrefix, srcWidget, currentVal = "{{event.value}}") {
     const escA = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -6785,6 +6836,15 @@ export class ScreenDesigner {
       { v: "{{event.value}}", lbl: "当前事件值" },
       { v: "{{event.label}}", lbl: "当前事件文本" },
     ];
+    if (srcWidget?.type === "ctrl_dialog") {
+      options.push({ v: "{{event.result}}", lbl: "弹窗结果 (accepted/rejected)" });
+      options.push({ v: "{{event.buttonKey}}", lbl: "弹窗附加按钮 Key" });
+      (this.widgets || [])
+        .filter((x) => x.parentId === srcWidget.id && String(x.type || "").startsWith("ctrl_") && !CONTAINER_WIDGET_TYPES.has(x.type))
+        .forEach((cw) => {
+          options.push({ v: `{{event.form.${cw.id}}}`, lbl: `弹窗表单 · ${this._displayWidgetTitle(cw)}` });
+        });
+    }
     const allDs = this.ctx.getDatasets ? this.ctx.getDatasets() : [];
     const srcDsCode = srcWidget?.dataConfig?.datasetCode;
     const srcDs = srcDsCode ? allDs.find((d) => d.code === srcDsCode) : null;
@@ -6914,21 +6974,33 @@ export class ScreenDesigner {
     const activeSig = editing?.signal || presetSignal || sigs[0]?.id || "onChange";
     const activeSlot = editing?.slot || "set_widget_value";
     let activeTarget = editing?.targetId || presetTargetId || "";
-    const logTargets = `<option value="">— 无 —</option>` + this.widgets.filter((x) => x.type === "ctrl_log").map((x) => `<option value="${x.id}" ${ep.logTargetId === x.id ? "selected" : ""}>${this._displayWidgetTitle(x)}</option>`).join("");
+    const escV = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const allPageEntries = this._getAllPageWidgets();
+    const allWidgetsFlat = allPageEntries.map((e) => e.widget);
+    const logTargets = `<option value="">— 无 —</option>` + allPageEntries
+      .filter((e) => e.widget.type === "ctrl_log")
+      .map((e) => `<option value="${e.widget.id}" ${ep.logTargetId === e.widget.id ? "selected" : ""}>${e.pageIdx === this.activePageIdx ? "" : `[第${e.pageIdx + 1}页] `}${escV(this._displayWidgetTitle(e.widget))}</option>`)
+      .join("");
     const cmdOpts = `<option value="">— 选择指令 —</option>` + cmds.map((c) => `<option value="${c.code}" ${ep.command_code === c.code ? "selected" : ""}>${c.name}</option>`).join("");
     const rptOpts = `<option value="">— 选择报表 —</option>` + reports.map((r) => `<option value="${r.id}" ${Number(ep.report_id) === Number(r.id) ? "selected" : ""}>${r.name}</option>`).join("");
-    const escV = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const allVars = this._collectScreenVars();
 
     const buildTargetOptsHtml = (slot, curTarget) => {
-      const rank = (x) => {
-        if (slot === "open_dialog" || slot === "close_dialog") return x.type === "ctrl_dialog" ? 0 : 1;
-        if (slot === "switch_tab") return ["ctrl_tab_container", "ctrl_stack_container", "ctrl_tabs"].includes(x.type) ? 0 : 1;
-        if (slot === "refresh_widget") return !String(x.type || "").startsWith("ctrl_") ? 0 : 1;
-        return x.id === srcWidget.id ? 2 : 0;
+      const rank = (e) => {
+        const x = e.widget;
+        const pagePenalty = e.pageIdx === this.activePageIdx ? 0 : 10;
+        if (slot === "open_dialog" || slot === "close_dialog") return (x.type === "ctrl_dialog" ? 0 : 20) + pagePenalty;
+        if (slot === "switch_tab") return (["ctrl_tab_container", "ctrl_stack_container", "ctrl_tabs"].includes(x.type) ? 0 : 20) + pagePenalty;
+        if (slot === "refresh_widget") return (!String(x.type || "").startsWith("ctrl_") ? 0 : 20) + pagePenalty;
+        return (x.id === srcWidget.id ? 5 : 0) + pagePenalty;
       };
-      const sorted = [...this.widgets].sort((a, b) => rank(a) - rank(b));
-      return `<option value="">— 无 / 自动 —</option>` + sorted.map((x) => `<option value="${x.id}" ${curTarget === x.id ? "selected" : ""}>${escV(this._widgetOptionLabel(x))}</option>`).join("");
+      const sorted = [...allPageEntries].sort((a, b) => rank(a) - rank(b));
+      return `<option value="">— 无 / 自动 —</option>` + sorted.map((e) => {
+        const pTag = this.pages.length > 1
+          ? (e.pageIdx === this.activePageIdx ? "[当前页] " : `[第${e.pageIdx + 1}页·${e.pageName}] `)
+          : "";
+        return `<option value="${e.widget.id}" ${curTarget === e.widget.id ? "selected" : ""}>${escV(pTag + this._widgetOptionLabel(e.widget))}</option>`;
+      }).join("");
     };
 
     const confirmPresets = ["", "确认执行此操作？", "确认提交并写入数据库？"];
@@ -7008,7 +7080,7 @@ export class ScreenDesigner {
     const renderDyn = () => {
       const sl = slotSel?.value || "set_widget_value";
       const tid = targetSel?.value || "";
-      const targetW = this.widgets.find((x) => x.id === tid) || null;
+      const targetW = allWidgetsFlat.find((x) => x.id === tid) || null;
       if (!dynBox) return;
       dynBox.style.display = "";
 
@@ -7065,15 +7137,214 @@ export class ScreenDesigner {
         ts?.addEventListener("change", () => { if (tc) tc.style.display = ts.value === "__custom__" ? "" : "none"; });
       } else if (sl === "switch_screen_page") {
         const curIdx = Number(ep.pageIndex ?? 0);
+        const pushHist = ep.pushHistory !== false;
         dynBox.innerHTML = `
           <label>目标子页</label>
-          <select class="ctrl-select" id="ixPageIdx">
-            ${this.pages.map((pg, pi) => `<option value="${pi}" ${curIdx === pi ? "selected" : ""}>第 ${pi + 1} 页 · ${escV(pg.name || `页面 ${pi + 1}`)}</option>`).join("")}
-          </select>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select class="ctrl-select" id="ixPageIdx" style="flex:1;">
+              ${this.pages.map((pg, pi) => `<option value="${pi}" ${curIdx === pi ? "selected" : ""}>第 ${pi + 1} 页 · ${escV(pg.name || `页面 ${pi + 1}`)}</option>`).join("")}
+            </select>
+            <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;">
+              <input type="checkbox" id="ixPagePushHist" ${pushHist ? "checked" : ""} /> 记入返回栈
+            </label>
+          </div>
+          <label style="align-self:start;padding-top:4px;">传入参数</label><div id="ixPageParamsKv"></div>
         `;
-      } else if (sl === "open_dialog" || sl === "close_dialog") {
-        dynBox.innerHTML = "";
-        dynBox.style.display = "none";
+        this._renderKvPicker(document.getElementById("ixPageParamsKv"), allVars, ep.pageParams || {}, srcWidget, { prefix: "pgp", addLabel: "添加切页变量" });
+      } else if (sl === "page_back") {
+        const fbIdx = ep.fallbackPageIndex ?? 0;
+        dynBox.innerHTML = `
+          <label>空栈回落</label>
+          <select class="ctrl-select" id="ixBackFallback">
+            ${this.pages.map((pg, pi) => `<option value="${pi}" ${Number(fbIdx) === pi ? "selected" : ""}>第 ${pi + 1} 页 · ${escV(pg.name || `页面 ${pi + 1}`)}</option>`).join("")}
+          </select>
+          <label style="align-self:start;padding-top:4px;">回传参数</label><div id="ixBackParamsKv"></div>
+        `;
+        this._renderKvPicker(document.getElementById("ixBackParamsKv"), allVars, ep.returnParams || {}, srcWidget, { prefix: "bkp", addLabel: "添加回传变量" });
+      } else if (sl === "call_page") {
+        const curIdx = Number(ep.pageIndex ?? 0);
+        const curAct = ep.action || "set_widget_value";
+        const curSw = ep.switchToPage !== false;
+        const actionsList = Array.isArray(this.dashboard?.config?.actions) ? this.dashboard.config.actions : [];
+        dynBox.innerHTML = `
+          <label>目标子页</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select class="ctrl-select" id="ixCpPageIdx" style="flex:1;">
+              ${this.pages.map((pg, pi) => `<option value="${pi}" ${curIdx === pi ? "selected" : ""}>第 ${pi + 1} 页 · ${escV(pg.name || `页面 ${pi + 1}`)}</option>`).join("")}
+            </select>
+            <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;">
+              <input type="checkbox" id="ixCpSwitch" ${curSw ? "checked" : ""} /> 切换至该页
+            </label>
+          </div>
+          <label>调用动作</label>
+          <select class="ctrl-select" id="ixCpAction">
+            <option value="set_widget_value" ${curAct === "set_widget_value" ? "selected" : ""}>写入目标页组件值</option>
+            <option value="open_dialog" ${curAct === "open_dialog" ? "selected" : ""}>打开目标页弹窗</option>
+            <option value="refresh_widget" ${curAct === "refresh_widget" ? "selected" : ""}>刷新目标页图表/表格</option>
+            <option value="append_log" ${curAct === "append_log" ? "selected" : ""}>追加目标页终端日志</option>
+            <option value="switch_tab" ${curAct === "switch_tab" ? "selected" : ""}>切换目标页容器页签</option>
+            <option value="exec_action" ${curAct === "exec_action" ? "selected" : ""}>执行已注册动作</option>
+            <option value="none" ${curAct === "none" ? "selected" : ""}>仅传参不触发动作</option>
+          </select>
+          <label id="ixCpTargetLbl">目标页组件</label>
+          <select class="ctrl-select" id="ixCpTarget"></select>
+          <label id="ixCpValLbl">写入值 / Key</label>
+          <div id="ixCpValWrap">${this._buildValuePickerHtml("ixCpVal", srcWidget, ep.value ?? ep.tabKey ?? "{{event.value}}")}</div>
+          <label id="ixCpActIdLbl" style="display:none;">动作中心</label>
+          <select class="ctrl-select" id="ixCpActId" style="display:none;">
+            <option value="">— 选择动作 —</option>
+            ${actionsList.map((a) => `<option value="${escV(a.id)}" ${ep.actionId === a.id ? "selected" : ""}>${escV(a.name || a.id)}</option>`).join("")}
+          </select>
+          <label style="align-self:start;padding-top:4px;">传入参数</label><div id="ixCpParamsKv"></div>
+        `;
+        this._bindValuePicker(dynBox, "ixCpVal");
+        this._renderKvPicker(document.getElementById("ixCpParamsKv"), allVars, ep.pageParams || {}, srcWidget, { prefix: "cpp", addLabel: "添加跨页变量" });
+        const cpPageSel = document.getElementById("ixCpPageIdx");
+        const cpActSel = document.getElementById("ixCpAction");
+        const cpTargetSel = document.getElementById("ixCpTarget");
+        const syncCpControls = () => {
+          const pi = Number(cpPageSel?.value || 0);
+          const act = cpActSel?.value || "set_widget_value";
+          const pgWidgets = (this.pages[pi]?.widgets || []);
+          const sortedPgW = [...pgWidgets].sort((a, b) => {
+            if (act === "open_dialog") return (a.type === "ctrl_dialog" ? 0 : 1) - (b.type === "ctrl_dialog" ? 0 : 1);
+            if (act === "append_log") return (a.type === "ctrl_log" ? 0 : 1) - (b.type === "ctrl_log" ? 0 : 1);
+            if (act === "switch_tab") return (["ctrl_tab_container", "ctrl_stack_container", "ctrl_tabs"].includes(a.type) ? 0 : 1) - (["ctrl_tab_container", "ctrl_stack_container", "ctrl_tabs"].includes(b.type) ? 0 : 1);
+            return 0;
+          });
+          const curTid = cpTargetSel?.value || ep.targetWidgetId || ep.targetId || tid || "";
+          if (cpTargetSel) {
+            cpTargetSel.innerHTML = `<option value="">— 自动 / 无 —</option>` + sortedPgW.map((w) => `<option value="${w.id}" ${curTid === w.id ? "selected" : ""}>${escV(this._widgetOptionLabel(w))}</option>`).join("");
+          }
+          const needTarget = ["set_widget_value", "open_dialog", "refresh_widget", "append_log", "switch_tab"].includes(act);
+          const needVal = ["set_widget_value", "append_log", "switch_tab"].includes(act);
+          const needActId = act === "exec_action";
+          document.getElementById("ixCpTargetLbl").style.display = needTarget ? "" : "none";
+          if (cpTargetSel) cpTargetSel.style.display = needTarget ? "" : "none";
+          document.getElementById("ixCpValLbl").style.display = needVal ? "" : "none";
+          document.getElementById("ixCpValWrap").style.display = needVal ? "" : "none";
+          document.getElementById("ixCpActIdLbl").style.display = needActId ? "" : "none";
+          document.getElementById("ixCpActId").style.display = needActId ? "" : "none";
+        };
+        cpPageSel?.addEventListener("change", syncCpControls);
+        cpActSel?.addEventListener("change", syncCpControls);
+        syncCpControls();
+      } else if (sl === "open_dialog") {
+        dynBox.innerHTML = `
+          <label style="align-self:start;padding-top:4px;">弹窗参数</label><div id="ixDlgParamsKv"></div>
+        `;
+        this._renderKvPicker(document.getElementById("ixDlgParamsKv"), allVars, ep.dialogParams || {}, srcWidget, { prefix: "dlgp", addLabel: "打开时写入变量" });
+      } else if (sl === "close_dialog") {
+        const resVal = ep.result || "close";
+        dynBox.innerHTML = `
+          <label>关闭结果</label>
+          <select class="ctrl-select" id="ixDlgCloseRes">
+            <option value="close" ${resVal === "close" ? "selected" : ""}>仅关闭 (onClose)</option>
+            <option value="accept" ${resVal === "accept" ? "selected" : ""}>确认关闭 (onAccept + 收集表单)</option>
+            <option value="reject" ${resVal === "reject" ? "selected" : ""}>取消关闭 (onReject)</option>
+          </select>
+          <label style="align-self:start;padding-top:4px;">回传参数</label><div id="ixDlgRetParamsKv"></div>
+        `;
+        this._renderKvPicker(document.getElementById("ixDlgRetParamsKv"), allVars, ep.returnParams || {}, srcWidget, { prefix: "dlgr", addLabel: "关闭时写入变量" });
+      } else if (sl === "confirm_branch") {
+        const curLvl = ep.level || "warn";
+        const curResVar = ep.resultVar || "";
+        const rvSelVal = !curResVar ? "" : (allVars.includes(curResVar) ? curResVar : "__new__");
+        const firstOk = Array.isArray(ep.onConfirm) && ep.onConfirm[0] ? ep.onConfirm[0] : (ep.confirmSlot ? { slot: ep.confirmSlot, targetId: ep.confirmTargetId || "", params: ep.confirmParams || {} } : null);
+        const firstNo = Array.isArray(ep.onCancel) && ep.onCancel[0] ? ep.onCancel[0] : (ep.cancelSlot ? { slot: ep.cancelSlot, targetId: ep.cancelTargetId || "", params: ep.cancelParams || {} } : null);
+        const branchSlotOpts = (curS) => `
+          <option value="" ${!curS ? "selected" : ""}>— 不执行动作 —</option>
+          <option value="open_dialog" ${curS === "open_dialog" ? "selected" : ""}>打开弹窗 (QDialog)</option>
+          <option value="switch_screen_page" ${curS === "switch_screen_page" ? "selected" : ""}>切换子页</option>
+          <option value="page_back" ${curS === "page_back" ? "selected" : ""}>返回上一子页</option>
+          <option value="set_var" ${curS === "set_var" ? "selected" : ""}>写入状态变量</option>
+          <option value="set_widget_value" ${curS === "set_widget_value" ? "selected" : ""}>写入组件值</option>
+          <option value="refresh_widget" ${curS === "refresh_widget" ? "selected" : ""}>刷新图表/表格</option>
+          <option value="send_web_message" ${curS === "send_web_message" ? "selected" : ""}>弹出 Toast 提示</option>
+          <option value="exec_command" ${curS === "exec_command" ? "selected" : ""}>执行受控指令</option>
+        `;
+        const renderBranchRow = (pfx, title, item) => {
+          const bs = item?.slot || "";
+          const bt = item?.targetId || "";
+          const bp = item?.params || {};
+          return `
+            <label style="align-self:start;padding-top:4px;font-weight:600;color:${pfx === "Ok" ? "var(--accent)" : "var(--text-secondary)"};">${title}</label>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <div style="display:flex;gap:6px;">
+                <select class="ctrl-select" id="ixCb${pfx}Slot" style="width:150px;">${branchSlotOpts(bs)}</select>
+                <select class="ctrl-select" id="ixCb${pfx}Target" style="flex:1;">${buildTargetOptsHtml(bs || "open_dialog", bt)}</select>
+                <select class="ctrl-select" id="ixCb${pfx}Page" style="flex:1;display:none;">
+                  ${this.pages.map((pg, pi) => `<option value="${pi}" ${Number(bp.pageIndex ?? 0) === pi ? "selected" : ""}>第 ${pi + 1} 页 · ${escV(pg.name || `页面 ${pi + 1}`)}</option>`).join("")}
+                </select>
+                <select class="ctrl-select" id="ixCb${pfx}Cmd" style="flex:1;display:none;">${cmdOpts}</select>
+              </div>
+              <div id="ixCb${pfx}Extra" style="display:none;gap:6px;align-items:center;">
+                <input class="ctrl-input mono" id="ixCb${pfx}Var" value="${escV(bp.varName || "")}" placeholder="变量名" style="width:120px;display:none;" />
+                <input class="ctrl-input" id="ixCb${pfx}Val" value="${escV(bp.value ?? bp.content ?? "")}" placeholder="写入值 / 提示文案" style="flex:1;" />
+              </div>
+            </div>
+          `;
+        };
+        dynBox.innerHTML = `
+          <label>弹窗等级</label>
+          <div style="display:flex;gap:6px;">
+            <select class="ctrl-select" id="ixCbLevel" style="width:120px;">
+              <option value="info" ${curLvl === "info" ? "selected" : ""}>普通 (info)</option>
+              <option value="warn" ${curLvl === "warn" ? "selected" : ""}>警示 (warn)</option>
+              <option value="danger" ${curLvl === "danger" ? "selected" : ""}>高危 (danger)</option>
+            </select>
+            <input class="ctrl-input" id="ixCbTitle" value="${escV(ep.title || "操作确认")}" placeholder="弹窗标题" style="flex:1;" />
+          </div>
+          <label>提示正文</label>
+          <input class="ctrl-input" id="ixCbMsg" value="${escV(ep.message || "确认继续执行此操作？")}" placeholder="支持 {{vars.xxx}} 模板" />
+          <label>按钮文案</label>
+          <div class="prop-row2">
+            <input class="ctrl-input" id="ixCbOkTxt" value="${escV(ep.okText || "确认执行")}" placeholder="确认按钮" />
+            <input class="ctrl-input" id="ixCbCancelTxt" value="${escV(ep.cancelText || "取消")}" placeholder="取消按钮" />
+          </div>
+          <label>结果变量</label>
+          <div style="display:flex;gap:6px;">
+            <select class="ctrl-select mono" id="ixCbResVarSel" style="flex:1;">
+              <option value="" ${rvSelVal === "" ? "selected" : ""}>— 不写变量 —</option>
+              ${allVars.map((v) => `<option value="${escV(v)}" ${rvSelVal === v ? "selected" : ""}>${escV(v)}</option>`).join("")}
+              <option value="__new__" ${rvSelVal === "__new__" ? "selected" : ""}>＋ 新建变量...</option>
+            </select>
+            <input class="ctrl-input mono" id="ixCbResVarNew" value="${escV(rvSelVal === "__new__" ? curResVar : "")}" placeholder="变量名" style="width:110px;${rvSelVal === "__new__" ? "" : "display:none;"}" />
+            <select class="ctrl-select" id="ixLogTarget" style="flex:1;">${logTargets}</select>
+          </div>
+          ${renderBranchRow("Ok", "确认后执行", firstOk)}
+          ${renderBranchRow("No", "取消后执行", firstNo)}
+        `;
+        const rvSel = document.getElementById("ixCbResVarSel");
+        const rvNew = document.getElementById("ixCbResVarNew");
+        rvSel?.addEventListener("change", () => { if (rvNew) rvNew.style.display = rvSel.value === "__new__" ? "" : "none"; });
+        const bindBranchRow = (pfx, item) => {
+          const sEl = document.getElementById(`ixCb${pfx}Slot`);
+          const tEl = document.getElementById(`ixCb${pfx}Target`);
+          const pEl = document.getElementById(`ixCb${pfx}Page`);
+          const cEl = document.getElementById(`ixCb${pfx}Cmd`);
+          const xEl = document.getElementById(`ixCb${pfx}Extra`);
+          const vEl = document.getElementById(`ixCb${pfx}Var`);
+          if (cEl && item?.params?.command_code) cEl.value = item.params.command_code;
+          const syncB = () => {
+            const sv = sEl?.value || "";
+            if (tEl) {
+              tEl.style.display = ["open_dialog", "set_widget_value", "refresh_widget"].includes(sv) ? "" : "none";
+              if (tEl.style.display !== "none") {
+                const curV = tEl.value || item?.targetId || "";
+                tEl.innerHTML = buildTargetOptsHtml(sv, curV);
+              }
+            }
+            if (pEl) pEl.style.display = sv === "switch_screen_page" ? "" : "none";
+            if (cEl) cEl.style.display = sv === "exec_command" ? "" : "none";
+            if (xEl) xEl.style.display = ["set_var", "set_widget_value", "send_web_message"].includes(sv) ? "flex" : "none";
+            if (vEl) vEl.style.display = sv === "set_var" ? "" : "none";
+          };
+          sEl?.addEventListener("change", syncB);
+          syncB();
+        };
+        bindBranchRow("Ok", firstOk);
+        bindBranchRow("No", firstNo);
       } else if (sl === "set_widget_state") {
         dynBox.innerHTML = `
           <label>显隐状态</label>
@@ -7246,6 +7517,67 @@ export class ScreenDesigner {
         params.tabKey = ts === "__custom__" ? (document.getElementById("ixTabCustom")?.value || "") : (ts || "{{event.value}}");
       } else if (slot === "switch_screen_page") {
         params.pageIndex = Number(document.getElementById("ixPageIdx")?.value || 0);
+        params.pushHistory = document.getElementById("ixPagePushHist")?.checked !== false;
+        const pp = this._readKvPicker(document.getElementById("ixPageParamsKv"));
+        if (Object.keys(pp).length) params.pageParams = pp;
+      } else if (slot === "page_back") {
+        params.fallbackPageIndex = Number(document.getElementById("ixBackFallback")?.value || 0);
+        const rp = this._readKvPicker(document.getElementById("ixBackParamsKv"));
+        if (Object.keys(rp).length) params.returnParams = rp;
+      } else if (slot === "call_page") {
+        params.pageIndex = Number(document.getElementById("ixCpPageIdx")?.value || 0);
+        params.switchToPage = document.getElementById("ixCpSwitch")?.checked !== false;
+        params.action = document.getElementById("ixCpAction")?.value || "set_widget_value";
+        params.targetWidgetId = document.getElementById("ixCpTarget")?.value || "";
+        if (params.action === "switch_tab") params.tabKey = this._readValuePicker(dynBox, "ixCpVal", "{{event.value}}");
+        else if (params.action === "set_widget_value" || params.action === "append_log") params.value = this._readValuePicker(dynBox, "ixCpVal", "{{event.value}}");
+        else if (params.action === "exec_action") params.actionId = document.getElementById("ixCpActId")?.value || "";
+        const cp = this._readKvPicker(document.getElementById("ixCpParamsKv"));
+        if (Object.keys(cp).length) params.pageParams = cp;
+      } else if (slot === "open_dialog") {
+        const dp = this._readKvPicker(document.getElementById("ixDlgParamsKv"));
+        if (Object.keys(dp).length) params.dialogParams = dp;
+      } else if (slot === "close_dialog") {
+        params.result = document.getElementById("ixDlgCloseRes")?.value || "close";
+        const dr = this._readKvPicker(document.getElementById("ixDlgRetParamsKv"));
+        if (Object.keys(dr).length) params.returnParams = dr;
+      } else if (slot === "confirm_branch") {
+        params.level = document.getElementById("ixCbLevel")?.value || "warn";
+        params.title = document.getElementById("ixCbTitle")?.value.trim() || "操作确认";
+        params.message = document.getElementById("ixCbMsg")?.value.trim() || "确认继续执行此操作？";
+        params.okText = document.getElementById("ixCbOkTxt")?.value.trim() || "确认";
+        params.cancelText = document.getElementById("ixCbCancelTxt")?.value.trim() || "取消";
+        const rvs = document.getElementById("ixCbResVarSel")?.value || "";
+        const rv = rvs === "__new__" ? (document.getElementById("ixCbResVarNew")?.value.trim() || "") : rvs;
+        if (rv) params.resultVar = rv;
+        const lt = document.getElementById("ixLogTarget")?.value || "";
+        if (lt) params.logTargetId = lt;
+        const readBranch = (pfx) => {
+          const sv = document.getElementById(`ixCb${pfx}Slot`)?.value || "";
+          if (!sv) return [];
+          const step = { slot: sv, targetId: "", params: {} };
+          if (["open_dialog", "set_widget_value", "refresh_widget"].includes(sv)) {
+            step.targetId = document.getElementById(`ixCb${pfx}Target`)?.value || "";
+          }
+          if (sv === "switch_screen_page") {
+            step.params.pageIndex = Number(document.getElementById(`ixCb${pfx}Page`)?.value || 0);
+          } else if (sv === "exec_command") {
+            step.params.command_code = document.getElementById(`ixCb${pfx}Cmd`)?.value || "";
+          } else if (sv === "set_var") {
+            step.params.varName = document.getElementById(`ixCb${pfx}Var`)?.value.trim() || "decision";
+            step.params.value = document.getElementById(`ixCb${pfx}Val`)?.value ?? "";
+          } else if (sv === "set_widget_value") {
+            step.params.value = document.getElementById(`ixCb${pfx}Val`)?.value ?? "";
+          } else if (sv === "send_web_message") {
+            step.params.channel = "toast";
+            step.params.content = document.getElementById(`ixCb${pfx}Val`)?.value ?? "";
+          }
+          return [step];
+        };
+        const okSteps = readBranch("Ok");
+        const noSteps = readBranch("No");
+        if (okSteps.length) params.onConfirm = okSteps;
+        if (noSteps.length) params.onCancel = noSteps;
       } else if (slot === "set_widget_state") {
         const v = document.getElementById("ixVis")?.value;
         const d = document.getElementById("ixDis")?.value;
@@ -7316,9 +7648,12 @@ export class ScreenDesigner {
     const ixList = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
     const varsObj = this.dashboard.config.vars || {};
     const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const allEntries = this._getAllPageWidgets();
     const nameOf = (id) => {
-      const w = this.widgets.find((x) => x.id === id);
-      return w ? this._displayWidgetTitle(w) : (id || "—");
+      const e = allEntries.find((x) => x.widget.id === id);
+      if (!e) return id || "—";
+      const prefix = this.pages.length > 1 && e.pageIdx !== this.activePageIdx ? `[P${e.pageIdx + 1}] ` : "";
+      return `${prefix}${this._displayWidgetTitle(e.widget)}`;
     };
     const slotLabelOf = (slotId) => SLOT_ACTIONS.find((a) => a.id === slotId)?.label || slotId;
     const paramDigest = (ix) => {
@@ -7326,6 +7661,29 @@ export class ScreenDesigner {
       if (ix.slot === "set_var") return `${p.varName || ""}=${p.value ?? ""}`;
       if (ix.slot === "set_widget_value") return String(p.value ?? "").slice(0, 32);
       if (ix.slot === "switch_tab") return `${p.tabKey ?? ""}`;
+      if (ix.slot === "switch_screen_page") {
+        const pn = this.pages[Number(p.pageIndex || 0)]?.name || `第${Number(p.pageIndex || 0) + 1}页`;
+        const kv = p.pageParams ? Object.keys(p.pageParams).length : 0;
+        return `→ ${pn}${kv ? ` (+${kv}参)` : ""}`;
+      }
+      if (ix.slot === "page_back") {
+        const kv = p.returnParams ? Object.keys(p.returnParams).length : 0;
+        return `返回上一页${kv ? ` (+${kv}参)` : ""}`;
+      }
+      if (ix.slot === "call_page") {
+        const pn = this.pages[Number(p.pageIndex || 0)]?.name || `第${Number(p.pageIndex || 0) + 1}页`;
+        return `${pn} · ${p.action || "call"}${p.switchToPage === false ? " (静默)" : ""}`;
+      }
+      if (ix.slot === "open_dialog") {
+        const kv = p.dialogParams ? Object.keys(p.dialogParams).length : 0;
+        return kv ? `传参 ${kv} 项` : "打开弹窗";
+      }
+      if (ix.slot === "close_dialog") return `结果:${p.result || "close"}`;
+      if (ix.slot === "confirm_branch") {
+        const okN = Array.isArray(p.onConfirm) ? p.onConfirm.length : (p.confirmSlot ? 1 : 0);
+        const noN = Array.isArray(p.onCancel) ? p.onCancel.length : (p.cancelSlot ? 1 : 0);
+        return `[${p.level || "warn"}] ${p.title || "确认"} (✓${okN}/✕${noN})`;
+      }
       if (ix.slot === "exec_command") return `${p.command_code || ""} (${p.mode || "sync"})`;
       if (ix.slot === "db_mutate") return `${p.mode || "update"} ${p.table_name || ""}`;
       if (ix.slot === "send_web_message") return `${p.channel || "broadcast"}: ${p.title || ""}`;
@@ -8008,6 +8366,24 @@ export class ScreenDesigner {
           <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="${pfx}GrpCollapse" ${st.collapsible ? "checked" : ""} /> 显示折叠按钮</label>
         </div>`;
     }
+    if (w.type === "ctrl_dialog") {
+      return `
+        <div class="bi-mdl-subhead">QDialog 页面内弹窗</div>
+        <div class="prop-grid" style="grid-template-columns:86px 1fr;">
+          <label>底部按钮栏</label>
+          <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="${pfx}DlgFooter" ${st.showFooter !== false ? "checked" : ""} /> 显示确认/取消页脚</label>
+          <label>确认按钮</label>
+          <input class="ctrl-input" id="${pfx}DlgOkText" value="${escA(st.okText ?? "确认")}" />
+          <label>取消按钮</label>
+          <input class="ctrl-input" id="${pfx}DlgCancelText" value="${escA(st.cancelText ?? "取消")}" />
+          <label>高危样式</label>
+          <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="${pfx}DlgOkDanger" ${st.okDanger ? "checked" : ""} /> 确认按钮标红且默认聚焦取消</label>
+          <label>遮罩关闭</label>
+          <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" id="${pfx}DlgMaskClose" ${st.closeOnMask !== false ? "checked" : ""} /> 点击遮罩触发取消关闭</label>
+          <label>附加按钮</label>
+          <textarea class="ctrl-textarea mono" id="${pfx}DlgExtraBtns" rows="2" style="font-size:11px;" placeholder='[{"key":"draft","label":"暂存草稿"}]'>${escA(JSON.stringify(Array.isArray(st.extraButtons) ? st.extraButtons : []))}</textarea>
+        </div>`;
+    }
     if (w.type === "ctrl_date_range") {
       return `
         <div class="bi-mdl-subhead">快捷时间范围</div>
@@ -8115,6 +8491,18 @@ export class ScreenDesigner {
       if (q("CtrlDefChk")) st.defaultValue = q("CtrlDefChk").checked;
     } else if (w.type === "ctrl_group_box") {
       if (q("GrpCollapse")) st.collapsible = q("GrpCollapse").checked;
+    } else if (w.type === "ctrl_dialog") {
+      if (q("DlgFooter")) st.showFooter = q("DlgFooter").checked;
+      if (q("DlgOkText")) st.okText = q("DlgOkText").value;
+      if (q("DlgCancelText")) st.cancelText = q("DlgCancelText").value;
+      if (q("DlgOkDanger")) st.okDanger = q("DlgOkDanger").checked;
+      if (q("DlgMaskClose")) st.closeOnMask = q("DlgMaskClose").checked;
+      if (q("DlgExtraBtns")) {
+        try {
+          const arr = JSON.parse(q("DlgExtraBtns").value || "[]");
+          if (Array.isArray(arr)) st.extraButtons = arr;
+        } catch { showToast("附加按钮 JSON 格式有误，已保留原配置", "warn"); }
+      }
     } else if (w.type === "ctrl_date_range") {
       if (q("DrPreset")) st.defaultPreset = q("DrPreset").value;
     } else if (w.type === "ctrl_tree") {

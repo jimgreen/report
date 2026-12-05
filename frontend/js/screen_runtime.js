@@ -34,6 +34,23 @@ function _getPath(obj, pathStr) {
     .reduce((acc, k) => (acc != null && typeof acc === "object" ? acc[k] : undefined), obj);
 }
 
+export function createScreenSharedState(config = {}) {
+  return {
+    vars: { ...(config?.vars || {}) },
+    widgetValues: {},
+    widgetLogs: {},
+    widgetFlags: {},
+    actionDisabled: {},
+    proxyFilters: {},
+    stateMachine: config?.stateMachine ? JSON.parse(JSON.stringify(config.stateMachine)) : null,
+    pageHistory: [],
+    pendingPageCalls: [],
+    dialogStack: [],
+    dialogContexts: {},
+    activePageIdx: 0,
+  };
+}
+
 export class ScreenRuntime {
   constructor(opts = {}) {
     this.config = opts.config || {};
@@ -49,46 +66,68 @@ export class ScreenRuntime {
     this.allowActions = opts.allowActions !== false;
     this.onDataRefreshed = opts.onDataRefreshed || null;
 
-    this.vars = { ...(this.config.vars || {}) };
-    this.widgetValues = {};
-    this.widgetLogs = {};
-    this.widgetFlags = {};
-    this.stateMachine = this.config.stateMachine || null;
+    // 支持跨子页共享持久态：切页不丢 vars / widgetValues / widgetLogs / pageHistory / pendingPageCalls
+    this.sharedState = opts.sharedState || createScreenSharedState(this.config);
+    if (this.config.vars && typeof this.config.vars === "object") {
+      Object.entries(this.config.vars).forEach(([k, v]) => {
+        if (!Object.prototype.hasOwnProperty.call(this.sharedState.vars, k)) {
+          this.sharedState.vars[k] = v;
+        }
+      });
+    }
+    this.vars = this.sharedState.vars;
+    this.widgetValues = this.sharedState.widgetValues;
+    this.widgetLogs = this.sharedState.widgetLogs;
+    this.widgetFlags = this.sharedState.widgetFlags;
+    this.stateMachine = this.sharedState.stateMachine || this.config.stateMachine || null;
+    this.sharedState.stateMachine = this.stateMachine;
     this.actions = Array.isArray(this.config.actions) ? this.config.actions : [];
-    this.actionDisabled = {};
-    this.proxyFilters = {};
+    this.actionDisabled = this.sharedState.actionDisabled;
+    this.proxyFilters = this.sharedState.proxyFilters;
+    this.activePageIdx = Number(opts.activePageIdx ?? this.sharedState.activePageIdx ?? 0);
+    this.sharedState.activePageIdx = this.activePageIdx;
+    this.sharedState.dialogStack = [];
     this._timers = new Map();
     this._pollers = new Set();
     this._throttleMap = new Map();
     this._sse = null;
     this._shortcutHandler = null;
+    this._escDialogHandler = null;
     this._emitDepth = 0;
     this._disposed = false;
 
-    // 初始化交互控件默认值与容器激活 Tab
+    // 初始化当前页交互控件默认值与容器激活 Tab（保留跨页已修改的值，不覆写）
     (this.widgets || []).forEach((w) => {
       const st = w.style || {};
-      if (st.defaultValue !== undefined) this.widgetValues[w.id] = st.defaultValue;
+      if (st.defaultValue !== undefined && !Object.prototype.hasOwnProperty.call(this.widgetValues, w.id)) {
+        this.widgetValues[w.id] = st.defaultValue;
+      }
       if (w.type === "ctrl_tab_container" || w.type === "ctrl_stack_container" || w.type === "ctrl_toolbox" || w.type === "ctrl_wizard") {
         const tabs = Array.isArray(st.tabs) ? st.tabs : [];
-        this.widgetFlags[w.id] = { activeTab: st.activeTab || tabs[0]?.key || "tab_1" };
+        if (!this.widgetFlags[w.id]) {
+          this.widgetFlags[w.id] = { activeTab: st.activeTab || tabs[0]?.key || "tab_1" };
+        }
       } else if (w.type === "ctrl_dialog") {
-        this.widgetFlags[w.id] = { dialogOpen: false };
+        this.widgetFlags[w.id] = { ...(this.widgetFlags[w.id] || {}), dialogOpen: false };
       } else if (w.type === "ctrl_group_box") {
-        this.widgetFlags[w.id] = { collapsed: false, disabled: false };
+        if (!this.widgetFlags[w.id]) this.widgetFlags[w.id] = { collapsed: false, disabled: false };
       } else if (w.type === "ctrl_dock") {
-        this.widgetFlags[w.id] = { dockSide: st.dockSide || "right", collapsed: Boolean(st.collapsed) };
+        if (!this.widgetFlags[w.id]) this.widgetFlags[w.id] = { dockSide: st.dockSide || "right", collapsed: Boolean(st.collapsed) };
       } else if (w.type === "ctrl_mdi") {
-        this.widgetFlags[w.id] = { layoutMode: st.layoutMode || "tile" };
+        if (!this.widgetFlags[w.id]) this.widgetFlags[w.id] = { layoutMode: st.layoutMode || "tile" };
       }
     });
-    if (this.stateMachine?.currentState) {
+    if (this.stateMachine?.currentState && !this.vars._ui_state) {
       this.vars._ui_state = this.stateMachine.currentState;
     }
+    this.vars._page_idx = this.activePageIdx;
+    const allPages = this._getAllPages();
+    this.vars._page_name = allPages[this.activePageIdx]?.name || `页面 ${this.activePageIdx + 1}`;
 
     if (this.interactive) {
       this._connectMessageStream();
       this._bindActionShortcuts();
+      this._bindDialogEscHandler();
       (this.widgets || []).forEach((w) => {
         if (w.type === "ctrl_timer" && w.style?.autoStart) {
           this.toggleTimerWidget(w, true);
@@ -101,6 +140,52 @@ export class ScreenRuntime {
         });
       }
     }
+  }
+
+  _getAllPages() {
+    if (Array.isArray(this.config?.pages) && this.config.pages.length) {
+      return this.config.pages;
+    }
+    return [{ name: "主视图", widgets: this.widgets || [] }];
+  }
+
+  _findWidgetPageIndex(widgetId) {
+    if (!widgetId) return -1;
+    if ((this.widgets || []).some((w) => w.id === widgetId)) return this.activePageIdx;
+    const pages = this._getAllPages();
+    for (let i = 0; i < pages.length; i++) {
+      if ((pages[i]?.widgets || []).some((w) => w.id === widgetId)) return i;
+    }
+    return -1;
+  }
+
+  _findWidgetAcrossPages(widgetId) {
+    if (!widgetId) return null;
+    const local = (this.widgets || []).find((w) => w.id === widgetId);
+    if (local) return local;
+    const pages = this._getAllPages();
+    for (const pg of pages) {
+      const hit = (pg?.widgets || []).find((w) => w.id === widgetId);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  _bindDialogEscHandler() {
+    if (typeof window === "undefined") return;
+    this._escDialogHandler = (ev) => {
+      if (ev.key !== "Escape") return;
+      const stack = this.sharedState.dialogStack || [];
+      if (!stack.length) return;
+      // 若有 confirm_branch 模态框打开，让其优先处理 Esc
+      if (document.querySelector(".qct-msgbox-backdrop")) return;
+      const topDlgId = stack[stack.length - 1];
+      if (topDlgId) {
+        ev.preventDefault();
+        this.finishDialog(topDlgId, "reject", { via: "escape" });
+      }
+    };
+    window.addEventListener("keydown", this._escDialogHandler);
   }
 
   _connectMessageStream() {
@@ -138,6 +223,10 @@ export class ScreenRuntime {
     if (this._shortcutHandler && typeof window !== "undefined") {
       window.removeEventListener("keydown", this._shortcutHandler);
       this._shortcutHandler = null;
+    }
+    if (this._escDialogHandler && typeof window !== "undefined") {
+      window.removeEventListener("keydown", this._escDialogHandler);
+      this._escDialogHandler = null;
     }
     this._timers.forEach((tid) => clearInterval(tid));
     this._timers.clear();
@@ -567,21 +656,221 @@ export class ScreenRuntime {
     }
 
     if (slot === "switch_screen_page") {
-      const idx = Number(this.resolveTemplate(String(p.pageIndex ?? 0), payload));
-      if (typeof this.onSwitchScreenPage === "function" && Number.isInteger(idx)) {
-        await this.onSwitchScreenPage(idx);
+      const pages = this._getAllPages();
+      let idx = -1;
+      if (p.pageName) {
+        const pn = String(this.resolveTemplate(String(p.pageName), payload)).trim();
+        idx = pages.findIndex((pg) => String(pg?.name || "").trim() === pn);
+      }
+      if (idx < 0) {
+        idx = Number(this.resolveTemplate(String(p.pageIndex ?? 0), payload));
+      }
+      if (!Number.isInteger(idx) || idx < 0 || idx >= pages.length) return;
+      const pageParams = this.resolveObjectTemplates(p.pageParams || {}, payload);
+      Object.entries(pageParams).forEach(([k, v]) => {
+        if (k) this.vars[k] = v;
+      });
+      if (p.pushHistory !== false && idx !== this.activePageIdx) {
+        this.sharedState.pageHistory.push({
+          pageIdx: this.activePageIdx,
+          pageName: pages[this.activePageIdx]?.name || `页面 ${this.activePageIdx + 1}`,
+          fromWidget: rule.sourceId || "",
+        });
+        if (this.sharedState.pageHistory.length > 20) this.sharedState.pageHistory.shift();
+      }
+      if (p.afterSlot && typeof p.afterSlot === "object" && p.afterSlot.slot) {
+        this.sharedState.pendingPageCalls.push({
+          targetPageIdx: idx,
+          rule: {
+            sourceId: rule.sourceId,
+            targetId: p.afterSlot.targetId || "",
+            slot: p.afterSlot.slot,
+            params: p.afterSlot.params || {},
+          },
+          payload: { ...payload, ...pageParams },
+        });
+      }
+      if (idx === this.activePageIdx) {
+        this.rerenderVarSubscribers();
+        await this.flushPendingPageCalls();
+      } else if (typeof this.onSwitchScreenPage === "function") {
+        await this.onSwitchScreenPage(idx, pageParams);
+      }
+      return;
+    }
+
+    if (slot === "page_back") {
+      const returnParams = this.resolveObjectTemplates(p.returnParams || {}, payload);
+      Object.entries(returnParams).forEach(([k, v]) => {
+        if (k) this.vars[k] = v;
+      });
+      const hist = this.sharedState.pageHistory || [];
+      const prev = hist.pop();
+      const targetIdx = prev ? Number(prev.pageIdx) : (p.fallbackPageIndex !== undefined && p.fallbackPageIndex !== "" ? Number(p.fallbackPageIndex) : -1);
+      if (targetIdx < 0 || !Number.isInteger(targetIdx)) {
+        showToast("当前已在首个访问页面，无可返回历史", "info");
+        return;
+      }
+      if (p.afterSlot && typeof p.afterSlot === "object" && p.afterSlot.slot) {
+        this.sharedState.pendingPageCalls.push({
+          targetPageIdx: targetIdx,
+          rule: { sourceId: rule.sourceId, targetId: p.afterSlot.targetId || "", slot: p.afterSlot.slot, params: p.afterSlot.params || {} },
+          payload: { ...payload, ...returnParams },
+        });
+      }
+      if (typeof this.onSwitchScreenPage === "function") {
+        await this.onSwitchScreenPage(targetIdx, returnParams);
+      }
+      return;
+    }
+
+    if (slot === "call_page") {
+      const pages = this._getAllPages();
+      let targetPageIdx = p.pageIndex !== undefined && p.pageIndex !== ""
+        ? Number(this.resolveTemplate(String(p.pageIndex), payload))
+        : -1;
+      const callTargetId = p.targetWidgetId || p.callTargetId || targetId || "";
+      if (targetPageIdx < 0 && callTargetId) {
+        targetPageIdx = this._findWidgetPageIndex(callTargetId);
+      }
+      if (targetPageIdx < 0 || targetPageIdx >= pages.length) targetPageIdx = this.activePageIdx;
+
+      const callParams = this.resolveObjectTemplates(p.pageParams || {}, payload);
+      Object.entries(callParams).forEach(([k, v]) => {
+        if (k) this.vars[k] = v;
+      });
+      const callSlot = String(p.action || p.callSlot || (callTargetId ? "set_widget_value" : "refresh_widget"));
+      const subParams = {
+        ...(p.callParams || {}),
+        ...(p.value !== undefined ? { value: p.value } : {}),
+        ...(p.text !== undefined ? { text: p.text } : (callSlot === "append_log" && p.value !== undefined ? { text: p.value } : {})),
+        ...(p.tabKey !== undefined ? { tabKey: p.tabKey } : {}),
+        ...(p.actionId !== undefined ? { actionId: p.actionId } : {}),
+      };
+      const subRule = callSlot === "none" ? null : {
+        sourceId: rule.sourceId,
+        targetId: callTargetId,
+        slot: callSlot,
+        params: subParams,
+      };
+      const mergedPayload = { ...payload, ...callParams };
+      const shouldSwitch = p.switchToPage !== false && targetPageIdx !== this.activePageIdx;
+
+      // 静默跨页写值/写日志：无需切页即可更新共享状态，下次切到目标页自动生效
+      if (!shouldSwitch && targetPageIdx !== this.activePageIdx) {
+        if (subRule) {
+          if (callSlot === "set_widget_value" && callTargetId) {
+            const val = this.resolveTemplate(subRule.params.value ?? "{{event.value}}", mergedPayload);
+            const tw = this._findWidgetAcrossPages(callTargetId);
+            if (tw?.type === "ctrl_log") this.appendLog(callTargetId, val, subRule.params.level || "info");
+            else this.widgetValues[callTargetId] = val;
+          } else if (callSlot === "append_log" && callTargetId) {
+            const msg = this.resolveTemplate(subRule.params.text ?? subRule.params.value ?? "{{event.value}}", mergedPayload);
+            this.appendLog(callTargetId, msg, subRule.params.level || "info");
+          } else if (callSlot === "set_var" && subRule.params.varName) {
+            this.vars[subRule.params.varName] = this.resolveTemplate(subRule.params.value ?? "{{event.value}}", mergedPayload);
+          } else {
+            this.sharedState.pendingPageCalls.push({ targetPageIdx, rule: subRule, payload: mergedPayload });
+          }
+        }
+        this.rerenderVarSubscribers();
+        return;
+      }
+
+      if (targetPageIdx === this.activePageIdx) {
+        if (subRule) await this._execSlot(subRule, mergedPayload);
+        return;
+      }
+
+      // 切换至目标页并在新页挂载完毕后立即派发调用
+      if (p.pushHistory !== false) {
+        this.sharedState.pageHistory.push({
+          pageIdx: this.activePageIdx,
+          pageName: pages[this.activePageIdx]?.name || `页面 ${this.activePageIdx + 1}`,
+          fromWidget: rule.sourceId || "",
+        });
+        if (this.sharedState.pageHistory.length > 20) this.sharedState.pageHistory.shift();
+      }
+      if (subRule) {
+        this.sharedState.pendingPageCalls.push({ targetPageIdx, rule: subRule, payload: mergedPayload });
+      }
+      if (typeof this.onSwitchScreenPage === "function") {
+        await this.onSwitchScreenPage(targetPageIdx, callParams);
       }
       return;
     }
 
     if (slot === "open_dialog" && targetId) {
-      this.setDialogVisible(targetId, true);
+      const dlgParams = this.resolveObjectTemplates(p.dialogParams || {}, payload);
+      Object.entries(dlgParams).forEach(([k, v]) => {
+        if (k) this.vars[k] = v;
+      });
+      this.sharedState.dialogContexts[targetId] = { ...dlgParams, sourceId: rule.sourceId, eventValue: payload?.value };
+      const dlgPageIdx = this._findWidgetPageIndex(targetId);
+      if (dlgPageIdx >= 0 && dlgPageIdx !== this.activePageIdx && typeof this.onSwitchScreenPage === "function") {
+        // 目标弹窗位于其他子页：自动切页并在挂载后打开
+        this.sharedState.pageHistory.push({ pageIdx: this.activePageIdx, fromWidget: rule.sourceId || "" });
+        this.sharedState.pendingPageCalls.push({
+          targetPageIdx: dlgPageIdx,
+          rule: { sourceId: rule.sourceId, targetId, slot: "open_dialog", params: { ...p, dialogParams: {} } },
+          payload: { ...payload, ...dlgParams },
+        });
+        await this.onSwitchScreenPage(dlgPageIdx, dlgParams);
+        return;
+      }
+      this.setDialogVisible(targetId, true, { ...payload, ...dlgParams, dialog: dlgParams });
       this.rerenderVarSubscribers();
       return;
     }
 
-    if (slot === "close_dialog" && targetId) {
-      this.setDialogVisible(targetId, false);
+    if (slot === "close_dialog") {
+      const stack = this.sharedState.dialogStack || [];
+      const dlgId = targetId || (stack.length ? stack[stack.length - 1] : "");
+      if (!dlgId) return;
+      const returnParams = this.resolveObjectTemplates(p.returnParams || {}, payload);
+      Object.entries(returnParams).forEach(([k, v]) => {
+        if (k) this.vars[k] = v;
+      });
+      const resultMode = String(p.result || "close").toLowerCase();
+      await this.finishDialog(dlgId, resultMode, {
+        ...payload,
+        ...returnParams,
+        buttonKey: p.buttonKey || "",
+        buttonLabel: p.buttonLabel || "",
+      });
+      return;
+    }
+
+    if (slot === "confirm_branch") {
+      const title = this.resolveTemplate(p.title || "操作确认", payload);
+      const message = this.resolveTemplate(p.message || "确认执行下一步操作？", payload);
+      const level = ["info", "warn", "danger"].includes(p.level) ? p.level : "warn";
+      const okText = this.resolveTemplate(p.okText || "确认", payload);
+      const cancelText = this.resolveTemplate(p.cancelText || "取消", payload);
+      const res = await this.openConfirmBranchModal({ title, message, level, okText, cancelText });
+      if (this._disposed) return;
+      const resultVal = res.accepted ? "accepted" : "rejected";
+      if (p.resultVar) {
+        this.vars[String(p.resultVar).trim()] = resultVal;
+        this.rerenderVarSubscribers();
+      }
+      const nextPayload = { ...payload, confirmed: res.accepted, result: resultVal, value: resultVal };
+      if (p.logTargetId) {
+        this.appendLog(
+          p.logTargetId,
+          `[弹窗确认 · ${title}] 用户选择「${res.accepted ? okText : cancelText}」(${resultVal})`,
+          res.accepted ? "ok" : "warn"
+        );
+      }
+      const branchSpec = res.accepted
+        ? (p.onConfirm || (p.confirmSlot ? { slot: p.confirmSlot, targetId: p.confirmTargetId || "", params: p.confirmParams || {} } : null))
+        : (p.onCancel || (p.cancelSlot ? { slot: p.cancelSlot, targetId: p.cancelTargetId || "", params: p.cancelParams || {} } : null));
+      const branchList = Array.isArray(branchSpec) ? branchSpec : (branchSpec ? [branchSpec] : []);
+      for (const step of branchList) {
+        if (step && step.slot) {
+          await this._execSlot({ sourceId: rule.sourceId, targetId: step.targetId || "", slot: step.slot, params: step.params || {} }, nextPayload);
+        }
+      }
       return;
     }
 
@@ -840,17 +1129,174 @@ export class ScreenRuntime {
     }
   }
 
-  setDialogVisible(dialogId, open) {
+  /** 切入新子页并完成 DOM 挂载后调用：自动消化跨页挂起指令并触发页面级 onPageEnter 钩子 */
+  async flushPendingPageCalls() {
+    if (this._disposed) return;
+    const queue = this.sharedState.pendingPageCalls || [];
+    const mine = [];
+    const rest = [];
+    for (const item of queue) {
+      if (Number(item?.targetPageIdx) === this.activePageIdx) mine.push(item);
+      else rest.push(item);
+    }
+    this.sharedState.pendingPageCalls = rest;
+    for (const item of mine) {
+      if (this._disposed) return;
+      if (item?.rule?.slot) {
+        await this._execSlot(item.rule, item.payload || {});
+      }
+    }
+    // 触发页面级生命周期钩子 onPageEnter（sourceId === "__page__"）
+    const pageRules = (this.config.interactions || []).filter(
+      (r) => r && r.enabled !== false && r.sourceId === "__page__" && r.signal === "onPageEnter"
+    );
+    const pgPayload = { pageIndex: this.activePageIdx, pageName: this.vars._page_name || "", value: this.activePageIdx };
+    for (const r of pageRules) {
+      if (r.params?.pageIndex !== undefined && Number(r.params.pageIndex) !== this.activePageIdx) continue;
+      if (this.evalCondition(r.condition, pgPayload)) {
+        await this._execSlot(r, pgPayload);
+      }
+    }
+  }
+
+  /** 采集指定弹窗容器内所有输入类子控件的当前值（以 objectName 优先，否则以 widget.id 为键） */
+  collectDialogFormValues(dialogId) {
+    const form = {};
+    const byId = {};
+    (this.widgets || []).forEach((w) => {
+      if (w.parentId === dialogId) {
+        const key = String(w.objectName || w.id);
+        const val = Object.prototype.hasOwnProperty.call(this.widgetValues, w.id)
+          ? this.widgetValues[w.id]
+          : w.style?.defaultValue;
+        if (val !== undefined) {
+          form[key] = val;
+          byId[w.id] = val;
+        }
+      }
+    });
+    return { form, byId };
+  }
+
+  /** 将指定弹窗置顶到叠层栈顶 */
+  bringDialogToFront(dialogId) {
+    const stack = this.sharedState.dialogStack || [];
+    const idx = stack.indexOf(dialogId);
+    if (idx >= 0) stack.splice(idx, 1);
+    stack.push(dialogId);
+    stack.forEach((id, i) => {
+      const el = this.canvasEl?.querySelector(`.qct-dialog-backdrop[data-dlg-id="${id}"]`);
+      if (el) el.style.zIndex = String(600 + i * 10);
+    });
+  }
+
+  setDialogVisible(dialogId, open, openPayload = {}) {
     if (!this.canvasEl) return;
     this.widgetFlags[dialogId] = { ...(this.widgetFlags[dialogId] || {}), dialogOpen: !!open };
     const wrap = this.canvasEl.querySelector(`.qct-dialog-backdrop[data-dlg-id="${dialogId}"]`);
     if (!wrap) return;
     wrap.hidden = !open;
+    const stack = this.sharedState.dialogStack || [];
     if (open) {
+      this.bringDialogToFront(dialogId);
       wrap.querySelectorAll(".bi-widget[data-wid]").forEach((childEl) => {
         requestAnimationFrame(() => { if (!this._disposed) this.rerenderWidget(childEl.dataset.wid); });
       });
+      this._resizeNestedCharts(wrap);
+      this.emit(dialogId, "onOpen", { dialogId, ...(openPayload || {}), value: "open" });
+    } else {
+      const idx = stack.indexOf(dialogId);
+      if (idx >= 0) stack.splice(idx, 1);
     }
+  }
+
+  /** 按 Qt QDialog 结果语义关闭弹窗：自动采集子表单并依次触发 onAccept / onReject / onActionButton / onClose */
+  async finishDialog(dialogId, result = "close", extraPayload = {}) {
+    if (!dialogId) return;
+    const { form, byId } = this.collectDialogFormValues(dialogId);
+    const normRes = String(result || "close").toLowerCase();
+    const accepted = normRes === "accept" || normRes === "accepted" || normRes === "ok";
+    const rejected = normRes === "reject" || normRes === "rejected" || normRes === "cancel";
+    const dlgCtx = this.sharedState.dialogContexts?.[dialogId] || {};
+    const evPayload = {
+      ...dlgCtx,
+      ...(extraPayload || {}),
+      dialogId,
+      result: accepted ? "accepted" : (rejected ? "rejected" : normRes),
+      accepted,
+      rejected,
+      form,
+      values: byId,
+      value: extraPayload?.buttonKey || (accepted ? "accepted" : (rejected ? "rejected" : normRes)),
+    };
+    this.vars._last_dialog_id = dialogId;
+    this.vars._last_dialog_result = evPayload.result;
+    this.setDialogVisible(dialogId, false);
+    this.rerenderVarSubscribers();
+
+    if (extraPayload?.buttonKey) {
+      await this.emit(dialogId, "onActionButton", evPayload);
+    }
+    if (accepted) {
+      await this.emit(dialogId, "onAccept", evPayload);
+    } else if (rejected) {
+      await this.emit(dialogId, "onReject", evPayload);
+    }
+    await this.emit(dialogId, "onClose", evPayload);
+  }
+
+  /** 类 Qt QMessageBox 模态确认/取消双分支弹窗（支持三主题与危险默认聚焦安全取消项） */
+  openConfirmBranchModal(opts = {}) {
+    const title = String(opts.title || "操作确认");
+    const message = String(opts.message || "确认执行此操作？");
+    const level = ["info", "warn", "danger"].includes(opts.level) ? opts.level : "warn";
+    const okText = String(opts.okText || "确认");
+    const cancelText = String(opts.cancelText || "取消");
+
+    if (typeof document === "undefined") {
+      return Promise.resolve({ accepted: true, result: "accepted" });
+    }
+    return new Promise((resolve) => {
+      document.querySelector(".qct-msgbox-backdrop")?.remove();
+      const bd = document.createElement("div");
+      bd.className = `qct-msgbox-backdrop is-lvl-${level}`;
+      const iconMap = { info: "ℹ", warn: "⚠", danger: "⛔" };
+      bd.innerHTML = `
+        <div class="qct-msgbox-box" role="dialog" aria-modal="true">
+          <div class="qct-msgbox-head">
+            <span class="qct-msgbox-title"><span class="qct-msgbox-ico">${iconMap[level] || "⚠"}</span>${_esc(title)}</span>
+            <button type="button" class="btn btn-xs btn-ghost" data-mb-act="cancel">✕</button>
+          </div>
+          <div class="qct-msgbox-body">${_esc(message).replace(/\n/g, "<br>")}</div>
+          <div class="qct-msgbox-foot">
+            <button type="button" class="btn btn-xs" data-mb-act="cancel">${_esc(cancelText)}</button>
+            <button type="button" class="btn btn-xs ${level === "danger" ? "btn-danger" : "btn-primary"}" data-mb-act="ok">${_esc(okText)}</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(bd);
+      let settled = false;
+      const done = (accepted) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("keydown", onKey, true);
+        bd.remove();
+        resolve({ accepted, result: accepted ? "accepted" : "rejected" });
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); done(false); }
+        else if (ev.key === "Enter" && level !== "danger") { ev.preventDefault(); ev.stopPropagation(); done(true); }
+      };
+      window.addEventListener("keydown", onKey, true);
+      bd.querySelectorAll('[data-mb-act="cancel"]').forEach((b) => b.addEventListener("click", () => done(false)));
+      bd.querySelector('[data-mb-act="ok"]')?.addEventListener("click", () => done(true));
+      bd.addEventListener("mousedown", (ev) => { if (ev.target === bd) done(false); });
+      // 高危操作默认聚焦安全取消按钮，符合界面防误触规范
+      const focusTarget = level === "danger"
+        ? bd.querySelector('.qct-msgbox-foot [data-mb-act="cancel"]')
+        : bd.querySelector('[data-mb-act="ok"]');
+      requestAnimationFrame(() => focusTarget?.focus());
+    });
   }
 
   /** 按数据集原刷新路径局部重拉受影响数据集并刷新同屏所有同源组件（性能优化：only_datasets） */
@@ -1249,32 +1695,71 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
 
   const mountOne = (w, hostEl, forcedTab = null) => {
     if (w.type === "ctrl_dialog" && !designMode) {
+      const st = w.style || {};
+      const showFooter = st.showFooter !== false;
+      const okText = String(st.okText || "确认");
+      const cancelText = String(st.cancelText || "取消");
+      const okDanger = Boolean(st.okDanger);
+      const closeOnMask = st.closeOnMask !== false;
+      const extraBtns = Array.isArray(st.extraButtons) ? st.extraButtons : [];
+
       const bd = document.createElement("div");
       bd.className = "qct-dialog-backdrop";
       bd.dataset.dlgId = w.id;
       bd.hidden = !runtime?.widgetFlags?.[w.id]?.dialogOpen;
       const box = document.createElement("div");
       box.className = "qct-dialog-box";
-      box.style.width = `${Number(w.style?.width || w.w || 480)}px`;
-      box.style.height = `${Number(w.style?.height || w.h || 260)}px`;
+      box.style.width = `${Number(st.width || w.w || 480)}px`;
+      box.style.height = `${Number(st.height || w.h || 280)}px`;
+      const extraBtnsHtml = extraBtns
+        .filter((eb) => eb && (eb.key || eb.label))
+        .map((eb) => {
+          const cls = eb.variant === "danger" ? "btn-danger" : (eb.variant === "primary" ? "btn-primary" : "");
+          return `<button type="button" class="btn btn-xs ${cls}" data-qct-dlg-extra="${_esc(eb.key || eb.label)}" data-qct-dlg-res="${_esc(eb.result || "close")}">${_esc(eb.label || eb.key)}</button>`;
+        })
+        .join("");
       box.innerHTML = `
         <div class="qct-dialog-head">
           <span>${_esc(_resolveWidgetTitle(w, "弹窗标题").replace(/\s*\(Q[^)]*\)\s*$/i, ""))}</span>
-          <button type="button" class="btn btn-xs btn-ghost" data-qct-dlg-close>✕</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-qct-dlg-close title="关闭">✕</button>
         </div>
         <div class="qct-body qct-dialog-body"></div>
+        ${showFooter ? `
+        <div class="qct-dialog-foot">
+          <div class="qct-dialog-foot-extra">${extraBtnsHtml}</div>
+          <div class="qct-dialog-foot-std">
+            ${cancelText ? `<button type="button" class="btn btn-xs" data-qct-dlg-reject>${_esc(cancelText)}</button>` : ""}
+            ${okText ? `<button type="button" class="btn btn-xs ${okDanger ? "btn-danger" : "btn-primary"}" data-qct-dlg-accept>${_esc(okText)}</button>` : ""}
+          </div>
+        </div>` : ""}
       `;
       bd.appendChild(box);
       const dlgBody = box.querySelector(".qct-dialog-body");
       (childrenByParent.get(w.id) || []).forEach((cw) => mountOne(cw, dlgBody));
+      box.addEventListener("mousedown", () => {
+        runtime?.bringDialogToFront?.(w.id);
+      });
       box.querySelector("[data-qct-dlg-close]")?.addEventListener("click", () => {
-        runtime?.setDialogVisible(w.id, false);
-        runtime?.emit(w.id, "onClose", {});
+        runtime?.finishDialog(w.id, "reject", { via: "close_btn" });
+      });
+      box.querySelector("[data-qct-dlg-reject]")?.addEventListener("click", () => {
+        runtime?.finishDialog(w.id, "reject", { via: "cancel_btn", buttonLabel: cancelText });
+      });
+      box.querySelector("[data-qct-dlg-accept]")?.addEventListener("click", () => {
+        runtime?.finishDialog(w.id, "accept", { via: "ok_btn", buttonLabel: okText });
+      });
+      box.querySelectorAll("[data-qct-dlg-extra]").forEach((eb) => {
+        eb.addEventListener("click", () => {
+          runtime?.finishDialog(w.id, eb.dataset.qctDlgRes || "close", {
+            via: "extra_btn",
+            buttonKey: eb.dataset.qctDlgExtra || "",
+            buttonLabel: eb.textContent || "",
+          });
+        });
       });
       bd.addEventListener("mousedown", (e) => {
-        if (e.target === bd) {
-          runtime?.setDialogVisible(w.id, false);
-          runtime?.emit(w.id, "onClose", {});
+        if (e.target === bd && closeOnMask) {
+          runtime?.finishDialog(w.id, "reject", { via: "mask" });
         }
       });
       canvasEl.appendChild(bd);

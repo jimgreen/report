@@ -18,7 +18,7 @@ from typing import Any
 
 from backend.db import get_sample_db_path
 
-V21_QT_SUITE_SEED_VER = "v21.3_wide_xy_band_shapes_office9_r1"
+V21_QT_SUITE_SEED_VER = "v24.9_qt_multipage_dialog_r1"
 
 
 def _w(
@@ -693,6 +693,161 @@ def _build_gen_office_charts_wall() -> dict[str, Any]:
     return {"width": 1280, "height": 756, "theme": "deep_blue", "vars": {}, "widgets": widgets, "interactions": []}
 
 
+def _build_qt_multipage_dialog_demo() -> dict[str, Any]:
+    """案例 10（general）：类 Qt 多页切换互调、同页多按钮多弹窗与确认/取消结果分支示范台（v24.9）。"""
+    page1_widgets = [
+        _w("mp_title", "title", "类 Qt 多页互调与多弹窗确认/取消分支示范台", 16, 10, 860, 42, st={"text": "类 Qt 多页互调与多弹窗确认/取消分支示范台", "subtitle": "多子页无损保态 · 跨页调用传参 · 同页多按钮多弹窗 · 确认/取消/附加按钮结果分流", "align": "left"}),
+        _w("mp_nav", "page_nav", "多子页导航", 888, 12, 376, 38, st={"align": "right"}),
+        # 顶部交互动作入口：4 个不同按钮，分别对应 2 个页面内 QDialog、1 个高危双分支 QMessageBox、1 个跨页传参跳转
+        _w("btn_open_dispatch", "ctrl_button", "① 参数下发弹窗", 16, 60, 210, 38, st={"text": "① 打开参数下发弹窗", "variant": "primary"}),
+        _w("btn_open_approve", "ctrl_button", "② 快速审批弹窗", 236, 60, 210, 38, st={"text": "② 打开快速审批弹窗", "variant": "default"}),
+        _w("btn_estop_branch", "ctrl_button", "③ 紧急停机(确认/取消双分支)", 456, 60, 252, 38, st={"text": "③ 紧急停机 (确认/取消双分支)", "variant": "danger"}),
+        _w("btn_goto_detail", "ctrl_button", "④ 跨页传参进详情", 718, 60, 220, 38, st={"text": "④ 跨页传参 → 任务详情", "variant": "default"}),
+        _w("mp_sel_unit", "ctrl_select", "当前操作机组", 948, 60, 316, 38, st={"label": "操作机组", "options": [{"label": "#1 燃气机组", "value": "#1 燃气机组"}, {"label": "#2 燃气机组", "value": "#2 燃气机组"}, {"label": "#3 储能逆变器", "value": "#3 储能逆变器"}, {"label": "#4 风电变流器", "value": "#4 风电变流器"}], "defaultValue": "#1 燃气机组"}),
+        # 左侧状态与跨页回传回显面板
+        _w("mp_lcd_mw", "ctrl_lcd", "当前设定出力", 16, 108, 224, 90, st={"valueMode": "signal", "defaultValue": 220, "decimals": 1, "unit": "MW", "color": "#22D3EE"}),
+        _w("mp_led_emg", "ctrl_led", "应急联动状态", 250, 108, 174, 90, st={"label": "系统安全状态", "status": "ok"}),
+        _w("mp_lbl_decision", "ctrl_label", "最近弹窗决策", 16, 208, 408, 62, st={"label": "最近弹窗决策", "text": "{{vars.last_decision}}", "align": "left"}),
+        _w("mp_lbl_approve", "ctrl_label", "工单审批结果", 16, 280, 408, 62, st={"label": "工单审批结果", "text": "{{vars.approve_status}}", "align": "left"}),
+        _w("mp_lbl_return", "ctrl_label", "子页回传回执", 16, 352, 408, 62, st={"label": "子页回传回执", "text": "{{vars.return_note}}", "align": "left"}),
+        # 中央运行台账表格
+        _w("mp_tbl", "table", "机组实时监测台账", 436, 108, 464, 524, dc={"datasetCode": "energy_power_rt", "columns": ["station_name", "region", "active_mw", "load_rate_pct", "status"]}),
+        # 右侧共享审计终端（接收本页弹窗确认/取消及第 2 页静默回写）
+        _w("mp_log", "ctrl_log", "跨页交互与弹窗结果审计日志", 912, 108, 352, 524, st={"maxLines": 100}),
+        _w("mp_status", "ctrl_status_bar", "总控状态栏", 16, 642, 1248, 34, st={"leftText": "第 1/3 页 · 总控台", "centerText": "机组: {{vars.target_unit}} | 定值: {{vars.target_mw}} MW | 模式: {{vars.dispatch_mode}} | 审批: {{vars.approve_status}}", "rightText": "支持 Esc 逐层关闭弹窗", "showClock": True}),
+        # 页面内弹窗 1：参数下发弹窗（确认时收集子表单并跨页调用第 2 页；取消时留在总控台记录取消日志）
+        _w("dlg_dispatch", "ctrl_dialog", "① 机组出力参数下发弹窗", 360, 140, 480, 290, st={"width": 480, "height": 290, "showFooter": True, "okText": "确认下发并跳详情", "cancelText": "取消下发", "okDanger": False, "closeOnMask": True, "extraButtons": []}, z=20),
+        _w("dlg_d_mw", "ctrl_spinbox", "目标有功出力", 16, 14, 444, 42, parent_id="dlg_dispatch", st={"label": "目标出力 (MW)", "min": 50, "max": 400, "step": 10, "defaultValue": 260, "unit": "MW"}),
+        _w("dlg_d_mode", "ctrl_select", "调度控制模式", 16, 68, 444, 42, parent_id="dlg_dispatch", st={"label": "调度模式", "options": [{"label": "自动调频", "value": "自动调频"}, {"label": "经济最优", "value": "经济最优"}, {"label": "削峰填谷", "value": "削峰填谷"}], "defaultValue": "经济最优"}),
+        _w("dlg_d_note", "ctrl_input", "下发说明", 16, 122, 444, 42, parent_id="dlg_dispatch", st={"label": "执行备注", "defaultValue": "常规负荷修正", "placeholder": "输入下发备注"}),
+        # 页面内弹窗 2：快速审批弹窗（含确认/取消/附加按钮「暂存草稿」三路分流）
+        _w("dlg_approve", "ctrl_dialog", "② 调度工单快速审批弹窗", 400, 160, 480, 260, st={"width": 480, "height": 260, "showFooter": True, "okText": "批准通过", "cancelText": "驳回工单", "okDanger": False, "closeOnMask": True, "extraButtons": [{"key": "draft", "label": "暂存草稿"}]}, z=21),
+        _w("dlg_a_reviewer", "ctrl_select", "审批责任人", 16, 16, 444, 42, parent_id="dlg_approve", st={"label": "审批人", "options": [{"label": "值长·张工", "value": "值长·张工"}, {"label": "总调·李工", "value": "总调·李工"}, {"label": "安监·王工", "value": "安监·王工"}], "defaultValue": "值长·张工"}),
+        _w("dlg_a_comment", "ctrl_input", "审批意见", 16, 72, 444, 42, parent_id="dlg_approve", st={"label": "审批意见", "defaultValue": "核对潮流裕度满足要求", "placeholder": "输入审批意见"}),
+    ]
+
+    page2_widgets = [
+        _w("p2_title", "title", "子页 2 · 调度任务详情与跨页回传", 16, 10, 860, 42, st={"text": "子页 2 · 调度任务详情与跨页回传", "subtitle": "自动接收第 1 页弹窗传参 · 支持静默回写第 1 页日志或携带回执返回上一页", "align": "left"}),
+        _w("p2_nav", "page_nav", "多子页导航", 888, 12, 376, 38, st={"align": "right"}),
+        _w("p2_btn_back", "ctrl_button", "← 回传结果并返回上一页", 16, 60, 250, 38, st={"text": "← 回传结果并返回上一页", "variant": "primary"}),
+        _w("p2_btn_silent_log", "ctrl_button", "静默回写第 1 页日志", 278, 60, 230, 38, st={"text": "✎ 静默回写第 1 页日志", "variant": "default"}),
+        _w("p2_btn_call_emg", "ctrl_button", "跨页直调第 3 页应急弹窗", 520, 60, 260, 38, st={"text": "⚡ 跨页直调第 3 页应急弹窗", "variant": "danger"}),
+        _w("p2_inp_reply", "ctrl_input", "现场执行回执", 792, 60, 472, 38, st={"label": "回执备注", "defaultValue": "现场复核完毕，出力已平稳到位", "placeholder": "填写将回传给第 1 页的备注"}),
+        _w("p2_lbl_cmd", "ctrl_label", "跨页指令接收区", 16, 110, 616, 72, st={"label": "来自第 1 页的指令", "text": "等待总控台下发指令...", "align": "left"}),
+        _w("p2_lbl_ctx", "ctrl_label", "共享上下文参数", 644, 110, 620, 72, st={"label": "跨页共享状态变量", "text": "机组: {{vars.target_unit}} | 目标出力: {{vars.target_mw}} MW | 模式: {{vars.dispatch_mode}} | 审批: {{vars.approve_status}}", "align": "left"}),
+        _w("p2_curve", "ts_curve", "机组实时有功负荷跟踪曲线", 16, 194, 1248, 436, dc={"datasetCode": "ts_curve_power", "xField": "ts_time", "yField": "load_mw"}, st={"granularity": "day", "displayMode": "area", "frame": "tech"}),
+        _w("p2_status", "ctrl_status_bar", "详情页状态栏", 16, 642, 1248, 34, st={"leftText": "第 2/3 页 · 任务详情", "centerText": "最近决策: {{vars.last_decision}} | 应急等级: {{vars.emergency_level}}", "rightText": "点击返回栈回退第 1 页并自动带回参数", "showClock": True}),
+    ]
+
+    page3_widgets = [
+        _w("p3_title", "title", "子页 3 · 应急处置与跨页联动回执", 16, 10, 860, 42, st={"text": "子页 3 · 应急处置与跨页联动回执", "subtitle": "可由第 1 页高危确认分支或第 2 页跨页调用自动直达并弹出应急处置弹窗", "align": "left"}),
+        _w("p3_nav", "page_nav", "多子页导航", 888, 12, 376, 38, st={"align": "right"}),
+        _w("p3_btn_open_emg", "ctrl_button", "打开应急处置弹窗", 16, 60, 230, 38, st={"text": "打开应急处置清单弹窗", "variant": "danger"}),
+        _w("p3_btn_back", "ctrl_button", "← 返回上一页", 258, 60, 210, 38, st={"text": "← 返回上一页 (page_back)", "variant": "primary"}),
+        _w("p3_lbl_state", "ctrl_label", "应急态势摘要", 16, 110, 1248, 72, st={"label": "当前应急态势", "text": "应急等级: {{vars.emergency_level}} | 触发机组: {{vars.target_unit}} | 最近决策: {{vars.last_decision}}", "align": "left"}),
+        _w("p3_log", "ctrl_log", "应急处置操作日志", 16, 194, 1248, 436, st={"maxLines": 100}),
+        _w("p3_status", "ctrl_status_bar", "应急页状态栏", 16, 642, 1248, 34, st={"leftText": "第 3/3 页 · 应急处置", "centerText": "应急等级: {{vars.emergency_level}} | 机组: {{vars.target_unit}}", "rightText": "弹窗确认隔离 / 取消解除警报返回", "showClock": True}),
+        # 页面内弹窗 3：应急处置弹窗（高危确认样式，点击取消则解除警报并自动返回上一页）
+        _w("dlg_emergency", "ctrl_dialog", "③ 应急停机处置清单弹窗", 380, 160, 500, 240, st={"width": 500, "height": 240, "showFooter": True, "okText": "确认执行隔离", "cancelText": "解除警报并返回", "okDanger": True, "closeOnMask": False, "extraButtons": []}, z=22),
+        _w("dlg_e_plan", "ctrl_select", "应急隔离方案", 16, 20, 464, 44, parent_id="dlg_emergency", st={"label": "隔离方案", "options": [{"label": "方案A：软停机并切备用母线", "value": "方案A：软停机并切备用母线"}, {"label": "方案B：快速解列并启动储能顶峰", "value": "方案B：快速解列并启动储能顶峰"}], "defaultValue": "方案A：软停机并切备用母线"}),
+        _w("dlg_e_note", "ctrl_input", "应急指挥记录", 16, 78, 464, 42, parent_id="dlg_emergency", st={"label": "处置说明", "defaultValue": "已核对备用电源并通知值班员", "placeholder": "输入处置记录"}),
+    ]
+
+    interactions = [
+        # --- 第 1 页：机组选择与多按钮打开不同弹窗 ---
+        {"id": "ix_mp_u1", "sourceId": "mp_sel_unit", "signal": "onChange", "slot": "set_var", "targetId": "", "params": {"varName": "target_unit", "value": "{{event.value}}"}},
+        {"id": "ix_mp_u2", "sourceId": "mp_sel_unit", "signal": "onChange", "slot": "append_log", "targetId": "mp_log", "params": {"text": "切换操作对象 -> {{event.value}}"}},
+        {"id": "ix_mp_d1", "sourceId": "btn_open_dispatch", "signal": "onClick", "slot": "open_dialog", "targetId": "dlg_dispatch", "params": {"dialogParams": {"last_decision": "正在填写参数下发弹窗"}}},
+        {"id": "ix_mp_d2", "sourceId": "btn_open_approve", "signal": "onClick", "slot": "open_dialog", "targetId": "dlg_approve", "params": {"dialogParams": {"last_decision": "正在审批工单弹窗"}}},
+        # 按钮 3：高危确认/取消双分支弹窗（confirm_branch）
+        {
+            "id": "ix_mp_cb1",
+            "sourceId": "btn_estop_branch",
+            "signal": "onClick",
+            "slot": "confirm_branch",
+            "targetId": "",
+            "params": {
+                "level": "danger",
+                "title": "确认启动紧急停机预案？",
+                "message": "当前机组：{{vars.target_unit}}\n· 点击【确认停机】将置红告警灯、跨页跳转第 3 页并自动弹出应急处置清单；\n· 点击【取消保留】将留在总控台并记录安全取消日志。",
+                "okText": "确认停机",
+                "cancelText": "取消保留",
+                "resultVar": "last_decision",
+                "logTargetId": "mp_log",
+                "onConfirm": [
+                    {"slot": "set_var", "targetId": "", "params": {"varName": "emergency_level", "value": "一级应急"}},
+                    {"slot": "set_widget_value", "targetId": "mp_led_emg", "params": {"value": "danger"}},
+                    {"slot": "call_page", "targetId": "", "params": {"pageIndex": 2, "switchToPage": True, "action": "open_dialog", "targetWidgetId": "dlg_emergency", "pageParams": {"emergency_level": "一级应急", "last_decision": "已确认启动紧急停机"}}},
+                ],
+                "onCancel": [
+                    {"slot": "set_var", "targetId": "", "params": {"varName": "emergency_level", "value": "正常运行"}},
+                    {"slot": "set_widget_value", "targetId": "mp_led_emg", "params": {"value": "ok"}},
+                    {"slot": "append_log", "targetId": "mp_log", "params": {"text": "[安全取消] 已取消 {{vars.target_unit}} 停机操作，维持正常调度"}},
+                ],
+            },
+        },
+        # 按钮 4：带参直接切到第 2 页
+        {"id": "ix_mp_g2", "sourceId": "btn_goto_detail", "signal": "onClick", "slot": "switch_screen_page", "targetId": "", "params": {"pageIndex": 1, "pushHistory": True, "pageParams": {"target_unit": "{{mp_sel_unit.value}}", "last_decision": "总控台直接进入详情页"}}},
+        # --- 弹窗 1（dlg_dispatch）：确认 vs 取消分流 ---
+        {"id": "ix_d1_ok1", "sourceId": "dlg_dispatch", "signal": "onAccept", "slot": "set_var", "targetId": "", "params": {"varName": "target_mw", "value": "{{event.form.dlg_d_mw}}"}},
+        {"id": "ix_d1_ok2", "sourceId": "dlg_dispatch", "signal": "onAccept", "slot": "set_var", "targetId": "", "params": {"varName": "dispatch_mode", "value": "{{event.form.dlg_d_mode}}"}},
+        {"id": "ix_d1_ok3", "sourceId": "dlg_dispatch", "signal": "onAccept", "slot": "set_var", "targetId": "", "params": {"varName": "last_decision", "value": "已确认下发 {{event.form.dlg_d_mw}} MW ({{event.form.dlg_d_mode}})"}},
+        {"id": "ix_d1_ok4", "sourceId": "dlg_dispatch", "signal": "onAccept", "slot": "set_widget_value", "targetId": "mp_lcd_mw", "params": {"value": "{{event.form.dlg_d_mw}}"}},
+        {"id": "ix_d1_ok5", "sourceId": "dlg_dispatch", "signal": "onAccept", "slot": "append_log", "targetId": "mp_log", "params": {"text": "[弹窗1·确认] {{vars.target_unit}} 下发 {{event.form.dlg_d_mw}} MW · {{event.form.dlg_d_mode}} · {{event.form.dlg_d_note}}"}},
+        {"id": "ix_d1_ok6", "sourceId": "dlg_dispatch", "signal": "onAccept", "slot": "call_page", "targetId": "", "params": {"pageIndex": 1, "switchToPage": True, "action": "set_widget_value", "targetWidgetId": "p2_lbl_cmd", "value": "收到总控指令：{{vars.target_unit}} → {{event.form.dlg_d_mw}} MW ({{event.form.dlg_d_mode}}) · {{event.form.dlg_d_note}}", "pageParams": {"target_mw": "{{event.form.dlg_d_mw}}", "dispatch_mode": "{{event.form.dlg_d_mode}}"}}},
+        {"id": "ix_d1_no1", "sourceId": "dlg_dispatch", "signal": "onReject", "slot": "set_var", "targetId": "", "params": {"varName": "last_decision", "value": "已取消参数下发"}},
+        {"id": "ix_d1_no2", "sourceId": "dlg_dispatch", "signal": "onReject", "slot": "append_log", "targetId": "mp_log", "params": {"text": "[弹窗1·取消] 操作员取消参数下发，保留原定值 {{vars.target_mw}} MW"}},
+        # --- 弹窗 2（dlg_approve）：确认 / 取消 / 附加按钮「暂存草稿」三路分流 ---
+        {"id": "ix_d2_ok1", "sourceId": "dlg_approve", "signal": "onAccept", "slot": "set_var", "targetId": "", "params": {"varName": "approve_status", "value": "已批准 · {{event.form.dlg_a_reviewer}}"}},
+        {"id": "ix_d2_ok2", "sourceId": "dlg_approve", "signal": "onAccept", "slot": "set_var", "targetId": "", "params": {"varName": "last_decision", "value": "工单已批准通过"}},
+        {"id": "ix_d2_ok3", "sourceId": "dlg_approve", "signal": "onAccept", "slot": "append_log", "targetId": "mp_log", "params": {"text": "[弹窗2·批准] {{event.form.dlg_a_reviewer}} 批准通过：{{event.form.dlg_a_comment}}"}},
+        {"id": "ix_d2_no1", "sourceId": "dlg_approve", "signal": "onReject", "slot": "set_var", "targetId": "", "params": {"varName": "approve_status", "value": "已驳回"}},
+        {"id": "ix_d2_no2", "sourceId": "dlg_approve", "signal": "onReject", "slot": "set_var", "targetId": "", "params": {"varName": "last_decision", "value": "工单已驳回"}},
+        {"id": "ix_d2_no3", "sourceId": "dlg_approve", "signal": "onReject", "slot": "append_log", "targetId": "mp_log", "params": {"text": "[弹窗2·驳回] 审批未通过，工单已驳回"}},
+        {"id": "ix_d2_ex1", "sourceId": "dlg_approve", "signal": "onActionButton", "condition": {"left": "{{event.buttonKey}}", "op": "eq", "right": "draft"}, "slot": "set_var", "targetId": "", "params": {"varName": "approve_status", "value": "草稿已暂存"}},
+        {"id": "ix_d2_ex2", "sourceId": "dlg_approve", "signal": "onActionButton", "condition": {"left": "{{event.buttonKey}}", "op": "eq", "right": "draft"}, "slot": "set_var", "targetId": "", "params": {"varName": "last_decision", "value": "已暂存审批草稿"}},
+        {"id": "ix_d2_ex3", "sourceId": "dlg_approve", "signal": "onActionButton", "condition": {"left": "{{event.buttonKey}}", "op": "eq", "right": "draft"}, "slot": "append_log", "targetId": "mp_log", "params": {"text": "[弹窗2·暂存草稿] {{event.form.dlg_a_reviewer}} 已暂存意见：{{event.form.dlg_a_comment}}"}},
+        {"id": "ix_d2_ex4", "sourceId": "dlg_approve", "signal": "onActionButton", "condition": {"left": "{{event.buttonKey}}", "op": "eq", "right": "draft"}, "slot": "close_dialog", "targetId": "dlg_approve", "params": {"result": "close"}},
+        # --- 第 2 页：返回上一页带回参数 / 静默跨页写第 1 页 / 跨页直调第 3 页弹窗 ---
+        {"id": "ix_p2_b1", "sourceId": "p2_btn_back", "signal": "onClick", "slot": "page_back", "targetId": "", "params": {"fallbackPageIndex": 0, "returnParams": {"return_note": "{{p2_inp_reply.value}}", "last_decision": "详情页已回传：{{p2_inp_reply.value}}"}}},
+        {"id": "ix_p2_s1", "sourceId": "p2_btn_silent_log", "signal": "onClick", "slot": "call_page", "targetId": "", "params": {"pageIndex": 0, "switchToPage": False, "action": "append_log", "targetWidgetId": "mp_log", "value": "[子页2静默回写] {{vars.target_unit}} 回执：{{p2_inp_reply.value}}", "pageParams": {"return_note": "{{p2_inp_reply.value}}"}}},
+        {"id": "ix_p2_s2", "sourceId": "p2_btn_silent_log", "signal": "onClick", "slot": "send_web_message", "targetId": "", "params": {"channel": "toast", "title": "跨页静默回写", "content": "已静默回写第 1 页日志与回执变量"}},
+        {"id": "ix_p2_e1", "sourceId": "p2_btn_call_emg", "signal": "onClick", "slot": "call_page", "targetId": "", "params": {"pageIndex": 2, "switchToPage": True, "action": "open_dialog", "targetWidgetId": "dlg_emergency", "pageParams": {"emergency_level": "详情页发起核查", "last_decision": "由详情页直调应急弹窗"}}},
+        # --- 第 3 页：应急弹窗与确认/取消分流 ---
+        {"id": "ix_p3_o1", "sourceId": "p3_btn_open_emg", "signal": "onClick", "slot": "open_dialog", "targetId": "dlg_emergency", "params": {}},
+        {"id": "ix_p3_b1", "sourceId": "p3_btn_back", "signal": "onClick", "slot": "page_back", "targetId": "", "params": {"fallbackPageIndex": 0, "returnParams": {"last_decision": "已从应急处置页返回"}}},
+        {"id": "ix_d3_ok1", "sourceId": "dlg_emergency", "signal": "onAccept", "slot": "set_var", "targetId": "", "params": {"varName": "emergency_level", "value": "已执行隔离"}},
+        {"id": "ix_d3_ok2", "sourceId": "dlg_emergency", "signal": "onAccept", "slot": "set_var", "targetId": "", "params": {"varName": "last_decision", "value": "应急隔离已确认：{{event.form.dlg_e_plan}}"}},
+        {"id": "ix_d3_ok3", "sourceId": "dlg_emergency", "signal": "onAccept", "slot": "append_log", "targetId": "p3_log", "params": {"text": "[应急确认] {{vars.target_unit}} 执行 {{event.form.dlg_e_plan}} · {{event.form.dlg_e_note}}"}},
+        {"id": "ix_d3_no1", "sourceId": "dlg_emergency", "signal": "onReject", "slot": "set_var", "targetId": "", "params": {"varName": "emergency_level", "value": "已解除警报"}},
+        {"id": "ix_d3_no2", "sourceId": "dlg_emergency", "signal": "onReject", "slot": "append_log", "targetId": "p3_log", "params": {"text": "[应急解除] 解除 {{vars.target_unit}} 警报并返回上一页"}},
+        {"id": "ix_d3_no3", "sourceId": "dlg_emergency", "signal": "onReject", "slot": "page_back", "targetId": "", "params": {"fallbackPageIndex": 0, "returnParams": {"emergency_level": "已解除警报", "return_note": "应急警报已解除", "last_decision": "已解除警报并返回总控"}}},
+    ]
+
+    return {
+        "canvas": {"width": 1280, "height": 692, "theme": "deep_blue"},
+        "width": 1280,
+        "height": 692,
+        "theme": "deep_blue",
+        "vars": {
+            "target_unit": "#1 燃气机组",
+            "target_mw": "220",
+            "dispatch_mode": "自动调频",
+            "last_decision": "待操作",
+            "approve_status": "待审批",
+            "emergency_level": "正常运行",
+            "return_note": "暂无回传",
+        },
+        "pages": [
+            {"id": "pg_main", "name": "1.总控与多弹窗", "widgets": page1_widgets},
+            {"id": "pg_detail", "name": "2.任务详情与回传", "widgets": page2_widgets},
+            {"id": "pg_emergency", "name": "3.应急处置与回执", "widgets": page3_widgets},
+        ],
+        "widgets": page1_widgets,
+        "interactions": interactions,
+    }
+
+
 def seed_v21_qt_pro_screens(conn: Any, ts: str) -> None:
     """幂等写入 v21.0 + v21.1 + v21.2 + v21.3 共 9 套实战大屏。"""
     ver_row = conn.execute(
@@ -713,6 +868,7 @@ def seed_v21_qt_pro_screens(conn: Any, ts: str) -> None:
         ("bi_v21_pg_wide_curve_96", "电力 96 点与月-日横表曲线交互修正台", "power_grid", "横表曲线与写回", "原生行转曲线(v1..v96/val1..val24/d1..d31)、point_count 4级有效点数优先、月-日28/29/30/31天断点自适应与复合键单条SQL原子写回", _build_pg_wide_curve_96()),
         ("bi_v21_mg_xy_band_studio", "柴发 XY 油耗特性与双形态曲线包络带分析台", "microgrid", "横表曲线与写回", "成对横表 XY 特性曲线(p1,o1..p12,o12)、单行三元组(l,p,u)与多行同对象(下限/实际值/上限)曲线包络带及越限告警", _build_mg_xy_band_studio()),
         ("bi_v21_gen_office_charts_wall", "Office / WPS 高颜值可视化图表与共享形状全览舱", "general", "开源3D与专业引擎", "直方帕累托、堆叠百分比柱、水平双向对比条、堆叠面积、子母嵌套双环、极坐标玉玦、哑铃差值、思维导图、动态排位与151种三端共享矢量形状", _build_gen_office_charts_wall()),
+        ("bi_v24_qt_multipage_dialog_demo", "类 Qt 多页互调与多弹窗确认/取消分支示范台", "general", "Qt专业调控台", "3 子页无损保态切换与跨页互调(switch_screen_page/page_back/call_page)、同页多按钮多弹窗(QDialog)及确认/取消/附加按钮结果分支(confirm_branch)", _build_qt_multipage_dialog_demo()),
     ]
 
     for code, name, scene_code, category, desc, cfg in specs:

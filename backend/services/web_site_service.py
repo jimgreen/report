@@ -786,10 +786,10 @@ def render_published_site_html(
     online_imports = (
         f"""
   <script type="module">
-    import {{ ScreenRuntime, renderScreenWithContainers }} from "{static_prefix}/js/screen_runtime.js";
+    import {{ ScreenRuntime, createScreenSharedState, renderScreenWithContainers }} from "{static_prefix}/js/screen_runtime.js";
     import {{ CONTAINER_WIDGET_TYPES }} from "{static_prefix}/js/widget_library.js";
     import {{ renderBiWidget }} from "{static_prefix}/js/charts.js";
-    window.__WS_RUNTIME = {{ ScreenRuntime, renderScreenWithContainers, CONTAINER_WIDGET_TYPES, renderBiWidget }};
+    window.__WS_RUNTIME = {{ ScreenRuntime, createScreenSharedState, renderScreenWithContainers, CONTAINER_WIDGET_TYPES, renderBiWidget }};
     window.dispatchEvent(new CustomEvent("ws-runtime-ready"));
   </script>"""
         if load_runtime
@@ -1021,6 +1021,8 @@ def render_published_site_html(
     let loadSeq = 0;
     let offlineBundlePromise = null;
     let curDashSubPageIdx = 0;
+    let curDashSharedState = null;
+    let curDashSharedId = null;
     let linkParams = {{}};
 
     function getOfflineBundle() {{
@@ -1739,6 +1741,8 @@ def render_published_site_html(
       }}
       curNodeId = nid;
       curDashSubPageIdx = 0;
+      curDashSharedState = null;
+      curDashSharedId = null;
       linkParams = {{}};
       if (nid !== "__portal__" && !openTabs.includes(nid)) openTabs.push(nid);
       try {{ history.replaceState(null, "", `#node=${{encodeURIComponent(nid)}}`); }} catch {{}}
@@ -1915,6 +1919,10 @@ def render_published_site_html(
         }}
         return;
       }}
+      if (!curDashSharedState || curDashSharedId !== dash.id) {{
+        curDashSharedState = RT.createScreenSharedState ? RT.createScreenSharedState(dcfg) : null;
+        curDashSharedId = dash.id;
+      }}
       const runtime = RT.ScreenRuntime ? new RT.ScreenRuntime({{
         config: dcfg,
         widgets,
@@ -1922,6 +1930,8 @@ def render_published_site_html(
         canvasEl: stage,
         dashboardId: dash.id,
         interactive: true,
+        sharedState: curDashSharedState,
+        activePageIdx: pIdx,
         confirmDanger: (msg) => Promise.resolve(window.confirm(String(msg || "确认执行此操作？"))),
         onDataRefreshed: (dsMap) => {{ Object.assign(datasetsMap, dsMap || {{}}); }},
         onNavigate: (nav) => {{
@@ -2031,6 +2041,9 @@ def render_published_site_html(
         return el;
       }};
       RT.renderScreenWithContainers(stage, widgets, createWidgetNode, {{ runtime, datasetsMap, designMode: false }});
+      requestAnimationFrame(() => {{
+        if (activeRuntime === runtime) runtime?.flushPendingPageCalls?.();
+      }});
     }}
 
     async function loadActiveNode() {{

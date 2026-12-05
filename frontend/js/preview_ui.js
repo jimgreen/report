@@ -8,7 +8,7 @@ import { api, showToast } from "./api.js";
 import { captureChartImagesFromDom, getChinaRegions, openPrintCalibrationModal } from "./enterprise_ui.js";
 import { shouldUseVirtualTable, mountVirtualTable } from "./virtual_table.js";
 import { evaluateWidgetAlerts, exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
-import { ScreenRuntime, renderScreenWithContainers } from "./screen_runtime.js";
+import { ScreenRuntime, createScreenSharedState, renderScreenWithContainers } from "./screen_runtime.js";
 import { CONTAINER_WIDGET_TYPES, UNIVERSAL_WIDGET_LIBRARY } from "./widget_library.js";
 import { t } from "./i18n.js";
 
@@ -24,6 +24,7 @@ export class PreviewUI {
     this.activeSheetIdx = 0;
     this.dashboard = null;
     this.dashboardData = {};
+    this._screenSharedState = null;
     this.linkParams = {};
     this.biPageIdx = 0;
     this.shareWatermark = "";
@@ -132,6 +133,7 @@ export class PreviewUI {
     this.draftConfig = draftConfig;
     this.linkParams = opts?.initParams && typeof opts.initParams === "object" ? { ...opts.initParams } : {};
     this.biPageIdx = 0;
+    this._screenSharedState = null;
     if (typeof shareWatermark === "string" && shareWatermark) this.shareWatermark = shareWatermark;
     await this.runDashboard();
   }
@@ -1888,6 +1890,9 @@ export class PreviewUI {
       this._screenRuntime.dispose();
       this._screenRuntime = null;
     }
+    if (!this._screenSharedState) {
+      this._screenSharedState = createScreenSharedState(cfg);
+    }
     const isShareReadonly = Boolean(window.__reportShareToken) && !window.__reportShareAllowActions;
     const screenRuntime = new ScreenRuntime({
       config: cfg,
@@ -1898,6 +1903,8 @@ export class PreviewUI {
       draftConfig: this.draftConfig,
       interactive: true,
       allowActions: !isShareReadonly,
+      sharedState: this._screenSharedState,
+      activePageIdx: this.biPageIdx,
       confirmDanger: this.ctx?.confirmDanger,
       onDataRefreshed: (dsMap) => {
         this.dashboardData = { ...(this.dashboardData || {}), ...(dsMap || {}) };
@@ -2034,6 +2041,9 @@ export class PreviewUI {
     renderScreenWithContainers(canvas, orderedWidgets, createPreviewWidgetNode, {
       runtime: screenRuntime,
       designMode: false,
+    });
+    requestAnimationFrame(() => {
+      if (this._screenRuntime === screenRuntime) screenRuntime.flushPendingPageCalls();
     });
     if (document.body.classList.contains("mobile-mode")) {
       setTimeout(() => window.dispatchEvent(new Event("resize")), 140);
