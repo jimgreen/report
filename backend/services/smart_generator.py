@@ -59,14 +59,59 @@ def _validate_ai_api_url(api_url: str, provider: str = "") -> None:
     validate_api_url_ssrf(u)
 
 AI_PROVIDER_PRESETS: list[dict[str, str]] = [
-    {"provider": "offline", "label": "内置离线智能引擎（零依赖）", "api_url": "", "model": "offline-semantic-v2", "vision_model": "offline-vision-v1"},
-    {"provider": "deepseek", "label": "DeepSeek V3（deepseek-chat · 推荐工具调用）", "api_url": "https://api.deepseek.com/v1/chat/completions", "model": "deepseek-chat", "vision_model": "deepseek-chat"},
-    {"provider": "deepseek_r1", "label": "DeepSeek R1（deepseek-reasoner · 深度推理）", "api_url": "https://api.deepseek.com/v1/chat/completions", "model": "deepseek-reasoner", "vision_model": "deepseek-chat"},
-    {"provider": "ollama", "label": "本地 Ollama（私有部署）", "api_url": "http://127.0.0.1:11434/v1/chat/completions", "model": "qwen2.5:14b", "vision_model": "llava:13b"},
-    {"provider": "qwen", "label": "通义千问 DashScope", "api_url": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "model": "qwen-plus", "vision_model": "qwen-vl-plus"},
+    {"provider": "offline", "label": "内置离线智能引擎（零依赖）", "api_url": "", "model": "offline-semantic-v2", "vision_model": "offline-vision-v2"},
+    {"provider": "deepseek", "label": "DeepSeek V3（deepseek-chat · 推荐工具调用）", "api_url": "https://api.deepseek.com/v1/chat/completions", "model": "deepseek-chat", "vision_model": ""},
+    {"provider": "deepseek_r1", "label": "DeepSeek R1（deepseek-reasoner · 深度推理）", "api_url": "https://api.deepseek.com/v1/chat/completions", "model": "deepseek-reasoner", "vision_model": ""},
+    {"provider": "ollama", "label": "本地 Ollama（私有部署）", "api_url": "http://127.0.0.1:11434/v1/chat/completions", "model": "qwen2.5:14b", "vision_model": "qwen2.5vl:7b"},
+    {"provider": "qwen", "label": "通义千问 DashScope", "api_url": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "model": "qwen-plus", "vision_model": "qwen-vl-max"},
     {"provider": "openai", "label": "OpenAI 兼容接口", "api_url": "https://api.openai.com/v1/chat/completions", "model": "gpt-4o-mini", "vision_model": "gpt-4o"},
     {"provider": "custom", "label": "自定义 OpenAI 兼容端点", "api_url": "", "model": "", "vision_model": ""},
 ]
+
+_TEXT_ONLY_VISION_MODELS = {"deepseek-chat", "deepseek-reasoner", "deepseek-v3", "deepseek-r1"}
+
+
+def resolve_vision_channel(cfg: dict[str, Any]) -> dict[str, Any]:
+    """解析生效的多模态视觉通道（支持独立 vision_api_url/vision_api_key 或复用主通道），并判断是否支持识图。"""
+    provider = str(cfg.get("provider") or "offline").strip().lower()
+    v_url = str(cfg.get("vision_api_url") or "").strip()
+    v_key = str(cfg.get("vision_api_key") or "").strip()
+    v_model = str(cfg.get("vision_model") or "").strip()
+    v_provider = str(cfg.get("vision_provider") or "").strip().lower()
+
+    if v_url:
+        eff_url = v_url
+        eff_key = v_key or str(cfg.get("api_key") or "").strip()
+        eff_provider = v_provider or ("ollama" if ("127.0.0.1" in v_url or "localhost" in v_url) else "custom")
+        eff_model = v_model or "gpt-4o"
+        if eff_model.lower().startswith("offline-vision") or eff_model.lower() in _TEXT_ONLY_VISION_MODELS:
+            return {"enabled": False, "reason": f"独立视觉模型名「{eff_model}」不是有效多模态模型，已降级离线 CV 引擎", "api_url": eff_url, "api_key": eff_key, "model": eff_model, "provider": eff_provider}
+        return {"enabled": True, "reason": "", "api_url": eff_url, "api_key": eff_key, "model": eff_model, "provider": eff_provider, "independent": True}
+
+    if provider == "offline":
+        return {"enabled": False, "reason": "当前为内置离线模式，使用本地 CV v2 视觉解构引擎", "api_url": "", "api_key": "", "model": "offline-vision-v2", "provider": "offline", "independent": False}
+
+    main_url = str(cfg.get("api_url") or "").strip()
+    if not main_url:
+        return {"enabled": False, "reason": "未配置视觉 API 地址，已使用本地 CV v2 引擎", "api_url": "", "api_key": "", "model": v_model, "provider": provider, "independent": False}
+
+    if not v_model or v_model.lower().startswith("offline-vision"):
+        if provider in ("deepseek", "deepseek_r1"):
+            return {"enabled": False, "reason": "DeepSeek 为纯文本模型；可在 AI 设置中填写独立视觉通道（如 Qwen2.5-VL / GPT-4o / Ollama），当前已自动使用本地 CV v2 引擎", "api_url": "", "api_key": "", "model": "", "provider": provider, "independent": False}
+        return {"enabled": False, "reason": "未指定视觉模型名称，已自动使用本地 CV v2 引擎", "api_url": "", "api_key": "", "model": "", "provider": provider, "independent": False}
+
+    if v_model.lower() in _TEXT_ONLY_VISION_MODELS:
+        return {"enabled": False, "reason": f"模型「{v_model}」仅支持文本不支持识图，请配置独立视觉通道（如 Qwen2.5-VL / GPT-4o），当前已自动降级本地 CV v2 引擎", "api_url": "", "api_key": "", "model": v_model, "provider": provider, "independent": False}
+
+    return {
+        "enabled": True,
+        "reason": "",
+        "api_url": main_url,
+        "api_key": str(cfg.get("api_key") or "").strip(),
+        "model": v_model,
+        "provider": provider,
+        "independent": False,
+    }
 
 
 def get_ai_runtime_config(*, mask_key: bool = False) -> dict[str, Any]:
@@ -75,13 +120,20 @@ def get_ai_runtime_config(*, mask_key: bool = False) -> dict[str, Any]:
     env_url = os.environ.get("REPORT_AI_URL", "").strip() or ("https://api.deepseek.com/v1/chat/completions" if ds_env_key else "")
     env_key = os.environ.get("REPORT_AI_KEY", "").strip() or ds_env_key
     env_model = os.environ.get("REPORT_AI_MODEL", "").strip() or ("deepseek-chat" if ds_env_key else "gpt-4o-mini")
+    env_vision_url = os.environ.get("REPORT_AI_VISION_URL", "").strip()
+    env_vision_key = os.environ.get("REPORT_AI_VISION_KEY", "").strip()
+    env_vision_model = os.environ.get("REPORT_AI_VISION_MODEL", "").strip()
     default_provider = "deepseek" if (ds_env_key and not os.environ.get("REPORT_AI_URL", "").strip()) else ("custom" if env_url else "offline")
+    default_vision_model = env_vision_model or ("" if default_provider == "deepseek" else ("gpt-4o" if (env_vision_url or env_url) else "offline-vision-v2"))
     cfg: dict[str, Any] = {
         "provider": default_provider,
         "api_url": env_url,
         "api_key": env_key,
         "model": env_model if env_url else "offline-semantic-v2",
-        "vision_model": os.environ.get("REPORT_AI_VISION_MODEL", "").strip() or ("deepseek-chat" if ds_env_key else ("gpt-4o" if env_url else "offline-vision-v1")),
+        "vision_model": default_vision_model,
+        "vision_api_url": env_vision_url,
+        "vision_api_key": env_vision_key,
+        "vision_provider": "",
         "temperature": 0.2,
         "max_tokens": 2048,
         "timeout_sec": 20,
@@ -94,24 +146,29 @@ def get_ai_runtime_config(*, mask_key: bool = False) -> dict[str, Any]:
         if row and row["value_json"]:
             saved = json.loads(row["value_json"])
             if isinstance(saved, dict):
-                for k in ("provider", "api_url", "model", "vision_model", "temperature", "max_tokens", "timeout_sec", "auto_table_enabled", "system_prompt"):
+                for k in ("provider", "api_url", "model", "vision_model", "vision_api_url", "vision_provider", "temperature", "max_tokens", "timeout_sec", "auto_table_enabled", "system_prompt"):
                     if k in saved and saved[k] is not None:
                         cfg[k] = saved[k]
                 if saved.get("api_key"):
                     cfg["api_key"] = decrypt_secret_value(str(saved["api_key"]))
+                if saved.get("vision_api_key"):
+                    cfg["vision_api_key"] = decrypt_secret_value(str(saved["vision_api_key"]))
     except Exception:
         pass
 
     has_key = bool(str(cfg.get("api_key") or "").strip())
+    has_vkey = bool(str(cfg.get("vision_api_key") or "").strip())
     if mask_key:
         cfg["api_key"] = "******" if has_key else ""
+        cfg["vision_api_key"] = "******" if has_vkey else ""
     cfg["has_api_key"] = has_key
+    cfg["has_vision_api_key"] = has_vkey
     cfg["presets"] = AI_PROVIDER_PRESETS
     return cfg
 
 
 def save_ai_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
-    """持久化保存 AI 参数配置，敏感 api_key 自动 enc:v1: 静态加密（回传 ****** 保留原密文）。"""
+    """持久化保存 AI 参数配置，敏感 api_key 与 vision_api_key 自动 enc:v1: 静态加密（回传 ****** 保留原密文）。"""
     prev_raw: dict[str, Any] = {}
     with get_meta_conn() as conn:
         row = conn.execute("SELECT value_json FROM system_settings WHERE key = 'ai_config'").fetchone()
@@ -129,17 +186,41 @@ def save_ai_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
         else:
             enc_key = ""
 
+        if "vision_api_key" in payload:
+            raw_vkey = str(payload.get("vision_api_key") or "").strip()
+            if raw_vkey == "******":
+                enc_vkey = str(prev_raw.get("vision_api_key") or "")
+            elif raw_vkey:
+                enc_vkey = encrypt_secret_value(raw_vkey)
+            else:
+                enc_vkey = ""
+        else:
+            enc_vkey = str(prev_raw.get("vision_api_key") or "")
+
         provider_val = str(payload.get("provider") or "offline").strip().lower()
         api_url_val = str(payload.get("api_url") or "").strip()
         if provider_val != "offline" and api_url_val:
             _validate_ai_api_url(api_url_val, provider=provider_val)
+
+        vision_api_url_val = str(payload.get("vision_api_url") if "vision_api_url" in payload else (prev_raw.get("vision_api_url") or "")).strip()
+        vision_provider_val = str(payload.get("vision_provider") if "vision_provider" in payload else (prev_raw.get("vision_provider") or "")).strip().lower()
+        if vision_api_url_val:
+            eff_vp = vision_provider_val or ("ollama" if ("127.0.0.1" in vision_api_url_val or "localhost" in vision_api_url_val) else "custom")
+            _validate_ai_api_url(vision_api_url_val, provider=eff_vp)
+
+        vision_model_raw = str(payload.get("vision_model") if payload.get("vision_model") is not None else "").strip()
+        if not vision_model_raw and provider_val == "offline" and not vision_api_url_val:
+            vision_model_raw = "offline-vision-v2"
 
         to_save = {
             "provider": provider_val,
             "api_url": api_url_val,
             "api_key": enc_key,
             "model": str(payload.get("model") or "").strip() or "offline-semantic-v2",
-            "vision_model": str(payload.get("vision_model") or "").strip() or "offline-vision-v1",
+            "vision_model": vision_model_raw,
+            "vision_api_url": vision_api_url_val,
+            "vision_api_key": enc_vkey,
+            "vision_provider": vision_provider_val,
             "temperature": max(0.0, min(1.5, float(payload.get("temperature") if payload.get("temperature") is not None else 0.2))),
             "max_tokens": max(256, min(16384, int(payload.get("max_tokens") or 2048))),
             "timeout_sec": max(5, min(120, int(payload.get("timeout_sec") or 20))),
@@ -153,18 +234,84 @@ def save_ai_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
     return get_ai_runtime_config(mask_key=True)
 
 
+def _probe_vision_channel(cfg: dict[str, Any]) -> dict[str, Any]:
+    """探测多模态视觉通道连通性：支持独立 vision_api_url 或主通道多模态模型。"""
+    vc = resolve_vision_channel(cfg)
+    if not vc.get("enabled"):
+        return {
+            "vision_ok": True if vc.get("provider") == "offline" else False,
+            "vision_mode": "offline_cv_v2",
+            "vision_model": vc.get("model") or "offline-vision-v2",
+            "vision_message": vc.get("reason") or "使用本地 CV v2 视觉引擎",
+        }
+    try:
+        _validate_ai_api_url(vc["api_url"], provider=vc["provider"])
+    except Exception as exc:
+        return {
+            "vision_ok": False,
+            "vision_mode": "vision_blocked",
+            "vision_model": vc["model"],
+            "vision_message": f"视觉通道地址安全校验未通过：{exc}",
+        }
+    # 1x1 像素极简 PNG 探测视觉端点是否接受 image_url
+    tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    headers = {"Content-Type": "application/json"}
+    if vc.get("api_key"):
+        headers["Authorization"] = f"Bearer {vc['api_key']}"
+    try:
+        with httpx.Client(timeout=float(cfg.get("timeout_sec") or 15)) as client:
+            resp = client.post(
+                vc["api_url"],
+                headers=headers,
+                json={
+                    "model": vc["model"],
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "回复 OK"},
+                                {"type": "image_url", "image_url": {"url": tiny_png}},
+                            ],
+                        }
+                    ],
+                    "max_tokens": 16,
+                    "temperature": 0,
+                },
+            )
+            resp.raise_for_status()
+            reply = resp.json()["choices"][0]["message"]["content"].strip()
+            return {
+                "vision_ok": True,
+                "vision_mode": "vlm_independent" if vc.get("independent") else "vlm",
+                "vision_model": vc["model"],
+                "vision_message": f"视觉通道连通正常（{vc['model']}）：{reply[:32]}",
+            }
+    except Exception as exc:
+        return {
+            "vision_ok": False,
+            "vision_mode": "vlm_error",
+            "vision_model": vc["model"],
+            "vision_message": f"视觉通道探测失败（识图时将自动降级本地 CV v2）：{exc}",
+        }
+
+
 def test_ai_runtime_config(override: dict[str, Any] | None = None) -> dict[str, Any]:
-    """探测 AI 模型连通性（offline 模式立即返回就绪，外部模式发极简探测请求）。"""
+    """探测 AI 模型连通性（文本通道 + 多模态视觉通道双探测，offline 模式立即返回就绪）。"""
     cfg = get_ai_runtime_config(mask_key=False)
     if override:
-        for k in ("provider", "api_url", "model", "vision_model", "timeout_sec"):
-            if override.get(k) not in (None, ""):
-                cfg[k] = override[k]
+        for k in ("provider", "api_url", "model", "vision_model", "vision_api_url", "vision_provider", "timeout_sec"):
+            if k in override and override.get(k) is not None:
+                if override.get(k) != "" or k in ("vision_model", "vision_api_url", "vision_provider"):
+                    cfg[k] = override[k]
         if override.get("api_key") not in (None, "", "******"):
             cfg["api_key"] = str(override["api_key"]).strip()
+        if override.get("vision_api_key") not in (None, "", "******"):
+            cfg["vision_api_key"] = str(override["vision_api_key"]).strip()
 
     provider = str(cfg.get("provider") or "offline").lower()
     api_url = str(cfg.get("api_url") or "").strip()
+    vision_info = _probe_vision_channel(cfg)
+
     if provider == "offline" or not api_url:
         return {
             "ok": True,
@@ -172,6 +319,7 @@ def test_ai_runtime_config(override: dict[str, Any] | None = None) -> dict[str, 
             "provider": "offline",
             "model": "offline-semantic-v2",
             "message": "内置离线智能引擎已就绪（零外网依赖，支持一句话建表、截图结构识别、Chat2BI 与对话式模板优化）",
+            **vision_info,
         }
     _validate_ai_api_url(api_url, provider=provider)
     headers = {"Content-Type": "application/json"}
@@ -191,9 +339,23 @@ def test_ai_runtime_config(override: dict[str, Any] | None = None) -> dict[str, 
             )
             resp.raise_for_status()
             reply = resp.json()["choices"][0]["message"]["content"].strip()
-            return {"ok": True, "mode": "llm", "provider": provider, "model": cfg.get("model"), "message": f"模型连通正常：{reply[:40]}"}
+            return {
+                "ok": True,
+                "mode": "llm",
+                "provider": provider,
+                "model": cfg.get("model"),
+                "message": f"模型连通正常：{reply[:40]}",
+                **vision_info,
+            }
     except Exception as exc:
-        return {"ok": False, "mode": "llm_error", "provider": provider, "model": cfg.get("model"), "message": f"连接失败（可切回离线引擎兜底）：{exc}"}
+        return {
+            "ok": False,
+            "mode": "llm_error",
+            "provider": provider,
+            "model": cfg.get("model"),
+            "message": f"连接失败（可切回离线引擎兜底）：{exc}",
+            **vision_info,
+        }
 
 
 def _classify_fields(fields: list[str], rows: list[dict[str, Any]], fmeta: dict[str, Any] | None = None) -> dict[str, list[str]]:
@@ -1187,10 +1349,20 @@ _SCREEN_SKIN_SPECS: dict[str, dict[str, Any]] = {
         "textColor": "#E2E8F0", "decoTitle": "title_bar_wing", "navStyle": "capsule",
         "palette": ["#38BDF8", "#0EA5E9", "#6366F1", "#22D3EE", "#F59E0B", "#10B981"],
     },
+    "cyber_cyan": {
+        "bg": "#05131A", "bgPattern": "grid_blue", "frame": "tech", "color": "#22D3EE", "accent": "#A855F7",
+        "textColor": "#ECFEFF", "decoTitle": "title_bar_wing", "navStyle": "capsule",
+        "palette": ["#22D3EE", "#06B6D4", "#A855F7", "#38BDF8", "#34D399", "#F472B6"],
+    },
     "black_gold": {
         "bg": "#0E0C0A", "bgPattern": "dots_gold", "frame": "gold", "color": "#E8B86D", "accent": "#C58B32",
         "textColor": "#FDF6E9", "decoTitle": "title_bar_gold", "navStyle": "gold_chamfer",
         "palette": ["#F5C77E", "#D99B43", "#FDE68A", "#FB923C", "#B45309", "#A8A29E"],
+    },
+    "carbon_amber": {
+        "bg": "#111214", "bgPattern": "dots_gold", "frame": "industrial", "color": "#F59E0B", "accent": "#FB7185",
+        "textColor": "#F8FAFC", "decoTitle": "title_bar_gold", "navStyle": "industrial_pill",
+        "palette": ["#F59E0B", "#FB7185", "#FBBF24", "#38BDF8", "#A3E635", "#94A3B8"],
     },
     "emerald_industrial": {
         "bg": "#071412", "bgPattern": "grid_green", "frame": "industrial", "color": "#2DD4BF", "accent": "#F59E0B",
@@ -1206,7 +1378,7 @@ _SCREEN_SKIN_SPECS: dict[str, dict[str, Any]] = {
 
 
 def _probe_image_signature(image_b64: str) -> dict[str, Any]:
-    """解析 PNG/JPEG 截图尺寸、画幅方向、超宽比例与主色调皮肤倾向（支持 Pillow 采样并可零依赖降级）。"""
+    """解析 PNG/JPEG/WebP 截图真实尺寸（含 EXIF 方向矫正）、画幅方向、MedianCut 色板与 6 皮肤倾向。"""
     raw_s = (image_b64 or "").strip()
     if "," in raw_s and raw_s.startswith("data:"):
         raw_s = raw_s.split(",", 1)[1]
@@ -1232,38 +1404,81 @@ def _probe_image_signature(image_b64: str) -> dict[str, Any]:
             if seg_len < 2:
                 break
             i += 2 + seg_len
-    aspect = round(w / max(1, h), 2)
-    orientation = "landscape" if aspect >= 1.35 else ("portrait" if aspect <= 0.85 else "square")
-    is_ultrawide = aspect >= 2.2
+    elif len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        fmt = "webp"
 
-    # 轻量采样主色调与明暗度，用于精准匹配精装皮肤（clean_light / black_gold / emerald_industrial / deep_blue）
     detected_skin = "deep_blue"
     avg_luma = 36.0
+    palette_hex: list[str] = []
+    exif_transposed = False
     if raw:
         try:
             import io
-            from PIL import Image
+            from PIL import Image, ImageOps
 
-            with Image.open(io.BytesIO(raw)) as im:
-                rgb = im.convert("RGB").resize((48, 27))
-                px = list(rgb.getdata())
+            Image.MAX_IMAGE_PIXELS = 40_000_000
+            with Image.open(io.BytesIO(raw)) as im_raw:
+                if im_raw.format:
+                    fmt = str(im_raw.format).lower()
+                im = ImageOps.exif_transpose(im_raw)
+                if im.size != im_raw.size:
+                    exif_transposed = True
+                w, h = im.size
+                # 处理透明通道：先按可见像素均亮选择干净合成底色，避免 RGBA 转 RGB 变黑底
+                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                    rgba = im.convert("RGBA")
+                    bg_rgb = Image.new("RGBA", rgba.size, (15, 23, 42, 255))
+                    rgb = Image.alpha_composite(bg_rgb, rgba).convert("RGB")
+                else:
+                    rgb = im.convert("RGB")
+
+                small = rgb.resize((64, 36), Image.Resampling.BILINEAR)
+                # Pillow 13+ 优先使用 get_flattened_data()，彻底消除 Pillow 14 getdata() 弃用警告
+                getter = getattr(small, "get_flattened_data", None)
+                px = list(getter()) if callable(getter) else list(small.getdata())
                 if px:
                     n = len(px)
                     avg_luma = round(sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in px) / n, 1)
-                    if avg_luma >= 168:
+                    # MedianCut 6 色聚类提取显著色板
+                    try:
+                        quant = small.quantize(colors=6, method=Image.Quantize.MEDIANCUT)
+                        pal = quant.getpalette() or []
+                        hist = quant.histogram()[:6]
+                        ranked = sorted(enumerate(hist), key=lambda kv: kv[1], reverse=True)
+                        for ci, cnt in ranked:
+                            if cnt <= 0 or ci * 3 + 2 >= len(pal):
+                                continue
+                            r0, g0, b0 = pal[ci * 3], pal[ci * 3 + 1], pal[ci * 3 + 2]
+                            palette_hex.append(f"#{r0:02X}{g0:02X}{b0:02X}")
+                    except Exception:
+                        pass
+
+                    if avg_luma >= 165:
                         detected_skin = "clean_light"
                     else:
-                        gold_cnt = sum(1 for r, g, b in px if r > 115 and g > 75 and b < 95 and (r - b) > 45)
-                        green_cnt = sum(1 for r, g, b in px if g > 95 and g >= r + 18 and g >= b - 10 and r < 110)
+                        gold_cnt = sum(1 for r, g, b in px if r > 120 and g > 80 and b < 95 and (r - b) > 48)
+                        amber_red_cnt = sum(1 for r, g, b in px if r > 150 and 60 <= g <= 165 and b < 90 and (r - g) >= 20)
+                        cyan_cnt = sum(1 for r, g, b in px if g > 130 and b > 150 and r < 95 and abs(g - b) < 55)
+                        green_cnt = sum(1 for r, g, b in px if g > 95 and g >= r + 18 and g >= b + 15 and r < 110)
                         blue_cnt = sum(1 for r, g, b in px if b > 95 and b >= r + 25)
-                        if gold_cnt >= max(18, int(n * 0.035)) and gold_cnt > blue_cnt * 0.7:
-                            detected_skin = "black_gold"
-                        elif green_cnt >= max(16, int(n * 0.03)) and green_cnt > blue_cnt * 0.8:
+                        dark_neutral = sum(1 for r, g, b in px if max(r, g, b) < 42 and (max(r, g, b) - min(r, g, b)) < 12)
+                        if gold_cnt >= max(24, int(n * 0.03)) and gold_cnt > blue_cnt * 0.7:
+                            if dark_neutral >= int(n * 0.45) and amber_red_cnt >= max(16, int(n * 0.02)):
+                                detected_skin = "carbon_amber"
+                            else:
+                                detected_skin = "black_gold"
+                        elif cyan_cnt >= max(20, int(n * 0.025)) and cyan_cnt >= green_cnt:
+                            detected_skin = "cyber_cyan"
+                        elif green_cnt >= max(22, int(n * 0.028)) and green_cnt > blue_cnt * 0.8:
                             detected_skin = "emerald_industrial"
                         else:
                             detected_skin = "deep_blue"
         except Exception:
             pass
+
+    aspect = round(w / max(1, h), 2)
+    orientation = "landscape" if aspect >= 1.35 else ("portrait" if aspect <= 0.85 else "square")
+    is_ultrawide = aspect >= 2.2
 
     return {
         "format": fmt,
@@ -1274,6 +1489,8 @@ def _probe_image_signature(image_b64: str) -> dict[str, Any]:
         "is_ultrawide": is_ultrawide,
         "avg_luma": avg_luma,
         "detected_skin": detected_skin,
+        "palette_hex": palette_hex[:5],
+        "exif_transposed": exif_transposed,
         "size_bytes": len(raw),
     }
 
@@ -1344,13 +1561,27 @@ def ai_generate_from_screenshot(
     target_type: str = "auto",
     dataset_code: str | None = None,
 ) -> dict[str, Any]:
-    """AI 截图逆向建表/建大屏/建文档：支持外部视觉大模型（配置时）或纯离线画幅/主色调/精装皮肤推断。"""
+    """AI 截图逆向建表/建大屏/建文档：统一路由至 v24.0 三端识图引擎，支持 SSRF 校验、12MB 限流与透明降级提示。"""
+    from backend.services.photo_deconstruct import (
+        _MAX_PHOTO_UPLOAD_BYTES,
+        _decode_image_bytes,
+        deconstruct_photo_to_dashboard,
+        deconstruct_photo_to_document,
+        deconstruct_photo_to_report,
+    )
+
+    raw = _decode_image_bytes(image_b64)
+    if len(raw) < 32:
+        raise ValueError("无效的图片数据，请重新上传 PNG/JPG/WebP 截图")
+    if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:
+        raise ValueError("图片体积超过 12MB 上限，请压缩或裁剪后重新上传")
+
     sig = _probe_image_signature(image_b64)
     hint = (prompt or "").strip()
 
     tt = (target_type or "auto").strip().lower()
     if tt == "auto":
-        if any(k in hint for k in ("文档", "报告", "Word", "通知")):
+        if any(k in hint for k in ("文档", "报告", "Word", "通知", "公文", "红头")):
             tt = "document"
         elif any(k in hint for k in ("报表", "表格", "明细", "填报", "Excel")):
             tt = "report"
@@ -1358,94 +1589,58 @@ def ai_generate_from_screenshot(
             tt = "dashboard"
         elif sig["orientation"] == "portrait":
             tt = "document"
-        elif sig["aspect"] >= 1.5:
+        elif sig["aspect"] >= 1.5 and sig.get("avg_luma", 128) < 165:
             tt = "dashboard"
         else:
             tt = "report"
 
-    # 若已配置多模态视觉大模型，提取标题、页面类型与视觉皮肤风格
-    cfg = get_ai_runtime_config(mask_key=False)
-    llm_note = ""
-    mode_used = "offline_vision"
-    vision_title = ""
-    vision_skin = ""
-    api_url = str(cfg.get("api_url") or "").strip() if cfg.get("provider") != "offline" else ""
-    if api_url and image_b64 and len(image_b64) > 32:
-        data_url = image_b64 if image_b64.startswith("data:") else f"data:image/{sig['format'] if sig['format'] != 'unknown' else 'png'};base64,{image_b64}"
-        headers = {"Content-Type": "application/json"}
-        if cfg.get("api_key"):
-            headers["Authorization"] = f"Bearer {cfg['api_key']}"
-        try:
-            with httpx.Client(timeout=float(cfg.get("timeout_sec") or 20.0)) as client:
-                resp = client.post(
-                    api_url,
-                    headers=headers,
-                    json={
-                        "model": cfg.get("vision_model") or cfg.get("model") or "gpt-4o",
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": [
-                                    {
-                                        "type": "text",
-                                        "text": (
-                                            "识别这张业务截图的主题标题、页面类型(report/dashboard/document)与视觉皮肤"
-                                            "(deep_blue/black_gold/emerald_industrial/clean_light)，"
-                                            "返回简短JSON：{\"title\":\"...\",\"target_type\":\"...\",\"skin\":\"...\"}。"
-                                            f"补充说明：{hint}"
-                                        ),
-                                    },
-                                    {"type": "image_url", "image_url": {"url": data_url}},
-                                ],
-                            }
-                        ],
-                        "max_tokens": 256,
-                    },
-                )
-                resp.raise_for_status()
-                txt = resp.json()["choices"][0]["message"]["content"]
-                m = re.search(r"\{.*\}", txt, re.DOTALL)
-                if m:
-                    parsed = json.loads(m.group(0))
-                    vision_title = str(parsed.get("title") or "").strip()
-                    if target_type == "auto" and parsed.get("target_type") in ("report", "dashboard", "document"):
-                        tt = parsed["target_type"]
-                    if parsed.get("skin") in _SCREEN_SKIN_SPECS:
-                        vision_skin = str(parsed["skin"])
-                    mode_used = "llm_vision"
-        except Exception as exc:
-            llm_note = str(exc)
-
-    # 结合提示词关键词 + 视觉识别 + 像素主色调综合确定精装皮肤
-    skin_key = vision_skin or sig.get("detected_skin") or "deep_blue"
-    if any(k in hint for k in ("黑金", "琥珀", "高端金")):
-        skin_key = "black_gold"
-    elif any(k in hint for k in ("绿", "工业", "能源", "工厂", "水厂")):
-        skin_key = "emerald_industrial"
-    elif any(k in hint for k in ("白底", "浅色", "商务白", "简约白")):
-        skin_key = "clean_light"
-
-    plan = ai_generate_template_plan(hint or vision_title or ("截图识别业务大屏" if tt == "dashboard" else "截图识别业务报表"), target_type=tt)
-    ds_code = (dataset_code or "").strip() or (plan.get("dataset_codes") or ["sales"])[0]
-    title = vision_title or (hint[:26] if hint else f"AI 截图还原·{'可视化大屏' if tt == 'dashboard' else ('动态文档' if tt == 'document' else '统计报表')}")
-
     if tt == "dashboard":
-        gen_cfg = generate_smart_dashboard_config(ds_code, title=title, style=plan.get("style") or "overview", dataset_codes=[ds_code])
-        _apply_skin_and_pro_upgrades(gen_cfg, skin_key, title, is_ultrawide=bool(sig.get("is_ultrawide")))
-    elif tt == "document":
-        gen_cfg = generate_smart_document_config(ds_code, title=title, style=plan.get("style") or "report", dataset_codes=[ds_code])
-    else:
-        gen_cfg = generate_smart_report_config(ds_code, title=title, style=plan.get("style") or "summary", dataset_codes=[ds_code])
+        dec = deconstruct_photo_to_dashboard(
+            image_b64,
+            prompt=hint,
+            bg_mode="clean_blur",
+            bind_mode="auto_sample" if dataset_code else "unbound",
+            dataset_code=dataset_code,
+        )
+        return {
+            "target_type": "dashboard",
+            "title": dec["title"],
+            "dataset_code": (dataset_code or "").strip() or "kpi_monthly",
+            "skin_key": dec["skin_key"],
+            "config": dec["config"],
+            "detected": dec["detected"],
+            "mode": dec["mode"],
+            "engine_used": dec.get("engine_used", "local_cv_v2"),
+            "vlm_fallback_reason": dec.get("vlm_fallback_reason", ""),
+            "note": dec.get("vlm_fallback_reason", ""),
+        }
+    if tt == "document":
+        doc_res = deconstruct_photo_to_document(image_b64, prompt=hint, dataset_code=dataset_code)
+        return {
+            "target_type": "document",
+            "title": doc_res["title"],
+            "dataset_code": doc_res["dataset_code"],
+            "skin_key": "clean_light",
+            "config": doc_res["config"],
+            "detected": doc_res["detected"],
+            "mode": doc_res["mode"],
+            "engine_used": doc_res.get("engine_used", "local_cv_v2"),
+            "vlm_fallback_reason": doc_res.get("vlm_fallback_reason", ""),
+            "note": doc_res.get("vlm_fallback_reason", ""),
+        }
 
+    rpt_res = deconstruct_photo_to_report(image_b64, prompt=hint, dataset_code=dataset_code)
     return {
-        "target_type": tt,
-        "title": title,
-        "dataset_code": ds_code,
-        "skin_key": skin_key,
-        "config": gen_cfg,
-        "detected": sig,
-        "mode": mode_used,
-        "note": llm_note,
+        "target_type": "report",
+        "title": rpt_res["title"],
+        "dataset_code": rpt_res["dataset_code"],
+        "skin_key": "clean_light",
+        "config": rpt_res["config"],
+        "detected": rpt_res["detected"],
+        "mode": rpt_res["mode"],
+        "engine_used": rpt_res.get("engine_used", "local_cv_v2"),
+        "vlm_fallback_reason": rpt_res.get("vlm_fallback_reason", ""),
+        "note": rpt_res.get("vlm_fallback_reason", ""),
     }
 
 

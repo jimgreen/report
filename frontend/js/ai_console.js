@@ -1127,13 +1127,86 @@ export function initAiConsole(deps) {
           <option value="auto_sample">预填样例数据</option>
         </select>
         <button type="button" class="btn btn-xs btn-primary" id="btnAiDeconstructScreen">🧩 解构大屏</button>
+        <button type="button" class="btn btn-xs" id="btnAiShotToReport" title="识别表格截图结构并生成可编辑电子表格">📊 识图建表</button>
+        <button type="button" class="btn btn-xs" id="btnAiShotToDoc" title="识别文档/红头文件版面并生成可编辑文档">📄 识图建文</button>
       </div>`;
     shotPreviewEl.querySelector("#btnAiClearShot")?.addEventListener("click", () => {
       pendingShot = ""; pendingShotName = ""; pendingShotSize = 0; renderShotPreview();
     });
     shotPreviewEl.querySelector("#btnAiDeconstructScreen")?.addEventListener("click", () => runPhotoDeconstruct());
+    shotPreviewEl.querySelector("#btnAiShotToReport")?.addEventListener("click", () => runPhotoToTarget("report"));
+    shotPreviewEl.querySelector("#btnAiShotToDoc")?.addEventListener("click", () => runPhotoToTarget("document"));
     shotBtnEl?.classList.add("has-shot");
     if (shotBtnTextEl) shotBtnTextEl.textContent = "已附(1)";
+  };
+
+  /** 一键将截图识别还原为可编辑电子表格（report）或文档（document） */
+  const runPhotoToTarget = async (targetType) => {
+    if (!pendingShot) return;
+    const isDoc = targetType === "document";
+    const label = isDoc ? "文档" : "表单";
+    const promptTxt = (input.value || "").trim();
+    const shotData = pendingShot;
+    const shotName = pendingShotName || "截图.png";
+    const ctxNow = collectContext();
+    pendingShot = ""; pendingShotName = ""; pendingShotSize = 0;
+    renderShotPreview();
+    input.value = "";
+
+    const nowTs = Date.now();
+    appendMsg(
+      "is-user",
+      `${isDoc ? "📄 识图建文" : "📊 识图建表"}${promptTxt ? `<br/>${_esc(promptTxt)}` : ""}<img class="ai-msg-shot" src="${shotData}" alt="${_esc(shotName)}" />`
+    );
+    const botCard = appendMsg("is-bot", `
+      <div class="ai-msg-meta mono">
+        <span>${_fmtClock(nowTs)}</span>
+        <span class="ai-ack-pill acked" data-role="ack">识图中</span>
+      </div>
+      <div class="ai-step-card">
+        <div class="ai-step-row is-active" data-role="status"><span>⏳ 正在解析截图结构并生成可编辑${label}…</span></div>
+      </div>
+      <div class="ai-md-body" data-role="reply"></div>`);
+    const ackEl = botCard.querySelector('[data-role="ack"]');
+    const statusRow = botCard.querySelector('[data-role="status"]');
+    const replyEl = botCard.querySelector('[data-role="reply"]');
+
+    try {
+      const t0 = performance.now();
+      const res = await api.aiFromScreenshot({
+        image_base64: shotData,
+        prompt: promptTxt,
+        target_type: targetType,
+        scene_code: ctxNow.active_scene || "general",
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      const engLabel = res.engine_used === "vlm" ? "多模态 VLM" : "本地 CV v2";
+      if (ackEl) { ackEl.className = "ai-ack-pill done"; ackEl.textContent = "完成"; }
+      if (statusRow) {
+        statusRow.className = "ai-step-row is-ok";
+        statusRow.innerHTML = `<span>✓ 识图建${label}完成 · ${engLabel} · ${res.detected?.width || 0}×${res.detected?.height || 0}</span><span class="mono">${elapsed}ms</span>`;
+      }
+      const lines = [
+        `已识别生成${label} **「${res.title}」**（#${res.id}），正在${label}设计器中打开：`,
+        `- **识图引擎**：\`${engLabel}\`${res.vlm_fallback_reason ? `（${res.vlm_fallback_reason}）` : ""}`,
+        `- **原图尺寸**：\`${res.detected?.width || 0}×${res.detected?.height || 0}\` (${res.detected?.format || "img"})`,
+      ];
+      if (replyEl) replyEl.innerHTML = _renderMd(lines.join("\n"));
+
+      await loadAllMeta();
+      if (isDoc) {
+        await switchView("docDesigner");
+        await docDesigner.populateSelector(res.id);
+      } else {
+        await switchView("sheetDesigner");
+        await sheetDesigner.populateSelector(res.id);
+      }
+      showToast(`已识图生成${label}「${res.title}」（${engLabel}）`, "ok");
+    } catch (err) {
+      if (ackEl) { ackEl.className = "ai-ack-pill failed"; ackEl.textContent = "失败"; }
+      if (statusRow) { statusRow.className = "ai-step-row is-err"; statusRow.innerHTML = `<span>✕ ${_esc(err?.message || "识图失败")}</span>`; }
+      if (replyEl) replyEl.innerHTML = `<span style="color:var(--danger);">${_esc(err?.message || "识图失败")}</span>`;
+    }
   };
 
   /** 一键将照片解构为「底图/背景样式 + 系列可视化组件」并自动加载至大屏编辑器 */
@@ -1184,9 +1257,11 @@ export function initAiConsole(deps) {
         statusRow.className = "ai-step-row is-ok";
         statusRow.innerHTML = `<span>✓ 解构完成 · ${res.widget_count || 0} 个组件 · ${res.skin_key || ""}</span><span class="mono">${elapsed}ms</span>`;
       }
+      const engLabel = res.engine_used === "vlm" ? `多模态 VLM (${res.vlm_model || ""})` : "本地 CV v2";
       const comps = (res.widget_summary || []).map((it) => `<code>${_esc(it.title)}</code>`).join(" ");
       const md = [
         `已解构生成大屏模板 **「${res.title}」**（#${res.id}），正在大屏编辑器中加载：`,
+        `- **识图引擎**：\`${engLabel}\`${res.vlm_fallback_reason ? `（${res.vlm_fallback_reason}）` : ""}`,
         `- **底图/皮肤**：${bgLabelMap[res.bg_mode] || res.bg_mode} · \`${res.skin_key}\` · \`${res.detected?.width || 1280}×${res.detected?.height || 740}\``,
         `- **拆解组件（${res.widget_count || 0}）**：${(res.widget_summary || []).map((it) => `${it.title}(${it.type})`).join("、")}`,
         res.bind_mode === "unbound"

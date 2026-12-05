@@ -1069,6 +1069,12 @@ export class ScreenDesigner {
     });
     document.getElementById("btnBiPhotoDeconstruct")?.addEventListener("click", () => this.openPhotoDeconstructModal());
     document.getElementById("btnBiUnboundBadge")?.addEventListener("click", () => this.openBatchBindModal());
+    document.getElementById("biPhotoOverlaySlider")?.addEventListener("input", (e) => {
+      this._photoOverlayOpacity = Math.max(0, Math.min(85, Number(e.target.value || 0)));
+      const valEl = document.getElementById("biPhotoOverlayVal");
+      if (valEl) valEl.textContent = `${this._photoOverlayOpacity}%`;
+      this._syncPhotoReferenceOverlay();
+    });
     document.getElementById("btnBiCheck")?.addEventListener("click", () => this.runDataHealthCheck());
     document.getElementById("btnBiPreview").addEventListener("click", () => {
       if (this.dashboard) this.ctx.onPreviewDashboard(this.dashboard.id, this.dashboard.config);
@@ -2833,6 +2839,7 @@ export class ScreenDesigner {
     shell?.querySelector(".bi-zoom-badge")?.remove();
     this._syncZoomControls();
     this._renderBiRulers();
+    this._syncPhotoReferenceOverlay();
     this._renderMinimap();
   }
 
@@ -3922,73 +3929,242 @@ export class ScreenDesigner {
     }
   }
 
+  _syncPhotoReferenceOverlay() {
+    const c = this.config?.canvas || {};
+    const refUrl = c.aiReferenceImageUrl || c.bgImageUrl || "";
+    const wrap = document.getElementById("biPhotoOverlayWrap");
+    if (wrap) wrap.style.display = refUrl ? "inline-flex" : "none";
+    const canvas = document.getElementById("biCanvas");
+    if (!canvas) return;
+    let ov = canvas.querySelector("#biPhotoRefOverlay");
+    const op = Number(this._photoOverlayOpacity || 0);
+    if (!refUrl || op <= 0) {
+      if (ov) ov.remove();
+      return;
+    }
+    if (!ov) {
+      ov = document.createElement("div");
+      ov.id = "biPhotoRefOverlay";
+      ov.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:9990;background-size:cover;background-position:center;background-repeat:no-repeat;";
+      canvas.appendChild(ov);
+    }
+    ov.style.backgroundImage = `url("${refUrl.replace(/"/g, '\\"')}")`;
+    ov.style.opacity = String(op / 100);
+  }
+
   openPhotoDeconstructModal() {
     document.getElementById("biPhotoDecModal")?.remove();
+    const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
     const wrap = document.createElement("div");
     wrap.id = "biPhotoDecModal";
     wrap.className = "modal-mask open";
+    const widgetTypeOpts = [
+      "kpi", "line", "bar", "pie", "gauge", "liquid", "table", "map",
+      "pk_bar", "peak_bar", "multi_gauge", "quad_kpi", "alert_feed", "device_lamp",
+      "title", "textbox", "image", "page_nav", "decoration", "clock",
+    ];
     wrap.innerHTML = `
-      <div class="modal-card" style="width:460px;max-width:94vw;">
+      <div class="modal-card" style="width:760px;max-width:96vw;">
         <div class="modal-head">
-          <span>📷 AI 照片一键解构大屏</span>
+          <span>📷 AI 照片解构大屏（支持选图 / 拖拽 / Ctrl+V 贴图 · 可视化预检）</span>
           <button type="button" class="btn btn-xs btn-ghost" id="biPhotoDecClose">✕</button>
         </div>
-        <div class="modal-body" style="display:grid;gap:8px;">
-          <div class="prop-grid" style="grid-template-columns:84px 1fr;">
-            <label>参考照片</label>
-            <input type="file" id="biPhotoDecFile" accept="image/png,image/jpeg,image/webp" class="ctrl-input" />
-            <label>底图策略</label>
-            <select class="ctrl-select" id="biPhotoDecBg">
-              <option value="clean_blur" selected>轻柔化氛围底图</option>
-              <option value="original">保留原图透底参照</option>
-              <option value="skin_only">仅提炼皮肤配色</option>
-            </select>
-            <label>数据绑定</label>
-            <select class="ctrl-select" id="biPhotoDecBind">
-              <option value="unbound" selected>预留「待绑数据」占位</option>
-              <option value="auto_sample">自动填充样例数据集</option>
-            </select>
-            <label>主题提示</label>
-            <input class="ctrl-input" id="biPhotoDecPrompt" placeholder="可选：如 智慧工厂能源管控驾驶舱" />
+        <div class="modal-body" style="display:grid;gap:8px;max-height:76vh;overflow:auto;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="prop-grid" style="grid-template-columns:76px 1fr;">
+              <label>参考照片</label>
+              <input type="file" id="biPhotoDecFile" accept="image/png,image/jpeg,image/webp" class="ctrl-input" />
+              <label>解构模式</label>
+              <select class="ctrl-select" id="biPhotoDecMode">
+                <option value="fidelity" selected>高保真复刻（保留构图与主体）</option>
+                <option value="inspire">灵感换肤（提炼风格重排组件）</option>
+              </select>
+              <label>底图策略</label>
+              <select class="ctrl-select" id="biPhotoDecBg">
+                <option value="clean_blur" selected>无重影柔和氛围底图</option>
+                <option value="original">保留原图透底参照</option>
+                <option value="skin_only">仅提炼皮肤配色</option>
+              </select>
+            </div>
+            <div class="prop-grid" style="grid-template-columns:76px 1fr;">
+              <label>数据绑定</label>
+              <select class="ctrl-select" id="biPhotoDecBind">
+                <option value="unbound" selected>预留「待绑数据」占位</option>
+                <option value="auto_sample">自动智能填充样例数据</option>
+              </select>
+              <label>主题提示</label>
+              <input class="ctrl-input" id="biPhotoDecPrompt" placeholder="可选：如 智慧工厂能源管控驾驶舱" />
+              <label>引擎状态</label>
+              <div id="biPhotoDecEngineInfo" style="font-size:11px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;min-height:26px;">上传图片后点击「预检识别框」或直接生成</div>
+            </div>
           </div>
-          <div id="biPhotoDecPreview" style="min-height:80px;max-height:160px;border:1px dashed var(--border-subtle);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--text-tertiary);font-size:12px;overflow:hidden;">—</div>
+          <div id="biPhotoDecDrop" style="position:relative;min-height:150px;max-height:250px;border:1px dashed var(--border-subtle);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--text-tertiary);font-size:12px;overflow:hidden;background:var(--bg-muted,#0b1220);">
+            <span>点击上方选择图片、将截图拖入此处，或按 Ctrl+V 直接粘贴截图</span>
+          </div>
+          <div id="biPhotoDecPalette" style="display:none;align-items:center;gap:6px;font-size:11px;color:var(--text-secondary);"></div>
+          <div id="biPhotoDecBlocksWrap" style="display:none;max-height:180px;overflow:auto;border:1px solid var(--border-subtle);border-radius:6px;">
+            <table class="data-table" style="width:100%;font-size:12px;">
+              <thead><tr><th style="width:34px;">保留</th><th>识别组件标题</th><th style="width:128px;">组件类型</th><th style="width:62px;">置信度</th><th>检测依据</th></tr></thead>
+              <tbody id="biPhotoDecBlocksBody"></tbody>
+            </table>
+          </div>
         </div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-sm" id="biPhotoDecCancel">取消</button>
-          <button type="button" class="btn btn-sm btn-primary" id="biPhotoDecRun">开始解构生成</button>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;">
+          <button type="button" class="btn btn-sm" id="biPhotoDecPreviewBtn">🔍 预检识别框</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-sm" id="biPhotoDecCancel">取消</button>
+            <button type="button" class="btn btn-sm btn-primary" id="biPhotoDecRun">开始解构生成</button>
+          </div>
         </div>
       </div>`;
     document.body.appendChild(wrap);
     let dataUrl = "";
-    const close = () => wrap.remove();
-    wrap.querySelector("#biPhotoDecClose").onclick = close;
-    wrap.querySelector("#biPhotoDecCancel").onclick = close;
-    wrap.querySelector("#biPhotoDecFile").onchange = (ev) => {
-      const f = ev.target.files?.[0];
+    let previewBlocks = null;
+
+    const renderPreviewStage = () => {
+      const box = wrap.querySelector("#biPhotoDecDrop");
+      if (!dataUrl) return;
+      const boxColors = ["#38BDF8", "#22C55E", "#F59E0B", "#A855F7", "#FB7185", "#2DD4BF"];
+      const overlayHtml = Array.isArray(previewBlocks)
+        ? previewBlocks.filter((b) => !b.excluded).map((b, idx) => {
+          const col = boxColors[idx % boxColors.length];
+          const l = (Number(b.x_pct || 0) * 100).toFixed(2);
+          const t = (Number(b.y_pct || 0) * 100).toFixed(2);
+          const w = (Number(b.w_pct || 0.2) * 100).toFixed(2);
+          const h = (Number(b.h_pct || 0.2) * 100).toFixed(2);
+          return `<div title="${esc(b.title)} (${esc(b.type)} · ${Math.round((b.confidence || 0.8) * 100)}%)" style="position:absolute;left:${l}%;top:${t}%;width:${w}%;height:${h}%;border:1.5px solid ${col};background:${col}1f;box-sizing:border-box;pointer-events:none;">
+            <span style="position:absolute;left:0;top:0;background:${col};color:#09111f;font-size:10px;line-height:14px;padding:0 4px;font-weight:600;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;">${esc(b.type)}·${Math.round((b.confidence || 0.8) * 100)}%</span>
+          </div>`;
+        }).join("")
+        : "";
+      box.innerHTML = `<div style="position:relative;display:inline-block;max-height:242px;max-width:100%;line-height:0;">
+        <img src="${dataUrl}" style="max-height:242px;max-width:100%;object-fit:contain;display:block;" />
+        ${overlayHtml}
+      </div>`;
+    };
+
+    const renderBlocksTable = () => {
+      const twrap = wrap.querySelector("#biPhotoDecBlocksWrap");
+      const tbody = wrap.querySelector("#biPhotoDecBlocksBody");
+      if (!Array.isArray(previewBlocks) || !previewBlocks.length) {
+        twrap.style.display = "none";
+        return;
+      }
+      twrap.style.display = "block";
+      tbody.innerHTML = previewBlocks.map((b, idx) => `
+        <tr>
+          <td style="text-align:center;"><input type="checkbox" data-pblk-keep="${idx}" ${b.excluded ? "" : "checked"} /></td>
+          <td class="meta-cell-edit"><input type="text" data-pblk-title="${idx}" value="${esc(b.title || "")}" /></td>
+          <td class="meta-cell-edit"><select data-pblk-type="${idx}">${widgetTypeOpts.map((t) => `<option value="${t}" ${b.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></td>
+          <td class="mono" style="text-align:center;">${Math.round((b.confidence || 0.8) * 100)}%</td>
+          <td style="font-size:11px;color:var(--text-secondary);">${esc(b.detect_reason || "—")}</td>
+        </tr>`).join("");
+      tbody.querySelectorAll("[data-pblk-keep]").forEach((el) => {
+        el.onchange = () => { previewBlocks[Number(el.dataset.pblkKeep)].excluded = !el.checked; renderPreviewStage(); };
+      });
+      tbody.querySelectorAll("[data-pblk-title]").forEach((el) => {
+        el.oninput = () => { previewBlocks[Number(el.dataset.pblkTitle)].title = el.value; };
+      });
+      tbody.querySelectorAll("[data-pblk-type]").forEach((el) => {
+        el.onchange = () => { previewBlocks[Number(el.dataset.pblkType)].type = el.value; renderPreviewStage(); };
+      });
+    };
+
+    const loadImageFile = (f) => {
       if (!f) return;
       if (f.size > 12 * 1024 * 1024) { showToast("图片体积不能超过 12MB", "err"); return; }
       const fr = new FileReader();
       fr.onload = () => {
         dataUrl = String(fr.result || "");
-        wrap.querySelector("#biPhotoDecPreview").innerHTML = `<img src="${dataUrl}" style="max-height:152px;max-width:100%;object-fit:contain;" />`;
+        previewBlocks = null;
+        wrap.querySelector("#biPhotoDecBlocksWrap").style.display = "none";
+        wrap.querySelector("#biPhotoDecPalette").style.display = "none";
+        renderPreviewStage();
       };
       fr.readAsDataURL(f);
     };
+
+    const onPaste = (ev) => {
+      const items = ev.clipboardData?.items || [];
+      for (const it of items) {
+        if (it.type && it.type.startsWith("image/")) {
+          const f = it.getAsFile();
+          if (f) { loadImageFile(f); showToast("已从剪贴板粘贴参考图片", "ok"); break; }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+
+    const close = () => {
+      window.removeEventListener("paste", onPaste);
+      wrap.remove();
+    };
+    wrap.querySelector("#biPhotoDecClose").onclick = close;
+    wrap.querySelector("#biPhotoDecCancel").onclick = close;
+    wrap.querySelector("#biPhotoDecFile").onchange = (ev) => loadImageFile(ev.target.files?.[0]);
+
+    const dropEl = wrap.querySelector("#biPhotoDecDrop");
+    dropEl.ondragover = (ev) => { ev.preventDefault(); dropEl.style.borderColor = "var(--accent,#38BDF8)"; };
+    dropEl.ondragleave = () => { dropEl.style.borderColor = "var(--border-subtle)"; };
+    dropEl.ondrop = (ev) => {
+      ev.preventDefault();
+      dropEl.style.borderColor = "var(--border-subtle)";
+      const f = ev.dataTransfer?.files?.[0];
+      if (f && f.type.startsWith("image/")) loadImageFile(f);
+    };
+
+    wrap.querySelector("#biPhotoDecPreviewBtn").onclick = async () => {
+      if (!dataUrl) { showToast("请先选择、拖入或粘贴参考照片", "err"); return; }
+      const btn = wrap.querySelector("#biPhotoDecPreviewBtn");
+      btn.disabled = true;
+      btn.textContent = "预检分析中…";
+      try {
+        const res = await api.previewPhotoDeconstruct({
+          image_base64: dataUrl,
+          prompt: wrap.querySelector("#biPhotoDecPrompt").value.trim(),
+          mode: wrap.querySelector("#biPhotoDecMode").value,
+        });
+        previewBlocks = (res.blocks || []).map((b) => ({ ...b, excluded: false }));
+        const engLabel = res.engine_used === "vlm" ? `多模态 VLM (${res.vlm_model || "已启用"})` : "本地 CV v2 引擎";
+        const fbTxt = res.vlm_fallback_reason ? ` · ${res.vlm_fallback_reason}` : "";
+        wrap.querySelector("#biPhotoDecEngineInfo").innerHTML = `<span class="badge">${esc(engLabel)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(res.vlm_fallback_reason || "")}">皮肤: ${esc(res.skin_key)} · ${previewBlocks.length} 区块${esc(fbTxt)}</span>`;
+        const palEl = wrap.querySelector("#biPhotoDecPalette");
+        const pals = res.palette_hex || [];
+        if (pals.length) {
+          palEl.style.display = "flex";
+          palEl.innerHTML = `<span>提取色板:</span>${pals.map((c) => `<span title="${esc(c)}" style="display:inline-block;width:16px;height:12px;border-radius:2px;border:1px solid rgba(255,255,255,.25);background:${esc(c)};"></span>`).join("")}<span class="mono">${esc(res.detected?.width || 0)}×${esc(res.detected?.height || 0)} (${esc(res.detected?.format || "")})</span>`;
+        }
+        renderPreviewStage();
+        renderBlocksTable();
+      } catch (err) {
+        showToast(err?.message || "识图预检失败", "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔍 预检识别框";
+      }
+    };
+
     wrap.querySelector("#biPhotoDecRun").onclick = async () => {
-      if (!dataUrl) { showToast("请先选择参考照片", "err"); return; }
+      if (!dataUrl) { showToast("请先选择、拖入或粘贴参考照片", "err"); return; }
       const btn = wrap.querySelector("#biPhotoDecRun");
       btn.disabled = true;
       btn.textContent = "解构中…";
       try {
-        const res = await api.aiDeconstructScreen({
+        const payload = {
           image_base64: dataUrl,
           prompt: wrap.querySelector("#biPhotoDecPrompt").value.trim(),
           bg_mode: wrap.querySelector("#biPhotoDecBg").value,
           bind_mode: wrap.querySelector("#biPhotoDecBind").value,
+          mode: wrap.querySelector("#biPhotoDecMode").value,
           scene_code: this.dashboard?.scene_code || "general",
-        });
+        };
+        if (Array.isArray(previewBlocks) && previewBlocks.length) {
+          payload.custom_blocks = previewBlocks.filter((b) => !b.excluded);
+        }
+        const res = await api.aiDeconstructScreen(payload);
         close();
-        showToast(`已生成大屏「${res.title}」（${res.widget_count} 组件）`, "ok");
+        const engNote = res.engine_used === "vlm" ? "多模态 VLM" : (res.engine_used === "preview_customized" ? "预检微调" : "本地 CV v2");
+        showToast(`已生成大屏「${res.title}」（${res.widget_count} 组件 · ${engNote}）`, "ok");
         if (this.ctx?.reloadDashboards) await this.ctx.reloadDashboards();
         if (res.id) await this.loadDashboard(res.id);
       } catch (err) {
@@ -4022,26 +4198,71 @@ export class ScreenDesigner {
         <td class="meta-cell-edit"><select data-bb-wid="${esc(w.id)}">${buildDatasetSelectOptionsHtml(datasets, (w.dataConfig || {}).datasetCode || "", true)}</select></td>
       </tr>`).join("");
     wrap.innerHTML = `
-      <div class="modal-card" style="width:620px;max-width:94vw;">
+      <div class="modal-card" style="width:640px;max-width:94vw;">
         <div class="modal-head">
           <span>批量关联数据集（待绑 ${unbound.length} 项）</span>
           <button type="button" class="btn btn-xs btn-ghost" id="biBbClose">✕</button>
         </div>
         <div class="modal-body" style="max-height:60vh;overflow:auto;">
           <table class="data-table" style="width:100%;">
-            <thead><tr><th>组件标题</th><th style="width:110px;">类型</th><th style="width:240px;">关联数据集</th></tr></thead>
+            <thead><tr><th>组件标题</th><th style="width:110px;">类型</th><th style="width:250px;">关联数据集</th></tr></thead>
             <tbody>${rowsHtml}</tbody>
           </table>
         </div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-sm" id="biBbCancel">取消</button>
-          <button type="button" class="btn btn-sm btn-primary" id="biBbApply">应用并刷新数据</button>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;">
+          <button type="button" class="btn btn-sm" id="btnBiAutoSmartBind" title="按组件类型与标题关键词自动匹配最优数据集">✨ 一键智能匹配字段</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-sm" id="biBbCancel">取消</button>
+            <button type="button" class="btn btn-sm btn-primary" id="biBbApply">应用并刷新数据</button>
+          </div>
         </div>
       </div>`;
     document.body.appendChild(wrap);
     const close = () => wrap.remove();
     wrap.querySelector("#biBbClose").onclick = close;
     wrap.querySelector("#biBbCancel").onclick = close;
+    wrap.querySelector("#btnBiAutoSmartBind").onclick = () => {
+      if (!datasets.length) { showToast("当前暂无可用数据集", "err"); return; }
+      const pickBestDs = (w) => {
+        const title = `${w.title || ""} ${w.type || ""}`.toLowerCase();
+        const preferByType = {
+          map: ["region_geo", "region_summary"],
+          device_lamp: ["equip_metrics"],
+          alert_feed: ["equip_metrics"],
+          liquid: ["equip_metrics", "kpi_monthly"],
+          peak_bar: ["energy_power_monthly", "kpi_monthly"],
+          pie: ["category_share", "region_summary"],
+          quad_kpi: ["category_share", "kpi_monthly"],
+          multi_gauge: ["dept_budget", "kpi_monthly"],
+          progress: ["dept_budget"],
+          table: ["sales", "equip_metrics"],
+          kpi: ["kpi_monthly", "sales"],
+          line: ["kpi_monthly", "energy_power_monthly"],
+          bar: ["region_summary", "sales"],
+          pk_bar: ["region_summary", "dept_budget"],
+        };
+        for (const ds of datasets) {
+          const nm = `${ds.name || ""} ${ds.code || ""}`.toLowerCase();
+          if ((title.includes("设备") || title.includes("预警")) && (nm.includes("equip") || nm.includes("设备"))) return ds.code;
+          if ((title.includes("地图") || title.includes("区域")) && (nm.includes("region") || nm.includes("区域"))) return ds.code;
+          if ((title.includes("能源") || title.includes("电量") || title.includes("峰值")) && (nm.includes("energy") || nm.includes("能"))) return ds.code;
+          if ((title.includes("预算") || title.includes("部门")) && (nm.includes("budget") || nm.includes("部门"))) return ds.code;
+        }
+        const prefs = preferByType[w.type] || [];
+        for (const code of prefs) {
+          if (datasets.some((d) => d.code === code)) return code;
+        }
+        return datasets[0].code;
+      };
+      let matched = 0;
+      wrap.querySelectorAll("select[data-bb-wid]").forEach((sel) => {
+        const w = (this.widgets || []).find((x) => x.id === sel.dataset.bbWid);
+        if (!w) return;
+        const best = pickBestDs(w);
+        if (best) { sel.value = best; matched += 1; }
+      });
+      showToast(`已为 ${matched} 个组件智能推荐数据集，点击「应用并刷新数据」生效`, "ok");
+    };
     wrap.querySelector("#biBbApply").onclick = async () => {
       this.snapshot("批量绑定数据集");
       let boundCnt = 0;
@@ -4056,11 +4277,17 @@ export class ScreenDesigner {
         delete w.dataConfig.aiNeedBind;
         const ds = datasets.find((d) => d.code === code);
         const flds = (ds?.fields || []).map((f) => (typeof f === "string" ? f : f.name));
-        if (flds.length && !w.dataConfig.xField && !w.dataConfig.valueField) {
-          if (w.type === "kpi" || w.type === "gauge" || w.type === "liquid") w.dataConfig.valueField = flds[flds.length - 1];
-          else {
+        if (flds.length) {
+          if (w.type === "kpi" || w.type === "gauge" || w.type === "liquid") {
+            w.dataConfig.valueField = flds[flds.length - 1];
+          } else if (w.type === "table") {
+            w.dataConfig.columns = flds.slice(0, 6);
+          } else {
             w.dataConfig.xField = flds[0];
             w.dataConfig.yField = flds[1] || flds[0];
+            if (flds[2] && ["line", "bar", "pk_bar", "combo", "multi_gauge"].includes(w.type)) {
+              w.dataConfig.yField2 = flds[2];
+            }
           }
         }
         boundCnt += 1;

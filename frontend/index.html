@@ -304,6 +304,7 @@
                     <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
                   </button>
                   <button type="button" class="btn btn-xs" id="btnRptViTheme" title="一键套用企业 VI 配色包">VI 配色</button>
+                  <button type="button" class="btn btn-xs" id="btnRptPhotoImport" title="上传表格截图，AI 自动识图还原为可编辑电子表格">📷 识图建表</button>
                   <button type="button" class="btn btn-xs" id="btnRptSplitPreview" title="左右分屏实时预览">分屏预览</button>
                   <button type="button" class="btn btn-xs" id="btnRptCheck" title="检查本表单数据源有效性与绑定合规性">✓ 检查</button>
                   <button type="button" class="btn btn-xs" id="btnRptPreview" data-i18n="act.preview">预览</button>
@@ -935,6 +936,11 @@
                   </div>
                 </div>
                 <button class="btn btn-xs" id="btnBiPhotoDeconstruct" title="上传参考照片一键解构为可编辑大屏">📷 照片建屏</button>
+                <span id="biPhotoOverlayWrap" style="display:none;align-items:center;gap:4px;font-size:11px;color:var(--text-secondary);padding:0 4px;border:1px solid var(--border-subtle);border-radius:4px;height:24px;" title="拖动调节参考原图半透明对照叠层">
+                  <span>👁对照</span>
+                  <input type="range" id="biPhotoOverlaySlider" min="0" max="85" value="0" style="width:62px;height:14px;cursor:pointer;" />
+                  <span id="biPhotoOverlayVal" class="mono" style="min-width:26px;">0%</span>
+                </span>
                 <button class="btn btn-xs" id="btnBiUnboundBadge" style="display:none;color:#F59E0B;border-color:#F59E0B;" title="一键批量为未绑数据组件关联业务数据集">待绑数据 (0)</button>
                 <button class="btn btn-xs" id="btnBiCheck" title="检查本大屏数据源有效性与组件绑定合规性">✓ 检查</button>
                 <button class="btn btn-xs" id="btnBiPreview" data-i18n="act.preview">预览</button>
@@ -1161,6 +1167,7 @@
                     <option value="ofd">OFD (国标公文)</option>
                     <option value="html">HTML</option>
                   </select>
+                  <button type="button" class="btn btn-xs" id="btnDocPhotoImport" title="上传文档/红头文件截图，AI 自动识图还原为可编辑文档">📷 识图建文</button>
                   <button type="button" class="btn btn-xs" id="btnDocSplitPreview" title="左右分屏实时预览">分屏预览</button>
                   <button type="button" class="btn btn-xs" id="btnDocCheck" title="检查本文档数据源有效性与变量/图表/表格绑定合规性">✓ 检查</button>
                   <button type="button" class="btn btn-xs" id="btnDocPreview" data-i18n="act.preview">预览</button>

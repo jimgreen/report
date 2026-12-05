@@ -1651,8 +1651,10 @@ async function openAiGenerateModal(defaultTab = "gen") {
           <label>文本 / 视觉</label>
           <div class="ai-hub-row2">
             <input class="ctrl-input mono" id="aiCfgModel" value="${aiCfg.model || ""}" placeholder="文本模型" />
-            <input class="ctrl-input mono" id="aiCfgVision" value="${aiCfg.vision_model || ""}" placeholder="视觉模型" />
+            <input class="ctrl-input mono" id="aiCfgVision" value="${aiCfg.vision_model || ""}" placeholder="视觉模型（如 qwen-vl-max / gpt-4o）" />
           </div>
+          <label>独立视觉端点</label><input class="ctrl-input mono" id="aiCfgVisionUrl" value="${aiCfg.vision_api_url || ""}" placeholder="可选：留空复用主端点；DeepSeek 文本可单独配 Qwen2.5-VL / Ollama 端点" />
+          <label>视觉 API Key</label><input class="ctrl-input mono" id="aiCfgVisionKey" type="password" value="${aiCfg.vision_api_key || ""}" placeholder="可选：留空复用主 Key，保持 ****** 不覆盖" />
           <label>采样与开关</label>
           <div class="ai-hub-inline">
             <input class="ctrl-input mono" id="aiCfgTemp" type="number" step="0.1" min="0" max="1.5" value="${aiCfg.temperature ?? 0.2}" style="width:76px;" title="Temperature" />
@@ -1862,6 +1864,8 @@ async function openAiGenerateModal(defaultTab = "gen") {
     api_key: document.getElementById("aiCfgKey").value.trim(),
     model: document.getElementById("aiCfgModel").value.trim(),
     vision_model: document.getElementById("aiCfgVision").value.trim(),
+    vision_api_url: document.getElementById("aiCfgVisionUrl")?.value.trim() || "",
+    vision_api_key: document.getElementById("aiCfgVisionKey")?.value.trim() || "",
     temperature: Number(document.getElementById("aiCfgTemp").value || 0.2),
     max_tokens: Number(document.getElementById("aiCfgMaxTok").value || 2048),
     auto_table_enabled: Boolean(document.getElementById("aiCfgAutoTbl").checked),
@@ -1876,10 +1880,11 @@ async function openAiGenerateModal(defaultTab = "gen") {
   });
   document.getElementById("btnAiTestCfg")?.addEventListener("click", async () => {
     const msg = document.getElementById("aiCfgMsg");
-    msg.textContent = "测试连接中…";
+    msg.textContent = "测试文本与视觉通道连通中…";
     try {
       const r = await api.testAiConfig(collectCfg());
-      msg.textContent = `${r.ok ? "✓" : "✕"} ${r.message}`;
+      const vLine = r.vision_message ? ` ｜ 视觉：${r.vision_ok ? "✓" : "⚠"} ${r.vision_message}` : "";
+      msg.textContent = `文本：${r.ok ? "✓" : "✕"} ${r.message}${vLine}`;
       showToast(r.message, r.ok ? "ok" : "warn");
     } catch (err) { msg.textContent = err.message; }
   });
@@ -4027,5 +4032,102 @@ function initWorkspaceContextMenu() {
     ]);
   });
 }
+
+/** 表单 / 文档设计器直达「📷 识图建表 / 📷 识图建文」快捷弹窗（支持选图 / 拖拽 / Ctrl+V 贴图） */
+function openQuickPhotoImportModal(targetType) {
+  const isDoc = targetType === "document";
+  const label = isDoc ? "文档" : "表格";
+  document.getElementById("quickPhotoImportModal")?.remove();
+  const wrap = document.createElement("div");
+  wrap.id = "quickPhotoImportModal";
+  wrap.className = "modal-mask open";
+  wrap.innerHTML = `
+    <div class="modal-card" style="width:520px;max-width:94vw;">
+      <div class="modal-head">
+        <span>📷 AI 识图建${isDoc ? "文" : "表"}（支持选图 / 拖拽 / Ctrl+V 贴图）</span>
+        <button type="button" class="btn btn-xs btn-ghost" id="qpiClose">✕</button>
+      </div>
+      <div class="modal-body" style="display:grid;gap:8px;">
+        <div class="prop-grid" style="grid-template-columns:76px 1fr;">
+          <label>参考截图</label>
+          <input type="file" id="qpiFile" accept="image/png,image/jpeg,image/webp" class="ctrl-input" />
+          <label>主题提示</label>
+          <input class="ctrl-input" id="qpiPrompt" placeholder="${isDoc ? "可选：如 红头通知 / 月度经营分析报告" : "可选：如 部门预算执行明细表"}" />
+        </div>
+        <div id="qpiDrop" style="min-height:130px;max-height:220px;border:1px dashed var(--border-subtle);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--text-tertiary);font-size:12px;overflow:hidden;">
+          <span>选择截图、拖入此处，或按 Ctrl+V 直接粘贴${label}截图</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm" id="qpiCancel">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="qpiRun">开始识图生成${label}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+  let dataUrl = "";
+  const loadFile = (f) => {
+    if (!f || !String(f.type || "").startsWith("image/")) return;
+    if (f.size > 12 * 1024 * 1024) { showToast("图片体积不能超过 12MB", "err"); return; }
+    const rd = new FileReader();
+    rd.onload = () => {
+      dataUrl = String(rd.result || "");
+      wrap.querySelector("#qpiDrop").innerHTML = `<img src="${dataUrl}" style="max-height:210px;max-width:100%;object-fit:contain;" />`;
+    };
+    rd.readAsDataURL(f);
+  };
+  const onPaste = (ev) => {
+    for (const it of (ev.clipboardData?.items || [])) {
+      if (it.type && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) { loadFile(f); showToast("已从剪贴板粘贴截图", "ok"); break; }
+      }
+    }
+  };
+  window.addEventListener("paste", onPaste);
+  const close = () => { window.removeEventListener("paste", onPaste); wrap.remove(); };
+  wrap.querySelector("#qpiClose").onclick = close;
+  wrap.querySelector("#qpiCancel").onclick = close;
+  wrap.querySelector("#qpiFile").onchange = (ev) => loadFile(ev.target.files?.[0]);
+  const dropEl = wrap.querySelector("#qpiDrop");
+  dropEl.ondragover = (ev) => { ev.preventDefault(); dropEl.style.borderColor = "var(--accent,#38BDF8)"; };
+  dropEl.ondragleave = () => { dropEl.style.borderColor = "var(--border-subtle)"; };
+  dropEl.ondrop = (ev) => {
+    ev.preventDefault();
+    dropEl.style.borderColor = "var(--border-subtle)";
+    const f = ev.dataTransfer?.files?.[0];
+    if (f) loadFile(f);
+  };
+  wrap.querySelector("#qpiRun").onclick = async () => {
+    if (!dataUrl) { showToast("请先选择、拖入或粘贴参考截图", "err"); return; }
+    const btn = wrap.querySelector("#qpiRun");
+    btn.disabled = true;
+    btn.textContent = "识图生成中…";
+    try {
+      const res = await api.aiFromScreenshot({
+        image_base64: dataUrl,
+        prompt: wrap.querySelector("#qpiPrompt").value.trim(),
+        target_type: targetType,
+        scene_code: state.activeScene || "general",
+      });
+      close();
+      await loadAllMeta();
+      const eng = res.engine_used === "vlm" ? "多模态 VLM" : "本地 CV v2";
+      showToast(`已识图生成${label}「${res.title}」（${eng}）`, "ok");
+      if (isDoc) {
+        await switchView("docDesigner");
+        await docDesigner.populateSelector(res.id);
+      } else {
+        await switchView("sheetDesigner");
+        await sheetDesigner.populateSelector(res.id);
+      }
+    } catch (err) {
+      showToast(err?.message || "识图生成失败", "err");
+      btn.disabled = false;
+      btn.textContent = `开始识图生成${label}`;
+    }
+  };
+}
+document.getElementById("btnRptPhotoImport")?.addEventListener("click", () => openQuickPhotoImportModal("report"));
+document.getElementById("btnDocPhotoImport")?.addEventListener("click", () => openQuickPhotoImportModal("document"));
 
 bootstrap();

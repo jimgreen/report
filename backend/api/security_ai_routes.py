@@ -22,7 +22,10 @@ from backend.services.auth_service import (
     verify_session,
 )
 from backend.services.cache_service import query_cache
-from backend.services.photo_deconstruct import deconstruct_photo_to_dashboard
+from backend.services.photo_deconstruct import (
+    deconstruct_photo_to_dashboard,
+    preview_photo_deconstruct,
+)
 from backend.services.smart_generator import (
     ai_analyze_document_context,
     ai_auto_create_table_and_dataset,
@@ -336,7 +339,10 @@ class AiConfigPayload(BaseModel):
     api_url: str = Field(default="", max_length=500)
     api_key: str = Field(default="", max_length=500)
     model: str = Field(default="offline-semantic-v2", max_length=120)
-    vision_model: str = Field(default="offline-vision-v1", max_length=120)
+    vision_model: str = Field(default="", max_length=120)
+    vision_api_url: str = Field(default="", max_length=500)
+    vision_api_key: str = Field(default="", max_length=500)
+    vision_provider: str = Field(default="", max_length=32)
     temperature: float = Field(default=0.2, ge=0.0, le=1.5)
     max_tokens: int = Field(default=2048, ge=256, le=16384)
     timeout_sec: int = Field(default=20, ge=5, le=120)
@@ -352,6 +358,12 @@ class AiScreenshotPayload(BaseModel):
     scene_code: str = Field(default="general", max_length=64)
 
 
+class AiDeconstructPreviewPayload(BaseModel):
+    image_base64: str = Field(..., min_length=16)
+    prompt: str = Field(default="", max_length=500)
+    mode: str = Field(default="fidelity", pattern="^(fidelity|inspire)$")
+
+
 class AiDeconstructScreenPayload(BaseModel):
     image_base64: str = Field(..., min_length=16)
     prompt: str = Field(default="", max_length=500)
@@ -359,6 +371,8 @@ class AiDeconstructScreenPayload(BaseModel):
     bind_mode: str = Field(default="unbound", pattern="^(unbound|auto_sample)$")
     dataset_code: str | None = Field(default=None, max_length=120)
     scene_code: str = Field(default="general", max_length=64)
+    mode: str = Field(default="fidelity", pattern="^(fidelity|inspire)$")
+    custom_blocks: list[dict[str, Any]] | None = None
 
 
 class AiRefinePayload(BaseModel):
@@ -380,19 +394,18 @@ def get_ai_config_endpoint() -> dict[str, Any]:
 
 @security_ai_router.put("/ai/config")
 def update_ai_config_endpoint(payload: AiConfigPayload) -> dict[str, Any]:
-    """保存 AI 助手模型参数（api_key 自动静态加密，热生效无需重启）。"""
+    """保存 AI 助手模型参数（api_key 与 vision_api_key 自动静态加密，热生效无需重启）。"""
     return save_ai_runtime_config(payload.model_dump())
 
 
 @security_ai_router.post("/ai/config/test")
 def test_ai_config_endpoint(payload: AiConfigPayload | None = None) -> dict[str, Any]:
-    """探测 AI 模型连通性（offline 模式或外部兼容接口）。"""
+    """探测 AI 文本通道与多模态视觉通道连通性（offline 模式或外部兼容接口）。"""
     return test_ai_runtime_config(payload.model_dump() if payload else None)
 
 
-@security_ai_router.post("/ai/from-screenshot")
-def ai_from_screenshot_endpoint(payload: AiScreenshotPayload) -> dict[str, Any]:
-    """上传报表/大屏/文档截图，AI 自动识别结构并落库生成可编辑可视化模板。"""
+def _from_screenshot_sync(payload: AiScreenshotPayload) -> dict[str, Any]:
+    """同步执行三端截图识图与落库，供异步线程池调用避免阻塞事件循环。"""
     try:
         gen = ai_generate_from_screenshot(
             payload.image_base64,
@@ -412,16 +425,10 @@ def ai_from_screenshot_endpoint(payload: AiScreenshotPayload) -> dict[str, Any]:
     sc = (payload.scene_code or "general").strip() or "general"
 
     with get_meta_conn() as conn:
-        if tt == "dashboard":
-            cur = conn.execute(
-                "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, 'ai_shot', ?, ?, ?, ?, ?)",
-                (gen["title"], code, sc, f"由 AI 截图还原生成（{gen['detected']['width']}x{gen['detected']['height']}）", cfg_str, ts, ts),
-            )
-        else:
-            cur = conn.execute(
-                f"INSERT INTO {tbl} (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, 'ai_shot', ?, ?, ?, ?, ?)",
-                (gen["title"], code, sc, f"由 AI 截图还原生成（{gen['detected']['width']}x{gen['detected']['height']}）", cfg_str, ts, ts),
-            )
+        cur = conn.execute(
+            f"INSERT INTO {tbl} (name, code, category, scene_code, description, config_json, created_at, updated_at) VALUES (?, ?, 'ai_shot', ?, ?, ?, ?, ?)",
+            (gen["title"], code, sc, f"由 AI 截图还原生成（{gen['detected']['width']}x{gen['detected']['height']}）", cfg_str, ts, ts),
+        )
         new_id = int(cur.lastrowid)
 
     return {
@@ -431,9 +438,30 @@ def ai_from_screenshot_endpoint(payload: AiScreenshotPayload) -> dict[str, Any]:
         "code": code,
         "title": gen["title"],
         "dataset_code": gen["dataset_code"],
+        "skin_key": gen.get("skin_key", "clean_light"),
         "detected": gen["detected"],
         "mode": gen["mode"],
+        "engine_used": gen.get("engine_used", "local_cv_v2"),
+        "vlm_fallback_reason": gen.get("vlm_fallback_reason", ""),
     }
+
+
+@security_ai_router.post("/ai/from-screenshot")
+async def ai_from_screenshot_endpoint(payload: AiScreenshotPayload) -> dict[str, Any]:
+    """上传报表/大屏/文档截图，非阻塞执行 AI 结构识别并落库生成可编辑可视化模板。"""
+    return await asyncio.to_thread(_from_screenshot_sync, payload)
+
+
+@security_ai_router.post("/ai/deconstruct-preview")
+async def ai_deconstruct_preview_endpoint(payload: AiDeconstructPreviewPayload) -> dict[str, Any]:
+    """照片解构可视化预检：返回候选组件包围盒、置信度、色板与识别引擎状态，供前端可视化微调后再生成。"""
+    def _run() -> dict[str, Any]:
+        try:
+            return preview_photo_deconstruct(payload.image_base64, prompt=payload.prompt, mode=payload.mode)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return await asyncio.to_thread(_run)
 
 
 def _deconstruct_screen_sync(payload: AiDeconstructScreenPayload) -> dict[str, Any]:
@@ -445,6 +473,8 @@ def _deconstruct_screen_sync(payload: AiDeconstructScreenPayload) -> dict[str, A
             bg_mode=payload.bg_mode,
             bind_mode=payload.bind_mode,
             dataset_code=payload.dataset_code,
+            mode=payload.mode,
+            custom_blocks=payload.custom_blocks,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -474,13 +504,19 @@ def _deconstruct_screen_sync(payload: AiDeconstructScreenPayload) -> dict[str, A
         "skin_key": dec["skin_key"],
         "bg_mode": dec["bg_mode"],
         "bg_url": dec["bg_url"],
+        "reference_image_url": dec.get("reference_image_url", ""),
         "bind_mode": dec["bind_mode"],
+        "deconstruct_mode": dec.get("deconstruct_mode", "fidelity"),
         "layout_pattern": dec["layout_pattern"],
         "widget_count": dec["widget_count"],
         "data_widget_count": dec["data_widget_count"],
         "widget_summary": dec["widget_summary"],
+        "palette_hex": dec.get("palette_hex", []),
         "detected": dec["detected"],
         "mode": dec["mode"],
+        "engine_used": dec.get("engine_used", "local_cv_v2"),
+        "vlm_model": dec.get("vlm_model", ""),
+        "vlm_fallback_reason": dec.get("vlm_fallback_reason", ""),
         "pillow_available": bool(dec.get("pillow_available", False)),
     }
 
