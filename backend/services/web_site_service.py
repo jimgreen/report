@@ -693,8 +693,8 @@ def render_published_site_html(
     themes_json = json.dumps(WEB_THEME_PRESETS, ensure_ascii=False)
     bgs_json = json.dumps(WEB_BG_PRESETS, ensure_ascii=False)
     logos_json = json.dumps(WEB_LOGO_PRESETS, ensure_ascii=False)
-    site_json = json.dumps({"id": site.get("id"), "code": site.get("code"), "name": site.get("name"), "scene_code": site.get("scene_code"), "config": cfg}, ensure_ascii=False)
-    snap_json = json.dumps(snapshot_bundle or {}, ensure_ascii=False)
+    site_json = json.dumps({"id": site.get("id"), "code": site.get("code"), "name": site.get("name"), "scene_code": site.get("scene_code"), "config": cfg}, ensure_ascii=False).replace("</", "<\\/")
+    snap_json = json.dumps(snapshot_bundle or {}, ensure_ascii=False).replace("</", "<\\/")
 
     static_prefix = "./static" if standalone else "/static"
     load_runtime = (not standalone) or bool(include_runtime)
@@ -860,8 +860,8 @@ def render_published_site_html(
     .ws-doc-frame, .ws-ext-frame {{ width: 100%; height: 100%; border: 0; background: #fff; border-radius: var(--ws-radius, 8px); }}
     .ws-empty {{ padding: 32px; text-align: center; color: var(--ws-muted); font-size: 13px; }}
     @media (prefers-reduced-motion: reduce) {{ .ws-sidebar, .ws-nav-indicator, .ws-grp-children, .ws-grp-caret {{ transition: none !important; }} }}
-    {custom_css}
   </style>
+  <style id="wsCustomCss">{custom_css}</style>
 </head>
 <body>
   <div class="ws-bg-layer" id="wsBgLayer"></div>
@@ -1126,10 +1126,6 @@ def render_published_site_html(
       }};
       gate.querySelector("#wsGateEnter")?.addEventListener("click", doEnter);
       gate.querySelector("#wsGatePass")?.addEventListener("keydown", (e) => {{ if (e.key === "Enter") doEnter(); }});
-        }} else {{
-          gate.querySelector("#wsGateErr").textContent = "口令不正确";
-        }}
-      }});
       gate.querySelector("#wsGateGuest")?.addEventListener("click", () => {{
         sessionStorage.setItem(`ws_auth_${{WS_SITE.code}}`, "1");
         gate.style.display = "none";
@@ -1162,34 +1158,67 @@ def render_published_site_html(
       el.className = `ws-header ${{hd.style || "glass"}} ${{ly === "command_center" ? "command-arc" : ""}} ${{hd.titleAlign === "center" || ly === "command_center" ? "align-center" : ""}}`;
 
       const logoObj = WS_LOGOS.find((x) => x.id === hd.logoPreset) || WS_LOGOS[0];
-      const logoHtml = hd.logoUrl ? `<img src="${{hd.logoUrl}}" alt="logo" />` : (logoObj ? logoObj.svg : "");
+      const logoH = Math.max(22, Math.min(44, Number(hd.logoHeight || 28)));
+      const logoRad = hd.logoShape === "circle" ? "50%" : (hd.logoShape === "square" ? "2px" : "6px");
+      const safeLogo = safeUrl(hd.logoUrl);
+      const logoHtml = safeLogo
+        ? `<img src="${{escHtml(safeLogo)}}" alt="logo" style="width:${{logoH}}px;height:${{logoH}}px;border-radius:${{logoRad}};object-fit:cover;" />`
+        : (logoObj ? logoObj.svg : "");
       let topNavHtml = "";
       if (ly === "top_nav" || ly === "hero_banner") {{
-        topNavHtml = `<div class="ws-top-nav">${{allLeaves.map((n) => `<button type="button" class="ws-top-nav-btn ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{n.id}}">${{tNode(n)}}</button>`).join("")}}</div>`;
+        topNavHtml = `<div class="ws-top-nav">${{allLeaves.map((n) => `<button type="button" class="ws-top-nav-btn ${{n.id === curNodeId ? "active" : ""}}" data-nav-id="${{escHtml(n.id)}}">${{escHtml(tNode(n))}}</button>`).join("")}}</div>`;
       }} else if (ly === "mix_top_side") {{
-        topNavHtml = `<div class="ws-top-nav">${{(cfg.navTree || []).map((g) => `<button type="button" class="ws-top-nav-btn ${{g.id === activeGroupId ? "active" : ""}}" data-grp-id="${{g.id}}">${{tNode(g)}}</button>`).join("")}}</div>`;
+        topNavHtml = `<div class="ws-top-nav">${{(cfg.navTree || []).map((g) => `<button type="button" class="ws-top-nav-btn ${{g.id === activeGroupId ? "active" : ""}}" data-grp-id="${{escHtml(g.id)}}">${{escHtml(tNode(g))}}</button>`).join("")}}</div>`;
       }}
 
       const needMenuBtn = _isDrawerOnlyLayout(ly) || cfg.sidebar?.collapsible !== false;
       const langs = cfg.i18n?.enabledLangs || ["zh-CN", "en-US", "ru-RU"];
+      const showGlobalSearch = cfg.interaction?.globalSearch !== false;
       el.innerHTML = `
         ${{needMenuBtn ? `<button type="button" class="ws-btn ws-menu-btn ${{sideHidden ? "is-collapsed" : "is-open"}}" id="wsToggleSide" title="${{sideHidden ? "展开左侧目录栏 (Ctrl+B / Alt+M)" : "收起左侧目录栏 (Ctrl+B / Alt+M)"}}">${{ui.menu}}</button>` : ""}}
         <div class="ws-brand">
-          <div class="ws-logo">${{logoHtml}}</div>
+          <div class="ws-logo" style="width:${{logoH}}px;height:${{logoH}}px;border-radius:${{logoRad}};">${{logoHtml}}</div>
           <div class="ws-title-wrap">
-            <div class="ws-title">${{tSiteTitle()}}</div>
-            ${{cfg.site?.subtitle ? `<div class="ws-sub">${{cfg.site.subtitle}}</div>` : ""}}
+            <div class="ws-title">${{escHtml(tSiteTitle())}}</div>
+            ${{cfg.site?.subtitle ? `<div class="ws-sub">${{escHtml(cfg.site.subtitle)}}</div>` : ""}}
           </div>
         </div>
         ${{topNavHtml}}
         <div class="ws-actions">
-          ${{hd.statusBadge ? `<span class="ws-badge">${{hd.statusBadge}}</span>` : ""}}
+          ${{WS_STANDALONE ? `<span class="ws-badge" id="wsLiveModeBadge" style="display:none;font-size:10.5px;"></span>` : ""}}
+          ${{hd.statusBadge ? `<span class="ws-badge">${{escHtml(hd.statusBadge)}}</span>` : ""}}
+          ${{showGlobalSearch ? `<button type="button" class="ws-btn" id="wsGlobalSearchBtn" title="全站快捷搜索 (Ctrl+K)">🔍</button>` : ""}}
           ${{hd.showClock !== false ? `<span class="ws-clock" id="wsClock"></span>` : ""}}
-          ${{hd.showLangSwitch !== false && langs.length > 1 ? `<select class="ws-sel" id="wsLangSel">${{langs.map((l) => `<option value="${{l}}" ${{l === curLang ? "selected" : ""}}>${{l}}</option>`).join("")}}</select>` : ""}}
-          ${{hd.showThemeSwitch !== false ? `<select class="ws-sel" id="wsThemeSel">${{WS_THEMES.map((t) => `<option value="${{t.id}}" ${{t.id === curTheme ? "selected" : ""}}>${{t.name}}</option>`).join("")}}</select>` : ""}}
+          ${{hd.showLangSwitch !== false && langs.length > 1 ? `<select class="ws-sel" id="wsLangSel">${{langs.map((l) => `<option value="${{escHtml(l)}}" ${{l === curLang ? "selected" : ""}}>${{escHtml(l)}}</option>`).join("")}}</select>` : ""}}
+          ${{hd.showThemeSwitch !== false ? `<select class="ws-sel" id="wsThemeSel">${{WS_THEMES.map((t) => `<option value="${{escHtml(t.id)}}" ${{t.id === curTheme ? "selected" : ""}}>${{escHtml(t.name)}}</option>`).join("")}}</select>` : ""}}
           ${{hd.showRefresh !== false ? `<button type="button" class="ws-btn" id="wsRefreshBtn">${{ui.refresh}}</button>` : ""}}
           ${{hd.showFullscreen !== false ? `<button type="button" class="ws-btn" id="wsFullBtn">${{ui.full}}</button>` : ""}}
         </div>`;
+      el.querySelector("#wsGlobalSearchBtn")?.addEventListener("click", () => openGlobalSearchPalette());
+      if (WS_STANDALONE) {{
+        const modeEl = el.querySelector("#wsLiveModeBadge");
+        if (modeEl) {{
+          if (/^file:/i.test(window.location.protocol)) {{
+            modeEl.style.display = "inline-flex";
+            modeEl.textContent = "静态快照";
+            modeEl.title = "纯静态离线模式（双击 启动网站.bat 可解锁实时数据库）";
+          }} else if (window.__wsLiveProbeState) {{
+            modeEl.style.display = "inline-flex";
+            modeEl.textContent = window.__wsLiveProbeState;
+          }} else {{
+            const _ab = (cfg.site?.apiBase || "").replace(/\\/$/, "");
+            fetch(`${{_ab}}/api/health`).then((r) => {{
+              window.__wsLiveProbeState = r.ok ? "● 实时库" : "静态快照";
+              modeEl.style.display = "inline-flex";
+              modeEl.textContent = window.__wsLiveProbeState;
+            }}).catch(() => {{
+              window.__wsLiveProbeState = "静态快照";
+              modeEl.style.display = "inline-flex";
+              modeEl.textContent = "静态快照";
+            }});
+          }}
+        }}
+      }}
 
       if (ly === "hero_banner") {{
         heroEl.style.display = "block";
@@ -2098,8 +2127,14 @@ def render_published_site_html(
     applyThemeAndBg();
     renderAuthGateIfNeeded();
     renderAllChrome();
-    if (window.__WS_RUNTIME || WS_STANDALONE) loadActiveNode();
-    else window.addEventListener("ws-runtime-ready", () => loadActiveNode(), {{ once: true }});
+    let _bootLoaded = false;
+    const _bootLoadOnce = () => {{ if (_bootLoaded) return; _bootLoaded = true; loadActiveNode(); }};
+    if (window.__WS_RUNTIME || (WS_STANDALONE && /^file:/i.test(window.location.protocol))) {{
+      _bootLoadOnce();
+    }} else {{
+      window.addEventListener("ws-runtime-ready", _bootLoadOnce, {{ once: true }});
+      if (WS_STANDALONE) setTimeout(_bootLoadOnce, 1500);
+    }}
   </script>
 </body>
 </html>"""

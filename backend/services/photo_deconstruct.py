@@ -58,7 +58,7 @@ _DATA_WIDGET_TYPES = {
     "viz_tv_chart", "ec_regression", "ec_chord", "ec_violin", "ec_matrix_corr", "scada_flow", "pivot_spark",
 }
 
-_NO_DATA_TYPES = {"title", "textbox", "clock", "marquee", "decoration", "page_nav", "image", "iframe", "shape"}
+_NO_DATA_TYPES = {"title", "textbox", "clock", "marquee", "decoration", "page_nav", "image", "iframe", "shape", "viz_hls_video", "viz_mermaid", "gl_globe"}
 
 _SAMPLE_DS_BY_TYPE: dict[str, dict[str, Any]] = {
     "kpi": {"datasetCode": "kpi_monthly", "valueField": "revenue"},
@@ -179,9 +179,13 @@ def _build_backdrop_asset(im_rgb: Any, raw: bytes, bg_mode: str, is_light: bool)
             rgb = rgb.resize((max_w, nh), Image.Resampling.LANCZOS)
 
         if bg_mode == "clean_blur":
-            # 自适应大半径高斯模糊：彻底消除原图文字与图表残影，保留光影氛围与空间层次
+            # 半分辨率高斯模糊再放大回原尺寸：视觉光影一致，吞吐提速 ~4 倍
+            orig_size = rgb.size
             radius = max(14.0, min(26.0, min(rgb.width, rgb.height) * 0.022))
-            blurred = rgb.filter(ImageFilter.GaussianBlur(radius=radius))
+            half_w = max(64, rgb.width // 2)
+            half_h = max(64, rgb.height // 2)
+            small = rgb.resize((half_w, half_h), Image.Resampling.BILINEAR)
+            blurred = small.filter(ImageFilter.GaussianBlur(radius=radius * 0.5)).resize(orig_size, Image.Resampling.BILINEAR)
             if is_light:
                 white = Image.new("RGB", blurred.size, (244, 247, 251))
                 out_im = Image.blend(blurred, white, 0.56)
@@ -960,7 +964,7 @@ def preview_photo_deconstruct(
         except Exception:
             im_rgba, im_rgb = None, None
 
-    sig = _probe_image_signature(image_b64)
+    sig = _probe_image_signature(image_b64, im_rgb=im_rgb)
     hint = (prompt or "").strip()
     mode_norm = "inspire" if str(mode or "").strip().lower() == "inspire" else "fidelity"
     spatial = _analyze_spatial_energy(im_rgb)
@@ -1044,7 +1048,7 @@ def deconstruct_photo_to_dashboard(
         except Exception:
             im_rgba, im_rgb = None, None
 
-    sig = _probe_image_signature(image_b64)
+    sig = _probe_image_signature(image_b64, im_rgb=im_rgb)
     hint = (prompt or "").strip()
     mode_norm = "inspire" if str(mode or "").strip().lower() == "inspire" else "fidelity"
     spatial = _analyze_spatial_energy(im_rgb)
@@ -1075,8 +1079,16 @@ def deconstruct_photo_to_dashboard(
     origin_url, _ = _build_backdrop_asset(im_rgb, raw, "original", is_light) if bg_mode_norm != "original" else (bg_url, bg_meta)
 
     # 4. 组装标题与可视化组件区块清单（并做语义纠偏、主体裁切、越界裁剪与重叠消解）
+    custom_title = ""
+    if custom_blocks and isinstance(custom_blocks, list):
+        for cb in custom_blocks:
+            if isinstance(cb, dict) and cb.get("type") == "title" and not cb.get("excluded"):
+                custom_title = str(cb.get("title") or cb.get("text") or "").strip()
+                if custom_title:
+                    break
     title = (
-        (llm_out.get("title") if llm_out else "")
+        custom_title
+        or (llm_out.get("title") if llm_out else "")
         or (hint[:26] if hint else "AI 照片解构·可视化大屏模板")
     )
     if custom_blocks and isinstance(custom_blocks, list):
@@ -1332,7 +1344,7 @@ def deconstruct_photo_to_report(
         except Exception:
             im_rgb = None
 
-    sig = _probe_image_signature(image_b64)
+    sig = _probe_image_signature(image_b64, im_rgb=im_rgb)
     hint = (prompt or "").strip()
     grid_cv = _detect_report_grid_cv(im_rgb)
 
@@ -1381,12 +1393,25 @@ def deconstruct_photo_to_report(
 
     ds_code = (dataset_code or "").strip()
     title = (str((vlm_data or {}).get("title") or "").strip()) or (hint[:26] if hint else "AI 识图还原·业务明细统计表")
+    ds_fields_real: list[str] = []
+    if ds_code:
+        try:
+            ds_meta = _probe_dataset_schema(ds_code)
+            if ds_meta and ds_meta.get("fields"):
+                ds_fields_real = [str(f) for f in ds_meta["fields"][:12]]
+        except Exception:
+            ds_fields_real = []
 
     if vlm_data:
         headers = [str(h).strip() or f"列{i + 1}" for i, h in enumerate(vlm_data["headers"][:14])]
         rows_data = [list(r)[: len(headers)] for r in (vlm_data.get("rows") or [])[:15] if isinstance(r, list)]
         numeric_cols = set(int(c) for c in (vlm_data.get("numeric_cols") or []) if isinstance(c, (int, float)) and 0 <= int(c) < len(headers))
         has_total = bool(vlm_data.get("has_total", True))
+    elif ds_fields_real:
+        headers = ds_fields_real
+        rows_data = [[f"#{{{ds_code}.{f}}}" for f in ds_fields_real]]
+        numeric_cols = {i for i, f in enumerate(ds_fields_real) if re.search(r"amount|val|num|qty|rate|pct|mw|kwh|rev|profit|total|sum|cost|price|score", f, re.I)}
+        has_total = bool(numeric_cols)
     else:
         n_cols = int(grid_cv["cols"])
         n_rows = int(grid_cv["data_rows"])
@@ -1561,7 +1586,7 @@ def deconstruct_photo_to_document(
         except Exception:
             im_rgb = None
 
-    sig = _probe_image_signature(image_b64)
+    sig = _probe_image_signature(image_b64, im_rgb=im_rgb)
     hint = (prompt or "").strip()
     doc_cv = _detect_doc_layout_cv(im_rgb)
 

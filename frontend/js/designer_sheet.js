@@ -1507,11 +1507,12 @@ export class SheetDesigner {
     showToast("已转置粘贴", "ok");
   }
 
-  sortSelection(asc = true, keepHeader = false) {
+  sortSelection(asc = true, keepHeader = false, sortColIdx = null) {
     if (!this.sheet) return;
     const { r1, c1, r2, c2 } = this.normSel;
     const startR = keepHeader ? r1 + 1 : r1;
     if (r2 <= startR) return;
+    const keyOffset = Number.isInteger(sortColIdx) && sortColIdx >= c1 && sortColIdx <= c2 ? sortColIdx - c1 : 0;
     this.snapshot();
     const rowsData = [];
     for (let r = startR; r <= r2; r++) {
@@ -1520,8 +1521,8 @@ export class SheetDesigner {
       rowsData.push(rowCells);
     }
     rowsData.sort((a, b) => {
-      const va = a[0]?.value ?? "";
-      const vb = b[0]?.value ?? "";
+      const va = a[keyOffset]?.value ?? "";
+      const vb = b[keyOffset]?.value ?? "";
       const na = Number(String(va).replace(/[,¥$￥%\s]/g, ""));
       const nb = Number(String(vb).replace(/[,¥$￥%\s]/g, ""));
       const cmp = Number.isFinite(na) && Number.isFinite(nb) && String(va).trim() !== "" && String(vb).trim() !== "" ? na - nb : String(va).localeCompare(String(vb), "zh");
@@ -3831,10 +3832,19 @@ export class SheetDesigner {
     showToast(isCopy ? `已复制选区至 ${toA1(dstR1, dstC1)}:${toA1(dstR2, dstC2)}` : `已移动选区至 ${toA1(dstR1, dstC1)}:${toA1(dstR2, dstC2)}`, "ok");
   }
 
-  clearSelection(mode = "value") {
+  clearSelection(mode = "value", force = false) {
     if (!this.sheet || !this.sheet.cells) return;
-    this.snapshot();
     const boxes = this._allSelections();
+    let totalCells = 0;
+    for (const box of boxes) totalCells += (box.r2 - box.r1 + 1) * (box.c2 - box.c1 + 1);
+    if (!force && mode === "all" && (this._allSheetSelected || totalCells >= 20) && this.ctx?.confirmDanger) {
+      const msg = this._allSheetSelected
+        ? "确认清空整个工作表的全部内容、样式与合并单元格？（支持 Ctrl+Z 撤销）"
+        : `确认清除所选 ${totalCells} 个单元格的全部内容与样式？（支持 Ctrl+Z 撤销）`;
+      this.ctx.confirmDanger("清除全部", msg, () => this.clearSelection(mode, true));
+      return;
+    }
+    this.snapshot();
     let skippedLocked = 0;
     for (const box of boxes) {
       for (let r = box.r1; r <= box.r2; r++) {
@@ -3944,8 +3954,8 @@ export class SheetDesigner {
             }
           );
         } else {
-          // 其他表：仅重写指向 targetSheetName! 的跨表坐标或区域
-          const reCross = new RegExp(`((?:'${escName}'|${escName})!)(\\$?)([A-Za-z]{1,3})(\\$?)(\\d+)(?::(\\$?)([A-Za-z]{1,3})(\\$?)(\\d+))?`, "gi");
+          // 其他表：仅重写指向 targetSheetName! 的跨表坐标或区域（增加前缀边界断言防误匹配子串表名）
+          const reCross = new RegExp(`(?<![A-Za-z0-9_\\u4e00-\\u9fff])((?:'${escName}'|${escName})!)(\\$?)([A-Za-z]{1,3})(\\$?)(\\d+)(?::(\\$?)([A-Za-z]{1,3})(\\$?)(\\d+))?`, "gi");
           part = part.replace(reCross, (m, pfx, ac1, cs1, ar1, rs1, ac2, cs2, ar2, rs2) => {
             if (!cs2) return `${pfx}${shiftToken(ac1, cs1, ar1, rs1)}`;
             return `${pfx}${shiftRangePair(ac1, cs1, ar1, rs1, ac2, cs2, ar2, rs2)}`;
@@ -4025,6 +4035,14 @@ export class SheetDesigner {
         const nr = mapRow(Number(rowStr) - 1);
         return `${col}${Math.max(1, (nr === null ? pivotRow : nr) + 1)}`;
       });
+    } else if (this.sheet.autoFilter && typeof this.sheet.autoFilter === "object") {
+      const af = this.sheet.autoFilter;
+      const nh = mapRow(Number(af.headerRow ?? 0));
+      if (nh === null) {
+        this.sheet.autoFilter = null;
+      } else {
+        af.headerRow = Math.max(0, nh);
+      }
     }
     this._rewriteAllFormulasOnRowColChange(true, pivotRow, delta, delToRow);
   }
@@ -4076,6 +4094,26 @@ export class SheetDesigner {
         const nc = mapCol(p.c);
         return `${colToLetters(Math.max(0, nc === null ? pivotCol : nc))}${rowStr}`;
       });
+    } else if (this.sheet.autoFilter && typeof this.sheet.autoFilter === "object") {
+      const af = this.sheet.autoFilter;
+      const oc1 = Number(af.c1 ?? 0);
+      const oc2 = Number(af.c2 ?? oc1);
+      const nc1 = mapCol(oc1);
+      const nc2 = mapCol(oc2);
+      if (nc1 === null && nc2 === null) {
+        this.sheet.autoFilter = null;
+      } else {
+        af.c1 = Math.max(0, nc1 === null ? pivotCol : nc1);
+        af.c2 = Math.max(af.c1, nc2 === null ? pivotCol - 1 : nc2);
+        if (af.activeFilters && typeof af.activeFilters === "object") {
+          const nextFilters = {};
+          for (const [k, v] of Object.entries(af.activeFilters)) {
+            const nk = mapCol(Number(k));
+            if (nk !== null && nk >= 0) nextFilters[String(nk)] = v;
+          }
+          af.activeFilters = nextFilters;
+        }
+      }
     }
     this._rewriteAllFormulasOnRowColChange(false, pivotCol, delta, delToCol);
   }
@@ -4127,7 +4165,7 @@ export class SheetDesigner {
       if (m.r1 >= fromRow && m.r1 <= toRow && m.r2 > toRow) {
         const masterKey = `${m.r1},${m.c1}`;
         const survivorKey = `${toRow + 1},${m.c1}`;
-        if (oldCells[masterKey] && !oldCells[survivorKey]) {
+        if (oldCells[masterKey] && !String(oldCells[survivorKey]?.value ?? "").trim()) {
           oldCells[survivorKey] = deepClone(oldCells[masterKey]);
         }
       }
@@ -4212,7 +4250,7 @@ export class SheetDesigner {
       if (m.c1 >= fromCol && m.c1 <= toCol && m.c2 > toCol) {
         const masterKey = `${m.r1},${m.c1}`;
         const survivorKey = `${m.r1},${toCol + 1}`;
-        if (oldCells[masterKey] && !oldCells[survivorKey]) {
+        if (oldCells[masterKey] && !String(oldCells[survivorKey]?.value ?? "").trim()) {
           oldCells[survivorKey] = deepClone(oldCells[masterKey]);
         }
       }
@@ -5294,7 +5332,7 @@ export class SheetDesigner {
             if (ev !== null && ev !== undefined && ev !== "") rawVal = ev;
           } catch { /* ignore */ }
         }
-        const val = this._formatPreviewVal(rawVal, cell.style?.format);
+        const val = this._formatCellDisplayPreview(rawVal, cell.style?.format);
         const sz = Number(cell.style?.fontSize || 12);
         const colW = Math.max(40, Number(colWidths[String(c)] || 100) - 12);
         let totalLines = 0;
@@ -5337,7 +5375,7 @@ export class SheetDesigner {
             if (ev !== null && ev !== undefined && ev !== "") rawVal = ev;
           } catch { /* ignore */ }
         }
-        const val = this._formatPreviewVal(rawVal, cell.style?.format);
+        const val = this._formatCellDisplayPreview(rawVal, cell.style?.format);
         if (!val) continue;
         const sz = Number(cell.style?.fontSize || 12);
         for (const line of String(val).split("\n")) {
@@ -6299,9 +6337,14 @@ export class SheetDesigner {
     this._lastStyleAction = { ...patch };
     this.snapshot();
     if (!this.sheet.cells) this.sheet.cells = {};
+    let skippedLocked = 0;
     for (const box of this._allSelections()) {
       for (let r = box.r1; r <= box.r2; r++) {
         for (let c = box.c1; c <= box.c2; c++) {
+          if (this._isCellProtectedLocked(r, c)) {
+            skippedLocked++;
+            continue;
+          }
           const key = `${r},${c}`;
           const cell = this.sheet.cells[key] || { value: "", style: {} };
           cell.style = { ...(cell.style || {}), ...patch };
@@ -6312,6 +6355,9 @@ export class SheetDesigner {
           this.sheet.cells[key] = cell;
         }
       }
+    }
+    if (skippedLocked > 0) {
+      showToast(`已跳过 ${skippedLocked} 个受保护/锁定单元格`, "info");
     }
     this.renderGrid();
     this.syncSelectionUI();
@@ -10217,14 +10263,13 @@ export class SheetDesigner {
       document.querySelectorAll("#rptFormatBar [data-rrib-pane]").forEach((p) => p.classList.toggle("active", p.dataset.rribPane === tab));
     });
 
-    // 2. 名称框输入单元格地址（如 D5、B2:E6 或工作簿命名区域名）按回车直接跳转选中
+    // 2. 名称框输入单元格地址（如 D5、B2:E6 或工作簿/工作表命名区域名）按回车或下拉选中直接跳转
     const addrEl = $("rptCellAddr");
-    addrEl?.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
+    const handleAddrJump = (allowDefine = true) => {
       if (!this.sheet) return;
       const inputRaw = (addrEl.value || "").trim();
-      const named = this.report?.config?.namedRanges || {};
+      if (!inputRaw) return;
+      const named = { ...(this.report?.config?.namedRanges || {}), ...(this.sheet?.namedRanges || {}) };
       let targetExpr = named[inputRaw] || inputRaw;
       if (targetExpr.includes("!")) {
         const bang = targetExpr.lastIndexOf("!");
@@ -10246,7 +10291,7 @@ export class SheetDesigner {
       const p2 = parts[1] ? parseA1(parts[1]) : p1;
       if (!p1 || !p2) {
         // 若输入合法自定义名称（如 季度总额 / SalesTotal），按 Excel 习惯直接将当前选区注册为工作簿命名区域
-        if (/^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,31}$/.test(inputRaw) && !named[inputRaw]) {
+        if (allowDefine && /^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,31}$/.test(inputRaw) && !named[inputRaw]) {
           this.snapshot();
           this.report.config.namedRanges = this.report.config.namedRanges || {};
           const ns = this.normSel;
@@ -10276,7 +10321,13 @@ export class SheetDesigner {
         if (!vp.hasAttribute("tabindex")) vp.setAttribute("tabindex", "-1");
         vp.focus({ preventScroll: true });
       }
+    };
+    addrEl?.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      handleAddrJump(true);
     });
+    addrEl?.addEventListener("change", () => handleAddrJump(false));
 
     // 3. fx / PY 按钮点击弹出常用函数速选浮窗或 Python 语句公式编辑器
     $("btnRptFx")?.addEventListener("click", (e) => {
@@ -11077,14 +11128,19 @@ export class SheetDesigner {
           });
         } else if (act === "delSheet" && sheets.length > 1) {
           const delName = this.sheet?.name || `Sheet${this.activeSheetIdx + 1}`;
-          confirmDanger(`确认删除工作表「${delName}」？删除后可通过 Ctrl+Z 撤销。`, "删除工作表").then((ok) => {
-            if (!ok || sheets.length <= 1) return;
+          const doDelSheet = () => {
+            if (sheets.length <= 1) return;
             this.snapshot();
             sheets.splice(this.activeSheetIdx, 1);
             this.activeSheetIdx = Math.max(0, this.activeSheetIdx - 1);
             this.renderAll();
             showToast(`已删除工作表「${delName}」`, "info");
-          });
+          };
+          if (this.ctx?.confirmDanger) {
+            this.ctx.confirmDanger("删除工作表", `确认删除工作表「${delName}」？删除后可通过 Ctrl+Z 撤销。`, doDelSheet);
+          } else {
+            doDelSheet();
+          }
         }
       }
     };
@@ -11123,6 +11179,7 @@ export class SheetDesigner {
             <option value="number2" ${curFmt === "number2" ? "selected" : ""}>${t("rpt.fmt.number2")}</option>
             <option value="currency" ${curFmt === "currency" ? "selected" : ""}>${t("rpt.fmt.currency")}</option>
             <option value="percent" ${curFmt === "percent" ? "selected" : ""}>${t("rpt.fmt.percent")}</option>
+            <option value="percent_ratio" ${curFmt === "percent_ratio" ? "selected" : ""}>百分比 ×100%</option>
             <option value="date" ${curFmt === "date" ? "selected" : ""}>日期</option>
           </select>
           <label>自定义格式</label>
@@ -12861,14 +12918,14 @@ export class SheetDesigner {
     const onOut = (ev) => { if (!pop.contains(ev.target)) close(); };
     window.addEventListener("mousedown", onOut, true);
     pop.querySelector("#afSortAsc")?.addEventListener("click", () => {
-      this.sel = { r1: af.headerRow, c1: colIdx, r2: rows - 1, c2: Math.max(colIdx, af.c2) };
+      this.sel = { r1: af.headerRow, c1: af.c1, r2: rows - 1, c2: Math.max(colIdx, af.c2) };
       close();
-      this.sortSelection(true, true);
+      this.sortSelection(true, true, colIdx);
     });
     pop.querySelector("#afSortDesc")?.addEventListener("click", () => {
-      this.sel = { r1: af.headerRow, c1: colIdx, r2: rows - 1, c2: Math.max(colIdx, af.c2) };
+      this.sel = { r1: af.headerRow, c1: af.c1, r2: rows - 1, c2: Math.max(colIdx, af.c2) };
       close();
-      this.sortSelection(false, true);
+      this.sortSelection(false, true, colIdx);
     });
     pop.querySelector("#afSearch").oninput = (e) => {
       const q = e.target.value.trim().toLowerCase();

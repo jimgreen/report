@@ -115,6 +115,21 @@ export class WebSiteDesigner {
     document.getElementById("btnWebRedo")?.addEventListener("click", () => this.redoConfig());
     this._undoStack = [];
     this._redoStack = [];
+    this._lastSavedSnap = "";
+    window.addEventListener("keydown", (e) => {
+      if (!document.getElementById("view-webDesigner")?.classList.contains("active")) return;
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === "s") {
+        e.preventDefault();
+        this.saveCurrentSite(false);
+        return;
+      }
+      const tag = document.activeElement?.tagName;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.activeElement?.isContentEditable) return;
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); this.undoConfig(); }
+      else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); this.redoConfig(); }
+    });
     // 监听预览区点击目录发来的双向联动消息，反向选中左栏节点
     window.addEventListener("message", (ev) => {
       const d = ev.data;
@@ -200,7 +215,14 @@ export class WebSiteDesigner {
     document.getElementById("btnWebDelete")?.addEventListener("click", () => this.confirmDeleteCurrentSite());
     document.getElementById("btnWebAddGrp")?.addEventListener("click", () => this.addNavNode("group"));
     document.getElementById("btnWebAddNode")?.addEventListener("click", () => this.addNavNode("dashboard"));
-    document.getElementById("btnWebImportScene")?.addEventListener("click", () => this.generateForCurrentScene(true));
+    document.getElementById("btnWebImportScene")?.addEventListener("click", () => {
+      const sName = this.currentSite?.name || "当前站点";
+      if (this.currentSite && this.ctx?.confirmDanger) {
+        this.ctx.confirmDanger("按场景重置目录", `确认用所选场景模板覆盖站点「${sName}」的现有目录与配置？`, () => this.generateForCurrentScene(true));
+      } else {
+        this.generateForCurrentScene(true);
+      }
+    });
 
     document.querySelectorAll("[data-web-vp]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -287,6 +309,9 @@ export class WebSiteDesigner {
     this.currentSite = JSON.parse(JSON.stringify(site));
     this.currentSite.config = this.currentSite.config || {};
     this.currentSite.config.navTree = this.currentSite.config.navTree || [];
+    this._undoStack = [];
+    this._redoStack = [];
+    this._lastSavedSnap = JSON.stringify(this.currentSite.config);
     const firstLeaf = this._flattenLeaves(this.currentSite.config.navTree)[0];
     this.selectedNodeId = firstLeaf ? firstLeaf.id : (this.currentSite.config.navTree[0]?.id || "");
     this._syncTopActionState();
@@ -346,17 +371,22 @@ export class WebSiteDesigner {
 
   _pushHistorySnapshot() {
     if (!this.currentSite?.config) return;
-    const snap = JSON.stringify(this.currentSite.config);
-    if (this._undoStack.length && this._undoStack[this._undoStack.length - 1] === snap) return;
-    this._undoStack.push(snap);
-    if (this._undoStack.length > 30) this._undoStack.shift();
-    this._redoStack = [];
+    const curSnap = JSON.stringify(this.currentSite.config);
+    if (this._lastSavedSnap && this._lastSavedSnap !== curSnap) {
+      if (!this._undoStack.length || this._undoStack[this._undoStack.length - 1] !== this._lastSavedSnap) {
+        this._undoStack.push(this._lastSavedSnap);
+        if (this._undoStack.length > 30) this._undoStack.shift();
+      }
+      this._redoStack = [];
+    }
+    this._lastSavedSnap = curSnap;
   }
 
   undoConfig() {
     if (!this.currentSite || !this._undoStack?.length) { showToast("暂无可撤销的历史步骤", "info"); return; }
     this._redoStack.push(JSON.stringify(this.currentSite.config));
     this.currentSite.config = JSON.parse(this._undoStack.pop());
+    this._lastSavedSnap = JSON.stringify(this.currentSite.config);
     this.renderNavTree();
     this.renderNodeEditor();
     this.renderPropPanel();
@@ -369,6 +399,7 @@ export class WebSiteDesigner {
     if (!this.currentSite || !this._redoStack?.length) { showToast("暂无可重做的步骤", "info"); return; }
     this._undoStack.push(JSON.stringify(this.currentSite.config));
     this.currentSite.config = JSON.parse(this._redoStack.pop());
+    this._lastSavedSnap = JSON.stringify(this.currentSite.config);
     this.renderNavTree();
     this.renderNodeEditor();
     this.renderPropPanel();
@@ -864,15 +895,18 @@ export class WebSiteDesigner {
     const docs = this.ctx.getDocuments?.() || [];
     const curPool = n.nodeType === "report" ? rpts : (n.nodeType === "document" ? docs : dashes);
     const groups = [];
-    const collectGroups = (arr, prefix = "") => {
+    const maxParentDepth = isGrp ? 2 : 3;
+    const collectGroups = (arr, prefix = "", depth = 1) => {
       (arr || []).forEach((x) => {
         if ((x.nodeType === "group" || Array.isArray(x.children)) && x.id !== n.id) {
-          groups.push({ id: x.id, title: prefix + (x.title || "分组"), ref: x });
-          collectGroups(x.children || [], `${prefix}↳ `);
+          if (depth < maxParentDepth) {
+            groups.push({ id: x.id, title: prefix + (x.title || "分组"), ref: x });
+          }
+          collectGroups(x.children || [], `${prefix}↳ `, depth + 1);
         }
       });
     };
-    collectGroups(this.currentSite.config.navTree || []);
+    collectGroups(this.currentSite.config.navTree || [], "", 1);
     const curParentId = hit.parent ? hit.parent.id : "";
 
     const typeOpts = [
@@ -910,11 +944,11 @@ export class WebSiteDesigner {
           <input class="ctrl-input" id="wnTitleEn" value="${esc(n.titleEn || "")}" placeholder="English" />
           <input class="ctrl-input" id="wnTitleRu" value="${esc(n.titleRu || "")}" placeholder="Русский" />
         </div>
+        <select class="ctrl-select" id="wnParent" title="所属目录分组（支持最多 3 级目录）">
+          <option value="" ${!curParentId ? "selected" : ""}>目录归属：顶层</option>
+          ${groups.map((g) => `<option value="${esc(g.id)}" ${curParentId === g.id ? "selected" : ""}>归属分组：${esc(g.title)}</option>`).join("")}
+        </select>
         ${!isGrp ? `
-          <select class="ctrl-select" id="wnParent" title="所属目录分组">
-            <option value="" ${!curParentId ? "selected" : ""}>目录归属：顶层</option>
-            ${groups.map((g) => `<option value="${esc(g.id)}" ${curParentId === g.id ? "selected" : ""}>归属分组：${esc(g.title)}</option>`).join("")}
-          </select>
           <select class="ctrl-select" id="wnType">
             ${typeOpts.map(([v, l]) => `<option value="${v}" ${n.nodeType === v ? "selected" : ""}>${l}</option>`).join("")}
           </select>
@@ -933,7 +967,13 @@ export class WebSiteDesigner {
         ` : ""}
       </div>`;
 
-    host.querySelector("#wnTitle")?.addEventListener("input", (e) => { n.title = e.target.value; this.renderNavTree(); this._scheduleSaveAndPreview(); });
+    host.querySelector("#wnTitle")?.addEventListener("input", (e) => {
+      n.title = e.target.value;
+      const treeItem = document.querySelector(`#webNavTree [data-wnid="${CSS.escape(n.id)}"] .wn-title, #webNavTree [data-wnid="${CSS.escape(n.id)}"]`);
+      if (treeItem && treeItem.classList?.contains("wn-title")) treeItem.textContent = n.title || "未命名";
+      else this.renderNavTree();
+      this._scheduleSaveAndPreview();
+    });
     host.querySelector("#wnTitleEn")?.addEventListener("input", (e) => { n.titleEn = e.target.value; this._scheduleSaveAndPreview(); });
     host.querySelector("#wnTitleRu")?.addEventListener("input", (e) => { n.titleRu = e.target.value; this._scheduleSaveAndPreview(); });
     host.querySelector("#wnParent")?.addEventListener("change", (e) => {
@@ -1100,6 +1140,14 @@ export class WebSiteDesigner {
         </div>
         <input class="ctrl-input mono" id="whLogoUrl" value="${esc(cfg.header.logoUrl || "")}" placeholder="自定义 Logo URL（留空用预设）" />
         <div class="prop-row2">
+          <select class="ctrl-select" id="whLogoShape" title="Logo 裁剪形态">
+            <option value="rounded" ${(cfg.header.logoShape || "rounded") === "rounded" ? "selected" : ""}>Logo 圆角</option>
+            <option value="circle" ${cfg.header.logoShape === "circle" ? "selected" : ""}>Logo 圆形</option>
+            <option value="square" ${cfg.header.logoShape === "square" ? "selected" : ""}>Logo 方形</option>
+          </select>
+          <input type="number" min="20" max="48" class="ctrl-input mono" id="whLogoHeight" value="${Number(cfg.header.logoHeight || 28)}" title="Logo 高度(px)" placeholder="高度28px" />
+        </div>
+        <div class="prop-row2">
           <input class="ctrl-input mono" id="whFavUrl" value="${esc(cfg.site.faviconUrl || "")}" placeholder="浏览器标签 Favicon URL" />
           <label class="btn btn-xs" style="text-align:center;cursor:pointer;">上传图标<input type="file" id="whFavFile" accept="image/*" style="display:none;" /></label>
         </div>
@@ -1127,7 +1175,9 @@ export class WebSiteDesigner {
         <div class="prop-row2">
           <input class="ctrl-input" id="wfCenter" value="${esc(cfg.footer.centerText || "")}" placeholder="居中版权" />
           <input class="ctrl-input" id="wfRight" value="${esc(cfg.footer.rightText || "")}" placeholder="右侧版本 / 备案号" />
-        </div>`;
+        </div>
+        <input class="ctrl-input" id="wfIcp" value="${esc(cfg.footer.icp || "")}" placeholder="ICP 备案号（如 京ICP备20260001号）" />
+        <textarea class="ctrl-input mono" id="wfLinks" rows="2" placeholder="页脚外链（每行一条：名称|URL）">${esc((Array.isArray(cfg.footer.links) ? cfg.footer.links : []).map((x) => `${x.label || x.text || ""}|${x.url || ""}`).join("\n"))}</textarea>`;
       body.querySelector("#whVis")?.addEventListener("change", (e) => { cfg.header.visible = e.target.checked; this._scheduleSaveAndPreview(); });
       body.querySelector("#whH")?.addEventListener("change", (e) => { cfg.header.height = Number(e.target.value) || 48; this._scheduleSaveAndPreview(); });
       body.querySelector("#whStyle")?.addEventListener("change", (e) => { cfg.header.style = e.target.value; this._scheduleSaveAndPreview(); });
@@ -1136,6 +1186,8 @@ export class WebSiteDesigner {
       body.querySelector("#whSub")?.addEventListener("input", (e) => { cfg.site.subtitle = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#whLogoPreset")?.addEventListener("change", (e) => { cfg.header.logoPreset = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#whLogoUrl")?.addEventListener("input", (e) => { cfg.header.logoUrl = e.target.value.trim(); this._scheduleSaveAndPreview(); });
+      body.querySelector("#whLogoShape")?.addEventListener("change", (e) => { cfg.header.logoShape = e.target.value; this._scheduleSaveAndPreview(); });
+      body.querySelector("#whLogoHeight")?.addEventListener("change", (e) => { cfg.header.logoHeight = Math.max(20, Math.min(48, Number(e.target.value) || 28)); this._scheduleSaveAndPreview(); });
       body.querySelector("#whFavUrl")?.addEventListener("input", (e) => { cfg.site.faviconUrl = e.target.value.trim(); this._scheduleSaveAndPreview(); });
       body.querySelector("#whFavFile")?.addEventListener("change", async (e) => {
         const f = e.target.files?.[0];
@@ -1177,6 +1229,14 @@ export class WebSiteDesigner {
       body.querySelector("#wfLeft")?.addEventListener("input", (e) => { cfg.footer.leftText = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wfCenter")?.addEventListener("input", (e) => { cfg.footer.centerText = e.target.value; this._scheduleSaveAndPreview(); });
       body.querySelector("#wfRight")?.addEventListener("input", (e) => { cfg.footer.rightText = e.target.value; this._scheduleSaveAndPreview(); });
+      body.querySelector("#wfIcp")?.addEventListener("input", (e) => { cfg.footer.icp = e.target.value.trim(); this._scheduleSaveAndPreview(); });
+      body.querySelector("#wfLinks")?.addEventListener("input", (e) => {
+        cfg.footer.links = String(e.target.value || "").split(/\r?\n/).map((ln) => ln.trim()).filter(Boolean).map((ln) => {
+          const [label, url] = ln.split("|");
+          return { label: (label || "").trim(), url: (url || "#").trim() };
+        }).filter((x) => x.label);
+        this._scheduleSaveAndPreview();
+      });
     } else if (this.activeTab === "interact") {
       body.innerHTML = `
         <b>大屏轮播与自动刷新</b>

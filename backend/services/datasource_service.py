@@ -2694,19 +2694,20 @@ def execute_datasets_parallel(
             errors[code] = str(exc)
         return datasets_map, errors
 
-    workers = min(max(2, max_workers), len(clean))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        fut_map = {
-            pool.submit(contextvars.copy_context().run, execute_dataset_by_code, code, runtime_params, limit): code
-            for code in clean
-        }
-        for fut in as_completed(fut_map):
-            code = fut_map[fut]
-            try:
-                datasets_map[code] = fut.result()
-            except Exception as exc:
-                datasets_map[code] = {"fields": [], "rows": [], "total": 0, "truncated": False}
-                errors[code] = str(exc)
+    global _DATASET_EXECUTOR
+    if "_DATASET_EXECUTOR" not in globals() or _DATASET_EXECUTOR is None:
+        _DATASET_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ds_exec")
+    fut_map = {
+        _DATASET_EXECUTOR.submit(contextvars.copy_context().run, execute_dataset_by_code, code, runtime_params, limit): code
+        for code in clean
+    }
+    for fut in as_completed(fut_map):
+        code = fut_map[fut]
+        try:
+            datasets_map[code] = fut.result()
+        except Exception as exc:
+            datasets_map[code] = {"fields": [], "rows": [], "total": 0, "truncated": False}
+            errors[code] = str(exc)
     return datasets_map, errors
 
 

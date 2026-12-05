@@ -619,13 +619,15 @@ def _serialize_dashboard(row: sqlite3.Row, include_config: bool = True) -> dict[
 
 
 def _serialize_document(row: sqlite3.Row, include_config: bool = True) -> dict[str, Any]:
-    cfg = json.loads(row["config_json"] or "{}")
     keys = row.keys()
+    cfg = json.loads(row["config_json"] or "{}") if (include_config or "config_json" in keys) else {}
+    mode_val = (row["doc_mode"] or "blocks") if "doc_mode" in keys else cfg.get("mode", "blocks")
+    tpl_val = (row["doc_tpl_name"] or "") if "doc_tpl_name" in keys else cfg.get("templateName", "")
     item: dict[str, Any] = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
         "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
-        "description": row["description"], "mode": cfg.get("mode", "blocks"),
-        "template_name": cfg.get("templateName", ""),
+        "description": row["description"], "mode": mode_val,
+        "template_name": tpl_val,
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
     }
@@ -1724,7 +1726,10 @@ def list_reports(scene_code: str = "") -> list[dict[str, Any]]:
         where_sql = f"{where_sql} AND scene_code = ?" if where_sql else " WHERE scene_code = ?"
         params = list(params) + [scene_code.strip()]
     with get_meta_conn() as conn:
-        rows = conn.execute(f"SELECT * FROM reports{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
+        rows = conn.execute(
+            f"SELECT id, name, code, category, scene_code, description, is_favorite, created_at, updated_at FROM reports{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC",
+            params,
+        ).fetchall()
     return [_serialize_report(r, include_config=False) for r in rows]
 
 
@@ -1975,7 +1980,10 @@ def list_dashboards(scene_code: str = "") -> list[dict[str, Any]]:
         where_sql = f"{where_sql} AND scene_code = ?" if where_sql else " WHERE scene_code = ?"
         params = list(params) + [scene_code.strip()]
     with get_meta_conn() as conn:
-        rows = conn.execute(f"SELECT * FROM dashboards{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
+        rows = conn.execute(
+            f"SELECT id, name, code, category, scene_code, description, is_favorite, created_at, updated_at FROM dashboards{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC",
+            params,
+        ).fetchall()
     return [_serialize_dashboard(r, include_config=False) for r in rows]
 
 
@@ -2135,7 +2143,12 @@ def list_documents(scene_code: str = "") -> list[dict[str, Any]]:
         where_sql = f"{where_sql} AND scene_code = ?" if where_sql else " WHERE scene_code = ?"
         params = list(params) + [scene_code.strip()]
     with get_meta_conn() as conn:
-        rows = conn.execute(f"SELECT * FROM documents{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC", params).fetchall()
+        rows = conn.execute(
+            f"SELECT id, name, code, category, scene_code, description, is_favorite, created_at, updated_at, "
+            f"json_extract(config_json, '$.mode') AS doc_mode, json_extract(config_json, '$.templateName') AS doc_tpl_name "
+            f"FROM documents{where_sql} ORDER BY is_favorite DESC, updated_at DESC, id DESC",
+            params,
+        ).fetchall()
     return [_serialize_document(r, include_config=False) for r in rows]
 
 

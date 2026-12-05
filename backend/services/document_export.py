@@ -2758,6 +2758,37 @@ def export_document_to_wps(
 # ======================== 3. 原生 HTML 与 Word 兼容 .doc 导出 ========================
 
 
+def format_page_num(num: int, fmt: str = "arabic") -> str:
+    """将正整数页码按指定格式转为字符串（支持 arabic / roman / upperRoman / lowerRoman / chinese / dash）。"""
+    n = max(1, int(num or 1))
+    key = str(fmt or "arabic").strip()
+    if key in ("roman", "upperRoman", "ROMAN", "lowerRoman"):
+        pairs = (
+            (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
+            (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+            (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+        )
+        rem = n
+        out = []
+        for val, sym in pairs:
+            while rem >= val:
+                out.append(sym)
+                rem -= val
+        res = "".join(out)
+        return res.lower() if key == "lowerRoman" else res
+    if key in ("chinese", "zh"):
+        digits = "零一二三四五六七八九"
+        if n < 10:
+            return digits[n]
+        if n < 100:
+            tens, ones = divmod(n, 10)
+            return ("" if tens == 1 else digits[tens]) + "十" + (digits[ones] if ones else "")
+        return "".join(digits[int(ch)] for ch in str(n))
+    if key == "dash":
+        return f"- {n} -"
+    return str(n)
+
+
 def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool = False) -> str:
     page = rendered.get("page") or {}
     wm = page.get("watermarkText", "")
@@ -2780,11 +2811,15 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
     text_dir = "vertical" if page.get("textDirection") == "vertical" else "horizontal"
     page_bg = html.escape(str(page.get("pageBg") or "#FFFFFF"))
     show_pg_bdr = bool(page.get("showPageBorder", False))
+    pn_fmt = str(page.get("pageNumFormat") or "arabic")
 
     est_pages = max(1, 1 + sum(1 for b in (rendered.get("blocks") or []) if b.get("type") in ("pagebreak", "section_break", "cover_banner") or b.get("pageBreakBefore")))
 
     def _sub_pn(s: str) -> str:
-        return html.escape(s.replace("&P", str(page_num_start)).replace("&N", str(est_pages)))
+        return html.escape(
+            s.replace("&P", format_page_num(page_num_start, pn_fmt))
+             .replace("&N", format_page_num(est_pages, pn_fmt))
+        )
 
     hl, hc, hr = _extract_hf_slots(page, "header", fallback=title)
     fl, fc, fr = _extract_hf_slots(page, "footer", fallback="")
@@ -4307,9 +4342,10 @@ def export_document_to_pdf(
             if ops:
                 cmds_out.append(f"BT 0.45 0.50 0.58 rg 1 0 0 1 {rx:.2f} {y_pos:.2f} Tm {ops} ET")
 
+    pn_fmt_pdf = str(page_cfg.get("pageNumFormat") or "arabic")
     for idx, (cmds, pg_w_i, pg_h_i) in enumerate(pages, start=1):
-        cur_pnum = str(page_num_start + idx - 1)
-        tot_pnum = str(total_pages)
+        cur_pnum = format_page_num(page_num_start + idx - 1, pn_fmt_pdf)
+        tot_pnum = format_page_num(total_pages, pn_fmt_pdf)
         sub_pn = lambda s: s.replace("&P", cur_pnum).replace("&N", tot_pnum)
         hdr_cmds: list[str] = []
         if pdf_page_bg and pdf_page_bg != (1.0, 1.0, 1.0):

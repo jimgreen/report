@@ -59,13 +59,23 @@
 
     if (wt === "kpi" || wt === "quad_kpi") {
       var nk = _pickNumKey(rows, dc.valueField || dc.yField);
-      var total = 0;
+      var valNum = 0;
       if (rows.length && nk) {
-        for (var i = 0; i < rows.length; i++) total += Number(rows[i][nk] || 0);
+        var agg = String(st.agg || "").toLowerCase();
+        var isRateLike = /rate|pct|ratio|temp|hz|freq|soc|eff|score/i.test(nk);
+        if (agg === "last") {
+          valNum = Number(rows[rows.length - 1][nk] || 0);
+        } else if (agg === "avg" || (!agg && isRateLike)) {
+          var s = 0;
+          for (var i = 0; i < rows.length; i++) s += Number(rows[i][nk] || 0);
+          valNum = s / rows.length;
+        } else {
+          for (var j = 0; j < rows.length; j++) valNum += Number(rows[j][nk] || 0);
+        }
       } else if (st.demoValue !== undefined) {
-        total = Number(st.demoValue || 0);
+        valNum = Number(st.demoValue || 0);
       }
-      var valTxt = Math.abs(total) >= 1000 ? total.toLocaleString("zh-CN", { maximumFractionDigits: 1 }) : total.toFixed(1);
+      var valTxt = Math.abs(valNum) >= 1000 ? valNum.toLocaleString("zh-CN", { maximumFractionDigits: 1 }) : valNum.toFixed(1);
       bodyEl.innerHTML =
         '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%;gap:4px;">' +
         '<div style="font-size:24px;font-weight:800;color:' + _esc(color) + ';font-family:monospace;">' + _esc(valTxt) +
@@ -108,8 +118,8 @@
     if (ec && rows.length) {
       var yk = _pickNumKey(rows, dc.yField || dc.valueField);
       var xk = _pickLabelKey(rows, dc.xField, yk);
-      var xs = rows.slice(0, 14).map(function (r) { return String(r[xk] == null ? "" : r[xk]); });
-      var ys = rows.slice(0, 14).map(function (r) { return Number(r[yk] || 0); });
+      var xs = rows.slice(0, 200).map(function (r) { return String(r[xk] == null ? "" : r[xk]); });
+      var ys = rows.slice(0, 200).map(function (r) { return Number(r[yk] || 0); });
       var host = document.createElement("div");
       host.style.cssText = "width:100%;height:100%;";
       bodyEl.innerHTML = "";

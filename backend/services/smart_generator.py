@@ -1377,15 +1377,17 @@ _SCREEN_SKIN_SPECS: dict[str, dict[str, Any]] = {
 }
 
 
-def _probe_image_signature(image_b64: str) -> dict[str, Any]:
-    """解析 PNG/JPEG/WebP 截图真实尺寸（含 EXIF 方向矫正）、画幅方向、MedianCut 色板与 6 皮肤倾向。"""
+def _probe_image_signature(image_b64: str, im_rgb: Any = None) -> dict[str, Any]:
+    """解析 PNG/JPEG/WebP 截图真实尺寸（含 EXIF 方向矫正）、画幅方向、MedianCut 色板与 6 皮肤倾向（支持复用已解码 im_rgb 免二次解码）。"""
     raw_s = (image_b64 or "").strip()
     if "," in raw_s and raw_s.startswith("data:"):
         raw_s = raw_s.split(",", 1)[1]
-    try:
-        raw = base64.b64decode(raw_s, validate=False)
-    except Exception:
-        raw = b""
+    raw = b""
+    if im_rgb is None:
+        try:
+            raw = base64.b64decode(raw_s, validate=False)
+        except Exception:
+            raw = b""
     w, h, fmt = 1280, 720, "unknown"
     if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
         fmt = "png"
@@ -1411,27 +1413,33 @@ def _probe_image_signature(image_b64: str) -> dict[str, Any]:
     avg_luma = 36.0
     palette_hex: list[str] = []
     exif_transposed = False
-    if raw:
+    if im_rgb is not None or raw:
         try:
             import io
             from PIL import Image, ImageOps
 
             Image.MAX_IMAGE_PIXELS = 40_000_000
-            with Image.open(io.BytesIO(raw)) as im_raw:
-                if im_raw.format:
-                    fmt = str(im_raw.format).lower()
-                im = ImageOps.exif_transpose(im_raw)
-                if im.size != im_raw.size:
-                    exif_transposed = True
-                w, h = im.size
-                # 处理透明通道：先按可见像素均亮选择干净合成底色，避免 RGBA 转 RGB 变黑底
-                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
-                    rgba = im.convert("RGBA")
-                    bg_rgb = Image.new("RGBA", rgba.size, (15, 23, 42, 255))
-                    rgb = Image.alpha_composite(bg_rgb, rgba).convert("RGB")
-                else:
-                    rgb = im.convert("RGB")
+            if im_rgb is not None:
+                rgb = im_rgb
+                w, h = rgb.size
+                fmt = "rgb_cached"
+            else:
+                with Image.open(io.BytesIO(raw)) as im_raw:
+                    if im_raw.format:
+                        fmt = str(im_raw.format).lower()
+                    im = ImageOps.exif_transpose(im_raw)
+                    if im.size != im_raw.size:
+                        exif_transposed = True
+                    w, h = im.size
+                    # 处理透明通道：先按可见像素均亮选择干净合成底色，避免 RGBA 转 RGB 变黑底
+                    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                        rgba = im.convert("RGBA")
+                        bg_rgb = Image.new("RGBA", rgba.size, (15, 23, 42, 255))
+                        rgb = Image.alpha_composite(bg_rgb, rgba).convert("RGB")
+                    else:
+                        rgb = im.convert("RGB")
 
+            if True:
                 small = rgb.resize((64, 36), Image.Resampling.BILINEAR)
                 # Pillow 13+ 优先使用 get_flattened_data()，彻底消除 Pillow 14 getdata() 弃用警告
                 getter = getattr(small, "get_flattened_data", None)

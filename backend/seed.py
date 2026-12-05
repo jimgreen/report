@@ -6,11 +6,26 @@ import json
 from backend.db import get_meta_conn, get_sample_db_path, now_iso
 
 
+SEED_ALL_VERSION = "v24.3"
+
+
 def seed_initial_data() -> None:
-    """确保内置示例数据源、数据集、字典、报表模板与 大屏就绪（幂等写入）。"""
+    """确保内置示例数据源、数据集、字典、报表模板与 大屏就绪（幂等写入，带版本门控快路径）。"""
     with get_meta_conn() as conn:
         ts = now_iso()
         sample_db = str(get_sample_db_path())
+
+        # 版本门控快路径：若已完成当前版本全量初始化且核心三端资产非空，跳过耗时的重复幂等扫描
+        try:
+            ver_row = conn.execute("SELECT value_json FROM system_settings WHERE key = 'seed_all_ver'").fetchone()
+            if ver_row and str(ver_row["value_json"] or "") == SEED_ALL_VERSION:
+                c_dash = conn.execute("SELECT COUNT(*) FROM dashboards").fetchone()[0]
+                c_rpt = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
+                c_doc = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+                if c_dash > 0 and c_rpt > 0 and c_doc > 0:
+                    return
+        except Exception:
+            pass
 
         # 1. 确保预置数据源存在（若内置示例库指向旧目录路径则自动自愈为当前目录自身 sample_business.db）
         sqlite_row = conn.execute(
@@ -1014,6 +1029,16 @@ def seed_initial_data() -> None:
         # 18. 幂等预置 v24.1 4 套开源王牌可视化组件旗舰示范大屏（确保 8 款新组件全覆盖 >= 4 次）
         from backend.seed_v24_viz_showcase import seed_v24_viz_showcase_screens
         seed_v24_viz_showcase_screens(conn, ts)
+
+        # 写入版本门控标记，后续冷启动命中快路径
+        try:
+            conn.execute(
+                "INSERT INTO system_settings (key, value_json, updated_at) VALUES ('seed_all_ver', ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                (SEED_ALL_VERSION, ts),
+            )
+        except Exception:
+            pass
 
 
 def _seed_signal_slot_demo(conn: Any, ts: str) -> None:

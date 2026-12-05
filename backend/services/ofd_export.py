@@ -336,21 +336,33 @@ class _OfdPageBuilder:
         if caption:
             self.add_text(caption, size_mm=2.9, color="90 104 122")
 
-    def build_pages_xml(self, header_text: str = "", footer_text: str = "") -> list[str]:
+    def build_pages_xml(
+        self,
+        header_text: str = "",
+        footer_text: str = "",
+        page_num_start: int = 1,
+        page_num_format: str = "arabic",
+    ) -> list[str]:
+        from backend.services.document_export import format_page_num
         out: list[str] = []
         total_p = len(self.pages_objs)
+        start_no = max(1, int(page_num_start or 1))
+        tot_lbl = format_page_num(total_p, page_num_format)
         for idx, objs in enumerate(self.pages_objs):
             extra: list[str] = []
+            cur_lbl = format_page_num(start_no + idx, page_num_format)
+            sub_pn = lambda s: s.replace("&P", cur_lbl).replace("&N", tot_lbl)
             if header_text:
                 hid = self._next_id()
                 extra.append(
                     f'      <ofd:TextObject ID="{hid}" Boundary="{self.mx:.2f} 6.00 {self.content_w:.2f} 5.00" Font="1" Size="2.60">\n'
                     '        <ofd:FillColor Value="110 124 142"/>\n'
-                    f'        <ofd:TextCode X="0" Y="2.80">{xml_escape(_strip_html(header_text))}</ofd:TextCode>\n'
+                    f'        <ofd:TextCode X="0" Y="2.80">{xml_escape(_strip_html(sub_pn(header_text)))}</ofd:TextCode>\n'
                     "      </ofd:TextObject>"
                 )
-            page_lbl = f"第 {idx + 1} 页 / 共 {total_p} 页"
-            ftr_full = f"{_strip_html(footer_text)}   {page_lbl}".strip() if footer_text else page_lbl
+            page_lbl = f"第 {cur_lbl} 页 / 共 {tot_lbl} 页"
+            ftr_base = _strip_html(sub_pn(footer_text)) if footer_text else ""
+            ftr_full = f"{ftr_base}   {page_lbl}".strip() if (ftr_base and "&P" not in footer_text) else (ftr_base or page_lbl)
             fid = self._next_id()
             extra.append(
                 f'      <ofd:TextObject ID="{fid}" Boundary="{self.mx:.2f} {self.h - 10.0:.2f} {self.content_w:.2f} 5.00" Font="1" Size="2.60">\n'
@@ -440,11 +452,13 @@ def export_document_to_ofd(
 
     hdr_txt = str(page_cfg.get("headerText") or title or "")
     ftr_txt = str(page_cfg.get("footerText") or "")
+    pn_start = max(1, int(page_cfg.get("pageNumberStart", 1) or 1))
+    pn_fmt = str(page_cfg.get("pageNumFormat") or "arabic")
     return _build_ofd_zip(
         title=title or rendered.get("title") or "Report",
         paper_w_mm=pw,
         paper_h_mm=ph,
-        pages_xml=pb.build_pages_xml(header_text=hdr_txt, footer_text=ftr_txt),
+        pages_xml=pb.build_pages_xml(header_text=hdr_txt, footer_text=ftr_txt, page_num_start=pn_start, page_num_format=pn_fmt),
         image_resources=pb.images,
         seal_box=seal_box,
         signer_callback=signer_callback,

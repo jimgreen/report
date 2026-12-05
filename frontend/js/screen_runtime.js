@@ -116,6 +116,7 @@ export class ScreenRuntime {
   }
 
   dispose() {
+    this._disposed = true;
     if (this._sse) {
       try { this._sse.close(); } catch { /* ignore */ }
       this._sse = null;

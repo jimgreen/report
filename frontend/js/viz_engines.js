@@ -78,7 +78,9 @@ function _esc(s) {
     .replace(/"/g, "&quot;");
 }
 
-function _isDarkTheme() {
+function _isDarkTheme(container = null) {
+  if (container?.closest?.(".bi-skin-clean_light, .bi-skin-light, .doc-paper, .ws-theme-light")) return false;
+  if (container?.closest?.(".bi-skin-dark, .bi-skin-cyber, .bi-skin-scifi")) return true;
   const th = document.documentElement?.getAttribute("data-theme") || "";
   return th.includes("dark") || th.includes("cyber") || th.includes("scifi") || th === "";
 }
@@ -1898,6 +1900,8 @@ function _renderEcRegression(container, widget, rows, _palette, opts) {
         yAxis: { type: "value", axisLabel: { color: txtC, fontSize: 10 }, splitLine },
         series,
       }, true);
+      chart.off("click");
+      chart.on("click", (p) => opts.onSignal?.(widget, "onSeriesClick", { series: p.seriesName, value: p.value }));
       return;
     }
 
@@ -1959,18 +1963,19 @@ function _renderEcRegression(container, widget, rows, _palette, opts) {
 
 /** 5.3 Apache ECharts 环形关系流向弦图 (ec_chord) */
 function _renderEcChord(container, widget, rows, palette, opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#E2E8F0" : "#1E293B";
   const pal = Array.isArray(palette) && palette.length ? palette : ["#38BDF8", "#10B981", "#F59E0B", "#A855F7", "#FB7185", "#22D3EE"];
+  const dc = widget.dataConfig || {};
   const strCols = _pickStrCols(rows);
   const numCols = _pickNumCols(rows);
 
   const nodeWeights = new Map();
   const links = [];
-  if (rows.length >= 2 && strCols.length >= 2) {
-    const sf = strCols[0];
-    const tf = strCols[1];
-    const vf = numCols[0] || "";
+  if (rows.length >= 2 && (strCols.length >= 2 || (dc.xField && dc.seriesField))) {
+    const sf = dc.xField && rows[0]?.[dc.xField] !== undefined ? dc.xField : strCols[0];
+    const tf = dc.seriesField && rows[0]?.[dc.seriesField] !== undefined ? dc.seriesField : (strCols.find((c) => c !== sf) || strCols[1]);
+    const vf = dc.yField && rows[0]?.[dc.yField] !== undefined ? dc.yField : (numCols[0] || "");
     rows.slice(0, 24).forEach((r) => {
       const s = String(r?.[sf] || "").trim();
       const t = String(r?.[tf] || "").trim();
@@ -2025,23 +2030,26 @@ function _renderEcChord(container, widget, rows, palette, opts) {
 
 /** 5.4 Apache ECharts 小提琴核密度分布图 (ec_violin) */
 function _renderEcViolin(container, widget, rows, palette, opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const pal = Array.isArray(palette) && palette.length ? palette : ["#38BDF8", "#10B981", "#F59E0B", "#A855F7", "#EC4899"];
+  const dc = widget.dataConfig || {};
   const strCols = _pickStrCols(rows);
   const numCols = _pickNumCols(rows);
 
   const groups = new Map();
-  if (rows.length >= 4 && strCols.length && numCols.length) {
-    const gf = strCols[0];
-    const vf = numCols[0];
-    rows.slice(0, 120).forEach((r) => {
-      const k = String(r?.[gf] || "默认组");
-      const v = Number(r?.[vf]);
-      if (!Number.isFinite(v)) return;
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(v);
-    });
+  if (rows.length >= 4 && (strCols.length || dc.xField) && (numCols.length || dc.yField)) {
+    const gf = dc.xField && rows[0]?.[dc.xField] !== undefined ? dc.xField : strCols[0];
+    const vf = dc.yField && rows[0]?.[dc.yField] !== undefined ? dc.yField : numCols[0];
+    if (gf && vf) {
+      rows.slice(0, 120).forEach((r) => {
+        const k = String(r?.[gf] ?? "默认组");
+        const v = Number(r?.[vf]);
+        if (!Number.isFinite(v)) return;
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(v);
+      });
+    }
   }
   if (groups.size < 2 || [...groups.values()].every((a) => a.length < 2)) {
     groups.clear();
@@ -2129,9 +2137,14 @@ function _renderEcViolin(container, widget, rows, palette, opts) {
 
 /** 5.5 Apache ECharts 多维皮尔逊相关性热力矩阵 (ec_matrix_corr) */
 function _renderEcMatrixCorr(container, widget, rows, _palette, opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
-  let numCols = _pickNumCols(rows).slice(0, 6);
+  const dc = widget.dataConfig || {};
+  let numCols = _pickNumCols(rows);
+  if (dc.yField && numCols.includes(dc.yField)) {
+    numCols = [dc.yField, ...numCols.filter((c) => c !== dc.yField)];
+  }
+  numCols = numCols.slice(0, 6);
   let sampleRows = rows;
   if (numCols.length < 2 || rows.length < 3) {
     numCols = ["营收", "利润", "负荷", "能效", "满意度"];
@@ -2192,10 +2205,13 @@ function _renderEcMatrixCorr(container, widget, rows, _palette, opts) {
 /** 5.6 SVG SCADA 工业工艺流程与管网动画组态（对标 FUXA，纯矢量离线） */
 function _renderScadaFlow(container, widget, rows, _palette, opts) {
   const st = widget.style || {};
+  const dc = widget.dataConfig || {};
   const preset = st.scadaPreset || "energy_station";
   const numCols = _pickNumCols(rows);
-  const v0 = rows.length && numCols.length ? Number(rows[0][numCols[0]] || 76) : 76;
-  const v1 = rows.length > 1 && numCols.length ? Number(rows[1][numCols[0]] || 88) : 88;
+  const vf = dc.yField && rows[0]?.[dc.yField] !== undefined ? dc.yField : (numCols[0] || "");
+  const v0 = rows.length && vf ? Number(rows[0][vf] || 76) : 76;
+  const v1 = rows.length > 1 && vf ? Number(rows[1][vf] || 88) : 88;
+  const gradId = `scadaLiq_${String(widget.id || "w").replace(/[^a-zA-Z0-9_-]/g, "")}_${Math.floor(Math.random() * 9999)}`;
   const tankPct = Math.max(15, Math.min(95, Math.round(Math.abs(v0) % 100 || 68)));
   const isAlarm = rows.some((r) => String(r?.health_status || r?.status || "").includes("警") || String(r?.health_status || r?.status || "").includes("故障"));
 
@@ -2216,7 +2232,7 @@ function _renderScadaFlow(container, widget, rows, _palette, opts) {
     </div>
     <svg viewBox="0 0 560 200" style="width:100%;flex:1;min-height:130px;background:radial-gradient(circle at 50% 45%, rgba(14,165,233,0.10), rgba(6,13,26,0.65));border-radius:4px;">
       <defs>
-        <linearGradient id="scadaLiq" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.9"/>
           <stop offset="100%" stop-color="#0284C7" stop-opacity="0.95"/>
         </linearGradient>
@@ -2227,7 +2243,7 @@ function _renderScadaFlow(container, widget, rows, _palette, opts) {
       <!-- 节点 1：源端设备/储罐 -->
       <g class="scada-node" data-sc-id="n1" data-sc-lbl="${_esc(labels.n1)}" style="cursor:pointer;">
         <rect x="28" y="64" width="82" height="76" rx="8" fill="#0F1D35" stroke="#38BDF8" stroke-width="1.8"/>
-        <rect x="34" y="${tankY}" width="70" height="${tankH}" rx="4" fill="url(#scadaLiq)"/>
+        <rect x="34" y="${tankY}" width="70" height="${tankH}" rx="4" fill="url(#${gradId})"/>
         <text x="69" y="54" text-anchor="middle" fill="#E2E8F0" font-size="11" font-weight="600">${_esc(labels.n1)}</text>
         <text x="69" y="156" text-anchor="middle" fill="#38BDF8" font-size="10" class="mono">${tankPct}%</text>
       </g>
@@ -2271,13 +2287,14 @@ function _renderScadaFlow(container, widget, rows, _palette, opts) {
 
 /** 5.7 交互式多维透视迷你图矩阵 (pivot_spark) */
 function _renderPivotSpark(container, widget, rows, _palette, opts) {
+  const dc = widget.dataConfig || {};
   const strCols = _pickStrCols(rows);
   const numCols = _pickNumCols(rows);
   let items = [];
-  if (rows.length && numCols.length) {
-    const dimF = strCols[0] || Object.keys(rows[0])[0];
-    const m1 = numCols[0];
-    const m2 = numCols[1] || numCols[0];
+  if (rows.length && (numCols.length || dc.yField)) {
+    const dimF = dc.xField && rows[0]?.[dc.xField] !== undefined ? dc.xField : (strCols[0] || Object.keys(rows[0])[0]);
+    const m1 = dc.yField && rows[0]?.[dc.yField] !== undefined ? dc.yField : numCols[0];
+    const m2 = numCols.find((c) => c !== m1) || m1;
     const grp = new Map();
     rows.slice(0, 60).forEach((r) => {
       const k = String(r?.[dimF] || "其他");
@@ -2389,8 +2406,8 @@ function _renderHlsVideo(container, widget, _rows, _palette, _opts) {
     return;
   }
 
-  container.innerHTML = `<div style="display:flex;flex-direction:column;width:100%;height:100%;background:#050b16;border-radius:4px;overflow:hidden;">
-    <div class="viz-toolbar">
+  container.innerHTML = `<div style="display:flex;flex-direction:column;width:100%;height:100%;background:#050b16;color:#E2E8F0;border-radius:4px;overflow:hidden;">
+    <div class="viz-toolbar" style="color:#E2E8F0;">
       <span class="mono">📹 ${_esc(camLabel)}</span>
       <span class="viz-tb-btns">
         <button type="button" class="btn btn-xs btn-ghost" data-hls-mute="1">🔇静音</button>

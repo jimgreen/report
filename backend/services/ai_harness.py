@@ -931,6 +931,13 @@ def _run_offline_harness_stream(
             picked_scene = sc
             break
 
+    # 0. 若携带截图/照片，直接交由同步识图分发器执行三端视觉解构，避免被文本关键词规则误拦截
+    if image_base64 and len(image_base64) > 32:
+        yield ("thinking", {"text": "检测到上传图片，正在启动视觉解构与三端生成引擎..."})
+        res = fallback_dispatcher()
+        yield ("done", _done_wrap(res if isinstance(res, dict) else {"reply": str(res)}))
+        return
+
     # 1. 高危删除站点演示 / 真实确认流
     m_del_site = re.search(r"删除.*?(?:网站|站点).*?(?:#|id[=: ]*)(\d+)", prompt, re.IGNORECASE)
     if m_del_site or ("删除当前站点" in prompt and context.get("site_id")):

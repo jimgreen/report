@@ -2865,6 +2865,7 @@ export class DocDesigner {
   /** 对当前选区（支持表格全表/多行/多列/矩形区域/单格局部文字、段落局部词句或跨多段）应用 Word 级格式 */
   _applyStyleToSelected(patch) {
     if (!this.config) return;
+    if (this.locked) { showToast("当前文档已锁定，无法修改格式", "warn"); return; }
 
     // 0. 静态表格选区（全表 / 若干行 / 若干列 / 矩形单元格区域 / 单格局部文字）：
     //    单格内选中了局部文字时仅作用于所选文字，不影响同格其他文字及其他单元格；多格/整行/整列/全表则批量作用于全部选中单元格
@@ -5202,6 +5203,10 @@ export class DocDesigner {
 
   async _execContextAction(act) {
     if (!this.config) return;
+    if (this.locked && !["select_all", "copy", "find", "preview"].includes(act)) {
+      showToast("当前文档已锁定，无法执行编辑操作", "warn");
+      return;
+    }
     const blk = this.selectedBlock;
     const idx = blk ? this.config.blocks.findIndex((b) => b.id === blk.id) : -1;
     const curStyle = this._getActiveStyleObj() || {};
@@ -8628,9 +8633,9 @@ export class DocDesigner {
       // Word 高频编辑快捷键（锁定态统一拦截）
       if ((e.ctrlKey || e.metaKey) && !["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName)) {
         const lk = e.key.toLowerCase();
-        if (this.locked && ["b", "i", "u", "e", "l", "r", "j", "1", "2", "5", "[", "]", " "].includes(lk)) {
+        if (this.locked && ["b", "i", "u", "e", "l", "r", "j", "k", "z", "y", "v", "0", "1", "2", "3", "5", "[", "]", " "].includes(lk)) {
           e.preventDefault();
-          showToast("当前文档已锁定，无法修改格式", "warn");
+          showToast("当前文档已锁定，无法修改内容或格式", "warn");
           return;
         }
         if (e.key === "[" && !e.shiftKey && !e.altKey) { e.preventDefault(); this._stepFontSize?.(-1); return; }
@@ -8643,13 +8648,13 @@ export class DocDesigner {
         }
         if (e.shiftKey && lk === "c" && !e.altKey && this.selectedBlock) {
           e.preventDefault();
-          this._pickFormatBrush?.(false);
-          showToast("已采样格式（Ctrl+Alt+V 应用）", "info");
+          this._captureFormatBrush?.(false);
           return;
         }
-        if (e.altKey && lk === "v" && !e.shiftKey && this.formatBrush) {
+        if (e.altKey && lk === "v" && !e.shiftKey && this.formatBrushStyle && this.selectedBlock) {
           e.preventDefault();
-          this._applyFormatBrushToTarget?.(this.selectedBlock);
+          this._applyStyleToSelected(this.formatBrushStyle);
+          showToast("已应用格式刷", "ok");
           return;
         }
         if (!e.shiftKey && !e.altKey && this.selectedBlock) {
@@ -9193,6 +9198,7 @@ export class DocDesigner {
 
   _addBlock(spec, insertAt = undefined) {
     if (!this.config) return;
+    if (this.locked) { showToast("当前文档已锁定，无法插入内容", "warn"); return; }
     if (this.config.mode !== "blocks") this.config.mode = "blocks";
     this._pushUndo();
     const id = `b_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
@@ -10240,19 +10246,23 @@ export class DocDesigner {
         let wrapExtraCls = "doc-block-card";
         let wrapExtraStyle = "";
         if (blk.type === "cover_banner") {
+          const ceAttr = this.locked ? "false" : "true";
           inner = `<div class="doc-cover-banner">
             <div style="font-size:10.5px;color:var(--accent);font-weight:700;letter-spacing:1.4px;">COVER · 封面页</div>
-            <div class="doc-editable" contenteditable="true" data-edit-cover="${esc(blk.id)}" data-ck="title" style="font-size:22px;font-weight:700;margin:8px 0 4px;text-align:center;" spellcheck="false">${esc(blk.title || "文档报告封面")}</div>
-            <div class="doc-editable" contenteditable="true" data-edit-cover="${esc(blk.id)}" data-ck="subtitle" style="font-size:13px;color:var(--text-secondary);text-align:center;" spellcheck="false">${esc(blk.subtitle || "")}</div>
-            <div class="doc-editable mono" contenteditable="true" data-edit-cover="${esc(blk.id)}" data-ck="date" style="font-size:12px;color:var(--text-tertiary);text-align:center;margin-top:4px;" spellcheck="false">${(!this.liveDataPreview && this.docDisplayMode === "semantic") ? this._decorateExprHtmlForSemantic(esc(blk.date || "#{_today}"), !this._isDarkDocPaper()) : esc(blk.date || "#{_today}")}</div>
+            <div class="doc-editable" contenteditable="${ceAttr}" data-edit-cover="${esc(blk.id)}" data-ck="title" style="font-size:22px;font-weight:700;margin:8px 0 4px;text-align:center;" spellcheck="false">${esc(blk.title || "文档报告封面")}</div>
+            <div class="doc-editable" contenteditable="${ceAttr}" data-edit-cover="${esc(blk.id)}" data-ck="subtitle" style="font-size:13px;color:var(--text-secondary);text-align:center;" spellcheck="false">${esc(blk.subtitle || "")}</div>
+            <div class="doc-editable mono" contenteditable="${ceAttr}" data-edit-cover="${esc(blk.id)}" data-ck="date" style="font-size:12px;color:var(--text-tertiary);text-align:center;margin-top:4px;" spellcheck="false">${(!this.liveDataPreview && this.docDisplayMode === "semantic") ? this._decorateExprHtmlForSemantic(esc(blk.date || "#{_today}"), !this._isDarkDocPaper()) : esc(blk.date || "#{_today}")}</div>
           </div>`;
         } else if (blk.type === "toc_preview") {
+          const isFigureToc = blk.tocKind === "figure" || /图表目录/.test(String(blk.title || ""));
           const maxL = Number(blk.maxLevel || 3);
-          const headingBlocks = (this.config.blocks || []).filter((b) => b.type === "heading" && b.text && Number(b.level || 1) <= maxL);
+          const headingBlocks = isFigureToc
+            ? []
+            : (this.config.blocks || []).filter((b) => b.type === "heading" && b.text && Number(b.level || 1) <= maxL);
           const pageMap = blk._pageMap || {};
           const items = headingBlocks.length
             ? headingBlocks.map((h) => ({ id: h.id, text: h.text, level: Number(h.level || 1), page: pageMap[h.id] || "" }))
-            : (blk.items || []).map((t0, ti) => ({ id: "", text: typeof t0 === "string" ? t0 : (t0.text || ""), level: 1, page: "" }));
+            : (blk.items || []).map((t0) => (typeof t0 === "string" ? { id: "", text: t0, level: 1, page: "" } : { id: t0.id || "", text: t0.text || "", level: Number(t0.level || 1), page: t0.page || "" }));
           inner = `<div class="doc-toc-card">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
               <span style="font-weight:700;font-size:12.5px;">${esc(blk.title || "自动目录 TOC")}</span>
@@ -11991,13 +12001,14 @@ export class DocDesigner {
         if (s?.mode === "table" && (ev.key === "Delete" || ev.key === "Backspace")) {
           ev.preventDefault();
           ev.stopPropagation();
+          if (this.locked) { showToast("当前文档已锁定，无法删除表格", "warn"); return; }
           const hasData = Object.values(blkK?.staticGrid?.cells || {}).some((c) => String(c?.value || "").trim() !== "");
           const doDel = () => {
             this._execStaticTableAction(bid, "delTable");
             showToast("已删除表格（按 Ctrl+Z 可撤销）", "info");
           };
-          if (hasData) {
-            confirmDanger("当前表格包含内容，确认删除整张表格？", "删除表格").then((ok) => { if (ok) doDel(); });
+          if (hasData && this.ctx?.confirmDanger) {
+            this.ctx.confirmDanger("删除表格", "当前表格包含内容，确认删除整张表格？", doDel);
           } else {
             doDel();
           }
@@ -15679,6 +15690,7 @@ export class DocDesigner {
   }
 
   _stepFontSize(delta) {
+    if (this.locked) { showToast("当前文档已锁定，无法调整字号", "warn"); return; }
     const blk = this.selectedBlock;
     if (!blk) return;
     let curSz = 0;
@@ -16145,42 +16157,49 @@ export class DocDesigner {
     }
   }
 
-  async _resolveAllRevisions(accept) {
+  _resolveAllRevisions(accept) {
     if (!this.config) return;
+    if (this.locked) { showToast("当前文档已锁定，无法处理修订", "warn"); return; }
     const revBlocks = (this.config.blocks || []).filter((b) => b.html && (b.html.includes("doc-rev-ins") || b.html.includes("doc-rev-del")));
     if (!revBlocks.length) {
       showToast("当前文档暂无待处理修订痕迹", "info");
       return;
     }
-    const ok = await confirmDanger(`确认${accept ? "接受" : "拒绝"}文档中的 ${revBlocks.length} 处修订？`, `${accept ? "接受" : "拒绝"}全部修订`);
-    if (!ok) return;
-    let changed = 0;
-    this._pushUndo();
-    revBlocks.forEach((b) => {
-      const div = document.createElement("div");
-      div.innerHTML = b.html;
-      if (accept) {
-        div.querySelectorAll("del.doc-rev-del").forEach((n) => n.remove());
-        div.querySelectorAll("ins.doc-rev-ins").forEach((n) => n.replaceWith(...n.childNodes));
-      } else {
-        div.querySelectorAll("ins.doc-rev-ins").forEach((n) => n.remove());
-        div.querySelectorAll("del.doc-rev-del").forEach((n) => n.replaceWith(...n.childNodes));
-      }
-      const cleanedHtml = div.innerHTML;
-      b.text = htmlToPlainText(cleanedHtml);
-      if (/<(?:b|strong|i|em|u|s|strike|span|font|a|sup|sub|mark)\b/i.test(cleanedHtml)) {
-        b.html = cleanedHtml;
-      } else {
-        delete b.html;
-      }
-      changed++;
-    });
-    this.renderStage();
-    showToast(`已${accept ? "接受" : "拒绝"} ${changed} 处修订`, "ok");
+    const doResolve = () => {
+      let changed = 0;
+      this._pushUndo();
+      revBlocks.forEach((b) => {
+        const div = document.createElement("div");
+        div.innerHTML = b.html;
+        if (accept) {
+          div.querySelectorAll("del.doc-rev-del").forEach((n) => n.remove());
+          div.querySelectorAll("ins.doc-rev-ins").forEach((n) => n.replaceWith(...n.childNodes));
+        } else {
+          div.querySelectorAll("ins.doc-rev-ins").forEach((n) => n.remove());
+          div.querySelectorAll("del.doc-rev-del").forEach((n) => n.replaceWith(...n.childNodes));
+        }
+        const cleanedHtml = div.innerHTML;
+        b.text = htmlToPlainText(cleanedHtml);
+        if (/<(?:b|strong|i|em|u|s|strike|span|font|a|sup|sub|mark|br)\b/i.test(cleanedHtml)) {
+          b.html = cleanedHtml;
+        } else {
+          delete b.html;
+        }
+        changed++;
+      });
+      this.renderStage();
+      showToast(`已${accept ? "接受" : "拒绝"} ${changed} 处修订`, "ok");
+    };
+    if (this.ctx?.confirmDanger) {
+      this.ctx.confirmDanger(`${accept ? "接受" : "拒绝"}全部修订`, `确认${accept ? "接受" : "拒绝"}文档中的 ${revBlocks.length} 处修订？`, doResolve);
+    } else {
+      doResolve();
+    }
   }
 
   _convertDocScript(toTrad) {
     if (!this.config) return;
+    if (this.locked) { showToast("当前文档已锁定，无法执行繁简转换", "warn"); return; }
     this._pushUndo();
     const sel = window.getSelection();
     const surface = this._getSurface();
@@ -16241,6 +16260,25 @@ export class DocDesigner {
     if (!this.config) return;
     const toc = (this.config.blocks || []).find((b) => b.id === tocId || b.type === "toc_preview");
     if (!toc) return;
+    if (toc.tocKind === "figure" || /图表目录/.test(String(toc.title || ""))) {
+      const surface = this._getSurface();
+      const geom = this._getLayoutGeometry(this.config.page);
+      const stride = geom.stride || (this._resolvePageMetrics(this.config.page).minHPx + 20);
+      const startNo = Math.max(1, Number(this.config.page?.pageNumberStart || 1));
+      const figItems = [];
+      (this.config.blocks || []).forEach((b) => {
+        if (!["chart", "image", "table"].includes(b.type)) return;
+        const cap = String(b.caption || b.title || "").trim();
+        if (!cap) return;
+        const el = surface?.querySelector(`[data-blk-id="${CSS.escape(b.id)}"]`);
+        const pNo = el ? startNo + Math.max(0, Math.floor(el.offsetTop / Math.max(1, stride))) : startNo;
+        figItems.push({ id: b.id, text: cap, level: 1, page: pNo });
+      });
+      toc.items = figItems;
+      this.renderStage();
+      showToast(`已刷新图表目录（共 ${figItems.length} 项）`, "ok");
+      return;
+    }
     const surface = this._getSurface();
     const geom = this._getLayoutGeometry(this.config.page);
     const stride = geom.stride || (this._resolvePageMetrics(this.config.page).minHPx + 20);

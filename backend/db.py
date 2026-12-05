@@ -544,9 +544,27 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
     if cached_path != cur_path or conn is None:
         if conn is not None and cached_path:
             close_cached_meta_conns(cached_path)
-        # 若其他线程仍缓存着非当前路径的旧库（如测试切换 REPORT_DATA_DIR），先回收旧路径连接防文件锁
+        # 若其他线程仍缓存着非当前路径的旧库（如测试切换 REPORT_DATA_DIR）或存在已退出线程的死连接，先回收防泄漏
+        alive_tids = {t.ident for t in threading.enumerate()}
+        dead_conns: list[sqlite3.Connection] = []
         with _META_CONN_LOCK:
             stale_paths = {p for p, _ in _ALL_CACHED_CONNS if p != cur_path}
+            if hasattr(get_meta_conn, "_tid_conns"):
+                tid_map: dict[int, tuple[str, sqlite3.Connection]] = get_meta_conn._tid_conns
+                for old_tid in list(tid_map.keys()):
+                    if old_tid not in alive_tids:
+                        _, old_c = tid_map.pop(old_tid)
+                        dead_conns.append(old_c)
+                if dead_conns:
+                    dead_ids = {id(c) for c in dead_conns}
+                    _ALL_CACHED_CONNS[:] = [(p, c) for p, c in _ALL_CACHED_CONNS if id(c) not in dead_ids]
+            else:
+                get_meta_conn._tid_conns = {}
+        for dc in dead_conns:
+            try:
+                dc.close()
+            except Exception:
+                pass
         for sp in stale_paths:
             close_cached_meta_conns(sp)
         conn = _open_meta_sqlite_conn(cur_path)
@@ -554,6 +572,7 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
         _META_CONN_LOCAL.conn = conn
         with _META_CONN_LOCK:
             _ALL_CACHED_CONNS.append((cur_path, conn))
+            get_meta_conn._tid_conns[threading.get_ident()] = (cur_path, conn)
 
     broken = False
     try:

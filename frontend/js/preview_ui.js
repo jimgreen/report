@@ -681,9 +681,13 @@ export class PreviewUI {
         if (!wasOpen) wrap?.classList.add("open");
       });
     });
-    document.addEventListener("click", () => {
-      eBar.querySelectorAll("[data-drop-wrap].open").forEach((w) => w.classList.remove("open"));
-    }, { once: false });
+    if (this._docDropClickHandler) {
+      document.removeEventListener("click", this._docDropClickHandler);
+    }
+    this._docDropClickHandler = () => {
+      document.getElementById("previewExportBar")?.querySelectorAll("[data-drop-wrap].open").forEach((w) => w.classList.remove("open"));
+    };
+    document.addEventListener("click", this._docDropClickHandler);
     this._bindRealtimeControl();
     this._syncRealtimeSubscription();
 
@@ -2408,6 +2412,24 @@ export class PreviewUI {
     if (!pages.length) pages.push({ items: [], overflowSingle: false, landscape: isLand });
 
     const totalPages = pages.length;
+    const pnFmt = String(pg.pageNumFormat || "arabic");
+    const fmtPn = (num) => {
+      const n = Math.max(1, Number(num) || 1);
+      if (pnFmt === "roman" || pnFmt === "upperRoman" || pnFmt === "ROMAN" || pnFmt === "lowerRoman") {
+        const pairs = [[1000, "M"], [900, "CM"], [500, "D"], [400, "CD"], [100, "C"], [90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]];
+        let rem = n, out = "";
+        for (const [v, s] of pairs) { while (rem >= v) { out += s; rem -= v; } }
+        return pnFmt === "lowerRoman" ? out.toLowerCase() : out;
+      }
+      if (pnFmt === "chinese" || pnFmt === "zh") {
+        const d = "零一二三四五六七八九";
+        if (n < 10) return d[n];
+        if (n < 100) return `${Math.floor(n / 10) === 1 ? "" : d[Math.floor(n / 10)]}十${n % 10 ? d[n % 10] : ""}`;
+        return String(n).split("").map((c) => d[Number(c)] || c).join("");
+      }
+      if (pnFmt === "dash") return `- ${n} -`;
+      return String(n);
+    };
     const colsCls = Number(pg.columns) === 2 ? "doc-cols-2" : "";
     const pagesHtml = pages
       .map((pgObj, pi) => {
@@ -2417,7 +2439,7 @@ export class PreviewUI {
         const curNo = pStart + pi;
         const subPn = (s) => {
           const raw = s && typeof s === "object" ? (s.text || s.title || s.label || "") : (s || "");
-          return escH(String(raw).replaceAll("&P", String(curNo)).replaceAll("&N", String(totalPages)));
+          return escH(String(raw).replaceAll("&P", fmtPn(curNo)).replaceAll("&N", fmtPn(totalPages)));
         };
         const skipFirstHf = Boolean(pg.differentFirstPage) && pi === 0;
         const isEvenPg = Boolean(pg.differentOddEven) && curNo % 2 === 0;

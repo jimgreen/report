@@ -755,7 +755,7 @@ def _execute_copilot_dispatch(payload: AiCopilotPayload) -> dict[str, Any]:
                 "data": dec_res,
             }
 
-        shot_res = ai_from_screenshot_endpoint(
+        shot_res = _from_screenshot_sync(
             AiScreenshotPayload(image_base64=payload.image_base64, prompt=prompt, target_type="auto", scene_code=cur_scene)
         )
         return {

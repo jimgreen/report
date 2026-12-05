@@ -590,10 +590,20 @@ export class ScreenDesigner {
       idMap.set(w.id, `w_${ts}_${i}_${Math.random().toString(36).slice(2, 4)}`);
       if (w.groupId && !grpMap.has(w.groupId)) grpMap.set(w.groupId, `grp_${ts}_${i}`);
     });
+    const usedObjNames = new Set(this.widgets.map((x) => x.objectName).filter(Boolean));
+    const allocObjName = (base) => {
+      if (!base) return undefined;
+      let idx = 2;
+      let cand = `${base}_${idx}`;
+      while (usedObjNames.has(cand)) { idx += 1; cand = `${base}_${idx}`; }
+      usedObjNames.add(cand);
+      return cand;
+    };
     const newTopIds = [];
     list.forEach((w) => {
       const copy = JSON.parse(JSON.stringify(w));
       copy.id = idMap.get(w.id);
+      if (copy.objectName) copy.objectName = allocObjName(copy.objectName);
       if (copy.parentId && idMap.has(copy.parentId)) {
         copy.parentId = idMap.get(copy.parentId);
       } else {
@@ -832,6 +842,7 @@ export class ScreenDesigner {
     window.addEventListener("keyup", (e) => {
       if (e.code === "Space") this._spaceDown = false;
     });
+    window.addEventListener("blur", () => { this._spaceDown = false; });
 
     document.getElementById("btnBiUndo").addEventListener("click", () => this.undo());
     document.getElementById("btnBiRedo").addEventListener("click", () => this.redo());
@@ -1411,9 +1422,17 @@ export class ScreenDesigner {
     const grpRemap = new Map();
     if (biClip && Array.isArray(biClip.widgets) && biClip.widgets.length) {
       const ts = Date.now().toString(36);
+      const usedObjNames = new Set(this.widgets.map((x) => x.objectName).filter(Boolean));
       biClip.widgets.forEach((raw, idx) => {
         const w = toBiWidget(raw, { zIndex: ++maxZ });
         if (w) {
+          if (w.objectName && usedObjNames.has(w.objectName)) {
+            let k = 2;
+            let cand = `${w.objectName}_${k}`;
+            while (usedObjNames.has(cand)) { k += 1; cand = `${w.objectName}_${k}`; }
+            w.objectName = cand;
+          }
+          if (w.objectName) usedObjNames.add(w.objectName);
           if (raw.id) idRemap.set(raw.id, w.id);
           if (raw.parentId) w.parentId = raw.parentId;
           if (raw.parentTab) w.parentTab = raw.parentTab;
@@ -1550,6 +1569,11 @@ export class ScreenDesigner {
       if (!this.dashboard.config.canvas) this.dashboard.config.canvas = { width: 1280, height: 740, gridSize: 10, refreshSec: 0, carouselSec: 0 };
       this.activePageIdx = 0;
       this._fitZoomInitialized = false;
+      this._photoOverlayOpacity = 0;
+      const ovSlider = document.getElementById("biPhotoOverlaySlider");
+      const ovVal = document.getElementById("biPhotoOverlayVal");
+      if (ovSlider) ovSlider.value = "0";
+      if (ovVal) ovVal.textContent = "0%";
       this._normalizePagesAndWidgets();
       this.multiSelected.clear();
       this.selectedId = (this.widgets[0] && this.widgets[0].id) || null;
@@ -3195,6 +3219,8 @@ export class ScreenDesigner {
         try { ec.getInstanceByDom(h)?.resize(); } catch { /* ignore */ }
       });
     }
+    this._renderWireOverlay?.();
+    this._renderMinimap?.();
   }
 
   /** 单组件局部重绘：仅清理并重建目标组件的内部 body 与外观类，零整屏闪烁 */
@@ -3558,6 +3584,10 @@ export class ScreenDesigner {
           el.appendChild(badge);
         }
         el.addEventListener("mousedown", (e) => {
+          // 中键或 Space+左键/平移模式放行事件冒泡给舞台画布执行抓手平移
+          if (e.button === 1 || (e.button === 0 && (this._spaceDown || document.getElementById("biStageWrap")?.classList.contains("is-pan-mode")))) {
+            return;
+          }
           e.stopPropagation();
           const liveW = this._resolveLiveWidget(w);
           if (!liveW) return;
@@ -3913,7 +3943,7 @@ export class ScreenDesigner {
   _updateUnboundBadge() {
     const btn = document.getElementById("btnBiUnboundBadge");
     if (!btn) return;
-    const noData = new Set(["title", "text", "textbox", "decoration", "shape", "image", "page_nav", "clock", "marquee", "countdown", "video", "iframe", "filter"]);
+    const noData = new Set(["title", "text", "textbox", "decoration", "shape", "image", "page_nav", "clock", "marquee", "countdown", "video", "iframe", "filter", "viz_hls_video", "viz_mermaid", "gl_globe"]);
     const unbound = (this.widgets || []).filter((w) => {
       if (!w || w.visible === false) return false;
       const t = String(w.type || "");
@@ -4063,10 +4093,19 @@ export class ScreenDesigner {
         el.onchange = () => { previewBlocks[Number(el.dataset.pblkKeep)].excluded = !el.checked; renderPreviewStage(); };
       });
       tbody.querySelectorAll("[data-pblk-title]").forEach((el) => {
-        el.oninput = () => { previewBlocks[Number(el.dataset.pblkTitle)].title = el.value; };
+        el.oninput = () => {
+          const blk = previewBlocks[Number(el.dataset.pblkTitle)];
+          blk.title = el.value;
+          blk.text = el.value;
+        };
       });
       tbody.querySelectorAll("[data-pblk-type]").forEach((el) => {
-        el.onchange = () => { previewBlocks[Number(el.dataset.pblkType)].type = el.value; renderPreviewStage(); };
+        el.onchange = () => {
+          const blk = previewBlocks[Number(el.dataset.pblkType)];
+          blk.type = el.value;
+          if (el.value === "image") blk.crop_subject = true;
+          renderPreviewStage();
+        };
       });
     };
 
@@ -4125,6 +4164,9 @@ export class ScreenDesigner {
           mode: wrap.querySelector("#biPhotoDecMode").value,
         });
         previewBlocks = (res.blocks || []).map((b) => ({ ...b, excluded: false }));
+        if (Array.isArray(res.valid_types) && res.valid_types.length) {
+          res.valid_types.forEach((vt) => { if (!widgetTypeOpts.includes(vt)) widgetTypeOpts.push(vt); });
+        }
         const engLabel = res.engine_used === "vlm" ? `多模态 VLM (${res.vlm_model || "已启用"})` : "本地 CV v2 引擎";
         const fbTxt = res.vlm_fallback_reason ? ` · ${res.vlm_fallback_reason}` : "";
         wrap.querySelector("#biPhotoDecEngineInfo").innerHTML = `<span class="badge">${esc(engLabel)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(res.vlm_fallback_reason || "")}">皮肤: ${esc(res.skin_key)} · ${previewBlocks.length} 区块${esc(fbTxt)}</span>`;
@@ -4177,7 +4219,7 @@ export class ScreenDesigner {
 
   openBatchBindModal() {
     const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
-    const noData = new Set(["title", "text", "textbox", "decoration", "shape", "image", "page_nav", "clock", "marquee", "countdown", "video", "iframe", "filter"]);
+    const noData = new Set(["title", "text", "textbox", "decoration", "shape", "image", "page_nav", "clock", "marquee", "countdown", "video", "iframe", "filter", "viz_hls_video", "viz_mermaid", "gl_globe"]);
     const unbound = (this.widgets || []).filter((w) => {
       if (!w || w.visible === false) return false;
       const t = String(w.type || "");
@@ -5610,6 +5652,26 @@ export class ScreenDesigner {
           <input class="ctrl-input mono" id="biWUrl" value="${dc.url || ""}" placeholder="https://... 或 /static/..." />
         </div>
       `;
+    } else if (w.type === "viz_hls_video") {
+      dataSection = `
+        <div class="prop-grid">
+          <label>视频流 URL</label>
+          <input class="ctrl-input mono" id="biWStreamUrl" value="${st.streamUrl || ""}" placeholder="https://.../live.m3u8 或 .mp4" />
+          <label>摄像头标签</label>
+          <input class="ctrl-input" id="biWCamLabel" value="${st.cameraLabel || w.title || "实时监控"}" />
+        </div>
+      `;
+    } else if (w.type === "scada_flow") {
+      dataSection = `
+        <div class="prop-grid">
+          <label>工艺预设</label>
+          <select class="ctrl-select" id="biWScadaPreset">
+            <option value="energy_station" ${(st.scadaPreset || "energy_station") === "energy_station" ? "selected" : ""}>光储充微网电站</option>
+            <option value="water_plant" ${st.scadaPreset === "water_plant" ? "selected" : ""}>智慧水厂泵房</option>
+            <option value="thermal_hvac" ${st.scadaPreset === "thermal_hvac" ? "selected" : ""}>制冷换热站</option>
+          </select>
+        </div>
+      `;
     } else if (w.type === "clock") {
       dataSection = `<div style="color:var(--text-secondary);font-size:12px;">Live 1s</div>`;
     } else {
@@ -5792,11 +5854,17 @@ export class ScreenDesigner {
     document.getElementById("btnBiOpenDataModal")?.addEventListener("click", () => this._openWidgetDataModal(w, "data"));
     document.getElementById("btnBiResetStyle")?.addEventListener("click", () => {
       this.snapshot("重置组件默认样式");
-      w.style = { ...getDefaultWidgetStyle(w.type) };
+      const keepKeys = ["url", "streamUrl", "cameraLabel", "scadaPreset", "regAlgo", "klineMode", "options", "layoutStretch", "tabNames", "mermaidCode"];
+      const kept = {};
+      keepKeys.forEach((k) => { if (w.style && w.style[k] !== undefined) kept[k] = w.style[k]; });
+      w.style = { ...getDefaultWidgetStyle(w.type), ...kept };
       this._rerenderSingleWidget(w);
       this.renderInspector();
-      showToast("已恢复组件默认样式", "ok");
+      showToast("已恢复组件默认视觉样式", "ok");
     });
+    bindVal("biWStreamUrl", (v) => { this.snapshot("修改视频流地址"); st.streamUrl = String(v || "").trim(); this._rerenderSingleWidget(w); });
+    bindVal("biWCamLabel", (v) => { this.snapshot("修改摄像头标签"); st.cameraLabel = String(v || "").trim(); this._rerenderSingleWidget(w); });
+    bindVal("biWScadaPreset", (v) => { this.snapshot("切换工艺预设"); st.scadaPreset = v || "energy_station"; this._rerenderSingleWidget(w); });
     bindVal("biWObjName", (v) => {
       const nv = String(v || "").trim();
       if (nv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(nv)) {
@@ -8054,7 +8122,7 @@ export class ScreenDesigner {
     const dc = w.dataConfig || {};
     const st = w.style || {};
     const ec = w.editConfig || {};
-    const isDeco = ["title", "clock", "marquee", "image", "iframe", "decoration", "page_nav"].includes(w.type);
+    const isDeco = ["title", "clock", "marquee", "image", "iframe", "decoration", "page_nav", "viz_hls_video", "shape", "viz_mermaid", "gl_globe"].includes(w.type);
     const isCtrlWidget = String(w.type || "").startsWith("ctrl_");
     const isPureContainer = CONTAINER_WIDGET_TYPES.has(w.type);
     const showDataTab = !isDeco && !isPureContainer;

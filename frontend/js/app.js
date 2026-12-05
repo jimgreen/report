@@ -2406,7 +2406,21 @@ function renderWorkspaceTable() {
 
 async function switchView(viewName) {
   if (viewName !== "preview") previewUI.stopTimers();
-  if (viewName !== "screenDesigner") screenDesigner?.disposeTestRuntime?.();
+  if (viewName !== "screenDesigner") {
+    screenDesigner?.disposeTestRuntime?.();
+    if (screenDesigner?._carouselTimer) { clearInterval(screenDesigner._carouselTimer); screenDesigner._carouselTimer = null; }
+    if (Array.isArray(screenDesigner?._refreshTimers)) {
+      screenDesigner._refreshTimers.forEach((tm) => clearInterval(tm));
+      screenDesigner._refreshTimers = [];
+    }
+  }
+  if (viewName !== "webDesigner") {
+    const wf = document.getElementById("webPreviewFrame");
+    if (wf && wf.src && wf.src !== "about:blank") {
+      wf.dataset.pausedSrc = wf.src;
+      wf.src = "about:blank";
+    }
+  }
   if (viewName !== "sheetDesigner") sheetDesigner?._closePythonFormulaWin?.();
   if (viewName !== "docDesigner") docDesigner?._closeFloatingOverlays?.();
   dismissDraftRecoveryBanners();
@@ -3966,7 +3980,7 @@ function initGlobalDropAndCommandPalette() {
 
   document.getElementById("btnGlobalCmdPalette")?.addEventListener("click", openCmdPalette);
   window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.activeView !== "sheetDesigner") {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.activeView !== "sheetDesigner" && state.activeView !== "docDesigner") {
       e.preventDefault();
       openCmdPalette();
     }

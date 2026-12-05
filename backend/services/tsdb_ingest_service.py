@@ -748,7 +748,7 @@ class TsdbIngestManager:
         while not stop_event.is_set():
             try:
                 now_m = time.monotonic()
-                jobs = list_tsdb_jobs()
+                jobs = await asyncio.to_thread(list_tsdb_jobs)
                 for j in jobs:
                     if not j.get("enabled"):
                         continue

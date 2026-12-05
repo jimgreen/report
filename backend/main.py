@@ -151,7 +151,13 @@ async def prod_rbac_guard(request: Request, call_next):
                     )
                 except Exception:
                     pass
-        if request.url.path in ("/", "/help") or request.url.path.startswith("/static/"):
+        if request.url.path.startswith("/static/vendor/"):
+            response.headers["Cache-Control"] = "public, max-age=604800, immutable"
+        elif request.url.path.startswith("/static/dist/"):
+            response.headers["Cache-Control"] = "public, max-age=3600"
+        elif request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "public, max-age=300"
+        elif request.url.path in ("/", "/help"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
         return response

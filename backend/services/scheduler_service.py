@@ -369,14 +369,20 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
 
 async def scheduler_loop(stop_event: asyncio.Event) -> None:
     """后台极轻定时循环：每 30 秒检查一次到期任务，空闲时几乎零 CPU 占用。"""
+    def _fetch_enabled_jobs_and_prune() -> list[dict[str, Any]]:
+        now_ts = int(time.time())
+        with get_meta_conn() as conn:
+            conn.execute("DELETE FROM scheduler_leases WHERE lease_until < ?", (now_ts - 120,))
+            rows = conn.execute("SELECT * FROM scheduled_jobs WHERE enabled = 1").fetchall()
+        return [dict(r) for r in rows]
+
     while not stop_event.is_set():
         try:
-            with get_meta_conn() as conn:
-                jobs = conn.execute("SELECT * FROM scheduled_jobs WHERE enabled = 1").fetchall()
+            jobs = await asyncio.to_thread(_fetch_enabled_jobs_and_prune)
             now_dt = datetime.now(timezone.utc).astimezone()
             for j in jobs:
                 interval = max(1, int(j["interval_minutes"] or 60))
-                cron_expr = (j["cron_expr"] if "cron_expr" in j.keys() else "") or ""
+                cron_expr = (j.get("cron_expr") or "")
                 should_run = False
                 if cron_expr.strip():
                     if cron_matches(cron_expr, now_dt):
@@ -394,22 +400,23 @@ async def scheduler_loop(stop_event: asyncio.Event) -> None:
                     except ValueError:
                         should_run = False
                 if should_run:
-                    lease_key = f"job:{int(j['id'])}:{now_dt.strftime('%Y%m%d%H%M')}"
-                    if try_acquire_lease(lease_key, ttl_sec=55):
+                    lease_key = f"job:{int(j['id'])}"
+                    if await asyncio.to_thread(try_acquire_lease, lease_key, 55):
                         try:
                             await asyncio.to_thread(run_scheduled_job_now, int(j["id"]))
                         finally:
-                            release_lease(lease_key)
+                            await asyncio.to_thread(release_lease, lease_key)
 
-            # 每分钟检查一次存在待传缓存且到期 Cron 的边缘站区节点，自动执行补传同步
-            edge_lease_key = f"edge_sync_tick:{now_dt.strftime('%Y%m%d%H%M')}"
-            if try_acquire_lease(edge_lease_key, ttl_sec=55):
+            # 每分钟检查一次存在待传缓存且到期 Cron 的边缘站区节点，使用固定单行键防租约表膨胀
+            if await asyncio.to_thread(try_acquire_lease, "edge_sync_tick", 55):
                 try:
                     from backend.services.edge_sync_service import run_due_edge_sync_nodes
 
                     await asyncio.to_thread(run_due_edge_sync_nodes, now_dt)
                 except Exception:
                     pass
+                finally:
+                    await asyncio.to_thread(release_lease, "edge_sync_tick")
         except Exception:
             pass
 

@@ -639,7 +639,7 @@ export function renderUniversalWidgetPalette(container, onPick, opts = {}) {
     </button>`;
   };
 
-  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_") && !it.type.startsWith("geo_") && !it.type.startsWith("l7_") && !it.type.startsWith("gl_") && !it.type.startsWith("viz_") && it.type !== "shape" && it.group !== "screen_pro");
+  const basicItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => !it.type.startsWith("ec_") && !it.type.startsWith("ctrl_") && !it.type.startsWith("geo_") && !it.type.startsWith("l7_") && !it.type.startsWith("gl_") && !it.type.startsWith("viz_") && it.type !== "shape" && it.group !== "screen_pro" && it.group !== "viz_pro");
   const screenProItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "screen_pro");
   const ecItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.type.startsWith("ec_"));
   const viz3dItems = UNIVERSAL_WIDGET_LIBRARY.filter((it) => it.group === "viz_3d");
