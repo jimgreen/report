@@ -1636,7 +1636,7 @@ export class ScreenDesigner {
     const defaultDs = pickDefaultDatasetForWidget(datasets, normType) || datasets[0] || null;
     const fields = (defaultDs && defaultDs.fields) || [];
     const offset = (this.widgets.length % 6) * 20;
-    const noDs = ["title", "clock", "marquee", "filter", "image", "iframe", "decoration", "shape", "page_nav"].includes(normType) || normType.startsWith("ctrl_");
+    const noDs = ["title", "clock", "marquee", "filter", "image", "iframe", "decoration", "shape", "page_nav", "viz_hls_video"].includes(normType) || normType.startsWith("ctrl_");
     const isGeo = normType.startsWith("geo_") || normType.startsWith("l7_");
     const isTs = normType === "ts_curve";
     const defStyle = getDefaultWidgetStyle(rawType);
@@ -8527,6 +8527,36 @@ export class ScreenDesigner {
           <input type="number" min="2" max="50" class="ctrl-input mono" id="biMdlAlertMaxRows" value="${Number(st.maxRows || 8)}" />
           <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;"><input type="checkbox" id="biMdlAlertScroll" ${st.autoScroll !== false ? "checked" : ""} /> 自动滚动</label>
         </div>`;
+    } else if (w.type === "viz_tv_chart") {
+      extraPropHtml = `
+        <label>行情模式</label>
+        <select class="ctrl-select" id="biMdlTvMode">
+          <option value="area" ${(st.tvMode || "area") === "area" ? "selected" : ""}>面积走势 (Area)</option>
+          <option value="baseline" ${st.tvMode === "baseline" ? "selected" : ""}>基线盈亏 (Baseline)</option>
+          <option value="candlestick" ${st.tvMode === "candlestick" ? "selected" : ""}>K 线区间 (OHLC)</option>
+          <option value="histogram" ${st.tvMode === "histogram" ? "selected" : ""}>柱状量能 (Histogram)</option>
+        </select>`;
+    } else if (w.type === "ec_regression") {
+      extraPropHtml = `
+        <label>统计算法</label>
+        <select class="ctrl-select" id="biMdlRegMethod">
+          <option value="linear" ${(st.regMethod || "linear") === "linear" ? "selected" : ""}>线性回归 (Linear)</option>
+          <option value="polynomial" ${st.regMethod === "polynomial" ? "selected" : ""}>多项式回归 (Poly-3)</option>
+          <option value="exponential" ${st.regMethod === "exponential" ? "selected" : ""}>指数拟合 (Exp)</option>
+          <option value="kmeans" ${st.regMethod === "kmeans" ? "selected" : ""}>K-Means 聚类</option>
+        </select>`;
+    } else if (w.type === "scada_flow") {
+      extraPropHtml = `
+        <label>工艺场景</label>
+        <select class="ctrl-select" id="biMdlScadaPreset">
+          <option value="energy_station" ${(st.scadaPreset || "energy_station") === "energy_station" ? "selected" : ""}>光储充微网电站</option>
+          <option value="water_plant" ${st.scadaPreset === "water_plant" ? "selected" : ""}>智慧水厂泵房工艺</option>
+          <option value="thermal_hvac" ${st.scadaPreset === "thermal_hvac" ? "selected" : ""}>制冷换热站循环</option>
+        </select>`;
+    } else if (w.type === "viz_hls_video") {
+      extraPropHtml = `
+        <label>视频流 URL</label><input class="ctrl-input mono" id="biMdlHlsUrl" value="${esc(st.streamUrl || "")}" placeholder="https://.../live.m3u8 或 .mp4（留空显示模拟巡检）" />
+        <label>通道标签</label><input class="ctrl-input" id="biMdlHlsCam" value="${esc(st.camLabel || "")}" placeholder="CAM-01 · 主控巡检通道" />`;
     }
 
     const hdrVal = st.showHeader === true ? "show" : st.showHeader === false ? "hide" : "auto";
@@ -9192,6 +9222,15 @@ export class ScreenDesigner {
         w.dataConfig.levelField = document.getElementById("biMdlAlertLevelFld")?.value?.trim() || "";
         w.style.maxRows = Math.max(2, Math.min(50, Number(document.getElementById("biMdlAlertMaxRows")?.value || 8)));
         w.style.autoScroll = Boolean(document.getElementById("biMdlAlertScroll")?.checked);
+      } else if (w.type === "viz_tv_chart") {
+        w.style.tvMode = document.getElementById("biMdlTvMode")?.value || "area";
+      } else if (w.type === "ec_regression") {
+        w.style.regMethod = document.getElementById("biMdlRegMethod")?.value || "linear";
+      } else if (w.type === "scada_flow") {
+        w.style.scadaPreset = document.getElementById("biMdlScadaPreset")?.value || "energy_station";
+      } else if (w.type === "viz_hls_video") {
+        w.style.streamUrl = document.getElementById("biMdlHlsUrl")?.value?.trim() || "";
+        w.style.camLabel = document.getElementById("biMdlHlsCam")?.value?.trim() || "";
       }
 
       if (showDataTab) {

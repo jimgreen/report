@@ -2432,6 +2432,20 @@ _WIDGET_CATALOG_GROUPS: list[dict[str, Any]] = [
             {"type": "device_lamp", "name": "设备状态灯牌", "features": "工业/算力设备在线/告警/离线状态灯牌阵列"},
         ],
     },
+    {
+        "group": "v24_open_source_pro",
+        "title": "v24.1 开源王牌可视化组件（TradingView / ecStat / SCADA / HLS / 统计分析）",
+        "items": [
+            {"type": "viz_tv_chart", "name": "行情时序图 (TradingView)", "features": "Lightweight Charts 4.2.3 驱动，支持面积/基线/K线/柱量四模切换与十字准星"},
+            {"type": "ec_regression", "name": "回归聚类统计 (ecStat)", "features": "echarts-stat 1.2.0 驱动，支持线性/多项式/指数回归拟合与 K-Means 聚类"},
+            {"type": "ec_chord", "name": "关系流向弦图", "features": "环形弧弦流量关系图，悬停聚焦相邻链路"},
+            {"type": "ec_violin", "name": "小提琴分布图", "features": "KDE 核密度估计曲线叠加四分位箱线与中位数点"},
+            {"type": "ec_matrix_corr", "name": "相关性热力矩阵", "features": "实时计算多列数值皮尔逊相关系数矩阵 r∈[-1,1]"},
+            {"type": "scada_flow", "name": "SCADA 工艺组态", "features": "对标 FUXA 纯 SVG 工业组态（储罐液位/旋转叶轮/阀门/管网流动动画）"},
+            {"type": "pivot_spark", "name": "透视迷你图矩阵", "features": "表内 SVG 微折线 Sparkline + 条件热力底色 + 环比箭头 + 排序汇总"},
+            {"type": "viz_hls_video", "name": "视频监控流 (HLS)", "features": "hls.js 1.5.17 驱动，支持 .m3u8/.mp4 直播流与离线安防巡检态势兜底"},
+        ],
+    },
 ]
 
 _V23_PRO_SKINS = [

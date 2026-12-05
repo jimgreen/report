@@ -46,6 +46,7 @@ _VALID_WIDGET_TYPES = {
     "page_nav", "pk_bar", "peak_bar", "multi_gauge", "quad_kpi", "alert_feed", "device_lamp",
     "ec_sankey", "ec_sunburst", "ec_treemap", "ec_heatmap", "ec_polar", "ec_pictorial",
     "ec_stacked_bar", "ec_hbar", "ec_area_stack", "ec_nested_pie", "ec_radial_bar",
+    "viz_tv_chart", "ec_regression", "ec_chord", "ec_violin", "ec_matrix_corr", "scada_flow", "pivot_spark", "viz_hls_video",
 }
 
 _DATA_WIDGET_TYPES = {
@@ -54,6 +55,7 @@ _DATA_WIDGET_TYPES = {
     "pk_bar", "peak_bar", "multi_gauge", "quad_kpi", "alert_feed", "device_lamp",
     "ec_sankey", "ec_sunburst", "ec_treemap", "ec_heatmap", "ec_polar", "ec_pictorial",
     "ec_stacked_bar", "ec_hbar", "ec_area_stack", "ec_nested_pie", "ec_radial_bar",
+    "viz_tv_chart", "ec_regression", "ec_chord", "ec_violin", "ec_matrix_corr", "scada_flow", "pivot_spark",
 }
 
 _NO_DATA_TYPES = {"title", "textbox", "clock", "marquee", "decoration", "page_nav", "image", "iframe", "shape"}

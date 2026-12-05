@@ -1011,6 +1011,10 @@ def seed_initial_data() -> None:
         from backend.seed_v23_showcase import seed_v23_pro_screens
         seed_v23_pro_screens(conn, ts)
 
+        # 18. 幂等预置 v24.1 4 套开源王牌可视化组件旗舰示范大屏（确保 8 款新组件全覆盖 >= 4 次）
+        from backend.seed_v24_viz_showcase import seed_v24_viz_showcase_screens
+        seed_v24_viz_showcase_screens(conn, ts)
+
 
 def _seed_signal_slot_demo(conn: Any, ts: str) -> None:
     """幂等写入 v18.0 受控后台指令模板与「⚡ Qt Signal-Slot 交互式调控台（演示）」大屏。"""

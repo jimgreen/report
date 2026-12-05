@@ -1849,7 +1849,13 @@ def _detect_extra_vendors(all_widget_types: set[str]) -> list[str]:
     if "viz_mermaid" in all_widget_types:
         out.append("vendor/mermaid.min.js")
     if "viz_cyto_topo" in all_widget_types:
-        out.append("vendor/cytoscape.min.js")
+        out.extend(["vendor/cytoscape.min.js", "vendor/dagre.min.js", "vendor/cytoscape-dagre.js"])
+    if "viz_tv_chart" in all_widget_types:
+        out.append("vendor/lightweight-charts.standalone.production.js")
+    if "ec_regression" in all_widget_types:
+        out.append("vendor/ecStat.min.js")
+    if "viz_hls_video" in all_widget_types:
+        out.append("vendor/hls.min.js")
     if any(t.startswith("geo_") for t in all_widget_types):
         out.extend(["vendor/deck.gl.min.js", "vendor/maplibre-gl.js", "vendor/maplibre-gl.css", "vendor/pmtiles.js"])
     if any(t.startswith("l7_") for t in all_widget_types):

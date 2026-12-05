@@ -501,6 +501,49 @@ def render_chart_png(chart: dict[str, Any], width: int = 640, height: int = 280)
             c.rect(pad_l + 2, y0, pad_l + pw - 2, max(y0 + 8, y1), (241, 245, 249))
             dot_col = (239, 68, 68) if ctype == "alert_feed" and i == 0 else ((16, 185, 129) if i % 2 == 0 else (245, 158, 11))
             c.circle(pad_l + 16, (y0 + max(y0 + 8, y1)) // 2, 5, dot_col)
+    elif ctype in ("viz_tv_chart", "ec_regression", "ec_violin"):
+        # 行情时序 / 统计回归 / 小提琴分布离线位图绘制
+        pts_v: list[tuple[int, int]] = []
+        for i in range(max(2, n)):
+            px_i = int(pad_l + (pw * i) / max(1, max(2, n) - 1))
+            val_i = vals1[i] if i < len(vals1) else max_v * 0.5
+            py_i = int(pad_t + ph - (max(0.0, val_i) / max_v) * ph)
+            pts_v.append((px_i, py_i))
+            if ctype == "ec_regression":
+                c.circle(px_i, py_i, 4, _PALETTE_RGB[0])
+            elif ctype == "ec_violin":
+                half_w = max(8, pw // max(6, n * 3))
+                c.rect(px_i - half_w, max(pad_t, py_i - 16), px_i + half_w, min(pad_t + ph - 2, py_i + 16), _PALETTE_RGB[i % len(_PALETTE_RGB)])
+        for i in range(len(pts_v) - 1):
+            c.line(pts_v[i][0], pts_v[i][1], pts_v[i + 1][0], pts_v[i + 1][1], _PALETTE_RGB[1] if ctype == "ec_regression" else _PALETTE_RGB[0], width=2)
+    elif ctype in ("ec_chord", "scada_flow", "viz_hls_video"):
+        # 弦图 / SCADA 工艺组态 / 视频监控离线位图示意
+        if ctype == "ec_chord":
+            cx, cy = pad_l + pw // 2, pad_t + ph // 2
+            rad = max(24, min(pw, ph) // 2 - 12)
+            node_pts = [(int(cx + rad * math.cos(2 * math.pi * i / 6)), int(cy + rad * math.sin(2 * math.pi * i / 6))) for i in range(6)]
+            for i in range(6):
+                c.line(node_pts[i][0], node_pts[i][1], node_pts[(i + 2) % 6][0], node_pts[(i + 2) % 6][1], _PALETTE_RGB[i % len(_PALETTE_RGB)], width=2)
+                c.circle(node_pts[i][0], node_pts[i][1], 6, _PALETTE_RGB[i % len(_PALETTE_RGB)])
+        elif ctype == "scada_flow":
+            c.line(pad_l + 30, pad_t + ph // 2, pad_l + pw - 30, pad_t + ph // 2, (56, 189, 248), width=4)
+            for idx_s in range(4):
+                bx = int(pad_l + 24 + idx_s * ((pw - 80) / 3))
+                c.rect(bx, pad_t + ph // 2 - 22, bx + 42, pad_t + ph // 2 + 22, _PALETTE_RGB[idx_s % len(_PALETTE_RGB)])
+        else:
+            c.rect(pad_l + 8, pad_t + 8, pad_l + pw - 8, pad_t + ph - 8, (15, 23, 42))
+            c.circle(pad_l + 24, pad_t + 24, 5, (239, 68, 68))
+    elif ctype in ("ec_matrix_corr", "pivot_spark"):
+        # 相关性矩阵 / 透视迷你图矩阵
+        grid_n = 4
+        cw_g = pw / grid_n
+        ch_g = ph / grid_n
+        for r_i in range(grid_n):
+            for c_i in range(grid_n):
+                x0 = int(pad_l + c_i * cw_g + 2)
+                y0 = int(pad_t + r_i * ch_g + 2)
+                col = _PALETTE_RGB[0] if r_i == c_i else ((16, 185, 129) if (r_i + c_i) % 2 == 0 else (203, 213, 225))
+                c.rect(x0, y0, int(x0 + cw_g - 4), int(y0 + ch_g - 4), col)
     elif ctype == "ec_bullet":
         # 目标达成子弹图
         slot_h = ph / max(1, n)
@@ -766,6 +809,45 @@ def render_chart_svg(chart: dict[str, Any], width: int = 620, height: int = 230)
             parts.append(f'<rect x="{pad_l}" y="{y0:.1f}" width="{pw:.1f}" height="{rh:.1f}" rx="4" fill="#F8FAFC" stroke="#E2E8F0"/>')
             parts.append(f'<circle cx="{pad_l + 12:.1f}" cy="{y0 + rh/2:.1f}" r="4.5" fill="{dot}"/>')
             parts.append(f'<text x="{pad_l + 24:.1f}" y="{y0 + rh/2 + 4:.1f}" font-size="10" fill="#1E293B">{lbl}</text>')
+    elif ctype in ("viz_tv_chart", "ec_regression", "ec_violin", "ec_chord", "ec_matrix_corr", "scada_flow", "pivot_spark", "viz_hls_video"):
+        if ctype in ("viz_tv_chart", "ec_regression", "ec_violin"):
+            pts_s = []
+            cnt = max(2, n)
+            for i in range(cnt):
+                px_i = pad_l + (pw * i) / max(1, cnt - 1)
+                val_i = vals1[i] if i < len(vals1) else max_v * 0.5
+                py_i = pad_t + ph - (max(0.0, val_i) / max_v) * ph
+                pts_s.append(f"{px_i:.1f},{py_i:.1f}")
+                if ctype == "ec_regression":
+                    parts.append(f'<circle cx="{px_i:.1f}" cy="{py_i:.1f}" r="3.5" fill="{_PALETTE_HEX[0]}"/>')
+                elif ctype == "ec_violin":
+                    parts.append(f'<ellipse cx="{px_i:.1f}" cy="{py_i:.1f}" rx="12" ry="22" fill="{_PALETTE_HEX[i % len(_PALETTE_HEX)]}" fill-opacity="0.35" stroke="{_PALETTE_HEX[i % len(_PALETTE_HEX)]}"/>')
+            parts.append(f'<polyline fill="none" stroke="{_PALETTE_HEX[1] if ctype == "ec_regression" else _PALETTE_HEX[0]}" stroke-width="2" points="{" ".join(pts_s)}"/>')
+        elif ctype == "ec_chord":
+            cx, cy = pad_l + pw / 2, pad_t + ph / 2
+            rad = max(24.0, min(pw, ph) / 2 - 12)
+            pts_c = [(cx + rad * math.cos(2 * math.pi * i / 6), cy + rad * math.sin(2 * math.pi * i / 6)) for i in range(6)]
+            for i in range(6):
+                p1, p2 = pts_c[i], pts_c[(i + 2) % 6]
+                parts.append(f'<path d="M {p1[0]:.1f} {p1[1]:.1f} Q {cx:.1f} {cy:.1f} {p2[0]:.1f} {p2[1]:.1f}" fill="none" stroke="{_PALETTE_HEX[i % len(_PALETTE_HEX)]}" stroke-width="2" opacity="0.65"/>')
+                parts.append(f'<circle cx="{p1[0]:.1f}" cy="{p1[1]:.1f}" r="5.5" fill="{_PALETTE_HEX[i % len(_PALETTE_HEX)]}"/>')
+        elif ctype in ("ec_matrix_corr", "pivot_spark"):
+            gn = 4
+            cw_g, ch_g = pw / gn, ph / gn
+            for ri in range(gn):
+                for ci in range(gn):
+                    col = _PALETTE_HEX[0] if ri == ci else ("#10B981" if (ri + ci) % 2 == 0 else "#CBD5E1")
+                    parts.append(f'<rect x="{pad_l + ci * cw_g + 2:.1f}" y="{pad_t + ri * ch_g + 2:.1f}" width="{cw_g - 4:.1f}" height="{ch_g - 4:.1f}" rx="2" fill="{col}" opacity="0.85"/>')
+        elif ctype == "scada_flow":
+            mid_y = pad_t + ph / 2
+            parts.append(f'<line x1="{pad_l + 24:.1f}" y1="{mid_y:.1f}" x2="{pad_l + pw - 24:.1f}" y2="{mid_y:.1f}" stroke="#0EA5E9" stroke-width="4" stroke-dasharray="8 4"/>')
+            for i in range(4):
+                bx = pad_l + 20 + i * ((pw - 84) / 3)
+                parts.append(f'<rect x="{bx:.1f}" y="{mid_y - 20:.1f}" width="44" height="40" rx="5" fill="#0F172A" stroke="{_PALETTE_HEX[i % len(_PALETTE_HEX)]}" stroke-width="2"/>')
+        else:
+            parts.append(f'<rect x="{pad_l}" y="{pad_t}" width="{pw:.1f}" height="{ph:.1f}" rx="6" fill="#0F172A" stroke="#334155"/>')
+            parts.append(f'<circle cx="{pad_l + 18:.1f}" cy="{pad_t + 18:.1f}" r="4.5" fill="#EF4444"/>')
+            parts.append(f'<text x="{pad_l + pw/2:.1f}" y="{pad_t + ph/2:.1f}" text-anchor="middle" font-size="11" fill="#CBD5E1">HLS / MP4 视频监控流</text>')
     elif ctype == "ec_bullet":
         slot_h = ph / max(1, n)
         bg_h = max(10.0, slot_h * 0.62)

@@ -71,6 +71,11 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "ec_dumbbell", labelKey: "bi.w.ecDumbbell", fallback: "哑铃差值对比图", w: 460, h: 250, height: 220, needsData: true },
   { type: "ec_mindmap", labelKey: "bi.w.ecMindmap", fallback: "思维导图组织树", w: 520, h: 290, height: 250, needsData: true },
   { type: "ec_race_bar", labelKey: "bi.w.ecRaceBar", fallback: "动态排位图表", w: 500, h: 280, height: 240, needsData: true },
+  // v24.1 开源统计与关系分析扩展图表 (4)
+  { type: "ec_regression", labelKey: "bi.w.ecRegression", fallback: "回归聚类统计", w: 460, h: 270, height: 230, needsData: true },
+  { type: "ec_chord", labelKey: "bi.w.ecChord", fallback: "关系流向弦图", w: 420, h: 280, height: 240, needsData: true },
+  { type: "ec_violin", labelKey: "bi.w.ecViolin", fallback: "小提琴分布图", w: 460, h: 270, height: 230, needsData: true },
+  { type: "ec_matrix_corr", labelKey: "bi.w.ecMatrixCorr", fallback: "相关性热力矩阵", w: 440, h: 280, height: 240, needsData: true },
   // v18.0 Qt Signal-Slot 交互控件与实时值标签 (15)
   { type: "ctrl_label", labelKey: "bi.w.ctrlLabel", fallback: "实时值标签", w: 280, h: 68, height: 80, needsData: false, group: "interactive" },
   { type: "ctrl_select", labelKey: "bi.w.ctrlSelect", fallback: "下拉列表", w: 220, h: 40, height: 48, needsData: false, group: "interactive" },
@@ -141,6 +146,11 @@ export const UNIVERSAL_WIDGET_LIBRARY = [
   { type: "viz_cyto_topo", labelKey: "bi.w.vizCytoTopo", fallback: "Cytoscape 交互拓扑", w: 520, h: 300, height: 270, needsData: true, group: "viz_pro" },
   { type: "viz_gantt", labelKey: "bi.w.vizGantt", fallback: "交互式甘特排程图", w: 560, h: 260, height: 240, needsData: true, group: "viz_pro" },
   { type: "viz_timeline", labelKey: "bi.w.vizTimeline", fallback: "多轨事件时间轴", w: 560, h: 240, height: 220, needsData: true, group: "viz_pro" },
+  // v24.1 顶尖开源行情 / SCADA 组态 / 透视迷你图 / 视频监控流 (4)
+  { type: "viz_tv_chart", labelKey: "bi.w.vizTvChart", fallback: "行情时序图 (TV)", w: 500, h: 270, height: 240, needsData: true, group: "viz_pro" },
+  { type: "scada_flow", labelKey: "bi.w.scadaFlow", fallback: "SCADA工艺组态", w: 560, h: 300, height: 260, needsData: true, group: "viz_pro" },
+  { type: "pivot_spark", labelKey: "bi.w.pivotSpark", fallback: "透视迷你图矩阵", w: 540, h: 280, height: 240, needsData: true, group: "viz_pro" },
+  { type: "viz_hls_video", labelKey: "bi.w.vizHlsVideo", fallback: "视频监控流(HLS)", w: 460, h: 280, height: 240, needsData: false, group: "viz_pro" },
   // v21.3 全平台三端共享标准矢量形状（8 大类 151 种）
   { type: "shape", labelKey: "bi.w.shape", fallback: "矢量形状", w: 180, h: 90, height: 110, needsData: false, group: "shapes" },
 ];
@@ -230,6 +240,13 @@ export const WIDGET_SIGNALS = {
   viz_cyto_topo: [{ id: "onNodeClick", label: "点击拓扑节点" }],
   viz_gantt: [{ id: "onTaskClick", label: "点击甘特任务" }],
   viz_timeline: [{ id: "onEventClick", label: "点击时间轴事件" }],
+  viz_tv_chart: [{ id: "onSeriesClick", label: "点击行情数据点" }],
+  scada_flow: [{ id: "onNodeClick", label: "点击工艺设备节点" }],
+  pivot_spark: [{ id: "onRowClick", label: "点击透视指标行" }],
+  ec_regression: [{ id: "onSeriesClick", label: "点击回归样本点" }],
+  ec_chord: [{ id: "onSeriesClick", label: "点击弦图关系节点" }],
+  ec_violin: [{ id: "onSeriesClick", label: "点击分布组" }],
+  ec_matrix_corr: [{ id: "onSeriesClick", label: "点击相关性单元" }],
   gl_bar3d: [{ id: "onSeriesClick", label: "点击3D柱体" }],
   ec_waterfall: [{ id: "onSeriesClick", label: "点击瀑布项" }],
   ec_bullet: [{ id: "onSeriesClick", label: "点击子弹项" }],
@@ -500,6 +517,14 @@ const WIDGET_SVG_PATHS = {
   quad_kpi: '<circle cx="12" cy="12" r="3.5"/><rect x="3" y="4" width="5" height="4" rx="1"/><rect x="16" y="4" width="5" height="4" rx="1"/><rect x="3" y="16" width="5" height="4" rx="1"/><rect x="16" y="16" width="5" height="4" rx="1"/>',
   alert_feed: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="7" cy="9" r="1.3" fill="currentColor"/><path d="M10 9h8"/><circle cx="7" cy="13" r="1.3" fill="currentColor"/><path d="M10 13h7"/><circle cx="7" cy="17" r="1.3" fill="currentColor"/><path d="M10 17h6"/>',
   device_lamp: '<rect x="3" y="5" width="18" height="4" rx="1.2"/><circle cx="6.5" cy="7" r="1" fill="currentColor"/><rect x="3" y="11" width="18" height="4" rx="1.2"/><circle cx="6.5" cy="13" r="1" fill="currentColor"/><rect x="3" y="17" width="18" height="3.5" rx="1.2"/>',
+  viz_tv_chart: '<path d="M3 18h18"/><path d="M4 15l4-5 4 3 4-7 4 4"/><path d="M4 18v-3l4-5 4 3 4-7 4 4v8z" fill="currentColor" opacity="0.22"/>',
+  ec_regression: '<circle cx="6" cy="16" r="1.4" fill="currentColor"/><circle cx="9" cy="13" r="1.4" fill="currentColor"/><circle cx="13" cy="11" r="1.4" fill="currentColor"/><circle cx="17" cy="7" r="1.4" fill="currentColor"/><path d="M4 18L20 5" stroke-dasharray="2.5 1.5"/>',
+  ec_chord: '<circle cx="12" cy="12" r="8.5"/><path d="M6.5 6.5C11 10 13 14 17.5 17.5M17.5 6.5C13 11 11 13 6.5 17.5" opacity="0.7"/>',
+  ec_violin: '<path d="M7.5 4c2.8 3 2.8 13 0 16-2.8-3-2.8-13 0-16zM16.5 4c2.8 3 2.8 13 0 16-2.8-3-2.8-13 0-16z"/><circle cx="7.5" cy="12" r="1.2" fill="currentColor"/><circle cx="16.5" cy="12" r="1.2" fill="currentColor"/>',
+  ec_matrix_corr: '<rect x="4" y="4" width="4.5" height="4.5" fill="currentColor"/><rect x="9.7" y="4" width="4.5" height="4.5" fill="currentColor" opacity="0.45"/><rect x="15.5" y="4" width="4.5" height="4.5" fill="currentColor" opacity="0.2"/><rect x="4" y="9.7" width="4.5" height="4.5" fill="currentColor" opacity="0.45"/><rect x="9.7" y="9.7" width="4.5" height="4.5" fill="currentColor"/><rect x="15.5" y="9.7" width="4.5" height="4.5" fill="currentColor" opacity="0.6"/><rect x="4" y="15.5" width="4.5" height="4.5" fill="currentColor" opacity="0.2"/><rect x="9.7" y="15.5" width="4.5" height="4.5" fill="currentColor" opacity="0.6"/><rect x="15.5" y="15.5" width="4.5" height="4.5" fill="currentColor"/>',
+  scada_flow: '<rect x="3" y="6" width="5" height="12" rx="1.2"/><circle cx="13" cy="12" r="3"/><rect x="18" y="8" width="3.5" height="8" rx="1"/><path d="M8 12h2M16 12h2" stroke-width="2"/>',
+  pivot_spark: '<rect x="3" y="4" width="18" height="16" rx="1.8"/><path d="M3 8.5h18M9 8.5v11.5M11 13l2.5-2 2.5 1.8 3-2.5M11 17.5l2.5-1.5 2.5 1 3-2"/>',
+  viz_hls_video: '<rect x="3" y="5" width="14" height="14" rx="2"/><path d="M17 10l4-2.5v9L17 14z"/><circle cx="7" cy="9" r="1.2" fill="currentColor"/>',
 };
 
 const WIDGET_SVG_COLORS = {
@@ -535,6 +560,8 @@ const WIDGET_SVG_COLORS = {
   gl_bar3d: "#38BDF8", gl_surface3d: "#8B5CF6", gl_scatter3d: "#EC4899", gl_globe: "#0EA5E9",
   viz_uplot_scope: "#22D3EE", viz_mermaid: "#A855F7", viz_cyto_topo: "#10B981", viz_gantt: "#F59E0B", viz_timeline: "#6366F1",
   page_nav: "#E8B86D", pk_bar: "#38BDF8", peak_bar: "#2DD4BF", multi_gauge: "#F59E0B", quad_kpi: "#6366F1", alert_feed: "#F97316", device_lamp: "#10B981",
+  viz_tv_chart: "#22C55E", ec_regression: "#38BDF8", ec_chord: "#A855F7", ec_violin: "#EC4899",
+  ec_matrix_corr: "#F59E0B", scada_flow: "#14B8A6", pivot_spark: "#3B82F6", viz_hls_video: "#EF4444",
 };
 
 /** 轻量级零延迟全局悬浮 Tips（避免原生 title 延迟与侧栏 overflow 裁剪） */

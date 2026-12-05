@@ -9,11 +9,15 @@
  */
 
 const VIZ_3D_TYPES = new Set(["gl_bar3d", "gl_surface3d", "gl_scatter3d", "gl_globe"]);
-const VIZ_PRO_TYPES = new Set(["viz_uplot_scope", "viz_mermaid", "viz_cyto_topo", "viz_gantt", "viz_timeline"]);
+const VIZ_PRO_TYPES = new Set([
+  "viz_uplot_scope", "viz_mermaid", "viz_cyto_topo", "viz_gantt", "viz_timeline",
+  "viz_tv_chart", "scada_flow", "pivot_spark", "viz_hls_video",
+]);
 const VIZ_EC_EXTRA_TYPES = new Set([
   "ec_waterfall", "ec_calendar_heat", "ec_bullet", "xy_curve",
   "ec_histogram_pareto", "ec_stacked_bar", "ec_hbar", "ec_area_stack",
   "ec_nested_pie", "ec_radial_bar", "ec_dumbbell", "ec_mindmap", "ec_race_bar",
+  "ec_regression", "ec_chord", "ec_violin", "ec_matrix_corr",
 ]);
 
 export function isVizEngineWidget(type) {
@@ -364,6 +368,27 @@ function _renderGlGlobe(container, widget, _rows, _palette, _opts) {
 
 // ==================== 2. 专业开源引擎与工程排程系列 (5) ====================
 
+function _computeFftSpectrum(sig) {
+  const n = Math.min(256, Math.max(16, sig.length));
+  const half = Math.floor(n / 2);
+  const freqs = [];
+  const mags = [];
+  const mean = sig.slice(0, n).reduce((a, b) => a + b, 0) / n;
+  for (let k = 0; k < half; k += 1) {
+    let re = 0;
+    let im = 0;
+    for (let t = 0; t < n; t += 1) {
+      const v = (sig[t] - mean);
+      const ang = (-2 * Math.PI * k * t) / n;
+      re += v * Math.cos(ang);
+      im += v * Math.sin(ang);
+    }
+    freqs.push(k);
+    mags.push(Number((Math.hypot(re, im) * 2 / n).toFixed(3)));
+  }
+  return { freqs, mags };
+}
+
 function _renderUplotScope(container, widget, rows, _palette, _opts) {
   _loadVendorCss(_vendorUrl("uPlot.min.css"));
   const st = widget.style || {};
@@ -387,32 +412,99 @@ function _renderUplotScope(container, widget, rows, _palette, _opts) {
     }
   }
 
-  container.innerHTML = `<div class="viz-uplot-shell"><div class="viz-toolbar"><span class="mono">uPlot 高频示波 · ${xs.length} 点 · 拖拽拉框缩放 / 双击复位</span></div><div class="viz-uplot-host"></div></div>`;
+  let viewMode = st.scopeMode === "fft" ? "fft" : "time";
+  const upperLim = Number.isFinite(Number(st.upperLimit)) && st.upperLimit !== "" ? Number(st.upperLimit) : null;
+  const lowerLim = Number.isFinite(Number(st.lowerLimit)) && st.lowerLimit !== "" ? Number(st.lowerLimit) : null;
+
+  container.innerHTML = `<div class="viz-uplot-shell">
+    <div class="viz-toolbar">
+      <span class="mono">uPlot 高频示波 · ${xs.length} 点</span>
+      <span class="viz-tb-btns">
+        <button type="button" class="btn btn-xs btn-ghost ${viewMode === "time" ? "btn-active" : ""}" data-up-mode="time">时域</button>
+        <button type="button" class="btn btn-xs btn-ghost ${viewMode === "fft" ? "btn-active" : ""}" data-up-mode="fft">FFT频谱</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-up-reset="1">复位</button>
+      </span>
+    </div>
+    <div class="viz-uplot-host"></div>
+  </div>`;
   const host = container.querySelector(".viz-uplot-host");
   let plot = null;
   let disposed = false;
   let ro = null;
 
+  const mountPlot = () => {
+    if (disposed || !host.isConnected || !window.uPlot) return;
+    try { plot?.destroy(); } catch { /* ignore */ }
+    host.innerHTML = "";
+    const rect = host.getBoundingClientRect();
+    const w = Math.max(220, Math.floor(rect.width || 420));
+    const h = Math.max(130, Math.floor((rect.height || 200) - 24));
+
+    let dataSeries;
+    let seriesCfg;
+    if (viewMode === "fft") {
+      const ffts = ys.map((arr) => _computeFftSpectrum(arr));
+      dataSeries = [ffts[0].freqs, ...ffts.map((f) => f.mags)];
+      seriesCfg = [
+        { label: "频点(Hz)" },
+        ...yCols.map((c, idx) => ({ label: `${c}幅值`, stroke: colors[idx % colors.length], width: 2, fill: `${colors[idx % colors.length]}22` })),
+      ];
+    } else {
+      dataSeries = [xs, ...ys];
+      seriesCfg = [
+        { label: st.xLabel || "采样点" },
+        ...yCols.map((c, idx) => ({ label: c, stroke: colors[idx % colors.length], width: 2 })),
+      ];
+    }
+    const hooks = {};
+    if (viewMode === "time" && (upperLim !== null || lowerLim !== null)) {
+      hooks.drawAxes = [(u) => {
+        const ctx = u.ctx;
+        ctx.save();
+        ctx.strokeStyle = "rgba(239,68,68,0.75)";
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.2;
+        if (upperLim !== null) {
+          const yPx = u.valToPos(upperLim, "y", true);
+          ctx.beginPath(); ctx.moveTo(u.bbox.left, yPx); ctx.lineTo(u.bbox.left + u.bbox.width, yPx); ctx.stroke();
+        }
+        if (lowerLim !== null) {
+          const yPx = u.valToPos(lowerLim, "y", true);
+          ctx.beginPath(); ctx.moveTo(u.bbox.left, yPx); ctx.lineTo(u.bbox.left + u.bbox.width, yPx); ctx.stroke();
+        }
+        ctx.restore();
+      }];
+    }
+    const optsU = {
+      width: w,
+      height: h,
+      scales: { x: { time: false } },
+      axes: [
+        { stroke: dark ? "#94A3B8" : "#475569", grid: { stroke: dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)" } },
+        { stroke: dark ? "#94A3B8" : "#475569", grid: { stroke: dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)" } },
+      ],
+      series: seriesCfg,
+      hooks,
+    };
+    plot = new window.uPlot(optsU, dataSeries, host);
+  };
+
   _loadVendorScript(_vendorUrl("uPlot.iife.min.js"))
     .then(() => {
       if (disposed || !host.isConnected || !window.uPlot) return;
-      const rect = host.getBoundingClientRect();
-      const w = Math.max(220, Math.floor(rect.width || 420));
-      const h = Math.max(130, Math.floor((rect.height || 200) - 24));
-      const optsU = {
-        width: w,
-        height: h,
-        scales: { x: { time: false } },
-        axes: [
-          { stroke: dark ? "#94A3B8" : "#475569", grid: { stroke: dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)" } },
-          { stroke: dark ? "#94A3B8" : "#475569", grid: { stroke: dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)" } },
-        ],
-        series: [
-          { label: st.xLabel || "采样点" },
-          ...yCols.map((c, idx) => ({ label: c, stroke: colors[idx % colors.length], width: 2 })),
-        ],
-      };
-      plot = new window.uPlot(optsU, [xs, ...ys], host);
+      mountPlot();
+      container.querySelectorAll("[data-up-mode]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          viewMode = btn.dataset.upMode;
+          container.querySelectorAll("[data-up-mode]").forEach((b) => b.classList.toggle("btn-active", b === btn));
+          mountPlot();
+        });
+      });
+      container.querySelector("[data-up-reset]")?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        mountPlot();
+      });
       if (typeof ResizeObserver !== "undefined") {
         ro = new ResizeObserver(() => {
           if (!host.isConnected) { ro?.disconnect(); try { plot?.destroy(); } catch {} return; }
@@ -511,16 +603,19 @@ function _renderCytoTopo(container, widget, rows, _palette, opts) {
     ];
   }
 
-  let curLayout = st.layout || "breadthfirst";
+  let curLayout = st.layout || "dagre";
+  let traceMode = false;
   container.innerHTML = `
     <div class="viz-cyto-shell">
       <div class="viz-toolbar">
         <span>Cytoscape 交互拓扑</span>
         <span class="viz-tb-btns">
+          <button type="button" class="btn btn-xs btn-ghost" data-cy-lay="dagre" title="Dagre 有向无环图层次自动排版">DAG</button>
           <button type="button" class="btn btn-xs btn-ghost" data-cy-lay="breadthfirst">层次</button>
-          <button type="button" class="btn btn-xs btn-ghost" data-cy-lay="concentric">同心圆</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-cy-lay="concentric">同心</button>
           <button type="button" class="btn btn-xs btn-ghost" data-cy-lay="circle">环形</button>
-          <button type="button" class="btn btn-xs btn-ghost" data-cy-lay="grid">网格</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-cy-trace="1" title="点击节点高亮上下游影响路径">🔍溯源</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-cy-fit="1">适配</button>
         </span>
       </div>
       <div class="viz-cyto-host"></div>
@@ -531,8 +626,22 @@ function _renderCytoTopo(container, widget, rows, _palette, opts) {
   let disposed = false;
 
   _loadVendorScript(_vendorUrl("cytoscape.min.js"))
-    .then(() => {
+    .then(async () => {
+      let dagreReady = false;
+      try {
+        await _loadVendorScript(_vendorUrl("dagre.min.js"));
+        await _loadVendorScript(_vendorUrl("cytoscape-dagre.js"));
+        if (window.cytoscape && window.cytoscapeDagre && !window.__cytoDagreRegistered) {
+          window.cytoscape.use(window.cytoscapeDagre);
+          window.__cytoDagreRegistered = true;
+        }
+        dagreReady = Boolean(window.__cytoDagreRegistered);
+      } catch { /* fallback breadthfirst */ }
       if (disposed || !host.isConnected || !window.cytoscape) return;
+      const effLayout = (curLayout === "dagre" && !dagreReady) ? "breadthfirst" : curLayout;
+      const layoutCfg = effLayout === "dagre"
+        ? { name: "dagre", rankDir: "LR", nodeSep: 28, rankSep: 46, padding: 14 }
+        : { name: effLayout, padding: 14 };
       cy = window.cytoscape({
         container: host,
         elements,
@@ -556,20 +665,43 @@ function _renderCytoTopo(container, widget, rows, _palette, opts) {
           { selector: 'node[tone="group"]', style: { "background-color": "#10B981", width: 26, height: 26, "border-color": "#6EE7B7" } },
           { selector: 'node[tone="warn"]', style: { "background-color": "#F59E0B", "border-color": "#FDE68A" } },
           { selector: "node:selected", style: { "border-width": 3, "border-color": "#F43F5E" } },
+          { selector: ".cy-dim", style: { opacity: 0.2 } },
+          { selector: ".cy-trace-hl", style: { "border-width": 3, "border-color": "#22D3EE", "line-color": "#22D3EE", "target-arrow-color": "#22D3EE", width: 2.6, opacity: 1 } },
           { selector: "edge", style: { width: 1.6, "line-color": dark ? "rgba(56,189,248,0.45)" : "rgba(37,99,235,0.4)", "target-arrow-shape": "triangle", "target-arrow-color": "#38BDF8", "curve-style": "bezier" } },
         ],
-        layout: { name: curLayout, padding: 14 },
+        layout: layoutCfg,
       });
       cy.on("tap", "node", (ev) => {
-        const d = ev.target.data();
+        const node = ev.target;
+        const d = node.data();
+        if (traceMode && cy) {
+          cy.elements().removeClass("cy-dim cy-trace-hl").addClass("cy-dim");
+          const chain = node.union(node.predecessors()).union(node.successors());
+          chain.removeClass("cy-dim").addClass("cy-trace-hl");
+        }
         opts.onSignal?.(widget, "onNodeClick", { id: d.id, value: d.label, label: d.label });
+      });
+      cy.on("tap", (ev) => {
+        if (ev.target === cy && cy) cy.elements().removeClass("cy-dim cy-trace-hl");
       });
       container.querySelectorAll("[data-cy-lay]").forEach((btn) => {
         btn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           curLayout = btn.dataset.cyLay;
-          cy?.layout({ name: curLayout, padding: 14, animate: true }).run();
+          const nm = (curLayout === "dagre" && !dagreReady) ? "breadthfirst" : curLayout;
+          const cfg = nm === "dagre" ? { name: "dagre", rankDir: "LR", nodeSep: 28, rankSep: 46, padding: 14, animate: true } : { name: nm, padding: 14, animate: true };
+          cy?.layout(cfg).run();
         });
+      });
+      container.querySelector("[data-cy-trace]")?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        traceMode = !traceMode;
+        ev.currentTarget.classList.toggle("btn-active", traceMode);
+        if (!traceMode && cy) cy.elements().removeClass("cy-dim cy-trace-hl");
+      });
+      container.querySelector("[data-cy-fit]")?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        cy?.fit(undefined, 14);
       });
     })
     .catch((err) => {
@@ -596,51 +728,91 @@ function _renderGanttWidget(container, widget, rows, _palette, opts) {
       name: String(r?.[nameF] || `任务 ${i + 1}`),
       owner: ownerF ? String(r?.[ownerF] || "") : "",
       start: i * 10,
-      duration: 24 + ((i * 11) % 30),
+      duration: 22 + ((i * 9) % 26),
       progress: progF ? Math.max(10, Math.min(100, Math.round(Number(r?.[progF]) || 60))) : (40 + i * 8) % 100,
+      dep: i > 0 ? i - 1 : null,
+      milestone: i === rows.slice(0, 8).length - 1,
     }));
   }
   if (!tasks.length) {
     tasks = [
-      { name: "需求调研与建模", owner: "产品组", start: 0, duration: 22, progress: 100 },
-      { name: "数据中台对接", owner: "数据组", start: 16, duration: 30, progress: 85 },
-      { name: "大屏与报表研发", owner: "前端组", start: 34, duration: 35, progress: 65 },
-      { name: "联调验收上线", owner: "运维组", start: 64, duration: 24, progress: 30 },
+      { name: "需求调研与建模", owner: "产品组", start: 0, duration: 22, progress: 100, dep: null },
+      { name: "数据中台对接", owner: "数据组", start: 18, duration: 28, progress: 85, dep: 0 },
+      { name: "大屏与报表研发", owner: "前端组", start: 38, duration: 32, progress: 65, dep: 1 },
+      { name: "联调验收上线", owner: "运维组", start: 68, duration: 22, progress: 30, dep: 2, milestone: true },
     ];
   }
-  const maxSpan = Math.max(100, ...tasks.map((t2) => Number(t2.start || 0) + Number(t2.duration || 20)));
+  let gran = st.granularity || "week";
   const colors = ["#0EA5E9", "#10B981", "#6366F1", "#F59E0B", "#EC4899"];
-  container.innerHTML = `
-    <div class="viz-gantt">
-      <div class="viz-gantt-head"><span>任务 / 阶段</span><span>排程进度轴（红线：今日）</span></div>
-      <div class="viz-gantt-body">
-        <div class="viz-gantt-today" style="left:58%;"></div>
-        ${tasks.map((tk, i) => {
-          const left = ((Number(tk.start || 0) / maxSpan) * 100).toFixed(1);
-          const width = Math.max(8, (Number(tk.duration || 20) / maxSpan) * 100).toFixed(1);
-          const prog = Math.max(0, Math.min(100, Number(tk.progress ?? 50)));
-          const c = colors[i % colors.length];
-          return `
-            <div class="viz-gantt-row" data-gt-idx="${i}">
-              <div class="viz-gantt-lbl" title="${_esc(tk.name)}"><b>${_esc(tk.name)}</b>${tk.owner ? `<small>${_esc(tk.owner)}</small>` : ""}</div>
-              <div class="viz-gantt-track">
-                <div class="viz-gantt-bar" style="left:${left}%;width:${width}%;border-color:${c};">
-                  <div class="viz-gantt-fill" style="width:${prog}%;background:${c};"></div>
-                  <span class="viz-gantt-pct mono">${prog}%</span>
+
+  const drawGantt = () => {
+    const maxSpan = Math.max(100, ...tasks.map((t2) => Number(t2.start || 0) + Number(t2.duration || 20)));
+    const tickLabels = gran === "day"
+      ? ["D1", "D5", "D10", "D15", "D20", "D25", "D30"]
+      : (gran === "month" ? ["1月", "2月", "3月", "4月", "5月", "6月"] : ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8"]);
+    const rowH = 30;
+    const svgH = Math.max(80, tasks.length * rowH);
+    const depPaths = tasks.map((tk, i) => {
+      if (tk.dep === null || tk.dep === undefined || !tasks[tk.dep]) return "";
+      const p = tasks[tk.dep];
+      const x1 = Math.min(98, ((Number(p.start || 0) + Number(p.duration || 20)) / maxSpan) * 100);
+      const y1 = tk.dep * rowH + rowH * 0.5;
+      const x2 = Math.max(1, (Number(tk.start || 0) / maxSpan) * 100);
+      const y2 = i * rowH + rowH * 0.5;
+      const mx = Math.min(99, x1 + 2.2);
+      return `<path d="M ${x1} ${y1} L ${mx} ${y1} L ${mx} ${y2} L ${x2} ${y2}" fill="none" stroke="rgba(148,163,184,0.65)" stroke-width="1.2" vector-effect="non-scaling-stroke" />`;
+    }).join("");
+
+    container.innerHTML = `
+      <div class="viz-gantt">
+        <div class="viz-toolbar">
+          <span>工程甘特排程 · 含前置依赖与里程碑</span>
+          <span class="viz-tb-btns">
+            <button type="button" class="btn btn-xs btn-ghost ${gran === "day" ? "btn-active" : ""}" data-gt-g="day">日</button>
+            <button type="button" class="btn btn-xs btn-ghost ${gran === "week" ? "btn-active" : ""}" data-gt-g="week">周</button>
+            <button type="button" class="btn btn-xs btn-ghost ${gran === "month" ? "btn-active" : ""}" data-gt-g="month">月</button>
+          </span>
+        </div>
+        <div class="viz-gantt-head">
+          <span>任务 / 阶段</span>
+          <span style="display:flex;justify-content:space-between;flex:1;padding:0 6px;font-size:10px;opacity:.75;">${tickLabels.map((lb) => `<span>${lb}</span>`).join("")}</span>
+        </div>
+        <div class="viz-gantt-body" style="position:relative;">
+          <div class="viz-gantt-today" style="left:58%;"></div>
+          <svg viewBox="0 0 100 ${svgH}" preserveAspectRatio="none" style="position:absolute;left:128px;right:0;top:0;width:calc(100% - 128px);height:${svgH}px;pointer-events:none;z-index:1;">${depPaths}</svg>
+          ${tasks.map((tk, i) => {
+            const left = ((Number(tk.start || 0) / maxSpan) * 100).toFixed(1);
+            const width = Math.max(8, (Number(tk.duration || 20) / maxSpan) * 100).toFixed(1);
+            const prog = Math.max(0, Math.min(100, Number(tk.progress ?? 50)));
+            const c = colors[i % colors.length];
+            const msHtml = tk.milestone ? `<span title="里程碑节点" style="position:absolute;right:-7px;top:50%;width:10px;height:10px;background:#F59E0B;border:1.5px solid #FEF3C7;transform:translateY(-50%) rotate(45deg);z-index:3;"></span>` : "";
+            return `
+              <div class="viz-gantt-row" data-gt-idx="${i}" style="height:${rowH}px;position:relative;z-index:2;">
+                <div class="viz-gantt-lbl" title="${_esc(tk.name)}"><b>${_esc(tk.name)}</b>${tk.owner ? `<small>${_esc(tk.owner)}</small>` : ""}</div>
+                <div class="viz-gantt-track">
+                  <div class="viz-gantt-bar" style="left:${left}%;width:${width}%;border-color:${c};">
+                    <div class="viz-gantt-fill" style="width:${prog}%;background:${c};"></div>
+                    <span class="viz-gantt-pct mono">${prog}%</span>
+                    ${msHtml}
+                  </div>
                 </div>
               </div>
-            </div>
-          `;
-        }).join("")}
+            `;
+          }).join("")}
+        </div>
       </div>
-    </div>
-  `;
-  container.querySelectorAll("[data-gt-idx]").forEach((rowEl) => {
-    rowEl.addEventListener("click", () => {
-      const tk = tasks[Number(rowEl.dataset.gtIdx)];
-      if (tk) opts.onSignal?.(widget, "onTaskClick", { value: tk.name, label: tk.name, progress: tk.progress });
+    `;
+    container.querySelectorAll("[data-gt-g]").forEach((b) => {
+      b.addEventListener("click", (ev) => { ev.stopPropagation(); gran = b.dataset.gtG; drawGantt(); });
     });
-  });
+    container.querySelectorAll("[data-gt-idx]").forEach((rowEl) => {
+      rowEl.addEventListener("click", () => {
+        const tk = tasks[Number(rowEl.dataset.gtIdx)];
+        if (tk) opts.onSignal?.(widget, "onTaskClick", { value: tk.name, label: tk.name, progress: tk.progress });
+      });
+    });
+  };
+  drawGantt();
   container.__vizCleanup = null;
 }
 
@@ -1512,6 +1684,750 @@ function _renderEcRaceBar(container, widget, rows, palette, opts) {
   };
 }
 
+// ==================== 5. v24.1 开源王牌可视化组件扩展 (8) ====================
+
+/** 5.1 TradingView Lightweight Charts (Apache-2.0)：专业行情 / 高频能效时序图 */
+function _renderTvChartWidget(container, widget, rows, _palette, opts) {
+  const st = widget.style || {};
+  const dc = widget.dataConfig || {};
+  const dark = _isDarkTheme();
+  const numCols = _pickNumCols(rows);
+  const strCols = _pickStrCols(rows);
+
+  let mode = st.tvMode || "area";
+  const baseDate = new Date("2026-01-01T00:00:00Z").getTime();
+  const pts = [];
+  if (rows.length && numCols.length) {
+    const xf = dc.xField || strCols[0] || "";
+    const yf = dc.yField || dc.valueField || numCols[0];
+    rows.slice(0, 120).forEach((r, i) => {
+      const rawT = xf ? String(r?.[xf] || "").slice(0, 10) : "";
+      const timeStr = /^\d{4}-\d{2}-\d{2}$/.test(rawT)
+        ? rawT
+        : new Date(baseDate + i * 86400000).toISOString().slice(0, 10);
+      const v = Number(r?.[yf] ?? 0);
+      pts.push({ time: timeStr, value: Number.isFinite(v) ? v : 0 });
+    });
+  } else {
+    let cur = 120;
+    for (let i = 0; i < 48; i += 1) {
+      cur = Math.max(40, cur + Math.sin(i / 4) * 9 + ((i % 5) - 2) * 3.2);
+      const timeStr = new Date(baseDate + i * 86400000).toISOString().slice(0, 10);
+      pts.push({ time: timeStr, value: Number(cur.toFixed(2)) });
+    }
+  }
+  // 去重并按时间升序（Lightweight Charts 严格要求时间单调递增）
+  const uniqMap = new Map();
+  pts.forEach((p, idx) => {
+    const key = uniqMap.has(p.time) ? new Date(baseDate + (pts.length + idx) * 86400000).toISOString().slice(0, 10) : p.time;
+    uniqMap.set(key, p.value);
+  });
+  const sortedPts = [...uniqMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([time, value]) => ({ time, value }));
+  const avgVal = sortedPts.reduce((a, b) => a + b.value, 0) / Math.max(1, sortedPts.length);
+
+  container.innerHTML = `<div class="viz-tv-shell" style="display:flex;flex-direction:column;width:100%;height:100%;">
+    <div class="viz-toolbar">
+      <span class="mono">TradingView · ${sortedPts.length} 期</span>
+      <span class="viz-tb-btns">
+        <button type="button" class="btn btn-xs btn-ghost ${mode === "area" ? "btn-active" : ""}" data-tv-m="area">面积</button>
+        <button type="button" class="btn btn-xs btn-ghost ${mode === "baseline" ? "btn-active" : ""}" data-tv-m="baseline">基线</button>
+        <button type="button" class="btn btn-xs btn-ghost ${mode === "candlestick" ? "btn-active" : ""}" data-tv-m="candlestick">K线</button>
+        <button type="button" class="btn btn-xs btn-ghost ${mode === "histogram" ? "btn-active" : ""}" data-tv-m="histogram">柱量</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-tv-fit="1">适配</button>
+      </span>
+    </div>
+    <div class="viz-tv-host" style="flex:1;min-height:110px;position:relative;"></div>
+  </div>`;
+  const host = container.querySelector(".viz-tv-host");
+  let chart = null;
+  let ro = null;
+  let disposed = false;
+
+  const mountTv = () => {
+    if (disposed || !host.isConnected || !window.LightweightCharts) return;
+    try { chart?.remove(); } catch { /* ignore */ }
+    host.innerHTML = "";
+    const rect = host.getBoundingClientRect();
+    chart = window.LightweightCharts.createChart(host, {
+      width: Math.max(200, Math.floor(rect.width || 420)),
+      height: Math.max(110, Math.floor(rect.height || 200)),
+      layout: {
+        background: { type: "solid", color: "transparent" },
+        textColor: dark ? "#CBD5E1" : "#334155",
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: dark ? "rgba(148,163,184,0.10)" : "rgba(15,23,42,0.06)" },
+        horzLines: { color: dark ? "rgba(148,163,184,0.10)" : "rgba(15,23,42,0.06)" },
+      },
+      rightPriceScale: { borderColor: dark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.12)" },
+      timeScale: { borderColor: dark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.12)" },
+    });
+    const color = st.color || "#22C55E";
+    if (mode === "candlestick") {
+      const s = chart.addCandlestickSeries({ upColor: "#22C55E", downColor: "#EF4444", borderVisible: false, wickUpColor: "#22C55E", wickDownColor: "#EF4444" });
+      s.setData(sortedPts.map((p, i) => {
+        const prev = i > 0 ? sortedPts[i - 1].value : p.value * 0.98;
+        const hi = Math.max(prev, p.value) * 1.03;
+        const lo = Math.min(prev, p.value) * 0.97;
+        return { time: p.time, open: Number(prev.toFixed(2)), high: Number(hi.toFixed(2)), low: Number(lo.toFixed(2)), close: p.value };
+      }));
+    } else if (mode === "baseline") {
+      const s = chart.addBaselineSeries({ baseValue: { type: "price", price: Number(avgVal.toFixed(2)) }, topLineColor: "#22C55E", topFillColor1: "rgba(34,197,94,0.28)", topFillColor2: "rgba(34,197,94,0.04)", bottomLineColor: "#EF4444", bottomFillColor1: "rgba(239,68,68,0.04)", bottomFillColor2: "rgba(239,68,68,0.28)" });
+      s.setData(sortedPts);
+    } else if (mode === "histogram") {
+      const s = chart.addHistogramSeries({ color });
+      s.setData(sortedPts.map((p, i) => ({ time: p.time, value: p.value, color: i > 0 && p.value < sortedPts[i - 1].value ? "#EF4444" : "#22C55E" })));
+    } else {
+      const s = chart.addAreaSeries({ lineColor: color, topColor: `${color}55`, bottomColor: `${color}05`, lineWidth: 2 });
+      s.setData(sortedPts);
+    }
+    chart.timeScale().fitContent();
+    chart.subscribeClick((param) => {
+      if (param?.time) opts.onSignal?.(widget, "onSeriesClick", { value: String(param.time), time: String(param.time) });
+    });
+  };
+
+  _loadVendorScript(_vendorUrl("lightweight-charts.standalone.production.js"))
+    .then(() => {
+      if (disposed || !host.isConnected) return;
+      mountTv();
+      container.querySelectorAll("[data-tv-m]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          mode = btn.dataset.tvM;
+          container.querySelectorAll("[data-tv-m]").forEach((b) => b.classList.toggle("btn-active", b === btn));
+          mountTv();
+        });
+      });
+      container.querySelector("[data-tv-fit]")?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        chart?.timeScale().fitContent();
+      });
+      if (typeof ResizeObserver !== "undefined") {
+        ro = new ResizeObserver(() => {
+          if (!host.isConnected) { ro?.disconnect(); try { chart?.remove(); } catch {} return; }
+          const r2 = host.getBoundingClientRect();
+          if (chart && r2.width > 80 && r2.height > 60) chart.applyOptions({ width: Math.floor(r2.width), height: Math.floor(r2.height) });
+        });
+        ro.observe(host);
+      }
+    })
+    .catch((err) => {
+      if (!disposed) host.innerHTML = `<div class="viz-fallback">TradingView 引擎加载失败：${_esc(err?.message)}</div>`;
+    });
+
+  container.__vizCleanup = () => {
+    disposed = true;
+    try { ro?.disconnect(); } catch { /* ignore */ }
+    try { chart?.remove(); } catch { /* ignore */ }
+    chart = null;
+  };
+}
+
+/** 5.2 Apache ECharts + echarts-stat (Apache-2.0)：统计回归拟合与 K-Means 聚类 */
+function _renderEcRegression(container, widget, rows, _palette, opts) {
+  const st = widget.style || {};
+  const dc = widget.dataConfig || {};
+  const dark = _isDarkTheme();
+  const txtC = dark ? "#CBD5E1" : "#334155";
+  const numCols = _pickNumCols(rows);
+  let algo = st.regMethod || "linear";
+
+  const rawPts = [];
+  if (rows.length >= 3 && numCols.length >= 2) {
+    const xf = dc.xField && numCols.includes(dc.xField) ? dc.xField : numCols[0];
+    const yf = dc.yField && numCols.includes(dc.yField) ? dc.yField : numCols[1];
+    rows.slice(0, 120).forEach((r) => {
+      const x = Number(r?.[xf]);
+      const y = Number(r?.[yf]);
+      if (Number.isFinite(x) && Number.isFinite(y)) rawPts.push([x, y]);
+    });
+  } else if (rows.length >= 3 && numCols.length === 1) {
+    rows.slice(0, 120).forEach((r, idx) => {
+      const y = Number(r?.[numCols[0]]);
+      if (Number.isFinite(y)) rawPts.push([idx + 1, y]);
+    });
+  }
+  if (rawPts.length < 3) {
+    for (let i = 1; i <= 24; i += 1) {
+      rawPts.push([i, Number((18 + i * 3.4 + Math.sin(i) * 8).toFixed(2))]);
+    }
+  }
+
+  container.innerHTML = `<div style="display:flex;flex-direction:column;width:100%;height:100%;">
+    <div class="viz-toolbar">
+      <span>ecStat 回归与聚类</span>
+      <span class="viz-tb-btns">
+        <button type="button" class="btn btn-xs btn-ghost ${algo === "linear" ? "btn-active" : ""}" data-reg-a="linear">线性</button>
+        <button type="button" class="btn btn-xs btn-ghost ${algo === "polynomial" ? "btn-active" : ""}" data-reg-a="polynomial">多项式</button>
+        <button type="button" class="btn btn-xs btn-ghost ${algo === "exponential" ? "btn-active" : ""}" data-reg-a="exponential">指数</button>
+        <button type="button" class="btn btn-xs btn-ghost ${algo === "kmeans" ? "btn-active" : ""}" data-reg-a="kmeans">K聚类</button>
+      </span>
+    </div>
+    <div class="viz-reg-host" style="flex:1;min-height:110px;"></div>
+  </div>`;
+  const host = container.querySelector(".viz-reg-host");
+  let chart = null;
+  let ro = null;
+  let disposed = false;
+
+  const drawReg = (ec) => {
+    if (disposed || !host.isConnected || !ec) return;
+    if (!chart) chart = ec.init(host, null, { renderer: "canvas" });
+    const ecStat = window.ecStat;
+    const gridCfg = { left: 44, right: 18, top: 28, bottom: 26 };
+    const splitLine = { lineStyle: { color: dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)" } };
+
+    if (algo === "kmeans" && ecStat?.clustering) {
+      const k = Math.min(3, Math.max(2, Math.floor(rawPts.length / 4)));
+      const res = ecStat.clustering.hierarchicalKMeans(rawPts, k, false);
+      const colors = ["#38BDF8", "#F59E0B", "#10B981", "#EC4899"];
+      const series = (res.pointsInCluster || []).map((pts2, ci) => ({
+        name: `簇 ${ci + 1}`,
+        type: "scatter",
+        symbolSize: 8,
+        itemStyle: { color: colors[ci % colors.length] },
+        data: pts2,
+      }));
+      chart.setOption({
+        tooltip: { trigger: "item" },
+        legend: { top: 2, textStyle: { color: txtC, fontSize: 10 } },
+        grid: gridCfg,
+        xAxis: { type: "value", axisLabel: { color: txtC, fontSize: 10 }, splitLine },
+        yAxis: { type: "value", axisLabel: { color: txtC, fontSize: 10 }, splitLine },
+        series,
+      }, true);
+      return;
+    }
+
+    let regPts = [];
+    let expr = "";
+    try {
+      if (ecStat?.regression) {
+        const cleanPts = algo === "exponential" ? rawPts.filter((p) => p[1] > 0) : rawPts;
+        const reg = algo === "polynomial"
+          ? ecStat.regression("polynomial", cleanPts, 3)
+          : ecStat.regression(algo, cleanPts);
+        regPts = (reg.points || []).sort((a, b) => a[0] - b[0]);
+        expr = reg.expression || "";
+      }
+    } catch { /* ignore */ }
+    chart.setOption({
+      tooltip: { trigger: "axis" },
+      title: expr ? { text: expr, right: 10, top: 2, textStyle: { color: "#38BDF8", fontSize: 10, fontWeight: 500 } } : undefined,
+      grid: gridCfg,
+      xAxis: { type: "value", axisLabel: { color: txtC, fontSize: 10 }, splitLine },
+      yAxis: { type: "value", axisLabel: { color: txtC, fontSize: 10 }, splitLine },
+      series: [
+        { name: "观测样本", type: "scatter", symbolSize: 7, itemStyle: { color: "#38BDF8", opacity: 0.85 }, data: rawPts },
+        { name: "拟合曲线", type: "line", smooth: true, showSymbol: false, lineStyle: { color: "#F59E0B", width: 2.2 }, data: regPts },
+      ],
+    }, true);
+    chart.off("click");
+    chart.on("click", (p) => opts.onSignal?.(widget, "onSeriesClick", { value: p.value }));
+  };
+
+  Promise.all([_ensureECharts(), _loadVendorScript(_vendorUrl("ecStat.min.js")).catch(() => {})])
+    .then(([ec]) => {
+      if (disposed || !host.isConnected) return;
+      drawReg(ec);
+      container.querySelectorAll("[data-reg-a]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          algo = btn.dataset.regA;
+          container.querySelectorAll("[data-reg-a]").forEach((b) => b.classList.toggle("btn-active", b === btn));
+          drawReg(ec);
+        });
+      });
+      if (typeof ResizeObserver !== "undefined") {
+        ro = new ResizeObserver(() => {
+          if (!host.isConnected) { ro?.disconnect(); try { chart?.dispose(); } catch {} return; }
+          try { chart?.resize(); } catch { /* ignore */ }
+        });
+        ro.observe(host);
+      }
+    });
+
+  container.__vizCleanup = () => {
+    disposed = true;
+    try { ro?.disconnect(); } catch { /* ignore */ }
+    try { chart?.dispose(); } catch { /* ignore */ }
+    chart = null;
+  };
+}
+
+/** 5.3 Apache ECharts 环形关系流向弦图 (ec_chord) */
+function _renderEcChord(container, widget, rows, palette, opts) {
+  const dark = _isDarkTheme();
+  const txtC = dark ? "#E2E8F0" : "#1E293B";
+  const pal = Array.isArray(palette) && palette.length ? palette : ["#38BDF8", "#10B981", "#F59E0B", "#A855F7", "#FB7185", "#22D3EE"];
+  const strCols = _pickStrCols(rows);
+  const numCols = _pickNumCols(rows);
+
+  const nodeWeights = new Map();
+  const links = [];
+  if (rows.length >= 2 && strCols.length >= 2) {
+    const sf = strCols[0];
+    const tf = strCols[1];
+    const vf = numCols[0] || "";
+    rows.slice(0, 24).forEach((r) => {
+      const s = String(r?.[sf] || "").trim();
+      const t = String(r?.[tf] || "").trim();
+      if (!s || !t || s === t) return;
+      const v = vf ? Math.max(1, Math.abs(Number(r?.[vf] || 1))) : 10;
+      nodeWeights.set(s, (nodeWeights.get(s) || 0) + v);
+      nodeWeights.set(t, (nodeWeights.get(t) || 0) + v);
+      links.push({ source: s, target: t, value: Number(v.toFixed(1)), lineStyle: { width: Math.max(1.2, Math.min(7, Math.log10(v + 10) * 1.8)), curveness: 0.32, opacity: 0.52 } });
+    });
+  }
+  if (links.length < 2) {
+    const demo = [
+      ["华东电网", "储能中心", 180], ["华东电网", "工业园区", 240], ["光伏基地", "储能中心", 210],
+      ["光伏基地", "华北枢纽", 130], ["风电集群", "华北枢纽", 195], ["储能中心", "工业园区", 160],
+    ];
+    nodeWeights.clear();
+    links.length = 0;
+    demo.forEach(([s, t, v]) => {
+      nodeWeights.set(s, (nodeWeights.get(s) || 0) + v);
+      nodeWeights.set(t, (nodeWeights.get(t) || 0) + v);
+      links.push({ source: s, target: t, value: v, lineStyle: { width: Math.max(1.5, v / 45), curveness: 0.32, opacity: 0.55 } });
+    });
+  }
+  const maxW = Math.max(1, ...nodeWeights.values());
+  const nodes = [...nodeWeights.entries()].slice(0, 16).map(([name, val], i) => ({
+    name,
+    value: Number(val.toFixed(1)),
+    symbolSize: 16 + Math.round((val / maxW) * 22),
+    itemStyle: { color: pal[i % pal.length], borderColor: dark ? "#0F172A" : "#FFFFFF", borderWidth: 1.5 },
+  }));
+
+  _mountEChart(
+    container,
+    () => ({
+      tooltip: { trigger: "item" },
+      series: [{
+        type: "graph",
+        layout: "circular",
+        circular: { rotateLabel: true },
+        roam: true,
+        label: { show: true, position: "right", color: txtC, fontSize: 10 },
+        lineStyle: { color: "source" },
+        emphasis: { focus: "adjacency", lineStyle: { opacity: 0.95, width: 4 } },
+        data: nodes,
+        links,
+      }],
+    }),
+    (p) => opts.onSignal?.(widget, "onSeriesClick", { value: p.name, val: p.value }),
+    false
+  );
+}
+
+/** 5.4 Apache ECharts 小提琴核密度分布图 (ec_violin) */
+function _renderEcViolin(container, widget, rows, palette, opts) {
+  const dark = _isDarkTheme();
+  const txtC = dark ? "#CBD5E1" : "#334155";
+  const pal = Array.isArray(palette) && palette.length ? palette : ["#38BDF8", "#10B981", "#F59E0B", "#A855F7", "#EC4899"];
+  const strCols = _pickStrCols(rows);
+  const numCols = _pickNumCols(rows);
+
+  const groups = new Map();
+  if (rows.length >= 4 && strCols.length && numCols.length) {
+    const gf = strCols[0];
+    const vf = numCols[0];
+    rows.slice(0, 120).forEach((r) => {
+      const k = String(r?.[gf] || "默认组");
+      const v = Number(r?.[vf]);
+      if (!Number.isFinite(v)) return;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(v);
+    });
+  }
+  if (groups.size < 2 || [...groups.values()].every((a) => a.length < 2)) {
+    groups.clear();
+    groups.set("华东", [62, 68, 74, 79, 82, 85, 88, 91, 95, 77, 81, 84]);
+    groups.set("华北", [55, 61, 66, 70, 72, 75, 78, 80, 68, 71, 74]);
+    groups.set("华南", [70, 76, 82, 86, 90, 92, 96, 88, 84, 89, 93]);
+    groups.set("西南", [48, 54, 59, 63, 66, 71, 74, 62, 65, 60]);
+  }
+  const catNames = [...groups.keys()].slice(0, 6);
+  const allVals = catNames.flatMap((k) => groups.get(k));
+  const gMin = Math.min(...allVals);
+  const gMax = Math.max(...allVals);
+  const span = Math.max(1e-3, gMax - gMin);
+
+  const kdeByGroup = catNames.map((k, gi) => {
+    const arr = [...groups.get(k)].sort((a, b) => a - b);
+    const med = arr[Math.floor(arr.length / 2)];
+    const q1 = arr[Math.floor(arr.length * 0.25)];
+    const q3 = arr[Math.floor(arr.length * 0.75)];
+    const bw = Math.max(span * 0.14, 0.5);
+    const samples = 20;
+    const pts2 = [];
+    let maxD = 1e-6;
+    for (let s = 0; s <= samples; s += 1) {
+      const yv = gMin + (span * s) / samples;
+      let dens = 0;
+      for (const v of arr) {
+        const z = (yv - v) / bw;
+        dens += Math.exp(-0.5 * z * z);
+      }
+      dens /= arr.length;
+      if (dens > maxD) maxD = dens;
+      pts2.push([yv, dens]);
+    }
+    return { gi, name: k, med, q1, q3, maxD, pts: pts2 };
+  });
+
+  _mountEChart(
+    container,
+    () => ({
+      tooltip: {
+        trigger: "item",
+        formatter: (p) => {
+          const d = kdeByGroup[p.dataIndex];
+          return d ? `${d.name}<br/>中位数: ${d.med.toFixed(1)}<br/>Q1~Q3: ${d.q1.toFixed(1)} ~ ${d.q3.toFixed(1)}` : "";
+        },
+      },
+      grid: { left: 42, right: 16, top: 18, bottom: 26 },
+      xAxis: { type: "category", data: catNames, axisLabel: { color: txtC, fontSize: 10 } },
+      yAxis: { type: "value", min: Math.floor(gMin - span * 0.1), max: Math.ceil(gMax + span * 0.1), axisLabel: { color: txtC, fontSize: 10 }, splitLine: { lineStyle: { color: dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)" } } },
+      series: [{
+        type: "custom",
+        renderItem: (params, api) => {
+          const d = kdeByGroup[params.dataIndex];
+          if (!d) return null;
+          const halfW = api.size([1, 0])[0] * 0.34;
+          const leftPts = [];
+          const rightPts = [];
+          d.pts.forEach(([yv, dens]) => {
+            const c = api.coord([d.gi, yv]);
+            const dx = (dens / d.maxD) * halfW;
+            rightPts.push([c[0] + dx, c[1]]);
+            leftPts.unshift([c[0] - dx, c[1]]);
+          });
+          const pQ1 = api.coord([d.gi, d.q1]);
+          const pQ3 = api.coord([d.gi, d.q3]);
+          const pMed = api.coord([d.gi, d.med]);
+          const col = pal[d.gi % pal.length];
+          return {
+            type: "group",
+            children: [
+              { type: "polygon", shape: { points: [...rightPts, ...leftPts] }, style: { fill: `${col}55`, stroke: col, lineWidth: 1.6 } },
+              { type: "line", shape: { x1: pQ1[0], y1: pQ1[1], x2: pQ3[0], y2: pQ3[1] }, style: { stroke: dark ? "#E2E8F0" : "#1E293B", lineWidth: 3 } },
+              { type: "circle", shape: { cx: pMed[0], cy: pMed[1], r: 3.5 }, style: { fill: "#FFFFFF", stroke: col, lineWidth: 1.5 } },
+            ],
+          };
+        },
+        data: kdeByGroup.map((d) => [d.gi, d.med]),
+      }],
+    }),
+    (p) => opts.onSignal?.(widget, "onSeriesClick", { value: catNames[p.dataIndex] || "" }),
+    false
+  );
+}
+
+/** 5.5 Apache ECharts 多维皮尔逊相关性热力矩阵 (ec_matrix_corr) */
+function _renderEcMatrixCorr(container, widget, rows, _palette, opts) {
+  const dark = _isDarkTheme();
+  const txtC = dark ? "#CBD5E1" : "#334155";
+  let numCols = _pickNumCols(rows).slice(0, 6);
+  let sampleRows = rows;
+  if (numCols.length < 2 || rows.length < 3) {
+    numCols = ["营收", "利润", "负荷", "能效", "满意度"];
+    sampleRows = Array.from({ length: 12 }, (_, i) => ({
+      营收: 100 + i * 12 + (i % 3) * 5,
+      利润: 30 + i * 4.1 + (i % 2) * 3,
+      负荷: 80 + i * 6 - (i % 4) * 5,
+      能效: 92 - i * 1.4 + (i % 3) * 2,
+      满意度: 84 + i * 0.9 + (i % 2) * 1.5,
+    }));
+  }
+  const pearson = (a, b) => {
+    const n = Math.min(a.length, b.length);
+    if (n < 2) return 0;
+    const ma = a.reduce((s, v) => s + v, 0) / n;
+    const mb = b.reduce((s, v) => s + v, 0) / n;
+    let num = 0; let da = 0; let db = 0;
+    for (let i = 0; i < n; i += 1) {
+      const xa = a[i] - ma; const xb = b[i] - mb;
+      num += xa * xb; da += xa * xa; db += xb * xb;
+    }
+    return da > 0 && db > 0 ? Number((num / Math.sqrt(da * db)).toFixed(2)) : 0;
+  };
+  const colArrs = numCols.map((c) => sampleRows.map((r) => Number(r?.[c] || 0)));
+  const heatData = [];
+  for (let i = 0; i < numCols.length; i += 1) {
+    for (let j = 0; j < numCols.length; j += 1) {
+      heatData.push([i, j, i === j ? 1 : pearson(colArrs[i], colArrs[j])]);
+    }
+  }
+  _mountEChart(
+    container,
+    () => ({
+      tooltip: {
+        position: "top",
+        formatter: (p) => `${numCols[p.value[0]]} × ${numCols[p.value[1]]}<br/>相关系数 r = <b>${p.value[2]}</b>`,
+      },
+      grid: { left: 56, right: 44, top: 14, bottom: 32 },
+      xAxis: { type: "category", data: numCols, axisLabel: { color: txtC, fontSize: 10, rotate: 18 } },
+      yAxis: { type: "category", data: numCols, axisLabel: { color: txtC, fontSize: 10 } },
+      visualMap: {
+        min: -1, max: 1, calculable: false, orient: "vertical", right: 2, top: "center", itemHeight: 90, itemWidth: 10,
+        textStyle: { color: txtC, fontSize: 9 },
+        inRange: { color: ["#EF4444", "#1E293B", "#0EA5E9", "#10B981"] },
+      },
+      series: [{
+        type: "heatmap",
+        data: heatData,
+        label: { show: true, fontSize: 10, color: "#F8FAFC" },
+        itemStyle: { borderColor: dark ? "#0B1220" : "#FFFFFF", borderWidth: 1.5 },
+      }],
+    }),
+    (p) => opts.onSignal?.(widget, "onSeriesClick", { x: numCols[p.value[0]], y: numCols[p.value[1]], value: p.value[2] }),
+    false
+  );
+}
+
+/** 5.6 SVG SCADA 工业工艺流程与管网动画组态（对标 FUXA，纯矢量离线） */
+function _renderScadaFlow(container, widget, rows, _palette, opts) {
+  const st = widget.style || {};
+  const preset = st.scadaPreset || "energy_station";
+  const numCols = _pickNumCols(rows);
+  const v0 = rows.length && numCols.length ? Number(rows[0][numCols[0]] || 76) : 76;
+  const v1 = rows.length > 1 && numCols.length ? Number(rows[1][numCols[0]] || 88) : 88;
+  const tankPct = Math.max(15, Math.min(95, Math.round(Math.abs(v0) % 100 || 68)));
+  const isAlarm = rows.some((r) => String(r?.health_status || r?.status || "").includes("警") || String(r?.health_status || r?.status || "").includes("故障"));
+
+  const labels = preset === "water_plant"
+    ? { n1: "原水池", n2: "1# 加压泵", n3: "膜滤工艺舱", n4: "清水储罐", unit: "m³/h" }
+    : (preset === "thermal_hvac"
+      ? { n1: "冷水机组", n2: "循环水泵", n3: "板式换热器", n4: "蓄冷罐", unit: "kW" }
+      : { n1: "光伏阵列", n2: "PCS 变流器", n3: "储能电池舱", n4: "并网母线", unit: "MW" });
+
+  const tankH = Math.round(52 * (tankPct / 100));
+  const tankY = 128 - tankH;
+  const statusCol = isAlarm ? "#F59E0B" : "#10B981";
+
+  container.innerHTML = `<div class="viz-scada-shell" style="display:flex;flex-direction:column;width:100%;height:100%;">
+    <div class="viz-toolbar">
+      <span class="mono">SCADA 工艺组态 · ${isAlarm ? "⚠ 预警联动" : "● 运行正常"}</span>
+      <span class="mono" style="font-size:10px;opacity:.8;">液位/SOC: ${tankPct}% · 出力: ${v1.toFixed(1)} ${labels.unit}</span>
+    </div>
+    <svg viewBox="0 0 560 200" style="width:100%;flex:1;min-height:130px;background:radial-gradient(circle at 50% 45%, rgba(14,165,233,0.10), rgba(6,13,26,0.65));border-radius:4px;">
+      <defs>
+        <linearGradient id="scadaLiq" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.9"/>
+          <stop offset="100%" stop-color="#0284C7" stop-opacity="0.95"/>
+        </linearGradient>
+      </defs>
+      <!-- 主工艺管网与流动粒子动画 -->
+      <path d="M 110 102 L 208 102 M 266 102 L 340 102 M 404 102 L 462 102" stroke="#1E3A5F" stroke-width="10" stroke-linecap="round"/>
+      <path class="scada-pipe-flow" d="M 110 102 L 208 102 M 266 102 L 340 102 M 404 102 L 462 102" stroke="#38BDF8" stroke-width="3.5" stroke-dasharray="10 8" fill="none"/>
+      <!-- 节点 1：源端设备/储罐 -->
+      <g class="scada-node" data-sc-id="n1" data-sc-lbl="${_esc(labels.n1)}" style="cursor:pointer;">
+        <rect x="28" y="64" width="82" height="76" rx="8" fill="#0F1D35" stroke="#38BDF8" stroke-width="1.8"/>
+        <rect x="34" y="${tankY}" width="70" height="${tankH}" rx="4" fill="url(#scadaLiq)"/>
+        <text x="69" y="54" text-anchor="middle" fill="#E2E8F0" font-size="11" font-weight="600">${_esc(labels.n1)}</text>
+        <text x="69" y="156" text-anchor="middle" fill="#38BDF8" font-size="10" class="mono">${tankPct}%</text>
+      </g>
+      <!-- 节点 2：旋转叶轮水泵/变流器 -->
+      <g class="scada-node" data-sc-id="n2" data-sc-lbl="${_esc(labels.n2)}" style="cursor:pointer;">
+        <circle cx="237" cy="102" r="29" fill="#0F1D35" stroke="${statusCol}" stroke-width="2.2"/>
+        <g transform="translate(237,102)">
+          <g class="scada-impeller">
+            <path d="M-14 0 L14 0 M0 -14 L0 14 M-10 -10 L10 10 M-10 10 L10 -10" stroke="${statusCol}" stroke-width="2.2" stroke-linecap="round"/>
+          </g>
+        </g>
+        <text x="237" y="58" text-anchor="middle" fill="#E2E8F0" font-size="11" font-weight="600">${_esc(labels.n2)}</text>
+        <text x="237" y="152" text-anchor="middle" fill="${statusCol}" font-size="10" class="mono">RUN · 1480rpm</text>
+      </g>
+      <!-- 节点 3：工艺控制阀门/储能舱 -->
+      <g class="scada-node" data-sc-id="n3" data-sc-lbl="${_esc(labels.n3)}" style="cursor:pointer;">
+        <rect x="340" y="70" width="64" height="64" rx="8" fill="#0F1D35" stroke="#2DD4BF" stroke-width="1.8"/>
+        <polygon points="354,90 372,102 354,114" fill="#2DD4BF"/>
+        <polygon points="390,90 372,102 390,114" fill="#2DD4BF"/>
+        <text x="372" y="58" text-anchor="middle" fill="#E2E8F0" font-size="11" font-weight="600">${_esc(labels.n3)}</text>
+        <text x="372" y="152" text-anchor="middle" fill="#2DD4BF" font-size="10" class="mono">OPEN · 92%</text>
+      </g>
+      <!-- 节点 4：输出汇流母线/终端 -->
+      <g class="scada-node" data-sc-id="n4" data-sc-lbl="${_esc(labels.n4)}" style="cursor:pointer;">
+        <rect x="462" y="66" width="76" height="72" rx="8" fill="#0F1D35" stroke="#F59E0B" stroke-width="1.8"/>
+        <text x="500" y="98" text-anchor="middle" fill="#FDE68A" font-size="14" font-weight="700" class="mono">${v1.toFixed(1)}</text>
+        <text x="500" y="116" text-anchor="middle" fill="#94A3B8" font-size="10">${_esc(labels.unit)}</text>
+        <text x="500" y="54" text-anchor="middle" fill="#E2E8F0" font-size="11" font-weight="600">${_esc(labels.n4)}</text>
+      </g>
+    </svg>
+  </div>`;
+
+  container.querySelectorAll(".scada-node").forEach((g) => {
+    g.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      opts.onSignal?.(widget, "onNodeClick", { id: g.dataset.scId, value: g.dataset.scLbl, label: g.dataset.scLbl });
+    });
+  });
+  container.__vizCleanup = null;
+}
+
+/** 5.7 交互式多维透视迷你图矩阵 (pivot_spark) */
+function _renderPivotSpark(container, widget, rows, _palette, opts) {
+  const strCols = _pickStrCols(rows);
+  const numCols = _pickNumCols(rows);
+  let items = [];
+  if (rows.length && numCols.length) {
+    const dimF = strCols[0] || Object.keys(rows[0])[0];
+    const m1 = numCols[0];
+    const m2 = numCols[1] || numCols[0];
+    const grp = new Map();
+    rows.slice(0, 60).forEach((r) => {
+      const k = String(r?.[dimF] || "其他");
+      if (!grp.has(k)) grp.set(k, { name: k, sum1: 0, sum2: 0, trend: [] });
+      const o = grp.get(k);
+      const v1 = Number(r?.[m1] || 0);
+      o.sum1 += v1;
+      o.sum2 += Number(r?.[m2] || 0);
+      o.trend.push(v1);
+    });
+    items = [...grp.values()].slice(0, 10).map((o, i) => {
+      const tr = o.trend.length >= 3 ? o.trend.slice(-8) : [o.sum1 * 0.72, o.sum1 * 0.85, o.sum1 * 0.81, o.sum1 * 0.94, o.sum1];
+      const delta = tr.length >= 2 && tr[0] ? ((tr[tr.length - 1] - tr[0]) / Math.abs(tr[0])) * 100 : (i % 2 ? -3.4 : 8.6);
+      return { name: o.name, v1: o.sum1, v2: o.sum2, delta, trend: tr };
+    });
+  } else {
+    items = [
+      { name: "华东大区", v1: 1286, v2: 342, delta: 12.4, trend: [880, 940, 1020, 1110, 1190, 1286] },
+      { name: "华南大区", v1: 1045, v2: 289, delta: 8.1, trend: [820, 860, 890, 960, 995, 1045] },
+      { name: "华北大区", v1: 874, v2: 218, delta: -2.6, trend: [920, 910, 905, 890, 882, 874] },
+      { name: "西南大区", v1: 726, v2: 196, delta: 15.2, trend: [540, 580, 610, 660, 695, 726] },
+    ];
+  }
+  let sortAsc = false;
+  const maxV1 = Math.max(1, ...items.map((x) => Math.abs(x.v1)));
+  const makeSparkSvg = (arr, col) => {
+    const mn = Math.min(...arr);
+    const mx = Math.max(...arr);
+    const sp = Math.max(1e-3, mx - mn);
+    const pts2 = arr.map((v, i) => `${((i / Math.max(1, arr.length - 1)) * 68 + 2).toFixed(1)},${(18 - ((v - mn) / sp) * 14).toFixed(1)}`).join(" ");
+    return `<svg width="72" height="20" viewBox="0 0 72 20" style="vertical-align:middle;"><polyline fill="none" stroke="${col}" stroke-width="1.8" points="${pts2}"/></svg>`;
+  };
+  const renderTbl = () => {
+    const sorted = [...items].sort((a, b) => (sortAsc ? a.v1 - b.v1 : b.v1 - a.v1));
+    const tot1 = sorted.reduce((s, x) => s + x.v1, 0);
+    container.innerHTML = `<div style="width:100%;height:100%;overflow:auto;">
+      <table class="viz-pivot-tbl" style="width:100%;border-collapse:collapse;font-size:11.5px;">
+        <thead>
+          <tr>
+            <th style="text-align:left;padding:5px 6px;">维度</th>
+            <th style="text-align:right;padding:5px 6px;cursor:pointer;" data-ps-sort="1">核心值 ${sortAsc ? "▲" : "▼"}</th>
+            <th style="text-align:right;padding:5px 6px;">趋势变化</th>
+            <th style="text-align:center;padding:5px 6px;">迷你走势</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${sorted.map((it, idx) => {
+            const heat = Math.min(0.32, (Math.abs(it.v1) / maxV1) * 0.28).toFixed(2);
+            const up = it.delta >= 0;
+            const col = up ? "#10B981" : "#EF4444";
+            return `<tr data-ps-idx="${idx}" style="cursor:pointer;border-bottom:1px solid rgba(148,163,184,0.14);">
+              <td style="padding:4px 6px;font-weight:500;">${_esc(it.name)}</td>
+              <td class="mono" style="padding:4px 6px;text-align:right;background:rgba(56,189,248,${heat});">${it.v1.toFixed(1)}</td>
+              <td class="mono" style="padding:4px 6px;text-align:right;color:${col};">${up ? "▲" : "▼"} ${Math.abs(it.delta).toFixed(1)}%</td>
+              <td style="padding:2px 6px;text-align:center;">${makeSparkSvg(it.trend, col)}</td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+        <tfoot>
+          <tr style="font-weight:700;background:rgba(148,163,184,0.12);">
+            <td style="padding:4px 6px;">合计 (${sorted.length})</td>
+            <td class="mono" style="padding:4px 6px;text-align:right;">${tot1.toFixed(1)}</td>
+            <td colspan="2" style="padding:4px 6px;text-align:right;font-size:10px;opacity:.75;">点击列头排序 · 点击行联动</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>`;
+    container.querySelector("[data-ps-sort]")?.addEventListener("click", () => { sortAsc = !sortAsc; renderTbl(); });
+    container.querySelectorAll("[data-ps-idx]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const it = sorted[Number(tr.dataset.psIdx)];
+        if (it) opts.onSignal?.(widget, "onRowClick", { value: it.name, label: it.name, val: it.v1 });
+      });
+    });
+  };
+  renderTbl();
+  container.__vizCleanup = null;
+}
+
+/** 5.8 工业安防实时视频流监控 (viz_hls_video · hls.js Apache-2.0) */
+function _renderHlsVideo(container, widget, _rows, _palette, _opts) {
+  const st = widget.style || {};
+  const streamUrl = String(st.streamUrl || "").trim();
+  const camLabel = String(st.camLabel || widget.title || "CAM-01 · 主控巡检通道");
+  let hls = null;
+  let timer = null;
+  let disposed = false;
+
+  if (!streamUrl) {
+    container.innerHTML = `<div class="viz-hls-sim" style="position:relative;width:100%;height:100%;background:radial-gradient(circle at 50% 45%,#0f1f3a,#050b16);border-radius:4px;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding:8px;color:#E2E8F0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;z-index:2;">
+        <span><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#EF4444;margin-right:5px;"></span>LIVE · ${_esc(camLabel)}</span>
+        <span class="mono" data-hls-clock="1">${new Date().toLocaleTimeString()}</span>
+      </div>
+      <div style="position:relative;flex:1;margin:6px 0;border:1px solid rgba(56,189,248,0.22);border-radius:4px;display:flex;align-items:center;justify-content:center;">
+        <div style="position:absolute;left:18%;top:22%;width:32%;height:48%;border:1.5px dashed #22C55E;border-radius:3px;">
+          <span style="position:absolute;left:0;top:-15px;background:#22C55E;color:#052e16;font-size:9.5px;padding:0 4px;font-weight:700;">AI 巡检正常 99.2%</span>
+        </div>
+        <div style="text-align:center;font-size:11px;color:#94A3B8;">HLS / MP4 视频监控就绪<br/><span style="font-size:10px;opacity:.75;">在右侧属性栏填写 .m3u8 或 .mp4 流地址即可直连播放</span></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:10px;color:#94A3B8;" class="mono">
+        <span>1080P · 25fps · H.264</span>
+        <span>hls.js 1.5.17 离线就绪</span>
+      </div>
+    </div>`;
+    const clk = container.querySelector("[data-hls-clock]");
+    timer = setInterval(() => { if (clk && clk.isConnected) clk.textContent = new Date().toLocaleTimeString(); }, 1000);
+    container.__vizCleanup = () => { disposed = true; if (timer) clearInterval(timer); };
+    return;
+  }
+
+  container.innerHTML = `<div style="display:flex;flex-direction:column;width:100%;height:100%;background:#050b16;border-radius:4px;overflow:hidden;">
+    <div class="viz-toolbar">
+      <span class="mono">📹 ${_esc(camLabel)}</span>
+      <span class="viz-tb-btns">
+        <button type="button" class="btn btn-xs btn-ghost" data-hls-mute="1">🔇静音</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-hls-fs="1">⛶全屏</button>
+      </span>
+    </div>
+    <video muted autoplay playsinline controls style="width:100%;flex:1;min-height:110px;object-fit:contain;background:#000;"></video>
+  </div>`;
+  const video = container.querySelector("video");
+  container.querySelector("[data-hls-mute]")?.addEventListener("click", () => { if (video) video.muted = !video.muted; });
+  container.querySelector("[data-hls-fs]")?.addEventListener("click", () => { video?.requestFullscreen?.().catch(() => {}); });
+
+  if (/\.m3u8(\?|$)/i.test(streamUrl)) {
+    _loadVendorScript(_vendorUrl("hls.min.js"))
+      .then(() => {
+        if (disposed || !video.isConnected) return;
+        if (window.Hls && window.Hls.isSupported()) {
+          hls = new window.Hls({ lowLatencyMode: true });
+          hls.loadSource(streamUrl);
+          hls.attachMedia(video);
+        } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+          video.src = streamUrl;
+        }
+      })
+      .catch(() => { if (!disposed) video.src = streamUrl; });
+  } else {
+    video.src = streamUrl;
+  }
+
+  container.__vizCleanup = () => {
+    disposed = true;
+    try { hls?.destroy(); } catch { /* ignore */ }
+    hls = null;
+    try { video.pause(); video.removeAttribute("src"); video.load(); } catch { /* ignore */ }
+  };
+}
+
 // ==================== 统一派发入口 ====================
 
 export function renderVizEngineWidget(container, widget, rows, palette, opts = {}) {
@@ -1530,6 +2446,10 @@ export function renderVizEngineWidget(container, widget, rows, palette, opts = {
     case "viz_cyto_topo": return _renderCytoTopo(container, widget, safeRows, palette, opts);
     case "viz_gantt": return _renderGanttWidget(container, widget, safeRows, palette, opts);
     case "viz_timeline": return _renderTimelineWidget(container, widget, safeRows, palette, opts);
+    case "viz_tv_chart": return _renderTvChartWidget(container, widget, safeRows, palette, opts);
+    case "scada_flow": return _renderScadaFlow(container, widget, safeRows, palette, opts);
+    case "pivot_spark": return _renderPivotSpark(container, widget, safeRows, palette, opts);
+    case "viz_hls_video": return _renderHlsVideo(container, widget, safeRows, palette, opts);
     case "ec_waterfall": return _renderEcWaterfall(container, widget, safeRows, palette, opts);
     case "ec_calendar_heat": return _renderEcCalendarHeat(container, widget, safeRows, palette, opts);
     case "ec_bullet": return _renderEcBullet(container, widget, safeRows, palette, opts);
@@ -1543,6 +2463,10 @@ export function renderVizEngineWidget(container, widget, rows, palette, opts = {
     case "ec_dumbbell": return _renderEcDumbbell(container, widget, safeRows, palette, opts);
     case "ec_mindmap": return _renderEcMindmap(container, widget, safeRows, palette, opts);
     case "ec_race_bar": return _renderEcRaceBar(container, widget, safeRows, palette, opts);
+    case "ec_regression": return _renderEcRegression(container, widget, safeRows, palette, opts);
+    case "ec_chord": return _renderEcChord(container, widget, safeRows, palette, opts);
+    case "ec_violin": return _renderEcViolin(container, widget, safeRows, palette, opts);
+    case "ec_matrix_corr": return _renderEcMatrixCorr(container, widget, safeRows, palette, opts);
     default:
       container.innerHTML = `<div class="viz-fallback">未知可视化组件: ${_esc(widget.type)}</div>`;
   }

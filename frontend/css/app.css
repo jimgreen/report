@@ -12542,3 +12542,11 @@ td.is-cell-editable:hover {
   color: #B45309;
   border-color: #F59E0B;
 }
+
+/* v24.1 开源可视化组件扩展动画与透视迷你图样式 */
+@keyframes scadaDash { to { stroke-dashoffset: -36; } }
+@keyframes scadaSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.scada-pipe-flow { animation: scadaDash 1.4s linear infinite; }
+.scada-impeller { animation: scadaSpin 2.6s linear infinite; transform-origin: 0 0; }
+.viz-pivot-tbl th { background: rgba(148, 163, 184, 0.14); font-weight: 600; position: sticky; top: 0; }
+.viz-pivot-tbl tbody tr:hover { background: rgba(56, 189, 248, 0.12); }
