@@ -567,16 +567,20 @@ class RealtimeHub:
 
     async def poll_loop(self, stop_event: asyncio.Event) -> None:
         """后台按需轻量探测协程：仅对有在线观众且显式启用轮询的数据集做低开销探测。"""
+        def _fetch_poll_meta() -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
+            with get_meta_conn() as conn:
+                ds_rows_l = [dict(r) for r in conn.execute("SELECT * FROM datasets").fetchall()]
+                src_map_l = {
+                    r["id"]: dict(r)
+                    for r in conn.execute("SELECT * FROM datasources").fetchall()
+                }
+            return ds_rows_l, src_map_l
+
         while not stop_event.is_set():
             try:
                 active = self.active_dataset_codes()
                 if active:
-                    with get_meta_conn() as conn:
-                        ds_rows = [dict(r) for r in conn.execute("SELECT * FROM datasets").fetchall()]
-                        src_map = {
-                            r["id"]: dict(r)
-                            for r in conn.execute("SELECT * FROM datasources").fetchall()
-                        }
+                    ds_rows, src_map = await asyncio.to_thread(_fetch_poll_meta)
                     now_ts = time.monotonic()
                     for ds in ds_rows:
                         code = ds["code"]

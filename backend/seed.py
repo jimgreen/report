@@ -6,17 +6,51 @@ import json
 from backend.db import get_meta_conn, get_sample_db_path, now_iso
 
 
-SEED_ALL_VERSION = "v24.3"
+SEED_ALL_VERSION = "v24.4"
+_BUILTIN_SQLITE_NAMES = (
+    "sample_business.db",
+    "energy_demo.db",
+    "industry_demo.db",
+    "spatiotemporal_demo.db",
+    "v22_showcase.db",
+)
+
+
+def _heal_builtin_sqlite_paths(conn: Any, ts: str) -> None:
+    """轻量自愈 5 大内置 SQLite 示范库数据源路径（目录迁移后仍保证零报错）。"""
+    from pathlib import Path
+    from backend.db import get_data_dir
+
+    data_dir = get_data_dir()
+    rows = conn.execute("SELECT id, config_json FROM datasources WHERE type = 'sqlite'").fetchall()
+    for row in rows:
+        try:
+            cfg = json.loads(row["config_json"] or "{}")
+        except Exception:
+            continue
+        cur_p = str(cfg.get("path") or "").strip()
+        if not cur_p:
+            continue
+        fname = Path(cur_p).name.lower()
+        if fname in _BUILTIN_SQLITE_NAMES:
+            expected = str(data_dir / fname)
+            if cur_p != expected and Path(expected).exists():
+                cfg["path"] = expected
+                conn.execute(
+                    "UPDATE datasources SET config_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(cfg, ensure_ascii=False), ts, row["id"]),
+                )
 
 
 def seed_initial_data() -> None:
-    """确保内置示例数据源、数据集、字典、报表模板与 大屏就绪（幂等写入，带版本门控快路径）。"""
+    """确保内置示例数据源、数据集、字典、报表模板与 大屏就绪（幂等写入，带版本门控快路径与路径自愈）。"""
     with get_meta_conn() as conn:
         ts = now_iso()
         sample_db = str(get_sample_db_path())
 
-        # 版本门控快路径：若已完成当前版本全量初始化且核心三端资产非空，跳过耗时的重复幂等扫描
+        # 版本门控快路径：先自愈内置示例库路径，若已完成当前版本全量初始化且核心三端资产非空，跳过耗时的重复幂等扫描
         try:
+            _heal_builtin_sqlite_paths(conn, ts)
             ver_row = conn.execute("SELECT value_json FROM system_settings WHERE key = 'seed_all_ver'").fetchone()
             if ver_row and str(ver_row["value_json"] or "") == SEED_ALL_VERSION:
                 c_dash = conn.execute("SELECT COUNT(*) FROM dashboards").fetchone()[0]

@@ -690,6 +690,7 @@ def render_published_site_html(
     seo_desc = str(site_meta.get("seoDescription") or site_meta.get("subtitle") or "")
     favicon_url = str(site_meta.get("faviconUrl") or "").strip()
     custom_css = str((cfg.get("interaction") or {}).get("customCss") or "")
+    custom_css_safe = re.sub(r"</\s*style", "<\\/style", custom_css, flags=re.IGNORECASE)
     themes_json = json.dumps(WEB_THEME_PRESETS, ensure_ascii=False)
     bgs_json = json.dumps(WEB_BG_PRESETS, ensure_ascii=False)
     logos_json = json.dumps(WEB_LOGO_PRESETS, ensure_ascii=False)
@@ -861,7 +862,7 @@ def render_published_site_html(
     .ws-empty {{ padding: 32px; text-align: center; color: var(--ws-muted); font-size: 13px; }}
     @media (prefers-reduced-motion: reduce) {{ .ws-sidebar, .ws-nav-indicator, .ws-grp-children, .ws-grp-caret {{ transition: none !important; }} }}
   </style>
-  <style id="wsCustomCss">{custom_css}</style>
+  <style id="wsCustomCss">{custom_css_safe}</style>
 </head>
 <body>
   <div class="ws-bg-layer" id="wsBgLayer"></div>
@@ -962,7 +963,7 @@ def render_published_site_html(
       return offlineBundlePromise;
     }}
     function escHtml(s) {{
-      return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }}
     function safeUrl(u) {{
       const s = String(u || "").trim();
@@ -2394,10 +2395,13 @@ def build_web_site_package_zip(
                     "config": d_cfg,
                 })
 
-            src_rows = conn.execute("SELECT * FROM datasources ORDER BY id ASC").fetchall()
+            if needed_src_ids:
+                src_rows = conn.execute("SELECT * FROM datasources ORDER BY id ASC").fetchall()
+            else:
+                src_rows = []
             for sr in src_rows:
                 sid = int(sr["id"])
-                if needed_src_ids and sid not in needed_src_ids:
+                if sid not in needed_src_ids:
                     continue
                 try:
                     raw_cfg = json.loads(sr["config_json"] or "{}")

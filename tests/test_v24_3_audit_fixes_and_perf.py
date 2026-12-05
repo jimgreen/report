@@ -182,7 +182,7 @@ def test_v24_3_frontend_critical_fixes_regression_guards():
 
     scr_js = (ROOT / "frontend" / "js" / "designer_screen.js").read_text(encoding="utf-8")
     assert '"viz_hls_video"' in scr_js
-    assert "this._renderWireOverlay?.();" in scr_js
+    assert "this._renderWireOverlay?.(canvas);" in scr_js
 
     wl_js = (ROOT / "frontend" / "js" / "widget_library.js").read_text(encoding="utf-8")
     assert 'it.group !== "viz_pro"' in wl_js

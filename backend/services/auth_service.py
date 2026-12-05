@@ -111,10 +111,8 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    """校验明文密码与存储哈希是否匹配。"""
-    if not stored_hash:
-        return True
-    if "$" not in stored_hash:
+    """校验明文密码与存储哈希是否匹配（空哈希一律拒绝）。"""
+    if not stored_hash or "$" not in stored_hash:
         return False
     salt, expected = stored_hash.split("$", 1)
     dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
@@ -578,7 +576,13 @@ def consume_embed_ticket(ticket: str, *, peek_only: bool = False) -> dict[str, A
         if int(row["expires_at"]) < now_ts or int(row["used_count"]) >= int(row["max_uses"]):
             return None
         if not peek_only:
-            conn.execute("UPDATE embed_tickets SET used_count = used_count + 1 WHERE ticket = ?", (t,))
+            cur = conn.execute(
+                "UPDATE embed_tickets SET used_count = used_count + 1 "
+                "WHERE ticket = ? AND used_count < max_uses AND expires_at >= ?",
+                (t, now_ts),
+            )
+            if (cur.rowcount or 0) != 1:
+                return None
     remain = max(60, int(row["expires_at"]) - now_ts)
     sess_token = sign_session(row["username"], row["role"], row["tenant_id"] or "default", ttl_sec=remain)
     return {

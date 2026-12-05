@@ -80,7 +80,7 @@ function _esc(s) {
 
 function _isDarkTheme(container = null) {
   if (container?.closest?.(".bi-skin-clean_light, .bi-skin-light, .doc-paper, .ws-theme-light")) return false;
-  if (container?.closest?.(".bi-skin-dark, .bi-skin-cyber, .bi-skin-scifi")) return true;
+  if (container?.closest?.(".bi-skin-deep_blue, .bi-skin-black_gold, .bi-skin-emerald_industrial, .bi-skin-cyber_cyan, .bi-skin-carbon_amber, .bi-skin-dark, .bi-skin-cyber, .bi-skin-scifi")) return true;
   const th = document.documentElement?.getAttribute("data-theme") || "";
   return th.includes("dark") || th.includes("cyber") || th.includes("scifi") || th === "";
 }
@@ -185,7 +185,7 @@ function _mountEChart(container, buildOptionFn, onClickCb, needsGL = false) {
 // ==================== 1. Apache ECharts-GL 3D 系列 (4) ====================
 
 function _renderGlBar3D(container, widget, rows, palette, opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const st = widget.style || {};
   const dc = widget.dataConfig || {};
@@ -238,7 +238,7 @@ function _renderGlBar3D(container, widget, rows, palette, opts) {
 }
 
 function _renderGlSurface3D(container, widget, rows, _palette, _opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const numCols = _pickNumCols(rows);
   const seedVals = rows.length && numCols.length ? rows.slice(0, 24).map((r) => Number(r?.[numCols[0]] || 0)) : [];
@@ -280,7 +280,7 @@ function _renderGlSurface3D(container, widget, rows, _palette, _opts) {
 }
 
 function _renderGlScatter3D(container, widget, rows, _palette, opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const numCols = _pickNumCols(rows);
   const strCols = _pickStrCols(rows);
@@ -317,7 +317,7 @@ function _renderGlScatter3D(container, widget, rows, _palette, opts) {
 }
 
 function _renderGlGlobe(container, widget, _rows, _palette, _opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const tex = _buildOfflineGlobeTexture(dark);
   const arcs = [
     [[116.4, 39.9], [121.5, 31.2]],
@@ -395,7 +395,7 @@ function _renderUplotScope(container, widget, rows, _palette, _opts) {
   _loadVendorCss(_vendorUrl("uPlot.min.css"));
   const st = widget.style || {};
   const numCols = _pickNumCols(rows);
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const colors = ["#38BDF8", "#F59E0B", "#10B981", "#A855F7"];
 
   const xs = [];
@@ -532,7 +532,7 @@ function _renderUplotScope(container, widget, rows, _palette, _opts) {
 
 function _renderMermaidWidget(container, widget, rows, _palette, _opts) {
   const st = widget.style || {};
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   let code = String(st.mermaidCode || "").trim();
   if (!code) {
     if (rows.length >= 2) {
@@ -566,7 +566,7 @@ function _renderMermaidWidget(container, widget, rows, _palette, _opts) {
 
 function _renderCytoTopo(container, widget, rows, _palette, opts) {
   const st = widget.style || {};
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const strCols = _pickStrCols(rows);
   let elements = [];
   if (Array.isArray(st.nodes) && st.nodes.length) {
@@ -882,7 +882,7 @@ function _renderTimelineWidget(container, widget, rows, _palette, opts) {
 // ==================== 3. Apache ECharts 商业分析补全系列 (3) ====================
 
 function _renderEcWaterfall(container, widget, rows, _palette, opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const dc = widget.dataConfig || {};
   const strCols = _pickStrCols(rows);
@@ -939,7 +939,7 @@ function _renderEcWaterfall(container, widget, rows, _palette, opts) {
 }
 
 function _renderEcCalendarHeat(container, widget, rows, _palette, _opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const numCols = _pickNumCols(rows);
   const byDay = new Map();
@@ -990,7 +990,7 @@ function _renderEcCalendarHeat(container, widget, rows, _palette, _opts) {
 }
 
 function _renderEcBullet(container, widget, rows, _palette, opts) {
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const strCols = _pickStrCols(rows);
   const numCols = _pickNumCols(rows);
@@ -1094,7 +1094,7 @@ function _detectXyWidePairs(rows, st = {}) {
 function _renderXyCurve(container, widget, rows, palette, opts) {
   const st = widget.style || {};
   const dc = widget.dataConfig || {};
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const gridC = dark ? "rgba(148,163,184,0.14)" : "rgba(15,23,42,0.1)";
   const colors = ["#38BDF8", "#F59E0B", "#34D399", "#A855F7", "#F43F5E", "#60A5FA", "#FACC15", "#2DD4BF"];
@@ -1215,7 +1215,7 @@ function _pickDimAndNums(rows, dc = {}) {
 }
 
 function _renderEcHistogramPareto(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const gridC = dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)";
   const dc = widget.dataConfig || {};
@@ -1272,7 +1272,7 @@ function _renderEcHistogramPareto(container, widget, rows, palette, opts) {
 }
 
 function _renderEcStackedBar(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const gridC = dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)";
   const st = widget.style || {};
@@ -1317,7 +1317,7 @@ function _renderEcStackedBar(container, widget, rows, palette, opts) {
 }
 
 function _renderEcHbar(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const gridC = dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)";
   const dc = widget.dataConfig || {};
@@ -1371,7 +1371,7 @@ function _renderEcHbar(container, widget, rows, palette, opts) {
 }
 
 function _renderEcAreaStack(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const gridC = dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)";
   const dc = widget.dataConfig || {};
@@ -1411,7 +1411,7 @@ function _renderEcAreaStack(container, widget, rows, palette, opts) {
 }
 
 function _renderEcNestedPie(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const dc = widget.dataConfig || {};
   const { dim, dimCols, y1 } = _pickDimAndNums(rows, dc);
@@ -1451,7 +1451,7 @@ function _renderEcNestedPie(container, widget, rows, palette, opts) {
 }
 
 function _renderEcRadialBar(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const dc = widget.dataConfig || {};
   const { dim, y1 } = _pickDimAndNums(rows, dc);
@@ -1483,7 +1483,7 @@ function _renderEcRadialBar(container, widget, rows, palette, opts) {
 }
 
 function _renderEcDumbbell(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const gridC = dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)";
   const dc = widget.dataConfig || {};
@@ -1528,7 +1528,7 @@ function _renderEcDumbbell(container, widget, rows, palette, opts) {
 }
 
 function _renderEcMindmap(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#E2E8F0" : "#1E293B";
   const st = widget.style || {};
   const dc = widget.dataConfig || {};
@@ -1585,7 +1585,7 @@ function _renderEcMindmap(container, widget, rows, palette, opts) {
 }
 
 function _renderEcRaceBar(container, widget, rows, palette, opts) {
-  const dark = palette?.dark !== false;
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const gridC = dark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.08)";
   const dc = widget.dataConfig || {};
@@ -1692,7 +1692,7 @@ function _renderEcRaceBar(container, widget, rows, palette, opts) {
 function _renderTvChartWidget(container, widget, rows, _palette, opts) {
   const st = widget.style || {};
   const dc = widget.dataConfig || {};
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const numCols = _pickNumCols(rows);
   const strCols = _pickStrCols(rows);
 
@@ -1831,7 +1831,7 @@ function _renderTvChartWidget(container, widget, rows, _palette, opts) {
 function _renderEcRegression(container, widget, rows, _palette, opts) {
   const st = widget.style || {};
   const dc = widget.dataConfig || {};
-  const dark = _isDarkTheme();
+  const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
   const numCols = _pickNumCols(rows);
   let algo = st.regMethod || "linear";
@@ -1965,7 +1965,7 @@ function _renderEcRegression(container, widget, rows, _palette, opts) {
 function _renderEcChord(container, widget, rows, palette, opts) {
   const dark = _isDarkTheme(container);
   const txtC = dark ? "#E2E8F0" : "#1E293B";
-  const pal = Array.isArray(palette) && palette.length ? palette : ["#38BDF8", "#10B981", "#F59E0B", "#A855F7", "#FB7185", "#22D3EE"];
+  const pal = Array.isArray(palette?.series) && palette.series.length ? palette.series : (Array.isArray(palette) && palette.length ? palette : ["#38BDF8", "#10B981", "#F59E0B", "#A855F7", "#FB7185", "#22D3EE"]);
   const dc = widget.dataConfig || {};
   const strCols = _pickStrCols(rows);
   const numCols = _pickNumCols(rows);
@@ -2032,7 +2032,7 @@ function _renderEcChord(container, widget, rows, palette, opts) {
 function _renderEcViolin(container, widget, rows, palette, opts) {
   const dark = _isDarkTheme(container);
   const txtC = dark ? "#CBD5E1" : "#334155";
-  const pal = Array.isArray(palette) && palette.length ? palette : ["#38BDF8", "#10B981", "#F59E0B", "#A855F7", "#EC4899"];
+  const pal = Array.isArray(palette?.series) && palette.series.length ? palette.series : (Array.isArray(palette) && palette.length ? palette : ["#38BDF8", "#10B981", "#F59E0B", "#A855F7", "#EC4899"]);
   const dc = widget.dataConfig || {};
   const strCols = _pickStrCols(rows);
   const numCols = _pickNumCols(rows);
@@ -2209,10 +2209,13 @@ function _renderScadaFlow(container, widget, rows, _palette, opts) {
   const preset = st.scadaPreset || "energy_station";
   const numCols = _pickNumCols(rows);
   const vf = dc.yField && rows[0]?.[dc.yField] !== undefined ? dc.yField : (numCols[0] || "");
-  const v0 = rows.length && vf ? Number(rows[0][vf] || 76) : 76;
-  const v1 = rows.length > 1 && vf ? Number(rows[1][vf] || 88) : 88;
+  const v0Raw = rows.length && vf ? Number(rows[0][vf]) : NaN;
+  const v1Raw = rows.length > 1 && vf ? Number(rows[1][vf]) : v0Raw;
+  const v0 = Number.isFinite(v0Raw) ? v0Raw : 76;
+  const v1 = Number.isFinite(v1Raw) ? v1Raw : 88;
   const gradId = `scadaLiq_${String(widget.id || "w").replace(/[^a-zA-Z0-9_-]/g, "")}_${Math.floor(Math.random() * 9999)}`;
-  const tankPct = Math.max(15, Math.min(95, Math.round(Math.abs(v0) % 100 || 68)));
+  const pctNorm = v0 >= 0 && v0 <= 100 ? v0 : (Math.abs(v0) % 100);
+  const tankPct = Math.max(0, Math.min(100, Math.round(pctNorm)));
   const isAlarm = rows.some((r) => String(r?.health_status || r?.status || "").includes("警") || String(r?.health_status || r?.status || "").includes("故障"));
 
   const labels = preset === "water_plant"

@@ -79,9 +79,18 @@ app = FastAPI(
 import re
 
 _PROD_PUBLIC_POST_SUFFIXES = (
-    "/render", "/export", "/export-ofd", "/query", "/data", "/preview", "/verify",
+    "/render", "/export", "/export-ofd", "/query", "/data", "/verify",
     "/auth/login", "/auth/logout", "/auth/refresh", "/auth/embed-ticket/exchange",
     "/realtime/notify", "/param-options", "/ai/chat2bi", "/mcp", "/nl/query", "/edge-sync/hq-receive",
+)
+_PROD_ADMIN_GET_PREFIXES = (
+    "/api/system/backup",
+    "/api/fs/",
+    "/api/shares",
+    "/api/users",
+    "/api/audit-logs",
+    "/api/security/",
+    "/api/sso/providers",
 )
 _ACL_PATH_RE = re.compile(r"^/api/(reports|dashboards|documents|portals)/(\d+)(?:/([a-zA-Z0-9_-]+))?$")
 _ACL_TYPE_MAP = {"reports": "report", "dashboards": "dashboard", "documents": "document", "portals": "portal"}
@@ -104,18 +113,23 @@ async def prod_rbac_guard(request: Request, call_next):
         "lang": lang,
     })
     try:
-        if get_runtime_mode() == "prod" and request.method in ("POST", "PUT", "DELETE") and request.url.path.startswith("/api/"):
+        if get_runtime_mode() == "prod" and request.url.path.startswith("/api/"):
             path = request.url.path
-            if not any(path.endswith(sfx) for sfx in _PROD_PUBLIC_POST_SUFFIXES):
-                role = sess.get("role") if sess else ""
-                is_ds_path = path.startswith("/api/datasources")
-                allowed = (
-                    role == "admin"
-                    or (role == "dba" and is_ds_path)
-                    or (role == "designer" and not path.startswith("/api/users"))
-                )
-                if not sess or not allowed:
-                    return JSONResponse(status_code=403, content={"detail": "生产只读模式：当前角色无权执行修改操作"})
+            role = sess.get("role") if sess else ""
+            if request.method == "GET" and any(path.startswith(pfx) for pfx in _PROD_ADMIN_GET_PREFIXES):
+                if not sess or role not in ("admin", "dba"):
+                    return JSONResponse(status_code=403, content={"detail": "生产安全策略：该管理接口仅限管理员或 DBA 访问"})
+            elif request.method in ("POST", "PUT", "DELETE"):
+                if not any(path.endswith(sfx) for sfx in _PROD_PUBLIC_POST_SUFFIXES):
+                    is_ds_path = path.startswith("/api/datasources") or path.startswith("/api/datasets")
+                    is_admin_only = path.startswith("/api/users") or path.startswith("/api/security/") or path.startswith("/api/sso/providers") or path.startswith("/api/system/")
+                    allowed = (
+                        role == "admin"
+                        or (role == "dba" and is_ds_path)
+                        or (role == "designer" and not is_admin_only)
+                    )
+                    if not sess or not allowed:
+                        return JSONResponse(status_code=403, content={"detail": "生产只读模式：当前角色无权执行修改操作"})
         # 资源级 ACL 细粒度鉴权（仅当资源显式配置了 ACL 规则时生效，admin 豁免）
         m_acl = _ACL_PATH_RE.match(request.url.path)
         if m_acl:
@@ -154,9 +168,9 @@ async def prod_rbac_guard(request: Request, call_next):
         if request.url.path.startswith("/static/vendor/"):
             response.headers["Cache-Control"] = "public, max-age=604800, immutable"
         elif request.url.path.startswith("/static/dist/"):
-            response.headers["Cache-Control"] = "public, max-age=3600"
+            response.headers["Cache-Control"] = "public, no-cache"
         elif request.url.path.startswith("/static/"):
-            response.headers["Cache-Control"] = "public, max-age=300"
+            response.headers["Cache-Control"] = "public, no-cache"
         elif request.url.path in ("/", "/help"):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
@@ -190,7 +204,11 @@ def serve_published_web_site(site_code: str, preview: int = 0) -> HTMLResponse:
     site = get_web_site_by_code(site_code)
     if not site:
         return HTMLResponse("<h3>404 - Web 站点不存在或已下线</h3>", status_code=404)
-    if str(site.get("status") or "draft") != "published" and not preview:
+    is_published = str(site.get("status") or "draft") == "published"
+    can_preview_draft = bool(preview) and (
+        get_runtime_mode() != "prod" or (get_current_user_ctx().get("role") in ("admin", "designer"))
+    )
+    if not is_published and not can_preview_draft:
         return HTMLResponse(
             "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='UTF-8'/><title>站点尚未发布</title></head>"
             "<body style='font-family:system-ui,sans-serif;background:#071226;color:#E2E8F0;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;'>"

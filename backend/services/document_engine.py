@@ -1383,7 +1383,7 @@ def normalize_doc_page(page_raw: dict[str, Any] | None, ds_cache: _DatasetCache 
         "evenFooterCenter": eval_fn(raw.get("evenFooterCenter", "")),
         "evenFooterRight": eval_fn(raw.get("evenFooterRight", "")),
         "pageNumberStart": max(1, int(raw.get("pageNumberStart", 1) or 1)),
-        "pageNumFormat": raw.get("pageNumFormat") if raw.get("pageNumFormat") in ("arabic", "roman", "chinese", "upperRoman", "lowerRoman") else "arabic",
+        "pageNumFormat": raw.get("pageNumFormat") if raw.get("pageNumFormat") in ("arabic", "roman", "chinese", "upperRoman", "lowerRoman", "dash") else "arabic",
         "columns": max(1, min(3, int(raw.get("columns", 1) or 1))),
         "textDirection": "vertical" if raw.get("textDirection") == "vertical" else "horizontal",
         "showLineNumbers": bool(raw.get("showLineNumbers", False)),
@@ -1569,7 +1569,7 @@ def render_document(doc_config: dict[str, Any], runtime_params: dict[str, Any] |
     all_heading_blks = [b for b in (doc_config.get("blocks") or []) if b.get("type") == "heading" and b.get("text")]
     for idx, blk in enumerate(doc_config.get("blocks") or []):
         if blk.get("type") == "toc_preview" and all_heading_blks:
-            is_fig_toc = str(blk.get("tocKind") or "").lower() == "figure" or ("图表目录" in str(blk.get("title") or ""))
+            is_fig_toc = str(blk.get("tocKind") or "").lower() == "figure" or ("图表目录" in re.sub(r"\s+", "", str(blk.get("title") or "")))
             if not is_fig_toc:
                 max_lvl = max(1, min(4, int(blk.get("maxLevel") or 3)))
                 filtered_h = [b.get("text", "") for b in all_heading_blks if int(b.get("level") or 2) <= max_lvl]

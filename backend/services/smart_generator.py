@@ -1377,7 +1377,7 @@ _SCREEN_SKIN_SPECS: dict[str, dict[str, Any]] = {
 }
 
 
-def _probe_image_signature(image_b64: str, im_rgb: Any = None) -> dict[str, Any]:
+def _probe_image_signature(image_b64: str, im_rgb: Any = None, img_meta: dict[str, Any] | None = None) -> dict[str, Any]:
     """解析 PNG/JPEG/WebP 截图真实尺寸（含 EXIF 方向矫正）、画幅方向、MedianCut 色板与 6 皮肤倾向（支持复用已解码 im_rgb 免二次解码）。"""
     raw_s = (image_b64 or "").strip()
     if "," in raw_s and raw_s.startswith("data:"):
@@ -1422,7 +1422,8 @@ def _probe_image_signature(image_b64: str, im_rgb: Any = None) -> dict[str, Any]
             if im_rgb is not None:
                 rgb = im_rgb
                 w, h = rgb.size
-                fmt = "rgb_cached"
+                fmt = str((img_meta or {}).get("format") or "png").lower()
+                exif_transposed = bool((img_meta or {}).get("exif_transposed", False))
             else:
                 with Image.open(io.BytesIO(raw)) as im_raw:
                     if im_raw.format:

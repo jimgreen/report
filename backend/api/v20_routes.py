@@ -363,10 +363,25 @@ async def api_edge_hq_receive(
     request: Request,
     x_edge_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    import asyncio
+    import hmac
+    import zlib
+    from backend.services.auth_service import get_runtime_mode
+
     raw_body = await request.body()
+    max_body = 10 * 1024 * 1024
+    if len(raw_body) > max_body:
+        raise HTTPException(status_code=413, detail="边缘同步请求体超过 10MB 上限")
     if (request.headers.get("content-encoding") or "").lower() == "gzip":
         try:
-            raw_body = gzip.decompress(raw_body)
+            def _safe_gunzip(data_b: bytes) -> bytes:
+                dc = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                out = dc.decompress(data_b, max_body + 1)
+                if len(out) > max_body or dc.unconsumed_tail:
+                    raise ValueError("解压体积超过 10MB 上限")
+                return out
+
+            raw_body = await asyncio.to_thread(_safe_gunzip, raw_body)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"GZip 解压失败: {exc}") from exc
     try:
@@ -374,16 +389,22 @@ async def api_edge_hq_receive(
         payload = EdgeHqReceivePayload(**data)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"请求体解析失败: {exc}") from exc
-    # 若节点已配置鉴权令牌，则强制比对 X-Edge-Token
-    with get_meta_conn() as conn:
-        node = conn.execute("SELECT auth_token_enc FROM edge_sync_nodes WHERE node_code = ?", (payload.node_code,)).fetchone()
-    if node and str(node["auth_token_enc"] or "").strip():
-        expected = decrypt_secret_value(str(node["auth_token_enc"]))
-        if not x_edge_token or x_edge_token.strip() != expected:
-            raise HTTPException(status_code=403, detail="边缘同步令牌校验失败")
-    return receive_hq_sync_batch(
-        payload.node_code,
-        payload.batch_id,
-        payload.records,
-        conflict_policy=payload.conflict_policy,
-    )
+
+    def _verify_and_receive() -> dict[str, Any]:
+        with get_meta_conn() as conn:
+            node = conn.execute("SELECT auth_token_enc FROM edge_sync_nodes WHERE node_code = ?", (payload.node_code,)).fetchone()
+        if get_runtime_mode() == "prod":
+            if not node or not str(node["auth_token_enc"] or "").strip():
+                raise HTTPException(status_code=403, detail="生产模式要求已注册边缘节点并配置鉴权令牌")
+        if node and str(node["auth_token_enc"] or "").strip():
+            expected = decrypt_secret_value(str(node["auth_token_enc"]))
+            if not x_edge_token or not hmac.compare_digest(x_edge_token.strip(), expected):
+                raise HTTPException(status_code=403, detail="边缘同步令牌校验失败")
+        return receive_hq_sync_batch(
+            payload.node_code,
+            payload.batch_id,
+            payload.records,
+            conflict_policy=payload.conflict_policy,
+        )
+
+    return await asyncio.to_thread(_verify_and_receive)

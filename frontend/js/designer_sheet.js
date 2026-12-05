@@ -1509,28 +1509,65 @@ export class SheetDesigner {
 
   sortSelection(asc = true, keepHeader = false, sortColIdx = null) {
     if (!this.sheet) return;
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法排序", "warn");
+      return;
+    }
     const { r1, c1, r2, c2 } = this.normSel;
     const startR = keepHeader ? r1 + 1 : r1;
     if (r2 <= startR) return;
+    // 拦截跨越选区多行的合并单元格，防止排序撕裂合并区
+    const badMerge = (this.sheet.merges || []).find(
+      (m) => m.r2 > m.r1 && m.r2 >= startR && m.r1 <= r2 && m.c2 >= c1 && m.c1 <= c2
+    );
+    if (badMerge) {
+      showToast("排序区域包含跨行合并单元格，请先取消合并后再排序", "warn");
+      return;
+    }
     const keyOffset = Number.isInteger(sortColIdx) && sortColIdx >= c1 && sortColIdx <= c2 ? sortColIdx - c1 : 0;
+    // 自动收紧有效数据尾行，避免把底部大量空白行卷入排序
+    let effR2 = r2;
+    while (effR2 > startR) {
+      let hasAny = false;
+      for (let c = c1; c <= c2; c++) {
+        if (String(this.getCell(effR2, c)?.value ?? "").trim() !== "") { hasAny = true; break; }
+      }
+      if (hasAny) break;
+      effR2 -= 1;
+    }
+    if (effR2 <= startR) return;
     this.snapshot();
     const rowsData = [];
-    for (let r = startR; r <= r2; r++) {
+    for (let r = startR; r <= effR2; r++) {
       const rowCells = [];
       for (let c = c1; c <= c2; c++) rowCells.push(JSON.parse(JSON.stringify(this.getCell(r, c))));
-      rowsData.push(rowCells);
+      let rawKey = rowCells[keyOffset]?.value ?? "";
+      if (typeof rawKey === "string" && rawKey.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(rawKey)) {
+        try {
+          const ev = this._evalDesignStaticFormula(rawKey);
+          if (ev !== null && ev !== undefined && ev !== "") rawKey = ev;
+        } catch { /* ignore */ }
+      }
+      rowsData.push({ origR: r, rowH: this.sheet.rowHeights?.[String(r)], cells: rowCells, sortVal: rawKey });
     }
     rowsData.sort((a, b) => {
-      const va = a[keyOffset]?.value ?? "";
-      const vb = b[keyOffset]?.value ?? "";
-      const na = Number(String(va).replace(/[,¥$￥%\s]/g, ""));
-      const nb = Number(String(vb).replace(/[,¥$￥%\s]/g, ""));
-      const cmp = Number.isFinite(na) && Number.isFinite(nb) && String(va).trim() !== "" && String(vb).trim() !== "" ? na - nb : String(va).localeCompare(String(vb), "zh");
+      const sa = String(a.sortVal ?? "").trim();
+      const sb = String(b.sortVal ?? "").trim();
+      // 空值无论升序或降序均统一置底
+      if (sa === "" && sb === "") return 0;
+      if (sa === "") return 1;
+      if (sb === "") return -1;
+      const na = Number(sa.replace(/[,¥$￥%\s]/g, ""));
+      const nb = Number(sb.replace(/[,¥$￥%\s]/g, ""));
+      const cmp = Number.isFinite(na) && Number.isFinite(nb) ? na - nb : sa.localeCompare(sb, "zh");
       return asc ? cmp : -cmp;
     });
+    this.sheet.rowHeights = this.sheet.rowHeights || {};
     for (let i = 0; i < rowsData.length; i++) {
-      for (let j = 0; j < rowsData[i].length; j++) {
-        this.sheet.cells[`${startR + i},${c1 + j}`] = rowsData[i][j];
+      const dstR = startR + i;
+      if (rowsData[i].rowH != null) this.sheet.rowHeights[String(dstR)] = rowsData[i].rowH;
+      for (let j = 0; j < rowsData[i].cells.length; j++) {
+        this.sheet.cells[`${dstR},${c1 + j}`] = rowsData[i].cells[j];
       }
     }
     this.renderGrid();
@@ -6375,7 +6412,7 @@ export class SheetDesigner {
     if (!oldName || !newName || oldName === newName || !this.report?.config) return;
     const escOld = String(oldName).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const safeNew = /[\s!+\-*/]/.test(newName) ? `'${newName}'` : newName;
-    const reSheet = new RegExp(`(?:'${escOld}'|${escOld})!`, "g");
+    const reSheet = new RegExp(`(?<![A-Za-z0-9_\\u4e00-\\u9fff'\\-.])(?:'${escOld}'|${escOld})!`, "g");
     (this.report.config.sheets || []).forEach((sh) => {
       Object.values(sh.cells || {}).forEach((cell) => {
         if (typeof cell?.value === "string" && cell.value.startsWith("=")) {
@@ -11164,7 +11201,7 @@ export class SheetDesigner {
     const escAttr = (s) => String(s ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
     const curValOpts = Array.isArray(cell.validation?.options) ? cell.validation.options.join(",") : "";
     const curFmt = st.format || "general";
-    const presetFmts = ["general", "int", "number0", "number1", "number2", "number3", "number4", "currency", "percent", "date"];
+    const presetFmts = ["general", "int", "number0", "number1", "number2", "number3", "number4", "currency", "percent", "percent_ratio", "date"];
     const customFmtVal = presetFmts.includes(curFmt) ? "" : curFmt;
     const namedCount = Object.keys(this.report.config.namedRanges || {}).length;
 

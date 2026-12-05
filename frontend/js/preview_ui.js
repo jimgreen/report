@@ -88,7 +88,11 @@ export class PreviewUI {
       try { this._screenRuntime.dispose(); } catch { /* ignore */ }
       this._screenRuntime = null;
     }
-    this._disposePreviewResources(document.getElementById("previewContent"));
+    if (this._docDropClickHandler) {
+      document.removeEventListener("click", this._docDropClickHandler);
+      this._docDropClickHandler = null;
+    }
+    this._disposePreviewResources(document.getElementById("previewContainer"));
     this._rtSubsKey = "";
   }
 

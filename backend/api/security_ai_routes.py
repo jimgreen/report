@@ -129,8 +129,17 @@ def refresh_session_token(authorization: str | None = Header(default=None)) -> d
 def create_embed_ticket(payload: EmbedTicketIssuePayload) -> dict[str, Any]:
     """签发一次性/限次短效嵌入免登票据，避免长期 Token 暴露在 iframe URL 中。"""
     ctx = get_current_user_ctx()
-    uname = payload.username or ctx.get("username") or "guest"
-    role = payload.role or ("viewer" if ctx.get("role") == "admin" else (ctx.get("role") or "viewer"))
+    cur_role = str(ctx.get("role") or "viewer")
+    cur_user = str(ctx.get("username") or "guest")
+    role_rank = {"viewer": 1, "designer": 2, "dba": 2, "admin": 3}
+    req_role = payload.role or ("viewer" if cur_role == "admin" else cur_role)
+    if cur_role != "admin":
+        if payload.username and payload.username != cur_user:
+            raise HTTPException(status_code=403, detail="非管理员禁止为其他用户签发嵌入票据")
+        if role_rank.get(req_role, 1) > role_rank.get(cur_role, 1):
+            raise HTTPException(status_code=403, detail="禁止签发高于当前角色权限的嵌入票据")
+    uname = payload.username or cur_user
+    role = req_role
     tenant_id = payload.tenant_id or ctx.get("tenant_id") or "default"
     return issue_embed_ticket(
         uname,

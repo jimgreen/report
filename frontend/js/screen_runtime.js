@@ -104,6 +104,7 @@ export class ScreenRuntime {
     try {
       this._sse = new EventSource("/api/actions/messages/stream");
       this._sse.addEventListener("message", (ev) => {
+        if (this._disposed) return;
         try {
           const msg = JSON.parse(ev.data || "{}");
           if (msg.title || msg.content) {
@@ -763,11 +764,13 @@ export class ScreenRuntime {
   }
 
   _pollAsyncJob(jobUid, resultTargetId, logTargetId, cmdCode, attempt = 0) {
-    if (attempt > 40) return;
+    if (this._disposed || attempt > 40) return;
     const tid = setTimeout(async () => {
       this._pollers.delete(tid);
+      if (this._disposed) return;
       try {
         const res = await api.getActionJob(jobUid);
+        if (this._disposed) return;
         const job = res.job;
         if (!job || job.status === "running") {
           this._pollAsyncJob(jobUid, resultTargetId, logTargetId, cmdCode, attempt + 1);

@@ -621,7 +621,9 @@ export class WebSiteDesigner {
             include_api_configs: mode === "static_lite" ? "0" : "1",
             include_secrets: mode === "prod_masked" ? "0" : "1",
           });
-          const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?${qs.toString()}`, { method: "POST" });
+          const tok = localStorage.getItem("report_auth_token") || "";
+          const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
+          const resp = await fetch(`/api/web-sites/${this.currentSite.id}/package?${qs.toString()}`, { method: "POST", headers });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const blob = await resp.blob();
           const url = URL.createObjectURL(blob);
@@ -716,7 +718,7 @@ export class WebSiteDesigner {
         <div data-wnode="${esc(n.id)}" data-depth="${Math.min(3, depth)}" draggable="true" style="position:relative;display:flex;align-items:center;gap:5px;padding:5px 7px;padding-left:${7 + depth * 14}px;border-radius:7px;cursor:pointer;font-size:${fz}px;font-weight:${fw};color:${col};${indentBorder}background:${active ? "rgba(56,189,248,0.14)" : "transparent"};box-shadow:${active ? "inset 3px 0 0 var(--accent)" : "none"};margin-bottom:2px;transition:background .15s ease;">
           <span style="color:var(--text-tertiary);cursor:grab;font-size:10px;opacity:0.65;" title="拖拽排序">⋮⋮</span>
           <span style="color:var(--text-tertiary);">${ico}</span>
-          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(n.title)}</span>
+          <span class="wn-title" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(n.title)}</span>
           ${homeMark}
           <button type="button" class="btn btn-xs btn-ghost" data-wmove-up="${esc(n.id)}" title="上移" style="padding:0 3px;">↑</button>
           <button type="button" class="btn btn-xs btn-ghost" data-wmove-dn="${esc(n.id)}" title="下移" style="padding:0 3px;">↓</button>
@@ -771,7 +773,12 @@ export class WebSiteDesigner {
         if (!srcHit || !dstHit) return;
         const srcIsGrp = srcHit.node.nodeType === "group" || Array.isArray(srcHit.node.children);
         const dstIsGrp = dstHit.node.nodeType === "group" || Array.isArray(dstHit.node.children);
-        if (srcIsGrp && dstHit.parent) return; // 分组不嵌套进子分组
+        // 阻止把分组拖进自己的后代节点（防循环引用）
+        const isDescendant = (root, tid) => {
+          if (!root || !Array.isArray(root.children)) return false;
+          return root.children.some((ch) => ch.id === tid || isDescendant(ch, tid));
+        };
+        if (srcIsGrp && isDescendant(srcHit.node, nid)) return;
         const rect = row.getBoundingClientRect();
         const after = e.clientY > rect.top + rect.height / 2;
         srcHit.list.splice(srcHit.index, 1);
@@ -969,8 +976,8 @@ export class WebSiteDesigner {
 
     host.querySelector("#wnTitle")?.addEventListener("input", (e) => {
       n.title = e.target.value;
-      const treeItem = document.querySelector(`#webNavTree [data-wnid="${CSS.escape(n.id)}"] .wn-title, #webNavTree [data-wnid="${CSS.escape(n.id)}"]`);
-      if (treeItem && treeItem.classList?.contains("wn-title")) treeItem.textContent = n.title || "未命名";
+      const titleEl = document.querySelector(`#webNavTreeHost [data-wnode="${CSS.escape(n.id)}"] .wn-title`);
+      if (titleEl) titleEl.textContent = n.title || "未命名";
       else this.renderNavTree();
       this._scheduleSaveAndPreview();
     });

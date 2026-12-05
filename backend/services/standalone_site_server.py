@@ -149,6 +149,8 @@ class StandaloneDataEngine:
         clean = (sql or "").strip().rstrip(";")
         if not clean:
             raise ValueError("SQL 语句为空")
+        if ";" in clean or not re.match(r"^(SELECT|WITH)\b", clean, re.IGNORECASE):
+            raise ValueError("独立站点仅允许单条只读 SELECT / WITH 查询")
         if _DANGEROUS_SQL_RE.search(clean):
             raise ValueError("独立站点仅允许只读 SELECT / WITH 查询")
         return clean
@@ -335,7 +337,11 @@ class StandaloneDataEngine:
             conn.close()
 
 
-_FORBIDDEN_PREFIXES = ("/config", "/db", "/start_site", "/dockerfile", "/docker-compose")
+_FORBIDDEN_PREFIXES = (
+    "/config", "/db", "/start_site", "/dockerfile", "/docker-compose",
+    "/site_config.json", "/deploy_readme.md", "/nginx.conf.example",
+    "/启动网站.bat", "/启动网站.command",
+)
 
 
 def _is_forbidden_static_path(raw_path: str) -> bool:
@@ -583,16 +589,24 @@ if __name__ == "__main__":
 '''
 
 
+def _sanitize_shell_label(text: str, fallback: str = "WebPortal") -> str:
+    """严格剥离批处理与 Shell 元字符，防止站点名触发 .bat / .command 命令注入。"""
+    import re as _re
+    cleaned = _re.sub(r'[&|><^%"!`$;\\\r\n\t]+', " ", str(text or "")).strip()
+    return cleaned[:60] or fallback
+
+
 def render_standalone_start_bat(site_name: str, site_code: str) -> str:
     """生成 Windows 小白双击启动脚本（自动探测 Python，无 Python 时自动降级直接打开纯静态 index.html）。"""
-    safe_name = (site_name or site_code or "Web门户").replace('"', "")
+    safe_name = _sanitize_shell_label(site_name or site_code or "Web门户")
+    safe_code = _sanitize_shell_label(site_code or "site")
     return (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
         f"title {safe_name} - 一键启动\r\n"
         "cd /d \"%~dp0\"\r\n"
         f"echo ====================================================\r\n"
-        f"echo   正在启动：{safe_name} ({site_code})\r\n"
+        f"echo   正在启动：{safe_name} ({safe_code})\r\n"
         f"echo ====================================================\r\n"
         "set PY_CMD=\r\n"
         "where py >nul 2>nul && (py -3 --version >nul 2>nul && set PY_CMD=py -3)\r\n"
@@ -613,11 +627,12 @@ def render_standalone_start_bat(site_name: str, site_code: str) -> str:
 
 def render_standalone_start_command(site_name: str, site_code: str) -> str:
     """生成 macOS 双击即用的 .command 启动脚本。"""
-    safe_name = (site_name or site_code or "Web门户").replace('"', "")
+    safe_name = _sanitize_shell_label(site_name or site_code or "Web门户")
+    safe_code = _sanitize_shell_label(site_code or "site")
     return (
         "#!/usr/bin/env bash\n"
         'cd "$(dirname "$0")"\n'
-        f'echo "正在启动：{safe_name} ({site_code}) ..."\n'
+        f'echo "正在启动：{safe_name} ({safe_code}) ..."\n'
         "if command -v python3 >/dev/null 2>&1; then\n"
         "  python3 start_site.py --port 8088\n"
         "elif command -v python >/dev/null 2>&1; then\n"

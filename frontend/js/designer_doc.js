@@ -857,7 +857,7 @@ export class DocDesigner {
       evenFooterLeft: rawPage.evenFooterLeft || "",
       evenFooterCenter: rawPage.evenFooterCenter || "",
       evenFooterRight: rawPage.evenFooterRight || "",
-      pageNumFormat: ["arabic", "roman", "chinese"].includes(rawPage.pageNumFormat) ? rawPage.pageNumFormat : "arabic",
+      pageNumFormat: ["arabic", "roman", "upperRoman", "lowerRoman", "chinese", "dash"].includes(rawPage.pageNumFormat) ? rawPage.pageNumFormat : "arabic",
       pageNumberStart: Math.max(1, Number(rawPage.pageNumberStart || 1)),
       columns: Number(rawPage.columns) === 2 ? 2 : 1,
       pageBg: rawPage.pageBg || "",
@@ -2187,6 +2187,7 @@ export class DocDesigner {
   }
 
   undo() {
+    if (this.locked) { showToast("当前文档已锁定，无法撤销", "warn"); return; }
     if (!this.undoStack.length) {
       showToast("没有可撤销的文档修改", "info");
       return;
@@ -2200,6 +2201,7 @@ export class DocDesigner {
   }
 
   redo() {
+    if (this.locked) { showToast("当前文档已锁定，无法重做", "warn"); return; }
     if (!this.redoStack.length) {
       showToast("没有可重做的文档修改", "info");
       return;
@@ -3732,6 +3734,10 @@ export class DocDesigner {
 
   /** 执行文档静态表格全部 Word/WPS 级批量操作（支持单格/区域/多行/多列/整表） */
   async _execStaticTableAction(bid, act, extra = "") {
+    if (this.locked && act !== "copyCells") {
+      showToast("当前文档已锁定，无法修改表格", "warn");
+      return;
+    }
     const blkIdx = (this.config?.blocks || []).findIndex((b) => b.id === bid);
     const blk = blkIdx >= 0 ? this.config.blocks[blkIdx] : null;
     if (!blk?.staticGrid) return;
@@ -7005,6 +7011,7 @@ export class DocDesigner {
   /** 将文档格式刷应用到目标段落、拖选的局部文字或静态表格单元格 */
   _applyDocFormatBrush(brush, targetFlowEl = null) {
     if (!brush || !this.config) return;
+    if (this.locked) { showToast("当前文档已锁定，无法应用格式刷", "warn"); return; }
     const surface = this._getSurface();
     const sel = window.getSelection();
     const rng = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
@@ -8633,7 +8640,7 @@ export class DocDesigner {
       // Word 高频编辑快捷键（锁定态统一拦截）
       if ((e.ctrlKey || e.metaKey) && !["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName)) {
         const lk = e.key.toLowerCase();
-        if (this.locked && ["b", "i", "u", "e", "l", "r", "j", "k", "z", "y", "v", "0", "1", "2", "3", "5", "[", "]", " "].includes(lk)) {
+        if (this.locked && ["b", "i", "u", "e", "l", "r", "j", "k", "x", "d", "z", "y", "v", "0", "1", "2", "3", "5", "[", "]", " "].includes(lk)) {
           e.preventDefault();
           showToast("当前文档已锁定，无法修改内容或格式", "warn");
           return;
@@ -10254,7 +10261,7 @@ export class DocDesigner {
             <div class="doc-editable mono" contenteditable="${ceAttr}" data-edit-cover="${esc(blk.id)}" data-ck="date" style="font-size:12px;color:var(--text-tertiary);text-align:center;margin-top:4px;" spellcheck="false">${(!this.liveDataPreview && this.docDisplayMode === "semantic") ? this._decorateExprHtmlForSemantic(esc(blk.date || "#{_today}"), !this._isDarkDocPaper()) : esc(blk.date || "#{_today}")}</div>
           </div>`;
         } else if (blk.type === "toc_preview") {
-          const isFigureToc = blk.tocKind === "figure" || /图表目录/.test(String(blk.title || ""));
+          const isFigureToc = blk.tocKind === "figure" || /图表目录/.test(String(blk.title || "").replace(/\s+/g, ""));
           const maxL = Number(blk.maxLevel || 3);
           const headingBlocks = isFigureToc
             ? []
@@ -12828,24 +12835,25 @@ export class DocDesigner {
     showToast(this.compactPages ? "已合并页面显示（双击分页线恢复分割）" : "已分割页面显示（双击页间缝隙合并）", "info");
   }
 
-  /** 按页码格式（arabic / roman / chinese）转换页码数字 */
+  /** 按页码格式（arabic / roman / upperRoman / lowerRoman / chinese / dash）转换页码数字 */
   _formatPageNumber(num, fmt = "arabic") {
     const n = Math.max(1, Math.floor(Number(num) || 1));
-    if (fmt === "roman") {
+    if (fmt === "roman" || fmt === "upperRoman" || fmt === "lowerRoman") {
       const vals = [[1000, "M"], [900, "CM"], [500, "D"], [400, "CD"], [100, "C"], [90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]];
       let x = n, out = "";
       for (const [v, sym] of vals) {
         while (x >= v) { out += sym; x -= v; }
       }
-      return out;
+      return fmt === "lowerRoman" ? out.toLowerCase() : out;
     }
-    if (fmt === "chinese") {
+    if (fmt === "chinese" || fmt === "zh") {
       const d = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
       if (n < 10) return d[n];
       if (n < 20) return `十${n % 10 === 0 ? "" : d[n % 10]}`;
       if (n < 100) return `${d[Math.floor(n / 10)]}十${n % 10 === 0 ? "" : d[n % 10]}`;
       return String(n).split("").map((ch) => d[Number(ch)] || ch).join("");
     }
+    if (fmt === "dash") return `- ${n} -`;
     return String(n);
   }
 
@@ -14620,6 +14628,7 @@ export class DocDesigner {
   }
 
   _handleBlockAction(act, idx) {
+    if (this.locked) { showToast("当前文档已锁定，无法调整或删除内容块", "warn"); return; }
     const arr = this.config.blocks;
     if (idx < 0 || idx >= arr.length) return;
     if (act === "del") {
@@ -16011,6 +16020,7 @@ export class DocDesigner {
     this._addBlock({ type: "toc_preview" });
     const added = this.selectedBlock;
     if (added && added.type === "toc_preview") {
+      added.tocKind = "figure";
       added.title = "图 表 目 录";
       added.items = items;
       this.renderStage();
@@ -16260,7 +16270,7 @@ export class DocDesigner {
     if (!this.config) return;
     const toc = (this.config.blocks || []).find((b) => b.id === tocId || b.type === "toc_preview");
     if (!toc) return;
-    if (toc.tocKind === "figure" || /图表目录/.test(String(toc.title || ""))) {
+    if (toc.tocKind === "figure" || /图表目录/.test(String(toc.title || "").replace(/\s+/g, ""))) {
       const surface = this._getSurface();
       const geom = this._getLayoutGeometry(this.config.page);
       const stride = geom.stride || (this._resolvePageMetrics(this.config.page).minHPx + 20);

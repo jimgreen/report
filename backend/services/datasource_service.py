@@ -2496,6 +2496,10 @@ def execute_dataset_by_record(
                                         f'INSERT INTO "{al}" VALUES ({ph_sql})',
                                         [tuple(_normalize_cell(r.get(f), col_types[f]) for f in s_fields) for r in s_rows],
                                     )
+                            try:
+                                dconn.execute("SET enable_external_access = false")
+                            except Exception:
+                                pass
                             cur = dconn.execute(clean_sql)
                             fed_fields = [d[0] for d in (cur.description or [])]
                             raw_fetched = cur.fetchmany(limit + 1)
@@ -2645,10 +2649,12 @@ def execute_dataset_by_record(
         return res
 
     if use_cache and cache_ttl > 0:
-        from backend.services.auth_service import get_current_user_ctx, has_dataset_rls_rules
+        from backend.services.auth_service import get_current_user_ctx, get_saas_mode, has_dataset_rls_rules
         uctx = get_current_user_ctx()
         role_tag = "masked" if (force_mask or uctx.get("role") != "admin") else "raw"
-        rls_scope = f"{uctx.get('username')}:{uctx.get('role')}:{uctx.get('tenant_id')}" if has_dataset_rls_rules(ds_code) else ""
+        has_sys_var = bool(re.search(r":sys_(?:user|role|tenant|lang)\b", query_text or "", re.IGNORECASE))
+        need_scope = has_dataset_rls_rules(ds_code) or has_sys_var or get_saas_mode() != "none"
+        rls_scope = f"{uctx.get('username')}:{uctx.get('role')}:{uctx.get('tenant_id')}" if need_scope else ""
         cache_key = query_cache.make_key(
             f"ds:{ds_code}",
             {"q": query_text, "p": runtime_params or {}, "lim": limit, "sc": source_cfg.get("path", source_cfg.get("host", "")), "cc": computed_cols, "mk": role_tag, "rls": rls_scope},
@@ -2695,6 +2701,15 @@ def execute_datasets_parallel(
         return datasets_map, errors
 
     global _DATASET_EXECUTOR
+    # 防止嵌套联邦数据集查询在固定线程池内排队引发死锁：已在工作线程中时降级为串行执行
+    if threading.current_thread().name.startswith("ds_exec"):
+        for code in clean:
+            try:
+                datasets_map[code] = execute_dataset_by_code(code, runtime_params, limit=limit)
+            except Exception as exc:
+                datasets_map[code] = {"fields": [], "rows": [], "total": 0, "truncated": False}
+                errors[code] = str(exc)
+        return datasets_map, errors
     if "_DATASET_EXECUTOR" not in globals() or _DATASET_EXECUTOR is None:
         _DATASET_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ds_exec")
     fut_map = {

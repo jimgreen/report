@@ -81,6 +81,26 @@ _SAMPLE_DS_BY_TYPE: dict[str, dict[str, Any]] = {
 _MAX_PHOTO_UPLOAD_BYTES = 12 * 1024 * 1024
 
 
+def _resolve_dataset_fields(ds_code: str) -> list[str]:
+    """探测真实数据集的字段列清单（用于表单/文档识图绑定真实字段）。"""
+    code = (ds_code or "").strip()
+    if not code:
+        return []
+    try:
+        from backend.services.datasource_service import execute_dataset_by_code
+
+        res = execute_dataset_by_code(code, {}, limit=1)
+        fields = res.get("fields") or []
+        if fields:
+            return [str(f) for f in fields[:12]]
+        rows = res.get("rows") or []
+        if rows and isinstance(rows[0], dict):
+            return [str(k) for k in list(rows[0].keys())[:12]]
+    except Exception:
+        pass
+    return []
+
+
 def _decode_image_bytes(image_b64: str) -> bytes:
     raw_s = (image_b64 or "").strip()
     if "," in raw_s and raw_s.lower().startswith("data:"):
@@ -957,14 +977,14 @@ def preview_photo_deconstruct(
         raise ValueError("图片体积超过 12MB 上限，请压缩或裁剪后重新上传")
 
     pillow_ok = _check_pillow_available()
-    im_rgba, im_rgb = None, None
+    im_rgba, im_rgb, img_meta = None, None, {}
     if pillow_ok:
         try:
-            im_rgba, im_rgb, _ = _load_normalized_pil(raw)
+            im_rgba, im_rgb, img_meta = _load_normalized_pil(raw)
         except Exception:
-            im_rgba, im_rgb = None, None
+            im_rgba, im_rgb, img_meta = None, None, {}
 
-    sig = _probe_image_signature(image_b64, im_rgb=im_rgb)
+    sig = _probe_image_signature(image_b64, im_rgb=im_rgb, img_meta=img_meta)
     hint = (prompt or "").strip()
     mode_norm = "inspire" if str(mode or "").strip().lower() == "inspire" else "fidelity"
     spatial = _analyze_spatial_energy(im_rgb)
@@ -1041,14 +1061,14 @@ def deconstruct_photo_to_dashboard(
     if len(raw) > _MAX_PHOTO_UPLOAD_BYTES:
         raise ValueError("图片体积超过 12MB 上限，请压缩或裁剪后重新上传")
     pillow_ok = _check_pillow_available()
-    im_rgba, im_rgb = None, None
+    im_rgba, im_rgb, img_meta = None, None, {}
     if pillow_ok:
         try:
-            im_rgba, im_rgb, _ = _load_normalized_pil(raw)
+            im_rgba, im_rgb, img_meta = _load_normalized_pil(raw)
         except Exception:
-            im_rgba, im_rgb = None, None
+            im_rgba, im_rgb, img_meta = None, None, {}
 
-    sig = _probe_image_signature(image_b64, im_rgb=im_rgb)
+    sig = _probe_image_signature(image_b64, im_rgb=im_rgb, img_meta=img_meta)
     hint = (prompt or "").strip()
     mode_norm = "inspire" if str(mode or "").strip().lower() == "inspire" else "fidelity"
     spatial = _analyze_spatial_energy(im_rgb)
@@ -1183,7 +1203,7 @@ def deconstruct_photo_to_dashboard(
 
         dc: dict[str, Any] = {}
         if wtype == "title":
-            dc = {"text": blk.get("text") or title, "subtitle": ""}
+            dc = {"text": blk.get("title") or blk.get("text") or title, "subtitle": ""}
         elif wtype == "image":
             dc = {"url": blk.get("url") or ""}
         elif wtype not in _NO_DATA_TYPES:
@@ -1393,14 +1413,7 @@ def deconstruct_photo_to_report(
 
     ds_code = (dataset_code or "").strip()
     title = (str((vlm_data or {}).get("title") or "").strip()) or (hint[:26] if hint else "AI 识图还原·业务明细统计表")
-    ds_fields_real: list[str] = []
-    if ds_code:
-        try:
-            ds_meta = _probe_dataset_schema(ds_code)
-            if ds_meta and ds_meta.get("fields"):
-                ds_fields_real = [str(f) for f in ds_meta["fields"][:12]]
-        except Exception:
-            ds_fields_real = []
+    ds_fields_real = _resolve_dataset_fields(ds_code) if ds_code else []
 
     if vlm_data:
         headers = [str(h).strip() or f"列{i + 1}" for i, h in enumerate(vlm_data["headers"][:14])]
@@ -1692,16 +1705,29 @@ def deconstruct_photo_to_document(
                 "text": f"本节由 AI 版面投影自动识别还原（共检测到 {sec_n} 个正文分段）。可双击直接编辑内容或插入动态变量与数据表。",
             })
             if i == 1:
-                doc_blocks.append({
-                    "id": "doc_tbl_1",
-                    "type": "table",
-                    "headers": ["指标项", "计划值", "实际完成", "达成率", "状态"],
-                    "rows": [
-                        ["核心营收", "1200 万", "1286 万", "107.2%", "达标"],
-                        ["重点交付", "95 项", "92 项", "96.8%", "正常"],
-                        ["综合能效", "90.0%", "91.4%", "101.6%", "优良"],
-                    ],
-                })
+                ds_code_doc = (dataset_code or "").strip()
+                ds_doc_fields = _resolve_dataset_fields(ds_code_doc) if ds_code_doc else []
+                if ds_code_doc and ds_doc_fields:
+                    doc_blocks.append({
+                        "id": "doc_tbl_1",
+                        "type": "table",
+                        "title": f"业务明细表（{ds_code_doc}）",
+                        "datasetCode": ds_code_doc,
+                        "columns": ds_doc_fields[:6],
+                        "headers": ds_doc_fields[:6],
+                        "rows": [[f"#{{{ds_code_doc}.{f}}}" for f in ds_doc_fields[:6]]],
+                    })
+                else:
+                    doc_blocks.append({
+                        "id": "doc_tbl_1",
+                        "type": "table",
+                        "headers": ["指标项", "计划值", "实际完成", "达成率", "状态"],
+                        "rows": [
+                            ["核心营收", "1200 万", "1286 万", "107.2%", "达标"],
+                            ["重点交付", "95 项", "92 项", "96.8%", "正常"],
+                            ["综合能效", "90.0%", "91.4%", "101.6%", "优良"],
+                        ],
+                    })
 
     config = {
         "mode": "blocks",

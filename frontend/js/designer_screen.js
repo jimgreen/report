@@ -3219,7 +3219,7 @@ export class ScreenDesigner {
         try { ec.getInstanceByDom(h)?.resize(); } catch { /* ignore */ }
       });
     }
-    this._renderWireOverlay?.();
+    if (this.wireViewMode) this._renderWireOverlay?.(canvas);
     this._renderMinimap?.();
   }
 
@@ -4103,7 +4103,7 @@ export class ScreenDesigner {
         el.onchange = () => {
           const blk = previewBlocks[Number(el.dataset.pblkType)];
           blk.type = el.value;
-          if (el.value === "image") blk.crop_subject = true;
+          blk.crop_subject = el.value === "image";
           renderPreviewStage();
         };
       });
@@ -4429,17 +4429,21 @@ export class ScreenDesigner {
           : `<button class="ctx-item ${it.danger ? "danger" : ""}" data-bctx="${it.id}"><span>${it.label}</span>${it.kbd ? `<span class="ctx-kbd">${it.kbd}</span>` : ""}</button>`
       )
       .join("");
+    menu.classList.add("is-scrollable");
     document.body.appendChild(menu);
     const mh = Math.min(menu.offsetHeight || 420, window.innerHeight - 16);
     menu.style.left = `${Math.min(window.innerWidth - 220, Math.max(6, clientX))}px`;
     menu.style.top = `${Math.min(window.innerHeight - mh - 8, Math.max(6, clientY))}px`;
 
+    if (this._biCtxCloseHandler) {
+      window.removeEventListener("mousedown", this._biCtxCloseHandler, true);
+    }
     const closeOnOut = (ev) => {
       if (!menu.contains(ev.target)) {
         this._hideBiContextMenu();
-        window.removeEventListener("mousedown", closeOnOut, true);
       }
     };
+    this._biCtxCloseHandler = closeOnOut;
     window.addEventListener("mousedown", closeOnOut, true);
 
     menu.addEventListener("click", (ev) => {
@@ -5652,24 +5656,20 @@ export class ScreenDesigner {
           <input class="ctrl-input mono" id="biWUrl" value="${dc.url || ""}" placeholder="https://... 或 /static/..." />
         </div>
       `;
+    } else if (["textbox", "text"].includes(w.type)) {
+      dataSection = `
+        <div class="prop-grid">
+          <label>文本内容</label>
+          <textarea class="ctrl-input" id="biWText" rows="3">${dc.text || w.title || ""}</textarea>
+        </div>
+      `;
     } else if (w.type === "viz_hls_video") {
       dataSection = `
         <div class="prop-grid">
           <label>视频流 URL</label>
           <input class="ctrl-input mono" id="biWStreamUrl" value="${st.streamUrl || ""}" placeholder="https://.../live.m3u8 或 .mp4" />
           <label>摄像头标签</label>
-          <input class="ctrl-input" id="biWCamLabel" value="${st.cameraLabel || w.title || "实时监控"}" />
-        </div>
-      `;
-    } else if (w.type === "scada_flow") {
-      dataSection = `
-        <div class="prop-grid">
-          <label>工艺预设</label>
-          <select class="ctrl-select" id="biWScadaPreset">
-            <option value="energy_station" ${(st.scadaPreset || "energy_station") === "energy_station" ? "selected" : ""}>光储充微网电站</option>
-            <option value="water_plant" ${st.scadaPreset === "water_plant" ? "selected" : ""}>智慧水厂泵房</option>
-            <option value="thermal_hvac" ${st.scadaPreset === "thermal_hvac" ? "selected" : ""}>制冷换热站</option>
-          </select>
+          <input class="ctrl-input" id="biWCamLabel" value="${st.camLabel || w.title || "实时监控"}" />
         </div>
       `;
     } else if (w.type === "clock") {
@@ -5854,7 +5854,7 @@ export class ScreenDesigner {
     document.getElementById("btnBiOpenDataModal")?.addEventListener("click", () => this._openWidgetDataModal(w, "data"));
     document.getElementById("btnBiResetStyle")?.addEventListener("click", () => {
       this.snapshot("重置组件默认样式");
-      const keepKeys = ["url", "streamUrl", "cameraLabel", "scadaPreset", "regAlgo", "klineMode", "options", "layoutStretch", "tabNames", "mermaidCode"];
+      const keepKeys = ["url", "streamUrl", "camLabel", "scadaPreset", "regMethod", "tvMode", "options", "layoutStretch", "tabNames", "mermaidCode"];
       const kept = {};
       keepKeys.forEach((k) => { if (w.style && w.style[k] !== undefined) kept[k] = w.style[k]; });
       w.style = { ...getDefaultWidgetStyle(w.type), ...kept };
@@ -5863,8 +5863,7 @@ export class ScreenDesigner {
       showToast("已恢复组件默认视觉样式", "ok");
     });
     bindVal("biWStreamUrl", (v) => { this.snapshot("修改视频流地址"); st.streamUrl = String(v || "").trim(); this._rerenderSingleWidget(w); });
-    bindVal("biWCamLabel", (v) => { this.snapshot("修改摄像头标签"); st.cameraLabel = String(v || "").trim(); this._rerenderSingleWidget(w); });
-    bindVal("biWScadaPreset", (v) => { this.snapshot("切换工艺预设"); st.scadaPreset = v || "energy_station"; this._rerenderSingleWidget(w); });
+    bindVal("biWCamLabel", (v) => { this.snapshot("修改摄像头标签"); st.camLabel = String(v || "").trim(); this._rerenderSingleWidget(w); });
     bindVal("biWObjName", (v) => {
       const nv = String(v || "").trim();
       if (nv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(nv)) {
@@ -8122,7 +8121,7 @@ export class ScreenDesigner {
     const dc = w.dataConfig || {};
     const st = w.style || {};
     const ec = w.editConfig || {};
-    const isDeco = ["title", "clock", "marquee", "image", "iframe", "decoration", "page_nav", "viz_hls_video", "shape", "viz_mermaid", "gl_globe"].includes(w.type);
+    const isDeco = ["title", "textbox", "text", "clock", "marquee", "countdown", "video", "image", "iframe", "decoration", "page_nav", "viz_hls_video", "viz_mermaid", "gl_globe"].includes(w.type);
     const isCtrlWidget = String(w.type || "").startsWith("ctrl_");
     const isPureContainer = CONTAINER_WIDGET_TYPES.has(w.type);
     const showDataTab = !isDeco && !isPureContainer;

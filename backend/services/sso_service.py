@@ -166,13 +166,23 @@ def exchange_sso_callback(
     cfg = prov["config"] or {}
 
     if mock_profile is not None:
+        import os
+        from backend.services.auth_service import get_runtime_mode
+
+        if get_runtime_mode() == "prod" and os.environ.get("REPORT_SSO_ALLOW_MOCK") != "1":
+            raise ValueError("生产模式已禁用 SSO mock_profile 模拟登录")
         profile = dict(mock_profile)
     else:
+        from backend.services.datasource_service import validate_api_url_ssrf
+
         token_url = str(cfg.get("token_url") or "").strip()
         userinfo_url = str(cfg.get("userinfo_url") or "").strip()
         if not token_url:
             raise ValueError("SSO 提供商未配置 token_url")
-        with httpx.Client(timeout=10.0) as client:
+        validate_api_url_ssrf(token_url)
+        if userinfo_url:
+            validate_api_url_ssrf(userinfo_url)
+        with httpx.Client(timeout=10.0, follow_redirects=False) as client:
             tok_resp = client.post(
                 token_url,
                 data={

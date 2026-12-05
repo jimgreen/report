@@ -33,29 +33,20 @@ NODE_OWNER_ID = f"{socket.gethostname()}:{os.getpid()}"
 
 
 def try_acquire_lease(job_key: str, ttl_sec: int = 55, owner_id: str | None = None) -> bool:
-    """基于元数据表 scheduler_leases 获取分布式调度租约锁，防止多副本集群重复抢跑。"""
+    """基于元数据表 scheduler_leases 原子获取分布式调度租约锁，防止多副本集群并发抢跑。"""
     owner = owner_id or NODE_OWNER_ID
     now_ts = time.time()
     exp_ts = now_ts + max(5, int(ttl_sec))
     ts_str = now_iso()
     with get_meta_conn() as conn:
-        row = conn.execute(
-            "SELECT owner_id, expires_at FROM scheduler_leases WHERE job_key = ?",
-            (job_key,),
-        ).fetchone()
-        if row is None:
-            conn.execute(
-                "INSERT INTO scheduler_leases (job_key, owner_id, expires_at, updated_at) VALUES (?, ?, ?, ?)",
-                (job_key, owner, exp_ts, ts_str),
-            )
-            return True
-        if float(row["expires_at"]) <= now_ts or str(row["owner_id"]) == owner:
-            conn.execute(
-                "UPDATE scheduler_leases SET owner_id = ?, expires_at = ?, updated_at = ? WHERE job_key = ?",
-                (owner, exp_ts, ts_str, job_key),
-            )
-            return True
-        return False
+        cur = conn.execute(
+            "INSERT INTO scheduler_leases (job_key, owner_id, expires_at, updated_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(job_key) DO UPDATE SET owner_id = excluded.owner_id, expires_at = excluded.expires_at, updated_at = excluded.updated_at "
+            "WHERE scheduler_leases.expires_at <= ? OR scheduler_leases.owner_id = ?",
+            (job_key, owner, exp_ts, ts_str, now_ts, owner),
+        )
+        return (cur.rowcount or 0) > 0
 
 
 def release_lease(job_key: str, owner_id: str | None = None) -> None:
@@ -367,12 +358,19 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
     }
 
 
+def prune_expired_leases(grace_sec: int = 120) -> int:
+    """清理已过期超过 grace_sec 秒的调度租约记录，防止表膨胀。"""
+    cutoff = time.time() - max(0, int(grace_sec))
+    with get_meta_conn() as conn:
+        cur = conn.execute("DELETE FROM scheduler_leases WHERE expires_at < ?", (cutoff,))
+        return int(cur.rowcount or 0)
+
+
 async def scheduler_loop(stop_event: asyncio.Event) -> None:
     """后台极轻定时循环：每 30 秒检查一次到期任务，空闲时几乎零 CPU 占用。"""
     def _fetch_enabled_jobs_and_prune() -> list[dict[str, Any]]:
-        now_ts = int(time.time())
+        prune_expired_leases(120)
         with get_meta_conn() as conn:
-            conn.execute("DELETE FROM scheduler_leases WHERE lease_until < ?", (now_ts - 120,))
             rows = conn.execute("SELECT * FROM scheduled_jobs WHERE enabled = 1").fetchall()
         return [dict(r) for r in rows]
 
@@ -380,6 +378,7 @@ async def scheduler_loop(stop_event: asyncio.Event) -> None:
         try:
             jobs = await asyncio.to_thread(_fetch_enabled_jobs_and_prune)
             now_dt = datetime.now(timezone.utc).astimezone()
+            slot_min = now_dt.strftime("%Y%m%d%H%M")
             for j in jobs:
                 interval = max(1, int(j["interval_minutes"] or 60))
                 cron_expr = (j.get("cron_expr") or "")
@@ -400,25 +399,22 @@ async def scheduler_loop(stop_event: asyncio.Event) -> None:
                     except ValueError:
                         should_run = False
                 if should_run:
-                    lease_key = f"job:{int(j['id'])}"
+                    # 按分钟时间槽持锁（TTL=55s，不立即删锁，防止同分钟 30s 重入与多副本双跑）
+                    lease_key = f"job:{int(j['id'])}:{slot_min}"
                     if await asyncio.to_thread(try_acquire_lease, lease_key, 55):
-                        try:
-                            await asyncio.to_thread(run_scheduled_job_now, int(j["id"]))
-                        finally:
-                            await asyncio.to_thread(release_lease, lease_key)
+                        await asyncio.to_thread(run_scheduled_job_now, int(j["id"]))
 
-            # 每分钟检查一次存在待传缓存且到期 Cron 的边缘站区节点，使用固定单行键防租约表膨胀
-            if await asyncio.to_thread(try_acquire_lease, "edge_sync_tick", 55):
+            # 每分钟检查一次存在待传缓存且到期 Cron 的边缘站区节点（按分钟槽防 30s 重入，过期由 prune_expired_leases 清理）
+            edge_lease_key = f"edge_sync_tick:{slot_min}"
+            if await asyncio.to_thread(try_acquire_lease, edge_lease_key, 55):
                 try:
                     from backend.services.edge_sync_service import run_due_edge_sync_nodes
 
                     await asyncio.to_thread(run_due_edge_sync_nodes, now_dt)
-                except Exception:
-                    pass
-                finally:
-                    await asyncio.to_thread(release_lease, "edge_sync_tick")
-        except Exception:
-            pass
+                except Exception as exc:
+                    print(f"[scheduler] edge_sync_tick error: {exc}")
+        except Exception as exc:
+            print(f"[scheduler] loop error: {exc}")
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=30.0)

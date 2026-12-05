@@ -275,7 +275,7 @@ function _initGlobalModalEscAndDirtyGuard() {
       uc.remove();
       return;
     }
-    const openModals = [...document.querySelectorAll(".modal-backdrop.open")].filter((el) => {
+    const openModals = [...document.querySelectorAll(".modal-backdrop.open, .modal-mask.open")].filter((el) => {
       if (el.id === "unsavedCloseConfirm") return false;
       const cs = window.getComputedStyle(el);
       return cs.display !== "none" && cs.visibility !== "hidden";
@@ -1278,6 +1278,7 @@ const webDesigner = new WebSiteDesigner({
   getReports: () => state.reports,
   getDocuments: () => state.documents,
   getScenes: () => state.scenes,
+  confirmDanger,
 });
 
 const docDesigner = new DocDesigner({
@@ -2408,16 +2409,23 @@ async function switchView(viewName) {
   if (viewName !== "preview") previewUI.stopTimers();
   if (viewName !== "screenDesigner") {
     screenDesigner?.disposeTestRuntime?.();
-    if (screenDesigner?._carouselTimer) { clearInterval(screenDesigner._carouselTimer); screenDesigner._carouselTimer = null; }
+    if (screenDesigner?._carouselTimer) {
+      clearInterval(screenDesigner._carouselTimer);
+      screenDesigner._carouselTimer = null;
+      document.getElementById("btnBiCarouselToggle")?.classList.remove("btn-active");
+    }
     if (Array.isArray(screenDesigner?._refreshTimers)) {
       screenDesigner._refreshTimers.forEach((tm) => clearInterval(tm));
       screenDesigner._refreshTimers = [];
     }
   }
   if (viewName !== "webDesigner") {
+    if (webDesigner?._previewTimer) {
+      clearTimeout(webDesigner._previewTimer);
+      webDesigner._previewTimer = null;
+    }
     const wf = document.getElementById("webPreviewFrame");
     if (wf && wf.src && wf.src !== "about:blank") {
-      wf.dataset.pausedSrc = wf.src;
       wf.src = "about:blank";
     }
   }
@@ -3714,7 +3722,17 @@ async function bootstrap() {
     const view = state.activeView;
     const isSheet = view === "sheetDesigner";
     const isScreen = view === "screenDesigner";
-    const title = isSheet ? "表单设计器 · 快捷键速查" : isScreen ? "大屏设计器 · 快捷键速查" : "文档设计器 · 快捷键速查";
+    const isWeb = view === "webDesigner";
+    const isDoc = view === "docDesigner";
+    const title = isSheet
+      ? "表单设计器 · 快捷键速查"
+      : isScreen
+      ? "大屏设计器 · 快捷键速查"
+      : isWeb
+      ? "快速建站 · 快捷键速查"
+      : isDoc
+      ? "文档设计器 · 快捷键速查"
+      : "平台全局 · 快捷键速查";
     const rows = isSheet
       ? [
           ["保存模板", "Ctrl + S"],
@@ -3763,7 +3781,7 @@ async function bootstrap() {
     const html = `<div class="kbd-sheet-grid">${rows
       .map(([lbl, k]) => `<div class="kbd-sheet-row"><span>${lbl}</span><span class="kbd-pill">${k}</span></div>`)
       .join("")}</div>`;
-    openModal(title, html);
+    openModal(title, html, "");
   }
   document.getElementById("btnKbdHelp")?.addEventListener("click", () => openShortcutCheatSheet());
 
@@ -3981,6 +3999,8 @@ function initGlobalDropAndCommandPalette() {
   document.getElementById("btnGlobalCmdPalette")?.addEventListener("click", openCmdPalette);
   window.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.activeView !== "sheetDesigner" && state.activeView !== "docDesigner") {
+      const tag = document.activeElement?.tagName;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.activeElement?.isContentEditable) return;
       e.preventDefault();
       openCmdPalette();
     }

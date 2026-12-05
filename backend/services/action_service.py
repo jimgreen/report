@@ -78,11 +78,21 @@ web_message_hub = WebMessageHub()
 
 def _write_audit(action: str, target_type: str, target_id: str, detail: str, operator: str = "system") -> None:
     try:
-        with get_meta_conn() as conn:
-            conn.execute(
-                "INSERT INTO audit_logs (username, action, target_type, target_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (operator or "system", action, target_type, str(target_id), detail[:500], now_iso()),
-            )
+        from backend.db import enqueue_audit_log
+        from backend.services.auth_service import get_current_user_ctx
+
+        ctx = get_current_user_ctx()
+        enqueue_audit_log(
+            operator or ctx.get("username") or "system",
+            str(ctx.get("role") or "system"),
+            str(ctx.get("tenant_id") or "default"),
+            "ACTION",
+            f"/api/actions/{target_type}/{target_id}",
+            200,
+            f"[{action}] {detail[:460]}",
+            "local",
+            now_iso(),
+        )
     except Exception:
         pass
 

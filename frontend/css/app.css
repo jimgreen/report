@@ -503,11 +503,15 @@ table.excel-grid td.grid-cell.freeze-right { border-right: 2px solid var(--accen
 /* ================= 类 Excel 右键上下文菜单（支持紧凑二级级联子菜单） ================= */
 .ctx-menu {
   position: fixed; z-index: 310; min-width: 204px; max-width: 268px;
-  max-height: 76vh; overflow-y: auto; overflow-x: visible;
+  overflow: visible;
   background: var(--bg-surface); border: 1px solid var(--border-color);
   border-radius: 9px;
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.08);
   padding: 5px; display: none; flex-direction: column; gap: 1px;
+}
+.ctx-menu.is-scrollable {
+  max-height: 76vh;
+  overflow-y: auto;
 }
 .ctx-menu.open { display: flex; }
 .ctx-quick-bar {
@@ -1808,7 +1812,8 @@ table.rendered-report td.drill-cell:hover { background: #DBEAFE !important; }
 table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
 
 /* ================= 模态框与非阻塞 Toast ================= */
-.modal-backdrop {
+.modal-backdrop,
+.modal-mask {
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.46);
@@ -1818,7 +1823,8 @@ table.rendered-report tr.sticky-row td { position: sticky; z-index: 3; }
   justify-content: center;
   z-index: 1200;
 }
-.modal-backdrop.open { display: flex; }
+.modal-backdrop.open,
+.modal-mask.open { display: flex; }
 .modal-box,
 .modal-card {
   position: relative;
@@ -3802,7 +3808,8 @@ tr.rpt-page-break-row td {
   position: sticky;
   right: 0;
   margin-left: auto;
-  background: var(--bg-surface);
+  background: var(--bg-subtle);
+  border-left: 1px solid var(--border-subtle);
   padding-left: 6px;
   z-index: 2;
 }

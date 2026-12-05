@@ -14,9 +14,38 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+import os
+import tempfile
 from backend.db import get_data_dir
+from backend.services.auth_service import get_runtime_mode
 
 fs_router = APIRouter()
+
+
+def _get_allowed_fs_roots() -> list[Path]:
+    """返回允许文件树/导出访问的根目录白名单（prod 模式严格收敛至数据目录与显式配置）。"""
+    roots: list[Path] = [get_data_dir().resolve()]
+    if get_runtime_mode() != "prod":
+        roots.append(Path(__file__).resolve().parent.parent.parent.resolve())
+        roots.append(Path(tempfile.gettempdir()).resolve())
+    extra = os.environ.get("REPORT_FS_ALLOWED_ROOTS", "").strip()
+    if extra:
+        for seg in extra.split(os.pathsep):
+            if seg.strip():
+                try:
+                    roots.append(Path(seg.strip()).resolve())
+                except Exception:
+                    pass
+    return roots
+
+
+def _ensure_fs_path_allowed(raw_path: str | Path) -> Path:
+    """校验目标路径处于允许的根目录沙箱之内，阻断任意路径穿越与全盘读写。"""
+    p = Path(str(raw_path)).expanduser().resolve()
+    allowed = _get_allowed_fs_roots()
+    if any(p == r or p.is_relative_to(r) for r in allowed):
+        return p
+    raise HTTPException(status_code=403, detail=f"安全沙箱拦截：路径不在允许的根目录范围内 ({p})")
 
 
 @fs_router.get("/fs/roots")
@@ -55,7 +84,7 @@ def list_fs_roots() -> list[dict[str, str]]:
 @fs_router.get("/fs/tree")
 def list_fs_tree(path: str = "", ext: str = "", dirs_only: bool = False) -> dict[str, Any]:
     """按目录懒加载返回子目录与符合扩展名过滤的文件节点（用于可折叠多级文件树）。"""
-    target = Path(path.strip()) if path.strip() else get_data_dir()
+    target = _ensure_fs_path_allowed(path.strip()) if path.strip() else get_data_dir().resolve()
     if not target.exists() or not target.is_dir():
         raise HTTPException(status_code=404, detail=f"目录不存在: {target}")
 
@@ -170,7 +199,7 @@ def read_local_image_as_base64(payload: dict[str, Any]) -> dict[str, Any]:
     raw_path = str(payload.get("path") or "").strip().strip('"').strip("'")
     if not raw_path:
         raise HTTPException(status_code=400, detail="请指定本地图片文件路径")
-    fp = Path(raw_path)
+    fp = _ensure_fs_path_allowed(raw_path)
     if not fp.exists() or not fp.is_file():
         raise HTTPException(status_code=404, detail=f"图片文件不存在: {raw_path}")
     ext = fp.suffix.lower()
@@ -211,7 +240,7 @@ def read_local_image_as_base64(payload: dict[str, Any]) -> dict[str, Any]:
 @fs_router.post("/fs/mkdir")
 def create_fs_directory(payload: FsMkdirPayload) -> dict[str, Any]:
     """在用户选定的目录下创建新子目录，方便归类导出模板。"""
-    parent = Path(payload.parent.strip())
+    parent = _ensure_fs_path_allowed(payload.parent.strip())
     if not parent.exists() or not parent.is_dir():
         raise HTTPException(status_code=404, detail=f"父目录不存在: {parent}")
     folder = payload.name.strip()
@@ -228,7 +257,7 @@ def create_fs_directory(payload: FsMkdirPayload) -> dict[str, Any]:
 @fs_router.post("/fs/save-json")
 def save_json_to_directory(payload: FsSaveJsonPayload) -> dict[str, Any]:
     """将模板 JSON 保存到用户指定的目录与文件名，支持同名冲突检测与确认覆盖。"""
-    target_dir = Path(payload.directory.strip())
+    target_dir = _ensure_fs_path_allowed(payload.directory.strip())
     if not target_dir.exists():
         if payload.create_dirs:
             try:

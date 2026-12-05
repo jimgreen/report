@@ -2256,17 +2256,24 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 _add_p(blk["date"], sz=22, color="64748B", align="center", space_before=160, space_after=400)
             body_el.append(ET.fromstring(f'<w:p xmlns:w="{W_NS}"><w:r><w:br w:type="page"/></w:r></w:p>'))
         elif btype == "toc_preview":
-            _add_p(blk.get("title", "目    录"), bold=True, sz=34, color="0F2942", align="center", space_before=120, space_after=180)
-            toc_max = max(1, min(4, int(blk.get("maxLevel", 3) or 3)))
-            toc_xml = (
-                f'<w:p xmlns:w="{W_NS}">'
-                '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
-                f'<w:r><w:instrText xml:space="preserve"> TOC \\o "1-{toc_max}" \\h \\z \\u </w:instrText></w:r>'
-                '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
-                '<w:r><w:rPr><w:color w:val="64748B"/></w:rPr><w:t>（在 Word / WPS 中打开时自动更新目录与页码）</w:t></w:r>'
-                '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
-            )
-            body_el.append(ET.fromstring(toc_xml))
+            toc_title = str(blk.get("title") or "目    录")
+            is_fig_toc = str(blk.get("tocKind") or "") == "figure" or ("图表目录" in re.sub(r"\s+", "", toc_title))
+            _add_p(toc_title, bold=True, sz=34, color="0F2942", align="center", space_before=120, space_after=180)
+            if is_fig_toc and (blk.get("items") or []):
+                for it in (blk.get("items") or []):
+                    it_txt = f"{it.get('text', '')}  ······  p.{it.get('page')}" if (isinstance(it, dict) and it.get("page")) else (str(it.get("text", "")) if isinstance(it, dict) else str(it))
+                    _add_p(it_txt, sz=21, color="334155", space_before=40, space_after=60)
+            else:
+                toc_max = max(1, min(4, int(blk.get("maxLevel", 3) or 3)))
+                toc_xml = (
+                    f'<w:p xmlns:w="{W_NS}">'
+                    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+                    f'<w:r><w:instrText xml:space="preserve"> TOC \\o "1-{toc_max}" \\h \\z \\u </w:instrText></w:r>'
+                    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+                    '<w:r><w:rPr><w:color w:val="64748B"/></w:rPr><w:t>（在 Word / WPS 中打开时自动更新目录与页码）</w:t></w:r>'
+                    '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+                )
+                body_el.append(ET.fromstring(toc_xml))
             body_el.append(ET.fromstring(f'<w:p xmlns:w="{W_NS}"><w:r><w:br w:type="page"/></w:r></w:p>'))
         elif btype == "heading":
             lvl = max(1, min(4, int(blk.get("level", 2) or 2)))
@@ -2963,10 +2970,17 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
                 f'</div>'
             )
         elif bt == "toc_preview":
-            lis = "".join(f'<li style="margin:4px 0">{html.escape(x)}</li>' for x in (blk.get("items") or []))
+            def _toc_item_str(x: Any) -> str:
+                if isinstance(x, dict):
+                    txt = str(x.get("text") or "")
+                    pg = x.get("page")
+                    return f"{txt}  (p.{pg})" if pg else txt
+                return str(x)
+            lis = "".join(f'<li style="margin:4px 0">{html.escape(_toc_item_str(x))}</li>' for x in (blk.get("items") or []))
+            toc_hdr = html.escape(str(blk.get("title") or "自动目录（Word/WPS 打开可自动更新页码）"))
             blocks_html.append(
                 f'<div style="border:1px dashed #94A3B8;padding:12px 18px;border-radius:6px;margin-bottom:18px;background:#FFFFFF">'
-                f'<div style="font-weight:700;color:#0F2942;margin-bottom:6px">自动目录（Word/WPS 打开可自动更新页码）</div>'
+                f'<div style="font-weight:700;color:#0F2942;margin-bottom:6px">{toc_hdr}</div>'
                 f'<ul style="margin:0;padding-left:20px;color:#334155;font-size:13px">{lis}</ul></div>'
             )
         elif bt == "heading":
@@ -3736,7 +3750,10 @@ def export_document_to_pdf(
             _draw_line(margin, y - 24, margin + content_w, y - 24, rgb=(0.11, 0.31, 0.85), lw=1.2)
             y -= 36
             for it in items:
-                s_it = str(it)
+                if isinstance(it, dict):
+                    s_it = f"{it.get('text', '')}  p.{it.get('page')}" if it.get("page") else str(it.get("text", ""))
+                else:
+                    s_it = str(it)
                 is_part = not s_it.startswith("  ")
                 sz_toc = 10.6 if is_part else 9.6
                 x_off = 6.0 if is_part else 20.0
