@@ -51,11 +51,35 @@ export class PreviewUI {
     document.getElementById("rptAfPopover")?.remove();
   }
 
+  _disposePreviewResources(rootEl) {
+    if (!rootEl) return;
+    try {
+      const ec = window.echarts;
+      rootEl.querySelectorAll("[data-ec-host], [_echarts_instance_]").forEach((el) => {
+        if (el.__ecRo) { try { el.__ecRo.disconnect(); } catch { /* ignore */ } el.__ecRo = null; }
+        try {
+          const inst = ec?.getInstanceByDom?.(el);
+          if (inst && !inst.isDisposed?.()) inst.dispose();
+        } catch { /* ignore */ }
+      });
+      rootEl.querySelectorAll("*").forEach((el) => {
+        if (typeof el.__geoCleanup === "function") { try { el.__geoCleanup(); } catch { /* ignore */ } el.__geoCleanup = null; }
+        if (typeof el.__vizCleanup === "function") { try { el.__vizCleanup(); } catch { /* ignore */ } el.__vizCleanup = null; }
+        if (el._timerId) { clearInterval(el._timerId); el._timerId = null; }
+        if (el._decoTimer) { clearInterval(el._decoTimer); el._decoTimer = null; }
+      });
+    } catch { /* ignore */ }
+  }
+
   stopTimers() {
     if (this._refreshTimer) { clearInterval(this._refreshTimer); this._refreshTimer = null; }
     if (this._carouselTimer) { clearInterval(this._carouselTimer); this._carouselTimer = null; }
     if (this._rtPollTimer) { clearInterval(this._rtPollTimer); this._rtPollTimer = null; }
     if (this._rtReconnectTimer) { clearTimeout(this._rtReconnectTimer); this._rtReconnectTimer = null; }
+    if (this._biStageRo) {
+      try { this._biStageRo.disconnect(); } catch { /* ignore */ }
+      this._biStageRo = null;
+    }
     if (this._sseSource) {
       try { this._sseSource.close(); } catch { /* ignore */ }
       this._sseSource = null;
@@ -64,6 +88,7 @@ export class PreviewUI {
       try { this._screenRuntime.dispose(); } catch { /* ignore */ }
       this._screenRuntime = null;
     }
+    this._disposePreviewResources(document.getElementById("previewContent"));
     this._rtSubsKey = "";
   }
 
@@ -1670,6 +1695,7 @@ export class PreviewUI {
     const skinCls = c.skinKey ? `bi-skin-${String(c.skinKey).replace(/[^a-zA-Z0-9_-]/g, "")}` : "";
     const modeCls = [isGrid24 ? "bi-grid24" : isGrid12 ? "bi-grid12" : isResp ? "bi-responsive-grid" : "", isScifi ? "bi-scifi" : "", patCls, skinCls].filter(Boolean).join(" ");
     const stageBg = c.bgColor ? `background-color:${c.bgColor};` : "";
+    this._disposePreviewResources(box);
     box.innerHTML = `<div class="bi-preview-stage ${isFixedCanvas ? "is-fixed" : ""}" id="previewBiStage" style="${stageBg}"><div class="bi-canvas-scaler" id="previewBiScaler"><div class="bi-canvas ${modeCls}" id="previewBiCanvas"${palAttr} data-watermark="${wmText.replace(/"/g, "&quot;")}" style="${isFixedCanvas ? `width:${c.width}px;height:${c.height}px;` : ""}${bgCss};">${wmHtml}</div></div></div>`;
     const stage = document.getElementById("previewBiStage");
     const scaler = document.getElementById("previewBiScaler");
@@ -1761,7 +1787,7 @@ export class PreviewUI {
     this._screenRuntime = screenRuntime;
 
     const noHeadTypes = new Set([
-      "title", "clock", "marquee", "filter", "decoration", "image", "iframe", "page_nav",
+      "title", "kpi", "clock", "marquee", "filter", "decoration", "image", "iframe", "page_nav",
       "ctrl_select", "ctrl_date", "ctrl_time", "ctrl_input", "ctrl_textarea", "ctrl_checkbox",
       "ctrl_button", "ctrl_switch", "ctrl_slider", "ctrl_radio", "ctrl_tabs", "ctrl_timer",
       "ctrl_spinbox", "ctrl_progress_bar", "ctrl_led", "ctrl_date_range", "ctrl_label",
@@ -1826,7 +1852,8 @@ export class PreviewUI {
         const head = document.createElement("div");
         head.className = "bi-widget-head";
         head.style.cursor = "default";
-        head.innerHTML = `<span class="bi-widget-title" style="overflow:hidden;text-overflow:ellipsis;">${w.title || ""}</span>
+        const escTitle = String(w.title || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        head.innerHTML = `<span class="bi-widget-title" style="overflow:hidden;text-overflow:ellipsis;">${escTitle}</span>
           ${!isCtrl ? `<span class="widget-head-acts no-print">
             ${(w.dataConfig || {}).drillReportCode ? `<button class="widget-mini-btn" data-act="drill" title="钻取明细表单">↗</button>` : ""}
             <button class="widget-mini-btn" data-act="data" title="View Data">⊞</button>
@@ -1842,7 +1869,8 @@ export class PreviewUI {
 
       el.appendChild(body);
       if (!CONTAINER_WIDGET_TYPES.has(w.type)) {
-        requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (!body.isConnected) return;
           renderBiWidget(body, w, this.dashboardData, {
             linkParams: this.linkParams,
             onLinkClick: linkHandler,
@@ -1861,8 +1889,8 @@ export class PreviewUI {
             onRequestWriteback: (req) => screenRuntime.openWritebackModal(req),
             onRequestBatchWriteback: (req) => screenRuntime.openBatchWritebackModal(req),
             onRequestInsertRow: (req) => screenRuntime.openInsertRowModal(req),
-          })
-        );
+          });
+        });
       }
       return el;
     };

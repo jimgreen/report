@@ -337,6 +337,43 @@ export class ScreenRuntime {
     this.rerenderWidget(wid);
   }
 
+  _disposeNodeResources(rootEl) {
+    if (!rootEl) return;
+    try {
+      const ec = window.echarts;
+      rootEl.querySelectorAll("[data-ec-host], [_echarts_instance_]").forEach((el) => {
+        if (el.__ecRo) { try { el.__ecRo.disconnect(); } catch { /* ignore */ } el.__ecRo = null; }
+        try {
+          const inst = ec?.getInstanceByDom?.(el);
+          if (inst && !inst.isDisposed?.()) inst.dispose();
+        } catch { /* ignore */ }
+      });
+      rootEl.querySelectorAll("*").forEach((el) => {
+        if (typeof el.__geoCleanup === "function") { try { el.__geoCleanup(); } catch { /* ignore */ } el.__geoCleanup = null; }
+        if (typeof el.__vizCleanup === "function") { try { el.__vizCleanup(); } catch { /* ignore */ } el.__vizCleanup = null; }
+        if (el._timerId) { clearInterval(el._timerId); el._timerId = null; }
+        if (el._decoTimer) { clearInterval(el._decoTimer); el._decoTimer = null; }
+      });
+      if (rootEl._timerId) { clearInterval(rootEl._timerId); rootEl._timerId = null; }
+      if (rootEl._decoTimer) { clearInterval(rootEl._decoTimer); rootEl._decoTimer = null; }
+    } catch { /* ignore */ }
+  }
+
+  _resizeNestedCharts(containerEl) {
+    if (!containerEl) return;
+    requestAnimationFrame(() => {
+      if (!containerEl.isConnected) return;
+      const ec = window.echarts;
+      if (!ec?.getInstanceByDom) return;
+      containerEl.querySelectorAll("[data-ec-host], [_echarts_instance_]").forEach((h) => {
+        try {
+          const inst = ec.getInstanceByDom(h);
+          if (inst && !inst.isDisposed?.()) inst.resize();
+        } catch { /* ignore */ }
+      });
+    });
+  }
+
   rerenderWidget(widgetId) {
     if (!this.canvasEl) return;
     const w = (this.widgets || []).find((x) => x.id === widgetId);
@@ -344,7 +381,7 @@ export class ScreenRuntime {
     const card = this.canvasEl.querySelector(`.bi-widget[data-wid="${widgetId}"]`);
     if (!card) return;
     const body = card.querySelector(":scope > .bi-widget-body");
-    if (!body) return;
+    if (!body || !body.isConnected) return;
     // 性能优化：对纯展示型控件（QLabel/QLCD）做轻量文本直写，避免整块 DOM 重建闪烁
     if (w.type === "ctrl_label" && (w.style?.valueMode === "signal" || w.style?.valueMode === "expr")) {
       const valEl = body.querySelector(".qctrl-label-val");
@@ -375,9 +412,16 @@ export class ScreenRuntime {
         return;
       }
     }
+    this._disposeNodeResources(body);
+    const pages = Array.isArray(this.config?.pages) && this.config.pages.length
+      ? this.config.pages
+      : [{ name: "主视图", widgets: this.widgets || [] }];
     renderBiWidget(body, w, this._getDatasetsForWidget(w), {
       interactive: this.interactive,
       runtime: this,
+      pages,
+      activePageIdx: Number(this.activePageIdx || 0),
+      onSwitchPage: (idx) => this.onSwitchScreenPage?.(idx),
       onSignal: (srcW, sig, payload) => this.emit(srcW.id, sig, payload),
       onRequestWriteback: (req) => this.openWritebackModal(req),
       onRequestBatchWriteback: (req) => this.openBatchWritebackModal(req),
@@ -426,12 +470,21 @@ export class ScreenRuntime {
           await this._execSlot(rule, payload);
         };
         if (rule.confirmText && typeof this.confirmDanger === "function") {
-          await new Promise((resolve) => {
-            this.confirmDanger("操作确认", this.resolveTemplate(rule.confirmText, payload), async () => {
-              await runRule();
-              resolve();
+          const msg = this.resolveTemplate(rule.confirmText, payload);
+          // 兼容 3 参数回调模式 confirmDanger(title, msg, onOk) 与 Promise<boolean> 模式，彻底杜绝点“取消”时 _emitDepth 永久泄漏
+          if (this.confirmDanger.length >= 3) {
+            this.confirmDanger("操作确认", msg, async () => {
+              this._emitDepth += 1;
+              try {
+                await runRule();
+              } finally {
+                this._emitDepth = Math.max(0, this._emitDepth - 1);
+              }
             });
-          });
+          } else {
+            const ok = await Promise.resolve(this.confirmDanger(msg, "操作确认"));
+            if (ok) await runRule();
+          }
         } else {
           await runRule();
         }
@@ -756,6 +809,7 @@ export class ScreenRuntime {
       }
     });
     if (shownAny) {
+      this._resizeNestedCharts(card);
       setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
     }
   }
@@ -1359,10 +1413,14 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
         });
         orderedKids.forEach((cw) => {
           mountOne(cw, bodyDiv);
+          const cNode = bodyDiv.querySelector(`:scope > .bi-widget[data-wid="${cw.id}"]`);
           const stretch = Number(cw.style?.layoutStretch || 0);
-          if (stretch > 0 && dir !== "grid") {
-            const cNode = bodyDiv.querySelector(`:scope > .bi-widget[data-wid="${cw.id}"]`);
-            if (cNode) cNode.style.flex = `${stretch} 1 0%`;
+          if (stretch > 0 && dir !== "grid" && cNode) {
+            cNode.style.flex = `${stretch} 1 0%`;
+          }
+          const colSpan = Number(cw.style?.gridColSpan || 0);
+          if (colSpan > 1 && dir === "grid" && cNode) {
+            cNode.style.gridColumn = `span ${Math.min(4, colSpan)}`;
           }
         });
       } else if (w.type === "ctrl_toolbox") {
@@ -1399,6 +1457,7 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
                 const lbl = tabs.find((x) => x.key === k)?.label || k;
                 if (hSp) hSp.textContent = `${open ? "▾" : "▸"} ${lbl}`;
               });
+              runtime?._resizeNestedCharts?.(bodyDiv);
               runtime?.emit(w.id, "onTabChange", { tabKey: tb.key, value: tb.key, label: tb.label || tb.key });
             }
           });
@@ -1474,6 +1533,7 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
           bodyDiv.querySelectorAll(":scope > .bi-widget[data-parent-tab]").forEach((el) => {
             el.style.display = el.dataset.parentTab === curTab ? "" : "none";
           });
+          runtime?._resizeNestedCharts?.(bodyDiv);
           foot.innerHTML = `
             <button type="button" class="btn btn-xs" data-wiz-nav="prev" ${curIdx <= 0 ? "disabled" : ""}>上一步</button>
             <span class="mono" style="font-size:11px;color:var(--text-tertiary);">${curIdx + 1} / ${tabs.length}</span>
@@ -1620,6 +1680,7 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
             window.removeEventListener("mouseup", onUp);
             const finalRatio = Number(w.style?.splitRatio || initRatio);
             runtime?.emit(w.id, "onResize", { ratio: finalRatio, value: finalRatio });
+            runtime?._resizeNestedCharts?.(bodyDiv);
             kids.forEach((cw) => requestAnimationFrame(() => runtime?.rerenderWidget(cw.id)));
           };
           window.addEventListener("mousemove", onMove);

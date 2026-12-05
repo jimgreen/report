@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Report 使用说明书与操作导引 · v23.8 (A4)</title>
+  <title>Report 使用说明书与操作导引 · v23.9 (A4)</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Arial,sans-serif' font-weight='700' font-size='15' fill='%23FFFFFF'%3ER%3C/text%3E%3C/svg%3E" />
   <style>
     :root, [data-theme="minimalist-light"] {
@@ -977,7 +977,7 @@
       size: A4 portrait;
       margin: 16mm 16mm 18mm 20mm;
       @top-left {
-        content: "Report 平台使用说明书 · v23.8 (A4)";
+        content: "Report 平台使用说明书 · v23.9 (A4)";
         font-size: 8.5pt;
         color: #64748B;
       }
@@ -1140,7 +1140,7 @@
     <a class="brand" href="#__cover__" id="brandLink">
       <span class="brand-badge">R</span>
       <span data-i18n="brand.title">Report 使用说明书</span>
-      <span class="ver-pill">v23.8</span>
+      <span class="ver-pill">v23.9</span>
     </a>
 
     <nav class="top-nav" id="topQuickNav" aria-label="顶部模块导航"></nav>
@@ -1179,7 +1179,7 @@
     <main class="doc-main" id="docMain">
       <article class="doc-article">
         <header class="doc-page-header" id="docPageHeader">
-          <span class="doc-page-header-left" id="docHdrLeft">Report 使用说明书 · v23.8</span>
+          <span class="doc-page-header-left" id="docHdrLeft">Report 使用说明书 · v23.9</span>
           <span class="doc-page-header-right" id="docHdrRight">封面</span>
         </header>
         <div class="breadcrumb" id="docBreadcrumb"></div>
@@ -1533,7 +1533,7 @@
       const docCnt = FLAT_DOCS.length;
       return `
         <section class="manual-cover">
-          <div class="manual-cover-kicker"><span>REPORT PLATFORM MANUAL</span><span>·</span><span>v23.8 · A4 打印版</span></div>
+          <div class="manual-cover-kicker"><span>REPORT PLATFORM MANUAL</span><span>·</span><span>v23.9 · A4 打印版</span></div>
           <h1 class="manual-cover-title">Report 报表 · BI大屏 · 动态文档 · 快速建站平台<br/>使用说明书</h1>
           <p class="manual-cover-sub">一本写给业务同事、模板制作人员和现场实施工程师的离线操作手册。从接入数据源、做第一张表、搭指挥大屏、导出正式 Word/PDF 到 3 秒一键快速建站与离线门户打包发布，按平时干活的顺序一步步讲清楚。</p>
           <div class="manual-cover-note">
@@ -1589,7 +1589,7 @@
         }
         const isCover = docId === "__cover__";
         document.title = `${isCover ? t("nav.cover") : t("nav.toc")} · ${t("brand.title")}`;
-        if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v23.8`;
+        if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v23.9`;
         if (hdrRight) hdrRight.textContent = isCover ? t("nav.cover") : t("nav.toc");
         if (ftrLeft) ftrLeft.textContent = `${t("brand.title")} · 在线与离线同步版`;
         if (ftrRight) ftrRight.textContent = isCover ? t("nav.cover") : `${t("nav.toc")} · 共 ${FLAT_DOCS.length} 节`;
@@ -1632,7 +1632,7 @@
         history.replaceState(null, "", `#${doc.id}`);
       }
       document.title = `${doc.title} · ${t("brand.title")}`;
-      if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v23.8`;
+      if (hdrLeft) hdrLeft.textContent = `${t("brand.title")} · v23.9`;
       if (hdrRight) hdrRight.textContent = t(doc.groupTitleKey);
       if (ftrLeft) ftrLeft.textContent = `${t("brand.title")} · 在线与离线同步版`;
       if (ftrRight) ftrRight.textContent = `第 ${idx + 1} 节 / 共 ${FLAT_DOCS.length} 节`;
@@ -1817,7 +1817,7 @@
           <section class="a4-book-chapter" data-chapter-idx="${gi + 1}">
             <div class="a4-chapter-banner">
               <h1>第 ${gi + 1} 章 · ${gTitle}</h1>
-              <div class="a4-chapter-sub">Report 平台使用说明书 v23.8（A4 打印版） · 本章共 ${items.length} 节</div>
+              <div class="a4-chapter-sub">Report 平台使用说明书 v23.9（A4 打印版） · 本章共 ${items.length} 节</div>
             </div>
             ${secsHtml}
           </section>
@@ -1829,7 +1829,7 @@
         <section class="a4-book-page a4-book-toc">
           <div class="a4-chapter-banner">
             <h1>${t("nav.toc")}（共 ${DOC_GROUPS.length} 章 · ${FLAT_DOCS.length} 节）</h1>
-            <div class="a4-chapter-sub">Report 平台使用说明书 v23.8 · 标准 A4 纵向（210mm × 297mm）</div>
+            <div class="a4-chapter-sub">Report 平台使用说明书 v23.9 · 标准 A4 纵向（210mm × 297mm）</div>
           </div>
           ${renderFullTocPage()}
         </section>
@@ -1922,7 +1922,7 @@
         const blob = new Blob(["<!DOCTYPE html>\n" + document.documentElement.outerHTML], { type: "text/html;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
-        a.href = url; a.download = "Report_使用说明书_v23.8_A4.html";
+        a.href = url; a.download = "Report_使用说明书_v23.9_A4.html";
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });

@@ -4104,6 +4104,14 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
 }
 
 /** 统一渲染入口：支持 20 种全离线 BI 公用组件 + 可选本地离线 ECharts 双引擎 + 跨模板对象 */
+function _applyWidgetTabIndex(container, widget) {
+  const ti = Number(widget?.tabIndex || 0);
+  if (!container || !(ti > 0)) return;
+  container.querySelectorAll('input, select, textarea, button, [role="slider"], [role="tree"]').forEach((el) => {
+    if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", String(ti));
+  });
+}
+
 export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
   const pal = readThemePalette(container);
   const code = (widget.dataConfig || {}).datasetCode || "";
@@ -4133,11 +4141,13 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
 
   if (isScreenProWidget(widget.type)) {
     renderScreenProWidget(container, widget, rows, pal, opts);
+    _applyWidgetTabIndex(container, widget);
     return;
   }
 
   if (String(widget.type || "").startsWith("ctrl_")) {
     _renderInteractiveControlWidget(container, widget, rows, pal, opts);
+    _applyWidgetTabIndex(container, widget);
     return;
   }
 
@@ -4155,7 +4165,11 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     case "title": return renderTitleWidget(container, widget);
     case "clock": return renderClockWidget(container);
     case "marquee": return renderMarqueeWidget(container, widget);
-    case "filter": return renderFilterWidget(container, widget, opts);
+    case "filter": {
+      const r = renderFilterWidget(container, widget, opts);
+      _applyWidgetTabIndex(container, widget);
+      return r;
+    }
     case "image": return renderImageWidget(container, widget);
     case "iframe": return renderIframeWidget(container, widget);
     case "status": return renderStatusLampWidget(container, widget, rows);

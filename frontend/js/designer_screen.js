@@ -174,25 +174,39 @@ export class ScreenDesigner {
     this.redoStack = [];
   }
 
+  _pruneSelectionAfterConfigRestore() {
+    const validIds = new Set((this.widgets || []).map((w) => w.id));
+    if (this.selectedId && !validIds.has(this.selectedId)) {
+      this.selectedId = this.widgets[0]?.id || null;
+    }
+    [...this.multiSelected].forEach((id) => {
+      if (!validIds.has(id)) this.multiSelected.delete(id);
+    });
+  }
+
   undo() {
     if (!this.undoStack.length || !this.dashboard) return;
+    if (this.interactiveTestMode) this.disposeTestRuntime();
     const item = this.undoStack.pop();
     const rawState = typeof item === "string" ? item : item.state;
     const lbl = typeof item === "string" ? "撤销" : item.label;
     this.redoStack.push({ state: JSON.stringify(this.getDraftConfig()), label: lbl, ts: new Date().toLocaleTimeString().slice(0, 8) });
     this.dashboard.config = JSON.parse(rawState);
     this._normalizePagesAndWidgets();
+    this._pruneSelectionAfterConfigRestore();
     this.renderAll();
   }
 
   redo() {
     if (!this.redoStack.length || !this.dashboard) return;
+    if (this.interactiveTestMode) this.disposeTestRuntime();
     const item = this.redoStack.pop();
     const rawState = typeof item === "string" ? item : item.state;
     const lbl = typeof item === "string" ? "重做" : item.label;
     this.undoStack.push({ state: JSON.stringify(this.getDraftConfig()), label: lbl, ts: new Date().toLocaleTimeString().slice(0, 8) });
     this.dashboard.config = JSON.parse(rawState);
     this._normalizePagesAndWidgets();
+    this._pruneSelectionAfterConfigRestore();
     this.renderAll();
   }
 
@@ -202,10 +216,54 @@ export class ScreenDesigner {
     this.multiSelected.clear();
     vis.forEach((w) => this.multiSelected.add(w.id));
     this.selectedId = vis.length ? vis[vis.length - 1].id : null;
-    this.renderCanvas();
+    this._syncSelectionVisuals();
     this.renderLayers();
     this.renderInspector();
     if (vis.length) showToast(`已全选当前大屏全部 ${vis.length} 个元素`, "info");
+  }
+
+  /** 检查 nodeId 是否为 ancestorId 的后代（防止右键移入容器造成循环嵌套死循环） */
+  _isDescendantOf(nodeId, ancestorId) {
+    if (!nodeId || !ancestorId || nodeId === ancestorId) return false;
+    let cur = this.widgets.find((x) => x.id === nodeId)?.parentId;
+    let guard = 0;
+    while (cur && guard++ < 32) {
+      if (cur === ancestorId) return true;
+      cur = this.widgets.find((x) => x.id === cur)?.parentId;
+    }
+    return false;
+  }
+
+  /** DFS 静态检测大屏信号-槽有向图环路，提前预警避免运行态级联熔断 */
+  _detectInteractionCycles() {
+    const ixList = (this.dashboard?.config?.interactions || []).filter((r) => r && r.enabled !== false && r.sourceId && r.targetId);
+    const adj = new Map();
+    ixList.forEach((r) => {
+      if (!adj.has(r.sourceId)) adj.set(r.sourceId, []);
+      adj.get(r.sourceId).push(r.targetId);
+    });
+    const state = new Map(); // 0=未访, 1=栈中, 2=完成
+    const path = [];
+    const cycles = [];
+    const dfs = (u) => {
+      state.set(u, 1);
+      path.push(u);
+      for (const v of adj.get(u) || []) {
+        const st = state.get(v) || 0;
+        if (st === 1) {
+          const idx = path.indexOf(v);
+          if (idx >= 0) cycles.push([...path.slice(idx), v]);
+        } else if (st === 0) {
+          dfs(v);
+        }
+      }
+      path.pop();
+      state.set(u, 2);
+    };
+    for (const k of adj.keys()) {
+      if (!state.get(k)) dfs(k);
+    }
+    return cycles;
   }
 
   /** 递归收集给定 ID 集合及其内部容器挂载的所有后代子组件 ID */
@@ -474,6 +532,11 @@ export class ScreenDesigner {
     const rawSet = new Set(Array.isArray(rootIds) ? rootIds : [...(rootIds || [])]);
     if (!rawSet.size) return;
     const allSet = this._collectWithDescendants(rawSet);
+    const lockedInside = this.widgets.filter((w) => allSet.has(w.id) && w.locked);
+    if (lockedInside.length && lockedInside.some((w) => w.parentId && allSet.has(w.parentId))) {
+      showToast(`容器内包含 ${lockedInside.length} 个已锁定子组件，请先解锁后再删除容器`, "warn");
+      return;
+    }
     const removable = new Set(this.widgets.filter((w) => allSet.has(w.id) && !w.locked).map((w) => w.id));
     if (!removable.size) {
       showToast("选中组件已锁定，无法删除", "info");
@@ -542,6 +605,20 @@ export class ScreenDesigner {
       copy.zIndex = ++maxZ;
       this.widgets.push(copy);
     });
+    // 随带并重映射内部信号-槽连线（源和目标均在复刻集合中）
+    if (Array.isArray(this.dashboard?.config?.interactions)) {
+      const clonedIx = [];
+      this.dashboard.config.interactions.forEach((ix, idx) => {
+        if (ix && idMap.has(ix.sourceId) && idMap.has(ix.targetId)) {
+          const nIx = JSON.parse(JSON.stringify(ix));
+          nIx.id = `ix_${ts}_${idx}_${Math.random().toString(36).slice(2, 4)}`;
+          nIx.sourceId = idMap.get(ix.sourceId);
+          nIx.targetId = idMap.get(ix.targetId);
+          clonedIx.push(nIx);
+        }
+      });
+      if (clonedIx.length) this.dashboard.config.interactions.push(...clonedIx);
+    }
     this.multiSelected.clear();
     if (newTopIds.length > 1) newTopIds.forEach((id) => this.multiSelected.add(id));
     this.selectedId = newTopIds[newTopIds.length - 1] || list[0].id;
@@ -552,9 +629,6 @@ export class ScreenDesigner {
     if (this._bound) return;
     this._bound = true;
 
-    document.getElementById("biNameInput")?.addEventListener("input", (e) => {
-      if (this.dashboard) this.dashboard.name = e.target.value;
-    });
     document.getElementById("biZoomSelect").addEventListener("change", (e) => {
       const val = e.target.value;
       if (val === "fit") {
@@ -653,7 +727,26 @@ export class ScreenDesigner {
           window.addEventListener("mouseup", onUp);
           return;
         }
-        if (e.button === 1 || this._spaceDown || stageWrap.classList.contains("is-pan-mode")) return;
+        if (e.button === 1 || (e.button === 0 && (this._spaceDown || stageWrap.classList.contains("is-pan-mode")))) {
+          e.preventDefault();
+          const startX = e.clientX, startY = e.clientY;
+          const origSL = stageWrap.scrollLeft, origST = stageWrap.scrollTop;
+          stageWrap.style.cursor = "grabbing";
+          const onPanMove = (mv) => {
+            stageWrap.scrollLeft = Math.max(0, origSL - (mv.clientX - startX));
+            stageWrap.scrollTop = Math.max(0, origST - (mv.clientY - startY));
+            this._renderBiRulers();
+            this._updateMinimapViewport();
+          };
+          const onPanUp = () => {
+            stageWrap.style.cursor = "";
+            window.removeEventListener("mousemove", onPanMove);
+            window.removeEventListener("mouseup", onPanUp);
+          };
+          window.addEventListener("mousemove", onPanMove);
+          window.addEventListener("mouseup", onPanUp);
+          return;
+        }
         if (e.button === 0 && isBlank) {
           e.preventDefault();
           const stageRect = stageWrap.getBoundingClientRect();
@@ -712,13 +805,13 @@ export class ScreenDesigner {
               });
               if (this.multiSelected.size <= 1) this.multiSelected.clear();
               this.selectedId = hits[0] || null;
-              this.renderCanvas();
+              this._syncSelectionVisuals();
               this.renderLayers();
               this.renderInspector();
             } else {
               this.selectedId = null;
               this.multiSelected.clear();
-              this.renderCanvas();
+              this._syncSelectionVisuals();
               this.renderLayers();
               this.renderInspector();
             }
@@ -730,7 +823,9 @@ export class ScreenDesigner {
     }
 
     window.addEventListener("keydown", (e) => {
-      if (e.code === "Space" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
+      const activeScreen = document.getElementById("view-screenDesigner")?.classList.contains("active");
+      if (e.code === "Space" && activeScreen && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
+        e.preventDefault();
         this._spaceDown = true;
       }
     });
@@ -982,9 +1077,15 @@ export class ScreenDesigner {
       if (!this.dashboard || !this.widgets.length) return;
       this.ctx.confirmDanger(t("bi.clear"), t("modal.clearCanvas"), () => {
         this.snapshot();
+        const clearedIds = new Set(this.widgets.map((w) => w.id));
         const pg = this.pages[this.activePageIdx];
         if (pg) pg.widgets = [];
         this.dashboard.config.widgets = [];
+        if (Array.isArray(this.dashboard?.config?.interactions)) {
+          this.dashboard.config.interactions = this.dashboard.config.interactions.filter(
+            (ix) => !clearedIds.has(ix.sourceId) && !clearedIds.has(ix.targetId)
+          );
+        }
         this.selectedId = null;
         this.multiSelected.clear();
         this.renderAll();
@@ -1104,7 +1205,25 @@ export class ScreenDesigner {
         else this.groupSelected();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") { e.preventDefault(); this.duplicateSelected(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); this.save(); }
-      else if (e.key === "Escape") { this._hideBiContextMenu(); this._setStyleBrush(null); }
+      else if ((e.ctrlKey || e.metaKey) && e.key === "0") {
+        e.preventDefault();
+        this.setZoom(1.0, { mode: "custom" });
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "1") {
+        e.preventDefault();
+        this.fitCanvasToStage();
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        this.setZoom(Math.min(2.5, Number(((this.zoom || 0.6) * 1.15).toFixed(3))), { mode: "custom", resetScroll: false });
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "-") {
+        e.preventDefault();
+        this.setZoom(Math.max(0.25, Number(((this.zoom || 0.6) / 1.15).toFixed(3))), { mode: "custom", resetScroll: false });
+      } else if (e.key === "Escape") {
+        this._hideBiContextMenu();
+        this._setStyleBrush(null);
+        if (this.wireConnectMode) document.getElementById("btnBiWireConnect")?.click();
+        if (this.tabOrderMode) document.getElementById("btnBiTabOrder")?.click();
+        if (this.interactiveTestMode) document.getElementById("btnBiInteractiveTest")?.click();
+      }
       else if ((this.selectedWidget || this.multiSelected.size) && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
         const moveIds = new Set();
         if (this.multiSelected.size) this.multiSelected.forEach((id) => moveIds.add(id));
@@ -1204,9 +1323,12 @@ export class ScreenDesigner {
     if (!list.length) return false;
 
     const cloned = list.map((w) => JSON.parse(JSON.stringify(w)));
+    const internalInteractions = (this.dashboard?.config?.interactions || [])
+      .filter((ix) => ix && allIds.has(ix.sourceId) && allIds.has(ix.targetId))
+      .map((ix) => JSON.parse(JSON.stringify(ix)));
     const title = cloned.length === 1 ? (cloned[0].title || cloned[0].type) : `${cloned.length} 个大屏组件`;
     const plainText = `[公用组件: ${title}]`;
-    const payload = { kind: "bi_widgets", widgets: cloned, title, plainText };
+    const payload = { kind: "bi_widgets", widgets: cloned, interactions: internalInteractions, title, plainText };
     this._biClipboard = payload;
     const marker = encodeThClip(TH_CLIP_BI_TAG, payload);
     const fullHtml = wrapCfHtml(`${marker}<span>${plainText.replace(/</g, "&lt;")}</span>`);
@@ -1303,6 +1425,19 @@ export class ScreenDesigner {
           else { delete w.parentId; delete w.parentTab; }
         }
       });
+      // 自动随带并重映射复制集内部的信号-槽连线
+      if (Array.isArray(biClip.interactions) && biClip.interactions.length) {
+        this.dashboard.config.interactions = this.dashboard.config.interactions || [];
+        biClip.interactions.forEach((ix, i2) => {
+          if (idRemap.has(ix.sourceId) && idRemap.has(ix.targetId)) {
+            const nIx = JSON.parse(JSON.stringify(ix));
+            nIx.id = `ix_${ts}_p${i2}_${Math.random().toString(36).slice(2, 4)}`;
+            nIx.sourceId = idRemap.get(ix.sourceId);
+            nIx.targetId = idRemap.get(ix.targetId);
+            this.dashboard.config.interactions.push(nIx);
+          }
+        });
+      }
     } else if (rptClip) {
       if (rptClip.kind === "widget" && rptClip.chart) {
         const w = toBiWidget(rptClip.chart, { zIndex: ++maxZ });
@@ -2543,39 +2678,53 @@ export class ScreenDesigner {
 
   async applySkeleton(preset) {
     if (!this.dashboard) return;
-    this.snapshot();
-    const pg = this.pages[this.activePageIdx];
-    const mk = (id, type, title, x, y, w, h, dc = {}, st = {}) => ({
-      id: `${id}_${Date.now().toString(36).slice(-3)}`, type, title, x, y, w, h, zIndex: 2, visible: true, locked: false,
-      style: { frame: "tech", ...st }, dataConfig: dc,
-    });
-    if (preset === "kpi4_grid2x2") {
-      pg.widgets = [
-        mk("t", "title", "经营数据总览看板", 16, 10, 1052, 42, { text: "经营数据总览看板" }, { fontSize: 18 }),
-        mk("c", "clock", "时钟", 1080, 10, 184, 42),
-        mk("k1", "kpi", "累计营收", 16, 62, 300, 88, { datasetCode: "kpi_monthly", valueField: "revenue" }, { agg: "sum", unit: "元" }),
-        mk("k2", "kpi", "累计订单", 332, 62, 300, 88, { datasetCode: "kpi_monthly", valueField: "orders_count" }, { agg: "sum", unit: "笔" }),
-        mk("k3", "kpi", "达成率", 648, 62, 300, 88, { datasetCode: "kpi_monthly", valueField: "achieve_rate" }, { agg: "avg", unit: "%" }),
-        mk("k4", "kpi", "准时率", 964, 62, 300, 88, { datasetCode: "kpi_monthly", valueField: "on_time_rate" }, { agg: "avg", unit: "%" }),
-        mk("c1", "line", "月度趋势", 16, 162, 616, 274, { datasetCode: "kpi_monthly", xField: "month", yField: "revenue", yField2: "target" }),
-        mk("c2", "bar", "区域对比", 648, 162, 616, 274, { datasetCode: "region_summary", xField: "region", yField: "total_amount" }),
-        mk("c3", "pie", "品类结构", 16, 448, 616, 276, { datasetCode: "category_share", xField: "category", yField: "total_amount" }),
-        mk("c4", "table", "设备监测", 648, 448, 616, 276, { datasetCode: "equip_metrics", columns: ["station", "device_code", "load_kw", "health_status"] }),
-      ];
-    } else if (preset === "map_command") {
-      pg.widgets = [
-        mk("t", "title", "全国能源与销售调度指挥屏", 16, 10, 1052, 42, { text: "全国能源与销售调度指挥屏" }, { fontSize: 18 }),
-        mk("c", "clock", "时钟", 1080, 10, 184, 42),
-        mk("l1", "funnel", "商机漏斗", 16, 64, 340, 320, { datasetCode: "funnel_stage", xField: "stage", yField: "count" }),
-        mk("l2", "liquid", "达成水位", 16, 396, 340, 328, { datasetCode: "kpi_monthly", valueField: "achieve_rate" }, { max: 120, unit: "%" }),
-        mk("m1", "map", "全国飞线态势", 368, 64, 544, 410, { datasetCode: "region_geo", xField: "city", yField: "revenue" }, { flyLines: true }),
-        mk("m2", "line", "月度走势", 368, 486, 544, 238, { datasetCode: "kpi_monthly", xField: "month", yField: "revenue" }),
-        mk("r1", "progress", "预算排行", 924, 64, 340, 320, { datasetCode: "dept_budget", xField: "dept", yField: "rate" }, { max: 120, unit: "%" }),
-        mk("r2", "radar", "大区能力", 924, 396, 340, 328, { datasetCode: "region_geo", xField: "region", yField: "revenue" }),
-      ];
+    const runApply = async () => {
+      this.snapshot("套用大屏骨架");
+      const pg = this.pages[this.activePageIdx];
+      const oldIds = new Set((pg?.widgets || this.widgets || []).map((w) => w.id));
+      if (Array.isArray(this.dashboard?.config?.interactions) && oldIds.size) {
+        this.dashboard.config.interactions = this.dashboard.config.interactions.filter(
+          (ix) => !oldIds.has(ix.sourceId) && !oldIds.has(ix.targetId)
+        );
+      }
+      const mk = (id, type, title, x, y, w, h, dc = {}, st = {}) => ({
+        id: `${id}_${Date.now().toString(36).slice(-3)}`, type, title, x, y, w, h, zIndex: 2, visible: true, locked: false,
+        style: { frame: "tech", ...st }, dataConfig: dc,
+      });
+      if (preset === "kpi4_grid2x2") {
+        pg.widgets = [
+          mk("t", "title", "经营数据总览看板", 16, 10, 1052, 42, { text: "经营数据总览看板" }, { fontSize: 18 }),
+          mk("c", "clock", "时钟", 1080, 10, 184, 42),
+          mk("k1", "kpi", "累计营收", 16, 62, 300, 88, { datasetCode: "kpi_monthly", valueField: "revenue" }, { agg: "sum", unit: "元" }),
+          mk("k2", "kpi", "累计订单", 332, 62, 300, 88, { datasetCode: "kpi_monthly", valueField: "orders_count" }, { agg: "sum", unit: "笔" }),
+          mk("k3", "kpi", "达成率", 648, 62, 300, 88, { datasetCode: "kpi_monthly", valueField: "achieve_rate" }, { agg: "avg", unit: "%" }),
+          mk("k4", "kpi", "准时率", 964, 62, 300, 88, { datasetCode: "kpi_monthly", valueField: "on_time_rate" }, { agg: "avg", unit: "%" }),
+          mk("c1", "line", "月度趋势", 16, 162, 616, 274, { datasetCode: "kpi_monthly", xField: "month", yField: "revenue", yField2: "target" }),
+          mk("c2", "bar", "区域对比", 648, 162, 616, 274, { datasetCode: "region_summary", xField: "region", yField: "total_amount" }),
+          mk("c3", "pie", "品类结构", 16, 448, 616, 276, { datasetCode: "category_share", xField: "category", yField: "total_amount" }),
+          mk("c4", "table", "设备监测", 648, 448, 616, 276, { datasetCode: "equip_metrics", columns: ["station", "device_code", "load_kw", "health_status"] }),
+        ];
+      } else if (preset === "map_command") {
+        pg.widgets = [
+          mk("t", "title", "全国能源与销售调度指挥屏", 16, 10, 1052, 42, { text: "全国能源与销售调度指挥屏" }, { fontSize: 18 }),
+          mk("c", "clock", "时钟", 1080, 10, 184, 42),
+          mk("l1", "funnel", "商机漏斗", 16, 64, 340, 320, { datasetCode: "funnel_stage", xField: "stage", yField: "count" }),
+          mk("l2", "liquid", "达成水位", 16, 396, 340, 328, { datasetCode: "kpi_monthly", valueField: "achieve_rate" }, { max: 120, unit: "%" }),
+          mk("m1", "map", "全国飞线态势", 368, 64, 544, 410, { datasetCode: "region_geo", xField: "city", yField: "revenue" }, { flyLines: true }),
+          mk("m2", "line", "月度走势", 368, 486, 544, 238, { datasetCode: "kpi_monthly", xField: "month", yField: "revenue" }),
+          mk("r1", "progress", "预算排行", 924, 64, 340, 320, { datasetCode: "dept_budget", xField: "dept", yField: "rate" }, { max: 120, unit: "%" }),
+          mk("r2", "radar", "大区能力", 924, 396, 340, 328, { datasetCode: "region_geo", xField: "region", yField: "revenue" }),
+        ];
+      }
+      this.selectedId = pg.widgets[0] ? pg.widgets[0].id : null;
+      this.multiSelected.clear();
+      await this.refreshData();
+    };
+    if (this.widgets.length > 0 && this.ctx?.confirmDanger) {
+      this.ctx.confirmDanger("套用布局骨架", `当前画布已有 ${this.widgets.length} 个组件，套用骨架将替换当前页全部组件，是否继续？`, runApply);
+      return;
     }
-    this.selectedId = pg.widgets[0] ? pg.widgets[0].id : null;
-    await this.refreshData();
+    await runApply();
   }
 
   /** 同步顶部缩放下拉框与右下角 HUD 百分比显示（全局唯一真理源） */
@@ -2923,6 +3072,8 @@ export class ScreenDesigner {
     const minW = 80;
     const minH = 30;
     if (disableSnap) {
+      if (x < 0) { rw = Math.max(minW, rw + x); x = 0; }
+      if (y < 0) { rh = Math.max(minH, rh + y); y = 0; }
       rw = Math.max(minW, Math.round(rw));
       rh = Math.max(minH, Math.round(rh));
       x = Math.max(0, Math.round(x));
@@ -3039,6 +3190,49 @@ export class ScreenDesigner {
     }
   }
 
+  /** 单组件局部重绘：仅清理并重建目标组件的内部 body 与外观类，零整屏闪烁 */
+  _rerenderSingleWidget(w) {
+    if (!w) return;
+    if (CONTAINER_WIDGET_TYPES.has(w.type) || this.interactiveTestMode) {
+      this.renderCanvas();
+      return;
+    }
+    const canvas = document.getElementById("biCanvas");
+    const el = canvas?.querySelector(`.bi-widget[data-wid="${w.id}"]`);
+    const body = el?.querySelector(":scope > .bi-widget-body");
+    if (!el || !body || !body.isConnected) {
+      this.renderCanvas();
+      return;
+    }
+    this._disposeCanvasResources(el);
+    const fKey = (w.style || {}).frame || "";
+    const isCleanMedia = ["image", "iframe", "page_nav", "decoration"].includes(w.type);
+    const isTrans = Boolean((w.style || {}).transparent);
+    const isCtrl = String(w.type || "").startsWith("ctrl_");
+    const isMulti = this.multiSelected.has(w.id);
+    el.className = `bi-widget ${w.id === this.selectedId ? "selected" : ""} ${isMulti ? "multi-selected" : ""} ${w.locked ? "locked" : ""} ${w.groupId ? "is-grouped" : ""} ${fKey ? `frame-${fKey}` : ""} ${isCleanMedia ? "is-clean-media is-deco" : ""} ${isTrans ? "is-transparent" : ""} ${isCtrl ? "is-qctrl" : ""}`.trim();
+    el.style.left = `${Math.round(Number(w.x || 0))}px`;
+    el.style.top = `${Math.round(Number(w.y || 0))}px`;
+    el.style.width = `${Math.round(Number(w.w || 320))}px`;
+    el.style.height = `${Math.round(Number(w.h || 200))}px`;
+    el.style.zIndex = String(Number(w.zIndex || 1));
+    const effDsMap = this._getEffectiveDatasetsMap();
+    const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "contain" } } : w;
+    const widgetForRender = this.mockPreviewMode && !renderW.dataConfig?.datasetCode
+      ? { ...renderW, dataConfig: { ...(renderW.dataConfig || {}), datasetCode: "__mock", xField: renderW.dataConfig?.xField || "name", yField: renderW.dataConfig?.yField || "revenue", valueField: renderW.dataConfig?.valueField || "revenue" } }
+      : renderW;
+    requestAnimationFrame(() => {
+      if (!body.isConnected) return;
+      renderBiWidget(body, widgetForRender, effDsMap, {
+        linkParams: this.linkParams,
+        interactive: false,
+        pages: this.pages,
+        activePageIdx: this.activePageIdx,
+      });
+    });
+    this._renderMinimap();
+  }
+
   /** 轻量选区同步：仅原地切换选中边框、更新 GroupBox/图层激活态与属性检查器，零画布重建 */
   _syncSelectionVisuals() {
     const canvas = document.getElementById("biCanvas");
@@ -3055,22 +3249,30 @@ export class ScreenDesigner {
     if (this.multiSelected.size >= 2) this._renderGroupResizeBox(canvas);
     else canvas.querySelector(".bi-group-box")?.remove();
     const multiBar = document.getElementById("biMultiAlignBar");
-    if (multiBar) multiBar.style.display = this.multiSelected.size >= 2 ? "flex" : "none";
+    if (multiBar) multiBar.style.display = "";
+    this._syncGroupToolbarButtons();
     this.renderLayers();
     this.renderInspector();
   }
 
-  /** Qt Designer 同款 F2 快速内联重命名组件标题 */
+  /** Qt Designer 同款 F2 快速重命名组件标题（零原生 prompt，即时刷新画布） */
   _openInlineTitleRename(w) {
     if (!w) return;
     const cur = String(w.title || "");
-    const next = window.prompt("重命名组件标题 (F2)：", cur);
-    if (next === null || next.trim() === cur) return;
-    this.snapshot("重命名组件标题");
-    w.title = next.trim();
-    this.renderLayers();
-    this.renderInspector();
-    showToast(`已重命名为「${w.title}」`, "ok");
+    openQuickFormModal({
+      title: "重命名组件标题 (F2)",
+      fields: [{ name: "title", label: "组件标题", type: "text", value: cur, placeholder: "输入组件标题" }],
+      onConfirm: (vals) => {
+        const next = String(vals.title || "").trim();
+        if (!next || next === cur) return;
+        this.snapshot("重命名组件标题");
+        w.title = next;
+        this._rerenderSingleWidget(w);
+        this.renderLayers();
+        this.renderInspector();
+        showToast(`已重命名为「${w.title}」`, "ok");
+      },
+    });
   }
 
   /** 离开大屏设计器或退出试跑时释放交互运行时 SSE 与定时器 */
@@ -3164,7 +3366,8 @@ export class ScreenDesigner {
           body.className = "bi-widget-body";
           el.appendChild(body);
           if (!CONTAINER_WIDGET_TYPES.has(w.type)) {
-            requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              if (!body.isConnected) return;
               renderBiWidget(body, w, this.datasetsMap || {}, {
                 interactive: true,
                 runtime: testRt,
@@ -3181,12 +3384,12 @@ export class ScreenDesigner {
                 onRequestWriteback: (req) => testRt.openWritebackModal(req),
                 onRequestBatchWriteback: (req) => testRt.openBatchWritebackModal(req),
                 onRequestInsertRow: (req) => testRt.openInsertRowModal(req),
-              })
-            );
+              });
+            });
           }
           return el;
         },
-        { runtime: testRt, designMode: false }
+        { runtime: testRt, datasetsMap: this.datasetsMap || {}, designMode: false }
       );
       return;
     }
@@ -3277,9 +3480,7 @@ export class ScreenDesigner {
             this.multiSelected.clear();
             this.selectedId = w.id;
           }
-          this.renderCanvas();
-          this.renderLayers();
-          this.renderInspector();
+          this._syncSelectionVisuals();
           this._showBiContextMenu(e.clientX, e.clientY, w);
         });
         el.addEventListener("dragover", (e) => {
@@ -3376,7 +3577,7 @@ export class ScreenDesigner {
             const y1 = (wRect.top - cRect.top + wRect.height / 2) / z;
             let svg = canvas.querySelector(".bi-wire-overlay");
             if (!svg) {
-              this._renderWireOverlay(canvas);
+              this._renderWireOverlay(canvas, true);
               svg = canvas.querySelector(".bi-wire-overlay");
             }
             const svgNS = "http://www.w3.org/2000/svg";
@@ -3429,8 +3630,7 @@ export class ScreenDesigner {
             if (this.multiSelected.has(w.id)) this.multiSelected.delete(w.id);
             else this.multiSelected.add(w.id);
             this.selectedId = w.id;
-            this.renderCanvas();
-            this._syncGroupToolbarButtons();
+            this._syncSelectionVisuals();
             return;
           }
           if (w.groupId && !(this._groupDrillId === w.id)) {
@@ -3478,8 +3678,9 @@ export class ScreenDesigner {
         // 点击对象任意位置均可选中并直接拖拽移动
         this._bindDrag(el, el, w);
 
-        // 8 方向缩放控制点
-        if (!w.locked) {
+        // 8 方向缩放控制点（弹性流式布局容器 ctrl_layout_box 的子项由父布局管理，不挂自由缩放手柄）
+        const parentWForHandle = w.parentId ? this.widgets.find((x) => x.id === w.parentId) : null;
+        if (!w.locked && parentWForHandle?.type !== "ctrl_layout_box") {
           RESIZE_DIRS.forEach((dir) => {
             const h = document.createElement("div");
             h.className = `bi-handle ${dir}`;
@@ -3504,7 +3705,7 @@ export class ScreenDesigner {
             const y1 = (pRect.top - cRect.top + pRect.height / 2) / z;
             let svg = canvas.querySelector(".bi-wire-overlay");
             if (!svg) {
-              this._renderWireOverlay(canvas);
+              this._renderWireOverlay(canvas, true);
               svg = canvas.querySelector(".bi-wire-overlay");
             }
             const svgNS = "http://www.w3.org/2000/svg";
@@ -3580,11 +3781,12 @@ export class ScreenDesigner {
             });
             el.appendChild(bindTag);
           }
-          const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "fill" } } : w;
+          const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "contain" } } : w;
           const widgetForRender = this.mockPreviewMode && !renderW.dataConfig?.datasetCode
             ? { ...renderW, dataConfig: { ...(renderW.dataConfig || {}), datasetCode: "__mock", xField: renderW.dataConfig?.xField || "name", yField: renderW.dataConfig?.yField || "revenue", valueField: renderW.dataConfig?.valueField || "revenue" } }
             : renderW;
-          requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            if (!body.isConnected) return;
             renderBiWidget(body, widgetForRender, effDsMap, {
               linkParams: this.linkParams,
               onLinkClick: linkHandler,
@@ -3599,8 +3801,8 @@ export class ScreenDesigner {
                   this.renderAll();
                 }
               },
-            })
-          );
+            });
+          });
         }
         return el;
     };
@@ -3880,7 +4082,7 @@ export class ScreenDesigner {
     const isEc = (w.style || {}).renderer === "echarts";
     const isChart = ["bar", "line", "pie", "combo", "gauge", "radar", "funnel", "scatter"].includes(w.type);
     const isDataEditable = ["table", "line", "bar", "kpi", "ctrl_label", "ctrl_lcd", "ctrl_progress_bar"].includes(w.type);
-    const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id);
+    const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id && !this._isDescendantOf(x.id, w.id));
     const hasMulti = this.multiSelected.size >= 2 && this.multiSelected.has(w.id);
     const selList = hasMulti ? this.widgets.filter((x) => this.multiSelected.has(x.id)) : [w];
     const hasGrouped = selList.some((x) => Boolean(x.groupId));
@@ -4038,8 +4240,8 @@ export class ScreenDesigner {
         const baseRect = (parentHostEl || canvasEl)?.getBoundingClientRect();
         kids.forEach((cw, idx) => {
           const kidEl = canvasEl?.querySelector(`.bi-widget[data-wid="${cw.id}"]`);
-          if (kidEl && baseRect) {
-            const kr = kidEl.getBoundingClientRect();
+          const kr = kidEl ? kidEl.getBoundingClientRect() : null;
+          if (kr && baseRect && kr.width > 0 && kr.height > 0) {
             cw.x = Math.max(8, Math.round((kr.left - baseRect.left) / z));
             cw.y = Math.max(8, Math.round((kr.top - baseRect.top) / z));
             if (w.type === "ctrl_layout_box") {
@@ -4047,8 +4249,8 @@ export class ScreenDesigner {
               cw.h = Math.max(28, Math.round(kr.height / z));
             }
           } else {
-            cw.x = Math.max(8, Number(w.x || 20) + Number(cw.x || 0) + idx * 12);
-            cw.y = Math.max(8, Number(w.y || 20) + Number(cw.y || 0) + idx * 12);
+            cw.x = Math.max(8, Number(w.x || 20) + Number(cw.x || 0) + idx * 14);
+            cw.y = Math.max(8, Number(w.y || 20) + Number(cw.y || 0) + idx * 14);
           }
           delete cw.layoutOrder;
           if (w.parentId) {
@@ -4152,8 +4354,12 @@ export class ScreenDesigner {
         const cid = act.slice("move_into:".length);
         const cObj = this.widgets.find((x) => x.id === cid);
         if (cObj) {
+          const targets = (hasMulti ? selList : [w]).filter((x) => x.id !== cid && !this._isDescendantOf(cid, x.id));
+          if (!targets.length) {
+            showToast("不能将父容器移入其自身的子容器", "warn");
+            return;
+          }
           this.snapshot("移入容器");
-          const targets = hasMulti ? selList.filter((x) => x.id !== cid) : [w];
           const contEl = document.querySelector(`#biCanvas .bi-widget[data-wid="${cid}"]`);
           const bodyEl = contEl?.querySelector(":scope > .qct-body") || contEl || null;
           const activeTab = this._getContainerActiveTab(cObj);
@@ -4335,15 +4541,34 @@ export class ScreenDesigner {
                 })
                 .map((it) => ({ item: it, ox: Number(it.x || 0), oy: Number(it.y || 0), node: canvas?.querySelector(`.bi-widget[data-wid="${it.id}"]`) }))
             : [];
-          // Qt Designer 习惯：按住 Ctrl/Meta 起手拖拽，原位留守一份克隆副本，拖走当前实体
+          // Qt Designer 习惯：按住 Ctrl/Meta 起手拖拽，原位留守一份完整克隆副本（含容器全部后代与内部信号-槽连线），拖走当前实体
           if ((ev.ctrlKey || ev.metaKey) && !inLayoutBox) {
-            const toClone = [w, ...groupItems.map((g) => g.item)];
-            toClone.forEach((src) => {
+            const topIds = [w.id, ...groupItems.map((g) => g.item.id)];
+            const allCloneIds = this._collectWithDescendants(topIds);
+            const srcList = this.widgets.filter((x) => allCloneIds.has(x.id));
+            const idMap = new Map();
+            const ts = Date.now().toString(36);
+            srcList.forEach((src, i) => idMap.set(src.id, `w_${ts}_c${i}_${Math.random().toString(36).slice(2, 5)}`));
+            srcList.forEach((src) => {
               const dup = deepClone(src);
-              dup.id = `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+              dup.id = idMap.get(src.id);
+              if (dup.parentId && idMap.has(dup.parentId)) dup.parentId = idMap.get(dup.parentId);
               dup.groupId = "";
               this.widgets.push(dup);
             });
+            if (Array.isArray(this.dashboard?.config?.interactions)) {
+              const clonedIx = [];
+              this.dashboard.config.interactions.forEach((ix, idx) => {
+                if (ix && idMap.has(ix.sourceId) && idMap.has(ix.targetId)) {
+                  const nIx = deepClone(ix);
+                  nIx.id = `ix_${ts}_c${idx}_${Math.random().toString(36).slice(2, 4)}`;
+                  nIx.sourceId = idMap.get(ix.sourceId);
+                  nIx.targetId = idMap.get(ix.targetId);
+                  clonedIx.push(nIx);
+                }
+              });
+              if (clonedIx.length) this.dashboard.config.interactions.push(...clonedIx);
+            }
             didCtrlClone = true;
           }
         }
@@ -4532,13 +4757,12 @@ export class ScreenDesigner {
         if (!isLayoutBox) return;
         const curEl = getLiveEl();
         if (!curEl) return;
-        const effDsMap = this._getEffectiveDatasetsMap();
-        this.widgets.filter((cw) => cw.parentId === w.id && !CONTAINER_WIDGET_TYPES.has(cw.type)).forEach((cw) => {
-          const cBody = curEl.querySelector(`.bi-widget[data-wid="${cw.id}"] > .bi-widget-body`);
-          if (cBody) {
-            renderBiWidget(cBody, cw, effDsMap, { linkParams: this.linkParams, interactive: false });
-          }
-        });
+        const ec = window.echarts;
+        if (ec?.getInstanceByDom) {
+          curEl.querySelectorAll("[data-ec-host], [_echarts_instance_]").forEach((h) => {
+            try { ec.getInstanceByDom(h)?.resize(); } catch { /* ignore */ }
+          });
+        }
       };
       const cleanupListeners = () => {
         window.removeEventListener("mousemove", onMove);
@@ -4611,7 +4835,7 @@ export class ScreenDesigner {
           if (hInp) hInp.value = String(w.h);
         }
         this._pendingRenderAfterDrag = false;
-        this.renderCanvas();
+        this._rerenderSingleWidget(w);
         this.renderInspector();
       };
       this._activeDragCleanup = cleanupListeners;
@@ -4640,7 +4864,8 @@ export class ScreenDesigner {
     const matchSet = new Set();
     if (q) {
       this.widgets.forEach((w) => {
-        if (String(w.title || w.type || w.id).toLowerCase().includes(q)) {
+        const hay = `${w.title || ""} ${w.objectName || ""} ${w.type || ""} ${w.id || ""}`.toLowerCase();
+        if (hay.includes(q)) {
           matchSet.add(w.id);
           let pid = w.parentId;
           let guard = 0;
@@ -4692,6 +4917,7 @@ export class ScreenDesigner {
           ${w.groupId ? `<span class="layer-group-tag">组合</span>` : ""}
           ${tabChip}
           <span class="layer-title-txt" data-w-rename="${w.id}" style="overflow:hidden;text-overflow:ellipsis;cursor:text;">${w.title || w.type}</span>
+          ${w.objectName ? `<span class="mono" style="font-size:10px;color:var(--text-tertiary);margin-left:3px;flex-shrink:0;">#${w.objectName}</span>` : ""}
         </span>
         <span class="row-actions">
           <button class="btn btn-xs btn-ghost" data-w-vis="${w.id}" title="${w.visible === false ? "显示组件" : "隐藏组件"}">${w.visible === false ? "🙈" : "👁"}</button>
@@ -4710,15 +4936,24 @@ export class ScreenDesigner {
       });
     };
     const revealParentTab = (wObj) => {
-      if (!wObj?.parentId || !wObj.parentTab || wObj.parentTab === "__shared__" || wObj.parentTab === "default") return false;
-      const parent = this.widgets.find((x) => x.id === wObj.parentId);
-      if (parent && (parent.type === "ctrl_tab_container" || parent.type === "ctrl_stack_container")) {
-        if ((parent.style?.activeTab || "") !== wObj.parentTab) {
-          parent.style = { ...(parent.style || {}), activeTab: wObj.parentTab };
-          return true;
+      let changed = false;
+      let cur = wObj;
+      let guard = 0;
+      while (cur?.parentId && guard++ < 16) {
+        const parent = this.widgets.find((x) => x.id === cur.parentId);
+        if (!parent) break;
+        if (
+          cur.parentTab && cur.parentTab !== "__shared__" && cur.parentTab !== "default" &&
+          ["ctrl_tab_container", "ctrl_stack_container", "ctrl_toolbox", "ctrl_wizard"].includes(parent.type)
+        ) {
+          if ((parent.style?.activeTab || "") !== cur.parentTab) {
+            parent.style = { ...(parent.style || {}), activeTab: cur.parentTab };
+            changed = true;
+          }
         }
+        cur = parent;
       }
-      return false;
+      return changed;
     };
 
     box.querySelectorAll("[data-w-fold]").forEach((btn) => {
@@ -4847,6 +5082,28 @@ export class ScreenDesigner {
         if (!dragWid || dragWid === dstWid) return;
         const r = item.getBoundingClientRect();
         const topHalf = e.clientY < r.top + r.height / 2;
+        const srcW = this.widgets.find((x) => x.id === dragWid);
+        const dstW = this.widgets.find((x) => x.id === dstWid);
+        if (!srcW || !dstW) return;
+        const pCont = srcW.parentId && srcW.parentId === dstW.parentId ? this.widgets.find((x) => x.id === srcW.parentId) : null;
+        if (pCont?.type === "ctrl_layout_box") {
+          // 同弹性布局容器内拖拽图层：真实重排 layoutOrder
+          this.snapshot("调整弹性布局子项顺序");
+          const sibs = this.widgets
+            .filter((x) => x.parentId === pCont.id)
+            .sort((a, b) => Number(a.layoutOrder ?? 999999) - Number(b.layoutOrder ?? 999999));
+          const fi = sibs.findIndex((x) => x.id === dragWid);
+          if (fi >= 0) {
+            const [mv] = sibs.splice(fi, 1);
+            const ti = sibs.findIndex((x) => x.id === dstWid);
+            sibs.splice(topHalf ? ti : ti + 1, 0, mv);
+            sibs.forEach((x, idx) => { x.layoutOrder = idx; });
+          }
+          dragWid = null;
+          this.renderCanvas();
+          this.renderLayers();
+          return;
+        }
         const order = [...this.widgets].sort((a, b) => (b.zIndex || 0) - (a.zIndex || 0));
         const fromIdx = order.findIndex((x) => x.id === dragWid);
         let toIdx = order.findIndex((x) => x.id === dstWid);
@@ -5016,6 +5273,7 @@ export class ScreenDesigner {
           this.snapshot("批量锁定/解锁");
           const v = e.target.value === "1";
           selWs.forEach((x) => { x.locked = v; });
+          this.renderCanvas();
           this.renderLayers();
           this.renderInspector();
         });
@@ -5072,6 +5330,7 @@ export class ScreenDesigner {
       document.getElementById("biCanvasWm").addEventListener("change", (e) => { canvasCfg.watermarkText = e.target.value.trim(); this.renderCanvas(); });
       document.getElementById("biCanvasRefresh").addEventListener("change", (e) => { canvasCfg.refreshSec = Number(e.target.value) || 0; });
       document.getElementById("biCanvasCarousel").addEventListener("change", (e) => { canvasCfg.carouselSec = Number(e.target.value) || 0; });
+      this._applyPropInspectorFilter();
       return;
     }
 
@@ -5216,19 +5475,29 @@ export class ScreenDesigner {
       dataSection = "";
     }
     const hdrVal = st.showHeader === true ? "show" : st.showHeader === false ? "hide" : "auto";
+    const defSt = getDefaultWidgetStyle(w.type) || {};
+    const modCls = (k) => (st[k] !== undefined && st[k] !== defSt[k] && st[k] !== "" ? ' style="font-weight:700;color:var(--accent);"' : "");
+    const parentContW = w.parentId ? this.widgets.find((x) => x.id === w.parentId) : null;
+    const inLayoutBoxW = parentContW?.type === "ctrl_layout_box";
+    const isGridLayoutParent = inLayoutBoxW && (parentContW?.style?.direction === "grid");
 
     box.innerHTML = `
       <div class="prop-section">
-        <div class="prop-title" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${w.type.toUpperCase()} · ${w.id}</span>
-          <button type="button" class="btn btn-xs btn-primary" id="btnBiOpenFullModal" title="打开一站式完整配置弹窗（含全部属性/数据/回写/联动/预警）">⚙ 完整配置</button>
+        <div class="prop-title" style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${w.type.toUpperCase()} · ${w.objectName || w.id}</span>
+          <span style="display:flex;gap:3px;flex-shrink:0;">
+            <button type="button" class="btn btn-xs" id="btnBiResetStyle" title="重置为组件默认样式 (↺)">↺</button>
+            <button type="button" class="btn btn-xs btn-primary" id="btnBiOpenFullModal" title="打开一站式完整配置弹窗（含全部属性/数据/回写/联动/预警）">⚙ 配置</button>
+          </span>
         </div>
         <div class="prop-grid">
+          <label title="Qt 唯一对象名（字母/下划线开头）">对象名</label>
+          <input class="ctrl-input mono" id="biWObjName" value="${w.objectName || ""}" placeholder="如 chartLoad" />
           <label>${t("bi.prop.title")}</label>
           <input class="ctrl-input" id="biWTitle" value="${w.title || ""}" />
-          <label>显示标题栏</label>
+          <label${modCls("showHeader")}>显示标题栏</label>
           <select class="ctrl-select" id="biWShowHdr">
-            <option value="auto" ${hdrVal === "auto" ? "selected" : ""}>自动（仅业务标题）</option>
+            <option value="auto" ${hdrVal === "auto" ? "selected" : ""}>自动</option>
             <option value="show" ${hdrVal === "show" ? "selected" : ""}>始终显示</option>
             <option value="hide" ${hdrVal === "hide" ? "selected" : ""}>隐藏</option>
           </select>
@@ -5242,14 +5511,22 @@ export class ScreenDesigner {
             <input type="number" class="ctrl-input mono" id="biWW" value="${w.w}" ${w.locked ? "disabled" : ""} />
             <input type="number" class="ctrl-input mono" id="biWH" value="${w.h}" ${w.locked ? "disabled" : ""} />
           </div>
-          <label>${t("bi.frame")}</label>
+          <label${modCls("frame")}>${t("bi.frame")}</label>
           <select class="ctrl-select" id="biWFrame">
             <option value="" ${!st.frame ? "selected" : ""}>默认无框</option>
-            <option value="tech" ${st.frame === "tech" ? "selected" : ""}>科技发光 (tech)</option>
-            <option value="gold" ${st.frame === "gold" ? "selected" : ""}>典雅黑金 (gold)</option>
-            <option value="industrial" ${st.frame === "industrial" ? "selected" : ""}>工业荧光绿 (industrial)</option>
-            <option value="glass_light" ${st.frame === "glass_light" ? "selected" : ""}>浅色玻璃 (glass_light)</option>
+            <option value="tech" ${st.frame === "tech" ? "selected" : ""}>科技发光</option>
+            <option value="gold" ${st.frame === "gold" ? "selected" : ""}>典雅黑金</option>
+            <option value="industrial" ${st.frame === "industrial" ? "selected" : ""}>工业荧光绿</option>
+            <option value="glass_light" ${st.frame === "glass_light" ? "selected" : ""}>浅色玻璃</option>
           </select>
+          ${inLayoutBoxW && !isGridLayoutParent ? `
+          <label${modCls("layoutStretch")} title="Qt Layout Stretch 伸缩权重（0=固定，1~12 按比例瓜分剩余空间）">拉伸权重</label>
+          <input type="number" class="ctrl-input mono" id="biWStretch" min="0" max="12" value="${Number(st.layoutStretch || 0)}" />` : ""}
+          ${isGridLayoutParent ? `
+          <label${modCls("gridColSpan")} title="网格布局跨列数">网格跨列</label>
+          <select class="ctrl-select" id="biWGridColSpan">
+            ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(st.gridColSpan || 1) === n ? "selected" : ""}>${n} 列</option>`).join("")}
+          </select>` : ""}
           ${canvasCfg.layoutMode === "grid24" ? `
           <label>栅格列宽(24)</label>
           <select class="ctrl-select" id="biWGridCols">
@@ -5286,119 +5563,63 @@ export class ScreenDesigner {
     };
     document.getElementById("btnBiOpenFullModal")?.addEventListener("click", () => this._openWidgetDataModal(w, "props"));
     document.getElementById("btnBiOpenDataModal")?.addEventListener("click", () => this._openWidgetDataModal(w, "data"));
+    document.getElementById("btnBiResetStyle")?.addEventListener("click", () => {
+      this.snapshot("重置组件默认样式");
+      w.style = { ...getDefaultWidgetStyle(w.type) };
+      this._rerenderSingleWidget(w);
+      this.renderInspector();
+      showToast("已恢复组件默认样式", "ok");
+    });
+    bindVal("biWObjName", (v) => {
+      const nv = String(v || "").trim();
+      if (nv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(nv)) {
+        showToast("对象名须以字母或下划线开头，仅含字母/数字/下划线", "warn");
+        this.renderInspector();
+        return;
+      }
+      if (nv && this.widgets.some((x) => x.id !== w.id && x.objectName === nv)) {
+        showToast(`对象名「${nv}」已被其他组件占用`, "warn");
+        this.renderInspector();
+        return;
+      }
+      this.snapshot("修改对象名");
+      if (nv) w.objectName = nv;
+      else delete w.objectName;
+      this.renderLayers();
+      this.renderInspector();
+    });
+    bindVal("biWStretch", (v) => {
+      this.snapshot("调整布局拉伸权重");
+      st.layoutStretch = Math.max(0, Math.min(12, Math.round(Number(v) || 0)));
+      this.renderCanvas();
+      this.renderInspector();
+    });
+    bindVal("biWGridColSpan", (v) => {
+      this.snapshot("调整网格跨列");
+      st.gridColSpan = Math.max(1, Math.min(4, Math.round(Number(v) || 1)));
+      this.renderCanvas();
+      this.renderInspector();
+    });
     bindVal("biWShowHdr", (v) => {
+      this.snapshot("切换标题栏显隐");
       if (v === "show") st.showHeader = true;
       else if (v === "hide") st.showHeader = false;
       else delete st.showHeader;
-      this.renderCanvas();
+      this._rerenderSingleWidget(w);
     });
-    bindVal("biWColSpan", (v) => { w.colSpan = Number(v) || 0; this.renderCanvas(); });
-    bindVal("biWGridCols", (v) => { w.gridCols = Number(v) || 0; this.renderCanvas(); });
-    bindVal("biWGeoCode", (v) => { dc.geoMapCode = v.trim(); this.renderCanvas(); });
-    document.getElementById("btnBiWidgetAlertRules")?.addEventListener("click", () => {
-      const defFld = dc.valueField || dc.yField || "";
-      const draftRules = (Array.isArray(w.alertRules) && w.alertRules.length ? w.alertRules : [
-        { field: defFld, op: "gt", value: 80, level: "warn", label: "警告" },
-      ]).map((r) => ({
-        field: r.field ?? defFld,
-        op: r.op || "gt",
-        value: r.value ?? r.threshold ?? 80,
-        level: r.level === "warn" ? "warn" : "crit",
-        label: r.label || "告警",
-      }));
-      const renderRows = () => draftRules.map((r, i) => `
-        <tr data-al-i="${i}">
-          <td class="meta-cell-edit"><input class="mono" data-ak="field" value="${String(r.field || "").replace(/"/g, "&quot;")}" placeholder="${defFld || "字段"}" /></td>
-          <td class="meta-cell-edit"><select data-ak="op">${[["gt",">"],["gte",">="],["lt","<"],["lte","<="],["eq","="]].map(([v,l]) => `<option value="${v}" ${r.op===v?"selected":""}>${l}</option>`).join("")}</select></td>
-          <td class="meta-cell-edit"><input type="number" class="mono" data-ak="value" value="${r.value}" /></td>
-          <td class="meta-cell-edit"><select data-ak="level"><option value="warn" ${r.level==="warn"?"selected":""}>警告</option><option value="crit" ${r.level!=="warn"?"selected":""}>严重</option></select></td>
-          <td class="meta-cell-edit"><input data-ak="label" value="${String(r.label || "").replace(/"/g, "&quot;")}" /></td>
-          <td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-al-del="${i}">✕</button></td>
-        </tr>`).join("");
-      const paintModal = () => {
-        this.ctx.openModal(
-          `多级预警规则 · ${w.title || w.id}`,
-          `<div style="display:flex;justify-content:flex-end;margin-bottom:6px;"><button type="button" class="btn btn-xs" id="btnAlAddRow">+ 添加级别</button></div>
-          <div class="table-wrap" style="max-height:240px;border:1px solid var(--border-subtle);">
-            <table class="data-table meta-inline-table">
-              <thead><tr><th style="width:92px;">字段</th><th style="width:52px;">条件</th><th style="width:74px;">阈值</th><th style="width:66px;">级别</th><th>角标</th><th style="width:32px;"></th></tr></thead>
-              <tbody id="biAlBody">${renderRows()}</tbody>
-            </table>
-          </div>`,
-          `<button class="btn" id="mdlAlClear">清空</button><button class="btn" id="mdlCancel">${t("act.cancel")}</button><button class="btn btn-primary" id="mdlAlOk">${t("act.confirm")}</button>`
-        );
-        const syncDom = () => {
-          document.querySelectorAll("#biAlBody tr[data-al-i]").forEach((tr) => {
-            const idx = Number(tr.dataset.alI);
-            const item = draftRules[idx];
-            if (!item) return;
-            item.field = tr.querySelector('[data-ak="field"]')?.value.trim() || "";
-            item.op = tr.querySelector('[data-ak="op"]')?.value || "gt";
-            item.value = Number(tr.querySelector('[data-ak="value"]')?.value) || 0;
-            item.level = tr.querySelector('[data-ak="level"]')?.value || "warn";
-            item.label = tr.querySelector('[data-ak="label"]')?.value.trim() || "告警";
-          });
-        };
-        document.getElementById("btnAlAddRow")?.addEventListener("click", () => {
-          syncDom();
-          draftRules.push({ field: defFld, op: "gt", value: 95, level: "crit", label: "严重" });
-          paintModal();
-        });
-        document.querySelectorAll("[data-al-del]").forEach((btn) => {
-          btn.addEventListener("click", () => { syncDom(); draftRules.splice(Number(btn.dataset.alDel), 1); paintModal(); });
-        });
-        document.getElementById("mdlCancel")?.addEventListener("click", this.ctx.closeModal);
-        document.getElementById("mdlAlClear")?.addEventListener("click", () => {
-          w.alertRules = [];
-          this.ctx.closeModal();
-          this.renderCanvas();
-          this.renderInspector();
-        });
-        document.getElementById("mdlAlOk")?.addEventListener("click", () => {
-          syncDom();
-          w.alertRules = draftRules.filter((r) => Number.isFinite(Number(r.value)));
-          this.ctx.closeModal();
-          this.renderCanvas();
-          this.renderInspector();
-          showToast(`已保存 ${w.alertRules.length} 条组件预警规则`, "ok");
-        });
-      };
-      paintModal();
-    });
-    document.getElementById("btnBiSyncFromRpt")?.addEventListener("click", async () => {
-      const rptId = Number(w.sourceReportId || 0);
-      if (!rptId) { showToast("请先选择一个上游表单模板", "info"); return; }
-      try {
-        const rpt = await api.getReport(rptId);
-        const charts = (rpt?.config?.sheets || []).flatMap((sh) => sh.charts || []);
-        const hit = charts.find((c) => c.type === w.type) || charts[0];
-        if (!hit) { showToast("该表单中暂无可同步的图表组件", "info"); return; }
-        this.snapshot();
-        w.title = hit.title || w.title;
-        w.dataConfig = {
-          ...(w.dataConfig || {}),
-          datasetCode: hit.datasetCode || dc.datasetCode || "",
-          xField: hit.xField || dc.xField || "",
-          yField: hit.yField || dc.yField || "",
-          valueField: hit.valueField || dc.valueField || "",
-        };
-        if (hit.style) w.style = { ...(w.style || {}), ...hit.style };
-        await this.refreshData();
-        showToast(`已从表单「${rpt.name}」同步最新组件配置`, "ok");
-      } catch (err) {
-        showToast(err.message || "同步失败", "danger");
-      }
-    });
-    bindVal("biWTitle", (v) => { this.snapshot("修改组件标题"); w.title = v; this.renderCanvas(); this.renderLayers(); });
-    bindVal("biWX", (v) => { this.snapshot("调整坐标尺寸"); w.x = Math.max(0, Number(v) || 0); this.renderCanvas(); });
-    bindVal("biWY", (v) => { this.snapshot("调整坐标尺寸"); w.y = Math.max(0, Number(v) || 0); this.renderCanvas(); });
+    bindVal("biWColSpan", (v) => { this.snapshot("调整栅格列宽"); w.colSpan = Number(v) || 0; this.renderCanvas(); });
+    bindVal("biWGridCols", (v) => { this.snapshot("调整栅格列宽"); w.gridCols = Number(v) || 0; this.renderCanvas(); });
+    bindVal("biWGeoCode", (v) => { this.snapshot("切换离线地图"); dc.geoMapCode = v.trim(); this._rerenderSingleWidget(w); });
+    bindVal("biWTitle", (v) => { this.snapshot("修改组件标题"); w.title = v; this._rerenderSingleWidget(w); this.renderLayers(); });
+    bindVal("biWX", (v) => { this.snapshot("调整坐标尺寸"); w.x = Math.max(0, Number(v) || 0); this._patchWidgetGeomDom(w); });
+    bindVal("biWY", (v) => { this.snapshot("调整坐标尺寸"); w.y = Math.max(0, Number(v) || 0); this._patchWidgetGeomDom(w); });
     bindVal("biWW", (v) => {
       this.snapshot("调整坐标尺寸");
       w.w = Math.max(w.type === "image" ? 48 : 80, Number(v) || 200);
       if (w.type === "image" && w.style?.naturalWidth && w.style?.naturalHeight) {
         w.style.scale = deriveImageScaleFromBox(w.style.naturalWidth, w.style.naturalHeight, w.style, w.w, w.h, { minW: 48, minH: 36, maxW: 960, maxH: 960 });
       }
-      this.renderCanvas();
+      this._patchWidgetGeomDom(w);
     });
     bindVal("biWH", (v) => {
       this.snapshot("调整坐标尺寸");
@@ -5406,14 +5627,14 @@ export class ScreenDesigner {
       if (w.type === "image" && w.style?.naturalWidth && w.style?.naturalHeight) {
         w.style.scale = deriveImageScaleFromBox(w.style.naturalWidth, w.style.naturalHeight, w.style, w.w, w.h, { minW: 48, minH: 36, maxW: 960, maxH: 960 });
       }
-      this.renderCanvas();
+      this._patchWidgetGeomDom(w);
     });
-    bindVal("biWFrame", (v) => { st.frame = v; this.renderCanvas(); });
-    bindVal("biWText", (v) => { dc.text = v; w.title = v; this.renderCanvas(); this.renderLayers(); });
-    bindVal("biWFontSize", (v) => { st.fontSize = Number(v) || 18; this.renderCanvas(); });
-    bindVal("biWParamName", (v) => { dc.paramName = v.trim(); this.renderCanvas(); });
-    bindVal("biWFilterOpts", (v) => { dc.options = v.split(",").map((s) => s.trim()); this.renderCanvas(); });
-    bindVal("biWUrl", (v) => { dc.url = v.trim(); st.url = v.trim(); this.renderCanvas(); });
+    bindVal("biWFrame", (v) => { this.snapshot("修改组件边框"); st.frame = v; this._rerenderSingleWidget(w); this.renderInspector(); });
+    bindVal("biWText", (v) => { this.snapshot("修改组件文本"); dc.text = v; w.title = v; this._rerenderSingleWidget(w); this.renderLayers(); });
+    bindVal("biWFontSize", (v) => { this.snapshot("修改字号"); st.fontSize = Number(v) || 18; this._rerenderSingleWidget(w); });
+    bindVal("biWParamName", (v) => { this.snapshot("修改联动参数"); dc.paramName = v.trim(); this._rerenderSingleWidget(w); });
+    bindVal("biWFilterOpts", (v) => { this.snapshot("修改筛选项"); dc.options = v.split(",").map((s) => s.trim()); this._rerenderSingleWidget(w); });
+    bindVal("biWUrl", (v) => { this.snapshot("修改资源链接"); dc.url = v.trim(); st.url = v.trim(); this._rerenderSingleWidget(w); });
     document.getElementById("btnBiPickWImg")?.addEventListener("click", () => document.getElementById("biWImgFile")?.click());
     document.getElementById("btnBiWImgTx")?.addEventListener("click", () => {
       this._startBiImageInlineEdit(w);
@@ -5433,20 +5654,21 @@ export class ScreenDesigner {
         delete st.naturalWidth;
         delete st.naturalHeight;
         await this._applyScreenImageBoxSize(w);
-        this.renderCanvas();
+        this._rerenderSingleWidget(w);
         this.renderInspector();
         showToast(`已加载本地图片 ${f.name}`, "ok");
       };
       reader.readAsDataURL(f);
       ev.target.value = "";
     });
-    bindVal("biWFit", (v) => { st.fit = v; this.renderCanvas(); });
-    bindVal("biWLinkParam", (v) => { dc.linkParam = v.trim(); this.renderCanvas(); });
-    bindVal("biWDrillRpt", (v) => { dc.drillReportCode = v.trim(); });
-    bindVal("biWDrillParam", (v) => { dc.drillParamName = v.trim(); });
-    bindVal("biWAutoScroll", (v) => { st.autoScroll = v === "1"; this.renderCanvas(); });
+    bindVal("biWFit", (v) => { this.snapshot("修改图片填充"); st.fit = v; this._rerenderSingleWidget(w); });
+    bindVal("biWLinkParam", (v) => { this.snapshot("修改联动参数"); dc.linkParam = v.trim(); this._rerenderSingleWidget(w); });
+    bindVal("biWDrillRpt", (v) => { this.snapshot("修改钻取表单"); dc.drillReportCode = v.trim(); });
+    bindVal("biWDrillParam", (v) => { this.snapshot("修改钻取参数"); dc.drillParamName = v.trim(); });
+    bindVal("biWAutoScroll", (v) => { this.snapshot("切换表格轮播"); st.autoScroll = v === "1"; this._rerenderSingleWidget(w); });
 
     bindVal("biWDs", async (v) => {
+      this.snapshot("切换数据集");
       dc.datasetCode = v;
       const dsObj = datasets.find((d) => d.code === v);
       const fs = (dsObj && dsObj.fields) || [];
@@ -5457,16 +5679,17 @@ export class ScreenDesigner {
       await this.refreshData();
     });
 
-    bindVal("biWXField", (v) => { dc.xField = v; this.renderCanvas(); });
-    bindVal("biWYField", (v) => { dc.yField = v; this.renderCanvas(); });
-    bindVal("biWYField2", (v) => { dc.yField2 = v; this.renderCanvas(); });
-    bindVal("biWValField", (v) => { dc.valueField = v; this.renderCanvas(); });
-    bindVal("biWAgg", (v) => { st.agg = v; this.renderCanvas(); });
-    bindVal("biWUnit", (v) => { st.unit = v; this.renderCanvas(); });
-    bindVal("biWMax", (v) => { st.max = Number(v) || 100; this.renderCanvas(); });
-    bindVal("biWCols", (v) => { dc.columns = v.split(",").map((s) => s.trim()).filter(Boolean); this.renderCanvas(); });
+    bindVal("biWXField", (v) => { this.snapshot("修改维度字段"); dc.xField = v; this._rerenderSingleWidget(w); });
+    bindVal("biWYField", (v) => { this.snapshot("修改指标字段"); dc.yField = v; this._rerenderSingleWidget(w); });
+    bindVal("biWYField2", (v) => { this.snapshot("修改副指标字段"); dc.yField2 = v; this._rerenderSingleWidget(w); });
+    bindVal("biWValField", (v) => { this.snapshot("修改数值字段"); dc.valueField = v; this._rerenderSingleWidget(w); });
+    bindVal("biWAgg", (v) => { this.snapshot("修改聚合方式"); st.agg = v; this._rerenderSingleWidget(w); });
+    bindVal("biWUnit", (v) => { this.snapshot("修改单位"); st.unit = v; this._rerenderSingleWidget(w); });
+    bindVal("biWMax", (v) => { this.snapshot("修改上限值"); st.max = Number(v) || 100; this._rerenderSingleWidget(w); });
+    bindVal("biWCols", (v) => { this.snapshot("修改展示列"); dc.columns = v.split(",").map((s) => s.trim()).filter(Boolean); this._rerenderSingleWidget(w); });
     this._appendSignalSlotInspector(box, w);
     this._syncGroupToolbarButtons();
+    this._applyPropInspectorFilter();
   }
 
   /** 设计态容器页签人工增/删/改统一处理器 */
@@ -5544,11 +5767,11 @@ export class ScreenDesigner {
   }
 
   /** v18.1 在画布顶层渲染 SVG 信号-槽连线拓扑视图（悬停高亮，点击编辑规则） */
-  _renderWireOverlay(canvas) {
+  _renderWireOverlay(canvas, forceCreate = false) {
     if (!canvas) return;
     canvas.querySelector(".bi-wire-overlay")?.remove();
     const ixList = Array.isArray(this.dashboard?.config?.interactions) ? this.dashboard.config.interactions : [];
-    if (!ixList.length) return;
+    if (!ixList.length && !forceCreate) return;
     const cRect = canvas.getBoundingClientRect();
     const z = this.zoom || 1;
     const cw = Math.max(400, Math.round(cRect.width / z));
@@ -5633,7 +5856,7 @@ export class ScreenDesigner {
     const st = (w.style = w.style || {});
     const dc = (w.dataConfig = w.dataConfig || {});
     const ec = (w.editConfig = w.editConfig || {});
-    const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id);
+    const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id && !this._isDescendantOf(x.id, w.id));
     const parentObj = containers.find((x) => x.id === w.parentId) || null;
     const pTabs = parentObj?.type === "ctrl_splitter"
       ? [{ key: "pane_a", label: "分区 A (左/上)" }, { key: "pane_b", label: "分区 B (右/下)" }]
@@ -6799,8 +7022,16 @@ export class ScreenDesigner {
       val: typeof v === "object" ? JSON.stringify(v) : String(v ?? ""),
     }));
 
+    const cycles = this._detectInteractionCycles();
+    const cycleBanner = cycles.length
+      ? `<div style="padding:6px 10px;border-radius:6px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.4);color:#F59E0B;font-size:11.5px;flex-shrink:0;">
+          ⚠ 检测到 ${cycles.length} 处信号-槽循环依赖：${cycles.slice(0, 2).map((c) => c.map((id) => escH(nameOf(id))).join(" → ")).join("；")}
+        </div>`
+      : "";
+
     const body = `
       <div class="ix-pane-fill">
+        ${cycleBanner}
         <div style="display:flex;gap:6px;align-items:center;padding:5px 8px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-subtle);flex-shrink:0;">
           <span style="font-size:11.5px;font-weight:600;white-space:nowrap;color:var(--accent);">✦ AI 建联动</span>
           <input type="text" class="ctrl-input" id="ixAiPrompt" placeholder="描述联动关系，如：滑块变化更新负荷条" style="flex:1;" />
@@ -6909,6 +7140,7 @@ export class ScreenDesigner {
             <td class="mono" style="font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;" title="${escH(paramDigest(ix))}">${escH(paramDigest(ix))}</td>
             <td>
               <span class="row-actions">
+                <button type="button" class="btn btn-xs btn-ghost" data-ov-test="${idx}" title="模拟触发此信号-槽测试">▶</button>
                 <button type="button" class="btn btn-xs btn-ghost" data-ov-focus="${escH(ix.sourceId)}" title="画布定位">定位</button>
                 <button type="button" class="btn btn-xs btn-ghost" data-ov-edit="${idx}">改</button>
                 <button type="button" class="btn btn-xs btn-ghost" data-ov-del="${escH(ix.id)}" style="color:var(--danger);">删</button>
@@ -6917,6 +7149,24 @@ export class ScreenDesigner {
           </tr>`).join("")
         : '<tr><td colspan="7" class="empty-cell">—</td></tr>';
 
+      tb.querySelectorAll("[data-ov-test]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const rule = ixList[Number(btn.dataset.ovTest)];
+          if (!rule) return;
+          this.ctx.closeModal();
+          this.multiSelected.clear();
+          if (rule.sourceId) this.multiSelected.add(rule.sourceId);
+          if (rule.targetId) this.multiSelected.add(rule.targetId);
+          this.selectedId = rule.sourceId || rule.targetId || null;
+          this._syncSelectionVisuals();
+          if (this._testRuntime?.emit) {
+            this._testRuntime.emit(rule.sourceId, rule.signal, { value: rule.params?.value ?? "test", label: "模拟触发" });
+            showToast(`已模拟触发「${nameOf(rule.sourceId)}.${rule.signal} → ${nameOf(rule.targetId)}」`, "ok");
+          } else {
+            showToast(`已高亮联动链「${nameOf(rule.sourceId)} → ${nameOf(rule.targetId)}」（按 Ctrl+R 进入试跑可实时执行）`, "info");
+          }
+        });
+      });
       tb.querySelectorAll("[data-ov-focus]").forEach((btn) => {
         btn.addEventListener("click", () => {
           this.selectedId = btn.dataset.ovFocus;
@@ -7582,7 +7832,7 @@ export class ScreenDesigner {
     const isPureContainer = CONTAINER_WIDGET_TYPES.has(w.type);
     const showDataTab = !isDeco && !isPureContainer;
     const canConfigWriteback = ["table", "line", "bar", "kpi", "ts_curve", "ctrl_label", "ctrl_lcd", "ctrl_progress_bar"].includes(w.type);
-    const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id);
+    const containers = this.widgets.filter((x) => CONTAINER_WIDGET_TYPES.has(x.type) && x.id !== w.id && !this._isDescendantOf(x.id, w.id));
     const getParentTabOpts = (pid) => {
       const pObj = containers.find((c) => c.id === pid);
       if (!pObj) return [];

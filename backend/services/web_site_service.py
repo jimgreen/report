@@ -1437,12 +1437,19 @@ def render_published_site_html(
         _wsResizeHandler = null;
       }}
       const hostEl = document.getElementById("wsStageHost");
-      if (hostEl && window.echarts?.getInstanceByDom) {{
-        hostEl.querySelectorAll("[_echarts_instance_], .bi-widget-body, .bi-widget-body *").forEach((el) => {{
-          try {{
-            const inst = window.echarts.getInstanceByDom(el);
-            if (inst && !inst.isDisposed?.()) inst.dispose();
-          }} catch {{}}
+      if (hostEl) {{
+        hostEl.querySelectorAll("[data-ec-host], [_echarts_instance_], .bi-widget-body, .bi-widget-body *").forEach((el) => {{
+          if (el.__ecRo) {{ try {{ el.__ecRo.disconnect(); }} catch {{}} el.__ecRo = null; }}
+          if (typeof el.__geoCleanup === "function") {{ try {{ el.__geoCleanup(); }} catch {{}} el.__geoCleanup = null; }}
+          if (typeof el.__vizCleanup === "function") {{ try {{ el.__vizCleanup(); }} catch {{}} el.__vizCleanup = null; }}
+          if (el._timerId) {{ clearInterval(el._timerId); el._timerId = null; }}
+          if (el._decoTimer) {{ clearInterval(el._decoTimer); el._decoTimer = null; }}
+          if (window.echarts?.getInstanceByDom) {{
+            try {{
+              const inst = window.echarts.getInstanceByDom(el);
+              if (inst && !inst.isDisposed?.()) inst.dispose();
+            }} catch {{}}
+          }}
         }});
       }}
     }}
@@ -1489,7 +1496,11 @@ def render_published_site_html(
         subEl.style.display = "none";
       }}
 
-      host.innerHTML = `<div class="bi-preview-stage ${{isFixedCanvas ? "is-fixed" : ""}}" id="wsPreviewStage" style="width:100%;height:100%;${{c.bgColor ? `background-color:${{c.bgColor}};` : ""}}"><div class="bi-canvas-scaler" id="wsCanvasScaler"><div id="wsCanvasStage" class="bi-canvas ${{modeCls}}"${{palAttr}} style="${{isFixedCanvas ? `width:${{cw}}px;height:${{ch}}px;` : ""}}${{bgCss}};"></div></div></div>`;
+      const wmText = String(c.watermarkText || dcfg.watermarkText || "").trim();
+      const wmHtml = wmText
+        ? `<div class="bi-watermark-layer" style="pointer-events:none;position:absolute;inset:0;overflow:hidden;z-index:99;display:grid;grid-template-columns:repeat(3,1fr);align-items:center;justify-items:center;opacity:0.08;font-size:16px;font-weight:600;">${{Array(6).fill(`<span>${{wmText.replace(/&/g, "&amp;").replace(/</g, "&lt;")}}</span>`).join("")}}</div>`
+        : "";
+      host.innerHTML = `<div class="bi-preview-stage ${{isFixedCanvas ? "is-fixed" : ""}}" id="wsPreviewStage" style="width:100%;height:100%;${{c.bgColor ? `background-color:${{c.bgColor}};` : ""}}"><div class="bi-canvas-scaler" id="wsCanvasScaler"><div id="wsCanvasStage" class="bi-canvas ${{modeCls}}"${{palAttr}} style="${{isFixedCanvas ? `width:${{cw}}px;height:${{ch}}px;` : ""}}${{bgCss}};">${{wmHtml}}</div></div></div>`;
       const previewStage = document.getElementById("wsPreviewStage");
       const scaler = document.getElementById("wsCanvasScaler");
       const stage = document.getElementById("wsCanvasStage");
@@ -1527,6 +1538,14 @@ def render_published_site_html(
         canvasEl: stage,
         dashboardId: dash.id,
         interactive: true,
+        confirmDanger: (msg) => Promise.resolve(window.confirm(String(msg || "确认执行此操作？"))),
+        onDataRefreshed: (dsMap) => {{ Object.assign(datasetsMap, dsMap || {{}}); }},
+        onNavigate: (nav) => {{
+          if (nav?.targetId) {{
+            const hit = (siteNodes || []).find((n) => String(n.targetId) === String(nav.targetId));
+            if (hit) {{ activeNodeId = hit.id; loadActiveNode(); }}
+          }}
+        }},
         onSwitchScreenPage: (idx) => {{
           curDashSubPageIdx = Number(idx) || 0;
           _disposeStageResources();
@@ -1575,35 +1594,53 @@ def render_published_site_html(
           const head = document.createElement("div");
           head.className = "bi-widget-head";
           head.style.cursor = "default";
-          head.innerHTML = `<span class="bi-widget-title">${{w.title || ""}}</span>`;
+          const escWTitle = String(w.title || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+          head.innerHTML = `<span class="bi-widget-title">${{escWTitle}}</span>`;
           el.appendChild(head);
         }}
         const body = document.createElement("div");
         body.className = "bi-widget-body";
         el.appendChild(body);
         if (!containerTypes.has(w.type)) {{
-          requestAnimationFrame(() => RT.renderBiWidget(body, w, datasetsMap, {{
-            linkParams,
-            interactive: true,
-            runtime,
-            pages,
-            activePageIdx: pIdx,
-            onSwitchPage: (ni) => {{
-              curDashSubPageIdx = Math.max(0, Math.min(pages.length - 1, Number(ni) || 0));
-              _disposeStageResources();
-              _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
-            }},
-            onLinkClick: (srcW, val) => {{
-              const lp = (srcW.dataConfig || {{}}).linkParam;
-              if (lp) {{
-                linkParams[lp] = linkParams[lp] === val ? "" : val;
+          requestAnimationFrame(() => {{
+            if (!body.isConnected) return;
+            RT.renderBiWidget(body, w, datasetsMap, {{
+              linkParams,
+              interactive: true,
+              runtime,
+              pages,
+              activePageIdx: pIdx,
+              onSwitchPage: (ni) => {{
+                curDashSubPageIdx = Math.max(0, Math.min(pages.length - 1, Number(ni) || 0));
+                _disposeStageResources();
                 _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
-              }}
-            }},
-            onSignal: (srcW, sig, payload) => runtime?.emit?.(srcW.id, sig, payload),
-            onRequestWriteback: (req) => runtime?.openWritebackModal?.(req),
-            onRequestBatchWriteback: (req) => runtime?.openBatchWritebackModal?.(req),
-          }}));
+              }},
+              onLinkClick: async (srcW, val) => {{
+                const lp = (srcW.dataConfig || {{}}).linkParam;
+                if (lp) {{
+                  linkParams[lp] = linkParams[lp] === val ? "" : val;
+                  try {{
+                    if (dash.id && !window.__OFFLINE_SITE_BUNDLE__) {{
+                      const r = await fetch(`/api/dashboards/${{dash.id}}/data`, {{
+                        method: "POST",
+                        headers: {{ "Content-Type": "application/json" }},
+                        body: JSON.stringify({{ params: linkParams }}),
+                      }});
+                      if (r.ok) {{
+                        const j = await r.json();
+                        if (j?.datasets) Object.assign(datasetsMap, j.datasets);
+                      }}
+                    }}
+                  }} catch {{}}
+                  _renderDashboardStage(host, subEl, dash, datasetsMap, seq);
+                }}
+              }},
+              onSignal: (srcW, sig, payload) => runtime?.emit?.(srcW.id, sig, payload),
+              onRequestWriteback: (req) => runtime?.openWritebackModal?.(req),
+              onRequestBatchWriteback: (req) => runtime?.openBatchWritebackModal?.(req),
+              onRequestInsertRow: (req) => runtime?.openInsertRowModal?.(req),
+            }});
+          }});
         }}
         return el;
       }};
