@@ -394,6 +394,7 @@ export class WebSiteDesigner {
 
   undoConfig() {
     if (!this.currentSite || !this._undoStack?.length) { showToast("暂无可撤销的历史步骤", "info"); return; }
+    if (this._previewTimer) { clearTimeout(this._previewTimer); this._previewTimer = null; }
     this._redoStack.push(JSON.stringify(this.currentSite.config));
     this.currentSite.config = JSON.parse(this._undoStack.pop());
     this._lastSavedSnap = JSON.stringify(this.currentSite.config);
@@ -407,6 +408,7 @@ export class WebSiteDesigner {
 
   redoConfig() {
     if (!this.currentSite || !this._redoStack?.length) { showToast("暂无可重做的步骤", "info"); return; }
+    if (this._previewTimer) { clearTimeout(this._previewTimer); this._previewTimer = null; }
     this._undoStack.push(JSON.stringify(this.currentSite.config));
     this.currentSite.config = JSON.parse(this._redoStack.pop());
     this._lastSavedSnap = JSON.stringify(this.currentSite.config);
@@ -584,14 +586,19 @@ export class WebSiteDesigner {
 
   async saveCurrentSite(silent = false, reloadFrame = false) {
     if (!this.currentSite) return;
+    const seq = (this._saveSeq = (this._saveSeq || 0) + 1);
+    const siteId = this.currentSite.id;
     try {
-      const saved = await api.updateWebSite(this.currentSite.id, {
+      const saved = await api.updateWebSite(siteId, {
         name: this.currentSite.config?.site?.title || this.currentSite.name,
         scene_code: this.currentSite.scene_code,
         description: this.currentSite.description || "",
         config: this.currentSite.config,
       });
-      this.currentSite = saved;
+      if (seq !== this._saveSeq || !this.currentSite || this.currentSite.id !== siteId) return;
+      this.currentSite.updated_at = saved.updated_at;
+      this.currentSite.name = saved.name;
+      this.currentSite.status = saved.status;
       if (!silent) showToast("站点配置已保存", "ok");
       if (reloadFrame) this.refreshPreview();
       else this._pushLivePatch();

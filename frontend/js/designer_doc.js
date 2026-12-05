@@ -5518,8 +5518,15 @@ export class DocDesigner {
   _renderStaticTableHtml(blk, editable = false) {
     // 兼容旧 staticRows 结构，设计态统一按 staticGrid 直编
     if (!blk.staticGrid && Array.isArray(blk.staticRows)) {
-      const cols = blk.columns || [];
-      const allRows = (cols.length ? [cols] : []).concat(blk.staticRows);
+      const rawCols = Array.isArray(blk.columns) ? blk.columns : [];
+      const cols = rawCols.map((c) => (c && typeof c === "object" ? String(c.label ?? c.field ?? "") : String(c ?? "")));
+      const colKeys = rawCols.map((c, ci) => (c && typeof c === "object" ? String(c.field ?? c.label ?? `c${ci}`) : String(c ?? `c${ci}`)));
+      const normStaticRows = blk.staticRows.map((row) => {
+        if (Array.isArray(row)) return row;
+        if (row && typeof row === "object") return colKeys.map((k) => row[k] ?? "");
+        return [];
+      });
+      const allRows = (cols.length ? [cols] : []).concat(normStaticRows);
       const cells = {};
       let maxC = Math.max(1, cols.length);
       allRows.forEach((row, r) => {
@@ -6633,7 +6640,12 @@ export class DocDesigner {
         if (surface) {
           this._pushUndo();
           this._restoreSelection();
-          document.execCommand("insertHTML", false, docClip.html);
+          const safeClipHtml = String(docClip.html || "")
+            .replace(/<\s*(script|style|iframe|object|embed|svg|math|form)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
+            .replace(/<\s*(script|style|iframe|object|embed|svg|math|form)\b[^>]*\/?>/gi, "")
+            .replace(/[\s/]+on[a-z0-9_]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+            .replace(/\b(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/gi, "");
+          document.execCommand("insertHTML", false, safeClipHtml);
           this._saveSelection();
           this._syncBlocksFromSurface(surface);
           return;
@@ -8617,6 +8629,7 @@ export class DocDesigner {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        if (this.locked) { showToast("当前文档已锁定，无法编辑超链接", "warn"); return; }
         if (typeof this._openHyperlinkModal === "function") this._openHyperlinkModal();
         return;
       }
@@ -16028,6 +16041,7 @@ export class DocDesigner {
   }
 
   _insertFigureTableOfContents() {
+    if (this.locked) { showToast("当前文档已锁定，无法插入图表目录", "warn"); return; }
     const items = [];
     let fi = 0, ti = 0;
     (this.config?.blocks || []).forEach((b) => {
@@ -16231,9 +16245,12 @@ export class DocDesigner {
         changed++;
       });
       revTableCells.forEach(({ cell }) => {
-        const srcHtml = hasRevHtml(cell.html) ? cell.html : cell.text;
+        const srcHtml = hasRevHtml(cell.html) ? cell.html : (hasRevHtml(cell.display) ? cell.display : (cell.value || cell.text || ""));
         const cleanedHtml = cleanRevHtml(srcHtml);
-        cell.text = htmlToPlainText(cleanedHtml);
+        const plainTxt = htmlToPlainText(cleanedHtml);
+        cell.display = plainTxt;
+        cell.value = plainTxt;
+        if ("text" in cell) cell.text = plainTxt;
         if (/<(?:b|strong|i|em|u|s|strike|span|font|a|sup|sub|mark|br)\b/i.test(cleanedHtml)) {
           cell.html = cleanedHtml;
         } else {

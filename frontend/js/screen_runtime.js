@@ -134,6 +134,9 @@ export class ScreenRuntime {
     this._timers.clear();
     this._pollers.forEach((tid) => clearTimeout(tid));
     this._pollers.clear();
+    if (this.canvasEl) {
+      this._disposeNodeResources(this.canvasEl);
+    }
   }
 
   _bindActionShortcuts() {

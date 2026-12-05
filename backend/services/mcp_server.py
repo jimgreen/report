@@ -471,6 +471,15 @@ def _is_mcp_readonly_mode() -> bool:
 
 def _check_tool_security(tool: _RegisteredTool, args: dict[str, Any]) -> dict[str, Any] | None:
     """执行风险与权限校验；若被拦截返回错误/确认提示字典，放行返回 None。"""
+    if get_runtime_mode() == "prod" and str(os.environ.get("REPORT_MCP_ALLOW_ANON") or "").strip() != "1":
+        ctx_cur = get_current_user_ctx()
+        if str(ctx_cur.get("username") or "anonymous") == "anonymous":
+            return {
+                "blocked": True,
+                "reason": "auth_required",
+                "tool": tool.name,
+                "message": "生产模式下调用 MCP 工具必须携带有效认证令牌（Authorization: Bearer <token>）。",
+            }
     if tool.risk_level != "safe":
         if _is_mcp_readonly_mode():
             return {
@@ -3203,6 +3212,8 @@ def handle_mcp_http_payload(raw_payload: Any) -> tuple[Any, bool, bool]:
         return resp, is_init, False
 
     if isinstance(raw_payload, list) and len(raw_payload) > 0:
+        if len(raw_payload) > 50:
+            raise ValueError("批量 JSON-RPC 单次请求条数不得超过 50 条")
         is_init = any(isinstance(item, dict) and item.get("method") == "initialize" for item in raw_payload)
         out: list[dict[str, Any]] = []
         for item in raw_payload:

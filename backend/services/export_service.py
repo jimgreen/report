@@ -203,14 +203,14 @@ def _export_report_to_xlsx_stream(
                         raw_v = cd.get("raw") if isinstance(cd, dict) else cd
                         disp_v = cd.get("display", "") if isinstance(cd, dict) else str(cd)
                         st_fmt = str(((cd.get("style") or {}).get("format") or "") if isinstance(cd, dict) else "").lower()
-                        raw_str = str(raw_v).strip() if isinstance(raw_v, str) else ""
+                        raw_str = str(raw_v).strip() if isinstance(raw_v, (str, int)) and not isinstance(raw_v, bool) else ""
                         keep_as_text = (
                             st_fmt == "text"
-                            or (raw_str.isdigit() and len(raw_str) > 1 and raw_str.startswith("0"))
-                            or (raw_str.isdigit() and len(raw_str) >= 16)
+                            or (isinstance(raw_v, str) and raw_str.isdigit() and len(raw_str) > 1 and raw_str.startswith("0"))
+                            or (raw_str.lstrip("-").isdigit() and len(raw_str.lstrip("-")) >= 16)
                         )
                         num = None if keep_as_text else to_number(raw_v)
-                        line_vals[c] = num if (num is not None and raw_v not in ("", None)) else disp_v
+                        line_vals[c] = (raw_str if (keep_as_text and raw_str) else (num if (num is not None and raw_v not in ("", None)) else disp_v))
                 ws.append(line_vals)
 
     # 写入工作簿级命名区域（DefinedName）并开启打开时自动重算
@@ -251,7 +251,7 @@ def export_report_to_xlsx(
 ) -> bytes:
     sheets = rendered.get("sheets") or []
     max_sheet_rows = max((int(s.get("rows", 0)) for s in sheets), default=0)
-    if mode == "stream" or (mode == "compact" and max_sheet_rows >= 5000):
+    if mode in ("stream", "fast") or (mode == "compact" and max_sheet_rows >= 5000):
         return _export_report_to_xlsx_stream(
             rendered,
             max_rows_per_sheet=max_rows_per_sheet,
@@ -535,13 +535,15 @@ def export_report_to_xlsx(
                                 continue
                             f_vals = [str(cf.get("value", 0))]
                             if xl_op == "between":
-                                if cf.get("value2") is not None:
-                                    f_vals.append(str(cf.get("value2")))
+                                if cf.get("value2") is not None and str(cf.get("value2")).strip() != "":
+                                    f_vals.append(str(cf.get("value2")).strip())
                                 elif "," in f_vals[0]:
                                     parts_b = [p.strip() for p in f_vals[0].split(",", 1)]
-                                    f_vals = [parts_b[0], parts_b[1]]
+                                    f_vals = [parts_b[0], parts_b[1] if parts_b[1] != "" else parts_b[0]]
                                 else:
                                     f_vals.append(f_vals[0])
+                            if any(v == "" for v in f_vals):
+                                continue
                             cf_fill_hex = _clean_hex((cf.get("style") or {}).get("bg") or cf.get("bg"))
                             cf_font_hex = _clean_hex((cf.get("style") or {}).get("color") or cf.get("color"))
                             ws.conditional_formatting.add(
@@ -889,7 +891,9 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
                         icon = '<span style="color:#DC2626;margin-right:3px;">▼</span>'
                     inner = cell.get("svg") or f"{icon}{html.escape(str(cell.get('display', '')))}"
                     if cell.get("linkUrl") and not cell.get("svg"):
-                        inner = f'<a href="{html.escape(str(cell["linkUrl"]))}" target="_blank" style="color:#2563EB;text-decoration:underline;">{inner}</a>'
+                        lu = str(cell["linkUrl"]).strip()
+                        if lu.startswith(("http://", "https://", "/", "#")):
+                            inner = f'<a href="{html.escape(lu)}" target="_blank" rel="noopener noreferrer" style="color:#2563EB;text-decoration:underline;">{inner}</a>'
                     if str(rot_v) in ("90", "45", "-45") and not cell.get("svg"):
                         deg = -int(rot_v)
                         inner = f'<span style="display:inline-block;transform:rotate({deg}deg);">{inner}</span>'

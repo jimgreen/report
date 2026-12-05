@@ -1609,7 +1609,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
               pushDragUndo();
               const dirtyIndices = [];
               viewRows.forEach((r, idx) => {
-                const pk = isWideMode ? r.__ptCol : (r[pkField] ?? r[timeField] ?? idx);
+                const pk = isWideMode ? r.__ptCol : (r[ec.pkField] ?? r[timeField] ?? idx);
                 if (state.dirtyMap.has(`${activeSeries.field}::${pk}`)) dirtyIndices.push(idx);
               });
               const anchors = dirtyIndices.length >= 2 ? dirtyIndices : [0, viewRows.length - 1];
@@ -1682,7 +1682,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
             } else if (act === "now") {
               if (isWideMode) {
                 state.zoomStart = 0;
-                state.zoomEnd = rows.length;
+                state.zoomEnd = 1;
               } else {
                 state.anchor = new Date();
               }

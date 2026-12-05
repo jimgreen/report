@@ -344,19 +344,27 @@ def api_send_web_message(payload: WebMessagePayload) -> dict[str, Any]:
 
 
 @action_router.get("/messages/stream")
-def api_stream_web_messages() -> StreamingResponse:
-    """站内实时 Web 消息 SSE 推送流（供交互式大屏自动接收广播与异步指令回执）。"""
+async def api_stream_web_messages() -> StreamingResponse:
+    """站内实时 Web 消息异步 SSE 推送流（非阻塞，不占用同步工作线程池）。"""
+    import asyncio
+
     q = web_message_hub.subscribe()
 
-    def _gen():
+    async def _gen():
         try:
             yield f"event: ready\ndata: {json.dumps({'ok': True}, ensure_ascii=False)}\n\n"
+            waited = 0.0
             while True:
                 try:
-                    msg = q.get(timeout=20.0)
+                    msg = q.get_nowait()
+                    waited = 0.0
                     yield f"event: message\ndata: {json.dumps(msg, ensure_ascii=False)}\n\n"
                 except queue.Empty:
-                    yield ": keepalive\n\n"
+                    await asyncio.sleep(0.25)
+                    waited += 0.25
+                    if waited >= 20.0:
+                        waited = 0.0
+                        yield ": keepalive\n\n"
         finally:
             web_message_hub.unsubscribe(q)
 

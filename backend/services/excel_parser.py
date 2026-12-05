@@ -42,6 +42,8 @@ def _coerce_cell(val: Any) -> Any:
         return ""
     if len(s) > 1 and s[0] == "0" and s[1].isdigit():
         return s
+    if s.lstrip("-").isdigit() and len(s.lstrip("-")) >= 16:
+        return s
     try:
         cleaned = s.replace(",", "")
         if "." in cleaned:
@@ -400,9 +402,14 @@ def _parse_html_table_rich_sheets(raw_bytes: bytes) -> list[dict[str, Any]]:
             elif t == "tr" and self._cur_tbl is not None:
                 self._cur_row = []
             elif t in ("td", "th") and self._cur_row is not None:
+                def _clamp_span(raw_sp: Any) -> int:
+                    try:
+                        return max(1, min(200, int(str(raw_sp or "1").strip())))
+                    except Exception:
+                        return 1
                 self._cur_cell = {
-                    "rs": max(1, int(amap.get("rowspan") or 1)),
-                    "cs": max(1, int(amap.get("colspan") or 1)),
+                    "rs": _clamp_span(amap.get("rowspan")),
+                    "cs": _clamp_span(amap.get("colspan")),
                     "is_th": t == "th",
                     "style": amap.get("style", ""),
                     "fmla": amap.get("x:fmla", "") or amap.get("data-formula", ""),

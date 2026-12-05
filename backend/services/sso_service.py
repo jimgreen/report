@@ -122,6 +122,11 @@ def build_authorize_url(provider_id: int, redirect_uri: str = "") -> dict[str, A
     """生成带一次性防 CSRF state 的外部认证跳转链接。"""
     _cleanup_states()
     prov = _get_provider_raw(provider_id)
+    if not prov.get("enabled", True):
+        raise ValueError(f"SSO 提供商 #{provider_id} 已被禁用")
+    if len(_STATE_CACHE) >= 2048:
+        for k in list(_STATE_CACHE.keys())[:512]:
+            _STATE_CACHE.pop(k, None)
     cfg = prov["config"] or {}
     auth_url = str(cfg.get("authorize_url") or "").strip()
     if not auth_url:
@@ -163,6 +168,8 @@ def exchange_sso_callback(
         raise ValueError("SSO state 无效或已过期，请重新发起登录")
 
     prov = _get_provider_raw(provider_id)
+    if not prov.get("enabled", True):
+        raise ValueError(f"SSO 提供商 #{provider_id} 已被禁用")
     cfg = prov["config"] or {}
 
     if mock_profile is not None:
@@ -221,10 +228,13 @@ def exchange_sso_callback(
     with get_meta_conn() as conn:
         existing = conn.execute("SELECT id, username, role, tenant_id FROM users WHERE username = ?", (username,)).fetchone()
         if existing:
+            # 防止外部 IdP 通过同名碰撞直接接管本地超级管理员账号（除非显式开启 allow_admin_binding）
+            if existing["role"] == "admin" and not bool(cfg.get("allow_admin_binding")):
+                raise ValueError("安全拦截：禁止 SSO 同名自动接管本地管理员账号，请使用独立账号或由管理员显式开启绑定")
             role = existing["role"]
             tenant_id = existing["tenant_id"] or tenant_id
         else:
-            role = default_role if default_role in ("admin", "designer", "dba", "viewer") else "viewer"
+            role = default_role if default_role in ("designer", "dba", "viewer") else "viewer"
             conn.execute(
                 "INSERT INTO users (username, password_hash, role, tenant_id, created_at) VALUES (?, ?, ?, ?, ?)",
                 (username, hash_password(secrets.token_hex(16)), role, tenant_id, ts),

@@ -94,7 +94,7 @@ def build_tsdb_downsample_query(
         metrics = ["val"]
 
     safe_start = str(start_expr or "-24h").strip()
-    if not re.match(r"^-?\d+\s*[smhdwMy]$", safe_start):
+    if not re.match(r"^-\d+[smhdwy]$", safe_start):
         safe_start = "-24h"
     start_expr = safe_start
     if eng == "tdengine":
@@ -167,7 +167,7 @@ def parse_influx_line_protocol(text: str) -> list[dict[str, Any]]:
                 sec = raw_ts / 1e3
             else:
                 sec = float(raw_ts)
-            ts_iso = datetime.fromtimestamp(sec, tz=timezone.utc).astimezone().replace(microsecond=0).isoformat()
+            ts_iso = datetime.fromtimestamp(sec, tz=timezone.utc).astimezone().replace(microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
         for fkv in parts[1].split(","):
             if "=" not in fkv:
                 continue
@@ -271,11 +271,11 @@ def ensure_default_tsdb_jobs() -> None:
 
 def _seed_initial_samples(conn: Any, job_code: str, metrics: list[str], seed_offset: int) -> None:
     now_dt = datetime.now(timezone.utc).astimezone().replace(microsecond=0)
-    ing_at = now_dt.isoformat()
+    ing_at = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     devs = [f"DEV-{seed_offset}01", f"DEV-{seed_offset}02"]
     rows_to_ins = []
     for step in range(9):
-        t_pt = (now_dt - timedelta(seconds=(9 - step) * 20)).isoformat()
+        t_pt = (now_dt - timedelta(seconds=(9 - step) * 20)).strftime("%Y-%m-%d %H:%M:%S")
         for di, dev in enumerate(devs):
             for mi, m in enumerate(metrics):
                 base = 220.0 if "voltage" in m else (50.0 if "freq" in m else (48.0 if "temp" in m else 120.0 + di * 25.0 + mi * 8.0))
@@ -545,7 +545,7 @@ def pull_tsdb_job_once(job_id: int, *, simulate_points: int = 0) -> dict[str, An
         now_dt = datetime.now(timezone.utc).astimezone().replace(microsecond=0)
         seed_phase = int(time.time()) % 360
         for i in range(cnt):
-            t_pt = (now_dt - timedelta(seconds=(cnt - i) * 2)).isoformat()
+            t_pt = (now_dt - timedelta(seconds=(cnt - i) * 2)).strftime("%Y-%m-%d %H:%M:%S")
             dev = f"DEV-{(job_id % 9) + 1}0{(i % 3) + 1}"
             met = metrics[i % len(metrics)]
             base = 220.0 if "voltage" in met else (50.0 if "freq" in met else (46.0 if "temp" in met else 135.0))

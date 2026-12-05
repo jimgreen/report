@@ -50,9 +50,29 @@ CURRENT_USER_CTX: ContextVar[dict[str, str]] = ContextVar(
 )
 
 
+_PROD_EPHEMERAL_SECRET: bytes | None = None
+_PROD_SECRET_WARNED = False
+
+
 def _get_secret() -> bytes:
-    """动态读取签名与加密密钥（支持运行时环境变量覆盖）。"""
-    return (os.environ.get("REPORT_SECRET") or _DEFAULT_SECRET).encode("utf-8")
+    """动态读取签名与加密密钥；生产模式未配置 REPORT_SECRET 时绝不回落硬编码默认密钥。"""
+    global _PROD_EPHEMERAL_SECRET, _PROD_SECRET_WARNED
+    env_sec = (os.environ.get("REPORT_SECRET") or "").strip()
+    if env_sec:
+        return env_sec.encode("utf-8")
+    if get_runtime_mode() == "prod":
+        if str(os.environ.get("REPORT_STRICT_SECRET") or "").strip().lower() in ("1", "true", "yes"):
+            raise RuntimeError("生产模式已启用 REPORT_STRICT_SECRET=1，必须配置强环境变量 REPORT_SECRET")
+        if _PROD_EPHEMERAL_SECRET is None:
+            _PROD_EPHEMERAL_SECRET = secrets.token_hex(32).encode("utf-8")
+            if not _PROD_SECRET_WARNED:
+                _PROD_SECRET_WARNED = True
+                import logging
+                logging.getLogger("report.security").warning(
+                    "REPORT_MODE=prod 未配置 REPORT_SECRET，已自动生成进程级随机密钥（重启后历史会话将失效），请尽快配置 REPORT_SECRET。"
+                )
+        return _PROD_EPHEMERAL_SECRET
+    return _DEFAULT_SECRET.encode("utf-8")
 
 
 def get_secret_security_status() -> dict[str, Any]:
@@ -244,7 +264,8 @@ def _is_token_revoked(jti: str) -> bool:
             row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
         return row is not None
     except Exception:
-        return False
+        # Fail-Closed：吊销表查询异常时视为已吊销，防止被吊销会话在库异常期间继续通行
+        return True
 
 
 def sign_session(
@@ -290,6 +311,9 @@ def verify_session(token: str | None) -> dict[str, Any] | None:
             "exp": exp,
             "jti": jti,
         }
+    # 生产模式默认拒绝无 exp/jti 的历史 3/4 段不可吊销令牌（除非显式设置 REPORT_ALLOW_LEGACY_TOKEN=1）
+    if get_runtime_mode() == "prod" and str(os.environ.get("REPORT_ALLOW_LEGACY_TOKEN") or "").strip() != "1":
+        return None
     if len(parts) == 4:
         username, role, tenant_id, sig = parts
         expected = hmac.new(secret, f"{username}:{role}:{tenant_id}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
@@ -343,9 +367,17 @@ def check_login_rate_limit(key: str) -> tuple[bool, int]:
 
 
 def record_login_failure(key: str) -> None:
-    """记录一次登录失败时间戳。"""
+    """记录一次登录失败时间戳，并对内存字典执行容量上限淘汰。"""
     now_ts = time.time()
     with _LOGIN_FAIL_LOCK:
+        if len(_LOGIN_FAIL_LOG) > 2048:
+            cutoff = now_ts - 600
+            stale = [k for k, v in _LOGIN_FAIL_LOG.items() if not v or v[-1] < cutoff]
+            for k in stale:
+                _LOGIN_FAIL_LOG.pop(k, None)
+            if len(_LOGIN_FAIL_LOG) > 2048:
+                for k in list(_LOGIN_FAIL_LOG.keys())[:512]:
+                    _LOGIN_FAIL_LOG.pop(k, None)
         dq = _LOGIN_FAIL_LOG.setdefault(key, deque(maxlen=64))
         dq.append(now_ts)
 
@@ -381,7 +413,8 @@ def check_resource_acl(
                 ).fetchall()
             ]
     except Exception:
-        return True
+        # Fail-Closed：ACL 查询异常时拒绝访问
+        return False
     if not rules:
         return True
 
@@ -462,7 +495,8 @@ def apply_dataset_rls_rows(
                 ).fetchall()
             ]
     except Exception:
-        return rows
+        # Fail-Closed：RLS 规则查询异常时不放行未过滤全量数据
+        return []
     if not rules:
         return rows
 

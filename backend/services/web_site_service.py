@@ -10,6 +10,7 @@ v22.1 深度增强：
 from __future__ import annotations
 
 import copy
+import hashlib
 import html
 import io
 import json
@@ -1697,9 +1698,11 @@ def render_published_site_html(
         skinKey ? `bi-skin-${{skinKey}}` : "",
         (bgPat && !c.bgImageUrl) ? `bi-pat-${{bgPat}}` : "",
       ].filter(Boolean).join(" ");
+      const safeBgColor = /^#[0-9a-fA-F]{{3,8}}$|^rgba?\\([0-9.,\\s%]+\\)$|^[a-zA-Z]{{3,24}}$/.test(String(c.bgColor || "").trim()) ? String(c.bgColor).trim() : "";
+      const safeDashBgImg = c.bgImageUrl ? safeUrl(c.bgImageUrl) : "";
       const bgCss = [
-        c.bgColor ? `background-color:${{c.bgColor}}` : "background-color:transparent",
-        c.bgImageUrl ? `background-image:url('${{String(c.bgImageUrl).replace(/'/g, "\\'")}}');background-size:cover;background-position:center` : (bgPat ? "" : "background-image:none"),
+        safeBgColor ? `background-color:${{safeBgColor}}` : "background-color:transparent",
+        safeDashBgImg ? `background-image:url('${{escHtml(safeDashBgImg).replace(/'/g, "%27")}}');background-size:cover;background-position:center` : (bgPat ? "" : "background-image:none"),
       ].filter(Boolean).join(";");
 
       if (pages.length > 1) {{
@@ -1718,7 +1721,7 @@ def render_published_site_html(
       const wmHtml = wmText
         ? `<div class="bi-watermark-layer" style="pointer-events:none;position:absolute;inset:0;overflow:hidden;z-index:99;display:grid;grid-template-columns:repeat(3,1fr);align-items:center;justify-items:center;opacity:0.08;font-size:16px;font-weight:600;">${{Array(6).fill(`<span>${{wmText.replace(/&/g, "&amp;").replace(/</g, "&lt;")}}</span>`).join("")}}</div>`
         : "";
-      host.innerHTML = `<div class="bi-preview-stage ${{isFixedCanvas ? "is-fixed" : ""}}" id="wsPreviewStage" style="width:100%;height:100%;${{c.bgColor ? `background-color:${{c.bgColor}};` : ""}}"><div class="bi-canvas-scaler" id="wsCanvasScaler"><div id="wsCanvasStage" class="bi-canvas ${{modeCls}}"${{palAttr}} style="${{isFixedCanvas ? `width:${{cw}}px;height:${{ch}}px;` : ""}}${{bgCss}};">${{wmHtml}}</div></div></div>`;
+      host.innerHTML = `<div class="bi-preview-stage ${{isFixedCanvas ? "is-fixed" : ""}}" id="wsPreviewStage" style="width:100%;height:100%;${{safeBgColor ? `background-color:${{safeBgColor}};` : ""}}"><div class="bi-canvas-scaler" id="wsCanvasScaler"><div id="wsCanvasStage" class="bi-canvas ${{modeCls}}"${{palAttr}} style="${{isFixedCanvas ? `width:${{cw}}px;height:${{ch}}px;` : ""}}${{bgCss}};">${{wmHtml}}</div></div></div>`;
       const previewStage = document.getElementById("wsPreviewStage");
       const scaler = document.getElementById("wsCanvasScaler");
       const stage = document.getElementById("wsCanvasStage");
@@ -2042,8 +2045,11 @@ def render_published_site_html(
           const snap = pagesMap[node.targetCode] || pagesMap[`${{node.nodeType}}:${{node.targetId}}`] || pagesMap[node.id] || null;
           if (seq !== loadSeq) return;
           if (snap && snap.htmlPath) {{
-            host.innerHTML = `<iframe class="ws-doc-frame" src="${{snap.htmlPath}}"></iframe>`;
-            return;
+            const shp = safeUrl(snap.htmlPath);
+            if (shp) {{
+              host.innerHTML = `<iframe class="ws-doc-frame" src="${{escHtml(shp)}}"></iframe>`;
+              return;
+            }}
           }}
         }}
         host.innerHTML = `<div class="ws-empty">${{label}}加载失败</div>`;
@@ -2423,10 +2429,11 @@ def build_web_site_package_zip(
                 dec_cfg = decrypt_sensitive_config(raw_cfg)
                 out_cfg = copy.deepcopy(dec_cfg) if include_secrets else mask_sensitive_config(dec_cfg)
                 s_type = str(sr["type"] or "sqlite").lower()
-                # 若为本地 SQLite 文件且开启打包数据库文件，则拷贝至 db/<name> 并改写为相对路径
+                # 若为本地 SQLite 文件且开启打包数据库文件，则拷贝至 db/<name> 并改写为相对路径（严禁打包主元数据库 report.db）
                 if s_type == "sqlite" and include_sqlite_db and isinstance(out_cfg, dict) and out_cfg.get("path"):
+                    from backend.services.datasource_service import _is_meta_db_file
                     db_fp = Path(str(out_cfg["path"]))
-                    if db_fp.is_file() and db_fp.stat().st_size <= 50 * 1024 * 1024:
+                    if db_fp.is_file() and not _is_meta_db_file(db_fp) and db_fp.stat().st_size <= 50 * 1024 * 1024:
                         rel_db = f"db/{db_fp.name}"
                         if rel_db not in packed_db_names:
                             packed_db_names.add(rel_db)
@@ -2454,11 +2461,17 @@ def build_web_site_package_zip(
                 except Exception:
                     exported_api_configs[sk] = raw_v
 
-    site_for_pkg = {**site, "config": cfg}
+    # 打包前统一脱敏 authGate.passcode，严禁明文口令写入 data/site_bundle.json 或 site_bundle.js
+    bundle_cfg = copy.deepcopy(cfg)
+    ag_pkg = bundle_cfg.get("authGate")
+    if isinstance(ag_pkg, dict) and ag_pkg.get("enabled") and ag_pkg.get("passcode"):
+        raw_pc = str(ag_pkg.pop("passcode"))
+        ag_pkg["passcodeHash"] = hashlib.sha256(f"ws-gate:{site.get('code', '')}:{raw_pc}".encode("utf-8")).hexdigest()
+    site_for_pkg = {**site, "config": bundle_cfg}
     full_bundle = {
         "exported_at": _now_str(),
         "site": {"code": site["code"], "name": site["name"], "scene_code": site["scene_code"]},
-        "config": cfg,
+        "config": bundle_cfg,
         "pages": pages_snapshot,
         "meta": {
             "datasources": len(exported_datasources),

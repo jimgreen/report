@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import smtplib
 import socket
 import time
@@ -275,30 +276,34 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
             else:
                 messages.append(f"巡检正常（共 {len(res['rows'])} 条，无越限）")
         elif job["job_type"] == "doc_snapshot":
-            # 文档模板定时渲染并按指定格式（DOCX/WPS/DOC/PDF/HTML）归档输出
+            # 文档模板定时渲染并按指定格式（DOCX/WPS/DOC/PDF/OFD/HTML）归档输出
             with get_meta_conn() as conn:
-                doc = conn.execute("SELECT * FROM documents WHERE id = ?", (job["target_id"],)).fetchone()
+                doc = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (job["target_id"],)).fetchone()
             if not doc:
                 raise ValueError(f"目标文档模板 #{job['target_id']} 不存在")
             cfg = json.loads(doc["config_json"] or "{}")
             rendered = render_document(cfg, runtime_params=job_params)
             ts_tag = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
+            safe_code = re.sub(r"[^A-Za-z0-9_-]", "_", str(doc["code"] or f"doc_{job['target_id']}"))[:48]
             fmt = (job["export_format"] or "docx").lower()
             snap_dir = get_snapshots_dir()
             if fmt == "pdf":
-                fname = f"{doc['code']}_{ts_tag}.pdf"
+                fname = f"{safe_code}_{ts_tag}.pdf"
                 (snap_dir / fname).write_bytes(export_document_to_pdf(rendered, title=doc["name"]))
+            elif fmt == "ofd":
+                fname = f"{safe_code}_{ts_tag}.ofd"
+                (snap_dir / fname).write_bytes(export_document_to_ofd(cfg, rendered, title=doc["name"]))
             elif fmt == "wps":
-                fname = f"{doc['code']}_{ts_tag}.wps"
+                fname = f"{safe_code}_{ts_tag}.wps"
                 (snap_dir / fname).write_bytes(export_document_to_wps(cfg, rendered, title=doc["name"]))
             elif fmt == "doc":
-                fname = f"{doc['code']}_{ts_tag}.doc"
+                fname = f"{safe_code}_{ts_tag}.doc"
                 (snap_dir / fname).write_bytes(export_document_to_doc(rendered, title=doc["name"]))
             elif fmt == "html":
-                fname = f"{doc['code']}_{ts_tag}.html"
+                fname = f"{safe_code}_{ts_tag}.html"
                 (snap_dir / fname).write_bytes(export_document_to_html(rendered, title=doc["name"]))
             else:
-                fname = f"{doc['code']}_{ts_tag}.docx"
+                fname = f"{safe_code}_{ts_tag}.docx"
                 (snap_dir / fname).write_bytes(export_document_to_docx(cfg, rendered, title=doc["name"]))
             artifact_file = fname
             messages.append(f"已定时输出文档 {fname}")
@@ -310,22 +315,23 @@ def run_scheduled_job_now(job_id: int) -> dict[str, Any]:
         else:
             # 报表定时渲染并归档快照
             with get_meta_conn() as conn:
-                rpt = conn.execute("SELECT * FROM reports WHERE id = ?", (job["target_id"],)).fetchone()
+                rpt = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (job["target_id"],)).fetchone()
             if not rpt:
                 raise ValueError(f"目标报表 #{job['target_id']} 不存在")
             cfg = json.loads(rpt["config_json"] or "{}")
             rendered = render_report(cfg, runtime_params=job_params)
             ts_tag = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
+            safe_rc = re.sub(r"[^A-Za-z0-9_-]", "_", str(rpt["code"] or f"rpt_{job['target_id']}"))[:48]
             fmt = (job["export_format"] or "xlsx").lower()
             snap_dir = get_snapshots_dir()
             if fmt == "html":
-                fname = f"{rpt['code']}_{ts_tag}.html"
+                fname = f"{safe_rc}_{ts_tag}.html"
                 (snap_dir / fname).write_bytes(export_report_to_html(rendered, title=rpt["name"]))
             elif fmt == "ofd":
-                fname = f"{rpt['code']}_{ts_tag}.ofd"
+                fname = f"{safe_rc}_{ts_tag}.ofd"
                 (snap_dir / fname).write_bytes(export_report_to_ofd(rendered, title=rpt["name"]))
             else:
-                fname = f"{rpt['code']}_{ts_tag}.xlsx"
+                fname = f"{safe_rc}_{ts_tag}.xlsx"
                 (snap_dir / fname).write_bytes(export_report_to_xlsx(rendered, mode="styled"))
             artifact_file = fname
             messages.append(f"已归档快照 {fname}")

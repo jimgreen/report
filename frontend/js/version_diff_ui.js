@@ -49,7 +49,7 @@ export async function openVersionDiffModal(ctx, targetType, fromVersionId, toVer
         </span>
       </div>
       <div style="max-height:420px;overflow:auto;border:1px solid var(--border-subtle);border-radius:6px;">
-        <table class="data-tbl" style="width:100%;border-collapse:collapse;font-size:12px;">
+        <table class="data-table" style="width:100%;border-collapse:collapse;font-size:12px;">
           <thead>
             <tr><th style="width:58px;">类型</th><th style="width:30%;">变更项</th><th>变更前</th><th>变更后</th></tr>
           </thead>

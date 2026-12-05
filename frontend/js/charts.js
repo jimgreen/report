@@ -3492,10 +3492,11 @@ export function activateInlineImageEditor({
 function renderIframeWidget(container, widget) {
   const dc = widget.dataConfig || {};
   const st = widget.style || {};
-  const url = String(dc.url || st.url || "").trim();
-  container.innerHTML = url
-    ? `<iframe src="${url.replace(/"/g, "&quot;")}" style="width:100%;height:100%;border:0;border-radius:4px;background:var(--bg-surface);" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>`
-    : `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">Iframe 嵌入 · 请在右侧填写 URL</div>`;
+  const rawUrl = String(dc.url || st.url || "").trim();
+  const safeUrl = /^(https?:\/\/|\/(?!\/))/i.test(rawUrl) ? rawUrl : "";
+  container.innerHTML = safeUrl
+    ? `<iframe src="${safeUrl.replace(/"/g, "&quot;")}" style="width:100%;height:100%;border:0;border-radius:4px;background:var(--bg-surface);" sandbox="allow-scripts allow-forms allow-popups"></iframe>`
+    : `<div style="margin:auto;color:var(--text-tertiary);font-size:12px;">${rawUrl ? "已拦截不安全的 Iframe 链接协议" : "Iframe 嵌入 · 请在右侧填写 URL"}</div>`;
 }
 
 function renderStatusLampWidget(container, widget, rows) {

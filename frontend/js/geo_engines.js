@@ -1062,6 +1062,7 @@ export function renderGeoEngineWidget(container, widget, rows, pal, opts = {}) {
             });
             map.addControl(deckOverlay);
           } catch {
+            cleanup();
             _renderGeoCanvasFallback(container, widget, dataBundle, baseGeo.china, pal);
           }
         }

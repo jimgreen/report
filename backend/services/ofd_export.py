@@ -25,15 +25,20 @@ OFD_NS = "http://www.ofdspec.org/2016"
 
 
 def _decode_data_url_png(data_url: str) -> bytes | None:
-    """将 data:image/png;base64,... 解码为原始 PNG 字节。"""
+    """将 data:image/...;base64,... 解码为合法图片字节（校验图片魔数，拒绝路径字符串乱码）。"""
     if not data_url or not isinstance(data_url, str):
         return None
     s = data_url.strip()
-    if "," in s and s.lower().startswith("data:image/"):
-        s = s.split(",", 1)[1]
+    if not s.lower().startswith("data:image/") or "," not in s:
+        return None
+    b64_part = s.split(",", 1)[1]
     try:
-        raw = base64.b64decode(s, validate=False)
-        return raw if len(raw) > 24 else None
+        raw = base64.b64decode(b64_part, validate=False)
+        if len(raw) <= 24:
+            return None
+        if raw.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")):
+            return raw
+        return None
     except Exception:
         return None
 
@@ -95,7 +100,7 @@ def _build_ofd_zip(
         f"      <ofd:CreationDate>{now_str}</ofd:CreationDate>\n"
         "    </ofd:DocInfo>\n"
         "    <ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>\n"
-        + ("    <ofd:Signatures>Doc_0/Signs/Signatures.xml</ofd:Signatures>\n" if seal_box else "")
+        + ("    <ofd:Signatures>Doc_0/Signs/Signatures.xml</ofd:Signatures>\n" if (seal_box or signer_callback) else "")
         + "  </ofd:DocBody>\n"
         "</ofd:OFD>\n"
     )
@@ -104,7 +109,8 @@ def _build_ofd_zip(
         f'    <ofd:Page ID="{idx + 1}" BaseLoc="Pages/Page_{idx}/Content.xml"/>'
         for idx in range(len(pages_xml))
     )
-    max_unit_id = 1000 + len(pages_xml) * 200 + len(image_resources) * 10
+    max_obj_in_xml = max((int(m) for pxml in pages_xml for m in re.findall(r'\bID="(\d+)"', pxml)), default=1000)
+    max_unit_id = max(1000 + len(pages_xml) * 200 + len(image_resources) * 10, max_obj_in_xml + 200)
 
     document_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -464,7 +470,7 @@ def export_document_to_ofd(
                 pb.add_text(f"[{lang}]", size_mm=2.9, bold=True, color="71 85 105")
             pb.add_text(str(b.get("code") or b.get("text") or ""), size_mm=3.1, color="30 41 59")
         elif bt == "math":
-            formula_txt = str(b.get("latex") or b.get("formula") or b.get("text") or "")
+            formula_txt = str(b.get("expr") or b.get("latex") or b.get("formula") or b.get("text") or "")
             if formula_txt:
                 pb.add_text(formula_txt, size_mm=3.6, color="15 23 42")
         elif bt == "kpi":
@@ -487,22 +493,30 @@ def export_document_to_ofd(
             pb.add_table(cols, norm_rows)
         elif bt == "chart":
             ctitle = str(b.get("title") or "")
-            raw_override = chart_map.get(str(idx)) or chart_map.get(b.get("id") or "") or chart_map.get(ctitle)
-            png_raw = _decode_data_url_png(raw_override) if raw_override else None
-            if not png_raw:
-                try:
-                    png_raw = render_chart_png(b, width=680, height=300)
-                except Exception:
-                    png_raw = None
+            if b.get("chartType") == "image":
+                img_u = str((b.get("style") or {}).get("url") or b.get("src") or b.get("dataUrl") or "")
+                png_raw = _decode_data_url_png(img_u)
+            else:
+                raw_override = chart_map.get(str(idx)) or chart_map.get(b.get("id") or "") or chart_map.get(ctitle)
+                png_raw = _decode_data_url_png(raw_override) if raw_override else None
+                if not png_raw:
+                    try:
+                        png_raw = render_chart_png(b, width=680, height=300)
+                    except Exception:
+                        png_raw = None
             if png_raw:
                 pb.add_image(png_raw, caption=ctitle, height_mm=56.0)
             elif ctitle:
                 pb.add_text(f"[图表] {ctitle}", size_mm=3.4, bold=True)
         elif bt == "signature":
-            pb.add_text(f"签字栏：{b.get('leftLabel', '制表人')} ________    {b.get('rightLabel', '审核人')} ________", size_mm=3.3)
+            left_l = b.get("left") or b.get("leftLabel") or "制表人"
+            center_l = b.get("center") or ""
+            right_l = b.get("right") or b.get("rightLabel") or "审核人"
+            sig_line = f"签字栏：{left_l} ________" + (f"    {center_l} ________" if center_l else "") + f"    {right_l} ________"
+            pb.add_text(sig_line, size_mm=3.3)
 
-    hdr_txt = str(page_cfg.get("headerText") or page_cfg.get("headerCenter") or page_cfg.get("headerRight") or title or "")
-    ftr_txt = str(page_cfg.get("footerText") or page_cfg.get("footerCenter") or page_cfg.get("footerRight") or "")
+    hdr_txt = str(page_cfg.get("headerText") or page_cfg.get("headerCenter") or page_cfg.get("headerLeft") or page_cfg.get("headerRight") or title or "")
+    ftr_txt = str(page_cfg.get("footerText") or page_cfg.get("footerCenter") or page_cfg.get("footerLeft") or page_cfg.get("footerRight") or "")
     pn_start = max(1, int(page_cfg.get("pageNumberStart", 1) or 1))
     pn_fmt = str(page_cfg.get("pageNumFormat") or "arabic")
     show_hdr = bool(page_cfg.get("showHeader", True))
@@ -554,6 +568,7 @@ def export_report_to_ofd(
         cols_n = min(int(sheet.get("cols") or 0), 16)
         cells = sheet.get("cells") or {}
         grid_rows: list[list[str]] = []
+        row_remap: dict[int, int] = {}
         for r in range(rows_n):
             row_vals = []
             non_empty = False
@@ -564,9 +579,22 @@ def export_report_to_ofd(
                     non_empty = True
                 row_vals.append(val)
             if non_empty:
+                row_remap[r] = len(grid_rows)
                 grid_rows.append(row_vals)
         if grid_rows:
-            pb.add_table(grid_rows[0], grid_rows[1:], merges=sheet.get("merges") or [])
+            remapped_merges: list[dict[str, Any]] = []
+            for mg in (sheet.get("merges") or []):
+                if not isinstance(mg, dict):
+                    continue
+                r1, r2 = int(mg.get("r1", 0)), int(mg.get("r2", 0))
+                mapped_rs = [row_remap[rr] for rr in range(r1, r2 + 1) if rr in row_remap]
+                if mapped_rs:
+                    remapped_merges.append({
+                        **mg,
+                        "r1": min(mapped_rs),
+                        "r2": max(mapped_rs),
+                    })
+            pb.add_table(grid_rows[0], grid_rows[1:], merges=remapped_merges)
 
     for cid, data_url in (chart_images or {}).items():
         raw = _decode_data_url_png(data_url)

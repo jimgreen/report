@@ -105,6 +105,9 @@ def _decode_image_bytes(image_b64: str) -> bytes:
     raw_s = (image_b64 or "").strip()
     if "," in raw_s and raw_s.lower().startswith("data:"):
         raw_s = raw_s.split(",", 1)[1]
+    # 解码前先限长（12MB 原图对应 base64 约 16MB），防止超大 base64 内存放大 DoS
+    if len(raw_s) > 18 * 1024 * 1024:
+        raise ValueError("图片体积超过 12MB 限制，请压缩后重试")
     return base64.b64decode(raw_s, validate=False)
 
 
@@ -223,6 +226,15 @@ def _build_backdrop_asset(im_rgb: Any, raw: bytes, bg_mode: str, is_light: bool)
         url = _store_upload_bytes(buf.getvalue(), fname, "image/jpeg")
         return url, {"mode": bg_mode, "url": url, "width": out_im.width, "height": out_im.height}
     except Exception:
+        # 仅当原始字节具备合法图片魔数（PNG/JPEG/GIF/WebP）时才回退落盘，严禁将伪造/损坏负载写成 .png
+        is_valid_img = (
+            raw.startswith(b"\x89PNG\r\n\x1a\n")
+            or raw.startswith(b"\xff\xd8\xff")
+            or raw.startswith((b"GIF87a", b"GIF89a"))
+            or (len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+        )
+        if not is_valid_img:
+            return "", {"mode": "none", "url": ""}
         url = _store_upload_bytes(raw, "ai_deconstruct_raw.png", "image/png")
         return url, {"mode": bg_mode, "url": url}
 
@@ -1661,9 +1673,12 @@ def deconstruct_photo_to_document(
             "level": 1,
             "align": "center",
             "text": title,
+            "color": "#DC2626",
+            "bold": True,
+            "fontSize": 22,
             "style": {"color": "#DC2626", "bold": True, "fontSize": 22},
         })
-        doc_blocks.append({"id": "doc_red_line", "type": "divider", "style": {"color": "#DC2626", "height": 3}})
+        doc_blocks.append({"id": "doc_red_line", "type": "divider", "color": "#DC2626", "height": 3, "style": {"color": "#DC2626", "height": 3}})
         doc_blocks.append({"id": "doc_meta", "type": "paragraph", "align": "center", "text": subtitle})
     else:
         doc_blocks.append({"id": "doc_h0", "type": "heading", "level": 1, "align": "center", "text": title})
@@ -1683,17 +1698,16 @@ def deconstruct_photo_to_document(
                 })
             elif bt == "table" and isinstance(blk.get("headers"), list):
                 hdrs = [str(h) for h in blk["headers"][:10]]
-                raw_rows = [[str(c) for c in r[:len(hdrs)]] for r in (blk.get("rows") or [])[:15] if isinstance(r, list)]
-                cols_def = [{"field": f"c{ci}", "label": h} for ci, h in enumerate(hdrs)]
-                static_rows = [
-                    {f"c{ci}": (r[ci] if ci < len(r) else "") for ci in range(len(hdrs))}
-                    for r in raw_rows
+                raw_rows = [
+                    [str(r[ci]) if ci < len(r) else "" for ci in range(len(hdrs))]
+                    for r in (blk.get("rows") or [])[:15]
+                    if isinstance(r, list)
                 ]
                 doc_blocks.append({
                     "id": f"doc_vlm_t_{idx + 1}",
                     "type": "table",
-                    "columns": cols_def,
-                    "staticRows": static_rows,
+                    "columns": hdrs,
+                    "staticRows": raw_rows,
                     "headers": hdrs,
                     "rows": raw_rows,
                 })
@@ -1736,8 +1750,8 @@ def deconstruct_photo_to_document(
                     doc_blocks.append({
                         "id": "doc_tbl_1",
                         "type": "table",
-                        "columns": [{"field": f"c{ci}", "label": h} for ci, h in enumerate(fb_hdrs)],
-                        "staticRows": [{f"c{ci}": r[ci] for ci in range(len(fb_hdrs))} for r in fb_rows],
+                        "columns": fb_hdrs,
+                        "staticRows": fb_rows,
                         "headers": fb_hdrs,
                         "rows": fb_rows,
                     })

@@ -79,10 +79,14 @@ app = FastAPI(
 
 import re
 
-_PROD_PUBLIC_POST_SUFFIXES = (
-    "/render", "/export", "/export-ofd", "/query", "/data", "/verify",
-    "/auth/login", "/auth/logout", "/auth/refresh", "/auth/embed-ticket/exchange",
-    "/realtime/notify", "/param-options", "/ai/chat2bi", "/mcp", "/nl/query", "/edge-sync/hq-receive",
+_PROD_PUBLIC_POST_RES = (
+    re.compile(r"^/api/(reports|documents)/\d+/(render|export|export-ofd)$"),
+    re.compile(r"^/api/dashboards/\d+/data$"),
+    re.compile(r"^/api/datasets/[^/]+/query$"),
+    re.compile(r"^/api/shares/[^/]+/verify$"),
+    re.compile(r"^/api/sso/callback/\d+$"),
+    re.compile(r"^/api/auth/(login|logout|refresh|embed-ticket/exchange)$"),
+    re.compile(r"^/api/(realtime/notify|param-options|ai/chat2bi|nl/query|edge-sync/hq-receive|mcp)$"),
 )
 _PROD_ADMIN_GET_PREFIXES = (
     "/api/system/backup",
@@ -92,8 +96,14 @@ _PROD_ADMIN_GET_PREFIXES = (
     "/api/audit-logs",
     "/api/security/",
     "/api/sso/providers",
+    "/api/ai/settings",
+    "/api/actions/commands",
+    "/api/actions/jobs",
+    "/api/actions/writeback-audit",
+    "/api/actions/writeback-approvals",
+    "/api/writeback/submissions",
 )
-_ACL_PATH_RE = re.compile(r"^/api/(reports|dashboards|documents|portals)/(\d+)(?:/([a-zA-Z0-9_-]+))?$")
+_ACL_PATH_RE = re.compile(r"^/api/(reports|dashboards|documents|portals)/(\d+)(?:/([a-zA-Z0-9_-]+))?(?:/.*)?$")
 _ACL_TYPE_MAP = {"reports": "report", "dashboards": "dashboard", "documents": "document", "portals": "portal"}
 
 
@@ -120,15 +130,37 @@ async def prod_rbac_guard(request: Request, call_next):
             if request.method == "GET" and any(path.startswith(pfx) for pfx in _PROD_ADMIN_GET_PREFIXES):
                 if not sess or role not in ("admin", "dba"):
                     return JSONResponse(status_code=403, content={"detail": "生产安全策略：该管理接口仅限管理员或 DBA 访问"})
-            elif request.method in ("POST", "PUT", "DELETE"):
-                if not any(path.endswith(sfx) for sfx in _PROD_PUBLIC_POST_SUFFIXES):
+            elif request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                is_packages = path.startswith("/api/packages/")
+                is_public_post = (
+                    request.method == "POST"
+                    and not is_packages
+                    and any(rx.match(path) for rx in _PROD_PUBLIC_POST_RES)
+                )
+                if not is_public_post:
                     is_ds_path = path.startswith("/api/datasources") or path.startswith("/api/datasets")
+                    is_web_pkg_secret = (
+                        bool(re.match(r"^/api/web-sites/\d+/package$", path))
+                        and (
+                            str(request.query_params.get("include_secrets") or "0") in ("1", "true", "True")
+                            or str(request.query_params.get("include_api_configs") or "0") in ("1", "true", "True")
+                        )
+                    )
                     is_admin_only = (
-                        path.startswith("/api/users")
+                        is_packages
+                        or is_web_pkg_secret
+                        or path.startswith("/api/users")
                         or path.startswith("/api/security/")
                         or path.startswith("/api/sso/providers")
                         or path.startswith("/api/system/")
-                        or path.startswith("/api/packages/")
+                        or path.startswith("/api/ai/settings")
+                        or path.startswith("/api/fs/")
+                        or path.startswith("/api/actions/commands")
+                        or path.startswith("/api/actions/db-mutate")
+                        or path.startswith("/api/tsdb/")
+                        or (path.startswith("/api/edge-sync/") and not path.endswith("/hq-receive"))
+                        or bool(re.match(r"^/api/writeback/submissions/\d+/review$", path))
+                        or bool(re.match(r"^/api/actions/writeback-approvals/[^/]+/review$", path))
                     )
                     allowed = (
                         role == "admin"
@@ -143,9 +175,9 @@ async def prod_rbac_guard(request: Request, call_next):
             res_type = _ACL_TYPE_MAP[m_acl.group(1)]
             res_id = int(m_acl.group(2))
             sub_act = (m_acl.group(3) or "").lower()
-            if request.method in ("PUT", "DELETE") or sub_act in ("clone", "restore", "favorite", "writeback", "master-detail-writeback"):
+            if request.method in ("PUT", "PATCH", "DELETE") or sub_act in ("clone", "restore", "favorite", "writeback", "master-detail-writeback"):
                 req_perm = "edit"
-            elif sub_act in ("export", "batch-export"):
+            elif sub_act in ("export", "export-ofd", "batch-export", "mail-merge"):
                 req_perm = "export"
             else:
                 req_perm = "view"

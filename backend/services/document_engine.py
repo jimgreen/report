@@ -229,7 +229,8 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
                 "merges": norm_merges,
                 "colWidths": static_grid.get("colWidths") if isinstance(static_grid.get("colWidths"), dict) else {},
                 "rowHeights": static_grid.get("rowHeights") if isinstance(static_grid.get("rowHeights"), dict) else {},
-                "condFormats": list(static_grid.get("condFormats") or []),
+                "conditionalFormats": list(static_grid.get("conditionalFormats") or static_grid.get("condFormats") or []),
+                "condFormats": list(static_grid.get("condFormats") or static_grid.get("conditionalFormats") or []),
                 "groupSubtotal": static_grid.get("groupSubtotal") if isinstance(static_grid.get("groupSubtotal"), dict) else {},
                 "pageSubtotal": bool(static_grid.get("pageSubtotal")),
             }
@@ -292,9 +293,10 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
             raw_ch = str(cv.get("html") or "").strip()
             safe_ch = ""
             if raw_ch:
-                safe_ch = re.sub(r"<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*/\s*\1\s*>", "", raw_ch, flags=re.IGNORECASE)
-                safe_ch = re.sub(r"\son[a-z]+\s*=\s*(['\"]).*?\1", "", safe_ch, flags=re.IGNORECASE)
-                safe_ch = re.sub(r"\b(?:javascript|vbscript|data)\s*:", "", safe_ch, flags=re.IGNORECASE)
+                safe_ch = re.sub(r"<\s*(script|style|iframe|object|embed|svg|math|form)[^>]*>[\s\S]*?<\s*/\s*\1\s*>", "", raw_ch, flags=re.IGNORECASE)
+                safe_ch = re.sub(r"<\s*(script|style|iframe|object|embed|svg|math|form)\b[^>]*\/?>", "", safe_ch, flags=re.IGNORECASE)
+                safe_ch = re.sub(r"[\s/]+on[a-z0-9_]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", safe_ch, flags=re.IGNORECASE)
+                safe_ch = re.sub(r"\b(?:javascript|vbscript|data\s*:\s*text/html)\s*:", "", safe_ch, flags=re.IGNORECASE)
             eval_cells[k] = {
                 "display": disp,
                 **({"html": safe_ch} if safe_ch else {}),
@@ -333,8 +335,21 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
 
     static_rows = cfg.get("staticRows")
     if isinstance(static_rows, list) and not cfg.get("datasetCode"):
-        cols_s = [resolve_doc_text(str(c), ds_cache) for c in (cfg.get("columns") or [])]
-        rows_s = [[resolve_doc_text(str(v), ds_cache) for v in (row if isinstance(row, list) else [])] for row in static_rows]
+        raw_cols = cfg.get("columns") or []
+        cols_s = [
+            resolve_doc_text(str(c.get("label") or c.get("field") or c), ds_cache) if isinstance(c, dict) else resolve_doc_text(str(c), ds_cache)
+            for c in raw_cols
+        ]
+        col_keys = [
+            str(c.get("field") or c.get("label") or f"c{idx}") if isinstance(c, dict) else str(c)
+            for idx, c in enumerate(raw_cols)
+        ]
+        rows_s: list[list[str]] = []
+        for row in static_rows:
+            if isinstance(row, list):
+                rows_s.append([resolve_doc_text(str(v), ds_cache) for v in row])
+            elif isinstance(row, dict):
+                rows_s.append([resolve_doc_text(str(row.get(k, "")), ds_cache) for k in col_keys])
         return {
             "title": resolve_doc_text(cfg.get("title", ""), ds_cache),
             "datasetCode": "",

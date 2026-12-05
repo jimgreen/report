@@ -276,15 +276,27 @@ class MetaConnProxy:
         )
         if auto_returning:
             try:
+                cur.execute("SAVEPOINT _sp_auto_ret")
                 cur.execute(tsql.rstrip().rstrip(";") + " RETURNING id", tuple(params) if params else ())
                 row = cur.fetchone()
+                cur.execute("RELEASE SAVEPOINT _sp_auto_ret")
                 proxy_cur = _MetaCursorProxy(cur)
                 if row:
                     proxy_cur.lastrowid = row[0]
                 return proxy_cur
             except Exception:
-                self._conn.rollback()
+                try:
+                    cur.execute("ROLLBACK TO SAVEPOINT _sp_auto_ret")
+                    cur.execute("RELEASE SAVEPOINT _sp_auto_ret")
+                except Exception:
+                    pass
         cur.execute(tsql, tuple(params) if params else ())
+        return _MetaCursorProxy(cur)
+
+    def executemany(self, sql: str, seq_of_params):
+        cur = self._conn.cursor()
+        tsql = self._translate_sql(sql)
+        cur.executemany(tsql, [tuple(p) if p else () for p in seq_of_params])
         return _MetaCursorProxy(cur)
 
     def executescript(self, script: str):
@@ -382,7 +394,7 @@ def close_cached_meta_conns(target_path: str | None = None) -> None:
 
 
 def _open_meta_sqlite_conn(cur_path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(cur_path, timeout=15.0)
+    conn = sqlite3.connect(cur_path, timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     need_wal = cur_path not in _WAL_READY_PATHS
     if need_wal:
@@ -549,13 +561,13 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
     cached_path = getattr(_META_CONN_LOCAL, "db_path", None)
     conn: sqlite3.Connection | None = getattr(_META_CONN_LOCAL, "conn", None)
     now_mono = time.monotonic()
-    last_sweep = float(getattr(get_meta_conn, "_last_dead_sweep", 0.0) or 0.0)
-    if now_mono - last_sweep >= 60.0:
-        get_meta_conn._last_dead_sweep = now_mono
-        if hasattr(get_meta_conn, "_tid_conns") and get_meta_conn._tid_conns:
-            alive_now = {t.ident for t in threading.enumerate()}
-            swept: list[sqlite3.Connection] = []
-            with _META_CONN_LOCK:
+    swept: list[sqlite3.Connection] = []
+    with _META_CONN_LOCK:
+        last_sweep = float(getattr(get_meta_conn, "_last_dead_sweep", 0.0) or 0.0)
+        if now_mono - last_sweep >= 60.0:
+            get_meta_conn._last_dead_sweep = now_mono
+            if hasattr(get_meta_conn, "_tid_conns") and get_meta_conn._tid_conns:
+                alive_now = {t.ident for t in threading.enumerate()}
                 tmap = get_meta_conn._tid_conns
                 for old_tid in list(tmap.keys()):
                     if old_tid not in alive_now:
@@ -564,18 +576,18 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
                 if swept:
                     swept_ids = {id(c) for c in swept}
                     _ALL_CACHED_CONNS[:] = [(p, c) for p, c in _ALL_CACHED_CONNS if id(c) not in swept_ids]
-            for sc in swept:
-                try:
-                    sc.close()
-                except Exception:
-                    pass
+    for sc in swept:
+        try:
+            sc.close()
+        except Exception:
+            pass
     if cached_path != cur_path or conn is None:
         if conn is not None and cached_path:
             close_cached_meta_conns(cached_path)
-        # 若其他线程仍缓存着非当前路径的旧库（如测试切换 REPORT_DATA_DIR）或存在已退出线程的死连接，先回收防泄漏
-        alive_tids = {t.ident for t in threading.enumerate()}
+        # 在锁内枚举活跃线程并回收死连接，消除 TOCTOU 竞态
         dead_conns: list[sqlite3.Connection] = []
         with _META_CONN_LOCK:
+            alive_tids = {t.ident for t in threading.enumerate()}
             stale_paths = {p for p, _ in _ALL_CACHED_CONNS if p != cur_path}
             if hasattr(get_meta_conn, "_tid_conns"):
                 tid_map: dict[int, tuple[str, sqlite3.Connection]] = get_meta_conn._tid_conns
@@ -617,6 +629,12 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
         raise
     finally:
         if broken:
+            with _META_CONN_LOCK:
+                _ALL_CACHED_CONNS[:] = [(p, c) for p, c in _ALL_CACHED_CONNS if c is not conn]
+                if hasattr(get_meta_conn, "_tid_conns"):
+                    tid_cur = threading.get_ident()
+                    if get_meta_conn._tid_conns.get(tid_cur, (None, None))[1] is conn:
+                        get_meta_conn._tid_conns.pop(tid_cur, None)
             try:
                 conn.close()
             except Exception:

@@ -65,7 +65,13 @@ def _resolve_env_placeholders(val: Any) -> Any:
             val = decrypt_secret_value(val)
         if "${" not in val:
             return val
-        return _ENV_VAR_RE.sub(lambda m: os.environ.get(m.group(1), ""), val)
+        def _safe_env_sub(m: re.Match) -> str:
+            var_name = m.group(1)
+            # 严禁在数据源配置中展开平台敏感系统密钥环境变量
+            if var_name in ("REPORT_SECRET", "REPORT_ADMIN_PASSWORD", "SECRET_KEY"):
+                return ""
+            return os.environ.get(var_name, "")
+        return _ENV_VAR_RE.sub(_safe_env_sub, val)
     if isinstance(val, dict):
         return {k: _resolve_env_placeholders(v) for k, v in val.items()}
     if isinstance(val, list):
@@ -617,8 +623,19 @@ def validate_api_url_ssrf(url: str, *, force_check: bool = False) -> None:
         if host.lower() in ("localhost", "ip6-localhost"):
             raise ValueError(f"SSRF 防护拦截：禁止访问本地回环地址 ({host})，如需放行请加入白名单")
         for ip_o in ip_objs:
-            if ip_o.is_private or ip_o.is_loopback or ip_o.is_link_local or ip_o.is_reserved or ip_o.is_multicast:
-                raise ValueError(f"SSRF 防护拦截：禁止访问内网或保留地址 ({host} -> {ip_o})，如需放行请加入白名单")
+            mapped = getattr(ip_o, "ipv4_mapped", None)
+            check_ips = [ip_o] + ([mapped] if mapped is not None else [])
+            for cip in check_ips:
+                if (
+                    cip.is_private
+                    or cip.is_loopback
+                    or cip.is_link_local
+                    or cip.is_reserved
+                    or cip.is_multicast
+                    or cip.is_unspecified
+                    or not cip.is_global
+                ):
+                    raise ValueError(f"SSRF 防护拦截：禁止访问内网、云元数据或非公网地址 ({host} -> {ip_o})，如需放行请加入白名单")
 
 
 def _find_installed_driver(protocol: str) -> str | None:
@@ -674,11 +691,28 @@ def get_slow_queries(top_n: int = 5) -> list[dict[str, Any]]:
     return sorted(list(_QUERY_LOG), key=lambda x: x["elapsed_ms"], reverse=True)[:top_n]
 
 
+def _is_meta_db_file(target_path: Path) -> bool:
+    """严格判断目标路径是否指向系统主元数据库 report.db（防硬链接/符号链接/大小写绕过）。"""
+    try:
+        from backend.db import get_meta_db_path
+        meta_p = get_meta_db_path()
+        if target_path.resolve() == meta_p.resolve():
+            return True
+        if target_path.exists() and meta_p.exists() and os.path.samefile(target_path, meta_p):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _resolve_sqlite_path(raw_path: str) -> Path:
     cleaned = (raw_path or "").strip()
     if not cleaned or cleaned == ":sample:":
         return get_sample_db_path()
-    return Path(cleaned)
+    p = Path(cleaned)
+    if _is_meta_db_file(p):
+        raise ValueError("安全拦截：禁止将系统主元数据库 (report.db) 作为业务 SQLite 数据源读写")
+    return p
 
 
 def validate_readonly_sql(sql: str) -> None:

@@ -364,7 +364,14 @@ function confirmDanger(title, message, onConfirm) {
   const cancelBtn = document.getElementById("mdlCancel");
   cancelBtn.focus();
   cancelBtn.addEventListener("click", closeModal);
-  document.getElementById("mdlConfirm").addEventListener("click", async () => { closeModal(); await onConfirm(); });
+  document.getElementById("mdlConfirm").addEventListener("click", async () => {
+    closeModal();
+    try {
+      await onConfirm();
+    } catch (err) {
+      showToast(err?.message || "操作执行失败", "danger");
+    }
+  });
 }
 
 function openShareModal(targetType, targetId) {
@@ -1116,7 +1123,7 @@ const syncGlobalActiveScene = (code) => {
   try { sheetDesigner?.renderSceneTemplateTree?.(); sheetDesigner?.renderDatasetTree?.(); } catch { /* ignore */ }
   try { screenDesigner?.renderSceneTemplateTree?.(); screenDesigner?.renderDatasetTree?.(); } catch { /* ignore */ }
   try { docDesigner?._renderSelector?.(); docDesigner?._renderLeftSidebar?.(); } catch { /* ignore */ }
-  try { dataCenterUI?.renderSceneSelect?.(); dataCenterUI?.renderDatasetList?.(); } catch { /* ignore */ }
+  try { dataCenterUI?.render?.(); } catch { /* ignore */ }
   _refreshAiFloatContextBadge();
 };
 
@@ -1373,6 +1380,9 @@ const opsUI = new OpsUI({
   confirmDanger,
   openModal,
   closeModal,
+  onFontsChanged: () => loadAllMeta(),
+  onGeoMapsChanged: () => loadAllMeta(),
+  onRecycleChanged: () => loadAllMeta(),
 });
 
 // ======================== 元数据加载与工作台渲染 ========================
@@ -2412,6 +2422,10 @@ function renderWorkspaceTable() {
 
 async function switchView(viewName) {
   if (viewName !== "preview") previewUI.stopTimers();
+  if (viewName !== "dataCenter" && dataCenterUI?._tsdbState?.timerId) {
+    clearInterval(dataCenterUI._tsdbState.timerId);
+    dataCenterUI._tsdbState.timerId = null;
+  }
   if (viewName !== "screenDesigner") {
     screenDesigner?.disposeTestRuntime?.();
     if (screenDesigner?._carouselTimer) {

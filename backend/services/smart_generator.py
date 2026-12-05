@@ -52,8 +52,16 @@ def _validate_ai_api_url(api_url: str, provider: str = "") -> None:
         if "AI 安全防护拦截" in str(exc):
             raise
 
-    # 本机私有部署 Ollama 显式放行回环地址
+    # 本机私有部署 Ollama 仅放行默认端口 11434（或环境变量显式允许端口），防借 ollama 探测本机其他管理服务
     if (provider or "").strip().lower() == "ollama" and host in ("127.0.0.1", "localhost", "::1"):
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        allowed_ports = {11434}
+        extra_p = (os.environ.get("REPORT_OLLAMA_PORTS") or "").strip()
+        for tok in extra_p.split(","):
+            if tok.strip().isdigit():
+                allowed_ports.add(int(tok.strip()))
+        if port not in allowed_ports:
+            raise ValueError(f"AI 安全防护拦截：Ollama 本机回环仅允许访问端口 {sorted(allowed_ports)}，拒绝端口 {port}")
         return
 
     validate_api_url_ssrf(u)
@@ -298,6 +306,8 @@ def _probe_vision_channel(cfg: dict[str, Any]) -> dict[str, Any]:
 def test_ai_runtime_config(override: dict[str, Any] | None = None) -> dict[str, Any]:
     """探测 AI 模型连通性（文本通道 + 多模态视觉通道双探测，offline 模式立即返回就绪）。"""
     cfg = get_ai_runtime_config(mask_key=False)
+    orig_api_url = str(cfg.get("api_url") or "").strip()
+    orig_vision_url = str(cfg.get("vision_api_url") or "").strip()
     if override:
         for k in ("provider", "api_url", "model", "vision_model", "vision_api_url", "vision_provider", "timeout_sec"):
             if k in override and override.get(k) is not None:
@@ -305,8 +315,13 @@ def test_ai_runtime_config(override: dict[str, Any] | None = None) -> dict[str, 
                     cfg[k] = override[k]
         if override.get("api_key") not in (None, "", "******"):
             cfg["api_key"] = str(override["api_key"]).strip()
+        elif str(cfg.get("api_url") or "").strip() != orig_api_url:
+            # 目标 URL 发生变更时严禁沿用已保存的旧明文 API Key（防止指向第三方域名窃取密钥）
+            cfg["api_key"] = ""
         if override.get("vision_api_key") not in (None, "", "******"):
             cfg["vision_api_key"] = str(override["vision_api_key"]).strip()
+        elif str(cfg.get("vision_api_url") or "").strip() != orig_vision_url:
+            cfg["vision_api_key"] = ""
 
     provider = str(cfg.get("provider") or "offline").lower()
     api_url = str(cfg.get("api_url") or "").strip()

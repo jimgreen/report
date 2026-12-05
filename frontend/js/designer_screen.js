@@ -836,7 +836,7 @@ export class ScreenDesigner {
 
     window.addEventListener("keydown", (e) => {
       const activeScreen = document.getElementById("view-screenDesigner")?.classList.contains("active");
-      const hasOpenModal = Boolean(document.querySelector(".modal-backdrop.open, .modal-mask.open, .cmd-palette-backdrop"));
+      const hasOpenModal = Boolean(document.querySelector(".modal-backdrop.open, .modal-mask.open, .modal-overlay.open, .cmd-palette-backdrop"));
       if (e.code === "Space" && activeScreen && !hasOpenModal && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
         e.preventDefault();
         this._spaceDown = true;
@@ -1666,6 +1666,7 @@ export class ScreenDesigner {
     const noDs = [
       "title", "clock", "marquee", "filter", "image", "iframe", "decoration", "shape",
       "page_nav", "viz_hls_video", "divider", "spacer", "corner_bracket", "kpi_badge", "status_lamp", "tech_border",
+      "viz_mermaid", "gl_globe", "textbox",
     ].includes(normType) || normType.startsWith("ctrl_");
     const isGeo = normType.startsWith("geo_") || normType.startsWith("l7_");
     const isTs = normType === "ts_curve";
@@ -9593,8 +9594,9 @@ export class ScreenDesigner {
       onLocate: (it) => {
         const loc = it?.locate;
         if (!loc) return;
-        if (typeof loc.pageIndex === "number" && typeof this.switchPage === "function" && loc.pageIndex !== this.activePageIndex) {
-          this.switchPage(loc.pageIndex);
+        if (typeof loc.pageIndex === "number" && loc.pageIndex >= 0 && loc.pageIndex < (this.pages?.length || 1) && loc.pageIndex !== this.activePageIdx) {
+          this.activePageIdx = loc.pageIndex;
+          this.renderPageTabs?.();
         }
         this.multiSelected.clear();
         this.selectedId = loc.widgetId;

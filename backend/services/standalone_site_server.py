@@ -44,10 +44,12 @@ def extract_dataset_codes_recursive(obj: Any) -> set[str]:
 
 def render_standalone_start_py(site_code: str, site_name: str) -> str:
     """生成完整独立运行的 Python 全栈 Web + 数据库/API 查询服务器源码（零第三方依赖标准库可跑）。"""
-    safe_code = site_code.replace('"', '\\"')
-    safe_name = site_name.replace('"', '\\"')
+    doc_code = re.sub(r'[\r\n"\\]+', " ", str(site_code or "")).strip()[:80]
+    doc_name = re.sub(r'[\r\n"\\]+', " ", str(site_name or "")).strip()[:120]
+    site_code_lit = json.dumps(str(site_code or ""), ensure_ascii=False)
+    site_name_lit = json.dumps(str(site_name or ""), ensure_ascii=False)
     return f'''#!/usr/bin/env python3
-"""{safe_name} ({safe_code}) — 独立全栈运行服务（静态前端 + 数据源配置 + 实时数据库/REST API 接口）。
+"""{doc_name} ({doc_code}) — 独立全栈运行服务（静态前端 + 数据源配置 + 实时数据库/REST API 接口）。
 
 特性：
 1. 零第三方依赖开箱即跑（标准库支持 SQLite 实时 SQL 查询、REST HTTP API 取数、JSON 数据源与静态快照兜底）；
@@ -83,11 +85,11 @@ mimetypes.add_type("application/geo+json", ".geojson")
 mimetypes.add_type("image/svg+xml", ".svg")
 
 BASE_DIR = Path(__file__).resolve().parent
-SITE_CODE = "{safe_code}"
-SITE_NAME = "{safe_name}"
+SITE_CODE = {site_code_lit}
+SITE_NAME = {site_name_lit}
 
 _DANGEROUS_SQL_RE = re.compile(
-    r"\\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|GRANT|REVOKE)\\b",
+    r"\\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|ATTACH|DETACH|PRAGMA|VACUUM|GRANT|REVOKE)\\b|\\bREPLACE\\s+INTO\\b",
     re.IGNORECASE,
 )
 
@@ -109,6 +111,8 @@ def _mask_cfg(obj: Any) -> Any:
             kl = str(k).lower()
             if any(w in kl for w in ("password", "passwd", "secret", "token", "api_key", "apikey")) and isinstance(v, str) and v:
                 out[k] = "******"
+            elif kl in ("url", "uri", "dsn", "connection_string") and isinstance(v, str) and "://" in v and "@" in v:
+                out[k] = re.sub(r"(://[^:/@]+:)[^@]+(@)", r"\\1******\\2", v)
             else:
                 out[k] = _mask_cfg(v)
         return out
@@ -249,8 +253,13 @@ class StandaloneDataEngine:
         token = str(src_cfg.get("token") or src_cfg.get("api_key") or "").strip()
         if token and "Authorization" not in headers:
             headers["Authorization"] = f"Bearer {{token}}"
+        class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                raise ValueError(f"安全拦截：REST API 禁止自动跟随 HTTP 重定向 ({{code}})")
+
         req = urllib.request.Request(full_url, headers=headers, method=str(src_cfg.get("method") or "GET").upper())
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(req, timeout=15) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         data_path = str((dset.get("config") or {{}}).get("dataPath") or src_cfg.get("dataPath") or "").strip()
         cur = payload
@@ -408,9 +417,16 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
             self.end_headers()
             self.wfile.write(raw)
 
+        def list_directory(self, path):
+            self.send_error(403, "Forbidden")
+            return None
+
         def _read_json_body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                return {{}}
+            if length <= 0 or length > 10 * 1024 * 1024:
                 return {{}}
             try:
                 return json.loads(self.rfile.read(length).decode("utf-8"))
@@ -418,7 +434,13 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
                 return {{}}
 
         def _proxy_api(self, body: bytes | None = None) -> None:
-            target = api_proxy.rstrip("/") + self.path
+            parsed_p = urllib.parse.urlparse(self.path or "/")
+            norm_p = posixpath.normpath(urllib.parse.unquote(parsed_p.path or "/"))
+            if not norm_p.startswith("/api/"):
+                self._send_json({{"detail": "非法代理路径"}}, status=403)
+                return
+            qs_part = f"?{{parsed_p.query}}" if parsed_p.query else ""
+            target = api_proxy.rstrip("/") + norm_p + qs_part
             req = urllib.request.Request(target, data=body, method=self.command)
             if self.headers.get("Content-Type"):
                 req.add_header("Content-Type", self.headers["Content-Type"])
@@ -669,6 +691,7 @@ def render_standalone_start_command(site_name: str, site_code: str) -> str:
 
 
 def render_standalone_start_sh(site_code: str) -> str:
+    safe_sc = _sanitize_shell_label(site_code)
     return (
         "#!/usr/bin/env bash\n"
         "set -e\n"
@@ -678,6 +701,6 @@ def render_standalone_start_sh(site_code: str) -> str:
         '  echo "[Error] 未检测到 Python 3，请安装后重试，或直接用浏览器打开 index.html 浏览静态快照。"\n'
         "  exit 1\n"
         "fi\n"
-        f'echo "Starting Report Standalone Fullstack Site ({site_code}) ..."\n'
+        f'echo "Starting Report Standalone Fullstack Site ({safe_sc}) ..."\n'
         '"$PY_BIN" start_site.py --host 0.0.0.0 --port 8088 --no-browser "$@"\n'
     )

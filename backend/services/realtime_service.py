@@ -602,20 +602,23 @@ class RealtimeHub:
                     ds_rows, src_map = await asyncio.to_thread(_fetch_poll_meta)
                     now_ts = time.monotonic()
                     for ds in ds_rows:
-                        code = ds["code"]
-                        if "*" not in active and code not in active:
+                        try:
+                            code = ds["code"]
+                            if "*" not in active and code not in active:
+                                continue
+                            rt = normalize_realtime_cfg(json.loads(ds.get("realtime_json") or "{}"), ds.get("query_text") or "")
+                            if not rt.get("enabled") or rt.get("mode") not in ("poll_hash", "poll_watermark"):
+                                continue
+                            last_t = self._last_probe_ts.get(code, 0.0)
+                            if now_ts - last_t < float(rt.get("interval_sec", 5)):
+                                continue
+                            self._last_probe_ts[code] = now_ts
+                            src_row = src_map.get(ds.get("datasource_id"))
+                            changed = await asyncio.to_thread(self._probe_single_dataset, ds, src_row, rt)
+                            if changed:
+                                self.publish_datasets([code], reason=rt["mode"])
+                        except Exception:
                             continue
-                        rt = normalize_realtime_cfg(json.loads(ds.get("realtime_json") or "{}"), ds.get("query_text") or "")
-                        if not rt.get("enabled") or rt.get("mode") not in ("poll_hash", "poll_watermark"):
-                            continue
-                        last_t = self._last_probe_ts.get(code, 0.0)
-                        if now_ts - last_t < float(rt.get("interval_sec", 5)):
-                            continue
-                        self._last_probe_ts[code] = now_ts
-                        src_row = src_map.get(ds.get("datasource_id"))
-                        changed = await asyncio.to_thread(self._probe_single_dataset, ds, src_row, rt)
-                        if changed:
-                            self.publish_datasets([code], reason=rt["mode"])
             except Exception:
                 pass
             try:

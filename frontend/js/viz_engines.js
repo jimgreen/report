@@ -51,7 +51,11 @@ function _loadVendorScript(src) {
       s.dataset.loaded = "1";
       resolve();
     };
-    s.onerror = () => reject(new Error(`离线引擎加载失败: ${src}`));
+    s.onerror = () => {
+      _vendorScriptPromises.delete(src);
+      s.remove();
+      reject(new Error(`离线引擎加载失败: ${src}`));
+    };
     document.head.appendChild(s);
   });
   _vendorScriptPromises.set(src, p);
@@ -538,7 +542,7 @@ function _renderMermaidWidget(container, widget, rows, _palette, _opts) {
     if (rows.length >= 2) {
       const strCols = _pickStrCols(rows);
       const c0 = strCols[0] || Object.keys(rows[0])[0];
-      const names = [...new Set(rows.slice(0, 6).map((r) => String(r?.[c0] || "").replace(/["\[\]()]/g, "")))].filter(Boolean);
+      const names = [...new Set(rows.slice(0, 6).map((r) => String(r?.[c0] || "").replace(/["\[\]()<>]/g, "")))].filter(Boolean);
       const links = names.slice(1).map((nm, i) => `  N0["${names[0]}"] --> N${i + 1}["${nm}"]`).join("\n");
       code = `flowchart LR\n${links || '  A["数据源"] --> B["指标计算"] --> C["大屏交付"]'}`;
     } else {
@@ -552,7 +556,7 @@ function _renderMermaidWidget(container, widget, rows, _palette, _opts) {
   _loadVendorScript(_vendorUrl("mermaid.min.js"))
     .then(async () => {
       if (disposed || !host.isConnected || !window.mermaid) return;
-      window.mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "default", securityLevel: "loose" });
+      window.mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "default", securityLevel: "strict" });
       const uid = `mmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const { svg } = await window.mermaid.render(uid, code);
       if (!disposed && host.isConnected) host.innerHTML = svg;
@@ -1664,7 +1668,8 @@ function _renderEcRaceBar(container, widget, rows, palette, opts) {
       }
       if (!playing) return;
       if (!ecInst && typeof window !== "undefined" && window.echarts) {
-        ecInst = window.echarts.getInstanceByDom(host);
+        const ecDom = host.querySelector("[data-ec-host], [_echarts_instance_]") || host;
+        ecInst = window.echarts.getInstanceByDom(ecDom);
       }
       if (!ecInst || ecInst.isDisposed?.()) return;
       curIdx = (curIdx + 1) % frames.length;

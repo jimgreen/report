@@ -258,15 +258,26 @@ export async function renderEnterpriseOpsPanels(container, ctx) {
 
     host.querySelector("#entSubRefresh")?.addEventListener("click", () => renderEnterpriseOpsPanels(container, ctx));
     host.querySelectorAll("[data-sub-act]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const sid = Number(btn.dataset.subId);
         const action = btn.dataset.subAct;
-        try {
-          await api.reviewWritebackSubmission(sid, { action, note: action === "approve" ? "审核通过" : "审核驳回" });
-          showToast(action === "approve" ? `审核单 #${sid} 已通过并写入` : `审核单 #${sid} 已驳回`, "ok");
-          renderEnterpriseOpsPanels(container, ctx);
-        } catch (err) {
-          showToast(`审批失败：${err.message}`, "err");
+        const doReview = async () => {
+          try {
+            await api.reviewWritebackSubmission(sid, { action, note: action === "approve" ? "审核通过" : "审核驳回" });
+            showToast(action === "approve" ? `审核单 #${sid} 已通过并写入` : `审核单 #${sid} 已驳回`, "ok");
+            renderEnterpriseOpsPanels(container, ctx);
+          } catch (err) {
+            showToast(`审批失败：${err.message}`, "err");
+          }
+        };
+        if (ctx.confirmDanger) {
+          ctx.confirmDanger(
+            action === "approve" ? `确认审批通过 #${sid}` : `确认驳回审核单 #${sid}`,
+            action === "approve" ? "审批通过后将直接向目标业务表执行数据写回，是否继续？" : "驳回后该填报单将标记为已驳回，是否继续？",
+            doReview,
+          );
+        } else {
+          doReview();
         }
       });
     });

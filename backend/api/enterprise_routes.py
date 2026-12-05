@@ -268,6 +268,8 @@ def api_upload_file(payload: UploadBase64Payload) -> dict[str, Any]:
     b64_raw = payload.content_base64.strip()
     if "," in b64_raw and b64_raw.lower().startswith("data:"):
         b64_raw = b64_raw.split(",", 1)[1]
+    if len(b64_raw) > int(MAX_UPLOAD_BYTES * 1.4) + 128:
+        raise HTTPException(status_code=400, detail="上传文件超过 10MB 限制")
     try:
         raw = base64.b64decode(b64_raw, validate=False)
     except Exception as exc:
@@ -537,8 +539,14 @@ def _validate_writeback_rules(
         if not s:
             return
         if rule.pattern:
-            if not _re.search(rule.pattern, s):
-                errs.append(rule.message or f"{loc}.{field} 格式不符合规则 ({rule.pattern})")
+            if len(rule.pattern) > 256:
+                errs.append(f"{loc}.{field} 校验正则表达式过长")
+            else:
+                try:
+                    if not _re.search(rule.pattern, s):
+                        errs.append(rule.message or f"{loc}.{field} 格式不符合规则 ({rule.pattern})")
+                except _re.error as exc:
+                    errs.append(f"{loc}.{field} 校验正则表达式语法无效: {exc}")
         if rule.min is not None or rule.max is not None:
             try:
                 nv = float(s)
@@ -661,8 +669,8 @@ def api_review_writeback_submission(sub_id: int, payload: WritebackReviewPayload
 
     wb_result = None
     if payload.action == "approve":
-        body = json.loads(row["payload_json"] or "{}")
         try:
+            body = json.loads(row["payload_json"] or "{}")
             wb_result = apply_writeback_updates(
                 table=body["table"],
                 pk_field=body.get("pk_field") or "id",

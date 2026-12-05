@@ -313,6 +313,8 @@ class FormulaEvaluator:
     def _iter_range_values(self, range_expr: str, skip_subtotals: bool = True) -> list[Any]:
         sname, pure_rng = self._split_sheet_ref(range_expr)
         r1, c1, r2, c2 = parse_range(pure_rng)
+        if (r2 - r1 + 1) * (c2 - c1 + 1) > 200000:
+            raise ValueError("公式引用区域单元格数量超出安全上限 (200000)")
         vals: list[Any] = []
         for r in range(r1, r2 + 1):
             if not sname and skip_subtotals and r2 > r1 and self._is_subtotal_row(r):
@@ -1120,8 +1122,9 @@ class FormulaEvaluator:
                 yield item
 
         def _py_pow(a: Any, b: Any) -> Any:
-            if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-                if abs(b) > 100 or (abs(a) > 1000 and abs(b) > 10):
+            if isinstance(a, (int, float, Decimal)) and isinstance(b, (int, float, Decimal)):
+                fa, fb = float(a), float(b)
+                if abs(fb) > 100 or (abs(fa) > 1000 and abs(fb) > 10):
                     raise ValueError("Python 公式幂运算超出安全范围")
                 if isinstance(a, int) and isinstance(b, int) and b > 0 and abs(a) > 1:
                     if a.bit_length() * b > 4096:
@@ -1137,25 +1140,70 @@ class FormulaEvaluator:
                     raise ValueError(f"Python 公式序列重复长度超出安全上限 ({_PY_MAX_SEQ_LEN})")
             return a * b
 
-        def _py_safe_str_call(obj: Any, attr: str, *args: Any, **kwargs: Any) -> Any:
-            if attr in ("format", "format_map") and isinstance(obj, str):
-                # 严禁格式串内部使用属性遍历(.)、下标访问([ ])或私有/魔术名(_)，彻底阻断 __globals__ 等沙箱逃逸链
-                for field_m in re.finditer(r"\{([^{}]*)\}", obj):
-                    expr_part = field_m.group(1).split(":", 1)[0].split("!", 1)[0]
-                    if any(ch in expr_part for ch in (".", "[", "]", "_")):
+        def _py_add(a: Any, b: Any) -> Any:
+            if isinstance(a, (str, bytes, list, tuple)) and isinstance(b, (str, bytes, list, tuple)):
+                if len(a) + len(b) > _PY_MAX_SEQ_LEN:
+                    raise ValueError(f"Python 公式序列拼接长度超出安全上限 ({_PY_MAX_SEQ_LEN})")
+            return a + b
+
+        def _py_mod(a: Any, b: Any) -> Any:
+            if isinstance(a, (str, bytes)):
+                s_fmt = a.decode("utf-8", "ignore") if isinstance(a, bytes) else a
+                if any(int(n) > _PY_MAX_STR_LEN for n in re.findall(r"%[^a-zA-Z%]*?(\d+)", s_fmt)):
+                    raise ValueError(f"Python 公式 % 格式化宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+                if isinstance(b, tuple):
+                    for item in b:
+                        if isinstance(item, int) and abs(item) > _PY_MAX_STR_LEN and "*" in s_fmt:
+                            raise ValueError(f"Python 公式 % 动态宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+                elif isinstance(b, int) and abs(b) > _PY_MAX_STR_LEN and "*" in s_fmt:
+                    raise ValueError(f"Python 公式 % 动态宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+                out = a % b
+                if len(out) > _PY_MAX_STR_LEN:
+                    raise ValueError(f"Python 公式 % 格式化结果超出安全上限 ({_PY_MAX_STR_LEN})")
+                return out
+            return a % b
+
+        def _py_check_fspec(spec: Any) -> str:
+            s = str(spec)
+            if any(int(n) > _PY_MAX_STR_LEN for n in re.findall(r"\d+", s)):
+                raise ValueError(f"Python 公式 f-string 格式化宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+            return s
+
+        def _check_format_template(fmt_str: str, depth: int = 0) -> None:
+            import string as _string
+            if depth > 4:
+                raise PermissionError("Python 公式沙箱禁止过深嵌套格式串")
+            for _, field_name, format_spec, _ in _string.Formatter().parse(fmt_str):
+                if field_name is not None:
+                    if any(ch in field_name for ch in (".", "[", "]", "_")):
                         raise PermissionError("Python 公式沙箱禁止在 format 占位符中访问属性或下标")
-                for spec_m in re.finditer(r":([^}]*)\}", obj):
-                    nums = [int(n) for n in re.findall(r"\d+", spec_m.group(1))]
-                    if any(n > _PY_MAX_STR_LEN for n in nums):
+                if format_spec:
+                    if any(int(n) > _PY_MAX_STR_LEN for n in re.findall(r"\d+", format_spec)):
                         raise ValueError(f"Python 公式格式化宽度超出安全上限 ({_PY_MAX_STR_LEN})")
-            if attr in ("ljust", "rjust", "center", "zfill", "expandtabs") and args:
-                try:
-                    if int(args[0]) > _PY_MAX_STR_LEN:
-                        raise ValueError(f"Python 公式字符串填充宽度超出安全上限 ({_PY_MAX_STR_LEN})")
-                except ValueError:
-                    raise
-                except Exception:
-                    pass
+                    if "{" in format_spec:
+                        _check_format_template(format_spec, depth + 1)
+
+        def _py_safe_str_call(obj: Any, attr: str, *args: Any, **kwargs: Any) -> Any:
+            if attr in ("format", "format_map"):
+                fmt_target = obj if isinstance(obj, str) else (args[0] if (obj is str and args and isinstance(args[0], str)) else None)
+                if fmt_target is not None:
+                    _check_format_template(fmt_target)
+                    for a in (args[1:] if obj is str else args):
+                        if isinstance(a, int) and abs(a) > _PY_MAX_STR_LEN and "{" in fmt_target:
+                            pass
+                    for kv in kwargs.values():
+                        if isinstance(kv, int) and abs(kv) > _PY_MAX_STR_LEN and ":" in fmt_target:
+                            raise ValueError(f"Python 公式格式化参数宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+            if attr in ("ljust", "rjust", "center", "zfill", "expandtabs"):
+                width_arg = args[1] if (obj is str and len(args) >= 2) else (args[0] if (not (obj is str) and args) else None)
+                if width_arg is not None:
+                    try:
+                        if int(width_arg) > _PY_MAX_STR_LEN:
+                            raise ValueError(f"Python 公式字符串填充宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+                    except ValueError:
+                        raise
+                    except Exception:
+                        pass
             fn = getattr(obj, attr)
             out = fn(*args, **kwargs)
             if isinstance(out, (str, bytes)) and len(out) > _PY_MAX_STR_LEN:
@@ -1266,6 +1314,7 @@ class FormulaEvaluator:
             "num": lambda v, default=0.0: (to_number(v) if to_number(v) is not None else default),
             "_py_tick": _py_tick, "_py_enter": _py_enter, "_py_exit": _py_exit,
             "_py_iter": _py_iter, "_py_pow": _py_pow, "_py_mul": _py_mul,
+            "_py_add": _py_add, "_py_mod": _py_mod, "_py_check_fspec": _py_check_fspec,
             "_py_safe_str_call": _py_safe_str_call,
         }
 
@@ -1461,19 +1510,34 @@ class _PyFormulaGuardTransformer(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        self.generic_visit(node)
-        if isinstance(node.func, ast.Attribute) and node.func.attr in ("replace", "join", "format"):
+        _GUARDED_STR_METHODS = (
+            "replace", "join", "format", "format_map",
+            "ljust", "rjust", "center", "zfill", "expandtabs",
+        )
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _GUARDED_STR_METHODS:
+            # 先递归处理 value 与 args/keywords，避免把 node.func 误判为裸绑定方法引用
+            val = self.visit(node.func.value)
+            new_args = [self.visit(a) for a in node.args]
+            new_kws = [self.visit(kw) for kw in node.keywords]
             return ast.Call(
                 func=ast.Name(id="_py_safe_str_call", ctx=ast.Load()),
-                args=[node.func.value, ast.Constant(value=node.func.attr)] + list(node.args),
-                keywords=node.keywords,
+                args=[val, ast.Constant(value=node.func.attr)] + new_args,
+                keywords=new_kws,
             )
+        self.generic_visit(node)
+        return node
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        if node.attr in ("format", "format_map"):
+            raise PermissionError("Python 公式沙箱禁止将 format/format_map 绑定方法脱离调用单独引用")
+        self.generic_visit(node)
         return node
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
         self.generic_visit(node)
-        if isinstance(node.op, (ast.Pow, ast.Mult)):
-            helper = "_py_pow" if isinstance(node.op, ast.Pow) else "_py_mul"
+        op_map = {ast.Pow: "_py_pow", ast.Mult: "_py_mul", ast.Add: "_py_add", ast.Mod: "_py_mod"}
+        helper = op_map.get(type(node.op))
+        if helper:
             load_target = copy.deepcopy(node.target)
             if isinstance(load_target, (ast.Name, ast.Attribute, ast.Subscript)):
                 load_target.ctx = ast.Load()
@@ -1490,19 +1554,30 @@ class _PyFormulaGuardTransformer(ast.NodeTransformer):
                 if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
                     if any(int(n) > _PY_MAX_STR_LEN for n in re.findall(r"\d+", sub.value)):
                         raise ValueError(f"Python 公式 f-string 格式化宽度超出安全上限 ({_PY_MAX_STR_LEN})")
+            # 对包含动态变量的 format_spec 注入运行期宽度检查
+            if any(isinstance(sub, ast.FormattedValue) for sub in ast.walk(node.format_spec)):
+                node.format_spec = ast.JoinedStr(
+                    values=[
+                        ast.FormattedValue(
+                            value=ast.Call(
+                                func=ast.Name(id="_py_check_fspec", ctx=ast.Load()),
+                                args=[node.format_spec],
+                                keywords=[],
+                            ),
+                            conversion=-1,
+                            format_spec=None,
+                        )
+                    ]
+                )
         return node
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
         self.generic_visit(node)
-        if isinstance(node.op, ast.Pow):
+        op_map = {ast.Pow: "_py_pow", ast.Mult: "_py_mul", ast.Add: "_py_add", ast.Mod: "_py_mod"}
+        helper = op_map.get(type(node.op))
+        if helper:
             return ast.Call(
-                func=ast.Name(id="_py_pow", ctx=ast.Load()),
-                args=[node.left, node.right],
-                keywords=[],
-            )
-        if isinstance(node.op, ast.Mult):
-            return ast.Call(
-                func=ast.Name(id="_py_mul", ctx=ast.Load()),
+                func=ast.Name(id=helper, ctx=ast.Load()),
                 args=[node.left, node.right],
                 keywords=[],
             )

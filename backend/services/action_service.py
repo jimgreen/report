@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import queue
 import re
 import secrets
@@ -263,13 +264,20 @@ def _run_command_core(cmd: dict[str, Any], params: dict[str, Any]) -> tuple[int,
         sql_txt = tpl.strip()
         if ";" in sql_txt.rstrip(";"):
             raise ValueError("受控 SQL 指令禁止多语句执行")
-        if re.search(r"\b(ATTACH|DETACH|PRAGMA|DROP|VACUUM)\b", sql_txt, re.IGNORECASE):
-            raise ValueError("受控 SQL 指令禁止执行 ATTACH / DETACH / PRAGMA / DROP / VACUUM 等高危语句")
+        cleaned_sql = re.sub(r"/\*[\s\S]*?\*/", " ", sql_txt)
+        cleaned_sql = re.sub(r"--[^\r\n]*", " ", cleaned_sql).strip()
+        if re.search(r"\b(ATTACH|DETACH|PRAGMA|DROP|VACUUM|ALTER|CREATE|REINDEX|REPLACE)\b", cleaned_sql, re.IGNORECASE):
+            raise ValueError("受控 SQL 指令禁止执行 DDL / ATTACH / PRAGMA / DROP / VACUUM 等高危语句")
+        if re.match(r"^DELETE\b", cleaned_sql, re.IGNORECASE) and not re.search(r"\bWHERE\b", cleaned_sql, re.IGNORECASE):
+            raise ValueError("受控 SQL 指令禁止无 WHERE 条件的全表 DELETE")
         conn = sqlite3.connect(str(get_sample_db_path()), timeout=10)
         conn.row_factory = sqlite3.Row
         try:
             cur = conn.execute(sql_txt, params)
-            if sql_txt.lstrip().upper().startswith("SELECT"):
+            is_readonly_q = bool(re.match(r"^(SELECT|WITH)\b", cleaned_sql, re.IGNORECASE)) and not re.search(
+                r"\b(INSERT|UPDATE|DELETE)\b", cleaned_sql, re.IGNORECASE
+            )
+            if is_readonly_q:
                 rows = [dict(r) for r in cur.fetchall()[:100]]
                 txt = json.dumps(rows, ensure_ascii=False)
                 return 0, txt, "", txt
@@ -387,7 +395,8 @@ def execute_action_command(
             return {"ok": False, "job_uid": job_uid, "command_code": cmd["code"], "mode": run_mode, "status": "failed", "exit_code": 1, "stdout": "", "stderr": err, "output_value": "", "duration_ms": dur}
 
     if run_mode == "async":
-        t = threading.Thread(target=_worker, kwargs={"publish_done": True}, daemon=True)
+        import contextvars as _cv
+        t = threading.Thread(target=_cv.copy_context().run, args=(_worker,), kwargs={"publish_done": True}, daemon=True)
         t.start()
         return {
             "ok": True,
@@ -447,6 +456,9 @@ def execute_db_mutate(
             cfg = json.loads(ds_row["config_json"] or "{}")
             if cfg.get("path"):
                 db_path = str(cfg["path"])
+    from backend.services.datasource_service import _is_meta_db_file
+    if _is_meta_db_file(Path(db_path)):
+        raise ValueError("安全拦截：禁止通过受控写库修改系统主元数据库 (report.db)")
 
     conn = sqlite3.connect(db_path, timeout=10)
     try:
@@ -598,7 +610,8 @@ def _invalidate_dataset_cache_by_table(dataset_code: str = "", table_name: str =
 
 
 def _open_writeback_sqlite_path(datasource_row: dict[str, Any] | None) -> str:
-    """解析数据集对应的 SQLite 物理文件路径。"""
+    """解析数据集对应的 SQLite 物理文件路径（严禁指向系统主元数据库 report.db）。"""
+    from backend.services.datasource_service import _is_meta_db_file
     db_path = str(get_sample_db_path())
     if datasource_row and str(datasource_row.get("type") or "").lower() == "sqlite":
         try:
@@ -607,6 +620,8 @@ def _open_writeback_sqlite_path(datasource_row: dict[str, Any] | None) -> str:
                 db_path = str(cfg["path"])
         except Exception:
             pass
+    if _is_meta_db_file(Path(db_path)):
+        raise ValueError("安全拦截：禁止将系统主元数据库 (report.db) 作为大屏回写目标库")
     return db_path
 
 
@@ -838,6 +853,9 @@ def execute_dataset_writeback(
 
     # 行内新增记录模式 (mode="insert")
     if op_mode == "insert":
+        from backend.services.datasource_service import EXTERNAL_SQL_TYPES
+        if source_dict and str(source_dict.get("type") or "").lower() in EXTERNAL_SQL_TYPES:
+            raise ValueError("当前外部 SQL 数据源的行内新增请使用标准表单填报接口，禁止降级写入本地示例库")
         batch_id = f"swb_{int(time.time() * 1000)}_{secrets.token_hex(3)}"
         insert_rows: list[dict[str, Any]] = []
         for idx, item in enumerate(updates):
@@ -1304,30 +1322,46 @@ def review_writeback_approval(
     ts = now_iso()
     if not approve:
         with get_meta_conn() as conn:
-            conn.execute(
-                "UPDATE writeback_approvals SET status='rejected', reviewer=?, review_note=?, reviewed_at=? WHERE approval_uid=?",
+            cur = conn.execute(
+                "UPDATE writeback_approvals SET status='rejected', reviewer=?, review_note=?, reviewed_at=? WHERE approval_uid=? AND status='pending'",
                 (reviewer or "admin", review_note[:300], ts, uid),
             )
+            if (cur.rowcount or 0) != 1:
+                raise ValueError(f"审批单 {uid} 已被其他请求处理")
         _write_audit("screen.writeback_reject", "writeback_approval", uid, f"note={review_note[:120]}", reviewer)
         return {"ok": True, "approval_uid": uid, "status": "rejected"}
 
-    payload = json.loads(row["payload_json"] or "{}")
-    res = execute_dataset_writeback(
-        payload.get("dataset_code") or row["dataset_code"],
-        payload.get("updates") or [],
-        table_override=payload.get("table_override") or "",
-        pk_override=payload.get("pk_override") or "",
-        allowed_fields=payload.get("allowed_fields") or None,
-        min_val=payload.get("min_val"),
-        max_val=payload.get("max_val"),
-        reason=f"[审批通过:{uid}] {payload.get('reason') or review_note}".strip(),
-        dashboard_id=payload.get("dashboard_id"),
-        widget_id=payload.get("widget_id") or "",
-        widget_type=payload.get("widget_type") or "",
-        mode=payload.get("mode") or "update",
-        require_approval=False,
-        operator=reviewer or "admin",
-    )
+    # 原子 CAS 抢占 pending 状态，彻底防止双击并发重复落库
+    with get_meta_conn() as conn:
+        cur = conn.execute(
+            "UPDATE writeback_approvals SET status='approving', reviewer=?, review_note=?, reviewed_at=? WHERE approval_uid=? AND status='pending'",
+            (reviewer or "admin", review_note[:300], ts, uid),
+        )
+        if (cur.rowcount or 0) != 1:
+            raise ValueError(f"审批单 {uid} 已被其他请求处理")
+
+    try:
+        payload = json.loads(row["payload_json"] or "{}")
+        res = execute_dataset_writeback(
+            payload.get("dataset_code") or row["dataset_code"],
+            payload.get("updates") or [],
+            table_override=payload.get("table_override") or "",
+            pk_override=payload.get("pk_override") or "",
+            allowed_fields=payload.get("allowed_fields") or None,
+            min_val=payload.get("min_val"),
+            max_val=payload.get("max_val"),
+            reason=f"[审批通过:{uid}] {payload.get('reason') or review_note}".strip(),
+            dashboard_id=payload.get("dashboard_id"),
+            widget_id=payload.get("widget_id") or "",
+            widget_type=payload.get("widget_type") or "",
+            mode=payload.get("mode") or "update",
+            require_approval=False,
+            operator=reviewer or "admin",
+        )
+    except Exception:
+        with get_meta_conn() as conn:
+            conn.execute("UPDATE writeback_approvals SET status='pending' WHERE approval_uid=? AND status='approving'", (uid,))
+        raise
     with get_meta_conn() as conn:
         conn.execute(
             "UPDATE writeback_approvals SET status='approved', reviewer=?, review_note=?, batch_id=?, reviewed_at=? WHERE approval_uid=?",

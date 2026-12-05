@@ -67,6 +67,7 @@ export class PreviewUI {
         if (typeof el.__vizCleanup === "function") { try { el.__vizCleanup(); } catch { /* ignore */ } el.__vizCleanup = null; }
         if (el._timerId) { clearInterval(el._timerId); el._timerId = null; }
         if (el._decoTimer) { clearInterval(el._decoTimer); el._decoTimer = null; }
+        if (el._carouselTimer) { clearInterval(el._carouselTimer); el._carouselTimer = null; }
       });
     } catch { /* ignore */ }
   }
@@ -76,6 +77,11 @@ export class PreviewUI {
     if (this._carouselTimer) { clearInterval(this._carouselTimer); this._carouselTimer = null; }
     if (this._rtPollTimer) { clearInterval(this._rtPollTimer); this._rtPollTimer = null; }
     if (this._rtReconnectTimer) { clearTimeout(this._rtReconnectTimer); this._rtReconnectTimer = null; }
+    if (this._rtDebounceTimer) { clearTimeout(this._rtDebounceTimer); this._rtDebounceTimer = null; }
+    if (this._prevResizeObs) {
+      try { this._prevResizeObs.disconnect(); } catch { /* ignore */ }
+      this._prevResizeObs = null;
+    }
     if (this._biStageRo) {
       try { this._biStageRo.disconnect(); } catch { /* ignore */ }
       this._biStageRo = null;
@@ -307,6 +313,9 @@ export class PreviewUI {
       document.head.appendChild(st);
     }
     if (enh.js && String(enh.js).trim()) {
+      if (document.body.classList.contains("share-mode") && !window.__reportShareAllowActions) {
+        return;
+      }
       try {
         const ctxObj = {
           mode: this.mode,
@@ -358,24 +367,30 @@ export class PreviewUI {
 
   async runDashboard() {
     try {
-      const dash = await api.getDashboard(this.targetId);
+      const curId = this.targetId;
+      const dash = await api.getDashboard(curId);
+      if (this.mode !== "dashboard" || this.targetId !== curId) return;
       this.dashboard = this.draftConfig ? { ...dash, config: this.draftConfig } : dash;
-      const res = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config, { page_index: this.biPageIdx });
+      const res = await api.fetchDashboardData(curId, this.linkParams, this.dashboard.config, { page_index: this.biPageIdx });
+      if (this.mode !== "dashboard" || this.targetId !== curId) return;
       this.dashboardData = res.datasets || {};
       this.dashboardParams = res.params || [];
       this._loadedBiPages = new Set([this.biPageIdx]);
+
+      // 必须先停止旧定时器与旧运行时，再渲染新大屏视图（避免刚建好的 ScreenRuntime/SSE/ResizeObserver 被立刻销毁）
+      this.stopTimers();
       this.renderDashboardView();
       this._bindVisibilityResume();
 
-      this.stopTimers();
       const canvasCfg = (this.dashboard.config || {}).canvas || {};
       const sec = Number(canvasCfg.refreshSec || 0);
       if (sec >= 5) {
         this._refreshTimer = setInterval(async () => {
           if (document.hidden) { this._rtPendingWhileHidden = true; return; }
           const panel = document.getElementById("view-preview");
-          if (!panel || !panel.classList.contains("active") || this.mode !== "dashboard") { this.stopTimers(); return; }
-          const latest = await api.fetchDashboardData(this.targetId, this.linkParams, this.dashboard.config, { page_index: this.biPageIdx });
+          if (!panel || !panel.classList.contains("active") || this.mode !== "dashboard" || this.targetId !== curId) { this.stopTimers(); return; }
+          const latest = await api.fetchDashboardData(curId, this.linkParams, this.dashboard.config, { page_index: this.biPageIdx });
+          if (this.mode !== "dashboard" || this.targetId !== curId) return;
           this.dashboardData = { ...this.dashboardData, ...(latest.datasets || {}) };
           this.renderDashboardView();
         }, sec * 1000);
@@ -649,7 +664,7 @@ export class PreviewUI {
     const eBar = document.getElementById("previewExportBar");
     eBar.innerHTML = `
       ${this._renderRealtimeControlHtml()}
-      ${hasWriteback ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button>${hasMasterDetail ? `<button class="btn" id="btnMasterDetailFill">主子表</button>` : ""}<button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入</button><button class="btn" id="btnWbHistory" title="查看填报写回历史并支持一键撤销">历史</button><button class="btn" id="btnSubmitApproval" title="提交至运维中心审批入库">提交审核</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
+      ${hasWriteback && !isShare ? `<input type="file" id="fillImportFileInp" accept=".xlsx,.csv" style="display:none;" /><button class="btn" id="btnAddFillRow">+新增行</button>${hasMasterDetail ? `<button class="btn" id="btnMasterDetailFill">主子表</button>` : ""}<button class="btn" id="btnFillImportExcel" title="上传 Excel/CSV 批量导入填报">导入</button><button class="btn" id="btnWbHistory" title="查看填报写回历史并支持一键撤销">历史</button><button class="btn" id="btnSubmitApproval" title="提交至运维中心审批入库">提交审核</button><button class="btn btn-primary" id="btnSubmitFill">${t("act.writeback")}</button>` : ""}
       <button class="btn ${this.autoFilterEnabled ? "btn-active" : ""}" id="btnPrevAutoFilter" title="开启 / 关闭表头交互筛选与排序">筛选${hasAfActive ? " ●" : ""}</button>
       ${hasAfActive ? `<button class="btn btn-ghost" id="btnPrevClearFilter" title="清除全部筛选与排序">清筛选</button>` : ""}
       <div class="btn-drop-wrap" data-drop-wrap>
@@ -1325,7 +1340,7 @@ export class PreviewUI {
           label: cellTxt ? `高亮匹配「${cellTxt.slice(0, 12)}」` : "高亮匹配空值",
           onClick: () => {
             let hit = 0;
-            box.querySelectorAll(".report-table td[data-c]").forEach((el) => {
+            box.querySelectorAll(".rendered-report td[data-c], .preview-table td[data-c]").forEach((el) => {
               const matched = el.textContent.trim() === cellTxt;
               el.style.outline = matched ? "2px solid var(--accent)" : "";
               el.style.outlineOffset = matched ? "-2px" : "";
@@ -1337,7 +1352,7 @@ export class PreviewUI {
         {
           label: "清除高亮",
           onClick: () => {
-            box.querySelectorAll(".report-table td[data-c]").forEach((el) => { el.style.outline = ""; });
+            box.querySelectorAll(".rendered-report td[data-c], .preview-table td[data-c]").forEach((el) => { el.style.outline = ""; });
           },
         },
       ];

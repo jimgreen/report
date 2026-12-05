@@ -36,14 +36,19 @@ export function showToast(message, level = "info", opts = null) {
   setTimeout(() => el.remove(), Number(opts?.duration || 3200));
 }
 
-async function request(url, options = {}) {
-  const isForm = options.body instanceof FormData;
+export function buildAuthHeaders(extra = {}) {
   const token = localStorage.getItem("report_token") || "";
   const shareTok = window.__reportShareToken || "";
-  const authHdr = {
+  return {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(shareTok ? { "X-Share-Token": shareTok } : {}),
+    ...(extra || {}),
   };
+}
+
+async function request(url, options = {}) {
+  const isForm = options.body instanceof FormData;
+  const authHdr = buildAuthHeaders();
   const headers = isForm
     ? { ...authHdr, ...(options.headers || {}) }
     : { "Content-Type": "application/json", ...authHdr, ...(options.headers || {}) };
@@ -179,10 +184,9 @@ export const api = {
     request(`/api/reports/${id}/render`, { method: "POST", body: JSON.stringify({ params, config }) }),
 
   async downloadReportExport(id, payload, fallbackName) {
-    const shareTok = window.__reportShareToken || "";
     const res = await fetch(`/api/reports/${id}/export`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(shareTok ? { "X-Share-Token": shareTok } : {}) },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(`导出失败 (${res.status})`);
@@ -242,10 +246,9 @@ export const api = {
     });
   },
   async downloadDocumentExport(id, payload, fallbackName) {
-    const shareTok = window.__reportShareToken || "";
     const res = await fetch(`/api/documents/${id}/export`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(shareTok ? { "X-Share-Token": shareTok } : {}) },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(`导出失败 (${res.status})`);
@@ -262,7 +265,7 @@ export const api = {
   async mailMergeDocument(id, payload) {
     const res = await fetch(`/api/documents/${id}/mail-merge`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -368,7 +371,7 @@ export const api = {
   uploadPmtiles: async (file) => {
     const res = await fetch(`/api/pmtiles/upload?filename=${encodeURIComponent(file.name)}`, {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: buildAuthHeaders({ "Content-Type": "application/octet-stream" }),
       body: file,
     });
     if (!res.ok) {
@@ -541,7 +544,7 @@ export const api = {
     { onAck, onStatus, onReasoning, onToolStart, onToolResult, onApproval, onSteerApplied, onDelta, signal } = {},
   ) {
     try {
-      const headers = { "Content-Type": "application/json" };
+      const headers = buildAuthHeaders({ "Content-Type": "application/json" });
       if (data?.client_id) headers["X-Client-Id"] = String(data.client_id);
       const res = await fetch("/api/ai/copilot/stream", {
         method: "POST",
@@ -613,10 +616,9 @@ export const api = {
     }),
   async downloadBatchSplitZip(targetType, id, payload, fallbackName = "batch_export.zip") {
     const endpoint = targetType === "document" ? `/api/documents/${id}/batch-export` : `/api/reports/${id}/batch-export`;
-    const shareTok = window.__reportShareToken || "";
     const res = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(shareTok ? { "X-Share-Token": shareTok } : {}) },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -752,7 +754,7 @@ export const api = {
   async exportPackage(payload = {}, fallbackName = "report_bundle.rpkg.zip") {
     const res = await fetch("/api/packages/export", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(`迁移包导出失败 (${res.status})`);
@@ -1009,8 +1011,14 @@ export function openExternalResourceModal(opts = {}) {
         curDir = tree.path || dirPath;
         curLbl.textContent = curDir;
         curLbl.title = curDir;
-        const dirs = (tree.dirs || []).map((d) => `<button type="button" class="er-fs-row is-dir" data-fs-dir="${String(d.path).replace(/"/g, "&quot;")}"><span class="er-fs-row-main">${dirSvg}<span class="er-fs-row-name">${String(d.name).replace(/</g, "&lt;")}</span></span></button>`);
-        const files = (tree.files || []).map((f) => `<button type="button" class="er-fs-row is-file" data-fs-file="${String(f.path).replace(/"/g, "&quot;")}"><span class="er-fs-row-main">${imgSvg}<span class="er-fs-row-name">${String(f.name).replace(/</g, "&lt;")}</span></span><span class="mono er-fs-size">${Math.max(1, Math.round((f.size || 0) / 1024))}K</span></button>`);
+        const entries = Array.isArray(tree.entries) ? tree.entries : [];
+        const rawDirs = Array.isArray(tree.dirs) ? tree.dirs : entries.filter((x) => x.type === "dir");
+        const rawFiles = Array.isArray(tree.files) ? tree.files : entries.filter((x) => x.type === "file");
+        const dirs = rawDirs.map((d) => `<button type="button" class="er-fs-row is-dir" data-fs-dir="${String(d.path).replace(/"/g, "&quot;")}"><span class="er-fs-row-main">${dirSvg}<span class="er-fs-row-name">${String(d.name).replace(/</g, "&lt;")}</span></span></button>`);
+        const files = rawFiles.map((f) => {
+          const kb = f.size_kb != null ? Math.max(1, Math.round(Number(f.size_kb))) : Math.max(1, Math.round((f.size || 0) / 1024));
+          return `<button type="button" class="er-fs-row is-file" data-fs-file="${String(f.path).replace(/"/g, "&quot;")}"><span class="er-fs-row-main">${imgSvg}<span class="er-fs-row-name">${String(f.name).replace(/</g, "&lt;")}</span></span><span class="mono er-fs-size">${kb}K</span></button>`;
+        });
         listEl.innerHTML = [...dirs, ...files].join("") || `<div style="padding:14px;color:var(--text-tertiary);text-align:center;font-size:12px;">—</div>`;
       }
       listEl.querySelectorAll("[data-fs-dir]").forEach((b) => { b.onclick = () => renderFsDir(b.dataset.fsDir); });
@@ -1886,11 +1894,16 @@ export function openQuickFormModal({
     });
     return out;
   };
-  const submit = () => {
+  const submit = async () => {
     const vals = collect();
     if (typeof onConfirm === "function") {
-      const keepOpen = onConfirm(vals, mask);
-      if (keepOpen === false) return;
+      try {
+        const keepOpen = await onConfirm(vals, mask);
+        if (keepOpen === false) return;
+      } catch (err) {
+        showToast(err?.message || "操作失败", "danger");
+        return;
+      }
     }
     cleanup();
   };
@@ -1899,7 +1912,7 @@ export function openQuickFormModal({
       ev.preventDefault();
       ev.stopPropagation();
       cleanup();
-    } else if (ev.key === "Enter" && document.activeElement?.tagName !== "TEXTAREA") {
+    } else if (!danger && ev.key === "Enter" && document.activeElement?.tagName !== "TEXTAREA") {
       ev.preventDefault();
       ev.stopPropagation();
       submit();

@@ -2843,7 +2843,7 @@ export class SheetDesigner {
       number3: "#\\,\\#\\#0\\.000",
       number4: "#\\,\\#\\#0\\.0000",
       currency: "¥#\\,\\#\\#0\\.00",
-      percent: "0\\.00%",
+      percent: '0\\.00"%"',
       percent_ratio: "0\\.00%",
       date: "yyyy\\-mm\\-dd",
     };
@@ -10324,7 +10324,7 @@ export class SheetDesigner {
       let targetExpr = named[inputRaw] || inputRaw;
       if (targetExpr.includes("!")) {
         const bang = targetExpr.lastIndexOf("!");
-        const shName = targetExpr.slice(0, bang).replace(/^'|'$/g, "").trim();
+        const shName = targetExpr.slice(0, bang).replace(/^'|'$/g, "").replace(/''/g, "'").trim();
         const sIdx = (this.report?.config?.sheets || []).findIndex((s) => s.name === shName);
         if (sIdx >= 0) this.activeSheetIdx = sIdx;
         targetExpr = targetExpr.slice(bang + 1);
@@ -10353,6 +10353,7 @@ export class SheetDesigner {
             : `${safeSh}!${toA1(ns.r1, ns.c1)}:${toA1(ns.r2, ns.c2)}`;
           this.report.config.namedRanges[inputRaw] = refStr;
           this._addrJumpSuppressChange = true;
+          setTimeout(() => { this._addrJumpSuppressChange = false; }, 0);
           addrEl.blur();
           this.syncSelectionUI();
           showToast(`已定义命名区域「${inputRaw}」→ ${refStr}`, "ok");
@@ -10370,6 +10371,7 @@ export class SheetDesigner {
         c2: Math.min(maxC, p2.c),
       };
       this._addrJumpSuppressChange = true;
+      setTimeout(() => { this._addrJumpSuppressChange = false; }, 0);
       addrEl.blur();
       this.renderAll();
       const vp = document.getElementById("rptGridViewport");

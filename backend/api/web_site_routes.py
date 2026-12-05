@@ -142,8 +142,8 @@ def api_package_web_site(
     include_runtime: int = Query(default=1),
     include_datasources: int = Query(default=1),
     include_sqlite_db: int = Query(default=1),
-    include_api_configs: int = Query(default=1),
-    include_secrets: int = Query(default=1),
+    include_api_configs: int = Query(default=0),
+    include_secrets: int = Query(default=0),
 ) -> Response:
     try:
         filename, data = build_web_site_package_zip(

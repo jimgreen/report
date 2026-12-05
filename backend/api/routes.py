@@ -743,12 +743,37 @@ def get_system_diagnostics() -> dict[str, Any]:
 
 
 @router.get("/system/backup")
-def download_db_backup() -> FileResponse:
+def download_db_backup() -> Response:
+    import tempfile
+
     meta_p = get_meta_db_path()
     if not meta_p.exists():
         raise HTTPException(status_code=404, detail="元数据库不存在")
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return FileResponse(str(meta_p), filename=f"report_backup_{ts}.db", media_type="application/octet-stream")
+    # 使用 SQLite 在线 backup() API 生成一致性快照，避免 WAL 模式下直读主文件导致脏页或丢数据
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="report_bak_", suffix=".db", delete=False) as tf:
+            tmp_path = Path(tf.name)
+        src_c = sqlite3.connect(str(meta_p), timeout=15.0)
+        dst_c = sqlite3.connect(str(tmp_path), timeout=15.0)
+        try:
+            src_c.backup(dst_c)
+        finally:
+            dst_c.close()
+            src_c.close()
+        raw_bytes = tmp_path.read_bytes()
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+    return Response(
+        content=raw_bytes,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="report_backup_{ts}.db"'},
+    )
 
 
 # ======================== 轻量 RBAC 鉴权与用户管理 ========================
@@ -1171,7 +1196,14 @@ def update_datasource(ds_id: int, payload: DatasourcePayload) -> dict[str, Any]:
         if not prev_row:
             raise HTTPException(status_code=404, detail="数据源不存在")
         prev_cfg = json.loads(prev_row["config_json"] or "{}")
-        enc_cfg = encrypt_sensitive_config(payload.config, prev_cfg)
+        # 生产模式下非管理员修改目标地址（host/url/endpoint/uri/dsn）时，禁止复用旧连接凭据（防重定向窃密）
+        endpoint_changed = any(
+            str((payload.config or {}).get(k) or "").strip() != str(prev_cfg.get(k) or "").strip()
+            for k in ("host", "url", "base_url", "endpoint", "uri", "dsn")
+        )
+        cur_u_role = str(get_current_user_ctx().get("role") or "viewer")
+        block_secret_reuse = endpoint_changed and get_runtime_mode() == "prod" and cur_u_role != "admin"
+        enc_cfg = encrypt_sensitive_config(payload.config, {} if block_secret_reuse else prev_cfg)
         conn.execute(
             "UPDATE datasources SET name = ?, type = ?, config_json = ?, description = ?, updated_at = ? WHERE id = ?",
             (payload.name, payload.type, json.dumps(enc_cfg, ensure_ascii=False), payload.description, ts, ds_id),
@@ -2646,26 +2678,35 @@ def inspect_share_link(token: str, passcode: str = Query("", description="可选
         allow_act = bool(row["allow_actions"]) if "allow_actions" in keys else False
         if max_v > 0 and cur_v >= max_v:
             raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
+        import hmac as _hmac
         if req_code:
             if not passcode:
                 return {
-                    "token": row["token"], "target_type": row["target_type"], "target_id": row["target_id"],
+                    "token": row["token"], "target_type": row["target_type"], "target_id": None,
                     "title": row["title"], "expires_at": row["expires_at"],
                     "requires_password": bool(row["password_hash"]),
                     "requires_passcode": True,
                     "allow_export": allow_exp, "allow_actions": allow_act, "max_views": max_v, "view_count": cur_v,
                     "watermark_text": row["watermark_text"],
                 }
-            if passcode.strip() != req_code:
+            if not _hmac.compare_digest(passcode.strip(), req_code):
                 raise HTTPException(status_code=403, detail="提取码不正确")
-        if not row["password_hash"]:
-            cur_u = conn.execute(
-                "UPDATE share_links SET view_count = view_count + 1 WHERE token = ? AND (max_views = 0 OR view_count < max_views)",
-                (token,),
-            )
-            if (cur_u.rowcount or 0) != 1:
-                raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
-            cur_v += 1
+        if row["password_hash"]:
+            return {
+                "token": row["token"], "target_type": row["target_type"], "target_id": None,
+                "title": row["title"], "expires_at": row["expires_at"],
+                "requires_password": True,
+                "requires_passcode": bool(req_code),
+                "allow_export": allow_exp, "allow_actions": allow_act, "max_views": max_v, "view_count": cur_v,
+                "watermark_text": row["watermark_text"],
+            }
+        cur_u = conn.execute(
+            "UPDATE share_links SET view_count = view_count + 1 WHERE token = ? AND (max_views = 0 OR view_count < max_views)",
+            (token,),
+        )
+        if (cur_u.rowcount or 0) != 1:
+            raise HTTPException(status_code=410, detail=f"分享链接已达到最大查看次数 ({max_v})")
+        cur_v += 1
     return {
         "token": row["token"], "target_type": row["target_type"], "target_id": row["target_id"],
         "title": row["title"], "expires_at": row["expires_at"],
@@ -3719,6 +3760,9 @@ def inspect_migration_package(payload: PackageInspectPayload) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"迁移包不是有效的 ZIP 文件: {exc}") from exc
     with zf:
+        total_uncomp = sum(info.file_size for info in zf.infolist())
+        if total_uncomp > 256 * 1024 * 1024 or len(zf.infolist()) > 2000:
+            raise HTTPException(status_code=400, detail="迁移包解压体积或文件数量超出安全上限")
         if "manifest.json" not in zf.namelist():
             raise HTTPException(status_code=400, detail="迁移包缺少 manifest.json")
         manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
@@ -3768,6 +3812,9 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"迁移包不是有效的 ZIP 文件: {exc}") from exc
 
     with zf:
+        total_uncomp = sum(info.file_size for info in zf.infolist())
+        if total_uncomp > 256 * 1024 * 1024 or len(zf.infolist()) > 2000:
+            raise HTTPException(status_code=400, detail="迁移包解压体积或文件数量超出安全上限")
         if "manifest.json" not in zf.namelist():
             raise HTTPException(status_code=400, detail="迁移包缺少 manifest.json")
         manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
@@ -4010,10 +4057,19 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
 
             up_dir = get_uploads_dir()
             up_dir.mkdir(parents=True, exist_ok=True)
+            _SAFE_IMPORT_MIME = {
+                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+                ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon", ".svg": "image/svg+xml",
+                ".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".csv": "text/csv",
+                ".txt": "text/plain", ".json": "application/json", ".zip": "application/zip",
+            }
             for uf in manifest.get("upload_files") or []:
                 uid = str(uf.get("id") or "").strip()
                 sp = Path(str(uf.get("storage_path") or "")).name
-                if not uid or not sp:
+                ext_u = Path(sp).suffix.lower()
+                if not uid or not sp or ext_u not in _SAFE_IMPORT_MIME:
+                    summary["skipped"] += 1
                     continue
                 arc = f"uploads/{sp}"
                 if arc not in zf.namelist():
@@ -4030,7 +4086,7 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                         (
                             uid,
                             str(uf.get("filename") or sp),
-                            str(uf.get("content_type") or "application/octet-stream"),
+                            _SAFE_IMPORT_MIME[ext_u],
                             int(uf.get("size_bytes") or dest_fp.stat().st_size),
                             sp,
                             str(uf.get("uploader") or "rpkg_import"),

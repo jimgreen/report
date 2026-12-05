@@ -131,16 +131,21 @@ def create_embed_ticket(payload: EmbedTicketIssuePayload) -> dict[str, Any]:
     ctx = get_current_user_ctx()
     cur_role = str(ctx.get("role") or "viewer")
     cur_user = str(ctx.get("username") or "guest")
+    cur_tenant = str(ctx.get("tenant_id") or "default")
     role_rank = {"viewer": 1, "designer": 2, "dba": 2, "admin": 3}
-    req_role = payload.role or ("viewer" if cur_role == "admin" else cur_role)
+    req_role = str(payload.role or ("viewer" if cur_role == "admin" else cur_role)).strip().lower()
+    if req_role not in role_rank:
+        raise HTTPException(status_code=400, detail="嵌入票据角色非法")
     if cur_role != "admin":
         if payload.username and payload.username != cur_user:
             raise HTTPException(status_code=403, detail="非管理员禁止为其他用户签发嵌入票据")
-        if role_rank.get(req_role, 1) > role_rank.get(cur_role, 1):
-            raise HTTPException(status_code=403, detail="禁止签发高于当前角色权限的嵌入票据")
+        if payload.tenant_id and payload.tenant_id != cur_tenant:
+            raise HTTPException(status_code=403, detail="非管理员禁止跨租户签发嵌入票据")
+        if req_role not in ("viewer", "designer") or role_rank.get(req_role, 99) > role_rank.get(cur_role, 1):
+            raise HTTPException(status_code=403, detail="禁止签发高于当前角色或特权角色的嵌入票据")
     uname = payload.username or cur_user
     role = req_role
-    tenant_id = payload.tenant_id or ctx.get("tenant_id") or "default"
+    tenant_id = (payload.tenant_id or cur_tenant) if cur_role == "admin" else cur_tenant
     return issue_embed_ticket(
         uname,
         role,
@@ -706,10 +711,12 @@ def _resolve_ai_client_id(request: Request, explicit_cid: str = "") -> str:
     if uname and uname != "anonymous":
         return normalize_client_id(f"usr_{uname}")
     if explicit_cid and explicit_cid.strip():
-        return normalize_client_id(explicit_cid)
+        cid = normalize_client_id(explicit_cid)
+        return f"anon_{cid[4:]}" if cid.startswith("usr_") else cid
     hdr = request.headers.get("X-Client-Id", "").strip()
     if hdr:
-        return normalize_client_id(hdr)
+        cid = normalize_client_id(hdr)
+        return f"anon_{cid[4:]}" if cid.startswith("usr_") else cid
     return "default"
 
 
