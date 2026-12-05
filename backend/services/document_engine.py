@@ -602,7 +602,7 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
             merges_out: list[dict[str, int]] = []
             vmerge_active: dict[int, dict[str, int]] = {}
             max_cols = 0
-            for r_i, tr in enumerate(trs[:80]):
+            for r_i, tr in enumerate(trs[:500]):
                 c_i = 0
                 for tc in tr.findall(f"{W_PREFIX}tc"):
                     tc_pr = tc.find(f"{W_PREFIX}tcPr")
@@ -654,7 +654,7 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
                     merges_out.append(m_rem)
             if not max_cols:
                 return None
-            return {"rows": len(trs[:80]), "cols": max_cols, "cells": cells_out, "merges": merges_out}
+            return {"rows": len(trs[:500]), "cols": max_cols, "cells": cells_out, "merges": merges_out}
 
         for part_name in xml_parts:
             try:
@@ -808,7 +808,7 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
             "pageBreaks": page_break_count,
             "pageInfo": page_info,
             "placeholders": list(placeholders_map.values()),
-            "outline": outline[:80],
+            "outline": outline[:1000],
         }
 
 
@@ -1560,7 +1560,7 @@ def render_document(doc_config: dict[str, Any], runtime_params: dict[str, Any] |
             extra_rows = None
             if ai_ds:
                 try:
-                    extra_rows = list(ds_cache.get_rows(ai_ds) or [])
+                    extra_rows = list((ds_cache.get(ai_ds) or {}).get("rows") or [])
                 except Exception:
                     try:
                         extra_rows = list((execute_dataset_by_code(ai_ds, runtime_params=runtime_params) or {}).get("rows") or [])

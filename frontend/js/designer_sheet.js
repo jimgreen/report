@@ -200,6 +200,8 @@ export class SheetDesigner {
     document.getElementById("btnRptFindNext")?.addEventListener("click", () => this.findInSheet(1));
     document.getElementById("btnRptFindAll")?.addEventListener("click", () => this.findInSheet("all"));
     document.getElementById("btnRptGoToSpecial")?.addEventListener("click", () => this._openGoToSpecialModal());
+    document.getElementById("btnRptReplaceOne")?.addEventListener("click", () => this.replaceOneInSheet());
+    document.getElementById("chkRptFindCase")?.addEventListener("change", () => this.findInSheet(0));
     document.getElementById("btnRptReplaceAll").addEventListener("click", () => this.replaceInSheet());
     document.getElementById("btnRptFindClose").addEventListener("click", () => {
       document.getElementById("rptFindBar").classList.remove("open");
@@ -419,7 +421,8 @@ export class SheetDesigner {
         showToast("当前工作表已保护或单元格已锁定（可在视图栏解除保护或右键设为允许编辑）", "info");
         return;
       }
-      this.snapshot();
+      this._formulaOrigVal = String(this.getCell(this.sel.r1, this.sel.c1)?.value ?? "");
+      this._formulaSnapped = false;
       this._activeFormulaInput = fInput;
       const isEq = String(fInput.value || "").startsWith("=");
       this._formulaEditing = isEq;
@@ -432,6 +435,10 @@ export class SheetDesigner {
     });
     fInput.addEventListener("input", (e) => {
       const val = e.target.value;
+      if (!this._formulaSnapped) {
+        this.snapshot();
+        this._formulaSnapped = true;
+      }
       this._activeFormulaInput = fInput;
       const isEq = String(val || "").startsWith("=");
       this._formulaEditing = isEq;
@@ -439,8 +446,11 @@ export class SheetDesigner {
         this._formulaOrigin = { sheetIdx: this.activeSheetIdx, r: this.sel.r1, c: this.sel.c1 };
       }
       this._writeFormulaToOrigin(val);
-      this.renderGrid();
-      this._applyFormulaRefHighlights(val);
+      clearTimeout(this._formulaRenderTimer);
+      this._formulaRenderTimer = setTimeout(() => {
+        this.renderGrid();
+        this._applyFormulaRefHighlights(fInput.value);
+      }, 60);
       this._updateFormulaFnHint(val, fInput.selectionStart ?? val.length);
       this._updateFormulaAutocomplete(fInput);
     });
@@ -481,13 +491,18 @@ export class SheetDesigner {
       }
       if ((e.key === "Enter" && !e.isComposing) || e.key === "Escape") {
         e.preventDefault();
-        if (e.key === "Enter" && String(fInput.value || "").startsWith("=")) {
+        clearTimeout(this._formulaRenderTimer);
+        if (e.key === "Escape" && this._formulaSnapped && this._formulaOrigVal !== undefined) {
+          fInput.value = this._formulaOrigVal;
+          this._writeFormulaToOrigin(this._formulaOrigVal);
+        } else if (e.key === "Enter" && String(fInput.value || "").startsWith("=")) {
           const closed = this._autoCloseFormulaParens(fInput.value);
           if (closed !== fInput.value) {
             fInput.value = closed;
             this._writeFormulaToOrigin(closed);
           }
         }
+        this._formulaSnapped = false;
         const orig = this._formulaOrigin;
         this._formulaEditing = false;
         this._activeFormulaInput = null;
@@ -580,11 +595,15 @@ export class SheetDesigner {
         this.save();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "f" || e.key.toLowerCase() === "h")) {
         e.preventDefault();
         const bar = document.getElementById("rptFindBar");
         bar.classList.add("open");
-        document.getElementById("rptFindInput").focus();
+        const targetInp = e.key.toLowerCase() === "h"
+          ? (document.getElementById("rptReplaceInput") || document.getElementById("rptFindInput"))
+          : document.getElementById("rptFindInput");
+        targetInp?.focus();
+        targetInp?.select?.();
         return;
       }
       if (e.key === "Escape" && (this.formatBrushStyle || this.formatBrushLocked)) {
@@ -616,24 +635,6 @@ export class SheetDesigner {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         this._openHyperlinkModal();
-      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "d") {
-        // Excel 同款 Ctrl+D：向下填充（单行复制上一行，多行将首行向下填满并自动偏移公式）
-        e.preventDefault();
-        const { r1, c1, r2, c2 } = this.normSel;
-        if (r2 > r1) {
-          this.autoFillTo({ r1, c1, r2: r1, c2 }, r2, c2, "v");
-        } else if (r1 > 0) {
-          this.autoFillTo({ r1: r1 - 1, c1, r2: r1 - 1, c2 }, r1, c2, "v");
-        }
-      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "r") {
-        // Excel 同款 Ctrl+R：向右填充（单列复制左一列，多列将首列向右填满并自动偏移公式）
-        e.preventDefault();
-        const { r1, c1, r2, c2 } = this.normSel;
-        if (c2 > c1) {
-          this.autoFillTo({ r1, c1, r2, c2: c1 }, r2, c2, "h");
-        } else if (c1 > 0) {
-          this.autoFillTo({ r1, c1: c1 - 1, r2, c2: c1 - 1 }, r2, c1, "h");
-        }
       } else if (e.altKey && (e.key === "=" || e.code === "Equal")) {
         // Excel 同款 Alt+=：一键自动求和
         e.preventDefault();
@@ -717,6 +718,49 @@ export class SheetDesigner {
         e.preventDefault();
         this._clearAllSheetSelectedFlag();
         this.startInlineEdit(this.sel.r1, this.sel.c1, e.key);
+      } else if (["Home", "End", "PageUp", "PageDown"].includes(e.key)) {
+        e.preventDefault();
+        this._clearAllSheetSelectedFlag();
+        const maxR = Math.max(0, (this.sheet.rows || 14) - 1);
+        const maxC = Math.max(0, (this.sheet.cols || 10) - 1);
+        let nr = e.shiftKey ? this.sel.r2 : this.sel.r1;
+        let nc = e.shiftKey ? this.sel.c2 : this.sel.c1;
+        if (e.key === "Home") {
+          nc = 0;
+          if (e.ctrlKey || e.metaKey) nr = 0;
+        } else if (e.key === "End") {
+          if (e.ctrlKey || e.metaKey) {
+            let lr = 0, lc = 0;
+            for (const [k, cell] of Object.entries(this.sheet.cells || {})) {
+              if (cell && String(cell.value ?? "").trim() !== "") {
+                const [rr, cc] = k.split(",").map(Number);
+                if (rr > lr) lr = rr;
+                if (cc > lc) lc = cc;
+              }
+            }
+            nr = Math.min(maxR, lr);
+            nc = Math.min(maxC, lc);
+          } else {
+            let lc = 0;
+            for (let cc = maxC; cc >= 0; cc--) {
+              if (String((this.sheet.cells || {})[`${nr},${cc}`]?.value ?? "").trim() !== "") { lc = cc; break; }
+            }
+            nc = lc;
+          }
+        } else if (e.key === "PageUp") {
+          nr = Math.max(0, nr - 15);
+        } else if (e.key === "PageDown") {
+          nr = Math.min(maxR, nr + 15);
+        }
+        this.extraSelections = [];
+        if (e.shiftKey) {
+          this.sel = { r1: this.sel.r1, c1: this.sel.c1, r2: nr, c2: nc };
+        } else {
+          this.sel = { r1: nr, c1: nc, r2: nr, c2: nc };
+        }
+        this._updateSelectionDomInPlace(true);
+        this.syncSelectionUI();
+        this.renderInspector();
       } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
         e.preventDefault();
         // 若当前单选了悬浮/沉底对象，方向键直接微调坐标（10px，按住 Shift 1px）
@@ -1032,12 +1076,29 @@ export class SheetDesigner {
     if (fnName === "RMBUPPER") {
       const ref = r1 > 0 ? toA1(r1 - 1, c1) : (c1 > 0 ? toA1(r1, c1 - 1) : "A1");
       this.setCellValue(r1, c1, `=RMBUPPER(${ref})`);
-    } else if (r1 > 0) {
-      const startR = Math.max(0, r1 - 1);
-      const col = colToLetters(c1);
-      this.setCellValue(r1, c1, `=${fnName}(${col}${startR + 1}:${col}${r1})`);
     } else {
-      this.setCellValue(r1, c1, `=${fnName}(A1:A1)`);
+      // 类 Excel 智能探测：优先向上探测连续数值区，若上方为空则向左探测连续数值区
+      const isNumLike = (rr, cc) => {
+        const v = String(this.getCell(rr, cc)?.value ?? "").trim();
+        if (!v) return false;
+        if (v.startsWith("=") || v.startsWith("#{")) return true;
+        return !Number.isNaN(Number(v.replace(/[,¥$￥%\s]/g, "")));
+      };
+      let expr = "";
+      if (r1 > 0 && isNumLike(r1 - 1, c1)) {
+        let sr = r1 - 1;
+        while (sr > 0 && isNumLike(sr - 1, c1)) sr--;
+        expr = `=${fnName}(${toA1(sr, c1)}:${toA1(r1 - 1, c1)})`;
+      } else if (c1 > 0 && isNumLike(r1, c1 - 1)) {
+        let sc = c1 - 1;
+        while (sc > 0 && isNumLike(r1, sc - 1)) sc--;
+        expr = `=${fnName}(${toA1(r1, sc)}:${toA1(r1, c1 - 1)})`;
+      } else if (r1 > 0) {
+        expr = `=${fnName}(${toA1(0, c1)}:${toA1(r1 - 1, c1)})`;
+      } else {
+        expr = `=${fnName}(A1:A1)`;
+      }
+      this.setCellValue(r1, c1, expr);
     }
     this.renderGrid();
     this.syncSelectionUI();
@@ -2628,8 +2689,9 @@ export class SheetDesigner {
   /** 按目标粘贴行列偏移自动重写公式中的相对单元格引用（如 =SUM(B2:B5) 右移一列变为 =SUM(C2:C5)） */
   _shiftFormulaRefs(val, dRow, dCol) {
     if (typeof val !== "string" || !val.startsWith("=") || (dRow === 0 && dCol === 0)) return val;
-    return val.replace(/(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_])/g, (full, absC, colStr, absR, rowStr) => {
-      if (colStr === "CO" || colStr === "NO" || colStr === "SO") return full;
+    // 跳过双引号内的字符串常量，仅偏移公式表达式中的相对单元格坐标
+    return val.replace(/"(?:[^"\\]|\\.)*"|(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/g, (full, absC, colStr, absR, rowStr) => {
+      if (!colStr) return full;
       const parsed = fromA1(`${colStr}${rowStr}`);
       if (!parsed || parsed.c > 700 || parsed.r > 20000) return full;
       const nc = absC ? parsed.c : Math.max(0, parsed.c + dCol);
@@ -3002,7 +3064,7 @@ export class SheetDesigner {
       if (this.sheet.colWidths?.[String(c)]) copyColWidths[String(c - c1)] = this.sheet.colWidths[String(c)];
     }
     const copyCondFormats = [];
-    (this.sheet.condFormats || []).forEach((cf) => {
+    (this.sheet.conditionalFormats || []).forEach((cf) => {
       const cr1 = Math.max(r1, Number(cf.r1 ?? 0));
       const cr2 = Math.min(r2, Number(cf.r2 ?? 0));
       const cc1 = Math.max(c1, Number(cf.c1 ?? 0));
@@ -3048,7 +3110,7 @@ export class SheetDesigner {
       matrix,
       merges: relMerges,
       charts,
-      cutBounds: isCut ? { r1, c1, r2, c2, isFullSheet } : null,
+      cutBounds: isCut ? { r1, c1, r2, c2, isFullSheet, sheetIdx: this.activeSheetIdx } : null,
     };
     this.clipboard = clipObj;
 
@@ -3089,23 +3151,27 @@ export class SheetDesigner {
     if (clip.isWholeRow && !clip.isWholeCol) c1 = 0;
     if (clip.isWholeCol && !clip.isWholeRow) r1 = 0;
 
-    // 若为剪切，先清除源区域单元格、源合并与源内嵌控件
+    // 若为剪切，精准清除源工作表（支持跨 Sheet 剪切）源区域单元格、源合并与源内嵌控件
     if (clip.cutBounds) {
       const cb = clip.cutBounds;
-      for (let r = cb.r1; r <= cb.r2; r++) {
-        for (let c = cb.c1; c <= cb.c2; c++) {
-          delete this.sheet.cells[`${r},${c}`];
-        }
-      }
-      this.sheet.merges = (this.sheet.merges || []).filter((m) => !(m.r1 >= cb.r1 && m.r2 <= cb.r2 && m.c1 >= cb.c1 && m.c2 <= cb.c2));
-      if (Array.isArray(this.sheet.charts)) {
-        this.sheet.charts = this.sheet.charts.filter((ch) => {
-          const isInline = !ch.layoutMode || ch.layoutMode === "inline";
-          if (isInline && ch.cellRow != null && ch.cellCol != null) {
-            return !(ch.cellRow >= cb.r1 && ch.cellRow <= cb.r2 && ch.cellCol >= cb.c1 && ch.cellCol <= cb.c2);
+      const srcSheet = (cb.sheetIdx != null ? (this.report?.config?.sheets || [])[cb.sheetIdx] : null) || this.sheet;
+      if (srcSheet) {
+        srcSheet.cells = srcSheet.cells || {};
+        for (let r = cb.r1; r <= cb.r2; r++) {
+          for (let c = cb.c1; c <= cb.c2; c++) {
+            delete srcSheet.cells[`${r},${c}`];
           }
-          return !cb.isFullSheet;
-        });
+        }
+        srcSheet.merges = (srcSheet.merges || []).filter((m) => !(m.r1 >= cb.r1 && m.r2 <= cb.r2 && m.c1 >= cb.c1 && m.c2 <= cb.c2));
+        if (Array.isArray(srcSheet.charts)) {
+          srcSheet.charts = srcSheet.charts.filter((ch) => {
+            const isInline = !ch.layoutMode || ch.layoutMode === "inline";
+            if (isInline && ch.cellRow != null && ch.cellCol != null) {
+              return !(ch.cellRow >= cb.r1 && ch.cellRow <= cb.r2 && ch.cellCol >= cb.c1 && ch.cellCol <= cb.c2);
+            }
+            return !cb.isFullSheet;
+          });
+        }
       }
       clip.cutBounds = null;
     }
@@ -3131,7 +3197,10 @@ export class SheetDesigner {
         const src = JSON.parse(JSON.stringify((clip.matrix[srcR] || [])[srcC] || { value: "", style: {} }));
         const effDRow = clip.srcR1 != null ? (tr - (clip.srcR1 + srcR)) : 0;
         const effDCol = clip.srcC1 != null ? (tc - (clip.srcC1 + srcC)) : 0;
-        if (mode !== "style" && typeof src.value === "string" && src.value.startsWith("=")) {
+        if (mode === "value" && typeof src.value === "string" && src.value.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(src.value)) {
+          const evalVal = this._evalDesignStaticFormula(src.value);
+          if (evalVal !== null && evalVal !== undefined) src.value = evalVal;
+        } else if (mode !== "style" && mode !== "value" && typeof src.value === "string" && src.value.startsWith("=")) {
           src.value = this._shiftFormulaRefs(src.value, effDRow, effDCol);
         }
         if (skipBlank && (src.value === "" || src.value === null || src.value === undefined)) {
@@ -3909,14 +3978,26 @@ export class SheetDesigner {
       newCells[`${r > toRow ? r - count : r},${c}`] = v;
     }
     this.sheet.cells = newCells;
+    const oldH = this.sheet.rowHeights || {};
+    const newH = {};
+    for (const [k, v] of Object.entries(oldH)) {
+      const r = Number(k);
+      if (r >= fromRow && r <= toRow) continue;
+      newH[String(r > toRow ? r - count : r)] = v;
+    }
+    this.sheet.rowHeights = newH;
     this.sheet.merges = (this.sheet.merges || [])
-      .filter((m) => m.r2 < fromRow || m.r1 > toRow)
-      .map((m) => ({
-        r1: m.r1 > toRow ? m.r1 - count : m.r1,
-        r2: m.r2 > toRow ? m.r2 - count : m.r2,
-        c1: m.c1,
-        c2: m.c2,
-      }));
+      .map((m) => {
+        if (m.r2 < fromRow) return m;
+        if (m.r1 > toRow) return { r1: m.r1 - count, r2: m.r2 - count, c1: m.c1, c2: m.c2 };
+        // 与删除区间重叠：精确收缩而非整块销毁
+        const nr1 = m.r1 >= fromRow ? fromRow : m.r1;
+        const delOverlap = Math.min(m.r2, toRow) - Math.max(m.r1, fromRow) + 1;
+        const nr2 = m.r2 - delOverlap;
+        if (nr2 < nr1 || (nr1 === nr2 && m.c1 === m.c2)) return null;
+        return { r1: nr1, r2: nr2, c1: m.c1, c2: m.c2 };
+      })
+      .filter(Boolean);
     this._shiftSheetRefsOnRowChange(fromRow, -count, toRow);
     this.sheet.rows = Math.max(3, (this.sheet.rows || 14) - count);
     this.sel = { r1: Math.min(fromRow, this.sheet.rows - 1), c1: this.sel.c1, r2: Math.min(fromRow, this.sheet.rows - 1), c2: this.sel.c1 };
@@ -3964,14 +4045,25 @@ export class SheetDesigner {
       newCells[`${r},${c > toCol ? c - count : c}`] = v;
     }
     this.sheet.cells = newCells;
+    const oldW = this.sheet.colWidths || {};
+    const newW = {};
+    for (const [k, v] of Object.entries(oldW)) {
+      const c = Number(k);
+      if (c >= fromCol && c <= toCol) continue;
+      newW[String(c > toCol ? c - count : c)] = v;
+    }
+    this.sheet.colWidths = newW;
     this.sheet.merges = (this.sheet.merges || [])
-      .filter((m) => m.c2 < fromCol || m.c1 > toCol)
-      .map((m) => ({
-        r1: m.r1,
-        r2: m.r2,
-        c1: m.c1 > toCol ? m.c1 - count : m.c1,
-        c2: m.c2 > toCol ? m.c2 - count : m.c2,
-      }));
+      .map((m) => {
+        if (m.c2 < fromCol) return m;
+        if (m.c1 > toCol) return { r1: m.r1, r2: m.r2, c1: m.c1 - count, c2: m.c2 - count };
+        const nc1 = m.c1 >= fromCol ? fromCol : m.c1;
+        const delOverlap = Math.min(m.c2, toCol) - Math.max(m.c1, fromCol) + 1;
+        const nc2 = m.c2 - delOverlap;
+        if (nc2 < nc1 || (m.r1 === m.r2 && nc1 === nc2)) return null;
+        return { r1: m.r1, r2: m.r2, c1: nc1, c2: nc2 };
+      })
+      .filter(Boolean);
     this._shiftSheetRefsOnColChange(fromCol, -count, toCol);
     this.sheet.cols = Math.max(2, (this.sheet.cols || 10) - count);
     this.sel = { r1: this.sel.r1, c1: Math.min(fromCol, this.sheet.cols - 1), r2: this.sel.r1, c2: Math.min(fromCol, this.sheet.cols - 1) };
@@ -6393,11 +6485,13 @@ export class SheetDesigner {
   }
 
   /** 设计态 Excel 级静态公式实时求值引擎（含 #{...} 动态模板绑定的引用返回 null 保留公式原文；静态数据实时算出结果，支持 40+ Excel 函数、跨 Sheet 与命名区域） */
-  _evalDesignStaticFormula(expr, depth = 0, ctxSheet = null) {
-    if (depth > 8 || typeof expr !== "string" || !expr.startsWith("=")) return null;
+  _evalDesignStaticFormula(expr, depth = 0, ctxSheet = null, memo = null, visiting = null) {
+    if (depth > 64 || typeof expr !== "string" || !expr.startsWith("=")) return null;
     if (expr.includes("#{")) return null;
     const curSheet = ctxSheet || this.sheet;
     const allSheets = this.report?.config?.sheets || [];
+    const evalMemo = memo || this._renderEvalMemo || new Map();
+    const visitSet = visiting || new Set();
     const DYN_SENTINEL = "__TH_DYN_BIND__";
     const findSheet = (nameRaw) => {
       if (!nameRaw) return curSheet;
@@ -6411,7 +6505,17 @@ export class SheetDesigner {
       if (typeof raw === "string") {
         if (raw.includes("#{")) { hasDynRef = true; return DYN_SENTINEL; }
         if (raw.startsWith("=")) {
-          const sub = this._evalDesignStaticFormula(raw, depth + 1, sh);
+          const mk = `${sh?.name || ""}:${r},${c}`;
+          if (evalMemo.has(mk)) {
+            const cached = evalMemo.get(mk);
+            if (cached === null) { hasDynRef = true; return DYN_SENTINEL; }
+            return cached;
+          }
+          if (visitSet.has(mk)) return "#REF!";
+          visitSet.add(mk);
+          const sub = this._evalDesignStaticFormula(raw, depth + 1, sh, evalMemo, visitSet);
+          visitSet.delete(mk);
+          evalMemo.set(mk, sub);
           if (sub === null) { hasDynRef = true; return DYN_SENTINEL; }
           return sub;
         }
@@ -7333,6 +7437,19 @@ export class SheetDesigner {
     this.snapshot();
     this.sheet.merges = (this.sheet.merges || []).filter((m) => m.r2 < r1 || m.r1 > r2 || m.c2 < c1 || m.c1 > c2);
     this.sheet.merges.push({ r1, c1, r2, c2 });
+    // 清空被覆盖非主格的残留内容，消除不可见幽灵数据污染 SUM / 排序 / 导出
+    if (this.sheet.cells) {
+      for (let rr = r1; rr <= r2; rr++) {
+        for (let cc = c1; cc <= c2; cc++) {
+          if (rr === r1 && cc === c1) continue;
+          const k = `${rr},${cc}`;
+          if (this.sheet.cells[k]) {
+            this.sheet.cells[k].value = "";
+            delete this.sheet.cells[k].formula;
+          }
+        }
+      }
+    }
     // 若合并区域内原有多个内嵌图片/图表，仅保留最后一个并归位主格，避免隐性堆叠
     const inMergeInline = (this.sheet.charts || []).filter(
       (ch) => (!ch.layoutMode || ch.layoutMode === "inline") && ch.cellRow != null && ch.cellCol != null &&
@@ -7438,6 +7555,7 @@ export class SheetDesigner {
   }
 
   renderGrid() {
+    this._renderEvalMemo = new Map();
     const vp = document.getElementById("rptGridViewport");
     if (!this.sheet) {
       vp.innerHTML = "";
@@ -8507,6 +8625,7 @@ export class SheetDesigner {
     vp.querySelectorAll(".col-resizer").forEach((handle) => {
       handle.addEventListener("mousedown", (e) => {
         e.stopPropagation();
+        this.snapshot();
         const colIdx = Number(handle.dataset.resizeCol);
         const startX = e.clientX;
         const startW = Number((this.sheet.colWidths || {})[String(colIdx)] || 100);
@@ -8561,6 +8680,7 @@ export class SheetDesigner {
     vp.querySelectorAll(".row-resizer").forEach((handle) => {
       handle.addEventListener("mousedown", (e) => {
         e.stopPropagation();
+        this.snapshot();
         const rowIdx = Number(handle.dataset.resizeRow);
         const startY = e.clientY;
         const startH = Number((this.sheet.rowHeights || {})[String(rowIdx)] || 26);
@@ -8938,7 +9058,7 @@ export class SheetDesigner {
         return;
       }
       if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); finish(true, "down"); }
-      else if (e.key === "Tab") { e.preventDefault(); finish(true, "right"); }
+      else if (e.key === "Tab") { e.preventDefault(); finish(true, e.shiftKey ? "left" : "right"); }
       else if (e.key === "Escape") { e.preventDefault(); finish(false); }
     });
     inp.addEventListener("blur", () => {
@@ -9020,6 +9140,11 @@ export class SheetDesigner {
           return;
         }
         this.activeSheetIdx = idx;
+        this._allSheetSelected = false;
+        this.extraSelections = [];
+        this._traceArrows = [];
+        this._findHits = [];
+        this._findIdx = -1;
         this.sel = { r1: 0, c1: 0, r2: 0, c2: 0 };
         this.renderAll();
       });
@@ -9571,30 +9696,38 @@ export class SheetDesigner {
   _updateSelectionStatsBar() {
     const el = document.getElementById("rptSelStats");
     if (!el || !this.sheet) return;
-    const { r1, c1, r2, c2 } = this.normSel;
+    const ranges = [this.normSel, ...(this.extraSelections || []).map((s) => ({
+      r1: Math.min(s.r1, s.r2), c1: Math.min(s.c1, s.c2), r2: Math.max(s.r1, s.r2), c2: Math.max(s.c1, s.c2),
+    }))];
+    const seenKeys = new Set();
     let nonEmpty = 0;
     let numCnt = 0;
     let sum = 0;
     let minV = Infinity;
     let maxV = -Infinity;
-    for (let r = r1; r <= r2; r++) {
-      for (let c = c1; c <= c2; c++) {
-        let raw = (this.sheet.cells || {})[`${r},${c}`]?.value;
-        if (raw === undefined || raw === null || String(raw).trim() === "") continue;
-        nonEmpty++;
-        if (typeof raw === "string" && raw.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(raw)) {
-          try {
-            const ev = this._evalDesignStaticFormula(raw);
-            if (ev !== null && ev !== undefined && ev !== "") raw = ev;
-          } catch { /* ignore */ }
-        }
-        const s = String(raw).replace(/[,¥$￥%\s]/g, "");
-        if (s !== "" && !Number.isNaN(Number(s)) && !String(raw).startsWith("=") && !String(raw).startsWith("#{")) {
-          const nv = Number(s);
-          numCnt++;
-          sum += nv;
-          if (nv < minV) minV = nv;
-          if (nv > maxV) maxV = nv;
+    for (const rg of ranges) {
+      for (let r = rg.r1; r <= rg.r2; r++) {
+        for (let c = rg.c1; c <= rg.c2; c++) {
+          const ck = `${r},${c}`;
+          if (seenKeys.has(ck)) continue;
+          seenKeys.add(ck);
+          let raw = (this.sheet.cells || {})[ck]?.value;
+          if (raw === undefined || raw === null || String(raw).trim() === "") continue;
+          nonEmpty++;
+          if (typeof raw === "string" && raw.startsWith("=") && !/^=(?:PY|PYTHON)/i.test(raw)) {
+            try {
+              const ev = this._evalDesignStaticFormula(raw);
+              if (ev !== null && ev !== undefined && ev !== "") raw = ev;
+            } catch { /* ignore */ }
+          }
+          const s = String(raw).replace(/[,¥$￥%\s]/g, "");
+          if (s !== "" && !Number.isNaN(Number(s)) && !String(raw).startsWith("=") && !String(raw).startsWith("#{")) {
+            const nv = Number(s);
+            numCnt++;
+            sum += nv;
+            if (nv < minV) minV = nv;
+            if (nv > maxV) maxV = nv;
+          }
         }
       }
     }
@@ -10394,10 +10527,11 @@ export class SheetDesigner {
           this.sheet.conditionalFormats = this.sheet.conditionalFormats || [];
           const colL = colToLetters(c1);
           if (cf === "gt_high") {
-            this.sheet.conditionalFormats.push({ range: `${colL}${r1 + 1}:${colL}${r2 + 1}`, op: ">", value: "100", bg: "#DCFCE7", color: "#15803D" });
+            this.sheet.conditionalFormats.push({ range: `${colL}${r1 + 1}:${colL}${r2 + 1}`, operator: "gt", op: ">", value: "100", bg: "#DCFCE7", color: "#15803D" });
           } else {
-            this.sheet.conditionalFormats.push({ range: `${colL}${r1 + 1}:${colL}${r2 + 1}`, op: "<", value: "0", bg: "#FEE2E2", color: "#B91C1C" });
+            this.sheet.conditionalFormats.push({ range: `${colL}${r1 + 1}:${colL}${r2 + 1}`, operator: "lt", op: "<", value: "0", bg: "#FEE2E2", color: "#B91C1C" });
           }
+          this.renderGrid();
           this.renderInspector();
           showToast("已添加条件格式规则", "ok");
         }
@@ -10464,7 +10598,7 @@ export class SheetDesigner {
             this.snapshot();
             this.sheet.cells = {};
             this.sheet.merges = [];
-            this.sheet.condFormats = [];
+            this.sheet.conditionalFormats = [];
             this.sheet.charts = [];
             this.sheet.autoFilter = null;
             this.sheet.rowGroups = [];
@@ -11523,7 +11657,10 @@ export class SheetDesigner {
   findInSheet(step = 1) {
     const statEl = document.getElementById("rptFindStat");
     const listEl = document.getElementById("rptFindAllList");
-    const q = (document.getElementById("rptFindInput")?.value || "").trim().toLowerCase();
+    const matchCase = Boolean(document.getElementById("chkRptFindCase")?.checked);
+    const rawQ = (document.getElementById("rptFindInput")?.value || "").trim();
+    const q = matchCase ? rawQ : rawQ.toLowerCase();
+    const isMatch = (val) => (matchCase ? val.includes(q) : val.toLowerCase().includes(q));
     if (!this.sheet || !q) {
       this._findHits = [];
       this._findIdx = -1;
@@ -11591,7 +11728,7 @@ export class SheetDesigner {
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const val = String((this.sheet.cells || {})[`${r},${c}`]?.value ?? "");
-        if (val.toLowerCase().includes(q)) hits.push({ r, c });
+        if (isMatch(val)) hits.push({ r, c });
       }
     }
     this._findHits = hits;
@@ -11612,20 +11749,55 @@ export class SheetDesigner {
     td?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
+  replaceOneInSheet() {
+    if (!this.sheet || !this.sheet.cells) return;
+    const findTxt = document.getElementById("rptFindInput")?.value || "";
+    const repTxt = document.getElementById("rptReplaceInput")?.value || "";
+    if (!findTxt) return;
+    const matchCase = Boolean(document.getElementById("chkRptFindCase")?.checked);
+    if (!this._findHits?.length || this._findIdx < 0) this.findInSheet(0);
+    const target = this._findHits?.[this._findIdx];
+    if (!target) { showToast("未找到可替换的匹配单元格", "info"); return; }
+    if (this._isCellProtectedLocked(target.r, target.c)) {
+      showToast("当前匹配单元格已锁定保护，已跳过", "warn");
+      this.findInSheet(1);
+      return;
+    }
+    const cell = this.sheet.cells[`${target.r},${target.c}`];
+    if (cell && typeof cell.value === "string") {
+      this.snapshot();
+      if (matchCase) {
+        cell.value = cell.value.replace(findTxt, repTxt);
+      } else {
+        const re = new RegExp(findTxt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        cell.value = cell.value.replace(re, repTxt);
+      }
+      this.renderGrid();
+      this.syncSelectionUI();
+    }
+    this.findInSheet(1);
+  }
+
   replaceInSheet() {
     if (!this.sheet || !this.sheet.cells) return;
     const findTxt = document.getElementById("rptFindInput").value;
     const repTxt = document.getElementById("rptReplaceInput").value;
     if (!findTxt) return;
+    const matchCase = Boolean(document.getElementById("chkRptFindCase")?.checked);
+    const reAll = matchCase ? null : new RegExp(findTxt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
     this.snapshot();
     let count = 0;
-    Object.values(this.sheet.cells).forEach((cell) => {
-      if (typeof cell.value === "string" && cell.value.includes(findTxt)) {
-        cell.value = cell.value.replaceAll(findTxt, repTxt);
-        count++;
-      }
+    let skipped = 0;
+    Object.entries(this.sheet.cells).forEach(([k, cell]) => {
+      if (typeof cell?.value !== "string") return;
+      const hit = matchCase ? cell.value.includes(findTxt) : cell.value.toLowerCase().includes(findTxt.toLowerCase());
+      if (!hit) return;
+      const [r, c] = k.split(",").map(Number);
+      if (this._isCellProtectedLocked(r, c)) { skipped++; return; }
+      cell.value = matchCase ? cell.value.replaceAll(findTxt, repTxt) : cell.value.replace(reAll, repTxt);
+      count++;
     });
-    showToast(`${count} cells`, "ok");
+    showToast(skipped ? `已替换 ${count} 格（跳过 ${skipped} 个锁定格）` : `已替换 ${count} 格`, "ok");
     this.renderAll();
   }
 
@@ -12696,12 +12868,39 @@ export class SheetDesigner {
     showToast(`已插入${isIframe ? "外部网页" : "图片 (Base64 已内嵌保存)"}`, "ok");
   }
 
-  /** 设计器直出导出多格式（自动先保存再触发后端导出下载） */
+  /** 设计器直出导出多格式（自动先保存再通过标准 POST /api/reports/{id}/export 触发文件下载） */
   async _directExportReport(fmt = "xlsx") {
     if (!this.report) return;
     await this.save();
-    const url = `/api/reports/${this.report.id}/export?fmt=${encodeURIComponent(fmt)}&mode=styled`;
-    window.open(url, "_blank");
+    try {
+      const headers = { "Content-Type": "application/json" };
+      const tok = localStorage.getItem("report_access_token") || localStorage.getItem("th_auth_token") || "";
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+      const resp = await fetch(`/api/reports/${this.report.id}/export`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ format: fmt, mode: "styled", params: {}, keep_formulas: fmt === "xlsx" }),
+      });
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => "");
+        throw new Error(txt || `导出失败 (${resp.status})`);
+      }
+      const blob = await resp.blob();
+      const cd = resp.headers.get("Content-Disposition") || "";
+      const m = /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i.exec(cd);
+      const fname = m ? decodeURIComponent(m[1] || m[2]) : `${this.report.name || "report"}.${fmt}`;
+      const a = document.createElement("a");
+      const objUrl = URL.createObjectURL(blob);
+      a.href = objUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+      showToast(`已导出 ${fname}`, "ok");
+    } catch (err) {
+      showToast(err?.message || "直出导出失败", "err");
+    }
   }
 
   /** Ctrl+G 定位条件弹窗：按公式/空值/数字/错误/批注/条件格式/未锁定填报格批量选中目标单元格 */

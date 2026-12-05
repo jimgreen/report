@@ -844,7 +844,9 @@
               <button type="button" class="btn btn-xs" id="btnRptFindAll" title="查找全部命中单元格并列出">查找全部</button>
               <button type="button" class="btn btn-xs" id="btnRptGoToSpecial" title="定位条件：按类型批量选格 (Ctrl+G)">定位条件</button>
               <span class="find-stat mono" id="rptFindStat"></span>
-              <input class="ctrl-input" id="rptReplaceInput" style="height:22px;width:128px;" placeholder="替换为..." />
+              <label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-secondary);cursor:pointer;white-space:nowrap;" title="区分大小写"><input type="checkbox" id="chkRptFindCase" />Aa</label>
+              <input class="ctrl-input" id="rptReplaceInput" style="height:22px;width:120px;" placeholder="替换为..." />
+              <button type="button" class="btn btn-xs" id="btnRptReplaceOne" title="替换当前命中单元格并跳至下一个">替换</button>
               <button type="button" class="btn btn-xs btn-primary" id="btnRptReplaceAll">全部替换</button>
               <button type="button" class="btn btn-xs btn-ghost" id="btnRptFindClose">✕</button>
             </div>
@@ -2085,7 +2087,8 @@
               <button type="button" class="btn btn-xs" id="btnDocFindPrev" title="上一个">↑</button>
               <button type="button" class="btn btn-xs" id="btnDocFindNext" title="下一个 (Enter)">↓</button>
               <span class="find-stat mono" id="docFindStat"></span>
-              <input class="ctrl-input" id="docReplaceInput" style="height:22px;width:140px;" placeholder="替换为..." />
+              <input class="ctrl-input" id="docReplaceInput" style="height:22px;width:130px;" placeholder="替换为..." />
+              <button type="button" class="btn btn-xs" id="btnDocReplaceOne" title="替换当前选中匹配项并跳至下一处">替换</button>
               <button type="button" class="btn btn-xs btn-primary" id="btnDocReplaceAll">全部替换</button>
               <button type="button" class="btn btn-xs btn-ghost" id="btnDocFindClose">✕</button>
             </div>

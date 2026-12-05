@@ -106,12 +106,23 @@ def _html_to_cell_richtext(rich_html: str, default_font_name: str = "Microsoft Y
 def _clean_hex(color: str | None) -> str | None:
     if not color or not isinstance(color, str):
         return None
-    s = color.strip().lstrip("#")
+    raw = color.strip()
+    m_rgb = re.match(r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})", raw, re.IGNORECASE)
+    if m_rgb:
+        r, g, b = (max(0, min(255, int(m_rgb.group(i)))) for i in (1, 2, 3))
+        return f"{r:02X}{g:02X}{b:02X}"
+    s = raw.lstrip("#")
     if len(s) == 3:
         s = "".join(ch * 2 for ch in s)
     if len(s) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in s):
         return s.upper()
     return None
+
+
+_NON_EXCEL_PRIVATE_FN_RE = re.compile(
+    r"\b(?:RMBUPPER|YOY|MOM|PREV|ROWCOLOR|COLOR|DBSUM|DBCOUNT|DBAVG|DBMAX|DBMIN|ROWNUM|PERCENT|PY|PYTHON)\s*\(",
+    re.IGNORECASE,
+)
 
 
 def _excel_num_format(fmt: str | None) -> str:
@@ -123,8 +134,13 @@ def _excel_num_format(fmt: str | None) -> str:
         "number3": "#,##0.000",
         "number4": "#,##0.0000",
         "currency": "¥#,##0.00",
+        "accounting": '_ "¥"* #,##0.00_ ;_ "¥"* -#,##0.00_ ;_ "¥"* "-"??_ ;_ @_ ',
         "percent": '0.00"%"',
+        "scientific": "0.00E+00",
         "date": "yyyy-mm-dd",
+        "time": "hh:mm:ss",
+        "text": "@",
+        "special_zip": "000000",
     }
     if not fmt or fmt == "general":
         return "General"
@@ -259,6 +275,22 @@ def export_report_to_xlsx(
                 ws.print_title_rows = f"1:{repeat_hdr}"
             if chunk_idx == 0 and sheet.get("printArea"):
                 ws.print_area = str(sheet["printArea"]).strip()
+            sh_print_cfg = {**print_cfg, **(sheet.get("printConfig") or {})}
+            if sh_print_cfg.get("headerText"):
+                ws.oddHeader.center.text = str(sh_print_cfg["headerText"])
+            if sh_print_cfg.get("footerText"):
+                ws.oddFooter.center.text = str(sh_print_cfg["footerText"])
+            try:
+                if sh_print_cfg.get("marginTop") is not None:
+                    ws.page_margins.top = max(0.1, float(sh_print_cfg["marginTop"]) / 25.4)
+                if sh_print_cfg.get("marginBottom") is not None:
+                    ws.page_margins.bottom = max(0.1, float(sh_print_cfg["marginBottom"]) / 25.4)
+                if sh_print_cfg.get("marginLeft") is not None:
+                    ws.page_margins.left = max(0.1, float(sh_print_cfg["marginLeft"]) / 25.4)
+                if sh_print_cfg.get("marginRight") is not None:
+                    ws.page_margins.right = max(0.1, float(sh_print_cfg["marginRight"]) / 25.4)
+            except Exception:
+                pass
 
             # 构建行折叠分组映射（outlineLevel + collapsed）
             row_outline_map: dict[int, bool] = {}
@@ -313,8 +345,10 @@ def export_report_to_xlsx(
                     fmt = style.get("format", "general")
                     raw_str = str(cell_obj.get("raw", ""))
                     formula_str = str(cell_obj.get("formula") or raw_str)
-                    if keep_formulas and formula_str.startswith("=") and not formula_str.startswith("=#{"):
+                    if keep_formulas and formula_str.startswith("=") and not formula_str.startswith("=#{") and not _NON_EXCEL_PRIVATE_FN_RE.search(formula_str):
                         val: Any = formula_str
+                    elif _NON_EXCEL_PRIVATE_FN_RE.search(formula_str) and formula_str.startswith("="):
+                        val = cell_obj.get("display", "") if str(cell_obj.get("raw", "")).startswith("=") else cell_obj.get("raw", "")
                     elif style.get("dictCode") or cell_obj.get("linkUrl"):
                         val = cell_obj.get("display", "")
                     elif mode == "styled" and cell_obj.get("richHtml") and not raw_str.startswith("="):
@@ -390,15 +424,22 @@ def export_report_to_xlsx(
                                 return Side(style="thin", color=b_col)
                             return Side(style="thin", color=b_col) if default_all else None
 
-                        has_side = any(style.get(k) for k in ("border", "borderTop", "borderBottom", "borderLeft", "borderRight"))
+                        has_side = any(style.get(k) for k in ("border", "borderTop", "borderBottom", "borderLeft", "borderRight", "diagonal"))
                         if has_side:
                             def_all = bool(style.get("border"))
+                            has_diag = bool(style.get("diagonal"))
                             xl_cell.border = Border(
                                 left=_mk_side(style.get("borderLeft"), def_all),
                                 right=_mk_side(style.get("borderRight"), def_all),
                                 top=_mk_side(style.get("borderTop"), def_all),
                                 bottom=_mk_side(style.get("borderBottom"), def_all),
+                                diagonal=Side(style="thin", color=b_dark) if has_diag else None,
+                                diagonalDown=has_diag,
                             )
+                        if style.get("wrap") and isinstance(val, str) and ("\n" in val or len(val) > 18):
+                            est_lines = sum(max(1, (len(ln) + 15) // 16) for ln in val.split("\n"))
+                            est_h = round(max(float(ws.row_dimensions[out_r].height or 19.5), est_lines * max(14.0, font_size * 1.45)), 1)
+                            ws.row_dimensions[out_r].height = min(240.0, est_h)
                         if fmt and fmt != "general" and not style.get("dictCode"):
                             xl_cell.number_format = _excel_num_format(fmt)
                         if cell_obj.get("iconTrend") in ("up", "down"):
@@ -440,11 +481,19 @@ def export_report_to_xlsx(
                     mr1, mc1, mr2, mc2 = m["r1"], m["c1"], m["r2"], m["c2"]
                     if r_start <= mr1 and mr2 < r_end and (mr2 > mr1 or mc2 > mc1):
                         ws.merge_cells(start_row=mr1 - r_start + 1, start_column=mc1 + 1, end_row=mr2 - r_start + 1, end_column=mc2 + 1)
-                        anchor = cells.get(f"{mr1},{mc1}") or {}
-                        if (anchor.get("style") or {}).get("border"):
+                        anchor_xl = ws.cell(row=mr1 - r_start + 1, column=mc1 + 1)
+                        ab = anchor_xl.border
+                        if ab and any((ab.left and ab.left.style, ab.right and ab.right.style, ab.top and ab.top.style, ab.bottom and ab.bottom.style)):
                             for rr in range(mr1 - r_start + 1, mr2 - r_start + 2):
                                 for cc in range(mc1 + 1, mc2 + 2):
-                                    ws.cell(row=rr, column=cc).border = thin_border
+                                    if rr == mr1 - r_start + 1 and cc == mc1 + 1:
+                                        continue
+                                    ws.cell(row=rr, column=cc).border = Border(
+                                        left=ab.left if cc == mc1 + 1 else None,
+                                        right=ab.right if cc == mc2 + 1 else None,
+                                        top=ab.top if rr == mr1 - r_start + 1 else None,
+                                        bottom=ab.bottom if rr == mr2 - r_start + 1 else None,
+                                    )
 
                 # 将报表内嵌/浮层可视化图表作为原生 Excel 可编辑矢量图表写入工作表（零 Pillow 依赖，Excel/WPS 均可编辑）
                 charts = sheet.get("charts") or []

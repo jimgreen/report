@@ -80,8 +80,8 @@ def format_display_value(value: Any, fmt: str | None, hide_zero: bool = False) -
             return str(whole)
         return f"{whole} {abs(rem.numerator)}/{rem.denominator}" if whole != 0 else f"{fr.numerator}/{fr.denominator}"
     if fmt == "special_rmb":
-        from backend.services.formula_engine import rmb_upper
-        return rmb_upper(num)
+        from backend.services.formula_engine import number_to_rmb_upper
+        return number_to_rmb_upper(num)
     if fmt == "special_zip":
         return f"{int(abs(round(num))):06d}"
     # 自定义 Excel 格式串（如 0.0"万元"、#,##0.00"元"）
@@ -981,7 +981,7 @@ def _finalize_sheet(
         if r not in subtotal_rows:
             for nr1, nc1, nr2, nc2, cf in expanded_cf:
                 if cf.get("wholeRow") and nr1 <= r <= nr2 and nc1 <= c <= nc2:
-                    if check_conditional_rule(val, cf.get("operator", ""), cf.get("value", "")):
+                    if check_conditional_rule(val, cf.get("operator") or cf.get("op") or "", cf.get("value", "")):
                         whole_row_cf[r] = {"color": cf.get("color", ""), "bg": cf.get("bg", "")}
 
     # 按条件动态隐藏行（rowHideRules: [{col, operator, value}]）
@@ -1032,7 +1032,7 @@ def _finalize_sheet(
         if r not in subtotal_rows:
             for nr1, nc1, nr2, nc2, cf in expanded_cf:
                 if nr1 <= r <= nr2 and nc1 <= c <= nc2:
-                    if check_conditional_rule(val, cf.get("operator", ""), cf.get("value", "")):
+                    if check_conditional_rule(val, cf.get("operator") or cf.get("op") or "", cf.get("value", "")):
                         if cf.get("color"):
                             style["color"] = cf["color"]
                         if cf.get("bg"):

@@ -2903,14 +2903,14 @@ export class DocDesigner {
             const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
             let st = patch.__clearFmt ? { border: true } : { ...(prev.style || { border: true }) };
             if (!patch.__clearFmt) {
-              if ("bold" in patch) st.bold = Boolean(patch.bold);
-              if ("italic" in patch) st.italic = Boolean(patch.italic);
-              if ("underline" in patch) st.underline = Boolean(patch.underline);
+              if ("bold" in patch) st.bold = patch.bold === "toggle" ? !Boolean(st.bold) : Boolean(patch.bold);
+              if ("italic" in patch) st.italic = patch.italic === "toggle" ? !Boolean(st.italic) : Boolean(patch.italic);
+              if ("underline" in patch) st.underline = patch.underline === "toggle" ? !Boolean(st.underline) : Boolean(patch.underline);
               if ("underlineStyle" in patch) {
                 st.underlineStyle = patch.underlineStyle;
                 st.underline = Boolean(patch.underlineStyle && patch.underlineStyle !== "none");
               }
-              if ("strike" in patch) st.strike = Boolean(patch.strike);
+              if ("strike" in patch) st.strike = patch.strike === "toggle" ? !Boolean(st.strike) : Boolean(patch.strike);
               if ("doubleStrike" in patch) st.doubleStrike = Boolean(patch.doubleStrike);
               if ("color" in patch) st.color = patch.color || "";
               if ("fontFamily" in patch) st.fontFamily = patch.fontFamily || "";
@@ -3076,6 +3076,9 @@ export class DocDesigner {
             delete blk.olStart;
             delete blk.olReset;
           }
+        }
+        for (const tf of ["bold", "italic", "underline", "strike"]) {
+          if (pCopy[tf] === "toggle") pCopy[tf] = !Boolean(blk[tf]);
         }
         Object.assign(blk, pCopy);
         if ("text" in pCopy) delete blk.html;
@@ -7343,19 +7346,23 @@ export class DocDesigner {
       return;
     }
     const hits = [];
-    surface.querySelectorAll(".doc-flow-node[data-blk-id]").forEach((el) => {
+    const scanEl = (el, blkId) => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
       let node;
       while ((node = walker.nextNode())) {
+        if (node.parentElement?.closest?.(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer, .doc-stbl-row-resizer")) continue;
         const val = node.nodeValue || "";
         re.lastIndex = 0;
         let m;
         while ((m = re.exec(val)) !== null) {
           if (m[0].length === 0) { re.lastIndex++; continue; }
-          hits.push({ el, node, start: m.index, end: m.index + m[0].length });
+          hits.push({ el, blkId, node, start: m.index, end: m.index + m[0].length });
         }
       }
-    });
+    };
+    surface.querySelectorAll(".doc-flow-node[data-blk-id]").forEach((el) => scanEl(el, el.dataset.blkId || ""));
+    const stageRoot = document.getElementById("docStageViewport");
+    stageRoot?.querySelectorAll("td[data-stbl-id], [data-edit-box]").forEach((el) => scanEl(el, el.dataset.stblId || el.dataset.editBox || ""));
     this._docFindHits = hits;
     if (!hits.length) {
       this._docFindIdx = -1;
@@ -7383,6 +7390,25 @@ export class DocDesigner {
     }
   }
 
+  _replaceOneInDocument() {
+    if (!this.config) return;
+    const findTxt = document.getElementById("docFindInput")?.value || "";
+    const repTxt = document.getElementById("docReplaceInput")?.value || "";
+    if (!findTxt) return;
+    if (!this._docFindHits?.length || this._docFindIdx < 0) this._findInDocument(0);
+    const hit = this._docFindHits?.[this._docFindIdx];
+    if (!hit || !hit.node || !hit.node.isConnected) {
+      showToast("未找到可替换的匹配文本", "info");
+      return;
+    }
+    this._pushUndo();
+    const curVal = hit.node.nodeValue || "";
+    hit.node.nodeValue = curVal.slice(0, hit.start) + repTxt + curVal.slice(hit.end);
+    this._flushAllDomEditsToModel();
+    this._findInDocument(0);
+    showToast("已替换当前匹配项", "ok");
+  }
+
   _replaceInDocument() {
     if (!this.config) return;
     const findTxt = document.getElementById("docFindInput")?.value || "";
@@ -7392,21 +7418,67 @@ export class DocDesigner {
     if (!re) { showToast("查找正则表达式语法错误", "danger"); return; }
     this._pushUndo();
     let count = 0;
+    const replaceInHtmlPreserveTags = (htmlStr) => {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = htmlStr;
+      const walker = document.createTreeWalker(tmp, NodeFilter.SHOW_TEXT, null);
+      let n;
+      let localCnt = 0;
+      while ((n = walker.nextNode())) {
+        const v = n.nodeValue || "";
+        re.lastIndex = 0;
+        const mAll = v.match(re);
+        if (mAll && mAll.length) {
+          n.nodeValue = v.replace(re, repTxt);
+          localCnt += mAll.length;
+        }
+      }
+      return { html: tmp.innerHTML, text: htmlToPlainText(tmp.innerHTML), count: localCnt };
+    };
     (this.config.blocks || []).forEach((b) => {
-      if (typeof b.text === "string") {
+      if (b.html && typeof b.html === "string") {
+        const res = replaceInHtmlPreserveTags(b.html);
+        if (res.count > 0) {
+          b.html = res.html;
+          b.text = res.text;
+          count += res.count;
+        }
+      } else if (typeof b.text === "string") {
         re.lastIndex = 0;
         const mAll = b.text.match(re);
         if (mAll && mAll.length) {
           b.text = b.text.replace(re, repTxt);
-          delete b.html;
           count += mAll.length;
         }
+      }
+      if (b.staticGrid && b.staticGrid.cells) {
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell || cell.formula) return;
+          if (cell.html && typeof cell.html === "string") {
+            const res = replaceInHtmlPreserveTags(cell.html);
+            if (res.count > 0) {
+              cell.html = res.html;
+              cell.display = res.text;
+              cell.value = res.text;
+              count += res.count;
+            }
+          } else if (typeof cell.display === "string") {
+            re.lastIndex = 0;
+            const mAll = cell.display.match(re);
+            if (mAll && mAll.length) {
+              const nv = cell.display.replace(re, repTxt);
+              cell.display = nv;
+              cell.value = nv;
+              count += mAll.length;
+            }
+          }
+        });
       }
     });
     this.renderStage();
     this.renderProps();
     this._findInDocument(0);
-    showToast(`已替换 ${count} 处`, "ok");
+    showToast(`已替换 ${count} 处（已保留行内格式）`, "ok");
   }
 
   _bindGlobalEvents() {
@@ -7694,6 +7766,7 @@ export class DocDesigner {
       const st = $("docFindStat");
       if (st) st.textContent = "";
     });
+    $("btnDocReplaceOne")?.addEventListener("click", () => this._replaceOneInDocument());
     $("btnDocReplaceAll")?.addEventListener("click", () => this._replaceInDocument());
     $("docStyleSel")?.addEventListener("change", (e) => {
       const v = e.target.value;
@@ -8498,6 +8571,40 @@ export class DocDesigner {
         this.save();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        const bar = document.getElementById("docFindBar");
+        bar?.classList.add("open");
+        const rep = document.getElementById("docReplaceInput") || document.getElementById("docFindInput");
+        rep?.focus();
+        rep?.select?.();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (typeof this._openHyperlinkModal === "function") this._openHyperlinkModal();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        document.getElementById("btnDocPreview")?.click();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (typeof this.insertBlock === "function") this.insertBlock("pagebreak");
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v" && inEditable) {
+        e.preventDefault();
+        navigator.clipboard?.readText?.().then((txt) => {
+          if (txt) {
+            this._pushUndo();
+            document.execCommand("insertText", false, txt);
+          }
+        }).catch(() => {});
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b" && this.selectedBlock) {
         e.preventDefault();
         this._applyStyleToSelected({ bold: !this._getActiveStyleObj()?.bold });
@@ -8735,7 +8842,7 @@ export class DocDesigner {
   _extractStblTdContent(td) {
     if (!td) return { text: "", html: "" };
     const clone = td.cloneNode(true);
-    clone.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer, .doc-stbl-row-resizer, .doc-stbl-cell-widget").forEach((n) => n.remove());
+    clone.querySelectorAll(".doc-stbl-row-sel, .doc-stbl-col-sel, .doc-stbl-col-resizer, .doc-stbl-row-resizer, .doc-stbl-cell-widget, .doc-stbl-diag").forEach((n) => n.remove());
     const cleanHtml = sanitizeInlineRichNode(clone).replace(/(?:<br\s*\/?>)+$/i, "");
     const text = htmlToPlainText(cleanHtml);
     const hasRichTag = INLINE_HTML_TAG_RE.test(cleanHtml);
@@ -8744,6 +8851,7 @@ export class DocDesigner {
 
   /** 保存/预览/导出前全量刷入整篇文档 DOM 的全部修改（正文段落 + 全部静态表格单元格 + 文本框/形状/艺术字/脚注 + 封面 + 页眉/页脚） */
   _flushAllDomEditsToModel() {
+    if (this.liveDataPreview) return;
     const stage = document.getElementById("docStageViewport");
     if (!stage || !this.config) return;
 
@@ -8766,7 +8874,13 @@ export class DocDesigner {
       const parsed = this._extractStblTdContent(td);
       const k = `${sr},${sc}`;
       const prev = blk.staticGrid.cells[k] || { style: { border: true } };
+      if (prev.formula && String(parsed.text || "").trim() === String(prev.display || "").trim()) return;
       const nextCell = { ...prev, display: parsed.text, value: parsed.text };
+      if (String(parsed.text || "").trim().startsWith("=")) {
+        nextCell.formula = String(parsed.text).trim().toUpperCase();
+      } else if (prev.formula && !String(parsed.text || "").trim()) {
+        delete nextCell.formula;
+      }
       if (prev.widget) nextCell.widget = prev.widget;
       if (parsed.html) nextCell.html = parsed.html;
       else delete nextCell.html;
@@ -9383,7 +9497,7 @@ export class DocDesigner {
     $("btnDocHangIndent")?.classList.toggle("btn-active", Number(blk.hangingIndent || 0) > 0);
     if ($("docParaSpaceSel")) {
       const sp = blk.spaceAfter != null && blk.spaceAfter !== "" ? String(blk.spaceAfter) : "6";
-      $("docParaSpaceSel").value = ["0", "6", "12"].includes(sp) ? sp : "6";
+      $("docParaSpaceSel").value = ["0", "6", "12", "18"].includes(sp) ? sp : "6";
     }
     if ($("docLetterSpaceSel")) {
       $("docLetterSpaceSel").value = String(blk.letterSpacing || 0);
@@ -10382,6 +10496,7 @@ export class DocDesigner {
 
     const geo = this._getLayoutGeometry(pg);
     const savedScrollTop = stage.scrollTop || 0;
+    this._savedStageScrollTop = savedScrollTop;
     const savedScrollLeft = stage.scrollLeft || 0;
     stage.innerHTML = `
       ${lockBanner}${drawBanner}
@@ -10804,9 +10919,21 @@ export class DocDesigner {
     if (surface) {
       surface.addEventListener("mousedown", () => this._clearSelectAll());
 
+      // 中文输入法（IME）组合态防护：防止拼音输入中途触发 Undo 快照或重排打断组词
+      surface.addEventListener("compositionstart", () => { this._isComposing = true; });
+      surface.addEventListener("compositionend", (e) => {
+        this._isComposing = false;
+        if (this.trackChanges && !this.locked && e.data) {
+          this._pushUndo();
+        }
+        this._scheduleTypingUndoSnapshot();
+        this._saveSelection();
+        this._syncBlocksFromSurface(surface);
+      });
+
       // 审阅「修订模式」真实输入与删除拦截：新增自动标红下划线 <ins>，删除自动标红删除线 <del>
       surface.addEventListener("beforeinput", (e) => {
-        if (!this.trackChanges || this.locked) return;
+        if (!this.trackChanges || this.locked || this._isComposing || e.isComposing) return;
         if (e.target !== surface && e.target.closest?.('[data-atom="1"]')) return;
         if (e.inputType === "insertText" && e.data) {
           e.preventDefault();
@@ -10827,12 +10954,28 @@ export class DocDesigner {
                 this._saveSelection();
                 this._syncBlocksFromSurface(surface);
               }
+            } else if (e.inputType === "deleteContentBackward" && rng.startContainer.nodeType === 3 && rng.startOffset > 0) {
+              const txtNode = rng.startContainer;
+              const ch = (txtNode.nodeValue || "").slice(rng.startOffset - 1, rng.startOffset);
+              if (ch) {
+                e.preventDefault();
+                this._pushUndo();
+                const delRng = document.createRange();
+                delRng.setStart(txtNode, rng.startOffset - 1);
+                delRng.setEnd(txtNode, rng.startOffset);
+                sel.removeAllRanges();
+                sel.addRange(delRng);
+                document.execCommand("insertHTML", false, `<del class="doc-rev-del">${esc(ch)}</del>`);
+                this._saveSelection();
+                this._syncBlocksFromSurface(surface);
+              }
             }
           }
         }
       });
 
       surface.addEventListener("input", (e) => {
+        if (this._isComposing || e.isComposing) return;
         if (e.target !== surface && e.target.closest?.('[data-atom="1"]')) return;
         this._clearSelectAll();
         // Markdown / Word 风格智能快捷触发：行首输入 `# `~`#### ` 自动转标题，`1. `/`1、` 转有序列表，`- `/`\* ` 转无序列表（支持 Ctrl+Z 撤销）
@@ -11402,6 +11545,10 @@ export class DocDesigner {
     this._renderRuler();
     // 纸面实时渲染大屏可视化控件与嵌入报表，并在首帧、图片异步加载及控件挂载后自动按物理页高分页
     this._reflowPagination(true);
+    if (this._savedStageScrollTop > 0) {
+      stage.scrollTop = this._savedStageScrollTop;
+      this._savedStageScrollTop = 0;
+    }
     this._bindStageImageReflow(stage);
     this._mountLiveWidgetsAndReports(stage).then(() => {
       this._bindStageImageReflow(stage);
@@ -11822,13 +11969,30 @@ export class DocDesigner {
           const plainTxt = (this._extractStblTdContent(td).text || "");
           if (!plainTxt.includes("\n")) {
             const dir = ev.key === "ArrowUp" ? -1 : 1;
-            const nextR = sr + dir;
-            const targetTd = stage.querySelector(`td[data-stbl-id="${CSS.escape(bid)}"][data-sr="${nextR}"][data-sc="${sc}"]`);
+            const rs = Math.max(1, Number(td.getAttribute("rowspan") || 1));
+            const nextR = dir > 0 ? (sr + rs) : (sr - 1);
+            let targetTd = stage.querySelector(`td[data-stbl-id="${CSS.escape(bid)}"][data-sr="${nextR}"][data-sc="${sc}"]`);
+            if (!targetTd && nextR >= 0) {
+              // 兼容跨合并单元格：寻找覆盖 (nextR, sc) 的主格
+              const candTds = stage.querySelectorAll(`td[data-stbl-id="${CSS.escape(bid)}"]`);
+              for (const ctd of candTds) {
+                const cr = Number(ctd.dataset.sr);
+                const cc = Number(ctd.dataset.sc);
+                const crs = Math.max(1, Number(ctd.getAttribute("rowspan") || 1));
+                const ccs = Math.max(1, Number(ctd.getAttribute("colspan") || 1));
+                if (nextR >= cr && nextR < cr + crs && sc >= cc && sc < cc + ccs) {
+                  targetTd = ctd;
+                  break;
+                }
+              }
+            }
             if (targetTd) {
               ev.preventDefault();
+              const tr = Number(targetTd.dataset.sr);
+              const tc = Number(targetTd.dataset.sc);
               targetTd.focus();
-              this._activeStblCell = { bid, r: nextR, c: sc };
-              this._stblSel = { bid, r1: nextR, c1: sc, r2: nextR, c2: sc, mode: "cell" };
+              this._activeStblCell = { bid, r: tr, c: tc };
+              this._stblSel = { bid, r1: tr, c1: tc, r2: tr, c2: tc, mode: "cell" };
               this._syncStblSelectionDOM(stage, bid);
               this._syncTableRibbonContext();
               return;
@@ -11871,8 +12035,16 @@ export class DocDesigner {
             this._syncTableRibbonContext();
             const sel = window.getSelection();
             const rng = document.createRange();
-            rng.selectNodeContents(nextTd);
-            rng.collapse(false);
+            // 将光标折叠在首个非控制手柄文本节点处，避免落到 resizer/行选热区之后
+            const contentNodes = [...nextTd.childNodes].filter(
+              (n) => n.nodeType === 3 || !n.classList?.contains("doc-stbl-col-resizer") && !n.classList?.contains("doc-stbl-row-resizer") && !n.classList?.contains("doc-stbl-row-sel") && !n.classList?.contains("doc-stbl-col-sel")
+            );
+            if (contentNodes.length) {
+              rng.setStartAfter(contentNodes[contentNodes.length - 1]);
+            } else {
+              rng.setStart(nextTd, 0);
+            }
+            rng.collapse(true);
             sel?.removeAllRanges();
             sel?.addRange(rng);
           } else if (!ev.shiftKey && curIdx === allTds.length - 1) {
@@ -11956,8 +12128,18 @@ export class DocDesigner {
         }
       };
 
+      td.addEventListener("compositionstart", () => { this._isComposing = true; });
+      td.addEventListener("compositionend", () => {
+        this._isComposing = false;
+        this._scheduleTypingUndoSnapshot();
+        syncTdToModel();
+        this._schedulePaginationReflow();
+        this._updateStatusBar();
+      });
+
       td.addEventListener("input", (ev) => {
         ev.stopPropagation();
+        if (this._isComposing || ev.isComposing) return;
         this._scheduleTypingUndoSnapshot();
         syncTdToModel();
         this._schedulePaginationReflow();
@@ -11972,12 +12154,7 @@ export class DocDesigner {
           this._recalcStaticTableFormulas(blk);
           const after = JSON.stringify(Object.entries(blk.staticGrid.cells).map(([k, v]) => [k, v?.display]));
           if (before !== after) {
-            Object.entries(blk.staticGrid.cells || {}).forEach(([k, cell]) => {
-              if (!cell?.formula) return;
-              const [rr, cc] = k.split(",");
-              const ftd = stage.querySelector(`td[data-stbl-id="${CSS.escape(bid)}"][data-sr="${rr}"][data-sc="${cc}"]`);
-              if (ftd && document.activeElement !== ftd) ftd.textContent = String(cell.display ?? "");
-            });
+            this._patchStaticTableDOM(bid);
           }
         }
       });
@@ -12518,6 +12695,10 @@ export class DocDesigner {
       const drawLayer = pagesStage.querySelector(".doc-shape-draw-layer");
       if (drawLayer) drawLayer.style.top = `${geo.padTop}px`;
       this._reflowPagination(true);
+    if (this._savedStageScrollTop > 0) {
+      stage.scrollTop = this._savedStageScrollTop;
+      this._savedStageScrollTop = 0;
+    }
     } else {
       this.renderStage();
     }
@@ -12846,20 +13027,28 @@ export class DocDesigner {
     const drawLayer = pagesStage.querySelector(".doc-shape-draw-layer");
     if (drawLayer) drawLayer.style.top = `${padTop}px`;
 
-    // 1. 清除上次分页附加的 margin-top 补偿
+    // 1. 清除上次分页附加的 margin-top 补偿（精确恢复原有 spaceBefore 段前距）
     const children = [...surface.children];
     children.forEach((el) => {
       if (el.dataset.pgPush === "1") {
-        el.style.removeProperty("margin-top");
+        if (el.dataset.origMt !== undefined) {
+          el.style.marginTop = el.dataset.origMt;
+          delete el.dataset.origMt;
+        } else {
+          el.style.removeProperty("margin-top");
+        }
         delete el.dataset.pgPush;
       }
     });
 
-    // 闭环推挤工具：叠加原 margin-top 并二次回读 offsetTop 补齐外边距塌陷残差，保证元素精准落于 targetTop
+    // 闭环推挤工具：保留原 margin-top 并二次回读 offsetTop 补齐外边距塌陷残差，保证元素精准落于 targetTop
     const pushToTop = (el, targetTop) => {
       const curTop = el.offsetTop;
       const need = targetTop - curTop;
       if (need <= 0.5) return;
+      if (el.dataset.pgPush !== "1") {
+        el.dataset.origMt = el.style.marginTop || "";
+      }
       const baseMt = parseFloat(window.getComputedStyle(el).marginTop) || 0;
       let nextMt = Math.ceil(baseMt + need);
       el.style.marginTop = `${nextMt}px`;
@@ -16113,8 +16302,9 @@ export class DocDesigner {
           this._liveKpiMap.set(rb.id, rb.items);
         } else if (rb.type === "table" && Array.isArray(rb.rows)) {
           this._liveTableMap.set(rb.id, rb);
-        } else if (rb.text !== undefined || rb.richHtml) {
-          this._liveBlockTextMap.set(rb.id, rb.richHtml ? rb.richHtml : esc(String(rb.text || "")).replace(/\n/g, "<br>"));
+        } else if (rb.text !== undefined || rb.html || rb.richHtml) {
+          const rHtml = rb.html || rb.richHtml;
+          this._liveBlockTextMap.set(rb.id, rHtml ? rHtml : esc(String(rb.text || "")).replace(/\n/g, "<br>"));
         }
       });
       this.liveDataPreview = true;

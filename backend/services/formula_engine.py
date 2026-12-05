@@ -175,6 +175,33 @@ def _split_top_level_args(arg_str: str) -> list[str]:
     return args
 
 
+def _replace_outside_quotes(expr: str, old: str, new: str) -> str:
+    """仅在引号字符串外部替换运算符，防止破坏文本常量。"""
+    out: list[str] = []
+    in_q: str | None = None
+    i = 0
+    n = len(expr)
+    m = len(old)
+    while i < n:
+        ch = expr[i]
+        if in_q:
+            out.append(ch)
+            if ch == in_q and (i == 0 or expr[i - 1] != "\\"):
+                in_q = None
+            i += 1
+        elif ch in ('"', "'"):
+            in_q = ch
+            out.append(ch)
+            i += 1
+        elif expr[i : i + m] == old:
+            out.append(new)
+            i += m
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _safe_eval_arithmetic(expr: str) -> Any:
     ops: dict[type[ast.AST], Callable[..., Any]] = {
         ast.Add: operator.add,
@@ -183,6 +210,7 @@ def _safe_eval_arithmetic(expr: str) -> Any:
         ast.Div: lambda a, b: a / b if b != 0 else 0.0,
         ast.Mod: lambda a, b: a % b if b != 0 else 0.0,
         ast.Pow: operator.pow,
+        ast.BitAnd: lambda a, b: f"{a}{b}",
         ast.UAdd: operator.pos,
         ast.USub: operator.neg,
         ast.Eq: operator.eq,
@@ -192,7 +220,9 @@ def _safe_eval_arithmetic(expr: str) -> Any:
         ast.Gt: operator.gt,
         ast.GtE: operator.ge,
     }
-    normalized = re.sub(r"(?<![<>!=])=(?!=)", "==", expr).replace("<>", "!=")
+    normalized = _replace_outside_quotes(expr, "<>", "!=")
+    normalized = _replace_outside_quotes(normalized, "^", "**")
+    normalized = re.sub(r"(?<![<>!=])=(?!=)", "==", normalized)
     tree = ast.parse(normalized, mode="eval")
 
     def _visit(node: ast.AST) -> Any:
@@ -200,11 +230,20 @@ def _safe_eval_arithmetic(expr: str) -> Any:
             return _visit(node.body)
         if isinstance(node, ast.Constant):
             return node.value
+        if isinstance(node, ast.Name):
+            up = node.id.upper()
+            if up == "TRUE":
+                return True
+            if up == "FALSE":
+                return False
+            raise ValueError(f"未知标识符: {node.id}")
         if isinstance(node, ast.UnaryOp) and type(node.op) in ops:
             return ops[type(node.op)](_visit(node.operand))
         if isinstance(node, ast.BinOp) and type(node.op) in ops:
             left = _visit(node.left)
             right = _visit(node.right)
+            if isinstance(node.op, ast.BitAnd):
+                return f"{'' if left is None else left}{'' if right is None else right}"
             if isinstance(node.op, ast.Add) and (isinstance(left, str) or isinstance(right, str)):
                 return f"{left}{right}"
             ln = to_number(left)
@@ -333,7 +372,9 @@ class FormulaEvaluator:
         if fn == "MIN":
             nums = self._collect_numbers(args)
             return min(nums) if nums else 0.0
-        if fn in ("COUNT", "COUNTA"):
+        if fn == "COUNT":
+            return len(self._collect_numbers(args))
+        if fn == "COUNTA":
             cnt = 0
             for a in args:
                 a_clean = a.strip()
@@ -344,6 +385,19 @@ class FormulaEvaluator:
                 else:
                     v = self.evaluate_expr(a_clean)
                     if v is not None and str(v).strip() != "":
+                        cnt += 1
+            return cnt
+        if fn == "COUNTBLANK":
+            cnt = 0
+            for a in args:
+                a_clean = a.strip()
+                if self._is_range_token(a_clean):
+                    for v in self._iter_range_values(a_clean):
+                        if v is None or str(v).strip() == "":
+                            cnt += 1
+                else:
+                    v = self.evaluate_expr(a_clean)
+                    if v is None or str(v).strip() == "":
                         cnt += 1
             return cnt
         if fn == "COUNTIF":
@@ -366,6 +420,119 @@ class FormulaEvaluator:
             avg_vals = self._iter_range_values(args[2]) if len(args) > 2 else crit_vals
             matched = [n for cv, av in zip(crit_vals, avg_vals) if self._match_criteria(cv, criteria) and (n := to_number(av)) is not None]
             return round(sum(matched) / len(matched), 6) if matched else 0.0
+        if fn in ("AVERAGEIFS", "MAXIFS", "MINIFS"):
+            if len(args) < 3 or (len(args) - 1) % 2 != 0:
+                return 0.0
+            target_vals = self._iter_range_values(args[0])
+            pairs = [(self._iter_range_values(args[i]), self.evaluate_expr(args[i + 1])) for i in range(1, len(args), 2)]
+            matched: list[float] = []
+            for idx, tv in enumerate(target_vals):
+                if all(idx < len(cv) and self._match_criteria(cv[idx], cr) for cv, cr in pairs):
+                    nv = to_number(tv)
+                    if nv is not None:
+                        matched.append(nv)
+            if not matched:
+                return 0.0
+            if fn == "AVERAGEIFS":
+                return round(sum(matched) / len(matched), 6)
+            return max(matched) if fn == "MAXIFS" else min(matched)
+        if fn == "IFS":
+            for i in range(0, len(args) - 1, 2):
+                if bool(self.evaluate_expr(args[i])):
+                    return self.evaluate_expr(args[i + 1])
+            return "#N/A"
+        if fn == "SWITCH":
+            if len(args) < 3:
+                return "#N/A"
+            expr_v = self.evaluate_expr(args[0])
+            i = 1
+            while i + 1 < len(args):
+                cand = self.evaluate_expr(args[i])
+                if str(expr_v) == str(cand) or (to_number(expr_v) is not None and to_number(expr_v) == to_number(cand)):
+                    return self.evaluate_expr(args[i + 1])
+                i += 2
+            return self.evaluate_expr(args[-1]) if len(args) % 2 == 0 else "#N/A"
+        if fn == "POWER":
+            a = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            b = to_number(self.evaluate_expr(args[1])) if len(args) > 1 else 1.0
+            return round((a or 0.0) ** (b or 0.0), 10)
+        if fn == "SQRT":
+            a = to_number(self.evaluate_expr(args[0])) if args else 0.0
+            return round(math.sqrt(a), 10) if (a is not None and a >= 0) else "#NUM!"
+        if fn in ("ISERROR", "ISNA", "ISTEXT"):
+            try:
+                v = self.evaluate_expr(args[0]) if args else ""
+            except Exception:
+                return fn == "ISERROR"
+            sv = str(v) if v is not None else ""
+            if fn == "ISNA":
+                return sv == "#N/A"
+            if fn == "ISERROR":
+                return sv.startswith("#") or v is None
+            return isinstance(v, str) and not sv.startswith("#") and to_number(v) is None
+        if fn == "CONCATENATE":
+            return "".join(str(self.evaluate_expr(a) or "") for a in args)
+        if fn == "PROPER":
+            return str(self.evaluate_expr(args[0]) or "").title() if args else ""
+        if fn == "REPT":
+            s = str(self.evaluate_expr(args[0]) or "") if args else ""
+            n_rep = max(0, min(500, int(to_number(self.evaluate_expr(args[1])) or 0))) if len(args) > 1 else 0
+            return s * n_rep
+        if fn == "VALUE":
+            nv = to_number(self.evaluate_expr(args[0])) if args else None
+            return nv if nv is not None else "#VALUE!"
+        if fn == "DATE":
+            from datetime import date as _date
+            y = int(to_number(self.evaluate_expr(args[0])) or 2000) if args else 2000
+            m = int(to_number(self.evaluate_expr(args[1])) or 1) if len(args) > 1 else 1
+            d = int(to_number(self.evaluate_expr(args[2])) or 1) if len(args) > 2 else 1
+            try:
+                return _date(y, max(1, min(12, m)), max(1, min(28, d) if m == 2 else min(31, d))).strftime("%Y-%m-%d")
+            except Exception:
+                return "#VALUE!"
+        if fn == "WEEKDAY":
+            d = _parse_date(self.evaluate_expr(args[0])) if args else None
+            if not d:
+                return 0
+            rtype = int(to_number(self.evaluate_expr(args[1])) or 1) if len(args) > 1 else 1
+            return d.isoweekday() if rtype == 2 else ((d.weekday() + 1) % 7 + 1)
+        if fn == "NETWORKDAYS":
+            from datetime import timedelta as _td
+            d1 = _parse_date(self.evaluate_expr(args[0])) if args else None
+            d2 = _parse_date(self.evaluate_expr(args[1])) if len(args) > 1 else None
+            if not d1 or not d2:
+                return 0
+            sign = 1 if d2 >= d1 else -1
+            lo, hi = (d1, d2) if d2 >= d1 else (d2, d1)
+            days = (hi - lo).days + 1
+            wd = sum(1 for k in range(days) if (lo + _td(days=k)).weekday() < 5)
+            return wd * sign
+        if fn == "WORKDAY":
+            from datetime import timedelta as _td
+            d0 = _parse_date(self.evaluate_expr(args[0])) if args else None
+            step = int(to_number(self.evaluate_expr(args[1])) or 0) if len(args) > 1 else 0
+            if not d0:
+                return ""
+            cur = d0
+            rem = abs(step)
+            delta = 1 if step >= 0 else -1
+            while rem > 0:
+                cur = cur + _td(days=delta)
+                if cur.weekday() < 5:
+                    rem -= 1
+            return cur.strftime("%Y-%m-%d")
+        if fn == "HLOOKUP":
+            if len(args) < 3:
+                return ""
+            key = self.evaluate_expr(args[0])
+            row_idx = int(to_number(self.evaluate_expr(args[2])) or 1) - 1
+            matrix = self._iter_range_matrix(args[1]) if hasattr(self, "_iter_range_matrix") else []
+            if not matrix or row_idx < 0 or row_idx >= len(matrix):
+                return ""
+            for ci, cell_v in enumerate(matrix[0]):
+                if str(cell_v) == str(key) or (to_number(cell_v) is not None and to_number(cell_v) == to_number(key)):
+                    return matrix[row_idx][ci] if ci < len(matrix[row_idx]) else ""
+            return ""
         if fn in ("YOY", "MOM"):
             # 同比 / 环比增长率（返回百分比数值，如 12.5 表示 +12.5%）
             cur_v = to_number(self.evaluate_expr(args[0])) if args else None
@@ -404,6 +571,13 @@ class FormulaEvaluator:
             if len(args) < 3:
                 return str(self.evaluate_expr(args[0])) if args else ""
             s = str(self.evaluate_expr(args[0]))
+            if len(args) >= 4:
+                # 标准 Excel 4 参数按位置替换：REPLACE(old_text, start_num, num_chars, new_text)
+                start_idx = max(0, int(to_number(self.evaluate_expr(args[1])) or 1) - 1)
+                num_chars = max(0, int(to_number(self.evaluate_expr(args[2])) or 0))
+                new_txt = str(self.evaluate_expr(args[3]))
+                return s[:start_idx] + new_txt + s[start_idx + num_chars :]
+            # 向后兼容 3 参数字符串替换：REPLACE(text, old, new)
             old = str(self.evaluate_expr(args[1]))
             new = str(self.evaluate_expr(args[2]))
             return s.replace(old, new)
@@ -422,9 +596,19 @@ class FormulaEvaluator:
             b = to_number(self.evaluate_expr(args[1])) if len(args) > 1 else 1.0
             return round(((a or 0.0) / b) * 100.0, 2) if b else 0.0
         if fn == "ROUND":
+            from decimal import Decimal, ROUND_HALF_UP
             val = to_number(self.evaluate_expr(args[0])) if args else 0.0
             digits = int(to_number(self.evaluate_expr(args[1])) or 0) if len(args) > 1 else 0
-            return round(val or 0.0, digits)
+            try:
+                d = Decimal(str(val or 0.0))
+                if digits >= 0:
+                    q = Decimal("1") if digits == 0 else Decimal("1." + "0" * digits)
+                    res = d.quantize(q, rounding=ROUND_HALF_UP)
+                    return int(res) if digits == 0 else float(res)
+                factor = Decimal(10) ** (-digits)
+                return float((d / factor).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * factor)
+            except Exception:
+                return round(val or 0.0, digits)
         if fn == "ABS":
             val = to_number(self.evaluate_expr(args[0])) if args else 0.0
             return abs(val or 0.0)
@@ -1304,12 +1488,28 @@ def format_custom_excel_value(val: Any, fmt_str: str) -> str:
 
 
 def check_conditional_rule(value: Any, operator_name: str, target: Any) -> bool:
-    op = (operator_name or "").lower()
+    raw_op = (operator_name or "").strip().lower()
+    op_alias = {
+        ">": "gt", ">=": "gte", "<": "lt", "<=": "lte",
+        "=": "eq", "==": "eq", "!=": "neq", "<>": "neq",
+    }
+    op = op_alias.get(raw_op, raw_op)
     vn = to_number(value)
     tn = to_number(target)
     if op == "contains":
         return str(target) in str(value or "")
+    if op == "not_contains":
+        return str(target) not in str(value or "")
+    if op == "between" and vn is not None:
+        parts = [to_number(x.strip()) for x in str(target or "").split(",")]
+        if len(parts) >= 2 and parts[0] is not None and parts[1] is not None:
+            return min(parts[0], parts[1]) <= vn <= max(parts[0], parts[1])
+        return False
     if vn is not None and tn is not None:
         return {"gt": vn > tn, "gte": vn >= tn, "lt": vn < tn, "lte": vn <= tn, "eq": vn == tn, "neq": vn != tn}.get(op, False)
     vs, ts = str(value or ""), str(target or "")
     return {"eq": vs == ts, "neq": vs != ts}.get(op, False)
+
+
+# 向后兼容别名（防旧代码引用 rmb_upper）
+rmb_upper = number_to_rmb_upper

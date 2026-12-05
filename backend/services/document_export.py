@@ -1020,8 +1020,18 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
             st = cell.get("style") or {}
             tc = ET.SubElement(tr, f"{W_PREFIX}tc")
             tc_pr = ET.SubElement(tc, f"{W_PREFIX}tcPr")
+            cs_val = int(span_map.get((r, c), 1) or 1)
             if c in col_w_dxa:
-                ET.SubElement(tc_pr, f"{W_PREFIX}tcW", {f"{W_PREFIX}w": str(col_w_dxa[c]), f"{W_PREFIX}type": "dxa"})
+                span_w = sum(col_w_dxa.get(ci, col_w_dxa[c]) for ci in range(c, min(cols_cnt, c + cs_val)))
+                ET.SubElement(tc_pr, f"{W_PREFIX}tcW", {f"{W_PREFIX}w": str(span_w), f"{W_PREFIX}type": "dxa"})
+            # 按 ECMA-376 OOXML 规范顺序：tcW -> gridSpan -> vMerge -> tcBorders -> shd -> textDirection -> vAlign
+            if (r, c) in span_map:
+                ET.SubElement(tc_pr, f"{W_PREFIX}gridSpan", {f"{W_PREFIX}val": str(span_map[(r, c)])})
+            vm = vmerge_map.get((r, c))
+            if vm == "restart":
+                ET.SubElement(tc_pr, f"{W_PREFIX}vMerge", {f"{W_PREFIX}val": "restart"})
+            elif vm == "continue":
+                ET.SubElement(tc_pr, f"{W_PREFIX}vMerge")
             # 单元格级边框 / 三线表首行底线 / 斜线表头
             bdr_sides = {
                 "top": st.get("borderTop"),
@@ -1055,18 +1065,6 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
                     ET.SubElement(tc_bdr, f"{W_PREFIX}top", {f"{W_PREFIX}val": "double", f"{W_PREFIX}sz": "6", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": "334155"})
                 if diag_cfg and diag_cfg.get("mode") in ("two", "three"):
                     ET.SubElement(tc_bdr, f"{W_PREFIX}tl2br", {f"{W_PREFIX}val": "single", f"{W_PREFIX}sz": "4", f"{W_PREFIX}space": "0", f"{W_PREFIX}color": b_hex})
-            if (r, c) in span_map:
-                ET.SubElement(tc_pr, f"{W_PREFIX}gridSpan", {f"{W_PREFIX}val": str(span_map[(r, c)])})
-            vm = vmerge_map.get((r, c))
-            if vm == "restart":
-                ET.SubElement(tc_pr, f"{W_PREFIX}vMerge", {f"{W_PREFIX}val": "restart"})
-            elif vm == "continue":
-                ET.SubElement(tc_pr, f"{W_PREFIX}vMerge")
-            valign = str(st.get("valign") or "").lower()
-            if valign in ("top", "middle", "center", "bottom"):
-                ET.SubElement(tc_pr, f"{W_PREFIX}vAlign", {f"{W_PREFIX}val": "center" if valign == "middle" else valign})
-            if str(st.get("writingMode") or "").startswith("vertical"):
-                ET.SubElement(tc_pr, f"{W_PREFIX}textDirection", {f"{W_PREFIX}val": "tbRl"})
             # 单元格底纹：优先用户手工 st.bg，其次 styleOpts + 主题预设
             bg = _css_color_to_hex6(st.get("bg")) or ""
             opt_bold = False
@@ -1095,6 +1093,11 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
                         bg = "F8FAFC"
             if len(bg) == 6:
                 ET.SubElement(tc_pr, f"{W_PREFIX}shd", {f"{W_PREFIX}val": "clear", f"{W_PREFIX}fill": bg.upper()})
+            if str(st.get("writingMode") or "").startswith("vertical"):
+                ET.SubElement(tc_pr, f"{W_PREFIX}textDirection", {f"{W_PREFIX}val": "tbRl"})
+            valign = str(st.get("valign") or "").lower()
+            if valign in ("top", "middle", "center", "bottom"):
+                ET.SubElement(tc_pr, f"{W_PREFIX}vAlign", {f"{W_PREFIX}val": "center" if valign == "middle" else valign})
             p = ET.SubElement(tc, f"{W_PREFIX}p")
             ppr = ET.SubElement(p, f"{W_PREFIX}pPr")
             al = st.get("align")
@@ -1139,17 +1142,25 @@ def _ooxml_report_grid_table(grid: dict[str, Any]) -> ET.Element:
                         t_el = ET.SubElement(run, f"{W_PREFIX}t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"})
                         t_el.text = str(r_it.get("text", ""))
                 else:
-                    run = ET.SubElement(p, f"{W_PREFIX}r")
-                    rpr = ET.SubElement(run, f"{W_PREFIX}rPr")
-                    if st.get("bold"):
-                        ET.SubElement(rpr, f"{W_PREFIX}b")
-                    if st.get("italic"):
-                        ET.SubElement(rpr, f"{W_PREFIX}i")
-                    ET.SubElement(rpr, f"{W_PREFIX}sz", {f"{W_PREFIX}val": str(fs)})
-                    if fg:
-                        ET.SubElement(rpr, f"{W_PREFIX}color", {f"{W_PREFIX}val": fg})
-                    t_el = ET.SubElement(run, f"{W_PREFIX}t")
-                    t_el.text = str(cell.get("display", ""))
+                    disp_lines = str(cell.get("display", "")).replace("\r\n", "\n").split("\n")
+                    for li, ln_txt in enumerate(disp_lines):
+                        if li > 0:
+                            ET.SubElement(ET.SubElement(p, f"{W_PREFIX}r"), f"{W_PREFIX}br")
+                        run = ET.SubElement(p, f"{W_PREFIX}r")
+                        rpr = ET.SubElement(run, f"{W_PREFIX}rPr")
+                        if st.get("bold") or opt_bold:
+                            ET.SubElement(rpr, f"{W_PREFIX}b")
+                        if st.get("italic"):
+                            ET.SubElement(rpr, f"{W_PREFIX}i")
+                        if st.get("underline"):
+                            ET.SubElement(rpr, f"{W_PREFIX}u", {f"{W_PREFIX}val": "single"})
+                        if st.get("strike"):
+                            ET.SubElement(rpr, f"{W_PREFIX}strike")
+                        ET.SubElement(rpr, f"{W_PREFIX}sz", {f"{W_PREFIX}val": str(fs)})
+                        if fg:
+                            ET.SubElement(rpr, f"{W_PREFIX}color", {f"{W_PREFIX}val": fg})
+                        t_el = ET.SubElement(run, f"{W_PREFIX}t", {"{http://www.w3.org/XML/1998/namespace}space": "preserve"})
+                        t_el.text = ln_txt
     return tbl
 
 
@@ -1960,6 +1971,8 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
         line_height_pt: float = 0.0,
         space_before: int = 80,
         space_after: int = 120,
+        p_style: str = "",
+        outline_lvl: int | None = None,
     ) -> ET.Element:
         nonlocal rid_seq
         jc = {"left": "left", "center": "center", "right": "right", "justify": "both", "distribute": "distribute"}.get(align, "left")
@@ -2065,9 +2078,12 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
             else:
                 run_xmls.append(r_xml)
 
+        pstyle_xml = f'<w:pStyle w:val="{xml_escape(p_style)}"/>' if p_style else ""
+        keep_next_xml = "<w:keepNext/>" if outline_lvl is not None else ""
+        outline_xml = f'<w:outlineLvl w:val="{int(outline_lvl)}"/>' if outline_lvl is not None else ""
         p_xml = (
             f'<w:p xmlns:w="{W_NS}" xmlns:r="{R_NS}">'
-            f'<w:pPr>{pbb_xml}<w:jc w:val="{jc}"/><w:spacing w:before="{space_before}" w:after="{space_after}"{lh_attr}/>{ind_xml}{pbdr_xml}{shd}</w:pPr>'
+            f'<w:pPr>{pstyle_xml}{keep_next_xml}{pbb_xml}{pbdr_xml}{shd}<w:spacing w:before="{space_before}" w:after="{space_after}"{lh_attr}/>{ind_xml}<w:jc w:val="{jc}"/>{outline_xml}</w:pPr>'
             f'{"".join(run_xmls)}</w:p>'
         )
         p_node = ET.fromstring(p_xml)
@@ -2147,6 +2163,8 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 line_height_pt=float(blk.get("lineHeightPt") or 0),
                 space_before=sb,
                 space_after=sa,
+                p_style=f"Heading{lvl}",
+                outline_lvl=lvl - 1,
             )
         elif btype == "paragraph":
             col = _css_color_to_hex6(blk.get("color")) or "1E293B"
@@ -2436,6 +2454,29 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
     <w:rFonts w:ascii="Calibri" w:eastAsia="微软雅黑" w:hAnsi="Calibri"/>
     <w:sz w:val="21"/><w:color w:val="1E293B"/>
   </w:rPr></w:rPrDefault></w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/><w:qFormat/>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:qFormat/>
+    <w:pPr><w:keepNext/><w:outlineLvl w:val="0"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="40"/><w:color w:val="0F2942"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2">
+    <w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:qFormat/>
+    <w:pPr><w:keepNext/><w:outlineLvl w:val="1"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="30"/><w:color w:val="1E3A8A"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3">
+    <w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:qFormat/>
+    <w:pPr><w:keepNext/><w:outlineLvl w:val="2"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="26"/><w:color w:val="1E3A8A"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading4">
+    <w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:qFormat/>
+    <w:pPr><w:keepNext/><w:outlineLvl w:val="3"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="23"/><w:color w:val="334155"/></w:rPr>
+  </w:style>
 </w:styles>"""
 
     hdr_center_pct = max(14, min(82, int(float(page.get("headerCenterWidth", 34) or 34))))
@@ -3672,33 +3713,50 @@ def export_document_to_pdf(
                         for cc in range(mc1, mc1 + cs):
                             if (rr, cc) != (mr1, mc1):
                                 skip_m.add((rr, cc))
-                total_h = sum(row_hs_pdf)
-                if total_h <= (top_y - bottom_y):
-                    _ensure_space(total_h + 6)
-                cur_y_pdf = y
-                row_tops_pdf: list[float] = []
+                # 预计算每个单元格的多行折行并动态撑高行高，避免长文本被截断丢字
+                cell_lines_map: dict[tuple[int, int], list[str]] = {}
                 for rr in range(g_rows):
-                    rh_cur = row_hs_pdf[rr]
-                    if cur_y_pdf - rh_cur < bottom_y:
-                        _new_page()
-                        cur_y_pdf = y
-                    row_tops_pdf.append(cur_y_pdf)
                     for cc in range(g_cols):
                         if (rr, cc) in skip_m:
                             continue
                         rs, cs = span_m.get((rr, cc), (1, 1))
                         c_obj = g_cells.get(f"{rr},{cc}") or {}
+                        raw_t = str(c_obj.get("display", "") or "")
+                        rw = sum(col_ws_pdf[cc:cc + cs])
+                        max_chars_line = max(4, int((rw - 8) / 5.4))
+                        wrapped: list[str] = []
+                        for seg in raw_t.replace("\r\n", "\n").split("\n"):
+                            if not seg:
+                                wrapped.append("")
+                            else:
+                                wrapped.extend(_wrap_text(seg, max_chars_line) or [""])
+                        cell_lines_map[(rr, cc)] = wrapped[:8]
+                        if rs == 1 and len(wrapped) > 1:
+                            row_hs_pdf[rr] = max(row_hs_pdf[rr], len(wrapped[:8]) * 11.5 + 8.0)
+
+                total_h = sum(row_hs_pdf)
+                if total_h <= (top_y - bottom_y):
+                    _ensure_space(total_h + 6)
+                cur_y_pdf = y
+                repeat_hdr_pdf = bool(g.get("repeatHeader") or s_opts_pdf.get("headerRow"))
+
+                def _draw_pdf_grid_row(rr_draw: int, y_top_draw: float) -> None:
+                    for cc in range(g_cols):
+                        if (rr_draw, cc) in skip_m:
+                            continue
+                        rs, cs = span_m.get((rr_draw, cc), (1, 1))
+                        c_obj = g_cells.get(f"{rr_draw},{cc}") or {}
                         c_st = c_obj.get("style") or {}
                         bg_rgb = _hex6_to_pdf_rgb(c_st.get("bg"))
                         fg_rgb = _hex6_to_pdf_rgb(c_st.get("color")) or (0.12, 0.16, 0.23)
                         if not bg_rgb:
-                            if s_opts_pdf.get("headerRow") and rr == 0:
+                            if s_opts_pdf.get("headerRow") and rr_draw == 0:
                                 bg_rgb = (0.12, 0.23, 0.54) if tbl_key_pdf == "zebra" else ((0.20, 0.25, 0.33) if tbl_key_pdf == "header_accent" else ((0.02, 0.59, 0.41) if tbl_key_pdf == "green_grid" else (0.93, 0.95, 1.0)))
                                 if tbl_key_pdf in ("zebra", "header_accent", "green_grid"):
                                     fg_rgb = (1.0, 1.0, 1.0)
-                            elif s_opts_pdf.get("totalRow") and rr == g_rows - 1:
+                            elif s_opts_pdf.get("totalRow") and rr_draw == g_rows - 1:
                                 bg_rgb = (0.95, 0.96, 0.98)
-                            elif s_opts_pdf.get("bandedRows") and rr % 2 == 1:
+                            elif s_opts_pdf.get("bandedRows") and rr_draw % 2 == 1:
                                 bg_rgb = (0.93, 0.99, 0.96) if tbl_key_pdf == "green_grid" else (0.97, 0.98, 0.99)
                             elif (s_opts_pdf.get("firstCol") and cc == 0) or (s_opts_pdf.get("lastCol") and cc == g_cols - 1):
                                 bg_rgb = (0.97, 0.98, 0.99)
@@ -3706,18 +3764,31 @@ def export_document_to_pdf(
                                 bg_rgb = (1.0, 1.0, 1.0)
                         rx = col_xs_pdf[cc]
                         rw = sum(col_ws_pdf[cc:cc + cs])
-                        rh = sum(row_hs_pdf[rr:min(g_rows, rr + rs)])
-                        ry = cur_y_pdf - rh
+                        rh = sum(row_hs_pdf[rr_draw:min(g_rows, rr_draw + rs)])
+                        ry = y_top_draw - rh
                         stroke_rgb = None if tbl_st_pdf in ("borderless", "three_line") else (_hex6_to_pdf_rgb(c_st.get("borderColor")) or (0.20, 0.25, 0.33))
                         _draw_rect(rx, ry, rw, rh, fill=bg_rgb, stroke=stroke_rgb)
                         if tbl_st_pdf == "three_line":
-                            if rr == 0:
-                                _draw_line(rx, cur_y_pdf, rx + rw, cur_y_pdf, rgb=(0.06, 0.09, 0.16), lw=1.4)
+                            if rr_draw == 0:
+                                _draw_line(rx, y_top_draw, rx + rw, y_top_draw, rgb=(0.06, 0.09, 0.16), lw=1.4)
                                 _draw_line(rx, ry, rx + rw, ry, rgb=(0.06, 0.09, 0.16), lw=0.8)
-                            if rr + rs >= g_rows:
+                            if rr_draw + rs >= g_rows:
                                 _draw_line(rx, ry, rx + rw, ry, rgb=(0.06, 0.09, 0.16), lw=1.4)
-                        txt_c = str(c_obj.get("display", "") or "")[:max(8, int(rw / 5.5))]
-                        _draw_text(rx + 4, ry + rh / 2.0 - 3.5, txt_c, size=8.8, rgb=fg_rgb)
+                        lns = cell_lines_map.get((rr_draw, cc)) or [""]
+                        tot_txt_h = len(lns) * 11.2
+                        base_y = ry + (rh + tot_txt_h) / 2.0 - 9.0
+                        for li, ltxt in enumerate(lns):
+                            _draw_text(rx + 4, base_y - li * 11.2, ltxt, size=8.8, rgb=fg_rgb)
+
+                for rr in range(g_rows):
+                    rh_cur = row_hs_pdf[rr]
+                    if cur_y_pdf - rh_cur < bottom_y:
+                        _new_page()
+                        cur_y_pdf = y
+                        if repeat_hdr_pdf and rr > 0 and g_rows > 1:
+                            _draw_pdf_grid_row(0, cur_y_pdf)
+                            cur_y_pdf -= row_hs_pdf[0]
+                    _draw_pdf_grid_row(rr, cur_y_pdf)
                     cur_y_pdf -= rh_cur
                 y = cur_y_pdf - 10
             else:
@@ -3981,7 +4052,7 @@ def export_document_to_pdf(
         elif bt == "code":
             c_sz = 8.2
             c_lines = _wrap_text(str(blk.get("code") or ""), (content_w - 18.0) / c_sz, mono=True) or [""]
-            shown = c_lines[:18]
+            shown = c_lines[:120]
             box_h = 18.0 + len(shown) * 12.2 + 4.0
             _ensure_space(box_h + 6)
             _draw_rect(margin, y - box_h, content_w, box_h, fill=(0.95, 0.96, 0.98), stroke=(0.8, 0.84, 0.88))

@@ -555,8 +555,8 @@ def parse_excel_sheet_to_report_template(
     filename: str = "template.xlsx",
     sheet_name: str | None = None,
     *,
-    max_rows: int = 120,
-    max_cols: int = 40,
+    max_rows: int = 500,
+    max_cols: int = 60,
 ) -> dict[str, Any]:
     """将 .xlsx / .xlsm / .xls 中指定工作表高保真转为 Report 可二次加工的报表 Sheet 结构（保留公式、样式、合并、四边边框、行列宽高、冻结与打印设置）。"""
     ext = Path(filename).suffix.lower()
