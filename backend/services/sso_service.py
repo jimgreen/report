@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
@@ -34,9 +35,11 @@ SUPPORTED_SSO_TYPES = {
 }
 
 _STATE_CACHE: dict[str, tuple[int, float]] = {}
+_STATE_LOCK = threading.Lock()
 
 
 def _cleanup_states() -> None:
+    """清理过期的 SSO state（调用方需持有 _STATE_LOCK）。"""
     now_ts = time.time()
     expired = [k for k, (_, exp) in _STATE_CACHE.items() if exp <= now_ts]
     for k in expired:
@@ -119,14 +122,10 @@ def _get_provider_raw(provider_id: int) -> dict[str, Any]:
 
 
 def build_authorize_url(provider_id: int, redirect_uri: str = "") -> dict[str, Any]:
-    """生成带一次性防 CSRF state 的外部认证跳转链接。"""
-    _cleanup_states()
+    """生成带一次性防 CSRF state 的外部认证跳转链接（锁定服务端 redirect_uri 防开放重定向）。"""
     prov = _get_provider_raw(provider_id)
     if not prov.get("enabled", True):
         raise ValueError(f"SSO 提供商 #{provider_id} 已被禁用")
-    if len(_STATE_CACHE) >= 2048:
-        for k in list(_STATE_CACHE.keys())[:512]:
-            _STATE_CACHE.pop(k, None)
     cfg = prov["config"] or {}
     auth_url = str(cfg.get("authorize_url") or "").strip()
     if not auth_url:
@@ -136,12 +135,31 @@ def build_authorize_url(provider_id: int, redirect_uri: str = "") -> dict[str, A
             "feishu": "https://open.feishu.cn/open-apis/authen/v1/authorize",
         }
         auth_url = defaults.get(prov["provider_type"], "https://idp.example.com/oauth2/authorize")
+    # 锁定服务端配置的 redirect_uri，阻断外部 query 参数篡改导致的开放重定向/授权码劫持
+    cfg_redirect = str(cfg.get("redirect_uri") or "").strip()
+    req_redirect = str(redirect_uri or "").strip()
+    if cfg_redirect:
+        if req_redirect and req_redirect != cfg_redirect:
+            raise ValueError("安全拦截：SSO redirect_uri 必须与服务端配置严格一致")
+        safe_redirect = cfg_redirect
+    elif req_redirect:
+        pr = urlparse(req_redirect)
+        if pr.scheme not in ("http", "https") or not pr.netloc:
+            raise ValueError("非法的 SSO redirect_uri")
+        safe_redirect = req_redirect
+    else:
+        safe_redirect = ""
     state = secrets.token_urlsafe(24)
-    _STATE_CACHE[state] = (provider_id, time.time() + 600)
+    with _STATE_LOCK:
+        _cleanup_states()
+        if len(_STATE_CACHE) >= 2048:
+            for k in list(_STATE_CACHE.keys())[:512]:
+                _STATE_CACHE.pop(k, None)
+        _STATE_CACHE[state] = (provider_id, time.time() + 600)
     params = {
         "response_type": "code",
         "client_id": str(cfg.get("client_id") or ""),
-        "redirect_uri": redirect_uri or str(cfg.get("redirect_uri") or ""),
+        "redirect_uri": safe_redirect,
         "scope": str(cfg.get("scope") or "openid profile email"),
         "state": state,
     }
@@ -162,8 +180,9 @@ def exchange_sso_callback(
     mock_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """校验 state 并用授权码换取外部用户信息，自动映射本地账号并签发系统 Session。"""
-    _cleanup_states()
-    rec = _STATE_CACHE.pop(state, None)
+    with _STATE_LOCK:
+        _cleanup_states()
+        rec = _STATE_CACHE.pop(state, None)
     if not rec or rec[0] != provider_id or rec[1] < time.time():
         raise ValueError("SSO state 无效或已过期，请重新发起登录")
 

@@ -67,8 +67,16 @@ function _buildTsdbSparklineSvg(rows) {
 
 export async function renderTsdbPanel(container, ctx, state = {}) {
   const curState = state;
-  const loadAndDraw = async () => {
-    container.innerHTML = `<div class="empty-cell">...</div>`;
+  let inFlight = false;
+  const loadAndDraw = async (isAuto = false) => {
+    if (inFlight) return;
+    if (isAuto) {
+      const ae = document.activeElement;
+      if (ae && container.contains(ae) && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName)) return;
+    }
+    inFlight = true;
+    try {
+    if (!isAuto) container.innerHTML = `<div class="empty-cell">...</div>`;
     let overview = { job_count: 0, running_count: 0, total_points: 0, avg_lag_ms: 0 };
     let jobs = [];
     try {
@@ -228,7 +236,7 @@ export async function renderTsdbPanel(container, ctx, state = {}) {
             curState.timerId = null;
             return;
           }
-          loadAndDraw();
+          loadAndDraw(true);
         }, 2000);
       }
     });
@@ -382,6 +390,9 @@ export async function renderTsdbPanel(container, ctx, state = {}) {
         }
       });
     });
+    } finally {
+      inFlight = false;
+    }
   };
   await loadAndDraw();
 }

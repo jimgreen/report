@@ -588,12 +588,13 @@ export class SheetDesigner {
       }, 180);
     });
 
-    // 全局键盘快捷键（仅当报表设计器激活且不在输入框内时触发）
+    // 全局键盘快捷键（仅当报表设计器激活、无弹窗且不在输入框/可编辑节点内时触发）
     window.addEventListener("keydown", (e) => {
       const panel = document.getElementById("view-sheetDesigner");
       if (!panel || !panel.classList.contains("active") || !this.sheet) return;
+      if (document.querySelector(".modal-backdrop.open")) return;
       const tag = (document.activeElement && document.activeElement.tagName) || "";
-      const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+      const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(tag) || Boolean(document.activeElement?.isContentEditable);
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b" && !inInput) {
         e.preventDefault(); this.toggleStyle("bold"); return;
@@ -3399,6 +3400,22 @@ export class SheetDesigner {
       });
     }
 
+    // 粘贴结构化条件格式（将剪贴板相对偏移重映射到目标粘贴区间）
+    if ((mode === "all" || mode === "style") && Array.isArray(clip.condFormats) && clip.condFormats.length) {
+      this.sheet.conditionalFormats = this.sheet.conditionalFormats || [];
+      clip.condFormats.forEach((cf) => {
+        const copyCf = JSON.parse(JSON.stringify(cf));
+        const nr1 = r1 + Number(cf.dr1 ?? 0);
+        const nc1 = c1 + Number(cf.dc1 ?? 0);
+        const nr2 = r1 + Number(cf.dr2 ?? cf.dr1 ?? 0);
+        const nc2 = c1 + Number(cf.dc2 ?? cf.dc1 ?? 0);
+        delete copyCf.dr1; delete copyCf.dc1; delete copyCf.dr2; delete copyCf.dc2;
+        copyCf.r1 = nr1; copyCf.c1 = nc1; copyCf.r2 = nr2; copyCf.c2 = nc2;
+        copyCf.range = `${colToLetters(nc1)}${nr1 + 1}:${colToLetters(nc2)}${nr2 + 1}`;
+        this.sheet.conditionalFormats.push(copyCf);
+      });
+    }
+
     // 粘贴内嵌/浮动图表与图片控件
     if (mode === "all" && Array.isArray(clip.charts) && clip.charts.length) {
       this.sheet.charts = this.sheet.charts || [];
@@ -4080,24 +4097,55 @@ export class SheetDesigner {
     if (Array.isArray(this.sheet.conditionalFormats)) {
       this.sheet.conditionalFormats = this.sheet.conditionalFormats
         .map((cf) => {
-          if (!cf?.range) return cf;
-          const parts = String(cf.range).split(":");
-          const p1 = fromA1(parts[0]?.trim());
-          const p2 = fromA1((parts[1] || parts[0])?.trim());
-          if (!p1 || !p2) return cf;
-          const lo = Math.min(p1.r, p2.r), hi = Math.max(p1.r, p2.r);
+          if (!cf) return null;
+          let lo, hi, cLo, cHi;
+          if (cf.range) {
+            const parts = String(cf.range).split(":");
+            const p1 = fromA1(parts[0]?.trim());
+            const p2 = fromA1((parts[1] || parts[0])?.trim());
+            if (!p1 || !p2) return cf;
+            lo = Math.min(p1.r, p2.r); hi = Math.max(p1.r, p2.r);
+            cLo = Math.min(p1.c, p2.c); cHi = Math.max(p1.c, p2.c);
+          } else if (cf.r1 != null && cf.r2 != null) {
+            lo = Math.min(Number(cf.r1), Number(cf.r2)); hi = Math.max(Number(cf.r1), Number(cf.r2));
+            cLo = Number(cf.c1 ?? 0); cHi = Number(cf.c2 ?? cLo);
+          } else {
+            return cf;
+          }
           if (delToRow !== null && lo >= pivotRow && hi <= delToRow) return null;
           let nr1 = mapRow(lo);
           let nr2 = mapRow(hi);
           if (nr1 === null) nr1 = pivotRow;
           if (nr2 === null) nr2 = Math.max(nr1, pivotRow - 1);
           if (nr2 < nr1) return null;
-          const cLo = Math.min(p1.c, p2.c), cHi = Math.max(p1.c, p2.c);
           cf.r1 = nr1; cf.r2 = nr2; cf.c1 = cLo; cf.c2 = cHi;
-          cf.range = `${colToLetters(cLo)}${nr1 + 1}:${colToLetters(cHi)}${nr2 + 1}`;
+          if (cf.range) cf.range = `${colToLetters(cLo)}${nr1 + 1}:${colToLetters(cHi)}${nr2 + 1}`;
           return cf;
         })
         .filter(Boolean);
+    }
+    if (Array.isArray(this.sheet.rowGroups)) {
+      this.sheet.rowGroups = this.sheet.rowGroups
+        .map((rg) => {
+          const lo = Number(rg.r1 ?? 0), hi = Number(rg.r2 ?? lo);
+          if (delToRow !== null && lo >= pivotRow && hi <= delToRow) return null;
+          let nr1 = mapRow(lo);
+          let nr2 = mapRow(hi);
+          if (nr1 === null) nr1 = pivotRow;
+          if (nr2 === null) nr2 = Math.max(nr1, pivotRow - 1);
+          if (nr2 < nr1) return null;
+          return { ...rg, r1: nr1, r2: nr2 };
+        })
+        .filter(Boolean);
+    }
+    if (Number(this.sheet.repeatHeaderRows || 0) > 0) {
+      const curHdr = Number(this.sheet.repeatHeaderRows);
+      if (delToRow !== null) {
+        const delOverlap = Math.max(0, Math.min(curHdr - 1, delToRow) - pivotRow + 1);
+        this.sheet.repeatHeaderRows = Math.max(0, curHdr - delOverlap);
+      } else if (pivotRow < curHdr) {
+        this.sheet.repeatHeaderRows = curHdr + delta;
+      }
     }
     if (this.sheet.freeze?.row > 0) {
       const nfr = mapRow(this.sheet.freeze.row - 1);
@@ -4148,24 +4196,36 @@ export class SheetDesigner {
     if (Array.isArray(this.sheet.conditionalFormats)) {
       this.sheet.conditionalFormats = this.sheet.conditionalFormats
         .map((cf) => {
-          if (!cf?.range) return cf;
-          const parts = String(cf.range).split(":");
-          const p1 = fromA1(parts[0]?.trim());
-          const p2 = fromA1((parts[1] || parts[0])?.trim());
-          if (!p1 || !p2) return cf;
-          const lo = Math.min(p1.c, p2.c), hi = Math.max(p1.c, p2.c);
+          if (!cf) return null;
+          let lo, hi, rLo, rHi;
+          if (cf.range) {
+            const parts = String(cf.range).split(":");
+            const p1 = fromA1(parts[0]?.trim());
+            const p2 = fromA1((parts[1] || parts[0])?.trim());
+            if (!p1 || !p2) return cf;
+            lo = Math.min(p1.c, p2.c); hi = Math.max(p1.c, p2.c);
+            rLo = Math.min(p1.r, p2.r); rHi = Math.max(p1.r, p2.r);
+          } else if (cf.c1 != null && cf.c2 != null) {
+            lo = Math.min(Number(cf.c1), Number(cf.c2)); hi = Math.max(Number(cf.c1), Number(cf.c2));
+            rLo = Number(cf.r1 ?? 0); rHi = Number(cf.r2 ?? rLo);
+          } else {
+            return cf;
+          }
           if (delToCol !== null && lo >= pivotCol && hi <= delToCol) return null;
           let nc1 = mapCol(lo);
           let nc2 = mapCol(hi);
           if (nc1 === null) nc1 = pivotCol;
           if (nc2 === null) nc2 = Math.max(nc1, pivotCol - 1);
           if (nc2 < nc1) return null;
-          const rLo = Math.min(p1.r, p2.r), rHi = Math.max(p1.r, p2.r);
           cf.r1 = rLo; cf.r2 = rHi; cf.c1 = nc1; cf.c2 = nc2;
-          cf.range = `${colToLetters(nc1)}${rLo + 1}:${colToLetters(nc2)}${rHi + 1}`;
+          if (cf.range) cf.range = `${colToLetters(nc1)}${rLo + 1}:${colToLetters(nc2)}${rHi + 1}`;
           return cf;
         })
         .filter(Boolean);
+    }
+    if (this.sheet.groupSubtotal && typeof this.sheet.groupSubtotal === "object" && this.sheet.groupSubtotal.labelCol != null) {
+      const nlc = mapCol(Number(this.sheet.groupSubtotal.labelCol));
+      this.sheet.groupSubtotal.labelCol = nlc === null ? Math.max(0, pivotCol) : nlc;
     }
     if (this.sheet.freeze?.col > 0) {
       const nfc = mapCol(this.sheet.freeze.col - 1);

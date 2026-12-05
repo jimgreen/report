@@ -3430,10 +3430,24 @@ async function bootstrap() {
       if (ex?.params && typeof ex.params === "object") ticketExtraParams = ex.params;
     } catch (err) {
       try { window.parent?.postMessage({ type: "report:error", payload: { message: err?.message || "嵌入票据无效" } }, "*"); } catch { /* ignore */ }
+    } finally {
+      try {
+        const cleanQs = new URLSearchParams(window.location.search);
+        cleanQs.delete("ticket");
+        cleanQs.delete("token");
+        const qStr = cleanQs.toString();
+        window.history.replaceState({}, "", window.location.pathname + (qStr ? `?${qStr}` : "") + window.location.hash);
+      } catch { /* ignore */ }
     }
   } else if (urlTok) {
     localStorage.setItem("report_token", urlTok);
     await refreshAuthUI();
+    try {
+      const cleanQs = new URLSearchParams(window.location.search);
+      cleanQs.delete("token");
+      const qStr = cleanQs.toString();
+      window.history.replaceState({}, "", window.location.pathname + (qStr ? `?${qStr}` : "") + window.location.hash);
+    } catch { /* ignore */ }
   }
   const ssoTok = urlQs.get("sso_token");
   const ssoCode = urlQs.get("code");

@@ -846,8 +846,24 @@ export function initAiConsole(deps) {
     hostEl.appendChild(bar);
   };
 
+  const _disposeChartsIn = (root) => {
+    if (!root) return;
+    try {
+      const ec = window.echarts;
+      if (ec && typeof ec.getInstanceByDom === "function") {
+        root.querySelectorAll("div, canvas").forEach((el) => {
+          const inst = ec.getInstanceByDom(el);
+          if (inst) {
+            try { inst.dispose(); } catch { /* ignore */ }
+          }
+        });
+      }
+    } catch { /* ignore */ }
+  };
+
   const renderResultPane = (item) => {
     if (!resViewport) return;
+    _disposeChartsIn(resViewport);
     if (!item) {
       resViewport.innerHTML = `<div class="ai-result-empty">—</div>`;
       if (resTitle) resTitle.textContent = "—";
@@ -1261,7 +1277,7 @@ export function initAiConsole(deps) {
       if (ackEl) { ackEl.className = "ai-ack-pill done"; ackEl.textContent = "完成"; }
       if (statusRow) {
         statusRow.className = "ai-step-row is-ok";
-        statusRow.innerHTML = `<span>✓ 解构完成 · ${res.widget_count || 0} 个组件 · ${res.skin_key || ""}</span><span class="mono">${elapsed}ms</span>`;
+        statusRow.innerHTML = `<span>✓ 解构完成 · ${Number(res.widget_count || 0)} 个组件 · ${_esc(res.skin_key || "")}</span><span class="mono">${elapsed}ms</span>`;
       }
       const engLabel = res.engine_used === "vlm" ? `多模态 VLM (${res.vlm_model || ""})` : "本地 CV v2";
       const comps = (res.widget_summary || []).map((it) => `<code>${_esc(it.title)}</code>`).join(" ");

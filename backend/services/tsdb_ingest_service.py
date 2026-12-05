@@ -97,16 +97,25 @@ def build_tsdb_downsample_query(
     if not re.match(r"^-\d+[smhdwy]$", safe_start):
         safe_start = "-24h"
     start_expr = safe_start
+    def _q_col(c: str) -> str:
+        clean_c = re.sub(r"[^a-zA-Z0-9_]", "", str(c or ""))
+        if not clean_c:
+            return "`val`"
+        if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", clean_c):
+            return clean_c
+        return f"`{clean_c}`"
+
     if eng == "tdengine":
         sql_fn = SQL_AGG_MAP[agg]
+        q_tcol = _q_col(tcol)
         if win == "raw":
-            cols = ", ".join([tcol] + metrics)
-            return f"SELECT {cols} FROM {tbl} WHERE {tcol} >= NOW - {start_expr.lstrip('-')} ORDER BY {tcol} DESC LIMIT {lim}"
-        sel = ", ".join(f"{sql_fn}({m}) AS {m}" for m in metrics)
+            cols = ", ".join([q_tcol] + [_q_col(m) for m in metrics])
+            return f"SELECT {cols} FROM {tbl} WHERE {q_tcol} >= NOW - {start_expr.lstrip('-')} ORDER BY {q_tcol} DESC LIMIT {lim}"
+        sel = ", ".join(f"{sql_fn}({_q_col(m)}) AS {_q_col(m)}" for m in metrics)
         return (
-            f"SELECT _wstart AS {tcol}, {sel} FROM {tbl} "
-            f"WHERE {tcol} >= NOW - {start_expr.lstrip('-')} "
-            f"INTERVAL({win}) FILL(PREV) ORDER BY {tcol} DESC LIMIT {lim}"
+            f"SELECT _wstart AS {q_tcol}, {sel} FROM {tbl} "
+            f"WHERE {q_tcol} >= NOW - {start_expr.lstrip('-')} "
+            f"INTERVAL({win}) FILL(PREV) ORDER BY {q_tcol} DESC LIMIT {lim}"
         )
 
     if eng == "influxdb":
@@ -126,21 +135,33 @@ def build_tsdb_downsample_query(
 
     # ClickHouse
     ch_fn = "argMax" if agg == "last" else SQL_AGG_MAP[agg].lower()
+    q_tcol = _q_col(tcol)
     m_st = re.match(r"^-(\d+)([smhdwy])$", safe_start)
     ch_unit_map = {"s": "SECOND", "m": "MINUTE", "h": "HOUR", "d": "DAY", "w": "WEEK", "y": "YEAR"}
-    ch_where = f"WHERE {tcol} >= now() - INTERVAL {m_st.group(1)} {ch_unit_map[m_st.group(2)]} " if m_st else ""
+    ch_where = f"WHERE {q_tcol} >= now() - INTERVAL {m_st.group(1)} {ch_unit_map[m_st.group(2)]} " if m_st else ""
     if win == "raw":
-        cols = ", ".join([tcol] + metrics)
-        return f"SELECT {cols} FROM {tbl} {ch_where}ORDER BY {tcol} DESC LIMIT {lim}"
+        cols = ", ".join([q_tcol] + [_q_col(m) for m in metrics])
+        return f"SELECT {cols} FROM {tbl} {ch_where}ORDER BY {q_tcol} DESC LIMIT {lim}"
     ch_iv = CH_INTERVAL_MAP.get(win, "1 MINUTE")
     if ch_fn == "argMax":
-        sel = ", ".join(f"argMax({m}, {tcol}) AS {m}" for m in metrics)
+        sel = ", ".join(f"argMax({_q_col(m)}, {q_tcol}) AS {_q_col(m)}" for m in metrics)
     else:
-        sel = ", ".join(f"{ch_fn}({m}) AS {m}" for m in metrics)
+        sel = ", ".join(f"{ch_fn}({_q_col(m)}) AS {_q_col(m)}" for m in metrics)
     return (
-        f"SELECT toStartOfInterval({tcol}, INTERVAL {ch_iv}) AS bucket_ts, {sel} "
+        f"SELECT toStartOfInterval({q_tcol}, INTERVAL {ch_iv}) AS bucket_ts, {sel} "
         f"FROM {tbl} {ch_where}GROUP BY bucket_ts ORDER BY bucket_ts DESC LIMIT {lim}"
     )
+
+
+def _epoch_to_seconds(num: int) -> float:
+    """精确区分纳秒(>=1e17) / 微秒(>=1e14) / 毫秒(>=1e11) / 秒。"""
+    if num >= 10**17:
+        return num / 1e9
+    if num >= 10**14:
+        return num / 1e6
+    if num >= 10**11:
+        return num / 1e3
+    return float(num)
 
 
 def _normalize_ts_str(raw_ts: Any, fallback: str) -> str:
@@ -151,13 +172,7 @@ def _normalize_ts_str(raw_ts: Any, fallback: str) -> str:
     local_tz = datetime.now(timezone.utc).astimezone().tzinfo
     try:
         if s.isdigit():
-            num = int(s)
-            if num > 10**15:
-                sec = num / 1e9
-            elif num > 10**12:
-                sec = num / 1e3
-            else:
-                sec = float(num)
+            sec = _epoch_to_seconds(int(s))
             return datetime.fromtimestamp(sec, tz=local_tz).strftime("%Y-%m-%d %H:%M:%S")
         dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
         if dt.tzinfo is not None:
@@ -187,13 +202,7 @@ def parse_influx_line_protocol(text: str) -> list[dict[str, Any]]:
         device_id = tags.get("device_id") or tags.get("host") or tags.get("station") or measurement
         ts_iso = now_iso()
         if len(parts) >= 3 and parts[2].strip().isdigit():
-            raw_ts = int(parts[2].strip())
-            if raw_ts > 10**15:
-                sec = raw_ts / 1e9
-            elif raw_ts > 10**12:
-                sec = raw_ts / 1e3
-            else:
-                sec = float(raw_ts)
+            sec = _epoch_to_seconds(int(parts[2].strip()))
             ts_iso = datetime.fromtimestamp(sec, tz=timezone.utc).astimezone().replace(microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
         for fkv in parts[1].split(","):
             if "=" not in fkv:

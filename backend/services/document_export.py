@@ -16,7 +16,20 @@ import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
-from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import escape as _raw_xml_escape
+
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _xml_clean_text(s: Any) -> str:
+    """剥除 XML 1.0 非法控制字符，防止损坏 DOCX/OOXML 解析。"""
+    return _XML_CTRL_RE.sub("", "" if s is None else str(s))
+
+
+def xml_escape(s: Any) -> str:
+    """安全转义 XML 文本与属性值（剥除控制字符并转义双引号/单引号）。"""
+    return _raw_xml_escape(_xml_clean_text(s), {'"': "&quot;", "'": "&apos;"})
+
 
 from backend.db import get_doc_templates_dir
 from backend.services.doc_shapes_catalog import (
@@ -25,7 +38,14 @@ from backend.services.doc_shapes_catalog import (
     get_shape_spec,
     render_shape_svg_py,
 )
-from backend.services.document_engine import EXPR_RE, MUSTACHE_RE, W_NS, W_PREFIX
+from backend.services.document_engine import (
+    EXPR_RE,
+    MUSTACHE_RE,
+    W_NS,
+    W_PREFIX,
+    _safe_docx_zip_check,
+    _safe_xml_fromstring,
+)
 
 # 注册全部常见 OOXML 命名空间，防止修改原模板 XML 时前缀变化
 _OOXML_NS = {
@@ -1395,12 +1415,13 @@ def _inject_template_docx(template_bytes: bytes, rendered: dict[str, Any]) -> by
     resolved_map: dict[str, dict[str, Any]] = rendered.get("resolvedBindings") or {}
 
     with zipfile.ZipFile(io.BytesIO(template_bytes), "r") as zin:
+        _safe_docx_zip_check(zin)
         files: dict[str, bytes] = {name: zin.read(name) for name in zin.namelist()}
 
     # 1. 读取/准备 document.xml.rels，记录最大 rId
     rels_path = "word/_rels/document.xml.rels"
     if rels_path in files:
-        rels_root = ET.fromstring(files[rels_path])
+        rels_root = _safe_xml_fromstring(files[rels_path])
     else:
         rels_root = ET.Element(f"{{{REL_NS}}}Relationships")
 
@@ -2548,9 +2569,34 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 _add_p(line or " ", sz=19, color="0F172A", fill="F1F5F9", font_family="Consolas", space_before=0, space_after=20)
         elif btype == "barcode":
             _add_p(f"[{blk.get('codeType', 'barcode').upper()}] {blk.get('text', '')}", bold=True, sz=20, color="1E293B", align="center", fill="F1F5F9")
+        elif btype == "image":
+            raw_img_u = resolve_upload_img_to_data_url(str(blk.get("imageDataUrl") or blk.get("url") or blk.get("src") or "").strip())
+            if raw_img_u.startswith("data:image/") and "," in raw_img_u:
+                import base64 as _b64_img
+                hdr_p, b64_p = raw_img_u.split(",", 1)
+                msub = hdr_p.split("data:image/", 1)[1].split(";", 1)[0].lower()
+                iext = "jpg" if msub in ("jpeg", "jpg") else ("gif" if msub == "gif" else "png")
+                try:
+                    ibytes = _b64_img.b64decode(b64_p)
+                except Exception:
+                    ibytes = b""
+                if ibytes:
+                    rid_seq += 1
+                    rid = f"rId{rid_seq}"
+                    mname = f"media/doc_img_{rid_seq}.{iext}"
+                    media_files[f"word/{mname}"] = ibytes
+                    rels_items.append((rid, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", mname, False))
+                    w_px = max(80, min(640, int(blk.get("width") or 460)))
+                    h_px = max(60, min(480, int(blk.get("height") or int(w_px * 0.56))))
+                    for pel in _ooxml_image_paragraph(rid, rid_seq, caption=str(blk.get("caption") or blk.get("title") or ""), cx=w_px * 9525, cy=h_px * 9525, align=str(blk.get("align") or "center")):
+                        body_el.append(pel)
         elif btype == "divider":
+            d_hex = re.sub(r"[^0-9A-Fa-f]", "", str(blk.get("color") or "CBD5E1"))
+            if len(d_hex) != 6:
+                d_hex = "CBD5E1"
+            d_sz = max(4, min(48, int(round(float(blk.get("height") or 1) * 6))))
             body_el.append(ET.fromstring(
-                f'<w:p xmlns:w="{W_NS}"><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="CBD5E1"/></w:pBdr></w:pPr></w:p>'
+                f'<w:p xmlns:w="{W_NS}"><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="{d_sz}" w:space="1" w:color="{d_hex.upper()}"/></w:pBdr></w:pPr></w:p>'
             ))
         elif btype == "pagebreak":
             body_el.append(ET.fromstring(f'<w:p xmlns:w="{W_NS}"><w:r><w:br w:type="page"/></w:r></w:p>'))
@@ -3265,8 +3311,25 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
             blocks_html.append('<div style="page-break-before:always;border-top:1px dashed #2563EB;margin:18px 0"></div>')
         elif bt == "barcode":
             blocks_html.append(f'<div style="text-align:center;margin:12px 0">{blk.get("svg", "")}<div style="font-size:11px;color:#64748B">{html.escape(blk.get("text", ""))}</div></div>')
+        elif bt == "image":
+            img_u = resolve_upload_img_to_data_url(str(blk.get("imageDataUrl") or blk.get("url") or blk.get("src") or "").strip())
+            if img_u and re.match(r"^(https?://|data:image/(?:png|jpe?g|gif|webp);base64,|/(?!/))", img_u, re.IGNORECASE):
+                iw = max(60, min(900, int(blk.get("width") or 480)))
+                ialign = str(blk.get("align") or "center").lower()
+                if ialign not in ("left", "center", "right"):
+                    ialign = "center"
+                cap = html.escape(str(blk.get("caption") or ""))
+                blocks_html.append(
+                    f'<figure style="margin:12px 0;text-align:{ialign};"><img src="{html.escape(img_u, quote=True)}" alt="{cap}" style="max-width:100%;width:{iw}px;height:auto;border-radius:4px;"/>'
+                    + (f'<figcaption style="font-size:11px;color:#64748B;margin-top:4px;">{cap}</figcaption>' if cap else "")
+                    + "</figure>"
+                )
         elif bt == "divider":
-            blocks_html.append('<hr style="border:none;border-top:1px solid #CBD5E1;margin:14px 0"/>')
+            d_col = str(blk.get("color") or "#CBD5E1").strip()
+            if not re.fullmatch(r"#[0-9A-Fa-f]{3,8}", d_col):
+                d_col = "#CBD5E1"
+            d_h = max(1, min(12, int(round(float(blk.get("height") or 1)))))
+            blocks_html.append(f'<hr style="border:none;border-top:{d_h}px solid {d_col};margin:14px 0"/>')
         elif bt == "pagebreak":
             blocks_html.append('<div style="page-break-before:always;border-top:1px dashed #CBD5E1;margin:18px 0"></div>')
         elif bt == "signature":
@@ -4120,11 +4183,13 @@ def export_document_to_pdf(
                             cx_cur += cw_i
                         y -= row_h
                     y -= 9
-        elif bt == "chart":
-            img_url = resolve_upload_img_to_data_url(str(blk.get("imageDataUrl") or (blk.get("style") or {}).get("url") or ""))
+        elif bt in ("chart", "image"):
+            img_url = resolve_upload_img_to_data_url(
+                str(blk.get("imageDataUrl") or blk.get("url") or blk.get("src") or (blk.get("style") or {}).get("url") or "")
+            )
             is_jpeg = img_url.startswith("data:image/jpeg;base64,") or img_url.startswith("data:image/jpg;base64,")
             is_png = img_url.startswith("data:image/png;base64,")
-            if ((blk.get("chartType") or "").lower() == "image" or blk.get("imageDataUrl")) and (is_jpeg or is_png):
+            if (bt == "image" or (blk.get("chartType") or "").lower() == "image" or blk.get("imageDataUrl")) and (is_jpeg or is_png):
                 import base64 as _b64
                 import struct as _st
                 try:
@@ -4162,7 +4227,7 @@ def export_document_to_pdf(
                     draw_w = min(content_w * ratio, user_w_pt if user_w_pt >= 40.0 else 470.0)
                     draw_h = min(max_img_h, draw_w * (jh / max(1.0, float(jw))))
                     draw_w = draw_h * (jw / max(1.0, float(jh)))
-                    raw_cap = str(blk.get("title") or "").replace("（点击图片可放大查看细节）", "").strip()
+                    raw_cap = str(blk.get("caption") or blk.get("title") or "").replace("（点击图片可放大查看细节）", "").strip()
                     if blk.get("autoCaption"):
                         pdf_fig_counter += 1
                         cap_txt = f"图 {pdf_fig_counter} · {raw_cap}" if raw_cap else f"图 {pdf_fig_counter}"
@@ -4336,7 +4401,13 @@ def export_document_to_pdf(
             y -= 36
         elif bt == "divider":
             _ensure_space(12)
-            _draw_line(margin, y - 4, margin + content_w, y - 4)
+            d_h_pt = max(0.6, min(6.0, float(blk.get("height") or 1) * 0.75))
+            d_hex = re.sub(r"[^0-9A-Fa-f]", "", str(blk.get("color") or ""))
+            if len(d_hex) == 6:
+                d_col_rgb = (int(d_hex[0:2], 16) / 255.0, int(d_hex[2:4], 16) / 255.0, int(d_hex[4:6], 16) / 255.0)
+            else:
+                d_col_rgb = (0.8, 0.84, 0.88)
+            _draw_line(margin, y - 4, margin + content_w, y - 4, rgb=d_col_rgb, lw=d_h_pt)
             y -= 12
         elif bt == "signature":
             _ensure_space(28)

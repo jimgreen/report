@@ -6845,7 +6845,24 @@ export class DocDesigner {
               if (an === "href" && ch.tagName === "A") {
                 if (!/^(https?:\/\/|mailto:)/i.test(String(attr.value || "").trim())) ch.removeAttribute(attr.name);
               } else if (an === "style") {
-                if (/(expression|javascript:|vbscript:|data:|url\s*\(|@import)/i.test(attr.value)) ch.removeAttribute(attr.name);
+                const rawSt = String(attr.value || "");
+                if (/(expression|javascript:|vbscript:|data:|url\s*\(|@import|behavior\s*:)/i.test(rawSt)) {
+                  ch.removeAttribute(attr.name);
+                } else {
+                  const SAFE_PROPS = new Set(["color", "background-color", "font-size", "font-weight", "font-style", "text-decoration", "text-align"]);
+                  const kept = [];
+                  rawSt.split(";").forEach((decl) => {
+                    const idx = decl.indexOf(":");
+                    if (idx <= 0) return;
+                    const p = decl.slice(0, idx).trim().toLowerCase();
+                    const v = decl.slice(idx + 1).trim();
+                    if (SAFE_PROPS.has(p) && v && v.length <= 64 && /^[#a-zA-Z0-9.,%\s\-()]+$/.test(v)) {
+                      kept.push(`${p}:${v}`);
+                    }
+                  });
+                  if (kept.length) ch.setAttribute("style", kept.join(";"));
+                  else ch.removeAttribute(attr.name);
+                }
               } else if (!["class", "title", "color", "data-author", "data-time", "data-rev-id"].includes(an)) {
                 ch.removeAttribute(attr.name);
               }
@@ -10538,7 +10555,18 @@ export class DocDesigner {
         } else if (blk.type === "barcode") {
           inner = `<div class="doc-barcode-box"><span class="badge">${esc((blk.codeType || "barcode").toUpperCase())}</span> <span class="mono">${esc(blk.text)}</span></div>`;
         } else if (blk.type === "divider") {
-          inner = `<hr class="doc-divider-line" />`;
+          const dColor = /^#[0-9a-fA-F]{3,8}$|^rgba?\([0-9.,\s%]+\)$/.test(String(blk.color || "").trim()) ? String(blk.color).trim() : "";
+          const dHeight = Math.max(1, Math.min(12, Number(blk.height) || 1));
+          const dStyle = dColor ? `border:none;border-top:${dHeight}px solid ${dColor};` : (blk.height ? `border:none;border-top:${dHeight}px solid var(--border-subtle);` : "");
+          inner = `<hr class="doc-divider-line" style="${dStyle}" />`;
+        } else if (blk.type === "image") {
+          const rawSrc = String(blk.url || blk.src || blk.imageDataUrl || "").trim();
+          const okSrc = /^(https?:\/\/|data:image\/(png|jpe?g|gif|webp);base64,|\/(?!\/)|\.\/)/i.test(rawSrc) ? esc(rawSrc) : "";
+          const imgW = Math.max(60, Math.min(900, Number(blk.width) || 480));
+          const alignCss = blk.align === "left" ? "text-align:left;" : blk.align === "right" ? "text-align:right;" : "text-align:center;";
+          inner = okSrc
+            ? `<figure class="doc-img-block" style="margin:8px 0;${alignCss}"><img src="${okSrc}" alt="${esc(blk.caption || blk.alt || "")}" style="max-width:100%;width:${imgW}px;height:auto;border-radius:4px;" />${blk.caption ? `<figcaption style="font-size:11px;color:var(--text-tertiary);margin-top:4px;">${esc(blk.caption)}</figcaption>` : ""}</figure>`
+            : `<div class="doc-img-block" style="margin:8px 0;padding:10px;border:1px dashed var(--border-subtle);text-align:center;font-size:12px;color:var(--text-tertiary);">图片块（待配置有效图片地址）</div>`;
         } else if (blk.type === "pagebreak") {
           inner = `<div class="doc-pagebreak-line"><span>PAGE BREAK</span></div>`;
         } else if (blk.type === "signature") {

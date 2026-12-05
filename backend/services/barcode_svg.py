@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import html
+import re
 from typing import Iterable
+
+_SAFE_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{5})?$")
 
 # 标准 Code 128 字符集 B（索引 0..106 对应的黑白条宽模式，共 11 模块；Stop 106 为 13 模块）
 CODE128_PATTERNS = [
@@ -143,10 +146,12 @@ def generate_sparkline_svg(values: Iterable[float], width: int = 110, height: in
         pts.append(f"{x:.1f},{y:.1f}")
     poly = " ".join(pts)
     last_x, last_y = pts[-1].split(",")
+    raw_color = str(color or "#2563EB").strip()
+    safe_color = html.escape(raw_color if _SAFE_HEX_COLOR_RE.match(raw_color) else "#2563EB", quote=True)
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
         f'style="display:block;margin:0 auto;">'
-        f'<polyline fill="none" stroke="{color}" stroke-width="1.6" points="{poly}"/>'
-        f'<circle cx="{last_x}" cy="{last_y}" r="2.2" fill="{color}"/>'
+        f'<polyline fill="none" stroke="{safe_color}" stroke-width="1.6" points="{poly}"/>'
+        f'<circle cx="{last_x}" cy="{last_y}" r="2.2" fill="{safe_color}"/>'
         f"</svg>"
     )

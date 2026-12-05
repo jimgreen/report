@@ -1421,6 +1421,7 @@ export class ScreenDesigner {
 
     let maxZ = Math.max(1, ...this.widgets.map((x) => Number(x.zIndex || 1)));
     const incoming = [];
+    const pendingIx = [];
     const idRemap = new Map();
     const grpRemap = new Map();
     if (biClip && Array.isArray(biClip.widgets) && biClip.widgets.length) {
@@ -1453,16 +1454,15 @@ export class ScreenDesigner {
           else { delete w.parentId; delete w.parentTab; }
         }
       });
-      // 自动随带并重映射复制集内部的信号-槽连线
+      // 先收集待重映射的信号-槽连线，待 snapshot() 之后再统一写入，确保 Undo 可完整回滚
       if (Array.isArray(biClip.interactions) && biClip.interactions.length) {
-        this.dashboard.config.interactions = this.dashboard.config.interactions || [];
         biClip.interactions.forEach((ix, i2) => {
           if (idRemap.has(ix.sourceId) && idRemap.has(ix.targetId)) {
             const nIx = JSON.parse(JSON.stringify(ix));
             nIx.id = `ix_${ts}_p${i2}_${Math.random().toString(36).slice(2, 4)}`;
             nIx.sourceId = idRemap.get(ix.sourceId);
             nIx.targetId = idRemap.get(ix.targetId);
-            this.dashboard.config.interactions.push(nIx);
+            pendingIx.push(nIx);
           }
         });
       }
@@ -1487,6 +1487,10 @@ export class ScreenDesigner {
 
     if (!incoming.length) return false;
     this.snapshot();
+    if (pendingIx.length) {
+      this.dashboard.config.interactions = this.dashboard.config.interactions || [];
+      this.dashboard.config.interactions.push(...pendingIx);
+    }
     const newIds = [];
     let needRefresh = false;
     incoming.forEach((w, i) => {

@@ -1640,6 +1640,7 @@ function renderWordCloud(container, widget, rows, pal) {
 
 /* ==================== 10. 离线大区气泡与飞线地图（支持离线 GeoJSON 多边形与点击下钻） ==================== */
 const _GEOJSON_CACHE = new Map();
+const _GEOJSON_NEG_TTL_MS = 60000;
 
 function renderGeoMap(container, widget, rows, pal, opts) {
   const { canvas, ctx, tip, w, h } = setupCanvas(container);
@@ -1647,13 +1648,19 @@ function renderGeoMap(container, widget, rows, pal, opts) {
   if (!rows.length) return;
 
   const geoCode = String(dc.geoMapCode || "").trim();
-  let customGeo = geoCode && _GEOJSON_CACHE.has(geoCode) ? _GEOJSON_CACHE.get(geoCode) : null;
-  if (geoCode && !_GEOJSON_CACHE.has(geoCode)) {
+  const cachedEntry = geoCode ? _GEOJSON_CACHE.get(geoCode) : undefined;
+  const hasFreshCache = cachedEntry !== undefined && (
+    cachedEntry === null ||
+    cachedEntry?.type === "FeatureCollection" ||
+    (cachedEntry?.negative && cachedEntry.expireAt > Date.now())
+  );
+  let customGeo = cachedEntry?.type === "FeatureCollection" ? cachedEntry : null;
+  if (geoCode && !hasFreshCache) {
     _GEOJSON_CACHE.set(geoCode, null);
     fetch(`/api/geo-maps/${encodeURIComponent(geoCode)}`, { headers: buildAuthHeaders() })
       .then((r) => {
         if (!r.ok) {
-          _GEOJSON_CACHE.delete(geoCode);
+          _GEOJSON_CACHE.set(geoCode, { negative: true, expireAt: Date.now() + _GEOJSON_NEG_TTL_MS });
           return null;
         }
         return r.json();
@@ -1661,9 +1668,10 @@ function renderGeoMap(container, widget, rows, pal, opts) {
       .then((data) => {
         const gj = data && data.geojson && Array.isArray(data.geojson.features) && data.geojson.features.length ? data.geojson : null;
         if (gj) _GEOJSON_CACHE.set(geoCode, gj);
+        else _GEOJSON_CACHE.set(geoCode, { negative: true, expireAt: Date.now() + _GEOJSON_NEG_TTL_MS });
         if (gj && container.isConnected) renderGeoMap(container, widget, rows, pal, opts);
       })
-      .catch(() => { _GEOJSON_CACHE.delete(geoCode); });
+      .catch(() => { _GEOJSON_CACHE.set(geoCode, { negative: true, expireAt: Date.now() + _GEOJSON_NEG_TTL_MS }); });
   }
 
   // 若绑定了有效离线 GeoJSON 矢量边界，动态计算包围盒投影；否则用内置中国区域投影
@@ -4134,7 +4142,33 @@ function _applyWidgetTabIndex(container, widget) {
   });
 }
 
+function _safeCssColorCh(val, fallback) {
+  const s = String(val || "").trim();
+  return /^#[0-9a-fA-F]{3,8}$|^rgba?\([0-9.,\s%]+\)$|^transparent$|^[a-zA-Z]{3,20}$/.test(s) ? s : fallback;
+}
+
 export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
+  // 入口统一释放旧引擎实例/定时器/轮播/ECharts，防止组件类型切换时内存与句柄泄漏
+  if (typeof container?.__geoCleanup === "function") {
+    try { container.__geoCleanup(); } catch { /* ignore */ }
+    container.__geoCleanup = null;
+  }
+  if (typeof container?.__vizCleanup === "function") {
+    try { container.__vizCleanup(); } catch { /* ignore */ }
+    container.__vizCleanup = null;
+  }
+  if (container?._clockTimer) {
+    clearInterval(container._clockTimer);
+    container._clockTimer = null;
+  }
+  if (container?._carouselTimer) {
+    clearInterval(container._carouselTimer);
+    container._carouselTimer = null;
+  }
+  if (container?._echartsInstance) {
+    try { container._echartsInstance.dispose(); } catch { /* ignore */ }
+    container._echartsInstance = null;
+  }
   const pal = readThemePalette(container);
   const code = (widget.dataConfig || {}).datasetCode || "";
   const rows = (datasetsMap[code] && datasetsMap[code].rows) || [];
@@ -4146,14 +4180,6 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
   if (isVizEngineWidget(widget.type)) {
     renderVizEngineWidget(container, widget, rows, pal, opts);
     return;
-  }
-  if (typeof container?.__geoCleanup === "function") {
-    try { container.__geoCleanup(); } catch { /* ignore */ }
-    container.__geoCleanup = null;
-  }
-  if (typeof container?.__vizCleanup === "function") {
-    try { container.__vizCleanup(); } catch { /* ignore */ }
-    container.__vizCleanup = null;
   }
 
   if (widget.type === "ts_curve") {
@@ -4212,19 +4238,22 @@ export function renderBiWidget(container, widget, datasetsMap, opts = {}) {
     case "table": return renderTableWidget(container, widget, rows, opts);
     case "textbox": {
       const st = widget.style || {};
-      const txt = String(st.text ?? widget.title ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+      const txt = String(st.text ?? widget.title ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
       const isTrans = st.transparent || st.bg === "transparent";
-      const bg = isTrans ? "transparent" : (st.bg || "#F8FAFC");
-      const bw = isTrans ? 0 : Number(st.borderWidth ?? 1.5);
-      const bcol = isTrans ? "transparent" : (st.borderColor || "#2563EB");
-      const align = st.align || (isTrans ? "center" : "left");
-      container.innerHTML = `<div style="width:100%;height:100%;padding:4px 8px;display:flex;align-items:center;justify-content:${align === "center" ? "center" : align === "right" ? "flex-end" : "flex-start"};text-align:${align};overflow:auto;background:${bg};color:${st.color || st.textColor || pal.text};border:${bw}px ${st.borderStyle || "solid"} ${bcol};border-radius:4px;font-size:${Number(st.fontSize || 13)}px;line-height:1.45;">${txt || "—"}</div>`;
+      const bg = isTrans ? "transparent" : _safeCssColorCh(st.bg, "#F8FAFC");
+      const bw = isTrans ? 0 : Math.max(0, Math.min(12, Number(st.borderWidth ?? 1.5)));
+      const bcol = isTrans ? "transparent" : _safeCssColorCh(st.borderColor, "#2563EB");
+      const tcol = _safeCssColorCh(st.color || st.textColor, pal.text);
+      const bstyle = ["solid", "dashed", "dotted", "double", "none"].includes(st.borderStyle) ? st.borderStyle : "solid";
+      const align = ["left", "center", "right"].includes(st.align) ? st.align : (isTrans ? "center" : "left");
+      container.innerHTML = `<div style="width:100%;height:100%;padding:4px 8px;display:flex;align-items:center;justify-content:${align === "center" ? "center" : align === "right" ? "flex-end" : "flex-start"};text-align:${align};overflow:auto;background:${bg};color:${tcol};border:${bw}px ${bstyle} ${bcol};border-radius:4px;font-size:${Number(st.fontSize || 13)}px;line-height:1.45;">${txt || "—"}</div>`;
       return;
     }
     case "stamp": {
       const st = widget.style || {};
-      const txt = String(st.text ?? widget.title ?? "已审核").replace(/&/g, "&amp;").replace(/</g, "&lt;");
-      container.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;"><span style="padding:4px 14px;border:2px solid ${st.color || "#DC2626"};color:${st.color || "#DC2626"};border-radius:6px;font-weight:700;font-size:16px;transform:rotate(-8deg);">${txt}</span></div>`;
+      const txt = String(st.text ?? widget.title ?? "已审核").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const scol = _safeCssColorCh(st.color, "#DC2626");
+      container.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;"><span style="padding:4px 14px;border:2px solid ${scol};color:${scol};border-radius:6px;font-weight:700;font-size:16px;transform:rotate(-8deg);">${txt}</span></div>`;
       return;
     }
     case "shape": {

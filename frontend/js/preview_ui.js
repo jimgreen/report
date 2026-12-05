@@ -546,9 +546,51 @@ export class PreviewUI {
     });
   }
 
+  _escAttr(s) {
+    return String(s ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  _safeHref(u) {
+    const s = String(u || "").trim();
+    return /^(https?:\/\/|mailto:|\/(?!\/)|\.\/)/i.test(s) ? s : "";
+  }
+
+  /** 供外部嵌入 SDK report:export 调用的公共报表导出入口 */
+  async exportReport(fmt = "xlsx") {
+    const f = String(fmt || "xlsx").toLowerCase();
+    const ext = f === "xlsx_fast" ? "xlsx" : f;
+    const baseName = (this.renderedReport && this.renderedReport.report && this.renderedReport.report.name) || "report";
+    const chart_images = ["pdf", "docx", "ofd"].includes(f)
+      ? captureChartImagesFromDom(document.getElementById("previewContainer") || document)
+      : undefined;
+    await api.downloadReportExport(
+      this.targetId,
+      { format: f, params: this.runtimeParams, config: this.draftConfig, sheet_index: this.activeSheetIdx, chart_images },
+      `${baseName}.${ext}`
+    );
+  }
+
+  /** 供外部嵌入 SDK report:export 调用的公共文档导出入口 */
+  async exportDocument(fmt = "docx") {
+    const f = String(fmt || "docx").toLowerCase();
+    const baseName = (this.renderedDoc && this.renderedDoc.document && this.renderedDoc.document.name) || "document";
+    const chart_images = captureChartImagesFromDom(document.getElementById("previewContainer") || document);
+    await api.downloadDocumentExport(
+      this.targetId,
+      { format: f, params: this.runtimeParams, config: this.draftConfig, chart_images },
+      `${baseName}.${f}`
+    );
+  }
+
   /** 通用查询参数栏（报表 & 文档预览共享）：支持 text / select / multi_select / date / date_range 以及 {value,label} 字典选项 */
   _renderParamsBar(pBar, params, onQuery, onReset) {
     if (!pBar) return;
+    const esc = (s) => this._escAttr(s);
     const normOpt = (o) => (o && typeof o === "object" ? { v: String(o.value ?? ""), l: String(o.label ?? o.value ?? "") } : { v: String(o ?? ""), l: String(o ?? "") });
     const backBtnHtml = this.drillStack.length
       ? `<button class="btn btn-xs" id="btnDrillBack">${t("act.drillBack")} (${this.drillStack.length})</button>`
@@ -563,35 +605,37 @@ export class PreviewUI {
       params
         .map((p) => {
           const val = this.runtimeParams[p.name] ?? p.default ?? "";
+          const pName = esc(p.name);
+          const pLabel = esc(p.label || p.name);
           if (p.type === "select" && Array.isArray(p.options)) {
             const opts = p.options
               .map((raw) => {
                 const { v, l } = normOpt(raw);
-                return `<option value="${v.replace(/"/g, "&quot;")}" ${v === String(val) ? "selected" : ""}>${v === "" ? `${p.label || p.name}: ${t("msg.all")}` : l}</option>`;
+                return `<option value="${esc(v)}" ${v === String(val) ? "selected" : ""}>${v === "" ? `${pLabel}: ${t("msg.all")}` : esc(l)}</option>`;
               })
               .join("");
-            return `<select class="ctrl-select" data-rparam="${p.name}" style="width:122px;">${opts}</select>`;
+            return `<select class="ctrl-select" data-rparam="${pName}" style="width:122px;">${opts}</select>`;
           }
           if (p.type === "multi_select") {
             const opts = Array.isArray(p.options) ? p.options.map(normOpt).filter((o) => o.v !== "") : [];
             const chosen = Array.isArray(val) ? new Set(val.map(String)) : new Set(String(val || "").split(",").map((s) => s.trim()).filter(Boolean));
-            return `<div class="param-multi-box" data-rmulti="${p.name}" title="${p.label || p.name}">
-              <span style="font-size:11px;color:var(--text-secondary);">${p.label || p.name}:</span>
-              ${opts.map((o) => `<label class="param-multi-item"><input type="checkbox" value="${o.v.replace(/"/g, "&quot;")}" ${chosen.has(o.v) ? "checked" : ""} />${o.l}</label>`).join("") || "—"}
+            return `<div class="param-multi-box" data-rmulti="${pName}" title="${pLabel}">
+              <span style="font-size:11px;color:var(--text-secondary);">${pLabel}:</span>
+              ${opts.map((o) => `<label class="param-multi-item"><input type="checkbox" value="${esc(o.v)}" ${chosen.has(o.v) ? "checked" : ""} />${esc(o.l)}</label>`).join("") || "—"}
             </div>`;
           }
           if (p.type === "date") {
-            return `<input type="date" class="ctrl-input mono" data-rparam="${p.name}" value="${val}" title="${p.label || p.name}" style="width:124px;" />`;
+            return `<input type="date" class="ctrl-input mono" data-rparam="${pName}" value="${esc(val)}" title="${pLabel}" style="width:124px;" />`;
           }
           if (p.type === "date_range") {
             const [sVal = "", eVal = ""] = String(val || "").split("|");
-            return `<span class="param-date-range" data-rrange="${p.name}" title="${p.label || p.name}">
-              <input type="date" class="ctrl-input mono" data-range-s value="${sVal}" style="width:118px;" />
+            return `<span class="param-date-range" data-rrange="${pName}" title="${pLabel}">
+              <input type="date" class="ctrl-input mono" data-range-s value="${esc(sVal)}" style="width:118px;" />
               <span style="font-size:11px;color:var(--text-tertiary);">~</span>
-              <input type="date" class="ctrl-input mono" data-range-e value="${eVal}" style="width:118px;" />
+              <input type="date" class="ctrl-input mono" data-range-e value="${esc(eVal)}" style="width:118px;" />
             </span>`;
           }
-          return `<input class="ctrl-input" data-rparam="${p.name}" value="${val}" placeholder="${p.label || p.name}" style="width:105px;" />`;
+          return `<input class="ctrl-input" data-rparam="${pName}" value="${esc(val)}" placeholder="${pLabel}" style="width:105px;" />`;
         })
         .join("") +
       `<button class="btn btn-primary" id="btnPreviewQuery">${t("act.query")}</button>` +
@@ -1203,12 +1247,15 @@ export class PreviewUI {
             tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}"><select data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="${isNum ? "1" : "0"}"${reqAttr}>${optHtml}</select></td>`;
           } else if (ed.inputType === "file" || ed.inputType === "image") {
             const curUrl = String(cell.raw ?? "");
+            const safeFileHref = this._safeHref(curUrl);
+            const pkEsc = this._escAttr(ed.pkValue);
+            const fldEsc = this._escAttr(ed.field);
             tds += `<td class="${extraCls.join(" ")}" ${spanAttrs} style="${css.join(";")}">
               <div style="display:flex;align-items:center;gap:4px;padding:0 4px;">
-                <input type="hidden" data-wb-pk="${ed.pkValue}" data-wb-field="${ed.field}" data-wb-num="0"${reqAttr} value="${curUrl.replace(/"/g, "&quot;")}" />
-                <input type="file" data-wb-file-inp="${ed.pkValue}:${ed.field}" style="display:none;" ${ed.inputType === "image" ? 'accept="image/*"' : ""} />
-                <button type="button" class="btn btn-xs" data-wb-file-btn="${ed.pkValue}:${ed.field}">上传</button>
-                <a data-wb-file-link="${ed.pkValue}:${ed.field}" href="${curUrl ? curUrl.replace(/"/g, "&quot;") : "#"}" target="_blank" style="font-size:11px;${curUrl ? "" : "display:none;"}">查看</a>
+                <input type="hidden" data-wb-pk="${pkEsc}" data-wb-field="${fldEsc}" data-wb-num="0"${reqAttr} value="${this._escAttr(curUrl)}" />
+                <input type="file" data-wb-file-inp="${pkEsc}:${fldEsc}" style="display:none;" ${ed.inputType === "image" ? 'accept="image/*"' : ""} />
+                <button type="button" class="btn btn-xs" data-wb-file-btn="${pkEsc}:${fldEsc}">上传</button>
+                <a data-wb-file-link="${pkEsc}:${fldEsc}" href="${safeFileHref ? this._escAttr(safeFileHref) : "#"}" target="_blank" rel="noopener noreferrer" style="font-size:11px;${safeFileHref ? "" : "display:none;"}">查看</a>
               </div>
             </td>`;
           } else if (ed.inputType === "region_cascade") {
@@ -1628,22 +1675,25 @@ export class PreviewUI {
     document.getElementById("previewTitle").textContent = dash.name || "—";
 
     const pBar = document.getElementById("previewParamsBar");
+    const esc = (s) => this._escAttr(s);
     const biParams = Array.isArray(this.dashboardParams) ? this.dashboardParams : [];
     const biParamsHtml = biParams.length
       ? biParams.map((p) => {
           const val = this.linkParams[p.name] ?? p.default ?? "";
+          const pName = esc(p.name);
+          const pLabel = esc(p.label || p.name);
           if (p.type === "select" && Array.isArray(p.options)) {
             const opts = p.options.map((o) => {
               const v = o && typeof o === "object" ? String(o.value ?? "") : String(o ?? "");
               const l = o && typeof o === "object" ? String(o.label ?? v) : v;
-              return `<option value="${v.replace(/"/g, "&quot;")}" ${v === String(val) ? "selected" : ""}>${v === "" ? `${p.label || p.name}: 全部` : l}</option>`;
+              return `<option value="${esc(v)}" ${v === String(val) ? "selected" : ""}>${v === "" ? `${pLabel}: 全部` : esc(l)}</option>`;
             }).join("");
-            return `<select class="ctrl-select" data-biparam="${p.name}" style="width:116px;">${opts}</select>`;
+            return `<select class="ctrl-select" data-biparam="${pName}" style="width:116px;">${opts}</select>`;
           }
           if (p.type === "date") {
-            return `<input type="date" class="ctrl-input mono" data-biparam="${p.name}" value="${val}" title="${p.label || p.name}" style="width:120px;" />`;
+            return `<input type="date" class="ctrl-input mono" data-biparam="${pName}" value="${esc(val)}" title="${pLabel}" style="width:120px;" />`;
           }
-          return `<input class="ctrl-input" data-biparam="${p.name}" value="${val}" placeholder="${p.label || p.name}" style="width:100px;" />`;
+          return `<input class="ctrl-input" data-biparam="${pName}" value="${esc(val)}" placeholder="${pLabel}" style="width:100px;" />`;
         }).join("") +
         `<button class="btn btn-xs btn-primary" id="btnBiGlobalQuery">${t("act.query")}</button>` +
         `<span class="toolbar-inline" id="biQueryPresetWrap" style="gap:4px;"></span>`
@@ -1651,11 +1701,11 @@ export class PreviewUI {
 
     pBar.innerHTML =
       (pages.length > 1
-        ? pages.map((p, i) => `<button class="btn btn-xs ${i === this.biPageIdx ? "btn-primary" : ""}" data-bipg="${i}">${p.name}</button>`).join("")
+        ? pages.map((p, i) => `<button class="btn btn-xs ${i === this.biPageIdx ? "btn-primary" : ""}" data-bipg="${i}">${esc(p.name)}</button>`).join("")
         : "") +
       biParamsHtml +
       (activeLinks.length
-        ? activeLinks.map(([k, v]) => `<span class="badge badge-accent">${k}: ${v}</span>`).join("") +
+        ? activeLinks.map(([k, v]) => `<span class="badge badge-accent">${esc(k)}: ${esc(v)}</span>`).join("") +
           `<button class="btn btn-xs" id="btnBiClearLink">${t("msg.linkClear")}</button>`
         : "");
     pBar.querySelectorAll("[data-bipg]").forEach((btn) => {
@@ -1722,7 +1772,7 @@ export class PreviewUI {
     const safeBgColor = /^#[0-9a-fA-F]{3,8}$|^rgba?\([0-9.,\s%]+\)$|^[a-zA-Z]{3,24}$/.test(String(c.bgColor || "").trim()) ? String(c.bgColor).trim() : "";
     const rawBgImg = String(c.bgImageUrl || "").trim();
     const safeBgImg = /^(https?:\/\/|data:image\/(png|jpe?g|gif|webp);base64,|\/(?!\/))/i.test(rawBgImg)
-      ? rawBgImg.replace(/['"()\\\s<>]/g, (ch) => encodeURIComponent(ch))
+      ? rawBgImg.replace(/['"()\\\s<>]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"))
       : "";
     const bgCss = [
       safeBgColor ? `background-color:${safeBgColor}` : "",
@@ -1840,7 +1890,7 @@ export class PreviewUI {
       },
       onNavigate: async ({ targetType, targetId, params }) => {
         if (targetType === "report" && targetId) await this.openReport(targetId, null, params || {});
-        else if (targetType === "dashboard" && targetId) await this.openDashboard(targetId);
+        else if (targetType === "dashboard" && targetId) await this.openDashboard(targetId, null, "", { initParams: params || {} });
         else if (targetType === "document" && targetId) await this.openDocument(targetId, null, params || {});
       },
     });
@@ -2064,6 +2114,13 @@ export class PreviewUI {
         if (!wasOpen) wrap?.classList.add("open");
       });
     });
+    if (this._docDropClickHandler) {
+      document.removeEventListener("click", this._docDropClickHandler);
+    }
+    this._docDropClickHandler = () => {
+      document.getElementById("previewExportBar")?.querySelectorAll("[data-drop-wrap].open").forEach((w) => w.classList.remove("open"));
+    };
+    document.addEventListener("click", this._docDropClickHandler);
     this._bindRealtimeControl();
     this._syncRealtimeSubscription();
 
@@ -2351,7 +2408,18 @@ export class PreviewUI {
         } else if (blk.type === "barcode") {
           html = `<div class="doc-barcode-box" style="flex-direction:column;">${blk.svg || ""}<div class="mono" style="font-size:11px;color:var(--text-tertiary);">${escH(blk.text)}</div></div>`;
         } else if (blk.type === "divider") {
-          html = `<hr class="doc-divider-line" />`;
+          const dColor = /^#[0-9a-fA-F]{3,8}$|^rgba?\([0-9.,\s%]+\)$/.test(String(blk.color || "").trim()) ? String(blk.color).trim() : "";
+          const dHeight = Math.max(1, Math.min(12, Number(blk.height) || 1));
+          const dStyle = dColor ? `border:none;border-top:${dHeight}px solid ${dColor};` : (blk.height ? `border:none;border-top:${dHeight}px solid var(--border-subtle);` : "");
+          html = `<hr class="doc-divider-line" style="${dStyle}" />`;
+        } else if (blk.type === "image") {
+          const imgSrc = String(blk.url || blk.src || "").trim();
+          const okSrc = /^(https?:\/\/|data:image\/(png|jpe?g|gif|webp);base64,|\/(?!\/)|\.\/)/i.test(imgSrc) ? this._escAttr(imgSrc) : "";
+          const imgW = Math.max(60, Math.min(900, Number(blk.width) || 480));
+          const alignCss = blk.align === "left" ? "text-align:left;" : blk.align === "right" ? "text-align:right;" : "text-align:center;";
+          html = okSrc
+            ? `<figure class="doc-img-block" style="margin:10px 0;${alignCss}"><img src="${okSrc}" alt="${this._escAttr(blk.caption || blk.alt || "")}" style="max-width:100%;width:${imgW}px;height:auto;border-radius:4px;" />${blk.caption ? `<figcaption style="font-size:11px;color:var(--text-tertiary);margin-top:4px;">${escH(blk.caption)}</figcaption>` : ""}</figure>`
+            : `<div class="doc-img-block" style="margin:8px 0;padding:12px;border:1px dashed var(--border-subtle);text-align:center;font-size:12px;color:var(--text-tertiary);">图片地址无效</div>`;
         } else if (blk.type === "pagebreak") {
           html = "";
         } else if (blk.type === "signature") {

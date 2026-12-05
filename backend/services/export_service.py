@@ -382,6 +382,7 @@ def export_report_to_xlsx(
                     fmt = style.get("format", "general")
                     raw_str = str(cell_obj.get("raw", ""))
                     formula_str = str(cell_obj.get("formula") or raw_str)
+                    keep_text_long = False
                     if keep_formulas and formula_str.startswith("=") and not formula_str.startswith("=#{") and not _NON_EXCEL_PRIVATE_FN_RE.search(formula_str):
                         val: Any = formula_str
                     elif _NON_EXCEL_PRIVATE_FN_RE.search(formula_str) and formula_str.startswith("="):
@@ -410,10 +411,10 @@ def export_report_to_xlsx(
                                 val = num
 
                     is_formula_val = keep_formulas and isinstance(val, str) and val.startswith("=") and not val.startswith("=#{") and not _NON_EXCEL_PRIVATE_FN_RE.search(val)
-                    if not is_formula_val and isinstance(val, str) and val.startswith("="):
-                        val = "'" + val
+                    if not is_formula_val:
+                        val = _sanitize_spreadsheet_formula_text(val)
                     xl_cell = ws.cell(row=out_r, column=c + 1, value=val)
-                    if isinstance(val, str) and val.lstrip("-").isdigit() and len(val.lstrip("-")) >= 16:
+                    if keep_text_long or (isinstance(val, str) and val.lstrip("-").isdigit() and len(val.lstrip("-")) >= 16):
                         xl_cell.number_format = "@"
                     if is_sheet_protected or style.get("locked") or style.get("unlocked"):
                         xl_cell.protection = Protection(
@@ -492,7 +493,7 @@ def export_report_to_xlsx(
                             est_lines = sum(max(1, (len(ln) + 15) // 16) for ln in val.split("\n"))
                             est_h = round(max(float(ws.row_dimensions[out_r].height or 19.5), est_lines * max(14.0, font_size * 1.45)), 1)
                             ws.row_dimensions[out_r].height = min(240.0, est_h)
-                        if fmt and fmt != "general" and not style.get("dictCode"):
+                        if fmt and fmt != "general" and not style.get("dictCode") and not keep_text_long:
                             xl_cell.number_format = _excel_num_format(fmt)
                         if cell_obj.get("iconTrend") in ("up", "down"):
                             pfx = "▲ " if cell_obj["iconTrend"] == "up" else "▼ "
@@ -694,16 +695,37 @@ def export_report_to_xlsx(
     return buf.getvalue()
 
 
+def _sanitize_spreadsheet_formula_text(val: Any) -> Any:
+    """统一防御 CSV/XLSX 公式与 DDE 注入：剥离前导空白后对以 =/+/-/@/Tab/CR 开头的非纯数值文本前置单引号。"""
+    if isinstance(val, str):
+        if not val:
+            return val
+        stripped = val.lstrip(" \t\r\n")
+        if stripped and stripped[0] in ("=", "+", "-", "@"):
+            if stripped[0] in ("+", "-") and to_number(stripped) is not None and not val[0].isspace():
+                return val
+            return "'" + val
+        if val[0] in ("\t", "\r"):
+            return "'" + val
+        return val
+    if CellRichText is not None and isinstance(val, CellRichText):
+        if len(val) > 0:
+            first = val[0]
+            if isinstance(first, str):
+                san = _sanitize_spreadsheet_formula_text(first)
+                if san != first:
+                    val[0] = san
+            elif hasattr(first, "text") and isinstance(first.text, str):
+                san = _sanitize_spreadsheet_formula_text(first.text)
+                if san != first.text:
+                    first.text = san
+    return val
+
+
 def _sanitize_csv_cell(val: Any) -> str:
-    """防御 CSV 公式/DDE 注入：对以 =/+/-/@/Tab/CR 开头的非纯数值文本前置单引号。"""
+    """防御 CSV 公式/DDE 注入：对以 =/+/-/@/Tab/CR（含前导空白）开头的非纯数值文本前置单引号。"""
     s = "" if val is None else str(val)
-    if not s:
-        return s
-    if s[0] in ("=", "+", "-", "@", "\t", "\r"):
-        if to_number(s) is not None and s[0] in ("+", "-"):
-            return s
-        return "'" + s
-    return s
+    return str(_sanitize_spreadsheet_formula_text(s))
 
 
 def export_report_to_csv(rendered: dict[str, Any], sheet_index: int = 0) -> bytes:
@@ -731,8 +753,13 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
     from backend.services.document_export import resolve_upload_img_to_data_url
 
     print_cfg = rendered.get("printConfig") or {}
-    paper = print_cfg.get("paper", "A4")
-    orient = print_cfg.get("orientation", "landscape")
+    raw_paper = str(print_cfg.get("paper", "A4") or "A4").strip()
+    if raw_paper.upper() in ("A3", "A4", "A5", "B4", "B5", "LETTER", "LEGAL") or re.fullmatch(r"\d+(?:\.\d+)?mm\s+\d+(?:\.\d+)?mm", raw_paper, re.IGNORECASE):
+        paper = raw_paper
+    else:
+        paper = "A4"
+    raw_orient = str(print_cfg.get("orientation", "landscape") or "landscape").strip().lower()
+    orient = raw_orient if raw_orient in ("portrait", "landscape") else "landscape"
     margin_mm = int(print_cfg.get("marginMm", 10))
     offset_x_mm = float(print_cfg.get("offsetXmm") or 0.0)
     offset_y_mm = float(print_cfg.get("offsetYmm") or 0.0)
@@ -762,6 +789,7 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
             offset_y_mm = float((sheet.get("pageSetup") or {}).get("offsetYmm") or 0.0)
 
         merge_map: dict[tuple[int, int], tuple[int, int]] = {}
+        anchor_fallback: dict[tuple[int, int], tuple[int, int]] = {}
         covered: set[tuple[int, int]] = set()
         for m in merges:
             r1, c1, r2, c2 = int(m["r1"]), int(m["c1"]), int(m["r2"]), int(m["c2"])
@@ -771,6 +799,8 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
                 continue
             ar, ac = vis_rs[0], vis_cs[0]
             merge_map[(ar, ac)] = (len(vis_rs), len(vis_cs))
+            if (ar, ac) != (r1, c1):
+                anchor_fallback[(ar, ac)] = (r1, c1)
             for rr in vis_rs:
                 for cc in vis_cs:
                     if (rr, cc) != (ar, ac):
@@ -849,6 +879,11 @@ def export_report_to_html(rendered: dict[str, Any], title: str = "Report") -> by
                 if (r, c) in covered:
                     continue
                 cell = cells.get(f"{r},{c}") or {}
+                if (r, c) in anchor_fallback and not cell.get("display") and not cell.get("svg"):
+                    orig_r, orig_c = anchor_fallback[(r, c)]
+                    orig_cell = cells.get(f"{orig_r},{orig_c}")
+                    if orig_cell:
+                        cell = orig_cell
                 style = cell.get("style") or {}
                 safe_align = str(style.get("align", "left")).strip().lower()
                 if safe_align not in ("left", "center", "right", "justify"):

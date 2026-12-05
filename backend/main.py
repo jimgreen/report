@@ -77,6 +77,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+@app.exception_handler(PermissionError)
+async def _permission_error_handler(_request: Request, exc: PermissionError):
+    return JSONResponse(status_code=403, content={"detail": str(exc) or "无权执行该操作"})
+
 import re
 
 _PROD_PUBLIC_POST_RES = (
@@ -91,6 +96,8 @@ _PROD_PUBLIC_POST_RES = (
 )
 _PROD_ADMIN_GET_PREFIXES = (
     "/api/system/backup",
+    "/api/system/diagnostics",
+    "/api/system/cluster-status",
     "/api/fs/",
     "/api/users",
     "/api/audit-logs",
@@ -112,9 +119,55 @@ _PROD_STAFF_GET_PREFIXES = (
     "/api/jobs",
     "/api/datasources",
     "/api/recycle-bin",
+    "/api/actions/dataset-writeback-meta",
+    "/api/actions/messages/stream",
+    "/api/realtime/stream",
+    "/api/ai/harness/",
 )
 _ACL_PATH_RE = re.compile(r"^/api/(reports|dashboards|documents|portals)/(\d+)(?:/([a-zA-Z0-9_-]+))?(?:/.*)?$")
 _ACL_TYPE_MAP = {"reports": "report", "dashboards": "dashboard", "documents": "document", "portals": "portal"}
+_EMBED_SCOPE_RE = re.compile(r"^(report|dashboard|document|portal):(\d+)$")
+_EMBED_SAFE_STATIC_GET_PREFIXES = (
+    "/api/health",
+    "/api/auth/me",
+    "/api/geo-maps/",
+    "/api/pmtiles/",
+    "/api/fonts",
+    "/api/uploads/",
+)
+_PORTAL_CHILDREN_CACHE: dict[int, tuple[float, set[tuple[str, str]]]] = {}
+
+
+def _get_portal_allowed_children(portal_id: int) -> set[tuple[str, str]]:
+    """读取并短期缓存门户配置允许的子资源 (targetType, targetId) 集合，供嵌入门户作用域放行。"""
+    import json as _json
+    import time as _t
+
+    now_m = _t.monotonic()
+    hit = _PORTAL_CHILDREN_CACHE.get(portal_id)
+    if hit and (now_m - hit[0]) < 15.0:
+        return hit[1]
+    allowed: set[tuple[str, str]] = set()
+    try:
+        from backend.db import get_meta_conn
+        with get_meta_conn() as conn:
+            row = conn.execute("SELECT nav_items_json FROM portals WHERE id = ? AND deleted_at = ''", (portal_id,)).fetchone()
+        if row and row["nav_items_json"]:
+            items = _json.loads(row["nav_items_json"])
+            if isinstance(items, dict):
+                items = items.get("items") or []
+            for it in (items if isinstance(items, list) else []):
+                if isinstance(it, dict):
+                    tt = str(it.get("targetType") or it.get("type") or "").strip().lower()
+                    tid = str(it.get("targetId") or it.get("id") or "").strip()
+                    if tt in ("report", "dashboard", "document") and tid.isdigit():
+                        allowed.add((tt, tid))
+    except Exception:
+        pass
+    if len(_PORTAL_CHILDREN_CACHE) > 256:
+        _PORTAL_CHILDREN_CACHE.clear()
+    _PORTAL_CHILDREN_CACHE[portal_id] = (now_m, allowed)
+    return allowed
 
 
 def _is_truthy_qp(val: str | None) -> bool:
@@ -123,23 +176,35 @@ def _is_truthy_qp(val: str | None) -> bool:
 
 
 def _check_embed_scope_allowed(scope: str, method: str, path: str) -> bool:
-    """校验嵌入作用域 Token（格式 target_type:target_id）是否被允许访问当前请求。"""
-    if not scope or ":" not in scope:
+    """严格白名单校验嵌入作用域 Token（Fail-Closed，支持 portal 子资源集合放行）。"""
+    if not scope:
         return True
-    st, sid_s = scope.split(":", 1)
-    if method in ("PUT", "PATCH", "DELETE"):
+    m_sc = _EMBED_SCOPE_RE.match(scope.strip().lower())
+    if not m_sc:
         return False
+    st, sid_s = m_sc.group(1), m_sc.group(2)
+    if method not in ("GET", "HEAD", "POST"):
+        return False
+    if path in ("/mcp", "/api/mcp", "/api/auth/refresh") or path.startswith(("/api/datasets", "/api/ai/", "/api/users", "/api/system/", "/api/shares")):
+        return False
+    if method in ("GET", "HEAD") and any(path.startswith(pfx) for pfx in _EMBED_SAFE_STATIC_GET_PREFIXES):
+        return True
     m_res = _ACL_PATH_RE.match(path)
-    if m_res:
-        req_type = _ACL_TYPE_MAP.get(m_res.group(1), "")
-        req_id = m_res.group(2)
-        if req_type != st or req_id != sid_s:
-            return False
-    if method == "POST":
-        if any(rx.match(path) for rx in _PROD_PUBLIC_POST_RES):
-            return True
+    if not m_res:
         return False
-    return method in ("GET", "HEAD")
+    req_type = _ACL_TYPE_MAP.get(m_res.group(1), "")
+    req_id = m_res.group(2)
+    sub_act = (m_res.group(3) or "").lower()
+    # 目标自身或门户绑定的子资源集合
+    target_ok = (req_type == st and req_id == sid_s)
+    if not target_ok and st == "portal":
+        target_ok = (req_type, req_id) in _get_portal_allowed_children(int(sid_s))
+    if not target_ok:
+        return False
+    if method in ("GET", "HEAD"):
+        return sub_act == ""
+    # POST 仅放行只读渲染、参数选项、大屏数据与导出
+    return sub_act in ("render", "export", "export-ofd", "param-options", "data")
 
 
 @app.middleware("http")
@@ -159,11 +224,12 @@ async def prod_rbac_guard(request: Request, call_next):
         "lang": lang,
     })
     try:
+        is_api_or_mcp = request.url.path.startswith("/api/") or request.url.path == "/mcp"
         # 嵌入免登作用域 Token 严格限制仅访问目标资源与只读查询接口
-        if sess and sess.get("scope") and request.url.path.startswith("/api/"):
+        if sess and sess.get("scope") and is_api_or_mcp:
             if not _check_embed_scope_allowed(str(sess.get("scope") or ""), request.method, request.url.path):
                 return JSONResponse(status_code=403, content={"detail": "嵌入会话令牌作用域受限，禁止越界或写操作"})
-        if get_runtime_mode() == "prod" and request.url.path.startswith("/api/"):
+        if get_runtime_mode() == "prod" and is_api_or_mcp:
             path = request.url.path
             role = sess.get("role") if sess else ""
             if request.method in ("GET", "HEAD") and (

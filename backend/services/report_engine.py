@@ -247,9 +247,11 @@ def _resolve_media_expr(
             text_val = str(recs[0].get(fld.strip(), "")) if recs else ""
 
     if kind == "image":
-        safe_url = text_val.replace('"', "&quot;").replace("<", "&lt;")
-        if not safe_url:
+        u = str(text_val or "").strip()
+        if not u or not re.match(r"^(https?://|data:image/(?:png|jpe?g|gif|webp);base64,|/(?!/))", u, re.IGNORECASE):
             return ("", "")
+        import html as _html
+        safe_url = _html.escape(u, quote=True)
         return (text_val, f'<img src="{safe_url}" alt="" style="max-height:48px;max-width:100%;object-fit:contain;vertical-align:middle;border-radius:3px;" />')
 
     return (text_val, generate_code128_svg(text_val) if kind == "barcode" else generate_qr_svg(text_val))

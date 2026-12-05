@@ -90,7 +90,12 @@ def resolve_vision_channel(cfg: dict[str, Any]) -> dict[str, Any]:
     if v_url:
         eff_url = v_url
         main_url = str(cfg.get("api_url") or "").strip()
-        same_origin = bool(main_url and urlparse(v_url).netloc.lower() == urlparse(main_url).netloc.lower())
+        p_v, p_m = urlparse(v_url), urlparse(main_url)
+        same_origin = bool(
+            main_url
+            and p_v.scheme.lower() == p_m.scheme.lower()
+            and p_v.netloc.lower() == p_m.netloc.lower()
+        )
         eff_key = v_key or (str(cfg.get("api_key") or "").strip() if same_origin else "")
         eff_provider = v_provider or ("ollama" if ("127.0.0.1" in v_url or "localhost" in v_url) else "custom")
         eff_model = v_model or "gpt-4o"
@@ -976,7 +981,7 @@ def build_visual_sql(spec: dict[str, Any]) -> str:
         val = str(flt.get("value") or "").strip()
         if not (ident_re.match(col) and op in valid_cmp):
             continue
-        if val.startswith(":"):
+        if val.startswith(":") and ident_re.match(val[1:]):
             where_parts.append(f"({val} = '' OR {col} {op} {val})")
         else:
             escaped = val.replace("'", "''")

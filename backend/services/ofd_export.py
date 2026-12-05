@@ -17,7 +17,15 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from typing import Any, Callable
-from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import escape as _raw_xml_escape
+
+_OFD_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def xml_escape(s: Any) -> str:
+    """剥除 XML 1.0 非法控制字符并转义双引号与单引号，确保 OFD XML 永不损坏。"""
+    cleaned = _OFD_XML_CTRL_RE.sub("", "" if s is None else str(s))
+    return _raw_xml_escape(cleaned, {'"': "&quot;", "'": "&apos;"})
 
 from backend.services.document_export import _resolve_paper_mm, render_chart_png
 
@@ -320,12 +328,20 @@ class _OfdPageBuilder:
                         covered.add((rr, cc))
 
         for ri, (vals, is_hdr) in enumerate(all_rows):
-            max_rs = max((span_map.get((ri, ci), (1, 1))[0] for ci in range(ncols) if (ri, ci) not in covered), default=1)
-            self._ensure_space(row_h * max_rs)
+            self._ensure_space(row_h)
+            avail_rows = max(1, int((self.h - self.my - self.y) // row_h))
             for ci in range(ncols):
                 if (ri, ci) in covered:
                     continue
                 rs, cs = span_map.get((ri, ci), (1, 1))
+                # 跨页合并安全截断拆段：若当前页剩余高度不足容纳全部 rowspan，截断到当前页并把剩余行移交下一段锚点
+                if rs > avail_rows:
+                    rem_rs = rs - avail_rows
+                    next_r = ri + avail_rows
+                    if next_r < len(all_rows):
+                        span_map[(next_r, ci)] = (rem_rs, cs)
+                        covered.discard((next_r, ci))
+                    rs = avail_rows
                 cell_w = col_w * cs
                 cell_h = row_h * rs
                 txt = _strip_html(vals[ci]) if ci < len(vals) else ""

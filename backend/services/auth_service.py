@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -98,11 +99,22 @@ def _get_secret() -> bytes:
 
 def get_secret_security_status() -> dict[str, Any]:
     """返回当前密钥安全态势，供系统诊断与生产模式合规提醒。"""
-    configured = bool((os.environ.get("REPORT_SECRET") or "").strip())
-    is_weak = not configured or (os.environ.get("REPORT_SECRET") or "").strip() == _DEFAULT_SECRET
+    env_sec = (os.environ.get("REPORT_SECRET") or "").strip()
+    configured = bool(env_sec)
+    persisted_rand = False
+    if not configured and get_runtime_mode() == "prod":
+        try:
+            from pathlib import Path
+            from backend.db import get_meta_db_path
+            kf = Path(get_meta_db_path()).resolve().parent / ".report_secret.key"
+            persisted_rand = kf.is_file() or _PROD_EPHEMERAL_SECRET is not None
+        except Exception:
+            persisted_rand = _PROD_EPHEMERAL_SECRET is not None
+    is_weak = (not configured and not persisted_rand) or env_sec == _DEFAULT_SECRET
     return {
         "custom_secret_configured": configured,
         "using_default_secret": is_weak,
+        "secret_source": "env" if configured else ("persisted_random_file" if persisted_rand else "default_dev"),
         "runtime_mode": get_runtime_mode(),
         "saas_mode": get_saas_mode(),
         "token_ttl_sec": get_token_ttl_sec(),
@@ -289,6 +301,11 @@ def _is_token_revoked(jti: str) -> bool:
         return True
 
 
+_VALID_ROLES = frozenset({"admin", "dba", "designer", "viewer", "operator"})
+_SCOPE_FMT_RE = re.compile(r"^(report|dashboard|document|portal):(\d+)$")
+_JTI_HEX_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
 def sign_session(
     username: str,
     role: str,
@@ -297,35 +314,54 @@ def sign_session(
     *,
     scope: str = "",
 ) -> str:
-    """签发 V2 会话令牌（含过期时间戳 exp、唯一 jti 与可选嵌入作用域 scope，支持服务端主动吊销）。"""
-    tid = str(tenant_id or "default").strip() or "default"
+    """签发 V2 会话令牌（对 username/tenant_id 编码杜绝冒号字段错位提权，支持可选嵌入作用域 scope）。"""
+    from urllib.parse import quote as _q
+
+    u_enc = _q(str(username or "").strip(), safe="@._-")
+    r_clean = str(role or "viewer").strip().lower()
+    if r_clean not in _VALID_ROLES:
+        r_clean = "viewer"
+    tid_enc = _q(str(tenant_id or "default").strip() or "default", safe="@._-")
     ttl = get_token_ttl_sec() if ttl_sec is None else max(1, int(ttl_sec))
     exp = int(time.time()) + ttl
     jti = secrets.token_hex(8)
-    sc = str(scope or "").strip().replace(":", "|")
-    if sc:
-        payload = f"{username}:{role}:{tid}:{exp}:{jti}:{sc}"
+    sc_s = str(scope or "").strip().lower()
+    if sc_s:
+        m_sc = _SCOPE_FMT_RE.match(sc_s)
+        if not m_sc:
+            raise ValueError(f"非法的嵌入作用域格式: {sc_s}")
+        sc_tok = f"sc|{m_sc.group(1)}|{m_sc.group(2)}"
+        payload = f"{u_enc}:{r_clean}:{tid_enc}:{exp}:{jti}:{sc_tok}"
     else:
-        payload = f"{username}:{role}:{tid}:{exp}:{jti}"
+        payload = f"{u_enc}:{r_clean}:{tid_enc}:{exp}:{jti}"
     sig = hmac.new(_get_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
     return f"{payload}:{sig}"
 
 
 def verify_session(token: str | None) -> dict[str, Any] | None:
-    """校验会话令牌（支持 V2 6/7 段令牌并向后兼容历史 3/4 段令牌）。"""
+    """校验会话令牌（支持 V2 6/7 段令牌并严格防冒号错位，向后兼容历史 3/4 段令牌）。"""
+    from urllib.parse import unquote as _unq
+
     if not token:
         return None
     parts = token.split(":")
     secret = _get_secret()
     if len(parts) in (6, 7):
         if len(parts) == 7:
-            username, role, tenant_id, exp_s, jti, sc_raw, sig = parts
-            payload = f"{username}:{role}:{tenant_id}:{exp_s}:{jti}:{sc_raw}"
-            scope = sc_raw.replace("|", ":")
+            u_raw, role, tid_raw, exp_s, jti, sc_raw, sig = parts
+            if not sc_raw.startswith("sc|"):
+                return None
+            sc_parts = sc_raw.split("|")
+            if len(sc_parts) != 3 or not _SCOPE_FMT_RE.match(f"{sc_parts[1]}:{sc_parts[2]}"):
+                return None
+            payload = f"{u_raw}:{role}:{tid_raw}:{exp_s}:{jti}:{sc_raw}"
+            scope = f"{sc_parts[1]}:{sc_parts[2]}"
         else:
-            username, role, tenant_id, exp_s, jti, sig = parts
-            payload = f"{username}:{role}:{tenant_id}:{exp_s}:{jti}"
+            u_raw, role, tid_raw, exp_s, jti, sig = parts
+            payload = f"{u_raw}:{role}:{tid_raw}:{exp_s}:{jti}"
             scope = ""
+        if role not in _VALID_ROLES or not _JTI_HEX_RE.match(jti):
+            return None
         expected = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
         if not hmac.compare_digest(sig, expected):
             return None
@@ -338,9 +374,9 @@ def verify_session(token: str | None) -> dict[str, Any] | None:
         if _is_token_revoked(jti):
             return None
         res_sess: dict[str, Any] = {
-            "username": username,
+            "username": _unq(u_raw),
             "role": role,
-            "tenant_id": tenant_id,
+            "tenant_id": _unq(tid_raw),
             "exp": exp,
             "jti": jti,
         }
@@ -492,7 +528,8 @@ def has_dataset_rls_rules(dataset_code: str) -> bool:
             ).fetchone()
         return row is not None
     except Exception:
-        return False
+        # Fail-Closed：异常时视为存在 RLS 规则，强制缓存按用户维度隔离
+        return True
 
 
 def _resolve_rls_value(expr: str, ctx: dict[str, Any]) -> str:
@@ -663,9 +700,7 @@ def consume_embed_ticket(ticket: str, *, peek_only: bool = False) -> dict[str, A
     tt = str(row["target_type"] or "").strip().lower()
     tid_int = int(row["target_id"] or 0)
     emb_scope = f"{tt}:{tid_int}" if (tt and tid_int > 0) else ""
-    eff_role = str(row["role"] or "viewer").strip().lower()
-    if emb_scope and eff_role not in ("admin",):
-        eff_role = "viewer"
+    eff_role = "viewer" if emb_scope else str(row["role"] or "viewer").strip().lower()
     sess_token = sign_session(
         row["username"],
         eff_role,

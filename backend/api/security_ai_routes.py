@@ -116,6 +116,8 @@ def refresh_session_token(authorization: str | None = Header(default=None)) -> d
     sess = verify_session(token)
     if not sess:
         raise HTTPException(status_code=401, detail="当前令牌无效或已过期")
+    if sess.get("scope"):
+        raise HTTPException(status_code=403, detail="嵌入受限作用域令牌禁止续期刷新")
     new_tok = sign_session(sess["username"], sess["role"], sess.get("tenant_id", "default"))
     revoke_session(token)
     return {

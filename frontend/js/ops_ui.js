@@ -823,7 +823,7 @@ export class OpsUI {
     const datasets = this.ctx.getDatasets();
     const j = existingJob || null;
     const isEdit = Boolean(j && j.id);
-    const escAttr = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    const escAttr = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     this.ctx.openModal(
       isEdit ? `编辑定时任务 #${j.id}` : t("ops.jobs"),
       `

@@ -23,11 +23,22 @@ from backend.services.datasource_service import (
     validate_readonly_sql,
 )
 from backend.services.smart_generator import (
+    _validate_ai_api_url,
     generate_smart_dashboard_config,
     generate_smart_document_config,
     generate_smart_report_config,
     get_ai_runtime_config,
 )
+
+_SAFE_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+
+
+def _quote_ident(name: str) -> str:
+    """严格校验 SQL 标识符（表名/列名）仅允许 [a-zA-Z_][a-zA-Z0-9_]*，阻断恶意标识注入。"""
+    s = str(name or "").strip()
+    if not _SAFE_IDENT_RE.match(s):
+        raise ValueError(f"非法 SQL 标识符: {s}")
+    return s
 
 # 常见中英文业务字段语义映射表（既用于自然语言匹配，也用于自动推导中文列标签）
 _FIELD_CN_DICT: dict[str, str] = {
@@ -286,7 +297,8 @@ def _try_llm_refine_sql(question: str, table_info: dict[str, Any], fallback_sql:
     if cfg.get("api_key"):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
     try:
-        with httpx.Client(timeout=min(15.0, float(cfg.get("timeout_sec") or 15))) as client:
+        _validate_ai_api_url(api_url, provider=provider)
+        with httpx.Client(timeout=min(15.0, float(cfg.get("timeout_sec") or 15)), follow_redirects=False) as client:
             resp = client.post(
                 api_url,
                 headers=headers,
@@ -327,7 +339,8 @@ def nl_to_sql_query(
     ranked = sorted(tables, key=lambda t: _score_table_for_question(t, q_low), reverse=True)
     picked_tbl = ranked[0]
     tname = str(picked_tbl["name"])
-    cols = picked_tbl.get("columns") or []
+    q_tname = _quote_ident(tname)
+    cols = [c for c in (picked_tbl.get("columns") or []) if _SAFE_IDENT_RE.match(str(c.get("name") or ""))]
     col_names = [str(c.get("name")) for c in cols if c.get("name")]
 
     num_cols = [str(c["name"]) for c in cols if _is_numeric_col(c)]
@@ -371,7 +384,7 @@ def nl_to_sql_query(
     suggested_params: list[dict[str, Any]] = []
     try:
         sample_res = execute_dataset_by_record(
-            {"code": "nl_probe", "type": "sql", "query_text": f"SELECT * FROM {tname} LIMIT 120"},
+            {"code": "nl_probe", "type": "sql", "query_text": f"SELECT * FROM {q_tname} LIMIT 120"},
             ds_row,
             limit=120,
             use_cache=False,
@@ -390,7 +403,7 @@ def nl_to_sql_query(
             matched = [v for v in sorted(seen_vals, key=len, reverse=True) if v in q]
             if matched and len(matched) < len(seen_vals):
                 v0 = matched[0].replace("'", "''")
-                where_clauses.append(f"{dc} = '{v0}'")
+                where_clauses.append(f"{_quote_ident(dc)} = '{v0}'")
                 suggested_params.append({"name": dc, "label": _cn_label(dc), "default": matched[0]})
                 break
 
@@ -399,7 +412,7 @@ def nl_to_sql_query(
     if m_date and date_cols:
         dcol = date_cols[0]
         dval = m_date.group(1)
-        where_clauses.append(f"{dcol} LIKE '{dval}%'")
+        where_clauses.append(f"{_quote_ident(dcol)} LIKE '{dval}%'")
         suggested_params.append({"name": dcol, "label": _cn_label(dcol), "default": dval})
 
     # 识别数值比较筛选（如 温度超过50 / 大于100 / 低于80），优先用比较词前文精准匹配筛选列
@@ -410,7 +423,7 @@ def nl_to_sql_query(
         cmp_col = _pick_col(num_cols, [metric_col], text_scope=prefix_ctx) if prefix_ctx else metric_col
         if cmp_col and cmp_col != "*":
             sql_op = ">=" if op_word in (">=", "不低于") else (">" if op_word in ("大于", "超过", "高于") else ("<=" if op_word in ("<=", "不超过") else "<"))
-            where_clauses.append(f"{cmp_col} {sql_op} {num_str}")
+            where_clauses.append(f"{_quote_ident(cmp_col)} {sql_op} {num_str}")
 
     # 识别 Top-N 与排序方向
     m_top = re.search(r"(?:top\s*|前|最高|最低|倒数)\s*(\d{1,3})", q_low)
@@ -422,18 +435,22 @@ def nl_to_sql_query(
     out_limit = top_n or lim
 
     if is_detail or not dim_col or not metric_col or dim_col == metric_col:
-        sel_cols = ", ".join(col_names[:10]) if col_names else "*"
-        order_col = date_cols[0] if date_cols else (metric_col if metric_col in col_names else col_names[0])
-        base_sql = f"SELECT {sel_cols} FROM {tname}{where_sql} ORDER BY {order_col} {order_dir} LIMIT {out_limit}"
+        sel_cols = ", ".join(_quote_ident(c) for c in col_names[:10]) if col_names else "*"
+        order_col = date_cols[0] if date_cols else (metric_col if metric_col in col_names else (col_names[0] if col_names else ""))
+        order_clause = f" ORDER BY {_quote_ident(order_col)} {order_dir}" if order_col else ""
+        base_sql = f"SELECT {sel_cols} FROM {q_tname}{where_sql}{order_clause} LIMIT {out_limit}"
         chart_type = "table"
         explanation = f"已从数据源「{ds_row['name']}」的数据表 `{tname}` 提取明细记录（按 {_cn_label(order_col)} {'升序' if order_dir == 'ASC' else '降序'}，最多 {out_limit} 条）。"
     else:
         val_alias = "record_cnt" if agg_fn == "COUNT" else f"{agg_fn.lower()}_{metric_col}"
-        agg_expr = f"COUNT(*)" if agg_fn == "COUNT" else f"ROUND({agg_fn}({metric_col}), 2)"
-        order_col = dim_col if is_trend else val_alias
+        q_dim = _quote_ident(dim_col)
+        q_metric = _quote_ident(metric_col)
+        q_alias = _quote_ident(val_alias)
+        agg_expr = "COUNT(*)" if agg_fn == "COUNT" else f"ROUND({agg_fn}({q_metric}), 2)"
+        order_col = q_dim if is_trend else q_alias
         base_sql = (
-            f"SELECT {dim_col}, {agg_expr} AS {val_alias}, COUNT(*) AS cnt "
-            f"FROM {tname}{where_sql} GROUP BY {dim_col} "
+            f"SELECT {q_dim}, {agg_expr} AS {q_alias}, COUNT(*) AS cnt "
+            f"FROM {q_tname}{where_sql} GROUP BY {q_dim} "
             f"ORDER BY {order_col} {order_dir} LIMIT {out_limit}"
         )
         chart_type = "line" if is_trend else ("pie" if any(k in q for k in ("占比", "比例", "构成", "分布")) else "bar")

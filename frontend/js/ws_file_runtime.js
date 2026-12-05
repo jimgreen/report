@@ -12,7 +12,13 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function _safeImgUrl(u) {
+    var s = String(u || "").trim();
+    return /^(https?:\/\/|data:image\/(png|jpe?g|gif|webp);base64,|\/(?!\/)|\.\/)/i.test(s) ? s : "";
   }
 
   function _pickNumKey(rows, preferred) {
@@ -46,13 +52,14 @@
     var ec = window.echarts;
 
     if (wt === "title" || wt === "decoration" || wt === "textbox") {
+      var safeFs = Math.max(10, Math.min(72, Number(st.fontSize) || 18));
       bodyEl.innerHTML =
         '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-size:' +
-        (st.fontSize || 18) +
+        safeFs +
         "px;font-weight:700;color:" +
         _esc(st.textColor || "#E2E8F0") +
         ';text-align:center;padding:4px 8px;">' +
-        _esc(st.text || dc.text || w.title || "") +
+        _esc(st.text ?? dc.text ?? w.title ?? "") +
         "</div>";
       return;
     }
@@ -91,17 +98,22 @@
         bodyEl.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:12px;opacity:.65;">' + _esc(w.title || wt) + "（静态快照）</div>";
         return;
       }
-      var cols = Array.isArray(dc.columns) && dc.columns.length ? dc.columns.slice(0, 6) : Object.keys(rows[0]).slice(0, 6);
+      var rawCols = Array.isArray(dc.columns) && dc.columns.length ? dc.columns.slice(0, 6) : Object.keys(rows[0]).slice(0, 6);
+      var cols = rawCols.map(function (c) {
+        if (c && typeof c === "object") return { key: String(c.field || c.key || c.name || ""), label: String(c.label || c.title || c.field || c.key || "") };
+        return { key: String(c), label: String(c) };
+      });
       var html = '<div style="width:100%;height:100%;overflow:auto;"><table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr>';
       for (var ci = 0; ci < cols.length; ci++) {
-        html += '<th style="text-align:left;padding:4px 6px;border-bottom:1px solid rgba(148,163,184,.25);opacity:.85;">' + _esc(cols[ci]) + "</th>";
+        html += '<th style="text-align:left;padding:4px 6px;border-bottom:1px solid rgba(148,163,184,.25);opacity:.85;">' + _esc(cols[ci].label) + "</th>";
       }
       html += "</tr></thead><tbody>";
       var maxR = Math.min(rows.length, 8);
       for (var ri = 0; ri < maxR; ri++) {
         html += "<tr>";
         for (var cj = 0; cj < cols.length; cj++) {
-          html += '<td style="padding:3px 6px;border-bottom:1px solid rgba(148,163,184,.12);">' + _esc(rows[ri][cols[cj]]) + "</td>";
+          var cellVal = rows[ri][cols[cj].key];
+          html += '<td style="padding:3px 6px;border-bottom:1px solid rgba(148,163,184,.12);">' + _esc(cellVal === null || cellVal === undefined ? "" : cellVal) + "</td>";
         }
         html += "</tr>";
       }
@@ -111,7 +123,8 @@
     }
 
     if (wt === "image" && (st.url || dc.url)) {
-      bodyEl.innerHTML = '<img src="' + _esc(st.url || dc.url) + '" style="width:100%;height:100%;object-fit:contain;" />';
+      var safeU = _safeImgUrl(st.url || dc.url);
+      bodyEl.innerHTML = safeU ? '<img src="' + _esc(safeU) + '" style="width:100%;height:100%;object-fit:contain;" />' : "";
       return;
     }
 
@@ -158,13 +171,25 @@
     renderDashboard: function (canvas, widgets, datasets) {
       canvas.innerHTML = "";
       var charts = [];
+      var byId = {};
+      (widgets || []).forEach(function (w) { if (w && w.id) byId[w.id] = w; });
       (widgets || []).forEach(function (w) {
         if (!w || w.visible === false) return;
+        var absX = Number(w.x || 0);
+        var absY = Number(w.y || 0);
+        var curP = w.parentId && byId[w.parentId];
+        var guard = 0;
+        while (curP && guard < 8) {
+          absX += Number(curP.x || 0);
+          absY += Number(curP.y || 0);
+          curP = curP.parentId && byId[curP.parentId];
+          guard++;
+        }
         var card = document.createElement("div");
         card.className = "bi-widget";
         card.style.cssText =
-          "position:absolute;left:" + (w.x || 0) + "px;top:" + (w.y || 0) + "px;width:" + (w.w || 300) + "px;height:" + (w.h || 200) +
-          "px;z-index:" + (w.zIndex || 2) + ";border:1px solid rgba(56,189,248,.22);border-radius:8px;background:rgba(15,23,42,.62);display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;";
+          "position:absolute;left:" + absX + "px;top:" + absY + "px;width:" + (Number(w.w) || 300) + "px;height:" + (Number(w.h) || 200) +
+          "px;z-index:" + (Number(w.zIndex) || 2) + ";border:1px solid rgba(56,189,248,.22);border-radius:8px;background:rgba(15,23,42,.62);display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;";
         var showHd = (w.style || {}).showHeader !== false && w.type !== "decoration" && w.type !== "title" && w.type !== "page_nav";
         if (showHd) {
           var hd = document.createElement("div");

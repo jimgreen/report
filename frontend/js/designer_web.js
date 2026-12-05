@@ -618,7 +618,7 @@ export class WebSiteDesigner {
       }
       const selOpt = document.querySelector(`#webSiteSelect option[value="${siteId}"]`);
       if (selOpt) {
-        selOpt.textContent = `${this.currentSite.name} (${this.currentSite.code})`;
+        selOpt.textContent = `${this.currentSite.name} [${this.currentSite.status === "published" ? "已发布" : "草稿"}]`;
       }
       if (!silent) showToast("站点配置已保存", "ok");
       if (reloadFrame) this.refreshPreview();
@@ -1101,7 +1101,9 @@ export class WebSiteDesigner {
       n.nodeType = e.target.value;
       n.icon = n.nodeType === "report" ? "sheet" : (n.nodeType === "document" ? "doc" : (n.nodeType === "iframe" ? "link" : (n.nodeType === "portal_blocks" ? "home" : "screen")));
       if (n.nodeType === "dashboard" || n.nodeType === "report" || n.nodeType === "document") {
-        const pool = n.nodeType === "dashboard" ? (this.ctx.dashboards || []) : (n.nodeType === "report" ? (this.ctx.reports || []) : (this.ctx.documents || []));
+        const pool = n.nodeType === "dashboard"
+          ? (this.ctx.getDashboards?.() || [])
+          : (n.nodeType === "report" ? (this.ctx.getReports?.() || []) : (this.ctx.getDocuments?.() || []));
         const first = pool[0];
         n.targetId = first ? Number(first.id) || 0 : 0;
         n.targetCode = first ? String(first.code || "") : "";
@@ -1365,7 +1367,7 @@ export class WebSiteDesigner {
         </div>
         <input class="ctrl-input" id="wgTitle" value="${esc(cfg.authGate.title || "")}" placeholder="欢迎页标题" />
         <input class="ctrl-input" id="wgSub" value="${esc(cfg.authGate.subtitle || "")}" placeholder="欢迎页副标题" />
-        <input class="ctrl-input mono" id="wgPass" value="${esc(cfg.authGate.passcode || "")}" placeholder="访问口令（留空任意进入）" />
+        <input class="ctrl-input mono" id="wgPass" type="password" autocomplete="new-password" value="" placeholder="${cfg.authGate.hasPasscode ? "已设置访问口令（留空保持不变，输入新值可重置）" : "访问口令（留空任意进入）"}" />
         <b>高级自定义 CSS 注入</b>
         <textarea class="ctrl-input mono" id="wiCss" rows="4" placeholder="/* 可覆盖 .ws-header / .ws-sidebar 等任意样式 */">${esc(cfg.interaction.customCss || "")}</textarea>`;
       body.querySelector("#wiPlay")?.addEventListener("change", (e) => { cfg.interaction.autoPlaySec = Number(e.target.value) || 0; this._scheduleSaveAndPreview(); });
@@ -1588,7 +1590,7 @@ export class WebSiteDesigner {
     const frame = document.getElementById("webPreviewFrame");
     if (!frame || !frame.contentWindow || !this.currentSite) return false;
     try {
-      frame.contentWindow.postMessage({ type: "ws-live-patch", config: this.currentSite.config }, "*");
+      frame.contentWindow.postMessage({ type: "ws-live-patch", config: this.currentSite.config }, window.location.origin);
       return true;
     } catch {
       return false;
@@ -1599,15 +1601,17 @@ export class WebSiteDesigner {
     this._pushHistorySnapshot();
     this._pushLivePatch();
     if (this._previewTimer) clearTimeout(this._previewTimer);
-    this._previewTimer = setTimeout(() => this.saveCurrentSite(true, false), 600);
+    this._previewTimer = setTimeout(() => {
+      this._previewTimer = null;
+      this.saveCurrentSite(true, false);
+    }, 600);
   }
 
   refreshPreview() {
     const frame = document.getElementById("webPreviewFrame");
     if (!frame || !this.currentSite) return;
     this._applyViewportSize();
-    const tok = localStorage.getItem("report_token") || "";
-    const tokQ = tok ? `&token=${encodeURIComponent(tok)}` : "";
-    frame.src = `/site/${encodeURIComponent(this.currentSite.code)}?preview=1${tokQ}&_t=${Date.now()}`;
+    // 同源预览 iframe 共享 localStorage 中的 "report_token" 鉴权态，严禁将其明文拼入 URL 查询串
+    frame.src = `/site/${encodeURIComponent(this.currentSite.code)}?preview=1&_t=${Date.now()}`;
   }
 }

@@ -1253,20 +1253,53 @@ class FormulaEvaluator:
             return r
 
         def _safe_sum(iterable: Any, start: Any = 0) -> Any:
-            if isinstance(start, (int, float, Decimal)):
-                vals = []
-                for x in iterable:
-                    _py_tick()
-                    if x is None or x == "":
-                        continue
-                    if isinstance(x, (int, float, Decimal)) and not isinstance(x, bool):
-                        vals.append(x)
-                    else:
-                        n = to_number(x)
-                        if n is not None:
-                            vals.append(n)
-                return sum(vals, start)
-            return sum(iterable, start)
+            if not (isinstance(start, (int, float, Decimal)) and not isinstance(start, bool)):
+                raise ValueError("Python 公式 sum() 仅允许数值类型 start，禁止用于序列拼接放大")
+            vals = []
+            for x in iterable:
+                _py_tick()
+                if x is None or x == "":
+                    continue
+                if isinstance(x, (int, float, Decimal)) and not isinstance(x, bool):
+                    vals.append(x)
+                else:
+                    n = to_number(x)
+                    if n is not None:
+                        vals.append(n)
+            return sum(vals, start)
+
+        def _safe_int(val: Any = 0, base: Any = None) -> int:
+            if isinstance(val, (str, bytes, bytearray)) and len(val) > 1240:
+                raise ValueError("Python 公式 int() 输入位数超出安全上限 (4096 bits)")
+            res_i = int(val) if base is None else int(val, int(base))
+            if res_i.bit_length() > 4096:
+                raise ValueError("Python 公式整数位宽超出安全上限 (4096 bits)")
+            return res_i
+
+        def _safe_decimal(val: Any = "0") -> Decimal:
+            if isinstance(val, str) and len(val) > 1240:
+                raise ValueError("Python 公式 Decimal() 输入位数超出安全上限")
+            if isinstance(val, int) and val.bit_length() > 4096:
+                raise ValueError("Python 公式 Decimal() 整数位宽超出安全上限")
+            return Decimal(val)
+
+        def _py_safe_build_seq(kind: str, items_spec: list[tuple[bool, Any]]) -> Any:
+            out_list: list[Any] = []
+            for is_star, elem in items_spec:
+                if is_star:
+                    for sub in _py_iter(elem):
+                        if len(out_list) >= _PY_MAX_SEQ_LEN:
+                            raise ValueError(f"Python 公式解包构造序列超出安全上限 ({_PY_MAX_SEQ_LEN})")
+                        out_list.append(sub)
+                else:
+                    if len(out_list) >= _PY_MAX_SEQ_LEN:
+                        raise ValueError(f"Python 公式构造序列超出安全上限 ({_PY_MAX_SEQ_LEN})")
+                    out_list.append(elem)
+            if kind == "tuple":
+                return tuple(out_list)
+            if kind == "set":
+                return set(out_list)
+            return out_list
 
         def _py_nsum(iterable: Any) -> float:
             total = 0.0
@@ -1331,7 +1364,7 @@ class FormulaEvaluator:
 
         safe_env: dict[str, Any] = {
             "abs": abs, "round": round, "min": min, "max": max, "sum": _safe_sum, "nsum": _py_nsum, "len": len,
-            "int": int, "float": float, "str": str, "bool": bool,
+            "int": _safe_int, "float": float, "str": str, "bool": bool,
             "list": list, "tuple": tuple, "dict": dict, "set": set,
             "sorted": sorted, "reversed": reversed, "enumerate": enumerate, "zip": zip,
             "map": map, "filter": filter, "any": any, "all": all, "range": _safe_range, "divmod": divmod,
@@ -1340,7 +1373,7 @@ class FormulaEvaluator:
             "KeyError": KeyError, "IndexError": IndexError, "Exception": Exception,
             "math": _SAFE_MATH, "statistics": _SAFE_STATS, "stats": _SAFE_STATS,
             "date": date, "datetime": datetime, "timedelta": timedelta,
-            "Decimal": Decimal, "Counter": Counter, "defaultdict": defaultdict,
+            "Decimal": _safe_decimal, "Counter": Counter, "defaultdict": defaultdict,
             "cell": _py_cell, "raw": _py_raw, "rng": _py_rng, "nums": _py_nums,
             "ds": _py_ds, "col": _py_col,
             "params": dict(merged_params),
@@ -1353,6 +1386,7 @@ class FormulaEvaluator:
             "_py_add": _py_add, "_py_mod": _py_mod, "_py_check_fspec": _py_check_fspec,
             "_py_safe_str_call": _py_safe_str_call,
             "_py_guard_lambda": _py_guard_lambda,
+            "_py_safe_build_seq": _py_safe_build_seq,
         }
 
         # 注入合法多变量输入到顶层命名空间（不覆盖内置函数与保留名）
@@ -1554,12 +1588,13 @@ class _PyFormulaGuardTransformer(ast.NodeTransformer):
             keywords=[],
         )
 
+    _GUARDED_STR_METHODS = (
+        "replace", "join", "format", "format_map", "translate",
+        "ljust", "rjust", "center", "zfill", "expandtabs", "extend",
+    )
+
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        _GUARDED_STR_METHODS = (
-            "replace", "join", "format", "format_map",
-            "ljust", "rjust", "center", "zfill", "expandtabs", "extend",
-        )
-        if isinstance(node.func, ast.Attribute) and node.func.attr in _GUARDED_STR_METHODS:
+        if isinstance(node.func, ast.Attribute) and node.func.attr in self._GUARDED_STR_METHODS:
             # 先递归处理 value 与 args/keywords，避免把 node.func 误判为裸绑定方法引用
             val = self.visit(node.func.value)
             new_args = [self.visit(a) for a in node.args]
@@ -1573,10 +1608,47 @@ class _PyFormulaGuardTransformer(ast.NodeTransformer):
         return node
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        if node.attr in ("format", "format_map"):
-            raise PermissionError("Python 公式沙箱禁止将 format/format_map 绑定方法脱离调用单独引用")
+        if node.attr in self._GUARDED_STR_METHODS:
+            raise PermissionError(f"Python 公式沙箱禁止将受控方法 {node.attr} 脱离调用单独引用")
+        if node.attr == "elements":
+            raise PermissionError("Python 公式沙箱禁止调用 Counter.elements() 以防巨量展开 DoS")
         self.generic_visit(node)
         return node
+
+    def _wrap_starred_seq(self, node: ast.List | ast.Tuple | ast.Set, kind: str) -> ast.AST:
+        if not any(isinstance(e, ast.Starred) for e in node.elts):
+            self.generic_visit(node)
+            return node
+        spec_elts: list[ast.expr] = []
+        for e in node.elts:
+            if isinstance(e, ast.Starred):
+                spec_elts.append(
+                    ast.Tuple(elts=[ast.Constant(value=True), self.visit(e.value)], ctx=ast.Load())
+                )
+            else:
+                spec_elts.append(
+                    ast.Tuple(elts=[ast.Constant(value=False), self.visit(e)], ctx=ast.Load())
+                )
+        return ast.Call(
+            func=ast.Name(id="_py_safe_build_seq", ctx=ast.Load()),
+            args=[ast.Constant(value=kind), ast.List(elts=spec_elts, ctx=ast.Load())],
+            keywords=[],
+        )
+
+    def visit_List(self, node: ast.List) -> ast.AST:
+        if isinstance(node.ctx, ast.Load):
+            return self._wrap_starred_seq(node, "list")
+        self.generic_visit(node)
+        return node
+
+    def visit_Tuple(self, node: ast.Tuple) -> ast.AST:
+        if isinstance(node.ctx, ast.Load):
+            return self._wrap_starred_seq(node, "tuple")
+        self.generic_visit(node)
+        return node
+
+    def visit_Set(self, node: ast.Set) -> ast.AST:
+        return self._wrap_starred_seq(node, "set")
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
         self.generic_visit(node)

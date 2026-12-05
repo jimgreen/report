@@ -89,9 +89,16 @@ SITE_CODE = {site_code_lit}
 SITE_NAME = {site_name_lit}
 
 _DANGEROUS_SQL_RE = re.compile(
-    r"\\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|ATTACH|DETACH|PRAGMA|VACUUM|GRANT|REVOKE|CREATE|CALL|EXEC|EXECUTE|MERGE|COPY|LOAD_FILE)\\b|\\bINTO\\s+(OUTFILE|DUMPFILE)\\b|\\bREPLACE\\s+INTO\\b",
+    r"\\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|ATTACH|DETACH|PRAGMA|VACUUM|GRANT|REVOKE|CREATE|CALL|EXEC|EXECUTE|MERGE|COPY|EXPORT|INSTALL|LOAD_FILE|LOAD_EXTENSION|PG_READ_FILE)\\b|\\bINTO\\s+(OUTFILE|DUMPFILE)\\b|\\bREPLACE\\s+INTO\\b",
     re.IGNORECASE,
 )
+
+
+def _strip_sql_comments(sql: str) -> str:
+    """剥离 SQL 块注释与行注释，防止注释拆分关键字绕过只读/写回校验。"""
+    s = re.sub(r"/\\*.*?\\*/", " ", sql or "", flags=re.S)
+    s = re.sub(r"--[^\\r\\n]*", " ", s)
+    return s.strip()
 
 
 def _load_json(rel_path: str, default: Any) -> Any:
@@ -155,18 +162,21 @@ class StandaloneDataEngine:
         clean = (sql or "").strip().rstrip(";")
         if not clean:
             raise ValueError("SQL 语句为空")
-        if ";" in clean or not re.match(r"^(SELECT|WITH)\b", clean, re.IGNORECASE):
+        stripped = _strip_sql_comments(clean).rstrip(";")
+        if not stripped:
+            raise ValueError("SQL 语句为空")
+        if ";" in stripped or not re.match(r"^(SELECT|WITH)\\b", stripped, re.IGNORECASE):
             raise ValueError("独立站点仅允许单条只读 SELECT / WITH 查询")
-        if _DANGEROUS_SQL_RE.search(clean):
+        if _DANGEROUS_SQL_RE.search(stripped):
             raise ValueError("独立站点仅允许只读 SELECT / WITH 查询")
         return clean
 
     def _query_sqlite(self, src_cfg: dict[str, Any], sql: str, params: dict[str, Any], limit: int) -> tuple[list[str], list[dict[str, Any]]]:
         raw_p = str(src_cfg.get("path") or "").strip()
-        db_path = (BASE_DIR / raw_p).resolve() if not Path(raw_p).is_absolute() else Path(raw_p)
+        db_path = (BASE_DIR / raw_p).resolve() if not Path(raw_p).is_absolute() else Path(raw_p).resolve()
         if not db_path.is_file():
             # 兜底尝试 db/<basename>
-            cand = BASE_DIR / "db" / Path(raw_p).name
+            cand = (BASE_DIR / "db" / Path(raw_p).name).resolve()
             if cand.is_file():
                 db_path = cand
             else:
@@ -176,7 +186,7 @@ class StandaloneDataEngine:
         bind = dict(params)
         for pname in set(re.findall(r":([a-zA-Z_][a-zA-Z0-9_]*)", safe_sql)):
             bind.setdefault(pname, "")
-        conn = sqlite3.connect(f"file:{{db_path}}?mode=ro", uri=True, timeout=10.0)
+        conn = sqlite3.connect(f"{{db_path.as_uri()}}?mode=ro", uri=True, timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
             cur = conn.execute(safe_sql, bind)
@@ -220,7 +230,7 @@ class StandaloneDataEngine:
         path = str(dset.get("query_text") or "").strip()
         full_url = path if path.startswith(("http://", "https://")) else (f"{{base_url}}/{{path.lstrip('/')}}" if path else base_url)
         for k, v in params.items():
-            full_url = full_url.replace(f"{{{{{{k}}}}}}", urllib.parse.quote(str(v))).replace(f":{{k}}", urllib.parse.quote(str(v)))
+            full_url = full_url.replace(f"{{{{{{k}}}}}}", urllib.parse.quote(str(v), safe="")).replace(f":{{k}}", urllib.parse.quote(str(v), safe=""))
         parsed_u = urllib.parse.urlparse(full_url)
         if parsed_u.scheme not in ("http", "https"):
             raise ValueError("REST API 仅允许 http/https 协议")
@@ -344,9 +354,10 @@ class StandaloneDataEngine:
     def execute_writeback(self, datasource_id: int, sql_text: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """受控写回接口（仅当以 --allow-write 启动时开放）：仅允许单条 UPDATE ... WHERE ... 语句。"""
         clean_sql = (sql_text or "").strip().rstrip(";")
-        if not re.match(r"^UPDATE\\s+[a-zA-Z_][a-zA-Z0-9_]*\\s+SET\\s+.+\\s+WHERE\\s+.+$", clean_sql, re.I | re.S):
+        stripped_sql = _strip_sql_comments(clean_sql).rstrip(";")
+        if not re.match(r"^UPDATE\\s+[a-zA-Z_][a-zA-Z0-9_]*\\s+SET\\s+.+\\s+WHERE\\s+.+$", stripped_sql, re.I | re.S):
             raise ValueError("安全拦截：独立站写回仅允许带 WHERE 条件的单表 UPDATE 语句")
-        if ";" in clean_sql or re.search(r"\\b(DROP|ALTER|ATTACH|DETACH|DELETE|INSERT|PRAGMA|UNION|VACUUM)\\b", clean_sql, re.I):
+        if ";" in stripped_sql or re.search(r"\\b(DROP|ALTER|ATTACH|DETACH|DELETE|INSERT|PRAGMA|UNION|VACUUM|LOAD_EXTENSION)\\b", stripped_sql, re.I):
             raise ValueError("安全拦截：包含禁止执行的危险 SQL 关键字")
         src = self.ds_by_id.get(int(datasource_id))
         if not src:
@@ -376,10 +387,16 @@ _FORBIDDEN_PREFIXES = (
 
 
 def _is_forbidden_static_path(raw_path: str) -> bool:
-    """拦截对敏感配置、数据库文件与启动/容器脚本的直接 HTTP 静态下载。"""
-    parsed = urllib.parse.urlparse(raw_path or "/")
-    unquoted = urllib.parse.unquote(parsed.path or "/")
-    norm = posixpath.normpath(unquoted.replace("\\\\", "/")).lower()
+    """拦截对敏感配置、数据库文件与启动/容器脚本的直接 HTTP 静态下载（防双斜杠/编码/反斜杠绕过）。"""
+    path_only = str(raw_path or "/").split("?", 1)[0].split("#", 1)[0]
+    dec = path_only
+    for _ in range(3):
+        nxt = urllib.parse.unquote(dec)
+        if nxt == dec:
+            break
+        dec = nxt
+    dec = re.sub(r"/+", "/", dec.replace("\\\\", "/"))
+    norm = posixpath.normpath(dec).lower()
     if not norm.startswith("/"):
         norm = "/" + norm
     for pref in _FORBIDDEN_PREFIXES:
@@ -388,7 +405,21 @@ def _is_forbidden_static_path(raw_path: str) -> bool:
     return False
 
 
-def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool = False):
+def _is_forbidden_resolved_file(fs_path: str) -> bool:
+    """基于 translate_path 真实解析路径二次兜底拦截受保护目录与敏感文件。"""
+    try:
+        rp = Path(fs_path).resolve()
+        rel = rp.relative_to(BASE_DIR)
+    except Exception:
+        return True
+    rel_posix = "/" + rel.as_posix().lstrip("/").lower()
+    for pref in _FORBIDDEN_PREFIXES:
+        if rel_posix == pref or rel_posix.startswith(pref + "/") or rel_posix.startswith(pref + "."):
+            return True
+    return False
+
+
+def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool = False, write_token: str = ""):
     class SiteHandler(http.server.SimpleHTTPRequestHandler):
         extensions_map = {{
             **http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -512,8 +543,8 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
                 code = urllib.parse.unquote(m_ds.group(1))
                 body = self._read_json_body() if method == "POST" else {{}}
                 params = {{**qs, **(body.get("params") if isinstance(body.get("params"), dict) else body)}}
-                limit = int(body.get("limit") or qs.get("limit") or 1000)
                 try:
+                    limit = int(body.get("limit") or qs.get("limit") or 1000)
                     self._send_json(engine.execute_dataset(code, runtime_params=params, limit=limit))
                 except KeyError as exc:
                     self._send_json({{"detail": str(exc)}}, status=404)
@@ -546,6 +577,16 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
                 if not allow_write:
                     self._send_json({{"detail": "当前独立站为只读模式；如需启用受控写回请以 --allow-write 启动"}}, status=403)
                     return True
+                eff_token = write_token or os.environ.get("SITE_WRITE_TOKEN", "").strip()
+                if eff_token:
+                    hdr_tok = (self.headers.get("X-Write-Token") or "").strip()
+                    if not hdr_tok:
+                        auth_h = (self.headers.get("Authorization") or "").strip()
+                        if auth_h.lower().startswith("bearer "):
+                            hdr_tok = auth_h[7:].strip()
+                    if hdr_tok != eff_token:
+                        self._send_json({{"detail": "写回令牌无效或缺失（需携带 X-Write-Token 或 Bearer 令牌）"}}, status=401)
+                        return True
                 body = self._read_json_body()
                 try:
                     res = engine.execute_writeback(
@@ -586,13 +627,13 @@ def make_handler(engine: StandaloneDataEngine, api_proxy: str, allow_write: bool
                 if api_proxy:
                     return self._proxy_api()
                 return self._send_json({{"detail": "API Endpoint Not Found"}}, status=404)
-            if _is_forbidden_static_path(self.path):
+            if _is_forbidden_static_path(self.path) or _is_forbidden_resolved_file(self.translate_path(self.path)):
                 self.send_error(403, "Forbidden: protected server resource")
                 return
             return super().do_GET()
 
         def do_HEAD(self):
-            if _is_forbidden_static_path(self.path):
+            if _is_forbidden_static_path(self.path) or _is_forbidden_resolved_file(self.translate_path(self.path)):
                 self.send_error(403, "Forbidden: protected server resource")
                 return
             return super().do_HEAD()
@@ -636,13 +677,14 @@ def main():
     ap.add_argument("--api-proxy", default="", help="可选：未命中本地接口时代理至主平台，如 http://127.0.0.1:18085")
     ap.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
     ap.add_argument("--allow-write", action="store_true", help="允许受控的单表 UPDATE 写回接口（默认只读）")
+    ap.add_argument("--write-token", default="", help="可选：开启 --allow-write 时的写回鉴权令牌（也可用 SITE_WRITE_TOKEN 环境变量）")
     args = ap.parse_args()
     engine = StandaloneDataEngine()
     port = _find_free_port(args.host, int(args.port or 8088))
     if port != int(args.port or 8088):
         print(f"[Info] 端口 {{args.port}} 已被占用，已自动切换至空闲端口 {{port}}")
     socketserver.ThreadingTCPServer.allow_reuse_address = True
-    with socketserver.ThreadingTCPServer((args.host, port), make_handler(engine, args.api_proxy, allow_write=bool(args.allow_write))) as httpd:
+    with socketserver.ThreadingTCPServer((args.host, port), make_handler(engine, args.api_proxy, allow_write=bool(args.allow_write), write_token=str(args.write_token or "").strip())) as httpd:
         open_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
         url = f"http://{{open_host}}:{{port}}/"
         print(f"[Report Standalone Fullstack] {{SITE_NAME}} ({{SITE_CODE}}) running at {{url}}")

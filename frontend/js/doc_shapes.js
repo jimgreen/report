@@ -21,6 +21,14 @@ function escSvgText(s) {
 }
 
 /** 渲染全部 151 种标准矢量形状 SVG（支持任意宽高、描边样式、旋转角度、透明度与内嵌文字） */
+let _docShapeMarkerSeq = 0;
+
+function _safeSvgColor(val, fallback) {
+  const s = String(val || "").trim();
+  if (s === "none" || s === "transparent") return "none";
+  return /^#[0-9a-fA-F]{3,8}$|^rgba?\([0-9.,\s%]+\)$|^[a-zA-Z]{3,20}$/.test(s) ? s : fallback;
+}
+
 export function renderDocShapeSvg(opts = {}) {
   const meta = getShapeMeta(opts.shapeType || "rect");
   const stp = meta.id;
@@ -28,20 +36,21 @@ export function renderDocShapeSvg(opts = {}) {
   const w = Math.max(isThumb ? 12 : 20, Number(opts.w || meta.defW || 180));
   const h = Math.max(isThumb ? 12 : 16, Number(opts.h || opts.height || meta.defH || 76));
   const rawBg = opts.bg === undefined ? "#EFF6FF" : String(opts.bg || "");
-  const fill = !rawBg || rawBg === "none" || rawBg === "transparent" ? "none" : rawBg;
+  const fill = !rawBg || rawBg === "none" || rawBg === "transparent" ? "none" : _safeSvgColor(rawBg, "#EFF6FF");
   const bStyle = String(opts.borderStyle || "solid");
   const noStroke = bStyle === "none" || Number(opts.borderWidth) === 0 || opts.borderColor === "none" || opts.borderColor === "transparent";
-  const stroke = noStroke ? "none" : (opts.borderColor || "#2563EB");
+  const stroke = noStroke ? "none" : _safeSvgColor(opts.borderColor, "#2563EB");
   const sw = noStroke ? 0 : Math.max(1, Number(opts.borderWidth ?? 2));
   const dash = !noStroke && bStyle === "dashed" ? ' stroke-dasharray="6,4"' : !noStroke && bStyle === "dotted" ? ' stroke-dasharray="2,3"' : "";
-  const col = opts.color || "#1E3A8A";
+  const col = _safeSvgColor(opts.color, "#1E3A8A");
   const fsz = Number(opts.fontSize || 13);
   const rot = ((Number(opts.rotate || 0) % 360) + 360) % 360;
   const opacity = opts.opacity != null ? Math.max(0.08, Math.min(1, Number(opts.opacity))) : 1;
   const showText = !isThumb && opts.showText !== false;
   const lineOnly = Boolean(meta.lineOnly);
 
-  const mid = `m_${stp}_${Math.round(w)}_${Math.round(h)}_${rot}_${String(stroke).replace(/[^a-zA-Z0-9]/g, "")}`;
+  _docShapeMarkerSeq += 1;
+  const mid = `m_${stp}_${_docShapeMarkerSeq}`;
   let defs = "";
   if ((meta.arrowStart || meta.arrowEnd) && !noStroke) {
     const ms = isThumb ? 4 : 8;

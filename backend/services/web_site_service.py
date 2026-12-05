@@ -389,11 +389,51 @@ def build_default_site_config(
     }
 
 
+def _prepare_site_config_for_store(cfg: dict[str, Any], site_code: str, prev_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """落库前将 authGate.passcode 哈希化为站点加盐 SHA-256，保留既有哈希并永不落盘明文口令。"""
+    out = copy.deepcopy(cfg or {})
+    ag = out.get("authGate")
+    if isinstance(ag, dict):
+        raw_pass = str(ag.get("passcode") or "")
+        prev_ag = (prev_cfg or {}).get("authGate") if isinstance(prev_cfg, dict) else {}
+        if raw_pass:
+            ag["passcodeHash"] = hashlib.sha256(f"ws_gate_v24:{site_code}:{raw_pass}".encode("utf-8")).hexdigest()
+        elif not ag.get("passcodeHash") and isinstance(prev_ag, dict) and prev_ag.get("passcodeHash"):
+            ag["passcodeHash"] = prev_ag["passcodeHash"]
+        ag.pop("passcode", None)
+        ag.pop("passcodeFnv", None)
+        ag["hasPasscode"] = bool(ag.get("passcodeHash"))
+    return out
+
+
+def _assert_site_tenant(row: Any) -> None:
+    """生产模式下校验站点多租户归属，阻断跨租户读写与删除。"""
+    from backend.services.auth_service import get_current_user_ctx, get_runtime_mode
+
+    if get_runtime_mode() != "prod":
+        return
+    uctx = get_current_user_ctx()
+    if str(uctx.get("role") or "") == "admin":
+        return
+    row_tenant = str(row["tenant_id"] or "default") if "tenant_id" in row.keys() else "default"
+    user_tenant = str(uctx.get("tenant_id") or "default")
+    if row_tenant != user_tenant and row_tenant != "default":
+        raise PermissionError("跨租户访问被拒绝：无权操作其他租户的 Web 站点")
+
+
 def _row_to_dict(row: Any) -> dict[str, Any]:
     try:
         cfg = json.loads(row["config_json"] or "{}")
     except Exception:
         cfg = {}
+    if isinstance(cfg, dict) and isinstance(cfg.get("authGate"), dict):
+        ag = cfg["authGate"]
+        raw_pass = str(ag.get("passcode") or "")
+        if raw_pass and not ag.get("passcodeHash"):
+            ag["passcodeHash"] = hashlib.sha256(f"ws_gate_v24:{row['code']}:{raw_pass}".encode("utf-8")).hexdigest()
+        ag.pop("passcode", None)
+        ag.pop("passcodeFnv", None)
+        ag["hasPasscode"] = bool(ag.get("passcodeHash"))
     return {
         "id": int(row["id"]),
         "code": str(row["code"]),
@@ -410,21 +450,31 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
 
 
 def list_web_sites(scene_code: str = "") -> list[dict[str, Any]]:
+    from backend.services.auth_service import get_current_user_ctx, get_runtime_mode
+
+    clauses = ["deleted_at = ''"]
+    params: list[Any] = []
+    if scene_code and scene_code != "all":
+        clauses.append("scene_code = ?")
+        params.append(scene_code)
+    if get_runtime_mode() == "prod":
+        uctx = get_current_user_ctx()
+        if str(uctx.get("role") or "") != "admin":
+            clauses.append("(tenant_id = ? OR tenant_id = '' OR tenant_id = 'default')")
+            params.append(str(uctx.get("tenant_id") or "default"))
+    sql = f"SELECT * FROM web_sites WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC"
     with get_meta_conn() as conn:
-        if scene_code and scene_code != "all":
-            rows = conn.execute(
-                "SELECT * FROM web_sites WHERE deleted_at = '' AND scene_code = ? ORDER BY updated_at DESC, id DESC",
-                (scene_code,),
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM web_sites WHERE deleted_at = '' ORDER BY updated_at DESC, id DESC").fetchall()
+        rows = conn.execute(sql, tuple(params)).fetchall()
         return [_row_to_dict(r) for r in rows]
 
 
 def get_web_site(site_id: int) -> dict[str, Any] | None:
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM web_sites WHERE id = ? AND deleted_at = ''", (int(site_id),)).fetchone()
-        return _row_to_dict(row) if row else None
+        if not row:
+            return None
+        _assert_site_tenant(row)
+        return _row_to_dict(row)
 
 
 def get_web_site_by_code(code: str) -> dict[str, Any] | None:
@@ -434,7 +484,12 @@ def get_web_site_by_code(code: str) -> dict[str, Any] | None:
 
 
 def create_web_site(payload: dict[str, Any]) -> dict[str, Any]:
+    from backend.services.auth_service import get_current_user_ctx
+
     ts = _now_str()
+    uctx = get_current_user_ctx()
+    cur_tenant = str(uctx.get("tenant_id") or "default")
+    cur_owner = str(uctx.get("username") or "admin")
     scene_code = str(payload.get("scene_code") or "general").strip() or "general"
     name = str(payload.get("name") or "").strip() or (_SCENE_TPL_MAP.get(scene_code, {}).get("name", f"{scene_code} 站点"))
     raw_code = str(payload.get("code") or "").strip() or f"site_{scene_code}_{int(datetime.now().timestamp()) % 100000}"
@@ -453,12 +508,13 @@ def create_web_site(payload: dict[str, Any]) -> dict[str, Any]:
             )
         if conn.execute("SELECT id FROM web_sites WHERE code = ?", (code,)).fetchone():
             code = f"{code}_{int(datetime.now().timestamp()) % 10000}"
+        safe_cfg = _prepare_site_config_for_store(cfg, code)
         cur = conn.execute(
             """
-            INSERT INTO web_sites (code, name, scene_code, status, description, config_json, published_at, created_at, updated_at, deleted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+            INSERT INTO web_sites (code, name, scene_code, status, description, config_json, published_at, tenant_id, owner_id, created_at, updated_at, deleted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
             """,
-            (code, name, scene_code, status, desc, json.dumps(cfg, ensure_ascii=False), ts if status == "published" else "", ts, ts),
+            (code, name, scene_code, status, desc, json.dumps(safe_cfg, ensure_ascii=False), ts if status == "published" else "", cur_tenant, cur_owner, ts, ts),
         )
         row = conn.execute("SELECT * FROM web_sites WHERE id = ?", (int(cur.lastrowid),)).fetchone()
         return _row_to_dict(row)
@@ -470,11 +526,20 @@ def update_web_site(site_id: int, payload: dict[str, Any]) -> dict[str, Any] | N
         row = conn.execute("SELECT * FROM web_sites WHERE id = ? AND deleted_at = ''", (int(site_id),)).fetchone()
         if not row:
             return None
+        _assert_site_tenant(row)
         name = str(payload.get("name") if payload.get("name") is not None else row["name"]).strip() or row["name"]
         scene_code = str(payload.get("scene_code") or row["scene_code"]).strip() or "general"
         desc = str(payload.get("description") if payload.get("description") is not None else row["description"])
         cfg = payload.get("config")
-        cfg_json = json.dumps(cfg, ensure_ascii=False) if isinstance(cfg, dict) else row["config_json"]
+        if isinstance(cfg, dict):
+            try:
+                prev_cfg = json.loads(row["config_json"] or "{}")
+            except Exception:
+                prev_cfg = {}
+            safe_cfg = _prepare_site_config_for_store(cfg, str(row["code"]), prev_cfg=prev_cfg)
+            cfg_json = json.dumps(safe_cfg, ensure_ascii=False)
+        else:
+            cfg_json = row["config_json"]
         conn.execute(
             "UPDATE web_sites SET name=?, scene_code=?, description=?, config_json=?, updated_at=? WHERE id=?",
             (name, scene_code, desc, cfg_json, ts, int(site_id)),
@@ -509,6 +574,7 @@ def publish_web_site(site_id: int, publish: bool = True) -> dict[str, Any] | Non
         row = conn.execute("SELECT * FROM web_sites WHERE id = ? AND deleted_at = ''", (int(site_id),)).fetchone()
         if not row:
             return None
+        _assert_site_tenant(row)
         conn.execute("UPDATE web_sites SET status=?, published_at=?, updated_at=? WHERE id=?", (status, ts if publish else "", ts, int(site_id)))
         updated = conn.execute("SELECT * FROM web_sites WHERE id = ?", (int(site_id),)).fetchone()
         return _row_to_dict(updated)
@@ -517,6 +583,10 @@ def publish_web_site(site_id: int, publish: bool = True) -> dict[str, Any] | Non
 def delete_web_site(site_id: int) -> bool:
     ts = _now_str()
     with get_meta_conn() as conn:
+        row = conn.execute("SELECT * FROM web_sites WHERE id = ? AND deleted_at = ''", (int(site_id),)).fetchone()
+        if not row:
+            return False
+        _assert_site_tenant(row)
         cur = conn.execute("UPDATE web_sites SET deleted_at=?, updated_at=? WHERE id=? AND deleted_at=''", (ts, ts, int(site_id)))
         return cur.rowcount > 0
 
@@ -971,7 +1041,7 @@ def render_published_site_html(
     function safeUrl(u) {{
       const s = String(u || "").trim();
       if (!s) return "";
-      if (/^(https?:\\/\\/|\\.?\\/|#)/i.test(s)) return s;
+      if (/^(https?:\\/\\/|\\/(?!\\/)|\\.\\/|#)/i.test(s)) return s;
       return "";
     }}
     function _sha256Hex(str) {{
@@ -1030,7 +1100,7 @@ def render_published_site_html(
     }}
     function _sanitizeCssUrl(u) {{
       const s = safeUrl(u);
-      return s ? s.replace(/['"()\\\\\\s<>]/g, (ch) => encodeURIComponent(ch)) : "";
+      return s ? s.replace(/['"()\\\\\\s<>]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")) : "";
     }}
     function _sanitizeCustomHtml(raw) {{
       const s = String(raw || "").trim();
@@ -1204,6 +1274,7 @@ def render_published_site_html(
         if (ok) {{
           sessionStorage.setItem(`ws_auth_${{WS_SITE.code}}`, "1");
           gate.style.display = "none";
+          renderAllChrome();
           if (typeof _bootLoadOnce === "function") _bootLoadOnce();
         }} else {{
           const errEl = gate.querySelector("#wsGateErr");
@@ -1215,6 +1286,7 @@ def render_published_site_html(
       gate.querySelector("#wsGateGuest")?.addEventListener("click", () => {{
         sessionStorage.setItem(`ws_auth_${{WS_SITE.code}}`, "1");
         gate.style.display = "none";
+        renderAllChrome();
         if (typeof _bootLoadOnce === "function") _bootLoadOnce();
       }});
     }}
@@ -1650,6 +1722,7 @@ def render_published_site_html(
     }}
 
     function stepNode(delta) {{
+      if (_isGateLocked()) return;
       if (!allLeaves.length) return;
       const idx = Math.max(0, allLeaves.findIndex((x) => x.id === curNodeId));
       const next = allLeaves[(idx + delta + allLeaves.length) % allLeaves.length];
@@ -1657,6 +1730,7 @@ def render_published_site_html(
     }}
 
     function selectNode(nid) {{
+      if (_isGateLocked()) return;
       const nd = allLeaves.find((x) => x.id === nid);
       if (nd && nd.openMode === "newtab" && nd.url) {{
         const u = safeUrl(nd.url);
@@ -1674,6 +1748,7 @@ def render_published_site_html(
     }}
 
     function openGlobalSearchPalette() {{
+      if (_isGateLocked()) return;
       document.getElementById("wsCmdSearchMask")?.remove();
       const mask = document.createElement("div");
       mask.id = "wsCmdSearchMask";
@@ -1716,6 +1791,7 @@ def render_published_site_html(
     }});
 
     window.addEventListener("hashchange", () => {{
+      if (_isGateLocked()) return;
       const hNode = _readHashNode();
       if (hNode && hNode !== curNodeId && (hNode === "__portal__" || allLeaves.some((x) => x.id === hNode))) {{
         selectNode(hNode);
@@ -1958,6 +2034,7 @@ def render_published_site_html(
     }}
 
     async function loadActiveNode() {{
+      if (_isGateLocked()) return;
       const seq = ++loadSeq;
       _disposeStageResources();
       const host = document.getElementById("wsStageHost");
@@ -2233,8 +2310,8 @@ def render_published_site_html(
     const _bootLoadOnce = () => {{ if (_bootLoaded || _isGateLocked()) return; _bootLoaded = true; loadActiveNode(); }};
     applyThemeAndBg();
     renderAuthGateIfNeeded();
-    renderAllChrome();
     if (!_isGateLocked()) {{
+      renderAllChrome();
       if (window.__WS_RUNTIME || (WS_STANDALONE && /^file:/i.test(window.location.protocol))) {{
         _bootLoadOnce();
       }} else {{
@@ -2331,13 +2408,22 @@ def build_web_site_package_zip(
         m = re.search(r"/api/uploads/([a-zA-Z0-9._-]+)", str(url or ""))
         if not m:
             return url
-        uid = m.group(1)
+        uid = re.sub(r"[^a-zA-Z0-9._-]+", "", m.group(1)).lstrip(".")
+        safe_pref = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(prefix or "asset"))[:40] or "asset"
+        if not uid or ".." in uid:
+            return url
+        uploads_root = uploads_dir.resolve()
         for cand in uploads_dir.glob(f"{uid}*"):
-            if cand.is_file():
-                rel = f"assets/{prefix}_{cand.name}"
+            try:
+                rp = cand.resolve()
+            except Exception:
+                continue
+            if rp.is_file() and uploads_root in rp.parents:
+                safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", rp.name).lstrip(".") or "file"
+                rel = f"assets/{safe_pref}_{safe_name}"
                 if rel not in packed_asset_names:
                     packed_asset_names.add(rel)
-                    assets_to_pack.append((rel, cand.read_bytes()))
+                    assets_to_pack.append((rel, rp.read_bytes()))
                 return f"./{rel}"
         return url
 
@@ -2352,6 +2438,12 @@ def build_web_site_package_zip(
             for bi_idx, blk in enumerate(lf_img["blocks"]):
                 if isinstance(blk, dict) and isinstance(blk.get("imageUrl"), str) and "/api/uploads/" in blk["imageUrl"]:
                     blk["imageUrl"] = _bundle_upload_url(blk["imageUrl"], f"pb_{lf_img.get('id', 'p')}_{bi_idx}")
+        elif lf_img.get("nodeType") == "custom_html" and isinstance(lf_img.get("html"), str) and "/api/uploads/" in lf_img["html"]:
+            lf_img["html"] = re.sub(
+                r"/api/uploads/[a-zA-Z0-9._-]+",
+                lambda mm: _bundle_upload_url(mm.group(0), f"ch_{lf_img.get('id', 'h')}"),
+                lf_img["html"],
+            )
 
     pages_snapshot: dict[str, Any] = {}
     pages_inline_index: dict[str, Any] = {}

@@ -41,7 +41,7 @@ from backend.services.excel_parser import (
 )
 
 FORBIDDEN_SQL_PATTERN = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX)\b",
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA|COPY|LOAD|INSTALL|EXPORT)\b",
     re.IGNORECASE,
 )
 
@@ -81,42 +81,42 @@ def _resolve_env_placeholders(val: Any) -> Any:
 
 def _get_cached_excel_parsed(path_str: str, header_row: int = 1) -> dict[str, Any]:
     """按 `(绝对路径, mtime_ns, size, headerRow)` 缓存 Excel 解析结果，避免重复解析大文件。"""
-    p = Path(path_str).expanduser()
+    p = _assert_safe_local_data_path(path_str)
     if p.exists():
         st = p.stat()
-        sig = (str(p.resolve()), int(st.st_mtime_ns), int(st.st_size))
+        sig = (str(p), int(st.st_mtime_ns), int(st.st_size))
         ck = f"xlsx:{sig[0]}:{header_row}"
         with _FILE_PARSE_LOCK:
             hit = _FILE_PARSE_CACHE.get(ck)
             if hit and hit[0] == sig:
                 return hit[1]
-        parsed = parse_excel_file(path_str, header_row=header_row)
+        parsed = parse_excel_file(str(p), header_row=header_row)
         with _FILE_PARSE_LOCK:
             if len(_FILE_PARSE_CACHE) >= 32:
                 _FILE_PARSE_CACHE.pop(next(iter(_FILE_PARSE_CACHE)), None)
             _FILE_PARSE_CACHE[ck] = (sig, parsed)
         return parsed
-    return parse_excel_file(path_str, header_row=header_row)
+    return parse_excel_file(str(p), header_row=header_row)
 
 
 def _get_cached_efile_parsed(path_str: str) -> dict[str, Any]:
     """按 `(绝对路径, mtime_ns, size)` 缓存 E 文件解析结果。"""
-    p = Path(path_str).expanduser()
+    p = _assert_safe_local_data_path(path_str)
     if p.exists():
         st = p.stat()
-        sig = (str(p.resolve()), int(st.st_mtime_ns), int(st.st_size))
+        sig = (str(p), int(st.st_mtime_ns), int(st.st_size))
         ck = f"efile:{sig[0]}"
         with _FILE_PARSE_LOCK:
             hit = _FILE_PARSE_CACHE.get(ck)
             if hit and hit[0] == sig:
                 return hit[1]
-        parsed = parse_efile_text(read_efile_text(path_str)[0])
+        parsed = parse_efile_text(read_efile_text(str(p))[0])
         with _FILE_PARSE_LOCK:
             if len(_FILE_PARSE_CACHE) >= 32:
                 _FILE_PARSE_CACHE.pop(next(iter(_FILE_PARSE_CACHE)), None)
             _FILE_PARSE_CACHE[ck] = (sig, parsed)
         return parsed
-    return parse_efile_text(read_efile_text(path_str)[0])
+    return parse_efile_text(read_efile_text(str(p))[0])
 
 
 class ExternalConnPool:
@@ -705,14 +705,77 @@ def _is_meta_db_file(target_path: Path) -> bool:
     return False
 
 
+_FORBIDDEN_LOCAL_FILENAMES = frozenset({
+    "report.db",
+    "ai_history.db",
+    ".report_secret.key",
+    ".env",
+})
+
+
+def _assert_safe_local_data_path(raw_path: str) -> Path:
+    """校验本地数据文件路径安全边界：无条件封禁元库/密钥/系统目录，prod 或配置沙箱时强制白名单目录。"""
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        raise ValueError("本地数据文件路径不能为空")
+    p = Path(cleaned).expanduser()
+    try:
+        rp = p.resolve()
+    except Exception:
+        rp = p.absolute()
+
+    if _is_meta_db_file(rp):
+        raise ValueError("安全拦截：禁止将系统主元数据库 (report.db) 作为业务数据源读写")
+
+    low_name = rp.name.lower()
+    if low_name in _FORBIDDEN_LOCAL_FILENAMES or low_name.endswith(("-wal", "-shm", ".key", ".pem")):
+        for base_bad in ("report.db", "ai_history.db", ".report_secret.key", ".env"):
+            if low_name == base_bad or low_name.startswith(base_bad + "-"):
+                raise ValueError(f"安全拦截：禁止读取系统内部敏感文件 ({rp.name})")
+        if low_name in _FORBIDDEN_LOCAL_FILENAMES:
+            raise ValueError(f"安全拦截：禁止读取系统内部敏感文件 ({rp.name})")
+
+    rp_posix = rp.as_posix().lower()
+    raw_posix = cleaned.replace("\\", "/").lower()
+    rp_no_drive = re.sub(r"^[a-z]:", "", rp_posix)
+    for sys_prefix in ("/etc/", "/proc/", "/sys/", "/root/", "c:/windows/", "c:/programdata/"):
+        bare = sys_prefix.rstrip("/")
+        if (
+            rp_posix.startswith(sys_prefix) or rp_posix == bare
+            or raw_posix.startswith(sys_prefix) or raw_posix == bare
+            or rp_no_drive.startswith(sys_prefix) or rp_no_drive == bare
+        ):
+            raise ValueError(f"安全拦截：禁止访问系统敏感目录 ({rp})")
+
+    from backend.services.auth_service import get_runtime_mode
+
+    sandbox_env = (os.environ.get("REPORT_DATA_SANDBOX_DIR") or "").strip()
+    if get_runtime_mode() == "prod" or sandbox_env:
+        allowed_roots: list[Path] = []
+        if sandbox_env:
+            for seg in sandbox_env.split(os.pathsep):
+                if seg.strip():
+                    allowed_roots.append(Path(seg.strip()).expanduser().resolve())
+        sample_p = get_sample_db_path().resolve()
+        data_root = sample_p.parent
+        allowed_roots.extend([
+            (data_root / "uploads").resolve(),
+            (data_root / "demo_db").resolve(),
+        ])
+        is_allowed = (rp == sample_p) or any(
+            rp == root or root in rp.parents for root in allowed_roots
+        )
+        if not is_allowed:
+            raise ValueError("安全拦截：当前文件不在允许的数据沙箱目录内（仅允许示例库、data/uploads、data/demo_db 或 REPORT_DATA_SANDBOX_DIR）")
+
+    return rp
+
+
 def _resolve_sqlite_path(raw_path: str) -> Path:
     cleaned = (raw_path or "").strip()
     if not cleaned or cleaned == ":sample:":
         return get_sample_db_path()
-    p = Path(cleaned)
-    if _is_meta_db_file(p):
-        raise ValueError("安全拦截：禁止将系统主元数据库 (report.db) 作为业务 SQLite 数据源读写")
-    return p
+    return _assert_safe_local_data_path(cleaned)
 
 
 def validate_readonly_sql(sql: str) -> None:
@@ -1086,7 +1149,22 @@ def _open_external_sql(ds_type: str, config: dict[str, Any]) -> tuple[Any, str, 
     mod_name, mod = _import_protocol_driver(ds_type, protocol)
 
     if protocol == "duckdb":
-        conn = mod.connect(database=config.get("path") or ":memory:", read_only=bool(config.get("path")))
+        raw_duck_path = str(config.get("path") or "").strip()
+        if raw_duck_path and raw_duck_path != ":memory:":
+            duck_db_arg = str(_assert_safe_local_data_path(raw_duck_path))
+            read_only = True
+        else:
+            duck_db_arg = ":memory:"
+            read_only = False
+        conn = mod.connect(database=duck_db_arg, read_only=read_only)
+        try:
+            conn.execute("SET enable_external_access = false")
+        except Exception as exc:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise ValueError(f"安全拦截：DuckDB 无法启用外部访问隔离 (enable_external_access=false): {exc}") from exc
         return conn, protocol, mod_name
 
     if protocol == "mysql":
@@ -1644,7 +1722,8 @@ def test_datasource_connection(ds_type: str, config: dict[str, Any]) -> dict[str
     if ds_type == "efile":
         path_str = (config.get("path") or "").strip()
         if path_str:
-            txt, enc = read_efile_text(path_str)
+            safe_p = _assert_safe_local_data_path(path_str)
+            txt, enc = read_efile_text(str(safe_p))
         else:
             txt, enc = str(config.get("eText") or ""), "inline"
         if not txt.strip():
@@ -1662,8 +1741,9 @@ def test_datasource_connection(ds_type: str, config: dict[str, Any]) -> dict[str
         path_str = (config.get("path") or "").strip()
         if not path_str:
             return {"ok": False, "message": "请先选择 .xlsx 或 .xls 文件路径"}
+        safe_p = _assert_safe_local_data_path(path_str)
         header_row = int(config.get("headerRow") or 1)
-        parsed = parse_excel_file(path_str, header_row=header_row)
+        parsed = parse_excel_file(str(safe_p), header_row=header_row)
         tables = parsed["tables"]
         total_rows = sum(len(t["rows"]) for t in tables)
         return {
@@ -1738,6 +1818,9 @@ def _execute_websocket_query(source_cfg: dict[str, Any], query_text: str, limit:
     url = (query_text or source_cfg.get("url") or "").strip()
     if not url.startswith(("ws://", "wss://")):
         raise ValueError("WebSocket 地址必须以 ws:// 或 wss:// 开头")
+    # 将 ws/wss 映射为 http/https 复用统一 SSRF 防护策略
+    http_equiv = ("https://" + url[6:]) if url.startswith("wss://") else ("http://" + url[5:])
+    validate_api_url_ssrf(http_equiv)
     try:
         import websockets.sync.client as ws_sync  # type: ignore
         with ws_sync.connect(url, open_timeout=4, close_timeout=2) as ws:
@@ -1761,9 +1844,11 @@ def _execute_mqtt_query(source_cfg: dict[str, Any], query_text: str, limit: int)
     topic = (query_text or source_cfg.get("topic") or "#").strip()
     if not host:
         raise ValueError("MQTT Broker 主机地址不能为空")
+    port = int(source_cfg.get("port") or 1883)
+    validate_api_url_ssrf(f"http://{host}:{port}")
     try:
         import paho.mqtt.subscribe as mqtt_sub  # type: ignore
-        msg = mqtt_sub.simple(topic, hostname=host, port=int(source_cfg.get("port") or 1883))
+        msg = mqtt_sub.simple(topic, hostname=host, port=port)
         parsed = json.loads(msg.payload.decode("utf-8"))
         fields, rows = _normalize_records(parsed)
         return fields, rows[:limit]
@@ -1818,7 +1903,7 @@ def inspect_datasource_schema(ds_id: int) -> dict[str, Any]:
     if ds_type == "efile":
         try:
             path_str = (config.get("path") or "").strip()
-            txt = read_efile_text(path_str)[0] if path_str else str(config.get("eText") or "")
+            txt = read_efile_text(str(_assert_safe_local_data_path(path_str)))[0] if path_str else str(config.get("eText") or "")
             parsed = parse_efile_text(txt)
             tables_info = []
             for t in parsed["tables"]:
@@ -1837,7 +1922,7 @@ def inspect_datasource_schema(ds_id: int) -> dict[str, Any]:
             path_str = (config.get("path") or "").strip()
             if not path_str:
                 return {"tables": []}
-            parsed = parse_excel_file(path_str, header_row=int(config.get("headerRow") or 1))
+            parsed = parse_excel_file(str(_assert_safe_local_data_path(path_str)), header_row=int(config.get("headerRow") or 1))
             return {
                 "tables": [
                     {
@@ -2281,14 +2366,19 @@ def execute_dataset_by_record(
             sql, bound_params = normalize_sql_and_params(query_text, param_defs, runtime_params)
             pushed_sql, pushed_params, was_pushed = _build_sql_pushdown_query(sql, bound_params, auto_filters, known_fields)
             if src_type == "clickhouse":
-                # ClickHouse HTTP 直接将参数做安全字面量转义替换
+                # ClickHouse HTTP 直接将参数做安全字面量转义替换（跳过单引号字符串字面量，防止破坏 '12:30:00' 等）
+                _ch_tok_re = re.compile(r"'(?:''|\\'|[^'])*'|(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)")
+
                 def _run_ch(s_txt: str, p_dict: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
                     def _ch_lit(m: re.Match[str]) -> str:
-                        v = p_dict.get(m.group(1), "")
-                        if isinstance(v, (int, float)):
+                        pname = m.group(1)
+                        if pname is None:
+                            return m.group(0)
+                        v = p_dict.get(pname, "")
+                        if isinstance(v, (int, float)) and not isinstance(v, bool):
                             return str(v)
                         return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
-                    return _clickhouse_http_query(source_cfg, COLON_PARAM_RE.sub(_ch_lit, s_txt), limit=limit + 1)
+                    return _clickhouse_http_query(source_cfg, _ch_tok_re.sub(_ch_lit, s_txt), limit=limit + 1)
 
                 try:
                     fields, raw_rows = _run_ch(pushed_sql if was_pushed else sql, pushed_params if was_pushed else bound_params)
@@ -2456,8 +2546,7 @@ def execute_dataset_by_record(
             raw_sources = fspec.get("sources")
             if fed_sql and isinstance(raw_sources, list) and raw_sources:
                 clean_sql = fed_sql.rstrip("; \t\r\n")
-                if not re.match(r"^(SELECT|WITH)\b", clean_sql, re.IGNORECASE) or FORBIDDEN_SQL_PATTERN.search(clean_sql):
-                    raise ValueError("联邦 SQL 仅允许只读 SELECT / WITH 查询")
+                validate_readonly_sql(clean_sql)
                 src_entries: list[tuple[str, str]] = []
                 for item in raw_sources:
                     if isinstance(item, str) and item.strip():
@@ -2539,10 +2628,8 @@ def execute_dataset_by_record(
                                         f'INSERT INTO "{al}" VALUES ({ph_sql})',
                                         [tuple(_normalize_cell(r.get(f), col_types[f]) for f in s_fields) for r in s_rows],
                                     )
-                            try:
-                                dconn.execute("SET enable_external_access = false")
-                            except Exception:
-                                pass
+                            # Fail-Closed：若无法关闭 DuckDB 外部访问隔离，直接中止回退到 SQLite 内存库
+                            dconn.execute("SET enable_external_access = false")
                             cur = dconn.execute(clean_sql)
                             fed_fields = [d[0] for d in (cur.description or [])]
                             raw_fetched = cur.fetchmany(limit + 1)

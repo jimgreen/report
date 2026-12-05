@@ -388,8 +388,34 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
     }
 
 
+_SAFE_CSS_PROPS = frozenset({
+    "color", "background-color", "font-size", "font-weight",
+    "font-style", "text-decoration", "text-align",
+})
+_SAFE_CSS_VAL_RE = re.compile(r"^[#a-zA-Z0-9.,%\s\-()]+$")
+
+
+def _sanitize_inline_css(raw_style: str) -> str:
+    """严格白名单清洗行内 CSS，仅放行安全排版属性，彻底拦截 url()/expression/@import/引号逃逸。"""
+    if not raw_style:
+        return ""
+    if re.search(r"(expression|javascript:|vbscript:|data:|url\s*\(|@import|behavior\s*:)", raw_style, flags=re.IGNORECASE):
+        return ""
+    kept: list[str] = []
+    for decl in str(raw_style).split(";"):
+        if ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        p_clean = prop.strip().lower()
+        v_clean = val.strip()
+        if p_clean in _SAFE_CSS_PROPS and v_clean and len(v_clean) <= 64 and _SAFE_CSS_VAL_RE.match(v_clean):
+            kept.append(f"{p_clean}:{v_clean}")
+    return ";".join(kept)
+
+
 def _sanitize_doc_inline_html(raw_html: str, text_eval_fn: Any = None) -> str:
-    """基于 HTMLParser 的白名单行内富文本清洗器，彻底拦截 script/svg/on*/data:text/html 等 XSS 向量。"""
+    """基于 HTMLParser 的白名单行内富文本清洗器，彻底拦截 script/svg/on*/属性双引号逃逸等 XSS 向量。"""
+    import html as _html
     from html.parser import HTMLParser
 
     s = str(raw_html or "").strip()
@@ -397,7 +423,7 @@ def _sanitize_doc_inline_html(raw_html: str, text_eval_fn: Any = None) -> str:
         return ""
     allowed_tags = {"b", "strong", "i", "em", "u", "s", "strike", "span", "sub", "sup", "mark", "br", "a", "ins", "del", "font", "p", "div"}
     void_tags = {"br"}
-    skip_content_tags = {"script", "style"}
+    skip_content_tags = {"script", "style", "object", "embed", "iframe", "template", "noscript"}
 
     class _SafeInlineParser(HTMLParser):
         def __init__(self) -> None:
@@ -420,16 +446,17 @@ def _sanitize_doc_inline_html(raw_html: str, text_eval_fn: Any = None) -> str:
                     continue
                 if kl == "href" and tl == "a":
                     if re.match(r"^(https?://|mailto:)", vs, flags=re.IGNORECASE):
-                        attr_parts.append(f'href="{xml_escape(vs)}" target="_blank" rel="noopener"')
+                        attr_parts.append(f'href="{_html.escape(vs, quote=True)}" target="_blank" rel="noopener"')
                 elif kl == "class":
                     safe_cls = re.sub(r"[^a-zA-Z0-9_\-\s]", "", vs)
                     if safe_cls:
-                        attr_parts.append(f'class="{safe_cls}"')
+                        attr_parts.append(f'class="{_html.escape(safe_cls, quote=True)}"')
                 elif kl == "style":
-                    if not re.search(r"(expression|javascript:|vbscript:|data:|url\s*\(|@import)", vs, flags=re.IGNORECASE):
-                        attr_parts.append(f'style="{xml_escape(vs)}"')
+                    safe_style = _sanitize_inline_css(vs)
+                    if safe_style:
+                        attr_parts.append(f'style="{_html.escape(safe_style, quote=True)}"')
                 elif kl in ("data-author", "data-time", "data-rev-id", "title", "color"):
-                    attr_parts.append(f'{kl}="{xml_escape(vs)}"')
+                    attr_parts.append(f'{kl}="{_html.escape(vs, quote=True)}"')
             a_str = (" " + " ".join(attr_parts)) if attr_parts else ""
             self.out.append(f"<{tl}{a_str}{'/' if tl in void_tags else ''}>")
 
@@ -446,7 +473,7 @@ def _sanitize_doc_inline_html(raw_html: str, text_eval_fn: Any = None) -> str:
             if self.skip_depth > 0:
                 return
             txt = text_eval_fn(data) if callable(text_eval_fn) else data
-            self.out.append(xml_escape(str(txt)))
+            self.out.append(_html.escape(str(txt), quote=False))
 
     parser = _SafeInlineParser()
     try:
@@ -454,7 +481,7 @@ def _sanitize_doc_inline_html(raw_html: str, text_eval_fn: Any = None) -> str:
         parser.close()
         return "".join(parser.out)
     except Exception:
-        return xml_escape(text_eval_fn(s) if callable(text_eval_fn) else s)
+        return _html.escape(text_eval_fn(s) if callable(text_eval_fn) else s, quote=False)
 
 
 def _extract_embedded_report_table(cfg: dict[str, Any], runtime_params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -594,6 +621,33 @@ def _infer_placeholder_kind(key: str, in_table: bool = False) -> str:
     return "text"
 
 
+_DOCX_MAX_MEMBERS = 2000
+_DOCX_MAX_MEMBER_BYTES = 20 * 1024 * 1024
+_DOCX_MAX_TOTAL_BYTES = 80 * 1024 * 1024
+
+
+def _safe_docx_zip_check(zf: zipfile.ZipFile) -> None:
+    """校验 OOXML ZIP 成员数与总解压体积，阻断 Zip Bomb 内存放大攻击。"""
+    infos = zf.infolist()
+    if len(infos) > _DOCX_MAX_MEMBERS:
+        raise ValueError(f"安全拦截：DOCX 压缩包成员数超出上限 ({_DOCX_MAX_MEMBERS})")
+    total = 0
+    for info in infos:
+        if info.file_size > _DOCX_MAX_MEMBER_BYTES:
+            raise ValueError(f"安全拦截：DOCX 内部文件 {info.filename} 体积超出上限")
+        total += info.file_size
+        if total > _DOCX_MAX_TOTAL_BYTES:
+            raise ValueError(f"安全拦截：DOCX 解压总大小超出安全上限 ({_DOCX_MAX_TOTAL_BYTES // (1024 * 1024)} MB)")
+
+
+def _safe_xml_fromstring(xml_bytes: bytes) -> ET.Element:
+    """拒绝包含 DOCTYPE / ENTITY 的 XML，阻断 XXE / Billion Laughs 实体扩展攻击。"""
+    head = xml_bytes[:4096]
+    if b"<!DOCTYPE" in head.upper() or b"<!ENTITY" in head.upper():
+        raise ValueError("安全拦截：DOCX XML 禁止包含 DOCTYPE 或 ENTITY 声明")
+    return ET.fromstring(xml_bytes)
+
+
 def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> dict[str, Any]:
     """扫描上传的 Word (.docx) 或 WPS (.wps OOXML) 标准模板，识别封面、目录、页眉页脚与全部占位符。"""
     try:
@@ -602,6 +656,7 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
         raise ValueError("仅支持标准 OOXML 格式的 .docx 或新版 .wps 模板文件（ZIP 容器）") from exc
 
     with zf:
+        _safe_docx_zip_check(zf)
         names = set(zf.namelist())
         if "word/document.xml" not in names:
             raise ValueError("模板缺少 word/document.xml，请使用 Word 或 WPS 另存为标准 .docx 后上传")
@@ -624,7 +679,7 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
         rid_media_map: dict[str, str] = {}
         if "word/_rels/document.xml.rels" in names:
             try:
-                rels_root = ET.fromstring(zf.read("word/_rels/document.xml.rels"))
+                rels_root = _safe_xml_fromstring(zf.read("word/_rels/document.xml.rels"))
                 for rel in rels_root:
                     rid = rel.attrib.get("Id", "")
                     tgt = rel.attrib.get("Target", "")
@@ -774,7 +829,7 @@ def inspect_docx_template(raw_bytes: bytes, filename: str = "template.docx") -> 
 
         for part_name in xml_parts:
             try:
-                root = ET.fromstring(zf.read(part_name))
+                root = _safe_xml_fromstring(zf.read(part_name))
             except ET.ParseError:
                 continue
 

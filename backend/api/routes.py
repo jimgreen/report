@@ -1914,13 +1914,28 @@ class ExcelTemplateImportPayload(BaseModel):
     report_name: str = ""
 
 
+_MAX_OFFICE_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+def _decode_b64_limited(b64_text: str, max_bytes: int = _MAX_OFFICE_UPLOAD_BYTES) -> bytes:
+    """在 base64 解码前先限制密文长度，防止超大载荷触发内存放大 DoS。"""
+    s = (b64_text or "").strip()
+    max_b64_len = (max_bytes * 4) // 3 + 64
+    if len(s) > max_b64_len:
+        raise ValueError(f"上传文件超出最大允许大小 ({max_bytes // (1024 * 1024)} MB)")
+    raw = base64.b64decode(s)
+    if len(raw) > max_bytes:
+        raise ValueError(f"上传文件超出最大允许大小 ({max_bytes // (1024 * 1024)} MB)")
+    return raw
+
+
 @router.post("/reports/excel-template/inspect")
 def inspect_report_excel_template(payload: ExcelTemplateInspectPayload) -> dict[str, Any]:
     """预检 .xls / .xlsx 文件，列出所有工作表名、行列规模、合并数及前 5 行缩略预览供选表导入。"""
     from backend.services.excel_parser import inspect_excel_sheets
 
     try:
-        raw = base64.b64decode(payload.content_base64)
+        raw = _decode_b64_limited(payload.content_base64)
         return inspect_excel_sheets(raw, filename=payload.filename)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Excel 模板解析失败: {exc}") from exc
@@ -1932,7 +1947,7 @@ def import_report_excel_template(payload: ExcelTemplateImportPayload) -> dict[st
     from backend.services.excel_parser import parse_excel_sheet_to_report_template
 
     try:
-        raw = base64.b64decode(payload.content_base64)
+        raw = _decode_b64_limited(payload.content_base64)
         targets = [s for s in (payload.sheet_names or []) if s] or ([payload.sheet_name] if payload.sheet_name else [None])
         parsed_list = [
             parse_excel_sheet_to_report_template(raw, filename=payload.filename, sheet_name=sn)
@@ -2068,6 +2083,7 @@ def export_report_endpoint(
         row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="报表不存在")
+    _assert_saas_ownership(row)
 
     cfg = _resolve_effective_config(payload.config, row["config_json"] or "{}")
     rendered = render_report(cfg, runtime_params=payload.params)
@@ -2517,8 +2533,9 @@ def upload_document_word_template(doc_id: int, payload: DocumentTemplateUploadPa
         row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="文档模板不存在")
+        _assert_saas_ownership(row)
         try:
-            raw_bytes = base64.b64decode(payload.content_base64)
+            raw_bytes = _decode_b64_limited(payload.content_base64)
             meta = inspect_docx_template(raw_bytes, filename=payload.filename)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2527,9 +2544,11 @@ def upload_document_word_template(doc_id: int, payload: DocumentTemplateUploadPa
         if ext not in (".docx", ".wps"):
             ext = ".docx"
         stored_name = f"doc_{doc_id}_{secrets.token_hex(4)}{ext}"
-        (get_doc_templates_dir() / stored_name).write_bytes(raw_bytes)
+        tpl_dir = get_doc_templates_dir()
+        (tpl_dir / stored_name).write_bytes(raw_bytes)
 
         cfg = json.loads(row["config_json"] or "{}")
+        old_tpl_file = str(cfg.get("templateFile") or "").strip()
         cfg["mode"] = "template"
         cfg["templateFile"] = stored_name
         cfg["templateName"] = payload.filename
@@ -2550,6 +2569,19 @@ def upload_document_word_template(doc_id: int, payload: DocumentTemplateUploadPa
         conn.execute("UPDATE documents SET config_json = ?, updated_at = ? WHERE id = ?", (cfg_str, ts, doc_id))
         _record_version(conn, "document", doc_id, row["name"], cfg_str, f"加载模板 {payload.filename}")
         updated = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        # 回收被替换且不再被其他文档引用的旧母版孤立文件
+        if old_tpl_file and old_tpl_file != stored_name and "/" not in old_tpl_file and "\\" not in old_tpl_file:
+            old_p = (tpl_dir / old_tpl_file).resolve()
+            if tpl_dir.resolve() in old_p.parents and old_p.exists():
+                try:
+                    other_ref = conn.execute(
+                        "SELECT id FROM documents WHERE id != ? AND config_json LIKE ? LIMIT 1",
+                        (doc_id, f"%{old_tpl_file}%"),
+                    ).fetchone()
+                    if not other_ref:
+                        old_p.unlink(missing_ok=True)
+                except Exception:
+                    pass
     return {"document": _serialize_document(updated, include_config=True), "templateMeta": meta}
 
 
@@ -2560,6 +2592,7 @@ def load_sample_word_template(doc_id: int) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="文档模板不存在")
+        _assert_saas_ownership(row)
         raw_bytes = build_sample_standard_docx()
         fname = "Report_标准封面目录示范母版.docx"
         meta = inspect_docx_template(raw_bytes, filename=fname)
@@ -2589,6 +2622,7 @@ def render_document_endpoint(doc_id: int, payload: DocumentRenderPayload) -> dic
         row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
+    _assert_saas_ownership(row)
     cfg = _resolve_effective_config(payload.config, row["config_json"])
     rendered = render_document(cfg, runtime_params=payload.params)
     rendered["document"] = {"id": row["id"], "name": row["name"], "code": row["code"]}
@@ -2606,6 +2640,7 @@ def export_document_endpoint(
         row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
+    _assert_saas_ownership(row)
     cfg = _resolve_effective_config(payload.config, row["config_json"])
     rendered = render_document(cfg, runtime_params=payload.params)
     safe_base = quote(f"{row['name']}")
@@ -2655,6 +2690,7 @@ def mail_merge_document_endpoint(doc_id: int, payload: DocumentMailMergePayload)
         row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
+    _assert_saas_ownership(row)
     cfg = _resolve_effective_config(payload.config, row["config_json"])
     try:
         ds_res = execute_dataset_by_code(payload.dataset_code, limit=min(200, max(1, payload.limit)))
@@ -2983,6 +3019,7 @@ def get_portal(portal_id: int) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM portals WHERE id = ? AND deleted_at = ''", (portal_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="门户不存在")
+    _assert_saas_ownership(row)
     return _serialize_portal(row)
 
 
@@ -3013,15 +3050,17 @@ def create_portal(payload: PortalPayload) -> dict[str, Any]:
 def update_portal(portal_id: int, payload: PortalPayload) -> dict[str, Any]:
     ts = now_iso()
     with get_meta_conn() as conn:
+        existing = conn.execute("SELECT * FROM portals WHERE id = ?", (portal_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="门户不存在")
+        _assert_saas_ownership(existing)
         try:
-            cur = conn.execute(
+            conn.execute(
                 "UPDATE portals SET name = ?, code = ?, layout = ?, nav_items_json = ?, description = ?, updated_at = ? WHERE id = ?",
                 (payload.name, payload.code, payload.layout, json.dumps(payload.nav_items, ensure_ascii=False), payload.description, ts, portal_id),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail=f"门户编码 '{payload.code}' 已存在") from exc
-        if cur.rowcount == 0:
-            raise HTTPException(status_code=404, detail="门户不存在")
         row = conn.execute("SELECT * FROM portals WHERE id = ?", (portal_id,)).fetchone()
     return _serialize_portal(row)
 
@@ -3030,9 +3069,11 @@ def update_portal(portal_id: int, payload: PortalPayload) -> dict[str, Any]:
 def delete_portal(portal_id: int) -> dict[str, Any]:
     ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute("UPDATE portals SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, portal_id))
-        if cur.rowcount == 0:
+        existing = conn.execute("SELECT * FROM portals WHERE id = ? AND deleted_at = ''", (portal_id,)).fetchone()
+        if not existing:
             raise HTTPException(status_code=404, detail="门户不存在")
+        _assert_saas_ownership(existing)
+        conn.execute("UPDATE portals SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, portal_id))
     return {"ok": True, "soft_deleted": True}
 
 
@@ -3639,7 +3680,8 @@ def batch_export_report_zip(
         row = conn.execute("SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (report_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="报表不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    _assert_saas_ownership(row)
+    cfg = _resolve_effective_config(payload.config, row["config_json"] or "{}")
     try:
         zip_bytes = batch_split_export_zip(
             "report", cfg, row["name"], payload.split_param, payload.values,
@@ -3667,7 +3709,8 @@ def batch_export_document_zip(
         row = conn.execute("SELECT * FROM documents WHERE id = ? AND deleted_at = ''", (doc_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="文档模板不存在")
-    cfg = payload.config if payload.config is not None else json.loads(row["config_json"] or "{}")
+    _assert_saas_ownership(row)
+    cfg = _resolve_effective_config(payload.config, row["config_json"] or "{}")
     try:
         zip_bytes = batch_split_export_zip(
             "document", cfg, row["name"], payload.split_param, payload.values,
@@ -4884,7 +4927,10 @@ def delete_scene(scene_id: int) -> dict[str, Any]:
 @router.patch("/assets/{asset_type}/{asset_id}/scene")
 def move_asset_scene(asset_type: str, asset_id: int, payload: SceneMovePayload) -> dict[str, Any]:
     """将指定表单/大屏/文档/门户模板调整归属至目标场景。"""
+    from backend.services.auth_service import check_resource_acl
+
     tbl_map = {"report": "reports", "reports": "reports", "dashboard": "dashboards", "dashboards": "dashboards", "document": "documents", "documents": "documents", "portal": "portals", "portals": "portals"}
+    acl_map = {"reports": "report", "dashboards": "dashboard", "documents": "document", "portals": "portal"}
     tbl = tbl_map.get(asset_type.lower())
     if not tbl:
         raise HTTPException(status_code=400, detail=f"不支持的资产类型: {asset_type}")
@@ -4892,9 +4938,13 @@ def move_asset_scene(asset_type: str, asset_id: int, payload: SceneMovePayload) 
     with get_meta_conn() as conn:
         if not conn.execute("SELECT id FROM scenes WHERE code = ?", (sc,)).fetchone():
             raise HTTPException(status_code=404, detail=f"目标场景 '{sc}' 不存在")
-        cur = conn.execute(f"UPDATE {tbl} SET scene_code = ?, updated_at = ? WHERE id = ?", (sc, now_iso(), asset_id))
-        if cur.rowcount == 0:
+        existing = conn.execute(f"SELECT * FROM {tbl} WHERE id = ?", (asset_id,)).fetchone()
+        if not existing:
             raise HTTPException(status_code=404, detail="模板不存在")
+        _assert_saas_ownership(existing)
+        if not check_resource_acl(acl_map[tbl], asset_id, "edit"):
+            raise HTTPException(status_code=403, detail="无权修改该模板归属场景")
+        conn.execute(f"UPDATE {tbl} SET scene_code = ?, updated_at = ? WHERE id = ?", (sc, now_iso(), asset_id))
     return {"ok": True, "asset_type": asset_type, "asset_id": asset_id, "scene_code": sc}
 
 

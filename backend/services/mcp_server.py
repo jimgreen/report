@@ -473,6 +473,43 @@ def _is_mcp_readonly_mode() -> bool:
     return str(os.environ.get("REPORT_MCP_READONLY", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
+_PROD_STAFF_SAFE_TOOLS = frozenset({
+    "datasource_list",
+    "datasource_test",
+    "datasource_schema",
+    "action_list_commands",
+    "scheduler_list_jobs",
+    "edge_overview",
+    "tsdb_overview",
+    "website_package",
+})
+
+_TABLE_TO_RTYPE = {
+    "reports": "report",
+    "dashboards": "dashboard",
+    "documents": "document",
+    "portals": "portal",
+    "web_sites": "web_site",
+}
+
+
+def _assert_mcp_asset_access(table: str, row: dict[str, Any], action: str = "view") -> None:
+    """统一校验 MCP 访问资产的多租户隔离与资源 ACL 权限。"""
+    from backend.services.auth_service import check_resource_acl
+
+    ctx = get_current_user_ctx()
+    role = str(ctx.get("role") or "viewer").lower()
+    if get_runtime_mode() == "prod" and role != "admin":
+        row_tenant = str(row.get("tenant_id") or "default").strip() or "default"
+        user_tenant = str(ctx.get("tenant_id") or "default").strip() or "default"
+        if row_tenant != user_tenant and row_tenant != "default":
+            raise PermissionError(f"跨租户访问拦截：当前租户 `{user_tenant}` 无权访问租户 `{row_tenant}` 的资产")
+    rtype = _TABLE_TO_RTYPE.get(table, "")
+    rid = row.get("id")
+    if rtype and rid is not None and not check_resource_acl(rtype, int(rid), action):
+        raise PermissionError(f"ACL 拦截：无权对 {rtype} #{rid} 执行 {action} 操作")
+
+
 def _check_tool_security(tool: _RegisteredTool, args: dict[str, Any]) -> dict[str, Any] | None:
     """执行风险与权限校验；若被拦截返回错误/确认提示字典，放行返回 None。"""
     if get_runtime_mode() == "prod" and str(os.environ.get("REPORT_MCP_ALLOW_ANON") or "").strip() != "1":
@@ -483,6 +520,19 @@ def _check_tool_security(tool: _RegisteredTool, args: dict[str, Any]) -> dict[st
                 "reason": "auth_required",
                 "tool": tool.name,
                 "message": "生产模式下调用 MCP 工具必须携带有效认证令牌（Authorization: Bearer <token>）。",
+            }
+    if get_runtime_mode() == "prod" and tool.name in _PROD_STAFF_SAFE_TOOLS:
+        ctx_s = get_current_user_ctx()
+        role_s = str(ctx_s.get("role") or "viewer").lower()
+        if role_s not in ("admin", "designer", "dba", "operator"):
+            return {
+                "blocked": True,
+                "reason": "insufficient_role",
+                "tool": tool.name,
+                "risk_level": tool.risk_level,
+                "current_role": role_s,
+                "required_roles": ["admin", "designer", "dba", "operator"],
+                "message": f"生产模式下角色 `{role_s}` 无权调用内部管理类工具 `{tool.name}`。",
             }
     if tool.risk_level != "safe":
         if _is_mcp_readonly_mode():
@@ -883,9 +933,11 @@ def _tool_template_delete(args: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("target_type 仅支持 report / dashboard / document / portal / web_site")
     ts = now_iso()
     with get_meta_conn() as conn:
-        cur = conn.execute(f"UPDATE {tbl} SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, tid))
-        if cur.rowcount == 0:
+        row = conn.execute(f"SELECT * FROM {tbl} WHERE id = ? AND deleted_at = ''", (tid,)).fetchone()
+        if not row:
             raise ValueError(f"{tt} #{tid} 不存在或已在回收站")
+        _assert_mcp_asset_access(tbl, dict(row), "delete")
+        conn.execute(f"UPDATE {tbl} SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''", (ts, ts, tid))
     return {"ok": True, "recycled": True, "target_type": tt, "target_id": tid, "deleted_at": ts}
 
 
@@ -899,7 +951,9 @@ def _fetch_asset_row(table: str, asset_id: int | None, code: str = "") -> dict[s
             raise ValueError("请提供资产 id 或 code")
     if not row:
         raise ValueError(f"在 {table} 中未找到目标资产")
-    return dict(row)
+    d = dict(row)
+    _assert_mcp_asset_access(table, d, "view")
+    return d
 
 
 def _save_asset_generic(table: str, target_type: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -915,12 +969,16 @@ def _save_asset_generic(table: str, target_type: str, args: dict[str, Any]) -> d
         raise ValueError("config 必须为 JSON 对象")
     cfg_json = json.dumps(config, ensure_ascii=False)
     ts = now_iso()
+    uctx = get_current_user_ctx()
+    cur_tenant = str(uctx.get("tenant_id") or "default")
+    cur_owner = str(uctx.get("username") or "system")
 
     with get_meta_conn() as conn:
         if asset_id is not None:
             row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (int(asset_id),)).fetchone()
             if not row:
                 raise ValueError(f"{target_type} #{asset_id} 不存在")
+            _assert_mcp_asset_access(table, dict(row), "edit")
             final_name = name or row["name"]
             final_code = code or row["code"]
             conn.execute(
@@ -934,8 +992,8 @@ def _save_asset_generic(table: str, target_type: str, args: dict[str, Any]) -> d
             raise ValueError("新建资产必须提供 name")
         final_code = code or f"{target_type}_{uuid.uuid4().hex[:8]}"
         cur = conn.execute(
-            f"INSERT INTO {table} (name, code, category, description, config_json, scene_code, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (name, final_code, category, description, cfg_json, scene_code, ts, ts),
+            f"INSERT INTO {table} (name, code, category, description, config_json, scene_code, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (name, final_code, category, description, cfg_json, scene_code, cur_tenant, cur_owner, ts, ts),
         )
         new_id = int(cur.lastrowid)
         ver = _record_version_mcp(conn, target_type, new_id, name, cfg_json, note)
@@ -1348,6 +1406,7 @@ def _tool_scheduler_run_job(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tool_version_list_and_diff(args: dict[str, Any]) -> dict[str, Any]:
+    tbl_map = {"report": "reports", "dashboard": "dashboards", "document": "documents"}
     va = args.get("version_id_a")
     vb = args.get("version_id_b")
     if va is not None and vb is not None:
@@ -1356,6 +1415,10 @@ def _tool_version_list_and_diff(args: dict[str, Any]) -> dict[str, Any]:
             rb = conn.execute("SELECT * FROM versions WHERE id = ?", (int(vb),)).fetchone()
         if not ra or not rb:
             raise ValueError("对比版本不存在")
+        for rver in (ra, rb):
+            tb = tbl_map.get(str(rver["target_type"] or "").lower())
+            if tb:
+                _fetch_asset_row(tb, int(rver["target_id"]))
         diff = compute_version_diff(ra["target_type"], json.loads(ra["config_json"] or "{}"), json.loads(rb["config_json"] or "{}"))
         return {
             "mode": "diff",
@@ -1365,6 +1428,9 @@ def _tool_version_list_and_diff(args: dict[str, Any]) -> dict[str, Any]:
         }
     tt = str(args.get("target_type") or "").lower()
     tid = int(args["target_id"])
+    tb = tbl_map.get(tt)
+    if tb:
+        _fetch_asset_row(tb, tid)
     limit = max(1, min(100, int(args.get("limit") or 20)))
     with get_meta_conn() as conn:
         rows = conn.execute(
@@ -1384,6 +1450,10 @@ def _tool_version_restore(args: dict[str, Any]) -> dict[str, Any]:
         tbl = tbl_map.get(ver["target_type"])
         if not tbl:
             raise ValueError(f"不支持恢复的资产类型: {ver['target_type']}")
+        target_row = conn.execute(f"SELECT * FROM {tbl} WHERE id = ?", (int(ver["target_id"]),)).fetchone()
+        if not target_row:
+            raise ValueError(f"{ver['target_type']} #{ver['target_id']} 不存在")
+        _assert_mcp_asset_access(tbl, dict(target_row), "edit")
         ts = now_iso()
         conn.execute(
             f"UPDATE {tbl} SET name = ?, config_json = ?, updated_at = ? WHERE id = ?",

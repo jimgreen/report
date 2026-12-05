@@ -378,6 +378,8 @@ _META_CONN_LOCAL = threading.local()
 _META_CONN_LOCK = threading.Lock()
 _ALL_CACHED_CONNS: list[tuple[str, sqlite3.Connection]] = []
 _WAL_READY_PATHS: set[str] = set()
+_IN_USE_CONNS: set[int] = set()
+_PENDING_CLOSE_CONNS: set[int] = set()
 
 _AUDIT_QUEUE: queue.Queue[tuple[str, str, str, str, str, int, str, str, str]] = queue.Queue(maxsize=4096)
 _AUDIT_WORKER_LOCK = threading.Lock()
@@ -389,16 +391,18 @@ def _use_sqlite_pool() -> bool:
 
 
 def close_cached_meta_conns(target_path: str | None = None) -> None:
-    """关闭已缓存的线程局部 SQLite 元数据库连接（支持按路径定向回收或全量关闭）。"""
+    """线程安全地关闭已缓存的线程局部 SQLite 元数据库连接（正在执行中的连接延迟到持有线程退出时自行关闭，杜绝跨线程 C 级崩溃）。"""
     norm_target = str(Path(target_path).resolve()) if target_path else None
+    to_close_now: list[sqlite3.Connection] = []
     with _META_CONN_LOCK:
         kept: list[tuple[str, sqlite3.Connection]] = []
         for p_str, conn in _ALL_CACHED_CONNS:
             if norm_target is None or p_str == norm_target:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                cid = id(conn)
+                if cid in _IN_USE_CONNS:
+                    _PENDING_CLOSE_CONNS.add(cid)
+                else:
+                    to_close_now.append(conn)
             else:
                 kept.append((p_str, conn))
         _ALL_CACHED_CONNS[:] = kept
@@ -413,8 +417,14 @@ def close_cached_meta_conns(target_path: str | None = None) -> None:
             _WAL_READY_PATHS.clear()
         else:
             _WAL_READY_PATHS.discard(norm_target)
+    for c in to_close_now:
+        try:
+            c.close()
+        except Exception:
+            pass
     cur_p = getattr(_META_CONN_LOCAL, "db_path", None)
-    if norm_target is None or cur_p == norm_target:
+    cur_c = getattr(_META_CONN_LOCAL, "conn", None)
+    if (norm_target is None or cur_p == norm_target) and (cur_c is None or id(cur_c) not in _IN_USE_CONNS):
         _META_CONN_LOCAL.db_path = None
         _META_CONN_LOCAL.conn = None
 
@@ -530,45 +540,69 @@ atexit.register(_shutdown_meta_resources)
 @contextmanager
 def get_meta_conn() -> Iterator[sqlite3.Connection]:
     url = get_meta_db_url()
-    if url.startswith(("postgresql://", "postgres://")):
-        try:
-            import psycopg  # type: ignore
-            raw_conn = psycopg.connect(url)
-        except ImportError:
-            import psycopg2  # type: ignore
-            raw_conn = psycopg2.connect(url)
-        proxy = MetaConnProxy(raw_conn, "postgresql")
-        try:
-            yield proxy  # type: ignore[misc]
-            proxy.commit()
-        except Exception:
-            proxy.rollback()
-            raise
-        finally:
-            proxy.close()
-        return
-    if url.startswith(("mysql://", "mysql+pymysql://")):
-        from urllib.parse import urlparse
-        import pymysql  # type: ignore
+    if url.startswith(("postgresql://", "postgres://", "mysql://", "mysql+pymysql://")):
+        ext_depth = int(getattr(_META_CONN_LOCAL, "ext_depth", 0) or 0)
+        ext_proxy = getattr(_META_CONN_LOCAL, "ext_proxy", None)
+        ext_url = getattr(_META_CONN_LOCAL, "ext_url", None)
+        reused_ext = ext_depth > 0 and ext_proxy is not None and ext_url == url
+        if reused_ext:
+            proxy = ext_proxy
+        elif url.startswith(("postgresql://", "postgres://")):
+            try:
+                import psycopg  # type: ignore
+                raw_conn = psycopg.connect(url)
+            except ImportError:
+                import psycopg2  # type: ignore
+                raw_conn = psycopg2.connect(url)
+            proxy = MetaConnProxy(raw_conn, "postgresql")
+        else:
+            from urllib.parse import urlparse
+            import pymysql  # type: ignore
 
-        pu = urlparse(url.replace("mysql+pymysql://", "mysql://", 1))
-        raw_conn = pymysql.connect(
-            host=pu.hostname or "127.0.0.1",
-            port=pu.port or 3306,
-            user=pu.username or "root",
-            password=pu.password or "",
-            database=(pu.path or "").lstrip("/"),
-            charset="utf8mb4",
-        )
-        proxy = MetaConnProxy(raw_conn, "mysql")
+            pu = urlparse(url.replace("mysql+pymysql://", "mysql://", 1))
+            raw_conn = pymysql.connect(
+                host=pu.hostname or "127.0.0.1",
+                port=pu.port or 3306,
+                user=pu.username or "root",
+                password=pu.password or "",
+                database=(pu.path or "").lstrip("/"),
+                charset="utf8mb4",
+            )
+            proxy = MetaConnProxy(raw_conn, "mysql")
+
+        new_ext_depth = ext_depth + 1
+        _META_CONN_LOCAL.ext_depth = new_ext_depth
+        _META_CONN_LOCAL.ext_proxy = proxy
+        _META_CONN_LOCAL.ext_url = url
+        sp_ext = f"_meta_ext_sp_{new_ext_depth}" if new_ext_depth > 1 else ""
         try:
+            if sp_ext:
+                proxy.execute(f"SAVEPOINT {sp_ext}")
             yield proxy  # type: ignore[misc]
-            proxy.commit()
+            if sp_ext:
+                proxy.execute(f"RELEASE SAVEPOINT {sp_ext}")
+            else:
+                proxy.commit()
         except Exception:
-            proxy.rollback()
+            try:
+                if sp_ext:
+                    proxy.execute(f"ROLLBACK TO SAVEPOINT {sp_ext}")
+                    proxy.execute(f"RELEASE SAVEPOINT {sp_ext}")
+                else:
+                    proxy.rollback()
+            except Exception:
+                pass
             raise
         finally:
-            proxy.close()
+            rem_ext = max(0, int(getattr(_META_CONN_LOCAL, "ext_depth", 1) or 1) - 1)
+            _META_CONN_LOCAL.ext_depth = rem_ext
+            if rem_ext == 0:
+                _META_CONN_LOCAL.ext_proxy = None
+                _META_CONN_LOCAL.ext_url = None
+                try:
+                    proxy.close()
+                except Exception:
+                    pass
         return
 
     cur_path = str(get_meta_db_path().resolve())
@@ -607,7 +641,19 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
             sc.close()
         except Exception:
             pass
-    if cached_path != cur_path or conn is None:
+    # 原子校验本地缓存连接是否仍有效并注册为 in-use，防止并发 close_cached_meta_conns 跨线程关闭
+    need_reopen = cached_path != cur_path or conn is None
+    if not need_reopen and conn is not None:
+        with _META_CONN_LOCK:
+            cid_chk = id(conn)
+            still_alive = any(c is conn for _, c in _ALL_CACHED_CONNS)
+            if cid_chk in _PENDING_CLOSE_CONNS or not still_alive:
+                _PENDING_CLOSE_CONNS.discard(cid_chk)
+                need_reopen = True
+            else:
+                _IN_USE_CONNS.add(cid_chk)
+
+    if need_reopen:
         if conn is not None and cached_path:
             close_cached_meta_conns(cached_path)
         # 在锁内枚举活跃线程并回收死连接，消除 TOCTOU 竞态
@@ -620,7 +666,8 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
                 for old_tid in list(tid_map.keys()):
                     if old_tid not in alive_tids:
                         _, old_c = tid_map.pop(old_tid)
-                        dead_conns.append(old_c)
+                        if id(old_c) not in _IN_USE_CONNS:
+                            dead_conns.append(old_c)
                 if dead_conns:
                     dead_ids = {id(c) for c in dead_conns}
                     _ALL_CACHED_CONNS[:] = [(p, c) for p, c in _ALL_CACHED_CONNS if id(c) not in dead_ids]
@@ -639,6 +686,7 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
         with _META_CONN_LOCK:
             _ALL_CACHED_CONNS.append((cur_path, conn))
             get_meta_conn._tid_conns[threading.get_ident()] = (cur_path, conn)
+            _IN_USE_CONNS.add(id(conn))
 
     depth = int(getattr(_META_CONN_LOCAL, "depth", 0) or 0) + 1
     _META_CONN_LOCAL.depth = depth
@@ -666,20 +714,32 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
             broken = True
         raise
     finally:
-        _META_CONN_LOCAL.depth = max(0, int(getattr(_META_CONN_LOCAL, "depth", 1) or 1) - 1)
+        rem_depth = max(0, int(getattr(_META_CONN_LOCAL, "depth", 1) or 1) - 1)
+        _META_CONN_LOCAL.depth = rem_depth
         if broken:
+            _META_CONN_LOCAL.broken = True
+        if rem_depth == 0:
+            cid_end = id(conn)
+            should_close = False
             with _META_CONN_LOCK:
-                _ALL_CACHED_CONNS[:] = [(p, c) for p, c in _ALL_CACHED_CONNS if c is not conn]
-                if hasattr(get_meta_conn, "_tid_conns"):
-                    tid_cur = threading.get_ident()
-                    if get_meta_conn._tid_conns.get(tid_cur, (None, None))[1] is conn:
-                        get_meta_conn._tid_conns.pop(tid_cur, None)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            _META_CONN_LOCAL.db_path = None
-            _META_CONN_LOCAL.conn = None
+                _IN_USE_CONNS.discard(cid_end)
+                if getattr(_META_CONN_LOCAL, "broken", False) or cid_end in _PENDING_CLOSE_CONNS:
+                    should_close = True
+                    _PENDING_CLOSE_CONNS.discard(cid_end)
+                    _ALL_CACHED_CONNS[:] = [(p, c) for p, c in _ALL_CACHED_CONNS if c is not conn]
+                    if hasattr(get_meta_conn, "_tid_conns"):
+                        tid_cur = threading.get_ident()
+                        if get_meta_conn._tid_conns.get(tid_cur, (None, None))[1] is conn:
+                            get_meta_conn._tid_conns.pop(tid_cur, None)
+            if should_close:
+                _META_CONN_LOCAL.broken = False
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if getattr(_META_CONN_LOCAL, "conn", None) is conn:
+                    _META_CONN_LOCAL.db_path = None
+                    _META_CONN_LOCAL.conn = None
 
 
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_ddl: str) -> None:
