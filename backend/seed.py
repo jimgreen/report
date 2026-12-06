@@ -1002,16 +1002,17 @@ def seed_initial_data() -> None:
                 ("华东重点城市", "east_china", "china", json.dumps(sample_geo, ensure_ascii=False), ts),
             )
 
-        # 8. 幂等预置 7 大一级业务场景（场景-模板两级目录）
+        # 8. 幂等预置一级业务场景（从 config.py 读取内置场景与默认场景编码，不再硬编码）
+        from backend.config import get_builtin_scenes, get_default_scene_code
+
+        default_scene = get_default_scene_code()
         scenes_seed = [
-            ("general", "通用经营与办公", "销售、财务预算、仓库套打、经营大屏与综合分析报告", 10),
-            ("power_grid", "电力系统在线监控", "220kV/110kV变电站在线遥测、重载预警、线损治理与供电可靠性分析", 20),
-            ("microgrid", "新能源微电网监控", "源网荷储24小时运行、储能SOC、峰谷套利与离网保电分析", 30),
-            ("city_energy", "城市能源互联网", "城区电/热/冷/气多能耦合、虚拟电厂VPP响应与绿色交通碳效分析", 40),
-            ("zero_carbon", "多能互补零碳园区", "屋顶光伏/地源热泵/冰蓄冷多能互补、绿电占比与ESG碳账单核算", 50),
-            ("antarctic_cluster", "南极考察站集群微网", "南极多座考察站极昼极夜风光氢储协同与节油分析", 60),
-            ("antarctic_qinling", "南极某考察站", "南极某考察站10套发电/储能/负载单元设备级实时监视、余热回收与值班保电", 70),
+            (item["code"], item["name"], item["description"], item["sort_order"])
+            for item in get_builtin_scenes()
         ]
+        # 若用户通过 config.py 或 --scene 指定了新的默认场景且不在内置列表内，也自动预置
+        if default_scene and not any(x[0] == default_scene for x in scenes_seed):
+            scenes_seed.insert(0, (default_scene, default_scene, "配置指定的默认业务场景", 5))
         for s_code, s_name, s_desc, s_ord in scenes_seed:
             if not conn.execute("SELECT id FROM scenes WHERE code = ?", (s_code,)).fetchone():
                 conn.execute(
@@ -1024,7 +1025,7 @@ def seed_initial_data() -> None:
                     (s_name, s_desc, ts, s_code),
                 )
         for _tbl in ("reports", "dashboards", "documents", "portals"):
-            conn.execute(f"UPDATE {_tbl} SET scene_code = 'general' WHERE scene_code IS NULL OR scene_code = ''")
+            conn.execute(f"UPDATE {_tbl} SET scene_code = ? WHERE scene_code IS NULL OR scene_code = ''", (default_scene,))
 
         # 9. 幂等预置 6 大能源专业领域示例库与 54 套三端生产级模板
         from backend.seed_energy import seed_energy_industry_examples

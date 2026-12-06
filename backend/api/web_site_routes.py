@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from backend.config import get_default_scene_code
 from backend.services.web_site_service import (
     build_web_site_package_zip,
     clone_web_site,
@@ -28,7 +29,7 @@ web_site_router = APIRouter(prefix="/web-sites", tags=["Web 场景建站与发�
 class WebSiteCreateBody(BaseModel):
     name: str = ""
     code: str = ""
-    scene_code: str = "general"
+    scene_code: str = Field(default_factory=get_default_scene_code)
     description: str = ""
     status: str = "draft"
     config: dict[str, Any] | None = None
@@ -42,7 +43,7 @@ class WebSiteUpdateBody(BaseModel):
 
 
 class WebSiteGenerateBody(BaseModel):
-    scene_code: str = "general"
+    scene_code: str = Field(default_factory=get_default_scene_code)
     name: str = ""
     overwrite_code: str = ""
     layout: str = ""

@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.api.enterprise_routes import mcp_root_router
 from backend.api.routes import router as api_router
+from backend.config import get_frontend_dir, get_workspace_name
 from backend.db import init_meta_db, init_sample_business_db
 from backend.seed import seed_initial_data
 from backend.services.auth_service import (
@@ -31,7 +32,7 @@ from backend.services.scheduler_service import scheduler_loop
 from backend.services.tsdb_ingest_service import ensure_default_tsdb_jobs, tsdb_ingest_manager
 from backend.services.web_site_service import get_web_site_by_code, render_published_site_html, seed_default_web_sites
 
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+FRONTEND_DIR = get_frontend_dir()
 
 
 def bootstrap_storage() -> None:
@@ -71,7 +72,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="Report",
+    title=get_workspace_name(),
     description="基于 Python + SQLite3 的轻量化企业级报表、大屏与文档报告设计平台",
     version="6.0.0",
     lifespan=lifespan,

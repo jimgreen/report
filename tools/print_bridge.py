@@ -11,14 +11,22 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import platform
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+
+_SCRIPT_ROOT = Path(__file__).resolve().parent.parent
+if str(_SCRIPT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_ROOT))
+
+import config as app_config
 
 
 def list_local_printers() -> list[str]:
@@ -74,7 +82,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/health":
-            self._send_json(200, {"ok": True, "service": "report-print-bridge", "os": platform.system()})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "service": "report-print-bridge",
+                    "os": platform.system(),
+                    "workspace": app_config.get_workspace_code(),
+                    "scene": app_config.get_default_scene_code(),
+                },
+            )
             return
         if self.path == "/printers":
             self._send_json(200, {"ok": True, "printers": list_local_printers()})
@@ -112,7 +129,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": str(exc)})
 
 
-if __name__ == "__main__":
-    port = int(os.environ.get("PRINT_BRIDGE_PORT", "18099"))
-    print(f"[Report Print Bridge] listening on http://127.0.0.1:{port}")
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Report 本地静默直连打印桥接代理")
+    app_config.add_workspace_scene_args(parser)
+    parser.add_argument("--port", type=int, default=None, help="监听端口（默认 PRINT_BRIDGE_PORT 或 18099）")
+    args = parser.parse_args(argv)
+    eff = app_config.apply_cli_overrides(args)
+    port = int(args.port) if args.port is not None else int(os.environ.get("PRINT_BRIDGE_PORT", "18099"))
+    print(
+        f"[Report Print Bridge] listening on http://127.0.0.1:{port} "
+        f"(workspace={eff['workspace_code']}@{eff['workspace_dir']}, scene={eff['scene']})"
+    )
     HTTPServer(("127.0.0.1", port), _Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

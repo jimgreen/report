@@ -26,6 +26,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.config import (
+    get_default_scene_code,
+    get_protected_scene_codes,
+    get_runtime_config,
+)
 from backend.db import (
     flush_audit_logs,
     get_data_dir,
@@ -246,7 +251,7 @@ class DatasetPayload(BaseModel):
     datasource_id: int | None = None
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64, pattern="^[a-zA-Z_][a-zA-Z0-9_]*$")
-    scene_code: str = "general"
+    scene_code: str = Field(default_factory=get_default_scene_code)
     type: str = Field(..., pattern="^(sql|procedure|mongodb|redis|milvus|api|json|csv|efile|excel|federated)$")
     query_text: str = ""
     params: list[dict[str, Any]] = Field(default_factory=list)
@@ -335,7 +340,7 @@ class ReportPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64)
     category: str = "general"
-    scene_code: str = "general"
+    scene_code: str = Field(default_factory=get_default_scene_code)
     description: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
     version_note: str = ""
@@ -361,7 +366,7 @@ class DashboardPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64)
     category: str = "screen"
-    scene_code: str = "general"
+    scene_code: str = Field(default_factory=get_default_scene_code)
     description: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
     version_note: str = ""
@@ -378,7 +383,7 @@ class DocumentPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64)
     category: str = "report_doc"
-    scene_code: str = "general"
+    scene_code: str = Field(default_factory=get_default_scene_code)
     description: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
     version_note: str = ""
@@ -479,7 +484,7 @@ class PortalPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     code: str = Field(..., min_length=1, max_length=64)
     layout: str = Field("sidebar", pattern="^(sidebar|tabs)$")
-    scene_code: str = "general"
+    scene_code: str = Field(default_factory=get_default_scene_code)
     nav_items: list[dict[str, Any]] = Field(default_factory=list)
     description: str = ""
 
@@ -504,7 +509,7 @@ class AiGeneratePayload(BaseModel):
 class GalleryInstallPayload(BaseModel):
     title: str = ""
     dataset_code: str = ""
-    scene_code: str = "general"
+    scene_code: str = Field(default_factory=get_default_scene_code)
 
 
 class JobPayload(BaseModel):
@@ -623,7 +628,7 @@ def _serialize_dataset(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"], "datasource_id": row["datasource_id"], "name": row["name"],
         "code": row["code"],
-        "scene_code": (row["scene_code"] if "scene_code" in keys and row["scene_code"] else "general"),
+        "scene_code": (row["scene_code"] if "scene_code" in keys and row["scene_code"] else get_default_scene_code()),
         "type": row["type"], "query_text": qt,
         "params": json.loads(row["params_json"] or "[]"), "fields": fields,
         "config": json.loads(row["config_json"] or "{}"),
@@ -647,7 +652,7 @@ def _serialize_report(row: sqlite3.Row, include_config: bool = True) -> dict[str
     keys = row.keys()
     item = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
-        "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
+        "scene_code": (row["scene_code"] or get_default_scene_code()) if "scene_code" in keys else get_default_scene_code(),
         "description": row["description"],
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -661,7 +666,7 @@ def _serialize_dashboard(row: sqlite3.Row, include_config: bool = True) -> dict[
     keys = row.keys()
     item = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
-        "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
+        "scene_code": (row["scene_code"] or get_default_scene_code()) if "scene_code" in keys else get_default_scene_code(),
         "description": row["description"],
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -678,7 +683,7 @@ def _serialize_document(row: sqlite3.Row, include_config: bool = True) -> dict[s
     tpl_val = (row["doc_tpl_name"] or "") if "doc_tpl_name" in keys else cfg.get("templateName", "")
     item: dict[str, Any] = {
         "id": row["id"], "name": row["name"], "code": row["code"], "category": row["category"],
-        "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
+        "scene_code": (row["scene_code"] or get_default_scene_code()) if "scene_code" in keys else get_default_scene_code(),
         "description": row["description"], "mode": mode_val,
         "template_name": tpl_val,
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
@@ -1605,7 +1610,7 @@ def list_datasets(scene_code: str = "") -> list[dict[str, Any]]:
 @router.post("/datasets")
 def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
     ts = now_iso()
-    sc = (payload.scene_code or "general").strip() or "general"
+    sc = (payload.scene_code or get_default_scene_code()).strip() or get_default_scene_code()
     rt_cfg = normalize_realtime_cfg(payload.realtime, payload.query_text)
     fmeta = normalize_field_meta(payload.field_meta) if payload.field_meta else infer_field_meta(payload.fields, [], existing_meta={})
     mspec = payload.model_spec if isinstance(payload.model_spec, dict) else {}
@@ -1640,7 +1645,7 @@ def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
 @router.put("/datasets/{dataset_id}")
 def update_dataset(dataset_id: int, payload: DatasetPayload) -> dict[str, Any]:
     ts = now_iso()
-    sc = (payload.scene_code or "general").strip() or "general"
+    sc = (payload.scene_code or get_default_scene_code()).strip() or get_default_scene_code()
     rt_cfg = normalize_realtime_cfg(payload.realtime, payload.query_text)
     with get_meta_conn() as conn:
         old = conn.execute("SELECT field_meta_json, model_json FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
@@ -1931,7 +1936,7 @@ def create_report(payload: ReportPayload) -> dict[str, Any]:
         try:
             cur = conn.execute(
                 "INSERT INTO reports (name, code, category, scene_code, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
+                (payload.name, payload.code, payload.category, (payload.scene_code or get_default_scene_code()).strip() or get_default_scene_code(), payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
             )
             _record_version(conn, "report", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -2208,7 +2213,7 @@ def create_dashboard(payload: DashboardPayload) -> dict[str, Any]:
         try:
             cur = conn.execute(
                 "INSERT INTO dashboards (name, code, category, scene_code, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
+                (payload.name, payload.code, payload.category, (payload.scene_code or get_default_scene_code()).strip() or get_default_scene_code(), payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
             )
             _record_version(conn, "dashboard", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -2421,7 +2426,7 @@ def create_document(payload: DocumentPayload) -> dict[str, Any]:
         try:
             cur = conn.execute(
                 "INSERT INTO documents (name, code, category, scene_code, description, config_json, tenant_id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (payload.name, payload.code, payload.category, (payload.scene_code or "general").strip() or "general", payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
+                (payload.name, payload.code, payload.category, (payload.scene_code or get_default_scene_code()).strip() or get_default_scene_code(), payload.description, cfg_str, cur_tid, cur_owner, ts, ts),
             )
             _record_version(conn, "document", cur.lastrowid, payload.name, cfg_str, "初始版本")
         except sqlite3.IntegrityError as exc:
@@ -3052,7 +3057,7 @@ def _serialize_portal(row: sqlite3.Row) -> dict[str, Any]:
         "name": row["name"],
         "code": row["code"],
         "layout": row["layout"] or "sidebar",
-        "scene_code": (row["scene_code"] or "general") if "scene_code" in keys else "general",
+        "scene_code": (row["scene_code"] or get_default_scene_code()) if "scene_code" in keys else get_default_scene_code(),
         "nav_items": json.loads(row["nav_items_json"] or "[]"),
         "description": row["description"] or "",
         "is_favorite": bool(row["is_favorite"]) if "is_favorite" in keys else False,
@@ -3094,7 +3099,7 @@ def create_portal(payload: PortalPayload) -> dict[str, Any]:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    payload.name, payload.code, payload.layout, (payload.scene_code or "general").strip() or "general",
+                    payload.name, payload.code, payload.layout, (payload.scene_code or get_default_scene_code()).strip() or get_default_scene_code(),
                     json.dumps(payload.nav_items, ensure_ascii=False),
                     payload.description, uctx.get("tenant_id", "default"), uctx.get("username", "admin"), ts, ts,
                 ),
@@ -4296,12 +4301,12 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                 if exists:
                     conn.execute(
                         "UPDATE web_sites SET name=?, scene_code=?, status=?, description=?, config_json=?, deleted_at='', updated_at=? WHERE code=?",
-                        (ws.get("name", code), ws.get("scene_code", "general"), ws.get("status", "published"), ws.get("description", ""), cfg_str, ts, code),
+                        (ws.get("name", code), ws.get("scene_code", get_default_scene_code()), ws.get("status", "published"), ws.get("description", ""), cfg_str, ts, code),
                     )
                 else:
                     conn.execute(
                         "INSERT INTO web_sites (name, code, scene_code, status, description, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        (ws.get("name", code), code, ws.get("scene_code", "general"), ws.get("status", "published"), ws.get("description", ""), cfg_str, ts, ts),
+                        (ws.get("name", code), code, ws.get("scene_code", get_default_scene_code()), ws.get("status", "published"), ws.get("description", ""), cfg_str, ts, ts),
                     )
                 summary["web_sites"] += 1
 
@@ -4887,9 +4892,16 @@ def download_user_manual(format: str = Query("html", pattern="^(html|pdf)$")) ->
 # ======================== 场景 - 模板两级目录管理 API ========================
 
 
+@router.get("/config/runtime")
+def get_runtime_config_endpoint() -> dict[str, Any]:
+    """返回当前生效的 Workspace 与 Scene 运行时配置（来源于 config.py 与启动参数/环境变量覆盖）。"""
+    return get_runtime_config()
+
+
 @router.get("/scenes")
 def list_scenes() -> list[dict[str, Any]]:
     """返回全站所有一级业务场景及其下表单/大屏/文档/门户实时计数。"""
+    def_sc = get_default_scene_code()
     with get_meta_conn() as conn:
         rows = conn.execute("SELECT * FROM scenes ORDER BY sort_order ASC, id ASC").fetchall()
         counts: dict[str, dict[str, int]] = {}
@@ -4899,7 +4911,7 @@ def list_scenes() -> list[dict[str, Any]]:
             ("documents", "document_count"),
             ("portals", "portal_count"),
         ):
-            for cr in conn.execute(f"SELECT COALESCE(NULLIF(scene_code, ''), 'general') AS sc, COUNT(*) AS cnt FROM {tbl} WHERE deleted_at = '' GROUP BY sc").fetchall():
+            for cr in conn.execute(f"SELECT COALESCE(NULLIF(scene_code, ''), ?) AS sc, COUNT(*) AS cnt FROM {tbl} WHERE deleted_at = '' GROUP BY sc", (def_sc,)).fetchall():
                 sc = str(cr["sc"])
                 counts.setdefault(sc, {"report_count": 0, "dashboard_count": 0, "document_count": 0, "portal_count": 0})
                 counts[sc][key] = int(cr["cnt"])
@@ -4969,17 +4981,19 @@ def update_scene(scene_id: int, payload: ScenePayload) -> dict[str, Any]:
 
 @router.delete("/scenes/{scene_id}")
 def delete_scene(scene_id: int) -> dict[str, Any]:
-    """删除非默认业务场景，并将该场景下所有模板安全迁移回默认 general 场景。"""
+    """删除非受保护业务场景，并将该场景下所有模板安全迁移回 config.py 配置的默认场景。"""
+    def_sc = get_default_scene_code()
+    protected = get_protected_scene_codes()
     with get_meta_conn() as conn:
         row = conn.execute("SELECT * FROM scenes WHERE id = ?", (scene_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="场景不存在")
         sc = str(row["code"])
-        if sc == "general":
-            raise HTTPException(status_code=400, detail="默认场景「通用经营与办公」不可删除")
+        if sc in protected:
+            raise HTTPException(status_code=400, detail=f"受保护默认场景「{row['name']}」不可删除")
         moved = 0
         for tbl in ("reports", "dashboards", "documents", "portals", "datasets"):
-            cur = conn.execute(f"UPDATE {tbl} SET scene_code = 'general' WHERE scene_code = ?", (sc,))
+            cur = conn.execute(f"UPDATE {tbl} SET scene_code = ? WHERE scene_code = ?", (def_sc, sc))
             moved += cur.rowcount
         conn.execute("DELETE FROM scenes WHERE id = ?", (scene_id,))
     return {"ok": True, "deleted_code": sc, "migrated_assets": moved}

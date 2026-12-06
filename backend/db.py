@@ -15,15 +15,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from backend.config import get_data_dir as _cfg_get_data_dir, get_workspace_dir
+
+PROJECT_ROOT = get_workspace_dir()
 
 
 def get_data_dir() -> Path:
-    """获取数据存储目录（支持通过 REPORT_DATA_DIR 覆盖以便测试隔离）。"""
-    env_dir = os.environ.get("REPORT_DATA_DIR")
-    path = Path(env_dir) if env_dir else (PROJECT_ROOT / "data")
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    """获取数据存储目录（统一由 config.py 解析：支持 --data-dir / --workspace / 环境变量 / config.py 默认值）。"""
+    return _cfg_get_data_dir()
 
 
 def get_snapshots_dir() -> Path:

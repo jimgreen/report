@@ -11,6 +11,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.config import get_default_scene_code
 from backend.db import get_meta_conn, now_iso
 from backend.services.auth_service import (
     check_resource_acl,
@@ -377,7 +378,7 @@ class AiScreenshotPayload(BaseModel):
     prompt: str = Field(default="", max_length=500)
     target_type: str = Field(default="auto", pattern="^(auto|report|dashboard|document)$")
     dataset_code: str | None = Field(default=None, max_length=120)
-    scene_code: str = Field(default="general", max_length=64)
+    scene_code: str = Field(default_factory=get_default_scene_code, max_length=64)
 
 
 class AiDeconstructPreviewPayload(BaseModel):
@@ -392,7 +393,7 @@ class AiDeconstructScreenPayload(BaseModel):
     bg_mode: str = Field(default="clean_blur", pattern="^(clean_blur|original|skin_only)$")
     bind_mode: str = Field(default="unbound", pattern="^(unbound|auto_sample)$")
     dataset_code: str | None = Field(default=None, max_length=120)
-    scene_code: str = Field(default="general", max_length=64)
+    scene_code: str = Field(default_factory=get_default_scene_code, max_length=64)
     mode: str = Field(default="fidelity", pattern="^(fidelity|inspire)$")
     custom_blocks: list[dict[str, Any]] | None = None
 
@@ -444,7 +445,7 @@ def _from_screenshot_sync(payload: AiScreenshotPayload) -> dict[str, Any]:
     code = f"{tt[:3]}_shot_{secrets.token_hex(3)}"
     ts = now_iso()
     cfg_str = json.dumps(gen["config"], ensure_ascii=False)
-    sc = (payload.scene_code or "general").strip() or "general"
+    sc = (payload.scene_code or get_default_scene_code()).strip() or get_default_scene_code()
 
     with get_meta_conn() as conn:
         cur = conn.execute(
@@ -503,7 +504,7 @@ def _deconstruct_screen_sync(payload: AiDeconstructScreenPayload) -> dict[str, A
 
     code = f"bi_dec_{secrets.token_hex(3)}"
     ts = now_iso()
-    sc = (payload.scene_code or "general").strip() or "general"
+    sc = (payload.scene_code or get_default_scene_code()).strip() or get_default_scene_code()
     cfg_str = json.dumps(dec["config"], ensure_ascii=False)
     desc = (
         f"AI 照片解构模板（{dec['detected']['width']}×{dec['detected']['height']} · "

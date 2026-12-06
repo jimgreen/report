@@ -21,7 +21,9 @@ const state = {
   wsTab: "reports",
   wsFilter: "",
   scenes: [],
-  activeScene: localStorage.getItem("report_active_scene") || "general",
+  defaultScene: "general",
+  workspaceConfig: { code: "default", name: "Report", default_view: "workspace", default_tab: "reports" },
+  activeScene: localStorage.getItem("report_active_scene") || "",
   reports: [],
   dashboards: [],
   documents: [],
@@ -1417,8 +1419,10 @@ async function loadAllMeta() {
       api.listPortals().catch(() => []), api.listGeoMaps().catch(() => []), api.listFonts().catch(() => []), api.listRecycleBin().catch(() => []), api.listPmtiles().catch(() => []),
     ]);
     state.scenes = Array.isArray(scenes) ? scenes : [];
+    const fallbackScene = state.defaultScene || "general";
+    if (!state.activeScene) state.activeScene = fallbackScene;
     if (state.scenes.length && !state.scenes.some((s) => s.code === state.activeScene)) {
-      state.activeScene = state.scenes.some((s) => s.code === "general") ? "general" : state.scenes[0].code;
+      state.activeScene = state.scenes.some((s) => s.code === fallbackScene) ? fallbackScene : state.scenes[0].code;
       try { localStorage.setItem("report_active_scene", state.activeScene); } catch { /* ignore */ }
     }
     _refreshAiFloatContextBadge();
@@ -3037,6 +3041,41 @@ async function openShareView(info) {
 // ======================== 启动初始化 ========================
 
 async function bootstrap() {
+  // 优先读取来自 config.py（及启动命令行 --workspace / --scene 覆盖）的运行时配置，并支持 URL 参数 ?workspace=...&scene=... 覆盖
+  try {
+    const rtCfg = await api.getRuntimeConfig();
+    if (rtCfg?.workspace) {
+      state.workspaceConfig = { ...state.workspaceConfig, ...rtCfg.workspace };
+      if (rtCfg.workspace.name) document.title = rtCfg.workspace.name;
+      if (rtCfg.workspace.default_tab) state.wsTab = rtCfg.workspace.default_tab;
+      if (rtCfg.workspace.default_view) state.activeView = rtCfg.workspace.default_view;
+    }
+    if (rtCfg?.scene?.default_code) {
+      state.defaultScene = rtCfg.scene.default_code;
+    }
+  } catch { /* fallback to built-in defaults */ }
+  const initQs = new URLSearchParams(window.location.search);
+  const urlScene = (initQs.get("scene") || "").trim();
+  const urlView = (initQs.get("view") || "").trim();
+  const urlTab = (initQs.get("tab") || "").trim();
+  const urlWs = (initQs.get("workspace") || "").trim();
+  if (urlWs) state.workspaceConfig.code = urlWs;
+  if (urlScene) {
+    state.activeScene = urlScene;
+    try { localStorage.setItem("report_active_scene", urlScene); } catch { /* ignore */ }
+  } else if (!state.activeScene) {
+    state.activeScene = state.defaultScene || "general";
+  }
+  if (urlTab && ["reports", "dashboards", "documents", "portals"].includes(urlTab)) {
+    state.wsTab = urlTab;
+  }
+  if (urlView) {
+    state.activeView = urlView;
+  }
+  document.querySelectorAll("#wsTabGroup .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.wsTab === state.wsTab);
+  });
+
   const savedTheme = localStorage.getItem("report_theme") || "minimalist-light";
   const themeSel = document.getElementById("themeSelect");
   if (themeSel) {

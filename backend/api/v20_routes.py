@@ -10,6 +10,7 @@ import json
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from backend.config import get_default_scene_code
 from backend.db import get_meta_conn
 from backend.services.auth_service import decrypt_secret_value
 from backend.services.edge_sync_service import (
@@ -204,7 +205,7 @@ class NlDraftPayload(BaseModel):
     datasource_id: int | None = Field(default=None)
     sql: str | None = Field(default=None)
     targets: list[str] = Field(default_factory=lambda: ["dataset", "report", "dashboard", "document"])
-    scene_code: str = Field(default="general")
+    scene_code: str = Field(default_factory=get_default_scene_code)
     save: bool = Field(default=False)
 
 

@@ -147,11 +147,17 @@ def _run_http_bridge(endpoint_url: str, token: str = "") -> None:
             _write_stdout_json({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}})
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import config as app_config
+
     parser = argparse.ArgumentParser(description="Report 平台标准 MCP Server（STDIO / Streamable HTTP 桥接）")
+    app_config.add_workspace_scene_args(parser)
     parser.add_argument("--url", default="", help="可选：远端 Streamable HTTP 端点（如 http://127.0.0.1:18085/mcp）")
     parser.add_argument("--token", default="", help="可选：生产模式 Bearer Access Token")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    eff = app_config.apply_cli_overrides(args)
+    if str(eff["workspace_dir"]) not in sys.path:
+        sys.path.insert(0, str(eff["workspace_dir"]))
     if args.url.strip():
         _run_http_bridge(args.url.strip(), token=args.token.strip())
     else:

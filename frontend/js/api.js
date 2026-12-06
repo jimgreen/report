@@ -78,6 +78,7 @@ async function request(url, options = {}) {
 
 export const api = {
   overview: () => request("/api/overview"),
+  getRuntimeConfig: () => request("/api/config/runtime"),
   clearCache: () => request("/api/cache/clear", { method: "POST" }),
 
   // v22.0 网站设计器与一键打包发布
