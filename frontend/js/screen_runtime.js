@@ -34,9 +34,183 @@ function _getPath(obj, pathStr) {
     .reduce((acc, k) => (acc != null && typeof acc === "object" ? acc[k] : undefined), obj);
 }
 
+function _setPath(obj, pathStr, val) {
+  if (!obj || !pathStr) return;
+  const parts = String(pathStr).split(".").filter(Boolean);
+  if (!parts.length) return;
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i];
+    if (k === "__proto__" || k === "constructor" || k === "prototype") return;
+    if (cur[k] == null || typeof cur[k] !== "object") cur[k] = {};
+    cur = cur[k];
+  }
+  const last = parts[parts.length - 1];
+  if (last === "__proto__" || last === "constructor" || last === "prototype") return;
+  cur[last] = val;
+}
+
+function _coerceVarValue(rawVal, type = "string") {
+  if (type === "number") {
+    if (rawVal === "" || rawVal === null || rawVal === undefined) return 0;
+    const n = Number(rawVal);
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (type === "boolean") {
+    if (typeof rawVal === "boolean") return rawVal;
+    const s = String(rawVal ?? "").trim().toLowerCase();
+    return !(s === "" || s === "false" || s === "0" || s === "no" || s === "off" || s === "null" || s === "undefined");
+  }
+  if (type === "json") {
+    if (typeof rawVal === "object" && rawVal !== null) return rawVal;
+    try { return JSON.parse(String(rawVal || "null")); } catch { return rawVal; }
+  }
+  return rawVal === undefined || rawVal === null ? "" : (typeof rawVal === "object" ? JSON.stringify(rawVal) : String(rawVal));
+}
+
+function _cloneSafe(v) {
+  if (v === null || v === undefined || typeof v !== "object") return v;
+  try { return JSON.parse(JSON.stringify(v)); } catch { return v; }
+}
+
+const _GLOBAL_SESSION_KEY = "report_global_mem_vars_v1";
+
+/** 全会话跨大屏/跨门户共享内存变量总线（单例，支持实时订阅与可选 sessionStorage 持久化） */
+export function getGlobalMemoryBus() {
+  if (globalThis.__REPORT_MEM_BUS) return globalThis.__REPORT_MEM_BUS;
+  const persisted = {};
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem(_GLOBAL_SESSION_KEY);
+      if (raw) Object.assign(persisted, JSON.parse(raw));
+    }
+  } catch { /* ignore */ }
+  const bus = {
+    vars: { ...persisted },
+    persistedKeys: new Set(Object.keys(persisted)),
+    listeners: new Set(),
+    get(name) {
+      return String(name || "").includes(".") ? _getPath(this.vars, name) : this.vars[name];
+    },
+    set(name, value, meta = {}) {
+      const key = String(name || "").trim();
+      if (!key) return;
+      const oldValue = this.get(key);
+      if (key.includes(".")) _setPath(this.vars, key, value);
+      else this.vars[key] = value;
+      if (meta.persist) {
+        const rootKey = key.split(".")[0];
+        this.persistedKeys.add(rootKey);
+        this._flushSession();
+      } else if (this.persistedKeys.has(key.split(".")[0])) {
+        this._flushSession();
+      }
+      const evt = { scope: "global", name: key, value, oldValue, sourceRuntime: meta.sourceRuntime || null, source: meta.source || "" };
+      this.listeners.forEach((fn) => {
+        try { fn(evt); } catch { /* ignore */ }
+      });
+    },
+    subscribe(fn) {
+      if (typeof fn !== "function") return () => {};
+      this.listeners.add(fn);
+      return () => this.listeners.delete(fn);
+    },
+    clearAll() {
+      Object.keys(this.vars).forEach((k) => delete this.vars[k]);
+      this.persistedKeys.clear();
+      try { if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(_GLOBAL_SESSION_KEY); } catch { /* ignore */ }
+    },
+    _flushSession() {
+      try {
+        if (typeof sessionStorage === "undefined") return;
+        const dump = {};
+        this.persistedKeys.forEach((k) => {
+          if (Object.prototype.hasOwnProperty.call(this.vars, k)) dump[k] = this.vars[k];
+        });
+        sessionStorage.setItem(_GLOBAL_SESSION_KEY, JSON.stringify(dump));
+      } catch { /* ignore */ }
+    },
+  };
+  globalThis.__REPORT_MEM_BUS = bus;
+  return bus;
+}
+
+function _normalizeVarSchema(config = {}) {
+  const raw = config?.varSchema;
+  const list = [];
+  const seen = new Set();
+  if (Array.isArray(raw)) {
+    raw.forEach((it) => {
+      const name = String(it?.name || it?.key || "").trim();
+      if (!name || seen.has(name)) return;
+      seen.add(name);
+      list.push({
+        name,
+        type: ["string", "number", "boolean", "json"].includes(it.type) ? it.type : "string",
+        scope: it.scope === "global" ? "global" : "screen",
+        defaultValue: it.defaultValue !== undefined ? it.defaultValue : (config?.vars?.[name] ?? ""),
+        persist: Boolean(it.persist),
+        label: String(it.label || ""),
+      });
+    });
+  } else if (raw && typeof raw === "object") {
+    Object.entries(raw).forEach(([k, it]) => {
+      const name = String(k || "").trim();
+      if (!name || seen.has(name)) return;
+      seen.add(name);
+      list.push({
+        name,
+        type: ["string", "number", "boolean", "json"].includes(it?.type) ? it.type : "string",
+        scope: it?.scope === "global" ? "global" : "screen",
+        defaultValue: it?.defaultValue !== undefined ? it.defaultValue : (config?.vars?.[name] ?? ""),
+        persist: Boolean(it?.persist),
+        label: String(it?.label || ""),
+      });
+    });
+  }
+  Object.entries(config?.vars || {}).forEach(([k, v]) => {
+    const name = String(k || "").trim();
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    const inferredType = typeof v === "boolean" ? "boolean" : typeof v === "number" ? "number" : (v && typeof v === "object" ? "json" : "string");
+    list.push({ name, type: inferredType, scope: "screen", defaultValue: _cloneSafe(v), persist: false, label: "" });
+  });
+  return list;
+}
+
 export function createScreenSharedState(config = {}) {
+  const varSchema = _normalizeVarSchema(config);
+  const vars = {};
+  const varDefaults = {};
+  const gBus = getGlobalMemoryBus();
+  varSchema.forEach((meta) => {
+    const defVal = _coerceVarValue(_cloneSafe(meta.defaultValue), meta.type);
+    varDefaults[meta.name] = _cloneSafe(defVal);
+    if (meta.scope === "global") {
+      if (!Object.prototype.hasOwnProperty.call(gBus.vars, meta.name)) {
+        gBus.vars[meta.name] = _cloneSafe(defVal);
+        if (meta.persist) {
+          gBus.persistedKeys.add(meta.name);
+          gBus._flushSession();
+        }
+      }
+    } else {
+      vars[meta.name] = _cloneSafe(defVal);
+    }
+  });
+  Object.entries(config?.vars || {}).forEach(([k, v]) => {
+    const meta = varSchema.find((m) => m.name === k);
+    if (meta?.scope === "global") return;
+    if (!Object.prototype.hasOwnProperty.call(vars, k)) {
+      vars[k] = _cloneSafe(v);
+      varDefaults[k] = _cloneSafe(v);
+    }
+  });
   return {
-    vars: { ...(config?.vars || {}) },
+    vars,
+    varSchema,
+    varDefaults,
+    varHistory: [],
     widgetValues: {},
     widgetLogs: {},
     widgetFlags: {},
@@ -76,6 +250,15 @@ export class ScreenRuntime {
       });
     }
     this.vars = this.sharedState.vars;
+    this.varSchema = Array.isArray(this.sharedState.varSchema) ? this.sharedState.varSchema : _normalizeVarSchema(this.config);
+    this.sharedState.varSchema = this.varSchema;
+    this.varDefaults = this.sharedState.varDefaults || {};
+    this.sharedState.varDefaults = this.varDefaults;
+    this.varHistory = Array.isArray(this.sharedState.varHistory) ? this.sharedState.varHistory : [];
+    this.sharedState.varHistory = this.varHistory;
+    this.globalBus = getGlobalMemoryBus();
+    this._varMonitorListeners = new Set();
+    this._unsubGlobalBus = null;
     this.widgetValues = this.sharedState.widgetValues;
     this.widgetLogs = this.sharedState.widgetLogs;
     this.widgetFlags = this.sharedState.widgetFlags;
@@ -96,10 +279,17 @@ export class ScreenRuntime {
     this._emitDepth = 0;
     this._disposed = false;
 
-    // 初始化当前页交互控件默认值与容器激活 Tab（保留跨页已修改的值，不覆写）
+    // 初始化当前页交互控件默认值与容器激活 Tab（若控件绑定了内存变量 bindVar，则优先与最新内存变量保持一致）
     (this.widgets || []).forEach((w) => {
       const st = w.style || {};
-      if (st.defaultValue !== undefined && !Object.prototype.hasOwnProperty.call(this.widgetValues, w.id)) {
+      if (st.bindVar) {
+        const bv = this.getVar(st.bindVar);
+        if (bv !== undefined) {
+          this.widgetValues[w.id] = bv;
+        } else if (st.defaultValue !== undefined && !Object.prototype.hasOwnProperty.call(this.widgetValues, w.id)) {
+          this.widgetValues[w.id] = st.defaultValue;
+        }
+      } else if (st.defaultValue !== undefined && !Object.prototype.hasOwnProperty.call(this.widgetValues, w.id)) {
         this.widgetValues[w.id] = st.defaultValue;
       }
       if (w.type === "ctrl_tab_container" || w.type === "ctrl_stack_container" || w.type === "ctrl_toolbox" || w.type === "ctrl_wizard") {
@@ -128,6 +318,13 @@ export class ScreenRuntime {
       this._connectMessageStream();
       this._bindActionShortcuts();
       this._bindDialogEscHandler();
+      // 订阅跨大屏/跨门户全局共享内存总线：其他大屏写入 global 变量时本屏自动同步刷新并触发 onVarChange
+      this._unsubGlobalBus = this.globalBus.subscribe((evt) => {
+        if (this._disposed || !evt || evt.sourceRuntime === this) return;
+        this.rerenderVarSubscribers(`global.${evt.name}`);
+        this._notifyVarMonitors();
+        this._dispatchVarChangeRules(evt.name, "global", evt.value, evt.oldValue);
+      });
       (this.widgets || []).forEach((w) => {
         if (w.type === "ctrl_timer" && w.style?.autoStart) {
           this.toggleTimerWidget(w, true);
@@ -228,6 +425,11 @@ export class ScreenRuntime {
       window.removeEventListener("keydown", this._escDialogHandler);
       this._escDialogHandler = null;
     }
+    if (this._unsubGlobalBus) {
+      try { this._unsubGlobalBus(); } catch { /* ignore */ }
+      this._unsubGlobalBus = null;
+    }
+    this._varMonitorListeners?.clear();
     this._timers.forEach((tid) => clearInterval(tid));
     this._timers.clear();
     this._pollers.forEach((tid) => clearTimeout(tid));
@@ -337,27 +539,35 @@ export class ScreenRuntime {
   resolveTemplate(input, eventPayload = {}) {
     if (input === null || input === undefined) return "";
     if (typeof input !== "string") return input;
+    const fmtVal = (v) => (v === undefined || v === null ? "" : (typeof v === "object" ? JSON.stringify(v) : String(v)));
     return input.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, expr) => {
       const k = String(expr || "").trim();
+      if (k.startsWith("global.") || k.startsWith("globals.")) {
+        const path = k.slice(k.indexOf(".") + 1);
+        return fmtVal(this.globalBus.get(path));
+      }
       if (k.startsWith("vars.") || k.startsWith("var.")) {
-        const v = _getPath(this.vars, k.slice(k.indexOf(".") + 1));
-        return v === undefined || v === null ? "" : String(v);
+        const path = k.slice(k.indexOf(".") + 1);
+        const v = _getPath(this.vars, path);
+        if (v !== undefined) return fmtVal(v);
+        const gv = this.globalBus.get(path);
+        return fmtVal(gv);
       }
       if (k.startsWith("event.")) {
-        const v = _getPath(eventPayload, k.slice(6));
-        return v === undefined || v === null ? "" : String(v);
+        return fmtVal(_getPath(eventPayload, k.slice(6)));
       }
       if (eventPayload && Object.prototype.hasOwnProperty.call(eventPayload, k)) {
-        const v = eventPayload[k];
-        return v === undefined || v === null ? "" : String(v);
+        return fmtVal(eventPayload[k]);
       }
       if (k.endsWith(".value")) {
         const wid = k.slice(0, -6);
-        const v = this.widgetValues[wid];
-        return v === undefined || v === null ? "" : String(v);
+        return fmtVal(this.widgetValues[wid]);
       }
       if (Object.prototype.hasOwnProperty.call(this.vars, k)) {
-        return String(this.vars[k] ?? "");
+        return fmtVal(this.vars[k]);
+      }
+      if (Object.prototype.hasOwnProperty.call(this.globalBus.vars, k)) {
+        return fmtVal(this.globalBus.vars[k]);
       }
       return "";
     });
@@ -537,11 +747,182 @@ export class ScreenRuntime {
     });
   }
 
-  rerenderVarSubscribers() {
+  /** 解析内存变量名与作用域（支持显式 "global.xxx" / "vars.xxx" 或按 varSchema 自动推断） */
+  _parseVarRef(rawName, scopeHint = "") {
+    let s = String(rawName || "").trim();
+    let scope = scopeHint === "global" || scopeHint === "screen" ? scopeHint : "";
+    if (s.startsWith("global.")) { scope = "global"; s = s.slice(7); }
+    else if (s.startsWith("globals.")) { scope = "global"; s = s.slice(8); }
+    else if (s.startsWith("vars.")) { s = s.slice(5); }
+    else if (s.startsWith("var.")) { s = s.slice(4); }
+    const rootName = s.split(".")[0];
+    const meta = (this.varSchema || []).find((m) => m.name === rootName) || null;
+    if (!scope) scope = meta?.scope === "global" ? "global" : "screen";
+    return { name: s, rootName, scope, meta };
+  }
+
+  getVarMeta(rawName) {
+    return this._parseVarRef(rawName).meta;
+  }
+
+  /** 读取内存变量值（自动支持 screen / global 双作用域及深层对象点路径） */
+  getVar(rawName, scopeHint = "") {
+    const { name, scope } = this._parseVarRef(rawName, scopeHint);
+    if (!name) return undefined;
+    if (scope === "global") return this.globalBus.get(name);
+    const localVal = name.includes(".") ? _getPath(this.vars, name) : this.vars[name];
+    if (localVal !== undefined) return localVal;
+    return this.globalBus.get(name);
+  }
+
+  /** 统一写入内存变量：支持类型转换、运算模式(set/inc/toggle/push/pop/reset)、双作用域同步、bindVar 刷新与 onVarChange 触发 */
+  async setVar(rawName, rawValue, opts = {}) {
+    const { name, rootName, scope, meta } = this._parseVarRef(rawName, opts.scope || "");
+    if (!name) return undefined;
+    const op = String(opts.op || "set").toLowerCase();
+    const oldValue = scope === "global"
+      ? this.globalBus.get(name)
+      : (name.includes(".") ? _getPath(this.vars, name) : this.vars[name]);
+
+    let nextValue;
+    if (op === "reset") {
+      nextValue = Object.prototype.hasOwnProperty.call(this.varDefaults, rootName)
+        ? _cloneSafe(this.varDefaults[rootName])
+        : (meta ? _coerceVarValue(meta.defaultValue, meta.type) : "");
+    } else if (op === "inc") {
+      const base = Number(oldValue ?? 0);
+      const delta = Number(rawValue ?? 1);
+      const sum = (Number.isFinite(base) ? base : 0) + (Number.isFinite(delta) ? delta : 0);
+      nextValue = Math.round(sum * 1e6) / 1e6;
+    } else if (op === "toggle") {
+      nextValue = !_coerceVarValue(oldValue, "boolean");
+    } else if (op === "push") {
+      const arr = Array.isArray(oldValue) ? [...oldValue] : (oldValue !== undefined && oldValue !== "" ? [oldValue] : []);
+      arr.push(rawValue);
+      nextValue = arr;
+    } else if (op === "pop") {
+      const arr = Array.isArray(oldValue) ? [...oldValue] : [];
+      if (rawValue !== undefined && rawValue !== "") {
+        const idx = arr.findIndex((it) => String(it) === String(rawValue));
+        if (idx >= 0) arr.splice(idx, 1);
+      } else {
+        arr.pop();
+      }
+      nextValue = arr;
+    } else {
+      nextValue = !name.includes(".") && meta?.type
+        ? _coerceVarValue(rawValue, meta.type)
+        : rawValue;
+    }
+
+    if (scope === "global") {
+      this.globalBus.set(name, nextValue, {
+        persist: Boolean(opts.persist ?? meta?.persist),
+        sourceRuntime: this,
+        source: opts.source || "",
+      });
+    } else if (name.includes(".")) {
+      _setPath(this.vars, name, nextValue);
+    } else {
+      this.vars[name] = nextValue;
+    }
+
+    // 记录内存变量变更轨迹（保留最近 40 条供变量监视器查看）
+    this.varHistory.push({
+      ts: new Date().toTimeString().slice(0, 8),
+      scope,
+      name,
+      op,
+      oldValue: _cloneSafe(oldValue),
+      newValue: _cloneSafe(nextValue),
+      source: String(opts.source || ""),
+    });
+    if (this.varHistory.length > 40) this.varHistory.shift();
+
+    const fullRef = scope === "global" ? `global.${name}` : name;
+    this.rerenderVarSubscribers(fullRef, opts.skipWidgetId || "");
+    this._notifyVarMonitors();
+
+    if (!opts.silent) {
+      await this._dispatchVarChangeRules(name, scope, nextValue, oldValue);
+    }
+    return nextValue;
+  }
+
+  /** 触发监听该内存变量的响应式规则（sourceId === "__var__" && signal === "onVarChange"） */
+  async _dispatchVarChangeRules(varName, scope, newValue, oldValue) {
+    if (!this.interactive || this._disposed) return;
+    if (this._emitDepth >= 8) {
+      showToast("检测到内存变量响应级联超过上限 (8)，已自动中断防死循环", "warn");
+      return;
+    }
+    const fullRef = scope === "global" ? `global.${varName}` : varName;
+    const rootName = String(varName).split(".")[0];
+    const rules = (this.config.interactions || []).filter((r) => {
+      if (!r || r.enabled === false || r.sourceId !== "__var__" || r.signal !== "onVarChange") return false;
+      const targetVar = String(r.params?.watchVar || r.params?.varName || r.targetVar || "").trim();
+      if (!targetVar) return true;
+      const cleanT = targetVar.replace(/^vars?\./, "");
+      return cleanT === varName || cleanT === fullRef || cleanT === rootName;
+    });
+    if (!rules.length) return;
+    const payload = { varName, scope, value: newValue, oldValue, label: String(newValue ?? "") };
+    this._emitDepth += 1;
+    try {
+      for (const rule of rules) {
+        if (!this.evalCondition(rule.condition, payload)) continue;
+        await this._execSlot(rule, payload);
+      }
+    } finally {
+      this._emitDepth -= 1;
+    }
+  }
+
+  subscribeVarMonitor(fn) {
+    if (typeof fn !== "function") return () => {};
+    this._varMonitorListeners.add(fn);
+    return () => this._varMonitorListeners.delete(fn);
+  }
+
+  _notifyVarMonitors() {
+    if (!this._varMonitorListeners?.size) return;
+    const snap = this.getAllVarsSnapshot();
+    this._varMonitorListeners.forEach((fn) => {
+      try { fn(snap); } catch { /* ignore */ }
+    });
+  }
+
+  getAllVarsSnapshot() {
+    return {
+      screen: _cloneSafe(this.vars),
+      global: _cloneSafe(this.globalBus.vars),
+      schema: _cloneSafe(this.varSchema || []),
+      history: _cloneSafe(this.varHistory || []),
+    };
+  }
+
+  rerenderVarSubscribers(changedKey = "", skipWidgetId = "") {
+    const cleanChanged = String(changedKey || "").replace(/^vars?\./, "");
+    const changedRoot = cleanChanged.replace(/^global\./, "").split(".")[0];
     (this.widgets || []).forEach((w) => {
+      if (w.id === skipWidgetId) return;
+      const st = w.style || {};
+      // 1. 显式双向/单向绑定了内存变量的控件：同步 widgetValues 并重绘
+      if (st.bindVar) {
+        const cleanBind = String(st.bindVar).trim().replace(/^vars?\./, "");
+        const bindRoot = cleanBind.replace(/^global\./, "").split(".")[0];
+        if (!changedRoot || bindRoot === changedRoot) {
+          const nextV = this.getVar(st.bindVar);
+          if (nextV !== undefined) this.widgetValues[w.id] = nextV;
+          this.rerenderWidget(w.id);
+        }
+        return;
+      }
+      // 2. 模板表达式订阅变量的展示类控件
+      const tplStr = `${st.template || ""} ${st.text || ""} ${st.leftText || ""} ${st.centerText || ""} ${st.rightText || ""}`;
       if (
         w.type === "ctrl_status_bar" ||
-        ((w.type === "ctrl_label" || w.type === "ctrl_lcd") && (w.style?.valueMode === "expr" || String(w.style?.template || "").includes("{{")))
+        ((w.type === "ctrl_label" || w.type === "ctrl_lcd") && (st.valueMode === "expr" || tplStr.includes("{{")))
       ) {
         this.rerenderWidget(w.id);
       }
@@ -564,6 +945,13 @@ export class ScreenRuntime {
     }
     if (payload && Object.prototype.hasOwnProperty.call(payload, "value")) {
       this.widgetValues[sourceId] = payload.value;
+      // 零连线双向内存绑定：控件值变化时自动写回其绑定的自定义内存变量并同步其他控件/子页
+      if (["onChange", "onInput", "onSubmit"].includes(signalName)) {
+        const srcW = (this.widgets || []).find((x) => x.id === sourceId);
+        if (srcW?.style?.bindVar && srcW.style.bindMode !== "read") {
+          await this.setVar(srcW.style.bindVar, payload.value, { source: sourceId, skipWidgetId: sourceId });
+        }
+      }
     }
     const rules = (this.config.interactions || []).filter(
       (r) => r && r.enabled !== false && r.sourceId === sourceId && r.signal === signalName
@@ -610,8 +998,37 @@ export class ScreenRuntime {
     if (slot === "set_var") {
       const vName = String(p.varName || "").trim();
       if (!vName) return;
-      this.vars[vName] = this.resolveTemplate(p.value ?? "{{event.value}}", payload);
-      this.rerenderVarSubscribers();
+      const op = String(p.op || "set").toLowerCase();
+      const rawVal = op === "toggle" || op === "reset"
+        ? undefined
+        : this.resolveTemplate(p.value ?? (op === "inc" ? 1 : "{{event.value}}"), payload);
+      await this.setVar(vName, rawVal, { op, scope: p.scope || "", persist: p.persist, source: rule.sourceId });
+      return;
+    }
+
+    if (slot === "batch_set_var") {
+      const entries = Array.isArray(p.items)
+        ? p.items
+        : Object.entries(p.values || p.vars || {}).map(([varName, value]) => ({ varName, value, op: "set" }));
+      for (const it of entries) {
+        const vn = String(it?.varName || it?.name || "").trim();
+        if (!vn) continue;
+        const val = typeof it.value === "string" ? this.resolveTemplate(it.value, payload) : it.value;
+        await this.setVar(vn, val, { op: it.op || "set", scope: it.scope || p.scope || "", source: rule.sourceId });
+      }
+      return;
+    }
+
+    if (slot === "reset_vars") {
+      const names = Array.isArray(p.varNames) && p.varNames.length
+        ? p.varNames
+        : Object.keys(this.varDefaults || {});
+      for (const vn of names) {
+        if (!vn) continue;
+        const meta = this.getVarMeta(vn);
+        if (meta?.scope === "global" && !p.includeGlobal && !(Array.isArray(p.varNames) && p.varNames.length)) continue;
+        await this.setVar(vn, undefined, { op: "reset", source: rule.sourceId });
+      }
       return;
     }
 
@@ -667,9 +1084,9 @@ export class ScreenRuntime {
       }
       if (!Number.isInteger(idx) || idx < 0 || idx >= pages.length) return;
       const pageParams = this.resolveObjectTemplates(p.pageParams || {}, payload);
-      Object.entries(pageParams).forEach(([k, v]) => {
-        if (k) this.vars[k] = v;
-      });
+      for (const [k, v] of Object.entries(pageParams)) {
+        if (k) await this.setVar(k, v, { source: rule.sourceId, silent: true });
+      }
       if (p.pushHistory !== false && idx !== this.activePageIdx) {
         this.sharedState.pageHistory.push({
           pageIdx: this.activePageIdx,
@@ -701,9 +1118,9 @@ export class ScreenRuntime {
 
     if (slot === "page_back") {
       const returnParams = this.resolveObjectTemplates(p.returnParams || {}, payload);
-      Object.entries(returnParams).forEach(([k, v]) => {
-        if (k) this.vars[k] = v;
-      });
+      for (const [k, v] of Object.entries(returnParams)) {
+        if (k) await this.setVar(k, v, { source: rule.sourceId, silent: true });
+      }
       const hist = this.sharedState.pageHistory || [];
       const prev = hist.pop();
       const targetIdx = prev ? Number(prev.pageIdx) : (p.fallbackPageIndex !== undefined && p.fallbackPageIndex !== "" ? Number(p.fallbackPageIndex) : -1);
@@ -736,9 +1153,9 @@ export class ScreenRuntime {
       if (targetPageIdx < 0 || targetPageIdx >= pages.length) targetPageIdx = this.activePageIdx;
 
       const callParams = this.resolveObjectTemplates(p.pageParams || {}, payload);
-      Object.entries(callParams).forEach(([k, v]) => {
-        if (k) this.vars[k] = v;
-      });
+      for (const [k, v] of Object.entries(callParams)) {
+        if (k) await this.setVar(k, v, { source: rule.sourceId, silent: true });
+      }
       const callSlot = String(p.action || p.callSlot || (callTargetId ? "set_widget_value" : "refresh_widget"));
       const subParams = {
         ...(p.callParams || {}),
@@ -802,9 +1219,9 @@ export class ScreenRuntime {
 
     if (slot === "open_dialog" && targetId) {
       const dlgParams = this.resolveObjectTemplates(p.dialogParams || {}, payload);
-      Object.entries(dlgParams).forEach(([k, v]) => {
-        if (k) this.vars[k] = v;
-      });
+      for (const [k, v] of Object.entries(dlgParams)) {
+        if (k) await this.setVar(k, v, { source: rule.sourceId });
+      }
       this.sharedState.dialogContexts[targetId] = { ...dlgParams, sourceId: rule.sourceId, eventValue: payload?.value };
       const dlgPageIdx = this._findWidgetPageIndex(targetId);
       if (dlgPageIdx >= 0 && dlgPageIdx !== this.activePageIdx && typeof this.onSwitchScreenPage === "function") {
@@ -828,9 +1245,9 @@ export class ScreenRuntime {
       const dlgId = targetId || (stack.length ? stack[stack.length - 1] : "");
       if (!dlgId) return;
       const returnParams = this.resolveObjectTemplates(p.returnParams || {}, payload);
-      Object.entries(returnParams).forEach(([k, v]) => {
-        if (k) this.vars[k] = v;
-      });
+      for (const [k, v] of Object.entries(returnParams)) {
+        if (k) await this.setVar(k, v, { source: rule.sourceId });
+      }
       const resultMode = String(p.result || "close").toLowerCase();
       await this.finishDialog(dlgId, resultMode, {
         ...payload,
@@ -851,8 +1268,7 @@ export class ScreenRuntime {
       if (this._disposed) return;
       const resultVal = res.accepted ? "accepted" : "rejected";
       if (p.resultVar) {
-        this.vars[String(p.resultVar).trim()] = resultVal;
-        this.rerenderVarSubscribers();
+        await this.setVar(String(p.resultVar).trim(), resultVal, { source: rule.sourceId });
       }
       const nextPayload = { ...payload, confirmed: res.accepted, result: resultVal, value: resultVal };
       if (p.logTargetId) {

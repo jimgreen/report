@@ -11276,6 +11276,76 @@ button.ai-ctx-pill:hover { border-color: var(--accent); background: var(--accent
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 试跑态实时内存变量监视浮窗 */
+.bi-var-monitor-panel {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 340px;
+  max-height: 76%;
+  z-index: 620;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 12px 36px rgba(2, 6, 23, 0.35);
+  overflow: hidden;
+}
+.bi-vm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.bi-vm-body {
+  padding: 6px 8px 8px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bi-vm-inp {
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  outline: none;
+}
+.bi-vm-inp:focus {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  background: var(--bg-elevated);
+}
+.bi-vm-subhead {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+.bi-vm-hist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+.bi-vm-hist-row {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* 类 QMessageBox 确认/取消双分支弹窗 */
 .qct-msgbox-backdrop {
   position: fixed;

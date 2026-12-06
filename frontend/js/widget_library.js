@@ -270,12 +270,20 @@ export const WIDGET_SIGNALS = {
     { id: "onCurveDragEnd", label: "曲线拖拽结束" },
     { id: "onDataWriteback", label: "回写完成" },
   ],
+  __var__: [
+    { id: "onVarChange", label: "内存变量变更" },
+  ],
+  __page__: [
+    { id: "onPageEnter", label: "进入子页时" },
+  ],
 };
 
 /** v18.0 可用的 Slot 响应槽动作清单 */
 export const SLOT_ACTIONS = [
   { id: "set_widget_value", label: "传值刷新组件" },
-  { id: "set_var", label: "更新状态变量" },
+  { id: "set_var", label: "更新内存变量（赋值/运算）" },
+  { id: "batch_set_var", label: "批量更新内存变量" },
+  { id: "reset_vars", label: "重置内存变量为初值" },
   { id: "refresh_widget", label: "刷新目标数据" },
   { id: "switch_tab", label: "切换容器页签" },
   { id: "switch_screen_page", label: "切换大屏子页（可传参）" },

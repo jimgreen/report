@@ -4352,24 +4352,44 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
     if (!interactive) return;
     if (typeof opts.onSignal === "function") opts.onSignal(widget, sig, payload);
   };
+  const _readPreviewVar = (rawRef) => {
+    const ref = String(rawRef || "").trim();
+    if (!ref) return undefined;
+    if (rt && typeof rt.getVar === "function") return rt.getVar(ref);
+    const sv = opts.screenVars && typeof opts.screenVars === "object" ? opts.screenVars : {};
+    const gv = (typeof globalThis !== "undefined" && globalThis.__REPORT_MEM_BUS?.vars) || {};
+    const isGlobal = ref.startsWith("global.") || ref.startsWith("globals.");
+    const clean = ref.replace(/^(globals?|vars?)\./, "");
+    const pick = (obj, path) => String(path).split(".").reduce((acc, k) => (acc != null && typeof acc === "object" ? acc[k] : undefined), obj);
+    if (isGlobal) {
+      const v = pick(gv, clean);
+      return v !== undefined ? v : pick(sv, clean);
+    }
+    const v = pick(sv, clean);
+    return v !== undefined ? v : pick(gv, clean);
+  };
   const getCurVal = (fallback) => {
+    if (st.bindVar) {
+      const bv = _readPreviewVar(st.bindVar);
+      if (bv !== undefined) return bv;
+    }
     if (rt && Object.prototype.hasOwnProperty.call(rt.widgetValues, widget.id)) {
       return rt.widgetValues[widget.id];
     }
     return fallback;
   };
-  const isDisabled = Boolean(rt?.widgetFlags?.[widget.id]?.disabled);
+  const isDisabled = Boolean(rt?.widgetFlags?.[widget.id]?.disabled) || Boolean(st.bindVar && st.bindMode === "read");
 
   const resolvePreviewVars = (rawTpl) => {
     const s = String(rawTpl ?? "");
     if (!s.includes("{{")) return s;
     if (rt && typeof rt.resolveTemplate === "function") return rt.resolveTemplate(s, {});
-    const sv = opts.screenVars && typeof opts.screenVars === "object" ? opts.screenVars : {};
-    return s.replace(/\{\{\s*vars?\.([a-zA-Z0-9_]+)\s*\}\}/g, (_, k) => {
-      if (Object.prototype.hasOwnProperty.call(sv, k) && sv[k] !== undefined && sv[k] !== null && sv[k] !== "") {
-        return String(sv[k]);
+    return s.replace(/\{\{\s*((?:globals?|vars?)\.[a-zA-Z0-9_.]+)\s*\}\}/g, (_, expr) => {
+      const v = _readPreviewVar(expr);
+      if (v !== undefined && v !== null && v !== "") {
+        return typeof v === "object" ? JSON.stringify(v) : String(v);
       }
-      return k === "_ui_state" ? "运行态" : "—";
+      return expr.endsWith("._ui_state") ? "运行态" : "—";
     });
   };
 
@@ -4396,6 +4416,9 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
       if (rt && Object.prototype.hasOwnProperty.call(rt.widgetValues, widget.id) && rt.widgetValues[widget.id] !== "") {
         displayVal = String(rt.widgetValues[widget.id]);
       }
+    } else if (st.bindVar) {
+      const bv = getCurVal(rawFallback);
+      displayVal = bv === undefined || bv === null || bv === "" ? "—" : (typeof bv === "object" ? JSON.stringify(bv) : String(bv));
     } else if (mode === "expr" || String(rawFallback).includes("{{")) {
       const runtimeVal = rt && Object.prototype.hasOwnProperty.call(rt.widgetValues, widget.id) ? rt.widgetValues[widget.id] : undefined;
       displayVal = runtimeVal !== undefined && runtimeVal !== "" ? String(runtimeVal) : resolvePreviewVars(rawFallback);

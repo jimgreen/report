@@ -18,7 +18,7 @@ from typing import Any
 
 from backend.db import get_sample_db_path
 
-V21_QT_SUITE_SEED_VER = "v24.9_qt_multipage_dialog_r2"
+V21_QT_SUITE_SEED_VER = "v24.9_qt_multipage_memvars_r3"
 
 
 def _w(
@@ -704,12 +704,17 @@ def _build_qt_multipage_dialog_demo() -> dict[str, Any]:
         _w("btn_estop_branch", "ctrl_button", "③ 紧急停机(确认/取消双分支)", 456, 60, 252, 38, st={"text": "③ 紧急停机 (确认/取消双分支)", "variant": "danger"}),
         _w("btn_goto_detail", "ctrl_button", "④ 跨页传参进详情", 718, 60, 220, 38, st={"text": "④ 跨页传参 → 任务详情", "variant": "default"}),
         _w("mp_sel_unit", "ctrl_select", "当前操作机组", 948, 60, 316, 38, st={"label": "操作机组", "options": [{"label": "#1 燃气机组", "value": "#1 燃气机组"}, {"label": "#2 燃气机组", "value": "#2 燃气机组"}, {"label": "#3 储能逆变器", "value": "#3 储能逆变器"}, {"label": "#4 风电变流器", "value": "#4 风电变流器"}], "defaultValue": "#1 燃气机组"}),
-        # 左侧状态与跨页回传回显面板
-        _w("mp_lcd_mw", "ctrl_lcd", "当前设定出力", 16, 108, 224, 90, st={"valueMode": "signal", "defaultValue": 220, "decimals": 1, "unit": "MW", "color": "#22D3EE"}),
+        # 左侧状态与跨页回传回显面板（含零连线 bindVar 双向同步与全局跨屏变量示例）
+        _w("mp_lcd_mw", "ctrl_lcd", "当前设定出力", 16, 108, 224, 90, st={"valueMode": "signal", "bindVar": "target_mw", "bindMode": "read", "defaultValue": 220, "decimals": 1, "unit": "MW", "color": "#22D3EE"}),
         _w("mp_led_emg", "ctrl_led", "应急联动状态", 250, 108, 174, 90, st={"label": "系统安全状态", "status": "ok"}),
-        _w("mp_lbl_decision", "ctrl_label", "最近弹窗决策", 16, 208, 408, 62, st={"label": "最近弹窗决策", "text": "{{vars.last_decision}}", "align": "left"}),
-        _w("mp_lbl_approve", "ctrl_label", "工单审批结果", 16, 280, 408, 62, st={"label": "工单审批结果", "text": "{{vars.approve_status}}", "align": "left"}),
-        _w("mp_lbl_return", "ctrl_label", "子页回传回执", 16, 352, 408, 62, st={"label": "子页回传回执", "text": "{{vars.return_note}}", "align": "left"}),
+        _w("mp_lbl_decision", "ctrl_label", "最近弹窗决策", 16, 208, 408, 56, st={"label": "最近弹窗决策", "text": "{{vars.last_decision}}", "align": "left"}),
+        _w("mp_lbl_approve", "ctrl_label", "工单审批结果", 16, 272, 408, 56, st={"label": "工单审批结果", "text": "{{vars.approve_status}}", "align": "left"}),
+        _w("mp_lbl_return", "ctrl_label", "子页回传回执", 16, 336, 408, 56, st={"label": "子页回传回执", "bindVar": "return_note", "bindMode": "read", "text": "{{vars.return_note}}", "align": "left"}),
+        _w("mp_slider_mw", "ctrl_slider", "出力双向内存滑块", 16, 402, 408, 54, st={"label": "双向绑定 target_mw (MW)", "bindVar": "target_mw", "bindMode": "two_way", "min": 50, "max": 400, "step": 10, "defaultValue": 220, "unit": "MW"}),
+        _w("mp_btn_inc_mw", "ctrl_button", "出力 +10 MW", 16, 466, 198, 38, st={"text": "＋ 内存步进 +10 MW (inc)", "variant": "default"}),
+        _w("mp_btn_reset_vars", "ctrl_button", "重置本屏变量", 226, 466, 198, 38, st={"text": "↺ 重置内存变量初值", "variant": "default"}),
+        _w("mp_inp_shift", "ctrl_input", "全局值班班组", 16, 514, 408, 44, st={"label": "🌐 全局变量", "bindVar": "global.operator_shift", "bindMode": "two_way", "defaultValue": "早班·调度A组", "placeholder": "跨大屏共享内存变量 global.operator_shift"}),
+        _w("mp_lbl_shift_echo", "ctrl_label", "全局变量回显", 16, 568, 408, 64, st={"label": "跨大屏全局共享变量 (global.operator_shift)", "text": "{{global.operator_shift}} · 超过 320MW 自动越限告警", "align": "left"}),
         # 中央运行台账表格
         _w("mp_tbl", "table", "机组实时监测台账", 436, 108, 464, 524, dc={"datasetCode": "energy_power_rt", "columns": ["station_name", "region", "active_mw", "load_rate_pct", "status"]}),
         # 右侧共享审计终端（接收本页弹窗确认/取消及第 2 页静默回写）
@@ -732,9 +737,9 @@ def _build_qt_multipage_dialog_demo() -> dict[str, Any]:
         _w("p2_btn_back", "ctrl_button", "← 回传结果并返回上一页", 16, 60, 250, 38, st={"text": "← 回传结果并返回上一页", "variant": "primary"}),
         _w("p2_btn_silent_log", "ctrl_button", "静默回写第 1 页日志", 278, 60, 230, 38, st={"text": "✎ 静默回写第 1 页日志", "variant": "default"}),
         _w("p2_btn_call_emg", "ctrl_button", "跨页直调第 3 页应急弹窗", 520, 60, 260, 38, st={"text": "⚡ 跨页直调第 3 页应急弹窗", "variant": "danger"}),
-        _w("p2_inp_reply", "ctrl_input", "现场执行回执", 792, 60, 472, 38, st={"label": "回执备注", "defaultValue": "现场复核完毕，出力已平稳到位", "placeholder": "填写将回传给第 1 页的备注"}),
+        _w("p2_inp_reply", "ctrl_input", "现场执行回执", 792, 60, 472, 38, st={"label": "回执备注", "bindVar": "return_note", "bindMode": "two_way", "defaultValue": "现场复核完毕，出力已平稳到位", "placeholder": "双向绑定内存变量 return_note"}),
         _w("p2_lbl_cmd", "ctrl_label", "跨页指令接收区", 16, 110, 616, 72, st={"label": "来自第 1 页的指令", "text": "等待总控台下发指令...", "align": "left"}),
-        _w("p2_lbl_ctx", "ctrl_label", "共享上下文参数", 644, 110, 620, 72, st={"label": "跨页共享状态变量", "text": "机组: {{vars.target_unit}} | 目标出力: {{vars.target_mw}} MW | 模式: {{vars.dispatch_mode}} | 审批: {{vars.approve_status}}", "align": "left"}),
+        _w("p2_lbl_ctx", "ctrl_label", "共享上下文参数", 644, 110, 620, 72, st={"label": "跨页/全局共享内存变量", "text": "机组: {{vars.target_unit}} | 出力: {{vars.target_mw}} MW | 班组: {{global.operator_shift}}", "align": "left"}),
         _w("p2_curve", "ts_curve", "机组实时有功负荷跟踪曲线", 16, 194, 1248, 436, dc={"datasetCode": "ts_curve_power", "xField": "ts_time", "yField": "load_mw"}, st={"granularity": "day", "displayMode": "area", "frame": "tech"}),
         _w("p2_status", "ctrl_status_bar", "详情页状态栏", 16, 642, 1248, 34, st={"leftText": "第 2/3 页 · 任务详情", "centerText": "最近决策: {{vars.last_decision}} | 应急等级: {{vars.emergency_level}}", "rightText": "点击返回栈回退第 1 页并自动带回参数", "showClock": True}),
     ]
@@ -822,6 +827,12 @@ def _build_qt_multipage_dialog_demo() -> dict[str, Any]:
         {"id": "ix_d3_no1", "sourceId": "dlg_emergency", "signal": "onReject", "slot": "set_var", "targetId": "", "params": {"varName": "emergency_level", "value": "已解除警报"}},
         {"id": "ix_d3_no2", "sourceId": "dlg_emergency", "signal": "onReject", "slot": "append_log", "targetId": "p3_log", "params": {"text": "[应急解除] 解除 {{vars.target_unit}} 警报并返回上一页"}},
         {"id": "ix_d3_no3", "sourceId": "dlg_emergency", "signal": "onReject", "slot": "page_back", "targetId": "", "params": {"fallbackPageIndex": 0, "returnParams": {"emergency_level": "已解除警报", "return_note": "应急警报已解除", "last_decision": "已解除警报并返回总控"}}},
+        # --- 内存变量运算与响应式变量变更监听 (__var__ · onVarChange) ---
+        {"id": "ix_mv_inc", "sourceId": "mp_btn_inc_mw", "signal": "onClick", "slot": "set_var", "targetId": "", "params": {"varName": "target_mw", "op": "inc", "value": "10"}},
+        {"id": "ix_mv_rst", "sourceId": "mp_btn_reset_vars", "signal": "onClick", "slot": "reset_vars", "targetId": "", "params": {"includeGlobal": False}},
+        {"id": "ix_mv_w1", "sourceId": "__var__", "signal": "onVarChange", "condition": {"left": "{{event.value}}", "op": "gt", "right": "320"}, "slot": "set_widget_value", "targetId": "mp_led_emg", "params": {"watchVar": "target_mw", "value": "warn"}},
+        {"id": "ix_mv_w2", "sourceId": "__var__", "signal": "onVarChange", "condition": {"left": "{{event.value}}", "op": "gt", "right": "320"}, "slot": "append_log", "targetId": "mp_log", "params": {"watchVar": "target_mw", "text": "[变量监听·越限] target_mw={{event.value}} MW 超过 320 MW 预警阈值", "level": "warn"}},
+        {"id": "ix_mv_w3", "sourceId": "__var__", "signal": "onVarChange", "condition": {"left": "{{event.value}}", "op": "lte", "right": "320"}, "slot": "set_widget_value", "targetId": "mp_led_emg", "params": {"watchVar": "target_mw", "value": "ok"}},
     ]
 
     return {
@@ -831,13 +842,23 @@ def _build_qt_multipage_dialog_demo() -> dict[str, Any]:
         "theme": "deep_blue",
         "vars": {
             "target_unit": "#1 燃气机组",
-            "target_mw": "220",
+            "target_mw": 220,
             "dispatch_mode": "自动调频",
             "last_decision": "待操作",
             "approve_status": "待审批",
             "emergency_level": "正常运行",
             "return_note": "暂无回传",
         },
+        "varSchema": [
+            {"name": "target_unit", "type": "string", "scope": "screen", "defaultValue": "#1 燃气机组", "persist": False},
+            {"name": "target_mw", "type": "number", "scope": "screen", "defaultValue": 220, "persist": False},
+            {"name": "dispatch_mode", "type": "string", "scope": "screen", "defaultValue": "自动调频", "persist": False},
+            {"name": "last_decision", "type": "string", "scope": "screen", "defaultValue": "待操作", "persist": False},
+            {"name": "approve_status", "type": "string", "scope": "screen", "defaultValue": "待审批", "persist": False},
+            {"name": "emergency_level", "type": "string", "scope": "screen", "defaultValue": "正常运行", "persist": False},
+            {"name": "return_note", "type": "string", "scope": "screen", "defaultValue": "暂无回传", "persist": False},
+            {"name": "operator_shift", "type": "string", "scope": "global", "defaultValue": "早班·调度A组", "persist": True},
+        ],
         "pages": [
             {"id": "pg_main", "name": "1.总控与多弹窗", "widgets": page1_widgets},
             {"id": "pg_detail", "name": "2.任务详情与回传", "widgets": page2_widgets},

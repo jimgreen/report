@@ -948,6 +948,10 @@ export class ScreenDesigner {
         btn.textContent = this.interactiveTestMode ? "■ 退出试跑" : "▶ 交互试跑";
       }
       if (!this.interactiveTestMode) {
+        this._varMonitorOpen = false;
+        this._unsubVarMon?.();
+        this._unsubVarMon = null;
+        document.getElementById("biVarMonitorPanel")?.remove();
         if (this._testRuntime) {
           this._testRuntime.dispose();
           this._testRuntime = null;
@@ -958,6 +962,7 @@ export class ScreenDesigner {
       }
       document.getElementById("biCanvas")?.classList.toggle("bi-interactive-mode", this.interactiveTestMode);
       this.renderCanvas();
+      this.renderPagesBar();
       showToast(this.interactiveTestMode ? "已进入交互试跑态：可直接点击控件/拖拽曲线/双击单元格验证回写与联动" : "已返回设计编辑态", "info");
     });
     document.getElementById("btnBiWireView")?.addEventListener("click", () => {
@@ -2432,10 +2437,14 @@ export class ScreenDesigner {
           }).join("")}
         </span>`
       : "";
+    const testVarMonHtml = this.interactiveTestMode
+      ? `<span class="bi-dlg-bar-sep"></span><button type="button" class="bi-dlg-pill ${this._varMonitorOpen ? "active" : ""}" id="btnBiVarMonitor" title="查看与实时修改当前本屏/全局内存变量">📦 内存变量监视</button>`
+      : "";
     bar.innerHTML =
       pgs
         .map((p, i) => `<button class="sheet-tab ${i === this.activePageIdx ? "active" : ""}" data-pidx="${i}">${_escTab(p.name)}</button>`)
-        .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>${dlgBarHtml}`;
+        .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>${dlgBarHtml}${testVarMonHtml}`;
+    document.getElementById("btnBiVarMonitor")?.addEventListener("click", () => this.toggleVarMonitorPanel());
     bar.querySelectorAll("[data-pidx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this._hideBiContextMenu();
@@ -3392,8 +3401,77 @@ export class ScreenDesigner {
     });
   }
 
+  /** 试跑态内存变量监视抽屉：实时查看并直接手工改值验证跨页/跨控件响应式联动 */
+  toggleVarMonitorPanel(forceOpen = null) {
+    const next = forceOpen === null ? !this._varMonitorOpen : Boolean(forceOpen);
+    this._varMonitorOpen = next && this.interactiveTestMode;
+    this._unsubVarMon?.();
+    this._unsubVarMon = null;
+    document.getElementById("biVarMonitorPanel")?.remove();
+    document.getElementById("btnBiVarMonitor")?.classList.toggle("active", Boolean(this._varMonitorOpen));
+    if (!this._varMonitorOpen || !this._testRuntime) return;
+    const stageHost = document.getElementById("biCanvas")?.parentElement || document.body;
+    const panel = document.createElement("div");
+    panel.id = "biVarMonitorPanel";
+    panel.className = "bi-var-monitor-panel";
+    stageHost.appendChild(panel);
+    const paint = () => {
+      if (!panel.isConnected || !this._testRuntime) return;
+      const snap = this._testRuntime.getAllVarsSnapshot();
+      const escM = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      const renderRows = (obj, scope) => {
+        const entries = Object.entries(obj || {}).filter(([k]) => !k.startsWith("_"));
+        if (!entries.length) return `<tr><td colspan="3" class="empty-cell">—</td></tr>`;
+        return entries.map(([k, v]) => {
+          const valStr = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "");
+          return `<tr>
+            <td class="mono" style="font-size:11px;">${scope === "global" ? "🌐 " : ""}${escM(k)}</td>
+            <td style="padding:0;"><input class="bi-vm-inp mono" data-vm-scope="${scope}" data-vm-key="${escM(k)}" value="${escM(valStr)}" /></td>
+            <td style="font-size:10px;opacity:.65;">${scope}</td>
+          </tr>`;
+        }).join("");
+      };
+      const histHtml = (snap.history || []).slice(-6).reverse().map((h) =>
+        `<div class="bi-vm-hist-row mono"><span>[${escM(h.ts)}]</span> <b>${h.scope === "global" ? "🌐" : ""}${escM(h.name)}</b> = ${escM(typeof h.newValue === "object" ? JSON.stringify(h.newValue) : h.newValue)}</div>`
+      ).join("") || `<div class="bi-vm-hist-row" style="opacity:.6;">暂无变更记录</div>`;
+      panel.innerHTML = `
+        <div class="bi-vm-head">
+          <span>📦 实时内存变量监视器</span>
+          <span style="display:inline-flex;gap:4px;">
+            <button type="button" class="btn btn-xs" id="biVmReset" title="重置本屏变量为初始值">重置</button>
+            <button type="button" class="btn btn-xs btn-ghost" id="biVmClose">✕</button>
+          </span>
+        </div>
+        <div class="bi-vm-body">
+          <table class="data-table">
+            <thead><tr><th style="width:110px;">变量名</th><th>当前值（可直接改值）</th><th style="width:48px;">域</th></tr></thead>
+            <tbody>${renderRows(snap.screen, "screen")}${renderRows(snap.global, "global")}</tbody>
+          </table>
+          <div class="bi-vm-subhead">最近变更轨迹</div>
+          <div class="bi-vm-hist">${histHtml}</div>
+        </div>
+      `;
+      panel.querySelector("#biVmClose")?.addEventListener("click", () => this.toggleVarMonitorPanel(false));
+      panel.querySelector("#biVmReset")?.addEventListener("click", async () => {
+        await this._testRuntime?._execSlot({ sourceId: "monitor", slot: "reset_vars", params: {} }, {});
+        paint();
+      });
+      panel.querySelectorAll(".bi-vm-inp").forEach((inp) => {
+        inp.addEventListener("change", async () => {
+          await this._testRuntime?.setVar(inp.dataset.vmKey, inp.value, { scope: inp.dataset.vmScope, source: "monitor" });
+        });
+      });
+    };
+    paint();
+    this._unsubVarMon = this._testRuntime.subscribeVarMonitor(() => paint());
+  }
+
   /** 离开大屏设计器或退出试跑时释放交互运行时 SSE 与定时器 */
   disposeTestRuntime() {
+    this._varMonitorOpen = false;
+    this._unsubVarMon?.();
+    this._unsubVarMon = null;
+    document.getElementById("biVarMonitorPanel")?.remove();
     if (this._testRuntime) {
       try { this._testRuntime.dispose(); } catch { /* ignore */ }
       this._testRuntime = null;
@@ -3515,7 +3593,10 @@ export class ScreenDesigner {
         { runtime: testRt, datasetsMap: this.datasetsMap || {}, designMode: false }
       );
       requestAnimationFrame(() => {
-        if (this._testRuntime === testRt) testRt.flushPendingPageCalls();
+        if (this._testRuntime === testRt) {
+          testRt.flushPendingPageCalls();
+          if (this._varMonitorOpen) this.toggleVarMonitorPanel(true);
+        }
       });
       return;
     }
@@ -6487,6 +6568,35 @@ export class ScreenDesigner {
       `;
     }
 
+    const canBindMemVar = String(w.type || "").startsWith("ctrl_")
+      && !CONTAINER_WIDGET_TYPES.has(w.type)
+      && !["ctrl_button", "ctrl_split_button", "ctrl_log", "ctrl_timer", "ctrl_status_bar"].includes(w.type);
+    const bindVarChoices = canBindMemVar ? this._collectScreenVars() : [];
+    const curBindVar = String(st.bindVar || "");
+    const bindInList = !curBindVar || bindVarChoices.includes(curBindVar);
+    const bindSelVal = !curBindVar ? "" : (bindInList ? curBindVar : "__new__");
+    const bindVarHtml = canBindMemVar
+      ? `
+        <div class="prop-group-title" style="margin-top:8px;">📦 绑定内存变量（零连线跨页同步）</div>
+        <div class="prop-row"><label>绑定变量</label>
+          <div style="display:flex;gap:4px;flex:1;">
+            <select class="ctrl-select mono" id="biWBindVarSel" style="flex:1;">
+              <option value="" ${bindSelVal === "" ? "selected" : ""}>— 不绑定 —</option>
+              ${bindVarChoices.map((vk) => `<option value="${escA(vk)}" ${bindSelVal === vk ? "selected" : ""}>${vk.startsWith("global.") ? `🌐 ${escA(vk)}` : escA(vk)}</option>`).join("")}
+              <option value="__new__" ${bindSelVal === "__new__" ? "selected" : ""}>＋ 新建变量...</option>
+            </select>
+            <input class="ctrl-input mono" id="biWBindVarNew" value="${escA(bindSelVal === "__new__" ? curBindVar : "")}" placeholder="变量名或 global.xxx" style="width:110px;${bindSelVal === "__new__" ? "" : "display:none;"}" />
+          </div>
+        </div>
+        <div class="prop-row" id="biWBindModeRow" style="${curBindVar ? "" : "display:none;"}"><label>同步方向</label>
+          <select class="ctrl-select" id="biWBindMode">
+            <option value="two_way" ${st.bindMode !== "read" ? "selected" : ""}>双向读写（改值自动同步全页）</option>
+            <option value="read" ${st.bindMode === "read" ? "selected" : ""}>仅读取展示（只读跟随变量）</option>
+          </select>
+        </div>
+      `
+      : "";
+
     const canConfigWriteback = ["table", "line", "bar", "kpi", "ts_curve", "ctrl_label", "ctrl_lcd", "ctrl_progress_bar"].includes(w.type);
     const wbSummary = ec.enabled ? `已启用${ec.tableName ? ` · ${ec.tableName}` : ""}` : "未启用";
     const refLabel = Number(w.refreshSec || 0) > 0 ? `${w.refreshSec}s` : "跟随大屏";
@@ -6509,6 +6619,7 @@ export class ScreenDesigner {
           </select>
         </div>` : ""}
       ` : ""}
+      ${bindVarHtml}
       ${ctrlSpecHtml}
       <div class="prop-group-title" style="margin-top:8px;">⚙ 高级配置（与双击弹窗同源）</div>
       ${canConfigWriteback ? `
@@ -6680,6 +6791,40 @@ export class ScreenDesigner {
     wrap.querySelector("#biWInpPat")?.addEventListener("change", (e) => { st.pattern = e.target.value.trim(); this.renderCanvas(); });
     wrap.querySelector("#biWCtrlDefChk")?.addEventListener("change", (e) => { st.defaultValue = e.target.checked; this.renderCanvas(); });
     wrap.querySelector("#biWGrpCollapse")?.addEventListener("change", (e) => { st.collapsible = e.target.checked; this.renderCanvas(); });
+    const bvSel = wrap.querySelector("#biWBindVarSel");
+    const bvNew = wrap.querySelector("#biWBindVarNew");
+    const bvModeRow = wrap.querySelector("#biWBindModeRow");
+    const applyBindVar = (rawVal) => {
+      const cleaned = String(rawVal || "").trim();
+      this.snapshot("绑定内存变量");
+      if (cleaned) {
+        st.bindVar = cleaned;
+        if (!st.bindMode) st.bindMode = "two_way";
+        if (!cleaned.startsWith("global.")) {
+          this.dashboard.config.vars = this.dashboard.config.vars || {};
+          if (!Object.prototype.hasOwnProperty.call(this.dashboard.config.vars, cleaned)) {
+            this.dashboard.config.vars[cleaned] = st.defaultValue ?? "";
+          }
+        }
+      } else {
+        delete st.bindVar;
+      }
+      if (bvModeRow) bvModeRow.style.display = cleaned ? "" : "none";
+      this.renderCanvas();
+    };
+    bvSel?.addEventListener("change", () => {
+      if (bvSel.value === "__new__") {
+        if (bvNew) { bvNew.style.display = ""; bvNew.focus(); }
+      } else {
+        if (bvNew) bvNew.style.display = "none";
+        applyBindVar(bvSel.value);
+      }
+    });
+    bvNew?.addEventListener("change", () => applyBindVar(bvNew.value));
+    wrap.querySelector("#biWBindMode")?.addEventListener("change", (e) => {
+      st.bindMode = e.target.value;
+      this.renderCanvas();
+    });
     wrap.querySelector("#biWDlgFooter")?.addEventListener("change", (e) => { st.showFooter = e.target.checked; this.renderCanvas(); });
     wrap.querySelector("#biWDlgOkText")?.addEventListener("change", (e) => { st.okText = e.target.value; this.renderCanvas(); });
     wrap.querySelector("#biWDlgCancelText")?.addEventListener("change", (e) => { st.cancelText = e.target.value; this.renderCanvas(); });
@@ -6857,12 +7002,23 @@ export class ScreenDesigner {
     return `${this._displayWidgetTitle(w)} (${w.id})`;
   }
 
-  /** 汇总当前大屏已有状态变量名 */
+  /** 汇总当前大屏已有内存变量名（含 screen 变量、varSchema 声明的 global.* 变量与控件 bindVar） */
   _collectScreenVars() {
     const set = new Set(Object.keys(this.dashboard?.config?.vars || {}));
+    const schema = Array.isArray(this.dashboard?.config?.varSchema) ? this.dashboard.config.varSchema : [];
+    schema.forEach((it) => {
+      const nm = String(it?.name || "").trim();
+      if (!nm) return;
+      set.add(it.scope === "global" ? `global.${nm}` : nm);
+    });
     const allIx = Array.isArray(this.dashboard?.config?.interactions) ? this.dashboard.config.interactions : [];
     allIx.forEach((r) => {
       if (r.params?.varName) set.add(String(r.params.varName).trim());
+      if (r.params?.watchVar) set.add(String(r.params.watchVar).trim());
+      if (r.params?.resultVar) set.add(String(r.params.resultVar).trim());
+    });
+    this._getAllPageWidgets().forEach(({ widget }) => {
+      if (widget?.style?.bindVar) set.add(String(widget.style.bindVar).trim());
     });
     return [...set].filter(Boolean);
   }
@@ -6932,7 +7088,11 @@ export class ScreenDesigner {
       options.push({ v: `{{event.row.${f}}}`, lbl: `行字段 · ${f}` });
     });
     this._collectScreenVars().forEach((vk) => {
-      options.push({ v: `{{vars.${vk}}}`, lbl: `变量 · ${vk}` });
+      if (vk.startsWith("global.")) {
+        options.push({ v: `{{${vk}}}`, lbl: `全局变量 · ${vk.slice(7)}` });
+      } else {
+        options.push({ v: `{{vars.${vk}}}`, lbl: `本屏变量 · ${vk}` });
+      }
     });
     (this.widgets || [])
       .filter((x) => String(x.type || "").startsWith("ctrl_") && !CONTAINER_WIDGET_TYPES.has(x.type))
@@ -7087,10 +7247,21 @@ export class ScreenDesigner {
     const curConfirm = editing?.confirmText || "";
     const confirmSelVal = confirmPresets.includes(curConfirm) ? curConfirm : "__custom__";
 
+    const isVarSrc = srcWidget?.id === "__var__" || srcWidget?.type === "__var__";
+    const curWatchVar = ep.watchVar || "";
+    const watchVarRowHtml = isVarSrc
+      ? `
+        <label>监听变量</label>
+        <select class="ctrl-select mono" id="ixWatchVar">
+          <option value="" ${!curWatchVar ? "selected" : ""}>— 任意内存变量变更 —</option>
+          ${allVars.map((v) => `<option value="${escV(v)}" ${curWatchVar === v ? "selected" : ""}>${v.startsWith("global.") ? `🌐 ${escV(v)}` : escV(v)}</option>`).join("")}
+        </select>`
+      : "";
     const body = `
       <div class="ix-form-grid2">
         <label>源组件</label>
-        <div class="ctrl-input" style="display:flex;align-items:center;opacity:.85;background:var(--bg-subtle);">${escV(this._widgetOptionLabel(srcWidget))}</div>
+        <div class="ctrl-input" style="display:flex;align-items:center;opacity:.85;background:var(--bg-subtle);">${isVarSrc ? "📦 内存变量变更 (__var__)" : escV(this._widgetOptionLabel(srcWidget))}</div>
+        ${watchVarRowHtml}
         <label>Signal</label>
         <select class="ctrl-select" id="ixSig">${sigs.map((s) => `<option value="${s.id}" ${activeSig === s.id ? "selected" : ""}>${escV(s.label)} · ${s.id}</option>`).join("")}</select>
         <label>Slot</label>
@@ -7168,22 +7339,64 @@ export class ScreenDesigner {
         const curVar = ep.varName || allVars[0] || "";
         const inList = allVars.includes(curVar);
         const varSelVal = inList ? curVar : "__new__";
+        const curOp = ep.op || "set";
+        const curScope = ep.scope || "";
+        const hideVal = curOp === "toggle" || curOp === "reset";
         dynBox.innerHTML = `
-          <label>状态变量</label>
+          <label>内存变量</label>
           <div class="ix-val-picker">
             <select class="ctrl-select mono" id="ixVarSel">
-              ${allVars.map((v) => `<option value="${escV(v)}" ${varSelVal === v ? "selected" : ""}>${escV(v)}</option>`).join("")}
+              ${allVars.map((v) => `<option value="${escV(v)}" ${varSelVal === v ? "selected" : ""}>${v.startsWith("global.") ? `🌐 ${escV(v)}` : escV(v)}</option>`).join("")}
               <option value="__new__" ${varSelVal === "__new__" ? "selected" : ""}>＋ 新建变量...</option>
             </select>
-            <input class="ctrl-input mono" id="ixVarNew" value="${escV(inList ? "" : curVar)}" placeholder="变量名" style="${varSelVal === "__new__" ? "" : "display:none;"}" />
+            <input class="ctrl-input mono" id="ixVarNew" value="${escV(inList ? "" : curVar)}" placeholder="变量名或 global.xxx" style="${varSelVal === "__new__" ? "" : "display:none;"}" />
           </div>
-          <label>写入值</label>
-          ${this._buildValuePickerHtml("ixVal", srcWidget, ep.value ?? "{{event.value}}")}
+          <label>运算 / 作用域</label>
+          <div class="prop-row2">
+            <select class="ctrl-select" id="ixVarOp">
+              <option value="set" ${curOp === "set" ? "selected" : ""}>赋值 (set)</option>
+              <option value="inc" ${curOp === "inc" ? "selected" : ""}>数值加减 (inc)</option>
+              <option value="toggle" ${curOp === "toggle" ? "selected" : ""}>布尔翻转 (toggle)</option>
+              <option value="push" ${curOp === "push" ? "selected" : ""}>列表追加 (push)</option>
+              <option value="pop" ${curOp === "pop" ? "selected" : ""}>列表移除 (pop)</option>
+              <option value="reset" ${curOp === "reset" ? "selected" : ""}>恢复初值 (reset)</option>
+            </select>
+            <select class="ctrl-select" id="ixVarScope">
+              <option value="" ${curScope === "" ? "selected" : ""}>作用域：自动</option>
+              <option value="screen" ${curScope === "screen" ? "selected" : ""}>本屏跨页 (screen)</option>
+              <option value="global" ${curScope === "global" ? "selected" : ""}>全局跨屏 (global)</option>
+            </select>
+          </div>
+          <label id="ixValLbl" style="${hideVal ? "display:none;" : ""}">写入/增量值</label>
+          <div id="ixValWrap" style="${hideVal ? "display:none;" : ""}">${this._buildValuePickerHtml("ixVal", srcWidget, ep.value ?? (curOp === "inc" ? "1" : "{{event.value}}"))}</div>
         `;
         const vs = document.getElementById("ixVarSel");
         const vn = document.getElementById("ixVarNew");
+        const vo = document.getElementById("ixVarOp");
         vs?.addEventListener("change", () => { if (vn) vn.style.display = vs.value === "__new__" ? "" : "none"; });
+        vo?.addEventListener("change", () => {
+          const hide = vo.value === "toggle" || vo.value === "reset";
+          const vl = document.getElementById("ixValLbl");
+          const vw = document.getElementById("ixValWrap");
+          if (vl) vl.style.display = hide ? "none" : "";
+          if (vw) vw.style.display = hide ? "none" : "";
+        });
         this._bindValuePicker(dynBox, "ixVal");
+      } else if (sl === "batch_set_var") {
+        dynBox.innerHTML = `<label style="align-self:start;padding-top:4px;">批量赋值</label><div id="ixBatchVarKv"></div>`;
+        this._renderKvPicker(document.getElementById("ixBatchVarKv"), allVars, ep.values || ep.vars || {}, srcWidget, { prefix: "bvar", addLabel: "添加内存变量" });
+      } else if (sl === "reset_vars") {
+        const incG = Boolean(ep.includeGlobal);
+        const curNames = Array.isArray(ep.varNames) ? ep.varNames.join(",") : "";
+        dynBox.innerHTML = `
+          <label>重置范围</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input class="ctrl-input mono" id="ixResetVarNames" value="${escV(curNames)}" placeholder="留空重置全部，或填逗号分隔变量名" style="flex:1;" />
+            <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;">
+              <input type="checkbox" id="ixResetIncGlobal" ${incG ? "checked" : ""} /> 含全局变量
+            </label>
+          </div>
+        `;
       } else if (sl === "set_widget_value") {
         dynBox.innerHTML = `
           <label>写入值</label>
@@ -7587,7 +7800,18 @@ export class ScreenDesigner {
       if (slot === "set_var") {
         const vs = document.getElementById("ixVarSel")?.value;
         params.varName = (vs === "__new__" ? document.getElementById("ixVarNew")?.value : vs)?.trim() || "val";
-        params.value = this._readValuePicker(dynBox, "ixVal", "{{event.value}}");
+        params.op = document.getElementById("ixVarOp")?.value || "set";
+        const sc = document.getElementById("ixVarScope")?.value || "";
+        if (sc) params.scope = sc;
+        if (params.op !== "toggle" && params.op !== "reset") {
+          params.value = this._readValuePicker(dynBox, "ixVal", params.op === "inc" ? "1" : "{{event.value}}");
+        }
+      } else if (slot === "batch_set_var") {
+        params.values = this._readKvPicker(document.getElementById("ixBatchVarKv"));
+      } else if (slot === "reset_vars") {
+        const rawN = (document.getElementById("ixResetVarNames")?.value || "").split(",").map((s) => s.trim()).filter(Boolean);
+        if (rawN.length) params.varNames = rawN;
+        params.includeGlobal = Boolean(document.getElementById("ixResetIncGlobal")?.checked);
       } else if (slot === "set_widget_value") {
         params.value = this._readValuePicker(dynBox, "ixVal", "{{event.value}}");
       } else if (slot === "refresh_widget") {
@@ -7693,6 +7917,10 @@ export class ScreenDesigner {
         else { params.targetType = nt; params.targetId = Number(nv) || 0; }
       }
 
+      if (isVarSrc) {
+        const wv = document.getElementById("ixWatchVar")?.value || "";
+        if (wv) params.watchVar = wv;
+      }
       const condOp = condOpSel?.value || "";
       const condition = condOp
         ? { left: this._readValuePicker(modalRoot, "ixCondL", "{{event.value}}"), op: condOp, right: condOp === "not_empty" ? "" : (condRInp?.value ?? "") }
@@ -7730,6 +7958,8 @@ export class ScreenDesigner {
     const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const allEntries = this._getAllPageWidgets();
     const nameOf = (id) => {
+      if (id === "__var__") return "📦 内存变量";
+      if (id === "__page__") return "📄 进入子页";
       const e = allEntries.find((x) => x.widget.id === id);
       if (!e) return id || "—";
       const prefix = this.pages.length > 1 && e.pageIdx !== this.activePageIdx ? `[P${e.pageIdx + 1}] ` : "";
@@ -7738,7 +7968,19 @@ export class ScreenDesigner {
     const slotLabelOf = (slotId) => SLOT_ACTIONS.find((a) => a.id === slotId)?.label || slotId;
     const paramDigest = (ix) => {
       const p = ix.params || {};
-      if (ix.slot === "set_var") return `${p.varName || ""}=${p.value ?? ""}`;
+      const watchPfx = ix.sourceId === "__var__" && p.watchVar ? `[监听:${p.watchVar}] ` : "";
+      if (ix.slot === "set_var") {
+        const opStr = p.op && p.op !== "set" ? ` (${p.op})` : "";
+        const scStr = p.scope === "global" ? "🌐" : "";
+        return `${watchPfx}${scStr}${p.varName || ""}${opStr}=${p.value ?? ""}`;
+      }
+      if (ix.slot === "batch_set_var") {
+        const n = Object.keys(p.values || p.vars || {}).length;
+        return `${watchPfx}批量写入 ${n} 项变量`;
+      }
+      if (ix.slot === "reset_vars") {
+        return `${watchPfx}${Array.isArray(p.varNames) && p.varNames.length ? p.varNames.join(",") : "全部本屏变量"}`;
+      }
       if (ix.slot === "set_widget_value") return String(p.value ?? "").slice(0, 32);
       if (ix.slot === "switch_tab") return `${p.tabKey ?? ""}`;
       if (ix.slot === "switch_screen_page") {
@@ -7771,10 +8013,21 @@ export class ScreenDesigner {
       const raw = JSON.stringify(p);
       return raw === "{}" ? "—" : raw.slice(0, 36);
     };
-    const varRows = Object.entries(varsObj).map(([k, v]) => ({
-      key: k,
-      val: typeof v === "object" ? JSON.stringify(v) : String(v ?? ""),
-    }));
+    const schemaArr = Array.isArray(this.dashboard.config.varSchema) ? this.dashboard.config.varSchema : [];
+    const schemaMap = new Map(schemaArr.map((it) => [String(it?.name || ""), it]));
+    const allVarKeys = [...new Set([...Object.keys(varsObj), ...schemaArr.map((it) => String(it?.name || "")).filter(Boolean)])];
+    const varRows = allVarKeys.map((k) => {
+      const m = schemaMap.get(k);
+      const rawV = m?.defaultValue !== undefined ? m.defaultValue : varsObj[k];
+      const inferredType = typeof rawV === "boolean" ? "boolean" : typeof rawV === "number" ? "number" : (rawV && typeof rawV === "object" ? "json" : "string");
+      return {
+        key: k,
+        type: m?.type || inferredType,
+        scope: m?.scope === "global" ? "global" : "screen",
+        persist: Boolean(m?.persist),
+        val: typeof rawV === "object" && rawV !== null ? JSON.stringify(rawV) : String(rawV ?? ""),
+      };
+    });
 
     const cycles = this._detectInteractionCycles();
     const cycleBanner = cycles.length
@@ -7828,12 +8081,15 @@ export class ScreenDesigner {
 
         <div id="ixPaneVars" class="ix-pane-fill" style="display:none;">
           <div class="ix-toolbar">
-            <span class="ix-toolbar-left"></span>
-            <button type="button" class="btn btn-xs btn-primary" id="btnIxAddVarRow">＋ 新增变量</button>
+            <span class="ix-toolbar-left" style="font-size:11.5px;color:var(--text-secondary);">支持本屏跨子页 (screen) 与全局跨大屏 (global) 内存共享，控件可在属性面板零连线双向绑定</span>
+            <span style="display:inline-flex;gap:6px;">
+              <button type="button" class="btn btn-xs" id="btnIxAddVarWatch">⚡ 新增变量变更触发</button>
+              <button type="button" class="btn btn-xs btn-primary" id="btnIxAddVarRow">＋ 新增变量</button>
+            </span>
           </div>
           <div class="ix-table-fill">
             <table class="data-table">
-              <thead><tr><th style="width:180px;">变量名</th><th style="width:200px;">初始值</th><th>写入源</th><th>订阅组件</th><th style="width:54px;">操作</th></tr></thead>
+              <thead><tr><th style="width:140px;">变量名</th><th style="width:88px;">类型</th><th style="width:110px;">作用域</th><th style="width:150px;">初始值</th><th>绑定 / 写入 / 监听</th><th style="width:48px;">操作</th></tr></thead>
               <tbody id="ixVarsTbody"></tbody>
             </table>
           </div>
@@ -7991,20 +8247,47 @@ export class ScreenDesigner {
       if (!tb) return;
       tb.innerHTML = varRows.length
         ? varRows.map((row, idx) => {
-            const writers = row.key ? ixList.filter((r) => r.slot === "set_var" && r.params?.varName === row.key).map((r) => nameOf(r.sourceId)) : [];
-            const readers = row.key ? this.widgets.filter((w) => JSON.stringify(w.style || {}).includes(`vars.${row.key}`)).map((w) => this._displayWidgetTitle(w)) : [];
+            const fullKey = row.scope === "global" ? `global.${row.key}` : row.key;
+            const binders = row.key ? allEntries.filter(({ widget }) => widget.style?.bindVar === row.key || widget.style?.bindVar === fullKey).map(({ widget }) => `绑:${this._displayWidgetTitle(widget)}`) : [];
+            const writers = row.key ? ixList.filter((r) => r.slot === "set_var" && (r.params?.varName === row.key || r.params?.varName === fullKey)).map((r) => `写:${nameOf(r.sourceId)}`) : [];
+            const watchers = row.key ? ixList.filter((r) => r.sourceId === "__var__" && (!r.params?.watchVar || r.params.watchVar === row.key || r.params.watchVar === fullKey)).map((r) => `听:${slotLabelOf(r.slot)}`) : [];
+            const readers = row.key ? allEntries.filter(({ widget }) => JSON.stringify(widget.style || {}).includes(`vars.${row.key}`) || JSON.stringify(widget.style || {}).includes(`global.${row.key}`)).map(({ widget }) => `读:${this._displayWidgetTitle(widget)}`) : [];
+            const refs = [...new Set([...binders, ...writers, ...watchers, ...readers])];
             return `<tr>
               <td class="ix-cell-td"><input class="ix-cell-input mono" data-vr-key="${idx}" value="${escH(row.key)}" placeholder="var_name" /></td>
+              <td class="ix-cell-td">
+                <select class="ix-cell-input" data-vr-type="${idx}">
+                  <option value="string" ${row.type === "string" ? "selected" : ""}>文本</option>
+                  <option value="number" ${row.type === "number" ? "selected" : ""}>数值</option>
+                  <option value="boolean" ${row.type === "boolean" ? "selected" : ""}>布尔</option>
+                  <option value="json" ${row.type === "json" ? "selected" : ""}>JSON</option>
+                </select>
+              </td>
+              <td class="ix-cell-td">
+                <select class="ix-cell-input" data-vr-scope="${idx}">
+                  <option value="screen" ${row.scope !== "global" ? "selected" : ""}>本屏跨页</option>
+                  <option value="global" ${row.scope === "global" ? "selected" : ""}>🌐 全局跨屏</option>
+                </select>
+              </td>
               <td class="ix-cell-td"><input class="ix-cell-input mono" data-vr-val="${idx}" value="${escH(row.val)}" placeholder="初始值" /></td>
-              <td>${escH(writers.join("、") || "—")}</td>
-              <td>${escH(readers.join("、") || "—")}</td>
+              <td style="font-size:11px;">${escH(refs.slice(0, 4).join(" · ") || "—")}</td>
               <td><button type="button" class="btn btn-xs btn-ghost" data-vr-del="${idx}" style="color:var(--danger);">删</button></td>
             </tr>`;
           }).join("")
-        : '<tr><td colspan="5" class="empty-cell">—</td></tr>';
+        : '<tr><td colspan="6" class="empty-cell">—</td></tr>';
 
       tb.querySelectorAll("[data-vr-key]").forEach((inp) => {
         inp.addEventListener("input", () => { varRows[Number(inp.dataset.vrKey)].key = inp.value; });
+      });
+      tb.querySelectorAll("[data-vr-type]").forEach((sel) => {
+        sel.addEventListener("change", () => { varRows[Number(sel.dataset.vrType)].type = sel.value; });
+      });
+      tb.querySelectorAll("[data-vr-scope]").forEach((sel) => {
+        sel.addEventListener("change", () => {
+          const r = varRows[Number(sel.dataset.vrScope)];
+          r.scope = sel.value;
+          r.persist = sel.value === "global";
+        });
       });
       tb.querySelectorAll("[data-vr-val]").forEach((inp) => {
         inp.addEventListener("input", () => { varRows[Number(inp.dataset.vrVal)].val = inp.value; });
@@ -8027,8 +8310,13 @@ export class ScreenDesigner {
     });
 
     document.getElementById("btnIxAddVarRow")?.addEventListener("click", () => {
-      varRows.push({ key: `var_${varRows.length + 1}`, val: "" });
+      varRows.push({ key: `var_${varRows.length + 1}`, type: "string", scope: "screen", persist: false, val: "" });
       renderVars();
+    });
+    document.getElementById("btnIxAddVarWatch")?.addEventListener("click", () => {
+      this.openAddInteractionModal({ id: "__var__", type: "__var__", title: "内存变量变更" }, null, "onVarChange", "", {
+        onDone: () => this.openInteractionsOverviewModal(getCurFilter()),
+      });
     });
     document.getElementById("btnIxBrowserNew")?.addEventListener("click", () => {
       const sw = this.widgets.find((x) => x.id === (getCurFilter() || this.selectedId)) || this.widgets[0];
@@ -8143,19 +8431,34 @@ export class ScreenDesigner {
     document.getElementById("ixOvClose")?.addEventListener("click", this.ctx.closeModal);
     document.getElementById("ixOvSaveVars")?.addEventListener("click", () => {
       const nextVars = {};
+      const nextSchema = [];
       varRows.forEach((r) => {
         const k = String(r.key || "").trim();
         if (!k) return;
         const raw = String(r.val ?? "");
-        if (raw === "true") nextVars[k] = true;
-        else if (raw === "false") nextVars[k] = false;
-        else if (raw !== "" && !Number.isNaN(Number(raw)) && /^-?\d+(\.\d+)?$/.test(raw.trim())) nextVars[k] = Number(raw);
-        else nextVars[k] = raw;
+        let parsed = raw;
+        if (r.type === "boolean") parsed = raw === "true" || raw === "1";
+        else if (r.type === "number") parsed = raw === "" ? 0 : (Number.isFinite(Number(raw)) ? Number(raw) : 0);
+        else if (r.type === "json") {
+          try { parsed = JSON.parse(raw || "null"); } catch { parsed = raw; }
+        } else if (raw === "true") parsed = true;
+        else if (raw === "false") parsed = false;
+        else if (raw !== "" && !Number.isNaN(Number(raw)) && /^-?\d+(\.\d+)?$/.test(raw.trim())) parsed = Number(raw);
+        if (r.scope !== "global") nextVars[k] = parsed;
+        nextSchema.push({
+          name: k,
+          type: r.type || "string",
+          scope: r.scope === "global" ? "global" : "screen",
+          defaultValue: parsed,
+          persist: r.scope === "global",
+        });
       });
-      this.snapshot("更新状态变量");
+      this.snapshot("更新自定义内存变量");
       this.dashboard.config.vars = nextVars;
-      showToast("状态变量已保存", "ok");
+      this.dashboard.config.varSchema = nextSchema;
+      showToast(`已保存 ${nextSchema.length} 项内存变量定义`, "ok");
       this.ctx.closeModal();
+      this.renderCanvas();
     });
   }
 

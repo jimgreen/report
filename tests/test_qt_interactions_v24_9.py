@@ -520,3 +520,120 @@ console.log("DESIGN_DIALOG_ISOLATION_PASS");
     )
     assert res.returncode == 0, f"Design dialog isolation test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "DESIGN_DIALOG_ISOLATION_PASS" in res.stdout
+
+
+def test_custom_memory_vars_twoway_binding_global_bus_and_watch_live_node() -> None:
+    """真运行 ScreenRuntime + getGlobalMemoryBus：校验双作用域(screen/global)、零连线 bindVar 双向同步、inc/toggle/push/batch/reset 运算与 __var__.onVarChange 监听。"""
+    script = r"""
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+globalThis.document = { createElement: () => ({}), querySelector: () => null };
+globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+const sessStore = new Map();
+globalThis.sessionStorage = {
+  getItem: (k) => (sessStore.has(k) ? sessStore.get(k) : null),
+  setItem: (k, v) => sessStore.set(k, String(v)),
+  removeItem: (k) => sessStore.delete(k),
+};
+globalThis.window = {
+  location: { origin: "http://127.0.0.1:18085", href: "http://127.0.0.1:18085/" },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+
+const { ScreenRuntime, createScreenSharedState, getGlobalMemoryBus } = await import(pathToFileURL(process.argv[1]).href);
+getGlobalMemoryBus().clearAll();
+
+const cfgA = {
+  vars: { target_mw: 220, enabled: false, tags: ["init"], cfg: { limit: 300 } },
+  varSchema: [
+    { name: "target_mw", type: "number", scope: "screen", defaultValue: 220 },
+    { name: "enabled", type: "boolean", scope: "screen", defaultValue: false },
+    { name: "tags", type: "json", scope: "screen", defaultValue: ["init"] },
+    { name: "cfg", type: "json", scope: "screen", defaultValue: { limit: 300 } },
+    { name: "operator_shift", type: "string", scope: "global", defaultValue: "早班A", persist: true },
+  ],
+  widgets: [
+    { id: "w_slider", type: "ctrl_slider", style: { bindVar: "target_mw", bindMode: "two_way", defaultValue: 220 } },
+    { id: "w_lcd", type: "ctrl_lcd", style: { bindVar: "target_mw", bindMode: "read", defaultValue: 220 } },
+    { id: "w_led", type: "ctrl_led", style: { status: "ok" } },
+    { id: "w_shift_a", type: "ctrl_input", style: { bindVar: "global.operator_shift", bindMode: "two_way" } },
+    { id: "btn_inc", type: "ctrl_button" },
+    { id: "btn_tog", type: "ctrl_button" },
+    { id: "btn_push", type: "ctrl_button" },
+    { id: "btn_batch", type: "ctrl_button" },
+    { id: "btn_reset", type: "ctrl_button" },
+  ],
+  interactions: [
+    { sourceId: "btn_inc", signal: "onClick", slot: "set_var", params: { varName: "target_mw", op: "inc", value: "110" } },
+    { sourceId: "btn_tog", signal: "onClick", slot: "set_var", params: { varName: "enabled", op: "toggle" } },
+    { sourceId: "btn_push", signal: "onClick", slot: "set_var", params: { varName: "tags", op: "push", value: "peak" } },
+    { sourceId: "btn_batch", signal: "onClick", slot: "batch_set_var", params: { values: { "cfg.limit": 350, "global.operator_shift": "夜班C" } } },
+    { sourceId: "btn_reset", signal: "onClick", slot: "reset_vars", params: { includeGlobal: false } },
+    { sourceId: "__var__", signal: "onVarChange", condition: { left: "{{event.value}}", op: "gt", right: "320" }, slot: "set_widget_value", targetId: "w_led", params: { watchVar: "target_mw", value: "warn" } },
+    { sourceId: "__var__", signal: "onVarChange", condition: { left: "{{event.value}}", op: "lte", right: "320" }, slot: "set_widget_value", targetId: "w_led", params: { watchVar: "target_mw", value: "ok" } },
+  ],
+};
+
+// 大屏 B（独立大屏，通过 global 作用域与大屏 A 实时互通）
+const cfgB = {
+  vars: {},
+  varSchema: [{ name: "operator_shift", type: "string", scope: "global", defaultValue: "早班A", persist: true }],
+  widgets: [
+    { id: "w_shift_b", type: "ctrl_label", style: { bindVar: "global.operator_shift", bindMode: "read" } },
+    { id: "b_log", type: "ctrl_log" },
+  ],
+  interactions: [
+    { sourceId: "__var__", signal: "onVarChange", slot: "append_log", targetId: "b_log", params: { watchVar: "global.operator_shift", text: "跨屏收到班组={{event.value}}" } },
+  ],
+};
+
+const rtA = new ScreenRuntime({ config: cfgA, widgets: cfgA.widgets, sharedState: createScreenSharedState(cfgA), interactive: true });
+const rtB = new ScreenRuntime({ config: cfgB, widgets: cfgB.widgets, sharedState: createScreenSharedState(cfgB), interactive: true });
+
+// 1. 零连线双向绑定：修改滑块 w_slider -> target_mw 更新 -> 只读 w_lcd 同步更新
+await rtA.emit("w_slider", "onChange", { value: 260 });
+assert.equal(rtA.getVar("target_mw"), 260);
+assert.equal(rtA.widgetValues.w_lcd, 260);
+
+// 2. 数值加减 inc (+110 -> 370) 触发 __var__.onVarChange (>320) 自动切 w_led = "warn"
+await rtA.emit("btn_inc", "onClick", {});
+assert.equal(rtA.getVar("target_mw"), 370);
+assert.equal(rtA.widgetValues.w_lcd, 370);
+assert.equal(rtA.widgetValues.w_led, "warn");
+
+// 3. 布尔翻转 toggle 与列表追加 push
+await rtA.emit("btn_tog", "onClick", {});
+assert.equal(rtA.getVar("enabled"), true);
+await rtA.emit("btn_push", "onClick", {});
+assert.deepEqual(rtA.getVar("tags"), ["init", "peak"]);
+
+// 4. 批量写深层路径 cfg.limit + 全局跨屏变量 global.operator_shift -> 独立大屏 B 实时同步并触发 onVarChange
+await rtA.emit("btn_batch", "onClick", {});
+assert.equal(rtA.resolveTemplate("{{vars.cfg.limit}}|{{global.operator_shift}}"), "350|夜班C");
+assert.equal(rtB.getVar("global.operator_shift"), "夜班C");
+assert.equal(rtB.widgetValues.w_shift_b, "夜班C");
+assert.ok((rtB.widgetLogs.b_log || []).some((l) => String(l.text).includes("跨屏收到班组=夜班C")));
+assert.ok(sessStore.has("report_global_mem_vars_v1"), "global persist var should sync to sessionStorage");
+
+// 5. reset_vars 重置本屏变量为初值 (220) -> 触发 onVarChange (<=320) 恢复 w_led = "ok"，且不破坏 global 变量
+await rtA.emit("btn_reset", "onClick", {});
+assert.equal(rtA.getVar("target_mw"), 220);
+assert.equal(rtA.widgetValues.w_led, "ok");
+assert.equal(rtB.getVar("global.operator_shift"), "夜班C");
+
+rtA.dispose();
+rtB.dispose();
+console.log("MEM_VARS_BUS_PASS");
+"""
+    res = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(ROOT / "frontend" / "js" / "screen_runtime.js")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Memory vars runtime test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "MEM_VARS_BUS_PASS" in res.stdout

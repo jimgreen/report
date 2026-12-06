@@ -786,10 +786,10 @@ def render_published_site_html(
     online_imports = (
         f"""
   <script type="module">
-    import {{ ScreenRuntime, createScreenSharedState, renderScreenWithContainers }} from "{static_prefix}/js/screen_runtime.js";
+    import {{ ScreenRuntime, createScreenSharedState, getGlobalMemoryBus, renderScreenWithContainers }} from "{static_prefix}/js/screen_runtime.js";
     import {{ CONTAINER_WIDGET_TYPES }} from "{static_prefix}/js/widget_library.js";
     import {{ renderBiWidget }} from "{static_prefix}/js/charts.js";
-    window.__WS_RUNTIME = {{ ScreenRuntime, createScreenSharedState, renderScreenWithContainers, CONTAINER_WIDGET_TYPES, renderBiWidget }};
+    window.__WS_RUNTIME = {{ ScreenRuntime, createScreenSharedState, getGlobalMemoryBus, renderScreenWithContainers, CONTAINER_WIDGET_TYPES, renderBiWidget }};
     window.dispatchEvent(new CustomEvent("ws-runtime-ready"));
   </script>"""
         if load_runtime
