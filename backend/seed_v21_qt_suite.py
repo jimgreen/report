@@ -18,7 +18,7 @@ from typing import Any
 
 from backend.db import get_sample_db_path
 
-V21_QT_SUITE_SEED_VER = "v24.9_qt_multipage_dialog_r1"
+V21_QT_SUITE_SEED_VER = "v24.9_qt_multipage_dialog_r2"
 
 
 def _w(
@@ -696,8 +696,8 @@ def _build_gen_office_charts_wall() -> dict[str, Any]:
 def _build_qt_multipage_dialog_demo() -> dict[str, Any]:
     """案例 10（general）：类 Qt 多页切换互调、同页多按钮多弹窗与确认/取消结果分支示范台（v24.9）。"""
     page1_widgets = [
-        _w("mp_title", "title", "类 Qt 多页互调与多弹窗确认/取消分支示范台", 16, 10, 860, 42, st={"text": "类 Qt 多页互调与多弹窗确认/取消分支示范台", "subtitle": "多子页无损保态 · 跨页调用传参 · 同页多按钮多弹窗 · 确认/取消/附加按钮结果分流", "align": "left"}),
-        _w("mp_nav", "page_nav", "多子页导航", 888, 12, 376, 38, st={"align": "right"}),
+        _w("mp_title", "title", "类 Qt 多页互调与多弹窗确认/取消分支示范台", 16, 10, 776, 42, st={"text": "类 Qt 多页互调与多弹窗确认/取消分支示范台", "subtitle": "多子页无损保态 · 跨页调用传参 · 同页多按钮多弹窗 · 确认/取消/附加按钮结果分流", "align": "left"}),
+        _w("mp_nav", "page_nav", "多子页导航", 804, 12, 460, 38, st={"align": "right"}),
         # 顶部交互动作入口：4 个不同按钮，分别对应 2 个页面内 QDialog、1 个高危双分支 QMessageBox、1 个跨页传参跳转
         _w("btn_open_dispatch", "ctrl_button", "① 参数下发弹窗", 16, 60, 210, 38, st={"text": "① 打开参数下发弹窗", "variant": "primary"}),
         _w("btn_open_approve", "ctrl_button", "② 快速审批弹窗", 236, 60, 210, 38, st={"text": "② 打开快速审批弹窗", "variant": "default"}),
@@ -727,8 +727,8 @@ def _build_qt_multipage_dialog_demo() -> dict[str, Any]:
     ]
 
     page2_widgets = [
-        _w("p2_title", "title", "子页 2 · 调度任务详情与跨页回传", 16, 10, 860, 42, st={"text": "子页 2 · 调度任务详情与跨页回传", "subtitle": "自动接收第 1 页弹窗传参 · 支持静默回写第 1 页日志或携带回执返回上一页", "align": "left"}),
-        _w("p2_nav", "page_nav", "多子页导航", 888, 12, 376, 38, st={"align": "right"}),
+        _w("p2_title", "title", "子页 2 · 调度任务详情与跨页回传", 16, 10, 776, 42, st={"text": "子页 2 · 调度任务详情与跨页回传", "subtitle": "自动接收第 1 页弹窗传参 · 支持静默回写第 1 页日志或携带回执返回上一页", "align": "left"}),
+        _w("p2_nav", "page_nav", "多子页导航", 804, 12, 460, 38, st={"align": "right"}),
         _w("p2_btn_back", "ctrl_button", "← 回传结果并返回上一页", 16, 60, 250, 38, st={"text": "← 回传结果并返回上一页", "variant": "primary"}),
         _w("p2_btn_silent_log", "ctrl_button", "静默回写第 1 页日志", 278, 60, 230, 38, st={"text": "✎ 静默回写第 1 页日志", "variant": "default"}),
         _w("p2_btn_call_emg", "ctrl_button", "跨页直调第 3 页应急弹窗", 520, 60, 260, 38, st={"text": "⚡ 跨页直调第 3 页应急弹窗", "variant": "danger"}),
@@ -740,8 +740,8 @@ def _build_qt_multipage_dialog_demo() -> dict[str, Any]:
     ]
 
     page3_widgets = [
-        _w("p3_title", "title", "子页 3 · 应急处置与跨页联动回执", 16, 10, 860, 42, st={"text": "子页 3 · 应急处置与跨页联动回执", "subtitle": "可由第 1 页高危确认分支或第 2 页跨页调用自动直达并弹出应急处置弹窗", "align": "left"}),
-        _w("p3_nav", "page_nav", "多子页导航", 888, 12, 376, 38, st={"align": "right"}),
+        _w("p3_title", "title", "子页 3 · 应急处置与跨页联动回执", 16, 10, 776, 42, st={"text": "子页 3 · 应急处置与跨页联动回执", "subtitle": "可由第 1 页高危确认分支或第 2 页跨页调用自动直达并弹出应急处置弹窗", "align": "left"}),
+        _w("p3_nav", "page_nav", "多子页导航", 804, 12, 460, 38, st={"align": "right"}),
         _w("p3_btn_open_emg", "ctrl_button", "打开应急处置弹窗", 16, 60, 230, 38, st={"text": "打开应急处置清单弹窗", "variant": "danger"}),
         _w("p3_btn_back", "ctrl_button", "← 返回上一页", 258, 60, 210, 38, st={"text": "← 返回上一页 (page_back)", "variant": "primary"}),
         _w("p3_lbl_state", "ctrl_label", "应急态势摘要", 16, 110, 1248, 72, st={"label": "当前应急态势", "text": "应急等级: {{vars.emergency_level}} | 触发机组: {{vars.target_unit}} | 最近决策: {{vars.last_decision}}", "align": "left"}),

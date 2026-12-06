@@ -75,6 +75,7 @@ export class ScreenDesigner {
     this.interactiveTestMode = false;
     this._testRuntime = null;
     this._testSharedState = null;
+    this.activeDesignDialogId = null; // 设计态当前独占聚焦编辑的弹窗 ID（null = 干净主画布，所有弹窗收起）
     this.styleBrush = null;
     this.mockPreviewMode = false;
     this._carouselTimer = null;
@@ -1246,6 +1247,9 @@ export class ScreenDesigner {
       } else if (e.key === "Escape") {
         this._hideBiContextMenu();
         this._setStyleBrush(null);
+        if (this.activeDesignDialogId && !this.interactiveTestMode) {
+          this.setActiveDesignDialog(null);
+        }
         if (this.wireConnectMode) document.getElementById("btnBiWireConnect")?.click();
         if (this.tabOrderMode) document.getElementById("btnBiTabOrder")?.click();
         if (this.interactiveTestMode) document.getElementById("btnBiInteractiveTest")?.click();
@@ -1581,6 +1585,7 @@ export class ScreenDesigner {
       if (!this.dashboard.config) this.dashboard.config = { canvas: { width: 1280, height: 740, gridSize: 10, refreshSec: 0, carouselSec: 0 }, widgets: [] };
       if (!this.dashboard.config.canvas) this.dashboard.config.canvas = { width: 1280, height: 740, gridSize: 10, refreshSec: 0, carouselSec: 0 };
       this.activePageIdx = 0;
+      this.activeDesignDialogId = null;
       this._fitZoomInitialized = false;
       this._photoOverlayOpacity = 0;
       const ovSlider = document.getElementById("biPhotoOverlaySlider");
@@ -1773,6 +1778,9 @@ export class ScreenDesigner {
 
     this.selectedId = w.id;
     this.multiSelected.clear();
+    if (w.type === "ctrl_dialog") {
+      this.activeDesignDialogId = w.id;
+    }
     // 立即同步落位渲染（不阻塞、不扰动已有组件坐标）；仅当新组件绑定了尚未缓存的数据集时才后台拉取
     this.renderAll();
     const needFetchDs = Boolean(w.dataConfig?.datasetCode && !this.datasetsMap?.[w.dataConfig.datasetCode]);
@@ -2372,19 +2380,67 @@ export class ScreenDesigner {
     canvas.appendChild(box);
   }
 
+  /** 向上查找组件归属的页面内弹窗 ID（自身为 ctrl_dialog 或处于某 ctrl_dialog 内部时返回其 id，否则 null） */
+  _findOwningDialogId(wObj) {
+    let cur = wObj;
+    let guard = 0;
+    while (cur && guard++ < 16) {
+      if (cur.type === "ctrl_dialog") return cur.id;
+      cur = cur.parentId ? this.widgets.find((x) => x.id === cur.parentId) : null;
+    }
+    return null;
+  }
+
+  /** 设计态切换弹窗聚焦编辑模式：null = 返回干净主画布，dialogId = 仅显示该弹窗并加聚焦遮罩 */
+  setActiveDesignDialog(dialogId = null) {
+    const valid = dialogId && this.widgets.some((w) => w.id === dialogId && w.type === "ctrl_dialog") ? dialogId : null;
+    if (this.activeDesignDialogId === valid) return;
+    this.activeDesignDialogId = valid;
+    if (valid) {
+      this.selectedId = valid;
+      this.multiSelected.clear();
+    } else if (this.selectedId) {
+      const sel = this.widgets.find((w) => w.id === this.selectedId);
+      if (sel && this._findOwningDialogId(sel)) {
+        const firstMain = this.widgets.find((w) => !this._findOwningDialogId(w));
+        this.selectedId = firstMain?.id || null;
+        this.multiSelected.clear();
+      }
+    }
+    this.renderCanvas();
+    this.renderPagesBar();
+    this.renderLayers();
+    this.renderInspector();
+  }
+
   renderPagesBar() {
     const bar = document.getElementById("biPagesBar");
     if (!bar || !this.dashboard) return;
     const pgs = this.pages;
     const _escTab = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const pageDialogs = (this.widgets || []).filter((w) => w.type === "ctrl_dialog" && w.visible !== false);
+    if (this.activeDesignDialogId && !pageDialogs.some((d) => d.id === this.activeDesignDialogId)) {
+      this.activeDesignDialogId = null;
+    }
+    const dlgBarHtml = !this.interactiveTestMode && pageDialogs.length
+      ? `<span class="bi-dlg-bar-sep"></span><span class="bi-dlg-bar-group" title="设计态默认收起弹窗避免遮挡主画面，点击胶囊单独聚焦编辑某一弹窗">
+          <button type="button" class="bi-dlg-pill ${!this.activeDesignDialogId ? "active" : ""}" data-dlg-focus="">主画布</button>
+          ${pageDialogs.map((d) => {
+            const lbl = String(d.title || d.id).replace(/\s*\(Q[^)]*\)\s*$/i, "").trim();
+            const isAct = this.activeDesignDialogId === d.id;
+            return `<button type="button" class="bi-dlg-pill ${isAct ? "active" : ""}" data-dlg-focus="${_escTab(d.id)}" title="独占聚焦编辑弹窗：${_escTab(lbl)}">❏ ${_escTab(lbl)}</button>`;
+          }).join("")}
+        </span>`
+      : "";
     bar.innerHTML =
       pgs
         .map((p, i) => `<button class="sheet-tab ${i === this.activePageIdx ? "active" : ""}" data-pidx="${i}">${_escTab(p.name)}</button>`)
-        .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>`;
+        .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>${dlgBarHtml}`;
     bar.querySelectorAll("[data-pidx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this._hideBiContextMenu();
         this.activePageIdx = Number(btn.dataset.pidx);
+        this.activeDesignDialogId = null;
         this.selectedId = (this.widgets[0] && this.widgets[0].id) || null;
         this.multiSelected.clear();
         this._groupDrillId = null;
@@ -2392,11 +2448,20 @@ export class ScreenDesigner {
         this.renderAll();
       });
     });
+    bar.querySelectorAll("[data-dlg-focus]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._hideBiContextMenu();
+        const did = btn.dataset.dlgFocus || null;
+        // 再次点击当前已聚焦的弹窗胶囊可直接退回主画布
+        this.setActiveDesignDialog(did && did === this.activeDesignDialogId ? null : did);
+      });
+    });
     document.getElementById("btnBiAddPage")?.addEventListener("click", () => {
       this._hideBiContextMenu();
       this.snapshot();
       pgs.push({ name: `第 ${pgs.length + 1} 页`, widgets: [] });
       this.activePageIdx = pgs.length - 1;
+      this.activeDesignDialogId = null;
       this.selectedId = null;
       this.multiSelected.clear();
       this._groupDrillId = null;
@@ -3862,11 +3927,13 @@ export class ScreenDesigner {
               linkParams: this.linkParams,
               onLinkClick: linkHandler,
               interactive: false,
+              screenVars: this.dashboard?.config?.vars || {},
               pages: this.pages,
               activePageIdx: this.activePageIdx,
               onSwitchPage: (idx) => {
                 if (idx >= 0 && idx < this.pages.length && idx !== this.activePageIdx) {
                   this.activePageIdx = idx;
+                  this.activeDesignDialogId = null;
                   this.selectedId = null;
                   this.multiSelected.clear();
                   this.renderAll();
@@ -3878,9 +3945,14 @@ export class ScreenDesigner {
         return el;
     };
 
+    if (this.activeDesignDialogId && !this.widgets.some((w) => w.id === this.activeDesignDialogId && w.type === "ctrl_dialog")) {
+      this.activeDesignDialogId = null;
+    }
     renderScreenWithContainers(canvas, this.widgets, createDesignWidgetNode, {
       designMode: true,
       datasetsMap: effDsMap,
+      activeDesignDialogId: this.activeDesignDialogId,
+      onExitDesignDialog: () => this.setActiveDesignDialog(null),
       onDesignTabSwitch: () => { this.renderCanvas(); this.renderInspector(); },
       onDesignTabsChange: (cw, act, payload) => this._handleDesignTabsChange(cw, act, payload),
     });
@@ -5247,6 +5319,11 @@ export class ScreenDesigner {
     };
     const revealParentTab = (wObj) => {
       let changed = false;
+      const ownerDlgId = this._findOwningDialogId(wObj);
+      if (ownerDlgId !== this.activeDesignDialogId) {
+        this.activeDesignDialogId = ownerDlgId;
+        changed = true;
+      }
       let cur = wObj;
       let guard = 0;
       while (cur?.parentId && guard++ < 16) {
@@ -5294,7 +5371,10 @@ export class ScreenDesigner {
         this.selectedId = wid;
         const tabChanged = revealParentTab(wObj);
         syncActiveClass();
-        if (tabChanged) this.renderCanvas();
+        if (tabChanged) {
+          this.renderCanvas();
+          this.renderPagesBar();
+        }
         else this._syncSelectionVisuals();
         this.renderInspector();
         this._syncGroupToolbarButtons?.();

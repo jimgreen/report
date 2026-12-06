@@ -21,6 +21,7 @@ def test_frontend_js_syntax_check() -> None:
         "frontend/js/screen_runtime.js",
         "frontend/js/designer_screen.js",
         "frontend/js/preview_ui.js",
+        "frontend/js/charts.js",
     ]
     for rel in targets:
         res = subprocess.run(
@@ -404,3 +405,118 @@ def test_demo_dashboard_and_manual_and_standalone_website() -> None:
     )
     assert "createScreenSharedState" in html_out
     assert "flushPendingPageCalls" in html_out
+
+
+def test_design_mode_dialogs_hidden_by_default_and_isolated_on_focus() -> None:
+    """真运行 renderScreenWithContainers(designMode=true)：默认收起所有弹窗不遮挡主画布；聚焦单个弹窗时仅挂载该弹窗与聚焦遮罩。"""
+    script = r"""
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+class FakeClassList {
+  constructor() { this._set = new Set(); }
+  add(...xs) { xs.forEach((x) => x && this._set.add(x)); }
+  remove(...xs) { xs.forEach((x) => this._set.delete(x)); }
+  contains(x) { return this._set.has(x); }
+}
+
+class FakeEl {
+  constructor(tag = "div") {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.dataset = {};
+    this.style = {};
+    this.classList = new FakeClassList();
+    this._listeners = {};
+    this._innerHTML = "";
+  }
+  get className() { return [...this.classList._set].join(" "); }
+  set className(v) {
+    this.classList = new FakeClassList();
+    String(v || "").split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c));
+  }
+  get innerHTML() { return this._innerHTML; }
+  set innerHTML(v) { this._innerHTML = String(v ?? ""); }
+  appendChild(el) { el.parentNode = this; this.children.push(el); return el; }
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    this.parentNode = null;
+  }
+  addEventListener(ev, fn) { (this._listeners[ev] ||= []).push(fn); }
+  dispatchEvent(ev) { for (const fn of [...(this._listeners[ev.type] || [])]) fn(ev); }
+  querySelector(sel) {
+    if (sel.startsWith(":scope > .bi-widget[data-wid=")) {
+      const m = sel.match(/data-wid="([^"]+)"/);
+      return this.children.find((c) => c.classList.contains("bi-widget") && m && c.dataset.wid === m[1]) || null;
+    }
+    if (sel === ":scope > .bi-widget-body") {
+      return this.children.find((c) => c.classList.contains("bi-widget-body")) || null;
+    }
+    if (sel === ".bi-dlg-design-mask") {
+      return this.children.find((c) => c.classList.contains("bi-dlg-design-mask")) || null;
+    }
+    return null;
+  }
+}
+
+globalThis.document = { createElement: (t) => new FakeEl(t) };
+globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+globalThis.window = { location: { origin: "http://127.0.0.1:18085", href: "http://127.0.0.1:18085/" } };
+
+const { renderScreenWithContainers } = await import(pathToFileURL(process.argv[1]).href);
+
+const widgets = [
+  { id: "tbl_main", type: "table", title: "主画面台账" },
+  { id: "dlg_a", type: "ctrl_dialog", title: "弹窗A", style: { showFooter: true, okText: "确定A", cancelText: "取消A" } },
+  { id: "dlg_a_inp", type: "ctrl_input", title: "输入A", parentId: "dlg_a" },
+  { id: "dlg_b", type: "ctrl_dialog", title: "弹窗B", style: { showFooter: true, okText: "确定B", cancelText: "取消B" } },
+];
+
+const mkNode = (w) => {
+  const el = new FakeEl("div");
+  el.className = "bi-widget";
+  el.dataset.wid = w.id;
+  const body = new FakeEl("div");
+  body.className = "bi-widget-body";
+  el.appendChild(body);
+  return el;
+};
+
+// 1. 默认 activeDesignDialogId = null -> 只挂载主画面组件，所有弹窗收起，无遮罩
+const canvas1 = new FakeEl("div");
+renderScreenWithContainers(canvas1, widgets, mkNode, { designMode: true, activeDesignDialogId: null });
+const mountedIds1 = canvas1.children.map((c) => c.dataset.wid).filter(Boolean);
+assert.deepEqual(mountedIds1, ["tbl_main"]);
+assert.equal(canvas1.querySelector(".bi-dlg-design-mask"), null);
+
+// 2. 聚焦编辑 dlg_a -> 仅显示 tbl_main + 聚焦遮罩 + dlg_a（dlg_b 保持隐藏），且点击遮罩可退出
+let exited = false;
+const canvas2 = new FakeEl("div");
+renderScreenWithContainers(canvas2, widgets, mkNode, {
+  designMode: true,
+  activeDesignDialogId: "dlg_a",
+  onExitDesignDialog: () => { exited = true; },
+});
+const mountedIds2 = canvas2.children.map((c) => c.dataset.wid).filter(Boolean);
+assert.deepEqual(mountedIds2, ["tbl_main", "dlg_a"]);
+const mask = canvas2.querySelector(".bi-dlg-design-mask");
+assert.ok(mask, "聚焦编辑弹窗时应挂载半透明聚焦遮罩");
+const dlgNode = canvas2.querySelector(':scope > .bi-widget[data-wid="dlg_a"]');
+assert.ok(dlgNode.classList.contains("is-design-dialog-active"));
+assert.equal(dlgNode.style.zIndex, "500");
+mask.dispatchEvent({ type: "mousedown", target: mask, stopPropagation() {} });
+assert.equal(exited, true);
+
+console.log("DESIGN_DIALOG_ISOLATION_PASS");
+"""
+    res = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(ROOT / "frontend" / "js" / "screen_runtime.js")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Design dialog isolation test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "DESIGN_DIALOG_ISOLATION_PASS" in res.stdout

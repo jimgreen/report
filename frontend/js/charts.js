@@ -4360,8 +4360,22 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
   };
   const isDisabled = Boolean(rt?.widgetFlags?.[widget.id]?.disabled);
 
+  const resolvePreviewVars = (rawTpl) => {
+    const s = String(rawTpl ?? "");
+    if (!s.includes("{{")) return s;
+    if (rt && typeof rt.resolveTemplate === "function") return rt.resolveTemplate(s, {});
+    const sv = opts.screenVars && typeof opts.screenVars === "object" ? opts.screenVars : {};
+    return s.replace(/\{\{\s*vars?\.([a-zA-Z0-9_]+)\s*\}\}/g, (_, k) => {
+      if (Object.prototype.hasOwnProperty.call(sv, k) && sv[k] !== undefined && sv[k] !== null && sv[k] !== "") {
+        return String(sv[k]);
+      }
+      return k === "_ui_state" ? "运行态" : "—";
+    });
+  };
+
   if (widget.type === "ctrl_label") {
     const mode = st.valueMode || "signal";
+    const rawFallback = st.template ?? st.text ?? st.defaultText ?? "—";
     let displayVal = "";
     if (mode === "db") {
       const fld = dc.valueField || dc.yField || (rows[0] ? Object.keys(rows[0])[0] : "");
@@ -4377,23 +4391,26 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
       } else if (rows[0] && fld) {
         displayVal = String(rows[0][fld] ?? "—");
       } else {
-        displayVal = st.defaultText || "—";
+        displayVal = resolvePreviewVars(rawFallback) || "—";
       }
       if (rt && Object.prototype.hasOwnProperty.call(rt.widgetValues, widget.id) && rt.widgetValues[widget.id] !== "") {
         displayVal = String(rt.widgetValues[widget.id]);
       }
-    } else if (mode === "expr") {
-      const tpl = st.template || st.defaultText || "—";
-      displayVal = rt ? rt.resolveTemplate(tpl, {}) : tpl;
+    } else if (mode === "expr" || String(rawFallback).includes("{{")) {
+      const runtimeVal = rt && Object.prototype.hasOwnProperty.call(rt.widgetValues, widget.id) ? rt.widgetValues[widget.id] : undefined;
+      displayVal = runtimeVal !== undefined && runtimeVal !== "" ? String(runtimeVal) : resolvePreviewVars(rawFallback);
     } else {
-      const v = getCurVal(st.defaultText ?? "—");
-      displayVal = v === undefined || v === null || v === "" ? (st.defaultText || "—") : String(v);
+      const v = getCurVal(rawFallback);
+      displayVal = v === undefined || v === null || v === "" ? (resolvePreviewVars(rawFallback) || "—") : String(v);
     }
     const accent = st.accentColor || pal.accent || "#38BDF8";
     const fullText = `${st.prefix || ""}${displayVal}${st.suffix || ""}`;
+    const lblTitle = String(st.label || "").trim();
+    const align = st.align === "center" ? "center" : st.align === "right" ? "flex-end" : "flex-start";
     const canEditLbl = Boolean(interactive && widget.editConfig?.enabled && dc.datasetCode && rows.length && typeof opts.onRequestWriteback === "function");
     container.innerHTML = `
-      <div class="qctrl-label ${canEditLbl ? "is-cell-editable" : ""}" style="color:${accent};${canEditLbl ? "cursor:pointer;" : ""}">
+      <div class="qctrl-label ${canEditLbl ? "is-cell-editable" : ""}" style="color:${accent};display:flex;flex-direction:column;justify-content:center;align-items:${align};${canEditLbl ? "cursor:pointer;" : ""}">
+        ${lblTitle ? `<div class="qctrl-label-head">${_escCtrlHtml(lblTitle)}</div>` : ""}
         <div class="qctrl-label-val mono" title="${_escCtrlHtml(fullText)}">${_escCtrlHtml(fullText)}</div>
       </div>
     `;
@@ -5061,10 +5078,7 @@ function _renderInteractiveControlWidget(container, widget, rows, pal, opts = {}
   }
 
   if (widget.type === "ctrl_status_bar") {
-    const resolveTpl = (raw) => {
-      const s = String(raw || "");
-      return rt ? rt.resolveTemplate(s, {}) : s.replace(/\{\{var\._ui_state\}\}/g, "运行态");
-    };
+    const resolveTpl = (raw) => resolvePreviewVars(raw);
     const uiState = rt?.vars?._ui_state || st.stateLabel || "正常";
     const leftTxt = resolveTpl(st.leftText || "系统在线");
     const centerTxt = resolveTpl(st.centerText || `当前联锁状态：${uiState}`);

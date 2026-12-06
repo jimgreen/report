@@ -1678,6 +1678,8 @@ export function resolveContainerTabs(w, datasetsMap = {}) {
 export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn, options = {}) {
   const runtime = options.runtime || null;
   const designMode = Boolean(options.designMode);
+  const activeDesignDialogId = designMode ? (options.activeDesignDialogId || null) : null;
+  const onExitDesignDialog = typeof options.onExitDesignDialog === "function" ? options.onExitDesignDialog : null;
   const datasetsMap = options.datasetsMap || runtime?.datasetsMap || {};
   const visibleList = (widgets || []).filter((w) => w.visible !== false).sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
   const idSet = new Set(visibleList.map((w) => w.id));
@@ -1873,8 +1875,16 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
           const displayTitle = isDialog
             ? (cleanTitle && !/^模态弹窗$/i.test(cleanTitle) ? _resolveWidgetTitle({ ...w, title: cleanTitle }, "弹窗标题") : "弹窗标题")
             : _resolveWidgetTitle({ ...w, title: cleanTitle }, "分组标题");
-          head.innerHTML = `<span>${_esc(displayTitle)}</span>${st.collapsible ? '<button type="button" class="btn btn-xs btn-ghost" data-qct-collapse>▾</button>' : ""}`;
+          const closeDesignBtn = isDialog && designMode
+            ? '<button type="button" class="btn btn-xs btn-ghost bi-dlg-design-close" data-qct-dlg-exit title="返回主画布 (Esc)">✕ 返回主画布</button>'
+            : "";
+          head.innerHTML = `<span>${_esc(displayTitle)}</span>${closeDesignBtn}${st.collapsible ? '<button type="button" class="btn btn-xs btn-ghost" data-qct-collapse>▾</button>' : ""}`;
           node.appendChild(head);
+          head.querySelector("[data-qct-dlg-exit]")?.addEventListener("mousedown", (ev) => ev.stopPropagation());
+          head.querySelector("[data-qct-dlg-exit]")?.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            onExitDesignDialog?.();
+          });
           head.querySelector("[data-qct-collapse]")?.addEventListener("click", (ev) => {
             ev.stopPropagation();
             const collapsed = bodyDiv.style.display !== "none";
@@ -1895,6 +1905,29 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
         }
         node.appendChild(bodyDiv);
         kids.forEach((cw) => mountOne(cw, bodyDiv));
+        // 设计态弹窗同步预览 QDialogButtonBox 标准页脚，所见即所得
+        if (isDialog && designMode && st.showFooter !== false) {
+          const okText = String(st.okText ?? "确认");
+          const cancelText = String(st.cancelText ?? "取消");
+          const okDanger = Boolean(st.okDanger);
+          const extraBtns = Array.isArray(st.extraButtons) ? st.extraButtons : [];
+          const extraHtml = extraBtns
+            .filter((eb) => eb && (eb.key || eb.label))
+            .map((eb) => {
+              const cls = eb.variant === "danger" ? "btn-danger" : (eb.variant === "primary" ? "btn-primary" : "");
+              return `<span class="btn btn-xs ${cls}" style="pointer-events:none;">${_esc(eb.label || eb.key)}</span>`;
+            })
+            .join("");
+          const foot = document.createElement("div");
+          foot.className = "qct-dialog-foot is-design-preview";
+          foot.innerHTML = `
+            <div class="qct-dialog-foot-extra">${extraHtml}</div>
+            <div class="qct-dialog-foot-std">
+              ${cancelText ? `<span class="btn btn-xs" style="pointer-events:none;">${_esc(cancelText)}</span>` : ""}
+              ${okText ? `<span class="btn btn-xs ${okDanger ? "btn-danger" : "btn-primary"}" style="pointer-events:none;">${_esc(okText)}</span>` : ""}
+            </div>`;
+          node.appendChild(foot);
+        }
       } else if (w.type === "ctrl_layout_box") {
         const dir = st.direction || "row";
         const gap = Math.max(0, Number(st.gap ?? 8));
@@ -2228,5 +2261,32 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
     }
   };
 
-  topLevel.forEach((w) => mountOne(w, canvasEl));
+  if (designMode) {
+    // 设计态：先挂载全部主画布组件；ctrl_dialog 默认收起不遮挡原有画面，仅在聚焦编辑某一弹窗时独占显示并加半透明遮罩
+    const mainWidgets = topLevel.filter((w) => w.type !== "ctrl_dialog");
+    const focusedDialog = activeDesignDialogId
+      ? topLevel.find((w) => w.type === "ctrl_dialog" && w.id === activeDesignDialogId)
+      : null;
+    mainWidgets.forEach((w) => mountOne(w, canvasEl));
+    if (focusedDialog) {
+      const mask = document.createElement("div");
+      mask.className = "bi-dlg-design-mask";
+      mask.title = "点击遮罩或按 Esc 返回主画布";
+      mask.addEventListener("mousedown", (ev) => {
+        if (ev.target === mask) {
+          ev.stopPropagation();
+          onExitDesignDialog?.();
+        }
+      });
+      canvasEl.appendChild(mask);
+      mountOne(focusedDialog, canvasEl);
+      const dlgNode = canvasEl.querySelector(`:scope > .bi-widget[data-wid="${focusedDialog.id}"]`);
+      if (dlgNode) {
+        dlgNode.classList.add("is-design-dialog-active");
+        dlgNode.style.zIndex = "500";
+      }
+    }
+  } else {
+    topLevel.forEach((w) => mountOne(w, canvasEl));
+  }
 }

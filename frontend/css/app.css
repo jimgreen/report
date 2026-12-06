@@ -11200,6 +11200,82 @@ button.ai-ctx-pill:hover { border-color: var(--accent); background: var(--accent
   align-items: center;
   gap: 6px;
 }
+.qct-dialog-foot.is-design-preview {
+  opacity: 0.92;
+  user-select: none;
+}
+/* 设计态单弹窗独占聚焦遮罩与底部弹窗切换胶囊条 */
+.bi-dlg-design-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 490;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(1.5px);
+  cursor: pointer;
+}
+.bi-widget.is-design-dialog-active {
+  box-shadow: 0 20px 56px rgba(2, 6, 23, 0.38) !important;
+  border: 1.5px solid var(--accent) !important;
+  background: var(--bg-surface) !important;
+}
+.bi-dlg-design-close {
+  margin-left: auto;
+  font-size: 11px !important;
+  padding: 1px 6px !important;
+  height: 20px !important;
+  line-height: 18px !important;
+  color: var(--text-secondary);
+}
+.bi-dlg-design-close:hover {
+  color: var(--danger);
+}
+.bi-dlg-bar-sep {
+  display: inline-block;
+  width: 1px;
+  height: 14px;
+  background: var(--border-subtle);
+  margin: 0 6px;
+  flex-shrink: 0;
+}
+.bi-dlg-bar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.bi-dlg-pill {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 20px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.bi-dlg-pill:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+.bi-dlg-pill.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.qctrl-label-head {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.2;
+  margin-bottom: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* 类 QMessageBox 确认/取消双分支弹窗 */
 .qct-msgbox-backdrop {
   position: fixed;
