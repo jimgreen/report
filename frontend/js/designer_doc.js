@@ -10,6 +10,10 @@ import {
   api,
   buildAuthHeaders,
   showToast,
+  safeCopyText,
+  safeWriteClipboardRich,
+  safeReadClipboardText,
+  safeReadClipboardItems,
   openExternalResourceModal,
   renderEditorSceneControls,
   parseBindExpr,
@@ -1745,7 +1749,7 @@ export class DocDesigner {
       } else if (b.dataset.popToclvl) this._setTocMaxLevel(Number(b.dataset.popToclvl));
       else if (b.dataset.popCmd === "pasteKeep") await this._pasteFromSystemOrMemory();
       else if (b.dataset.popCmd === "pastePlain") {
-        const txt = await navigator.clipboard?.readText().catch(() => "");
+        const txt = await safeReadClipboardText();
         if (txt) this._pastePlainText(txt);
       } else if (b.dataset.popMargin) {
         const pre = DOC_MARGIN_PRESETS[b.dataset.popMargin];
@@ -3909,20 +3913,7 @@ export class DocDesigner {
         clipHtml = wrapCfHtml(`${marker}${baseHtml}`);
       }
 
-      try {
-        if (navigator.clipboard && window.ClipboardItem) {
-          await navigator.clipboard.write([
-            new ClipboardItem({
-              "text/html": new Blob([clipHtml], { type: "text/html" }),
-              "text/plain": new Blob([plain], { type: "text/plain" }),
-            }),
-          ]);
-        } else {
-          await navigator.clipboard?.writeText(plain);
-        }
-      } catch {
-        await navigator.clipboard?.writeText(plain).catch(() => {});
-      }
+      await safeWriteClipboardRich(clipHtml, plain);
 
       if (act === "cutCells") {
         if (isWholeTable) {
@@ -3955,15 +3946,13 @@ export class DocDesigner {
       // 全选整表态下，若剪贴板包含整张表格或文档对象块，直接粘贴出同尺寸新表格（不覆写原表文字）
       if (sel.mode === "table") {
         let docClip = null;
-        if (navigator.clipboard?.read) {
+        const items = await safeReadClipboardItems();
+        for (const item of items) {
           try {
-            const items = await navigator.clipboard.read();
-            for (const item of items) {
-              if (item.types.includes("text/html")) {
-                const ht = await (await item.getType("text/html")).text();
-                docClip = decodeThClipFromHtml(ht, TH_CLIP_DOC_TAG);
-                if (docClip) break;
-              }
+            if (item.types.includes("text/html")) {
+              const ht = await (await item.getType("text/html")).text();
+              docClip = decodeThClipFromHtml(ht, TH_CLIP_DOC_TAG);
+              if (docClip) break;
             }
           } catch { /* ignore */ }
         }
@@ -3982,8 +3971,7 @@ export class DocDesigner {
           return;
         }
       }
-      let plain = "";
-      try { plain = await navigator.clipboard?.readText(); } catch { /* ignore */ }
+      let plain = await safeReadClipboardText(this._stblMemClipboard?.plain || "");
       if (!plain && this._stblMemClipboard?.plain) plain = this._stblMemClipboard.plain;
       if (!plain && !this._stblMemClipboard?.matrix) {
         showToast("剪贴板为空", "info");
@@ -5233,7 +5221,7 @@ export class DocDesigner {
     } else if (act === "paste") {
       await this._pasteFromSystemOrMemory();
     } else if (act === "paste_plain") {
-      const txt = await navigator.clipboard?.readText().catch(() => "");
+      const txt = await safeReadClipboardText();
       if (txt) this._pastePlainText(txt);
     } else if (act === "format_brush") {
       this._captureFormatBrush();
@@ -5959,19 +5947,8 @@ export class DocDesigner {
       nativeEvent.clipboardData.setData("text/html", fullHtml);
       nativeEvent.clipboardData.setData("text/plain", payload.text || "");
       try { nativeEvent.clipboardData.setData("application/x-report-doc", JSON.stringify({ kind: payload.kind, blocks: payload.blocks || [], html: payload.html || "", text: payload.text || "" })); } catch { /* ignore */ }
-    } else if (navigator.clipboard && window.ClipboardItem) {
-      try {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": new Blob([fullHtml], { type: "text/html" }),
-            "text/plain": new Blob([payload.text || ""], { type: "text/plain" }),
-          }),
-        ]);
-      } catch {
-        await navigator.clipboard.writeText(payload.text || "").catch(() => {});
-      }
     } else {
-      await navigator.clipboard?.writeText(payload.text || "").catch(() => {});
+      await safeWriteClipboardRich(fullHtml, payload.text || "");
     }
 
     if (isCut) {
@@ -6889,22 +6866,20 @@ export class DocDesigner {
       showToast("文档已锁定，无法粘贴", "warn");
       return;
     }
-    if (navigator.clipboard?.read) {
+    const items = await safeReadClipboardItems();
+    for (const item of items) {
       try {
-        const items = await navigator.clipboard.read();
-        for (const item of items) {
-          const imgType = item.types.find((tp) => /^image\//i.test(tp));
-          const imgBlob = imgType ? await item.getType(imgType) : null;
-          const htmlText = item.types.includes("text/html") ? await (await item.getType("text/html")).text() : "";
-          const plainText = item.types.includes("text/plain") ? await (await item.getType("text/plain")).text() : "";
-          if (imgBlob || htmlText || plainText) {
-            this._handleDocRichPaste({
-              items: [],
-              files: imgBlob ? [imgBlob] : [],
-              getData: (tp) => (tp === "text/html" ? htmlText : tp === "text/plain" ? plainText : ""),
-            });
-            return;
-          }
+        const imgType = item.types.find((tp) => /^image\//i.test(tp));
+        const imgBlob = imgType ? await item.getType(imgType) : null;
+        const htmlText = item.types.includes("text/html") ? await (await item.getType("text/html")).text() : "";
+        const plainText = item.types.includes("text/plain") ? await (await item.getType("text/plain")).text() : "";
+        if (imgBlob || htmlText || plainText) {
+          this._handleDocRichPaste({
+            items: [],
+            files: imgBlob ? [imgBlob] : [],
+            getData: (tp) => (tp === "text/html" ? htmlText : tp === "text/plain" ? plainText : ""),
+          });
+          return;
         }
       } catch {
         // 浏览器权限限制或非 HTTPS 时回退同页结构化剪贴板 / readText
@@ -6941,7 +6916,7 @@ export class DocDesigner {
       });
       return;
     }
-    const txt = await navigator.clipboard?.readText().catch(() => "");
+    const txt = await safeReadClipboardText();
     if (txt) this._pastePlainText(txt);
   }
 
@@ -8710,7 +8685,7 @@ export class DocDesigner {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v" && inEditable) {
         e.preventDefault();
         if (this.locked) { showToast("当前文档已锁定，无法粘贴", "warn"); return; }
-        navigator.clipboard?.readText?.().then((txt) => {
+        safeReadClipboardText().then((txt) => {
           if (txt) {
             this._pushUndo();
             document.execCommand("insertText", false, txt);
@@ -9314,7 +9289,7 @@ export class DocDesigner {
           showToast(expr, "info");
           return;
         }
-        navigator.clipboard?.writeText(expr).catch(() => {});
+        safeCopyText(expr).catch(() => {});
         showToast(`${t("msg.copied")}: ${expr}`, "info");
       };
     }

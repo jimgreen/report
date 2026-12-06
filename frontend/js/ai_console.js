@@ -8,7 +8,7 @@
  * - 独立 client_id 强隔离，支撑后端 >=50 人并发使用零冲突
  */
 
-import { api, openQuickFormModal, showToast } from "./api.js";
+import { api, openQuickFormModal, showToast, safeCopyText } from "./api.js";
 import { renderBiWidget } from "./charts.js";
 
 const LS_CLIENT_ID = "report_ai_client_id_v1";
@@ -175,7 +175,7 @@ export function initAiConsole(deps) {
   };
   syncCidBadge();
   cidBadge?.addEventListener("click", () => {
-    navigator.clipboard?.writeText(clientId).then(() => showToast(`已复制用户 ID：${clientId}`, "ok")).catch(() => {});
+    safeCopyText(clientId).then(() => showToast(`已复制用户 ID：${clientId}`, "ok")).catch(() => {});
   });
   cidBadge?.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -937,7 +937,7 @@ export function initAiConsole(deps) {
 
   document.getElementById("btnAiResCopy")?.addEventListener("click", () => {
     const cur = historyItems.find((x) => x.req_id === activeResultReqId);
-    if (cur?.reply) navigator.clipboard?.writeText(cur.reply).then(() => showToast("已复制完整结果", "ok"));
+    if (cur?.reply) safeCopyText(cur.reply).then(() => showToast("已复制完整结果", "ok")).catch(() => showToast("复制失败", "warn"));
   });
   document.getElementById("btnAiResPrint")?.addEventListener("click", () => {
     const cur = historyItems.find((x) => x.req_id === activeResultReqId);
@@ -967,10 +967,10 @@ export function initAiConsole(deps) {
       const btn = e.target.closest(".ai-code-copy");
       if (!btn) return;
       const code = btn.closest(".ai-md-pre-wrap")?.querySelector("pre code")?.textContent || "";
-      navigator.clipboard?.writeText(code).then(() => {
+      safeCopyText(code).then(() => {
         btn.textContent = "✓ 已复制";
         setTimeout(() => { btn.textContent = "复制"; }, 1200);
-      });
+      }).catch(() => showToast("复制失败", "warn"));
     });
   };
   bindCodeCopy(feed);
@@ -1595,7 +1595,7 @@ export function initAiConsole(deps) {
       cpBtn.type = "button";
       cpBtn.className = "btn btn-xs btn-ghost";
       cpBtn.textContent = "复制";
-      cpBtn.addEventListener("click", () => navigator.clipboard?.writeText(finalReply).then(() => showToast("已复制回复", "ok")));
+      cpBtn.addEventListener("click", () => safeCopyText(finalReply).then(() => showToast("已复制回复", "ok")).catch(() => showToast("复制失败", "warn")));
       footActs.appendChild(cpBtn);
       footActs.appendChild(viewBtn);
       botCard.appendChild(footActs);

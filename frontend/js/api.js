@@ -2,6 +2,183 @@
  * Report V2.0 后端 REST API 客户端封装与轻量 Toast 提示工具
  */
 
+/** 旧版或内网 HTTP 浏览器 structuredClone 兜底（兼容 Date / RegExp / Map / Set / Array / TypedArray / PlainObject 与循环引用）。 */
+if (typeof globalThis.structuredClone !== "function") {
+  globalThis.structuredClone = function structuredCloneFallback(value, seen = new WeakMap()) {
+    if (value === null || typeof value !== "object") return value;
+    if (seen.has(value)) return seen.get(value);
+    if (value instanceof Date) return new Date(value.getTime());
+    if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+    if (value instanceof ArrayBuffer) return value.slice(0);
+    if (ArrayBuffer.isView(value)) {
+      return new value.constructor(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+    }
+    if (Array.isArray(value)) {
+      const arr = [];
+      seen.set(value, arr);
+      for (let i = 0; i < value.length; i += 1) {
+        arr[i] = structuredCloneFallback(value[i], seen);
+      }
+      return arr;
+    }
+    if (value instanceof Map) {
+      const map = new Map();
+      seen.set(value, map);
+      value.forEach((v, k) => {
+        map.set(structuredCloneFallback(k, seen), structuredCloneFallback(v, seen));
+      });
+      return map;
+    }
+    if (value instanceof Set) {
+      const set = new Set();
+      seen.set(value, set);
+      value.forEach((v) => {
+        set.add(structuredCloneFallback(v, seen));
+      });
+      return set;
+    }
+    const out = {};
+    seen.set(value, out);
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = structuredCloneFallback(v, seen);
+    }
+    return out;
+  };
+}
+
+/** 内部内存纯文本剪贴板，用于非 HTTPS 局域网 HTTP 下读取剪贴板时的优雅降级。 */
+let _memClipboardText = "";
+
+/** 生成兼容非 HTTPS 局域网 HTTP 环境的标准 RFC4122 UUID v4。 */
+export function safeRandomUUID() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** 兼容非 HTTPS 局域网 HTTP 与模态 <dialog open>（Top Layer）的统一剪贴板纯文本写入。 */
+export async function safeCopyText(value) {
+  const text = String(value ?? "");
+  _memClipboardText = text;
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      /* 非安全上下文或权限受限时回退至隐藏 textarea + execCommand('copy') */
+    }
+  }
+  if (typeof document === "undefined" || !document.body) {
+    throw new Error("当前环境不支持剪贴板写入");
+  }
+  const openDialogs = document.querySelectorAll("dialog[open]");
+  const host = openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  host.append(textarea);
+  const prevActive = document.activeElement;
+  textarea.focus({ preventScroll: true });
+  textarea.select();
+  let copied = false;
+  const onCopy = (event) => {
+    if (event.clipboardData) {
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+      copied = true;
+    }
+  };
+  document.addEventListener("copy", onCopy);
+  try {
+    copied = document.execCommand("copy") || copied;
+  } catch {
+    /* 忽略同步复制异常 */
+  }
+  document.removeEventListener("copy", onCopy);
+  textarea.remove();
+  if (prevActive && typeof prevActive.focus === "function" && prevActive !== document.body) {
+    try { prevActive.focus({ preventScroll: true }); } catch { /* ignore */ }
+  }
+  if (!copied) {
+    throw new Error("浏览器拒绝访问剪贴板，请使用 Ctrl+C 或授予页面剪贴板权限");
+  }
+  return true;
+}
+
+/** 兼容非 HTTPS 环境的富剪贴板写入（优先 ClipboardItem HTML+Text，不可用或失败时降级 safeCopyText）。 */
+export async function safeWriteClipboardRich(html, plain = "") {
+  const plainStr = String(plain ?? "");
+  _memClipboardText = plainStr;
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.write === "function" &&
+    typeof window !== "undefined" &&
+    typeof window.ClipboardItem === "function"
+  ) {
+    try {
+      await navigator.clipboard.write([
+        new window.ClipboardItem({
+          "text/html": new Blob([String(html ?? "")], { type: "text/html" }),
+          "text/plain": new Blob([plainStr], { type: "text/plain" }),
+        }),
+      ]);
+      return true;
+    } catch {
+      /* 降级纯文本写入 */
+    }
+  }
+  try {
+    await safeCopyText(plainStr);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 兼容非 HTTPS 环境的剪贴板纯文本读取（不可用或被拒时安全回退内存剪贴板，绝不抛 TypeError）。 */
+export async function safeReadClipboardText(fallback = "") {
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt) {
+        _memClipboardText = txt;
+        return txt;
+      }
+    } catch {
+      /* 非 HTTPS 或用户未授权读取系统剪贴板，回退内部内存剪贴板 */
+    }
+  }
+  return fallback || _memClipboardText || "";
+}
+
+/** 兼容非 HTTPS 环境的富剪贴板条目读取（不可用或被拒时安全返回空数组）。 */
+export async function safeReadClipboardItems() {
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.read === "function") {
+    try {
+      return await navigator.clipboard.read();
+    } catch {
+      /* 非 HTTPS 或权限受限时返回空数组 */
+    }
+  }
+  return [];
+}
+
 export function showToast(message, level = "info", opts = null) {
   const stack = document.getElementById("toastStack");
   if (!stack) return;

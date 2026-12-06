@@ -5,7 +5,7 @@
  * - 数据字典（静态键值字典 + SQL 动态字典，供查询条件与报表字段翻译）
  */
 
-import { api, showToast, renderEditorSceneControls } from "./api.js";
+import { api, showToast, safeCopyText, renderEditorSceneControls } from "./api.js";
 import { t } from "./i18n.js";
 import { renderTsdbPanel, renderNlModelingPanel } from "./v20_studio_ui.js";
 
@@ -257,7 +257,7 @@ export class DataCenterUI {
         const menuItems = [
           {
             label: "复制编码 / 名称",
-            onClick: () => navigator.clipboard?.writeText(found.code || found.name || "").then(() => showToast(`已复制 ${found.code || found.name}`, "ok")),
+            onClick: () => safeCopyText(found.code || found.name || "").then(() => showToast(`已复制 ${found.code || found.name}`, "ok")).catch(() => showToast("复制失败", "warn")),
           },
         ];
         if (this.tab === "datasets") {
@@ -1186,7 +1186,7 @@ export class DataCenterUI {
     document.getElementById("btnDsCopyWebhook")?.addEventListener("click", async () => {
       syncDs();
       const cmd = `curl -X POST "${window.location.origin}/api/realtime/notify" -H "Content-Type: application/json" -d '{"dataset_codes":["${d.code || "ds_code"}"]}'`;
-      await navigator.clipboard?.writeText(cmd).catch(() => {});
+      await safeCopyText(cmd).catch(() => {});
       showToast("已复制 Webhook 实时通知命令", "ok");
     });
     if (d.id && d.code) {

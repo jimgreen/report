@@ -6,7 +6,7 @@
  * - assets：自定义字体管理与离线 GeoJSON 地图库
  */
 
-import { api, buildAuthHeaders, showToast } from "./api.js";
+import { api, buildAuthHeaders, showToast, safeCopyText } from "./api.js";
 import { renderEnterpriseOpsPanels } from "./enterprise_ui.js";
 import { t } from "./i18n.js";
 import { renderEdgeSyncPanel } from "./v20_studio_ui.js";
@@ -657,7 +657,7 @@ export class OpsUI {
     root.querySelectorAll("[data-pm-copy]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
-          await navigator.clipboard?.writeText(btn.dataset.pmCopy);
+          await safeCopyText(btn.dataset.pmCopy);
           showToast("已复制地址", "ok");
         } catch {
           showToast(btn.dataset.pmCopy, "info");
@@ -750,7 +750,7 @@ export class OpsUI {
     root.querySelectorAll("[data-share-copy]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const fullUrl = `${window.location.origin}${btn.dataset.shareCopy || ""}`;
-        await navigator.clipboard?.writeText(fullUrl).catch(() => {});
+        await safeCopyText(fullUrl).catch(() => {});
         showToast("已复制分享链接", "ok");
       });
     });

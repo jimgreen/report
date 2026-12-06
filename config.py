@@ -33,11 +33,13 @@ RUNTIME: str = ""
 # 默认激活业务场景编码
 SCENE: str = "general"
 
-# 默认 Web 服务监听地址与端口
+# 默认 Web 服务监听地址与多服务端口映射
 HOST: str = "127.0.0.1"
 PORT: int = 18085
 PORTS: dict[str, int] = {
     "web": 18085,
+    "print_bridge": 18099,
+    "standalone": 8088,
 }
 
 
@@ -228,11 +230,8 @@ SCENE_SETTINGS: dict[str, Any] = {
 
 
 def get_workspace_dir() -> Path:
-    """获取当前工作空间根目录。"""
-    env_ws = (os.environ.get("REPORT_WORKSPACE") or "").strip()
-    if env_ws:
-        return Path(env_ws).expanduser().resolve()
-    return _resolve_workspace_path(WORKSPACE)
+    """获取当前工作空间根目录（联动统一 get_workspace 与 REPORT_WORKSPACE）。"""
+    return get_workspace()
 
 
 def get_data_dir() -> Path:
@@ -275,15 +274,14 @@ def get_default_workspace_tab() -> str:
 
 
 def get_server_host() -> str:
-    """获取 Web 服务监听主机。"""
-    return (os.environ.get("REPORT_HOST") or os.environ.get("THREPORT_HOST") or str(HOST)).strip() or "127.0.0.1"
+    """获取 Web 服务监听主机（联动统一 get_host）。"""
+    return get_host()
 
 
 def get_server_port() -> int:
-    """获取 Web 服务监听端口。"""
-    raw = os.environ.get("REPORT_PORT") or os.environ.get("THREPORT_PORT") or str(PORT)
+    """获取 Web 服务监听端口（联动统一 get_port('web')）。"""
     try:
-        return normalize_port(raw, default=PORT)
+        return get_port("web")
     except ValueError:
         return int(PORT)
 
@@ -297,8 +295,8 @@ def get_server_reload() -> bool:
 
 
 def get_default_scene_code() -> str:
-    """获取全局默认业务场景编码。"""
-    return (os.environ.get("REPORT_DEFAULT_SCENE") or os.environ.get("REPORT_SCENE") or str(SCENE or "general")).strip() or "general"
+    """获取全局默认业务场景编码（联动统一 get_scene）。"""
+    return get_scene() or str(SCENE or "general").strip() or "general"
 
 
 def get_default_scene_name() -> str:
@@ -526,7 +524,12 @@ def resolve_config(
     resolved_ports = _default_ports_map()
     if use_env and prefix:
         for svc_key, default_p in list(resolved_ports.items()):
-            env_svc_port = _read_env(f"{prefix}_{_service_env_token(svc_key)}_PORT")
+            env_names = [f"{prefix}_{_service_env_token(svc_key)}_PORT"]
+            if svc_key == "web":
+                env_names.extend([f"{prefix}_PORT", "THREPORT_PORT"])
+            elif svc_key == "print_bridge":
+                env_names.append("PRINT_BRIDGE_PORT")
+            env_svc_port = _read_env(*env_names)
             if env_svc_port is not None and env_svc_port.strip():
                 resolved_ports[svc_key] = normalize_port(env_svc_port, default=default_p)
     if ports:
@@ -540,7 +543,12 @@ def resolve_config(
         if port_override:
             active_port = normalize_port(port, default=default_svc_port)
         elif use_env and prefix:
-            env_specific = _read_env(f"{prefix}_{_service_env_token(svc_key)}_PORT")
+            env_names = [f"{prefix}_{_service_env_token(svc_key)}_PORT"]
+            if svc_key == "web":
+                env_names.extend([f"{prefix}_PORT", "THREPORT_PORT"])
+            elif svc_key == "print_bridge":
+                env_names.append("PRINT_BRIDGE_PORT")
+            env_specific = _read_env(*env_names)
             active_port = normalize_port(env_specific, default=default_svc_port) if (env_specific is not None and env_specific.strip()) else default_svc_port
         else:
             active_port = default_svc_port
@@ -578,39 +586,48 @@ def get_config() -> RuntimeConfig:
         return _ACTIVE_CONFIG
 
 
-def get_workspace(override: str | os.PathLike[str] | None = None) -> Path:
-    if override is not None and os.fspath(override).strip():
-        return _resolve_workspace_path(override)
+def get_workspace(
+    workspace: str | os.PathLike[str] | None = None,
+    *,
+    root: str | os.PathLike[str] | None = None,
+) -> Path:
+    """获取生效的 workspace 根目录（兼容 ``root`` 基准目录参数、环境变量与动态修改 WORKSPACE）。"""
+    base = Path(root).resolve() if root is not None else PROJECT_ROOT
+    if workspace is not None and os.fspath(workspace).strip():
+        return _resolve_workspace_path(workspace, base_dir=base)
+    if root is not None or not get_config().path_overridden:
+        return resolve_config(base_dir=base).workspace
     return get_config().workspace
 
 
 def get_runtime(override: str | os.PathLike[str] | None = None) -> str:
     if override is not None:
         return normalize_subpath(override, field_name="runtime")
-    return get_config().runtime
+    return resolve_config().runtime if not get_config().path_overridden else get_config().runtime
 
 
 def get_scene(override: str | os.PathLike[str] | None = None) -> str:
     if override is not None:
         return normalize_subpath(override, field_name="scene")
-    return get_config().scene
+    return resolve_config().scene if not get_config().path_overridden else get_config().scene
 
 
 def get_host(override: str | None = None) -> str:
     if override is not None and str(override).strip():
         return normalize_host(override, default=HOST)
-    return get_config().host
+    return resolve_config().host if not get_config().overridden else get_config().host
 
 
 def get_port(service: str | None = None, *, override: int | str | None = None) -> int:
-    base_port = get_config().get_port(service)
+    base_cfg = resolve_config(service=service) if not get_config().overridden else get_config()
+    base_port = base_cfg.get_port(service)
     if override is not None and (not isinstance(override, str) or override.strip()):
         return normalize_port(override, default=base_port)
     return base_port
 
 
 def get_ports() -> dict[str, int]:
-    return get_config().ports_dict
+    return resolve_config().ports_dict if not get_config().overridden else get_config().ports_dict
 
 
 def get_scene_dir(
@@ -619,8 +636,8 @@ def get_scene_dir(
     scene: str | os.PathLike[str] | None = None,
 ) -> Path:
     if workspace is None and runtime is None and scene is None:
-        return get_config().scene_dir
-    current = get_config()
+        return resolve_config().scene_dir if not get_config().path_overridden else get_config().scene_dir
+    current = resolve_config() if not get_config().path_overridden else get_config()
     return RuntimeConfig(
         workspace=get_workspace(workspace) if workspace is not None else current.workspace,
         runtime=get_runtime(runtime) if runtime is not None else current.runtime,

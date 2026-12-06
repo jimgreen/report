@@ -1,4 +1,4 @@
-"""Report 零依赖本地静默直连打印桥接代理（监听 127.0.0.1:18099）。
+"""Report 零依赖本地静默直连打印桥接代理（默认地址与端口读取 config.py）。
 
 启动方式：
     python tools/print_bridge.py
@@ -129,18 +129,46 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": str(exc)})
 
 
-def main(argv: list[str] | None = None) -> None:
+def create_print_bridge_server(
+    host: str | None = None,
+    port: int | None = None,
+) -> HTTPServer:
+    """构建打印桥接 HTTPServer（未传 host/port 时回退 config.py，显式 port=0 原样保留用于随机空闲端口）。"""
+    resolved_host = (host or "").strip() or app_config.get_host()
+    resolved_port = 0 if port == 0 else (int(port) if port is not None else app_config.get_port("print_bridge"))
+    return HTTPServer((resolved_host, resolved_port), _Handler)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建打印桥接代理命令行参数解析器。"""
     parser = argparse.ArgumentParser(description="Report 本地静默直连打印桥接代理")
     app_config.add_workspace_scene_args(parser)
-    parser.add_argument("--port", type=int, default=None, help="监听端口（默认 PRINT_BRIDGE_PORT 或 18099）")
+    parser.add_argument(
+        "--host",
+        default=None,
+        help=f"监听主机地址（默认 config.HOST: {app_config.get_host()}）",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help=f"监听端口（默认 config.PORTS['print_bridge']: {app_config.get_port('print_bridge')}，支持 0 随机分配）",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_arg_parser()
     args = parser.parse_args(argv)
     eff = app_config.apply_cli_overrides(args)
-    port = int(args.port) if args.port is not None else int(os.environ.get("PRINT_BRIDGE_PORT", "18099"))
+    server = create_print_bridge_server(host=args.host, port=args.port)
+    bind_host, bind_port = server.server_address[0], server.server_address[1]
+    rt_tag = f", runtime={eff['runtime']}" if eff.get("runtime") else ""
     print(
-        f"[Report Print Bridge] listening on http://127.0.0.1:{port} "
-        f"(workspace={eff['workspace_code']}@{eff['workspace_dir']}, scene={eff['scene']})"
+        f"[Report Print Bridge] listening on http://{bind_host}:{bind_port} "
+        f"(workspace={eff['workspace_code']}@{eff['workspace_dir']}{rt_tag}, scene={eff['scene']})"
     )
-    HTTPServer(("127.0.0.1", port), _Handler).serve_forever()
+    server.serve_forever()
 
 
 if __name__ == "__main__":

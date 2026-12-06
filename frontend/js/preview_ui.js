@@ -4,7 +4,7 @@
  * - 大屏预览：支持多页自动轮播、点击联动传参、定时刷新、单图看底层数据、单图导出 PNG、全屏沉浸与只读分享
  */
 
-import { api, showToast } from "./api.js";
+import { api, showToast, safeCopyText } from "./api.js";
 import { captureChartImagesFromDom, getChinaRegions, openPrintCalibrationModal } from "./enterprise_ui.js";
 import { shouldUseVirtualTable, mountVirtualTable } from "./virtual_table.js";
 import { evaluateWidgetAlerts, exportDashboardCanvasPng, exportReportPaperPng, exportWidgetCanvasPng, renderBiWidget } from "./charts.js";
@@ -1396,13 +1396,13 @@ export class PreviewUI {
         {
           label: "复制单元格内容",
           kbd: "Ctrl+C",
-          onClick: () => navigator.clipboard?.writeText(cellTxt).then(() => showToast("已复制单元格内容", "ok")),
+          onClick: () => safeCopyText(cellTxt).then(() => showToast("已复制单元格内容", "ok")).catch(() => showToast("复制失败", "warn")),
         },
         {
           label: "复制整行 (TSV)",
           onClick: () => {
             const rowTxt = trEl ? [...trEl.querySelectorAll("td[data-c]")].map((el) => el.textContent.trim()).join("\t") : cellTxt;
-            navigator.clipboard?.writeText(rowTxt).then(() => showToast("已复制整行数据", "ok"));
+            safeCopyText(rowTxt).then(() => showToast("已复制整行数据", "ok")).catch(() => showToast("复制失败", "warn"));
           },
         },
         { sep: true },

@@ -20,6 +20,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from backend.config import get_host as _get_default_host, get_port as _get_default_port
+
 
 def extract_dataset_codes_recursive(obj: Any) -> set[str]:
     """递归提取大屏/表单/文档配置 JSON 中引用的全部 datasetCode 编码。"""
@@ -48,13 +50,17 @@ def render_standalone_start_py(site_code: str, site_name: str) -> str:
     doc_name = re.sub(r'[\r\n"\\]+', " ", str(site_name or "")).strip()[:120]
     site_code_lit = json.dumps(str(site_code or ""), ensure_ascii=False)
     site_name_lit = json.dumps(str(site_name or ""), ensure_ascii=False)
+    default_host = _get_default_host()
+    default_port = _get_default_port("standalone")
+    web_port = _get_default_port("web")
+    default_host_lit = json.dumps(default_host, ensure_ascii=False)
     return f'''#!/usr/bin/env python3
 """{doc_name} ({doc_code}) — 独立全栈运行服务（静态前端 + 数据源配置 + 实时数据库/REST API 接口）。
 
 特性：
 1. 零第三方依赖开箱即跑（标准库支持 SQLite 实时 SQL 查询、REST HTTP API 取数、JSON 数据源与静态快照兜底）；
 2. 若目标服务器已安装 pymysql / psycopg2 / sqlalchemy，自动原生直连 MySQL / PostgreSQL / Oracle / MSSQL；
-3. 支持 `--api-proxy http://主平台:18085` 将未命中本地的接口透传至主平台。
+3. 支持 `--api-proxy http://主平台:{web_port}` 将未命中本地的接口透传至主平台。
 """
 from __future__ import annotations
 
@@ -87,6 +93,8 @@ mimetypes.add_type("image/svg+xml", ".svg")
 BASE_DIR = Path(__file__).resolve().parent
 SITE_CODE = {site_code_lit}
 SITE_NAME = {site_name_lit}
+DEFAULT_HOST = {default_host_lit}
+DEFAULT_PORT = {default_port}
 
 _DANGEROUS_SQL_RE = re.compile(
     r"\\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|ATTACH|DETACH|PRAGMA|VACUUM|GRANT|REVOKE|CREATE|CALL|EXEC|EXECUTE|MERGE|COPY|EXPORT|INSTALL|LOAD_FILE|LOAD_EXTENSION|PG_READ_FILE)\\b|\\bINTO\\s+(OUTFILE|DUMPFILE)\\b|\\bREPLACE\\s+INTO\\b",
@@ -709,21 +717,27 @@ def _find_free_port(host: str, start_port: int, max_tries: int = 50) -> int:
 def main():
     os.chdir(str(BASE_DIR))
     ap = argparse.ArgumentParser(description="Report 独立全栈网站启动器（内置数据库与 API 实时查询引擎）")
-    ap.add_argument("--port", type=int, default=8088, help="起始监听端口（默认 8088，占用时自动顺延）")
-    ap.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
-    ap.add_argument("--api-proxy", default="", help="可选：未命中本地接口时代理至主平台，如 http://127.0.0.1:18085")
+    ap.add_argument("--port", type=int, default=None, help=f"起始监听端口（默认 {{DEFAULT_PORT}}，占用时自动顺延；支持 0 随机分配）")
+    ap.add_argument("--host", default=None, help=f"监听地址（默认 {{DEFAULT_HOST}}）")
+    ap.add_argument("--api-proxy", default="", help="可选：未命中本地接口时代理至主平台，如 http://{default_host}:{web_port}")
     ap.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
     ap.add_argument("--allow-write", action="store_true", help="允许受控的单表 UPDATE 写回接口（默认只读）")
     ap.add_argument("--write-token", default="", help="可选：开启 --allow-write 时的写回鉴权令牌（也可用 SITE_WRITE_TOKEN 环境变量）")
     args = ap.parse_args()
     engine = StandaloneDataEngine()
-    port = _find_free_port(args.host, int(args.port or 8088))
-    if port != int(args.port or 8088):
-        print(f"[Info] 端口 {{args.port}} 已被占用，已自动切换至空闲端口 {{port}}")
+    host = (args.host or "").strip() or DEFAULT_HOST
+    if args.port == 0:
+        port = 0
+    else:
+        req_port = int(args.port) if args.port is not None else DEFAULT_PORT
+        port = _find_free_port(host, req_port)
+        if port != req_port:
+            print(f"[Info] 端口 {{req_port}} 已被占用，已自动切换至空闲端口 {{port}}")
     socketserver.ThreadingTCPServer.allow_reuse_address = True
-    with socketserver.ThreadingTCPServer((args.host, port), make_handler(engine, args.api_proxy, allow_write=bool(args.allow_write), write_token=str(args.write_token or "").strip())) as httpd:
-        open_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
-        url = f"http://{{open_host}}:{{port}}/"
+    with socketserver.ThreadingTCPServer((host, port), make_handler(engine, args.api_proxy, allow_write=bool(args.allow_write), write_token=str(args.write_token or "").strip())) as httpd:
+        actual_port = httpd.server_address[1]
+        open_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+        url = f"http://{{open_host}}:{{actual_port}}/"
         print(f"[Report Standalone Fullstack] {{SITE_NAME}} ({{SITE_CODE}}) running at {{url}}")
         print(f"  - Datasources: {{len(engine.datasources)}} | Datasets: {{len(engine.datasets)}} | Live API: {{url}}api/health")
         print("  - 按 Ctrl+C 停止服务")
@@ -748,6 +762,7 @@ def render_standalone_start_bat(site_name: str, site_code: str) -> str:
     """生成 Windows 小白双击启动脚本（自动探测 Python，无 Python 时自动降级直接打开纯静态 index.html）。"""
     safe_name = _sanitize_shell_label(site_name or site_code or "Web门户")
     safe_code = _sanitize_shell_label(site_code or "site")
+    default_port = _get_default_port("standalone")
     return (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
@@ -762,7 +777,7 @@ def render_standalone_start_bat(site_name: str, site_code: str) -> str:
         "if not defined PY_CMD (where python3 >nul 2>nul && (python3 --version >nul 2>nul && set PY_CMD=python3))\r\n"
         "if defined PY_CMD (\r\n"
         "  echo [OK] 已检测到 Python 环境，正在启动全栈本地服务（自动寻找空闲端口并打开浏览器）...\r\n"
-        "  %PY_CMD% start_site.py --port 8088\r\n"
+        f"  %PY_CMD% start_site.py --port {default_port}\r\n"
         "  pause\r\n"
         "  exit /b 0\r\n"
         ")\r\n"
@@ -777,14 +792,15 @@ def render_standalone_start_command(site_name: str, site_code: str) -> str:
     """生成 macOS 双击即用的 .command 启动脚本。"""
     safe_name = _sanitize_shell_label(site_name or site_code or "Web门户")
     safe_code = _sanitize_shell_label(site_code or "site")
+    default_port = _get_default_port("standalone")
     return (
         "#!/usr/bin/env bash\n"
         'cd "$(dirname "$0")"\n'
         f'echo "正在启动：{safe_name} ({safe_code}) ..."\n'
         "if command -v python3 >/dev/null 2>&1; then\n"
-        "  python3 start_site.py --port 8088\n"
+        f"  python3 start_site.py --port {default_port}\n"
         "elif command -v python >/dev/null 2>&1; then\n"
-        "  python start_site.py --port 8088\n"
+        f"  python start_site.py --port {default_port}\n"
         "else\n"
         '  echo "未检测到 Python 3，正在降级直接打开纯静态 index.html ..."\n'
         "  open index.html\n"
@@ -794,6 +810,7 @@ def render_standalone_start_command(site_name: str, site_code: str) -> str:
 
 def render_standalone_start_sh(site_code: str) -> str:
     safe_sc = _sanitize_shell_label(site_code)
+    default_port = _get_default_port("standalone")
     return (
         "#!/usr/bin/env bash\n"
         "set -e\n"
@@ -804,5 +821,5 @@ def render_standalone_start_sh(site_code: str) -> str:
         "  exit 1\n"
         "fi\n"
         f'echo "Starting Report Standalone Fullstack Site ({safe_sc}) ..."\n'
-        '"$PY_BIN" start_site.py --host 0.0.0.0 --port 8088 --no-browser "$@"\n'
+        f'"$PY_BIN" start_site.py --host 0.0.0.0 --port {default_port} --no-browser "$@"\n'
     )

@@ -1216,6 +1216,75 @@
 []
   </script>
   <script>
+    /** 非 HTTPS / 旧版浏览器 structuredClone 与剪贴板兼容兜底（支持离线 file:// 单文件打开）。 */
+    if (typeof globalThis.structuredClone !== "function") {
+      globalThis.structuredClone = function structuredCloneFallback(value, seen = new WeakMap()) {
+        if (value === null || typeof value !== "object") return value;
+        if (seen.has(value)) return seen.get(value);
+        if (value instanceof Date) return new Date(value.getTime());
+        if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+        if (Array.isArray(value)) {
+          const arr = [];
+          seen.set(value, arr);
+          for (let i = 0; i < value.length; i += 1) arr[i] = structuredCloneFallback(value[i], seen);
+          return arr;
+        }
+        if (value instanceof Map) {
+          const map = new Map();
+          seen.set(value, map);
+          value.forEach((v, k) => map.set(structuredCloneFallback(k, seen), structuredCloneFallback(v, seen)));
+          return map;
+        }
+        if (value instanceof Set) {
+          const set = new Set();
+          seen.set(value, set);
+          value.forEach((v) => set.add(structuredCloneFallback(v, seen)));
+          return set;
+        }
+        const out = {};
+        seen.set(value, out);
+        for (const [k, v] of Object.entries(value)) out[k] = structuredCloneFallback(v, seen);
+        return out;
+      };
+    }
+
+    async function safeCopyText(value) {
+      const text = String(value ?? "");
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch { /* 非 HTTPS 环境回退至 execCommand('copy') */ }
+      }
+      const openDialogs = document.querySelectorAll("dialog[open]");
+      const host = openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "0";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
+      ta.style.pointerEvents = "none";
+      host.append(ta);
+      ta.focus({ preventScroll: true });
+      ta.select();
+      let copied = false;
+      const onCopy = (ev) => {
+        if (ev.clipboardData) {
+          ev.clipboardData.setData("text/plain", text);
+          ev.preventDefault();
+          copied = true;
+        }
+      };
+      document.addEventListener("copy", onCopy);
+      try { copied = document.execCommand("copy") || copied; } catch { /* ignore */ }
+      document.removeEventListener("copy", onCopy);
+      ta.remove();
+      if (!copied) throw new Error("剪贴板写入失败");
+      return true;
+    }
+
     const I18N_DICT = {
       "zh-CN": {
         "brand.title": "Report 使用说明书",
@@ -1671,7 +1740,7 @@
         btn.addEventListener("click", async () => {
           const code = btn.closest(".code-wrap")?.querySelector("pre")?.textContent || "";
           try {
-            await navigator.clipboard.writeText(code);
+            await safeCopyText(code);
             btn.textContent = t("act.copied");
             setTimeout(() => { btn.textContent = t("act.copy"); }, 1500);
           } catch { /* ignore */ }

@@ -8,6 +8,8 @@
 import {
   api,
   showToast,
+  safeWriteClipboardRich,
+  safeReadClipboardItems,
   renderEditorSceneControls,
   buildDatasetSelectOptionsHtml,
   buildFieldSelectOptionsHtml,
@@ -1372,19 +1374,8 @@ export class ScreenDesigner {
       nativeEvent.preventDefault();
       nativeEvent.clipboardData.setData("text/html", fullHtml);
       nativeEvent.clipboardData.setData("text/plain", plainText);
-    } else if (navigator.clipboard && window.ClipboardItem) {
-      try {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": new Blob([fullHtml], { type: "text/html" }),
-            "text/plain": new Blob([plainText], { type: "text/plain" }),
-          }),
-        ]);
-      } catch {
-        await navigator.clipboard.writeText(plainText).catch(() => {});
-      }
     } else {
-      await navigator.clipboard?.writeText(plainText).catch(() => {});
+      await safeWriteClipboardRich(fullHtml, plainText);
     }
 
     if (isCut) {
@@ -1400,15 +1391,15 @@ export class ScreenDesigner {
     let htmlStr = clipboardData?.getData?.("text/html") || "";
     let plainStr = clipboardData?.getData?.("text/plain") || "";
 
-    if (!htmlStr && !plainStr && !clipboardData && navigator.clipboard?.read) {
-      try {
-        const items = await navigator.clipboard.read();
-        for (const item of items) {
+    if (!htmlStr && !plainStr && !clipboardData) {
+      const items = await safeReadClipboardItems();
+      for (const item of items) {
+        try {
           if (item.types.includes("text/html")) htmlStr = await (await item.getType("text/html")).text();
           if (item.types.includes("text/plain")) plainStr = await (await item.getType("text/plain")).text();
           if (htmlStr || plainStr) break;
-        }
-      } catch { /* ignore */ }
+        } catch { /* ignore */ }
+      }
     }
 
     const crossMem = readCrossTemplateClip();

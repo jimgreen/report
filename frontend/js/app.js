@@ -3,7 +3,7 @@
  * 管理全局视图路由、工作台智能生成、版本历史回滚、带密码分享、轻量登录态与运维调度中心。
  */
 
-import { api, showToast, bindModalTabs, renderSceneIconSvg, openQuickImportTableModal, openRebindDatasetModal } from "./api.js";
+import { api, showToast, safeCopyText, bindModalTabs, renderSceneIconSvg, openQuickImportTableModal, openRebindDatasetModal } from "./api.js";
 import { initAiConsole } from "./ai_console.js";
 import { renderBiWidget } from "./charts.js";
 import { ScreenDesigner } from "./designer_screen.js";
@@ -420,7 +420,7 @@ function openShareModal(targetType, targetId) {
           <label>JS SDK</label><input class="ctrl-input mono" value='${sdkCode.replace(/'/g, "&apos;")}' readonly />
         </div>
       `;
-      await navigator.clipboard?.writeText(passcode ? `${fullUrl} 提取码:${passcode}` : fullUrl).catch(() => {});
+      await safeCopyText(passcode ? `${fullUrl} 提取码:${passcode}` : fullUrl).catch(() => {});
       showToast(t("msg.copied"), "ok");
     } catch (err) { showToast(err.message, "danger"); }
   });
@@ -4150,7 +4150,7 @@ function initWorkspaceContextMenu() {
       {
         label: "复制模板编码",
         onClick: () => {
-          if (item?.code) navigator.clipboard?.writeText(item.code).then(() => showToast(`已复制编码 ${item.code}`, "ok"));
+          if (item?.code) safeCopyText(item.code).then(() => showToast(`已复制编码 ${item.code}`, "ok")).catch(() => showToast("复制失败", "warn"));
         },
       },
       {

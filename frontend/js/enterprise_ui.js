@@ -6,7 +6,7 @@
  * 4. 在线填报附件上传与省市区三级级联选择控件
  */
 
-import { api, showToast } from "./api.js";
+import { api, showToast, safeCopyText } from "./api.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -284,7 +284,7 @@ export async function renderEnterpriseOpsPanels(container, ctx) {
 
     host.querySelector("#entMcpCopy")?.addEventListener("click", async () => {
       try {
-        await navigator.clipboard?.writeText(JSON.stringify(mcp.client_config_example || {}, null, 2));
+        await safeCopyText(JSON.stringify(mcp.client_config_example || {}, null, 2));
         showToast("MCP 客户端配置 JSON 已复制", "ok");
       } catch {
         showToast("已生成配置，请手动复制", "ok");
