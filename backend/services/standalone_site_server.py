@@ -135,6 +135,7 @@ class StandaloneDataEngine:
         self.datasources: list[dict[str, Any]] = _load_json("config/datasources.json", [])
         self.datasets: list[dict[str, Any]] = _load_json("config/datasets.json", [])
         self.api_config: dict[str, Any] = _load_json("config/api_config.json", {{}})
+        self.env_vars: dict[str, Any] = _load_json("config/env_vars.json", {{}})
         self.bundle: dict[str, Any] = _load_json("data/site_bundle.json", {{}})
         self.ds_by_id: dict[int, dict[str, Any]] = {{int(s["id"]): s for s in self.datasources if s.get("id") is not None}}
         self.dset_by_code: dict[str, dict[str, Any]] = {{str(d["code"]): d for d in self.datasets if d.get("code")}}
@@ -280,6 +281,42 @@ class StandaloneDataEngine:
         fields = list(rows[0].keys()) if rows else list(dset.get("fields") or [])
         return fields, rows
 
+    def _resolve_env_cfg(self, obj: Any) -> Any:
+        """按 config/env_vars.json（当前激活环境）与白名单环境变量 REPORT_DS_* 动态解析数据源配置中的占位符。"""
+        active = str((self.env_vars or {{}}).get("active_profile") or "default")
+        var_map: dict[str, str] = {{}}
+        for item in ((self.env_vars or {{}}).get("vars") or []):
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            vn = str(item["name"])
+            vals = item.get("values") or {{}}
+            v = str(vals.get(active) or vals.get("default") or item.get("effective_value") or "").strip()
+            var_map[vn] = v
+
+        def _sub(x: Any) -> Any:
+            if isinstance(x, str):
+                if "${{" not in x:
+                    return x
+                def _rep(m: re.Match) -> str:
+                    k = m.group(1)
+                    if k.startswith(("REPORT_DS_", "DS_ENV_")) and k in os.environ:
+                        rv = os.environ.get(k, "")
+                    elif k in var_map:
+                        rv = os.environ.get(f"REPORT_DS_{{k}}", "") or var_map.get(k, "")
+                    else:
+                        return ""
+                    if rv and m.end() < len(x) and x[m.end()] in ("/", "\\\\"):
+                        rv = rv.rstrip("/\\\\") or rv
+                    return rv
+                return re.sub(r"\\$\\{{([A-Za-z_][A-Za-z0-9_]*)\\}}", _rep, x)
+            if isinstance(x, dict):
+                return {{kk: _sub(vv) for kk, vv in x.items()}}
+            if isinstance(x, list):
+                return [_sub(vv) for vv in x]
+            return x
+
+        return _sub(obj)
+
     def execute_dataset(self, code: str, runtime_params: dict[str, Any] | None = None, limit: int = 1000) -> dict[str, Any]:
         dset = self.dset_by_code.get(code)
         if not dset:
@@ -290,7 +327,7 @@ class StandaloneDataEngine:
         params = self._resolve_params(dset, runtime_params or {{}})
         src = self.ds_by_id.get(int(dset["datasource_id"])) if dset.get("datasource_id") is not None else None
         s_type = str((src or {{}}).get("type") or dset.get("type") or "sqlite").lower()
-        src_cfg = (src or {{}}).get("config") or {{}}
+        src_cfg = self._resolve_env_cfg((src or {{}}).get("config") or {{}})
         try:
             if s_type == "json":
                 raw_data = src_cfg.get("data") or []

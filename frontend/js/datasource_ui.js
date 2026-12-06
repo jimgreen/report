@@ -72,6 +72,7 @@ export class DataCenterUI {
     this._tsdbState = {};
     this._nlState = {};
     this.sourceTypes = FALLBACK_SOURCE_TYPES;
+    this.envVarsConfig = { active_profile: "default", profiles: ["default", "test", "prod"], vars: [] };
     this._bound = false;
   }
 
@@ -85,6 +86,13 @@ export class DataCenterUI {
         if (this.tab === "sources" && this.draft) this.renderEditor();
       }
     }).catch(() => { /* keep fallback */ });
+
+    this._refreshEnvVars().then(() => {
+      if (this.tab === "sources" && this.draft) this.renderEditor();
+    });
+
+    document.getElementById("btnDcEnvVars")?.addEventListener("click", () => this._openEnvVarsModal());
+    document.getElementById("btnDcBatchMigrate")?.addEventListener("click", () => this._openBatchMigrateModal());
 
     document.getElementById("dcTabGroup").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-dc-tab]");
@@ -344,19 +352,39 @@ export class DataCenterUI {
       ? `<span class="badge badge-warn" title="${esc(meta.install_hint || meta.driver_note || "")}">${t("dc.driverMissing")}</span>`
       : `<span class="badge badge-ok" title="${esc(meta.driver_note || "")}">${meta.driver_note || t("dc.driverReady")}</span>`;
 
+    const dirAliases = this._getDirAliases();
+    const hostVars = (this.envVarsConfig?.vars || []).filter((v) => v.kind === "db_host" || v.kind === "general");
+    const apiVars = (this.envVarsConfig?.vars || []).filter((v) => v.kind === "api_base" || v.kind === "general");
+    const varDataListsHtml = `
+      <datalist id="dcVarHostList">${hostVars.map((v) => `<option value="\${${esc(v.name)}}">${esc(v.effective_value || v.name)}</option>`).join("")}</datalist>
+      <datalist id="dcVarApiList">${apiVars.map((v) => `<option value="\${${esc(v.name)}}">${esc(v.effective_value || v.name)}</option>`).join("")}</datalist>
+    `;
+    const renderPathRowWithAlias = (inputId, rawPath, extraCols = "", extraHtml = "") => {
+      const split = this._splitPathByDirAlias(rawPath);
+      const aliasOpts = `<option value="">绝对路径</option>` + dirAliases.map((v) =>
+        `<option value="${esc(v.name)}" ${split.alias === v.name ? "selected" : ""}>${esc(v.name)}</option>`
+      ).join("");
+      const resolvedPrev = this._resolvePreviewValue(rawPath);
+      const showPrev = String(rawPath || "").includes("${");
+      return `
+        <div class="prop-grid" style="grid-template-columns:76px 124px 1fr auto${extraCols};">
+          <label>${t("dc.path")}</label>
+          <select class="ctrl-select mono" id="srcDirAlias" title="选择目录挂载点">${aliasOpts}</select>
+          <input class="ctrl-input mono" id="${inputId}" value="${esc(split.alias ? split.sub : rawPath)}" placeholder="${split.alias ? "子路径 (如 biz/sales.db)" : t("dc.pathPlaceholder")}" />
+          <button type="button" class="btn btn-primary" id="btnBrowseDbTree">${t("act.browseFile")}</button>
+          ${extraHtml}
+        </div>
+        <div class="dc-var-preview mono" id="srcPathResolvedPreview" style="${showPrev ? "" : "display:none;"}">→ ${esc(resolvedPrev)}</div>
+      `;
+    };
+
     let cfgFieldHtml = "";
     if (d.type === "sqlite" || d.type === "duckdb") {
-      cfgFieldHtml = `
-        <div class="prop-grid" style="grid-template-columns:76px 1fr auto;">
-          <label>${t("dc.path")}</label>
-          <input class="ctrl-input mono" id="srcSqlitePath" value="${esc(cfg.path)}" readonly placeholder="${t("dc.pathPlaceholder")}" style="cursor:pointer;" />
-          <button type="button" class="btn btn-primary" id="btnBrowseDbTree">${t("act.browseFile")}</button>
-        </div>
-      `;
+      cfgFieldHtml = renderPathRowWithAlias("srcSqlitePath", cfg.path || "");
     } else if (d.type === "mongodb") {
       cfgFieldHtml = `
         <div class="prop-grid" style="grid-template-columns:76px 1fr 52px 86px 76px 1fr;">
-          <label>Host</label><input class="ctrl-input mono" id="srcHost" value="${esc(cfg.host || "127.0.0.1")}" />
+          <label>Host</label><input class="ctrl-input mono" id="srcHost" list="dcVarHostList" value="${esc(cfg.host || "127.0.0.1")}" />
           <label>Port</label><input type="number" class="ctrl-input mono" id="srcPort" value="${cfg.port || 27017}" />
           <label>DB</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.database)}" />
           <label>User</label><input class="ctrl-input mono" id="srcUser" value="${esc(cfg.user)}" />
@@ -370,7 +398,7 @@ export class DataCenterUI {
     } else if (d.type === "redis") {
       cfgFieldHtml = `
         <div class="prop-grid" style="grid-template-columns:76px 1fr 52px 86px 56px 72px;">
-          <label>Host</label><input class="ctrl-input mono" id="srcHost" value="${esc(cfg.host || "127.0.0.1")}" />
+          <label>Host</label><input class="ctrl-input mono" id="srcHost" list="dcVarHostList" value="${esc(cfg.host || "127.0.0.1")}" />
           <label>Port</label><input type="number" class="ctrl-input mono" id="srcPort" value="${cfg.port || 6379}" />
           <label>DB</label><input type="number" class="ctrl-input mono" id="srcRedisDb" min="0" max="15" value="${cfg.db ?? 0}" />
           <label>Pass</label><input type="password" class="ctrl-input" id="srcPass" value="${esc(cfg.password)}" />
@@ -380,7 +408,7 @@ export class DataCenterUI {
     } else if (d.type === "milvus") {
       cfgFieldHtml = `
         <div class="prop-grid" style="grid-template-columns:76px 1fr 52px 86px 76px 1fr;">
-          <label>Host</label><input class="ctrl-input mono" id="srcHost" value="${esc(cfg.host || "127.0.0.1")}" />
+          <label>Host</label><input class="ctrl-input mono" id="srcHost" list="dcVarHostList" value="${esc(cfg.host || "127.0.0.1")}" />
           <label>Port</label><input type="number" class="ctrl-input mono" id="srcPort" value="${cfg.port || 19530}" />
           <label>DB</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.database || "default")}" />
           <label>Token</label><input type="password" class="ctrl-input mono" id="srcToken" value="${esc(cfg.token)}" placeholder="root:Milvus / API Key" />
@@ -389,13 +417,13 @@ export class DataCenterUI {
             <option value="0" ${!cfg.useRestApi ? "selected" : ""}>Auto</option>
             <option value="1" ${cfg.useRestApi ? "selected" : ""}>REST v2</option>
           </select>
-          <label>URI</label><input class="ctrl-input mono" id="srcUri" value="${esc(cfg.uri)}" placeholder="http://127.0.0.1:19530" />
+          <label>URI</label><input class="ctrl-input mono" id="srcUri" list="dcVarApiList" value="${esc(cfg.uri)}" placeholder="http://127.0.0.1:19530" />
         </div>
       `;
     } else if (d.type === "tdengine") {
       cfgFieldHtml = `
         <div class="prop-grid" style="grid-template-columns:76px 1fr 52px 86px 76px 1fr;">
-          <label>Host</label><input class="ctrl-input mono" id="srcHost" value="${esc(cfg.host || "127.0.0.1")}" />
+          <label>Host</label><input class="ctrl-input mono" id="srcHost" list="dcVarHostList" value="${esc(cfg.host || "127.0.0.1")}" />
           <label>Port</label><input type="number" class="ctrl-input mono" id="srcPort" value="${cfg.port || 6041}" />
           <label>DB</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.database || "")}" />
           <label>User</label><input class="ctrl-input mono" id="srcUser" value="${esc(cfg.user || "root")}" />
@@ -405,23 +433,23 @@ export class DataCenterUI {
     } else if (d.type === "influxdb") {
       cfgFieldHtml = `
         <div class="prop-grid" style="grid-template-columns:76px 1fr 64px 1fr;">
-          <label>URL</label><input class="ctrl-input mono" id="srcApiUrl" value="${esc(cfg.url || "http://127.0.0.1:8086")}" />
+          <label>URL</label><input class="ctrl-input mono" id="srcApiUrl" list="dcVarApiList" value="${esc(cfg.url || "http://127.0.0.1:8086")}" />
           <label>Org</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.org || cfg.database || "")}" />
           <label>Token</label><input type="password" class="ctrl-input mono" id="srcToken" value="${esc(cfg.token || "")}" />
         </div>
       `;
     } else if (d.type === "websocket") {
-      cfgFieldHtml = `<div class="prop-grid" style="grid-template-columns:76px 1fr;"><label>WS URL</label><input class="ctrl-input mono" id="srcApiUrl" value="${esc(cfg.url || "ws://127.0.0.1:9001/stream")}" /></div>`;
+      cfgFieldHtml = `<div class="prop-grid" style="grid-template-columns:76px 1fr;"><label>WS URL</label><input class="ctrl-input mono" id="srcApiUrl" list="dcVarApiList" value="${esc(cfg.url || "ws://127.0.0.1:9001/stream")}" /></div>`;
     } else if (d.type === "mqtt") {
       cfgFieldHtml = `
         <div class="prop-grid" style="grid-template-columns:76px 1fr 52px 86px 76px 1fr;">
-          <label>Host</label><input class="ctrl-input mono" id="srcHost" value="${esc(cfg.host || "127.0.0.1")}" />
+          <label>Host</label><input class="ctrl-input mono" id="srcHost" list="dcVarHostList" value="${esc(cfg.host || "127.0.0.1")}" />
           <label>Port</label><input type="number" class="ctrl-input mono" id="srcPort" value="${cfg.port || 1883}" />
           <label>Topic</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.topic || "energy/#")}" />
         </div>
       `;
     } else if (d.type === "api") {
-      cfgFieldHtml = `<div class="prop-grid" style="grid-template-columns:76px 1fr 64px 100px;"><label>URL</label><input class="ctrl-input mono" id="srcApiUrl" value="${esc(cfg.url)}" /><label>Method</label><select class="ctrl-select" id="srcApiMethod"><option value="GET" ${cfg.method !== "POST" ? "selected" : ""}>GET</option><option value="POST" ${cfg.method === "POST" ? "selected" : ""}>POST</option></select></div>`;
+      cfgFieldHtml = `<div class="prop-grid" style="grid-template-columns:76px 1fr 64px 100px;"><label>URL</label><input class="ctrl-input mono" id="srcApiUrl" list="dcVarApiList" value="${esc(cfg.url)}" /><label>Method</label><select class="ctrl-select" id="srcApiMethod"><option value="GET" ${cfg.method !== "POST" ? "selected" : ""}>GET</option><option value="POST" ${cfg.method === "POST" ? "selected" : ""}>POST</option></select></div>`;
     } else if (d.type === "json") {
       const rawJson = typeof cfg.data === "string" ? cfg.data : JSON.stringify(cfg.data || [], null, 2);
       cfgFieldHtml = `<textarea class="ctrl-textarea mono" id="srcJsonData" rows="5">${rawJson}</textarea>`;
@@ -429,22 +457,12 @@ export class DataCenterUI {
       cfgFieldHtml = `<textarea class="ctrl-textarea mono" id="srcCsvText" rows="5">${cfg.csvText || ""}</textarea>`;
     } else if (d.type === "efile") {
       cfgFieldHtml = `
-        <div class="prop-grid" style="grid-template-columns:76px 1fr auto 72px 130px;">
-          <label>${t("dc.path")}</label>
-          <input class="ctrl-input mono" id="srcFilePath" value="${esc(cfg.path)}" readonly placeholder="${t("dc.pathPlaceholder")}" style="cursor:pointer;" />
-          <button type="button" class="btn btn-primary" id="btnBrowseDbTree">${t("act.browseFile")}</button>
-          <label>Table</label>
-          <input class="ctrl-input mono" id="srcFileTable" value="${esc(cfg.table)}" placeholder="默认首表" />
-        </div>
+        ${renderPathRowWithAlias("srcFilePath", cfg.path || "", " 58px 116px", `<label>Table</label><input class="ctrl-input mono" id="srcFileTable" value="${esc(cfg.table)}" placeholder="默认首表" />`)}
         <textarea class="ctrl-textarea mono" id="srcEText" rows="4" style="margin-top:6px;" placeholder="<! System=EMS !>&#10;&lt;Substation&gt;&#10;@ id name mw&#10;# 1 华东站 1240.5&#10;&lt;/Substation&gt;">${cfg.eText || ""}</textarea>
       `;
     } else if (d.type === "excel") {
       cfgFieldHtml = `
-        <div class="prop-grid" style="grid-template-columns:76px 1fr auto;">
-          <label>${t("dc.path")}</label>
-          <input class="ctrl-input mono" id="srcFilePath" value="${esc(cfg.path)}" readonly placeholder="${t("dc.pathPlaceholder")}" style="cursor:pointer;" />
-          <button type="button" class="btn btn-primary" id="btnBrowseDbTree">${t("act.browseFile")}</button>
-        </div>
+        ${renderPathRowWithAlias("srcFilePath", cfg.path || "")}
         <div class="prop-grid" style="grid-template-columns:76px 1fr 80px 80px;margin-top:6px;">
           <label>Sheet</label><input class="ctrl-input mono" id="srcExcelSheet" value="${esc(cfg.sheet)}" placeholder="默认首工作表" />
           <label>HeaderRow</label><input type="number" min="1" max="50" class="ctrl-input mono" id="srcExcelHeaderRow" value="${cfg.headerRow || 1}" />
@@ -475,7 +493,7 @@ export class DataCenterUI {
       const dbLabel = d.type === "oracle" ? "SID" : "DB";
       cfgFieldHtml = `
         <div class="prop-grid" style="grid-template-columns:72px 1fr 52px 86px 68px 1fr;">
-          <label>Host</label><input class="ctrl-input mono" id="srcHost" value="${esc(cfg.host || "127.0.0.1")}" />
+          <label>Host</label><input class="ctrl-input mono" id="srcHost" list="dcVarHostList" value="${esc(cfg.host || "127.0.0.1")}" />
           <label>Port</label><input type="number" class="ctrl-input mono" id="srcPort" value="${cfg.port || defPort}" />
           <label>${dbLabel}</label><input class="ctrl-input mono" id="srcDb" value="${esc(cfg.database)}" />
           <label>User</label><input class="ctrl-input mono" id="srcUser" value="${esc(cfg.user)}" />
@@ -485,6 +503,7 @@ export class DataCenterUI {
         </div>
       `;
     }
+    cfgFieldHtml = `${varDataListsHtml}${cfgFieldHtml}`;
 
     const schemaRows = this.schemaTables
       .map((tbl) => `<tr>
@@ -537,13 +556,18 @@ export class DataCenterUI {
       </div>
     `;
 
+    const readComposedPath = (inputId) => {
+      const alias = document.getElementById("srcDirAlias")?.value || "";
+      const rawInput = document.getElementById(inputId)?.value ?? "";
+      return this._composePathWithAlias(alias, rawInput);
+    };
     const syncSourceDraft = () => {
       d.name = document.getElementById("srcName").value.trim();
       d.type = document.getElementById("srcType").value;
       d.description = document.getElementById("srcDesc").value.trim();
       const elVal = (id) => document.getElementById(id)?.value;
       if (d.type === "sqlite" || d.type === "duckdb") {
-        cfg.path = elVal("srcSqlitePath") ?? cfg.path ?? "";
+        cfg.path = readComposedPath("srcSqlitePath") ?? cfg.path ?? "";
       } else if (d.type === "tdengine") {
         cfg.host = elVal("srcHost") ?? cfg.host ?? "127.0.0.1";
         cfg.port = Number(elVal("srcPort") ?? cfg.port ?? 6041);
@@ -569,11 +593,11 @@ export class DataCenterUI {
       } else if (d.type === "csv") {
         cfg.csvText = elVal("srcCsvText") ?? "";
       } else if (d.type === "efile") {
-        cfg.path = elVal("srcFilePath") ?? cfg.path ?? "";
+        cfg.path = readComposedPath("srcFilePath") ?? cfg.path ?? "";
         cfg.table = elVal("srcFileTable") ?? "";
         cfg.eText = elVal("srcEText") ?? "";
       } else if (d.type === "excel") {
-        cfg.path = elVal("srcFilePath") ?? cfg.path ?? "";
+        cfg.path = readComposedPath("srcFilePath") ?? cfg.path ?? "";
         cfg.sheet = elVal("srcExcelSheet") ?? "";
         cfg.headerRow = Number(elVal("srcExcelHeaderRow")) || 1;
       } else {
@@ -653,6 +677,43 @@ export class DataCenterUI {
       }
       this.renderEditor();
     });
+    const updatePathPreview = () => {
+      const inp = document.getElementById("srcSqlitePath") || document.getElementById("srcFilePath");
+      const aliasSel = document.getElementById("srcDirAlias");
+      const prevEl = document.getElementById("srcPathResolvedPreview");
+      if (!inp) return;
+      const composed = this._composePathWithAlias(aliasSel?.value || "", inp.value);
+      cfg.path = composed;
+      if (prevEl) {
+        if (composed.includes("${")) {
+          prevEl.textContent = `→ ${this._resolvePreviewValue(composed)}`;
+          prevEl.style.display = "";
+        } else {
+          prevEl.style.display = "none";
+        }
+      }
+    };
+    document.getElementById("srcDirAlias")?.addEventListener("change", (e) => {
+      const nextAlias = e.target.value;
+      const inp = document.getElementById("srcSqlitePath") || document.getElementById("srcFilePath");
+      if (inp) {
+        if (nextAlias) {
+          // 从当前已存路径提取相对子路径（或文件名），无缝挂载至新别名
+          const resolved = this._resolvePreviewValue(cfg.path || inp.value);
+          const autoAliased = this._autoAliasAbsolutePath(resolved, nextAlias);
+          const sp = this._splitPathByDirAlias(autoAliased);
+          inp.value = sp.alias === nextAlias ? sp.sub : inp.value.replace(/^\$\{[^}]+\}[\\/]?/, "");
+          inp.placeholder = "子路径 (如 biz/sales.db)";
+        } else {
+          inp.value = this._resolvePreviewValue(cfg.path || inp.value);
+          inp.placeholder = t("dc.pathPlaceholder");
+        }
+      }
+      updatePathPreview();
+    });
+    document.getElementById("srcSqlitePath")?.addEventListener("input", updatePathPreview);
+    document.getElementById("srcFilePath")?.addEventListener("input", updatePathPreview);
+
     const openPicker = () => {
       const extMap = {
         duckdb: ".duckdb,.db",
@@ -661,15 +722,21 @@ export class DataCenterUI {
         excel: ".xlsx,.xls,.xlsm",
       };
       const ext = extMap[d.type] || "";
-      this._openServerFileTreeModal(cfg.path || "", ext, (chosenPath) => {
-        cfg.path = chosenPath;
+      const initResolved = this._resolvePreviewValue(cfg.path || "");
+      this._openServerFileTreeModal(initResolved, ext, (chosenPath) => {
+        // 若所选文件落在已注册目录别名下，自动切换为 `${ALIAS}/相对路径`，实现零手工维护
+        const aliased = this._autoAliasAbsolutePath(chosenPath);
+        const sp = this._splitPathByDirAlias(aliased);
+        cfg.path = aliased;
+        const aliasSel = document.getElementById("srcDirAlias");
         const inp = document.getElementById("srcSqlitePath") || document.getElementById("srcFilePath");
-        if (inp) inp.value = chosenPath;
+        if (aliasSel) aliasSel.value = sp.alias || "";
+        if (inp) inp.value = sp.alias ? sp.sub : aliased;
+        updatePathPreview();
+        if (sp.alias) showToast(`已自动关联目录别名 \${${sp.alias}}`, "ok");
       });
     };
     document.getElementById("btnBrowseDbTree")?.addEventListener("click", openPicker);
-    document.getElementById("srcSqlitePath")?.addEventListener("click", openPicker);
-    document.getElementById("srcFilePath")?.addEventListener("click", openPicker);
     document.getElementById("btnSrcParseUri")?.addEventListener("click", async () => {
       const rawUri = document.getElementById("srcUriQuickInp")?.value.trim();
       if (!rawUri) { showToast("请先输入连接串或文件路径", "info"); return; }
@@ -1649,8 +1716,475 @@ export class DataCenterUI {
     });
   }
 
-  /** 弹出可逐级折叠/展开的服务器多级文件树选择弹窗（选择题替代填空题） */
-  async _openServerFileTreeModal(currentPath, extFilter, onSelect) {
+  /** 拉取并缓存全局多目录挂载点与多数据库连接变量配置 */
+  async _refreshEnvVars() {
+    try {
+      const res = await api.getDatasourceEnvVars();
+      if (res && typeof res === "object") {
+        this.envVarsConfig = res;
+      }
+    } catch {
+      /* keep existing cache */
+    }
+    return this.envVarsConfig;
+  }
+
+  /** 返回全部目录挂载点变量（kind === "dir"） */
+  _getDirAliases() {
+    return (this.envVarsConfig?.vars || []).filter((v) => v && v.kind === "dir" && v.name);
+  }
+
+  /** 将 `${ALIAS}/sub/path` 拆分为 `{ alias, sub }`（仅识别已注册的目录别名） */
+  _splitPathByDirAlias(rawPath) {
+    const s = String(rawPath || "").trim();
+    const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}(?:[\\/](.*))?$/.exec(s);
+    if (!m) return { alias: "", sub: s };
+    const name = m[1];
+    if (!this._getDirAliases().some((v) => v.name === name)) {
+      return { alias: "", sub: s };
+    }
+    return { alias: name, sub: String(m[2] || "").replace(/^[\\/]+/, "") };
+  }
+
+  /** 按选定目录别名与子路径拼装存储路径 `${ALIAS}/sub` */
+  _composePathWithAlias(aliasName, inputVal) {
+    const clean = String(inputVal || "").trim();
+    if (!aliasName) return clean;
+    if (clean.startsWith("${")) return clean;
+    const sub = clean.replace(/^[\\/]+/, "");
+    return sub ? `\${${aliasName}}/${sub}` : `\${${aliasName}}`;
+  }
+
+  /** 若绝对路径落在任一已注册目录挂载点之下（优先最长前缀匹配），自动转为 `${ALIAS}/相对路径` */
+  _autoAliasAbsolutePath(absPath, preferAlias = "") {
+    const raw = String(absPath || "").trim();
+    if (!raw || raw.includes("${")) return raw;
+    const normRaw = raw.replace(/\\/g, "/");
+    const cmpRaw = /^[A-Za-z]:/.test(normRaw) ? normRaw.toLowerCase() : normRaw;
+    const aliases = this._getDirAliases()
+      .filter((v) => (!preferAlias || v.name === preferAlias) && String(v.effective_value || "").trim())
+      .map((v) => ({
+        name: v.name,
+        normRoot: String(v.effective_value || "").trim().replace(/\\/g, "/").replace(/\/+$/, ""),
+      }))
+      .sort((a, b) => b.normRoot.length - a.normRoot.length);
+    for (const item of aliases) {
+      const cmpRoot = /^[A-Za-z]:/.test(item.normRoot) ? item.normRoot.toLowerCase() : item.normRoot;
+      if (cmpRaw === cmpRoot) return `\${${item.name}}`;
+      if (cmpRaw.startsWith(`${cmpRoot}/`)) {
+        const sub = normRaw.slice(item.normRoot.length + 1);
+        return `\${${item.name}}/${sub}`;
+      }
+    }
+    return raw;
+  }
+
+  /** 前端实时展开 `${VAR}` 供输入预览（仅使用已加载的平台变量表） */
+  _resolvePreviewValue(rawVal) {
+    const s = String(rawVal || "");
+    if (!s.includes("${")) return s;
+    const map = new Map((this.envVarsConfig?.vars || []).map((v) => [v.name, String(v.effective_value || "")]));
+    return s.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}([\\/]?)/g, (full, k, sep) => {
+      if (!map.has(k)) return full;
+      let v = map.get(k) || "";
+      if (v && sep) v = v.replace(/[\\/]+$/, "") || v;
+      return `${v}${sep}`;
+    });
+  }
+
+  /** 全局多目录挂载点与多数据库连接变量管理弹窗（支持多环境切换、无边框高密度表内编辑、选目录与引用统计） */
+  async _openEnvVarsModal(draftDoc = null) {
+    if (!draftDoc) {
+      await this._refreshEnvVars();
+    }
+    const base = draftDoc || this.envVarsConfig || { active_profile: "default", profiles: ["default", "test", "prod"], vars: [] };
+    const stateDoc = {
+      active_profile: base.active_profile || "default",
+      profiles: Array.isArray(base.profiles) && base.profiles.length ? [...base.profiles] : ["default", "test", "prod"],
+      vars: (base.vars || []).map((v) => ({
+        name: String(v.name || ""),
+        kind: String(v.kind || "general"),
+        description: String(v.description || ""),
+        values: { ...(v.values || {}) },
+        ref_count: Number(v.ref_count || 0),
+        overridden_by_env: Boolean(v.overridden_by_env),
+        env_override_key: v.env_override_key || "",
+      })),
+    };
+    const escH = _escDc;
+
+    const renderModal = () => {
+      const curProf = stateDoc.active_profile;
+      const profOpts = stateDoc.profiles.map((p) => `<option value="${escH(p)}" ${p === curProf ? "selected" : ""}>${escH(p)}</option>`).join("");
+      const kindOpts = (cur) => [
+        ["dir", "目录根目录"],
+        ["db_host", "数据库主机"],
+        ["api_base", "API 基址"],
+        ["general", "通用变量"],
+      ].map(([k, lbl]) => `<option value="${k}" ${cur === k ? "selected" : ""}>${lbl}</option>`).join("");
+
+      const rowsHtml = stateDoc.vars.length
+        ? stateDoc.vars.map((v, idx) => {
+            const curVal = v.values[curProf] ?? "";
+            const defPh = curProf !== "default" && v.values.default ? `默认: ${v.values.default}` : (v.kind === "dir" ? "D:\\data\\biz" : v.kind === "db_host" ? "10.0.1.20" : v.kind === "api_base" ? "http://10.0.1.30:8080" : "变量值");
+            const dirBtn = v.kind === "dir"
+              ? `<button type="button" data-ev-browse="${idx}" title="选择服务器目录">📁</button>`
+              : "";
+            const refBadge = v.ref_count > 0
+              ? `<span class="badge badge-accent">${v.ref_count}</span>`
+              : `<span style="color:var(--text-tertiary);">0</span>`;
+            const envTag = v.overridden_by_env
+              ? `<span class="badge badge-warn" title="被宿主环境变量 ${escH(v.env_override_key)} 覆盖" style="margin-left:4px;">ENV</span>`
+              : "";
+            return `
+              <tr data-ev-row="${idx}">
+                <td class="cell-edit"><input class="mono" data-ev-f="name" value="${escH(v.name)}" placeholder="DIR_ERP / ERP_HOST" /></td>
+                <td class="cell-edit"><select data-ev-f="kind">${kindOpts(v.kind)}</select></td>
+                <td class="cell-edit">
+                  <div class="dc-env-val-wrap">
+                    <input class="mono" data-ev-f="val" value="${escH(curVal)}" placeholder="${escH(defPh)}" />
+                    ${dirBtn}
+                  </div>
+                </td>
+                <td style="text-align:center;">${refBadge}${envTag}</td>
+                <td class="cell-edit"><input data-ev-f="desc" value="${escH(v.description)}" placeholder="用途说明" /></td>
+                <td style="text-align:center;">
+                  <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-ev-del="${idx}" title="删除">✕</button>
+                </td>
+              </tr>
+            `;
+          }).join("")
+        : `<tr><td colspan="6" class="empty-cell">—</td></tr>`;
+
+      this.ctx.openModal(
+        "全局目录挂载点与连接变量",
+        `
+          <div style="display:flex;flex-direction:column;gap:8px;min-height:300px;">
+            <div class="toolbar-inline" style="justify-content:space-between;flex-wrap:wrap;">
+              <div class="toolbar-inline">
+                <span style="font-size:11.5px;color:var(--text-secondary);">激活环境</span>
+                <select class="ctrl-select mono" id="evProfileSel" style="width:110px;height:24px;">${profOpts}</select>
+                <input class="ctrl-input mono" id="evNewProfInp" style="width:92px;height:24px;" placeholder="新环境名" />
+                <button type="button" class="btn btn-xs" id="btnEvAddProf">+ 环境</button>
+              </div>
+              <div class="toolbar-inline">
+                <button type="button" class="btn btn-xs" id="btnEvAddDir">+ 目录挂载点</button>
+                <button type="button" class="btn btn-xs" id="btnEvAddDb">+ 数据库/连接变量</button>
+              </div>
+            </div>
+            <div class="table-wrap" style="max-height:360px;border:1px solid var(--border-subtle);border-radius:4px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:155px;">变量名 (\${NAME})</th>
+                    <th style="width:108px;">类型</th>
+                    <th>当前环境值 (${escH(curProf)})</th>
+                    <th style="width:68px;text-align:center;">引用</th>
+                    <th style="width:140px;">说明</th>
+                    <th style="width:46px;text-align:center;">删</th>
+                  </tr>
+                </thead>
+                <tbody id="evVarTbody">${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        `,
+        `<button type="button" class="btn" id="btnEvCancel">${t("act.cancel")}</button>
+         <button type="button" class="btn btn-primary" id="btnEvSave">保存并热生效</button>`,
+        { wide: true }
+      );
+
+      const syncRowsFromDom = () => {
+        const curP = stateDoc.active_profile;
+        document.querySelectorAll("#evVarTbody tr[data-ev-row]").forEach((tr) => {
+          const i = Number(tr.dataset.evRow);
+          const item = stateDoc.vars[i];
+          if (!item) return;
+          item.name = tr.querySelector('[data-ev-f="name"]')?.value.trim() || "";
+          item.kind = tr.querySelector('[data-ev-f="kind"]')?.value || "general";
+          item.values[curP] = tr.querySelector('[data-ev-f="val"]')?.value.trim() || "";
+          item.description = tr.querySelector('[data-ev-f="desc"]')?.value.trim() || "";
+        });
+      };
+
+      document.getElementById("evProfileSel")?.addEventListener("change", (e) => {
+        syncRowsFromDom();
+        stateDoc.active_profile = e.target.value;
+        renderModal();
+      });
+      document.getElementById("btnEvAddProf")?.addEventListener("click", () => {
+        syncRowsFromDom();
+        const np = (document.getElementById("evNewProfInp")?.value || "").trim();
+        if (!np || !/^[A-Za-z0-9_\-\u4e00-\u9fa5]{1,32}$/.test(np)) {
+          showToast("请输入合法环境名", "danger");
+          return;
+        }
+        if (!stateDoc.profiles.includes(np)) {
+          stateDoc.profiles.push(np);
+          stateDoc.vars.forEach((v) => { if (!(np in v.values)) v.values[np] = ""; });
+        }
+        stateDoc.active_profile = np;
+        renderModal();
+      });
+      const addVarRow = (kind, prefix) => {
+        syncRowsFromDom();
+        const used = new Set(stateDoc.vars.map((v) => v.name));
+        let idx = 1;
+        let name = `${prefix}_${idx}`;
+        while (used.has(name)) { idx += 1; name = `${prefix}_${idx}`; }
+        const vals = {};
+        stateDoc.profiles.forEach((p) => { vals[p] = ""; });
+        stateDoc.vars.push({ name, kind, description: "", values: vals, ref_count: 0 });
+        renderModal();
+      };
+      document.getElementById("btnEvAddDir")?.addEventListener("click", () => addVarRow("dir", "DIR_DATA"));
+      document.getElementById("btnEvAddDb")?.addEventListener("click", () => addVarRow("db_host", "DB_HOST"));
+
+      document.getElementById("evVarTbody")?.addEventListener("change", (e) => {
+        if (e.target?.dataset?.evF === "kind") {
+          syncRowsFromDom();
+          renderModal();
+        }
+      });
+      document.getElementById("evVarTbody")?.addEventListener("click", (e) => {
+        const browseBtn = e.target.closest("[data-ev-browse]");
+        if (browseBtn) {
+          syncRowsFromDom();
+          const idx = Number(browseBtn.dataset.evBrowse);
+          const item = stateDoc.vars[idx];
+          if (!item) return;
+          const curPath = item.values[stateDoc.active_profile] || item.values.default || "";
+          this._openServerFileTreeModal(curPath, "", (chosenDir) => {
+            item.values[stateDoc.active_profile] = chosenDir;
+            if (!item.values.default) item.values.default = chosenDir;
+            this._openEnvVarsModal(stateDoc);
+          }, {
+            dirsOnly: true,
+            onCancel: () => this._openEnvVarsModal(stateDoc),
+          });
+          return;
+        }
+        const delBtn = e.target.closest("[data-ev-del]");
+        if (delBtn) {
+          syncRowsFromDom();
+          const idx = Number(delBtn.dataset.evDel);
+          const item = stateDoc.vars[idx];
+          if (!item) return;
+          if (item.ref_count > 0) {
+            this.ctx.confirmDanger(
+              "删除被引用变量",
+              `变量 \${${item.name}} 正被 ${item.ref_count} 个数据源引用，删除后对应连接将失效，确认删除？`,
+              () => {
+                stateDoc.vars.splice(idx, 1);
+                this._openEnvVarsModal(stateDoc);
+              }
+            );
+          } else {
+            stateDoc.vars.splice(idx, 1);
+            renderModal();
+          }
+        }
+      });
+
+      document.getElementById("btnEvCancel")?.addEventListener("click", () => this.ctx.closeModal());
+      document.getElementById("btnEvSave")?.addEventListener("click", async () => {
+        syncRowsFromDom();
+        try {
+          const saved = await api.saveDatasourceEnvVars({
+            active_profile: stateDoc.active_profile,
+            profiles: stateDoc.profiles,
+            vars: stateDoc.vars.filter((v) => v.name).map((v) => ({
+              name: v.name,
+              kind: v.kind,
+              description: v.description,
+              values: v.values,
+            })),
+          });
+          this.envVarsConfig = saved;
+          this.ctx.closeModal();
+          showToast(`已保存 ${saved.vars?.length || 0} 个变量（当前环境: ${saved.active_profile}）`, "ok");
+          if (this.tab === "sources" && this.draft) this.renderEditor();
+        } catch (err) {
+          showToast(err.message || "保存失败", "danger");
+        }
+      });
+    };
+
+    renderModal();
+  }
+
+  /** 存量数据源聚类扫描、一键提取为命名变量或批量路径/主机替换弹窗 */
+  async _openBatchMigrateModal() {
+    let scanRes = { clusters: [], datasources: [], total_datasources: 0 };
+    try {
+      scanRes = await api.scanDatasourceMigration();
+    } catch (err) {
+      showToast(err.message || "扫描数据源失败", "danger");
+      return;
+    }
+    const escH = _escDc;
+    const clusters = scanRes.clusters || [];
+    const kindLbl = { dir: "目录", db_host: "主机", api_base: "API", general: "通用" };
+    let selectedCluster = clusters[0] || null;
+    let previewRes = null;
+
+    const chipsHtml = clusters.length
+      ? clusters.map((c, i) => `
+          <button type="button" class="dc-mig-chip ${i === 0 ? "active" : ""}" data-mig-cidx="${i}" title="${escH(c.prefix)}">
+            <span class="badge badge-accent">${kindLbl[c.kind] || c.kind}</span>
+            <span class="mono">${escH(c.prefix)}</span>
+            <span style="color:var(--text-secondary);">(${c.count})</span>
+          </button>
+        `).join("")
+      : `<span style="font-size:11.5px;color:var(--text-tertiary);">未检测到可聚类的硬编码目录或主机（可直接手工填写旧前缀替换）</span>`;
+
+    this.ctx.openModal(
+      "数据源批量迁移 / 变量化改造",
+      `
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div class="dc-mig-chips" id="migClusterChips">${chipsHtml}</div>
+          <div class="prop-grid" style="grid-template-columns:76px 1fr 76px 150px;">
+            <label>旧前缀/主机</label>
+            <input class="ctrl-input mono" id="migFindInp" value="${escH(selectedCluster?.prefix || "")}" placeholder="如 D:\\old_data 或 192.168.1.10" />
+            <label>迁移方式</label>
+            <select class="ctrl-select" id="migModeSel">
+              <option value="extract">提取为命名变量</option>
+              <option value="replace">直接替换为新值</option>
+            </select>
+          </div>
+          <div class="prop-grid" id="migExtractRow" style="grid-template-columns:76px 150px 52px 104px 56px 1fr;">
+            <label>变量名</label>
+            <input class="ctrl-input mono" id="migVarName" value="${escH(selectedCluster?.suggested_var || "DIR_DATA")}" placeholder="DIR_ERP" />
+            <label>类型</label>
+            <select class="ctrl-select" id="migVarKind">
+              <option value="dir" ${!selectedCluster || selectedCluster.kind === "dir" ? "selected" : ""}>目录根目录</option>
+              <option value="db_host" ${selectedCluster?.kind === "db_host" ? "selected" : ""}>数据库主机</option>
+              <option value="api_base" ${selectedCluster?.kind === "api_base" ? "selected" : ""}>API 基址</option>
+              <option value="general">通用变量</option>
+            </select>
+            <label>变量值</label>
+            <input class="ctrl-input mono" id="migVarVal" value="${escH(selectedCluster?.prefix || "")}" placeholder="新目录路径或新主机" />
+          </div>
+          <div class="prop-grid" id="migReplaceRow" style="grid-template-columns:76px 1fr;display:none;">
+            <label>替换为</label>
+            <input class="ctrl-input mono" id="migReplaceInp" placeholder="新路径前缀 / 新主机 / \${DIR_NEW}" />
+          </div>
+          <div class="toolbar-inline" style="justify-content:space-between;">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">
+              <input type="checkbox" id="migTestAfter" checked /> 替换后自动测试连通性
+            </label>
+            <button type="button" class="btn btn-xs btn-primary" id="btnMigPreview">预览变更</button>
+          </div>
+          <div class="table-wrap" style="max-height:240px;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table">
+              <thead><tr><th style="width:140px;">数据源</th><th style="width:72px;">字段</th><th>变更前</th><th>变更后</th></tr></thead>
+              <tbody id="migPreviewTbody"><tr><td colspan="4" class="empty-cell">—</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      `,
+      `<button type="button" class="btn" id="btnMigCancel">${t("act.cancel")}</button>
+       <button type="button" class="btn btn-primary" id="btnMigApply" disabled>确认执行迁移</button>`,
+      { wide: true }
+    );
+
+    const findInp = document.getElementById("migFindInp");
+    const modeSel = document.getElementById("migModeSel");
+    const extRow = document.getElementById("migExtractRow");
+    const repRow = document.getElementById("migReplaceRow");
+    const varNameInp = document.getElementById("migVarName");
+    const varKindSel = document.getElementById("migVarKind");
+    const varValInp = document.getElementById("migVarVal");
+    const repInp = document.getElementById("migReplaceInp");
+    const tbody = document.getElementById("migPreviewTbody");
+    const applyBtn = document.getElementById("btnMigApply");
+
+    const buildPayload = (dryRun) => {
+      const mode = modeSel.value;
+      const payload = {
+        find_text: findInp.value.trim(),
+        replace_text: mode === "replace" ? repInp.value.trim() : "",
+        dry_run: dryRun,
+        test_after: Boolean(document.getElementById("migTestAfter")?.checked),
+      };
+      if (mode === "extract") {
+        payload.extract_var = {
+          name: varNameInp.value.trim(),
+          kind: varKindSel.value,
+          value: varValInp.value.trim() || findInp.value.trim(),
+        };
+      }
+      return payload;
+    };
+
+    const runPreview = async () => {
+      try {
+        previewRes = await api.applyDatasourceMigration(buildPayload(true));
+        const items = previewRes.items || [];
+        if (!items.length) {
+          tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">无匹配数据源</td></tr>`;
+          applyBtn.disabled = true;
+          return;
+        }
+        tbody.innerHTML = items.flatMap((it) =>
+          (it.changes || []).map((ch) => `
+            <tr>
+              <td style="font-weight:500;">${escH(it.name)}</td>
+              <td class="mono">${escH(ch.field)}</td>
+              <td class="mono" style="color:var(--text-secondary);" title="${escH(ch.before)}">${escH(ch.before)}</td>
+              <td class="mono" style="color:var(--accent);" title="${escH(ch.after)}">${escH(ch.after)}</td>
+            </tr>
+          `)
+        ).join("");
+        applyBtn.disabled = false;
+      } catch (err) {
+        showToast(err.message || "预览失败", "danger");
+        applyBtn.disabled = true;
+      }
+    };
+
+    modeSel?.addEventListener("change", () => {
+      const isExt = modeSel.value === "extract";
+      extRow.style.display = isExt ? "" : "none";
+      repRow.style.display = isExt ? "none" : "";
+      applyBtn.disabled = true;
+    });
+    document.getElementById("migClusterChips")?.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-mig-cidx]");
+      if (!chip) return;
+      const c = clusters[Number(chip.dataset.migCidx)];
+      if (!c) return;
+      document.querySelectorAll("#migClusterChips .dc-mig-chip").forEach((b) => b.classList.toggle("active", b === chip));
+      findInp.value = c.prefix;
+      varNameInp.value = c.suggested_var || "DIR_DATA";
+      varKindSel.value = c.kind || "dir";
+      varValInp.value = c.prefix;
+      runPreview();
+    });
+    document.getElementById("btnMigPreview")?.addEventListener("click", runPreview);
+    document.getElementById("btnMigCancel")?.addEventListener("click", () => this.ctx.closeModal());
+    applyBtn?.addEventListener("click", async () => {
+      try {
+        const res = await api.applyDatasourceMigration(buildPayload(false));
+        const okCnt = (res.test_results || []).filter((x) => x.ok).length;
+        const totTest = (res.test_results || []).length;
+        const testMsg = totTest ? `，测通 ${okCnt}/${totTest}` : "";
+        showToast(`已迁移 ${res.affected_count || 0} 个数据源${testMsg}`, okCnt === totTest ? "ok" : "warn");
+        await this._refreshEnvVars();
+        await this.ctx.refreshAll();
+        this.ctx.closeModal();
+        this.render();
+      } catch (err) {
+        showToast(err.message || "执行迁移失败", "danger");
+      }
+    });
+
+    if (selectedCluster) runPreview();
+  }
+
+  /** 弹出可逐级折叠/展开的服务器多级文件/目录树选择弹窗（支持 dirsOnly 选目录模式与目录别名快速入口） */
+  async _openServerFileTreeModal(currentPath, extFilter, onSelect, opts = {}) {
+    const dirsOnly = Boolean(opts?.dirsOnly);
     let roots = [];
     try {
       roots = await api.listFsRoots();
@@ -1658,24 +2192,34 @@ export class DataCenterUI {
       showToast(err.message, "danger");
       return;
     }
+    // 将已注册的目录挂载点置顶到快捷根目录条，便于多目录场景快速直达
+    const aliasRoots = this._getDirAliases()
+      .filter((v) => String(v.effective_value || "").trim())
+      .map((v) => ({ label: `📌 ${v.name}`, path: String(v.effective_value).trim() }));
+    const mergedRoots = [...aliasRoots];
+    for (const r of roots) {
+      if (!mergedRoots.some((x) => x.path.toLowerCase() === String(r.path || "").toLowerCase())) {
+        mergedRoots.push(r);
+      }
+    }
 
     const escH = (s) => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
     const expanded = new Set();
     const childrenCache = new Map();
-    let activeRoot = roots[0]?.path || "";
-    let selectedFile = currentPath || "";
+    let activeRoot = mergedRoots[0]?.path || "";
+    let selectedFile = currentPath || (dirsOnly ? activeRoot : "");
     let kw = "";
 
     this.ctx.openModal(
-      `${t("act.browseFile")} (${extFilter})`,
+      dirsOnly ? "选择服务器目录" : `${t("act.browseFile")} (${extFilter})`,
       `
         <div class="fs-picker-box">
           <div class="fs-roots-bar" id="fsRootsBar">
-            ${roots.map((r, i) => `<button type="button" class="btn btn-xs ${i === 0 ? "btn-primary" : ""}" data-fs-root="${escH(r.path)}">${escH(r.label)}</button>`).join("")}
+            ${mergedRoots.map((r, i) => `<button type="button" class="btn btn-xs ${i === 0 ? "btn-primary" : ""}" data-fs-root="${escH(r.path)}">${escH(r.label)}</button>`).join("")}
           </div>
           <div class="fs-path-bar">
             <span class="mono" id="fsSelectedPath" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escH(selectedFile || "—")}</span>
-            <input class="ctrl-input" id="fsFilterInput" style="width:130px;height:22px;" placeholder="筛选文件名..." />
+            <input class="ctrl-input" id="fsFilterInput" style="width:130px;height:22px;" placeholder="${dirsOnly ? "筛选目录名..." : "筛选文件名..."}" />
           </div>
           <div class="fs-tree-wrap" id="fsTreeContainer"></div>
         </div>
@@ -1692,7 +2236,7 @@ export class DataCenterUI {
     const loadDir = async (dirPath) => {
       if (childrenCache.has(dirPath)) return childrenCache.get(dirPath);
       try {
-        const res = await api.listFsTree(dirPath, extFilter);
+        const res = await api.listFsTree(dirPath, extFilter, dirsOnly);
         childrenCache.set(dirPath, res.entries || []);
         return res.entries || [];
       } catch (err) {
@@ -1705,18 +2249,19 @@ export class DataCenterUI {
       const list = childrenCache.get(dirPath) || [];
       const out = [];
       for (const node of list) {
-        if (kw && node.type === "file" && !node.name.toLowerCase().includes(kw)) continue;
+        if (kw && !node.name.toLowerCase().includes(kw) && node.type === (dirsOnly ? "dir" : "file")) continue;
         const pad = 8 + depth * 16;
         if (node.type === "dir") {
           const isOpen = expanded.has(node.path);
+          const isSel = dirsOnly && selectedFile === node.path;
           out.push(
-            `<div class="fs-node-row" data-fs-dir="${escH(node.path)}" style="padding-left:${pad}px;">
+            `<div class="fs-node-row ${isSel ? "selected" : ""}" data-fs-dir="${escH(node.path)}" style="padding-left:${pad}px;">
               <span class="fs-node-toggle">${isOpen ? "▾" : "▸"}</span>
               <span>📁 ${escH(node.name)}</span>
             </div>`
           );
           if (isOpen) out.push(renderNodes(node.path, depth + 1));
-        } else {
+        } else if (!dirsOnly) {
           const isSel = selectedFile === node.path;
           out.push(
             `<div class="fs-node-row ${isSel ? "selected" : ""}" data-fs-file="${escH(node.path)}" style="padding-left:${pad + 14}px;">
@@ -1731,11 +2276,16 @@ export class DataCenterUI {
 
     const repaint = () => {
       const html = renderNodes(activeRoot, 0);
-      treeBox.innerHTML = html || `<div class="empty-cell">该目录下无匹配文件 (${escH(extFilter)})</div>`;
+      treeBox.innerHTML = html || `<div class="empty-cell">${dirsOnly ? "该目录下无子目录（可直接确认当前目录）" : `该目录下无匹配文件 (${escH(extFilter)})`}</div>`;
     };
 
     const openRoot = async (rootPath) => {
       activeRoot = rootPath;
+      if (dirsOnly) {
+        selectedFile = rootPath;
+        selLabel.textContent = selectedFile;
+        okBtn.disabled = false;
+      }
       expanded.add(rootPath);
       await loadDir(rootPath);
       document.querySelectorAll("#fsRootsBar [data-fs-root]").forEach((b) => {
@@ -1748,6 +2298,11 @@ export class DataCenterUI {
       const dirRow = e.target.closest("[data-fs-dir]");
       if (dirRow) {
         const dp = dirRow.dataset.fsDir;
+        if (dirsOnly) {
+          selectedFile = dp;
+          selLabel.textContent = selectedFile;
+          okBtn.disabled = false;
+        }
         if (expanded.has(dp)) expanded.delete(dp);
         else {
           expanded.add(dp);
@@ -1766,9 +2321,9 @@ export class DataCenterUI {
     });
 
     treeBox.addEventListener("dblclick", (e) => {
-      const fileRow = e.target.closest("[data-fs-file]");
-      if (fileRow) {
-        selectedFile = fileRow.dataset.fsFile;
+      const targetRow = dirsOnly ? e.target.closest("[data-fs-dir]") : e.target.closest("[data-fs-file]");
+      if (targetRow) {
+        selectedFile = dirsOnly ? targetRow.dataset.fsDir : targetRow.dataset.fsFile;
         this.ctx.closeModal();
         onSelect(selectedFile);
       }
@@ -1782,7 +2337,10 @@ export class DataCenterUI {
       kw = e.target.value.trim().toLowerCase();
       repaint();
     });
-    document.getElementById("mdlFsCancel").addEventListener("click", this.ctx.closeModal);
+    document.getElementById("mdlFsCancel").addEventListener("click", () => {
+      this.ctx.closeModal();
+      opts?.onCancel?.();
+    });
     okBtn.addEventListener("click", () => {
       if (!selectedFile) return;
       this.ctx.closeModal();

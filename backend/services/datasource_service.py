@@ -53,24 +53,166 @@ IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 _QUERY_LOG: deque[dict[str, Any]] = deque(maxlen=50)
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_DS_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_DS_VAR_KINDS = ("dir", "db_host", "api_base", "general")
+DS_ENV_VARS_SETTING_KEY = "ds_env_vars"
+_MIGRATE_CONFIG_FIELDS = ("path", "file_path", "host", "url", "base_url", "uri", "dsn")
 _FILE_PARSE_LOCK = threading.Lock()
 _FILE_PARSE_CACHE: dict[str, tuple[tuple[str, int, int], Any]] = {}
+_DS_ENV_CACHE_LOCK = threading.Lock()
+_DS_ENV_CACHE: tuple[str, dict[str, Any]] | None = None
+
+
+def invalidate_ds_env_vars_cache() -> None:
+    """清空数据源路径/连接变量表内存缓存，确保修改或切换环境后立即热生效。"""
+    global _DS_ENV_CACHE
+    with _DS_ENV_CACHE_LOCK:
+        _DS_ENV_CACHE = None
+
+
+def _default_ds_env_vars_doc() -> dict[str, Any]:
+    return {
+        "active_profile": "default",
+        "profiles": ["default", "test", "prod"],
+        "vars": [],
+    }
+
+
+def _normalize_ds_env_vars_doc(raw: Any) -> dict[str, Any]:
+    """归一化并校验平台多目录/多数据库变量表结构。"""
+    doc = raw if isinstance(raw, dict) else {}
+    raw_profiles = doc.get("profiles") if isinstance(doc.get("profiles"), list) else []
+    profiles: list[str] = []
+    for p in raw_profiles:
+        pn = str(p or "").strip()
+        if pn and len(pn) <= 32 and re.match(r"^[A-Za-z0-9_\-\u4e00-\u9fa5]+$", pn) and pn not in profiles:
+            profiles.append(pn)
+    if "default" not in profiles:
+        profiles.insert(0, "default")
+    active = str(doc.get("active_profile") or "default").strip()
+    if active not in profiles:
+        active = "default"
+
+    raw_vars = doc.get("vars") if isinstance(doc.get("vars"), list) else []
+    seen_names: set[str] = set()
+    norm_vars: list[dict[str, Any]] = []
+    for item in raw_vars:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name or not _DS_VAR_NAME_RE.match(name):
+            continue
+        if name in seen_names:
+            continue
+        seen_names.add(name)
+        kind = str(item.get("kind") or "general").strip().lower()
+        if kind not in _DS_VAR_KINDS:
+            kind = "general"
+        desc = str(item.get("description") or "").strip()[:160]
+        raw_vals = item.get("values") if isinstance(item.get("values"), dict) else {}
+        vals: dict[str, str] = {}
+        for p in profiles:
+            vals[p] = str(raw_vals.get(p) if raw_vals.get(p) is not None else "").strip()
+        # 兼容单值简写 value
+        if not vals.get(active) and item.get("value") is not None:
+            vals[active] = str(item.get("value") or "").strip()
+        norm_vars.append({
+            "name": name,
+            "kind": kind,
+            "description": desc,
+            "values": vals,
+        })
+    return {
+        "active_profile": active,
+        "profiles": profiles,
+        "vars": norm_vars,
+    }
+
+
+def _load_ds_env_vars_doc_cached() -> dict[str, Any]:
+    """读取元库中的 `ds_env_vars`（按当前数据目录隔离缓存，避免测试切换临时库串数据）。"""
+    global _DS_ENV_CACHE
+    try:
+        scope_key = str(get_sample_db_path().parent.resolve())
+    except Exception:
+        scope_key = ""
+    with _DS_ENV_CACHE_LOCK:
+        if _DS_ENV_CACHE is not None and _DS_ENV_CACHE[0] == scope_key:
+            return _DS_ENV_CACHE[1]
+    doc = _default_ds_env_vars_doc()
+    try:
+        with get_meta_conn() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM system_settings WHERE key = ?",
+                (DS_ENV_VARS_SETTING_KEY,),
+            ).fetchone()
+        if row and row["value_json"]:
+            doc = _normalize_ds_env_vars_doc(json.loads(row["value_json"]))
+    except Exception:
+        doc = _default_ds_env_vars_doc()
+    with _DS_ENV_CACHE_LOCK:
+        _DS_ENV_CACHE = (scope_key, doc)
+    return doc
+
+
+def get_active_ds_env_map() -> tuple[dict[str, str], set[str]]:
+    """返回当前激活环境下的变量值映射及目录类型变量集合。"""
+    doc = _load_ds_env_vars_doc_cached()
+    active = doc.get("active_profile") or "default"
+    val_map: dict[str, str] = {}
+    dir_names: set[str] = set()
+    for item in doc.get("vars") or []:
+        name = str(item.get("name") or "")
+        if not name:
+            continue
+        vals = item.get("values") or {}
+        v = str(vals.get(active) or "").strip()
+        if not v and active != "default":
+            v = str(vals.get("default") or "").strip()
+        val_map[name] = v
+        if item.get("kind") == "dir":
+            dir_names.add(name)
+    return val_map, dir_names
 
 
 def _resolve_env_placeholders(val: Any) -> Any:
-    """递归透明解密 enc:v1: 静态密文并解析 `${ENV_VAR}` 环境变量占位符（仅运行时求值）。"""
+    """递归透明解密 enc:v1: 静态密文并解析 `${VAR}` 占位符（白名单宿主环境变量优先于平台变量表，严守密钥隔离）。"""
     if isinstance(val, str):
         if val.startswith("enc:v1:"):
             from backend.services.auth_service import decrypt_secret_value
             val = decrypt_secret_value(val)
         if "${" not in val:
             return val
+        platform_map, dir_names = get_active_ds_env_map()
+
         def _safe_env_sub(m: re.Match) -> str:
             var_name = m.group(1)
-            # 仅允许显式白名单前缀环境变量展开，彻底阻断宿主敏感密钥（DEEPSEEK_API_KEY/REPORT_SECRET 等）外泄
-            if not var_name.startswith(("REPORT_DS_", "DS_ENV_", "REPORT_TEST_")):
+            resolved_v = ""
+            # 1. 白名单前缀宿主环境变量（保留原安全边界，彻底阻断宿主敏感密钥外泄）
+            if var_name.startswith(("REPORT_DS_", "DS_ENV_", "REPORT_TEST_")):
+                if var_name in os.environ:
+                    resolved_v = os.environ.get(var_name, "")
+                elif var_name in platform_map:
+                    resolved_v = platform_map.get(var_name, "")
+            elif var_name in platform_map:
+                # 2. 平台已显式注册的命名变量，支持宿主 REPORT_DS_<NAME> 覆盖以便容器/运维注入
+                env_override_key = f"REPORT_DS_{var_name}"
+                if env_override_key in os.environ and os.environ.get(env_override_key, "") != "":
+                    resolved_v = os.environ.get(env_override_key, "")
+                else:
+                    resolved_v = platform_map.get(var_name, "")
+            else:
                 return ""
-            return os.environ.get(var_name, "")
+            # 若目录变量值末尾带斜杠且紧随其后是 `/` 或 `\`，自动去掉末尾斜杠防止拼接出双斜杠
+            end_pos = m.end()
+            if resolved_v and (var_name in dir_names or (end_pos < len(val) and val[end_pos] in ("/", "\\"))):
+                if end_pos < len(val) and val[end_pos] in ("/", "\\"):
+                    stripped = resolved_v.rstrip("/\\")
+                    # 保留纯根路径如 `C:` -> `C:` 拼 `/foo` 成为 `C:/foo`
+                    if stripped:
+                        resolved_v = stripped
+            return resolved_v
+
         return _ENV_VAR_RE.sub(_safe_env_sub, val)
     if isinstance(val, dict):
         return {k: _resolve_env_placeholders(v) for k, v in val.items()}
@@ -1591,6 +1733,7 @@ def _normalize_records(data: Any) -> tuple[list[str], list[dict[str, Any]]]:
 
 def test_datasource_connection(ds_type: str, config: dict[str, Any]) -> dict[str, Any]:
     ds_type = (ds_type or "").lower()
+    config = _resolve_env_placeholders(config or {})
     if ds_type == "sqlite":
         db_path = _resolve_sqlite_path(config.get("path", ""))
         if not db_path.exists():
@@ -3898,4 +4041,434 @@ def parse_excel_for_fill_import(
         "unmatched_columns": unmatched_cols,
         "changes": changes,
         "inserts": inserts,
+    }
+
+
+def _collect_var_references() -> dict[str, list[dict[str, Any]]]:
+    """扫描所有数据源配置中的 `${VAR}` 引用，统计每个变量关联的数据源清单。"""
+    refs: dict[str, list[dict[str, Any]]] = {}
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT id, name, type, config_json FROM datasources ORDER BY id ASC").fetchall()
+    for r in rows:
+        raw_json = str(r["config_json"] or "")
+        if "${" not in raw_json:
+            continue
+        found = set(_ENV_VAR_RE.findall(raw_json))
+        for vn in found:
+            refs.setdefault(vn, []).append({
+                "id": int(r["id"]),
+                "name": str(r["name"] or ""),
+                "type": str(r["type"] or ""),
+            })
+    return refs
+
+
+def get_ds_env_vars_config(include_refs: bool = True) -> dict[str, Any]:
+    """获取平台数据源全局路径与连接变量配置（含当前生效值与引用统计）。"""
+    doc = _load_ds_env_vars_doc_cached()
+    active = doc.get("active_profile") or "default"
+    refs_map = _collect_var_references() if include_refs else {}
+    out_vars: list[dict[str, Any]] = []
+    for item in doc.get("vars") or []:
+        name = str(item.get("name") or "")
+        vals = dict(item.get("values") or {})
+        raw_val = str(vals.get(active) or "").strip()
+        fallback_used = False
+        if not raw_val and active != "default":
+            raw_val = str(vals.get("default") or "").strip()
+            fallback_used = bool(raw_val)
+        env_key = name if name.startswith(("REPORT_DS_", "DS_ENV_", "REPORT_TEST_")) else f"REPORT_DS_{name}"
+        env_override = os.environ.get(env_key, "")
+        overridden_by_env = bool(env_override)
+        eff_val = env_override if overridden_by_env else raw_val
+        ref_list = refs_map.get(name) or []
+        out_vars.append({
+            "name": name,
+            "kind": item.get("kind") or "general",
+            "description": item.get("description") or "",
+            "values": vals,
+            "effective_value": eff_val,
+            "fallback_to_default": fallback_used and not overridden_by_env,
+            "overridden_by_env": overridden_by_env,
+            "env_override_key": env_key,
+            "ref_count": len(ref_list),
+            "refs": ref_list,
+        })
+    return {
+        "active_profile": active,
+        "profiles": list(doc.get("profiles") or ["default"]),
+        "vars": out_vars,
+    }
+
+
+def _validate_dir_var_value(name: str, raw_val: str) -> None:
+    """校验目录挂载点路径安全边界：阻断系统敏感目录与元库敏感文件。"""
+    cleaned = str(raw_val or "").strip()
+    if not cleaned:
+        return
+    low_posix = cleaned.replace("\\", "/").lower()
+    no_drive = re.sub(r"^[a-z]:", "", low_posix)
+    for sys_prefix in ("/etc/", "/proc/", "/sys/", "/root/", "c:/windows/", "c:/programdata/"):
+        bare = sys_prefix.rstrip("/")
+        if (
+            low_posix.startswith(sys_prefix) or low_posix == bare
+            or no_drive.startswith(sys_prefix) or no_drive == bare
+        ):
+            raise ValueError(f"目录变量 {name} 禁止指向系统敏感目录: {cleaned}")
+    low_name = Path(cleaned).name.lower()
+    if low_name in ("report.db", "ai_history.db", ".report_secret.key", ".env"):
+        raise ValueError(f"目录变量 {name} 禁止指向系统内部敏感文件: {cleaned}")
+
+
+def save_ds_env_vars_config(payload: dict[str, Any]) -> dict[str, Any]:
+    """保存多环境、多目录与多数据库连接变量配置，并热刷新连接池与缓存。"""
+    if not isinstance(payload, dict):
+        raise ValueError("变量配置格式非法")
+    raw_vars = payload.get("vars")
+    if raw_vars is not None and not isinstance(raw_vars, list):
+        raise ValueError("vars 必须为数组")
+    seen_check: set[str] = set()
+    for item in (raw_vars or []):
+        if not isinstance(item, dict):
+            continue
+        vn = str(item.get("name") or "").strip()
+        if not vn:
+            continue
+        if not _DS_VAR_NAME_RE.match(vn):
+            raise ValueError(f"变量名非法（仅支持字母/数字/下划线且不能以数字开头）: {vn}")
+        if vn in seen_check:
+            raise ValueError(f"存在重复的变量名: {vn}")
+        seen_check.add(vn)
+        if str(item.get("kind") or "general").strip().lower() == "dir":
+            vals = item.get("values") if isinstance(item.get("values"), dict) else {}
+            for _, dv in vals.items():
+                _validate_dir_var_value(vn, str(dv or ""))
+            if item.get("value"):
+                _validate_dir_var_value(vn, str(item.get("value") or ""))
+
+    norm = _normalize_ds_env_vars_doc(payload)
+    ts = now_iso()
+    with get_meta_conn() as conn:
+        conn.execute(
+            "INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            (DS_ENV_VARS_SETTING_KEY, json.dumps(norm, ensure_ascii=False), ts),
+        )
+    invalidate_ds_env_vars_cache()
+    ext_conn_pool.invalidate()
+    query_cache.invalidate_prefix()
+    with _FILE_PARSE_LOCK:
+        _FILE_PARSE_CACHE.clear()
+    return get_ds_env_vars_config(include_refs=True)
+
+
+def _suggest_var_name(kind: str, prefix: str, used: set[str]) -> str:
+    """按目录名或主机名自动生成易读且不冲突的变量名建议。"""
+    if kind == "dir":
+        leaf = Path(prefix.rstrip("/\\")).name or "ROOT"
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", leaf).strip("_").upper()[:24]
+        base = f"DIR_{slug or 'DATA'}"
+    elif kind == "db_host":
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", prefix).strip("_").upper()[:24]
+        base = f"DB_HOST_{slug or 'MAIN'}"
+    elif kind == "api_base":
+        cleaned = re.sub(r"^https?://", "", prefix, flags=re.IGNORECASE)
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", cleaned).strip("_").upper()[:24]
+        base = f"API_{slug or 'BASE'}"
+    else:
+        base = "VAR_CUSTOM"
+    if not _DS_VAR_NAME_RE.match(base):
+        base = "VAR_" + re.sub(r"[^A-Za-z0-9_]", "_", base)
+    cand = base
+    idx = 2
+    while cand in used:
+        cand = f"{base}_{idx}"
+        idx += 1
+    used.add(cand)
+    return cand
+
+
+def scan_datasource_migration_clusters() -> dict[str, Any]:
+    """自动扫描全部存量数据源，聚类提取高频文件目录前缀、数据库主机与 API 基址，供一键变量化/迁移。"""
+    from urllib.parse import urlparse
+
+    existing_doc = _load_ds_env_vars_doc_cached()
+    used_names = {str(v.get("name") or "") for v in (existing_doc.get("vars") or [])}
+
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT id, name, type, config_json FROM datasources ORDER BY id DESC").fetchall()
+
+    # 聚类桶：(kind, normalized_key) -> {prefix, kind, items}
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    ds_summary: list[dict[str, Any]] = []
+
+    for r in rows:
+        sid = int(r["id"])
+        sname = str(r["name"] or "")
+        stype = str(r["type"] or "")
+        try:
+            cfg = json.loads(r["config_json"] or "{}")
+        except Exception:
+            cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+
+        endpoint_preview = ""
+        for fk in _MIGRATE_CONFIG_FIELDS:
+            val = cfg.get(fk)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            sval = val.strip()
+            if not endpoint_preview:
+                endpoint_preview = sval
+            # 已使用变量占位符或内置示例库标记则跳过聚类推荐
+            if "${" in sval or sval == ":sample:" or sval.startswith("enc:v1:"):
+                continue
+
+            if fk in ("path", "file_path"):
+                norm_s = sval.replace("\\", "/")
+                parent_str = ""
+                if "/" in norm_s:
+                    # 保留用户原始路径风格作为展示与查找前缀
+                    sep = "\\" if "\\" in sval and "/" not in sval else ("\\" if sval.count("\\") >= sval.count("/") else "/")
+                    parts = re.split(r"[\\/]+", sval.rstrip("/\\"))
+                    if len(parts) >= 2:
+                        parent_str = sep.join(parts[:-1])
+                if not parent_str or len(parent_str) <= 2:
+                    continue
+                bkey = ("dir", parent_str.replace("\\", "/").lower().rstrip("/"))
+                bucket = buckets.setdefault(bkey, {"kind": "dir", "prefix": parent_str, "fields": set(), "items": []})
+                bucket["fields"].add(fk)
+                bucket["items"].append({"id": sid, "name": sname, "type": stype, "field": fk, "sample": sval})
+            elif fk == "host":
+                bkey = ("db_host", sval.lower())
+                bucket = buckets.setdefault(bkey, {"kind": "db_host", "prefix": sval, "fields": set(), "items": []})
+                bucket["fields"].add(fk)
+                bucket["items"].append({"id": sid, "name": sname, "type": stype, "field": fk, "sample": sval})
+            elif fk in ("url", "base_url", "uri"):
+                try:
+                    pu = urlparse(sval)
+                    if pu.scheme in ("http", "https", "ws", "wss") and pu.netloc:
+                        base_u = f"{pu.scheme}://{pu.netloc}"
+                        bkey = ("api_base", base_u.lower())
+                        bucket = buckets.setdefault(bkey, {"kind": "api_base", "prefix": base_u, "fields": set(), "items": []})
+                        bucket["fields"].add(fk)
+                        bucket["items"].append({"id": sid, "name": sname, "type": stype, "field": fk, "sample": sval})
+                except Exception:
+                    pass
+
+        ds_summary.append({
+            "id": sid,
+            "name": sname,
+            "type": stype,
+            "endpoint": endpoint_preview,
+            "uses_vars": sorted(set(_ENV_VAR_RE.findall(json.dumps(cfg, ensure_ascii=False)))),
+        })
+
+    clusters: list[dict[str, Any]] = []
+    for _, b in buckets.items():
+        # 按数据源 id 去重统计
+        uniq_ids = {it["id"] for it in b["items"]}
+        clusters.append({
+            "kind": b["kind"],
+            "prefix": b["prefix"],
+            "fields": sorted(b["fields"]),
+            "count": len(uniq_ids),
+            "suggested_var": _suggest_var_name(b["kind"], b["prefix"], used_names),
+            "datasources": b["items"][:20],
+        })
+    clusters.sort(key=lambda x: (-x["count"], x["kind"], x["prefix"]))
+    return {
+        "total_datasources": len(ds_summary),
+        "clusters": clusters,
+        "datasources": ds_summary,
+    }
+
+
+def _replace_field_prefix_or_substr(field: str, orig_val: str, find_text: str, replace_text: str) -> str:
+    """对路径字段支持跨斜杠与 Windows 盘符大小写无关的前缀替换；对主机/URL 做精确替换。"""
+    if not orig_val or not find_text:
+        return orig_val
+    if field in ("path", "file_path"):
+        norm_orig = orig_val.replace("\\", "/")
+        norm_find = find_text.replace("\\", "/").rstrip("/")
+        if not norm_find:
+            return orig_val
+        cmp_orig = norm_orig.lower() if (len(norm_orig) >= 2 and norm_orig[1] == ":") else norm_orig
+        cmp_find = norm_find.lower() if (len(norm_find) >= 2 and norm_find[1] == ":") else norm_find
+        if cmp_orig == cmp_find:
+            return replace_text
+        if cmp_orig.startswith(cmp_find + "/"):
+            rest = norm_orig[len(norm_find) + 1 :]
+            rep_clean = replace_text.rstrip("/\\")
+            if rep_clean.startswith("${") and rep_clean.endswith("}"):
+                return f"{rep_clean}/{rest}"
+            sep = "\\" if ("\\" in replace_text and "/" not in replace_text) else "/"
+            return f"{rep_clean}{sep}{rest}" if rep_clean else rest
+        return orig_val
+    if find_text in orig_val:
+        return orig_val.replace(find_text, replace_text)
+    return orig_val
+
+
+def apply_datasource_batch_migration(
+    find_text: str,
+    replace_text: str = "",
+    fields: list[str] | None = None,
+    datasource_ids: list[int] | None = None,
+    extract_var: dict[str, Any] | None = None,
+    dry_run: bool = True,
+    test_after: bool = False,
+) -> dict[str, Any]:
+    """批量迁移/替换数据源路径前缀或主机地址，支持一键提取为命名变量、Dry-Run 预览与变更后批量测通。"""
+    clean_find = str(find_text or "").strip()
+    if not clean_find:
+        raise ValueError("待替换的旧路径前缀或主机地址不能为空")
+
+    eff_replace = str(replace_text or "").strip()
+    var_to_create: dict[str, Any] | None = None
+    if isinstance(extract_var, dict) and str(extract_var.get("name") or "").strip():
+        vname = str(extract_var.get("name") or "").strip()
+        if not _DS_VAR_NAME_RE.match(vname):
+            raise ValueError(f"提取的变量名非法: {vname}")
+        vkind = str(extract_var.get("kind") or "dir").strip().lower()
+        if vkind not in _DS_VAR_KINDS:
+            vkind = "general"
+        vval = str(extract_var.get("value") if extract_var.get("value") is not None else clean_find).strip()
+        if vkind == "dir":
+            _validate_dir_var_value(vname, vval)
+        var_to_create = {
+            "name": vname,
+            "kind": vkind,
+            "description": str(extract_var.get("description") or "").strip()[:160],
+            "value": vval,
+        }
+        eff_replace = f"${{{vname}}}"
+
+    if not eff_replace:
+        raise ValueError("替换目标值或提取的变量名不能为空")
+
+    target_fields = [f for f in (fields or list(_MIGRATE_CONFIG_FIELDS)) if f in _MIGRATE_CONFIG_FIELDS]
+    if not target_fields:
+        target_fields = list(_MIGRATE_CONFIG_FIELDS)
+    allow_ids = {int(x) for x in datasource_ids} if datasource_ids else None
+
+    with get_meta_conn() as conn:
+        rows = conn.execute("SELECT id, name, type, config_json FROM datasources ORDER BY id ASC").fetchall()
+
+    plan: list[dict[str, Any]] = []
+    updates: list[tuple[int, str, str, dict[str, Any]]] = []
+    for r in rows:
+        sid = int(r["id"])
+        if allow_ids is not None and sid not in allow_ids:
+            continue
+        sname = str(r["name"] or "")
+        stype = str(r["type"] or "")
+        try:
+            raw_cfg = json.loads(r["config_json"] or "{}")
+        except Exception:
+            raw_cfg = {}
+        if not isinstance(raw_cfg, dict):
+            continue
+        next_cfg = dict(raw_cfg)
+        field_changes: list[dict[str, str]] = []
+        for fk in target_fields:
+            orig_v = next_cfg.get(fk)
+            if not isinstance(orig_v, str) or not orig_v.strip() or orig_v.startswith("enc:v1:"):
+                continue
+            new_v = _replace_field_prefix_or_substr(fk, orig_v, clean_find, eff_replace)
+            if new_v != orig_v:
+                next_cfg[fk] = new_v
+                field_changes.append({"field": fk, "before": orig_v, "after": new_v})
+        if field_changes:
+            plan.append({
+                "id": sid,
+                "name": sname,
+                "type": stype,
+                "changes": field_changes,
+            })
+            updates.append((sid, sname, stype, next_cfg))
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "affected_count": len(plan),
+            "replace_text": eff_replace,
+            "extract_var": var_to_create,
+            "items": plan,
+        }
+
+    # 非 dry_run：若需要提取变量，先写入变量表再原子更新数据源
+    if var_to_create:
+        cur_doc = _load_ds_env_vars_doc_cached()
+        active = cur_doc.get("active_profile") or "default"
+        profiles = list(cur_doc.get("profiles") or ["default"])
+        vars_list = [dict(v) for v in (cur_doc.get("vars") or [])]
+        matched = next((v for v in vars_list if v.get("name") == var_to_create["name"]), None)
+        if matched is not None:
+            vals = dict(matched.get("values") or {})
+            vals[active] = var_to_create["value"]
+            if not vals.get("default"):
+                vals["default"] = var_to_create["value"]
+            matched["values"] = vals
+            matched["kind"] = var_to_create["kind"]
+            if var_to_create["description"]:
+                matched["description"] = var_to_create["description"]
+        else:
+            vals = {p: "" for p in profiles}
+            vals[active] = var_to_create["value"]
+            vals["default"] = var_to_create["value"]
+            vars_list.append({
+                "name": var_to_create["name"],
+                "kind": var_to_create["kind"],
+                "description": var_to_create["description"],
+                "values": vals,
+            })
+        save_ds_env_vars_config({
+            "active_profile": active,
+            "profiles": profiles,
+            "vars": vars_list,
+        })
+
+    ts = now_iso()
+    if updates:
+        with get_meta_conn() as conn:
+            for sid, _, _, next_cfg in updates:
+                conn.execute(
+                    "UPDATE datasources SET config_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(next_cfg, ensure_ascii=False), ts, sid),
+                )
+        ext_conn_pool.invalidate()
+        query_cache.invalidate_prefix()
+        with _FILE_PARSE_LOCK:
+            _FILE_PARSE_CACHE.clear()
+
+    test_results: list[dict[str, Any]] = []
+    if test_after and updates:
+        for sid, sname, stype, next_cfg in updates:
+            try:
+                res = test_datasource_connection(stype, next_cfg)
+                test_results.append({
+                    "id": sid,
+                    "name": sname,
+                    "ok": bool(res.get("ok")),
+                    "message": str(res.get("message") or ""),
+                })
+            except Exception as exc:
+                test_results.append({
+                    "id": sid,
+                    "name": sname,
+                    "ok": False,
+                    "message": str(exc),
+                })
+
+    return {
+        "ok": True,
+        "dry_run": False,
+        "affected_count": len(plan),
+        "replace_text": eff_replace,
+        "extract_var": var_to_create,
+        "items": plan,
+        "test_results": test_results,
     }

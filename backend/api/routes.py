@@ -56,21 +56,26 @@ from backend.services.cache_service import query_cache
 from backend.services.datasource_service import (
     SUPPORTED_DATASOURCE_TYPES,
     WritebackValidationError,
+    apply_datasource_batch_migration,
     apply_master_detail_writeback,
     apply_writeback_updates,
     execute_dataset_by_code,
     execute_dataset_by_record,
     execute_datasets_parallel,
     ext_conn_pool,
+    get_ds_env_vars_config,
     get_slow_queries,
     import_uploaded_file_as_dataset,
     infer_field_meta,
     inspect_datasource_schema,
+    invalidate_ds_env_vars_cache,
     list_supported_datasource_types,
     list_writeback_history,
     parse_excel_for_fill_import,
     resolve_dictionary,
     rollback_writeback_batch,
+    save_ds_env_vars_config,
+    scan_datasource_migration_clusters,
     test_datasource_connection,
 )
 from backend.services.document_engine import (
@@ -1236,6 +1241,60 @@ def download_snapshot(filename: str) -> FileResponse:
 def list_datasource_types() -> list[dict[str, Any]]:
     """返回国内外主流数据源注册表与本机驱动就绪探测结果。"""
     return list_supported_datasource_types()
+
+
+class DatasourceEnvVarsPayload(BaseModel):
+    active_profile: str = "default"
+    profiles: list[str] = Field(default_factory=lambda: ["default", "test", "prod"])
+    vars: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DatasourceBatchMigratePayload(BaseModel):
+    find_text: str
+    replace_text: str = ""
+    fields: list[str] | None = None
+    datasource_ids: list[int] | None = None
+    extract_var: dict[str, Any] | None = None
+    dry_run: bool = True
+    test_after: bool = False
+
+
+@router.get("/datasources/env-vars")
+def get_datasource_env_vars_endpoint() -> dict[str, Any]:
+    """获取全局多目录挂载点与多数据库连接变量配置（含当前生效值与引用统计）。"""
+    return get_ds_env_vars_config(include_refs=True)
+
+
+@router.put("/datasources/env-vars")
+def save_datasource_env_vars_endpoint(payload: DatasourceEnvVarsPayload) -> dict[str, Any]:
+    """保存多目录与多数据库连接变量并切换激活环境（热生效，自动清理连接池与缓存）。"""
+    try:
+        return save_ds_env_vars_config(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/datasources/migrate/scan")
+def scan_datasource_migration_endpoint() -> dict[str, Any]:
+    """自动扫描存量数据源，聚类高频目录前缀、数据库主机与 API 基址。"""
+    return scan_datasource_migration_clusters()
+
+
+@router.post("/datasources/migrate/apply")
+def apply_datasource_migration_endpoint(payload: DatasourceBatchMigratePayload) -> dict[str, Any]:
+    """批量迁移/替换数据源路径前缀或主机地址（支持一键提取命名变量、Dry-Run 预览与批量测通）。"""
+    try:
+        return apply_datasource_batch_migration(
+            find_text=payload.find_text,
+            replace_text=payload.replace_text,
+            fields=payload.fields,
+            datasource_ids=payload.datasource_ids,
+            extract_var=payload.extract_var,
+            dry_run=payload.dry_run,
+            test_after=payload.test_after,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/datasources")
@@ -4094,6 +4153,8 @@ def import_migration_package(payload: PackageImportPayload) -> dict[str, Any]:
                         (sk, val_str, ts),
                     )
                     summary["api_configs"] += 1
+                    if sk == "ds_env_vars":
+                        invalidate_ds_env_vars_cache()
 
             target_src_id = payload.datasource_id
             if target_src_id is not None:

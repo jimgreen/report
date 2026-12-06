@@ -2621,10 +2621,10 @@ def build_web_site_package_zip(
                 dec_cfg = decrypt_sensitive_config(raw_cfg)
                 out_cfg = copy.deepcopy(dec_cfg) if include_secrets else mask_sensitive_config(dec_cfg)
                 s_type = str(sr["type"] or "sqlite").lower()
-                # 若为本地 SQLite 文件且开启打包数据库文件，则拷贝至 db/ds<id>_<name> 并改写为相对路径（严禁打包主元数据库 report.db）
+                # 若为本地 SQLite 文件且开启打包数据库文件，则先解析变量路径再拷贝至 db/ds<id>_<name> 并改写为相对路径（严禁打包主元数据库 report.db）
                 if s_type == "sqlite" and include_sqlite_db and isinstance(out_cfg, dict):
-                    from backend.services.datasource_service import _is_meta_db_file, _resolve_sqlite_path
-                    raw_p = str(out_cfg.get("path") or "").strip()
+                    from backend.services.datasource_service import _is_meta_db_file, _resolve_env_placeholders, _resolve_sqlite_path
+                    raw_p = str(_resolve_env_placeholders(out_cfg.get("path") or "")).strip()
                     try:
                         db_fp = _resolve_sqlite_path(raw_p)
                     except Exception:
@@ -2773,8 +2773,10 @@ CMD ["python", "start_site.py", "--host", "0.0.0.0", "--port", "8088", "--no-bro
         zf.writestr("data/site_bundle.json", full_bundle_json_str.encode("utf-8"))
         zf.writestr("data/site_bundle.js", f"window.__WS_OFFLINE_BUNDLE__ = {full_bundle_json_str};\n".encode("utf-8"))
         if include_datasources:
+            from backend.services.datasource_service import get_ds_env_vars_config
             zf.writestr("config/datasources.json", json.dumps(exported_datasources, ensure_ascii=False, indent=2).encode("utf-8"))
             zf.writestr("config/datasets.json", json.dumps(exported_datasets, ensure_ascii=False, indent=2).encode("utf-8"))
+            zf.writestr("config/env_vars.json", json.dumps(get_ds_env_vars_config(include_refs=False), ensure_ascii=False, indent=2).encode("utf-8"))
         if include_api_configs:
             zf.writestr("config/api_config.json", json.dumps(exported_api_configs, ensure_ascii=False, indent=2).encode("utf-8"))
         for rel_db, db_fp in sqlite_dbs_to_pack:

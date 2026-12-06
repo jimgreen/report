@@ -97,6 +97,10 @@ export const api = {
 
   // 数据源
   listDatasourceTypes: () => request("/api/datasources/types"),
+  getDatasourceEnvVars: () => request("/api/datasources/env-vars"),
+  saveDatasourceEnvVars: (data) => request("/api/datasources/env-vars", { method: "PUT", body: JSON.stringify(data) }),
+  scanDatasourceMigration: () => request("/api/datasources/migrate/scan", { method: "POST" }),
+  applyDatasourceMigration: (data) => request("/api/datasources/migrate/apply", { method: "POST", body: JSON.stringify(data) }),
   listDatasources: () => request("/api/datasources"),
   createDatasource: (data) => request("/api/datasources", { method: "POST", body: JSON.stringify(data) }),
   updateDatasource: (id, data) => request(`/api/datasources/${id}`, { method: "PUT", body: JSON.stringify(data) }),
