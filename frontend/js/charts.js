@@ -300,12 +300,18 @@ function setupCanvas(container) {
 function positionTooltip(tip, x, y, w, h, htmlText) {
   tip.innerHTML = htmlText;
   tip.style.display = "block";
+  // 测量前先复位坐标并按容器宽约束最大宽度，避免被上次定位挤压变形
+  tip.style.left = "0px";
+  tip.style.top = "0px";
+  tip.style.maxWidth = `${Math.max(120, Math.floor(w - 16))}px`;
   const tw = tip.offsetWidth || 100;
   const th = tip.offsetHeight || 28;
-  const left = x + 12 + tw > w ? Math.max(4, x - tw - 10) : x + 12;
-  const top = Math.max(4, Math.min(h - th - 4, y - th / 2));
-  tip.style.left = `${left}px`;
-  tip.style.top = `${top}px`;
+  let left = x + 12;
+  if (left + tw > w - 4) left = x - tw - 10;
+  left = Math.max(4, Math.min(Math.max(4, w - tw - 4), left));
+  const top = Math.max(4, Math.min(Math.max(4, h - th - 4), y - th / 2));
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
 }
 
 function drawCapsuleLabel(ctx, text, x, y, pal) {
@@ -745,15 +751,19 @@ function renderLineChart(container, widget, rows, pal, opts = {}) {
     draw(best);
     const y1Lbl = dc.yLabel || resolveFieldLabel(y1Field, dc, opts);
     const y2Lbl = dc.yLabel2 || resolveFieldLabel(y2Field, dc, opts);
-    const lines = [`<strong>${labels[best]}</strong>`];
+    const lines = [`<div class="ct-head">${_escW(labels[best])}</div>`];
     if (dirtyIdxSet.has(best)) {
       const delta = Number((vals1[best] - origVals1[best]).toFixed(2));
-      lines.push(`${y1Lbl}: ${origVals1[best].toLocaleString()} → <b style="color:#F59E0B;">${vals1[best].toLocaleString()}</b> (${delta >= 0 ? "+" : ""}${delta})`);
+      lines.push(
+        `<div class="ct-row"><span class="ct-lbl">${_escW(y1Lbl)}</span><span class="ct-val">${origVals1[best].toLocaleString()} → <b style="color:#F59E0B;">${vals1[best].toLocaleString()}</b> (${delta >= 0 ? "+" : ""}${delta})</span></div>`
+      );
     } else {
-      lines.push(`${y1Lbl}: ${vals1[best].toLocaleString()}`);
+      lines.push(`<div class="ct-row"><span class="ct-lbl">${_escW(y1Lbl)}</span><span class="ct-val">${vals1[best].toLocaleString()}</span></div>`);
     }
-    if (vals2.length) lines.push(`${y2Lbl}: ${vals2[best].toLocaleString()}`);
-    positionTooltip(tip, mx, my, w, h, lines.join("<br>"));
+    if (vals2.length) {
+      lines.push(`<div class="ct-row"><span class="ct-lbl">${_escW(y2Lbl)}</span><span class="ct-val">${vals2[best].toLocaleString()}</span></div>`);
+    }
+    positionTooltip(tip, mx, my, w, h, lines.join(""));
   });
 
   const finishDrag = () => {
@@ -1966,7 +1976,11 @@ function renderComboChart(container, widget, rows, pal, opts) {
     if (idx >= 0 && idx < list.length) {
       draw(idx);
       const row = list[idx];
-      positionTooltip(tip, mx, 30, w, h, `<strong>${row[xField] ?? ""}</strong><br>${yField}: ${v1s[idx].toLocaleString()}<br>${yField2}: ${v2s[idx].toLocaleString()}`);
+      const tipHtml =
+        `<div class="ct-head">${_escW(row[xField] ?? "")}</div>` +
+        `<div class="ct-row"><span class="ct-lbl">${_escW(yField)}</span><span class="ct-val">${v1s[idx].toLocaleString()}</span></div>` +
+        `<div class="ct-row"><span class="ct-lbl">${_escW(yField2)}</span><span class="ct-val">${v2s[idx].toLocaleString()}</span></div>`;
+      positionTooltip(tip, mx, 30, w, h, tipHtml);
     } else {
       tip.style.display = "none";
       draw(-1);
@@ -3693,6 +3707,7 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
 
   const colors = (Array.isArray(st.palette) && st.palette.length ? st.palette : null) || pal.series || ["#38BDF8", "#F59E0B", "#10B981", "#A855F7", "#EC4899", "#60A5FA"];
   const tipStyle = {
+    confine: true,
     backgroundColor: pal.isScifi ? "rgba(8, 17, 36, 0.94)" : "rgba(15, 23, 42, 0.92)",
     borderColor: pal.accent || "#38BDF8",
     borderWidth: 1,

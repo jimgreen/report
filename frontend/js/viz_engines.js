@@ -160,6 +160,9 @@ function _mountEChart(container, buildOptionFn, onClickCb, needsGL = false) {
       if (disposed || !host.isConnected || !ec) return;
       chart = ec.init(host, null, { renderer: "canvas" });
       const opt = buildOptionFn(ec);
+      if (opt && opt.tooltip && typeof opt.tooltip === "object" && !Array.isArray(opt.tooltip) && opt.tooltip.confine === undefined) {
+        opt.tooltip = { confine: true, ...opt.tooltip };
+      }
       chart.setOption(opt, true);
       if (typeof onClickCb === "function") {
         chart.on("click", (params) => onClickCb(params));
@@ -1160,13 +1163,19 @@ function _renderXyCurve(container, widget, rows, palette, opts) {
       backgroundColor: "transparent",
       tooltip: {
         trigger: "item",
+        confine: true,
         axisPointer: { type: "cross" },
         formatter: (p) => {
           const [xv, yv] = Array.isArray(p.value) ? p.value : [0, 0];
-          const ratio = xv > 0 ? `<div style="color:#94A3B8;font-size:11px;">比值 Y/X: <b>${(yv / xv).toFixed(4)}</b></div>` : "";
-          return `<div style="font-weight:600;margin-bottom:2px;">${_esc(p.seriesName)}</div>
-            <div>${_esc(xName)}: <b class="mono">${xv}</b></div>
-            <div>${_esc(yName)}: <b class="mono">${yv}</b></div>${ratio}`;
+          const rowCss = "display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;";
+          const lblCss = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+          const valCss = "flex-shrink:0;white-space:nowrap;font-variant-numeric:tabular-nums;";
+          const ratio = xv > 0
+            ? `<div style="${rowCss}color:#94A3B8;font-size:11px;"><span style="${lblCss}">比值 Y/X</span><b class="mono" style="${valCss}">${(yv / xv).toFixed(4)}</b></div>`
+            : "";
+          return `<div style="font-weight:600;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${_esc(p.seriesName)}</div>
+            <div style="${rowCss}"><span style="${lblCss}">${_esc(xName)}</span><b class="mono" style="${valCss}">${xv}</b></div>
+            <div style="${rowCss}"><span style="${lblCss}">${_esc(yName)}</span><b class="mono" style="${valCss}">${yv}</b></div>${ratio}`;
         },
       },
       legend: { top: 4, textStyle: { color: txtC, fontSize: 11 }, itemWidth: 14, itemHeight: 8 },
@@ -1247,7 +1256,7 @@ function _renderEcHistogramPareto(container, widget, rows, palette, opts) {
     container,
     () => ({
       backgroundColor: "transparent",
-      tooltip: { trigger: "axis" },
+      tooltip: { trigger: "axis", confine: true },
       legend: { top: 2, textStyle: { color: txtC, fontSize: 11 } },
       grid: { left: 48, right: 46, top: 32, bottom: 26 },
       xAxis: { type: "category", data: cats, axisLabel: { color: txtC, fontSize: 10 } },
@@ -1402,7 +1411,7 @@ function _renderEcAreaStack(container, widget, rows, palette, opts) {
     container,
     () => ({
       backgroundColor: "transparent",
-      tooltip: { trigger: "axis" },
+      tooltip: { trigger: "axis", confine: true },
       legend: { top: 2, textStyle: { color: txtC, fontSize: 11 } },
       grid: { left: 48, right: 16, top: 30, bottom: 24 },
       xAxis: { type: "category", boundaryGap: false, data: cats, axisLabel: { color: txtC, fontSize: 10 } },
@@ -1898,7 +1907,7 @@ function _renderEcRegression(container, widget, rows, _palette, opts) {
         data: pts2,
       }));
       chart.setOption({
-        tooltip: { trigger: "item" },
+        tooltip: { trigger: "item", confine: true },
         legend: { top: 2, textStyle: { color: txtC, fontSize: 10 } },
         grid: gridCfg,
         xAxis: { type: "value", axisLabel: { color: txtC, fontSize: 10 }, splitLine },
@@ -1923,7 +1932,7 @@ function _renderEcRegression(container, widget, rows, _palette, opts) {
       }
     } catch { /* ignore */ }
     chart.setOption({
-      tooltip: { trigger: "axis" },
+      tooltip: { trigger: "axis", confine: true },
       title: expr ? { text: expr, right: 10, top: 2, textStyle: { color: "#38BDF8", fontSize: 10, fontWeight: 500 } } : undefined,
       grid: gridCfg,
       xAxis: { type: "value", axisLabel: { color: txtC, fontSize: 10 }, splitLine },

@@ -1401,7 +1401,7 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
       const n = viewRows.length;
       const idx = n <= 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round(((mx - padL) / plotW) * (n - 1))));
       const row = viewRows[idx];
-      tipEl.innerHTML = `<div class="mono" style="font-weight:600;margin-bottom:2px;">${_esc(row[timeField])}</div>` +
+      tipEl.innerHTML = `<div class="mono ts-tip-head">${_esc(row[timeField])}</div>` +
         resolved.map((s) => {
           const evVal = getEffectiveVal(row, s.field);
           const mb = bandByMidField.get(s.field);
@@ -1412,18 +1412,30 @@ export function renderTimeSeriesCurve(container, widget, rows, pal, opts = {}) {
             if (lv !== null && uv !== null) {
               const lo = Math.min(lv, uv), hi = Math.max(lv, uv);
               const over = evVal < lo || evVal > hi;
-              bandTag = `<span class="mono" style="font-size:10px;color:${over ? "#F87171" : "#94A3B8"};margin-left:4px;">[${lo}~${hi}]${over ? " 越限" : ""}</span>`;
+              bandTag = `<span class="mono ts-tip-band" style="color:${over ? "#F87171" : "#94A3B8"};">[${lo}~${hi}]${over ? " 越限" : ""}</span>`;
             }
           }
-          return `<div style="display:flex;align-items:center;gap:5px;font-size:11px;">
-          <span style="width:7px;height:7px;border-radius:50%;background:${_esc(s.color)};display:inline-block;"></span>
-          <span>${_esc(s.title)}</span>
-          <b class="mono" style="margin-left:auto;">${evVal === null ? "—" : evVal}</b>${bandTag}
+          return `<div class="ts-tip-row">
+          <span class="ts-tip-dot" style="background:${_esc(s.color)};"></span>
+          <span class="ts-tip-lbl">${_esc(s.title)}</span>
+          <b class="mono ts-tip-val">${evVal === null ? "—" : evVal}</b>${bandTag}
         </div>`;
         }).join("");
+      // 先复位坐标并按容器宽度设置上限，再实测真实宽高做翻转与四边安全钳位
       tipEl.style.display = "block";
-      tipEl.style.left = `${Math.min(rect.width - 155, Math.max(8, mx + 12))}px`;
-      tipEl.style.top = `${Math.max(6, my - 12)}px`;
+      tipEl.style.left = "0px";
+      tipEl.style.top = "0px";
+      tipEl.style.maxWidth = `${Math.max(140, Math.floor(rect.width - 16))}px`;
+      const tw = tipEl.offsetWidth || 126;
+      const th = tipEl.offsetHeight || 40;
+      let left = mx + 12;
+      if (left + tw > rect.width - 8) left = mx - tw - 12;
+      left = Math.max(8, Math.min(Math.max(8, rect.width - tw - 8), left));
+      let top = my - 12;
+      if (top + th > rect.height - 6) top = my - th - 10;
+      top = Math.max(6, Math.min(Math.max(6, rect.height - th - 6), top));
+      tipEl.style.left = `${Math.round(left)}px`;
+      tipEl.style.top = `${Math.round(top)}px`;
     };
     cvs.addEventListener("mousemove", updateHover);
     cvs.addEventListener("mouseleave", () => { if (tipEl) tipEl.style.display = "none"; });

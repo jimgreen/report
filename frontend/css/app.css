@@ -1762,11 +1762,27 @@ details.wlib-group[open] > .wlib-group-hd::before {
 /* 图表悬停动态 Tooltip */
 .chart-tooltip {
   position: absolute; pointer-events: none; z-index: 40;
+  width: max-content; max-width: calc(100% - 16px); box-sizing: border-box;
+  overflow-x: hidden; overflow-y: auto;
   background: var(--chart-label-bg); color: var(--text-primary);
   border: 1px solid var(--chart-label-border); border-radius: 4px;
-  padding: 4px 7px; font-size: 11px; white-space: nowrap;
+  padding: 5px 8px; font-size: 11px;
   box-shadow: var(--shadow-card); display: none;
   font-family: "JetBrains Mono", Consolas, monospace; font-variant-numeric: tabular-nums;
+}
+.chart-tooltip .ct-head {
+  font-weight: 600; margin-bottom: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.chart-tooltip .ct-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; min-width: 0; line-height: 1.45;
+}
+.chart-tooltip .ct-lbl {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chart-tooltip .ct-val {
+  flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 
 /* 跑马灯动画 */
@@ -12158,6 +12174,11 @@ td.is-cell-editable:hover {
   position: absolute;
   pointer-events: none;
   z-index: 12;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 5px 8px;
   border-radius: 6px;
   background: rgba(15, 23, 42, 0.92);
@@ -12166,6 +12187,44 @@ td.is-cell-editable:hover {
   font-size: 11px;
   min-width: 126px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+.ts-hover-tip .ts-tip-head {
+  font-weight: 600;
+  margin-bottom: 2px;
+  white-space: nowrap;
+}
+.ts-hover-tip .ts-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  min-width: 0;
+  line-height: 1.45;
+}
+.ts-hover-tip .ts-tip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.ts-hover-tip .ts-tip-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ts-hover-tip .ts-tip-val {
+  margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ts-hover-tip .ts-tip-band {
+  font-size: 10px;
+  margin-left: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* 大屏设计器右栏上下分栏（图层列表 + 可调分割条 + 组件通用配置） */
