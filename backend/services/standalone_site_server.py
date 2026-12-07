@@ -76,6 +76,9 @@ import re
 import socket
 import socketserver
 import sqlite3
+import subprocess
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -714,8 +717,77 @@ def _find_free_port(host: str, start_port: int, max_tries: int = 50) -> int:
     return start_port
 
 
+def _maybe_daemonize_standalone(raw_argv: list[str], *, url_hint: str) -> bool:
+    """独立导出站零依赖后台脱离助手：关闭终端窗口不停止服务，支持 --foreground 留在前台。"""
+    cleaned = [tok for tok in raw_argv if tok not in ("--daemon", "--background", "--foreground")]
+    explicit_daemon = any(tok in ("--daemon", "--background") for tok in raw_argv)
+    explicit_foreground = any(tok == "--foreground" for tok in raw_argv)
+    if any(tok in ("-h", "--help", "--version") for tok in cleaned):
+        return False
+    if os.environ.get("_SCADA_WEB_DAEMON_CHILD") == "1":
+        return False
+    if explicit_foreground or os.environ.get("SCADA_FOREGROUND", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    try:
+        is_tty = bool(sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty())
+    except Exception:
+        is_tty = False
+    want_daemon = explicit_daemon or os.environ.get("SCADA_DAEMON", "").strip().lower() in ("1", "true", "yes", "on") or is_tty
+    if not want_daemon:
+        return False
+    log_dir = BASE_DIR / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stdout_path = log_dir / "standalone_site.stdout.log"
+    stderr_path = log_dir / "standalone_site.stderr.log"
+    pid_path = log_dir / "standalone_site.pid"
+    child_env = dict(os.environ)
+    child_env["_SCADA_WEB_DAEMON_CHILD"] = "1"
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    popen_kwargs: dict[str, Any]
+    if os.name == "nt":
+        flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
+        popen_kwargs = {{"creationflags": flags, "close_fds": True}}
+    else:
+        popen_kwargs = {{"start_new_session": True, "close_fds": True}}
+    cmd = [sys.executable, "-X", "utf8", "-B", str(Path(__file__).resolve()), *cleaned]
+    with open(stdout_path, "ab") as out_fp, open(stderr_path, "ab") as err_fp:
+        banner = f"\\n=== [{{time.strftime('%Y-%m-%d %H:%M:%S')}}] starting standalone site {{SITE_CODE}} ===\\n".encode("utf-8")
+        out_fp.write(banner)
+        out_fp.flush()
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(BASE_DIR),
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=out_fp,
+            stderr=err_fp,
+            **popen_kwargs,
+        )
+    deadline = time.monotonic() + 0.8
+    while time.monotonic() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            print(f"[启动失败] 独立站点后台进程已退出 (code={{rc}})，日志: {{stderr_path}}", flush=True)
+            raise SystemExit(rc if rc != 0 else 1)
+        time.sleep(0.05)
+    try:
+        pid_path.write_text(f"{{proc.pid}}\\n", encoding="utf-8")
+    except OSError:
+        pass
+    print(
+        f"[后台运行] {{SITE_NAME}} ({{SITE_CODE}}) 已脱离终端启动 (PID={{proc.pid}}) | 地址: {{url_hint}} | 日志: {{stdout_path}} | 关闭当前窗口不会停止服务（前台调试请加 --foreground）",
+        flush=True,
+    )
+    return True
+
+
 def main():
     os.chdir(str(BASE_DIR))
+    raw_argv = list(sys.argv[1:])
     ap = argparse.ArgumentParser(description="Report 独立全栈网站启动器（内置数据库与 API 实时查询引擎）")
     ap.add_argument("--port", type=int, default=None, help=f"起始监听端口（默认 {{DEFAULT_PORT}}，占用时自动顺延；支持 0 随机分配）")
     ap.add_argument("--host", default=None, help=f"监听地址（默认 {{DEFAULT_HOST}}）")
@@ -723,8 +795,9 @@ def main():
     ap.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
     ap.add_argument("--allow-write", action="store_true", help="允许受控的单表 UPDATE 写回接口（默认只读）")
     ap.add_argument("--write-token", default="", help="可选：开启 --allow-write 时的写回鉴权令牌（也可用 SITE_WRITE_TOKEN 环境变量）")
-    args = ap.parse_args()
-    engine = StandaloneDataEngine()
+    ap.add_argument("--daemon", "--background", dest="daemon", action="store_true", help="强制转入脱离终端窗口的后台守护运行")
+    ap.add_argument("--foreground", action="store_true", help="强制留在当前终端前台运行（便于调试）")
+    args = ap.parse_args(raw_argv)
     host = (args.host or "").strip() or DEFAULT_HOST
     if args.port == 0:
         port = 0
@@ -733,10 +806,13 @@ def main():
         port = _find_free_port(host, req_port)
         if port != req_port:
             print(f"[Info] 端口 {{req_port}} 已被占用，已自动切换至空闲端口 {{port}}")
+    open_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    if _maybe_daemonize_standalone(raw_argv, url_hint=f"http://{{open_host}}:{{port}}/"):
+        return
+    engine = StandaloneDataEngine()
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     with socketserver.ThreadingTCPServer((host, port), make_handler(engine, args.api_proxy, allow_write=bool(args.allow_write), write_token=str(args.write_token or "").strip())) as httpd:
         actual_port = httpd.server_address[1]
-        open_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
         url = f"http://{{open_host}}:{{actual_port}}/"
         print(f"[Report Standalone Fullstack] {{SITE_NAME}} ({{SITE_CODE}}) running at {{url}}")
         print(f"  - Datasources: {{len(engine.datasources)}} | Datasets: {{len(engine.datasets)}} | Live API: {{url}}api/health")
@@ -759,7 +835,7 @@ def _sanitize_shell_label(text: str, fallback: str = "WebPortal") -> str:
 
 
 def render_standalone_start_bat(site_name: str, site_code: str) -> str:
-    """生成 Windows 小白双击启动脚本（自动探测 Python，无 Python 时自动降级直接打开纯静态 index.html）。"""
+    """生成 Windows 小白双击启动脚本（默认后台脱离运行，支持 --foreground 前台调试；无 Python 自动降级打开静态 index.html）。"""
     safe_name = _sanitize_shell_label(site_name or site_code or "Web门户")
     safe_code = _sanitize_shell_label(site_code or "site")
     default_port = _get_default_port("standalone")
@@ -771,14 +847,27 @@ def render_standalone_start_bat(site_name: str, site_code: str) -> str:
         f"echo ====================================================\r\n"
         f"echo   正在启动：{safe_name} ({safe_code})\r\n"
         f"echo ====================================================\r\n"
+        "set FOREGROUND_MODE=0\r\n"
+        "for %%A in (%*) do (\r\n"
+        "  if /I \"%%~A\"==\"--foreground\" set FOREGROUND_MODE=1\r\n"
+        ")\r\n"
         "set PY_CMD=\r\n"
         "where py >nul 2>nul && (py -3 --version >nul 2>nul && set PY_CMD=py -3)\r\n"
         "if not defined PY_CMD (where python >nul 2>nul && (python --version >nul 2>nul && set PY_CMD=python))\r\n"
         "if not defined PY_CMD (where python3 >nul 2>nul && (python3 --version >nul 2>nul && set PY_CMD=python3))\r\n"
         "if defined PY_CMD (\r\n"
-        "  echo [OK] 已检测到 Python 环境，正在启动全栈本地服务（自动寻找空闲端口并打开浏览器）...\r\n"
-        f"  %PY_CMD% start_site.py --port {default_port}\r\n"
-        "  pause\r\n"
+        "  if \"%FOREGROUND_MODE%\"==\"1\" (\r\n"
+        "    echo [OK] 前台调试模式启动全栈本地服务（按 Ctrl+C 停止）...\r\n"
+        f"    %PY_CMD% start_site.py --port {default_port} %*\r\n"
+        "    exit /b %ERRORLEVEL%\r\n"
+        "  )\r\n"
+        "  echo [OK] 已检测到 Python 环境，正在以后台脱离模式启动全栈本地服务（关闭本窗口不会停止服务）...\r\n"
+        f"  %PY_CMD% start_site.py --port {default_port} --daemon %*\r\n"
+        "  if errorlevel 1 (\r\n"
+        "    pause\r\n"
+        "    exit /b 1\r\n"
+        "  )\r\n"
+        "  timeout /t 3 >nul\r\n"
         "  exit /b 0\r\n"
         ")\r\n"
         "echo [提示] 本机未检测到 Python 环境，已自动降级为纯静态离线模式直接用浏览器打开 index.html ...\r\n"
