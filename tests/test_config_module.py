@@ -79,6 +79,7 @@ class TestConfigAndCliOverrides(unittest.TestCase):
         self.assertEqual(config.get_port("print_bridge"), 19099)
         self.assertEqual(config.get_runtime(), "sim")
         self.assertEqual(config.get_scene(), "power_grid")
+        self.assertEqual(config.get_scene_dir(), config.get_workspace() / "power_grid" / "sim")
         self.assertEqual(config.get_ports()["web"], 19085)
         self.assertEqual(config.get_ports()["print_bridge"], 19099)
 
