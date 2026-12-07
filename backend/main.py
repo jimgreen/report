@@ -349,6 +349,99 @@ def serve_help_manual() -> FileResponse:
     return FileResponse(str(FRONTEND_DIR / "help.html"))
 
 
+@app.get("/runtime-logs", include_in_schema=False)
+def serve_runtime_logs_viewer() -> HTMLResponse:
+    """按天运行日志文件 (.log) 高密度人机界面。"""
+    from backend.services.runtime_log import render_runtime_log_viewer_html
+
+    return HTMLResponse(
+        render_runtime_log_viewer_html(
+            module_title="Report 运行日志文件 (.log)",
+            api_prefix="/api/system/runtime-logs",
+            back_url="/",
+        )
+    )
+
+
+@app.get("/api/system/runtime-logs/files")
+def api_system_runtime_log_files(date: str = "", name: str = ""):
+    from backend.services.runtime_log import get_runtime_logger
+
+    return get_runtime_logger().list_files(date_str=date, name_filter=name)
+
+
+@app.get("/api/system/runtime-logs/read")
+def api_system_runtime_log_read(
+    file: str = "",
+    date: str = "",
+    name: str = "",
+    level: str = "",
+    type: str = "",
+    keyword: str = "",
+    limit: int = 500,
+    order: str = "desc",
+):
+    from fastapi import HTTPException
+    from backend.services.runtime_log import get_runtime_logger
+
+    try:
+        return get_runtime_logger().read_logs(
+            file_name=file,
+            date_str=date,
+            name_filter=name,
+            level=level,
+            log_type=type,
+            keyword=keyword,
+            limit=limit,
+            order=order,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/system/runtime-logs/download")
+def api_system_runtime_log_download(file: str = ""):
+    from fastapi import HTTPException
+    from backend.services.runtime_log import get_runtime_logger
+
+    try:
+        fpath = get_runtime_logger().resolve_file_path(file)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(str(fpath), media_type="text/plain; charset=utf-8", filename=fpath.name)
+
+
+@app.get("/api/system/runtime-logs/config")
+def api_system_runtime_log_config():
+    from backend.services.runtime_log import get_runtime_logger
+
+    return get_runtime_logger().get_config()
+
+
+@app.put("/api/system/runtime-logs/config")
+def api_system_runtime_log_set_config(payload: dict):
+    from fastapi import HTTPException
+    from backend.services.runtime_log import get_runtime_logger
+
+    if not isinstance(payload, dict) or "retention_days" not in payload:
+        raise HTTPException(status_code=400, detail="缺少 retention_days 参数")
+    try:
+        return get_runtime_logger().set_retention_days(payload["retention_days"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/system/runtime-logs/cleanup")
+def api_system_runtime_log_cleanup():
+    from backend.services.runtime_log import get_runtime_logger
+
+    return get_runtime_logger().cleanup_expired(force=True)
+
+
 @app.get("/site/{site_code}", include_in_schema=False)
 def serve_published_web_site(site_code: str, preview: int = 0) -> HTMLResponse:
     """提供独立发布的场景 Web 门户网站运行页（草稿态仅允许 ?preview=1 设计器预览）。"""

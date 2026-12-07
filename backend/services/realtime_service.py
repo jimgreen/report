@@ -617,10 +617,13 @@ class RealtimeHub:
                             changed = await asyncio.to_thread(self._probe_single_dataset, ds, src_row, rt)
                             if changed:
                                 self.publish_datasets([code], reason=rt["mode"])
-                        except Exception:
+                        except Exception as exc:
+                            from backend.services.runtime_log import get_runtime_logger
+                            get_runtime_logger().log_throttled(f"report:rt:probe:{code}", "WARNING", "realtime", "dataset_probe_failed", f"实时数据集 {code} 水线/指纹探测失败", cooldown_sec=60.0, exc=exc)
                             continue
-            except Exception:
-                pass
+            except Exception as exc:
+                from backend.services.runtime_log import get_runtime_logger
+                get_runtime_logger().log_throttled("report:rt:poll_loop", "ERROR", "realtime", "poll_loop_error", "实时数据轮询主循环异常", cooldown_sec=60.0, exc=exc)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=1.0)
             except asyncio.TimeoutError:

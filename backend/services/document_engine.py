@@ -54,7 +54,9 @@ class _DatasetCache:
                 self._cache[c] = execute_dataset_by_code(
                     c, runtime_params=self.runtime_params, limit=limit, use_cache=True
                 )
-            except Exception:
+            except Exception as exc:
+                from backend.services.runtime_log import get_runtime_logger
+                get_runtime_logger().log_throttled(f"report:doc_ds:{c}", "WARNING", "document", "dataset_fetch_failed", f"文档渲染取数失败 dataset={c}，已降级为空集", cooldown_sec=60.0, exc=exc)
                 self._cache[c] = {"fields": [], "rows": []}
         return self._cache[c]
 

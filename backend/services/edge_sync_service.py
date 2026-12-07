@@ -705,6 +705,7 @@ def run_due_edge_sync_nodes(now_dt: datetime | None = None) -> list[dict[str, An
             continue
         try:
             results.append(sync_edge_node_now(n["node_code"], respect_backoff=True))
-        except Exception:
-            pass
+        except Exception as exc:
+            from backend.services.runtime_log import get_runtime_logger
+            get_runtime_logger().log_throttled(f"report:edge:{n.get('node_code')}", "ERROR", "edge_sync", "node_sync_failed", f"边缘节点 {n.get('node_code')} 同步失败", cooldown_sec=60.0, exc=exc)
     return results

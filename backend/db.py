@@ -461,8 +461,12 @@ def _audit_worker_loop() -> None:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     batch,
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                from backend.services.runtime_log import get_runtime_logger
+                get_runtime_logger().log_throttled("report:audit_worker", "ERROR", "audit", "audit_batch_write_failed", "异步审计日志批量写库失败", cooldown_sec=60.0, exc=exc)
+            except Exception:
+                pass
         finally:
             for _ in batch:
                 try:

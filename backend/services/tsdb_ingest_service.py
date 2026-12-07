@@ -803,10 +803,12 @@ class TsdbIngestManager:
                         self._last_run_mono[jid] = now_m
                         try:
                             await asyncio.to_thread(pull_tsdb_job_once, jid)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
+                        except Exception as exc:
+                            from backend.services.runtime_log import get_runtime_logger
+                            get_runtime_logger().log_throttled(f"report:tsdb:job:{jid}", "ERROR", "tsdb", "ingest_job_failed", f"TSDB 高频采集任务 #{jid} 执行失败", cooldown_sec=60.0, exc=exc)
+            except Exception as exc:
+                from backend.services.runtime_log import get_runtime_logger
+                get_runtime_logger().log_throttled("report:tsdb:loop", "ERROR", "tsdb", "ingest_loop_error", "TSDB 采集主循环异常", cooldown_sec=60.0, exc=exc)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=1.0)
             except asyncio.TimeoutError:

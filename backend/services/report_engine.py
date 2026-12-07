@@ -1326,6 +1326,11 @@ def render_report(
                 dataset_codes.add(str(lb["datasetCode"]))
 
     ds_map, dataset_errors = execute_datasets_parallel(sorted(dataset_codes), runtime_params=runtime_params)
+    if dataset_errors:
+        from backend.services.runtime_log import get_runtime_logger
+        rlog = get_runtime_logger()
+        for ds_code, ds_err in dataset_errors.items():
+            rlog.log_throttled(f"report:render_ds:{ds_code}", "WARNING", "report", "dataset_error", f"报表渲染数据集 {ds_code} 查询失败：{ds_err}", cooldown_sec=60.0)
     datasets_data: dict[str, list[dict[str, Any]]] = {
         c: (ds_map.get(c) or {}).get("rows", []) for c in sorted(dataset_codes)
     }

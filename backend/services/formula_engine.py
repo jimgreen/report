@@ -1455,6 +1455,8 @@ class FormulaEvaluator:
             return self.evaluate_expr(body)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
+            from backend.services.runtime_log import get_runtime_logger
+            get_runtime_logger().log_throttled(f"report:formula:{body[:80]}", "WARNING", "formula", "eval_error", f"报表公式求值失败：{body[:120]}", cooldown_sec=60.0, exc=exc)
             return "#ERR"
 
 

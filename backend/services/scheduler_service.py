@@ -421,8 +421,12 @@ async def scheduler_loop(stop_event: asyncio.Event) -> None:
 
                     await asyncio.to_thread(run_due_edge_sync_nodes, now_dt)
                 except Exception as exc:
+                    from backend.services.runtime_log import get_runtime_logger
+                    get_runtime_logger().log_throttled("report:sched:edge_tick", "ERROR", "scheduler", "edge_sync_tick_error", "边缘同步周期巡检异常", cooldown_sec=60.0, exc=exc)
                     print(f"[scheduler] edge_sync_tick error: {exc}")
         except Exception as exc:
+            from backend.services.runtime_log import get_runtime_logger
+            get_runtime_logger().log_throttled("report:sched:loop", "ERROR", "scheduler", "loop_error", "报表定时调度主循环异常", cooldown_sec=60.0, exc=exc)
             print(f"[scheduler] loop error: {exc}")
 
         try:
