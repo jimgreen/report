@@ -85,6 +85,7 @@ from backend.services.model_service import inspect_schema_drift
 from backend.services.nl_modeling_service import generate_modeling_draft, nl_to_sql_query
 from backend.services.ofd_export import export_document_to_ofd, export_report_to_ofd
 from backend.services.report_engine import render_report
+from backend.services.runtime_log import get_runtime_logger
 from backend.services.scheduler_service import list_active_leases, run_scheduled_job_now
 from backend.services.smart_generator import (
     ai_refine_template,
@@ -482,6 +483,9 @@ _PROD_STAFF_SAFE_TOOLS = frozenset({
     "edge_overview",
     "tsdb_overview",
     "website_package",
+    "platform_list_runtime_log_files",
+    "platform_query_runtime_log_content",
+    "platform_get_runtime_log_retention",
 })
 
 _TABLE_TO_RTYPE = {
@@ -662,6 +666,49 @@ def _tool_platform_audit_logs(args: dict[str, Any]) -> dict[str, Any]:
             (*params, limit),
         ).fetchall()
     return {"count": len(rows), "items": [dict(r) for r in rows]}
+
+
+def _tool_platform_list_runtime_log_files(args: dict[str, Any]) -> dict[str, Any]:
+    rlog = get_runtime_logger()
+    return rlog.list_files(
+        date_str=str(args.get("date") or ""),
+        name_filter=str(args.get("filename") or ""),
+    )
+
+
+def _tool_platform_query_runtime_log_content(args: dict[str, Any]) -> dict[str, Any]:
+    rlog = get_runtime_logger()
+    raw_filename = str(args.get("filename") or "").strip()
+    is_exact_file = raw_filename.lower().endswith(".log")
+    limit = max(1, min(5000, int(args.get("limit") or 200)))
+    return rlog.read_logs(
+        file_name=raw_filename if is_exact_file else "",
+        date_str=str(args.get("date") or ""),
+        name_filter="" if is_exact_file else raw_filename,
+        level=str(args.get("level") or ""),
+        log_type=str(args.get("log_type") or ""),
+        keyword=str(args.get("keyword") or ""),
+        limit=limit,
+        order=str(args.get("order") or "desc"),
+    )
+
+
+def _tool_platform_get_runtime_log_retention(_args: dict[str, Any]) -> dict[str, Any]:
+    return get_runtime_logger().get_config()
+
+
+def _tool_platform_set_runtime_log_retention(args: dict[str, Any]) -> dict[str, Any]:
+    if "retention_days" not in args:
+        raise ValueError("缺少必填参数 retention_days")
+    rlog = get_runtime_logger()
+    saved = rlog.set_retention_days(args["retention_days"])
+    cleanup = rlog.cleanup_expired(force=True)
+    return {
+        **saved,
+        "removed_files": cleanup.get("removed_files", 0),
+        "freed_bytes": cleanup.get("freed_bytes", 0),
+        "cleanup": cleanup,
+    }
 
 
 def _tool_scene_list(_args: dict[str, Any]) -> dict[str, Any]:
@@ -1591,6 +1638,79 @@ registry.register(
     },
     handler=_tool_platform_audit_logs,
     risk="safe",
+)
+registry.register(
+    module="platform",
+    action="list_runtime_log_files",
+    title="列出按天运行日志文件",
+    description="列出按天滚动存储的运行日志文件（.log），支持按日期与文件名关键词过滤",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "date": {"type": "string", "description": "可选日期过滤（格式 YYYY-MM-DD）"},
+            "filename": {"type": "string", "description": "可选文件名关键词过滤"},
+        },
+    },
+    handler=_tool_platform_list_runtime_log_files,
+    risk="safe",
+)
+registry.register(
+    module="platform",
+    action="query_runtime_log_content",
+    title="查询按天运行日志内容",
+    description="查询按天运行日志文件（.log）明细内容，支持按日期、文件名、关键字、级别与条数上限过滤",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "date": {"type": "string", "description": "可选日期过滤（格式 YYYY-MM-DD）"},
+            "filename": {"type": "string", "description": "可选日志文件名（精确 .log 文件名或文件名关键词）"},
+            "keyword": {"type": "string", "description": "可选日志内容关键字过滤"},
+            "level": {
+                "type": "string",
+                "enum": ["", "INFO", "WARNING", "ERROR", "DEBUG"],
+                "description": "可选日志级别过滤：INFO / WARNING / ERROR / DEBUG",
+            },
+            "log_type": {"type": "string", "description": "可选日志分类过滤（如 tsdb / formula / scheduler）"},
+            "limit": {"type": "integer", "description": "返回条数上限（1-5000），默认 200"},
+            "order": {
+                "type": "string",
+                "enum": ["desc", "asc"],
+                "description": "排序方向：desc=最新在前（默认），asc=时间正序",
+            },
+        },
+    },
+    handler=_tool_platform_query_runtime_log_content,
+    risk="safe",
+)
+registry.register(
+    module="platform",
+    action="get_runtime_log_retention",
+    title="获取运行日志保留策略",
+    description="获取按天运行日志文件的当前保留天数策略与日志目录配置",
+    input_schema={"type": "object", "properties": {}},
+    handler=_tool_platform_get_runtime_log_retention,
+    risk="safe",
+)
+registry.register(
+    module="platform",
+    action="set_runtime_log_retention",
+    title="设置运行日志保留天数并清理",
+    description="设置按天运行日志文件的保留天数（1..3650）并立即清理过期日志文件",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "retention_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3650,
+                "description": "运行日志保留天数（1 到 3650 之间的整数）",
+            },
+        },
+        "required": ["retention_days"],
+    },
+    handler=_tool_platform_set_runtime_log_retention,
+    risk="write",
+    idempotent=True,
 )
 
 # 2. scene 模块

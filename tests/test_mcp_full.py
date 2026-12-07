@@ -238,6 +238,36 @@ def test_mcp_full_module_tools_and_export_downloads() -> None:
     audits = call("platform_audit_logs", {"method": "MCP", "limit": 10})
     assert audits["count"] >= 1
 
+    # 按天运行日志文件 4 个 MCP 工具端到端验证
+    from datetime import datetime, timedelta
+    from backend.services.runtime_log import get_runtime_logger
+
+    rlog = get_runtime_logger()
+    prev_days = rlog.get_retention_days()
+    try:
+        rlog.log("ERROR", "tsdb", "mcp_e2e_check", "Report MCP 日志检索验证")
+        old_day = (datetime.now() - timedelta(days=45)).strftime("%Y%m%d")
+        old_file = rlog.log_dir / f"report-runtime-{old_day}.log"
+        old_file.write_text("2025-01-01 00:00:00.000 [ERROR] [tsdb] [old] expired\n", encoding="utf-8")
+
+        listed = call("platform_list_runtime_log_files", {"filename": "runtime"})
+        assert len(listed["files"]) >= 1
+
+        queried = call(
+            "platform_query_runtime_log_content",
+            {"keyword": "Report MCP 日志检索验证", "level": "ERROR", "limit": 20},
+        )
+        assert queried["matched_lines"] >= 1
+
+        ret_cfg = call("platform_get_runtime_log_retention")
+        assert 1 <= ret_cfg["retention_days"] <= 3650
+
+        ret_set = call("platform_set_runtime_log_retention", {"retention_days": 30})
+        assert ret_set["retention_days"] == 30 and ret_set["removed_files"] >= 1
+        assert not old_file.exists()
+    finally:
+        rlog.set_retention_days(prev_days)
+
 
 def test_mcp_resources_templates_and_prompts() -> None:
     """验证静态资源、动态资源模板与 Prompts 完整可用。"""
