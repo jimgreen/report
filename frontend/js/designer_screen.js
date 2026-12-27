@@ -5679,6 +5679,8 @@ export class ScreenDesigner {
       { id: "gen_tabbed_panel", label: "一键生成开箱即用「三页签多维看板容器 (QTabWidget)」", kbd: "", kw: "页签 选项卡 容器 多维 看板 折叠 qtabwidget tabbed panel", run: () => this.openTabbedPanelModal() },
       { id: "gen_drilldown_dialog", label: "选中组件一键生成「下钻详情弹窗与 onClick 信号-槽链路」", kbd: "", kw: "下钻 弹窗 详情 联动 信号槽 open_dialog drilldown modal", run: () => this.openDrilldownDialogModal() },
       { id: "gen_env_weather_card", label: "一键生成工业组态「实时气象 / 动环四格监测卡」", kbd: "", kw: "气象 天气 动环 辐照度 风速 温度 湿度 weather env card", run: () => this.openEnvWeatherModal() },
+      { id: "gen_timer_scheduler", label: "一键装配「QTimer 定时轮询 / 多页自动轮播控制器」", kbd: "", kw: "定时器 轮询 自动刷新 轮播 qtimer timer scheduler onTick", run: () => this.openTimerSchedulerModal() },
+      { id: "gen_prop_inspector_card", label: "一键生成「Qt PropertyBrowser 设备参数键值属性面板」", kbd: "", kw: "属性表 键值 参数 配置 定值 property browser ctrl_prop_table", run: () => this.openPropInspectorCardModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -15923,6 +15925,278 @@ export class ScreenDesigner {
       const res = this.generateEnvWeatherCard({
         preset: mask.querySelector("#bewPreset").value,
         theme: mask.querySelector("#bewTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QTimer 信号-槽调度机制：一键装配原生 ctrl_timer 并自动绑定 onTick → refresh_widget / switch_screen_page
+   * @param {{mode?:"refresh_all"|"refresh_selected"|"cycle_pages", intervalSec?:number, autoStart?:boolean, title?:string}} opts
+   */
+  generateTimerScheduler(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetId: "", interactionId: "" };
+    const mode = ["refresh_all", "refresh_selected", "cycle_pages"].includes(opts.mode) ? opts.mode : "refresh_all";
+    const intervalSec = Math.max(1, Math.min(3600, Math.round(Number(opts.intervalSec || 5)) || 5));
+    const autoStart = opts.autoStart !== false;
+    const widgets = this.widgets || [];
+    const canvasW = Math.max(640, Number(cfg.canvas?.width || 1920));
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    const dataTypes = new Set(["kpi", "bar", "line", "pie", "table", "gauge", "radar", "funnel", "scatter", "area", "heatmap", "progress", "number", "ctrl_prop_table"]);
+    let targetIds = [];
+    if (mode === "refresh_selected") {
+      const selIds = this.multiSelected && this.multiSelected.size ? [...this.multiSelected] : (this.selectedId ? [this.selectedId] : []);
+      targetIds = widgets.filter((w) => selIds.includes(w.id) && w.type !== "ctrl_timer").map((w) => w.id);
+      if (!targetIds.length) {
+        targetIds = widgets.filter((w) => dataTypes.has(w.type) || w.datasetId).map((w) => w.id);
+      }
+    } else if (mode === "refresh_all") {
+      targetIds = widgets.filter((w) => dataTypes.has(w.type) || w.datasetId).map((w) => w.id);
+    }
+
+    this.snapshot("装配 QTimer 定时调度控制器");
+    const timerId = `w_timer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const defaultTitle = mode === "cycle_pages"
+      ? `多页自动轮播 (${intervalSec}s)`
+      : `定时数据轮询 (${intervalSec}s)`;
+    const timerWidget = {
+      id: timerId,
+      type: "ctrl_timer",
+      title: String(opts.title || defaultTitle).trim() || defaultTitle,
+      x: Math.max(16, canvasW - 224),
+      y: 16,
+      w: 204,
+      h: 40,
+      z: maxZ + 2,
+      style: {
+        intervalSec,
+        autoStart,
+        bgColor: "rgba(15, 23, 42, 0.88)",
+        borderColor: "rgba(56, 189, 248, 0.45)",
+        textColor: "#E2E8F0",
+        radius: 8,
+      },
+    };
+    widgets.push(timerWidget);
+
+    const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
+    const ixId = `ix_timer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const rule = mode === "cycle_pages"
+      ? {
+        id: ixId,
+        sourceId: timerId,
+        signal: "onTick",
+        slot: "switch_screen_page",
+        targetId: "",
+        params: { mode: "next", pushHistory: false },
+      }
+      : {
+        id: ixId,
+        sourceId: timerId,
+        signal: "onTick",
+        slot: "refresh_widget",
+        targetId: targetIds[0] || "",
+        params: { targets: targetIds },
+      };
+    interactions.push(rule);
+
+    this.selectedId = timerId;
+    this.multiSelected = new Set([timerId]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    const desc = mode === "cycle_pages"
+      ? `多页轮播 (${intervalSec}s)`
+      : `定时刷新 ${targetIds.length} 个组件 (${intervalSec}s)`;
+    showToast(`已装配 QTimer「${desc}」并绑定 onTick 信号-槽`, "ok");
+    return { ok: true, widgetId: timerId, interactionId: ixId, mode, intervalSec, autoStart, targetCount: targetIds.length, slot: rule.slot };
+  }
+
+  /** 打开「一键装配 QTimer 定时轮询 / 多页自动轮播控制器」弹窗 */
+  openTimerSchedulerModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biTimerSchedModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biTimerSchedModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>装配 QTimer 定时轮询 / 轮播控制器</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="btsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>调度任务模式</span>
+            <select id="btsMode" class="input-sm">
+              <option value="refresh_all" selected>定时刷新当前页全部数据组件</option>
+              <option value="refresh_selected">仅定时刷新当前选中组件</option>
+              <option value="cycle_pages">多子页自动循环轮播切换</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>触发周期 (秒)</span>
+              <select id="btsInterval" class="input-sm mono">
+                <option value="3">3 秒</option>
+                <option value="5" selected>5 秒</option>
+                <option value="10">10 秒</option>
+                <option value="30">30 秒</option>
+                <option value="60">60 秒</option>
+              </select>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;margin-top:20px;">
+              <input type="checkbox" id="btsAuto" checked /> 预览自动启动
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="btsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btsRun">装配控制器</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#btsClose").onclick = close;
+    mask.querySelector("#btsCancel").onclick = close;
+    mask.querySelector("#btsRun").onclick = () => {
+      const res = this.generateTimerScheduler({
+        mode: mask.querySelector("#btsMode").value,
+        intervalSec: Number(mask.querySelector("#btsInterval").value),
+        autoStart: mask.querySelector("#btsAuto").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt PropertyBrowser 属性编辑器：一键生成原生 ctrl_prop_table 设备参数键值属性面板
+   * @param {{preset?:"inverter_setpoints"|"scada_comm"|"edge_gateway", theme?:"dark"|"light"}} opts
+   */
+  generatePropInspectorCard(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetId: "" };
+    const preset = ["inverter_setpoints", "scada_comm", "edge_gateway"].includes(opts.preset) ? opts.preset : "inverter_setpoints";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      inverter_setpoints: {
+        title: "PCS / 逆变器运行定值属性表",
+        fields: [
+          { key: "device_id", label: "设备编号", type: "text", value: "PCS-01A" },
+          { key: "work_mode", label: "运行控制模式", type: "select", value: "PQ恒功率", options: ["PQ恒功率", "VF恒压恒频", "并网调峰", "离网备电"] },
+          { key: "p_limit_kw", label: "有功限幅 (kW)", type: "number", value: 500 },
+          { key: "pf_target", label: "功率因数设定", type: "number", value: 0.98 },
+          { key: "remote_enable", label: "远方AGC遥控允许", type: "switch", value: true },
+          { key: "fault_auto_rst", label: "瞬态故障自动复位", type: "switch", value: false },
+        ],
+      },
+      scada_comm: {
+        title: "PLC / SCADA 通讯链路参数表",
+        fields: [
+          { key: "protocol", label: "采集规约", type: "select", value: "IEC-104", options: ["IEC-104", "Modbus-TCP", "OPC-UA", "MQTT"] },
+          { key: "host_ip", label: "主站通道地址", type: "text", value: "10.20.8.101:2404" },
+          { key: "poll_ms", label: "轮询周期 (ms)", type: "number", value: 1000 },
+          { key: "timeout_s", label: "超时重连 (s)", type: "number", value: 15 },
+          { key: "tls_encrypt", label: "纵向加密隧道", type: "switch", value: true },
+          { key: "heartbeat_en", label: "链路心跳保活", type: "switch", value: true },
+        ],
+      },
+      edge_gateway: {
+        title: "边缘采集网关系统参数表",
+        fields: [
+          { key: "node_name", label: "网关节点名", type: "text", value: "EDGE-GW-03" },
+          { key: "log_level", label: "审计日志级别", type: "select", value: "INFO", options: ["DEBUG", "INFO", "WARN", "ERROR"] },
+          { key: "cache_mb", label: "断网续传缓存(MB)", type: "number", value: 512 },
+          { key: "sync_batch", label: "上报批大小", type: "number", value: 200 },
+          { key: "watchdog_en", label: "硬件看门狗保护", type: "switch", value: true },
+          { key: "ntp_sync", label: "NTP 时钟对时", type: "switch", value: true },
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    this.snapshot("生成 Qt 设备参数键值属性面板");
+    const wid = `w_prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const widget = {
+      id: wid,
+      type: "ctrl_prop_table",
+      title: tpl.title,
+      x: 48,
+      y: 96,
+      w: 390,
+      h: 290,
+      z: maxZ + 2,
+      style: {
+        fields: tpl.fields.map((f) => ({ ...f })),
+        bgColor: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "rgba(56, 189, 248, 0.35)",
+        textColor: isLight ? "#0F172A" : "#E2E8F0",
+        radius: 10,
+      },
+    };
+    widgets.push(widget);
+
+    this.selectedId = wid;
+    this.multiSelected = new Set([wid]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」（含 ${tpl.fields.length} 项交互属性）`, "ok");
+    return { ok: true, widgetId: wid, preset, fieldCount: tpl.fields.length };
+  }
+
+  /** 打开「一键生成 Qt PropertyBrowser 设备参数键值属性面板」弹窗 */
+  openPropInspectorCardModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biPropInspModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biPropInspModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成 Qt 设备参数键值属性面板</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bpiClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>属性表单模板</span>
+            <select id="bpiPreset" class="input-sm">
+              <option value="inverter_setpoints" selected>PCS / 逆变器运行定值属性表</option>
+              <option value="scada_comm">PLC / SCADA 通讯链路参数表</option>
+              <option value="edge_gateway">边缘采集网关系统参数表</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>面板主题</span>
+            <select id="bpiTheme" class="input-sm">
+              <option value="dark" selected>深色指挥</option>
+              <option value="light">浅色商务</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bpiCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bpiRun">生成属性面板</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bpiClose").onclick = close;
+    mask.querySelector("#bpiCancel").onclick = close;
+    mask.querySelector("#bpiRun").onclick = () => {
+      const res = this.generatePropInspectorCard({
+        preset: mask.querySelector("#bpiPreset").value,
+        theme: mask.querySelector("#bpiTheme").value,
       });
       if (res.ok) close();
     };

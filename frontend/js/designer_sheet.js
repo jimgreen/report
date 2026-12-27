@@ -15316,6 +15316,8 @@ export class SheetDesigner {
       { id: "row_minmax_winner_cols", label: "多列数值矩阵派生「行最高 / 行最低公式与冠军列名归属」", kbd: "", kw: "行最高 行最低 极值 冠军 归属 列名 row max min winner", run: () => this._openRowMinMaxWinnerModal() },
       { id: "weighted_avg_col", label: "指标值 × 权重列派生「权重占比(%) + 组合加权均值」核算列", kbd: "", kw: "加权平均 权重 占比 贡献 组合 装机 weighted average", run: () => this._openWeightedAvgModal() },
       { id: "drawdown_peak_cols", label: "时序数值派生「历史最高峰值 + 较峰值回撤(%) 与最大回撤」", kbd: "", kw: "回撤 最大回撤 峰值 风险 衰退 drawdown peak maxdd", run: () => this._openPeakDrawdownModal() },
+      { id: "cond_summary_sheet", label: "选区分组一键生成「SUMIF / COUNTIF 活公式条件汇总新表」", kbd: "", kw: "条件汇总 sumif countif 分组 公式 摘要 新表 summary", run: () => this._openCondSummaryModal() },
+      { id: "bollinger_band_cols", label: "时序数值派生「移动均值 + 布林带上下控轨 (SPC 越界预警)」", kbd: "", kw: "布林带 标准差 控制图 spc 上轨 下轨 越界 波动 bollinger stdev", run: () => this._openBollingerBandModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -26363,6 +26365,341 @@ export class SheetDesigner {
         warnPct: Number(mask.querySelector("#sddWarn").value),
         decimals: Number(mask.querySelector("#sddDec").value),
         appendMaxDd: mask.querySelector("#sddMax").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 财务/运营条件汇总表：基于分类列与数值列生成带原生 COUNTIF / SUMIF 活公式的新工作表
+   * @param {{keyCol?:number, valCol?:number, startRow?:number, endRow?:number, decimals?:number}} opts
+   */
+  _buildCondSummarySheet(opts = {}) {
+    if (!this.sheet || !this.report?.config) return { ok: false };
+    const srcSheet = this.sheet;
+    const cells = srcSheet.cells || {};
+    const norm = this.normSel || { r1: 0, c1: 0, r2: 0, c2: 0 };
+    const maxRow = Math.max(0, Number(srcSheet.rows || 0) - 1);
+
+    const keyCol = Number.isInteger(opts.keyCol) ? opts.keyCol : norm.c1;
+    const valCol = Number.isInteger(opts.valCol) ? opts.valCol : (norm.c2 > norm.c1 ? norm.c2 : norm.c1 + 1);
+    let r1 = Number.isInteger(opts.startRow) ? opts.startRow : norm.r1;
+    let r2 = Number.isInteger(opts.endRow) ? opts.endRow : norm.r2;
+    if (r2 <= r1) {
+      r1 = 1;
+      r2 = maxRow;
+      while (r2 > r1 && !String(cells[`${r2},${keyCol}`]?.value ?? "").trim()) r2--;
+    }
+    // 自动跳过表头行（首行数值列非有效数字时视为表头）
+    if (r1 === 0) {
+      const v0 = String(cells[`0,${valCol}`]?.value ?? "").trim();
+      if (!v0 || Number.isNaN(Number(v0.replace(/,/g, "")))) r1 = 1;
+    }
+    const decimals = Math.max(0, Math.min(4, Number(opts.decimals ?? 2)));
+
+    const groups = [];
+    const seen = new Set();
+    for (let r = r1; r <= r2; r++) {
+      const k = String(cells[`${r},${keyCol}`]?.value ?? "").trim();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      groups.push(k);
+    }
+    if (!groups.length) {
+      showToast("未在分类列中检测到有效分组文本，请调整选区或列索引", "info");
+      return { ok: false };
+    }
+
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成 SUMIF/COUNTIF 条件汇总新表");
+    const srcName = String(srcSheet.name || "Sheet1");
+    const srcRef = /^[A-Za-z0-9_\u4e00-\u9fff]+$/.test(srcName) ? srcName : `'${srcName.replace(/'/g, "''")}'`;
+    const kL = colToLetters(keyCol);
+    const vL = colToLetters(valCol);
+    const excelStart = r1 + 1;
+    const excelEnd = r2 + 1;
+    const keyHdr = String(cells[`0,${keyCol}`]?.value || `分类(${kL})`).trim();
+    const valHdr = String(cells[`0,${valCol}`]?.value || `数值(${vL})`).trim();
+
+    let newName = `条件汇总_${srcName}`;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) {
+      newName = `条件汇总_${srcName}_${seq++}`;
+    }
+
+    const newCells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    const headers = [keyHdr, "记录条数", `${valHdr}合计`, "组内均值", "金额占比"];
+    headers.forEach((h, c) => {
+      newCells[`0,${c}`] = { value: h, style: { ...hdrStyle } };
+    });
+
+    const totalRowIdx = groups.length + 1;
+    const totalExcelRow = totalRowIdx + 1;
+    const lastDataExcelRow = groups.length + 1;
+    const numFmt = decimals === 0 ? "#,##0" : `#,##0.${"0".repeat(decimals)}`;
+
+    groups.forEach((g, idx) => {
+      const r = idx + 1;
+      const exR = r + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      newCells[`${r},0`] = { value: g, style: { align: "left", bg } };
+      newCells[`${r},1`] = {
+        value: `=COUNTIF(${srcRef}!$${kL}$${excelStart}:$${kL}$${excelEnd},A${exR})`,
+        style: { align: "right", bg, numFmt: "#,##0" },
+      };
+      newCells[`${r},2`] = {
+        value: `=SUMIF(${srcRef}!$${kL}$${excelStart}:$${kL}$${excelEnd},A${exR},${srcRef}!$${vL}$${excelStart}:$${vL}$${excelEnd})`,
+        style: { align: "right", bg, numFmt },
+      };
+      newCells[`${r},3`] = {
+        value: `=IF(B${exR}=0,0,ROUND(C${exR}/B${exR},${decimals}))`,
+        style: { align: "right", bg, numFmt },
+      };
+      newCells[`${r},4`] = {
+        value: `=IF($C$${totalExcelRow}=0,0,ROUND(C${exR}/$C$${totalExcelRow},4))`,
+        style: { align: "right", bg, numFmt: "0.0%" },
+      };
+    });
+
+    const totStyle = { bold: true, bg: "#EFF6FF", color: "#1E3A8A" };
+    newCells[`${totalRowIdx},0`] = { value: "合计", style: { ...totStyle, align: "center" } };
+    newCells[`${totalRowIdx},1`] = { value: `=SUM(B2:B${lastDataExcelRow})`, style: { ...totStyle, align: "right", numFmt: "#,##0" } };
+    newCells[`${totalRowIdx},2`] = { value: `=SUM(C2:C${lastDataExcelRow})`, style: { ...totStyle, align: "right", numFmt } };
+    newCells[`${totalRowIdx},3`] = { value: `=IF(B${totalExcelRow}=0,0,ROUND(C${totalExcelRow}/B${totalExcelRow},${decimals}))`, style: { ...totStyle, align: "right", numFmt } };
+    newCells[`${totalRowIdx},4`] = { value: `=SUM(E2:E${lastDataExcelRow})`, style: { ...totStyle, align: "right", numFmt: "0.0%" } };
+
+    sheets.push({
+      name: newName,
+      rows: Math.max(16, totalRowIdx + 4),
+      cols: 8,
+      colWidths: { 0: 150, 1: 96, 2: 126, 3: 112, 4: 98 },
+      rowHeights: { 0: 28 },
+      freeze: { row: 1, col: 0 },
+      merges: [],
+      conditionalFormats: [],
+      cells: newCells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: totalRowIdx, c2: 4 };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（${groups.length} 组 SUMIF/COUNTIF 活公式）`, "ok");
+    return { ok: true, sheetName: newName, groupCount: groups.length, totalRow: totalRowIdx };
+  }
+
+  /** 打开「SUMIF / COUNTIF 活公式条件汇总新表」弹窗 */
+  _openCondSummaryModal() {
+    if (!this.sheet) return;
+    const cols = Math.max(2, Number(this.sheet.cols || 6));
+    const cells = this.sheet.cells || {};
+    const norm = this.normSel || { r1: 0, c1: 0, r2: 0, c2: 1 };
+    const mkOpts = (defCol) => Array.from({ length: Math.min(cols, 26) }, (_, c) => {
+      const h = String(cells[`0,${c}`]?.value || `列 ${colToLetters(c)}`).trim();
+      return `<option value="${c}" ${c === defCol ? "selected" : ""}>${colToLetters(c)} · ${esc(h)}</option>`;
+    }).join("");
+    const defKey = norm.c1;
+    const defVal = norm.c2 > norm.c1 ? norm.c2 : Math.min(cols - 1, norm.c1 + 1);
+
+    const old = document.getElementById("sheetCondSumModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetCondSumModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成 SUMIF / COUNTIF 条件汇总表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>分组分类列</span>
+              <select id="scsKeyCol" class="input-sm">${mkOpts(defKey)}</select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>汇总数值列</span>
+              <select id="scsValCol" class="input-sm">${mkOpts(defVal)}</select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>小数位数</span>
+            <select id="scsDec" class="input-sm mono">
+              <option value="0">0 位 (整数)</option>
+              <option value="2" selected>2 位</option>
+              <option value="3">3 位</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="scsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="scsRun">生成汇总表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scsClose").onclick = close;
+    mask.querySelector("#scsCancel").onclick = close;
+    mask.querySelector("#scsRun").onclick = () => {
+      const res = this._buildCondSummarySheet({
+        keyCol: Number(mask.querySelector("#scsKeyCol").value),
+        valCol: Number(mask.querySelector("#scsValCol").value),
+        decimals: Number(mask.querySelector("#scsDec").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel SPC 质量控制与布林带通道：在选中数值列右侧派生「移动均值 / 上控轨 UCL / 下控轨 LCL / 越界预警」4 列活公式
+   * @param {{windowSize?:number, kSigma?:number, decimals?:number}} opts
+   */
+  _addBollingerBandColumns(opts = {}) {
+    if (!this.sheet) return { ok: false };
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 - r1 < 2) {
+      showToast("请先选中同一数值列中至少 3 行数据区域", "info");
+      return { ok: false };
+    }
+    const windowSize = Math.max(2, Math.min(30, Math.round(Number(opts.windowSize || 5)) || 5));
+    const kSigma = Math.max(0.5, Math.min(5, Number(opts.kSigma || 2) || 2));
+    const decimals = Math.max(0, Math.min(4, Number(opts.decimals ?? 2)));
+
+    const srcCol = c1;
+    const avgCol = c2 + 1;
+    const uclCol = c2 + 2;
+    const lclCol = c2 + 3;
+    const flagCol = c2 + 4;
+    const srcL = colToLetters(srcCol);
+    const avgL = colToLetters(avgCol);
+    const uclL = colToLetters(uclCol);
+    const lclL = colToLetters(lclCol);
+
+    this.snapshot("派生布林带 SPC 上下控轨与越界检测列");
+    if (flagCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = flagCol + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    if (r1 > 0) {
+      const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+      cells[`${r1 - 1},${avgCol}`] = { value: `移动均值(N=${windowSize})`, style: { ...hdrStyle } };
+      cells[`${r1 - 1},${uclCol}`] = { value: `上控轨(+${kSigma}σ)`, style: { ...hdrStyle } };
+      cells[`${r1 - 1},${lclCol}`] = { value: `下控轨(-${kSigma}σ)`, style: { ...hdrStyle } };
+      cells[`${r1 - 1},${flagCol}`] = { value: "波动越界判定", style: { ...hdrStyle } };
+    }
+
+    const numFmt = decimals === 0 ? "#,##0" : `#,##0.${"0".repeat(decimals)}`;
+    const vals = [];
+    let alertCount = 0;
+
+    for (let r = r1; r <= r2; r++) {
+      const raw = Number(String(cells[`${r},${srcCol}`]?.value ?? "").replace(/,/g, ""));
+      vals.push(Number.isFinite(raw) ? raw : NaN);
+      const winStartIdx = Math.max(r1, r - windowSize + 1);
+      const exStart = winStartIdx + 1;
+      const exRow = r + 1;
+
+      cells[`${r},${avgCol}`] = {
+        value: `=ROUND(AVERAGE(${srcL}${exStart}:${srcL}${exRow}),${decimals})`,
+        style: { align: "right", numFmt, bg: "#F8FAFC" },
+      };
+      cells[`${r},${uclCol}`] = {
+        value: `=ROUND(${avgL}${exRow}+${kSigma}*STDEV(${srcL}${exStart}:${srcL}${exRow}),${decimals})`,
+        style: { align: "right", numFmt, color: "#B91C1C" },
+      };
+      cells[`${r},${lclCol}`] = {
+        value: `=ROUND(${avgL}${exRow}-${kSigma}*STDEV(${srcL}${exStart}:${srcL}${exRow}),${decimals})`,
+        style: { align: "right", numFmt, color: "#1D4ED8" },
+      };
+
+      // 本地估算是否越界以便设计态实时高亮着色
+      const winNums = vals.slice(Math.max(0, vals.length - windowSize)).filter((x) => Number.isFinite(x));
+      let flagStyle = { align: "center", color: "#15803D", bg: "#F0FDF4" };
+      if (winNums.length >= 2 && Number.isFinite(raw)) {
+        const mean = winNums.reduce((a, b) => a + b, 0) / winNums.length;
+        const variance = winNums.reduce((a, b) => a + (b - mean) ** 2, 0) / (winNums.length - 1);
+        const sd = Math.sqrt(variance);
+        const ucl = mean + kSigma * sd;
+        const lcl = mean - kSigma * sd;
+        if (raw > ucl) {
+          flagStyle = { align: "center", bold: true, color: "#991B1B", bg: "#FEE2E2" };
+          alertCount++;
+        } else if (raw < lcl) {
+          flagStyle = { align: "center", bold: true, color: "#9A3412", bg: "#FFEDD5" };
+          alertCount++;
+        }
+      }
+      cells[`${r},${flagCol}`] = {
+        value: `=IF(${srcL}${exRow}>${uclL}${exRow},"超上轨",IF(${srcL}${exRow}<${lclL}${exRow},"破下轨","正常"))`,
+        style: flagStyle,
+      };
+    }
+
+    this.sel = { r1, c1: avgCol, r2, c2: flagCol };
+    this.renderAll?.();
+    showToast(`已生成 N=${windowSize}、±${kSigma}σ 布林带控轨（检测到 ${alertCount} 处越界）`, "ok");
+    return { ok: true, avgCol, uclCol, lclCol, flagCol, windowSize, kSigma, alertCount };
+  }
+
+  /** 打开「移动均值与布林带 SPC 上下控轨异常检测列」弹窗 */
+  _openBollingerBandModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetBollingerModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetBollingerModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>布林带 SPC 上下控轨与越界检测</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sbbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>滚动窗口 N</span>
+              <select id="sbbWin" class="input-sm mono">
+                <option value="3">3 期</option>
+                <option value="5" selected>5 期</option>
+                <option value="7">7 期</option>
+                <option value="10">10 期</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>标准差倍数 K</span>
+              <select id="sbbSigma" class="input-sm mono">
+                <option value="1.5">1.5 σ</option>
+                <option value="2" selected>2.0 σ</option>
+                <option value="2.5">2.5 σ</option>
+                <option value="3">3.0 σ</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>小数位</span>
+              <select id="sbbDec" class="input-sm mono">
+                <option value="1">1 位</option>
+                <option value="2" selected>2 位</option>
+                <option value="3">3 位</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sbbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sbbRun">生成控轨公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sbbClose").onclick = close;
+    mask.querySelector("#sbbCancel").onclick = close;
+    mask.querySelector("#sbbRun").onclick = () => {
+      const res = this._addBollingerBandColumns({
+        windowSize: Number(mask.querySelector("#sbbWin").value),
+        kSigma: Number(mask.querySelector("#sbbSigma").value),
+        decimals: Number(mask.querySelector("#sbbDec").value),
       });
       if (res.ok) close();
     };

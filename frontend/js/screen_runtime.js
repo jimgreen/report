@@ -1075,7 +1075,12 @@ export class ScreenRuntime {
     if (slot === "switch_screen_page") {
       const pages = this._getAllPages();
       let idx = -1;
-      if (p.pageName) {
+      if (p.mode === "next" && pages.length > 0) {
+        idx = (this.activePageIdx + 1) % pages.length;
+      } else if (p.mode === "prev" && pages.length > 0) {
+        idx = (this.activePageIdx - 1 + pages.length) % pages.length;
+      }
+      if (idx < 0 && p.pageName) {
         const pn = String(this.resolveTemplate(String(p.pageName), payload)).trim();
         idx = pages.findIndex((pg) => String(pg?.name || "").trim() === pn);
       }

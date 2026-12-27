@@ -14447,6 +14447,293 @@ console.log("ROUND64_NODE_PASS");
     assert "新能源场站并网前置依赖与边界约束清单表" in html_s and "提前 45 天提交并网资料" in html_s
 
 
+def test_round65_qt_timer_proptbl_sheet_condsum_bollinger_and_doc_filtertbl_deliv_e2e():
+    """第 65 轮：Qt QTimer调度/PropertyBrowser属性面板、Excel SUMIF条件汇总/布林带SPC、Word表行筛选/交付物移交清单 E2E + 真导出校验"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt QTimer 定时轮询 / 自动轮播控制器 + Qt PropertyBrowser 设备参数键值属性面板
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 65,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    interactions: [],
+    pages: [{
+      name: "运行总览",
+      widgets: [
+        { id: "kpi_p", type: "kpi", title: "总有功", x: 40, y: 80, w: 220, h: 100 },
+        { id: "line_p", type: "line", title: "功率趋势", x: 280, y: 80, w: 480, h: 240 },
+      ],
+    }, {
+      name: "告警监控",
+      widgets: [],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const t1 = scr.generateTimerScheduler({ mode: "refresh_all", intervalSec: 10, autoStart: true });
+assert.equal(t1.ok, true);
+assert.equal(t1.targetCount, 2);
+assert.equal(t1.slot, "refresh_widget");
+const ix1 = scr.dashboard.config.interactions.find((x) => x.id === t1.interactionId);
+assert.ok(ix1 && ix1.signal === "onTick" && ix1.slot === "refresh_widget" && ix1.params.targets.length === 2);
+
+const t2 = scr.generateTimerScheduler({ mode: "cycle_pages", intervalSec: 30, autoStart: false });
+assert.equal(t2.ok, true);
+assert.equal(t2.slot, "switch_screen_page");
+const ix2 = scr.dashboard.config.interactions.find((x) => x.id === t2.interactionId);
+assert.ok(ix2 && ix2.signal === "onTick" && ix2.slot === "switch_screen_page" && ix2.params.mode === "next");
+
+const pi = scr.generatePropInspectorCard({ preset: "inverter_setpoints", theme: "dark" });
+assert.equal(pi.ok, true);
+assert.equal(pi.fieldCount, 6);
+const propW = scr.widgets.find((w) => w.id === pi.widgetId);
+assert.equal(propW.type, "ctrl_prop_table");
+assert.equal(propW.style.fields.length, 6);
+assert.ok(propW.style.fields.some((f) => f.type === "select") && propW.style.fields.some((f) => f.type === "switch"));
+
+// 2. Excel SUMIF/COUNTIF 活公式条件汇总新表 + 移动均值与布林带 SPC 越界检测列
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 65,
+  config: {
+    sheets: [{
+      name: "销售明细",
+      rows: 8, cols: 6,
+      cells: {
+        "0,0": { value: "大区" }, "0,1": { value: "金额" },
+        "1,0": { value: "华北" }, "1,1": { value: 120 },
+        "2,0": { value: "华东" }, "2,1": { value: 200 },
+        "3,0": { value: "华北" }, "3,1": { value: 180 },
+        "4,0": { value: "华东" }, "4,1": { value: 100 },
+      },
+    }, {
+      name: "负荷监控",
+      rows: 10, cols: 8,
+      cells: {
+        "0,0": { value: "时段" }, "0,1": { value: "负荷MW" },
+        "1,0": { value: "T1" }, "1,1": { value: 100 },
+        "2,0": { value: "T2" }, "2,1": { value: 102 },
+        "3,0": { value: "T3" }, "3,1": { value: 99 },
+        "4,0": { value: "T4" }, "4,1": { value: 101 },
+        "5,0": { value: "T5" }, "5,1": { value: 165 }, // 冲高越界
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 1 };
+const cs = rpt._buildCondSummarySheet({ keyCol: 0, valCol: 1, decimals: 2 });
+assert.equal(cs.ok, true);
+assert.equal(cs.groupCount, 2);
+assert.equal(rpt.sheet.name, "条件汇总_销售明细");
+assert.ok(rpt.sheet.cells["1,1"].value.startsWith("=COUNTIF(销售明细!$A$2:$A$5,A2)"));
+assert.ok(rpt.sheet.cells["1,2"].value.startsWith("=SUMIF(销售明细!$A$2:$A$5,A2,销售明细!$B$2:$B$5)"));
+
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 1, c1: 1, r2: 5, c2: 1 };
+const bb = rpt._addBollingerBandColumns({ windowSize: 5, kSigma: 1.5, decimals: 2 });
+assert.equal(bb.ok, true);
+assert.equal(bb.alertCount, 1);
+assert.ok(rpt.sheet.cells["5,3"].value.includes("STDEV("));
+assert.ok(rpt.sheet.cells["5,5"].value.includes("超上轨"));
+
+// 3. Word 静态表格按条件快捷筛选精简行 + 交付物移交清单表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.pushUndo = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [{
+    id: "tbl_f1",
+    type: "table",
+    staticGrid: {
+      rows: 5, cols: 3, colWidths: { "0": 120, "1": 100, "2": 100 },
+      cells: {
+        "0,0": { display: "场站" }, "0,1": { display: "状态" }, "0,2": { display: "发电量" },
+        "1,0": { display: "一号站" }, "1,1": { display: "并网运行" }, "1,2": { display: "520" },
+        "2,0": { display: "二号站" }, "2,1": { display: "停机检修" }, "2,2": { display: "110" },
+        "3,0": { display: "三号站" }, "3,1": { display: "并网运行" }, "3,2": { display: "640" },
+        "4,0": { display: "合计" },   "4,1": { display: "—" },        "4,2": { display: "1270" },
+      },
+    },
+  }],
+};
+doc.selectedId = "tbl_f1";
+const dry = doc._filterStaticTableRows({ colIdx: 1, op: "contains", query: "并网", dryRun: true });
+assert.equal(dry.ok, true);
+assert.equal(dry.keptCount, 2);
+assert.equal(dry.removedCount, 1);
+assert.equal(dry.hasTotalRow, true);
+assert.equal(doc.config.blocks[0].staticGrid.rows, 5); // dryRun 不改动原表
+
+const flt = doc._filterStaticTableRows({ colIdx: 1, op: "contains", query: "并网", preserveTotal: true });
+assert.equal(flt.ok, true);
+assert.equal(flt.totalRowsAfter, 4); // 表头 + 2并网行 + 末行合计
+assert.equal(doc.config.blocks[0].staticGrid.cells["3,0"].display, "合计");
+
+const dh = doc._insertDeliverableHandoverTable({ preset: "grid_commissioning" });
+assert.equal(dh.ok, true);
+assert.equal(dh.rowCount, 5);
+const dTbl = doc.config.blocks.find((b) => b.id === dh.tableId);
+assert.ok(dTbl && dTbl.staticGrid && !Array.isArray(dTbl.staticGrid.colWidths));
+
+// 4. 三端命令面板均收录第 65 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_timer_scheduler") && scrIds.includes("gen_prop_inspector_card"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("cond_summary_sheet") && shIds.includes("bollinger_band_cols"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_filter_rows") && docIds.includes("insert_deliverable_tbl"));
+
+console.log("ROUND65_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-65 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND65_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：跨工作表 SUMIF/COUNTIF 活公式汇总表 + STDEV 布林带控轨精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [
+            {
+                "name": "销售明细",
+                "rows": 5, "cols": 2,
+                "cells": {
+                    "0,0": {"value": "大区"}, "0,1": {"value": "金额"},
+                    "1,0": {"value": "华北"}, "1,1": {"value": 120},
+                    "2,0": {"value": "华东"}, "2,1": {"value": 200},
+                    "3,0": {"value": "华北"}, "3,1": {"value": 180},
+                    "4,0": {"value": "华东"}, "4,1": {"value": 100},
+                },
+            },
+            {
+                "name": "条件汇总_销售明细",
+                "rows": 4, "cols": 5,
+                "cells": {
+                    "0,0": {"value": "大区"}, "0,1": {"value": "记录条数"}, "0,2": {"value": "金额合计"}, "0,3": {"value": "组内均值"}, "0,4": {"value": "金额占比"},
+                    "1,0": {"value": "华北"},
+                    "1,1": {"value": "=COUNTIF(销售明细!$A$2:$A$5,A2)"},
+                    "1,2": {"value": "=SUMIF(销售明细!$A$2:$A$5,A2,销售明细!$B$2:$B$5)"},
+                    "1,3": {"value": "=IF(B2=0,0,ROUND(C2/B2,2))"},
+                    "1,4": {"value": "=IF($C$4=0,0,ROUND(C2/$C$4,4))"},
+                    "2,0": {"value": "华东"},
+                    "2,1": {"value": "=COUNTIF(销售明细!$A$2:$A$5,A3)"},
+                    "2,2": {"value": "=SUMIF(销售明细!$A$2:$A$5,A3,销售明细!$B$2:$B$5)"},
+                    "2,3": {"value": "=IF(B3=0,0,ROUND(C3/B3,2))"},
+                    "2,4": {"value": "=IF($C$4=0,0,ROUND(C3/$C$4,4))"},
+                    "3,0": {"value": "合计"},
+                    "3,1": {"value": "=SUM(B2:B3)"},
+                    "3,2": {"value": "=SUM(C2:C3)"},
+                    "3,3": {"value": "=IF(B4=0,0,ROUND(C4/B4,2))"},
+                    "3,4": {"value": "=SUM(E2:E3)"},
+                },
+            },
+            {
+                "name": "布林带SPC",
+                "rows": 6, "cols": 6,
+                "cells": {
+                    "0,1": {"value": "负荷"}, "0,2": {"value": "均值"}, "0,3": {"value": "上轨"}, "0,4": {"value": "下轨"}, "0,5": {"value": "判定"},
+                    "1,1": {"value": 100}, "2,1": {"value": 102}, "3,1": {"value": 99}, "4,1": {"value": 101}, "5,1": {"value": 165},
+                    "5,2": {"value": "=ROUND(AVERAGE(B2:B6),2)"},
+                    "5,3": {"value": "=ROUND(C6+1.5*STDEV(B2:B6),2)"},
+                    "5,4": {"value": "=ROUND(C6-1.5*STDEV(B2:B6),2)"},
+                    "5,5": {"value": '=IF(B6>D6,"超上轨",IF(B6<E6,"破下轨","正常"))'},
+                },
+            },
+        ],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws_sum = wb["条件汇总_销售明细"]
+    assert int(float(ws_sum["B2"].value)) == 2
+    assert abs(float(ws_sum["C2"].value) - 300.0) < 1e-6
+    assert abs(float(ws_sum["D2"].value) - 150.0) < 1e-6
+    assert abs(float(ws_sum["E2"].value) - 0.5) < 1e-6
+    assert abs(float(ws_sum["C4"].value) - 600.0) < 1e-6
+    ws_bb = wb["布林带SPC"]
+    assert abs(float(ws_bb["C6"].value) - 113.4) < 1e-4
+    assert float(ws_bb["D6"].value) < 165.0
+    assert str(ws_bb["F6"].value) == "超上轨"
+
+    # 6. Word 并网竣工资料移交清单表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_deliv", "type": "table", "title": "新能源场站并网竣工资料移交清单表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 52, "1": 195, "2": 96, "3": 76, "4": 76, "5": 95},
+                "cells": {
+                    "0,0": {"display": "序号"}, "0,1": {"display": "移交资料名称"}, "0,2": {"display": "介质形态"}, "0,3": {"display": "归档编号"}, "0,4": {"display": "移交份数"}, "0,5": {"display": "接收确认"},
+                    "1,0": {"display": "1"}, "1,1": {"display": "继电保护定值单与整定计算书"}, "1,2": {"display": "签章纸质/PDF"}, "1,3": {"display": "GD-02"}, "1,4": {"display": "2 份"}, "1,5": {"display": "□ 已移交"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round65_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 新能源场站并网竣工资料移交清单表" in xml_s and "GD-02" in xml_s and "继电保护定值单与整定计算书" in xml_s
+    html_s = export_document_to_html(d_out, title="round65_doc").decode("utf-8")
+    assert "新能源场站并网竣工资料移交清单表" in html_s and "签章纸质/PDF" in html_s
+
+
+
 
 
 

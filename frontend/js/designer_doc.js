@@ -19487,6 +19487,8 @@ export class DocDesigner {
       { id: "insert_comm_plan_tbl", label: "一键插入「项目干系人沟通计划与例会治理机制表」", kbd: "", kw: "沟通 计划 例会 干系人 汇报 交接 pmp communication plan", run: () => this._openCommPlanModal() },
       { id: "tbl_sort_by_col", label: "当前静态表格按指定列智能排序 (数值/拼音，保护表头合计)", kbd: "", kw: "表格 排序 按列 升序 降序 数值 拼音 table sort column", run: () => this._openSortStaticTableModal() },
       { id: "insert_assumptions_tbl", label: "一键插入「项目关键假设、边界约束与外部依赖清单表」", kbd: "", kw: "假设 约束 依赖 边界 前提 范围 风险 assumptions constraints", run: () => this._openAssumptionsModal() },
+      { id: "tbl_filter_rows", label: "当前静态表格按条件快捷筛选并精简行 (保护表头/合计行)", kbd: "", kw: "表格 筛选 过滤 精简 删除行 关键字 阈值 table filter rows", run: () => this._openFilterStaticTableModal() },
+      { id: "insert_deliverable_tbl", label: "一键插入「系统竣工交付物移交与验收清单表」", kbd: "", kw: "交付物 移交 清单 竣工 验收 资料 移交单 deliverable handover", run: () => this._openDeliverableHandoverModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -29251,6 +29253,304 @@ export class DocDesigner {
     mask.querySelector("#dasCancel").onclick = close;
     mask.querySelector("#dasRun").onclick = () => {
       const res = this._insertAssumptionsConstraintsTable({ preset: mask.querySelector("#dasPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word/Excel 表格筛选精简：按指定列条件过滤静态表数据行，自动锁定首行表头与末行汇总行
+   * @param {{colIdx?:number, op?:"contains"|"not_contains"|"non_empty"|"gte"|"lte", query?:string, preserveTotal?:boolean, dryRun?:boolean}} opts
+   */
+  _filterStaticTableRows(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = this.config.blocks || [];
+    let tbl = this.selectedId ? blks.find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid) : null;
+    if (!tbl) tbl = blks.filter((b) => b && b.type === "table" && b.staticGrid).slice(-1)[0] || null;
+    if (!tbl) {
+      showToast("当前文档暂无静态表格", "info");
+      return { ok: false };
+    }
+    const grid = tbl.staticGrid;
+    const rows = Math.max(1, Number(grid.rows || 1));
+    const cols = Math.max(1, Number(grid.cols || 1));
+    if (rows <= 1) {
+      showToast("静态表格仅有表头行，无需筛选", "info");
+      return { ok: false };
+    }
+    const colIdx = Math.max(0, Math.min(cols - 1, Number(opts.colIdx ?? 0) || 0));
+    const op = ["contains", "not_contains", "non_empty", "gte", "lte"].includes(opts.op) ? opts.op : "contains";
+    const queryRaw = String(opts.query ?? "").trim();
+    const preserveTotal = opts.preserveTotal !== false;
+    const cells = grid.cells || {};
+
+    const lastFirstCell = String(cells[`${rows - 1},0`]?.display ?? cells[`${rows - 1},0`]?.value ?? "").trim();
+    const hasTotalRow = preserveTotal && rows >= 3 && /^(合计|总计|小计|均值|平均|Total|Sum)/i.test(lastFirstCell);
+    const dataEnd = hasTotalRow ? rows - 2 : rows - 1;
+
+    const matchRow = (r) => {
+      const txt = String(cells[`${r},${colIdx}`]?.display ?? cells[`${r},${colIdx}`]?.value ?? "").trim();
+      if (op === "non_empty") return txt.length > 0;
+      if (op === "contains") return !queryRaw || txt.toLowerCase().includes(queryRaw.toLowerCase());
+      if (op === "not_contains") return !queryRaw || !txt.toLowerCase().includes(queryRaw.toLowerCase());
+      const numVal = Number(txt.replace(/[,¥￥%]/g, ""));
+      const thr = Number(queryRaw.replace(/[,¥￥%]/g, ""));
+      if (!Number.isFinite(numVal) || !Number.isFinite(thr)) return false;
+      return op === "gte" ? numVal >= thr : numVal <= thr;
+    };
+
+    const keptDataRows = [];
+    let removedCount = 0;
+    for (let r = 1; r <= dataEnd; r++) {
+      if (matchRow(r)) keptDataRows.push(r);
+      else removedCount++;
+    }
+    if (opts.dryRun) {
+      return { ok: true, tableId: tbl.id, keptCount: keptDataRows.length, removedCount, hasTotalRow };
+    }
+    if (removedCount === 0) {
+      showToast("全部数据行均符合条件，未删除任何行", "info");
+      return { ok: true, tableId: tbl.id, keptCount: keptDataRows.length, removedCount: 0, hasTotalRow };
+    }
+
+    this.pushUndo?.("静态表格按条件筛选精简行");
+    const newOrder = [0, ...keptDataRows, ...(hasTotalRow ? [rows - 1] : [])];
+    const nextCells = {};
+    newOrder.forEach((oldR, newR) => {
+      for (let c = 0; c < cols; c++) {
+        const cell = cells[`${oldR},${c}`];
+        if (cell !== undefined) nextCells[`${newR},${c}`] = JSON.parse(JSON.stringify(cell));
+      }
+    });
+    grid.cells = nextCells;
+    grid.rows = newOrder.length;
+    this.renderStage?.();
+    showToast(`筛选完成：保留 ${keptDataRows.length} 行，移除 ${removedCount} 行${hasTotalRow ? "（末行汇总已保护）" : ""}`, "ok");
+    return { ok: true, tableId: tbl.id, keptCount: keptDataRows.length, removedCount, hasTotalRow, totalRowsAfter: newOrder.length };
+  }
+
+  /** 打开「静态表格按条件快捷筛选精简行」弹窗（含高危删行显式二次确认） */
+  _openFilterStaticTableModal() {
+    if (!this.config) return;
+    const blks = this.config.blocks || [];
+    let tbl = this.selectedId ? blks.find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid) : null;
+    if (!tbl) tbl = blks.filter((b) => b && b.type === "table" && b.staticGrid).slice(-1)[0] || null;
+    if (!tbl) {
+      showToast("当前文档暂无静态表格", "info");
+      return;
+    }
+    const cols = Math.max(1, Number(tbl.staticGrid.cols || 1));
+    const cells = tbl.staticGrid.cells || {};
+    const colOpts = Array.from({ length: cols }, (_, c) => {
+      const h = String(cells[`0,${c}`]?.display ?? cells[`0,${c}`]?.value ?? `第 ${c + 1} 列`).trim() || `第 ${c + 1} 列`;
+      return `<option value="${c}">第 ${c + 1} 列 · ${esc(h)}</option>`;
+    }).join("");
+
+    const old = document.getElementById("docFilterTblModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docFilterTblModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格按条件筛选精简行</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dftClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>筛选基准列</span>
+              <select id="dftCol" class="input-sm">${colOpts}</select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>匹配规则</span>
+              <select id="dftOp" class="input-sm">
+                <option value="contains" selected>包含关键字</option>
+                <option value="not_contains">不包含关键字</option>
+                <option value="non_empty">仅保留非空值</option>
+                <option value="gte">数值 ≥ 阈值</option>
+                <option value="lte">数值 ≤ 阈值</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>关键字 / 数值阈值</span>
+            <input id="dftQuery" class="input-sm" placeholder="输入关键字或数字阈值（非空筛选可留空）" />
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dftKeepTot" checked /> 保护末行合计 / 汇总行
+          </label>
+          <div id="dftConfirmBar" style="display:none;padding:8px 10px;border-radius:6px;background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);color:#B91C1C;font-weight:600;"></div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dftCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dftRun">预检筛选</button>
+          <button type="button" class="btn btn-xs" id="dftConfirmDel" style="display:none;background:#DC2626;color:#FFF;border-color:#DC2626;">确认移除不匹配行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    const confirmBar = mask.querySelector("#dftConfirmBar");
+    const runBtn = mask.querySelector("#dftRun");
+    const confirmDelBtn = mask.querySelector("#dftConfirmDel");
+    const cancelBtn = mask.querySelector("#dftCancel");
+    const resetConfirm = () => {
+      confirmBar.style.display = "none";
+      confirmDelBtn.style.display = "none";
+      runBtn.style.display = "";
+    };
+    const readOpts = () => ({
+      colIdx: Number(mask.querySelector("#dftCol").value),
+      op: mask.querySelector("#dftOp").value,
+      query: mask.querySelector("#dftQuery").value,
+      preserveTotal: mask.querySelector("#dftKeepTot").checked,
+    });
+    ["#dftCol", "#dftOp", "#dftQuery", "#dftKeepTot"].forEach((s) => {
+      mask.querySelector(s).addEventListener("change", resetConfirm);
+      mask.querySelector(s).addEventListener("input", resetConfirm);
+    });
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dftClose").onclick = close;
+    cancelBtn.onclick = close;
+    runBtn.onclick = () => {
+      const preview = this._filterStaticTableRows({ ...readOpts(), dryRun: true });
+      if (!preview.ok) return;
+      if (preview.removedCount === 0) {
+        showToast("当前条件将保留全部行，无需删减", "info");
+        return;
+      }
+      confirmBar.textContent = `确认操作：将保留 ${preview.keptCount} 行，永久移除 ${preview.removedCount} 行（支持 Ctrl+Z 撤销）。`;
+      confirmBar.style.display = "block";
+      runBtn.style.display = "none";
+      confirmDelBtn.style.display = "";
+      cancelBtn.focus();
+    };
+    confirmDelBtn.onclick = () => {
+      const res = this._filterStaticTableRows(readOpts());
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴工程竣工与 ISO 项目收尾交付规范：一键插入「系统竣工交付物移交与验收清单表」
+   * @param {{preset?:"software_delivery"|"grid_commissioning"|"data_ai_delivery"}} opts
+   */
+  _insertDeliverableHandoverTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["software_delivery", "grid_commissioning", "data_ai_delivery"].includes(opts.preset) ? opts.preset : "software_delivery";
+
+    const presets = {
+      software_delivery: {
+        title: "软件系统竣工交付物移交与验收清单表",
+        hdrs: ["序号", "交付物名称", "形态/载体", "版本号", "移交份数", "接收确认"],
+        colWidths: { "0": 52, "1": 195, "2": 96, "3": 76, "4": 76, "5": 95 },
+        rows: [
+          ["1", "完整前后端源码及构建脚本", "Git仓库/离线包", "V1.0.0", "1 套", "□ 已验收"],
+          ["2", "系统部署安装与运维保障手册", "DOCX / PDF", "V1.0", "2 份", "□ 已验收"],
+          ["3", "第三方安全渗透与性能压测报告", "盖章 PDF", "V1.0", "1 份", "□ 已验收"],
+          ["4", "数据库字典与 API 接口规范文档", "DOCX / OpenAPI", "V1.0", "1 套", "□ 已验收"],
+          ["5", "管理员与终端用户培训课件录像", "PPTX / MP4", "V1.0", "1 套", "□ 已验收"],
+        ],
+      },
+      grid_commissioning: {
+        title: "新能源场站并网竣工资料移交清单表",
+        hdrs: ["序号", "移交资料名称", "介质形态", "归档编号", "移交份数", "接收确认"],
+        colWidths: { "0": 52, "1": 195, "2": 96, "3": 76, "4": 76, "5": 95 },
+        rows: [
+          ["1", "电气一次 / 二次竣工蓝图全套", "纸质+DWG", "GD-01", "3 套", "□ 已移交"],
+          ["2", "继电保护定值单与整定计算书", "签章纸质/PDF", "GD-02", "2 份", "□ 已移交"],
+          ["3", "涉网高/低穿与电能质量试验报告", "第三方报告", "GD-03", "2 份", "□ 已移交"],
+          ["4", "AGC / AVC 调度联调及四遥核对单", "签字原件", "GD-04", "2 份", "□ 已移交"],
+          ["5", "逆变器/PCS 备品备件与工器具清单", "实物+台账", "GD-05", "1 套", "□ 已移交"],
+        ],
+      },
+      data_ai_delivery: {
+        title: "数据治理与算法模型交付移交清单表",
+        hdrs: ["序号", "交付物名称", "交付形态", "版本号", "移交份数", "接收确认"],
+        colWidths: { "0": 52, "1": 195, "2": 96, "3": 76, "4": 76, "5": 95 },
+        rows: [
+          ["1", "标准数据模型与主数据资产目录", "SQL / XLSX", "V2.0", "1 套", "□ 已验收"],
+          ["2", "ETL 调度作业脚本与血缘拓扑图", "源码/JSON", "V2.0", "1 套", "□ 已验收"],
+          ["3", "预测算法训练代码与推理权重镜像", "Docker镜像", "V1.2", "1 套", "□ 已验收"],
+          ["4", "样本集切分与离线/在线精度评估报告", "DOCX / PDF", "V1.2", "1 份", "□ 已验收"],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" } };
+    });
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const align = (c === 0 || c >= 3) ? "center" : "left";
+        cells[`${r},${c}`] = { value: val, display: val, style: { align, bg } };
+      });
+    });
+
+    this.pushUndo?.("插入系统交付物移交与验收清单表");
+    const uid = () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const hBlk = { id: uid(), type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: uid(),
+      type: "table",
+      caption: tpl.title,
+      repeatHeader: true,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: { ...tpl.colWidths },
+        cells,
+      },
+    };
+    const curIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertAt = curIdx >= 0 ? curIdx + 1 : blks.length;
+    blks.splice(insertAt, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    showToast(`已插入「${tpl.title}」（${tpl.rows.length} 项交付物）`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入系统竣工交付物移交与验收清单表」弹窗 */
+  _openDeliverableHandoverModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docDeliverableModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docDeliverableModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入系统交付物移交与验收清单表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ddhClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>移交清单模板</span>
+            <select id="ddhPreset" class="input-sm">
+              <option value="software_delivery" selected>软件系统竣工交付物移交与验收清单表</option>
+              <option value="grid_commissioning">新能源场站并网竣工资料移交清单表</option>
+              <option value="data_ai_delivery">数据治理与算法模型交付移交清单表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ddhCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ddhRun">插入移交表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ddhClose").onclick = close;
+    mask.querySelector("#ddhCancel").onclick = close;
+    mask.querySelector("#ddhRun").onclick = () => {
+      const res = this._insertDeliverableHandoverTable({ preset: mask.querySelector("#ddhPreset").value });
       if (res.ok) close();
     };
   }
