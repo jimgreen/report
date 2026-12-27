@@ -898,12 +898,15 @@ export class ScreenDesigner {
     document.getElementById("biMultiAlignBar")?.addEventListener("click", (e) => {
       const mAl = e.target.closest("[data-bi-malign]");
       if (mAl) { this.alignSelected(mAl.dataset.biMalign); return; }
+      const mLay = e.target.closest("[data-bi-mlayout]");
+      if (mLay) { this.wrapSelectionInLayout(mLay.dataset.biMlayout); return; }
       const mAct = e.target.closest("[data-bi-mact]");
       if (mAct) {
         if (mAct.dataset.biMact === "group") this.groupSelected();
         else if (mAct.dataset.biMact === "snippet") this._saveSelectionAsSnippet();
       }
     });
+    document.getElementById("btnBiLocator")?.addEventListener("click", () => this.openWidgetLocatorModal());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -1260,6 +1263,9 @@ export class ScreenDesigner {
             this.pasteFromClipboard(null);
           }
         }, 40);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        this.openWidgetLocatorModal();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
         e.preventDefault();
         if (e.shiftKey) this.ungroupSelected();
@@ -2401,6 +2407,188 @@ export class ScreenDesigner {
       });
     });
     canvas.appendChild(box);
+  }
+
+  /** 借鉴 Qt Designer：将当前多选组件一键装入水平/垂直/网格弹性布局容器 */
+  wrapSelectionInLayout(dir = "row") {
+    if (!this.dashboard) return null;
+    const ids = new Set(this.multiSelected || []);
+    if (this.selectedId) ids.add(this.selectedId);
+    const selList = this.widgets.filter((w) => ids.has(w.id) && !w.locked);
+    if (selList.length < 2) {
+      showToast("请先框选至少 2 个未锁定组件", "info");
+      return null;
+    }
+    const commonParentId = selList[0].parentId || null;
+    const commonParentTab = selList[0].parentTab || null;
+    const targets = selList.filter((x) => (x.parentId || null) === commonParentId);
+    if (targets.length < 2) {
+      showToast("请选择同一层级下的组件装入布局容器", "warn");
+      return null;
+    }
+    const ordered = [...targets].sort((a, b) =>
+      dir === "row"
+        ? (Number(a.x || 0) - Number(b.x || 0)) || (Number(a.y || 0) - Number(b.y || 0))
+        : (Number(a.y || 0) - Number(b.y || 0)) || (Number(a.x || 0) - Number(b.x || 0))
+    );
+    const labelMap = { row: "水平弹性布局", column: "垂直弹性布局", grid: "网格布局" };
+    this.snapshot(`一键装入${labelMap[dir] || "布局"}`);
+    const minX = Math.min(...ordered.map((t2) => Number(t2.x || 0)));
+    const minY = Math.min(...ordered.map((t2) => Number(t2.y || 0)));
+    const maxX = Math.max(...ordered.map((t2) => Number(t2.x || 0) + Number(t2.w || 200)));
+    const maxY = Math.max(...ordered.map((t2) => Number(t2.y || 0) + Number(t2.h || 80)));
+    const cId = `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const cols = dir === "grid" ? Math.min(3, Math.max(2, Math.ceil(Math.sqrt(ordered.length)))) : 2;
+    const contW = {
+      id: cId,
+      type: "ctrl_layout_box",
+      title: labelMap[dir] || "弹性布局",
+      x: Math.max(8, minX - 8),
+      y: Math.max(8, minY - 8),
+      w: Math.max(280, maxX - minX + 16),
+      h: Math.max(120, maxY - minY + 16),
+      zIndex: Math.max(1, Math.min(...ordered.map((t2) => Number(t2.zIndex || 2)))),
+      visible: true,
+      locked: false,
+      ...(commonParentId ? { parentId: commonParentId, parentTab: commonParentTab || "default" } : {}),
+      style: { ...getDefaultWidgetStyle("ctrl_layout_box"), direction: dir, gap: 8, ...(dir === "grid" ? { columns: cols } : {}) },
+      dataConfig: {},
+    };
+    this.widgets.push(contW);
+    ordered.forEach((tw, idx) => {
+      tw.parentId = cId;
+      tw.parentTab = "default";
+      tw.layoutOrder = idx;
+      tw.x = 0;
+      tw.y = 0;
+    });
+    this.multiSelected.clear();
+    this.selectedId = cId;
+    this.renderAll();
+    showToast(`已将 ${ordered.length} 个组件装入「${contW.title}」`, "ok");
+    return contW;
+  }
+
+  /** 借鉴 Qt Creator Locator：跨全页与全弹窗检索组件（匹配标题 / ID / objectName / 类型 / 绑定内存变量） */
+  _searchAllPageWidgets(query = "") {
+    const kw = String(query || "").trim().toLowerCase();
+    const pages = Array.isArray(this.pages) && this.pages.length
+      ? this.pages
+      : [{ name: "主页面", widgets: this.widgets || [] }];
+    const out = [];
+    pages.forEach((pg, pageIdx) => {
+      const ws = Array.isArray(pg?.widgets) ? pg.widgets : [];
+      const wMap = new Map(ws.map((x) => [x.id, x]));
+      const findDlg = (wObj) => {
+        let cur = wObj;
+        let g = 0;
+        while (cur && g++ < 16) {
+          if (cur.type === "ctrl_dialog") return cur;
+          cur = cur.parentId ? wMap.get(cur.parentId) : null;
+        }
+        return null;
+      };
+      ws.forEach((w) => {
+        const dlg = findDlg(w);
+        const hay = `${w.title || ""} ${w.id || ""} ${w.objectName || ""} ${w.type || ""} ${w.style?.bindVar || ""} ${pg?.name || ""}`.toLowerCase();
+        if (!kw || hay.includes(kw)) {
+          out.push({
+            widget: w,
+            pageIdx,
+            pageName: pg?.name || `第 ${pageIdx + 1} 页`,
+            dialogId: dlg ? dlg.id : null,
+            dialogTitle: dlg ? String(dlg.title || dlg.id) : "",
+          });
+        }
+      });
+    });
+    return out;
+  }
+
+  /** 跨子页/跨弹窗一键跳转并高亮选中指定组件 */
+  locateWidgetAcrossPages(pageIdx, widgetId) {
+    if (!this.dashboard || !widgetId) return false;
+    const pIdx = Math.max(0, Math.min((this.pages?.length || 1) - 1, Number(pageIdx || 0)));
+    if (pIdx !== this.activePageIdx) {
+      this.activePageIdx = pIdx;
+      this.activeDesignDialogId = null;
+    }
+    const target = (this.widgets || []).find((x) => x.id === widgetId);
+    if (!target) return false;
+    const ownerDlgId = this._findOwningDialogId(target);
+    this.activeDesignDialogId = ownerDlgId;
+    this.multiSelected.clear();
+    this.selectedId = target.id;
+    this.renderAll();
+    requestAnimationFrame(() => {
+      const node = document.querySelector(`#biCanvas .bi-widget[data-wid="${CSS.escape(target.id)}"]`);
+      node?.scrollIntoView?.({ behavior: "smooth", block: "center", inline: "center" });
+    });
+    return true;
+  }
+
+  /** 弹出 Qt Creator Locator 风格跨页/跨弹窗对象快速定位浮窗 (Ctrl+Shift+O) */
+  openWidgetLocatorModal() {
+    document.getElementById("biWidgetLocatorMask")?.remove();
+    if (!this.dashboard) return;
+    const escL = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const mask = document.createElement("div");
+    mask.id = "biWidgetLocatorMask";
+    mask.className = "bi-locator-mask";
+    mask.innerHTML = `
+      <div class="bi-locator-box">
+        <input type="text" class="bi-locator-inp" id="biLocatorInp" placeholder="搜索全页/弹窗组件：标题、ID、对象名、类型或绑定变量..." autocomplete="off" />
+        <div class="bi-locator-list" id="biLocatorList"></div>
+      </div>`;
+    document.body.appendChild(mask);
+    const inp = mask.querySelector("#biLocatorInp");
+    const listEl = mask.querySelector("#biLocatorList");
+    let items = [];
+    let curIdx = 0;
+
+    const cleanup = () => {
+      mask.remove();
+      window.removeEventListener("keydown", onKey, true);
+    };
+    const renderList = () => {
+      items = this._searchAllPageWidgets(inp.value).slice(0, 30);
+      curIdx = Math.max(0, Math.min(curIdx, Math.max(0, items.length - 1)));
+      listEl.innerHTML = items.length
+        ? items.map((it, i) => {
+            const w = it.widget;
+            const bVar = w.style?.bindVar ? `<span class="bi-loc-tag is-var mono">📦 ${escL(w.style.bindVar)}</span>` : "";
+            const dTag = it.dialogId ? `<span class="bi-loc-tag is-dlg">❏ ${escL(it.dialogTitle.slice(0, 12))}</span>` : "";
+            const pTag = this.pages.length > 1 ? `<span class="bi-loc-tag">P${it.pageIdx + 1}</span>` : "";
+            return `<button type="button" class="bi-locator-item ${i === curIdx ? "active" : ""}" data-loc-i="${i}">
+              <span class="bi-loc-name">${escL(w.title || w.objectName || w.id)}</span>
+              <span class="bi-loc-meta">${bVar}${dTag}${pTag}<span class="mono" style="opacity:.6;">${escL(w.type)}</span></span>
+            </button>`;
+          }).join("")
+        : `<div class="empty-cell" style="padding:14px;">无匹配组件</div>`;
+      listEl.querySelectorAll("[data-loc-i]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const hit = items[Number(btn.dataset.locI)];
+          cleanup();
+          if (hit) this.locateWidgetAcrossPages(hit.pageIdx, hit.widget.id);
+        });
+      });
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); cleanup(); }
+      else if (ev.key === "ArrowDown") { ev.preventDefault(); curIdx = (curIdx + 1) % Math.max(1, items.length); renderList(); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); curIdx = (curIdx - 1 + Math.max(1, items.length)) % Math.max(1, items.length); renderList(); }
+      else if (ev.key === "Enter" && items[curIdx]) {
+        ev.preventDefault();
+        const hit = items[curIdx];
+        cleanup();
+        this.locateWidgetAcrossPages(hit.pageIdx, hit.widget.id);
+      }
+    };
+    mask.addEventListener("mousedown", (e) => { if (e.target === mask) cleanup(); });
+    inp.addEventListener("input", () => { curIdx = 0; renderList(); });
+    window.addEventListener("keydown", onKey, true);
+    renderList();
+    inp.focus();
   }
 
   /** 向上查找组件归属的页面内弹窗 ID（自身为 ctrl_dialog 或处于某 ctrl_dialog 内部时返回其 id，否则 null） */

@@ -210,3 +210,116 @@ console.log("QT_OFFICE_UX_PASS");
     )
     assert res.returncode == 0, f"Node UX test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "QT_OFFICE_UX_PASS" in res.stdout
+
+
+def test_formula_ref_parser_and_qt_layout_and_locator_live_node() -> None:
+    """真运行验证：Excel 公式引用解析跳过字符串与跨表引用、Qt 一键布局装入容器、Qt Locator 跨页/跨弹窗检索与跳转聚焦。"""
+    script = r"""
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+globalThis.CSS = { escape: (s) => String(s) };
+globalThis.window = {
+  innerWidth: 1440,
+  innerHeight: 900,
+  location: { origin: "http://127.0.0.1:18085", href: "http://127.0.0.1:18085/" },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+globalThis.document = {
+  body: { appendChild: () => {}, classList: { contains: () => false } },
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, dataset: {}, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null, remove() {} }),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const screenMod = await import(pathToFileURL(process.argv[2]).href);
+
+// 1. Excel 公式引用解析：跳过双引号文本 "B2:B5" 和跨表 Sheet2!D1:D4，仅提取本表 $A$1 与 C2:C5
+const rpt = new sheetMod.SheetDesigner({});
+const refs = rpt._extractFormulaRefRanges('=IF($A$1>0, SUM(C2:C5) + Sheet2!D1:D4, "B2:B5正常")');
+assert.deepEqual(refs.map((r) => r.tok), ["A1", "C2:C5"]);
+assert.equal(refs[1].r1, 1);
+assert.equal(refs[1].r2, 4);
+assert.equal(refs[1].c1, 2);
+assert.equal(refs[1].c2, 2);
+// Python 单元格公式不误触发 A1 高亮
+assert.deepEqual(rpt._extractFormulaRefRanges('=PY(a1 + b2)'), []);
+
+// 2. Qt Designer 一键水平/网格弹性布局 (wrapSelectionInLayout)
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.dashboard = {
+  id: 2,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    pages: [
+      {
+        name: "主控页",
+        widgets: [
+          { id: "w_right", type: "kpi", title: "右卡片", x: 300, y: 40, w: 200, h: 100, style: {} },
+          { id: "w_left", type: "kpi", title: "左卡片", x: 40, y: 40, w: 200, h: 100, style: {} },
+        ],
+      },
+      {
+        name: "详情页",
+        widgets: [
+          { id: "dlg_p2", type: "ctrl_dialog", title: "参数弹窗", x: 200, y: 120, w: 460, h: 260, style: {} },
+          { id: "inp_mw", type: "ctrl_spinbox", title: "出力设定", objectName: "spinMw", parentId: "dlg_p2", x: 16, y: 16, w: 300, h: 40, style: { bindVar: "target_mw" } },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["w_right", "w_left"]);
+scr.selectedId = "w_right";
+const layBox = scr.wrapSelectionInLayout("row");
+assert.ok(layBox && layBox.type === "ctrl_layout_box");
+assert.equal(layBox.style.direction, "row");
+// 按从左到右自动排序 layoutOrder
+const wL = scr.widgets.find((x) => x.id === "w_left");
+const wR = scr.widgets.find((x) => x.id === "w_right");
+assert.equal(wL.parentId, layBox.id);
+assert.equal(wR.parentId, layBox.id);
+assert.equal(wL.layoutOrder, 0);
+assert.equal(wR.layoutOrder, 1);
+
+// 3. Qt Creator Locator：按绑定内存变量名 target_mw 跨页检索并一键直达第 2 页 + 自动聚焦打开 dlg_p2
+const hits = scr._searchAllPageWidgets("target_mw");
+assert.equal(hits.length, 1);
+assert.equal(hits[0].pageIdx, 1);
+assert.equal(hits[0].dialogId, "dlg_p2");
+assert.equal(hits[0].widget.id, "inp_mw");
+
+const okLoc = scr.locateWidgetAcrossPages(hits[0].pageIdx, hits[0].widget.id);
+assert.equal(okLoc, true);
+assert.equal(scr.activePageIdx, 1);
+assert.equal(scr.activeDesignDialogId, "dlg_p2");
+assert.equal(scr.selectedId, "inp_mw");
+
+console.log("FORMULA_QT_LOCATOR_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Formula/Locator test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "FORMULA_QT_LOCATOR_PASS" in res.stdout

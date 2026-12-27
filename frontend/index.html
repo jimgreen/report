@@ -1047,6 +1047,10 @@
               <button type="button" class="rib-sm-btn" data-bi-malign="sameW" title="等宽">等宽</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameH" title="等高">等高</button>
               <span class="rib-mini-sep"></span>
+              <button type="button" class="rib-sm-btn" data-bi-mlayout="row" title="Qt 水平弹性布局 (QHBoxLayout)">水平布局</button>
+              <button type="button" class="rib-sm-btn" data-bi-mlayout="column" title="Qt 垂直弹性布局 (QVBoxLayout)">垂直布局</button>
+              <button type="button" class="rib-sm-btn" data-bi-mlayout="grid" title="Qt 网格布局 (QGridLayout)">网格布局</button>
+              <span class="rib-mini-sep"></span>
               <button type="button" class="rib-sm-btn" data-bi-mact="group" title="组合选中组件 (Ctrl+G)">编组</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="snippet" title="将当前组合/选中组件收藏为个人复用模块" style="color:var(--accent);">★ 收藏模块</button>
             </div>
@@ -1066,7 +1070,8 @@
                 <svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#6366F1;" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
                 <span data-i18n="bi.layers">图层列表</span>
               </h2>
-              <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:96px;font-size:11px;padding:0 5px;" placeholder="筛选图层..." />
+              <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:84px;font-size:11px;padding:0 5px;" placeholder="筛选图层..." />
+              <button type="button" class="btn btn-xs" id="btnBiLocator" title="跨页/跨弹窗快速定位对象 (Ctrl+Shift+O)" style="height:20px;padding:0 5px;">🔍</button>
             </div>
             <div class="bi-right-split" id="biRightSplit">
               <div class="bi-right-top side-scroll" id="biRightLayersPane">

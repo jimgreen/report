@@ -6650,37 +6650,58 @@ export class SheetDesigner {
     vp.querySelectorAll(".rpt-fref-box").forEach((el) => el.remove());
   }
 
-  _applyFormulaRefHighlights(formulaStr) {
-    this._clearFormulaRefHighlights();
+  /** 解析公式中的全部本表单元格/区域引用（自动跳过双引号字符串常量与跨表 Sheet! 引用） */
+  _extractFormulaRefRanges(formulaStr) {
     const s = String(formulaStr || "");
-    if (!s.startsWith("=") || !this.sheet) return;
+    if (!s.startsWith("=") || /^=(?:PY|PYTHON)\b/i.test(s)) return [];
+    // 用等长空格遮罩双引号常量与跨表引用，保持字符索引不变以便手柄拖拽回写
+    const masked = s
+      .replace(/"(?:[^"\\]|\\.)*"/g, (m) => " ".repeat(m.length))
+      .replace(/(?:'[^']+'|[A-Za-z0-9_\u4e00-\u9fff]+)!\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?/gi, (m) => " ".repeat(m.length));
+    const re = /(?<![A-Za-z0-9_!])(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)(?!\s*\()/gi;
+    const refs = [];
+    let m;
+    while ((m = re.exec(masked)) !== null) {
+      const rawTok = m[1];
+      const tok = rawTok.replace(/\$/g, "").toUpperCase();
+      if (refs.some((x) => x.tok === tok)) continue;
+      const [p1s, p2s] = tok.split(":");
+      const a = fromA1(p1s);
+      const b = p2s ? fromA1(p2s) : a;
+      if (!a || !b) continue;
+      refs.push({
+        rawTok,
+        tok,
+        start: m.index,
+        end: m.index + rawTok.length,
+        r1: Math.min(a.r, b.r),
+        r2: Math.max(a.r, b.r),
+        c1: Math.min(a.c, b.c),
+        c2: Math.max(a.c, b.c),
+      });
+    }
+    return refs;
+  }
+
+  _applyFormulaRefHighlights(formulaStr, opts = {}) {
+    this._clearFormulaRefHighlights();
+    const previewOnly = Boolean(opts.previewOnly);
+    const refs = this._extractFormulaRefRanges(formulaStr);
+    if (!refs.length || !this.sheet) return;
     const vp = document.getElementById("rptGridViewport");
     if (!vp) return;
     const stage = vp.querySelector(".rpt-grid-stage");
-    const palette = ["#2563EB", "#DC2626", "#7C3AED", "#059669", "#D97706"];
-    const re = /(?<![A-Za-z0-9_!])(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)/gi;
-    const refs = [];
-    let m;
-    while ((m = re.exec(s)) !== null) {
-      const rawTok = m[1];
-      const tok = rawTok.replace(/\$/g, "").toUpperCase();
-      if (!refs.some((x) => x.tok === tok)) refs.push({ rawTok, tok, start: m.index, end: m.index + rawTok.length });
-    }
+    const palette = ["#2563EB", "#DC2626", "#7C3AED", "#059669", "#D97706", "#0891B2"];
     refs.forEach((entry, idx) => {
       const cls = `formula-ref-${idx % 5}`;
       const colHex = palette[idx % palette.length];
-      const [p1s, p2s] = entry.tok.split(":");
-      const a = fromA1(p1s);
-      const b = p2s ? fromA1(p2s) : a;
-      if (!a || !b) return;
-      const r1 = Math.min(a.r, b.r), r2 = Math.max(a.r, b.r);
-      const c1 = Math.min(a.c, b.c), c2 = Math.max(a.c, b.c);
+      const { r1, r2, c1, c2 } = entry;
       for (let rr = r1; rr <= r2; rr++) {
         for (let cc = c1; cc <= c2; cc++) {
           vp.querySelector(`td.grid-cell[data-r="${rr}"][data-c="${cc}"]`)?.classList.add(cls);
         }
       }
-      // 在网格上叠加精确彩框 + 右下角拖动手柄，直接拖拽即可扩展/收缩公式引用区域
+      // 在网格上叠加精确彩框（编辑态附带拖动手柄，选中预览态使用柔和虚线框）
       const tlTd = vp.querySelector(`td.grid-cell[data-r="${r1}"][data-c="${c1}"]`);
       const brTd = vp.querySelector(`td.grid-cell[data-r="${r2}"][data-c="${c2}"]`);
       if (stage && tlTd && brTd) {
@@ -6689,12 +6710,16 @@ export class SheetDesigner {
         const tRect = tlTd.getBoundingClientRect();
         const bRect = brTd.getBoundingClientRect();
         const box = document.createElement("div");
-        box.className = "rpt-fref-box";
+        box.className = `rpt-fref-box${previewOnly ? " is-preview" : ""}`;
         box.style.borderColor = colHex;
         box.style.left = `${Math.round((tRect.left - sRect.left) / z)}px`;
         box.style.top = `${Math.round((tRect.top - sRect.top) / z)}px`;
         box.style.width = `${Math.max(12, Math.round((bRect.right - tRect.left) / z))}px`;
         box.style.height = `${Math.max(12, Math.round((bRect.bottom - tRect.top) / z))}px`;
+        if (previewOnly) {
+          stage.appendChild(box);
+          return;
+        }
         const hdl = document.createElement("div");
         hdl.className = "rpt-fref-handle";
         hdl.style.background = colHex;
@@ -10336,6 +10361,14 @@ export class SheetDesigner {
     document.getElementById("btnRptAutoFilterData")?.classList.toggle("active", hasAf);
     this._updateSelectionStatsBar();
     this._syncQuickAnalysisHandle();
+    if (!this._formulaEditing && !this._inlineEditorEl) {
+      const curRaw = r1 === r2 && c1 === c2 ? String(this.getCell(r1, c1)?.value ?? "") : "";
+      if (curRaw.startsWith("=") && !/^=(?:PY|PYTHON)\b/i.test(curRaw)) {
+        this._applyFormulaRefHighlights(curRaw, { previewOnly: true });
+      } else {
+        this._clearFormulaRefHighlights();
+      }
+    }
   }
 
   /** 借鉴 Excel Quick Analysis：多格非空选区右下角浮现极简 ⚡ 快速分析浮标（单格或编辑态自动隐藏） */

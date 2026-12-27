@@ -8717,6 +8717,16 @@ export class DocDesigner {
         this._addBlock({ type: "pagebreak" });
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "*" || e.key === "8" || e.code === "Digit8")) {
+        e.preventDefault();
+        this.showMarks = !this.showMarks;
+        const chkM = $("chkDocMarksChk");
+        if (chkM) chkM.checked = this.showMarks;
+        this.renderStage();
+        this.syncToolbarUI?.();
+        showToast(this.showMarks ? "已显示排版格式标记 (¶)" : "已隐藏排版格式标记", "info");
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v" && inEditable) {
         e.preventDefault();
         if (this.locked) { showToast("当前文档已锁定，无法粘贴", "warn"); return; }

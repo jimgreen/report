@@ -22,7 +22,7 @@ from backend.services.datasource_service import (
     invalidate_ds_env_vars_cache,
     save_ds_env_vars_config,
     scan_datasource_migration_clusters,
-    test_datasource_connection,
+    test_datasource_connection as run_datasource_connection_test,
 )
 from backend.services.standalone_site_server import render_standalone_start_py
 
@@ -83,8 +83,8 @@ class TestDsEnvVarsAndMigration(unittest.TestCase):
         self.assertEqual(len(saved["vars"]), 4)
 
         # 2. 验证 default 环境下解析多个目录与多个库主机
-        res_erp = test_datasource_connection("sqlite", {"path": "${DIR_ERP}/erp.db"})
-        res_mes = test_datasource_connection("sqlite", {"path": "${DIR_MES}/sub/mes.db"})
+        res_erp = run_datasource_connection_test("sqlite", {"path": "${DIR_ERP}/erp.db"})
+        res_mes = run_datasource_connection_test("sqlite", {"path": "${DIR_MES}/sub/mes.db"})
         self.assertTrue(res_erp["ok"], res_erp)
         self.assertTrue(res_mes["ok"], res_mes)
         resolved_hosts = _resolve_env_placeholders({"erp": "${ERP_DB_HOST}", "mes": "${MES_DB_HOST}"})
