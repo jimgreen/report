@@ -19493,6 +19493,8 @@ export class DocDesigner {
       { id: "insert_defect_log_tbl", label: "一键插入「项目验收缺陷 / 设备消缺闭环跟踪台账表」", kbd: "", kw: "缺陷 bug 消缺 漏洞 整改 闭环 台账 defect issue log", run: () => this._openDefectLogModal() },
       { id: "tbl_merge_next", label: "将当前静态表格与下一张相邻同列数静态表一键合并", kbd: "", kw: "表格 合并 续表 拼接 相邻 merge table next", run: () => this._openMergeNextTableModal() },
       { id: "insert_release_runbook_tbl", label: "一键插入「系统发布上线与应急回滚检查单 (Release Runbook)」", kbd: "", kw: "发布 上线 割接 回滚 检查单 runbook release rollback", run: () => this._openReleaseRunbookModal() },
+      { id: "audit_paired_punct", label: "全文成对标点 (引号/括号/书名号) 闭合完整性校对体检", kbd: "", kw: "标点 配对 闭合 括号 引号 书名号 校对 体检 paired punct", run: () => this._openAuditPairedPunctModal() },
+      { id: "insert_shift_handover_tbl", label: "一键插入「7×24 运维值班交接班记录表」", kbd: "", kw: "值班 交接班 运维 班次 记录表 noc 场站 shift handover", run: () => this._openShiftHandoverModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -30085,6 +30087,280 @@ export class DocDesigner {
     mask.querySelector("#drbCancel").onclick = close;
     mask.querySelector("#drbRun").onclick = () => {
       const res = this._insertReleaseRunbookTable({ preset: mask.querySelector("#drbPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴出版级审校工具：基于栈算法扫描全文段落/标题中成对标点（“”/（）/《》/【】/()）闭合完整性
+   * @param {{insertReport?:boolean, highlightIssues?:boolean}} opts
+   */
+  _auditPairedPunctuation(opts = {}) {
+    if (!this.config) return { ok: false, issues: [] };
+    const blks = this.config.blocks || [];
+    const openToClose = { "“": "”", "（": "）", "《": "》", "【": "】", "(": ")" };
+    const closeSet = new Set(Object.values(openToClose));
+    const issues = [];
+
+    blks.forEach((b, idx) => {
+      if (!b || !["paragraph", "heading", "callout"].includes(b.type)) return;
+      const raw = String(b.text ?? "").replace(/<[^>]+>/g, "");
+      if (!raw.trim()) return;
+      const stack = [];
+      const blkErrs = [];
+      for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (openToClose[ch]) {
+          stack.push({ ch, expected: openToClose[ch], pos: i + 1 });
+        } else if (closeSet.has(ch)) {
+          if (!stack.length) {
+            blkErrs.push(`第 ${i + 1} 字多余右符「${ch}」`);
+          } else {
+            const top = stack[stack.length - 1];
+            if (top.expected === ch) {
+              stack.pop();
+            } else {
+              blkErrs.push(`第 ${i + 1} 字错配：应闭合「${top.expected}」，实遇「${ch}」`);
+              stack.pop();
+            }
+          }
+        }
+      }
+      while (stack.length) {
+        const left = stack.pop();
+        blkErrs.push(`第 ${left.pos} 字「${left.ch}」未闭合（缺「${left.expected}」）`);
+      }
+      if (blkErrs.length) {
+        issues.push({
+          blockId: b.id,
+          blockIndex: idx + 1,
+          blockType: b.type === "heading" ? "标题" : "正文",
+          snippet: raw.trim().slice(0, 32),
+          detail: blkErrs.slice(0, 3).join("；"),
+        });
+      }
+    });
+
+    if (!issues.length) {
+      showToast("全文成对标点（引号/括号/书名号）闭合 100% 完整，无异常", "ok");
+      return { ok: true, issueCount: 0, issues: [] };
+    }
+
+    const needWrite = Boolean(opts.insertReport || opts.highlightIssues);
+    let reportTableId = "";
+    if (needWrite) this.pushUndo?.("成对标点闭合体检标注与报告");
+
+    if (opts.highlightIssues) {
+      const idSet = new Set(issues.map((x) => x.blockId));
+      blks.forEach((b) => {
+        if (b && idSet.has(b.id)) {
+          b.style = { ...(b.style || {}), bg: "#FEF3C7" };
+        }
+      });
+    }
+
+    if (opts.insertReport) {
+      const cells = {};
+      ["块序", "类型", "定位摘录", "成对标点异常诊断"].forEach((h, c) => {
+        cells[`0,${c}`] = { value: h, display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" } };
+      });
+      issues.forEach((it, i) => {
+        const r = i + 1;
+        const bg = i % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+        cells[`${r},0`] = { value: String(it.blockIndex), display: String(it.blockIndex), style: { align: "center", bg } };
+        cells[`${r},1`] = { value: it.blockType, display: it.blockType, style: { align: "center", bg } };
+        cells[`${r},2`] = { value: it.snippet, display: it.snippet, style: { align: "left", bg } };
+        cells[`${r},3`] = { value: it.detail, display: it.detail, style: { align: "left", bg: "#FEE2E2", color: "#991B1B", bold: true } };
+      });
+      const uid = () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const tBlk = {
+        id: uid(),
+        type: "table",
+        caption: "全文成对标点闭合完整性校对清单",
+        repeatHeader: true,
+        staticGrid: {
+          rows: issues.length + 1,
+          cols: 4,
+          colWidths: { "0": 54, "1": 66, "2": 210, "3": 260 },
+          cells,
+        },
+      };
+      blks.push(tBlk);
+      reportTableId = tBlk.id;
+    }
+
+    if (needWrite) this.renderStage?.();
+    showToast(`检测到 ${issues.length} 处段落存在成对标点未闭合或错配`, "warn");
+    return { ok: true, issueCount: issues.length, issues, reportTableId };
+  }
+
+  /** 打开「全文成对标点闭合完整性校对体检」弹窗 */
+  _openAuditPairedPunctModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docPairedPunctModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docPairedPunctModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>成对标点闭合完整性校对体检</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dppClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dppReport" checked /> 文末追加异常标点定位核查清单表
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dppHigh" checked /> 浅琥珀底纹高亮标记异常段落
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dppCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dppRun">开始校对体检</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dppClose").onclick = close;
+    mask.querySelector("#dppCancel").onclick = close;
+    mask.querySelector("#dppRun").onclick = () => {
+      const res = this._auditPairedPunctuation({
+        insertReport: mask.querySelector("#dppReport").checked,
+        highlightIssues: mask.querySelector("#dppHigh").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 7×24 运维值班室交接管理规范：一键插入「运维值班交接班记录表」
+   * @param {{preset?:"energy_station"|"noc_dc"|"prod_line"}} opts
+   */
+  _insertShiftHandoverTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["energy_station", "noc_dc", "prod_line"].includes(opts.preset) ? opts.preset : "energy_station";
+
+    const presets = {
+      energy_station: {
+        title: "新能源场站 7×24 值班交接班记录表",
+        hdrs: ["交接维度", "本班运行工况摘要", "遗留告警 / 重点跟进", "接班核验"],
+        colWidths: { "0": 100, "1": 210, "2": 200, "3": 80 },
+        rows: [
+          ["电网与出力", "全站并网运行正常，当日发电量 14.8 万 kWh", "午后限电令已解除，关注次日预测曲线", "□ 正常"],
+          ["一次主设备", "1#2#主变油温 48℃，开关柜局放无异常", "3#箱变红外复测排入早班巡检单", "□ 已核"],
+          ["二次及通讯", "AGC/AVC 投入正常，调度专线丢包率 0%", "无遗留通讯中断告警", "□ 正常"],
+          ["工作票/钥匙", "两票执行完毕 2 份，备品库钥匙齐全", "明日 09:00 有一张电气二种票待许可", "□ 已交接"],
+        ],
+      },
+      noc_dc: {
+        title: "数据中心 NOC 运维值班交接记录表",
+        hdrs: ["值班维度", "本班监控摘要", "未闭环工单 / 风险项", "接班确认"],
+        colWidths: { "0": 100, "1": 210, "2": 200, "3": 80 },
+        rows: [
+          ["核心业务", "全链路可用率 99.99%，P99 延迟 112ms", "无 P0/P1 级别未闭环告警", "□ 正常"],
+          ["主机与存储", "集群 CPU 均值 38%，核心库主从延迟 0s", "归档分区容量达 78%，需本班清理冷数据", "□ 已核"],
+          ["动环供电", "双路市电与 UPS 负载率 42%，PUE=1.28", "冷通道温度稳定 21.5℃，无漏水告警", "□ 正常"],
+          ["变更窗口", "本班零计划外变更，安全审计无高危入侵", "次日 02:00 有缓存节点滚动重启窗口", "□ 已交接"],
+        ],
+      },
+      prod_line: {
+        title: "生产车间班次交接运行记录表",
+        hdrs: ["交接项", "本班完成实绩", "设备异常 / 待办事项", "接班签核"],
+        colWidths: { "0": 100, "1": 210, "2": 200, "3": 80 },
+        rows: [
+          ["产量达成", "计划产出 1,200 件，实际入库 1,218 件", "订单 #PO-882 余下 300 件由下班次续产", "□ 已核"],
+          ["质量良率", "直通良率 98.6%，首检/巡检全部合格", "2# 工位视觉检测镜头需班前擦拭校准", "□ 已核"],
+          ["设备状态", "主产线 OEE 87.4%，无非计划停机", "液压站补油完成，运行压力正常", "□ 正常"],
+          ["5S与安全", "工位物料定置归位，危废已清空交接", "无安全隐患，交接双方现场点检无误", "□ 已签"],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" } };
+    });
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const align = (c === 0 || c === 3) ? "center" : "left";
+        const st = { align, bg };
+        if (c === 0) { st.bold = true; st.color = "#1E3A8A"; }
+        cells[`${r},${c}`] = { value: val, display: val, style: st };
+      });
+    });
+    // 追加末行双签交接栏
+    const signR = tpl.rows.length + 1;
+    cells[`${signR},0`] = { value: "交班人 / 时间", display: "交班人 / 时间", style: { bold: true, align: "center", bg: "#EFF6FF" } };
+    cells[`${signR},1`] = { value: "签字：________  时间：__:__", display: "签字：________  时间：__:__", style: { align: "left", bg: "#EFF6FF" } };
+    cells[`${signR},2`] = { value: "接班人签字：________", display: "接班人签字：________", style: { align: "left", bg: "#EFF6FF" } };
+    cells[`${signR},3`] = { value: "值长复核", display: "值长复核", style: { bold: true, align: "center", bg: "#EFF6FF" } };
+
+    this.pushUndo?.("插入运维值班交接班记录表");
+    const uid = () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const hBlk = { id: uid(), type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: uid(),
+      type: "table",
+      caption: tpl.title,
+      repeatHeader: true,
+      staticGrid: {
+        rows: tpl.rows.length + 2,
+        cols: tpl.hdrs.length,
+        colWidths: { ...tpl.colWidths },
+        cells,
+      },
+    };
+    const curIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertAt = curIdx >= 0 ? curIdx + 1 : blks.length;
+    blks.splice(insertAt, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    showToast(`已插入「${tpl.title}」（含交接双签栏）`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length + 1 };
+  }
+
+  /** 打开「7×24 运维值班交接班记录表」弹窗 */
+  _openShiftHandoverModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docShiftHandoverModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docShiftHandoverModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入运维值班交接班记录表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dshClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>值班交接场景模板</span>
+            <select id="dshPreset" class="input-sm">
+              <option value="energy_station" selected>新能源场站 7×24 值班交接班记录表</option>
+              <option value="noc_dc">数据中心 NOC 运维值班交接记录表</option>
+              <option value="prod_line">生产车间班次交接运行记录表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dshCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dshRun">插入交接单</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dshClose").onclick = close;
+    mask.querySelector("#dshCancel").onclick = close;
+    mask.querySelector("#dshRun").onclick = () => {
+      const res = this._insertShiftHandoverTable({ preset: mask.querySelector("#dshPreset").value });
       if (res.ok) close();
     };
   }

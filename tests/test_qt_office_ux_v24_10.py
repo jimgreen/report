@@ -15246,6 +15246,231 @@ console.log("ROUND67_NODE_PASS");
     assert "生产系统版本发布与应急回滚检查单" in html_s and "升级 1# 节点并校验 /api/health" in html_s
 
 
+def test_round68_qt_splitbtn_daterange_sheet_dupont_eoq_and_doc_pairedpunct_shift_e2e():
+    """第 68 轮：Qt 分裂下拉按钮/快捷时段筛选条、Excel 杜邦ROE/库存EOQ补货、Word成对标点体检/值班交接单 E2E + 真导出校验"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 分裂下拉菜单操作组 + 快捷时段日期区间筛选条
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 68,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    variables: [],
+    interactions: [],
+    pages: [{
+      name: "运行监控",
+      widgets: [
+        { id: "log_main", type: "ctrl_log", title: "回显终端", x: 40, y: 300, w: 460, h: 200 },
+        { id: "line_gen", type: "line", title: "发电曲线", x: 540, y: 120, w: 560, h: 300 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+
+const sb = scr.generateSplitActionGroup({ preset: "policy_dispatch", variant: "primary" });
+assert.equal(sb.ok, true);
+assert.equal(sb.menuCount, 3);
+assert.equal(sb.interactionIds.length, 2); // set_var + 自动绑定已有 ctrl_log 的 append_log
+const sbW = scr.widgets.find((w) => w.id === sb.widgetId);
+assert.equal(sbW.type, "ctrl_split_button");
+assert.equal(sbW.style.menuItems.length, 3);
+
+const dr = scr.generateDateRangeFilter({ defaultPreset: "7d", bindRefresh: true });
+assert.equal(dr.ok, true);
+assert.equal(dr.interactionIds.length, 2); // batch_set_var + refresh_widget
+const drW = scr.widgets.find((w) => w.id === dr.widgetId);
+assert.equal(drW.type, "ctrl_date_range");
+assert.ok(scr.dashboard.config.variables.some((v) => v.name === "date_start"));
+assert.ok(scr.dashboard.config.variables.some((v) => v.name === "date_end"));
+assert.ok(scr.dashboard.config.interactions.some((x) => x.sourceId === dr.widgetId && x.slot === "batch_set_var" && x.params.vars.date_start === "{{event.start}}"));
+
+// 2. Excel 杜邦 ROE 三因子拆解表 + 库存 EOQ/ROP 补货测算表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = { id: 68, config: { sheets: [{ name: "Sheet1", rows: 8, cols: 6, cells: {} }] } };
+rpt.activeSheetIdx = 0;
+
+const dp = rpt._buildDupontAnalysisSheet({ preset: "energy_group" });
+assert.equal(dp.ok, true);
+assert.equal(rpt.sheet.cells["8,1"].value, "=ROUND(B6*B7*B8,4)");
+assert.equal(rpt.sheet.cells["8,2"].value, "=ROUND(C6*C7*C8,4)");
+
+const eoq = rpt._buildEoqInventorySheet({ preset: "energy_spares" });
+assert.equal(eoq.ok, true);
+assert.equal(eoq.rowCount, 4);
+assert.equal(rpt.sheet.cells["1,7"].value, "=IF(D2<=0,0,ROUNDUP(SQRT(2*B2*C2/D2),0))");
+assert.equal(rpt.sheet.cells["1,9"].value, "=ROUNDUP(B2/365*E2+F2,0)");
+
+// 3. Word 成对标点闭合完整性校对体检 + 运维值班交接班记录表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.pushUndo = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "p_ok", type: "paragraph", text: "依据《新能源场站运行规范》（2026版）执行“安全第一”原则。" },
+    { id: "p_err1", type: "paragraph", text: "本季度已完成（一期工程并网验收。" },
+    { id: "p_err2", type: "paragraph", text: "参阅《调度规程）完成核对。" },
+  ],
+};
+const au = doc._auditPairedPunctuation({ insertReport: true, highlightIssues: true });
+assert.equal(au.ok, true);
+assert.equal(au.issueCount, 2);
+assert.ok(au.reportTableId);
+assert.equal(doc.config.blocks.find((b) => b.id === "p_err1").style.bg, "#FEF3C7");
+const rptTbl = doc.config.blocks.find((b) => b.id === au.reportTableId);
+assert.ok(rptTbl && rptTbl.staticGrid.rows === 3 && !Array.isArray(rptTbl.staticGrid.colWidths));
+
+const sh = doc._insertShiftHandoverTable({ preset: "energy_station" });
+assert.equal(sh.ok, true);
+assert.equal(sh.rowCount, 5); // 4 交接维度 + 1 末行双签栏
+const shTbl = doc.config.blocks.find((b) => b.id === sh.tableId);
+assert.ok(shTbl && shTbl.staticGrid.cells["5,0"].display.includes("交班人"));
+
+// 4. 三端命令面板均收录第 68 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_split_action_group") && scrIds.includes("gen_date_range_filter"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("build_dupont_sheet") && shIds.includes("build_eoq_inventory_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("audit_paired_punct") && docIds.includes("insert_shift_handover_tbl"));
+
+console.log("ROUND68_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-68 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND68_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：杜邦 ROE 三因子拆解 + SQRT/ROUNDUP EOQ/ROP 公式精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [
+            {
+                "name": "杜邦ROE",
+                "rows": 10, "cols": 4,
+                "cells": {
+                    "1,1": {"value": 50000}, "1,2": {"value": 60000},
+                    "2,1": {"value": 7500},  "2,2": {"value": 9600},
+                    "3,1": {"value": 100000},"3,2": {"value": 120000},
+                    "4,1": {"value": 50000}, "4,2": {"value": 60000},
+                    "5,1": {"value": "=IF(B2=0,0,ROUND(B3/B2,4))"},
+                    "5,2": {"value": "=IF(C2=0,0,ROUND(C3/C2,4))"},
+                    "6,1": {"value": "=IF(B4=0,0,ROUND(B2/B4,4))"},
+                    "6,2": {"value": "=IF(C4=0,0,ROUND(C2/C4,4))"},
+                    "7,1": {"value": "=IF(B5=0,0,ROUND(B4/B5,4))"},
+                    "7,2": {"value": "=IF(C5=0,0,ROUND(C4/C5,4))"},
+                    "8,1": {"value": "=ROUND(B6*B7*B8,4)"},
+                    "8,2": {"value": "=ROUND(C6*C7*C8,4)"},
+                    "8,3": {"value": "=ROUND(C9-B9,4)"},
+                },
+            },
+            {
+                "name": "EOQ库存",
+                "rows": 3, "cols": 11,
+                "cells": {
+                    "1,0": {"value": "IGBT"}, "1,1": {"value": 365}, "1,2": {"value": 500}, "1,3": {"value": 10},
+                    "1,4": {"value": 10}, "1,5": {"value": 5}, "1,6": {"value": 12},
+                    "1,7": {"value": "=IF(D2<=0,0,ROUNDUP(SQRT(2*B2*C2/D2),0))"},
+                    "1,8": {"value": "=IF(H2<=0,0,ROUND(B2/H2,1))"},
+                    "1,9": {"value": "=ROUNDUP(B2/365*E2+F2,0)"},
+                    "1,10": {"value": '=IF(G2<=J2,"立即补货","库存充足")'},
+                },
+            },
+        ],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws_dp = wb["杜邦ROE"]
+    assert abs(float(ws_dp["B6"].value) - 0.15) < 1e-6  # 7500/50000
+    assert abs(float(ws_dp["B7"].value) - 0.50) < 1e-6  # 50000/100000
+    assert abs(float(ws_dp["B8"].value) - 2.00) < 1e-6  # 100000/50000
+    assert abs(float(ws_dp["B9"].value) - 0.15) < 1e-6  # 0.15*0.5*2 = 0.15
+    assert abs(float(ws_dp["C9"].value) - 0.16) < 1e-6  # 0.16*0.5*2 = 0.16
+    assert abs(float(ws_dp["D9"].value) - 0.01) < 1e-6
+    ws_eoq = wb["EOQ库存"]
+    assert int(float(ws_eoq["H2"].value)) == 192        # ceil(sqrt(2*365*500/10)) = ceil(191.05) = 192
+    assert int(float(ws_eoq["J2"].value)) == 15         # ceil(365/365*10 + 5) = 15
+    assert str(ws_eoq["K2"].value) == "立即补货"         # 12 <= 15
+
+    # 6. Word 新能源场站值班交接班记录表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_sh", "type": "table", "title": "新能源场站 7×24 值班交接班记录表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 4, "colWidths": {"0": 100, "1": 210, "2": 200, "3": 80},
+                "cells": {
+                    "0,0": {"display": "交接维度"}, "0,1": {"display": "本班运行工况摘要"}, "0,2": {"display": "遗留告警 / 重点跟进"}, "0,3": {"display": "接班核验"},
+                    "1,0": {"display": "电网与出力", "style": {"bold": True}}, "1,1": {"display": "当日发电量 14.8 万 kWh"}, "1,2": {"display": "关注次日预测曲线"}, "1,3": {"display": "□ 正常"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round68_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "新能源场站 7×24 值班交接班记录表" in xml_s and "当日发电量 14.8 万 kWh" in xml_s
+    html_s = export_document_to_html(d_out, title="round68_doc").decode("utf-8")
+    assert "新能源场站 7×24 值班交接班记录表" in html_s and "关注次日预测曲线" in html_s
+
+
+
 
 
 

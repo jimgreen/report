@@ -15322,6 +15322,8 @@ export class SheetDesigner {
       { id: "scorecard_matrix_sheet", label: "一键生成「多维度 SUMPRODUCT 综合评标 / 考核打分矩阵表」", kbd: "", kw: "评标 打分 权重 考核 排名 sumproduct rank scorecard matrix", run: () => this._openScorecardMatrixModal() },
       { id: "build_oee_sheet", label: "一键生成「工业设备综合效率 (OEE 三因子) 全活公式核算表」", kbd: "", kw: "oee 设备效率 开动率 性能 良品率 产线 精益制造 核算表", run: () => this._openOeeSheetModal() },
       { id: "build_breakeven_sheet", label: "一键生成「盈亏平衡点 (BEP) 与安全边际本量利测算模型表」", kbd: "", kw: "盈亏平衡 bep 保本点 边际贡献 安全边际 本量利 cvp breakeven", run: () => this._openBreakevenSheetModal() },
+      { id: "build_dupont_sheet", label: "一键生成「杜邦财务分析 (ROE 三因子拆解) 活公式模型表」", kbd: "", kw: "杜邦 roe 净资产收益率 净利率 周转率 权益乘数 财报 dupont", run: () => this._openDupontSheetModal() },
+      { id: "build_eoq_inventory_sheet", label: "一键生成「库存经济订货批量 (EOQ) 与再订货点 (ROP) 补货表」", kbd: "", kw: "库存 补货 经济订货批量 eoq rop 再订货点 安全库存 备件 inventory", run: () => this._openEoqInventoryModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -27335,6 +27337,254 @@ export class SheetDesigner {
     mask.querySelector("#sbepCancel").onclick = close;
     mask.querySelector("#sbepRun").onclick = () => {
       const res = this._buildBreakevenSheet({ preset: mask.querySelector("#sbepPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴管理会计杜邦分析体系：一键生成「ROE 三因子拆解（销售净利率 × 总资产周转率 × 权益乘数）」活公式对比表
+   * @param {{preset?:"energy_group"|"tech_corp"}} opts
+   */
+  _buildDupontAnalysisSheet(opts = {}) {
+    if (!this.report?.config) return { ok: false };
+    const preset = opts.preset === "tech_corp" ? "tech_corp" : "energy_group";
+
+    const presets = {
+      energy_group: {
+        baseName: "杜邦ROE分析_能源运营",
+        prev: { rev: 52000, np: 7800, assets: 130000, equity: 52000 },
+        curr: { rev: 60000, np: 9600, assets: 140000, equity: 56000 },
+      },
+      tech_corp: {
+        baseName: "杜邦ROE分析_软件科技",
+        prev: { rev: 28000, np: 4200, assets: 35000, equity: 25000 },
+        curr: { rev: 36000, np: 6120, assets: 40000, equity: 28000 },
+      },
+    };
+    const tpl = presets[preset];
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成杜邦财务分析 (ROE) 模型表");
+
+    let newName = tpl.baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) newName = `${tpl.baseName}_${seq++}`;
+
+    const cells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    ["财务指标 / 杜邦因子", "上期基准", "本期实际", "同比变动", "单位", "公式口径"].forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, style: { ...hdrStyle } };
+    });
+
+    const inStyle = { align: "right", bg: "#FFFBEB", numFmt: "#,##0.00" };
+    const pctStyle = { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt: "0.00%" };
+    const mulStyle = { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt: "0.0000" };
+    const roeStyle = { bold: true, align: "right", bg: "#DCFCE7", color: "#166534", numFmt: "0.00%" };
+
+    const rows = [
+      ["营业收入", tpl.prev.rev, tpl.curr.rev, "=ROUND(C2-B2,2)", "万元", "利润表口径", inStyle, inStyle],
+      ["归母净利润", tpl.prev.np, tpl.curr.np, "=ROUND(C3-B3,2)", "万元", "利润表口径", inStyle, inStyle],
+      ["平均总资产", tpl.prev.assets, tpl.curr.assets, "=ROUND(C4-B4,2)", "万元", "(期初+期末)/2", inStyle, inStyle],
+      ["平均净资产", tpl.prev.equity, tpl.curr.equity, "=ROUND(C5-B5,2)", "万元", "归母股东权益均值", inStyle, inStyle],
+      ["销售净利率 (NPM)", "=IF(B2=0,0,ROUND(B3/B2,4))", "=IF(C2=0,0,ROUND(C3/C2,4))", "=ROUND(C6-B6,4)", "%", "净利润 / 营业收入", pctStyle, pctStyle],
+      ["总资产周转率 (ATO)", "=IF(B4=0,0,ROUND(B2/B4,4))", "=IF(C4=0,0,ROUND(C2/C4,4))", "=ROUND(C7-B7,4)", "次", "营业收入 / 平均总资产", mulStyle, mulStyle],
+      ["权益乘数 (EM)", "=IF(B5=0,0,ROUND(B4/B5,4))", "=IF(C5=0,0,ROUND(C4/C5,4))", "=ROUND(C8-B8,4)", "倍", "平均总资产 / 平均净资产", mulStyle, mulStyle],
+      ["杜邦综合 ROE", "=ROUND(B6*B7*B8,4)", "=ROUND(C6*C7*C8,4)", "=ROUND(C9-B9,4)", "%", "净利率 × 周转率 × 权益乘数", roeStyle, roeStyle],
+    ];
+    rows.forEach((row, idx) => {
+      const r = idx + 1;
+      cells[`${r},0`] = { value: row[0], style: { bold: true, align: "left", bg: r >= 5 ? "#F8FAFC" : "#FFFFFF" } };
+      cells[`${r},1`] = { value: row[1], style: { ...row[6] } };
+      cells[`${r},2`] = { value: row[2], style: { ...row[6] } };
+      cells[`${r},3`] = { value: row[3], style: { ...row[7] } };
+      cells[`${r},4`] = { value: row[4], style: { align: "center" } };
+      cells[`${r},5`] = { value: row[5], style: { align: "left", color: "#475569" } };
+    });
+
+    sheets.push({
+      name: newName,
+      rows: 16,
+      cols: 8,
+      colWidths: { 0: 156, 1: 112, 2: 112, 3: 108, 4: 66, 5: 180 },
+      rowHeights: { 0: 28, 8: 28 },
+      freeze: { row: 1, col: 0 },
+      merges: [],
+      conditionalFormats: [],
+      cells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: 8, c2: 5 };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（含 ROE 三因子活公式对比）`, "ok");
+    return { ok: true, sheetName: newName, preset, roeRow: 8 };
+  }
+
+  /** 打开「杜邦财务分析 (ROE 三因子拆解) 模型表」弹窗 */
+  _openDupontSheetModal() {
+    if (!this.report?.config) return;
+    const old = document.getElementById("sheetDupontModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetDupontModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成杜邦财务分析 (ROE) 模型表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sdpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>行业财报基准模板</span>
+            <select id="sdpPreset" class="input-sm">
+              <option value="energy_group" selected>能源/重资产运营企业杜邦 ROE 模型</option>
+              <option value="tech_corp">软件与轻资产科技企业杜邦 ROE 模型</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sdpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sdpRun">生成杜邦表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sdpClose").onclick = close;
+    mask.querySelector("#sdpCancel").onclick = close;
+    mask.querySelector("#sdpRun").onclick = () => {
+      const res = this._buildDupontAnalysisSheet({ preset: mask.querySelector("#sdpPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴供应链/备品备件库存优化模型：一键生成「经济订货批量 (EOQ) 与再订货点 (ROP) 补货测算表」
+   * @param {{preset?:"energy_spares"|"factory_materials"}} opts
+   */
+  _buildEoqInventorySheet(opts = {}) {
+    if (!this.report?.config) return { ok: false };
+    const preset = opts.preset === "factory_materials" ? "factory_materials" : "energy_spares";
+
+    const presets = {
+      energy_spares: {
+        baseName: "备品EOQ与补货测算",
+        rows: [
+          ["IGBT 功率模块", 120, 800, 120, 15, 6, 8],
+          ["直流熔断器 1500V", 1800, 200, 8, 7, 30, 80],
+          ["通讯光模块 SFP", 360, 300, 25, 10, 10, 18],
+          ["防雷浪涌保护器", 240, 400, 40, 14, 8, 25],
+        ],
+      },
+      factory_materials: {
+        baseName: "物料EOQ与ROP测算",
+        rows: [
+          ["精密轴承 SKF-6205", 3650, 500, 20, 12, 60, 150],
+          ["工业控制继电器", 7300, 300, 10, 10, 100, 360],
+          ["伺服驱动编码器", 730, 900, 90, 20, 15, 45],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成库存 EOQ 与再订货点 ROP 测算表");
+
+    let newName = tpl.baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) newName = `${tpl.baseName}_${seq++}`;
+
+    const cells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    const hdrs = [
+      "物料 / 备件名称", "年需求量(D)", "单次订货费(S)", "年持有费(H)",
+      "提前期(天)", "安全库存(SS)", "当前库存", "经济批量(EOQ)", "年订货频次", "再订货点(ROP)", "补货预警",
+    ];
+    hdrs.forEach((h, c) => { cells[`0,${c}`] = { value: h, style: { ...hdrStyle } }; });
+
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const exR = r + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      cells[`${r},0`] = { value: row[0], style: { bold: true, align: "left", bg } };
+      cells[`${r},1`] = { value: row[1], style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},2`] = { value: row[2], style: { align: "right", bg, numFmt: "#,##0.00" } };
+      cells[`${r},3`] = { value: row[3], style: { align: "right", bg, numFmt: "#,##0.00" } };
+      cells[`${r},4`] = { value: row[4], style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},5`] = { value: row[5], style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},6`] = { value: row[6], style: { align: "right", bg: "#FFFBEB", numFmt: "#,##0" } };
+      cells[`${r},7`] = {
+        value: `=IF(D${exR}<=0,0,ROUNDUP(SQRT(2*B${exR}*C${exR}/D${exR}),0))`,
+        style: { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt: "#,##0" },
+      };
+      cells[`${r},8`] = {
+        value: `=IF(H${exR}<=0,0,ROUND(B${exR}/H${exR},1))`,
+        style: { align: "right", bg, numFmt: "0.0" },
+      };
+      cells[`${r},9`] = {
+        value: `=ROUNDUP(B${exR}/365*E${exR}+F${exR},0)`,
+        style: { bold: true, align: "right", bg: "#FEF3C7", color: "#92400E", numFmt: "#,##0" },
+      };
+      const needReorder = row[6] <= Math.ceil((row[1] / 365) * row[4] + row[5]);
+      cells[`${r},10`] = {
+        value: `=IF(G${exR}<=J${exR},"立即补货","库存充足")`,
+        style: needReorder
+          ? { bold: true, align: "center", bg: "#FEE2E2", color: "#991B1B" }
+          : { bold: true, align: "center", bg: "#F0FDF4", color: "#15803D" },
+      };
+    });
+
+    sheets.push({
+      name: newName,
+      rows: Math.max(16, tpl.rows.length + 5),
+      cols: 12,
+      colWidths: { 0: 148, 1: 92, 2: 96, 3: 92, 4: 84, 5: 90, 6: 84, 7: 100, 8: 88, 9: 98, 10: 92 },
+      rowHeights: { 0: 28 },
+      freeze: { row: 1, col: 1 },
+      merges: [],
+      conditionalFormats: [],
+      cells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: tpl.rows.length, c2: 10 };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（含 SQRT EOQ 经济批量与 ROP 预警公式）`, "ok");
+    return { ok: true, sheetName: newName, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「库存经济订货批量 (EOQ) 与再订货点 (ROP) 补货测算表」弹窗 */
+  _openEoqInventoryModal() {
+    if (!this.report?.config) return;
+    const old = document.getElementById("sheetEoqModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetEoqModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成库存 EOQ 与再订货点 (ROP) 补货表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="seoqClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>库存管理场景模板</span>
+            <select id="seoqPreset" class="input-sm">
+              <option value="energy_spares" selected>新能源场站关键备品备件 EOQ / ROP 测算表</option>
+              <option value="factory_materials">离散制造产线物料经济订货批量测算表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="seoqCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="seoqRun">生成测算表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#seoqClose").onclick = close;
+    mask.querySelector("#seoqCancel").onclick = close;
+    mask.querySelector("#seoqRun").onclick = () => {
+      const res = this._buildEoqInventorySheet({ preset: mask.querySelector("#seoqPreset").value });
       if (res.ok) close();
     };
   }

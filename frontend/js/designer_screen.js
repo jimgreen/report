@@ -5685,6 +5685,8 @@ export class ScreenDesigner {
       { id: "gen_range_filter_card", label: "一键生成「双滑块区间滤波器面板 (ctrl_range_slider)」", kbd: "", kw: "双滑块 区间 范围 筛选 滑块 滤波 range slider filter", run: () => this.openRangeFilterCardModal() },
       { id: "gen_dial_rack_panel", label: "一键生成「QDial 三通道工业旋钮定值控制台面板」", kbd: "", kw: "旋钮 仪表 调节 定值 控制台 qdial dial rack control", run: () => this.openDialRackPanelModal() },
       { id: "gen_calendar_panel", label: "一键生成「QCalendarWidget 排班 / 按日钻取月历联动面板」", kbd: "", kw: "日历 月历 排班 定检 按日 钻取 qcalendar calendar", run: () => this.openCalendarPanelModal() },
+      { id: "gen_split_action_group", label: "一键生成「QToolButton 分裂下拉菜单操作组 (ctrl_split_button)」", kbd: "", kw: "分裂按钮 下拉菜单 动作组 快捷操作 split button menu qtoolbutton", run: () => this.openSplitActionGroupModal() },
+      { id: "gen_date_range_filter", label: "一键生成「快捷时段日期区间筛选条 (ctrl_date_range)」", kbd: "", kw: "日期区间 时段筛选 近7日 本月 今日 date range filter", run: () => this.openDateRangeFilterModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -16811,6 +16813,291 @@ export class ScreenDesigner {
       const res = this.generateCalendarPanel({
         preset: mask.querySelector("#bcpPreset").value,
         bindRefresh: mask.querySelector("#bcpBind").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QToolButton 分裂下拉菜单按钮：一键生成原生 ctrl_split_button 并自动注册动作信号-槽
+   * @param {{preset?:"policy_dispatch"|"report_export"|"device_batch", variant?:"primary"|"warn"|"danger"}} opts
+   */
+  generateSplitActionGroup(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetId: "", interactionIds: [] };
+    const preset = ["policy_dispatch", "report_export", "device_batch"].includes(opts.preset) ? opts.preset : "policy_dispatch";
+    const variant = ["primary", "warn", "danger"].includes(opts.variant) ? opts.variant : "primary";
+
+    const presets = {
+      policy_dispatch: {
+        title: "下发调度策略",
+        varName: "last_dispatch_cmd",
+        menuItems: [
+          { value: "dry_run", label: "仅预演校验 (Dry-Run)" },
+          { value: "commit", label: "下发并固化定值" },
+          { value: "rollback", label: "一键回退上一版本" },
+        ],
+      },
+      report_export: {
+        title: "导出运行报告",
+        varName: "last_export_fmt",
+        menuItems: [
+          { value: "xlsx", label: "导出 Excel (.xlsx)" },
+          { value: "docx", label: "导出 Word (.docx)" },
+          { value: "pdf", label: "导出归档 PDF" },
+          { value: "png", label: "保存高清大屏快照" },
+        ],
+      },
+      device_batch: {
+        title: "批量设备操控",
+        varName: "last_batch_op",
+        menuItems: [
+          { value: "inspect", label: "全站一键巡检" },
+          { value: "reset_alarm", label: "批量复归瞬态告警" },
+          { value: "standby", label: "切换热备用模式" },
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    this.snapshot("生成 QToolButton 分裂下拉菜单操作组");
+    const uid = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const wid = uid("w_splitbtn");
+    widgets.push({
+      id: wid,
+      type: "ctrl_split_button",
+      title: tpl.title,
+      x: 48,
+      y: 72,
+      w: 184,
+      h: 38,
+      z: maxZ + 2,
+      style: {
+        text: tpl.title,
+        variant,
+        menuItems: tpl.menuItems.map((m) => ({ ...m })),
+        radius: 6,
+      },
+    });
+
+    const vars = (cfg.variables = Array.isArray(cfg.variables) ? cfg.variables : []);
+    if (!vars.some((v) => v && v.name === tpl.varName)) {
+      vars.push({ name: tpl.varName, label: `${tpl.title}动作`, type: "string", default: tpl.menuItems[0].value });
+    }
+
+    const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
+    const ixIds = [];
+    const ixVar = uid("ix_spvar");
+    interactions.push({
+      id: ixVar,
+      sourceId: wid,
+      signal: "onClick",
+      slot: "set_var",
+      targetId: "",
+      params: { varName: tpl.varName, value: "{{event.value}}" },
+    });
+    ixIds.push(ixVar);
+
+    // 若同页已装配 ctrl_log 终端，自动附加一条 append_log 回显连线
+    const logWidget = widgets.find((w) => w.type === "ctrl_log");
+    if (logWidget) {
+      const ixLog = uid("ix_splog");
+      interactions.push({
+        id: ixLog,
+        sourceId: wid,
+        signal: "onClick",
+        slot: "append_log",
+        targetId: logWidget.id,
+        params: { text: `[${tpl.title}] 已触发动作: {{event.label}}`, level: "info" },
+      });
+      ixIds.push(ixLog);
+    }
+
+    this.selectedId = wid;
+    this.multiSelected = new Set([wid]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成分裂下拉操作按钮「${tpl.title}」（${tpl.menuItems.length} 项子动作）`, "ok");
+    return { ok: true, widgetId: wid, preset, varName: tpl.varName, menuCount: tpl.menuItems.length, interactionIds: ixIds };
+  }
+
+  /** 打开「QToolButton 分裂下拉菜单操作组」弹窗 */
+  openSplitActionGroupModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biSplitBtnModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biSplitBtnModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成分裂下拉菜单操作按钮组</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bsbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>业务动作预设</span>
+            <select id="bsbPreset" class="input-sm">
+              <option value="policy_dispatch" selected>调度策略下发 (预演 / 固化 / 回退)</option>
+              <option value="report_export">运行报告多格式导出 (XLSX / DOCX / PDF / PNG)</option>
+              <option value="device_batch">全站设备批量操控 (巡检 / 复归 / 热备)</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>按钮视觉语义</span>
+            <select id="bsbVariant" class="input-sm">
+              <option value="primary" selected>主操作 (蓝色)</option>
+              <option value="warn">警示操作 (琥珀)</option>
+              <option value="danger">高危操作 (红色)</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bsbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bsbRun">生成操作按钮</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bsbClose").onclick = close;
+    mask.querySelector("#bsbCancel").onclick = close;
+    mask.querySelector("#bsbRun").onclick = () => {
+      const res = this.generateSplitActionGroup({
+        preset: mask.querySelector("#bsbPreset").value,
+        variant: mask.querySelector("#bsbVariant").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 BI/Qt 快捷时间段筛选器：生成原生 ctrl_date_range 并自动注册起止日期双变量与全页刷新信号-槽
+   * @param {{defaultPreset?:"1h"|"today"|"7d"|"month", bindRefresh?:boolean}} opts
+   */
+  generateDateRangeFilter(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetId: "", interactionIds: [] };
+    const defaultPreset = ["1h", "today", "7d", "month"].includes(opts.defaultPreset) ? opts.defaultPreset : "7d";
+    const bindRefresh = opts.bindRefresh !== false;
+
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+    const today = new Date().toISOString().slice(0, 10);
+
+    this.snapshot("生成快捷时段日期区间筛选条");
+    const uid = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const wid = uid("w_drange");
+
+    widgets.push({
+      id: wid,
+      type: "ctrl_date_range",
+      title: "时间窗口区间筛选",
+      x: 48,
+      y: 16,
+      w: 420,
+      h: 42,
+      z: maxZ + 2,
+      style: {
+        defaultPreset,
+        bgColor: "rgba(15, 23, 42, 0.88)",
+        borderColor: "rgba(56, 189, 248, 0.38)",
+        textColor: "#E2E8F0",
+        radius: 8,
+      },
+    });
+
+    const vars = (cfg.variables = Array.isArray(cfg.variables) ? cfg.variables : []);
+    [
+      { name: "date_start", label: "筛选开始日期", type: "string", default: today },
+      { name: "date_end", label: "筛选结束日期", type: "string", default: today },
+    ].forEach((v) => {
+      if (!vars.some((x) => x && x.name === v.name)) vars.push(v);
+    });
+
+    const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
+    const ixIds = [];
+    const ixVars = uid("ix_drvar");
+    interactions.push({
+      id: ixVars,
+      sourceId: wid,
+      signal: "onChange",
+      slot: "batch_set_var",
+      targetId: "",
+      params: { vars: { date_start: "{{event.start}}", date_end: "{{event.end}}" } },
+    });
+    ixIds.push(ixVars);
+
+    if (bindRefresh) {
+      const dataTypes = new Set(["kpi", "bar", "line", "pie", "table", "gauge", "area", "scatter"]);
+      const targets = widgets.filter((w) => w.id !== wid && (dataTypes.has(w.type) || w.datasetId)).map((w) => w.id);
+      const ixRef = uid("ix_drref");
+      interactions.push({
+        id: ixRef,
+        sourceId: wid,
+        signal: "onChange",
+        slot: "refresh_widget",
+        targetId: targets[0] || "",
+        params: { targets },
+      });
+      ixIds.push(ixRef);
+    }
+
+    this.selectedId = wid;
+    this.multiSelected = new Set([wid]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成快捷时段筛选条 (默认 ${defaultPreset}) 并绑定 date_start / date_end`, "ok");
+    return { ok: true, widgetId: wid, defaultPreset, interactionIds: ixIds };
+  }
+
+  /** 打开「快捷时段日期区间筛选条」弹窗 */
+  openDateRangeFilterModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biDateRangeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biDateRangeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成快捷时段日期区间筛选条</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bdrfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>默认激活时间窗口</span>
+            <select id="bdrfPreset" class="input-sm">
+              <option value="1h">近 1 小时</option>
+              <option value="today">今日</option>
+              <option value="7d" selected>近 7 日</option>
+              <option value="month">本月</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="bdrfBind" checked /> 切换时段自动刷新同页全部数据组件
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bdrfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bdrfRun">生成筛选条</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bdrfClose").onclick = close;
+    mask.querySelector("#bdrfCancel").onclick = close;
+    mask.querySelector("#bdrfRun").onclick = () => {
+      const res = this.generateDateRangeFilter({
+        defaultPreset: mask.querySelector("#bdrfPreset").value,
+        bindRefresh: mask.querySelector("#bdrfBind").checked,
       });
       if (res.ok) close();
     };
