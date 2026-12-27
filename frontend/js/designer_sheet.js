@@ -15286,6 +15286,8 @@ export class SheetDesigner {
       { id: "split_by_threshold", label: "按条件阈值一键拆分为「达标 / 待整改」两张独立子表", kbd: "", kw: "阈值 拆分 达标 异常 筛查 子表 split threshold pass fail", run: () => this._openSplitByThresholdModal() },
       { id: "top_n_others", label: "长表一键生成「Top-N + 其余合并为『其他』」精简新表", kbd: "", kw: "topn 其他 合并 饼图 精简 帕累托 top others summary", run: () => this._openTopNOthersModal() },
       { id: "unit_convert_hdr", label: "数值列单位量级一键换算并同步改写表头 (元↔万元 / kW→MW)", kbd: "", kw: "单位 换算 量级 万元 兆瓦 表头 同步 unit convert scale", run: () => this._openUnitConvertModal() },
+      { id: "composite_dup_audit", label: "选区多列联合主键查重标亮与频次标注 (只检不删)", kbd: "", kw: "联合主键 查重 重复 高亮 标亮 频次 审计 composite duplicate", run: () => this._openCompositeDupModal() },
+      { id: "data_quality_sheet", label: "当前表一键生成「数据质量体检评分表 (空值/唯一/类型)」", kbd: "", kw: "数据质量 体检 评分 空值率 唯一值 分布 data quality profile", run: () => this._buildDataQualitySheet() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -21707,6 +21709,256 @@ export class SheetDesigner {
       });
       if (res.ok) close();
     };
+  }
+
+  /**
+   * 借鉴审计对账「联合主键只检不删」：以选区全部列拼合为联合主键，检出所有重复行并整行淡橙高亮，
+   * 可选在右侧追加「联合查重」审阅列标注每行出现次数（单步撤销）
+   * @param {object} opts { skipHeader?: boolean, appendCountCol?: boolean, caseInsensitive?: boolean }
+   */
+  _highlightCompositeDuplicates(opts = {}) {
+    if (!this.sheet) return { ok: false, duplicateGroups: 0, duplicateRows: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法执行联合主键查重标亮", "warn");
+      return { ok: false, duplicateGroups: 0, duplicateRows: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请先框选至少 2 行数据区域再执行联合主键查重", "info");
+      return { ok: false, duplicateGroups: 0, duplicateRows: 0 };
+    }
+    const skipHeader = opts.skipHeader !== false && r1 === 0 && r2 > 0;
+    const appendCol = opts.appendCountCol !== false;
+    const ci = opts.caseInsensitive !== false;
+    const startR = skipHeader ? r1 + 1 : r1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const keyToRows = new Map();
+    const rowKeys = [];
+    for (let r = startR; r <= r2; r++) {
+      const parts = [];
+      let allEmpty = true;
+      for (let c = c1; c <= c2; c++) {
+        const v = String(cells[`${r},${c}`]?.value ?? "").trim();
+        if (v) allEmpty = false;
+        parts.push(ci ? v.toLowerCase() : v);
+      }
+      if (allEmpty) continue;
+      const key = parts.join("\u001F");
+      if (!keyToRows.has(key)) keyToRows.set(key, []);
+      keyToRows.get(key).push(r);
+      rowKeys.push({ r, key });
+    }
+    if (!rowKeys.length) {
+      showToast("选区未检测到非空数据行", "info");
+      return { ok: false, duplicateGroups: 0, duplicateRows: 0 };
+    }
+
+    let dupGroups = 0;
+    let dupRows = 0;
+    keyToRows.forEach((rows) => {
+      if (rows.length >= 2) {
+        dupGroups++;
+        dupRows += rows.length;
+      }
+    });
+
+    const dstCol = c2 + 1;
+    this.snapshot(`联合主键查重标亮 (${dupGroups} 组 / ${dupRows} 行重复)`);
+    if (appendCol && dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    if (appendCol && startR > r1) {
+      cells[`${r1},${dstCol}`] = {
+        value: "联合查重",
+        style: { ...(cells[`${r1},${c1}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    const seenRank = new Map();
+    rowKeys.forEach(({ r, key }) => {
+      const grp = keyToRows.get(key);
+      const cnt = grp.length;
+      const ord = (seenRank.get(key) || 0) + 1;
+      seenRank.set(key, ord);
+      if (cnt >= 2) {
+        for (let c = c1; c <= c2; c++) {
+          const cur = cells[`${r},${c}`] || { value: "" };
+          cells[`${r},${c}`] = {
+            ...cur,
+            style: { ...(cur.style || {}), bg: "#FEF3C7", color: "#92400E", bold: true },
+          };
+        }
+      }
+      if (appendCol) {
+        cells[`${r},${dstCol}`] = {
+          value: cnt >= 2 ? `重复 (${ord}/${cnt})` : "唯一",
+          style: {
+            align: "center",
+            border: true,
+            format: "text",
+            ...(cnt >= 2 ? { bg: "#FEE2E2", color: "#B91C1C", bold: true } : { color: "#15803D" }),
+          },
+        };
+      }
+    });
+
+    this.sel = { r1, c1, r2, c2: appendCol ? dstCol : c2 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(
+      dupRows ? `检出 ${dupGroups} 组联合主键重复（共 ${dupRows} 行已淡橙标亮）` : `选区 ${rowKeys.length} 行联合主键全部唯一，无重复`,
+      dupRows ? "warn" : "ok"
+    );
+    return { ok: true, duplicateGroups: dupGroups, duplicateRows: dupRows, totalRows: rowKeys.length, dstCol: appendCol ? dstCol : -1 };
+  }
+
+  /** 打开「多列联合主键查重标亮与频次标注」弹窗 */
+  _openCompositeDupModal() {
+    if (!this.sheet) return;
+    const { c1, c2 } = this.normSel;
+    const old = document.getElementById("sheetCompositeDupModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetCompositeDupModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>联合主键查重标亮 (${colToLetters(c1)}~${colToLetters(c2)} 列)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="scdSkipHdr" checked /> 首行为列标题时自动跳过</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="scdAppend" checked /> 右侧追加「联合查重」频次标注列（重复 1/2、唯一）</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="scdCi" checked /> 忽略英文字母大小写差异</label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="scdCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="scdRun">执行查重标亮</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scdClose").onclick = close;
+    mask.querySelector("#scdCancel").onclick = close;
+    mask.querySelector("#scdRun").onclick = () => {
+      const res = this._highlightCompositeDuplicates({
+        skipHeader: mask.querySelector("#scdSkipHdr").checked,
+        appendCountCol: mask.querySelector("#scdAppend").checked,
+        caseInsensitive: mask.querySelector("#scdCi").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Power Query「列质量与列分布 (Column Quality)」：扫描当前工作表全部列，
+   * 生成独立「数据质量评分表」新表（统计总行数、非空数、空值率、唯一值数、重复率、主导数据类型与质量评级，单步撤销）
+   */
+  _buildDataQualitySheet() {
+    if (!this.sheet || !this.report?.config?.sheets) return { ok: false, colCount: 0, rowCount: 0 };
+    const cells = this.sheet.cells || {};
+    let maxRow = 0;
+    let maxCol = 0;
+    let hasAnyCell = false;
+    Object.entries(cells).forEach(([k, cell]) => {
+      if (!cell || String(cell.value ?? "").trim() === "") return;
+      const [rr, cc] = k.split(",").map(Number);
+      if (Number.isFinite(rr) && Number.isFinite(cc)) {
+        hasAnyCell = true;
+        if (rr > maxRow) maxRow = rr;
+        if (cc > maxCol) maxCol = cc;
+      }
+    });
+    if (!hasAnyCell || maxRow < 1) {
+      showToast("当前工作表至少需要表头行 + 1 行数据才能生成数据质量体检表", "info");
+      return { ok: false, colCount: 0, rowCount: 0 };
+    }
+
+    const totalRows = maxRow; // 1..maxRow
+    const dateRe = /^\d{4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?$/;
+    const profiles = [];
+
+    for (let c = 0; c <= maxCol; c++) {
+      const colName = String(cells[`0,${c}`]?.value || `${colToLetters(c)}列`).trim();
+      let nonEmpty = 0, numCnt = 0, dateCnt = 0, formulaCnt = 0, textCnt = 0;
+      const uniq = new Set();
+      for (let r = 1; r <= maxRow; r++) {
+        const raw = cells[`${r},${c}`]?.value;
+        const s = raw === undefined || raw === null ? "" : String(raw).trim();
+        if (!s) continue;
+        nonEmpty++;
+        uniq.add(s);
+        if (s.startsWith("=")) formulaCnt++;
+        else if (dateRe.test(s)) dateCnt++;
+        else {
+          const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+          if (Number.isFinite(n)) numCnt++;
+          else textCnt++;
+        }
+      }
+      const emptyCnt = totalRows - nonEmpty;
+      const emptyRate = totalRows > 0 ? emptyCnt / totalRows : 0;
+      const dupRate = nonEmpty > 0 ? Math.max(0, (nonEmpty - uniq.size) / nonEmpty) : 0;
+      let domType = "空列";
+      if (nonEmpty > 0) {
+        const pairs = [["公式", formulaCnt], ["日期", dateCnt], ["数值", numCnt], ["文本", textCnt]].sort((a, b) => b[1] - a[1]);
+        domType = pairs[0][0];
+      }
+      let grade = "优";
+      if (nonEmpty === 0 || emptyRate > 0.15) grade = "需清洗";
+      else if (emptyRate > 0) grade = "良";
+      profiles.push({ colLetter: colToLetters(c), colName, totalRows, nonEmpty, emptyCnt, emptyRate, uniqCount: uniq.size, dupRate, domType, grade });
+    }
+
+    const outCells = {};
+    const hdrs = ["列", "字段名称", "非空数", "空值数", "空值率(%)", "唯一值数", "重复率(%)", "主导类型", "质量评级"];
+    hdrs.forEach((h, ci) => {
+      outCells[`0,${ci}`] = {
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+
+    profiles.forEach((p, idx) => {
+      const r = idx + 1;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      const zObj = zebra ? { bg: zebra } : {};
+      const gSt = p.grade === "优"
+        ? { bg: "#DCFCE7", color: "#15803D", bold: true }
+        : (p.grade === "良" ? { bg: "#DBEAFE", color: "#1D4ED8", bold: true } : { bg: "#FEE2E2", color: "#B91C1C", bold: true });
+      outCells[`${r},0`] = { value: p.colLetter, style: { align: "center", border: true, bold: true, ...zObj } };
+      outCells[`${r},1`] = { value: p.colName, style: { align: "left", border: true, ...zObj } };
+      outCells[`${r},2`] = { value: p.nonEmpty, style: { align: "right", border: true, format: "number0", ...zObj } };
+      outCells[`${r},3`] = { value: p.emptyCnt, style: { align: "right", border: true, format: "number0", ...(p.emptyCnt > 0 ? { color: "#B91C1C", bold: true } : {}), ...zObj } };
+      outCells[`${r},4`] = { value: Number(p.emptyRate.toFixed(4)), style: { align: "right", border: true, format: "percent_ratio", ...zObj } };
+      outCells[`${r},5`] = { value: p.uniqCount, style: { align: "right", border: true, format: "number0", ...zObj } };
+      outCells[`${r},6`] = { value: Number(p.dupRate.toFixed(4)), style: { align: "right", border: true, format: "percent_ratio", ...zObj } };
+      outCells[`${r},7`] = { value: p.domType, style: { align: "center", border: true, ...zObj } };
+      outCells[`${r},8`] = { value: p.grade, style: { align: "center", border: true, ...gSt } };
+    });
+
+    const sheets = this.report.config.sheets;
+    const used = new Set(sheets.map((s) => s.name));
+    let sheetName = "数据质量评分表";
+    let seq = 2;
+    while (used.has(sheetName)) sheetName = `数据质量评分表_${seq++}`;
+
+    this.snapshot(`生成「${sheetName}」 (${profiles.length} 列 · ${totalRows} 行)`);
+    sheets.push({
+      name: sheetName,
+      rows: profiles.length + 3,
+      cols: 10,
+      colWidths: { "0": 48, "1": 140, "2": 76, "3": 76, "4": 88, "5": 82, "6": 88, "7": 78, "8": 84 },
+      cells: outCells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: profiles.length, c2: 8 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    const cleanCnt = profiles.filter((p) => p.grade === "需清洗").length;
+    showToast(`已生成「${sheetName}」（扫描 ${profiles.length} 列 × ${totalRows} 行，${cleanCnt} 列需清洗）`, cleanCnt ? "warn" : "ok");
+    return { ok: true, sheetName, colCount: profiles.length, rowCount: totalRows, needCleanCount: cleanCnt, profiles };
   }
 
   /**

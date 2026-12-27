@@ -19463,6 +19463,8 @@ export class DocDesigner {
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
       { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
+      { id: "insert_doc_metadata", label: "一键插入标准「文档控制元数据扉页表」 (编号/密级/版本)", kbd: "", kw: "元数据 扉页 文档控制 文件编号 密级 版本 metadata control", run: () => this._openDocMetadataModal() },
+      { id: "norm_dashes_ellipsis", label: "全文出版级「破折号 (——) 与省略号 (……)」一键规范化", kbd: "", kw: "破折号 省略号 标点 出版 规范 dash ellipsis punctuation", run: () => this._normalizeEditorialDashesEllipsis() },
       { id: "insert_ver_hist", label: "一键插入规范「文档版本修订记录表」", kbd: "", kw: "版本 修订 历史 记录表 履历 version history", run: () => this._insertVersionHistoryTable() },
       { id: "insert_fig_tbl_toc", label: "一键生成「图表目录 (List of Figures & Tables)」", kbd: "", kw: "图表目录 图目录 表目录 插图目录 清单 list figures tables toc", run: () => this._openListOfFigTblModal() },
       { id: "insert_kpi_summary_tbl", label: "一键插入「核心指标摘要看板表 (KPI Grid)」", kbd: "", kw: "指标 摘要 看板 卡片 kpi summary metrics grid", run: () => this._openKpiSummaryModal() },
@@ -25014,6 +25016,229 @@ export class DocDesigner {
       const res = this._insertRiskMatrixTable({ preset: mask.querySelector("#drmPreset").value });
       if (res.ok) close();
     };
+  }
+
+  /**
+   * 借鉴 ISO / 设计院 / 政企交付扉页规范：一键插入 4 列双键「文档控制元数据扉页表」（单步撤销）
+   * @param {object} opts { docCode?, version?, classification?, org?, author?, reviewer?, scope?, position?: 'after_cover'|'top' }
+   */
+  _insertDocMetadataTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入文档控制元数据表", "warn");
+      return { ok: false };
+    }
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const docCode = String(opts.docCode || `DOC-${now.getFullYear()}-001`).trim();
+    const version = String(opts.version || "V1.0（正式发布版）").trim();
+    const cls = String(opts.classification || "内部公开").trim();
+    const org = String(opts.org || "技术与运行管理部").trim();
+    const author = String(opts.author || "编制专责").trim();
+    const reviewer = String(opts.reviewer || "校核 / 审核负责人").trim();
+    const scope = String(opts.scope || "相关生产、调度、运维及管理部门").trim();
+    const position = opts.position === "top" ? "top" : "after_cover";
+
+    const lblSt = { bold: true, bg: "#F1F5F9", color: "#1E293B", align: "center", border: true };
+    const valSt = { align: "left", border: true };
+    const rowsData = [
+      ["文件编号", docCode, "版本号", version],
+      ["保密等级", cls, "发布日期", today],
+      ["编制单位", org, "编制人", author],
+      ["校核 / 审核", reviewer, "适用范围", scope],
+    ];
+    const cells = {};
+    rowsData.forEach((row, r) => {
+      row.forEach((v, c) => {
+        cells[`${r},${c}`] = { display: v, value: v, style: (c % 2 === 0 ? { ...lblSt } : { ...valSt }) };
+      });
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_dm_h_${ts}`, type: "heading", level: 2, text: "文档控制信息" };
+    const tBlk = {
+      id: `b_dm_t_${ts}`,
+      type: "table",
+      title: "文档控制元数据表",
+      caption: "文档控制元数据表",
+      autoCaption: false,
+      repeatHeader: false,
+      columns: ["属性1", "值1", "属性2", "值2"],
+      maxRows: 4,
+      staticGrid: {
+        rows: 4,
+        cols: 4,
+        colWidths: { "0": 90, "1": 220, "2": 90, "3": 220 },
+        cells,
+      },
+    };
+
+    let insertIdx = 0;
+    if (position === "after_cover") {
+      const pbIdx = blks.findIndex((b, idx) => idx < 12 && b && b.type === "pagebreak");
+      insertIdx = pbIdx >= 0 ? pbIdx + 1 : 0;
+    }
+
+    this._pushUndo?.("插入文档控制元数据扉页表");
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「文档控制信息」元数据扉页表（${docCode}）`, "ok");
+    return { ok: true, tableId: tBlk.id, insertIndex: insertIdx, docCode };
+  }
+
+  /** 打开「一键插入文档控制元数据扉页表」弹窗 */
+  _openDocMetadataModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docMetadataModal");
+    if (old) old.remove();
+    const y = new Date().getFullYear();
+    const mask = document.createElement("div");
+    mask.id = "docMetadataModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入文档控制元数据扉页表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dmdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>文件编号</span>
+              <input id="dmdCode" class="input-sm mono" value="DOC-${y}-001" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>版本号</span>
+              <input id="dmdVer" class="input-sm" value="V1.0（正式发布版）" />
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>保密等级</span>
+              <select id="dmdCls" class="input-sm">
+                <option value="内部公开" selected>内部公开</option>
+                <option value="商业秘密">商业秘密</option>
+                <option value="机密受控">机密受控</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>插入位置</span>
+              <select id="dmdPos" class="input-sm">
+                <option value="after_cover" selected>封面分页符之后</option>
+                <option value="top">文档最顶部</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>编制单位</span>
+              <input id="dmdOrg" class="input-sm" value="技术与运行管理部" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>编制人</span>
+              <input id="dmdAuthor" class="input-sm" value="编制专责" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dmdCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dmdRun">插入元数据表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dmdClose").onclick = close;
+    mask.querySelector("#dmdCancel").onclick = close;
+    mask.querySelector("#dmdRun").onclick = () => {
+      const res = this._insertDocMetadataTable({
+        docCode: mask.querySelector("#dmdCode").value,
+        version: mask.querySelector("#dmdVer").value,
+        classification: mask.querySelector("#dmdCls").value,
+        position: mask.querySelector("#dmdPos").value,
+        org: mask.querySelector("#dmdOrg").value,
+        author: mask.querySelector("#dmdAuthor").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 GB/T 15834 国家出版标点规范：一键将正文、标题、提示框与静态表格中的杂乱连字符 (--/---/——-)
+   * 规范为标准双字长中文破折号「——」，将 (.../....../。。。) 规范为六点中文省略号「……」，保护 URL 与 #{...} 表达式（单步撤销）
+   */
+  _normalizeEditorialDashesEllipsis() {
+    if (!this.config) return { ok: false, changedCount: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法执行出版标点规范化", "warn");
+      return { ok: false, changedCount: 0 };
+    }
+    let changedCount = 0;
+    const fixPlain = (seg) => {
+      let s = seg;
+      s = s.replace(/\.{3,}|。{3,}|(?<!…)…(?!…)/g, () => {
+        changedCount++;
+        return "……";
+      });
+      s = s.replace(/(^|[^\w-])(?:--+(?!\w)|——-+|-+——)(?=$|[^\w-])/g, (_, pre) => {
+        changedCount++;
+        return `${pre}——`;
+      });
+      return s;
+    };
+    const fixSafe = (raw) => {
+      if (typeof raw !== "string" || !raw) return raw;
+      return raw
+        .split(/(#\{[^}]*\}|https?:\/\/\S+)/g)
+        .map((part) => (/^(#\{[^}]*\}|https?:\/\/\S+)$/.test(part) ? part : fixPlain(part)))
+        .join("");
+    };
+
+    const blks = this.config.blocks || [];
+    const staged = [];
+    blks.forEach((b) => {
+      if (!b) return;
+      if (["paragraph", "heading", "callout", "quote"].includes(b.type)) {
+        if (typeof b.text === "string" && b.text) {
+          const c0 = changedCount;
+          const nt = fixSafe(b.text);
+          if (changedCount > c0) staged.push(() => { b.text = nt; });
+        }
+        if (typeof b.html === "string" && b.html) {
+          const c0 = changedCount;
+          const nh = b.html.split(/(<[^>]+>)/g).map((p) => (p.startsWith("<") ? p : fixSafe(p))).join("");
+          if (changedCount > c0) staged.push(() => { b.html = nh; });
+        }
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell) return;
+          if (typeof cell.display === "string" && cell.display) {
+            const c0 = changedCount;
+            const nd = fixSafe(cell.display);
+            if (changedCount > c0) staged.push(() => { cell.display = nd; });
+          }
+          if (typeof cell.value === "string" && cell.value && !cell.value.startsWith("=")) {
+            const c0 = changedCount;
+            const nv = fixSafe(cell.value);
+            if (changedCount > c0) staged.push(() => { cell.value = nv; });
+          }
+        });
+      }
+    });
+
+    if (!staged.length) {
+      showToast("全文破折号与省略号均已符合 GB/T 15834 出版规范", "info");
+      return { ok: true, changedCount: 0 };
+    }
+
+    this._pushUndo?.(`规范全文破折号与省略号 (${changedCount} 处)`);
+    staged.forEach((fn) => fn());
+    this.renderStage?.();
+    showToast(`已完成出版级破折号 (——) 与省略号 (……) 规范化（共修正 ${changedCount} 处）`, "ok");
+    return { ok: true, changedCount };
   }
 
   /**

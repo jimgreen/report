@@ -5649,6 +5649,8 @@ export class ScreenDesigner {
       { id: "gen_dashboard_skeleton", label: "一键生成经典指挥大屏「整页骨架蓝图」 (总览/四象限/三栏)", kbd: "", kw: "骨架 蓝图 模板 整页 指挥舱 总览 四象限 skeleton layout", run: () => this.openDashboardSkeletonModal() },
       { id: "bulk_table", label: "批量组件属性表格编辑器", kbd: "", kw: "批量 属性 表格 坐标 宽高", run: () => this.openBulkPropertyTableModal(false) },
       { id: "font_scale", label: "全大屏字号一键整体放大 / 缩小", kbd: "", kw: "字号 字体 放大 缩小 font", run: () => this.openGlobalFontScaleModal() },
+      { id: "batch_font_family", label: "选区 / 全大屏字体族一键统一规范 (无衬线/雅黑/等宽)", kbd: "", kw: "字体 字体族 微软雅黑 等宽 统一 font family mono", run: () => this.openBatchFontFamilyModal() },
+      { id: "guides_from_sel", label: "由选中组件四边 / 中心一键生成画布构图参考线", kbd: "", kw: "参考线 辅助线 边界 构图 对齐 guides selection edges", run: () => this.openGuidesFromSelModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -11432,6 +11434,210 @@ export class ScreenDesigner {
         preset: mask.querySelector("#bslPreset").value,
         orientation: mask.querySelector("#bslDir").value,
         position: mask.querySelector("#bslPos").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Figma / Photoshop / Qt 精准构图：沿当前选中组件（或多选外接包围盒）的四边或中心十字线
+   * 自动向画布 config.guides ({ v, h }) 添加去重排序的辅助参考线（单步撤销）
+   * @param {"edges"|"center"|"both"} mode
+   */
+  addGuidesFromSelection(mode = "edges") {
+    if (!this.dashboard?.config) return { ok: false, addedV: 0, addedH: 0 };
+    const selIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const list = (this.widgets || []).filter((w) => selIds.includes(w.id));
+    if (!list.length) {
+      showToast("请先选中至少 1 个组件再从其边界生成参考线", "info");
+      return { ok: false, addedV: 0, addedH: 0 };
+    }
+    const wMap = new Map((this.widgets || []).map((w) => [w.id, w]));
+    const absPos = (w) => {
+      let ax = Number(w.x || 0), ay = Number(w.y || 0);
+      let cur = w;
+      let g = 0;
+      while (cur.parentId && wMap.has(cur.parentId) && g++ < 12) {
+        cur = wMap.get(cur.parentId);
+        ax += Number(cur.x || 0);
+        ay += Number(cur.y || 0);
+      }
+      return { x: ax, y: ay, w: Number(w.w || 100), h: Number(w.h || 60) };
+    };
+    const boxes = list.map(absPos);
+    const minX = Math.round(Math.min(...boxes.map((b) => b.x)));
+    const minY = Math.round(Math.min(...boxes.map((b) => b.y)));
+    const maxX = Math.round(Math.max(...boxes.map((b) => b.x + b.w)));
+    const maxY = Math.round(Math.max(...boxes.map((b) => b.y + b.h)));
+    const midX = Math.round((minX + maxX) / 2);
+    const midY = Math.round((minY + maxY) / 2);
+
+    const reqV = [];
+    const reqH = [];
+    if (mode === "edges" || mode === "both") {
+      reqV.push(minX, maxX);
+      reqH.push(minY, maxY);
+    }
+    if (mode === "center" || mode === "both") {
+      reqV.push(midX);
+      reqH.push(midY);
+    }
+
+    const cfg = this.dashboard.config;
+    const g = (cfg.guides = cfg.guides && typeof cfg.guides === "object" ? cfg.guides : { v: [], h: [] });
+    if (!Array.isArray(g.v)) g.v = [];
+    if (!Array.isArray(g.h)) g.h = [];
+
+    const addV = reqV.filter((v) => !g.v.includes(v));
+    const addH = reqH.filter((h) => !g.h.includes(h));
+    if (!addV.length && !addH.length) {
+      showToast("所选组件边界参考线已存在，无需重复添加", "info");
+      return { ok: true, addedV: 0, addedH: 0 };
+    }
+
+    this.snapshot(`从选中边界生成参考线 (+${addV.length} 竖 / +${addH.length} 横)`);
+    g.v = [...new Set([...g.v, ...addV])].sort((a, b) => a - b);
+    g.h = [...new Set([...g.h, ...addH])].sort((a, b) => a - b);
+    this.renderGuides?.();
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已生成 ${addV.length} 条竖向、${addH.length} 条横向精准参考线`, "ok");
+    return { ok: true, addedV: addV.length, addedH: addH.length, guides: { v: [...g.v], h: [...g.h] } };
+  }
+
+  /** 打开「由选中组件边界生成构图参考线」弹窗 */
+  openGuidesFromSelModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biGuidesFromSelModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biGuidesFromSelModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>从选中组件边界生成参考线</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bgfsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>生成参考线模式</span>
+            <select id="bgfsMode" class="input-sm">
+              <option value="edges" selected>四条外接边线（左 / 右 / 顶 / 底）</option>
+              <option value="center">中心十字线（水平中线 + 垂直中线）</option>
+              <option value="both">四条边线 + 中心十字线（共 6 条）</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bgfsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bgfsRun">生成参考线</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bgfsClose").onclick = close;
+    mask.querySelector("#bgfsCancel").onclick = close;
+    mask.querySelector("#bgfsRun").onclick = () => {
+      const res = this.addGuidesFromSelection(mask.querySelector("#bgfsMode").value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 字体全局样式规范：一键统一选区、本页或全大屏全部组件的字体族 (w.style.fontFamily)，消除跨端字体混杂（单步撤销）
+   * @param {object} opts { scope?: 'selection'|'page'|'all_pages', preset?: 'sans'|'yahei'|'source'|'mono'|'reset' }
+   */
+  batchSetFontFamily(opts = {}) {
+    if (!this.dashboard) return { ok: false, updatedCount: 0 };
+    const scope = ["selection", "page", "all_pages"].includes(opts.scope) ? opts.scope : "all_pages";
+    const preset = String(opts.preset || "sans");
+    const families = {
+      sans: "'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      yahei: "'Microsoft YaHei', 'PingFang SC', sans-serif",
+      source: "'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei', sans-serif",
+      mono: "'JetBrains Mono', 'Consolas', 'Courier New', monospace",
+    };
+    const isReset = preset === "reset";
+    const fontVal = families[preset] || families.sans;
+    const allPages = this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }];
+    const selIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+
+    let targets = [];
+    if (scope === "selection") targets = (this.widgets || []).filter((w) => selIds.includes(w.id));
+    else if (scope === "page") targets = [...(this.widgets || [])];
+    else allPages.forEach((pg) => (pg.widgets || []).forEach((w) => { if (w) targets.push(w); }));
+
+    if (!targets.length) {
+      showToast("所选范围内暂无组件可调整字体族", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+
+    this.snapshot(isReset ? `还原 ${targets.length} 个组件默认字体族` : `统一 ${targets.length} 个组件字体族 (${preset})`);
+    targets.forEach((w) => {
+      w.style = w.style || {};
+      if (isReset) delete w.style.fontFamily;
+      else w.style.fontFamily = fontVal;
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(isReset ? `已还原 ${targets.length} 个组件为默认主题字体` : `已为 ${targets.length} 个组件统一字体族`, "ok");
+    return { ok: true, updatedCount: targets.length, preset, fontFamily: isReset ? "" : fontVal };
+  }
+
+  /** 打开「选区 / 全大屏字体族一键统一规范」弹窗 */
+  openBatchFontFamilyModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biBatchFontFamilyModal");
+    if (old) old.remove();
+    const selCnt = this.multiSelected && this.multiSelected.size ? this.multiSelected.size : (this.selectedId ? 1 : 0);
+    const mask = document.createElement("div");
+    mask.id = "biBatchFontFamilyModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>统一组件字体族规范</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bbffClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="bbffScope" class="input-sm">
+              <option value="all_pages" selected>全大屏所有子页组件</option>
+              <option value="page">仅当前子页全部组件</option>
+              <option value="selection">仅当前选中组件 (${selCnt})</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>目标字体族预设</span>
+            <select id="bbffPreset" class="input-sm">
+              <option value="sans" selected>现代无衬线大屏字体（Inter / 苹方 / 雅黑）</option>
+              <option value="yahei">微软雅黑（Windows 政企标准）</option>
+              <option value="source">思源黑体（Noto / Source Han Sans）</option>
+              <option value="mono">等宽数字字体（JetBrains Mono / Consolas）</option>
+              <option value="reset">清除自定义字体，还原主题默认</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bbffCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bbffRun">立即统一</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bbffClose").onclick = close;
+    mask.querySelector("#bbffCancel").onclick = close;
+    mask.querySelector("#bbffRun").onclick = () => {
+      const res = this.batchSetFontFamily({
+        scope: mask.querySelector("#bbffScope").value,
+        preset: mask.querySelector("#bbffPreset").value,
       });
       if (res.ok) close();
     };

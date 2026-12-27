@@ -10922,6 +10922,237 @@ console.log("ROUND49_NODE_PASS");
     assert "电力运行安全风险评估与管控矩阵" in html_s and "提前投入辅助风冷" in html_s
 
 
+def test_round50_qt_guides_font_sheet_compdup_dq_and_doc_meta_dash_e2e():
+    """第 50 轮：验证 Qt 选区生成参考线与字体族统一、Excel 联合主键查重与数据质量评分表、Word 文档控制元数据表与出版级破折号/省略号规范端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 从选中边界生成参考线 + 全大屏字体族统一规范
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderGuides = () => {};
+scr.dashboard = {
+  id: 50,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    guides: { v: [], h: [] },
+    pages: [{
+      name: "主控",
+      widgets: [
+        { id: "w1", type: "kpi", title: "卡1", x: 100, y: 80, w: 200, h: 100, style: {} },
+        { id: "w2", type: "line", title: "图1", x: 320, y: 80, w: 400, h: 240, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "w1";
+scr.multiSelected = new Set(["w1", "w2"]);
+const gd = scr.addGuidesFromSelection("both");
+assert.equal(gd.ok, true);
+assert.equal(gd.addedV, 3); // 100, 410(中), 720
+assert.equal(gd.addedH, 3); // 80, 200(中), 320
+assert.deepEqual(scr.dashboard.config.guides.v, [100, 410, 720]);
+assert.deepEqual(scr.dashboard.config.guides.h, [80, 200, 320]);
+
+const ff = scr.batchSetFontFamily({ scope: "all_pages", preset: "mono" });
+assert.equal(ff.ok, true);
+assert.equal(ff.updatedCount, 2);
+assert.ok(scr.widgets[0].style.fontFamily.includes("JetBrains Mono"));
+const ffRst = scr.batchSetFontFamily({ scope: "all_pages", preset: "reset" });
+assert.equal(ffRst.ok, true);
+assert.equal(scr.widgets[0].style.fontFamily, undefined);
+
+// 2. Excel 联合主键查重标亮 + 数据质量体检评分表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 50,
+  config: {
+    sheets: [{
+      name: "对账明细",
+      rows: 8, cols: 6,
+      cells: {
+        "0,0": { value: "站点" }, "0,1": { value: "日期" },       "0,2": { value: "电量" },
+        "1,0": { value: "东区" }, "1,1": { value: "2026-12-01" }, "1,2": { value: 120 },
+        "2,0": { value: "东区" }, "2,1": { value: "2026-12-01" }, "2,2": { value: 120 },
+        "3,0": { value: "西区" }, "3,1": { value: "2026-12-02" }, "3,2": { value: "" },
+        "4,0": { value: "南区" }, "4,1": { value: "2026-12-03" }, "4,2": { value: 95 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 1 }; // 以「站点 + 日期」为联合主键
+const cd = rpt._highlightCompositeDuplicates({ skipHeader: true, appendCountCol: true });
+assert.equal(cd.ok, true);
+assert.equal(cd.duplicateGroups, 1);
+assert.equal(cd.duplicateRows, 2);
+assert.equal(rpt.sheet.cells["1,0"].style.bg, "#FEF3C7");
+assert.equal(rpt.sheet.cells["2,0"].style.bg, "#FEF3C7");
+assert.equal(rpt.sheet.cells["1,2"].value, "重复 (1/2)");
+assert.equal(rpt.sheet.cells["2,2"].value, "重复 (2/2)");
+assert.equal(rpt.sheet.cells["3,2"].value, "唯一");
+
+// 在独立干净表测试数据质量评分表
+rpt.report.config.sheets.push({
+  name: "原始台账",
+  rows: 6, cols: 4,
+  cells: {
+    "0,0": { value: "编号" }, "0,1": { value: "日期" },       "0,2": { value: "电量" },
+    "1,0": { value: "A1" },   "1,1": { value: "2026-12-01" }, "1,2": { value: 100 },
+    "2,0": { value: "A2" },   "2,1": { value: "2026-12-02" }, "2,2": { value: "" },
+    "3,0": { value: "A3" },   "3,1": { value: "2026-12-03" }, "3,2": { value: 200 },
+    "4,0": { value: "A3" },   "4,1": { value: "2026-12-04" }, "4,2": { value: 300 },
+  },
+});
+rpt.activeSheetIdx = 1;
+const dq = rpt._buildDataQualitySheet();
+assert.equal(dq.ok, true);
+assert.equal(dq.colCount, 3);
+assert.equal(dq.rowCount, 4);
+assert.equal(dq.needCleanCount, 1); // 电量列空值率 25% > 15% -> 需清洗
+assert.equal(rpt.sheet.name, "数据质量评分表");
+assert.equal(dq.profiles[0].domType, "文本");
+assert.equal(dq.profiles[1].domType, "日期");
+assert.equal(dq.profiles[2].domType, "数值");
+assert.equal(dq.profiles[2].grade, "需清洗");
+
+// 3. Word 文档控制元数据扉页表 + 出版级破折号与省略号规范化
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "pb0", type: "pagebreak" },
+    { id: "p1", type: "paragraph", text: "核心结论---系统稳定运行...详情见 https://a.cn/test--1 与 #{var_...} 以及 。。。" },
+  ],
+};
+const dm = doc._insertDocMetadataTable({ docCode: "DOC-2026-050", classification: "商业秘密", position: "after_cover" });
+assert.equal(dm.ok, true);
+assert.equal(dm.insertIndex, 1);
+const dmTbl = doc.config.blocks.find((b) => b.id === dm.tableId);
+assert.equal(dmTbl.staticGrid.rows, 4);
+assert.equal(dmTbl.staticGrid.cols, 4);
+assert.equal(Array.isArray(dmTbl.staticGrid.colWidths), false);
+assert.equal(dmTbl.staticGrid.cells["0,1"].display, "DOC-2026-050");
+
+const de = doc._normalizeEditorialDashesEllipsis();
+assert.equal(de.ok, true);
+const p1After = doc.config.blocks.find((b) => b.id === "p1").text;
+assert.ok(p1After.includes("核心结论——系统稳定运行……"));
+assert.ok(p1After.includes("https://a.cn/test--1")); // URL 完好保护
+assert.ok(p1After.includes("#{var_...}"));           // 表达式完好保护
+assert.ok(p1After.endsWith("以及 ……"));
+
+// 4. 三端命令面板均收录第 50 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("guides_from_sel") && scrIds.includes("batch_font_family"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("composite_dup_audit") && shIds.includes("data_quality_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("insert_doc_metadata") && docIds.includes("norm_dashes_ellipsis"));
+
+console.log("ROUND50_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-50 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND50_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：数据质量评分表百分比与评级底纹 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "数据质量评分表",
+            "rows": 3, "cols": 5,
+            "cells": {
+                "0,0": {"value": "字段"}, "0,1": {"value": "空值率"}, "0,2": {"value": "评级"},
+                "1,0": {"value": "电量"}, "1,1": {"value": 0.25, "style": {"format": "percent_ratio"}}, "1,2": {"value": "需清洗", "style": {"bg": "#FEE2E2", "color": "#B91C1C"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["B2"].value) - 0.25) < 1e-6 and ws["C2"].value == "需清洗"
+
+    # 6. Word 文档控制元数据表 + 出版破折号省略号双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "核心结论——系统稳定运行……"},
+            {
+                "id": "t_dm", "type": "table", "title": "文档控制元数据表", "autoCaption": False,
+                "staticGrid": {
+                    "rows": 2, "cols": 4, "colWidths": {"0": 90, "1": 220, "2": 90, "3": 220},
+                    "cells": {
+                        "0,0": {"display": "文件编号"}, "0,1": {"display": "DOC-2026-050"}, "0,2": {"display": "版本号"}, "0,3": {"display": "V1.0"},
+                        "1,0": {"display": "保密等级"}, "1,1": {"display": "商业秘密"}, "1,2": {"display": "编制单位"}, "1,3": {"display": "技术与运行管理部"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round50_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "DOC-2026-050" in xml_s and "核心结论——系统稳定运行……" in xml_s
+    html_s = export_document_to_html(d_out, title="round50_doc").decode("utf-8")
+    assert "DOC-2026-050" in html_s and "核心结论——系统稳定运行……" in html_s
+
+
+
 
 
 
