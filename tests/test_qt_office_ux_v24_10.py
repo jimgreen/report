@@ -1974,3 +1974,175 @@ console.log("ROUND12_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-12 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND12_ALL_PASS" in res.stdout
+
+
+def test_round13_sheet_derived_doc_headings_punct_and_qt_swap_frag_runtime():
+    """第 13 轮真运行态测试：Excel 派生占比/增量列与批量锁解引用、Word 全文标题升降级与智能标点、Qt 互换两组件与局部片段 JSON 导出/导入"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'data-rrib-cmd="derivedCol"' in html and 'data-rrib-cmd="toggleAbsRefs"' in html
+    assert 'id="btnDocHeadPromoteAll"' in html and 'id="btnDocHeadDemoteAll"' in html and 'data-rib-cmd="smartPunct"' in html
+    assert 'data-bi-mact="swap_two"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Excel 派生占比列 / 逐行增量列 + 选区批量锁定/解锁绝对引用
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  config: {
+    sheets: [{
+      name: "分析表",
+      rows: 6,
+      cols: 6,
+      cells: {
+        "0,1": { value: "发电量" },
+        "1,1": { value: 100 }, // B2
+        "2,1": { value: 300 }, // B3
+        "3,1": { value: "=B2+B3" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 1, r2: 2, c2: 1 };
+const shCol = rpt._addDerivedAnalysisColumn("share");
+assert.equal(shCol.dstCol, 2);
+assert.equal(shCol.formulaCount, 2);
+assert.equal(rpt.sheet.cells["1,2"].value, "=B2/SUM($B$2:$B$3)");
+assert.equal(rpt.sheet.cells["1,2"].style.format, "percent_ratio");
+
+rpt.sel = { r1: 1, c1: 1, r2: 2, c2: 2 };
+const dlCol = rpt._addDerivedAnalysisColumn("delta");
+assert.equal(dlCol.dstCol, 3);
+assert.equal(rpt.sheet.cells["1,3"].value, "—");
+assert.equal(rpt.sheet.cells["2,3"].value, "=B3-B2");
+
+// 批量切换绝对/相对引用
+rpt.sel = { r1: 3, c1: 1, r2: 3, c2: 1 };
+const lockRes = rpt._batchToggleFormulaAbsRefs(null);
+assert.equal(lockRes.toAbsolute, true);
+assert.equal(rpt.sheet.cells["3,1"].value, "=$B$2+$B$3");
+const unlockRes = rpt._batchToggleFormulaAbsRefs(null);
+assert.equal(unlockRes.toAbsolute, false);
+assert.equal(rpt.sheet.cells["3,1"].value, "=B2+B3");
+
+// 2. Word 全文标题统一升降级 + 中文智能标点（保护小数点/时间/表达式）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.renderProps = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "第一章" },
+    { id: "h2", type: "heading", level: 2, text: "第一节" },
+    { id: "p1", type: "paragraph", text: "注意:负荷(峰值)于12:30达到1,234.5MW,详见#{ds.val}!" },
+  ],
+};
+assert.equal(doc._shiftAllHeadingsLevel(1), 2);
+assert.equal(doc.config.blocks[0].level, 2);
+assert.equal(doc.config.blocks[1].level, 3);
+assert.equal(doc._shiftAllHeadingsLevel(-1), 2);
+assert.equal(doc.config.blocks[0].level, 1);
+
+assert.equal(doc._smartPunctDocument(), 1);
+assert.equal(
+  doc.config.blocks[2].text,
+  "注意：负荷（峰值）于12:30达到1,234.5MW,详见#{ds.val}!"
+);
+
+// 3. Qt 互换两组件位置 + 局部组件子树 JSON 导出/导入（含后代、联动与变量合并）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderInspector = () => {};
+scr._syncBottomStatusBar = () => {};
+scr.dashboard = {
+  id: 13,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    vars: { unit_mw: 200 },
+    interactions: [
+      { id: "ix_sub", sourceId: "b_in", signal: "click", slot: "set_text", targetId: "k_in", params: {} },
+    ],
+    pages: [{
+      name: "页1",
+      widgets: [
+        { id: "g1", type: "ctrl_groupbox", title: "组1", objectName: "grpA", x: 40, y: 50, w: 220, h: 120, style: {} },
+        { id: "b_in", type: "ctrl_button", title: "按钮", objectName: "btnA", parentId: "g1", x: 10, y: 10, w: 80, h: 32, style: {} },
+        { id: "k_in", type: "kpi", title: "指标", objectName: "kpiA", parentId: "g1", x: 100, y: 10, w: 100, h: 32, style: { bindVar: "unit_mw" } },
+        { id: "g2", type: "kpi", title: "右侧卡", objectName: "kpiB", x: 400, y: 80, w: 180, h: 90, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["g1", "g2"]);
+assert.equal(scr.swapSelectedWidgets(), true);
+assert.equal(scr.widgets.find((x) => x.id === "g1").x, 400);
+assert.equal(scr.widgets.find((x) => x.id === "g2").x, 40);
+
+// 导出 g1 子树 JSON 片段并导入至一个全新大屏实例
+scr.selectedId = "g1";
+scr.multiSelected.clear();
+const frag = scr.exportSelectionFragment();
+assert.equal(frag.format, "report_bi_fragment_v1");
+assert.equal(frag.widgets.length, 3);
+assert.equal(frag.interactions.length, 1);
+assert.equal(frag.vars.unit_mw, 200);
+
+const scr2 = new screenMod.ScreenDesigner({});
+scr2.renderAll = () => {};
+scr2.dashboard = { id: 14, config: { canvas: { width: 1280, height: 740 }, pages: [{ name: "新屏", widgets: [] }] } };
+scr2._normalizePagesAndWidgets();
+const imp = scr2.importSelectionFragment(frag);
+assert.equal(imp.importedCount, 3);
+assert.equal(imp.importedIx, 1);
+assert.equal(scr2.dashboard.config.vars.unit_mw, 200);
+assert.notEqual(scr2.widgets[0].id, "g1");
+
+console.log("ROUND13_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-13 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND13_ALL_PASS" in res.stdout

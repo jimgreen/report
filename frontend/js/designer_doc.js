@@ -7763,6 +7763,16 @@ export class DocDesigner {
       this._outlineFilterText = String(e.target.value || "").trim().toLowerCase();
       this._renderOutline();
     });
+    $("btnDocHeadPromoteAll")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this._shiftAllHeadingsLevel(-1);
+    });
+    $("btnDocHeadDemoteAll")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this._shiftAllHeadingsLevel(1);
+    });
     $("docSecComments")?.addEventListener("toggle", (e) => {
       if (e.currentTarget?.open) this._renderCommentsPanel();
     });
@@ -8301,6 +8311,7 @@ export class DocDesigner {
         else if (cmd === "goTo") this._openGoToModal();
         else if (cmd === "exprInspect") this._openExpressionsInspectorModal();
         else if (cmd === "bodyIndent2") this._toggleAllBodyFirstLineIndent();
+        else if (cmd === "smartPunct") this._smartPunctDocument();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -18056,6 +18067,85 @@ export class DocDesigner {
       this.closeModal?.();
       if (ref) this._insertTextAtCursor(ref.text);
     });
+  }
+
+  /**
+   * 借鉴 Word 大纲批量调级：将全文所有标题统一升级 (-1) 或降级 (+1)，自动钳制在 H1~H4 并刷新自动编号与大纲
+   * @param {number} delta -1=全篇升一级，+1=全篇降一级
+   */
+  _shiftAllHeadingsLevel(delta = 1) {
+    if (this.locked) { showToast("当前文档已锁定，无法调整标题层级", "warn"); return 0; }
+    if (!this.config) return 0;
+    const step = delta < 0 ? -1 : 1;
+    const heads = (this.config.blocks || []).filter((b) => b?.type === "heading");
+    const targets = heads.filter((h) => {
+      const cur = Math.max(1, Math.min(4, Number(h.level || 2)));
+      const nxt = Math.max(1, Math.min(4, cur + step));
+      return nxt !== cur;
+    });
+    if (!targets.length) {
+      showToast(step < 0 ? "所有标题均已达到最高级 H1" : "所有标题均已达到最低级 H4", "info");
+      return 0;
+    }
+    this._pushUndo(step < 0 ? "全文标题统一升一级" : "全文标题统一降一级");
+    targets.forEach((h) => {
+      const cur = Math.max(1, Math.min(4, Number(h.level || 2)));
+      h.level = Math.max(1, Math.min(4, cur + step));
+    });
+    if (this.config.page?.autoHeadingNumber) this._recomputeAutoHeadingNumbers(false);
+    this.renderStage?.();
+    this._renderOutline?.();
+    this.renderProps?.();
+    showToast(step < 0 ? `已将 ${targets.length} 个标题统一升一级` : `已将 ${targets.length} 个标题统一降一级`, "ok");
+    return targets.length;
+  }
+
+  /**
+   * 借鉴中文专业公文排版「智能标点规范」：将中文语境误敲的半角标点转为全角，
+   * 严格保护 #{...} 动态表达式、URL、时间(12:30)、数字千分位/小数点(1,000.5)与 = 公式不误改
+   * @param {string} rawText
+   */
+  _applySmartCjkPunctuation(rawText) {
+    const s = String(rawText ?? "");
+    if (!s || s.trim().startsWith("=")) return s;
+    const slots = [];
+    const masked = s.replace(/#\{[^}]+\}|https?:\/\/\S+|\d+:\d+(?::\d+)?|\d+(?:,\d{3})+(?:\.\d+)?|\d+\.\d+/g, (m) => {
+      const tok = `\uE002${slots.length}\uE003`;
+      slots.push(m);
+      return tok;
+    });
+    const map = { ",": "，", ";": "；", ":": "：", "?": "？", "!": "！" };
+    let out = masked
+      // 中文紧邻的半角标点转全角
+      .replace(/([\u4e00-\u9fff])([,;:?!])/g, (_, zh, p) => `${zh}${map[p]}`)
+      // 含中文内容的半角括号转为全角括号
+      .replace(/\(([^()]*[\u4e00-\u9fff][^()]*)\)/g, "（$1）");
+    return out.replace(/\uE002(\d+)\uE003/g, (_, idx) => slots[Number(idx)] ?? "");
+  }
+
+  /** 全文一键执行中文标点规范化（带撤销快照） */
+  _smartPunctDocument() {
+    if (this.locked) { showToast("当前文档已锁定，无法排版修改", "warn"); return 0; }
+    if (!this.config) return 0;
+    const changes = [];
+    (this.config.blocks || []).forEach((b) => {
+      if (!b || !TEXT_FLOW_TYPES.has(b.type) || !b.text) return;
+      const next = this._applySmartCjkPunctuation(b.text);
+      if (next !== b.text) changes.push({ blk: b, next });
+    });
+    if (!changes.length) {
+      showToast("全文标点已符合中文排版规范", "info");
+      return 0;
+    }
+    this._pushUndo(`中文智能标点规范 (${changes.length} 段)`);
+    changes.forEach(({ blk, next }) => {
+      blk.text = next;
+      delete blk.html;
+    });
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已规范 ${changes.length} 个段落的中文标点`, "ok");
+    return changes.length;
   }
 
   /**

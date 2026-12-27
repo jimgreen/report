@@ -11209,6 +11209,15 @@ export class SheetDesigner {
           this._addQuickTotalsRowAndCol();
         } else if (cmd === "formulasToValues") {
           this._convertFormulasToValues();
+        } else if (cmd === "derivedCol") {
+          this._openDerivedColumnModal();
+        } else if (cmd === "toggleAbsRefs") {
+          const res = this._batchToggleFormulaAbsRefs(null);
+          if (res.changedCount > 0) {
+            showToast(res.toAbsolute ? `已将 ${res.changedCount} 个公式引用锁定为绝对引用 ($A$1)` : `已将 ${res.changedCount} 个公式引用切换为相对引用 (A1)`, "ok");
+          } else {
+            showToast("当前选区无包含单元格引用的公式", "info");
+          }
         }
       }
     });
@@ -13393,6 +13402,149 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel 经营/工程分析派生列：在选中数值列右侧一键生成「占比列 (%)」或「逐行增量列 (Δ)」真实动态公式
+   * @param {"share"|"delta"} kind
+   */
+  _addDerivedAnalysisColumn(kind = "share") {
+    if (!this.sheet) return null;
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请先选中同一列中至少 2 行数值区域", "info");
+      return null;
+    }
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const colL = colToLetters(srcCol);
+    this.snapshot(kind === "delta" ? "生成逐行增量列 (Δ)" : "生成占比分析列 (%)");
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    if (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value) {
+      cells[`${r1 - 1},${dstCol}`] = {
+        value: kind === "delta" ? "较上期Δ" : "占比",
+        style: { bold: true, bg: "#EFF6FF", border: true, align: "center" },
+      };
+    }
+
+    let formulaCount = 0;
+    const sumRangeAbs = `$${colL}$${r1 + 1}:$${colL}$${r2 + 1}`;
+    for (let r = r1; r <= r2; r++) {
+      const curAddr = `${colL}${r + 1}`;
+      if (kind === "delta") {
+        if (r === r1) {
+          cells[`${r},${dstCol}`] = { value: "—", style: { align: "center", border: true, color: "#64748B" } };
+        } else {
+          const prevAddr = `${colL}${r}`;
+          cells[`${r},${dstCol}`] = { value: `=${curAddr}-${prevAddr}`, style: { align: "right", border: true } };
+          formulaCount++;
+        }
+      } else {
+        cells[`${r},${dstCol}`] = {
+          value: `=${curAddr}/SUM(${sumRangeAbs})`,
+          style: { format: "percent_ratio", align: "right", border: true },
+        };
+        formulaCount++;
+      }
+    }
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    return { kind, dstCol, formulaCount };
+  }
+
+  /** 弹出全选择题「一键生成派生分析列」配置窗 */
+  _openDerivedColumnModal() {
+    if (!this.sheet) return;
+    openQuickFormModal({
+      title: "在选区右侧生成派生分析列",
+      okText: "生成公式列",
+      fields: [
+        {
+          name: "kind",
+          label: "分析列类型",
+          type: "select",
+          value: "share",
+          options: [
+            { value: "share", label: "占比列 (%)：=B2/SUM($B$2:$B$N)" },
+            { value: "delta", label: "逐行增量列 (Δ)：=B3-B2" },
+          ],
+        },
+      ],
+      onConfirm: (vals) => {
+        const res = this._addDerivedAnalysisColumn(vals.kind || "share");
+        if (res) showToast(`已在 ${colToLetters(res.dstCol)} 列生成 ${res.formulaCount} 条分析公式`, "ok");
+      },
+    });
+  }
+
+  /**
+   * 借鉴 Excel `F4` 批量引用锁定：将选区内全部公式的单元格引用一键切换为绝对引用 ($A$1) 或相对引用 (A1)
+   * @param {boolean|null} forceAbsolute null 时自动判定（有相对引用则全锁，全锁则全解）
+   */
+  _batchToggleFormulaAbsRefs(forceAbsolute = null) {
+    if (!this.sheet) return { toAbsolute: true, changedCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const refRe = /(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)(\d+)(?!\s*\()/gi;
+    const formulaKeys = [];
+    let hasRelative = false;
+
+    const transformOutsideQuotes = (expr, fn) => {
+      let out = "";
+      let inStr = false;
+      let buf = "";
+      for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (ch === '"') {
+          if (!inStr) { out += fn(buf); buf = ""; inStr = true; out += ch; }
+          else { inStr = false; out += ch; }
+        } else if (inStr) {
+          out += ch;
+        } else {
+          buf += ch;
+        }
+      }
+      if (buf) out += fn(buf);
+      return out;
+    };
+
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const k = `${r},${c}`;
+        const raw = cells[k]?.value;
+        if (typeof raw !== "string") continue;
+        const s = raw.trim();
+        if (!s.startsWith("=") || /^=(?:PY|PYTHON)\b/i.test(s)) continue;
+        formulaKeys.push({ k, s });
+        if (forceAbsolute === null && !hasRelative) {
+          transformOutsideQuotes(s, (seg) => {
+            refRe.lastIndex = 0;
+            let m;
+            while ((m = refRe.exec(seg)) !== null) {
+              if (m[1] !== "$" || m[3] !== "$") { hasRelative = true; break; }
+            }
+            return seg;
+          });
+        }
+      }
+    }
+    const toAbs = forceAbsolute === null ? hasRelative : Boolean(forceAbsolute);
+    const patches = [];
+    formulaKeys.forEach(({ k, s }) => {
+      const next = transformOutsideQuotes(s, (seg) =>
+        seg.replace(refRe, (_, _d1, col, _d2, row) => (toAbs ? `$${col.toUpperCase()}$${row}` : `${col.toUpperCase()}${row}`))
+      );
+      if (next !== s) patches.push({ k, next });
+    });
+    if (!patches.length) return { toAbsolute: toAbs, changedCount: 0 };
+    this.snapshot(toAbs ? `批量锁定绝对引用 (${patches.length} 格)` : `批量切换相对引用 (${patches.length} 格)`);
+    patches.forEach(({ k, next }) => { cells[k] = { ...(cells[k] || {}), value: next }; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    return { toAbsolute: toAbs, changedCount: patches.length };
   }
 
   /**

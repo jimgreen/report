@@ -929,6 +929,7 @@ export class ScreenDesigner {
         else if (mAct.dataset.biMact === "center_canvas_v") this.centerSelectionOnCanvas("v");
         else if (mAct.dataset.biMact === "flip_h") this.flipSelectionLayout("h");
         else if (mAct.dataset.biMact === "flip_v") this.flipSelectionLayout("v");
+        else if (mAct.dataset.biMact === "swap_two") this.swapSelectedWidgets();
         else if (mAct.dataset.biMact === "bulk_table") this.openBulkPropertyTableModal(true);
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
@@ -3847,6 +3848,216 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
+   */
+  swapSelectedWidgets() {
+    const ids = this.multiSelected && this.multiSelected.size === 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length !== 2) {
+      showToast("请先选中恰好 2 个未锁定组件再互换位置", "info");
+      return false;
+    }
+    const [a, b] = list;
+    if ((a.parentId || null) !== (b.parentId || null)) {
+      showToast("仅支持同层级下的两个组件互换位置", "info");
+      return false;
+    }
+    this.snapshot("互换两组件位置");
+    const ax = a.x; const ay = a.y; const ao = a.layoutOrder;
+    a.x = b.x; a.y = b.y;
+    b.x = ax; b.y = ay;
+    if (ao !== undefined || b.layoutOrder !== undefined) {
+      a.layoutOrder = b.layoutOrder;
+      b.layoutOrder = ao;
+    }
+    this._patchWidgetGeomDom?.(a);
+    this._patchWidgetGeomDom?.(b);
+    if (a.parentId) this.renderCanvas?.();
+    this.renderInspector?.();
+    this._syncBottomStatusBar?.();
+    showToast(`已互换「${a.title || a.id}」与「${b.title || b.id}」位置`, "ok");
+    return true;
+  }
+
+  /**
+   * 借鉴 Qt `.ui` 模块跨工程复用：将当前选中组件子树（含容器后代、内部信号-槽与引用到的本屏变量）导出为标准 JSON 片段
+   */
+  exportSelectionFragment() {
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    if (!rawIds.length) return null;
+    const allIds = this._collectWithDescendants(rawIds);
+    const widgets = (this.widgets || [])
+      .filter((w) => allIds.has(w.id))
+      .map((w) => {
+        const cp = JSON.parse(JSON.stringify(w));
+        if (cp.parentId && !allIds.has(cp.parentId)) {
+          delete cp.parentId;
+          delete cp.parentTab;
+        }
+        return cp;
+      });
+    if (!widgets.length) return null;
+    const interactions = (this.dashboard?.config?.interactions || [])
+      .filter((ix) => ix && allIds.has(ix.sourceId) && allIds.has(ix.targetId))
+      .map((ix) => JSON.parse(JSON.stringify(ix)));
+    const allVars = this.dashboard?.config?.vars || {};
+    const vars = {};
+    widgets.forEach((w) => {
+      const bv = String(w.style?.bindVar || "").trim();
+      if (bv && !bv.startsWith("global.") && Object.prototype.hasOwnProperty.call(allVars, bv)) {
+        vars[bv] = allVars[bv];
+      }
+    });
+    return { format: "report_bi_fragment_v1", exportedAt: Date.now(), widgets, interactions, vars };
+  }
+
+  /**
+   * 将局部 JSON 组件片段安全导入至当前子页（自动重分配 ID/parentId/objectName 零冲突、同步合并变量与内部联动）
+   * @param {object} frag
+   */
+  importSelectionFragment(frag) {
+    if (!frag || !Array.isArray(frag.widgets) || !frag.widgets.length || !this.dashboard?.config) return null;
+    this.snapshot(`导入组件片段 (${frag.widgets.length} 项)`);
+    const idMap = new Map();
+    const grpMap = new Map();
+    const ts = Date.now().toString(36);
+    let maxZ = Math.max(1, ...(this.widgets || []).map((x) => Number(x.zIndex || 1)));
+    const usedObjNames = new Set(
+      (this.pages || []).flatMap((p) => (p.widgets || []).map((x) => x.objectName).filter(Boolean))
+    );
+    const allocObjName = (base) => {
+      if (!base) return undefined;
+      if (!usedObjNames.has(base)) { usedObjNames.add(base); return base; }
+      let k = 2;
+      let cand = `${base}_${k}`;
+      while (usedObjNames.has(cand)) cand = `${base}_${++k}`;
+      usedObjNames.add(cand);
+      return cand;
+    };
+
+    frag.widgets.forEach((src, i) => {
+      idMap.set(src.id, `w_${ts}_imp${i}_${Math.random().toString(36).slice(2, 5)}`);
+      if (src.groupId && !grpMap.has(src.groupId)) grpMap.set(src.groupId, `grp_${ts}_imp${i}`);
+    });
+
+    const topIds = [];
+    const importedIds = [];
+    frag.widgets.forEach((src) => {
+      const cp = JSON.parse(JSON.stringify(src));
+      cp.id = idMap.get(src.id);
+      if (cp.parentId && idMap.has(cp.parentId)) {
+        cp.parentId = idMap.get(cp.parentId);
+      } else {
+        delete cp.parentId;
+        delete cp.parentTab;
+        cp.x = Math.max(0, Math.round(Number(cp.x || 0) + 20));
+        cp.y = Math.max(0, Math.round(Number(cp.y || 0) + 20));
+        topIds.push(cp.id);
+      }
+      if (cp.groupId && grpMap.has(cp.groupId)) cp.groupId = grpMap.get(cp.groupId);
+      if (cp.objectName) cp.objectName = allocObjName(cp.objectName);
+      cp.zIndex = ++maxZ;
+      this.widgets.push(cp);
+      importedIds.push(cp.id);
+    });
+
+    let importedIx = 0;
+    if (Array.isArray(frag.interactions) && frag.interactions.length) {
+      this.dashboard.config.interactions = this.dashboard.config.interactions || [];
+      frag.interactions.forEach((ix, idx) => {
+        if (ix && idMap.has(ix.sourceId) && idMap.has(ix.targetId)) {
+          const cIx = JSON.parse(JSON.stringify(ix));
+          cIx.id = `ix_${ts}_imp${idx}_${Math.random().toString(36).slice(2, 4)}`;
+          cIx.sourceId = idMap.get(ix.sourceId);
+          cIx.targetId = idMap.get(ix.targetId);
+          this.dashboard.config.interactions.push(cIx);
+          importedIx++;
+        }
+      });
+    }
+
+    if (frag.vars && typeof frag.vars === "object") {
+      this.dashboard.config.vars = this.dashboard.config.vars || {};
+      Object.entries(frag.vars).forEach(([k, v]) => {
+        if (!Object.prototype.hasOwnProperty.call(this.dashboard.config.vars, k)) {
+          this.dashboard.config.vars[k] = v;
+        }
+      });
+    }
+
+    this.selectedId = topIds[0] || importedIds[0] || null;
+    this.multiSelected = topIds.length >= 2 ? new Set(topIds) : new Set();
+    this.renderAll?.();
+    return { importedCount: importedIds.length, importedIx, topIds };
+  }
+
+  /** 打开组件子树 JSON 导出/导入弹窗 */
+  openFragmentIoModal(mode = "export") {
+    const isExp = mode === "export";
+    const frag = isExp ? this.exportSelectionFragment() : null;
+    if (isExp && !frag) { showToast("请先选中要导出的组件", "info"); return; }
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("biFragIoModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biFragIoModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:560px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>${isExp ? `导出局部组件片段 (${frag.widgets.length} 项)` : "导入局部组件片段 (JSON)"}</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="fiClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;">
+          <textarea class="ctrl-input mono" id="fiJsonText" rows="12" ${isExp ? "readonly" : ""} style="width:100%;box-sizing:border-box;font-size:11.5px;line-height:1.45;resize:vertical;" placeholder='粘贴从其他大屏导出的 {"format":"report_bi_fragment_v1","widgets":[...]} JSON 片段...'>${isExp ? escH(JSON.stringify(frag, null, 2)) : ""}</textarea>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="fiCancel">关闭</button>
+          ${isExp
+            ? `<button type="button" class="btn btn-xs" id="fiCopy">复制 JSON</button><button type="button" class="btn btn-xs btn-primary" id="fiDownload">下载 .json</button>`
+            : `<button type="button" class="btn btn-xs btn-primary" id="fiImport">解析并导入到当前页</button>`}
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#fiClose").onclick = close;
+    mask.querySelector("#fiCancel").onclick = close;
+    if (isExp) {
+      mask.querySelector("#fiCopy").onclick = () => {
+        const txt = mask.querySelector("#fiJsonText").value;
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(txt).catch(() => {});
+        showToast("已复制组件片段 JSON", "ok");
+      };
+      mask.querySelector("#fiDownload").onclick = () => {
+        const txt = mask.querySelector("#fiJsonText").value;
+        const blob = new Blob([txt], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `widget_fragment_${Date.now().toString(36)}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast("已下载组件片段 JSON 文件", "ok");
+      };
+    } else {
+      mask.querySelector("#fiImport").onclick = () => {
+        try {
+          const parsed = JSON.parse(mask.querySelector("#fiJsonText").value.trim());
+          const res = this.importSelectionFragment(parsed);
+          if (!res) { showToast("JSON 缺少有效 widgets 数组", "warn"); return; }
+          close();
+          showToast(`已导入 ${res.importedCount} 个组件与 ${res.importedIx} 条内部联动`, "ok");
+        } catch {
+          showToast("JSON 格式无效，请检查内容", "danger");
+        }
+      };
+    }
+  }
+
+  /**
    * 借鉴 Qt Designer 批量属性表格：原子批量应用一组组件属性补丁（标题/对象名/X/Y/W/H/绑定变量/锁定），单条撤销快照
    * @param {Array<{id:string,title?:string,objectName?:string,x?:number,y?:number,w?:number,h?:number,bindVar?:string,locked?:boolean}>} patches
    */
@@ -5879,6 +6090,7 @@ export class ScreenDesigner {
     menu.className = "ctx-menu open";
     menu.innerHTML = [
       { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
+      { id: "import_frag", label: "📥 导入局部组件片段 (JSON)…" },
       { id: "sel_all", label: "全选画布组件", kbd: "Ctrl+A" },
       { sep: true },
       { id: "add_kpi", label: "+ KPI 指标卡" },
@@ -5926,6 +6138,7 @@ export class ScreenDesigner {
       const act = btn.dataset.bctx;
       this._hideBiContextMenu();
       if (act === "paste") this.pasteFromClipboard(null);
+      else if (act === "import_frag") this.openFragmentIoModal("import");
       else if (act === "sel_all") {
         const topWs = (this.widgets || []).filter((x) => !x.parentId && x.visible !== false);
         this.multiSelected = new Set(topWs.map((x) => x.id));
@@ -6444,6 +6657,8 @@ export class ScreenDesigner {
         label: `${p.dir === "out" ? "→ 跳至下游" : "← 跳至上游"}：${String(p.widget.title || p.widget.objectName || p.widget.id).slice(0, 14)}`,
       })),
       { id: "save_snippet", label: "收藏为复用模块" },
+      { id: "export_frag", label: "📤 导出局部片段 (JSON)…" },
+      ...(this.multiSelected && this.multiSelected.size === 2 ? [{ id: "swap_two", label: "⇄ 互换两选中组件位置" }] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
       { id: "export_png", label: "导出此组件为 PNG" },
       { sep: true },
@@ -6741,6 +6956,11 @@ export class ScreenDesigner {
       } else if (act === "save_snippet") {
         if (!this.multiSelected.size) this.selectedId = w.id;
         this._saveSelectionAsSnippet();
+      } else if (act === "export_frag") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.openFragmentIoModal("export");
+      } else if (act === "swap_two") {
+        this.swapSelectedWidgets();
       } else if (act === "group") {
         this.groupSelected();
       } else if (act === "ungroup") {
@@ -7716,6 +7936,9 @@ export class ScreenDesigner {
       const multiPages = (this.pages || []).length >= 2;
       mBar.querySelectorAll('[data-bi-mact="copy_to_page"], [data-bi-mact="move_to_page"]').forEach((btn) => {
         btn.style.display = multiPages ? "" : "none";
+      });
+      mBar.querySelectorAll('[data-bi-mact="swap_two"]').forEach((btn) => {
+        btn.style.display = mCnt === 2 ? "" : "none";
       });
     }
     this._syncBottomStatusBar();
