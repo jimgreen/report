@@ -5662,6 +5662,8 @@ export class ScreenDesigner {
       { id: "wire_master_detail", label: "多选组件一键生成主从级联联动 (Master-Detail)", kbd: "", kw: "主从 级联 联动 筛选 自动连线 master detail wire", run: () => this.autoWireMasterDetail() },
       { id: "batch_alert_rules", label: "多选 / 同类组件批量同步与下发告警阈值规则", kbd: "", kw: "告警 阈值 预警 规则 批量 同步 alert rules threshold", run: () => this.openBatchAlertRulesModal() },
       { id: "snap_grid", label: "选区 / 本页组件一键网格吸附像素规整 (Snap to Grid)", kbd: "", kw: "网格 吸附 像素 对齐 规整 snap grid align", run: () => this.openSnapGridModal() },
+      { id: "select_similar", label: "按特征一键批量选择相似组件 (同类型/同数据集/有告警)", kbd: "", kw: "选择 相似 批量 筛选 同类型 同数据集 select similar filter", run: () => this.openSelectSimilarModal() },
+      { id: "wrap_group_box", label: "封装多选组件为 QGroupBox 分组面板 (保留相对布局)", kbd: "", kw: "分组 面板 封装 容器 groupbox qgroupbox wrap", run: () => this.openWrapGroupBoxModal() },
       { id: "sync_data_binding", label: "以主选组件为母版同步数据绑定与刷新周期", kbd: "", kw: "同步 数据源 绑定 刷新周期 sync dataset binding", run: () => this.syncDataBindingFromPrimary() },
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
@@ -8698,6 +8700,233 @@ export class ScreenDesigner {
         gridSize: Number(mask.querySelector("#bsgStep").value || 10),
         scope: mask.querySelector("#bsgScope").value,
         includeSize: mask.querySelector("#bsgDim").value !== "xy",
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt / CAD / Visio「选择相似对象 (Select Similar)」：按组件类型、绑定数据集、告警状态、联动关系或锁定状态一键批量多选本页组件
+   * @param {"same_type"|"same_dataset"|"has_alerts"|"has_interactions"|"unbound_data"|"unlocked_all"} criteria
+   */
+  selectSimilarWidgets(criteria = "same_type") {
+    if (!this.dashboard) return { ok: false, count: 0, ids: [] };
+    const widgets = this.widgets || [];
+    if (!widgets.length) {
+      showToast("当前子页暂无组件", "info");
+      return { ok: false, count: 0, ids: [] };
+    }
+    const primary = widgets.find((w) => w.id === this.selectedId)
+      || (this.multiSelected && this.multiSelected.size ? widgets.find((w) => this.multiSelected.has(w.id)) : null);
+    const getDs = (w) => String(w?.dataset || w?.datasetCode || w?.dataConfig?.dataset || w?.dataConfig?.datasetCode || "").trim();
+    const dataTypes = new Set(["line", "bar", "pie", "area", "scatter", "radar", "gauge", "kpi", "table", "funnel", "heatmap", "treemap", "map", "sankey"]);
+    const interactions = Array.isArray(this.dashboard.config?.interactions) ? this.dashboard.config.interactions : [];
+    const linkedIds = new Set();
+    interactions.forEach((ix) => {
+      if (ix?.sourceId) linkedIds.add(ix.sourceId);
+      if (ix?.targetId) linkedIds.add(ix.targetId);
+    });
+
+    let matched = [];
+    if (criteria === "same_type") {
+      if (!primary) {
+        showToast("请先选中 1 个参考组件以按同类型筛选", "info");
+        return { ok: false, count: 0, ids: [] };
+      }
+      matched = widgets.filter((w) => w.type === primary.type && !w.hidden);
+    } else if (criteria === "same_dataset") {
+      const ds = getDs(primary);
+      if (!primary || !ds) {
+        showToast("请先选中 1 个已绑定数据集的参考组件", "info");
+        return { ok: false, count: 0, ids: [] };
+      }
+      matched = widgets.filter((w) => getDs(w) === ds && !w.hidden);
+    } else if (criteria === "has_alerts") {
+      matched = widgets.filter((w) => Array.isArray(w.alertRules) && w.alertRules.length > 0 && !w.hidden);
+    } else if (criteria === "has_interactions") {
+      matched = widgets.filter((w) => linkedIds.has(w.id) && !w.hidden);
+    } else if (criteria === "unbound_data") {
+      matched = widgets.filter((w) => dataTypes.has(w.type) && !getDs(w) && !w.hidden);
+    } else if (criteria === "unlocked_all") {
+      matched = widgets.filter((w) => !w.locked && !w.hidden);
+    } else {
+      matched = primary ? widgets.filter((w) => w.type === primary.type && !w.hidden) : [];
+    }
+
+    if (!matched.length) {
+      showToast("当前子页未找到符合条件的相似组件", "info");
+      return { ok: false, count: 0, ids: [] };
+    }
+    const ids = matched.map((w) => w.id);
+    this.selectedId = (primary && ids.includes(primary.id)) ? primary.id : ids[0];
+    this.multiSelected = new Set(ids);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已选中 ${ids.length} 个匹配组件`, "ok");
+    return { ok: true, count: ids.length, ids, criteria };
+  }
+
+  /** 打开「按特征批量选择相似组件」弹窗 */
+  openSelectSimilarModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biSelectSimilarModal");
+    if (old) old.remove();
+    const primary = (this.widgets || []).find((w) => w.id === this.selectedId);
+    const pType = primary?.type || "未选中";
+    const pDs = String(primary?.dataset || primary?.datasetCode || primary?.dataConfig?.dataset || primary?.dataConfig?.datasetCode || "").trim();
+    const mask = document.createElement("div");
+    mask.id = "biSelectSimilarModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>选择相似组件 (Select Similar)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bssClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>匹配维度</span>
+            <select id="bssCriteria" class="input-sm">
+              <option value="same_type">同组件类型 (${esc(pType)})</option>
+              <option value="same_dataset">同绑定数据集 (${esc(pDs || "需先选中数据组件")})</option>
+              <option value="has_alerts">全部已配置告警规则的组件</option>
+              <option value="has_interactions">全部参与交互联动的组件</option>
+              <option value="unbound_data">全部尚未绑定数据源的图表 / 卡片</option>
+              <option value="unlocked_all">本页全部未锁定组件</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bssCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bssRun">批量选中</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bssClose").onclick = close;
+    mask.querySelector("#bssCancel").onclick = close;
+    mask.querySelector("#bssRun").onclick = () => {
+      const res = this.selectSimilarWidgets(mask.querySelector("#bssCriteria").value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt Designer「封装为 QGroupBox 分组面板」：按多选顶层组件的最小外接包围盒自动创建 ctrl_group_box 容器，
+   * 并将全部选中组件无损迁入作为子组件（精确换算相对坐标 x/y 并写入 parentId，单步撤销）
+   * @param {object} opts { title?: string, pad?: number, collapsible?: boolean }
+   */
+  wrapSelectionAsGroupBox(opts = {}) {
+    if (!this.dashboard) return { ok: false };
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const selected = (this.widgets || []).filter((w) => rawIds.includes(w.id) && !w.parentId && !w.locked);
+    if (!selected.length) {
+      showToast("请先选中至少 1 个顶层未锁定组件再封装为分组面板", "info");
+      return { ok: false };
+    }
+    const pad = Math.max(8, Math.min(40, Math.round(Number(opts.pad ?? 14))));
+    const topBar = 34;
+    const title = String(opts.title || "功能分区面板").trim() || "功能分区面板";
+    const collapsible = opts.collapsible !== false;
+
+    const minX = Math.min(...selected.map((w) => Number(w.x || 0)));
+    const minY = Math.min(...selected.map((w) => Number(w.y || 0)));
+    const maxX = Math.max(...selected.map((w) => Number(w.x || 0) + Number(w.w || 120)));
+    const maxY = Math.max(...selected.map((w) => Number(w.y || 0) + Number(w.h || 60)));
+
+    const boxX = Math.max(0, Math.round(minX - pad));
+    const boxY = Math.max(0, Math.round(minY - topBar));
+    const boxW = Math.max(160, Math.round((maxX - minX) + pad * 2));
+    const boxH = Math.max(100, Math.round((maxY - minY) + topBar + pad));
+    const baseZ = Math.max(1, Math.min(...selected.map((w) => Number(w.zIndex || 1))));
+
+    const ts = Date.now().toString(36);
+    const boxId = `w_grpbox_${ts}`;
+    const defBoxStyle = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("ctrl_group_box") || {}) : {};
+    const groupBox = {
+      id: boxId,
+      type: "ctrl_group_box",
+      title,
+      objectName: `grpBox_${ts.slice(-4)}`,
+      x: boxX,
+      y: boxY,
+      w: boxW,
+      h: boxH,
+      zIndex: baseZ,
+      style: { ...defBoxStyle, collapsible },
+    };
+
+    this.snapshot(`封装 ${selected.length} 个组件为分组面板「${title}」`);
+    this.widgets.push(groupBox);
+    selected.forEach((w, idx) => {
+      w.parentId = boxId;
+      w.x = Math.max(4, Math.round(Number(w.x || 0) - boxX));
+      w.y = Math.max(topBar - 4, Math.round(Number(w.y || 0) - boxY));
+      w.zIndex = Math.max(baseZ + 1 + idx, Number(w.zIndex || baseZ + 1));
+    });
+    this.selectedId = boxId;
+    this.multiSelected = new Set([boxId]);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${selected.length} 个组件封装为分组面板「${title}」`, "ok");
+    return { ok: true, groupBoxId: boxId, childCount: selected.length };
+  }
+
+  /** 打开「封装为 QGroupBox 分组面板」弹窗 */
+  openWrapGroupBoxModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biWrapGroupBoxModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biWrapGroupBoxModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>封装为 QGroupBox 分组面板</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bwgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>分组面板标题</span>
+            <input id="bwgTitle" class="input-sm" value="功能分区面板" />
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>内边距</span>
+              <select id="bwgPad" class="input-sm mono">
+                <option value="10">10 px</option>
+                <option value="14" selected>14 px</option>
+                <option value="20">20 px</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>支持折叠</span>
+              <select id="bwgCollapse" class="input-sm">
+                <option value="yes" selected>允许运行态折叠</option>
+                <option value="no">固定展开</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bwgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bwgRun">封装分组</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bwgClose").onclick = close;
+    mask.querySelector("#bwgCancel").onclick = close;
+    mask.querySelector("#bwgRun").onclick = () => {
+      const res = this.wrapSelectionAsGroupBox({
+        title: mask.querySelector("#bwgTitle").value,
+        pad: Number(mask.querySelector("#bwgPad").value || 14),
+        collapsible: mask.querySelector("#bwgCollapse").value !== "no",
       });
       if (res.ok) close();
     };

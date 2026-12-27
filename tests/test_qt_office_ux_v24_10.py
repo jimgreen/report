@@ -8553,3 +8553,278 @@ console.log("ROUND39_NODE_PASS");
     html_s = export_document_to_html(d_out, title="round39_doc").decode("utf-8")
     assert "图表目录" in html_s and "综合可用率" in html_s and "99.82%" in html_s
 
+
+def test_round40_qt_similar_groupbox_sheet_posneg_lookup_and_doc_prune_mask_e2e():
+    """第 40 轮：验证 Qt 相似选择与 QGroupBox 封装、Excel 正负双列公式与跨表关联填充、Word 表格清空白行列与敏感脱敏端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 一键选择相似组件 + 封装多选为 QGroupBox 分组面板
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 40,
+  config: {
+    canvas: { width: 1280, height: 720, gridSize: 10 },
+    interactions: [{ sourceId: "k1", targetId: "ch1" }],
+    pages: [{
+      name: "运行总览",
+      widgets: [
+        { id: "k1", type: "kpi", title: "1#功率", dataset: "ds_gen", x: 60, y: 80, w: 200, h: 100, alertRules: [{ op: "gt", value: 90 }] },
+        { id: "k2", type: "kpi", title: "2#功率", dataset: "ds_gen", x: 280, y: 80, w: 200, h: 100, alertRules: [] },
+        { id: "ch1", type: "line", title: "负荷曲线", dataset: "ds_gen", x: 60, y: 210, w: 420, h: 200 },
+        { id: "ch2", type: "bar", title: "未绑定柱图", x: 520, y: 210, w: 300, h: 200 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "k1";
+const simType = scr.selectSimilarWidgets("same_type");
+assert.equal(simType.ok, true);
+assert.equal(simType.count, 2);
+assert.deepEqual(simType.ids.sort(), ["k1", "k2"]);
+
+const simDs = scr.selectSimilarWidgets("same_dataset");
+assert.equal(simDs.ok, true);
+assert.equal(simDs.count, 3);
+
+const simUnbound = scr.selectSimilarWidgets("unbound_data");
+assert.equal(simUnbound.ok, true);
+assert.deepEqual(simUnbound.ids, ["ch2"]);
+
+const simAlerts = scr.selectSimilarWidgets("has_alerts");
+assert.equal(simAlerts.ok, true);
+assert.deepEqual(simAlerts.ids, ["k1"]);
+
+// 封装 k1 + k2 为 QGroupBox
+scr.selectedId = "k1";
+scr.multiSelected = new Set(["k1", "k2"]);
+const gb = scr.wrapSelectionAsGroupBox({ title: "机组指标分区", pad: 14, collapsible: true });
+assert.equal(gb.ok, true);
+assert.equal(gb.childCount, 2);
+const box = scr.widgets.find((w) => w.id === gb.groupBoxId);
+assert.equal(box.type, "ctrl_group_box");
+assert.equal(box.title, "机组指标分区");
+assert.equal(box.x, 46); // 60 - 14
+assert.equal(box.y, 46); // 80 - 34
+const k1After = scr.widgets.find((w) => w.id === "k1");
+const k2After = scr.widgets.find((w) => w.id === "k2");
+assert.equal(k1After.parentId, gb.groupBoxId);
+assert.equal(k2After.parentId, gb.groupBoxId);
+assert.equal(k1After.x, 14);
+assert.equal(k2After.x, 234);
+
+// 2. Excel 正负数值拆分为双列公式 + 跨工作表关联匹配填充
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 40,
+  config: {
+    sheets: [
+      {
+        name: "流水明细",
+        rows: 8, cols: 6,
+        cells: {
+          "0,0": { value: "站点编号" }, "0,1": { value: "净功率" },
+          "1,0": { value: "ST01" },     "1,1": { value: 120.5 },
+          "2,0": { value: "ST02" },     "2,1": { value: -45.2 },
+          "3,0": { value: "ST99" },     "3,1": { value: 0 },
+        },
+      },
+      {
+        name: "站点字典",
+        rows: 5, cols: 3,
+        cells: {
+          "0,0": { value: "编码" }, "0,1": { value: "站点名称" },
+          "1,0": { value: "ST01" }, "1,1": { value: "东区一号变" },
+          "2,0": { value: "ST02" }, "2,1": { value: "西区二号站" },
+        },
+      },
+    ],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 1 };
+const pn = rpt._splitPosNegColumns({ posHeader: "上网电量", negHeader: "下网电量" });
+assert.equal(pn.ok, true);
+assert.equal(pn.formulaCount, 3);
+assert.equal(rpt.sheet.cells["0,2"].value, "上网电量");
+assert.equal(rpt.sheet.cells["0,3"].value, "下网电量");
+assert.equal(rpt.sheet.cells["1,2"].value, "=IF(B2>0, B2, 0)");
+assert.equal(rpt.sheet.cells["2,3"].value, "=IF(B3<0, ABS(B3), 0)");
+
+// 跨表关联填充站点名称（静态精确值模式）
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 3 };
+const lk = rpt._crossSheetLookupFill({
+  localKeyCol: 0, srcSheetIdx: 1, srcKeyCol: 0, srcValCol: 1, fallback: "未匹配", mode: "value",
+});
+assert.equal(lk.ok, true);
+assert.equal(lk.matchedCount, 2);
+assert.equal(lk.missedCount, 1);
+assert.equal(rpt.sheet.cells["0,4"].value, "站点名称");
+assert.equal(rpt.sheet.cells["1,4"].value, "东区一号变");
+assert.equal(rpt.sheet.cells["2,4"].value, "西区二号站");
+assert.equal(rpt.sheet.cells["3,4"].value, "未匹配");
+assert.equal(rpt.sheet.cells["3,4"].style.bg, "#FEF9C3");
+
+// 3. Word 静态表格清理纯空白行/列 + 全文与表格敏感信息一键脱敏
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "p1", type: "paragraph", text: "值班联系人 13812345678，身份证 110101199001011234，邮箱 ops_admin@grid.cn，主机 10.20.30.40，绑定 #{user_phone_13812345678}" },
+    {
+      id: "t1", type: "table", title: "值班联系表",
+      staticGrid: {
+        rows: 4, cols: 4,
+        colWidths: { "0": 100, "1": 80, "2": 180, "3": 80 },
+        cells: {
+          "0,0": { display: "姓名" }, "0,1": { display: "" }, "0,2": { display: "电话" }, "0,3": { display: "" },
+          "1,0": { display: "张工" }, "1,1": { display: "" }, "1,2": { display: "13987654321" }, "1,3": { display: "" },
+          "2,0": { display: "" },     "2,1": { display: "" }, "2,2": { display: "" }, "2,3": { display: "" },
+          "3,0": { display: "李工" }, "3,1": { display: "" }, "3,2": { display: "li@corp.org" }, "3,3": { display: "" },
+        },
+      },
+    },
+  ],
+};
+doc.selectedId = "t1";
+const pr = doc._pruneEmptyStaticTableRowsCols("active", "both");
+assert.equal(pr.ok, true);
+assert.equal(pr.removedRows, 1);
+assert.equal(pr.removedCols, 2);
+const sgAfter = doc.config.blocks[1].staticGrid;
+assert.equal(sgAfter.rows, 3);
+assert.equal(sgAfter.cols, 2);
+assert.equal(Array.isArray(sgAfter.colWidths), false);
+assert.equal(sgAfter.colWidths["0"], 100);
+assert.equal(sgAfter.colWidths["1"], 180);
+assert.equal(sgAfter.cells["2,0"].display, "李工");
+assert.equal(sgAfter.cells["2,1"].display, "li@corp.org");
+
+const mk = doc._maskDocumentSensitiveInfo({ phone: true, idcard: true, email: true, ip: true });
+assert.equal(mk.ok, true);
+assert.equal(mk.maskedCount, 6); // p1 4 处 + t1 2 处，保护 #{user_phone_13812345678}
+assert.ok(doc.config.blocks[0].text.includes("138****5678"));
+assert.ok(doc.config.blocks[0].text.includes("1101**********1234"));
+assert.ok(doc.config.blocks[0].text.includes("o***@grid.cn"));
+assert.ok(doc.config.blocks[0].text.includes("10.***.***.40"));
+assert.ok(doc.config.blocks[0].text.includes("#{user_phone_13812345678}")); // 动态表达式完好
+assert.equal(sgAfter.cells["1,1"].display, "139****4321");
+assert.equal(sgAfter.cells["2,1"].display, "l***@corp.org");
+
+// 4. 三端命令面板均收录第 40 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("select_similar") && scrIds.includes("wrap_group_box"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("split_pos_neg") && shIds.includes("cross_sheet_lookup"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_prune_empty") && docIds.includes("mask_doc_sensitive"));
+
+console.log("ROUND40_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-40 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND40_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：Excel 正负分列 =IF / =IF(...ABS) 精确求值与 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "潮流分列",
+            "rows": 3, "cols": 4,
+            "cells": {
+                "0,0": {"value": "站点"}, "0,1": {"value": "净功率"}, "0,2": {"value": "上网电量"}, "0,3": {"value": "下网电量"},
+                "1,0": {"value": "东区"}, "1,1": {"value": 120.5},
+                "1,2": {"value": "=IF(B2>0, B2, 0)", "style": {"format": "number2"}},
+                "1,3": {"value": "=IF(B2<0, ABS(B2), 0)", "style": {"format": "number2"}},
+                "2,0": {"value": "西区"}, "2,1": {"value": -45.2},
+                "2,2": {"value": "=IF(B3>0, B3, 0)", "style": {"format": "number2"}},
+                "2,3": {"value": "=IF(B3<0, ABS(B3), 0)", "style": {"format": "number2"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 120.5) < 1e-6 and abs(float(ws["D2"].value) - 0.0) < 1e-6
+    assert abs(float(ws["C3"].value) - 0.0) < 1e-6 and abs(float(ws["D3"].value) - 45.2) < 1e-6
+
+    # 6. Word 清理空行列与敏感脱敏后 .docx / .html 双线真导出验证
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "联系人 138****5678 / o***@grid.cn"},
+            {
+                "id": "t1", "type": "table", "title": "值班脱敏表", "autoCaption": True,
+                "staticGrid": {
+                    "rows": 2, "cols": 2, "colWidths": {"0": 120, "1": 200},
+                    "cells": {
+                        "0,0": {"display": "姓名"}, "0,1": {"display": "联系方式"},
+                        "1,0": {"display": "张工"}, "1,1": {"display": "139****4321"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round40_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "138****5678" in xml_s and "139****4321" in xml_s and "表 1 · 值班脱敏表" in xml_s
+    html_s = export_document_to_html(d_out, title="round40_doc").decode("utf-8")
+    assert "138****5678" in html_s and "139****4321" in html_s
+
+

@@ -15266,6 +15266,8 @@ export class SheetDesigner {
       { id: "achieve_rate_col", label: "选区「计划+实际」两列派生「达成率 (%)」预警公式列", kbd: "", kw: "达成率 完成率 计划 实际 考核 achievement rate", run: () => this._addAchievementRateColumn() },
       { id: "period_compare", label: "两列对比一键派生「变动额 (Δ) + 变动率 (%)」双列公式", kbd: "", kw: "同比 环比 变动额 变动率 增减 双列 对比 period compare delta yoy mom", run: () => this._openPeriodCompareModal() },
       { id: "linear_forecast", label: "选区历史序列最小二乘线性趋势外推预测 (FORECAST)", kbd: "", kw: "预测 趋势 外推 回归 线性 未来 forecast linear trend", run: () => this._openLinearForecastModal() },
+      { id: "split_pos_neg", label: "选区正负数值一键拆分为「正项/收入 + 负项/支出」两列公式", kbd: "", kw: "正负 拆列 收入 支出 借方 贷方 上网 下网 split positive negative", run: () => this._openSplitPosNegModal() },
+      { id: "cross_sheet_lookup", label: "跨工作表向导式关联匹配填充 (VLOOKUP / XLOOKUP)", kbd: "", kw: "跨表 匹配 关联 查找 填充 对账 vlookup xlookup lookup", run: () => this._openCrossSheetLookupModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -18520,6 +18522,356 @@ export class SheetDesigner {
       const res = this._addLinearForecastRows({
         periods: Number(mask.querySelector("#slfPeriods").value || 3),
         decimals: Number(mask.querySelector("#slfDec").value ?? 2),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴财务借贷分列与电力正反向潮流分列：将选区首列含正负数的数值一键在右侧拆分为两列动态公式
+   * （=IF(B2>0, B2, 0) 与 =IF(B2<0, ABS(B2), 0)，支持千分位格式、淡绿/淡红区分底纹与单步撤销）
+   * @param {object} opts { posHeader?: string, negHeader?: string }
+   */
+  _splitPosNegColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法拆分正负列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstPosCol = c2 + 1;
+    const dstNegCol = c2 + 2;
+    const srcL = colToLetters(srcCol);
+    const posHeader = String(opts.posHeader || "正项/流入").trim() || "正项/流入";
+    const negHeader = String(opts.negHeader || "负项/流出").trim() || "负项/流出";
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const n = parseN(cells[`${r},${srcCol}`]?.value);
+      if (n !== null) rowsHit.push({ r, n });
+    }
+    if (!rowsHit.length) {
+      showToast("选区首列未检测到有效的数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`拆分正负两列公式 (${rowsHit.length} 行)`);
+    if (dstNegCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstNegCol + 1;
+
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstPosCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      const baseHdr = { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true };
+      cells[`${hdrRow},${dstPosCol}`] = { value: posHeader, style: { ...baseHdr, bg: "#DCFCE7", color: "#15803D" } };
+      cells[`${hdrRow},${dstNegCol}`] = { value: negHeader, style: { ...baseHdr, bg: "#FEE2E2", color: "#B91C1C" } };
+    }
+
+    rowsHit.forEach(({ r, n }) => {
+      const ref = `${srcL}${r + 1}`;
+      const posStyle = { format: "number2", align: "right", border: true };
+      const negStyle = { format: "number2", align: "right", border: true };
+      if (Number.isFinite(n) && n > 0) { posStyle.bg = "#F0FDF4"; posStyle.color = "#15803D"; }
+      if (Number.isFinite(n) && n < 0) { negStyle.bg = "#FEF2F2"; negStyle.color = "#B91C1C"; }
+      cells[`${r},${dstPosCol}`] = { value: `=IF(${ref}>0, ${ref}, 0)`, style: posStyle };
+      cells[`${r},${dstNegCol}`] = { value: `=IF(${ref}<0, ABS(${ref}), 0)`, style: negStyle };
+    });
+
+    this.sel = { r1, c1: dstPosCol, r2, c2: dstNegCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已拆分为「${posHeader}」与「${negHeader}」双列动态公式（共 ${rowsHit.length} 行）`, "ok");
+    return { ok: true, dstPosCol, dstNegCol, formulaCount: rowsHit.length };
+  }
+
+  /** 打开「正负数值一键拆分为正项/负项双列公式」弹窗 */
+  _openSplitPosNegModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetSplitPosNegModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetSplitPosNegModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>正负数值拆分为双列公式</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sspnClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>列标题预设</span>
+            <select id="sspnPreset" class="input-sm">
+              <option value="income">收入 / 支出（财务流水）</option>
+              <option value="debit">借方 / 贷方（会计分录）</option>
+              <option value="flow">上网电量 / 下网电量（正向/反向潮流）</option>
+              <option value="inout">入库 / 出库（库存变动）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>正项列标题</span>
+              <input id="sspnPosHdr" class="input-sm" value="收入" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>负项列标题</span>
+              <input id="sspnNegHdr" class="input-sm" value="支出" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sspnCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sspnRun">生成双列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const presetMap = {
+      income: ["收入", "支出"],
+      debit: ["借方", "贷方"],
+      flow: ["上网电量", "下网电量"],
+      inout: ["入库", "出库"],
+    };
+    const presetSel = mask.querySelector("#sspnPreset");
+    const posInp = mask.querySelector("#sspnPosHdr");
+    const negInp = mask.querySelector("#sspnNegHdr");
+    presetSel.onchange = () => {
+      const pair = presetMap[presetSel.value] || ["正项", "负项"];
+      posInp.value = pair[0];
+      negInp.value = pair[1];
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sspnClose").onclick = close;
+    mask.querySelector("#sspnCancel").onclick = close;
+    mask.querySelector("#sspnRun").onclick = () => {
+      const res = this._splitPosNegColumns({ posHeader: posInp.value, negHeader: negInp.value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel VLOOKUP / XLOOKUP 向导：按匹配键列从同工作簿另一工作表一键关联带回字段列
+   * （默认静态精确值模式前后端/导出 100% 稳定，另可选动态 =XLOOKUP(...) 公式模式，单步撤销）
+   * @param {object} opts { localKeyCol, srcSheetIdx, srcKeyCol, srcValCol, fallback?, mode?: 'value'|'formula' }
+   */
+  _crossSheetLookupFill(opts = {}) {
+    if (!this.sheet) return { ok: false, matchedCount: 0, missedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法执行跨表关联填充", "warn");
+      return { ok: false, matchedCount: 0, missedCount: 0 };
+    }
+    const sheets = this.report?.config?.sheets || [];
+    const srcIdx = Number(opts.srcSheetIdx);
+    const srcSheet = Number.isInteger(srcIdx) && srcIdx >= 0 && srcIdx < sheets.length ? sheets[srcIdx] : null;
+    if (!srcSheet || srcSheet === this.sheet) {
+      showToast("请选择工作簿中另一个来源工作表进行跨表匹配", "warn");
+      return { ok: false, matchedCount: 0, missedCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const localKeyCol = Number.isInteger(opts.localKeyCol) ? opts.localKeyCol : c1;
+    const srcKeyCol = Number.isInteger(opts.srcKeyCol) ? opts.srcKeyCol : 0;
+    const srcValCol = Number.isInteger(opts.srcValCol) ? opts.srcValCol : 1;
+    const fallback = opts.fallback !== undefined ? opts.fallback : "—";
+    const mode = opts.mode === "formula" ? "formula" : "value";
+    const dstCol = Math.max(c2, localKeyCol) + 1;
+
+    const srcCells = srcSheet.cells || {};
+    const srcRows = Math.max(Number(srcSheet.rows || 0), 1);
+    let maxSrcRow = 0;
+    Object.keys(srcCells).forEach((k) => {
+      const rr = Number(k.split(",")[0]);
+      if (Number.isFinite(rr) && rr > maxSrcRow) maxSrcRow = rr;
+    });
+    const scanSrcEnd = Math.max(srcRows - 1, maxSrcRow);
+    const dict = new Map();
+    const srcHdrText = String(srcCells[`0,${srcValCol}`]?.value || "").trim() || `${srcSheet.name || "关联"}_${colToLetters(srcValCol)}`;
+    for (let r = 1; r <= scanSrcEnd; r++) {
+      const kv = srcCells[`${r},${srcKeyCol}`]?.value;
+      const ks = kv === undefined || kv === null ? "" : String(kv).trim();
+      if (!ks || dict.has(ks)) continue;
+      const vc = srcCells[`${r},${srcValCol}`];
+      dict.set(ks, { value: vc?.value ?? "", style: vc?.style ? { ...vc.style } : {} });
+    }
+    if (!dict.size) {
+      showToast(`来源工作表「${srcSheet.name || srcIdx + 1}」所选键列未检测到有效记录`, "warn");
+      return { ok: false, matchedCount: 0, missedCount: 0 };
+    }
+
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const startDataRow = r1 === 0 && !dict.has(String(cells[`0,${localKeyCol}`]?.value || "").trim()) ? 1 : r1;
+    const targetRows = [];
+    for (let r = startDataRow; r <= r2; r++) {
+      const kv = cells[`${r},${localKeyCol}`]?.value;
+      const ks = kv === undefined || kv === null ? "" : String(kv).trim();
+      if (ks) targetRows.push({ r, ks });
+    }
+    if (!targetRows.length) {
+      showToast("本表选区匹配键列未检测到非空键值行", "info");
+      return { ok: false, matchedCount: 0, missedCount: 0 };
+    }
+
+    this.snapshot(`跨表关联匹配填充「${srcHdrText}」 (${targetRows.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    if (startDataRow > r1) {
+      cells[`${r1},${dstCol}`] = {
+        value: srcHdrText,
+        style: { ...(cells[`${r1},${localKeyCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    let matchedCount = 0;
+    let missedCount = 0;
+    const srcSheetName = srcSheet.name || `Sheet${srcIdx + 1}`;
+    const localKeyL = colToLetters(localKeyCol);
+    const srcKeyL = colToLetters(srcKeyCol);
+    const srcValL = colToLetters(srcValCol);
+    const fbLiteral = typeof fallback === "number" ? String(fallback) : `"${String(fallback).replace(/"/g, '""')}"`;
+
+    targetRows.forEach(({ r, ks }) => {
+      const hit = dict.get(ks);
+      if (hit) matchedCount++;
+      else missedCount++;
+      if (mode === "formula") {
+        cells[`${r},${dstCol}`] = {
+          value: `=XLOOKUP(${localKeyL}${r + 1}, ${srcSheetName}!$${srcKeyL}$2:$${srcKeyL}$${scanSrcEnd + 1}, ${srcSheetName}!$${srcValL}$2:$${srcValL}$${scanSrcEnd + 1}, ${fbLiteral})`,
+          style: { border: true, ...(hit ? hit.style : { bg: "#FEF9C3", color: "#92400E" }) },
+        };
+      } else if (hit) {
+        cells[`${r},${dstCol}`] = {
+          value: hit.value,
+          style: { border: true, ...hit.style },
+        };
+      } else {
+        cells[`${r},${dstCol}`] = {
+          value: fallback,
+          style: { border: true, bg: "#FEF9C3", color: "#92400E", align: "center" },
+        };
+      }
+    });
+
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`跨表匹配完成：命中 ${matchedCount} 行${missedCount ? `，未命中 ${missedCount} 行（已淡黄标亮）` : ""}`, "ok");
+    return { ok: true, dstCol, matchedCount, missedCount, header: srcHdrText };
+  }
+
+  /** 打开「跨工作表向导式关联匹配填充」弹窗 */
+  _openCrossSheetLookupModal() {
+    if (!this.sheet) return;
+    const sheets = this.report?.config?.sheets || [];
+    const others = sheets.map((s, idx) => ({ idx, name: s.name || `Sheet${idx + 1}`, sheet: s })).filter((x) => x.idx !== this.activeSheetIdx);
+    if (!others.length) {
+      showToast("当前工作簿仅有 1 张工作表，请先新建或导入其他参考工作表", "info");
+      return;
+    }
+    const { r1, c1 } = this.normSel;
+    const buildColOptions = (sh) => {
+      const cells = sh?.cells || {};
+      const cols = Math.min(Math.max(Number(sh?.cols || 10), 6), 30);
+      const out = [];
+      for (let c = 0; c < cols; c++) {
+        const h = String(cells[`0,${c}`]?.value || cells[`${r1},${c}`]?.value || "").trim();
+        out.push({ c, label: `${colToLetters(c)} 列${h ? ` · ${h.slice(0, 12)}` : ""}` });
+      }
+      return out;
+    };
+    const localCols = buildColOptions(this.sheet);
+    const old = document.getElementById("sheetCrossLookupModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetCrossLookupModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:450px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>跨工作表关联匹配填充 (VLOOKUP / XLOOKUP)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sclClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>本表匹配键列</span>
+              <select id="sclLocalKey" class="input-sm">
+                ${localCols.map((o) => `<option value="${o.c}" ${o.c === c1 ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>来源参考工作表</span>
+              <select id="sclSrcSheet" class="input-sm">
+                ${others.map((o) => `<option value="${o.idx}">${esc(o.name)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>来源表匹配键列</span>
+              <select id="sclSrcKey" class="input-sm"></select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>来源表返回字段列</span>
+              <select id="sclSrcVal" class="input-sm"></select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>未命中兜底值</span>
+              <select id="sclFallback" class="input-sm">
+                <option value="—" selected>—</option>
+                <option value="0">0</option>
+                <option value="未匹配">未匹配</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>填充模式</span>
+              <select id="sclMode" class="input-sm">
+                <option value="value" selected>写入精确值（导出 100% 稳定）</option>
+                <option value="formula">写入 =XLOOKUP(...) 公式</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sclCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sclRun">执行匹配填充</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const srcSheetSel = mask.querySelector("#sclSrcSheet");
+    const srcKeySel = mask.querySelector("#sclSrcKey");
+    const srcValSel = mask.querySelector("#sclSrcVal");
+    const refreshSrcCols = () => {
+      const sh = sheets[Number(srcSheetSel.value)];
+      const cols = buildColOptions(sh);
+      srcKeySel.innerHTML = cols.map((o, i) => `<option value="${o.c}" ${i === 0 ? "selected" : ""}>${esc(o.label)}</option>`).join("");
+      srcValSel.innerHTML = cols.map((o, i) => `<option value="${o.c}" ${i === 1 ? "selected" : ""}>${esc(o.label)}</option>`).join("");
+    };
+    srcSheetSel.onchange = refreshSrcCols;
+    refreshSrcCols();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sclClose").onclick = close;
+    mask.querySelector("#sclCancel").onclick = close;
+    mask.querySelector("#sclRun").onclick = () => {
+      const fbRaw = mask.querySelector("#sclFallback").value;
+      const res = this._crossSheetLookupFill({
+        localKeyCol: Number(mask.querySelector("#sclLocalKey").value),
+        srcSheetIdx: Number(srcSheetSel.value),
+        srcKeyCol: Number(srcKeySel.value),
+        srcValCol: Number(srcValSel.value),
+        fallback: fbRaw === "0" ? 0 : fbRaw,
+        mode: mask.querySelector("#sclMode").value,
       });
       if (res.ok) close();
     };

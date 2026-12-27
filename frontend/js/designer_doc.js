@@ -19487,6 +19487,8 @@ export class DocDesigner {
       { id: "tbl_add_rank_col", label: "当前静态表格数值列右侧一键派生「排名」列 (降序)", kbd: "", kw: "表格 排名 排行 考核 rank", run: () => this._runAddRankColOnActiveTable() },
       { id: "tbl_swap_cols", label: "当前静态表格任意两列一键互换位置", kbd: "", kw: "表格 互换 列 对调 swap columns", run: () => this._openSwapTableColsModal() },
       { id: "tbl_fill_empty", label: "静态表格空白数据格一键填规范占位符 (— / 0)", kbd: "", kw: "表格 空白 占位符 填充 短横线 fill empty", run: () => this._openFillEmptyTableModal() },
+      { id: "tbl_prune_empty", label: "静态表格一键清理纯空白行与纯空白列 (保护合并格)", kbd: "", kw: "表格 清理 空行 空列 空白 瘦身 prune empty rows cols", run: () => this._openPruneEmptyTableModal() },
+      { id: "mask_doc_sensitive", label: "全文与表格敏感隐私信息一键脱敏 (手机/身份证/邮箱/IP)", kbd: "", kw: "脱敏 打码 隐私 手机号 身份证 邮箱 ip mask sensitive redact", run: () => this._openDocMaskSensitiveModal() },
       { id: "tbl_reverse_rows", label: "当前静态表格明细行一键上下反转 (保留表头与合计行)", kbd: "", kw: "表格 反转 行序 倒序 正序 reverse rows", run: () => this._runReverseActiveTableRows() },
       { id: "comments_summary_tbl", label: "一键汇总全文批注生成文末「审阅意见跟踪表」", kbd: "", kw: "批注 审阅 意见 汇总 跟踪表 comment review", run: () => this._insertCommentsSummaryTable() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
@@ -22314,6 +22316,346 @@ export class DocDesigner {
         preset: mask.querySelector("#dkpiPreset").value,
         cols: Number(mask.querySelector("#dkpiCols").value || 4),
         theme: mask.querySelector("#dkpiTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 外部表格粘贴清洗：一键删除静态表格中的纯空白行与纯空白列（自动保护合并格与表头行，同步重算 colWidths 字典与单步撤销）
+   * @param {"active"|"all"|string} scope 'active' | 'all' | 指定表格 blockId
+   * @param {"both"|"rows"|"cols"} mode
+   */
+  _pruneEmptyStaticTableRowsCols(scope = "active", mode = "both") {
+    if (!this.config) return { ok: false, removedRows: 0, removedCols: 0, touchedTables: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法清理表格空行列", "warn");
+      return { ok: false, removedRows: 0, removedCols: 0, touchedTables: 0 };
+    }
+    const blks = this.config.blocks || [];
+    const targetTables = scope === "all"
+      ? blks.filter((b) => b && b.type === "table" && b.staticGrid)
+      : (() => {
+          const bid = scope === "active" ? this.selectedId : scope;
+          const found = blks.find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
+          return found ? [found] : [];
+        })();
+    if (!targetTables.length) {
+      showToast("请先选中 1 个静态表格，或选择「全文所有静态表格」", "info");
+      return { ok: false, removedRows: 0, removedCols: 0, touchedTables: 0 };
+    }
+
+    const plans = [];
+    let totalRemR = 0;
+    let totalRemC = 0;
+
+    targetTables.forEach((tb) => {
+      const sg = tb.staticGrid;
+      const rows = Math.max(1, Number(sg.rows || 0));
+      const cols = Math.max(1, Number(sg.cols || 0));
+      const cells = sg.cells || {};
+      const merges = Array.isArray(sg.merges) ? sg.merges : [];
+      const mergedRows = new Set();
+      const mergedCols = new Set();
+      merges.forEach((m) => {
+        if (!m) return;
+        for (let rr = m.r1; rr <= m.r2; rr++) mergedRows.add(rr);
+        for (let cc = m.c1; cc <= m.c2; cc++) mergedCols.add(cc);
+      });
+
+      const isCellEmpty = (r, c) => {
+        const cell = cells[`${r},${c}`];
+        if (!cell) return true;
+        const d = String(cell.display ?? "").trim();
+        const v = String(cell.value ?? "").trim();
+        return !d && !v;
+      };
+
+      const keepRows = [];
+      for (let r = 0; r < rows; r++) {
+        let drop = false;
+        if ((mode === "both" || mode === "rows") && r > 0 && !mergedRows.has(r)) {
+          let allEmpty = true;
+          for (let c = 0; c < cols; c++) {
+            if (!isCellEmpty(r, c)) { allEmpty = false; break; }
+          }
+          if (allEmpty) drop = true;
+        }
+        if (!drop) keepRows.push(r);
+      }
+      if (!keepRows.length) keepRows.push(0);
+
+      const keepCols = [];
+      for (let c = 0; c < cols; c++) {
+        let drop = false;
+        if ((mode === "both" || mode === "cols") && !mergedCols.has(c)) {
+          let allEmpty = true;
+          for (const r of keepRows) {
+            if (!isCellEmpty(r, c)) { allEmpty = false; break; }
+          }
+          if (allEmpty) drop = true;
+        }
+        if (!drop) keepCols.push(c);
+      }
+      if (!keepCols.length) keepCols.push(0);
+
+      const remR = rows - keepRows.length;
+      const remC = cols - keepCols.length;
+      if (remR > 0 || remC > 0) {
+        plans.push({ tb, keepRows, keepCols, remR, remC });
+        totalRemR += remR;
+        totalRemC += remC;
+      }
+    });
+
+    if (!plans.length) {
+      showToast("未检测到可安全清理的纯空白行或纯空白列", "info");
+      return { ok: true, removedRows: 0, removedCols: 0, touchedTables: 0 };
+    }
+
+    this._pushUndo?.(`清理表格空行列 (-${totalRemR}行/-${totalRemC}列)`);
+    plans.forEach(({ tb, keepRows, keepCols }) => {
+      const sg = tb.staticGrid;
+      const oldCells = sg.cells || {};
+      const oldCw = sg.colWidths && !Array.isArray(sg.colWidths) ? sg.colWidths : {};
+      const rowMap = new Map(keepRows.map((oldR, ni) => [oldR, ni]));
+      const colMap = new Map(keepCols.map((oldC, ni) => [oldC, ni]));
+
+      const nextCells = {};
+      keepRows.forEach((oldR, nr) => {
+        keepCols.forEach((oldC, nc) => {
+          const cObj = oldCells[`${oldR},${oldC}`];
+          if (cObj) nextCells[`${nr},${nc}`] = cObj;
+        });
+      });
+      const nextCw = {};
+      keepCols.forEach((oldC, nc) => {
+        const wv = Number(oldCw[String(oldC)]);
+        if (Number.isFinite(wv) && wv > 0) nextCw[String(nc)] = wv;
+      });
+      if (Array.isArray(sg.merges) && sg.merges.length) {
+        sg.merges = sg.merges
+          .map((m) => {
+            const nr1 = rowMap.get(m.r1), nr2 = rowMap.get(m.r2);
+            const nc1 = colMap.get(m.c1), nc2 = colMap.get(m.c2);
+            if (nr1 === undefined || nr2 === undefined || nc1 === undefined || nc2 === undefined) return null;
+            return { ...m, r1: nr1, r2: nr2, c1: nc1, c2: nc2 };
+          })
+          .filter(Boolean);
+      }
+      sg.rows = keepRows.length;
+      sg.cols = keepCols.length;
+      sg.cells = nextCells;
+      sg.colWidths = nextCw;
+      if (Array.isArray(tb.columns)) {
+        tb.columns = keepCols.map((oldC) => tb.columns[oldC] ?? "");
+      }
+    });
+
+    this.renderStage?.();
+    showToast(`已清理 ${plans.length} 张静态表：删除 ${totalRemR} 空行、${totalRemC} 空列`, "ok");
+    return { ok: true, removedRows: totalRemR, removedCols: totalRemC, touchedTables: plans.length };
+  }
+
+  /** 打开「静态表格一键清理纯空白行与纯空白列」弹窗 */
+  _openPruneEmptyTableModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docPruneEmptyTableModal");
+    if (old) old.remove();
+    const activeIsStaticTbl = Boolean((this.config.blocks || []).find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid));
+    const mask = document.createElement("div");
+    mask.id = "docPruneEmptyTableModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>清理静态表格纯空白行 / 列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dpetClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="dpetScope" class="input-sm">
+              <option value="active" ${activeIsStaticTbl ? "selected" : ""}>当前选中静态表格</option>
+              <option value="all" ${!activeIsStaticTbl ? "selected" : ""}>全文所有静态表格</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>清理维度</span>
+            <select id="dpetMode" class="input-sm">
+              <option value="both" selected>同时清理纯空行与纯空列</option>
+              <option value="rows">仅清理纯空白行（保留表头）</option>
+              <option value="cols">仅清理纯空白列</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dpetCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dpetRun">立即清理</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dpetClose").onclick = close;
+    mask.querySelector("#dpetCancel").onclick = close;
+    mask.querySelector("#dpetRun").onclick = () => {
+      const res = this._pruneEmptyStaticTableRowsCols(mask.querySelector("#dpetScope").value, mask.querySelector("#dpetMode").value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴公文与对外交付报告隐私审校：一键对全文段落、标题、提示框与全部静态表格中的敏感信息（手机号/身份证/邮箱/IPv4）安全脱敏打码，
+   * 自动跳过并保护 #{...} 动态表达式，支持单步撤销
+   * @param {object} opts { phone?: boolean, idcard?: boolean, email?: boolean, ip?: boolean }
+   */
+  _maskDocumentSensitiveInfo(opts = {}) {
+    if (!this.config) return { ok: false, maskedCount: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法执行敏感信息脱敏", "warn");
+      return { ok: false, maskedCount: 0 };
+    }
+    const doPhone = opts.phone !== false;
+    const doIdCard = opts.idcard !== false;
+    const doEmail = opts.email !== false;
+    const doIp = Boolean(opts.ip);
+    if (!doPhone && !doIdCard && !doEmail && !doIp) {
+      showToast("请至少勾选 1 项需要脱敏的信息类型", "info");
+      return { ok: false, maskedCount: 0 };
+    }
+
+    let maskedCount = 0;
+    const maskPlain = (seg) => {
+      let s = seg;
+      if (doIdCard) {
+        s = s.replace(/(^|[^\d])(\d{4})\d{10}(\d{3}[\dXx])(?=$|[^\d])/g, (_, p, a, b) => {
+          maskedCount++;
+          return `${p}${a}**********${b}`;
+        });
+      }
+      if (doPhone) {
+        s = s.replace(/(^|[^\d])(1[3-9]\d)\d{4}(\d{4})(?=$|[^\d])/g, (_, p, a, b) => {
+          maskedCount++;
+          return `${p}${a}****${b}`;
+        });
+      }
+      if (doEmail) {
+        s = s.replace(/\b([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g, (m, first, rest, dom) => {
+          if (rest === "***") return m;
+          maskedCount++;
+          return `${first}***${dom}`;
+        });
+      }
+      if (doIp) {
+        s = s.replace(/(^|[^\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?=$|[^\d.])/g, (m, p, a, b, c, d) => {
+          if ([a, b, c, d].some((x) => Number(x) > 255)) return m;
+          maskedCount++;
+          return `${p}${a}.***.***.${d}`;
+        });
+      }
+      return s;
+    };
+
+    const maskSafeText = (raw) => {
+      if (typeof raw !== "string" || !raw) return raw;
+      return raw.split(/(#\{[^}]*\})/g).map((part) => (/^#\{[^}]*\}$/.test(part) ? part : maskPlain(part))).join("");
+    };
+
+    const blks = this.config.blocks || [];
+    const staged = [];
+    const beforeCnt = () => maskedCount;
+
+    blks.forEach((b) => {
+      if (!b) return;
+      if (typeof b.text === "string" && b.text) {
+        const c0 = beforeCnt();
+        const nt = maskSafeText(b.text);
+        if (maskedCount > c0) staged.push(() => { b.text = nt; });
+      }
+      if (typeof b.html === "string" && b.html) {
+        const c0 = beforeCnt();
+        const nh = b.html.split(/(<[^>]+>)/g).map((p) => (p.startsWith("<") ? p : maskSafeText(p))).join("");
+        if (maskedCount > c0) staged.push(() => { b.html = nh; });
+      }
+      if (Array.isArray(b.items)) {
+        b.items.forEach((it, idx) => {
+          if (typeof it === "string") {
+            const c0 = beforeCnt();
+            const ni = maskSafeText(it);
+            if (maskedCount > c0) staged.push(() => { b.items[idx] = ni; });
+          } else if (it && typeof it.text === "string") {
+            const c0 = beforeCnt();
+            const ni = maskSafeText(it.text);
+            if (maskedCount > c0) staged.push(() => { it.text = ni; });
+          }
+        });
+      }
+      if (b.type === "table" && b.staticGrid?.cells) {
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell) return;
+          if (typeof cell.display === "string" && cell.display) {
+            const c0 = beforeCnt();
+            const nd = maskSafeText(cell.display);
+            if (maskedCount > c0) staged.push(() => { cell.display = nd; });
+          }
+          if (typeof cell.value === "string" && cell.value && !cell.value.startsWith("=")) {
+            const c0 = beforeCnt();
+            const nv = maskSafeText(cell.value);
+            if (maskedCount > c0) staged.push(() => { cell.value = nv; });
+          }
+        });
+      }
+    });
+
+    if (!staged.length) {
+      showToast("未在文档正文及静态表格中检测到需要脱敏的敏感信息", "info");
+      return { ok: true, maskedCount: 0 };
+    }
+
+    this._pushUndo?.(`文档敏感信息脱敏 (${maskedCount} 处)`);
+    staged.forEach((fn) => fn());
+    this.renderStage?.();
+    showToast(`已完成全文及表格敏感信息脱敏（共处理 ${maskedCount} 处）`, "ok");
+    return { ok: true, maskedCount };
+  }
+
+  /** 打开「全文与表格敏感隐私信息一键脱敏」弹窗 */
+  _openDocMaskSensitiveModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docMaskSensitiveModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docMaskSensitiveModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文与表格敏感信息脱敏</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dmsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="dmsPhone" checked /> 手机号（138****1234）</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="dmsIdCard" checked /> 18 位身份证号（1101**********1234）</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="dmsEmail" checked /> 电子邮箱（a***@domain.com）</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="dmsIp" /> IPv4 内网地址（10.***.***.1）</label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dmsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dmsRun">一键脱敏</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dmsClose").onclick = close;
+    mask.querySelector("#dmsCancel").onclick = close;
+    mask.querySelector("#dmsRun").onclick = () => {
+      const res = this._maskDocumentSensitiveInfo({
+        phone: mask.querySelector("#dmsPhone").checked,
+        idcard: mask.querySelector("#dmsIdCard").checked,
+        email: mask.querySelector("#dmsEmail").checked,
+        ip: mask.querySelector("#dmsIp").checked,
       });
       if (res.ok) close();
     };
