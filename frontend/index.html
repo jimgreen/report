@@ -686,6 +686,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="recalcSheet" title="立即重新计算全部公式并刷新网格">重算工作表</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="quickTotals" title="在选区右侧和底部一键生成行合计、列合计与右下角总计公式">交叉总计</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="formulasToValues" title="将选区内的静态公式一键固化为当前计算结果值（保护动态绑定）">公式转值</button>
+                  </div>
+                  <div class="rib-stack">
                     <label class="rib-chk" title="在设计网格实时显示静态公式的计算结果（取消勾选可查看全部公式原文）"><input type="checkbox" id="chkRptEvalPreview" checked /> 显示计算值</label>
                     <button type="button" class="rib-sm-btn" id="btnRptWatchWindow" data-rrib-cmd="watchWindow" title="打开/收起跨 Sheet 实时公式监视窗口">监视窗口</button>
                   </div>
@@ -1083,12 +1087,14 @@
               <button type="button" class="rib-sm-btn" data-bi-mact="flip_v" title="以选区中心轴上下镜像互换各组件位置">上下镜像</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameW" title="等宽">等宽</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameH" title="等高">等高</button>
+              <button type="button" class="rib-sm-btn" data-bi-malign="sameWH" title="统一宽高同尺寸">同尺寸</button>
               <span class="rib-mini-sep"></span>
               <button type="button" class="rib-sm-btn" data-bi-mlayout="row" title="Qt 水平弹性布局 (QHBoxLayout)">水平布局</button>
               <button type="button" class="rib-sm-btn" data-bi-mlayout="column" title="Qt 垂直弹性布局 (QVBoxLayout)">垂直布局</button>
               <button type="button" class="rib-sm-btn" data-bi-mlayout="grid" title="Qt 网格布局 (QGridLayout)">网格布局</button>
               <span class="rib-mini-sep"></span>
               <button type="button" class="rib-sm-btn" data-bi-mact="group" title="组合选中组件 (Ctrl+G)">编组</button>
+              <button type="button" class="rib-sm-btn" data-bi-mact="bulk_table" title="在紧凑表格中一屏批量修改选中组件坐标、尺寸、对象名与变量">批量表</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="copy_to_page" title="复制选中组件到其他子页" style="display:none;">复制到页…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="move_to_page" title="移动选中组件到其他子页（保留原ID与联动）" style="display:none;">移动到页…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="snippet" title="将当前组合/选中组件收藏为个人复用模块" style="color:var(--accent);">★ 收藏模块</button>
@@ -1118,6 +1124,7 @@
               </select>
               <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:72px;font-size:11px;padding:0 5px;" placeholder="筛选..." />
               <button type="button" class="btn btn-xs" id="btnBiAutoObjName" title="按 Qt 规范一键为未命名组件批量分配合法 objectName" style="height:20px;padding:0 4px;font-weight:700;">Aa</button>
+              <button type="button" class="btn btn-xs" id="btnBiBulkTable" title="批量属性表格编辑器（一屏修改全页组件坐标/宽高/对象名/绑定变量）" style="height:20px;padding:0 4px;">⊞</button>
               <button type="button" class="btn btn-xs" id="btnBiLocator" title="跨页/跨弹窗快速定位对象 (Ctrl+Shift+O)" style="height:20px;padding:0 5px;">🔍</button>
             </div>
             <div class="bi-right-split" id="biRightSplit">
@@ -1643,6 +1650,9 @@
                   <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rib-cmd="goTo" title="按页码、标题或书签一键直达定位 (Ctrl+G)">定位直达</button>
                     <button type="button" class="rib-sm-btn" data-rib-cmd="exprInspect" title="清点全文 #{...} 动态绑定并支持一键批量换数据集编码">绑定清点</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="bodyIndent2" title="一键为全文正文段落应用或取消 2 字符首行缩进（跳过标题与列表）">正文缩进2</button>
                   </div>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>

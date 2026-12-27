@@ -11205,6 +11205,10 @@ export class SheetDesigner {
           this._openDescriptiveStatsModal();
         } else if (cmd === "delBlankRows") {
           this._deleteBlankRowsInSelection();
+        } else if (cmd === "quickTotals") {
+          this._addQuickTotalsRowAndCol();
+        } else if (cmd === "formulasToValues") {
+          this._convertFormulasToValues();
         }
       }
     });
@@ -13389,6 +13393,93 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel 二维矩阵「快速行列交叉总计 (Quick Totals Row & Column)」：
+   * 在选区右侧自动追加行合计列、底部追加列合计行及右下角总计格，并自动套用财务汇总样式
+   */
+  _addQuickTotalsRowAndCol() {
+    if (!this.sheet) return null;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const addCol = c2 > c1;
+    const addRow = r2 > r1;
+    if (!addCol && !addRow) {
+      showToast("请先选中至少 2 个单元格组成的数值区域", "info");
+      return null;
+    }
+    this.snapshot("生成选区行列交叉总计");
+    const totalR = addRow ? r2 + 1 : r2;
+    const totalC = addCol ? c2 + 1 : c2;
+    if (totalR + 1 > (this.sheet.rows || 14)) this.sheet.rows = totalR + 1;
+    if (totalC + 1 > (this.sheet.cols || 10)) this.sheet.cols = totalC + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const sumSt = { bold: true, bg: "#F1F5F9", border: true };
+    const grandSt = { bold: true, bg: "#DBEAFE", border: true, borderBottom: "double" };
+    let formulaCount = 0;
+
+    if (addCol) {
+      if (r1 > 0 && !cells[`${r1 - 1},${totalC}`]?.value) {
+        cells[`${r1 - 1},${totalC}`] = { value: "合计", style: { bold: true, bg: "#EFF6FF", border: true, align: "center" } };
+      }
+      for (let r = r1; r <= r2; r++) {
+        cells[`${r},${totalC}`] = { value: `=SUM(${toA1(r, c1)}:${toA1(r, c2)})`, style: { ...sumSt } };
+        formulaCount++;
+      }
+    }
+    if (addRow) {
+      if (c1 > 0 && !cells[`${totalR},${c1 - 1}`]?.value) {
+        cells[`${totalR},${c1 - 1}`] = { value: "合计", style: { bold: true, bg: "#EFF6FF", border: true, align: "center" } };
+      }
+      for (let c = c1; c <= c2; c++) {
+        cells[`${totalR},${c}`] = { value: `=SUM(${toA1(r1, c)}:${toA1(r2, c)})`, style: { ...sumSt, borderBottom: "double" } };
+        formulaCount++;
+      }
+    }
+    if (addRow && addCol) {
+      cells[`${totalR},${totalC}`] = { value: `=SUM(${toA1(r1, totalC)}:${toA1(r2, totalC)})`, style: { ...grandSt } };
+      formulaCount++;
+    }
+    this.sel = { r1, c1, r2: totalR, c2: totalC };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成 ${formulaCount} 个行列合计公式`, "ok");
+    return { totalRow: totalR, totalCol: totalC, formulaCount };
+  }
+
+  /**
+   * 借鉴 Excel「公式批量转为静态值 (Convert Formulas to Values)」：将选区内可静态求值的公式固化为当前数值结果（保留动态绑定）
+   */
+  _convertFormulasToValues() {
+    if (!this.sheet) return 0;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const patches = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const k = `${r},${c}`;
+        const raw = cells[k]?.value;
+        if (typeof raw !== "string") continue;
+        const s = raw.trim();
+        if (!s.startsWith("=") || s.includes("#{") || /^=(?:PY|PYTHON)\b/i.test(s)) continue;
+        const ev = this._evalDesignStaticFormula(s, 0, this.sheet, new Map());
+        if (ev === null || ev === undefined) continue;
+        if (typeof ev === "string" && ev.startsWith("#")) continue;
+        patches.push({ k, val: ev });
+      }
+    }
+    if (!patches.length) {
+      showToast("当前选区无可固化的静态公式（动态绑定与错误公式已跳过）", "info");
+      return 0;
+    }
+    this.snapshot(`公式转静态值 (${patches.length} 格)`);
+    patches.forEach(({ k, val }) => {
+      cells[k] = { ...(cells[k] || {}), value: val };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已将 ${patches.length} 个公式单元格固化为静态值`, "ok");
+    return patches.length;
   }
 
   /**

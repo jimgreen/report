@@ -8300,6 +8300,7 @@ export class DocDesigner {
         else if (cmd === "cjkSpace") this._autoSpaceDocumentCjk();
         else if (cmd === "goTo") this._openGoToModal();
         else if (cmd === "exprInspect") this._openExpressionsInspectorModal();
+        else if (cmd === "bodyIndent2") this._toggleAllBodyFirstLineIndent();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -18057,6 +18058,62 @@ export class DocDesigner {
     });
   }
 
+  /**
+   * 借鉴 Word 长报告结构分析：按 H1/H2 章节统计各章字数、内容块数与全文篇幅占比
+   */
+  _computeSectionWordStats() {
+    const blks = this.config?.blocks || [];
+    const countWords = (txt) => {
+      const s = String(txt || "");
+      const cn = (s.match(/[\u4e00-\u9fa5]/g) || []).length;
+      const en = (s.match(/[A-Za-z0-9_]+/g) || []).length;
+      return cn + en;
+    };
+    const totalWords = blks.reduce((acc, b) => acc + countWords(b?.text || ""), 0);
+    const sections = [];
+    for (let i = 0; i < blks.length; i++) {
+      const b = blks[i];
+      if (b?.type !== "heading" || Number(b.level || 2) > 2) continue;
+      const [sIdx, eIdx] = this._getOutlineSectionBounds(blks, i);
+      let words = 0;
+      for (let j = sIdx; j < eIdx; j++) words += countWords(blks[j]?.text || "");
+      const pct = totalWords > 0 ? Math.round((words / totalWords) * 100) : 0;
+      sections.push({
+        blockId: b.id,
+        level: Number(b.level || 2),
+        title: String(b.text || "（无标题）").trim(),
+        words,
+        blockCount: Math.max(0, eIdx - sIdx - 1),
+        pct,
+      });
+    }
+    return { totalWords, sections };
+  }
+
+  /** 一键为全文普通正文段落统一设置或取消 2 字符首行缩进（自动跳过标题、列表与居中段，带撤销快照） */
+  _toggleAllBodyFirstLineIndent() {
+    if (this.locked) { showToast("当前文档已锁定，无法排版修改", "warn"); return { applied: false, count: 0 }; }
+    if (!this.config) return { applied: false, count: 0 };
+    const bodyParas = (this.config.blocks || []).filter(
+      (b) => b?.type === "paragraph" && !b.listType && (!b.align || b.align === "left" || b.align === "justify")
+    );
+    if (!bodyParas.length) {
+      showToast("当前文档暂无普通正文段落", "info");
+      return { applied: false, count: 0 };
+    }
+    const indentedCnt = bodyParas.filter((b) => Number(b.firstLineIndent || 0) >= 2).length;
+    const enable = indentedCnt < bodyParas.length;
+    this._pushUndo(enable ? "全文正文首行缩进 2 字符" : "取消全文正文首行缩进");
+    bodyParas.forEach((b) => {
+      if (enable) b.firstLineIndent = 2;
+      else delete b.firstLineIndent;
+    });
+    this.renderStage?.();
+    this.renderProps?.();
+    showToast(enable ? `已为 ${bodyParas.length} 个正文段落应用首行缩进 2 字符` : `已取消 ${bodyParas.length} 个正文段落首行缩进`, "ok");
+    return { applied: enable, count: bodyParas.length };
+  }
+
   _openWordCountModal() {
     if (!this.openModal || !this.config) return;
     const blks = this.config.blocks || [];
@@ -18068,8 +18125,26 @@ export class DocDesigner {
     const paraCnt = blks.filter((b) => TEXT_FLOW_TYPES.has(b.type)).length;
     const tblCnt = blks.filter((b) => b.type === "table" || b.type === "report").length;
     const imgCnt = blks.filter((b) => b.type === "chart" || b.type === "shape").length;
+    const secStat = this._computeSectionWordStats();
+    const secHtml = secStat.sections.length
+      ? `<div style="margin-top:10px;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">各章节篇幅分布（点击定位）</div>
+         <div style="max-height:170px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+           <table class="doc-preview-tbl" style="margin:0;">
+             <thead><tr><th>章节</th><th style="text-align:right;width:58px;">字数</th><th style="text-align:right;width:48px;">块数</th><th style="width:78px;">占比</th></tr></thead>
+             <tbody>
+               ${secStat.sections.map((s) => `
+                 <tr data-wc-jump="${esc(s.blockId)}" style="cursor:pointer;" title="点击跳转至该章节">
+                   <td style="padding-left:${s.level === 2 ? 16 : 6}px;">${esc(s.title.slice(0, 24))}</td>
+                   <td class="mono" style="text-align:right;">${s.words}</td>
+                   <td class="mono" style="text-align:right;color:var(--text-tertiary);">${s.blockCount}</td>
+                   <td><div style="display:flex;align-items:center;gap:4px;"><div style="flex:1;height:5px;border-radius:3px;background:var(--bg-elevated);overflow:hidden;"><div style="width:${Math.min(100, s.pct)}%;height:100%;background:var(--accent);"></div></div><span class="mono" style="font-size:10.5px;">${s.pct}%</span></div></td>
+                 </tr>`).join("")}
+             </tbody>
+           </table>
+         </div>`
+      : "";
     this.openModal(
-      "字数统计",
+      "字数与章节篇幅统计",
       `<table class="doc-preview-tbl"><tbody>
         <tr><td>总字数（中文 + 英文词）</td><td class="mono" style="text-align:right;font-weight:700;">${cnCnt + enWords}</td></tr>
         <tr><td>中文字数</td><td class="mono" style="text-align:right;">${cnCnt}</td></tr>
@@ -18080,10 +18155,23 @@ export class DocDesigner {
         <tr><td>表格与嵌入表单数</td><td class="mono" style="text-align:right;">${tblCnt}</td></tr>
         <tr><td>图片 / 图表 / 形状数</td><td class="mono" style="text-align:right;">${imgCnt}</td></tr>
         <tr><td>当前页数</td><td class="mono" style="text-align:right;">${this._totalPages || 1}</td></tr>
-      </tbody></table>`,
+      </tbody></table>${secHtml}`,
       `<button type="button" class="btn btn-primary" id="wcOk">关闭</button>`
     );
     document.getElementById("wcOk")?.addEventListener("click", () => this.closeModal?.());
+    document.querySelectorAll("[data-wc-jump]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const bid = tr.dataset.wcJump;
+        this.closeModal?.();
+        const el = this._getSurface()?.querySelector(`[data-blk-id="${CSS.escape(bid)}"]`);
+        if (el) {
+          this.selectedBlockId = bid;
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          this._placeCaretInFlowNode(el, false);
+          this.renderProps();
+        }
+      });
+    });
   }
 
   async _openVersionDiffModal() {

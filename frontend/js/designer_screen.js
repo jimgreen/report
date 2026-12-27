@@ -929,6 +929,7 @@ export class ScreenDesigner {
         else if (mAct.dataset.biMact === "center_canvas_v") this.centerSelectionOnCanvas("v");
         else if (mAct.dataset.biMact === "flip_h") this.flipSelectionLayout("h");
         else if (mAct.dataset.biMact === "flip_v") this.flipSelectionLayout("v");
+        else if (mAct.dataset.biMact === "bulk_table") this.openBulkPropertyTableModal(true);
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
       }
@@ -939,6 +940,7 @@ export class ScreenDesigner {
       if (n > 0) showToast(`已为 ${n} 个组件自动规范分配 Qt 对象名`, "ok");
       else showToast("当前页所有组件均已具备规范对象名", "info");
     });
+    document.getElementById("btnBiBulkTable")?.addEventListener("click", () => this.openBulkPropertyTableModal(false));
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -3317,6 +3319,11 @@ export class ScreenDesigner {
       const anchor = list.find((x) => x.id === this.selectedId) || list[0];
       const h0 = anchor.h;
       list.forEach((w) => (w.h = h0));
+    } else if (mode === "sameWH") {
+      const anchor = list.find((x) => x.id === this.selectedId) || list[0];
+      const w0 = anchor.w;
+      const h0 = anchor.h;
+      list.forEach((w) => { w.w = w0; w.h = h0; });
     }
     else if (mode === "distH" && list.length >= 3) {
       list.sort((a, b) => a.x - b.x);
@@ -3837,6 +3844,171 @@ export class ScreenDesigner {
         },
       });
     });
+  }
+
+  /**
+   * 借鉴 Qt Designer 批量属性表格：原子批量应用一组组件属性补丁（标题/对象名/X/Y/W/H/绑定变量/锁定），单条撤销快照
+   * @param {Array<{id:string,title?:string,objectName?:string,x?:number,y?:number,w?:number,h?:number,bindVar?:string,locked?:boolean}>} patches
+   */
+  applyBulkPropertyEdits(patches) {
+    if (!Array.isArray(patches) || !patches.length) return { changed: 0, errors: [] };
+    const ws = this.widgets || [];
+    const byId = new Map(ws.map((w) => [w.id, w]));
+    const errors = [];
+    const seenObjNames = new Set();
+    const validPatches = [];
+
+    patches.forEach((p) => {
+      const w = byId.get(p?.id);
+      if (!w) return;
+      const objN = String(p.objectName ?? "").trim();
+      if (objN) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(objN)) {
+          errors.push(`组件 ${w.title || w.id} 对象名「${objN}」非法`);
+          return;
+        }
+        if (seenObjNames.has(objN)) {
+          errors.push(`对象名「${objN}」重复`);
+          return;
+        }
+        seenObjNames.add(objN);
+      }
+      validPatches.push({ w, p, objN });
+    });
+    if (errors.length) return { changed: 0, errors };
+
+    let changed = 0;
+    const diffs = [];
+    validPatches.forEach(({ w, p, objN }) => {
+      const nextTitle = String(p.title ?? w.title ?? "");
+      const nextX = Math.max(0, Math.round(Number(p.x ?? w.x ?? 0)));
+      const nextY = Math.max(0, Math.round(Number(p.y ?? w.y ?? 0)));
+      const nextW = Math.max(24, Math.round(Number(p.w ?? w.w ?? 100)));
+      const nextH = Math.max(20, Math.round(Number(p.h ?? w.h ?? 40)));
+      const nextBindVar = String(p.bindVar ?? "").trim();
+      const nextLocked = Boolean(p.locked);
+      const curObjN = String(w.objectName || "");
+      const curBindVar = String(w.style?.bindVar || "");
+      if (
+        nextTitle !== String(w.title || "") ||
+        objN !== curObjN ||
+        nextX !== Number(w.x || 0) ||
+        nextY !== Number(w.y || 0) ||
+        nextW !== Number(w.w || 0) ||
+        nextH !== Number(w.h || 0) ||
+        nextBindVar !== curBindVar ||
+        nextLocked !== Boolean(w.locked)
+      ) {
+        diffs.push({ w, nextTitle, objN, nextX, nextY, nextW, nextH, nextBindVar, nextLocked });
+      }
+    });
+    if (!diffs.length) return { changed: 0, errors: [] };
+
+    this.snapshot(`批量表格编辑 ${diffs.length} 个组件属性`);
+    diffs.forEach(({ w, nextTitle, objN, nextX, nextY, nextW, nextH, nextBindVar, nextLocked }) => {
+      w.title = nextTitle;
+      if (objN) w.objectName = objN;
+      else delete w.objectName;
+      w.x = nextX;
+      w.y = nextY;
+      w.w = nextW;
+      w.h = nextH;
+      w.style = w.style || {};
+      if (nextBindVar) w.style.bindVar = nextBindVar;
+      else delete w.style.bindVar;
+      w.locked = nextLocked;
+      changed++;
+    });
+    this.renderAll?.();
+    return { changed, errors: [] };
+  }
+
+  /** 打开 Qt 风格「批量组件属性表格编辑器」（无缝内嵌单元格控件，一屏批改全部坐标/尺寸/对象名/绑定变量） */
+  openBulkPropertyTableModal(selectedOnly = false) {
+    const ws = this.widgets || [];
+    if (!ws.length) { showToast("当前子页暂无组件", "info"); return; }
+    const list = selectedOnly && this.multiSelected && this.multiSelected.size >= 2
+      ? ws.filter((w) => this.multiSelected.has(w.id))
+      : ws;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const varNames = Object.keys(this.dashboard?.config?.vars || {});
+    const old = document.getElementById("biBulkPropModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biBulkPropModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:860px;max-width:96vw;">
+        <div class="modal-head">
+          <h3>批量组件属性表 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${list.length} 项)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bptClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 10px;max-height:66vh;overflow:auto;">
+          <datalist id="bptVarList">${varNames.map((v) => `<option value="${escH(v)}"></option>`).join("")}</datalist>
+          <table class="bi-bulk-tbl">
+            <thead>
+              <tr>
+                <th style="width:92px;">类型</th>
+                <th style="width:140px;">标题</th>
+                <th style="width:118px;">对象名</th>
+                <th style="width:62px;">X</th>
+                <th style="width:62px;">Y</th>
+                <th style="width:62px;">W</th>
+                <th style="width:62px;">H</th>
+                <th style="width:118px;">绑定变量</th>
+                <th style="width:44px;text-align:center;">锁</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list.map((w) => `
+                <tr data-bpt-id="${escH(w.id)}">
+                  <td class="mono" style="padding:0 6px;color:var(--text-secondary);font-size:11px;">${escH(w.type)}</td>
+                  <td><input class="bi-bulk-inp" data-k="title" value="${escH(w.title || "")}" /></td>
+                  <td><input class="bi-bulk-inp mono" data-k="objectName" value="${escH(w.objectName || "")}" placeholder="—" /></td>
+                  <td><input type="number" class="bi-bulk-inp mono num" data-k="x" value="${Math.round(w.x || 0)}" /></td>
+                  <td><input type="number" class="bi-bulk-inp mono num" data-k="y" value="${Math.round(w.y || 0)}" /></td>
+                  <td><input type="number" class="bi-bulk-inp mono num" data-k="w" value="${Math.round(w.w || 100)}" /></td>
+                  <td><input type="number" class="bi-bulk-inp mono num" data-k="h" value="${Math.round(w.h || 40)}" /></td>
+                  <td><input class="bi-bulk-inp mono" data-k="bindVar" list="bptVarList" value="${escH(w.style?.bindVar || "")}" placeholder="—" /></td>
+                  <td style="text-align:center;"><input type="checkbox" data-k="locked" ${w.locked ? "checked" : ""} /></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <span id="bptErrTip" style="font-size:11.5px;color:var(--danger);"></span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="bptCancel">取消</button>
+            <button type="button" class="btn btn-xs btn-primary" id="bptApply">应用全部修改</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bptClose").onclick = close;
+    mask.querySelector("#bptCancel").onclick = close;
+    mask.querySelector("#bptApply").onclick = () => {
+      const patches = [...mask.querySelectorAll("tbody tr[data-bpt-id]")].map((tr) => ({
+        id: tr.dataset.bptId,
+        title: tr.querySelector('[data-k="title"]').value,
+        objectName: tr.querySelector('[data-k="objectName"]').value,
+        x: Number(tr.querySelector('[data-k="x"]').value),
+        y: Number(tr.querySelector('[data-k="y"]').value),
+        w: Number(tr.querySelector('[data-k="w"]').value),
+        h: Number(tr.querySelector('[data-k="h"]').value),
+        bindVar: tr.querySelector('[data-k="bindVar"]').value,
+        locked: tr.querySelector('[data-k="locked"]').checked,
+      }));
+      const res = this.applyBulkPropertyEdits(patches);
+      if (res.errors.length) {
+        mask.querySelector("#bptErrTip").textContent = res.errors[0];
+        return;
+      }
+      close();
+      if (res.changed > 0) showToast(`已批量更新 ${res.changed} 个组件属性`, "ok");
+      else showToast("未检测到属性变更", "info");
+    };
   }
 
   /**

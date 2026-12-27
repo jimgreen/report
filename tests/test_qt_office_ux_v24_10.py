@@ -1804,3 +1804,173 @@ console.log("ROUND11_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-11 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND11_ALL_PASS" in res.stdout
+
+
+def test_round12_qt_bulk_table_sheet_totals_and_doc_section_stats_runtime():
+    """第 12 轮真运行态测试：Qt 批量属性表原子提交与同尺寸对齐、Excel 交叉总计与公式转静态值、Word 章节字数占比与全文首行缩进"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'id="btnBiBulkTable"' in html and 'data-bi-malign="sameWH"' in html
+    assert 'data-rrib-cmd="quickTotals"' in html and 'data-rrib-cmd="formulasToValues"' in html
+    assert 'data-rib-cmd="bodyIndent2"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const screenMod = await import(pathToFileURL(process.argv[1]).href);
+const sheetMod = await import(pathToFileURL(process.argv[2]).href);
+const docMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 批量组件属性表（含对象名重名拦截）+ 一键同尺寸 (sameWH)
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 12,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    pages: [{
+      name: "主控页",
+      widgets: [
+        { id: "w1", type: "kpi", title: "旧1", x: 10, y: 20, w: 180, h: 90, style: {} },
+        { id: "w2", type: "kpi", title: "旧2", x: 220, y: 20, w: 120, h: 60, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+// 重名拦截校验
+const badBulk = scr.applyBulkPropertyEdits([
+  { id: "w1", objectName: "sameName" },
+  { id: "w2", objectName: "sameName" },
+]);
+assert.ok(badBulk.errors.length > 0);
+assert.equal(badBulk.changed, 0);
+
+// 合法原子提交
+const okBulk = scr.applyBulkPropertyEdits([
+  { id: "w1", title: "总负荷", objectName: "kpiLoad", x: 40, y: 40, w: 200, h: 100, bindVar: "total_mw", locked: false },
+  { id: "w2", title: "出力率", objectName: "kpiRate", x: 260, y: 40, w: 140, h: 70, bindVar: "rate_pct", locked: false },
+]);
+assert.equal(okBulk.errors.length, 0);
+assert.equal(okBulk.changed, 2);
+assert.equal(scr.widgets[0].objectName, "kpiLoad");
+assert.equal(scr.widgets[0].style.bindVar, "total_mw");
+
+// 一键同尺寸 (sameWH)
+scr.selectedId = "w1";
+scr.multiSelected = new Set(["w1", "w2"]);
+scr.alignSelected("sameWH");
+assert.equal(scr.widgets[1].w, 200);
+assert.equal(scr.widgets[1].h, 100);
+
+// 2. Excel 选区行列交叉总计 + 公式转静态值（保护动态绑定）
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  config: {
+    sheets: [{
+      name: "汇总表",
+      rows: 6,
+      cols: 6,
+      cells: {
+        "1,1": { value: 10 }, // B2
+        "1,2": { value: 20 }, // C2
+        "2,1": { value: 30 }, // B3
+        "2,2": { value: 40 }, // C3
+        "4,1": { value: "=SUM(#{ds.val})" }, // 动态绑定公式，转值时必须保留
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 1, r2: 2, c2: 2 };
+const tot = rpt._addQuickTotalsRowAndCol();
+assert.equal(tot.totalRow, 3);
+assert.equal(tot.totalCol, 3);
+assert.equal(tot.formulaCount, 5); // 2 行合计 + 2 列合计 + 1 右下角总计
+assert.equal(rpt.sheet.cells["1,3"].value, "=SUM(B2:C2)");
+assert.equal(rpt.sheet.cells["3,1"].value, "=SUM(B2:B3)");
+assert.equal(rpt.sheet.cells["3,3"].value, "=SUM(D2:D3)");
+
+// 将整个含动态公式的区域固化为静态值
+rpt.sel = { r1: 1, c1: 1, r2: 4, c2: 3 };
+const convCnt = rpt._convertFormulasToValues();
+assert.equal(convCnt, 5);
+assert.equal(Number(rpt.sheet.cells["1,3"].value), 30);
+assert.equal(Number(rpt.sheet.cells["3,1"].value), 40);
+assert.equal(Number(rpt.sheet.cells["3,3"].value), 100);
+assert.equal(rpt.sheet.cells["4,1"].value, "=SUM(#{ds.val})"); // 动态绑定完好保留
+
+// 3. Word 章节字数篇幅占比统计 + 全文正文首行缩进 2 字符开关
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.renderProps = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "第一章" },
+    { id: "p1", type: "paragraph", text: "一二三四五六七八九十" },
+    { id: "p2", type: "paragraph", text: "居中跳过段落", align: "center" },
+    { id: "h2", type: "heading", level: 1, text: "第二章" },
+    { id: "p3", type: "paragraph", text: "一二三四五", listType: "ul" },
+  ],
+};
+const secSt = doc._computeSectionWordStats();
+assert.equal(secSt.sections.length, 2);
+assert.equal(secSt.sections[0].blockCount, 2);
+assert.ok(secSt.sections[0].words > secSt.sections[1].words);
+
+// 一键首行缩进 2 字符（仅作用于普通正文 p1，跳过居中 p2、列表 p3 与标题）
+const indOn = doc._toggleAllBodyFirstLineIndent();
+assert.equal(indOn.applied, true);
+assert.equal(indOn.count, 1);
+assert.equal(doc.config.blocks[1].firstLineIndent, 2);
+assert.equal(doc.config.blocks[2].firstLineIndent, undefined);
+assert.equal(doc.config.blocks[4].firstLineIndent, undefined);
+// 再次点击取消
+const indOff = doc._toggleAllBodyFirstLineIndent();
+assert.equal(indOff.applied, false);
+assert.equal(doc.config.blocks[1].firstLineIndent, undefined);
+
+console.log("ROUND12_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-12 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND12_ALL_PASS" in res.stdout
