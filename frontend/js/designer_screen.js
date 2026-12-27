@@ -5681,6 +5681,8 @@ export class ScreenDesigner {
       { id: "gen_env_weather_card", label: "一键生成工业组态「实时气象 / 动环四格监测卡」", kbd: "", kw: "气象 天气 动环 辐照度 风速 温度 湿度 weather env card", run: () => this.openEnvWeatherModal() },
       { id: "gen_timer_scheduler", label: "一键装配「QTimer 定时轮询 / 多页自动轮播控制器」", kbd: "", kw: "定时器 轮询 自动刷新 轮播 qtimer timer scheduler onTick", run: () => this.openTimerSchedulerModal() },
       { id: "gen_prop_inspector_card", label: "一键生成「Qt PropertyBrowser 设备参数键值属性面板」", kbd: "", kw: "属性表 键值 参数 配置 定值 property browser ctrl_prop_table", run: () => this.openPropInspectorCardModal() },
+      { id: "gen_cmd_console_panel", label: "一键装配「工业受控指令按钮 + ctrl_log 实时回显终端面板」", kbd: "", kw: "终端 日志 回显 控制台 指令 按钮 append_log ctrl_log console", run: () => this.openCmdConsolePanelModal() },
+      { id: "gen_range_filter_card", label: "一键生成「双滑块区间滤波器面板 (ctrl_range_slider)」", kbd: "", kw: "双滑块 区间 范围 筛选 滑块 滤波 range slider filter", run: () => this.openRangeFilterCardModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -16197,6 +16199,315 @@ export class ScreenDesigner {
       const res = this.generatePropInspectorCard({
         preset: mask.querySelector("#bpiPreset").value,
         theme: mask.querySelector("#bpiTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 工业上位机调试终端：组合 ctrl_group_box + 受控命令按钮 + ctrl_log 回显终端并注册 onClick -> append_log 信号-槽
+   * @param {{preset?:"dispatch_cmd"|"gateway_diag"|"service_ops", theme?:"dark"|"light"}} opts
+   */
+  generateCmdConsolePanel(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [], interactionIds: [] };
+    const preset = ["dispatch_cmd", "gateway_diag", "service_ops"].includes(opts.preset) ? opts.preset : "dispatch_cmd";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      dispatch_cmd: {
+        title: "场站远控指令与回显终端",
+        actions: [
+          { label: "自检通讯链路", text: "[自检] IEC-104 主备通道心跳正常 (RTT=12ms)", level: "ok", variant: "primary" },
+          { label: "下发AGC定值", text: "[遥控] 已下发有功定值指令，等待站端返校确认...", level: "info", variant: "default" },
+          { label: "触发紧急复归", text: "[告警复归] 已执行全站瞬态告警信号复归指令", level: "warn", variant: "warn" },
+        ],
+      },
+      gateway_diag: {
+        title: "边缘采集网关在线诊断终端",
+        actions: [
+          { label: "采集探针巡检", text: "[探针] 18/18 台逆变器 Modbus-TCP 在线率 100%", level: "ok", variant: "primary" },
+          { label: "刷新缓存同步", text: "[同步] 已触发断网续传本地队列强制刷盘", level: "info", variant: "default" },
+          { label: "重载采集配置", text: "[配置] 已热加载点表映射文件 (v2.4)", level: "warn", variant: "warn" },
+        ],
+      },
+      service_ops: {
+        title: "系统服务巡检与受控操作台",
+        actions: [
+          { label: "健康检查", text: "[巡检] API/数据库/调度器全部节点状态 Healthy", level: "ok", variant: "primary" },
+          { label: "导出运行快照", text: "[快照] 已生成当前时段指标与日志诊断归档包", level: "info", variant: "default" },
+          { label: "清理过期缓存", text: "[维护] 已释放历史临时缓存 142 MB", level: "warn", variant: "warn" },
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    this.snapshot("装配指令回显终端控制台面板");
+    const uid = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const boxId = uid("w_cmdbox");
+    const logId = uid("w_cmdlog");
+    const boxW = 540;
+    const boxH = 310;
+    const created = [];
+
+    const box = {
+      id: boxId,
+      type: "ctrl_group_box",
+      title: tpl.title,
+      x: 48,
+      y: 96,
+      w: boxW,
+      h: boxH,
+      z: maxZ + 1,
+      style: {
+        bgColor: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "rgba(56, 189, 248, 0.35)",
+        textColor: isLight ? "#0F172A" : "#E2E8F0",
+        radius: 10,
+      },
+    };
+    created.push(box);
+
+    const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
+    const ixIds = [];
+    const btnGap = 10;
+    const btnW = Math.floor((boxW - 32 - btnGap * (tpl.actions.length - 1)) / tpl.actions.length);
+
+    tpl.actions.forEach((act, idx) => {
+      const bid = uid("w_cmdbtn");
+      created.push({
+        id: bid,
+        type: "ctrl_button",
+        parentId: boxId,
+        title: act.label,
+        x: 16 + idx * (btnW + btnGap),
+        y: 42,
+        w: btnW,
+        h: 34,
+        z: maxZ + 2,
+        style: {
+          text: act.label,
+          variant: act.variant,
+          radius: 6,
+        },
+      });
+      const ixId = uid("ix_log");
+      interactions.push({
+        id: ixId,
+        sourceId: bid,
+        signal: "onClick",
+        slot: "append_log",
+        targetId: logId,
+        params: { text: act.text, level: act.level },
+      });
+      ixIds.push(ixId);
+    });
+
+    created.push({
+      id: logId,
+      type: "ctrl_log",
+      parentId: boxId,
+      title: "实时指令回显终端",
+      x: 16,
+      y: 88,
+      w: boxW - 32,
+      h: boxH - 104,
+      z: maxZ + 2,
+      style: {
+        bgColor: isLight ? "#F8FAFC" : "#020617",
+        borderColor: isLight ? "#CBD5E1" : "rgba(148, 163, 184, 0.25)",
+        textColor: isLight ? "#0F172A" : "#38BDF8",
+        radius: 6,
+      },
+    });
+
+    created.forEach((w) => widgets.push(w));
+    this.selectedId = boxId;
+    this.multiSelected = new Set([boxId]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已装配「${tpl.title}」（含 ${ixIds.length} 条 append_log 信号-槽链路）`, "ok");
+    return { ok: true, containerId: boxId, logId, widgetIds: created.map((w) => w.id), interactionIds: ixIds };
+  }
+
+  /** 打开「一键装配工业受控指令回显终端面板」弹窗 */
+  openCmdConsolePanelModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biCmdConsoleModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biCmdConsoleModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>装配工业指令回显终端面板</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bccClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>控制台场景模板</span>
+            <select id="bccPreset" class="input-sm">
+              <option value="dispatch_cmd" selected>场站远控指令与回显终端</option>
+              <option value="gateway_diag">边缘采集网关在线诊断终端</option>
+              <option value="service_ops">系统服务巡检与受控操作台</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>面板风格</span>
+            <select id="bccTheme" class="input-sm">
+              <option value="dark" selected>深色指挥</option>
+              <option value="light">浅色商务</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bccCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bccRun">装配控制台</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bccClose").onclick = close;
+    mask.querySelector("#bccCancel").onclick = close;
+    mask.querySelector("#bccRun").onclick = () => {
+      const res = this.generateCmdConsolePanel({
+        preset: mask.querySelector("#bccPreset").value,
+        theme: mask.querySelector("#bccTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 双滑块区间筛选控件：生成原生 ctrl_range_slider 并自动注册变量与 onChange -> refresh_widget 联动
+   * @param {{preset?:"power_kw"|"temp_c"|"volt_pct"|"amount_w", bindRefresh?:boolean}} opts
+   */
+  generateRangeFilterCard(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetId: "" };
+    const preset = ["power_kw", "temp_c", "volt_pct", "amount_w"].includes(opts.preset) ? opts.preset : "power_kw";
+    const bindRefresh = opts.bindRefresh !== false;
+
+    const presets = {
+      power_kw: { title: "负荷功率区间筛选", label: "功率区间", min: 0, max: 1000, step: 10, low: 150, high: 850, unit: " kW", varLow: "filter_power_min", varHigh: "filter_power_max" },
+      temp_c: { title: "设备温度阈值区间", label: "温度范围", min: -20, max: 120, step: 1, low: 15, high: 75, unit: " ℃", varLow: "filter_temp_min", varHigh: "filter_temp_max" },
+      volt_pct: { title: "电压偏差过滤区间", label: "偏差范围", min: -15, max: 15, step: 0.5, low: -5, high: 5, unit: " %", varLow: "filter_volt_min", varHigh: "filter_volt_max" },
+      amount_w: { title: "合同金额区间筛选", label: "金额区间", min: 0, max: 5000, step: 50, low: 200, high: 2500, unit: " 万元", varLow: "filter_amt_min", varHigh: "filter_amt_max" },
+    };
+    const tpl = presets[preset];
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    this.snapshot("生成双滑块区间滤波器面板");
+    const wid = `w_rng_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const widget = {
+      id: wid,
+      type: "ctrl_range_slider",
+      title: tpl.title,
+      x: 48,
+      y: 72,
+      w: 320,
+      h: 64,
+      z: maxZ + 2,
+      style: {
+        label: tpl.label,
+        min: tpl.min,
+        max: tpl.max,
+        step: tpl.step,
+        low: tpl.low,
+        high: tpl.high,
+        unit: tpl.unit,
+        varLow: tpl.varLow,
+        varHigh: tpl.varHigh,
+        bgColor: "rgba(15, 23, 42, 0.88)",
+        borderColor: "rgba(56, 189, 248, 0.35)",
+        textColor: "#E2E8F0",
+        radius: 8,
+      },
+    };
+    widgets.push(widget);
+
+    // 同步向变量池注册上下限变量（避免重复声明）
+    const vars = (cfg.variables = Array.isArray(cfg.variables) ? cfg.variables : []);
+    [
+      { name: tpl.varLow, label: `${tpl.label}下限`, type: "number", default: tpl.low },
+      { name: tpl.varHigh, label: `${tpl.label}上限`, type: "number", default: tpl.high },
+    ].forEach((v) => {
+      if (!vars.some((x) => x && x.name === v.name)) vars.push(v);
+    });
+
+    let interactionId = "";
+    if (bindRefresh) {
+      const dataTypes = new Set(["kpi", "bar", "line", "pie", "table", "gauge", "scatter", "area"]);
+      const targets = widgets.filter((w) => w.id !== wid && (dataTypes.has(w.type) || w.datasetId)).map((w) => w.id);
+      const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
+      interactionId = `ix_rng_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      interactions.push({
+        id: interactionId,
+        sourceId: wid,
+        signal: "onChange",
+        slot: "refresh_widget",
+        targetId: targets[0] || "",
+        params: { targets },
+      });
+    }
+
+    this.selectedId = wid;
+    this.multiSelected = new Set([wid]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」并注册变量 ${tpl.varLow} / ${tpl.varHigh}`, "ok");
+    return { ok: true, widgetId: wid, preset, varLow: tpl.varLow, varHigh: tpl.varHigh, interactionId };
+  }
+
+  /** 打开「一键生成双滑块区间滤波器面板」弹窗 */
+  openRangeFilterCardModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biRangeFilterModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biRangeFilterModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成双滑块区间滤波器面板</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="brfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>区间滤波预设</span>
+            <select id="brfPreset" class="input-sm">
+              <option value="power_kw" selected>负荷功率区间 (0 ~ 1000 kW)</option>
+              <option value="temp_c">设备温度阈值 (-20 ~ 120 ℃)</option>
+              <option value="volt_pct">电压偏差范围 (-15 ~ 15 %)</option>
+              <option value="amount_w">合同金额区间 (0 ~ 5000 万元)</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="brfBind" checked /> 自动绑定 onChange → 刷新同页数据组件
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="brfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="brfRun">生成滤波器</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#brfClose").onclick = close;
+    mask.querySelector("#brfCancel").onclick = close;
+    mask.querySelector("#brfRun").onclick = () => {
+      const res = this.generateRangeFilterCard({
+        preset: mask.querySelector("#brfPreset").value,
+        bindRefresh: mask.querySelector("#brfBind").checked,
       });
       if (res.ok) close();
     };

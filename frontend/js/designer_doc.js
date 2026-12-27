@@ -19489,6 +19489,8 @@ export class DocDesigner {
       { id: "insert_assumptions_tbl", label: "一键插入「项目关键假设、边界约束与外部依赖清单表」", kbd: "", kw: "假设 约束 依赖 边界 前提 范围 风险 assumptions constraints", run: () => this._openAssumptionsModal() },
       { id: "tbl_filter_rows", label: "当前静态表格按条件快捷筛选并精简行 (保护表头/合计行)", kbd: "", kw: "表格 筛选 过滤 精简 删除行 关键字 阈值 table filter rows", run: () => this._openFilterStaticTableModal() },
       { id: "insert_deliverable_tbl", label: "一键插入「系统竣工交付物移交与验收清单表」", kbd: "", kw: "交付物 移交 清单 竣工 验收 资料 移交单 deliverable handover", run: () => this._openDeliverableHandoverModal() },
+      { id: "tbl_split_by_row", label: "当前静态表格按指定行一键拆分为两张独立表 (自动复刻表头)", kbd: "", kw: "表格 拆分 拆表 分割 长表 表头 split table row", run: () => this._openSplitStaticTableModal() },
+      { id: "insert_defect_log_tbl", label: "一键插入「项目验收缺陷 / 设备消缺闭环跟踪台账表」", kbd: "", kw: "缺陷 bug 消缺 漏洞 整改 闭环 台账 defect issue log", run: () => this._openDefectLogModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -29551,6 +29553,290 @@ export class DocDesigner {
     mask.querySelector("#ddhCancel").onclick = close;
     mask.querySelector("#ddhRun").onclick = () => {
       const res = this._insertDeliverableHandoverTable({ preset: mask.querySelector("#ddhPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 表格布局「拆分表格 (Split Table)」：从指定数据行将当前静态表拆分为两张独立表，支持下半表自动复刻首行表头
+   * @param {{splitAtRow?:number, copyHeader?:boolean}} opts
+   */
+  _splitStaticTableAtRow(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = this.config.blocks || [];
+    const tblIdx = this.selectedId
+      ? blks.findIndex((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid)
+      : -1;
+    let idx = tblIdx;
+    if (idx < 0) {
+      for (let i = blks.length - 1; i >= 0; i--) {
+        if (blks[i] && blks[i].type === "table" && blks[i].staticGrid) { idx = i; break; }
+      }
+    }
+    if (idx < 0) {
+      showToast("当前文档暂无静态表格", "info");
+      return { ok: false };
+    }
+    const tbl = blks[idx];
+    const grid = tbl.staticGrid;
+    const oldRows = Math.max(1, Number(grid.rows || 1));
+    const cols = Math.max(1, Number(grid.cols || 1));
+    if (oldRows < 3) {
+      showToast("表格至少需要 3 行（含表头）才可拆分", "info");
+      return { ok: false };
+    }
+    const defSplit = Math.max(2, Math.ceil((oldRows + 1) / 2));
+    const splitAt = Math.max(2, Math.min(oldRows - 1, Math.round(Number(opts.splitAtRow || defSplit)) || defSplit));
+    const copyHeader = opts.copyHeader !== false;
+    const oldCells = grid.cells || {};
+
+    this.pushUndo?.("按行拆分静态表格");
+    const topCells = {};
+    for (let r = 0; r < splitAt; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (oldCells[`${r},${c}`] !== undefined) {
+          topCells[`${r},${c}`] = JSON.parse(JSON.stringify(oldCells[`${r},${c}`]));
+        }
+      }
+    }
+
+    const botCells = {};
+    let botRowCursor = 0;
+    if (copyHeader) {
+      for (let c = 0; c < cols; c++) {
+        if (oldCells[`0,${c}`] !== undefined) {
+          botCells[`0,${c}`] = JSON.parse(JSON.stringify(oldCells[`0,${c}`]));
+        }
+      }
+      botRowCursor = 1;
+    }
+    for (let r = splitAt; r < oldRows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (oldCells[`${r},${c}`] !== undefined) {
+          botCells[`${botRowCursor},${c}`] = JSON.parse(JSON.stringify(oldCells[`${r},${c}`]));
+        }
+      }
+      botRowCursor++;
+    }
+
+    const colWidths = grid.colWidths && !Array.isArray(grid.colWidths)
+      ? { ...grid.colWidths }
+      : Object.fromEntries(Array.from({ length: cols }, (_, c) => [String(c), Math.max(60, Math.floor(590 / cols))]));
+
+    grid.rows = splitAt;
+    grid.cells = topCells;
+    grid.colWidths = { ...colWidths };
+    if (Array.isArray(grid.merges)) grid.merges = [];
+
+    const uid = () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const baseCap = String(tbl.caption || tbl.title || "").trim();
+    const botTbl = {
+      id: uid(),
+      type: "table",
+      caption: baseCap ? `${baseCap} (续表)` : "",
+      repeatHeader: tbl.repeatHeader !== false,
+      staticGrid: {
+        rows: botRowCursor,
+        cols,
+        colWidths: { ...colWidths },
+        cells: botCells,
+      },
+    };
+    blks.splice(idx + 1, 0, botTbl);
+    this.selectedId = botTbl.id;
+    this.renderStage?.();
+    showToast(`已从第 ${splitAt + 1} 行拆分为两张独立表（上 ${splitAt} 行 / 下 ${botRowCursor} 行）`, "ok");
+    return { ok: true, topTableId: tbl.id, bottomTableId: botTbl.id, topRows: splitAt, bottomRows: botRowCursor, copyHeader };
+  }
+
+  /** 打开「当前静态表格按行拆分为两张独立表」弹窗 */
+  _openSplitStaticTableModal() {
+    if (!this.config) return;
+    const blks = this.config.blocks || [];
+    let tbl = this.selectedId ? blks.find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid) : null;
+    if (!tbl) tbl = blks.filter((b) => b && b.type === "table" && b.staticGrid).slice(-1)[0] || null;
+    if (!tbl) {
+      showToast("当前文档暂无静态表格", "info");
+      return;
+    }
+    const totalRows = Math.max(1, Number(tbl.staticGrid.rows || 1));
+    if (totalRows < 3) {
+      showToast("表格至少需要 3 行（含表头）才可拆分", "info");
+      return;
+    }
+    const cells = tbl.staticGrid.cells || {};
+    const defSplit = Math.max(2, Math.ceil((totalRows + 1) / 2));
+    const rowOpts = [];
+    for (let r = 2; r < totalRows; r++) {
+      const preview = String(cells[`${r},0`]?.display ?? cells[`${r},0`]?.value ?? "").trim().slice(0, 18);
+      rowOpts.push(`<option value="${r}" ${r === defSplit ? "selected" : ""}>第 ${r + 1} 行起${preview ? ` · ${esc(preview)}` : ""}</option>`);
+    }
+
+    const old = document.getElementById("docSplitTblModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docSplitTblModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格按行拆分为两张独立表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dsptClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>拆分起始行（该行及之后迁入续表）</span>
+            <select id="dsptRow" class="input-sm">${rowOpts.join("")}</select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dsptCopyHdr" checked /> 续表首行自动复刻原表头
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dsptCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dsptRun">立即拆分</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dsptClose").onclick = close;
+    mask.querySelector("#dsptCancel").onclick = close;
+    mask.querySelector("#dsptRun").onclick = () => {
+      const res = this._splitStaticTableAtRow({
+        splitAtRow: Number(mask.querySelector("#dsptRow").value),
+        copyHeader: mask.querySelector("#dsptCopyHdr").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴工程/软件 UAT 缺陷闭环管理规范：一键插入「项目验收缺陷 / 设备消缺闭环跟踪台账表」
+   * @param {{preset?:"uat_bugs"|"station_defects"|"sec_vulns"}} opts
+   */
+  _insertDefectLogTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["uat_bugs", "station_defects", "sec_vulns"].includes(opts.preset) ? opts.preset : "uat_bugs";
+
+    const presets = {
+      uat_bugs: {
+        title: "UAT 软件验收缺陷闭环跟踪台账表",
+        hdrs: ["缺陷号", "严重级", "缺陷现象描述", "责任人", "目标修复日", "闭环状态"],
+        colWidths: { "0": 68, "1": 62, "2": 210, "3": 76, "4": 88, "5": 86 },
+        rows: [
+          ["BUG-001", "P0 致命", "高并发报表导出时内存峰值偶发触发超时中断", "后端组", "2026-12-30", "修复验证中"],
+          ["BUG-002", "P1 严重", "跨月多条件汇总筛选后图表未自动重绘", "前端组", "2026-12-31", "待复测"],
+          ["BUG-003", "P2 一般", "长标题导出 Word 页眉右侧轻微换行", "文档组", "2027-01-03", "已闭环"],
+        ],
+      },
+      station_defects: {
+        title: "新能源场站设备消缺闭环跟踪台账表",
+        hdrs: ["消缺单", "缺陷等级", "设备与缺陷内容", "消缺班组", "计划完成日", "验收状态"],
+        colWidths: { "0": 68, "1": 62, "2": 210, "3": 76, "4": 88, "5": 86 },
+        rows: [
+          ["QX-101", "P0 危急", "3#箱变高压侧红外测温接头超温 (+18K)", "电气一班", "2026-12-29", "消缺处理中"],
+          ["QX-102", "P1 严重", "12#逆变器支路3直流电流采集漂移告警", "运维二班", "2026-12-31", "备件已领"],
+          ["QX-103", "P2 一般", "汇流箱柜门防尘滤网积灰需周期清理", "巡检班", "2027-01-05", "已闭环"],
+        ],
+      },
+      sec_vulns: {
+        title: "信息安全渗透测试漏洞整改跟踪台账表",
+        hdrs: ["漏洞号", "风险级", "漏洞位置与问题描述", "整改责任", "截止期限", "复测结论"],
+        colWidths: { "0": 68, "1": 62, "2": 210, "3": 76, "4": 88, "5": 86 },
+        rows: [
+          ["VUL-01", "P0 高危", "历史归档导出接口缺少目录穿越白名单校验", "安全组", "2026-12-29", "已修复待复测"],
+          ["VUL-02", "P1 中危", "管理后台连续失败登录未触发分级锁定", "认证组", "2026-12-31", "整改中"],
+          ["VUL-03", "P2 低危", "HTTP 响应头未显式声明 Referrer-Policy", "运维组", "2027-01-04", "已闭环"],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" } };
+    });
+    const sevStyle = (v) => {
+      if (/P0|致命|危急|高危/.test(v)) return { bold: true, align: "center", bg: "#FEE2E2", color: "#991B1B" };
+      if (/P1|严重|中危/.test(v)) return { bold: true, align: "center", bg: "#FFEDD5", color: "#9A3412" };
+      return { bold: true, align: "center", bg: "#DBEAFE", color: "#1E40AF" };
+    };
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        if (c === 1) {
+          cells[`${r},${c}`] = { value: val, display: val, style: sevStyle(val) };
+        } else {
+          const align = c === 2 ? "left" : "center";
+          const st = { align, bg };
+          if (c === 5 && /已闭环/.test(val)) { st.color = "#15803D"; st.bold = true; }
+          cells[`${r},${c}`] = { value: val, display: val, style: st };
+        }
+      });
+    });
+
+    this.pushUndo?.("插入项目缺陷闭环跟踪台账表");
+    const uid = () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const hBlk = { id: uid(), type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: uid(),
+      type: "table",
+      caption: tpl.title,
+      repeatHeader: true,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: { ...tpl.colWidths },
+        cells,
+      },
+    };
+    const curIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertAt = curIdx >= 0 ? curIdx + 1 : blks.length;
+    blks.splice(insertAt, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    showToast(`已插入「${tpl.title}」（${tpl.rows.length} 条跟踪记录）`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入项目验收缺陷 / 消缺闭环跟踪台账表」弹窗 */
+  _openDefectLogModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docDefectLogModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docDefectLogModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入缺陷 / 消缺闭环跟踪台账表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ddlClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>台账模板</span>
+            <select id="ddlPreset" class="input-sm">
+              <option value="uat_bugs" selected>UAT 软件验收缺陷闭环跟踪台账表</option>
+              <option value="station_defects">新能源场站设备消缺闭环跟踪台账表</option>
+              <option value="sec_vulns">信息安全渗透测试漏洞整改跟踪台账表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ddlCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ddlRun">插入台账表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ddlClose").onclick = close;
+    mask.querySelector("#ddlCancel").onclick = close;
+    mask.querySelector("#ddlRun").onclick = () => {
+      const res = this._insertDefectLogTable({ preset: mask.querySelector("#ddlPreset").value });
       if (res.ok) close();
     };
   }

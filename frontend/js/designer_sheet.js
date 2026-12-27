@@ -15318,6 +15318,8 @@ export class SheetDesigner {
       { id: "drawdown_peak_cols", label: "时序数值派生「历史最高峰值 + 较峰值回撤(%) 与最大回撤」", kbd: "", kw: "回撤 最大回撤 峰值 风险 衰退 drawdown peak maxdd", run: () => this._openPeakDrawdownModal() },
       { id: "cond_summary_sheet", label: "选区分组一键生成「SUMIF / COUNTIF 活公式条件汇总新表」", kbd: "", kw: "条件汇总 sumif countif 分组 公式 摘要 新表 summary", run: () => this._openCondSummaryModal() },
       { id: "bollinger_band_cols", label: "时序数值派生「移动均值 + 布林带上下控轨 (SPC 越界预警)」", kbd: "", kw: "布林带 标准差 控制图 spc 上轨 下轨 越界 波动 bollinger stdev", run: () => this._openBollingerBandModal() },
+      { id: "crosstab_sumifs_sheet", label: "选区双维度一键生成「SUMIFS / COUNTIFS 交叉透视活公式矩阵表」", kbd: "", kw: "交叉表 透视表 二维 sumifs countifs 矩阵 活公式 crosstab", run: () => this._openCrosstabSumifsModal() },
+      { id: "scorecard_matrix_sheet", label: "一键生成「多维度 SUMPRODUCT 综合评标 / 考核打分矩阵表」", kbd: "", kw: "评标 打分 权重 考核 排名 sumproduct rank scorecard matrix", run: () => this._openScorecardMatrixModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -26701,6 +26703,369 @@ export class SheetDesigner {
         kSigma: Number(mask.querySelector("#sbbSigma").value),
         decimals: Number(mask.querySelector("#sbbDec").value),
       });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 二维动态交叉汇总表：按行维度列 × 列维度列生成全活公式 SUMIFS / COUNTIFS 交叉矩阵新表
+   * @param {{rowCol?:number, colCol?:number, valCol?:number, agg?:"sumifs"|"countifs", decimals?:number}} opts
+   */
+  _buildCrosstabSumifsSheet(opts = {}) {
+    if (!this.sheet || !this.report?.config) return { ok: false };
+    const srcSheet = this.sheet;
+    const cells = srcSheet.cells || {};
+    const maxRow = Math.max(0, Number(srcSheet.rows || 0) - 1);
+    const norm = this.normSel || { r1: 0, c1: 0, r2: maxRow, c2: 2 };
+
+    const rowCol = Number.isInteger(opts.rowCol) ? opts.rowCol : norm.c1;
+    const colCol = Number.isInteger(opts.colCol) ? opts.colCol : norm.c1 + 1;
+    const valCol = Number.isInteger(opts.valCol) ? opts.valCol : norm.c1 + 2;
+    const agg = opts.agg === "countifs" ? "countifs" : "sumifs";
+    const decimals = Math.max(0, Math.min(4, Number(opts.decimals ?? (agg === "countifs" ? 0 : 2))));
+
+    if (rowCol === colCol) {
+      showToast("行维度列与列维度列不能相同", "info");
+      return { ok: false };
+    }
+
+    let r1 = norm.r1;
+    let r2 = norm.r2;
+    if (r2 <= r1) {
+      r1 = 1;
+      r2 = maxRow;
+      while (r2 > r1 && !String(cells[`${r2},${rowCol}`]?.value ?? "").trim()) r2--;
+    }
+    if (r1 === 0) {
+      const v0 = String(cells[`0,${valCol}`]?.value ?? "").trim();
+      if (agg === "countifs" || !v0 || Number.isNaN(Number(v0.replace(/,/g, "")))) r1 = 1;
+    }
+
+    const rowKeys = [];
+    const colKeys = [];
+    const rSeen = new Set();
+    const cSeen = new Set();
+    for (let r = r1; r <= r2; r++) {
+      const rk = String(cells[`${r},${rowCol}`]?.value ?? "").trim();
+      const ck = String(cells[`${r},${colCol}`]?.value ?? "").trim();
+      if (rk && !rSeen.has(rk)) { rSeen.add(rk); rowKeys.push(rk); }
+      if (ck && !cSeen.has(ck)) { cSeen.add(ck); colKeys.push(ck); }
+    }
+    if (!rowKeys.length || !colKeys.length) {
+      showToast("未在行/列维度中检测到有效分组键值", "info");
+      return { ok: false };
+    }
+
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成 SUMIFS/COUNTIFS 二维交叉矩阵表");
+    const srcName = String(srcSheet.name || "Sheet1");
+    const srcRef = /^[A-Za-z0-9_\u4e00-\u9fff]+$/.test(srcName) ? srcName : `'${srcName.replace(/'/g, "''")}'`;
+    const rL = colToLetters(rowCol);
+    const cL = colToLetters(colCol);
+    const vL = colToLetters(valCol);
+    const exStart = r1 + 1;
+    const exEnd = r2 + 1;
+
+    let newName = `交叉矩阵_${srcName}`;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) newName = `交叉矩阵_${srcName}_${seq++}`;
+
+    const newCells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    const rowHdrName = String(cells[`0,${rowCol}`]?.value || `行(${rL})`).trim();
+    const colHdrName = String(cells[`0,${colCol}`]?.value || `列(${cL})`).trim();
+    newCells["0,0"] = { value: `${rowHdrName} \\ ${colHdrName}`, style: { ...hdrStyle } };
+    colKeys.forEach((ck, j) => {
+      newCells[`0,${j + 1}`] = { value: ck, style: { ...hdrStyle } };
+    });
+    const totColIdx = colKeys.length + 1;
+    newCells[`0,${totColIdx}`] = { value: "行合计", style: { ...hdrStyle, bg: "#0F172A" } };
+
+    const numFmt = decimals === 0 ? "#,##0" : `#,##0.${"0".repeat(decimals)}`;
+    const lastColL = colToLetters(colKeys.length);
+
+    rowKeys.forEach((rk, i) => {
+      const r = i + 1;
+      const exR = r + 1;
+      const bg = i % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      newCells[`${r},0`] = { value: rk, style: { bold: true, align: "left", bg } };
+      colKeys.forEach((_ck, j) => {
+        const c = j + 1;
+        const cLet = colToLetters(c);
+        const formula = agg === "countifs"
+          ? `=COUNTIFS(${srcRef}!$${rL}$${exStart}:$${rL}$${exEnd},$A${exR},${srcRef}!$${cL}$${exStart}:$${cL}$${exEnd},${cLet}$1)`
+          : `=ROUND(SUMIFS(${srcRef}!$${vL}$${exStart}:$${vL}$${exEnd},${srcRef}!$${rL}$${exStart}:$${rL}$${exEnd},$A${exR},${srcRef}!$${cL}$${exStart}:$${cL}$${exEnd},${cLet}$1),${decimals})`;
+        newCells[`${r},${c}`] = { value: formula, style: { align: "right", bg, numFmt } };
+      });
+      newCells[`${r},${totColIdx}`] = {
+        value: `=SUM(B${exR}:${lastColL}${exR})`,
+        style: { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt },
+      };
+    });
+
+    const totRowIdx = rowKeys.length + 1;
+    const lastDataExR = rowKeys.length + 1;
+    const totStyle = { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt };
+    newCells[`${totRowIdx},0`] = { value: "列合计", style: { ...totStyle, align: "center" } };
+    for (let c = 1; c <= totColIdx; c++) {
+      const cLet = colToLetters(c);
+      newCells[`${totRowIdx},${c}`] = {
+        value: `=SUM(${cLet}2:${cLet}${lastDataExR})`,
+        style: { ...totStyle, ...(c === totColIdx ? { bg: "#DBEAFE" } : {}) },
+      };
+    }
+
+    const colWidths = { 0: 145 };
+    for (let c = 1; c <= totColIdx; c++) colWidths[c] = 108;
+
+    sheets.push({
+      name: newName,
+      rows: Math.max(16, totRowIdx + 4),
+      cols: Math.max(8, totColIdx + 2),
+      colWidths,
+      rowHeights: { 0: 28 },
+      freeze: { row: 1, col: 1 },
+      merges: [],
+      conditionalFormats: [],
+      cells: newCells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: totRowIdx, c2: totColIdx };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（${rowKeys.length}×${colKeys.length} 活公式交叉表）`, "ok");
+    return { ok: true, sheetName: newName, rowDimCount: rowKeys.length, colDimCount: colKeys.length, agg, totRowIdx, totColIdx };
+  }
+
+  /** 打开「SUMIFS / COUNTIFS 二维交叉透视活公式矩阵表」弹窗 */
+  _openCrosstabSumifsModal() {
+    if (!this.sheet) return;
+    const cols = Math.max(3, Number(this.sheet.cols || 6));
+    const cells = this.sheet.cells || {};
+    const norm = this.normSel || { r1: 0, c1: 0, r2: 0, c2: 2 };
+    const mkOpts = (defCol) => Array.from({ length: Math.min(cols, 26) }, (_, c) => {
+      const h = String(cells[`0,${c}`]?.value || `列 ${colToLetters(c)}`).trim();
+      return `<option value="${c}" ${c === defCol ? "selected" : ""}>${colToLetters(c)} · ${esc(h)}</option>`;
+    }).join("");
+
+    const old = document.getElementById("sheetCrosstabModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetCrosstabModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成 SUMIFS / COUNTIFS 交叉矩阵表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sxtClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>行维度列</span>
+              <select id="sxtRowCol" class="input-sm">${mkOpts(norm.c1)}</select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>列维度列</span>
+              <select id="sxtColCol" class="input-sm">${mkOpts(Math.min(cols - 1, norm.c1 + 1))}</select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>汇总数值列</span>
+              <select id="sxtValCol" class="input-sm">${mkOpts(Math.min(cols - 1, norm.c1 + 2))}</select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>聚合方式</span>
+              <select id="sxtAgg" class="input-sm">
+                <option value="sumifs" selected>条件求和 (SUMIFS)</option>
+                <option value="countifs">条件计数 (COUNTIFS)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>小数位数</span>
+              <select id="sxtDec" class="input-sm mono">
+                <option value="0">0 位</option>
+                <option value="2" selected>2 位</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sxtCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sxtRun">生成交叉矩阵</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sxtClose").onclick = close;
+    mask.querySelector("#sxtCancel").onclick = close;
+    mask.querySelector("#sxtRun").onclick = () => {
+      const res = this._buildCrosstabSumifsSheet({
+        rowCol: Number(mask.querySelector("#sxtRowCol").value),
+        colCol: Number(mask.querySelector("#sxtColCol").value),
+        valCol: Number(mask.querySelector("#sxtValCol").value),
+        agg: mask.querySelector("#sxtAgg").value,
+        decimals: Number(mask.querySelector("#sxtDec").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 评标/绩效加权打分模型：生成含权重校验、SUMPRODUCT 综合加权总分与 RANK 自动排名的新工作表
+   * @param {{preset?:"vendor_bid"|"arch_compare"|"station_kpi"}} opts
+   */
+  _buildScorecardMatrixSheet(opts = {}) {
+    if (!this.report?.config) return { ok: false };
+    const preset = ["vendor_bid", "arch_compare", "station_kpi"].includes(opts.preset) ? opts.preset : "vendor_bid";
+
+    const presets = {
+      vendor_bid: {
+        baseName: "供应商综合评标表",
+        criteria: ["技术方案先进性", "实施周期保障", "报价竞争力", "安全合规资质", "售后运维响应"],
+        weights: [0.30, 0.20, 0.25, 0.15, 0.10],
+        candidates: [
+          { name: "候选商A", scores: [92, 88, 84, 95, 90] },
+          { name: "候选商B", scores: [86, 91, 93, 88, 85] },
+          { name: "候选商C", scores: [79, 84, 96, 82, 80] },
+          { name: "候选商D", scores: [90, 86, 80, 92, 94] },
+        ],
+      },
+      arch_compare: {
+        baseName: "技术方案选型打分表",
+        criteria: ["系统可用性", "吞吐性能", "私有化成本", "二次开发效率", "国产信创适配"],
+        weights: [0.25, 0.25, 0.20, 0.15, 0.15],
+        candidates: [
+          { name: "方案一·微服务", scores: [94, 92, 78, 85, 90] },
+          { name: "方案二·模块化单体", scores: [88, 86, 94, 93, 95] },
+          { name: "方案三·低代码平台", scores: [82, 76, 86, 96, 84] },
+        ],
+      },
+      station_kpi: {
+        baseName: "场站运维绩效打分表",
+        criteria: ["发电计划达成", "设备可利用率", "消缺闭环及时率", "安全零事故", "度电运维成本"],
+        weights: [0.30, 0.25, 0.20, 0.15, 0.10],
+        candidates: [
+          { name: "一区光伏场站", scores: [95, 97, 92, 100, 89] },
+          { name: "二区风电场站", scores: [88, 93, 90, 100, 86] },
+          { name: "三区储能电站", scores: [91, 96, 95, 100, 92] },
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成 SUMPRODUCT 综合评标打分矩阵表");
+
+    let newName = tpl.baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) newName = `${tpl.baseName}_${seq++}`;
+
+    const cLen = tpl.criteria.length;
+    const totalCol = cLen + 1; // 综合加权分
+    const rankCol = cLen + 2;  // 综合排名
+    const firstCritL = colToLetters(1);
+    const lastCritL = colToLetters(cLen);
+    const totalColL = colToLetters(totalCol);
+
+    const cells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    cells["0,0"] = { value: "候选对象 / 评价维度", style: { ...hdrStyle } };
+    tpl.criteria.forEach((cr, idx) => {
+      cells[`0,${idx + 1}`] = { value: cr, style: { ...hdrStyle } };
+    });
+    cells[`0,${totalCol}`] = { value: "综合加权分", style: { ...hdrStyle, bg: "#0F172A" } };
+    cells[`0,${rankCol}`] = { value: "综合排名", style: { ...hdrStyle, bg: "#0F172A" } };
+
+    // 第 1 行（Excel 行 2）：维度权重行 + 权重合计校验
+    const wStyle = { bold: true, align: "right", bg: "#FEF3C7", color: "#92400E", numFmt: "0%" };
+    cells["1,0"] = { value: "维度权重 (合计=100%)", style: { bold: true, align: "left", bg: "#FEF3C7", color: "#92400E" } };
+    tpl.weights.forEach((w, idx) => {
+      cells[`1,${idx + 1}`] = { value: w, style: { ...wStyle } };
+    });
+    cells[`1,${totalCol}`] = { value: `=SUM(${firstCritL}2:${lastCritL}2)`, style: { ...wStyle, bg: "#FDE68A" } };
+    cells[`1,${rankCol}`] = { value: "—", style: { align: "center", bg: "#FEF3C7", color: "#92400E" } };
+
+    // 第 2..N+1 行（Excel 行 3..N+2）：各候选对象得分 + SUMPRODUCT + RANK
+    const firstCandExR = 3;
+    const lastCandExR = tpl.candidates.length + 2;
+    tpl.candidates.forEach((cand, i) => {
+      const r = i + 2;
+      const exR = r + 1;
+      const bg = i % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      cells[`${r},0`] = { value: cand.name, style: { bold: true, align: "left", bg } };
+      cand.scores.forEach((sc, j) => {
+        cells[`${r},${j + 1}`] = { value: sc, style: { align: "right", bg, numFmt: "#,##0.0" } };
+      });
+      cells[`${r},${totalCol}`] = {
+        value: `=ROUND(SUMPRODUCT($${firstCritL}$2:$${lastCritL}$2,${firstCritL}${exR}:${lastCritL}${exR}),2)`,
+        style: { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt: "#,##0.00" },
+      };
+      cells[`${r},${rankCol}`] = {
+        value: `=RANK(${totalColL}${exR},$${totalColL}$${firstCandExR}:$${totalColL}$${lastCandExR},0)`,
+        style: { bold: true, align: "center", bg: "#F0FDF4", color: "#15803D", numFmt: "0" },
+      };
+    });
+
+    const colWidths = { 0: 156 };
+    for (let c = 1; c <= cLen; c++) colWidths[c] = 112;
+    colWidths[totalCol] = 108;
+    colWidths[rankCol] = 88;
+
+    sheets.push({
+      name: newName,
+      rows: Math.max(16, tpl.candidates.length + 6),
+      cols: Math.max(8, rankCol + 2),
+      colWidths,
+      rowHeights: { 0: 28, 1: 26 },
+      freeze: { row: 2, col: 1 },
+      merges: [],
+      conditionalFormats: [],
+      cells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: tpl.candidates.length + 1, c2: rankCol };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（含 SUMPRODUCT 权重评分与 RANK 排名）`, "ok");
+    return { ok: true, sheetName: newName, candidateCount: tpl.candidates.length, totalCol, rankCol };
+  }
+
+  /** 打开「多维度 SUMPRODUCT 综合评标 / 考核打分矩阵表」弹窗 */
+  _openScorecardMatrixModal() {
+    if (!this.report?.config) return;
+    const old = document.getElementById("sheetScorecardModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetScorecardModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成 SUMPRODUCT 综合评标 / 打分矩阵</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ssmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>评分决策模板</span>
+            <select id="ssmPreset" class="input-sm">
+              <option value="vendor_bid" selected>招投标 / 供应商综合评标矩阵</option>
+              <option value="arch_compare">技术架构方案多维选型打分表</option>
+              <option value="station_kpi">新能源场站运维绩效考核打分表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ssmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ssmRun">生成打分表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ssmClose").onclick = close;
+    mask.querySelector("#ssmCancel").onclick = close;
+    mask.querySelector("#ssmRun").onclick = () => {
+      const res = this._buildScorecardMatrixSheet({ preset: mask.querySelector("#ssmPreset").value });
       if (res.ok) close();
     };
   }

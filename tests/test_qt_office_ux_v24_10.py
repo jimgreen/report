@@ -14733,6 +14733,275 @@ console.log("ROUND65_NODE_PASS");
     assert "新能源场站并网竣工资料移交清单表" in html_s and "签章纸质/PDF" in html_s
 
 
+def test_round66_qt_cmdlog_rangeslider_sheet_sumifs_scorecard_and_doc_transpose_defect_e2e():
+    """第 66 轮：Qt 指令回显台/双滑块区间筛选、Excel SUMIFS交叉表/SUMPRODUCT评标表、Word静态表转置/缺陷台账 E2E + 真导出校验"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 受控指令回显终端面板 + 双滑块区间滤波器
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 66,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    variables: [],
+    interactions: [],
+    pages: [{
+      name: "运控台",
+      widgets: [{ id: "bar_load", type: "bar", title: "站内负荷", x: 620, y: 96, w: 480, h: 260 }],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+
+const cc = scr.generateCmdConsolePanel({ preset: "dispatch_cmd", theme: "dark" });
+assert.equal(cc.ok, true);
+assert.equal(cc.widgetIds.length, 5); // 1 group_box + 3 buttons + 1 ctrl_log
+assert.equal(cc.interactionIds.length, 3);
+const logIxs = scr.dashboard.config.interactions.filter((x) => cc.interactionIds.includes(x.id));
+assert.ok(logIxs.every((x) => x.signal === "onClick" && x.slot === "append_log" && x.targetId === cc.logId));
+
+const rf = scr.generateRangeFilterCard({ preset: "power_kw", bindRefresh: true });
+assert.equal(rf.ok, true);
+const rfW = scr.widgets.find((w) => w.id === rf.widgetId);
+assert.equal(rfW.type, "ctrl_range_slider");
+assert.equal(rfW.style.varLow, "filter_power_min");
+assert.equal(rfW.style.varHigh, "filter_power_max");
+assert.ok(scr.dashboard.config.variables.some((v) => v.name === "filter_power_min"));
+assert.ok(scr.dashboard.config.variables.some((v) => v.name === "filter_power_max"));
+const rfIx = scr.dashboard.config.interactions.find((x) => x.id === rf.interactionId);
+assert.ok(rfIx && rfIx.signal === "onChange" && rfIx.slot === "refresh_widget" && rfIx.params.targets.includes("bar_load"));
+
+// 2. Excel SUMIFS/COUNTIFS 二维交叉矩阵表 + SUMPRODUCT/RANK 综合评标打分矩阵表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 66,
+  config: {
+    sheets: [{
+      name: "区域订单",
+      rows: 8, cols: 5,
+      cells: {
+        "0,0": { value: "大区" }, "0,1": { value: "季度" }, "0,2": { value: "金额" },
+        "1,0": { value: "华北" }, "1,1": { value: "Q1" }, "1,2": { value: 120 },
+        "2,0": { value: "华北" }, "2,1": { value: "Q2" }, "2,2": { value: 180 },
+        "3,0": { value: "华东" }, "3,1": { value: "Q1" }, "3,2": { value: 210 },
+        "4,0": { value: "华东" }, "4,1": { value: "Q2" }, "4,2": { value: 90 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 2 };
+const xt = rpt._buildCrosstabSumifsSheet({ rowCol: 0, colCol: 1, valCol: 2, agg: "sumifs", decimals: 2 });
+assert.equal(xt.ok, true);
+assert.equal(xt.rowDimCount, 2);
+assert.equal(xt.colDimCount, 2);
+assert.equal(rpt.sheet.name, "交叉矩阵_区域订单");
+assert.ok(rpt.sheet.cells["1,1"].value.includes("SUMIFS(区域订单!$C$2:$C$5,区域订单!$A$2:$A$5,$A2,区域订单!$B$2:$B$5,B$1)"));
+assert.equal(rpt.sheet.cells["3,3"].value, "=SUM(D2:D3)");
+
+const sc = rpt._buildScorecardMatrixSheet({ preset: "vendor_bid" });
+assert.equal(sc.ok, true);
+assert.equal(sc.candidateCount, 4);
+assert.ok(rpt.sheet.cells[`2,${sc.totalCol}`].value.includes("SUMPRODUCT($B$2:$F$2,B3:F3)"));
+assert.ok(rpt.sheet.cells[`2,${sc.rankCol}`].value.includes("RANK("));
+
+// 3. Word 静态表格按行拆分为两张独立表 + 验收缺陷闭环跟踪台账表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.pushUndo = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [{
+    id: "tbl_s1",
+    type: "table",
+    caption: "季度发电台账",
+    staticGrid: {
+      rows: 5, cols: 2, colWidths: { "0": 180, "1": 180 },
+      cells: {
+        "0,0": { display: "季度" }, "0,1": { display: "发电量" },
+        "1,0": { display: "Q1" },   "1,1": { display: "520" },
+        "2,0": { display: "Q2" },   "2,1": { display: "640" },
+        "3,0": { display: "Q3" },   "3,1": { display: "710" },
+        "4,0": { display: "Q4" },   "4,1": { display: "580" },
+      },
+    },
+  }],
+};
+doc.selectedId = "tbl_s1";
+const sp = doc._splitStaticTableAtRow({ splitAtRow: 3, copyHeader: true });
+assert.equal(sp.ok, true);
+assert.equal(sp.topRows, 3);    // 表头 + Q1 + Q2
+assert.equal(sp.bottomRows, 3); // 复刻表头 + Q3 + Q4
+const topT = doc.config.blocks.find((b) => b.id === sp.topTableId);
+const botT = doc.config.blocks.find((b) => b.id === sp.bottomTableId);
+assert.equal(topT.staticGrid.cells["2,0"].display, "Q2");
+assert.equal(botT.staticGrid.cells["0,0"].display, "季度");
+assert.equal(botT.staticGrid.cells["1,0"].display, "Q3");
+assert.ok(botT.caption.includes("续表") && !Array.isArray(botT.staticGrid.colWidths));
+
+const dl = doc._insertDefectLogTable({ preset: "station_defects" });
+assert.equal(dl.ok, true);
+assert.equal(dl.rowCount, 3);
+const dlTbl = doc.config.blocks.find((b) => b.id === dl.tableId);
+assert.ok(dlTbl && dlTbl.staticGrid.cells["1,1"].style.bg === "#FEE2E2");
+
+// 4. 三端命令面板均收录第 66 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_cmd_console_panel") && scrIds.includes("gen_range_filter_card"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("crosstab_sumifs_sheet") && shIds.includes("scorecard_matrix_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_split_by_row") && docIds.includes("insert_defect_log_tbl"));
+
+console.log("ROUND66_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-66 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND66_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：跨工作表 SUMIFS 交叉矩阵 + SUMPRODUCT/RANK 评标表精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [
+            {
+                "name": "区域订单",
+                "rows": 5, "cols": 3,
+                "cells": {
+                    "0,0": {"value": "大区"}, "0,1": {"value": "季度"}, "0,2": {"value": "金额"},
+                    "1,0": {"value": "华北"}, "1,1": {"value": "Q1"}, "1,2": {"value": 120},
+                    "2,0": {"value": "华北"}, "2,1": {"value": "Q2"}, "2,2": {"value": 180},
+                    "3,0": {"value": "华东"}, "3,1": {"value": "Q1"}, "3,2": {"value": 210},
+                    "4,0": {"value": "华东"}, "4,1": {"value": "Q2"}, "4,2": {"value": 90},
+                },
+            },
+            {
+                "name": "交叉矩阵_区域订单",
+                "rows": 4, "cols": 4,
+                "cells": {
+                    "0,0": {"value": "大区\\季度"}, "0,1": {"value": "Q1"}, "0,2": {"value": "Q2"}, "0,3": {"value": "行合计"},
+                    "1,0": {"value": "华北"},
+                    "1,1": {"value": "=ROUND(SUMIFS(区域订单!$C$2:$C$5,区域订单!$A$2:$A$5,$A2,区域订单!$B$2:$B$5,B$1),2)"},
+                    "1,2": {"value": "=ROUND(SUMIFS(区域订单!$C$2:$C$5,区域订单!$A$2:$A$5,$A2,区域订单!$B$2:$B$5,C$1),2)"},
+                    "1,3": {"value": "=SUM(B2:C2)"},
+                    "2,0": {"value": "华东"},
+                    "2,1": {"value": "=ROUND(SUMIFS(区域订单!$C$2:$C$5,区域订单!$A$2:$A$5,$A3,区域订单!$B$2:$B$5,B$1),2)"},
+                    "2,2": {"value": "=ROUND(SUMIFS(区域订单!$C$2:$C$5,区域订单!$A$2:$A$5,$A3,区域订单!$B$2:$B$5,C$1),2)"},
+                    "2,3": {"value": "=SUM(B3:C3)"},
+                    "3,0": {"value": "列合计"},
+                    "3,1": {"value": "=SUM(B2:B3)"},
+                    "3,2": {"value": "=SUM(C2:C3)"},
+                    "3,3": {"value": "=SUM(D2:D3)"},
+                },
+            },
+            {
+                "name": "评标打分",
+                "rows": 4, "cols": 5,
+                "cells": {
+                    "0,0": {"value": "对象"}, "0,1": {"value": "技术"}, "0,2": {"value": "价格"}, "0,3": {"value": "综合分"}, "0,4": {"value": "排名"},
+                    "1,0": {"value": "权重"}, "1,1": {"value": 0.6}, "1,2": {"value": 0.4}, "1,3": {"value": "=SUM(B2:C2)"}, "1,4": {"value": "—"},
+                    "2,0": {"value": "甲商"}, "2,1": {"value": 90}, "2,2": {"value": 80},
+                    "2,3": {"value": "=ROUND(SUMPRODUCT($B$2:$C$2,B3:C3),2)"},
+                    "2,4": {"value": "=RANK(D3,$D$3:$D$4,0)"},
+                    "3,0": {"value": "乙商"}, "3,1": {"value": 95}, "3,2": {"value": 85},
+                    "3,3": {"value": "=ROUND(SUMPRODUCT($B$2:$C$2,B4:C4),2)"},
+                    "3,4": {"value": "=RANK(D4,$D$3:$D$4,0)"},
+                },
+            },
+        ],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws_xt = wb["交叉矩阵_区域订单"]
+    assert abs(float(ws_xt["B2"].value) - 120.0) < 1e-6
+    assert abs(float(ws_xt["C2"].value) - 180.0) < 1e-6
+    assert abs(float(ws_xt["D2"].value) - 300.0) < 1e-6
+    assert abs(float(ws_xt["B4"].value) - 330.0) < 1e-6
+    assert abs(float(ws_xt["D4"].value) - 600.0) < 1e-6
+    ws_sc = wb["评标打分"]
+    assert abs(float(ws_sc["D2"].value) - 1.0) < 1e-6
+    assert abs(float(ws_sc["D3"].value) - 86.0) < 1e-6  # 0.6*90 + 0.4*80 = 86
+    assert abs(float(ws_sc["D4"].value) - 91.0) < 1e-6  # 0.6*95 + 0.4*85 = 91
+    assert int(float(ws_sc["E4"].value)) == 1
+    assert int(float(ws_sc["E3"].value)) == 2
+
+    # 6. Word 场站设备消缺闭环台账表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_def", "type": "table", "title": "新能源场站设备消缺闭环跟踪台账表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 68, "1": 62, "2": 210, "3": 76, "4": 88, "5": 86},
+                "cells": {
+                    "0,0": {"display": "消缺单"}, "0,1": {"display": "缺陷等级"}, "0,2": {"display": "设备与缺陷内容"}, "0,3": {"display": "消缺班组"}, "0,4": {"display": "计划完成日"}, "0,5": {"display": "验收状态"},
+                    "1,0": {"display": "QX-101"}, "1,1": {"display": "P0 危急", "style": {"bg": "#FEE2E2", "bold": True}}, "1,2": {"display": "3#箱变高压侧红外测温接头超温"}, "1,3": {"display": "电气一班"}, "1,4": {"display": "2026-12-29"}, "1,5": {"display": "消缺处理中"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round66_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 新能源场站设备消缺闭环跟踪台账表" in xml_s and "QX-101" in xml_s and "FEE2E2" in xml_s
+    html_s = export_document_to_html(d_out, title="round66_doc").decode("utf-8")
+    assert "新能源场站设备消缺闭环跟踪台账表" in html_s and "3#箱变高压侧红外测温接头超温" in html_s
+
+
+
 
 
 
