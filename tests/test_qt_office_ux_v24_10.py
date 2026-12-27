@@ -11900,6 +11900,252 @@ console.log("ROUND53_NODE_PASS");
     assert "SCADA 工业通信测点与规约清单表" in html_s and "并网点有功功率" in html_s
 
 
+def test_round54_qt_rename_timerange_sheet_rollenv_autofit_and_doc_dedup_rca_e2e():
+    """第 54 轮：Qt 批量重命名与时间窗口切换条 + Excel 滑动窗口波动带与列宽打印规整 + Word 重复段落去重与 RCA 复盘表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 组件批量重命名 (清理副本后缀 + 按阅读流顺序编号) + 时间窗口快捷切换条
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 54,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    vars: [],
+    pages: [{
+      name: "运行监控",
+      widgets: [
+        { id: "k2", type: "kpi", title: "功率 副本 (1)", x: 320, y: 100, w: 200, h: 90 },
+        { id: "k1", type: "kpi", title: "电压 副本", x: 40, y: 100, w: 200, h: 90 },
+        { id: "k3", type: "kpi", title: "电流 Copy 2", x: 40, y: 240, w: 200, h: 90 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const rClean = scr.batchRenameWidgets({ scope: "all_page", mode: "clean_copy" });
+assert.equal(rClean.ok, true);
+assert.equal(rClean.renamed, 3);
+assert.equal(scr.widgets.find((w) => w.id === "k1").title, "电压");
+assert.equal(scr.widgets.find((w) => w.id === "k2").title, "功率");
+assert.equal(scr.widgets.find((w) => w.id === "k3").title, "电流");
+
+const rSeq = scr.batchRenameWidgets({ scope: "all_page", mode: "seq", baseName: "测点卡", startNum: 1, padLen: 2 });
+assert.equal(rSeq.ok, true);
+assert.equal(scr.widgets.find((w) => w.id === "k1").title, "测点卡_01"); // (40,100)
+assert.equal(scr.widgets.find((w) => w.id === "k2").title, "测点卡_02"); // (320,100)
+assert.equal(scr.widgets.find((w) => w.id === "k3").title, "测点卡_03"); // (40,240)
+
+const tr = scr.generateTimeRangeBar({ preset: "biz", theme: "dark", dock: "top_right", varName: "time_range" });
+assert.equal(tr.ok, true);
+assert.equal(tr.count, 5);
+assert.equal(tr.widgetIds.length, 6); // 1 底条 + 5 按钮
+assert.ok(scr.dashboard.config.vars.some((v) => v.name === "time_range" && v.defaultValue === "today"));
+const trBtns = scr.widgets.filter((w) => w.groupId === tr.groupId && w.type === "ctrl_button");
+assert.equal(trBtns.length, 5);
+assert.equal(trBtns[2].events[0].action, "set_var");
+assert.equal(trBtns[2].events[0].value, "month");
+
+// 2. Excel 滑动窗口波动带 (Rolling Max / Min / 振幅) + 列宽行高自适应与打印一页宽规整
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 54,
+  config: {
+    sheets: [{
+      name: "负荷波动分析",
+      rows: 8, cols: 6,
+      cells: {
+        "0,0": { value: "日期序号" }, "0,1": { value: "日最大负荷(MW)" },
+        "1,0": { value: "D1" }, "1,1": { value: 10 },
+        "2,0": { value: "D2" }, "2,1": { value: 25 },
+        "3,0": { value: "D3" }, "3,1": { value: 18 },
+        "4,0": { value: "D4" }, "4,1": { value: 32 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 4, c2: 1 };
+const re = rpt._addRollingEnvelopeColumns({ window: 3, decimals: 2 });
+assert.equal(re.ok, true);
+assert.equal(re.formulaCount, 2);
+assert.equal(rpt.sheet.cells["1,2"].value, "—");
+assert.equal(rpt.sheet.cells["3,2"].value, "=ROUND(MAX(B2:B4), 2)");
+assert.equal(rpt.sheet.cells["3,3"].value, "=ROUND(MIN(B2:B4), 2)");
+assert.equal(rpt.sheet.cells["3,4"].value, "=ROUND(C4-D4, 2)");
+assert.equal(rpt.sheet.cells["4,2"].value, "=ROUND(MAX(B3:B5), 2)");
+
+const af = rpt._applyAutoFitAndPrintLayout({ scope: "current", orientation: "landscape", paperSize: "A4", headerRowH: 32, dataRowH: 25, fitToWidth: true, repeatHeader: true, freezeHeader: true });
+assert.equal(af.ok, true);
+assert.equal(af.sheetsUpdated, 1);
+assert.ok(rpt.sheet.colWidths["1"] >= 100);
+assert.equal(rpt.sheet.rowHeights["0"], 32);
+assert.equal(rpt.sheet.rowHeights["1"], 25);
+assert.equal(rpt.sheet.repeatHeaderRows, 1);
+assert.equal(rpt.sheet.freeze.row, 1);
+assert.equal(rpt.sheet.printConfig.fitToWidth, true);
+assert.equal(rpt.report.config.printConfig.orientation, "landscape");
+
+// 3. Word 全文重复段落核查标亮与去重清理 (保护含书签段) + 故障复盘 RCA 表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、复盘综述" },
+    { id: "p1", type: "paragraph", text: "本季度设备总体运行平稳，未发生重大安全事故。" },
+    { id: "p2", type: "paragraph", text: "本季度设备总体运行平稳 未发生重大安全事故" }, // 标点/空格差异重复
+    { id: "p3", type: "paragraph", text: "本季度设备总体运行平稳，未发生重大安全事故。", bookmark: "bm_keep" }, // 含书签应受保护
+    { id: "p4", type: "paragraph", text: "下阶段重点推进预测性维护体系建设。" },
+  ],
+};
+const dh = doc._deduplicateParagraphs({ matchMode: "normalized", action: "highlight" });
+assert.equal(dh.ok, true);
+assert.equal(dh.duplicateCount, 1); // p2 命中，p3 因有书签被保护
+assert.equal(doc.config.blocks.find((b) => b.id === "p2").style.bg, "#FEF3C7");
+
+const dd = doc._deduplicateParagraphs({ matchMode: "normalized", action: "delete" });
+assert.equal(dd.ok, true);
+assert.equal(dd.duplicateCount, 1);
+assert.deepEqual(doc.config.blocks.map((b) => b.id), ["h1", "p1", "p3", "p4"]);
+
+const rca = doc._insertRcaPostmortemTable({ preset: "it_incident" });
+assert.equal(rca.ok, true);
+assert.equal(rca.rowCount, 4);
+const rcaTbl = doc.config.blocks.find((b) => b.id === rca.tableId);
+assert.equal(rcaTbl.staticGrid.rows, 5);
+assert.equal(rcaTbl.staticGrid.cols, 5);
+assert.equal(Array.isArray(rcaTbl.staticGrid.colWidths), false);
+assert.equal(rcaTbl.staticGrid.cells["1,2"].display, "高危");
+assert.equal(rcaTbl.staticGrid.cells["1,2"].style.bg, "#FEE2E2");
+
+// 4. 三端命令面板均收录第 54 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("batch_rename_widgets") && scrIds.includes("gen_time_range_bar"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("rolling_envelope_cols") && shIds.includes("autofit_print_layout"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("dedup_paragraphs") && docIds.includes("insert_rca_table"));
+
+console.log("ROUND54_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-54 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND54_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：3期滑动波动带 MAX/MIN/振幅 精确求值 + AutoFit 列宽与一页宽打印配置原生落盘 .xlsx
+    r_out = render_report({
+        "printConfig": {"orientation": "landscape", "paperSize": "A4", "fitToWidth": True},
+        "sheets": [{
+            "name": "负荷波动",
+            "rows": 5, "cols": 5,
+            "colWidths": {"0": 90, "1": 156, "2": 100, "3": 100, "4": 100},
+            "rowHeights": {"0": 32, "1": 25, "2": 25, "3": 25, "4": 25},
+            "repeatHeaderRows": 1,
+            "freeze": {"row": 1, "col": 0},
+            "printConfig": {"orientation": "landscape", "paperSize": "A4", "fitToWidth": True},
+            "cells": {
+                "0,0": {"value": "日期"}, "0,1": {"value": "负荷"}, "0,2": {"value": "3期最高"}, "0,3": {"value": "3期最低"}, "0,4": {"value": "3期振幅"},
+                "1,0": {"value": "D1"}, "1,1": {"value": 10}, "1,2": {"value": "—"}, "1,3": {"value": "—"}, "1,4": {"value": "—"},
+                "2,0": {"value": "D2"}, "2,1": {"value": 25}, "2,2": {"value": "—"}, "2,3": {"value": "—"}, "2,4": {"value": "—"},
+                "3,0": {"value": "D3"}, "3,1": {"value": 18}, "3,2": {"value": "=ROUND(MAX(B2:B4), 2)"}, "3,3": {"value": "=ROUND(MIN(B2:B4), 2)"}, "3,4": {"value": "=ROUND(C4-D4, 2)"},
+                "4,0": {"value": "D4"}, "4,1": {"value": 32}, "4,2": {"value": "=ROUND(MAX(B3:B5), 2)"}, "4,3": {"value": "=ROUND(MIN(B3:B5), 2)"}, "4,4": {"value": "=ROUND(C5-D5, 2)"},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C4"].value) - 25.0) < 1e-6
+    assert abs(float(ws["D4"].value) - 10.0) < 1e-6
+    assert abs(float(ws["E4"].value) - 15.0) < 1e-6
+    assert abs(float(ws["C5"].value) - 32.0) < 1e-6
+    assert abs(float(ws["D5"].value) - 18.0) < 1e-6
+    assert abs(float(ws["E5"].value) - 14.0) < 1e-6
+    assert ws.sheet_properties.pageSetUpPr.fitToPage is True
+    assert ws.page_setup.fitToWidth == 1
+    assert "$1:$1" in str(ws.print_title_rows)
+    assert ws.column_dimensions["B"].width is not None and ws.column_dimensions["B"].width > 12
+
+    # 6. Word 故障复盘 RCA 表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_rca", "type": "table", "title": "信息系统线上故障复盘与改进措施表 (Postmortem)", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 5, "colWidths": {"0": 106, "1": 248, "2": 62, "3": 92, "4": 96},
+                "cells": {
+                    "0,0": {"display": "复盘模块"}, "0,1": {"display": "事实陈述 / 根因剖析"}, "0,2": {"display": "等级"}, "0,3": {"display": "责任团队"}, "0,4": {"display": "完成节点"},
+                    "1,0": {"display": "故障摘要与 MTTR"}, "1,1": {"display": "报表导出服务响应超时，MTTR = 18 分钟"}, "1,2": {"display": "高危", "style": {"bg": "#FEE2E2", "bold": True}}, "1,3": {"display": "平台 SRE"}, "1,4": {"display": "已恢复"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round54_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 信息系统线上故障复盘与改进措施表 (Postmortem)" in xml_s and "MTTR = 18 分钟" in xml_s and "FEE2E2" in xml_s
+    html_s = export_document_to_html(d_out, title="round54_doc").decode("utf-8")
+    assert "信息系统线上故障复盘与改进措施表" in html_s and "平台 SRE" in html_s
+
+
+
 
 
 

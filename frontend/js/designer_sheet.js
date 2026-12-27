@@ -15294,6 +15294,8 @@ export class SheetDesigner {
       { id: "clamp_winsorize_col", label: "选区数值「上下限封顶封底 / 分位数缩尾」公式列 (Winsorize)", kbd: "", kw: "封顶 封底 上下限 缩尾 截尾 异常值 clamp winsorize clip", run: () => this._openClampWinsorizeModal() },
       { id: "validate_col_audit", label: "选区数据合规性验证与圈释无效数据审计 (枚举/区间/格式)", kbd: "", kw: "数据验证 合规 圈释 无效 校验 枚举 区间 正则 validation audit", run: () => this._openColumnValidationModal() },
       { id: "build_amort_sheet", label: "一键生成「分期摊还 / 固定资产直线折旧」动态公式计划表", kbd: "", kw: "等额本息 等额本金 还款 摊还 折旧 计划表 财务 amortization depreciation", run: () => this._openAmortizationModal() },
+      { id: "rolling_envelope_cols", label: "选区数值「滑动窗口波动带 (Rolling Max/Min/振幅)」公式列", kbd: "", kw: "滑动 窗口 波动 最高 最低 振幅 包络 rolling max min range", run: () => this._openRollingEnvelopeModal() },
+      { id: "autofit_print_layout", label: "全表 / 全工作簿「列宽行高自适应与一页宽打印规整」", kbd: "", kw: "列宽 行高 自适应 打印 一页宽 横向 冻结 autofit print layout", run: () => this._openAutoFitPrintModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -23099,6 +23101,296 @@ export class SheetDesigner {
         ratePct: Number(mask.querySelector("#samRate").value),
         periods: Number(mask.querySelector("#samPeriods").value),
         sheetName: mask.querySelector("#samName").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 趋势与波动分析：在选区数值列右侧一键派生 N 期滑动窗口极值包络 (Rolling Max / Min / 波动振幅) 动态公式列
+   * @param {{window?:number, decimals?:number}} opts
+   */
+  _addRollingEnvelopeColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const win = Math.max(2, Math.min(30, Math.round(Number(opts.window ?? 3))));
+    const decimals = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const srcCol = c1;
+    const maxCol = c2 + 1;
+    const minCol = c2 + 2;
+    const rngCol = c2 + 3;
+    const srcL = colToLetters(srcCol);
+    const maxL = colToLetters(maxCol);
+    const minL = colToLetters(minCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = selR1; r <= selR2; r++) {
+      if (parseN(cells[`${r},${srcCol}`]?.value) !== null) rowsHit.push(r);
+    }
+    if (rowsHit.length < win) {
+      showToast(`选区有效数值行不足 ${win} 行，无法生成 ${win} 期滑动波动带`, "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生 ${win} 期滑动窗口波动带 (${rowsHit.length} 行)`);
+    if (rngCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = rngCol + 1;
+
+    const hdrRow = !rowsHit.includes(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${maxCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${srcCol}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${maxCol}`] = { value: `${win}期最高`, comment: `${win} 期滚动窗口最大值`, style: { ...hdrStyle } };
+      cells[`${hdrRow},${minCol}`] = { value: `${win}期最低`, comment: `${win} 期滚动窗口最小值`, style: { ...hdrStyle } };
+      cells[`${hdrRow},${rngCol}`] = { value: `${win}期振幅`, comment: `${win} 期滚动窗口极差 (最高-最低)`, style: { ...hdrStyle } };
+    }
+
+    const fmt = decimals === 0 ? "number0" : "number2";
+    let formulaCount = 0;
+    rowsHit.forEach((r, idx) => {
+      if (idx + 1 < win) {
+        [maxCol, minCol, rngCol].forEach((col) => {
+          cells[`${r},${col}`] = { value: "—", style: { align: "center", color: "#94A3B8", border: true } };
+        });
+        return;
+      }
+      const startXl = rowsHit[idx - win + 1] + 1;
+      const endXl = r + 1;
+      cells[`${r},${maxCol}`] = { value: `=ROUND(MAX(${srcL}${startXl}:${srcL}${endXl}), ${decimals})`, style: { format: fmt, align: "right", border: true } };
+      cells[`${r},${minCol}`] = { value: `=ROUND(MIN(${srcL}${startXl}:${srcL}${endXl}), ${decimals})`, style: { format: fmt, align: "right", border: true } };
+      cells[`${r},${rngCol}`] = { value: `=ROUND(${maxL}${endXl}-${minL}${endXl}, ${decimals})`, style: { format: fmt, align: "right", border: true, bg: "#F8FAFC" } };
+      formulaCount += 1;
+    });
+
+    this.sel = { r1: selR1, c1: maxCol, r2: selR2, c2: rngCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已派生 ${win} 期滑动波动带 3 列动态公式（有效窗口 ${formulaCount} 行）`, "ok");
+    return { ok: true, window: win, maxCol, minCol, rngCol, formulaCount };
+  }
+
+  /** 打开「选区数值滑动窗口波动带 (Rolling Max/Min/振幅)」弹窗 */
+  _openRollingEnvelopeModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetRollEnvModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetRollEnvModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>滑动窗口波动带 (Max / Min / 振幅)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sreClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>滚动窗口期数</span>
+              <select id="sreWin" class="input-sm mono">
+                <option value="3" selected>3 期 (短期波动)</option>
+                <option value="5">5 期 (周度窗口)</option>
+                <option value="7">7 期 (7日滚动)</option>
+                <option value="12">12 期 (年度滚动)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>小数位数</span>
+              <select id="sreDec" class="input-sm mono">
+                <option value="0">0 位</option>
+                <option value="1">1 位</option>
+                <option value="2" selected>2 位</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sreCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sreRun">生成波动带公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sreClose").onclick = close;
+    mask.querySelector("#sreCancel").onclick = close;
+    mask.querySelector("#sreRun").onclick = () => {
+      const res = this._addRollingEnvelopeColumns({
+        window: Number(mask.querySelector("#sreWin").value),
+        decimals: Number(mask.querySelector("#sreDec").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel AutoFit 与页面设置：按实际字符宽自动规整列宽与行高，并写入原生导出 printConfig / repeatHeaderRows / freeze
+   * @param {{scope?:"current"|"all", minColW?:number, maxColW?:number, headerRowH?:number, dataRowH?:number, orientation?:"landscape"|"portrait", paperSize?:"A4"|"A3", fitToWidth?:boolean, repeatHeader?:boolean, freezeHeader?:boolean}} opts
+   */
+  _applyAutoFitAndPrintLayout(opts = {}) {
+    const sheets = this.report?.config?.sheets || [];
+    if (!sheets.length) return { ok: false, sheetsUpdated: 0 };
+    const scope = opts.scope === "all" ? "all" : "current";
+    const minColW = Math.max(48, Math.min(200, Math.round(Number(opts.minColW ?? 76))));
+    const maxColW = Math.max(minColW, Math.min(480, Math.round(Number(opts.maxColW ?? 260))));
+    const headerRowH = Math.max(22, Math.min(60, Math.round(Number(opts.headerRowH ?? 30))));
+    const dataRowH = Math.max(20, Math.min(48, Math.round(Number(opts.dataRowH ?? 24))));
+    const orientation = opts.orientation === "portrait" ? "portrait" : "landscape";
+    const paperSize = opts.paperSize === "A3" ? "A3" : "A4";
+    const fitToWidth = opts.fitToWidth !== false;
+    const repeatHeader = opts.repeatHeader !== false;
+    const freezeHeader = opts.freezeHeader !== false;
+
+    const targets = scope === "all" ? sheets : [this.sheet].filter(Boolean);
+    if (!targets.length) return { ok: false, sheetsUpdated: 0 };
+
+    const visualUnits = (str) => {
+      let u = 0;
+      for (const ch of String(str)) {
+        u += ch.charCodeAt(0) > 255 ? 2 : 1.05;
+      }
+      return u;
+    };
+
+    this.snapshot(`列宽行高自适应与打印规整 (${targets.length} 表)`);
+    this.report.config.printConfig = {
+      ...(this.report.config.printConfig || {}),
+      orientation,
+      paperSize,
+      fitToWidth,
+    };
+
+    let colsAdjusted = 0;
+    targets.forEach((sh) => {
+      const cells = sh.cells || {};
+      const colMaxUnits = new Map();
+      let maxR = -1;
+      Object.keys(cells).forEach((k) => {
+        const cObj = cells[k];
+        if (!cObj || cObj.value === undefined || cObj.value === null) return;
+        const txt = String(cObj.display ?? cObj.value).trim();
+        if (!txt) return;
+        const [r, c] = k.split(",").map(Number);
+        if (r > maxR) maxR = r;
+        const shown = txt.startsWith("=") ? "123,456.78" : txt;
+        const lines = shown.split(/\r?\n/);
+        const u = Math.max(...lines.map(visualUnits));
+        if (u > (colMaxUnits.get(c) || 0)) colMaxUnits.set(c, u);
+      });
+
+      sh.colWidths = { ...(sh.colWidths || {}) };
+      colMaxUnits.forEach((u, c) => {
+        const px = Math.max(minColW, Math.min(maxColW, Math.round(u * 8.2 + 24)));
+        sh.colWidths[String(c)] = px;
+        colsAdjusted += 1;
+      });
+
+      sh.rowHeights = { ...(sh.rowHeights || {}) };
+      if (maxR >= 0) {
+        sh.rowHeights["0"] = headerRowH;
+        for (let r = 1; r <= maxR; r++) sh.rowHeights[String(r)] = dataRowH;
+      }
+
+      sh.printConfig = { ...(sh.printConfig || {}), orientation, paperSize, fitToWidth };
+      sh.repeatHeaderRows = repeatHeader ? 1 : 0;
+      if (freezeHeader) {
+        sh.freeze = { row: 1, col: Number(sh.freeze?.col || 0) };
+        sh.freezeRow = 1;
+      }
+    });
+
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    showToast(`已完成 ${targets.length} 张表列宽自适应（${colsAdjusted} 列）与打印页面规整`, "ok");
+    return { ok: true, sheetsUpdated: targets.length, colsAdjusted, orientation, fitToWidth };
+  }
+
+  /** 打开「列宽行高自适应规整与打印页面一键铺满」弹窗 */
+  _openAutoFitPrintModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetAutoFitPrintModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetAutoFitPrintModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>列宽行高自适应与打印页面规整</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sapClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>作用范围</span>
+              <select id="sapScope" class="input-sm">
+                <option value="current" selected>仅当前工作表</option>
+                <option value="all">工作簿全部工作表</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>打印纸张与方向</span>
+              <select id="sapOrient" class="input-sm">
+                <option value="landscape|A4" selected>A4 横向 (推荐宽表)</option>
+                <option value="portrait|A4">A4 纵向</option>
+                <option value="landscape|A3">A3 横向 (超宽汇总)</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>表头行高 (px)</span>
+              <select id="sapHdrH" class="input-sm mono">
+                <option value="28">28 px</option>
+                <option value="30" selected>30 px</option>
+                <option value="34">34 px</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>数据行高 (px)</span>
+              <select id="sapDataH" class="input-sm mono">
+                <option value="22">22 px</option>
+                <option value="24" selected>24 px</option>
+                <option value="28">28 px</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="sapFitW" checked /> 所有列缩放到 1 页宽</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="sapRepHdr" checked /> 打印跨页重复首行表头</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="sapFreeze" checked /> 冻结首行表头</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sapCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sapRun">应用规整</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sapClose").onclick = close;
+    mask.querySelector("#sapCancel").onclick = close;
+    mask.querySelector("#sapRun").onclick = () => {
+      const [orientation, paperSize] = String(mask.querySelector("#sapOrient").value || "landscape|A4").split("|");
+      const res = this._applyAutoFitAndPrintLayout({
+        scope: mask.querySelector("#sapScope").value,
+        orientation,
+        paperSize,
+        headerRowH: Number(mask.querySelector("#sapHdrH").value),
+        dataRowH: Number(mask.querySelector("#sapDataH").value),
+        fitToWidth: mask.querySelector("#sapFitW").checked,
+        repeatHeader: mask.querySelector("#sapRepHdr").checked,
+        freezeHeader: mask.querySelector("#sapFreeze").checked,
       });
       if (res.ok) close();
     };

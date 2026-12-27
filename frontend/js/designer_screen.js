@@ -5657,6 +5657,8 @@ export class ScreenDesigner {
       { id: "rescale_canvas_layout", label: "大屏多分辨率等比缩放适配迁移 (FHD↔2K/4K/双联屏)", kbd: "", kw: "分辨率 缩放 适配 迁移 2k 4k 画布 尺寸 rescale dpi", run: () => this.openRescaleCanvasModal() },
       { id: "batch_lock_vis", label: "组件锁定与可见性批量策略治理 (锁背景/显隐藏)", kbd: "", kw: "锁定 解锁 隐藏 显示 可见性 背景 防误拖 lock visible", run: () => this.openLockVisibilityModal() },
       { id: "gen_alarm_ticker", label: "一键生成大屏「实时告警滚动播报横幅 / 公告条」", kbd: "", kw: "告警 公告 横幅 滚动 播报 消警 指示灯 alarm ticker banner", run: () => this.openAlarmTickerModal() },
+      { id: "batch_rename_widgets", label: "组件对象批量重命名与自然序编号器 (清副本/加前缀)", kbd: "", kw: "重命名 批量 编号 前缀 后缀 副本 名称 rename widgets", run: () => this.openBatchRenameModal() },
+      { id: "gen_time_range_bar", label: "一键生成「时间窗口快捷切换按钮条」 (今日/近7天/本月)", kbd: "", kw: "时间 切换 按钮条 粒度 今日 近7天 本月 time range switcher", run: () => this.openTimeRangeBarModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -12521,6 +12523,365 @@ export class ScreenDesigner {
         position: mask.querySelector("#batPos").value,
         message: msgInp.value,
         withAckBtn: mask.querySelector("#batAck").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt Designer / 专业 UI 批量命名：按阅读流对选中或同类组件批量重命名、编号或清理副本后缀
+   * @param {{scope?:"selected"|"all_page"|"same_type", mode?:"seq"|"replace"|"clean_copy"|"affix", baseName?:string, startNum?:number, padLen?:number, findText?:string, replaceText?:string, prefix?:string, suffix?:string}} opts
+   */
+  batchRenameWidgets(opts = {}) {
+    const list = this.widgets || [];
+    if (!list.length) {
+      showToast("当前子页暂无组件可重命名", "info");
+      return { ok: false, renamed: 0 };
+    }
+    const scope = ["selected", "all_page", "same_type"].includes(opts.scope) ? opts.scope : "selected";
+    const mode = ["seq", "replace", "clean_copy", "affix"].includes(opts.mode) ? opts.mode : "seq";
+    const selIds = new Set(this.multiSelected && this.multiSelected.size ? [...this.multiSelected] : (this.selectedId ? [this.selectedId] : []));
+    const primary = list.find((w) => w.id === this.selectedId) || list.find((w) => selIds.has(w.id)) || null;
+
+    let targets = [];
+    if (scope === "all_page") targets = [...list];
+    else if (scope === "same_type" && primary) targets = list.filter((w) => w.type === primary.type);
+    else targets = list.filter((w) => selIds.has(w.id));
+
+    if (!targets.length) {
+      showToast("未选中目标组件，请先选中组件或切换为本页全部", "info");
+      return { ok: false, renamed: 0 };
+    }
+
+    // 按视觉阅读顺序（行带 y/24 优先，再按 x 升序）排序，使自然编号直观整齐
+    targets.sort((a, b) => (Math.round(Number(a.y || 0) / 24) - Math.round(Number(b.y || 0) / 24)) || (Number(a.x || 0) - Number(b.x || 0)));
+
+    const baseName = String(opts.baseName || "组件").trim() || "组件";
+    const startNum = Math.max(0, Math.round(Number(opts.startNum ?? 1)));
+    const padLen = Math.max(1, Math.min(4, Math.round(Number(opts.padLen ?? 2))));
+    const findText = String(opts.findText ?? "");
+    const replaceText = String(opts.replaceText ?? "");
+    const prefix = String(opts.prefix ?? "");
+    const suffix = String(opts.suffix ?? "");
+
+    const updates = [];
+    targets.forEach((w, idx) => {
+      const oldTitle = String(w.title || w.id || "");
+      let nextTitle = oldTitle;
+      if (mode === "seq") {
+        const numStr = String(startNum + idx).padStart(padLen, "0");
+        nextTitle = `${baseName}_${numStr}`;
+      } else if (mode === "replace") {
+        if (findText) nextTitle = oldTitle.split(findText).join(replaceText);
+      } else if (mode === "clean_copy") {
+        nextTitle = oldTitle
+          .replace(/(?:\s*[-_]\s*副本|\s*副本\d*|\s*\(\d+\)|\s*（\d+）|\s*Copy\s*\d*)+$/gi, "")
+          .trim() || oldTitle;
+      } else if (mode === "affix") {
+        nextTitle = `${prefix}${oldTitle}${suffix}`;
+      }
+      if (nextTitle && nextTitle !== oldTitle) {
+        updates.push({ w, nextTitle });
+      }
+    });
+
+    if (!updates.length) {
+      showToast("未产生任何标题变更", "info");
+      return { ok: true, renamed: 0, titles: targets.map((w) => w.title) };
+    }
+
+    this.snapshot(`批量重命名 ${updates.length} 个组件`);
+    updates.forEach(({ w, nextTitle }) => { w.title = nextTitle; });
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已批量重命名 ${updates.length} 个组件`, "ok");
+    return { ok: true, renamed: updates.length, titles: targets.map((w) => w.title) };
+  }
+
+  /** 打开「组件对象批量重命名与自然序编号器」弹窗 */
+  openBatchRenameModal() {
+    if (!this.widgets?.length) {
+      showToast("当前子页暂无组件", "info");
+      return;
+    }
+    const old = document.getElementById("biBatchRenameModal");
+    if (old) old.remove();
+    const hasSel = (this.multiSelected?.size || 0) > 0 || Boolean(this.selectedId);
+    const mask = document.createElement("div");
+    mask.id = "biBatchRenameModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>组件批量重命名与自然序编号</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bbrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>作用范围</span>
+              <select id="bbrScope" class="input-sm">
+                <option value="selected" ${hasSel ? "selected" : ""}>当前选中组件</option>
+                <option value="same_type">与主选同类型组件</option>
+                <option value="all_page" ${!hasSel ? "selected" : ""}>当前子页全部组件</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>命名模式</span>
+              <select id="bbrMode" class="input-sm">
+                <option value="seq" selected>统一模板 + 自动序号</option>
+                <option value="clean_copy">清理「副本 / (1)」后缀</option>
+                <option value="replace">查找替换标题片段</option>
+                <option value="affix">批量添加前缀 / 后缀</option>
+              </select>
+            </label>
+          </div>
+          <div id="bbrSeqBox" style="display:grid;grid-template-columns:1fr 78px 78px;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>基础名称</span>
+              <input id="bbrBase" class="input-sm" value="监测指标" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>起始号</span>
+              <input id="bbrStart" type="number" class="input-sm mono" value="1" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>补零位</span>
+              <select id="bbrPad" class="input-sm mono">
+                <option value="1">1 位</option>
+                <option value="2" selected>2 位</option>
+                <option value="3">3 位</option>
+              </select>
+            </label>
+          </div>
+          <div id="bbrRepBox" style="display:none;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>查找内容</span>
+              <input id="bbrFind" class="input-sm" placeholder="如：副本" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>替换为</span>
+              <input id="bbrRepl" class="input-sm" placeholder="留空即删除" />
+            </label>
+          </div>
+          <div id="bbrAffixBox" style="display:none;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>统一前缀</span>
+              <input id="bbrPrefix" class="input-sm" placeholder="如：[1#站] " />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>统一后缀</span>
+              <input id="bbrSuffix" class="input-sm" placeholder="如： (MW)" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bbrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bbrRun">立即重命名</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const mSel = mask.querySelector("#bbrMode");
+    const syncVis = () => {
+      const v = mSel.value;
+      mask.querySelector("#bbrSeqBox").style.display = v === "seq" ? "grid" : "none";
+      mask.querySelector("#bbrRepBox").style.display = v === "replace" ? "grid" : "none";
+      mask.querySelector("#bbrAffixBox").style.display = v === "affix" ? "grid" : "none";
+    };
+    mSel.onchange = syncVis;
+    syncVis();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bbrClose").onclick = close;
+    mask.querySelector("#bbrCancel").onclick = close;
+    mask.querySelector("#bbrRun").onclick = () => {
+      const res = this.batchRenameWidgets({
+        scope: mask.querySelector("#bbrScope").value,
+        mode: mSel.value,
+        baseName: mask.querySelector("#bbrBase").value,
+        startNum: Number(mask.querySelector("#bbrStart").value),
+        padLen: Number(mask.querySelector("#bbrPad").value),
+        findText: mask.querySelector("#bbrFind").value,
+        replaceText: mask.querySelector("#bbrRepl").value,
+        prefix: mask.querySelector("#bbrPrefix").value,
+        suffix: mask.querySelector("#bbrSuffix").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴监控与 BI 指挥大屏：一键生成编组的「时间窗口快捷切换按钮条」并自动注册 time_range 变量联动
+   * @param {{preset?:"realtime"|"biz"|"grid", theme?:"dark"|"light", dock?:"top_right"|"top_left"|"top_center", varName?:string}} opts
+   */
+  generateTimeRangeBar(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const cw = Math.max(640, Number(cfg.canvas?.width) || 1920);
+    const preset = ["realtime", "biz", "grid"].includes(opts.preset) ? opts.preset : "biz";
+    const theme = opts.theme === "light" ? "light" : "dark";
+    const dock = ["top_right", "top_left", "top_center"].includes(opts.dock) ? opts.dock : "top_right";
+    const varName = String(opts.varName || "time_range").trim().replace(/[^\w]/g, "_") || "time_range";
+
+    const presetItems = {
+      realtime: [
+        { label: "近1小时", value: "1h" },
+        { label: "近24小时", value: "24h" },
+        { label: "近7天", value: "7d" },
+        { label: "近30天", value: "30d" },
+      ],
+      biz: [
+        { label: "今日", value: "today" },
+        { label: "本周", value: "week" },
+        { label: "本月", value: "month" },
+        { label: "本季", value: "quarter" },
+        { label: "本年", value: "year" },
+      ],
+      grid: [
+        { label: "15分钟", value: "15m" },
+        { label: "小时", value: "1h" },
+        { label: "日曲线", value: "day" },
+        { label: "月统计", value: "month" },
+      ],
+    };
+    const items = presetItems[preset];
+    const btnW = 72;
+    const btnH = 28;
+    const gap = 4;
+    const pad = 4;
+    const totalW = items.length * btnW + (items.length - 1) * gap + pad * 2;
+    const totalH = btnH + pad * 2;
+    const startX = dock === "top_left" ? 20 : (dock === "top_center" ? Math.round((cw - totalW) / 2) : Math.max(20, cw - totalW - 20));
+    const startY = 74;
+
+    const ts = Date.now().toString(36);
+    const gid = `grp_tr_${ts}`;
+    const maxZ = Math.max(25, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+    const isLight = theme === "light";
+
+    this.snapshot(`生成时间窗口快捷切换条 (${items.length} 项)`);
+    cfg.vars = Array.isArray(cfg.vars) ? cfg.vars : [];
+    if (!cfg.vars.some((v) => v && v.name === varName)) {
+      cfg.vars.push({ name: varName, label: "时间窗口粒度", type: "string", defaultValue: items[0].value, scope: "global" });
+    }
+
+    const bgW = {
+      id: `w_tr_bg_${ts}`,
+      type: "shape",
+      title: "时间窗口切换底条",
+      groupId: gid,
+      x: startX,
+      y: startY,
+      w: totalW,
+      h: totalH,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#F1F5F9" : "rgba(15, 23, 42, 0.85)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 6,
+        shape: "rect",
+        fill: isLight ? "#F1F5F9" : "rgba(15, 23, 42, 0.85)",
+        stroke: isLight ? "#CBD5E1" : "#334155",
+      },
+    };
+    const created = [bgW];
+    items.forEach((it, idx) => {
+      created.push({
+        id: `w_tr_b${idx}_${ts}`,
+        type: "ctrl_button",
+        title: `时间窗口-${it.label}`,
+        groupId: gid,
+        x: startX + pad + idx * (btnW + gap),
+        y: startY + pad,
+        w: btnW,
+        h: btnH,
+        zIndex: maxZ + 3,
+        props: { label: it.label, variant: idx === 0 ? "primary" : "ghost" },
+        events: [{ on: "click", action: "set_var", varName, value: it.value }],
+        style: {
+          borderRadius: 4,
+          fontSize: 12,
+          color: idx === 0 ? "#FFFFFF" : (isLight ? "#334155" : "#CBD5E1"),
+          cardBg: idx === 0 ? "#2563EB" : "transparent",
+        },
+      });
+    });
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    created.forEach((w) => this.multiSelected.add(w.id));
+    this.selectedId = created[1].id;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成时间窗口切换条（绑定变量 ${varName}）`, "ok");
+    return { ok: true, groupId: gid, widgetIds: created.map((w) => w.id), varName, count: items.length };
+  }
+
+  /** 打开「一键生成时间窗口快捷切换按钮条」弹窗 */
+  openTimeRangeBarModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biTimeRangeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biTimeRangeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成时间窗口快捷切换条</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="btrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>时间粒度预设</span>
+            <select id="btrPreset" class="input-sm">
+              <option value="biz" selected>经营分析 (今日 / 本周 / 本月 / 本季 / 本年)</option>
+              <option value="realtime">实时监控 (近1小时 / 近24小时 / 近7天 / 近30天)</option>
+              <option value="grid">电力调度 (15分钟 / 小时 / 日曲线 / 月统计)</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>外观主题</span>
+              <select id="btrTheme" class="input-sm">
+                <option value="dark" selected>深色指挥风</option>
+                <option value="light">浅色商务风</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>停靠位置</span>
+              <select id="btrDock" class="input-sm">
+                <option value="top_right" selected>右上角</option>
+                <option value="top_center">顶部居中</option>
+                <option value="top_left">左上角</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>绑定内存变量名</span>
+            <input id="btrVar" class="input-sm mono" value="time_range" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="btrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btrRun">生成切换条</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#btrClose").onclick = close;
+    mask.querySelector("#btrCancel").onclick = close;
+    mask.querySelector("#btrRun").onclick = () => {
+      const res = this.generateTimeRangeBar({
+        preset: mask.querySelector("#btrPreset").value,
+        theme: mask.querySelector("#btrTheme").value,
+        dock: mask.querySelector("#btrDock").value,
+        varName: mask.querySelector("#btrVar").value,
       });
       if (res.ok) close();
     };

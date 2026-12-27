@@ -19465,6 +19465,8 @@ export class DocDesigner {
       { id: "insert_budget_table", label: "一键插入「项目预算 / 成本分解与占比核算表」", kbd: "", kw: "预算 成本 概算 费用 报价 分解 占比 合计 budget cost bom", run: () => this._openBudgetBreakdownModal() },
       { id: "term_consistency", label: "全文术语一致性与公文易错词批量统一校对器", kbd: "", kw: "术语 易错词 错别字 统一 替换 校对 规范 terminology consistency", run: () => this._openTermConsistencyModal() },
       { id: "insert_interface_table", label: "一键插入「系统接口清单 / 工业通信测点协议规范表」", kbd: "", kw: "接口 api 测点 协议 通信 集成 规范表 interface scada signal", run: () => this._openInterfaceSpecModal() },
+      { id: "dedup_paragraphs", label: "全文重复正文段落核查标亮与一键去重清理", kbd: "", kw: "去重 重复 段落 清理 核查 标亮 deduplicate duplicate paragraphs", run: () => this._openDedupParagraphsModal() },
+      { id: "insert_rca_table", label: "一键插入「故障复盘 / 5-Why 根因分析与改进措施表」", kbd: "", kw: "故障 复盘 根因 5why rca postmortem 事故 改进 措施表", run: () => this._openRcaPostmortemModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -26242,6 +26244,295 @@ export class DocDesigner {
     mask.querySelector("#disCancel").onclick = close;
     mask.querySelector("#disRun").onclick = () => {
       const res = this._insertInterfaceSpecTable({ preset: mask.querySelector("#disPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 长文合稿审阅：扫描全文正文段落检测精确或规范化重复段落（保护标题、空段与含书签段），支持标亮复核或一键去重
+   * @param {{matchMode?:"normalized"|"exact", action?:"highlight"|"delete"}} opts
+   */
+  _deduplicateParagraphs(opts = {}) {
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || !blks.length) {
+      showToast("当前文档暂无正文内容", "info");
+      return { ok: false, duplicateCount: 0, groups: 0 };
+    }
+    const matchMode = opts.matchMode === "exact" ? "exact" : "normalized";
+    const action = opts.action === "delete" ? "delete" : "highlight";
+
+    const keyOf = (txt) => {
+      const s = String(txt || "").trim();
+      if (matchMode === "exact") return s;
+      return s.replace(/[\s\u3000，。、；：！？,.;:!?"'“”‘’()（）\[\]【】\-—_]/g, "").toLowerCase();
+    };
+
+    const firstSeen = new Map();
+    const dupIds = [];
+    const dupGroupKeys = new Set();
+
+    blks.forEach((b) => {
+      if (!b || b.type !== "paragraph" || b.bookmark) return;
+      const raw = String(b.text || "").trim();
+      if (raw.length < 4) return;
+      const k = keyOf(raw);
+      if (!k) return;
+      if (firstSeen.has(k)) {
+        dupIds.push(b.id);
+        dupGroupKeys.add(k);
+      } else {
+        firstSeen.set(k, b.id);
+      }
+    });
+
+    if (!dupIds.length) {
+      showToast("全文未检测到重复正文段落", "ok");
+      return { ok: true, duplicateCount: 0, groups: 0, dupIds: [] };
+    }
+
+    const dupSet = new Set(dupIds);
+    if (action === "delete") {
+      this._pushUndo?.(`清理重复段落 (${dupIds.length} 段)`);
+      this.config.blocks = blks.filter((b) => !dupSet.has(b?.id));
+      if (dupSet.has(this.selectedId)) this.selectedId = this.config.blocks[0]?.id || null;
+      this.renderStage?.();
+      this._renderOutline?.();
+      showToast(`已清理 ${dupIds.length} 段重复正文（保留各组首次出现）`, "ok");
+      return { ok: true, action, duplicateCount: dupIds.length, groups: dupGroupKeys.size, dupIds };
+    }
+
+    // 标亮模式：给后续重复段落标柔和琥珀底色便于人工复核
+    this._pushUndo?.(`标亮重复段落 (${dupIds.length} 段)`);
+    blks.forEach((b) => {
+      if (b && dupSet.has(b.id)) {
+        b.style = { ...(b.style || {}), bg: "#FEF3C7" };
+      }
+    });
+    this.selectedId = dupIds[0];
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已发现并琥珀标亮 ${dupIds.length} 段重复正文（共 ${dupGroupKeys.size} 组）`, "warn");
+    return { ok: true, action, duplicateCount: dupIds.length, groups: dupGroupKeys.size, dupIds };
+  }
+
+  /** 打开「全文重复正文段落核查标亮与一键去重清理」弹窗（删除模式需显式二次确认且默认聚焦取消） */
+  _openDedupParagraphsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docDedupParaModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docDedupParaModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文重复段落核查与去重</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ddpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>比对精度</span>
+            <select id="ddpMatch" class="input-sm">
+              <option value="normalized" selected>智能规范化比对 (忽略空格与标点差异)</option>
+              <option value="exact">严格精确全文比对</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>处置方式</span>
+            <select id="ddpAction" class="input-sm">
+              <option value="highlight" selected>仅琥珀色标亮重复段 (安全复核)</option>
+              <option value="delete">保留首现并删除后续重复段 (不可逆变更)</option>
+            </select>
+          </label>
+          <div id="ddpConfirmBox" style="display:none;padding:8px 10px;border:1px solid #FCA5A5;background:#FEF2F2;color:#991B1B;border-radius:4px;">
+            <div style="font-weight:600;margin-bottom:6px;">确认删除全文后续重复段落？</div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              <button type="button" class="btn btn-xs" id="ddpConfirmCancel">取消</button>
+              <button type="button" class="btn btn-xs btn-danger" id="ddpConfirmOk">确认删除</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot" id="ddpFoot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ddpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ddpRun">执行核查</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    const actSel = mask.querySelector("#ddpAction");
+    const cfmBox = mask.querySelector("#ddpConfirmBox");
+    const footEl = mask.querySelector("#ddpFoot");
+    actSel.onchange = () => {
+      cfmBox.style.display = "none";
+      footEl.style.display = "flex";
+    };
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ddpClose").onclick = close;
+    mask.querySelector("#ddpCancel").onclick = close;
+    mask.querySelector("#ddpConfirmCancel").onclick = () => {
+      cfmBox.style.display = "none";
+      footEl.style.display = "flex";
+    };
+    mask.querySelector("#ddpConfirmOk").onclick = () => {
+      const res = this._deduplicateParagraphs({ matchMode: mask.querySelector("#ddpMatch").value, action: "delete" });
+      if (res.ok) close();
+    };
+    mask.querySelector("#ddpRun").onclick = () => {
+      if (actSel.value === "delete") {
+        cfmBox.style.display = "block";
+        footEl.style.display = "none";
+        mask.querySelector("#ddpConfirmCancel")?.focus();
+        return;
+      }
+      const res = this._deduplicateParagraphs({ matchMode: mask.querySelector("#ddpMatch").value, action: "highlight" });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 运维与质量复盘标准表：一键插入「故障复盘 / 5-Why 根因分析与改进措施表 (RCA Postmortem)」
+   * @param {{preset?:"power_fault"|"it_incident"|"quality_5why"}} opts
+   */
+  _insertRcaPostmortemTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["power_fault", "it_incident", "quality_5why"].includes(opts.preset) ? opts.preset : "power_fault";
+
+    const presets = {
+      power_fault: {
+        title: "电力设备异常故障复盘与根因分析表 (RCA)",
+        hdrs: ["分析维度", "核查详情 / 关键证据", "等级", "责任归口", "改进闭环时限"],
+        colWidths: { "0": 106, "1": 248, "2": 62, "3": 92, "4": 96 },
+        rows: [
+          ["故障现象与影响", "1#箱变低压侧瞬时过流跳闸，影响负荷 12.4 MW，持续 14 分钟", "高危", "运行值班室", "已恢复送电"],
+          ["直接触发原因", "电缆终端头局部受潮导致相间绝缘下降击穿", "核心", "一次检修班", "已更换终端头"],
+          ["5-Why 根本原因", "雨季防潮封堵巡检频次不足，且未配置局放红外在线预警", "根因", "运检管理部", "2026-07-15"],
+          ["长效防复发措施", "全站箱变加装温湿度无线传感并纳入月度红外测温清单", "整改", "运检管理部", "2026-07-30"],
+        ],
+      },
+      it_incident: {
+        title: "信息系统线上故障复盘与改进措施表 (Postmortem)",
+        hdrs: ["复盘模块", "事实陈述 / 根因剖析", "等级", "责任团队", "完成节点"],
+        colWidths: { "0": 106, "1": 248, "2": 62, "3": 92, "4": 96 },
+        rows: [
+          ["故障摘要与 MTTR", "报表导出服务响应超时，触发 502 告警，MTTR = 18 分钟", "高危", "平台 SRE", "已恢复"],
+          ["直接原因", "慢 SQL 锁表引发数据库连接池耗尽，请求队列积压", "核心", "后端研发组", "已加索引"],
+          ["5-Why 根本原因", "大表查询缺少分页上限与熔断超时策略，压测未覆盖峰值场景", "根因", "架构治理组", "2026-07-10"],
+          ["防复发行动项", "补齐只读从库分流、慢查询自动阻断与全链路压测门禁", "整改", "后端研发组", "2026-07-25"],
+        ],
+      },
+      quality_5why: {
+        title: "生产质量偏差 5-Why 根因分析与纠正预防表",
+        hdrs: ["5-Why 层级", "逐层追问与客观证据链", "判定", "责任部门", "验证节点"],
+        colWidths: { "0": 106, "1": 248, "2": 62, "3": 92, "4": 96 },
+        rows: [
+          ["Why 1 (现象)", "批次组件焊接虚焊率由 0.2% 升至 1.8%", "高危", "质量检验部", "已隔离返修"],
+          ["Why 2 (工艺)", "回流焊温区峰值偏低 12℃，锡膏熔融不充分", "核心", "工艺工程部", "已校准温控"],
+          ["Why 3 (设备)", "温控热电偶老化漂移未触发超差联锁停机", "根因", "设备维护部", "2026-07-12"],
+          ["纠正与预防措施", "增设每班首件测温曲线比对卡控与热电偶季度强检周期", "整改", "生产制造部", "2026-07-28"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.power_fault;
+    const tagStyle = (tag) => {
+      if (tag === "高危") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      if (tag === "核心" || tag === "根因") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      if (tag === "整改") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = {
+        display: h,
+        style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true },
+      };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const tsBadge = c === 2 ? tagStyle(val) : null;
+        const align = c === 0 || c === 2 || c === 4 ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: {
+            align,
+            bg: tsBadge ? tsBadge.bg : baseBg,
+            color: tsBadge ? tsBadge.color : "#0F172A",
+            bold: c === 0 || Boolean(tsBadge?.bold),
+            border: true,
+          },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_rca_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_rca_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入故障复盘 / 5-Why 根因分析表」弹窗 */
+  _openRcaPostmortemModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docRcaModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docRcaModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入故障复盘 / 5-Why 根因分析表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="drcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>复盘分析模板</span>
+            <select id="drcPreset" class="input-sm">
+              <option value="power_fault" selected>电力设备异常故障复盘与根因分析表 (RCA)</option>
+              <option value="it_incident">信息系统线上故障复盘与改进措施表 (Postmortem)</option>
+              <option value="quality_5why">生产质量偏差 5-Why 根因分析与纠正预防表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="drcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="drcRun">插入复盘表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#drcClose").onclick = close;
+    mask.querySelector("#drcCancel").onclick = close;
+    mask.querySelector("#drcRun").onclick = () => {
+      const res = this._insertRcaPostmortemTable({ preset: mask.querySelector("#drcPreset").value });
       if (res.ok) close();
     };
   }
