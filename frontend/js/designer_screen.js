@@ -931,6 +931,7 @@ export class ScreenDesigner {
         else if (mAct.dataset.biMact === "flip_v") this.flipSelectionLayout("v");
         else if (mAct.dataset.biMact === "swap_two") this.swapSelectedWidgets();
         else if (mAct.dataset.biMact === "form_layout") this.arrangeAsFormLayout();
+        else if (mAct.dataset.biMact === "sync_style") this.syncStyleFromPrimary();
         else if (mAct.dataset.biMact === "bulk_table") this.openBulkPropertyTableModal(true);
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
@@ -949,6 +950,7 @@ export class ScreenDesigner {
     document.getElementById("btnBiBulkTable")?.addEventListener("click", () => this.openBulkPropertyTableModal(false));
     document.getElementById("btnBiFindReplace")?.addEventListener("click", () => this.openScreenFindReplaceModal());
     document.getElementById("btnBiVarAudit")?.addEventListener("click", () => this.openVarsUsageModal());
+    document.getElementById("btnBiLayoutAudit")?.addEventListener("click", () => this.openLayoutAuditModal());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -4528,6 +4530,268 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt / Figma 批量样式同步：以多选中的主选组件为母版，将其纯视觉样式批量同步至其余未锁定选中组件（不覆盖绑定变量与业务文案）
+   */
+  syncStyleFromPrimary() {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id));
+    if (list.length < 2) {
+      showToast("请先多选至少 2 个组件再执行外观样式同步", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    const src = list.find((w) => w.id === this.selectedId) || list[0];
+    const targets = list.filter((w) => w.id !== src.id && !w.locked);
+    if (!targets.length) {
+      showToast("其余选中组件均已锁定，无法同步外观样式", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    const visualKeys = [
+      "bg", "background", "border", "borderColor", "borderWidth",
+      "borderRadius", "radius", "shadow", "boxShadow",
+      "color", "textColor", "fontSize", "fontWeight",
+      "opacity", "frame", "transparent", "accent", "align", "padding",
+    ];
+    const srcStyle = src.style && typeof src.style === "object" ? src.style : {};
+    const patch = {};
+    visualKeys.forEach((k) => {
+      if (Object.prototype.hasOwnProperty.call(srcStyle, k)) {
+        patch[k] = srcStyle[k];
+      }
+    });
+
+    this.snapshot(`同步外观样式至 ${targets.length} 个组件`);
+    targets.forEach((tw) => {
+      const nextSt = { ...(tw.style || {}) };
+      visualKeys.forEach((k) => {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) nextSt[k] = patch[k];
+        else delete nextSt[k];
+      });
+      tw.style = nextSt;
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将「${src.title || src.objectName || src.type}」外观同步至 ${targets.length} 个组件`, "ok");
+    return { ok: true, sourceId: src.id, updatedCount: targets.length };
+  }
+
+  /**
+   * 借鉴专业工业 HMI 质检：全大屏扫描全部子页组件越界与非容器组件重叠遮挡问题
+   */
+  auditLayoutGeometry() {
+    const cfg = this.dashboard?.config || {};
+    const cw = Math.max(320, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(240, Number(cfg.canvas?.height || cfg.height || 720));
+    const pages = this.pages || [];
+    const outOfBounds = [];
+    const overlaps = [];
+
+    pages.forEach((pg, pIdx) => {
+      const pName = pg.name || `第 ${pIdx + 1} 页`;
+      const visibleList = (pg.widgets || []).filter((w) => w && w.visible !== false);
+
+      // 1. 顶层组件画布越界检查
+      visibleList.forEach((w) => {
+        if (w.parentId) return;
+        const x = Number(w.x || 0);
+        const y = Number(w.y || 0);
+        const ww = Number(w.w || 0);
+        const hh = Number(w.h || 0);
+        const dirs = [];
+        if (x < 0) dirs.push(`左越界 ${Math.round(x)}px`);
+        if (y < 0) dirs.push(`上越界 ${Math.round(y)}px`);
+        if (x + ww > cw) dirs.push(`右越界 +${Math.round(x + ww - cw)}px`);
+        if (y + hh > ch) dirs.push(`下越界 +${Math.round(y + hh - ch)}px`);
+        if (dirs.length) {
+          outOfBounds.push({
+            kind: "oob",
+            pageIdx: pIdx,
+            pageName: pName,
+            widgetId: w.id,
+            widgetTitle: w.title || w.objectName || w.type,
+            detail: dirs.join(" / "),
+          });
+        }
+      });
+
+      // 2. 同父层级非容器可见组件重叠检测（忽略装饰背景件，交集宽高均 >= 8px 才判定实质遮挡）
+      const byParent = new Map();
+      visibleList.forEach((w) => {
+        if (CONTAINER_WIDGET_TYPES.has(w.type) || w.type === "decoration") return;
+        const pk = w.parentId || "__root__";
+        if (!byParent.has(pk)) byParent.set(pk, []);
+        byParent.get(pk).push(w);
+      });
+      byParent.forEach((grp) => {
+        for (let i = 0; i < grp.length; i++) {
+          const a = grp[i];
+          const ax1 = Number(a.x || 0); const ay1 = Number(a.y || 0);
+          const ax2 = ax1 + Number(a.w || 0); const ay2 = ay1 + Number(a.h || 0);
+          for (let j = i + 1; j < grp.length; j++) {
+            const b = grp[j];
+            const bx1 = Number(b.x || 0); const by1 = Number(b.y || 0);
+            const bx2 = bx1 + Number(b.w || 0); const by2 = by1 + Number(b.h || 0);
+            const ix = Math.min(ax2, bx2) - Math.max(ax1, bx1);
+            const iy = Math.min(ay2, by2) - Math.max(ay1, by1);
+            if (ix >= 8 && iy >= 8) {
+              overlaps.push({
+                kind: "overlap",
+                pageIdx: pIdx,
+                pageName: pName,
+                widgetId: a.id,
+                peerId: b.id,
+                widgetTitle: `${a.title || a.objectName || a.type} ∩ ${b.title || b.objectName || b.type}`,
+                detail: `重叠 ${Math.round(ix)}×${Math.round(iy)}px`,
+              });
+            }
+          }
+        }
+      });
+    });
+
+    return {
+      canvas: { width: cw, height: ch },
+      outOfBounds,
+      overlaps,
+      summary: {
+        total: outOfBounds.length + overlaps.length,
+        outOfBoundsCount: outOfBounds.length,
+        overlapCount: overlaps.length,
+      },
+    };
+  }
+
+  /** 一键将全大屏所有子页的未锁定越界顶层组件收回画布安全区内（单步可撤销） */
+  clampOutOfBoundsWidgets() {
+    const cfg = this.dashboard?.config || {};
+    const cw = Math.max(320, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(240, Number(cfg.canvas?.height || cfg.height || 720));
+    const pages = this.pages || [];
+    const fixes = [];
+    pages.forEach((pg) => {
+      (pg.widgets || []).forEach((w) => {
+        if (!w || w.parentId || w.locked || w.visible === false) return;
+        let nw = Math.min(cw, Math.max(20, Number(w.w || 120)));
+        let nh = Math.min(ch, Math.max(20, Number(w.h || 40)));
+        let nx = Math.max(0, Math.min(cw - nw, Number(w.x || 0)));
+        let ny = Math.max(0, Math.min(ch - nh, Number(w.y || 0)));
+        if (nx !== Number(w.x || 0) || ny !== Number(w.y || 0) || nw !== Number(w.w || 0) || nh !== Number(w.h || 0)) {
+          fixes.push({ w, nx: Math.round(nx), ny: Math.round(ny), nw: Math.round(nw), nh: Math.round(nh) });
+        }
+      });
+    });
+    if (!fixes.length) {
+      showToast("所有未锁定组件均在画布安全区内", "ok");
+      return { fixedCount: 0 };
+    }
+    this.snapshot(`收回 ${fixes.length} 个越界组件至画布内`);
+    fixes.forEach(({ w, nx, ny, nw, nh }) => {
+      w.x = nx; w.y = ny; w.w = nw; w.h = nh;
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${fixes.length} 个越界组件收回至 ${cw}×${ch} 画布内`, "ok");
+    return { fixedCount: fixes.length };
+  }
+
+  /** 打开「全大屏越界与重叠几何体检」弹窗 */
+  openLayoutAuditModal() {
+    if (!this.dashboard) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("biLayoutAuditModal");
+    if (old) old.remove();
+
+    const mask = document.createElement("div");
+    mask.id = "biLayoutAuditModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:640px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>大屏布局越界与重叠体检</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="blaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+            <select class="ctrl-select" id="blaFilter" style="width:140px;">
+              <option value="">全部问题</option>
+              <option value="oob">仅画布越界</option>
+              <option value="overlap">仅组件重叠</option>
+            </select>
+            <span id="blaStat" class="mono" style="margin-left:auto;font-size:11.5px;color:var(--text-secondary);"></span>
+          </div>
+          <div id="blaListWrap" style="max-height:340px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:4px;"></div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="blaClamp">一键收回越界组件</button>
+          <button type="button" class="btn btn-xs" id="blaDone">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#blaClose").onclick = close;
+    mask.querySelector("#blaDone").onclick = close;
+
+    const filterSel = mask.querySelector("#blaFilter");
+    const statEl = mask.querySelector("#blaStat");
+    const listWrap = mask.querySelector("#blaListWrap");
+
+    const renderAudit = () => {
+      const res = this.auditLayoutGeometry();
+      const s = res.summary;
+      statEl.textContent = `画布 ${res.canvas.width}×${res.canvas.height} · 越界 ${s.outOfBoundsCount} · 重叠 ${s.overlapCount}`;
+      const f = filterSel.value;
+      const rows = [
+        ...(f === "overlap" ? [] : res.outOfBounds),
+        ...(f === "oob" ? [] : res.overlaps),
+      ];
+      if (!rows.length) {
+        listWrap.innerHTML = `<div style="padding:18px;text-align:center;color:var(--text-tertiary);font-size:12px;">布局体检通过，未发现几何冲突</div>`;
+        return;
+      }
+      listWrap.innerHTML = `
+        <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+          <thead>
+            <tr>
+              <th style="padding:5px 8px;width:66px;text-align:center;vertical-align:middle;">类型</th>
+              <th style="padding:5px 8px;width:86px;text-align:left;vertical-align:middle;">子页</th>
+              <th style="padding:5px 8px;text-align:left;vertical-align:middle;">涉及组件</th>
+              <th style="padding:5px 8px;width:150px;text-align:left;vertical-align:middle;">几何详情</th>
+              <th style="padding:5px 8px;width:54px;text-align:center;vertical-align:middle;">定位</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.slice(0, 120).map((it) => `
+              <tr>
+                <td style="padding:4px 8px;text-align:center;vertical-align:middle;">
+                  <span class="badge" style="color:${it.kind === "oob" ? "#dc2626" : "#d97706"};">${it.kind === "oob" ? "越界" : "重叠"}</span>
+                </td>
+                <td style="padding:4px 8px;color:var(--text-secondary);vertical-align:middle;">${escH(it.pageName)}</td>
+                <td style="padding:4px 8px;font-weight:600;vertical-align:middle;">${escH(it.widgetTitle)}</td>
+                <td class="mono" style="padding:4px 8px;font-size:11px;color:var(--text-secondary);vertical-align:middle;">${escH(it.detail)}</td>
+                <td style="padding:4px 8px;text-align:center;vertical-align:middle;">
+                  <button type="button" class="btn btn-xs" data-bla-jump="${it.pageIdx}:${escH(it.widgetId)}">跳</button>
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>`;
+      listWrap.querySelectorAll("[data-bla-jump]").forEach((btn) => {
+        btn.onclick = () => {
+          const raw = btn.dataset.blaJump;
+          const idx = raw.indexOf(":");
+          if (this.locateWidgetAcrossPages(Number(raw.slice(0, idx)), raw.slice(idx + 1))) close();
+        };
+      });
+    };
+
+    filterSel.onchange = renderAudit;
+    mask.querySelector("#blaClamp").onclick = () => {
+      this.clampOutOfBoundsWidgets();
+      renderAudit();
+    };
+    renderAudit();
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -7340,7 +7604,10 @@ export class ScreenDesigner {
       { id: "save_snippet", label: "收藏为复用模块" },
       { id: "export_frag", label: "📤 导出局部片段 (JSON)…" },
       ...(this.multiSelected && this.multiSelected.size === 2 ? [{ id: "swap_two", label: "⇄ 互换两选中组件位置" }] : []),
-      ...(this.multiSelected && this.multiSelected.size >= 2 ? [{ id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" }] : []),
+      ...(this.multiSelected && this.multiSelected.size >= 2 ? [
+        { id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" },
+        { id: "sync_style", label: "🎨 同步主选组件外观样式" },
+      ] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
       { id: "export_png", label: "导出此组件为 PNG" },
       { sep: true },
@@ -7611,6 +7878,8 @@ export class ScreenDesigner {
         this.swapSelectedWidgets();
       } else if (act === "form_layout") {
         this.arrangeAsFormLayout();
+      } else if (act === "sync_style") {
+        this.syncStyleFromPrimary();
       } else if (act === "group") {
         this.groupSelected();
       } else if (act === "ungroup") {

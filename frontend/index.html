@@ -743,6 +743,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="highlightOutliers" title="基于四分位距 (IQR) 自动检出选区偏高/偏低离群异常值并高亮批注">离群体检</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="imputeMissing" title="按选区每列自动用 0 / 列均值 / 列中位数 / 占位符一键填补空白缺失格">缺失填补</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="rankOrCumsum" title="在选中数值列右侧一键生成原生 RANK 排名列或 SUM 累计求和列">排名/累计</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
                   </div>
@@ -1114,6 +1118,7 @@
               <button type="button" class="rib-sm-btn" data-bi-mact="group" title="组合选中组件 (Ctrl+G)">编组</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="bulk_table" title="在紧凑表格中一屏批量修改选中组件坐标、尺寸、对象名与变量">批量表</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="form_layout" title="按 Qt QFormLayout 规范一键排布左标签右输入双列表单">表单对齐</button>
+              <button type="button" class="rib-sm-btn" data-bi-mact="sync_style" title="以主选组件为母版一键批量同步背景/边框/圆角/字体色等外观样式">同步样式</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="copy_to_page" title="复制选中组件到其他子页" style="display:none;">复制到页…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="move_to_page" title="移动选中组件到其他子页（保留原ID与联动）" style="display:none;">移动到页…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="clone_all_pages" title="将选中母版组件按原坐标一键同步克隆到其余全部子页" style="display:none;">同步全部页</button>
@@ -1147,6 +1152,7 @@
               <button type="button" class="btn btn-xs" id="btnBiBulkTable" title="批量属性表格编辑器（一屏修改全页组件坐标/宽高/对象名/绑定变量）" style="height:20px;padding:0 4px;">⊞</button>
               <button type="button" class="btn btn-xs" id="btnBiFindReplace" title="全大屏跨子页查找与批量文本替换 (Ctrl+H)" style="height:20px;padding:0 4px;">⇄</button>
               <button type="button" class="btn btn-xs" id="btnBiVarAudit" title="全大屏内存变量 (vars) 读写引用追踪与孤立体检" style="height:20px;padding:0 4px;font-weight:700;">fx</button>
+              <button type="button" class="btn btn-xs" id="btnBiLayoutAudit" title="全大屏组件越界与重叠几何体检（支持一键收回安全区）" style="height:20px;padding:0 4px;">⬚</button>
               <button type="button" class="btn btn-xs" id="btnBiLocator" title="跨页/跨弹窗快速定位对象 (Ctrl+Shift+O)" style="height:20px;padding:0 5px;">🔍</button>
             </div>
             <div class="bi-right-split" id="biRightSplit">
@@ -1688,6 +1694,10 @@
                   <button type="button" class="rib-big-btn" data-rib-cmd="renumberPrefixes" title="按章节分组自动重编正文中错乱或断号的 1. / （1） / 一、 等手写序号">
                     <svg viewBox="0 0 24 24"><path d="M4 6h2v4M4 10h3M10 7h10M4 15h3l-3 4h3M10 17h10"/></svg>
                     <span>重排序号</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="batchHighlight" title="对全文命中关键词批量添加荧光底色高亮（导出 Word 同步保留）或一键清除高亮">
+                    <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    <span>词高亮</span>
                   </button>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>

@@ -3293,6 +3293,7 @@ export class DocDesigner {
         item("distCols", "⇄ 平均分布各列"),
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         item("insertTotalRow", "∑ 插入表尾汇总行"),
+        item("dedupTableRows", "⊟ 删除表格重复行"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3344,6 +3345,7 @@ export class DocDesigner {
         item("distCols", "⇄ 平均分布各列"),
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         item("insertTotalRow", "∑ 插入表尾汇总行"),
+        item("dedupTableRows", "⊟ 删除表格重复行"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3393,6 +3395,7 @@ export class DocDesigner {
         ].join("")),
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         item("insertTotalRow", "∑ 插入表尾汇总行"),
+        item("dedupTableRows", "⊟ 删除表格重复行"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4673,6 +4676,9 @@ export class DocDesigner {
       if (!res?.ok) return;
     } else if (act === "insertTotalRow") {
       const res = this._insertStaticTableTotalRow(bid, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "dedupTableRows") {
+      const res = this._deduplicateStaticTableRows(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
@@ -8312,6 +8318,7 @@ export class DocDesigner {
         else if (cmd === "docObjects") this._openDocObjectsNavModal();
         else if (cmd === "mergeBrokenLines") this._mergeBrokenParagraphLines();
         else if (cmd === "renumberPrefixes") this._renumberParagraphPrefixes();
+        else if (cmd === "batchHighlight") this._openBatchHighlightModal();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -18475,6 +18482,213 @@ export class DocDesigner {
     this._renderOutline?.();
     showToast(`已顺次重编 ${updates.length} 处错乱手写序号`, "ok");
     return { changedCount: updates.length };
+  }
+
+  /**
+   * 借鉴 Word / Excel 表格清洗：一键删除静态表格中的重复数据行（默认保留首行表头，单步可撤销）
+   */
+  _deduplicateStaticTableRows(bid, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法去重表格", "warn"); return { ok: false, reason: "locked", removedCount: 0 }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false, reason: "no_table", removedCount: 0 };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    const startRow = opts.keepHeader === false ? 0 : 1;
+    if (rows - startRow <= 1) {
+      showToast("表格数据行不足 2 行，无需去重", "info");
+      return { ok: false, reason: "too_few_rows", removedCount: 0 };
+    }
+    const merges = Array.isArray(g.merges) ? g.merges : [];
+    if (merges.some((m) => Number(m.r2) > Number(m.r1) && Number(m.r2) >= startRow)) {
+      showToast("数据行包含跨行合并单元格，请先拆分后再去重", "warn");
+      return { ok: false, reason: "cross_row_merge", removedCount: 0 };
+    }
+
+    const seen = new Set();
+    const keptRows = [];
+    let removedCount = 0;
+    for (let r = 0; r < rows; r++) {
+      if (r < startRow) { keptRows.push(r); continue; }
+      const vals = [];
+      for (let c = 0; c < cols; c++) {
+        vals.push(String(g.cells[`${r},${c}`]?.display ?? g.cells[`${r},${c}`]?.value ?? "").trim().toLowerCase());
+      }
+      if (vals.every((v) => v === "")) { keptRows.push(r); continue; }
+      const sig = JSON.stringify(vals);
+      if (seen.has(sig)) removedCount++;
+      else { seen.add(sig); keptRows.push(r); }
+    }
+    if (!removedCount) {
+      showToast("表格中未发现重复数据行", "info");
+      return { ok: true, removedCount: 0, keptCount: rows - startRow };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`删除静态表格重复行 (${removedCount} 行)`);
+
+    const rowMap = new Map();
+    const nextCells = {};
+    const nextRh = g.rowHeights ? {} : null;
+    keptRows.forEach((origR, newR) => {
+      rowMap.set(origR, newR);
+      for (let c = 0; c < cols; c++) {
+        const cell = g.cells[`${origR},${c}`];
+        if (cell) nextCells[`${newR},${c}`] = JSON.parse(JSON.stringify(cell));
+      }
+      if (nextRh && Object.prototype.hasOwnProperty.call(g.rowHeights, String(origR))) {
+        nextRh[String(newR)] = g.rowHeights[String(origR)];
+      }
+    });
+    g.cells = nextCells;
+    g.rows = keptRows.length;
+    if (nextRh) g.rowHeights = nextRh;
+    if (merges.length) {
+      g.merges = merges
+        .filter((m) => rowMap.has(Number(m.r1)) && rowMap.has(Number(m.r2)))
+        .map((m) => ({ ...m, r1: rowMap.get(Number(m.r1)), r2: rowMap.get(Number(m.r2)) }));
+    }
+    this._stblSel = null;
+    this._recalcStaticTableFormulas?.(blk);
+    blk.maxRows = g.rows;
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已删除 ${removedCount} 条重复行，保留 ${keptRows.length - startRow} 条唯一记录`, "ok");
+    }
+    return { ok: true, removedCount, keptCount: keptRows.length - startRow };
+  }
+
+  /**
+   * 借鉴 Word 查找高亮：对全文正文与标题批量施加荧光底色高亮（导出 .docx 原生生成 <w:shd> 底纹，保护 #{...} 动态表达式）
+   */
+  _highlightKeywordInDoc(keyword, color = "#FEF08A", opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法高亮标注", "warn"); return { hitCount: 0, blockCount: 0 }; }
+    const kw = String(keyword || "").trim();
+    if (!kw || !this.config) return { hitCount: 0, blockCount: 0 };
+    const safeColor = /^#[0-9A-Fa-f]{6}$/.test(String(color || "")) ? color : "#FEF08A";
+    const escKw = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const kwRe = new RegExp(escKw, opts.caseSensitive ? "g" : "gi");
+    const exprSplitRe = /(#\{[^{}]+\})/g;
+
+    const updates = [];
+    let hitCount = 0;
+    (this.config.blocks || []).forEach((b) => {
+      if (!b || !TEXT_FLOW_TYPES.has(b.type) || !b.text) return;
+      const plain = String(b.text);
+      const parts = plain.split(exprSplitRe);
+      let blkHits = 0;
+      const htmlParts = parts.map((seg) => {
+        if (!seg) return "";
+        if (seg.startsWith("#{") && seg.endsWith("}")) return esc(seg);
+        let last = 0;
+        let out = "";
+        kwRe.lastIndex = 0;
+        let m;
+        while ((m = kwRe.exec(seg)) !== null) {
+          if (m.index > last) out += esc(seg.slice(last, m.index));
+          out += `<span data-doc-hl="1" style="background-color:${safeColor}">${esc(m[0])}</span>`;
+          last = m.index + m[0].length;
+          blkHits++;
+          if (m[0].length === 0) kwRe.lastIndex++;
+        }
+        if (last < seg.length) out += esc(seg.slice(last));
+        return out;
+      });
+      if (blkHits > 0) {
+        hitCount += blkHits;
+        updates.push({ blk: b, html: htmlParts.join("") });
+      }
+    });
+    if (!updates.length) {
+      showToast(`全文未找到「${kw}」`, "info");
+      return { hitCount: 0, blockCount: 0 };
+    }
+    this._pushUndo?.(`批量高亮「${kw.slice(0, 14)}」(${hitCount} 处)`);
+    updates.forEach(({ blk, html }) => { blk.html = html; });
+    this.renderStage?.();
+    showToast(`已高亮 ${hitCount} 处「${kw}」（覆盖 ${updates.length} 个段落）`, "ok");
+    return { hitCount, blockCount: updates.length };
+  }
+
+  /** 一键清除全文全部荧光高亮标注（单步可撤销） */
+  _clearDocHighlights() {
+    if (this.locked) { showToast("当前文档已锁定，无法清除高亮", "warn"); return { clearedBlocks: 0 }; }
+    if (!this.config) return { clearedBlocks: 0 };
+    const hlRe = /<span\b[^>]*data-doc-hl="1"[^>]*>([\s\S]*?)<\/span>/gi;
+    const targets = (this.config.blocks || []).filter((b) => b && typeof b.html === "string" && hlRe.test(b.html));
+    if (!targets.length) {
+      showToast("当前文档暂无批量高亮标注", "info");
+      return { clearedBlocks: 0 };
+    }
+    this._pushUndo?.(`清除全文高亮 (${targets.length} 段)`);
+    targets.forEach((b) => {
+      hlRe.lastIndex = 0;
+      const cleaned = b.html.replace(hlRe, "$1");
+      if (!/<[a-z][\s\S]*>/i.test(cleaned)) delete b.html;
+      else b.html = cleaned;
+    });
+    this.renderStage?.();
+    showToast(`已清除 ${targets.length} 个段落的高亮标注`, "ok");
+    return { clearedBlocks: targets.length };
+  }
+
+  /** 打开 Word 风格「关键词批量荧光高亮与清除」紧凑弹窗 */
+  _openBatchHighlightModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docBatchHlModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docBatchHlModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文关键词荧光高亮</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dhlClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:60px;color:var(--text-secondary);">关键词</label>
+            <input class="ctrl-input" id="dhlKw" placeholder="输入需高亮的术语/关键词..." style="flex:1;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:60px;color:var(--text-secondary);">荧光色</label>
+            <select class="ctrl-select" id="dhlColor" style="flex:1;">
+              <option value="#FEF08A">明黄荧光 (#FEF08A)</option>
+              <option value="#BBF7D0">青绿荧光 (#BBF7D0)</option>
+              <option value="#BAE6FD">浅蓝荧光 (#BAE6FD)</option>
+              <option value="#FECDD3">柔粉警示 (#FECDD3)</option>
+            </select>
+          </div>
+          <div style="padding-left:68px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="dhlCase" />区分大小写</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dhlClear">清除全部高亮</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="dhlCancel">取消</button>
+            <button type="button" class="btn btn-xs btn-primary" id="dhlRun">全文高亮</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dhlClose").onclick = close;
+    mask.querySelector("#dhlCancel").onclick = close;
+    const kwInp = mask.querySelector("#dhlKw");
+    mask.querySelector("#dhlClear").onclick = () => {
+      this._clearDocHighlights();
+      close();
+    };
+    mask.querySelector("#dhlRun").onclick = () => {
+      const kw = kwInp.value.trim();
+      if (!kw) { showToast("请输入关键词", "info"); return; }
+      this._highlightKeywordInDoc(kw, mask.querySelector("#dhlColor").value, {
+        caseSensitive: mask.querySelector("#dhlCase").checked,
+      });
+      close();
+    };
+    setTimeout(() => kwInp.focus(), 10);
   }
 
   /**

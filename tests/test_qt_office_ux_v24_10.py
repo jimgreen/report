@@ -2961,3 +2961,219 @@ console.log("E2E_CONSISTENCY_PASS");
     )
     assert res.returncode == 0, f"E2E consistency check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "E2E_CONSISTENCY_PASS" in res.stdout
+
+
+def test_round17_qt_syncstyle_layoutaudit_sheet_impute_rank_and_doc_dedup_hl_e2e():
+    """第 17 轮全栈真运行态与真导出测试：Qt 样式同步与几何体检、Excel 缺失值填补与 RANK/累计列真 .xlsx 导出、Word 静态表去重与关键词高亮真 .docx 导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'data-bi-mact="sync_style"' in html and 'id="btnBiLayoutAudit"' in html
+    assert 'data-rrib-cmd="imputeMissing"' in html and 'data-rrib-cmd="rankOrCumsum"' in html
+    assert 'data-rib-cmd="batchHighlight"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 外观样式同步（保护 bindVar 与 text）+ 全大屏越界/重叠几何体检 + 一键收回
+const scr = new screenMod.ScreenDesigner({});
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 17,
+  config: {
+    canvas: { width: 1000, height: 600 },
+    pages: [{
+      name: "主屏",
+      widgets: [
+        { id: "w1", type: "kpi", title: "卡1", x: 20, y: 20, w: 200, h: 100, style: { bg: "#1E293B", borderRadius: 12, color: "#38BDF8", bindVar: "v1" } },
+        { id: "w2", type: "kpi", title: "卡2", x: 180, y: 80, w: 200, h: 100, style: { bg: "#FFFFFF", color: "#000000", bindVar: "v2", text: "保留业务文案" } }, // 与 w1 重叠 40×40
+        { id: "w3", type: "kpi", title: "越界卡", x: 920, y: -30, w: 200, h: 100, style: {} }, // 上越界 -30, 右越界 +120
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "w1";
+scr.multiSelected = new Set(["w1", "w2"]);
+const syn = scr.syncStyleFromPrimary();
+assert.equal(syn.ok, true);
+assert.equal(syn.updatedCount, 1);
+const w2 = scr.widgets.find((x) => x.id === "w2");
+assert.equal(w2.style.bg, "#1E293B");
+assert.equal(w2.style.borderRadius, 12);
+assert.equal(w2.style.bindVar, "v2");
+assert.equal(w2.style.text, "保留业务文案");
+
+const geo = scr.auditLayoutGeometry();
+assert.equal(geo.summary.outOfBoundsCount, 1);
+assert.equal(geo.summary.overlapCount, 1);
+const clp = scr.clampOutOfBoundsWidgets();
+assert.equal(clp.fixedCount, 1);
+const w3 = scr.widgets.find((x) => x.id === "w3");
+assert.equal(w3.x, 800);
+assert.equal(w3.y, 0);
+assert.equal(scr.auditLayoutGeometry().summary.outOfBoundsCount, 0);
+
+// 2. Excel 缺失值智能填补 (mean) + 降序排名列 (RANK) & 累计求和列 (Running Total)
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 17,
+  config: {
+    sheets: [{
+      name: "指标表",
+      rows: 6,
+      cols: 6,
+      cells: {
+        "0,0": { value: "站点" }, "0,1": { value: "出力" },
+        "1,0": { value: "甲" },   "1,1": { value: 100 },
+        "2,0": { value: "乙" },   "2,1": { value: "" },   // 缺失 -> 均值为 (100+300+200)/3 = 200
+        "3,0": { value: "丙" },   "3,1": { value: 300 },
+        "4,0": { value: "丁" },   "4,1": { value: 200 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 4, c2: 1 };
+const imp = rpt._imputeMissingValuesInSelection("mean", { skipHeader: true });
+assert.equal(imp.ok, true);
+assert.equal(imp.filledCount, 1);
+assert.equal(rpt.sheet.cells["2,1"].value, 200);
+
+// 派生降序排名列 -> C 列
+rpt.sel = { r1: 1, c1: 1, r2: 4, c2: 1 };
+const rk = rpt._addRankOrRunningTotalColumn("rank");
+assert.equal(rk.dstCol, 2);
+assert.equal(rpt.sheet.cells["1,2"].value, "=RANK(B2,$B$2:$B$5,0)");
+// 派生累计求和列 -> D 列
+rpt.sel = { r1: 1, c1: 1, r2: 4, c2: 2 };
+const cs = rpt._addRankOrRunningTotalColumn("running_total");
+assert.equal(cs.dstCol, 3);
+assert.equal(rpt.sheet.cells["4,3"].value, "=SUM($B$2:B5)");
+
+// 3. Word 静态表格去重 + 全文关键词批量荧光高亮（保护 #{...}）与一键清除
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p1", type: "paragraph", text: "当主变负载超过阈值时触发告警，实时值 #{ds.主变负载}。" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 5,
+        cols: 2,
+        merges: [],
+        cells: {
+          "0,0": { display: "设备" }, "0,1": { display: "状态" },
+          "1,0": { display: "1#主变" }, "1,1": { display: "正常" },
+          "2,0": { display: "2#主变" }, "2,1": { display: "检修" },
+          "3,0": { display: "1#主变" }, "3,1": { display: "正常" }, // 重复行
+          "4,0": { display: "3#主变" }, "4,1": { display: "正常" },
+        },
+      },
+    },
+  ],
+};
+const dd = doc._deduplicateStaticTableRows("t1");
+assert.equal(dd.ok, true);
+assert.equal(dd.removedCount, 1);
+assert.equal(dd.keptCount, 3);
+assert.equal(doc.config.blocks[1].staticGrid.rows, 4);
+
+const hl = doc._highlightKeywordInDoc("主变", "#FEF08A");
+assert.equal(hl.hitCount, 1); // #{ds.主变负载} 内的字被保护未拆断
+assert.ok(doc.config.blocks[0].html.includes('style="background-color:#FEF08A">主变</span>'));
+assert.ok(doc.config.blocks[0].html.includes("#{ds.主变负载}"));
+const clr = doc._clearDocHighlights();
+assert.equal(clr.clearedBlocks, 1);
+assert.equal(doc.config.blocks[0].html, undefined);
+
+console.log("ROUND17_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-17 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND17_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出闭环验证：Excel =RANK & =SUM($B$2:B5) 真 .xlsx 求值 + Word 荧光高亮真 .docx <w:shd>
+    r_out = render_report({
+        "sheets": [{
+            "name": "指标表",
+            "rows": 5, "cols": 4,
+            "cells": {
+                "0,0": {"value": "站点"}, "0,1": {"value": "出力"}, "0,2": {"value": "排名"}, "0,3": {"value": "累计和"},
+                "1,0": {"value": "甲"}, "1,1": {"value": 100}, "1,2": {"value": "=RANK(B2,$B$2:$B$5,0)"}, "1,3": {"value": "=SUM($B$2:B2)"},
+                "2,0": {"value": "乙"}, "2,1": {"value": 200}, "2,2": {"value": "=RANK(B3,$B$2:$B$5,0)"}, "2,3": {"value": "=SUM($B$2:B3)"},
+                "3,0": {"value": "丙"}, "3,1": {"value": 300}, "3,2": {"value": "=RANK(B4,$B$2:$B$5,0)"}, "3,3": {"value": "=SUM($B$2:B4)"},
+                "4,0": {"value": "丁"}, "4,1": {"value": 200}, "4,2": {"value": "=RANK(B5,$B$2:$B$5,0)"}, "4,3": {"value": "=SUM($B$2:B5)"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert int(float(ws["C4"].value)) == 1   # 300 排第 1
+    assert int(float(ws["C2"].value)) == 4   # 100 排第 4
+    assert float(ws["D5"].value) == 800.0    # 累计求和 100+200+300+200 = 800
+
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "p1", "type": "paragraph",
+            "text": "主变负载正常",
+            "html": '<span data-doc-hl="1" style="background-color:#FEF08A">主变</span>负载正常',
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("hl_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert 'w:fill="FEF08A"' in xml_s

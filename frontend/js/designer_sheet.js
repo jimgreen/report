@@ -11241,6 +11241,10 @@ export class SheetDesigner {
           this._openGroupByModal();
         } else if (cmd === "highlightOutliers") {
           this._highlightOutliersInSelection(1.5);
+        } else if (cmd === "imputeMissing") {
+          this._openImputeMissingModal();
+        } else if (cmd === "rankOrCumsum") {
+          this._openRankOrCumsumModal();
         }
       }
     });
@@ -14203,6 +14207,208 @@ export class SheetDesigner {
       low,
       high,
       cells: flagged.map((f) => `${colToLetters(f.c)}${f.r + 1}`),
+    };
+  }
+
+  /**
+   * 借鉴 Excel / 数据清洗「缺失值智能填补」：按选区每列独立统计并用 0 / 列均值 / 列中位数 / 占位符一键填补空白格（单步可撤销）
+   * @param {"zero"|"mean"|"median"|"dash"} mode
+   */
+  _imputeMissingValuesInSelection(mode = "zero", opts = {}) {
+    if (!this.sheet) return { ok: false, filledCount: 0, mode };
+    const m = ["zero", "mean", "median", "dash"].includes(mode) ? mode : "zero";
+    const { r1, c1, r2, c2 } = this.normSel;
+    const startRow = opts.skipHeader && r2 > r1 ? r1 + 1 : r1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const evalNum = (r, c) => {
+      let raw = this.getCell(r, c)?.value;
+      if (raw === undefined || raw === null || raw === "") return null;
+      if (typeof raw === "string" && raw.trim().startsWith("=")) {
+        const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+        if (ev !== null && ev !== undefined) raw = ev;
+      }
+      const n = Number(String(raw).replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const colFillVal = new Map();
+    for (let c = c1; c <= c2; c++) {
+      if (m === "zero") { colFillVal.set(c, 0); continue; }
+      if (m === "dash") { colFillVal.set(c, "—"); continue; }
+      const nums = [];
+      for (let r = startRow; r <= r2; r++) {
+        const n = evalNum(r, c);
+        if (n !== null) nums.push(n);
+      }
+      if (!nums.length) {
+        colFillVal.set(c, 0);
+      } else if (m === "mean") {
+        const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+        colFillVal.set(c, Math.round(avg * 100) / 100);
+      } else {
+        nums.sort((a, b) => a - b);
+        const mid = Math.floor(nums.length / 2);
+        const med = nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+        colFillVal.set(c, Math.round(med * 100) / 100);
+      }
+    }
+
+    const targets = [];
+    for (let r = startRow; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cur = cells[`${r},${c}`]?.value;
+        if (cur === undefined || cur === null || String(cur).trim() === "") {
+          targets.push({ r, c, val: colFillVal.get(c) });
+        }
+      }
+    }
+    if (!targets.length) {
+      showToast("选区范围内暂无空白缺失格", "info");
+      return { ok: true, filledCount: 0, mode: m };
+    }
+    const modeLbl = { zero: "补 0", mean: "列均值", median: "列中位数", dash: "占位符 —" }[m];
+    this.snapshot(`缺失值填补 (${modeLbl}, ${targets.length} 格)`);
+    targets.forEach(({ r, c, val }) => {
+      const k = `${r},${c}`;
+      const prev = cells[k] || {};
+      cells[k] = { ...prev, value: val };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已使用「${modeLbl}」填补 ${targets.length} 个缺失单元格`, "ok");
+    return { ok: true, filledCount: targets.length, mode: m };
+  }
+
+  /** 打开 Excel 风格「缺失值智能填补」弹窗 */
+  _openImputeMissingModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetImputeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetImputeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>缺失值智能填补</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="simClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">填补策略</label>
+            <select class="ctrl-select" id="simMode" style="flex:1;">
+              <option value="zero">填补数值 0</option>
+              <option value="mean">按列均值 (MEAN) 填补</option>
+              <option value="median">按列中位数 (MEDIAN) 填补</option>
+              <option value="dash">填补占位符 —</option>
+            </select>
+          </div>
+          <div style="padding-left:76px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="simSkipHdr" />跳过选区首行表头</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="simCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="simRun">立即填补</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#simClose").onclick = close;
+    mask.querySelector("#simCancel").onclick = close;
+    mask.querySelector("#simRun").onclick = () => {
+      this._imputeMissingValuesInSelection(mask.querySelector("#simMode").value, {
+        skipHeader: mask.querySelector("#simSkipHdr").checked,
+      });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 高频分析派生列：在选中数值列右侧一键写入原生「降序排名 (=RANK)」或「累计求和 (=SUM($B$2:B2))」公式列
+   * @param {"rank"|"running_total"} kind
+   */
+  _addRankOrRunningTotalColumn(kind = "rank") {
+    if (!this.sheet) return null;
+    const mode = kind === "running_total" ? "running_total" : "rank";
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请先选中同一列中至少 2 行数值区域", "info");
+      return null;
+    }
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const colL = colToLetters(srcCol);
+    this.snapshot(mode === "rank" ? "生成降序排名列 (RANK)" : "生成累计求和列 (Running Total)");
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    if (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value) {
+      cells[`${r1 - 1},${dstCol}`] = {
+        value: mode === "rank" ? "排名" : "累计和",
+        style: { bold: true, bg: "#EFF6FF", border: true, align: "center" },
+      };
+    }
+
+    const startRef = `$${colL}$${r1 + 1}`;
+    const endRef = `$${colL}$${r2 + 1}`;
+    let formulaCount = 0;
+    for (let r = r1; r <= r2; r++) {
+      const curRef = `${colL}${r + 1}`;
+      const expr = mode === "rank"
+        ? `=RANK(${curRef},${startRef}:${endRef},0)`
+        : `=SUM(${startRef}:${curRef})`;
+      cells[`${r},${dstCol}`] = {
+        value: expr,
+        style: { border: true, align: mode === "rank" ? "center" : "right" },
+      };
+      formulaCount++;
+    }
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已在 ${colToLetters(dstCol)} 列生成 ${formulaCount} 条${mode === "rank" ? "降序排名" : "累计求和"}公式`, "ok");
+    return { ok: true, dstCol, formulaCount, kind: mode };
+  }
+
+  /** 打开 Excel 风格「排名 / 累计求和派生列」选择弹窗 */
+  _openRankOrCumsumModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetRankCumModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetRankCumModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>派生排名 / 累计求和列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="srcmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">公式类型</label>
+            <select class="ctrl-select" id="srcmKind" style="flex:1;">
+              <option value="rank">降序排名列 =RANK(值, $区域$, 0)</option>
+              <option value="running_total">累计求和列 =SUM($首行:当前行)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="srcmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="srcmRun">在右侧生成</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#srcmClose").onclick = close;
+    mask.querySelector("#srcmCancel").onclick = close;
+    mask.querySelector("#srcmRun").onclick = () => {
+      this._addRankOrRunningTotalColumn(mask.querySelector("#srcmKind").value);
+      close();
     };
   }
 
