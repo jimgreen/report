@@ -5178,6 +5178,7 @@ export class DocDesigner {
         item("ins_footnote", "脚注..."),
         item("ins_bookmark", "书签..."),
         item("manage_bookmarks", "书签管理与跳转..."),
+        item("quick_parts", "快速部件库..."),
         item("ins_pagebreak", "分页符"),
         item("ins_date", "当前日期 #{_today}"),
         item("ins_rmb", "人民币大写"),
@@ -5332,6 +5333,7 @@ export class DocDesigner {
     else if (act === "ins_footnote") this._insertNotePrompt("footnote");
     else if (act === "ins_bookmark") this._insertBookmarkPrompt();
     else if (act === "manage_bookmarks") this._openBookmarkManagerModal();
+    else if (act === "quick_parts") this._openQuickPartsModal();
     else if (act === "reveal_format") this._openRevealFormattingModal();
     else if (act === "text_to_table") this._openTextToTableModal();
     else if (act === "add_comment") this._openCommentModal(this.selectedBlockId);
@@ -8163,6 +8165,8 @@ export class DocDesigner {
         else if (cmd === "insBlankPage") this._insertBlankPage();
         else if (cmd === "insBookmark") this._insertBookmarkPrompt();
         else if (cmd === "manageBookmarks") this._openBookmarkManagerModal();
+        else if (cmd === "quickParts") this._openQuickPartsModal();
+        else if (cmd === "docInspect") this._openDocumentInspectorModal();
         else if (cmd === "revealFormat") this._openRevealFormattingModal();
         else if (cmd === "textToTable") this._openTextToTableModal();
         else if (cmd === "insAttachment") this._insertAttachmentFile();
@@ -16292,6 +16296,303 @@ export class DocDesigner {
     this._addBlock({ type: "pagebreak" });
     this._addBlock({ type: "paragraph" });
     showToast("已插入空白页", "ok");
+  }
+
+  /**
+   * 借鉴 Word「文档快速部件 / 自动图文集 (Quick Parts)」：读取与保存个人复用块片段（持久化到 localStorage）
+   */
+  _loadQuickParts() {
+    try {
+      const raw = localStorage.getItem("report_doc_quick_parts_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+
+  _persistQuickParts(list) {
+    try {
+      localStorage.setItem("report_doc_quick_parts_v1", JSON.stringify(list || []));
+    } catch { /* ignore */ }
+  }
+
+  _saveBlockAsQuickPart(name, blk = null) {
+    const src = blk || this.selectedBlock;
+    const nm = String(name || "").trim().slice(0, 36);
+    if (!src || !nm) return null;
+    const clone = JSON.parse(JSON.stringify(src));
+    delete clone.id;
+    const preview = String(clone.text || clone.title || clone.left || `[${clone.type}]`).trim().slice(0, 48);
+    const list = this._loadQuickParts();
+    const item = { name: nm, type: clone.type, preview, block: clone, savedAt: Date.now() };
+    const existIdx = list.findIndex((x) => x.name === nm);
+    if (existIdx >= 0) list[existIdx] = item;
+    else list.unshift(item);
+    this._persistQuickParts(list.slice(0, 40));
+    return item;
+  }
+
+  /** 打开 Word 风格「快速部件库」管理与插入弹窗 */
+  _openQuickPartsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docQuickPartsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docQuickPartsModal";
+    mask.className = "modal-backdrop open";
+
+    const renderBody = () => {
+      const list = this._loadQuickParts();
+      const canSave = Boolean(this.selectedBlock);
+      mask.innerHTML = `
+        <div class="modal-card" style="width:540px;max-width:94vw;">
+          <div class="modal-head">
+            <h3>文档快速部件库 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${list.length})</span></h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="qpClose">✕</button>
+          </div>
+          <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto;">
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input class="ctrl-input" id="qpNameInp" placeholder="部件名称（如：标准签批声明 / 调度免责条）" style="flex:1;" ${canSave ? "" : "disabled"} />
+              <button type="button" class="btn btn-xs btn-primary" id="qpSaveBtn" ${canSave ? "" : "disabled"}>+ 收藏当前选中块</button>
+            </div>
+            ${list.length ? `
+              <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;padding:4px 6px;width:130px;">部件名称</th>
+                    <th style="text-align:left;padding:4px 6px;">摘要预览</th>
+                    <th style="text-align:center;padding:4px 6px;width:106px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${list.map((it, idx) => `
+                    <tr>
+                      <td style="padding:4px 6px;font-weight:600;vertical-align:middle;">${esc(it.name)}</td>
+                      <td style="padding:4px 6px;color:var(--text-secondary);vertical-align:middle;">${esc(it.preview || it.type)}</td>
+                      <td style="padding:4px 6px;text-align:center;vertical-align:middle;white-space:nowrap;">
+                        <button type="button" class="btn btn-xs btn-primary" data-qp-ins="${idx}">插入</button>
+                        <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-qp-del="${idx}">删</button>
+                      </td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            ` : `<div class="empty-tip" style="padding:16px 8px;">暂无快速部件，可选中任意段落/表格/签字栏后收藏复用</div>`}
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs" id="qpOk">关闭</button>
+          </div>
+        </div>`;
+
+      const close = () => mask.remove();
+      mask.querySelector("#qpClose").onclick = close;
+      mask.querySelector("#qpOk").onclick = close;
+      mask.querySelector("#qpSaveBtn")?.addEventListener("click", () => {
+        const nm = mask.querySelector("#qpNameInp").value.trim();
+        if (!nm) { showToast("请输入快速部件名称", "info"); return; }
+        this._saveBlockAsQuickPart(nm, this.selectedBlock);
+        showToast(`已收藏快速部件「${nm}」`, "ok");
+        renderBody();
+      });
+      mask.querySelectorAll("[data-qp-ins]").forEach((btn) => {
+        btn.onclick = () => {
+          if (this.locked) { showToast("当前文档已锁定，无法插入", "warn"); return; }
+          const item = list[Number(btn.dataset.qpIns)];
+          if (!item?.block) return;
+          const nextBlk = JSON.parse(JSON.stringify(item.block));
+          nextBlk.id = `b_qp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+          const blks = this.config.blocks || [];
+          const curIdx = blks.findIndex((b) => b.id === this.selectedBlockId);
+          this._pushUndo(`插入快速部件：${item.name}`);
+          if (curIdx >= 0) blks.splice(curIdx + 1, 0, nextBlk);
+          else blks.push(nextBlk);
+          this.selectedBlockId = nextBlk.id;
+          this.renderStage();
+          this._renderOutline();
+          this.renderProps();
+          close();
+          showToast(`已插入快速部件「${item.name}」`, "ok");
+        };
+      });
+      mask.querySelectorAll("[data-qp-del]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.qpDel);
+          const next = this._loadQuickParts();
+          next.splice(i, 1);
+          this._persistQuickParts(next);
+          renderBody();
+          showToast("已删除快速部件", "ok");
+        };
+      });
+    };
+
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+    renderBody();
+  }
+
+  /**
+   * 借鉴 Word「文档检查器 (Document Inspector)」：扫描全文连续多余空段、未闭合表达式、缺失图片与重复书签
+   */
+  _inspectDocumentQuality() {
+    const blks = this.config?.blocks || [];
+    const issues = [];
+    let consecutiveEmptyRuns = 0;
+    let extraEmptyCount = 0;
+    const bmSeen = new Map();
+
+    blks.forEach((b, idx) => {
+      if (!b) return;
+      const isPlainEmptyPara = b.type === "paragraph" && !String(b.text || "").trim() && !String(b.html || "").replace(/<br\s*\/?>/gi, "").trim();
+      if (isPlainEmptyPara) {
+        consecutiveEmptyRuns++;
+        if (consecutiveEmptyRuns >= 2) {
+          extraEmptyCount++;
+          if (consecutiveEmptyRuns === 2) {
+            issues.push({
+              severity: "warn",
+              kind: "consecutive_empty",
+              blockId: b.id,
+              message: `第 ${idx + 1} 块附近存在连续多余空段落`,
+            });
+          }
+        }
+      } else {
+        consecutiveEmptyRuns = 0;
+      }
+
+      const txt = String(b.text || "");
+      const openCnt = (txt.match(/#\{/g) || []).length;
+      if (openCnt > 0) {
+        const closedCnt = (txt.match(/#\{[^}]+\}/g) || []).length;
+        if (closedCnt < openCnt) {
+          issues.push({
+            severity: "error",
+            kind: "unclosed_expr",
+            blockId: b.id,
+            message: `第 ${idx + 1} 块存在未闭合动态表达式 #{...（请补全右花括号）`,
+          });
+        }
+      }
+
+      if (b.type === "chart" && b.chartType === "image" && !String(b.style?.url || "").trim()) {
+        issues.push({
+          severity: "error",
+          kind: "missing_image",
+          blockId: b.id,
+          message: `第 ${idx + 1} 块图片对象缺失图片地址`,
+        });
+      }
+
+      const bm = String(b.bookmark || "").trim();
+      if (bm) {
+        if (bmSeen.has(bm)) {
+          issues.push({
+            severity: "warn",
+            kind: "dup_bookmark",
+            blockId: b.id,
+            message: `书签「${bm}」在第 ${bmSeen.get(bm) + 1} 块与第 ${idx + 1} 块重复定义`,
+          });
+        } else {
+          bmSeen.set(bm, idx);
+        }
+      }
+    });
+
+    return { totalBlocks: blks.length, extraEmptyCount, issues };
+  }
+
+  /** 一键清理全文连续多余空段落（每处连续空段仅保留至多 1 个，带撤销快照） */
+  _cleanConsecutiveEmptyParagraphs() {
+    const blks = this.config?.blocks || [];
+    const next = [];
+    let emptyRun = 0;
+    let removed = 0;
+    for (const b of blks) {
+      const isEmpty = b?.type === "paragraph" && !String(b.text || "").trim() && !String(b.html || "").replace(/<br\s*\/?>/gi, "").trim();
+      if (isEmpty) {
+        emptyRun++;
+        if (emptyRun >= 2) { removed++; continue; }
+      } else {
+        emptyRun = 0;
+      }
+      next.push(b);
+    }
+    if (removed > 0) {
+      this._pushUndo(`清理 ${removed} 个多余空段落`);
+      this.config.blocks = next;
+      this.renderStage?.();
+      this._renderOutline?.();
+    }
+    return removed;
+  }
+
+  /** 打开 Word 风格「文档规范性体检」诊断弹窗 */
+  _openDocumentInspectorModal() {
+    if (!this.config) return;
+    const res = this._inspectDocumentQuality();
+    if (!res.issues.length) {
+      showToast(`文档体检通过：已检查 ${res.totalBlocks} 个内容块，未发现表达式或排版隐患`, "ok");
+      return;
+    }
+    const old = document.getElementById("docQualityModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docQualityModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:540px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>文档规范性体检（发现 ${res.issues.length} 项）</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dqClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;max-height:340px;overflow-y:auto;">
+          <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+            <thead>
+              <tr>
+                <th style="width:60px;text-align:center;padding:4px 6px;">级别</th>
+                <th style="text-align:left;padding:4px 6px;">问题详情</th>
+                <th style="width:60px;text-align:center;padding:4px 6px;">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${res.issues.map((it) => `
+                <tr>
+                  <td style="text-align:center;padding:4px 6px;vertical-align:middle;font-weight:700;color:${it.severity === "error" ? "#EF4444" : "#F59E0B"};">${it.severity === "error" ? "错误" : "提示"}</td>
+                  <td style="padding:4px 6px;vertical-align:middle;">${esc(it.message)}</td>
+                  <td style="text-align:center;padding:4px 6px;vertical-align:middle;"><button type="button" class="btn btn-xs" data-dq-jump="${esc(it.blockId)}">定位</button></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          ${res.extraEmptyCount > 0 ? `<button type="button" class="btn btn-xs" id="dqCleanEmptyBtn">一键清理 ${res.extraEmptyCount} 个多余空段</button>` : `<span></span>`}
+          <button type="button" class="btn btn-xs btn-primary" id="dqOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dqClose").onclick = close;
+    mask.querySelector("#dqOk").onclick = close;
+    mask.querySelector("#dqCleanEmptyBtn")?.addEventListener("click", () => {
+      const n = this._cleanConsecutiveEmptyParagraphs();
+      close();
+      showToast(`已清理 ${n} 个连续多余空段落`, "ok");
+    });
+    mask.querySelectorAll("[data-dq-jump]").forEach((btn) => {
+      btn.onclick = () => {
+        const bid = btn.dataset.dqJump;
+        const el = this._getSurface()?.querySelector(`[data-blk-id="${CSS.escape(bid)}"]`);
+        if (el) {
+          this.selectedBlockId = bid;
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          if (el.dataset.flow === "1") this._placeCaretInFlowNode(el, false);
+          this.renderProps();
+        }
+        close();
+      };
+    });
   }
 
   /**

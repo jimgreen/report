@@ -804,6 +804,10 @@
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M9 4v16"/></svg>
                     <span>冻结 ▾</span>
                   </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="customViews" title="保存并一键切换隐藏行列/冻结/缩放等命名视图">自定义视图</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="workbookStats" title="盘点当前工作表与整个工作簿的公式、绑定与对象数量">工作簿统计</button>
+                  </div>
                   <button type="button" class="rib-big-btn" data-rrib-cmd="refreshWidgets" title="重新拉取内嵌可视化控件数据">
                     <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
                     <span>刷新控件</span>
@@ -1026,6 +1030,7 @@
                     </select>
                   </div>
                   <button type="button" class="btn btn-xs btn-active" id="btnBiRulerToggle" title="显示 / 隐藏画布标尺与参考线">标尺参考线</button>
+                  <button type="button" class="btn btn-xs" id="btnBiGuidesMgr" title="精确添加像素/百分比参考线或一键套用居中/三分构图">参考线管理…</button>
                   <button type="button" class="btn btn-xs btn-active" id="btnBiMinimapToggle" title="显示 / 隐藏右下角缩略图导航小地图">导航小地图</button>
                   <button type="button" class="btn btn-xs" id="btnBiMockData" title="模拟数据预览（空数据源自动注入样例）">模拟数据预览</button>
                   <button type="button" class="btn btn-xs" id="btnBiCarouselToggle" title="多页自动轮播演示">多页轮播</button>
@@ -1054,6 +1059,7 @@
               <button type="button" class="rib-sm-btn" data-bi-malign="distH" title="水平等距分布">水平分布</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="distV" title="垂直等距分布">垂直分布</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="fixed_gap" title="按固定像素间距紧贴排布">固定间距…</button>
+              <button type="button" class="rib-sm-btn" data-bi-mact="snap_grid" title="将选中组件坐标与尺寸对齐到网格整数倍">对齐网格</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameW" title="等宽">等宽</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameH" title="等高">等高</button>
               <span class="rib-mini-sep"></span>
@@ -1439,11 +1445,14 @@
                     <button type="button" class="rib-sm-btn" data-rib-cmd="textToTable" title="按分隔符将当前多行文本一键转换为可编辑表格">文本转表</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="quickParts" title="收藏并一键插入个人高频复用片段（段落/表格/签字栏）">快速部件</button>
                     <button type="button" class="rib-sm-btn" data-rib-cmd="insAttachment" title="插入本地文件附件（Base64 嵌入可下载）">附件</button>
-                    <button type="button" class="rib-sm-btn" data-rib-cmd="toggleDropCap" title="切换当前段首字下沉">首字下沉</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="toggleDropCap" title="切换当前段首字下沉">首字下沉</button>
                     <button type="button" class="rib-sm-btn" data-rib-ins="math" title="插入数学公式块">数学公式</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rib-ins="code" title="插入语法高亮代码块">代码块</button>
                   </div>
                 </div>
@@ -1590,6 +1599,10 @@
                   <button type="button" class="rib-big-btn" data-rib-cmd="revealFormat" title="样式检查器：查看当前段落与全局基准的局部格式差异 (Shift+F1)">
                     <svg viewBox="0 0 24 24"><path d="M4 7h10M4 12h7M4 17h5"/><circle cx="17" cy="14" r="4"/><path d="M20 17l2 2"/></svg>
                     <span>样式检查</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="docInspect" title="扫描未闭合表达式、缺失图片、重复书签与连续多余空段">
+                    <svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                    <span>文档体检</span>
                   </button>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>

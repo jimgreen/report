@@ -812,3 +812,182 @@ console.log("ROUND5_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-5 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND5_ALL_PASS" in res.stdout
+
+
+def test_round6_wb_stats_custom_views_quick_parts_doc_inspect_and_qt_guides_runtime():
+    """第 6 轮真运行态测试：Excel 工作簿统计/自定义视图、Word 快速部件/文档规范体检、Qt 对齐网格与构图参考线"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'data-rrib-cmd="workbookStats"' in html and 'data-rrib-cmd="customViews"' in html
+    assert 'data-rib-cmd="quickParts"' in html and 'data-rib-cmd="docInspect"' in html
+    assert 'id="btnBiGuidesMgr"' in html and 'data-bi-mact="snap_grid"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const lsMap = new Map();
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = {
+  getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+  setItem: (k, v) => lsMap.set(k, String(v)),
+  removeItem: (k) => lsMap.delete(k),
+};
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Excel 工作簿统计信息 + 自定义视图
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  config: {
+    namedRanges: { total_sales: "Sheet1!B2:B5" },
+    sheets: [
+      {
+        name: "主表",
+        rows: 10,
+        cols: 6,
+        merges: [{ r1: 0, c1: 0, r2: 0, c2: 2 }],
+        hiddenRows: [4, 5],
+        hiddenCols: [3],
+        freeze: { row: 1, col: 0 },
+        cells: {
+          "0,0": { value: "月度统计" },
+          "1,1": { value: "#{sales.amount}", comment: "核心字段" },
+          "2,1": { value: "=SUM(B2:B2)" },
+        },
+      },
+      {
+        name: "附表",
+        rows: 5,
+        cols: 5,
+        cells: { "0,0": { value: 123 } },
+      },
+    ],
+  },
+};
+rpt.activeSheetIdx = 0;
+const wbs = rpt._computeWorkbookStats();
+assert.equal(wbs.sheetCount, 2);
+assert.equal(wbs.current.usedRange, "A1:B3");
+assert.equal(wbs.current.nonEmpty, 3);
+assert.equal(wbs.current.formulas, 1);
+assert.equal(wbs.current.bindings, 1);
+assert.equal(wbs.current.comments, 1);
+assert.equal(wbs.workbook.nonEmpty, 4);
+assert.equal(wbs.workbook.namedRanges, 1);
+
+// 保存精简视图 -> 改动隐藏与冻结 -> 一键应用还原
+assert.ok(rpt.saveCustomView("汇报精简视图"));
+rpt.sheet.hiddenRows = [];
+rpt.sheet.freeze = null;
+rpt.zoom = 1.25;
+assert.equal(rpt.applyCustomView("汇报精简视图"), true);
+assert.deepEqual(rpt.sheet.hiddenRows, [4, 5]);
+assert.deepEqual(rpt.sheet.hiddenCols, [3]);
+assert.equal(rpt.sheet.freeze.row, 1);
+
+// 2. Word 快速部件库 + 文档规范性一键体检
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+const savedQp = doc._saveBlockAsQuickPart("标准声明", { id: "p_orig", type: "paragraph", text: "本报告数据仅供参考。" });
+assert.equal(savedQp.name, "标准声明");
+assert.equal(doc._loadQuickParts().length, 1);
+assert.equal(doc._loadQuickParts()[0].block.id, undefined);
+
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "报告正文", bookmark: "bm_dup" },
+    { id: "e1", type: "paragraph", text: "" },
+    { id: "e2", type: "paragraph", text: "" },
+    { id: "e3", type: "paragraph", text: "" },
+    { id: "p_bad", type: "paragraph", text: "当日总出力 #{unit.mw 未闭合", bookmark: "bm_dup" },
+    { id: "img_bad", type: "chart", chartType: "image", style: { url: "" } },
+  ],
+};
+const qi = doc._inspectDocumentQuality();
+assert.equal(qi.extraEmptyCount, 2);
+assert.ok(qi.issues.some((x) => x.kind === "consecutive_empty"));
+assert.ok(qi.issues.some((x) => x.kind === "unclosed_expr"));
+assert.ok(qi.issues.some((x) => x.kind === "missing_image"));
+assert.ok(qi.issues.some((x) => x.kind === "dup_bookmark"));
+assert.equal(doc._cleanConsecutiveEmptyParagraphs(), 2);
+assert.equal(doc.config.blocks.length, 4);
+
+// 3. Qt 批量对齐到网格 + 构图参考线预设
+const scr = new screenMod.ScreenDesigner({});
+scr.renderInspector = () => {};
+scr._syncBottomStatusBar = () => {};
+scr.gridStep = 8;
+scr.dashboard = {
+  id: 6,
+  config: {
+    canvas: { width: 1200, height: 600 },
+    pages: [{
+      name: "主屏",
+      widgets: [
+        { id: "w1", type: "kpi", title: "卡1", x: 13, y: 27, w: 199, h: 77, style: {} },
+        { id: "w2", type: "kpi", title: "卡2", x: 251, y: 29, w: 101, h: 61, locked: true, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["w1", "w2"]);
+assert.equal(scr.snapSelectionToGrid(8), 1); // 跳过锁定组件 w2
+const w1 = scr.widgets.find((x) => x.id === "w1");
+assert.equal(w1.x, 16);
+assert.equal(w1.y, 24);
+assert.equal(w1.w, 200);
+assert.equal(w1.h, 80);
+
+const gCenter = scr.applyGuidePreset("center");
+assert.deepEqual(gCenter.v, [600]);
+assert.deepEqual(gCenter.h, [300]);
+const gThirds = scr.applyGuidePreset("thirds");
+assert.deepEqual(gThirds.v, [400, 600, 800]);
+assert.deepEqual(gThirds.h, [200, 300, 400]);
+const gClear = scr.applyGuidePreset("clear");
+assert.deepEqual(gClear.v, []);
+assert.deepEqual(gClear.h, []);
+
+console.log("ROUND6_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-6 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND6_ALL_PASS" in res.stdout

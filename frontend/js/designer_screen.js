@@ -921,6 +921,10 @@ export class ScreenDesigner {
         if (mAct.dataset.biMact === "group") this.groupSelected();
         else if (mAct.dataset.biMact === "snippet") this._saveSelectionAsSnippet();
         else if (mAct.dataset.biMact === "fixed_gap") this.openFixedGapModal();
+        else if (mAct.dataset.biMact === "snap_grid") {
+          const n = this.snapSelectionToGrid();
+          if (n > 0) showToast(`已将 ${n} 个组件对齐至 ${this.gridStep || 8}px 网格`, "ok");
+        }
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
       }
@@ -941,6 +945,7 @@ export class ScreenDesigner {
       e.currentTarget.classList.toggle("btn-active", this.showRulers);
       this._renderBiRulers();
     });
+    document.getElementById("btnBiGuidesMgr")?.addEventListener("click", () => this.openGuidesManagerModal());
     document.getElementById("btnBiMinimapToggle")?.addEventListener("click", (e) => {
       this.showMinimap = !this.showMinimap;
       e.currentTarget.classList.toggle("btn-active", this.showMinimap);
@@ -3183,6 +3188,167 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt Designer「对齐到网格 (Align to Grid)」：将选中组件（或本页全部未锁定组件）的坐标与尺寸规整到网格步长整数倍
+   * @param {number|null} stepPx 默认采用当前 this.gridStep
+   */
+  snapSelectionToGrid(stepPx = null) {
+    const step = Math.max(2, Math.round(Number(stepPx ?? this.gridStep) || 8));
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : (this.widgets || []).filter((x) => x.visible !== false).map((x) => x.id));
+    const targets = (this.widgets || []).filter((w) => rawIds.includes(w.id) && !w.locked);
+    if (!targets.length) return 0;
+    this.snapshot(`对齐 ${targets.length} 个组件至 ${step}px 网格`);
+    const snap = (v) => Math.round(Number(v || 0) / step) * step;
+    targets.forEach((w) => {
+      w.x = Math.max(0, snap(w.x));
+      w.y = Math.max(0, snap(w.y));
+      w.w = Math.max(step * 2, snap(w.w));
+      w.h = Math.max(step * 2, snap(w.h));
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderInspector?.();
+    this._syncBottomStatusBar?.();
+    return targets.length;
+  }
+
+  /**
+   * 借鉴 Qt / 专业图形工具「构图参考线预设」：按画布尺寸生成居中十字、三分构图、24px 安全边距或一键清空
+   * @param {"center"|"thirds"|"margin24"|"clear"} preset
+   */
+  applyGuidePreset(preset) {
+    if (!this.dashboard?.config) return null;
+    const c = this.dashboard.config.canvas || { width: 1280, height: 740 };
+    const cw = Math.max(200, Number(c.width || 1280));
+    const ch = Math.max(150, Number(c.height || 740));
+    this.snapshot(`参考线预设：${preset}`);
+    const g = (this.dashboard.config.guides = this.dashboard.config.guides || { v: [], h: [] });
+    g.v = Array.isArray(g.v) ? g.v : [];
+    g.h = Array.isArray(g.h) ? g.h : [];
+    const addUnique = (arr, vals) => {
+      vals.forEach((val) => {
+        const rv = Math.max(0, Math.round(val));
+        if (!arr.includes(rv)) arr.push(rv);
+      });
+      arr.sort((a, b) => a - b);
+    };
+    if (preset === "clear") {
+      g.v = [];
+      g.h = [];
+    } else if (preset === "center") {
+      addUnique(g.v, [cw / 2]);
+      addUnique(g.h, [ch / 2]);
+    } else if (preset === "thirds") {
+      addUnique(g.v, [cw / 3, (cw * 2) / 3]);
+      addUnique(g.h, [ch / 3, (ch * 2) / 3]);
+    } else if (preset === "margin24") {
+      addUnique(g.v, [24, cw - 24]);
+      addUnique(g.h, [24, ch - 24]);
+    }
+    const canvas = document.getElementById("biCanvas");
+    if (canvas) this._renderUserGuides(canvas);
+    return { v: [...g.v], h: [...g.h] };
+  }
+
+  /** 打开精确参考线管理弹窗：支持像素/百分比精确添加、一键构图预设与单条删除 */
+  openGuidesManagerModal() {
+    if (!this.dashboard?.config) return;
+    const c = this.dashboard.config.canvas || { width: 1280, height: 740 };
+    const cw = Math.max(200, Number(c.width || 1280));
+    const ch = Math.max(150, Number(c.height || 740));
+    const old = document.getElementById("biGuidesMgrModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biGuidesMgrModal";
+    mask.className = "modal-backdrop open";
+
+    const renderBody = () => {
+      const g = (this.dashboard.config.guides = this.dashboard.config.guides || { v: [], h: [] });
+      const vList = g.v || [];
+      const hList = g.h || [];
+      mask.innerHTML = `
+        <div class="modal-card" style="width:480px;max-width:94vw;">
+          <div class="modal-head">
+            <h3>标尺参考线管理 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${cw}×${ch})</span></h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="gmClose">✕</button>
+          </div>
+          <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:9px;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-xs" data-gm-preset="center">+ 居中十字 (50%)</button>
+              <button type="button" class="btn btn-xs" data-gm-preset="thirds">+ 三分构图 (33%/66%)</button>
+              <button type="button" class="btn btn-xs" data-gm-preset="margin24">+ 24px 安全边距</button>
+              <button type="button" class="btn btn-xs" data-gm-preset="clear" style="color:#EF4444;border-color:rgba(239,68,68,0.35);">清空全部</button>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select class="ctrl-select" id="gmAxis" style="width:92px;">
+                <option value="v">垂直 (X)</option>
+                <option value="h">水平 (Y)</option>
+              </select>
+              <input type="number" class="ctrl-input mono" id="gmPos" placeholder="位置数值" style="flex:1;" value="50" />
+              <select class="ctrl-select" id="gmUnit" style="width:74px;">
+                <option value="pct">%</option>
+                <option value="px">px</option>
+              </select>
+              <button type="button" class="btn btn-xs btn-primary" id="gmAddBtn">+ 添加</button>
+            </div>
+            <div style="font-size:11.5px;">
+              <div style="color:var(--text-secondary);margin-bottom:4px;">垂直参考线 X (${vList.length})</div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">
+                ${vList.length ? vList.map((val, i) => `<span class="badge mono" style="display:inline-flex;align-items:center;gap:4px;">X=${val}px <button type="button" class="btn-ghost" data-gm-del="v:${i}" style="border:0;background:transparent;color:inherit;cursor:pointer;padding:0 2px;">×</button></span>`).join("") : `<span style="color:var(--text-tertiary);">—</span>`}
+              </div>
+              <div style="color:var(--text-secondary);margin-bottom:4px;">水平参考线 Y (${hList.length})</div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                ${hList.length ? hList.map((val, i) => `<span class="badge mono" style="display:inline-flex;align-items:center;gap:4px;">Y=${val}px <button type="button" class="btn-ghost" data-gm-del="h:${i}" style="border:0;background:transparent;color:inherit;cursor:pointer;padding:0 2px;">×</button></span>`).join("") : `<span style="color:var(--text-tertiary);">—</span>`}
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs btn-primary" id="gmOk">完成</button>
+          </div>
+        </div>`;
+
+      const close = () => mask.remove();
+      mask.querySelector("#gmClose").onclick = close;
+      mask.querySelector("#gmOk").onclick = close;
+      mask.querySelectorAll("[data-gm-preset]").forEach((btn) => {
+        btn.onclick = () => {
+          this.applyGuidePreset(btn.dataset.gmPreset);
+          renderBody();
+        };
+      });
+      mask.querySelector("#gmAddBtn").onclick = () => {
+        const axis = mask.querySelector("#gmAxis").value;
+        const unit = mask.querySelector("#gmUnit").value;
+        const raw = Number(mask.querySelector("#gmPos").value);
+        if (!Number.isFinite(raw)) return;
+        const maxLim = axis === "v" ? cw : ch;
+        const px = Math.max(0, Math.min(maxLim, Math.round(unit === "pct" ? (maxLim * raw) / 100 : raw)));
+        this.snapshot("添加参考线");
+        const arr = axis === "v" ? g.v : g.h;
+        if (!arr.includes(px)) { arr.push(px); arr.sort((a, b) => a - b); }
+        const canvas = document.getElementById("biCanvas");
+        if (canvas) this._renderUserGuides(canvas);
+        renderBody();
+      };
+      mask.querySelectorAll("[data-gm-del]").forEach((btn) => {
+        btn.onclick = () => {
+          const [ax, idxS] = btn.dataset.gmDel.split(":");
+          const arr = ax === "v" ? g.v : g.h;
+          this.snapshot("删除参考线");
+          arr.splice(Number(idxS), 1);
+          const canvas = document.getElementById("biCanvas");
+          if (canvas) this._renderUserGuides(canvas);
+          renderBody();
+        };
+      });
+    };
+
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+    renderBody();
+  }
+
+  /**
    * 借鉴 Qt Layout / Figma Auto-Layout：按指定方向与固定像素间距等距重排选中组件
    * @param {"h"|"v"} axis 水平排布或垂直堆叠
    * @param {number} gapPx 相邻组件边缘净距（像素）
@@ -4754,6 +4920,7 @@ export class ScreenDesigner {
       { sep: true },
       { id: "zoom_fit", label: "画布自适应缩放 (Fit)" },
       { id: "toggle_ruler", label: "显示 / 隐藏标尺参考线" },
+      { id: "guides_mgr", label: "参考线精确管理…" },
       { id: "toggle_minimap", label: "显示 / 隐藏导航小地图" },
       { id: "toggle_mock", label: "切换模拟数据预览" },
       { sep: true },
@@ -4800,6 +4967,7 @@ export class ScreenDesigner {
         const zSel = document.getElementById("biZoomSelect");
         if (zSel) { zSel.value = "fit"; zSel.dispatchEvent(new Event("change")); }
       } else if (act === "toggle_ruler") document.getElementById("btnBiRulerToggle")?.click();
+      else if (act === "guides_mgr") this.openGuidesManagerModal();
       else if (act === "toggle_minimap") document.getElementById("btnBiMinimapToggle")?.click();
       else if (act === "toggle_mock") document.getElementById("btnBiMockData")?.click();
       else if (act === "photo_deconstruct") this.openPhotoDeconstructModal();
@@ -5283,6 +5451,7 @@ export class ScreenDesigner {
       { id: "cut", label: hasMulti ? `剪切选中 (${selList.length})` : "剪切组件", kbd: "Ctrl+X" },
       { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
+      { id: "snap_grid", label: `⊞ 对齐至网格 (${this.gridStep || 8}px)` },
       ...((this.widgets || []).filter((x) => x.visible !== false && x.type === w.type).length >= 2
         ? [{ id: "select_same_type", label: `⊞ 选中同类型组件 (${(this.widgets || []).filter((x) => x.visible !== false && x.type === w.type).length} 个)` }]
         : []),
@@ -5553,6 +5722,10 @@ export class ScreenDesigner {
         this.pasteFromClipboard(null);
       } else if (act === "dup") {
         this.duplicateSelected();
+      } else if (act === "snap_grid") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        const n = this.snapSelectionToGrid();
+        if (n > 0) showToast(`已将 ${n} 个组件对齐至 ${this.gridStep || 8}px 网格`, "ok");
       } else if (act === "select_same_type") {
         this.selectSameTypeWidgets(w);
       } else if (act === "copy_to_page") {

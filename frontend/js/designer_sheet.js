@@ -11182,6 +11182,10 @@ export class SheetDesigner {
           this._splitSheetByCol(c1);
         } else if (cmd === "mergeAllSheets") {
           this._mergeAllSheetsIntoOne();
+        } else if (cmd === "workbookStats") {
+          this._openWorkbookStatsModal();
+        } else if (cmd === "customViews") {
+          this._openCustomViewsModal();
         }
       }
     });
@@ -13362,6 +13366,265 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel「工作簿统计信息 (Workbook Statistics)」：统计当前工作表与整个工作簿的已用区域、公式、绑定、合并、控件与批注规模
+   */
+  _computeWorkbookStats() {
+    const sheets = this.report?.config?.sheets || [];
+    const curSh = this.sheet;
+    const scanSheet = (sh) => {
+      if (!sh) {
+        return { usedRange: "—", nonEmpty: 0, formulas: 0, bindings: 0, merges: 0, widgets: 0, comments: 0, hiddenRows: 0, hiddenCols: 0 };
+      }
+      let minR = Infinity; let maxR = -1; let minC = Infinity; let maxC = -1;
+      let nonEmpty = 0; let formulas = 0; let bindings = 0; let comments = 0;
+      Object.entries(sh.cells || {}).forEach(([k, cell]) => {
+        if (!cell) return;
+        const [r, c] = k.split(",").map(Number);
+        const val = cell.value;
+        const hasVal = val !== undefined && val !== null && String(val) !== "";
+        if (hasVal) {
+          nonEmpty++;
+          if (r < minR) minR = r;
+          if (r > maxR) maxR = r;
+          if (c < minC) minC = c;
+          if (c > maxC) maxC = c;
+          const s = String(val).trim();
+          if (s.startsWith("=")) formulas++;
+          if (s.includes("#{")) bindings++;
+        }
+        if (cell.comment) comments++;
+      });
+      const usedRange = maxR >= 0 ? `${toA1(minR, minC)}:${toA1(maxR, maxC)}` : "—";
+      return {
+        usedRange,
+        nonEmpty,
+        formulas,
+        bindings,
+        merges: (sh.merges || []).length,
+        widgets: (sh.charts || []).length + (sh.widgets || []).length,
+        comments,
+        hiddenRows: (sh.hiddenRows || []).length,
+        hiddenCols: (sh.hiddenCols || []).length,
+      };
+    };
+
+    const current = scanSheet(curSh);
+    const workbook = { nonEmpty: 0, formulas: 0, bindings: 0, merges: 0, widgets: 0, comments: 0, namedRanges: Object.keys(this.report?.config?.namedRanges || {}).length };
+    sheets.forEach((sh) => {
+      const st = scanSheet(sh);
+      workbook.nonEmpty += st.nonEmpty;
+      workbook.formulas += st.formulas;
+      workbook.bindings += st.bindings;
+      workbook.merges += st.merges;
+      workbook.widgets += st.widgets;
+      workbook.comments += st.comments;
+      workbook.namedRanges += Object.keys(sh.namedRanges || {}).length;
+    });
+    return {
+      sheetCount: sheets.length,
+      activeSheetName: curSh?.name || "Sheet1",
+      current,
+      workbook,
+    };
+  }
+
+  /** 打开 Excel 风格「工作簿统计信息」高密度对比弹窗 */
+  _openWorkbookStatsModal() {
+    if (!this.sheet) return;
+    const st = this._computeWorkbookStats();
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const rows = [
+      ["工作表数", "1", String(st.sheetCount)],
+      ["已用区域", st.current.usedRange, "—"],
+      ["非空单元格", String(st.current.nonEmpty), String(st.workbook.nonEmpty)],
+      ["公式单元格", String(st.current.formulas), String(st.workbook.formulas)],
+      ["动态数据绑定 (#{...})", String(st.current.bindings), String(st.workbook.bindings)],
+      ["合并单元格区域", String(st.current.merges), String(st.workbook.merges)],
+      ["内嵌图表与控件", String(st.current.widgets), String(st.workbook.widgets)],
+      ["单元格批注", String(st.current.comments), String(st.workbook.comments)],
+      ["命名区域总数", "—", String(st.workbook.namedRanges)],
+      ["当前表隐藏行 / 列", `${st.current.hiddenRows} 行 / ${st.current.hiddenCols} 列`, "—"],
+    ];
+    const old = document.getElementById("rptWbStatsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptWbStatsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:460px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>工作簿统计信息</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="wbsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;">
+          <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+            <thead>
+              <tr>
+                <th style="text-align:left;padding:4px 6px;">统计项</th>
+                <th style="text-align:right;padding:4px 6px;">当前表 (${escH(st.activeSheetName)})</th>
+                <th style="text-align:right;padding:4px 6px;">整个工作簿</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(([k, v1, v2]) => `
+                <tr>
+                  <td style="padding:4px 6px;vertical-align:middle;">${k}</td>
+                  <td class="mono" style="padding:4px 6px;text-align:right;font-weight:600;color:var(--accent);vertical-align:middle;">${escH(v1)}</td>
+                  <td class="mono" style="padding:4px 6px;text-align:right;vertical-align:middle;">${escH(v2)}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="wbsOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#wbsClose").onclick = close;
+    mask.querySelector("#wbsOk").onclick = close;
+  }
+
+  /**
+   * 借鉴 Excel「自定义视图 (Custom Views)」：保存当前工作表的隐藏行列、冻结窗格、缩放与公式显示状态为命名视图
+   * @param {string} viewName
+   */
+  saveCustomView(viewName) {
+    if (!this.sheet) return null;
+    const name = String(viewName || "").trim().slice(0, 32);
+    if (!name) return null;
+    this.snapshot(`保存自定义视图：${name}`);
+    const views = (this.sheet.customViews = Array.isArray(this.sheet.customViews) ? this.sheet.customViews : []);
+    const snap = {
+      name,
+      hiddenRows: [...(this.sheet.hiddenRows || [])],
+      hiddenCols: [...(this.sheet.hiddenCols || [])],
+      freeze: this.sheet.freeze ? { row: Number(this.sheet.freeze.row || 0), col: Number(this.sheet.freeze.col || 0) } : null,
+      zoom: Number(this.zoom || 1),
+      showFormulasMode: Boolean(this.showFormulasMode),
+    };
+    const existIdx = views.findIndex((v) => v.name === name);
+    if (existIdx >= 0) views[existIdx] = snap;
+    else views.push(snap);
+    return snap;
+  }
+
+  /** 应用已保存的自定义视图（按名称或索引），一键切换隐藏行列、冻结与缩放 */
+  applyCustomView(nameOrIdx) {
+    if (!this.sheet) return false;
+    const views = Array.isArray(this.sheet.customViews) ? this.sheet.customViews : [];
+    const v = typeof nameOrIdx === "number" ? views[nameOrIdx] : views.find((x) => x.name === nameOrIdx);
+    if (!v) return false;
+    this.snapshot(`切换自定义视图：${v.name}`);
+    this.sheet.hiddenRows = [...(v.hiddenRows || [])];
+    this.sheet.hiddenCols = [...(v.hiddenCols || [])];
+    this.sheet.freeze = v.freeze ? { row: Number(v.freeze.row || 0), col: Number(v.freeze.col || 0) } : null;
+    this.zoom = Number(v.zoom || 1);
+    this.showFormulasMode = Boolean(v.showFormulasMode);
+    const zSel = document.getElementById("selRptZoom");
+    if (zSel) zSel.value = String(this.zoom);
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    return true;
+  }
+
+  /** 打开 Excel 风格「自定义视图」管理弹窗 */
+  _openCustomViewsModal() {
+    if (!this.sheet) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("rptCustomViewsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptCustomViewsModal";
+    mask.className = "modal-backdrop open";
+
+    const renderBody = () => {
+      const views = Array.isArray(this.sheet.customViews) ? this.sheet.customViews : [];
+      mask.innerHTML = `
+        <div class="modal-card" style="width:520px;max-width:94vw;">
+          <div class="modal-head">
+            <h3>自定义视图 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${views.length})</span></h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="cvClose">✕</button>
+          </div>
+          <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input class="ctrl-input" id="cvNewName" placeholder="输入视图名（如：汇报精简视图）" style="flex:1;" />
+              <button type="button" class="btn btn-xs btn-primary" id="cvSaveBtn">+ 保存当前视图</button>
+            </div>
+            ${views.length ? `
+              <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;padding:4px 6px;">视图名称</th>
+                    <th style="text-align:left;padding:4px 6px;">状态摘要</th>
+                    <th style="text-align:center;padding:4px 6px;width:110px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${views.map((v, i) => {
+                    const summary = [
+                      `隐藏 ${(v.hiddenRows || []).length}行/${(v.hiddenCols || []).length}列`,
+                      v.freeze && (v.freeze.row || v.freeze.col) ? `冻结 ${v.freeze.row}×${v.freeze.col}` : "无冻结",
+                      `${Math.round((v.zoom || 1) * 100)}%`,
+                    ].join(" · ");
+                    return `
+                      <tr>
+                        <td style="padding:4px 6px;font-weight:600;vertical-align:middle;">${escH(v.name)}</td>
+                        <td class="mono" style="padding:4px 6px;font-size:11px;color:var(--text-secondary);vertical-align:middle;">${escH(summary)}</td>
+                        <td style="padding:4px 6px;text-align:center;vertical-align:middle;white-space:nowrap;">
+                          <button type="button" class="btn btn-xs btn-primary" data-cv-apply="${i}">应用</button>
+                          <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-cv-del="${i}">删</button>
+                        </td>
+                      </tr>`;
+                  }).join("")}
+                </tbody>
+              </table>
+            ` : `<div class="empty-tip" style="padding:14px 8px;">暂无已保存视图</div>`}
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs" id="cvOk">关闭</button>
+          </div>
+        </div>`;
+
+      const close = () => mask.remove();
+      mask.querySelector("#cvClose").onclick = close;
+      mask.querySelector("#cvOk").onclick = close;
+      mask.querySelector("#cvSaveBtn").onclick = () => {
+        const nm = mask.querySelector("#cvNewName").value.trim();
+        if (!nm) { showToast("请输入视图名称", "info"); return; }
+        this.saveCustomView(nm);
+        showToast(`已保存自定义视图「${nm}」`, "ok");
+        renderBody();
+      };
+      mask.querySelectorAll("[data-cv-apply]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.cvApply);
+          const nm = views[i]?.name || "";
+          if (this.applyCustomView(i)) {
+            showToast(`已切换至视图「${nm}」`, "ok");
+            close();
+          }
+        };
+      });
+      mask.querySelectorAll("[data-cv-del]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.cvDel);
+          const nm = views[i]?.name || "";
+          this.snapshot(`删除自定义视图：${nm}`);
+          this.sheet.customViews.splice(i, 1);
+          renderBody();
+          showToast(`已删除视图「${nm}」`, "ok");
+        };
+      });
+    };
+
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+    renderBody();
   }
 
   /**
