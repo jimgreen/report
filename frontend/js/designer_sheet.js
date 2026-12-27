@@ -15312,6 +15312,8 @@ export class SheetDesigner {
       { id: "percentile_quintile_col", label: "选区数值派生「相对中位比(%) + 五分位分层 (Top20%~末20%)」公式", kbd: "", kw: "分位数 五分位 百分位 中位数 对标 分层 quintile percentile rank", run: () => this._openPercentileQuintileModal() },
       { id: "build_cashflow_npv_sheet", label: "一键生成「投资现金流折现 (NPV) 与回收期测算表」", kbd: "", kw: "现金流 折现 npv 回收期 roi 投资 可研 财务 cashflow payback", run: () => this._openCashflowNpvModal() },
       { id: "group_concat_sheet", label: "选区按分组键「文本明细聚合拼接 (TEXTJOIN / GroupConcat)」新表", kbd: "", kw: "文本 聚合 拼接 分组 清单 textjoin group concat join", run: () => this._openGroupConcatModal() },
+      { id: "date_span_overdue_col", label: "双日期列派生「工期天数 / 履约逾期天数与准时率」分析列", kbd: "", kw: "日期 差值 工期 逾期 准时率 计划 实际 date span overdue", run: () => this._openDateSpanOverdueModal() },
+      { id: "row_minmax_winner_cols", label: "多列数值矩阵派生「行最高 / 行最低公式与冠军列名归属」", kbd: "", kw: "行最高 行最低 极值 冠军 归属 列名 row max min winner", run: () => this._openRowMinMaxWinnerModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -25796,6 +25798,277 @@ export class SheetDesigner {
         sheetName: mask.querySelector("#sgcName").value,
         dedup: mask.querySelector("#sgcDedup").checked,
         withCount: mask.querySelector("#sgcCnt").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 项目进度与履约管控：基于相邻两列日期派生自然日工期或履约逾期天数、状态徽标与准时率汇总
+   * @param {{mode?:"overdue"|"duration", appendSummary?:boolean}} opts
+   */
+  _addDateSpanOverdueColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, parsedCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    if (c2 - c1 < 1) {
+      showToast("请先选中相邻的两列日期（计划/开始日 + 实际/截止日）", "info");
+      return { ok: false, parsedCount: 0 };
+    }
+    const mode = opts.mode === "duration" ? "duration" : "overdue";
+    const appendSummary = opts.appendSummary !== false;
+    const colA = c1;
+    const colB = c1 + 1;
+    const daysCol = c2 + 1;
+    const statusCol = c2 + 2;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseDt = (v) => {
+      if (v === undefined || v === null) return null;
+      const m = String(v).trim().match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/);
+      if (!m) return null;
+      const dt = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      return Number.isFinite(dt) ? dt : null;
+    };
+
+    const hits = [];
+    for (let r = selR1; r <= selR2; r++) {
+      const a = parseDt(cells[`${r},${colA}`]?.value);
+      const b = parseDt(cells[`${r},${colB}`]?.value);
+      if (a !== null && b !== null) {
+        const diff = Math.round((b - a) / 86400000);
+        hits.push({ r, val: mode === "duration" ? diff + 1 : diff });
+      }
+    }
+    if (!hits.length) {
+      showToast("选区前两列未识别到成对的标准日期 (如 2026-07-01)", "info");
+      return { ok: false, parsedCount: 0 };
+    }
+
+    this.snapshot(mode === "duration" ? "派生起止工期天数分析列" : "派生履约逾期天数与准时率分析列");
+    if (statusCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = statusCol + 1;
+
+    const hitSet = new Set(hits.map((h) => h.r));
+    const hdrRow = !hitSet.has(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${daysCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${colA}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${daysCol}`] = { value: mode === "duration" ? "工期(天)" : "偏差(天)", style: { ...hdrStyle } };
+      cells[`${hdrRow},${statusCol}`] = { value: mode === "duration" ? "周期档位" : "履约状态", style: { ...hdrStyle } };
+    }
+
+    let onTimeCount = 0;
+    let overdueCount = 0;
+    let totalDays = 0;
+    hits.forEach(({ r, val }) => {
+      totalDays += val;
+      cells[`${r},${daysCol}`] = { value: val, style: { format: "number0", align: "right", border: true } };
+      if (mode === "overdue") {
+        let lbl = "准时";
+        let st = { align: "center", bold: true, border: true, bg: "#DCFCE7", color: "#166534" };
+        if (val > 0) {
+          overdueCount += 1;
+          lbl = `逾期 ${val} 天`;
+          st = { align: "center", bold: true, border: true, bg: "#FEE2E2", color: "#991B1B" };
+        } else {
+          onTimeCount += 1;
+          lbl = val < 0 ? `提前 ${Math.abs(val)} 天` : "准时完成";
+        }
+        cells[`${r},${statusCol}`] = { value: lbl, style: st };
+      } else {
+        const lbl = val <= 7 ? "短期 (≤7天)" : (val <= 30 ? "中期 (8~30天)" : "长周期 (>30天)");
+        const bg = val <= 7 ? "#DCFCE7" : (val <= 30 ? "#DBEAFE" : "#FEF3C7");
+        const color = val <= 7 ? "#166534" : (val <= 30 ? "#1E40AF" : "#92400E");
+        cells[`${r},${statusCol}`] = { value: lbl, style: { align: "center", bold: true, border: true, bg, color } };
+      }
+    });
+
+    const avgDays = Number((totalDays / hits.length).toFixed(1));
+    let sumRow = -1;
+    if (appendSummary) {
+      sumRow = hits[hits.length - 1].r + 1;
+      if (sumRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = sumRow + 1;
+      const totStyle = { bold: true, align: "center", border: true, bg: "#F1F5F9", borderBottom: "double" };
+      cells[`${sumRow},${daysCol}`] = { value: avgDays, comment: "平均天数", style: { ...totStyle, align: "right", format: "number2" } };
+      cells[`${sumRow},${statusCol}`] = {
+        value: mode === "overdue"
+          ? `准时率 ${((onTimeCount / hits.length) * 100).toFixed(1)}% (逾期 ${overdueCount})`
+          : `均期 ${avgDays} 天 / 最长 ${Math.max(...hits.map((h) => h.val))} 天`,
+        style: totStyle,
+      };
+    }
+
+    this.sel = { r1: selR1, c1: daysCol, r2: sumRow >= 0 ? sumRow : selR2, c2: statusCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${hits.length} 行日期跨度分析（均差 ${avgDays} 天）`, "ok");
+    return { ok: true, mode, parsedCount: hits.length, onTimeCount, overdueCount, avgDays, sumRow };
+  }
+
+  /** 打开「双日期列派生工期天数 / 履约逾期与准时率分析列」弹窗 */
+  _openDateSpanOverdueModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetDateSpanModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetDateSpanModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>双日期工期 / 履约逾期分析列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sdsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>计算模式 (左列→右列)</span>
+            <select id="sdsMode" class="input-sm">
+              <option value="overdue" selected>履约逾期判定 (实际完成日 − 计划完成日)</option>
+              <option value="duration">自然日工期核算 (截止日 − 开始日 + 1)</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="sdsSum" checked /> 末行追加准时率 / 平均天数汇总
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sdsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sdsRun">生成分析列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sdsClose").onclick = close;
+    mask.querySelector("#sdsCancel").onclick = close;
+    mask.querySelector("#sdsRun").onclick = () => {
+      const res = this._addDateSpanOverdueColumns({
+        mode: mask.querySelector("#sdsMode").value,
+        appendSummary: mask.querySelector("#sdsSum").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 横向多方案/多月夺冠对比：在选区多列数值矩阵右侧派生「行最高 / 行最低」动态公式与「最高项归属列名」
+   * @param {{decimals?:number, highlightMaxCell?:boolean}} opts
+   */
+  _addRowMinMaxWinnerColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    if (c2 - c1 < 1 || selR2 - selR1 < 1) {
+      showToast("请先选中包含「表头 + 至少 2 列数值」的多列矩阵区域", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const decimals = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const highlightMaxCell = opts.highlightMaxCell !== false;
+    const maxCol = c2 + 1;
+    const minCol = c2 + 2;
+    const winCol = c2 + 3;
+    const startL = colToLetters(c1);
+    const endL = colToLetters(c2);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const colNames = {};
+    for (let c = c1; c <= c2; c++) {
+      colNames[c] = String(cells[`${selR1},${c}`]?.value ?? "").trim() || `列${colToLetters(c)}`;
+    }
+
+    const rowsHit = [];
+    for (let r = selR1 + 1; r <= selR2; r++) {
+      let bestVal = -Infinity;
+      let bestCol = -1;
+      let cnt = 0;
+      for (let c = c1; c <= c2; c++) {
+        const n = parseN(cells[`${r},${c}`]?.value);
+        if (n !== null) {
+          cnt += 1;
+          if (n > bestVal) { bestVal = n; bestCol = c; }
+        }
+      }
+      if (cnt >= 2) rowsHit.push({ r, bestCol, bestName: colNames[bestCol] });
+    }
+    if (!rowsHit.length) {
+      showToast("表头下方未检测到含 2 列以上数值的有效行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生行极值与最高项归属列 (${rowsHit.length} 行)`);
+    if (winCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = winCol + 1;
+
+    const hdrStyle = { ...(cells[`${selR1},${c1}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    cells[`${selR1},${maxCol}`] = { value: "行最高", style: { ...hdrStyle } };
+    cells[`${selR1},${minCol}`] = { value: "行最低", style: { ...hdrStyle } };
+    cells[`${selR1},${winCol}`] = { value: "最高项归属", style: { ...hdrStyle, bg: "#F0FDFA" } };
+
+    const fmt = decimals === 0 ? "number0" : "number2";
+    rowsHit.forEach(({ r, bestCol, bestName }) => {
+      const xlR = r + 1;
+      cells[`${r},${maxCol}`] = { value: `=ROUND(MAX(${startL}${xlR}:${endL}${xlR}), ${decimals})`, style: { format: fmt, align: "right", border: true } };
+      cells[`${r},${minCol}`] = { value: `=ROUND(MIN(${startL}${xlR}:${endL}${xlR}), ${decimals})`, style: { format: fmt, align: "right", border: true } };
+      cells[`${r},${winCol}`] = { value: bestName, style: { align: "center", bold: true, border: true, bg: "#DCFCE7", color: "#166534" } };
+      if (highlightMaxCell && bestCol >= 0 && cells[`${r},${bestCol}`]) {
+        cells[`${r},${bestCol}`].style = { ...(cells[`${r},${bestCol}`].style || {}), bg: "#DCFCE7", bold: true };
+      }
+    });
+
+    this.sel = { r1: selR1, c1: maxCol, r2: selR2, c2: winCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成行最高 / 行最低动态公式与最高项归属列（${rowsHit.length} 行）`, "ok");
+    return { ok: true, maxCol, minCol, winCol, formulaCount: rowsHit.length };
+  }
+
+  /** 打开「多列数值矩阵派生行极值与最高项归属」弹窗 */
+  _openRowMinMaxWinnerModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetRowWinnerModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetRowWinnerModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>行极值 (MAX/MIN) 与最高项归属列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="srwClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>极值小数位</span>
+            <select id="srwDec" class="input-sm mono">
+              <option value="0">0 位</option>
+              <option value="1">1 位</option>
+              <option value="2" selected>2 位</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="srwHl" checked /> 在原矩阵中淡绿标亮每行最高值格
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="srwCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="srwRun">生成极值归属列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#srwClose").onclick = close;
+    mask.querySelector("#srwCancel").onclick = close;
+    mask.querySelector("#srwRun").onclick = () => {
+      const res = this._addRowMinMaxWinnerColumns({
+        decimals: Number(mask.querySelector("#srwDec").value),
+        highlightMaxCell: mask.querySelector("#srwHl").checked,
       });
       if (res.ok) close();
     };

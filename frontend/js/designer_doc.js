@@ -19483,6 +19483,8 @@ export class DocDesigner {
       { id: "insert_arch_bom_tbl", label: "一键插入「系统部署架构与软硬件资源配置清单表」", kbd: "", kw: "架构 服务器 硬件 配置 清单 部署 集群 信创 architecture bom", run: () => this._openArchHardwareBomModal() },
       { id: "clear_doc_highlights", label: "终稿交付前一键清理全文临时荧光高亮与段落底纹", kbd: "", kw: "清理 高亮 荧光 底纹 终稿 还原 clear highlights mark bg", run: () => this._openClearHighlightsModal() },
       { id: "insert_sec_comp_tbl", label: "一键插入「信息安全与数据合规自查评估表 (等保2.0)」", kbd: "", kw: "安全 合规 等保 自查 评估 隐私 电力监控 security compliance", run: () => this._openSecurityComplianceModal() },
+      { id: "tbl_append_total_row", label: "当前静态表格一键追加 / 刷新「表尾自动汇总行 (合计/均值)」", kbd: "", kw: "表格 合计 求和 均值 汇总行 表尾 自动计算 table total sum avg", run: () => this._openTableTotalRowModal() },
+      { id: "insert_comm_plan_tbl", label: "一键插入「项目干系人沟通计划与例会治理机制表」", kbd: "", kw: "沟通 计划 例会 干系人 汇报 交接 pmp communication plan", run: () => this._openCommPlanModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -28701,6 +28703,287 @@ export class DocDesigner {
     mask.querySelector("#dscCancel").onclick = close;
     mask.querySelector("#dscRun").onclick = () => {
       const res = this._insertSecurityComplianceTable({ preset: mask.querySelector("#dscPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 表格工具「布局 → 公式自动合计」：为选中静态表格自动计算各数值列并在表尾追加或刷新汇总行
+   * @param {{mode?:"sum"|"avg", label?:string}} opts
+   */
+  _appendStaticTableTotalRow(opts = {}) {
+    const blks = this.config?.blocks || [];
+    let tbl = this.selectedId ? blks.find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid) : null;
+    if (!tbl) {
+      const allTbls = blks.filter((b) => b && b.type === "table" && b.staticGrid);
+      tbl = allTbls[allTbls.length - 1] || null;
+    }
+    if (!tbl || !tbl.staticGrid) {
+      showToast("未找到可汇总的静态表格，请先选中一张表格", "info");
+      return { ok: false, computedCols: 0 };
+    }
+    const mode = opts.mode === "avg" ? "avg" : "sum";
+    const label = String(opts.label || (mode === "avg" ? "均值" : "合计")).trim() || "合计";
+    const sg = tbl.staticGrid;
+    const rows = Math.max(1, Number(sg.rows || 1));
+    const cols = Math.max(1, Number(sg.cols || 1));
+    const cells = (sg.cells = sg.cells || {});
+    if (rows < 2) {
+      showToast("当前表格无数据行可供汇总", "info");
+      return { ok: false, computedCols: 0 };
+    }
+
+    // 判断末行是否已是合计/均值行，若是则原地刷新
+    const lastFirstTxt = String(cells[`${rows - 1},0`]?.display ?? cells[`${rows - 1},0`]?.value ?? "").trim();
+    const replaced = /^(合计|总计|小计|均值|平均)/.test(lastFirstTxt);
+    const dataEndR = replaced ? rows - 2 : rows - 1;
+    const totalRowIdx = replaced ? rows - 1 : rows;
+    if (dataEndR < 1) {
+      showToast("有效明细行不足 1 行，无法计算汇总", "info");
+      return { ok: false, computedCols: 0 };
+    }
+
+    const parseNumCell = (raw) => {
+      const s = String(raw ?? "").trim();
+      if (!s || s === "—") return null;
+      const isPct = s.endsWith("%");
+      const cleaned = s.replace(/[%¥$￥,\s]/g, "");
+      const n = Number(cleaned);
+      if (!Number.isFinite(n)) return null;
+      const decMatch = cleaned.match(/\.(\d+)/);
+      return { n, isPct, dec: decMatch ? decMatch[1].length : 0, hasComma: s.includes(",") };
+    };
+
+    const colResults = new Map();
+    for (let c = 1; c < cols; c++) {
+      const parsed = [];
+      let nonEmpty = 0;
+      for (let r = 1; r <= dataEndR; r++) {
+        const raw = cells[`${r},${c}`]?.display ?? cells[`${r},${c}`]?.value ?? "";
+        if (String(raw).trim()) nonEmpty += 1;
+        const p = parseNumCell(raw);
+        if (p) parsed.push(p);
+      }
+      if (parsed.length > 0 && parsed.length >= Math.ceil(nonEmpty * 0.5)) {
+        const isPct = parsed.every((p) => p.isPct);
+        const maxDec = Math.min(2, Math.max(...parsed.map((p) => p.dec), isPct ? 1 : 0));
+        const useComma = parsed.some((p) => p.hasComma);
+        const sumVal = parsed.reduce((s, p) => s + p.n, 0);
+        // 百分比列在 sum 模式下若总和接近 100 则直接求和，否则取均值更合理；avg 模式一律求均值
+        const val = (mode === "avg" || (isPct && Math.abs(sumVal - 100) > 2)) ? sumVal / parsed.length : sumVal;
+        const formatted = useComma
+          ? Number(val.toFixed(maxDec)).toLocaleString("en-US", { minimumFractionDigits: maxDec, maximumFractionDigits: maxDec })
+          : val.toFixed(maxDec);
+        colResults.set(c, `${formatted}${isPct ? "%" : ""}`);
+      }
+    }
+
+    if (!colResults.size) {
+      showToast("当前表格未检测到可计算的数值列", "info");
+      return { ok: false, computedCols: 0 };
+    }
+
+    this._pushUndo?.(`静态表格${replaced ? "刷新" : "追加"}${label}行`);
+    if (!replaced) {
+      sg.rows = rows + 1;
+      tbl.maxRows = sg.rows;
+    }
+    const baseStyle = { bold: true, bg: "#EFF6FF", color: "#0F172A", border: true };
+    cells[`${totalRowIdx},0`] = { display: label, style: { ...baseStyle, align: "center" } };
+    for (let c = 1; c < cols; c++) {
+      if (colResults.has(c)) {
+        cells[`${totalRowIdx},${c}`] = { display: colResults.get(c), style: { ...baseStyle, align: "right" } };
+      } else {
+        cells[`${totalRowIdx},${c}`] = { display: "—", style: { ...baseStyle, align: "center" } };
+      }
+    }
+
+    this.selectedId = tbl.id;
+    this.renderStage?.();
+    showToast(`已${replaced ? "刷新" : "追加"}表尾「${label}」行（自动核算 ${colResults.size} 个数值列）`, "ok");
+    return { ok: true, tableId: tbl.id, mode, totalRowIdx, computedCols: colResults.size, replaced };
+  }
+
+  /** 打开「当前静态表格一键追加 / 刷新表尾汇总行」弹窗 */
+  _openTableTotalRowModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docTblTotalModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docTblTotalModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格追加 / 刷新表尾汇总行</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dttClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>汇总统计方式</span>
+            <select id="dttMode" class="input-sm">
+              <option value="sum" selected>数值列自动求和 (合计)</option>
+              <option value="avg">数值列自动求均值 (均值)</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>首列汇总标签</span>
+            <input id="dttLbl" class="input-sm" value="合计" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dttCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dttRun">生成汇总行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const mSel = mask.querySelector("#dttMode");
+    mSel.onchange = () => { mask.querySelector("#dttLbl").value = mSel.value === "avg" ? "均值" : "合计"; };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dttClose").onclick = close;
+    mask.querySelector("#dttCancel").onclick = close;
+    mask.querySelector("#dttRun").onclick = () => {
+      const res = this._appendStaticTableTotalRow({
+        mode: mSel.value,
+        label: mask.querySelector("#dttLbl").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word PMP 项目管理标准表：一键插入「项目干系人沟通计划与例会治理机制表」
+   * @param {{preset?:"software_pmp"|"epc_coord"|"ops_shift"}} opts
+   */
+  _insertCommPlanTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["software_pmp", "epc_coord", "ops_shift"].includes(opts.preset) ? opts.preset : "software_pmp";
+
+    const presets = {
+      software_pmp: {
+        title: "数字化建设项目干系人沟通与例会计划表",
+        hdrs: ["沟通事项", "参与干系人", "沟通方式", "频次", "牵头人", "核心产出物"],
+        colWidths: { "0": 124, "1": 112, "2": 72, "3": 68, "4": 74, "5": 146 },
+        rows: [
+          ["敏捷站会 / 阻塞同步", "研发 / 测试 / 产品", "站立会议", "每日", "Scrum 负责", "阻塞清单与当日计划"],
+          ["项目周度进展例会", "甲方PM / 承建方PM", "线上+纪要", "每周", "项目经理", "周报、风险台账与下周计划"],
+          ["里程碑评审与签收会", "决策层 / 技术专家", "现场评审", "按节点", "项目总监", "阶段评审纪要与验收签字单"],
+        ],
+      },
+      epc_coord: {
+        title: "新能源 EPC 工程协同沟通与例会机制表",
+        hdrs: ["例会 / 沟通项", "参会单位", "形式", "频次", "主持人", "归档记录"],
+        colWidths: { "0": 124, "1": 112, "2": 72, "3": 68, "4": 74, "5": 146 },
+        rows: [
+          ["现场安全早班会", "施工班组 / 安全员", "现场交底", "每日", "安全主管", "班前会签到与隐患排查记录"],
+          ["工程进度与监理例会", "业主 / 监理 / 总包", "工地会议", "每周", "总监理师", "监理例会纪要与进度纠偏单"],
+          ["设备催交与图纸协调会", "设计院 / 供应商", "专题视频", "双周", "采购经理", "设备到货排期表与设计变更单"],
+        ],
+      },
+      ops_shift: {
+        title: "生产运维值班交接与应急汇报机制表",
+        hdrs: ["汇报 / 交接项", "涉事岗位", "通道", "频次", "责任岗", "留痕凭证"],
+        colWidths: { "0": 124, "1": 112, "2": 72, "3": 68, "4": 74, "5": 146 },
+        rows: [
+          ["集控三班倒交接班", "当值 / 接班值班员", "面对面+系统", "每班", "当班值长", "电子运行值班日志签认"],
+          ["重大故障应急快报", "运维 / 安全 / 调度", "电话+IM", "突发", "值班长", "15 分钟内首报与后续进展通报"],
+          ["月度运行分析复盘会", "场站 / 运检管理部", "现场汇报", "每月", "站长", "月度运行指标报告与消缺闭环表"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.software_pmp;
+    const freqBadge = (f) => {
+      if (f === "每日" || f === "每班") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      if (f === "每周" || f === "双周") return { bg: "#DBEAFE", color: "#1E40AF", bold: true };
+      if (f === "突发") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      return { bg: "#FEF3C7", color: "#92400E", bold: true };
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const fb = c === 3 ? freqBadge(val) : null;
+        const align = c === 2 || c === 3 || c === 4 ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: fb ? fb.bg : baseBg, color: fb ? fb.color : "#0F172A", bold: Boolean(fb?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_cmp_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_cmp_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入项目干系人沟通计划与例会治理机制表」弹窗 */
+  _openCommPlanModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docCommPlanModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docCommPlanModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入干系人沟通计划与例会表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dcpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>沟通机制模板</span>
+            <select id="dcpPreset" class="input-sm">
+              <option value="software_pmp" selected>数字化建设项目干系人沟通与例会计划表</option>
+              <option value="epc_coord">新能源 EPC 工程协同沟通与例会机制表</option>
+              <option value="ops_shift">生产运维值班交接与应急汇报机制表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dcpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dcpRun">插入沟通表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dcpClose").onclick = close;
+    mask.querySelector("#dcpCancel").onclick = close;
+    mask.querySelector("#dcpRun").onclick = () => {
+      const res = this._insertCommPlanTable({ preset: mask.querySelector("#dcpPreset").value });
       if (res.ok) close();
     };
   }

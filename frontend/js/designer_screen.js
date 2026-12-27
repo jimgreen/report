@@ -5675,6 +5675,8 @@ export class ScreenDesigner {
       { id: "gen_alarm_counters", label: "一键生成「四级告警统计摘要计数器横条」 (联动筛选)", kbd: "", kw: "告警 统计 计数 紧急 重要 一般 徽标 筛选 alarm counters strip", run: () => this.openAlarmCounterModal() },
       { id: "stretch_match_edge", label: "多选组件「固定对边、单向拉伸齐平对齐」 (齐右/齐底/齐左/齐顶)", kbd: "", kw: "齐边 拉伸 齐平 右沿 底沿 对齐 宽 高 stretch match edge", run: () => this.openStretchMatchModal() },
       { id: "gen_dual_kpi_card", label: "一键生成大屏「主副双指标对比卡片」 (发电/效率/在线率)", kbd: "", kw: "双指标 对比 卡片 kpi 主副 dual metric compare card", run: () => this.openDualMetricModal() },
+      { id: "batch_create_pages", label: "多子页体系一键批量创建与母版继承 (能源/经营/场站)", kbd: "", kw: "批量 子页 创建 体系 克隆 母版 多页 batch create pages", run: () => this.openBatchCreatePagesModal() },
+      { id: "gen_tabbed_panel", label: "一键生成开箱即用「三页签多维看板容器 (QTabWidget)」", kbd: "", kw: "页签 选项卡 容器 多维 看板 折叠 qtabwidget tabbed panel", run: () => this.openTabbedPanelModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -15306,6 +15308,294 @@ export class ScreenDesigner {
       const res = this.generateDualMetricCard({
         preset: mask.querySelector("#bdkPreset").value,
         theme: mask.querySelector("#bdkTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 多视图工程骨架向导：一键批量创建多张子页，并可选自动继承公共母版或克隆当前页完整结构（单步撤销）
+   * @param {{names?:string|string[], inheritMode?:"blank"|"shared_chrome"|"clone_full"}} opts
+   */
+  batchCreateSubPages(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, createdCount: 0 };
+    const rawList = Array.isArray(opts.names)
+      ? opts.names
+      : String(opts.names || "").split(/[,，、\r\n]+/);
+    const cleanNames = rawList.map((s) => String(s || "").trim()).filter(Boolean);
+    if (!cleanNames.length) {
+      showToast("请至少提供一个新子页名称", "info");
+      return { ok: false, createdCount: 0 };
+    }
+    const inheritMode = ["blank", "shared_chrome", "clone_full"].includes(opts.inheritMode) ? opts.inheritMode : "shared_chrome";
+    const curPages = Array.isArray(cfg.pages) ? cfg.pages : [];
+    const curPage = curPages[this.activePageIdx] || curPages[0] || { name: "主页", widgets: [] };
+    const ch = Math.max(400, Number(cfg.canvas?.height) || 1080);
+
+    const pickSeedWidgets = () => {
+      const ws = curPage.widgets || [];
+      if (inheritMode === "blank") return [];
+      if (inheritMode === "clone_full") return ws;
+      // shared_chrome：提取带 syncKey 或处于顶栏/底栏的公共母版组件
+      const pickedIds = new Set();
+      const grpIds = new Set();
+      ws.forEach((w) => {
+        if (!w) return;
+        const isChrome = Boolean(w.syncKey) || Number(w.y || 0) <= 72 || Number(w.y || 0) >= ch - 90;
+        if (isChrome) {
+          pickedIds.add(w.id);
+          if (w.groupId) grpIds.add(w.groupId);
+        }
+      });
+      ws.forEach((w) => {
+        if (w && ((w.groupId && grpIds.has(w.groupId)) || (w.parentId && pickedIds.has(w.parentId)))) {
+          pickedIds.add(w.id);
+        }
+      });
+      return ws.filter((w) => pickedIds.has(w.id));
+    };
+
+    const seed = pickSeedWidgets();
+    const existNames = new Set(curPages.map((p) => p?.name));
+    const ts = Date.now().toString(36);
+    const createdPages = [];
+
+    cleanNames.forEach((baseName, pIdx) => {
+      let nm = baseName;
+      let seq = 2;
+      while (existNames.has(nm)) nm = `${baseName}_${seq++}`;
+      existNames.add(nm);
+
+      const idMap = new Map();
+      const grpMap = new Map();
+      seed.forEach((w, i) => {
+        idMap.set(w.id, `${w.id}_bp${pIdx}_${ts}_${i}`);
+        if (w.groupId && !grpMap.has(w.groupId)) grpMap.set(w.groupId, `${w.groupId}_bp${pIdx}_${ts}`);
+      });
+      const clonedWs = seed.map((w) => {
+        const cp = JSON.parse(JSON.stringify(w));
+        cp.id = idMap.get(w.id);
+        if (cp.parentId && idMap.has(cp.parentId)) cp.parentId = idMap.get(cp.parentId);
+        if (cp.groupId && grpMap.has(cp.groupId)) cp.groupId = grpMap.get(cp.groupId);
+        return cp;
+      });
+      createdPages.push({
+        id: `pg_${ts}_${pIdx}`,
+        name: nm,
+        widgets: clonedWs,
+      });
+    });
+
+    this.snapshot(`批量创建 ${createdPages.length} 个子页`);
+    cfg.pages = [...curPages, ...createdPages];
+    this.renderPageTabs?.();
+    this.renderCanvas?.();
+    showToast(`已批量创建 ${createdPages.length} 个子页（当前共 ${cfg.pages.length} 页）`, "ok");
+    return { ok: true, createdCount: createdPages.length, totalPages: cfg.pages.length, pageNames: createdPages.map((p) => p.name) };
+  }
+
+  /** 打开「多子页体系一键批量创建与母版继承器」弹窗 */
+  openBatchCreatePagesModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biBatchPagesModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biBatchPagesModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>多子页体系一键批量创建</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bbpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>体系骨架预设</span>
+            <select id="bbpPreset" class="input-sm">
+              <option value="energy" selected>新能源场站 4 专题页 (光伏 / 风电 / 储能 / 运维)</option>
+              <option value="biz">企业经营 3 专题页 (销售分析 / 财务核算 / 项目交付)</option>
+              <option value="stations">多场站矩阵 4 页 (1#场站 / 2#场站 / 3#场站 / 4#场站)</option>
+              <option value="custom">自定义名称列表</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>待创建子页名称 (逗号或换行分隔)</span>
+            <textarea id="bbpNames" class="input-sm" rows="3">光伏监测, 风电监测, 储能调度, 运维告警</textarea>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>新子页初始化方式</span>
+            <select id="bbpInherit" class="input-sm">
+              <option value="shared_chrome" selected>自动继承当前页公共母版 (标题栏/底栏/syncKey)</option>
+              <option value="clone_full">克隆当前页完整组件骨架</option>
+              <option value="blank">创建纯空白子页</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bbpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bbpRun">批量创建</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const presetMap = {
+      energy: "光伏监测, 风电监测, 储能调度, 运维告警",
+      biz: "销售分析, 财务核算, 项目交付",
+      stations: "1#场站, 2#场站, 3#场站, 4#场站",
+    };
+    const pSel = mask.querySelector("#bbpPreset");
+    const nTxt = mask.querySelector("#bbpNames");
+    pSel.onchange = () => { if (presetMap[pSel.value]) nTxt.value = presetMap[pSel.value]; };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bbpClose").onclick = close;
+    mask.querySelector("#bbpCancel").onclick = close;
+    mask.querySelector("#bbpRun").onclick = () => {
+      const res = this.batchCreateSubPages({
+        names: nTxt.value,
+        inheritMode: mask.querySelector("#bbpInherit").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QTabWidget 空间折叠看板：按原生 ctrl_tab_container + parentTab 协议一键生成三页签多维看板容器
+   * @param {{preset?:"energy_ops"|"biz_ops"|"maint_ops", theme?:"dark"|"light"}} opts
+   */
+  generateTabbedDashboardPanel(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const preset = ["energy_ops", "biz_ops", "maint_ops"].includes(opts.preset) ? opts.preset : "energy_ops";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      energy_ops: {
+        title: "新能源运行多维视图",
+        tabs: [
+          { key: "tab_1", label: "发电趋势", type: "line", wTitle: "日发电功率趋势曲线" },
+          { key: "tab_2", label: "储能充放", type: "bar", wTitle: "分时段充放电量对比" },
+          { key: "tab_3", label: "告警明细", type: "table", wTitle: "实时运行告警明细表" },
+        ],
+      },
+      biz_ops: {
+        title: "经营指标多维分析",
+        tabs: [
+          { key: "tab_1", label: "营收走势", type: "line", wTitle: "月度营收与同比趋势" },
+          { key: "tab_2", label: "区域对比", type: "bar", wTitle: "大区业绩达成对比" },
+          { key: "tab_3", label: "明细台账", type: "table", wTitle: "重点项目回款台账" },
+        ],
+      },
+      maint_ops: {
+        title: "运维监控综合面板",
+        tabs: [
+          { key: "tab_1", label: "核心指标", type: "kpi", wTitle: "全站设备综合可用率" },
+          { key: "tab_2", label: "工单分布", type: "pie", wTitle: "缺陷工单类型分布" },
+          { key: "tab_3", label: "巡检清单", type: "table", wTitle: "当日设备巡检记录" },
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const ts = Date.now().toString(36);
+    const tabId = `w_qtab_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+    const boxW = 640;
+    const boxH = 360;
+
+    this.snapshot(`生成三页签看板容器「${tpl.title}」`);
+    const containerW = {
+      id: tabId,
+      type: "ctrl_tab_container",
+      title: tpl.title,
+      x: 40,
+      y: 120,
+      w: boxW,
+      h: boxH,
+      zIndex: maxZ + 1,
+      style: {
+        tabs: tpl.tabs.map((t) => ({ key: t.key, label: t.label })),
+        activeTab: "tab_1",
+        cardBg: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 8,
+        color: isLight ? "#0F172A" : "#E2E8F0",
+      },
+    };
+
+    const created = [containerW];
+    tpl.tabs.forEach((t, idx) => {
+      created.push({
+        id: `w_qtab_c${idx}_${ts}`,
+        type: t.type,
+        title: t.wTitle,
+        parentId: tabId,
+        parentTab: t.key,
+        x: 12,
+        y: 12,
+        w: boxW - 28,
+        h: boxH - 64,
+        zIndex: maxZ + 3,
+        style: { transparent: false, borderRadius: 6 },
+      });
+    });
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    this.selectedId = tabId;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」（含 3 个原生 QTabWidget 页签）`, "ok");
+    return { ok: true, tabContainerId: tabId, tabCount: tpl.tabs.length, widgetIds: created.map((w) => w.id) };
+  }
+
+  /** 打开「一键生成三页签多维看板容器」弹窗 */
+  openTabbedPanelModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biTabPanelModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biTabPanelModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成三页签多维看板容器 (QTabWidget)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="btpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>业务视图预设</span>
+            <select id="btpPreset" class="input-sm">
+              <option value="energy_ops" selected>新能源运行 (发电趋势 / 储能充放 / 告警明细)</option>
+              <option value="biz_ops">经营指标 (营收走势 / 区域对比 / 明细台账)</option>
+              <option value="maint_ops">运维监控 (核心指标 / 工单分布 / 巡检清单)</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>容器风格</span>
+            <select id="btpTheme" class="input-sm">
+              <option value="dark" selected>深色指挥</option>
+              <option value="light">浅色商务</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="btpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btpRun">生成页签容器</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#btpClose").onclick = close;
+    mask.querySelector("#btpCancel").onclick = close;
+    mask.querySelector("#btpRun").onclick = () => {
+      const res = this.generateTabbedDashboardPanel({
+        preset: mask.querySelector("#btpPreset").value,
+        theme: mask.querySelector("#btpTheme").value,
       });
       if (res.ok) close();
     };

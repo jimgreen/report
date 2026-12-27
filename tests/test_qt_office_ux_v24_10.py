@@ -13956,6 +13956,250 @@ console.log("ROUND62_NODE_PASS");
     assert "电力监控系统安全防护合规评估表" in html_s and "边界清晰" in html_s
 
 
+def test_round63_qt_batchpages_tabpanel_sheet_datespan_rowwin_and_doc_tbltot_comm_e2e():
+    """第 63 轮：Qt 多子页批量建页与三页签看板容器 + Excel 双日期逾期与行极值归属列 + Word 静态表自动汇总行与沟通计划表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 批量创建多子页 (自动继承顶栏母版) + 原生 QTabWidget 三页签多维看板容器
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.renderPageTabs = () => {};
+scr.dashboard = {
+  id: 63,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    pages: [{
+      name: "总览页",
+      widgets: [
+        { id: "top_hdr", type: "text", title: "指挥标题栏", x: 0, y: 10, w: 1920, h: 52, text: "能源集控中心" },
+        { id: "mid_ch", type: "line", title: "中部曲线", x: 40, y: 200, w: 600, h: 300 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const bp = scr.batchCreateSubPages({ names: "光伏监测, 风电监测, 储能调度", inheritMode: "shared_chrome" });
+assert.equal(bp.ok, true);
+assert.equal(bp.createdCount, 3);
+assert.equal(bp.totalPages, 4);
+assert.equal(scr.pages[1].name, "光伏监测");
+assert.equal(scr.pages[1].widgets.length, 1); // 仅继承顶栏母版，未拷贝中部曲线
+assert.notEqual(scr.pages[1].widgets[0].id, "top_hdr");
+
+const tp = scr.generateTabbedDashboardPanel({ preset: "energy_ops", theme: "dark" });
+assert.equal(tp.ok, true);
+assert.equal(tp.tabCount, 3);
+assert.equal(tp.widgetIds.length, 4); // 1 ctrl_tab_container + 3 页签子组件
+const tabBox = scr.widgets.find((w) => w.id === tp.tabContainerId);
+assert.equal(tabBox.type, "ctrl_tab_container");
+assert.equal(tabBox.style.tabs.length, 3);
+assert.equal(tabBox.style.activeTab, "tab_1");
+const tabKids = scr.widgets.filter((w) => w.parentId === tp.tabContainerId);
+assert.deepEqual(tabKids.map((k) => k.parentTab), ["tab_1", "tab_2", "tab_3"]);
+
+// 2. Excel 双日期履约逾期与准时率分析列 + 多列矩阵行极值 (MAX/MIN) 与冠军列名归属
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 63,
+  config: {
+    sheets: [{
+      name: "工单履约",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "工单" }, "0,1": { value: "计划日" }, "0,2": { value: "实际日" },
+        "1,0": { value: "W1" }, "1,1": { value: "2026-07-10" }, "1,2": { value: "2026-07-08" }, // 提前 2
+        "2,0": { value: "W2" }, "2,1": { value: "2026-07-10" }, "2,2": { value: "2026-07-10" }, // 准时 0
+        "3,0": { value: "W3" }, "3,1": { value: "2026-07-10" }, "3,2": { value: "2026-07-13" }, // 逾期 3
+      },
+    }, {
+      name: "方案打分",
+      rows: 6, cols: 8,
+      cells: {
+        "0,0": { value: "指标" }, "0,1": { value: "方案A" }, "0,2": { value: "方案B" }, "0,3": { value: "方案C" },
+        "1,0": { value: "性能" }, "1,1": { value: 78 }, "1,2": { value: 94 }, "1,3": { value: 85 },
+        "2,0": { value: "成本" }, "2,1": { value: 82 }, "2,2": { value: 75 }, "2,3": { value: 91 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 2 };
+const ds = rpt._addDateSpanOverdueColumns({ mode: "overdue", appendSummary: true });
+assert.equal(ds.ok, true);
+assert.equal(ds.onTimeCount, 2);
+assert.equal(ds.overdueCount, 1);
+assert.equal(rpt.sheet.cells["1,3"].value, -2);
+assert.equal(rpt.sheet.cells["3,4"].value, "逾期 3 天");
+assert.equal(rpt.sheet.cells["3,4"].style.bg, "#FEE2E2");
+assert.ok(String(rpt.sheet.cells["4,4"].value).includes("66.7%"));
+
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 0, c1: 1, r2: 2, c2: 3 };
+const rw = rpt._addRowMinMaxWinnerColumns({ decimals: 2, highlightMaxCell: true });
+assert.equal(rw.ok, true);
+assert.equal(rw.formulaCount, 2);
+assert.equal(rpt.sheet.cells["1,4"].value, "=ROUND(MAX(B2:D2), 2)");
+assert.equal(rpt.sheet.cells["1,5"].value, "=ROUND(MIN(B2:D2), 2)");
+assert.equal(rpt.sheet.cells["1,6"].value, "方案B");
+assert.equal(rpt.sheet.cells["2,6"].value, "方案C");
+assert.equal(rpt.sheet.cells["1,2"].style.bg, "#DCFCE7");
+
+// 3. Word 静态表格表尾自动汇总行 (追加 + 原地刷新) + 干系人沟通计划表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [{
+    id: "t_stat", type: "table", title: "季度发电汇总",
+    staticGrid: {
+      rows: 3, cols: 3, colWidths: { "0": 120, "1": 120, "2": 120 },
+      cells: {
+        "0,0": { display: "场站" }, "0,1": { display: "发电量" }, "0,2": { display: "占比" },
+        "1,0": { display: "A站" },  "1,1": { display: "1,200.5" }, "1,2": { display: "40.0%" },
+        "2,0": { display: "B站" },  "2,1": { display: "1,800.5" }, "2,2": { display: "60.0%" },
+      },
+    },
+  }],
+};
+doc.selectedId = "t_stat";
+const tt1 = doc._appendStaticTableTotalRow({ mode: "sum", label: "合计" });
+assert.equal(tt1.ok, true);
+assert.equal(tt1.replaced, false);
+assert.equal(doc.config.blocks[0].staticGrid.rows, 4);
+assert.equal(doc.config.blocks[0].staticGrid.cells["3,1"].display, "3,001.0");
+assert.equal(doc.config.blocks[0].staticGrid.cells["3,2"].display, "100.0%");
+
+// 改动数据后再次刷新：应原地更新第 3 行而非新增第 4 行
+doc.config.blocks[0].staticGrid.cells["1,1"].display = "2,200.5";
+const tt2 = doc._appendStaticTableTotalRow({ mode: "sum", label: "合计" });
+assert.equal(tt2.ok, true);
+assert.equal(tt2.replaced, true);
+assert.equal(doc.config.blocks[0].staticGrid.rows, 4);
+assert.equal(doc.config.blocks[0].staticGrid.cells["3,1"].display, "4,001.0");
+
+const cm = doc._insertCommPlanTable({ preset: "epc_coord" });
+assert.equal(cm.ok, true);
+assert.equal(cm.rowCount, 3);
+const cmTbl = doc.config.blocks.find((b) => b.id === cm.tableId);
+assert.equal(cmTbl.staticGrid.rows, 4);
+assert.equal(cmTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(cmTbl.staticGrid.colWidths), false);
+assert.equal(cmTbl.staticGrid.cells["1,3"].display, "每日");
+assert.equal(cmTbl.staticGrid.cells["1,3"].style.bg, "#DCFCE7");
+
+// 4. 三端命令面板均收录第 63 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("batch_create_pages") && scrIds.includes("gen_tabbed_panel"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("date_span_overdue_col") && shIds.includes("row_minmax_winner_cols"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_append_total_row") && docIds.includes("insert_comm_plan_tbl"));
+
+console.log("ROUND63_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-63 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND63_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：横向行极值 MAX / MIN 公式精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "方案对比",
+            "rows": 3, "cols": 6,
+            "cells": {
+                "0,0": {"value": "指标"}, "0,1": {"value": "方案A"}, "0,2": {"value": "方案B"}, "0,3": {"value": "方案C"}, "0,4": {"value": "行最高"}, "0,5": {"value": "行最低"},
+                "1,0": {"value": "性能"}, "1,1": {"value": 78}, "1,2": {"value": 94}, "1,3": {"value": 85}, "1,4": {"value": "=ROUND(MAX(B2:D2), 2)"}, "1,5": {"value": "=ROUND(MIN(B2:D2), 2)"},
+                "2,0": {"value": "成本"}, "2,1": {"value": 82}, "2,2": {"value": 75}, "2,3": {"value": 91}, "2,4": {"value": "=ROUND(MAX(B3:D3), 2)"}, "2,5": {"value": "=ROUND(MIN(B3:D3), 2)"},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["E2"].value) - 94.0) < 1e-6
+    assert abs(float(ws["F2"].value) - 78.0) < 1e-6
+    assert abs(float(ws["E3"].value) - 91.0) < 1e-6
+    assert abs(float(ws["F3"].value) - 75.0) < 1e-6
+
+    # 6. Word 静态表表尾汇总行 + 沟通计划表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_comm", "type": "table", "title": "新能源 EPC 工程协同沟通与例会机制表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 124, "1": 112, "2": 72, "3": 68, "4": 74, "5": 146},
+                "cells": {
+                    "0,0": {"display": "例会 / 沟通项"}, "0,1": {"display": "参会单位"}, "0,2": {"display": "形式"}, "0,3": {"display": "频次"}, "0,4": {"display": "主持人"}, "0,5": {"display": "归档记录"},
+                    "1,0": {"display": "现场安全早班会"}, "1,1": {"display": "施工班组 / 安全员"}, "1,2": {"display": "现场交底"}, "1,3": {"display": "每日", "style": {"bg": "#DCFCE7", "bold": True}}, "1,4": {"display": "安全主管"}, "1,5": {"display": "班前会签到与隐患排查记录"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round63_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 新能源 EPC 工程协同沟通与例会机制表" in xml_s and "现场安全早班会" in xml_s and "DCFCE7" in xml_s
+    html_s = export_document_to_html(d_out, title="round63_doc").decode("utf-8")
+    assert "新能源 EPC 工程协同沟通与例会机制表" in html_s and "班前会签到与隐患排查记录" in html_s
+
+
+
 
 
 
