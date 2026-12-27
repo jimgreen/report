@@ -5647,6 +5647,8 @@ export class ScreenDesigner {
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
       { id: "gen_nav", label: "一键生成多子页顶部导航按钮条", kbd: "", kw: "导航 子页 按钮 switch_page", run: () => this.openGeneratePageNavModal() },
+      { id: "gen_status_bar", label: "一键生成底部标准 QStatusBar 状态栏 (灯/变量/时钟)", kbd: "", kw: "状态栏 底部 时钟 指示灯 statusbar qstatusbar", run: () => this.generateStatusBar() },
+      { id: "sort_slots_title", label: "多选组件按标题自然序重排原有槽位 (1#→2#→10#)", kbd: "", kw: "排序 槽位 标题 编号 重排 sort slots title", run: () => this.sortSelectionSlotsByTitle(true) },
       { id: "wrap_dialog", label: "封装选中组件为标准确认/取消弹窗", kbd: "", kw: "弹窗 对话框 dialog 封装", run: () => this.openWrapDialogModal() },
       { id: "wrap_tabs", label: "封装多选组件为 QTabWidget 多页签容器", kbd: "", kw: "页签 容器 封装 tab qtabwidget", run: () => this.wrapSelectionAsTabContainer() },
       { id: "rebind_field", label: "跨子页批量重绑定字段名 (数据集字段重构)", kbd: "", kw: "字段 重绑定 替换 数据集 xField yField rebind", run: () => this.openBatchRebindFieldModal() },
@@ -7570,6 +7572,142 @@ export class ScreenDesigner {
       this.applyCardChromePreset(mask.querySelector("#bccPreset").value, mask.querySelector("#bccScope").value);
       close();
     };
+  }
+
+  /**
+   * 借鉴 Qt QMainWindow::statusBar() 理念：在当前子页底部一键生成 36px 满宽紧凑状态栏（左侧状态指示灯、中间子页与内存变量摘要、右侧实时时钟，单步撤销）
+   */
+  generateStatusBar(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, createdIds: [] };
+    const cfg = this.dashboard.config;
+    const cw = Math.max(480, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(300, Number(cfg.canvas?.height || cfg.height || 720));
+    const barH = Math.max(28, Math.min(56, Math.round(Number(opts.height || 36))));
+    const barY = ch - barH;
+    const pages = this.pages || [];
+    const pgIdx = Number(this.activePageIdx || 0);
+    const pgName = pages[pgIdx]?.name || `第 ${pgIdx + 1} 页`;
+
+    // 自动采集前 3 个已定义内存变量拼成实时监控摘要
+    const varKeys = Object.keys(cfg.vars || {}).slice(0, 3);
+    const varSummary = varKeys.length
+      ? varKeys.map((k) => `${k}: {{vars.${k}}}`).join("  |  ")
+      : "就绪 · 无告警";
+
+    this.snapshot("生成底部 QStatusBar 状态栏");
+    const ts = Date.now().toString(36);
+    let maxZ = Math.max(...(this.widgets || []).map((x) => Number(x.zIndex || 1)), 1);
+    const grpId = `grp_sbar_${ts}`;
+    const bgId = `w_sbar_bg_${ts}`;
+    const ledId = `w_sbar_led_${ts}`;
+    const txtId = `w_sbar_txt_${ts}`;
+    const clkId = `w_sbar_clk_${ts}`;
+
+    const created = [
+      {
+        id: bgId,
+        type: "shape",
+        title: "状态栏底座",
+        objectName: `statusBarBg_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: 0,
+        y: barY,
+        w: cw,
+        h: barH,
+        zIndex: ++maxZ,
+        style: { shape: "rect", fill: "#F8FAFC", stroke: "#E2E8F0", strokeWidth: 1, borderRadius: 0 },
+      },
+      {
+        id: ledId,
+        type: "status_light",
+        title: "系统运行正常",
+        objectName: `statusBarLed_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: 12,
+        y: barY + 4,
+        w: 136,
+        h: barH - 8,
+        zIndex: ++maxZ,
+        style: { status: "ok", label: "系统运行正常", fontSize: 12 },
+      },
+      {
+        id: txtId,
+        type: "text",
+        title: "状态栏摘要",
+        text: `第 ${pgIdx + 1}/${Math.max(1, pages.length)} 页 · ${pgName}   |   ${varSummary}`,
+        objectName: `statusBarSummary_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: 160,
+        y: barY + 4,
+        w: Math.max(200, cw - 340),
+        h: barH - 8,
+        zIndex: ++maxZ,
+        style: { fontSize: 12, color: "#475569", align: "left" },
+      },
+      {
+        id: clkId,
+        type: "clock",
+        title: "实时时钟",
+        objectName: `statusBarClock_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: cw - 168,
+        y: barY + 4,
+        w: 156,
+        h: barH - 8,
+        zIndex: ++maxZ,
+        style: { fontSize: 12, format: "YYYY-MM-DD HH:mm:ss", align: "right" },
+      },
+    ];
+    created.forEach((w) => this.widgets.push(w));
+    const createdIds = created.map((w) => w.id);
+    this.selectedId = txtId;
+    this.multiSelected = new Set(createdIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已在画布底部生成标准 QStatusBar 状态栏 (${cw}×${barH}px)`, "ok");
+    return { ok: true, createdIds, barY, barH, varKeys };
+  }
+
+  /**
+   * 借鉴卡片阵列快速整理需求：保持选中同父级未锁定组件原有的槽位坐标集合不变，
+   * 按组件标题自然数字序（如 1#→2#→10#）重新对号入座（单步撤销）
+   */
+  sortSelectionSlotsByTitle(asc = true) {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个未锁定组件再按标题重排槽位", "info");
+      return { ok: false, count: 0, orderedIds: [] };
+    }
+    const baseParent = list[0].parentId || null;
+    if (list.some((w) => (w.parentId || null) !== baseParent)) {
+      showToast("仅支持同一父级容器内的组件按标题重排槽位", "info");
+      return { ok: false, count: 0, orderedIds: [] };
+    }
+    // 1. 提取当前视觉阅读顺序槽位（行容差 24px 内按 x 从左到右）
+    const slots = [...list]
+      .sort((a, b) => (Math.abs(Number(a.y || 0) - Number(b.y || 0)) <= 24
+        ? Number(a.x || 0) - Number(b.x || 0)
+        : Number(a.y || 0) - Number(b.y || 0)))
+      .map((w) => ({ x: Math.round(Number(w.x || 0)), y: Math.round(Number(w.y || 0)) }));
+
+    // 2. 按标题自然数字序排列组件
+    const byTitle = [...list].sort((a, b) => {
+      const ta = String(a.title || a.objectName || a.id);
+      const tb = String(b.title || b.objectName || b.id);
+      const cmp = ta.localeCompare(tb, "zh-CN", { numeric: true, sensitivity: "base" });
+      return asc ? cmp : -cmp;
+    });
+
+    this.snapshot(`按标题自然序重排槽位 (${byTitle.length} 项)`);
+    byTitle.forEach((w, idx) => {
+      w.x = slots[idx].x;
+      w.y = slots[idx].y;
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已按标题自然${asc ? "升序" : "降序"}重排 ${byTitle.length} 个组件槽位`, "ok");
+    return { ok: true, count: byTitle.length, orderedIds: byTitle.map((w) => w.id) };
   }
 
   /**
@@ -10393,6 +10531,7 @@ export class ScreenDesigner {
       ...(this.multiSelected && this.multiSelected.size >= 2 ? [
         { id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" },
         { id: "grid_arrange", label: "⊞ 自由画布宫格排布…" },
+        { id: "sort_slots_title", label: "↕ 按标题自然序重排槽位" },
         { id: "fill_canvas_w", label: "↔ 等宽平分铺满画布宽度" },
         { id: "fill_canvas_h", label: "↕ 等高平分铺满画布高度" },
         { id: "stack_tight_h", label: "⇥ 水平零间距无缝紧贴" },
@@ -10687,6 +10826,8 @@ export class ScreenDesigner {
         this.arrangeAsFormLayout();
       } else if (act === "grid_arrange") {
         this.openGridArrangeModal();
+      } else if (act === "sort_slots_title") {
+        this.sortSelectionSlotsByTitle(true);
       } else if (act === "fill_canvas_w") {
         this.stretchSelectionToCanvasWidth();
       } else if (act === "fill_canvas_h") {

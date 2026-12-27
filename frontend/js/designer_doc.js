@@ -19436,6 +19436,8 @@ export class DocDesigner {
       { id: "batch_highlight", label: "全文关键词批量荧光高亮 / 清除高亮", kbd: "", kw: "高亮 荧光 关键词 标注", run: () => this._openBatchHighlightModal() },
       { id: "extract_acronyms", label: "自动提取英文缩略语并在文末生成术语表", kbd: "", kw: "缩略语 术语表 索引 词汇", run: () => this._insertAcronymsGlossaryTable() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
+      { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
+      { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
       { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
       { id: "insert_ver_hist", label: "一键插入规范「文档版本修订记录表」", kbd: "", kw: "版本 修订 历史 记录表 履历 version history", run: () => this._insertVersionHistoryTable() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
@@ -20954,6 +20956,161 @@ export class DocDesigner {
     this.renderStage?.();
     showToast(`已为全文 ${tables.length} 张静态表格开启跨页重复表头与表头规整`, "ok");
     return { ok: true, updatedTables: tables.length };
+  }
+
+  /**
+   * 借鉴工程可研与规范书编制标准：文末一键插入「引用标准与参考文件」二级标题与 [1][2][3] 标准编号段落（单步撤销）
+   */
+  _insertReferencesSection(templateKey = "power_std") {
+    if (this.locked) { showToast("当前文档已锁定，无法插入参考文献模块", "warn"); return { ok: false, insertedBlocks: 0 }; }
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const templates = {
+      power_std: {
+        heading: "引用标准与规范文件",
+        items: [
+          "[1] GB/T 14285—2023 继电保护和安全自动装置技术规程[S].",
+          "[2] DL/T 5003—2017 电力系统调度自动化设计规程[S].",
+          "[3] GB/T 31464—2022 电网运行准则[S].",
+        ],
+      },
+      general_ref: {
+        heading: "参考文献",
+        items: [
+          "[1] 作者. 技术报告或专著名称[M]. 出版地: 出版社, 2025.",
+          "[2] 作者. 期刊论文题名[J]. 期刊名称, 2026, 46(1): 1-10.",
+          "[3] 机构名称. 行业技术导则与规范[S]. 2025.",
+        ],
+      },
+    };
+    const tpl = templates[templateKey] || templates.power_std;
+    const ts = Date.now().toString(36);
+    const added = [
+      { id: `b_ref_h_${ts}`, type: "heading", level: 2, text: tpl.heading },
+      ...tpl.items.map((txt, idx) => ({
+        id: `b_ref_p_${ts}_${idx}`,
+        type: "paragraph",
+        text: txt,
+        lineHeight: 1.5,
+        spaceAfter: 4,
+      })),
+    ];
+    this._pushUndo?.(`文末插入「${tpl.heading}」`);
+    blks.push(...added);
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已在文末插入「${tpl.heading}」（${tpl.items.length} 条标准条目）`, "ok");
+    return { ok: true, insertedBlocks: added.length, heading: tpl.heading };
+  }
+
+  /** 打开「文末插入标准引用标准与参考文献模块」弹窗 */
+  _openInsertRefsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docInsertRefsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docInsertRefsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>文末插入引用标准与参考文献</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dirClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>模板类型</label>
+          <select id="dirTpl" class="input-sm">
+            <option value="power_std" selected>电力/能源工程国标行标 (GB/T · DL/T)</option>
+            <option value="general_ref">通用技术报告参考文献 ([M]/[J]/[S])</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dirCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dirRun">插入文末</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dirClose").onclick = close;
+    mask.querySelector("#dirCancel").onclick = close;
+    mask.querySelector("#dirRun").onclick = () => {
+      this._insertReferencesSection(mask.querySelector("#dirTpl").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴专业排版审校工具：一键清理全文正文、标题与静态表中的连续重复标点（。。/，，/；；/、、/！！）
+   * 及中文语境紧邻误打的单个英文句号/逗号（如 正常. -> 正常。、如下, -> 如下，），严格保护小数点、省略号、URL 与 #{...}（单步撤销）
+   */
+  _cleanDuplicatePunctuation() {
+    if (this.locked) { showToast("当前文档已锁定，无法净化标点", "warn"); return { changedBlocks: 0, fixedCount: 0 }; }
+    if (!this.config) return { changedBlocks: 0, fixedCount: 0 };
+    const protectRe = /(#\{[^{}]+\}|https?:\/\/[^\s]+|\.{3,}|…{2,})/g;
+    const dupRe = /([。，；、！？：])\1+/g;
+    // 中文后紧跟单个半角句号/逗号且后不接数字/字母/句号
+    const cjkDotRe = /([\u4e00-\u9fff）)】》”’])\.(?![0-9A-Za-z.])/g;
+    const cjkCommaRe = /([\u4e00-\u9fff）)】》”’]),(?![0-9])/g;
+
+    const cleanStr = (s) => {
+      let cnt = 0;
+      const out = String(s || "").split(protectRe).map((seg) => {
+        if (!seg || (seg.startsWith("#{") && seg.endsWith("}")) || /^https?:\/\//i.test(seg) || /^\.{3,}$/.test(seg) || /^…{2,}$/.test(seg)) {
+          return seg;
+        }
+        let cur = seg.replace(dupRe, (m, ch) => { cnt++; return ch; });
+        cur = cur.replace(cjkDotRe, (m, pre) => { cnt++; return `${pre}。`; });
+        cur = cur.replace(cjkCommaRe, (m, pre) => { cnt++; return `${pre}，`; });
+        return cur;
+      }).join("");
+      return { out, cnt };
+    };
+
+    const blockOps = [];
+    const cellOps = [];
+    let fixedCount = 0;
+    (this.config.blocks || []).forEach((b) => {
+      if (!b) return;
+      if (TEXT_FLOW_TYPES.has(b.type) && typeof b.text === "string" && b.text) {
+        const { out, cnt } = cleanStr(b.text);
+        if (cnt > 0 && out !== b.text) {
+          fixedCount += cnt;
+          blockOps.push({ blk: b, out });
+        }
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        let hit = false;
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell || cell.formula || typeof cell.display !== "string" || !cell.display) return;
+          const { out, cnt } = cleanStr(cell.display);
+          if (cnt > 0 && out !== cell.display) {
+            fixedCount += cnt;
+            cellOps.push({ cell, out });
+            hit = true;
+          }
+        });
+        if (hit) blockOps.push({ blk: b, isTable: true });
+      }
+    });
+
+    if (!fixedCount) {
+      showToast("全文未检测到重复标点或中文错用句末标点", "info");
+      return { changedBlocks: 0, fixedCount: 0 };
+    }
+    this._pushUndo?.(`净化重复与错用标点 (${fixedCount} 处)`);
+    blockOps.forEach((op) => {
+      if (!op.isTable) {
+        op.blk.text = op.out;
+        delete op.blk.html;
+      }
+    });
+    cellOps.forEach((op) => {
+      op.cell.display = op.out;
+      if (!op.cell.formula && typeof op.cell.value === "string") op.cell.value = op.out;
+      delete op.cell.html;
+    });
+    this.renderStage?.();
+    showToast(`已净化 ${blockOps.length} 个区块中的 ${fixedCount} 处重复/错用标点`, "ok");
+    return { changedBlocks: blockOps.length, fixedCount };
   }
 
   /**

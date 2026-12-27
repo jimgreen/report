@@ -6641,3 +6641,220 @@ console.log("ROUND32_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "仿宋" in xml_s and "w:tblHeader" in xml_s
+
+
+def test_round33_qt_statusbar_sortslots_sheet_abc_selrepl_and_doc_refs_duppunct_e2e():
+    """第 33 轮全栈真运行态与真导出测试：Qt 底部状态栏与槽位自然序重排、Excel ABC 帕累托分级与选区替换真 .xlsx 反读、Word 参考文献标准模块与重复标点净化真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 底部 QStatusBar 状态栏自动生成 + 多选槽位按自然数字序重排
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 33,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    vars: { shift_name: "白班", grid_hz: 50.0 },
+    pages: [{
+      name: "主控台",
+      widgets: [
+        { id: "u10", type: "kpi", title: "10#机组", x: 20,  y: 40, w: 180, h: 90, style: {} },
+        { id: "u2",  type: "kpi", title: "2#机组",  x: 220, y: 40, w: 180, h: 90, style: {} },
+        { id: "u1",  type: "kpi", title: "1#机组",  x: 420, y: 40, w: 180, h: 90, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["u10", "u2", "u1"]);
+const ss = scr.sortSelectionSlotsByTitle(true);
+assert.equal(ss.ok, true);
+// 自然数字序：1# -> 2# -> 10#，分别落入原有三个槽位 x=20, 220, 420
+assert.deepEqual(ss.orderedIds, ["u1", "u2", "u10"]);
+assert.equal(scr.widgets.find((w) => w.id === "u1").x, 20);
+assert.equal(scr.widgets.find((w) => w.id === "u2").x, 220);
+assert.equal(scr.widgets.find((w) => w.id === "u10").x, 420);
+
+const sb = scr.generateStatusBar();
+assert.equal(sb.ok, true);
+assert.equal(sb.createdIds.length, 4);
+assert.equal(sb.barY, 720 - 36);
+const summaryW = scr.widgets.find((w) => w.type === "text" && sb.createdIds.includes(w.id));
+assert.ok(summaryW.text.includes("主控台") && summaryW.text.includes("{{vars.shift_name}}"));
+
+// 2. Excel ABC 帕累托分类列 + 仅限当前选区查找替换
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 33,
+  config: {
+    sheets: [{
+      name: "负荷帕累托",
+      rows: 6,
+      cols: 5,
+      cells: {
+        "0,0": { value: "负荷" }, "0,1": { value: "状态" }, "0,2": { value: "区外保护" },
+        "1,0": { value: 700 },    "1,1": { value: "待查" }, "1,2": { value: "待查" },
+        "2,0": { value: 200 },    "2,1": { value: "待查" }, "2,2": { value: "=SUM(A2:A5)" },
+        "3,0": { value: 70 },     "3,1": { value: "正常" },
+        "4,0": { value: 30 },     "4,1": { value: "待查" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+// ABC 分析第 0 列（700 -> A类 70%, 200 -> A类 90%, 70 -> B类 97%, 30 -> C类 100%）
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 0 };
+const abc = rpt._addAbcParetoColumns();
+assert.equal(abc.ok, true);
+assert.equal(abc.count, 4);
+assert.equal(rpt.sheet.cells["1,2"].value, "A类");
+assert.equal(rpt.sheet.cells["2,2"].value, "A类");
+assert.equal(rpt.sheet.cells["3,2"].value, "B类");
+assert.equal(rpt.sheet.cells["4,2"].value, "C类");
+
+// 仅在 D2:D5 选区内替换「待查 -> 已复核」，不误伤区外 E 列
+rpt.sheet.cells["1,3"] = { value: "待查" };
+rpt.sheet.cells["2,3"] = { value: "待查" };
+rpt.sheet.cells["3,3"] = { value: "正常" };
+rpt.sheet.cells["4,3"] = { value: "待查" };
+rpt.sheet.cells["1,4"] = { value: "待查" };
+rpt.sel = { r1: 1, c1: 3, r2: 4, c2: 3 };
+const rp = rpt._replaceInSelection("待查", "已复核");
+assert.equal(rp.ok, true);
+assert.equal(rp.replacedCells, 3);
+assert.equal(rpt.sheet.cells["1,3"].value, "已复核");
+assert.equal(rpt.sheet.cells["1,4"].value, "待查"); // 选区外受保护未改
+
+// 3. Word 文末插入引用标准模块 + 全文净化重复/错用标点（保护小数点、省略号、URL、#{...}）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    {
+      id: "p1",
+      type: "paragraph",
+      text: "一季度运行平稳，，指标为12.5MW，详情如下,见文档...访问 https://a.b/c.html 与 #{ds.val}，结论正常。。",
+    },
+    {
+      id: "p2",
+      type: "paragraph",
+      text: "调度已复核.",
+    },
+  ],
+};
+const dp = doc._cleanDuplicatePunctuation();
+assert.equal(dp.changedBlocks, 2);
+assert.equal(dp.fixedCount, 4);
+assert.equal(
+  doc.config.blocks[0].text,
+  "一季度运行平稳，指标为12.5MW，详情如下，见文档...访问 https://a.b/c.html 与 #{ds.val}，结论正常。"
+);
+assert.equal(doc.config.blocks[1].text, "调度已复核。");
+
+const ref = doc._insertReferencesSection("power_std");
+assert.equal(ref.ok, true);
+assert.equal(ref.insertedBlocks, 4);
+assert.equal(doc.config.blocks[2].text, "引用标准与规范文件");
+assert.ok(doc.config.blocks[3].text.startsWith("[1] GB/T"));
+
+// 命令面板三端均收录第 33 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_status_bar") && scrIds.includes("sort_slots_title"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("abc_pareto") && shIds.includes("sel_replace"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("insert_refs_sec") && docIds.includes("clean_dup_punct"));
+
+console.log("ROUND33_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-33 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND33_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel ABC 帕累托累计占比与三色分级真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "帕累托",
+            "rows": 3, "cols": 3,
+            "cells": {
+                "0,0": {"value": "负荷"}, "0,1": {"value": "累计占比"}, "0,2": {"value": "ABC分类"},
+                "1,0": {"value": 700}, "1,1": {"value": 0.7, "style": {"format": "percent_ratio"}}, "1,2": {"value": "A类", "style": {"bg": "#DBEAFE", "color": "#1E40AF", "bold": True}},
+                "2,0": {"value": 30},  "2,1": {"value": 1.0, "style": {"format": "percent_ratio"}}, "2,2": {"value": "C类", "style": {"bg": "#F1F5F9", "color": "#475569"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["C2"].value == "A类" and ws["C2"].fill.start_color.rgb.endswith("DBEAFE")
+    assert ws["C3"].value == "C类" and ws["C3"].fill.start_color.rgb.endswith("F1F5F9")
+
+    # 5. Word 引用标准与净化段落真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "调度已复核。"},
+            {"id": "rh", "type": "heading", "level": 2, "text": "引用标准与规范文件"},
+            {"id": "r1", "type": "paragraph", "text": "[1] GB/T 14285—2023 继电保护和安全自动装置技术规程[S]."},
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round33_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "引用标准与规范文件" in xml_s and "GB/T 14285" in xml_s and "调度已复核。" in xml_s

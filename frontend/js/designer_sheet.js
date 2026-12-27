@@ -15251,6 +15251,8 @@ export class SheetDesigner {
       { id: "wrap_iferror", label: "选区公式一键批量包裹 =IFERROR(..., 0) 防报错", kbd: "", kw: "防除零 报错 兜底 公式 iferror div0", run: () => this._openWrapIferrorModal() },
       { id: "norm_sel_dates", label: "选区杂乱日期一键标准化 (YYYY-MM-DD / 中文日期)", kbd: "", kw: "日期 格式 标准化 统一 规范 date iso", run: () => this._openNormalizeDatesModal() },
       { id: "compare_two_cols", label: "选中两列一键集合差异比对并三色标亮 (对账核查)", kbd: "", kw: "两列 比对 差异 交集 差集 对账 diff compare", run: () => this._compareTwoColumnsInSelection() },
+      { id: "abc_pareto", label: "选区数值列一键生成 ABC 帕累托分类与累计占比列", kbd: "", kw: "帕累托 abc 分类 80 20 累计占比 重点 pareto", run: () => this._addAbcParetoColumns() },
+      { id: "sel_replace", label: "仅限当前选区的精准查找与替换 (不误伤其他列)", kbd: "", kw: "选区 查找 替换 局部 replace selection", run: () => this._openSelectionReplaceModal() },
       { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -17161,6 +17163,191 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`两列比对完成：左独有 ${leftOnly} 项（红）、右独有 ${rightOnly} 项（黄）、共有 ${commonLeft} 项（绿）`, "ok");
     return { ok: true, leftOnly, rightOnly, common: commonLeft };
+  }
+
+  /**
+   * 借鉴经营与设备运维帕累托 80/20 法则：基于选区数值列计算降序累计占比(%)并划定 A(≤80%)/B(80%~95%)/C(>95%) 三色分级列，写入选区右侧两列（单步撤销）
+   */
+  _addAbcParetoColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, count: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生 ABC 帕累托列", "warn");
+      return { ok: false, count: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const items = [];
+    for (let r = r1; r <= r2; r++) {
+      const cell = cells[`${r},${c1}`];
+      if (!cell || cell.value === undefined || cell.value === null) continue;
+      const s = String(cell.value).trim();
+      if (!s || s.startsWith("=")) continue;
+      const num = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      if (Number.isFinite(num) && num >= 0) items.push({ r, val: num });
+    }
+    if (items.length < 2) {
+      showToast("选区有效非负数值不足 2 行，无法执行 ABC 帕累托分析", "info");
+      return { ok: false, count: 0 };
+    }
+    const total = items.reduce((a, b) => a + b.val, 0);
+    if (total <= 0) {
+      showToast("选区数值总和为 0，无法计算累计占比", "info");
+      return { ok: false, count: 0 };
+    }
+
+    // 按数值降序累加计算每行的累计占比与 A/B/C 分级
+    const sorted = [...items].sort((a, b) => b.val - a.val);
+    const aLimit = Number(opts.aLimit ?? 80);
+    const bLimit = Number(opts.bLimit ?? 95);
+    let cum = 0;
+    const rowRes = new Map();
+    const counts = { A: 0, B: 0, C: 0 };
+    sorted.forEach((it, idx) => {
+      const prevPct = (cum / total) * 100;
+      cum += it.val;
+      const cumPct = Math.min(100, (cum / total) * 100);
+      // 首项即便超过 80% 仍归为 A 类核心项；其余按进入区间判定
+      const cls = (idx === 0 || prevPct < aLimit) ? "A" : (prevPct < bLimit ? "B" : "C");
+      counts[cls]++;
+      rowRes.set(it.r, { cumRatio: Number((cum / total).toFixed(4)), cumPct: Number(cumPct.toFixed(1)), cls });
+    });
+
+    const pctCol = c2 + 1;
+    const clsCol = c2 + 2;
+    this.snapshot(`派生 ABC 帕累托分析列 (${items.length} 行)`);
+    if (clsCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = clsCol + 1;
+
+    // 若首行 r1 不在数值集合中且有文本，写入新表头
+    if (!rowRes.has(r1) && cells[`${r1},${c1}`]?.value) {
+      const hSt = { ...(cells[`${r1},${c1}`].style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+      cells[`${r1},${pctCol}`] = { value: "累计占比", style: hSt };
+      cells[`${r1},${clsCol}`] = { value: "ABC分类", style: hSt };
+    }
+    const clsStyles = {
+      A: { bg: "#DBEAFE", color: "#1E40AF", bold: true, align: "center", border: true },
+      B: { bg: "#FEF3C7", color: "#B45309", bold: true, align: "center", border: true },
+      C: { bg: "#F1F5F9", color: "#475569", align: "center", border: true },
+    };
+    rowRes.forEach(({ cumRatio, cls }, r) => {
+      cells[`${r},${pctCol}`] = { value: cumRatio, style: { format: "percent_ratio", align: "right", border: true } };
+      cells[`${r},${clsCol}`] = { value: `${cls}类`, style: clsStyles[cls] };
+    });
+
+    this.sel = { r1, c1: pctCol, r2, c2: clsCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`ABC 帕累托分级完成：A类 ${counts.A} 项 · B类 ${counts.B} 项 · C类 ${counts.C} 项`, "ok");
+    return { ok: true, count: items.length, pctCol, clsCol, counts };
+  }
+
+  /**
+   * 借鉴 Excel 局部作用域查找替换：仅在当前框选区域内执行精准文本替换（绝不误改表内其他区域，单步撤销）
+   */
+  _replaceInSelection(findText, replaceText = "", opts = {}) {
+    if (!this.sheet) return { ok: false, replacedCells: 0, replacedHits: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法执行选区替换", "warn");
+      return { ok: false, replacedCells: 0, replacedHits: 0 };
+    }
+    const needle = String(findText ?? "");
+    const repl = String(replaceText ?? "");
+    if (!needle) {
+      showToast("请输入要查找的内容", "info");
+      return { ok: false, replacedCells: 0, replacedHits: 0 };
+    }
+    const matchCase = Boolean(opts.matchCase);
+    const wholeCell = Boolean(opts.wholeCell);
+    const skipFormulas = opts.skipFormulas !== false;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const escRe = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(escRe, matchCase ? "g" : "gi");
+
+    const ops = [];
+    let replacedHits = 0;
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell || cell.value === undefined || cell.value === null) continue;
+        const s = String(cell.value);
+        if (skipFormulas && s.trim().startsWith("=")) continue;
+        if (wholeCell) {
+          const matched = matchCase ? (s === needle) : (s.toLowerCase() === needle.toLowerCase());
+          if (matched && s !== repl) {
+            replacedHits++;
+            ops.push({ cell, nextVal: repl });
+          }
+        } else {
+          const matches = s.match(re);
+          if (matches && matches.length) {
+            const nextVal = s.replace(re, repl);
+            if (nextVal !== s) {
+              replacedHits += matches.length;
+              ops.push({ cell, nextVal });
+            }
+          }
+        }
+      }
+    }
+    if (!ops.length) {
+      showToast(`当前选区未找到「${needle}」`, "info");
+      return { ok: false, replacedCells: 0, replacedHits: 0 };
+    }
+    this.snapshot(`选区查找替换 (${ops.length} 格)`);
+    ops.forEach(({ cell, nextVal }) => { cell.value = nextVal; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已在选区内替换 ${ops.length} 个单元格（共 ${replacedHits} 处）`, "ok");
+    return { ok: true, replacedCells: ops.length, replacedHits };
+  }
+
+  /** 打开「仅限当前选区的精准查找替换」弹窗 */
+  _openSelectionReplaceModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetSelReplaceModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetSelReplaceModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>仅限当前选区查找与替换</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ssr2Close">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>查找内容</label><input id="ssr2Find" type="text" class="input-sm" placeholder="输入待替换文本" />
+          <label>替换为</label><input id="ssr2Repl" type="text" class="input-sm" placeholder="留空表示删除匹配项" />
+          <label>选项</label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="ssr2Case" />区分大小写</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="ssr2Whole" />整格匹配</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="ssr2SkipF" checked />跳过公式</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ssr2Cancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ssr2Run">选区内替换</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ssr2Close").onclick = close;
+    mask.querySelector("#ssr2Cancel").onclick = close;
+    mask.querySelector("#ssr2Run").onclick = () => {
+      const res = this._replaceInSelection(
+        mask.querySelector("#ssr2Find").value,
+        mask.querySelector("#ssr2Repl").value,
+        {
+          matchCase: mask.querySelector("#ssr2Case").checked,
+          wholeCell: mask.querySelector("#ssr2Whole").checked,
+          skipFormulas: mask.querySelector("#ssr2SkipF").checked,
+        }
+      );
+      if (res.ok) close();
+    };
+    setTimeout(() => mask.querySelector("#ssr2Find")?.focus(), 10);
   }
 
   /**
