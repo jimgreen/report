@@ -3301,6 +3301,7 @@ export class DocDesigner {
         item("resetTblFmt", "🧹 清除表格多余格式"),
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         item("insertIndexCol", "🔢 最左侧插入序号列"),
+        item("fmtColNums", "№ 统一当前列数值格式…"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3360,6 +3361,7 @@ export class DocDesigner {
         item("resetTblFmt", "🧹 清除表格多余格式"),
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         item("insertIndexCol", "🔢 最左侧插入序号列"),
+        item("fmtColNums", "№ 统一当前列数值格式…"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3417,6 +3419,7 @@ export class DocDesigner {
         item("resetTblFmt", "🧹 清除表格多余格式"),
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         item("insertIndexCol", "🔢 最左侧插入序号列"),
+        item("fmtColNums", "№ 统一当前列数值格式…"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4722,6 +4725,9 @@ export class DocDesigner {
     } else if (act === "insertIndexCol") {
       const res = this._insertStaticTableIndexCol(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
+    } else if (act === "fmtColNums") {
+      this._openFormatTableNumModal(bid, sel.c1);
+      return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
       const k = `${sel.r1},${sel.c1}`;
@@ -19421,7 +19427,9 @@ export class DocDesigner {
       { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
+      { id: "shift_headings", label: "章节 / 全文多级标题一键整体升级或降级 (H1↔H6)", kbd: "", kw: "标题 升级 降级 大纲 章节 promote demote heading", run: () => this._openShiftHeadingsModal() },
       { id: "tbl_insert_index_col", label: "当前静态表格最左侧一键插入递增序号列", kbd: "", kw: "表格 序号列 编号 插入列 index", run: () => this._runInsertIndexColOnActiveTable() },
+      { id: "tbl_fmt_col_nums", label: "当前静态表格数值列一键统一千分位 / 小数位格式", kbd: "", kw: "表格 千分位 小数 百分比 货币 数值格式 number", run: () => this._openFormatTableNumModal() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
       { id: "merge_broken", label: "智能合并 PDF/网页复制导致的段落硬断行", kbd: "", kw: "合并 断行 换行 pdf 粘贴", run: () => this._mergeBrokenParagraphLines() },
@@ -19968,6 +19976,217 @@ export class DocDesigner {
     this.renderStage?.();
     showToast(`已转换 ${blockOps.length} 个区块中的 ${convertedChars} 个全角英数字为标准半角`, "ok");
     return { changedBlocks: blockOps.length, convertedChars };
+  }
+
+  /**
+   * 借鉴 Word 大纲视图核心重构能力：将当前章节及其所有子标题（或全文全部标题）一键整体升级 (-1) 或降级 (+1)，限幅 H1..H6（单步撤销）
+   * @param {-1|1} delta
+   * @param {"all"|"section"} scope
+   */
+  _shiftHeadingsLevel(delta = 1, scope = "all") {
+    if (this.locked) { showToast("当前文档已锁定，无法调整标题级别", "warn"); return { ok: false, changedCount: 0 }; }
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || !blks.length) return { ok: false, changedCount: 0 };
+    const d = Number(delta) < 0 ? -1 : 1;
+    let targets = [];
+    if (scope === "section") {
+      // 定位当前选中块所在章节的起始标题
+      let curIdx = blks.findIndex((b) => b && b.id === this.selectedBlockId);
+      if (curIdx < 0) curIdx = blks.findIndex((b) => b && b.type === "heading");
+      let startIdx = -1;
+      for (let i = curIdx; i >= 0; i--) {
+        if (blks[i]?.type === "heading") { startIdx = i; break; }
+      }
+      if (startIdx < 0) {
+        showToast("未找到当前章节标题，请先将光标置于章节内或选择「全文标题」", "info");
+        return { ok: false, changedCount: 0 };
+      }
+      const rootLv = Math.max(1, Math.min(6, Number(blks[startIdx].level || 1)));
+      targets.push(blks[startIdx]);
+      for (let i = startIdx + 1; i < blks.length; i++) {
+        if (blks[i]?.type !== "heading") continue;
+        const lv = Math.max(1, Math.min(6, Number(blks[i].level || 1)));
+        if (lv <= rootLv) break;
+        targets.push(blks[i]);
+      }
+    } else {
+      targets = blks.filter((b) => b && b.type === "heading");
+    }
+
+    const ops = [];
+    targets.forEach((b) => {
+      const curLv = Math.max(1, Math.min(6, Number(b.level || 1)));
+      const nextLv = Math.max(1, Math.min(6, curLv + d));
+      if (nextLv !== curLv) ops.push({ blk: b, nextLv });
+    });
+    if (!ops.length) {
+      showToast(d < 0 ? "所选标题已全部处于最高级 H1" : "所选标题已全部处于最低级 H6", "info");
+      return { ok: false, changedCount: 0 };
+    }
+    this._pushUndo?.(`${scope === "section" ? "当前章节" : "全文"}标题整体${d < 0 ? "升级" : "降级"} (${ops.length} 处)`);
+    ops.forEach(({ blk, nextLv }) => { blk.level = nextLv; });
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已将 ${ops.length} 个标题整体${d < 0 ? "升级" : "降级"} 1 级`, "ok");
+    return { ok: true, changedCount: ops.length, scope, delta: d };
+  }
+
+  /** 打开「章节 / 全文多级标题整体升级或降级」弹窗 */
+  _openShiftHeadingsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docShiftHeadingsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docShiftHeadingsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>多级标题一键整体升级 / 降级</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dshClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>调整方向</label>
+          <select id="dshDelta" class="input-sm">
+            <option value="1" selected>整体降 1 级 (H1→H2, H2→H3)</option>
+            <option value="-1">整体升 1 级 (H2→H1, H3→H2)</option>
+          </select>
+          <label>作用范围</label>
+          <select id="dshScope" class="input-sm">
+            <option value="section" selected>仅当前章节及其下级子标题</option>
+            <option value="all">全文全部标题</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dshCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dshRun">应用调整</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dshClose").onclick = close;
+    mask.querySelector("#dshCancel").onclick = close;
+    mask.querySelector("#dshRun").onclick = () => {
+      this._shiftHeadingsLevel(Number(mask.querySelector("#dshDelta").value), mask.querySelector("#dshScope").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴专业数据报告表格排版规范：一键统一静态表格指定数值列的千分位、小数位、百分比或货币格式并自动右对齐（跳过首行表头与公式格，真 .docx 原生保留，单步撤销）
+   */
+  _formatStaticTableColNumbers(bid, colIdx = 0, fmtKey = "comma2", opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法格式化表格数值", "warn"); return { ok: false, formattedCount: 0 }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false, formattedCount: 0 };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    const cIdx = Math.max(0, Math.min(cols - 1, Number(colIdx || 0)));
+    const startRow = opts.keepHeader === false ? 0 : 1;
+
+    const fmtNum = (n, key) => {
+      const addCommas = (numStr) => {
+        const [intPart, decPart] = numStr.split(".");
+        const withC = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        return decPart !== undefined ? `${withC}.${decPart}` : withC;
+      };
+      if (key === "comma0") return addCommas(Math.round(n).toFixed(0));
+      if (key === "fixed2") return n.toFixed(2);
+      if (key === "percent1") {
+        const pct = Math.abs(n) <= 1 ? n * 100 : n;
+        return `${pct.toFixed(1)}%`;
+      }
+      if (key === "currency2") return `¥${addCommas(n.toFixed(2))}`;
+      return addCommas(n.toFixed(2)); // comma2
+    };
+
+    const ops = [];
+    for (let r = startRow; r < rows; r++) {
+      const cell = g.cells[`${r},${cIdx}`];
+      if (!cell || cell.formula) continue;
+      const rawStr = String(cell.value ?? cell.display ?? "").trim();
+      if (!rawStr) continue;
+      const hasPct = rawStr.endsWith("%");
+      const cleaned = rawStr.replace(/[,¥$￥%\s]/g, "");
+      if (!/^[+-]?\d+(\.\d+)?$/.test(cleaned)) continue;
+      let num = Number(cleaned);
+      if (!Number.isFinite(num)) continue;
+      if (hasPct && fmtKey === "percent1" && Math.abs(num) > 1) {
+        // 已是百分数数值（如 85.2%），保持 85.2
+      } else if (hasPct && fmtKey !== "percent1") {
+        num = num / 100;
+      }
+      const nextDisp = fmtNum(num, fmtKey);
+      ops.push({ cell, nextDisp, num });
+    }
+    if (!ops.length) {
+      showToast(`第 ${cIdx + 1} 列未检测到可格式化的数值单元格`, "info");
+      return { ok: false, formattedCount: 0 };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`统一表格第 ${cIdx + 1} 列数值格式 (${fmtKey})`);
+    ops.forEach(({ cell, nextDisp }) => {
+      cell.display = nextDisp;
+      delete cell.html;
+      cell.style = { ...(cell.style || { border: true }), align: "right" };
+    });
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已规范格式化第 ${cIdx + 1} 列共 ${ops.length} 个数值单元格`, "ok");
+    }
+    return { ok: true, formattedCount: ops.length, colIdx: cIdx, fmtKey };
+  }
+
+  /** 打开「静态表格数值列统一格式」参数弹窗 */
+  _openFormatTableNumModal(bid = null, colIdx = null) {
+    const targetBid = bid || this._stblSel?.bid || this.selectedBlockId || (this.config?.blocks || []).find((b) => b?.type === "table" && b.staticGrid)?.id;
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === targetBid && b.type === "table" && b.staticGrid);
+    if (!blk) { showToast("当前文档未找到可格式化的静态表格", "info"); return; }
+    const g = blk.staticGrid;
+    const cols = Math.max(1, Number(g.cols || 1));
+    const initCol = Number.isFinite(Number(colIdx)) ? Number(colIdx) : (this._stblSel?.bid === blk.id ? Number(this._stblSel.c1 || 0) : Math.max(0, cols - 1));
+    const colOpts = Array.from({ length: cols }, (_, ci) => {
+      const hdr = String(g.cells?.[`0,${ci}`]?.display || `第 ${ci + 1} 列`).slice(0, 14);
+      return `<option value="${ci}" ${ci === initCol ? "selected" : ""}>第 ${ci + 1} 列 (${hdr})</option>`;
+    }).join("");
+    const old = document.getElementById("docFmtTblNumModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docFmtTblNumModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格数值列统一格式</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dftnClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>目标列</label>
+          <select id="dftnCol" class="input-sm">${colOpts}</select>
+          <label>数值格式</label>
+          <select id="dftnFmt" class="input-sm">
+            <option value="comma2" selected>千分位 2 位小数 (1,234.50)</option>
+            <option value="comma0">千分位整数 (1,235)</option>
+            <option value="fixed2">纯 2 位小数 (1234.50)</option>
+            <option value="percent1">百分比 1 位小数 (85.2%)</option>
+            <option value="currency2">人民币金额 (¥1,234.50)</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dftnCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dftnRun">应用格式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dftnClose").onclick = close;
+    mask.querySelector("#dftnCancel").onclick = close;
+    mask.querySelector("#dftnRun").onclick = () => {
+      this._formatStaticTableColNumbers(blk.id, Number(mask.querySelector("#dftnCol").value), mask.querySelector("#dftnFmt").value);
+      close();
+    };
   }
 
   /**

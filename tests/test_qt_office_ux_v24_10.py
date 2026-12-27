@@ -5156,3 +5156,250 @@ console.log("ROUND26_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "序号" in xml_s and "ST-01" in xml_s and 'w:gridSpan w:val="2"' in xml_s
+
+
+def test_round27_qt_array_morph_sheet_concat_rev_and_doc_headings_numfmt_e2e():
+    """第 27 轮全栈真运行态与真导出测试：Qt N×M 阵列克隆与原地无损转换类型、Excel 多列拼接与行序反转真 .xlsx 反读、Word 标题整体升降级与表格数值格式真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt N×M 等距阵列克隆（智能递增标题与唯一 objectName）+ 原地无损转换类型（保留 ID、绑定与 Signal-Slot 联动）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 27,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    interactions: [
+      { id: "ix_keep", sourceId: "ch_1", signal: "click", slot: "set_var", targetId: "", params: { varName: "sel_unit", value: "1#" } },
+    ],
+    pages: [{
+      name: "主屏",
+      widgets: [
+        { id: "card_1", type: "kpi", title: "1# 机组负荷", objectName: "kpi_unit_1", x: 40, y: 50, w: 200, h: 100, style: {} },
+        { id: "ch_1", type: "line", title: "负荷趋势", dataset: "ds_load", xField: "ts", yField: "mw", x: 40, y: 320, w: 500, h: 260, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "card_1";
+const arr = scr.duplicateWidgetAsArray(2, 2, { gapX: 20, gapY: 10, autoNumber: true });
+assert.equal(arr.ok, true);
+assert.equal(arr.createdCount, 3);
+assert.equal(arr.totalCount, 4);
+const copies = scr.widgets.filter((w) => arr.ids.includes(w.id));
+assert.deepEqual(copies.map((w) => w.title), ["1# 机组负荷", "2# 机组负荷", "3# 机组负荷", "4# 机组负荷"]);
+assert.equal(copies[1].x, 40 + 200 + 20);
+assert.equal(copies[2].y, 50 + 100 + 10);
+assert.equal(new Set(copies.map((w) => w.objectName)).size, 4);
+
+// 原地无损把折线图 ch_1 转换为柱状图 bar
+scr.multiSelected = new Set(["ch_1"]);
+scr.selectedId = "ch_1";
+const mph = scr.morphSelectedWidgetType("bar");
+assert.equal(mph.ok, true);
+assert.equal(mph.count, 1);
+const ch1 = scr.widgets.find((w) => w.id === "ch_1");
+assert.equal(ch1.type, "bar");
+assert.equal(ch1.dataset, "ds_load");
+assert.equal(ch1.xField, "ts");
+assert.equal(ch1.yField, "mw");
+assert.equal(scr.dashboard.config.interactions[0].sourceId, "ch_1");
+
+// 2. Excel 多列按分隔符拼接 + 行序上下反转（保留首行表头与批注）
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 27,
+  config: {
+    sheets: [{
+      name: "运维记录",
+      rows: 4,
+      cols: 4,
+      cells: {
+        "0,0": { value: "日期" }, "0,1": { value: "厂站" }, "0,2": { value: "间隔" },
+        "1,0": { value: "2026-03", comment: "最新" }, "1,1": { value: "东区变" }, "1,2": { value: "110kV甲线" },
+        "2,0": { value: "2026-02" }, "2,1": { value: "西区变" }, "2,2": { value: "220kV乙线" },
+        "3,0": { value: "2026-01", comment: "期初" }, "3,1": { value: "南区变" }, "3,2": { value: "" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+// 行序上下反转（保留首行表头）
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 2 };
+const rv = rpt._reverseSelectionRows();
+assert.equal(rv.ok, true);
+assert.equal(rv.keptHeader, true);
+assert.equal(rv.reversedRows, 3);
+assert.equal(rpt.sheet.cells["0,0"].value, "日期");
+assert.equal(rpt.sheet.cells["1,0"].value, "2026-01");
+assert.equal(rpt.sheet.cells["1,0"].comment, "期初");
+assert.equal(rpt.sheet.cells["3,0"].value, "2026-03");
+assert.equal(rpt.sheet.cells["3,0"].comment, "最新");
+
+// 拼接第 1~2 列（厂站 + 间隔）追加到第 3 列
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 2 };
+const cc = rpt._concatSelectionColumns(" / ", { mode: "append" });
+assert.equal(cc.ok, true);
+assert.equal(cc.dstCol, 3);
+assert.equal(rpt.sheet.cells["0,3"].value, "厂站 / 间隔");
+assert.equal(rpt.sheet.cells["1,3"].value, "南区变"); // 空单元格不产生尾随分隔符
+assert.equal(rpt.sheet.cells["3,3"].value, "东区变 / 110kV甲线");
+
+// 3. Word 章节/全文标题整体升/降级 + 静态表格数值列千分位与百分比格式规整
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "第一章 总览" },
+    { id: "h2", type: "heading", level: 2, text: "1.1 指标" },
+    { id: "p1", type: "paragraph", text: "正文内容" },
+    { id: "h3", type: "heading", level: 1, text: "第二章 附录" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 4,
+        cols: 3,
+        cells: {
+          "0,0": { display: "项目" }, "0,1": { display: "电量" }, "0,2": { display: "达成率" },
+          "1,0": { display: "A" },    "1,1": { display: "1234.5", value: "1234.5" }, "1,2": { display: "0.852", value: "0.852" },
+          "2,0": { display: "B" },    "2,1": { display: "98765.432", value: "98765.432" }, "2,2": { display: "0.964", value: "0.964" },
+          "3,0": { display: "合计" }, "3,1": { display: "100000", formula: "=SUM(ABOVE)" }, "3,2": { display: "-" },
+        },
+      },
+    },
+  ],
+};
+// 仅对第一章及其子标题（h1, h2）整体降 1 级，不影响第二章 h3
+doc.selectedBlockId = "h1";
+const sh = doc._shiftHeadingsLevel(1, "section");
+assert.equal(sh.ok, true);
+assert.equal(sh.changedCount, 2);
+assert.equal(doc.config.blocks[0].level, 2);
+assert.equal(doc.config.blocks[1].level, 3);
+assert.equal(doc.config.blocks[3].level, 1);
+
+const f1 = doc._formatStaticTableColNumbers("t1", 1, "comma2");
+assert.equal(f1.ok, true);
+assert.equal(f1.formattedCount, 2); // 跳过表头与公式合计行
+const g = doc.config.blocks[4].staticGrid;
+assert.equal(g.cells["1,1"].display, "1,234.50");
+assert.equal(g.cells["2,1"].display, "98,765.43");
+assert.equal(g.cells["1,1"].style.align, "right");
+assert.equal(g.cells["3,1"].display, "100000"); // 公式格未篡改
+
+const f2 = doc._formatStaticTableColNumbers("t1", 2, "percent1");
+assert.equal(f2.ok, true);
+assert.equal(g.cells["1,2"].display, "85.2%");
+assert.equal(g.cells["2,2"].display, "96.4%");
+
+// 命令面板三端均收录第 27 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("duplicate_array") && scrIds.includes("morph_widget"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("concat_cols") && shIds.includes("reverse_rows"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("shift_headings") && docIds.includes("tbl_fmt_col_nums"));
+
+console.log("ROUND27_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-27 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND27_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 反转行序+多列拼接真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "拼接反转",
+            "rows": 3, "cols": 3,
+            "cells": {
+                "0,0": {"value": "日期"}, "0,1": {"value": "组合键"}, "0,2": {"value": "备注"},
+                "1,0": {"value": "2026-01", "comment": "期初"}, "1,1": {"value": "南区变", "style": {"format": "text"}}, "1,2": {"value": "正序首行"},
+                "2,0": {"value": "2026-03"}, "2,1": {"value": "东区变 / 110kV甲线", "style": {"format": "text"}}, "2,2": {"value": "正序末行"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["A2"].value == "2026-01" and ws["A2"].comment is not None and "期初" in ws["A2"].comment.text
+    assert ws["B3"].value == "东区变 / 110kV甲线"
+
+    # 5. Word 标题降级与表格千分位格式真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "h1", "type": "heading", "level": 2, "text": "第一章 总览"},
+            {"id": "h2", "type": "heading", "level": 3, "text": "1.1 指标"},
+            {
+                "id": "t1", "type": "table", "title": "千分位表",
+                "staticGrid": {
+                    "rows": 2, "cols": 2,
+                    "cells": {
+                        "0,0": {"display": "项目"}, "0,1": {"display": "电量"},
+                        "1,0": {"display": "A"}, "1,1": {"display": "1,234.50", "style": {"align": "right"}},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round27_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "Heading2" in xml_s and "Heading3" in xml_s and "1,234.50" in xml_s

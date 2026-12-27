@@ -5651,6 +5651,8 @@ export class ScreenDesigner {
       { id: "fill_canvas_h", label: "多选顶层组件等高平分铺满画布高度", kbd: "", kw: "铺满 平分 等高 纵向 画布", run: () => this.stretchSelectionToCanvasHeight() },
       { id: "stack_tight_h", label: "多选组件水平零间距无缝紧贴排列", kbd: "", kw: "紧贴 零间距 拼接 水平 堆叠 stack", run: () => this.stackSelectionTightly("horizontal") },
       { id: "stack_tight_v", label: "多选组件垂直零间距无缝紧贴堆叠", kbd: "", kw: "紧贴 零间距 拼接 垂直 堆叠 stack", run: () => this.stackSelectionTightly("vertical") },
+      { id: "duplicate_array", label: "选中组件 N×M 等距阵列克隆 (批量生成监测卡)", kbd: "", kw: "阵列 克隆 批量 复制 网格 matrix array duplicate", run: () => this.openDuplicateArrayModal() },
+      { id: "morph_widget", label: "组件原地无损转换类型 (保留位置/绑定/联动)", kbd: "", kw: "转换 类型 变形 切换 图表 控件 morph convert", run: () => this.openMorphWidgetModal() },
       { id: "texts_i18n_io", label: "全大屏可翻译文本批量导出 / 回填 JSON", kbd: "", kw: "翻译 文本 多语言 i18n 导出 回填 json linguist", run: () => this.openScreenTextsIoModal() },
       { id: "cleanup_assets", label: "大屏工程瘦身：清理孤立变量、断链联动与空子页", kbd: "", kw: "瘦身 清理 孤立 变量 断链 空页 cleanup", run: () => this.openCleanupAssetsModal() },
       { id: "scale_group", label: "按比例整体缩放多选组合 (0.75× ~ 1.5×)", kbd: "", kw: "缩放 等比 组合 放大 缩小 scale", run: () => this.openScaleSelectionModal() },
@@ -6366,6 +6368,236 @@ export class ScreenDesigner {
     mask.querySelector("#btioApply").onclick = () => {
       const res = this.importScreenTextsMap(area.value);
       if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 CAD / Qt 批量实例化理念：以主选组件为母版一键生成 N 行 × M 列等距阵列副本（支持标题智能编号递增与唯一 objectName，单步撤销）
+   */
+  duplicateWidgetAsArray(rows = 2, cols = 2, opts = {}) {
+    const srcId = this.selectedId || [...(this.multiSelected || [])][0];
+    const src = (this.widgets || []).find((w) => w.id === srcId);
+    if (!src) {
+      showToast("请先选中一个母版组件再执行阵列克隆", "info");
+      return { ok: false, createdCount: 0, totalCount: 0, ids: [] };
+    }
+    const rCnt = Math.max(1, Math.min(12, Math.floor(Number(rows || 1))));
+    const cCnt = Math.max(1, Math.min(12, Math.floor(Number(cols || 1))));
+    if (rCnt * cCnt <= 1) {
+      showToast("阵列总数需大于 1（请设置至少 2 行或 2 列）", "info");
+      return { ok: false, createdCount: 0, totalCount: 1, ids: [src.id] };
+    }
+    const gapX = Math.max(0, Math.round(Number(opts.gapX ?? 16)));
+    const gapY = Math.max(0, Math.round(Number(opts.gapY ?? 16)));
+    const autoNumber = opts.autoNumber !== false;
+    const baseX = Math.round(Number(src.x || 0));
+    const baseY = Math.round(Number(src.y || 0));
+    const baseW = Math.max(20, Math.round(Number(src.w || 180)));
+    const baseH = Math.max(20, Math.round(Number(src.h || 100)));
+
+    this.snapshot(`阵列克隆组件 (${rCnt}×${cCnt})`);
+    let maxZ = Math.max(...(this.widgets || []).map((x) => Number(x.zIndex || 1)), 1);
+    const usedObjNames = new Set((this.widgets || []).map((x) => x.objectName).filter(Boolean));
+    const allocObjName = (base, seq) => {
+      if (!base) return undefined;
+      const root = String(base).replace(/_\d+$/, "");
+      let idx = seq;
+      let cand = `${root}_${idx}`;
+      while (usedObjNames.has(cand)) { idx += 1; cand = `${root}_${idx}`; }
+      usedObjNames.add(cand);
+      return cand;
+    };
+    const nextTitle = (raw, seq) => {
+      if (!autoNumber || typeof raw !== "string" || !raw.trim()) return raw;
+      // 优先递增已有序号（如 "1# 机组" -> "2# 机组"、"传感器01" -> "传感器02"）
+      const m = raw.match(/^(.*?)(\d+)([#号路台套]?.*)$/);
+      if (m) {
+        const startNum = Number(m[2]);
+        const target = startNum + (seq - 1);
+        const padLen = m[2].length > 1 && m[2].startsWith("0") ? m[2].length : 0;
+        const numStr = padLen ? String(target).padStart(padLen, "0") : String(target);
+        return `${m[1]}${numStr}${m[3]}`;
+      }
+      return `${raw.trim()} #${seq}`;
+    };
+
+    const ts = Date.now().toString(36);
+    const allIds = [src.id];
+    let createdCount = 0;
+    for (let r = 0; r < rCnt; r++) {
+      for (let c = 0; c < cCnt; c++) {
+        if (r === 0 && c === 0) continue;
+        const seq = r * cCnt + c + 1;
+        const copy = JSON.parse(JSON.stringify(src));
+        copy.id = `w_${ts}_a${r}_${c}_${Math.random().toString(36).slice(2, 4)}`;
+        copy.x = baseX + c * (baseW + gapX);
+        copy.y = baseY + r * (baseH + gapY);
+        copy.zIndex = ++maxZ;
+        if (copy.objectName) copy.objectName = allocObjName(copy.objectName, seq);
+        if (copy.title) copy.title = nextTitle(copy.title, seq);
+        this.widgets.push(copy);
+        allIds.push(copy.id);
+        createdCount++;
+      }
+    }
+    this.multiSelected = new Set(allIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已生成 ${rCnt}×${cCnt} 阵列（新增 ${createdCount} 个组件）`, "ok");
+    return { ok: true, createdCount, totalCount: allIds.length, ids: allIds };
+  }
+
+  /** 打开「选中组件 N×M 等距阵列克隆」参数弹窗 */
+  openDuplicateArrayModal() {
+    const srcId = this.selectedId || [...(this.multiSelected || [])][0];
+    const src = (this.widgets || []).find((w) => w.id === srcId);
+    if (!src) { showToast("请先选中一个母版组件", "info"); return; }
+    const old = document.getElementById("biDupArrayModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biDupArrayModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>阵列克隆组件 (N 行 × M 列)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bdaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:80px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>快捷预设</label>
+          <select id="bdaPreset" class="input-sm">
+            <option value="2x2">2 行 × 2 列 (4 格)</option>
+            <option value="1x4" selected>1 行 × 4 列 (横排 4 卡)</option>
+            <option value="2x4">2 行 × 4 列 (8 格)</option>
+            <option value="3x4">3 行 × 4 列 (12 格)</option>
+            <option value="4x1">4 行 × 1 列 (竖排 4 卡)</option>
+            <option value="custom">自定义行列…</option>
+          </select>
+          <label>行数 / 列数</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="bdaRows" type="number" min="1" max="12" value="1" class="input-sm" style="width:68px;" />
+            <span>×</span>
+            <input id="bdaCols" type="number" min="1" max="12" value="4" class="input-sm" style="width:68px;" />
+          </div>
+          <label>间距 (px)</label>
+          <select id="bdaGap" class="input-sm">
+            <option value="0">0 px (无缝紧贴)</option>
+            <option value="8">8 px</option>
+            <option value="12">12 px</option>
+            <option value="16" selected>16 px</option>
+            <option value="24">24 px</option>
+          </select>
+          <label>标题递增</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="bdaNum" checked />
+            <span>按序号自动递增标题编号</span>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bdaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bdaRun">生成阵列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bdaClose").onclick = close;
+    mask.querySelector("#bdaCancel").onclick = close;
+    const rInp = mask.querySelector("#bdaRows");
+    const cInp = mask.querySelector("#bdaCols");
+    mask.querySelector("#bdaPreset").onchange = (ev) => {
+      const m = /^(\d+)x(\d+)$/.exec(ev.target.value);
+      if (m) { rInp.value = m[1]; cInp.value = m[2]; }
+    };
+    mask.querySelector("#bdaRun").onclick = () => {
+      const gap = Number(mask.querySelector("#bdaGap").value || 16);
+      this.duplicateWidgetAsArray(Number(rInp.value || 1), Number(cInp.value || 1), {
+        gapX: gap,
+        gapY: gap,
+        autoNumber: mask.querySelector("#bdaNum").checked,
+      });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴专业组态/Qt 原地变形理念：无损转换选中组件类型（100% 保留组件 id、几何坐标、数据源字段绑定及全部 Signal-Slot 联动，单步撤销）
+   */
+  morphSelectedWidgetType(targetType) {
+    const tgt = String(targetType || "").trim();
+    if (!tgt) return { ok: false, count: 0, ids: [] };
+    const idSet = new Set();
+    if (this.multiSelected && this.multiSelected.size) this.multiSelected.forEach((id) => idSet.add(id));
+    else if (this.selectedId) idSet.add(this.selectedId);
+    const list = (this.widgets || []).filter((w) => idSet.has(w.id) && !w.locked && w.type !== tgt);
+    if (!list.length) {
+      showToast("请先选中至少 1 个未锁定且类型不同的组件", "info");
+      return { ok: false, count: 0, ids: [] };
+    }
+    const defStyle = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle(tgt) || {}) : {};
+    this.snapshot(`原地转换组件类型为 ${tgt} (${list.length} 项)`);
+    list.forEach((w) => {
+      w.type = tgt;
+      w.style = { ...defStyle, ...(w.style || {}) };
+      if (tgt === "ctrl_button" && !w.text) w.text = w.title || "执行";
+      if (tgt === "text" && !w.text) w.text = w.title || "文本标签";
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已无损将 ${list.length} 个组件转换为「${tgt}」（坐标、绑定与联动全部保留）`, "ok");
+    return { ok: true, count: list.length, targetType: tgt, ids: list.map((w) => w.id) };
+  }
+
+  /** 打开「组件原地无损转换类型」弹窗 */
+  openMorphWidgetModal() {
+    const curId = this.selectedId || [...(this.multiSelected || [])][0];
+    const curW = (this.widgets || []).find((w) => w.id === curId);
+    if (!curW) { showToast("请先选中要转换类型的组件", "info"); return; }
+    const groups = [
+      { label: "图表类", items: [
+        ["line", "折线图 (line)"], ["bar", "柱状图 (bar)"], ["area", "面积图 (area)"],
+        ["pie", "饼图 / 环图 (pie)"], ["radar", "雷达图 (radar)"], ["scatter", "散点图 (scatter)"], ["gauge", "仪表盘 (gauge)"],
+      ]},
+      { label: "指标与交互控件类", items: [
+        ["kpi", "KPI 指标卡 (kpi)"], ["text", "文本标题 (text)"], ["status_light", "状态指示灯 (status_light)"],
+        ["ctrl_button", "操作按钮 (ctrl_button)"], ["table", "数据表格 (table)"], ["progress", "进度条 (progress)"],
+      ]},
+    ];
+    const optsHtml = groups.map((g) =>
+      `<optgroup label="${g.label}">${g.items.map(([v, lbl]) =>
+        `<option value="${v}" ${curW.type === v ? "disabled" : ""}>${lbl}${curW.type === v ? " (当前)" : ""}</option>`
+      ).join("")}</optgroup>`
+    ).join("");
+    const old = document.getElementById("biMorphWidgetModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biMorphWidgetModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>原地无损转换组件类型</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bmwClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>当前类型</label>
+          <div class="mono" style="color:var(--text-secondary);">${curW.type}</div>
+          <label>目标类型</label>
+          <select id="bmwTarget" class="input-sm">${optsHtml}</select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bmwCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bmwRun">确认转换</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bmwClose").onclick = close;
+    mask.querySelector("#bmwCancel").onclick = close;
+    mask.querySelector("#bmwRun").onclick = () => {
+      const tgt = mask.querySelector("#bmwTarget").value;
+      if (tgt && tgt !== curW.type) this.morphSelectedWidgetType(tgt);
+      close();
     };
   }
 
@@ -9183,6 +9415,8 @@ export class ScreenDesigner {
         label: `${p.dir === "out" ? "→ 跳至下游" : "← 跳至上游"}：${String(p.widget.title || p.widget.objectName || p.widget.id).slice(0, 14)}`,
       })),
       { id: "save_snippet", label: "收藏为复用模块" },
+      { id: "duplicate_array", label: "⊞ N×M 等距阵列克隆…" },
+      { id: "morph_widget", label: "⇄ 原地无损转换类型…" },
       { id: "export_frag", label: "📤 导出局部片段 (JSON)…" },
       ...(this.multiSelected && this.multiSelected.size === 2 ? [{ id: "swap_two", label: "⇄ 互换两选中组件位置" }] : []),
       ...(this.multiSelected && this.multiSelected.size >= 2 ? [
@@ -9462,6 +9696,12 @@ export class ScreenDesigner {
       } else if (act === "save_snippet") {
         if (!this.multiSelected.size) this.selectedId = w.id;
         this._saveSelectionAsSnippet();
+      } else if (act === "duplicate_array") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.openDuplicateArrayModal();
+      } else if (act === "morph_widget") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.openMorphWidgetModal();
       } else if (act === "export_frag") {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         this.openFragmentIoModal("export");

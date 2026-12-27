@@ -15241,6 +15241,8 @@ export class SheetDesigner {
       { id: "hl_by_rule", label: "按条件规则快速高亮单元格 (> / < / == / 包含)", kbd: "", kw: "条件 高亮 规则 大于 小于 包含 highlight rule", run: () => this._openHighlightByRuleModal() },
       { id: "insert_serial_col", label: "选区最左侧一键插入递增序号列 (1, 2, 3...)", kbd: "", kw: "序号 编号 插入列 递增 serial index", run: () => this._insertSerialNoColumn() },
       { id: "pad_leading_zeros", label: "选区编码左侧补零定长规整 (0001 防丢前导零)", kbd: "", kw: "补零 前导零 定长 编码 工单号 pad zero", run: () => this._openPadZerosModal() },
+      { id: "concat_cols", label: "选区多列按分隔符智能拼接为一列 (分列逆操作)", kbd: "", kw: "拼接 合并列 连接符 concat join merge columns", run: () => this._openConcatColsModal() },
+      { id: "reverse_rows", label: "选区行序一键上下反转 (倒序转正序并保表头)", kbd: "", kw: "反转 倒序 正序 行序 翻转 reverse rows", run: () => this._reverseSelectionRows() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
       { id: "clear_comments", label: "一键清空选区全部批注", kbd: "", kw: "清除批注 删除批注 comment", run: () => this._clearSelectionComments() },
       { id: "color_scale", label: "选区热力三色阶着色 (Heatmap)", kbd: "", kw: "热力 色阶 配色 颜色 heatmap", run: () => this._openColorScaleModal() },
@@ -15975,6 +15977,181 @@ export class SheetDesigner {
       this._padSelectionLeadingZeros(w, { prefix: mask.querySelector("#spzPre").value || "" });
       close();
     };
+  }
+
+  /**
+   * 借鉴 Excel 文本分列的逆向刚需：将选区内多列每行非空内容按分隔符智能拼接为一列（支持右侧追加新列或就地替换首列，单步撤销）
+   */
+  _concatSelectionColumns(delimiter = "-", opts = {}) {
+    if (!this.sheet) return { ok: false, rowCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法拼接列", "warn");
+      return { ok: false, rowCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (c2 <= c1) {
+      showToast("请先框选至少 2 列再执行多列拼接", "info");
+      return { ok: false, rowCount: 0 };
+    }
+    const sep = String(delimiter ?? "");
+    const mode = opts.mode === "replace" ? "replace" : "append";
+    const dstCol = mode === "replace" ? c1 : c2 + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    this.snapshot(`多列按「${sep || "无分隔符"}」拼接为一列`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+
+    let rowCount = 0;
+    for (let r = r1; r <= r2; r++) {
+      const parts = [];
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell) continue;
+        const raw = cell.display !== undefined && cell.display !== null && String(cell.value || "").startsWith("=")
+          ? cell.display
+          : cell.value;
+        const s = String(raw ?? "").trim();
+        if (s !== "") parts.push(s);
+      }
+      if (!parts.length) continue;
+      const firstStyle = cells[`${r},${c1}`]?.style ? { ...cells[`${r},${c1}`].style } : { border: true };
+      const joined = parts.join(sep);
+      cells[`${r},${dstCol}`] = { value: joined, style: { ...firstStyle, format: firstStyle.format || "text" } };
+      if (mode === "replace") {
+        for (let c = c1 + 1; c <= c2; c++) delete cells[`${r},${c}`];
+      }
+      rowCount++;
+    }
+    if (!rowCount) {
+      showToast("选区无非空内容可拼接", "info");
+      return { ok: false, rowCount: 0 };
+    }
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已将 ${c2 - c1 + 1} 列拼接至第 ${dstCol + 1} 列（共 ${rowCount} 行）`, "ok");
+    return { ok: true, dstCol, rowCount, mode };
+  }
+
+  /** 打开「多列按分隔符智能拼接为一列」参数弹窗 */
+  _openConcatColsModal() {
+    if (!this.sheet) return;
+    const { c1, c2 } = this.normSel;
+    if (c2 <= c1) { showToast("请先框选至少 2 列再执行多列拼接", "info"); return; }
+    const old = document.getElementById("sheetConcatColsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetConcatColsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>多列按分隔符拼接为一列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sccClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>连接符</label>
+          <select id="sccSep" class="input-sm">
+            <option value="-" selected>短横线 (-)</option>
+            <option value=" ">单个空格</option>
+            <option value="/">斜杠 (/)</option>
+            <option value="、">中文顿号 (、)</option>
+            <option value=", ">英文逗号 (, )</option>
+            <option value="">无分隔符 (直接连接)</option>
+            <option value="custom">自定义分隔符…</option>
+          </select>
+          <label id="sccCustLbl" style="display:none;">自定义</label>
+          <input id="sccCust" type="text" class="input-sm" placeholder="输入自定义字符" style="display:none;" />
+          <label>写入位置</label>
+          <select id="sccMode" class="input-sm">
+            <option value="append" selected>在选区右侧追加新列 (保留原列)</option>
+            <option value="replace">写入首列并清空其余列</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sccCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sccRun">执行拼接</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sccClose").onclick = close;
+    mask.querySelector("#sccCancel").onclick = close;
+    const selS = mask.querySelector("#sccSep");
+    const cLbl = mask.querySelector("#sccCustLbl");
+    const cInp = mask.querySelector("#sccCust");
+    selS.onchange = () => {
+      const isC = selS.value === "custom";
+      cLbl.style.display = isC ? "" : "none";
+      cInp.style.display = isC ? "" : "none";
+    };
+    mask.querySelector("#sccRun").onclick = () => {
+      const sep = selS.value === "custom" ? cInp.value : selS.value;
+      this._concatSelectionColumns(sep, { mode: mask.querySelector("#sccMode").value });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴时序报表倒序转正序高频操作：将选区数据行上下完全反转（自动检测首行文本表头并保留不动，完整携带样式与批注，单步撤销）
+   */
+  _reverseSelectionRows(opts = {}) {
+    if (!this.sheet) return { ok: false, reversedRows: 0, keptHeader: false };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法反转行序", "warn");
+      return { ok: false, reversedRows: 0, keptHeader: false };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请先框选至少 2 行再执行行序反转", "info");
+      return { ok: false, reversedRows: 0, keptHeader: false };
+    }
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    let keptHeader = false;
+    if (opts.keepHeader !== false && (r2 - r1) >= 2) {
+      let hasText = false;
+      let hasNum = false;
+      for (let c = c1; c <= c2; c++) {
+        const raw = cells[`${r1},${c}`]?.value;
+        if (raw === undefined || raw === null || String(raw).trim() === "") continue;
+        const s = String(raw).trim();
+        if (s.startsWith("=") || /^[+-]?\d+(\.\d+)?%?$/.test(s)) hasNum = true;
+        else hasText = true;
+      }
+      if (hasText && !hasNum) keptHeader = true;
+    }
+    const startR = keptHeader ? r1 + 1 : r1;
+    const count = r2 - startR + 1;
+    if (count < 2) {
+      showToast("可反转的数据行不足 2 行", "info");
+      return { ok: false, reversedRows: 0, keptHeader };
+    }
+
+    this.snapshot(`选区行序上下反转 (${count} 行)`);
+    const rowsBuf = [];
+    for (let r = startR; r <= r2; r++) {
+      const rowMap = {};
+      for (let c = c1; c <= c2; c++) {
+        const k = `${r},${c}`;
+        if (cells[k]) rowMap[c] = JSON.parse(JSON.stringify(cells[k]));
+      }
+      rowsBuf.push(rowMap);
+    }
+    rowsBuf.reverse();
+    for (let i = 0; i < count; i++) {
+      const r = startR + i;
+      const rowMap = rowsBuf[i];
+      for (let c = c1; c <= c2; c++) {
+        const k = `${r},${c}`;
+        if (rowMap[c]) cells[k] = rowMap[c];
+        else delete cells[k];
+      }
+    }
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${count} 行上下顺序反转${keptHeader ? "（已保留首行表头）" : ""}`, "ok");
+    return { ok: true, reversedRows: count, keptHeader };
   }
 
   /**
