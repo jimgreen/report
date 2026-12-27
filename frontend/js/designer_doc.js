@@ -19450,6 +19450,8 @@ export class DocDesigner {
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
       { id: "norm_mixed_brackets", label: "全文中文混用括号一键对称规范化 (保护英文单位)", kbd: "", kw: "括号 全角 半角 对称 规范 中文 标点 brackets", run: () => this._normalizeMixedBrackets() },
+      { id: "norm_smart_quotes", label: "全文中文语境直引号一键转为标准弯引号 (“...”)", kbd: "", kw: "引号 弯引号 直引号 标点 中文 排版 quotes", run: () => this._normalizeSmartQuotes() },
+      { id: "batch_resize_imgs", label: "全文所有图片宽度与居中对齐一键统一", kbd: "", kw: "图片 宽度 居中 统一 缩放 resize images", run: () => this._openBatchResizeImagesModal() },
       { id: "auto_num_captions", label: "全文图 / 表题注按序自动重编号 (消除跳号错号)", kbd: "", kw: "题注 图表 编号 表1 图1 重排 caption figure table", run: () => this._autoNumberCaptions() },
       { id: "audit_cross_refs", label: "全文图 / 表交叉引用越界体检 (见表N / 如图N)", kbd: "", kw: "交叉引用 体检 越界 见表 如图 cross reference audit", run: () => this._openCrossRefAuditModal() },
       { id: "global_line_spacing", label: "全文正文段落行距与段间距一键套用标准预设", kbd: "", kw: "行距 段间距 排版 1.5倍 公文 报告 line spacing", run: () => this._openGlobalSpacingModal() },
@@ -21228,6 +21230,150 @@ export class DocDesigner {
     const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
     if (!blk) { showToast("当前文档未找到可操作的静态表格", "info"); return { ok: false }; }
     return this._reverseStaticTableRows(blk.id);
+  }
+
+  /**
+   * 借鉴长篇报告图文排版规范：一键统一全文所有图片块的宽度 (80..640px) 与对齐方式，原生映射至 .docx 图片尺寸与居中对齐（单步撤销）
+   */
+  _batchResizeAllImages(widthPx = 460, align = "center") {
+    if (this.locked) { showToast("当前文档已锁定，无法统一图片尺寸", "warn"); return { ok: false, updatedImages: 0 }; }
+    const imgs = (this.config?.blocks || []).filter((b) => b && b.type === "image");
+    if (!imgs.length) {
+      showToast("当前文档未找到图片块", "info");
+      return { ok: false, updatedImages: 0 };
+    }
+    const w = Math.max(80, Math.min(640, Math.round(Number(widthPx || 460))));
+    const al = ["left", "center", "right"].includes(align) ? align : "center";
+    this._pushUndo?.(`统一全文图片宽度为 ${w}px (${imgs.length} 张)`);
+    imgs.forEach((b) => {
+      b.width = w;
+      b.align = al;
+    });
+    this.renderStage?.();
+    showToast(`已将全文 ${imgs.length} 张图片统一为 ${w}px 宽（${al === "center" ? "居中" : al === "left" ? "左对齐" : "右对齐"}）`, "ok");
+    return { ok: true, updatedImages: imgs.length, width: w, align: al };
+  }
+
+  /** 打开「全文图片宽度与对齐统一」弹窗 */
+  _openBatchResizeImagesModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docBatchResizeImgsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docBatchResizeImgsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文图片宽度与对齐一键统一</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dbriClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>图片宽度</label>
+          <select id="dbriW" class="input-sm">
+            <option value="560">满版心宽 (560 px)</option>
+            <option value="460" selected>标准大图 (460 px / 80%)</option>
+            <option value="340">中等插图 (340 px / 60%)</option>
+            <option value="280">半幅小图 (280 px / 50%)</option>
+          </select>
+          <label>对齐方式</label>
+          <select id="dbriAlign" class="input-sm">
+            <option value="center" selected>居中对齐</option>
+            <option value="left">左对齐</option>
+            <option value="right">右对齐</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dbriCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dbriRun">应用全文</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dbriClose").onclick = close;
+    mask.querySelector("#dbriCancel").onclick = close;
+    mask.querySelector("#dbriRun").onclick = () => {
+      this._batchResizeAllImages(Number(mask.querySelector("#dbriW").value), mask.querySelector("#dbriAlign").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴中文正式出版与公文排版规范：将正文、标题与静态表格中的中文语境直双引号 "..." 与直单引号 '...'
+   * 智能配对转换为标准中文弯引号 “...” / ‘...’，严格保护代码块、#{...} 动态绑定表达式、HTML 属性与 URL（单步撤销）
+   */
+  _normalizeSmartQuotes() {
+    if (this.locked) { showToast("当前文档已锁定，无法规范引号", "warn"); return { changedBlocks: 0, convertedPairs: 0 }; }
+    if (!this.config) return { changedBlocks: 0, convertedPairs: 0 };
+    const protectRe = /(#\{[^{}]+\}|https?:\/\/[^\s]+|<[^>]+>)/g;
+    const hasCjk = (s) => /[\u4e00-\u9fff]/.test(s);
+
+    const convertStr = (s) => {
+      let pairs = 0;
+      const out = String(s || "").split(protectRe).map((seg) => {
+        if (!seg || (seg.startsWith("#{") && seg.endsWith("}")) || /^https?:\/\//i.test(seg) || (seg.startsWith("<") && seg.endsWith(">"))) {
+          return seg;
+        }
+        const segHasCjk = hasCjk(seg);
+        let cur = seg.replace(/"([^"\r\n]{1,120})"/g, (full, inner) => {
+          if (segHasCjk || hasCjk(inner)) { pairs++; return `“${inner}”`; }
+          return full;
+        });
+        cur = cur.replace(/(^|[^A-Za-z])'([^'\r\n]{1,80})'(?![A-Za-z])/g, (full, pre, inner) => {
+          if (segHasCjk || hasCjk(inner)) { pairs++; return `${pre}‘${inner}’`; }
+          return full;
+        });
+        return cur;
+      }).join("");
+      return { out, pairs };
+    };
+
+    const blockOps = [];
+    const cellOps = [];
+    let convertedPairs = 0;
+    (this.config.blocks || []).forEach((b) => {
+      if (!b || b.type === "code" || b.type === "math") return;
+      if (TEXT_FLOW_TYPES.has(b.type) && typeof b.text === "string" && b.text) {
+        const { out, pairs } = convertStr(b.text);
+        if (pairs > 0 && out !== b.text) {
+          convertedPairs += pairs;
+          blockOps.push({ blk: b, out });
+        }
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        let hit = false;
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell || cell.formula || typeof cell.display !== "string" || !cell.display) return;
+          const { out, pairs } = convertStr(cell.display);
+          if (pairs > 0 && out !== cell.display) {
+            convertedPairs += pairs;
+            cellOps.push({ cell, out });
+            hit = true;
+          }
+        });
+        if (hit) blockOps.push({ blk: b, isTable: true });
+      }
+    });
+
+    if (!convertedPairs) {
+      showToast("全文未发现需转换的中文直引号", "info");
+      return { changedBlocks: 0, convertedPairs: 0 };
+    }
+    this._pushUndo?.(`直引号转标准中文弯引号 (${convertedPairs} 对)`);
+    blockOps.forEach((op) => {
+      if (!op.isTable) {
+        op.blk.text = op.out;
+        delete op.blk.html;
+      }
+    });
+    cellOps.forEach((op) => {
+      op.cell.display = op.out;
+      if (!op.cell.formula && typeof op.cell.value === "string") op.cell.value = op.out;
+      delete op.cell.html;
+    });
+    this.renderStage?.();
+    showToast(`已转换 ${blockOps.length} 个区块中的 ${convertedPairs} 对直引号为标准中文弯引号`, "ok");
+    return { changedBlocks: blockOps.length, convertedPairs };
   }
 
   /**

@@ -15254,6 +15254,8 @@ export class SheetDesigner {
       { id: "abc_pareto", label: "选区数值列一键生成 ABC 帕累托分类与累计占比列", kbd: "", kw: "帕累托 abc 分类 80 20 累计占比 重点 pareto", run: () => this._addAbcParetoColumns() },
       { id: "merge_adj_same", label: "选区按列一键合并纵向相邻相同值单元格", kbd: "", kw: "合并 相同 连续 单元格 台账 分组 merge adjacent", run: () => this._mergeAdjacentIdenticalInSelection() },
       { id: "append_stats_block", label: "选区底部一键追加 4 行统计公式块 (合计/均值/最大/最小)", kbd: "", kw: "统计 汇总 合计 均值 最大 最小 summary stats block", run: () => this._appendSummaryStatsBlock() },
+      { id: "batch_round_sel", label: "选区数值批量精确舍入消尾差 (四舍五入/向上/向下)", kbd: "", kw: "四舍五入 舍入 精度 尾差 取整 round ceil floor", run: () => this._openBatchRoundModal() },
+      { id: "change_case_sel", label: "选区英文/编码大小写与下划线风格转换 (UPPER/lower/snake)", kbd: "", kw: "大写 小写 大小写 编码 驼峰 下划线 case upper lower snake", run: () => this._openChangeCaseModal() },
       { id: "sel_replace", label: "仅限当前选区的精准查找与替换 (不误伤其他列)", kbd: "", kw: "选区 查找 替换 局部 replace selection", run: () => this._openSelectionReplaceModal() },
       { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
@@ -17508,6 +17510,184 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`已在底部追加合计/均值/最大值/最小值 4 行动态公式（覆盖 ${numCols.length} 个数值列）`, "ok");
     return { ok: true, numericCols: numCols.length, startRow: baseRow, endRow: baseRow + 3 };
+  }
+
+  /**
+   * 借鉴财务/电量结算消除尾差痛点：将选区内数值按指定精度真实舍入（round / ceil / floor，跳过公式与非数字文本，单步撤销）
+   */
+  _batchRoundSelection(digits = 2, mode = "round") {
+    if (!this.sheet) return { ok: false, updatedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法批量舍入", "warn");
+      return { ok: false, updatedCount: 0 };
+    }
+    const d = Math.max(0, Math.min(6, Math.floor(Number(digits ?? 2))));
+    const factor = 10 ** d;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const ops = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell || cell.value === undefined || cell.value === null) continue;
+        const s = String(cell.value).trim();
+        if (!s || s.startsWith("=")) continue;
+        const clean = s.replace(/,/g, "");
+        if (!/^[+-]?\d+(\.\d+)?$/.test(clean)) continue;
+        const num = Number(clean);
+        if (!Number.isFinite(num)) continue;
+        let nextNum;
+        if (mode === "ceil") nextNum = Math.ceil(num * factor - 1e-12) / factor;
+        else if (mode === "floor") nextNum = Math.floor(num * factor + 1e-12) / factor;
+        else nextNum = Math.round((num + Number.EPSILON) * factor) / factor;
+        nextNum = Number(nextNum.toFixed(d));
+        if (nextNum !== cell.value) ops.push({ cell, nextNum });
+      }
+    }
+    if (!ops.length) {
+      showToast("选区数值已满足目标精度，无需舍入调整", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    const modeLbl = mode === "ceil" ? "向上取整" : (mode === "floor" ? "向下取整" : "四舍五入");
+    this.snapshot(`选区数值批量${modeLbl} (${d}位 / ${ops.length} 格)`);
+    ops.forEach(({ cell, nextNum }) => { cell.value = nextNum; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${ops.length} 个数值的 ${d} 位小数${modeLbl}（尾差已消除）`, "ok");
+    return { ok: true, updatedCount: ops.length, digits: d, mode };
+  }
+
+  /** 打开「选区数值批量精确舍入消尾差」弹窗 */
+  _openBatchRoundModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetBatchRoundModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetBatchRoundModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>选区数值精确舍入 (消除尾差)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sbrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>舍入方式</label>
+          <select id="sbrMode" class="input-sm">
+            <option value="round" selected>四舍五入 (ROUND)</option>
+            <option value="ceil">向上取整 (CEIL)</option>
+            <option value="floor">向下取整 (FLOOR)</option>
+          </select>
+          <label>保留小数</label>
+          <select id="sbrDigits" class="input-sm">
+            <option value="0">0 位 (整数)</option>
+            <option value="1">1 位小数</option>
+            <option value="2" selected>2 位小数</option>
+            <option value="3">3 位小数</option>
+            <option value="4">4 位小数</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sbrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sbrRun">应用舍入</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sbrClose").onclick = close;
+    mask.querySelector("#sbrCancel").onclick = close;
+    mask.querySelector("#sbrRun").onclick = () => {
+      this._batchRoundSelection(Number(mask.querySelector("#sbrDigits").value), mask.querySelector("#sbrMode").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel / Power Query 文本转换：将选区英文与编码批量转为全大写 / 全小写 / 词首大写 / snake_case（跳过公式与纯数字，单步撤销）
+   * @param {"upper"|"lower"|"title"|"snake"} mode
+   */
+  _changeSelectionCase(mode = "upper") {
+    if (!this.sheet) return { ok: false, updatedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法转换大小写", "warn");
+      return { ok: false, updatedCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const convert = (s) => {
+      if (mode === "lower") return s.toLowerCase();
+      if (mode === "title") return s.replace(/\b([A-Za-z])([A-Za-z]*)/g, (_, a, b) => a.toUpperCase() + b.toLowerCase());
+      if (mode === "snake") {
+        return s
+          .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+          .replace(/[\s\-]+/g, "_")
+          .replace(/_+/g, "_")
+          .toLowerCase();
+      }
+      return s.toUpperCase();
+    };
+    const ops = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell || typeof cell.value !== "string") continue;
+        const s = cell.value;
+        if (!s.trim() || s.trim().startsWith("=")) continue;
+        if (!/[A-Za-z]/.test(s)) continue;
+        const nextV = convert(s);
+        if (nextV !== s) ops.push({ cell, nextV });
+      }
+    }
+    if (!ops.length) {
+      showToast("选区未检测到需要转换大小写的英文/编码单元格", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    this.snapshot(`选区文本大小写转换 (${mode} / ${ops.length} 格)`);
+    ops.forEach(({ cell, nextV }) => { cell.value = nextV; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${ops.length} 个单元格的文本风格转换`, "ok");
+    return { ok: true, updatedCount: ops.length, mode };
+  }
+
+  /** 打开「选区英文/编码大小写与命名风格转换」弹窗 */
+  _openChangeCaseModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetChangeCaseModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetChangeCaseModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>英文 / 编码大小写与风格转换</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scc2Close">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>目标风格</label>
+          <select id="scc2Mode" class="input-sm">
+            <option value="upper" selected>全大写 (EQ_01_MW)</option>
+            <option value="lower">全小写 (eq_01_mw)</option>
+            <option value="title">单词首字母大写 (Power Station)</option>
+            <option value="snake">下划线命名 (power_station)</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="scc2Cancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="scc2Run">应用转换</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scc2Close").onclick = close;
+    mask.querySelector("#scc2Cancel").onclick = close;
+    mask.querySelector("#scc2Run").onclick = () => {
+      this._changeSelectionCase(mask.querySelector("#scc2Mode").value);
+      close();
+    };
   }
 
   /**

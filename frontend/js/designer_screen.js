@@ -5665,6 +5665,8 @@ export class ScreenDesigner {
       { id: "center_grp_h", label: "选中组件组合整体水平居中到画布", kbd: "", kw: "水平 居中 画布 组合 center", run: () => this.centerSelectionGroupOnCanvas("h") },
       { id: "dock_grp_top", label: "选中组件组合整体贴靠画布顶边 (留安全距)", kbd: "", kw: "贴边 顶边 停靠 组合 dock top", run: () => this.dockSelectionGroupToEdge("top") },
       { id: "dock_grp_bottom", label: "选中组件组合整体贴靠画布底边 (留安全距)", kbd: "", kw: "贴边 底边 停靠 组合 dock bottom", run: () => this.dockSelectionGroupToEdge("bottom") },
+      { id: "mirror_clone_h", label: "选中组件沿画布中轴线水平对称镜像克隆", kbd: "", kw: "镜像 对称 克隆 左右 双翼 mirror clone", run: () => this.mirrorCloneSelectionAcrossCanvas("h") },
+      { id: "show_all_hidden", label: "一键恢复显示本页所有隐藏组件", kbd: "", kw: "显示 隐藏 恢复 可见 show all hidden visible", run: () => this.showAllHiddenWidgets(false) },
       { id: "fix_naming", label: "全大屏重复 objectName 去重与空白标题规范修复", kbd: "", kw: "命名 去重 重复 标题 objectName hygiene fix", run: () => this.fixScreenNamingHygiene() },
       { id: "page_tpl_io", label: "当前子页模板 JSON 导出 / 导入为新子页 (含联动)", kbd: "", kw: "子页 模板 导出 导入 复用 page template json", run: () => this.openPageTemplateIoModal() },
       { id: "duplicate_array", label: "选中组件 N×M 等距阵列克隆 (批量生成监测卡)", kbd: "", kw: "阵列 克隆 批量 复制 网格 matrix array duplicate", run: () => this.openDuplicateArrayModal() },
@@ -7813,6 +7815,77 @@ export class ScreenDesigner {
     this.renderInspector?.();
     showToast(`命名体检修复完成：去重 objectName ${dedupedObjNames} 处，补齐空白标题 ${filledTitles} 处`, "ok");
     return { ok: true, dedupedObjNames, filledTitles };
+  }
+
+  /**
+   * 借鉴双翼对称大屏搭建：将选中顶层组件沿画布水平中轴 (h) 或垂直中轴 (v) 一键镜像克隆出完整对称副本（单步撤销）
+   * @param {"h"|"v"} axis
+   */
+  mirrorCloneSelectionAcrossCanvas(axis = "h") {
+    const idSet = new Set();
+    if (this.multiSelected && this.multiSelected.size) this.multiSelected.forEach((id) => idSet.add(id));
+    else if (this.selectedId) idSet.add(this.selectedId);
+    const list = (this.widgets || []).filter((w) => idSet.has(w.id) && !w.parentId);
+    if (!list.length) {
+      showToast("请先选中至少 1 个顶层组件再执行画布中轴镜像克隆", "info");
+      return { ok: false, createdCount: 0, ids: [] };
+    }
+    const cfg = this.dashboard?.config || {};
+    const cw = Math.max(320, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(240, Number(cfg.canvas?.height || cfg.height || 720));
+    const isV = axis === "v";
+
+    this.snapshot(`沿画布中轴${isV ? "垂直" : "水平"}镜像克隆 (${list.length} 项)`);
+    let maxZ = Math.max(...(this.widgets || []).map((x) => Number(x.zIndex || 1)), 1);
+    const usedObj = new Set((this.widgets || []).map((x) => x.objectName).filter(Boolean));
+    const ts = Date.now().toString(36);
+    const newIds = [];
+
+    list.forEach((src, idx) => {
+      const copy = JSON.parse(JSON.stringify(src));
+      copy.id = `w_mir_${ts}_${idx}_${Math.random().toString(36).slice(2, 4)}`;
+      if (isV) {
+        copy.y = Math.max(0, Math.round(ch - Number(src.y || 0) - Number(src.h || 80)));
+      } else {
+        copy.x = Math.max(0, Math.round(cw - Number(src.x || 0) - Number(src.w || 160)));
+      }
+      copy.zIndex = ++maxZ;
+      if (copy.objectName) {
+        let k = 2;
+        let cand = `${copy.objectName}_mir`;
+        while (usedObj.has(cand)) cand = `${copy.objectName}_mir${k++}`;
+        usedObj.add(cand);
+        copy.objectName = cand;
+      }
+      this.widgets.push(copy);
+      newIds.push(copy.id);
+    });
+
+    this.selectedId = newIds[0];
+    this.multiSelected = new Set(newIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已沿画布中轴${isV ? "垂直" : "水平"}镜像克隆 ${newIds.length} 个对称组件`, "ok");
+    return { ok: true, createdCount: newIds.length, ids: newIds, axis: isV ? "v" : "h" };
+  }
+
+  /**
+   * 借鉴图层显隐快速复位：一键恢复显示本页所有隐藏组件（visible === false，默认不强显弹窗以避免遮挡，单步撤销）
+   */
+  showAllHiddenWidgets(includeDialogs = false) {
+    const hidden = (this.widgets || []).filter((w) =>
+      w && w.visible === false && (includeDialogs || w.type !== "ctrl_dialog")
+    );
+    if (!hidden.length) {
+      showToast("当前页无隐藏的常规组件", "info");
+      return { ok: false, restoredCount: 0 };
+    }
+    this.snapshot(`恢复显示本页全部隐藏组件 (${hidden.length} 项)`);
+    hidden.forEach((w) => { w.visible = true; });
+    this.multiSelected = new Set(hidden.map((w) => w.id));
+    this.selectedId = hidden[0].id;
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已恢复显示 ${hidden.length} 个隐藏组件`, "ok");
+    return { ok: true, restoredCount: hidden.length, ids: hidden.map((w) => w.id) };
   }
 
   /**
@@ -10630,6 +10703,7 @@ export class ScreenDesigner {
       })),
       { id: "save_snippet", label: "收藏为复用模块" },
       { id: "duplicate_array", label: "⊞ N×M 等距阵列克隆…" },
+      { id: "mirror_clone_h", label: "⇆ 沿画布中轴镜像克隆" },
       { id: "morph_widget", label: "⇄ 原地无损转换类型…" },
       { id: "export_frag", label: "📤 导出局部片段 (JSON)…" },
       ...(this.multiSelected && this.multiSelected.size === 2 ? [{ id: "swap_two", label: "⇄ 互换两选中组件位置" }] : []),
@@ -10921,6 +10995,9 @@ export class ScreenDesigner {
       } else if (act === "duplicate_array") {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         this.openDuplicateArrayModal();
+      } else if (act === "mirror_clone_h") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.mirrorCloneSelectionAcrossCanvas("h");
       } else if (act === "morph_widget") {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         this.openMorphWidgetModal();

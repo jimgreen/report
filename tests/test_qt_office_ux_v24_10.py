@@ -7098,3 +7098,204 @@ console.log("ROUND34_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "执行摘要" in xml_s and 'w:fill="EFF6FF"' in xml_s
+
+
+def test_round35_qt_mirror_showall_sheet_round_case_and_doc_imgresize_quotes_e2e():
+    """第 35 轮全栈真运行态与真导出测试：Qt 画布中轴镜像克隆与全显隐藏组件、Excel 精确舍入消尾差与大小写转换真 .xlsx 反读、Word 统一图片宽度与中文弯引号真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 沿画布水平中轴镜像克隆 + 一键恢复显示全部常规隐藏组件（跳过弹窗）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 35,
+  config: {
+    canvas: { width: 1200, height: 700 },
+    pages: [{
+      name: "主屏",
+      widgets: [
+        { id: "left_1", type: "kpi", title: "左翼指标", objectName: "kpi_left", x: 40, y: 80, w: 260, h: 120, style: {} },
+        { id: "hid_1", type: "kpi", title: "隐藏卡", visible: false, x: 40, y: 220, w: 200, h: 90, style: {} },
+        { id: "dlg_1", type: "ctrl_dialog", title: "弹窗", visible: false, x: 300, y: 150, w: 400, h: 300, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "left_1";
+scr.multiSelected = new Set(["left_1"]);
+const mc = scr.mirrorCloneSelectionAcrossCanvas("h");
+assert.equal(mc.ok, true);
+assert.equal(mc.createdCount, 1);
+const mirW = scr.widgets.find((w) => w.id === mc.ids[0]);
+// x' = 1200 - 40 - 260 = 900
+assert.equal(mirW.x, 900);
+assert.equal(mirW.y, 80);
+assert.equal(mirW.objectName, "kpi_left_mir");
+
+const sh = scr.showAllHiddenWidgets(false);
+assert.equal(sh.ok, true);
+assert.equal(sh.restoredCount, 1);
+assert.equal(scr.widgets.find((w) => w.id === "hid_1").visible, true);
+assert.equal(scr.widgets.find((w) => w.id === "dlg_1").visible, false); // 弹窗保持隐藏不遮挡
+
+// 2. Excel 精确舍入消尾差 + 英文/编码大小写与下划线风格转换
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 35,
+  config: {
+    sheets: [{
+      name: "结算",
+      rows: 5,
+      cols: 3,
+      cells: {
+        "0,0": { value: "电量" },       "0,1": { value: "编码" },
+        "1,0": { value: 123.456789 },  "1,1": { value: "eq-01 mw" },
+        "2,0": { value: 10.004 },      "2,1": { value: "PowerStation" },
+        "3,0": { value: "=SUM(A2:A3)" }, "3,1": { value: "=UPPER(B2)" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 0 };
+const br = rpt._batchRoundSelection(2, "round");
+assert.equal(br.ok, true);
+assert.equal(br.updatedCount, 2);
+assert.strictEqual(rpt.sheet.cells["1,0"].value, 123.46);
+assert.strictEqual(rpt.sheet.cells["2,0"].value, 10);
+assert.equal(rpt.sheet.cells["3,0"].value, "=SUM(A2:A3)"); // 公式未篡改
+
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 1 };
+const cc1 = rpt._changeSelectionCase("snake");
+assert.equal(cc1.ok, true);
+assert.equal(rpt.sheet.cells["1,1"].value, "eq_01_mw");
+assert.equal(rpt.sheet.cells["2,1"].value, "power_station");
+assert.equal(rpt.sheet.cells["3,1"].value, "=UPPER(B2)"); // 公式保护
+
+const cc2 = rpt._changeSelectionCase("upper");
+assert.equal(cc2.ok, true);
+assert.equal(rpt.sheet.cells["1,1"].value, "EQ_01_MW");
+
+// 3. Word 全文图片统一宽度居中 + 中文直引号转弯引号（保护代码块与 #{...}）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p1", type: "paragraph", text: '本次执行"春季检修"计划，标记为\'重点项目\'，表达式：#{ds["key"]}。' },
+    { id: "cd1", type: "code", lang: "python", text: 'x = "keep_code_quotes"' },
+    { id: "im1", type: "image", width: 220, align: "left", caption: "图1" },
+    { id: "im2", type: "image", width: 610, align: "right", caption: "图2" },
+  ],
+};
+const sq = doc._normalizeSmartQuotes();
+assert.equal(sq.changedBlocks, 1);
+assert.equal(sq.convertedPairs, 2);
+assert.equal(doc.config.blocks[0].text, '本次执行“春季检修”计划，标记为‘重点项目’，表达式：#{ds["key"]}。');
+assert.equal(doc.config.blocks[1].text, 'x = "keep_code_quotes"'); // 代码块严格保护
+
+const ri = doc._batchResizeAllImages(460, "center");
+assert.equal(ri.ok, true);
+assert.equal(ri.updatedImages, 2);
+assert.equal(doc.config.blocks[2].width, 460);
+assert.equal(doc.config.blocks[2].align, "center");
+assert.equal(doc.config.blocks[3].width, 460);
+assert.equal(doc.config.blocks[3].align, "center");
+
+// 命令面板三端均收录第 35 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("mirror_clone_h") && scrIds.includes("show_all_hidden"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("batch_round_sel") && shIds.includes("change_case_sel"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("batch_resize_imgs") && docIds.includes("norm_smart_quotes"));
+
+console.log("ROUND35_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-35 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND35_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 消尾差后数值与大写编码真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "结算",
+            "rows": 4, "cols": 2,
+            "cells": {
+                "0,0": {"value": "电量"}, "0,1": {"value": "编码"},
+                "1,0": {"value": 123.46}, "1,1": {"value": "EQ_01_MW"},
+                "2,0": {"value": 10},     "2,1": {"value": "POWER_STATION"},
+                "3,0": {"value": "=SUM(A2:A3)"}, "3,1": {"value": "合计"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["A4"].value) - 133.46) < 1e-6
+    assert ws["B2"].value == "EQ_01_MW"
+
+    # 5. Word 中文弯引号真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "本次执行“春季检修”计划，标记为‘重点项目’。"},
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round35_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "“春季检修”" in xml_s and "‘重点项目’" in xml_s
