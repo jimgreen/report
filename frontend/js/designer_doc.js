@@ -3297,6 +3297,7 @@ export class DocDesigner {
         item("exportTableCsv", "📤 导出此表为 CSV"),
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
+        item("tableToBullets", "≡ 转为结构化条目列表"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3352,6 +3353,7 @@ export class DocDesigner {
         item("exportTableCsv", "📤 导出此表为 CSV"),
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
+        item("tableToBullets", "≡ 转为结构化条目列表"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3405,6 +3407,7 @@ export class DocDesigner {
         item("exportTableCsv", "📤 导出此表为 CSV"),
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
+        item("tableToBullets", "≡ 转为结构化条目列表"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4698,6 +4701,9 @@ export class DocDesigner {
     } else if (act === "autoFitTblCols") {
       const res = this._autoFitStaticTableColWidths(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
+    } else if (act === "tableToBullets") {
+      this._convertStaticTableToBulletList(bid, { skipUndo: true });
+      return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
       const k = `${sel.r1},${sel.c1}`;
@@ -19393,6 +19399,7 @@ export class DocDesigner {
       { id: "expr_inspect", label: "清点全文 #{...} 动态绑定并批量换数据集", kbd: "", kw: "绑定 表达式 数据集 替换", run: () => this._openExpressionsInspectorModal() },
       { id: "batch_highlight", label: "全文关键词批量荧光高亮 / 清除高亮", kbd: "", kw: "高亮 荧光 关键词 标注", run: () => this._openBatchHighlightModal() },
       { id: "extract_acronyms", label: "自动提取英文缩略语并在文末生成术语表", kbd: "", kw: "缩略语 术语表 索引 词汇", run: () => this._insertAcronymsGlossaryTable() },
+      { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
@@ -19466,6 +19473,115 @@ export class DocDesigner {
     });
     render();
     setTimeout(() => inp.focus(), 10);
+  }
+
+  /**
+   * 借鉴 Word 报告摘录：以静态表格首行为字段名，将每一数据行自动转为结构化条目列表插入表后（支持 replaceTable 替换原表，单步撤销）
+   */
+  _convertStaticTableToBulletList(bid, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法转换表格", "warn"); return { ok: false, createdCount: 0 }; }
+    const blks = this.config?.blocks || [];
+    const idx = blks.findIndex((b) => b && b.id === bid && b.type === "table");
+    const blk = idx >= 0 ? blks[idx] : null;
+    const g = blk?.staticGrid;
+    if (!g || !g.cells || Number(g.rows || 0) < 2) {
+      showToast("静态表格数据行不足，无法转为条目列表", "info");
+      return { ok: false, createdCount: 0 };
+    }
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    const headers = Array.from({ length: cols }, (_, c) => String(g.cells[`0,${c}`]?.display ?? g.cells[`0,${c}`]?.value ?? "").trim());
+    const ts = Date.now().toString(36);
+    const newParas = [];
+    for (let r = 1; r < rows; r++) {
+      const vals = Array.from({ length: cols }, (_, c) => String(g.cells[`${r},${c}`]?.display ?? g.cells[`${r},${c}`]?.value ?? "").trim());
+      if (vals.every((v) => !v)) continue;
+      let line = "";
+      if (vals[0]) {
+        const rest = [];
+        for (let c = 1; c < cols; c++) {
+          if (!vals[c]) continue;
+          rest.push(headers[c] ? `${headers[c]} ${vals[c]}` : vals[c]);
+        }
+        line = rest.length ? `${vals[0]}：${rest.join("；")}` : vals[0];
+      } else {
+        line = vals.map((v, c) => (v ? (headers[c] ? `${headers[c]} ${v}` : v) : "")).filter(Boolean).join("；");
+      }
+      newParas.push({
+        id: `b_li_${ts}_${r}`,
+        type: "paragraph",
+        listType: opts.ordered ? "ol" : "ul",
+        text: line,
+      });
+    }
+    if (!newParas.length) {
+      showToast("表格数据区为空", "info");
+      return { ok: false, createdCount: 0 };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`静态表转结构化条目列表 (${newParas.length} 条)`);
+    if (opts.replaceTable) blks.splice(idx, 1, ...newParas);
+    else blks.splice(idx + 1, 0, ...newParas);
+    this.selectedBlockId = newParas[0].id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已将表格数据转为 ${newParas.length} 条结构化列表段落`, "ok");
+    return { ok: true, createdCount: newParas.length };
+  }
+
+  /**
+   * 借鉴政企/工业正式报告规范：一键在文末插入标准四级签审栏（编制 / 校核 / 审核 / 批准 + 签字 + 意见 + 当日日期，单步撤销）
+   */
+  _insertApprovalSignOffTable(opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法插入签审表", "warn"); return { ok: false }; }
+    if (!this.config) return { ok: false };
+    const now = new Date();
+    const today = opts.date || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const roles = Array.isArray(opts.roles) && opts.roles.length ? opts.roles : ["编制", "校核", "审核", "批准"];
+    const ts = Date.now().toString(36);
+    this._pushUndo?.("插入标准报告签审栏");
+
+    const hdrSt = { bold: true, bg: "#EFF6FF", border: true, align: "center" };
+    const cells = {
+      "0,0": { display: "审签环节", value: "审签环节", style: hdrSt },
+      "0,1": { display: "责任人签字", value: "责任人签字", style: hdrSt },
+      "0,2": { display: "审签意见", value: "审签意见", style: hdrSt },
+      "0,3": { display: "日期", value: "日期", style: hdrSt },
+    };
+    roles.forEach((role, idx) => {
+      const r = idx + 1;
+      cells[`${r},0`] = { display: role, value: role, style: { border: true, bold: true, align: "center", bg: "#F8FAFC" } };
+      cells[`${r},1`] = { display: "", value: "", style: { border: true, align: "center" } };
+      cells[`${r},2`] = { display: "", value: "", style: { border: true, align: "left" } };
+      cells[`${r},3`] = { display: today, value: today, style: { border: true, align: "center" } };
+    });
+    const tblId = `b_sign_${ts}`;
+    this.config.blocks.push(
+      { id: `b_sign_h_${ts}`, type: "heading", level: 2, text: "审签栏" },
+      {
+        id: tblId,
+        type: "table",
+        title: "报告审签表",
+        align: "left",
+        layoutMode: "inline",
+        columns: ["审签环节", "责任人签字", "审签意见", "日期"],
+        maxRows: roles.length + 1,
+        staticGrid: {
+          rows: roles.length + 1,
+          cols: 4,
+          colWidths: { "0": 96, "1": 130, "2": 264, "3": 130 },
+          cells,
+          merges: [],
+          tblStyle: "grid",
+          tblStyleKey: "grid",
+          styleOpts: { headerRow: true, bandedRows: false },
+        },
+      }
+    );
+    this.selectedBlockId = tblId;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast("已在文末插入标准编制/校核/审核/批准签审表", "ok");
+    return { ok: true, tableId: tblId, date: today };
   }
 
   /**

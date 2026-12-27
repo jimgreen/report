@@ -7334,7 +7334,7 @@ export class SheetDesigner {
 
       for (let pass = 0; pass < 5; pass++) {
         const prev = s;
-        s = s.replace(/\b(SUM|AVERAGE|AVG|COUNT|COUNTA|MAX|MIN|MEDIAN|STDEV|LARGE|SMALL|RANK|SUBTOTAL|SUMPRODUCT|ROUND|ROUNDUP|ROUNDDOWN|ABS|INT|MOD|POWER|SQRT|YOY|MOM|AND|OR|NOT|ISBLANK|ISNUMBER|SUMIF|SUMIFS|COUNTIF|COUNTIFS|AVERAGEIF|TEXTJOIN|CONCAT|CONCATENATE|SUBSTITUTE|LEFT|RIGHT|MID|LEN|UPPER|LOWER|TRIM|TODAY|YEAR|MONTH|DAY|DATEDIF|EDATE|EOMONTH|MATCH|INDEX)\(([^()]*)\)/gi, (full, fn, argStr) => {
+        s = s.replace(/\b(SUM|AVERAGE|AVG|COUNT|COUNTA|MAX|MIN|MEDIAN|STDEV|LARGE|SMALL|RANK|SUBTOTAL|SUMPRODUCT|ROUND|ROUNDUP|ROUNDDOWN|ABS|INT|MOD|POWER|SQRT|YOY|MOM|RMBUPPER|AND|OR|NOT|ISBLANK|ISNUMBER|SUMIF|SUMIFS|COUNTIF|COUNTIFS|AVERAGEIF|TEXTJOIN|CONCAT|CONCATENATE|SUBSTITUTE|LEFT|RIGHT|MID|LEN|UPPER|LOWER|TRIM|TODAY|YEAR|MONTH|DAY|DATEDIF|EDATE|EOMONTH|MATCH|INDEX)\(([^()]*)\)/gi, (full, fn, argStr) => {
           const f = fn.toUpperCase();
           const args = splitArgs(argStr);
           if (f === "TODAY") {
@@ -7465,6 +7465,44 @@ export class SheetDesigner {
             const cur = toNum(evalArgVal(args[0])), base = toNum(evalArgVal(args[1]));
             if (cur === null || base === null || base === 0) return "0";
             return String(Math.round(((cur - base) / Math.abs(base)) * 10000) / 100);
+          }
+          if (f === "RMBUPPER") {
+            const val = toNum(evalArgVal(args[0]));
+            if (val === null) return JSON.stringify("");
+            const neg = val < 0 ? "负" : "";
+            const n = Math.round(Math.abs(val) * 100);
+            const digits = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
+            const intUnits = ["", "拾", "佰", "仟"];
+            const bigUnits = ["", "万", "亿", "兆"];
+            let intPart = Math.floor(n / 100);
+            const jiao = Math.floor((n % 100) / 10);
+            const fen = n % 10;
+            let intStr = "";
+            if (intPart === 0) intStr = "零元";
+            else {
+              let grpIdx = 0;
+              while (intPart > 0) {
+                const grp = intPart % 10000;
+                if (grp > 0) {
+                  let gs = ""; let zeroFlag = false;
+                  for (let p = 0; p < 4; p++) {
+                    const d = Math.floor(grp / Math.pow(10, p)) % 10;
+                    if (d === 0) { if (gs && !zeroFlag) { gs = "零" + gs; zeroFlag = true; } }
+                    else { gs = digits[d] + intUnits[p] + gs; zeroFlag = false; }
+                  }
+                  intStr = gs + bigUnits[grpIdx] + intStr;
+                } else if (intStr && !intStr.startsWith("零")) {
+                  intStr = "零" + intStr;
+                }
+                intPart = Math.floor(intPart / 10000);
+                grpIdx++;
+              }
+              intStr = intStr.replace(/零+$/g, "") + "元";
+            }
+            const decStr = (jiao === 0 && fen === 0)
+              ? "整"
+              : `${jiao ? `${digits[jiao]}角` : "零"}${fen ? `${digits[fen]}分` : ""}`;
+            return JSON.stringify(`${neg}${intStr}${decStr}`);
           }
           if (f === "MOD" || f === "POWER" || f === "SQRT") {
             const a0 = toNum(evalArgVal(args[0])) ?? 0;
@@ -15195,6 +15233,9 @@ export class SheetDesigner {
   getSheetActionCatalog() {
     return [
       { id: "grade_bucket", label: "派生数据分档 / 评级公式列 (IF分箱)", kbd: "", kw: "分档 评级 分箱 负载 绩效 if", run: () => this._openGradeBucketModal() },
+      { id: "rmb_upper", label: "派生中文财务大写金额列 (=RMBUPPER)", kbd: "", kw: "大写 金额 财务 人民币 rmb", run: () => this._addRmbUpperColumn() },
+      { id: "quick_filter", label: "按关键字快速筛选并隐藏非匹配行", kbd: "", kw: "筛选 过滤 关键字 隐藏行 filter", run: () => this._openQuickFilterModal() },
+      { id: "unhide_all", label: "一键恢复显示全表全部隐藏行与列", kbd: "", kw: "取消隐藏 恢复 显示 隐藏 unhide", run: () => this._unhideAllRowsAndCols() },
       { id: "color_scale", label: "选区热力三色阶着色 (Heatmap)", kbd: "", kw: "热力 色阶 配色 颜色 heatmap", run: () => this._openColorScaleModal() },
       { id: "formula_audit", label: "生成全工作簿「公式审计清单」新表", kbd: "", kw: "公式 清单 审计 绑定 audit", run: () => this._buildFormulaAuditSheet() },
       { id: "growth_rate", label: "派生环比增长率列 (MoM %)", kbd: "", kw: "环比 增速 增长率 同比 percent", run: () => this._addGrowthRateColumn() },
@@ -15286,6 +15327,156 @@ export class SheetDesigner {
     });
     render();
     setTimeout(() => inp.focus(), 10);
+  }
+
+  /**
+   * 借鉴 Excel 财务凭证规范：在选中金额列右侧一键派生原生 =RMBUPPER(B2) 中文财务大写公式列（前后端与 .xlsx 导出一致，单步撤销）
+   */
+  _addRmbUpperColumn() {
+    if (!this.sheet) return null;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const colL = colToLetters(srcCol);
+    this.snapshot("生成财务大写金额列 (RMBUPPER)");
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    if (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value) {
+      cells[`${r1 - 1},${dstCol}`] = {
+        value: "大写金额",
+        style: { bold: true, bg: "#EFF6FF", border: true, align: "center" },
+      };
+    }
+    let formulaCount = 0;
+    for (let r = r1; r <= r2; r++) {
+      cells[`${r},${dstCol}`] = {
+        value: `=RMBUPPER(${colL}${r + 1})`,
+        style: { border: true, align: "left" },
+      };
+      formulaCount++;
+    }
+    this.sheet.colWidths = this.sheet.colWidths || {};
+    if (!this.sheet.colWidths[dstCol] || this.sheet.colWidths[dstCol] < 190) {
+      this.sheet.colWidths[dstCol] = 210;
+    }
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已在 ${colToLetters(dstCol)} 列生成 ${formulaCount} 条中文财务大写公式`, "ok");
+    return { ok: true, dstCol, formulaCount };
+  }
+
+  /**
+   * 借鉴 Excel 自动筛选：保留首行表头，按关键字一键将不包含关键字的数据行加入 hiddenRows（与 .xlsx/CSV 导出同步生效，单步撤销）
+   */
+  _quickFilterRowsByKeyword(keyword, opts = {}) {
+    if (!this.sheet) return { ok: false, hiddenCount: 0, visibleCount: 0 };
+    const kw = String(keyword || "").trim();
+    if (!kw) return { ok: false, hiddenCount: 0, visibleCount: 0 };
+    const needle = opts.caseSensitive ? kw : kw.toLowerCase();
+    const hasHeader = opts.hasHeader !== false;
+    const startRow = hasHeader ? 1 : 0;
+    const totalRows = Math.max(1, Number(this.sheet.rows || 14));
+    const totalCols = Math.max(1, Number(this.sheet.cols || 10));
+    const cells = this.sheet.cells || {};
+
+    let maxUsedR = startRow;
+    Object.entries(cells).forEach(([k, v]) => {
+      if (v?.value === undefined || v?.value === null || String(v.value).trim() === "") return;
+      const rr = Number(k.split(",")[0]);
+      if (rr > maxUsedR) maxUsedR = rr;
+    });
+    const endRow = Math.min(totalRows - 1, maxUsedR);
+    const hideList = [];
+    let visibleCount = 0;
+    for (let r = startRow; r <= endRow; r++) {
+      let hit = false;
+      for (let c = 0; c < totalCols; c++) {
+        const v = cells[`${r},${c}`]?.value;
+        if (v === undefined || v === null || v === "") continue;
+        const s = opts.caseSensitive ? String(v) : String(v).toLowerCase();
+        if (s.includes(needle)) { hit = true; break; }
+      }
+      if (hit) visibleCount++;
+      else hideList.push(r);
+    }
+
+    this.snapshot(`按关键字「${kw.slice(0, 12)}」筛选行`);
+    this.sheet.hiddenRows = hideList;
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`筛选完成：保留 ${visibleCount} 行匹配记录，隐藏 ${hideList.length} 行（可用「恢复隐藏」一键还原）`, "ok");
+    return { ok: true, hiddenCount: hideList.length, visibleCount };
+  }
+
+  /** 打开 Excel 风格「关键字快速筛选隐藏行」弹窗 */
+  _openQuickFilterModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetQuickFilterModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetQuickFilterModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按关键字快速筛选行</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sqfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:60px;color:var(--text-secondary);">关键字</label>
+            <input class="ctrl-input" id="sqfKw" placeholder="输入需保留行的关键字（如：华东 / 紧急）..." style="flex:1;" />
+          </div>
+          <div style="display:flex;gap:14px;padding-left:68px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="sqfHdr" checked />保留首行表头</label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="sqfCase" />区分大小写</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sqfReset">显示全部行</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="sqfCancel">取消</button>
+            <button type="button" class="btn btn-xs btn-primary" id="sqfRun">执行筛选</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sqfClose").onclick = close;
+    mask.querySelector("#sqfCancel").onclick = close;
+    const kwInp = mask.querySelector("#sqfKw");
+    mask.querySelector("#sqfReset").onclick = () => { this._unhideAllRowsAndCols(); close(); };
+    mask.querySelector("#sqfRun").onclick = () => {
+      const kw = kwInp.value.trim();
+      if (!kw) { showToast("请输入筛选关键字", "info"); return; }
+      this._quickFilterRowsByKeyword(kw, {
+        hasHeader: mask.querySelector("#sqfHdr").checked,
+        caseSensitive: mask.querySelector("#sqfCase").checked,
+      });
+      close();
+    };
+    setTimeout(() => kwInp.focus(), 10);
+  }
+
+  /** 一键取消隐藏当前工作表全部隐藏行与隐藏列（单步可撤销） */
+  _unhideAllRowsAndCols() {
+    if (!this.sheet) return { rowsRestored: 0, colsRestored: 0 };
+    const rCnt = Array.isArray(this.sheet.hiddenRows) ? this.sheet.hiddenRows.length : 0;
+    const cCnt = Array.isArray(this.sheet.hiddenCols) ? this.sheet.hiddenCols.length : 0;
+    if (!rCnt && !cCnt) {
+      showToast("当前工作表暂无隐藏行或隐藏列", "info");
+      return { rowsRestored: 0, colsRestored: 0 };
+    }
+    this.snapshot(`恢复全部隐藏行列 (${rCnt} 行 / ${cCnt} 列)`);
+    this.sheet.hiddenRows = [];
+    this.sheet.hiddenCols = [];
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已恢复显示 ${rCnt} 个隐藏行、${cCnt} 个隐藏列`, "ok");
+    return { rowsRestored: rCnt, colsRestored: cCnt };
   }
 
   /**

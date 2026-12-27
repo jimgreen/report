@@ -4240,3 +4240,209 @@ console.log("ROUND22_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "w:tblGrid" in xml_s and "运行正常" in xml_s
+
+
+def test_round23_qt_scalegroup_resetcol_sheet_rmb_filter_and_doc_bullets_signoff_e2e():
+    """第 23 轮全栈真运行态与真导出测试：Qt 组合等比缩放与还原主题配色、Excel 财务大写(=RMBUPPER)与关键字筛选真 .xlsx 反读、Word 表格转条目与标准签审表真 .docx 导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 多选组合等比缩放 (1.5x) + 一键清除硬编码颜色还原主题
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 23,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [{
+      name: "总控页",
+      widgets: [
+        { id: "a", type: "kpi", title: "卡A", x: 100, y: 100, w: 200, h: 100, style: { bg: "#FFFFFF", color: "#000000", bindVar: "v1" } },
+        { id: "b", type: "kpi", title: "卡B", x: 320, y: 100, w: 200, h: 100, style: { borderColor: "#CBD5E1" } },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["a", "b"]);
+const sc = scr.scaleSelectionGroup(1.5);
+assert.equal(sc.ok, true);
+assert.equal(scr.widgets[0].x, 100);
+assert.equal(scr.widgets[0].w, 300);
+assert.equal(scr.widgets[0].h, 150);
+assert.equal(scr.widgets[1].x, 100 + Math.round(220 * 1.5)); // 430
+assert.equal(scr.widgets[1].w, 300);
+
+const rst = scr.resetInlineColorsToTheme("all");
+assert.equal(rst.clearedProps, 3);
+assert.equal(rst.touchedWidgets, 2);
+assert.equal(scr.widgets[0].style.bg, undefined);
+assert.equal(scr.widgets[0].style.bindVar, "v1"); // 保留非颜色属性
+
+// 2. Excel 财务中文大写金额列 (=RMBUPPER) 设计态求值 + 关键字快速过滤隐藏行 & 全部恢复
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 23,
+  config: {
+    sheets: [{
+      name: "财务凭证",
+      rows: 6,
+      cols: 5,
+      hiddenRows: [],
+      hiddenCols: [],
+      cells: {
+        "0,0": { value: "区域" }, "0,1": { value: "金额" },
+        "1,0": { value: "华东" }, "1,1": { value: 1234.5 },
+        "2,0": { value: "华北" }, "2,1": { value: 500 },
+        "3,0": { value: "华东" }, "3,1": { value: 88 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 1 };
+const rmb = rpt._addRmbUpperColumn();
+assert.equal(rmb.ok, true);
+assert.equal(rmb.dstCol, 2);
+assert.equal(rpt.sheet.cells["1,2"].value, "=RMBUPPER(B2)");
+const rmbEval = rpt._evalDesignStaticFormula("=RMBUPPER(B2)", 0, rpt.sheet, new Map());
+assert.equal(rmbEval, "壹仟贰佰叁拾肆元伍角");
+
+// 关键字过滤「华东」-> 隐藏第 2 行（华北），保留第 1、3 行
+const qf = rpt._quickFilterRowsByKeyword("华东", { hasHeader: true });
+assert.equal(qf.ok, true);
+assert.equal(qf.visibleCount, 2);
+assert.deepEqual(rpt.sheet.hiddenRows, [2]);
+const uh = rpt._unhideAllRowsAndCols();
+assert.equal(uh.rowsRestored, 1);
+assert.deepEqual(rpt.sheet.hiddenRows, []);
+
+// 3. Word 静态表格转结构化条目列表 + 文末插入标准四级签审栏
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [{
+    id: "t1",
+    type: "table",
+    staticGrid: {
+      rows: 3,
+      cols: 3,
+      cells: {
+        "0,0": { display: "机组" }, "0,1": { display: "状态" }, "0,2": { display: "出力" },
+        "1,0": { display: "1#机组" }, "1,1": { display: "运行" }, "1,2": { display: "200MW" },
+        "2,0": { display: "2#机组" }, "2,1": { display: "备用" }, "2,2": { display: "0MW" },
+      },
+    },
+  }],
+};
+const bl = doc._convertStaticTableToBulletList("t1");
+assert.equal(bl.ok, true);
+assert.equal(bl.createdCount, 2);
+assert.equal(doc.config.blocks[1].listType, "ul");
+assert.equal(doc.config.blocks[1].text, "1#机组：状态 运行；出力 200MW");
+
+const so = doc._insertApprovalSignOffTable({ date: "2026-12-28" });
+assert.equal(so.ok, true);
+const signTbl = doc.config.blocks.find((b) => b.id === so.tableId);
+assert.equal(signTbl.staticGrid.rows, 5);
+assert.equal(signTbl.staticGrid.cells["1,0"].display, "编制");
+assert.equal(signTbl.staticGrid.cells["4,0"].display, "批准");
+assert.equal(signTbl.staticGrid.cells["1,3"].display, "2026-12-28");
+
+console.log("ROUND23_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-23 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND23_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel =RMBUPPER(B2) + hiddenRows 真 .xlsx 反读 + Word 签审表真 .docx 导出
+    r_out = render_report({
+        "sheets": [{
+            "name": "凭证",
+            "rows": 3, "cols": 3,
+            "hiddenRows": [2],
+            "cells": {
+                "0,0": {"value": "区域"}, "0,1": {"value": "金额"}, "0,2": {"value": "大写金额"},
+                "1,0": {"value": "华东"}, "1,1": {"value": 1234.5}, "1,2": {"value": "=RMBUPPER(B2)"},
+                "2,0": {"value": "华北"}, "2,1": {"value": 500}, "2,2": {"value": "=RMBUPPER(B3)"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert "壹仟贰佰叁拾肆元伍角" in str(ws["C2"].value)
+    assert ws.row_dimensions[3].hidden is True
+
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "sign1", "type": "table", "title": "报告审签表",
+            "staticGrid": {
+                "rows": 3, "cols": 4,
+                "cells": {
+                    "0,0": {"display": "审签环节"}, "0,1": {"display": "责任人签字"}, "0,2": {"display": "审签意见"}, "0,3": {"display": "日期"},
+                    "1,0": {"display": "编制"}, "1,1": {"display": ""}, "1,2": {"display": ""}, "1,3": {"display": "2026-12-28"},
+                    "2,0": {"display": "批准"}, "2,1": {"display": ""}, "2,2": {"display": ""}, "2,3": {"display": "2026-12-28"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("signoff_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "审签环节" in xml_s and "批准" in xml_s and "2026-12-28" in xml_s

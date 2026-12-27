@@ -5428,13 +5428,18 @@ export class ScreenDesigner {
               </table>
             ` : `<div style="padding:18px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`}
           </div>
-          <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs" id="brcResetTheme" title="清除所有硬编码背景/边框/文字色以响应暗色或浅色主题皮肤">还原主题配色</button>
             <button type="button" class="btn btn-xs" id="brcDone">关闭</button>
           </div>
         </div>`;
       const close = () => mask.remove();
       mask.querySelector("#brcClose").onclick = close;
       mask.querySelector("#brcDone").onclick = close;
+      mask.querySelector("#brcResetTheme").onclick = () => {
+        this.resetInlineColorsToTheme("all");
+        renderBody();
+      };
       mask.querySelectorAll("[data-brc-apply]").forEach((btn) => {
         btn.onclick = () => {
           const idx = btn.dataset.brcApply;
@@ -5643,6 +5648,8 @@ export class ScreenDesigner {
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
       { id: "fill_canvas_w", label: "多选顶层组件等宽平分铺满画布宽度", kbd: "", kw: "铺满 平分 等宽 画布", run: () => this.stretchSelectionToCanvasWidth() },
+      { id: "scale_group", label: "按比例整体缩放多选组合 (0.75× ~ 1.5×)", kbd: "", kw: "缩放 等比 组合 放大 缩小 scale", run: () => this.openScaleSelectionModal() },
+      { id: "reset_colors", label: "一键清除硬编码颜色还原当前主题皮肤", kbd: "", kw: "还原 主题 皮肤 清除颜色 reset color", run: () => this.resetInlineColorsToTheme("all") },
       { id: "sync_style", label: "以主选组件为母版同步外观样式", kbd: "", kw: "同步 样式 外观 样式刷", run: () => this.syncStyleFromPrimary() },
       { id: "auto_tab", label: "按视觉顺序自动重排全页 Tab 焦点序", kbd: "", kw: "焦点 tab 顺序 输入框", run: () => { const n = this.autoAssignTabOrder(); showToast(n ? `已重排 ${n} 项 Tab 焦点序` : "暂无可聚焦控件", n ? "ok" : "info"); } },
       { id: "auto_objname", label: "批量按 Qt 规范分配 objectName", kbd: "", kw: "对象名 objectName 命名", run: () => { const n = this.autoAssignObjectNames(); showToast(n ? `已规范 ${n} 个对象名` : "全部已规范", n ? "ok" : "info"); } },
@@ -5720,6 +5727,121 @@ export class ScreenDesigner {
     });
     render();
     setTimeout(() => inp.focus(), 10);
+  }
+
+  /**
+   * 借鉴 Figma Scale (K) / PowerPoint 组合缩放：以多选外接矩形左上角为原点，按比例同步缩放同层未锁定组件的相对坐标与宽高（单步撤销）
+   */
+  scaleSelectionGroup(factor = 1.2) {
+    const f = Number(factor || 1);
+    if (!Number.isFinite(f) || f <= 0.1 || f > 5 || Math.abs(f - 1) < 1e-4) {
+      return { ok: false, count: 0, factor: f };
+    }
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个未锁定组件再执行组合等比缩放", "info");
+      return { ok: false, count: 0, factor: f };
+    }
+    const baseParent = list[0].parentId || null;
+    if (list.some((w) => (w.parentId || null) !== baseParent)) {
+      showToast("组合等比缩放仅支持同一层级的组件", "warn");
+      return { ok: false, count: 0, factor: f };
+    }
+    const originX = Math.min(...list.map((w) => Number(w.x || 0)));
+    const originY = Math.min(...list.map((w) => Number(w.y || 0)));
+
+    this.snapshot(`组合等比缩放 (${f}×, ${list.length} 项)`);
+    list.forEach((w) => {
+      w.x = Math.round(originX + (Number(w.x || 0) - originX) * f);
+      w.y = Math.round(originY + (Number(w.y || 0) - originY) * f);
+      w.w = Math.max(24, Math.round(Number(w.w || 120) * f));
+      w.h = Math.max(20, Math.round(Number(w.h || 40) * f));
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${list.length} 个选中组件整体缩放 ${f}×`, "ok");
+    return { ok: true, count: list.length, factor: f };
+  }
+
+  /** 打开「多选组合等比缩放」选择弹窗 */
+  openScaleSelectionModal() {
+    const cnt = this.multiSelected ? this.multiSelected.size : 0;
+    if (cnt < 2) {
+      showToast("请先多选至少 2 个组件再执行等比缩放", "info");
+      return;
+    }
+    const old = document.getElementById("biScaleGrpModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biScaleGrpModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>多选组合等比缩放 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${cnt} 项)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bsgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">缩放倍率</label>
+            <select class="ctrl-select" id="bsgFactor" style="flex:1;">
+              <option value="0.75">0.75×（缩小 25%）</option>
+              <option value="0.85">0.85×（缩小 15%）</option>
+              <option value="0.9">0.90×（缩小 10%）</option>
+              <option value="1.1" selected>1.10×（放大 10%）</option>
+              <option value="1.25">1.25×（放大 25%）</option>
+              <option value="1.5">1.50×（放大 50%）</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bsgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bsgRun">立即缩放</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bsgClose").onclick = close;
+    mask.querySelector("#bsgCancel").onclick = close;
+    mask.querySelector("#bsgRun").onclick = () => {
+      this.scaleSelectionGroup(Number(mask.querySelector("#bsgFactor").value));
+      close();
+    };
+  }
+
+  /**
+   * 借鉴主题皮肤无痛切换：一键清除组件上残留的硬编码颜色属性 (bg/background/color/textColor/borderColor)，还原由当前大屏主题接管（单步撤销）
+   */
+  resetInlineColorsToTheme(scope = "all") {
+    const pages = scope === "page"
+      ? [this.pages?.[this.activePageIdx]].filter(Boolean)
+      : (this.pages || []);
+    const keys = ["bg", "background", "color", "textColor", "borderColor"];
+    const ops = [];
+    const touched = new Set();
+    pages.forEach((pg) => {
+      (pg.widgets || []).forEach((w) => {
+        if (!w || w.locked || !w.style || typeof w.style !== "object") return;
+        keys.forEach((k) => {
+          if (w.style[k] !== undefined && w.style[k] !== "") {
+            ops.push({ st: w.style, k });
+            touched.add(w.id);
+          }
+        });
+      });
+    });
+    if (!ops.length) {
+      showToast("所有未锁定组件均已遵循主题皮肤，无硬编码颜色", "info");
+      return { clearedProps: 0, touchedWidgets: 0 };
+    }
+    this.snapshot(`清除 ${ops.length} 处硬编码颜色并还原主题`);
+    ops.forEach(({ st, k }) => { delete st[k]; });
+    this.renderAll?.();
+    showToast(`已清除 ${touched.size} 个组件的硬编码颜色并还原主题皮肤`, "ok");
+    return { clearedProps: ops.length, touchedWidgets: touched.size };
   }
 
   /**
@@ -8542,6 +8664,7 @@ export class ScreenDesigner {
         { id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" },
         { id: "grid_arrange", label: "⊞ 自由画布宫格排布…" },
         { id: "fill_canvas_w", label: "↔ 等宽平分铺满画布宽度" },
+        { id: "scale_group", label: "⤢ 等比缩放选中组合…" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
       ] : []),
@@ -8822,6 +8945,8 @@ export class ScreenDesigner {
         this.openGridArrangeModal();
       } else if (act === "fill_canvas_w") {
         this.stretchSelectionToCanvasWidth();
+      } else if (act === "scale_group") {
+        this.openScaleSelectionModal();
       } else if (act === "wrap_dialog") {
         this.openWrapDialogModal();
       } else if (act === "sync_style") {
