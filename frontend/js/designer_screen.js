@@ -5638,6 +5638,8 @@ export class ScreenDesigner {
       { id: "find_replace", label: "全大屏跨子页查找与批量替换", kbd: "Ctrl+H", kw: "查找 替换 文本 find replace", run: () => this.openScreenFindReplaceModal() },
       { id: "locator", label: "跨页 / 跨弹窗快速定位对象", kbd: "Ctrl+Shift+O", kw: "定位 搜索 组件 locator", run: () => this.openWidgetLocatorModal() },
       { id: "var_audit", label: "双作用域内存变量读写追踪与孤立体检", kbd: "", kw: "变量 vars 内存 追踪 体检", run: () => this.openVarsUsageModal() },
+      { id: "gen_var_form", label: "从内存变量一键自动生成参数配置表单面板", kbd: "", kw: "内存变量 表单 自动生成 bindVar form vars", run: () => this.generateFormFromMemoryVars() },
+      { id: "batch_transform", label: "多选组件批量像素微调与统一尺寸 (ΔX/ΔY/W/H)", kbd: "", kw: "微调 坐标 偏移 统一 宽高 尺寸 transform delta", run: () => this.openBatchTransformModal() },
       { id: "layout_audit", label: "全大屏组件越界与重叠几何体检", kbd: "", kw: "越界 重叠 几何 体检 audit", run: () => this.openLayoutAuditModal() },
       { id: "bulk_table", label: "批量组件属性表格编辑器", kbd: "", kw: "批量 属性 表格 坐标 宽高", run: () => this.openBulkPropertyTableModal(false) },
       { id: "font_scale", label: "全大屏字号一键整体放大 / 缩小", kbd: "", kw: "字号 字体 放大 缩小 font", run: () => this.openGlobalFontScaleModal() },
@@ -6803,6 +6805,225 @@ export class ScreenDesigner {
       if (res.ok) close();
     };
     setTimeout(() => mask.querySelector("#brfNew")?.focus(), 10);
+  }
+
+  /**
+   * 借鉴 Qt Designer 表单向导理念：自动扫描当前大屏内存变量 (config.vars + config.varSchema)，
+   * 一键生成封装在 ctrl_group_box 中的双列 QFormLayout 参数配置表单（自动按类型匹配 switch/select/input 并双向 bindVar，单步撤销）
+   */
+  generateFormFromMemoryVars(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, fieldCount: 0, containerId: null };
+    const cfg = this.dashboard.config;
+    const varMap = new Map();
+    // 1. 采集 config.varSchema（兼容数组与对象两种形态）
+    const rawSchema = Array.isArray(cfg.varSchema)
+      ? cfg.varSchema
+      : (cfg.varSchema && typeof cfg.varSchema === "object"
+        ? Object.entries(cfg.varSchema).map(([name, meta]) => ({ name, ...(meta && typeof meta === "object" ? meta : {}) }))
+        : []);
+    rawSchema.forEach((s) => {
+      const key = String(s?.name || s?.key || "").trim();
+      if (!key) return;
+      varMap.set(key, {
+        key,
+        label: String(s.label || s.title || key).trim(),
+        type: String(s.type || "").toLowerCase(),
+        defaultValue: s.defaultValue ?? s.default ?? "",
+        options: Array.isArray(s.options) ? s.options : null,
+      });
+    });
+    // 2. 补充 config.vars 中尚未在 varSchema 声明的变量
+    if (cfg.vars && typeof cfg.vars === "object") {
+      Object.entries(cfg.vars).forEach(([k, v]) => {
+        const key = String(k || "").trim();
+        if (!key) return;
+        if (!varMap.has(key)) {
+          const inferredType = typeof v === "boolean" ? "boolean" : (typeof v === "number" ? "number" : "string");
+          varMap.set(key, { key, label: key, type: inferredType, defaultValue: v, options: null });
+        } else if (varMap.get(key).defaultValue === "" && v !== undefined) {
+          varMap.get(key).defaultValue = v;
+        }
+      });
+    }
+    const items = [...varMap.values()];
+    if (!items.length) {
+      showToast("当前大屏尚未定义任何内存变量（请先在内存变量面板中添加）", "info");
+      return { ok: false, fieldCount: 0, containerId: null };
+    }
+
+    this.snapshot(`从内存变量自动生成参数表单 (${items.length} 项)`);
+    const ts = Date.now().toString(36);
+    const padX = 16;
+    const topPad = 42;
+    const rowH = 42;
+    const lblW = 110;
+    const ctrlW = 220;
+    const colGap = 12;
+    const boxW = padX * 2 + lblW + colGap + ctrlW;
+    const boxH = topPad + items.length * rowH + 16;
+    const startX = Math.round(Number(opts.x ?? 40));
+    const startY = Math.round(Number(opts.y ?? 60));
+    let maxZ = Math.max(...(this.widgets || []).map((x) => Number(x.zIndex || 1)), 1);
+
+    const containerId = `w_varform_${ts}`;
+    const defBoxStyle = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("ctrl_group_box") || {}) : {};
+    const groupBox = {
+      id: containerId,
+      type: "ctrl_group_box",
+      title: opts.title || "参数配置面板",
+      objectName: `grpVarForm_${ts.slice(-4)}`,
+      x: startX,
+      y: startY,
+      w: boxW,
+      h: boxH,
+      zIndex: ++maxZ,
+      style: { ...defBoxStyle, collapsible: true },
+    };
+    this.widgets.push(groupBox);
+
+    const createdIds = [containerId];
+    items.forEach((it, idx) => {
+      const ry = topPad + idx * rowH;
+      const lblId = `w_vfl_${ts}_${idx}`;
+      this.widgets.push({
+        id: lblId,
+        type: "text",
+        title: it.label,
+        text: `${it.label}：`,
+        objectName: `lbl_${it.key.replace(/[^A-Za-z0-9_]/g, "_")}`,
+        parentId: containerId,
+        x: padX,
+        y: ry + 4,
+        w: lblW,
+        h: 30,
+        zIndex: ++maxZ,
+        style: { fontSize: 13, align: "right" },
+      });
+      createdIds.push(lblId);
+
+      let ctrlType = "ctrl_input";
+      const ctrlStyle = { bindVar: it.key, defaultValue: it.defaultValue };
+      if (it.type === "boolean" || typeof it.defaultValue === "boolean") {
+        ctrlType = "ctrl_switch";
+        ctrlStyle.label = it.label;
+      } else if (Array.isArray(it.options) && it.options.length) {
+        ctrlType = "ctrl_select";
+        ctrlStyle.options = it.options.map((o) => (typeof o === "object" ? o : { label: String(o), value: o }));
+      } else {
+        ctrlStyle.placeholder = `请输入 ${it.label}`;
+      }
+      const defCtrl = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle(ctrlType) || {}) : {};
+      const ctrlId = `w_vfc_${ts}_${idx}`;
+      this.widgets.push({
+        id: ctrlId,
+        type: ctrlType,
+        title: it.label,
+        objectName: `inp_${it.key.replace(/[^A-Za-z0-9_]/g, "_")}`,
+        parentId: containerId,
+        x: padX + lblW + colGap,
+        y: ry,
+        w: ctrlType === "ctrl_switch" ? 140 : ctrlW,
+        h: 36,
+        zIndex: ++maxZ,
+        style: { ...defCtrl, ...ctrlStyle },
+      });
+      createdIds.push(ctrlId);
+    });
+
+    this.selectedId = containerId;
+    this.multiSelected = new Set([containerId]);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已从 ${items.length} 个内存变量自动生成参数配置表单面板`, "ok");
+    return { ok: true, fieldCount: items.length, containerId, createdIds };
+  }
+
+  /**
+   * 借鉴 CAD / Qt 精细像素批量微调：对选中未锁定组件统一施加坐标增量 (dx/dy)、尺寸增量 (dw/dh) 或直接覆盖宽高 (setW/setH)（单步撤销）
+   */
+  batchTransformSelection(params = {}) {
+    const idSet = new Set();
+    if (this.multiSelected && this.multiSelected.size) this.multiSelected.forEach((id) => idSet.add(id));
+    else if (this.selectedId) idSet.add(this.selectedId);
+    const list = (this.widgets || []).filter((w) => idSet.has(w.id) && !w.locked);
+    if (!list.length) {
+      showToast("请先选中至少 1 个未锁定组件再执行批量微调", "info");
+      return { ok: false, count: 0 };
+    }
+    const dx = Number(params.dx || 0);
+    const dy = Number(params.dy || 0);
+    const dw = Number(params.dw || 0);
+    const dh = Number(params.dh || 0);
+    const hasSetW = params.setW !== undefined && params.setW !== null && String(params.setW).trim() !== "";
+    const hasSetH = params.setH !== undefined && params.setH !== null && String(params.setH).trim() !== "";
+    const setW = hasSetW ? Math.max(16, Math.round(Number(params.setW))) : null;
+    const setH = hasSetH ? Math.max(16, Math.round(Number(params.setH))) : null;
+    if (!dx && !dy && !dw && !dh && !setW && !setH) {
+      showToast("请输入至少一项有效的坐标偏移或尺寸数值", "info");
+      return { ok: false, count: 0 };
+    }
+    this.snapshot(`批量像素微调 (${list.length} 项)`);
+    list.forEach((w) => {
+      if (dx) w.x = Math.round(Number(w.x || 0) + dx);
+      if (dy) w.y = Math.round(Number(w.y || 0) + dy);
+      if (setW !== null) w.w = setW;
+      else if (dw) w.w = Math.max(16, Math.round(Number(w.w || 120) + dw));
+      if (setH !== null) w.h = setH;
+      else if (dh) w.h = Math.max(16, Math.round(Number(w.h || 60) + dh));
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已完成 ${list.length} 个组件的批量坐标与尺寸微调`, "ok");
+    return { ok: true, count: list.length };
+  }
+
+  /** 打开「多选组件批量像素微调与统一尺寸」弹窗 */
+  openBatchTransformModal() {
+    const cnt = this.multiSelected?.size || (this.selectedId ? 1 : 0);
+    if (!cnt) { showToast("请先选中要微调的组件", "info"); return; }
+    const old = document.getElementById("biBatchTransformModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biBatchTransformModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>批量坐标微调与统一尺寸 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${cnt} 项)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bbtClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:86px 1fr 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>坐标偏移 Δ</label>
+          <input id="bbtDx" type="number" value="0" class="input-sm" placeholder="ΔX (px)" />
+          <input id="bbtDy" type="number" value="0" class="input-sm" placeholder="ΔY (px)" />
+          <label>尺寸增减 Δ</label>
+          <input id="bbtDw" type="number" value="0" class="input-sm" placeholder="ΔW (px)" />
+          <input id="bbtDh" type="number" value="0" class="input-sm" placeholder="ΔH (px)" />
+          <label>统一覆盖宽高</label>
+          <input id="bbtSetW" type="number" min="16" class="input-sm" placeholder="留空不覆盖 W" />
+          <input id="bbtSetH" type="number" min="16" class="input-sm" placeholder="留空不覆盖 H" />
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bbtCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bbtRun">应用微调</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bbtClose").onclick = close;
+    mask.querySelector("#bbtCancel").onclick = close;
+    mask.querySelector("#bbtRun").onclick = () => {
+      const res = this.batchTransformSelection({
+        dx: Number(mask.querySelector("#bbtDx").value || 0),
+        dy: Number(mask.querySelector("#bbtDy").value || 0),
+        dw: Number(mask.querySelector("#bbtDw").value || 0),
+        dh: Number(mask.querySelector("#bbtDh").value || 0),
+        setW: mask.querySelector("#bbtSetW").value,
+        setH: mask.querySelector("#bbtSetH").value,
+      });
+      if (res.ok) close();
+    };
   }
 
   /**
@@ -9631,6 +9852,7 @@ export class ScreenDesigner {
         { id: "stack_tight_h", label: "⇥ 水平零间距无缝紧贴" },
         { id: "stack_tight_v", label: "⤓ 垂直零间距无缝紧贴" },
         { id: "scale_group", label: "⤢ 等比缩放选中组合…" },
+        { id: "batch_transform", label: "⌖ 批量像素微调与统一尺寸…" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
         { id: "wrap_tabs", label: "🗂 封装为 QTabWidget 多页签容器" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
@@ -9926,6 +10148,8 @@ export class ScreenDesigner {
         this.stackSelectionTightly("vertical");
       } else if (act === "scale_group") {
         this.openScaleSelectionModal();
+      } else if (act === "batch_transform") {
+        this.openBatchTransformModal();
       } else if (act === "wrap_dialog") {
         this.openWrapDialogModal();
       } else if (act === "wrap_tabs") {

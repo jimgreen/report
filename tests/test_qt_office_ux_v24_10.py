@@ -5662,3 +5662,274 @@ console.log("ROUND28_NODE_PASS");
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "运行负荷（详见表1）稳定在220(MW)。" in xml_s
     assert "项（含税）" in xml_s and "值(kV)" in xml_s
+
+
+def test_round29_qt_varform_transform_sheet_extract_series_and_doc_subtotals_cmtsum_e2e():
+    """第 29 轮全栈真运行态与真导出测试：Qt 内存变量自动生成双列表单与批量微调尺寸、Excel 混合文本提取与等差/月份序列真 .xlsx 反读、Word 分组小计行与批注跟踪表真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 从内存变量一键生成双列 QFormLayout 参数面板 + 多选组件批量像素微调与统一尺寸
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 29,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    vars: { target_mw: 220, auto_agc: true },
+    varSchema: [
+      { name: "dispatch_mode", label: "调度模式", type: "string", default: "经济调度", options: ["经济调度", "调峰模式"] },
+      { name: "auto_agc", label: "AGC自动", type: "boolean", default: true },
+    ],
+    pages: [{
+      name: "参数页",
+      widgets: [
+        { id: "k1", type: "kpi", title: "卡1", x: 100, y: 50, w: 200, h: 90, style: {} },
+        { id: "k2", type: "kpi", title: "卡2", x: 320, y: 50, w: 180, h: 110, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const gf = scr.generateFormFromMemoryVars({ title: "运行参数配置" });
+assert.equal(gf.ok, true);
+assert.equal(gf.fieldCount, 3); // dispatch_mode, auto_agc, target_mw
+const box = scr.widgets.find((w) => w.id === gf.containerId);
+assert.equal(box.type, "ctrl_group_box");
+const children = scr.widgets.filter((w) => w.parentId === gf.containerId);
+const ctrls = children.filter((w) => w.type !== "text");
+assert.equal(ctrls.length, 3);
+assert.equal(ctrls.find((c) => c.style.bindVar === "dispatch_mode").type, "ctrl_select");
+assert.equal(ctrls.find((c) => c.style.bindVar === "auto_agc").type, "ctrl_switch");
+assert.equal(ctrls.find((c) => c.style.bindVar === "target_mw").type, "ctrl_input");
+
+// 批量像素微调：k1/k2 整体右移 20px、统一高度为 120px
+scr.multiSelected = new Set(["k1", "k2"]);
+const bt = scr.batchTransformSelection({ dx: 20, dy: -10, setH: 120 });
+assert.equal(bt.ok, true);
+assert.equal(bt.count, 2);
+assert.equal(scr.widgets.find((w) => w.id === "k1").x, 120);
+assert.equal(scr.widgets.find((w) => w.id === "k1").y, 40);
+assert.equal(scr.widgets.find((w) => w.id === "k1").h, 120);
+assert.equal(scr.widgets.find((w) => w.id === "k2").x, 340);
+assert.equal(scr.widgets.find((w) => w.id === "k2").h, 120);
+
+// 2. Excel 混合文本智能提取 + 选区等差/月份/季度序列填充
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 29,
+  config: {
+    sheets: [{
+      name: "清洗",
+      rows: 6,
+      cols: 5,
+      cells: {
+        "0,0": { value: "告警原文" },
+        "1,0": { value: "主变温度异常：82.5℃（上限75）" },
+        "2,0": { value: "#3机组出力 120.5MW（满发）" },
+        "3,0": { value: "母线电压：112kV（正常）" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 0 };
+const exNum = rpt._extractFromSelectionText("number");
+assert.equal(exNum.ok, true);
+assert.equal(exNum.extractedCount, 3);
+assert.strictEqual(rpt.sheet.cells["1,1"].value, 82.5);
+assert.strictEqual(rpt.sheet.cells["2,1"].value, 3); // 首个纯数值
+assert.strictEqual(rpt.sheet.cells["3,1"].value, 112);
+
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 0 };
+const exBrk = rpt._extractFromSelectionText("brackets");
+assert.equal(exBrk.ok, true);
+assert.equal(rpt.sheet.cells["1,1"].value, "上限75");
+assert.equal(rpt.sheet.cells["2,1"].value, "满发");
+
+// 按月递增序列（跨年 2026-11 -> 2027-02）
+rpt.sel = { r1: 1, c1: 2, r2: 4, c2: 2 };
+const fsM = rpt._fillSeriesInSelection({ type: "month", start: "2026-11", step: 1 });
+assert.equal(fsM.ok, true);
+assert.deepEqual(fsM.values, ["2026-11", "2026-12", "2027-01", "2027-02"]);
+assert.equal(rpt.sheet.cells["4,2"].value, "2027-02");
+
+// 季度递增序列
+rpt.sel = { r1: 1, c1: 3, r2: 4, c2: 3 };
+const fsQ = rpt._fillSeriesInSelection({ type: "quarter", start: "2026Q3", step: 1 });
+assert.equal(fsQ.ok, true);
+assert.deepEqual(fsQ.values, ["2026Q3", "2026Q4", "2027Q1", "2027Q2"]);
+
+// 3. Word 静态表格按首列分组插入小计行 + 全文批注汇总生成文末「审阅意见跟踪表」
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    {
+      id: "p1",
+      type: "paragraph",
+      text: "一季度电厂负荷运行平稳，各片区指标均达成预期。",
+      comments: [
+        { author: "张总工", text: "请补充同期同比增幅数据", resolved: false },
+        { author: "李校核", text: "表内单位已核实无误", resolved: true },
+      ],
+    },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 6,
+        cols: 3,
+        cells: {
+          "0,0": { display: "片区" }, "0,1": { display: "站点" }, "0,2": { display: "电量" },
+          "1,0": { display: "东区" }, "1,1": { display: "东A站" }, "1,2": { display: "120", value: "120" },
+          "2,0": { display: "东区" }, "2,1": { display: "东B站" }, "2,2": { display: "180", value: "180" },
+          "3,0": { display: "西区" }, "3,1": { display: "西A站" }, "3,2": { display: "250", value: "250" },
+          "4,0": { display: "西区" }, "4,1": { display: "西B站" }, "4,2": { display: "150", value: "150" },
+          "5,0": { display: "合计" }, "5,1": { display: "" },      "5,2": { display: "700", value: "700" },
+        },
+      },
+    },
+  ],
+};
+const gs = doc._insertStaticTableGroupSubtotals("t1", 0);
+assert.equal(gs.ok, true);
+assert.equal(gs.insertedRows, 2);
+assert.equal(gs.totalRows, 8);
+const tg = doc.config.blocks[1].staticGrid;
+assert.equal(tg.cells["3,0"].display, "东区 小计");
+assert.equal(tg.cells["3,2"].display, "300");
+assert.equal(tg.cells["3,2"].style.bg, "#F1F5F9");
+assert.equal(tg.cells["6,0"].display, "西区 小计");
+assert.equal(tg.cells["6,2"].display, "400");
+assert.equal(tg.cells["7,0"].display, "合计"); // 保留原总计行在末尾
+
+const cs = doc._insertCommentsSummaryTable();
+assert.equal(cs.ok, true);
+assert.equal(cs.count, 2);
+const cTbl = doc.config.blocks[doc.config.blocks.length - 1];
+assert.equal(cTbl.type, "table");
+assert.equal(cTbl.staticGrid.rows, 3);
+assert.equal(cTbl.staticGrid.cells["1,2"].display, "张总工");
+assert.equal(cTbl.staticGrid.cells["1,4"].display, "待处理");
+assert.equal(cTbl.staticGrid.cells["2,4"].display, "已关闭");
+
+// 命令面板三端均收录第 29 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_var_form") && scrIds.includes("batch_transform"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("extract_from_text") && shIds.includes("fill_series"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_group_subtotals") && docIds.includes("comments_summary_tbl"));
+
+console.log("ROUND29_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-29 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND29_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 混合文本提取纯数值 + 月份序列真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "清洗结果",
+            "rows": 3, "cols": 3,
+            "cells": {
+                "0,0": {"value": "月份"}, "0,1": {"value": "提取数值"}, "0,2": {"value": "状态"},
+                "1,0": {"value": "2026-12", "style": {"format": "text"}}, "1,1": {"value": 82.5}, "1,2": {"value": "上限75"},
+                "2,0": {"value": "2027-01", "style": {"format": "text"}}, "2,1": {"value": 112}, "2,2": {"value": "正常"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["A2"].value == "2026-12" and ws["A3"].value == "2027-01"
+    assert ws["B2"].value == 82.5 and ws["B3"].value == 112
+
+    # 5. Word 分组小计行 + 审阅意见批注跟踪表真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {
+                "id": "t1", "type": "table", "title": "片区分组表",
+                "staticGrid": {
+                    "rows": 3, "cols": 2,
+                    "cells": {
+                        "0,0": {"display": "片区"}, "0,1": {"display": "电量"},
+                        "1,0": {"display": "东区"}, "1,1": {"display": "300"},
+                        "2,0": {"display": "东区 小计", "style": {"bold": True, "bg": "#F1F5F9"}},
+                        "2,1": {"display": "300", "style": {"bold": True, "bg": "#F1F5F9", "align": "right"}},
+                    },
+                },
+            },
+            {
+                "id": "t2", "type": "table", "title": "审阅意见与批注跟踪表",
+                "staticGrid": {
+                    "rows": 2, "cols": 3,
+                    "cells": {
+                        "0,0": {"display": "批注人"}, "0,1": {"display": "审阅意见内容"}, "0,2": {"display": "处理状态"},
+                        "1,0": {"display": "张总工"}, "1,1": {"display": "请补充同期同比增幅数据"}, "1,2": {"display": "待处理"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round29_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "东区 小计" in xml_s and 'w:fill="F1F5F9"' in xml_s and "请补充同期同比增幅数据" in xml_s

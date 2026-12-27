@@ -3302,6 +3302,7 @@ export class DocDesigner {
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         item("insertIndexCol", "🔢 最左侧插入序号列"),
         item("fmtColNums", "№ 统一当前列数值格式…"),
+        item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3362,6 +3363,7 @@ export class DocDesigner {
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         item("insertIndexCol", "🔢 最左侧插入序号列"),
         item("fmtColNums", "№ 统一当前列数值格式…"),
+        item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3420,6 +3422,7 @@ export class DocDesigner {
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         item("insertIndexCol", "🔢 最左侧插入序号列"),
         item("fmtColNums", "№ 统一当前列数值格式…"),
+        item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4728,6 +4731,9 @@ export class DocDesigner {
     } else if (act === "fmtColNums") {
       this._openFormatTableNumModal(bid, sel.c1);
       return;
+    } else if (act === "insertGroupSubtotals") {
+      const res = this._insertStaticTableGroupSubtotals(bid, sel.c1, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
       const k = `${sel.r1},${sel.c1}`;
@@ -19432,6 +19438,8 @@ export class DocDesigner {
       { id: "shift_headings", label: "章节 / 全文多级标题一键整体升级或降级 (H1↔H6)", kbd: "", kw: "标题 升级 降级 大纲 章节 promote demote heading", run: () => this._openShiftHeadingsModal() },
       { id: "tbl_insert_index_col", label: "当前静态表格最左侧一键插入递增序号列", kbd: "", kw: "表格 序号列 编号 插入列 index", run: () => this._runInsertIndexColOnActiveTable() },
       { id: "tbl_fmt_col_nums", label: "当前静态表格数值列一键统一千分位 / 小数位格式", kbd: "", kw: "表格 千分位 小数 百分比 货币 数值格式 number", run: () => this._openFormatTableNumModal() },
+      { id: "tbl_group_subtotals", label: "当前静态表格按首列分组自动插入小计行", kbd: "", kw: "表格 分组 小计 汇总 求和 group subtotal", run: () => this._runGroupSubtotalsOnActiveTable() },
+      { id: "comments_summary_tbl", label: "一键汇总全文批注生成文末「审阅意见跟踪表」", kbd: "", kw: "批注 审阅 意见 汇总 跟踪表 comment review", run: () => this._insertCommentsSummaryTable() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
       { id: "merge_broken", label: "智能合并 PDF/网页复制导致的段落硬断行", kbd: "", kw: "合并 断行 换行 pdf 粘贴", run: () => this._mergeBrokenParagraphLines() },
@@ -20325,6 +20333,190 @@ export class DocDesigner {
     this.renderStage?.();
     showToast(`已规范 ${blockOps.length} 个区块中的 ${fixedCount} 处混用括号`, "ok");
     return { changedBlocks: blockOps.length, fixedCount };
+  }
+
+  /**
+   * 借鉴财务/工程统计表分组汇总规范：按静态表格指定分组列（默认第 0 列）连续相同值边界自动插入「XX 小计」行，
+   * 对每组数值列自动求和并加粗浅灰底纹，原生兼容 .docx 导出（跳过首行表头与表尾总计行，单步撤销）
+   */
+  _insertStaticTableGroupSubtotals(bid, groupColIdx = 0, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法插入分组小计行", "warn"); return { ok: false, insertedRows: 0 }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false, insertedRows: 0 };
+    if (Array.isArray(g.merges) && g.merges.length) {
+      showToast("含合并单元格的静态表暂不支持自动插入分组小计行，请先拆分合并格", "info");
+      return { ok: false, insertedRows: 0 };
+    }
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    if (rows < 3 || cols < 2) {
+      showToast("静态表格至少需要表头与 2 行明细数据才可插入分组小计", "info");
+      return { ok: false, insertedRows: 0 };
+    }
+    const gCol = Math.max(0, Math.min(cols - 1, Number(groupColIdx || 0)));
+    const parseNum = (cell) => {
+      if (!cell || cell.formula) return null;
+      const s = String(cell.value ?? cell.display ?? "").trim().replace(/[,¥$￥%\s]/g, "");
+      if (!/^[+-]?\d+(\.\d+)?$/.test(s)) return null;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    // 判断表尾是否已有总计行
+    const lastKeyTxt = String(g.cells[`${rows - 1},${gCol}`]?.display ?? g.cells[`${rows - 1},0`]?.display ?? "").trim();
+    const hasGrandTotal = /^(合计|总计|汇总|grand total|total)$/i.test(lastKeyTxt);
+    const dataEnd = hasGrandTotal ? rows - 2 : rows - 1;
+    if (dataEnd < 1) return { ok: false, insertedRows: 0 };
+
+    const outRows = [];
+    // 复制表头行
+    const readRow = (r) => Array.from({ length: cols }, (_, c) => (g.cells[`${r},${c}`] ? JSON.parse(JSON.stringify(g.cells[`${r},${c}`])) : { display: "", value: "", style: { border: true } }));
+    outRows.push(readRow(0));
+
+    let insertedRows = 0;
+    let curGroup = null;
+    let groupRows = [];
+    const flushGroup = () => {
+      if (!groupRows.length) return;
+      const subRow = Array.from({ length: cols }, (_, c) => {
+        if (c === gCol) {
+          const lbl = `${curGroup || "未分组"} 小计`;
+          return { display: lbl, value: lbl, style: { border: true, bold: true, bg: "#F1F5F9", align: "left" } };
+        }
+        let sum = 0;
+        let numCnt = 0;
+        groupRows.forEach((rw) => {
+          const n = parseNum(rw[c]);
+          if (n !== null) { sum += n; numCnt++; }
+        });
+        if (numCnt > 0) {
+          const valStr = Number.isInteger(sum) ? String(sum) : sum.toFixed(2);
+          return { display: valStr, value: valStr, style: { border: true, bold: true, bg: "#F1F5F9", align: "right" } };
+        }
+        return { display: "", value: "", style: { border: true, bold: true, bg: "#F1F5F9" } };
+      });
+      outRows.push(subRow);
+      insertedRows++;
+      groupRows = [];
+    };
+
+    for (let r = 1; r <= dataEnd; r++) {
+      const rw = readRow(r);
+      const grpTxt = String(rw[gCol]?.display ?? rw[gCol]?.value ?? "").trim();
+      // 若本身已是小计行，跳过重复汇总
+      if (/小计$/.test(grpTxt)) {
+        outRows.push(rw);
+        continue;
+      }
+      if (curGroup !== null && grpTxt !== curGroup) flushGroup();
+      curGroup = grpTxt;
+      groupRows.push(rw);
+      outRows.push(rw);
+    }
+    flushGroup();
+    if (hasGrandTotal) outRows.push(readRow(rows - 1));
+
+    if (!insertedRows) {
+      showToast("未识别到可汇总的数据分组", "info");
+      return { ok: false, insertedRows: 0 };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`按第 ${gCol + 1} 列分组插入小计行 (${insertedRows} 组)`);
+    const nextCells = {};
+    outRows.forEach((rw, r) => rw.forEach((cell, c) => { nextCells[`${r},${c}`] = cell; }));
+    g.rows = outRows.length;
+    g.cells = nextCells;
+    blk.maxRows = g.rows;
+    this._recalcStaticTableFormulas?.(blk);
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已按第 ${gCol + 1} 列分组自动插入 ${insertedRows} 行小计`, "ok");
+    }
+    return { ok: true, insertedRows, totalRows: g.rows };
+  }
+
+  /** 从命令面板触发：对当前选中或首个静态表格按首列分组插入小计行 */
+  _runGroupSubtotalsOnActiveTable() {
+    const bid = this._stblSel?.bid || this.selectedBlockId || (this.config?.blocks || []).find((b) => b?.type === "table" && b.staticGrid)?.id;
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
+    if (!blk) { showToast("当前文档未找到可操作的静态表格", "info"); return { ok: false }; }
+    const col = this._stblSel?.bid === blk.id ? Number(this._stblSel.c1 || 0) : 0;
+    return this._insertStaticTableGroupSubtotals(blk.id, col);
+  }
+
+  /**
+   * 借鉴正式文档评审归档流程：收集全文各块批注（及全局批注），在文末自动插入标准「审阅意见跟踪表」静态表格（原生导出 .docx，单步撤销）
+   */
+  _insertCommentsSummaryTable() {
+    if (this.locked) { showToast("当前文档已锁定，无法插入审阅意见跟踪表", "warn"); return { ok: false, count: 0 }; }
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks)) return { ok: false, count: 0 };
+    const rowsData = [];
+    blks.forEach((b, idx) => {
+      if (!b || !Array.isArray(b.comments) || !b.comments.length) return;
+      const snippet = String(b.text || b.title || b.caption || `区块 #${idx + 1}`).replace(/\s+/g, " ").trim().slice(0, 26);
+      b.comments.forEach((cm) => {
+        if (!cm || !String(cm.text || "").trim()) return;
+        rowsData.push({
+          snippet,
+          author: String(cm.author || "审阅人").trim(),
+          text: String(cm.text || "").trim(),
+          status: cm.resolved ? "已关闭" : "待处理",
+        });
+      });
+    });
+    if (Array.isArray(this.config?.comments)) {
+      this.config.comments.forEach((cm) => {
+        if (!cm || !String(cm.text || "").trim()) return;
+        rowsData.push({
+          snippet: String(cm.anchor || cm.snippet || "全文").slice(0, 26),
+          author: String(cm.author || "审阅人").trim(),
+          text: String(cm.text || "").trim(),
+          status: cm.resolved ? "已关闭" : "待处理",
+        });
+      });
+    }
+    if (!rowsData.length) {
+      showToast("当前文档暂无批注可汇总为审阅意见表", "info");
+      return { ok: false, count: 0 };
+    }
+
+    this._pushUndo?.(`文末插入审阅意见跟踪表 (${rowsData.length} 条)`);
+    const ts = Date.now().toString(36);
+    const hdrs = ["序号", "定位段落摘要", "批注人", "审阅意见内容", "处理状态"];
+    const cells = {};
+    hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, value: h, style: { bold: true, bg: "#EFF6FF", align: "center", border: true } };
+    });
+    rowsData.forEach((it, i) => {
+      const r = i + 1;
+      const bg = i % 2 === 1 ? "#F8FAFC" : "";
+      cells[`${r},0`] = { display: String(r), value: String(r), style: { align: "center", border: true, bg } };
+      cells[`${r},1`] = { display: it.snippet, value: it.snippet, style: { align: "left", border: true, bg } };
+      cells[`${r},2`] = { display: it.author, value: it.author, style: { align: "center", border: true, bg } };
+      cells[`${r},3`] = { display: it.text, value: it.text, style: { align: "left", border: true, bg } };
+      cells[`${r},4`] = { display: it.status, value: it.status, style: { align: "center", border: true, bg, color: it.status === "已关闭" ? "#15803D" : "#B45309", bold: true } };
+    });
+    const tblBlk = {
+      id: `b_cmtsum_${ts}`,
+      type: "table",
+      title: "审阅意见与批注跟踪表",
+      caption: "审阅意见与批注跟踪表",
+      autoCaption: true,
+      columns: hdrs,
+      maxRows: rowsData.length + 1,
+      staticGrid: {
+        rows: rowsData.length + 1,
+        cols: 5,
+        colWidths: [48, 160, 76, 236, 76],
+        cells,
+      },
+    };
+    blks.push(tblBlk);
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已在文末生成审阅意见跟踪表（汇总 ${rowsData.length} 条批注）`, "ok");
+    return { ok: true, count: rowsData.length, blockId: tblBlk.id };
   }
 
   /**

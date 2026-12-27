@@ -15244,6 +15244,8 @@ export class SheetDesigner {
       { id: "concat_cols", label: "选区多列按分隔符智能拼接为一列 (分列逆操作)", kbd: "", kw: "拼接 合并列 连接符 concat join merge columns", run: () => this._openConcatColsModal() },
       { id: "reverse_rows", label: "选区行序一键上下反转 (倒序转正序并保表头)", kbd: "", kw: "反转 倒序 正序 行序 翻转 reverse rows", run: () => this._reverseSelectionRows() },
       { id: "split_num_unit", label: "选区智能拆分「数值+单位」为纯数值列与单位列", kbd: "", kw: "拆分 数值 单位 mw kwh 纯数字 求和 split unit", run: () => this._splitNumberAndUnitColumn() },
+      { id: "extract_from_text", label: "选区混合文本智能提取 (纯数值 / 纯中文 / 括号内容)", kbd: "", kw: "提取 数字 中文 括号 清洗 extract regex", run: () => this._openExtractTextModal() },
+      { id: "fill_series", label: "选区快速填充递增序列 (等差数值 / 按天 / 按月 / 季度)", kbd: "", kw: "填充 序列 等差 日期 月份 季度 fill series", run: () => this._openFillSeriesModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
       { id: "clear_comments", label: "一键清空选区全部批注", kbd: "", kw: "清除批注 删除批注 comment", run: () => this._clearSelectionComments() },
@@ -16280,6 +16282,232 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`已生成/刷新「目录」总览表（共收录 ${dataSheets.length} 张工作表）`, "ok");
     return { ok: true, sheetCount: dataSheets.length, tocName };
+  }
+
+  /**
+   * 借鉴 Excel 数据清洗正则提取：从选区混合文本中一键提取纯数值（可直接参与 SUM 求和）、纯中文或括号内文本写入右侧新列（单步撤销）
+   * @param {"number"|"chinese"|"brackets"} mode
+   */
+  _extractFromSelectionText(mode = "number", opts = {}) {
+    if (!this.sheet) return { ok: false, extractedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法提取文本", "warn");
+      return { ok: false, extractedCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const dstCol = c2 + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const hits = [];
+    for (let r = r1; r <= r2; r++) {
+      const cell = cells[`${r},${c1}`];
+      if (!cell || cell.value === undefined || cell.value === null) continue;
+      const s = String(cell.value).trim();
+      if (!s || s.startsWith("=")) continue;
+      let val = null;
+      if (mode === "number") {
+        const m = s.match(/[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[+-]?\d+(?:\.\d+)?/);
+        if (m) {
+          const n = Number(m[0].replace(/,/g, ""));
+          if (Number.isFinite(n)) val = n;
+        }
+      } else if (mode === "chinese") {
+        const parts = s.match(/[\u4e00-\u9fff]+/g);
+        if (parts && parts.length) val = parts.join("");
+      } else if (mode === "brackets") {
+        const m = s.match(/[（(]([^()（）]+)[）)]/);
+        if (m && m[1].trim()) val = m[1].trim();
+      }
+      if (val !== null) hits.push({ r, val });
+    }
+    if (!hits.length) {
+      showToast("选区未匹配到可提取内容", "info");
+      return { ok: false, extractedCount: 0 };
+    }
+
+    const modeTitle = mode === "number" ? "提取数值" : (mode === "chinese" ? "提取中文" : "提取括号内容");
+    this.snapshot(`${modeTitle} (${hits.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    // 若首行 r1 未命中且存在文本表头，自动填入新列表头
+    if (!hits.some((h) => h.r === r1) && cells[`${r1},${c1}`]?.value) {
+      cells[`${r1},${dstCol}`] = {
+        value: opts.headerTitle || modeTitle,
+        style: { ...(cells[`${r1},${c1}`].style || {}), bold: true, align: "center", border: true },
+      };
+    }
+    hits.forEach(({ r, val }) => {
+      cells[`${r},${dstCol}`] = {
+        value: val,
+        style: mode === "number" ? { align: "right", border: true } : { align: "left", border: true, format: "text" },
+      };
+    });
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${hits.length} 行「${modeTitle}」并写入第 ${dstCol + 1} 列`, "ok");
+    return { ok: true, extractedCount: hits.length, dstCol, mode };
+  }
+
+  /** 打开「选区混合文本智能提取」弹窗 */
+  _openExtractTextModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetExtractTextModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetExtractTextModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>混合文本智能提取至右侧新列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="setmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>提取模式</label>
+          <select id="setmMode" class="input-sm">
+            <option value="number" selected>提取首个纯数值 (可参与公式计算)</option>
+            <option value="chinese">提取全部中文汉字</option>
+            <option value="brackets">提取括号内补充说明</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="setmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="setmRun">执行提取</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#setmClose").onclick = close;
+    mask.querySelector("#setmCancel").onclick = close;
+    mask.querySelector("#setmRun").onclick = () => {
+      this._extractFromSelectionText(mask.querySelector("#setmMode").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel「填充 → 序列」核心能力：在当前选区沿主方向（纵向或横向）批量生成等差数字、按天日期、按月月份或季度递增序列（单步撤销）
+   */
+  _fillSeriesInSelection(opts = {}) {
+    if (!this.sheet) return { ok: false, filledCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法填充序列", "warn");
+      return { ok: false, filledCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const type = String(opts.type || "linear"); // linear | day | month | quarter
+    const step = Number.isFinite(Number(opts.step)) ? Number(opts.step) : 1;
+    const horizontal = opts.direction === "row" || (opts.direction !== "col" && (c2 - c1) > (r2 - r1));
+    const count = horizontal ? (c2 - c1 + 1) : (r2 - r1 + 1);
+    if (count < 2) {
+      showToast("请框选至少 2 个连续单元格再填充序列", "info");
+      return { ok: false, filledCount: 0 };
+    }
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const startRaw = opts.start !== undefined && String(opts.start).trim() !== ""
+      ? String(opts.start).trim()
+      : String(cells[`${r1},${c1}`]?.value ?? "").trim();
+
+    const values = [];
+    if (type === "linear") {
+      const sNum = startRaw !== "" && Number.isFinite(Number(startRaw)) ? Number(startRaw) : 1;
+      for (let i = 0; i < count; i++) values.push(Number((sNum + i * step).toFixed(8)));
+    } else if (type === "day") {
+      const base = /^\d{4}-\d{1,2}-\d{1,2}$/.test(startRaw) ? new Date(`${startRaw}T00:00:00`) : new Date("2026-01-01T00:00:00");
+      for (let i = 0; i < count; i++) {
+        const d = new Date(base.getTime() + i * step * 86400000);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, "0");
+        const day = String(d.getDate()).padStart(2, "0");
+        values.push(`${y}-${m}-${day}`);
+      }
+    } else if (type === "month") {
+      const mm = /^(\d{4})-(\d{1,2})/.exec(startRaw);
+      const y0 = mm ? Number(mm[1]) : 2026;
+      const m0 = mm ? Number(mm[2]) - 1 : 0;
+      for (let i = 0; i < count; i++) {
+        const totalM = y0 * 12 + m0 + i * Math.round(step || 1);
+        const y = Math.floor(totalM / 12);
+        const m = ((totalM % 12) + 12) % 12 + 1;
+        values.push(`${y}-${String(m).padStart(2, "0")}`);
+      }
+    } else if (type === "quarter") {
+      const qm = /^(\d{4})Q([1-4])$/i.exec(startRaw);
+      const y0 = qm ? Number(qm[1]) : 2026;
+      const q0 = qm ? Number(qm[2]) - 1 : 0;
+      for (let i = 0; i < count; i++) {
+        const totalQ = y0 * 4 + q0 + i * Math.round(step || 1);
+        const y = Math.floor(totalQ / 4);
+        const q = ((totalQ % 4) + 4) % 4 + 1;
+        values.push(`${y}Q${q}`);
+      }
+    }
+
+    this.snapshot(`选区填充序列 (${type} / ${count} 格)`);
+    values.forEach((v, i) => {
+      const r = horizontal ? r1 : r1 + i;
+      const c = horizontal ? c1 + i : c1;
+      const prevStyle = cells[`${r},${c}`]?.style || {};
+      cells[`${r},${c}`] = {
+        value: v,
+        style: type === "linear"
+          ? { ...prevStyle, align: prevStyle.align || "right", border: true }
+          : { ...prevStyle, align: prevStyle.align || "center", border: true, format: "text" },
+      };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已沿${horizontal ? "横向" : "纵向"}填充 ${count} 格递增序列`, "ok");
+    return { ok: true, filledCount: count, type, values };
+  }
+
+  /** 打开「选区快速填充递增序列」弹窗 */
+  _openFillSeriesModal() {
+    if (!this.sheet) return;
+    const { r1, c1 } = this.normSel;
+    const curStart = String(this.sheet.cells?.[`${r1},${c1}`]?.value ?? "").trim();
+    const old = document.getElementById("sheetFillSeriesModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetFillSeriesModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>选区填充递增序列 (Fill Series)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sfsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>序列类型</label>
+          <select id="sfsType" class="input-sm">
+            <option value="linear" selected>等差数字序列 (1, 2, 3...)</option>
+            <option value="day">按天日期序列 (2026-01-01...)</option>
+            <option value="month">按月月份序列 (2026-01...)</option>
+            <option value="quarter">按季度序列 (2026Q1...)</option>
+          </select>
+          <label>起始值</label>
+          <input id="sfsStart" type="text" class="input-sm" value="${curStart.replace(/"/g, "&quot;")}" placeholder="留空自动采用默认起点" />
+          <label>步长</label>
+          <input id="sfsStep" type="number" value="1" class="input-sm" />
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sfsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sfsRun">填充序列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sfsClose").onclick = close;
+    mask.querySelector("#sfsCancel").onclick = close;
+    mask.querySelector("#sfsRun").onclick = () => {
+      this._fillSeriesInSelection({
+        type: mask.querySelector("#sfsType").value,
+        start: mask.querySelector("#sfsStart").value,
+        step: Number(mask.querySelector("#sfsStep").value || 1),
+      });
+      close();
+    };
   }
 
   /**
