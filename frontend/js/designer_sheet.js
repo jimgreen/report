@@ -15249,6 +15249,8 @@ export class SheetDesigner {
       { id: "unpivot_sheet", label: "宽表逆透视转标准长表新表 (Power Query Unpivot)", kbd: "", kw: "逆透视 宽表 长表 维度 展开 unpivot melt", run: () => this._openUnpivotModal() },
       { id: "pivot_sheet", label: "长表透视生成二维交叉汇总表 (Pivot Table)", kbd: "", kw: "透视表 交叉 汇总 宽表 二维 pivot crosstab", run: () => this._openPivotModal() },
       { id: "wrap_iferror", label: "选区公式一键批量包裹 =IFERROR(..., 0) 防报错", kbd: "", kw: "防除零 报错 兜底 公式 iferror div0", run: () => this._openWrapIferrorModal() },
+      { id: "norm_sel_dates", label: "选区杂乱日期一键标准化 (YYYY-MM-DD / 中文日期)", kbd: "", kw: "日期 格式 标准化 统一 规范 date iso", run: () => this._openNormalizeDatesModal() },
+      { id: "compare_two_cols", label: "选中两列一键集合差异比对并三色标亮 (对账核查)", kbd: "", kw: "两列 比对 差异 交集 差集 对账 diff compare", run: () => this._compareTwoColumnsInSelection() },
       { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -17001,6 +17003,164 @@ export class SheetDesigner {
       this._wrapSelectionFormulasWithIferror(v === "0" ? 0 : v);
       close();
     };
+  }
+
+  /**
+   * 借鉴 Excel 数据规范清洗：智能识别选区中杂乱日期（2026/1/5、2026.01.05、20260105、2026年1月5日），
+   * 一键标准化为统一格式（iso / slash / cn）并设为文本格式防变形（跳过非日期与公式，单步撤销）
+   */
+  _normalizeSelectionDates(fmtKey = "iso") {
+    if (!this.sheet) return { ok: false, normalizedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法规范日期格式", "warn");
+      return { ok: false, normalizedCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const parseDateParts = (raw) => {
+      const s = String(raw ?? "").trim();
+      if (!s || s.startsWith("=")) return null;
+      let y = 0; let m = 0; let d = 0;
+      let mt = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(s);
+      if (mt) { y = Number(mt[1]); m = Number(mt[2]); d = Number(mt[3]); }
+      else {
+        mt = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+        if (mt) { y = Number(mt[1]); m = Number(mt[2]); d = Number(mt[3]); }
+      }
+      if (y < 1900 || y > 2199 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+      return { y, m, d };
+    };
+    const formatParts = ({ y, m, d }) => {
+      const mm = String(m).padStart(2, "0");
+      const dd = String(d).padStart(2, "0");
+      if (fmtKey === "slash") return `${y}/${mm}/${dd}`;
+      if (fmtKey === "cn") return `${y}年${mm}月${dd}日`;
+      return `${y}-${mm}-${dd}`;
+    };
+
+    const targets = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell) continue;
+        const p = parseDateParts(cell.value);
+        if (!p) continue;
+        const nextVal = formatParts(p);
+        if (cell.value !== nextVal || cell.style?.format !== "text") {
+          targets.push({ cell, nextVal });
+        }
+      }
+    }
+    if (!targets.length) {
+      showToast("选区未检测到待规整的日期单元格", "info");
+      return { ok: false, normalizedCount: 0 };
+    }
+    this.snapshot(`选区日期标准化 (${targets.length} 格)`);
+    targets.forEach(({ cell, nextVal }) => {
+      cell.value = nextVal;
+      cell.style = { ...(cell.style || {}), format: "text", align: cell.style?.align || "center" };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${targets.length} 个日期单元格的统一标准化`, "ok");
+    return { ok: true, normalizedCount: targets.length, fmtKey };
+  }
+
+  /** 打开「选区杂乱日期一键标准化」弹窗 */
+  _openNormalizeDatesModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetNormDatesModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetNormDatesModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>选区日期格式一键标准化</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sndClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>目标格式</label>
+          <select id="sndFmt" class="input-sm">
+            <option value="iso" selected>ISO 标准 (2026-01-05)</option>
+            <option value="slash">斜杠格式 (2026/01/05)</option>
+            <option value="cn">公文中文 (2026年01月05日)</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sndCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sndRun">应用规范</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sndClose").onclick = close;
+    mask.querySelector("#sndCancel").onclick = close;
+    mask.querySelector("#sndRun").onclick = () => {
+      this._normalizeSelectionDates(mask.querySelector("#sndFmt").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 台账对账高频操作：比对选区首列 (c1) 与末列 (c2) 的数据集合差异并三色标亮
+   * （仅左列独有标淡红 #FEE2E2，仅右列独有标淡黄 #FEF3C7，两列共有标淡绿 #DCFCE7，默认跳过首行表头，单步撤销）
+   */
+  _compareTwoColumnsInSelection(opts = {}) {
+    if (!this.sheet) return { ok: false, leftOnly: 0, rightOnly: 0, common: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (c2 <= c1 || r2 <= r1) {
+      showToast("请框选至少 2 列且包含多行数据的区域以执行两列集合比对", "info");
+      return { ok: false, leftOnly: 0, rightOnly: 0, common: 0 };
+    }
+    const cells = this.sheet.cells || {};
+    const startR = opts.skipHeader === false ? r1 : r1 + 1;
+    const markCommon = opts.markCommon !== false;
+    const leftSet = new Set();
+    const rightSet = new Set();
+    const leftItems = [];
+    const rightItems = [];
+
+    for (let r = startR; r <= r2; r++) {
+      const lc = cells[`${r},${c1}`];
+      const rc = cells[`${r},${c2}`];
+      const lv = String(lc?.value ?? "").trim();
+      const rv = String(rc?.value ?? "").trim();
+      if (lv !== "") { leftSet.add(lv); leftItems.push({ cell: lc, val: lv }); }
+      if (rv !== "") { rightSet.add(rv); rightItems.push({ cell: rc, val: rv }); }
+    }
+    if (!leftItems.length && !rightItems.length) {
+      showToast("选区两列均无有效数据可比对", "info");
+      return { ok: false, leftOnly: 0, rightOnly: 0, common: 0 };
+    }
+
+    this.snapshot("两列集合差异比对标亮");
+    let leftOnly = 0;
+    let rightOnly = 0;
+    let commonLeft = 0;
+    leftItems.forEach(({ cell, val }) => {
+      if (rightSet.has(val)) {
+        commonLeft++;
+        if (markCommon) cell.style = { ...(cell.style || {}), bg: "#DCFCE7", color: "#15803D" };
+      } else {
+        leftOnly++;
+        cell.style = { ...(cell.style || {}), bg: "#FEE2E2", color: "#B91C1C", bold: true };
+      }
+    });
+    rightItems.forEach(({ cell, val }) => {
+      if (leftSet.has(val)) {
+        if (markCommon) cell.style = { ...(cell.style || {}), bg: "#DCFCE7", color: "#15803D" };
+      } else {
+        rightOnly++;
+        cell.style = { ...(cell.style || {}), bg: "#FEF3C7", color: "#B45309", bold: true };
+      }
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`两列比对完成：左独有 ${leftOnly} 项（红）、右独有 ${rightOnly} 项（黄）、共有 ${commonLeft} 项（绿）`, "ok");
+    return { ok: true, leftOnly, rightOnly, common: commonLeft };
   }
 
   /**

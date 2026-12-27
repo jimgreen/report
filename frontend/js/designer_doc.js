@@ -19444,6 +19444,8 @@ export class DocDesigner {
       { id: "auto_num_captions", label: "全文图 / 表题注按序自动重编号 (消除跳号错号)", kbd: "", kw: "题注 图表 编号 表1 图1 重排 caption figure table", run: () => this._autoNumberCaptions() },
       { id: "audit_cross_refs", label: "全文图 / 表交叉引用越界体检 (见表N / 如图N)", kbd: "", kw: "交叉引用 体检 越界 见表 如图 cross reference audit", run: () => this._openCrossRefAuditModal() },
       { id: "global_line_spacing", label: "全文正文段落行距与段间距一键套用标准预设", kbd: "", kw: "行距 段间距 排版 1.5倍 公文 报告 line spacing", run: () => this._openGlobalSpacingModal() },
+      { id: "global_font_preset", label: "全文正文一键套用标准中文字体与字号预设 (仿宋/雅黑/宋体)", kbd: "", kw: "字体 字号 仿宋 微软雅黑 宋体 公文 font preset", run: () => this._openGlobalFontModal() },
+      { id: "batch_repeat_hdr", label: "全文所有静态表格一键开启「跨页重复表头」与打印规整", kbd: "", kw: "跨页 重复 表头 打印 表格 tblHeader repeat header", run: () => this._batchEnableRepeatHeaderTables() },
       { id: "shift_headings", label: "章节 / 全文多级标题一键整体升级或降级 (H1↔H6)", kbd: "", kw: "标题 升级 降级 大纲 章节 promote demote heading", run: () => this._openShiftHeadingsModal() },
       { id: "tbl_insert_index_col", label: "当前静态表格最左侧一键插入递增序号列", kbd: "", kw: "表格 序号列 编号 插入列 index", run: () => this._runInsertIndexColOnActiveTable() },
       { id: "tbl_fmt_col_nums", label: "当前静态表格数值列一键统一千分位 / 小数位格式", kbd: "", kw: "表格 千分位 小数 百分比 货币 数值格式 number", run: () => this._openFormatTableNumModal() },
@@ -20849,6 +20851,109 @@ export class DocDesigner {
       this._applyGlobalLineSpacingPreset(mask.querySelector("#dgsPreset").value);
       close();
     };
+  }
+
+  /**
+   * 借鉴 Word 公文与工程报告标准字体集：一键统一全文正文段落（跳过封面段）的 fontFamily 与 fontSize，
+   * 原生映射至 .docx <w:rFonts> 与 <w:sz>（单步撤销）
+   */
+  _applyGlobalFontPreset(presetKey = "yahei_report") {
+    if (this.locked) { showToast("当前文档已锁定，无法统一字体", "warn"); return { ok: false, updatedCount: 0 }; }
+    const presets = {
+      gov_fangsong: { label: "公文仿宋 (三号 16px)", fontFamily: "仿宋", fontSize: 16 },
+      yahei_report: { label: "现代报告 (微软雅黑 小四 14px)", fontFamily: "微软雅黑", fontSize: 14 },
+      academic_song: { label: "学术宋体 (小四 14px)", fontFamily: "宋体", fontSize: 14 },
+      compact_tech: { label: "紧凑技术手册 (微软雅黑 五号 12.5px)", fontFamily: "微软雅黑", fontSize: 12.5 },
+    };
+    const p = presets[presetKey] || presets.yahei_report;
+    const targets = (this.config?.blocks || []).filter((b) =>
+      b && b.type === "paragraph" && !String(b.id || "").startsWith("b_cov_")
+    );
+    if (!targets.length) {
+      showToast("当前文档无正文段落可统一字体", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    this._pushUndo?.(`统一全文正文字体为「${p.label}」`);
+    targets.forEach((b) => {
+      b.fontFamily = p.fontFamily;
+      b.fontSize = p.fontSize;
+    });
+    this.renderStage?.();
+    showToast(`已将 ${targets.length} 个正文段落统一为「${p.label}」`, "ok");
+    return { ok: true, updatedCount: targets.length, preset: p };
+  }
+
+  /** 打开「全文正文标准中文字体与字号预设」弹窗 */
+  _openGlobalFontModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docGlobalFontModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docGlobalFontModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文正文标准中文字体与字号预设</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dgfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>字体预设</label>
+          <select id="dgfPreset" class="input-sm">
+            <option value="gov_fangsong">公文仿宋 — 仿宋 / 三号 (16px)</option>
+            <option value="yahei_report" selected>现代报告 — 微软雅黑 / 小四 (14px)</option>
+            <option value="academic_song">学术宋体 — 宋体 / 小四 (14px)</option>
+            <option value="compact_tech">紧凑技术手册 — 微软雅黑 / 五号 (12.5px)</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dgfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dgfRun">应用全文</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dgfClose").onclick = close;
+    mask.querySelector("#dgfCancel").onclick = close;
+    mask.querySelector("#dgfRun").onclick = () => {
+      this._applyGlobalFontPreset(mask.querySelector("#dgfPreset").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 长表跨页打印规范：批量为全文全部多行静态表格开启 repeatHeader=true（导出 .docx 原生生成 <w:tblHeader/>）并规范首行表头加粗居中与底纹（单步撤销）
+   */
+  _batchEnableRepeatHeaderTables() {
+    if (this.locked) { showToast("当前文档已锁定，无法批量设置表格表头", "warn"); return { ok: false, updatedTables: 0 }; }
+    const tables = (this.config?.blocks || []).filter((b) =>
+      b && b.type === "table" && b.staticGrid && Number(b.staticGrid.rows || 0) >= 2
+    );
+    if (!tables.length) {
+      showToast("当前文档未找到多行静态表格", "info");
+      return { ok: false, updatedTables: 0 };
+    }
+    this._pushUndo?.(`批量开启全文静态表跨页重复表头 (${tables.length} 表)`);
+    tables.forEach((blk) => {
+      const g = blk.staticGrid;
+      g.repeatHeader = true;
+      const cols = Math.max(1, Number(g.cols || 1));
+      for (let c = 0; c < cols; c++) {
+        const k = `0,${c}`;
+        const cell = g.cells?.[k];
+        if (!cell) continue;
+        cell.style = {
+          ...(cell.style || { border: true }),
+          bold: true,
+          align: cell.style?.align || "center",
+          bg: cell.style?.bg || "#EFF6FF",
+        };
+      }
+    });
+    this.renderStage?.();
+    showToast(`已为全文 ${tables.length} 张静态表格开启跨页重复表头与表头规整`, "ok");
+    return { ok: true, updatedTables: tables.length };
   }
 
   /**

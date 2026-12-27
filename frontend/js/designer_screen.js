@@ -5644,6 +5644,8 @@ export class ScreenDesigner {
       { id: "bulk_table", label: "批量组件属性表格编辑器", kbd: "", kw: "批量 属性 表格 坐标 宽高", run: () => this.openBulkPropertyTableModal(false) },
       { id: "font_scale", label: "全大屏字号一键整体放大 / 缩小", kbd: "", kw: "字号 字体 放大 缩小 font", run: () => this.openGlobalFontScaleModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
+      { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
+      { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
       { id: "gen_nav", label: "一键生成多子页顶部导航按钮条", kbd: "", kw: "导航 子页 按钮 switch_page", run: () => this.openGeneratePageNavModal() },
       { id: "wrap_dialog", label: "封装选中组件为标准确认/取消弹窗", kbd: "", kw: "弹窗 对话框 dialog 封装", run: () => this.openWrapDialogModal() },
       { id: "wrap_tabs", label: "封装多选组件为 QTabWidget 多页签容器", kbd: "", kw: "页签 容器 封装 tab qtabwidget", run: () => this.wrapSelectionAsTabContainer() },
@@ -7404,6 +7406,169 @@ export class ScreenDesigner {
       a.download = `screen_${this.dashboard?.id || "arch"}_topology.mmd`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+  }
+
+  /**
+   * 借鉴工程环境迁移能力：全大屏跨子页批量替换画布及组件中的 URL / 媒体路径前缀（覆盖 url/src/imageUrl/bgImage/streamUrl，单步撤销）
+   */
+  batchReplaceMediaUrlPrefix(oldPrefix, newPrefix) {
+    if (!this.dashboard?.config) return { ok: false, replacedCount: 0 };
+    const oldP = String(oldPrefix || "").trim();
+    const newP = String(newPrefix ?? "").trim();
+    if (!oldP || oldP === newP) {
+      showToast("请输入有效的原 URL 前缀与目标新前缀", "info");
+      return { ok: false, replacedCount: 0 };
+    }
+    const urlKeys = ["url", "src", "imageUrl", "bgImage", "streamUrl", "posterUrl", "iconUrl"];
+    const ops = [];
+    const inspectObj = (obj) => {
+      if (!obj || typeof obj !== "object") return;
+      urlKeys.forEach((k) => {
+        if (typeof obj[k] === "string" && obj[k].startsWith(oldP)) {
+          const nextV = newP + obj[k].slice(oldP.length);
+          ops.push(() => { obj[k] = nextV; });
+        }
+      });
+    };
+    const cfg = this.dashboard.config;
+    inspectObj(cfg);
+    inspectObj(cfg.canvas);
+    (this.pages || []).forEach((pg) => {
+      inspectObj(pg);
+      (pg?.widgets || []).forEach((w) => {
+        inspectObj(w);
+        inspectObj(w?.style);
+      });
+    });
+
+    if (!ops.length) {
+      showToast(`全大屏未匹配到以「${oldP}」开头的媒体或外链路径`, "info");
+      return { ok: false, replacedCount: 0 };
+    }
+    this.snapshot(`批量替换 URL 前缀 (${ops.length} 处)`);
+    ops.forEach((fn) => fn());
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已跨全大屏替换 ${ops.length} 处媒体与外链 URL 前缀`, "ok");
+    return { ok: true, replacedCount: ops.length, oldPrefix: oldP, newPrefix: newP };
+  }
+
+  /** 打开「全大屏批量替换 URL / 媒体路径前缀」弹窗 */
+  openBatchReplaceUrlModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biReplaceUrlModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biReplaceUrlModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>跨子页批量替换 URL / 媒体路径前缀</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bruClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>原前缀</label>
+          <input id="bruOld" type="text" class="input-sm mono" placeholder="如 http://127.0.0.1:8080/assets/" />
+          <label>新前缀</label>
+          <input id="bruNew" type="text" class="input-sm mono" placeholder="如 https://prod.corp.local/assets/" />
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bruCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bruRun">批量替换</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bruClose").onclick = close;
+    mask.querySelector("#bruCancel").onclick = close;
+    mask.querySelector("#bruRun").onclick = () => {
+      const res = this.batchReplaceMediaUrlPrefix(mask.querySelector("#bruOld").value, mask.querySelector("#bruNew").value);
+      if (res.ok) close();
+    };
+    setTimeout(() => mask.querySelector("#bruOld")?.focus(), 10);
+  }
+
+  /**
+   * 借鉴大屏设计令牌统一：一键为选中组件或当前页全部组件套用标准卡片外观皮肤预设（圆角/边框/投影/背景，单步撤销）
+   * @param {"clean_border"|"soft_shadow"|"dark_glass"|"borderless"} presetKey
+   * @param {"selected"|"page"} scope
+   */
+  applyCardChromePreset(presetKey = "clean_border", scope = "selected") {
+    const presets = {
+      clean_border: { label: "极简细边卡片", patch: { borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0", boxShadow: "none", cardBg: "#FFFFFF" } },
+      soft_shadow: { label: "悬浮柔和投影", patch: { borderRadius: 12, borderWidth: 1, borderColor: "#F1F5F9", boxShadow: "0 4px 16px rgba(15,23,42,0.08)", cardBg: "#FFFFFF" } },
+      dark_glass: { label: "暗色玻璃拟态", patch: { borderRadius: 10, borderWidth: 1, borderColor: "rgba(148,163,184,0.28)", boxShadow: "0 8px 24px rgba(0,0,0,0.32)", cardBg: "rgba(15,23,42,0.72)" } },
+      borderless: { label: "无边框透明融合", patch: { borderRadius: 0, borderWidth: 0, borderColor: "transparent", boxShadow: "none", cardBg: "transparent" } },
+    };
+    const preset = presets[presetKey] || presets.clean_border;
+    let targets = [];
+    if (scope === "page") {
+      targets = (this.widgets || []).filter((w) => w && !w.locked && w.type !== "decoration");
+    } else {
+      const idSet = new Set();
+      if (this.multiSelected && this.multiSelected.size) this.multiSelected.forEach((id) => idSet.add(id));
+      else if (this.selectedId) idSet.add(this.selectedId);
+      targets = (this.widgets || []).filter((w) => idSet.has(w.id) && !w.locked);
+    }
+    if (!targets.length) {
+      showToast("未找到可应用卡片外观的未锁定组件", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    this.snapshot(`套用卡片外观「${preset.label}」(${targets.length} 项)`);
+    targets.forEach((w) => {
+      w.style = { ...(w.style || {}), ...preset.patch };
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已为 ${targets.length} 个组件应用「${preset.label}」外观令牌`, "ok");
+    return { ok: true, updatedCount: targets.length, presetKey };
+  }
+
+  /** 打开「组件卡片外观皮肤令牌一键统一」弹窗 */
+  openCardChromeModal() {
+    if (!this.dashboard) return;
+    const hasSel = (this.multiSelected?.size || 0) > 0 || Boolean(this.selectedId);
+    const old = document.getElementById("biCardChromeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biCardChromeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>组件卡片外观皮肤令牌预设</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bccClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>外观预设</label>
+          <select id="bccPreset" class="input-sm">
+            <option value="clean_border" selected>极简细边卡片 (8px 圆角 · 1px 细边)</option>
+            <option value="soft_shadow">悬浮柔和投影 (12px 圆角 · 柔和阴影)</option>
+            <option value="dark_glass">暗色玻璃拟态 (半透明深色 · 蓝灰边)</option>
+            <option value="borderless">无边框透明融合 (透明底 · 零边框)</option>
+          </select>
+          <label>作用范围</label>
+          <select id="bccScope" class="input-sm">
+            <option value="selected" ${hasSel ? "selected" : ""}>仅当前选中组件</option>
+            <option value="page" ${!hasSel ? "selected" : ""}>本页全部未锁定组件</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bccCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bccRun">应用外观</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bccClose").onclick = close;
+    mask.querySelector("#bccCancel").onclick = close;
+    mask.querySelector("#bccRun").onclick = () => {
+      this.applyCardChromePreset(mask.querySelector("#bccPreset").value, mask.querySelector("#bccScope").value);
+      close();
     };
   }
 
@@ -10239,6 +10404,7 @@ export class ScreenDesigner {
         { id: "wrap_tabs", label: "🗂 封装为 QTabWidget 多页签容器" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
         { id: "sync_data_binding", label: "🔗 同步主选组件数据源绑定" },
+        { id: "card_chrome", label: "✨ 统一卡片外观皮肤预设…" },
       ] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
       { id: "export_png", label: "导出此组件为 PNG" },
@@ -10543,6 +10709,8 @@ export class ScreenDesigner {
         this.syncStyleFromPrimary();
       } else if (act === "sync_data_binding") {
         this.syncDataBindingFromPrimary();
+      } else if (act === "card_chrome") {
+        this.openCardChromeModal();
       } else if (act === "group") {
         this.groupSelected();
       } else if (act === "ungroup") {

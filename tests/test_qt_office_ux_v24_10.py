@@ -6422,3 +6422,222 @@ console.log("ROUND31_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "标准报告1.5倍行距测试段落。" in xml_s and 'w:line="360"' in xml_s and 'w:after="90"' in xml_s
+
+
+def test_round32_qt_urlprefix_chrome_sheet_dates_diff_and_doc_font_repeathdr_e2e():
+    """第 32 轮全栈真运行态与真导出测试：Qt 批量换 URL 前缀与卡片皮肤预设、Excel 杂乱日期标准化与两列差异比对真 .xlsx 反读、Word 全局字体预设与批量跨页重复表头真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 跨子页批量替换 URL 前缀 + 卡片外观皮肤令牌统一
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 32,
+  config: {
+    canvas: { width: 1280, height: 720, bgImage: "http://127.0.0.1:8080/media/bg.png" },
+    pages: [
+      {
+        name: "主屏",
+        widgets: [
+          { id: "img1", type: "image", title: "站图", url: "http://127.0.0.1:8080/media/station.jpg", style: {} },
+          { id: "k1", type: "kpi", title: "指标卡", style: { borderRadius: 2 } },
+        ],
+      },
+      {
+        name: "视频页",
+        widgets: [
+          { id: "v1", type: "video", title: "巡检流", style: { streamUrl: "http://127.0.0.1:8080/media/live.m3u8" } },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+const ru = scr.batchReplaceMediaUrlPrefix("http://127.0.0.1:8080/media/", "https://prod.corp.local/assets/");
+assert.equal(ru.ok, true);
+assert.equal(ru.replacedCount, 3);
+assert.equal(scr.dashboard.config.canvas.bgImage, "https://prod.corp.local/assets/bg.png");
+assert.equal(scr.pages[0].widgets[0].url, "https://prod.corp.local/assets/station.jpg");
+assert.equal(scr.pages[1].widgets[0].style.streamUrl, "https://prod.corp.local/assets/live.m3u8");
+
+scr.multiSelected = new Set(["img1", "k1"]);
+const cc = scr.applyCardChromePreset("soft_shadow", "selected");
+assert.equal(cc.ok, true);
+assert.equal(cc.updatedCount, 2);
+assert.equal(scr.widgets.find((w) => w.id === "k1").style.borderRadius, 12);
+assert.ok(scr.widgets.find((w) => w.id === "k1").style.boxShadow.includes("rgba"));
+
+// 2. Excel 杂乱日期标准化 + 两列集合差异三色比对
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 32,
+  config: {
+    sheets: [{
+      name: "对账",
+      rows: 6,
+      cols: 4,
+      cells: {
+        "0,0": { value: "日期" },     "0,1": { value: "系统台账" }, "0,2": { value: "现场巡检" },
+        "1,0": { value: "2026/1/5" }, "1,1": { value: "1#主变" },   "1,2": { value: "2#主变" },
+        "2,0": { value: "2026.02.9" },"2,1": { value: "2#主变" },   "2,2": { value: "3#主变" },
+        "3,0": { value: "20260315" }, "3,1": { value: "4#主变" },   "3,2": { value: "1#主变" },
+        "4,0": { value: "2026年4月1日" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 0 };
+const nd = rpt._normalizeSelectionDates("iso");
+assert.equal(nd.ok, true);
+assert.equal(nd.normalizedCount, 4);
+assert.equal(rpt.sheet.cells["0,0"].value, "日期"); // 表头不改
+assert.equal(rpt.sheet.cells["1,0"].value, "2026-01-05");
+assert.equal(rpt.sheet.cells["2,0"].value, "2026-02-09");
+assert.equal(rpt.sheet.cells["3,0"].value, "2026-03-15");
+assert.equal(rpt.sheet.cells["4,0"].value, "2026-04-01");
+assert.equal(rpt.sheet.cells["1,0"].style.format, "text");
+
+// 比对第 1 列与第 2 列（1#、2# 共有；4# 左独有；3# 右独有）
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 2 };
+const df = rpt._compareTwoColumnsInSelection();
+assert.equal(df.ok, true);
+assert.equal(df.leftOnly, 1);
+assert.equal(df.rightOnly, 1);
+assert.equal(df.common, 2);
+assert.equal(rpt.sheet.cells["3,1"].style.bg, "#FEE2E2"); // 4#主变 左独有 红
+assert.equal(rpt.sheet.cells["2,2"].style.bg, "#FEF3C7"); // 3#主变 右独有 黄
+assert.equal(rpt.sheet.cells["1,1"].style.bg, "#DCFCE7"); // 1#主变 共有 绿
+
+// 3. Word 全局公文字体预设 + 全文静态表格批量开启跨页重复表头
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "b_cov_t", type: "paragraph", text: "封面单位" },
+    { id: "p1", type: "paragraph", text: "正文一。" },
+    { id: "t1", type: "table", staticGrid: { rows: 3, cols: 2, repeatHeader: false, cells: { "0,0": { display: "项" }, "0,1": { display: "值" }, "1,0": { display: "A" }, "1,1": { display: "1" }, "2,0": { display: "B" }, "2,1": { display: "2" } } } },
+    { id: "t2", type: "table", staticGrid: { rows: 2, cols: 2, repeatHeader: false, cells: { "0,0": { display: "列1" }, "0,1": { display: "列2" }, "1,0": { display: "X" }, "1,1": { display: "Y" } } } },
+  ],
+};
+const gf = doc._applyGlobalFontPreset("gov_fangsong");
+assert.equal(gf.ok, true);
+assert.equal(gf.updatedCount, 1);
+assert.equal(doc.config.blocks[0].fontFamily, undefined); // 封面跳过
+assert.equal(doc.config.blocks[1].fontFamily, "仿宋");
+assert.equal(doc.config.blocks[1].fontSize, 16);
+
+const rh = doc._batchEnableRepeatHeaderTables();
+assert.equal(rh.ok, true);
+assert.equal(rh.updatedTables, 2);
+assert.equal(doc.config.blocks[2].staticGrid.repeatHeader, true);
+assert.equal(doc.config.blocks[3].staticGrid.repeatHeader, true);
+assert.equal(doc.config.blocks[2].staticGrid.cells["0,0"].style.bold, true);
+
+// 命令面板三端均收录第 32 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("replace_url_prefix") && scrIds.includes("card_chrome"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("norm_sel_dates") && shIds.includes("compare_two_cols"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("global_font_preset") && docIds.includes("batch_repeat_hdr"));
+
+console.log("ROUND32_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-32 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND32_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 标准化日期与两列差异底色真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "对账",
+            "rows": 3, "cols": 3,
+            "cells": {
+                "0,0": {"value": "日期"}, "0,1": {"value": "系统"}, "0,2": {"value": "现场"},
+                "1,0": {"value": "2026-01-05", "style": {"format": "text"}}, "1,1": {"value": "4#主变", "style": {"bg": "#FEE2E2", "color": "#B91C1C"}}, "1,2": {"value": "3#主变", "style": {"bg": "#FEF3C7", "color": "#B45309"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["A2"].value == "2026-01-05" and ws["A2"].number_format == "@"
+    assert ws["B2"].fill.start_color.rgb.endswith("FEE2E2")
+    assert ws["C2"].fill.start_color.rgb.endswith("FEF3C7")
+
+    # 5. Word 公文仿宋字体与 repeatHeader 表格真 .docx 反读 <w:tblHeader/>
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "公文仿宋正文段落。", "fontFamily": "仿宋", "fontSize": 16},
+            {
+                "id": "t1", "type": "table", "title": "跨页长表",
+                "staticGrid": {
+                    "rows": 2, "cols": 2, "repeatHeader": True,
+                    "cells": {
+                        "0,0": {"display": "项目", "style": {"bold": True, "bg": "#EFF6FF"}},
+                        "0,1": {"display": "数值", "style": {"bold": True, "bg": "#EFF6FF"}},
+                        "1,0": {"display": "东区"}, "1,1": {"display": "100"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round32_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "仿宋" in xml_s and "w:tblHeader" in xml_s
