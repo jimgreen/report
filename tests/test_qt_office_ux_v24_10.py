@@ -7809,3 +7809,231 @@ console.log("AUDIT_CLOSURE_NODE_PASS");
             qry_ids = set(re.findall(r'querySelector\("#([A-Za-z0-9_-]+)"\)', part))
             miss_ids = sorted(qry_ids - def_ids)
             assert not miss_ids, f"{fname} 弹窗存在未定义 DOM ID 引用: {miss_ids}"
+
+
+def test_round37_qt_chartopts_helpdlg_sheet_fixedw_baseidx_and_doc_swapcols_longsent_e2e():
+    """第 37 轮全栈真运行态与真导出测试：Qt 图表视觉批量统一与帮助弹窗联动、Excel 固定宽度分列保前导零与定基指数真 .xlsx 反读、Word 静态表两列互换与超长句审校真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 批量统一图表视觉选项 + 一键生成 F1 帮助弹窗与 open_dialog 联动按钮
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 37,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    interactions: [],
+    pages: [{
+      name: "运行总览",
+      widgets: [
+        { id: "c1", type: "line", title: "负荷曲线", style: {} },
+        { id: "c2", type: "bar", title: "电量柱图", style: {} },
+        { id: "b1", type: "ctrl_button", title: "紧急切机", style: { bindVar: "trip_flag" } },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const co = scr.batchSetChartVisualOptions({ renderer: "echarts", smooth: false, showValues: true, showLegend: true }, "page");
+assert.equal(co.ok, true);
+assert.equal(co.updatedCount, 2); // 跳过 ctrl_button
+const c1 = scr.widgets.find((w) => w.id === "c1");
+assert.equal(c1.style.renderer, "echarts");
+assert.equal(c1.style.smooth, false);
+assert.equal(c1.style.showValues, true);
+assert.equal(c1.style.showLegend, true);
+
+const hd = scr.generateHelpOverlayDialog();
+assert.equal(hd.ok, true);
+const dlg = scr.widgets.find((w) => w.id === hd.dialogId);
+const hBtn = scr.widgets.find((w) => w.id === hd.buttonId);
+const hTxt = scr.widgets.find((w) => w.parentId === hd.dialogId);
+assert.equal(dlg.type, "ctrl_dialog");
+assert.equal(dlg.visible, false);
+assert.equal(hBtn.type, "ctrl_button");
+assert.ok(hTxt.text.includes("紧急切机") && hTxt.text.includes("trip_flag"));
+const ix = scr.dashboard.config.interactions.find((x) => x.sourceId === hd.buttonId && x.targetId === hd.dialogId);
+assert.ok(ix && ix.slot === "open_dialog");
+
+// 2. Excel 固定字符宽度分列（保留前导零）+ 定基指数 (基期=100) 动态公式列
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 37,
+  config: {
+    sheets: [{
+      name: "编码与趋势",
+      rows: 5,
+      cols: 6,
+      cells: {
+        "0,0": { value: "流水编码" },     "0,4": { value: "发电量" },
+        "1,0": { value: "20260105HD001" }, "1,4": { value: 200 },
+        "2,0": { value: "20260106HN009" }, "2,4": { value: 250 },
+        "3,0": { value: "20260107HB012" }, "3,4": { value: 300 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 0 };
+const fw = rpt._splitColumnByFixedWidth("8,2,3");
+assert.equal(fw.ok, true);
+assert.equal(fw.splitRows, 3);
+assert.equal(fw.outCols, 3);
+assert.equal(rpt.sheet.cells["1,1"].value, "20260105");
+assert.equal(rpt.sheet.cells["1,2"].value, "HD");
+assert.equal(rpt.sheet.cells["1,3"].value, "001");
+assert.equal(rpt.sheet.cells["1,3"].style.format, "text");
+
+// 对第 4 列发电量生成定基指数列（基期 E2=200）
+rpt.sel = { r1: 0, c1: 4, r2: 3, c2: 4 };
+const bi = rpt._addBaseIndexColumn();
+assert.equal(bi.ok, true);
+assert.equal(bi.dstCol, 5);
+assert.equal(rpt.sheet.cells["0,5"].value, "定基指数(基期=100)");
+assert.equal(rpt.sheet.cells["1,5"].value, "=IFERROR(ROUND(E2/$E$2*100, 1), 0)");
+assert.equal(rpt.sheet.cells["2,5"].value, "=IFERROR(ROUND(E3/$E$2*100, 1), 0)");
+
+// 3. Word 静态表格任意两列互换（同步互换字典 colWidths）+ 超长句可读性审校
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p_short", type: "paragraph", text: "一季度运行平稳，各项指标正常。" },
+    { id: "p_long", type: "paragraph", text: "针对今年夏季高温大负荷期间局部变电站主变负载率偏高且无功补偿容量裕度不足的复合运行风险我们联合省调与地调开展了多轮方式校核与紧急切负荷预案演练以保障主网绝对安全。" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 3,
+        cols: 3,
+        colWidths: { "0": 80, "1": 140, "2": 220 },
+        cells: {
+          "0,0": { display: "序号" }, "0,1": { display: "电量" }, "0,2": { display: "站点名称" },
+          "1,0": { display: "1" },    "1,1": { display: "120" },  "1,2": { display: "东区变" },
+          "2,0": { display: "2" },    "2,1": { display: "260" },  "2,2": { display: "西区变" },
+        },
+      },
+    },
+  ],
+};
+const sw = doc._swapStaticTableCols("t1", 1, 2);
+assert.equal(sw.ok, true);
+const tg = doc.config.blocks[2].staticGrid;
+assert.equal(tg.cells["0,1"].display, "站点名称");
+assert.equal(tg.cells["0,2"].display, "电量");
+assert.equal(tg.cells["1,1"].display, "东区变");
+assert.equal(tg.cells["1,2"].display, "120");
+assert.equal(tg.colWidths["1"], 220);
+assert.equal(tg.colWidths["2"], 140);
+
+const ls = doc._auditLongSentences(60);
+assert.equal(ls.count, 1);
+assert.equal(ls.items[0].blockId, "p_long");
+assert.ok(ls.items[0].length > 60);
+
+// 命令面板三端均收录第 37 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("batch_chart_opts") && scrIds.includes("gen_help_dlg"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("split_fixed_width") && shIds.includes("base_index_col"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_swap_cols") && docIds.includes("audit_long_sent"));
+
+console.log("ROUND37_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-37 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND37_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 固定宽度保前导零 + 定基指数动态公式求值真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "定基与分段",
+            "rows": 4, "cols": 3,
+            "cells": {
+                "0,0": {"value": "序号段"}, "0,1": {"value": "发电量"}, "0,2": {"value": "定基指数"},
+                "1,0": {"value": "001", "style": {"format": "text"}}, "1,1": {"value": 200}, "1,2": {"value": "=IFERROR(ROUND(B2/$B$2*100, 1), 0)"},
+                "2,0": {"value": "009", "style": {"format": "text"}}, "2,1": {"value": 250}, "2,2": {"value": "=IFERROR(ROUND(B3/$B$2*100, 1), 0)"},
+                "3,0": {"value": "012", "style": {"format": "text"}}, "3,1": {"value": 300}, "3,2": {"value": "=IFERROR(ROUND(B4/$B$2*100, 1), 0)"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["A2"].value == "001" and ws["A2"].number_format == "@"
+    assert float(ws["C2"].value) == 100.0 and float(ws["C3"].value) == 125.0 and float(ws["C4"].value) == 150.0
+
+    # 5. Word 两列互换后真 .docx 反读列顺序与列宽
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "互换列测试", "autoCaption": True,
+            "staticGrid": {
+                "rows": 2, "cols": 3,
+                "colWidths": {"0": 80, "1": 220, "2": 140},
+                "cells": {
+                    "0,0": {"display": "序号"}, "0,1": {"display": "站点名称"}, "0,2": {"display": "电量"},
+                    "1,0": {"display": "1"},    "1,1": {"display": "东区变"},   "1,2": {"display": "120"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round37_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 互换列测试" in xml_s and xml_s.index("站点名称") < xml_s.index("电量")

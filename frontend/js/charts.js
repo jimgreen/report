@@ -4125,13 +4125,17 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
   } else {
     const xData = rows.slice(0, 16).map((r) => shortenAxisLabel(r[xField], 6));
     const isScatter = wtype === "scatter";
+    const effSmooth = st.smooth !== undefined ? Boolean(st.smooth) : true;
+    const showVals = Boolean(st.showValues);
+    const showLeg = st.showLegend === false ? false : (st.showLegend === true || yFields.length > 1);
     const series = yFields.map((yf, idx) => {
       const stype = wtype === "combo" ? (idx === 0 ? "bar" : "line") : wtype;
       return {
         name: resolveFieldLabel(yf, dc, opts),
         type: stype,
         yAxisIndex: wtype === "combo" && idx > 0 ? 1 : 0,
-        smooth: stype === "line",
+        smooth: stype === "line" ? effSmooth : false,
+        label: showVals ? { show: true, position: "top", color: pal.text, fontSize: 10 } : undefined,
         areaStyle: stype === "line" ? { color: gradV(colors[idx % colors.length]) } : undefined,
         barMaxWidth: 24,
         showBackground: stype === "bar",
@@ -4145,8 +4149,8 @@ function _tryRenderWithLocalECharts(container, widget, rows, pal, opts = {}) {
     option = {
       color: colors,
       tooltip: { trigger: isScatter ? "item" : "axis", ...tipStyle },
-      legend: yFields.length > 1 ? { top: 2, textStyle: { color: pal.text, fontSize: 10 } } : undefined,
-      grid: { left: 46, right: wtype === "combo" ? 44 : 16, top: yFields.length > 1 ? 28 : 16, bottom: 26 },
+      legend: showLeg ? { top: 2, textStyle: { color: pal.text, fontSize: 10 } } : { show: false },
+      grid: { left: 46, right: wtype === "combo" ? 44 : 16, top: showLeg ? 28 : 16, bottom: 26 },
       xAxis: isScatter ? { type: "value", axisLabel: { color: pal.muted, fontSize: 10 } } : { type: "category", data: xData, axisLabel: { color: pal.muted, fontSize: 10 } },
       yAxis: wtype === "combo"
         ? [

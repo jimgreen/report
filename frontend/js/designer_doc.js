@@ -3305,6 +3305,7 @@ export class DocDesigner {
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
         item("addRankCol", "🏆 在当前列右侧派生排名列"),
+        item("swapTblCols", "⇄ 互换任意两列位置…"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
@@ -3369,6 +3370,7 @@ export class DocDesigner {
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
         item("addRankCol", "🏆 在当前列右侧派生排名列"),
+        item("swapTblCols", "⇄ 互换任意两列位置…"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
@@ -3431,6 +3433,7 @@ export class DocDesigner {
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
         item("addRankCol", "🏆 在当前列右侧派生排名列"),
+        item("swapTblCols", "⇄ 互换任意两列位置…"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
@@ -4749,6 +4752,9 @@ export class DocDesigner {
     } else if (act === "addRankCol") {
       const res = this._addStaticTableRankCol(bid, sel.c1, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
+    } else if (act === "swapTblCols") {
+      this._openSwapTableColsModal(bid);
+      return;
     } else if (act === "reverseTblRows") {
       const res = this._reverseStaticTableRows(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
@@ -19461,6 +19467,7 @@ export class DocDesigner {
       { id: "batch_resize_imgs", label: "全文所有图片宽度与居中对齐一键统一", kbd: "", kw: "图片 宽度 居中 统一 缩放 resize images", run: () => this._openBatchResizeImagesModal() },
       { id: "auto_num_captions", label: "全文图 / 表题注按序自动重编号 (消除跳号错号)", kbd: "", kw: "题注 图表 编号 表1 图1 重排 caption figure table", run: () => this._autoNumberCaptions() },
       { id: "audit_cross_refs", label: "全文图 / 表交叉引用越界体检 (见表N / 如图N)", kbd: "", kw: "交叉引用 体检 越界 见表 如图 cross reference audit", run: () => this._openCrossRefAuditModal() },
+      { id: "audit_long_sent", label: "全文超长句子可读性体检与一键定位 (>60字)", kbd: "", kw: "长句 可读性 精简 体检 审校 long sentence", run: () => this._openLongSentencesModal() },
       { id: "global_line_spacing", label: "全文正文段落行距与段间距一键套用标准预设", kbd: "", kw: "行距 段间距 排版 1.5倍 公文 报告 line spacing", run: () => this._openGlobalSpacingModal() },
       { id: "global_font_preset", label: "全文正文一键套用标准中文字体与字号预设 (仿宋/雅黑/宋体)", kbd: "", kw: "字体 字号 仿宋 微软雅黑 宋体 公文 font preset", run: () => this._openGlobalFontModal() },
       { id: "batch_repeat_hdr", label: "全文所有静态表格一键开启「跨页重复表头」与打印规整", kbd: "", kw: "跨页 重复 表头 打印 表格 tblHeader repeat header", run: () => this._batchEnableRepeatHeaderTables() },
@@ -19470,6 +19477,7 @@ export class DocDesigner {
       { id: "tbl_group_subtotals", label: "当前静态表格按首列分组自动插入小计行", kbd: "", kw: "表格 分组 小计 汇总 求和 group subtotal", run: () => this._runGroupSubtotalsOnActiveTable() },
       { id: "tbl_add_share_col", label: "当前静态表格数值列右侧一键派生「占比(%)」列", kbd: "", kw: "表格 占比 百分比 派生列 share percent", run: () => this._runAddShareColOnActiveTable() },
       { id: "tbl_add_rank_col", label: "当前静态表格数值列右侧一键派生「排名」列 (降序)", kbd: "", kw: "表格 排名 排行 考核 rank", run: () => this._runAddRankColOnActiveTable() },
+      { id: "tbl_swap_cols", label: "当前静态表格任意两列一键互换位置", kbd: "", kw: "表格 互换 列 对调 swap columns", run: () => this._openSwapTableColsModal() },
       { id: "tbl_reverse_rows", label: "当前静态表格明细行一键上下反转 (保留表头与合计行)", kbd: "", kw: "表格 反转 行序 倒序 正序 reverse rows", run: () => this._runReverseActiveTableRows() },
       { id: "comments_summary_tbl", label: "一键汇总全文批注生成文末「审阅意见跟踪表」", kbd: "", kw: "批注 审阅 意见 汇总 跟踪表 comment review", run: () => this._insertCommentsSummaryTable() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
@@ -21563,6 +21571,206 @@ export class DocDesigner {
     const cols = Number(blk.staticGrid.cols || 1);
     const col = this._stblSel?.bid === blk.id ? Number(this._stblSel.c1 || 0) : Math.max(0, cols - 1);
     return this._addStaticTableRankCol(blk.id, col);
+  }
+
+  /**
+   * 借鉴 Word/Excel 列顺序快速重构：完整互换静态表格中 colA 与 colB 两列的全部单元格内容、样式及标准字典 colWidths（拦截跨列合并冲突，单步撤销）
+   */
+  _swapStaticTableCols(bid, colA = 0, colB = 1, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法互换表格列", "warn"); return { ok: false }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    const a = Math.max(0, Math.min(cols - 1, Number(colA || 0)));
+    const b = Math.max(0, Math.min(cols - 1, Number(colB || 0)));
+    if (cols < 2 || a === b) {
+      showToast("请选择两列不同的列索引再执行互换", "info");
+      return { ok: false };
+    }
+    // 若存在跨越 a 或 b 的跨列合并，安全拦截
+    const hasCrossMerge = (g.merges || []).some((m) => {
+      const c1 = Number(m.c1 || 0);
+      const c2 = Number(m.c2 || 0);
+      return c2 > c1 && ((a >= c1 && a <= c2) || (b >= c1 && b <= c2));
+    });
+    if (hasCrossMerge) {
+      showToast("所选列包含跨列合并单元格，请先拆分合并格后再互换列", "info");
+      return { ok: false };
+    }
+
+    if (!opts.skipUndo) this._pushUndo?.(`静态表格互换第 ${a + 1} 列与第 ${b + 1} 列`);
+    for (let r = 0; r < rows; r++) {
+      const ka = `${r},${a}`;
+      const kb = `${r},${b}`;
+      const ca = g.cells[ka] ? JSON.parse(JSON.stringify(g.cells[ka])) : null;
+      const cb = g.cells[kb] ? JSON.parse(JSON.stringify(g.cells[kb])) : null;
+      if (cb) g.cells[ka] = cb; else delete g.cells[ka];
+      if (ca) g.cells[kb] = ca; else delete g.cells[kb];
+    }
+    // 同步互换单列纵向合并坐标
+    if (Array.isArray(g.merges)) {
+      g.merges = g.merges.map((m) => {
+        const c1 = Number(m.c1 || 0);
+        const c2 = Number(m.c2 || 0);
+        if (c1 === c2) {
+          if (c1 === a) return { ...m, c1: b, c2: b };
+          if (c1 === b) return { ...m, c1: a, c2: a };
+        }
+        return m;
+      });
+    }
+    // 同步互换 colWidths（统一标准字典协议）
+    if (g.colWidths) {
+      const cwMap = {};
+      for (let ci = 0; ci < cols; ci++) {
+        const raw = Array.isArray(g.colWidths) ? g.colWidths[ci] : g.colWidths[String(ci)];
+        if (raw) cwMap[String(ci)] = Number(raw);
+      }
+      const wa = cwMap[String(a)];
+      const wb = cwMap[String(b)];
+      if (wb !== undefined) cwMap[String(a)] = wb; else delete cwMap[String(a)];
+      if (wa !== undefined) cwMap[String(b)] = wa; else delete cwMap[String(b)];
+      g.colWidths = cwMap;
+    }
+    blk.columns = Array.from({ length: cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
+    this._recalcStaticTableFormulas?.(blk);
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已互换表格第 ${a + 1} 列与第 ${b + 1} 列`, "ok");
+    }
+    return { ok: true, colA: a, colB: b };
+  }
+
+  /** 打开「静态表格任意两列一键互换」弹窗 */
+  _openSwapTableColsModal(bid = null) {
+    const targetBid = bid || this._stblSel?.bid || this.selectedBlockId || (this.config?.blocks || []).find((b) => b?.type === "table" && b.staticGrid)?.id;
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === targetBid && b.type === "table" && b.staticGrid);
+    if (!blk) { showToast("当前文档未找到可操作的静态表格", "info"); return; }
+    const g = blk.staticGrid;
+    const cols = Number(g.cols || 0);
+    if (cols < 2) { showToast("表格列数不足 2 列，无法互换", "info"); return; }
+    const mkOpts = (defIdx) => Array.from({ length: cols }, (_, ci) => {
+      const hdr = String(g.cells?.[`0,${ci}`]?.display || `第 ${ci + 1} 列`).slice(0, 14);
+      return `<option value="${ci}" ${ci === defIdx ? "selected" : ""}>第 ${ci + 1} 列 (${hdr})</option>`;
+    }).join("");
+    const old = document.getElementById("docSwapTblColsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docSwapTblColsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格任意两列互换</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dstcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:64px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>列 A</label><select id="dstcA" class="input-sm">${mkOpts(0)}</select>
+          <label>列 B</label><select id="dstcB" class="input-sm">${mkOpts(Math.min(1, cols - 1))}</select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dstcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dstcRun">互换两列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dstcClose").onclick = close;
+    mask.querySelector("#dstcCancel").onclick = close;
+    mask.querySelector("#dstcRun").onclick = () => {
+      const res = this._swapStaticTableCols(blk.id, Number(mask.querySelector("#dstcA").value), Number(mask.querySelector("#dstcB").value));
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴专业文档编辑器可读性审校：按句末标点切分全文正文句子，检出超过 threshold 字数的超长晦涩句子清单
+   */
+  _auditLongSentences(threshold = 60) {
+    const limit = Math.max(20, Math.min(300, Math.floor(Number(threshold || 60))));
+    const blks = this.config?.blocks || [];
+    const items = [];
+    blks.forEach((b, idx) => {
+      if (!b || b.type !== "paragraph" || typeof b.text !== "string" || !b.text.trim()) return;
+      const sents = b.text.split(/[。！？；\r\n]+/).map((s) => s.trim()).filter(Boolean);
+      sents.forEach((s) => {
+        const len = s.replace(/\s+/g, "").length;
+        if (len > limit) {
+          items.push({
+            blockId: b.id,
+            blockIndex: idx,
+            length: len,
+            snippet: s.length > 46 ? `${s.slice(0, 46)}…` : s,
+          });
+        }
+      });
+    });
+    return { threshold: limit, count: items.length, items };
+  }
+
+  /** 打开「全文超长句子可读性体检与一键定位」弹窗 */
+  _openLongSentencesModal() {
+    if (!this.config) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("docLongSentModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docLongSentModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:620px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>超长句子可读性体检 <span id="dlsCnt" class="mono" style="font-size:11px;color:var(--text-tertiary);"></span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dlsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+            <label>字数阈值</label>
+            <select id="dlsThr" class="input-sm" style="width:140px;">
+              <option value="50">超过 50 字</option>
+              <option value="60" selected>超过 60 字 (推荐)</option>
+              <option value="80">超过 80 字</option>
+              <option value="100">超过 100 字</option>
+            </select>
+          </div>
+          <div style="max-height:320px;overflow:auto;">
+            <table class="data-table" style="width:100%;font-size:12px;">
+              <thead><tr><th style="width:64px;">字数</th><th>长句片段</th><th style="width:58px;">操作</th></tr></thead>
+              <tbody id="dlsBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="dlsOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dlsClose").onclick = close;
+    mask.querySelector("#dlsOk").onclick = close;
+    const renderRows = () => {
+      const res = this._auditLongSentences(Number(mask.querySelector("#dlsThr").value));
+      mask.querySelector("#dlsCnt").textContent = `(检出 ${res.count} 句)`;
+      const tb = mask.querySelector("#dlsBody");
+      tb.innerHTML = res.items.length
+        ? res.items.map((it) => `<tr><td class="mono" style="text-align:center;color:#B45309;font-weight:600;">${it.length}</td><td>${escH(it.snippet)}</td><td style="text-align:center;"><button type="button" class="btn btn-xs" data-dls-jump="${escH(it.blockId)}">定位</button></td></tr>`).join("")
+        : `<tr><td colspan="3" style="text-align:center;color:var(--text-tertiary);padding:16px;">全文句长均清晰精炼，未超过 ${res.threshold} 字</td></tr>`;
+      tb.querySelectorAll("[data-dls-jump]").forEach((btn) => {
+        btn.onclick = () => {
+          this.selectedBlockId = btn.dataset.dlsJump;
+          this.renderStage?.();
+          const el = this._getSurface?.()?.querySelector(`[data-blk-id="${btn.dataset.dlsJump}"]`);
+          el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+          close();
+        };
+      });
+    };
+    mask.querySelector("#dlsThr").onchange = renderRows;
+    renderRows();
   }
 
   /**

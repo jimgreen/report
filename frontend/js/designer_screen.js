@@ -5650,6 +5650,8 @@ export class ScreenDesigner {
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
       { id: "gen_nav", label: "一键生成多子页顶部导航按钮条", kbd: "", kw: "导航 子页 按钮 switch_page", run: () => this.openGeneratePageNavModal() },
       { id: "gen_status_bar", label: "一键生成底部标准 QStatusBar 状态栏 (灯/变量/时钟)", kbd: "", kw: "状态栏 底部 时钟 指示灯 statusbar qstatusbar", run: () => this.generateStatusBar() },
+      { id: "gen_help_dlg", label: "一键生成本页「操作指南弹窗」与右上角帮助按钮", kbd: "", kw: "帮助 操作指南 弹窗 说明书 f1 help dialog", run: () => this.generateHelpOverlayDialog() },
+      { id: "batch_chart_opts", label: "选区 / 本页图表视觉开关一键统一 (引擎/平滑/标签/图例)", kbd: "", kw: "图表 视觉 平滑 标签 图例 echarts chart options", run: () => this.openBatchChartOptionsModal() },
       { id: "sort_slots_title", label: "多选组件按标题自然序重排原有槽位 (1#→2#→10#)", kbd: "", kw: "排序 槽位 标题 编号 重排 sort slots title", run: () => this.sortSelectionSlotsByTitle(true) },
       { id: "wrap_dialog", label: "封装选中组件为标准确认/取消弹窗", kbd: "", kw: "弹窗 对话框 dialog 封装", run: () => this.openWrapDialogModal() },
       { id: "wrap_tabs", label: "封装多选组件为 QTabWidget 多页签容器", kbd: "", kw: "页签 容器 封装 tab qtabwidget", run: () => this.wrapSelectionAsTabContainer() },
@@ -8045,6 +8047,198 @@ export class ScreenDesigner {
       this.batchSetRefreshInterval(Number(mask.querySelector("#bbrSec").value), mask.querySelector("#bbrScope").value);
       close();
     };
+  }
+
+  /**
+   * 借鉴专业 BI 图表统一样式：一键批量设置选中图表或本页全部图表的渲染引擎 (echarts/canvas)、平滑曲线、数据标签与图例显隐（与 charts.js 原生打通，单步撤销）
+   */
+  batchSetChartVisualOptions(opts = {}, scope = "page") {
+    const chartTypes = new Set(["line", "bar", "area", "combo", "pie", "radar", "scatter", "gauge", "funnel", "heatmap"]);
+    let targets = [];
+    if (scope === "selected") {
+      const idSet = new Set();
+      if (this.multiSelected && this.multiSelected.size) this.multiSelected.forEach((id) => idSet.add(id));
+      else if (this.selectedId) idSet.add(this.selectedId);
+      targets = (this.widgets || []).filter((w) => idSet.has(w.id) && !w.locked && chartTypes.has(w.type));
+    } else {
+      targets = (this.widgets || []).filter((w) => w && !w.locked && chartTypes.has(w.type));
+    }
+    if (!targets.length) {
+      showToast("未找到可调整视觉开关的图表组件", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    this.snapshot(`批量统一图表视觉开关 (${targets.length} 项)`);
+    targets.forEach((w) => {
+      w.style = { ...(w.style || {}) };
+      if (opts.renderer && opts.renderer !== "keep") w.style.renderer = opts.renderer;
+      if (opts.smooth !== undefined && opts.smooth !== "keep") w.style.smooth = Boolean(opts.smooth);
+      if (opts.showValues !== undefined && opts.showValues !== "keep") w.style.showValues = Boolean(opts.showValues);
+      if (opts.showLegend !== undefined && opts.showLegend !== "keep") w.style.showLegend = Boolean(opts.showLegend);
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已批量更新 ${targets.length} 个图表的视觉展示开关`, "ok");
+    return { ok: true, updatedCount: targets.length };
+  }
+
+  /** 打开「选区 / 本页图表视觉开关一键统一」弹窗 */
+  openBatchChartOptionsModal() {
+    if (!this.dashboard) return;
+    const hasSel = (this.multiSelected?.size || 0) > 0 || Boolean(this.selectedId);
+    const old = document.getElementById("biBatchChartOptsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biBatchChartOptsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>图表视觉选项一键批量统一</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bbcoClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:80px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>作用范围</label>
+          <select id="bbcoScope" class="input-sm">
+            <option value="page" ${!hasSel ? "selected" : ""}>本页全部图表</option>
+            <option value="selected" ${hasSel ? "selected" : ""}>仅当前选中图表</option>
+          </select>
+          <label>渲染引擎</label>
+          <select id="bbcoRen" class="input-sm">
+            <option value="keep" selected>保持原样</option>
+            <option value="echarts">升级为 ECharts 引擎</option>
+            <option value="canvas">轻量 Canvas 引擎</option>
+          </select>
+          <label>平滑曲线</label>
+          <select id="bbcoSmooth" class="input-sm">
+            <option value="keep">保持原样</option>
+            <option value="1" selected>开启平滑曲线</option>
+            <option value="0">折线直连 (非平滑)</option>
+          </select>
+          <label>数值标签</label>
+          <select id="bbcoVals" class="input-sm">
+            <option value="keep">保持原样</option>
+            <option value="1" selected>显示数据数值标签</option>
+            <option value="0">隐藏数值标签</option>
+          </select>
+          <label>图例显示</label>
+          <select id="bbcoLeg" class="input-sm">
+            <option value="keep">保持原样</option>
+            <option value="1" selected>始终显示图例</option>
+            <option value="0">隐藏图例</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bbcoCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bbcoRun">批量应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bbcoClose").onclick = close;
+    mask.querySelector("#bbcoCancel").onclick = close;
+    const parseTri = (v) => (v === "keep" ? "keep" : v === "1");
+    mask.querySelector("#bbcoRun").onclick = () => {
+      this.batchSetChartVisualOptions({
+        renderer: mask.querySelector("#bbcoRen").value,
+        smooth: parseTri(mask.querySelector("#bbcoSmooth").value),
+        showValues: parseTri(mask.querySelector("#bbcoVals").value),
+        showLegend: parseTri(mask.querySelector("#bbcoLeg").value),
+      }, mask.querySelector("#bbcoScope").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 工业客户端 F1 操作指南弹窗理念：扫描本页全部交互控件与信号-槽规则，一键生成默认隐藏的 ctrl_dialog 帮助弹窗
+   * 及画布右上角「? 操作说明」触发按钮（自动绑定 onClick -> open_dialog 联动，单步撤销）
+   */
+  generateHelpOverlayDialog() {
+    if (!this.dashboard?.config) return { ok: false, dialogId: null, buttonId: null };
+    const cfg = this.dashboard.config;
+    const cw = Math.max(480, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(300, Number(cfg.canvas?.height || cfg.height || 720));
+    const curWidgets = this.widgets || [];
+    const ctrlList = curWidgets.filter((w) =>
+      w && String(w.type || "").startsWith("ctrl_") && w.type !== "ctrl_dialog" && !String(w.objectName || "").startsWith("btnHelp_")
+    );
+    const pgName = this.pages?.[this.activePageIdx]?.name || `第 ${(this.activePageIdx || 0) + 1} 页`;
+    const guideLines = [`【${pgName} · 交互操作说明】`];
+    if (ctrlList.length) {
+      ctrlList.slice(0, 10).forEach((w, idx) => {
+        const lbl = w.title || w.text || w.objectName || w.type;
+        const bindInfo = w.style?.bindVar ? `（绑定变量：${w.style.bindVar}）` : "";
+        guideLines.push(`${idx + 1}. ${lbl}${bindInfo}`);
+      });
+    } else {
+      guideLines.push("1. 本页支持图表悬浮查看实时数值与点击下钻；", "2. 按 Esc 可关闭当前打开的弹窗面板。");
+    }
+
+    this.snapshot("生成本页交互操作指南弹窗与帮助按钮");
+    const ts = Date.now().toString(36);
+    let maxZ = Math.max(...curWidgets.map((x) => Number(x.zIndex || 1)), 1);
+    const dlgId = `w_helpdlg_${ts}`;
+    const txtId = `w_helptxt_${ts}`;
+    const btnId = `w_helpbtn_${ts}`;
+    const dlgW = Math.min(520, cw - 60);
+    const dlgH = Math.min(340, ch - 80);
+
+    const dlgWidget = {
+      id: dlgId,
+      type: "ctrl_dialog",
+      title: `${pgName} · 操作说明`,
+      objectName: `dlgHelp_${ts.slice(-4)}`,
+      visible: false,
+      x: Math.round((cw - dlgW) / 2),
+      y: Math.round((ch - dlgH) / 2),
+      w: dlgW,
+      h: dlgH,
+      zIndex: ++maxZ,
+      style: { showFooter: true, okText: "我知道了", cancelText: "", closeOnMask: true },
+    };
+    const txtWidget = {
+      id: txtId,
+      type: "text",
+      title: "操作指南正文",
+      text: guideLines.join("\n"),
+      objectName: `txtHelp_${ts.slice(-4)}`,
+      parentId: dlgId,
+      x: 16,
+      y: 14,
+      w: dlgW - 32,
+      h: dlgH - 96,
+      zIndex: ++maxZ,
+      style: { fontSize: 13, lineHeight: 1.65, align: "left", color: "#334155" },
+    };
+    const btnWidget = {
+      id: btnId,
+      type: "ctrl_button",
+      title: "? 操作说明",
+      text: "? 操作说明",
+      objectName: `btnHelp_${ts.slice(-4)}`,
+      x: cw - 116,
+      y: 12,
+      w: 100,
+      h: 32,
+      zIndex: ++maxZ,
+      style: { text: "? 操作说明", variant: "ghost", fontSize: 12 },
+    };
+    this.widgets.push(dlgWidget, txtWidget, btnWidget);
+    cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : [];
+    cfg.interactions.push({
+      id: `ix_help_${ts}`,
+      sourceId: btnId,
+      signal: "onClick",
+      slot: "open_dialog",
+      targetId: dlgId,
+      params: {},
+    });
+
+    this.selectedId = btnId;
+    this.multiSelected = new Set([btnId]);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已生成「${pgName}」操作指南弹窗与右上角「? 操作说明」触发按钮`, "ok");
+    return { ok: true, dialogId: dlgId, buttonId: btnId, guideLineCount: guideLines.length };
   }
 
   /**

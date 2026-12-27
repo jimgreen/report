@@ -15261,6 +15261,8 @@ export class SheetDesigner {
       { id: "change_case_sel", label: "选区英文/编码大小写与下划线风格转换 (UPPER/lower/snake)", kbd: "", kw: "大写 小写 大小写 编码 驼峰 下划线 case upper lower snake", run: () => this._openChangeCaseModal() },
       { id: "sel_replace", label: "仅限当前选区的精准查找与替换 (不误伤其他列)", kbd: "", kw: "选区 查找 替换 局部 replace selection", run: () => this._openSelectionReplaceModal() },
       { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
+      { id: "split_fixed_width", label: "选区按固定字符宽度分列 (如 8,2,3 拆编码保前导零)", kbd: "", kw: "分列 固定宽度 切片 编码 fixed width split", run: () => this._openFixedWidthSplitModal() },
+      { id: "base_index_col", label: "选区数值列派生「定基指数 (基期=100)」动态公式列", kbd: "", kw: "定基 指数 基期 100 趋势 base index", run: () => this._addBaseIndexColumn() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
       { id: "clear_comments", label: "一键清空选区全部批注", kbd: "", kw: "清除批注 删除批注 comment", run: () => this._clearSelectionComments() },
@@ -17802,6 +17804,166 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`检出 ${hits.length} 处序列断点（缺失：${missing.slice(0, 4).join("、")}${missing.length > 4 ? "…" : ""}）`, "warn");
     return { ok: true, gapCount: hits.length, missing, kind };
+  }
+
+  /**
+   * 借鉴 Excel 分列向导「固定宽度」模式：按宽度序列（如 [8,2,3]）将选区首列编码切分为右侧连续多列，
+   * 强制设为 format="text" 防止 .xlsx 导出丢失前导零（跳过表头与公式，单步撤销）
+   */
+  _splitColumnByFixedWidth(widths, opts = {}) {
+    if (!this.sheet) return { ok: false, splitRows: 0, outCols: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法执行固定宽度分列", "warn");
+      return { ok: false, splitRows: 0, outCols: 0 };
+    }
+    const wList = (Array.isArray(widths) ? widths : String(widths || "").split(/[,，\s]+/))
+      .map((x) => Math.floor(Number(x)))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    if (!wList.length) {
+      showToast("请输入有效的正整数切分宽度序列（如 8,2,3）", "info");
+      return { ok: false, splitRows: 0, outCols: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const startCol = c2 + 1;
+    const hasHeader = opts.keepHeader !== false && r2 > r1 && (() => {
+      const s = String(cells[`${r1},${c1}`]?.value ?? "").trim();
+      return Boolean(s) && /[\u4e00-\u9fff]/.test(s) && s.length < wList.reduce((a, b) => a + b, 0);
+    })();
+    const dataStart = hasHeader ? r1 + 1 : r1;
+
+    const ops = [];
+    for (let r = dataStart; r <= r2; r++) {
+      const cell = cells[`${r},${c1}`];
+      if (!cell || cell.value === undefined || cell.value === null) continue;
+      const raw = String(cell.value);
+      if (!raw.trim() || raw.trim().startsWith("=")) continue;
+      const segs = [];
+      let pos = 0;
+      for (const w of wList) {
+        segs.push(raw.slice(pos, pos + w));
+        pos += w;
+      }
+      if (pos < raw.length) segs.push(raw.slice(pos));
+      ops.push({ r, segs });
+    }
+    if (!ops.length) {
+      showToast("选区无待按固定宽度切分的有效数据行", "info");
+      return { ok: false, splitRows: 0, outCols: 0 };
+    }
+    const maxCols = Math.max(...ops.map((o) => o.segs.length));
+    this.snapshot(`固定宽度分列 (${wList.join(",")} / ${ops.length} 行)`);
+    if (startCol + maxCols > (this.sheet.cols || 10)) this.sheet.cols = startCol + maxCols;
+    if (hasHeader) {
+      const hSt = { ...(cells[`${r1},${c1}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+      for (let i = 0; i < maxCols; i++) {
+        cells[`${r1},${startCol + i}`] = { value: `分段${i + 1}`, style: hSt };
+      }
+    }
+    ops.forEach(({ r, segs }) => {
+      segs.forEach((seg, i) => {
+        cells[`${r},${startCol + i}`] = { value: seg, style: { format: "text", align: "center", border: true } };
+      });
+    });
+    this.sel = { r1, c1: startCol, r2, c2: startCol + maxCols - 1 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已按宽度 [${wList.join(",")}] 拆分 ${ops.length} 行为 ${maxCols} 列（文本防丢零）`, "ok");
+    return { ok: true, splitRows: ops.length, outCols: maxCols, startCol };
+  }
+
+  /** 打开「选区按固定字符宽度分列」弹窗 */
+  _openFixedWidthSplitModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetFixedWidthModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetFixedWidthModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按固定字符宽度分列 (Fixed Width)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sfwsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:76px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>快捷模板</label>
+          <select id="sfwsPre" class="input-sm">
+            <option value="8,2,3" selected>日期+片区+序号 (8,2,3)</option>
+            <option value="4,2,2">年+月+日 (4,2,2)</option>
+            <option value="3,4,4">手机号分段 (3,4,4)</option>
+            <option value="2,2,2">每 2 字符切分 (2,2,2)</option>
+          </select>
+          <label>宽度序列</label>
+          <input id="sfwsWidths" type="text" class="input-sm mono" value="8,2,3" placeholder="逗号分隔正整数，如 8,2,3" />
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sfwsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sfwsRun">执行分列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sfwsClose").onclick = close;
+    mask.querySelector("#sfwsCancel").onclick = close;
+    const wInp = mask.querySelector("#sfwsWidths");
+    mask.querySelector("#sfwsPre").onchange = (ev) => { wInp.value = ev.target.value; };
+    mask.querySelector("#sfwsRun").onclick = () => {
+      const res = this._splitColumnByFixedWidth(wInp.value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴能源与经营分析定基指数：以选区数值列首个非零数据为基期 100.0，在右侧生成原生动态公式 =IFERROR(ROUND(B2/$B$2*100, 1), 0)（单步撤销）
+   */
+  _addBaseIndexColumn() {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生定基指数列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const dataRows = [];
+    for (let r = r1; r <= r2; r++) {
+      const raw = cells[`${r},${c1}`]?.value;
+      if (raw === undefined || raw === null || String(raw).trim() === "") continue;
+      const s = String(raw).trim();
+      if (s.startsWith("=")) { dataRows.push({ r, num: 1 }); continue; }
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      if (Number.isFinite(n)) dataRows.push({ r, num: n });
+    }
+    const baseItem = dataRows.find((x) => x.num !== 0);
+    if (!baseItem || dataRows.length < 2) {
+      showToast("选区有效数值不足 2 行或基期全为 0，无法生成定基指数列", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    const dstCol = c2 + 1;
+    const colL = colToLetters(c1);
+    const baseRef = `$${colL}$${baseItem.r + 1}`;
+    this.snapshot(`生成定基指数列 (${dataRows.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    // 若首行 r1 不在数值行内且含表头文本，填表头「定基指数」
+    if (!dataRows.some((x) => x.r === r1) && cells[`${r1},${c1}`]?.value) {
+      cells[`${r1},${dstCol}`] = {
+        value: "定基指数(基期=100)",
+        style: { ...(cells[`${r1},${c1}`].style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+    dataRows.forEach(({ r }) => {
+      cells[`${r},${dstCol}`] = {
+        value: `=IFERROR(ROUND(${colL}${r + 1}/${baseRef}*100, 1), 0)`,
+        style: { align: "right", border: true, format: "number2" },
+      };
+    });
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成定基指数动态公式列（基期：${colL}${baseItem.r + 1}=100）`, "ok");
+    return { ok: true, dstCol, baseRow: baseItem.r, formulaCount: dataRows.length };
   }
 
   /**
