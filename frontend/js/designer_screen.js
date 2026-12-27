@@ -5663,6 +5663,9 @@ export class ScreenDesigner {
       { id: "stack_tight_v", label: "多选组件垂直零间距无缝紧贴堆叠", kbd: "", kw: "紧贴 零间距 拼接 垂直 堆叠 stack", run: () => this.stackSelectionTightly("vertical") },
       { id: "center_grp_both", label: "选中组件组合整体居中到画布正中心", kbd: "", kw: "居中 画布 组合 整体 center canvas", run: () => this.centerSelectionGroupOnCanvas("both") },
       { id: "center_grp_h", label: "选中组件组合整体水平居中到画布", kbd: "", kw: "水平 居中 画布 组合 center", run: () => this.centerSelectionGroupOnCanvas("h") },
+      { id: "dock_grp_top", label: "选中组件组合整体贴靠画布顶边 (留安全距)", kbd: "", kw: "贴边 顶边 停靠 组合 dock top", run: () => this.dockSelectionGroupToEdge("top") },
+      { id: "dock_grp_bottom", label: "选中组件组合整体贴靠画布底边 (留安全距)", kbd: "", kw: "贴边 底边 停靠 组合 dock bottom", run: () => this.dockSelectionGroupToEdge("bottom") },
+      { id: "fix_naming", label: "全大屏重复 objectName 去重与空白标题规范修复", kbd: "", kw: "命名 去重 重复 标题 objectName hygiene fix", run: () => this.fixScreenNamingHygiene() },
       { id: "page_tpl_io", label: "当前子页模板 JSON 导出 / 导入为新子页 (含联动)", kbd: "", kw: "子页 模板 导出 导入 复用 page template json", run: () => this.openPageTemplateIoModal() },
       { id: "duplicate_array", label: "选中组件 N×M 等距阵列克隆 (批量生成监测卡)", kbd: "", kw: "阵列 克隆 批量 复制 网格 matrix array duplicate", run: () => this.openDuplicateArrayModal() },
       { id: "morph_widget", label: "组件原地无损转换类型 (保留位置/绑定/联动)", kbd: "", kw: "转换 类型 变形 切换 图表 控件 morph convert", run: () => this.openMorphWidgetModal() },
@@ -7708,6 +7711,108 @@ export class ScreenDesigner {
     this.renderInspector?.();
     showToast(`已按标题自然${asc ? "升序" : "降序"}重排 ${byTitle.length} 个组件槽位`, "ok");
     return { ok: true, count: byTitle.length, orderedIds: byTitle.map((w) => w.id) };
+  }
+
+  /**
+   * 借鉴专业排版与 Qt 停靠理念：保持选中顶层未锁定组件内部相对位置一丝不变，将联合包围盒整体贴靠画布指定边缘（留安全边距，单步撤销）
+   * @param {"top"|"bottom"|"left"|"right"} edge
+   */
+  dockSelectionGroupToEdge(edge = "top", margin = 16) {
+    const idSet = new Set();
+    if (this.multiSelected && this.multiSelected.size) this.multiSelected.forEach((id) => idSet.add(id));
+    else if (this.selectedId) idSet.add(this.selectedId);
+    const list = (this.widgets || []).filter((w) => idSet.has(w.id) && !w.parentId && !w.locked);
+    if (!list.length) {
+      showToast("请先选中至少 1 个顶层未锁定组件再执行贴边", "info");
+      return { ok: false, count: 0, dx: 0, dy: 0 };
+    }
+    const cfg = this.dashboard?.config || {};
+    const cw = Math.max(320, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(240, Number(cfg.canvas?.height || cfg.height || 720));
+    const m = Math.max(0, Math.round(Number(margin ?? 16)));
+    const minX = Math.min(...list.map((w) => Number(w.x || 0)));
+    const minY = Math.min(...list.map((w) => Number(w.y || 0)));
+    const maxX = Math.max(...list.map((w) => Number(w.x || 0) + Number(w.w || 0)));
+    const maxY = Math.max(...list.map((w) => Number(w.y || 0) + Number(w.h || 0)));
+
+    let dx = 0;
+    let dy = 0;
+    if (edge === "top") dy = m - minY;
+    else if (edge === "bottom") dy = (ch - m) - maxY;
+    else if (edge === "left") dx = m - minX;
+    else if (edge === "right") dx = (cw - m) - maxX;
+    dx = Math.round(dx);
+    dy = Math.round(dy);
+    if (!dx && !dy) {
+      showToast("当前选中组合已贴靠指定画布边缘", "info");
+      return { ok: true, count: list.length, dx: 0, dy: 0 };
+    }
+    const edgeLbl = { top: "顶边", bottom: "底边", left: "左边", right: "右边" }[edge] || edge;
+    this.snapshot(`组合整体贴靠画布${edgeLbl} (${list.length} 项)`);
+    list.forEach((w) => {
+      w.x = Math.round(Number(w.x || 0) + dx);
+      w.y = Math.round(Number(w.y || 0) + dy);
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${list.length} 个组件整体贴靠画布${edgeLbl}（安全边距 ${m}px）`, "ok");
+    return { ok: true, count: list.length, dx, dy, edge };
+  }
+
+  /**
+   * 借鉴 Qt Creator 工程命名体检：跨全大屏全部子页自动去重冲突的 objectName 并为空白标题的控件补齐可读语义标题（单步撤销）
+   */
+  fixScreenNamingHygiene() {
+    if (!this.dashboard?.config) return { ok: false, dedupedObjNames: 0, filledTitles: 0 };
+    const pages = this.pages || [];
+    const seenObj = new Set();
+    const allWidgets = [];
+    pages.forEach((pg) => (pg?.widgets || []).forEach((w) => { if (w) allWidgets.push(w); }));
+    // 先登记已有全部 objectName 避免生成新名时撞车
+    const existingAll = new Set(allWidgets.map((w) => String(w.objectName || "").trim()).filter(Boolean));
+    const ops = [];
+    let dedupedObjNames = 0;
+    let filledTitles = 0;
+    const typeLabelMap = {
+      kpi: "KPI 指标", line: "折线图", bar: "柱状图", area: "面积图", pie: "饼图",
+      table: "数据表格", ctrl_button: "操作按钮", ctrl_input: "输入框", ctrl_select: "下拉选择",
+      ctrl_switch: "拨动开关", ctrl_dialog: "弹窗面板", ctrl_group_box: "分组框", ctrl_tab_container: "多页签容器",
+    };
+
+    allWidgets.forEach((w, idx) => {
+      const obj = String(w.objectName || "").trim();
+      if (obj) {
+        if (seenObj.has(obj)) {
+          let seq = 2;
+          let cand = `${obj}_${seq}`;
+          while (seenObj.has(cand) || existingAll.has(cand)) { seq++; cand = `${obj}_${seq}`; }
+          seenObj.add(cand);
+          existingAll.add(cand);
+          dedupedObjNames++;
+          ops.push(() => { w.objectName = cand; });
+        } else {
+          seenObj.add(obj);
+        }
+      }
+      const noTitle = !String(w.title || "").trim();
+      if (noTitle && w.type !== "decoration" && w.type !== "shape") {
+        const fallbackTitle = `${typeLabelMap[w.type] || w.type || "组件"} ${idx + 1}`;
+        filledTitles++;
+        ops.push(() => { w.title = fallbackTitle; });
+      }
+    });
+
+    if (!ops.length) {
+      showToast("全大屏组件命名与标题已全部规范，无重复冲突", "ok");
+      return { ok: true, dedupedObjNames: 0, filledTitles: 0 };
+    }
+    this.snapshot(`大屏命名规范修复 (去重${dedupedObjNames} / 补标题${filledTitles})`);
+    ops.forEach((fn) => fn());
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`命名体检修复完成：去重 objectName ${dedupedObjNames} 处，补齐空白标题 ${filledTitles} 处`, "ok");
+    return { ok: true, dedupedObjNames, filledTitles };
   }
 
   /**
@@ -10537,6 +10642,8 @@ export class ScreenDesigner {
         { id: "stack_tight_h", label: "⇥ 水平零间距无缝紧贴" },
         { id: "stack_tight_v", label: "⤓ 垂直零间距无缝紧贴" },
         { id: "center_grp_both", label: "⌖ 组合整体居中至画布中心" },
+        { id: "dock_grp_top", label: "⤒ 组合整体贴靠画布顶边" },
+        { id: "dock_grp_bottom", label: "⤓ 组合整体贴靠画布底边" },
         { id: "scale_group", label: "⤢ 等比缩放选中组合…" },
         { id: "batch_transform", label: "⌖ 批量像素微调与统一尺寸…" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
@@ -10838,6 +10945,10 @@ export class ScreenDesigner {
         this.stackSelectionTightly("vertical");
       } else if (act === "center_grp_both") {
         this.centerSelectionGroupOnCanvas("both");
+      } else if (act === "dock_grp_top") {
+        this.dockSelectionGroupToEdge("top");
+      } else if (act === "dock_grp_bottom") {
+        this.dockSelectionGroupToEdge("bottom");
       } else if (act === "scale_group") {
         this.openScaleSelectionModal();
       } else if (act === "batch_transform") {

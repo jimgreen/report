@@ -3304,6 +3304,7 @@ export class DocDesigner {
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
+        item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3366,6 +3367,7 @@ export class DocDesigner {
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
+        item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3426,6 +3428,7 @@ export class DocDesigner {
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
+        item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4739,6 +4742,9 @@ export class DocDesigner {
       if (!res?.ok) return;
     } else if (act === "addShareCol") {
       const res = this._addStaticTableShareCol(bid, sel.c1, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "reverseTblRows") {
+      const res = this._reverseStaticTableRows(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
@@ -19440,6 +19446,7 @@ export class DocDesigner {
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
       { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
       { id: "insert_ver_hist", label: "一键插入规范「文档版本修订记录表」", kbd: "", kw: "版本 修订 历史 记录表 履历 version history", run: () => this._insertVersionHistoryTable() },
+      { id: "insert_exec_summary", label: "一键生成并插入「执行摘要 / 核心结论提示框」", kbd: "", kw: "执行摘要 核心结论 摘要 提示框 callout executive summary", run: () => this._insertExecutiveSummaryCallout() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
       { id: "norm_mixed_brackets", label: "全文中文混用括号一键对称规范化 (保护英文单位)", kbd: "", kw: "括号 全角 半角 对称 规范 中文 标点 brackets", run: () => this._normalizeMixedBrackets() },
@@ -19453,6 +19460,7 @@ export class DocDesigner {
       { id: "tbl_fmt_col_nums", label: "当前静态表格数值列一键统一千分位 / 小数位格式", kbd: "", kw: "表格 千分位 小数 百分比 货币 数值格式 number", run: () => this._openFormatTableNumModal() },
       { id: "tbl_group_subtotals", label: "当前静态表格按首列分组自动插入小计行", kbd: "", kw: "表格 分组 小计 汇总 求和 group subtotal", run: () => this._runGroupSubtotalsOnActiveTable() },
       { id: "tbl_add_share_col", label: "当前静态表格数值列右侧一键派生「占比(%)」列", kbd: "", kw: "表格 占比 百分比 派生列 share percent", run: () => this._runAddShareColOnActiveTable() },
+      { id: "tbl_reverse_rows", label: "当前静态表格明细行一键上下反转 (保留表头与合计行)", kbd: "", kw: "表格 反转 行序 倒序 正序 reverse rows", run: () => this._runReverseActiveTableRows() },
       { id: "comments_summary_tbl", label: "一键汇总全文批注生成文末「审阅意见跟踪表」", kbd: "", kw: "批注 审阅 意见 汇总 跟踪表 comment review", run: () => this._insertCommentsSummaryTable() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
@@ -21111,6 +21119,115 @@ export class DocDesigner {
     this.renderStage?.();
     showToast(`已净化 ${blockOps.length} 个区块中的 ${fixedCount} 处重复/错用标点`, "ok");
     return { changedBlocks: blockOps.length, fixedCount };
+  }
+
+  /**
+   * 借鉴正式分析报告开篇规范：自动提取全文结构指标与核心章节要点，在正文首段前一键生成并插入标准 callout「执行摘要提示框」（原生导出 .docx 淡蓝底纹，单步撤销）
+   */
+  _insertExecutiveSummaryCallout() {
+    if (this.locked) { showToast("当前文档已锁定，无法插入执行摘要框", "warn"); return { ok: false }; }
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const headings = blks.filter((b) =>
+      b && b.type === "heading" && !String(b.id || "").startsWith("b_cov_") && !String(b.id || "").startsWith("b_vh_")
+    );
+    const tblCount = blks.filter((b) => b && b.type === "table").length;
+    const figCount = blks.filter((b) => b && (b.type === "chart" || b.type === "image")).length;
+    const topTopics = headings.slice(0, 3).map((h) => String(h.text || "").trim()).filter(Boolean);
+    const topicStr = topTopics.length ? `核心内容涵盖：${topTopics.join("、")}。` : "";
+    const summaryText = `【执行摘要】本报告共包含 ${headings.length} 个章节、${tblCount} 张数据表及 ${figCount} 幅图表。${topicStr}关键运行指标与阶段性结论汇总如下，请结合正文详表查阅。`;
+
+    const coverPbIdx = blks.findIndex((b, idx) => idx < 12 && b && b.type === "pagebreak");
+    let insertIdx = coverPbIdx >= 0 ? coverPbIdx + 1 : 0;
+    // 若紧接封面页之后存在修订记录表，排在其之后
+    if (blks[insertIdx]?.id && String(blks[insertIdx].id).startsWith("b_vh_")) insertIdx += 2;
+    const calloutBlk = {
+      id: `b_execsum_${Date.now().toString(36)}`,
+      type: "callout",
+      text: summaryText,
+      bg: "#EFF6FF",
+    };
+    this._pushUndo?.("插入执行摘要核心结论提示框");
+    blks.splice(insertIdx, 0, calloutBlk);
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast("已生成并插入「执行摘要 / 核心结论提示框」", "ok");
+    return { ok: true, insertIndex: insertIdx, blockId: calloutBlk.id, text: summaryText };
+  }
+
+  /**
+   * 借鉴时序台账倒序转正序：将静态表格中除首行表头与表尾合计行以外的全部明细行上下反转（含跨行合并时安全拦截，原生兼容 .docx，单步撤销）
+   */
+  _reverseStaticTableRows(bid, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法反转表格行序", "warn"); return { ok: false, reversedRows: 0 }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false, reversedRows: 0 };
+    if (Array.isArray(g.merges) && g.merges.some((m) => Number(m.r2 || 0) > Number(m.r1 || 0))) {
+      showToast("该表包含跨行合并单元格，请先拆分纵向合并格后再反转行序", "info");
+      return { ok: false, reversedRows: 0 };
+    }
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    if (rows < 3) {
+      showToast("表格有效明细行不足 2 行，无需反转", "info");
+      return { ok: false, reversedRows: 0 };
+    }
+    const lastTxt = String(g.cells[`${rows - 1},0`]?.display ?? "").trim();
+    const hasTailTotal = /^(合计|总计|小计|汇总|total)$/i.test(lastTxt)
+      || Array.from({ length: cols }, (_, c) => g.cells[`${rows - 1},${c}`]?.formula).some(Boolean);
+    const startR = 1;
+    const endR = hasTailTotal ? rows - 2 : rows - 1;
+    const span = endR - startR + 1;
+    if (span < 2) {
+      showToast("可反转的明细行不足 2 行", "info");
+      return { ok: false, reversedRows: 0 };
+    }
+
+    if (!opts.skipUndo) this._pushUndo?.(`静态表格明细行上下反转 (${span} 行)`);
+    const buf = [];
+    for (let r = startR; r <= endR; r++) {
+      const rowMap = {};
+      for (let c = 0; c < cols; c++) {
+        const k = `${r},${c}`;
+        if (g.cells[k]) rowMap[c] = JSON.parse(JSON.stringify(g.cells[k]));
+      }
+      buf.push(rowMap);
+    }
+    buf.reverse();
+    for (let i = 0; i < span; i++) {
+      const r = startR + i;
+      const rowMap = buf[i];
+      for (let c = 0; c < cols; c++) {
+        const k = `${r},${c}`;
+        if (rowMap[c]) g.cells[k] = rowMap[c];
+        else delete g.cells[k];
+      }
+    }
+    // 同步单行水平合并坐标（若有）
+    if (Array.isArray(g.merges)) {
+      g.merges = g.merges.map((m) => {
+        const r = Number(m.r1 || 0);
+        if (r >= startR && r <= endR) {
+          const nr = endR - (r - startR);
+          return { ...m, r1: nr, r2: nr };
+        }
+        return m;
+      });
+    }
+    this._recalcStaticTableFormulas?.(blk);
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已将表格 ${span} 行明细上下反转${hasTailTotal ? "（已保留表头与表尾合计行）" : ""}`, "ok");
+    }
+    return { ok: true, reversedRows: span, keptTailTotal: hasTailTotal };
+  }
+
+  /** 从命令面板触发：反转当前选中或首个静态表格明细行 */
+  _runReverseActiveTableRows() {
+    const bid = this._stblSel?.bid || this.selectedBlockId || (this.config?.blocks || []).find((b) => b?.type === "table" && b.staticGrid)?.id;
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
+    if (!blk) { showToast("当前文档未找到可操作的静态表格", "info"); return { ok: false }; }
+    return this._reverseStaticTableRows(blk.id);
   }
 
   /**

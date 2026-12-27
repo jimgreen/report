@@ -15252,6 +15252,8 @@ export class SheetDesigner {
       { id: "norm_sel_dates", label: "选区杂乱日期一键标准化 (YYYY-MM-DD / 中文日期)", kbd: "", kw: "日期 格式 标准化 统一 规范 date iso", run: () => this._openNormalizeDatesModal() },
       { id: "compare_two_cols", label: "选中两列一键集合差异比对并三色标亮 (对账核查)", kbd: "", kw: "两列 比对 差异 交集 差集 对账 diff compare", run: () => this._compareTwoColumnsInSelection() },
       { id: "abc_pareto", label: "选区数值列一键生成 ABC 帕累托分类与累计占比列", kbd: "", kw: "帕累托 abc 分类 80 20 累计占比 重点 pareto", run: () => this._addAbcParetoColumns() },
+      { id: "merge_adj_same", label: "选区按列一键合并纵向相邻相同值单元格", kbd: "", kw: "合并 相同 连续 单元格 台账 分组 merge adjacent", run: () => this._mergeAdjacentIdenticalInSelection() },
+      { id: "append_stats_block", label: "选区底部一键追加 4 行统计公式块 (合计/均值/最大/最小)", kbd: "", kw: "统计 汇总 合计 均值 最大 最小 summary stats block", run: () => this._appendSummaryStatsBlock() },
       { id: "sel_replace", label: "仅限当前选区的精准查找与替换 (不误伤其他列)", kbd: "", kw: "选区 查找 替换 局部 replace selection", run: () => this._openSelectionReplaceModal() },
       { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
@@ -17348,6 +17350,164 @@ export class SheetDesigner {
       if (res.ok) close();
     };
     setTimeout(() => mask.querySelector("#ssr2Find")?.focus(), 10);
+  }
+
+  /**
+   * 借鉴分类台账报表美化高频需求：遍历选区各列，将纵向连续相同的非空非公式单元格自动合并为跨行居中大单元格（跳过与已有合并冲突区，原生支持 .xlsx 真合并导出，单步撤销）
+   */
+  _mergeAdjacentIdenticalInSelection() {
+    if (!this.sheet) return { ok: false, mergedGroups: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法合并单元格", "warn");
+      return { ok: false, mergedGroups: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请纵向框选至少 2 行单元格再执行同类相邻合并", "info");
+      return { ok: false, mergedGroups: 0 };
+    }
+    const cells = this.sheet.cells || {};
+    const existingMerges = Array.isArray(this.sheet.merges) ? this.sheet.merges : [];
+    const inExistingMerge = (r, c) => existingMerges.some((m) => r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2);
+
+    const newMerges = [];
+    for (let c = c1; c <= c2; c++) {
+      let runStart = r1;
+      let runVal = null;
+      const flushRun = (endR) => {
+        if (runVal !== null && endR > runStart) {
+          newMerges.push({ r1: runStart, c1: c, r2: endR, c2: c });
+        }
+      };
+      for (let r = r1; r <= r2; r++) {
+        if (inExistingMerge(r, c)) {
+          flushRun(r - 1);
+          runVal = null;
+          runStart = r + 1;
+          continue;
+        }
+        const raw = cells[`${r},${c}`]?.value;
+        const s = raw !== undefined && raw !== null ? String(raw).trim() : "";
+        if (!s || s.startsWith("=")) {
+          flushRun(r - 1);
+          runVal = null;
+          runStart = r + 1;
+          continue;
+        }
+        if (runVal === null) {
+          runVal = s;
+          runStart = r;
+        } else if (s !== runVal) {
+          flushRun(r - 1);
+          runVal = s;
+          runStart = r;
+        }
+      }
+      flushRun(r2);
+    }
+
+    if (!newMerges.length) {
+      showToast("选区各列未发现可合并的纵向连续相同单元格", "info");
+      return { ok: false, mergedGroups: 0 };
+    }
+    this.snapshot(`合并纵向相邻相同单元格 (${newMerges.length} 组)`);
+    this.sheet.merges = [...existingMerges, ...newMerges];
+    newMerges.forEach((m) => {
+      const master = cells[`${m.r1},${m.c1}`];
+      if (master) {
+        master.style = { ...(master.style || { border: true }), align: master.style?.align || "center", valign: "middle" };
+      }
+      for (let r = m.r1 + 1; r <= m.r2; r++) {
+        if (cells[`${r},${m.c1}`]) cells[`${r},${m.c1}`].value = "";
+      }
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已合并 ${newMerges.length} 组纵向相邻相同单元格`, "ok");
+    return { ok: true, mergedGroups: newMerges.length, merges: newMerges };
+  }
+
+  /**
+   * 借鉴报表统计收尾刚需：自动识别选区内所有数值列，在选区正下方一次性追加 4 行原生动态公式块
+   * （合计 =SUM / 均值 =AVERAGE / 最大值 =MAX / 最小值 =MIN），前后端真 .xlsx 全动态求值（单步撤销）
+   */
+  _appendSummaryStatsBlock() {
+    if (!this.sheet) return { ok: false, numericCols: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法追加统计公式块", "warn");
+      return { ok: false, numericCols: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请框选包含至少 2 行数据的区域再追加统计公式块", "info");
+      return { ok: false, numericCols: 0 };
+    }
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    // 判断 r1 是否为文本表头行
+    let r1IsHeader = false;
+    if (r2 - r1 >= 2) {
+      let hasTxt = false;
+      let hasNum = false;
+      for (let c = c1; c <= c2; c++) {
+        const s = String(cells[`${r1},${c}`]?.value ?? "").trim();
+        if (!s) continue;
+        if (s.startsWith("=") || /^[+-]?\d+(\.\d+)?%?$/.test(s.replace(/,/g, ""))) hasNum = true;
+        else hasTxt = true;
+      }
+      if (hasTxt && !hasNum) r1IsHeader = true;
+    }
+    const dataR1 = r1IsHeader ? r1 + 1 : r1;
+    const numCols = [];
+    for (let c = c1; c <= c2; c++) {
+      let nCnt = 0;
+      for (let r = dataR1; r <= r2; r++) {
+        const raw = cells[`${r},${c}`]?.value;
+        if (raw === undefined || raw === null || String(raw).trim() === "") continue;
+        const s = String(raw).trim();
+        if (s.startsWith("=")) { nCnt++; continue; }
+        if (/^[+-]?\d+(\.\d+)?$/.test(s.replace(/[,¥$￥%\s]/g, ""))) nCnt++;
+      }
+      if (nCnt > 0) numCols.push(c);
+    }
+    if (!numCols.length) {
+      showToast("选区未检测到可汇总的数值列", "info");
+      return { ok: false, numericCols: 0 };
+    }
+
+    const labelCol = c1 < numCols[0] ? c1 : (c1 > 0 ? c1 - 1 : -1);
+    const defs = [
+      { label: "合计", fn: "SUM", bg: "#EFF6FF", fmt: "number2" },
+      { label: "均值", fn: "AVERAGE", bg: "#F8FAFC", fmt: "number2" },
+      { label: "最大值", fn: "MAX", bg: "#F8FAFC", fmt: "number2" },
+      { label: "最小值", fn: "MIN", bg: "#F8FAFC", fmt: "number2" },
+    ];
+    this.snapshot(`底部追加 4 行统计公式块 (${numCols.length} 列)`);
+    const baseRow = r2 + 1;
+    if (baseRow + defs.length + 1 > (this.sheet.rows || 10)) {
+      this.sheet.rows = baseRow + defs.length + 2;
+    }
+    defs.forEach((d, idx) => {
+      const rr = baseRow + idx;
+      if (labelCol >= 0) {
+        cells[`${rr},${labelCol}`] = {
+          value: d.label,
+          style: { bold: true, align: "center", bg: d.bg, border: true },
+        };
+      }
+      numCols.forEach((c) => {
+        const colL = colToLetters(c);
+        cells[`${rr},${c}`] = {
+          value: `=${d.fn}(${colL}${dataR1 + 1}:${colL}${r2 + 1})`,
+          style: { bold: idx === 0, align: "right", bg: d.bg, border: true, format: d.fmt },
+        };
+      });
+    });
+
+    this.sel = { r1: baseRow, c1: labelCol >= 0 ? labelCol : c1, r2: baseRow + defs.length - 1, c2 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已在底部追加合计/均值/最大值/最小值 4 行动态公式（覆盖 ${numCols.length} 个数值列）`, "ok");
+    return { ok: true, numericCols: numCols.length, startRow: baseRow, endRow: baseRow + 3 };
   }
 
   /**

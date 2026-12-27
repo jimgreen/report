@@ -6858,3 +6858,243 @@ console.log("ROUND33_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "引用标准与规范文件" in xml_s and "GB/T 14285" in xml_s and "调度已复核。" in xml_s
+
+
+def test_round34_qt_dock_hygiene_sheet_mergeadj_statsblk_and_doc_execsum_revtbl_e2e():
+    """第 34 轮全栈真运行态与真导出测试：Qt 组合贴边与跨页命名去重、Excel 纵向合并相邻相同值与四行动态统计块真 .xlsx 反读、Word 执行摘要 callout 与表格明细反转真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 组合整体贴靠画布边缘（保持组内相对间距）+ 跨子页重复 objectName 去重与补空白标题
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 34,
+  config: {
+    canvas: { width: 1200, height: 700 },
+    pages: [
+      {
+        name: "主屏",
+        widgets: [
+          { id: "a1", type: "kpi", title: "卡A", objectName: "kpi_main", x: 100, y: 200, w: 180, h: 80, style: {} },
+          { id: "a2", type: "ctrl_button", title: "", objectName: "kpi_main", x: 300, y: 220, w: 120, h: 40, style: {} },
+        ],
+      },
+      {
+        name: "次屏",
+        widgets: [
+          { id: "b1", type: "kpi", title: "次卡", objectName: "kpi_main", x: 20, y: 20, w: 180, h: 80, style: {} },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["a1", "a2"]);
+const dt = scr.dockSelectionGroupToEdge("top", 16);
+assert.equal(dt.ok, true);
+const a1 = scr.widgets.find((w) => w.id === "a1");
+const a2 = scr.widgets.find((w) => w.id === "a2");
+assert.equal(a1.y, 16);
+assert.equal(a2.y, 36); // 相对 y 差 20px 零变动
+
+const db = scr.dockSelectionGroupToEdge("bottom", 20);
+assert.equal(db.ok, true);
+// 包围盒高 80，贴底边 700 - 20 - 80 = 600
+assert.equal(a1.y, 600);
+assert.equal(a2.y, 620);
+
+const fh = scr.fixScreenNamingHygiene();
+assert.equal(fh.ok, true);
+assert.equal(fh.dedupedObjNames, 2);
+assert.equal(fh.filledTitles, 1);
+const allObjs = [a1.objectName, a2.objectName, scr.pages[1].widgets[0].objectName];
+assert.equal(new Set(allObjs).size, 3);
+assert.ok(a2.title.length > 0);
+
+// 2. Excel 纵向合并相邻相同值单元格 + 底部追加 4 行统计公式块 (SUM/AVERAGE/MAX/MIN)
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 34,
+  config: {
+    sheets: [{
+      name: "台账",
+      rows: 10,
+      cols: 4,
+      merges: [],
+      cells: {
+        "0,0": { value: "片区" }, "0,1": { value: "站点" }, "0,2": { value: "电量" },
+        "1,0": { value: "华东" }, "1,1": { value: "站1" },  "1,2": { value: 100 },
+        "2,0": { value: "华东" }, "2,1": { value: "站2" },  "2,2": { value: 200 },
+        "3,0": { value: "华东" }, "3,1": { value: "站3" },  "3,2": { value: 300 },
+        "4,0": { value: "华南" }, "4,1": { value: "站4" },  "4,2": { value: 400 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 0, r2: 4, c2: 0 };
+const ma = rpt._mergeAdjacentIdenticalInSelection();
+assert.equal(ma.ok, true);
+assert.equal(ma.mergedGroups, 1);
+assert.deepEqual(rpt.sheet.merges[0], { r1: 1, c1: 0, r2: 3, c2: 0 });
+assert.equal(rpt.sheet.cells["1,0"].value, "华东");
+assert.equal(rpt.sheet.cells["2,0"].value, "");
+
+// 框选整张数据表并在底部追加 4 行统计块
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 2 };
+const sb = rpt._appendSummaryStatsBlock();
+assert.equal(sb.ok, true);
+assert.equal(sb.numericCols, 1);
+assert.equal(rpt.sheet.cells["5,0"].value, "合计");
+assert.equal(rpt.sheet.cells["5,2"].value, "=SUM(C2:C5)");
+assert.equal(rpt.sheet.cells["6,0"].value, "均值");
+assert.equal(rpt.sheet.cells["6,2"].value, "=AVERAGE(C2:C5)");
+assert.equal(rpt.sheet.cells["7,2"].value, "=MAX(C2:C5)");
+assert.equal(rpt.sheet.cells["8,2"].value, "=MIN(C2:C5)");
+
+// 3. Word 执行摘要 callout 自动生成 + 静态表格明细行上下反转（保留首行表头与表尾合计行）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、运行总览" },
+    { id: "h2", type: "heading", level: 1, text: "二、负荷分析" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 5,
+        cols: 2,
+        cells: {
+          "0,0": { display: "月份" }, "0,1": { display: "电量" },
+          "1,0": { display: "3月" },  "1,1": { display: "300" },
+          "2,0": { display: "2月" },  "2,1": { display: "200" },
+          "3,0": { display: "1月" },  "3,1": { display: "100" },
+          "4,0": { display: "合计" }, "4,1": { display: "600", formula: "=SUM(ABOVE)" },
+        },
+      },
+    },
+  ],
+};
+const rv = doc._reverseStaticTableRows("t1");
+assert.equal(rv.ok, true);
+assert.equal(rv.reversedRows, 3);
+assert.equal(rv.keptTailTotal, true);
+const tg = doc.config.blocks[2].staticGrid;
+assert.equal(tg.cells["0,0"].display, "月份");
+assert.equal(tg.cells["1,0"].display, "1月");
+assert.equal(tg.cells["3,0"].display, "3月");
+assert.equal(tg.cells["4,0"].display, "合计");
+
+const es = doc._insertExecutiveSummaryCallout();
+assert.equal(es.ok, true);
+assert.equal(es.insertIndex, 0);
+assert.equal(doc.config.blocks[0].type, "callout");
+assert.ok(doc.config.blocks[0].text.includes("执行摘要") && doc.config.blocks[0].text.includes("一、运行总览"));
+
+// 命令面板三端均收录第 34 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("dock_grp_top") && scrIds.includes("fix_naming"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("merge_adj_same") && shIds.includes("append_stats_block"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("insert_exec_summary") && docIds.includes("tbl_reverse_rows"));
+
+console.log("ROUND34_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-34 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND34_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 纵向合并单元格 + 4 行动态统计公式真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "台账",
+            "rows": 9, "cols": 3,
+            "merges": [{"r1": 1, "c1": 0, "r2": 3, "c2": 0}],
+            "cells": {
+                "0,0": {"value": "片区"}, "0,1": {"value": "站点"}, "0,2": {"value": "电量"},
+                "1,0": {"value": "华东"}, "1,1": {"value": "站1"},  "1,2": {"value": 100},
+                "2,0": {"value": ""},     "2,1": {"value": "站2"},  "2,2": {"value": 200},
+                "3,0": {"value": ""},     "3,1": {"value": "站3"},  "3,2": {"value": 300},
+                "4,0": {"value": "华南"}, "4,1": {"value": "站4"},  "4,2": {"value": 400},
+                "5,0": {"value": "合计"}, "5,2": {"value": "=SUM(C2:C5)"},
+                "6,0": {"value": "均值"}, "6,2": {"value": "=AVERAGE(C2:C5)"},
+                "7,0": {"value": "最大"}, "7,2": {"value": "=MAX(C2:C5)"},
+                "8,0": {"value": "最小"}, "8,2": {"value": "=MIN(C2:C5)"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert any(str(rng) == "A2:A4" for rng in ws.merged_cells.ranges)
+    assert ws["C6"].value == 1000 and ws["C7"].value == 250 and ws["C8"].value == 400 and ws["C9"].value == 100
+
+    # 5. Word 执行摘要 callout 真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "c1", "type": "callout", "text": "【执行摘要】本报告共包含 2 个章节。"},
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round34_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "执行摘要" in xml_s and 'w:fill="EFF6FF"' in xml_s
