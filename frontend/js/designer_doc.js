@@ -8319,6 +8319,8 @@ export class DocDesigner {
         else if (cmd === "mergeBrokenLines") this._mergeBrokenParagraphLines();
         else if (cmd === "renumberPrefixes") this._renumberParagraphPrefixes();
         else if (cmd === "batchHighlight") this._openBatchHighlightModal();
+        else if (cmd === "normalizeDates") this._openNormalizeDatesModal();
+        else if (cmd === "batchTableStyle") this._openBatchTableStyleModal();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -18689,6 +18691,185 @@ export class DocDesigner {
       close();
     };
     setTimeout(() => kwInp.focus(), 10);
+  }
+
+  /**
+   * 借鉴 Word 长报告规范化：将全文混杂的 2026/1/5、2026.01.05、2026-1-5、2026年1月5日 一键统一为标准公文或 ISO 日期格式（保护 #{...} 表达式，单步撤销）
+   * @param {"zh"|"iso"} targetFmt "zh" -> YYYY年MM月DD日, "iso" -> YYYY-MM-DD
+   */
+  _normalizeDocumentDates(targetFmt = "zh") {
+    if (this.locked) { showToast("当前文档已锁定，无法规整日期", "warn"); return { changedBlocks: 0, replacedDates: 0 }; }
+    if (!this.config) return { changedBlocks: 0, replacedDates: 0 };
+    const fmt = targetFmt === "iso" ? "iso" : "zh";
+    const exprSplitRe = /(#\{[^{}]+\})/g;
+    const dateRe = /(?<![\dA-Za-z_])((?:19|20)\d{2})\s*(?:年|[-/.])\s*(1[0-2]|0?[1-9])\s*(?:月|[-/.])\s*(3[01]|[12]\d|0?[1-9])(?:\s*日)?(?![\dA-Za-z_])/g;
+    const pad2 = (n) => String(Number(n)).padStart(2, "0");
+
+    const updates = [];
+    let replacedDates = 0;
+    (this.config.blocks || []).forEach((b) => {
+      if (!b || !TEXT_FLOW_TYPES.has(b.type) || !b.text) return;
+      const orig = String(b.text);
+      let blkChanges = 0;
+      const next = orig.split(exprSplitRe).map((seg) => {
+        if (!seg || (seg.startsWith("#{") && seg.endsWith("}"))) return seg;
+        return seg.replace(dateRe, (full, y, m, d) => {
+          const out = fmt === "iso" ? `${y}-${pad2(m)}-${pad2(d)}` : `${y}年${pad2(m)}月${pad2(d)}日`;
+          if (out !== full) blkChanges++;
+          return out;
+        });
+      }).join("");
+      if (blkChanges > 0 && next !== orig) {
+        replacedDates += blkChanges;
+        updates.push({ blk: b, next });
+      }
+    });
+
+    if (!updates.length) {
+      showToast("全文日期格式已符合目标规范", "info");
+      return { changedBlocks: 0, replacedDates: 0 };
+    }
+    this._pushUndo?.(`统一全文日期格式 (${fmt === "iso" ? "YYYY-MM-DD" : "YYYY年MM月DD日"})`);
+    updates.forEach(({ blk, next }) => {
+      blk.text = next;
+      delete blk.html;
+    });
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已规范 ${replacedDates} 处日期格式（涉及 ${updates.length} 个段落）`, "ok");
+    return { changedBlocks: updates.length, replacedDates };
+  }
+
+  /** 打开 Word 风格「全文日期格式统一规整」紧凑弹窗 */
+  _openNormalizeDatesModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docNormDatesModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docNormDatesModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文日期格式统一规整</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dndClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">目标格式</label>
+            <select class="ctrl-select" id="dndFmt" style="flex:1;">
+              <option value="zh">公文中文日期 (2026年01月05日)</option>
+              <option value="iso">标准 ISO 日期 (2026-01-05)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dndCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dndRun">一键统一</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dndClose").onclick = close;
+    mask.querySelector("#dndCancel").onclick = close;
+    mask.querySelector("#dndRun").onclick = () => {
+      this._normalizeDocumentDates(mask.querySelector("#dndFmt").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 批量文档美化：将全文所有静态表格一键统一为公文三线表 / 商务斑马纹 / 蓝色表头 / 标准网格 / 无框风格（导出同步生效，单步可撤销）
+   */
+  _batchStyleAllStaticTables(styleKey = "three_line") {
+    if (this.locked) { showToast("当前文档已锁定，无法批量设置表格样式", "warn"); return { tableCount: 0, styleKey }; }
+    const tables = (this.config?.blocks || []).filter((b) => b && b.type === "table" && b.staticGrid && b.staticGrid.cells);
+    if (!tables.length) {
+      showToast("当前文档暂无静态表格", "info");
+      return { tableCount: 0, styleKey };
+    }
+    const preset = ["three_line", "zebra", "header_accent", "grid", "borderless"].includes(styleKey) ? styleKey : "three_line";
+    const lblMap = { three_line: "学术公文三线表", zebra: "商务斑马纹", header_accent: "深蓝表头强调", grid: "标准网格表", borderless: "极简无框表" };
+    this._pushUndo?.(`全文静态表统一样式 (${lblMap[preset]})`);
+
+    const clearCellBdrs = preset === "three_line" || preset === "borderless";
+    const themeBorderCol = { zebra: "#334155", header_accent: "#475569" }[preset] || "#334155";
+    tables.forEach((blk) => {
+      const g = blk.staticGrid;
+      g.tblStyleKey = preset;
+      g.tblStyle = preset === "three_line" || preset === "borderless" ? preset : "grid";
+      if (!g.styleOpts || typeof g.styleOpts !== "object") g.styleOpts = {};
+      if (preset === "zebra") { g.styleOpts.headerRow = true; g.styleOpts.bandedRows = true; }
+      else if (preset === "header_accent" || preset === "three_line") { g.styleOpts.headerRow = true; g.styleOpts.bandedRows = false; }
+      else { g.styleOpts.headerRow = false; g.styleOpts.bandedRows = false; }
+
+      const rows = Number(g.rows || 0);
+      const cols = Number(g.cols || 0);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const k = `${r},${c}`;
+          const prev = g.cells[k] || { display: "", value: "", style: { border: true } };
+          const st = { ...(prev.style || { border: true }) };
+          if (clearCellBdrs) {
+            delete st.borderTop; delete st.borderBottom; delete st.borderLeft; delete st.borderRight;
+          } else {
+            st.border = true;
+            st.borderTop = "thin"; st.borderBottom = "thin"; st.borderLeft = "thin"; st.borderRight = "thin";
+            st.borderColor = themeBorderCol;
+            delete st.borderWidth;
+          }
+          if (r === 0 && g.styleOpts.headerRow) st.bold = true;
+          g.cells[k] = { ...prev, style: st };
+        }
+      }
+    });
+    this.renderStage?.();
+    showToast(`已将全文 ${tables.length} 张表格统一为「${lblMap[preset]}」`, "ok");
+    return { tableCount: tables.length, styleKey: preset };
+  }
+
+  /** 打开 Word 风格「全文表格统一样式」紧凑弹窗 */
+  _openBatchTableStyleModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docBatchTblStyleModal");
+    if (old) old.remove();
+    const cnt = (this.config.blocks || []).filter((b) => b && b.type === "table" && b.staticGrid).length;
+    const mask = document.createElement("div");
+    mask.id = "docBatchTblStyleModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文静态表格统一样式 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${cnt} 张)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dbtsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">统一风格</label>
+            <select class="ctrl-select" id="dbtsKey" style="flex:1;">
+              <option value="three_line">学术公文三线表</option>
+              <option value="zebra">商务斑马纹表</option>
+              <option value="header_accent">深蓝表头强调</option>
+              <option value="grid">标准网格表</option>
+              <option value="borderless">极简无框表</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dbtsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dbtsRun">全文应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dbtsClose").onclick = close;
+    mask.querySelector("#dbtsCancel").onclick = close;
+    mask.querySelector("#dbtsRun").onclick = () => {
+      this._batchStyleAllStaticTables(mask.querySelector("#dbtsKey").value);
+      close();
+    };
   }
 
   /**

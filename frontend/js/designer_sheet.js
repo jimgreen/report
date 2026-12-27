@@ -11245,6 +11245,10 @@ export class SheetDesigner {
           this._openImputeMissingModal();
         } else if (cmd === "rankOrCumsum") {
           this._openRankOrCumsumModal();
+        } else if (cmd === "normalizeCol") {
+          this._openNormalizeColModal();
+        } else if (cmd === "cloneTemplate") {
+          this._cloneSheetAsCleanTemplate();
         }
       }
     });
@@ -14410,6 +14414,134 @@ export class SheetDesigner {
       this._addRankOrRunningTotalColumn(mask.querySelector("#srcmKind").value);
       close();
     };
+  }
+
+  /**
+   * 借鉴 Excel / 统计建模：在选中数值列右侧一键派生 0~100 极差归一化 (Min-Max) 或 Z-Score 标准分原生动态公式列
+   * @param {"minmax"|"zscore"} kind
+   */
+  _addNormalizedColumn(kind = "minmax") {
+    if (!this.sheet) return null;
+    const mode = kind === "zscore" ? "zscore" : "minmax";
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请先选中同一列中至少 2 行数值区域", "info");
+      return null;
+    }
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const colL = colToLetters(srcCol);
+    this.snapshot(mode === "zscore" ? "生成 Z-Score 标准分列" : "生成 0~100 极差归一化列");
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    if (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value) {
+      cells[`${r1 - 1},${dstCol}`] = {
+        value: mode === "zscore" ? "Z-Score" : "归一化(0-100)",
+        style: { bold: true, bg: "#EFF6FF", border: true, align: "center" },
+      };
+    }
+
+    const rng = `$${colL}$${r1 + 1}:$${colL}$${r2 + 1}`;
+    let formulaCount = 0;
+    for (let r = r1; r <= r2; r++) {
+      const cur = `${colL}${r + 1}`;
+      const expr = mode === "zscore"
+        ? `=IF(STDEV(${rng})=0,0,ROUND((${cur}-AVERAGE(${rng}))/STDEV(${rng}),4))`
+        : `=IF(MAX(${rng})=MIN(${rng}),0,ROUND((${cur}-MIN(${rng}))/(MAX(${rng})-MIN(${rng}))*100,2))`;
+      cells[`${r},${dstCol}`] = {
+        value: expr,
+        style: { border: true, align: "right" },
+      };
+      formulaCount++;
+    }
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已在 ${colToLetters(dstCol)} 列生成 ${formulaCount} 条${mode === "zscore" ? "Z-Score 标准分" : "0~100 极差归一化"}公式`, "ok");
+    return { ok: true, dstCol, formulaCount, kind: mode };
+  }
+
+  /** 打开 Excel 风格「数据归一化 / Z-Score 标准化」选择弹窗 */
+  _openNormalizeColModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetNormColModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetNormColModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>派生数据归一化 / 标准化列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sncClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">标准化方式</label>
+            <select class="ctrl-select" id="sncKind" style="flex:1;">
+              <option value="minmax">0 ~ 100 极差归一化 (Min-Max)</option>
+              <option value="zscore">Z-Score 标准分 ((x - μ) / σ)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sncCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sncRun">在右侧生成</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sncClose").onclick = close;
+    mask.querySelector("#sncCancel").onclick = close;
+    mask.querySelector("#sncRun").onclick = () => {
+      this._addNormalizedColumn(mask.querySelector("#sncKind").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 月报模板复用：克隆当前工作表为空白模板表，完整保留首行表头、所有公式/动态绑定、合并单元格、列宽行高与样式，仅清空数据行静态输入值（单步可撤销）
+   */
+  _cloneSheetAsCleanTemplate(headerRows = 1) {
+    if (!this.sheet || !this.report?.config?.sheets) return null;
+    const sheets = this.report.config.sheets;
+    const hdrCnt = Math.max(0, Number(headerRows ?? 1));
+    this.snapshot("克隆当前表为空白复用模板");
+
+    const baseName = `${this.sheet.name || "Sheet"}-模板`;
+    let name = baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === name)) name = `${baseName}${seq++}`;
+
+    const cloned = JSON.parse(JSON.stringify(this.sheet));
+    cloned.name = name;
+    const cells = cloned.cells || {};
+    let clearedCount = 0;
+    let keptFormulaCount = 0;
+    Object.entries(cells).forEach(([k, cell]) => {
+      if (!cell || typeof cell !== "object") return;
+      const [r] = k.split(",").map(Number);
+      if (r < hdrCnt) return; // 保留表头行
+      const raw = cell.value;
+      const s = raw === undefined || raw === null ? "" : String(raw).trim();
+      if (!s) return;
+      if (s.startsWith("=") || s.includes("#{")) {
+        keptFormulaCount++;
+        return; // 保留公式与动态绑定表达式
+      }
+      cell.value = "";
+      delete cell.comment;
+      clearedCount++;
+    });
+
+    sheets.push(cloned);
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: Math.min(hdrCnt, Math.max(0, (cloned.rows || 1) - 1)), c1: 0, r2: Math.min(hdrCnt, Math.max(0, (cloned.rows || 1) - 1)), c2: 0 };
+    this.renderAll?.();
+    showToast(`已生成模板表「${name}」（清空 ${clearedCount} 个手填值，保留 ${keptFormulaCount} 个公式/绑定）`, "ok");
+    return { ok: true, sheetName: name, clearedCount, keptFormulaCount };
   }
 
   /**

@@ -747,6 +747,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="rankOrCumsum" title="在选中数值列右侧一键生成原生 RANK 排名列或 SUM 累计求和列">排名/累计</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="normalizeCol" title="在选中数值列右侧一键生成 0~100 极差归一化或 Z-Score 标准分公式列">归一化列</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="cloneTemplate" title="复制当前表为复用模板表：保留表头、公式、合并格与样式，仅清空手填静态数据">克隆模板表</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
                   </div>
@@ -1153,6 +1157,8 @@
               <button type="button" class="btn btn-xs" id="btnBiFindReplace" title="全大屏跨子页查找与批量文本替换 (Ctrl+H)" style="height:20px;padding:0 4px;">⇄</button>
               <button type="button" class="btn btn-xs" id="btnBiVarAudit" title="全大屏内存变量 (vars) 读写引用追踪与孤立体检" style="height:20px;padding:0 4px;font-weight:700;">fx</button>
               <button type="button" class="btn btn-xs" id="btnBiLayoutAudit" title="全大屏组件越界与重叠几何体检（支持一键收回安全区）" style="height:20px;padding:0 4px;">⬚</button>
+              <button type="button" class="btn btn-xs" id="btnBiFontScale" title="全大屏或当前子页组件字号一键整体放大/缩小" style="height:20px;padding:0 4px;font-weight:700;">A±</button>
+              <button type="button" class="btn btn-xs" id="btnBiLockBg" title="一键锁定当前页背景图、装饰框、标题与顶层容器底座防误拖" style="height:20px;padding:0 4px;">🔒</button>
               <button type="button" class="btn btn-xs" id="btnBiLocator" title="跨页/跨弹窗快速定位对象 (Ctrl+Shift+O)" style="height:20px;padding:0 5px;">🔍</button>
             </div>
             <div class="bi-right-split" id="biRightSplit">
@@ -1699,6 +1705,10 @@
                     <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
                     <span>词高亮</span>
                   </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="normalizeDates" title="一键将全文混杂的日期统一规整为 2026年01月05日 或 2026-01-05">日期规范</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="batchTableStyle" title="一键将全文全部静态表格统一套用三线表/斑马纹/标准网格风格">全表样式</button>
+                  </div>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>
                     <span>版本比较</span>

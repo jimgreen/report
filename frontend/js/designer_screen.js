@@ -951,6 +951,8 @@ export class ScreenDesigner {
     document.getElementById("btnBiFindReplace")?.addEventListener("click", () => this.openScreenFindReplaceModal());
     document.getElementById("btnBiVarAudit")?.addEventListener("click", () => this.openVarsUsageModal());
     document.getElementById("btnBiLayoutAudit")?.addEventListener("click", () => this.openLayoutAuditModal());
+    document.getElementById("btnBiFontScale")?.addEventListener("click", () => this.openGlobalFontScaleModal());
+    document.getElementById("btnBiLockBg")?.addEventListener("click", () => this.lockBackgroundWidgets());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -1965,7 +1967,8 @@ export class ScreenDesigner {
     box.querySelector("#btnBiQuickImportTbl")?.addEventListener("click", () => this.ctx.onQuickImportTable?.());
     box.querySelector("#btnBiRebindDs")?.addEventListener("click", () => {
       if (!this.dashboard?.id) return;
-      const used = [...new Set(this.widgets.map((w) => w.dataConfig?.datasetCode).filter(Boolean))];
+      const allWidgets = (this.pages || []).flatMap((p) => p?.widgets || []);
+      const used = [...new Set((allWidgets.length ? allWidgets : this.widgets).map((w) => w.dataConfig?.datasetCode).filter(Boolean))];
       this.ctx.onRebindDataset?.(this.dashboard.id, used, async (res) => {
         if (res?.config) {
           this.dashboard.config = res.config;
@@ -4789,6 +4792,121 @@ export class ScreenDesigner {
       renderAudit();
     };
     renderAudit();
+  }
+
+  /**
+   * 借鉴专业大屏适配：对当前页或全大屏所有子页组件执行全局字号等量微调（安全限幅 10~72px，单步可撤销）
+   * @param {number} deltaPx 字号增量（如 +2 / +1 / -1 / -2）
+   * @param {"page"|"all"} scope 作用范围
+   */
+  scaleScreenFonts(deltaPx = 2, scope = "all") {
+    const delta = Number(deltaPx || 0);
+    if (!delta || !this.dashboard?.config) return { touchedWidgets: 0, touchedProps: 0 };
+    const targetPages = scope === "page"
+      ? [this.pages?.[this.activePageIdx]].filter(Boolean)
+      : (this.pages || []);
+    const widgets = targetPages.flatMap((p) => p?.widgets || []).filter((w) => w && !w.locked);
+    if (!widgets.length) {
+      showToast("当前范围暂无可调字号的未锁定组件", "info");
+      return { touchedWidgets: 0, touchedProps: 0 };
+    }
+    const fontKeys = ["fontSize", "titleFontSize", "valueFontSize"];
+    const clampFs = (v) => Math.max(10, Math.min(72, Math.round(v)));
+    this.snapshot(`全局字号调整 (${delta > 0 ? `+${delta}` : delta}px)`);
+
+    let touchedWidgets = 0;
+    let touchedProps = 0;
+    widgets.forEach((w) => {
+      const st = (w.style = w.style && typeof w.style === "object" ? w.style : {});
+      let hit = false;
+      fontKeys.forEach((fk) => {
+        if (st[fk] !== undefined && st[fk] !== null && st[fk] !== "" && Number.isFinite(Number(st[fk]))) {
+          st[fk] = clampFs(Number(st[fk]) + delta);
+          touchedProps++;
+          hit = true;
+        }
+      });
+      if (!hit) {
+        const defaultFs = w.type === "title" ? 22 : (w.type === "kpi" ? 26 : 13);
+        st.fontSize = clampFs(defaultFs + delta);
+        touchedProps++;
+        hit = true;
+      }
+      if (hit) touchedWidgets++;
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${touchedWidgets} 个组件字号整体调整 ${delta > 0 ? `+${delta}` : delta}px`, "ok");
+    return { touchedWidgets, touchedProps };
+  }
+
+  /** 打开 Qt 风格「全大屏字号全局微调」紧凑弹窗 */
+  openGlobalFontScaleModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biFontScaleModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biFontScaleModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>大屏全局字号微调</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bfsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">作用范围</label>
+            <select class="ctrl-select" id="bfsScope" style="flex:1;">
+              <option value="all">全部子页 (${(this.pages || []).length} 页)</option>
+              <option value="page">仅当前子页</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">调整步进</label>
+            <select class="ctrl-select" id="bfsDelta" style="flex:1;">
+              <option value="2">整体放大 +2 px</option>
+              <option value="1">整体放大 +1 px</option>
+              <option value="-1">整体缩小 -1 px</option>
+              <option value="-2">整体缩小 -2 px</option>
+              <option value="4">大屏投影放大 +4 px</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bfsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bfsRun">立即应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bfsClose").onclick = close;
+    mask.querySelector("#bfsCancel").onclick = close;
+    mask.querySelector("#bfsRun").onclick = () => {
+      this.scaleScreenFonts(Number(mask.querySelector("#bfsDelta").value), mask.querySelector("#bfsScope").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴专业设计软件图层锁定：一键锁定当前页所有背景/装饰/标题与顶层容器底座，防误拖拽（单步可撤销）
+   */
+  lockBackgroundWidgets() {
+    const list = this.widgets || [];
+    const bgTypes = new Set(["decoration", "image", "title", ...CONTAINER_WIDGET_TYPES]);
+    const targets = list.filter((w) => w && !w.parentId && !w.locked && bgTypes.has(w.type));
+    if (!targets.length) {
+      showToast("当前页暂无未锁定的背景、装饰或容器底座", "info");
+      return { lockedCount: 0 };
+    }
+    this.snapshot(`锁定 ${targets.length} 个背景/容器底座`);
+    targets.forEach((w) => { w.locked = true; });
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this._syncBottomStatusBar?.();
+    showToast(`已锁定 ${targets.length} 个背景/装饰与容器底座（可从底栏一键解锁）`, "ok");
+    return { lockedCount: targets.length };
   }
 
   /**

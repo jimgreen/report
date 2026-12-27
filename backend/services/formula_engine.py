@@ -389,6 +389,12 @@ class FormulaEvaluator:
         if fn == "MIN":
             nums = self._collect_numbers(args)
             return min(nums) if nums else 0.0
+        if fn in ("STDEV", "STDEV.S", "STDEVS"):
+            nums = self._collect_numbers(args)
+            return round(statistics.stdev(nums), 6) if len(nums) >= 2 else 0.0
+        if fn in ("STDEVP", "STDEV.P"):
+            nums = self._collect_numbers(args)
+            return round(statistics.pstdev(nums), 6) if len(nums) >= 1 else 0.0
         if fn == "COUNT":
             return len(self._collect_numbers(args))
         if fn == "COUNTA":
@@ -1019,10 +1025,11 @@ class FormulaEvaluator:
                     while j < n and (src[j].isalnum() or src[j] in ("_", ".")):
                         j += 1
                     if j < n and src[j] == "(":
-                        # 扫描参数直到匹配的 ')'，期间引号内允许任意括号，引号外若出现 '(' 则说明不是最内层
+                        # 扫描参数直到匹配的 ')'：允许参数内含普通算术括号如 ROUND((A1-B1)/C1, 2)，仅遇到内层嵌套函数调用时跳过
                         k = j + 1
                         q2: str | None = None
                         nested = False
+                        depth = 1
                         while k < n:
                             c2 = src[k]
                             if q2:
@@ -1038,10 +1045,21 @@ class FormulaEvaluator:
                                 k += 1
                                 continue
                             if c2 == "(":
-                                nested = True
-                                break
+                                # 判断 '(' 前是否紧跟合法函数名（如 SUM( / STDEV.S(），纯算术括号前是运算符/逗号/空格/左括号
+                                p = k - 1
+                                while p > j and (src[p].isalnum() or src[p] in ("_", ".")):
+                                    p -= 1
+                                tok = src[p + 1 : k]
+                                if tok and (tok[0].isalpha() or tok[0] == "_"):
+                                    nested = True
+                                    break
+                                depth += 1
+                                k += 1
+                                continue
                             if c2 == ")":
-                                return (i, k + 1, src[i:j], src[j + 1 : k])
+                                depth -= 1
+                                if depth == 0:
+                                    return (i, k + 1, src[i:j], src[j + 1 : k])
                             k += 1
                         if nested:
                             i = j + 1

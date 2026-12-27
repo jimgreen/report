@@ -3177,3 +3177,219 @@ console.log("ROUND17_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert 'w:fill="FEF08A"' in xml_s
+
+
+def test_round18_qt_fontscale_lockbg_sheet_norm_tpl_and_doc_dates_tblstyle_e2e():
+    """第 18 轮全栈真运行态与真导出测试：Qt 全局字号与锁背景、后端 STDEV 与 Excel 归一化/Z-Score/克隆模板表、Word 日期规范与全表统一样式"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'id="btnBiFontScale"' in html and 'id="btnBiLockBg"' in html
+    assert 'data-rrib-cmd="normalizeCol"' in html and 'data-rrib-cmd="cloneTemplate"' in html
+    assert 'data-rib-cmd="normalizeDates"' in html and 'data-rib-cmd="batchTableStyle"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 全局字号微调 (限幅 10~72) + 一键锁定背景/装饰与容器底座
+const scr = new screenMod.ScreenDesigner({});
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr._syncBottomStatusBar = () => {};
+scr.dashboard = {
+  id: 18,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [
+      {
+        name: "页1",
+        widgets: [
+          { id: "bg1", type: "decoration", title: "背景框", x: 0, y: 0, w: 1280, h: 720, style: {} },
+          { id: "tt1", type: "title", title: "总控台", x: 20, y: 10, w: 400, h: 48, style: { fontSize: 24 } },
+          { id: "k1", type: "kpi", title: "负荷", x: 40, y: 80, w: 200, h: 100, style: { fontSize: 14, valueFontSize: 28 } },
+        ],
+      },
+      {
+        name: "页2",
+        widgets: [
+          { id: "k2", type: "kpi", title: "电压", x: 40, y: 80, w: 200, h: 100, style: { fontSize: 71 } },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+const fsRes = scr.scaleScreenFonts(2, "all");
+assert.equal(fsRes.touchedWidgets, 4);
+assert.equal(scr.pages[0].widgets[1].style.fontSize, 26);
+assert.equal(scr.pages[0].widgets[2].style.valueFontSize, 30);
+assert.equal(scr.pages[1].widgets[0].style.fontSize, 72); // 上限 72 保护
+
+const lkRes = scr.lockBackgroundWidgets();
+assert.equal(lkRes.lockedCount, 2); // bg1(decoration) + tt1(title)
+assert.equal(scr.pages[0].widgets[0].locked, true);
+assert.equal(scr.pages[0].widgets[1].locked, true);
+assert.ok(!scr.pages[0].widgets[2].locked);
+
+// 2. Excel 0~100 极差归一化 + Z-Score 标准分列 + 工作表克隆为空白复用模板
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 18,
+  config: {
+    sheets: [{
+      name: "1月月报",
+      rows: 6,
+      cols: 6,
+      cells: {
+        "0,0": { value: "站点" }, "0,1": { value: "发电量" },
+        "1,0": { value: "甲站" }, "1,1": { value: 100 },
+        "2,0": { value: "乙站" }, "2,1": { value: 200 },
+        "3,0": { value: "丙站" }, "3,1": { value: 300 },
+        "4,0": { value: "合计" }, "4,1": { value: "=SUM(B2:B4)" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 1 };
+const mm = rpt._addNormalizedColumn("minmax");
+assert.equal(mm.dstCol, 2);
+assert.ok(rpt.sheet.cells["1,2"].value.includes("MIN($B$2:$B$4)"));
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 2 };
+const zs = rpt._addNormalizedColumn("zscore");
+assert.equal(zs.dstCol, 3);
+assert.ok(rpt.sheet.cells["1,3"].value.includes("STDEV($B$2:$B$4)"));
+
+// 克隆为空白模板：首行表头保留、所有公式保留、数据行手填静态值清空
+const tpl = rpt._cloneSheetAsCleanTemplate(1);
+assert.equal(tpl.ok, true);
+assert.equal(tpl.sheetName, "1月月报-模板");
+assert.equal(tpl.keptFormulaCount, 7); // 1 SUM + 3 minmax + 3 zscore
+assert.equal(tpl.clearedCount, 7);     // 3 站点名 + 3 发电量 + "合计"静态文案
+assert.equal(rpt.sheet.cells["0,0"].value, "站点");
+assert.equal(rpt.sheet.cells["1,1"].value, "");
+assert.equal(rpt.sheet.cells["4,1"].value, "=SUM(B2:B4)");
+
+// 3. Word 全文日期规范（保护 #{...}）+ 全文所有静态表格一键统一为公文三线表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p1", type: "paragraph", text: "巡检周期 2026/1/5 至 2026.12.9，归档日 2026-3-8，动态 #{ds.2026/1/1}。" },
+    {
+      id: "t1", type: "table",
+      staticGrid: { rows: 2, cols: 2, cells: { "0,0": { display: "项" }, "0,1": { display: "值" }, "1,0": { display: "A" }, "1,1": { display: "10" } } },
+    },
+    {
+      id: "t2", type: "table",
+      staticGrid: { rows: 2, cols: 2, cells: { "0,0": { display: "站" }, "0,1": { display: "负荷" }, "1,0": { display: "B" }, "1,1": { display: "20" } } },
+    },
+  ],
+};
+const ndZh = doc._normalizeDocumentDates("zh");
+assert.equal(ndZh.replacedDates, 3);
+assert.equal(doc.config.blocks[0].text, "巡检周期 2026年01月05日 至 2026年12月09日，归档日 2026年03月08日，动态 #{ds.2026/1/1}。");
+const ndIso = doc._normalizeDocumentDates("iso");
+assert.equal(ndIso.replacedDates, 3);
+assert.equal(doc.config.blocks[0].text, "巡检周期 2026-01-05 至 2026-12-09，归档日 2026-03-08，动态 #{ds.2026/1/1}。");
+
+const bs = doc._batchStyleAllStaticTables("three_line");
+assert.equal(bs.tableCount, 2);
+assert.equal(doc.config.blocks[1].staticGrid.tblStyle, "three_line");
+assert.equal(doc.config.blocks[2].staticGrid.tblStyleKey, "three_line");
+assert.equal(doc.config.blocks[1].staticGrid.cells["0,0"].style.bold, true);
+
+console.log("ROUND18_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-18 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND18_NODE_PASS" in res.stdout
+
+    # 4. 后端公式引擎 STDEV + 归一化/Z-Score 真 .xlsx 求值反读 + Word 三线表真 .docx 导出
+    r_out = render_report({
+        "sheets": [{
+            "name": "评估",
+            "rows": 4, "cols": 4,
+            "cells": {
+                "0,0": {"value": "站"}, "0,1": {"value": "值"}, "0,2": {"value": "归一化"}, "0,3": {"value": "Z-Score"},
+                "1,0": {"value": "A"}, "1,1": {"value": 100}, "1,2": {"value": "=IF(MAX($B$2:$B$4)=MIN($B$2:$B$4),0,ROUND((B2-MIN($B$2:$B$4))/(MAX($B$2:$B$4)-MIN($B$2:$B$4))*100,2))"}, "1,3": {"value": "=IF(STDEV($B$2:$B$4)=0,0,ROUND((B2-AVERAGE($B$2:$B$4))/STDEV($B$2:$B$4),4))"},
+                "2,0": {"value": "B"}, "2,1": {"value": 200}, "2,2": {"value": "=IF(MAX($B$2:$B$4)=MIN($B$2:$B$4),0,ROUND((B3-MIN($B$2:$B$4))/(MAX($B$2:$B$4)-MIN($B$2:$B$4))*100,2))"}, "2,3": {"value": "=IF(STDEV($B$2:$B$4)=0,0,ROUND((B3-AVERAGE($B$2:$B$4))/STDEV($B$2:$B$4),4))"},
+                "3,0": {"value": "C"}, "3,1": {"value": 300}, "3,2": {"value": "=IF(MAX($B$2:$B$4)=MIN($B$2:$B$4),0,ROUND((B4-MIN($B$2:$B$4))/(MAX($B$2:$B$4)-MIN($B$2:$B$4))*100,2))"}, "3,3": {"value": "=IF(STDEV($B$2:$B$4)=0,0,ROUND((B4-AVERAGE($B$2:$B$4))/STDEV($B$2:$B$4),4))"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert float(ws["C2"].value) == 0.0
+    assert float(ws["C3"].value) == 50.0
+    assert float(ws["C4"].value) == 100.0
+    assert float(ws["D2"].value) == -1.0
+    assert float(ws["D3"].value) == 0.0
+    assert float(ws["D4"].value) == 1.0
+
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "三线表",
+            "staticGrid": {
+                "rows": 2, "cols": 2, "tblStyle": "three_line", "tblStyleKey": "three_line",
+                "cells": {"0,0": {"display": "指标", "style": {"bold": True}}, "0,1": {"display": "数值", "style": {"bold": True}}, "1,0": {"display": "电量"}, "1,1": {"display": "123"}},
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("tl_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "指标" in xml_s and "123" in xml_s
