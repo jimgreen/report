@@ -19461,6 +19461,8 @@ export class DocDesigner {
       { id: "extract_acronyms", label: "自动提取英文缩略语并在文末生成术语表", kbd: "", kw: "缩略语 术语表 索引 词汇", run: () => this._insertAcronymsGlossaryTable() },
       { id: "extract_kw_summary", label: "按专题关键词一键提取全文「专题要点摘录汇总表」", kbd: "", kw: "关键词 摘录 汇总 专题 提取 风险 成果 keyword summary extract", run: () => this._openKeywordSummaryModal() },
       { id: "insert_test_summary_tbl", label: "一键插入「系统测试验证与验收报告结论表」", kbd: "", kw: "测试 验收 回归 压测 安全 结论 报告 test summary acceptance", run: () => this._openTestSummaryModal() },
+      { id: "chapter_organizer", label: "大纲章节「整节块组调序与章号统一整理器」 (H1/H2)", kbd: "", kw: "章节 调序 重排 大纲 移动 整理 编号 chapter outline reorder", run: () => this._openChapterOrganizerModal() },
+      { id: "insert_budget_table", label: "一键插入「项目预算 / 成本分解与占比核算表」", kbd: "", kw: "预算 成本 概算 费用 报价 分解 占比 合计 budget cost bom", run: () => this._openBudgetBreakdownModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -25551,6 +25553,376 @@ export class DocDesigner {
     mask.querySelector("#dtsCancel").onclick = close;
     mask.querySelector("#dtsRun").onclick = () => {
       const res = this._insertTestSummaryTable({ preset: mask.querySelector("#dtsPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 按指定标题层级 (H1/H2) 切分文档为前言区 + 若干完整章节块组
+   * @param {number} level
+   */
+  _splitDocumentIntoChapterGroups(level = 1) {
+    const blks = this.config?.blocks || [];
+    const targetLv = Number(level) === 2 ? 2 : 1;
+    const preamble = [];
+    const groups = [];
+    let cur = null;
+    blks.forEach((b) => {
+      const isHeading = b && b.type === "heading";
+      const lv = isHeading ? Number(b.level || 1) : 99;
+      if (isHeading && lv === targetLv) {
+        if (cur) groups.push(cur);
+        cur = {
+          origIdx: groups.length,
+          title: String(b.text || "").trim() || `未命名章节 ${groups.length + 1}`,
+          blocks: [b],
+        };
+      } else if (!cur) {
+        preamble.push(b);
+      } else {
+        cur.blocks.push(b);
+      }
+    });
+    if (cur) groups.push(cur);
+    return { preamble, groups };
+  }
+
+  /**
+   * 借鉴 Word 大纲视图整章拖拽：按指定次序无损重排整个章节（含标题下全部正文/表格/图片），并可选统一重编章号
+   * @param {{level?:1|2, order?:number[], renumber?:"none"|"cn"|"num"}} opts
+   */
+  _applyChapterOrganizer(opts = {}) {
+    if (!this.config || !Array.isArray(this.config.blocks)) {
+      return { ok: false, chapterCount: 0 };
+    }
+    const level = Number(opts.level) === 2 ? 2 : 1;
+    const renumber = ["cn", "num"].includes(opts.renumber) ? opts.renumber : "none";
+    const { preamble, groups } = this._splitDocumentIntoChapterGroups(level);
+    if (groups.length < 2) {
+      showToast(`当前文档不足 2 个 H${level} 章节，无需调序`, "info");
+      return { ok: false, chapterCount: groups.length };
+    }
+    const rawOrder = Array.isArray(opts.order) && opts.order.length === groups.length
+      ? opts.order.map(Number)
+      : groups.map((_, i) => i);
+    const seen = new Set();
+    const reordered = [];
+    for (const idx of rawOrder) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= groups.length || seen.has(idx)) {
+        showToast("章节调序索引无效", "warn");
+        return { ok: false, chapterCount: groups.length };
+      }
+      seen.add(idx);
+      reordered.push(groups[idx]);
+    }
+
+    this._pushUndo?.(`重排 H${level} 章节顺序 (${reordered.length} 章)`);
+    const nextBlocks = [...preamble];
+    reordered.forEach((g, idx) => {
+      if (renumber !== "none" && g.blocks[0]) {
+        const h = g.blocks[0];
+        const cleanTitle = String(h.text || "")
+          .replace(/^\s*(第\s*[0-9一二三四五六七八九十百]+\s*[章节部分][\s、.：:]*|\d+(?:\.\d+)*[\s、.．：:]+)/, "")
+          .trim() || `章节 ${idx + 1}`;
+        const newText = renumber === "cn"
+          ? `第${idx + 1}${level === 1 ? "章" : "节"} ${cleanTitle}`
+          : `${idx + 1}. ${cleanTitle}`;
+        h.text = newText;
+        if (h.html) delete h.html;
+      }
+      g.blocks.forEach((b) => nextBlocks.push(b));
+    });
+
+    this.config.blocks = nextBlocks;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已完成 ${reordered.length} 个 H${level} 章节整节重排`, "ok");
+    return {
+      ok: true,
+      chapterCount: reordered.length,
+      blockCount: nextBlocks.length,
+      titles: reordered.map((g) => g.blocks[0]?.text || ""),
+    };
+  }
+
+  /** 打开「大纲章节整节调序与章号整理器」弹窗 */
+  _openChapterOrganizerModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docChapterOrgModal");
+    if (old) old.remove();
+    let level = 1;
+    let draft = [];
+    const loadDraft = (lv) => {
+      const { groups } = this._splitDocumentIntoChapterGroups(lv);
+      draft = groups.map((g) => ({
+        origIdx: g.origIdx,
+        title: g.title,
+        blockCount: g.blocks.length,
+      }));
+    };
+    loadDraft(level);
+
+    const mask = document.createElement("div");
+    mask.id = "docChapterOrgModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>大纲章节整节调序与章号整理器</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dcoClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>章节切分层级</span>
+              <select id="dcoLevel" class="input-sm">
+                <option value="1" selected>一级标题 (H1 整章移动)</option>
+                <option value="2">二级标题 (H2 整节移动)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>调序后章号处理</span>
+              <select id="dcoRenumber" class="input-sm">
+                <option value="none" selected>保持原标题不变</option>
+                <option value="cn">重编为「第1章 / 第2章」</option>
+                <option value="num">重编为「1. / 2.」数字序</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="dcoRev">整篇逆序</button>
+            <button type="button" class="btn btn-xs" id="dcoAz">按标题 A→Z</button>
+          </div>
+          <div style="max-height:280px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;font-size:12px;">
+              <thead>
+                <tr>
+                  <th style="width:40px;text-align:center;">序</th>
+                  <th>章节标题</th>
+                  <th style="width:66px;text-align:center;">含块数</th>
+                  <th style="width:108px;text-align:center;">调序</th>
+                </tr>
+              </thead>
+              <tbody id="dcoBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dcoCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dcoApply">应用章节顺序</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const tbody = mask.querySelector("#dcoBody");
+    const renderRows = () => {
+      if (!draft.length) {
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:12px;">—</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = draft.map((d, i) => `
+        <tr>
+          <td class="mono" style="text-align:center;vertical-align:middle;">${i + 1}</td>
+          <td style="vertical-align:middle;">${esc(d.title)}</td>
+          <td class="mono" style="text-align:center;vertical-align:middle;">${d.blockCount}</td>
+          <td style="text-align:center;vertical-align:middle;white-space:nowrap;">
+            <button type="button" class="btn btn-xs btn-ghost" data-dco-top="${i}" ${i === 0 ? "disabled" : ""}>⤒</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-dco-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-dco-dn="${i}" ${i === draft.length - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-dco-bot="${i}" ${i === draft.length - 1 ? "disabled" : ""}>⤓</button>
+          </td>
+        </tr>`).join("");
+      tbody.querySelectorAll("[data-dco-up]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.dcoUp); if (i > 0) { [draft[i - 1], draft[i]] = [draft[i], draft[i - 1]]; renderRows(); } };
+      });
+      tbody.querySelectorAll("[data-dco-dn]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.dcoDn); if (i < draft.length - 1) { [draft[i + 1], draft[i]] = [draft[i], draft[i + 1]]; renderRows(); } };
+      });
+      tbody.querySelectorAll("[data-dco-top]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.dcoTop); if (i > 0) { const [it] = draft.splice(i, 1); draft.unshift(it); renderRows(); } };
+      });
+      tbody.querySelectorAll("[data-dco-bot]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.dcoBot); if (i < draft.length - 1) { const [it] = draft.splice(i, 1); draft.push(it); renderRows(); } };
+      });
+    };
+    renderRows();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dcoClose").onclick = close;
+    mask.querySelector("#dcoCancel").onclick = close;
+    mask.querySelector("#dcoLevel").onchange = (e) => {
+      level = Number(e.target.value) === 2 ? 2 : 1;
+      loadDraft(level);
+      renderRows();
+    };
+    mask.querySelector("#dcoRev").onclick = () => { draft.reverse(); renderRows(); };
+    mask.querySelector("#dcoAz").onclick = () => { draft.sort((a, b) => a.title.localeCompare(b.title, "zh-CN", { numeric: true })); renderRows(); };
+    mask.querySelector("#dcoApply").onclick = () => {
+      const res = this._applyChapterOrganizer({
+        level,
+        order: draft.map((d) => d.origIdx),
+        renumber: mask.querySelector("#dcoRenumber").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 工程概算 / 标书预算标准表：一键插入含自动小计、占比与合计核算的项目预算分解表
+   * @param {{preset?:"software"|"energy"|"ops", unit?:"万元"|"元"|"千元"}} opts
+   */
+  _insertBudgetBreakdownTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["software", "energy", "ops"].includes(opts.preset) ? opts.preset : "software";
+    const unit = ["万元", "元", "千元"].includes(opts.unit) ? opts.unit : "万元";
+    const scale = unit === "元" ? 10000 : (unit === "千元" ? 10 : 1);
+
+    const presets = {
+      software: {
+        title: "数字化系统建设投资预算分解表",
+        items: [
+          ["应用软件研发与定制", "核心业务平台与可视化大屏", 1, 120],
+          ["数据中台与接口集成", "多源数据库对接与调度引擎", 1, 65],
+          ["云主机与安全硬件", "生产/容灾双活集群与防火墙", 2, 24],
+          ["实施部署与人员培训", "现场联调、试运行与文档交付", 1, 22],
+          ["第三方等保测评与预备费", "安全合规测评与不可预见费", 1, 15],
+        ],
+      },
+      energy: {
+        title: "新能源场站工程设备投资概算表",
+        items: [
+          ["一次主设备采购", "变流器/箱变/汇流与开关柜", 4, 48],
+          ["储能电池舱与 BMS 系统", "磷酸铁锂标准集装箱单元", 2, 135],
+          ["综合自动化与 EMS 监控", "能量管理系统与远动通信柜", 1, 42],
+          ["土建基础与电缆敷设", "设备基础施工及桥架电缆", 1, 56],
+          ["并网调试与检测验收", "涉网试验与并网性能评估", 1, 20],
+        ],
+      },
+      ops: {
+        title: "年度系统运维与技术服务费用预算表",
+        items: [
+          ["7×24 监控与驻场巡检", "日常值守与故障闭环处置", 12, 3.5],
+          ["备品备件与耗材储备", "关键板卡、传感器及易损件", 1, 18],
+          ["软件年度升级与补丁服务", "版本迭代与安全漏洞修复", 1, 24],
+          ["年度安全演练与容灾切换", "应急预案演练及渗透复测", 2, 6],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.software;
+    const fmtNum = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: unit === "元" ? 0 : 2, maximumFractionDigits: 2 });
+
+    const computed = tpl.items.map(([name, spec, qty, basePrice], i) => {
+      const price = Number((basePrice * scale).toFixed(2));
+      const subtotal = Number((qty * price).toFixed(2));
+      return { seq: i + 1, name, spec, qty, price, subtotal };
+    });
+    const grandTotal = computed.reduce((s, it) => s + it.subtotal, 0);
+
+    const hdrs = ["序号", "费用科目", "规格与说明", "数量", `单价(${unit})`, `小计(${unit})`, "占比(%)"];
+    const cells = {};
+    hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = {
+        display: h,
+        style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true },
+      };
+    });
+    computed.forEach((it, idx) => {
+      const r = idx + 1;
+      const pct = grandTotal > 0 ? ((it.subtotal / grandTotal) * 100).toFixed(1) + "%" : "0.0%";
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      const vals = [String(it.seq), it.name, it.spec, String(it.qty), fmtNum(it.price), fmtNum(it.subtotal), pct];
+      vals.forEach((v, c) => {
+        const align = c === 0 || c === 3 ? "center" : (c >= 4 ? "right" : "left");
+        cells[`${r},${c}`] = { display: v, style: { align, bg, border: true } };
+      });
+    });
+    const totR = computed.length + 1;
+    const totVals = ["合计", "项目总投资合计", `共 ${computed.length} 项科目`, "—", "—", fmtNum(grandTotal), "100.0%"];
+    totVals.forEach((v, c) => {
+      const align = c === 0 || c === 3 || c === 4 ? "center" : (c >= 5 ? "right" : "left");
+      cells[`${totR},${c}`] = {
+        display: v,
+        style: { bold: true, align, bg: "#EFF6FF", color: "#0F172A", border: true },
+      };
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_bdg_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_bdg_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: computed.length + 2,
+      staticGrid: {
+        rows: computed.length + 2,
+        cols: 7,
+        colWidths: { "0": 46, "1": 146, "2": 168, "3": 52, "4": 86, "5": 92, "6": 68 },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」（合计 ${fmtNum(grandTotal)} ${unit}）`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, unit, grandTotal, itemCount: computed.length };
+  }
+
+  /** 打开「一键插入项目预算 / 成本分解与占比核算表」弹窗 */
+  _openBudgetBreakdownModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docBudgetModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docBudgetModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入项目预算 / 成本分解表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dbdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>预算场景模板</span>
+            <select id="dbdPreset" class="input-sm">
+              <option value="software" selected>数字化系统建设投资预算分解表</option>
+              <option value="energy">新能源场站工程设备投资概算表</option>
+              <option value="ops">年度系统运维与技术服务费用预算表</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>计价单位</span>
+            <select id="dbdUnit" class="input-sm">
+              <option value="万元" selected>万元</option>
+              <option value="千元">千元</option>
+              <option value="元">元</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dbdCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dbdRun">插入预算表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dbdClose").onclick = close;
+    mask.querySelector("#dbdCancel").onclick = close;
+    mask.querySelector("#dbdRun").onclick = () => {
+      const res = this._insertBudgetBreakdownTable({
+        preset: mask.querySelector("#dbdPreset").value,
+        unit: mask.querySelector("#dbdUnit").value,
+      });
       if (res.ok) close();
     };
   }

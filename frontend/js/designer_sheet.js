@@ -15290,6 +15290,8 @@ export class SheetDesigner {
       { id: "data_quality_sheet", label: "当前表一键生成「数据质量体检评分表 (空值/唯一/类型)」", kbd: "", kw: "数据质量 体检 评分 空值率 唯一值 分布 data quality profile", run: () => this._buildDataQualitySheet() },
       { id: "tiered_calc_col", label: "选区用量 / 业绩列派生「三档阶梯累进计费 / 提成」公式列", kbd: "", kw: "阶梯 电价 提成 累进 分档 计费 公式 tiered step rate", run: () => this._openTieredCalcModal() },
       { id: "sheet_organizer", label: "工作簿多工作表批量排序与重命名整理器 (A→Z / 调序)", kbd: "", kw: "工作表 排序 整理 重命名 顺序 目录 sheet organizer reorder", run: () => this._openSheetOrganizerModal() },
+      { id: "append_sheets_union", label: "多工作表一键纵向追加合并汇总 (Append / Union Sheets)", kbd: "", kw: "多表 合并 汇总 纵向 追加 拼接 append union sheets merge", run: () => this._openAppendSheetsModal() },
+      { id: "clamp_winsorize_col", label: "选区数值「上下限封顶封底 / 分位数缩尾」公式列 (Winsorize)", kbd: "", kw: "封顶 封底 上下限 缩尾 截尾 异常值 clamp winsorize clip", run: () => this._openClampWinsorizeModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -22291,6 +22293,418 @@ export class SheetDesigner {
     };
     mask.querySelector("#ssoApply").onclick = () => {
       const res = this._applySheetOrganizer(draft.map((d) => ({ oldIdx: d.oldIdx, name: d.name })));
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel Power Query Append Queries：将多张结构相近的工作表按列名或列位置一键纵向合并为新汇总表（单步撤销）
+   * @param {{sheetIndices?:number[], alignMode?:"by_header"|"by_pos", addSourceCol?:boolean, skipEmptyRows?:boolean, targetName?:string}} opts
+   */
+  _appendSheetsUnion(opts = {}) {
+    const sheets = this.report?.config?.sheets || [];
+    if (sheets.length < 2) {
+      showToast("当前工作簿不足 2 张工作表，无法执行多表合并", "info");
+      return { ok: false, rowCount: 0, sourceCount: 0 };
+    }
+    const indices = Array.isArray(opts.sheetIndices) && opts.sheetIndices.length
+      ? [...new Set(opts.sheetIndices.map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < sheets.length))]
+      : sheets.map((_, i) => i);
+    if (indices.length < 2) {
+      showToast("请至少勾选 2 张源工作表进行合并", "info");
+      return { ok: false, rowCount: 0, sourceCount: 0 };
+    }
+    const alignMode = opts.alignMode === "by_pos" ? "by_pos" : "by_header";
+    const addSourceCol = opts.addSourceCol !== false;
+    const skipEmptyRows = opts.skipEmptyRows !== false;
+    const rawName = String(opts.targetName || "多表合并汇总").trim() || "多表合并汇总";
+
+    // 解析每张源表的边界与表头
+    const parsed = indices.map((idx) => {
+      const sh = sheets[idx];
+      const cells = sh?.cells || {};
+      let maxR = -1;
+      let maxC = -1;
+      Object.keys(cells).forEach((k) => {
+        const cObj = cells[k];
+        if (!cObj || cObj.value === undefined || cObj.value === null || String(cObj.value).trim() === "") return;
+        const [r, c] = k.split(",").map(Number);
+        if (r > maxR) maxR = r;
+        if (c > maxC) maxC = c;
+      });
+      const headers = [];
+      for (let c = 0; c <= maxC; c++) {
+        const hv = String(cells[`0,${c}`]?.value ?? "").trim();
+        headers.push(hv || `列${colToLetters(c)}`);
+      }
+      return { idx, name: sh?.name || `Sheet${idx + 1}`, cells, maxR, maxC, headers };
+    });
+
+    // 构建联合表头与列映射
+    let unionHeaders = [];
+    if (alignMode === "by_header") {
+      const seen = new Set();
+      parsed.forEach((p) => {
+        p.headers.forEach((h) => {
+          if (!seen.has(h)) {
+            seen.add(h);
+            unionHeaders.push(h);
+          }
+        });
+      });
+    } else {
+      const globalMaxC = Math.max(...parsed.map((p) => p.maxC), 0);
+      const first = parsed[0];
+      for (let c = 0; c <= globalMaxC; c++) {
+        unionHeaders.push(first.headers[c] || `列${colToLetters(c)}`);
+      }
+    }
+    if (!unionHeaders.length) {
+      showToast("所选工作表均无有效数据", "info");
+      return { ok: false, rowCount: 0, sourceCount: 0 };
+    }
+
+    const colOffset = addSourceCol ? 1 : 0;
+    const totalCols = unionHeaders.length + colOffset;
+    const outCells = {};
+    const hdrStyle = { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#0F172A" };
+    if (addSourceCol) {
+      outCells["0,0"] = { value: "来源工作表", style: { ...hdrStyle } };
+    }
+    unionHeaders.forEach((h, i) => {
+      outCells[`0,${i + colOffset}`] = { value: h, style: { ...hdrStyle } };
+    });
+
+    let outRow = 1;
+    parsed.forEach((p) => {
+      if (p.maxR < 1) return;
+      const colMap = new Map();
+      if (alignMode === "by_header") {
+        p.headers.forEach((h, sc) => {
+          const tc = unionHeaders.indexOf(h);
+          if (tc >= 0 && !colMap.has(sc)) colMap.set(sc, tc + colOffset);
+        });
+      } else {
+        for (let sc = 0; sc <= p.maxC; sc++) colMap.set(sc, sc + colOffset);
+      }
+
+      for (let r = 1; r <= p.maxR; r++) {
+        let hasData = false;
+        const rowPairs = [];
+        for (let sc = 0; sc <= p.maxC; sc++) {
+          const tc = colMap.get(sc);
+          if (tc === undefined) continue;
+          const cell = p.cells[`${r},${sc}`];
+          if (cell && cell.value !== undefined && cell.value !== null && String(cell.value).trim() !== "") {
+            hasData = true;
+            rowPairs.push([tc, cell]);
+          }
+        }
+        if (skipEmptyRows && !hasData) continue;
+        if (addSourceCol) {
+          outCells[`${outRow},0`] = { value: p.name, style: { align: "center", border: true, bg: "#F8FAFC" } };
+        }
+        rowPairs.forEach(([tc, cell]) => {
+          outCells[`${outRow},${tc}`] = {
+            value: cell.value,
+            style: { ...(cell.style || {}), border: true },
+          };
+        });
+        outRow += 1;
+      }
+    });
+
+    const dataRowCount = outRow - 1;
+    if (dataRowCount <= 0) {
+      showToast("所选源表表头下方均无明细数据行", "info");
+      return { ok: false, rowCount: 0, sourceCount: parsed.length };
+    }
+
+    const existNames = new Set(sheets.map((s) => s.name));
+    let finalName = rawName;
+    let seq = 2;
+    while (existNames.has(finalName)) {
+      finalName = `${rawName}_${seq++}`;
+    }
+
+    this.snapshot(`多工作表纵向合并「${finalName}」`);
+    const colWidths = {};
+    for (let c = 0; c < totalCols; c++) colWidths[String(c)] = c === 0 && addSourceCol ? 120 : 112;
+    sheets.push({
+      name: finalName,
+      rows: Math.max(30, outRow + 5),
+      cols: Math.max(10, totalCols + 2),
+      cells: outCells,
+      merges: [],
+      colWidths,
+      rowHeights: { "0": 28 },
+      freezeRow: 1,
+      freezeCol: 0,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: outRow - 1, c2: totalCols - 1 };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已合并 ${parsed.length} 张表，共 ${dataRowCount} 行至「${finalName}」`, "ok");
+    return { ok: true, sheetName: finalName, rowCount: dataRowCount, colCount: totalCols, sourceCount: parsed.length };
+  }
+
+  /** 打开「多工作表纵向追加合并汇总」弹窗 */
+  _openAppendSheetsModal() {
+    const sheets = this.report?.config?.sheets || [];
+    if (sheets.length < 2) {
+      showToast("工作簿需至少 2 张工作表才能执行纵向合并", "info");
+      return;
+    }
+    const old = document.getElementById("sheetAppendUnionModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetAppendUnionModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:450px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>多工作表纵向追加合并汇总</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sauClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="max-height:170px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;padding:6px 8px;display:flex;flex-direction:column;gap:4px;">
+            ${sheets.map((s, i) => `
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" data-sau-idx="${i}" checked />
+                <span>${esc(s.name || `Sheet${i + 1}`)}</span>
+              </label>`).join("")}
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>列对齐方式</span>
+              <select id="sauAlign" class="input-sm">
+                <option value="by_header" selected>按首行表头列名智能对齐</option>
+                <option value="by_pos">按物理列位置依次对齐</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>汇总新表名称</span>
+              <input id="sauName" class="input-sm" value="多表合并汇总" />
+            </label>
+          </div>
+          <div style="display:flex;gap:14px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="sauSrcCol" checked /> 首列附加「来源工作表」</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="sauSkipEmpty" checked /> 跳过纯空行</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sauCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sauRun">生成合并汇总表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sauClose").onclick = close;
+    mask.querySelector("#sauCancel").onclick = close;
+    mask.querySelector("#sauRun").onclick = () => {
+      const checked = [...mask.querySelectorAll("[data-sau-idx]:checked")].map((el) => Number(el.dataset.sauIdx));
+      const res = this._appendSheetsUnion({
+        sheetIndices: checked,
+        alignMode: mask.querySelector("#sauAlign").value,
+        targetName: mask.querySelector("#sauName").value,
+        addSourceCol: mask.querySelector("#sauSrcCol").checked,
+        skipEmptyRows: mask.querySelector("#sauSkipEmpty").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 异常值风控与统计缩尾 (Winsorize / Clamp)：在选区数值列右侧派生上下限封顶封底嵌套 IF 动态公式列
+   * @param {{mode?:"fixed"|"p5_95"|"p10_90", minVal?:number, maxVal?:number, header?:string, decimals?:number, highlightClamped?:boolean, appendAvg?:boolean}} opts
+   */
+  _addClampWinsorizeColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const srcL = colToLetters(srcCol);
+    const dstL = colToLetters(dstCol);
+    const mode = ["fixed", "p5_95", "p10_90"].includes(opts.mode) ? opts.mode : "fixed";
+    const decimals = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const highlightClamped = opts.highlightClamped !== false;
+    const appendAvg = opts.appendAvg !== false;
+    const header = String(opts.header || (mode === "fixed" ? "封顶封底值" : "缩尾修正值")).trim() || "缩尾修正值";
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const samples = [];
+    for (let r = selR1; r <= selR2; r++) {
+      const n = parseN(cells[`${r},${srcCol}`]?.value);
+      if (n !== null) samples.push({ r, n });
+    }
+    if (!samples.length) {
+      showToast("选区首列未检测到有效数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    let lo = Number(opts.minVal ?? 0);
+    let hi = Number(opts.maxVal ?? 100);
+    if (mode !== "fixed") {
+      const sorted = samples.map((s) => s.n).sort((a, b) => a - b);
+      const q = (p) => {
+        const idx = (sorted.length - 1) * p;
+        const i0 = Math.floor(idx);
+        const i1 = Math.min(sorted.length - 1, Math.ceil(idx));
+        return Number((sorted[i0] + (sorted[i1] - sorted[i0]) * (idx - i0)).toFixed(decimals));
+      };
+      const pLo = mode === "p10_90" ? 0.1 : 0.05;
+      lo = q(pLo);
+      hi = q(1 - pLo);
+    } else if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo > hi) {
+      showToast("下限阈值必须小于或等于上限阈值", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生上下限缩尾公式列 [${lo}, ${hi}]`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+
+    const hitSet = new Set(samples.map((s) => s.r));
+    const hdrRow = !hitSet.has(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${dstCol}`]?.value ? selR1 - 1 : -1);
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        comment: `区间封顶封底：[${lo}, ${hi}]`,
+        style: { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    let clampedCount = 0;
+    const fmt = decimals === 0 ? "number0" : "number2";
+    samples.forEach(({ r, n }) => {
+      const ref = `${srcL}${r + 1}`;
+      const isClamped = n < lo || n > hi;
+      if (isClamped) clampedCount += 1;
+      const cellObj = {
+        value: `=ROUND(IF(${ref}<${lo}, ${lo}, IF(${ref}>${hi}, ${hi}, ${ref})), ${decimals})`,
+        style: { format: fmt, align: "right", border: true },
+      };
+      if (isClamped && highlightClamped) {
+        cellObj.style.bg = "#FEF3C7";
+        cellObj.style.color = "#92400E";
+        cellObj.comment = n < lo ? `原值 ${n} 低于下限，已保底至 ${lo}` : `原值 ${n} 超过上限，已封顶至 ${hi}`;
+      }
+      cells[`${r},${dstCol}`] = cellObj;
+    });
+
+    let avgRow = -1;
+    if (appendAvg) {
+      avgRow = samples[samples.length - 1].r + 1;
+      if (avgRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = avgRow + 1;
+      const firstR = samples[0].r + 1;
+      const lastR = samples[samples.length - 1].r + 1;
+      const lblCol = Math.max(0, srcCol - 1);
+      if (!cells[`${avgRow},${lblCol}`]?.value) {
+        cells[`${avgRow},${lblCol}`] = { value: "修正均值", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+      }
+      cells[`${avgRow},${dstCol}`] = {
+        value: `=ROUND(AVERAGE(${dstL}${firstR}:${dstL}${lastR}), ${decimals})`,
+        style: { format: fmt, align: "right", bold: true, border: true, bg: "#F1F5F9" },
+      };
+    }
+
+    this.sel = { r1: selR1, c1: dstCol, r2: avgRow >= 0 ? avgRow : selR2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${header}」公式列（共 ${samples.length} 行，截断修正 ${clampedCount} 行）`, "ok");
+    return { ok: true, dstCol, lo, hi, formulaCount: samples.length, clampedCount, avgRow };
+  }
+
+  /** 打开「选区数值上下限封顶封底 / 分位数缩尾公式列」弹窗 */
+  _openClampWinsorizeModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetClampWinModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetClampWinModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>上下限封顶封底 / 分位数缩尾公式列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scwClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>截尾边界模式</span>
+            <select id="scwMode" class="input-sm">
+              <option value="fixed" selected>固定下限 / 上限阈值 (Clamp)</option>
+              <option value="p5_95">自动分位数缩尾 (P5 ~ P95)</option>
+              <option value="p10_90">自动分位数缩尾 (P10 ~ P90)</option>
+            </select>
+          </label>
+          <div id="scwFixedBox" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>保底下限 (Min)</span>
+              <input id="scwMin" type="number" step="any" class="input-sm mono" value="0" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>封顶上限 (Max)</span>
+              <input id="scwMax" type="number" step="any" class="input-sm mono" value="100" />
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 110px;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新列标题</span>
+              <input id="scwHdr" class="input-sm" value="封顶封底值" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>小数位数</span>
+              <select id="scwDec" class="input-sm mono">
+                <option value="0">0 位</option>
+                <option value="1">1 位</option>
+                <option value="2" selected>2 位</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:flex;gap:14px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="scwHl" checked /> 琥珀色标亮截断值</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="scwAvg" checked /> 末行追加均值</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="scwCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="scwRun">生成缩尾公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const mSel = mask.querySelector("#scwMode");
+    const fBox = mask.querySelector("#scwFixedBox");
+    mSel.onchange = () => {
+      fBox.style.display = mSel.value === "fixed" ? "grid" : "none";
+      mask.querySelector("#scwHdr").value = mSel.value === "fixed" ? "封顶封底值" : "缩尾修正值";
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scwClose").onclick = close;
+    mask.querySelector("#scwCancel").onclick = close;
+    mask.querySelector("#scwRun").onclick = () => {
+      const res = this._addClampWinsorizeColumn({
+        mode: mSel.value,
+        minVal: Number(mask.querySelector("#scwMin").value),
+        maxVal: Number(mask.querySelector("#scwMax").value),
+        header: mask.querySelector("#scwHdr").value,
+        decimals: Number(mask.querySelector("#scwDec").value),
+        highlightClamped: mask.querySelector("#scwHl").checked,
+        appendAvg: mask.querySelector("#scwAvg").checked,
+      });
       if (res.ok) close();
     };
   }

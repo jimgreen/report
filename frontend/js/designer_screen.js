@@ -5653,6 +5653,8 @@ export class ScreenDesigner {
       { id: "guides_from_sel", label: "由选中组件四边 / 中心一键生成画布构图参考线", kbd: "", kw: "参考线 辅助线 边界 构图 对齐 guides selection edges", run: () => this.openGuidesFromSelModal() },
       { id: "watermark_cfg", label: "大屏防泄密水印一站式配置 (密级文案/透明度/倾角)", kbd: "", kw: "水印 防泄密 内部 机密 透明度 角度 watermark security", run: () => this.openWatermarkModal() },
       { id: "reflow_container", label: "容器内子组件一键网格 / 行列自动重排并自适应高度", kbd: "", kw: "容器 重排 子组件 宫格 整理 自适应 reflow container layout", run: () => this.openReflowContainerModal() },
+      { id: "z_tab_organizer", label: "图层堆叠序 (Z-Order) 与交互焦点序 (TabOrder) 整理器", kbd: "", kw: "图层 层级 堆叠 焦点 键盘 排序 zorder taborder focus", run: () => this.openZTabOrderModal() },
+      { id: "rescale_canvas_layout", label: "大屏多分辨率等比缩放适配迁移 (FHD↔2K/4K/双联屏)", kbd: "", kw: "分辨率 缩放 适配 迁移 2k 4k 画布 尺寸 rescale dpi", run: () => this.openRescaleCanvasModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -11873,6 +11875,375 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt QWidget::setTabOrder 与图层堆叠序管理：一键编排当前页组件的 Z-Order 或交互控件 Tab 焦点序
+   * @param {{mode?:"zorder"|"focus", orderIds?:string[], strategy?:"manual"|"smart"|"visual"}} opts
+   */
+  applyZTabOrder(opts = {}) {
+    const list = this.widgets || [];
+    if (!list.length) {
+      showToast("当前子页暂无组件可整理", "info");
+      return { ok: false, updated: 0 };
+    }
+    const mode = opts.mode === "focus" ? "focus" : "zorder";
+    const strategy = String(opts.strategy || "manual");
+    const isInteractiveCtrl = (w) => {
+      const t = String(w?.type || "");
+      return t.startsWith("ctrl_") && !["ctrl_group_box", "ctrl_tab_container", "ctrl_panel", "ctrl_layout_box", "ctrl_splitter", "ctrl_dialog"].includes(t);
+    };
+
+    if (mode === "zorder") {
+      let ordered = [];
+      if (strategy === "smart") {
+        const tierOf = (w) => {
+          const t = String(w?.type || "");
+          if (t === "ctrl_dialog") return 5;
+          if (isInteractiveCtrl(w)) return 4;
+          if (["decoration", "shape", "image", "iframe"].includes(t)) return 1;
+          if (["ctrl_group_box", "ctrl_tab_container", "ctrl_panel", "ctrl_layout_box", "ctrl_splitter"].includes(t)) return 2;
+          return 3;
+        };
+        ordered = [...list].sort((a, b) => {
+          const ta = tierOf(a);
+          const tb = tierOf(b);
+          if (ta !== tb) return ta - tb;
+          return (Number(a.zIndex || 1) - Number(b.zIndex || 1)) || (Number(a.y || 0) - Number(b.y || 0));
+        });
+      } else if (Array.isArray(opts.orderIds) && opts.orderIds.length) {
+        const map = new Map(list.map((w) => [w.id, w]));
+        const used = new Set();
+        opts.orderIds.forEach((id) => {
+          if (map.has(id) && !used.has(id)) {
+            ordered.push(map.get(id));
+            used.add(id);
+          }
+        });
+        list.forEach((w) => { if (!used.has(w.id)) ordered.push(w); });
+      } else {
+        ordered = [...list].sort((a, b) => Number(a.zIndex || 1) - Number(b.zIndex || 1));
+      }
+      this.snapshot("整理组件 Z-Order 图层序");
+      ordered.forEach((w, idx) => { w.zIndex = (idx + 1) * 10; });
+      this.renderCanvas?.();
+      this.renderLayers?.();
+      this.renderInspector?.();
+      showToast(`已重排 ${ordered.length} 个组件的图层堆叠序 (Z-Order)`, "ok");
+      return { ok: true, mode, updated: ordered.length, orderIds: ordered.map((w) => w.id) };
+    }
+
+    // 交互控件 Tab 焦点序模式
+    const ctrls = list.filter(isInteractiveCtrl);
+    if (!ctrls.length) {
+      showToast("当前子页暂无可交互控件 (ctrl_*)", "info");
+      return { ok: false, updated: 0 };
+    }
+    let ordered = [];
+    if (strategy === "visual" || !Array.isArray(opts.orderIds) || !opts.orderIds.length) {
+      ordered = [...ctrls].sort((a, b) => {
+        const rowA = Math.round(Number(a.y || 0) / 24);
+        const rowB = Math.round(Number(b.y || 0) / 24);
+        if (rowA !== rowB) return rowA - rowB;
+        return Number(a.x || 0) - Number(b.x || 0);
+      });
+    } else {
+      const map = new Map(ctrls.map((w) => [w.id, w]));
+      const used = new Set();
+      opts.orderIds.forEach((id) => {
+        if (map.has(id) && !used.has(id)) {
+          ordered.push(map.get(id));
+          used.add(id);
+        }
+      });
+      ctrls.forEach((w) => { if (!used.has(w.id)) ordered.push(w); });
+    }
+    this.snapshot("编排交互控件 Tab 焦点序");
+    ordered.forEach((w, idx) => { w.focusOrder = idx + 1; });
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已编排 ${ordered.length} 个交互控件的键盘 Tab 焦点序`, "ok");
+    return { ok: true, mode, updated: ordered.length, orderIds: ordered.map((w) => w.id) };
+  }
+
+  /** 打开「图层堆叠序 (Z-Order) 与交互焦点序 (TabOrder) 整理器」弹窗 */
+  openZTabOrderModal() {
+    const list = this.widgets || [];
+    if (!list.length) {
+      showToast("当前子页暂无组件", "info");
+      return;
+    }
+    const old = document.getElementById("biZTabOrgModal");
+    if (old) old.remove();
+    const isInteractiveCtrl = (w) => {
+      const t = String(w?.type || "");
+      return t.startsWith("ctrl_") && !["ctrl_group_box", "ctrl_tab_container", "ctrl_panel", "ctrl_layout_box", "ctrl_splitter", "ctrl_dialog"].includes(t);
+    };
+    const buildDraft = (mode) => {
+      if (mode === "focus") {
+        return list.filter(isInteractiveCtrl)
+          .sort((a, b) => (Number(a.focusOrder || 9999) - Number(b.focusOrder || 9999)) || (Number(a.y || 0) - Number(b.y || 0)))
+          .map((w) => ({ id: w.id, title: w.title || w.id, type: w.type || "", val: Number(w.focusOrder || 0), x: Number(w.x || 0), y: Number(w.y || 0) }));
+      }
+      return [...list]
+        .sort((a, b) => Number(a.zIndex || 1) - Number(b.zIndex || 1))
+        .map((w) => ({ id: w.id, title: w.title || w.id, type: w.type || "", val: Number(w.zIndex || 1), x: Number(w.x || 0), y: Number(w.y || 0) }));
+    };
+
+    let mode = "zorder";
+    let draft = buildDraft(mode);
+    const mask = document.createElement("div");
+    mask.id = "biZTabOrgModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>图层堆叠序 (Z-Order) 与焦点序整理器</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bztClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <select id="bztMode" class="input-sm" style="width:220px;">
+              <option value="zorder" selected>图层堆叠序 (Z-Order：由底至顶)</option>
+              <option value="focus">交互控件键盘焦点序 (TabOrder)</option>
+            </select>
+            <button type="button" class="btn btn-xs" id="bztAuto">一键智能编排</button>
+          </div>
+          <div style="max-height:300px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;font-size:12px;">
+              <thead>
+                <tr>
+                  <th style="width:42px;text-align:center;">序</th>
+                  <th>组件</th>
+                  <th style="width:96px;text-align:center;">类型</th>
+                  <th style="width:108px;text-align:center;">调序</th>
+                </tr>
+              </thead>
+              <tbody id="bztBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bztCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bztApply">应用顺序</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const tbody = mask.querySelector("#bztBody");
+    const renderRows = () => {
+      if (!draft.length) {
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:12px;">—</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = draft.map((d, i) => `
+        <tr>
+          <td class="mono" style="text-align:center;vertical-align:middle;">${mode === "zorder" ? (i + 1) * 10 : i + 1}</td>
+          <td style="vertical-align:middle;">${esc(d.title)}</td>
+          <td class="mono" style="text-align:center;vertical-align:middle;">${esc(d.type)}</td>
+          <td style="text-align:center;vertical-align:middle;white-space:nowrap;">
+            <button type="button" class="btn btn-xs btn-ghost" data-bzt-top="${i}" ${i === 0 ? "disabled" : ""}>⤒</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-bzt-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-bzt-dn="${i}" ${i === draft.length - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-bzt-bot="${i}" ${i === draft.length - 1 ? "disabled" : ""}>⤓</button>
+          </td>
+        </tr>`).join("");
+      tbody.querySelectorAll("[data-bzt-up]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.bztUp); if (i > 0) { [draft[i - 1], draft[i]] = [draft[i], draft[i - 1]]; renderRows(); } };
+      });
+      tbody.querySelectorAll("[data-bzt-dn]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.bztDn); if (i < draft.length - 1) { [draft[i + 1], draft[i]] = [draft[i], draft[i + 1]]; renderRows(); } };
+      });
+      tbody.querySelectorAll("[data-bzt-top]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.bztTop); if (i > 0) { const [it] = draft.splice(i, 1); draft.unshift(it); renderRows(); } };
+      });
+      tbody.querySelectorAll("[data-bzt-bot]").forEach((btn) => {
+        btn.onclick = () => { const i = Number(btn.dataset.bztBot); if (i < draft.length - 1) { const [it] = draft.splice(i, 1); draft.push(it); renderRows(); } };
+      });
+    };
+    renderRows();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bztClose").onclick = close;
+    mask.querySelector("#bztCancel").onclick = close;
+    mask.querySelector("#bztMode").onchange = (e) => {
+      mode = e.target.value === "focus" ? "focus" : "zorder";
+      draft = buildDraft(mode);
+      renderRows();
+    };
+    mask.querySelector("#bztAuto").onclick = () => {
+      if (mode === "zorder") {
+        const tier = (t) => t === "ctrl_dialog" ? 5 : (t.startsWith("ctrl_") && !["ctrl_group_box", "ctrl_tab_container", "ctrl_panel", "ctrl_layout_box", "ctrl_splitter"].includes(t) ? 4 : (["decoration", "shape", "image", "iframe"].includes(t) ? 1 : (["ctrl_group_box", "ctrl_tab_container", "ctrl_panel", "ctrl_layout_box", "ctrl_splitter"].includes(t) ? 2 : 3)));
+        draft.sort((a, b) => (tier(a.type) - tier(b.type)) || (a.y - b.y));
+      } else {
+        draft.sort((a, b) => (Math.round(a.y / 24) - Math.round(b.y / 24)) || (a.x - b.x));
+      }
+      renderRows();
+    };
+    mask.querySelector("#bztApply").onclick = () => {
+      const res = this.applyZTabOrder({ mode, strategy: "manual", orderIds: draft.map((d) => d.id) });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 多屏 DPI / 分辨率重映射：将画布与全部组件按目标分辨率等比无损缩放迁移
+   * @param {{targetW?:number, targetH?:number, scope?:"all_pages"|"current_page", scaleFont?:boolean, scaleGuides?:boolean, scaleRadius?:boolean}} opts
+   */
+  rescaleCanvasLayout(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, scaledWidgets: 0 };
+    cfg.canvas = cfg.canvas || { width: 1920, height: 1080 };
+    const curW = Math.max(320, Number(cfg.canvas.width) || 1920);
+    const curH = Math.max(240, Number(cfg.canvas.height) || 1080);
+    const targetW = Math.max(320, Math.min(15360, Math.round(Number(opts.targetW) || curW)));
+    const targetH = Math.max(240, Math.min(8640, Math.round(Number(opts.targetH) || curH)));
+    if (targetW === curW && targetH === curH) {
+      showToast("目标分辨率与当前画布一致，无需缩放", "info");
+      return { ok: false, scaledWidgets: 0 };
+    }
+    const sx = targetW / curW;
+    const sy = targetH / curH;
+    const sMin = Math.min(sx, sy);
+    const scope = opts.scope === "current_page" ? "current_page" : "all_pages";
+    const scaleFont = opts.scaleFont !== false;
+    const scaleGuides = opts.scaleGuides !== false;
+    const scaleRadius = opts.scaleRadius !== false;
+
+    const targetPages = scope === "current_page"
+      ? [this.pages[this.activePageIdx]].filter(Boolean)
+      : (this.pages || []);
+
+    this.snapshot(`大屏等比缩放适配 ${curW}×${curH} → ${targetW}×${targetH}`);
+    cfg.canvas.width = targetW;
+    cfg.canvas.height = targetH;
+
+    let scaledWidgets = 0;
+    targetPages.forEach((pg) => {
+      (pg.widgets || []).forEach((w) => {
+        w.x = Math.round((Number(w.x) || 0) * sx);
+        w.y = Math.round((Number(w.y) || 0) * sy);
+        w.w = Math.max(24, Math.round((Number(w.w) || 200) * sx));
+        w.h = Math.max(18, Math.round((Number(w.h) || 120) * sy));
+        if (w.style && typeof w.style === "object") {
+          if (scaleFont) {
+            ["fontSize", "titleSize", "valueSize", "labelSize"].forEach((k) => {
+              if (Number(w.style[k]) > 0) {
+                w.style[k] = Math.max(10, Math.min(120, Math.round(Number(w.style[k]) * sMin)));
+              }
+            });
+          }
+          if (scaleRadius && Number(w.style.borderRadius) > 0) {
+            w.style.borderRadius = Math.max(0, Math.round(Number(w.style.borderRadius) * sMin));
+          }
+        }
+        scaledWidgets += 1;
+      });
+    });
+
+    if (scaleGuides && cfg.guides && typeof cfg.guides === "object") {
+      if (Array.isArray(cfg.guides.v)) cfg.guides.v = cfg.guides.v.map((x) => Math.round(Number(x) * sx));
+      if (Array.isArray(cfg.guides.h)) cfg.guides.h = cfg.guides.h.map((y) => Math.round(Number(y) * sy));
+    }
+
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    this.renderLayers?.();
+    this.fitZoom?.();
+    showToast(`画布已缩放至 ${targetW}×${targetH}，同步迁移 ${scaledWidgets} 个组件`, "ok");
+    return { ok: true, from: [curW, curH], to: [targetW, targetH], scaledWidgets, pagesCount: targetPages.length };
+  }
+
+  /** 打开「大屏多分辨率等比缩放适配迁移器」弹窗 */
+  openRescaleCanvasModal() {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return;
+    const curW = Math.round(Number(cfg.canvas?.width) || 1920);
+    const curH = Math.round(Number(cfg.canvas?.height) || 1080);
+    const old = document.getElementById("biRescaleModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biRescaleModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>多分辨率等比缩放适配迁移</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="brsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px;background:var(--bg-subtle);border-radius:4px;">
+            <span>当前画布</span>
+            <span class="mono" style="font-weight:600;">${curW} × ${curH}</span>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>目标分辨率预设</span>
+            <select id="brsPreset" class="input-sm">
+              <option value="2560x1440" selected>2K QHD (2560 × 1440)</option>
+              <option value="3840x2160">4K UHD (3840 × 2160)</option>
+              <option value="1920x1080">FHD 标准大屏 (1920 × 1080)</option>
+              <option value="1366x768">笔记本宽屏 (1366 × 768)</option>
+              <option value="1280x720">HD 720P (1280 × 720)</option>
+              <option value="3840x1080">双联超宽指挥屏 (3840 × 1080)</option>
+              <option value="1080x1920">竖屏看板 (1080 × 1920)</option>
+              <option value="custom">自定义分辨率</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>目标宽度 (px)</span>
+              <input id="brsW" type="number" class="input-sm mono" min="320" max="15360" value="2560" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>目标高度 (px)</span>
+              <input id="brsH" type="number" class="input-sm mono" min="240" max="8640" value="1440" />
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="brsScope" class="input-sm">
+              <option value="all_pages" selected>全部子页</option>
+              <option value="current_page">仅当前子页</option>
+            </select>
+          </label>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="brsFont" checked /> 同步缩放字号</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="brsGuides" checked /> 同步缩放参考线</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="brsRadius" checked /> 同步缩放圆角</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="brsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="brsRun">应用缩放</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const pSel = mask.querySelector("#brsPreset");
+    const wInp = mask.querySelector("#brsW");
+    const hInp = mask.querySelector("#brsH");
+    pSel.onchange = () => {
+      const v = pSel.value;
+      if (v.includes("x")) {
+        const [tw, th] = v.split("x").map(Number);
+        wInp.value = String(tw);
+        hInp.value = String(th);
+      }
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#brsClose").onclick = close;
+    mask.querySelector("#brsCancel").onclick = close;
+    mask.querySelector("#brsRun").onclick = () => {
+      const res = this.rescaleCanvasLayout({
+        targetW: Number(wInp.value),
+        targetH: Number(hInp.value),
+        scope: mask.querySelector("#brsScope").value,
+        scaleFont: mask.querySelector("#brsFont").checked,
+        scaleGuides: mask.querySelector("#brsGuides").checked,
+        scaleRadius: mask.querySelector("#brsRadius").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -13416,9 +13787,17 @@ export class ScreenDesigner {
     this._renderMinimap();
   }
 
-  /** 将组件 style 中的卡片外观皮肤令牌 (cardBg/borderRadius/borderWidth/borderColor/boxShadow) 实时应用到外层 DOM 节点 */
+  /** 将组件 style 中的卡片外观皮肤令牌 (cardBg/borderRadius/borderWidth/borderColor/boxShadow) 及键盘焦点序实时应用到外层 DOM 节点 */
   _applyCardChromeToEl(el, w) {
     if (!el || !el.style || !w) return;
+    if (Number(w.focusOrder) > 0) {
+      const fo = Math.round(Number(w.focusOrder));
+      el.tabIndex = fo;
+      if (el.dataset) el.dataset.focusOrder = String(fo);
+    } else if (el.hasAttribute && el.hasAttribute("tabindex")) {
+      el.removeAttribute("tabindex");
+      if (el.dataset) delete el.dataset.focusOrder;
+    }
     const st = w.style || {};
     if (st.cardBg !== undefined && st.cardBg !== "") el.style.background = String(st.cardBg);
     if (st.borderRadius !== undefined && st.borderRadius !== "") el.style.borderRadius = `${Math.max(0, Number(st.borderRadius) || 0)}px`;

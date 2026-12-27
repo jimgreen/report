@@ -1958,6 +1958,11 @@ export class PreviewUI {
       el.style.width = `${w.w}px`;
       el.style.height = `${w.h}px`;
       el.style.zIndex = String(w.zIndex || 1);
+      if (Number(w.focusOrder) > 0) {
+        const fo = Math.round(Number(w.focusOrder));
+        el.tabIndex = fo;
+        el.dataset.focusOrder = String(fo);
+      }
       if (!w.parentId) {
         if (isGrid24) {
           const span24 = Number(w.gridCols || 0) || Math.max(4, Math.min(24, Math.round((w.w / (c.width || 1280)) * 24)));

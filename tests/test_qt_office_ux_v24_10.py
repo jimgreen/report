@@ -11375,6 +11375,291 @@ console.log("ROUND51_NODE_PASS");
     assert "系统性能压测指标验收结论表" in html_s and "优于基线 66%" in html_s
 
 
+def test_round52_qt_ztab_rescale_sheet_append_clamp_and_doc_chapter_budget_e2e():
+    """第 52 轮：Qt 图层/焦点序整理与多分辨率等比缩放 + Excel 多工作表纵向合并与上下限缩尾公式 + Word 整章调序与预算分解表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    # 校验预览端也透传了 focusOrder -> tabIndex
+    preview_src = (ROOT / "frontend" / "js" / "preview_ui.js").read_text(encoding="utf-8")
+    assert "w.focusOrder" in preview_src and "el.tabIndex" in preview_src
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 图层 Z-Order 智能分层 + 交互控件 Tab 焦点序编排 (含 DOM tabindex 透传) + 多分辨率 2x 等比缩放迁移
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.fitZoom = () => {};
+scr.dashboard = {
+  id: 52,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    guides: { v: [100, 960], h: [80, 540] },
+    pages: [{
+      name: "调度总览",
+      widgets: [
+        { id: "btn2", type: "ctrl_button", title: "导出", x: 300, y: 120, w: 100, h: 36, zIndex: 5, style: { fontSize: 14, borderRadius: 6 } },
+        { id: "bg1", type: "shape", title: "底框", x: 20, y: 20, w: 800, h: 500, zIndex: 50 },
+        { id: "grp1", type: "ctrl_group_box", title: "筛选组", x: 40, y: 80, w: 420, h: 120, zIndex: 40 },
+        { id: "inp1", type: "ctrl_input", title: "站点", x: 60, y: 118, w: 180, h: 36, zIndex: 12 },
+        { id: "ch1", type: "line", title: "负荷曲线", x: 40, y: 240, w: 600, h: 300, zIndex: 25, style: { titleSize: 16 } },
+        { id: "dlg1", type: "ctrl_dialog", title: "告警弹窗", x: 500, y: 200, w: 400, h: 260, zIndex: 2 },
+        { id: "btn1", type: "ctrl_button", title: "查询", x: 60, y: 40, w: 100, h: 36, zIndex: 3 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+
+const zRes = scr.applyZTabOrder({ mode: "zorder", strategy: "smart" });
+assert.equal(zRes.ok, true);
+assert.equal(zRes.updated, 7);
+const wById = (id) => scr.widgets.find((x) => x.id === id);
+assert.ok(wById("bg1").zIndex < wById("grp1").zIndex);
+assert.ok(wById("grp1").zIndex < wById("ch1").zIndex);
+assert.ok(wById("ch1").zIndex < wById("btn1").zIndex);
+assert.ok(wById("btn2").zIndex < wById("dlg1").zIndex);
+
+const fRes = scr.applyZTabOrder({ mode: "focus", strategy: "visual" });
+assert.equal(fRes.ok, true);
+assert.equal(fRes.updated, 3); // btn1 (y=40) -> inp1 (y=118, x=60) -> btn2 (y=120, x=300)
+assert.deepEqual(fRes.orderIds, ["btn1", "inp1", "btn2"]);
+assert.equal(wById("btn1").focusOrder, 1);
+assert.equal(wById("inp1").focusOrder, 2);
+assert.equal(wById("btn2").focusOrder, 3);
+
+// 校验 _applyCardChromeToEl 将 focusOrder 真实透传到 el.tabIndex
+const fakeEl = { style: {}, dataset: {}, hasAttribute: () => false, removeAttribute() {} };
+scr._applyCardChromeToEl(fakeEl, wById("inp1"));
+assert.equal(fakeEl.tabIndex, 2);
+assert.equal(fakeEl.dataset.focusOrder, "2");
+
+// 等比缩放 1920x1080 -> 3840x2160 (2x)
+const rs = scr.rescaleCanvasLayout({ targetW: 3840, targetH: 2160, scope: "all_pages", scaleFont: true, scaleGuides: true, scaleRadius: true });
+assert.equal(rs.ok, true);
+assert.equal(rs.scaledWidgets, 7);
+assert.equal(scr.dashboard.config.canvas.width, 3840);
+assert.equal(scr.dashboard.config.canvas.height, 2160);
+assert.equal(wById("btn2").x, 600);
+assert.equal(wById("btn2").y, 240);
+assert.equal(wById("btn2").w, 200);
+assert.equal(wById("btn2").h, 72);
+assert.equal(wById("btn2").style.fontSize, 28);
+assert.equal(wById("btn2").style.borderRadius, 12);
+assert.deepEqual(scr.dashboard.config.guides.v, [200, 1920]);
+assert.deepEqual(scr.dashboard.config.guides.h, [160, 1080]);
+
+// 2. Excel 多工作表纵向追加合并汇总 + 选区数值上下限封顶封底/分位数缩尾公式列
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 52,
+  config: {
+    sheets: [
+      {
+        name: "华东分表",
+        rows: 8, cols: 6,
+        cells: {
+          "0,0": { value: "站点" }, "0,1": { value: "发电量" },
+          "1,0": { value: "S01" },  "1,1": { value: -15 },
+          "2,0": { value: "S02" },  "2,1": { value: 42.5 },
+          "3,0": { value: "" },     "3,1": { value: "" }, // 空行应跳过
+        },
+      },
+      {
+        name: "华北分表",
+        rows: 8, cols: 6,
+        cells: {
+          // 刻意交换列序并多出一列「备注」验证 by_header 智能对齐
+          "0,0": { value: "发电量" }, "0,1": { value: "站点" }, "0,2": { value: "备注" },
+          "1,0": { value: 138 },      "1,1": { value: "N01" },  "1,2": { value: "满发" },
+          "2,0": { value: 80 },       "2,1": { value: "N02" },  "2,2": { value: "正常" },
+        },
+      },
+    ],
+  },
+};
+rpt.activeSheetIdx = 0;
+
+const ap = rpt._appendSheetsUnion({ sheetIndices: [0, 1], alignMode: "by_header", addSourceCol: true, skipEmptyRows: true, targetName: "全网合并汇总" });
+assert.equal(ap.ok, true);
+assert.equal(ap.sheetName, "全网合并汇总");
+assert.equal(ap.rowCount, 4);
+assert.equal(ap.colCount, 4); // 来源工作表 | 站点 | 发电量 | 备注
+assert.equal(rpt.sheet.name, "全网合并汇总");
+assert.equal(rpt.sheet.cells["0,0"].value, "来源工作表");
+assert.equal(rpt.sheet.cells["0,1"].value, "站点");
+assert.equal(rpt.sheet.cells["0,2"].value, "发电量");
+assert.equal(rpt.sheet.cells["0,3"].value, "备注");
+assert.equal(rpt.sheet.cells["3,0"].value, "华北分表");
+assert.equal(rpt.sheet.cells["3,1"].value, "N01");
+assert.equal(rpt.sheet.cells["3,2"].value, 138);
+assert.equal(rpt.sheet.cells["3,3"].value, "满发");
+
+// 对合并表「发电量」列 (col=2, rows 0..4) 生成固定 [0, 100] 封顶封底公式列
+rpt.sel = { r1: 0, c1: 2, r2: 4, c2: 2 };
+const cl = rpt._addClampWinsorizeColumn({ mode: "fixed", minVal: 0, maxVal: 100, header: "封顶封底值", decimals: 2, highlightClamped: true, appendAvg: true });
+assert.equal(cl.ok, true);
+assert.equal(cl.formulaCount, 4);
+assert.equal(cl.clampedCount, 2); // -15 与 138 被截断
+assert.equal(cl.avgRow, 5);
+assert.equal(rpt.sheet.cells["1,3"].value, "=ROUND(IF(C2<0, 0, IF(C2>100, 100, C2)), 2)");
+assert.equal(rpt.sheet.cells["1,3"].style.bg, "#FEF3C7");
+assert.equal(rpt.sheet.cells["2,3"].style.bg, undefined);
+assert.equal(rpt.sheet.cells["5,3"].value, "=ROUND(AVERAGE(D2:D5), 2)");
+
+// 3. Word 大纲章节整节调序 + 项目预算/成本分解与占比核算表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "pre1", type: "paragraph", text: "文档前言摘要" },
+    { id: "h1", type: "heading", level: 1, text: "第1章 背景综述" },
+    { id: "p1", type: "paragraph", text: "背景正文" },
+    { id: "h2", type: "heading", level: 1, text: "第2章 技术方案" },
+    { id: "p2", type: "paragraph", text: "方案正文" },
+    { id: "p2b", type: "paragraph", text: "方案补充" },
+    { id: "h3", type: "heading", level: 1, text: "第3章 投资概算" },
+    { id: "p3", type: "paragraph", text: "概算正文" },
+  ],
+};
+// 将第3章移到最前，顺序变为 [2, 0, 1] 并重编为「第N章」
+const co = doc._applyChapterOrganizer({ level: 1, order: [2, 0, 1], renumber: "cn" });
+assert.equal(co.ok, true);
+assert.equal(co.chapterCount, 3);
+assert.deepEqual(doc.config.blocks.map((b) => b.id), ["pre1", "h3", "p3", "h1", "p1", "h2", "p2", "p2b"]);
+assert.equal(doc.config.blocks[1].text, "第1章 投资概算");
+assert.equal(doc.config.blocks[3].text, "第2章 背景综述");
+assert.equal(doc.config.blocks[5].text, "第3章 技术方案");
+
+// 插入新能源工程预算分解表
+const bg = doc._insertBudgetBreakdownTable({ preset: "energy", unit: "万元" });
+assert.equal(bg.ok, true);
+assert.equal(bg.itemCount, 5);
+assert.equal(bg.grandTotal, 580); // 4*48 + 2*135 + 42 + 56 + 20 = 192 + 270 + 118 = 580
+const bgTbl = doc.config.blocks.find((b) => b.id === bg.tableId);
+assert.equal(bgTbl.staticGrid.rows, 7);
+assert.equal(bgTbl.staticGrid.cols, 7);
+assert.equal(Array.isArray(bgTbl.staticGrid.colWidths), false);
+assert.equal(bgTbl.staticGrid.cells["6,5"].display, "580.00");
+assert.equal(bgTbl.staticGrid.cells["6,6"].display, "100.0%");
+
+// 4. 三端命令面板均收录第 52 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("z_tab_organizer") && scrIds.includes("rescale_canvas_layout"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("append_sheets_union") && shIds.includes("clamp_winsorize_col"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("chapter_organizer") && docIds.includes("insert_budget_table"));
+
+console.log("ROUND52_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-52 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND52_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：上下限封顶封底嵌套 IF 公式 + AVERAGE 均值精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "缩尾修正",
+            "rows": 6, "cols": 3,
+            "cells": {
+                "0,0": {"value": "站点"}, "0,1": {"value": "原始值"}, "0,2": {"value": "封顶封底值"},
+                "1,0": {"value": "S01"}, "1,1": {"value": -15},  "1,2": {"value": "=ROUND(IF(B2<0, 0, IF(B2>100, 100, B2)), 2)"},
+                "2,0": {"value": "S02"}, "2,1": {"value": 42.5}, "2,2": {"value": "=ROUND(IF(B3<0, 0, IF(B3>100, 100, B3)), 2)"},
+                "3,0": {"value": "N01"}, "3,1": {"value": 138},  "3,2": {"value": "=ROUND(IF(B4<0, 0, IF(B4>100, 100, B4)), 2)"},
+                "4,0": {"value": "N02"}, "4,1": {"value": 80},   "4,2": {"value": "=ROUND(IF(B5<0, 0, IF(B5>100, 100, B5)), 2)"},
+                "5,1": {"value": "修正均值"}, "5,2": {"value": "=ROUND(AVERAGE(C2:C5), 2)", "style": {"bold": True}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 0.0) < 1e-6
+    assert abs(float(ws["C3"].value) - 42.5) < 1e-6
+    assert abs(float(ws["C4"].value) - 100.0) < 1e-6
+    assert abs(float(ws["C5"].value) - 80.0) < 1e-6
+    assert abs(float(ws["C6"].value) - 55.63) < 1e-6
+
+    # 6. Word 项目预算分解表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_bdg", "type": "table", "title": "新能源场站工程设备投资概算表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 3, "cols": 7, "colWidths": {"0": 46, "1": 146, "2": 168, "3": 52, "4": 86, "5": 92, "6": 68},
+                "cells": {
+                    "0,0": {"display": "序号"}, "0,1": {"display": "费用科目"}, "0,2": {"display": "规格与说明"}, "0,3": {"display": "数量"}, "0,4": {"display": "单价(万元)"}, "0,5": {"display": "小计(万元)"}, "0,6": {"display": "占比(%)"},
+                    "1,0": {"display": "1"}, "1,1": {"display": "一次主设备采购"}, "1,2": {"display": "变流器/箱变"}, "1,3": {"display": "4"}, "1,4": {"display": "48.00"}, "1,5": {"display": "192.00"}, "1,6": {"display": "100.0%"},
+                    "2,0": {"display": "合计"}, "2,1": {"display": "项目总投资合计"}, "2,2": {"display": "共 1 项科目"}, "2,3": {"display": "—"}, "2,4": {"display": "—"}, "2,5": {"display": "192.00"}, "2,6": {"display": "100.0%"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round52_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 新能源场站工程设备投资概算表" in xml_s and "192.00" in xml_s and "100.0%" in xml_s
+    html_s = export_document_to_html(d_out, title="round52_doc").decode("utf-8")
+    assert "新能源场站工程设备投资概算表" in html_s and "项目总投资合计" in html_s
+
+
+
 
 
 
