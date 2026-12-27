@@ -19485,6 +19485,8 @@ export class DocDesigner {
       { id: "insert_sec_comp_tbl", label: "一键插入「信息安全与数据合规自查评估表 (等保2.0)」", kbd: "", kw: "安全 合规 等保 自查 评估 隐私 电力监控 security compliance", run: () => this._openSecurityComplianceModal() },
       { id: "tbl_append_total_row", label: "当前静态表格一键追加 / 刷新「表尾自动汇总行 (合计/均值)」", kbd: "", kw: "表格 合计 求和 均值 汇总行 表尾 自动计算 table total sum avg", run: () => this._openTableTotalRowModal() },
       { id: "insert_comm_plan_tbl", label: "一键插入「项目干系人沟通计划与例会治理机制表」", kbd: "", kw: "沟通 计划 例会 干系人 汇报 交接 pmp communication plan", run: () => this._openCommPlanModal() },
+      { id: "tbl_sort_by_col", label: "当前静态表格按指定列智能排序 (数值/拼音，保护表头合计)", kbd: "", kw: "表格 排序 按列 升序 降序 数值 拼音 table sort column", run: () => this._openSortStaticTableModal() },
+      { id: "insert_assumptions_tbl", label: "一键插入「项目关键假设、边界约束与外部依赖清单表」", kbd: "", kw: "假设 约束 依赖 边界 前提 范围 风险 assumptions constraints", run: () => this._openAssumptionsModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -28984,6 +28986,271 @@ export class DocDesigner {
     mask.querySelector("#dcpCancel").onclick = close;
     mask.querySelector("#dcpRun").onclick = () => {
       const res = this._insertCommPlanTable({ preset: mask.querySelector("#dcpPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 表格工具「布局 → 排序」：按指定列对当前静态表格明细行智能排序（自动保护首行表头与末行合计行）
+   * @param {{colIdx?:number, mode?:"num_desc"|"num_asc"|"alpha_asc"|"alpha_desc"}} opts
+   */
+  _sortStaticTableByColumn(opts = {}) {
+    const blks = this.config?.blocks || [];
+    let tbl = this.selectedId ? blks.find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid) : null;
+    if (!tbl) {
+      const allTbls = blks.filter((b) => b && b.type === "table" && b.staticGrid);
+      tbl = allTbls[allTbls.length - 1] || null;
+    }
+    if (!tbl || !tbl.staticGrid) {
+      showToast("未找到可排序的静态表格，请先选中一张表格", "info");
+      return { ok: false, sortedRows: 0 };
+    }
+    const sg = tbl.staticGrid;
+    const rows = Math.max(1, Number(sg.rows || 1));
+    const cols = Math.max(1, Number(sg.cols || 1));
+    const cells = sg.cells || {};
+    const colIdx = Math.max(0, Math.min(cols - 1, Math.round(Number(opts.colIdx ?? 0))));
+    const mode = ["num_desc", "num_asc", "alpha_asc", "alpha_desc"].includes(opts.mode) ? opts.mode : "num_desc";
+
+    const lastFirst = String(cells[`${rows - 1},0`]?.display ?? cells[`${rows - 1},0`]?.value ?? "").trim();
+    const preservedTotal = rows >= 3 && /^(合计|总计|小计|均值|平均)/.test(lastFirst);
+    const dataEndR = preservedTotal ? rows - 2 : rows - 1;
+    if (dataEndR < 2) {
+      showToast("当前表格有效明细行不足 2 行，无需排序", "info");
+      return { ok: false, sortedRows: 0 };
+    }
+
+    const rowObjs = [];
+    for (let r = 1; r <= dataEndR; r++) {
+      const rowCells = {};
+      for (let c = 0; c < cols; c++) {
+        if (cells[`${r},${c}`]) rowCells[c] = cells[`${r},${c}`];
+      }
+      const keyRaw = String(cells[`${r},${colIdx}`]?.display ?? cells[`${r},${colIdx}`]?.value ?? "").trim();
+      const numVal = Number(keyRaw.replace(/[,%¥$￥\s]/g, ""));
+      rowObjs.push({ r, rowCells, keyRaw, numVal: Number.isFinite(numVal) && keyRaw !== "" ? numVal : null });
+    }
+
+    rowObjs.sort((a, b) => {
+      if (mode === "num_desc" || mode === "num_asc") {
+        const na = a.numVal ?? (mode === "num_desc" ? -Infinity : Infinity);
+        const nb = b.numVal ?? (mode === "num_desc" ? -Infinity : Infinity);
+        if (na !== nb) return mode === "num_desc" ? nb - na : na - nb;
+      }
+      return mode === "alpha_desc"
+        ? b.keyRaw.localeCompare(a.keyRaw, "zh-CN", { numeric: true })
+        : a.keyRaw.localeCompare(b.keyRaw, "zh-CN", { numeric: true });
+    });
+
+    this._pushUndo?.(`静态表格按第 ${colIdx + 1} 列排序`);
+    for (let i = 0; i < rowObjs.length; i++) {
+      const dstR = i + 1;
+      for (let c = 0; c < cols; c++) {
+        if (rowObjs[i].rowCells[c]) cells[`${dstR},${c}`] = rowObjs[i].rowCells[c];
+        else delete cells[`${dstR},${c}`];
+      }
+    }
+
+    this.selectedId = tbl.id;
+    this.renderStage?.();
+    showToast(`已按第 ${colIdx + 1} 列完成 ${rowObjs.length} 行排序${preservedTotal ? "（末行汇总已锁定）" : ""}`, "ok");
+    return { ok: true, tableId: tbl.id, colIdx, mode, sortedRows: rowObjs.length, preservedTotal };
+  }
+
+  /** 打开「当前静态表格按指定列智能排序」弹窗 */
+  _openSortStaticTableModal() {
+    if (!this.config) return;
+    const blks = this.config.blocks || [];
+    let tbl = this.selectedId ? blks.find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid) : null;
+    if (!tbl) tbl = blks.filter((b) => b && b.type === "table" && b.staticGrid).slice(-1)[0] || null;
+    if (!tbl) {
+      showToast("当前文档暂无静态表格", "info");
+      return;
+    }
+    const cols = Math.max(1, Number(tbl.staticGrid.cols || 1));
+    const cells = tbl.staticGrid.cells || {};
+    const colOpts = Array.from({ length: cols }, (_, c) => {
+      const h = String(cells[`0,${c}`]?.display ?? cells[`0,${c}`]?.value ?? `第 ${c + 1} 列`).trim() || `第 ${c + 1} 列`;
+      return `<option value="${c}">第 ${c + 1} 列 · ${esc(h)}</option>`;
+    }).join("");
+
+    const old = document.getElementById("docSortTblModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docSortTblModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格按列智能排序</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dstClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>排序基准列</span>
+            <select id="dstCol" class="input-sm">${colOpts}</select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>排序方式 (自动保护表头与合计行)</span>
+            <select id="dstMode" class="input-sm">
+              <option value="num_desc" selected>数值降序 (高 → 低)</option>
+              <option value="num_asc">数值升序 (低 → 高)</option>
+              <option value="alpha_asc">中文拼音 / 字母升序 (A → Z)</option>
+              <option value="alpha_desc">中文拼音 / 字母降序 (Z → A)</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dstCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dstRun">立即排序</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dstClose").onclick = close;
+    mask.querySelector("#dstCancel").onclick = close;
+    mask.querySelector("#dstRun").onclick = () => {
+      const res = this._sortStaticTableByColumn({
+        colIdx: Number(mask.querySelector("#dstCol").value),
+        mode: mask.querySelector("#dstMode").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 方案标书与项目章程标准表：一键插入「项目关键假设、边界约束与外部依赖清单表」
+   * @param {{preset?:"software_scope"|"energy_grid"|"ops_boundary"}} opts
+   */
+  _insertAssumptionsConstraintsTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["software_scope", "energy_grid", "ops_boundary"].includes(opts.preset) ? opts.preset : "software_scope";
+
+    const presets = {
+      software_scope: {
+        title: "数字化建设项目关键假设、约束与依赖清单表",
+        hdrs: ["编号", "类别", "前提 / 约束 / 依赖内容", "影响领域", "偏离应对预案"],
+        colWidths: { "0": 56, "1": 74, "2": 210, "3": 92, "4": 168 },
+        rows: [
+          ["AC-01", "前提假设", "甲方在开工 2 周内完成生产库只读账号与测试环境交付", "进度/联调", "延期则顺延联调节点并启用模拟桩"],
+          ["AC-02", "边界约束", "全部数据须部署于客户内网，禁止调用任何公网云服务", "架构/安全", "采用离线私有化部署与本地组件包"],
+          ["AC-03", "外部依赖", "第三方 ERP 厂商需按约定开放增量同步只读视图", "数据集成", "签署接口协议并预留 CSV 兜底导入"],
+        ],
+      },
+      energy_grid: {
+        title: "新能源场站并网前置依赖与边界约束清单表",
+        hdrs: ["编号", "类别", "条件与约束描述", "影响环节", "风险缓释方案"],
+        colWidths: { "0": 56, "1": 74, "2": 210, "3": 92, "4": 168 },
+        rows: [
+          ["EG-01", "外部依赖", "电网调度通信光缆与纵向加密证书按期批复到位", "涉网调试", "提前 45 天提交并网申请资料"],
+          ["EG-02", "边界约束", "场站并网点功率因数与谐波畸变率须满足国标限值", "电气合规", "配置 SVG 动态无功补偿装置"],
+          ["EG-03", "前提假设", "主设备到货开箱检验合格率 100%，无运输损毁", "施工工期", "关键主变与 PCS 提前驻厂监造"],
+        ],
+      },
+      ops_boundary: {
+        title: "托管运维服务边界与责任前提清单表",
+        hdrs: ["编号", "类别", "边界与责任约定", "归属范围", "例外处理机制"],
+        colWidths: { "0": 56, "1": 74, "2": 210, "3": 92, "4": 168 },
+        rows: [
+          ["OP-01", "边界约束", "运维范围不含不可抗力自然灾害导致的设备结构损毁", "免责条款", "按保险理赔与专项抢修合同另行核算"],
+          ["OP-02", "前提假设", "业主保障备品备件安全库存按约定下限及时补齐", "MTTR 达标", "缺件等待时间不计入 SLA 恢复考核"],
+          ["OP-03", "外部依赖", "原厂质保期内核心板卡返修需原厂提供备机支持", "质保协同", "三方签署质保联动响应协议"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.software_scope;
+    const catBadge = (c) => {
+      if (c === "前提假设") return { bg: "#DBEAFE", color: "#1E40AF", bold: true };
+      if (c === "边界约束") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      if (c === "外部依赖") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const cb = c === 1 ? catBadge(val) : null;
+        const align = c === 0 || c === 1 || c === 3 ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: cb ? cb.bg : baseBg, color: cb ? cb.color : "#0F172A", bold: Boolean(cb?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_asm_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_asm_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入项目关键假设、边界约束与外部依赖清单表」弹窗 */
+  _openAssumptionsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docAssumpModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docAssumpModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入项目假设、约束与外部依赖表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dasClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>场景模板</span>
+            <select id="dasPreset" class="input-sm">
+              <option value="software_scope" selected>数字化建设项目关键假设、约束与依赖清单表</option>
+              <option value="energy_grid">新能源场站并网前置依赖与边界约束清单表</option>
+              <option value="ops_boundary">托管运维服务边界与责任前提清单表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dasCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dasRun">插入清单表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dasClose").onclick = close;
+    mask.querySelector("#dasCancel").onclick = close;
+    mask.querySelector("#dasRun").onclick = () => {
+      const res = this._insertAssumptionsConstraintsTable({ preset: mask.querySelector("#dasPreset").value });
       if (res.ok) close();
     };
   }

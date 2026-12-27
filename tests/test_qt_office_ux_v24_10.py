@@ -14199,6 +14199,255 @@ console.log("ROUND63_NODE_PASS");
     assert "新能源 EPC 工程协同沟通与例会机制表" in html_s and "班前会签到与隐患排查记录" in html_s
 
 
+def test_round64_qt_drilldlg_weather_sheet_wavg_drawdown_and_doc_sorttbl_assump_e2e():
+    """第 64 轮：Qt 下钻弹窗信号-槽链路与气象动环卡 + Excel 组合加权均值与最大回撤公式 + Word 静态表按列排序与假设约束表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 下钻详情弹窗 + onClick -> open_dialog 信号-槽链路 + 气象动环四格卡
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 64,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    interactions: [],
+    pages: [{
+      name: "光伏集控",
+      widgets: [{ id: "kpi_gen", type: "kpi", title: "日发电量", x: 40, y: 80, w: 220, h: 100 }],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "kpi_gen";
+const dd = scr.generateDrilldownDialogForSelection({ title: "日发电量下钻", contentPreset: "chart_table" });
+assert.equal(dd.ok, true);
+assert.equal(dd.sourceId, "kpi_gen");
+assert.equal(dd.widgetIds.length, 3); // 1 ctrl_dialog + 1 line + 1 table
+const ix = scr.dashboard.config.interactions.find((x) => x.id === dd.interactionId);
+assert.ok(ix && ix.sourceId === "kpi_gen" && ix.signal === "onClick" && ix.slot === "open_dialog" && ix.targetId === dd.dialogId);
+assert.equal(scr.widgets.filter((w) => w.parentId === dd.dialogId).length, 2);
+
+const ew = scr.generateEnvWeatherCard({ preset: "pv_weather", theme: "dark" });
+assert.equal(ew.ok, true);
+assert.equal(ew.metricCount, 4);
+assert.equal(ew.widgetIds.length, 13); // 1 容器 + 4*3 卡片子组件
+
+// 2. Excel 指标值×权重组合加权均值 + 历史最高峰值与最大回撤风险列
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 64,
+  config: {
+    sheets: [{
+      name: "组合加权",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "场站" }, "0,1": { value: "利用小时" }, "0,2": { value: "装机MW" },
+        "1,0": { value: "A站" },  "1,1": { value: 80 }, "1,2": { value: 100 },
+        "2,0": { value: "B站" },  "2,1": { value: 100 }, "2,2": { value: 300 },
+      },
+    }, {
+      name: "净值回撤",
+      rows: 8, cols: 6,
+      cells: {
+        "0,0": { value: "期次" }, "0,1": { value: "净值" },
+        "1,0": { value: "T1" }, "1,1": { value: 100 },
+        "2,0": { value: "T2" }, "2,1": { value: 120 },
+        "3,0": { value: "T3" }, "3,1": { value: 96 },  // 回撤 -20% 触发预警
+        "4,0": { value: "T4" }, "4,1": { value: 108 }, // 回撤 -10% 触发预警
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 2, c2: 2 };
+const wa = rpt._addWeightedAverageBlock({ decimals: 2, appendTotal: true });
+assert.equal(wa.ok, true);
+assert.equal(wa.totalRow, 3);
+assert.equal(rpt.sheet.cells["1,3"].value, "=ROUND(IF(SUM(C2:C3)=0, 0, C2/SUM(C2:C3)*100), 1)");
+assert.equal(rpt.sheet.cells["1,4"].value, "=ROUND(B2*D2/100, 2)");
+assert.equal(rpt.sheet.cells["3,4"].value, "=ROUND(SUM(E2:E3), 2)");
+
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 0, c1: 1, r2: 4, c2: 1 };
+const pk = rpt._addPeakDrawdownColumns({ warnPct: 10, decimals: 2, appendMaxDd: true });
+assert.equal(pk.ok, true);
+assert.equal(pk.warnHits, 2);
+assert.equal(pk.maxDdRow, 5);
+assert.equal(rpt.sheet.cells["1,2"].value, "=B2");
+assert.equal(rpt.sheet.cells["2,2"].value, "=MAX(C2, B3)");
+assert.equal(rpt.sheet.cells["3,3"].style.bg, "#FEE2E2");
+assert.equal(rpt.sheet.cells["5,3"].value, "=ROUND(MIN(D2:D5), 2)");
+
+// 3. Word 静态表格按指定列数值降序排序 (保护首行表头与末行合计) + 假设约束依赖表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [{
+    id: "t_rank", type: "table", title: "场站评分",
+    staticGrid: {
+      rows: 5, cols: 2, colWidths: { "0": 120, "1": 120 },
+      cells: {
+        "0,0": { display: "场站" }, "0,1": { display: "得分" },
+        "1,0": { display: "甲站" }, "1,1": { display: "75" },
+        "2,0": { display: "乙站", style: { bg: "#DCFCE7" } }, "2,1": { display: "96" },
+        "3,0": { display: "丙站" }, "3,1": { display: "84" },
+        "4,0": { display: "合计" }, "4,1": { display: "255" },
+      },
+    },
+  }],
+};
+doc.selectedId = "t_rank";
+const st = doc._sortStaticTableByColumn({ colIdx: 1, mode: "num_desc" });
+assert.equal(st.ok, true);
+assert.equal(st.preservedTotal, true);
+assert.equal(st.sortedRows, 3);
+const cMap = doc.config.blocks[0].staticGrid.cells;
+assert.equal(cMap["1,0"].display, "乙站");
+assert.equal(cMap["1,0"].style.bg, "#DCFCE7"); // 样式随行迁移
+assert.equal(cMap["2,0"].display, "丙站");
+assert.equal(cMap["3,0"].display, "甲站");
+assert.equal(cMap["4,0"].display, "合计"); // 末行合计锁定不动
+
+const asm = doc._insertAssumptionsConstraintsTable({ preset: "energy_grid" });
+assert.equal(asm.ok, true);
+assert.equal(asm.rowCount, 3);
+const asmTbl = doc.config.blocks.find((b) => b.id === asm.tableId);
+assert.equal(asmTbl.staticGrid.rows, 4);
+assert.equal(asmTbl.staticGrid.cols, 5);
+assert.equal(Array.isArray(asmTbl.staticGrid.colWidths), false);
+assert.equal(asmTbl.staticGrid.cells["1,1"].display, "外部依赖");
+assert.equal(asmTbl.staticGrid.cells["1,1"].style.bg, "#FEE2E2");
+
+// 4. 三端命令面板均收录第 64 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_drilldown_dialog") && scrIds.includes("gen_env_weather_card"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("weighted_avg_col") && shIds.includes("drawdown_peak_cols"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_sort_by_col") && docIds.includes("insert_assumptions_tbl"));
+
+console.log("ROUND64_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-64 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND64_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：组合加权均值 + 历史峰值/最大回撤递推公式精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [
+            {
+                "name": "组合加权",
+                "rows": 4, "cols": 5,
+                "cells": {
+                    "0,0": {"value": "站"}, "0,1": {"value": "值"}, "0,2": {"value": "权重"}, "0,3": {"value": "占比"}, "0,4": {"value": "贡献"},
+                    "1,0": {"value": "A"}, "1,1": {"value": 80}, "1,2": {"value": 100}, "1,3": {"value": "=ROUND(IF(SUM(C2:C3)=0, 0, C2/SUM(C2:C3)*100), 1)"}, "1,4": {"value": "=ROUND(B2*D2/100, 2)"},
+                    "2,0": {"value": "B"}, "2,1": {"value": 100}, "2,2": {"value": 300}, "2,3": {"value": "=ROUND(IF(SUM(C2:C3)=0, 0, C3/SUM(C2:C3)*100), 1)"}, "2,4": {"value": "=ROUND(B3*D3/100, 2)"},
+                    "3,2": {"value": "=ROUND(SUM(C2:C3), 2)"}, "3,3": {"value": "=ROUND(SUM(D2:D3), 1)"}, "3,4": {"value": "=ROUND(SUM(E2:E3), 2)"},
+                },
+            },
+            {
+                "name": "最大回撤",
+                "rows": 6, "cols": 4,
+                "cells": {
+                    "1,1": {"value": 100}, "1,2": {"value": "=B2"}, "1,3": {"value": "=ROUND(IF(C2=0, 0, (B2-C2)/C2*100), 2)"},
+                    "2,1": {"value": 120}, "2,2": {"value": "=MAX(C2, B3)"}, "2,3": {"value": "=ROUND(IF(C3=0, 0, (B3-C3)/C3*100), 2)"},
+                    "3,1": {"value": 96},  "3,2": {"value": "=MAX(C3, B4)"}, "3,3": {"value": "=ROUND(IF(C4=0, 0, (B4-C4)/C4*100), 2)"},
+                    "4,1": {"value": 108}, "4,2": {"value": "=MAX(C4, B5)"}, "4,3": {"value": "=ROUND(IF(C5=0, 0, (B5-C5)/C5*100), 2)"},
+                    "5,3": {"value": "=ROUND(MIN(D2:D5), 2)"},
+                },
+            },
+        ],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws1 = wb["组合加权"]
+    assert abs(float(ws1["D2"].value) - 25.0) < 1e-6
+    assert abs(float(ws1["E4"].value) - 95.0) < 1e-6  # (80*100 + 100*300)/400 = 95
+    ws2 = wb["最大回撤"]
+    assert abs(float(ws2["C4"].value) - 120.0) < 1e-6
+    assert abs(float(ws2["D4"].value) - (-20.0)) < 1e-6
+    assert abs(float(ws2["D6"].value) - (-20.0)) < 1e-6
+
+    # 6. Word 并网前置依赖与边界约束表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_asm", "type": "table", "title": "新能源场站并网前置依赖与边界约束清单表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 5, "colWidths": {"0": 56, "1": 74, "2": 210, "3": 92, "4": 168},
+                "cells": {
+                    "0,0": {"display": "编号"}, "0,1": {"display": "类别"}, "0,2": {"display": "条件与约束描述"}, "0,3": {"display": "影响环节"}, "0,4": {"display": "风险缓释方案"},
+                    "1,0": {"display": "EG-01"}, "1,1": {"display": "外部依赖", "style": {"bg": "#FEE2E2", "bold": True}}, "1,2": {"display": "调度光缆与纵向加密证书按期批复"}, "1,3": {"display": "涉网调试"}, "1,4": {"display": "提前 45 天提交并网资料"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round64_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 新能源场站并网前置依赖与边界约束清单表" in xml_s and "EG-01" in xml_s and "FEE2E2" in xml_s
+    html_s = export_document_to_html(d_out, title="round64_doc").decode("utf-8")
+    assert "新能源场站并网前置依赖与边界约束清单表" in html_s and "提前 45 天提交并网资料" in html_s
+
+
+
 
 
 

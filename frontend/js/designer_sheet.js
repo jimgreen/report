@@ -15314,6 +15314,8 @@ export class SheetDesigner {
       { id: "group_concat_sheet", label: "选区按分组键「文本明细聚合拼接 (TEXTJOIN / GroupConcat)」新表", kbd: "", kw: "文本 聚合 拼接 分组 清单 textjoin group concat join", run: () => this._openGroupConcatModal() },
       { id: "date_span_overdue_col", label: "双日期列派生「工期天数 / 履约逾期天数与准时率」分析列", kbd: "", kw: "日期 差值 工期 逾期 准时率 计划 实际 date span overdue", run: () => this._openDateSpanOverdueModal() },
       { id: "row_minmax_winner_cols", label: "多列数值矩阵派生「行最高 / 行最低公式与冠军列名归属」", kbd: "", kw: "行最高 行最低 极值 冠军 归属 列名 row max min winner", run: () => this._openRowMinMaxWinnerModal() },
+      { id: "weighted_avg_col", label: "指标值 × 权重列派生「权重占比(%) + 组合加权均值」核算列", kbd: "", kw: "加权平均 权重 占比 贡献 组合 装机 weighted average", run: () => this._openWeightedAvgModal() },
+      { id: "drawdown_peak_cols", label: "时序数值派生「历史最高峰值 + 较峰值回撤(%) 与最大回撤」", kbd: "", kw: "回撤 最大回撤 峰值 风险 衰退 drawdown peak maxdd", run: () => this._openPeakDrawdownModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -26069,6 +26071,298 @@ export class SheetDesigner {
       const res = this._addRowMinMaxWinnerColumns({
         decimals: Number(mask.querySelector("#srwDec").value),
         highlightMaxCell: mask.querySelector("#srwHl").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 组合加权评估：基于选区「指标值列 + 权重/容量列」派生归一权重占比(%)、单项加权贡献与末行组合加权平均值
+   * @param {{decimals?:number, appendTotal?:boolean}} opts
+   */
+  _addWeightedAverageBlock(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    if (c2 - c1 < 1) {
+      showToast("请先选中相邻的「指标值列 + 权重/容量列」（至少 2 列）", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const decimals = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const appendTotal = opts.appendTotal !== false;
+    const valCol = c1;
+    const wCol = c1 + 1;
+    const pctCol = c2 + 1;
+    const contribCol = c2 + 2;
+    const valL = colToLetters(valCol);
+    const wL = colToLetters(wCol);
+    const pctL = colToLetters(pctCol);
+    const cntL = colToLetters(contribCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+    const rowsHit = [];
+    for (let r = selR1; r <= selR2; r++) {
+      if (parseN(cells[`${r},${valCol}`]?.value) !== null && parseN(cells[`${r},${wCol}`]?.value) !== null) {
+        rowsHit.push(r);
+      }
+    }
+    if (rowsHit.length < 2) {
+      showToast("选区前两列有效数值/权重行不足 2 行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生权重占比与加权均值公式 (${rowsHit.length} 行)`);
+    if (contribCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = contribCol + 1;
+
+    const hitSet = new Set(rowsHit);
+    const hdrRow = !hitSet.has(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${pctCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${valCol}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${pctCol}`] = { value: "权重占比(%)", style: { ...hdrStyle } };
+      cells[`${hdrRow},${contribCol}`] = { value: "加权贡献", style: { ...hdrStyle, bg: "#F0FDFA" } };
+    }
+
+    const fXl = rowsHit[0] + 1;
+    const lXl = rowsHit[rowsHit.length - 1] + 1;
+    const fmt = decimals === 0 ? "number0" : "number2";
+
+    rowsHit.forEach((r) => {
+      const xlR = r + 1;
+      cells[`${r},${pctCol}`] = {
+        value: `=ROUND(IF(SUM(${wL}${fXl}:${wL}${lXl})=0, 0, ${wL}${xlR}/SUM(${wL}${fXl}:${wL}${lXl})*100), 1)`,
+        style: { format: "number2", align: "right", border: true },
+      };
+      cells[`${r},${contribCol}`] = {
+        value: `=ROUND(${valL}${xlR}*${pctL}${xlR}/100, ${decimals})`,
+        style: { format: fmt, align: "right", border: true, bg: "#F8FAFC" },
+      };
+    });
+
+    let totalRow = -1;
+    if (appendTotal) {
+      totalRow = rowsHit[rowsHit.length - 1] + 1;
+      if (totalRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = totalRow + 1;
+      const totStyle = { format: fmt, align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" };
+      if (valCol > 0 && !cells[`${totalRow},${valCol - 1}`]?.value) {
+        cells[`${totalRow},${valCol - 1}`] = { value: "组合加权均值", style: { bold: true, align: "center", border: true, bg: "#F1F5F9", borderBottom: "double" } };
+      }
+      cells[`${totalRow},${wCol}`] = { value: `=ROUND(SUM(${wL}${fXl}:${wL}${lXl}), 2)`, style: { ...totStyle, format: "number2" } };
+      cells[`${totalRow},${pctCol}`] = { value: `=ROUND(SUM(${pctL}${fXl}:${pctL}${lXl}), 1)`, style: { ...totStyle, format: "number2" } };
+      cells[`${totalRow},${contribCol}`] = {
+        value: `=ROUND(SUM(${cntL}${fXl}:${cntL}${lXl}), ${decimals})`,
+        comment: "全组合加权平均值",
+        style: { ...totStyle, bg: "#DBEAFE", color: "#1E3A8A" },
+      };
+    }
+
+    this.sel = { r1: selR1, c1: pctCol, r2: totalRow >= 0 ? totalRow : selR2, c2: contribCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成权重占比与组合加权均值动态公式（${rowsHit.length} 项）`, "ok");
+    return { ok: true, pctCol, contribCol, formulaCount: rowsHit.length, totalRow };
+  }
+
+  /** 打开「指标值 × 权重列派生权重占比与加权均值」弹窗 */
+  _openWeightedAvgModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetWAvgModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetWAvgModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>组合加权均值与权重占比核算列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="swaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>加权贡献小数位</span>
+            <select id="swaDec" class="input-sm mono">
+              <option value="1">1 位</option>
+              <option value="2" selected>2 位</option>
+              <option value="3">3 位</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="swaTot" checked /> 末行汇总总权重与组合加权平均值
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="swaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="swaRun">生成加权公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#swaClose").onclick = close;
+    mask.querySelector("#swaCancel").onclick = close;
+    mask.querySelector("#swaRun").onclick = () => {
+      const res = this._addWeightedAverageBlock({
+        decimals: Number(mask.querySelector("#swaDec").value),
+        appendTotal: mask.querySelector("#swaTot").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 量化/衰退风险监控：在选区数值列右侧派生「历史最高峰值 (Running Peak) + 较峰值回撤(%)」与末行最大回撤
+   * @param {{warnPct?:number, decimals?:number, appendMaxDd?:boolean}} opts
+   */
+  _addPeakDrawdownColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const warnPct = Math.max(1, Math.min(90, Number(opts.warnPct ?? 10)));
+    const decimals = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const appendMaxDd = opts.appendMaxDd !== false;
+    const srcCol = c1;
+    const peakCol = c2 + 1;
+    const ddCol = c2 + 2;
+    const srcL = colToLetters(srcCol);
+    const peakL = colToLetters(peakCol);
+    const ddL = colToLetters(ddCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+    const samples = [];
+    for (let r = selR1; r <= selR2; r++) {
+      const n = parseN(cells[`${r},${srcCol}`]?.value);
+      if (n !== null) samples.push({ r, n });
+    }
+    if (samples.length < 2) {
+      showToast("请至少选中 2 行有效时间序列数值", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生历史峰值与最大回撤公式列 (${samples.length} 期)`);
+    if (ddCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = ddCol + 1;
+
+    const hitSet = new Set(samples.map((s) => s.r));
+    const hdrRow = !hitSet.has(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${peakCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${srcCol}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${peakCol}`] = { value: "历史峰值", style: { ...hdrStyle } };
+      cells[`${hdrRow},${ddCol}`] = { value: "较峰值回撤(%)", comment: `回撤超过 -${warnPct}% 自动标红预警`, style: { ...hdrStyle } };
+    }
+
+    let runPeak = -Infinity;
+    let warnHits = 0;
+    const fmt = decimals === 0 ? "number0" : "number2";
+    samples.forEach(({ r, n }, idx) => {
+      const xlR = r + 1;
+      if (n > runPeak) runPeak = n;
+      const ddEst = runPeak === 0 ? 0 : ((n - runPeak) / runPeak) * 100;
+      const isWarn = ddEst <= -warnPct;
+      if (isWarn) warnHits += 1;
+
+      cells[`${r},${peakCol}`] = {
+        value: idx === 0 ? `=${srcL}${xlR}` : `=MAX(${peakL}${samples[idx - 1].r + 1}, ${srcL}${xlR})`,
+        style: { format: fmt, align: "right", border: true },
+      };
+      cells[`${r},${ddCol}`] = {
+        value: `=ROUND(IF(${peakL}${xlR}=0, 0, (${srcL}${xlR}-${peakL}${xlR})/${peakL}${xlR}*100), ${decimals})`,
+        style: {
+          format: fmt,
+          align: "right",
+          border: true,
+          bold: isWarn,
+          bg: isWarn ? "#FEE2E2" : "#FFFFFF",
+          color: isWarn ? "#991B1B" : "#0F172A",
+        },
+      };
+    });
+
+    let maxDdRow = -1;
+    if (appendMaxDd) {
+      maxDdRow = samples[samples.length - 1].r + 1;
+      if (maxDdRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = maxDdRow + 1;
+      const fXl = samples[0].r + 1;
+      const lXl = samples[samples.length - 1].r + 1;
+      cells[`${maxDdRow},${peakCol}`] = { value: "最大回撤(%)", style: { bold: true, align: "center", border: true, bg: "#F1F5F9", borderBottom: "double" } };
+      cells[`${maxDdRow},${ddCol}`] = {
+        value: `=ROUND(MIN(${ddL}${fXl}:${ddL}${lXl}), ${decimals})`,
+        style: { format: fmt, align: "right", bold: true, border: true, bg: "#FEE2E2", color: "#991B1B", borderBottom: "double" },
+      };
+    }
+
+    this.sel = { r1: selR1, c1: peakCol, r2: maxDdRow >= 0 ? maxDdRow : selR2, c2: ddCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成历史峰值与回撤公式列（预警命中 ${warnHits} 期）`, "ok");
+    return { ok: true, peakCol, ddCol, formulaCount: samples.length, warnHits, maxDdRow };
+  }
+
+  /** 打开「历史最高峰值 + 较峰值回撤(%) 与最大回撤」弹窗 */
+  _openPeakDrawdownModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetDrawdownModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetDrawdownModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>历史峰值与最大回撤 (Max Drawdown)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sddClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>预警回撤红线 (%)</span>
+              <select id="sddWarn" class="input-sm mono">
+                <option value="5">-5%</option>
+                <option value="10" selected>-10%</option>
+                <option value="20">-20%</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>小数位数</span>
+              <select id="sddDec" class="input-sm mono">
+                <option value="1">1 位</option>
+                <option value="2" selected>2 位</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="sddMax" checked /> 末行追加最大回撤 (=MIN) 汇总
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sddCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sddRun">生成回撤公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sddClose").onclick = close;
+    mask.querySelector("#sddCancel").onclick = close;
+    mask.querySelector("#sddRun").onclick = () => {
+      const res = this._addPeakDrawdownColumns({
+        warnPct: Number(mask.querySelector("#sddWarn").value),
+        decimals: Number(mask.querySelector("#sddDec").value),
+        appendMaxDd: mask.querySelector("#sddMax").checked,
       });
       if (res.ok) close();
     };

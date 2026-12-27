@@ -5677,6 +5677,8 @@ export class ScreenDesigner {
       { id: "gen_dual_kpi_card", label: "一键生成大屏「主副双指标对比卡片」 (发电/效率/在线率)", kbd: "", kw: "双指标 对比 卡片 kpi 主副 dual metric compare card", run: () => this.openDualMetricModal() },
       { id: "batch_create_pages", label: "多子页体系一键批量创建与母版继承 (能源/经营/场站)", kbd: "", kw: "批量 子页 创建 体系 克隆 母版 多页 batch create pages", run: () => this.openBatchCreatePagesModal() },
       { id: "gen_tabbed_panel", label: "一键生成开箱即用「三页签多维看板容器 (QTabWidget)」", kbd: "", kw: "页签 选项卡 容器 多维 看板 折叠 qtabwidget tabbed panel", run: () => this.openTabbedPanelModal() },
+      { id: "gen_drilldown_dialog", label: "选中组件一键生成「下钻详情弹窗与 onClick 信号-槽链路」", kbd: "", kw: "下钻 弹窗 详情 联动 信号槽 open_dialog drilldown modal", run: () => this.openDrilldownDialogModal() },
+      { id: "gen_env_weather_card", label: "一键生成工业组态「实时气象 / 动环四格监测卡」", kbd: "", kw: "气象 天气 动环 辐照度 风速 温度 湿度 weather env card", run: () => this.openEnvWeatherModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -15596,6 +15598,331 @@ export class ScreenDesigner {
       const res = this.generateTabbedDashboardPanel({
         preset: mask.querySelector("#btpPreset").value,
         theme: mask.querySelector("#btpTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QDialog 信号-槽下钻联动：一键创建原生 ctrl_dialog 详情弹窗并在 config.interactions 中绑定 onClick -> open_dialog
+   * @param {{title?:string, contentPreset?:"chart_table"|"table_only"|"kpi_chart"}} opts
+   */
+  generateDrilldownDialogForSelection(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const ws = this.widgets || [];
+    const sel = this.selectedId ? ws.find((w) => w.id === this.selectedId && w.type !== "ctrl_dialog") : null;
+    const preset = ["chart_table", "table_only", "kpi_chart"].includes(opts.contentPreset) ? opts.contentPreset : "chart_table";
+    const dlgTitle = String(opts.title || (sel ? `${sel.title || sel.id} · 下钻详情` : "数据明细下钻弹窗")).trim();
+
+    const ts = Date.now().toString(36);
+    const dlgId = `w_dd_dlg_${ts}`;
+    let maxZ = Math.max(40, ...ws.map((w) => Number(w.zIndex || 1)));
+    const created = [];
+
+    let sourceId = sel ? sel.id : null;
+    if (!sourceId) {
+      sourceId = `w_dd_btn_${ts}`;
+      created.push({
+        id: sourceId,
+        type: "ctrl_button",
+        title: `下钻入口-${dlgTitle}`,
+        x: 40,
+        y: 80,
+        w: 112,
+        h: 32,
+        zIndex: ++maxZ,
+        props: { label: "🔍 查看详情", variant: "primary" },
+        style: { borderRadius: 5, fontSize: 12 },
+      });
+    }
+
+    const dlgW = {
+      id: dlgId,
+      type: "ctrl_dialog",
+      title: dlgTitle,
+      x: 240,
+      y: 120,
+      w: 720,
+      h: 460,
+      zIndex: ++maxZ,
+      style: { title: dlgTitle, showFooter: true, okText: "关闭", cancelText: "取消", borderRadius: 8 },
+    };
+    created.push(dlgW);
+
+    if (preset === "table_only") {
+      created.push({
+        id: `w_dd_tbl_${ts}`,
+        type: "table",
+        title: `${dlgTitle}-明细表`,
+        parentId: dlgId,
+        x: 14,
+        y: 14,
+        w: 688,
+        h: 340,
+        zIndex: ++maxZ,
+        style: { borderRadius: 6 },
+      });
+    } else if (preset === "kpi_chart") {
+      created.push(
+        { id: `w_dd_k1_${ts}`, type: "kpi", title: "峰值指标", parentId: dlgId, x: 14, y: 12, w: 336, h: 96, zIndex: ++maxZ, style: { borderRadius: 6 } },
+        { id: `w_dd_k2_${ts}`, type: "kpi", title: "均值指标", parentId: dlgId, x: 366, y: 12, w: 336, h: 96, zIndex: ++maxZ, style: { borderRadius: 6 } },
+        { id: `w_dd_ch_${ts}`, type: "line", title: "历史趋势曲线", parentId: dlgId, x: 14, y: 120, w: 688, h: 232, zIndex: ++maxZ, style: { borderRadius: 6 } }
+      );
+    } else {
+      created.push(
+        { id: `w_dd_ch_${ts}`, type: "line", title: "下钻趋势图", parentId: dlgId, x: 14, y: 12, w: 688, h: 168, zIndex: ++maxZ, style: { borderRadius: 6 } },
+        { id: `w_dd_tbl_${ts}`, type: "table", title: "下钻明细表", parentId: dlgId, x: 14, y: 192, w: 688, h: 162, zIndex: ++maxZ, style: { borderRadius: 6 } }
+      );
+    }
+
+    const ixId = `ix_dd_${ts}`;
+    this.snapshot(`生成「${dlgTitle}」下钻弹窗与信号-槽链路`);
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : [];
+    cfg.interactions.push({
+      id: ixId,
+      sourceId,
+      signal: "onClick",
+      slot: "open_dialog",
+      targetId: dlgId,
+      params: {},
+    });
+
+    this.selectedId = sourceId;
+    this.multiSelected = new Set([sourceId]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${dlgTitle}」并自动绑定 onClick → open_dialog 下钻联动`, "ok");
+    return { ok: true, dialogId: dlgId, sourceId, interactionId: ixId, widgetIds: created.map((w) => w.id) };
+  }
+
+  /** 打开「选中组件一键生成下钻详情弹窗」弹窗 */
+  openDrilldownDialogModal() {
+    if (!this.dashboard?.config) return;
+    const sel = this.selectedId ? (this.widgets || []).find((w) => w.id === this.selectedId && w.type !== "ctrl_dialog") : null;
+    const old = document.getElementById("biDrillDlgModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biDrillDlgModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成下钻详情弹窗与信号-槽联动</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bddClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>弹窗标题</span>
+            <input id="bddTitle" class="input-sm" value="${esc(sel ? `${sel.title || sel.id} · 下钻详情` : "数据明细下钻弹窗")}" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>弹窗内置布局</span>
+            <select id="bddPreset" class="input-sm">
+              <option value="chart_table" selected>上趋势折线图 + 下明细数据表</option>
+              <option value="kpi_chart">上双摘要 KPI 卡 + 下趋势曲线</option>
+              <option value="table_only">全幅明细数据台账表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bddCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bddRun">生成并绑定</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bddClose").onclick = close;
+    mask.querySelector("#bddCancel").onclick = close;
+    mask.querySelector("#bddRun").onclick = () => {
+      const res = this.generateDrilldownDialogForSelection({
+        title: mask.querySelector("#bddTitle").value,
+        contentPreset: mask.querySelector("#bddPreset").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴新能源场站/机房动环监控面板：一键生成挂载于 ctrl_group_box 内的「实时气象 / 动环四格参数监测卡」
+   * @param {{preset?:"pv_weather"|"wind_weather"|"dc_env", theme?:"dark"|"light"}} opts
+   */
+  generateEnvWeatherCard(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const preset = ["pv_weather", "wind_weather", "dc_env"].includes(opts.preset) ? opts.preset : "pv_weather";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      pv_weather: {
+        title: "光伏场站实时气象监测",
+        metrics: [
+          ["总辐照度", "842 W/m²", "#F59E0B"],
+          ["组件背板温", "46.5 ℃", "#EF4444"],
+          ["实时风速", "3.8 m/s", "#38BDF8"],
+          ["相对湿度", "42 %RH", "#34D399"],
+        ],
+      },
+      wind_weather: {
+        title: "风电场站测风气象监测",
+        metrics: [
+          ["轮毂风速", "8.6 m/s", "#38BDF8"],
+          ["主导风向", "NW 312°", "#818CF8"],
+          ["大气压强", "101.2 kPa", "#34D399"],
+          ["环境气温", "16.4 ℃", "#F59E0B"],
+        ],
+      },
+      dc_env: {
+        title: "数据中心动环实时监测",
+        metrics: [
+          ["冷通道温度", "22.6 ℃", "#38BDF8"],
+          ["机房湿度", "48 %RH", "#34D399"],
+          ["瞬时 PUE", "1.28", "#22C55E"],
+          ["漏水传感", "正常", "#22C55E"],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const ts = Date.now().toString(36);
+    const grpId = `w_env_grp_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+
+    this.snapshot(`生成「${tpl.title}」四格监测卡`);
+    const grpW = {
+      id: grpId,
+      type: "ctrl_group_box",
+      title: tpl.title,
+      x: 40,
+      y: 120,
+      w: 360,
+      h: 186,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 8,
+        color: isLight ? "#0F172A" : "#E2E8F0",
+      },
+    };
+    const created = [grpW];
+    const cellW = 160;
+    const cellH = 60;
+    tpl.metrics.forEach(([lbl, val, col], idx) => {
+      const r = Math.floor(idx / 2);
+      const c = idx % 2;
+      const cx = 14 + c * (cellW + 12);
+      const cy = 44 + r * (cellH + 10);
+      created.push(
+        {
+          id: `w_env_bg${idx}_${ts}`,
+          type: "shape",
+          title: `底框-${lbl}`,
+          parentId: grpId,
+          x: cx,
+          y: cy,
+          w: cellW,
+          h: cellH,
+          zIndex: maxZ + 2,
+          style: {
+            shape: "rect",
+            cardBg: isLight ? "#F8FAFC" : "rgba(30, 41, 59, 0.72)",
+            fill: isLight ? "#F8FAFC" : "rgba(30, 41, 59, 0.72)",
+            borderColor: isLight ? "#E2E8F0" : "#334155",
+            stroke: isLight ? "#E2E8F0" : "#334155",
+            borderWidth: 1,
+            borderRadius: 6,
+          },
+        },
+        {
+          id: `w_env_l${idx}_${ts}`,
+          type: "text",
+          title: `标签-${lbl}`,
+          parentId: grpId,
+          x: cx + 10,
+          y: cy + 6,
+          w: cellW - 20,
+          h: 18,
+          zIndex: maxZ + 4,
+          text: lbl,
+          style: { transparent: true, fontSize: 11, color: isLight ? "#64748B" : "#94A3B8", align: "left" },
+        },
+        {
+          id: `w_env_v${idx}_${ts}`,
+          type: "text",
+          title: `数值-${lbl}`,
+          parentId: grpId,
+          x: cx + 10,
+          y: cy + 26,
+          w: cellW - 20,
+          h: 26,
+          zIndex: maxZ + 4,
+          text: val,
+          style: { transparent: true, fontSize: 18, bold: true, color: col, align: "left" },
+        }
+      );
+    });
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    this.selectedId = grpId;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」四格监测卡`, "ok");
+    return { ok: true, groupId: grpId, metricCount: tpl.metrics.length, widgetIds: created.map((w) => w.id) };
+  }
+
+  /** 打开「一键生成实时气象 / 动环四格监测卡」弹窗 */
+  openEnvWeatherModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biEnvWeatherModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biEnvWeatherModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成实时气象 / 动环四格监测卡</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bewClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>监测场景预设</span>
+            <select id="bewPreset" class="input-sm">
+              <option value="pv_weather" selected>光伏场站气象 (辐照度/背板温/风速/湿度)</option>
+              <option value="wind_weather">风电场站气象 (轮毂风速/风向/气压/气温)</option>
+              <option value="dc_env">数据中心动环 (冷通道温/湿度/PUE/漏水)</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>面板风格</span>
+            <select id="bewTheme" class="input-sm">
+              <option value="dark" selected>深色指挥</option>
+              <option value="light">浅色商务</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bewCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bewRun">生成监测卡</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bewClose").onclick = close;
+    mask.querySelector("#bewCancel").onclick = close;
+    mask.querySelector("#bewRun").onclick = () => {
+      const res = this.generateEnvWeatherCard({
+        preset: mask.querySelector("#bewPreset").value,
+        theme: mask.querySelector("#bewTheme").value,
       });
       if (res.ok) close();
     };
