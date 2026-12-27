@@ -5683,6 +5683,8 @@ export class ScreenDesigner {
       { id: "gen_prop_inspector_card", label: "一键生成「Qt PropertyBrowser 设备参数键值属性面板」", kbd: "", kw: "属性表 键值 参数 配置 定值 property browser ctrl_prop_table", run: () => this.openPropInspectorCardModal() },
       { id: "gen_cmd_console_panel", label: "一键装配「工业受控指令按钮 + ctrl_log 实时回显终端面板」", kbd: "", kw: "终端 日志 回显 控制台 指令 按钮 append_log ctrl_log console", run: () => this.openCmdConsolePanelModal() },
       { id: "gen_range_filter_card", label: "一键生成「双滑块区间滤波器面板 (ctrl_range_slider)」", kbd: "", kw: "双滑块 区间 范围 筛选 滑块 滤波 range slider filter", run: () => this.openRangeFilterCardModal() },
+      { id: "gen_dial_rack_panel", label: "一键生成「QDial 三通道工业旋钮定值控制台面板」", kbd: "", kw: "旋钮 仪表 调节 定值 控制台 qdial dial rack control", run: () => this.openDialRackPanelModal() },
+      { id: "gen_calendar_panel", label: "一键生成「QCalendarWidget 排班 / 按日钻取月历联动面板」", kbd: "", kw: "日历 月历 排班 定检 按日 钻取 qcalendar calendar", run: () => this.openCalendarPanelModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -16508,6 +16510,307 @@ export class ScreenDesigner {
       const res = this.generateRangeFilterCard({
         preset: mask.querySelector("#brfPreset").value,
         bindRefresh: mask.querySelector("#brfBind").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QDial 工业仪器旋钮台：生成 ctrl_group_box + 3 枚原生 ctrl_dial 旋钮仪表并注册变量与 set_var 信号-槽
+   * @param {{preset?:"inverter_ctrl"|"hvac_ctrl"|"process_ctrl", theme?:"dark"|"light"}} opts
+   */
+  generateDialRackPanel(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [], interactionIds: [] };
+    const preset = ["inverter_ctrl", "hvac_ctrl", "process_ctrl"].includes(opts.preset) ? opts.preset : "inverter_ctrl";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      inverter_ctrl: {
+        title: "逆变器 / PCS 三通道定值旋钮台",
+        dials: [
+          { title: "有功限幅", varName: "dial_p_limit", min: 0, max: 1000, step: 10, defaultValue: 650, unit: " kW", accentColor: "#38BDF8" },
+          { title: "无功补偿", varName: "dial_q_ref", min: -300, max: 300, step: 5, defaultValue: 40, unit: " kVar", accentColor: "#818CF8" },
+          { title: "功率因数", varName: "dial_pf_ref", min: 0.8, max: 1.0, step: 0.01, defaultValue: 0.98, unit: "", accentColor: "#34D399" },
+        ],
+      },
+      hvac_ctrl: {
+        title: "机房暖通温湿风阀三联旋钮台",
+        dials: [
+          { title: "送风温度", varName: "dial_temp_sp", min: 16, max: 30, step: 0.5, defaultValue: 22.5, unit: " ℃", accentColor: "#F59E0B" },
+          { title: "湿度设定", varName: "dial_rh_sp", min: 30, max: 70, step: 1, defaultValue: 48, unit: " %RH", accentColor: "#38BDF8" },
+          { title: "新风阀位", varName: "dial_valve_pct", min: 0, max: 100, step: 5, defaultValue: 60, unit: " %", accentColor: "#34D399" },
+        ],
+      },
+      process_ctrl: {
+        title: "泵阀压力 / 流量 / 开度调节台",
+        dials: [
+          { title: "母管压力", varName: "dial_press_mpa", min: 0, max: 4, step: 0.1, defaultValue: 2.2, unit: " MPa", accentColor: "#F97316" },
+          { title: "循环流量", varName: "dial_flow_m3h", min: 0, max: 500, step: 5, defaultValue: 280, unit: " m³/h", accentColor: "#38BDF8" },
+          { title: "调节阀位", varName: "dial_open_pct", min: 0, max: 100, step: 1, defaultValue: 72, unit: " %", accentColor: "#A855F7" },
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    this.snapshot("生成 QDial 三通道工业旋钮控制台");
+    const uid = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const boxId = uid("w_dialbox");
+    const boxW = 516;
+    const boxH = 224;
+    const created = [];
+
+    created.push({
+      id: boxId,
+      type: "ctrl_group_box",
+      title: tpl.title,
+      x: 48,
+      y: 96,
+      w: boxW,
+      h: boxH,
+      z: maxZ + 1,
+      style: {
+        bgColor: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "rgba(56, 189, 248, 0.35)",
+        textColor: isLight ? "#0F172A" : "#E2E8F0",
+        radius: 10,
+      },
+    });
+
+    const vars = (cfg.variables = Array.isArray(cfg.variables) ? cfg.variables : []);
+    const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
+    const ixIds = [];
+    const gap = 12;
+    const dialW = Math.floor((boxW - 32 - gap * 2) / 3);
+
+    tpl.dials.forEach((d, idx) => {
+      const did = uid("w_dial");
+      created.push({
+        id: did,
+        type: "ctrl_dial",
+        parentId: boxId,
+        title: d.title,
+        x: 16 + idx * (dialW + gap),
+        y: 42,
+        w: dialW,
+        h: 166,
+        z: maxZ + 2,
+        style: {
+          min: d.min,
+          max: d.max,
+          step: d.step,
+          defaultValue: d.defaultValue,
+          unit: d.unit,
+          accentColor: d.accentColor,
+          varName: d.varName,
+          bgColor: isLight ? "#F8FAFC" : "rgba(30, 41, 59, 0.72)",
+          textColor: isLight ? "#0F172A" : "#E2E8F0",
+          radius: 8,
+        },
+      });
+      if (!vars.some((v) => v && v.name === d.varName)) {
+        vars.push({ name: d.varName, label: d.title, type: "number", default: d.defaultValue });
+      }
+      const ixId = uid("ix_dial");
+      interactions.push({
+        id: ixId,
+        sourceId: did,
+        signal: "onChange",
+        slot: "set_var",
+        targetId: "",
+        params: { varName: d.varName, value: "{{event.value}}" },
+      });
+      ixIds.push(ixId);
+    });
+
+    created.forEach((w) => widgets.push(w));
+    this.selectedId = boxId;
+    this.multiSelected = new Set([boxId]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」（含 ${tpl.dials.length} 路旋钮与变量绑定）`, "ok");
+    return { ok: true, containerId: boxId, widgetIds: created.map((w) => w.id), interactionIds: ixIds, preset };
+  }
+
+  /** 打开「QDial 三通道工业旋钮定值控制台面板」弹窗 */
+  openDialRackPanelModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biDialRackModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biDialRackModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成 QDial 三通道工业旋钮控制台</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bdrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>工业控制场景预设</span>
+            <select id="bdrPreset" class="input-sm">
+              <option value="inverter_ctrl" selected>逆变器 / PCS（有功 / 无功 / 功率因数）</option>
+              <option value="hvac_ctrl">机房暖通（送风温度 / 湿度 / 新风阀位）</option>
+              <option value="process_ctrl">工艺泵阀（母管压力 / 流量 / 调节阀位）</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>面板主题</span>
+            <select id="bdrTheme" class="input-sm">
+              <option value="dark" selected>深色指挥</option>
+              <option value="light">浅色商务</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bdrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bdrRun">生成旋钮台</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bdrClose").onclick = close;
+    mask.querySelector("#bdrCancel").onclick = close;
+    mask.querySelector("#bdrRun").onclick = () => {
+      const res = this.generateDialRackPanel({
+        preset: mask.querySelector("#bdrPreset").value,
+        theme: mask.querySelector("#bdrTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QCalendarWidget：一键生成原生 ctrl_calendar 运维排班 / 按日钻取月历联动面板
+   * @param {{preset?:"duty_roster"|"maint_schedule"|"daily_drill", bindRefresh?:boolean}} opts
+   */
+  generateCalendarPanel(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetId: "", interactionIds: [] };
+    const preset = ["duty_roster", "maint_schedule", "daily_drill"].includes(opts.preset) ? opts.preset : "duty_roster";
+    const bindRefresh = opts.bindRefresh !== false;
+
+    const presets = {
+      duty_roster: { title: "场站运维值班排班月历", varName: "duty_date", dateField: "duty_date" },
+      maint_schedule: { title: "设备定检与消缺计划月历", varName: "maint_date", dateField: "plan_date" },
+      daily_drill: { title: "生产指标按日钻取月历", varName: "biz_date", dateField: "stat_date" },
+    };
+    const tpl = presets[preset];
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    this.snapshot("生成 QCalendarWidget 月历联动面板");
+    const uid = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const wid = uid("w_cal");
+    const today = new Date().toISOString().slice(0, 10);
+
+    widgets.push({
+      id: wid,
+      type: "ctrl_calendar",
+      title: tpl.title,
+      x: 48,
+      y: 96,
+      w: 340,
+      h: 290,
+      z: maxZ + 2,
+      style: {
+        dateField: tpl.dateField,
+        varName: tpl.varName,
+        bgColor: "rgba(15, 23, 42, 0.90)",
+        borderColor: "rgba(56, 189, 248, 0.35)",
+        textColor: "#E2E8F0",
+        radius: 10,
+      },
+    });
+
+    const vars = (cfg.variables = Array.isArray(cfg.variables) ? cfg.variables : []);
+    if (!vars.some((v) => v && v.name === tpl.varName)) {
+      vars.push({ name: tpl.varName, label: `${tpl.title}选定日期`, type: "string", default: today });
+    }
+
+    const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
+    const ixIds = [];
+    const ixVar = uid("ix_calvar");
+    interactions.push({
+      id: ixVar,
+      sourceId: wid,
+      signal: "onChange",
+      slot: "set_var",
+      targetId: "",
+      params: { varName: tpl.varName, value: "{{event.value}}" },
+    });
+    ixIds.push(ixVar);
+
+    if (bindRefresh) {
+      const dataTypes = new Set(["kpi", "bar", "line", "pie", "table", "gauge", "area", "scatter"]);
+      const targets = widgets.filter((w) => w.id !== wid && (dataTypes.has(w.type) || w.datasetId)).map((w) => w.id);
+      const ixRef = uid("ix_calref");
+      interactions.push({
+        id: ixRef,
+        sourceId: wid,
+        signal: "onChange",
+        slot: "refresh_widget",
+        targetId: targets[0] || "",
+        params: { targets },
+      });
+      ixIds.push(ixRef);
+    }
+
+    this.selectedId = wid;
+    this.multiSelected = new Set([wid]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」并绑定变量 ${tpl.varName}`, "ok");
+    return { ok: true, widgetId: wid, varName: tpl.varName, interactionIds: ixIds, preset };
+  }
+
+  /** 打开「QCalendarWidget 排班 / 按日钻取月历联动面板」弹窗 */
+  openCalendarPanelModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biCalendarPanelModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biCalendarPanelModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成 QCalendarWidget 月历联动面板</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bcpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>月历业务场景</span>
+            <select id="bcpPreset" class="input-sm">
+              <option value="duty_roster" selected>场站运维值班排班月历</option>
+              <option value="maint_schedule">设备定检与消缺计划月历</option>
+              <option value="daily_drill">生产指标按日钻取月历</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="bcpBind" checked /> 选定日期时自动刷新同页数据组件
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bcpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bcpRun">生成月历面板</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bcpClose").onclick = close;
+    mask.querySelector("#bcpCancel").onclick = close;
+    mask.querySelector("#bcpRun").onclick = () => {
+      const res = this.generateCalendarPanel({
+        preset: mask.querySelector("#bcpPreset").value,
+        bindRefresh: mask.querySelector("#bcpBind").checked,
       });
       if (res.ok) close();
     };

@@ -19491,6 +19491,8 @@ export class DocDesigner {
       { id: "insert_deliverable_tbl", label: "一键插入「系统竣工交付物移交与验收清单表」", kbd: "", kw: "交付物 移交 清单 竣工 验收 资料 移交单 deliverable handover", run: () => this._openDeliverableHandoverModal() },
       { id: "tbl_split_by_row", label: "当前静态表格按指定行一键拆分为两张独立表 (自动复刻表头)", kbd: "", kw: "表格 拆分 拆表 分割 长表 表头 split table row", run: () => this._openSplitStaticTableModal() },
       { id: "insert_defect_log_tbl", label: "一键插入「项目验收缺陷 / 设备消缺闭环跟踪台账表」", kbd: "", kw: "缺陷 bug 消缺 漏洞 整改 闭环 台账 defect issue log", run: () => this._openDefectLogModal() },
+      { id: "tbl_merge_next", label: "将当前静态表格与下一张相邻同列数静态表一键合并", kbd: "", kw: "表格 合并 续表 拼接 相邻 merge table next", run: () => this._openMergeNextTableModal() },
+      { id: "insert_release_runbook_tbl", label: "一键插入「系统发布上线与应急回滚检查单 (Release Runbook)」", kbd: "", kw: "发布 上线 割接 回滚 检查单 runbook release rollback", run: () => this._openReleaseRunbookModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -29837,6 +29839,252 @@ export class DocDesigner {
     mask.querySelector("#ddlCancel").onclick = close;
     mask.querySelector("#ddlRun").onclick = () => {
       const res = this._insertDefectLogTable({ preset: mask.querySelector("#ddlPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 与「按行拆表」对称闭环：将当前选中静态表与文档中下一张同列数静态表无损合并（支持自动去重续表首行表头）
+   * @param {{dropDupHeader?:boolean}} opts
+   */
+  _mergeAdjacentStaticTables(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = this.config.blocks || [];
+    let firstIdx = this.selectedId
+      ? blks.findIndex((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid)
+      : -1;
+    if (firstIdx < 0) {
+      firstIdx = blks.findIndex((b) => b && b.type === "table" && b.staticGrid);
+    }
+    if (firstIdx < 0) {
+      showToast("当前文档暂无可合并的静态表格", "info");
+      return { ok: false };
+    }
+    let nextIdx = -1;
+    for (let i = firstIdx + 1; i < blks.length; i++) {
+      if (blks[i] && blks[i].type === "table" && blks[i].staticGrid) { nextIdx = i; break; }
+    }
+    if (nextIdx < 0) {
+      showToast("当前表格之后没有下一张静态表格可供合并", "info");
+      return { ok: false };
+    }
+
+    const t1 = blks[firstIdx];
+    const t2 = blks[nextIdx];
+    const g1 = t1.staticGrid;
+    const g2 = t2.staticGrid;
+    const cols1 = Math.max(1, Number(g1.cols || 1));
+    const cols2 = Math.max(1, Number(g2.cols || 1));
+    if (cols1 !== cols2) {
+      showToast(`两张表格列数不一致（${cols1} 列 vs ${cols2} 列），无法直接合并`, "info");
+      return { ok: false, reason: "col_mismatch" };
+    }
+
+    const r1 = Math.max(1, Number(g1.rows || 1));
+    const r2 = Math.max(1, Number(g2.rows || 1));
+    const c1 = g1.cells || {};
+    const c2 = g2.cells || {};
+    const dropDupHeader = opts.dropDupHeader !== false;
+
+    // 判断续表首行是否与主表首行表头一致
+    let startRow2 = 0;
+    let droppedHeader = false;
+    if (dropDupHeader && r2 >= 2) {
+      let sameCnt = 0;
+      for (let c = 0; c < cols1; c++) {
+        const h1 = String(c1[`0,${c}`]?.display ?? c1[`0,${c}`]?.value ?? "").trim();
+        const h2 = String(c2[`0,${c}`]?.display ?? c2[`0,${c}`]?.value ?? "").trim();
+        if (h1 && h1 === h2) sameCnt++;
+      }
+      if (sameCnt >= Math.ceil(cols1 / 2)) {
+        startRow2 = 1;
+        droppedHeader = true;
+      }
+    }
+
+    this.pushUndo?.("合并相邻同列数静态表格");
+    const nextCells = JSON.parse(JSON.stringify(c1));
+    let cursor = r1;
+    let appendedRows = 0;
+    for (let r = startRow2; r < r2; r++) {
+      for (let c = 0; c < cols1; c++) {
+        if (c2[`${r},${c}`] !== undefined) {
+          nextCells[`${cursor},${c}`] = JSON.parse(JSON.stringify(c2[`${r},${c}`]));
+        }
+      }
+      cursor++;
+      appendedRows++;
+    }
+    g1.cells = nextCells;
+    g1.rows = cursor;
+    blks.splice(nextIdx, 1);
+    this.selectedId = t1.id;
+    this.renderStage?.();
+    showToast(`已合并续表 ${appendedRows} 行（共 ${cursor} 行${droppedHeader ? "，已自动去除重复表头" : ""}）`, "ok");
+    return { ok: true, tableId: t1.id, mergedRows: appendedRows, totalRows: cursor, droppedHeader };
+  }
+
+  /** 打开「合并当前静态表与下一张相邻同列数静态表」弹窗 */
+  _openMergeNextTableModal() {
+    if (!this.config) return;
+    const blks = this.config.blocks || [];
+    const tbls = blks.filter((b) => b && b.type === "table" && b.staticGrid);
+    if (tbls.length < 2) {
+      showToast("文档中至少需要 2 张静态表格才能执行合并", "info");
+      return;
+    }
+    const old = document.getElementById("docMergeNextTblModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docMergeNextTblModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>合并相邻同列数静态表格</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dmntClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dmntDropHdr" checked /> 自动检测并剔除续表重复首行表头
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dmntCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dmntRun">立即合并</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dmntClose").onclick = close;
+    mask.querySelector("#dmntCancel").onclick = close;
+    mask.querySelector("#dmntRun").onclick = () => {
+      const res = this._mergeAdjacentStaticTables({ dropDupHeader: mask.querySelector("#dmntDropHdr").checked });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 DevOps 与电力生产割接发布规范：一键插入「系统发布上线与应急回滚检查单 (Release Runbook)」
+   * @param {{preset?:"app_release"|"db_migration"|"firmware_upgrade"}} opts
+   */
+  _insertReleaseRunbookTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["app_release", "db_migration", "firmware_upgrade"].includes(opts.preset) ? opts.preset : "app_release";
+
+    const presets = {
+      app_release: {
+        title: "生产系统版本发布与应急回滚检查单 (Release Runbook)",
+        hdrs: ["阶段", "检查 / 执行步骤", "时间窗", "验收基准", "异常回滚预案", "签核"],
+        colWidths: { "0": 68, "1": 165, "2": 66, "3": 115, "4": 122, "5": 54 },
+        rows: [
+          ["发布前", "全量备份生产数据库及现网配置快照", "T-30m", "备份校验 MD5 通过", "取消发布窗口", "□"],
+          ["灰度窗", "升级 1# 节点并校验 /api/health 与核心导出", "T+0m", "错误率=0%，P99<300ms", "切回旧镜像版本", "□"],
+          ["全量窗", "滚动更新全部工作节点并刷新静态缓存", "T+15m", "集群全部节点 Healthy", "一键回退上一 Tag", "□"],
+          ["观察期", "持续盯盘日志告警、CPU/内存与业务对账", "T+60m", "连续 1h 无严重告警", "触发应急回滚脚本", "□"],
+        ],
+      },
+      db_migration: {
+        title: "数据库结构变更割接与回滚检查单",
+        hdrs: ["阶段", "割接步骤", "时间窗", "核验标准", "回退措施", "签核"],
+        colWidths: { "0": 68, "1": 165, "2": 66, "3": 115, "4": 122, "5": 54 },
+        rows: [
+          ["预演", "在仿真库执行 DDL 脚本并测算锁表耗时", "T-24h", "单表耗时 < 5 秒", "改用在线无锁变更", "□"],
+          ["备份", "执行物理快照 + 逻辑导出双重冷备", "T-20m", "快照可恢复抽检通过", "中止割接", "□"],
+          ["执行", "按顺序执行建索引与增量字段迁移脚本", "T+0m", "零语法报错，行数一致", "执行反向 DROP 脚本", "□"],
+          ["校验", "核对核心报表查询计划与慢 SQL 监控", "T+20m", "无全表扫描退化", "快照点恢复(PITR)", "□"],
+        ],
+      },
+      firmware_upgrade: {
+        title: "新能源场站逆变器 / 网关固件升级割接单",
+        hdrs: ["阶段", "现场执行项", "时间窗", "安全准入标准", "回退预案", "签核"],
+        colWidths: { "0": 68, "1": 165, "2": 66, "3": 115, "4": 122, "5": 54 },
+        rows: [
+          ["准入", "选定低辐照/低出力时段并报备调度值班", "T-30m", "调度许可令已下达", "延期至次日窗口", "□"],
+          ["试点", "先对 1# 试验机柜升级并观察通讯四遥", "T+0m", "遥测/遥信/遥控 100%正常", "刷回出厂稳定固件", "□"],
+          ["批升", "分批每次不超过 10% 容量滚动升级", "T+20m", "并网功率波动在限值内", "暂停后续批次升级", "□"],
+          ["收尾", "核对全站版本号台账并归档升级日志", "T+60m", "版本号统一且无告警", "现场人工重启复归", "□"],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" } };
+    });
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const align = (c === 0 || c === 2 || c === 5) ? "center" : "left";
+        const st = { align, bg };
+        if (c === 0) { st.bold = true; st.color = "#1E3A8A"; }
+        cells[`${r},${c}`] = { value: val, display: val, style: st };
+      });
+    });
+
+    this.pushUndo?.("插入系统发布上线与应急回滚检查单");
+    const uid = () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const hBlk = { id: uid(), type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: uid(),
+      type: "table",
+      caption: tpl.title,
+      repeatHeader: true,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: { ...tpl.colWidths },
+        cells,
+      },
+    };
+    const curIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertAt = curIdx >= 0 ? curIdx + 1 : blks.length;
+    blks.splice(insertAt, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    showToast(`已插入「${tpl.title}」（${tpl.rows.length} 个关键步骤）`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入系统发布上线与应急回滚检查单」弹窗 */
+  _openReleaseRunbookModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docRunbookModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docRunbookModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入发布上线与应急回滚检查单</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="drbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>割接发布模板</span>
+            <select id="drbPreset" class="input-sm">
+              <option value="app_release" selected>生产系统版本发布与应急回滚检查单</option>
+              <option value="db_migration">数据库结构变更割接与回滚检查单</option>
+              <option value="firmware_upgrade">新能源场站逆变器 / 网关固件升级割接单</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="drbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="drbRun">插入检查单</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#drbClose").onclick = close;
+    mask.querySelector("#drbCancel").onclick = close;
+    mask.querySelector("#drbRun").onclick = () => {
+      const res = this._insertReleaseRunbookTable({ preset: mask.querySelector("#drbPreset").value });
       if (res.ok) close();
     };
   }

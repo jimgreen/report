@@ -15320,6 +15320,8 @@ export class SheetDesigner {
       { id: "bollinger_band_cols", label: "时序数值派生「移动均值 + 布林带上下控轨 (SPC 越界预警)」", kbd: "", kw: "布林带 标准差 控制图 spc 上轨 下轨 越界 波动 bollinger stdev", run: () => this._openBollingerBandModal() },
       { id: "crosstab_sumifs_sheet", label: "选区双维度一键生成「SUMIFS / COUNTIFS 交叉透视活公式矩阵表」", kbd: "", kw: "交叉表 透视表 二维 sumifs countifs 矩阵 活公式 crosstab", run: () => this._openCrosstabSumifsModal() },
       { id: "scorecard_matrix_sheet", label: "一键生成「多维度 SUMPRODUCT 综合评标 / 考核打分矩阵表」", kbd: "", kw: "评标 打分 权重 考核 排名 sumproduct rank scorecard matrix", run: () => this._openScorecardMatrixModal() },
+      { id: "build_oee_sheet", label: "一键生成「工业设备综合效率 (OEE 三因子) 全活公式核算表」", kbd: "", kw: "oee 设备效率 开动率 性能 良品率 产线 精益制造 核算表", run: () => this._openOeeSheetModal() },
+      { id: "build_breakeven_sheet", label: "一键生成「盈亏平衡点 (BEP) 与安全边际本量利测算模型表」", kbd: "", kw: "盈亏平衡 bep 保本点 边际贡献 安全边际 本量利 cvp breakeven", run: () => this._openBreakevenSheetModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -27066,6 +27068,273 @@ export class SheetDesigner {
     mask.querySelector("#ssmCancel").onclick = close;
     mask.querySelector("#ssmRun").onclick = () => {
       const res = this._buildScorecardMatrixSheet({ preset: mask.querySelector("#ssmPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴精益制造与场站效能评估：一键生成「工业设备综合效率 OEE 三因子全活公式核算表」
+   * @param {{preset?:"manufacturing"|"energy_units"}} opts
+   */
+  _buildOeeCalculatorSheet(opts = {}) {
+    if (!this.report?.config) return { ok: false };
+    const preset = opts.preset === "energy_units" ? "energy_units" : "manufacturing";
+
+    const presets = {
+      manufacturing: {
+        baseName: "设备OEE效率核算",
+        rows: [
+          ["总装产线A", 480, 24, 1200, 1140, 1118],
+          ["SMT贴片线B", 480, 48, 2000, 1760, 1716],
+          ["精密加工线C", 480, 96, 800, 640, 592],
+          ["自动包装线D", 480, 18, 1500, 1440, 1418],
+        ],
+      },
+      energy_units: {
+        baseName: "场站机组OEE核算",
+        rows: [
+          ["1#光伏方阵", 600, 12, 5000, 4850, 4810],
+          ["2#光伏方阵", 600, 36, 5000, 4550, 4480],
+          ["3#储能PCS", 720, 18, 3600, 3420, 3385],
+          ["4#风机机组", 720, 72, 4000, 3360, 3250],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成工业设备 OEE 三因子核算表");
+
+    let newName = tpl.baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) newName = `${tpl.baseName}_${seq++}`;
+
+    const cells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    const hdrs = [
+      "产线 / 机组", "计划时长(分)", "停机时长(分)", "时间开动率",
+      "理论产出", "实际产出", "性能开动率", "合格品数", "良品率", "综合 OEE", "达标评级",
+    ];
+    hdrs.forEach((h, c) => { cells[`0,${c}`] = { value: h, style: { ...hdrStyle } }; });
+
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const exR = r + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      cells[`${r},0`] = { value: row[0], style: { bold: true, align: "left", bg } };
+      cells[`${r},1`] = { value: row[1], style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},2`] = { value: row[2], style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},3`] = { value: `=IF(B${exR}=0,0,ROUND((B${exR}-C${exR})/B${exR},4))`, style: { align: "right", bg, numFmt: "0.0%" } };
+      cells[`${r},4`] = { value: row[3], style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},5`] = { value: row[4], style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},6`] = { value: `=IF(E${exR}=0,0,ROUND(F${exR}/E${exR},4))`, style: { align: "right", bg, numFmt: "0.0%" } };
+      cells[`${r},7`] = { value: row[5], style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},8`] = { value: `=IF(F${exR}=0,0,ROUND(H${exR}/F${exR},4))`, style: { align: "right", bg, numFmt: "0.0%" } };
+      cells[`${r},9`] = { value: `=ROUND(D${exR}*G${exR}*I${exR},4)`, style: { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt: "0.0%" } };
+      cells[`${r},10`] = { value: `=IF(J${exR}>=0.85,"世界级",IF(J${exR}>=0.7,"良好","待改进"))`, style: { bold: true, align: "center", bg } };
+    });
+
+    const totR = tpl.rows.length + 1;
+    const totExR = totR + 1;
+    const lastExR = tpl.rows.length + 1;
+    const totStyle = { bold: true, align: "right", bg: "#DBEAFE", color: "#1E3A8A" };
+    cells[`${totR},0`] = { value: "全厂综合", style: { ...totStyle, align: "center" } };
+    cells[`${totR},1`] = { value: `=SUM(B2:B${lastExR})`, style: { ...totStyle, numFmt: "#,##0" } };
+    cells[`${totR},2`] = { value: `=SUM(C2:C${lastExR})`, style: { ...totStyle, numFmt: "#,##0" } };
+    cells[`${totR},3`] = { value: `=IF(B${totExR}=0,0,ROUND((B${totExR}-C${totExR})/B${totExR},4))`, style: { ...totStyle, numFmt: "0.0%" } };
+    cells[`${totR},4`] = { value: `=SUM(E2:E${lastExR})`, style: { ...totStyle, numFmt: "#,##0" } };
+    cells[`${totR},5`] = { value: `=SUM(F2:F${lastExR})`, style: { ...totStyle, numFmt: "#,##0" } };
+    cells[`${totR},6`] = { value: `=IF(E${totExR}=0,0,ROUND(F${totExR}/E${totExR},4))`, style: { ...totStyle, numFmt: "0.0%" } };
+    cells[`${totR},7`] = { value: `=SUM(H2:H${lastExR})`, style: { ...totStyle, numFmt: "#,##0" } };
+    cells[`${totR},8`] = { value: `=IF(F${totExR}=0,0,ROUND(H${totExR}/F${totExR},4))`, style: { ...totStyle, numFmt: "0.0%" } };
+    cells[`${totR},9`] = { value: `=ROUND(D${totExR}*G${totExR}*I${totExR},4)`, style: { ...totStyle, numFmt: "0.0%" } };
+    cells[`${totR},10`] = { value: `=IF(J${totExR}>=0.85,"世界级",IF(J${totExR}>=0.7,"良好","待改进"))`, style: { ...totStyle, align: "center" } };
+
+    sheets.push({
+      name: newName,
+      rows: Math.max(16, totR + 5),
+      cols: 12,
+      colWidths: { 0: 132, 1: 96, 2: 96, 3: 96, 4: 90, 5: 90, 6: 96, 7: 90, 8: 88, 9: 96, 10: 88 },
+      rowHeights: { 0: 28 },
+      freeze: { row: 1, col: 1 },
+      merges: [],
+      conditionalFormats: [],
+      cells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: totR, c2: 10 };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（含 OEE 三因子与评级活公式）`, "ok");
+    return { ok: true, sheetName: newName, rowCount: tpl.rows.length, totalRow: totR };
+  }
+
+  /** 打开「工业设备综合效率 OEE 三因子核算表」弹窗 */
+  _openOeeSheetModal() {
+    if (!this.report?.config) return;
+    const old = document.getElementById("sheetOeeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetOeeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成工业设备综合效率 (OEE) 核算表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="soeClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>行业核算模板</span>
+            <select id="soePreset" class="input-sm">
+              <option value="manufacturing" selected>离散制造产线 OEE 三因子核算表</option>
+              <option value="energy_units">新能源场站机组效能 OEE 核算表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="soeCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="soeRun">生成 OEE 表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#soeClose").onclick = close;
+    mask.querySelector("#soeCancel").onclick = close;
+    mask.querySelector("#soeRun").onclick = () => {
+      const res = this._buildOeeCalculatorSheet({ preset: mask.querySelector("#soePreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴管理会计经典本量利（CVP）模型：一键生成「盈亏平衡点 (BEP) 与安全边际测算模型表」
+   * @param {{preset?:"saas"|"hardware"|"pv_station"}} opts
+   */
+  _buildBreakevenSheet(opts = {}) {
+    if (!this.report?.config) return { ok: false };
+    const preset = ["saas", "hardware", "pv_station"].includes(opts.preset) ? opts.preset : "saas";
+
+    const presets = {
+      saas: { baseName: "SaaS盈亏平衡测算", fixedCost: 1200000, unitPrice: 12000, unitVarCost: 2400, targetQty: 180, qtyUnit: "家" },
+      hardware: { baseName: "产线盈亏平衡测算", fixedCost: 2400000, unitPrice: 3500, unitVarCost: 1900, targetQty: 2000, qtyUnit: "台" },
+      pv_station: { baseName: "电站度电盈亏测算", fixedCost: 3600000, unitPrice: 0.42, unitVarCost: 0.12, targetQty: 15000000, qtyUnit: "kWh" },
+    };
+    const tpl = presets[preset];
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成盈亏平衡点 (BEP) 本量利测算表");
+
+    let newName = tpl.baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) newName = `${tpl.baseName}_${seq++}`;
+
+    const cells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    ["参数 / 测算指标", "数值 / 公式", "单位", "模型口径"].forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, style: { ...hdrStyle } };
+    });
+
+    const inputStyle = { bold: true, align: "right", bg: "#FEF3C7", color: "#92400E", numFmt: "#,##0.00" };
+    const calcStyle = { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt: "#,##0.00" };
+    const pctStyle = { bold: true, align: "right", bg: "#F0FDF4", color: "#15803D", numFmt: "0.0%" };
+
+    const metaRows = [
+      ["固定成本总额 (FC)", tpl.fixedCost, "元", "折旧 / 研发 / 固定运维", inputStyle],
+      ["单位销售价格 (P)", tpl.unitPrice, `元/${tpl.qtyUnit}`, "不含税单价", inputStyle],
+      ["单位变动成本 (VC)", tpl.unitVarCost, `元/${tpl.qtyUnit}`, "随销量线性变动成本", inputStyle],
+      ["计划目标销量 (Q)", tpl.targetQty, tpl.qtyUnit, "年度预算销量", { ...inputStyle, numFmt: "#,##0" }],
+      ["单位边际贡献 (CM)", "=ROUND(B3-B4,2)", `元/${tpl.qtyUnit}`, "P - VC", calcStyle],
+      ["边际贡献率 (CMR)", "=IF(B3=0,0,ROUND(B6/B3,4))", "%", "CM / P", pctStyle],
+      ["盈亏平衡销量 (BEP)", "=IF(B6<=0,0,ROUNDUP(B2/B6,0))", tpl.qtyUnit, "FC / CM 向上取整", { ...calcStyle, numFmt: "#,##0" }],
+      ["盈亏平衡销售额", "=ROUND(B8*B3,2)", "元", "保本营收线", calcStyle],
+      ["目标预计销售额", "=ROUND(B5*B3,2)", "元", "Q × P", calcStyle],
+      ["安全边际率 (MoS)", "=IF(B5<=0,0,ROUND((B5-B8)/B5,4))", "%", "(Q - BEP) / Q", pctStyle],
+      ["目标预计经营利润", "=ROUND(B5*B6-B2,2)", "元", "Q × CM - FC", { ...calcStyle, bg: "#DBEAFE" }],
+    ];
+    metaRows.forEach((row, idx) => {
+      const r = idx + 1;
+      cells[`${r},0`] = { value: row[0], style: { bold: true, align: "left", bg: r <= 4 ? "#FFFBEB" : "#FFFFFF" } };
+      cells[`${r},1`] = { value: row[1], style: { ...row[4] } };
+      cells[`${r},2`] = { value: row[2], style: { align: "center" } };
+      cells[`${r},3`] = { value: row[3], style: { align: "left", color: "#475569" } };
+    });
+
+    // 多档销量阶梯盈亏试算表（第 13 行表头，14..18 行为 5 档情景）
+    ["销量情景档位", `试算销量(${tpl.qtyUnit})`, "营业收入(元)", "总成本(元)", "经营利润(元)", "盈亏状态"].forEach((h, c) => {
+      cells[`13,${c}`] = { value: h, style: { ...hdrStyle } };
+    });
+    const tiers = [
+      ["悲观 (60%目标)", 0.6],
+      ["保守 (80%目标)", 0.8],
+      ["基准 (100%目标)", 1.0],
+      ["乐观 (120%目标)", 1.2],
+      ["冲刺 (150%目标)", 1.5],
+    ];
+    tiers.forEach(([lbl, factor], idx) => {
+      const r = 14 + idx;
+      const exR = r + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      cells[`${r},0`] = { value: lbl, style: { bold: true, align: "left", bg } };
+      cells[`${r},1`] = { value: `=ROUND($B$5*${factor},0)`, style: { align: "right", bg, numFmt: "#,##0" } };
+      cells[`${r},2`] = { value: `=ROUND(B${exR}*$B$3,2)`, style: { align: "right", bg, numFmt: "#,##0.00" } };
+      cells[`${r},3`] = { value: `=ROUND($B$2+B${exR}*$B$4,2)`, style: { align: "right", bg, numFmt: "#,##0.00" } };
+      cells[`${r},4`] = { value: `=ROUND(C${exR}-D${exR},2)`, style: { bold: true, align: "right", bg, numFmt: "#,##0.00" } };
+      cells[`${r},5`] = { value: `=IF(E${exR}>0,"盈利",IF(E${exR}=0,"保本","亏损"))`, style: { bold: true, align: "center", bg } };
+    });
+
+    sheets.push({
+      name: newName,
+      rows: 22,
+      cols: 8,
+      colWidths: { 0: 162, 1: 126, 2: 124, 3: 138, 4: 124, 5: 90 },
+      rowHeights: { 0: 28, 13: 28 },
+      freeze: { row: 1, col: 0 },
+      merges: [],
+      conditionalFormats: [],
+      cells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: 18, c2: 5 };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（含 BEP 保本点与 5 档阶梯盈亏试算）`, "ok");
+    return { ok: true, sheetName: newName, preset, bepRow: 7 };
+  }
+
+  /** 打开「盈亏平衡点 (BEP) 与安全边际测算模型表」弹窗 */
+  _openBreakevenSheetModal() {
+    if (!this.report?.config) return;
+    const old = document.getElementById("sheetBepModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetBepModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成盈亏平衡点 (BEP) 测算模型表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sbepClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>业务测算模型</span>
+            <select id="sbepPreset" class="input-sm">
+              <option value="saas" selected>软件 SaaS 年度订阅盈亏平衡模型</option>
+              <option value="hardware">智能硬件 / 制造产线保本点模型</option>
+              <option value="pv_station">新能源电站度电售电盈亏测算模型</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sbepCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sbepRun">生成测算表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sbepClose").onclick = close;
+    mask.querySelector("#sbepCancel").onclick = close;
+    mask.querySelector("#sbepRun").onclick = () => {
+      const res = this._buildBreakevenSheet({ preset: mask.querySelector("#sbepPreset").value });
       if (res.ok) close();
     };
   }

@@ -15001,6 +15001,252 @@ console.log("ROUND66_NODE_PASS");
     assert "新能源场站设备消缺闭环跟踪台账表" in html_s and "3#箱变高压侧红外测温接头超温" in html_s
 
 
+def test_round67_qt_dialrack_calendar_sheet_oee_bep_and_doc_mergetbl_runbook_e2e():
+    """第 67 轮：Qt QDial三联旋钮台/QCalendar月历面板、Excel OEE三因子/BEP盈亏平衡表、Word合并相邻静态表/发布Runbook E2E + 真导出校验"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt QDial 三通道工业旋钮台 + QCalendarWidget 月历联动面板
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 67,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    variables: [],
+    interactions: [],
+    pages: [{
+      name: "运行排班",
+      widgets: [{ id: "tbl_duty", type: "table", title: "当日值班表", x: 420, y: 96, w: 500, h: 280 }],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+
+const dr = scr.generateDialRackPanel({ preset: "inverter_ctrl", theme: "dark" });
+assert.equal(dr.ok, true);
+assert.equal(dr.widgetIds.length, 4); // 1 group_box + 3 ctrl_dial
+assert.equal(dr.interactionIds.length, 3);
+assert.equal(scr.widgets.filter((w) => w.type === "ctrl_dial" && w.parentId === dr.containerId).length, 3);
+assert.ok(scr.dashboard.config.variables.some((v) => v.name === "dial_p_limit"));
+
+const cal = scr.generateCalendarPanel({ preset: "duty_roster", bindRefresh: true });
+assert.equal(cal.ok, true);
+assert.equal(cal.varName, "duty_date");
+assert.equal(cal.interactionIds.length, 2); // set_var + refresh_widget
+const calW = scr.widgets.find((w) => w.id === cal.widgetId);
+assert.equal(calW.type, "ctrl_calendar");
+assert.ok(scr.dashboard.config.interactions.some((x) => x.sourceId === cal.widgetId && x.slot === "refresh_widget" && x.params.targets.includes("tbl_duty")));
+
+// 2. Excel OEE 三因子核算表 + 盈亏平衡点 BEP 测算表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = { id: 67, config: { sheets: [{ name: "Sheet1", rows: 8, cols: 6, cells: {} }] } };
+rpt.activeSheetIdx = 0;
+
+const oee = rpt._buildOeeCalculatorSheet({ preset: "manufacturing" });
+assert.equal(oee.ok, true);
+assert.equal(oee.rowCount, 4);
+assert.equal(rpt.sheet.cells["1,9"].value, "=ROUND(D2*G2*I2,4)");
+assert.ok(rpt.sheet.cells["1,10"].value.includes("世界级"));
+
+const bep = rpt._buildBreakevenSheet({ preset: "saas" });
+assert.equal(bep.ok, true);
+assert.equal(rpt.sheet.cells["7,1"].value, "=IF(B6<=0,0,ROUNDUP(B2/B6,0))");
+assert.equal(rpt.sheet.cells["14,5"].value, '=IF(E15>0,"盈利",IF(E15=0,"保本","亏损"))');
+
+// 3. Word 合并相邻同列数静态表（含自动去重表头）+ 发布上线应急回滚检查单
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.pushUndo = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    {
+      id: "t_main", type: "table",
+      staticGrid: {
+        rows: 3, cols: 2, colWidths: { "0": 180, "1": 180 },
+        cells: {
+          "0,0": { display: "季度" }, "0,1": { display: "发电量" },
+          "1,0": { display: "Q1" },   "1,1": { display: "520" },
+          "2,0": { display: "Q2" },   "2,1": { display: "640" },
+        },
+      },
+    },
+    {
+      id: "t_cont", type: "table",
+      staticGrid: {
+        rows: 3, cols: 2, colWidths: { "0": 180, "1": 180 },
+        cells: {
+          "0,0": { display: "季度" }, "0,1": { display: "发电量" },
+          "1,0": { display: "Q3" },   "1,1": { display: "710" },
+          "2,0": { display: "Q4" },   "2,1": { display: "580" },
+        },
+      },
+    },
+  ],
+};
+doc.selectedId = "t_main";
+const mg = doc._mergeAdjacentStaticTables({ dropDupHeader: true });
+assert.equal(mg.ok, true);
+assert.equal(mg.droppedHeader, true);
+assert.equal(mg.mergedRows, 2);
+assert.equal(mg.totalRows, 5);
+assert.equal(doc.config.blocks.length, 1);
+assert.equal(doc.config.blocks[0].staticGrid.cells["4,0"].display, "Q4");
+
+const rb = doc._insertReleaseRunbookTable({ preset: "app_release" });
+assert.equal(rb.ok, true);
+assert.equal(rb.rowCount, 4);
+const rbTbl = doc.config.blocks.find((b) => b.id === rb.tableId);
+assert.ok(rbTbl && rbTbl.staticGrid && !Array.isArray(rbTbl.staticGrid.colWidths));
+
+// 4. 三端命令面板均收录第 67 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_dial_rack_panel") && scrIds.includes("gen_calendar_panel"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("build_oee_sheet") && shIds.includes("build_breakeven_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_merge_next") && docIds.includes("insert_release_runbook_tbl"));
+
+console.log("ROUND67_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-67 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND67_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：OEE 三因子公式 + BEP 盈亏平衡点与阶梯试算公式精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [
+            {
+                "name": "设备OEE",
+                "rows": 3, "cols": 11,
+                "cells": {
+                    "0,0": {"value": "产线"}, "0,1": {"value": "计划"}, "0,2": {"value": "停机"}, "0,3": {"value": "时间率"},
+                    "0,4": {"value": "理论"}, "0,5": {"value": "实际"}, "0,6": {"value": "性能率"}, "0,7": {"value": "合格"},
+                    "0,8": {"value": "良品率"}, "0,9": {"value": "OEE"}, "0,10": {"value": "评级"},
+                    "1,0": {"value": "产线A"}, "1,1": {"value": 480}, "1,2": {"value": 24},
+                    "1,3": {"value": "=IF(B2=0,0,ROUND((B2-C2)/B2,4))"},
+                    "1,4": {"value": 1000}, "1,5": {"value": 950},
+                    "1,6": {"value": "=IF(E2=0,0,ROUND(F2/E2,4))"},
+                    "1,7": {"value": 950},
+                    "1,8": {"value": "=IF(F2=0,0,ROUND(H2/F2,4))"},
+                    "1,9": {"value": "=ROUND(D2*G2*I2,4)"},
+                    "1,10": {"value": '=IF(J2>=0.85,"世界级",IF(J2>=0.7,"良好","待改进"))'},
+                },
+            },
+            {
+                "name": "BEP测算",
+                "rows": 16, "cols": 6,
+                "cells": {
+                    "1,1": {"value": 1200000},
+                    "2,1": {"value": 12000},
+                    "3,1": {"value": 2400},
+                    "4,1": {"value": 180},
+                    "5,1": {"value": "=ROUND(B3-B4,2)"},
+                    "6,1": {"value": "=IF(B3=0,0,ROUND(B6/B3,4))"},
+                    "7,1": {"value": "=IF(B6<=0,0,ROUNDUP(B2/B6,0))"},
+                    "8,1": {"value": "=ROUND(B8*B3,2)"},
+                    "10,1": {"value": "=IF(B5<=0,0,ROUND((B5-B8)/B5,4))"},
+                    "11,1": {"value": "=ROUND(B5*B6-B2,2)"},
+                    "14,1": {"value": "=ROUND($B$5*0.6,0)"},
+                    "14,2": {"value": "=ROUND(B15*$B$3,2)"},
+                    "14,3": {"value": "=ROUND($B$2+B15*$B$4,2)"},
+                    "14,4": {"value": "=ROUND(C15-D15,2)"},
+                    "14,5": {"value": '=IF(E15>0,"盈利",IF(E15=0,"保本","亏损"))'},
+                },
+            },
+        ],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws_oee = wb["设备OEE"]
+    assert abs(float(ws_oee["D2"].value) - 0.95) < 1e-6
+    assert abs(float(ws_oee["G2"].value) - 0.95) < 1e-6
+    assert abs(float(ws_oee["J2"].value) - 0.9025) < 1e-6
+    assert str(ws_oee["K2"].value) == "世界级"
+    ws_bep = wb["BEP测算"]
+    assert abs(float(ws_bep["B6"].value) - 9600.0) < 1e-6
+    assert int(float(ws_bep["B8"].value)) == 125       # 1200000 / 9600 = 125
+    assert abs(float(ws_bep["B12"].value) - 528000.0) < 1e-6  # 180*9600 - 1200000 = 528000
+    assert str(ws_bep["F15"].value) == "亏损"           # 0.6*180=108 < 125
+
+    # 6. Word 系统发布上线与应急回滚检查单双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_rb", "type": "table", "title": "生产系统版本发布与应急回滚检查单 (Release Runbook)", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 68, "1": 165, "2": 66, "3": 115, "4": 122, "5": 54},
+                "cells": {
+                    "0,0": {"display": "阶段"}, "0,1": {"display": "检查 / 执行步骤"}, "0,2": {"display": "时间窗"}, "0,3": {"display": "验收基准"}, "0,4": {"display": "异常回滚预案"}, "0,5": {"display": "签核"},
+                    "1,0": {"display": "灰度窗", "style": {"bold": True}}, "1,1": {"display": "升级 1# 节点并校验 /api/health"}, "1,2": {"display": "T+0m"}, "1,3": {"display": "错误率=0%"}, "1,4": {"display": "切回旧镜像版本"}, "1,5": {"display": "□"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round67_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "Release Runbook" in xml_s and "灰度窗" in xml_s and "切回旧镜像版本" in xml_s
+    html_s = export_document_to_html(d_out, title="round67_doc").decode("utf-8")
+    assert "生产系统版本发布与应急回滚检查单" in html_s and "升级 1# 节点并校验 /api/health" in html_s
+
+
+
 
 
 
