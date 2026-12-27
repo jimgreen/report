@@ -19479,6 +19479,8 @@ export class DocDesigner {
       { id: "insert_spares_tbl", label: "一键插入「设备备品备件与关键耗材清单表 (BOM)」", kbd: "", kw: "备品 备件 耗材 库存 bom 清单表 spare parts inventory", run: () => this._openSparePartsModal() },
       { id: "audit_heading_tree", label: "文档章节标题层级断层体检与一键平滑修复 (H1→H3 跳级)", kbd: "", kw: "标题 层级 跳级 断层 大纲 体检 修复 heading hierarchy audit", run: () => this._openHeadingAuditModal() },
       { id: "insert_sla_table", label: "一键插入「系统 SLA 服务等级协议与可用性承诺矩阵表」", kbd: "", kw: "sla 服务等级 可用性 响应时限 mttr 承诺表 运维合同", run: () => this._openSlaMatrixModal() },
+      { id: "extract_links_contacts", label: "全文外链 URL、电子邮箱与联系电话一键清点提取表", kbd: "", kw: "外链 网址 url 邮箱 电话 联系方式 清点 核查 links contacts", run: () => this._openLinksContactsModal() },
+      { id: "insert_arch_bom_tbl", label: "一键插入「系统部署架构与软硬件资源配置清单表」", kbd: "", kw: "架构 服务器 硬件 配置 清单 部署 集群 信创 architecture bom", run: () => this._openArchHardwareBomModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -28124,6 +28126,303 @@ export class DocDesigner {
     mask.querySelector("#dslaCancel").onclick = close;
     mask.querySelector("#dslaRun").onclick = () => {
       const res = this._insertSlaMatrixTable({ preset: mask.querySelector("#dslaPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 扫描全文段落、标题与静态表格单元格中的 URL 链接、电子邮箱与联系电话
+   */
+  _scanLinksAndContacts() {
+    const blks = this.config?.blocks || [];
+    const seen = new Map();
+    let curChap = "文档前部";
+    const pushHit = (kind, val, chap) => {
+      const clean = String(val || "").replace(/[，。；、.,;)\]）】]+$/, "").trim();
+      if (!clean) return;
+      const k = `${kind}|${clean}`;
+      if (seen.has(k)) {
+        seen.get(k).count += 1;
+      } else {
+        seen.set(k, { kind, value: clean, chapter: chap, count: 1 });
+      }
+    };
+    const scanText = (txt, chap) => {
+      const s = String(txt || "");
+      if (!s) return;
+      (s.match(/https?:\/\/[^\s<>)"'，。；、]+/gi) || []).forEach((m) => pushHit("URL", m, chap));
+      (s.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).forEach((m) => pushHit("邮箱", m, chap));
+      (s.match(/(?:^|[^\d])(1[3-9]\d{9}|0\d{2,3}-\d{7,8})(?!\d)/g) || []).forEach((m) => {
+        const num = m.replace(/^[^\d]+/, "");
+        pushHit("电话", num, chap);
+      });
+    };
+
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "heading") {
+        curChap = String(b.text || "").trim() || curChap;
+        scanText(b.text, curChap);
+      } else if (typeof b.text === "string" && b.text) {
+        scanText(b.text, curChap);
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        Object.values(b.staticGrid.cells).forEach((c) => scanText(c?.display ?? c?.value, curChap));
+      }
+    });
+    return [...seen.values()];
+  }
+
+  /**
+   * 借鉴 Word 终稿合规与外链核查：提取全文 URL/邮箱/电话并在文末插入「参考链接与联系方式清单表」
+   * @param {{title?:string}} opts
+   */
+  _extractLinksAndContactsTable(opts = {}) {
+    if (!this.config) return { ok: false, count: 0 };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const items = this._scanLinksAndContacts();
+    if (!items.length) {
+      showToast("全文未检测到外链 URL、电子邮箱或联系电话", "info");
+      return { ok: false, count: 0 };
+    }
+    const title = String(opts.title || "文档参考链接与联系方式清单表").trim() || "文档参考链接与联系方式清单表";
+    const hdrs = ["序", "类型", "链接 / 联系方式", "首次出现章节", "频次"];
+    const badgeOf = (kind) => {
+      if (kind === "URL") return { bg: "#DBEAFE", color: "#1E40AF", bold: true };
+      if (kind === "邮箱") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      return { bg: "#FEF3C7", color: "#92400E", bold: true };
+    };
+    const cells = {};
+    hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    items.forEach((it, idx) => {
+      const r = idx + 1;
+      const baseBg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      const bd = badgeOf(it.kind);
+      const vals = [String(idx + 1), it.kind, it.value, it.chapter, String(it.count)];
+      vals.forEach((v, c) => {
+        cells[`${r},${c}`] = {
+          display: v,
+          style: {
+            align: c === 0 || c === 1 || c === 4 ? "center" : "left",
+            bg: c === 1 ? bd.bg : baseBg,
+            color: c === 1 ? bd.color : "#0F172A",
+            bold: c === 1,
+            border: true,
+          },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_lc_h_${ts}`, type: "heading", level: 2, text: title };
+    const tBlk = {
+      id: `b_lc_t_${ts}`,
+      type: "table",
+      title,
+      caption: title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: items.length + 1,
+      staticGrid: {
+        rows: items.length + 1,
+        cols: 5,
+        colWidths: { "0": 40, "1": 62, "2": 250, "3": 154, "4": 54 },
+        cells,
+      },
+    };
+    this._pushUndo?.(`插入「${title}」(${items.length} 条)`);
+    blks.push(hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已提取 ${items.length} 条外链/联系方式并生成文末清单表`, "ok");
+    return { ok: true, tableId: tBlk.id, count: items.length, items };
+  }
+
+  /** 打开「全文外链 URL、电子邮箱与联系电话清点提取」弹窗 */
+  _openLinksContactsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docLinksContactsModal");
+    if (old) old.remove();
+    const items = this._scanLinksAndContacts();
+    const mask = document.createElement("div");
+    mask.id = "docLinksContactsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:560px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>全文外链与联系方式清点 (${items.length} 条)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dlcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="max-height:280px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;font-size:12px;">
+              <thead>
+                <tr>
+                  <th style="width:56px;text-align:center;">类型</th>
+                  <th>内容</th>
+                  <th style="width:130px;">章节</th>
+                  <th style="width:46px;text-align:center;">次</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${items.length
+                  ? items.map((it) => `<tr><td style="text-align:center;vertical-align:middle;">${esc(it.kind)}</td><td class="mono" style="vertical-align:middle;word-break:break-all;">${esc(it.value)}</td><td style="vertical-align:middle;">${esc(it.chapter)}</td><td class="mono" style="text-align:center;vertical-align:middle;">${it.count}</td></tr>`).join("")
+                  : `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px;">—</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dlcCancel">关闭</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dlcInsert" ${items.length ? "" : "disabled"}>插入清单表至文末</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dlcClose").onclick = close;
+    mask.querySelector("#dlcCancel").onclick = close;
+    mask.querySelector("#dlcInsert").onclick = () => {
+      const res = this._extractLinksAndContactsTable({});
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 方案标书与部署手册标准表：一键插入「系统部署架构与软硬件资源配置清单表」
+   * @param {{preset?:"ha_cluster"|"edge_iot"|"xinchuang"}} opts
+   */
+  _insertArchHardwareBomTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["ha_cluster", "edge_iot", "xinchuang"].includes(opts.preset) ? opts.preset : "ha_cluster";
+
+    const presets = {
+      ha_cluster: {
+        title: "生产高可用集群软硬件资源配置清单表",
+        hdrs: ["节点角色", "规格配置 (CPU/内存/盘)", "台数", "部署模式", "软件栈 / 中间件", "备注"],
+        colWidths: { "0": 112, "1": 146, "2": 48, "3": 76, "4": 124, "5": 98 },
+        rows: [
+          ["应用计算节点", "16C / 32G / 500G SSD", "2", "双活集群", "Python FastAPI + Nginx", "无状态水平扩容"],
+          ["核心数据库节点", "16C / 64G / 2T NVMe", "2", "主备容灾", "PostgreSQL 16 + Patroni", "同步复制 RPO=0"],
+          ["时序缓存节点", "8C / 32G / 1T SSD", "3", "哨兵高可用", "Redis 7 + TimescaleDB", "秒级遥测写入"],
+          ["安全审计堡垒机", "8C / 16G / 1T RAID1", "1", "独立部署", "JumpServer + WAF", "等保三级日志留存"],
+        ],
+      },
+      edge_iot: {
+        title: "工业边缘网关与现场采集站部署清单表",
+        hdrs: ["设备角色", "硬件规格", "数量", "运行模式", "规约 / 协议栈", "安装位置"],
+        colWidths: { "0": 112, "1": 146, "2": 48, "3": 76, "4": 124, "5": 98 },
+        rows: [
+          ["工业规约采集网关", "4C ARM / 8G / 128G 宽温", "2", "主备冗余", "IEC-104 / Modbus-TCP", "二次设备室屏柜"],
+          ["边缘计算分析主机", "8C x86 / 32G / 1T 工业盘", "1", "边云协同", "Docker + 本地断网续传", "站控层机柜"],
+          ["纵向加密认证装置", "国密 SM2/SM4 硬件加密", "2", "双机热备", "电力调度安全 I/II 区", "通信调度屏"],
+        ],
+      },
+      xinchuang: {
+        title: "信创国产化软硬件适配资源清单表",
+        hdrs: ["组件层级", "国产化选型规格", "数量", "架构形态", "适配版本 / 生态", "验证状态"],
+        colWidths: { "0": 112, "1": 146, "2": 48, "3": 76, "4": 124, "5": 98 },
+        rows: [
+          ["国产服务器整机", "鲲鹏 920 / 海光 64C 128G", "2", "双活集群", "银河麒麟 V10 SP3", "已通过互认证"],
+          ["国产关系型数据库", "达梦 DM8 / 人大金仓 V8", "2", "主备容灾", "兼容标准 SQL99", "压测通过"],
+          ["国产中间件与浏览器", "东方通 TongWeb / 奇安信", "1套", "标准部署", "国密 TLS 1.3 加密", "合规达标"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.ha_cluster;
+    const modeColor = (m) => {
+      if (m.includes("双活") || m.includes("主备")) return { bg: "#DCFCE7", color: "#166534", bold: true };
+      if (m.includes("高可用") || m.includes("协同")) return { bg: "#DBEAFE", color: "#1E40AF", bold: true };
+      return { bg: "#FEF3C7", color: "#92400E", bold: true };
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const mc = c === 3 ? modeColor(val) : null;
+        const align = c === 2 || c === 3 ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: mc ? mc.bg : baseBg, color: mc ? mc.color : "#0F172A", bold: Boolean(mc?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_abom_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_abom_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入系统部署架构与软硬件资源配置清单表」弹窗 */
+  _openArchHardwareBomModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docArchBomModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docArchBomModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入系统部署架构与软硬件配置表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dabClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>部署架构模板</span>
+            <select id="dabPreset" class="input-sm">
+              <option value="ha_cluster" selected>生产高可用集群软硬件资源配置清单表</option>
+              <option value="edge_iot">工业边缘网关与现场采集站部署清单表</option>
+              <option value="xinchuang">信创国产化软硬件适配资源清单表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dabCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dabRun">插入配置表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dabClose").onclick = close;
+    mask.querySelector("#dabCancel").onclick = close;
+    mask.querySelector("#dabRun").onclick = () => {
+      const res = this._insertArchHardwareBomTable({ preset: mask.querySelector("#dabPreset").value });
       if (res.ok) close();
     };
   }

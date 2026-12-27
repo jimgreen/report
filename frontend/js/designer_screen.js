@@ -5671,6 +5671,8 @@ export class ScreenDesigner {
       { id: "gen_process_stepper", label: "一键生成大屏「多阶段流程步骤条 / 工艺流进度条」", kbd: "", kw: "步骤条 流程 工艺 阶段 节点 进度 stepper wizard pipeline", run: () => this.openProcessStepperModal() },
       { id: "fit_canvas_safe_area", label: "选中 / 整页组件群「等比适配并居中嵌入画布安全区」", kbd: "", kw: "安全区 居中 适配 留白 等比 包围盒 fit safe area center", run: () => this.openFitSafeAreaModal() },
       { id: "gen_action_toolbar", label: "一键生成大屏「快捷操作工具栏」 (刷新/重置/返回首页)", kbd: "", kw: "工具栏 刷新 重置 首页 按钮条 toolbar actions refresh reset", run: () => this.openActionToolbarModal() },
+      { id: "sync_shared_chrome", label: "选中公共头尾 / 母版组件「一键增量同步至其余全部子页」", kbd: "", kw: "母版 公共 同步 头尾 导航 跨页 更新 sync chrome master pages", run: () => this.openSyncChromeModal() },
+      { id: "gen_alarm_counters", label: "一键生成「四级告警统计摘要计数器横条」 (联动筛选)", kbd: "", kw: "告警 统计 计数 紧急 重要 一般 徽标 筛选 alarm counters strip", run: () => this.openAlarmCounterModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -14799,6 +14801,281 @@ export class ScreenDesigner {
       const res = this.generateActionToolbarStrip({
         theme: mask.querySelector("#babTheme").value,
         dock: mask.querySelector("#babDock").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 多页公共母版同步：将当前选中组件（含同 groupId 编组或容器子组件）按 syncKey 增量同步至其余全部子页
+   * @param {{mode?:"overwrite"|"style_pos"}} opts
+   */
+  syncSelectedChromeToAllPages(opts = {}) {
+    const pages = this.pages || [];
+    if (pages.length < 2) {
+      showToast("当前大屏不足 2 个子页，无需跨页同步", "info");
+      return { ok: false, pagesTouched: 0, updatedCount: 0, addedCount: 0 };
+    }
+    const curWidgets = this.widgets || [];
+    const selSet = new Set(this.multiSelected && this.multiSelected.size ? [...this.multiSelected] : (this.selectedId ? [this.selectedId] : []));
+    const seed = curWidgets.filter((w) => selSet.has(w.id));
+    if (!seed.length) {
+      showToast("请先选中需要同步的公共标题栏、导航条或母版组件", "info");
+      return { ok: false, pagesTouched: 0, updatedCount: 0, addedCount: 0 };
+    }
+
+    const mode = opts.mode === "style_pos" ? "style_pos" : "overwrite";
+    // 自动补全同 groupId 编组成员与容器内子组件
+    const groupIds = new Set(seed.map((w) => w.groupId).filter(Boolean));
+    const expandedIds = new Set(seed.map((w) => w.id));
+    curWidgets.forEach((w) => {
+      if ((w.groupId && groupIds.has(w.groupId)) || (w.parentId && expandedIds.has(w.parentId))) {
+        expandedIds.add(w.id);
+      }
+    });
+    const sources = curWidgets.filter((w) => expandedIds.has(w.id));
+
+    this.snapshot(`跨子页同步母版组件 (${sources.length} 个 → ${pages.length - 1} 页)`);
+    sources.forEach((w) => {
+      if (!w.syncKey) w.syncKey = `sync_${w.id}`;
+    });
+
+    let pagesTouched = 0;
+    let updatedCount = 0;
+    let addedCount = 0;
+    const ts = Date.now().toString(36);
+
+    pages.forEach((pg, pIdx) => {
+      if (pIdx === this.activePageIdx) return;
+      pg.widgets = Array.isArray(pg.widgets) ? pg.widgets : [];
+      const idRemap = new Map();
+      const grpRemap = new Map();
+      let pgChanged = false;
+
+      // 第一遍：匹配并更新已有母版，或为新增项预分配新 id
+      const toAdd = [];
+      sources.forEach((src, sIdx) => {
+        const hit = pg.widgets.find((w) => (w.syncKey && w.syncKey === src.syncKey) || (!w.syncKey && w.type === src.type && w.title === src.title));
+        if (hit) {
+          idRemap.set(src.id, hit.id);
+          if (src.groupId && hit.groupId) grpRemap.set(src.groupId, hit.groupId);
+          hit.syncKey = src.syncKey;
+          if (mode === "style_pos") {
+            hit.x = src.x;
+            hit.y = src.y;
+            hit.w = src.w;
+            hit.h = src.h;
+            hit.zIndex = src.zIndex;
+            hit.style = JSON.parse(JSON.stringify(src.style || {}));
+          } else {
+            const keepId = hit.id;
+            const keepParent = hit.parentId;
+            const keepGrp = hit.groupId;
+            const cloned = JSON.parse(JSON.stringify(src));
+            Object.keys(hit).forEach((k) => { delete hit[k]; });
+            Object.assign(hit, cloned, { id: keepId });
+            if (keepParent) hit.parentId = keepParent;
+            if (keepGrp) hit.groupId = keepGrp;
+          }
+          updatedCount += 1;
+          pgChanged = true;
+        } else {
+          const newId = `${src.id}_p${pIdx}_${ts}_${sIdx}`;
+          idRemap.set(src.id, newId);
+          if (src.groupId && !grpRemap.has(src.groupId)) grpRemap.set(src.groupId, `${src.groupId}_p${pIdx}_${ts}`);
+          toAdd.push({ src, newId });
+        }
+      });
+
+      // 第二遍：克隆新增项并重映射 parentId / groupId
+      toAdd.forEach(({ src, newId }) => {
+        const cloned = JSON.parse(JSON.stringify(src));
+        cloned.id = newId;
+        if (cloned.parentId && idRemap.has(cloned.parentId)) cloned.parentId = idRemap.get(cloned.parentId);
+        if (cloned.groupId && grpRemap.has(cloned.groupId)) cloned.groupId = grpRemap.get(cloned.groupId);
+        pg.widgets.push(cloned);
+        addedCount += 1;
+        pgChanged = true;
+      });
+      if (pgChanged) pagesTouched += 1;
+    });
+
+    this.renderPageTabs?.();
+    showToast(`母版已同步至 ${pagesTouched} 个子页（更新 ${updatedCount} / 新增 ${addedCount}）`, "ok");
+    return { ok: true, pagesTouched, updatedCount, addedCount };
+  }
+
+  /** 打开「多子页公共母版组件一键增量同步器」弹窗 */
+  openSyncChromeModal() {
+    if ((this.pages?.length || 0) < 2) {
+      showToast("当前大屏不足 2 个子页", "info");
+      return;
+    }
+    const old = document.getElementById("biSyncChromeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biSyncChromeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>公共母版组件增量同步至全部子页</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bscClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>同步策略</span>
+            <select id="bscMode" class="input-sm">
+              <option value="overwrite" selected>完全同步 (内容 / 事件 / 坐标 / 样式全量更新)</option>
+              <option value="style_pos">仅同步坐标、尺寸与外观样式 (保留各页独立文案)</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bscCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bscRun">立即同步</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bscClose").onclick = close;
+    mask.querySelector("#bscCancel").onclick = close;
+    mask.querySelector("#bscRun").onclick = () => {
+      const res = this.syncSelectedChromeToAllPages({ mode: mask.querySelector("#bscMode").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴工业 SCADA 顶部告警分类统计：一键生成编组的「四级告警统计摘要计数器横条」并联动 alarm_level 变量
+   * @param {{theme?:"dark"|"light", varName?:string}} opts
+   */
+  generateAlarmCounterStrip(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const isLight = opts.theme === "light";
+    const varName = String(opts.varName || "alarm_level").trim().replace(/[^\w]/g, "_") || "alarm_level";
+
+    const ts = Date.now().toString(36);
+    const gid = `grp_acnt_${ts}`;
+    const maxZ = Math.max(25, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+    const defs = [
+      { key: "p1", label: "紧急告警", val: "critical", cnt: "2", color: "#EF4444", bg: isLight ? "#FEF2F2" : "rgba(127,29,29,0.55)" },
+      { key: "p2", label: "重要告警", val: "major", cnt: "5", color: "#F59E0B", bg: isLight ? "#FFFBEB" : "rgba(120,53,15,0.55)" },
+      { key: "p3", label: "一般预警", val: "minor", cnt: "12", color: "#3B82F6", bg: isLight ? "#EFF6FF" : "rgba(30,58,138,0.55)" },
+      { key: "p4", label: "运行提示", val: "info", cnt: "24", color: "#06B6D4", bg: isLight ? "#ECFEFF" : "rgba(22,78,99,0.55)" },
+    ];
+
+    this.snapshot("生成四级告警统计摘要计数器横条");
+    cfg.vars = Array.isArray(cfg.vars) ? cfg.vars : [];
+    if (!cfg.vars.some((v) => v && v.name === varName)) {
+      cfg.vars.push({ name: varName, label: "告警级别筛选", type: "string", defaultValue: "all", scope: "global" });
+    }
+
+    const cardW = 166;
+    const cardH = 54;
+    const gap = 12;
+    const startX = 24;
+    const startY = 76;
+    const created = [];
+
+    defs.forEach((d, idx) => {
+      const x = startX + idx * (cardW + gap);
+      created.push(
+        {
+          id: `w_ac_btn_${d.key}_${ts}`,
+          type: "ctrl_button",
+          title: `告警计数-${d.label}`,
+          groupId: gid,
+          x,
+          y: startY,
+          w: cardW,
+          h: cardH,
+          zIndex: maxZ + 2,
+          props: { label: `${d.label}  ${d.cnt}`, variant: "secondary" },
+          events: [{ on: "click", action: "set_var", varName, value: d.val }],
+          style: {
+            cardBg: d.bg,
+            borderColor: d.color,
+            borderWidth: 1,
+            borderRadius: 6,
+            color: isLight ? "#0F172A" : "#F8FAFC",
+            fontSize: 13,
+            bold: true,
+          },
+        },
+        {
+          id: `w_ac_led_${d.key}_${ts}`,
+          type: "ctrl_led",
+          title: `级别指示-${d.label}`,
+          groupId: gid,
+          x: x + 8,
+          y: startY + 15,
+          w: 24,
+          h: 24,
+          zIndex: maxZ + 4,
+          props: { label: "", onColor: d.color, color: d.color, state: true, pulse: idx === 0 },
+          style: { transparent: true },
+        }
+      );
+    });
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    created.forEach((w) => this.multiSelected.add(w.id));
+    this.selectedId = created[0].id;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成四级告警统计摘要横条（绑定筛选变量 ${varName}）`, "ok");
+    return { ok: true, groupId: gid, widgetIds: created.map((w) => w.id), varName };
+  }
+
+  /** 打开「一键生成四级告警统计摘要计数器横条」弹窗 */
+  openAlarmCounterModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biAlarmCntModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biAlarmCntModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成四级告警统计摘要计数器横条</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bacClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>外观主题</span>
+              <select id="bacTheme" class="input-sm">
+                <option value="dark" selected>深色指挥</option>
+                <option value="light">浅色商务</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>联动筛选变量</span>
+              <input id="bacVar" class="input-sm mono" value="alarm_level" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bacCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bacRun">生成计数横条</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bacClose").onclick = close;
+    mask.querySelector("#bacCancel").onclick = close;
+    mask.querySelector("#bacRun").onclick = () => {
+      const res = this.generateAlarmCounterStrip({
+        theme: mask.querySelector("#bacTheme").value,
+        varName: mask.querySelector("#bacVar").value,
       });
       if (res.ok) close();
     };

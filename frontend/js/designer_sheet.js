@@ -15308,6 +15308,8 @@ export class SheetDesigner {
       { id: "sheet_lock_policy", label: "工作表填报保护与「锁公式 / 仅开放选区填报」安全策略", kbd: "", kw: "保护 锁定 解锁 填报 公式保护 只读 sheet protection lock", run: () => this._openSheetLockPolicyModal() },
       { id: "qty_price_amount_col", label: "数量 × 单价派生「金额、含税额与加权平均单价」结算列", kbd: "", kw: "数量 单价 金额 含税 税率 结算 加权平均 qty price amount tax", run: () => this._openQtyPriceAmountModal() },
       { id: "trim_sheet_blanks", label: "工作表纯空白行 / 纯空白列与尾部冗余边界一键紧凑清理", kbd: "", kw: "空白行 空白列 瘦身 清理 紧缩 边界 空页 trim blanks bounds", run: () => this._openTrimSheetBlanksModal() },
+      { id: "build_sensitivity_sheet", label: "一键生成双变量「价格 × 销量」盈亏敏感性分析矩阵表 (What-If)", kbd: "", kw: "敏感性 盈亏 模拟运算表 单价 销量 利润 矩阵 sensitivity what-if", run: () => this._openSensitivityModal() },
+      { id: "percentile_quintile_col", label: "选区数值派生「相对中位比(%) + 五分位分层 (Top20%~末20%)」公式", kbd: "", kw: "分位数 五分位 百分位 中位数 对标 分层 quintile percentile rank", run: () => this._openPercentileQuintileModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -25208,6 +25210,294 @@ export class SheetDesigner {
         removeBlankCols: mask.querySelector("#stbCols").checked,
         shrinkBounds: mask.querySelector("#stbShrink").checked,
       });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 模拟运算表 (What-If Data Table)：一键生成双变量「单价 × 销量」5×5 盈亏敏感性分析动态公式新表
+   * @param {{basePrice?:number, unitCost?:number, baseQty?:number, fixedCost?:number, stepPct?:number, sheetName?:string}} opts
+   */
+  _buildSensitivityMatrixSheet(opts = {}) {
+    const sheets = this.report?.config?.sheets;
+    if (!Array.isArray(sheets)) return { ok: false };
+    const basePrice = Math.max(0.01, Number(opts.basePrice ?? 100));
+    const unitCost = Math.max(0, Number(opts.unitCost ?? 60));
+    const baseQty = Math.max(1, Number(opts.baseQty ?? 500));
+    const fixedCost = Math.max(0, Number(opts.fixedCost ?? 15000));
+    const stepPct = Math.max(1, Math.min(40, Number(opts.stepPct ?? 10)));
+    const rawName = String(opts.sheetName || "盈亏敏感性矩阵").trim() || "盈亏敏感性矩阵";
+
+    const existNames = new Set(sheets.map((s) => s.name));
+    let finalName = rawName;
+    let seq = 2;
+    while (existNames.has(finalName)) finalName = `${rawName}_${seq++}`;
+
+    const steps = [-2, -1, 0, 1, 2].map((k) => Number(((k * stepPct) / 100).toFixed(4)));
+    const cells = {};
+    const pHdr = { bold: true, align: "center", border: true, bg: "#1E3A5F", color: "#FFFFFF" };
+    const pVal = { format: "currency", align: "right", bold: true, border: true, bg: "#EFF6FF" };
+    const subHdr = { bold: true, align: "center", border: true, bg: "#334155", color: "#FFFFFF" };
+
+    // 第 0~1 行：顶部基准参数区 (A2=单价, C2=成本, E2=销量, G2=固定成本; B2/D2/F2/H2 放数值)
+    const params = [
+      ["基准单价", basePrice],
+      ["单位成本", unitCost],
+      ["基准销量", baseQty],
+      ["固定成本", fixedCost],
+    ];
+    params.forEach(([lbl, val], i) => {
+      cells[`0,${i * 2}`] = { value: lbl, style: { ...pHdr } };
+      cells[`0,${i * 2 + 1}`] = { value: val, style: { ...pVal, format: i === 2 ? "number2" : "currency" } };
+    });
+
+    // 第 2 行：矩阵标题说明；第 3 行：销量变动档位标签；第 4 行 (Excel 行5)：5 档销量公式
+    cells["2,0"] = { value: "净利润敏感性矩阵 (行:单价 / 列:销量)", style: { bold: true, color: "#0F172A" } };
+    cells["3,0"] = { value: "单价 \\ 销量档", style: { ...subHdr } };
+    cells["4,0"] = { value: "对应销量", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+
+    steps.forEach((f, j) => {
+      const c = j + 1;
+      const pctTxt = f === 0 ? "基准(0%)" : `${f > 0 ? "+" : ""}${Math.round(f * 100)}%`;
+      cells[`3,${c}`] = { value: pctTxt, style: { ...subHdr, bg: f === 0 ? "#1D4ED8" : "#334155" } };
+      cells[`4,${c}`] = {
+        value: `=ROUND(F1*${Number((1 + f).toFixed(4))}, 2)`,
+        style: { format: "number2", align: "right", bold: true, border: true, bg: "#F1F5F9" },
+      };
+    });
+
+    // 第 5~9 行 (Excel 行6~10)：5 档单价 × 5 档销量动态利润公式
+    let lossCells = 0;
+    let profitCells = 0;
+    steps.forEach((pf, i) => {
+      const r = 5 + i;
+      const xlR = r + 1;
+      const pValEst = basePrice * (1 + pf);
+      cells[`${r},0`] = {
+        value: `=ROUND(B1*${Number((1 + pf).toFixed(4))}, 2)`,
+        comment: `单价变动 ${pf >= 0 ? "+" : ""}${Math.round(pf * 100)}%`,
+        style: { format: "currency", align: "right", bold: true, border: true, bg: pf === 0 ? "#DBEAFE" : "#F8FAFC" },
+      };
+      steps.forEach((qf, j) => {
+        const c = j + 1;
+        const qColL = colToLetters(c);
+        const estProfit = (pValEst - unitCost) * (baseQty * (1 + qf)) - fixedCost;
+        if (estProfit < 0) lossCells += 1;
+        else profitCells += 1;
+        const isBase = pf === 0 && qf === 0;
+        const bg = isBase ? "#DBEAFE" : (estProfit < 0 ? "#FEE2E2" : "#F0FDF4");
+        const color = isBase ? "#1E3A8A" : (estProfit < 0 ? "#991B1B" : "#166534");
+        cells[`${r},${c}`] = {
+          value: `=ROUND((A${xlR}-D1)*${qColL}5-H1, 2)`,
+          style: { format: "currency", align: "right", bold: isBase, border: true, bg, color },
+        };
+      });
+    });
+
+    const baseProfit = Number(((basePrice - unitCost) * baseQty - fixedCost).toFixed(2));
+    this.snapshot(`生成双变量敏感性矩阵「${finalName}」`);
+    sheets.push({
+      name: finalName,
+      rows: 20,
+      cols: 10,
+      cells,
+      merges: [{ r1: 2, c1: 0, r2: 2, c2: 5 }],
+      colWidths: { "0": 124, "1": 112, "2": 112, "3": 112, "4": 112, "5": 112, "6": 96, "7": 112 },
+      rowHeights: { "0": 28, "3": 26, "4": 26 },
+      freeze: { row: 5, col: 1 },
+      freezeRow: 5,
+      repeatHeaderRows: 0,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 3, c1: 0, r2: 9, c2: 5 };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${finalName}」（基准利润 ${baseProfit}，盈利 ${profitCells} 格 / 亏损 ${lossCells} 格）`, "ok");
+    return { ok: true, sheetName: finalName, baseProfit, lossCells, profitCells };
+  }
+
+  /** 打开「双变量价格×销量盈亏敏感性分析矩阵表」弹窗 */
+  _openSensitivityModal() {
+    if (!this.report?.config?.sheets) return;
+    const old = document.getElementById("sheetSensModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetSensModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>双变量「价格 × 销量」盈亏敏感性矩阵</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ssnClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>基准单价</span><input id="ssnPrice" type="number" step="any" class="input-sm mono" value="100" /></label>
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>单位变动成本</span><input id="ssnCost" type="number" step="any" class="input-sm mono" value="60" /></label>
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>基准销量 / 电量</span><input id="ssnQty" type="number" step="any" class="input-sm mono" value="500" /></label>
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>期间固定成本</span><input id="ssnFixed" type="number" step="any" class="input-sm mono" value="15000" /></label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>情景变动步长</span>
+              <select id="ssnStep" class="input-sm mono">
+                <option value="5">±5% / ±10%</option>
+                <option value="10" selected>±10% / ±20%</option>
+                <option value="15">±15% / ±30%</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新工作表名</span>
+              <input id="ssnName" class="input-sm" value="盈亏敏感性矩阵" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ssnCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ssnRun">生成敏感性矩阵</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ssnClose").onclick = close;
+    mask.querySelector("#ssnCancel").onclick = close;
+    mask.querySelector("#ssnRun").onclick = () => {
+      const res = this._buildSensitivityMatrixSheet({
+        basePrice: Number(mask.querySelector("#ssnPrice").value),
+        unitCost: Number(mask.querySelector("#ssnCost").value),
+        baseQty: Number(mask.querySelector("#ssnQty").value),
+        fixedCost: Number(mask.querySelector("#ssnFixed").value),
+        stepPct: Number(mask.querySelector("#ssnStep").value),
+        sheetName: mask.querySelector("#ssnName").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 分位分层对标：基于选区数值列测算 P20/P40/P50/P60/P80，右侧派生「相对中位比(%)」与五分位嵌套 IF 档位公式列
+   * @param {{labelStyle?:"zh"|"q_code"}} opts
+   */
+  _addPercentileQuintileColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const srcCol = c1;
+    const ratioCol = c2 + 1;
+    const tierCol = c2 + 2;
+    const srcL = colToLetters(srcCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+    const samples = [];
+    for (let r = selR1; r <= selR2; r++) {
+      const n = parseN(cells[`${r},${srcCol}`]?.value);
+      if (n !== null) samples.push({ r, n });
+    }
+    if (samples.length < 3) {
+      showToast("请至少选中 3 行有效数值用于五分位分层分析", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    const sorted = samples.map((s) => s.n).sort((a, b) => a - b);
+    const q = (p) => {
+      const idx = (sorted.length - 1) * p;
+      const i0 = Math.floor(idx);
+      const i1 = Math.min(sorted.length - 1, Math.ceil(idx));
+      return Number((sorted[i0] + (sorted[i1] - sorted[i0]) * (idx - i0)).toFixed(4));
+    };
+    const p20 = q(0.2);
+    const p40 = q(0.4);
+    const p50 = q(0.5);
+    const p60 = q(0.6);
+    const p80 = q(0.8);
+    const labels = opts.labelStyle === "q_code"
+      ? ["Q5(头部)", "Q4", "Q3", "Q2", "Q1(尾部)"]
+      : ["Top20%", "次优", "中位", "待提升", "末20%"];
+
+    this.snapshot(`派生五分位分层与中位对标公式 (${samples.length} 行)`);
+    if (tierCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = tierCol + 1;
+
+    const hitSet = new Set(samples.map((s) => s.r));
+    const hdrRow = !hitSet.has(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${ratioCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${srcCol}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${ratioCol}`] = { value: "相对中位(%)", comment: `中位数 P50 = ${p50}`, style: { ...hdrStyle } };
+      cells[`${hdrRow},${tierCol}`] = { value: "五分位档位", comment: `P20=${p20} / P40=${p40} / P60=${p60} / P80=${p80}`, style: { ...hdrStyle } };
+    }
+
+    const tierPalettes = [
+      { bg: "#DCFCE7", color: "#166534" },
+      { bg: "#DBEAFE", color: "#1E40AF" },
+      { bg: "#F1F5F9", color: "#334155" },
+      { bg: "#FEF3C7", color: "#92400E" },
+      { bg: "#FEE2E2", color: "#991B1B" },
+    ];
+
+    samples.forEach(({ r, n }) => {
+      const ref = `${srcL}${r + 1}`;
+      cells[`${r},${ratioCol}`] = {
+        value: p50 === 0 ? 0 : `=ROUND(${ref}/${p50}*100, 1)`,
+        style: { format: "number2", align: "right", border: true },
+      };
+      const tierIdx = n >= p80 ? 0 : (n >= p60 ? 1 : (n >= p40 ? 2 : (n >= p20 ? 3 : 4)));
+      cells[`${r},${tierCol}`] = {
+        value: `=IF(${ref}>=${p80}, "${labels[0]}", IF(${ref}>=${p60}, "${labels[1]}", IF(${ref}>=${p40}, "${labels[2]}", IF(${ref}>=${p20}, "${labels[3]}", "${labels[4]}"))))`,
+        style: { align: "center", bold: true, border: true, ...tierPalettes[tierIdx] },
+      };
+    });
+
+    this.sel = { r1: selR1, c1: ratioCol, r2: selR2, c2: tierCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成相对中位比与五分位分层公式（中位数 ${p50}）`, "ok");
+    return { ok: true, ratioCol, tierCol, formulaCount: samples.length, quantiles: { p20, p40, p50, p60, p80 } };
+  }
+
+  /** 打开「选区数值五分位分层与相对中位比公式」弹窗 */
+  _openPercentileQuintileModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetQuintileModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetQuintileModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>五分位分层 (Q1~Q5) 与中位对标公式</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sqtClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>分位标签命名风格</span>
+            <select id="sqtStyle" class="input-sm">
+              <option value="zh" selected>中文业务分层 (Top20% / 次优 / 中位 / 待提升 / 末20%)</option>
+              <option value="q_code">统计分位编码 (Q5头部 / Q4 / Q3 / Q2 / Q1尾部)</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sqtCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sqtRun">生成分位公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sqtClose").onclick = close;
+    mask.querySelector("#sqtCancel").onclick = close;
+    mask.querySelector("#sqtRun").onclick = () => {
+      const res = this._addPercentileQuintileColumn({ labelStyle: mask.querySelector("#sqtStyle").value });
       if (res.ok) close();
     };
   }

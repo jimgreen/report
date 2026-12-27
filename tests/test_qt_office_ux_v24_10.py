@@ -13499,6 +13499,239 @@ console.log("ROUND60_NODE_PASS");
     assert "新能源场站托管运维 SLA 响应承诺表" in html_s and "设备可利用率 ≥99.2%" in html_s
 
 
+def test_round61_qt_syncchrome_alarmcnt_sheet_sens_quintile_and_doc_links_archbom_e2e():
+    """第 61 轮：Qt 多页公共母版增量同步与四级告警计数条 + Excel 双变量敏感性矩阵与五分位分层公式 + Word 外链清点与软硬件部署表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 多子页公共母版增量同步 (首次新增 + 二次原地更新不重复) + 四级告警计数横条
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.renderPageTabs = () => {};
+scr.dashboard = {
+  id: 61,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    vars: [],
+    pages: [
+      { name: "总览页", widgets: [{ id: "hdr1", type: "text", title: "公共顶栏", x: 0, y: 0, w: 1920, h: 60, text: "能源集控中心 V1" }] },
+      { name: "储能页", widgets: [{ id: "ch2", type: "line", title: "SOC曲线", x: 40, y: 100, w: 600, h: 300 }] },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "hdr1";
+const sy1 = scr.syncSelectedChromeToAllPages({ mode: "overwrite" });
+assert.equal(sy1.ok, true);
+assert.equal(sy1.addedCount, 1);
+assert.equal(scr.pages[1].widgets.length, 2);
+
+// 修改主页母版后再次增量同步：应原地更新而非重复新增
+scr.pages[0].widgets[0].text = "能源集控中心 V2";
+scr.pages[0].widgets[0].h = 68;
+const sy2 = scr.syncSelectedChromeToAllPages({ mode: "overwrite" });
+assert.equal(sy2.ok, true);
+assert.equal(sy2.updatedCount, 1);
+assert.equal(sy2.addedCount, 0);
+assert.equal(scr.pages[1].widgets.length, 2);
+assert.equal(scr.pages[1].widgets[1].text, "能源集控中心 V2");
+assert.equal(scr.pages[1].widgets[1].h, 68);
+
+const ac = scr.generateAlarmCounterStrip({ theme: "dark", varName: "alarm_level" });
+assert.equal(ac.ok, true);
+assert.equal(ac.widgetIds.length, 8); // 4 按钮卡 + 4 指示灯
+assert.ok(scr.dashboard.config.vars.some((v) => v.name === "alarm_level" && v.defaultValue === "all"));
+
+// 2. Excel 双变量盈亏敏感性矩阵表 + 五分位分层与中位对标双列公式
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 61,
+  config: {
+    sheets: [{
+      name: "绩效分",
+      rows: 8, cols: 6,
+      cells: {
+        "0,0": { value: "场站" }, "0,1": { value: "评分" },
+        "1,0": { value: "S1" }, "1,1": { value: 10 },
+        "2,0": { value: "S2" }, "2,1": { value: 30 },
+        "3,0": { value: "S3" }, "3,1": { value: 50 },
+        "4,0": { value: "S4" }, "4,1": { value: 70 },
+        "5,0": { value: "S5" }, "5,1": { value: 90 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 5, c2: 1 };
+const pq = rpt._addPercentileQuintileColumn({ labelStyle: "zh" });
+assert.equal(pq.ok, true);
+assert.equal(pq.formulaCount, 5);
+assert.equal(pq.quantiles.p50, 50);
+assert.equal(rpt.sheet.cells["5,2"].value, "=ROUND(B6/50*100, 1)");
+assert.ok(String(rpt.sheet.cells["5,3"].value).includes('"Top20%"'));
+assert.equal(rpt.sheet.cells["5,3"].style.bg, "#DCFCE7");
+assert.equal(rpt.sheet.cells["1,3"].style.bg, "#FEE2E2");
+
+const sm = rpt._buildSensitivityMatrixSheet({ basePrice: 100, unitCost: 60, baseQty: 500, fixedCost: 15000, stepPct: 10, sheetName: "盈亏敏感性" });
+assert.equal(sm.ok, true);
+assert.equal(sm.baseProfit, 5000);
+assert.ok(sm.lossCells > 0 && sm.profitCells > 0);
+assert.equal(rpt.sheet.name, "盈亏敏感性");
+assert.equal(rpt.sheet.cells["7,3"].value, "=ROUND((A8-D1)*D5-H1, 2)");
+assert.equal(rpt.sheet.cells["7,3"].style.bg, "#DBEAFE"); // 基准格高亮
+
+// 3. Word 全文外链/邮箱/电话清点提取表 + 信创软硬件部署架构表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、参考与联络" },
+    { id: "p1", type: "paragraph", text: "平台地址 https://ems.example.com/v2，技术支持 ops@example.com，值班电话 13800138000。" },
+    {
+      id: "t1", type: "table", title: "附表",
+      staticGrid: {
+        rows: 1, cols: 2, colWidths: { "0": 150, "1": 220 },
+        cells: { "0,0": { display: "备选电话 010-88886666" }, "0,1": { display: "重复邮箱 ops@example.com" } },
+      },
+    },
+  ],
+};
+const lc = doc._extractLinksAndContactsTable({ title: "参考链接与联系方式清单表" });
+assert.equal(lc.ok, true);
+assert.equal(lc.count, 4); // 1 URL + 1 邮箱(计2次) + 2 电话
+const emailItem = lc.items.find((x) => x.kind === "邮箱");
+assert.equal(emailItem.count, 2);
+const lcTbl = doc.config.blocks.find((b) => b.id === lc.tableId);
+assert.equal(lcTbl.staticGrid.rows, 5);
+
+const ab = doc._insertArchHardwareBomTable({ preset: "xinchuang" });
+assert.equal(ab.ok, true);
+assert.equal(ab.rowCount, 3);
+const abTbl = doc.config.blocks.find((b) => b.id === ab.tableId);
+assert.equal(abTbl.staticGrid.rows, 4);
+assert.equal(abTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(abTbl.staticGrid.colWidths), false);
+assert.equal(abTbl.staticGrid.cells["1,3"].display, "双活集群");
+assert.equal(abTbl.staticGrid.cells["1,3"].style.bg, "#DCFCE7");
+
+// 4. 三端命令面板均收录第 61 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("sync_shared_chrome") && scrIds.includes("gen_alarm_counters"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("build_sensitivity_sheet") && shIds.includes("percentile_quintile_col"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("extract_links_contacts") && docIds.includes("insert_arch_bom_tbl"));
+
+console.log("ROUND61_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-61 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND61_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：双变量敏感性矩阵 + 五分位嵌套 IF 公式精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "敏感性与分位",
+            "rows": 11, "cols": 8,
+            "cells": {
+                "0,0": {"value": "基准单价"}, "0,1": {"value": 100}, "0,2": {"value": "单位成本"}, "0,3": {"value": 60}, "0,4": {"value": "基准销量"}, "0,5": {"value": 500}, "0,6": {"value": "固定成本"}, "0,7": {"value": 15000},
+                "4,1": {"value": "=ROUND(F1*0.8, 2)"}, "4,3": {"value": "=ROUND(F1*1, 2)"}, "4,5": {"value": "=ROUND(F1*1.2, 2)"},
+                "5,0": {"value": "=ROUND(B1*0.8, 2)"}, "5,1": {"value": "=ROUND((A6-D1)*B5-H1, 2)"},
+                "7,0": {"value": "=ROUND(B1*1, 2)"}, "7,3": {"value": "=ROUND((A8-D1)*D5-H1, 2)"},
+                "9,0": {"value": "=ROUND(B1*1.2, 2)"}, "9,5": {"value": "=ROUND((A10-D1)*F5-H1, 2)"},
+                "10,0": {"value": 90}, "10,1": {"value": "=ROUND(A11/50*100, 1)"}, "10,2": {"value": '=IF(A11>=74, "Top20%", IF(A11>=58, "次优", IF(A11>=42, "中位", IF(A11>=26, "待提升", "末20%"))))'},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["B6"].value) - (-7000.0)) < 1e-6  # (80-60)*400 - 15000 = -7000
+    assert abs(float(ws["D8"].value) - 5000.0) < 1e-6     # (100-60)*500 - 15000 = 5000
+    assert abs(float(ws["F10"].value) - 21000.0) < 1e-6   # (120-60)*600 - 15000 = 21000
+    assert abs(float(ws["B11"].value) - 180.0) < 1e-6
+    assert ws["C11"].value == "Top20%"
+
+    # 6. Word 信创软硬件部署配置表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_abom", "type": "table", "title": "信创国产化软硬件适配资源清单表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 112, "1": 146, "2": 48, "3": 76, "4": 124, "5": 98},
+                "cells": {
+                    "0,0": {"display": "组件层级"}, "0,1": {"display": "国产化选型规格"}, "0,2": {"display": "数量"}, "0,3": {"display": "架构形态"}, "0,4": {"display": "适配版本 / 生态"}, "0,5": {"display": "验证状态"},
+                    "1,0": {"display": "国产服务器整机"}, "1,1": {"display": "鲲鹏 920 / 海光 64C 128G"}, "1,2": {"display": "2"}, "1,3": {"display": "双活集群", "style": {"bg": "#DCFCE7", "bold": True}}, "1,4": {"display": "银河麒麟 V10 SP3"}, "1,5": {"display": "已通过互认证"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round61_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 信创国产化软硬件适配资源清单表" in xml_s and "鲲鹏 920" in xml_s and "DCFCE7" in xml_s
+    html_s = export_document_to_html(d_out, title="round61_doc").decode("utf-8")
+    assert "信创国产化软硬件适配资源清单表" in html_s and "银河麒麟 V10 SP3" in html_s
+
+
+
 
 
 
