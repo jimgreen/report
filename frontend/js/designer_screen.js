@@ -5649,6 +5649,8 @@ export class ScreenDesigner {
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
       { id: "gen_nav", label: "一键生成多子页顶部导航按钮条", kbd: "", kw: "导航 子页 按钮 switch_page", run: () => this.openGeneratePageNavModal() },
+      { id: "gen_side_nav", label: "一键生成左侧竖向「多子页侧边导航栏」 (可同步全页)", kbd: "", kw: "侧边栏 左侧 导航 菜单 竖向 sidebar nav switch_page", run: () => this.openSideNavBarModal() },
+      { id: "vars_preset_io", label: "全大屏内存变量工况预设 JSON 导出 / 导入切换", kbd: "", kw: "变量 工况 预设 场景 导出 导入 vars preset scenario json", run: () => this.openVarsPresetModal() },
       { id: "gen_status_bar", label: "一键生成底部标准 QStatusBar 状态栏 (灯/变量/时钟)", kbd: "", kw: "状态栏 底部 时钟 指示灯 statusbar qstatusbar", run: () => this.generateStatusBar() },
       { id: "gen_header_banner", label: "一键生成顶部「标准指挥主标题栏」 (标题/副标/时钟)", kbd: "", kw: "标题栏 顶部 横幅 时钟 主标题 banner header", run: () => this.openHeaderBannerModal() },
       { id: "snippet_io", label: "选中组件模板片段 JSON 跨大屏导出 / 导入 (含联动)", kbd: "", kw: "片段 模板 导出 导入 复用 跨大屏 json snippet", run: () => this.openSnippetIoModal() },
@@ -9735,6 +9737,306 @@ export class ScreenDesigner {
     };
     mask.querySelector("#bsioImport").onclick = () => {
       const res = this.importSelectionSnippetJson(area.value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴企业级 SCADA / 监控台左侧菜单布局：一键生成左侧竖向多子页侧边导航栏（底座 shape + 纵向等距子页切换按钮 + 自动连线 switch_page），
+   * 可选自动同步铺设至全部子页并各自高亮对应当前页（单步撤销）
+   * @param {object} opts { width?: number, theme?: 'dark'|'light', topOffset?: number, syncAllPages?: boolean }
+   */
+  generateSideNavBar(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, createdCount: 0, pagesTouched: 0 };
+    const cfg = this.dashboard.config;
+    const pages = this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }];
+    const ch = Math.max(300, Number(cfg.canvas?.height || cfg.height || 720));
+    const navW = Math.max(110, Math.min(260, Math.round(Number(opts.width || 164))));
+    const topY = Math.max(0, Math.min(120, Math.round(Number(opts.topOffset ?? 0))));
+    const theme = opts.theme === "light" ? "light" : "dark";
+    const syncAll = opts.syncAllPages !== false;
+
+    const pal = theme === "dark"
+      ? { bg: "#0F172A", border: "#1E293B", btnBg: "#1E293B", btnColor: "#CBD5E1", actBg: "#2563EB", actColor: "#FFFFFF" }
+      : { bg: "#F8FAFC", border: "#E2E8F0", btnBg: "#FFFFFF", btnColor: "#334155", actBg: "#EFF6FF", actColor: "#1D4ED8" };
+
+    const targetPageIndices = syncAll
+      ? pages.map((_, i) => i)
+      : [Number(this.activePageIdx || 0)];
+
+    this.snapshot(`生成左侧竖向侧边导航栏 (${targetPageIndices.length} 页)`);
+    if (!Array.isArray(cfg.interactions)) cfg.interactions = [];
+    const ts = Date.now().toString(36);
+    const defBtnStyle = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("ctrl_button") || {}) : {};
+    let createdCount = 0;
+    let firstCreatedIds = [];
+
+    targetPageIndices.forEach((pIdx) => {
+      const pg = pages[pIdx];
+      if (!pg) return;
+      if (!Array.isArray(pg.widgets)) pg.widgets = [];
+      let maxZ = Math.max(...pg.widgets.map((w) => Number(w.zIndex || 1)), 1);
+      const grpId = `grp_snav_${ts}_p${pIdx}`;
+      const bgId = `w_snav_bg_${ts}_p${pIdx}`;
+      const pageCreated = [bgId];
+
+      pg.widgets.push({
+        id: bgId,
+        type: "shape",
+        title: "侧边导航底座",
+        objectName: `sideNavBg_p${pIdx}_${ts.slice(-3)}`,
+        groupId: grpId,
+        x: 0,
+        y: topY,
+        w: navW,
+        h: Math.max(160, ch - topY),
+        zIndex: ++maxZ,
+        style: { shapeType: "rect", bg: pal.bg, borderColor: pal.border, borderWidth: 1, borderRadius: 0 },
+      });
+      createdCount++;
+
+      const btnH = 36;
+      const gap = 8;
+      const padX = 12;
+      pages.forEach((dstPg, dstIdx) => {
+        const btnId = `w_snav_b_${ts}_p${pIdx}_${dstIdx}`;
+        const isCur = dstIdx === pIdx;
+        const label = String(dstPg.name || `子页 ${dstIdx + 1}`).trim();
+        pg.widgets.push({
+          id: btnId,
+          type: "ctrl_button",
+          title: label,
+          objectName: `btnSideNav_${pIdx}_${dstIdx}_${ts.slice(-3)}`,
+          groupId: grpId,
+          x: padX,
+          y: topY + 14 + dstIdx * (btnH + gap),
+          w: navW - padX * 2,
+          h: btnH,
+          zIndex: ++maxZ,
+          style: {
+            ...defBtnStyle,
+            label,
+            variant: isCur ? "primary" : "secondary",
+            bg: isCur ? pal.actBg : pal.btnBg,
+            color: isCur ? pal.actColor : pal.btnColor,
+            align: "left",
+          },
+        });
+        cfg.interactions.push({
+          id: `ix_snav_${ts}_p${pIdx}_${dstIdx}`,
+          sourceId: btnId,
+          signal: "onClick",
+          slot: "switch_page",
+          targetId: "",
+          params: { pageIndex: dstIdx, pageName: label },
+        });
+        pageCreated.push(btnId);
+        createdCount++;
+      });
+
+      if (pIdx === Number(this.activePageIdx || 0)) firstCreatedIds = pageCreated;
+    });
+
+    if (firstCreatedIds.length) {
+      this.selectedId = firstCreatedIds[0];
+      this.multiSelected = new Set(firstCreatedIds);
+    }
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已生成左侧竖向侧边导航栏（覆盖 ${targetPageIndices.length} 个子页，共 ${createdCount} 个组件）`, "ok");
+    return { ok: true, createdCount, pagesTouched: targetPageIndices.length, createdIds: firstCreatedIds };
+  }
+
+  /** 打开「一键生成左侧竖向侧边导航栏」弹窗 */
+  openSideNavBarModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biSideNavModal");
+    if (old) old.remove();
+    const pgCnt = (this.pages || []).length || 1;
+    const mask = document.createElement("div");
+    mask.id = "biSideNavModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成左侧竖向侧边导航栏 (${pgCnt} 子页)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bsnvClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>侧栏主题风格</span>
+              <select id="bsnvTheme" class="input-sm">
+                <option value="dark" selected>深蓝工业指挥风</option>
+                <option value="light">极简浅灰商务风</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>侧栏宽度</span>
+              <select id="bsnvWidth" class="input-sm mono">
+                <option value="144">144 px（紧凑）</option>
+                <option value="164" selected>164 px（标准）</option>
+                <option value="196">196 px（宽屏）</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>顶部避让高度（留给顶部主标题栏）</span>
+            <select id="bsnvTop" class="input-sm mono">
+              <option value="0">0 px（顶天立地）</option>
+              <option value="60" selected>60 px（避让顶部标题栏）</option>
+              <option value="72">72 px</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="bsnvSyncAll" checked /> 同步铺设至全部 ${pgCnt} 个子页（各页自动高亮自身）
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bsnvCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bsnvRun">生成侧边栏</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bsnvClose").onclick = close;
+    mask.querySelector("#bsnvCancel").onclick = close;
+    mask.querySelector("#bsnvRun").onclick = () => {
+      const res = this.generateSideNavBar({
+        theme: mask.querySelector("#bsnvTheme").value,
+        width: Number(mask.querySelector("#bsnvWidth").value || 164),
+        topOffset: Number(mask.querySelector("#bsnvTop").value || 0),
+        syncAllPages: mask.querySelector("#bsnvSyncAll").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 SCADA 工况快照：导出当前大屏全部内存变量 (config.vars + config.varSchema) 为标准 JSON 预设方案
+   */
+  exportVarsSnapshotJson() {
+    if (!this.dashboard?.config) return { ok: false, varCount: 0, json: "" };
+    const cfg = this.dashboard.config;
+    const vars = (cfg.vars && typeof cfg.vars === "object" && !Array.isArray(cfg.vars)) ? JSON.parse(JSON.stringify(cfg.vars)) : {};
+    const varSchema = Array.isArray(cfg.varSchema) ? JSON.parse(JSON.stringify(cfg.varSchema)) : [];
+    const payload = {
+      schema: "report_screen_vars_v1",
+      exportedAt: new Date().toISOString(),
+      vars,
+      varSchema,
+    };
+    return { ok: true, varCount: Object.keys(vars).length, schemaCount: varSchema.length, json: JSON.stringify(payload, null, 2) };
+  }
+
+  /**
+   * 导入内存变量工况预设 JSON：支持「合并更新 (merge)」与「整套替换 (replace)」两种模式（单步撤销）
+   * @param {string|object} rawJson
+   * @param {"merge"|"replace"} mode
+   */
+  importVarsSnapshotJson(rawJson, mode = "merge") {
+    if (!this.dashboard?.config) return { ok: false, varCount: 0 };
+    let parsed = null;
+    try {
+      parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+    } catch {
+      showToast("变量预设 JSON 格式有误，无法解析", "warn");
+      return { ok: false, varCount: 0 };
+    }
+    const inVars = (parsed?.vars && typeof parsed.vars === "object" && !Array.isArray(parsed.vars))
+      ? parsed.vars
+      : (parsed && typeof parsed === "object" && !Array.isArray(parsed) && !parsed.schema ? parsed : null);
+    if (!inVars) {
+      showToast("JSON 中未包含有效的 vars 键值对象", "warn");
+      return { ok: false, varCount: 0 };
+    }
+    const inSchema = Array.isArray(parsed?.varSchema) ? parsed.varSchema : null;
+    const isReplace = mode === "replace";
+    const cfg = this.dashboard.config;
+
+    this.snapshot(isReplace ? "整套替换内存变量工况预设" : "合并导入内存变量工况预设");
+    if (isReplace) {
+      cfg.vars = JSON.parse(JSON.stringify(inVars));
+      if (inSchema) cfg.varSchema = JSON.parse(JSON.stringify(inSchema));
+    } else {
+      cfg.vars = { ...(cfg.vars && typeof cfg.vars === "object" ? cfg.vars : {}), ...JSON.parse(JSON.stringify(inVars)) };
+      if (inSchema && inSchema.length) {
+        const curArr = Array.isArray(cfg.varSchema) ? cfg.varSchema : [];
+        const byKey = new Map(curArr.map((it) => [it?.key, it]));
+        inSchema.forEach((it) => { if (it?.key) byKey.set(it.key, JSON.parse(JSON.stringify(it))); });
+        cfg.varSchema = [...byKey.values()];
+      }
+    }
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    const total = Object.keys(cfg.vars || {}).length;
+    showToast(`已${isReplace ? "整套替换" : "合并导入"}工况变量预设（当前共 ${total} 个变量）`, "ok");
+    return { ok: true, varCount: total, importedKeys: Object.keys(inVars).length, mode: isReplace ? "replace" : "merge" };
+  }
+
+  /** 打开「内存变量工况预设 JSON 导出 / 导入」弹窗 */
+  openVarsPresetModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biVarsPresetModal");
+    if (old) old.remove();
+    const exp = this.exportVarsSnapshotJson();
+    const mask = document.createElement("div");
+    mask.id = "biVarsPresetModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:540px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>内存变量工况预设 JSON 导出 / 导入 (${exp.varCount} 项)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bvpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>导入模式</span>
+            <select id="bvpMode" class="input-sm">
+              <option value="merge" selected>合并更新（保留未列出变量，更新同名默认值）</option>
+              <option value="replace">整套替换（覆盖清空当前全部旧变量）</option>
+            </select>
+          </label>
+          <div id="bvpDangerWarn" style="display:none;padding:6px 8px;border-radius:4px;background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA;">
+            整套替换将移除 JSON 中未包含的旧内存变量（执行后可 Ctrl+Z 撤销）。
+          </div>
+          <textarea id="bvpArea" class="mono" style="width:100%;height:240px;font-size:11px;line-height:1.45;padding:8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-surface);color:var(--text-primary);resize:vertical;"></textarea>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bvpCopy">复制预设 JSON</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="bvpCancel">取消</button>
+            <button type="button" class="btn btn-xs btn-primary" id="bvpApply">应用导入</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const area = mask.querySelector("#bvpArea");
+    const modeSel = mask.querySelector("#bvpMode");
+    const warnEl = mask.querySelector("#bvpDangerWarn");
+    const applyBtn = mask.querySelector("#bvpApply");
+    const cancelBtn = mask.querySelector("#bvpCancel");
+    area.value = exp.json;
+    const syncMode = () => {
+      const rep = modeSel.value === "replace";
+      warnEl.style.display = rep ? "block" : "none";
+      applyBtn.textContent = rep ? "确认整套替换" : "应用导入";
+      applyBtn.className = rep ? "btn btn-xs btn-danger" : "btn btn-xs btn-primary";
+      if (rep) cancelBtn.focus();
+    };
+    modeSel.onchange = syncMode;
+    syncMode();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bvpClose").onclick = close;
+    cancelBtn.onclick = close;
+    mask.querySelector("#bvpCopy").onclick = async () => {
+      try { await navigator.clipboard?.writeText(area.value); showToast("已复制内存变量工况 JSON", "ok"); }
+      catch { area.select(); document.execCommand?.("copy"); showToast("已复制内存变量工况 JSON", "ok"); }
+    };
+    applyBtn.onclick = () => {
+      const res = this.importVarsSnapshotJson(area.value, modeSel.value);
       if (res.ok) close();
     };
   }

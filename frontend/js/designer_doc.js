@@ -19482,6 +19482,8 @@ export class DocDesigner {
       { id: "auto_num_captions", label: "全文图 / 表题注按序自动重编号 (消除跳号错号)", kbd: "", kw: "题注 图表 编号 表1 图1 重排 caption figure table", run: () => this._autoNumberCaptions() },
       { id: "audit_cross_refs", label: "全文图 / 表交叉引用越界体检 (见表N / 如图N)", kbd: "", kw: "交叉引用 体检 越界 见表 如图 cross reference audit", run: () => this._openCrossRefAuditModal() },
       { id: "audit_long_sent", label: "全文超长句子可读性体检与一键定位 (>60字)", kbd: "", kw: "长句 可读性 精简 体检 审校 long sentence", run: () => this._openLongSentencesModal() },
+      { id: "audit_doc_todos", label: "全文与表格未完稿占位符体检与直达定位 (TODO/待定/请填写)", kbd: "", kw: "待办 未完稿 占位符 终审 核查 todo tbd 待补充 请填写", run: () => this._openDocTodoAuditModal() },
+      { id: "insert_option_compare", label: "一键插入「多方案比选 / 供应商评审 / 利弊分析矩阵表」", kbd: "", kw: "方案 比选 对比 供应商 利弊 pros cons comparison", run: () => this._openOptionCompareModal() },
       { id: "global_line_spacing", label: "全文正文段落行距与段间距一键套用标准预设", kbd: "", kw: "行距 段间距 排版 1.5倍 公文 报告 line spacing", run: () => this._openGlobalSpacingModal() },
       { id: "global_font_preset", label: "全文正文一键套用标准中文字体与字号预设 (仿宋/雅黑/宋体)", kbd: "", kw: "字体 字号 仿宋 微软雅黑 宋体 公文 font preset", run: () => this._openGlobalFontModal() },
       { id: "batch_repeat_hdr", label: "全文所有静态表格一键开启「跨页重复表头」与打印规整", kbd: "", kw: "跨页 重复 表头 打印 表格 tblHeader repeat header", run: () => this._batchEnableRepeatHeaderTables() },
@@ -23501,6 +23503,285 @@ export class DocDesigner {
     mask.querySelector("#dswCancel").onclick = close;
     mask.querySelector("#dswRun").onclick = () => {
       const res = this._insertSwotMatrixTable({ preset: mask.querySelector("#dswPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word / IDE 交付前终审体检：扫描全文段落、标题、提示框与全部静态表格，
+   * 精准检出残留的未完稿占位标记（TODO / TBD / 待定 / 待补充 / 请填写 / XXX / ??? 及自定义关键词），返回章节归属与定位信息
+   * @param {string[]} extraKeywords
+   */
+  _auditDocumentTodos(extraKeywords = []) {
+    const blks = this.config?.blocks || [];
+    const baseTokens = ["TODO", "FIXME", "TBD", "待定", "待补充", "待确认", "待完善", "请填写", "XXX", "???"];
+    const extras = (Array.isArray(extraKeywords) ? extraKeywords : String(extraKeywords || "").split(/[,，;\s]+/))
+      .map((s) => String(s || "").trim())
+      .filter(Boolean);
+    const tokens = [...new Set([...baseTokens, ...extras])];
+    const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pat = new RegExp(`(${tokens.map(escRe).join("|")})`, "gi");
+
+    const hits = [];
+    let curSection = "正文";
+    const inspectText = (blockId, kindLabel, text) => {
+      if (typeof text !== "string" || !text) return;
+      const matches = [...text.matchAll(pat)];
+      if (!matches.length) return;
+      const uniq = [...new Set(matches.map((m) => m[0]))];
+      const firstIdx = matches[0].index || 0;
+      const snippet = text.slice(Math.max(0, firstIdx - 12), Math.min(text.length, firstIdx + 36)).replace(/\s+/g, " ").trim();
+      hits.push({
+        blockId,
+        section: curSection,
+        kind: kindLabel,
+        tokens: uniq,
+        count: matches.length,
+        snippet,
+      });
+    };
+
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "heading" && String(b.text || "").trim()) {
+        curSection = String(b.text).trim();
+        inspectText(b.id, "标题", b.text);
+        return;
+      }
+      if (["paragraph", "callout", "quote"].includes(b.type)) {
+        inspectText(b.id, b.type === "callout" ? "提示框" : "正文", b.text || "");
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        Object.entries(b.staticGrid.cells).forEach(([coord, cell]) => {
+          const txt = String(cell?.display ?? cell?.value ?? "");
+          if (txt) inspectText(b.id, `表格(${coord})`, txt);
+        });
+      }
+    });
+
+    return { ok: true, totalHits: hits.reduce((a, h) => a + h.count, 0), itemCount: hits.length, hits };
+  }
+
+  /** 打开「全文与表格未完稿占位符体检」弹窗（支持点击任意条目直达定位） */
+  _openDocTodoAuditModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docTodoAuditModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docTodoAuditModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:620px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>交付前未完稿占位符体检 <span id="dtaCount" class="mono" style="font-size:11px;color:var(--text-tertiary);"></span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dtaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="dtaExtra" class="input-sm" placeholder="追加自定义检查词（逗号分隔，如：暂定,待核实）" />
+            <button type="button" class="btn btn-xs btn-primary" id="dtaScan" style="flex-shrink:0;">重新扫描</button>
+          </div>
+          <div style="max-height:300px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;border-collapse:collapse;">
+              <thead>
+                <tr>
+                  <th style="width:110px;">章节</th>
+                  <th style="width:82px;text-align:center;">位置</th>
+                  <th style="width:90px;text-align:center;">命中标记</th>
+                  <th>上下文摘录</th>
+                  <th style="width:58px;text-align:center;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="dtaBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="dtaOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const tbody = mask.querySelector("#dtaBody");
+    const cntEl = mask.querySelector("#dtaCount");
+    const extraInp = mask.querySelector("#dtaExtra");
+    const close = () => mask.remove();
+    const runScan = () => {
+      const res = this._auditDocumentTodos(extraInp.value);
+      cntEl.textContent = res.totalHits ? `(${res.totalHits} 处待处理)` : "(0 处 · 完稿清洁)";
+      if (!res.hits.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:#15803D;padding:14px;">✓ 全文与静态表格未检出未完稿占位符</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = res.hits.map((h, i) => `
+        <tr>
+          <td>${esc(h.section.slice(0, 14))}</td>
+          <td style="text-align:center;">${esc(h.kind)}</td>
+          <td class="mono" style="text-align:center;color:#B91C1C;font-weight:600;">${esc(h.tokens.join("/"))}</td>
+          <td>${esc(h.snippet)}</td>
+          <td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-dta-jump="${i}">定位</button></td>
+        </tr>`).join("");
+      tbody.querySelectorAll("[data-dta-jump]").forEach((btn) => {
+        btn.onclick = () => {
+          const hit = res.hits[Number(btn.dataset.dtaJump)];
+          if (!hit) return;
+          this.selectedId = hit.blockId;
+          this.renderStage?.();
+          const el = this._getSurface?.()?.querySelector(`[data-blk-id="${CSS.escape(hit.blockId)}"]`);
+          el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+          close();
+        };
+      });
+    };
+    runScan();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dtaClose").onclick = close;
+    mask.querySelector("#dtaOk").onclick = close;
+    mask.querySelector("#dtaScan").onclick = runScan;
+  }
+
+  /**
+   * 借鉴可研与技术选型报告高频比选结构：一键插入「多方案比选 / 供应商综合评审 / 利弊决策矩阵表」
+   * （规范字典 colWidths、跨页重复表头、自动题注、推荐方案列淡绿高亮，单步撤销）
+   * @param {object} opts { preset?: 'tech'|'vendor'|'proscons' }
+   */
+  _insertOptionComparisonTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入方案比选表", "warn");
+      return { ok: false };
+    }
+    const preset = ["tech", "vendor", "proscons"].includes(opts.preset) ? opts.preset : "tech";
+    const tplMap = {
+      tech: {
+        title: "技术路线方案综合比选表",
+        hdrs: ["评估维度", "方案 A（推荐）", "方案 B（备选）", "比选结论"],
+        colWidths: { "0": 110, "1": 185, "2": 185, "3": 140 },
+        recCol: 1,
+        rows: [
+          ["架构扩展性", "模块化分层解耦，支持水平扩展", "单体紧耦合，后期扩容受限", "方案 A 优"],
+          ["建设成本", "一次投入中等，年运维成本低 30%", "初期投入略低，后期维护成本高", "方案 A 综合优"],
+          ["实施周期", "6 周完成联调与灰度上线", "8~10 周完成改造", "方案 A 更快捷"],
+          ["风险可控度", "采用成熟标准协议，支持一键回滚", "依赖定制插件，升级风险较高", "推荐采用方案 A"],
+        ],
+      },
+      vendor: {
+        title: "候选供应商综合评审对比表",
+        hdrs: ["评审指标", "供应商甲（推荐）", "供应商乙", "供应商丙"],
+        colWidths: { "0": 115, "1": 175, "2": 165, "3": 165 },
+        recCol: 1,
+        rows: [
+          ["技术方案得分", "94.5 分", "87.0 分", "82.5 分"],
+          ["商务报价（万元）", "185.0", "178.0", "196.0"],
+          ["交付与质保承诺", "30 天交付 / 3 年原厂维保", "45 天交付 / 2 年维保", "35 天交付 / 2 年维保"],
+          ["综合评定", "第一中标候选人", "第二候选人", "第三候选人"],
+        ],
+      },
+      proscons: {
+        title: "项目立项利弊分析表 (Pros & Cons)",
+        hdrs: ["评估维度", "核心收益与优势 (Pros)", "潜在挑战与制约 (Cons)", "缓解应对措施"],
+        colWidths: { "0": 100, "1": 185, "2": 180, "3": 155 },
+        recCol: 1,
+        rows: [
+          ["业务效率", "自动化汇总出表，人工工时降 70%", "初期需梳理历史口径与模板", "分阶段迁移核心报表"],
+          ["数据质量", "统一公式校验，消除人工抄录差错", "依赖上游数据源稳定性", "接入异常监控与兜底机制"],
+          ["投资回报", "预计 10 个月收回建设成本", "需配套内部操作培训", "提供场景模板与操作手册"],
+        ],
+      },
+    };
+    const tpl = tplMap[preset];
+    const cells = {};
+    tpl.hdrs.forEach((h, ci) => {
+      const isRec = ci === tpl.recCol;
+      cells[`0,${ci}`] = {
+        display: h,
+        value: h,
+        style: {
+          bold: true,
+          align: "center",
+          border: true,
+          bg: isRec ? "#DCFCE7" : "#EFF6FF",
+          color: isRec ? "#14532D" : "#1E3A8A",
+        },
+      };
+    });
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      row.forEach((v, ci) => {
+        const isRec = ci === tpl.recCol;
+        const st = { align: ci === 0 ? "center" : "left", border: true };
+        if (ci === 0) { st.bold = true; st.bg = "#F8FAFC"; }
+        else if (isRec) { st.bg = "#F0FDF4"; }
+        else if (idx % 2 === 1) { st.bg = "#F8FAFC"; }
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_cmp_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_cmp_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: { ...tpl.colWidths },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」对比矩阵表`, "ok");
+    return { ok: true, tableId: tBlk.id, preset };
+  }
+
+  /** 打开「一键插入多方案比选 / 利弊决策矩阵表」弹窗 */
+  _openOptionCompareModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docOptionCompareModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docOptionCompareModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入多方案比选 / 决策对比表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="docmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>比选模板场景</span>
+            <select id="docmPreset" class="input-sm">
+              <option value="tech" selected>技术路线方案综合比选（方案 A vs B）</option>
+              <option value="vendor">候选供应商综合评审对比表</option>
+              <option value="proscons">项目立项利弊分析表 (Pros &amp; Cons)</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="docmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="docmRun">插入比选表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#docmClose").onclick = close;
+    mask.querySelector("#docmCancel").onclick = close;
+    mask.querySelector("#docmRun").onclick = () => {
+      const res = this._insertOptionComparisonTable({ preset: mask.querySelector("#docmPreset").value });
       if (res.ok) close();
     };
   }

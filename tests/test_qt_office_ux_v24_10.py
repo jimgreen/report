@@ -9572,6 +9572,242 @@ console.log("ROUND43_NODE_PASS");
     assert "1,284,500.5" in html_s and "优势 (Strengths)" in html_s
 
 
+def test_round44_qt_sidenav_vars_sheet_weighted_dates_and_doc_todos_compare_e2e():
+    """第 44 轮：验证 Qt 左侧竖向侧边导航栏与内存变量工况导回、Excel 加权得分公式与日期维度展开、Word 未完稿占位体检与多方案比选表端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 左侧竖向侧边导航栏（同步全页并各页高亮自身）+ 内存变量工况预设 JSON 导出/导入
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 44,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    vars: { mode: "normal", threshold: 80 },
+    varSchema: [{ key: "mode", label: "工况" }],
+    interactions: [],
+    pages: [
+      { name: "总览", widgets: [] },
+      { name: "告警", widgets: [] },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+const sn = scr.generateSideNavBar({ width: 160, theme: "dark", topOffset: 60, syncAllPages: true });
+assert.equal(sn.ok, true);
+assert.equal(sn.pagesTouched, 2);
+assert.equal(sn.createdCount, 6); // 每页 1 底座 + 2 按钮 = 3 × 2
+assert.equal(scr.pages[0].widgets.filter((w) => w.type === "ctrl_button")[0].style.variant, "primary");
+assert.equal(scr.pages[1].widgets.filter((w) => w.type === "ctrl_button")[1].style.variant, "primary");
+assert.equal(scr.dashboard.config.interactions.filter((x) => x.slot === "switch_page").length, 4);
+
+const vpExp = scr.exportVarsSnapshotJson();
+assert.equal(vpExp.ok, true);
+assert.equal(vpExp.varCount, 2);
+const vpMerge = scr.importVarsSnapshotJson(JSON.stringify({ vars: { threshold: 95, peakFlag: true } }), "merge");
+assert.equal(vpMerge.ok, true);
+assert.equal(scr.dashboard.config.vars.mode, "normal");
+assert.equal(scr.dashboard.config.vars.threshold, 95);
+assert.equal(scr.dashboard.config.vars.peakFlag, true);
+const vpRep = scr.importVarsSnapshotJson(JSON.stringify({ vars: { mode: "emergency" } }), "replace");
+assert.equal(vpRep.ok, true);
+assert.deepEqual(Object.keys(scr.dashboard.config.vars), ["mode"]);
+
+// 2. Excel 加权综合得分公式列 + 日期列展开年/季/月/星期维度
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 44,
+  config: {
+    sheets: [{
+      name: "考核评标",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "方案" }, "0,1": { value: "安全" }, "0,2": { value: "效率" }, "0,3": { value: "成本" },
+        "1,0": { value: "甲" },   "1,1": { value: 90 },     "1,2": { value: 95 },     "1,3": { value: 80 },
+        "2,0": { value: "乙" },   "2,1": { value: 50 },     "2,2": { value: 55 },     "2,3": { value: 60 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 2, c2: 3 };
+const wsRes = rpt._addWeightedScoreColumn({ weights: [30, 40, 30], decimals: 2, header: "综合分" });
+assert.equal(wsRes.ok, true);
+assert.equal(wsRes.formulaCount, 2);
+assert.equal(rpt.sheet.cells["1,4"].value, "=ROUND(B2*0.3+C2*0.4+D2*0.3, 2)");
+assert.equal(rpt.sheet.cells["1,4"].style.bg, "#DCFCE7"); // 89 >= 85 绿
+assert.equal(rpt.sheet.cells["2,4"].style.bg, "#FEE2E2"); // 55 < 60 红
+
+// 日期列展开 4 维度
+rpt.report.config.sheets.push({
+  name: "运行日期",
+  rows: 6, cols: 8,
+  cells: {
+    "0,0": { value: "日期" },
+    "1,0": { value: "2026-08-15" },
+    "2,0": { value: "2026年1月5日" },
+    "3,0": { value: "20261228" },
+  },
+});
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 0 };
+const dd = rpt._expandDateDimensions({ year: true, quarter: true, month: true, weekday: true });
+assert.equal(dd.ok, true);
+assert.equal(dd.expandedCols, 4);
+assert.equal(dd.rowCount, 3);
+assert.equal(rpt.sheet.cells["1,1"].value, 2026);
+assert.equal(rpt.sheet.cells["1,2"].value, "Q3");
+assert.equal(rpt.sheet.cells["1,3"].value, "08");
+assert.equal(rpt.sheet.cells["1,4"].value, "周六");
+assert.equal(rpt.sheet.cells["2,2"].value, "Q1");
+assert.equal(rpt.sheet.cells["2,3"].value, "01");
+assert.equal(rpt.sheet.cells["3,2"].value, "Q4");
+
+// 3. Word 未完稿占位符体检 + 多方案比选矩阵表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、总体结论" },
+    { id: "p1", type: "paragraph", text: "本期投资回报周期为 TBD，详见下表 TODO 补齐。" },
+    {
+      id: "t1", type: "table", title: "信息表",
+      staticGrid: {
+        rows: 2, cols: 2, colWidths: { "0": 120, "1": 160 },
+        cells: {
+          "0,0": { display: "审核人" }, "0,1": { display: "日期" },
+          "1,0": { display: "（请填写）" }, "1,1": { display: "待确认" },
+        },
+      },
+    },
+  ],
+};
+const td = doc._auditDocumentTodos(["暂定"]);
+assert.equal(td.ok, true);
+assert.equal(td.totalHits, 4); // TBD + TODO + 请填写 + 待确认
+assert.equal(td.itemCount, 3); // p1 + 2 cells
+assert.equal(td.hits[0].section, "一、总体结论");
+
+const oc = doc._insertOptionComparisonTable({ preset: "tech" });
+assert.equal(oc.ok, true);
+const ocTbl = doc.config.blocks.find((b) => b.id === oc.tableId);
+assert.equal(ocTbl.staticGrid.rows, 5);
+assert.equal(ocTbl.staticGrid.cols, 4);
+assert.equal(Array.isArray(ocTbl.staticGrid.colWidths), false);
+assert.equal(ocTbl.staticGrid.cells["0,1"].style.bg, "#DCFCE7"); // 推荐方案列绿底
+
+// 4. 三端命令面板均收录第 44 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_side_nav") && scrIds.includes("vars_preset_io"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("weighted_score_col") && shIds.includes("expand_date_dims"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("audit_doc_todos") && docIds.includes("insert_option_compare"));
+
+console.log("ROUND44_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-44 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND44_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：加权得分公式精确求值 + 月份保前导零 "08" .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "评标与维度",
+            "rows": 3, "cols": 6,
+            "cells": {
+                "0,0": {"value": "安全"}, "0,1": {"value": "效率"}, "0,2": {"value": "成本"}, "0,3": {"value": "综合分"}, "0,4": {"value": "月份"},
+                "1,0": {"value": 90}, "1,1": {"value": 95}, "1,2": {"value": 80},
+                "1,3": {"value": "=ROUND(A2*0.3+B2*0.4+C2*0.3, 2)", "style": {"format": "number2", "bg": "#DCFCE7"}},
+                "1,4": {"value": "08", "style": {"format": "text"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["D2"].value) - 89.0) < 1e-6
+    assert str(ws["E2"].value) == "08" and ws["E2"].number_format == "@"
+
+    # 6. Word 多方案比选表双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_cmp", "type": "table", "title": "技术路线方案综合比选表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 4, "colWidths": {"0": 110, "1": 185, "2": 185, "3": 140},
+                "cells": {
+                    "0,0": {"display": "评估维度"}, "0,1": {"display": "方案 A（推荐）", "style": {"bold": True, "bg": "#DCFCE7"}},
+                    "0,2": {"display": "方案 B（备选）"}, "0,3": {"display": "比选结论"},
+                    "1,0": {"display": "扩展性"}, "1,1": {"display": "模块化分层解耦"}, "1,2": {"display": "单体紧耦合"}, "1,3": {"display": "方案 A 优"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round44_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 技术路线方案综合比选表" in xml_s and "方案 A（推荐）" in xml_s and "DCFCE7" in xml_s
+    html_s = export_document_to_html(d_out, title="round44_doc").decode("utf-8")
+    assert "技术路线方案综合比选表" in html_s and "模块化分层解耦" in html_s
+
+
+
 
 
 

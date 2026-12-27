@@ -15274,6 +15274,8 @@ export class SheetDesigner {
       { id: "histogram_bins", label: "选区数值一键生成「频率分布直方图分箱统计」新表", kbd: "", kw: "直方图 频率 分布 分箱 区间 统计 histogram bins distribution", run: () => this._openHistogramModal() },
       { id: "correlation_matrix", label: "选区多列一键生成「皮尔逊相关性矩阵」热力新表", kbd: "", kw: "相关性 相关系数 矩阵 皮尔逊 热力 correlation pearson matrix", run: () => this._buildCorrelationMatrixSheet() },
       { id: "prorata_alloc", label: "按选区权重列一键「目标总额按比例分摊」公式列", kbd: "", kw: "分摊 权重 预算 指标 分配 总额 prorata allocate budget", run: () => this._openProrataModal() },
+      { id: "weighted_score_col", label: "选区多列一键派生「加权综合得分」动态公式列", kbd: "", kw: "加权 得分 权重 评标 考核 综合分 weighted score", run: () => this._openWeightedScoreModal() },
+      { id: "expand_date_dims", label: "选区日期列一键展开「年 / 季度 / 月 / 星期」时间维度列", kbd: "", kw: "日期 拆分 年份 季度 月份 星期 维度 date expand quarter weekday", run: () => this._openDateDimensionsModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -19801,6 +19803,319 @@ export class SheetDesigner {
         decimals: Number(mask.querySelector("#sprDec").value ?? 2),
         format: mask.querySelector("#sprFmt").value,
         header: mask.querySelector("#sprHdr").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴绩效考核 / 设备健康度评价 / 招投标评标：按各列权重自动归一化并派生透明动态公式列
+   * （=ROUND(B2*0.3+C2*0.4+D2*0.3, 2)，自动按 ≥85 绿 / <60 红评分着色并在表头附权重说明批注，单步撤销）
+   * @param {object} opts { weights?: number[], decimals?: number, header?: string }
+   */
+  _addWeightedScoreColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生加权综合分列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const colCount = c2 - c1 + 1;
+    if (colCount < 2) {
+      showToast("请先框选至少 2 列评分指标区域再生成加权综合分", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const rawWeights = Array.isArray(opts.weights) && opts.weights.length === colCount
+      ? opts.weights.map((x) => Math.max(0, Number(x) || 0))
+      : Array.from({ length: colCount }, () => 1);
+    const wSum = rawWeights.reduce((a, b) => a + b, 0);
+    if (wSum <= 0) {
+      showToast("各列权重之和必须大于 0", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const normWeights = rawWeights.map((w) => Number((w / wSum).toFixed(4)));
+    const dec = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const header = String(opts.header || "加权综合分").trim() || "加权综合分";
+    const dstCol = c2 + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      let validCnt = 0;
+      let score = 0;
+      let allFinite = true;
+      for (let i = 0; i < colCount; i++) {
+        const n = parseN(cells[`${r},${c1 + i}`]?.value);
+        if (n !== null) {
+          validCnt++;
+          if (Number.isFinite(n)) score += n * normWeights[i];
+          else allFinite = false;
+        }
+      }
+      if (validCnt >= 2) rowsHit.push({ r, score: allFinite ? score : NaN });
+    }
+    if (!rowsHit.length) {
+      showToast("选区未检测到有效的数值指标行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生加权综合得分列 (${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value ? r1 - 1 : -1);
+    const weightNote = normWeights.map((w, i) => `${colToLetters(c1 + i)}:${(w * 100).toFixed(1)}%`).join(" + ");
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        comment: `权重配比：${weightNote}`,
+        style: { ...(cells[`${hdrRow},${c1}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    rowsHit.forEach(({ r, score }) => {
+      const rn = r + 1;
+      const terms = [];
+      for (let i = 0; i < colCount; i++) {
+        if (normWeights[i] > 0) terms.push(`${colToLetters(c1 + i)}${rn}*${normWeights[i]}`);
+      }
+      const st = { format: dec === 0 ? "number0" : "number2", align: "right", border: true, bold: true };
+      if (Number.isFinite(score)) {
+        if (score >= 85) { st.bg = "#DCFCE7"; st.color = "#15803D"; }
+        else if (score < 60) { st.bg = "#FEE2E2"; st.color = "#B91C1C"; }
+      }
+      cells[`${r},${dstCol}`] = {
+        value: `=ROUND(${terms.join("+")}, ${dec})`,
+        style: st,
+      };
+    });
+
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${header}」动态加权公式列（${weightNote}）`, "ok");
+    return { ok: true, dstCol, formulaCount: rowsHit.length, normalizedWeights: normWeights };
+  }
+
+  /** 打开「多列加权综合得分公式列」弹窗 */
+  _openWeightedScoreModal() {
+    if (!this.sheet) return;
+    const { r1, c1, c2 } = this.normSel;
+    const colCount = c2 - c1 + 1;
+    if (colCount < 2) {
+      showToast("请先框选至少 2 列指标区域", "info");
+      return;
+    }
+    const cells = this.sheet.cells || {};
+    const defW = Math.round(100 / colCount);
+    const colsMeta = [];
+    for (let i = 0; i < colCount; i++) {
+      const c = c1 + i;
+      const h = String(cells[`${r1},${c}`]?.value || cells[`0,${c}`]?.value || `${colToLetters(c)}列`).trim();
+      colsMeta.push({ c, label: `${colToLetters(c)} · ${h.slice(0, 12)}`, w: i === colCount - 1 ? Math.max(1, 100 - defW * (colCount - 1)) : defW });
+    }
+    const old = document.getElementById("sheetWeightedScoreModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetWeightedScoreModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>多列加权综合得分公式 (${colCount} 指标)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="swsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:6px;" id="swsList">
+            ${colsMeta.map((m, i) => `
+              <div style="display:grid;grid-template-columns:1fr 96px;gap:8px;align-items:center;">
+                <span>${esc(m.label)}</span>
+                <input type="number" min="0" step="any" class="input-sm mono" data-sws-w="${i}" value="${m.w}" />
+              </div>`).join("")}
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新列标题</span>
+              <input id="swsHdr" class="input-sm" value="加权综合分" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>保留小数位</span>
+              <select id="swsDec" class="input-sm mono">
+                <option value="0">整数 (0 位)</option>
+                <option value="1">1 位</option>
+                <option value="2" selected>2 位</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="swsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="swsRun">生成加权公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#swsClose").onclick = close;
+    mask.querySelector("#swsCancel").onclick = close;
+    mask.querySelector("#swsRun").onclick = () => {
+      const weights = [...mask.querySelectorAll("[data-sws-w]")].map((el) => Number(el.value || 0));
+      const res = this._addWeightedScoreColumn({
+        weights,
+        decimals: Number(mask.querySelector("#swsDec").value ?? 2),
+        header: mask.querySelector("#swsHdr").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel Power Query「日期维度展开」：从选区首列日期值一键在右侧派生「年份 / 季度 / 月份 / 星期」标准时间维度列（单步撤销）
+   * @param {object} opts { year?: boolean, quarter?: boolean, month?: boolean, weekday?: boolean }
+   */
+  _expandDateDimensions(opts = {}) {
+    if (!this.sheet) return { ok: false, expandedCols: 0, rowCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法展开日期维度列", "warn");
+      return { ok: false, expandedCols: 0, rowCount: 0 };
+    }
+    const wantYear = opts.year !== false;
+    const wantQuarter = opts.quarter !== false;
+    const wantMonth = opts.month !== false;
+    const wantWeekday = Boolean(opts.weekday);
+    const dims = [];
+    if (wantYear) dims.push({ key: "year", label: "年份" });
+    if (wantQuarter) dims.push({ key: "quarter", label: "季度" });
+    if (wantMonth) dims.push({ key: "month", label: "月份" });
+    if (wantWeekday) dims.push({ key: "weekday", label: "星期" });
+    if (!dims.length) {
+      showToast("请至少勾选 1 项日期维度", "info");
+      return { ok: false, expandedCols: 0, rowCount: 0 };
+    }
+
+    const { r1, c1, r2, c2 } = this.normSel;
+    const srcCol = c1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseDate = (raw) => {
+      if (raw === undefined || raw === null) return null;
+      const s = String(raw).trim();
+      if (!s) return null;
+      let y, m, d;
+      let m1 = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+      if (m1) { y = Number(m1[1]); m = Number(m1[2]); d = Number(m1[3]); }
+      else {
+        m1 = s.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日?/);
+        if (m1) { y = Number(m1[1]); m = Number(m1[2]); d = Number(m1[3]); }
+        else {
+          m1 = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+          if (m1) { y = Number(m1[1]); m = Number(m1[2]); d = Number(m1[3]); }
+        }
+      }
+      if (!y || m < 1 || m > 12 || d < 1 || d > 31) return null;
+      const dt = new Date(y, m - 1, d);
+      if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+      return { y, m, d, dow: dt.getDay() };
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const parsed = parseDate(cells[`${r},${srcCol}`]?.value);
+      if (parsed) rowsHit.push({ r, parsed });
+    }
+    if (!rowsHit.length) {
+      showToast("选区首列未识别到有效日期值（如 2026-08-15 / 2026年8月15日）", "info");
+      return { ok: false, expandedCols: 0, rowCount: 0 };
+    }
+
+    const dstStart = c2 + 1;
+    const dstEnd = dstStart + dims.length - 1;
+    this.snapshot(`展开日期维度列 (${dims.map((d) => d.label).join("/")} · ${rowsHit.length} 行)`);
+    if (dstEnd + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstEnd + 1;
+
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstStart}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      dims.forEach((dim, i) => {
+        cells[`${hdrRow},${dstStart + i}`] = {
+          value: dim.label,
+          style: { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+        };
+      });
+    }
+
+    const wkNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    rowsHit.forEach(({ r, parsed }) => {
+      const q = `Q${Math.floor((parsed.m - 1) / 3) + 1}`;
+      const mm = String(parsed.m).padStart(2, "0");
+      dims.forEach((dim, i) => {
+        const c = dstStart + i;
+        if (dim.key === "year") {
+          cells[`${r},${c}`] = { value: parsed.y, style: { align: "center", border: true, format: "number0" } };
+        } else if (dim.key === "quarter") {
+          cells[`${r},${c}`] = { value: q, style: { align: "center", border: true, format: "text" } };
+        } else if (dim.key === "month") {
+          cells[`${r},${c}`] = { value: mm, style: { align: "center", border: true, format: "text" } };
+        } else if (dim.key === "weekday") {
+          cells[`${r},${c}`] = { value: wkNames[parsed.dow], style: { align: "center", border: true, format: "text" } };
+        }
+      });
+    });
+
+    this.sel = { r1, c1: dstStart, r2, c2: dstEnd };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已展开 ${dims.length} 个日期时间维度列（共 ${rowsHit.length} 行）`, "ok");
+    return { ok: true, expandedCols: dims.length, rowCount: rowsHit.length, dstStart, dstEnd };
+  }
+
+  /** 打开「选区日期列展开年/季度/月/星期维度」弹窗 */
+  _openDateDimensionsModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetDateDimsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetDateDimsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>日期列展开时间维度 (年/季/月/周)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sddClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="sddYear" checked /> 提取「年份」（如 2026）</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="sddQuarter" checked /> 提取「季度」（如 Q1 ~ Q4）</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="sddMonth" checked /> 提取「月份」（01 ~ 12，保前导零）</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="sddWeekday" /> 提取「星期」（周一 ~ 周日）</label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sddCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sddRun">展开维度列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sddClose").onclick = close;
+    mask.querySelector("#sddCancel").onclick = close;
+    mask.querySelector("#sddRun").onclick = () => {
+      const res = this._expandDateDimensions({
+        year: mask.querySelector("#sddYear").checked,
+        quarter: mask.querySelector("#sddQuarter").checked,
+        month: mask.querySelector("#sddMonth").checked,
+        weekday: mask.querySelector("#sddWeekday").checked,
       });
       if (res.ok) close();
     };
