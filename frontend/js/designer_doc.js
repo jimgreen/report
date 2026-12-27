@@ -19473,6 +19473,8 @@ export class DocDesigner {
       { id: "insert_inspection_tbl", label: "一键插入「设备运维巡检记录 / 隐患排查点检标准表」", kbd: "", kw: "巡检 点检 运维 隐患 排查 机房 场站 inspection checklist log", run: () => this._openInspectionLogModal() },
       { id: "header_footer_preset", label: "文档三栏页眉 / 页脚与页码规范一站式预设 (公文/商密/工程)", kbd: "", kw: "页眉 页脚 页码 三栏 商密 公文 header footer page number", run: () => this._openHeaderFooterPresetModal() },
       { id: "insert_raci_table", label: "一键插入「项目组织架构与 RACI 职责分工矩阵表」", kbd: "", kw: "raci 职责 分工 矩阵 干系人 组织架构 角色 stakeholders matrix", run: () => this._openRaciStakeholdersModal() },
+      { id: "page_setup_preset", label: "文档纸张、方向与国标页边距一站式页面设置 (GB/T 9704)", kbd: "", kw: "页面设置 纸张 横向 纵向 页边距 公文 a4 a3 page setup margins", run: () => this._openPageSetupPresetModal() },
+      { id: "insert_training_tbl", label: "一键插入「项目培训计划与知识转移交付记录表」", kbd: "", kw: "培训 计划 知识转移 课程 课时 考核 移交 training handover", run: () => this._openTrainingPlanModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -27397,6 +27399,267 @@ export class DocDesigner {
     mask.querySelector("#draCancel").onclick = close;
     mask.querySelector("#draRun").onclick = () => {
       const res = this._insertRaciStakeholdersTable({ preset: mask.querySelector("#draPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word「布局 → 页面设置 / 页边距预设」：直写原生 config.page 纸张、方向与毫米级四边距（原生导出 .docx/.html）
+   * @param {{preset?:"std_a4"|"gb_official"|"narrow_tech"|"wide_a4_land"|"poster_a3_land"|"custom", size?:"A4"|"A3", orientation?:"portrait"|"landscape", marginTopMm?:number, marginBottomMm?:number, marginLeftMm?:number, marginRightMm?:number}} opts
+   */
+  _applyPageSetupPreset(opts = {}) {
+    if (!this.config) return { ok: false };
+    this.config.page = this.config.page || { size: "A4", orientation: "portrait" };
+    const preset = String(opts.preset || "gb_official");
+    const presets = {
+      std_a4: { size: "A4", orientation: "portrait", marginTopMm: 25.4, marginBottomMm: 25.4, marginLeftMm: 25.4, marginRightMm: 25.4 },
+      gb_official: { size: "A4", orientation: "portrait", marginTopMm: 37, marginBottomMm: 35, marginLeftMm: 28, marginRightMm: 26 },
+      narrow_tech: { size: "A4", orientation: "portrait", marginTopMm: 14, marginBottomMm: 14, marginLeftMm: 14, marginRightMm: 14 },
+      wide_a4_land: { size: "A4", orientation: "landscape", marginTopMm: 16, marginBottomMm: 16, marginLeftMm: 18, marginRightMm: 18 },
+      poster_a3_land: { size: "A3", orientation: "landscape", marginTopMm: 18, marginBottomMm: 18, marginLeftMm: 20, marginRightMm: 20 },
+    };
+    const base = presets[preset] || null;
+    const clampMm = (v, fb) => Math.max(8, Math.min(60, Number.isFinite(Number(v)) ? Number(v) : fb));
+    const next = base ? { ...base } : {
+      size: opts.size === "A3" ? "A3" : "A4",
+      orientation: opts.orientation === "landscape" ? "landscape" : "portrait",
+      marginTopMm: clampMm(opts.marginTopMm, 25.4),
+      marginBottomMm: clampMm(opts.marginBottomMm, 25.4),
+      marginLeftMm: clampMm(opts.marginLeftMm, 25.4),
+      marginRightMm: clampMm(opts.marginRightMm, 25.4),
+    };
+
+    this._pushUndo?.(`应用页面设置 (${next.size} ${next.orientation})`);
+    Object.assign(this.config.page, next);
+    this.renderStage?.();
+    showToast(`页面已设为 ${next.size} ${next.orientation === "landscape" ? "横向" : "纵向"}（边距 ${next.marginTopMm}/${next.marginBottomMm}/${next.marginLeftMm}/${next.marginRightMm} mm）`, "ok");
+    return { ok: true, preset, page: this.config.page };
+  }
+
+  /** 打开「文档纸张、方向与国标页边距一站式页面设置」弹窗 */
+  _openPageSetupPresetModal() {
+    if (!this.config) return;
+    const p = this.config.page || {};
+    const old = document.getElementById("docPageSetupModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docPageSetupModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>文档纸张与页边距一站式设置</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dpsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>经典页面预设</span>
+            <select id="dpsPreset" class="input-sm">
+              <option value="gb_official" selected>国标公文 GB/T 9704 (A4 纵 · 37/35/28/26mm)</option>
+              <option value="std_a4">标准商务报告 (A4 纵 · 四边 25.4mm)</option>
+              <option value="narrow_tech">窄边距高密度技术文档 (A4 纵 · 四边 14mm)</option>
+              <option value="wide_a4_land">A4 横向宽表汇报 (A4 横 · 16/16/18/18mm)</option>
+              <option value="poster_a3_land">A3 横向大幅面方案 (A3 横 · 18/18/20/20mm)</option>
+              <option value="custom">自定义纸张与边距</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>纸张规格</span>
+              <select id="dpsSize" class="input-sm">
+                <option value="A4" ${p.size !== "A3" ? "selected" : ""}>A4</option>
+                <option value="A3" ${p.size === "A3" ? "selected" : ""}>A3</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>页面方向</span>
+              <select id="dpsOrient" class="input-sm">
+                <option value="portrait" ${p.orientation !== "landscape" ? "selected" : ""}>纵向 (Portrait)</option>
+                <option value="landscape" ${p.orientation === "landscape" ? "selected" : ""}>横向 (Landscape)</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;">
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>上(mm)</span><input id="dpsT" type="number" step="0.5" class="input-sm mono" value="37" /></label>
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>下(mm)</span><input id="dpsB" type="number" step="0.5" class="input-sm mono" value="35" /></label>
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>左(mm)</span><input id="dpsL" type="number" step="0.5" class="input-sm mono" value="28" /></label>
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>右(mm)</span><input id="dpsR" type="number" step="0.5" class="input-sm mono" value="26" /></label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dpsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dpsRun">应用页面设置</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const map = {
+      std_a4: ["A4", "portrait", 25.4, 25.4, 25.4, 25.4],
+      gb_official: ["A4", "portrait", 37, 35, 28, 26],
+      narrow_tech: ["A4", "portrait", 14, 14, 14, 14],
+      wide_a4_land: ["A4", "landscape", 16, 16, 18, 18],
+      poster_a3_land: ["A3", "landscape", 18, 18, 20, 20],
+    };
+    const pSel = mask.querySelector("#dpsPreset");
+    pSel.onchange = () => {
+      const m = map[pSel.value];
+      if (!m) return;
+      mask.querySelector("#dpsSize").value = m[0];
+      mask.querySelector("#dpsOrient").value = m[1];
+      mask.querySelector("#dpsT").value = String(m[2]);
+      mask.querySelector("#dpsB").value = String(m[3]);
+      mask.querySelector("#dpsL").value = String(m[4]);
+      mask.querySelector("#dpsR").value = String(m[5]);
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dpsClose").onclick = close;
+    mask.querySelector("#dpsCancel").onclick = close;
+    mask.querySelector("#dpsRun").onclick = () => {
+      const res = this._applyPageSetupPreset({
+        preset: pSel.value,
+        size: mask.querySelector("#dpsSize").value,
+        orientation: mask.querySelector("#dpsOrient").value,
+        marginTopMm: Number(mask.querySelector("#dpsT").value),
+        marginBottomMm: Number(mask.querySelector("#dpsB").value),
+        marginLeftMm: Number(mask.querySelector("#dpsL").value),
+        marginRightMm: Number(mask.querySelector("#dpsR").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 项目投运移交标准表：一键插入「项目培训计划与知识转移交付记录表」
+   * @param {{preset?:"admin_ops"|"biz_user"|"energy_om"}} opts
+   */
+  _insertTrainingPlanTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["admin_ops", "biz_user", "energy_om"].includes(opts.preset) ? opts.preset : "admin_ops";
+
+    const presets = {
+      admin_ops: {
+        title: "系统运维与平台管理员培训计划表",
+        hdrs: ["课程模块", "受训对象", "方式", "课时", "考核标准", "移交材料"],
+        colWidths: { "0": 146, "1": 94, "2": 62, "3": 54, "4": 122, "5": 126 },
+        rows: [
+          ["系统架构与部署拓扑", "系统管理员", "讲授", "2 h", "独立完成服务启停与健康检查", "部署运维手册 V1.0"],
+          ["数据源管理与权限审计", "安全管理员", "实操", "3 h", "完成角色配置与日志审计回溯", "安全合规基线指南"],
+          ["备份恢复与容灾切换演练", "运维工程师", "演练", "4 h", "RTO ≤ 15 分钟无损切换通过", "应急预案与演练报告"],
+        ],
+      },
+      biz_user: {
+        title: "一线业务操作与报表设计培训计划表",
+        hdrs: ["培训专题", "目标学员", "方式", "课时", "实操达标项", "配套文档"],
+        colWidths: { "0": 146, "1": 94, "2": 62, "3": 54, "4": 122, "5": 126 },
+        rows: [
+          ["表格公式与多维分析模板", "运营分析员", "实操", "3 h", "独立完成月报模板与导出校验", "表格设计器操作指南"],
+          ["大屏组态与联动交互配置", "调度值班员", "实操", "3 h", "完成大屏变量筛选与子页切换", "大屏设计最佳实践"],
+          ["文档规范排版与终稿导出", "综合文秘岗", "讲授", "2 h", "掌握题注编号、页眉页脚与导Word", "公文模板速查手册"],
+        ],
+      },
+      energy_om: {
+        title: "新能源场站运检与安全专项培训计划表",
+        hdrs: ["专项课题", "参训班组", "方式", "课时", "考核方式", "实训产出"],
+        colWidths: { "0": 146, "1": 94, "2": 62, "3": 54, "4": 122, "5": 126 },
+        rows: [
+          ["逆变器/PCS 故障码定位", "一次检修班", "实操", "4 h", "现场模拟故障 15 分钟内闭环", "常见故障处置速查卡"],
+          ["EMS 能量调度与削峰策略", "集控值班员", "讲授", "3 h", "笔试 ≥ 85 分且模拟切换无误", "调度运行规程汇编"],
+          ["储能消防联动与应急疏散", "全站运检员", "演练", "4 h", "消防联锁与应急处置全员过关", "应急演练评估记录"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.admin_ops;
+    const modeBadge = (m) => {
+      if (m === "实操") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      if (m === "演练") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      if (m === "讲授") return { bg: "#DBEAFE", color: "#1E40AF", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const badge = c === 2 ? modeBadge(val) : null;
+        const align = c === 2 || c === 3 ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: badge ? badge.bg : baseBg, color: badge ? badge.color : "#0F172A", bold: Boolean(badge?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_trn_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_trn_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入项目培训计划与知识转移交付记录表」弹窗 */
+  _openTrainingPlanModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docTrainModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docTrainModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入培训计划与知识转移表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dtrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>培训场景模板</span>
+            <select id="dtrPreset" class="input-sm">
+              <option value="admin_ops" selected>系统运维与平台管理员培训计划表</option>
+              <option value="biz_user">一线业务操作与报表设计培训计划表</option>
+              <option value="energy_om">新能源场站运检与安全专项培训计划表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dtrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dtrRun">插入培训表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dtrClose").onclick = close;
+    mask.querySelector("#dtrCancel").onclick = close;
+    mask.querySelector("#dtrRun").onclick = () => {
+      const res = this._insertTrainingPlanTable({ preset: mask.querySelector("#dtrPreset").value });
       if (res.ok) close();
     };
   }

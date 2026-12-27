@@ -5665,6 +5665,8 @@ export class ScreenDesigner {
       { id: "gen_pagination_bar", label: "一键生成大屏「分页数据翻页器控件条」 (首页/上下页)", kbd: "", kw: "分页 翻页 页码 上一页 下一页 条数 pagination pager bar", run: () => this.openPaginationBarModal() },
       { id: "canvas_backdrop_cfg", label: "大屏画布背景渐变与辅助网格一站式配置 (深空/商务/打印)", kbd: "", kw: "背景 渐变 底色 网格 底板 主题 canvas backdrop gradient grid", run: () => this.openCanvasBackdropModal() },
       { id: "gen_setpoint_card", label: "一键生成工业组态「阈值设定 / 定值参数调节卡片」", kbd: "", kw: "定值 阈值 设定 调参 滑块 输入 按钮 setpoint control card", run: () => this.openSetpointCardModal() },
+      { id: "gen_progress_card", label: "一键生成大屏「目标达标进度条矩阵卡」 (发电/里程碑/营收)", kbd: "", kw: "进度条 达标 目标 矩阵 卡片 完成率 progress bar card", run: () => this.openProgressCardModal() },
+      { id: "export_wiring_spec", label: "全大屏「交互事件与变量依赖拓扑清单」审查与导出 (MD/CSV)", kbd: "", kw: "交互 事件 变量 依赖 拓扑 信号槽 清单 导出 wiring spec csv md", run: () => this.openWiringReportModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -13894,6 +13896,306 @@ export class ScreenDesigner {
       });
       if (res.ok) close();
     };
+  }
+
+  /**
+   * 借鉴 Qt QGroupBox + BI 目标进度看板：一键生成挂载于容器内的「目标达标进度条矩阵卡」
+   * @param {{preset?:"energy"|"milestone"|"revenue", theme?:"dark"|"light", title?:string}} opts
+   */
+  generateProgressMatrixCard(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const preset = ["energy", "milestone", "revenue"].includes(opts.preset) ? opts.preset : "energy";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      energy: {
+        title: "新能源场站发电量达标进度",
+        items: [
+          ["光伏发电目标", 92],
+          ["风电发电目标", 84],
+          ["储能调峰贡献", 76],
+          ["综合上网计划", 88],
+        ],
+      },
+      milestone: {
+        title: "项目关键里程碑完成率",
+        items: [
+          ["需求与设计评审", 100],
+          ["核心研发与联调", 85],
+          ["系统压测与安全", 65],
+          ["终验与投运移交", 30],
+        ],
+      },
+      revenue: {
+        title: "年度区域经营营收目标进度",
+        items: [
+          ["华东大区", 96],
+          ["华北大区", 82],
+          ["华南大区", 74],
+          ["西南大区", 68],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const cardTitle = String(opts.title || tpl.title).trim() || tpl.title;
+    const ts = Date.now().toString(36);
+    const grpId = `w_prg_grp_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+    const cardW = 380;
+    const rowStep = 44;
+    const cardH = 44 + tpl.items.length * rowStep + 14;
+
+    this.snapshot(`生成「${cardTitle}」进度矩阵卡`);
+    const grpW = {
+      id: grpId,
+      type: "ctrl_group_box",
+      title: cardTitle,
+      x: 40,
+      y: 320,
+      w: cardW,
+      h: cardH,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 8,
+        color: isLight ? "#0F172A" : "#E2E8F0",
+      },
+    };
+
+    const created = [grpW];
+    const barMaxW = cardW - 28;
+    tpl.items.forEach(([name, pct], idx) => {
+      const y = 44 + idx * rowStep;
+      const fillColor = pct >= 90 ? "#22C55E" : (pct >= 70 ? "#3B82F6" : "#F59E0B");
+      const fillW = Math.max(12, Math.round((barMaxW * Math.min(100, Math.max(0, pct))) / 100));
+      created.push(
+        {
+          id: `w_prg_n${idx}_${ts}`,
+          type: "text",
+          title: `进度项-${name}`,
+          parentId: grpId,
+          x: 14,
+          y,
+          w: 220,
+          h: 20,
+          zIndex: maxZ + 3,
+          text: name,
+          style: { transparent: true, fontSize: 12, align: "left", color: isLight ? "#1E293B" : "#E2E8F0" },
+        },
+        {
+          id: `w_prg_v${idx}_${ts}`,
+          type: "text",
+          title: `达成率-${name}`,
+          parentId: grpId,
+          x: cardW - 84,
+          y,
+          w: 70,
+          h: 20,
+          zIndex: maxZ + 3,
+          text: `${pct}%`,
+          style: { transparent: true, fontSize: 12, bold: true, align: "right", color: fillColor },
+        },
+        {
+          id: `w_prg_t${idx}_${ts}`,
+          type: "shape",
+          title: `进度底槽-${name}`,
+          parentId: grpId,
+          x: 14,
+          y: y + 22,
+          w: barMaxW,
+          h: 10,
+          zIndex: maxZ + 2,
+          style: { shape: "rect", cardBg: isLight ? "#E2E8F0" : "#1E293B", fill: isLight ? "#E2E8F0" : "#1E293B", borderRadius: 5, borderWidth: 0 },
+        },
+        {
+          id: `w_prg_f${idx}_${ts}`,
+          type: "shape",
+          title: `进度填充-${name}`,
+          parentId: grpId,
+          x: 14,
+          y: y + 22,
+          w: fillW,
+          h: 10,
+          zIndex: maxZ + 4,
+          style: { shape: "rect", cardBg: fillColor, fill: fillColor, borderRadius: 5, borderWidth: 0 },
+        }
+      );
+    });
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    this.selectedId = grpId;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${cardTitle}」（含 ${tpl.items.length} 条达标进度）`, "ok");
+    return { ok: true, groupId: grpId, itemCount: tpl.items.length, widgetIds: created.map((w) => w.id) };
+  }
+
+  /** 打开「一键生成大屏目标达标进度条矩阵卡」弹窗 */
+  openProgressCardModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biProgCardModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biProgCardModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成目标达标进度条矩阵卡</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bpcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>行业预设模板</span>
+            <select id="bpcPreset" class="input-sm">
+              <option value="energy" selected>新能源场站发电量达标进度</option>
+              <option value="milestone">项目关键里程碑完成率</option>
+              <option value="revenue">年度区域经营营收目标进度</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 120px;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>卡片标题</span>
+              <input id="bpcTitle" class="input-sm" value="新能源场站发电量达标进度" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>面板风格</span>
+              <select id="bpcTheme" class="input-sm">
+                <option value="dark" selected>深色指挥</option>
+                <option value="light">浅色商务</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bpcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bpcRun">生成进度卡</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const titles = { energy: "新能源场站发电量达标进度", milestone: "项目关键里程碑完成率", revenue: "年度区域经营营收目标进度" };
+    const pSel = mask.querySelector("#bpcPreset");
+    pSel.onchange = () => { mask.querySelector("#bpcTitle").value = titles[pSel.value] || titles.energy; };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bpcClose").onclick = close;
+    mask.querySelector("#bpcCancel").onclick = close;
+    mask.querySelector("#bpcRun").onclick = () => {
+      const res = this.generateProgressMatrixCard({
+        preset: pSel.value,
+        title: mask.querySelector("#bpcTitle").value,
+        theme: mask.querySelector("#bpcTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt Creator 信号槽依赖审计：跨子页提取全大屏交互事件、变量绑定与数据集依赖拓扑清单 (JSON/MD/CSV)
+   */
+  buildInteractionWiringReport() {
+    const pages = this.pages || [];
+    const rows = [];
+    pages.forEach((pg, pIdx) => {
+      const pgName = pg?.name || `第${pIdx + 1}页`;
+      (pg?.widgets || []).forEach((w) => {
+        if (!w) return;
+        const wName = w.title || w.id;
+        if (Array.isArray(w.events)) {
+          w.events.forEach((ev) => {
+            if (!ev) return;
+            const target = ev.varName
+              ? `变量:${ev.varName}=${ev.value ?? ""}`
+              : (ev.pageIndex !== undefined ? `子页#${Number(ev.pageIndex) + 1}` : (ev.targetWidgetId || ev.dialogId || "—"));
+            rows.push({ page: pgName, widget: wName, trigger: `event:${ev.on || "click"}`, action: ev.action || "—", target });
+          });
+        }
+        if (w.props?.bindVar) {
+          rows.push({ page: pgName, widget: wName, trigger: "bind", action: "two_way_var", target: `变量:${w.props.bindVar}` });
+        }
+        if (w.dataConfig?.datasetCode) {
+          rows.push({ page: pgName, widget: wName, trigger: "data", action: "dataset", target: `数据集:${w.dataConfig.datasetCode}` });
+        }
+      });
+    });
+
+    const mdLines = [
+      "# 大屏交互事件与数据依赖拓扑清单",
+      "",
+      "| 子页 | 源组件 | 触发方式 | 动作类型 | 目标对象 |",
+      "| --- | --- | --- | --- | --- |",
+      ...rows.map((r) => `| ${r.page} | ${r.widget} | ${r.trigger} | ${r.action} | ${r.target} |`),
+    ];
+    const csvEsc = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+    const csvLines = [
+      ["子页", "源组件", "触发方式", "动作类型", "目标对象"].map(csvEsc).join(","),
+      ...rows.map((r) => [r.page, r.widget, r.trigger, r.action, r.target].map(csvEsc).join(",")),
+    ];
+    return { ok: true, count: rows.length, rows, markdown: mdLines.join("\n"), csv: csvLines.join("\n") };
+  }
+
+  /** 打开「全大屏交互事件与变量依赖拓扑清单」审查与导出弹窗 */
+  openWiringReportModal() {
+    const rep = this.buildInteractionWiringReport();
+    const old = document.getElementById("biWiringRepModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biWiringRepModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:640px;max-width:96vw;">
+        <div class="modal-head">
+          <h3>交互事件与数据依赖拓扑清单 (${rep.count} 条)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bwrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="max-height:320px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;font-size:12px;">
+              <thead>
+                <tr>
+                  <th>子页</th>
+                  <th>源组件</th>
+                  <th style="width:92px;text-align:center;">触发</th>
+                  <th style="width:96px;text-align:center;">动作</th>
+                  <th>目标对象</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rep.rows.length
+                  ? rep.rows.map((r) => `<tr><td style="vertical-align:middle;">${esc(r.page)}</td><td style="vertical-align:middle;">${esc(r.widget)}</td><td class="mono" style="text-align:center;vertical-align:middle;">${esc(r.trigger)}</td><td class="mono" style="text-align:center;vertical-align:middle;">${esc(r.action)}</td><td class="mono" style="vertical-align:middle;">${esc(r.target)}</td></tr>`).join("")
+                  : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px;">—</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bwrDlCsv">导出 CSV</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bwrDlMd">导出 Markdown</button>
+          <button type="button" class="btn btn-xs" id="bwrCancel">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const dlText = (content, filename, mime) => {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bwrClose").onclick = close;
+    mask.querySelector("#bwrCancel").onclick = close;
+    mask.querySelector("#bwrDlMd").onclick = () => { dlText(rep.markdown, "screen_wiring_spec.md", "text/markdown;charset=utf-8"); showToast("已导出 Markdown 依赖清单", "ok"); };
+    mask.querySelector("#bwrDlCsv").onclick = () => { dlText("\uFEFF" + rep.csv, "screen_wiring_spec.csv", "text/csv;charset=utf-8"); showToast("已导出 CSV 依赖清单", "ok"); };
   }
 
   /**

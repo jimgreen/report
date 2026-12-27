@@ -12846,6 +12846,223 @@ console.log("ROUND57_NODE_PASS");
     assert "新能源工程 EPC 实施 RACI 职责矩阵表" in html_s and "商业秘密 · 严禁外传" in html_s
 
 
+def test_round58_qt_progress_wiring_sheet_splitgrp_ytd_and_doc_pagesetup_train_e2e():
+    """第 58 轮：Qt 进度条矩阵卡与交互依赖拓扑导出 + Excel 按分组拆表与 YTD 累计占比公式 + Word 国标页边距设置与培训计划表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 目标达标进度条矩阵卡 + 交互事件与数据依赖拓扑清单 (MD/CSV)
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 58,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    vars: [],
+    pages: [{
+      name: "调度总览",
+      widgets: [
+        { id: "b1", type: "ctrl_button", title: "切月度", x: 20, y: 20, w: 80, h: 30, events: [{ on: "click", action: "set_var", varName: "period", value: "month" }] },
+        { id: "s1", type: "ctrl_select", title: "选区域", x: 120, y: 20, w: 120, h: 30, props: { bindVar: "region" } },
+        { id: "c1", type: "bar", title: "发电对比", x: 20, y: 80, w: 400, h: 240, dataConfig: { datasetCode: "ds_gen" } },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const pr = scr.generateProgressMatrixCard({ preset: "energy", theme: "dark" });
+assert.equal(pr.ok, true);
+assert.equal(pr.itemCount, 4);
+assert.equal(pr.widgetIds.length, 17); // 1 容器 + 4*4 子项
+const prKids = scr.widgets.filter((w) => w.parentId === pr.groupId);
+assert.equal(prKids.length, 16);
+
+const wr = scr.buildInteractionWiringReport();
+assert.equal(wr.ok, true);
+assert.equal(wr.count, 3);
+assert.ok(wr.markdown.includes("变量:period=month") && wr.markdown.includes("数据集:ds_gen"));
+assert.ok(wr.csv.includes("two_way_var") && wr.csv.includes("变量:region"));
+
+// 2. Excel 按分组列拆分为多张专属子表 + YTD 年累与累计进度双列公式
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 58,
+  config: {
+    sheets: [{
+      name: "区域台账",
+      rows: 8, cols: 6,
+      colWidths: { "0": 90, "1": 110, "2": 100 },
+      cells: {
+        "0,0": { value: "区域", style: { bold: true } }, "0,1": { value: "场站" }, "0,2": { value: "月发电量" },
+        "1,0": { value: "华东" }, "1,1": { value: "E1" }, "1,2": { value: 100 },
+        "2,0": { value: "华北" }, "2,1": { value: "N1" }, "2,2": { value: 150 },
+        "3,0": { value: "华东" }, "3,1": { value: "E2" }, "3,2": { value: 250 },
+        "4,0": { value: "华北" }, "4,1": { value: "N2" }, "4,2": { value: 500 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 2, r2: 4, c2: 2 };
+const ytd = rpt._addYtdCumShareColumns({ basis: "total", decimals: 2, pctDecimals: 1 });
+assert.equal(ytd.ok, true);
+assert.equal(ytd.formulaCount, 4);
+assert.equal(rpt.sheet.cells["1,3"].value, "=C2");
+assert.equal(rpt.sheet.cells["2,3"].value, "=ROUND(D2+C3, 2)");
+assert.equal(rpt.sheet.cells["4,4"].value, "=ROUND(IF(SUM(C2:C5)=0, 0, D5/SUM(C2:C5)*100), 1)");
+
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 0 };
+const sg = rpt._splitSheetByGroupColumn({ groupCol: 0, hasHeader: true, maxGroups: 10 });
+assert.equal(sg.ok, true);
+assert.equal(sg.groupCount, 2);
+assert.deepEqual(sg.sheetNames, ["华东", "华北"]);
+const eastSh = rpt.report.config.sheets.find((s) => s.name === "华东");
+assert.equal(eastSh.cells["0,0"].value, "区域");
+assert.equal(eastSh.cells["1,1"].value, "E1");
+assert.equal(eastSh.cells["2,1"].value, "E2");
+assert.equal(eastSh.repeatHeaderRows, 1);
+
+// 3. Word 国标页边距 GB/T 9704 页面设置预设 + 培训计划与知识转移表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = { page: { size: "A4", orientation: "portrait" }, blocks: [] };
+
+const ps = doc._applyPageSetupPreset({ preset: "gb_official" });
+assert.equal(ps.ok, true);
+assert.equal(doc.config.page.marginTopMm, 37);
+assert.equal(doc.config.page.marginBottomMm, 35);
+assert.equal(doc.config.page.marginLeftMm, 28);
+assert.equal(doc.config.page.marginRightMm, 26);
+
+const trn = doc._insertTrainingPlanTable({ preset: "energy_om" });
+assert.equal(trn.ok, true);
+assert.equal(trn.rowCount, 3);
+const trnTbl = doc.config.blocks.find((b) => b.id === trn.tableId);
+assert.equal(trnTbl.staticGrid.rows, 4);
+assert.equal(trnTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(trnTbl.staticGrid.colWidths), false);
+assert.equal(trnTbl.staticGrid.cells["1,2"].display, "实操");
+assert.equal(trnTbl.staticGrid.cells["1,2"].style.bg, "#DCFCE7");
+
+// 4. 三端命令面板均收录第 58 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_progress_card") && scrIds.includes("export_wiring_spec"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("split_by_group_col") && shIds.includes("ytd_cum_share_cols"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("page_setup_preset") && docIds.includes("insert_training_tbl"));
+
+console.log("ROUND58_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-58 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND58_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：YTD 年累值递推公式与累计占比精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "年累进度",
+            "rows": 5, "cols": 4,
+            "cells": {
+                "0,0": {"value": "季度"}, "0,1": {"value": "当期值"}, "0,2": {"value": "年累值"}, "0,3": {"value": "累计占比(%)"},
+                "1,0": {"value": "Q1"}, "1,1": {"value": 100}, "1,2": {"value": "=B2"}, "1,3": {"value": "=ROUND(IF(SUM(B2:B5)=0, 0, C2/SUM(B2:B5)*100), 1)"},
+                "2,0": {"value": "Q2"}, "2,1": {"value": 150}, "2,2": {"value": "=ROUND(C2+B3, 2)"}, "2,3": {"value": "=ROUND(IF(SUM(B2:B5)=0, 0, C3/SUM(B2:B5)*100), 1)"},
+                "3,0": {"value": "Q3"}, "3,1": {"value": 250}, "3,2": {"value": "=ROUND(C3+B4, 2)"}, "3,3": {"value": "=ROUND(IF(SUM(B2:B5)=0, 0, C4/SUM(B2:B5)*100), 1)"},
+                "4,0": {"value": "Q4"}, "4,1": {"value": 500}, "4,2": {"value": "=ROUND(C4+B5, 2)"}, "4,3": {"value": "=ROUND(IF(SUM(B2:B5)=0, 0, C5/SUM(B2:B5)*100), 1)"},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 100.0) < 1e-6
+    assert abs(float(ws["C3"].value) - 250.0) < 1e-6
+    assert abs(float(ws["C4"].value) - 500.0) < 1e-6
+    assert abs(float(ws["C5"].value) - 1000.0) < 1e-6
+    assert abs(float(ws["D2"].value) - 10.0) < 1e-6
+    assert abs(float(ws["D3"].value) - 25.0) < 1e-6
+    assert abs(float(ws["D4"].value) - 50.0) < 1e-6
+    assert abs(float(ws["D5"].value) - 100.0) < 1e-6
+
+    # 6. Word 国标页边距 GB/T 9704 + 培训计划表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait", "marginTopMm": 37, "marginBottomMm": 35, "marginLeftMm": 28, "marginRightMm": 26},
+        "blocks": [{
+            "id": "t_trn", "type": "table", "title": "新能源场站运检与安全专项培训计划表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 146, "1": 94, "2": 62, "3": 54, "4": 122, "5": 126},
+                "cells": {
+                    "0,0": {"display": "专项课题"}, "0,1": {"display": "参训班组"}, "0,2": {"display": "方式"}, "0,3": {"display": "课时"}, "0,4": {"display": "考核方式"}, "0,5": {"display": "实训产出"},
+                    "1,0": {"display": "逆变器/PCS 故障码定位"}, "1,1": {"display": "一次检修班"}, "1,2": {"display": "实操", "style": {"bg": "#DCFCE7", "bold": True}}, "1,3": {"display": "4 h"}, "1,4": {"display": "现场模拟故障 15 分钟内闭环"}, "1,5": {"display": "常见故障处置速查卡"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round58_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 新能源场站运检与安全专项培训计划表" in xml_s and "DCFCE7" in xml_s and "pgMar" in xml_s
+    html_s = export_document_to_html(d_out, title="round58_doc").decode("utf-8")
+    assert "新能源场站运检与安全专项培训计划表" in html_s and "常见故障处置速查卡" in html_s
+
+
+
 
 
 

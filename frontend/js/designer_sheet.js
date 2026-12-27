@@ -15302,6 +15302,8 @@ export class SheetDesigner {
       { id: "format_sheet_table", label: "选区一键「套用表格格式 (Format as Table)」主题美化", kbd: "", kw: "套用表格格式 美化 斑马纹 三线表 主题 商务 format as table", run: () => this._openFormatSheetTableModal() },
       { id: "date_workday_col", label: "日期列一键识别「工作日 / 周末属性」并高亮周末统计", kbd: "", kw: "工作日 周末 日期 星期 排班 休市 统计 workday weekend date", run: () => this._openWorkdayFlagModal() },
       { id: "row_pct_matrix_sheet", label: "多列数值矩阵一键生成「行内 100% 构成占比矩阵新表」", kbd: "", kw: "行占比 构成 堆叠 百分比 矩阵 新表 100% row share matrix", run: () => this._openRowShareMatrixModal() },
+      { id: "split_by_group_col", label: "按选区首列分组键一键拆分为「多张分组专属子表」", kbd: "", kw: "分组 拆表 按列 拆分 区域 部门 子表 split group sheets", run: () => this._openSplitByGroupModal() },
+      { id: "ytd_cum_share_cols", label: "选区周期数值派生「年累 / 累计值 (YTD) + 累计进度 (%)」公式列", kbd: "", kw: "年累 累计 进度 ytd cumulative sum share target 公式", run: () => this._openYtdCumShareModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -24284,6 +24286,307 @@ export class SheetDesigner {
       const res = this._buildRowShareMatrixSheet({
         sheetName: mask.querySelector("#srsName").value,
         decimals: Number(mask.querySelector("#srsDec").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 按部门/区域批量分表下发：按选区首列唯一分组值一键拆分为多张带表头的专属子表（单步撤销）
+   * @param {{groupCol?:number, hasHeader?:boolean, maxGroups?:number, skipEmptyKey?:boolean}} opts
+   */
+  _splitSheetByGroupColumn(opts = {}) {
+    const sheets = this.report?.config?.sheets;
+    const src = this.sheet;
+    if (!Array.isArray(sheets) || !src) return { ok: false, groupCount: 0 };
+    const groupCol = Number.isInteger(opts.groupCol) ? opts.groupCol : this.normSel.c1;
+    const hasHeader = opts.hasHeader !== false;
+    const maxGroups = Math.max(2, Math.min(50, Math.round(Number(opts.maxGroups ?? 30))));
+    const skipEmptyKey = opts.skipEmptyKey !== false;
+    const srcCells = src.cells || {};
+
+    let maxR = -1;
+    let maxC = -1;
+    Object.keys(srcCells).forEach((k) => {
+      const cObj = srcCells[k];
+      if (!cObj || cObj.value === undefined || cObj.value === null || String(cObj.value).trim() === "") return;
+      const [r, c] = k.split(",").map(Number);
+      if (r > maxR) maxR = r;
+      if (c > maxC) maxC = c;
+    });
+    const startR = hasHeader ? 1 : 0;
+    const buckets = new Map();
+    let totalRows = 0;
+
+    for (let r = startR; r <= maxR; r++) {
+      let rowHasAny = false;
+      for (let c = 0; c <= maxC; c++) {
+        const v = srcCells[`${r},${c}`]?.value;
+        if (v !== undefined && v !== null && String(v).trim() !== "") { rowHasAny = true; break; }
+      }
+      if (!rowHasAny) continue;
+      const rawKey = String(srcCells[`${r},${groupCol}`]?.value ?? "").trim();
+      if (!rawKey && skipEmptyKey) continue;
+      const key = rawKey || "未分类";
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(r);
+      totalRows += 1;
+    }
+
+    if (buckets.size < 2) {
+      showToast(`选区首列仅检测到 ${buckets.size} 个分组，至少需要 2 个不同分组才可拆表`, "info");
+      return { ok: false, groupCount: buckets.size };
+    }
+    if (buckets.size > maxGroups) {
+      showToast(`检测到 ${buckets.size} 个分组，超过安全上限 (${maxGroups})，请先归并分类`, "warn");
+      return { ok: false, groupCount: buckets.size };
+    }
+
+    const existNames = new Set(sheets.map((s) => s.name));
+    const createdNames = [];
+    this.snapshot(`按第 ${colToLetters(groupCol)} 列分组拆分为 ${buckets.size} 张子表`);
+    const firstNewIdx = sheets.length;
+
+    buckets.forEach((rowList, grpKey) => {
+      const safeBase = grpKey.replace(/[\\/?*[\]:]/g, "_").slice(0, 26) || "分组";
+      let shName = safeBase;
+      let dup = 2;
+      while (existNames.has(shName)) shName = `${safeBase}_${dup++}`;
+      existNames.add(shName);
+      createdNames.push(shName);
+
+      const outCells = {};
+      if (hasHeader) {
+        for (let c = 0; c <= maxC; c++) {
+          const hc = srcCells[`0,${c}`];
+          if (hc) outCells[`0,${c}`] = JSON.parse(JSON.stringify(hc));
+        }
+      }
+      rowList.forEach((srcR, idx) => {
+        const dstR = hasHeader ? idx + 1 : idx;
+        for (let c = 0; c <= maxC; c++) {
+          const cell = srcCells[`${srcR},${c}`];
+          if (cell) outCells[`${dstR},${c}`] = JSON.parse(JSON.stringify(cell));
+        }
+      });
+
+      sheets.push({
+        name: shName,
+        rows: Math.max(30, rowList.length + 6),
+        cols: Math.max(10, maxC + 3),
+        cells: outCells,
+        merges: [],
+        colWidths: { ...(src.colWidths || {}) },
+        rowHeights: hasHeader ? { "0": Number(src.rowHeights?.["0"] || 28) } : {},
+        freeze: hasHeader ? { row: 1, col: 0 } : { row: 0, col: 0 },
+        freezeRow: hasHeader ? 1 : 0,
+        repeatHeaderRows: hasHeader ? 1 : 0,
+      });
+    });
+
+    this.activeSheetIdx = firstNewIdx;
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已按分组拆分出 ${createdNames.length} 张专属子表（共 ${totalRows} 行）`, "ok");
+    return { ok: true, groupCount: createdNames.length, sheetNames: createdNames, totalRows };
+  }
+
+  /** 打开「按选区首列分组键一键拆分为多张专属子表」弹窗 */
+  _openSplitByGroupModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetSplitGrpModal");
+    if (old) old.remove();
+    const colL = colToLetters(this.normSel.c1);
+    const mask = document.createElement("div");
+    mask.id = "sheetSplitGrpModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按分组列拆分为多张专属子表 (列 ${colL})</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ssgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>最大允许分组数上限</span>
+            <select id="ssgMax" class="input-sm mono">
+              <option value="15">15 张子表</option>
+              <option value="30" selected>30 张子表</option>
+              <option value="50">50 张子表</option>
+            </select>
+          </label>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="ssgHdr" checked /> 每张子表自动继承首行表头、样式与列宽</label>
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="ssgSkip" checked /> 忽略分组键为空白的行</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ssgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ssgRun">立即拆表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ssgClose").onclick = close;
+    mask.querySelector("#ssgCancel").onclick = close;
+    mask.querySelector("#ssgRun").onclick = () => {
+      const res = this._splitSheetByGroupColumn({
+        groupCol: this.normSel.c1,
+        maxGroups: Number(mask.querySelector("#ssgMax").value),
+        hasHeader: mask.querySelector("#ssgHdr").checked,
+        skipEmptyKey: mask.querySelector("#ssgSkip").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 月累/年累进度跟踪：在选区数值列右侧同时派生「年累值 (YTD)」递推累加公式与「累计进度 (%)」动态公式列
+   * @param {{basis?:"total"|"target", targetVal?:number, decimals?:number, pctDecimals?:number}} opts
+   */
+  _addYtdCumShareColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const basis = opts.basis === "target" ? "target" : "total";
+    const targetVal = Number(opts.targetVal ?? 0);
+    if (basis === "target" && (!Number.isFinite(targetVal) || targetVal <= 0)) {
+      showToast("年度目标基准值必须大于 0", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const decimals = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const pctDecimals = Math.max(0, Math.min(2, Math.round(Number(opts.pctDecimals ?? 1))));
+    const srcCol = c1;
+    const cumCol = c2 + 1;
+    const pctCol = c2 + 2;
+    const srcL = colToLetters(srcCol);
+    const cumL = colToLetters(cumCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+    const rowsHit = [];
+    for (let r = selR1; r <= selR2; r++) {
+      if (parseN(cells[`${r},${srcCol}`]?.value) !== null) rowsHit.push(r);
+    }
+    if (rowsHit.length < 2) {
+      showToast("请选中至少 2 行有效周期数值", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生年累 YTD 与累计进度公式列 (${rowsHit.length} 期)`);
+    if (pctCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = pctCol + 1;
+
+    const hdrRow = !rowsHit.includes(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${cumCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${srcCol}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${cumCol}`] = { value: "年累值 (YTD)", style: { ...hdrStyle } };
+      cells[`${hdrRow},${pctCol}`] = {
+        value: basis === "target" ? `目标进度(%)` : "累计占比(%)",
+        comment: basis === "target" ? `年度目标基准：${targetVal}` : "占全期总和的累计百分比",
+        style: { ...hdrStyle, bg: "#F0FDFA" },
+      };
+    }
+
+    const firstXl = rowsHit[0] + 1;
+    const lastXl = rowsHit[rowsHit.length - 1] + 1;
+    const fmt = decimals === 0 ? "number0" : "number2";
+    const pctFmt = pctDecimals === 0 ? "number0" : "number2";
+
+    rowsHit.forEach((r, idx) => {
+      const xlR = r + 1;
+      cells[`${r},${cumCol}`] = {
+        value: idx === 0 ? `=${srcL}${xlR}` : `=ROUND(${cumL}${rowsHit[idx - 1] + 1}+${srcL}${xlR}, ${decimals})`,
+        style: { format: fmt, align: "right", border: true },
+      };
+      cells[`${r},${pctCol}`] = {
+        value: basis === "target"
+          ? `=ROUND(${cumL}${xlR}/${targetVal}*100, ${pctDecimals})`
+          : `=ROUND(IF(SUM(${srcL}${firstXl}:${srcL}${lastXl})=0, 0, ${cumL}${xlR}/SUM(${srcL}${firstXl}:${srcL}${lastXl})*100), ${pctDecimals})`,
+        style: { format: pctFmt, align: "right", border: true, bg: "#F8FAFC" },
+      };
+    });
+
+    this.sel = { r1: selR1, c1: cumCol, r2: selR2, c2: pctCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已派生年累 YTD 与累计进度双列公式（${rowsHit.length} 期）`, "ok");
+    return { ok: true, cumCol, pctCol, formulaCount: rowsHit.length, basis };
+  }
+
+  /** 打开「年累 / 累计值 (YTD) + 累计进度 (%)」弹窗 */
+  _openYtdCumShareModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetYtdModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetYtdModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>派生年累值 (YTD) 与累计进度公式列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sytClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>累计进度分母基准</span>
+            <select id="sytBasis" class="input-sm">
+              <option value="total" selected>按全期总和占比 (末期达 100%)</option>
+              <option value="target">按指定年度目标值核算完成率</option>
+            </select>
+          </label>
+          <div id="sytTargetBox" style="display:none;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>年度目标基准值</span>
+              <input id="sytTarget" type="number" step="any" class="input-sm mono" value="1000" />
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>累计值小数位</span>
+              <select id="sytDec" class="input-sm mono">
+                <option value="0">0 位</option>
+                <option value="2" selected>2 位</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>占比小数位</span>
+              <select id="sytPctDec" class="input-sm mono">
+                <option value="1" selected>1 位</option>
+                <option value="2">2 位</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sytCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sytRun">生成 YTD 公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const bSel = mask.querySelector("#sytBasis");
+    const tBox = mask.querySelector("#sytTargetBox");
+    bSel.onchange = () => { tBox.style.display = bSel.value === "target" ? "" : "none"; };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sytClose").onclick = close;
+    mask.querySelector("#sytCancel").onclick = close;
+    mask.querySelector("#sytRun").onclick = () => {
+      const res = this._addYtdCumShareColumns({
+        basis: bSel.value,
+        targetVal: Number(mask.querySelector("#sytTarget").value),
+        decimals: Number(mask.querySelector("#sytDec").value),
+        pctDecimals: Number(mask.querySelector("#sytPctDec").value),
       });
       if (res.ok) close();
     };
