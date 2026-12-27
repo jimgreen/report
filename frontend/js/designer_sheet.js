@@ -22,6 +22,7 @@ import {
   runBindingDiagnosticsAndShow,
   bindModalTabs,
   openQuickFormModal,
+  openUndoHistoryPopover,
 } from "./api.js";
 import {
   renderBiWidget,
@@ -128,9 +129,13 @@ export class SheetDesigner {
     };
   }
 
-  snapshot() {
+  snapshot(label = "编辑表单") {
     if (!this.report || !this.report.config) return;
-    this.undoStack.push(JSON.stringify(this.report.config));
+    this.undoStack.push({
+      state: JSON.stringify(this.report.config),
+      label: String(label || "编辑表单"),
+      ts: new Date().toTimeString().slice(0, 8),
+    });
     if (this.undoStack.length > 40) this.undoStack.shift();
     this.redoStack = [];
   }
@@ -152,28 +157,50 @@ export class SheetDesigner {
     this.extraSelections = [];
   }
 
-  undo() {
+  undo(steps = 1) {
     if (!this.undoStack.length || !this.report) {
       showToast("没有可撤销的表单修改", "info");
       return;
     }
-    this.redoStack.push(JSON.stringify(this.report.config));
-    this.report.config = JSON.parse(this.undoStack.pop());
+    const n = Math.max(1, Math.min(Number(steps) || 1, this.undoStack.length));
+    let rawState = null;
+    for (let i = 0; i < n; i++) {
+      const item = this.undoStack.pop();
+      const lbl = typeof item === "string" ? "编辑表单" : (item?.label || "编辑表单");
+      this.redoStack.push({
+        state: rawState ?? JSON.stringify(this.report.config),
+        label: lbl,
+        ts: new Date().toTimeString().slice(0, 8),
+      });
+      rawState = typeof item === "string" ? item : item?.state;
+    }
+    if (rawState) this.report.config = JSON.parse(rawState);
     this._clampSheetAndSelection();
     this.renderAll();
-    showToast(`已撤销（剩余 ${this.undoStack.length} 步）`, "info");
+    showToast(n > 1 ? `已连续撤销 ${n} 步（剩余 ${this.undoStack.length} 步）` : `已撤销（剩余 ${this.undoStack.length} 步）`, "info");
   }
 
-  redo() {
+  redo(steps = 1) {
     if (!this.redoStack.length || !this.report) {
       showToast("没有可重做的表单修改", "info");
       return;
     }
-    this.undoStack.push(JSON.stringify(this.report.config));
-    this.report.config = JSON.parse(this.redoStack.pop());
+    const n = Math.max(1, Math.min(Number(steps) || 1, this.redoStack.length));
+    let rawState = null;
+    for (let i = 0; i < n; i++) {
+      const item = this.redoStack.pop();
+      const lbl = typeof item === "string" ? "重做表单" : (item?.label || "重做表单");
+      this.undoStack.push({
+        state: rawState ?? JSON.stringify(this.report.config),
+        label: lbl,
+        ts: new Date().toTimeString().slice(0, 8),
+      });
+      rawState = typeof item === "string" ? item : item?.state;
+    }
+    if (rawState) this.report.config = JSON.parse(rawState);
     this._clampSheetAndSelection();
     this.renderAll();
-    showToast(`已重做（剩余 ${this.redoStack.length} 步）`, "info");
+    showToast(n > 1 ? `已连续重做 ${n} 步（剩余 ${this.redoStack.length} 步）` : `已重做（剩余 ${this.redoStack.length} 步）`, "info");
   }
 
   init() {
@@ -271,6 +298,14 @@ export class SheetDesigner {
     // 格式与结构工具栏（完整类 Excel 顶栏）
     document.getElementById("btnRptUndo").addEventListener("click", () => this.undo());
     document.getElementById("btnRptRedo").addEventListener("click", () => this.redo());
+    document.getElementById("btnRptUndoHist")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openUndoHistoryPopover(e.currentTarget, this.undoStack, "undo", (k) => this.undo(k));
+    });
+    document.getElementById("btnRptRedoHist")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openUndoHistoryPopover(e.currentTarget, this.redoStack, "redo", (k) => this.redo(k));
+    });
     const btnFmtBrush = document.getElementById("btnRptFormatBrush");
     btnFmtBrush?.addEventListener("mousedown", (e) => e.preventDefault());
     btnFmtBrush?.addEventListener("click", (e) => {
@@ -10300,6 +10335,264 @@ export class SheetDesigner {
     document.getElementById("btnRptAutoFilterHome")?.classList.toggle("btn-active", hasAf);
     document.getElementById("btnRptAutoFilterData")?.classList.toggle("active", hasAf);
     this._updateSelectionStatsBar();
+    this._syncQuickAnalysisHandle();
+  }
+
+  /** 借鉴 Excel Quick Analysis：多格非空选区右下角浮现极简 ⚡ 快速分析浮标（单格或编辑态自动隐藏） */
+  _syncQuickAnalysisHandle() {
+    document.getElementById("rptQuickAnalysisBtn")?.remove();
+    const vp = document.getElementById("rptGridViewport");
+    if (!vp || !this.sheet || this.dragging || this.headerDragMode || this._allSheetSelected || this._inlineEditorEl) return;
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r1 === r2 && c1 === c2) return;
+    let nonEmpty = 0;
+    const cells = this.sheet.cells || {};
+    for (let r = r1; r <= r2 && nonEmpty < 2; r++) {
+      for (let c = c1; c <= c2 && nonEmpty < 2; c++) {
+        const v = cells[`${r},${c}`]?.value;
+        if (v !== undefined && v !== null && String(v).trim() !== "") nonEmpty++;
+      }
+    }
+    if (nonEmpty < 2) return;
+    const fh = vp.querySelector("[data-fill-handle]");
+    const brTd = fh?.parentElement;
+    if (!brTd) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "rptQuickAnalysisBtn";
+    btn.className = "rpt-qa-trigger";
+    btn.title = "快速分析（格式 / 汇总 / 图表）";
+    btn.textContent = "⚡";
+    btn.addEventListener("mousedown", (e) => e.stopPropagation());
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this._openQuickAnalysisPopover(btn);
+    });
+    brTd.appendChild(btn);
+  }
+
+  /** 选区快速分析：一键在底行或右列插入 SUM / AVERAGE / COUNT 汇总公式 */
+  _applyQuickSummary(mode = "sum_bottom") {
+    if (!this.sheet) return false;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const isRowRight = mode === "sum_right";
+    const fnMap = { sum_bottom: "SUM", avg_bottom: "AVERAGE", count_bottom: "COUNT", sum_right: "SUM" };
+    const lblMap = { sum_bottom: "合计", avg_bottom: "均值", count_bottom: "计数", sum_right: "行合计" };
+    const fn = fnMap[mode] || "SUM";
+    this.snapshot(`快速汇总 (${lblMap[mode] || fn})`);
+
+    let written = 0;
+    const isNumericLike = (v) => {
+      if (v === undefined || v === null || v === "") return false;
+      const s = String(v).trim();
+      if (s.startsWith("#{")) return true;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return s !== "" && !Number.isNaN(n);
+    };
+    const sumStyle = { bold: true, bg: "#EFF6FF", borderTop: "thin" };
+
+    if (isRowRight) {
+      const dstCol = c2 + 1;
+      if (dstCol >= (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+      for (let r = r1; r <= r2; r++) {
+        let hasNum = false;
+        for (let c = c1; c <= c2; c++) {
+          if (isNumericLike(cells[`${r},${c}`]?.value)) { hasNum = true; break; }
+        }
+        if (!hasNum && r === r1) {
+          cells[`${r},${dstCol}`] = { value: "行合计", style: { bold: true, align: "center", bg: "#EFF6FF" } };
+          continue;
+        }
+        const a1 = `${colToLetters(c1)}${r + 1}:${colToLetters(c2)}${r + 1}`;
+        cells[`${r},${dstCol}`] = { value: `=${fn}(${a1})`, style: { ...sumStyle, align: "right" } };
+        written++;
+      }
+      this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    } else {
+      const dstRow = r2 + 1;
+      if (dstRow >= (this.sheet.rows || 14)) this.sheet.rows = dstRow + 1;
+      for (let c = c1; c <= c2; c++) {
+        let numStart = r1;
+        // 若首行为文本表头、次行为数值，自动跳过首行表头
+        if (r2 > r1 && !isNumericLike(cells[`${r1},${c}`]?.value) && isNumericLike(cells[`${r1 + 1},${c}`]?.value)) {
+          numStart = r1 + 1;
+        }
+        let hasNum = false;
+        for (let r = numStart; r <= r2; r++) {
+          if (isNumericLike(cells[`${r},${c}`]?.value)) { hasNum = true; break; }
+        }
+        if (!hasNum) {
+          if (c === c1 && !cells[`${dstRow},${c}`]?.value) {
+            cells[`${dstRow},${c}`] = { value: lblMap[mode] || "合计", style: { ...sumStyle, align: "center" } };
+          }
+          continue;
+        }
+        const colL = colToLetters(c);
+        const a1 = `${colL}${numStart + 1}:${colL}${r2 + 1}`;
+        cells[`${dstRow},${c}`] = { value: `=${fn}(${a1})`, style: { ...sumStyle, align: "right" } };
+        written++;
+      }
+      this.sel = { r1: dstRow, c1, r2: dstRow, c2 };
+    }
+    this.renderAll();
+    showToast(written ? `已生成 ${written} 处 ${fn} 汇总公式` : "选区未检测到数值列，已仅写入汇总标题", written ? "ok" : "info");
+    return written > 0;
+  }
+
+  /** 选区快速分析：高亮选区内高于均值的数值格 */
+  _applyQuickAboveAvg() {
+    if (!this.sheet) return;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const nums = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const v = cells[`${r},${c}`]?.value;
+        const n = Number(String(v ?? "").replace(/[,¥$￥%\s]/g, ""));
+        if (v !== undefined && v !== null && String(v).trim() !== "" && !Number.isNaN(n)) nums.push(n);
+      }
+    }
+    if (!nums.length) { showToast("选区内暂无数值单元格", "info"); return; }
+    const avg = Number((nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(4));
+    this.snapshot("快速条件格式 · 高于均值");
+    this.sheet.conditionalFormats = this.sheet.conditionalFormats || [];
+    this.sheet.conditionalFormats.push({
+      id: `cf_${Date.now().toString(36)}`,
+      range: `${colToLetters(c1)}${r1 + 1}:${colToLetters(c2)}${r2 + 1}`,
+      op: "gt",
+      val: avg,
+      bg: "#DCFCE7",
+      color: "#15803D",
+      bold: true,
+    });
+    this.renderAll();
+    showToast(`已高亮选区高于均值 (${avg}) 的单元格`, "ok");
+  }
+
+  /** 选区快速分析：一键按选区数据生成悬浮图表（bar / line / pie） */
+  _insertQuickChartFromSelection(chartType = "bar") {
+    if (!this.sheet) return;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const parsedRows = [];
+    const startR = r2 > r1 && Number.isNaN(Number(String(cells[`${r1},${c2}`]?.value ?? "").replace(/[,¥$￥%\s]/g, ""))) ? r1 + 1 : r1;
+    const valCol = c2 > c1 ? c2 : c1;
+    for (let r = startR; r <= r2; r++) {
+      const label = c2 > c1 ? String(cells[`${r},${c1}`]?.value ?? `行${r + 1}`) : `${colToLetters(c1)}${r + 1}`;
+      const rawV = cells[`${r},${valCol}`]?.value;
+      const numV = Number(String(rawV ?? "").replace(/[,¥$￥%\s]/g, ""));
+      parsedRows.push({ name: label, value: Number.isFinite(numV) ? numV : 0 });
+    }
+    // 尝试探测选区是否引用了数据集字段
+    let dsCode = "";
+    for (let r = r1; r <= r2 && !dsCode; r++) {
+      for (let c = c1; c <= c2 && !dsCode; c++) {
+        const m = String(cells[`${r},${c}`]?.value || "").match(/#\{([a-zA-Z0-9_]+)\./);
+        if (m) dsCode = m[1];
+      }
+    }
+    const typeName = { bar: "柱状图", line: "折线图", pie: "饼图" }[chartType] || "图表";
+    this.snapshot(`快速插入${typeName}`);
+    this.sheet.charts = this.sheet.charts || [];
+    const newCh = {
+      id: `qa_${Date.now().toString(36)}`,
+      type: chartType,
+      title: `选区${typeName} (${colToLetters(c1)}${r1 + 1}:${colToLetters(c2)}${r2 + 1})`,
+      layoutMode: "float_front",
+      x: 120 + (this.sheet.charts.length % 4) * 28,
+      y: 68 + (this.sheet.charts.length % 4) * 24,
+      w: 380,
+      height: 230,
+      datasetCode: dsCode,
+      xField: "name",
+      yField: "value",
+      staticRows: parsedRows,
+      style: {},
+    };
+    this.sheet.charts.push(newCh);
+    this._pendingSelectWidgetId = newCh.id;
+    this.renderAll();
+    showToast(`已根据选区生成悬浮${typeName}`, "ok");
+  }
+
+  /** 展开 Excel 风格 3 页签快速分析浮窗（格式 / 汇总 / 图表） */
+  _openQuickAnalysisPopover(anchorEl) {
+    document.getElementById("rptQuickAnalysisPop")?.remove();
+    const pop = document.createElement("div");
+    pop.id = "rptQuickAnalysisPop";
+    pop.className = "rpt-qa-pop";
+    pop.innerHTML = `
+      <div class="rpt-qa-tabs">
+        <button type="button" class="rpt-qa-tab active" data-qatab="fmt">格式</button>
+        <button type="button" class="rpt-qa-tab" data-qatab="sum">汇总</button>
+        <button type="button" class="rpt-qa-tab" data-qatab="chart">图表</button>
+      </div>
+      <div class="rpt-qa-pane" data-qapane="fmt">
+        <button type="button" class="rpt-qa-item" data-qaact="databar">▮ 数据条</button>
+        <button type="button" class="rpt-qa-item" data-qaact="colorscale">▤ 三色阶</button>
+        <button type="button" class="rpt-qa-item" data-qaact="iconset">▲ 箭头图标</button>
+        <button type="button" class="rpt-qa-item" data-qaact="above_avg">★ 高于均值</button>
+        <button type="button" class="rpt-qa-item" data-qaact="clear_fmt">✕ 清除格式</button>
+      </div>
+      <div class="rpt-qa-pane" data-qapane="sum" style="display:none;">
+        <button type="button" class="rpt-qa-item" data-qaact="sum_bottom">Σ 底行求和</button>
+        <button type="button" class="rpt-qa-item" data-qaact="avg_bottom">x̄ 底行均值</button>
+        <button type="button" class="rpt-qa-item" data-qaact="count_bottom"># 底行计数</button>
+        <button type="button" class="rpt-qa-item" data-qaact="sum_right">→ 右列行合计</button>
+      </div>
+      <div class="rpt-qa-pane" data-qapane="chart" style="display:none;">
+        <button type="button" class="rpt-qa-item" data-qaact="chart_bar">📊 柱状图</button>
+        <button type="button" class="rpt-qa-item" data-qaact="chart_line">📈 折线图</button>
+        <button type="button" class="rpt-qa-item" data-qaact="chart_pie">🥧 饼图</button>
+      </div>
+    `;
+    document.body.appendChild(pop);
+    const rect = anchorEl.getBoundingClientRect();
+    const popW = 290;
+    const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.left - 24));
+    const top = Math.min(window.innerHeight - 130, rect.bottom + 6);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    pop.querySelectorAll(".rpt-qa-tab").forEach((tb) => {
+      tb.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const k = tb.dataset.qatab;
+        pop.querySelectorAll(".rpt-qa-tab").forEach((x) => x.classList.toggle("active", x === tb));
+        pop.querySelectorAll(".rpt-qa-pane").forEach((p) => { p.style.display = p.dataset.qapane === k ? "" : "none"; });
+      });
+    });
+    pop.querySelectorAll("[data-qaact]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const act = btn.dataset.qaact;
+        cleanup();
+        if (act === "databar") { this.applyStyle({ dataBar: true }); showToast("已添加数据条", "ok"); }
+        else if (act === "colorscale") { this.applyStyle({ colorScale: true }); showToast("已添加三色阶", "ok"); }
+        else if (act === "iconset") { this.applyStyle({ iconSet: "arrows" }); showToast("已添加箭头图标集", "ok"); }
+        else if (act === "above_avg") this._applyQuickAboveAvg();
+        else if (act === "clear_fmt") { this.applyStyle({ dataBar: false, colorScale: false, iconSet: false }); showToast("已清除选区条件可视化", "info"); }
+        else if (["sum_bottom", "avg_bottom", "count_bottom", "sum_right"].includes(act)) this._applyQuickSummary(act);
+        else if (act === "chart_bar") this._insertQuickChartFromSelection("bar");
+        else if (act === "chart_line") this._insertQuickChartFromSelection("line");
+        else if (act === "chart_pie") this._insertQuickChartFromSelection("pie");
+      });
+    });
+
+    const onDown = (ev) => {
+      if (!pop.contains(ev.target) && ev.target !== anchorEl) cleanup();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); cleanup(); }
+    };
+    function cleanup() {
+      pop.remove();
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    }
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
   }
 
   /** 底栏选区实时聚合统计与冻结/筛选/公式/保护状态快捷徽标 */

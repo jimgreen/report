@@ -284,12 +284,18 @@
             <div class="doc-ribbon-wrap rpt-ribbon-wrap" id="rptFormatBar">
               <div class="doc-rib-bar">
                 <div class="doc-rib-left">
-                  <button type="button" class="rib-icon-btn" id="btnRptUndo" title="撤销 (Ctrl+Z)">
-                    <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
-                  </button>
-                  <button type="button" class="rib-icon-btn" id="btnRptRedo" title="重做 (Ctrl+Y)">
-                    <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
-                  </button>
+                  <span class="undo-split-group">
+                    <button type="button" class="rib-icon-btn" id="btnRptUndo" title="撤销 (Ctrl+Z)">
+                      <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                    </button>
+                    <button type="button" class="rib-icon-btn undo-caret-btn" id="btnRptUndoHist" title="撤销历史列表（多步直跳）">▾</button>
+                  </span>
+                  <span class="undo-split-group">
+                    <button type="button" class="rib-icon-btn" id="btnRptRedo" title="重做 (Ctrl+Y)">
+                      <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+                    </button>
+                    <button type="button" class="rib-icon-btn undo-caret-btn" id="btnRptRedoHist" title="重做历史列表（多步直跳）">▾</button>
+                  </span>
                   <span class="rib-mini-sep"></span>
                   <div class="doc-rib-tabs" id="rptRibbonTabs">
                     <button type="button" class="doc-rib-tab active" data-rrib-tab="home" data-i18n="rpt.rib.home">开始</button>
@@ -955,8 +961,14 @@
               </div>
             </div>
             <div class="rpt-toolbar" id="biToolbar">
-              <button class="btn btn-xs" id="btnBiUndo" title="撤销 (Ctrl+Z)">↶</button>
-              <button class="btn btn-xs" id="btnBiRedo" title="重做 (Ctrl+Y)">↷</button>
+              <span class="undo-split-group">
+                <button class="btn btn-xs" id="btnBiUndo" title="撤销 (Ctrl+Z)">↶</button>
+                <button class="btn btn-xs undo-caret-btn" id="btnBiUndoHist" title="撤销历史列表（多步直跳）">▾</button>
+              </span>
+              <span class="undo-split-group">
+                <button class="btn btn-xs" id="btnBiRedo" title="重做 (Ctrl+Y)">↷</button>
+                <button class="btn btn-xs undo-caret-btn" id="btnBiRedoHist" title="重做历史列表（多步直跳）">▾</button>
+              </span>
               <span class="tool-sep"></span>
               <select class="ctrl-select" id="biZoomSelect" style="height:22px;width:74px;" title="画布缩放">
                 <option value="fit" selected>Fit</option><option value="0.5">50%</option><option value="0.65">65%</option><option value="0.8">80%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option>
@@ -1126,12 +1138,18 @@
             <div class="doc-ribbon-wrap" id="docFormatBar">
               <div class="doc-rib-bar">
                 <div class="doc-rib-left">
-                  <button type="button" class="rib-icon-btn" id="btnDocUndo" title="撤销 (Ctrl+Z)">
-                    <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
-                  </button>
-                  <button type="button" class="rib-icon-btn" id="btnDocRedo" title="重做 (Ctrl+Y)">
-                    <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
-                  </button>
+                  <span class="undo-split-group">
+                    <button type="button" class="rib-icon-btn" id="btnDocUndo" title="撤销 (Ctrl+Z)">
+                      <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                    </button>
+                    <button type="button" class="rib-icon-btn undo-caret-btn" id="btnDocUndoHist" title="撤销历史列表（多步直跳）">▾</button>
+                  </span>
+                  <span class="undo-split-group">
+                    <button type="button" class="rib-icon-btn" id="btnDocRedo" title="重做 (Ctrl+Y)">
+                      <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+                    </button>
+                    <button type="button" class="rib-icon-btn undo-caret-btn" id="btnDocRedoHist" title="重做历史列表（多步直跳）">▾</button>
+                  </span>
                   <span class="rib-mini-sep"></span>
                   <div class="doc-rib-tabs" id="docRibbonTabs">
                     <button type="button" class="doc-rib-tab active" data-rib-tab="home" data-i18n="doc.rib.home">开始</button>

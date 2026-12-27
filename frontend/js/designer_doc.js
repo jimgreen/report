@@ -23,6 +23,7 @@ import {
   runBindingDiagnosticsAndShow,
   bindModalTabs,
   openQuickFormModal,
+  openUndoHistoryPopover,
 } from "./api.js";
 import {
   renderBiWidget,
@@ -2188,14 +2189,18 @@ export class DocDesigner {
     });
   }
 
-  _pushUndo() {
+  _pushUndo(label = "编辑文档") {
     if (!this.config) return;
-    this.undoStack.push(JSON.stringify(this.config));
+    this.undoStack.push({
+      state: JSON.stringify(this.config),
+      label: String(label || "编辑文档"),
+      ts: new Date().toTimeString().slice(0, 8),
+    });
     if (this.undoStack.length > 40) this.undoStack.shift();
     this.redoStack = [];
   }
 
-  undo() {
+  undo(steps = 1) {
     if (this.locked) { showToast("当前文档已锁定，无法撤销", "warn"); return; }
     if (!this.undoStack.length) {
       showToast("没有可撤销的文档修改", "info");
@@ -2203,13 +2208,24 @@ export class DocDesigner {
     }
     clearTimeout(this._undoDebounce);
     this._undoDebounce = null;
-    this.redoStack.push(JSON.stringify(this.config));
-    this.config = JSON.parse(this.undoStack.pop());
+    const n = Math.max(1, Math.min(Number(steps) || 1, this.undoStack.length));
+    let rawState = null;
+    for (let i = 0; i < n; i++) {
+      const item = this.undoStack.pop();
+      const lbl = typeof item === "string" ? "编辑文档" : (item?.label || "编辑文档");
+      this.redoStack.push({
+        state: rawState ?? JSON.stringify(this.config),
+        label: lbl,
+        ts: new Date().toTimeString().slice(0, 8),
+      });
+      rawState = typeof item === "string" ? item : item?.state;
+    }
+    if (rawState) this.config = JSON.parse(rawState);
     this.renderAll();
-    showToast(`已撤销（剩余 ${this.undoStack.length} 步）`, "info");
+    showToast(n > 1 ? `已连续撤销 ${n} 步（剩余 ${this.undoStack.length} 步）` : `已撤销（剩余 ${this.undoStack.length} 步）`, "info");
   }
 
-  redo() {
+  redo(steps = 1) {
     if (this.locked) { showToast("当前文档已锁定，无法重做", "warn"); return; }
     if (!this.redoStack.length) {
       showToast("没有可重做的文档修改", "info");
@@ -2217,10 +2233,21 @@ export class DocDesigner {
     }
     clearTimeout(this._undoDebounce);
     this._undoDebounce = null;
-    this.undoStack.push(JSON.stringify(this.config));
-    this.config = JSON.parse(this.redoStack.pop());
+    const n = Math.max(1, Math.min(Number(steps) || 1, this.redoStack.length));
+    let rawState = null;
+    for (let i = 0; i < n; i++) {
+      const item = this.redoStack.pop();
+      const lbl = typeof item === "string" ? "重做文档" : (item?.label || "重做文档");
+      this.undoStack.push({
+        state: rawState ?? JSON.stringify(this.config),
+        label: lbl,
+        ts: new Date().toTimeString().slice(0, 8),
+      });
+      rawState = typeof item === "string" ? item : item?.state;
+    }
+    if (rawState) this.config = JSON.parse(rawState);
     this.renderAll();
-    showToast(`已重做（剩余 ${this.redoStack.length} 步）`, "info");
+    showToast(n > 1 ? `已连续重做 ${n} 步（剩余 ${this.redoStack.length} 步）` : `已重做（剩余 ${this.redoStack.length} 步）`, "info");
   }
 
   get selectedBlock() {
@@ -7654,6 +7681,14 @@ export class DocDesigner {
 
     $("btnDocUndo")?.addEventListener("click", () => this.undo());
     $("btnDocRedo")?.addEventListener("click", () => this.redo());
+    $("btnDocUndoHist")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openUndoHistoryPopover(e.currentTarget, this.undoStack, "undo", (k) => this.undo(k));
+    });
+    $("btnDocRedoHist")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openUndoHistoryPopover(e.currentTarget, this.redoStack, "redo", (k) => this.redo(k));
+    });
     $("btnDocFormatBrush")?.addEventListener("mousedown", (e) => e.preventDefault());
     $("btnDocFormatBrush")?.addEventListener("click", (e) => {
       if (e.detail >= 2) return;
@@ -9687,7 +9722,19 @@ export class DocDesigner {
     this._syncTableRibbonContext();
   }
 
-  /** 渲染左侧文档大纲导航（自动提取 H1/H2/H3 并附带实时页码，点击秒跳定位） */
+  /** 计算指定标题块及其下属全部正文/子标题的整章区间 [startIdx, endIdx) */
+  _getOutlineSectionBounds(blks, startIdx) {
+    if (!Array.isArray(blks) || startIdx < 0 || startIdx >= blks.length) return [startIdx, startIdx];
+    const baseLvl = Number(blks[startIdx]?.level || 2);
+    let endIdx = startIdx + 1;
+    while (endIdx < blks.length) {
+      if (blks[endIdx]?.type === "heading" && Number(blks[endIdx]?.level || 2) <= baseLvl) break;
+      endIdx++;
+    }
+    return [startIdx, endIdx];
+  }
+
+  /** 渲染左侧文档大纲导航（自动提取 H1/H2/H3 并附带实时页码，支持整章上下落点拖拽重排、升降级与删章） */
   _renderOutline() {
     const box = document.getElementById("docOutlineList");
     if (!box || !this.config) return;
@@ -9706,12 +9753,68 @@ export class DocDesigner {
         const pgNo = el ? startNo + Math.floor((el.offsetTop || 0) / stride) : startNo;
         const lvl = Math.min(3, Math.max(1, Number(h.level || 2)));
         const active = h.id === this.selectedBlockId ? "is-active" : "";
-        return `<button type="button" class="doc-outline-item lvl-${lvl} ${active}" draggable="true" data-out-id="${esc(h.id)}" title="点击跳转 · 拖拽重排章节">${esc(h.text || "（无标题）")}
+        return `<div class="doc-outline-item lvl-${lvl} ${active}" draggable="true" data-out-id="${esc(h.id)}" title="点击跳转 · 拖拽至目标上半/下半调整整章顺序">
+          <span class="doc-outline-txt">${esc(h.text || "（无标题）")}</span>
+          <span class="doc-outline-acts">
+            <button type="button" class="doc-out-act" data-out-act="promote" data-bid="${esc(h.id)}" title="升级标题 (H${lvl}→H${Math.max(1, lvl - 1)})" ${lvl <= 1 ? "disabled" : ""}>↑</button>
+            <button type="button" class="doc-out-act" data-out-act="demote" data-bid="${esc(h.id)}" title="降级标题 (H${lvl}→H${Math.min(3, lvl + 1)})" ${lvl >= 3 ? "disabled" : ""}>↓</button>
+            <button type="button" class="doc-out-act danger" data-out-act="delsec" data-bid="${esc(h.id)}" title="删除整章">✕</button>
+          </span>
           <span class="doc-outline-pg mono">P${pgNo}</span>
-        </button>`;
+        </div>`;
       })
       .join("");
     box.onclick = (e) => {
+      const actBtn = e.target.closest("[data-out-act]");
+      if (actBtn) {
+        e.stopPropagation();
+        const act = actBtn.dataset.outAct;
+        const bid = actBtn.dataset.bid;
+        const blks = this.config.blocks || [];
+        const idx = blks.findIndex((b) => b.id === bid);
+        if (idx < 0) return;
+        const hBlk = blks[idx];
+        if (act === "promote" || act === "demote") {
+          const curLvl = Math.min(3, Math.max(1, Number(hBlk.level || 2)));
+          const nextLvl = act === "promote" ? Math.max(1, curLvl - 1) : Math.min(3, curLvl + 1);
+          if (nextLvl === curLvl) return;
+          this._pushUndo(act === "promote" ? "升级章节标题" : "降级章节标题");
+          hBlk.level = nextLvl;
+          if (this.config?.page?.autoHeadingNumber) this._recomputeAutoHeadingNumbers(false);
+          this.renderStage();
+          this._renderOutline();
+          return;
+        }
+        if (act === "delsec") {
+          const [sIdx, eIdx] = this._getOutlineSectionBounds(blks, idx);
+          const secCount = Math.max(1, eIdx - sIdx);
+          openQuickFormModal({
+            title: "删除整章内容",
+            okText: "确认删除",
+            danger: true,
+            fields: [
+              {
+                name: "_info",
+                label: "操作确认",
+                type: "static",
+                value: `将删除章节「${String(hBlk.text || "无标题").slice(0, 28)}」及其下属共 ${secCount} 个内容块，可在撤销历史中恢复。`,
+              },
+            ],
+            onConfirm: () => {
+              this._pushUndo(`删除整章：${String(hBlk.text || "无标题").slice(0, 14)}`);
+              blks.splice(sIdx, secCount);
+              if (this.config?.page?.autoHeadingNumber) this._recomputeAutoHeadingNumbers(false);
+              this.selectedBlockId = blks[Math.max(0, sIdx - 1)]?.id || blks[0]?.id || null;
+              this.renderStage();
+              this._renderOutline();
+              this.renderProps();
+              showToast(`已删除整章（共 ${secCount} 块）`, "ok");
+            },
+          });
+          return;
+        }
+        return;
+      }
       const btn = e.target.closest("[data-out-id]");
       if (!btn) return;
       const bid = btn.dataset.outId;
@@ -9729,38 +9832,50 @@ export class DocDesigner {
     box.querySelectorAll("[data-out-id]").forEach((btn) => {
       btn.addEventListener("dragstart", (ev) => {
         dragSrcId = btn.dataset.outId;
+        btn.classList.add("is-dragging");
         ev.dataTransfer.effectAllowed = "move";
       });
       btn.addEventListener("dragover", (ev) => {
         ev.preventDefault();
-        btn.classList.add("is-drag-over");
+        const r = btn.getBoundingClientRect();
+        const after = ev.clientY > r.top + r.height / 2;
+        btn.classList.toggle("drag-over-top", !after);
+        btn.classList.toggle("drag-over-bottom", after);
+        btn.dataset.dropAfter = after ? "1" : "0";
       });
-      btn.addEventListener("dragleave", () => btn.classList.remove("is-drag-over"));
+      btn.addEventListener("dragleave", () => {
+        btn.classList.remove("drag-over-top", "drag-over-bottom", "is-drag-over");
+      });
+      btn.addEventListener("dragend", () => {
+        dragSrcId = "";
+        box.querySelectorAll("[data-out-id]").forEach((n) => n.classList.remove("is-dragging", "drag-over-top", "drag-over-bottom", "is-drag-over"));
+      });
       btn.addEventListener("drop", (ev) => {
         ev.preventDefault();
-        btn.classList.remove("is-drag-over");
+        const dropAfter = btn.dataset.dropAfter === "1";
+        btn.classList.remove("drag-over-top", "drag-over-bottom", "is-drag-over");
         const dstId = btn.dataset.outId;
         if (!dragSrcId || !dstId || dragSrcId === dstId) return;
         const blks = this.config.blocks || [];
         const srcIdx = blks.findIndex((b) => b.id === dragSrcId);
         if (srcIdx < 0) return;
-        const srcLvl = Number(blks[srcIdx].level || 2);
-        let endIdx = srcIdx + 1;
-        while (endIdx < blks.length) {
-          if (blks[endIdx].type === "heading" && Number(blks[endIdx].level || 2) <= srcLvl) break;
-          endIdx++;
-        }
+        const [, endIdx] = this._getOutlineSectionBounds(blks, srcIdx);
         const dstIdx0 = blks.findIndex((b) => b.id === dstId);
         if (dstIdx0 >= srcIdx && dstIdx0 < endIdx) return;
-        this._pushUndo();
+        const movedTitle = String(blks[srcIdx]?.text || "章节").slice(0, 14);
+        this._pushUndo(`重排章节：${movedTitle}`);
         const moved = blks.splice(srcIdx, endIdx - srcIdx);
         const dstIdx = blks.findIndex((b) => b.id === dstId);
-        if (dstIdx >= 0) blks.splice(dstIdx, 0, ...moved);
-        else blks.push(...moved);
+        if (dstIdx >= 0) {
+          const insertAt = dropAfter ? this._getOutlineSectionBounds(blks, dstIdx)[1] : dstIdx;
+          blks.splice(insertAt, 0, ...moved);
+        } else {
+          blks.push(...moved);
+        }
         if (this.config?.page?.autoHeadingNumber) this._recomputeAutoHeadingNumbers(false);
         this.renderStage();
         this._renderOutline();
-        showToast("已调整章节顺序", "ok");
+        showToast("已整章调整顺序", "ok");
       });
     });
     this._renderCommentsPanel();

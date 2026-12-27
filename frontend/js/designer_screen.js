@@ -16,6 +16,7 @@ import {
   runBindingDiagnosticsAndShow,
   bindModalTabs,
   openQuickFormModal,
+  openUndoHistoryPopover,
 } from "./api.js";
 import {
   renderBiWidget,
@@ -188,30 +189,48 @@ export class ScreenDesigner {
     });
   }
 
-  undo() {
+  undo(steps = 1) {
     if (!this.undoStack.length || !this.dashboard) return;
     if (this.interactiveTestMode) this.disposeTestRuntime();
-    const item = this.undoStack.pop();
-    const rawState = typeof item === "string" ? item : item.state;
-    const lbl = typeof item === "string" ? "撤销" : item.label;
-    this.redoStack.push({ state: JSON.stringify(this.getDraftConfig()), label: lbl, ts: new Date().toLocaleTimeString().slice(0, 8) });
-    this.dashboard.config = JSON.parse(rawState);
+    const n = Math.max(1, Math.min(Number(steps) || 1, this.undoStack.length));
+    let rawState = null;
+    for (let i = 0; i < n; i++) {
+      const item = this.undoStack.pop();
+      const lbl = typeof item === "string" ? "撤销" : (item?.label || "撤销");
+      this.redoStack.push({
+        state: rawState ?? JSON.stringify(this.getDraftConfig()),
+        label: lbl,
+        ts: new Date().toLocaleTimeString().slice(0, 8),
+      });
+      rawState = typeof item === "string" ? item : item?.state;
+    }
+    if (rawState) this.dashboard.config = JSON.parse(rawState);
     this._normalizePagesAndWidgets();
     this._pruneSelectionAfterConfigRestore();
     this.renderAll();
+    if (n > 1) showToast(`已连续撤销 ${n} 步`, "info");
   }
 
-  redo() {
+  redo(steps = 1) {
     if (!this.redoStack.length || !this.dashboard) return;
     if (this.interactiveTestMode) this.disposeTestRuntime();
-    const item = this.redoStack.pop();
-    const rawState = typeof item === "string" ? item : item.state;
-    const lbl = typeof item === "string" ? "重做" : item.label;
-    this.undoStack.push({ state: JSON.stringify(this.getDraftConfig()), label: lbl, ts: new Date().toLocaleTimeString().slice(0, 8) });
-    this.dashboard.config = JSON.parse(rawState);
+    const n = Math.max(1, Math.min(Number(steps) || 1, this.redoStack.length));
+    let rawState = null;
+    for (let i = 0; i < n; i++) {
+      const item = this.redoStack.pop();
+      const lbl = typeof item === "string" ? "重做" : (item?.label || "重做");
+      this.undoStack.push({
+        state: rawState ?? JSON.stringify(this.getDraftConfig()),
+        label: lbl,
+        ts: new Date().toLocaleTimeString().slice(0, 8),
+      });
+      rawState = typeof item === "string" ? item : item?.state;
+    }
+    if (rawState) this.dashboard.config = JSON.parse(rawState);
     this._normalizePagesAndWidgets();
     this._pruneSelectionAfterConfigRestore();
     this.renderAll();
+    if (n > 1) showToast(`已连续重做 ${n} 步`, "info");
   }
 
   selectAllWidgets() {
@@ -853,6 +872,14 @@ export class ScreenDesigner {
 
     document.getElementById("btnBiUndo").addEventListener("click", () => this.undo());
     document.getElementById("btnBiRedo").addEventListener("click", () => this.redo());
+    document.getElementById("btnBiUndoHist")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openUndoHistoryPopover(e.currentTarget, this.undoStack, "undo", (k) => this.undo(k));
+    });
+    document.getElementById("btnBiRedoHist")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openUndoHistoryPopover(e.currentTarget, this.redoStack, "redo", (k) => this.redo(k));
+    });
     document.getElementById("btnBiDup").addEventListener("click", () => this.duplicateSelected());
     document.getElementById("biAlignSelect").addEventListener("change", (e) => {
       if (e.target.value) this.alignSelected(e.target.value);
@@ -2431,11 +2458,41 @@ export class ScreenDesigner {
     const testVarMonHtml = this.interactiveTestMode
       ? `<span class="bi-dlg-bar-sep"></span><button type="button" class="bi-dlg-pill ${this._varMonitorOpen ? "active" : ""}" id="btnBiVarMonitor" title="查看与实时修改当前本屏/全局内存变量">📦 内存变量监视</button>`
       : "";
+    const zoomPct = Math.round((this.zoom || 0.8) * 100);
+    const statusZoomHtml = `
+      <span class="bi-bottom-status">
+        <span class="bi-bottom-geom mono" id="biBottomGeomHud">${this._formatBottomGeomText()}</span>
+        <span class="bi-bottom-zoom">
+          <button type="button" class="bi-bz-btn" id="btnBiZoomOut" title="缩小 (Ctrl+-)">−</button>
+          <input type="range" class="bi-bz-slider" id="biZoomSlider" min="25" max="200" step="5" value="${Math.max(25, Math.min(200, zoomPct))}" title="拖动缩放画布" />
+          <button type="button" class="bi-bz-pct mono" id="btnBiZoomPct" title="点击恢复 100%">${zoomPct}%</button>
+          <button type="button" class="bi-bz-btn" id="btnBiZoomIn" title="放大 (Ctrl++)">+</button>
+          <button type="button" class="bi-bz-btn ${this.zoomMode === "fit" ? "active" : ""}" id="btnBiZoomFit" title="自适应画布">Fit</button>
+        </span>
+      </span>`;
     bar.innerHTML =
       pgs
         .map((p, i) => `<button class="sheet-tab ${i === this.activePageIdx ? "active" : ""}" data-pidx="${i}">${_escTab(p.name)}</button>`)
-        .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>${dlgBarHtml}${testVarMonHtml}`;
+        .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>${dlgBarHtml}${testVarMonHtml}${statusZoomHtml}`;
     document.getElementById("btnBiVarMonitor")?.addEventListener("click", () => this.toggleVarMonitorPanel());
+    document.getElementById("btnBiZoomOut")?.addEventListener("click", () => {
+      this.setZoom(Math.max(0.25, Number(((this.zoom || 0.8) - 0.1).toFixed(2))), { mode: "custom" });
+    });
+    document.getElementById("btnBiZoomIn")?.addEventListener("click", () => {
+      this.setZoom(Math.min(2.5, Number(((this.zoom || 0.8) + 0.1).toFixed(2))), { mode: "custom" });
+    });
+    document.getElementById("btnBiZoomPct")?.addEventListener("click", () => {
+      this.setZoom(1.0, { mode: "1" });
+    });
+    document.getElementById("btnBiZoomFit")?.addEventListener("click", () => {
+      this.zoomMode = "fit";
+      this._fitZoomInitialized = false;
+      this.applyCanvasScale({ recalcFit: true, resetScroll: true });
+    });
+    document.getElementById("biZoomSlider")?.addEventListener("input", (e) => {
+      const z = Math.max(0.25, Math.min(2.0, Number(e.target.value || 100) / 100));
+      this.setZoom(z, { mode: "custom" });
+    });
     bar.querySelectorAll("[data-pidx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this._hideBiContextMenu();
@@ -2868,12 +2925,37 @@ export class ScreenDesigner {
     this._onZoomHudSync?.(z);
   }
 
+  /** 格式化大屏底栏 Qt 实时坐标/尺寸 HUD 文案 */
+  _formatBottomGeomText() {
+    if (!this.dashboard) return "";
+    if (this.multiSelected && this.multiSelected.size >= 2) {
+      return `已选 ${this.multiSelected.size} 项`;
+    }
+    const w = this.selectedWidget;
+    if (w) return `X:${Math.round(w.x || 0)} Y:${Math.round(w.y || 0)} · ${Math.round(w.w || 0)}×${Math.round(w.h || 0)}`;
+    const c = this.dashboard.config?.canvas || { width: 1280, height: 740 };
+    return `画布 ${c.width || 1280}×${c.height || 740}`;
+  }
+
+  /** 轻量同步大屏底栏坐标与缩放滑块数值（零重绘） */
+  _syncBottomStatusBar() {
+    const hud = document.getElementById("biBottomGeomHud");
+    if (hud) hud.textContent = this._formatBottomGeomText();
+    const pct = Math.round((this.zoom || 0.8) * 100);
+    const pctBtn = document.getElementById("btnBiZoomPct");
+    if (pctBtn) pctBtn.textContent = `${pct}%`;
+    const slider = document.getElementById("biZoomSlider");
+    if (slider) slider.value = String(Math.max(25, Math.min(200, pct)));
+    document.getElementById("btnBiZoomFit")?.classList.toggle("active", this.zoomMode === "fit");
+  }
+
   /** 统一缩放入口（顶部下拉 / 滚轮 / 右下角 HUD 全部收口于此） */
   setZoom(nextZ, opts = {}) {
     const clamped = Math.max(0.25, Math.min(2.5, Number(nextZ) || 1));
     this.zoom = clamped;
     this.zoomMode = opts.mode || "custom";
     this.applyCanvasScale({ resetScroll: Boolean(opts.resetScroll) });
+    this._syncBottomStatusBar();
   }
 
   applyCanvasScale(opts = {}) {
@@ -2943,6 +3025,7 @@ export class ScreenDesigner {
         stage.scrollTop = 0;
       }
     }
+    this._syncBottomStatusBar();
     stage?.querySelector(".bi-zoom-badge")?.remove();
     shell?.querySelector(".bi-zoom-badge")?.remove();
     this._syncZoomControls();
@@ -3297,6 +3380,7 @@ export class ScreenDesigner {
     node.style.width = `${Math.round(Number(w.w || 320))}px`;
     node.style.height = `${Math.round(Number(w.h || 200))}px`;
     node.style.zIndex = String(Number(w.zIndex || 1));
+    this._syncBottomStatusBar();
     const ec = window.echarts;
     if (ec?.getInstanceByDom) {
       node.querySelectorAll("[data-ec-host]").forEach((h) => {
@@ -5641,6 +5725,7 @@ export class ScreenDesigner {
       const lbl = document.getElementById("biMultiSelCount");
       if (lbl && mCnt >= 2) lbl.textContent = `已选 ${mCnt} 项`;
     }
+    this._syncBottomStatusBar();
     const box = document.getElementById("biPropInspector");
     if (!this.dashboard) { box.innerHTML = ""; return; }
 
@@ -5657,15 +5742,28 @@ export class ScreenDesigner {
         const frameVal = sameOf((x) => String((x.style || {}).frame || ""));
         const transVal = sameOf((x) => Boolean((x.style || {}).transparent));
         const lockVal = sameOf((x) => Boolean(x.locked));
+        const visVal = sameOf((x) => x.visible !== false);
+        const radiusVal = sameOf((x) => Number((x.style || {}).borderRadius ?? 0));
+        const fsVal = sameOf((x) => Number((x.style || {}).fontSize ?? 0));
         const colVal = sameOf((x) => String((x.style || {}).color || ""));
+        const bindVarVal = sameOf((x) => String((x.style || {}).bindVar || ""));
+        const varChoices = this._collectScreenVars();
         box.innerHTML = `
           <div class="prop-section">
-            <div class="prop-title">Qt 多选公共属性（已选 ${selWs.length} 项）</div>
+            <div class="prop-title" style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <span>Qt 多选公共属性（已选 ${selWs.length} 项）</span>
+              <button type="button" class="btn btn-xs" id="btnBiMultiResetStyle" title="批量还原默认外观样式">↺ 还原样式</button>
+            </div>
             <div class="prop-grid">
               <label>批量尺寸 W/H</label>
               <div class="prop-row2">
                 <input type="number" class="ctrl-input mono" id="biMultiW" value="${wVal === "__MIXED__" ? "" : wVal}" placeholder="${wVal === "__MIXED__" ? "混合值" : ""}" />
                 <input type="number" class="ctrl-input mono" id="biMultiH" value="${hVal === "__MIXED__" ? "" : hVal}" placeholder="${hVal === "__MIXED__" ? "混合值" : ""}" />
+              </div>
+              <label>圆角 / 字号</label>
+              <div class="prop-row2">
+                <input type="number" class="ctrl-input mono" id="biMultiRadius" min="0" max="48" value="${radiusVal === "__MIXED__" || !radiusVal ? "" : radiusVal}" placeholder="${radiusVal === "__MIXED__" ? "圆角混合" : "圆角px"}" />
+                <input type="number" class="ctrl-input mono" id="biMultiFontSize" min="10" max="64" value="${fsVal === "__MIXED__" || !fsVal ? "" : fsVal}" placeholder="${fsVal === "__MIXED__" ? "字号混合" : "字号px"}" />
               </div>
               <label>卡片边框</label>
               <select class="ctrl-select" id="biMultiFrame">
@@ -5687,15 +5785,35 @@ export class ScreenDesigner {
                 <option value="1" ${transVal === true ? "selected" : ""}>透明无背景</option>
                 <option value="0" ${transVal === false ? "selected" : ""}>显示卡片底色</option>
               </select>
-              <label>锁定保护</label>
-              <select class="ctrl-select" id="biMultiLock">
-                <option value="__MIXED__" ${lockVal === "__MIXED__" ? "selected" : ""}>— 混合状态 —</option>
-                <option value="1" ${lockVal === true ? "selected" : ""}>全部锁定 🔒</option>
-                <option value="0" ${lockVal === false ? "selected" : ""}>全部解锁 🔓</option>
+              <label>显隐 / 锁定</label>
+              <div class="prop-row2">
+                <select class="ctrl-select" id="biMultiVis">
+                  <option value="__MIXED__" ${visVal === "__MIXED__" ? "selected" : ""}>显隐：混合</option>
+                  <option value="1" ${visVal === true ? "selected" : ""}>全部显示</option>
+                  <option value="0" ${visVal === false ? "selected" : ""}>全部隐藏</option>
+                </select>
+                <select class="ctrl-select" id="biMultiLock">
+                  <option value="__MIXED__" ${lockVal === "__MIXED__" ? "selected" : ""}>锁定：混合</option>
+                  <option value="1" ${lockVal === true ? "selected" : ""}>全部锁定</option>
+                  <option value="0" ${lockVal === false ? "selected" : ""}>全部解锁</option>
+                </select>
+              </div>
+              <label>绑定内存变量</label>
+              <select class="ctrl-select mono" id="biMultiBindVar">
+                <option value="__MIXED__" ${bindVarVal === "__MIXED__" ? "selected" : ""}>— 保持原样 —</option>
+                <option value="" ${bindVarVal === "" ? "selected" : ""}>解除绑定</option>
+                ${varChoices.map((vk) => `<option value="${vk}" ${bindVarVal === vk ? "selected" : ""}>${vk.startsWith("global.") ? `🌐 ${vk}` : vk}</option>`).join("")}
               </select>
             </div>
           </div>`;
         const editables = () => selWs.filter((x) => !x.locked);
+        document.getElementById("btnBiMultiResetStyle")?.addEventListener("click", () => {
+          this.snapshot("批量还原默认样式");
+          editables().forEach((x) => { x.style = { ...getDefaultWidgetStyle(x.type) }; });
+          this.renderCanvas();
+          this.renderInspector();
+          showToast(`已还原 ${editables().length} 项默认外观`, "ok");
+        });
         document.getElementById("biMultiW")?.addEventListener("change", (e) => {
           const nv = Number(e.target.value);
           if (!Number.isFinite(nv) || nv < 24) return;
@@ -5709,6 +5827,20 @@ export class ScreenDesigner {
           this.snapshot("批量设置高度");
           editables().forEach((x) => { x.h = Math.round(nv); this._patchWidgetGeomDom(x); });
           this._renderGroupResizeBox(document.getElementById("biCanvas"));
+        });
+        document.getElementById("biMultiRadius")?.addEventListener("change", (e) => {
+          const nv = Number(e.target.value);
+          if (!Number.isFinite(nv) || nv < 0) return;
+          this.snapshot("批量设置圆角");
+          editables().forEach((x) => { x.style = x.style || {}; x.style.borderRadius = Math.round(nv); });
+          this.renderCanvas();
+        });
+        document.getElementById("biMultiFontSize")?.addEventListener("change", (e) => {
+          const nv = Number(e.target.value);
+          if (!Number.isFinite(nv) || nv < 10) return;
+          this.snapshot("批量设置字号");
+          editables().forEach((x) => { x.style = x.style || {}; x.style.fontSize = Math.round(nv); });
+          this.renderCanvas();
         });
         document.getElementById("biMultiFrame")?.addEventListener("change", (e) => {
           if (e.target.value === "__MIXED__") return;
@@ -5730,6 +5862,14 @@ export class ScreenDesigner {
           editables().forEach((x) => { x.style = x.style || {}; x.style.transparent = v; });
           this.renderCanvas();
         });
+        document.getElementById("biMultiVis")?.addEventListener("change", (e) => {
+          if (e.target.value === "__MIXED__") return;
+          this.snapshot("批量设置显隐");
+          const v = e.target.value === "1";
+          editables().forEach((x) => { x.visible = v; });
+          this.renderCanvas();
+          this.renderLayers();
+        });
         document.getElementById("biMultiLock")?.addEventListener("change", (e) => {
           if (e.target.value === "__MIXED__") return;
           this.snapshot("批量锁定/解锁");
@@ -5738,6 +5878,17 @@ export class ScreenDesigner {
           this.renderCanvas();
           this.renderLayers();
           this.renderInspector();
+        });
+        document.getElementById("biMultiBindVar")?.addEventListener("change", (e) => {
+          if (e.target.value === "__MIXED__") return;
+          this.snapshot("批量绑定内存变量");
+          const bv = e.target.value;
+          editables().forEach((x) => {
+            x.style = x.style || {};
+            if (bv) { x.style.bindVar = bv; if (!x.style.bindMode) x.style.bindMode = "two_way"; }
+            else delete x.style.bindVar;
+          });
+          this.renderCanvas();
         });
         this._applyPropInspectorFilter();
         return;

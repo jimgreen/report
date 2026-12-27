@@ -2121,3 +2121,81 @@ export function openQuickFormModal({
   }
   return mask;
 }
+
+/**
+ * 三端通用可视化撤销 / 重做历史下拉列表（借鉴 Qt QUndoView 与 Word/Excel 撤销下拉箭头）。
+ * 悬停第 k 项连续高亮 1..k 步，点击一次直跳目标历史版本。
+ */
+export function openUndoHistoryPopover(anchorEl, stack, kind = "undo", onJumpSteps) {
+  document.getElementById("globalUndoHistPopover")?.remove();
+  if (!anchorEl) return;
+  const list = Array.isArray(stack) ? stack : [];
+  const isUndo = kind !== "redo";
+  const verb = isUndo ? "撤销" : "重做";
+  if (!list.length) {
+    showToast(`暂无可${verb}的历史记录`, "info");
+    return;
+  }
+  const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const maxShow = Math.min(20, list.length);
+  const items = [];
+  for (let i = 0; i < maxShow; i++) {
+    const raw = list[list.length - 1 - i];
+    const lbl = (raw && typeof raw === "object" ? raw.label : "") || (isUndo ? "历史编辑" : "重做操作");
+    const ts = raw && typeof raw === "object" ? (raw.ts || "") : "";
+    items.push({ step: i + 1, label: lbl, ts });
+  }
+  const pop = document.createElement("div");
+  pop.id = "globalUndoHistPopover";
+  pop.className = "undo-hist-pop";
+  pop.innerHTML = `
+    <div class="undo-hist-list">
+      ${items.map((it) => `
+        <button type="button" class="undo-hist-item" data-uh-step="${it.step}">
+          <span class="undo-hist-idx mono">${it.step}</span>
+          <span class="undo-hist-lbl">${esc(it.label)}</span>
+          ${it.ts ? `<span class="undo-hist-ts mono">${esc(it.ts)}</span>` : ""}
+        </button>`).join("")}
+    </div>
+    <div class="undo-hist-foot mono" id="undoHistFoot">共 ${list.length} 步可${verb}</div>
+  `;
+  document.body.appendChild(pop);
+
+  const rect = anchorEl.getBoundingClientRect();
+  const popW = 240;
+  const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.left));
+  const top = Math.min(window.innerHeight - 260, rect.bottom + 4);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  const btns = [...pop.querySelectorAll(".undo-hist-item")];
+  const foot = pop.querySelector("#undoHistFoot");
+  const highlightTo = (n) => {
+    btns.forEach((b) => b.classList.toggle("is-range", Number(b.dataset.uhStep) <= n));
+    if (foot) foot.textContent = n > 0 ? `${verb} ${n} 步操作` : `共 ${list.length} 步可${verb}`;
+  };
+  btns.forEach((b) => {
+    b.addEventListener("mouseenter", () => highlightTo(Number(b.dataset.uhStep)));
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const steps = Number(b.dataset.uhStep) || 1;
+      cleanup();
+      onJumpSteps?.(steps);
+    });
+  });
+  pop.addEventListener("mouseleave", () => highlightTo(0));
+
+  const onDown = (ev) => {
+    if (!pop.contains(ev.target) && ev.target !== anchorEl && !anchorEl.contains(ev.target)) cleanup();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") { ev.preventDefault(); cleanup(); }
+  };
+  function cleanup() {
+    pop.remove();
+    window.removeEventListener("mousedown", onDown, true);
+    window.removeEventListener("keydown", onKey, true);
+  }
+  window.addEventListener("mousedown", onDown, true);
+  window.addEventListener("keydown", onKey, true);
+}
