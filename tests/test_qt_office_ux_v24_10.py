@@ -12401,6 +12401,221 @@ console.log("ROUND55_NODE_PASS");
     assert "工程设计与设备变更通知评估表" in html_s and "防潮全屏蔽终端" in html_s
 
 
+def test_round56_qt_guides_pager_sheet_rag_fmttbl_and_doc_sortpara_insp_e2e():
+    """第 56 轮：Qt 参考线管理与翻页器控件条 + Excel 红绿灯状态分级公式与套用表格格式 + Word 连续段落排序与运维巡检表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 画布构图参考线管理器 (三分法/自定义/清空) + 分页数据翻页器控件条
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 56,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    vars: [],
+    pages: [{ name: "台账大屏", widgets: [] }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const g1 = scr.applyGuidesManager({ action: "preset", preset: "thirds" });
+assert.equal(g1.ok, true);
+assert.deepEqual(scr.dashboard.config.guides.v, [640, 1280]);
+assert.deepEqual(scr.dashboard.config.guides.h, [360, 720]);
+const g2 = scr.applyGuidesManager({ action: "clear" });
+assert.equal(g2.ok, true);
+assert.deepEqual(scr.dashboard.config.guides, { v: [], h: [] });
+
+const pgBar = scr.generatePaginationBar({ mode: "full", theme: "dark", dock: "bottom_right", pageVar: "page_no", sizeVar: "page_size" });
+assert.equal(pgBar.ok, true);
+assert.equal(pgBar.widgetIds.length, 7); // 底条 + 条数下拉 + 首页/上页/页码/下页/末页
+assert.deepEqual(pgBar.varNames, ["page_no", "page_size"]);
+assert.ok(scr.dashboard.config.vars.some((v) => v.name === "page_no" && v.defaultValue === 1));
+assert.ok(scr.dashboard.config.vars.some((v) => v.name === "page_size" && v.defaultValue === "20"));
+
+// 2. Excel 红绿灯状态分级 (RAG) 嵌套 IF 公式列 + 套用表格格式 (Format as Table)
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 56,
+  config: {
+    sheets: [{
+      name: "绩效评估",
+      rows: 8, cols: 6,
+      cells: {
+        "0,0": { value: "场站" }, "0,1": { value: "健康分" },
+        "1,0": { value: "A站" },  "1,1": { value: 95 },
+        "2,0": { value: "B站" },  "2,1": { value: 78 },
+        "3,0": { value: "C站" },  "3,1": { value: 52 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 1 };
+const rg = rpt._addRagStatusFormulaColumn({ direction: "higher_better", hi: 90, lo: 70, labelPreset: "eval", header: "状态判定" });
+assert.equal(rg.ok, true);
+assert.equal(rg.formulaCount, 3);
+assert.deepEqual(rg.counts, { green: 1, amber: 1, red: 1 });
+assert.equal(rpt.sheet.cells["1,2"].value, '=IF(B2>=90, "优秀", IF(B2>=70, "预警", "告警"))');
+assert.equal(rpt.sheet.cells["1,2"].style.bg, "#DCFCE7");
+assert.equal(rpt.sheet.cells["2,2"].style.bg, "#FEF3C7");
+assert.equal(rpt.sheet.cells["3,2"].style.bg, "#FEE2E2");
+
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 1 };
+const ft = rpt._formatSheetAsStyledTable({ theme: "emerald", hasHeader: true, hasTotalRow: true, autoAlignNumbers: true });
+assert.equal(ft.ok, true);
+assert.equal(ft.styledCells, 8);
+assert.equal(rpt.sheet.cells["0,0"].style.bg, "#14532D");
+assert.equal(rpt.sheet.cells["1,1"].style.align, "right");
+assert.equal(rpt.sheet.cells["2,0"].style.bg, "#F0FDF4");
+assert.equal(rpt.sheet.cells["3,0"].style.borderBottom, "double");
+
+// 3. Word 连续正文段落智能排序 + 运维巡检点检标准表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、待办清单" },
+    { id: "p1", type: "paragraph", text: "30MW 储能单元并网试验" },
+    { id: "p2", type: "paragraph", text: "5MW 光伏阵列清洗" },
+    { id: "p3", type: "paragraph", text: "12MW 主变检修" },
+    { id: "h2", type: "heading", level: 1, text: "二、后续计划" },
+  ],
+};
+doc.selectedId = "p2";
+const sp = doc._sortChapterParagraphs({ mode: "num_asc" });
+assert.equal(sp.ok, true);
+assert.equal(sp.sortedCount, 3);
+assert.deepEqual(doc.config.blocks.map((b) => b.id), ["h1", "p2", "p3", "p1", "h2"]);
+
+const ins = doc._insertInspectionLogTable({ preset: "energy_daily" });
+assert.equal(ins.ok, true);
+assert.equal(ins.rowCount, 4);
+const insTbl = doc.config.blocks.find((b) => b.id === ins.tableId);
+assert.equal(insTbl.staticGrid.rows, 5);
+assert.equal(insTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(insTbl.staticGrid.colWidths), false);
+assert.equal(insTbl.staticGrid.cells["3,4"].display, "预警");
+assert.equal(insTbl.staticGrid.cells["4,4"].style.bg, "#FEE2E2");
+
+// 4. 三端命令面板均收录第 56 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("manage_guides") && scrIds.includes("gen_pagination_bar"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("rag_status_col") && shIds.includes("format_sheet_table"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("sort_doc_paragraphs") && docIds.includes("insert_inspection_tbl"));
+
+console.log("ROUND56_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-56 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND56_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：RAG 嵌套 IF 状态文本公式 + 生态墨绿套用表格格式真 .xlsx 求值与底色反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "状态分级",
+            "rows": 4, "cols": 3,
+            "cells": {
+                "0,0": {"value": "场站", "style": {"bold": True, "bg": "#14532D", "color": "#FFFFFF"}},
+                "0,1": {"value": "健康分", "style": {"bold": True, "bg": "#14532D", "color": "#FFFFFF"}},
+                "0,2": {"value": "状态判定", "style": {"bold": True, "bg": "#14532D", "color": "#FFFFFF"}},
+                "1,0": {"value": "A站"}, "1,1": {"value": 95}, "1,2": {"value": '=IF(B2>=90, "优秀", IF(B2>=70, "预警", "告警"))', "style": {"bg": "#DCFCE7", "bold": True}},
+                "2,0": {"value": "B站"}, "2,1": {"value": 78}, "2,2": {"value": '=IF(B3>=90, "优秀", IF(B3>=70, "预警", "告警"))', "style": {"bg": "#FEF3C7", "bold": True}},
+                "3,0": {"value": "C站"}, "3,1": {"value": 52}, "3,2": {"value": '=IF(B4>=90, "优秀", IF(B4>=70, "预警", "告警"))', "style": {"bg": "#FEE2E2", "bold": True}},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["C2"].value == "优秀"
+    assert ws["C3"].value == "预警"
+    assert ws["C4"].value == "告警"
+    assert str(ws["A1"].fill.start_color.rgb or "").endswith("14532D")
+    assert str(ws["C2"].fill.start_color.rgb or "").endswith("DCFCE7")
+
+    # 6. Word 运维巡检点检标准表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_ins", "type": "table", "title": "新能源场站设备日巡检点检记录表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 3, "cols": 6, "colWidths": {"0": 38, "1": 134, "2": 138, "3": 98, "4": 58, "5": 136},
+                "cells": {
+                    "0,0": {"display": "序"}, "0,1": {"display": "巡检设备与部位"}, "0,2": {"display": "标准运行要求"}, "0,3": {"display": "现场实测值"}, "0,4": {"display": "判定"}, "0,5": {"display": "异常处理说明"},
+                    "1,0": {"display": "1"}, "1,1": {"display": "1# 主变压器油温/油位"}, "1,2": {"display": "油温 ≤ 75℃"}, "1,3": {"display": "61.4℃ / 正常"}, "1,4": {"display": "正常", "style": {"bg": "#DCFCE7", "bold": True}}, "1,5": {"display": "—"},
+                    "2,0": {"display": "2"}, "2,1": {"display": "35kV 开关柜局部放电"}, "2,2": {"display": "TEV ≤ 20 dBmV"}, "2,3": {"display": "22 dBmV"}, "2,4": {"display": "预警", "style": {"bg": "#FEF3C7", "bold": True}}, "2,5": {"display": "列入跟踪复检"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round56_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 新能源场站设备日巡检点检记录表" in xml_s and "61.4℃" in xml_s and "FEF3C7" in xml_s
+    html_s = export_document_to_html(d_out, title="round56_doc").decode("utf-8")
+    assert "新能源场站设备日巡检点检记录表" in html_s and "列入跟踪复检" in html_s
+
+
+
 
 
 

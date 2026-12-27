@@ -5661,6 +5661,8 @@ export class ScreenDesigner {
       { id: "gen_time_range_bar", label: "一键生成「时间窗口快捷切换按钮条」 (今日/近7天/本月)", kbd: "", kw: "时间 切换 按钮条 粒度 今日 近7天 本月 time range switcher", run: () => this.openTimeRangeBarModal() },
       { id: "cleanup_screen_unused", label: "大屏冗余与孤立资源大扫除 (空容器/隐藏项/孤立变量)", kbd: "", kw: "清理 瘦身 空容器 隐藏 孤立 变量 冗余 cleanup unused", run: () => this.openCleanupScreenModal() },
       { id: "gen_control_panel", label: "一键生成工业组态「设备启停 / 模式切换操作面板」", kbd: "", kw: "启停 控制 面板 开关 模式 按钮 组态 control panel scada", run: () => this.openControlPanelModal() },
+      { id: "manage_guides", label: "画布构图参考线管理器 (三分法/黄金分割/栅格/清空)", kbd: "", kw: "参考线 辅助线 三分法 黄金分割 栅格 安全边距 guides manager", run: () => this.openGuidesManagerModal() },
+      { id: "gen_pagination_bar", label: "一键生成大屏「分页数据翻页器控件条」 (首页/上下页)", kbd: "", kw: "分页 翻页 页码 上一页 下一页 条数 pagination pager bar", run: () => this.openPaginationBarModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -13258,6 +13260,357 @@ export class ScreenDesigner {
         deviceName: mask.querySelector("#bcpName").value,
         varPrefix: mask.querySelector("#bcpPrefix").value,
         theme: mask.querySelector("#bcpTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt / 专业排版构图参考线管理：按构图预设或精确坐标写入/清空画布原生 guides ({ v, h })（单步撤销）
+   * @param {{action?:"preset"|"set"|"clear", preset?:"safe24"|"safe40"|"thirds"|"golden"|"quadrants"|"grid12", v?:number[], h?:number[], merge?:boolean}} opts
+   */
+  applyGuidesManager(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, vCount: 0, hCount: 0 };
+    const cw = Math.max(320, Number(cfg.canvas?.width) || 1920);
+    const ch = Math.max(240, Number(cfg.canvas?.height) || 1080);
+    const action = ["preset", "set", "clear"].includes(opts.action) ? opts.action : "preset";
+
+    const normArr = (arr, limit) => [...new Set(
+      (arr || []).map((n) => Math.round(Number(n))).filter((n) => Number.isFinite(n) && n > 0 && n < limit)
+    )].sort((a, b) => a - b);
+
+    if (action === "clear") {
+      this.snapshot("清空画布全部构图参考线");
+      cfg.guides = { v: [], h: [] };
+      this.renderCanvas?.();
+      showToast("已清空画布全部参考线", "ok");
+      return { ok: true, vCount: 0, hCount: 0, guides: cfg.guides };
+    }
+
+    let nextV = [];
+    let nextH = [];
+    if (action === "set") {
+      nextV = normArr(opts.v, cw);
+      nextH = normArr(opts.h, ch);
+    } else {
+      const p = String(opts.preset || "thirds");
+      if (p === "safe24") {
+        nextV = [24, cw - 24];
+        nextH = [24, ch - 24];
+      } else if (p === "safe40") {
+        nextV = [40, cw - 40];
+        nextH = [40, ch - 40];
+      } else if (p === "golden") {
+        nextV = [Math.round(cw * 0.382), Math.round(cw * 0.618)];
+        nextH = [Math.round(ch * 0.382), Math.round(ch * 0.618)];
+      } else if (p === "quadrants") {
+        nextV = [Math.round(cw / 2)];
+        nextH = [Math.round(ch / 2)];
+      } else if (p === "grid12") {
+        for (let i = 1; i < 12; i++) nextV.push(Math.round((cw * i) / 12));
+        nextH = [Math.round(ch / 2)];
+      } else {
+        // 经典三分法 3x3
+        nextV = [Math.round(cw / 3), Math.round((cw * 2) / 3)];
+        nextH = [Math.round(ch / 3), Math.round((ch * 2) / 3)];
+      }
+      if (opts.merge && cfg.guides) {
+        nextV = normArr([...(cfg.guides.v || []), ...nextV], cw);
+        nextH = normArr([...(cfg.guides.h || []), ...nextH], ch);
+      } else {
+        nextV = normArr(nextV, cw);
+        nextH = normArr(nextH, ch);
+      }
+    }
+
+    this.snapshot("更新画布构图参考线");
+    cfg.guides = { v: nextV, h: nextH };
+    this.renderCanvas?.();
+    showToast(`参考线已更新（垂直 ${nextV.length} 条，水平 ${nextH.length} 条）`, "ok");
+    return { ok: true, vCount: nextV.length, hCount: nextH.length, guides: cfg.guides };
+  }
+
+  /** 打开「画布构图参考线管理器」弹窗（清空全部经二次显式确认，默认聚焦取消） */
+  openGuidesManagerModal() {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return;
+    const old = document.getElementById("biGuidesMgrModal");
+    if (old) old.remove();
+    const curV = (cfg.guides?.v || []).join(", ");
+    const curH = (cfg.guides?.h || []).join(", ");
+    const mask = document.createElement("div");
+    mask.id = "biGuidesMgrModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:450px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>画布构图参考线管理器</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bgmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;gap:6px;align-items:end;">
+            <label style="flex:1;display:flex;flex-direction:column;gap:4px;">
+              <span>经典构图预设</span>
+              <select id="bgmPreset" class="input-sm">
+                <option value="thirds" selected>经典三分法 (3×3 构图)</option>
+                <option value="golden">黄金分割线 (0.382 / 0.618)</option>
+                <option value="quadrants">十字四象限中轴</option>
+                <option value="safe24">四边安全留白 (24 px)</option>
+                <option value="safe40">四边安全留白 (40 px)</option>
+                <option value="grid12">12 列等分栅格线</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-xs" id="bgmApplyPreset" style="height:28px;">套用预设</button>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>垂直参考线 X 坐标 (逗号分隔 px)</span>
+            <input id="bgmV" class="input-sm mono" value="${esc(curV)}" placeholder="如：640, 1280" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>水平参考线 Y 坐标 (逗号分隔 px)</span>
+            <input id="bgmH" class="input-sm mono" value="${esc(curH)}" placeholder="如：360, 720" />
+          </label>
+          <div id="bgmClearConfirm" style="display:none;padding:8px 10px;border:1px solid #FCA5A5;background:#FEF2F2;color:#991B1B;border-radius:4px;">
+            <div style="font-weight:600;margin-bottom:6px;">确认清空当前画布的全部参考线？</div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              <button type="button" class="btn btn-xs" id="bgmClrCancel">取消</button>
+              <button type="button" class="btn btn-xs btn-danger" id="bgmClrOk">确认清空</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot" id="bgmFoot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-danger" id="bgmClearBtn">清空全部</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="bgmCancel">取消</button>
+            <button type="button" class="btn btn-xs btn-primary" id="bgmSave">保存坐标</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    const parseNums = (s) => String(s || "").split(/[,，\s]+/).map(Number).filter((n) => Number.isFinite(n));
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bgmClose").onclick = close;
+    mask.querySelector("#bgmCancel").onclick = close;
+    mask.querySelector("#bgmApplyPreset").onclick = () => {
+      const res = this.applyGuidesManager({ action: "preset", preset: mask.querySelector("#bgmPreset").value });
+      if (res.ok) {
+        mask.querySelector("#bgmV").value = res.guides.v.join(", ");
+        mask.querySelector("#bgmH").value = res.guides.h.join(", ");
+      }
+    };
+    mask.querySelector("#bgmClearBtn").onclick = () => {
+      mask.querySelector("#bgmClearConfirm").style.display = "block";
+      mask.querySelector("#bgmFoot").style.display = "none";
+      mask.querySelector("#bgmClrCancel")?.focus();
+    };
+    mask.querySelector("#bgmClrCancel").onclick = () => {
+      mask.querySelector("#bgmClearConfirm").style.display = "none";
+      mask.querySelector("#bgmFoot").style.display = "flex";
+    };
+    mask.querySelector("#bgmClrOk").onclick = () => {
+      this.applyGuidesManager({ action: "clear" });
+      close();
+    };
+    mask.querySelector("#bgmSave").onclick = () => {
+      const res = this.applyGuidesManager({
+        action: "set",
+        v: parseNums(mask.querySelector("#bgmV").value),
+        h: parseNums(mask.querySelector("#bgmH").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt / BI 数据表翻页器：一键生成编组的底部「分页数据翻页器控件条」并自动注册 page_no/page_size 变量联动
+   * @param {{mode?:"compact"|"full", theme?:"dark"|"light", dock?:"bottom_right"|"bottom_center"|"bottom_left", pageVar?:string, sizeVar?:string}} opts
+   */
+  generatePaginationBar(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const cw = Math.max(640, Number(cfg.canvas?.width) || 1920);
+    const ch = Math.max(400, Number(cfg.canvas?.height) || 1080);
+    const mode = opts.mode === "compact" ? "compact" : "full";
+    const isLight = opts.theme === "light";
+    const dock = ["bottom_right", "bottom_center", "bottom_left"].includes(opts.dock) ? opts.dock : "bottom_right";
+    const pageVar = String(opts.pageVar || "page_no").trim().replace(/[^\w]/g, "_") || "page_no";
+    const sizeVar = String(opts.sizeVar || "page_size").trim().replace(/[^\w]/g, "_") || "page_size";
+
+    const ts = Date.now().toString(36);
+    const gid = `grp_pager_${ts}`;
+    const maxZ = Math.max(25, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+    const barH = 38;
+    const totalW = mode === "full" ? 454 : 294;
+    const startX = dock === "bottom_left" ? 20 : (dock === "bottom_center" ? Math.round((cw - totalW) / 2) : Math.max(20, cw - totalW - 20));
+    const startY = Math.max(20, ch - barH - 48);
+
+    this.snapshot("生成分页数据翻页器控件条");
+    cfg.vars = Array.isArray(cfg.vars) ? cfg.vars : [];
+    const varNames = [pageVar];
+    if (!cfg.vars.some((v) => v && v.name === pageVar)) {
+      cfg.vars.push({ name: pageVar, label: "当前页码", type: "number", defaultValue: 1, scope: "global" });
+    }
+    if (mode === "full") {
+      varNames.push(sizeVar);
+      if (!cfg.vars.some((v) => v && v.name === sizeVar)) {
+        cfg.vars.push({ name: sizeVar, label: "每页条数", type: "string", defaultValue: "20", scope: "global" });
+      }
+    }
+
+    const bgW = {
+      id: `w_pg_bg_${ts}`,
+      type: "shape",
+      title: "翻页器底条",
+      groupId: gid,
+      x: startX,
+      y: startY,
+      w: totalW,
+      h: barH,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#F8FAFC" : "rgba(15, 23, 42, 0.88)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 6,
+        shape: "rect",
+        fill: isLight ? "#F8FAFC" : "rgba(15, 23, 42, 0.88)",
+        stroke: isLight ? "#CBD5E1" : "#334155",
+      },
+    };
+
+    const mkBtn = (key, label, x, w, val) => ({
+      id: `w_pg_${key}_${ts}`,
+      type: "ctrl_button",
+      title: `翻页-${label}`,
+      groupId: gid,
+      x,
+      y: startY + 5,
+      w,
+      h: 28,
+      zIndex: maxZ + 3,
+      props: { label, variant: "secondary" },
+      events: [{ on: "click", action: "set_var", varName: pageVar, value: val }],
+      style: { borderRadius: 4, fontSize: 12, color: isLight ? "#0F172A" : "#E2E8F0" },
+    });
+
+    const created = [bgW];
+    let curX = startX + 8;
+    if (mode === "full") {
+      created.push({
+        id: `w_pg_sz_${ts}`,
+        type: "ctrl_select",
+        title: "每页条数",
+        groupId: gid,
+        x: curX,
+        y: startY + 5,
+        w: 92,
+        h: 28,
+        zIndex: maxZ + 3,
+        props: { label: "条/页", bindVar: sizeVar, options: ["10", "20", "50", "100"] },
+        style: { fontSize: 12 },
+      });
+      curX += 98;
+    }
+    created.push(mkBtn("first", "首页", curX, 54, 1));
+    curX += 58;
+    created.push(mkBtn("prev", "‹ 上页", curX, 66, "prev"));
+    curX += 70;
+    created.push({
+      id: `w_pg_info_${ts}`,
+      type: "text",
+      title: "当前页码指示",
+      groupId: gid,
+      x: curX,
+      y: startY + 6,
+      w: 82,
+      h: 26,
+      zIndex: maxZ + 3,
+      text: `第 {{${pageVar}}} 页`,
+      style: { transparent: true, align: "center", fontSize: 12, color: isLight ? "#334155" : "#CBD5E1" },
+    });
+    curX += 86;
+    created.push(mkBtn("next", "下页 ›", curX, 66, "next"));
+    curX += 70;
+    if (mode === "full") {
+      created.push(mkBtn("last", "末页", curX, 54, 999));
+    }
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    created.forEach((w) => this.multiSelected.add(w.id));
+    this.selectedId = created[1].id;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成翻页器控件条（绑定变量 ${varNames.join(" / ")}）`, "ok");
+    return { ok: true, groupId: gid, widgetIds: created.map((w) => w.id), varNames };
+  }
+
+  /** 打开「一键生成大屏分页数据翻页器控件条」弹窗 */
+  openPaginationBarModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biPagerBarModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biPagerBarModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成分页数据翻页器控件条</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bpgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>控件条规格</span>
+              <select id="bpgMode" class="input-sm">
+                <option value="full" selected>完整版 (条数+首/上/页码/下/末页)</option>
+                <option value="compact">紧凑版 (首页/上页/页码/下页)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>外观主题</span>
+              <select id="bpgTheme" class="input-sm">
+                <option value="dark" selected>深色指挥风</option>
+                <option value="light">浅色商务风</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>停靠位置</span>
+              <select id="bpgDock" class="input-sm">
+                <option value="bottom_right" selected>右下角</option>
+                <option value="bottom_center">底部居中</option>
+                <option value="bottom_left">左下角</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>页码变量名</span>
+              <input id="bpgVar" class="input-sm mono" value="page_no" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bpgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bpgRun">生成翻页条</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bpgClose").onclick = close;
+    mask.querySelector("#bpgCancel").onclick = close;
+    mask.querySelector("#bpgRun").onclick = () => {
+      const res = this.generatePaginationBar({
+        mode: mask.querySelector("#bpgMode").value,
+        theme: mask.querySelector("#bpgTheme").value,
+        dock: mask.querySelector("#bpgDock").value,
+        pageVar: mask.querySelector("#bpgVar").value,
       });
       if (res.ok) close();
     };

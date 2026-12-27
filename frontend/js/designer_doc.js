@@ -19469,6 +19469,8 @@ export class DocDesigner {
       { id: "insert_rca_table", label: "一键插入「故障复盘 / 5-Why 根因分析与改进措施表」", kbd: "", kw: "故障 复盘 根因 5why rca postmortem 事故 改进 措施表", run: () => this._openRcaPostmortemModal() },
       { id: "chapter_stats_report", label: "文档章节篇幅结构统计与平衡体检表 (字数/图表占比)", kbd: "", kw: "章节 篇幅 字数 统计 平衡 结构 体检 占比 chapter stats", run: () => this._openChapterStatsModal() },
       { id: "insert_change_req_tbl", label: "一键插入「工程 / 需求变更申请与影响评估记录表 (ECN/CR)」", kbd: "", kw: "变更 变更单 ecn cr 影响评估 审批 记录表 change request", run: () => this._openChangeRequestModal() },
+      { id: "sort_doc_paragraphs", label: "当前章节 / 连续正文段落智能排序 (A→Z / 数值 / 长短)", kbd: "", kw: "段落 排序 字母 拼音 数字 长短 sort paragraphs az za", run: () => this._openSortParagraphsModal() },
+      { id: "insert_inspection_tbl", label: "一键插入「设备运维巡检记录 / 隐患排查点检标准表」", kbd: "", kw: "巡检 点检 运维 隐患 排查 机房 场站 inspection checklist log", run: () => this._openInspectionLogModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -26866,6 +26868,254 @@ export class DocDesigner {
     mask.querySelector("#dcrCancel").onclick = close;
     mask.querySelector("#dcrRun").onclick = () => {
       const res = this._insertChangeRequestTable({ preset: mask.querySelector("#dcrPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word「开始 → 段落 → 排序」：对当前选中段落所在的连续同级正文段落组一键按拼音/数值/字数重排（保护标题与表格）
+   * @param {{mode?:"alpha_asc"|"alpha_desc"|"num_asc"|"num_desc"|"len_asc"|"len_desc"}} opts
+   */
+  _sortChapterParagraphs(opts = {}) {
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || blks.length < 2) {
+      showToast("当前文档段落不足，无法排序", "info");
+      return { ok: false, sortedCount: 0 };
+    }
+    const mode = ["alpha_asc", "alpha_desc", "num_asc", "num_desc", "len_asc", "len_desc"].includes(opts.mode) ? opts.mode : "alpha_asc";
+    const isSortablePara = (b) => b && b.type === "paragraph" && String(b.text || "").trim().length > 0;
+
+    let startIdx = -1;
+    let endIdx = -1;
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    if (selIdx >= 0 && isSortablePara(blks[selIdx])) {
+      startIdx = selIdx;
+      endIdx = selIdx;
+      while (startIdx > 0 && isSortablePara(blks[startIdx - 1])) startIdx -= 1;
+      while (endIdx + 1 < blks.length && isSortablePara(blks[endIdx + 1])) endIdx += 1;
+    }
+    // 若当前未选中连续 >= 2 段的正文，则自动定位文档中首个长度 >= 2 的连续正文段落组
+    if (endIdx - startIdx + 1 < 2) {
+      let i = 0;
+      while (i < blks.length) {
+        if (!isSortablePara(blks[i])) { i += 1; continue; }
+        let j = i;
+        while (j + 1 < blks.length && isSortablePara(blks[j + 1])) j += 1;
+        if (j - i + 1 >= 2) {
+          startIdx = i;
+          endIdx = j;
+          break;
+        }
+        i = j + 1;
+      }
+    }
+    if (startIdx < 0 || endIdx - startIdx + 1 < 2) {
+      showToast("未找到连续 2 段以上的正文段落组", "info");
+      return { ok: false, sortedCount: 0 };
+    }
+
+    const slice = blks.slice(startIdx, endIdx + 1);
+    const numOf = (b) => {
+      const m = String(b.text || "").match(/-?\d+(?:\.\d+)?/);
+      return m ? Number(m[0]) : Number.POSITIVE_INFINITY;
+    };
+    const sorted = [...slice].sort((a, b) => {
+      const ta = String(a.text || "").trim();
+      const tb = String(b.text || "").trim();
+      if (mode === "alpha_asc") return ta.localeCompare(tb, "zh-CN", { numeric: true });
+      if (mode === "alpha_desc") return tb.localeCompare(ta, "zh-CN", { numeric: true });
+      if (mode === "num_asc") return (numOf(a) - numOf(b)) || ta.localeCompare(tb, "zh-CN", { numeric: true });
+      if (mode === "num_desc") return (numOf(b) - numOf(a)) || tb.localeCompare(ta, "zh-CN", { numeric: true });
+      if (mode === "len_asc") return (ta.length - tb.length) || ta.localeCompare(tb, "zh-CN", { numeric: true });
+      return (tb.length - ta.length) || tb.localeCompare(ta, "zh-CN", { numeric: true });
+    });
+
+    this._pushUndo?.(`正文段落排序 (${sorted.length} 段)`);
+    blks.splice(startIdx, sorted.length, ...sorted);
+    this.selectedId = sorted[0].id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已对连续 ${sorted.length} 个正文段落完成排序`, "ok");
+    return { ok: true, sortedCount: sorted.length, startIdx, endIdx, texts: sorted.map((b) => b.text) };
+  }
+
+  /** 打开「当前章节 / 连续正文段落智能排序器」弹窗 */
+  _openSortParagraphsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docSortParaModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docSortParaModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>连续正文段落智能排序</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dspClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>排序依据</span>
+            <select id="dspMode" class="input-sm">
+              <option value="alpha_asc" selected>拼音 / 字母升序 (A → Z)</option>
+              <option value="alpha_desc">拼音 / 字母降序 (Z → A)</option>
+              <option value="num_asc">提取段内数值升序 (小 → 大)</option>
+              <option value="num_desc">提取段内数值降序 (大 → 小)</option>
+              <option value="len_asc">段落字数升序 (短 → 长)</option>
+              <option value="len_desc">段落字数降序 (长 → 短)</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dspCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dspRun">立即排序</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dspClose").onclick = close;
+    mask.querySelector("#dspCancel").onclick = close;
+    mask.querySelector("#dspRun").onclick = () => {
+      const res = this._sortChapterParagraphs({ mode: mask.querySelector("#dspMode").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 现场运检与安全检查标准表：一键插入「设备运维巡检记录 / 隐患排查点检标准表」
+   * @param {{preset?:"energy_daily"|"dc_room"|"safety_check"}} opts
+   */
+  _insertInspectionLogTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["energy_daily", "dc_room", "safety_check"].includes(opts.preset) ? opts.preset : "energy_daily";
+
+    const presets = {
+      energy_daily: {
+        title: "新能源场站设备日巡检点检记录表",
+        hdrs: ["序", "巡检设备与部位", "标准运行要求", "现场实测值", "判定", "异常处理说明"],
+        colWidths: { "0": 38, "1": 134, "2": 138, "3": 98, "4": 58, "5": 136 },
+        rows: [
+          ["1", "1# 主变压器油温/油位", "油温 ≤ 75℃，油位正常无渗漏", "61.4℃ / 正常", "正常", "—"],
+          ["2", "储能电池舱簇间压差", "单体压差 ≤ 30 mV，温差 ≤ 5℃", "26 mV / 3.2℃", "正常", "—"],
+          ["3", "35kV 开关柜局部放电", "TEV ≤ 20 dBmV，无异常声响", "22 dBmV", "预警", "已复测并列入跟踪复检"],
+          ["4", "室外汇流箱防水封堵", "箱门密封完好，无凝露积灰", "2#箱门胶条老化", "异常", "已派发检修工单更换"],
+        ],
+      },
+      dc_room: {
+        title: "数据中心机房环境与核心设备巡检表",
+        hdrs: ["序", "巡检检查项", "规范基线", "当前巡检读数", "判定", "处置建议"],
+        colWidths: { "0": 38, "1": 134, "2": 138, "3": 98, "4": 58, "5": 136 },
+        rows: [
+          ["1", "冷通道温湿度", "温度 20~25℃，湿度 40%~60%", "22.8℃ / 48%", "正常", "—"],
+          ["2", "UPS 双总线负载率", "单路负载 ≤ 45%，无告警灯", "36% / 38%", "正常", "—"],
+          ["3", "核心存储磁盘阵列", "RAID 降级数 = 0，IOPS 正常", "1 块盘 SMART 预警", "预警", "备件盘已就位计划更换"],
+          ["4", "动环漏水检测绳", "全通道干燥无漏液报警", "正常无报警", "正常", "—"],
+        ],
+      },
+      safety_check: {
+        title: "安全生产与消防隐患排查点检台账",
+        hdrs: ["序", "排查区域与项目", "安全合规标准", "现场核查情况", "判定", "整改责任与时限"],
+        colWidths: { "0": 38, "1": 134, "2": 138, "3": 98, "4": 58, "5": 136 },
+        rows: [
+          ["1", "高压配电室绝缘工器具", "在强检有效期内，存放干燥", "试验标签有效", "正常", "—"],
+          ["2", "储能区七氟丙烷灭火瓶", "压力指针位于绿区，联动正常", "压力正常", "正常", "—"],
+          ["3", "疏散通道与应急照明", "通道畅通无堆物，照度达标", "北侧走廊临时堆箱", "异常", "安全员当日清障复核"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.energy_daily;
+    const judgeBadge = (v) => {
+      if (v === "正常") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      if (v === "预警") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      if (v === "异常") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const badge = c === 4 ? judgeBadge(val) : null;
+        const align = c === 0 || c === 3 || c === 4 ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: badge ? badge.bg : baseBg, color: badge ? badge.color : "#0F172A", bold: Boolean(badge?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_ins_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_ins_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入设备运维巡检记录 / 隐患排查点检标准表」弹窗 */
+  _openInspectionLogModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docInspLogModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docInspLogModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入运维巡检 / 隐患排查点检表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dilClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>巡检点检模板</span>
+            <select id="dilPreset" class="input-sm">
+              <option value="energy_daily" selected>新能源场站设备日巡检点检记录表</option>
+              <option value="dc_room">数据中心机房环境与核心设备巡检表</option>
+              <option value="safety_check">安全生产与消防隐患排查点检台账</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dilCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dilRun">插入巡检表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dilClose").onclick = close;
+    mask.querySelector("#dilCancel").onclick = close;
+    mask.querySelector("#dilRun").onclick = () => {
+      const res = this._insertInspectionLogTable({ preset: mask.querySelector("#dilPreset").value });
       if (res.ok) close();
     };
   }

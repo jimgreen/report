@@ -15298,6 +15298,8 @@ export class SheetDesigner {
       { id: "autofit_print_layout", label: "全表 / 全工作簿「列宽行高自适应与一页宽打印规整」", kbd: "", kw: "列宽 行高 自适应 打印 一页宽 横向 冻结 autofit print layout", run: () => this._openAutoFitPrintModal() },
       { id: "ema_smooth_col", label: "选区数值「指数平滑预测 (EMA) 与绝对误差 MAE」公式列", kbd: "", kw: "指数平滑 ema 预测 均线 误差 mae 平滑系数 exponential smoothing", run: () => this._openEmaSmoothModal() },
       { id: "chunk_sheet_pages", label: "长表按固定条数一键拆分为「多张分页子表」 (Chunk)", kbd: "", kw: "分页 拆分 固定行数 分包 子表 chunk paginate split pages", run: () => this._openChunkSheetModal() },
+      { id: "rag_status_col", label: "选区数值「红绿灯状态分级 / 预警标签 (RAG)」动态公式列", kbd: "", kw: "红绿灯 状态 分级 预警 告警 达标 标签 rag status if", run: () => this._openRagStatusModal() },
+      { id: "format_sheet_table", label: "选区一键「套用表格格式 (Format as Table)」主题美化", kbd: "", kw: "套用表格格式 美化 斑马纹 三线表 主题 商务 format as table", run: () => this._openFormatSheetTableModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -23682,6 +23684,296 @@ export class SheetDesigner {
         rowsPerPage: Number(mask.querySelector("#scpRows").value),
         namePrefix: mask.querySelector("#scpPrefix").value,
         hasHeader: mask.querySelector("#scpHdr").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 经营/运检状态预警：根据高低双阈值在选区右侧派生红绿灯嵌套 IF 动态状态文本公式列并赋色
+   * @param {{direction?:"higher_better"|"lower_better", hi?:number, lo?:number, labelPreset?:"eval"|"target"|"health"|"grade", header?:string}} opts
+   */
+  _addRagStatusFormulaColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const direction = opts.direction === "lower_better" ? "lower_better" : "higher_better";
+    const hi = Number(opts.hi ?? (direction === "lower_better" ? 15 : 90));
+    const lo = Number(opts.lo ?? (direction === "lower_better" ? 5 : 70));
+    if (!Number.isFinite(hi) || !Number.isFinite(lo) || lo > hi) {
+      showToast("低阈值必须小于或等于高阈值", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const presets = {
+      eval: ["优秀", "预警", "告警"],
+      target: ["达标", "临界", "不达标"],
+      health: ["正常", "关注", "异常"],
+      grade: ["A级", "B级", "C级"],
+    };
+    const [lblG, lblA, lblR] = presets[opts.labelPreset] || presets.eval;
+    const header = String(opts.header || "状态判定").trim() || "状态判定";
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const srcL = colToLetters(srcCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+    const samples = [];
+    for (let r = selR1; r <= selR2; r++) {
+      const n = parseN(cells[`${r},${srcCol}`]?.value);
+      if (n !== null) samples.push({ r, n });
+    }
+    if (!samples.length) {
+      showToast("选区首列未检测到有效数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生状态分级 RAG 公式列 (${samples.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+
+    const hitSet = new Set(samples.map((s) => s.r));
+    const hdrRow = !hitSet.has(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${dstCol}`]?.value ? selR1 - 1 : -1);
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        comment: direction === "higher_better"
+          ? `正向：≥${hi} ${lblG}；${lo}~${hi} ${lblA}；<${lo} ${lblR}`
+          : `反向：≤${lo} ${lblG}；${lo}~${hi} ${lblA}；>${hi} ${lblR}`,
+        style: { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    const counts = { green: 0, amber: 0, red: 0 };
+    samples.forEach(({ r, n }) => {
+      const ref = `${srcL}${r + 1}`;
+      let formula = "";
+      let tier = "amber";
+      if (direction === "higher_better") {
+        formula = `=IF(${ref}>=${hi}, "${lblG}", IF(${ref}>=${lo}, "${lblA}", "${lblR}"))`;
+        tier = n >= hi ? "green" : (n >= lo ? "amber" : "red");
+      } else {
+        formula = `=IF(${ref}<=${lo}, "${lblG}", IF(${ref}<=${hi}, "${lblA}", "${lblR}"))`;
+        tier = n <= lo ? "green" : (n <= hi ? "amber" : "red");
+      }
+      counts[tier] += 1;
+      const palette = tier === "green"
+        ? { bg: "#DCFCE7", color: "#166534" }
+        : (tier === "amber" ? { bg: "#FEF3C7", color: "#92400E" } : { bg: "#FEE2E2", color: "#991B1B" });
+      cells[`${r},${dstCol}`] = {
+        value: formula,
+        style: { align: "center", bold: true, border: true, ...palette },
+      };
+    });
+
+    this.sel = { r1: selR1, c1: dstCol, r2: selR2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${header}」动态公式列（绿 ${counts.green} / 黄 ${counts.amber} / 红 ${counts.red}）`, "ok");
+    return { ok: true, dstCol, formulaCount: samples.length, counts };
+  }
+
+  /** 打开「红绿灯状态分级 / 预警标签 (RAG) 动态公式列」弹窗 */
+  _openRagStatusModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetRagStatusModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetRagStatusModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>红绿灯状态分级 / 预警标签公式列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="srgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>指标方向</span>
+              <select id="srgDir" class="input-sm">
+                <option value="higher_better" selected>正向指标 (越大越好)</option>
+                <option value="lower_better">反向指标 (越小越好)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>标签词预设</span>
+              <select id="srgPreset" class="input-sm">
+                <option value="eval" selected>优秀 / 预警 / 告警</option>
+                <option value="target">达标 / 临界 / 不达标</option>
+                <option value="health">正常 / 关注 / 异常</option>
+                <option value="grade">A级 / B级 / C级</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>低阈值</span>
+              <input id="srgLo" type="number" step="any" class="input-sm mono" value="70" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>高阈值</span>
+              <input id="srgHi" type="number" step="any" class="input-sm mono" value="90" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新列标题</span>
+              <input id="srgHdr" class="input-sm" value="状态判定" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="srgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="srgRun">生成分级公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const dSel = mask.querySelector("#srgDir");
+    dSel.onchange = () => {
+      const lowBetter = dSel.value === "lower_better";
+      mask.querySelector("#srgLo").value = lowBetter ? "5" : "70";
+      mask.querySelector("#srgHi").value = lowBetter ? "15" : "90";
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#srgClose").onclick = close;
+    mask.querySelector("#srgCancel").onclick = close;
+    mask.querySelector("#srgRun").onclick = () => {
+      const res = this._addRagStatusFormulaColumn({
+        direction: dSel.value,
+        labelPreset: mask.querySelector("#srgPreset").value,
+        lo: Number(mask.querySelector("#srgLo").value),
+        hi: Number(mask.querySelector("#srgHi").value),
+        header: mask.querySelector("#srgHdr").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 经典「套用表格格式 (Format as Table)」：一键给选区套用出版级主题配色、斑马纹、对齐与末行合计线
+   * @param {{theme?:"blue"|"emerald"|"slate"|"academic", hasHeader?:boolean, hasTotalRow?:boolean, autoAlignNumbers?:boolean}} opts
+   */
+  _formatSheetAsStyledTable(opts = {}) {
+    if (!this.sheet) return { ok: false, styledCells: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 < r1 || c2 < c1) return { ok: false, styledCells: 0 };
+    const theme = ["blue", "emerald", "slate", "academic"].includes(opts.theme) ? opts.theme : "blue";
+    const hasHeader = opts.hasHeader !== false;
+    const hasTotalRow = Boolean(opts.hasTotalRow) && r2 > r1;
+    const autoAlignNumbers = opts.autoAlignNumbers !== false;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const palettes = {
+      blue: { hdrBg: "#1E3A5F", hdrFg: "#FFFFFF", zebra: "#F8FAFC", totBg: "#EFF6FF", border: true },
+      emerald: { hdrBg: "#14532D", hdrFg: "#FFFFFF", zebra: "#F0FDF4", totBg: "#DCFCE7", border: true },
+      slate: { hdrBg: "#334155", hdrFg: "#FFFFFF", zebra: "#F1F5F9", totBg: "#E2E8F0", border: true },
+      academic: { hdrBg: "#FFFFFF", hdrFg: "#0F172A", zebra: "#FFFFFF", totBg: "#FFFFFF", border: false },
+    };
+    const pal = palettes[theme];
+
+    const isNumericVal = (v) => {
+      if (v === undefined || v === null) return false;
+      const s = String(v).trim();
+      if (!s) return false;
+      if (s.startsWith("=")) return true;
+      return Number.isFinite(Number(s.replace(/[,¥$￥%\s]/g, "")));
+    };
+
+    this.snapshot(`套用表格格式 (${theme})`);
+    let styledCells = 0;
+    for (let r = r1; r <= r2; r++) {
+      const isHdr = hasHeader && r === r1;
+      const isTot = hasTotalRow && r === r2;
+      const dataIdx = hasHeader ? r - r1 - 1 : r - r1;
+      for (let c = c1; c <= c2; c++) {
+        const key = `${r},${c}`;
+        const cell = cells[key] ? { ...cells[key], style: { ...(cells[key].style || {}) } } : { value: "", style: {} };
+        if (isHdr) {
+          cell.style.bold = true;
+          cell.style.align = "center";
+          cell.style.bg = pal.hdrBg;
+          cell.style.color = pal.hdrFg;
+          cell.style.border = pal.border;
+          if (theme === "academic") {
+            cell.style.borderTop = "medium";
+            cell.style.borderBottom = "thin";
+          }
+        } else if (isTot) {
+          cell.style.bold = true;
+          cell.style.bg = pal.totBg;
+          cell.style.color = "#0F172A";
+          cell.style.border = pal.border;
+          cell.style.borderBottom = "double";
+          if (autoAlignNumbers) cell.style.align = isNumericVal(cell.value) ? "right" : (c === c1 ? "center" : "left");
+        } else {
+          cell.style.bg = dataIdx % 2 === 1 ? pal.zebra : "#FFFFFF";
+          cell.style.border = pal.border;
+          if (theme === "academic" && r === r2) cell.style.borderBottom = "medium";
+          if (autoAlignNumbers) cell.style.align = isNumericVal(cell.value) ? "right" : "left";
+        }
+        cells[key] = cell;
+        styledCells += 1;
+      }
+    }
+
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已对选区套用表格格式（${r2 - r1 + 1} 行 × ${c2 - c1 + 1} 列）`, "ok");
+    return { ok: true, theme, rowCount: r2 - r1 + 1, colCount: c2 - c1 + 1, styledCells };
+  }
+
+  /** 打开「选区一键套用表格格式 (Format as Table)」弹窗 */
+  _openFormatSheetTableModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetFmtTableModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetFmtTableModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>套用表格格式 (Format as Table)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sftClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>表格主题样式</span>
+            <select id="sftTheme" class="input-sm">
+              <option value="blue" selected>商务深蓝 · 斑马纹</option>
+              <option value="emerald">生态墨绿 · 斑马纹</option>
+              <option value="slate">科技冷灰 · 斑马纹</option>
+              <option value="academic">学术出版 · 标准三线表</option>
+            </select>
+          </label>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="sftHdr" checked /> 首行为标题表头</label>
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="sftTot" /> 末行为合计行 (加粗 + 双下划线)</label>
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="sftAlign" checked /> 智能对齐 (数值右齐 / 文本左齐)</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sftCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sftRun">套用样式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sftClose").onclick = close;
+    mask.querySelector("#sftCancel").onclick = close;
+    mask.querySelector("#sftRun").onclick = () => {
+      const res = this._formatSheetAsStyledTable({
+        theme: mask.querySelector("#sftTheme").value,
+        hasHeader: mask.querySelector("#sftHdr").checked,
+        hasTotalRow: mask.querySelector("#sftTot").checked,
+        autoAlignNumbers: mask.querySelector("#sftAlign").checked,
       });
       if (res.ok) close();
     };
