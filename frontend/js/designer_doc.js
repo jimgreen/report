@@ -3304,6 +3304,7 @@ export class DocDesigner {
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
+        item("addRankCol", "🏆 在当前列右侧派生排名列"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
@@ -3367,6 +3368,7 @@ export class DocDesigner {
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
+        item("addRankCol", "🏆 在当前列右侧派生排名列"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
@@ -3428,6 +3430,7 @@ export class DocDesigner {
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
         item("addShareCol", "% 在当前列右侧派生占比列"),
+        item("addRankCol", "🏆 在当前列右侧派生排名列"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
@@ -4742,6 +4745,9 @@ export class DocDesigner {
       if (!res?.ok) return;
     } else if (act === "addShareCol") {
       const res = this._addStaticTableShareCol(bid, sel.c1, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "addRankCol") {
+      const res = this._addStaticTableRankCol(bid, sel.c1, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "reverseTblRows") {
       const res = this._reverseStaticTableRows(bid, { skipUndo: true, skipRender: true });
@@ -19451,6 +19457,7 @@ export class DocDesigner {
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
       { id: "norm_mixed_brackets", label: "全文中文混用括号一键对称规范化 (保护英文单位)", kbd: "", kw: "括号 全角 半角 对称 规范 中文 标点 brackets", run: () => this._normalizeMixedBrackets() },
       { id: "norm_smart_quotes", label: "全文中文语境直引号一键转为标准弯引号 (“...”)", kbd: "", kw: "引号 弯引号 直引号 标点 中文 排版 quotes", run: () => this._normalizeSmartQuotes() },
+      { id: "unlink_hyperlinks", label: "一键解除全文所有超链接仅保留显示文本 (Ctrl+Shift+F9)", kbd: "", kw: "超链接 清除 解除 链接 文本 unlink hyperlink", run: () => this._unlinkAllHyperlinks() },
       { id: "batch_resize_imgs", label: "全文所有图片宽度与居中对齐一键统一", kbd: "", kw: "图片 宽度 居中 统一 缩放 resize images", run: () => this._openBatchResizeImagesModal() },
       { id: "auto_num_captions", label: "全文图 / 表题注按序自动重编号 (消除跳号错号)", kbd: "", kw: "题注 图表 编号 表1 图1 重排 caption figure table", run: () => this._autoNumberCaptions() },
       { id: "audit_cross_refs", label: "全文图 / 表交叉引用越界体检 (见表N / 如图N)", kbd: "", kw: "交叉引用 体检 越界 见表 如图 cross reference audit", run: () => this._openCrossRefAuditModal() },
@@ -19462,6 +19469,7 @@ export class DocDesigner {
       { id: "tbl_fmt_col_nums", label: "当前静态表格数值列一键统一千分位 / 小数位格式", kbd: "", kw: "表格 千分位 小数 百分比 货币 数值格式 number", run: () => this._openFormatTableNumModal() },
       { id: "tbl_group_subtotals", label: "当前静态表格按首列分组自动插入小计行", kbd: "", kw: "表格 分组 小计 汇总 求和 group subtotal", run: () => this._runGroupSubtotalsOnActiveTable() },
       { id: "tbl_add_share_col", label: "当前静态表格数值列右侧一键派生「占比(%)」列", kbd: "", kw: "表格 占比 百分比 派生列 share percent", run: () => this._runAddShareColOnActiveTable() },
+      { id: "tbl_add_rank_col", label: "当前静态表格数值列右侧一键派生「排名」列 (降序)", kbd: "", kw: "表格 排名 排行 考核 rank", run: () => this._runAddRankColOnActiveTable() },
       { id: "tbl_reverse_rows", label: "当前静态表格明细行一键上下反转 (保留表头与合计行)", kbd: "", kw: "表格 反转 行序 倒序 正序 reverse rows", run: () => this._runReverseActiveTableRows() },
       { id: "comments_summary_tbl", label: "一键汇总全文批注生成文末「审阅意见跟踪表」", kbd: "", kw: "批注 审阅 意见 汇总 跟踪表 comment review", run: () => this._insertCommentsSummaryTable() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
@@ -21374,6 +21382,177 @@ export class DocDesigner {
     this.renderStage?.();
     showToast(`已转换 ${blockOps.length} 个区块中的 ${convertedPairs} 对直引号为标准中文弯引号`, "ok");
     return { changedBlocks: blockOps.length, convertedPairs };
+  }
+
+  /**
+   * 借鉴 Word Ctrl+Shift+F9 取消链接域：一键解除全文正文、标题与静态表格中的所有超链接，仅保留洁净可读显示文本（单步撤销）
+   */
+  _unlinkAllHyperlinks() {
+    if (this.locked) { showToast("当前文档已锁定，无法解除超链接", "warn"); return { ok: false, removedLinks: 0 }; }
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks)) return { ok: false, removedLinks: 0 };
+    const anchorRe = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
+    const ops = [];
+    let removedLinks = 0;
+
+    blks.forEach((b) => {
+      if (!b) return;
+      if (typeof b.html === "string" && anchorRe.test(b.html)) {
+        anchorRe.lastIndex = 0;
+        let cnt = 0;
+        const nextHtml = b.html.replace(anchorRe, (_, inner) => { cnt++; return inner; });
+        if (cnt > 0) {
+          removedLinks += cnt;
+          ops.push(() => { b.html = nextHtml; });
+        }
+      }
+      if (b.link) {
+        removedLinks++;
+        ops.push(() => { delete b.link; });
+      }
+      if (b.type === "table" && b.staticGrid?.cells) {
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell) return;
+          if (typeof cell.html === "string" && anchorRe.test(cell.html)) {
+            anchorRe.lastIndex = 0;
+            let cnt = 0;
+            const nextHtml = cell.html.replace(anchorRe, (_, inner) => { cnt++; return inner; });
+            if (cnt > 0) {
+              removedLinks += cnt;
+              ops.push(() => { cell.html = nextHtml; });
+            }
+          }
+          if (cell.link) {
+            removedLinks++;
+            ops.push(() => { delete cell.link; });
+          }
+        });
+      }
+    });
+
+    if (!ops.length) {
+      showToast("当前文档未检测到超链接", "info");
+      return { ok: false, removedLinks: 0 };
+    }
+    this._pushUndo?.(`解除全文全部超链接 (${removedLinks} 处)`);
+    ops.forEach((fn) => fn());
+    this.renderStage?.();
+    showToast(`已解除全文 ${removedLinks} 处超链接（显示文本已保留）`, "ok");
+    return { ok: true, removedLinks };
+  }
+
+  /**
+   * 借鉴考核与绩效报告统计表：在静态表格指定数值列右侧插入「排名」列（降序标准竞争排名 1, 2, 2, 4；Top 3 淡金底纹加粗；自动跳过表头与合计行，单步撤销）
+   */
+  _addStaticTableRankCol(bid, colIdx = 0, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法派生排名列", "warn"); return { ok: false }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    if (rows < 2 || cols < 1) return { ok: false };
+    const cIdx = Math.max(0, Math.min(cols - 1, Number(colIdx || 0)));
+    const insertAt = cIdx + 1;
+
+    const entries = [];
+    for (let r = 1; r < rows; r++) {
+      const firstTxt = String(g.cells[`${r},0`]?.display ?? "").trim();
+      const cell = g.cells[`${r},${cIdx}`];
+      const isTailSum = r === rows - 1 && (Boolean(cell?.formula) || /^(合计|总计|汇总|total)$/i.test(firstTxt));
+      if (isTailSum || /小计$/.test(firstTxt)) continue;
+      const raw = String(cell?.value ?? cell?.display ?? "").trim().replace(/[,¥$￥%\s]/g, "");
+      if (!/^[+-]?\d+(\.\d+)?$/.test(raw)) continue;
+      const num = Number(raw);
+      if (Number.isFinite(num)) entries.push({ r, num });
+    }
+    if (entries.length < 2) {
+      showToast(`第 ${cIdx + 1} 列有效数值不足 2 行，无法生成排名`, "info");
+      return { ok: false };
+    }
+
+    // 降序竞争排名（并列同排名：1, 2, 2, 4）
+    const sorted = [...entries].sort((a, b) => b.num - a.num);
+    const rankMap = new Map();
+    let curRank = 1;
+    sorted.forEach((it, idx) => {
+      if (idx > 0 && it.num < sorted[idx - 1].num) curRank = idx + 1;
+      rankMap.set(it.r, curRank);
+    });
+
+    if (!opts.skipUndo) this._pushUndo?.(`派生表格第 ${cIdx + 1} 列排名列`);
+    const nextCells = {};
+    for (const [k, v] of Object.entries(g.cells)) {
+      const [r, c] = k.split(",").map(Number);
+      if (Number.isFinite(r) && Number.isFinite(c)) {
+        nextCells[`${r},${c >= insertAt ? c + 1 : c}`] = v;
+      }
+    }
+    if (Array.isArray(g.merges)) {
+      g.merges = g.merges.map((m) => ({
+        ...m,
+        c1: Number(m.c1 || 0) >= insertAt ? Number(m.c1) + 1 : Number(m.c1 || 0),
+        c2: Number(m.c2 || 0) >= insertAt ? Number(m.c2) + 1 : Number(m.c2 || 0),
+      }));
+    }
+    const oldWidths = Array.isArray(g.colWidths) && g.colWidths.length === cols
+      ? g.colWidths.map((w) => Math.max(36, Number(w || 100)))
+      : Array.from({ length: cols }, () => 120);
+    const totalW = oldWidths.reduce((a, b) => a + b, 0);
+    const rankW = Math.max(48, Math.min(64, Math.round(totalW * 0.12)));
+    const scale = totalW > rankW + cols * 28 ? (totalW - rankW) / totalW : 1;
+    const scaled = oldWidths.map((w) => Math.max(32, Math.round(w * scale)));
+    scaled.splice(insertAt, 0, rankW);
+    g.colWidths = scaled;
+    g.cols = cols + 1;
+
+    const hdrSt = nextCells[`0,${cIdx}`]?.style || { border: true };
+    nextCells[`0,${insertAt}`] = {
+      display: "排名",
+      value: "排名",
+      style: { ...hdrSt, bold: true, align: "center", border: hdrSt.border !== false },
+    };
+    for (let r = 1; r < rows; r++) {
+      const refSt = nextCells[`${r},${cIdx}`]?.style || { border: true };
+      if (rankMap.has(r)) {
+        const rk = rankMap.get(r);
+        const isTop3 = rk <= 3;
+        nextCells[`${r},${insertAt}`] = {
+          display: String(rk),
+          value: String(rk),
+          style: {
+            border: refSt.border !== false,
+            align: "center",
+            bold: isTop3,
+            bg: isTop3 ? "#FEF9C3" : (refSt.bg || ""),
+            color: isTop3 ? "#92400E" : (refSt.color || ""),
+          },
+        };
+      } else {
+        nextCells[`${r},${insertAt}`] = {
+          display: "",
+          value: "",
+          style: { border: refSt.border !== false, bg: refSt.bg || "", align: "center" },
+        };
+      }
+    }
+    g.cells = nextCells;
+    blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已在第 ${cIdx + 1} 列右侧派生「排名」列（共 ${entries.length} 项参与降序排名）`, "ok");
+    }
+    return { ok: true, rankCol: insertAt, rankedCount: entries.length };
+  }
+
+  /** 从命令面板触发：对当前选中或首个静态表格派生「排名」列 */
+  _runAddRankColOnActiveTable() {
+    const bid = this._stblSel?.bid || this.selectedBlockId || (this.config?.blocks || []).find((b) => b?.type === "table" && b.staticGrid)?.id;
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
+    if (!blk) { showToast("当前文档未找到可操作的静态表格", "info"); return { ok: false }; }
+    const cols = Number(blk.staticGrid.cols || 1);
+    const col = this._stblSel?.bid === blk.id ? Number(this._stblSel.c1 || 0) : Math.max(0, cols - 1);
+    return this._addStaticTableRankCol(blk.id, col);
   }
 
   /**

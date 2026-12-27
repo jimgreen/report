@@ -15255,6 +15255,9 @@ export class SheetDesigner {
       { id: "merge_adj_same", label: "选区按列一键合并纵向相邻相同值单元格", kbd: "", kw: "合并 相同 连续 单元格 台账 分组 merge adjacent", run: () => this._mergeAdjacentIdenticalInSelection() },
       { id: "append_stats_block", label: "选区底部一键追加 4 行统计公式块 (合计/均值/最大/最小)", kbd: "", kw: "统计 汇总 合计 均值 最大 最小 summary stats block", run: () => this._appendSummaryStatsBlock() },
       { id: "batch_round_sel", label: "选区数值批量精确舍入消尾差 (四舍五入/向上/向下)", kbd: "", kw: "四舍五入 舍入 精度 尾差 取整 round ceil floor", run: () => this._openBatchRoundModal() },
+      { id: "negate_sel", label: "选区数值一键正负号取反 (× -1 潮流/冲正)", kbd: "", kw: "取反 相反数 负号 冲正 潮流 negate invert", run: () => this._negateOrAbsSelection("negate") },
+      { id: "abs_sel", label: "选区数值一键全部转为绝对值正数 (ABS)", kbd: "", kw: "绝对值 正数 abs positive", run: () => this._negateOrAbsSelection("abs") },
+      { id: "detect_seq_gaps", label: "选区编号 / 连续日期序列缺失断点检测并标亮", kbd: "", kw: "断点 跳号 缺失 编号 日期 连续 体检 gap sequence", run: () => this._detectSequenceGaps() },
       { id: "change_case_sel", label: "选区英文/编码大小写与下划线风格转换 (UPPER/lower/snake)", kbd: "", kw: "大写 小写 大小写 编码 驼峰 下划线 case upper lower snake", run: () => this._openChangeCaseModal() },
       { id: "sel_replace", label: "仅限当前选区的精准查找与替换 (不误伤其他列)", kbd: "", kw: "选区 查找 替换 局部 replace selection", run: () => this._openSelectionReplaceModal() },
       { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
@@ -17688,6 +17691,117 @@ export class SheetDesigner {
       this._changeSelectionCase(mask.querySelector("#scc2Mode").value);
       close();
     };
+  }
+
+  /**
+   * 借鉴财务冲正与电力潮流方向约定调整：一键对选区纯数值取相反数 (negate) 或全部转为绝对值正数 (abs)（跳过公式与文本，单步撤销）
+   * @param {"negate"|"abs"} mode
+   */
+  _negateOrAbsSelection(mode = "negate") {
+    if (!this.sheet) return { ok: false, updatedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法调整数值符号", "warn");
+      return { ok: false, updatedCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const ops = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell || cell.value === undefined || cell.value === null) continue;
+        const s = String(cell.value).trim();
+        if (!s || s.startsWith("=")) continue;
+        const clean = s.replace(/,/g, "");
+        if (!/^[+-]?\d+(\.\d+)?$/.test(clean)) continue;
+        const n = Number(clean);
+        if (!Number.isFinite(n)) continue;
+        const nextVal = mode === "abs" ? Math.abs(n) : (n === 0 ? 0 : -n);
+        if (nextVal !== cell.value) ops.push({ cell, nextVal });
+      }
+    }
+    if (!ops.length) {
+      showToast(mode === "abs" ? "选区无负数可转绝对值" : "选区无非零数值可取反", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    this.snapshot(mode === "abs" ? `选区数值转绝对值 (${ops.length} 格)` : `选区数值正负取反 (${ops.length} 格)`);
+    ops.forEach(({ cell, nextVal }) => { cell.value = nextVal; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${ops.length} 个数值的${mode === "abs" ? "绝对值转换" : "正负号取反"}`, "ok");
+    return { ok: true, updatedCount: ops.length, mode };
+  }
+
+  /**
+   * 借鉴台账审计跳号/断档核查：扫描选区首列的递增整数编号或 YYYY-MM-DD 连续日期序列，
+   * 自动检测缺失断点并将断点紧邻单元格标亮琥珀预警底纹（原生支持 .xlsx 导出，单步撤销）
+   */
+  _detectSequenceGaps() {
+    if (!this.sheet) return { ok: false, gapCount: 0, missing: [] };
+    const { r1, c1, r2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const intRows = [];
+    const dateRows = [];
+    for (let r = r1; r <= r2; r++) {
+      const cell = cells[`${r},${c1}`];
+      if (!cell || cell.value === undefined || cell.value === null) continue;
+      const s = String(cell.value).trim();
+      if (!s || s.startsWith("=")) continue;
+      if (/^-?\d+$/.test(s)) {
+        intRows.push({ r, val: Number(s), cell });
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+        const ms = Date.parse(`${s}T00:00:00Z`);
+        if (Number.isFinite(ms)) dateRows.push({ r, dayNum: Math.round(ms / 86400000), raw: s, cell });
+      }
+    }
+
+    const fmtDay = (dayNum) => {
+      const d = new Date(dayNum * 86400000);
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+    };
+
+    const hits = [];
+    const missing = [];
+    let kind = "none";
+    if (dateRows.length >= 2 && dateRows.length >= intRows.length) {
+      kind = "date";
+      for (let i = 1; i < dateRows.length; i++) {
+        const diff = dateRows[i].dayNum - dateRows[i - 1].dayNum;
+        if (diff > 1) {
+          const fromD = fmtDay(dateRows[i - 1].dayNum + 1);
+          const toD = fmtDay(dateRows[i].dayNum - 1);
+          missing.push(diff === 2 ? fromD : `${fromD}~${toD}`);
+          hits.push(dateRows[i].cell);
+        }
+      }
+    } else if (intRows.length >= 2) {
+      kind = "integer";
+      for (let i = 1; i < intRows.length; i++) {
+        const diff = intRows[i].val - intRows[i - 1].val;
+        if (diff > 1) {
+          const fromN = intRows[i - 1].val + 1;
+          const toN = intRows[i].val - 1;
+          missing.push(diff === 2 ? String(fromN) : `${fromN}~${toN}`);
+          hits.push(intRows[i].cell);
+        }
+      }
+    } else {
+      showToast("选区首列有效整数编号或标准日期不足 2 行", "info");
+      return { ok: false, gapCount: 0, missing: [], kind };
+    }
+
+    if (!hits.length) {
+      showToast("序列完全连续，未发现跳号或断档", "ok");
+      return { ok: true, gapCount: 0, missing: [], kind };
+    }
+    this.snapshot(`序列断点检测标亮 (${hits.length} 处)`);
+    hits.forEach((cell) => {
+      cell.style = { ...(cell.style || {}), bg: "#FEF3C7", color: "#B45309", bold: true };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`检出 ${hits.length} 处序列断点（缺失：${missing.slice(0, 4).join("、")}${missing.length > 4 ? "…" : ""}）`, "warn");
+    return { ok: true, gapCount: hits.length, missing, kind };
   }
 
   /**

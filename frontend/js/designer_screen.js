@@ -5640,6 +5640,8 @@ export class ScreenDesigner {
       { id: "var_audit", label: "双作用域内存变量读写追踪与孤立体检", kbd: "", kw: "变量 vars 内存 追踪 体检", run: () => this.openVarsUsageModal() },
       { id: "gen_var_form", label: "从内存变量一键自动生成参数配置表单面板", kbd: "", kw: "内存变量 表单 自动生成 bindVar form vars", run: () => this.generateFormFromMemoryVars() },
       { id: "batch_transform", label: "多选组件批量像素微调与统一尺寸 (ΔX/ΔY/W/H)", kbd: "", kw: "微调 坐标 偏移 统一 宽高 尺寸 transform delta", run: () => this.openBatchTransformModal() },
+      { id: "unify_size", label: "多选组件一键统一宽高 (最大 / 最小 / 平均尺寸)", kbd: "", kw: "统一 尺寸 等宽 等高 最大 最小 平均 unify size", run: () => this.openUnifySizeModal() },
+      { id: "batch_refresh", label: "全大屏 / 本页定时刷新周期一键批量调整", kbd: "", kw: "刷新 周期 轮询 定时 频率 refresh interval polling", run: () => this.openBatchRefreshModal() },
       { id: "layout_audit", label: "全大屏组件越界与重叠几何体检", kbd: "", kw: "越界 重叠 几何 体检 audit", run: () => this.openLayoutAuditModal() },
       { id: "bulk_table", label: "批量组件属性表格编辑器", kbd: "", kw: "批量 属性 表格 坐标 宽高", run: () => this.openBulkPropertyTableModal(false) },
       { id: "font_scale", label: "全大屏字号一键整体放大 / 缩小", kbd: "", kw: "字号 字体 放大 缩小 font", run: () => this.openGlobalFontScaleModal() },
@@ -7886,6 +7888,162 @@ export class ScreenDesigner {
     this.renderAll ? this.renderAll() : this.renderCanvas?.();
     showToast(`已恢复显示 ${hidden.length} 个隐藏组件`, "ok");
     return { ok: true, restoredCount: hidden.length, ids: hidden.map((w) => w.id) };
+  }
+
+  /**
+   * 借鉴专业 UI 排版工具：将多选未锁定组件的宽/高一键统一为选区最大值 (max)、最小值 (min) 或平均值 (avg)（单步撤销）
+   * @param {"max"|"min"|"avg"} mode
+   * @param {"both"|"w"|"h"} axis
+   */
+  unifySelectionSize(mode = "max", axis = "both") {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个未锁定组件再执行尺寸统一", "info");
+      return { ok: false, count: 0 };
+    }
+    const ws = list.map((w) => Math.max(16, Number(w.w || 120)));
+    const hs = list.map((w) => Math.max(16, Number(w.h || 60)));
+    const calc = (arr) => {
+      if (mode === "min") return Math.round(Math.min(...arr));
+      if (mode === "avg") return Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
+      return Math.round(Math.max(...arr));
+    };
+    const targetW = calc(ws);
+    const targetH = calc(hs);
+
+    this.snapshot(`统一多选组件尺寸 (${mode}/${axis})`);
+    list.forEach((w) => {
+      if (axis === "both" || axis === "w") w.w = targetW;
+      if (axis === "both" || axis === "h") w.h = targetH;
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已统一 ${list.length} 个组件尺寸（${axis === "w" ? `宽 ${targetW}px` : axis === "h" ? `高 ${targetH}px` : `${targetW}×${targetH}px`}）`, "ok");
+    return { ok: true, count: list.length, targetW, targetH, mode, axis };
+  }
+
+  /** 打开「多选组件尺寸一键统一」弹窗 */
+  openUnifySizeModal() {
+    const cnt = this.multiSelected?.size || 0;
+    if (cnt < 2) { showToast("请先选中至少 2 个组件", "info"); return; }
+    const old = document.getElementById("biUnifySizeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biUnifySizeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>多选组件尺寸统一 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${cnt} 项)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="busClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>基准算法</label>
+          <select id="busMode" class="input-sm">
+            <option value="max" selected>取选区最大尺寸 (Max)</option>
+            <option value="min">取选区最小尺寸 (Min)</option>
+            <option value="avg">取选区平均尺寸 (Avg)</option>
+          </select>
+          <label>作用维度</label>
+          <select id="busAxis" class="input-sm">
+            <option value="both" selected>同时统一宽度与高度</option>
+            <option value="w">仅统一宽度</option>
+            <option value="h">仅统一高度</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="busCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="busRun">应用统一</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#busClose").onclick = close;
+    mask.querySelector("#busCancel").onclick = close;
+    mask.querySelector("#busRun").onclick = () => {
+      this.unifySelectionSize(mask.querySelector("#busMode").value, mask.querySelector("#busAxis").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴工业监控大屏运维调优：一键批量调整全大屏或本页全部数据源组件的定时刷新周期 refreshSec（0 表示关闭自动轮询，单步撤销）
+   */
+  batchSetRefreshInterval(seconds = 30, scope = "all") {
+    if (!this.dashboard?.config) return { ok: false, updatedCount: 0 };
+    const sec = Math.max(0, Math.min(86400, Math.round(Number(seconds || 0))));
+    const pageList = scope === "page"
+      ? [this.pages?.[this.activePageIdx]].filter(Boolean)
+      : (this.pages || []);
+    const targets = [];
+    pageList.forEach((pg) => {
+      (pg?.widgets || []).forEach((w) => {
+        if (!w) return;
+        const hasDs = Boolean(w.dataset || w.datasetCode || w.dataConfig?.dataset || w.dataConfig?.datasetCode);
+        if (hasDs) targets.push(w);
+      });
+    });
+    if (!targets.length) {
+      showToast("未找到已绑定数据源的组件", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    this.snapshot(`批量调整刷新周期为 ${sec}s (${targets.length} 项)`);
+    targets.forEach((w) => {
+      w.refreshSec = sec;
+      if (w.dataConfig && typeof w.dataConfig === "object") w.dataConfig.refreshSec = sec;
+    });
+    this.renderInspector?.();
+    showToast(`已将 ${targets.length} 个数据源组件的刷新周期统一设为 ${sec === 0 ? "关闭自动刷新" : `${sec} 秒`}`, "ok");
+    return { ok: true, updatedCount: targets.length, seconds: sec, scope };
+  }
+
+  /** 打开「全大屏 / 本页组件定时刷新周期批量调整」弹窗 */
+  openBatchRefreshModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biBatchRefreshModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biBatchRefreshModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>批量调整组件定时刷新周期</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bbrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>刷新间隔</label>
+          <select id="bbrSec" class="input-sm">
+            <option value="0">关闭自动轮询 (0 秒)</option>
+            <option value="5">5 秒 (高频实时)</option>
+            <option value="10">10 秒</option>
+            <option value="30" selected>30 秒 (标准推荐)</option>
+            <option value="60">60 秒 (1 分钟)</option>
+            <option value="300">300 秒 (5 分钟)</option>
+          </select>
+          <label>作用范围</label>
+          <select id="bbrScope" class="input-sm">
+            <option value="all" selected>全大屏所有子页</option>
+            <option value="page">仅当前子页</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bbrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bbrRun">批量应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bbrClose").onclick = close;
+    mask.querySelector("#bbrCancel").onclick = close;
+    mask.querySelector("#bbrRun").onclick = () => {
+      this.batchSetRefreshInterval(Number(mask.querySelector("#bbrSec").value), mask.querySelector("#bbrScope").value);
+      close();
+    };
   }
 
   /**
@@ -10720,6 +10878,7 @@ export class ScreenDesigner {
         { id: "dock_grp_bottom", label: "⤓ 组合整体贴靠画布底边" },
         { id: "scale_group", label: "⤢ 等比缩放选中组合…" },
         { id: "batch_transform", label: "⌖ 批量像素微调与统一尺寸…" },
+        { id: "unify_size", label: "⬚ 统一选中宽高 (最大/最小/均值)…" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
         { id: "wrap_tabs", label: "🗂 封装为 QTabWidget 多页签容器" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
@@ -11030,6 +11189,8 @@ export class ScreenDesigner {
         this.openScaleSelectionModal();
       } else if (act === "batch_transform") {
         this.openBatchTransformModal();
+      } else if (act === "unify_size") {
+        this.openUnifySizeModal();
       } else if (act === "wrap_dialog") {
         this.openWrapDialogModal();
       } else if (act === "wrap_tabs") {

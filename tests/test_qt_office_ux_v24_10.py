@@ -7299,3 +7299,254 @@ console.log("ROUND35_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "“春季检修”" in xml_s and "‘重点项目’" in xml_s
+
+
+def test_round36_qt_unify_refresh_sheet_negabs_gaps_and_doc_unlink_rankcol_e2e():
+    """第 36 轮全栈真运行态与真导出测试：Qt 统一最大/最小/平均尺寸与批量调整刷新周期、Excel 正负取反/绝对值与编号/日期断点检测真 .xlsx 反读、Word 解除超链接与表格排名列真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 统一多选尺寸（最大/最小/均值）+ 跨全大屏批量设置数据源刷新周期
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 36,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [
+      {
+        name: "主屏",
+        widgets: [
+          { id: "w1", type: "kpi", dataset: "ds1", refreshSec: 5, x: 10, y: 10, w: 200, h: 100, style: {} },
+          { id: "w2", type: "bar", dataConfig: { datasetCode: "ds2", refreshSec: 10 }, x: 240, y: 10, w: 300, h: 160, style: {} },
+          { id: "w3", type: "text", title: "纯文本无数据源", x: 10, y: 200, w: 120, h: 40, style: {} },
+        ],
+      },
+      {
+        name: "次屏",
+        widgets: [
+          { id: "w4", type: "line", dataset: "ds3", refreshSec: 5, x: 20, y: 20, w: 400, h: 200, style: {} },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["w1", "w2"]);
+const uAvg = scr.unifySelectionSize("avg", "both");
+assert.equal(uAvg.ok, true);
+assert.equal(uAvg.targetW, 250);
+assert.equal(uAvg.targetH, 130);
+assert.equal(scr.widgets.find((w) => w.id === "w1").w, 250);
+assert.equal(scr.widgets.find((w) => w.id === "w2").h, 130);
+
+const br = scr.batchSetRefreshInterval(60, "all");
+assert.equal(br.ok, true);
+assert.equal(br.updatedCount, 3); // w1, w2, w4（跳过纯文本 w3）
+assert.equal(scr.pages[0].widgets[0].refreshSec, 60);
+assert.equal(scr.pages[0].widgets[1].dataConfig.refreshSec, 60);
+assert.equal(scr.pages[0].widgets[2].refreshSec, undefined);
+assert.equal(scr.pages[1].widgets[0].refreshSec, 60);
+
+// 2. Excel 正负取反 / 绝对值 + 整数编号与连续日期断点检测标亮
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 36,
+  config: {
+    sheets: [{
+      name: "审计",
+      rows: 7,
+      cols: 4,
+      cells: {
+        "0,0": { value: "潮流" }, "0,1": { value: "单据号" }, "0,2": { value: "日期" },
+        "1,0": { value: 120 },    "1,1": { value: 1 },        "1,2": { value: "2026-01-01" },
+        "2,0": { value: -45 },    "2,1": { value: 2 },        "2,2": { value: "2026-01-02" },
+        "3,0": { value: "=SUM(A2:A3)" }, "3,1": { value: 4 }, "3,2": { value: "2026-01-05" },
+        "4,1": { value: 7 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 0, r2: 3, c2: 0 };
+const ng = rpt._negateOrAbsSelection("negate");
+assert.equal(ng.ok, true);
+assert.strictEqual(rpt.sheet.cells["1,0"].value, -120);
+assert.strictEqual(rpt.sheet.cells["2,0"].value, 45);
+assert.equal(rpt.sheet.cells["3,0"].value, "=SUM(A2:A3)"); // 公式保护
+
+const ab = rpt._negateOrAbsSelection("abs");
+assert.equal(ab.ok, true);
+assert.strictEqual(rpt.sheet.cells["1,0"].value, 120);
+assert.strictEqual(rpt.sheet.cells["2,0"].value, 45);
+
+// 整数单据号断点检测（缺 3 与 5~6）
+rpt.sel = { r1: 0, c1: 1, r2: 4, c2: 1 };
+const gi = rpt._detectSequenceGaps();
+assert.equal(gi.ok, true);
+assert.equal(gi.kind, "integer");
+assert.equal(gi.gapCount, 2);
+assert.deepEqual(gi.missing, ["3", "5~6"]);
+assert.equal(rpt.sheet.cells["3,1"].style.bg, "#FEF3C7");
+assert.equal(rpt.sheet.cells["4,1"].style.bg, "#FEF3C7");
+
+// 连续日期断点检测（缺 2026-01-03~2026-01-04）
+rpt.sel = { r1: 0, c1: 2, r2: 3, c2: 2 };
+const gd = rpt._detectSequenceGaps();
+assert.equal(gd.ok, true);
+assert.equal(gd.kind, "date");
+assert.deepEqual(gd.missing, ["2026-01-03~2026-01-04"]);
+
+// 3. Word 解除全文超链接 + 静态表格数值列右侧派生竞争排名列 (1, 2, 2, 4)
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    {
+      id: "p1",
+      type: "paragraph",
+      text: "详见能源局公告",
+      html: '详见<a href="https://example.com" target="_blank">能源局公告</a>与<a href="https://b.com">附件</a>',
+      link: "https://example.com",
+    },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 6,
+        cols: 2,
+        colWidths: [180, 180],
+        cells: {
+          "0,0": { display: "机组" }, "0,1": { display: "得分" },
+          "1,0": { display: "1#" },   "1,1": { display: "88", value: "88" },
+          "2,0": { display: "2#" },   "2,1": { display: "96", value: "96" },
+          "3,0": { display: "3#" },   "3,1": { display: "88", value: "88" },
+          "4,0": { display: "4#", html: '<a href="https://x.com">4#</a>' }, "4,1": { display: "75", value: "75" },
+          "5,0": { display: "合计" }, "5,1": { display: "347", formula: "=SUM(ABOVE)" },
+        },
+      },
+    },
+  ],
+};
+const ul = doc._unlinkAllHyperlinks();
+assert.equal(ul.ok, true);
+assert.equal(ul.removedLinks, 4); // 2 anchors in p1 + p1.link + 1 anchor in table
+assert.equal(doc.config.blocks[0].html, "详见能源局公告与附件");
+assert.equal(doc.config.blocks[0].link, undefined);
+assert.equal(doc.config.blocks[1].staticGrid.cells["4,0"].html, "4#");
+
+const rk = doc._addStaticTableRankCol("t1", 1);
+assert.equal(rk.ok, true);
+assert.equal(rk.rankCol, 2);
+const tg = doc.config.blocks[1].staticGrid;
+assert.equal(tg.cells["0,2"].display, "排名");
+assert.equal(tg.cells["2,2"].display, "1"); // 96分第1
+assert.equal(tg.cells["1,2"].display, "2"); // 88分并列第2
+assert.equal(tg.cells["3,2"].display, "2"); // 88分并列第2
+assert.equal(tg.cells["4,2"].display, "4"); // 75分第4（标准竞争排名）
+assert.equal(tg.cells["5,2"].display, "");  // 合计行留空
+assert.equal(tg.cells["2,2"].style.bg, "#FEF9C3"); // Top 3 淡金底纹
+
+// 命令面板三端均收录第 36 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("unify_size") && scrIds.includes("batch_refresh"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("negate_sel") && shIds.includes("abs_sel") && shIds.includes("detect_seq_gaps"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("unlink_hyperlinks") && docIds.includes("tbl_add_rank_col"));
+
+console.log("ROUND36_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-36 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND36_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 断点标亮与取反数值真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "断点核查",
+            "rows": 3, "cols": 2,
+            "cells": {
+                "0,0": {"value": "潮流"}, "0,1": {"value": "单据号"},
+                "1,0": {"value": -120}, "1,1": {"value": 1},
+                "2,0": {"value": 45},   "2,1": {"value": 4, "style": {"bg": "#FEF3C7", "color": "#B45309", "bold": True}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["A2"].value == -120 and ws["B3"].fill.start_color.rgb.endswith("FEF3C7")
+
+    # 5. Word 排名列（Top 3 淡金底纹）真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "考核排名表",
+            "staticGrid": {
+                "rows": 3, "cols": 3,
+                "cells": {
+                    "0,0": {"display": "机组"}, "0,1": {"display": "得分"}, "0,2": {"display": "排名"},
+                    "1,0": {"display": "2#"}, "1,1": {"display": "96"}, "1,2": {"display": "1", "style": {"bg": "#FEF9C3", "color": "#92400E", "bold": True}},
+                    "2,0": {"display": "4#"}, "2,1": {"display": "75"}, "2,2": {"display": "4"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round36_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "排名" in xml_s and 'w:fill="FEF9C3"' in xml_s
