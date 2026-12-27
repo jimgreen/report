@@ -9764,6 +9764,7 @@ export class SheetDesigner {
     const hiddenCount = sheets.filter((s) => s.hidden).length;
 
     bar.innerHTML =
+      `<button type="button" class="btn btn-xs btn-ghost" id="btnRptSheetSwitcher" title="工作表快速跳转器（检索/切换/恢复隐藏）" style="padding:0 5px;flex-shrink:0;">☰</button>` +
       sheets
         .map(
           (s, idx) => {
@@ -9776,6 +9777,8 @@ export class SheetDesigner {
       `<button type="button" class="btn btn-xs" id="btnAddSheetInner" title="新增空白工作表">+ Sheet</button>` +
       `<button type="button" class="btn btn-xs btn-ghost" id="btnAddSheetFromExcel" title="从 .xls / .xlsx 导入工作表">Excel+</button>` +
       (hiddenCount ? `<button type="button" class="btn btn-xs btn-ghost" id="btnUnhideSheets" title="取消隐藏工作表">恢复隐藏(${hiddenCount})</button>` : "");
+
+    document.getElementById("btnRptSheetSwitcher")?.addEventListener("click", () => this._openSheetSwitcherModal());
 
     let dragSrcIdx = -1;
     const clearDragCls = () => {
@@ -11379,6 +11382,8 @@ export class SheetDesigner {
       html = `<div class="rib-pop-list">
         <button type="button" class="rib-pop-item" data-rpop-cf="gt_high">大于 100 高亮绿</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="lt_zero">小于 0 预警红</button>
+        <button type="button" class="rib-pop-item" data-rpop-cf="dup_vals">突出显示重复值 (不删行)</button>
+        <button type="button" class="rib-pop-item" data-rpop-cf="uniq_vals">突出显示唯一值</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="databar">当前列数据条 (DataBar)</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="colorscale">当前列三色阶热力图 (红-黄-绿)</button>
         <button type="button" class="rib-pop-item" data-rpop-cf="iconset_arrows">趋势箭头图标集 (▲ ● ▼)</button>
@@ -11509,6 +11514,8 @@ export class SheetDesigner {
         else if (cf === "iconset_traffic") this.applyStyle({ iconSet: "traffic" });
         else if (cf === "iconset_stars") this.applyStyle({ iconSet: "stars" });
         else if (cf === "manage") this._openCondFormatManagerModal();
+        else if (cf === "dup_vals") this._highlightDuplicateValues("dup");
+        else if (cf === "uniq_vals") this._highlightDuplicateValues("unique");
         else if (cf === "clear_vis") this.applyStyle({ dataBar: false, colorScale: false, iconSet: false });
         else {
           this.snapshot();
@@ -13366,6 +13373,123 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel「条件格式 → 突出显示重复值 / 唯一值」：不删行、按频次为选中区域（或当前列）标色高亮
+   * @param {"dup"|"unique"} mode
+   */
+  _highlightDuplicateValues(mode = "dup") {
+    if (!this.sheet) return { mode, hitCount: 0, groups: 0 };
+    let { r1, c1, r2, c2 } = this.normSel;
+    // 单格选中时默认扫描当前整列有效行，符合 Excel 习惯
+    if (r1 === r2 && c1 === c2) {
+      r1 = 0;
+      r2 = Math.max(0, (this.sheet.rows || 14) - 1);
+    }
+    const freq = new Map();
+    const coords = [];
+    for (let rr = r1; rr <= r2; rr++) {
+      for (let cc = c1; cc <= c2; cc++) {
+        const raw = this.getCell(rr, cc)?.value ?? "";
+        let keyVal = raw;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw);
+          if (ev !== null && ev !== undefined) keyVal = ev;
+        }
+        const norm = String(keyVal ?? "").trim();
+        if (!norm) continue;
+        freq.set(norm, (freq.get(norm) || 0) + 1);
+        coords.push({ r: rr, c: cc, norm });
+      }
+    }
+    const isDup = mode !== "unique";
+    const matched = coords.filter((it) => (isDup ? freq.get(it.norm) >= 2 : freq.get(it.norm) === 1));
+    const groups = [...freq.values()].filter((n) => (isDup ? n >= 2 : n === 1)).length;
+    if (!matched.length) {
+      showToast(isDup ? "选区内未发现重复值" : "选区内未发现唯一值", "info");
+      return { mode, hitCount: 0, groups: 0 };
+    }
+    this.snapshot(isDup ? `高亮 ${matched.length} 个重复值` : `高亮 ${matched.length} 个唯一值`);
+    this.sheet.cells = this.sheet.cells || {};
+    const bg = isDup ? "#FFE4E6" : "#E0F2FE";
+    const color = isDup ? "#BE123C" : "#0369A1";
+    matched.forEach(({ r, c }) => {
+      const k = `${r},${c}`;
+      const cell = this.sheet.cells[k] || { value: "", style: {} };
+      cell.style = { ...(cell.style || {}), bg, color };
+      this.sheet.cells[k] = cell;
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(isDup ? `已高亮 ${matched.length} 个重复单元格（共 ${groups} 组重复值）` : `已高亮 ${matched.length} 个唯一值单元格`, "ok");
+    return { mode, hitCount: matched.length, groups };
+  }
+
+  /** 打开 Excel 风格「工作表快速跳转器 (Sheet Switcher)」弹窗：支持关键字搜索、跨表跳转与恢复隐藏表 */
+  _openSheetSwitcherModal() {
+    const sheets = this.report?.config?.sheets || [];
+    if (!sheets.length) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("rptSheetSwitcherModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptSheetSwitcherModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:92vw;">
+        <div class="modal-head">
+          <h3>工作表快速跳转 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${sheets.length})</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ssClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+          <input class="ctrl-input" id="ssFilterInp" placeholder="输入工作表名称快速筛选..." />
+          <div id="ssListBox" style="max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ssClose").onclick = close;
+    const inp = mask.querySelector("#ssFilterInp");
+    const box = mask.querySelector("#ssListBox");
+
+    const renderList = () => {
+      const q = inp.value.trim().toLowerCase();
+      const rows = sheets
+        .map((s, idx) => ({ s, idx, cellsCnt: Object.values(s.cells || {}).filter((c) => c && c.value !== "" && c.value !== null && c.value !== undefined).length }))
+        .filter(({ s }) => !q || String(s.name || "").toLowerCase().includes(q));
+      box.innerHTML = rows.length
+        ? rows.map(({ s, idx, cellsCnt }) => `
+            <button type="button" class="bi-locator-item ${idx === this.activeSheetIdx ? "active" : ""}" data-ss-idx="${idx}">
+              <span class="bi-loc-name" style="display:inline-flex;align-items:center;gap:6px;">
+                <span style="width:8px;height:8px;border-radius:50%;background:${s.tabColor || "var(--border-strong)"};flex-shrink:0;"></span>
+                <span>${escH(s.name || `Sheet${idx + 1}`)}</span>
+              </span>
+              <span class="bi-loc-meta">
+                ${s.hidden ? `<span class="bi-loc-tag is-dlg">已隐藏</span>` : ""}
+                <span class="bi-loc-tag mono">${cellsCnt} 格</span>
+              </span>
+            </button>`).join("")
+        : `<div class="empty-tip" style="padding:14px;">无匹配工作表</div>`;
+      box.querySelectorAll("[data-ss-idx]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.ssIdx);
+          if (sheets[i]?.hidden) {
+            this.snapshot(`取消隐藏工作表：${sheets[i].name}`);
+            sheets[i].hidden = false;
+          }
+          this.activeSheetIdx = i;
+          this.sel = { r1: 0, c1: 0, r2: 0, c2: 0 };
+          this.renderAll();
+          close();
+        };
+      });
+    };
+    inp.addEventListener("input", renderList);
+    renderList();
+    setTimeout(() => inp.focus(), 10);
   }
 
   /**

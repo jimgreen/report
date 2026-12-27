@@ -1060,6 +1060,8 @@
               <button type="button" class="rib-sm-btn" data-bi-malign="distV" title="垂直等距分布">垂直分布</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="fixed_gap" title="按固定像素间距紧贴排布">固定间距…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="snap_grid" title="将选中组件坐标与尺寸对齐到网格整数倍">对齐网格</button>
+              <button type="button" class="rib-sm-btn" data-bi-mact="center_canvas_h" title="将选中组件整体水平居中于画布">画布水平中</button>
+              <button type="button" class="rib-sm-btn" data-bi-mact="center_canvas_v" title="将选中组件整体垂直居中于画布">画布垂直中</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameW" title="等宽">等宽</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameH" title="等高">等高</button>
               <span class="rib-mini-sep"></span>
@@ -1146,6 +1148,10 @@
               <details class="doc-ds-acc" id="docSecOutline">
                 <summary><span style="display:inline-flex;align-items:center;gap:5px;"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#10B981;" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>文档大纲</span><span class="doc-out-head-acts"><button type="button" class="doc-out-act" id="btnDocBookmarks" title="书签导航与管理">🔖</button><button type="button" class="doc-out-act" id="btnDocFoldAll" title="折叠全部章节">▸</button><button type="button" class="doc-out-act" id="btnDocUnfoldAll" title="展开全部章节">▾</button></span></summary>
                 <div class="doc-outline-list" id="docOutlineList" style="padding:4px 2px;"></div>
+              </details>
+              <details class="doc-ds-acc" id="docSecPages">
+                <summary><span style="display:inline-flex;align-items:center;gap:5px;"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#0EA5E9;" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="14" y2="12"/></svg>页面缩略图</span></summary>
+                <div class="doc-page-thumbs" id="docPageThumbsList"></div>
               </details>
               <details class="doc-ds-acc" id="docSecComments">
                 <summary><span style="display:inline-flex;align-items:center;gap:5px;"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#F59E0B;" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>文档批注</span></summary>
@@ -1603,6 +1609,10 @@
                   <button type="button" class="rib-big-btn" data-rib-cmd="docInspect" title="扫描未闭合表达式、缺失图片、重复书签与连续多余空段">
                     <svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
                     <span>文档体检</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="updateFields" title="一键更新全文目录页码、标题自动编号与表内公式 (F9)">
+                    <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                    <span>更新域(F9)</span>
                   </button>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>

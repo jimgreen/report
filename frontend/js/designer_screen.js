@@ -925,6 +925,8 @@ export class ScreenDesigner {
           const n = this.snapSelectionToGrid();
           if (n > 0) showToast(`已将 ${n} 个组件对齐至 ${this.gridStep || 8}px 网格`, "ok");
         }
+        else if (mAct.dataset.biMact === "center_canvas_h") this.centerSelectionOnCanvas("h");
+        else if (mAct.dataset.biMact === "center_canvas_v") this.centerSelectionOnCanvas("v");
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
       }
@@ -2726,6 +2728,7 @@ export class ScreenDesigner {
       this.setZoom(z, { mode: "custom" });
     });
     bar.querySelectorAll("[data-pidx]").forEach((btn) => {
+      btn.title = "点击切换 · 双击重命名 · 右键管理子页（复制/排序/删除）";
       btn.addEventListener("click", () => {
         this._hideBiContextMenu();
         this.activePageIdx = Number(btn.dataset.pidx);
@@ -2735,6 +2738,24 @@ export class ScreenDesigner {
         this._groupDrillId = null;
         this.linkParams = {};
         this.renderAll();
+      });
+      btn.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        const pi = Number(btn.dataset.pidx);
+        const curName = pgs[pi]?.name || `第 ${pi + 1} 页`;
+        openQuickFormModal({
+          title: "重命名子页",
+          okText: "保存",
+          fields: [{ name: "name", label: "子页名称", type: "text", value: curName }],
+          onConfirm: (vals) => {
+            if (this.renamePage(pi, vals.name)) showToast(`子页已重命名为「${vals.name.trim()}」`, "ok");
+          },
+        });
+      });
+      btn.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._showPageTabContextMenu(Number(btn.dataset.pidx), e.clientX, e.clientY);
       });
     });
     bar.querySelectorAll("[data-dlg-focus]").forEach((btn) => {
@@ -2757,6 +2778,222 @@ export class ScreenDesigner {
       this.linkParams = {};
       this.renderAll();
     });
+  }
+
+  /** 修正全屏 interactions 中 switch_page 指向的子页索引（支持插页/调序/删页后零断链） */
+  _remapSwitchPageInteractions(mapperFn) {
+    const ixList = this.dashboard?.config?.interactions;
+    if (!Array.isArray(ixList)) return;
+    ixList.forEach((ix) => {
+      if (!ix || ix.slot !== "switch_page" || !ix.params) return;
+      const key = ix.params.pageIndex !== undefined ? "pageIndex" : (ix.params.pageIdx !== undefined ? "pageIdx" : null);
+      if (!key || ix.params[key] === "" || ix.params[key] === null) return;
+      const oldIdx = Number(ix.params[key]);
+      if (!Number.isInteger(oldIdx)) return;
+      const nextIdx = mapperFn(oldIdx);
+      if (Number.isInteger(nextIdx) && nextIdx >= 0) ix.params[key] = nextIdx;
+    });
+  }
+
+  /** 重命名指定子页 */
+  renamePage(idx, nextName) {
+    const pgs = this.pages || [];
+    const nm = String(nextName || "").trim().slice(0, 32);
+    if (!pgs[idx] || !nm) return false;
+    this.snapshot(`重命名子页：${nm}`);
+    pgs[idx].name = nm;
+    this.renderPagesBar?.();
+    return true;
+  }
+
+  /** 复制整个子页（深拷贝全页组件、重分配唯一 ID/对象名、克隆页内联动并自动修正后续 switch_page 索引） */
+  duplicatePage(idx) {
+    const pgs = this.pages || [];
+    const srcPg = pgs[idx];
+    if (!srcPg) return -1;
+    this.snapshot(`复制子页：${srcPg.name || `第 ${idx + 1} 页`}`);
+    const idMap = new Map();
+    const grpMap = new Map();
+    const ts = Date.now().toString(36);
+    const usedObjNames = new Set(pgs.flatMap((p) => (p.widgets || []).map((w) => w.objectName).filter(Boolean)));
+    const allocObjName = (base) => {
+      if (!base) return undefined;
+      let k = 1;
+      let cand = `${base}_p2`;
+      while (usedObjNames.has(cand)) cand = `${base}_p${++k}`;
+      usedObjNames.add(cand);
+      return cand;
+    };
+    const srcWs = srcPg.widgets || [];
+    srcWs.forEach((w, i) => {
+      idMap.set(w.id, `w_${ts}_dp${i}_${Math.random().toString(36).slice(2, 5)}`);
+      if (w.groupId && !grpMap.has(w.groupId)) grpMap.set(w.groupId, `grp_${ts}_dp${i}`);
+    });
+    const clonedWs = srcWs.map((w) => {
+      const cp = JSON.parse(JSON.stringify(w));
+      cp.id = idMap.get(w.id);
+      if (cp.parentId && idMap.has(cp.parentId)) cp.parentId = idMap.get(cp.parentId);
+      if (cp.groupId && grpMap.has(cp.groupId)) cp.groupId = grpMap.get(cp.groupId);
+      if (cp.objectName) cp.objectName = allocObjName(cp.objectName);
+      return cp;
+    });
+
+    const insertAt = idx + 1;
+    this._remapSwitchPageInteractions((oldIdx) => (oldIdx >= insertAt ? oldIdx + 1 : oldIdx));
+    pgs.splice(insertAt, 0, { name: `${srcPg.name || `第 ${idx + 1} 页`} (副本)`, widgets: clonedWs });
+
+    // 克隆完全位于源页内部的信号-槽联动
+    if (Array.isArray(this.dashboard?.config?.interactions)) {
+      const extra = [];
+      this.dashboard.config.interactions.forEach((ix, i) => {
+        if (ix && idMap.has(ix.sourceId) && idMap.has(ix.targetId)) {
+          const cIx = JSON.parse(JSON.stringify(ix));
+          cIx.id = `ix_${ts}_dp${i}_${Math.random().toString(36).slice(2, 4)}`;
+          cIx.sourceId = idMap.get(ix.sourceId);
+          cIx.targetId = idMap.get(ix.targetId);
+          extra.push(cIx);
+        }
+      });
+      if (extra.length) this.dashboard.config.interactions.push(...extra);
+    }
+
+    this.activePageIdx = insertAt;
+    this.activeDesignDialogId = null;
+    this.selectedId = clonedWs[0]?.id || null;
+    this.multiSelected.clear();
+    this.renderAll?.();
+    return insertAt;
+  }
+
+  /** 左右调整子页顺序（同时自动互换 switch_page 联动中的目标页索引） */
+  movePage(idx, dir) {
+    const pgs = this.pages || [];
+    const target = idx + (dir < 0 ? -1 : 1);
+    if (idx < 0 || idx >= pgs.length || target < 0 || target >= pgs.length) return false;
+    this.snapshot(`移动子页顺序`);
+    const tmp = pgs[idx];
+    pgs[idx] = pgs[target];
+    pgs[target] = tmp;
+    this._remapSwitchPageInteractions((oldIdx) => (oldIdx === idx ? target : (oldIdx === target ? idx : oldIdx)));
+    if (this.activePageIdx === idx) this.activePageIdx = target;
+    else if (this.activePageIdx === target) this.activePageIdx = idx;
+    this.renderPagesBar?.();
+    return true;
+  }
+
+  /** 删除指定子页（至少保留 1 页，并自动修正后续 switch_page 联动索引） */
+  deletePage(idx) {
+    const pgs = this.pages || [];
+    if (pgs.length <= 1 || idx < 0 || idx >= pgs.length) return false;
+    const removedName = pgs[idx].name || `第 ${idx + 1} 页`;
+    this.snapshot(`删除子页：${removedName}`);
+    pgs.splice(idx, 1);
+    this._remapSwitchPageInteractions((oldIdx) => {
+      if (oldIdx === idx) return 0;
+      return oldIdx > idx ? oldIdx - 1 : oldIdx;
+    });
+    if (this.activePageIdx >= pgs.length) this.activePageIdx = pgs.length - 1;
+    else if (this.activePageIdx > idx) this.activePageIdx--;
+    this.activeDesignDialogId = null;
+    this.selectedId = (this.widgets[0] && this.widgets[0].id) || null;
+    this.multiSelected.clear();
+    this.renderAll?.();
+    return true;
+  }
+
+  /** 弹出底栏子页标签右键管理菜单 */
+  _showPageTabContextMenu(idx, clientX, clientY) {
+    this._hideBiContextMenu();
+    const pgs = this.pages || [];
+    if (!pgs[idx]) return;
+    const menu = document.createElement("div");
+    menu.id = "biContextMenu";
+    menu.className = "context-menu open";
+    const items = [
+      { id: "pg_ren", label: "重命名子页…" },
+      { id: "pg_dup", label: "⧉ 复制整页（含组件与联动）" },
+      { sep: true },
+      { id: "pg_left", label: "← 向左移动", disabled: idx <= 0 },
+      { id: "pg_right", label: "→ 向右移动", disabled: idx >= pgs.length - 1 },
+      { sep: true },
+      { id: "pg_del", label: "✕ 删除此子页", danger: true, disabled: pgs.length <= 1 },
+    ];
+    menu.innerHTML = items.map((it) =>
+      it.sep
+        ? '<div class="ctx-sep"></div>'
+        : `<button type="button" class="ctx-item ${it.danger ? "danger" : ""}" data-pctx="${it.id}" ${it.disabled ? "disabled" : ""}><span>${it.label}</span></button>`
+    ).join("");
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 190;
+    const mh = menu.offsetHeight || 200;
+    menu.style.left = `${Math.max(6, Math.min(clientX, window.innerWidth - mw - 8))}px`;
+    menu.style.top = `${Math.max(6, Math.min(clientY - mh, window.innerHeight - mh - 8))}px`;
+    const closeOnOut = (ev) => { if (!menu.contains(ev.target)) this._hideBiContextMenu(); };
+    this._biCtxCloseHandler = closeOnOut;
+    window.addEventListener("mousedown", closeOnOut, true);
+
+    menu.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-pctx]");
+      if (!b || b.disabled) return;
+      const act = b.dataset.pctx;
+      this._hideBiContextMenu();
+      const pgName = pgs[idx]?.name || `第 ${idx + 1} 页`;
+      if (act === "pg_ren") {
+        openQuickFormModal({
+          title: "重命名子页",
+          okText: "保存",
+          fields: [{ name: "name", label: "子页名称", type: "text", value: pgName }],
+          onConfirm: (vals) => {
+            if (this.renamePage(idx, vals.name)) showToast(`子页已重命名为「${vals.name.trim()}」`, "ok");
+          },
+        });
+      } else if (act === "pg_dup") {
+        const ni = this.duplicatePage(idx);
+        if (ni >= 0) showToast(`已复制整页「${pgName}」`, "ok");
+      } else if (act === "pg_left") {
+        this.movePage(idx, -1);
+      } else if (act === "pg_right") {
+        this.movePage(idx, 1);
+      } else if (act === "pg_del") {
+        openQuickFormModal({
+          title: "确认删除子页",
+          okText: "确认删除",
+          danger: true,
+          fields: [{ name: "_info", label: "删除确认", type: "static", value: `将删除子页「${pgName}」及其全部 ${(pgs[idx].widgets || []).length} 个组件（可在撤销历史中恢复）。` }],
+          onConfirm: () => {
+            if (this.deletePage(idx)) showToast(`已删除子页「${pgName}」`, "ok");
+          },
+        });
+      }
+    });
+  }
+
+  /** 将选中单个或多个组件（按整体包围盒）一键水平或垂直居中于画布 */
+  centerSelectionOnCanvas(axis = "h") {
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const list = (this.widgets || []).filter((w) => rawIds.includes(w.id) && !w.locked && !w.parentId);
+    if (!list.length) return 0;
+    const c = this.dashboard?.config?.canvas || { width: 1280, height: 740 };
+    const cw = Math.max(200, Number(c.width || 1280));
+    const ch = Math.max(150, Number(c.height || 740));
+    const isH = axis !== "v";
+    const minX = Math.min(...list.map((w) => Number(w.x || 0)));
+    const maxX = Math.max(...list.map((w) => Number(w.x || 0) + Number(w.w || 0)));
+    const minY = Math.min(...list.map((w) => Number(w.y || 0)));
+    const maxY = Math.max(...list.map((w) => Number(w.y || 0) + Number(w.h || 0)));
+    const dx = isH ? Math.round((cw - (maxX - minX)) / 2 - minX) : 0;
+    const dy = !isH ? Math.round((ch - (maxY - minY)) / 2 - minY) : 0;
+    this.snapshot(isH ? "画布水平居中" : "画布垂直居中");
+    list.forEach((w) => {
+      if (isH) w.x = Math.max(0, Math.round(Number(w.x || 0) + dx));
+      else w.y = Math.max(0, Math.round(Number(w.y || 0) + dy));
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderInspector?.();
+    this._syncBottomStatusBar?.();
+    return list.length;
   }
 
   /** 组合（Ctrl+G）：将当前选中的 2 个以上同容器组件绑定为共享 groupId */
@@ -5452,6 +5689,10 @@ export class ScreenDesigner {
       { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
       { id: "snap_grid", label: `⊞ 对齐至网格 (${this.gridStep || 8}px)` },
+      ...(!w.parentId ? [
+        { id: "center_canvas_h", label: "↔ 画布水平居中" },
+        { id: "center_canvas_v", label: "↕ 画布垂直居中" },
+      ] : []),
       ...((this.widgets || []).filter((x) => x.visible !== false && x.type === w.type).length >= 2
         ? [{ id: "select_same_type", label: `⊞ 选中同类型组件 (${(this.widgets || []).filter((x) => x.visible !== false && x.type === w.type).length} 个)` }]
         : []),
@@ -5726,6 +5967,12 @@ export class ScreenDesigner {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         const n = this.snapSelectionToGrid();
         if (n > 0) showToast(`已将 ${n} 个组件对齐至 ${this.gridStep || 8}px 网格`, "ok");
+      } else if (act === "center_canvas_h") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.centerSelectionOnCanvas("h");
+      } else if (act === "center_canvas_v") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.centerSelectionOnCanvas("v");
       } else if (act === "select_same_type") {
         this.selectSameTypeWidgets(w);
       } else if (act === "copy_to_page") {

@@ -991,3 +991,170 @@ console.log("ROUND6_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-6 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND6_ALL_PASS" in res.stdout
+
+
+def test_round7_screen_pages_lifecycle_sheet_dup_and_doc_f9_fields_runtime():
+    """第 7 轮真运行态测试：Qt 大屏子页复制/调序/删页(含switch_page索引同步)与画布居中、Excel 高亮重复/唯一值、Word F9 更新全文域"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'data-bi-mact="center_canvas_h"' in html and 'data-bi-mact="center_canvas_v"' in html
+    assert 'id="docSecPages"' in html and 'data-rib-cmd="updateFields"' in html
+    assert '"F9"' in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const screenMod = await import(pathToFileURL(process.argv[1]).href);
+const sheetMod = await import(pathToFileURL(process.argv[2]).href);
+const docMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 大屏子页完整管理：复制整页含页内联动 + 左右调序/删页自动同步 switch_page 索引 + 画布居中
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderPagesBar = () => {};
+scr.renderInspector = () => {};
+scr._syncBottomStatusBar = () => {};
+scr.dashboard = {
+  id: 7,
+  config: {
+    canvas: { width: 1200, height: 600 },
+    interactions: [
+      { id: "ix_p0_in", sourceId: "b0", signal: "click", slot: "set_text", targetId: "k0", params: {} },
+      { id: "ix_go_p1", sourceId: "b0", signal: "click", slot: "switch_page", targetId: "__page__", params: { pageIndex: 1 } },
+    ],
+    pages: [
+      {
+        name: "总控页",
+        widgets: [
+          { id: "b0", type: "ctrl_button", title: "按钮", objectName: "btnGo", x: 10, y: 20, w: 100, h: 40, style: {} },
+          { id: "k0", type: "kpi", title: "指标", objectName: "kpiMain", x: 130, y: 20, w: 100, h: 40, style: {} },
+        ],
+      },
+      { name: "详情页", widgets: [] },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+// 复制第 0 页 -> 插到 idx=1，原「详情页」顺移到 idx=2，ix_go_p1 的 pageIndex 同步更新为 2！
+const dupIdx = scr.duplicatePage(0);
+assert.equal(dupIdx, 1);
+assert.equal(scr.pages.length, 3);
+assert.equal(scr.pages[2].name, "详情页");
+assert.equal(scr.dashboard.config.interactions.find((x) => x.id === "ix_go_p1").params.pageIndex, 2);
+// 源页内部联动已深拷贝且重映射到新组件 ID
+assert.equal(scr.dashboard.config.interactions.length, 3);
+assert.notEqual(scr.dashboard.config.interactions[2].sourceId, "b0");
+
+// 左移 idx=2（详情页）至 idx=1，ix_go_p1 索引应同步变为 1
+assert.equal(scr.movePage(2, -1), true);
+assert.equal(scr.pages[1].name, "详情页");
+assert.equal(scr.dashboard.config.interactions.find((x) => x.id === "ix_go_p1").params.pageIndex, 1);
+
+// 删除 idx=0，ix_go_p1 指向的 idx=1 应顺移变为 0
+assert.equal(scr.deletePage(0), true);
+assert.equal(scr.pages.length, 2);
+assert.equal(scr.dashboard.config.interactions.find((x) => x.id === "ix_go_p1").params.pageIndex, 0);
+
+// 测试画布居中：切换到原副本页（idx=1，含 2 个组件包围盒宽 220、高 40）
+scr.activePageIdx = 1;
+scr.multiSelected = new Set(scr.widgets.map((w) => w.id));
+assert.equal(scr.centerSelectionOnCanvas("h"), 2);
+const xs = scr.widgets.map((w) => w.x).sort((a, b) => a - b);
+// 画布宽 1200，包围盒宽 220 -> 左缘应为 (1200-220)/2 = 490
+assert.equal(xs[0], 490);
+assert.equal(xs[1], 610);
+
+// 2. Excel 选区高亮重复值 / 唯一值（不删行只标色）
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  config: {
+    sheets: [{
+      name: "Sheet1",
+      rows: 8,
+      cols: 4,
+      cells: {
+        "0,0": { value: "华东" },
+        "1,0": { value: "西南" },
+        "2,0": { value: "华东" },
+        "3,0": { value: "华北" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 0 };
+const dupRes = rpt._highlightDuplicateValues("dup");
+assert.equal(dupRes.hitCount, 2);
+assert.equal(dupRes.groups, 1);
+assert.equal(rpt.sheet.cells["0,0"].style.bg, "#FFE4E6");
+assert.equal(rpt.sheet.cells["2,0"].style.bg, "#FFE4E6");
+assert.equal(rpt.sheet.cells["1,0"].style?.bg, undefined);
+
+const uniqRes = rpt._highlightDuplicateValues("unique");
+assert.equal(uniqRes.hitCount, 2);
+assert.equal(rpt.sheet.cells["1,0"].style.bg, "#E0F2FE");
+assert.equal(rpt.sheet.cells["3,0"].style.bg, "#E0F2FE");
+
+// 3. Word F9 一键更新全文域（自动标题编号 + TOC 目录同步）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc._updateStatusBar = () => {};
+doc.config = {
+  page: { autoHeadingNumber: true },
+  blocks: [
+    { id: "toc1", type: "toc_preview", maxLevel: 2, items: [] },
+    { id: "h1", type: "heading", level: 1, text: "运行概览" },
+    { id: "h2", type: "heading", level: 2, text: "指标明细" },
+  ],
+};
+const uf = doc.updateAllDocumentFields();
+assert.equal(uf.tocUpdated, 1);
+assert.equal(uf.headingsUpdated, 2);
+assert.equal(doc.config.blocks[1].text, "1 运行概览");
+assert.equal(doc.config.blocks[2].text, "1.1 指标明细");
+assert.equal(doc.config.blocks[0].items.length, 2);
+assert.equal(doc.config.blocks[0].items[1].text, "1.1 指标明细");
+
+console.log("ROUND7_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-7 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND7_ALL_PASS" in res.stdout

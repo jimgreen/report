@@ -7622,6 +7622,9 @@ export class DocDesigner {
     $("docSecOutline")?.addEventListener("toggle", (e) => {
       if (e.currentTarget?.open) this._renderOutline();
     });
+    $("docSecPages")?.addEventListener("toggle", (e) => {
+      if (e.currentTarget?.open) this._renderPageThumbnails();
+    });
     $("btnDocFoldAll")?.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -8167,6 +8170,7 @@ export class DocDesigner {
         else if (cmd === "manageBookmarks") this._openBookmarkManagerModal();
         else if (cmd === "quickParts") this._openQuickPartsModal();
         else if (cmd === "docInspect") this._openDocumentInspectorModal();
+        else if (cmd === "updateFields") this.updateAllDocumentFields();
         else if (cmd === "revealFormat") this._openRevealFormattingModal();
         else if (cmd === "textToTable") this._openTextToTableModal();
         else if (cmd === "insAttachment") this._insertAttachmentFile();
@@ -8761,6 +8765,11 @@ export class DocDesigner {
       if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "F1") {
         e.preventDefault();
         this._openRevealFormattingModal();
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === "F9") {
+        e.preventDefault();
+        this.updateAllDocumentFields();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v" && inEditable) {
@@ -10019,6 +10028,105 @@ export class DocDesigner {
       });
     });
     this._renderCommentsPanel();
+    if (document.getElementById("docSecPages")?.open) this._renderPageThumbnails();
+  }
+
+  /** 借鉴 Word 导航窗格「页面缩略图 (Pages)」：按当前总页数渲染迷你页卡与首行标题摘要，点击平滑翻页 */
+  _renderPageThumbnails() {
+    const box = document.getElementById("docPageThumbsList");
+    if (!box || !this.config) return;
+    const total = Math.max(1, Number(this._totalPages || 1));
+    const startNo = Math.max(1, Number(this.config.page?.pageNumberStart || 1));
+    const geom = this._getLayoutGeometry(this.config.page);
+    const stride = geom?.stride || (this._resolvePageMetrics(this.config.page).minHPx + 20);
+    const surface = this._getSurface();
+    const blks = this.config.blocks || [];
+
+    // 归类每页的标题/正文摘要
+    const pageSnippets = Array.from({ length: total }, () => []);
+    blks.forEach((b) => {
+      if (!b || !TEXT_FLOW_TYPES.has(b.type)) return;
+      const txt = String(b.text || "").trim();
+      if (!txt) return;
+      const el = surface?.querySelector(`[data-blk-id="${CSS.escape(b.id)}"]`);
+      const pIdx = el ? Math.max(0, Math.min(total - 1, Math.floor((el.offsetTop || 0) / stride))) : 0;
+      if (pageSnippets[pIdx].length < 3) {
+        pageSnippets[pIdx].push({ isH: b.type === "heading", txt: txt.slice(0, 18) });
+      }
+    });
+
+    box.innerHTML = Array.from({ length: total }, (_, idx) => {
+      const pgNo = startNo + idx;
+      const active = pgNo === this._currentPageNum ? "is-active" : "";
+      const snips = pageSnippets[idx];
+      const bodyHtml = snips.length
+        ? snips.map((s) => `<div class="doc-pth-line ${s.isH ? "is-h" : ""}">${esc(s.txt)}</div>`).join("")
+        : `<div class="doc-pth-line is-empty">空白页</div>`;
+      return `<button type="button" class="doc-pth-card ${active}" data-pth-idx="${idx}" title="点击跳转至第 ${pgNo} 页">
+        <div class="doc-pth-mini">${bodyHtml}</div>
+        <span class="doc-pth-no mono">P${pgNo}</span>
+      </button>`;
+    }).join("");
+
+    box.onclick = (e) => {
+      const card = e.target.closest("[data-pth-idx]");
+      if (!card) return;
+      const idx = Number(card.dataset.pthIdx);
+      const stage = document.getElementById("docStageViewport");
+      if (stage) {
+        stage.scrollTo({ top: Math.max(0, idx * stride * (this.zoom || 1)), behavior: "smooth" });
+      }
+      this._currentPageNum = startNo + idx;
+      this._updateStatusBar?.();
+      box.querySelectorAll(".doc-pth-card").forEach((c) => c.classList.toggle("is-active", Number(c.dataset.pthIdx) === idx));
+    };
+  }
+
+  /**
+   * 借鉴 Word `F9`「更新全文域 (Update All Fields)」：一次性刷新自动标题编号、全部 TOC 目录与页码、及表内静态公式
+   */
+  updateAllDocumentFields() {
+    if (!this.config) return { tocUpdated: 0, headingsUpdated: 0, tablesRecalced: 0 };
+    const blks = this.config.blocks || [];
+    let headingsUpdated = 0;
+    let tocUpdated = 0;
+    let tablesRecalced = 0;
+
+    if (this.config.page?.autoHeadingNumber) {
+      this._recomputeAutoHeadingNumbers(false);
+      headingsUpdated = blks.filter((b) => b.type === "heading").length;
+    }
+
+    const surface = this._getSurface();
+    const geom = this._getLayoutGeometry(this.config.page);
+    const stride = geom?.stride || 1000;
+    const startNo = Math.max(1, Number(this.config.page?.pageNumberStart || 1));
+
+    blks.forEach((b) => {
+      if (b?.type === "toc_preview") {
+        const maxL = Number(b.maxLevel || 3);
+        const hs = blks.filter((x) => x.type === "heading" && x.text && Number(x.level || 1) <= maxL);
+        const pageMap = {};
+        hs.forEach((h) => {
+          const el = surface?.querySelector(`[data-blk-id="${CSS.escape(h.id)}"]`);
+          pageMap[h.id] = el ? startNo + Math.floor((el.offsetTop || 0) / stride) : startNo;
+        });
+        b.items = hs.map((h) => ({ id: h.id, text: h.text, level: Number(h.level || 1), page: pageMap[h.id] }));
+        b._pageMap = pageMap;
+        tocUpdated++;
+      } else if (b?.type === "table" && b.staticGrid?.cells) {
+        if (Object.values(b.staticGrid.cells).some((c) => c?.formula)) {
+          this._recalcStaticTableFormulas?.(b);
+          tablesRecalced++;
+        }
+      }
+    });
+
+    this.renderStage?.();
+    this._renderOutline?.();
+    this._updateStatusBar?.();
+    showToast(`已更新全文域：目录 ${tocUpdated} 处 · 标题编号 ${headingsUpdated} 项 · 表格公式 ${tablesRecalced} 表`, "ok");
+    return { tocUpdated, headingsUpdated, tablesRecalced };
   }
 
   /** 渲染左侧「审阅批注」集中总览面板（汇总全篇批注、点击跳转定位、支持直接删除） */
