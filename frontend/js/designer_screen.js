@@ -5666,6 +5666,8 @@ export class ScreenDesigner {
       { id: "wrap_group_box", label: "封装多选组件为 QGroupBox 分组面板 (保留相对布局)", kbd: "", kw: "分组 面板 封装 容器 groupbox qgroupbox wrap", run: () => this.openWrapGroupBoxModal() },
       { id: "unwrap_container", label: "一键解包选中容器并无损释放子组件到顶层 (Break Layout)", kbd: "", kw: "解包 拆散 容器 释放 顶层 unwrap break container ungroup", run: () => this.unwrapSelectedContainer() },
       { id: "gen_reset_filters_btn", label: "一键生成「↺ 重置筛选」按钮 (自动连线复位变量与刷新)", kbd: "", kw: "重置 复位 筛选 按钮 清除 条件 reset filters button", run: () => this.generateResetFiltersButton() },
+      { id: "page_organizer", label: "多子页批量排序与重命名整理器 (自动修正跳转索引)", kbd: "", kw: "子页 排序 整理 顺序 重命名 轮播 page organizer reorder", run: () => this.openPageOrganizerModal() },
+      { id: "batch_unit_format", label: "选区 / 同类组件数值单位、前后缀与小数位一键统一", kbd: "", kw: "单位 小数位 前缀 后缀 精度 批量 unit decimals prefix suffix", run: () => this.openBatchUnitFormatModal() },
       { id: "sync_data_binding", label: "以主选组件为母版同步数据绑定与刷新周期", kbd: "", kw: "同步 数据源 绑定 刷新周期 sync dataset binding", run: () => this.syncDataBindingFromPrimary() },
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
@@ -9099,6 +9101,298 @@ export class ScreenDesigner {
     this.renderInspector?.();
     showToast(`已生成「↺ 重置筛选」按钮，自动连线 ${seenVars.size} 个筛选变量与 ${dataWidgets.length} 个数据组件`, "ok");
     return { ok: true, buttonId: btnId, varCount: seenVars.size, refreshCount: dataWidgets.length, wireCount };
+  }
+
+  /**
+   * 借鉴 Qt QTabWidget 页面整理器：按指定顺序批量重排与重命名多子页，
+   * 自动同步修正 activePageIdx 与跨页 switch_page 交互中的目标页索引和页名（单步撤销）
+   * @param {Array<{oldIdx:number, name:string}>} entries
+   */
+  applyPageOrganizer(entries = []) {
+    if (!this.dashboard) return { ok: false, pageCount: 0 };
+    const pages = this.pages && this.pages.length ? this.pages : [];
+    if (!pages.length || !Array.isArray(entries) || entries.length !== pages.length) {
+      showToast("子页整理参数无效，请重试", "warn");
+      return { ok: false, pageCount: pages.length };
+    }
+    const oldToNew = new Map();
+    const nextPages = [];
+    for (let newIdx = 0; newIdx < entries.length; newIdx++) {
+      const e = entries[newIdx];
+      const oi = Number(e?.oldIdx);
+      if (!Number.isInteger(oi) || oi < 0 || oi >= pages.length || oldToNew.has(oi)) {
+        showToast("子页索引映射异常，操作已取消", "warn");
+        return { ok: false, pageCount: pages.length };
+      }
+      oldToNew.set(oi, newIdx);
+      const pg = pages[oi];
+      const nextName = String(e?.name || pg.name || `子页 ${newIdx + 1}`).trim() || `子页 ${newIdx + 1}`;
+      nextPages.push({ ...pg, name: nextName });
+    }
+
+    this.snapshot(`批量整理 ${nextPages.length} 个子页顺序与名称`);
+    this.dashboard.config.pages = nextPages;
+    const prevActive = Number(this.activePageIdx || 0);
+    const nextActive = oldToNew.has(prevActive) ? oldToNew.get(prevActive) : 0;
+    this.activePageIdx = nextActive;
+
+    // 同步修正跨页 switch_page 交互的目标页索引与名称
+    let fixedIx = 0;
+    const ixList = Array.isArray(this.dashboard.config?.interactions) ? this.dashboard.config.interactions : [];
+    ixList.forEach((ix) => {
+      if (!ix || ix.slot !== "switch_page" || !ix.params) return;
+      const pIdx = Number(ix.params.pageIndex);
+      if (Number.isInteger(pIdx) && oldToNew.has(pIdx)) {
+        const mapped = oldToNew.get(pIdx);
+        ix.params.pageIndex = mapped;
+        if (ix.params.pageName !== undefined) ix.params.pageName = nextPages[mapped].name;
+        fixedIx++;
+      }
+    });
+
+    this.renderPageTabs?.();
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已更新 ${nextPages.length} 个子页顺序与名称${fixedIx ? `（同步校正 ${fixedIx} 条跨页跳转）` : ""}`, "ok");
+    return { ok: true, pageCount: nextPages.length, activePageIdx: nextActive, fixedInteractions: fixedIx };
+  }
+
+  /** 打开「多子页批量排序与重命名整理器」弹窗 */
+  openPageOrganizerModal() {
+    if (!this.dashboard) return;
+    const pages = this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }];
+    const old = document.getElementById("biPageOrganizerModal");
+    if (old) old.remove();
+    const draft = pages.map((pg, idx) => ({
+      oldIdx: idx,
+      name: String(pg.name || `子页 ${idx + 1}`),
+      wCount: Array.isArray(pg.widgets) ? pg.widgets.length : 0,
+    }));
+
+    const mask = document.createElement("div");
+    mask.id = "biPageOrganizerModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>多子页排序与批量整理 (${draft.length} 页)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bpoClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="bpoAddNum">统一加序号 (01 )</button>
+            <button type="button" class="btn btn-xs" id="bpoStripNum">去除序号前缀</button>
+          </div>
+          <div style="max-height:280px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;border-collapse:collapse;">
+              <thead>
+                <tr>
+                  <th style="width:44px;text-align:center;">序</th>
+                  <th>子页名称</th>
+                  <th style="width:66px;text-align:center;">组件数</th>
+                  <th style="width:84px;text-align:center;">调序</th>
+                </tr>
+              </thead>
+              <tbody id="bpoBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bpoCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bpoApply">应用整理</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const tbody = mask.querySelector("#bpoBody");
+    const renderRows = () => {
+      tbody.innerHTML = draft.map((d, i) => `
+        <tr>
+          <td class="mono" style="text-align:center;">${i + 1}</td>
+          <td style="padding:0;"><input data-bpo-name="${i}" class="input-sm" style="border:none;border-radius:0;background:transparent;" value="${esc(d.name)}" /></td>
+          <td class="mono" style="text-align:center;">${d.wCount}</td>
+          <td style="text-align:center;">
+            <button type="button" class="btn btn-xs btn-ghost" data-bpo-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-bpo-dn="${i}" ${i === draft.length - 1 ? "disabled" : ""}>↓</button>
+          </td>
+        </tr>`).join("");
+      tbody.querySelectorAll("[data-bpo-name]").forEach((inp) => {
+        inp.oninput = () => { draft[Number(inp.dataset.bpoName)].name = inp.value; };
+      });
+      tbody.querySelectorAll("[data-bpo-up]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.bpoUp);
+          if (i > 0) { [draft[i - 1], draft[i]] = [draft[i], draft[i - 1]]; renderRows(); }
+        };
+      });
+      tbody.querySelectorAll("[data-bpo-dn]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.bpoDn);
+          if (i < draft.length - 1) { [draft[i + 1], draft[i]] = [draft[i], draft[i + 1]]; renderRows(); }
+        };
+      });
+    };
+    renderRows();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bpoClose").onclick = close;
+    mask.querySelector("#bpoCancel").onclick = close;
+    mask.querySelector("#bpoAddNum").onclick = () => {
+      draft.forEach((d, i) => {
+        const clean = d.name.replace(/^\s*\d{1,2}[\s._\-、]+/, "").trim();
+        d.name = `${String(i + 1).padStart(2, "0")} ${clean || `子页${i + 1}`}`;
+      });
+      renderRows();
+    };
+    mask.querySelector("#bpoStripNum").onclick = () => {
+      draft.forEach((d) => { d.name = d.name.replace(/^\s*\d{1,2}[\s._\-、]+/, "").trim() || d.name; });
+      renderRows();
+    };
+    mask.querySelector("#bpoApply").onclick = () => {
+      const res = this.applyPageOrganizer(draft.map((d) => ({ oldIdx: d.oldIdx, name: d.name })));
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 SCADA / BI 批量格式统配：一键批量设置多选或同类数值组件的 unit / decimals / prefix / suffix
+   * （直接驱动 charts.js KPI/仪表盘/数码管/进度环真实渲染，支持单步撤销）
+   * @param {object} opts { scope?: 'selection'|'page_same_type'|'all_same_type', unit?: string, decimals?: number|string, prefix?: string, suffix?: string }
+   */
+  batchSetNumericUnitFormat(opts = {}) {
+    if (!this.dashboard) return { ok: false, updatedCount: 0 };
+    const scope = ["selection", "page_same_type", "all_same_type"].includes(opts.scope) ? opts.scope : "selection";
+    const allPages = this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }];
+    const selIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const primary = (this.widgets || []).find((w) => w.id === this.selectedId)
+      || (this.widgets || []).find((w) => selIds.includes(w.id))
+      || null;
+
+    let targets = [];
+    if (scope === "selection") {
+      targets = (this.widgets || []).filter((w) => selIds.includes(w.id));
+    } else if (scope === "page_same_type") {
+      if (!primary) { showToast("请先选中 1 个参考组件", "info"); return { ok: false, updatedCount: 0 }; }
+      targets = (this.widgets || []).filter((w) => w.type === primary.type);
+    } else {
+      if (!primary) { showToast("请先选中 1 个参考组件", "info"); return { ok: false, updatedCount: 0 }; }
+      allPages.forEach((pg) => (pg.widgets || []).forEach((w) => { if (w && w.type === primary.type) targets.push(w); }));
+    }
+    if (!targets.length) {
+      showToast("请先选中至少 1 个组件再批量设置单位与小数精度", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+
+    const KEEP = "__keep__";
+    const setUnit = opts.unit !== undefined && opts.unit !== KEEP;
+    const setDec = opts.decimals !== undefined && opts.decimals !== "" && opts.decimals !== KEEP;
+    const setPre = opts.prefix !== undefined && opts.prefix !== KEEP;
+    const setSuf = opts.suffix !== undefined && opts.suffix !== KEEP;
+    if (!setUnit && !setDec && !setPre && !setSuf) {
+      showToast("未指定任何需要修改的单位或精度项", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+
+    const decNum = setDec ? Math.max(0, Math.min(4, Math.round(Number(opts.decimals)))) : null;
+    this.snapshot(`批量统一单位与小数精度 (${targets.length} 个组件)`);
+    targets.forEach((w) => {
+      w.style = w.style || {};
+      if (setUnit) w.style.unit = String(opts.unit);
+      if (setDec && Number.isFinite(decNum)) w.style.decimals = decNum;
+      if (setPre) w.style.prefix = String(opts.prefix);
+      if (setSuf) w.style.suffix = String(opts.suffix);
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已为 ${targets.length} 个组件统一数值单位与小数格式`, "ok");
+    return { ok: true, updatedCount: targets.length };
+  }
+
+  /** 打开「批量统一数值单位、前后缀与小数精度」弹窗 */
+  openBatchUnitFormatModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biBatchUnitFmtModal");
+    if (old) old.remove();
+    const selCnt = this.multiSelected && this.multiSelected.size ? this.multiSelected.size : (this.selectedId ? 1 : 0);
+    const mask = document.createElement("div");
+    mask.id = "biBatchUnitFmtModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>批量统一数值单位与小数精度</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bbufClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="bbufScope" class="input-sm">
+              <option value="selection">当前选中组件 (${selCnt})</option>
+              <option value="page_same_type">本页全部同类组件</option>
+              <option value="all_same_type">全大屏全部同类组件</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>单位预设</span>
+              <select id="bbufUnitPreset" class="input-sm">
+                <option value="__keep__" selected>保持原单位不变</option>
+                <option value="%">%</option>
+                <option value="MW">MW</option>
+                <option value="kW">kW</option>
+                <option value="MWh">MWh</option>
+                <option value="kV">kV</option>
+                <option value="Hz">Hz</option>
+                <option value="℃">℃</option>
+                <option value="万元">万元</option>
+                <option value="元">元</option>
+                <option value="">清空单位</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>小数位数</span>
+              <select id="bbufDec" class="input-sm mono">
+                <option value="__keep__" selected>保持不变</option>
+                <option value="0">0 位（整数）</option>
+                <option value="1">1 位小数</option>
+                <option value="2">2 位小数</option>
+                <option value="3">3 位小数</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>数值前缀（留空不改）</span>
+              <input id="bbufPrefix" class="input-sm mono" placeholder="如 ¥ / +" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>自定义单位覆盖（选填）</span>
+              <input id="bbufCustomUnit" class="input-sm mono" placeholder="覆盖上方单位预设" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bbufCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bbufRun">批量应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bbufClose").onclick = close;
+    mask.querySelector("#bbufCancel").onclick = close;
+    mask.querySelector("#bbufRun").onclick = () => {
+      const customU = mask.querySelector("#bbufCustomUnit").value.trim();
+      const unitVal = customU ? customU : mask.querySelector("#bbufUnitPreset").value;
+      const preVal = mask.querySelector("#bbufPrefix").value;
+      const res = this.batchSetNumericUnitFormat({
+        scope: mask.querySelector("#bbufScope").value,
+        unit: unitVal,
+        decimals: mask.querySelector("#bbufDec").value,
+        prefix: preVal ? preVal : "__keep__",
+      });
+      if (res.ok) close();
+    };
   }
 
   /**

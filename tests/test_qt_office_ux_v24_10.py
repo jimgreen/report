@@ -9074,4 +9074,257 @@ console.log("ROUND41_NODE_PASS");
     assert "完成主变油色谱校核" in html_s and "缺陷整改闭环跟踪表" in html_s
 
 
+def test_round42_qt_pageorg_unit_sheet_pairwise_hist_and_doc_extremes_minutes_e2e():
+    """第 42 轮：验证 Qt 多子页整理器与单位小数批设、Excel 四则核算列与直方图分箱新表、Word 极值高亮与会议纪要端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 多子页排序与整理器 + 数值单位与小数位一键统一
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderPageTabs = () => {};
+scr.dashboard = {
+  id: 42,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    interactions: [{ id: "ix1", sourceId: "btn1", signal: "onClick", slot: "switch_page", params: { pageIndex: 2, pageName: "告警" } }],
+    pages: [
+      { name: "总览", widgets: [{ id: "k1", type: "kpi", title: "1#功率", style: {} }, { id: "k2", type: "kpi", title: "2#功率", style: {} }] },
+      { name: "发电", widgets: [{ id: "k3", type: "kpi", title: "3#功率", style: {} }] },
+      { name: "告警", widgets: [] },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.activePageIdx = 0;
+
+// 交换页序：告警 -> 01 告警，总览 -> 02 总览，发电 -> 03 发电
+const po = scr.applyPageOrganizer([
+  { oldIdx: 2, name: "01 告警" },
+  { oldIdx: 0, name: "02 总览" },
+  { oldIdx: 1, name: "03 发电" },
+]);
+assert.equal(po.ok, true);
+assert.equal(po.pageCount, 3);
+assert.equal(po.activePageIdx, 1); // 原 0 页迁移到索引 1
+assert.equal(po.fixedInteractions, 1);
+assert.equal(scr.dashboard.config.interactions[0].params.pageIndex, 0);
+assert.equal(scr.dashboard.config.interactions[0].params.pageName, "01 告警");
+
+// 全大屏同类 KPI 统一单位 MW、小数 2 位、前缀 +
+scr.selectedId = "k1";
+const uf = scr.batchSetNumericUnitFormat({ scope: "all_same_type", unit: "MW", decimals: 2, prefix: "+" });
+assert.equal(uf.ok, true);
+assert.equal(uf.updatedCount, 3);
+assert.equal(scr.pages[1].widgets[0].style.unit, "MW");
+assert.equal(scr.pages[1].widgets[0].style.decimals, 2);
+assert.equal(scr.pages[2].widgets[0].style.unit, "MW");
+assert.equal(scr.pages[2].widgets[0].style.prefix, "+");
+
+// 2. Excel 两列四则核算列 + 频率分布直方图分箱新表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 42,
+  config: {
+    sheets: [{
+      name: "结算明细",
+      rows: 10, cols: 6,
+      cells: {
+        "0,0": { value: "物资" }, "0,1": { value: "单价" }, "0,2": { value: "数量" },
+        "1,0": { value: "电缆" }, "1,1": { value: 50 },     "1,2": { value: 12 },
+        "2,0": { value: "开关" }, "2,1": { value: 120 },    "2,2": { value: 5 },
+        "3,0": { value: "母排" }, "3,1": { value: 80 },     "3,2": { value: 10 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 2 };
+const pw = rpt._addPairwiseCalcColumn({ leftCol: 1, rightCol: 2, op: "mul", format: "currency", header: "总金额", appendTotal: true });
+assert.equal(pw.ok, true);
+assert.equal(pw.formulaCount, 3);
+assert.equal(pw.totalRow, 4);
+assert.equal(rpt.sheet.cells["0,3"].value, "总金额");
+assert.equal(rpt.sheet.cells["1,3"].value, "=B2*C2");
+assert.equal(rpt.sheet.cells["4,3"].value, "=SUM(D2:D4)");
+assert.equal(rpt.sheet.cells["4,3"].style.borderBottom, "double");
+
+// 生成直方图分箱统计新表
+rpt.report.config.sheets.push({
+  name: "观测样本",
+  rows: 12, cols: 3,
+  cells: {
+    "0,0": { value: "负荷" },
+    "1,0": { value: 10 }, "2,0": { value: 15 }, "3,0": { value: 22 }, "4,0": { value: 35 },
+    "5,0": { value: 48 }, "6,0": { value: 52 }, "7,0": { value: 65 }, "8,0": { value: 78 },
+    "9,0": { value: 85 }, "10,0": { value: 100 },
+  },
+});
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 1, c1: 0, r2: 10, c2: 0 };
+const hg = rpt._buildHistogramBinsSheet({ binCount: 5, decimals: 1 });
+assert.equal(hg.ok, true);
+assert.equal(hg.sampleCount, 10);
+assert.equal(hg.binCount, 5);
+assert.equal(rpt.sheet.name, "直方图分布");
+assert.equal(rpt.sheet.cells["6,1"].value, "=SUM(B2:B6)");
+const totalFreq = hg.bins.reduce((a, b) => a + b.count, 0);
+assert.equal(totalFreq, 10);
+
+// 3. Word 静态表格极值/负值异常高亮 + 标准会议纪要模块
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [{
+    id: "t1", type: "table", title: "站所偏差表",
+    staticGrid: {
+      rows: 5, cols: 3,
+      colWidths: { "0": 80, "1": 120, "2": 120 },
+      cells: {
+        "0,0": { display: "序号" }, "0,1": { display: "出力" }, "0,2": { display: "偏差" },
+        "1,0": { display: "1" },    "1,1": { display: "120" },  "1,2": { display: "15" },
+        "2,0": { display: "2" },    "2,1": { display: "80" },   "2,2": { display: "-12" },
+        "3,0": { display: "3" },    "3,1": { display: "95" },   "3,2": { display: "5" },
+        "4,0": { display: "合计" }, "4,1": { display: "295" },  "4,2": { display: "8" },
+      },
+    },
+  }],
+};
+doc.selectedId = "t1";
+const ext = doc._highlightStaticTableExtremes({ scope: "active", mode: "extremes" });
+assert.equal(ext.ok, true);
+const sg = doc.config.blocks[0].staticGrid;
+assert.equal(sg.cells["1,1"].style.bg, "#DCFCE7"); // 120 最大值绿
+assert.equal(sg.cells["2,1"].style.bg, "#FFEDD5"); // 80 最小值橙
+assert.equal(sg.cells["2,2"].style.bg, "#FEE2E2"); // -12 负值红
+assert.equal(sg.cells["4,1"].style?.bg, undefined); // 合计行保护不参与极值
+// 一键清除高亮
+const clr = doc._highlightStaticTableExtremes({ scope: "active", mode: "clear" });
+assert.equal(clr.ok, true);
+assert.equal(sg.cells["1,1"].style.bg, undefined);
+
+const mm = doc._insertMeetingMinutesTemplate({ preset: "dispatch" });
+assert.equal(mm.ok, true);
+const mmTbl = doc.config.blocks.find((b) => b.id === mm.tableId);
+assert.equal(mmTbl.staticGrid.rows, 3);
+assert.equal(mmTbl.staticGrid.cols, 4);
+assert.equal(Array.isArray(mmTbl.staticGrid.colWidths), false);
+assert.ok(doc.config.blocks.some((b) => b.type === "paragraph" && b.style?.listType === "ol"));
+
+// 4. 三端命令面板均收录第 42 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("page_organizer") && scrIds.includes("batch_unit_format"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("pairwise_calc_col") && shIds.includes("histogram_bins"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_highlight_extremes") && docIds.includes("insert_meeting_minutes"));
+
+console.log("ROUND42_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-42 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND42_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：Excel 乘积/防除零商值与 SUM 合计公式精确求值 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "核算",
+            "rows": 4, "cols": 5,
+            "cells": {
+                "0,0": {"value": "单价"}, "0,1": {"value": "数量"}, "0,2": {"value": "金额"}, "0,3": {"value": "均价"},
+                "1,0": {"value": 50}, "1,1": {"value": 12}, "1,2": {"value": "=A2*B2"}, "1,3": {"value": "=IFERROR(C2/B2, 0)"},
+                "2,0": {"value": 120}, "2,1": {"value": 0}, "2,2": {"value": "=A3*B3"}, "2,3": {"value": "=IFERROR(C3/B3, 0)"},
+                "3,0": {"value": "合计"}, "3,2": {"value": "=SUM(C2:C3)", "style": {"bold": True, "borderBottom": "double"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 600.0) < 1e-6
+    assert abs(float(ws["D2"].value) - 50.0) < 1e-6
+    assert abs(float(ws["D3"].value) - 0.0) < 1e-6
+    assert abs(float(ws["C4"].value) - 600.0) < 1e-6
+
+    # 6. Word 极值高亮与会议纪要双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "h1", "type": "heading", "level": 2, "text": "运行调度例会纪要"},
+            {
+                "id": "t_mm", "type": "table", "title": "运行调度例会纪要信息表", "autoCaption": False,
+                "staticGrid": {
+                    "rows": 2, "cols": 4, "colWidths": {"0": 92, "1": 218, "2": 92, "3": 218},
+                    "cells": {
+                        "0,0": {"display": "会议名称"}, "0,1": {"display": "周度电力运行调度会"}, "0,2": {"display": "会议地点"}, "0,3": {"display": "调度中心"},
+                        "1,0": {"display": "峰值指标"}, "1,1": {"display": "120", "style": {"bg": "#DCFCE7", "bold": True}}, "1,2": {"display": "偏差"}, "1,3": {"display": "-12", "style": {"bg": "#FEE2E2", "bold": True}},
+                    },
+                },
+            },
+            {"id": "p1", "type": "paragraph", "text": "部署下周计划检修停电窗口。", "style": {"listType": "ol", "olReset": True}},
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round42_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "运行调度例会纪要" in xml_s and "周度电力运行调度会" in xml_s and "DCFCE7" in xml_s
+    html_s = export_document_to_html(d_out, title="round42_doc").decode("utf-8")
+    assert "运行调度例会纪要" in html_s and "部署下周计划检修停电窗口" in html_s
+
+
+
 

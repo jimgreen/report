@@ -19467,6 +19467,8 @@ export class DocDesigner {
       { id: "insert_fig_tbl_toc", label: "一键生成「图表目录 (List of Figures & Tables)」", kbd: "", kw: "图表目录 图目录 表目录 插图目录 清单 list figures tables toc", run: () => this._openListOfFigTblModal() },
       { id: "insert_kpi_summary_tbl", label: "一键插入「核心指标摘要看板表 (KPI Grid)」", kbd: "", kw: "指标 摘要 看板 卡片 kpi summary metrics grid", run: () => this._openKpiSummaryModal() },
       { id: "insert_action_plan_tbl", label: "一键插入「任务整改 / 行动计划闭环跟踪表」", kbd: "", kw: "行动计划 整改 跟踪 责任人 闭环 里程碑 action plan raci", run: () => this._openActionPlanModal() },
+      { id: "insert_meeting_minutes", label: "一键插入「标准会议纪要 / 评审会记录模块」", kbd: "", kw: "会议 纪要 评审会 例会 决议 参会人 meeting minutes", run: () => this._openMeetingMinutesModal() },
+      { id: "tbl_highlight_extremes", label: "静态表格数值列极大 / 极小 / 负值异常一键高亮", kbd: "", kw: "表格 极值 最大 最小 负值 高亮 异常 highlight extremes", run: () => this._openTableExtremesModal() },
       { id: "batch_list_style", label: "章节 / 全文段落一键转为原生列表或还原正文 (• / 1.)", kbd: "", kw: "列表 项目符号 编号 转换 正文 还原 bullet numbered list", run: () => this._openBatchListStyleModal() },
       { id: "insert_exec_summary", label: "一键生成并插入「执行摘要 / 核心结论提示框」", kbd: "", kw: "执行摘要 核心结论 摘要 提示框 callout executive summary", run: () => this._insertExecutiveSummaryCallout() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
@@ -22941,6 +22943,319 @@ export class DocDesigner {
         preset: mask.querySelector("#dapPreset").value,
         rows: Number(mask.querySelector("#dapRows").value || 4),
       });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴数据报告审阅高亮：自动扫描静态表格全部数值列（跳过表头与合计/小计行），
+   * 一键高亮每列极大值（淡绿加粗）、极小值（淡橙加粗）及负值异常（淡红加粗），或一键清除高亮（单步撤销）
+   * @param {object} opts { scope?: 'active'|'all'|string, mode?: 'extremes'|'negatives'|'clear' }
+   */
+  _highlightStaticTableExtremes(opts = {}) {
+    if (!this.config) return { ok: false, highlightedCount: 0, touchedTables: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法高亮表格极值", "warn");
+      return { ok: false, highlightedCount: 0, touchedTables: 0 };
+    }
+    const scope = opts.scope || "active";
+    const mode = ["extremes", "negatives", "clear"].includes(opts.mode) ? opts.mode : "extremes";
+    const blks = this.config.blocks || [];
+    const targetTables = scope === "all"
+      ? blks.filter((b) => b && b.type === "table" && b.staticGrid)
+      : (() => {
+          const bid = scope === "active" ? this.selectedId : scope;
+          const found = blks.find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
+          return found ? [found] : [];
+        })();
+    if (!targetTables.length) {
+      showToast("请先选中 1 个静态表格，或选择「全文所有静态表格」", "info");
+      return { ok: false, highlightedCount: 0, touchedTables: 0 };
+    }
+
+    const parseN = (cell) => {
+      if (!cell) return null;
+      const raw = String(cell.display ?? cell.value ?? "").trim();
+      if (!raw || raw.startsWith("=")) return null;
+      const cleaned = raw.replace(/[,¥$￥%\s]/g, "");
+      if (!cleaned || !/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
+      const n = Number(cleaned);
+      return Number.isFinite(n) ? n : null;
+    };
+    const isSummaryRow = (sg, r) => {
+      const firstTxt = String(sg.cells?.[`${r},0`]?.display ?? sg.cells?.[`${r},0`]?.value ?? "").trim();
+      return /^(合计|总计|小计|汇总|平均|均值)/.test(firstTxt);
+    };
+
+    const actions = [];
+    let touchedTables = 0;
+    const extremeBgs = new Set(["#DCFCE7", "#FFEDD5", "#FEE2E2"]);
+
+    targetTables.forEach((tb) => {
+      const sg = tb.staticGrid;
+      const rows = Number(sg.rows || 0);
+      const cols = Number(sg.cols || 0);
+      const cells = sg.cells || {};
+      let tblHit = 0;
+
+      if (mode === "clear") {
+        for (let r = 1; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const cell = cells[`${r},${c}`];
+            if (cell?.style && extremeBgs.has(cell.style.bg)) {
+              actions.push(() => {
+                delete cell.style.bg;
+                delete cell.style.color;
+                delete cell.style.bold;
+              });
+              tblHit++;
+            }
+          }
+        }
+        if (tblHit) touchedTables++;
+        return;
+      }
+
+      for (let c = 0; c < cols; c++) {
+        const hdr = String(cells[`0,${c}`]?.display ?? cells[`0,${c}`]?.value ?? "").trim();
+        if (/^(序号|编号|No\.?|ID)$/i.test(hdr)) continue;
+        const pts = [];
+        for (let r = 1; r < rows; r++) {
+          if (isSummaryRow(sg, r)) continue;
+          const cell = cells[`${r},${c}`];
+          const n = parseN(cell);
+          if (n !== null) pts.push({ r, cell, n });
+        }
+        if (!pts.length) continue;
+        const maxV = Math.max(...pts.map((p) => p.n));
+        const minV = Math.min(...pts.map((p) => p.n));
+        const hasSpread = pts.length >= 2 && maxV > minV;
+
+        pts.forEach(({ cell, n }) => {
+          if (n < 0) {
+            actions.push(() => {
+              cell.style = { ...(cell.style || {}), bg: "#FEE2E2", color: "#B91C1C", bold: true };
+            });
+            tblHit++;
+          } else if (mode === "extremes" && hasSpread && n === maxV) {
+            actions.push(() => {
+              cell.style = { ...(cell.style || {}), bg: "#DCFCE7", color: "#15803D", bold: true };
+            });
+            tblHit++;
+          } else if (mode === "extremes" && hasSpread && n === minV) {
+            actions.push(() => {
+              cell.style = { ...(cell.style || {}), bg: "#FFEDD5", color: "#C2410C", bold: true };
+            });
+            tblHit++;
+          }
+        });
+      }
+      if (tblHit) touchedTables++;
+    });
+
+    if (!actions.length) {
+      showToast(mode === "clear" ? "未发现需要清除的极值高亮底色" : "未检测到可高亮的数值极值或负值单元格", "info");
+      return { ok: true, highlightedCount: 0, touchedTables: 0 };
+    }
+
+    this._pushUndo?.(mode === "clear" ? `清除表格极值高亮 (${actions.length} 格)` : `高亮表格数值极值/异常 (${actions.length} 格)`);
+    actions.forEach((fn) => fn());
+    this.renderStage?.();
+    showToast(
+      mode === "clear"
+        ? `已清除 ${touchedTables} 张静态表中 ${actions.length} 处极值高亮`
+        : `已在 ${touchedTables} 张静态表中高亮 ${actions.length} 处极值与负值异常`,
+      "ok"
+    );
+    return { ok: true, highlightedCount: actions.length, touchedTables };
+  }
+
+  /** 打开「静态表格数值极值与负值异常高亮」弹窗 */
+  _openTableExtremesModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docTableExtremesModal");
+    if (old) old.remove();
+    const activeIsStaticTbl = Boolean((this.config.blocks || []).find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid));
+    const mask = document.createElement("div");
+    mask.id = "docTableExtremesModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格数值极值 / 异常高亮</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dteClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="dteScope" class="input-sm">
+              <option value="active" ${activeIsStaticTbl ? "selected" : ""}>当前选中静态表格</option>
+              <option value="all" ${!activeIsStaticTbl ? "selected" : ""}>全文所有静态表格</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>高亮模式</span>
+            <select id="dteMode" class="input-sm">
+              <option value="extremes" selected>每列极大值(绿) + 极小值(橙) + 负值(红)</option>
+              <option value="negatives">仅突出标红负值异常单元格</option>
+              <option value="clear">一键清除极值高亮底色</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dteCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dteRun">立即应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dteClose").onclick = close;
+    mask.querySelector("#dteCancel").onclick = close;
+    mask.querySelector("#dteRun").onclick = () => {
+      const res = this._highlightStaticTableExtremes({
+        scope: mask.querySelector("#dteScope").value,
+        mode: mask.querySelector("#dteMode").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 办公与工程会议纪要规范：一键插入标准 4 列元信息表 + 核心议题与决议原生有序列表骨架（单步撤销）
+   * @param {object} opts { preset?: 'review'|'dispatch'|'weekly' }
+   */
+  _insertMeetingMinutesTemplate(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入会议纪要模块", "warn");
+      return { ok: false };
+    }
+    const preset = ["review", "dispatch", "weekly"].includes(opts.preset) ? opts.preset : "review";
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} 14:00`;
+
+    const metaMap = {
+      review: {
+        title: "工程技术评审会议纪要",
+        topic: "一期系统接入与技术方案评审会",
+        place: "主楼 302 会议室 / 线上同步",
+        items: [
+          "审定系统总体架构方案与接口规约，明确边界责任与验收指标。",
+          "确认关键设备选型参数及冗余配置方案，要求两周内完成联调验证。",
+          "形成评审遗留问题清单，指定牵头专责人按计划闭环销项。",
+        ],
+      },
+      dispatch: {
+        title: "运行调度例会纪要",
+        topic: "周度电力运行方式与负荷平衡调度会",
+        place: "调度控制中心会商室",
+        items: [
+          "复盘本周系统最大负荷、电压合格率及新能源消纳率核心指标。",
+          "部署下周计划检修停电窗口与倒闸操作安全风险预控措施。",
+          "要求重点站所加强高峰时段红外测温与一次设备特巡监测。",
+        ],
+      },
+      weekly: {
+        title: "项目周例会纪要",
+        topic: "项目阶段进度对齐与风险协同周会",
+        place: "项目部 205 会议室",
+        items: [
+          "同步本周各专业里程碑交付进度，核对偏差原因与纠偏排期。",
+          "协调跨部门接口依赖与资源瓶颈，明确下周重点交付清单。",
+          "更新项目风险台账，高优先级风险项由对应负责人每日跟踪通报。",
+        ],
+      },
+    };
+    const m = metaMap[preset];
+    const lblSt = { bold: true, bg: "#F1F5F9", color: "#1E293B", align: "center", border: true };
+    const valSt = { align: "left", border: true };
+    const rowsData = [
+      ["会议名称", m.topic, "会议时间", today],
+      ["会议地点", m.place, "主持人", "（请填写）"],
+      ["参会人员", "各专业负责人及相关技术代表", "记录人", "（请填写）"],
+    ];
+    const cells = {};
+    rowsData.forEach((row, r) => {
+      row.forEach((v, c) => {
+        cells[`${r},${c}`] = { display: v, value: v, style: (c % 2 === 0 ? { ...lblSt } : { ...valSt }) };
+      });
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hMain = { id: `b_mm_h1_${ts}`, type: "heading", level: 2, text: m.title };
+    const tInfo = {
+      id: `b_mm_t_${ts}`,
+      type: "table",
+      title: `${m.title}信息表`,
+      caption: `${m.title}信息表`,
+      autoCaption: false,
+      repeatHeader: false,
+      columns: ["字段1", "内容1", "字段2", "内容2"],
+      maxRows: 3,
+      staticGrid: {
+        rows: 3,
+        cols: 4,
+        colWidths: { "0": 92, "1": 218, "2": 92, "3": 218 },
+        cells,
+      },
+    };
+    const hRes = { id: `b_mm_h2_${ts}`, type: "heading", level: 3, text: "主要议题与决议事项" };
+    const itemBlks = m.items.map((txt, idx) => ({
+      id: `b_mm_p_${ts}_${idx}`,
+      type: "paragraph",
+      text: txt,
+      style: { listType: "ol", ...(idx === 0 ? { olReset: true } : {}) },
+    }));
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${m.title}」模块`);
+    blks.splice(insertIdx, 0, hMain, tInfo, hRes, ...itemBlks);
+    this.selectedId = tInfo.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${m.title}」标准会议纪要模块`, "ok");
+    return { ok: true, tableId: tInfo.id, blockCount: 3 + itemBlks.length, preset };
+  }
+
+  /** 打开「插入标准会议纪要模块」弹窗 */
+  _openMeetingMinutesModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docMeetingMinutesModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docMeetingMinutesModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入标准会议纪要模块</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dmmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>会议纪要场景预设</span>
+            <select id="dmmPreset" class="input-sm">
+              <option value="review" selected>工程技术评审会议纪要</option>
+              <option value="dispatch">运行调度例会纪要</option>
+              <option value="weekly">项目周例会纪要</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dmmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dmmRun">插入纪要模块</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dmmClose").onclick = close;
+    mask.querySelector("#dmmCancel").onclick = close;
+    mask.querySelector("#dmmRun").onclick = () => {
+      const res = this._insertMeetingMinutesTemplate({ preset: mask.querySelector("#dmmPreset").value });
       if (res.ok) close();
     };
   }

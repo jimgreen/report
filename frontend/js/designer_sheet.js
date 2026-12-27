@@ -15270,6 +15270,8 @@ export class SheetDesigner {
       { id: "cross_sheet_lookup", label: "跨工作表向导式关联匹配填充 (VLOOKUP / XLOOKUP)", kbd: "", kw: "跨表 匹配 关联 查找 填充 对账 vlookup xlookup lookup", run: () => this._openCrossSheetLookupModal() },
       { id: "progress_bar_col", label: "选区数值列派生「可视化进度条 / 数据条」微图列", kbd: "", kw: "进度条 数据条 微图 可视化 条形图 progress bar databar sparkbar", run: () => this._openProgressBarModal() },
       { id: "balance_check_col", label: "选区一键生成「借贷 / 行列勾稽平衡核查」公式列", kbd: "", kw: "勾稽 平衡 对账 核查 借贷 校验 差额 balance check reconcile", run: () => this._openBalanceCheckModal() },
+      { id: "pairwise_calc_col", label: "两列一键派生「乘积 / 商值 / 求和 / 差额」核算列与合计", kbd: "", kw: "乘积 金额 单价 数量 均价 四则 核算 合计 pairwise multiply divide", run: () => this._openPairwiseCalcModal() },
+      { id: "histogram_bins", label: "选区数值一键生成「频率分布直方图分箱统计」新表", kbd: "", kw: "直方图 频率 分布 分箱 区间 统计 histogram bins distribution", run: () => this._openHistogramModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -19169,6 +19171,355 @@ export class SheetDesigner {
         mode: mask.querySelector("#sbcMode").value,
         tolerance: Number(mask.querySelector("#sbcTol").value || 0.01),
         header: mask.querySelector("#sbcHdr").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 财务采购/能源结算高频核算：对选定两列一键在右侧派生乘积(=A*B)、防除零商值(=IFERROR(A/B,0))、
+   * 求和(=A+B)或差额(=A-B)动态公式列，并可选在末行自动追加 =SUM(...) 加粗合计行（单步撤销）
+   * @param {object} opts { leftCol?, rightCol?, op?: 'mul'|'div'|'add'|'sub', format?: 'number2'|'currency'|'number0', header?, appendTotal?: boolean }
+   */
+  _addPairwiseCalcColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生四则核算列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const leftCol = Number.isInteger(opts.leftCol) ? opts.leftCol : c1;
+    const rightCol = Number.isInteger(opts.rightCol) ? opts.rightCol : (c2 >= c1 + 1 ? c2 : c1 + 1);
+    if (leftCol === rightCol || r2 < r1) {
+      showToast("请先框选至少 2 列（如单价与数量）再生成核算公式列", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const op = ["mul", "div", "add", "sub"].includes(opts.op) ? opts.op : "mul";
+    const fmt = ["number2", "currency", "number0"].includes(opts.format) ? opts.format : "number2";
+    const defHeaders = { mul: "金额(乘积)", div: "均价(比值)", add: "合计数", sub: "差额" };
+    const header = String(opts.header || defHeaders[op]).trim() || defHeaders[op];
+    const appendTotal = opts.appendTotal !== false;
+    const dstCol = Math.max(c2, leftCol, rightCol) + 1;
+    const lL = colToLetters(leftCol);
+    const rL = colToLetters(rightCol);
+    const dL = colToLetters(dstCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const ln = parseN(cells[`${r},${leftCol}`]?.value);
+      const rn = parseN(cells[`${r},${rightCol}`]?.value);
+      if (ln !== null && rn !== null) rowsHit.push(r);
+    }
+    if (!rowsHit.length) {
+      showToast("所选两列未检测到有效的配对数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生「${header}」动态核算公式列 (${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const hdrRow = !rowsHit.includes(r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        style: { ...(cells[`${hdrRow},${leftCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    rowsHit.forEach((r) => {
+      const rn = r + 1;
+      const expr = op === "mul"
+        ? `=${lL}${rn}*${rL}${rn}`
+        : (op === "div"
+          ? `=IFERROR(${lL}${rn}/${rL}${rn}, 0)`
+          : (op === "add" ? `=${lL}${rn}+${rL}${rn}` : `=${lL}${rn}-${rL}${rn}`));
+      cells[`${r},${dstCol}`] = {
+        value: expr,
+        style: { format: fmt, align: "right", border: true },
+      };
+    });
+
+    let totalRow = -1;
+    if (appendTotal && op !== "div") {
+      totalRow = rowsHit[rowsHit.length - 1] + 1;
+      if (totalRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = totalRow + 1;
+      const firstR = rowsHit[0] + 1;
+      const lastR = rowsHit[rowsHit.length - 1] + 1;
+      const lblCol = Math.max(0, leftCol - 1);
+      if (!cells[`${totalRow},${lblCol}`]?.value) {
+        cells[`${totalRow},${lblCol}`] = { value: "合计", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+      }
+      cells[`${totalRow},${dstCol}`] = {
+        value: `=SUM(${dL}${firstR}:${dL}${lastR})`,
+        style: { format: fmt, align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" },
+      };
+    }
+
+    this.sel = { r1, c1: dstCol, r2: totalRow >= 0 ? totalRow : r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${header}」动态公式列（${rowsHit.length} 行${totalRow >= 0 ? " + 底部合计" : ""}）`, "ok");
+    return { ok: true, dstCol, formulaCount: rowsHit.length, totalRow };
+  }
+
+  /** 打开「两列四则核算公式列」弹窗 */
+  _openPairwiseCalcModal() {
+    if (!this.sheet) return;
+    const { r1, c1, c2 } = this.normSel;
+    const maxCol = Math.max(c2, (this.sheet.cols || 10) - 1);
+    const cells = this.sheet.cells || {};
+    const colOpts = [];
+    for (let c = 0; c <= Math.min(maxCol, 30); c++) {
+      const h = String(cells[`${r1},${c}`]?.value || cells[`0,${c}`]?.value || "").trim();
+      colOpts.push({ c, label: `${colToLetters(c)} 列${h ? ` · ${h.slice(0, 12)}` : ""}` });
+    }
+    const defL = c1;
+    const defR = c2 > c1 ? c2 : Math.min(c1 + 1, maxCol);
+    const old = document.getElementById("sheetPairwiseCalcModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetPairwiseCalcModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>两列派生四则核算公式列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="spwcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>左操作数列 (A)</span>
+              <select id="spwcLeft" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === defL ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>右操作数列 (B)</span>
+              <select id="spwcRight" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === defR ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>运算规则</span>
+              <select id="spwcOp" class="input-sm">
+                <option value="mul" selected>乘积 (A × B，如金额=单价×数量)</option>
+                <option value="div">商值 (A ÷ B，防除零 IFERROR)</option>
+                <option value="add">相加 (A + B)</option>
+                <option value="sub">相减 (A - B)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>数值格式</span>
+              <select id="spwcFmt" class="input-sm">
+                <option value="number2" selected>千分位 2 位小数</option>
+                <option value="currency">人民币金额 (¥)</option>
+                <option value="number0">千分位整数</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新列标题</span>
+              <input id="spwcHdr" class="input-sm" value="金额(乘积)" />
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;height:28px;">
+              <input type="checkbox" id="spwcTotal" checked /> 末行追加 SUM 合计
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="spwcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="spwcRun">生成公式列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const opSel = mask.querySelector("#spwcOp");
+    const hdrInp = mask.querySelector("#spwcHdr");
+    const defTitles = { mul: "金额(乘积)", div: "均价(比值)", add: "合计数", sub: "差额" };
+    opSel.onchange = () => { hdrInp.value = defTitles[opSel.value] || "核算列"; };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#spwcClose").onclick = close;
+    mask.querySelector("#spwcCancel").onclick = close;
+    mask.querySelector("#spwcRun").onclick = () => {
+      const res = this._addPairwiseCalcColumn({
+        leftCol: Number(mask.querySelector("#spwcLeft").value),
+        rightCol: Number(mask.querySelector("#spwcRight").value),
+        op: opSel.value,
+        format: mask.querySelector("#spwcFmt").value,
+        header: hdrInp.value,
+        appendTotal: mask.querySelector("#spwcTotal").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 数据分析工具库「直方图 (Histogram Bins)」：对选区数值样本自动等宽分箱，
+   * 生成独立统计工作表「直方图分布」（含分箱区间、频数、占比、累计占比与纯文本直方柱条，单步撤销）
+   * @param {object} opts { binCount?: number, decimals?: number }
+   */
+  _buildHistogramBinsSheet(opts = {}) {
+    if (!this.sheet || !this.report?.config?.sheets) return { ok: false, sampleCount: 0, binCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const vals = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const raw = cells[`${r},${c}`]?.value;
+        if (raw === undefined || raw === null) continue;
+        const s = String(raw).trim();
+        if (!s || s.startsWith("=")) continue;
+        const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+        if (Number.isFinite(n)) vals.push(n);
+      }
+    }
+    if (vals.length < 2) {
+      showToast("请先框选至少 2 个静态数值样本再生成直方图分箱统计", "info");
+      return { ok: false, sampleCount: vals.length, binCount: 0 };
+    }
+
+    const reqBins = Math.max(2, Math.min(20, Math.round(Number(opts.binCount || 5))));
+    const dec = Math.max(0, Math.min(3, Math.round(Number(opts.decimals ?? 2))));
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    const span = maxV - minV;
+    const binCount = span === 0 ? 1 : reqBins;
+    const step = span === 0 ? 1 : span / binCount;
+
+    const bins = Array.from({ length: binCount }, (_, i) => {
+      const lo = minV + i * step;
+      const hi = i === binCount - 1 ? maxV : (minV + (i + 1) * step);
+      return { lo, hi, count: 0 };
+    });
+    vals.forEach((v) => {
+      if (span === 0) { bins[0].count++; return; }
+      let idx = Math.floor((v - minV) / step);
+      if (idx >= binCount) idx = binCount - 1;
+      if (idx < 0) idx = 0;
+      bins[idx].count++;
+    });
+
+    const n = vals.length;
+    const maxFreq = Math.max(...bins.map((b) => b.count), 1);
+    const outCells = {};
+    const hdrs = ["分箱区间", "频数", "占比(%)", "累计占比(%)", "分布直方图"];
+    hdrs.forEach((h, ci) => {
+      outCells[`0,${ci}`] = {
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+
+    let cum = 0;
+    bins.forEach((b, idx) => {
+      const r = idx + 1;
+      cum += b.count;
+      const share = b.count / n;
+      const cumShare = cum / n;
+      const barLen = Math.round((b.count / maxFreq) * 12);
+      const barTxt = `${"█".repeat(barLen)}${"░".repeat(12 - barLen)} ${(share * 100).toFixed(1)}%`;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      const rangeLbl = span === 0
+        ? `[${minV.toFixed(dec)}]`
+        : `${idx === 0 ? "[" : "("}${b.lo.toFixed(dec)}, ${b.hi.toFixed(dec)}]`;
+      outCells[`${r},0`] = { value: rangeLbl, style: { align: "center", border: true, ...(zebra ? { bg: zebra } : {}) } };
+      outCells[`${r},1`] = { value: b.count, style: { align: "right", border: true, format: "number0", ...(zebra ? { bg: zebra } : {}) } };
+      outCells[`${r},2`] = { value: Number(share.toFixed(4)), style: { align: "right", border: true, format: "percent_ratio", ...(zebra ? { bg: zebra } : {}) } };
+      outCells[`${r},3`] = { value: Number(cumShare.toFixed(4)), style: { align: "right", border: true, format: "percent_ratio", ...(zebra ? { bg: zebra } : {}) } };
+      outCells[`${r},4`] = { value: barTxt, style: { align: "left", border: true, color: "#1D4ED8", format: "text", ...(zebra ? { bg: zebra } : {}) } };
+    });
+
+    const totalRow = binCount + 1;
+    outCells[`${totalRow},0`] = { value: "合计", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+    outCells[`${totalRow},1`] = { value: `=SUM(B2:B${binCount + 1})`, style: { bold: true, align: "right", border: true, bg: "#F1F5F9", format: "number0" } };
+    outCells[`${totalRow},2`] = { value: `=SUM(C2:C${binCount + 1})`, style: { bold: true, align: "right", border: true, bg: "#F1F5F9", format: "percent_ratio" } };
+    outCells[`${totalRow},3`] = { value: 1, style: { bold: true, align: "right", border: true, bg: "#F1F5F9", format: "percent_ratio" } };
+    outCells[`${totalRow},4`] = { value: `样本数 n=${n} · 区间 [${minV.toFixed(dec)}, ${maxV.toFixed(dec)}]`, style: { align: "left", border: true, bg: "#F1F5F9", color: "#475569" } };
+
+    const sheets = this.report.config.sheets;
+    const usedNames = new Set(sheets.map((s) => s.name));
+    let sheetName = "直方图分布";
+    let seq = 2;
+    while (usedNames.has(sheetName)) sheetName = `直方图分布_${seq++}`;
+
+    this.snapshot(`生成「${sheetName}」统计表 (${binCount} 组 · n=${n})`);
+    sheets.push({
+      name: sheetName,
+      rows: binCount + 4,
+      cols: 6,
+      colWidths: { "0": 156, "1": 76, "2": 92, "3": 100, "4": 210 },
+      cells: outCells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: totalRow, c2: 4 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${sheetName}」分箱统计新表（${binCount} 组，共 ${n} 条样本）`, "ok");
+    return { ok: true, sheetName, sampleCount: n, binCount, bins };
+  }
+
+  /** 打开「频率分布直方图分箱统计」弹窗 */
+  _openHistogramModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetHistogramModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetHistogramModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成频率分布直方图分箱新表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="shgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>分箱区间组数 (Bins)</span>
+            <select id="shgBins" class="input-sm mono">
+              <option value="5" selected>5 组</option>
+              <option value="8">8 组</option>
+              <option value="10">10 组</option>
+              <option value="12">12 组</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>区间边界小数位</span>
+            <select id="shgDec" class="input-sm mono">
+              <option value="0">整数 (0 位)</option>
+              <option value="1">1 位小数</option>
+              <option value="2" selected>2 位小数</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="shgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="shgRun">生成直方图新表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#shgClose").onclick = close;
+    mask.querySelector("#shgCancel").onclick = close;
+    mask.querySelector("#shgRun").onclick = () => {
+      const res = this._buildHistogramBinsSheet({
+        binCount: Number(mask.querySelector("#shgBins").value || 5),
+        decimals: Number(mask.querySelector("#shgDec").value ?? 2),
       });
       if (res.ok) close();
     };
