@@ -933,6 +933,7 @@ export class ScreenDesigner {
         else if (mAct.dataset.biMact === "form_layout") this.arrangeAsFormLayout();
         else if (mAct.dataset.biMact === "sync_style") this.syncStyleFromPrimary();
         else if (mAct.dataset.biMact === "grid_arrange") this.openGridArrangeModal();
+        else if (mAct.dataset.biMact === "wrap_dialog") this.openWrapDialogModal();
         else if (mAct.dataset.biMact === "bulk_table") this.openBulkPropertyTableModal(true);
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
@@ -955,6 +956,7 @@ export class ScreenDesigner {
     document.getElementById("btnBiFontScale")?.addEventListener("click", () => this.openGlobalFontScaleModal());
     document.getElementById("btnBiLockBg")?.addEventListener("click", () => this.lockBackgroundWidgets());
     document.getElementById("btnBiGenNav")?.addEventListener("click", () => this.openGeneratePageNavModal());
+    document.getElementById("btnBiRecolor")?.addEventListener("click", () => this.openBatchRecolorModal());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -5145,6 +5147,306 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt QDialog 脚手架：一键将选中组件封装进新建标准确认/取消弹窗 (ctrl_dialog)，
+   * 并在原位置自动生成触发按钮与 click -> open_dialog 信号-槽联动（单步可撤销）
+   */
+  wrapSelectionInDialog(opts = {}) {
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const list = (this.widgets || []).filter((w) => rawIds.includes(w.id) && !w.locked && w.type !== "ctrl_dialog");
+    if (!list.length) {
+      showToast("请先选中至少 1 个未锁定组件再封装为弹窗", "info");
+      return { ok: false, wrappedCount: 0 };
+    }
+    const cw = Math.max(640, Number(this.dashboard?.config?.canvas?.width || this.dashboard?.config?.width || 1280));
+    const ch = Math.max(400, Number(this.dashboard?.config?.canvas?.height || this.dashboard?.config?.height || 720));
+    const pad = 16;
+    const minX = Math.min(...list.map((w) => Number(w.x || 0)));
+    const minY = Math.min(...list.map((w) => Number(w.y || 0)));
+    const maxR = Math.max(...list.map((w) => Number(w.x || 0) + Number(w.w || 160)));
+    const maxB = Math.max(...list.map((w) => Number(w.y || 0) + Number(w.h || 40)));
+    const dlgW = Math.min(cw - 40, Math.max(380, Math.round((maxR - minX) + pad * 2)));
+    const dlgH = Math.min(ch - 40, Math.max(220, Math.round((maxB - minY) + 96 + pad * 2)));
+    const dlgX = Math.max(20, Math.round((cw - dlgW) / 2));
+    const dlgY = Math.max(20, Math.round((ch - dlgH) / 2));
+
+    const ts = Date.now().toString(36);
+    const dlgId = `dlg_${ts}`;
+    const btnId = `btn_open_${ts}`;
+    const title = String(opts.title || "参数配置弹窗").trim();
+    const okText = String(opts.okText || "确认执行").trim();
+    const cancelText = String(opts.cancelText || "取消").trim();
+    const okDanger = Boolean(opts.okDanger);
+    const btnText = String(opts.btnText || `打开${title}`).trim();
+
+    this.snapshot(`封装 ${list.length} 个组件为标准弹窗「${title}」`);
+    const maxZ = Math.max(20, ...(this.widgets || []).map((x) => Number(x.zIndex || 1)));
+    const dlgWidget = {
+      id: dlgId,
+      type: "ctrl_dialog",
+      title,
+      objectName: `dlg_${ts}`,
+      x: dlgX,
+      y: dlgY,
+      w: dlgW,
+      h: dlgH,
+      zIndex: maxZ + 1,
+      style: {
+        width: dlgW,
+        height: dlgH,
+        showFooter: true,
+        okText,
+        cancelText,
+        okDanger,
+        closeOnMask: true,
+        extraButtons: [],
+      },
+    };
+    const triggerBtn = {
+      id: btnId,
+      type: "ctrl_button",
+      title: btnText,
+      objectName: `btnOpen_${ts}`,
+      x: Math.max(12, Math.round(minX)),
+      y: Math.max(12, Math.round(minY)),
+      w: Math.max(140, Math.min(260, btnText.length * 14 + 36)),
+      h: 38,
+      zIndex: maxZ + 2,
+      style: {
+        label: btnText,
+        text: btnText,
+        variant: okDanger ? "danger" : "primary",
+        borderRadius: 6,
+      },
+    };
+
+    list.forEach((w) => {
+      w.parentId = dlgId;
+      delete w.parentTab;
+      w.x = Math.round(Number(w.x || 0) - minX + pad);
+      w.y = Math.round(Number(w.y || 0) - minY + pad);
+    });
+    this.widgets.push(dlgWidget, triggerBtn);
+
+    this.dashboard.config.interactions = Array.isArray(this.dashboard.config.interactions)
+      ? this.dashboard.config.interactions
+      : [];
+    this.dashboard.config.interactions.push({
+      id: `ix_open_${ts}`,
+      sourceId: btnId,
+      signal: "click",
+      slot: "open_dialog",
+      targetId: dlgId,
+      params: {},
+    });
+
+    this.multiSelected?.clear();
+    this.selectedId = dlgId;
+    this.renderAll?.();
+    showToast(`已封装为标准弹窗「${title}」并生成触发按钮与打开联动`, "ok");
+    return { ok: true, dialogId: dlgId, triggerButtonId: btnId, wrappedCount: list.length };
+  }
+
+  /** 打开「封装为标准确认/取消弹窗」配置弹窗 */
+  openWrapDialogModal() {
+    const rawIds = this.multiSelected && this.multiSelected.size ? [...this.multiSelected] : (this.selectedId ? [this.selectedId] : []);
+    if (!rawIds.length) {
+      showToast("请先选中需要装入弹窗的组件", "info");
+      return;
+    }
+    const old = document.getElementById("biWrapDlgModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biWrapDlgModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>封装为标准确认/取消弹窗 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${rawIds.length} 项)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bwdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:72px;color:var(--text-secondary);">弹窗标题</label>
+            <input class="ctrl-input" id="bwdTitle" value="参数配置弹窗" style="flex:1;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:72px;color:var(--text-secondary);">触发按钮</label>
+            <input class="ctrl-input" id="bwdBtn" value="打开参数配置" style="flex:1;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:72px;color:var(--text-secondary);">底栏按钮</label>
+            <input class="ctrl-input" id="bwdOk" value="确认执行" style="flex:1;" />
+            <input class="ctrl-input" id="bwdCancel" value="取消" style="width:90px;" />
+          </div>
+          <div style="padding-left:80px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="bwdDanger" />确认按钮设为高危红色样式</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bwdNo">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bwdGo">生成弹窗与联动</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bwdClose").onclick = close;
+    mask.querySelector("#bwdNo").onclick = close;
+    mask.querySelector("#bwdGo").onclick = () => {
+      this.wrapSelectionInDialog({
+        title: mask.querySelector("#bwdTitle").value,
+        btnText: mask.querySelector("#bwdBtn").value,
+        okText: mask.querySelector("#bwdOk").value,
+        cancelText: mask.querySelector("#bwdCancel").value,
+        okDanger: mask.querySelector("#bwdDanger").checked,
+      });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Figma Selection Colors：扫描全大屏所有子页组件出现过的全部 HEX 颜色值及使用频次
+   */
+  inspectScreenColors() {
+    const colorKeys = ["bg", "background", "color", "textColor", "borderColor", "accent"];
+    const normHex = (val) => {
+      const s = String(val || "").trim();
+      if (/^#[0-9A-Fa-f]{6}$/.test(s)) return s.toUpperCase();
+      if (/^#[0-9A-Fa-f]{3}$/.test(s)) {
+        return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toUpperCase();
+      }
+      return null;
+    };
+    const freq = new Map();
+    (this.pages || []).forEach((pg) => {
+      (pg.widgets || []).forEach((w) => {
+        const st = w?.style;
+        if (!st || typeof st !== "object") return;
+        colorKeys.forEach((ck) => {
+          const hex = normHex(st[ck]);
+          if (!hex) return;
+          if (!freq.has(hex)) freq.set(hex, { hex, count: 0, widgetIds: new Set() });
+          const rec = freq.get(hex);
+          rec.count++;
+          rec.widgetIds.add(w.id);
+        });
+      });
+    });
+    return [...freq.values()]
+      .map((r) => ({ hex: r.hex, count: r.count, widgetCount: r.widgetIds.size }))
+      .sort((a, b) => b.count - a.count || a.hex.localeCompare(b.hex));
+  }
+
+  /** 一键跨全大屏所有子页批量替换指定 HEX 主题色（单步可撤销） */
+  batchReplaceScreenColor(oldHex, newHex) {
+    const normHex = (val) => {
+      const s = String(val || "").trim();
+      if (/^#[0-9A-Fa-f]{6}$/.test(s)) return s.toUpperCase();
+      if (/^#[0-9A-Fa-f]{3}$/.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toUpperCase();
+      return null;
+    };
+    const src = normHex(oldHex);
+    const dst = normHex(newHex);
+    if (!src || !dst || src === dst) return { replacedCount: 0, touchedWidgets: 0 };
+    const colorKeys = ["bg", "background", "color", "textColor", "borderColor", "accent"];
+    const ops = [];
+    const touched = new Set();
+    (this.pages || []).forEach((pg) => {
+      (pg.widgets || []).forEach((w) => {
+        const st = w?.style;
+        if (!st || typeof st !== "object") return;
+        colorKeys.forEach((ck) => {
+          if (normHex(st[ck]) === src) {
+            ops.push({ st, ck });
+            touched.add(w.id);
+          }
+        });
+      });
+    });
+    if (!ops.length) {
+      showToast(`全屏未找到颜色 ${src}`, "info");
+      return { replacedCount: 0, touchedWidgets: 0 };
+    }
+    this.snapshot(`全屏主色批量替换 (${src} → ${dst})`);
+    ops.forEach(({ st, ck }) => { st[ck] = dst; });
+    this.renderAll?.();
+    showToast(`已跨子页将 ${ops.length} 处 ${src} 替换为 ${dst}（涉及 ${touched.size} 个组件）`, "ok");
+    return { replacedCount: ops.length, touchedWidgets: touched.size };
+  }
+
+  /** 打开 Qt / Figma 风格「全大屏配色盘扫描与主色批量换肤」弹窗 */
+  openBatchRecolorModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biRecolorModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biRecolorModal";
+    mask.className = "modal-backdrop open";
+
+    const renderBody = () => {
+      const palette = this.inspectScreenColors();
+      mask.innerHTML = `
+        <div class="modal-card" style="width:520px;max-width:94vw;">
+          <div class="modal-head">
+            <h3>全大屏配色盘与批量换肤 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${palette.length} 色)</span></h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="brcClose">✕</button>
+          </div>
+          <div class="modal-body" style="padding:8px 12px;max-height:360px;overflow-y:auto;">
+            ${palette.length ? `
+              <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th style="padding:5px 8px;text-align:left;vertical-align:middle;">当前色值</th>
+                    <th style="padding:5px 8px;width:90px;text-align:center;vertical-align:middle;">出现次数</th>
+                    <th style="padding:5px 8px;width:130px;text-align:center;vertical-align:middle;">替换为</th>
+                    <th style="padding:5px 8px;width:66px;text-align:center;vertical-align:middle;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${palette.map((c, idx) => `
+                    <tr>
+                      <td class="mono" style="padding:4px 8px;vertical-align:middle;">
+                        <span style="display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid var(--border-color);background:${c.hex};vertical-align:-2px;margin-right:6px;"></span>${c.hex}
+                      </td>
+                      <td class="mono" style="padding:4px 8px;text-align:center;vertical-align:middle;">${c.count} 处 / ${c.widgetCount} 项</td>
+                      <td style="padding:0;text-align:center;vertical-align:middle;">
+                        <input type="color" id="brcPick_${idx}" value="${c.hex}" style="width:56px;height:22px;border:none;background:transparent;cursor:pointer;vertical-align:middle;" />
+                      </td>
+                      <td style="padding:4px 8px;text-align:center;vertical-align:middle;">
+                        <button type="button" class="btn btn-xs btn-primary" data-brc-apply="${idx}" data-brc-old="${c.hex}">替换</button>
+                      </td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            ` : `<div style="padding:18px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`}
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs" id="brcDone">关闭</button>
+          </div>
+        </div>`;
+      const close = () => mask.remove();
+      mask.querySelector("#brcClose").onclick = close;
+      mask.querySelector("#brcDone").onclick = close;
+      mask.querySelectorAll("[data-brc-apply]").forEach((btn) => {
+        btn.onclick = () => {
+          const idx = btn.dataset.brcApply;
+          const oldH = btn.dataset.brcOld;
+          const newH = mask.querySelector(`#brcPick_${idx}`)?.value;
+          if (oldH && newH && oldH.toUpperCase() !== newH.toUpperCase()) {
+            this.batchReplaceScreenColor(oldH, newH);
+            renderBody();
+          }
+        };
+      });
+    };
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+    renderBody();
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -7960,6 +8262,7 @@ export class ScreenDesigner {
       ...(this.multiSelected && this.multiSelected.size >= 2 ? [
         { id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" },
         { id: "grid_arrange", label: "⊞ 自由画布宫格排布…" },
+        { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
       ] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
@@ -8234,6 +8537,8 @@ export class ScreenDesigner {
         this.arrangeAsFormLayout();
       } else if (act === "grid_arrange") {
         this.openGridArrangeModal();
+      } else if (act === "wrap_dialog") {
+        this.openWrapDialogModal();
       } else if (act === "sync_style") {
         this.syncStyleFromPrimary();
       } else if (act === "group") {

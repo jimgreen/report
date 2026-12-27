@@ -8328,6 +8328,8 @@ export class DocDesigner {
         else if (cmd === "normalizeDates") this._openNormalizeDatesModal();
         else if (cmd === "batchTableStyle") this._openBatchTableStyleModal();
         else if (cmd === "normalizeUnits") this._normalizeEngineeringUnits();
+        else if (cmd === "extractAcronyms") this._insertAcronymsGlossaryTable();
+        else if (cmd === "deepCleanSpace") this._deepCleanDocumentWhitespace();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -19015,6 +19017,128 @@ export class DocDesigner {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(`已导出「${safeName}.csv」（${built.rows} 行 × ${built.cols} 列）`, "ok");
     return true;
+  }
+
+  /**
+   * 借鉴 Word 科技报告索引：自动扫描全文提取 2~10 位大写英文专业缩略语（如 SCADA / GIS / HVDC / AGC），统计频次与首次出现章节
+   */
+  _extractDocumentAcronyms() {
+    const blks = this.config?.blocks || [];
+    const protectRe = /(#\{[^{}]+\}|https?:\/\/[^\s]+)/g;
+    const acroRe = /(?<![A-Za-z0-9_])([A-Z]{2,10})(?![A-Za-z0-9_])/g;
+    const ignoreSet = new Set(["II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII", "OK", "NO"]);
+    const map = new Map();
+    let curSection = "正文首部";
+
+    blks.forEach((b) => {
+      if (!b || b.type === "code") return;
+      if (b.type === "heading" && b.text) {
+        curSection = String(b.text).trim().slice(0, 28) || curSection;
+      }
+      if (!TEXT_FLOW_TYPES.has(b.type) || !b.text) return;
+      String(b.text).split(protectRe).forEach((seg) => {
+        if (!seg || (seg.startsWith("#{") && seg.endsWith("}")) || /^https?:\/\//i.test(seg)) return;
+        acroRe.lastIndex = 0;
+        let m;
+        while ((m = acroRe.exec(seg)) !== null) {
+          const term = m[1];
+          if (ignoreSet.has(term)) continue;
+          if (!map.has(term)) map.set(term, { term, count: 0, firstSection: curSection });
+          map.get(term).count++;
+        }
+      });
+    });
+    return [...map.values()].sort((a, b) => b.count - a.count || a.term.localeCompare(b.term));
+  }
+
+  /** 一键在文末追加「缩略语与术语表」静态三线汇总表格（单步可撤销） */
+  _insertAcronymsGlossaryTable() {
+    if (this.locked) { showToast("当前文档已锁定，无法插入术语表", "warn"); return { ok: false, termCount: 0 }; }
+    if (!this.config) return { ok: false, termCount: 0 };
+    const terms = this._extractDocumentAcronyms();
+    if (!terms.length) {
+      showToast("全文未检出 2~10 位大写专业缩略语", "info");
+      return { ok: false, termCount: 0 };
+    }
+    this._pushUndo?.(`生成缩略语术语表 (${terms.length} 项)`);
+    const ts = Date.now().toString(36);
+    const hdrSt = { bold: true, bg: "#EFF6FF", border: true, align: "center" };
+    const cells = {
+      "0,0": { display: "缩略语", value: "缩略语", style: hdrSt },
+      "0,1": { display: "频次", value: "频次", style: hdrSt },
+      "0,2": { display: "首次出现章节", value: "首次出现章节", style: hdrSt },
+      "0,3": { display: "中文释义", value: "中文释义", style: hdrSt },
+    };
+    terms.forEach((it, idx) => {
+      const r = idx + 1;
+      cells[`${r},0`] = { display: it.term, value: it.term, style: { border: true, bold: true, align: "center" } };
+      cells[`${r},1`] = { display: String(it.count), value: String(it.count), style: { border: true, align: "center" } };
+      cells[`${r},2`] = { display: it.firstSection, value: it.firstSection, style: { border: true, align: "left" } };
+      cells[`${r},3`] = { display: "—", value: "—", style: { border: true, align: "left" } };
+    });
+    const tblId = `b_acro_${ts}`;
+    this.config.blocks.push(
+      { id: `b_acro_h_${ts}`, type: "heading", level: 2, text: "附录：缩略语与术语表" },
+      {
+        id: tblId,
+        type: "table",
+        title: "缩略语与术语索引表",
+        align: "left",
+        layoutMode: "inline",
+        columns: ["缩略语", "频次", "首次出现章节", "中文释义"],
+        maxRows: terms.length + 1,
+        staticGrid: {
+          rows: terms.length + 1,
+          cols: 4,
+          cells,
+          merges: [],
+          tblStyle: "three_line",
+          tblStyleKey: "three_line",
+          styleOpts: { headerRow: true, bandedRows: false },
+          repeatHeader: true,
+        },
+      }
+    );
+    this.selectedBlockId = tblId;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已在文末生成缩略语术语表（共提取 ${terms.length} 个专业缩略语）`, "ok");
+    return { ok: true, termCount: terms.length, tableId: tblId };
+  }
+
+  /**
+   * 借鉴 Word 粘贴文本深度净化：清除不可见零宽字符 (\u200B/\uFEFF)、将不间断空格/冗余全角空格归一并压缩连续空格、裁剪首尾空白（保护代码块与 #{...}，单步撤销）
+   */
+  _deepCleanDocumentWhitespace() {
+    if (this.locked) { showToast("当前文档已锁定，无法净化空白", "warn"); return { cleanedBlocks: 0 }; }
+    if (!this.config) return { cleanedBlocks: 0 };
+    const protectRe = /(#\{[^{}]+\})/g;
+    const updates = [];
+    (this.config.blocks || []).forEach((b) => {
+      if (!b || !TEXT_FLOW_TYPES.has(b.type) || typeof b.text !== "string" || !b.text) return;
+      const orig = b.text;
+      const next = orig.split(protectRe).map((seg) => {
+        if (!seg || (seg.startsWith("#{") && seg.endsWith("}"))) return seg;
+        return seg
+          .replace(/[\u200B-\u200D\uFEFF]/g, "")
+          .replace(/[\u00A0\u3000]+/g, " ")
+          .replace(/[ \t]{2,}/g, " ");
+      }).join("").trim();
+      if (next !== orig) updates.push({ blk: b, next });
+    });
+    if (!updates.length) {
+      showToast("全文未发现冗余空格或不可见零宽字符", "info");
+      return { cleanedBlocks: 0 };
+    }
+    this._pushUndo?.(`深度净化空白字符 (${updates.length} 段)`);
+    updates.forEach(({ blk, next }) => {
+      blk.text = next;
+      delete blk.html;
+    });
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已深度净化 ${updates.length} 个段落的多余空白与零宽字符`, "ok");
+    return { cleanedBlocks: updates.length };
   }
 
   /**

@@ -11253,6 +11253,10 @@ export class SheetDesigner {
           this._openMovingAvgModal();
         } else if (cmd === "topBottomN") {
           this._openTopBottomModal();
+        } else if (cmd === "growthRateCol") {
+          this._addGrowthRateColumn();
+        } else if (cmd === "maskSensitive") {
+          this._openMaskDataModal();
         }
       }
     });
@@ -14730,6 +14734,160 @@ export class SheetDesigner {
     mask.querySelector("#stbCancel").onclick = close;
     mask.querySelector("#stbRun").onclick = () => {
       this._highlightTopBottomN(mask.querySelector("#stbKind").value, Number(mask.querySelector("#stbN").value));
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 经营分析：在选中数值列右侧一键派生「环比增长率 (%)」原生防除零公式列，并套用 percent_ratio 格式（单步可撤销）
+   */
+  _addGrowthRateColumn() {
+    if (!this.sheet) return null;
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请先选中同一列中至少 2 行数值区域", "info");
+      return null;
+    }
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const colL = colToLetters(srcCol);
+    this.snapshot("生成环比增长率列 (%)");
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    if (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value) {
+      cells[`${r1 - 1},${dstCol}`] = {
+        value: "环比增速",
+        style: { bold: true, bg: "#EFF6FF", border: true, align: "center" },
+      };
+    }
+
+    let formulaCount = 0;
+    for (let r = r1; r <= r2; r++) {
+      if (r === r1) {
+        cells[`${r},${dstCol}`] = { value: "—", style: { border: true, align: "center", color: "#94A3B8" } };
+      } else {
+        const prevRef = `${colL}${r}`;     // 1-based 上一行
+        const curRef = `${colL}${r + 1}`;  // 1-based 当前行
+        cells[`${r},${dstCol}`] = {
+          value: `=IF(${prevRef}=0,0,(${curRef}-${prevRef})/ABS(${prevRef}))`,
+          style: { border: true, align: "right", format: "percent_ratio" },
+        };
+        formulaCount++;
+      }
+    }
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已在 ${colToLetters(dstCol)} 列生成 ${formulaCount} 条环比增速公式`, "ok");
+    return { ok: true, dstCol, formulaCount };
+  }
+
+  /**
+   * 借鉴 Excel 合规数据发布：一键对选区手机号 / 身份证 / 姓名 / 邮箱 / 通用文本执行隐私脱敏（自动跳过公式与动态绑定，单步可撤销）
+   * @param {"phone"|"idcard"|"name"|"email"|"middle"} mode
+   */
+  _maskSensitiveSelection(mode = "phone", opts = {}) {
+    if (!this.sheet) return { ok: false, maskedCount: 0, mode };
+    const m = ["phone", "idcard", "name", "email", "middle"].includes(mode) ? mode : "phone";
+    const { r1, c1, r2, c2 } = this.normSel;
+    const startRow = opts.skipHeader && r2 > r1 ? r1 + 1 : r1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const maskOne = (rawStr) => {
+      const s = String(rawStr).trim();
+      if (!s) return s;
+      if (m === "phone") {
+        if (s.length >= 7) return `${s.slice(0, 3)}${"*".repeat(Math.max(4, s.length - 7))}${s.slice(-4)}`;
+        return s.length > 2 ? `${s[0]}${"*".repeat(s.length - 2)}${s[s.length - 1]}` : s;
+      }
+      if (m === "idcard") {
+        if (s.length >= 10) return `${s.slice(0, 4)}${"*".repeat(s.length - 8)}${s.slice(-4)}`;
+        return s.length > 4 ? `${s.slice(0, 2)}${"*".repeat(s.length - 4)}${s.slice(-2)}` : s;
+      }
+      if (m === "name") {
+        if (s.length <= 1) return "*";
+        if (s.length === 2) return `${s[0]}*`;
+        return `${s[0]}${"*".repeat(s.length - 2)}${s[s.length - 1]}`;
+      }
+      if (m === "email") {
+        const at = s.indexOf("@");
+        if (at > 0) return `${s[0]}***${s.slice(at)}`;
+        return s.length > 2 ? `${s[0]}***${s[s.length - 1]}` : s;
+      }
+      // middle 通用脱敏
+      if (s.length <= 2) return `${s[0]}*`;
+      const keep = Math.max(1, Math.floor(s.length / 4));
+      return `${s.slice(0, keep)}${"*".repeat(Math.max(1, s.length - keep * 2))}${s.slice(-keep)}`;
+    };
+
+    const ops = [];
+    for (let r = startRow; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell || cell.value === undefined || cell.value === null) continue;
+        const raw = String(cell.value).trim();
+        if (!raw || raw.startsWith("=") || raw.includes("#{")) continue;
+        const next = maskOne(raw);
+        if (next !== raw) ops.push({ cell, next });
+      }
+    }
+    if (!ops.length) {
+      showToast("选区暂无可脱敏的静态文本单元格", "info");
+      return { ok: true, maskedCount: 0, mode: m };
+    }
+    const lblMap = { phone: "手机号", idcard: "身份证号", name: "姓名", email: "邮箱", middle: "通用中间遮蔽" };
+    this.snapshot(`敏感数据脱敏 (${lblMap[m]}, ${ops.length} 格)`);
+    ops.forEach(({ cell, next }) => { cell.value = next; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已按「${lblMap[m]}」规则脱敏 ${ops.length} 个单元格`, "ok");
+    return { ok: true, maskedCount: ops.length, mode: m };
+  }
+
+  /** 打开 Excel 风格「敏感数据脱敏」确认弹窗 */
+  _openMaskDataModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetMaskDataModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetMaskDataModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>敏感数据一键脱敏</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="smdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">脱敏规则</label>
+            <select class="ctrl-select" id="smdMode" style="flex:1;">
+              <option value="phone">手机号 (138****1234)</option>
+              <option value="idcard">身份证/卡号 (1101**********1234)</option>
+              <option value="name">姓名 (张* / 欧*锋)</option>
+              <option value="email">电子邮箱 (a***@domain.com)</option>
+              <option value="middle">通用中间遮蔽</option>
+            </select>
+          </div>
+          <div style="padding-left:76px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="smdSkipHdr" checked />跳过选区首行表头</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="smdCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="smdRun">立即脱敏</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#smdClose").onclick = close;
+    mask.querySelector("#smdCancel").onclick = close;
+    mask.querySelector("#smdRun").onclick = () => {
+      this._maskSensitiveSelection(mask.querySelector("#smdMode").value, {
+        skipHeader: mask.querySelector("#smdSkipHdr").checked,
+      });
       close();
     };
   }

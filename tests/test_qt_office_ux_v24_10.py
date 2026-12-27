@@ -3597,3 +3597,221 @@ console.log("ROUND19_NODE_PASS");
     assert float(ws["C4"].value) == 200.0
     assert float(ws["C5"].value) == 300.0
     assert ws["B5"].comment is not None and "Top #1: 400" in ws["B5"].comment.text
+
+
+def test_round20_qt_wrapdlg_recolor_sheet_growth_mask_and_doc_acronyms_space_e2e():
+    """第 20 轮全栈真运行态与真导出测试：Qt 封装标准弹窗与全屏换色、Excel 环比增速真 .xlsx 导出与脱敏、Word 缩略语表真 .docx 导出与零宽空白净化"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'data-bi-mact="wrap_dialog"' in html and 'id="btnBiRecolor"' in html
+    assert 'data-rrib-cmd="growthRateCol"' in html and 'data-rrib-cmd="maskSensitive"' in html
+    assert 'data-rib-cmd="extractAcronyms"' in html and 'data-rib-cmd="deepCleanSpace"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 封装标准确认/取消弹窗（含自动触发按钮与 open_dialog 联动）+ 全屏主色批量换肤
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.dashboard = {
+  id: 20,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    interactions: [],
+    pages: [
+      {
+        name: "总控页",
+        widgets: [
+          { id: "in1", type: "ctrl_input", title: "定值输入", x: 100, y: 120, w: 200, h: 36, style: { borderColor: "#2563eb" } },
+          { id: "in2", type: "ctrl_select", title: "模式选择", x: 100, y: 170, w: 200, h: 36, style: { borderColor: "#2563EB" } },
+        ],
+      },
+      {
+        name: "运行页",
+        widgets: [
+          { id: "k2", type: "kpi", title: "出力", x: 20, y: 20, w: 180, h: 90, style: { accent: "#2563EB", bg: "#0F172A" } },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["in1", "in2"]);
+const wd = scr.wrapSelectionInDialog({ title: "出力修正", btnText: "打开出力修正", okText: "下发", cancelText: "取消", okDanger: true });
+assert.equal(wd.ok, true);
+assert.equal(wd.wrappedCount, 2);
+const dlg = scr.widgets.find((w) => w.id === wd.dialogId);
+assert.equal(dlg.type, "ctrl_dialog");
+assert.equal(dlg.style.showFooter, true);
+assert.equal(dlg.style.okDanger, true);
+assert.equal(scr.widgets.find((w) => w.id === "in1").parentId, wd.dialogId);
+assert.ok(scr.dashboard.config.interactions.some((ix) => ix.sourceId === wd.triggerButtonId && ix.slot === "open_dialog" && ix.targetId === wd.dialogId));
+
+// 全屏配色盘扫描 + 批量替换 #2563EB -> #059669
+const pal = scr.inspectScreenColors();
+const blueRec = pal.find((c) => c.hex === "#2563EB");
+assert.equal(blueRec.count, 3);
+assert.equal(blueRec.widgetCount, 3);
+const rc = scr.batchReplaceScreenColor("#2563eb", "#059669");
+assert.equal(rc.replacedCount, 3);
+assert.equal(rc.touchedWidgets, 3);
+assert.equal(scr.pages[1].widgets[0].style.accent, "#059669");
+
+// 2. Excel 环比增长率派生列 + 敏感数据一键脱敏（手机/姓名/邮箱，跳过表头与公式）
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 20,
+  config: {
+    sheets: [{
+      name: "月报",
+      rows: 6,
+      cols: 6,
+      cells: {
+        "0,0": { value: "月份" }, "0,1": { value: "发电量" }, "0,2": { value: "负责人" }, "0,3": { value: "电话" },
+        "1,0": { value: "1月" },  "1,1": { value: 200 },     "1,2": { value: "张伟" },   "1,3": { value: "13812345678" },
+        "2,0": { value: "2月" },  "2,1": { value: 250 },     "2,2": { value: "欧阳锋" }, "2,3": { value: "=B2" },
+        "3,0": { value: "3月" },  "3,1": { value: 200 },     "3,2": { value: "王小二" }, "3,3": { value: "13987654321" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+// 脱敏姓名（跳过表头）
+rpt.sel = { r1: 0, c1: 2, r2: 3, c2: 2 };
+const mName = rpt._maskSensitiveSelection("name", { skipHeader: true });
+assert.equal(mName.maskedCount, 3);
+assert.equal(rpt.sheet.cells["0,2"].value, "负责人");
+assert.equal(rpt.sheet.cells["1,2"].value, "张*");
+assert.equal(rpt.sheet.cells["2,2"].value, "欧*锋");
+// 脱敏手机号（跳过公式格）
+rpt.sel = { r1: 0, c1: 3, r2: 3, c2: 3 };
+const mPhone = rpt._maskSensitiveSelection("phone", { skipHeader: true });
+assert.equal(mPhone.maskedCount, 2);
+assert.equal(rpt.sheet.cells["1,3"].value, "138****5678");
+assert.equal(rpt.sheet.cells["2,3"].value, "=B2");
+
+// 在 B2:B4 右侧(E列，先选 B2:D4 或只选 B2:B4 -> 验证公式本身)
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 1 };
+const gr = rpt._addGrowthRateColumn();
+assert.equal(gr.ok, true);
+assert.equal(gr.formulaCount, 2);
+assert.equal(rpt.sheet.cells["1,2"].value, "—");
+assert.equal(rpt.sheet.cells["2,2"].value, "=IF(B2=0,0,(B3-B2)/ABS(B2))");
+assert.equal(rpt.sheet.cells["2,2"].style.format, "percent_ratio");
+
+// 3. Word 深度净化空白与零宽字符 + 自动提取专业缩略语并在文末插入静态词汇表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "  一、SCADA 系统概览\u200B  " },
+    { id: "p1", type: "paragraph", text: "\u3000\u3000本场站接入   SCADA 与 GIS 监控，实现 AGC/AVC 协同，指标 #{ds.SCADA_VAL}。" },
+    { id: "cd1", type: "code", lang: "sql", text: "SELECT   HVDC   FROM  t" }, // 代码块不参与空白压缩也不参与缩略语提取
+  ],
+};
+const cln = doc._deepCleanDocumentWhitespace();
+assert.equal(cln.cleanedBlocks, 2);
+assert.equal(doc.config.blocks[0].text, "一、SCADA 系统概览");
+assert.equal(doc.config.blocks[1].text, "本场站接入 SCADA 与 GIS 监控，实现 AGC/AVC 协同，指标 #{ds.SCADA_VAL}。");
+assert.equal(doc.config.blocks[2].text, "SELECT   HVDC   FROM  t");
+
+const ins = doc._insertAcronymsGlossaryTable();
+assert.equal(ins.ok, true);
+assert.equal(ins.termCount, 4); // SCADA(2), AGC(1), AVC(1), GIS(1); HVDC in code ignored
+const tbl = doc.config.blocks.find((b) => b.id === ins.tableId);
+assert.equal(tbl.staticGrid.cells["1,0"].display, "SCADA");
+assert.equal(tbl.staticGrid.cells["1,1"].display, "2");
+
+console.log("ROUND20_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-20 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND20_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 环比增速防除零公式 .xlsx 求值 + Word 缩略语表 .docx 导出
+    r_out = render_report({
+        "sheets": [{
+            "name": "增速",
+            "rows": 4, "cols": 3,
+            "cells": {
+                "0,0": {"value": "月"}, "0,1": {"value": "量"}, "0,2": {"value": "环比增速"},
+                "1,0": {"value": "1月"}, "1,1": {"value": 200}, "1,2": {"value": "—"},
+                "2,0": {"value": "2月"}, "2,1": {"value": 250}, "2,2": {"value": "=IF(B2=0,0,(B3-B2)/ABS(B2))", "style": {"format": "percent_ratio"}},
+                "3,0": {"value": "3月"}, "3,1": {"value": 200}, "3,2": {"value": "=IF(B3=0,0,(B4-B3)/ABS(B3))", "style": {"format": "percent_ratio"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C3"].value) - 0.25) < 1e-6
+    assert abs(float(ws["C4"].value) - (-0.2)) < 1e-6
+    assert ws["C3"].number_format == "0.00%"
+
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "缩略语与术语索引表",
+            "staticGrid": {
+                "rows": 2, "cols": 4, "tblStyle": "three_line",
+                "cells": {
+                    "0,0": {"display": "缩略语"}, "0,1": {"display": "频次"}, "0,2": {"display": "首次出现章节"}, "0,3": {"display": "中文释义"},
+                    "1,0": {"display": "SCADA"}, "1,1": {"display": "2"}, "1,2": {"display": "一、系统概览"}, "1,3": {"display": "—"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("acro_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "SCADA" in xml_s and "缩略语" in xml_s
