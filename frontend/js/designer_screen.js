@@ -933,6 +933,10 @@ export class ScreenDesigner {
         else if (mAct.dataset.biMact === "bulk_table") this.openBulkPropertyTableModal(true);
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
+        else if (mAct.dataset.biMact === "clone_all_pages") {
+          const r = this.cloneSelectionToAllPages();
+          if (r && r.targetPages > 0) showToast(`已同步克隆到其余 ${r.targetPages} 个子页（共新增 ${r.createdCount} 项）`, "ok");
+        }
       }
     });
     document.getElementById("btnBiLocator")?.addEventListener("click", () => this.openWidgetLocatorModal());
@@ -942,6 +946,7 @@ export class ScreenDesigner {
       else showToast("当前页所有组件均已具备规范对象名", "info");
     });
     document.getElementById("btnBiBulkTable")?.addEventListener("click", () => this.openBulkPropertyTableModal(false));
+    document.getElementById("btnBiFindReplace")?.addEventListener("click", () => this.openScreenFindReplaceModal());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -1329,6 +1334,9 @@ export class ScreenDesigner {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o") {
         e.preventDefault();
         this.openWidgetLocatorModal();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        this.openScreenFindReplaceModal();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
         e.preventDefault();
         if (e.shiftKey) this.ungroupSelected();
@@ -3845,6 +3853,209 @@ export class ScreenDesigner {
         },
       });
     });
+  }
+
+  /**
+   * 借鉴 Qt Creator 全工程查找替换：跨全屏全部子页查找并批量替换组件标题、按钮文案与占位符文本
+   * @param {string} findText
+   * @param {string} replaceText
+   * @param {{caseSensitive?:boolean,dryRun?:boolean}} opts
+   */
+  searchAndReplaceInScreen(findText, replaceText = "", opts = {}) {
+    const q = String(findText ?? "");
+    if (!q || !this.dashboard?.config) return { replacedCount: 0, touchedWidgets: 0, hits: [] };
+    const caseSensitive = Boolean(opts.caseSensitive);
+    const dryRun = Boolean(opts.dryRun);
+    const escRe = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(escRe, caseSensitive ? "g" : "gi");
+    const pages = this.pages || [];
+    const hits = [];
+    const ops = [];
+
+    pages.forEach((pg, pIdx) => {
+      const pName = pg.name || `第 ${pIdx + 1} 页`;
+      (pg.widgets || []).forEach((w) => {
+        const checkField = (fieldName, getVal, setVal) => {
+          const cur = getVal();
+          if (typeof cur !== "string" || !cur) return;
+          re.lastIndex = 0;
+          if (!re.test(cur)) return;
+          re.lastIndex = 0;
+          const next = cur.replace(re, () => String(replaceText ?? ""));
+          hits.push({ pageIdx: pIdx, pageName: pName, widgetId: w.id, widgetTitle: w.title || w.type, field: fieldName, before: cur, after: next });
+          ops.push({ widgetId: w.id, setVal, next });
+        };
+        checkField("title", () => w.title, (v) => { w.title = v; });
+        if (w.style && typeof w.style === "object") {
+          ["text", "label", "placeholder", "subtitle"].forEach((sk) => {
+            checkField(`style.${sk}`, () => w.style[sk], (v) => { w.style[sk] = v; });
+          });
+        }
+      });
+    });
+
+    if (dryRun || !ops.length) {
+      return { replacedCount: ops.length, touchedWidgets: new Set(ops.map((o) => o.widgetId)).size, hits };
+    }
+    this.snapshot(`全屏批量替换「${q.slice(0, 14)}」→「${String(replaceText).slice(0, 14)}」`);
+    ops.forEach((o) => o.setVal(o.next));
+    this.renderAll?.();
+    return { replacedCount: ops.length, touchedWidgets: new Set(ops.map((o) => o.widgetId)).size, hits };
+  }
+
+  /** 打开 Qt 风格「全大屏跨子页查找与批量替换 (Ctrl+H)」弹窗 */
+  openScreenFindReplaceModal() {
+    if (!this.dashboard) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("biFindReplaceModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biFindReplaceModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:560px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全大屏查找与批量替换 (Ctrl+H)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bfrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input class="ctrl-input" id="bfrFind" placeholder="查找关键字（跨全屏所有子页组件标题/文案/占位符）" style="flex:1;" />
+            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;cursor:pointer;"><input type="checkbox" id="bfrCase" />区分大小写</label>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input class="ctrl-input" id="bfrRep" placeholder="替换为..." style="flex:1;" />
+            <button type="button" class="btn btn-xs btn-primary" id="bfrRunRep">全部替换</button>
+          </div>
+          <div id="bfrHitsBox" style="max-height:240px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:4px;"></div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bfrClose").onclick = close;
+    const findInp = mask.querySelector("#bfrFind");
+    const repInp = mask.querySelector("#bfrRep");
+    const caseChk = mask.querySelector("#bfrCase");
+    const hitsBox = mask.querySelector("#bfrHitsBox");
+
+    const refreshPreview = () => {
+      const q = findInp.value;
+      if (!q) {
+        hitsBox.innerHTML = `<div class="empty-tip" style="padding:12px;font-size:11.5px;">输入关键字实时预览全屏命中项</div>`;
+        return;
+      }
+      const res = this.searchAndReplaceInScreen(q, repInp.value, { caseSensitive: caseChk.checked, dryRun: true });
+      if (!res.hits.length) {
+        hitsBox.innerHTML = `<div class="empty-tip" style="padding:12px;font-size:11.5px;">未找到匹配组件文本</div>`;
+        return;
+      }
+      hitsBox.innerHTML = `
+        <table class="data-table" style="width:100%;font-size:11.5px;border-collapse:collapse;">
+          <thead><tr><th style="padding:4px 6px;width:82px;">子页</th><th style="padding:4px 6px;width:72px;">字段</th><th style="padding:4px 6px;">当前文本</th><th style="padding:4px 6px;width:50px;text-align:center;">定位</th></tr></thead>
+          <tbody>
+            ${res.hits.slice(0, 80).map((h, i) => `
+              <tr>
+                <td style="padding:3px 6px;color:var(--text-secondary);vertical-align:middle;">${escH(h.pageName)}</td>
+                <td class="mono" style="padding:3px 6px;color:var(--accent);vertical-align:middle;">${escH(h.field)}</td>
+                <td style="padding:3px 6px;vertical-align:middle;">${escH(h.before.slice(0, 40))}</td>
+                <td style="padding:3px 6px;text-align:center;vertical-align:middle;"><button type="button" class="btn btn-xs" data-bfr-loc="${i}">跳</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>`;
+      hitsBox.querySelectorAll("[data-bfr-loc]").forEach((btn) => {
+        btn.onclick = () => {
+          const hit = res.hits[Number(btn.dataset.bfrLoc)];
+          if (hit) { this.locateWidgetAcrossPages(hit.pageIdx, hit.widgetId); close(); }
+        };
+      });
+    };
+
+    findInp.addEventListener("input", refreshPreview);
+    caseChk.addEventListener("change", refreshPreview);
+    mask.querySelector("#bfrRunRep").onclick = () => {
+      const q = findInp.value;
+      if (!q) { showToast("请输入查找关键字", "info"); return; }
+      const res = this.searchAndReplaceInScreen(q, repInp.value, { caseSensitive: caseChk.checked, dryRun: false });
+      if (res.replacedCount > 0) {
+        showToast(`已跨子页替换 ${res.replacedCount} 处文本（涉及 ${res.touchedWidgets} 个组件）`, "ok");
+        close();
+      } else {
+        showToast("未找到可替换的文本", "info");
+      }
+    };
+    refreshPreview();
+    setTimeout(() => findInp.focus(), 10);
+  }
+
+  /**
+   * 借鉴母版组件复用：将当前选中组件（含容器后代与内部联动）按相同坐标一键同步克隆到其余全部子页
+   */
+  cloneSelectionToAllPages() {
+    const pages = this.pages || [];
+    if (pages.length < 2) {
+      showToast("当前大屏仅有 1 个子页，无需跨页同步", "info");
+      return { targetPages: 0, createdCount: 0 };
+    }
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    if (!rawIds.length) return { targetPages: 0, createdCount: 0 };
+
+    const allIds = this._collectWithDescendants(rawIds);
+    const srcList = (this.widgets || []).filter((x) => allIds.has(x.id));
+    if (!srcList.length) return { targetPages: 0, createdCount: 0 };
+
+    this.snapshot(`同步克隆 ${srcList.length} 个组件至其余全部子页`);
+    const ts = Date.now().toString(36);
+    const usedObjNames = new Set(pages.flatMap((p) => (p.widgets || []).map((x) => x.objectName).filter(Boolean)));
+    const allocObjName = (base, pIdx) => {
+      if (!base) return undefined;
+      let k = pIdx + 1;
+      let cand = `${base}_p${k}`;
+      while (usedObjNames.has(cand)) cand = `${base}_p${++k}`;
+      usedObjNames.add(cand);
+      return cand;
+    };
+    const ixList = Array.isArray(this.dashboard?.config?.interactions) ? this.dashboard.config.interactions : null;
+    const internalIx = ixList ? ixList.filter((ix) => ix && allIds.has(ix.sourceId) && allIds.has(ix.targetId)) : [];
+
+    let targetPages = 0;
+    let createdCount = 0;
+    pages.forEach((pg, pIdx) => {
+      if (pIdx === this.activePageIdx) return;
+      pg.widgets = Array.isArray(pg.widgets) ? pg.widgets : [];
+      let maxZ = Math.max(1, ...pg.widgets.map((x) => Number(x.zIndex || 1)));
+      const idMap = new Map();
+      const grpMap = new Map();
+      srcList.forEach((src, i) => {
+        idMap.set(src.id, `w_${ts}_sp${pIdx}_${i}_${Math.random().toString(36).slice(2, 4)}`);
+        if (src.groupId && !grpMap.has(src.groupId)) grpMap.set(src.groupId, `grp_${ts}_sp${pIdx}_${i}`);
+      });
+      srcList.forEach((src) => {
+        const dup = JSON.parse(JSON.stringify(src));
+        dup.id = idMap.get(src.id);
+        if (dup.parentId && idMap.has(dup.parentId)) dup.parentId = idMap.get(dup.parentId);
+        else { delete dup.parentId; delete dup.parentTab; }
+        if (dup.groupId && grpMap.has(dup.groupId)) dup.groupId = grpMap.get(dup.groupId);
+        if (dup.objectName) dup.objectName = allocObjName(dup.objectName, pIdx);
+        dup.zIndex = ++maxZ;
+        pg.widgets.push(dup);
+        createdCount++;
+      });
+      if (ixList && internalIx.length) {
+        internalIx.forEach((ix, idx) => {
+          const cIx = JSON.parse(JSON.stringify(ix));
+          cIx.id = `ix_${ts}_sp${pIdx}_${idx}_${Math.random().toString(36).slice(2, 4)}`;
+          cIx.sourceId = idMap.get(ix.sourceId);
+          cIx.targetId = idMap.get(ix.targetId);
+          ixList.push(cIx);
+        });
+      }
+      targetPages++;
+    });
+    this.renderPagesBar?.();
+    return { targetPages, createdCount };
   }
 
   /**
@@ -6648,6 +6859,7 @@ export class ScreenDesigner {
       ...((this.pages || []).length >= 2 ? [
         { id: "copy_to_page", label: "⧉ 复制到其他子页…" },
         { id: "move_to_page", label: "↗ 移动到其他子页…" },
+        { id: "clone_all_pages", label: "⊞ 同步克隆到其余全部子页" },
       ] : []),
       { id: "reset_size", label: "重置推荐尺寸" },
       { id: "brush", label: "复制外观样式刷" },
@@ -6940,6 +7152,10 @@ export class ScreenDesigner {
       } else if (act === "move_to_page") {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         this.openTransferToPageModal("move");
+      } else if (act === "clone_all_pages") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        const r = this.cloneSelectionToAllPages();
+        if (r && r.targetPages > 0) showToast(`已同步克隆到其余 ${r.targetPages} 个子页（共新增 ${r.createdCount} 项）`, "ok");
       } else if (act === "brush") {
         this._setStyleBrush(w.style || {});
         showToast("样式刷已启用：点击目标组件应用外观", "info");
@@ -7934,7 +8150,7 @@ export class ScreenDesigner {
       const lbl = document.getElementById("biMultiSelCount");
       if (lbl && mCnt >= 2) lbl.textContent = `已选 ${mCnt} 项`;
       const multiPages = (this.pages || []).length >= 2;
-      mBar.querySelectorAll('[data-bi-mact="copy_to_page"], [data-bi-mact="move_to_page"]').forEach((btn) => {
+      mBar.querySelectorAll('[data-bi-mact="copy_to_page"], [data-bi-mact="move_to_page"], [data-bi-mact="clone_all_pages"]').forEach((btn) => {
         btn.style.display = multiPages ? "" : "none";
       });
       mBar.querySelectorAll('[data-bi-mact="swap_two"]').forEach((btn) => {

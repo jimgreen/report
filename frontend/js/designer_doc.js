@@ -3383,6 +3383,10 @@ export class DocDesigner {
         sub("┼ 对齐方式", alignSubHtml),
         sub("🎨 文字与底纹", fmtSubHtml),
         sub("↕ 文字方向", textDirSubHtml),
+        sub("↕ 按当前列排序", [
+          item("sortAsc", `第 ${sel.c1 + 1} 列升序 (保留首行)`),
+          item("sortDesc", `第 ${sel.c1 + 1} 列降序 (保留首行)`),
+        ].join("")),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4656,27 +4660,8 @@ export class DocDesigner {
         g.cells[k] = { ...prev, style: { ...(prev.style || { border: true }), bold: !hasHdr, bg: hasHdr ? "" : "#EFF6FF" } };
       }
     } else if (act === "sortAsc" || act === "sortDesc") {
-      if (g.rows <= 2) return;
-      const col = sel.c1;
-      const startRow = g.rows > 1 ? 1 : 0;
-      const rowsData = [];
-      for (let r = startRow; r < g.rows; r++) {
-        const rowCells = [];
-        for (let c = 0; c < g.cols; c++) rowCells.push(structuredClone(g.cells[`${r},${c}`] || { display: "", value: "", style: { border: true } }));
-        rowsData.push({ key: String(rowCells[col]?.display ?? rowCells[col]?.value ?? "").trim(), cells: rowCells });
-      }
-      const dir = act === "sortDesc" ? -1 : 1;
-      rowsData.sort((a, b) => {
-        const na = Number(a.key.replace(/[,¥$￥%\s]/g, ""));
-        const nb = Number(b.key.replace(/[,¥$￥%\s]/g, ""));
-        if (a.key !== "" && b.key !== "" && Number.isFinite(na) && Number.isFinite(nb)) return (na - nb) * dir;
-        return a.key.localeCompare(b.key, "zh-CN") * dir;
-      });
-      rowsData.forEach((rd, idx) => {
-        rd.cells.forEach((cellObj, c) => {
-          g.cells[`${startRow + idx},${c}`] = cellObj;
-        });
-      });
+      const res = this._sortStaticTableByCol(bid, sel.c1, act === "sortAsc", true, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
       const k = `${sel.r1},${sel.c1}`;
@@ -8312,6 +8297,7 @@ export class DocDesigner {
         else if (cmd === "exprInspect") this._openExpressionsInspectorModal();
         else if (cmd === "bodyIndent2") this._toggleAllBodyFirstLineIndent();
         else if (cmd === "smartPunct") this._smartPunctDocument();
+        else if (cmd === "docObjects") this._openDocObjectsNavModal();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -18146,6 +18132,277 @@ export class DocDesigner {
     this._renderOutline?.();
     showToast(`已规范 ${changes.length} 个段落的中文标点`, "ok");
     return changes.length;
+  }
+
+  /**
+   * 借鉴 Word 表格排序：按指定列对静态表格数据行执行升序/降序智能排序
+   * - 默认保留首行表头（keepHeader = true）
+   * - 校验数据区无跨行合并单元格，防止破坏合并结构
+   * - 同步重排每行单元格、行高 rowHeights 与同行跨列合并坐标
+   */
+  _sortStaticTableByCol(bid, colIdx = 0, asc = true, keepHeader = true, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法排序表格", "warn"); return { ok: false, reason: "locked" }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false, reason: "no_table" };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    const cIdx = Math.max(0, Math.min(cols - 1, Number(colIdx || 0)));
+    const startRow = keepHeader && rows > 1 ? 1 : 0;
+    if (rows - startRow <= 1) {
+      showToast("数据行不足 2 行，无需排序", "info");
+      return { ok: false, reason: "too_few_rows" };
+    }
+    const merges = Array.isArray(g.merges) ? g.merges : [];
+    const hasCrossRowMerge = merges.some((m) => Number(m.r2) > Number(m.r1) && Number(m.r2) >= startRow);
+    if (hasCrossRowMerge) {
+      showToast("数据行含跨行合并单元格，请先拆分后再排序", "warn");
+      return { ok: false, reason: "cross_row_merge" };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`表格第 ${cIdx + 1} 列${asc ? "升序" : "降序"}排序`);
+
+    const rowsData = [];
+    for (let r = startRow; r < rows; r++) {
+      const rowCells = [];
+      for (let c = 0; c < cols; c++) {
+        const rawCell = g.cells[`${r},${c}`] || { display: "", value: "", style: { border: true } };
+        rowCells.push(JSON.parse(JSON.stringify(rawCell)));
+      }
+      const keyStr = String(rowCells[cIdx]?.display ?? rowCells[cIdx]?.value ?? "").trim();
+      const rh = g.rowHeights && Object.prototype.hasOwnProperty.call(g.rowHeights, String(r))
+        ? g.rowHeights[String(r)]
+        : undefined;
+      rowsData.push({ origRow: r, key: keyStr, cells: rowCells, rowHeight: rh });
+    }
+
+    const dir = asc ? 1 : -1;
+    rowsData.sort((a, b) => {
+      const ea = a.key === "";
+      const eb = b.key === "";
+      if (ea && eb) return a.origRow - b.origRow;
+      if (ea) return 1; // 空值固定排末尾
+      if (eb) return -1;
+      const na = Number(a.key.replace(/[,¥$￥%\s]/g, ""));
+      const nb = Number(b.key.replace(/[,¥$￥%\s]/g, ""));
+      if (Number.isFinite(na) && Number.isFinite(nb)) {
+        return na === nb ? (a.origRow - b.origRow) : (na - nb) * dir;
+      }
+      const cmp = a.key.localeCompare(b.key, "zh-CN", { numeric: true });
+      return cmp === 0 ? (a.origRow - b.origRow) : cmp * dir;
+    });
+
+    const rowMap = new Map();
+    const nextRowHeights = g.rowHeights ? { ...g.rowHeights } : null;
+    if (nextRowHeights) {
+      for (let r = startRow; r < rows; r++) delete nextRowHeights[String(r)];
+    }
+    rowsData.forEach((rd, idx) => {
+      const targetRow = startRow + idx;
+      rowMap.set(rd.origRow, targetRow);
+      rd.cells.forEach((cellObj, c) => {
+        g.cells[`${targetRow},${c}`] = cellObj;
+      });
+      if (nextRowHeights && rd.rowHeight !== undefined) {
+        nextRowHeights[String(targetRow)] = rd.rowHeight;
+      }
+    });
+    if (nextRowHeights) g.rowHeights = nextRowHeights;
+    if (merges.length) {
+      g.merges = merges.map((m) => {
+        if (Number(m.r1) >= startRow && Number(m.r1) === Number(m.r2) && rowMap.has(Number(m.r1))) {
+          const nr = rowMap.get(Number(m.r1));
+          return { ...m, r1: nr, r2: nr };
+        }
+        return m;
+      });
+    }
+
+    this._recalcStaticTableFormulas?.(blk);
+    blk.columns = Array.from({ length: cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
+    blk.maxRows = rows;
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已按第 ${cIdx + 1} 列${asc ? "升序" : "降序"}排序 (${rowsData.length} 行)`, "ok");
+    }
+    return { ok: true, sortedRows: rowsData.length, colIdx: cIdx, asc: Boolean(asc) };
+  }
+
+  /**
+   * 借鉴 Word 导航窗格对象清单：采集全文全部图表、表格、图片、代码块、公式、KPI 等非文本对象
+   */
+  _collectDocMediaObjects() {
+    const typeMeta = {
+      table: "表格",
+      chart: "图表",
+      image: "图片",
+      report: "嵌入报表",
+      kpi: "KPI 卡片",
+      code: "代码块",
+      math: "公式块",
+      shape: "图形",
+      textbox: "文本框",
+      barcode: "条码/二维码",
+      attachment: "附件",
+    };
+    const blks = this.config?.blocks || [];
+    const surface = this._getSurface?.();
+    const geom = typeof this._getLayoutGeometry === "function" ? this._getLayoutGeometry(this.config?.page) : null;
+    const stride = geom?.stride || 1000;
+    const startNo = Math.max(1, Number(this.config?.page?.pageNumberStart || 1));
+    const list = [];
+    blks.forEach((b, idx) => {
+      if (!b || !Object.prototype.hasOwnProperty.call(typeMeta, b.type)) return;
+      let pageNo = startNo;
+      if (surface && typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+        const el = surface.querySelector(`[data-blk-id="${CSS.escape(b.id)}"]`);
+        if (el) pageNo = startNo + Math.floor((el.offsetTop || 0) / stride);
+      }
+      let title = String(b.caption || b.title || b.alt || b.fileName || "").trim();
+      let detail = "";
+      if (b.type === "table") {
+        if (b.staticGrid) {
+          detail = `${b.staticGrid.rows || 0}×${b.staticGrid.cols || 0} 静态表`;
+          if (!title) {
+            const firstHdr = String(b.staticGrid.cells?.["0,0"]?.display || "").trim();
+            title = firstHdr ? `表格（${firstHdr}...）` : `静态表格 #${idx + 1}`;
+          }
+        } else {
+          detail = b.datasetCode ? `数据源 ${b.datasetCode}` : "动态数据表";
+          if (!title) title = b.datasetCode || `数据表 #${idx + 1}`;
+        }
+      } else if (b.type === "chart") {
+        detail = `${b.chartType || "bar"}${b.datasetCode ? ` · ${b.datasetCode}` : ""}`;
+        if (!title) title = `图表 #${idx + 1}`;
+      } else if (b.type === "code") {
+        detail = b.lang || "text";
+        if (!title) title = String(b.text || "").split(/\r?\n/)[0]?.slice(0, 32) || `代码块 #${idx + 1}`;
+      } else if (b.type === "math") {
+        detail = "LaTeX";
+        if (!title) title = String(b.latex || b.text || "").slice(0, 32) || `公式 #${idx + 1}`;
+      } else {
+        detail = b.datasetCode || b.chartType || "";
+        if (!title) title = `${typeMeta[b.type]} #${idx + 1}`;
+      }
+      list.push({
+        blockId: b.id,
+        blockIdx: idx,
+        type: b.type,
+        typeLabel: typeMeta[b.type],
+        title: title.slice(0, 48),
+        detail,
+        pageNo,
+      });
+    });
+    return list;
+  }
+
+  /** 打开 Word 风格「全文图表与表格对象导航清单」弹窗（支持按类型筛选与点击直达定位） */
+  _openDocObjectsNavModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docObjectsNavModal");
+    if (old) old.remove();
+    const allItems = this._collectDocMediaObjects();
+    const types = Array.from(new Set(allItems.map((it) => it.type)));
+    const typeLabelMap = new Map(allItems.map((it) => [it.type, it.typeLabel]));
+
+    const mask = document.createElement("div");
+    mask.id = "docObjectsNavModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:620px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文对象导航 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${allItems.length})</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="docObjClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <select class="ctrl-select" id="docObjTypeFilter" style="width:150px;">
+              <option value="">全部类型 (${allItems.length})</option>
+              ${types.map((t) => `<option value="${esc(t)}">${esc(typeLabelMap.get(t) || t)} (${allItems.filter((x) => x.type === t).length})</option>`).join("")}
+            </select>
+            <input type="text" class="ctrl-input" id="docObjKw" placeholder="按标题/数据源过滤..." style="flex:1;" />
+          </div>
+          <div id="docObjListWrap" style="max-height:360px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:4px;"></div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="docObjDone">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#docObjClose").onclick = close;
+    mask.querySelector("#docObjDone").onclick = close;
+
+    const typeSel = mask.querySelector("#docObjTypeFilter");
+    const kwInp = mask.querySelector("#docObjKw");
+    const listWrap = mask.querySelector("#docObjListWrap");
+
+    const jumpToObj = (bid) => {
+      const blks = this.config?.blocks || [];
+      const tIdx = blks.findIndex((b) => b.id === bid);
+      if (tIdx >= 0 && this.collapsedHeadingIds?.size) {
+        let unfolded = false;
+        for (let i = 0; i < tIdx; i++) {
+          if (blks[i]?.type === "heading" && this.collapsedHeadingIds.has(blks[i].id)) {
+            const [, endIdx] = this._getOutlineSectionBounds(blks, i);
+            if (tIdx < endIdx) { this.collapsedHeadingIds.delete(blks[i].id); unfolded = true; }
+          }
+        }
+        if (unfolded) { this.renderStage?.(); this._renderOutline?.(); }
+      }
+      this.selectedBlockId = bid;
+      this.renderStage?.();
+      this.renderProps?.();
+      const el = this._getSurface?.()?.querySelector(`[data-blk-id="${CSS.escape(bid)}"]`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      close();
+    };
+
+    const renderList = () => {
+      const fType = typeSel.value;
+      const kw = String(kwInp.value || "").trim().toLowerCase();
+      const rows = allItems.filter((it) => {
+        if (fType && it.type !== fType) return false;
+        if (kw && !`${it.title} ${it.detail} ${it.typeLabel}`.toLowerCase().includes(kw)) return false;
+        return true;
+      });
+      if (!rows.length) {
+        listWrap.innerHTML = `<div style="padding:18px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`;
+        return;
+      }
+      listWrap.innerHTML = `
+        <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+          <thead>
+            <tr>
+              <th style="text-align:left;padding:5px 8px;width:78px;vertical-align:middle;">类型</th>
+              <th style="text-align:left;padding:5px 8px;vertical-align:middle;">标题 / 摘要</th>
+              <th style="text-align:left;padding:5px 8px;width:130px;vertical-align:middle;">规格 / 绑定</th>
+              <th style="text-align:center;padding:5px 8px;width:54px;vertical-align:middle;">页码</th>
+              <th style="text-align:center;padding:5px 8px;width:62px;vertical-align:middle;">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((it) => `
+              <tr>
+                <td style="padding:4px 8px;vertical-align:middle;"><span class="badge" style="font-size:11px;">${esc(it.typeLabel)}</span></td>
+                <td style="padding:4px 8px;vertical-align:middle;font-weight:600;">${esc(it.title)}</td>
+                <td class="mono" style="padding:4px 8px;vertical-align:middle;color:var(--text-secondary);font-size:11px;">${esc(it.detail || "—")}</td>
+                <td class="mono" style="padding:4px 8px;text-align:center;vertical-align:middle;">P${it.pageNo}</td>
+                <td style="padding:4px 8px;text-align:center;vertical-align:middle;">
+                  <button type="button" class="btn btn-xs" data-obj-jump="${esc(it.blockId)}">定位</button>
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>`;
+      listWrap.querySelectorAll("[data-obj-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => jumpToObj(btn.dataset.objJump));
+      });
+    };
+
+    typeSel.addEventListener("change", renderList);
+    kwInp.addEventListener("input", renderList);
+    renderList();
   }
 
   /**

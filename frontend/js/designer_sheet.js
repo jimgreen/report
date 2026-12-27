@@ -11218,6 +11218,10 @@ export class SheetDesigner {
           } else {
             showToast("当前选区无包含单元格引用的公式", "info");
           }
+        } else if (cmd === "valueCounts") {
+          this._buildValueCountsSheet();
+        } else if (cmd === "swapEdgeCols") {
+          this._swapEdgeColsOrRows("col");
         }
       }
     });
@@ -13402,6 +13406,141 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel 透视计数 / Pandas value_counts：统计选区分类频次并按降序一键生成「频次统计」新工作表（含动态占比公式与合计行）
+   */
+  _buildValueCountsSheet() {
+    if (!this.sheet || !this.report?.config?.sheets) return null;
+    let { r1, c1, r2, c2 } = this.normSel;
+    if (r1 === r2 && c1 === c2) {
+      r1 = 0;
+      r2 = Math.max(0, (this.sheet.rows || 14) - 1);
+    }
+    const freq = new Map();
+    let totalCount = 0;
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        let raw = this.getCell(r, c)?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+          if (ev !== null && ev !== undefined) raw = ev;
+        }
+        const key = String(raw).trim();
+        if (!key) continue;
+        freq.set(key, (freq.get(key) || 0) + 1);
+        totalCount++;
+      }
+    }
+    if (!freq.size) {
+      showToast("当前选区无有效分类数据可供频次统计", "info");
+      return null;
+    }
+    const sorted = [...freq.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"));
+    const sheets = this.report.config.sheets;
+    this.snapshot("生成分类频次统计新表");
+    let name = "频次统计";
+    let seq = 2;
+    while (sheets.some((s) => s.name === name)) name = `频次统计${seq++}`;
+
+    const totalRowIdx = sorted.length + 1; // 0=表头, 1..N=分类, N+1=合计
+    const totalCellAbs = `$B$${totalRowIdx + 1}`;
+    const outCells = {
+      "0,0": { value: "分类项", style: { bold: true, bg: "#EFF6FF", border: true, align: "left" } },
+      "0,1": { value: "出现频次", style: { bold: true, bg: "#EFF6FF", border: true, align: "right" } },
+      "0,2": { value: "占比 (%)", style: { bold: true, bg: "#EFF6FF", border: true, align: "right" } },
+    };
+    sorted.forEach(([k, cnt], idx) => {
+      const r = idx + 1;
+      outCells[`${r},0`] = { value: k, style: { border: true, align: "left" } };
+      outCells[`${r},1`] = { value: cnt, style: { border: true, align: "right" } };
+      outCells[`${r},2`] = { value: `=B${r + 1}/${totalCellAbs}`, style: { border: true, align: "right", format: "percent_ratio" } };
+    });
+    const totSt = { bold: true, bg: "#F1F5F9", border: true, borderBottom: "double" };
+    outCells[`${totalRowIdx},0`] = { value: "合计", style: { ...totSt, align: "center" } };
+    outCells[`${totalRowIdx},1`] = { value: `=SUM(B2:B${totalRowIdx})`, style: { ...totSt, align: "right" } };
+    outCells[`${totalRowIdx},2`] = { value: `=SUM(C2:C${totalRowIdx})`, style: { ...totSt, align: "right", format: "percent_ratio" } };
+
+    sheets.push({
+      name,
+      rows: totalRowIdx + 3,
+      cols: 6,
+      colWidths: { 0: 180, 1: 110, 2: 110 },
+      rowHeights: {},
+      merges: [],
+      cells: outCells,
+      charts: [],
+      conditionalFormats: [],
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: totalRowIdx, c2: 2 };
+    this.renderAll?.();
+    showToast(`已生成「${name}」（共 ${sorted.length} 个分类、${totalCount} 条记录）`, "ok");
+    return { sheetName: name, categories: sorted.length, totalCount };
+  }
+
+  /**
+   * 选区首尾两列（或两行）一键互换整列/整行位置（含值、样式、批注与列宽/行高）
+   * @param {"col"|"row"} axis
+   */
+  _swapEdgeColsOrRows(axis = "col") {
+    if (!this.sheet) return false;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const isCol = axis !== "row";
+    if (isCol ? c2 <= c1 : r2 <= r1) {
+      showToast(isCol ? "请先横跨选中至少 2 列再执行首尾列对调" : "请先纵跨选中至少 2 行再执行首尾行对调", "info");
+      return false;
+    }
+    const merges = this.sheet.merges || [];
+    const conflict = isCol
+      ? merges.some((m) => (m.c1 <= c1 && m.c2 >= c1) || (m.c1 <= c2 && m.c2 >= c2))
+      : merges.some((m) => (m.r1 <= r1 && m.r2 >= r1) || (m.r1 <= r2 && m.r2 >= r2));
+    if (conflict) {
+      showToast("涉及的列/行包含合并单元格，请先拆分后再对调", "warn");
+      return false;
+    }
+
+    this.snapshot(isCol ? `互换 ${colToLetters(c1)} 列与 ${colToLetters(c2)} 列` : `互换第 ${r1 + 1} 行与第 ${r2 + 1} 行`);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    if (isCol) {
+      const totalR = Math.max(1, Number(this.sheet.rows || 14));
+      for (let r = 0; r < totalR; r++) {
+        const k1 = `${r},${c1}`;
+        const k2 = `${r},${c2}`;
+        const v1 = cells[k1];
+        const v2 = cells[k2];
+        if (v2 !== undefined) cells[k1] = v2; else delete cells[k1];
+        if (v1 !== undefined) cells[k2] = v1; else delete cells[k2];
+      }
+      if (this.sheet.colWidths) {
+        const w1 = this.sheet.colWidths[c1];
+        const w2 = this.sheet.colWidths[c2];
+        if (w2 !== undefined) this.sheet.colWidths[c1] = w2; else delete this.sheet.colWidths[c1];
+        if (w1 !== undefined) this.sheet.colWidths[c2] = w1; else delete this.sheet.colWidths[c2];
+      }
+    } else {
+      const totalC = Math.max(1, Number(this.sheet.cols || 10));
+      for (let c = 0; c < totalC; c++) {
+        const k1 = `${r1},${c}`;
+        const k2 = `${r2},${c}`;
+        const v1 = cells[k1];
+        const v2 = cells[k2];
+        if (v2 !== undefined) cells[k1] = v2; else delete cells[k1];
+        if (v1 !== undefined) cells[k2] = v1; else delete cells[k2];
+      }
+      if (this.sheet.rowHeights) {
+        const h1 = this.sheet.rowHeights[r1];
+        const h2 = this.sheet.rowHeights[r2];
+        if (h2 !== undefined) this.sheet.rowHeights[r1] = h2; else delete this.sheet.rowHeights[r1];
+        if (h1 !== undefined) this.sheet.rowHeights[r2] = h1; else delete this.sheet.rowHeights[r2];
+      }
+    }
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(isCol ? `已互换 ${colToLetters(c1)} 列与 ${colToLetters(c2)} 列` : `已互换第 ${r1 + 1} 行与第 ${r2 + 1} 行`, "ok");
+    return true;
   }
 
   /**

@@ -2146,3 +2146,233 @@ console.log("ROUND13_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-13 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND13_ALL_PASS" in res.stdout
+
+
+def test_round14_qt_findreplace_cloneall_sheet_vc_swap_and_doc_stbl_sort_runtime():
+    """第 14 轮真运行态测试：Qt 跨子页查找替换与同步克隆全部子页、Excel 分类频次统计表与首尾列对调、Word 静态表按列排序与对象导航清单"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'id="btnBiFindReplace"' in html and 'data-bi-mact="clone_all_pages"' in html
+    assert 'data-rrib-cmd="valueCounts"' in html and 'data-rrib-cmd="swapEdgeCols"' in html
+    assert 'data-rib-cmd="docObjects"' in html
+    assert '"Ctrl + H"' in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 全大屏跨子页查找替换 (Ctrl+H) + 选中组件（含后代与联动）一键同步克隆至其余全部子页
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderInspector = () => {};
+scr._syncBottomStatusBar = () => {};
+scr.dashboard = {
+  id: 14,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    interactions: [
+      { id: "ix_hdr", sourceId: "b_nav", signal: "click", slot: "set_text", targetId: "t_nav", params: {} },
+    ],
+    pages: [
+      {
+        name: "总览页",
+        widgets: [
+          { id: "hdr", type: "ctrl_groupbox", title: "1号机组监控栏", objectName: "hdrBox", x: 0, y: 0, w: 1280, h: 64, style: { subtitle: "1号机组状态" } },
+          { id: "b_nav", type: "ctrl_button", title: "1号机组按钮", objectName: "btnNav", parentId: "hdr", x: 12, y: 12, w: 100, h: 36, style: { label: "刷新1号机组" } },
+          { id: "t_nav", type: "kpi", title: "状态", objectName: "kpiNav", parentId: "hdr", x: 130, y: 12, w: 160, h: 36, style: {} },
+        ],
+      },
+      {
+        name: "运行页",
+        widgets: [
+          { id: "p2_w", type: "kpi", title: "1号机组有功", x: 40, y: 100, w: 200, h: 80, style: { text: "1号机组实时值" } },
+        ],
+      },
+      {
+        name: "告警页",
+        widgets: [],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+
+// 先 dryRun 预览命中，再正式跨页替换
+const dry = scr.searchAndReplaceInScreen("1号机组", "2号机组", { dryRun: true });
+assert.equal(dry.replacedCount, 6);
+assert.equal(scr.pages[1].widgets[0].title, "1号机组有功");
+const rep = scr.searchAndReplaceInScreen("1号机组", "2号机组", { dryRun: false });
+assert.equal(rep.replacedCount, 6);
+assert.equal(rep.touchedWidgets, 3);
+assert.equal(scr.pages[0].widgets[0].title, "2号机组监控栏");
+assert.equal(scr.pages[0].widgets[0].style.subtitle, "2号机组状态");
+assert.equal(scr.pages[1].widgets[0].title, "2号机组有功");
+assert.equal(scr.pages[1].widgets[0].style.text, "2号机组实时值");
+
+// 选中母版头 hdr 一键同步克隆至其余 2 个子页（含 2 个后代与 1 条内部联动）
+scr.activePageIdx = 0;
+scr.selectedId = "hdr";
+scr.multiSelected.clear();
+const cl = scr.cloneSelectionToAllPages();
+assert.equal(cl.targetPages, 2);
+assert.equal(cl.createdCount, 6);
+assert.equal(scr.pages[1].widgets.length, 4);
+assert.equal(scr.pages[2].widgets.length, 3);
+assert.equal(scr.dashboard.config.interactions.length, 3);
+
+// 2. Excel 选区分类频次统计表 (Value Counts) + 选区首尾列对调
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 14,
+  config: {
+    sheets: [{
+      name: "工单表",
+      rows: 8,
+      cols: 5,
+      colWidths: { 0: 140, 1: 90, 2: 200 },
+      merges: [],
+      cells: {
+        "0,0": { value: "告警级别" }, "0,1": { value: "站点" }, "0,2": { value: "值班员" },
+        "1,0": { value: "紧急" },     "1,1": { value: "甲站" }, "1,2": { value: "张工" },
+        "2,0": { value: "一般" },     "2,1": { value: "乙站" }, "2,2": { value: "李工" },
+        "3,0": { value: "紧急" },     "3,1": { value: "甲站" }, "3,2": { value: "王工" },
+        "4,0": { value: "紧急" },     "4,1": { value: "丙站" }, "4,2": { value: "赵工" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+// 先对调首尾两列 (0 与 2 列)
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 2 };
+assert.equal(rpt._swapEdgeColsOrRows("col"), true);
+assert.equal(rpt.sheet.cells["0,0"].value, "值班员");
+assert.equal(rpt.sheet.cells["0,2"].value, "告警级别");
+assert.equal(rpt.sheet.colWidths[0], 200);
+assert.equal(rpt.sheet.colWidths[2], 140);
+
+// 选中第 2 列数据区 (1..4) 执行分类频次统计
+rpt.sel = { r1: 1, c1: 2, r2: 4, c2: 2 };
+const vc = rpt._buildValueCountsSheet();
+assert.equal(vc.sheetName, "频次统计");
+assert.equal(vc.categories, 2);
+assert.equal(vc.totalCount, 4);
+assert.equal(rpt.activeSheetIdx, 1);
+assert.equal(rpt.sheet.cells["1,0"].value, "紧急");
+assert.equal(rpt.sheet.cells["1,1"].value, 3);
+assert.equal(rpt.sheet.cells["1,2"].value, "=B2/$B$4");
+assert.equal(rpt.sheet.cells["2,0"].value, "一般");
+assert.equal(rpt.sheet.cells["2,1"].value, 1);
+assert.equal(rpt.sheet.cells["3,0"].value, "合计");
+assert.equal(rpt.sheet.cells["3,1"].value, "=SUM(B2:B3)");
+
+// 3. Word 静态表格按列升序/降序智能排序（保留首行 + 行高随动 + 跨行合并拦截）+ 全文对象导航清单
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.renderProps = () => {};
+doc.config = {
+  page: { pageNumberStart: 1 },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "巡检报告" },
+    {
+      id: "tbl1",
+      type: "table",
+      title: "设备负载清单",
+      staticGrid: {
+        rows: 5,
+        cols: 2,
+        rowHeights: { "1": 34, "2": 42, "3": 28, "4": 50 },
+        merges: [],
+        cells: {
+          "0,0": { display: "设备" }, "0,1": { display: "负载(MW)" },
+          "1,0": { display: "风机C" }, "1,1": { display: "120" },
+          "2,0": { display: "风机A" }, "2,1": { display: "25" },
+          "3,0": { display: "风机D" }, "3,1": { display: "" },
+          "4,0": { display: "风机B" }, "4,1": { display: "88.5" },
+        },
+      },
+    },
+    { id: "ch1", type: "chart", title: "月度出力曲线", chartType: "line", datasetCode: "ds_power" },
+    { id: "cd1", type: "code", lang: "sql", text: "SELECT * FROM turbine_log" },
+  ],
+};
+
+// 按第 2 列数值升序（保留首行表头，空值固定排末位，行高同步随动）
+const ascRes = doc._sortStaticTableByCol("tbl1", 1, true, true);
+assert.equal(ascRes.ok, true);
+const g = doc.config.blocks[1].staticGrid;
+assert.equal(g.cells["0,0"].display, "设备");
+assert.equal(g.cells["1,0"].display, "风机A");
+assert.equal(g.cells["2,0"].display, "风机B");
+assert.equal(g.cells["3,0"].display, "风机C");
+assert.equal(g.cells["4,0"].display, "风机D");
+assert.equal(g.rowHeights["1"], 42);
+assert.equal(g.rowHeights["2"], 50);
+
+// 降序排列（空值依旧在末尾）
+const descRes = doc._sortStaticTableByCol("tbl1", 1, false, true);
+assert.equal(descRes.ok, true);
+assert.equal(g.cells["1,0"].display, "风机C");
+assert.equal(g.cells["3,0"].display, "风机A");
+assert.equal(g.cells["4,0"].display, "风机D");
+
+// 存在跨行合并时自动拦截
+g.merges = [{ r1: 1, c1: 0, r2: 2, c2: 0 }];
+const blkRes = doc._sortStaticTableByCol("tbl1", 1, true, true);
+assert.equal(blkRes.ok, false);
+assert.equal(blkRes.reason, "cross_row_merge");
+
+// 全文图表/表格/代码块对象导航清单
+const objs = doc._collectDocMediaObjects();
+assert.equal(objs.length, 3);
+assert.deepEqual(objs.map((o) => o.type), ["table", "chart", "code"]);
+assert.equal(objs[0].title, "设备负载清单");
+assert.equal(objs[0].detail, "5×2 静态表");
+assert.equal(objs[1].title, "月度出力曲线");
+
+console.log("ROUND14_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-14 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND14_ALL_PASS" in res.stdout
