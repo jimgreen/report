@@ -718,6 +718,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="groupRows" title="将选中行创建为可折叠行组（导出同步写入 Excel outlineLevel）">创建行组</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="ungroupRows" title="取消选中行的折叠分组">取消组合</button>
                   </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="goalSeek" title="模拟分析：设定公式目标值自动迭代反推可变单元格数值">单变量求解</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="watchWindow" title="打开/收起跨 Sheet 公式监视窗口">监视窗口</button>
+                  </div>
                 </div>
                 <span class="rib-sep"></span>
                 <div class="rib-group">
@@ -1049,6 +1053,7 @@
               <span class="rib-mini-sep"></span>
               <button type="button" class="rib-sm-btn" data-bi-malign="distH" title="水平等距分布">水平分布</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="distV" title="垂直等距分布">垂直分布</button>
+              <button type="button" class="rib-sm-btn" data-bi-mact="fixed_gap" title="按固定像素间距紧贴排布">固定间距…</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameW" title="等宽">等宽</button>
               <button type="button" class="rib-sm-btn" data-bi-malign="sameH" title="等高">等高</button>
               <span class="rib-mini-sep"></span>
@@ -1077,7 +1082,14 @@
                 <svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#6366F1;" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
                 <span data-i18n="bi.layers">图层列表</span>
               </h2>
-              <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:84px;font-size:11px;padding:0 5px;" placeholder="筛选图层..." />
+              <select class="ctrl-select" id="biLayerTypeFilter" style="height:20px;width:58px;font-size:10.5px;padding:0 3px;" title="按组件类别筛选图层">
+                <option value="">全部</option>
+                <option value="container">容器</option>
+                <option value="ctrl">控件</option>
+                <option value="viz">图表</option>
+                <option value="var">变量</option>
+              </select>
+              <input class="ctrl-input" id="biLayerFilter" style="height:20px;width:72px;font-size:11px;padding:0 5px;" placeholder="筛选..." />
               <button type="button" class="btn btn-xs" id="btnBiLocator" title="跨页/跨弹窗快速定位对象 (Ctrl+Shift+O)" style="height:20px;padding:0 5px;">🔍</button>
             </div>
             <div class="bi-right-split" id="biRightSplit">
@@ -1574,6 +1586,10 @@
                   <button type="button" class="rib-big-btn" data-rib-cmd="wordCount" title="详细统计字数、中英文、段落与对象">
                     <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h14M18 11v6"/></svg>
                     <span>字数统计</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="revealFormat" title="样式检查器：查看当前段落与全局基准的局部格式差异 (Shift+F1)">
+                    <svg viewBox="0 0 24 24"><path d="M4 7h10M4 12h7M4 17h5"/><circle cx="17" cy="14" r="4"/><path d="M20 17l2 2"/></svg>
+                    <span>样式检查</span>
                   </button>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>

@@ -11134,6 +11134,8 @@ export class SheetDesigner {
           this._openEvaluateFormulaModal();
         } else if (cmd === "watchWindow") {
           this.toggleWatchWindow();
+        } else if (cmd === "goalSeek") {
+          this._openGoalSeekModal();
         } else if (cmd === "recalcSheet") {
           this.evalPreviewMode = true;
           const chk = $("chkRptEvalPreview");
@@ -13360,6 +13362,265 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel「模拟分析 · 单变量求解 (Goal Seek)」纯数值算法：
+   * 采用割线法 + 跨符号二分混合迭代，反推使目标公式格达到 goalValue 所需的可变单元格数值（自动恢复原值不污染工作表）
+   * @param {string} targetAddr 如 "D10"
+   * @param {number} goalValue 目标数值
+   * @param {string} changingAddr 如 "C2"
+   */
+  _solveGoalSeek(targetAddr, goalValue, changingAddr) {
+    if (!this.sheet) return { ok: false, reason: "当前无有效工作表" };
+    const tPos = fromA1(targetAddr);
+    const cPos = fromA1(changingAddr);
+    const goal = Number(goalValue);
+    if (!tPos) return { ok: false, reason: `目标单元格地址无效：${targetAddr}` };
+    if (!cPos) return { ok: false, reason: `可变单元格地址无效：${changingAddr}` };
+    if (!Number.isFinite(goal)) return { ok: false, reason: "目标值必须为有效数字" };
+    if (tPos.r === cPos.r && tPos.c === cPos.c) return { ok: false, reason: "目标单元格与可变单元格不能相同" };
+
+    const tKey = `${tPos.r},${tPos.c}`;
+    const cKey = `${cPos.r},${cPos.c}`;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const targetExpr = String(cells[tKey]?.value ?? "").trim();
+    if (!targetExpr.startsWith("=") || /^=(?:PY|PYTHON)\b/i.test(targetExpr) || targetExpr.includes("#{")) {
+      return { ok: false, reason: `目标单元格 ${toA1(tPos.r, tPos.c)} 必须为可静态求值的普通公式` };
+    }
+    const hadChangeCell = Object.prototype.hasOwnProperty.call(cells, cKey);
+    const origCellSnap = hadChangeCell ? { ...cells[cKey] } : null;
+    const origRaw = hadChangeCell ? cells[cKey].value : "";
+    if (typeof origRaw === "string" && origRaw.trim().startsWith("=")) {
+      return { ok: false, reason: `可变单元格 ${toA1(cPos.r, cPos.c)} 不能包含公式，须为纯数值输入格` };
+    }
+
+    const xInit = origRaw === "" || origRaw === null || origRaw === undefined ? 0 : Number(origRaw);
+    if (!Number.isFinite(xInit)) return { ok: false, reason: `可变单元格 ${toA1(cPos.r, cPos.c)} 当前值不是有效数值` };
+
+    const evalAt = (x) => {
+      if (!Number.isFinite(x)) return NaN;
+      cells[cKey] = { ...(origCellSnap || {}), value: x };
+      const v = this._evalDesignStaticFormula(targetExpr, 0, this.sheet, new Map());
+      const num = typeof v === "number" ? v : Number(v);
+      return Number.isFinite(num) ? num : NaN;
+    };
+
+    try {
+      const f0 = evalAt(xInit);
+      if (!Number.isFinite(f0)) return { ok: false, reason: "目标公式当前无法求值为有效数字" };
+      const tol = 1e-7 * Math.max(1, Math.abs(goal));
+      if (Math.abs(f0 - goal) <= tol) {
+        return {
+          ok: true, converged: true,
+          targetAddr: toA1(tPos.r, tPos.c), changingAddr: toA1(cPos.r, cPos.c),
+          origChangeVal: xInit, solvedChangeVal: Number(xInit.toFixed(6)),
+          origTargetVal: f0, finalTargetVal: f0, residual: Math.abs(f0 - goal), iterations: 0,
+        };
+      }
+
+      // 灵敏度探测：确认目标公式确实依赖于可变单元格
+      const probeStep = Math.max(1e-3, Math.abs(xInit) * 0.01);
+      const fProbe1 = evalAt(xInit + probeStep);
+      const fProbe2 = evalAt(xInit + 10);
+      if (fProbe1 === f0 && fProbe2 === f0) {
+        return { ok: false, reason: `目标公式 ${toA1(tPos.r, tPos.c)} 的计算结果不受 ${toA1(cPos.r, cPos.c)} 影响` };
+      }
+
+      let x0 = xInit;
+      let y0 = f0 - goal;
+      let x1 = Number.isFinite(fProbe1) && fProbe1 !== f0 ? xInit + probeStep : xInit + 10;
+      let y1 = evalAt(x1) - goal;
+      let bestX = Math.abs(y1) < Math.abs(y0) ? x1 : x0;
+      let bestErr = Math.min(Math.abs(y0), Math.abs(y1));
+      let iters = 0;
+
+      // 1. 割线法快速收敛（线性公式 1 轮精确命中，光滑非线性 5~15 轮收敛）
+      for (let i = 1; i <= 80; i++) {
+        iters = i;
+        if (Math.abs(y1) <= tol) { bestX = x1; bestErr = Math.abs(y1); break; }
+        const denom = y1 - y0;
+        if (!Number.isFinite(denom) || Math.abs(denom) < 1e-15) break;
+        let x2 = x1 - (y1 * (x1 - x0)) / denom;
+        if (!Number.isFinite(x2) || Math.abs(x2) > 1e15) break;
+        const y2 = evalAt(x2) - goal;
+        if (!Number.isFinite(y2)) {
+          x2 = (x0 + x1) / 2;
+          const ym = evalAt(x2) - goal;
+          if (!Number.isFinite(ym)) break;
+          x0 = x1; y0 = y1; x1 = x2; y1 = ym;
+        } else {
+          x0 = x1; y0 = y1; x1 = x2; y1 = y2;
+        }
+        if (Math.abs(y1) < bestErr) { bestX = x1; bestErr = Math.abs(y1); }
+      }
+
+      // 2. 若未收敛，指数扩张寻异号区间并执行稳健二分法兜底
+      if (bestErr > tol) {
+        let lo = null; let hi = null; let flo = 0; let fhi = 0;
+        const spans = [1, 10, 100, 1000, 1e5, 1e7];
+        for (const sp of spans) {
+          const a = xInit - sp;
+          const b = xInit + sp;
+          const fa = evalAt(a) - goal;
+          const fb = evalAt(b) - goal;
+          if (Number.isFinite(fa) && Number.isFinite(fb) && fa * fb <= 0) {
+            lo = a; hi = b; flo = fa; fhi = fb; break;
+          }
+        }
+        if (lo !== null && hi !== null) {
+          for (let j = 1; j <= 80; j++) {
+            iters++;
+            const mid = (lo + hi) / 2;
+            const fm = evalAt(mid) - goal;
+            if (!Number.isFinite(fm)) break;
+            if (Math.abs(fm) < bestErr) { bestX = mid; bestErr = Math.abs(fm); }
+            if (Math.abs(fm) <= tol || Math.abs(hi - lo) <= 1e-12) break;
+            if (flo * fm <= 0) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; }
+          }
+        }
+      }
+
+      const solvedClean = Number(bestX.toFixed(6));
+      const finalVal = evalAt(solvedClean);
+      const finalResidual = Math.abs(finalVal - goal);
+      const converged = Number.isFinite(finalVal) && finalResidual <= Math.max(tol * 10, 1e-4);
+      return {
+        ok: true,
+        converged,
+        targetAddr: toA1(tPos.r, tPos.c),
+        changingAddr: toA1(cPos.r, cPos.c),
+        origChangeVal: xInit,
+        solvedChangeVal: solvedClean,
+        origTargetVal: f0,
+        finalTargetVal: Number.isFinite(finalVal) ? Number(finalVal.toFixed(6)) : finalVal,
+        residual: Number.isFinite(finalResidual) ? Number(finalResidual.toExponential(2)) : finalResidual,
+        iterations: iters,
+      };
+    } finally {
+      if (hadChangeCell) cells[cKey] = origCellSnap;
+      else delete cells[cKey];
+    }
+  }
+
+  /** 打开 Excel 风格「单变量求解 (Goal Seek)」诊断与反推弹窗 */
+  _openGoalSeekModal() {
+    if (!this.sheet) return;
+    const { r1, c1 } = this.normSel;
+    const curAddr = toA1(r1, c1);
+    const curVal = String(this.getCell(r1, c1)?.value ?? "").trim();
+    const defaultTarget = curVal.startsWith("=") ? curAddr : "";
+
+    // 自动采集目标公式引用的纯数值输入单元格作为快捷下拉候选
+    const candidateInputs = [];
+    if (defaultTarget) {
+      const refs = this._extractFormulaRefRanges(curVal);
+      const seen = new Set();
+      refs.forEach((ref) => {
+        for (let rr = ref.r1; rr <= ref.r2 && candidateInputs.length < 30; rr++) {
+          for (let cc = ref.c1; cc <= ref.c2 && candidateInputs.length < 30; cc++) {
+            const addr = toA1(rr, cc);
+            if (seen.has(addr) || addr === defaultTarget) continue;
+            seen.add(addr);
+            const raw = this.getCell(rr, cc)?.value ?? "";
+            if (!(typeof raw === "string" && raw.trim().startsWith("="))) {
+              candidateInputs.push({ addr, val: raw === "" ? "0" : String(raw) });
+            }
+          }
+        }
+      });
+    }
+
+    const old = document.getElementById("rptGoalSeekModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptGoalSeekModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>单变量求解 (Goal Seek)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="gsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div class="prop-grid" style="grid-template-columns:96px 1fr;gap:6px 8px;align-items:center;">
+            <label>目标公式格</label>
+            <input class="ctrl-input mono" id="gsTargetAddr" value="${defaultTarget || curAddr}" placeholder="如 D10" />
+            <label>目标值</label>
+            <input type="number" step="any" class="ctrl-input mono" id="gsGoalVal" placeholder="期望达到的数值" />
+            <label>可变单元格</label>
+            <input class="ctrl-input mono" id="gsChangeAddr" list="gsChangeCandidates" value="${candidateInputs[0]?.addr || ""}" placeholder="如 C2（纯数值格）" />
+          </div>
+          <datalist id="gsChangeCandidates">
+            ${candidateInputs.map((c) => `<option value="${c.addr}">${c.addr}（当前=${c.val}）</option>`).join("")}
+          </datalist>
+          <div id="gsResultBox" style="display:none;padding:8px 10px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-elevated);font-size:12px;"></div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="gsRunBtn">开始求解</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs btn-primary" id="gsApplyBtn" style="display:none;">应用求解值</button>
+            <button type="button" class="btn btn-xs" id="gsCancelBtn">关闭</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+
+    let lastSolution = null;
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#gsClose").onclick = close;
+    mask.querySelector("#gsCancelBtn").onclick = close;
+
+    const runSolve = () => {
+      const tAddr = mask.querySelector("#gsTargetAddr").value.trim().toUpperCase();
+      const gVal = mask.querySelector("#gsGoalVal").value.trim();
+      const cAddr = mask.querySelector("#gsChangeAddr").value.trim().toUpperCase();
+      const resBox = mask.querySelector("#gsResultBox");
+      const applyBtn = mask.querySelector("#gsApplyBtn");
+      resBox.style.display = "";
+      if (gVal === "") {
+        resBox.innerHTML = `<span style="color:var(--danger);">请输入期望的目标值</span>`;
+        applyBtn.style.display = "none";
+        lastSolution = null;
+        return;
+      }
+      const res = this._solveGoalSeek(tAddr, Number(gVal), cAddr);
+      if (!res.ok) {
+        resBox.innerHTML = `<span style="color:var(--danger);">求解失败：${res.reason}</span>`;
+        applyBtn.style.display = "none";
+        lastSolution = null;
+        return;
+      }
+      lastSolution = res;
+      const badge = res.converged
+        ? `<span style="color:#10B981;font-weight:700;">✓ 已收敛（${res.iterations} 轮）</span>`
+        : `<span style="color:#F59E0B;font-weight:700;">⚠ 近似解（残差 ${res.residual}）</span>`;
+      resBox.innerHTML = `
+        <div style="margin-bottom:4px;">${badge}</div>
+        <div class="mono" style="line-height:1.6;">
+          <div>可变格 <b>${res.changingAddr}</b>：${res.origChangeVal} → <b style="color:var(--accent);">${res.solvedChangeVal}</b></div>
+          <div>目标格 <b>${res.targetAddr}</b>：${res.origTargetVal} → <b>${res.finalTargetVal}</b></div>
+        </div>`;
+      applyBtn.style.display = "";
+    };
+
+    mask.querySelector("#gsRunBtn").onclick = runSolve;
+    mask.querySelector("#gsGoalVal").addEventListener("keydown", (e) => { if (e.key === "Enter") runSolve(); });
+    mask.querySelector("#gsApplyBtn").onclick = () => {
+      if (!lastSolution) return;
+      const pos = fromA1(lastSolution.changingAddr);
+      if (!pos) return;
+      this.snapshot(`单变量求解 ${lastSolution.changingAddr}=${lastSolution.solvedChangeVal}`);
+      const cKey = `${pos.r},${pos.c}`;
+      this.sheet.cells = this.sheet.cells || {};
+      this.sheet.cells[cKey] = { ...(this.sheet.cells[cKey] || {}), value: lastSolution.solvedChangeVal };
+      this.sel = { r1: pos.r, c1: pos.c, r2: pos.r, c2: pos.c };
+      this.renderGrid();
+      this.syncSelectionUI();
+      close();
+      showToast(`已将 ${lastSolution.changingAddr} 设为 ${lastSolution.solvedChangeVal}（${lastSolution.targetAddr} ≈ ${lastSolution.finalTargetVal}）`, "ok");
+    };
   }
 
   /**

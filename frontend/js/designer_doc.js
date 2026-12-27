@@ -5184,6 +5184,7 @@ export class DocDesigner {
       ].join("")),
       sub("审阅与转换", [
         item("add_comment", "添加审阅批注...", "", !blk),
+        item("reveal_format", "样式检查器 (Shift+F1)...", "", !blk || !TEXT_FLOW_TYPES.has(blk.type)),
         item("text_to_table", "文本转表格...", "", !blk || !TEXT_FLOW_TYPES.has(blk.type)),
         item("to_trad", "简体 → 繁体"),
         item("to_simp", "繁体 → 简体"),
@@ -5331,6 +5332,7 @@ export class DocDesigner {
     else if (act === "ins_footnote") this._insertNotePrompt("footnote");
     else if (act === "ins_bookmark") this._insertBookmarkPrompt();
     else if (act === "manage_bookmarks") this._openBookmarkManagerModal();
+    else if (act === "reveal_format") this._openRevealFormattingModal();
     else if (act === "text_to_table") this._openTextToTableModal();
     else if (act === "add_comment") this._openCommentModal(this.selectedBlockId);
     else if (act === "to_trad") this._convertDocScript(true);
@@ -8161,6 +8163,7 @@ export class DocDesigner {
         else if (cmd === "insBlankPage") this._insertBlankPage();
         else if (cmd === "insBookmark") this._insertBookmarkPrompt();
         else if (cmd === "manageBookmarks") this._openBookmarkManagerModal();
+        else if (cmd === "revealFormat") this._openRevealFormattingModal();
         else if (cmd === "textToTable") this._openTextToTableModal();
         else if (cmd === "insAttachment") this._insertAttachmentFile();
         else if (cmd === "toggleDropCap") {
@@ -8749,6 +8752,11 @@ export class DocDesigner {
         this.renderStage();
         this.syncToolbarUI?.();
         showToast(this.showMarks ? "已显示排版格式标记 (¶)" : "已隐藏排版格式标记", "info");
+        return;
+      }
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "F1") {
+        e.preventDefault();
+        this._openRevealFormattingModal();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v" && inEditable) {
@@ -16284,6 +16292,189 @@ export class DocDesigner {
     this._addBlock({ type: "pagebreak" });
     this._addBlock({ type: "paragraph" });
     showToast("已插入空白页", "ok");
+  }
+
+  /**
+   * 借鉴 Word「样式检查器 (Reveal Formatting / Shift+F1)」：对比当前段落/标题与文档默认基准的逐项样式覆写差异
+   * @param {object} blk
+   */
+  _inspectBlockFormatting(blk = null) {
+    const b = blk || this.selectedBlock;
+    if (!b || !TEXT_FLOW_TYPES.has(b.type)) return null;
+    const pg = this.config?.page || {};
+    const lvl = b.type === "heading" ? Math.max(1, Math.min(4, Number(b.level || 2))) : 0;
+    const defFont = pg.fontFamily || "默认字体";
+    const defSize = b.type === "heading" ? ({ 1: 20, 2: 16, 3: 14, 4: 13 }[lvl] || 16) : Number(pg.fontSize || 12);
+    const defLineH = Number(pg.lineHeight || 1.65);
+    const defAlign = "left";
+    const defBold = b.type === "heading";
+    const alignMap = { left: "左对齐", center: "居中", right: "右对齐", justify: "两端对齐" };
+
+    const rows = [
+      {
+        key: "fontFamily",
+        label: "字体",
+        current: b.fontFamily || defFont,
+        baseline: defFont,
+        modified: Boolean(b.fontFamily && b.fontFamily !== defFont),
+      },
+      {
+        key: "fontSize",
+        label: "字号",
+        current: `${Number(b.fontSize || defSize)}pt`,
+        baseline: `${defSize}pt`,
+        modified: Boolean(b.fontSize && Number(b.fontSize) !== defSize),
+      },
+      {
+        key: "bold",
+        label: "加粗 / 斜体",
+        current: `${(b.bold ?? defBold) ? "加粗" : "常规"}${b.italic ? " · 斜体" : ""}${b.underline ? " · 下划线" : ""}`,
+        baseline: defBold ? "加粗" : "常规",
+        modified: Boolean((b.bold !== undefined && Boolean(b.bold) !== defBold) || b.italic || b.underline || b.strike),
+      },
+      {
+        key: "color",
+        label: "文字颜色",
+        current: b.color || "自动默认",
+        baseline: "自动默认",
+        modified: Boolean(b.color),
+      },
+      {
+        key: "paraBg",
+        label: "段落底纹",
+        current: b.paraBg || b.bg || "无底纹",
+        baseline: "无底纹",
+        modified: Boolean(b.paraBg || b.bg),
+      },
+      {
+        key: "align",
+        label: "对齐方式",
+        current: alignMap[b.align || defAlign] || (b.align || defAlign),
+        baseline: alignMap[defAlign],
+        modified: Boolean(b.align && b.align !== defAlign),
+      },
+      {
+        key: "lineHeight",
+        label: "行距倍数",
+        current: `${Number(b.lineHeight || defLineH)}×`,
+        baseline: `${defLineH}×`,
+        modified: Boolean(b.lineHeight && Number(b.lineHeight) !== defLineH),
+      },
+      {
+        key: "firstLineIndent",
+        label: "首行缩进",
+        current: Number(b.firstLineIndent || 0) ? `${Number(b.firstLineIndent)} 字符` : "无",
+        baseline: "无",
+        modified: Boolean(Number(b.firstLineIndent || 0) > 0),
+      },
+      {
+        key: "spacing",
+        label: "段前 / 段后距",
+        current: `${Number(b.spaceBefore || 0)}px / ${Number(b.spaceAfter || 0)}px`,
+        baseline: "0px / 0px",
+        modified: Boolean(Number(b.spaceBefore || 0) > 0 || Number(b.spaceAfter || 0) > 0),
+      },
+      {
+        key: "listType",
+        label: "列表 / 书签",
+        current: [b.listType ? `列表(${b.listType})` : "", b.bookmark ? `书签(${b.bookmark})` : ""].filter(Boolean).join(" · ") || "—",
+        baseline: "—",
+        modified: Boolean(b.listType || b.bookmark),
+      },
+    ];
+
+    const typeLbl = b.type === "heading" ? `标题 H${lvl}` : b.type === "callout" ? "摘要框" : "正文段落";
+    return {
+      blockId: b.id,
+      blockType: b.type,
+      level: lvl,
+      label: typeLbl,
+      modifiedCount: rows.filter((r) => r.modified).length,
+      rows,
+    };
+  }
+
+  /** 清除指定文本块的全部局部排版覆写，恢复文档默认样式 */
+  _clearBlockFormatOverrides(blk) {
+    if (!blk || !TEXT_FLOW_TYPES.has(blk.type)) return;
+    this._pushUndo("清除段落局部格式");
+    [
+      "fontFamily", "fontSize", "bold", "italic", "underline", "strike",
+      "color", "bg", "paraBg", "align", "lineHeight", "firstLineIndent",
+      "spaceBefore", "spaceAfter", "indent", "letterSpacing", "dropCap",
+    ].forEach((k) => { delete blk[k]; });
+    delete blk.html;
+    this.renderStage();
+    this.syncToolbarUI();
+    this.renderProps();
+  }
+
+  /** 打开 Word 风格「样式检查器 (Shift+F1)」弹窗 */
+  _openRevealFormattingModal() {
+    const blk = this.selectedBlock;
+    const info = this._inspectBlockFormatting(blk);
+    if (!info) {
+      showToast("请先将光标置于正文段落或标题内", "info");
+      return;
+    }
+    const old = document.getElementById("docRevealFmtModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docRevealFmtModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:94vw;">
+        <div class="modal-head">
+          <h3 style="display:flex;align-items:center;gap:8px;">
+            <span>样式检查器</span>
+            <span class="mono" style="font-size:11px;padding:1px 6px;border-radius:4px;background:var(--bg-elevated);color:var(--accent);">${esc(info.label)}</span>
+            <span style="font-size:11px;color:${info.modifiedCount ? "var(--accent)" : "var(--text-tertiary)"};">${info.modifiedCount ? `Δ ${info.modifiedCount} 项局部覆写` : "全部为默认样式"}</span>
+          </h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="rfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;max-height:360px;overflow-y:auto;">
+          <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+            <thead>
+              <tr>
+                <th style="text-align:left;padding:4px 6px;width:100px;">样式属性</th>
+                <th style="text-align:left;padding:4px 6px;">当前生效值</th>
+                <th style="text-align:left;padding:4px 6px;width:105px;">默认基准</th>
+                <th style="text-align:center;padding:4px 6px;width:68px;">状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${info.rows.map((r) => `
+                <tr>
+                  <td style="padding:4px 6px;font-weight:${r.modified ? "700" : "500"};color:${r.modified ? "var(--accent)" : "var(--text-primary)"};vertical-align:middle;">${esc(r.label)}</td>
+                  <td class="mono" style="padding:4px 6px;vertical-align:middle;">${esc(r.current)}</td>
+                  <td class="mono" style="padding:4px 6px;color:var(--text-tertiary);vertical-align:middle;">${esc(r.baseline)}</td>
+                  <td style="padding:4px 6px;text-align:center;vertical-align:middle;">${r.modified ? `<span style="color:var(--accent);font-weight:700;">Δ 覆写</span>` : `<span style="color:var(--text-tertiary);">默认</span>`}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="rfClearBtn" ${info.modifiedCount ? "" : "disabled"}>清除覆写恢复默认</button>
+            <button type="button" class="btn btn-xs" id="rfSyncBtn">同步到全文同类段</button>
+          </div>
+          <button type="button" class="btn btn-xs btn-primary" id="rfOkBtn">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#rfClose").onclick = close;
+    mask.querySelector("#rfOkBtn").onclick = close;
+    mask.querySelector("#rfClearBtn").onclick = () => {
+      this._clearBlockFormatOverrides(blk);
+      close();
+      showToast("已清除当前段落局部覆写并恢复默认样式", "ok");
+    };
+    mask.querySelector("#rfSyncBtn").onclick = () => {
+      close();
+      this._syncStyleToSameClassBlocks(blk);
+    };
   }
 
   /**

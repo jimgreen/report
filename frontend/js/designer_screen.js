@@ -85,6 +85,7 @@ export class ScreenDesigner {
     this._refreshTimers = [];
     this._pendingNarrowToId = null;
     this._layerFilterText = "";
+    this._layerTypeFilter = "";
     this._isDraggingWidget = false;
     this._pendingRenderAfterDrag = false;
     this._activeDragCleanup = null;
@@ -919,6 +920,7 @@ export class ScreenDesigner {
       if (mAct) {
         if (mAct.dataset.biMact === "group") this.groupSelected();
         else if (mAct.dataset.biMact === "snippet") this._saveSelectionAsSnippet();
+        else if (mAct.dataset.biMact === "fixed_gap") this.openFixedGapModal();
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
       }
@@ -1060,6 +1062,14 @@ export class ScreenDesigner {
       layerFilterInp.addEventListener("click", (e) => e.stopPropagation());
       layerFilterInp.addEventListener("input", (e) => {
         this._layerFilterText = String(e.target.value || "").trim().toLowerCase();
+        this.renderLayers();
+      });
+    }
+    const layerTypeSel = document.getElementById("biLayerTypeFilter");
+    if (layerTypeSel) {
+      layerTypeSel.addEventListener("click", (e) => e.stopPropagation());
+      layerTypeSel.addEventListener("change", (e) => {
+        this._layerTypeFilter = String(e.target.value || "");
         this.renderLayers();
       });
     }
@@ -3170,6 +3180,234 @@ export class ScreenDesigner {
     const slider = document.getElementById("biZoomSlider");
     if (slider) slider.value = String(Math.max(25, Math.min(200, pct)));
     document.getElementById("btnBiZoomFit")?.classList.toggle("active", this.zoomMode === "fit");
+  }
+
+  /**
+   * 借鉴 Qt Layout / Figma Auto-Layout：按指定方向与固定像素间距等距重排选中组件
+   * @param {"h"|"v"} axis 水平排布或垂直堆叠
+   * @param {number} gapPx 相邻组件边缘净距（像素）
+   */
+  distributeSelectionWithGap(axis = "h", gapPx = 12) {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = this.widgets.filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length < 2) return 0;
+    const gap = Math.max(0, Math.round(Number(gapPx) || 0));
+    const isH = axis !== "v";
+    this.snapshot(`${isH ? "水平" : "垂直"}固定间距排布 (${gap}px)`);
+    const sorted = [...list].sort((a, b) => (isH ? (a.x - b.x || a.y - b.y) : (a.y - b.y || a.x - b.x)));
+    let cursor = isH ? Number(sorted[0].x || 0) : Number(sorted[0].y || 0);
+    sorted.forEach((w, idx) => {
+      if (idx > 0) {
+        if (isH) w.x = Math.round(cursor);
+        else w.y = Math.round(cursor);
+        this._patchWidgetGeomDom?.(w);
+      }
+      cursor = (isH ? Number(w.x || 0) + Number(w.w || 0) : Number(w.y || 0) + Number(w.h || 0)) + gap;
+    });
+    this.renderInspector?.();
+    this._syncBottomStatusBar?.();
+    return sorted.length;
+  }
+
+  /** 弹出精确像素间距排布配置窗（全选择题下拉） */
+  openFixedGapModal() {
+    if (!this.multiSelected || this.multiSelected.size < 2) {
+      showToast("请先框选或 Shift 多选至少 2 个组件", "info");
+      return;
+    }
+    openQuickFormModal({
+      title: `精确间距排布（已选 ${this.multiSelected.size} 项）`,
+      okText: "应用排布",
+      fields: [
+        {
+          name: "axis",
+          label: "排布方向",
+          type: "select",
+          value: "h",
+          options: [
+            { value: "h", label: "水平排列（从左到右按固定间距）" },
+            { value: "v", label: "垂直堆叠（从上到下按固定间距）" },
+          ],
+        },
+        {
+          name: "gap",
+          label: "边缘净距",
+          type: "select",
+          value: "12",
+          options: [
+            { value: "0", label: "0 px（无缝紧贴）" },
+            { value: "4", label: "4 px（超紧凑）" },
+            { value: "8", label: "8 px（紧凑）" },
+            { value: "12", label: "12 px（标准间距）" },
+            { value: "16", label: "16 px（舒展间距）" },
+            { value: "24", label: "24 px（大区块留白）" },
+          ],
+        },
+      ],
+      onConfirm: (vals) => {
+        const cnt = this.distributeSelectionWithGap(vals.axis || "h", Number(vals.gap || 12));
+        if (cnt >= 2) showToast(`已按 ${vals.gap}px 固定间距重排 ${cnt} 个组件`, "ok");
+      },
+    });
+  }
+
+  /**
+   * 借鉴 Qt Creator 信号-槽静态分析：扫描全屏所有子页的联动规则与内存变量绑定，诊断断链/越界切页/未声明变量
+   */
+  auditScreenInteractions() {
+    const pages = this.pages || [];
+    const allWidgets = pages.flatMap((p) => p.widgets || []);
+    const allWidgetIds = new Set(allWidgets.map((w) => w.id));
+    const ixList = Array.isArray(this.dashboard?.config?.interactions) ? this.dashboard.config.interactions : [];
+    const declaredVars = new Set(Object.keys(this.dashboard?.config?.vars || {}));
+    (this.dashboard?.config?.varSchema || []).forEach((s) => { if (s?.key) declaredVars.add(String(s.key)); });
+
+    const SPECIAL_SRCS = new Set(["__var__", "__page__", "__global__", "__timer__", "__state__"]);
+    const NO_TARGET_SLOTS = new Set([
+      "switch_page", "set_var", "toast", "confirm_dialog", "open_url",
+      "copy_text", "emit_event", "call_action", "set_state", "refresh_all", "export_pdf",
+    ]);
+
+    const issues = [];
+    const brokenRuleIds = [];
+
+    ixList.forEach((ix, idx) => {
+      if (!ix) return;
+      const ruleId = ix.id || `ix_${idx}`;
+      if (ix.sourceId && !SPECIAL_SRCS.has(ix.sourceId) && !allWidgetIds.has(ix.sourceId)) {
+        issues.push({
+          severity: "error",
+          kind: "broken_source",
+          ruleId,
+          message: `联动 #${idx + 1} 源组件「${ix.sourceId}」已不存在（信号 ${ix.signal || "—"}）`,
+        });
+        brokenRuleIds.push(ruleId);
+      }
+      if (
+        ix.targetId &&
+        !SPECIAL_SRCS.has(ix.targetId) &&
+        ix.targetId !== "__self__" &&
+        !NO_TARGET_SLOTS.has(ix.slot) &&
+        !allWidgetIds.has(ix.targetId)
+      ) {
+        issues.push({
+          severity: "error",
+          kind: "broken_target",
+          ruleId,
+          message: `联动 #${idx + 1} 目标组件「${ix.targetId}」已不存在（槽 ${ix.slot || "—"}）`,
+        });
+        if (!brokenRuleIds.includes(ruleId)) brokenRuleIds.push(ruleId);
+      }
+      if (ix.slot === "switch_page") {
+        const pIdx = ix.params?.pageIndex ?? ix.params?.pageIdx;
+        if (pIdx !== undefined && pIdx !== "" && (Number(pIdx) < 0 || Number(pIdx) >= pages.length)) {
+          issues.push({
+            severity: "error",
+            kind: "invalid_page",
+            ruleId,
+            message: `联动 #${idx + 1} 切换目标子页索引 ${pIdx} 越界（当前共 ${pages.length} 页）`,
+          });
+          if (!brokenRuleIds.includes(ruleId)) brokenRuleIds.push(ruleId);
+        }
+      }
+      if (ix.slot === "set_var") {
+        const vKey = String(ix.params?.varKey || ix.params?.key || "").trim();
+        if (vKey && !vKey.startsWith("global.") && !declaredVars.has(vKey)) {
+          issues.push({
+            severity: "warn",
+            kind: "undeclared_var",
+            ruleId,
+            message: `联动 #${idx + 1} 写入未声明的本屏内存变量「${vKey}」`,
+          });
+        }
+      }
+    });
+
+    allWidgets.forEach((w) => {
+      const bv = String(w?.style?.bindVar || "").trim();
+      if (bv && !bv.startsWith("global.") && !declaredVars.has(bv)) {
+        issues.push({
+          severity: "warn",
+          kind: "undeclared_bindvar",
+          widgetId: w.id,
+          message: `组件「${w.title || w.objectName || w.id}」双向绑定了未声明的本屏变量「${bv}」`,
+        });
+      }
+    });
+
+    return {
+      totalRules: ixList.length,
+      totalWidgets: allWidgets.length,
+      issues,
+      brokenRuleIds,
+    };
+  }
+
+  /** 打开信号-槽健康体检结果弹窗，支持一键清理无效断链规则（需显式确认 + 可撤销） */
+  openInteractionsAuditModal() {
+    const res = this.auditScreenInteractions();
+    if (!res.issues.length) {
+      showToast(`信号-槽健康体检通过：已检查 ${res.totalRules} 条联动与 ${res.totalWidgets} 个组件，零断链`, "ok");
+      return;
+    }
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("biIxAuditModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biIxAuditModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:540px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>🩺 信号-槽健康体检（发现 ${res.issues.length} 项）</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ixaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;max-height:340px;overflow-y:auto;">
+          <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+            <thead>
+              <tr>
+                <th style="width:64px;text-align:center;padding:4px 6px;">级别</th>
+                <th style="text-align:left;padding:4px 6px;">诊断详情</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${res.issues.map((it) => `
+                <tr>
+                  <td style="text-align:center;padding:4px 6px;vertical-align:middle;font-weight:700;color:${it.severity === "error" ? "#EF4444" : "#F59E0B"};">${it.severity === "error" ? "断链" : "提醒"}</td>
+                  <td style="padding:4px 6px;vertical-align:middle;">${escH(it.message)}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          ${res.brokenRuleIds.length ? `<button type="button" class="btn btn-xs" id="ixaCleanBtn" style="color:#EF4444;border-color:rgba(239,68,68,0.4);">一键清理 ${res.brokenRuleIds.length} 条断链</button>` : `<span></span>`}
+          <button type="button" class="btn btn-xs btn-primary" id="ixaOkBtn">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ixaClose").onclick = close;
+    mask.querySelector("#ixaOkBtn").onclick = close;
+    mask.querySelector("#ixaCleanBtn")?.addEventListener("click", () => {
+      openQuickFormModal({
+        title: "确认清理无效断链",
+        okText: "确认清理",
+        danger: true,
+        fields: [{ name: "_info", label: "清理说明", type: "static", value: `将移除 ${res.brokenRuleIds.length} 条指向已删除组件或越界子页的无效信号-槽规则（可通过撤销恢复）。` }],
+        onConfirm: () => {
+          const dropSet = new Set(res.brokenRuleIds);
+          this.snapshot(`清理 ${dropSet.size} 条无效联动断链`);
+          this.dashboard.config.interactions = (this.dashboard.config.interactions || []).filter(
+            (ix, idx) => !dropSet.has(ix?.id || `ix_${idx}`)
+          );
+          close();
+          if (this.wireViewMode) this.renderCanvas();
+          this.openInteractionsOverviewModal();
+          showToast(`已清理 ${dropSet.size} 条无效断链联动`, "ok");
+        },
+      });
+    });
   }
 
   /** 一键恢复显示当前页全部隐藏组件（带撤销快照） */
@@ -5777,6 +6015,8 @@ export class ScreenDesigner {
     }
     this._collapsedContainers = this._collapsedContainers || new Set();
     const q = (this._layerFilterText || "").trim().toLowerCase();
+    const tFilter = this._layerTypeFilter || "";
+    const hasLayerFilter = Boolean(q || tFilter);
     const idSet = new Set(this.widgets.map((w) => w.id));
     const childMap = new Map();
     this.widgets.forEach((w) => {
@@ -5785,11 +6025,19 @@ export class ScreenDesigner {
         childMap.get(w.parentId).push(w);
       }
     });
+    const matchType = (w) => {
+      if (!tFilter) return true;
+      if (tFilter === "container") return CONTAINER_WIDGET_TYPES.has(w.type);
+      if (tFilter === "ctrl") return String(w.type || "").startsWith("ctrl_") && !CONTAINER_WIDGET_TYPES.has(w.type);
+      if (tFilter === "viz") return !String(w.type || "").startsWith("ctrl_");
+      if (tFilter === "var") return Boolean(w.style?.bindVar);
+      return true;
+    };
     const matchSet = new Set();
-    if (q) {
+    if (hasLayerFilter) {
       this.widgets.forEach((w) => {
-        const hay = `${w.title || ""} ${w.objectName || ""} ${w.type || ""} ${w.id || ""}`.toLowerCase();
-        if (hay.includes(q)) {
+        const hay = `${w.title || ""} ${w.objectName || ""} ${w.type || ""} ${w.id || ""} ${w.style?.bindVar || ""}`.toLowerCase();
+        if ((!q || hay.includes(q)) && matchType(w)) {
           matchSet.add(w.id);
           let pid = w.parentId;
           let guard = 0;
@@ -5805,7 +6053,7 @@ export class ScreenDesigner {
       .sort((a, b) => (b.zIndex || 0) - (a.zIndex || 0));
     const ordered = [];
     const appendTree = (item, depth = 0) => {
-      if (q && !matchSet.has(item.id)) return;
+      if (hasLayerFilter && !matchSet.has(item.id)) return;
       const kids = (childMap.get(item.id) || []).slice().sort((a, b) => {
         if (item.type === "ctrl_layout_box") {
           return (Number(a.layoutOrder ?? 999999)) - (Number(b.layoutOrder ?? 999999));
@@ -5813,7 +6061,7 @@ export class ScreenDesigner {
         return (b.zIndex || 0) - (a.zIndex || 0);
       });
       const hasKids = kids.length > 0;
-      const isCollapsed = !q && hasKids && this._collapsedContainers.has(item.id);
+      const isCollapsed = !hasLayerFilter && hasKids && this._collapsedContainers.has(item.id);
       ordered.push({ w: item, depth, hasKids, isCollapsed });
       if (!isCollapsed) {
         kids.forEach((cw) => appendTree(cw, depth + 1));
@@ -8774,6 +9022,7 @@ export class ScreenDesigner {
               <option value="">全部组件</option>
               ${(this.widgets || []).map((w) => `<option value="${escH(w.id)}" ${filterWidgetId === w.id ? "selected" : ""}>${escH(this._widgetOptionLabel(w))}</option>`).join("")}
             </select>
+            <button type="button" class="btn btn-xs" id="btnIxHealthAudit" title="扫描全屏信号-槽断链、越界切页与未声明变量">🩺 体检</button>
             <button type="button" class="btn btn-xs" id="btnIxToggleWireFromModal">${this.wireViewMode ? "隐藏连线" : "⚡ 画布连线"}</button>
             <button type="button" class="btn btn-xs btn-primary" id="btnIxBrowserNew">+ 新增</button>
           </div>
@@ -9136,6 +9385,7 @@ export class ScreenDesigner {
       }
     });
 
+    document.getElementById("btnIxHealthAudit")?.addEventListener("click", () => this.openInteractionsAuditModal());
     document.getElementById("btnIxToggleWireFromModal")?.addEventListener("click", () => {
       this.wireViewMode = !this.wireViewMode;
       document.getElementById("btnBiWireView")?.classList.toggle("btn-primary", this.wireViewMode);

@@ -655,3 +655,160 @@ console.log("ROUND4_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-4 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND4_ALL_PASS" in res.stdout
+
+
+def test_round5_goal_seek_reveal_formatting_and_qt_audit_gap_runtime():
+    """第 5 轮真运行态测试：Excel 单变量求解(Goal Seek)、Word 样式检查器(Shift+F1)、Qt 信号-槽健康体检与精确像素间距排布"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'data-rrib-cmd="goalSeek"' in html
+    assert 'data-rib-cmd="revealFormat"' in html
+    assert 'id="biLayerTypeFilter"' in html and 'data-bi-mact="fixed_gap"' in html
+    assert "Shift + F1" in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Excel 模拟分析 · 单变量求解 (Goal Seek)：线性 + 非线性公式反推并自动还原原值不污染画布
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.report = {
+  config: {
+    sheets: [{
+      name: "财务测算",
+      rows: 10,
+      cols: 6,
+      cells: {
+        "0,0": { value: 10 },              // A1: 单价 (可变单元格)
+        "0,1": { value: 25 },              // B1: 数量
+        "0,2": { value: "=A1*B1+50" },     // C1: 总价 = 10*25+50 = 300
+        "1,0": { value: 2 },               // A2: 非线性自变量
+        "1,1": { value: "=A2*A2+3*A2" },   // B2: x^2 + 3x，目标 18 -> 正根 x = 3
+        "2,0": { value: 99 },              // A3: 无关单元格
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+// 1a. 线性求解：令 C1 = 550，应反推出 A1 = 20
+const gs1 = rpt._solveGoalSeek("C1", 550, "A1");
+assert.equal(gs1.ok, true);
+assert.equal(gs1.converged, true);
+assert.ok(Math.abs(gs1.solvedChangeVal - 20) < 1e-4);
+assert.equal(rpt.sheet.cells["0,0"].value, 10); // 试算后原值必须完整保留
+
+// 1b. 非线性求解：令 B2 = 18，应反推出 A2 = 3
+const gs2 = rpt._solveGoalSeek("B2", 18, "A2");
+assert.equal(gs2.ok, true);
+assert.equal(gs2.converged, true);
+assert.ok(Math.abs(gs2.solvedChangeVal - 3) < 1e-4);
+
+// 1c. 无关变量保护：C1 不依赖 A3，应返回清晰失败原因
+const gs3 = rpt._solveGoalSeek("C1", 550, "A3");
+assert.equal(gs3.ok, false);
+
+// 2. Word 样式检查器 (Reveal Formatting / Shift+F1)
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.syncToolbarUI = () => {};
+doc.renderProps = () => {};
+doc.config = {
+  page: { fontFamily: "Microsoft YaHei", fontSize: 12, lineHeight: 1.65 },
+  blocks: [
+    { id: "p1", type: "paragraph", text: "测试段落", fontSize: 16, color: "#DC2626", align: "center", firstLineIndent: 2 },
+  ],
+};
+const fmtInfo = doc._inspectBlockFormatting(doc.config.blocks[0]);
+assert.equal(fmtInfo.label, "正文段落");
+assert.equal(fmtInfo.modifiedCount, 4);
+assert.equal(fmtInfo.rows.find((r) => r.key === "fontSize").modified, true);
+assert.equal(fmtInfo.rows.find((r) => r.key === "color").modified, true);
+// 清除局部覆写后，差异数归零
+doc._clearBlockFormatOverrides(doc.config.blocks[0]);
+assert.equal(doc._inspectBlockFormatting(doc.config.blocks[0]).modifiedCount, 0);
+
+// 3. Qt 信号-槽健康体检 + 多选精确像素间距排布
+const scr = new screenMod.ScreenDesigner({});
+scr.renderInspector = () => {};
+scr._syncBottomStatusBar = () => {};
+scr.dashboard = {
+  id: 5,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    vars: { target_mw: 200 },
+    interactions: [
+      { id: "ix_ok", sourceId: "btn1", signal: "click", slot: "set_var", targetId: "__var__", params: { varKey: "target_mw", value: 300 } },
+      { id: "ix_bad_src", sourceId: "ghost_btn", signal: "click", slot: "set_text", targetId: "kpi1", params: {} },
+      { id: "ix_bad_pg", sourceId: "btn1", signal: "click", slot: "switch_page", targetId: "__page__", params: { pageIndex: 9 } },
+      { id: "ix_undef_var", sourceId: "btn1", signal: "click", slot: "set_var", targetId: "__var__", params: { varKey: "missing_var", value: 1 } },
+    ],
+    pages: [{
+      name: "主控页",
+      widgets: [
+        { id: "btn1", type: "ctrl_button", title: "按钮1", x: 50, y: 40, w: 100, h: 36, style: {} },
+        { id: "kpi1", type: "kpi", title: "指标1", x: 300, y: 40, w: 120, h: 36, style: { bindVar: "undeclared_kpi_var" } },
+        { id: "kpi2", type: "kpi", title: "指标2", x: 600, y: 40, w: 80, h: 36, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const audit = scr.auditScreenInteractions();
+assert.equal(audit.totalRules, 4);
+assert.equal(audit.brokenRuleIds.length, 2); // ix_bad_src + ix_bad_pg
+assert.ok(audit.issues.some((x) => x.kind === "broken_source"));
+assert.ok(audit.issues.some((x) => x.kind === "invalid_page"));
+assert.ok(audit.issues.some((x) => x.kind === "undeclared_var"));
+assert.ok(audit.issues.some((x) => x.kind === "undeclared_bindvar"));
+
+// 固定像素间距水平排布（12px）：btn1(x=50,w=100) -> kpi1(x=162,w=120) -> kpi2(x=294,w=80)
+scr.multiSelected = new Set(["kpi2", "btn1", "kpi1"]);
+const movedCnt = scr.distributeSelectionWithGap("h", 12);
+assert.equal(movedCnt, 3);
+assert.equal(scr.widgets.find((x) => x.id === "btn1").x, 50);
+assert.equal(scr.widgets.find((x) => x.id === "kpi1").x, 162);
+assert.equal(scr.widgets.find((x) => x.id === "kpi2").x, 294);
+
+console.log("ROUND5_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-5 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND5_ALL_PASS" in res.stdout
