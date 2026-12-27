@@ -3299,6 +3299,7 @@ export class DocDesigner {
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         item("tableToBullets", "≡ 转为结构化条目列表"),
         item("resetTblFmt", "🧹 清除表格多余格式"),
+        item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3356,6 +3357,7 @@ export class DocDesigner {
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         item("tableToBullets", "≡ 转为结构化条目列表"),
         item("resetTblFmt", "🧹 清除表格多余格式"),
+        item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3411,6 +3413,7 @@ export class DocDesigner {
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         item("tableToBullets", "≡ 转为结构化条目列表"),
         item("resetTblFmt", "🧹 清除表格多余格式"),
+        item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4709,6 +4712,9 @@ export class DocDesigner {
       return;
     } else if (act === "resetTblFmt") {
       const res = this._resetStaticTableFormatting(bid, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "hlColMinMax") {
+      const res = this._highlightTableColMinMax(bid, sel.c1, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
@@ -19413,6 +19419,7 @@ export class DocDesigner {
       { id: "merge_broken", label: "智能合并 PDF/网页复制导致的段落硬断行", kbd: "", kw: "合并 断行 换行 pdf 粘贴", run: () => this._mergeBrokenParagraphLines() },
       { id: "renumber_prefixes", label: "按章节重编正文错乱手写序号 (1. / （1） / 一、)", kbd: "", kw: "序号 编号 重排 列表", run: () => this._renumberParagraphPrefixes() },
       { id: "deep_clean_space", label: "深度净化全文冗余空格与不可见零宽字符", kbd: "", kw: "空白 空格 零宽 净化 清理", run: () => this._deepCleanDocumentWhitespace() },
+      { id: "remove_all_empty", label: "一键删除全文所有纯空白段落 (保护封面与书签)", kbd: "", kw: "空段落 空行 删除 清理 empty", run: () => this._removeAllEmptyParagraphs() },
       { id: "smart_punct", label: "中文智能标点规范 (半角转全角并保护小数/表达式)", kbd: "", kw: "标点 中文 全角 半角", run: () => this._smartPunctDocument() },
       { id: "cjk_space", label: "中英文与数字之间自动插入规范半角空格", kbd: "", kw: "中英 空格 排版 盘古", run: () => this._autoSpaceDocumentCjk() },
       { id: "body_indent2", label: "一键切换全文正文段落 2 字符首行缩进", kbd: "", kw: "缩进 首行 正文 2字符", run: () => this._toggleAllBodyFirstLineIndent() },
@@ -19709,6 +19716,85 @@ export class DocDesigner {
       });
       close();
     };
+  }
+
+  /**
+   * 借鉴 Word 正式排版收尾：一键删除全文全部纯空白段落（保护封面占位段与含书签段，单步撤销）
+   */
+  _removeAllEmptyParagraphs() {
+    if (this.locked) { showToast("当前文档已锁定，无法清理空段落", "warn"); return { removedCount: 0 }; }
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || !blks.length) return { removedCount: 0 };
+    const isRemovableEmpty = (b) => {
+      if (!b || b.type !== "paragraph") return false;
+      if (b.bookmark || String(b.id || "").startsWith("b_cov_")) return false;
+      return String(b.text || "").trim() === "" && !b.html;
+    };
+    const next = blks.filter((b) => !isRemovableEmpty(b));
+    const removedCount = blks.length - next.length;
+    if (!removedCount) {
+      showToast("当前文档无多余纯空白段落", "info");
+      return { removedCount: 0 };
+    }
+    this._pushUndo?.(`删除全部纯空白段落 (${removedCount} 段)`);
+    this.config.blocks = next.length ? next : [{ id: `b_p_${Date.now().toString(36)}`, type: "paragraph", text: "" }];
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已清理 ${removedCount} 个纯空白段落`, "ok");
+    return { removedCount };
+  }
+
+  /**
+   * 借鉴数据报告重点突出：一键标亮静态表格指定数值列的最大值（淡绿加粗）与最小值（淡红加粗），跳过首行表头与公式汇总行（导出 .docx 原生保留底纹，单步撤销）
+   */
+  _highlightTableColMinMax(bid, colIdx = 0, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法标亮表格极值", "warn"); return { ok: false }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    const cIdx = Math.max(0, Math.min(cols - 1, Number(colIdx || 0)));
+    const startRow = opts.keepHeader === false ? 0 : 1;
+    const nums = [];
+    for (let r = startRow; r < rows; r++) {
+      const cell = g.cells[`${r},${cIdx}`];
+      if (!cell || cell.formula) continue;
+      // 跳过表尾「合计/总计」汇总行
+      const firstTxt = String(g.cells[`${r},0`]?.display ?? "").trim();
+      if (r === rows - 1 && /^(合计|总计|小计|汇总)$/.test(firstTxt)) continue;
+      const raw = String(cell.display ?? cell.value ?? "").trim();
+      if (!raw) continue;
+      const n = Number(raw.replace(/[,¥$￥%\s]/g, ""));
+      if (Number.isFinite(n)) nums.push({ r, val: n, cell });
+    }
+    if (nums.length < 2) {
+      showToast(`第 ${cIdx + 1} 列有效数值不足 2 行，无法标亮最大/最小值`, "info");
+      return { ok: false };
+    }
+    const maxVal = Math.max(...nums.map((x) => x.val));
+    const minVal = Math.min(...nums.map((x) => x.val));
+    if (maxVal === minVal) {
+      showToast(`第 ${cIdx + 1} 列数值全部相等 (${maxVal})`, "info");
+      return { ok: false };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`标亮表格第 ${cIdx + 1} 列最大/最小值`);
+    const maxRows = [];
+    const minRows = [];
+    nums.forEach(({ r, val, cell }) => {
+      if (val === maxVal) {
+        cell.style = { ...(cell.style || { border: true }), bg: "#DCFCE7", color: "#15803D", bold: true };
+        maxRows.push(r);
+      } else if (val === minVal) {
+        cell.style = { ...(cell.style || { border: true }), bg: "#FEE2E2", color: "#B91C1C", bold: true };
+        minRows.push(r);
+      }
+    });
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已标亮第 ${cIdx + 1} 列最大值 (${maxVal}) 与最小值 (${minVal})`, "ok");
+    }
+    return { ok: true, maxVal, minVal, maxRows, minRows };
   }
 
   /**

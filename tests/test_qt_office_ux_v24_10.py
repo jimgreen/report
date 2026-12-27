@@ -4644,3 +4644,227 @@ console.log("ROUND24_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "年度电力运行白皮书" in xml_s and 'w:type="page"' in xml_s
+
+
+def test_round25_qt_fillh_cleanup_sheet_rulehl_clear_and_doc_rmempty_minmax_e2e():
+    """第 25 轮全栈真运行态与真导出测试：Qt 铺满画布高与工程孤立资产清理、Excel 按条件高亮真 .xlsx 反读与清格式/批注、Word 删全部空段与表格极值标亮真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 等高平分铺满画布高度 + 工程孤立资产安全清理（孤立变量 + 断链联动 + 空壳子页 + switch_page 同步）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 25,
+  config: {
+    canvas: { width: 1280, height: 600 },
+    vars: { used_v: 1, dead_v: 0 },
+    interactions: [
+      { id: "ix_ok", sourceId: "k1", signal: "click", slot: "switch_page", targetId: "__page__", params: { pageIndex: 2 } },
+      { id: "ix_dead", sourceId: "deleted_btn", signal: "click", slot: "set_var", targetId: "", params: { varName: "used_v", value: 2 } },
+    ],
+    pages: [
+      {
+        name: "主屏",
+        widgets: [
+          { id: "k2", type: "kpi", title: "卡2", x: 30, y: 200, w: 220, h: 100, style: {} },
+          { id: "k1", type: "kpi", title: "卡1", x: 20, y: 50, w: 220, h: 90, style: { bindVar: "used_v" } },
+        ],
+      },
+      { name: "空壳页", widgets: [] },
+      { name: "运行页", widgets: [{ id: "p3_w", type: "kpi", title: "运行指标", x: 20, y: 20, w: 200, h: 90, style: {} }] },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["k1", "k2"]);
+const fh = scr.stretchSelectionToCanvasHeight({ margin: 20, gap: 10 });
+assert.equal(fh.ok, true);
+// usable = 600 - 40 - 10 = 550 -> 275, 275
+const k1 = scr.widgets.find((w) => w.id === "k1");
+const k2 = scr.widgets.find((w) => w.id === "k2");
+assert.equal(k1.x, 20); assert.equal(k1.y, 20); assert.equal(k1.h, 275);
+assert.equal(k2.x, 20); assert.equal(k2.y, 305); assert.equal(k2.h, 275);
+
+const cln = scr.cleanupUnusedScreenAssets({ cleanVars: true, cleanBrokenIx: true, cleanEmptyPages: true });
+assert.equal(cln.removedVars, 1);
+assert.equal(cln.removedIx, 1);
+assert.equal(cln.removedPages, 1);
+assert.equal(scr.dashboard.config.vars.dead_v, undefined);
+assert.equal(scr.dashboard.config.vars.used_v, 1);
+assert.equal(scr.dashboard.config.pages.length, 2);
+// 原 pageIndex=2 同步修正为 1
+assert.equal(scr.dashboard.config.interactions[0].params.pageIndex, 1);
+
+// 2. Excel 按条件规则快速高亮 + 清除格式（保留值/公式）& 清空批注
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 25,
+  config: {
+    sheets: [{
+      name: "越限监测",
+      rows: 5,
+      cols: 3,
+      cells: {
+        "0,0": { value: "节点" }, "0,1": { value: "温度" },
+        "1,0": { value: "甲" },   "1,1": { value: 95, comment: "高温预警" },
+        "2,0": { value: "乙" },   "2,1": { value: 60 },
+        "3,0": { value: "丙" },   "3,1": { value: 88, comment: "偏高" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 1 };
+const hr = rpt._highlightSelectionByRule("gte", 85, "red");
+assert.equal(hr.ok, true);
+assert.deepEqual(hr.cells, ["B2", "B4"]);
+assert.equal(rpt.sheet.cells["1,1"].style.bg, "#FEE2E2");
+assert.equal(rpt.sheet.cells["2,1"].style, undefined);
+
+const cf = rpt._clearSelectionFormattingOnly();
+assert.equal(cf.clearedCount, 2);
+assert.equal(rpt.sheet.cells["1,1"].style, undefined);
+assert.equal(rpt.sheet.cells["1,1"].value, 95); // 数值完整保留
+
+const cc = rpt._clearSelectionComments();
+assert.equal(cc.clearedCount, 2);
+assert.equal(rpt.sheet.cells["1,1"].comment, undefined);
+
+// 3. Word 删除全部纯空白段落（保护封面占位与书签）+ 静态表格数值列最大/最小值标亮（跳过表头与合计行）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "b_cov_sp1", type: "paragraph", text: "" },          // 封面占位段受保护
+    { id: "p_bm", type: "paragraph", text: "", bookmark: "k" }, // 书签段受保护
+    { id: "p_e1", type: "paragraph", text: "   " },             // 删除
+    { id: "p_ok", type: "paragraph", text: "有效正文" },
+    { id: "p_e2", type: "paragraph", text: "" },                // 删除
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 5,
+        cols: 2,
+        cells: {
+          "0,0": { display: "机组" }, "0,1": { display: "出力" },
+          "1,0": { display: "1#" },   "1,1": { display: "120" },
+          "2,0": { display: "2#" },   "2,1": { display: "360" },
+          "3,0": { display: "3#" },   "3,1": { display: "85" },
+          "4,0": { display: "合计" }, "4,1": { display: "565", formula: "=SUM(ABOVE)" },
+        },
+      },
+    },
+  ],
+};
+const re = doc._removeAllEmptyParagraphs();
+assert.equal(re.removedCount, 2);
+assert.equal(doc.config.blocks.length, 4);
+
+const mm = doc._highlightTableColMinMax("t1", 1);
+assert.equal(mm.ok, true);
+assert.equal(mm.maxVal, 360);
+assert.equal(mm.minVal, 85);
+assert.deepEqual(mm.maxRows, [2]);
+assert.deepEqual(mm.minRows, [3]);
+const tg = doc.config.blocks.find((b) => b.id === "t1").staticGrid;
+assert.equal(tg.cells["2,1"].style.bg, "#DCFCE7");
+assert.equal(tg.cells["3,1"].style.bg, "#FEE2E2");
+assert.equal(tg.cells["4,1"].style, undefined); // 合计行未误标
+
+console.log("ROUND25_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-25 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND25_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 条件高亮真 .xlsx 底色反读 + Word 表格极值标亮真 .docx 底纹反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "规则",
+            "rows": 2, "cols": 2,
+            "cells": {
+                "0,0": {"value": "节点"}, "0,1": {"value": "温度"},
+                "1,0": {"value": "甲"}, "1,1": {"value": 95, "style": {"bg": "#FEE2E2", "color": "#B91C1C", "bold": True}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["B2"].fill.start_color.rgb.endswith("FEE2E2")
+    assert ws["B2"].font.color.rgb.endswith("B91C1C")
+
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "极值表",
+            "staticGrid": {
+                "rows": 3, "cols": 2,
+                "cells": {
+                    "0,0": {"display": "机组"}, "0,1": {"display": "出力"},
+                    "1,0": {"display": "2#"}, "1,1": {"display": "360", "style": {"bg": "#DCFCE7", "color": "#15803D", "bold": True}},
+                    "2,0": {"display": "3#"}, "2,1": {"display": "85", "style": {"bg": "#FEE2E2", "color": "#B91C1C", "bold": True}},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("minmax_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert 'w:fill="DCFCE7"' in xml_s and 'w:fill="FEE2E2"' in xml_s

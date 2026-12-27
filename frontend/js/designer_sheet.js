@@ -15238,6 +15238,9 @@ export class SheetDesigner {
       { id: "unhide_all", label: "一键恢复显示全表全部隐藏行与列", kbd: "", kw: "取消隐藏 恢复 显示 隐藏 unhide", run: () => this._unhideAllRowsAndCols() },
       { id: "pos_neg_color", label: "选区正负涨跌/偏差一键红绿配色", kbd: "", kw: "正负 涨跌 红绿 偏差 配色 颜色", run: () => this._openPosNegColorModal() },
       { id: "quick_num_fmt", label: "选区快捷数字格式预设 (千分位/货币/百分比)", kbd: "", kw: "数字格式 千分位 货币 两位小数 百分比 format", run: () => this._openQuickNumFmtModal() },
+      { id: "hl_by_rule", label: "按条件规则快速高亮单元格 (> / < / == / 包含)", kbd: "", kw: "条件 高亮 规则 大于 小于 包含 highlight rule", run: () => this._openHighlightByRuleModal() },
+      { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
+      { id: "clear_comments", label: "一键清空选区全部批注", kbd: "", kw: "清除批注 删除批注 comment", run: () => this._clearSelectionComments() },
       { id: "color_scale", label: "选区热力三色阶着色 (Heatmap)", kbd: "", kw: "热力 色阶 配色 颜色 heatmap", run: () => this._openColorScaleModal() },
       { id: "formula_audit", label: "生成全工作簿「公式审计清单」新表", kbd: "", kw: "公式 清单 审计 绑定 audit", run: () => this._buildFormulaAuditSheet() },
       { id: "growth_rate", label: "派生环比增长率列 (MoM %)", kbd: "", kw: "环比 增速 增长率 同比 percent", run: () => this._addGrowthRateColumn() },
@@ -15627,6 +15630,171 @@ export class SheetDesigner {
       this._applyNumberFormatPreset(mask.querySelector("#sqnfFmt").value);
       close();
     };
+  }
+
+  /**
+   * 借鉴 Excel 条件格式「突出显示单元格规则」：按 > / >= / < / <= / == / contains 一键为选区命中格着色（导出 .xlsx 同步保留，单步撤销）
+   */
+  _highlightSelectionByRule(op = "gt", threshold = 0, colorKey = "red") {
+    if (!this.sheet) return null;
+    const validOps = new Set(["gt", "gte", "lt", "lte", "eq", "contains"]);
+    const ruleOp = validOps.has(op) ? op : "gt";
+    const palettes = {
+      red: { bg: "#FEE2E2", color: "#B91C1C" },
+      green: { bg: "#DCFCE7", color: "#15803D" },
+      amber: { bg: "#FEF3C7", color: "#B45309" },
+      blue: { bg: "#DBEAFE", color: "#1D4ED8" },
+    };
+    const pal = palettes[colorKey] || palettes.red;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const numThr = Number(threshold);
+    const strThr = String(threshold ?? "").trim().toLowerCase();
+
+    const hits = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        let raw = this.getCell(r, c)?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+          if (ev !== null && ev !== undefined) raw = ev;
+        }
+        let matched = false;
+        if (ruleOp === "contains") {
+          matched = strThr !== "" && String(raw).toLowerCase().includes(strThr);
+        } else {
+          const n = Number(String(raw).replace(/[,¥$￥%\s]/g, ""));
+          if (Number.isFinite(n) && Number.isFinite(numThr)) {
+            if (ruleOp === "gt") matched = n > numThr;
+            else if (ruleOp === "gte") matched = n >= numThr;
+            else if (ruleOp === "lt") matched = n < numThr;
+            else if (ruleOp === "lte") matched = n <= numThr;
+            else if (ruleOp === "eq") matched = n === numThr;
+          } else if (ruleOp === "eq") {
+            matched = String(raw).trim().toLowerCase() === strThr;
+          }
+        }
+        if (matched) hits.push({ r, c });
+      }
+    }
+    if (!hits.length) {
+      showToast("选区无符合该条件的单元格", "info");
+      return { ok: true, matchedCount: 0, cells: [] };
+    }
+    this.snapshot(`按条件规则高亮 (${hits.length} 格)`);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    hits.forEach(({ r, c }) => {
+      const k = `${r},${c}`;
+      const prev = cells[k] || {};
+      cells[k] = { ...prev, style: { ...(prev.style || {}), bg: pal.bg, color: pal.color, bold: true } };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已按条件高亮 ${hits.length} 个命中单元格`, "ok");
+    return { ok: true, matchedCount: hits.length, cells: hits.map((h) => `${colToLetters(h.c)}${h.r + 1}`) };
+  }
+
+  /** 打开 Excel 风格「按条件规则快速高亮」弹窗 */
+  _openHighlightByRuleModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetHlRuleModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetHlRuleModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按条件规则快速高亮</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="shlrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <select class="ctrl-select" id="shlrOp" style="width:128px;">
+              <option value="gt">大于 (&gt;)</option>
+              <option value="gte">大于等于 (&gt;=)</option>
+              <option value="lt">小于 (&lt;)</option>
+              <option value="lte">小于等于 (&lt;=)</option>
+              <option value="eq">等于 (==)</option>
+              <option value="contains">包含文本</option>
+            </select>
+            <input class="ctrl-input mono" id="shlrVal" placeholder="阈值或文本..." style="flex:1;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">高亮配色</label>
+            <select class="ctrl-select" id="shlrCol" style="flex:1;">
+              <option value="red">浅红底 + 深红字（警示）</option>
+              <option value="green">浅绿底 + 深绿字（达标）</option>
+              <option value="amber">浅黄底 + 琥珀字（关注）</option>
+              <option value="blue">浅蓝底 + 深蓝字（强调）</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="shlrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="shlrRun">立即高亮</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#shlrClose").onclick = close;
+    mask.querySelector("#shlrCancel").onclick = close;
+    mask.querySelector("#shlrRun").onclick = () => {
+      const val = mask.querySelector("#shlrVal").value;
+      if (val === "") { showToast("请输入阈值或关键字", "info"); return; }
+      this._highlightSelectionByRule(mask.querySelector("#shlrOp").value, val, mask.querySelector("#shlrCol").value);
+      close();
+    };
+    setTimeout(() => mask.querySelector("#shlrVal")?.focus(), 10);
+  }
+
+  /** 一键清除选区所有视觉格式（底色/字色/加粗/数字格式），严格保留数值、公式与批注（单步撤销） */
+  _clearSelectionFormattingOnly() {
+    if (!this.sheet) return { clearedCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const targets = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (cell && cell.style && Object.keys(cell.style).length) targets.push(cell);
+      }
+    }
+    if (!targets.length) {
+      showToast("选区暂无可清除的单元格样式", "info");
+      return { clearedCount: 0 };
+    }
+    this.snapshot(`清除选区格式 (${targets.length} 格)`);
+    targets.forEach((cell) => { delete cell.style; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已清除 ${targets.length} 个单元格的样式格式（数值与公式已保留）`, "ok");
+    return { clearedCount: targets.length };
+  }
+
+  /** 一键清空选区全部单元格批注（单步撤销） */
+  _clearSelectionComments() {
+    if (!this.sheet) return { clearedCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const targets = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (cell && cell.comment) targets.push(cell);
+      }
+    }
+    if (!targets.length) {
+      showToast("选区暂无批注可清除", "info");
+      return { clearedCount: 0 };
+    }
+    this.snapshot(`清空选区批注 (${targets.length} 格)`);
+    targets.forEach((cell) => { delete cell.comment; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已清空 ${targets.length} 个单元格批注`, "ok");
+    return { clearedCount: targets.length };
   }
 
   /**

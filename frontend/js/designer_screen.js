@@ -5648,6 +5648,8 @@ export class ScreenDesigner {
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
       { id: "fill_canvas_w", label: "多选顶层组件等宽平分铺满画布宽度", kbd: "", kw: "铺满 平分 等宽 画布", run: () => this.stretchSelectionToCanvasWidth() },
+      { id: "fill_canvas_h", label: "多选顶层组件等高平分铺满画布高度", kbd: "", kw: "铺满 平分 等高 纵向 画布", run: () => this.stretchSelectionToCanvasHeight() },
+      { id: "cleanup_assets", label: "大屏工程瘦身：清理孤立变量、断链联动与空子页", kbd: "", kw: "瘦身 清理 孤立 变量 断链 空页 cleanup", run: () => this.openCleanupAssetsModal() },
       { id: "scale_group", label: "按比例整体缩放多选组合 (0.75× ~ 1.5×)", kbd: "", kw: "缩放 等比 组合 放大 缩小 scale", run: () => this.openScaleSelectionModal() },
       { id: "reset_colors", label: "一键清除硬编码颜色还原当前主题皮肤", kbd: "", kw: "还原 主题 皮肤 清除颜色 reset color", run: () => this.resetInlineColorsToTheme("all") },
       { id: "normalize_z", label: "按角色一键规范全页图层 Z-Order 叠放次序", kbd: "", kw: "图层 层级 zindex 叠放 背景 弹窗", run: () => this.normalizeZOrderByLayerRole() },
@@ -5967,6 +5969,175 @@ export class ScreenDesigner {
       close();
     };
     setTimeout(() => mask.querySelector("#broOld")?.focus(), 10);
+  }
+
+  /**
+   * 借鉴大屏侧栏纵向自适应排版：将多选顶层未锁定组件按从上到下等高平分铺满画布高度并左对齐（单步撤销）
+   */
+  stretchSelectionToCanvasHeight(opts = {}) {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.parentId && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个顶层未锁定组件再执行铺满画布高度", "info");
+      return { ok: false, count: 0, eachH: 0 };
+    }
+    const cfg = this.dashboard?.config || {};
+    const ch = Math.max(240, Number(cfg.canvas?.height || cfg.height || 720));
+    const margin = Math.max(0, Math.round(Number(opts.margin ?? 16)));
+    const gap = Math.max(0, Math.round(Number(opts.gap ?? 12)));
+    const sorted = [...list].sort((a, b) => Number(a.y || 0) - Number(b.y || 0));
+    const leftX = Math.min(...sorted.map((w) => Number(w.x || 0)));
+    const usable = Math.max(sorted.length * 32, ch - margin * 2 - gap * (sorted.length - 1));
+    const eachH = Math.floor(usable / sorted.length);
+    const rem = usable - eachH * sorted.length;
+
+    this.snapshot(`等高平分铺满画布高 (${sorted.length} 项)`);
+    let curY = margin;
+    sorted.forEach((w, idx) => {
+      const hPx = idx === sorted.length - 1 ? eachH + rem : eachH;
+      w.x = Math.round(leftX);
+      w.y = curY;
+      w.h = hPx;
+      curY += hPx + gap;
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${sorted.length} 个组件等高平分铺满 ${ch}px 画布（每项 ${eachH}px）`, "ok");
+    return { ok: true, count: sorted.length, eachH, canvasHeight: ch };
+  }
+
+  /**
+   * 借鉴 IDE 工程瘦身：清理大屏孤立未用内存变量、断链信号-槽规则及空壳子页（至少保留 1 页，单步可撤销）
+   */
+  cleanupUnusedScreenAssets(opts = {}) {
+    if (!this.dashboard?.config) return { removedVars: 0, removedIx: 0, removedPages: 0 };
+    const cfg = this.dashboard.config;
+    const cleanVars = opts.cleanVars !== false;
+    const cleanBrokenIx = opts.cleanBrokenIx !== false;
+    const cleanEmptyPages = Boolean(opts.cleanEmptyPages);
+
+    const varAudit = this.inspectMemoryVarsUsage();
+    const unusedVarNames = cleanVars
+      ? varAudit.items.filter((v) => v.status === "unused").map((v) => v.name)
+      : [];
+
+    const allWidgetIds = new Set((this.pages || []).flatMap((p) => (p.widgets || []).map((w) => w.id)));
+    const ixList = Array.isArray(cfg.interactions) ? cfg.interactions : [];
+    const brokenIxIds = new Set();
+    if (cleanBrokenIx) {
+      ixList.forEach((ix) => {
+        if (!ix) return;
+        const srcOk = !ix.sourceId || ix.sourceId.startsWith("__") || allWidgetIds.has(ix.sourceId);
+        const tgtOk = !ix.targetId || ix.targetId.startsWith("__") || allWidgetIds.has(ix.targetId);
+        if (!srcOk || !tgtOk) brokenIxIds.add(ix.id || ix);
+      });
+    }
+
+    const pages = this.pages || [];
+    const emptyPageIndices = [];
+    if (cleanEmptyPages && pages.length > 1) {
+      pages.forEach((pg, idx) => {
+        if ((!pg.widgets || pg.widgets.length === 0) && (pages.length - emptyPageIndices.length) > 1) {
+          emptyPageIndices.push(idx);
+        }
+      });
+    }
+
+    if (!unusedVarNames.length && !brokenIxIds.size && !emptyPageIndices.length) {
+      showToast("当前大屏无多余孤立资产，无需清理", "ok");
+      return { removedVars: 0, removedIx: 0, removedPages: 0 };
+    }
+
+    if (opts.dryRun) {
+      return { removedVars: unusedVarNames.length, removedIx: brokenIxIds.size, removedPages: emptyPageIndices.length, unusedVarNames };
+    }
+
+    this.snapshot(`大屏工程瘦身 (变量-${unusedVarNames.length} / 联动-${brokenIxIds.size} / 空页-${emptyPageIndices.length})`);
+    // 1. 删除孤立内存变量
+    if (unusedVarNames.length) {
+      const deadSet = new Set(unusedVarNames);
+      const deadBase = new Set(unusedVarNames.map((n) => (n.startsWith("global.") ? n.slice(7) : n)));
+      if (cfg.vars && typeof cfg.vars === "object") {
+        Object.keys(cfg.vars).forEach((k) => { if (deadSet.has(k) || deadBase.has(k)) delete cfg.vars[k]; });
+      }
+      if (Array.isArray(cfg.varSchema)) {
+        cfg.varSchema = cfg.varSchema.filter((m) => !m || (!deadSet.has(m.name) && !deadBase.has(String(m.name || "").replace(/^global\./, ""))));
+      }
+    }
+    // 2. 删除断链联动
+    if (brokenIxIds.size) {
+      cfg.interactions = ixList.filter((ix) => !brokenIxIds.has(ix?.id || ix));
+    }
+    // 3. 删除空子页并同步 switch_page 索引
+    if (emptyPageIndices.length) {
+      const rmSet = new Set(emptyPageIndices);
+      const idxMap = new Map();
+      let ni = 0;
+      pages.forEach((_, oi) => { if (!rmSet.has(oi)) idxMap.set(oi, ni++); });
+      cfg.pages = pages.filter((_, oi) => !rmSet.has(oi));
+      this.activePageIdx = idxMap.has(this.activePageIdx) ? idxMap.get(this.activePageIdx) : 0;
+      (cfg.interactions || []).forEach((ix) => {
+        if (ix?.slot === "switch_page" && ix.params && Number.isFinite(Number(ix.params.pageIndex))) {
+          const oldI = Number(ix.params.pageIndex);
+          ix.params.pageIndex = idxMap.has(oldI) ? idxMap.get(oldI) : 0;
+        }
+      });
+    }
+
+    this.renderAll?.();
+    showToast(`瘦身完成：清理孤立变量 ${unusedVarNames.length} 个、断链联动 ${brokenIxIds.size} 条、空子页 ${emptyPageIndices.length} 页`, "ok");
+    return { removedVars: unusedVarNames.length, removedIx: brokenIxIds.size, removedPages: emptyPageIndices.length };
+  }
+
+  /** 打开高危确认弹窗：「大屏工程瘦身与孤立资产清理」 */
+  openCleanupAssetsModal() {
+    if (!this.dashboard) return;
+    const pre = this.cleanupUnusedScreenAssets({ cleanVars: true, cleanBrokenIx: true, cleanEmptyPages: true, dryRun: true });
+    const old = document.getElementById("biCleanupAssetsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biCleanupAssetsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>大屏工程瘦身与孤立资产清理</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bcaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="bcaVars" ${pre.removedVars ? "checked" : ""} />
+            <span>清理零读写孤立内存变量 <b class="mono">(${pre.removedVars})</b></span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="bcaIx" ${pre.removedIx ? "checked" : ""} />
+            <span>清理源/目标已失效的断链信号-槽联动 <b class="mono">(${pre.removedIx})</b></span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="bcaPages" />
+            <span>删除无任何组件的空壳子页（至少保留 1 页）<b class="mono">(${pre.removedPages})</b></span>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bcaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-danger" id="bcaRun">确认清理</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bcaClose").onclick = close;
+    mask.querySelector("#bcaCancel").onclick = close;
+    mask.querySelector("#bcaCancel").focus();
+    mask.querySelector("#bcaRun").onclick = () => {
+      this.cleanupUnusedScreenAssets({
+        cleanVars: mask.querySelector("#bcaVars").checked,
+        cleanBrokenIx: mask.querySelector("#bcaIx").checked,
+        cleanEmptyPages: mask.querySelector("#bcaPages").checked,
+      });
+      close();
+    };
   }
 
   /**
@@ -8789,6 +8960,7 @@ export class ScreenDesigner {
         { id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" },
         { id: "grid_arrange", label: "⊞ 自由画布宫格排布…" },
         { id: "fill_canvas_w", label: "↔ 等宽平分铺满画布宽度" },
+        { id: "fill_canvas_h", label: "↕ 等高平分铺满画布高度" },
         { id: "scale_group", label: "⤢ 等比缩放选中组合…" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
@@ -9070,6 +9242,8 @@ export class ScreenDesigner {
         this.openGridArrangeModal();
       } else if (act === "fill_canvas_w") {
         this.stretchSelectionToCanvasWidth();
+      } else if (act === "fill_canvas_h") {
+        this.stretchSelectionToCanvasHeight();
       } else if (act === "scale_group") {
         this.openScaleSelectionModal();
       } else if (act === "wrap_dialog") {
