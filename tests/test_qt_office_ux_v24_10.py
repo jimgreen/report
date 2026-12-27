@@ -7795,3 +7795,17 @@ console.log("AUDIT_CLOSURE_NODE_PASS");
             if not re.search(rf"^\s*(?:async\s+)?{re.escape(m)}\s*\(", src_txt, re.M)
         ]
         assert not missing, f"{fname} 命令面板存在未定义方法引用: {missing}"
+
+    # 7. 全局 CSS 必须完整定义弹窗表单 .input-sm 主题样式，且三端所有弹窗 DOM #id 绑定零错配
+    app_css = (ROOT / "frontend" / "css" / "app.css").read_text(encoding="utf-8")
+    assert ".input-sm" in app_css and ".input-sm:focus" in app_css
+    for fname in ("designer_screen.js", "designer_sheet.js", "designer_doc.js"):
+        src_txt = (ROOT / "frontend" / "js" / fname).read_text(encoding="utf-8")
+        parts = re.split(r"(?=\n  (?:async )?[_a-zA-Z0-9]+\([^)]*\)\s*\{)", src_txt)
+        for part in parts:
+            if "modal-backdrop open" not in part:
+                continue
+            def_ids = set(re.findall(r'id="([A-Za-z0-9_-]+)"', part))
+            qry_ids = set(re.findall(r'querySelector\("#([A-Za-z0-9_-]+)"\)', part))
+            miss_ids = sorted(qry_ids - def_ids)
+            assert not miss_ids, f"{fname} 弹窗存在未定义 DOM ID 引用: {miss_ids}"

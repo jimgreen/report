@@ -316,13 +316,14 @@ body.layout-resizing { cursor: col-resize !important; user-select: none; }
 .btn-xs { height: 22px; padding: 0 6px; font-size: 11.5px; }
 .btn-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 
-.ctrl-input, .ctrl-select, .ctrl-textarea {
+.ctrl-input, .ctrl-select, .ctrl-textarea, .input-sm {
   height: 26px; padding: 0 7px; border: 1px solid var(--border-color); border-radius: var(--radius-btn);
   background: var(--bg-elevated); color: var(--text-primary); font-family: inherit; font-size: 12.5px;
-  outline: none; min-width: 0;
+  outline: none; min-width: 0; box-sizing: border-box;
 }
-.ctrl-select { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ctrl-input:focus, .ctrl-select:focus, .ctrl-textarea:focus { border-color: var(--accent); }
+.ctrl-select, select.input-sm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.modal-body .input-sm { width: 100%; }
+.ctrl-input:focus, .ctrl-select:focus, .ctrl-textarea:focus, .input-sm:focus { border-color: var(--accent); }
 .ctrl-textarea { height: auto; padding: 6px 8px; resize: vertical; line-height: 1.45; }
 .ctrl-color { width: 26px; height: 24px; padding: 1px; border: 1px solid var(--border-color); border-radius: 3px; background: var(--bg-elevated); cursor: pointer; }
 
