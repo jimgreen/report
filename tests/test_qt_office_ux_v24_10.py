@@ -5403,3 +5403,262 @@ console.log("ROUND27_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "Heading2" in xml_s and "Heading3" in xml_s and "1,234.50" in xml_s
+
+
+def test_round28_qt_wrap_tabs_rebind_sheet_split_toc_and_doc_captions_brackets_e2e():
+    """第 28 轮全栈真运行态与真导出测试：Qt 封装 QTabWidget 与跨页批量换字段名、Excel 拆分数值+单位与工作簿目录索引表真 .xlsx 反读、Word 图表题注按序重编与混用括号对称规范真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 封装多选组件为 ctrl_tab_container + 跨子页批量重绑定字段名
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 28,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [
+      {
+        name: "总览页",
+        widgets: [
+          { id: "c1", type: "line", title: "有功趋势", dataset: "ds_p", xField: "ts", yField: "power_kw", yFields: ["power_kw", "reactive_kvar"], x: 40, y: 60, w: 420, h: 240, style: {} },
+          { id: "c2", type: "bar", title: "负荷对比", dataset: "ds_p", xField: "ts", yField: "power_kw", x: 500, y: 60, w: 400, h: 240, style: {} },
+        ],
+      },
+      {
+        name: "明细页",
+        widgets: [
+          { id: "t1", type: "table", title: "明细表", dataset: "ds_p", columns: ["ts", { field: "power_kw", label: "功率" }], x: 20, y: 20, w: 600, h: 300, style: {} },
+          { id: "o1", type: "kpi", title: "其他源", dataset: "ds_other", valueField: "power_kw", x: 640, y: 20, w: 200, h: 100, style: {} },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["c1", "c2"]);
+const wt = scr.wrapSelectionAsTabContainer({ title: "运行曲线页签" });
+assert.equal(wt.ok, true);
+assert.equal(wt.tabCount, 2);
+const tabBox = scr.widgets.find((w) => w.id === wt.containerId);
+assert.equal(tabBox.type, "ctrl_tab_container");
+assert.equal(tabBox.style.tabs.length, 2);
+assert.equal(tabBox.style.tabs[0].label, "有功趋势");
+assert.equal(tabBox.style.tabs[1].label, "负荷对比");
+assert.equal(tabBox.style.activeTab, "tab_1");
+const wC1 = scr.widgets.find((w) => w.id === "c1");
+const wC2 = scr.widgets.find((w) => w.id === "c2");
+assert.equal(wC1.parentId, wt.containerId);
+assert.equal(wC1.parentTab, "tab_1");
+assert.equal(wC2.parentId, wt.containerId);
+assert.equal(wC2.parentTab, "tab_2");
+
+// 限定 ds_p 跨两页批量把 power_kw 重绑定为 active_mw，不误伤 ds_other
+const rb = scr.batchRebindFieldName("power_kw", "active_mw", { dataset: "ds_p" });
+assert.equal(rb.ok, true);
+assert.equal(rb.fieldHits, 4); // c1.yField + c1.yFields[0] + c2.yField + t1.columns[1].field
+assert.equal(wC1.yField, "active_mw");
+assert.deepEqual(wC1.yFields, ["active_mw", "reactive_kvar"]);
+assert.equal(wC2.yField, "active_mw");
+assert.equal(scr.pages[1].widgets[0].columns[1].field, "active_mw");
+assert.equal(scr.pages[1].widgets[1].valueField, "power_kw"); // 其他数据集受保护
+
+// 2. Excel 拆分「数值+单位」为纯数值列与单位列 + 跨工作表生成/刷新「目录」总览表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 28,
+  config: {
+    sheets: [
+      {
+        name: "负荷台账",
+        rows: 5,
+        cols: 4,
+        cells: {
+          "0,0": { value: "出力读数", style: { bold: true } },
+          "1,0": { value: "220.5 MW" },
+          "2,0": { value: "1,250 kWh" },
+          "3,0": { value: "48.2℃" },
+          "4,0": { value: "=SUM(B2:B4)" },
+        },
+      },
+      {
+        name: "电量汇总",
+        rows: 3,
+        cols: 2,
+        cells: {
+          "0,0": { value: "月份" }, "0,1": { value: "电量" },
+          "1,0": { value: "1月" },  "1,1": { value: 100 },
+        },
+      },
+    ],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 0 };
+const sp = rpt._splitNumberAndUnitColumn();
+assert.equal(sp.ok, true);
+assert.equal(sp.splitCount, 3);
+assert.equal(rpt.sheet.cells["0,1"].value, "出力读数(数值)");
+assert.equal(rpt.sheet.cells["0,2"].value, "单位");
+assert.strictEqual(rpt.sheet.cells["1,1"].value, 220.5);
+assert.equal(rpt.sheet.cells["1,2"].value, "MW");
+assert.strictEqual(rpt.sheet.cells["2,1"].value, 1250);
+assert.equal(rpt.sheet.cells["2,2"].value, "kWh");
+assert.strictEqual(rpt.sheet.cells["3,1"].value, 48.2);
+assert.equal(rpt.sheet.cells["3,2"].value, "℃");
+assert.equal(rpt.sheet.cells["4,0"].value, "=SUM(B2:B4)"); // 公式未篡改
+
+const toc = rpt._buildWorkbookTocSheet();
+assert.equal(toc.ok, true);
+assert.equal(toc.sheetCount, 2);
+assert.equal(rpt.report.config.sheets[0].name, "目录");
+assert.equal(rpt.report.config.sheets[0].cells["1,1"].value, "负荷台账");
+assert.equal(rpt.report.config.sheets[0].cells["2,1"].value, "电量汇总");
+assert.equal(rpt.report.config.sheets[0].cells["3,1"].value, "合计");
+
+// 3. Word 图表题注按序重编号 + 全文中文混用括号对称规范化
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p1", type: "paragraph", text: "运行负荷(详见表1)稳定在220(MW)，参考（附录A)及(ISO 9001)，变量：#{ds(参数)}。" },
+    { id: "t1", type: "table", title: "表 5 · 机组出力明细", autoCaption: false, staticGrid: { rows: 2, cols: 2, cells: { "0,0": { display: "项(含税)" }, "0,1": { display: "值(kV)" }, "1,0": { display: "甲" }, "1,1": { display: "110" } } } },
+    { id: "ch1", type: "chart", title: "图 9：负荷曲线", autoCaption: false },
+    { id: "img1", type: "image", caption: "Fig. 4 站区全景", autoCaption: false },
+    { id: "t2", type: "table", title: "Table 8 损耗汇总", autoCaption: false, staticGrid: { rows: 1, cols: 1, cells: { "0,0": { display: "OK" } } } },
+  ],
+};
+const cap = doc._autoNumberCaptions();
+assert.equal(cap.ok, true);
+assert.equal(cap.tables, 2);
+assert.equal(cap.figures, 2);
+assert.equal(doc.config.blocks[1].title, "机组出力明细");
+assert.equal(doc.config.blocks[1].caption, "表 1 · 机组出力明细");
+assert.equal(doc.config.blocks[1].autoCaption, true);
+assert.equal(doc.config.blocks[2].caption, "图 1 · 负荷曲线");
+assert.equal(doc.config.blocks[3].caption, "图 2 · 站区全景");
+assert.equal(doc.config.blocks[4].caption, "表 2 · 损耗汇总");
+
+const brk = doc._normalizeMixedBrackets();
+assert.equal(brk.changedBlocks, 2);
+assert.equal(brk.fixedCount, 3);
+// 中文/混用括号已对称规范，纯英文单位 (MW)、(ISO 9001)、(kV) 与 #{ds(参数)} 受保护
+assert.equal(doc.config.blocks[0].text, "运行负荷（详见表1）稳定在220(MW)，参考（附录A）及(ISO 9001)，变量：#{ds(参数)}。");
+assert.equal(doc.config.blocks[1].staticGrid.cells["0,0"].display, "项（含税）");
+assert.equal(doc.config.blocks[1].staticGrid.cells["0,1"].display, "值(kV)");
+
+// 命令面板三端均收录第 28 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("wrap_tabs") && scrIds.includes("rebind_field"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("split_num_unit") && shIds.includes("build_wb_toc"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("auto_num_captions") && docIds.includes("norm_mixed_brackets"));
+
+console.log("ROUND28_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-28 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND28_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 拆出纯数值列求和 + 目录表真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [
+            {
+                "name": "目录",
+                "rows": 3, "cols": 3,
+                "cells": {
+                    "0,0": {"value": "序号"}, "0,1": {"value": "工作表名称"}, "0,2": {"value": "有效行数"},
+                    "1,0": {"value": 1}, "1,1": {"value": "负荷台账"}, "1,2": {"value": 4},
+                },
+            },
+            {
+                "name": "负荷台账",
+                "rows": 4, "cols": 3,
+                "cells": {
+                    "0,0": {"value": "原文"}, "0,1": {"value": "数值"}, "0,2": {"value": "单位"},
+                    "1,0": {"value": "220.5 MW"}, "1,1": {"value": 220.5}, "1,2": {"value": "MW"},
+                    "2,0": {"value": "129.5 MW"}, "2,1": {"value": 129.5}, "2,2": {"value": "MW"},
+                    "3,0": {"value": "合计"}, "3,1": {"value": "=SUM(B2:B3)"}, "3,2": {"value": "MW"},
+                },
+            },
+        ]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+    assert wb.sheetnames == ["目录", "负荷台账"]
+    assert wb["目录"]["B2"].value == "负荷台账"
+    assert wb["负荷台账"]["B2"].value == 220.5
+    assert float(r_out["sheets"][1]["cells"]["3,1"]["display"]) == 350.0
+
+    # 5. Word 重编题注与规范括号真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "运行负荷（详见表1）稳定在220(MW)。"},
+            {
+                "id": "t1", "type": "table", "title": "机组出力明细", "caption": "表 1 · 机组出力明细", "autoCaption": True,
+                "staticGrid": {"rows": 2, "cols": 2, "cells": {"0,0": {"display": "项（含税）"}, "0,1": {"display": "值(kV)"}, "1,0": {"display": "甲"}, "1,1": {"display": "110"}}},
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round28_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "运行负荷（详见表1）稳定在220(MW)。" in xml_s
+    assert "项（含税）" in xml_s and "值(kV)" in xml_s

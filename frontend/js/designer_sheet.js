@@ -15243,6 +15243,8 @@ export class SheetDesigner {
       { id: "pad_leading_zeros", label: "选区编码左侧补零定长规整 (0001 防丢前导零)", kbd: "", kw: "补零 前导零 定长 编码 工单号 pad zero", run: () => this._openPadZerosModal() },
       { id: "concat_cols", label: "选区多列按分隔符智能拼接为一列 (分列逆操作)", kbd: "", kw: "拼接 合并列 连接符 concat join merge columns", run: () => this._openConcatColsModal() },
       { id: "reverse_rows", label: "选区行序一键上下反转 (倒序转正序并保表头)", kbd: "", kw: "反转 倒序 正序 行序 翻转 reverse rows", run: () => this._reverseSelectionRows() },
+      { id: "split_num_unit", label: "选区智能拆分「数值+单位」为纯数值列与单位列", kbd: "", kw: "拆分 数值 单位 mw kwh 纯数字 求和 split unit", run: () => this._splitNumberAndUnitColumn() },
+      { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
       { id: "clear_comments", label: "一键清空选区全部批注", kbd: "", kw: "清除批注 删除批注 comment", run: () => this._clearSelectionComments() },
       { id: "color_scale", label: "选区热力三色阶着色 (Heatmap)", kbd: "", kw: "热力 色阶 配色 颜色 heatmap", run: () => this._openColorScaleModal() },
@@ -16152,6 +16154,132 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`已完成 ${count} 行上下顺序反转${keptHeader ? "（已保留首行表头）" : ""}`, "ok");
     return { ok: true, reversedRows: count, keptHeader };
+  }
+
+  /**
+   * 借鉴工程报表数据清洗痛点：将选中单列中的「数值+单位」文本（如 "220.5 MW"、"1,250kWh"、"48.2℃"）
+   * 智能拆分为右侧两列：纯数值列（真正 number 类型可直接 =SUM()）与单位列（跳过表头与公式，单步撤销）
+   */
+  _splitNumberAndUnitColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, splitCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法拆分数值与单位", "warn");
+      return { ok: false, splitCount: 0 };
+    }
+    const { r1, c1, r2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const numCol = c1 + 1;
+    const unitCol = c1 + 2;
+    const numUnitRe = /^([+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)\s*([^\d\s.,+-].*)$/;
+    const hits = [];
+    for (let r = r1; r <= r2; r++) {
+      const cell = cells[`${r},${c1}`];
+      if (!cell || cell.value === undefined || cell.value === null) continue;
+      const s = String(cell.value).trim();
+      if (!s || s.startsWith("=")) continue;
+      const m = numUnitRe.exec(s);
+      if (!m) continue;
+      const numVal = Number(m[1].replace(/,/g, ""));
+      const unitStr = m[2].trim();
+      if (!Number.isFinite(numVal) || !unitStr) continue;
+      hits.push({ r, numVal, unitStr });
+    }
+    if (!hits.length) {
+      showToast("选区未检测到「数值+单位」格式文本（如 220.5 MW / 48.2℃）", "info");
+      return { ok: false, splitCount: 0 };
+    }
+
+    this.snapshot(`拆分数值与单位 (${hits.length} 行)`);
+    if (unitCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = unitCol + 1;
+
+    // 若首行 r1 未被识别为数据行且含文本，则作为表头自动填充「数值」「单位」
+    const firstIsHit = hits.some((h) => h.r === r1);
+    const hdrCell = cells[`${r1},${c1}`];
+    if (!firstIsHit && hdrCell && String(hdrCell.value || "").trim()) {
+      const hStyle = { ...(hdrCell.style || {}), bold: true, align: "center", border: true };
+      cells[`${r1},${numCol}`] = { value: `${String(hdrCell.value).trim()}(数值)`, style: hStyle };
+      cells[`${r1},${unitCol}`] = { value: "单位", style: hStyle };
+    }
+    hits.forEach(({ r, numVal, unitStr }) => {
+      cells[`${r},${numCol}`] = { value: numVal, style: { align: "right", border: true } };
+      cells[`${r},${unitCol}`] = { value: unitStr, style: { align: "center", border: true, format: "text" } };
+    });
+    this.sel = { r1, c1: numCol, r2, c2: unitCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已拆分 ${hits.length} 行「数值+单位」为纯数值列与单位列`, "ok");
+    return { ok: true, splitCount: hits.length, numCol, unitCol };
+  }
+
+  /**
+   * 借鉴多工作表台账规范：在工作簿首位一键创建或原地刷新「目录」索引总览表（统计各表名称、有效行列、公式数与非空单元格，单步撤销）
+   */
+  _buildWorkbookTocSheet() {
+    const sheets = this.report?.config?.sheets;
+    if (!Array.isArray(sheets) || sheets.length < 1) return { ok: false, sheetCount: 0 };
+    const tocName = "目录";
+    const dataSheets = sheets.filter((sh) => sh && sh.name !== tocName);
+    if (!dataSheets.length) {
+      showToast("当前工作簿暂无其他数据工作表可编入目录", "info");
+      return { ok: false, sheetCount: 0 };
+    }
+
+    this.snapshot("生成/刷新工作簿目录索引表");
+    const cells = {};
+    const hdrStyle = { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true };
+    const headers = ["序号", "工作表名称", "有效行数", "有效列数", "公式数量", "非空单元格"];
+    headers.forEach((h, ci) => { cells[`0,${ci}`] = { value: h, style: hdrStyle }; });
+
+    dataSheets.forEach((sh, idx) => {
+      const r = idx + 1;
+      const entries = Object.entries(sh.cells || {}).filter(([, v]) => v && v.value !== undefined && v.value !== null && String(v.value).trim() !== "");
+      let maxR = 0;
+      let maxC = 0;
+      let fCnt = 0;
+      entries.forEach(([k, v]) => {
+        const [rr, cc] = k.split(",").map(Number);
+        if (Number.isFinite(rr) && rr + 1 > maxR) maxR = rr + 1;
+        if (Number.isFinite(cc) && cc + 1 > maxC) maxC = cc + 1;
+        if (typeof v.value === "string" && v.value.trim().startsWith("=")) fCnt++;
+      });
+      const rowBg = idx % 2 === 1 ? "#F8FAFC" : "";
+      cells[`${r},0`] = { value: idx + 1, style: { align: "center", border: true, bg: rowBg } };
+      cells[`${r},1`] = { value: sh.name || `Sheet${idx + 1}`, style: { bold: true, align: "left", border: true, bg: rowBg } };
+      cells[`${r},2`] = { value: maxR, style: { align: "right", border: true, bg: rowBg } };
+      cells[`${r},3`] = { value: maxC, style: { align: "right", border: true, bg: rowBg } };
+      cells[`${r},4`] = { value: fCnt, style: { align: "right", border: true, bg: rowBg } };
+      cells[`${r},5`] = { value: entries.length, style: { align: "right", border: true, bg: rowBg } };
+    });
+
+    const totalRow = dataSheets.length + 1;
+    const sumStyle = { bold: true, bg: "#F1F5F9", align: "right", border: true };
+    cells[`${totalRow},0`] = { value: "", style: { ...sumStyle, align: "center" } };
+    cells[`${totalRow},1`] = { value: "合计", style: { ...sumStyle, align: "center" } };
+    cells[`${totalRow},2`] = { value: `=SUM(C2:C${totalRow})`, style: sumStyle };
+    cells[`${totalRow},3`] = { value: `=MAX(D2:D${totalRow})`, style: sumStyle };
+    cells[`${totalRow},4`] = { value: `=SUM(E2:E${totalRow})`, style: sumStyle };
+    cells[`${totalRow},5`] = { value: `=SUM(F2:F${totalRow})`, style: sumStyle };
+
+    const tocSheet = {
+      name: tocName,
+      rows: Math.max(12, totalRow + 4),
+      cols: 8,
+      colWidths: { "0": 56, "1": 180, "2": 84, "3": 84, "4": 84, "5": 96 },
+      cells,
+    };
+
+    const existingIdx = sheets.findIndex((sh) => sh && sh.name === tocName);
+    if (existingIdx >= 0) {
+      sheets.splice(existingIdx, 1);
+    }
+    sheets.unshift(tocSheet);
+    this.activeSheetIdx = 0;
+    this.sel = { r1: 0, c1: 0, r2: totalRow, c2: 5 };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成/刷新「目录」总览表（共收录 ${dataSheets.length} 张工作表）`, "ok");
+    return { ok: true, sheetCount: dataSheets.length, tocName };
   }
 
   /**

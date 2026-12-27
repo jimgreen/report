@@ -5644,6 +5644,8 @@ export class ScreenDesigner {
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "gen_nav", label: "一键生成多子页顶部导航按钮条", kbd: "", kw: "导航 子页 按钮 switch_page", run: () => this.openGeneratePageNavModal() },
       { id: "wrap_dialog", label: "封装选中组件为标准确认/取消弹窗", kbd: "", kw: "弹窗 对话框 dialog 封装", run: () => this.openWrapDialogModal() },
+      { id: "wrap_tabs", label: "封装多选组件为 QTabWidget 多页签容器", kbd: "", kw: "页签 容器 封装 tab qtabwidget", run: () => this.wrapSelectionAsTabContainer() },
+      { id: "rebind_field", label: "跨子页批量重绑定字段名 (数据集字段重构)", kbd: "", kw: "字段 重绑定 替换 数据集 xField yField rebind", run: () => this.openBatchRebindFieldModal() },
       { id: "export_spec", label: "生成大屏工程交付说明书 (Markdown)", kbd: "", kw: "说明书 文档 导出 markdown spec", run: () => this.openScreenSpecModal() },
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
@@ -6599,6 +6601,208 @@ export class ScreenDesigner {
       if (tgt && tgt !== curW.type) this.morphSelectedWidgetType(tgt);
       close();
     };
+  }
+
+  /**
+   * 借鉴 Qt QTabWidget 空间收拢理念：将多选顶层未锁定组件封装进一个 ctrl_tab_container 多页签容器，
+   * 每个组件独立成为一个 Tab 页签（严格写入 parentId + parentTab 与 style.tabs/activeTab 协议，单步撤销）
+   */
+  wrapSelectionAsTabContainer(opts = {}) {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.parentId && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个顶层未锁定组件再封装为多页签容器", "info");
+      return { ok: false, containerId: null, tabCount: 0 };
+    }
+    const sorted = [...list].sort((a, b) => (Number(a.x || 0) - Number(b.x || 0)) || (Number(a.y || 0) - Number(b.y || 0)));
+    const minX = Math.min(...sorted.map((w) => Number(w.x || 0)));
+    const minY = Math.min(...sorted.map((w) => Number(w.y || 0)));
+    const maxChildW = Math.max(...sorted.map((w) => Math.max(120, Number(w.w || 240))));
+    const maxChildH = Math.max(...sorted.map((w) => Math.max(80, Number(w.h || 180))));
+    const pad = Math.max(8, Math.round(Number(opts.padding ?? 12)));
+    const headerH = 40;
+    const cw = Math.round(maxChildW + pad * 2);
+    const ch = Math.round(maxChildH + headerH + pad * 2);
+
+    this.snapshot(`封装为多页签容器 (${sorted.length} 个页签)`);
+    const ts = Date.now().toString(36);
+    const containerId = `w_tabs_${ts}_${Math.random().toString(36).slice(2, 5)}`;
+    const tabs = sorted.map((w, idx) => ({
+      key: `tab_${idx + 1}`,
+      label: String(w.title || w.objectName || `页签 ${idx + 1}`).slice(0, 18),
+    }));
+    const minZ = Math.min(...sorted.map((w) => Number(w.zIndex || 1)));
+    const defStyle = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("ctrl_tab_container") || {}) : {};
+    const container = {
+      id: containerId,
+      type: "ctrl_tab_container",
+      title: opts.title || "多视图页签容器",
+      objectName: `tabWidget_${ts.slice(-4)}`,
+      x: Math.round(minX),
+      y: Math.round(minY),
+      w: cw,
+      h: ch,
+      zIndex: Math.max(1, minZ),
+      style: { ...defStyle, tabs, activeTab: tabs[0].key },
+    };
+    this.widgets.push(container);
+    sorted.forEach((w, idx) => {
+      w.parentId = containerId;
+      w.parentTab = tabs[idx].key;
+      w.x = pad;
+      w.y = pad;
+      w.w = cw - pad * 2;
+      w.h = ch - headerH - pad * 2;
+      w.zIndex = Math.max(Number(w.zIndex || 1), container.zIndex + idx + 1);
+    });
+    this.selectedId = containerId;
+    this.multiSelected = new Set([containerId]);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已将 ${sorted.length} 个组件封装为 QTabWidget 多页签容器`, "ok");
+    return { ok: true, containerId, tabCount: tabs.length, tabs };
+  }
+
+  /**
+   * 借鉴 IDE 重构能力：跨全大屏全部子页批量替换组件绑定字段名（覆盖 xField/yField/yFields/seriesField/valueField/labelField/tabKeyField 与表格 columns，单步撤销）
+   */
+  batchRebindFieldName(oldField, newField, opts = {}) {
+    const oldF = String(oldField || "").trim();
+    const newF = String(newField || "").trim();
+    const filterDs = String(opts.dataset || "").trim();
+    if (!oldF || !newF || oldF === newF) {
+      showToast("请输入有效的原字段名与目标新字段名", "info");
+      return { ok: false, widgetCount: 0, fieldHits: 0 };
+    }
+    const pages = this.pages || [];
+    const singleKeys = ["xField", "yField", "seriesField", "valueField", "labelField", "colorField", "sizeField", "categoryField"];
+    const styleKeys = ["tabKeyField", "tabLabelField", "valueField", "labelField"];
+    const ops = [];
+    let fieldHits = 0;
+
+    pages.forEach((pg) => {
+      (pg?.widgets || []).forEach((w) => {
+        if (!w) return;
+        const wDs = String(w.dataset || w.datasetCode || w.dataConfig?.dataset || "").trim();
+        if (filterDs && wDs !== filterDs) return;
+        let hit = false;
+        const patchFns = [];
+        singleKeys.forEach((k) => {
+          if (w[k] === oldF) { hit = true; fieldHits++; patchFns.push(() => { w[k] = newF; }); }
+          if (w.dataConfig && w.dataConfig[k] === oldF) { hit = true; fieldHits++; patchFns.push(() => { w.dataConfig[k] = newF; }); }
+        });
+        if (Array.isArray(w.yFields) && w.yFields.includes(oldF)) {
+          const c = w.yFields.filter((x) => x === oldF).length;
+          hit = true; fieldHits += c;
+          patchFns.push(() => { w.yFields = w.yFields.map((x) => (x === oldF ? newF : x)); });
+        }
+        if (Array.isArray(w.dataConfig?.yFields) && w.dataConfig.yFields.includes(oldF)) {
+          const c = w.dataConfig.yFields.filter((x) => x === oldF).length;
+          hit = true; fieldHits += c;
+          patchFns.push(() => { w.dataConfig.yFields = w.dataConfig.yFields.map((x) => (x === oldF ? newF : x)); });
+        }
+        if (w.style && typeof w.style === "object") {
+          styleKeys.forEach((sk) => {
+            if (w.style[sk] === oldF) { hit = true; fieldHits++; patchFns.push(() => { w.style[sk] = newF; }); }
+          });
+        }
+        if (Array.isArray(w.columns)) {
+          w.columns.forEach((col, ci) => {
+            if (typeof col === "string" && col === oldF) {
+              hit = true; fieldHits++;
+              patchFns.push(() => { w.columns[ci] = newF; });
+            } else if (col && typeof col === "object" && col.field === oldF) {
+              hit = true; fieldHits++;
+              patchFns.push(() => { col.field = newF; });
+            }
+          });
+        }
+        if (hit) ops.push(...patchFns);
+      });
+    });
+
+    if (!ops.length) {
+      showToast(`全大屏未找到绑定了字段「${oldF}」的组件`, "info");
+      return { ok: false, widgetCount: 0, fieldHits: 0 };
+    }
+    const widgetCount = pages.reduce((acc, pg) => acc + (pg?.widgets || []).filter((w) => {
+      if (!w) return false;
+      const wDs = String(w.dataset || w.datasetCode || w.dataConfig?.dataset || "").trim();
+      if (filterDs && wDs !== filterDs) return false;
+      return JSON.stringify(w).includes(`"${oldF}"`);
+    }).length, 0);
+    this.snapshot(`跨页批量替换字段 ${oldF} → ${newF} (${fieldHits} 处)`);
+    ops.forEach((fn) => fn());
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已跨页替换 ${fieldHits} 处字段绑定（${oldF} → ${newF}）`, "ok");
+    return { ok: true, widgetCount, fieldHits, oldField: oldF, newField: newF };
+  }
+
+  /** 打开「全大屏跨子页批量重绑定字段名」弹窗 */
+  openBatchRebindFieldModal() {
+    if (!this.dashboard) return;
+    const fieldsSet = new Set();
+    const dsSet = new Set();
+    const singleKeys = ["xField", "yField", "seriesField", "valueField", "labelField", "colorField", "sizeField", "categoryField"];
+    (this.pages || []).forEach((pg) => (pg?.widgets || []).forEach((w) => {
+      if (!w) return;
+      const ds = String(w.dataset || w.datasetCode || w.dataConfig?.dataset || "").trim();
+      if (ds) dsSet.add(ds);
+      singleKeys.forEach((k) => {
+        if (typeof w[k] === "string" && w[k].trim()) fieldsSet.add(w[k].trim());
+        if (typeof w.dataConfig?.[k] === "string" && w.dataConfig[k].trim()) fieldsSet.add(w.dataConfig[k].trim());
+      });
+      (Array.isArray(w.yFields) ? w.yFields : []).forEach((f) => { if (f) fieldsSet.add(String(f)); });
+      (Array.isArray(w.columns) ? w.columns : []).forEach((c) => {
+        if (typeof c === "string" && c) fieldsSet.add(c);
+        else if (c?.field) fieldsSet.add(String(c.field));
+      });
+    }));
+    const fields = [...fieldsSet].sort();
+    const dss = [...dsSet].sort();
+    const old = document.getElementById("biRebindFieldModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biRebindFieldModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>跨子页批量重绑定字段名</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="brfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:76px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>限定数据源</label>
+          <select id="brfDs" class="input-sm">
+            <option value="">全部数据源</option>
+            ${dss.map((d) => `<option value="${d}">${d}</option>`).join("")}
+          </select>
+          <label>原字段名</label>
+          ${fields.length
+            ? `<select id="brfOld" class="input-sm">${fields.map((f) => `<option value="${f}">${f}</option>`).join("")}</select>`
+            : `<input id="brfOld" type="text" class="input-sm" placeholder="如 power_kw" />`}
+          <label>新字段名</label>
+          <input id="brfNew" type="text" class="input-sm" placeholder="输入重构后的字段名，如 active_mw" />
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="brfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="brfRun">批量替换</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#brfClose").onclick = close;
+    mask.querySelector("#brfCancel").onclick = close;
+    mask.querySelector("#brfRun").onclick = () => {
+      const res = this.batchRebindFieldName(
+        mask.querySelector("#brfOld").value,
+        mask.querySelector("#brfNew").value,
+        { dataset: mask.querySelector("#brfDs").value }
+      );
+      if (res.ok) close();
+    };
+    setTimeout(() => mask.querySelector("#brfNew")?.focus(), 10);
   }
 
   /**
@@ -9428,6 +9632,7 @@ export class ScreenDesigner {
         { id: "stack_tight_v", label: "⤓ 垂直零间距无缝紧贴" },
         { id: "scale_group", label: "⤢ 等比缩放选中组合…" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
+        { id: "wrap_tabs", label: "🗂 封装为 QTabWidget 多页签容器" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
       ] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
@@ -9723,6 +9928,8 @@ export class ScreenDesigner {
         this.openScaleSelectionModal();
       } else if (act === "wrap_dialog") {
         this.openWrapDialogModal();
+      } else if (act === "wrap_tabs") {
+        this.wrapSelectionAsTabContainer();
       } else if (act === "sync_style") {
         this.syncStyleFromPrimary();
       } else if (act === "group") {

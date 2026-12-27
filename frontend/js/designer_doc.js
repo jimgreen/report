@@ -19427,6 +19427,8 @@ export class DocDesigner {
       { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
+      { id: "norm_mixed_brackets", label: "全文中文混用括号一键对称规范化 (保护英文单位)", kbd: "", kw: "括号 全角 半角 对称 规范 中文 标点 brackets", run: () => this._normalizeMixedBrackets() },
+      { id: "auto_num_captions", label: "全文图 / 表题注按序自动重编号 (消除跳号错号)", kbd: "", kw: "题注 图表 编号 表1 图1 重排 caption figure table", run: () => this._autoNumberCaptions() },
       { id: "shift_headings", label: "章节 / 全文多级标题一键整体升级或降级 (H1↔H6)", kbd: "", kw: "标题 升级 降级 大纲 章节 promote demote heading", run: () => this._openShiftHeadingsModal() },
       { id: "tbl_insert_index_col", label: "当前静态表格最左侧一键插入递增序号列", kbd: "", kw: "表格 序号列 编号 插入列 index", run: () => this._runInsertIndexColOnActiveTable() },
       { id: "tbl_fmt_col_nums", label: "当前静态表格数值列一键统一千分位 / 小数位格式", kbd: "", kw: "表格 千分位 小数 百分比 货币 数值格式 number", run: () => this._openFormatTableNumModal() },
@@ -20187,6 +20189,142 @@ export class DocDesigner {
       this._formatStaticTableColNumbers(blk.id, Number(mask.querySelector("#dftnCol").value), mask.querySelector("#dftnFmt").value);
       close();
     };
+  }
+
+  /**
+   * 借鉴 Word 图表题注自动重编域：按全文真实出现顺序重编全部表格（表 1 / 表 2…）与图表/图片（图 1 / 图 2…）题注，
+   * 自动剥离残留错乱旧编号并开启 autoCaption，确保前端预览与 .docx 导出编号一致（单步撤销）
+   */
+  _autoNumberCaptions() {
+    if (this.locked) { showToast("当前文档已锁定，无法重编题注", "warn"); return { ok: false, tables: 0, figures: 0, updated: 0 }; }
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || !blks.length) return { ok: false, tables: 0, figures: 0, updated: 0 };
+    const stripOldPrefix = (s) => String(s || "")
+      .replace(/^\s*(?:表|图|Table|Figure|Fig\.?)\s*\d+(?:[.-]\d+)*\s*[·:：.\-—\s]*/i, "")
+      .trim();
+
+    let tNo = 0;
+    let fNo = 0;
+    const ops = [];
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "table") {
+        tNo++;
+        const cleanTitle = stripOldPrefix(b.title || b.caption) || `数据表 ${tNo}`;
+        const nextCap = `表 ${tNo} · ${cleanTitle}`;
+        if (b.title !== cleanTitle || b.caption !== nextCap || b.autoCaption !== true) {
+          ops.push(() => { b.title = cleanTitle; b.caption = nextCap; b.autoCaption = true; });
+        }
+      } else if (b.type === "chart") {
+        fNo++;
+        const cleanTitle = stripOldPrefix(b.title || b.caption) || `统计图 ${fNo}`;
+        const nextCap = `图 ${fNo} · ${cleanTitle}`;
+        if (b.title !== cleanTitle || b.caption !== nextCap || b.autoCaption !== true) {
+          ops.push(() => { b.title = cleanTitle; b.caption = nextCap; b.autoCaption = true; });
+        }
+      } else if (b.type === "image") {
+        fNo++;
+        const cleanTitle = stripOldPrefix(b.caption || b.title || b.alt) || `插图 ${fNo}`;
+        const nextCap = `图 ${fNo} · ${cleanTitle}`;
+        if (b.caption !== nextCap || b.autoCaption !== true) {
+          ops.push(() => { b.title = cleanTitle; b.caption = nextCap; b.autoCaption = true; });
+        }
+      }
+    });
+
+    if (!tNo && !fNo) {
+      showToast("当前文档无表格、图表或图片对象", "info");
+      return { ok: false, tables: 0, figures: 0, updated: 0 };
+    }
+    if (!ops.length) {
+      showToast(`全文 ${tNo} 个表注与 ${fNo} 个图注编号已完全规范`, "ok");
+      return { ok: true, tables: tNo, figures: fNo, updated: 0 };
+    }
+    this._pushUndo?.(`重编全文图表题注 (表${tNo} / 图${fNo})`);
+    ops.forEach((fn) => fn());
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已按序重编 ${tNo} 个表注与 ${fNo} 个图注（更新 ${ops.length} 处）`, "ok");
+    return { ok: true, tables: tNo, figures: fNo, updated: ops.length };
+  }
+
+  /**
+   * 借鉴中文技术报告校对规范：将正文、标题与静态表格中的中文语境半角/错配括号（如 (见图1)、（详见附录)）
+   * 一键规范为对称中文全角括号（...），严格保护纯英文/数字/物理单位括号（如 (MW)、(kV)、(ISO 9001)）及 #{...} 与 URL（单步撤销）
+   */
+  _normalizeMixedBrackets() {
+    if (this.locked) { showToast("当前文档已锁定，无法规范括号", "warn"); return { changedBlocks: 0, fixedCount: 0 }; }
+    if (!this.config) return { changedBlocks: 0, fixedCount: 0 };
+    const protectRe = /(#\{[^{}]+\}|https?:\/\/[^\s]+)/g;
+    // 匹配成对的任意半/全角圆括号，内部不含嵌套括号
+    const pairRe = /([（(])([^()（）]{1,120})([）)])/g;
+    const hasCjk = (s) => /[\u4e00-\u9fff]/.test(s);
+
+    const fixStr = (s) => {
+      let cnt = 0;
+      const out = String(s || "").split(protectRe).map((seg) => {
+        if (!seg || (seg.startsWith("#{") && seg.endsWith("}")) || /^https?:\/\//i.test(seg)) return seg;
+        return seg.replace(pairRe, (full, openB, inner, closeB) => {
+          const mixed = (openB === "（" && closeB === ")") || (openB === "(" && closeB === "）");
+          // 情况 1：内部含中文，或一侧已是中文全角括号导致左右不对称 -> 统一规整为对称中文全角括号
+          if (hasCjk(inner) || mixed) {
+            if (openB !== "（" || closeB !== "）") {
+              cnt++;
+              return `（${inner}）`;
+            }
+          }
+          // 情况 2：纯英文/数字/单位的对称半角括号如 (MW)、(ISO 9001) 完整保留
+          return full;
+        });
+      }).join("");
+      return { out, cnt };
+    };
+
+    const blockOps = [];
+    const cellOps = [];
+    let fixedCount = 0;
+    (this.config.blocks || []).forEach((b) => {
+      if (!b) return;
+      if (TEXT_FLOW_TYPES.has(b.type) && typeof b.text === "string" && b.text) {
+        const { out, cnt } = fixStr(b.text);
+        if (cnt > 0 && out !== b.text) {
+          fixedCount += cnt;
+          blockOps.push({ blk: b, out });
+        }
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        let hit = false;
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell || cell.formula || typeof cell.display !== "string" || !cell.display) return;
+          const { out, cnt } = fixStr(cell.display);
+          if (cnt > 0 && out !== cell.display) {
+            fixedCount += cnt;
+            cellOps.push({ cell, out });
+            hit = true;
+          }
+        });
+        if (hit) blockOps.push({ blk: b, isTable: true });
+      }
+    });
+
+    if (!fixedCount) {
+      showToast("全文括号均已对称规范，无需修正", "info");
+      return { changedBlocks: 0, fixedCount: 0 };
+    }
+    this._pushUndo?.(`中文混用括号对称规范化 (${fixedCount} 处)`);
+    blockOps.forEach((op) => {
+      if (!op.isTable) {
+        op.blk.text = op.out;
+        delete op.blk.html;
+      }
+    });
+    cellOps.forEach((op) => {
+      op.cell.display = op.out;
+      if (!op.cell.formula && typeof op.cell.value === "string") op.cell.value = op.out;
+      delete op.cell.html;
+    });
+    this.renderStage?.();
+    showToast(`已规范 ${blockOps.length} 个区块中的 ${fixedCount} 处混用括号`, "ok");
+    return { changedBlocks: blockOps.length, fixedCount };
   }
 
   /**
