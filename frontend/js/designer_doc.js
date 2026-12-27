@@ -19510,6 +19510,8 @@ export class DocDesigner {
       { id: "body_indent2", label: "一键切换全文正文段落 2 字符首行缩进", kbd: "", kw: "缩进 首行 正文 2字符", run: () => this._toggleAllBodyFirstLineIndent() },
       { id: "reveal_fmt", label: "打开样式检查器查看选中段完整排版参数", kbd: "Shift+F1", kw: "样式 检查器 格式 reveal", run: () => this._openRevealFormattingModal() },
       { id: "manage_bookmarks", label: "文档书签导航与管理器", kbd: "", kw: "书签 bookmark 导航", run: () => this._openBookmarkManagerModal() },
+      { id: "auto_bookmark_headings", label: "全文 H1~H3 章节标题一键自动生成规范书签锚点", kbd: "", kw: "书签 章节 自动 生成 锚点 标题 bookmark heading", run: () => this._autoBookmarkAllHeadings(3, false) },
+      { id: "insert_metric_glossary", label: "一键插入「核心指标口径与计算公式说明表」", kbd: "", kw: "指标 口径 公式 定义 附录 术语 metric glossary definition", run: () => this._openMetricGlossaryModal() },
       { id: "quick_parts", label: "文档快速部件库 (复用标准段落与表格)", kbd: "", kw: "部件 复用 模板 quick parts", run: () => this._openQuickPartsModal() },
       { id: "markdown_io", label: "Markdown 双向导入 / 导出", kbd: "", kw: "markdown md 导入 导出", run: () => this._openMarkdownIoModal() },
       { id: "export_outline_md", label: "一键导出文档大纲提纲 (Markdown 结构目录)", kbd: "", kw: "大纲 提纲 目录 导出 markdown outline", run: () => this._openOutlineExportModal() },
@@ -23782,6 +23784,189 @@ export class DocDesigner {
     mask.querySelector("#docmCancel").onclick = close;
     mask.querySelector("#docmRun").onclick = () => {
       const res = this._insertOptionComparisonTable({ preset: mask.querySelector("#docmPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 长文档锚点书签自动化：一键为全文 H1~H3 章节标题分配唯一规范书签 (b.bookmark)，
+   * 无缝接入现有「书签导航管理」与「转到」功能，不覆盖已有书签，单步撤销
+   * @param {number} maxLevel 最大处理标题级别（默认 3）
+   * @param {boolean} overwrite 是否覆盖已有书签
+   */
+  _autoBookmarkAllHeadings(maxLevel = 3, overwrite = false) {
+    if (!this.config) return { ok: false, addedCount: 0, totalHeadings: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法自动生成章节书签", "warn");
+      return { ok: false, addedCount: 0, totalHeadings: 0 };
+    }
+    const lvCap = Math.max(1, Math.min(6, Number(maxLevel || 3)));
+    const blks = this.config.blocks || [];
+    const used = new Set();
+    blks.forEach((b) => {
+      const bm = String(b?.bookmark || "").trim();
+      if (bm && !overwrite) used.add(bm);
+    });
+
+    const plan = [];
+    let seq = 0;
+    blks.forEach((b) => {
+      if (!b || b.type !== "heading") return;
+      const lv = Math.max(1, Number(b.level || 1));
+      if (lv > lvCap) return;
+      const txt = String(b.text || "").trim();
+      if (!txt) return;
+      seq++;
+      const curBm = String(b.bookmark || "").trim();
+      if (curBm && !overwrite) return;
+      const slug = txt.replace(/[^\u4e00-\u9fa5A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 18) || `h${seq}`;
+      let cand = `sec_${seq}_${slug}`;
+      let dup = 2;
+      while (used.has(cand)) cand = `sec_${seq}_${slug}_${dup++}`;
+      used.add(cand);
+      plan.push({ b, cand });
+    });
+
+    if (!plan.length) {
+      showToast("全文符合条件的章节标题均已具备书签，无需新增", "info");
+      return { ok: true, addedCount: 0, totalHeadings: seq };
+    }
+
+    this._pushUndo?.(`自动为 ${plan.length} 个章节标题生成书签`);
+    plan.forEach(({ b, cand }) => { b.bookmark = cand; });
+    this.renderStage?.();
+    showToast(`已为 ${plan.length} 个章节标题自动生成规范锚点书签`, "ok");
+    return { ok: true, addedCount: plan.length, totalHeadings: seq, bookmarks: plan.map((x) => x.cand) };
+  }
+
+  /**
+   * 借鉴行业运行报告/财务年报/SLA 交付附录：一键插入「核心指标口径与计算公式说明表」（单步撤销）
+   * @param {object} opts { preset?: 'energy'|'finance'|'sla' }
+   */
+  _insertMetricGlossaryTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入指标口径说明表", "warn");
+      return { ok: false };
+    }
+    const preset = ["energy", "finance", "sla"].includes(opts.preset) ? opts.preset : "energy";
+    const tplMap = {
+      energy: {
+        title: "能源电力核心指标口径说明表",
+        rows: [
+          ["设备等效可用率", "%", "可用小时数 / 统计期日历小时数 × 100%", "SCADA / EMS", "剔除计划外调停与电网限电影响"],
+          ["平均负荷率", "%", "平均负荷 / 最大负荷 × 100%", "电量采集系统", "按 15 分钟积分曲线口径核算"],
+          ["综合厂用电率", "%", "(发电量 - 上网电量) / 发电量 × 100%", "关口电能表", "含辅助生产与公用系统自用电"],
+          ["新能源消纳率", "%", "实际消纳电量 / 理论可发电量 × 100%", "调度运行日报", "扣除弃风/弃光受阻电量"],
+        ],
+      },
+      finance: {
+        title: "财务经营指标口径说明表",
+        rows: [
+          ["综合毛利率", "%", "(营业收入 - 营业成本) / 营业收入 × 100%", "财务总账", "按权责发生制不含税口径核算"],
+          ["应收账款周转天数", "天", "平均应收账款余额 × 365 / 营业收入", "应收应付明细", "含商业承兑汇票与合同资产"],
+          ["目标达成率", "%", "本期实际完成值 / 同期预算目标值 × 100%", "全面预算系统", "预算分母为 0 时按 0% 兜底"],
+          ["自由现金流", "万元", "经营活动现金流净额 - 资本性支出", "现金流量表", "用于衡量可自由支配现金能力"],
+        ],
+      },
+      sla: {
+        title: "信息系统运维 SLA 指标口径表",
+        rows: [
+          ["核心服务可用性", "%", "(总时长 - 不可用时长) / 总时长 × 100%", "APM 探针监控", "月度承诺基线 ≥ 99.95%"],
+          ["平均故障恢复时长 (MTTR)", "分钟", "累计故障恢复耗时 / 故障总次数", "工单告警平台", "自告警触发至业务完全恢复"],
+          ["P99 接口响应耗时", "ms", "99% 请求响应时间上分位数", "网关访问日志", "仅统计 HTTP 2xx/3xx 有效请求"],
+          ["高危告警闭环率", "%", "规定时限内闭环数 / 高危告警总数 × 100%", "安全运维中心", "要求 24 小时内 100% 闭环"],
+        ],
+      },
+    };
+    const tpl = tplMap[preset];
+    const hdrs = ["指标名称", "单位", "计算公式", "数据来源", "统计口径说明"];
+    const cells = {};
+    hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = {
+        display: h,
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      row.forEach((v, ci) => {
+        const st = { align: ci === 1 ? "center" : "left", border: true };
+        if (ci === 0) st.bold = true;
+        if (zebra) st.bg = zebra;
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_mg_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_mg_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: 5,
+        colWidths: { "0": 112, "1": 58, "2": 174, "3": 100, "4": 176 },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」（含计算公式与统计口径）`, "ok");
+    return { ok: true, tableId: tBlk.id, preset };
+  }
+
+  /** 打开「一键插入核心指标口径与计算公式说明表」弹窗 */
+  _openMetricGlossaryModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docMetricGlossaryModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docMetricGlossaryModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入核心指标口径与计算公式说明表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dmgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>行业指标口径模板</span>
+            <select id="dmgPreset" class="input-sm">
+              <option value="energy" selected>能源电力运行指标口径（可用率/负荷率/厂用电/消纳率）</option>
+              <option value="finance">财务经营指标口径（毛利率/周转天数/达成率/现金流）</option>
+              <option value="sla">信息系统运维 SLA 口径（可用性/MTTR/P99/闭环率）</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dmgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dmgRun">插入口径表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dmgClose").onclick = close;
+    mask.querySelector("#dmgCancel").onclick = close;
+    mask.querySelector("#dmgRun").onclick = () => {
+      const res = this._insertMetricGlossaryTable({ preset: mask.querySelector("#dmgPreset").value });
       if (res.ok) close();
     };
   }

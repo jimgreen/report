@@ -15276,6 +15276,8 @@ export class SheetDesigner {
       { id: "prorata_alloc", label: "按选区权重列一键「目标总额按比例分摊」公式列", kbd: "", kw: "分摊 权重 预算 指标 分配 总额 prorata allocate budget", run: () => this._openProrataModal() },
       { id: "weighted_score_col", label: "选区多列一键派生「加权综合得分」动态公式列", kbd: "", kw: "加权 得分 权重 评标 考核 综合分 weighted score", run: () => this._openWeightedScoreModal() },
       { id: "expand_date_dims", label: "选区日期列一键展开「年 / 季度 / 月 / 星期」时间维度列", kbd: "", kw: "日期 拆分 年份 季度 月份 星期 维度 date expand quarter weekday", run: () => this._openDateDimensionsModal() },
+      { id: "cagr_growth_cols", label: "两列一键派生「区间累计增幅 + 期均复合增速 (CAGR)」", kbd: "", kw: "复合增速 年均增长 cagr 累计增幅 多年 growth power", run: () => this._openCagrModal() },
+      { id: "sheet_error_audit", label: "工作表 / 全工作簿公式错误与除零风险一键排查定位", kbd: "", kw: "错误 检查 排查 除零 报错 括号 error audit div0 ref", run: () => this._openSheetErrorAuditModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -20119,6 +20121,318 @@ export class SheetDesigner {
       });
       if (res.ok) close();
     };
+  }
+
+  /**
+   * 借鉴财务/装机规模多年趋势分析：选定期初列、期末列与跨越期数 N，一键在右侧派生
+   * 「区间累计增幅 (=IFERROR((C2-B2)/ABS(B2), 0))」与「复合增速 CAGR (=IFERROR(POWER(C2/B2, 1/N)-1, 0))」双列公式（单步撤销）
+   * @param {object} opts { startCol?, endCol?, periods?: number }
+   */
+  _addCagrGrowthColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生复合增速公式列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const startCol = Number.isInteger(opts.startCol) ? opts.startCol : c1;
+    const endCol = Number.isInteger(opts.endCol) ? opts.endCol : (c2 >= c1 + 1 ? c2 : c1 + 1);
+    const periods = Math.max(1, Math.min(50, Math.round(Number(opts.periods || 5))));
+    if (startCol === endCol || r2 < r1) {
+      showToast("请先框选至少 2 列（期初值列与期末值列）再计算复合增速 CAGR", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const dstTotCol = Math.max(c2, startCol, endCol) + 1;
+    const dstCagrCol = dstTotCol + 1;
+    const sL = colToLetters(startCol);
+    const eL = colToLetters(endCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const sn = parseN(cells[`${r},${startCol}`]?.value);
+      const en = parseN(cells[`${r},${endCol}`]?.value);
+      if (sn !== null && en !== null) {
+        // 自动识别年份表头行（如 "2021" / "2026"）且左侧为文本列头时跳过
+        if (
+          r === r1 && r2 > r1 &&
+          Number.isInteger(sn) && sn >= 1900 && sn <= 2100 &&
+          Number.isInteger(en) && en >= 1900 && en <= 2100 &&
+          startCol > 0 && parseN(cells[`${r1},0`]?.value) === null && String(cells[`${r1},0`]?.value || "").trim()
+        ) {
+          continue;
+        }
+        rowsHit.push({ r, sn, en });
+      }
+    }
+    if (!rowsHit.length) {
+      showToast("所选两列未检测到有效的期初期末数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生 ${periods} 期复合增速 CAGR (${rowsHit.length} 行)`);
+    if (dstCagrCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCagrCol + 1;
+
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstTotCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      const hSt = { ...(cells[`${hdrRow},${startCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+      cells[`${hdrRow},${dstTotCol}`] = { value: "区间累计增幅", style: { ...hSt } };
+      cells[`${hdrRow},${dstCagrCol}`] = { value: `${periods}期CAGR`, style: { ...hSt } };
+    }
+
+    rowsHit.forEach(({ r, sn, en }) => {
+      const rn = r + 1;
+      const isUp = Number.isFinite(sn) && Number.isFinite(en) && en > sn;
+      const isDn = Number.isFinite(sn) && Number.isFinite(en) && en < sn;
+      const clr = isUp ? { color: "#15803D", bg: "#F0FDF4" } : (isDn ? { color: "#B91C1C", bg: "#FEF2F2" } : {});
+      cells[`${r},${dstTotCol}`] = {
+        value: `=IFERROR((${eL}${rn}-${sL}${rn})/ABS(${sL}${rn}), 0)`,
+        style: { format: "percent_ratio", align: "right", border: true, ...clr },
+      };
+      cells[`${r},${dstCagrCol}`] = {
+        value: `=IFERROR(POWER(${eL}${rn}/${sL}${rn}, 1/${periods})-1, 0)`,
+        style: { format: "percent_ratio", align: "right", border: true, bold: true, ...clr },
+      };
+    });
+
+    this.sel = { r1, c1: dstTotCol, r2, c2: dstCagrCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「区间累计增幅」与「${periods}期 CAGR」动态公式列（共 ${rowsHit.length} 行）`, "ok");
+    return { ok: true, dstTotCol, dstCagrCol, periods, formulaCount: rowsHit.length };
+  }
+
+  /** 打开「区间累计增幅 + 期均复合增速 (CAGR)」弹窗 */
+  _openCagrModal() {
+    if (!this.sheet) return;
+    const { r1, c1, c2 } = this.normSel;
+    const maxCol = Math.max(c2, (this.sheet.cols || 10) - 1);
+    const cells = this.sheet.cells || {};
+    const colOpts = [];
+    for (let c = 0; c <= Math.min(maxCol, 30); c++) {
+      const h = String(cells[`${r1},${c}`]?.value || cells[`0,${c}`]?.value || "").trim();
+      colOpts.push({ c, label: `${colToLetters(c)} 列${h ? ` · ${h.slice(0, 12)}` : ""}` });
+    }
+    const defS = c1;
+    const defE = c2 > c1 ? c2 : Math.min(c1 + 1, maxCol);
+    const old = document.getElementById("sheetCagrModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetCagrModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>派生累计增幅与复合增速 (CAGR)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>期初值列</span>
+              <select id="scgStart" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === defS ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>期末值列</span>
+              <select id="scgEnd" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === defE ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>跨越期数 N（如 2021→2026 为 5 年）</span>
+            <input id="scgPeriods" type="number" min="1" max="50" class="input-sm mono" value="5" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="scgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="scgRun">生成 CAGR 公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scgClose").onclick = close;
+    mask.querySelector("#scgCancel").onclick = close;
+    mask.querySelector("#scgRun").onclick = () => {
+      const res = this._addCagrGrowthColumns({
+        startCol: Number(mask.querySelector("#scgStart").value),
+        endCol: Number(mask.querySelector("#scgEnd").value),
+        periods: Number(mask.querySelector("#scgPeriods").value || 5),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel「公式 → 错误检查 (Error Checking)」：扫描当前工作表或全工作簿，
+   * 精准检出错误码 (#DIV/0! / #REF! / #VALUE! / #NAME? / #N/A / #NUM!)、括号不匹配公式及未包 IFERROR 的除零风险公式
+   * @param {"sheet"|"workbook"} scope
+   */
+  _auditSheetErrors(scope = "workbook") {
+    const sheets = this.report?.config?.sheets || [];
+    if (!sheets.length) return { ok: true, issueCount: 0, issues: [] };
+    const indices = scope === "sheet"
+      ? [Number(this.activeSheetIdx || 0)]
+      : sheets.map((_, i) => i);
+    const errRe = /^#(DIV\/0!|REF!|VALUE!|NAME\?|N\/A|NUM!|NULL!|ERROR!)$/i;
+    const issues = [];
+
+    indices.forEach((sIdx) => {
+      const sh = sheets[sIdx];
+      if (!sh || !sh.cells) return;
+      const shName = sh.name || `Sheet${sIdx + 1}`;
+      Object.entries(sh.cells).forEach(([coord, cell]) => {
+        if (!cell) return;
+        const [rS, cS] = coord.split(",");
+        const r = Number(rS);
+        const c = Number(cS);
+        if (!Number.isFinite(r) || !Number.isFinite(c)) return;
+        const a1 = `${colToLetters(c)}${r + 1}`;
+        const raw = String(cell.value ?? "").trim();
+        const disp = String(cell.display ?? "").trim();
+
+        if (errRe.test(raw) || errRe.test(disp)) {
+          issues.push({
+            sheetIdx: sIdx, sheetName: shName, r, c, a1,
+            severity: "error",
+            kind: "公式错误值",
+            expr: raw || disp,
+            detail: `单元格显示错误码 ${errRe.test(disp) ? disp : raw}`,
+          });
+          return;
+        }
+        if (raw.startsWith("=")) {
+          const openCnt = (raw.match(/\(/g) || []).length;
+          const closeCnt = (raw.match(/\)/g) || []).length;
+          if (openCnt !== closeCnt) {
+            issues.push({
+              sheetIdx: sIdx, sheetName: shName, r, c, a1,
+              severity: "error",
+              kind: "括号不匹配",
+              expr: raw,
+              detail: `左括号 ${openCnt} 个、右括号 ${closeCnt} 个`,
+            });
+            return;
+          }
+          if (/#(REF!|NAME\?|DIV\/0!|VALUE!|N\/A)/i.test(raw)) {
+            issues.push({
+              sheetIdx: sIdx, sheetName: shName, r, c, a1,
+              severity: "error",
+              kind: "引用失效",
+              expr: raw,
+              detail: "公式文本内包含失效引用错误码",
+            });
+            return;
+          }
+          if (/\//.test(raw) && !/^=\s*(IFERROR|IFNA)\s*\(/i.test(raw)) {
+            issues.push({
+              sheetIdx: sIdx, sheetName: shName, r, c, a1,
+              severity: "warn",
+              kind: "除零风险",
+              expr: raw,
+              detail: "含除法运算但未包裹 IFERROR 防除零保护",
+            });
+          }
+        }
+      });
+    });
+
+    return { ok: true, issueCount: issues.length, errorCount: issues.filter((x) => x.severity === "error").length, warnCount: issues.filter((x) => x.severity === "warn").length, issues };
+  }
+
+  /** 打开「工作表 / 全工作簿公式错误与除零风险排查」弹窗（支持点击直达定位） */
+  _openSheetErrorAuditModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetErrorAuditModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetErrorAuditModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:620px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>公式错误与除零风险排查 <span id="seaStats" class="mono" style="font-size:11px;color:var(--text-tertiary);"></span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="seaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="seaScope" class="input-sm" style="width:180px;">
+              <option value="workbook" selected>扫描整个工作簿</option>
+              <option value="sheet">仅扫描当前工作表</option>
+            </select>
+            <button type="button" class="btn btn-xs btn-primary" id="seaRescan">重新扫描</button>
+          </div>
+          <div style="max-height:300px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;border-collapse:collapse;">
+              <thead>
+                <tr>
+                  <th style="width:96px;">工作表</th>
+                  <th style="width:64px;text-align:center;">坐标</th>
+                  <th style="width:86px;text-align:center;">类型</th>
+                  <th>公式 / 详情</th>
+                  <th style="width:58px;text-align:center;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="seaBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="seaOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const scopeSel = mask.querySelector("#seaScope");
+    const tbody = mask.querySelector("#seaBody");
+    const statsEl = mask.querySelector("#seaStats");
+    const close = () => mask.remove();
+    const runScan = () => {
+      const res = this._auditSheetErrors(scopeSel.value);
+      statsEl.textContent = res.issueCount ? `(${res.errorCount} 错误 · ${res.warnCount} 风险)` : "(0 项 · 清洁)";
+      if (!res.issues.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:#15803D;padding:14px;">✓ 未检测到公式错误码或除零风险</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = res.issues.map((it, i) => `
+        <tr>
+          <td>${esc(it.sheetName)}</td>
+          <td class="mono" style="text-align:center;font-weight:600;">${esc(it.a1)}</td>
+          <td style="text-align:center;color:${it.severity === "error" ? "#B91C1C" : "#B45309"};font-weight:600;">${esc(it.kind)}</td>
+          <td class="mono" style="font-size:11px;">${esc(it.expr.slice(0, 42))} · ${esc(it.detail)}</td>
+          <td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-sea-go="${i}">定位</button></td>
+        </tr>`).join("");
+      tbody.querySelectorAll("[data-sea-go]").forEach((btn) => {
+        btn.onclick = () => {
+          const it = res.issues[Number(btn.dataset.seaGo)];
+          if (!it) return;
+          this.activeSheetIdx = it.sheetIdx;
+          this.sel = { r1: it.r, c1: it.c, r2: it.r, c2: it.c };
+          this.renderAll ? this.renderAll() : this.renderGrid?.();
+          this.syncSelectionUI?.();
+          close();
+        };
+      });
+    };
+    runScan();
+    scopeSel.onchange = runScan;
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#seaClose").onclick = close;
+    mask.querySelector("#seaOk").onclick = close;
+    mask.querySelector("#seaRescan").onclick = runScan;
   }
 
   /**

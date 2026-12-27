@@ -9807,6 +9807,224 @@ console.log("ROUND44_NODE_PASS");
     assert "技术路线方案综合比选表" in html_s and "模块化分层解耦" in html_s
 
 
+def test_round45_qt_palette_oob_sheet_cagr_errs_and_doc_bm_glossary_e2e():
+    """第 45 轮：验证 Qt 图表系列色板统一与越界拉回自愈、Excel CAGR 复合增速与错误排查、Word 自动章节书签与指标口径表端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 图表系列色板一键统一 + 越界与畸形尺寸组件拉回安全区
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 45,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [{
+      name: "主控",
+      widgets: [
+        { id: "c1", type: "line", title: "负荷", x: -40, y: 10, w: 300, h: 200, style: {} },
+        { id: "c2", type: "bar", title: "电量", x: 1100, y: 600, w: 300, h: 200, style: {} },
+        { id: "t_tiny", type: "text", title: "过小文本", x: 100, y: 100, w: 10, h: 10, style: {} },
+        { id: "hdr", type: "shape", title: "合法全宽顶栏", x: 0, y: 0, w: 1280, h: 60, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const pal = scr.batchSetChartPalette({ scope: "all_charts", preset: "okabe_ito" });
+assert.equal(pal.ok, true);
+assert.equal(pal.updatedCount, 2);
+assert.equal(scr.widgets[0].style.palette[0], "#0072B2");
+assert.equal(scr.widgets[1].style.palette[1], "#E69F00");
+
+const palRst = scr.batchSetChartPalette({ scope: "all_charts", preset: "reset" });
+assert.equal(palRst.ok, true);
+assert.equal(scr.widgets[0].style.palette, undefined);
+
+const oob = scr.fixOutOfBoundsWidgets("all_pages", 8);
+assert.equal(oob.ok, true);
+assert.equal(oob.fixedCount, 3); // c1(负x), c2(右下越界), t_tiny(过小)；hdr 合法全宽不动
+assert.equal(scr.widgets[0].x, 8);
+assert.equal(scr.widgets[1].x, 1280 - 8 - 300);
+assert.equal(scr.widgets[1].y, 720 - 8 - 200);
+assert.equal(scr.widgets[2].w, 32);
+assert.equal(scr.widgets[2].h, 24);
+assert.equal(scr.widgets[3].x, 0);
+
+// 2. Excel 复合增速 CAGR 双列公式 + 公式错误与除零风险排查
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 45,
+  config: {
+    sheets: [{
+      name: "五年装机",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "能源" }, "0,1": { value: "2021" }, "0,2": { value: "2026" },
+        "1,0": { value: "风电" }, "1,1": { value: 100 },    "1,2": { value: 161.051 },
+        "2,0": { value: "火电" }, "2,1": { value: 200 },    "2,2": { value: 180 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 2, c2: 2 };
+const cg = rpt._addCagrGrowthColumns({ startCol: 1, endCol: 2, periods: 5 });
+assert.equal(cg.ok, true);
+assert.equal(cg.formulaCount, 2);
+assert.equal(rpt.sheet.cells["0,3"].value, "区间累计增幅");
+assert.equal(rpt.sheet.cells["0,4"].value, "5期CAGR");
+assert.equal(rpt.sheet.cells["1,4"].value, "=IFERROR(POWER(C2/B2, 1/5)-1, 0)");
+assert.equal(rpt.sheet.cells["1,4"].style.color, "#15803D");
+assert.equal(rpt.sheet.cells["2,4"].style.color, "#B91C1C");
+
+// 注入典型公式问题做错误排查测试
+rpt.sheet.cells["4,0"] = { value: "#DIV/0!" };
+rpt.sheet.cells["4,1"] = { value: "=SUM(B2:B3" };
+rpt.sheet.cells["4,2"] = { value: "=C2/B2" };
+const errAudit = rpt._auditSheetErrors("workbook");
+assert.equal(errAudit.ok, true);
+assert.equal(errAudit.errorCount, 2); // #DIV/0! + 括号不匹配
+assert.equal(errAudit.warnCount, 1);  // =C2/B2 除零风险
+
+// 3. Word 自动章节锚点书签 + 核心指标口径说明表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、运行总览" },
+    { id: "h2", type: "heading", level: 2, text: "1.1 负荷特征", bookmark: "custom_keep" },
+    { id: "h3", type: "heading", level: 3, text: "指标明细" },
+    { id: "h4", type: "heading", level: 4, text: "四级子项不自动加" },
+  ],
+};
+const abm = doc._autoBookmarkAllHeadings(3, false);
+assert.equal(abm.ok, true);
+assert.equal(abm.addedCount, 2); // h1 与 h3；h2 保留已有 custom_keep，h4 超过 maxLevel=3
+assert.equal(doc.config.blocks[0].bookmark, "sec_1_一_运行总览");
+assert.equal(doc.config.blocks[1].bookmark, "custom_keep");
+assert.equal(doc.config.blocks[2].bookmark, "sec_3_指标明细");
+assert.equal(doc.config.blocks[3].bookmark, undefined);
+
+const mg = doc._insertMetricGlossaryTable({ preset: "energy" });
+assert.equal(mg.ok, true);
+const mgTbl = doc.config.blocks.find((b) => b.id === mg.tableId);
+assert.equal(mgTbl.staticGrid.rows, 5);
+assert.equal(mgTbl.staticGrid.cols, 5);
+assert.equal(Array.isArray(mgTbl.staticGrid.colWidths), false);
+assert.equal(mgTbl.autoCaption, true);
+assert.equal(mgTbl.repeatHeader, true);
+
+// 4. 三端命令面板均收录第 45 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("batch_chart_palette") && scrIds.includes("fix_out_of_bounds"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("cagr_growth_cols") && shIds.includes("sheet_error_audit"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("auto_bookmark_headings") && docIds.includes("insert_metric_glossary"));
+
+console.log("ROUND45_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-45 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND45_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：Excel CAGR POWER 公式精准求值 10% 并反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "CAGR",
+            "rows": 3, "cols": 5,
+            "cells": {
+                "0,0": {"value": "2021"}, "0,1": {"value": "2026"}, "0,2": {"value": "累计增幅"}, "0,3": {"value": "5期CAGR"},
+                "1,0": {"value": 100}, "1,1": {"value": 161.051},
+                "1,2": {"value": "=IFERROR((B2-A2)/ABS(A2), 0)", "style": {"format": "percent_ratio"}},
+                "1,3": {"value": "=IFERROR(POWER(B2/A2, 1/5)-1, 0)", "style": {"format": "percent_ratio"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 0.61051) < 1e-5
+    assert abs(float(ws["D2"].value) - 0.10) < 1e-5
+
+    # 6. Word 核心指标口径说明表双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_mg", "type": "table", "title": "能源电力核心指标口径说明表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 5, "colWidths": {"0": 112, "1": 58, "2": 174, "3": 100, "4": 176},
+                "cells": {
+                    "0,0": {"display": "指标名称"}, "0,1": {"display": "单位"}, "0,2": {"display": "计算公式"}, "0,3": {"display": "数据来源"}, "0,4": {"display": "统计口径说明"},
+                    "1,0": {"display": "设备等效可用率"}, "1,1": {"display": "%"}, "1,2": {"display": "可用小时数 / 日历小时数 × 100%"}, "1,3": {"display": "SCADA / EMS"}, "1,4": {"display": "剔除电网限电影响"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round45_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 能源电力核心指标口径说明表" in xml_s and "设备等效可用率" in xml_s
+    html_s = export_document_to_html(d_out, title="round45_doc").decode("utf-8")
+    assert "能源电力核心指标口径说明表" in html_s and "SCADA / EMS" in html_s
+
+
+
 
 
 

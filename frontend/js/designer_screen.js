@@ -5656,6 +5656,8 @@ export class ScreenDesigner {
       { id: "snippet_io", label: "选中组件模板片段 JSON 跨大屏导出 / 导入 (含联动)", kbd: "", kw: "片段 模板 导出 导入 复用 跨大屏 json snippet", run: () => this.openSnippetIoModal() },
       { id: "gen_help_dlg", label: "一键生成本页「操作指南弹窗」与右上角帮助按钮", kbd: "", kw: "帮助 操作指南 弹窗 说明书 f1 help dialog", run: () => this.generateHelpOverlayDialog() },
       { id: "batch_chart_opts", label: "选区 / 本页图表视觉开关一键统一 (引擎/平滑/标签/图例)", kbd: "", kw: "图表 视觉 平滑 标签 图例 echarts chart options", run: () => this.openBatchChartOptionsModal() },
+      { id: "batch_chart_palette", label: "选区 / 全屏图表系列色板一键统一 (含色盲友好色板)", kbd: "", kw: "色板 配色 系列 颜色 图表 莫兰迪 无障碍 palette colors", run: () => this.openChartPaletteModal() },
+      { id: "fix_out_of_bounds", label: "全大屏越界与畸形尺寸组件一键拉回画布安全区", kbd: "", kw: "越界 修复 拉回 画布 安全区 尺寸 溢出 bounds clamp fix", run: () => this.fixOutOfBoundsWidgets("all_pages", 8) },
       { id: "sort_slots_title", label: "多选组件按标题自然序重排原有槽位 (1#→2#→10#)", kbd: "", kw: "排序 槽位 标题 编号 重排 sort slots title", run: () => this.sortSelectionSlotsByTitle(true) },
       { id: "wrap_dialog", label: "封装选中组件为标准确认/取消弹窗", kbd: "", kw: "弹窗 对话框 dialog 封装", run: () => this.openWrapDialogModal() },
       { id: "wrap_tabs", label: "封装多选组件为 QTabWidget 多页签容器", kbd: "", kw: "页签 容器 封装 tab qtabwidget", run: () => this.wrapSelectionAsTabContainer() },
@@ -10039,6 +10041,172 @@ export class ScreenDesigner {
       const res = this.importVarsSnapshotJson(area.value, modeSel.value);
       if (res.ok) close();
     };
+  }
+
+  /**
+   * 借鉴专业 BI / 图表主题管理：为选区、本页或全大屏图表一键统配系列配色方案（直接驱动 charts.js w.style.palette，单步撤销）
+   * @param {object} opts { scope?: 'selection'|'page_charts'|'all_charts', preset?: string, colors?: string[] }
+   */
+  batchSetChartPalette(opts = {}) {
+    if (!this.dashboard) return { ok: false, updatedCount: 0 };
+    const palettes = {
+      tech_blue: ["#2563EB", "#0EA5E9", "#06B6D4", "#6366F1", "#14B8A6", "#8B5CF6"],
+      energy_grid: ["#0F766E", "#0284C7", "#16A34A", "#F59E0B", "#0EA5E9", "#65A30D"],
+      finance_gold: ["#1E3A8A", "#D97706", "#0D9488", "#475569", "#B45309", "#3B82F6"],
+      alert_warm: ["#DC2626", "#EA580C", "#D97706", "#E11D48", "#F59E0B", "#7C2D12"],
+      morandi_soft: ["#5B7B9A", "#8CA391", "#C69F89", "#8E7C93", "#B5A68E", "#6E8B97"],
+      okabe_ito: ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9"],
+    };
+    const chartTypes = new Set(["line", "bar", "pie", "area", "scatter", "radar", "gauge", "funnel", "heatmap", "treemap", "sankey", "map"]);
+    const scope = ["selection", "page_charts", "all_charts"].includes(opts.scope) ? opts.scope : "page_charts";
+    const preset = String(opts.preset || "tech_blue");
+    const isReset = preset === "reset";
+    const colors = Array.isArray(opts.colors) && opts.colors.length ? opts.colors : (palettes[preset] || palettes.tech_blue);
+
+    const allPages = this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }];
+    const selIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+
+    let targets = [];
+    if (scope === "selection") {
+      targets = (this.widgets || []).filter((w) => selIds.includes(w.id) && chartTypes.has(w.type));
+    } else if (scope === "page_charts") {
+      targets = (this.widgets || []).filter((w) => w && chartTypes.has(w.type));
+    } else {
+      allPages.forEach((pg) => (pg.widgets || []).forEach((w) => { if (w && chartTypes.has(w.type)) targets.push(w); }));
+    }
+    if (!targets.length) {
+      showToast("所选范围内未找到可配置系列色板的图表组件", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+
+    this.snapshot(isReset ? `还原 ${targets.length} 个图表默认色板` : `统一 ${targets.length} 个图表系列色板 (${preset})`);
+    targets.forEach((w) => {
+      w.style = w.style || {};
+      if (isReset) delete w.style.palette;
+      else w.style.palette = [...colors];
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(isReset ? `已还原 ${targets.length} 个图表为主题默认色板` : `已为 ${targets.length} 个图表应用统一系列色板`, "ok");
+    return { ok: true, updatedCount: targets.length, preset };
+  }
+
+  /** 打开「选区 / 全屏图表系列色板一键统一」弹窗 */
+  openChartPaletteModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biChartPaletteModal");
+    if (old) old.remove();
+    const selCnt = this.multiSelected && this.multiSelected.size ? this.multiSelected.size : (this.selectedId ? 1 : 0);
+    const mask = document.createElement("div");
+    mask.id = "biChartPaletteModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>图表系列色板一键统一</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bcpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="bcpScope" class="input-sm">
+              <option value="page_charts" selected>当前子页全部图表</option>
+              <option value="all_charts">全大屏所有子页全部图表</option>
+              <option value="selection">仅当前选中图表 (${selCnt})</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>专业系列色板预设</span>
+            <select id="bcpPreset" class="input-sm">
+              <option value="tech_blue" selected>科技蓝青（默认大屏推荐）</option>
+              <option value="energy_grid">能源电网绿蓝（电力/新能源）</option>
+              <option value="finance_gold">财经沉稳蓝金（经营财务）</option>
+              <option value="alert_warm">暖色预警橙红（告警/负荷峰值）</option>
+              <option value="morandi_soft">莫兰迪柔和低饱和（长时间值守）</option>
+              <option value="okabe_ito">Okabe-Ito 无障碍色盲友好</option>
+              <option value="reset">清除自定义色板，还原主题默认</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bcpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bcpRun">应用色板</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bcpClose").onclick = close;
+    mask.querySelector("#bcpCancel").onclick = close;
+    mask.querySelector("#bcpRun").onclick = () => {
+      const res = this.batchSetChartPalette({
+        scope: mask.querySelector("#bcpScope").value,
+        preset: mask.querySelector("#bcpPreset").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 CAD / Qt 布局自愈：一键将本页或全大屏中所有越界（负坐标/超出画布边界）与异常过小尺寸的顶层未锁定组件安全拉回画布可视区（单步撤销）
+   * @param {"page"|"all_pages"} scope
+   * @param {number} pad 画布内缩安全边距（默认 8px）
+   */
+  fixOutOfBoundsWidgets(scope = "all_pages", pad = 8) {
+    if (!this.dashboard?.config) return { ok: false, fixedCount: 0, pagesTouched: 0 };
+    const cfg = this.dashboard.config;
+    const cw = Math.max(320, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(240, Number(cfg.canvas?.height || cfg.height || 740));
+    const safePad = Math.max(0, Math.min(40, Math.round(Number(pad ?? 8))));
+    const pages = scope === "page"
+      ? [{ name: "当前页", widgets: this.widgets || [] }]
+      : (this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }]);
+
+    const plans = [];
+    let pagesTouched = 0;
+    pages.forEach((pg) => {
+      let pgChanged = false;
+      (pg.widgets || []).forEach((w) => {
+        if (!w || w.parentId || w.locked) return;
+        const ox = Number(w.x || 0);
+        const oy = Number(w.y || 0);
+        const ow = Number(w.w || 0);
+        const oh = Number(w.h || 0);
+        const maxW = Math.max(32, cw - safePad * 2);
+        const maxH = Math.max(24, ch - safePad * 2);
+        const nw = Math.max(32, Math.min(Math.round(ow || 32), maxW));
+        const nh = Math.max(24, Math.min(Math.round(oh || 24), maxH));
+        // 仅在真正越界或尺寸异常时拉回，不扰动已贴边（如 x=0 全宽标题栏/状态栏）的合法组件
+        const isOut = ox < 0 || oy < 0 || (ox + nw > cw) || (oy + nh > ch) || ow < 32 || oh < 24 || ow > cw || oh > ch;
+        if (!isOut) return;
+        const nx = Math.max(safePad, Math.min(Math.round(ox), Math.max(safePad, cw - safePad - nw)));
+        const ny = Math.max(safePad, Math.min(Math.round(oy), Math.max(safePad, ch - safePad - nh)));
+        if (nx !== ox || ny !== oy || nw !== ow || nh !== oh) {
+          plans.push({ w, nx, ny, nw, nh });
+          pgChanged = true;
+        }
+      });
+      if (pgChanged) pagesTouched++;
+    });
+
+    if (!plans.length) {
+      showToast("全大屏组件均处于画布可视边界内，无需拉回修复", "info");
+      return { ok: true, fixedCount: 0, pagesTouched: 0 };
+    }
+
+    this.snapshot(`拉回 ${plans.length} 个越界/异常尺寸组件至画布安全区`);
+    plans.forEach(({ w, nx, ny, nw, nh }) => {
+      w.x = nx;
+      w.y = ny;
+      w.w = nw;
+      w.h = nh;
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${plans.length} 个越界/异常尺寸组件安全拉回画布内（涉及 ${pagesTouched} 页）`, "ok");
+    return { ok: true, fixedCount: plans.length, pagesTouched };
   }
 
   /**
