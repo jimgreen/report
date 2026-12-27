@@ -5667,6 +5667,8 @@ export class ScreenDesigner {
       { id: "gen_setpoint_card", label: "一键生成工业组态「阈值设定 / 定值参数调节卡片」", kbd: "", kw: "定值 阈值 设定 调参 滑块 输入 按钮 setpoint control card", run: () => this.openSetpointCardModal() },
       { id: "gen_progress_card", label: "一键生成大屏「目标达标进度条矩阵卡」 (发电/里程碑/营收)", kbd: "", kw: "进度条 达标 目标 矩阵 卡片 完成率 progress bar card", run: () => this.openProgressCardModal() },
       { id: "export_wiring_spec", label: "全大屏「交互事件与变量依赖拓扑清单」审查与导出 (MD/CSV)", kbd: "", kw: "交互 事件 变量 依赖 拓扑 信号槽 清单 导出 wiring spec csv md", run: () => this.openWiringReportModal() },
+      { id: "gen_led_matrix", label: "一键生成工业组态「设备运行状态灯矩阵面板 (LED Grid)」", kbd: "", kw: "指示灯 矩阵 设备 状态灯 阵列 led grid matrix scada", run: () => this.openLedMatrixModal() },
+      { id: "gen_process_stepper", label: "一键生成大屏「多阶段流程步骤条 / 工艺流进度条」", kbd: "", kw: "步骤条 流程 工艺 阶段 节点 进度 stepper wizard pipeline", run: () => this.openProcessStepperModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -14196,6 +14198,335 @@ export class ScreenDesigner {
     mask.querySelector("#bwrCancel").onclick = close;
     mask.querySelector("#bwrDlMd").onclick = () => { dlText(rep.markdown, "screen_wiring_spec.md", "text/markdown;charset=utf-8"); showToast("已导出 Markdown 依赖清单", "ok"); };
     mask.querySelector("#bwrDlCsv").onclick = () => { dlText("\uFEFF" + rep.csv, "screen_wiring_spec.csv", "text/csv;charset=utf-8"); showToast("已导出 CSV 依赖清单", "ok"); };
+  }
+
+  /**
+   * 借鉴 Qt QGridLayout + 工业 SCADA 阵列监控：一键生成挂载于容器内的「设备运行状态灯矩阵面板」
+   * @param {{title?:string, prefix?:string, grid?:"2x3"|"3x3"|"4x3", theme?:"dark"|"light"}} opts
+   */
+  generateLedStatusMatrix(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const grid = ["2x3", "3x3", "4x3"].includes(opts.grid) ? opts.grid : "3x3";
+    const [rows, cols] = grid.split("x").map(Number);
+    const total = rows * cols;
+    const prefix = String(opts.prefix || "逆变器").trim() || "设备";
+    const title = String(opts.title || `${prefix}集群运行状态矩阵`).trim();
+    const isLight = opts.theme === "light";
+
+    const ts = Date.now().toString(36);
+    const grpId = `w_ledm_grp_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+    const cellW = 128;
+    const cellH = 34;
+    const gapX = 10;
+    const gapY = 10;
+    const padX = 14;
+    const padTop = 44;
+    const cardW = padX * 2 + cols * cellW + (cols - 1) * gapX;
+    const cardH = padTop + rows * cellH + (rows - 1) * gapY + 14;
+
+    this.snapshot(`生成「${title}」(${total} 台状态灯)`);
+    const grpW = {
+      id: grpId,
+      type: "ctrl_group_box",
+      title,
+      x: 40,
+      y: 120,
+      w: cardW,
+      h: cardH,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 8,
+        color: isLight ? "#0F172A" : "#E2E8F0",
+      },
+    };
+
+    const created = [grpW];
+    for (let i = 0; i < total; i++) {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      const isAlarm = i === total - 1;
+      const isWarn = i === total - 2;
+      const color = isAlarm ? "#EF4444" : (isWarn ? "#F59E0B" : "#22C55E");
+      const label = `${prefix}#${String(i + 1).padStart(2, "0")}`;
+      created.push({
+        id: `w_ledm_${i}_${ts}`,
+        type: "ctrl_led",
+        title: `${label}状态`,
+        parentId: grpId,
+        x: padX + c * (cellW + gapX),
+        y: padTop + r * (cellH + gapY),
+        w: cellW,
+        h: cellH,
+        zIndex: maxZ + 3,
+        props: { label, onColor: color, color, state: true, pulse: isAlarm },
+        style: {
+          cardBg: isLight ? "#F8FAFC" : "rgba(30, 41, 59, 0.72)",
+          borderColor: isLight ? "#E2E8F0" : "#334155",
+          borderWidth: 1,
+          borderRadius: 5,
+          fontSize: 12,
+          color: isLight ? "#0F172A" : "#E2E8F0",
+        },
+      });
+    }
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    this.selectedId = grpId;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${title}」（${rows}×${cols} 共 ${total} 颗状态灯）`, "ok");
+    return { ok: true, groupId: grpId, ledCount: total, widgetIds: created.map((w) => w.id) };
+  }
+
+  /** 打开「一键生成设备运行状态灯矩阵面板」弹窗 */
+  openLedMatrixModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biLedMatrixModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biLedMatrixModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成设备运行状态灯矩阵面板</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="blmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>设备名称前缀</span>
+            <input id="blmPrefix" class="input-sm" value="逆变器" />
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>矩阵规格</span>
+              <select id="blmGrid" class="input-sm mono">
+                <option value="2x3">2 × 3 (6 台)</option>
+                <option value="3x3" selected>3 × 3 (9 台)</option>
+                <option value="4x3">4 × 3 (12 台)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>面板风格</span>
+              <select id="blmTheme" class="input-sm">
+                <option value="dark" selected>深色指挥</option>
+                <option value="light">浅色商务</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="blmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="blmRun">生成状态矩阵</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#blmClose").onclick = close;
+    mask.querySelector("#blmCancel").onclick = close;
+    mask.querySelector("#blmRun").onclick = () => {
+      const res = this.generateLedStatusMatrix({
+        prefix: mask.querySelector("#blmPrefix").value,
+        grid: mask.querySelector("#blmGrid").value,
+        theme: mask.querySelector("#blmTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QWizard / 流程进度看板：一键生成挂载于容器内的横向「多阶段流程步骤条 / 工艺流进度条」
+   * @param {{preset?:"delivery"|"grid_flow"|"ticket", activeStep?:number, theme?:"dark"|"light"}} opts
+   */
+  generateProcessStepperBar(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const preset = ["delivery", "grid_flow", "ticket"].includes(opts.preset) ? opts.preset : "delivery";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      delivery: { title: "项目交付全生命周期进度条", steps: ["立项规划", "方案设计", "研发实施", "联调测试", "终验投运"] },
+      grid_flow: { title: "新能源场站发电并网工艺流", steps: ["发电采集", "升压汇集", "储能调峰", "并网输送"] },
+      ticket: { title: "设备运维工单闭环流程条", steps: ["告警触发", "派单响应", "现场消缺", "复核闭环"] },
+    };
+    const tpl = presets[preset];
+    const n = tpl.steps.length;
+    const activeStep = Math.max(1, Math.min(n, Math.round(Number(opts.activeStep ?? Math.ceil(n / 2)))));
+
+    const ts = Date.now().toString(36);
+    const grpId = `w_stp_grp_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+    const cw = Math.max(760, Number(cfg.canvas?.width) || 1920);
+    const cardW = Math.min(cw - 40, Math.max(620, n * 168));
+    const cardH = 112;
+
+    this.snapshot(`生成「${tpl.title}」(${n} 阶段)`);
+    const grpW = {
+      id: grpId,
+      type: "ctrl_group_box",
+      title: tpl.title,
+      x: 40,
+      y: 120,
+      w: cardW,
+      h: cardH,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 8,
+        color: isLight ? "#0F172A" : "#E2E8F0",
+      },
+    };
+
+    const created = [grpW];
+    const slotW = Math.floor((cardW - 32) / n);
+    const nodeD = 28;
+    const nodeY = 42;
+
+    tpl.steps.forEach((lbl, idx) => {
+      const stepNum = idx + 1;
+      const done = stepNum < activeStep;
+      const current = stepNum === activeStep;
+      const color = done ? "#22C55E" : (current ? "#3B82F6" : (isLight ? "#CBD5E1" : "#475569"));
+      const cx = 16 + idx * slotW + Math.floor(slotW / 2);
+
+      if (idx < n - 1) {
+        const nextCx = 16 + (idx + 1) * slotW + Math.floor(slotW / 2);
+        const lineX = cx + Math.floor(nodeD / 2) + 4;
+        const lineW = Math.max(16, nextCx - Math.floor(nodeD / 2) - 4 - lineX);
+        const lineColor = done ? "#22C55E" : (isLight ? "#CBD5E1" : "#334155");
+        created.push({
+          id: `w_stp_ln${idx}_${ts}`,
+          type: "shape",
+          title: `流程连线-${stepNum}`,
+          parentId: grpId,
+          x: lineX,
+          y: nodeY + Math.floor(nodeD / 2) - 2,
+          w: lineW,
+          h: 4,
+          zIndex: maxZ + 2,
+          style: { shape: "rect", cardBg: lineColor, fill: lineColor, borderRadius: 2, borderWidth: 0 },
+        });
+      }
+
+      created.push(
+        {
+          id: `w_stp_nd${idx}_${ts}`,
+          type: "text",
+          title: `阶段节点-${stepNum}`,
+          parentId: grpId,
+          x: cx - Math.floor(nodeD / 2),
+          y: nodeY,
+          w: nodeD,
+          h: nodeD,
+          zIndex: maxZ + 4,
+          text: done ? "✓" : String(stepNum),
+          style: { cardBg: color, color: "#FFFFFF", bold: true, align: "center", fontSize: 12, borderRadius: 14, borderWidth: 0 },
+        },
+        {
+          id: `w_stp_tx${idx}_${ts}`,
+          type: "text",
+          title: `阶段名称-${lbl}`,
+          parentId: grpId,
+          x: 16 + idx * slotW + 4,
+          y: nodeY + nodeD + 6,
+          w: slotW - 8,
+          h: 22,
+          zIndex: maxZ + 4,
+          text: lbl,
+          style: {
+            transparent: true,
+            align: "center",
+            fontSize: 12,
+            bold: current,
+            color: current ? "#3B82F6" : (isLight ? "#334155" : "#CBD5E1"),
+          },
+        }
+      );
+    });
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    this.selectedId = grpId;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」（当前第 ${activeStep}/${n} 阶段）`, "ok");
+    return { ok: true, groupId: grpId, stepCount: n, activeStep, widgetIds: created.map((w) => w.id) };
+  }
+
+  /** 打开「一键生成多阶段流程步骤条」弹窗 */
+  openProcessStepperModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biStepperModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biStepperModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成多阶段流程步骤条 / 工艺流</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bstClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>流程预设模板</span>
+            <select id="bstPreset" class="input-sm">
+              <option value="delivery" selected>项目交付五步流 (立项→设计→研发→测试→投运)</option>
+              <option value="grid_flow">新能源并网工艺四步流 (发电→升压→储能→并网)</option>
+              <option value="ticket">运维工单闭环四步流 (告警→派单→消缺→闭环)</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>当前激活阶段</span>
+              <select id="bstActive" class="input-sm mono">
+                <option value="1">第 1 阶段</option>
+                <option value="2">第 2 阶段</option>
+                <option value="3" selected>第 3 阶段</option>
+                <option value="4">第 4 阶段</option>
+                <option value="5">第 5 阶段</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>面板风格</span>
+              <select id="bstTheme" class="input-sm">
+                <option value="dark" selected>深色指挥</option>
+                <option value="light">浅色商务</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bstCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bstRun">生成步骤条</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bstClose").onclick = close;
+    mask.querySelector("#bstCancel").onclick = close;
+    mask.querySelector("#bstRun").onclick = () => {
+      const res = this.generateProcessStepperBar({
+        preset: mask.querySelector("#bstPreset").value,
+        activeStep: Number(mask.querySelector("#bstActive").value),
+        theme: mask.querySelector("#bstTheme").value,
+      });
+      if (res.ok) close();
+    };
   }
 
   /**

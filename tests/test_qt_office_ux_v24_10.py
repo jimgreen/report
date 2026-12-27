@@ -13062,6 +13062,216 @@ console.log("ROUND58_NODE_PASS");
     assert "新能源场站运检与安全专项培训计划表" in html_s and "常见故障处置速查卡" in html_s
 
 
+def test_round59_qt_ledgrid_stepper_sheet_budvar_lock_and_doc_wm_spares_e2e():
+    """第 59 轮：Qt 状态灯矩阵与流程步骤条 + Excel 预算偏差三联公式与填报保护策略 + Word 原生水印与备件清单表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 设备状态灯矩阵面板 (3x3) + 多阶段流程步骤条 (5 阶段)
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 59,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    pages: [{ name: "设备集控", widgets: [] }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const lm = scr.generateLedStatusMatrix({ prefix: "逆变器", grid: "3x3", theme: "dark" });
+assert.equal(lm.ok, true);
+assert.equal(lm.ledCount, 9);
+assert.equal(lm.widgetIds.length, 10); // 1 容器 + 9 灯
+const leds = scr.widgets.filter((w) => w.parentId === lm.groupId && w.type === "ctrl_led");
+assert.equal(leds.length, 9);
+assert.equal(leds[8].props.pulse, true);
+assert.equal(leds[7].props.color, "#F59E0B");
+
+const stp = scr.generateProcessStepperBar({ preset: "delivery", activeStep: 3, theme: "dark" });
+assert.equal(stp.ok, true);
+assert.equal(stp.stepCount, 5);
+assert.equal(stp.widgetIds.length, 15); // 1 容器 + 4 连线 + 5 节点 + 5 标题
+const stpKids = scr.widgets.filter((w) => w.parentId === stp.groupId);
+assert.equal(stpKids.find((w) => w.title === "阶段节点-1").text, "✓");
+assert.equal(stpKids.find((w) => w.title === "阶段节点-3").style.cardBg, "#3B82F6");
+
+// 2. Excel 预算 vs 实际偏差/执行率/超支三联公式列 + 工作表保护策略 (锁公式与表头)
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 59,
+  config: {
+    sheets: [{
+      name: "费用管控",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "科目" }, "0,1": { value: "预算" }, "0,2": { value: "实际" },
+        "1,0": { value: "运维" }, "1,1": { value: 100 },    "1,2": { value: 112 },
+        "2,0": { value: "备件" }, "2,1": { value: 200 },    "2,2": { value: 180 },
+        "3,0": { value: "巡检" }, "3,1": { value: 100 },    "3,2": { value: 102 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 2 };
+const bv = rpt._addBudgetVarianceColumns({ mode: "cost", tolerancePct: 5, appendTotal: true });
+assert.equal(bv.ok, true);
+assert.equal(bv.formulaCount, 3);
+assert.equal(bv.totalRow, 4);
+assert.equal(rpt.sheet.cells["1,3"].value, "=ROUND(C2-B2, 2)");
+assert.equal(rpt.sheet.cells["1,4"].value, "=ROUND(IF(B2=0, 0, C2/B2*100), 1)");
+assert.equal(rpt.sheet.cells["1,5"].value, '=IF(C2>B2*1.05, "超支", IF(C2<B2*0.95, "节余", "受控"))');
+assert.equal(rpt.sheet.cells["1,5"].style.bg, "#FEE2E2");
+assert.equal(rpt.sheet.cells["2,5"].style.bg, "#DCFCE7");
+
+const lk = rpt._applySheetLockPolicy({ policy: "lock_formulas_hdr", tintEditable: true });
+assert.equal(lk.ok, true);
+assert.equal(rpt.sheet.protected, true);
+assert.equal(rpt.sheet.cells["0,1"].style.locked, true);
+assert.equal(rpt.sheet.cells["1,3"].style.locked, true); // 公式锁定
+assert.equal(rpt.sheet.cells["1,2"].style.unlocked, true); // 实际填报格开放
+assert.equal(rpt.sheet.cells["1,2"].style.bg, "#EFF6FF");
+
+// 3. Word 原生防泄密水印配置 + 设备备品备件清单表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = { page: { size: "A4", orientation: "portrait" }, blocks: [] };
+
+const wm = doc._applyDocumentWatermark({ text: "内部资料 · 严禁外传" });
+assert.equal(wm.ok, true);
+assert.equal(doc.config.page.watermarkText, "内部资料 · 严禁外传");
+
+const sp = doc._insertSparePartsTable({ preset: "energy_elec" });
+assert.equal(sp.ok, true);
+assert.equal(sp.rowCount, 4);
+const spTbl = doc.config.blocks.find((b) => b.id === sp.tableId);
+assert.equal(spTbl.staticGrid.rows, 5);
+assert.equal(spTbl.staticGrid.cols, 7);
+assert.equal(Array.isArray(spTbl.staticGrid.colWidths), false);
+assert.equal(spTbl.staticGrid.cells["1,5"].display, "关键");
+assert.equal(spTbl.staticGrid.cells["1,5"].style.bg, "#FEE2E2");
+
+// 4. 三端命令面板均收录第 59 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_led_matrix") && scrIds.includes("gen_process_stepper"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("budget_variance_cols") && shIds.includes("sheet_lock_policy"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("doc_watermark_cfg") && docIds.includes("insert_spares_tbl"));
+
+console.log("ROUND59_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-59 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND59_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：预算偏差三联公式求值 + 原生工作表保护 ws.protection.sheet 与单元格 locked/unlocked 落盘 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "费用管控",
+            "rows": 5, "cols": 6,
+            "protected": True,
+            "cells": {
+                "0,0": {"value": "科目", "style": {"locked": True}}, "0,1": {"value": "预算", "style": {"locked": True}}, "0,2": {"value": "实际", "style": {"locked": True}}, "0,3": {"value": "偏差额", "style": {"locked": True}}, "0,4": {"value": "执行率", "style": {"locked": True}}, "0,5": {"value": "判定", "style": {"locked": True}},
+                "1,0": {"value": "运维", "style": {"unlocked": True}}, "1,1": {"value": 100, "style": {"unlocked": True}}, "1,2": {"value": 112, "style": {"unlocked": True}}, "1,3": {"value": "=ROUND(C2-B2, 2)", "style": {"locked": True}}, "1,4": {"value": "=ROUND(IF(B2=0, 0, C2/B2*100), 1)", "style": {"locked": True}}, "1,5": {"value": '=IF(C2>B2*1.05, "超支", IF(C2<B2*0.95, "节余", "受控"))', "style": {"locked": True}},
+                "2,0": {"value": "备件", "style": {"unlocked": True}}, "2,1": {"value": 200, "style": {"unlocked": True}}, "2,2": {"value": 180, "style": {"unlocked": True}}, "2,3": {"value": "=ROUND(C3-B3, 2)", "style": {"locked": True}}, "2,4": {"value": "=ROUND(IF(B3=0, 0, C3/B3*100), 1)", "style": {"locked": True}}, "2,5": {"value": '=IF(C3>B3*1.05, "超支", IF(C3<B3*0.95, "节余", "受控"))', "style": {"locked": True}},
+                "3,0": {"value": "巡检", "style": {"unlocked": True}}, "3,1": {"value": 100, "style": {"unlocked": True}}, "3,2": {"value": 102, "style": {"unlocked": True}}, "3,3": {"value": "=ROUND(C4-B4, 2)", "style": {"locked": True}}, "3,4": {"value": "=ROUND(IF(B4=0, 0, C4/B4*100), 1)", "style": {"locked": True}}, "3,5": {"value": '=IF(C4>B4*1.05, "超支", IF(C4<B4*0.95, "节余", "受控"))', "style": {"locked": True}},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["D2"].value) - 12.0) < 1e-6
+    assert abs(float(ws["E2"].value) - 112.0) < 1e-6
+    assert ws["F2"].value == "超支"
+    assert ws["F3"].value == "节余"
+    assert ws["F4"].value == "受控"
+    assert ws.protection.sheet is True
+    assert ws["D2"].protection.locked is True
+    assert ws["C2"].protection.locked is False
+
+    # 6. Word 原生斜向 VML 水印 + 备件清单表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait", "watermarkText": "内部资料 · 严禁外传"},
+        "blocks": [{
+            "id": "t_spr", "type": "table", "title": "新能源场站电气备品备件清单表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 7, "colWidths": {"0": 58, "1": 124, "2": 134, "3": 46, "4": 68, "5": 62, "6": 106},
+                "cells": {
+                    "0,0": {"display": "编号"}, "0,1": {"display": "备件名称"}, "0,2": {"display": "规格型号"}, "0,3": {"display": "单位"}, "0,4": {"display": "建议库容"}, "0,5": {"display": "优先级"}, "0,6": {"display": "存放位置"},
+                    "1,0": {"display": "SP-01"}, "1,1": {"display": "IGBT 功率模块"}, "1,2": {"display": "1700V / 600A"}, "1,3": {"display": "只"}, "1,4": {"display": "4"}, "1,5": {"display": "关键", "style": {"bg": "#FEE2E2", "bold": True}}, "1,6": {"display": "1# 备件库 A01"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round59_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        names = zf.namelist()
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+        hdr_xml = "".join(zf.read(n).decode("utf-8") for n in names if n.startswith("word/header"))
+    assert "PowerPlusWaterMarkObject" in hdr_xml and "内部资料 · 严禁外传" in hdr_xml
+    assert "表 1 · 新能源场站电气备品备件清单表" in xml_s and "IGBT 功率模块" in xml_s and "FEE2E2" in xml_s
+    html_s = export_document_to_html(d_out, title="round59_doc").decode("utf-8")
+    assert "内部资料 · 严禁外传" in html_s and "新能源场站电气备品备件清单表" in html_s
+
+
+
 
 
 

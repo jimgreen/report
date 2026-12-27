@@ -15304,6 +15304,8 @@ export class SheetDesigner {
       { id: "row_pct_matrix_sheet", label: "多列数值矩阵一键生成「行内 100% 构成占比矩阵新表」", kbd: "", kw: "行占比 构成 堆叠 百分比 矩阵 新表 100% row share matrix", run: () => this._openRowShareMatrixModal() },
       { id: "split_by_group_col", label: "按选区首列分组键一键拆分为「多张分组专属子表」", kbd: "", kw: "分组 拆表 按列 拆分 区域 部门 子表 split group sheets", run: () => this._openSplitByGroupModal() },
       { id: "ytd_cum_share_cols", label: "选区周期数值派生「年累 / 累计值 (YTD) + 累计进度 (%)」公式列", kbd: "", kw: "年累 累计 进度 ytd cumulative sum share target 公式", run: () => this._openYtdCumShareModal() },
+      { id: "budget_variance_cols", label: "预算 vs 实际派生「偏差额 + 执行率(%) + 超支预警」三联公式列", kbd: "", kw: "预算 实际 偏差 执行率 超支 节余 差异 budget variance actual", run: () => this._openBudgetVarianceModal() },
+      { id: "sheet_lock_policy", label: "工作表填报保护与「锁公式 / 仅开放选区填报」安全策略", kbd: "", kw: "保护 锁定 解锁 填报 公式保护 只读 sheet protection lock", run: () => this._openSheetLockPolicyModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -24587,6 +24589,306 @@ export class SheetDesigner {
         targetVal: Number(mask.querySelector("#sytTarget").value),
         decimals: Number(mask.querySelector("#sytDec").value),
         pctDecimals: Number(mask.querySelector("#sytPctDec").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 财务预算管控：基于选区预算列与实际列，右侧派生「偏差额 + 执行率(%) + 超支/超额判定」三联动态公式列与合计
+   * @param {{mode?:"cost"|"revenue", tolerancePct?:number, appendTotal?:boolean}} opts
+   */
+  _addBudgetVarianceColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    if (c2 - c1 < 1) {
+      showToast("请先选中相邻的「预算列 + 实际列」（至少 2 列）", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const mode = opts.mode === "revenue" ? "revenue" : "cost";
+    const tol = Math.max(0, Math.min(50, Number(opts.tolerancePct ?? 5)));
+    const hiMul = Number((1 + tol / 100).toFixed(4));
+    const loMul = Number(Math.max(0.1, 1 - tol / 100).toFixed(4));
+    const appendTotal = opts.appendTotal !== false;
+
+    const budCol = c1;
+    const actCol = c1 + 1;
+    const diffCol = c2 + 1;
+    const rateCol = c2 + 2;
+    const flagCol = c2 + 3;
+    const budL = colToLetters(budCol);
+    const actL = colToLetters(actCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = selR1; r <= selR2; r++) {
+      const b = parseN(cells[`${r},${budCol}`]?.value);
+      const a = parseN(cells[`${r},${actCol}`]?.value);
+      if (b !== null && a !== null) rowsHit.push({ r, b, a });
+    }
+    if (!rowsHit.length) {
+      showToast("选区前两列未检测到成对的有效预算/实际数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生预算执行偏差三联公式列 (${rowsHit.length} 行)`);
+    if (flagCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = flagCol + 1;
+
+    const hitSet = new Set(rowsHit.map((x) => x.r));
+    const hdrRow = !hitSet.has(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${diffCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${budCol}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${diffCol}`] = { value: "偏差额", style: { ...hdrStyle } };
+      cells[`${hdrRow},${rateCol}`] = { value: "执行率(%)", style: { ...hdrStyle } };
+      cells[`${hdrRow},${flagCol}`] = { value: "执行判定", comment: `${mode === "cost" ? "成本型" : "收入型"}，容忍区间 ±${tol}%`, style: { ...hdrStyle } };
+    }
+
+    rowsHit.forEach(({ r, b, a }) => {
+      const xlR = r + 1;
+      cells[`${r},${diffCol}`] = { value: `=ROUND(${actL}${xlR}-${budL}${xlR}, 2)`, style: { format: "number2", align: "right", border: true } };
+      cells[`${r},${rateCol}`] = { value: `=ROUND(IF(${budL}${xlR}=0, 0, ${actL}${xlR}/${budL}${xlR}*100), 1)`, style: { format: "number2", align: "right", border: true } };
+
+      let flagFormula = "";
+      let flagStyle = { align: "center", bold: true, border: true, bg: "#DBEAFE", color: "#1E40AF" };
+      if (mode === "cost") {
+        flagFormula = `=IF(${actL}${xlR}>${budL}${xlR}*${hiMul}, "超支", IF(${actL}${xlR}<${budL}${xlR}*${loMul}, "节余", "受控"))`;
+        if (Number.isFinite(a) && Number.isFinite(b) && b > 0) {
+          if (a > b * hiMul) flagStyle = { align: "center", bold: true, border: true, bg: "#FEE2E2", color: "#991B1B" };
+          else if (a < b * loMul) flagStyle = { align: "center", bold: true, border: true, bg: "#DCFCE7", color: "#166534" };
+        }
+      } else {
+        flagFormula = `=IF(${actL}${xlR}>=${budL}${xlR}*${hiMul}, "超额", IF(${actL}${xlR}<${budL}${xlR}*${loMul}, "滞后", "达标"))`;
+        if (Number.isFinite(a) && Number.isFinite(b) && b > 0) {
+          if (a >= b * hiMul) flagStyle = { align: "center", bold: true, border: true, bg: "#DCFCE7", color: "#166534" };
+          else if (a < b * loMul) flagStyle = { align: "center", bold: true, border: true, bg: "#FEE2E2", color: "#991B1B" };
+        }
+      }
+      cells[`${r},${flagCol}`] = { value: flagFormula, style: flagStyle };
+    });
+
+    let totalRow = -1;
+    if (appendTotal) {
+      totalRow = rowsHit[rowsHit.length - 1].r + 1;
+      if (totalRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = totalRow + 1;
+      const fXl = rowsHit[0].r + 1;
+      const lXl = rowsHit[rowsHit.length - 1].r + 1;
+      const tXl = totalRow + 1;
+      const totStyle = { format: "number2", align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" };
+      if (budCol > 0 && !cells[`${totalRow},${budCol - 1}`]?.value) {
+        cells[`${totalRow},${budCol - 1}`] = { value: "预算合计", style: { bold: true, align: "center", border: true, bg: "#F1F5F9", borderBottom: "double" } };
+      }
+      if (!cells[`${totalRow},${budCol}`]?.value) cells[`${totalRow},${budCol}`] = { value: `=ROUND(SUM(${budL}${fXl}:${budL}${lXl}), 2)`, style: { ...totStyle } };
+      if (!cells[`${totalRow},${actCol}`]?.value) cells[`${totalRow},${actCol}`] = { value: `=ROUND(SUM(${actL}${fXl}:${actL}${lXl}), 2)`, style: { ...totStyle } };
+      cells[`${totalRow},${diffCol}`] = { value: `=ROUND(${actL}${tXl}-${budL}${tXl}, 2)`, style: { ...totStyle } };
+      cells[`${totalRow},${rateCol}`] = { value: `=ROUND(IF(${budL}${tXl}=0, 0, ${actL}${tXl}/${budL}${tXl}*100), 1)`, style: { ...totStyle } };
+      cells[`${totalRow},${flagCol}`] = {
+        value: mode === "cost"
+          ? `=IF(${actL}${tXl}>${budL}${tXl}*${hiMul}, "超支", IF(${actL}${tXl}<${budL}${tXl}*${loMul}, "节余", "受控"))`
+          : `=IF(${actL}${tXl}>=${budL}${tXl}*${hiMul}, "超额", IF(${actL}${tXl}<${budL}${tXl}*${loMul}, "滞后", "达标"))`,
+        style: { align: "center", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" },
+      };
+    }
+
+    this.sel = { r1: selR1, c1: diffCol, r2: totalRow >= 0 ? totalRow : selR2, c2: flagCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成预算偏差三联动态公式列（${rowsHit.length} 行）`, "ok");
+    return { ok: true, diffCol, rateCol, flagCol, formulaCount: rowsHit.length, totalRow };
+  }
+
+  /** 打开「预算 vs 实际偏差额/执行率/超支预警三联公式列」弹窗 */
+  _openBudgetVarianceModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetBudVarModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetBudVarModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>预算 vs 实际偏差与执行率三联公式列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sbvClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 120px;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>科目管控方向</span>
+              <select id="sbvMode" class="input-sm">
+                <option value="cost" selected>成本费用型 (超出预算标「超支」红)</option>
+                <option value="revenue">收入产出型 (超出目标标「超额」绿)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>容忍偏差 (±%)</span>
+              <select id="sbvTol" class="input-sm mono">
+                <option value="0">0%</option>
+                <option value="5" selected>5%</option>
+                <option value="10">10%</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="sbvTotal" checked /> 末行追加总预算/总实际/总执行率合计
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sbvCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sbvRun">生成三联公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sbvClose").onclick = close;
+    mask.querySelector("#sbvCancel").onclick = close;
+    mask.querySelector("#sbvRun").onclick = () => {
+      const res = this._addBudgetVarianceColumns({
+        mode: mask.querySelector("#sbvMode").value,
+        tolerancePct: Number(mask.querySelector("#sbvTol").value),
+        appendTotal: mask.querySelector("#sbvTotal").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 保护工作表与单元格锁定：一键配置 sheet.protected 及单元格 style.locked / style.unlocked（原生落盘 .xlsx）
+   * @param {{policy?:"lock_formulas_hdr"|"unlock_selection"|"lock_all"|"unprotect", tintEditable?:boolean}} opts
+   */
+  _applySheetLockPolicy(opts = {}) {
+    if (!this.sheet) return { ok: false, lockedCount: 0, unlockedCount: 0 };
+    const policy = ["lock_formulas_hdr", "unlock_selection", "lock_all", "unprotect"].includes(opts.policy) ? opts.policy : "lock_formulas_hdr";
+    const tintEditable = opts.tintEditable !== false;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const { r1, c1, r2, c2 } = this.normSel;
+
+    this.snapshot(`应用工作表保护策略 (${policy})`);
+    let lockedCount = 0;
+    let unlockedCount = 0;
+
+    if (policy === "unprotect") {
+      this.sheet.protected = false;
+      Object.values(cells).forEach((cell) => {
+        if (cell && cell.style) {
+          delete cell.style.locked;
+          delete cell.style.unlocked;
+        }
+      });
+    } else if (policy === "lock_all") {
+      this.sheet.protected = true;
+      Object.values(cells).forEach((cell) => {
+        if (!cell) return;
+        cell.style = { ...(cell.style || {}), locked: true };
+        delete cell.style.unlocked;
+        lockedCount += 1;
+      });
+    } else if (policy === "unlock_selection") {
+      this.sheet.protected = true;
+      Object.values(cells).forEach((cell) => {
+        if (!cell) return;
+        cell.style = { ...(cell.style || {}), locked: true };
+        delete cell.style.unlocked;
+        lockedCount += 1;
+      });
+      for (let r = r1; r <= r2; r++) {
+        for (let c = c1; c <= c2; c++) {
+          const k = `${r},${c}`;
+          const prev = cells[k] || { value: "" };
+          const st = { ...(prev.style || {}), unlocked: true, locked: false };
+          if (tintEditable) st.bg = "#EFF6FF";
+          cells[k] = { ...prev, style: st };
+          unlockedCount += 1;
+        }
+      }
+    } else {
+      // lock_formulas_hdr：锁定首行表头与所有公式格，其余开放填报
+      this.sheet.protected = true;
+      Object.keys(cells).forEach((k) => {
+        const cell = cells[k];
+        if (!cell) return;
+        const [r] = k.split(",").map(Number);
+        const isFormula = typeof cell.value === "string" && cell.value.trim().startsWith("=");
+        const isHdr = r === 0;
+        const st = { ...(cell.style || {}) };
+        if (isHdr || isFormula) {
+          st.locked = true;
+          delete st.unlocked;
+          lockedCount += 1;
+        } else {
+          st.unlocked = true;
+          st.locked = false;
+          if (tintEditable && !st.bg) st.bg = "#EFF6FF";
+          unlockedCount += 1;
+        }
+        cell.style = st;
+      });
+    }
+
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    const labelMap = {
+      lock_formulas_hdr: `已开启保护：锁定表头与公式 ${lockedCount} 格，开放填报 ${unlockedCount} 格`,
+      unlock_selection: `已开启保护：仅开放选区 ${unlockedCount} 格可填报`,
+      lock_all: `已开启整表只读保护（锁定 ${lockedCount} 格）`,
+      unprotect: "已解除工作表保护",
+    };
+    showToast(labelMap[policy], "ok");
+    return { ok: true, policy, protected: Boolean(this.sheet.protected), lockedCount, unlockedCount };
+  }
+
+  /** 打开「工作表填报保护与公式锁定安全策略」弹窗 */
+  _openSheetLockPolicyModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetLockPolicyModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetLockPolicyModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>工作表填报保护与公式锁定策略</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="slpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>保护策略</span>
+            <select id="slpPolicy" class="input-sm">
+              <option value="lock_formulas_hdr" selected>锁定表头与公式格，开放其余数据填报</option>
+              <option value="unlock_selection">仅开放当前选区可填报，其余全锁</option>
+              <option value="lock_all">整张工作表只读锁定</option>
+              <option value="unprotect">解除工作表保护</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="slpTint" checked /> 为开放填报单元格标浅蓝底色提示
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="slpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="slpRun">应用保护</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#slpClose").onclick = close;
+    mask.querySelector("#slpCancel").onclick = close;
+    mask.querySelector("#slpRun").onclick = () => {
+      const res = this._applySheetLockPolicy({
+        policy: mask.querySelector("#slpPolicy").value,
+        tintEditable: mask.querySelector("#slpTint").checked,
       });
       if (res.ok) close();
     };

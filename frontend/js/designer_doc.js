@@ -19475,6 +19475,8 @@ export class DocDesigner {
       { id: "insert_raci_table", label: "一键插入「项目组织架构与 RACI 职责分工矩阵表」", kbd: "", kw: "raci 职责 分工 矩阵 干系人 组织架构 角色 stakeholders matrix", run: () => this._openRaciStakeholdersModal() },
       { id: "page_setup_preset", label: "文档纸张、方向与国标页边距一站式页面设置 (GB/T 9704)", kbd: "", kw: "页面设置 纸张 横向 纵向 页边距 公文 a4 a3 page setup margins", run: () => this._openPageSetupPresetModal() },
       { id: "insert_training_tbl", label: "一键插入「项目培训计划与知识转移交付记录表」", kbd: "", kw: "培训 计划 知识转移 课程 课时 考核 移交 training handover", run: () => this._openTrainingPlanModal() },
+      { id: "doc_watermark_cfg", label: "文档安全防泄密水印一站式配置 (原生 Word 斜向水印)", kbd: "", kw: "水印 机密 商密 草稿 防泄密 watermark confidential draft", run: () => this._openDocWatermarkModal() },
+      { id: "insert_spares_tbl", label: "一键插入「设备备品备件与关键耗材清单表 (BOM)」", kbd: "", kw: "备品 备件 耗材 库存 bom 清单表 spare parts inventory", run: () => this._openSparePartsModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -27660,6 +27662,208 @@ export class DocDesigner {
     mask.querySelector("#dtrCancel").onclick = close;
     mask.querySelector("#dtrRun").onclick = () => {
       const res = this._insertTrainingPlanTable({ preset: mask.querySelector("#dtrPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word「设计 → 水印」：写入原生 config.page.watermarkText，由导出引擎生成 Word VML 斜向水印与 HTML 水印
+   * @param {{text?:string}} opts
+   */
+  _applyDocumentWatermark(opts = {}) {
+    if (!this.config) return { ok: false, watermarkText: "" };
+    this.config.page = this.config.page || { size: "A4", orientation: "portrait" };
+    const wm = String(opts.text ?? "").trim();
+    this._pushUndo?.(wm ? `设置文档水印「${wm}」` : "清除文档水印");
+    this.config.page.watermarkText = wm;
+    this.renderStage?.();
+    showToast(wm ? `已设置文档水印「${wm}」` : "已清除文档水印", "ok");
+    return { ok: true, watermarkText: wm };
+  }
+
+  /** 打开「文档安全防泄密水印一站式配置器」弹窗 */
+  _openDocWatermarkModal() {
+    if (!this.config) return;
+    const cur = String(this.config.page?.watermarkText || "");
+    const old = document.getElementById("docWatermarkModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docWatermarkModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>文档防泄密水印配置</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dwmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>常用密级预设</span>
+            <select id="dwmPreset" class="input-sm">
+              <option value="内部资料 · 严禁外传" selected>内部资料 · 严禁外传</option>
+              <option value="商业秘密">商业秘密</option>
+              <option value="草稿 DRAFT">草稿 DRAFT</option>
+              <option value="仅供参考">仅供参考</option>
+              <option value="">清除文档水印</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>水印文案 (留空即关闭)</span>
+            <input id="dwmText" class="input-sm" value="${esc(cur || "内部资料 · 严禁外传")}" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dwmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dwmRun">应用水印</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const pSel = mask.querySelector("#dwmPreset");
+    const tInp = mask.querySelector("#dwmText");
+    pSel.onchange = () => { tInp.value = pSel.value; };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dwmClose").onclick = close;
+    mask.querySelector("#dwmCancel").onclick = close;
+    mask.querySelector("#dwmRun").onclick = () => {
+      const res = this._applyDocumentWatermark({ text: tInp.value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 工程移交与运维保障标准表：一键插入「设备备品备件与关键耗材清单表 (BOM)」
+   * @param {{preset?:"energy_elec"|"dc_hw"|"factory_bom"}} opts
+   */
+  _insertSparePartsTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["energy_elec", "dc_hw", "factory_bom"].includes(opts.preset) ? opts.preset : "energy_elec";
+
+    const presets = {
+      energy_elec: {
+        title: "新能源场站电气备品备件清单表",
+        hdrs: ["编号", "备件名称", "规格型号", "单位", "建议库容", "优先级", "存放位置"],
+        colWidths: { "0": 58, "1": 124, "2": 134, "3": 46, "4": 68, "5": 62, "6": 106 },
+        rows: [
+          ["SP-01", "IGBT 功率模块", "1700V / 600A", "只", "4", "关键", "1# 备件库 A01"],
+          ["SP-02", "直流快速熔断器", "1500VDC / 250A", "支", "20", "常规", "1# 备件库 B03"],
+          ["SP-03", "BMS 从控采集板", "BMU-V3.2", "块", "3", "关键", "防静电恒温柜"],
+          ["SP-04", "箱变冷却风机", "AC380V / 0.75kW", "台", "2", "预警", "户外检修间"],
+        ],
+      },
+      dc_hw: {
+        title: "数据中心核心硬件备品备件清单表",
+        hdrs: ["编号", "硬件备件", "规格参数", "单位", "安全库存", "优先级", "备件仓位"],
+        colWidths: { "0": 58, "1": 124, "2": 134, "3": 46, "4": 68, "5": 62, "6": 106 },
+        rows: [
+          ["HW-01", "企业级 NVMe SSD", "3.84TB U.2 热插拔", "块", "4", "关键", "机房备件柜 C01"],
+          ["HW-02", "25G 光模块", "SFP28 多模 SR", "只", "10", "常规", "机房备件柜 C04"],
+          ["HW-03", "冗余电源模块", "1600W 钛金热插拔", "台", "2", "关键", "机房备件柜 D02"],
+        ],
+      },
+      factory_bom: {
+        title: "产线关键易损耗材与工器具清单表",
+        hdrs: ["料号", "耗材/工具名称", "技术规格", "单位", "月定额", "级别", "领用库位"],
+        colWidths: { "0": 58, "1": 124, "2": 134, "3": 46, "4": 68, "5": 62, "6": 106 },
+        rows: [
+          ["MT-01", "高温热电偶探头", "K型 0~600℃ 校准级", "支", "6", "关键", "仪表室货架 01"],
+          ["MT-02", "伺服电机编码器线", "双屏蔽耐弯折 5m", "根", "4", "预警", "电气仓货架 05"],
+          ["MT-03", "工业级滤芯组件", "5 μm 精密过滤", "套", "12", "常规", "耗材仓货架 02"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.energy_elec;
+    const prioStyle = (p) => {
+      if (p === "关键") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      if (p === "预警") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      if (p === "常规") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const ps = c === 5 ? prioStyle(val) : null;
+        const align = c === 0 || c === 3 || c === 5 ? "center" : (c === 4 ? "right" : "left");
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: ps ? ps.bg : baseBg, color: ps ? ps.color : "#0F172A", bold: Boolean(ps?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_spr_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_spr_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入设备备品备件与关键耗材清单表」弹窗 */
+  _openSparePartsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docSparesModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docSparesModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入设备备品备件清单表 (BOM)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dspBClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>备件清单模板</span>
+            <select id="dspBPreset" class="input-sm">
+              <option value="energy_elec" selected>新能源场站电气备品备件清单表</option>
+              <option value="dc_hw">数据中心核心硬件备品备件清单表</option>
+              <option value="factory_bom">产线关键易损耗材与工器具清单表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dspBCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dspBRun">插入备件表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dspBClose").onclick = close;
+    mask.querySelector("#dspBCancel").onclick = close;
+    mask.querySelector("#dspBRun").onclick = () => {
+      const res = this._insertSparePartsTable({ preset: mask.querySelector("#dspBPreset").value });
       if (res.ok) close();
     };
   }
