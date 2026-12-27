@@ -13231,3 +13231,86 @@ td.is-cell-editable:hover {
 }
 .bi-loc-tag.is-var { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .bi-loc-tag.is-dlg { color: #F59E0B; border-color: rgba(245, 158, 11, 0.4); }
+
+/* ==================== 第 3 轮：Word 标题章节折叠 / Qt 属性已改过滤 / Excel 公式求值检查器 ==================== */
+.doc-word-surface .is-folded-by-heading {
+  display: none !important;
+}
+.doc-flow-node[data-has-fold="1"] {
+  position: relative;
+}
+.doc-flow-node[data-has-fold="1"]::before {
+  content: "▾";
+  position: absolute;
+  left: -18px;
+  top: 0.14em;
+  width: 16px;
+  height: 16px;
+  line-height: 16px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-tertiary);
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+  user-select: none;
+}
+.doc-flow-node[data-has-fold="1"]:hover::before,
+.doc-flow-node[data-has-fold="1"][data-folded="1"]::before {
+  opacity: 0.92;
+}
+.doc-flow-node[data-has-fold="1"][data-folded="1"]::before {
+  content: "▸";
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.doc-flow-node[data-has-fold="1"][data-folded="1"]::after {
+  content: "  … " attr(data-fold-cnt) " 块已折叠";
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  font-family: var(--font-sans, sans-serif);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  vertical-align: middle;
+  cursor: pointer;
+}
+.doc-out-head-acts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.doc-out-fold {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.doc-out-fold:hover,
+.doc-out-fold.is-folded {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.doc-out-fold-spacer {
+  width: 16px;
+  flex-shrink: 0;
+}
+.doc-outline-item.is-folded .doc-outline-txt {
+  color: var(--accent);
+}

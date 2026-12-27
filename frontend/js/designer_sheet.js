@@ -5625,6 +5625,7 @@ export class SheetDesigner {
     const colCnt = c2 - c1 + 1;
     const hasClip = Boolean(this.clipboard);
     const multi = r2 > r1 || c2 > c1;
+    const curCell = this.getCell(r1, c1);
     const dsList = this.ctx.getDatasets();
     const sampleDs = dsList[0] ? `${dsList[0].code}.${(dsList[0].fields || ["id"])[0]}` : "dispatch.dispatch_no";
 
@@ -5659,6 +5660,7 @@ export class SheetDesigner {
         },
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
+        ...(String(curCell?.value ?? "").trim().startsWith("=") ? [{ ico: "format", id: "evalFormula", label: "公式求值检查..." }] : []),
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
@@ -5710,6 +5712,7 @@ export class SheetDesigner {
         },
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
+        ...(String(curCell?.value ?? "").trim().startsWith("=") ? [{ ico: "format", id: "evalFormula", label: "公式求值检查..." }] : []),
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
@@ -5822,6 +5825,7 @@ export class SheetDesigner {
         { ico: "link", id: "openHyperlink", label: "超链接(H)...", kbd: "Ctrl+K" },
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
+        ...(String(curCell?.value ?? "").trim().startsWith("=") ? [{ ico: "format", id: "evalFormula", label: "公式求值检查..." }] : []),
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
@@ -6133,6 +6137,7 @@ export class SheetDesigner {
           case "exportSelPng": this._exportSelectionAsPng(); break;
           case "toggleAutoFilter": this._toggleAutoFilter(); break;
           case "openCellFormat": this._openCellFormatModal(); break;
+          case "evalFormula": this._openEvaluateFormulaModal(); break;
           case "openRichText": this._openCellRichTextModal(r1, c1); break;
           case "openPyFormula": this.openPythonFormulaModal(); break;
           case "openPyFormulaAi":
@@ -11115,6 +11120,8 @@ export class SheetDesigner {
           this.renderGrid();
         } else if (cmd === "checkFormulaErrors") {
           this._openFormulaErrorCheckModal();
+        } else if (cmd === "evalFormula") {
+          this._openEvaluateFormulaModal();
         } else if (cmd === "recalcSheet") {
           this.evalPreviewMode = true;
           const chk = $("chkRptEvalPreview");
@@ -13341,6 +13348,227 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel「公式求值 (Evaluate Formula)」：拆解公式内各引用格/区域的当前值、生成展开表达式并计算最终结果
+   * @param {string} formulaStr
+   */
+  _evaluateFormulaBreakdown(formulaStr) {
+    const formula = String(formulaStr ?? "").trim();
+    const isFormula = formula.startsWith("=");
+    const isPythonFormula = /^=(?:PY|PYTHON)\b/i.test(formula);
+    const hasDynamicBinding = /#\{[^}]+\}/.test(formula);
+    const refs = isFormula && !isPythonFormula ? this._extractFormulaRefRanges(formula) : [];
+
+    const readSingleVal = (r, c) => {
+      const raw = this.getCell(r, c)?.value ?? "";
+      const rawStr = String(raw);
+      if (rawStr.startsWith("=")) {
+        const ev = this._evalDesignStaticFormula(rawStr);
+        return { raw: rawStr, value: ev === null || ev === undefined ? rawStr : ev };
+      }
+      return { raw: rawStr, value: raw };
+    };
+
+    const refItems = refs.map((ref) => {
+      const isRange = ref.r1 !== ref.r2 || ref.c1 !== ref.c2;
+      if (!isRange) {
+        const { raw, value } = readSingleVal(ref.r1, ref.c1);
+        const num = value === "" || value === null || value === undefined ? NaN : Number(value);
+        const isNum = Number.isFinite(num);
+        const preview = value === "" || value === null || value === undefined ? "(空)" : String(value);
+        return {
+          ...ref,
+          isRange: false,
+          cellCount: 1,
+          raw,
+          value,
+          numericVal: isNum ? num : null,
+          preview,
+          replaceText: isNum ? String(num) : (value === "" ? "0" : `"${String(value).slice(0, 18)}"`),
+        };
+      }
+      const totalCells = (ref.r2 - ref.r1 + 1) * (ref.c2 - ref.c1 + 1);
+      const maxScan = 200;
+      let scanned = 0;
+      let nonEmptyCount = 0;
+      const nums = [];
+      const sampleValues = [];
+      for (let rr = ref.r1; rr <= ref.r2 && scanned < maxScan; rr++) {
+        for (let cc = ref.c1; cc <= ref.c2 && scanned < maxScan; cc++) {
+          scanned++;
+          const { value } = readSingleVal(rr, cc);
+          if (value !== "" && value !== null && value !== undefined) {
+            nonEmptyCount++;
+            if (sampleValues.length < 5) sampleValues.push(value);
+            const n = Number(value);
+            if (Number.isFinite(n)) nums.push(n);
+          }
+        }
+      }
+      const sum = nums.length ? Number(nums.reduce((a, b) => a + b, 0).toFixed(6)) : null;
+      const avg = nums.length ? Number((sum / nums.length).toFixed(6)) : null;
+      const preview = nums.length
+        ? `${totalCells} 格 · 数值 ${nums.length} 个 · 合计=${sum}`
+        : `${totalCells} 格 · 非空 ${nonEmptyCount} 个`;
+      const replaceText = sampleValues.length
+        ? `{${sampleValues.slice(0, 4).join(",")}${nonEmptyCount > 4 ? ",…" : ""}}`
+        : `{}`;
+      return {
+        ...ref,
+        isRange: true,
+        cellCount: totalCells,
+        nonEmptyCount,
+        numericCount: nums.length,
+        sum,
+        avg,
+        sampleValues,
+        preview,
+        replaceText,
+      };
+    });
+
+    // 从后往前替换引用文本，避免偏移错位，同时兼容同一引用多次出现
+    let expandedExpr = formula;
+    if (refItems.length) {
+      const sortedDesc = [...refItems].sort((a, b) => b.start - a.start);
+      for (const it of sortedDesc) {
+        expandedExpr = expandedExpr.slice(0, it.start) + it.replaceText + expandedExpr.slice(it.end);
+      }
+    }
+
+    let finalValue = null;
+    let status = "ok";
+    if (!isFormula) {
+      finalValue = formula;
+      status = "plain";
+    } else if (isPythonFormula) {
+      finalValue = "Python 语句公式（在预览/导出时由服务端沙箱求值）";
+      status = "python";
+    } else {
+      const ev = this._evalDesignStaticFormula(formula);
+      if (typeof ev === "string" && ev.startsWith("#")) {
+        finalValue = ev;
+        status = "error";
+      } else if (ev === null || ev === undefined) {
+        finalValue = hasDynamicBinding ? "含动态数据绑定 #{...}（预览/导出时自动求值）" : "（无法静态求值，将在预览态由公式引擎计算）";
+        status = "dynamic";
+      } else {
+        finalValue = ev;
+        status = "ok";
+      }
+    }
+
+    return {
+      formula,
+      isFormula,
+      isPythonFormula,
+      hasDynamicBinding,
+      refs: refItems,
+      expandedExpr,
+      finalValue,
+      status,
+    };
+  }
+
+  /** 打开 Excel 风格「公式求值检查器」诊断弹窗 */
+  _openEvaluateFormulaModal() {
+    if (!this.sheet) return;
+    const { r1, c1 } = this.normSel;
+    const addr = toA1(r1, c1);
+    const expr = String(this.getCell(r1, c1)?.value ?? "").trim();
+    if (!expr.startsWith("=")) {
+      showToast(`单元格 ${addr} 不含公式（公式须以 = 开头）`, "info");
+      return;
+    }
+    const info = this._evaluateFormulaBreakdown(expr);
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const statusMap = {
+      ok: { text: "静态求值正常", color: "#10B981" },
+      error: { text: "求值异常", color: "#EF4444" },
+      dynamic: { text: "运行时求值", color: "#F59E0B" },
+      python: { text: "Python 沙箱公式", color: "#8B5CF6" },
+    };
+    const stMeta = statusMap[info.status] || statusMap.ok;
+
+    const old = document.getElementById("rptEvalFormulaModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptEvalFormulaModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:560px;max-width:94vw;">
+        <div class="modal-head">
+          <h3 style="display:flex;align-items:center;gap:8px;">
+            <span>公式求值检查</span>
+            <span class="mono" style="font-size:11.5px;padding:1px 6px;border-radius:4px;background:var(--bg-elevated);color:var(--accent);">${addr}</span>
+            <span style="font-size:11px;font-weight:600;color:${stMeta.color};">● ${stMeta.text}</span>
+          </h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="efClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-height:70vh;overflow-y:auto;">
+          <div>
+            <div style="font-size:11px;color:var(--text-tertiary);margin-bottom:3px;">1. 原始公式</div>
+            <div class="mono" style="padding:6px 8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-elevated);font-size:12px;word-break:break-all;">${escH(info.formula)}</div>
+          </div>
+          <div>
+            <div style="font-size:11px;color:var(--text-tertiary);margin-bottom:3px;">2. 引用明细拆解（${info.refs.length} 项）</div>
+            ${info.refs.length ? `
+              <table class="data-table" style="width:100%;font-size:11.5px;border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;padding:4px 6px;width:88px;">引用</th>
+                    <th style="text-align:left;padding:4px 6px;width:54px;">类型</th>
+                    <th style="text-align:left;padding:4px 6px;">当前实时值 / 聚合预览</th>
+                    <th style="text-align:center;padding:4px 6px;width:52px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${info.refs.map((ref, idx) => `
+                    <tr>
+                      <td class="mono" style="padding:4px 6px;font-weight:700;color:var(--accent);vertical-align:middle;">${escH(ref.tok)}</td>
+                      <td style="padding:4px 6px;color:var(--text-secondary);vertical-align:middle;">${ref.isRange ? "区域" : "单格"}</td>
+                      <td class="mono" style="padding:4px 6px;vertical-align:middle;">${escH(ref.preview)}</td>
+                      <td style="padding:4px 6px;text-align:center;vertical-align:middle;"><button type="button" class="btn btn-xs" data-ef-jump="${idx}">定位</button></td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            ` : `<div style="font-size:11.5px;color:var(--text-tertiary);padding:4px 0;">无本表单元格引用</div>`}
+          </div>
+          <div>
+            <div style="font-size:11px;color:var(--text-tertiary);margin-bottom:3px;">3. 展开替换表达式</div>
+            <div class="mono" style="padding:6px 8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-elevated);font-size:12px;word-break:break-all;">${escH(info.expandedExpr)}</div>
+          </div>
+          <div>
+            <div style="font-size:11px;color:var(--text-tertiary);margin-bottom:3px;">4. 求值结果</div>
+            <div class="mono" style="padding:7px 10px;border:1px solid ${info.status === "error" ? "#EF4444" : "var(--accent)"};border-radius:4px;background:color-mix(in srgb, ${info.status === "error" ? "#EF4444" : "var(--accent)"} 10%, transparent);font-size:13.5px;font-weight:700;color:${info.status === "error" ? "#EF4444" : "var(--text-primary)"};">${escH(info.finalValue)}</div>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="efTraceBtn">追踪引用箭头</button>
+          <button type="button" class="btn btn-xs btn-primary" id="efOkBtn">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#efClose").onclick = close;
+    mask.querySelector("#efOkBtn").onclick = close;
+    mask.querySelector("#efTraceBtn").onclick = () => {
+      close();
+      this._traceFormulaPrecedents();
+    };
+    mask.querySelectorAll("[data-ef-jump]").forEach((btn) => {
+      btn.onclick = () => {
+        const ref = info.refs[Number(btn.dataset.efJump)];
+        if (!ref) return;
+        this.sel = { r1: ref.r1, c1: ref.c1, r2: ref.r2, c2: ref.c2 };
+        this.renderGrid();
+        this.syncSelectionUI();
+        close();
+      };
+    });
   }
 
   /** 公式错误检查弹窗（全表扫描 #REF! / #DIV/0! / #N/A / 括号不匹配 / 自引用） */

@@ -323,3 +323,176 @@ console.log("FORMULA_QT_LOCATOR_PASS");
     )
     assert res.returncode == 0, f"Node Formula/Locator test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "FORMULA_QT_LOCATOR_PASS" in res.stdout
+
+
+def test_round3_heading_fold_qt_transfer_and_eval_formula_runtime():
+    """第 3 轮真运行态测试：Word 标题章节折叠、Qt 跨子页复制/移动组件、Excel 公式求值检查器及快捷键表"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'id="btnDocFoldAll"' in html and 'id="btnDocUnfoldAll"' in html
+    assert 'id="btnBiPropModified"' in html
+    assert 'data-rrib-cmd="evalFormula"' in html
+    assert 'data-bi-mact="copy_to_page"' in html and 'data-bi-mact="move_to_page"' in html
+    assert "Ctrl + Shift + O" in app_js and "Ctrl + Shift + 8" in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const docMod = await import(pathToFileURL(process.argv[1]).href);
+const screenMod = await import(pathToFileURL(process.argv[2]).href);
+const sheetMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Word 标题章节一键折叠 / 展开（纯视图层隐藏，不改动 blocks 数据）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1_a", type: "heading", level: 1, text: "第一章 总览" },
+    { id: "p_a1", type: "paragraph", text: "总览正文" },
+    { id: "h2_a", type: "heading", level: 2, text: "1.1 指标" },
+    { id: "p_a2", type: "paragraph", text: "指标详情" },
+    { id: "h1_b", type: "heading", level: 1, text: "第二章 结论" },
+    { id: "p_b1", type: "paragraph", text: "结论正文" },
+  ],
+};
+assert.equal(doc.toggleHeadingCollapse("h1_a"), true);
+const fold1 = doc._getCollapsedHiddenBlockIds();
+assert.equal(fold1.hiddenCounts.get("h1_a"), 3);
+assert.equal(fold1.hiddenIds.has("p_a1"), true);
+assert.equal(fold1.hiddenIds.has("h2_a"), true);
+assert.equal(fold1.hiddenIds.has("p_a2"), true);
+assert.equal(fold1.hiddenIds.has("h1_b"), false);
+assert.equal(fold1.hiddenIds.has("p_b1"), false);
+assert.equal(doc.config.blocks.length, 6);
+assert.equal(doc.toggleHeadingCollapse("h1_a"), false);
+assert.equal(doc._getCollapsedHiddenBlockIds().hiddenIds.size, 0);
+
+// 2. Qt 跨子页复制 / 移动组件（自动携带容器后代 + 内部信号槽克隆 / 移动保原 ID）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderPagesBar = () => {};
+scr.dashboard = {
+  id: 3,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    interactions: [
+      { id: "ix_in", sourceId: "btn_run", targetId: "lbl_val", event: "click", action: "set_text" },
+      { id: "ix_ext", sourceId: "btn_run", targetId: "p2_target", event: "click", action: "set_text" },
+    ],
+    pages: [
+      {
+        name: "总控页",
+        widgets: [
+          { id: "grp_box", type: "ctrl_groupbox", title: "指令组", objectName: "grpCmd", x: 20, y: 20, w: 300, h: 160, style: {} },
+          { id: "btn_run", type: "ctrl_button", title: "执行", objectName: "btnRun", parentId: "grp_box", x: 10, y: 10, w: 100, h: 32, style: {} },
+          { id: "lbl_val", type: "kpi", title: "状态", objectName: "lblVal", parentId: "grp_box", x: 120, y: 10, w: 120, h: 32, style: {} },
+        ],
+      },
+      {
+        name: "执行页",
+        widgets: [
+          { id: "p2_target", type: "kpi", title: "回执", x: 40, y: 40, w: 200, h: 80, style: {} },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "grp_box";
+scr.multiSelected.clear();
+const cpRes = scr.transferSelectionToPage(1, "copy");
+assert.equal(cpRes.count, 3);
+assert.equal(scr.pages[0].widgets.length, 3);
+assert.equal(scr.pages[1].widgets.length, 4);
+const copiedBox = scr.pages[1].widgets.find((x) => x.objectName === "grpCmd_copy");
+const copiedBtn = scr.pages[1].widgets.find((x) => x.objectName === "btnRun_copy");
+assert.ok(copiedBox && copiedBtn);
+assert.notEqual(copiedBox.id, "grp_box");
+assert.equal(copiedBtn.parentId, copiedBox.id);
+// 仅容器内部联动被克隆并重映射
+assert.equal(scr.dashboard.config.interactions.length, 3);
+assert.equal(scr.dashboard.config.interactions[2].sourceId, copiedBtn.id);
+
+// 测试 move：保留原 ID 与跨页联动，源页清空
+scr.selectedId = "grp_box";
+const mvRes = scr.transferSelectionToPage(1, "move");
+assert.equal(mvRes.count, 3);
+assert.equal(scr.pages[0].widgets.length, 0);
+assert.equal(scr.pages[1].widgets.some((x) => x.id === "grp_box"), true);
+assert.equal(scr.pages[1].widgets.some((x) => x.id === "btn_run" && x.parentId === "grp_box"), true);
+
+// 3. Excel 公式求值检查器 (_evaluateFormulaBreakdown)
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.report = {
+  config: {
+    sheets: [{
+      name: "Sheet1",
+      rows: 10,
+      cols: 6,
+      cells: {
+        "1,1": { value: 12 }, // B2
+        "2,1": { value: 18 }, // B3
+        "1,2": { value: 12 }, // C2
+        "3,2": { value: 0 },  // C4
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+const bd = rpt._evaluateFormulaBreakdown("=SUM(B2:B3)+C2");
+assert.equal(bd.status, "ok");
+assert.equal(bd.refs.length, 2);
+assert.equal(bd.refs[0].tok, "B2:B3");
+assert.equal(bd.refs[0].isRange, true);
+assert.equal(bd.refs[0].sum, 30);
+assert.equal(bd.refs[1].tok, "C2");
+assert.equal(bd.refs[1].numericVal, 12);
+assert.equal(Number(bd.finalValue), 42);
+assert.ok(bd.expandedExpr.includes("{12,18}") && bd.expandedExpr.includes("+12"));
+
+const errBd = rpt._evaluateFormulaBreakdown("=B2/C4");
+assert.equal(errBd.status, "error");
+assert.equal(errBd.finalValue, "#DIV/0!");
+
+console.log("ROUND3_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-3 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND3_ALL_PASS" in res.stdout

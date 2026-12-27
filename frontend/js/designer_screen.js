@@ -904,6 +904,8 @@ export class ScreenDesigner {
       if (mAct) {
         if (mAct.dataset.biMact === "group") this.groupSelected();
         else if (mAct.dataset.biMact === "snippet") this._saveSelectionAsSnippet();
+        else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
+        else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
       }
     });
     document.getElementById("btnBiLocator")?.addEventListener("click", () => this.openWidgetLocatorModal());
@@ -1051,6 +1053,15 @@ export class ScreenDesigner {
       propFilterInp.addEventListener("click", (e) => e.stopPropagation());
       propFilterInp.addEventListener("input", (e) => {
         this._propFilterText = String(e.target.value || "").trim().toLowerCase();
+        this._applyPropInspectorFilter();
+      });
+    }
+    const btnPropMod = document.getElementById("btnBiPropModified");
+    if (btnPropMod) {
+      btnPropMod.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._propModifiedOnly = !this._propModifiedOnly;
+        btnPropMod.classList.toggle("btn-active", this._propModifiedOnly);
         this._applyPropInspectorFilter();
       });
     }
@@ -4862,6 +4873,10 @@ export class ScreenDesigner {
       { id: "cut", label: hasMulti ? `剪切选中 (${selList.length})` : "剪切组件", kbd: "Ctrl+X" },
       { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
+      ...((this.pages || []).length >= 2 ? [
+        { id: "copy_to_page", label: "⧉ 复制到其他子页…" },
+        { id: "move_to_page", label: "↗ 移动到其他子页…" },
+      ] : []),
       { id: "reset_size", label: "重置推荐尺寸" },
       { id: "brush", label: "复制外观样式刷" },
       { id: "save_snippet", label: "收藏为复用模块" },
@@ -5125,6 +5140,12 @@ export class ScreenDesigner {
         this.pasteFromClipboard(null);
       } else if (act === "dup") {
         this.duplicateSelected();
+      } else if (act === "copy_to_page") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.openTransferToPageModal("copy");
+      } else if (act === "move_to_page") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.openTransferToPageModal("move");
       } else if (act === "brush") {
         this._setStyleBrush(w.style || {});
         showToast("样式刷已启用：点击目标组件应用外观", "info");
@@ -5877,16 +5898,185 @@ export class ScreenDesigner {
     });
   }
 
-  /** Qt Property Editor 属性关键字实时过滤 */
+  /**
+   * 借鉴 Qt 多页对象管理：将当前选中组件（自动包含容器内全部后代子组件）复制到或移动到目标子页
+   * - copy：深拷贝并重分配唯一 id/parentId/groupId/objectName，同时克隆内部信号-槽联动
+   * - move：保留原 id 与 objectName（无缝维持跨页信号-槽绑定），从当前页迁移至目标页
+   */
+  transferSelectionToPage(targetPageIdx, mode = "copy") {
+    const pages = this.pages || [];
+    const tgtIdx = Number(targetPageIdx);
+    if (!Number.isInteger(tgtIdx) || tgtIdx < 0 || tgtIdx >= pages.length || tgtIdx === this.activePageIdx) {
+      return null;
+    }
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    if (!rawIds.length) return null;
+
+    const allIds = this._collectWithDescendants(rawIds);
+    const srcList = this.widgets.filter((x) => allIds.has(x.id));
+    if (!srcList.length) return null;
+
+    const tgtPage = pages[tgtIdx];
+    tgtPage.widgets = Array.isArray(tgtPage.widgets) ? tgtPage.widgets : [];
+    const tgtName = tgtPage.name || `页面 ${tgtIdx + 1}`;
+    const isMove = mode === "move";
+    this.snapshot(`${isMove ? "移动" : "复制"} ${srcList.length} 个组件至「${tgtName}」`);
+
+    let maxZ = Math.max(1, ...tgtPage.widgets.map((x) => Number(x.zIndex || 1)));
+    const transferredIds = [];
+
+    if (isMove) {
+      const movedItems = srcList.map((src) => {
+        if (src.parentId && !allIds.has(src.parentId)) {
+          delete src.parentId;
+          delete src.parentTab;
+        }
+        src.zIndex = ++maxZ;
+        transferredIds.push(src.id);
+        return src;
+      });
+      const srcPage = pages[this.activePageIdx];
+      srcPage.widgets = (srcPage.widgets || []).filter((x) => !allIds.has(x.id));
+      tgtPage.widgets.push(...movedItems);
+      this.selectedId = null;
+      this.multiSelected.clear();
+    } else {
+      const idMap = new Map();
+      const grpMap = new Map();
+      const ts = Date.now().toString(36);
+      const usedObjNames = new Set(
+        pages.flatMap((p) => (p.widgets || []).map((x) => x.objectName).filter(Boolean))
+      );
+      const allocObjName = (base) => {
+        if (!base) return undefined;
+        let idx = 1;
+        let cand = `${base}_copy`;
+        while (usedObjNames.has(cand)) cand = `${base}_copy${++idx}`;
+        usedObjNames.add(cand);
+        return cand;
+      };
+      srcList.forEach((src, i) => {
+        idMap.set(src.id, `w_${ts}_pg${i}_${Math.random().toString(36).slice(2, 5)}`);
+        if (src.groupId && !grpMap.has(src.groupId)) grpMap.set(src.groupId, `grp_${ts}_pg${i}`);
+      });
+      const clonedItems = srcList.map((src) => {
+        const dup = JSON.parse(JSON.stringify(src));
+        dup.id = idMap.get(src.id);
+        if (dup.parentId && idMap.has(dup.parentId)) {
+          dup.parentId = idMap.get(dup.parentId);
+        } else {
+          delete dup.parentId;
+          delete dup.parentTab;
+        }
+        if (dup.groupId && grpMap.has(dup.groupId)) dup.groupId = grpMap.get(dup.groupId);
+        if (dup.objectName) dup.objectName = allocObjName(dup.objectName);
+        dup.zIndex = ++maxZ;
+        transferredIds.push(dup.id);
+        return dup;
+      });
+      tgtPage.widgets.push(...clonedItems);
+
+      // 同时克隆完全位于选中集合内部的信号-槽联动
+      if (Array.isArray(this.dashboard?.config?.interactions)) {
+        const extraIx = [];
+        this.dashboard.config.interactions.forEach((ix, idx) => {
+          if (ix && idMap.has(ix.sourceId) && idMap.has(ix.targetId)) {
+            const cIx = JSON.parse(JSON.stringify(ix));
+            cIx.id = `ix_${ts}_pg${idx}_${Math.random().toString(36).slice(2, 4)}`;
+            cIx.sourceId = idMap.get(ix.sourceId);
+            cIx.targetId = idMap.get(ix.targetId);
+            extraIx.push(cIx);
+          }
+        });
+        if (extraIx.length) this.dashboard.config.interactions.push(...extraIx);
+      }
+    }
+
+    this.renderAll?.();
+    this.renderPagesBar?.();
+    return { count: transferredIds.length, mode: isMove ? "move" : "copy", targetPageIdx: tgtIdx, transferredIds };
+  }
+
+  /** 弹出跨子页复制/移动目标页选择弹窗（全选择题下拉） */
+  openTransferToPageModal(mode = "copy") {
+    const pages = this.pages || [];
+    if (pages.length < 2) {
+      showToast("当前大屏仅有 1 个子页，请先点击底栏「+」新增子页", "info");
+      return;
+    }
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    if (!rawIds.length) {
+      showToast("请先选中要跨页操作的组件", "info");
+      return;
+    }
+    const isMove = mode === "move";
+    const totalCnt = this._collectWithDescendants(rawIds).size;
+    const opts = pages
+      .map((p, i) => ({ value: String(i), label: `${i + 1}. ${p.name || `页面 ${i + 1}`}（${(p.widgets || []).length} 个组件）` }))
+      .filter((_, i) => i !== this.activePageIdx);
+
+    openQuickFormModal({
+      title: isMove ? `移动组件到其他子页（共 ${totalCnt} 项）` : `复制组件到其他子页（共 ${totalCnt} 项）`,
+      okText: isMove ? "确认移动" : "确认复制",
+      fields: [
+        {
+          name: "targetPageIdx",
+          label: "目标子页",
+          type: "select",
+          value: opts[0]?.value || "0",
+          options: opts,
+        },
+        {
+          name: "jumpAfter",
+          label: "完成后",
+          type: "select",
+          value: isMove ? "yes" : "no",
+          options: [
+            { value: "yes", label: "立即切换到目标子页并选中" },
+            { value: "no", label: "留在当前子页继续编辑" },
+          ],
+        },
+      ],
+      onConfirm: (vals) => {
+        const tgtIdx = Number(vals.targetPageIdx);
+        const res = this.transferSelectionToPage(tgtIdx, mode);
+        if (!res) return;
+        const tgtName = this.pages[tgtIdx]?.name || `页面 ${tgtIdx + 1}`;
+        if (vals.jumpAfter === "yes") {
+          this.switchPage(tgtIdx);
+          if (res.transferredIds.length === 1) {
+            this.selectedId = res.transferredIds[0];
+            this.multiSelected.clear();
+          } else if (res.transferredIds.length > 1) {
+            this.selectedId = res.transferredIds[0];
+            this.multiSelected = new Set(res.transferredIds);
+          }
+          this.renderAll();
+        }
+        showToast(`已将 ${res.count} 个组件${isMove ? "移动" : "复制"}至「${tgtName}」`, "ok");
+      },
+    });
+  }
+
+  /** Qt Property Editor 属性关键字 + 仅看已改(Δ) 实时过滤 */
   _applyPropInspectorFilter() {
     const box = document.getElementById("biPropInspector");
     if (!box) return;
+    box.querySelector(".bi-prop-mod-empty")?.remove();
     const kw = (this._propFilterText || "").trim().toLowerCase();
+    const modOnly = Boolean(this._propModifiedOnly);
+    let visibleRowTotal = 0;
     box.querySelectorAll(".prop-section").forEach((sec) => {
-      const titleHit = !kw || (sec.querySelector(".prop-title")?.textContent || "").toLowerCase().includes(kw);
+      const titleHit = !modOnly && (!kw || (sec.querySelector(".prop-title")?.textContent || "").toLowerCase().includes(kw));
       const grid = sec.querySelector(".prop-grid");
       if (!grid) {
-        sec.style.display = titleHit ? "" : "none";
+        const showSec = !modOnly && titleHit;
+        sec.style.display = showSec ? "" : "none";
+        if (showSec) visibleRowTotal++;
         return;
       }
       const kids = [...grid.children];
@@ -5895,14 +6085,26 @@ export class ScreenDesigner {
         const el = kids[i];
         if (el.tagName === "LABEL") {
           const valEl = kids[i + 1];
-          const hit = titleHit || (el.textContent || "").toLowerCase().includes(kw) || (valEl?.textContent || "").toLowerCase().includes(kw);
+          const isMod = el.classList.contains("is-prop-modified");
+          const kwHit = !kw || titleHit || (el.textContent || "").toLowerCase().includes(kw) || (valEl?.textContent || "").toLowerCase().includes(kw);
+          const hit = kwHit && (!modOnly || isMod);
           el.style.display = hit ? "" : "none";
           if (valEl && valEl.tagName !== "LABEL") valEl.style.display = hit ? "" : "none";
-          if (hit) anyRow = true;
+          if (hit) {
+            anyRow = true;
+            visibleRowTotal++;
+          }
         }
       }
-      sec.style.display = (titleHit || anyRow) ? "" : "none";
+      sec.style.display = (anyRow || (!modOnly && titleHit && !kids.some((k) => k.tagName === "LABEL"))) ? "" : "none";
     });
+    if (modOnly && visibleRowTotal === 0) {
+      const tip = document.createElement("div");
+      tip.className = "empty-tip bi-prop-mod-empty";
+      tip.style.cssText = "padding:14px 8px;font-size:11.5px;";
+      tip.textContent = "全部为默认属性";
+      box.appendChild(tip);
+    }
   }
 
   renderInspector() {
@@ -5912,6 +6114,10 @@ export class ScreenDesigner {
       mBar.classList.toggle("open", mCnt >= 2);
       const lbl = document.getElementById("biMultiSelCount");
       if (lbl && mCnt >= 2) lbl.textContent = `已选 ${mCnt} 项`;
+      const multiPages = (this.pages || []).length >= 2;
+      mBar.querySelectorAll('[data-bi-mact="copy_to_page"], [data-bi-mact="move_to_page"]').forEach((btn) => {
+        btn.style.display = multiPages ? "" : "none";
+      });
     }
     this._syncBottomStatusBar();
     const box = document.getElementById("biPropInspector");
@@ -6293,7 +6499,8 @@ export class ScreenDesigner {
     }
     const hdrVal = st.showHeader === true ? "show" : st.showHeader === false ? "hide" : "auto";
     const defSt = getDefaultWidgetStyle(w.type) || {};
-    const modCls = (k) => (st[k] !== undefined && st[k] !== defSt[k] && st[k] !== "" ? ' style="font-weight:700;color:var(--accent);"' : "");
+    const modCls = (k) => (st[k] !== undefined && st[k] !== defSt[k] && st[k] !== "" ? ' class="is-prop-modified" style="font-weight:700;color:var(--accent);"' : "");
+    const modFlag = (cond) => (cond ? ' class="is-prop-modified" style="font-weight:700;color:var(--accent);"' : "");
     const parentContW = w.parentId ? this.widgets.find((x) => x.id === w.parentId) : null;
     const inLayoutBoxW = parentContW?.type === "ctrl_layout_box";
     const isGridLayoutParent = inLayoutBoxW && (parentContW?.style?.direction === "grid");
@@ -6308,9 +6515,9 @@ export class ScreenDesigner {
           </span>
         </div>
         <div class="prop-grid">
-          <label title="Qt 唯一对象名（字母/下划线开头）">对象名</label>
+          <label${modFlag(Boolean(w.objectName))} title="Qt 唯一对象名（字母/下划线开头）">对象名</label>
           <input class="ctrl-input mono" id="biWObjName" value="${w.objectName || ""}" placeholder="如 chartLoad" />
-          <label>${t("bi.prop.title")}</label>
+          <label${modFlag(Boolean(w.title))}>${t("bi.prop.title")}</label>
           <input class="ctrl-input" id="biWTitle" value="${w.title || ""}" />
           <label${modCls("showHeader")}>显示标题栏</label>
           <select class="ctrl-select" id="biWShowHdr">

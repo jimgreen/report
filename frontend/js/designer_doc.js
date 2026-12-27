@@ -698,6 +698,7 @@ export class DocDesigner {
     this.showTblGuides = true;
     this.focusMode = false;
     this.trackChanges = false;
+    this.collapsedHeadingIds = new Set();
     this.revView = "markup"; // markup | final | original
     this.locked = false;
     this.drawingShapeType = null;
@@ -707,6 +708,7 @@ export class DocDesigner {
 
     this.undoStack = [];
     this.redoStack = [];
+    this.collapsedHeadingIds.clear();
     this._bound = false;
   }
 
@@ -763,6 +765,7 @@ export class DocDesigner {
     this.config = this._normalizeConfig(doc.config || {});
     this.undoStack = [];
     this.redoStack = [];
+    this.collapsedHeadingIds.clear();
     const firstFlowBlk = (this.config.blocks || []).find((b) => TEXT_FLOW_TYPES.has(b.type));
     this.selectedBlockId = firstFlowBlk ? firstFlowBlk.id : null;
     this.selectedPlaceholderKey = this.config.templatePlaceholders[0]?.key || null;
@@ -7611,6 +7614,16 @@ export class DocDesigner {
     $("docSecOutline")?.addEventListener("toggle", (e) => {
       if (e.currentTarget?.open) this._renderOutline();
     });
+    $("btnDocFoldAll")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.collapseAllHeadings(true);
+    });
+    $("btnDocUnfoldAll")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.collapseAllHeadings(false);
+    });
     $("docSecComments")?.addEventListener("toggle", (e) => {
       if (e.currentTarget?.open) this._renderCommentsPanel();
     });
@@ -9744,7 +9757,73 @@ export class DocDesigner {
     return [startIdx, endIdx];
   }
 
-  /** 渲染左侧文档大纲导航（自动提取 H1/H2/H3 并附带实时页码，支持整章上下落点拖拽重排、升降级与删章） */
+  /**
+   * 借鉴 Word 标题章节折叠：纯视图层计算被折叠隐藏的块集合与各标题下属块计数（绝不改动 config.blocks 与导出数据）
+   * @returns {{ hiddenIds: Set<string>, hiddenCounts: Map<string, number>, collapsibleIds: Set<string> }}
+   */
+  _getCollapsedHiddenBlockIds() {
+    const hiddenIds = new Set();
+    const hiddenCounts = new Map();
+    const collapsibleIds = new Set();
+    const blks = this.config?.blocks || [];
+    const collapsed = this.collapsedHeadingIds instanceof Set ? this.collapsedHeadingIds : new Set();
+    for (let i = 0; i < blks.length; i++) {
+      const b = blks[i];
+      if (b?.type !== "heading") continue;
+      const [, endIdx] = this._getOutlineSectionBounds(blks, i);
+      const span = Math.max(0, endIdx - i - 1);
+      if (span > 0) collapsibleIds.add(b.id);
+      if (span > 0 && collapsed.has(b.id)) {
+        hiddenCounts.set(b.id, span);
+        for (let j = i + 1; j < endIdx; j++) {
+          if (blks[j]?.id) hiddenIds.add(blks[j].id);
+        }
+      }
+    }
+    return { hiddenIds, hiddenCounts, collapsibleIds };
+  }
+
+  /** 切换单个标题章节的编辑态折叠/展开 */
+  toggleHeadingCollapse(headingId) {
+    if (!headingId || !this.config) return false;
+    if (!(this.collapsedHeadingIds instanceof Set)) this.collapsedHeadingIds = new Set();
+    const blks = this.config.blocks || [];
+    const idx = blks.findIndex((b) => b.id === headingId && b.type === "heading");
+    if (idx < 0) return false;
+    const [, endIdx] = this._getOutlineSectionBounds(blks, idx);
+    if (endIdx - idx - 1 <= 0) {
+      this.collapsedHeadingIds.delete(headingId);
+      return false;
+    }
+    if (this.collapsedHeadingIds.has(headingId)) {
+      this.collapsedHeadingIds.delete(headingId);
+    } else {
+      this.collapsedHeadingIds.add(headingId);
+    }
+    this.renderStage();
+    this._renderOutline();
+    return this.collapsedHeadingIds.has(headingId);
+  }
+
+  /** 一键全部折叠或全部展开文档标题章节 */
+  collapseAllHeadings(collapsed) {
+    if (!this.config) return;
+    if (!(this.collapsedHeadingIds instanceof Set)) this.collapsedHeadingIds = new Set();
+    this.collapsedHeadingIds.clear();
+    if (collapsed) {
+      const blks = this.config.blocks || [];
+      for (let i = 0; i < blks.length; i++) {
+        if (blks[i]?.type !== "heading") continue;
+        const [, endIdx] = this._getOutlineSectionBounds(blks, i);
+        if (endIdx - i - 1 > 0) this.collapsedHeadingIds.add(blks[i].id);
+      }
+    }
+    this.renderStage();
+    this._renderOutline();
+    showToast(collapsed ? `已折叠 ${this.collapsedHeadingIds.size} 个章节` : "已展开全部章节", "info");
+  }
+
+  /** 渲染左侧文档大纲导航（自动提取 H1/H2/H3 并附带实时页码，支持整章折叠、上下落点拖拽重排、升降级与删章） */
   _renderOutline() {
     const box = document.getElementById("docOutlineList");
     if (!box || !this.config) return;
@@ -9757,13 +9836,20 @@ export class DocDesigner {
       box.innerHTML = `<div class="empty-tip" style="padding:16px 8px;">暂无标题</div>`;
       return;
     }
+    const foldState = this._getCollapsedHiddenBlockIds();
     box.innerHTML = heads
       .map((h) => {
         const el = surface?.querySelector(`[data-blk-id="${CSS.escape(h.id)}"]`);
         const pgNo = el ? startNo + Math.floor((el.offsetTop || 0) / stride) : startNo;
         const lvl = Math.min(3, Math.max(1, Number(h.level || 2)));
         const active = h.id === this.selectedBlockId ? "is-active" : "";
-        return `<div class="doc-outline-item lvl-${lvl} ${active}" draggable="true" data-out-id="${esc(h.id)}" title="点击跳转 · 拖拽至目标上半/下半调整整章顺序">
+        const canFold = foldState.collapsibleIds.has(h.id);
+        const isFolded = this.collapsedHeadingIds?.has(h.id);
+        const foldBtn = canFold
+          ? `<button type="button" class="doc-out-fold ${isFolded ? "is-folded" : ""}" data-out-act="fold" data-bid="${esc(h.id)}" title="${isFolded ? "展开本章" : "折叠本章"}">${isFolded ? "▸" : "▾"}</button>`
+          : `<span class="doc-out-fold-spacer"></span>`;
+        return `<div class="doc-outline-item lvl-${lvl} ${active} ${isFolded ? "is-folded" : ""}" draggable="true" data-out-id="${esc(h.id)}" title="点击跳转 · 拖拽至目标上半/下半调整整章顺序">
+          ${foldBtn}
           <span class="doc-outline-txt">${esc(h.text || "（无标题）")}</span>
           <span class="doc-outline-acts">
             <button type="button" class="doc-out-act" data-out-act="promote" data-bid="${esc(h.id)}" title="升级标题 (H${lvl}→H${Math.max(1, lvl - 1)})" ${lvl <= 1 ? "disabled" : ""}>↑</button>
@@ -9780,6 +9866,10 @@ export class DocDesigner {
         e.stopPropagation();
         const act = actBtn.dataset.outAct;
         const bid = actBtn.dataset.bid;
+        if (act === "fold") {
+          this.toggleHeadingCollapse(bid);
+          return;
+        }
         const blks = this.config.blocks || [];
         const idx = blks.findIndex((b) => b.id === bid);
         if (idx < 0) return;
@@ -9813,6 +9903,7 @@ export class DocDesigner {
             onConfirm: () => {
               this._pushUndo(`删除整章：${String(hBlk.text || "无标题").slice(0, 14)}`);
               blks.splice(sIdx, secCount);
+              this.collapsedHeadingIds?.delete(bid);
               if (this.config?.page?.autoHeadingNumber) this._recomputeAutoHeadingNumbers(false);
               this.selectedBlockId = blks[Math.max(0, sIdx - 1)]?.id || blks[0]?.id || null;
               this.renderStage();
@@ -9828,6 +9919,22 @@ export class DocDesigner {
       const btn = e.target.closest("[data-out-id]");
       if (!btn) return;
       const bid = btn.dataset.outId;
+      // 若目标子标题正被上级标题折叠隐藏，先自动展开遮蔽它的上级标题
+      const blks = this.config.blocks || [];
+      const tIdx = blks.findIndex((b) => b.id === bid);
+      if (tIdx >= 0 && this.collapsedHeadingIds?.size) {
+        let unfoldedAny = false;
+        for (let i = 0; i < tIdx; i++) {
+          if (blks[i]?.type === "heading" && this.collapsedHeadingIds.has(blks[i].id)) {
+            const [, endIdx] = this._getOutlineSectionBounds(blks, i);
+            if (tIdx < endIdx) {
+              this.collapsedHeadingIds.delete(blks[i].id);
+              unfoldedAny = true;
+            }
+          }
+        }
+        if (unfoldedAny) this.renderStage();
+      }
       const el = this._getSurface()?.querySelector(`[data-blk-id="${CSS.escape(bid)}"]`);
       if (!el) return;
       this.selectedBlockId = bid;
@@ -10394,23 +10501,32 @@ export class DocDesigner {
     const olCounters = [0, 0, 0, 0, 0, 0];
     let figCounter = 0;
     let tblCounter = 0;
+    const foldState = this._getCollapsedHiddenBlockIds();
 
     const blocksHtml = this.config.blocks
       .map((blk, idx) => {
+        const isFoldHidden = foldState.hiddenIds.has(blk.id);
         // 1. 文本流段落（标题 / 正文 / 摘要框）：直接平铺在整页连续 Word 富文本表面内，零段落卡片边框，原生跨段选择与操作
         if (TEXT_FLOW_TYPES.has(blk.type)) {
           let tag = "p";
           let flowCls = "doc-flow-node";
+          let foldAttrs = "";
           if (blk.type === "heading") {
             const lvl = Math.max(1, Math.min(4, Number(blk.level) || 2));
             tag = `h${lvl}`;
             flowCls += ` is-h${lvl}`;
+            if (foldState.collapsibleIds.has(blk.id)) {
+              const isFolded = this.collapsedHeadingIds?.has(blk.id);
+              const fCnt = foldState.hiddenCounts.get(blk.id) || 0;
+              foldAttrs = ` data-has-fold="1"${isFolded ? ` data-folded="1" data-fold-cnt="${fCnt}"` : ""}`;
+            }
           } else if (blk.type === "callout") {
             tag = "blockquote";
             flowCls += " is-callout";
           } else if (blk.dropCap) {
             flowCls += " is-drop-cap";
           }
+          if (isFoldHidden) flowCls += " is-folded-by-heading";
           const listAttr = blk.listType ? ` data-list="${esc(blk.listType)}"` : "";
           let mlAttr = "";
           let olAttr = "";
@@ -10454,7 +10570,7 @@ export class DocDesigner {
             const onLight = blkBgRgb ? (this._colorLuminance(blkBgRgb) > 0.56) : !this._isDarkDocPaper();
             contentHtml = this._decorateExprHtmlForSemantic(contentHtml, onLight);
           }
-          return `<${tag} class="${flowCls}" data-flow="1" data-blk-id="${esc(blk.id)}"${listAttr}${olAttr}${ulAttr}${mlAttr}${emptyAttr}${cmtAttr}${bmAttr} style="${this._textBlockStyleCss(blk)}">${contentHtml}</${tag}>`;
+          return `<${tag} class="${flowCls}" data-flow="1" data-blk-id="${esc(blk.id)}"${foldAttrs}${listAttr}${olAttr}${ulAttr}${mlAttr}${emptyAttr}${cmtAttr}${bmAttr} style="${this._textBlockStyleCss(blk)}">${contentHtml}</${tag}>`;
         }
 
         // 非文本原子块：除列表项间的内嵌插图保持编号连续外，其余块（表格/分隔线/分页符等）重置有序列表编号
@@ -10743,7 +10859,7 @@ export class DocDesigner {
         const cmtBadge = cmts.length ? `<button type="button" class="doc-comment-badge" data-cmt-bid="${esc(blk.id)}" title="查看/编辑审阅批注">💬 ${cmts.length}</button>` : "";
         const isFloatAtom = blk.layoutMode && blk.layoutMode !== "inline";
         const insBelowBar = isFloatAtom ? "" : `<button type="button" class="doc-atom-ins-bar" data-atom-ins-after="${esc(blk.id)}" title="在此下方插入普通空白段落"><span>+ 插入段落</span></button>`;
-        return `<div class="doc-block doc-atom-block ${wrapExtraCls} ${selCls}" contenteditable="false" tabindex="-1" data-atom="1" data-blk-id="${esc(blk.id)}" style="${wrapExtraStyle}">${actions}${cmtBadge}${inner}${insBelowBar}</div>`;
+        return `<div class="doc-block doc-atom-block ${wrapExtraCls} ${selCls}${isFoldHidden ? " is-folded-by-heading" : ""}" contenteditable="false" tabindex="-1" data-atom="1" data-blk-id="${esc(blk.id)}" style="${wrapExtraStyle}">${actions}${cmtBadge}${inner}${insBelowBar}</div>`;
       })
       .join("");
 
@@ -11425,6 +11541,21 @@ export class DocDesigner {
         if (!e.target.closest("[data-stbl-wrap]") && this._stblSel) {
           this._stblSel = null;
           this._syncStblSelectionDOM(stage, null);
+        }
+        // 纸面 Word 标题左侧折叠三角形热区（含折叠态右侧「… N 块已折叠」徽标点击）
+        if (e.button === 0 && !this.hfEditMode) {
+          const hdEl = e.target.closest('.doc-flow-node[data-has-fold="1"][data-blk-id]');
+          if (hdEl) {
+            const r = hdEl.getBoundingClientRect();
+            const inLeftGutter = e.clientX >= r.left - 24 && e.clientX <= r.left + 4;
+            const inFoldedTail = hdEl.dataset.folded === "1" && !this._isPointOnRealText(e.clientX, e.clientY, hdEl);
+            if (inLeftGutter || inFoldedTail) {
+              e.preventDefault();
+              e.stopPropagation();
+              this.toggleHeadingCollapse(hdEl.dataset.blkId);
+              return;
+            }
+          }
         }
         if (e.target.closest(".doc-atom-block")) return;
         // 穿透命中「衬于文字下方」对象（未点中真实文字字符或按住 Alt）：立刻选中并支持直接按住任意位置拖移
