@@ -7446,6 +7446,121 @@ export class DocDesigner {
     }
   }
 
+  /**
+   * 借鉴 Word 导航窗格「搜索结果」：按当前查找条件扫描全文所有命中段落/表格并生成带上下文摘录的命中清单
+   * @param {string} queryRaw
+   */
+  _collectDocFindMatches(queryRaw) {
+    const q = String(queryRaw ?? "");
+    if (!q.trim() || !this.config) return [];
+    const re = this._buildDocFindRegex(q);
+    if (!re) return [];
+    const blks = this.config.blocks || [];
+    const surface = this._getSurface();
+    const geom = this._getLayoutGeometry(this.config.page);
+    const stride = geom?.stride || 1000;
+    const startNo = Math.max(1, Number(this.config.page?.pageNumberStart || 1));
+    const matches = [];
+    const pushFromText = (txt, blk, bIdx, extraTag = "") => {
+      const s = String(txt || "");
+      if (!s) return;
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(s)) !== null) {
+        if (!m[0].length) { re.lastIndex++; continue; }
+        const st = m.index;
+        const ed = st + m[0].length;
+        const pre = (st > 16 ? "…" : "") + s.slice(Math.max(0, st - 16), st);
+        const suf = s.slice(ed, Math.min(s.length, ed + 22)) + (ed + 22 < s.length ? "…" : "");
+        const el = surface?.querySelector(`[data-blk-id="${CSS.escape(blk.id)}"]`);
+        const pageNo = el ? startNo + Math.floor((el.offsetTop || 0) / stride) : startNo;
+        matches.push({
+          blockId: blk.id,
+          blockType: blk.type,
+          blockIdx: bIdx,
+          tag: extraTag || (blk.type === "heading" ? `H${blk.level || 2}` : blk.type === "callout" ? "摘要" : "正文"),
+          matchText: m[0],
+          prefix: pre,
+          suffix: suf,
+          pageNo,
+        });
+        if (matches.length >= 200) return;
+      }
+    };
+
+    for (let i = 0; i < blks.length && matches.length < 200; i++) {
+      const b = blks[i];
+      if (!b) continue;
+      if (TEXT_FLOW_TYPES.has(b.type)) {
+        pushFromText(b.text || "", b, i);
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (matches.length < 200) pushFromText(cell?.display ?? cell?.value ?? "", b, i, "表格");
+        });
+      }
+    }
+    return matches;
+  }
+
+  /** 渲染或切换文档查找条下方的「全部匹配结果导航清单」 */
+  _renderDocFindAllList(forceOpen = true) {
+    const box = document.getElementById("docFindAllList");
+    if (!box) return;
+    if (!forceOpen) {
+      box.classList.remove("open");
+      box.innerHTML = "";
+      return;
+    }
+    const q = document.getElementById("docFindInput")?.value || "";
+    const hits = this._collectDocFindMatches(q);
+    if (!hits.length) {
+      box.innerHTML = `<div style="padding:6px 10px;font-size:11.5px;color:var(--text-tertiary);">未找到匹配结果</div>`;
+      box.classList.add("open");
+      return;
+    }
+    box.innerHTML = `
+      <div class="doc-fa-head">
+        <span>共找到 <b class="mono">${hits.length}</b> 处匹配</span>
+        <button type="button" class="btn btn-xs btn-ghost" id="btnDocFindAllClose">收起 ✕</button>
+      </div>
+      <div class="doc-fa-items">
+        ${hits.map((h, i) => `
+          <button type="button" class="doc-fa-row" data-dfa-idx="${i}">
+            <span class="doc-fa-pg mono">P${h.pageNo}</span>
+            <span class="doc-fa-tag">${esc(h.tag)}</span>
+            <span class="doc-fa-ctx">${esc(h.prefix)}<mark>${esc(h.matchText)}</mark>${esc(h.suffix)}</span>
+          </button>`).join("")}
+      </div>`;
+    box.classList.add("open");
+    box.querySelector("#btnDocFindAllClose")?.addEventListener("click", () => this._renderDocFindAllList(false));
+    box.querySelectorAll("[data-dfa-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const hit = hits[Number(btn.dataset.dfaIdx)];
+        if (!hit) return;
+        const blks = this.config?.blocks || [];
+        if (this.collapsedHeadingIds?.size) {
+          let unfolded = false;
+          for (let i = 0; i < hit.blockIdx; i++) {
+            if (blks[i]?.type === "heading" && this.collapsedHeadingIds.has(blks[i].id)) {
+              const [, endIdx] = this._getOutlineSectionBounds(blks, i);
+              if (hit.blockIdx < endIdx) { this.collapsedHeadingIds.delete(blks[i].id); unfolded = true; }
+            }
+          }
+          if (unfolded) { this.renderStage(); this._renderOutline(); }
+        }
+        const el = this._getSurface()?.querySelector(`[data-blk-id="${CSS.escape(hit.blockId)}"]`);
+        if (el) {
+          this.selectedBlockId = hit.blockId;
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          if (el.dataset.flow === "1") this._placeCaretInFlowNode(el, false);
+          this._updateCurrentPageFromEl(el);
+          this._syncParaFocusHighlight?.();
+          this.renderProps();
+        }
+      });
+    });
+  }
+
   /** 逐项查找文档中的文本并滚动定位选中匹配词（支持 Aa / 全字 / 正则） */
   _findInDocument(step = 1) {
     const statEl = document.getElementById("docFindStat");
@@ -7912,8 +8027,10 @@ export class DocDesigner {
     });
     $("btnDocFindPrev")?.addEventListener("click", () => this._findInDocument(-1));
     $("btnDocFindNext")?.addEventListener("click", () => this._findInDocument(1));
+    $("btnDocFindAll")?.addEventListener("click", () => this._renderDocFindAllList(true));
     $("btnDocFindClose")?.addEventListener("click", () => {
       $("docFindBar")?.classList.remove("open");
+      this._renderDocFindAllList(false);
       const st = $("docFindStat");
       if (st) st.textContent = "";
     });

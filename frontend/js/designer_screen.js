@@ -3834,6 +3834,126 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt / CAD 矩阵阵列克隆：以选中组件（含容器后代与内部联动）为基准，在画布按 R行×C列 + 精确间距批量生成对齐阵列
+   * @param {object} baseWidget
+   * @param {{rows?:number,cols?:number,gapX?:number,gapY?:number}} opts
+   */
+  duplicateWidgetArray(baseWidget = null, opts = {}) {
+    const baseW = baseWidget || this.selectedWidget;
+    if (!baseW) return null;
+    const rows = Math.max(1, Math.min(8, Math.round(Number(opts.rows || 1))));
+    const cols = Math.max(1, Math.min(8, Math.round(Number(opts.cols || 3))));
+    const totalCells = rows * cols;
+    if (totalCells <= 1 || totalCells > 48) return null;
+    const gapX = Math.max(0, Math.round(Number(opts.gapX ?? 12)));
+    const gapY = Math.max(0, Math.round(Number(opts.gapY ?? 12)));
+
+    const allIds = this._collectWithDescendants([baseW.id]);
+    const srcList = (this.widgets || []).filter((x) => allIds.has(x.id));
+    if (!srcList.length) return null;
+
+    this.snapshot(`矩阵阵列克隆 ${rows}×${cols}`);
+    let maxZ = Math.max(1, ...(this.widgets || []).map((x) => Number(x.zIndex || 1)));
+    const usedObjNames = new Set(
+      (this.pages || []).flatMap((p) => (p.widgets || []).map((x) => x.objectName).filter(Boolean))
+    );
+    const allocObjName = (base) => {
+      if (!base) return undefined;
+      const stem = String(base).replace(/_\d+$/, "");
+      let seq = 2;
+      let cand = `${stem}_${seq}`;
+      while (usedObjNames.has(cand)) cand = `${stem}_${++seq}`;
+      usedObjNames.add(cand);
+      return cand;
+    };
+
+    const ts = Date.now().toString(36);
+    const createdRootIds = [];
+    let createdCount = 0;
+    const ixList = Array.isArray(this.dashboard?.config?.interactions) ? this.dashboard.config.interactions : null;
+    const baseInternalIx = ixList
+      ? ixList.filter((ix) => ix && allIds.has(ix.sourceId) && allIds.has(ix.targetId))
+      : [];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (r === 0 && c === 0) continue;
+        const idMap = new Map();
+        const grpMap = new Map();
+        srcList.forEach((src, i) => {
+          idMap.set(src.id, `w_${ts}_a${r}x${c}_${i}_${Math.random().toString(36).slice(2, 4)}`);
+          if (src.groupId && !grpMap.has(src.groupId)) grpMap.set(src.groupId, `grp_${ts}_a${r}x${c}_${i}`);
+        });
+        const dx = c * (Number(baseW.w || 160) + gapX);
+        const dy = r * (Number(baseW.h || 80) + gapY);
+        srcList.forEach((src) => {
+          const dup = JSON.parse(JSON.stringify(src));
+          dup.id = idMap.get(src.id);
+          if (src.id === baseW.id) {
+            dup.x = Math.max(0, Math.round(Number(baseW.x || 0) + dx));
+            dup.y = Math.max(0, Math.round(Number(baseW.y || 0) + dy));
+            createdRootIds.push(dup.id);
+          }
+          if (dup.parentId && idMap.has(dup.parentId)) dup.parentId = idMap.get(dup.parentId);
+          if (dup.groupId && grpMap.has(dup.groupId)) dup.groupId = grpMap.get(dup.groupId);
+          if (dup.objectName) dup.objectName = allocObjName(dup.objectName);
+          dup.zIndex = ++maxZ;
+          this.widgets.push(dup);
+          createdCount++;
+        });
+        if (ixList && baseInternalIx.length) {
+          baseInternalIx.forEach((ix, idx) => {
+            const cIx = JSON.parse(JSON.stringify(ix));
+            cIx.id = `ix_${ts}_a${r}x${c}_${idx}_${Math.random().toString(36).slice(2, 4)}`;
+            cIx.sourceId = idMap.get(ix.sourceId);
+            cIx.targetId = idMap.get(ix.targetId);
+            ixList.push(cIx);
+          });
+        }
+      }
+    }
+
+    this.selectedId = baseW.id;
+    this.multiSelected = new Set([baseW.id, ...createdRootIds]);
+    this.renderAll?.();
+    return { totalCells, createdRootIds, createdCount };
+  }
+
+  /** 弹出全选择题「矩阵阵列克隆」配置窗 */
+  openDuplicateArrayModal(baseWidget = null) {
+    const w = baseWidget || this.selectedWidget;
+    if (!w) { showToast("请先选中要阵列克隆的基准组件", "info"); return; }
+    const countOpts = (max) => Array.from({ length: max }, (_, i) => ({ value: String(i + 1), label: `${i + 1}` }));
+    const gapOpts = [
+      { value: "0", label: "0 px（紧贴）" },
+      { value: "8", label: "8 px" },
+      { value: "12", label: "12 px（推荐）" },
+      { value: "16", label: "16 px" },
+      { value: "24", label: "24 px" },
+    ];
+    openQuickFormModal({
+      title: `矩阵阵列克隆：${String(w.title || w.type).slice(0, 16)}`,
+      okText: "生成阵列",
+      fields: [
+        { name: "rows", label: "行数 (R)", type: "select", value: "2", options: countOpts(6) },
+        { name: "cols", label: "列数 (C)", type: "select", value: "3", options: countOpts(8) },
+        { name: "gapX", label: "水平间距", type: "select", value: "12", options: gapOpts },
+        { name: "gapY", label: "垂直间距", type: "select", value: "12", options: gapOpts },
+      ],
+      onConfirm: (vals) => {
+        const res = this.duplicateWidgetArray(w, {
+          rows: Number(vals.rows || 1),
+          cols: Number(vals.cols || 2),
+          gapX: Number(vals.gapX ?? 12),
+          gapY: Number(vals.gapY ?? 12),
+        });
+        if (res) showToast(`已生成 ${vals.rows}×${vals.cols} 矩阵阵列（新增 ${res.createdRootIds.length} 组）`, "ok");
+        else showToast("行列乘积须在 2 ~ 48 之间", "info");
+      },
+    });
+  }
+
+  /**
    * 借鉴 Qt Designer 工程命名规范：一键为当前页所有未命名 objectName 的组件按类型标准前缀自动编号分配合法对象名（绝不覆盖已有对象名）
    */
   autoAssignObjectNames() {
@@ -6005,6 +6125,7 @@ export class ScreenDesigner {
       { id: "cut", label: hasMulti ? `剪切选中 (${selList.length})` : "剪切组件", kbd: "Ctrl+X" },
       { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
+      { id: "dup_array", label: "⊞ 矩阵阵列克隆 (R×C)…" },
       { id: "snap_grid", label: `⊞ 对齐至网格 (${this.gridStep || 8}px)` },
       ...(!w.parentId ? [
         { id: "center_canvas_h", label: "↔ 画布水平居中" },
@@ -6285,6 +6406,9 @@ export class ScreenDesigner {
         this.pasteFromClipboard(null);
       } else if (act === "dup") {
         this.duplicateSelected();
+      } else if (act === "dup_array") {
+        this.selectedId = w.id;
+        this.openDuplicateArrayModal(w);
       } else if (act === "snap_grid") {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         const n = this.snapSelectionToGrid();

@@ -13529,3 +13529,66 @@ td.is-cell-editable:hover {
 #docStageViewport.doc-para-focus .doc-flow-node:focus-within {
   opacity: 1;
 }
+
+/* 第 10 轮：Word 查找全部命中结果导航清单 */
+.doc-fa-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+.doc-fa-items {
+  max-height: 152px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.doc-fa-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.doc-fa-row:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.doc-fa-pg {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-weight: 700;
+  width: 28px;
+}
+.doc-fa-tag {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+.doc-fa-ctx {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doc-fa-ctx mark {
+  background: rgba(245, 158, 11, 0.34);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 2px;
+}

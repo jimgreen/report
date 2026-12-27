@@ -11197,6 +11197,10 @@ export class SheetDesigner {
           this._openFillBlanksModal();
         } else if (cmd === "transformNums") {
           this._openTransformNumbersModal();
+        } else if (cmd === "cleanText") {
+          this._openCleanTextModal();
+        } else if (cmd === "transposeSel") {
+          this._transposeSelectionInPlace();
         }
       }
     });
@@ -13381,6 +13385,146 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel 数据清洗「文本批量规整 (Clean Text)」：支持 TRIM / 去换行 / 全角转半角 / 大小写 / 批量前后缀（自动跳过公式格）
+   * @param {"trim"|"strip_newlines"|"halfwidth"|"upper"|"lower"|"prefix"|"suffix"} op
+   * @param {string} extra 前缀或后缀内容
+   */
+  _cleanSelectedText(op = "trim", extra = "") {
+    if (!this.sheet) return 0;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const toHalfWidth = (str) =>
+      str
+        .replace(/\u3000/g, " ")
+        .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+    const patches = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const k = `${r},${c}`;
+        const raw = cells[k]?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        const s = String(raw);
+        if (s.trim().startsWith("=")) continue;
+        let next = s;
+        if (op === "trim") next = s.trim().replace(/[ \t]{2,}/g, " ");
+        else if (op === "strip_newlines") next = s.replace(/[\r\n\t]+/g, " ").trim();
+        else if (op === "halfwidth") next = toHalfWidth(s);
+        else if (op === "upper") next = s.toUpperCase();
+        else if (op === "lower") next = s.toLowerCase();
+        else if (op === "prefix") next = `${extra}${s}`;
+        else if (op === "suffix") next = `${s}${extra}`;
+        if (next !== s) patches.push({ k, next });
+      }
+    }
+    if (!patches.length) return 0;
+    this.snapshot(`文本批量清洗 (${patches.length} 格)`);
+    patches.forEach(({ k, next }) => {
+      cells[k] = { ...(cells[k] || {}), value: next };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    return patches.length;
+  }
+
+  /** 弹出 Excel 风格「选区文本批量清洗」配置窗 */
+  _openCleanTextModal() {
+    if (!this.sheet) return;
+    openQuickFormModal({
+      title: "选区文本批量清洗",
+      okText: "立即清洗",
+      fields: [
+        {
+          name: "op",
+          label: "清洗规则",
+          type: "select",
+          value: "trim",
+          options: [
+            { value: "trim", label: "去除首尾空格与多余连续空格 (TRIM)" },
+            { value: "strip_newlines", label: "清除单元格内换行符与制表符" },
+            { value: "halfwidth", label: "全角字母/数字/符号转半角" },
+            { value: "upper", label: "英文字母全部转大写 (UPPER)" },
+            { value: "lower", label: "英文字母全部转小写 (LOWER)" },
+            { value: "prefix", label: "批量添加前缀（填写下方附加文本）" },
+            { value: "suffix", label: "批量添加后缀（填写下方附加文本）" },
+          ],
+        },
+        {
+          name: "extra",
+          label: "附加文本",
+          type: "text",
+          value: "",
+          placeholder: "仅添加前缀/后缀时填写，如 MW 或 #",
+        },
+      ],
+      onConfirm: (vals) => {
+        const op = vals.op || "trim";
+        const extra = String(vals.extra || "");
+        if ((op === "prefix" || op === "suffix") && !extra) {
+          showToast("请输入要添加的前缀或后缀文本", "info");
+          return;
+        }
+        const n = this._cleanSelectedText(op, extra);
+        if (n > 0) showToast(`已清洗 ${n} 个文本单元格`, "ok");
+        else showToast("选区内没有需要清洗变更的文本单元格", "info");
+      },
+    });
+  }
+
+  /**
+   * 借鉴 Excel「选区原地行列转置 (Transpose In-Place)」：直接将选中矩形区域原地行列互换（含值/样式/批注）并选中新区域
+   */
+  _transposeSelectionInPlace() {
+    if (!this.sheet) return false;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const rowCnt = r2 - r1 + 1;
+    const colCnt = c2 - c1 + 1;
+    if (rowCnt <= 1 && colCnt <= 1) {
+      showToast("请先选中至少 2 个单元格组成的区域再执行转置", "info");
+      return false;
+    }
+    const newR2 = r1 + colCnt - 1;
+    const newC2 = c1 + rowCnt - 1;
+    const maxR = Math.max(r2, newR2);
+    const maxC = Math.max(c2, newC2);
+    const hasMergeConflict = (this.sheet.merges || []).some(
+      (m) => !(m.r2 < r1 || m.r1 > maxR || m.c2 < c1 || m.c1 > maxC)
+    );
+    if (hasMergeConflict) {
+      showToast("转置涉及区域内包含合并单元格，请先拆分合并格后再转置", "warn");
+      return false;
+    }
+
+    this.snapshot(`选区原地转置 (${rowCnt}×${colCnt} → ${colCnt}×${rowCnt})`);
+    if (newR2 + 1 > (this.sheet.rows || 14)) this.sheet.rows = newR2 + 1;
+    if (newC2 + 1 > (this.sheet.cols || 10)) this.sheet.cols = newC2 + 1;
+
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const matrix = [];
+    for (let dr = 0; dr < rowCnt; dr++) {
+      const rowArr = [];
+      for (let dc = 0; dc < colCnt; dc++) {
+        const k = `${r1 + dr},${c1 + dc}`;
+        rowArr.push(cells[k] ? JSON.parse(JSON.stringify(cells[k])) : null);
+        delete cells[k];
+      }
+      matrix.push(rowArr);
+    }
+    for (let dr = 0; dr < rowCnt; dr++) {
+      for (let dc = 0; dc < colCnt; dc++) {
+        const item = matrix[dr][dc];
+        const nk = `${r1 + dc},${c1 + dr}`;
+        if (item) cells[nk] = item;
+        else delete cells[nk];
+      }
+    }
+    this.sel = { r1, c1, r2: newR2, c2: newC2 };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已将 ${rowCnt}×${colCnt} 区域原地转置为 ${colCnt}×${rowCnt}`, "ok");
+    return true;
   }
 
   /**

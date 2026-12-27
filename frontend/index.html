@@ -715,6 +715,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="transformNums" title="批量将选区数值执行 元→万元 / kW→MW / 取整 / 取绝对值">数值换算</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="cleanText" title="批量去空格、去换行、全角转半角、大小写或加前后缀">文本清洗</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="transposeSel" title="将当前选中的矩形区域直接原地行列互换">原地转置</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
                   </div>
@@ -2189,12 +2193,14 @@
               <button type="button" class="find-opt-btn mono" id="btnDocFindRegex" title="正则表达式 (Regex)">.*</button>
               <button type="button" class="btn btn-xs" id="btnDocFindPrev" title="上一个">↑</button>
               <button type="button" class="btn btn-xs" id="btnDocFindNext" title="下一个 (Enter)">↓</button>
+              <button type="button" class="btn btn-xs" id="btnDocFindAll" title="列出全文全部命中段落与上下文摘录">全部结果</button>
               <span class="find-stat mono" id="docFindStat"></span>
               <input class="ctrl-input" id="docReplaceInput" style="height:22px;width:130px;" placeholder="替换为..." />
               <button type="button" class="btn btn-xs" id="btnDocReplaceOne" title="替换当前选中匹配项并跳至下一处">替换</button>
               <button type="button" class="btn btn-xs btn-primary" id="btnDocReplaceAll">全部替换</button>
               <button type="button" class="btn btn-xs btn-ghost" id="btnDocFindClose">✕</button>
             </div>
+            <div class="rpt-find-all-list" id="docFindAllList"></div>
 
             <div class="doc-ruler-wrap" id="docRulerBar"></div>
             <div class="doc-stage-viewport" id="docStageViewport"></div>

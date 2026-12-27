@@ -1496,3 +1496,152 @@ console.log("ROUND9_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-9 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND9_ALL_PASS" in res.stdout
+
+
+def test_round10_qt_array_doc_findall_and_sheet_clean_transpose_runtime():
+    """第 10 轮真运行态测试：Qt 矩阵阵列克隆(含后代与联动)、Word 查找全部命中结果清单、Excel 文本批量清洗与原地转置"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'id="btnDocFindAll"' in html and 'id="docFindAllList"' in html
+    assert 'data-rrib-cmd="cleanText"' in html and 'data-rrib-cmd="transposeSel"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const screenMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const sheetMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 选中组件矩阵阵列克隆 (2行 × 3列，含容器后代与内部信号-槽联动)
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.dashboard = {
+  id: 10,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    interactions: [
+      { id: "ix_base", sourceId: "btn_in", signal: "click", slot: "set_text", targetId: "lbl_in", params: {} },
+    ],
+    pages: [{
+      name: "阵列页",
+      widgets: [
+        { id: "card_0", type: "ctrl_groupbox", title: "机组卡", objectName: "grpUnit_1", x: 20, y: 20, w: 200, h: 100, style: {} },
+        { id: "btn_in", type: "ctrl_button", title: "启停", objectName: "btnOp_1", parentId: "card_0", x: 10, y: 10, w: 60, h: 28, style: {} },
+        { id: "lbl_in", type: "kpi", title: "出力", objectName: "kpiOut_1", parentId: "card_0", x: 80, y: 10, w: 90, h: 28, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const arrRes = scr.duplicateWidgetArray(scr.widgets[0], { rows: 2, cols: 3, gapX: 12, gapY: 16 });
+assert.equal(arrRes.totalCells, 6);
+assert.equal(arrRes.createdRootIds.length, 5);
+assert.equal(scr.widgets.length, 18); // 6 组 × 3 节点
+assert.equal(scr.dashboard.config.interactions.length, 6); // 原 1 条 + 5 份内部联动副本
+// 验证第 (r=1, c=2) 的坐标：x = 20 + 2*(200+12) = 444, y = 20 + 1*(100+16) = 136
+const lastRoot = scr.widgets.find((x) => x.id === arrRes.createdRootIds[4]);
+assert.equal(lastRoot.x, 444);
+assert.equal(lastRoot.y, 136);
+assert.equal(scr.multiSelected.size, 6);
+
+// 2. Word 查找全部命中结果导航清单（覆盖标题/正文/表格单元格）
+const doc = new docMod.DocDesigner({});
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "220kV 变电站运行分析" },
+    { id: "p1", type: "paragraph", text: "本次巡检共排查 220kV 线路 3 条，一切正常。" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: { rows: 1, cols: 2, cells: { "0,0": { display: "电压等级" }, "0,1": { display: "220kV" } }, merges: [] },
+    },
+  ],
+};
+const hits = doc._collectDocFindMatches("220kV");
+assert.equal(hits.length, 3);
+assert.equal(hits[0].tag, "H1");
+assert.equal(hits[1].tag, "正文");
+assert.equal(hits[2].tag, "表格");
+assert.equal(hits[0].matchText, "220kV");
+
+// 3. Excel 选区文本批量清洗（Trim / 全角转半角 / 后缀，跳过公式）+ 选区原地行列转置
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  config: {
+    sheets: [{
+      name: "清洗测试",
+      rows: 6,
+      cols: 6,
+      merges: [],
+      cells: {
+        "0,0": { value: "  华东   片区  " },
+        "0,1": { value: "２２０ｋＶ" },
+        "0,2": { value: "=SUM(A1:A1)" },
+        "1,0": { value: "A1" },
+        "1,1": { value: "B1" },
+        "1,2": { value: "C1" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 0, c2: 2 };
+assert.equal(rpt._cleanSelectedText("trim"), 1);
+assert.equal(rpt.sheet.cells["0,0"].value, "华东 片区");
+assert.equal(rpt._cleanSelectedText("halfwidth"), 1);
+assert.equal(rpt.sheet.cells["0,1"].value, "220kV");
+assert.equal(rpt._cleanSelectedText("suffix", "_站"), 2);
+assert.equal(rpt.sheet.cells["0,0"].value, "华东 片区_站");
+assert.equal(rpt.sheet.cells["0,2"].value, "=SUM(A1:A1)"); // 公式保护
+
+// 原地转置 2×3 -> 3×2
+rpt.sel = { r1: 0, c1: 0, r2: 1, c2: 2 };
+assert.equal(rpt._transposeSelectionInPlace(), true);
+assert.equal(rpt.sel.r2, 2);
+assert.equal(rpt.sel.c2, 1);
+assert.equal(rpt.sheet.cells["0,1"].value, "A1");
+assert.equal(rpt.sheet.cells["1,0"].value, "220kV_站");
+assert.equal(rpt.sheet.cells["2,1"].value, "C1");
+
+console.log("ROUND10_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-10 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND10_ALL_PASS" in res.stdout
