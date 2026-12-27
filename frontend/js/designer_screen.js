@@ -1288,6 +1288,10 @@ export class ScreenDesigner {
         e.preventDefault();
         this._openInlineTitleRename(this.selectedWidget);
       }
+      else if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && !this.interactiveTestMode && !document.querySelector(".modal-backdrop.open")) {
+        e.preventDefault();
+        this.cycleWidgetSelection(e.shiftKey ? -1 : 1);
+      }
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace") && (this.selectedWidget || this.multiSelected.size)) {
         const targetIds = new Set();
         if (this.multiSelected.size) this.multiSelected.forEach((id) => targetIds.add(id));
@@ -2690,10 +2694,12 @@ export class ScreenDesigner {
       ? `<span class="bi-dlg-bar-sep"></span><button type="button" class="bi-dlg-pill ${this._varMonitorOpen ? "active" : ""}" id="btnBiVarMonitor" title="查看与实时修改当前本屏/全局内存变量">📦 内存变量监视</button>`
       : "";
     const hiddenCnt = (this.widgets || []).filter((w) => w.visible === false).length;
+    const lockedCnt = (this.widgets || []).filter((w) => Boolean(w.locked)).length;
     const zoomPct = Math.round((this.zoom || 0.8) * 100);
     const statusZoomHtml = `
       <span class="bi-bottom-status">
         <button type="button" class="bi-hidden-pill" id="btnBiShowHidden" style="${hiddenCnt > 0 ? "" : "display:none;"}" title="点击一键恢复显示本页全部已隐藏组件（可撤销）">👁 隐藏 ${hiddenCnt}</button>
+        <button type="button" class="bi-locked-pill" id="btnBiUnlockAll" style="${lockedCnt > 0 ? "" : "display:none;"}" title="点击一键解锁本页全部已锁定组件（可撤销）">🔒 锁定 ${lockedCnt}</button>
         <span class="bi-bottom-geom mono" id="biBottomGeomHud">${this._formatBottomGeomText()}</span>
         <span class="bi-bottom-zoom">
           <button type="button" class="bi-bz-btn" id="btnBiZoomOut" title="缩小 (Ctrl+-)">−</button>
@@ -2709,6 +2715,7 @@ export class ScreenDesigner {
         .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>${dlgBarHtml}${testVarMonHtml}${statusZoomHtml}`;
     document.getElementById("btnBiVarMonitor")?.addEventListener("click", () => this.toggleVarMonitorPanel());
     document.getElementById("btnBiShowHidden")?.addEventListener("click", () => this.restoreAllHiddenWidgets());
+    document.getElementById("btnBiUnlockAll")?.addEventListener("click", () => this.unlockAllWidgets());
     document.getElementById("btnBiZoomOut")?.addEventListener("click", () => {
       this.setZoom(Math.max(0.25, Number(((this.zoom || 0.8) - 0.1).toFixed(2))), { mode: "custom" });
     });
@@ -3416,6 +3423,12 @@ export class ScreenDesigner {
       hidBtn.style.display = hiddenCnt > 0 ? "" : "none";
       if (hiddenCnt > 0) hidBtn.textContent = `👁 隐藏 ${hiddenCnt}`;
     }
+    const lockBtn = document.getElementById("btnBiUnlockAll");
+    if (lockBtn) {
+      const lockedCnt = (this.widgets || []).filter((w) => Boolean(w.locked)).length;
+      lockBtn.style.display = lockedCnt > 0 ? "" : "none";
+      if (lockedCnt > 0) lockBtn.textContent = `🔒 锁定 ${lockedCnt}`;
+    }
     const pct = Math.round((this.zoom || 0.8) * 100);
     const pctBtn = document.getElementById("btnBiZoomPct");
     if (pctBtn) pctBtn.textContent = `${pct}%`;
@@ -3811,6 +3824,193 @@ export class ScreenDesigner {
         },
       });
     });
+  }
+
+  /**
+   * 借鉴 Qt Designer 键盘 Tab/Shift+Tab 顺次切焦：按阅读序（先 Y 后 X）在当前页可见组件间循环切换选中
+   * @param {number} step 1=下一个，-1=上一个
+   */
+  cycleWidgetSelection(step = 1) {
+    let pool = (this.widgets || []).filter((w) => w.visible !== false);
+    if (this.activeDesignDialogId) {
+      const dlgScope = this._collectWithDescendants([this.activeDesignDialogId]);
+      pool = pool.filter((w) => dlgScope.has(w.id));
+    } else {
+      pool = pool.filter((w) => !this._findOwningDialogId?.(w) && w.type !== "ctrl_dialog");
+    }
+    if (!pool.length) return null;
+    pool.sort((a, b) => {
+      const ry = Math.round(Number(a.y || 0) / 16) - Math.round(Number(b.y || 0) / 16);
+      if (ry !== 0) return ry;
+      return Number(a.x || 0) - Number(b.x || 0);
+    });
+    const curIdx = pool.findIndex((w) => w.id === this.selectedId);
+    const nextIdx = curIdx < 0
+      ? (step >= 0 ? 0 : pool.length - 1)
+      : (curIdx + (step >= 0 ? 1 : -1) + pool.length) % pool.length;
+    const nextW = pool[nextIdx];
+    this.selectedId = nextW.id;
+    this.multiSelected.clear();
+    this._syncSelectionVisuals?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    return nextW;
+  }
+
+  /** 一键解锁当前页全部已锁定组件（带撤销快照） */
+  unlockAllWidgets() {
+    const lockedWs = (this.widgets || []).filter((w) => Boolean(w.locked));
+    if (!lockedWs.length) return 0;
+    this.snapshot(`解锁 ${lockedWs.length} 个锁定组件`);
+    lockedWs.forEach((w) => { w.locked = false; });
+    this.renderAll?.();
+    showToast(`已解锁 ${lockedWs.length} 个组件`, "ok");
+    return lockedWs.length;
+  }
+
+  /**
+   * 借鉴 Qt StyleSheet (QSS) 外观复用：读写个人组件外观样式预设库（持久化到 localStorage）
+   */
+  _loadStylePresets() {
+    try {
+      const raw = localStorage.getItem("report_bi_style_presets_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+
+  _persistStylePresets(list) {
+    try {
+      localStorage.setItem("report_bi_style_presets_v1", JSON.stringify(list || []));
+    } catch { /* ignore */ }
+  }
+
+  _saveWidgetStylePreset(name, w = null) {
+    const src = w || this.selectedWidget;
+    const nm = String(name || "").trim().slice(0, 32);
+    if (!src || !nm) return null;
+    const VISUAL_KEYS = [
+      "frame", "transparent", "bg", "color", "borderColor", "borderWidth",
+      "borderRadius", "fontSize", "fontWeight", "showHeader", "padding", "shadow", "theme",
+    ];
+    const picked = {};
+    VISUAL_KEYS.forEach((k) => {
+      if (src.style && src.style[k] !== undefined && src.style[k] !== "") picked[k] = src.style[k];
+    });
+    const list = this._loadStylePresets();
+    const item = { name: nm, style: picked, savedAt: Date.now() };
+    const existIdx = list.findIndex((x) => x.name === nm);
+    if (existIdx >= 0) list[existIdx] = item;
+    else list.unshift(item);
+    this._persistStylePresets(list.slice(0, 30));
+    return item;
+  }
+
+  _applyStylePresetToSelection(preset) {
+    if (!preset?.style) return 0;
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const targets = (this.widgets || []).filter((w) => rawIds.includes(w.id));
+    if (!targets.length) return 0;
+    this.snapshot(`套用外观预设：${preset.name}`);
+    targets.forEach((w) => {
+      w.style = { ...(w.style || {}), ...JSON.parse(JSON.stringify(preset.style)) };
+      this._rerenderSingleWidget?.(w);
+    });
+    this.renderInspector?.();
+    return targets.length;
+  }
+
+  /** 打开 Qt 风格「组件外观样式预设库」管理与应用弹窗 */
+  openStylePresetsModal() {
+    const old = document.getElementById("biStylePresetsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biStylePresetsModal";
+    mask.className = "modal-backdrop open";
+
+    const renderBody = () => {
+      const list = this._loadStylePresets();
+      const selW = this.selectedWidget;
+      mask.innerHTML = `
+        <div class="modal-card" style="width:480px;max-width:94vw;">
+          <div class="modal-head">
+            <h3>组件外观样式预设库 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${list.length})</span></h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="spClose">✕</button>
+          </div>
+          <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;">
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input class="ctrl-input" id="spNameInp" placeholder="预设名（如：玻璃深蓝卡 / 工业荧光框）" style="flex:1;" ${selW ? "" : "disabled"} />
+              <button type="button" class="btn btn-xs btn-primary" id="spSaveBtn" ${selW ? "" : "disabled"}>+ 收藏当前外观</button>
+            </div>
+            ${list.length ? `
+              <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;padding:4px 6px;width:130px;">预设名称</th>
+                    <th style="text-align:left;padding:4px 6px;">样式键值</th>
+                    <th style="text-align:center;padding:4px 6px;width:104px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${list.map((it, idx) => {
+                    const summary = Object.entries(it.style || {}).slice(0, 4).map(([k, v]) => `${k}:${v}`).join(" · ") || "默认";
+                    return `
+                      <tr>
+                        <td style="padding:4px 6px;font-weight:600;vertical-align:middle;">${String(it.name).replace(/</g, "&lt;")}</td>
+                        <td class="mono" style="padding:4px 6px;font-size:11px;color:var(--text-secondary);vertical-align:middle;">${String(summary).replace(/</g, "&lt;")}</td>
+                        <td style="padding:4px 6px;text-align:center;vertical-align:middle;white-space:nowrap;">
+                          <button type="button" class="btn btn-xs btn-primary" data-sp-apply="${idx}">套用</button>
+                          <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-sp-del="${idx}">删</button>
+                        </td>
+                      </tr>`;
+                  }).join("")}
+                </tbody>
+              </table>
+            ` : `<div class="empty-tip" style="padding:16px 8px;">暂无样式预设，可选中已调好外观的组件收藏复用</div>`}
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs" id="spOk">关闭</button>
+          </div>
+        </div>`;
+
+      const close = () => mask.remove();
+      mask.querySelector("#spClose").onclick = close;
+      mask.querySelector("#spOk").onclick = close;
+      mask.querySelector("#spSaveBtn")?.addEventListener("click", () => {
+        const nm = mask.querySelector("#spNameInp").value.trim();
+        if (!nm) { showToast("请输入预设名称", "info"); return; }
+        this._saveWidgetStylePreset(nm, this.selectedWidget);
+        showToast(`已保存外观预设「${nm}」`, "ok");
+        renderBody();
+      });
+      mask.querySelectorAll("[data-sp-apply]").forEach((btn) => {
+        btn.onclick = () => {
+          const item = list[Number(btn.dataset.spApply)];
+          const n = this._applyStylePresetToSelection(item);
+          if (n > 0) {
+            showToast(`已为 ${n} 个组件套用外观预设「${item.name}」`, "ok");
+            close();
+          }
+        };
+      });
+      mask.querySelectorAll("[data-sp-del]").forEach((btn) => {
+        btn.onclick = () => {
+          const next = this._loadStylePresets();
+          next.splice(Number(btn.dataset.spDel), 1);
+          this._persistStylePresets(next);
+          renderBody();
+          showToast("已删除样式预设", "ok");
+        };
+      });
+    };
+
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+    renderBody();
   }
 
   /** 一键恢复显示当前页全部隐藏组件（带撤销快照） */
@@ -5702,6 +5902,7 @@ export class ScreenDesigner {
       ] : []),
       { id: "reset_size", label: "重置推荐尺寸" },
       { id: "brush", label: "复制外观样式刷" },
+      { id: "style_presets", label: "🎨 外观样式预设库…" },
       { id: "save_snippet", label: "收藏为复用模块" },
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
       { id: "export_png", label: "导出此组件为 PNG" },
@@ -5984,6 +6185,9 @@ export class ScreenDesigner {
       } else if (act === "brush") {
         this._setStyleBrush(w.style || {});
         showToast("样式刷已启用：点击目标组件应用外观", "info");
+      } else if (act === "style_presets") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.openStylePresetsModal();
       } else if (act === "save_snippet") {
         if (!this.multiSelected.size) this.selectedId = w.id;
         this._saveSelectionAsSnippet();

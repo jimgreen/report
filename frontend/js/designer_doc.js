@@ -8171,6 +8171,7 @@ export class DocDesigner {
         else if (cmd === "quickParts") this._openQuickPartsModal();
         else if (cmd === "docInspect") this._openDocumentInspectorModal();
         else if (cmd === "updateFields") this.updateAllDocumentFields();
+        else if (cmd === "markdownIo") this._openMarkdownIoModal();
         else if (cmd === "revealFormat") this._openRevealFormattingModal();
         else if (cmd === "textToTable") this._openTextToTableModal();
         else if (cmd === "insAttachment") this._insertAttachmentFile();
@@ -16404,6 +16405,288 @@ export class DocDesigner {
     this._addBlock({ type: "pagebreak" });
     this._addBlock({ type: "paragraph" });
     showToast("已插入空白页", "ok");
+  }
+
+  /**
+   * 借鉴 Word 与 Markdown 工程文档流转：将 Markdown 文本解析为原生富文本块数组（标题/摘要/列表/可编辑表格/代码块/分割线）
+   * @param {string} mdText
+   */
+  _markdownToDocBlocks(mdText) {
+    const lines = String(mdText || "").replace(/\r\n?/g, "\n").split("\n");
+    const out = [];
+    const mkId = (pfx = "b_md") => `${pfx}_${Date.now().toString(36)}_${out.length}_${Math.random().toString(36).slice(2, 5)}`;
+    const inlineToRich = (raw) => {
+      const plain = String(raw || "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\*([^*]+)\*/g, "$1");
+      if (!/\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*/.test(raw)) return { text: plain, html: "" };
+      const html = esc(raw)
+        .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+        .replace(/`([^`]+)`/g, '<code style="background:#F1F5F9;padding:0 3px;border-radius:3px;">$1</code>')
+        .replace(/\*([^*]+)\*/g, "<i>$1</i>");
+      return { text: plain, html };
+    };
+
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) { i++; continue; }
+
+      // 1. 围栏代码块 ```lang
+      const fenceM = /^```([a-zA-Z0-9_-]*)\s*$/.exec(trimmed);
+      if (fenceM) {
+        const lang = (fenceM[1] || "python").toLowerCase();
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        i++; // skip closing ```
+        out.push({ id: mkId("b_code"), type: "code", lang, code: codeLines.join("\n") });
+        continue;
+      }
+
+      // 2. 分割线
+      if (/^(?:---+|\*\*\*+|___+)\s*$/.test(trimmed)) {
+        out.push({ id: mkId("b_hr"), type: "divider" });
+        i++;
+        continue;
+      }
+
+      // 3. 标题 # ~ ####
+      const hdM = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (hdM) {
+        const r = inlineToRich(hdM[2].trim());
+        const blk = { id: mkId("b_h"), type: "heading", level: hdM[1].length, text: r.text };
+        if (r.html) blk.html = r.html;
+        out.push(blk);
+        i++;
+        continue;
+      }
+
+      // 4. GFM Markdown 表格（| A | B | 后接 | --- | --- |）
+      if (trimmed.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1].trim())) {
+        const tblLines = [trimmed];
+        i += 2; // 跳过表头与分隔线
+        while (i < lines.length && lines[i].trim().includes("|")) {
+          tblLines.push(lines[i].trim());
+          i++;
+        }
+        const tblBlk = this._parseLinesToStaticTableBlock(tblLines, "pipe", true);
+        if (tblBlk) out.push(tblBlk);
+        continue;
+      }
+
+      // 5. 摘要引用块 >
+      if (trimmed.startsWith(">")) {
+        const quoteParts = [];
+        while (i < lines.length && lines[i].trim().startsWith(">")) {
+          quoteParts.push(lines[i].trim().replace(/^>\s?/, ""));
+          i++;
+        }
+        const r = inlineToRich(quoteParts.join("\n"));
+        const blk = { id: mkId("b_q"), type: "callout", text: r.text };
+        if (r.html) blk.html = r.html;
+        out.push(blk);
+        continue;
+      }
+
+      // 6. 无序/有序列表
+      const ulM = /^[-*+]\s+(.+)$/.exec(trimmed);
+      if (ulM) {
+        const r = inlineToRich(ulM[1]);
+        const blk = { id: mkId("b_ul"), type: "paragraph", listType: "ul", text: r.text };
+        if (r.html) blk.html = r.html;
+        out.push(blk);
+        i++;
+        continue;
+      }
+      const olM = /^\d+\.\s+(.+)$/.exec(trimmed);
+      if (olM) {
+        const r = inlineToRich(olM[1]);
+        const blk = { id: mkId("b_ol"), type: "paragraph", listType: "ol", text: r.text };
+        if (r.html) blk.html = r.html;
+        out.push(blk);
+        i++;
+        continue;
+      }
+
+      // 7. 普通正文段落
+      const r = inlineToRich(trimmed);
+      const blk = { id: mkId("b_p"), type: "paragraph", align: "left", text: r.text };
+      if (r.html) blk.html = r.html;
+      out.push(blk);
+      i++;
+    }
+    return out;
+  }
+
+  /** 将当前文档块数组序列化为规范 GFM Markdown 文本 */
+  _docBlocksToMarkdown(blocks = null) {
+    const blks = Array.isArray(blocks) ? blocks : (this.config?.blocks || []);
+    const lines = [];
+    let olSeq = 0;
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "paragraph" && b.listType === "ol") {
+        olSeq++;
+        lines.push(`${olSeq}. ${b.text || ""}`);
+        return;
+      }
+      olSeq = 0;
+      if (b.type === "heading") {
+        const lvl = Math.max(1, Math.min(4, Number(b.level || 2)));
+        lines.push(`${"#".repeat(lvl)} ${b.text || ""}`, "");
+      } else if (b.type === "paragraph" && b.listType === "ul") {
+        lines.push(`- ${b.text || ""}`);
+      } else if (b.type === "paragraph") {
+        if (String(b.text || "").trim()) lines.push(b.text, "");
+      } else if (b.type === "callout") {
+        String(b.text || "").split("\n").forEach((l) => lines.push(`> ${l}`));
+        lines.push("");
+      } else if (b.type === "divider") {
+        lines.push("---", "");
+      } else if (b.type === "code") {
+        lines.push(`\`\`\`${b.lang || ""}`, b.code || "", "\`\`\`", "");
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        const g = b.staticGrid;
+        const rows = Math.max(0, Number(g.rows || 0));
+        const cols = Math.max(0, Number(g.cols || 0));
+        for (let r = 0; r < rows; r++) {
+          const rowVals = [];
+          for (let c = 0; c < cols; c++) {
+            rowVals.push(String(g.cells[`${r},${c}`]?.display ?? g.cells[`${r},${c}`]?.value ?? "").replace(/\|/g, "\\|").replace(/\n/g, " "));
+          }
+          lines.push(`| ${rowVals.join(" | ")} |`);
+          if (r === 0) lines.push(`| ${Array(cols).fill("---").join(" | ")} |`);
+        }
+        lines.push("");
+      } else if (b.type === "kpi" && Array.isArray(b.items)) {
+        lines.push(b.items.map((it) => `**${it.label}**: ${it.expr}`).join(" · "), "");
+      } else if (b.type === "signature") {
+        const sig = [b.left, b.center, b.right].filter(Boolean).join(" | ");
+        if (sig) lines.push(sig, "");
+      }
+    });
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  /** 打开 Word 风格「Markdown 双向互转」弹窗（一键导入为原生排版 / 复制或下载 .md） */
+  _openMarkdownIoModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docMdIoModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docMdIoModal";
+    mask.className = "modal-backdrop open";
+    const exportedMd = this._docBlocksToMarkdown();
+
+    mask.innerHTML = `
+      <div class="modal-card" style="width:620px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>Markdown 双向互转</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="mdIoClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="seg-group" id="mdIoTabs">
+              <button type="button" class="seg-btn active" data-md-tab="import">导入 Markdown → 排版</button>
+              <button type="button" class="seg-btn" data-md-tab="export">导出当前文档为 Markdown</button>
+            </div>
+            <select class="ctrl-select" id="mdImportMode" style="width:140px;height:24px;">
+              <option value="insert">插入当前光标下方</option>
+              <option value="replace">替换整篇文档</option>
+            </select>
+          </div>
+          <div id="mdPaneImport">
+            <textarea class="ctrl-input mono" id="mdImportText" rows="12" style="width:100%;box-sizing:border-box;font-size:12px;line-height:1.5;resize:vertical;" placeholder="# 章节标题&#10;&#10;正文内容，支持 **加粗**、列表、> 摘要框、| 表格 | 与代码块..."></textarea>
+          </div>
+          <div id="mdPaneExport" style="display:none;">
+            <textarea class="ctrl-input mono" id="mdExportText" rows="12" readonly style="width:100%;box-sizing:border-box;font-size:12px;line-height:1.5;resize:vertical;">${esc(exportedMd)}</textarea>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="mdCancel">关闭</button>
+          <button type="button" class="btn btn-xs btn-primary" id="mdRunImport">解析并插入</button>
+          <button type="button" class="btn btn-xs" id="mdCopyExport" style="display:none;">复制 Markdown</button>
+          <button type="button" class="btn btn-xs btn-primary" id="mdDlExport" style="display:none;">下载 .md 文件</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#mdIoClose").onclick = close;
+    mask.querySelector("#mdCancel").onclick = close;
+
+    const tabs = mask.querySelectorAll("[data-md-tab]");
+    tabs.forEach((btn) => {
+      btn.onclick = () => {
+        const isImp = btn.dataset.mdTab === "import";
+        tabs.forEach((b) => b.classList.toggle("active", b === btn));
+        mask.querySelector("#mdPaneImport").style.display = isImp ? "" : "none";
+        mask.querySelector("#mdPaneExport").style.display = isImp ? "none" : "";
+        mask.querySelector("#mdImportMode").style.display = isImp ? "" : "none";
+        mask.querySelector("#mdRunImport").style.display = isImp ? "" : "none";
+        mask.querySelector("#mdCopyExport").style.display = isImp ? "none" : "";
+        mask.querySelector("#mdDlExport").style.display = isImp ? "none" : "";
+      };
+    });
+
+    mask.querySelector("#mdRunImport").onclick = () => {
+      if (this.locked) { showToast("当前文档已锁定，无法导入", "warn"); return; }
+      const raw = mask.querySelector("#mdImportText").value;
+      const newBlks = this._markdownToDocBlocks(raw);
+      if (!newBlks.length) { showToast("未解析到有效 Markdown 内容", "info"); return; }
+      const mode = mask.querySelector("#mdImportMode").value;
+      const applyImport = () => {
+        this._pushUndo(mode === "replace" ? "Markdown 替换文档" : "导入 Markdown 内容");
+        if (mode === "replace") {
+          this.config.blocks = newBlks;
+        } else {
+          const blks = this.config.blocks || [];
+          const curIdx = blks.findIndex((b) => b.id === this.selectedBlockId);
+          if (curIdx >= 0) blks.splice(curIdx + 1, 0, ...newBlks);
+          else blks.push(...newBlks);
+        }
+        this.selectedBlockId = newBlks[0]?.id || null;
+        this.renderStage();
+        this._renderOutline();
+        this.renderProps();
+        close();
+        showToast(`已导入 ${newBlks.length} 个排版内容块`, "ok");
+      };
+      if (mode === "replace") {
+        openQuickFormModal({
+          title: "确认覆盖整篇文档",
+          okText: "确认替换",
+          danger: true,
+          fields: [{ name: "_info", label: "风险提示", type: "static", value: "将以解析后的 Markdown 内容替换当前文档全部区块（可在撤销历史中恢复）。" }],
+          onConfirm: applyImport,
+        });
+      } else {
+        applyImport();
+      }
+    };
+
+    mask.querySelector("#mdCopyExport").onclick = () => {
+      const txt = mask.querySelector("#mdExportText").value;
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(txt).catch(() => {});
+      showToast("已复制 Markdown 文本到剪贴板", "ok");
+    };
+    mask.querySelector("#mdDlExport").onclick = () => {
+      const txt = mask.querySelector("#mdExportText").value;
+      const blob = new Blob([txt], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(this.currentDoc?.name || "document").replace(/[\\/:*?"<>|]/g, "_")}.md`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("已导出 Markdown 文件", "ok");
+    };
   }
 
   /**

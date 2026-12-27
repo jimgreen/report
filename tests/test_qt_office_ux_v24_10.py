@@ -1158,3 +1158,190 @@ console.log("ROUND7_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-7 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND7_ALL_PASS" in res.stdout
+
+
+def test_round8_sheet_comments_consolidate_doc_markdown_and_qt_tab_presets_runtime():
+    """第 8 轮真运行态测试：Excel 批注总览与多表合并计算、Word Markdown 双向互转、Qt Tab 顺次切焦/样式预设/一键全部解锁"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'data-rrib-cmd="allComments"' in html and 'data-rrib-cmd="consolidate"' in html
+    assert 'data-rib-cmd="markdownIo"' in html
+    assert "Tab / Shift + Tab" in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const lsMap = new Map();
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = {
+  getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+  setItem: (k, v) => lsMap.set(k, String(v)),
+  removeItem: (k) => lsMap.delete(k),
+};
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Excel 全工作簿批注总览 + 多表数值合并计算 (Consolidate)
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.renderAll = () => {};
+rpt.report = {
+  config: {
+    sheets: [
+      {
+        name: "一季度",
+        rows: 5,
+        cols: 4,
+        cells: {
+          "0,0": { value: "项目" },
+          "0,1": { value: "产值" },
+          "1,0": { value: "光伏" },
+          "1,1": { value: 120, comment: "Q1 实测" },
+        },
+      },
+      {
+        name: "二季度",
+        rows: 5,
+        cols: 4,
+        cells: {
+          "0,0": { value: "项目" },
+          "0,1": { value: "产值" },
+          "1,0": { value: "光伏" },
+          "1,1": { value: 180, comment: "Q2 实测" },
+        },
+      },
+    ],
+  },
+};
+const cmts = rpt._collectAllComments();
+assert.equal(cmts.length, 2);
+assert.equal(cmts[0].sheetName, "一季度");
+assert.equal(cmts[1].addr, "B2");
+
+const sumRes = rpt._consolidateSheets([0, 1], "sum");
+assert.equal(sumRes.aggregatedCount, 1);
+assert.equal(rpt.report.config.sheets.length, 3);
+assert.equal(rpt.report.config.sheets[2].cells["1,0"].value, "光伏");
+assert.equal(rpt.report.config.sheets[2].cells["1,1"].value, 300);
+
+const avgRes = rpt._consolidateSheets([0, 1], "avg");
+assert.equal(rpt.report.config.sheets[avgRes.sheetIdx].cells["1,1"].value, 150);
+
+// 2. Word Markdown 双向互转（标题 / 摘要 / 表格 / 代码块 / 列表）
+const doc = new docMod.DocDesigner({});
+const mdSrc = [
+  "# 运行日报",
+  "",
+  "> 核心摘要：系统平稳运行。",
+  "",
+  "| 指标 | 数值 |",
+  "| --- | --- |",
+  "| 负荷 | 220MW |",
+  "",
+  "- 检查项一",
+  "1. 步骤一",
+  "",
+  "```python",
+  "print(42)",
+  "```",
+  "---",
+].join("\n");
+
+const parsedBlks = doc._markdownToDocBlocks(mdSrc);
+assert.equal(parsedBlks[0].type, "heading");
+assert.equal(parsedBlks[0].level, 1);
+assert.equal(parsedBlks[1].type, "callout");
+assert.equal(parsedBlks[2].type, "table");
+assert.equal(parsedBlks[2].staticGrid.rows, 2);
+assert.equal(parsedBlks[2].staticGrid.cells["1,1"].display, "220MW");
+assert.equal(parsedBlks[3].listType, "ul");
+assert.equal(parsedBlks[4].listType, "ol");
+assert.equal(parsedBlks[5].type, "code");
+assert.equal(parsedBlks[5].lang, "python");
+assert.equal(parsedBlks[6].type, "divider");
+
+const mdBack = doc._docBlocksToMarkdown(parsedBlks);
+assert.ok(mdBack.includes("# 运行日报"));
+assert.ok(mdBack.includes("| 负荷 | 220MW |"));
+assert.ok(mdBack.includes("```python"));
+
+// 3. Qt Tab/Shift+Tab 顺次切焦 + 外观样式预设库 + 一键全部解锁
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderLayers = () => {};
+scr.renderInspector = () => {};
+scr._rerenderSingleWidget = () => {};
+scr._syncSelectionVisuals = () => {};
+scr.dashboard = {
+  id: 8,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    pages: [{
+      name: "主控页",
+      widgets: [
+        { id: "w_b", type: "kpi", title: "右下", x: 300, y: 200, w: 100, h: 60, locked: true, style: {} },
+        { id: "w_a", type: "kpi", title: "左上", x: 40, y: 40, w: 100, h: 60, locked: false, style: { frame: "tech", borderRadius: 10, fontSize: 16 } },
+        { id: "w_c", type: "kpi", title: "右上", x: 300, y: 40, w: 100, h: 60, locked: true, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "w_a";
+// 阅读序：w_a(40,40) -> w_c(300,40) -> w_b(300,200)
+assert.equal(scr.cycleWidgetSelection(1).id, "w_c");
+assert.equal(scr.cycleWidgetSelection(1).id, "w_b");
+assert.equal(scr.cycleWidgetSelection(-1).id, "w_c");
+
+// 保存外观样式预设并套用到 w_b
+const sp = scr._saveWidgetStylePreset("科技发光卡", scr.widgets.find((w) => w.id === "w_a"));
+assert.equal(sp.style.frame, "tech");
+assert.equal(scr._loadStylePresets().length, 1);
+scr.selectedId = "w_b";
+scr.multiSelected.clear();
+assert.equal(scr._applyStylePresetToSelection(sp), 1);
+assert.equal(scr.widgets.find((w) => w.id === "w_b").style.frame, "tech");
+assert.equal(scr.widgets.find((w) => w.id === "w_b").style.borderRadius, 10);
+
+// 一键解锁全部锁定组件
+assert.equal(scr.unlockAllWidgets(), 2);
+assert.equal(scr.widgets.some((w) => w.locked), false);
+
+console.log("ROUND8_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-8 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND8_ALL_PASS" in res.stdout

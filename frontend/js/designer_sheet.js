@@ -11189,6 +11189,10 @@ export class SheetDesigner {
           this._openWorkbookStatsModal();
         } else if (cmd === "customViews") {
           this._openCustomViewsModal();
+        } else if (cmd === "allComments") {
+          this._openAllCommentsModal();
+        } else if (cmd === "consolidate") {
+          this._openConsolidateModal();
         }
       }
     });
@@ -13373,6 +13377,270 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel「审阅 · 显示所有批注」：扫描全工作簿所有工作表的单元格批注汇总
+   */
+  _collectAllComments() {
+    const sheets = this.report?.config?.sheets || [];
+    const out = [];
+    sheets.forEach((sh, sIdx) => {
+      Object.entries(sh?.cells || {}).forEach(([k, cell]) => {
+        const cmt = String(cell?.comment || "").trim();
+        if (!cmt) return;
+        const [r, c] = k.split(",").map(Number);
+        out.push({
+          sheetIdx: sIdx,
+          sheetName: sh.name || `Sheet${sIdx + 1}`,
+          r,
+          c,
+          addr: toA1(r, c),
+          comment: cmt,
+          cellPreview: String(cell?.value ?? "").slice(0, 24) || "—",
+        });
+      });
+    });
+    return out;
+  }
+
+  /** 打开全工作簿「批注总览窗格」弹窗：支持关键字搜索、跨 Sheet 定位与删除 */
+  _openAllCommentsModal() {
+    if (!this.report) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("rptAllCommentsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptAllCommentsModal";
+    mask.className = "modal-backdrop open";
+
+    const renderBody = (kw = "") => {
+      const all = this._collectAllComments();
+      const q = String(kw || "").trim().toLowerCase();
+      const list = q
+        ? all.filter((x) => `${x.sheetName} ${x.addr} ${x.comment} ${x.cellPreview}`.toLowerCase().includes(q))
+        : all;
+      mask.innerHTML = `
+        <div class="modal-card" style="width:580px;max-width:94vw;">
+          <div class="modal-head">
+            <h3>全工作簿批注总览 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${all.length})</span></h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="acClose">✕</button>
+          </div>
+          <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-height:400px;overflow-y:auto;">
+            <input class="ctrl-input" id="acFilterInp" value="${escH(kw)}" placeholder="按工作表、单元格或批注内容筛选..." />
+            ${list.length ? `
+              <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;padding:4px 6px;width:92px;">工作表</th>
+                    <th style="text-align:left;padding:4px 6px;width:54px;">格</th>
+                    <th style="text-align:left;padding:4px 6px;">批注内容</th>
+                    <th style="text-align:center;padding:4px 6px;width:102px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${list.map((it, i) => `
+                    <tr>
+                      <td style="padding:4px 6px;vertical-align:middle;">${escH(it.sheetName)}</td>
+                      <td class="mono" style="padding:4px 6px;font-weight:700;color:var(--accent);vertical-align:middle;">${it.addr}</td>
+                      <td style="padding:4px 6px;vertical-align:middle;">${escH(it.comment)}</td>
+                      <td style="padding:4px 6px;text-align:center;vertical-align:middle;white-space:nowrap;">
+                        <button type="button" class="btn btn-xs" data-ac-jump="${i}">定位</button>
+                        <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-ac-del="${i}">删</button>
+                      </td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            ` : `<div class="empty-tip" style="padding:16px 8px;">${all.length ? "无匹配批注" : "当前工作簿暂无单元格批注"}</div>`}
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs btn-primary" id="acOk">关闭</button>
+          </div>
+        </div>`;
+
+      const close = () => mask.remove();
+      mask.querySelector("#acClose").onclick = close;
+      mask.querySelector("#acOk").onclick = close;
+      const inp = mask.querySelector("#acFilterInp");
+      inp.addEventListener("input", () => {
+        const cur = inp.value;
+        renderBody(cur);
+        const nextInp = mask.querySelector("#acFilterInp");
+        if (nextInp) { nextInp.focus(); nextInp.setSelectionRange(cur.length, cur.length); }
+      });
+      mask.querySelectorAll("[data-ac-jump]").forEach((btn) => {
+        btn.onclick = () => {
+          const it = list[Number(btn.dataset.acJump)];
+          if (!it) return;
+          if (this.activeSheetIdx !== it.sheetIdx) {
+            this.activeSheetIdx = it.sheetIdx;
+            this.renderSheetTabs();
+          }
+          this.sel = { r1: it.r, c1: it.c, r2: it.r, c2: it.c };
+          this.renderGrid();
+          this.syncSelectionUI();
+          close();
+        };
+      });
+      mask.querySelectorAll("[data-ac-del]").forEach((btn) => {
+        btn.onclick = () => {
+          const it = list[Number(btn.dataset.acDel)];
+          const sh = (this.report?.config?.sheets || [])[it?.sheetIdx];
+          const cell = sh?.cells?.[`${it.r},${it.c}`];
+          if (!cell) return;
+          this.snapshot(`删除批注 ${it.sheetName}!${it.addr}`);
+          delete cell.comment;
+          this.renderGrid();
+          renderBody(inp.value);
+          showToast("已删除单元格批注", "ok");
+        };
+      });
+    };
+
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+    renderBody("");
+  }
+
+  /**
+   * 借鉴 Excel「数据 · 合并计算 (Consolidate)」：将多个同结构工作表的数值按坐标一键汇总生成新工作表
+   * @param {number[]} sheetIndices 参与合并的工作表索引数组（至少 2 个）
+   * @param {"sum"|"avg"|"count"|"max"|"min"} aggFn 聚合函数
+   */
+  _consolidateSheets(sheetIndices, aggFn = "sum") {
+    const sheets = this.report?.config?.sheets || [];
+    const picked = (Array.isArray(sheetIndices) ? sheetIndices : [])
+      .map(Number)
+      .filter((i, p, arr) => Number.isInteger(i) && i >= 0 && i < sheets.length && arr.indexOf(i) === p);
+    if (picked.length < 2) return null;
+
+    const fnLabels = { sum: "求和", avg: "均值", count: "计数", max: "最大值", min: "最小值" };
+    const fnLbl = fnLabels[aggFn] || "求和";
+    const baseSh = sheets[picked[0]];
+    const rows = Math.max(...picked.map((i) => Number(sheets[i].rows || 14)));
+    const cols = Math.max(...picked.map((i) => Number(sheets[i].cols || 10)));
+
+    const numBuckets = new Map(); // "r,c" -> number[]
+    const labelCells = new Map(); // "r,c" -> { value, style }
+
+    picked.forEach((sIdx) => {
+      const sh = sheets[sIdx];
+      Object.entries(sh.cells || {}).forEach(([k, cell]) => {
+        if (!cell) return;
+        let raw = cell.value;
+        if (raw === undefined || raw === null || raw === "") return;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw, 0, sh, new Map());
+          if (ev !== null && ev !== undefined) raw = ev;
+        }
+        const n = typeof raw === "number" ? raw : Number(String(raw).replace(/[,¥$￥\s]/g, ""));
+        if (Number.isFinite(n) && String(raw).trim() !== "") {
+          if (!numBuckets.has(k)) numBuckets.set(k, []);
+          numBuckets.get(k).push(n);
+          if (!labelCells.has(k) && cell.style) labelCells.set(k, { style: JSON.parse(JSON.stringify(cell.style)) });
+        } else if (!labelCells.has(k)) {
+          labelCells.set(k, { value: cell.value, style: cell.style ? JSON.parse(JSON.stringify(cell.style)) : {} });
+        }
+      });
+    });
+
+    const outCells = {};
+    labelCells.forEach((info, k) => {
+      if (info.value !== undefined) outCells[k] = { value: info.value, style: info.style || {} };
+    });
+    numBuckets.forEach((nums, k) => {
+      let val = 0;
+      if (aggFn === "avg") val = Number((nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(4));
+      else if (aggFn === "count") val = nums.length;
+      else if (aggFn === "max") val = Math.max(...nums);
+      else if (aggFn === "min") val = Math.min(...nums);
+      else val = Number(nums.reduce((a, b) => a + b, 0).toFixed(4));
+      const st = labelCells.get(k)?.style || {};
+      outCells[k] = { value: val, style: st };
+    });
+
+    this.snapshot(`多表合并计算(${fnLbl})`);
+    let baseName = `合并计算(${fnLbl})`;
+    let name = baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === name)) name = `${baseName}${seq++}`;
+    const newSheet = {
+      name,
+      rows,
+      cols,
+      colWidths: baseSh.colWidths ? { ...baseSh.colWidths } : {},
+      rowHeights: baseSh.rowHeights ? { ...baseSh.rowHeights } : {},
+      merges: Array.isArray(baseSh.merges) ? JSON.parse(JSON.stringify(baseSh.merges)) : [],
+      cells: outCells,
+      charts: [],
+      conditionalFormats: [],
+    };
+    sheets.push(newSheet);
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: 0, c2: 0 };
+    this.renderAll?.();
+    return { sheetIdx: this.activeSheetIdx, sheetName: name, aggregatedCount: numBuckets.size };
+  }
+
+  /** 打开 Excel 风格「多表合并计算 (Consolidate)」配置弹窗 */
+  _openConsolidateModal() {
+    const sheets = this.report?.config?.sheets || [];
+    if (sheets.length < 2) {
+      showToast("当前工作簿少于 2 张工作表，请先新增或导入分表后再合并计算", "info");
+      return;
+    }
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("rptConsolidateModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptConsolidateModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>多表合并计算 (Consolidate)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="csClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div class="prop-grid" style="grid-template-columns:86px 1fr;gap:6px 8px;align-items:center;">
+            <label>聚合函数</label>
+            <select class="ctrl-select" id="csAggFn">
+              <option value="sum">求和 (SUM)</option>
+              <option value="avg">平均值 (AVERAGE)</option>
+              <option value="count">计数 (COUNT)</option>
+              <option value="max">最大值 (MAX)</option>
+              <option value="min">最小值 (MIN)</option>
+            </select>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);">勾选参与合并计算的分表（至少 2 张）：</div>
+          <div style="max-height:180px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:4px;padding:6px 8px;display:flex;flex-direction:column;gap:5px;">
+            ${sheets.map((s, i) => `
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+                <input type="checkbox" class="cs-sh-chk" value="${i}" checked />
+                <span>${escH(s.name || `Sheet${i + 1}`)}</span>
+              </label>`).join("")}
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="csCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="csRun">生成合并汇总表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#csClose").onclick = close;
+    mask.querySelector("#csCancel").onclick = close;
+    mask.querySelector("#csRun").onclick = () => {
+      const idxs = [...mask.querySelectorAll(".cs-sh-chk:checked")].map((el) => Number(el.value));
+      if (idxs.length < 2) { showToast("请至少勾选 2 张工作表", "info"); return; }
+      const fn = mask.querySelector("#csAggFn").value;
+      const res = this._consolidateSheets(idxs, fn);
+      if (res) {
+        close();
+        showToast(`已生成「${res.sheetName}」（汇总 ${res.aggregatedCount} 个数值格）`, "ok");
+      }
+    };
   }
 
   /**

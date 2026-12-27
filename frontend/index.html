@@ -727,7 +727,11 @@
                 <div class="rib-group">
                   <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="setValidation" title="设置单元格下拉选项数据有效性">数据有效性</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="consolidate" title="将多张同结构工作表的数值按求和/均值/最值汇总生成新表">合并计算</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="editComment" title="为当前单元格添加或编辑批注">单元格批注</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="allComments" title="集中查看并管理整个工作簿的所有批注">批注总览</button>
                   </div>
                   <div class="rib-stack">
                     <span style="font-size:10.5px;color:var(--text-tertiary);">当前格扩展</span>
@@ -1460,6 +1464,7 @@
                   </div>
                   <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rib-ins="code" title="插入语法高亮代码块">代码块</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="markdownIo" title="导入 Markdown 转原生排版或将当前文档导出为 .md">Markdown</button>
                   </div>
                 </div>
               </div>

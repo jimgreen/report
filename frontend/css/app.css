@@ -13398,6 +13398,24 @@ td.is-cell-editable:hover {
 .bi-hidden-pill:hover {
   background: rgba(245, 158, 11, 0.24);
 }
+.bi-locked-pill {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(99, 102, 241, 0.5);
+  background: rgba(99, 102, 241, 0.14);
+  color: #818CF8;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.bi-locked-pill:hover {
+  background: rgba(99, 102, 241, 0.24);
+}
 .bi-alt-measure-layer {
   position: absolute;
   inset: 0;
