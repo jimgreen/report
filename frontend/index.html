@@ -719,6 +719,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="transposeSel" title="将当前选中的矩形区域直接原地行列互换">原地转置</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="descStats" title="对选中数值区域计算均值、中位数、Q1/Q3、标准差等描述统计并可导出新表">描述统计</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="delBlankRows" title="一键删除选区范围内全部单元格为空的空白行">删空白行</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
                   </div>
@@ -1043,6 +1047,7 @@
                   </div>
                   <button type="button" class="btn btn-xs btn-active" id="btnBiRulerToggle" title="显示 / 隐藏画布标尺与参考线">标尺参考线</button>
                   <button type="button" class="btn btn-xs" id="btnBiGuidesMgr" title="精确添加像素/百分比参考线或一键套用居中/三分构图">参考线管理…</button>
+                  <button type="button" class="btn btn-xs" id="btnBiCanvasScale" title="切换画布分辨率并按比例同步缩放全屏组件">分辨率等比缩放…</button>
                   <button type="button" class="btn btn-xs btn-active" id="btnBiMinimapToggle" title="显示 / 隐藏右下角缩略图导航小地图">导航小地图</button>
                   <button type="button" class="btn btn-xs" id="btnBiMockData" title="模拟数据预览（空数据源自动注入样例）">模拟数据预览</button>
                   <button type="button" class="btn btn-xs" id="btnBiCarouselToggle" title="多页自动轮播演示">多页轮播</button>
@@ -1635,6 +1640,10 @@
                     <svg viewBox="0 0 24 24"><path d="M4 17V7l4 10 4-10v10M16 12h4M18 9v6"/></svg>
                     <span>中英空格</span>
                   </button>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="goTo" title="按页码、标题或书签一键直达定位 (Ctrl+G)">定位直达</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="exprInspect" title="清点全文 #{...} 动态绑定并支持一键批量换数据集编码">绑定清点</button>
+                  </div>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>
                     <span>版本比较</span>

@@ -1645,3 +1645,162 @@ console.log("ROUND10_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-10 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND10_ALL_PASS" in res.stdout
+
+
+def test_round11_sheet_descstats_doc_expr_and_qt_canvas_scale_runtime():
+    """第 11 轮真运行态测试：Excel 描述性统计与删除空白行、Word 表达式清点与批量换数据集、Qt 画布分辨率等比缩放与Z-Order调整"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'data-rrib-cmd="descStats"' in html and 'data-rrib-cmd="delBlankRows"' in html
+    assert 'data-rib-cmd="goTo"' in html and 'data-rib-cmd="exprInspect"' in html
+    assert 'id="btnBiCanvasScale"' in html
+    assert "Ctrl + G" in app_js and "Ctrl + [ / ]" in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Excel 描述性统计 (均值/中位数/Q1/Q3/标准差/导表) + 一键删除空白行
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  config: {
+    sheets: [{
+      name: "统计源",
+      rows: 7,
+      cols: 3,
+      merges: [],
+      cells: {
+        "0,0": { value: 10 },
+        "1,0": { value: 20 },
+        "2,0": { value: "" },   // 空白行 2
+        "3,0": { value: 30 },
+        "4,0": { value: 40 },
+        "5,0": { value: "" },   // 空白行 5
+        "6,0": { value: 50 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 6, c2: 0 };
+const st = rpt._computeDescriptiveStats();
+assert.equal(st.count, 5);
+assert.equal(st.sum, 150);
+assert.equal(st.mean, 30);
+assert.equal(st.median, 30);
+assert.equal(st.q1, 20);
+assert.equal(st.q3, 40);
+assert.equal(st.range, 40);
+assert.ok(Math.abs(st.stdDevSample - Math.sqrt(250)) < 1e-4);
+
+// 删除选区内 2 个完全空白行（行 2 和行 5），剩余 5 行连续紧排
+const delCnt = rpt._deleteBlankRowsInSelection();
+assert.equal(delCnt, 2);
+assert.equal(rpt.sheet.rows, 5);
+assert.equal(rpt.sheet.cells["2,0"].value, 30);
+assert.equal(rpt.sheet.cells["4,0"].value, 50);
+
+// 导表生成「描述统计」新工作表
+const stSheet = rpt._exportDescriptiveStatsToSheet(st);
+assert.equal(stSheet, "描述统计");
+assert.equal(rpt.report.config.sheets.length, 2);
+
+// 2. Word 动态绑定清点与一键批量换数据集编码
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.renderProps = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p1", type: "paragraph", text: "当日电量 #{old_ds.kwh}，负荷 #{old_ds.mw}，日期 #{_today}" },
+    { id: "k1", type: "kpi", items: [{ label: "总计", expr: "#{old_ds.sum(kwh)}" }] },
+    { id: "t1", type: "table", title: "明细", datasetCode: "old_ds", columns: ["kwh"] },
+  ],
+};
+const ex1 = doc._collectDocumentExpressions();
+assert.equal(ex1.items.length, 5); // 3 段落表达式 + 1 KPI + 1 动态表
+assert.deepEqual(ex1.datasetCodes, ["old_ds"]);
+const repCnt = doc._batchRenameExpressionDataset("old_ds", "new_ds");
+assert.equal(repCnt, 4); // 2 段落 + 1 KPI + 1 动态表 datasetCode（不改动 #{_today}）
+assert.ok(doc.config.blocks[0].text.includes("#{new_ds.kwh}") && doc.config.blocks[0].text.includes("#{_today}"));
+assert.equal(doc.config.blocks[1].items[0].expr, "#{new_ds.sum(kwh)}");
+assert.equal(doc.config.blocks[2].datasetCode, "new_ds");
+
+// 3. Qt 画布分辨率等比缩放全部子页组件 + Z-Order 快捷键调整
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderLayers = () => {};
+scr.applyCanvasScale = () => {};
+scr._syncBottomStatusBar = () => {};
+scr.dashboard = {
+  id: 11,
+  config: {
+    canvas: { width: 1000, height: 500 },
+    guides: { v: [500], h: [250] },
+    pages: [
+      { name: "页1", widgets: [{ id: "w1", type: "kpi", x: 100, y: 50, w: 200, h: 100, zIndex: 2, style: {} }, { id: "w2", type: "kpi", x: 400, y: 50, w: 200, h: 100, zIndex: 5, style: {} }] },
+      { name: "页2", widgets: [{ id: "w3", type: "kpi", x: 200, y: 100, w: 100, h: 50, zIndex: 1, style: {} }] },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+const scRes = scr.scaleCanvasAndWidgets(2000, 1000, true);
+assert.equal(scRes.scaledCount, 3);
+assert.equal(scr.pages[0].widgets[0].x, 200);
+assert.equal(scr.pages[0].widgets[0].w, 400);
+assert.equal(scr.pages[1].widgets[0].y, 200);
+assert.deepEqual(scr.dashboard.config.guides.v, [1000]);
+
+scr.selectedId = "w1";
+scr.multiSelected.clear();
+assert.equal(scr.adjustSelectionZOrder("top"), 1);
+assert.equal(scr.widgets.find((x) => x.id === "w1").zIndex, 6);
+assert.equal(scr.adjustSelectionZOrder("down"), 1);
+assert.equal(scr.widgets.find((x) => x.id === "w1").zIndex, 5);
+
+console.log("ROUND11_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-11 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND11_ALL_PASS" in res.stdout

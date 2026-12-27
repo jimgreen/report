@@ -11201,6 +11201,10 @@ export class SheetDesigner {
           this._openCleanTextModal();
         } else if (cmd === "transposeSel") {
           this._transposeSelectionInPlace();
+        } else if (cmd === "descStats") {
+          this._openDescriptiveStatsModal();
+        } else if (cmd === "delBlankRows") {
+          this._deleteBlankRowsInSelection();
         }
       }
     });
@@ -13385,6 +13389,218 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel「数据分析 · 描述性统计 (Descriptive Statistics)」：
+   * 计算选区（含公式静态求值结果）的样本数、求和、均值、中位数、Q1/Q3 四分位数、样本/总体标准差、方差、最值与极差
+   */
+  _computeDescriptiveStats() {
+    if (!this.sheet) return null;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const vals = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        let raw = this.getCell(r, c)?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+          if (ev === null || ev === undefined) continue;
+          raw = ev;
+        }
+        const n = typeof raw === "number" ? raw : Number(String(raw).replace(/[,¥$￥\s]/g, ""));
+        if (Number.isFinite(n)) vals.push(n);
+      }
+    }
+    if (!vals.length) return null;
+    const sorted = [...vals].sort((a, b) => a - b);
+    const n = sorted.length;
+    const sum = sorted.reduce((a, b) => a + b, 0);
+    const mean = sum / n;
+    const quantile = (p) => {
+      if (n === 1) return sorted[0];
+      const pos = (n - 1) * p;
+      const base = Math.floor(pos);
+      const rest = pos - base;
+      return sorted[base + 1] !== undefined ? sorted[base] + rest * (sorted[base + 1] - sorted[base]) : sorted[base];
+    };
+    const median = quantile(0.5);
+    const q1 = quantile(0.25);
+    const q3 = quantile(0.75);
+    const min = sorted[0];
+    const max = sorted[n - 1];
+    const range = max - min;
+    const sqDiffSum = sorted.reduce((acc, v) => acc + (v - mean) ** 2, 0);
+    const variancePop = sqDiffSum / n;
+    const varianceSample = n > 1 ? sqDiffSum / (n - 1) : 0;
+    const rnd = (v) => Number(Number(v).toFixed(6));
+    return {
+      rangeAddr: `${toA1(r1, c1)}:${toA1(r2, c2)}`,
+      count: n,
+      sum: rnd(sum),
+      mean: rnd(mean),
+      median: rnd(median),
+      q1: rnd(q1),
+      q3: rnd(q3),
+      min: rnd(min),
+      max: rnd(max),
+      range: rnd(range),
+      varianceSample: rnd(varianceSample),
+      stdDevSample: rnd(Math.sqrt(varianceSample)),
+      stdDevPop: rnd(Math.sqrt(variancePop)),
+    };
+  }
+
+  /** 将描述性统计结果一键输出为规范新工作表 */
+  _exportDescriptiveStatsToSheet(stats) {
+    if (!stats || !this.report?.config?.sheets) return null;
+    const sheets = this.report.config.sheets;
+    this.snapshot("导出描述性统计新工作表");
+    let name = "描述统计";
+    let seq = 2;
+    while (sheets.some((s) => s.name === name)) name = `描述统计${seq++}`;
+    const pairs = [
+      ["统计指标", `数值（选区 ${stats.rangeAddr}）`],
+      ["样本数 (N)", stats.count],
+      ["总和 (SUM)", stats.sum],
+      ["算术均值 (MEAN)", stats.mean],
+      ["中位数 (MEDIAN)", stats.median],
+      ["下四分位 (Q1 · 25%)", stats.q1],
+      ["上四分位 (Q3 · 75%)", stats.q3],
+      ["最小值 (MIN)", stats.min],
+      ["最大值 (MAX)", stats.max],
+      ["极差 (MAX-MIN)", stats.range],
+      ["样本标准差 (STDEV.S)", stats.stdDevSample],
+      ["总体标准差 (STDEV.P)", stats.stdDevPop],
+      ["样本方差 (VAR.S)", stats.varianceSample],
+    ];
+    const outCells = {};
+    pairs.forEach(([k, v], rIdx) => {
+      const hdrSt = rIdx === 0 ? { bold: true, bg: "#EFF6FF", border: true } : { border: true };
+      outCells[`${rIdx},0`] = { value: k, style: hdrSt };
+      outCells[`${rIdx},1`] = { value: v, style: { ...hdrSt, align: rIdx === 0 ? "left" : "right" } };
+    });
+    sheets.push({
+      name,
+      rows: pairs.length + 2,
+      cols: 6,
+      colWidths: { 0: 190, 1: 160 },
+      rowHeights: {},
+      merges: [],
+      cells: outCells,
+      charts: [],
+      conditionalFormats: [],
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: pairs.length - 1, c2: 1 };
+    this.renderAll?.();
+    return name;
+  }
+
+  /** 打开 Excel 风格「描述性统计分析」弹窗 */
+  _openDescriptiveStatsModal() {
+    const stats = this._computeDescriptiveStats();
+    if (!stats) {
+      showToast("当前选区内未找到可统计的有效数值单元格", "info");
+      return;
+    }
+    const items = [
+      ["样本数 (N)", stats.count],
+      ["总和 (SUM)", stats.sum],
+      ["算术均值 (MEAN)", stats.mean],
+      ["中位数 (MEDIAN)", stats.median],
+      ["下四分位 Q1 (25%)", stats.q1],
+      ["上四分位 Q3 (75%)", stats.q3],
+      ["最小值 (MIN)", stats.min],
+      ["最大值 (MAX)", stats.max],
+      ["极差 (MAX - MIN)", stats.range],
+      ["样本标准差 (STDEV.S)", stats.stdDevSample],
+      ["总体标准差 (STDEV.P)", stats.stdDevPop],
+      ["样本方差 (VAR.S)", stats.varianceSample],
+    ];
+    const old = document.getElementById("rptDescStatsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "rptDescStatsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>描述性统计分析 <span class="mono" style="font-size:11px;color:var(--accent);">${stats.rangeAddr}</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;max-height:360px;overflow-y:auto;">
+          <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+            <thead>
+              <tr>
+                <th style="text-align:left;padding:4px 6px;">统计量</th>
+                <th style="text-align:right;padding:4px 6px;">计算结果</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${items.map(([k, v]) => `
+                <tr>
+                  <td style="padding:4px 6px;vertical-align:middle;">${k}</td>
+                  <td class="mono" style="padding:4px 6px;text-align:right;font-weight:700;color:var(--accent);vertical-align:middle;">${v}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="dsExportBtn">写入新工作表</button>
+          <button type="button" class="btn btn-xs" id="dsOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dsClose").onclick = close;
+    mask.querySelector("#dsOk").onclick = close;
+    mask.querySelector("#dsExportBtn").onclick = () => {
+      const nm = this._exportDescriptiveStatsToSheet(stats);
+      close();
+      if (nm) showToast(`已生成描述性统计工作表「${nm}」`, "ok");
+    };
+  }
+
+  /**
+   * 一键删除当前选区（或单格选中时整表）中全部单元格均为空的空白行（自底向上安全删除并同步更新公式引用）
+   */
+  _deleteBlankRowsInSelection() {
+    if (!this.sheet) return 0;
+    const totalRows = Math.max(1, Number(this.sheet.rows || 14));
+    const totalCols = Math.max(1, Number(this.sheet.cols || 10));
+    let { r1, r2 } = this.normSel;
+    if (r1 === r2) { r1 = 0; r2 = totalRows - 1; }
+    const cells = this.sheet.cells || {};
+    const blankRows = [];
+    for (let r = r1; r <= r2; r++) {
+      let hasAny = false;
+      for (let c = 0; c < totalCols; c++) {
+        const v = cells[`${r},${c}`]?.value;
+        if (v !== undefined && v !== null && String(v).trim() !== "") { hasAny = true; break; }
+      }
+      if (!hasAny) blankRows.push(r);
+    }
+    // 至少保留 1 行防止把工作表删空
+    if (blankRows.length >= totalRows) blankRows.pop();
+    if (!blankRows.length) {
+      showToast("选区范围内未发现完全空白的行", "info");
+      return 0;
+    }
+    // 合并连续空白行区间，自底向上批量删除以减少重算与快照开销
+    const ranges = [];
+    for (let i = blankRows.length - 1; i >= 0; i--) {
+      const r = blankRows[i];
+      const last = ranges[ranges.length - 1];
+      if (last && last.start === r + 1) last.start = r;
+      else ranges.push({ start: r, end: r });
+    }
+    for (const rg of ranges) {
+      this.deleteRows(rg.start, rg.end);
+    }
+    showToast(`已删除 ${blankRows.length} 个完全空白行`, "ok");
+    return blankRows.length;
   }
 
   /**

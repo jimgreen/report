@@ -955,6 +955,7 @@ export class ScreenDesigner {
       this._renderBiRulers();
     });
     document.getElementById("btnBiGuidesMgr")?.addEventListener("click", () => this.openGuidesManagerModal());
+    document.getElementById("btnBiCanvasScale")?.addEventListener("click", () => this.openCanvasScaleModal());
     document.getElementById("btnBiMinimapToggle")?.addEventListener("click", (e) => {
       this.showMinimap = !this.showMinimap;
       e.currentTarget.classList.toggle("btn-active", this.showMinimap);
@@ -1298,6 +1299,11 @@ export class ScreenDesigner {
       else if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && !this.interactiveTestMode && !document.querySelector(".modal-backdrop.open")) {
         e.preventDefault();
         this.cycleWidgetSelection(e.shiftKey ? -1 : 1);
+      }
+      else if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === "BracketRight" || e.code === "BracketLeft") && (this.selectedWidget || this.multiSelected.size)) {
+        e.preventDefault();
+        const isUp = e.code === "BracketRight";
+        this.adjustSelectionZOrder(e.shiftKey ? (isUp ? "top" : "bottom") : (isUp ? "up" : "down"));
       }
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Delete" || e.key === "Backspace") && (this.selectedWidget || this.multiSelected.size)) {
         const targetIds = new Set();
@@ -3834,6 +3840,124 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt Designer / 专业排版工具：一键切换画布分辨率并按比例同步缩放全屏所有子页组件坐标、尺寸与参考线
+   * @param {number} nextW 目标画布宽
+   * @param {number} nextH 目标画布高
+   * @param {boolean} scaleWidgets 是否同步等比缩放全部组件坐标与尺寸
+   */
+  scaleCanvasAndWidgets(nextW, nextH, scaleWidgets = true) {
+    if (!this.dashboard?.config) return null;
+    const nw = Math.max(320, Math.min(7680, Math.round(Number(nextW) || 1280)));
+    const nh = Math.max(240, Math.min(4320, Math.round(Number(nextH) || 740)));
+    const canvas = (this.dashboard.config.canvas = this.dashboard.config.canvas || { width: 1280, height: 740 });
+    const oldW = Math.max(200, Number(canvas.width || 1280));
+    const oldH = Math.max(150, Number(canvas.height || 740));
+    if (nw === oldW && nh === oldH) return { oldW, oldH, nextW: nw, nextH: nh, scaledCount: 0 };
+
+    const sx = nw / oldW;
+    const sy = nh / oldH;
+    this.snapshot(`调整画布分辨率 ${oldW}×${oldH} → ${nw}×${nh}`);
+    canvas.width = nw;
+    canvas.height = nh;
+    let scaledCount = 0;
+
+    if (scaleWidgets) {
+      (this.pages || []).forEach((pg) => {
+        (pg.widgets || []).forEach((w) => {
+          w.x = Math.max(0, Math.round(Number(w.x || 0) * sx));
+          w.y = Math.max(0, Math.round(Number(w.y || 0) * sy));
+          w.w = Math.max(24, Math.round(Number(w.w || 100) * sx));
+          w.h = Math.max(20, Math.round(Number(w.h || 40) * sy));
+          scaledCount++;
+        });
+      });
+      if (this.dashboard.config.guides) {
+        if (Array.isArray(this.dashboard.config.guides.v)) {
+          this.dashboard.config.guides.v = this.dashboard.config.guides.v.map((v) => Math.round(Number(v) * sx));
+        }
+        if (Array.isArray(this.dashboard.config.guides.h)) {
+          this.dashboard.config.guides.h = this.dashboard.config.guides.h.map((h) => Math.round(Number(h) * sy));
+        }
+      }
+    }
+    this.renderAll?.();
+    this.applyCanvasScale?.({ recalcFit: this.zoomMode === "fit", resetScroll: false });
+    this._syncBottomStatusBar?.();
+    return { oldW, oldH, nextW: nw, nextH: nh, scaledCount };
+  }
+
+  /** 弹出全选择题「画布分辨率与组件等比缩放」配置窗 */
+  openCanvasScaleModal() {
+    if (!this.dashboard?.config) return;
+    const c = this.dashboard.config.canvas || { width: 1280, height: 740 };
+    const curKey = `${c.width || 1280}x${c.height || 740}`;
+    const presets = [
+      { value: "1280x740", label: "1280 × 740（默认宽屏）" },
+      { value: "1600x900", label: "1600 × 900（HD+ 宽屏）" },
+      { value: "1920x1080", label: "1920 × 1080（全高清 1080P）" },
+      { value: "2560x1440", label: "2560 × 1440（2K 指挥大屏）" },
+      { value: "3840x2160", label: "3840 × 2160（4K 超清大屏）" },
+      { value: "1080x1920", label: "1080 × 1920（竖屏展板）" },
+    ];
+    if (!presets.some((p) => p.value === curKey)) {
+      presets.unshift({ value: curKey, label: `${c.width} × ${c.height}（当前分辨率）` });
+    }
+    openQuickFormModal({
+      title: `画布分辨率与等比缩放（当前 ${c.width}×${c.height}）`,
+      okText: "应用分辨率",
+      fields: [
+        { name: "preset", label: "目标分辨率", type: "select", value: curKey, options: presets },
+        {
+          name: "scaleWidgets",
+          label: "组件适配",
+          type: "select",
+          value: "yes",
+          options: [
+            { value: "yes", label: "按比例自动缩放全屏全部组件坐标与尺寸" },
+            { value: "no", label: "仅改变画布边界，保持组件原像素位置" },
+          ],
+        },
+      ],
+      onConfirm: (vals) => {
+        const [wS, hS] = String(vals.preset || "1280x740").split("x");
+        const res = this.scaleCanvasAndWidgets(Number(wS), Number(hS), vals.scaleWidgets !== "no");
+        if (res) {
+          showToast(
+            vals.scaleWidgets !== "no"
+              ? `画布已调整为 ${res.nextW}×${res.nextH}，并等比缩放 ${res.scaledCount} 个组件`
+              : `画布已调整为 ${res.nextW}×${res.nextH}`,
+            "ok"
+          );
+        }
+      },
+    });
+  }
+
+  /** 图层 Z-Order 快捷键统一入口（Ctrl+] 上移 / Ctrl+[ 下移 / Ctrl+Shift+] 置顶 / Ctrl+Shift+[ 置底） */
+  adjustSelectionZOrder(mode = "up") {
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const selList = (this.widgets || []).filter((w) => rawIds.includes(w.id));
+    if (!selList.length) return 0;
+    const labels = { up: "上移一层", down: "下移一层", top: "置于顶层", bottom: "置于底层" };
+    this.snapshot(labels[mode] || "调整图层层级");
+    if (mode === "up") {
+      selList.forEach((it) => { it.zIndex = Number(it.zIndex || 1) + 1; this._patchWidgetGeomDom?.(it); });
+    } else if (mode === "down") {
+      selList.forEach((it) => { it.zIndex = Math.max(1, Number(it.zIndex || 1) - 1); this._patchWidgetGeomDom?.(it); });
+    } else if (mode === "top") {
+      let topZ = Math.max(...(this.widgets || []).map((x) => Number(x.zIndex || 1)), 1);
+      selList.forEach((it) => { it.zIndex = ++topZ; this._patchWidgetGeomDom?.(it); });
+    } else if (mode === "bottom") {
+      const minZ = Math.max(1, Math.min(...(this.widgets || []).map((x) => Number(x.zIndex || 1)), 2) - 1);
+      selList.forEach((it) => { it.zIndex = minZ; this._patchWidgetGeomDom?.(it); });
+    }
+    this.renderLayers?.();
+    return selList.length;
+  }
+
+  /**
    * 借鉴 Qt / CAD 矩阵阵列克隆：以选中组件（含容器后代与内部联动）为基准，在画布按 R行×C列 + 精确间距批量生成对齐阵列
    * @param {object} baseWidget
    * @param {{rows?:number,cols?:number,gapX?:number,gapY?:number}} opts
@@ -5593,6 +5717,7 @@ export class ScreenDesigner {
       { id: "add_title", label: "+ 大屏标题栏" },
       { sep: true },
       { id: "zoom_fit", label: "画布自适应缩放 (Fit)" },
+      { id: "canvas_scale", label: "📐 分辨率与组件等比缩放…" },
       { id: "toggle_ruler", label: "显示 / 隐藏标尺参考线" },
       { id: "guides_mgr", label: "参考线精确管理…" },
       { id: "toggle_minimap", label: "显示 / 隐藏导航小地图" },
@@ -5640,7 +5765,8 @@ export class ScreenDesigner {
       } else if (act === "zoom_fit") {
         const zSel = document.getElementById("biZoomSelect");
         if (zSel) { zSel.value = "fit"; zSel.dispatchEvent(new Event("change")); }
-      } else if (act === "toggle_ruler") document.getElementById("btnBiRulerToggle")?.click();
+      } else if (act === "canvas_scale") this.openCanvasScaleModal();
+      else if (act === "toggle_ruler") document.getElementById("btnBiRulerToggle")?.click();
       else if (act === "guides_mgr") this.openGuidesManagerModal();
       else if (act === "toggle_minimap") document.getElementById("btnBiMinimapToggle")?.click();
       else if (act === "toggle_mock") document.getElementById("btnBiMockData")?.click();

@@ -8298,6 +8298,8 @@ export class DocDesigner {
         else if (cmd === "updateFields") this.updateAllDocumentFields();
         else if (cmd === "markdownIo") this._openMarkdownIoModal();
         else if (cmd === "cjkSpace") this._autoSpaceDocumentCjk();
+        else if (cmd === "goTo") this._openGoToModal();
+        else if (cmd === "exprInspect") this._openExpressionsInspectorModal();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -8903,6 +8905,11 @@ export class DocDesigner {
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === "F9") {
         e.preventDefault();
         this.updateAllDocumentFields();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        this._openGoToModal();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v" && inEditable) {
@@ -16544,6 +16551,280 @@ export class DocDesigner {
     this._addBlock({ type: "pagebreak" });
     this._addBlock({ type: "paragraph" });
     showToast("已插入空白页", "ok");
+  }
+
+  /**
+   * 借鉴 Word `Ctrl+G`「定位 (Go To)」：支持按页码、标题或书签一键直达目标位置（自动展开折叠章节）
+   */
+  _openGoToModal() {
+    if (!this.config) return;
+    const total = Math.max(1, Number(this._totalPages || 1));
+    const startNo = Math.max(1, Number(this.config.page?.pageNumberStart || 1));
+    const heads = (this.config.blocks || []).filter((b) => b.type === "heading");
+    const bms = this._collectBookmarks();
+
+    const old = document.getElementById("docGoToModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docGoToModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>定位直达 (Ctrl+G)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="gtClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div class="prop-grid" style="grid-template-columns:80px 1fr;gap:6px 8px;align-items:center;">
+            <label>定位目标</label>
+            <select class="ctrl-select" id="gtKind">
+              <option value="page">页码 (${startNo} ~ ${startNo + total - 1})</option>
+              <option value="heading" ${heads.length ? "" : "disabled"}>章节标题 (${heads.length})</option>
+              <option value="bookmark" ${bms.length ? "" : "disabled"}>文档书签 (${bms.length})</option>
+            </select>
+            <label id="gtValLbl">目标页码</label>
+            <div id="gtValHost">
+              <input type="number" class="ctrl-input mono" id="gtPageInp" min="${startNo}" max="${startNo + total - 1}" value="${this._currentPageNum || startNo}" />
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="gtCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="gtRun">立即定位</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#gtClose").onclick = close;
+    mask.querySelector("#gtCancel").onclick = close;
+
+    const kindSel = mask.querySelector("#gtKind");
+    const valLbl = mask.querySelector("#gtValLbl");
+    const valHost = mask.querySelector("#gtValHost");
+    const syncField = () => {
+      const k = kindSel.value;
+      if (k === "page") {
+        valLbl.textContent = "目标页码";
+        valHost.innerHTML = `<input type="number" class="ctrl-input mono" id="gtPageInp" min="${startNo}" max="${startNo + total - 1}" value="${this._currentPageNum || startNo}" />`;
+      } else if (k === "heading") {
+        valLbl.textContent = "选择标题";
+        valHost.innerHTML = `<select class="ctrl-select" id="gtTargetSel">${heads.map((h) => `<option value="${esc(h.id)}">H${h.level || 2} · ${esc(String(h.text || "无标题").slice(0, 32))}</option>`).join("")}</select>`;
+      } else {
+        valLbl.textContent = "选择书签";
+        valHost.innerHTML = `<select class="ctrl-select" id="gtTargetSel">${bms.map((b) => `<option value="${esc(b.blockId)}">🔖 ${esc(b.name)} (P${b.pageNo})</option>`).join("")}</select>`;
+      }
+    };
+    kindSel.addEventListener("change", syncField);
+
+    const doJump = () => {
+      const k = kindSel.value;
+      if (k === "page") {
+        const pg = Math.max(startNo, Math.min(startNo + total - 1, Math.round(Number(mask.querySelector("#gtPageInp")?.value || startNo))));
+        const idx = pg - startNo;
+        const geom = this._getLayoutGeometry(this.config.page);
+        const stride = geom?.stride || (this._resolvePageMetrics(this.config.page).minHPx + 20);
+        const stage = document.getElementById("docStageViewport");
+        if (stage) stage.scrollTo({ top: Math.max(0, idx * stride * (this.zoom || 1)), behavior: "smooth" });
+        this._currentPageNum = pg;
+        this._updateStatusBar?.();
+      } else {
+        const bid = mask.querySelector("#gtTargetSel")?.value;
+        if (!bid) return;
+        const blks = this.config.blocks || [];
+        const tIdx = blks.findIndex((b) => b.id === bid);
+        if (tIdx >= 0 && this.collapsedHeadingIds?.size) {
+          let unfolded = false;
+          for (let i = 0; i < tIdx; i++) {
+            if (blks[i]?.type === "heading" && this.collapsedHeadingIds.has(blks[i].id)) {
+              const [, endIdx] = this._getOutlineSectionBounds(blks, i);
+              if (tIdx < endIdx) { this.collapsedHeadingIds.delete(blks[i].id); unfolded = true; }
+            }
+          }
+          if (unfolded) { this.renderStage(); this._renderOutline(); }
+        }
+        const el = this._getSurface()?.querySelector(`[data-blk-id="${CSS.escape(bid)}"]`);
+        if (el) {
+          this.selectedBlockId = bid;
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          if (el.dataset.flow === "1") this._placeCaretInFlowNode(el, false);
+          this._updateCurrentPageFromEl(el);
+          this._syncParaFocusHighlight?.();
+          this.renderProps();
+        }
+      }
+      close();
+    };
+    mask.querySelector("#gtRun").onclick = doJump;
+    mask.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doJump(); } });
+  }
+
+  /**
+   * 扫描整篇文档正文、KPI、表格中的所有动态数据绑定表达式 #{...}，汇总数据集清单与所在块
+   */
+  _collectDocumentExpressions() {
+    const blks = this.config?.blocks || [];
+    const items = [];
+    const datasetCodes = new Set();
+    const scanStr = (str, blk, loc) => {
+      const s = String(str || "");
+      const re = /#\{([^}]+)\}/g;
+      let m;
+      while ((m = re.exec(s)) !== null) {
+        const expr = m[0];
+        const inner = m[1].trim();
+        const dotIdx = inner.indexOf(".");
+        const dsCode = dotIdx > 0 && !inner.startsWith("_") ? inner.slice(0, dotIdx).trim() : "";
+        if (dsCode) datasetCodes.add(dsCode);
+        items.push({ blockId: blk.id, blockType: blk.type, loc, expr, datasetCode: dsCode || "系统/全局" });
+      }
+    };
+    blks.forEach((b, idx) => {
+      if (!b) return;
+      if (TEXT_FLOW_TYPES.has(b.type)) scanStr(b.text || "", b, `第 ${idx + 1} 段`);
+      else if (b.type === "cover_banner") scanStr(`${b.title || ""} ${b.subtitle || ""} ${b.date || ""}`, b, "封面");
+      else if (b.type === "kpi" && Array.isArray(b.items)) {
+        b.items.forEach((it, ki) => scanStr(it?.expr || "", b, `KPI #${ki + 1}`));
+      } else if (b.type === "table") {
+        if (b.datasetCode) {
+          datasetCodes.add(b.datasetCode);
+          items.push({ blockId: b.id, blockType: "table", loc: `动态表(${b.title || idx + 1})`, expr: `dataset=${b.datasetCode}`, datasetCode: b.datasetCode });
+        }
+        if (b.staticGrid?.cells) {
+          Object.entries(b.staticGrid.cells).forEach(([k, cell]) => scanStr(cell?.display ?? cell?.value ?? "", b, `静态表(${k})`));
+        }
+      }
+    });
+    return { items, datasetCodes: [...datasetCodes] };
+  }
+
+  /** 批量替换整篇文档中所有表达式与动态表的数据集编码前缀（带撤销快照） */
+  _batchRenameExpressionDataset(oldCode, newCode) {
+    const o = String(oldCode || "").trim();
+    const n = String(newCode || "").trim();
+    if (!o || !n || o === n || !this.config) return 0;
+    const escRe = o.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(#\\{\\s*)${escRe}(\\.)`, "g");
+    let count = 0;
+    const replaceIn = (s) => {
+      const str = String(s || "");
+      let hit = 0;
+      const next = str.replace(re, (_, p1, p2) => { hit++; return `${p1}${n}${p2}`; });
+      count += hit;
+      return next;
+    };
+    this._pushUndo(`批量替换数据集 ${o} → ${n}`);
+    (this.config.blocks || []).forEach((b) => {
+      if (!b) return;
+      if (TEXT_FLOW_TYPES.has(b.type) && b.text && re.test(b.text)) {
+        re.lastIndex = 0;
+        b.text = replaceIn(b.text);
+        if (b.html) { re.lastIndex = 0; b.html = replaceIn(b.html); }
+      } else if (b.type === "kpi" && Array.isArray(b.items)) {
+        b.items.forEach((it) => { if (it?.expr) { re.lastIndex = 0; it.expr = replaceIn(it.expr); } });
+      } else if (b.type === "table") {
+        if (b.datasetCode === o) { b.datasetCode = n; count++; }
+        if (b.staticGrid?.cells) {
+          Object.values(b.staticGrid.cells).forEach((cell) => {
+            if (!cell) return;
+            if (typeof cell.display === "string") { re.lastIndex = 0; cell.display = replaceIn(cell.display); }
+            if (typeof cell.value === "string") { re.lastIndex = 0; cell.value = replaceIn(cell.value); }
+          });
+        }
+      }
+    });
+    if (count > 0) {
+      this.renderStage?.();
+      this.renderProps?.();
+    }
+    return count;
+  }
+
+  /** 打开 Word 风格「动态表达式清点与批量换数据集」弹窗 */
+  _openExpressionsInspectorModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docExprInspectModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docExprInspectModal";
+    mask.className = "modal-backdrop open";
+
+    const renderBody = () => {
+      const { items, datasetCodes } = this._collectDocumentExpressions();
+      const allDs = (this.datasets || []).map((d) => d.code).filter(Boolean);
+      mask.innerHTML = `
+        <div class="modal-card" style="width:580px;max-width:94vw;">
+          <div class="modal-head">
+            <h3>动态绑定清点与换源 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${items.length} 处)</span></h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="eiClose">✕</button>
+          </div>
+          <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-height:400px;overflow-y:auto;">
+            ${datasetCodes.length ? `
+              <div style="display:flex;gap:6px;align-items:center;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:5px;background:var(--bg-elevated);">
+                <select class="ctrl-select mono" id="eiOldDs" style="flex:1;">
+                  ${datasetCodes.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
+                </select>
+                <span>→</span>
+                <input class="ctrl-input mono" id="eiNewDs" list="eiAllDsList" placeholder="目标数据集编码" style="flex:1;" />
+                <datalist id="eiAllDsList">${allDs.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
+                <button type="button" class="btn btn-xs btn-primary" id="eiRenameBtn">批量替换</button>
+              </div>
+            ` : ""}
+            ${items.length ? `
+              <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;padding:4px 6px;width:96px;">位置</th>
+                    <th style="text-align:left;padding:4px 6px;width:100px;">数据集</th>
+                    <th style="text-align:left;padding:4px 6px;">绑定表达式</th>
+                    <th style="text-align:center;padding:4px 6px;width:54px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${items.map((it) => `
+                    <tr>
+                      <td style="padding:4px 6px;color:var(--text-secondary);vertical-align:middle;">${esc(it.loc)}</td>
+                      <td class="mono" style="padding:4px 6px;color:var(--accent);vertical-align:middle;">${esc(it.datasetCode)}</td>
+                      <td class="mono" style="padding:4px 6px;vertical-align:middle;word-break:break-all;">${esc(it.expr)}</td>
+                      <td style="padding:4px 6px;text-align:center;vertical-align:middle;"><button type="button" class="btn btn-xs" data-ei-jump="${esc(it.blockId)}">定位</button></td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            ` : `<div class="empty-tip" style="padding:16px 8px;">当前文档暂无 #{...} 动态数据绑定</div>`}
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs btn-primary" id="eiOk">关闭</button>
+          </div>
+        </div>`;
+
+      const close = () => mask.remove();
+      mask.querySelector("#eiClose").onclick = close;
+      mask.querySelector("#eiOk").onclick = close;
+      mask.querySelector("#eiRenameBtn")?.addEventListener("click", () => {
+        const oldC = mask.querySelector("#eiOldDs")?.value;
+        const newC = mask.querySelector("#eiNewDs")?.value.trim();
+        if (!oldC || !newC) { showToast("请输入目标数据集编码", "info"); return; }
+        const n = this._batchRenameExpressionDataset(oldC, newC);
+        showToast(n > 0 ? `已批量替换 ${n} 处引用 (${oldC} → ${newC})` : "未发现可替换项", n > 0 ? "ok" : "info");
+        renderBody();
+      });
+      mask.querySelectorAll("[data-ei-jump]").forEach((btn) => {
+        btn.onclick = () => {
+          const bid = btn.dataset.eiJump;
+          const el = this._getSurface()?.querySelector(`[data-blk-id="${CSS.escape(bid)}"]`);
+          if (el) {
+            this.selectedBlockId = bid;
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            this.renderProps();
+          }
+          close();
+        };
+      });
+    };
+
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+    renderBody();
   }
 
   /** 同步「段落聚焦模式」当前高亮段落类名（零重绘） */
