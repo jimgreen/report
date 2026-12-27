@@ -9326,5 +9326,252 @@ console.log("ROUND42_NODE_PASS");
     assert "运行调度例会纪要" in html_s and "部署下周计划检修停电窗口" in html_s
 
 
+def test_round43_qt_header_snippet_sheet_corr_prorata_and_doc_numfmt_swot_e2e():
+    """第 43 轮：验证 Qt 顶部主标题栏与组件片段导回、Excel 相关性矩阵与目标总额分摊、Word 千分位规范化与 SWOT 矩阵端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 顶部主标题栏 + 组件片段 JSON 导出/导入（含容器子项与内部联动重映射）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 43,
+  name: "能源综合调度大屏",
+  config: {
+    canvas: { width: 1280, height: 720 },
+    interactions: [{ id: "ix_orig", sourceId: "btnA", signal: "onClick", slot: "refresh_widget", targetId: "chA", params: {} }],
+    pages: [{
+      name: "主控",
+      widgets: [
+        { id: "grpA", type: "ctrl_group_box", title: "卡组", objectName: "grpCard", x: 100, y: 100, w: 320, h: 140 },
+        { id: "btnA", type: "ctrl_button", title: "刷新", objectName: "btnRef", parentId: "grpA", x: 16, y: 40, w: 90, h: 32 },
+        { id: "chA", type: "line", title: "曲线", objectName: "chLoad", x: 460, y: 100, w: 300, h: 180 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const hb = scr.generateHeaderBanner({ title: "电网实时监控中心", subtitle: "全网调度", stylePreset: "dark_cmd", height: 64 });
+assert.equal(hb.ok, true);
+assert.equal(hb.createdIds.length, 4); // shape + title + subtitle + clock
+assert.ok(scr.widgets.some((w) => w.type === "clock" && w.groupId === hb.groupId));
+
+// 选中 grpA + chA 导出片段并重新导入（应自动带出子项 btnA 并重映射 ID 与交互）
+scr.selectedId = "grpA";
+scr.multiSelected = new Set(["grpA", "chA"]);
+const exp = scr.exportSelectionSnippetJson();
+assert.equal(exp.ok, true);
+assert.equal(exp.widgetCount, 3);
+assert.equal(exp.interactionCount, 1);
+
+const imp = scr.importSelectionSnippetJson(exp.json, { offsetX: 80, offsetY: 260 });
+assert.equal(imp.ok, true);
+assert.equal(imp.importedCount, 3);
+assert.equal(imp.interactionCount, 1);
+const newBtn = scr.widgets.find((w) => imp.importedIds.includes(w.id) && w.type === "ctrl_button");
+const newGrp = scr.widgets.find((w) => imp.importedIds.includes(w.id) && w.type === "ctrl_group_box");
+const newCh = scr.widgets.find((w) => imp.importedIds.includes(w.id) && w.type === "line");
+assert.equal(newBtn.parentId, newGrp.id);
+assert.equal(newBtn.objectName, "btnRef_2");
+assert.ok(scr.dashboard.config.interactions.some((ix) => ix.sourceId === newBtn.id && ix.targetId === newCh.id));
+
+// 2. Excel 皮尔逊相关性矩阵 + 目标总额按权重分摊公式列
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 43,
+  config: {
+    sheets: [{
+      name: "多指标观测",
+      rows: 8, cols: 5,
+      cells: {
+        "0,0": { value: "风速" }, "0,1": { value: "出力" }, "0,2": { value: "弃风" },
+        "1,0": { value: 2 },      "1,1": { value: 20 },     "1,2": { value: 100 },
+        "2,0": { value: 4 },      "2,1": { value: 40 },     "2,2": { value: 80 },
+        "3,0": { value: 6 },      "3,1": { value: 60 },     "3,2": { value: 60 },
+        "4,0": { value: 8 },      "4,1": { value: 80 },     "4,2": { value: 40 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 2 };
+const cm = rpt._buildCorrelationMatrixSheet();
+assert.equal(cm.ok, true);
+assert.equal(cm.colCount, 3);
+assert.equal(rpt.sheet.name, "相关性矩阵");
+assert.equal(cm.matrix[0][1], 1);   // 风速与出力完全正相关 +1
+assert.equal(cm.matrix[0][2], -1);  // 风速与弃风完全负相关 -1
+assert.equal(rpt.sheet.cells["1,2"].style.bg, "#BBF7D0");
+assert.equal(rpt.sheet.cells["1,3"].style.bg, "#FECACA");
+
+// 切回表 0 执行目标总额 1000 按风速权重分摊
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 0 };
+const pa = rpt._addProrataAllocationColumn({ targetTotal: 1000, decimals: 2, header: "预算分摊" });
+assert.equal(pa.ok, true);
+assert.equal(pa.formulaCount, 4);
+assert.equal(pa.totalRow, 5);
+assert.equal(rpt.sheet.cells["1,1"].value, "=ROUND(1000*A2/SUM($A$2:$A$5), 2)");
+assert.equal(rpt.sheet.cells["5,1"].value, "=SUM(B2:B5)");
+
+// 3. Word 大额数字千分位规范化（保护年份、长码、动态表达式）+ SWOT 四象限矩阵表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "p1", type: "paragraph", text: "2026年累计发电 1284500.5 千瓦时，手机 13812345678，编码 001234，表达式 #{val_99999}" },
+    {
+      id: "t1", type: "table", title: "财务表",
+      staticGrid: {
+        rows: 2, cols: 2, colWidths: { "0": 120, "1": 160 },
+        cells: {
+          "0,0": { display: "年份" }, "0,1": { display: "营收" },
+          "1,0": { display: "2026年" }, "1,1": { display: "4820500" },
+        },
+      },
+    },
+  ],
+};
+const fn = doc._formatDocumentNumbers("add_commas", "all");
+assert.equal(fn.ok, true);
+assert.ok(doc.config.blocks[0].text.includes("2026年"));
+assert.ok(doc.config.blocks[0].text.includes("1,284,500.5"));
+assert.ok(doc.config.blocks[0].text.includes("13812345678"));
+assert.ok(doc.config.blocks[0].text.includes("001234"));
+assert.ok(doc.config.blocks[0].text.includes("#{val_99999}"));
+assert.equal(doc.config.blocks[1].staticGrid.cells["1,1"].display, "4,820,500");
+
+// 剥离千分位还原
+const fn2 = doc._formatDocumentNumbers("strip_commas", "all");
+assert.equal(fn2.ok, true);
+assert.ok(doc.config.blocks[0].text.includes("1284500.5"));
+assert.equal(doc.config.blocks[1].staticGrid.cells["1,1"].display, "4820500");
+
+const sw = doc._insertSwotMatrixTable({ preset: "swot" });
+assert.equal(sw.ok, true);
+const swTbl = doc.config.blocks.find((b) => b.id === sw.tableId);
+assert.equal(swTbl.staticGrid.rows, 4);
+assert.equal(swTbl.staticGrid.cols, 2);
+assert.equal(Array.isArray(swTbl.staticGrid.colWidths), false);
+assert.equal(swTbl.staticGrid.cells["0,0"].display, "优势 (Strengths)");
+
+// 4. 三端命令面板均收录第 43 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_header_banner") && scrIds.includes("snippet_io"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("correlation_matrix") && shIds.includes("prorata_alloc"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("format_doc_numbers") && docIds.includes("insert_swot_matrix"));
+
+console.log("ROUND43_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-43 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND43_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：总额分摊公式精确求值与合计校验 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "预算分摊",
+            "rows": 5, "cols": 3,
+            "cells": {
+                "0,0": {"value": "权重"}, "0,1": {"value": "分摊金额"},
+                "1,0": {"value": 2}, "1,1": {"value": "=ROUND(1000*A2/SUM($A$2:$A$4), 2)"},
+                "2,0": {"value": 3}, "2,1": {"value": "=ROUND(1000*A3/SUM($A$2:$A$4), 2)"},
+                "3,0": {"value": 5}, "3,1": {"value": "=ROUND(1000*A4/SUM($A$2:$A$4), 2)"},
+                "4,0": {"value": "分摊合计"}, "4,1": {"value": "=SUM(B2:B4)", "style": {"bold": True, "borderBottom": "double"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["B2"].value) - 200.0) < 1e-6
+    assert abs(float(ws["B3"].value) - 300.0) < 1e-6
+    assert abs(float(ws["B4"].value) - 500.0) < 1e-6
+    assert abs(float(ws["B5"].value) - 1000.0) < 1e-6
+
+    # 6. Word 千分位数字与 SWOT 四象限矩阵双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "2026年累计发电 1,284,500.5 千瓦时"},
+            {
+                "id": "t_swot", "type": "table", "title": "SWOT 综合态势四象限分析", "autoCaption": False,
+                "staticGrid": {
+                    "rows": 2, "cols": 2, "colWidths": {"0": 310, "1": 310},
+                    "cells": {
+                        "0,0": {"display": "优势 (Strengths)", "style": {"bold": True, "bg": "#DCFCE7"}},
+                        "0,1": {"display": "劣势 (Weaknesses)", "style": {"bold": True, "bg": "#FFEDD5"}},
+                        "1,0": {"display": "核心技术自主可控"},
+                        "1,1": {"display": "高峰弹性待增强"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round43_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "1,284,500.5" in xml_s and "优势 (Strengths)" in xml_s and "DCFCE7" in xml_s
+    html_s = export_document_to_html(d_out, title="round43_doc").decode("utf-8")
+    assert "1,284,500.5" in html_s and "优势 (Strengths)" in html_s
+
+
+
 
 

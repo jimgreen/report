@@ -5650,6 +5650,8 @@ export class ScreenDesigner {
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
       { id: "gen_nav", label: "一键生成多子页顶部导航按钮条", kbd: "", kw: "导航 子页 按钮 switch_page", run: () => this.openGeneratePageNavModal() },
       { id: "gen_status_bar", label: "一键生成底部标准 QStatusBar 状态栏 (灯/变量/时钟)", kbd: "", kw: "状态栏 底部 时钟 指示灯 statusbar qstatusbar", run: () => this.generateStatusBar() },
+      { id: "gen_header_banner", label: "一键生成顶部「标准指挥主标题栏」 (标题/副标/时钟)", kbd: "", kw: "标题栏 顶部 横幅 时钟 主标题 banner header", run: () => this.openHeaderBannerModal() },
+      { id: "snippet_io", label: "选中组件模板片段 JSON 跨大屏导出 / 导入 (含联动)", kbd: "", kw: "片段 模板 导出 导入 复用 跨大屏 json snippet", run: () => this.openSnippetIoModal() },
       { id: "gen_help_dlg", label: "一键生成本页「操作指南弹窗」与右上角帮助按钮", kbd: "", kw: "帮助 操作指南 弹窗 说明书 f1 help dialog", run: () => this.generateHelpOverlayDialog() },
       { id: "batch_chart_opts", label: "选区 / 本页图表视觉开关一键统一 (引擎/平滑/标签/图例)", kbd: "", kw: "图表 视觉 平滑 标签 图例 echarts chart options", run: () => this.openBatchChartOptionsModal() },
       { id: "sort_slots_title", label: "多选组件按标题自然序重排原有槽位 (1#→2#→10#)", kbd: "", kw: "排序 槽位 标题 编号 重排 sort slots title", run: () => this.sortSelectionSlotsByTitle(true) },
@@ -9391,6 +9393,348 @@ export class ScreenDesigner {
         decimals: mask.querySelector("#bbufDec").value,
         prefix: preVal ? preVal : "__keep__",
       });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 SCADA / 指挥大屏标准抬头：一键在画布顶部生成成组主标题横幅（底座 shape + 主副标题 text + 右侧实时时钟 clock，单步撤销）
+   * @param {object} opts { title?, subtitle?, stylePreset?: 'tech_center'|'clean_left'|'dark_cmd', height?: number }
+   */
+  generateHeaderBanner(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, createdIds: [] };
+    const cfg = this.dashboard.config;
+    const cw = Math.max(480, Number(cfg.canvas?.width || cfg.width || 1280));
+    const h = Math.max(44, Math.min(96, Math.round(Number(opts.height || 60))));
+    const preset = ["tech_center", "clean_left", "dark_cmd"].includes(opts.stylePreset) ? opts.stylePreset : "tech_center";
+    const title = String(opts.title || this.dashboard.name || "综合运行监控指挥大屏").trim() || "综合运行监控指挥大屏";
+    const subtitle = String(opts.subtitle ?? "实时监测 · 智能分析 · 调度决策").trim();
+
+    const themes = {
+      tech_center: { bg: "#EFF6FF", borderColor: "#93C5FD", titleColor: "#1E3A8A", subColor: "#3B82F6", clkColor: "#1D4ED8", align: "center" },
+      clean_left: { bg: "#F8FAFC", borderColor: "#CBD5E1", titleColor: "#0F172A", subColor: "#64748B", clkColor: "#334155", align: "left" },
+      dark_cmd: { bg: "#0F172A", borderColor: "#1E40AF", titleColor: "#F8FAFC", subColor: "#93C5FD", clkColor: "#38BDF8", align: "center" },
+    };
+    const th = themes[preset];
+    const ts = Date.now().toString(36);
+    const grpId = `grp_hdr_${ts}`;
+    let maxZ = Math.max(...(this.widgets || []).map((w) => Number(w.zIndex || 1)), 1);
+
+    const bgId = `w_hdr_bg_${ts}`;
+    const titleId = `w_hdr_title_${ts}`;
+    const subId = `w_hdr_sub_${ts}`;
+    const clkId = `w_hdr_clk_${ts}`;
+
+    const created = [
+      {
+        id: bgId,
+        type: "shape",
+        title: "顶部主标题底座",
+        objectName: `headerBannerBg_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: 0,
+        y: 0,
+        w: cw,
+        h,
+        zIndex: ++maxZ,
+        style: { shapeType: "rect", bg: th.bg, borderColor: th.borderColor, borderWidth: 1, borderRadius: 0 },
+      },
+      {
+        id: titleId,
+        type: "text",
+        title: "大屏主标题",
+        text: title,
+        objectName: `headerMainTitle_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: th.align === "center" ? Math.round(cw * 0.2) : 20,
+        y: subtitle ? 6 : Math.round((h - 30) / 2),
+        w: th.align === "center" ? Math.round(cw * 0.6) : Math.max(300, cw - 240),
+        h: subtitle ? 30 : 32,
+        zIndex: ++maxZ,
+        style: { fontSize: 22, bold: true, color: th.titleColor, align: th.align, transparent: true },
+      },
+    ];
+    if (subtitle) {
+      created.push({
+        id: subId,
+        type: "text",
+        title: "大屏副标题",
+        text: subtitle,
+        objectName: `headerSubTitle_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: th.align === "center" ? Math.round(cw * 0.2) : 20,
+        y: 36,
+        w: th.align === "center" ? Math.round(cw * 0.6) : Math.max(300, cw - 240),
+        h: 18,
+        zIndex: ++maxZ,
+        style: { fontSize: 11, color: th.subColor, align: th.align, transparent: true },
+      });
+    }
+    created.push({
+      id: clkId,
+      type: "clock",
+      title: "顶部实时时钟",
+      objectName: `headerClock_${ts.slice(-4)}`,
+      groupId: grpId,
+      x: cw - 190,
+      y: Math.round((h - 26) / 2),
+      w: 174,
+      h: 26,
+      zIndex: ++maxZ,
+      style: { fontSize: 13, format: "YYYY-MM-DD HH:mm:ss", color: th.clkColor, align: "right", transparent: true },
+    });
+
+    this.snapshot(`生成顶部主标题栏「${title}」`);
+    created.forEach((w) => this.widgets.push(w));
+    const createdIds = created.map((w) => w.id);
+    this.selectedId = titleId;
+    this.multiSelected = new Set(createdIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已生成顶部「${title}」指挥主标题栏`, "ok");
+    return { ok: true, groupId: grpId, createdIds };
+  }
+
+  /** 打开「一键生成顶部指挥主标题栏」弹窗 */
+  openHeaderBannerModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biHeaderBannerModal");
+    if (old) old.remove();
+    const defTitle = String(this.dashboard.name || "综合运行监控指挥大屏");
+    const mask = document.createElement("div");
+    mask.id = "biHeaderBannerModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成顶部指挥主标题栏</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bhbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>主标题文案</span>
+            <input id="bhbTitle" class="input-sm" value="${esc(defTitle)}" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>副标题（留空则单行居中）</span>
+            <input id="bhbSub" class="input-sm" value="实时监测 · 智能分析 · 调度决策" />
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>视觉风格</span>
+              <select id="bhbPreset" class="input-sm">
+                <option value="tech_center" selected>居中科技浅蓝风</option>
+                <option value="clean_left">左对齐极简商务风</option>
+                <option value="dark_cmd">深蓝指挥大屏风</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>横幅高度</span>
+              <select id="bhbHeight" class="input-sm mono">
+                <option value="52">52 px（紧凑）</option>
+                <option value="60" selected>60 px（标准）</option>
+                <option value="72">72 px（大气）</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bhbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bhbRun">立即生成</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bhbClose").onclick = close;
+    mask.querySelector("#bhbCancel").onclick = close;
+    mask.querySelector("#bhbRun").onclick = () => {
+      const res = this.generateHeaderBanner({
+        title: mask.querySelector("#bhbTitle").value,
+        subtitle: mask.querySelector("#bhbSub").value,
+        stylePreset: mask.querySelector("#bhbPreset").value,
+        height: Number(mask.querySelector("#bhbHeight").value || 60),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 部件片段库：将当前选中组件（含容器递归子项及内部联动连线）导出为可跨大屏复用的 JSON 片段
+   */
+  exportSelectionSnippetJson() {
+    if (!this.dashboard) return { ok: false, widgetCount: 0, json: "" };
+    const widgets = this.widgets || [];
+    const selIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    if (!selIds.length) {
+      showToast("请先选中至少 1 个组件再导出片段 JSON", "info");
+      return { ok: false, widgetCount: 0, json: "" };
+    }
+    const pickedSet = new Set(selIds);
+    // 递归带上被选中容器的全部子组件
+    let changed = true;
+    while (changed) {
+      changed = false;
+      widgets.forEach((w) => {
+        if (w && w.parentId && pickedSet.has(w.parentId) && !pickedSet.has(w.id)) {
+          pickedSet.add(w.id);
+          changed = true;
+        }
+      });
+    }
+    const picked = widgets.filter((w) => pickedSet.has(w.id)).map((w) => JSON.parse(JSON.stringify(w)));
+    const topItems = picked.filter((w) => !w.parentId || !pickedSet.has(w.parentId));
+    const minX = topItems.length ? Math.min(...topItems.map((w) => Number(w.x || 0))) : 0;
+    const minY = topItems.length ? Math.min(...topItems.map((w) => Number(w.y || 0))) : 0;
+    topItems.forEach((w) => {
+      if (w.parentId && !pickedSet.has(w.parentId)) delete w.parentId;
+      w.x = Math.round(Number(w.x || 0) - minX);
+      w.y = Math.round(Number(w.y || 0) - minY);
+    });
+
+    const ixAll = Array.isArray(this.dashboard.config?.interactions) ? this.dashboard.config.interactions : [];
+    const innerIx = ixAll
+      .filter((ix) => ix && pickedSet.has(ix.sourceId) && (!ix.targetId || pickedSet.has(ix.targetId)))
+      .map((ix) => JSON.parse(JSON.stringify(ix)));
+
+    const payload = {
+      schema: "report_widget_snippet_v1",
+      exportedAt: new Date().toISOString(),
+      widgets: picked,
+      interactions: innerIx,
+    };
+    return { ok: true, widgetCount: picked.length, interactionCount: innerIx.length, json: JSON.stringify(payload, null, 2) };
+  }
+
+  /**
+   * 导入组件片段 JSON 到当前子页：自动生成无冲突 ID / objectName、重映射 parentId / groupId / 内部交互连线并做边界安全钳位（单步撤销）
+   * @param {string|object} rawJson
+   * @param {object} opts { offsetX?: number, offsetY?: number }
+   */
+  importSelectionSnippetJson(rawJson, opts = {}) {
+    if (!this.dashboard) return { ok: false, importedCount: 0 };
+    let parsed = null;
+    try {
+      parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+    } catch {
+      showToast("片段 JSON 解析失败，请检查格式", "warn");
+      return { ok: false, importedCount: 0 };
+    }
+    const srcWidgets = Array.isArray(parsed?.widgets) ? parsed.widgets : [];
+    if (!srcWidgets.length) {
+      showToast("JSON 中未包含有效 widgets 数组", "warn");
+      return { ok: false, importedCount: 0 };
+    }
+
+    const canvas = this.dashboard.config?.canvas || { width: 1280, height: 740 };
+    const cw = Math.max(320, Number(canvas.width || 1280));
+    const ch = Math.max(240, Number(canvas.height || 740));
+    const ox = Math.max(0, Math.round(Number(opts.offsetX ?? 40)));
+    const oy = Math.max(0, Math.round(Number(opts.offsetY ?? 60)));
+
+    const existingObjNames = new Set();
+    (this.pages || [{ widgets: this.widgets || [] }]).forEach((pg) => {
+      (pg.widgets || []).forEach((w) => { if (w?.objectName) existingObjNames.add(w.objectName); });
+    });
+    const ts = Date.now().toString(36);
+    const idMap = new Map();
+    const grpMap = new Map();
+    let maxZ = Math.max(...(this.widgets || []).map((w) => Number(w.zIndex || 1)), 1);
+
+    srcWidgets.forEach((w, idx) => {
+      idMap.set(w.id, `w_snp_${ts}_${idx}`);
+      if (w.groupId && !grpMap.has(w.groupId)) grpMap.set(w.groupId, `grp_snp_${ts}_${grpMap.size}`);
+    });
+
+    const clones = srcWidgets.map((orig, idx) => {
+      const c = JSON.parse(JSON.stringify(orig));
+      c.id = idMap.get(orig.id);
+      if (c.parentId && idMap.has(c.parentId)) {
+        c.parentId = idMap.get(c.parentId);
+      } else {
+        delete c.parentId;
+        c.x = Math.max(0, Math.min(Math.round(Number(c.x || 0) + ox), Math.max(0, cw - Number(c.w || 60))));
+        c.y = Math.max(0, Math.min(Math.round(Number(c.y || 0) + oy), Math.max(0, ch - Number(c.h || 40))));
+      }
+      if (c.groupId && grpMap.has(c.groupId)) c.groupId = grpMap.get(c.groupId);
+      if (c.objectName) {
+        let cand = c.objectName;
+        let k = 2;
+        while (existingObjNames.has(cand)) cand = `${c.objectName}_${k++}`;
+        c.objectName = cand;
+        existingObjNames.add(cand);
+      }
+      c.zIndex = ++maxZ;
+      return c;
+    });
+
+    const srcIx = Array.isArray(parsed?.interactions) ? parsed.interactions : [];
+    const newIx = srcIx
+      .filter((ix) => ix && idMap.has(ix.sourceId) && (!ix.targetId || idMap.has(ix.targetId)))
+      .map((ix, idx) => ({
+        ...JSON.parse(JSON.stringify(ix)),
+        id: `ix_snp_${ts}_${idx}`,
+        sourceId: idMap.get(ix.sourceId),
+        targetId: ix.targetId ? idMap.get(ix.targetId) : "",
+      }));
+
+    this.snapshot(`导入组件片段 (${clones.length} 个组件)`);
+    clones.forEach((c) => this.widgets.push(c));
+    if (newIx.length) {
+      if (!Array.isArray(this.dashboard.config.interactions)) this.dashboard.config.interactions = [];
+      newIx.forEach((ix) => this.dashboard.config.interactions.push(ix));
+    }
+    const newIds = clones.map((c) => c.id);
+    this.selectedId = newIds[0] || null;
+    this.multiSelected = new Set(newIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已导入 ${clones.length} 个组件${newIx.length ? `与 ${newIx.length} 条内部联动` : ""}`, "ok");
+    return { ok: true, importedCount: clones.length, importedIds: newIds, interactionCount: newIx.length };
+  }
+
+  /** 打开「组件模板片段 JSON 导出 / 导入」弹窗 */
+  openSnippetIoModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biSnippetIoModal");
+    if (old) old.remove();
+    const exp = this.exportSelectionSnippetJson();
+    const mask = document.createElement("div");
+    mask.id = "biSnippetIoModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:560px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>组件模板片段 JSON 导出 / 导入</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bsioClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <textarea id="bsioArea" class="mono" placeholder="粘贴组件片段 JSON 后点击「导入到当前页」" style="width:100%;height:260px;font-size:11px;line-height:1.45;padding:8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-surface);color:var(--text-primary);resize:vertical;"></textarea>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bsioCopy">复制片段 JSON</button>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs" id="bsioCancel">关闭</button>
+            <button type="button" class="btn btn-xs btn-primary" id="bsioImport">导入到当前页</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const area = mask.querySelector("#bsioArea");
+    if (exp.ok) area.value = exp.json;
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bsioClose").onclick = close;
+    mask.querySelector("#bsioCancel").onclick = close;
+    mask.querySelector("#bsioCopy").onclick = async () => {
+      if (!area.value.trim()) { showToast("暂无可复制的片段 JSON", "info"); return; }
+      try { await navigator.clipboard?.writeText(area.value); showToast("已复制组件片段 JSON", "ok"); }
+      catch { area.select(); document.execCommand?.("copy"); showToast("已复制组件片段 JSON", "ok"); }
+    };
+    mask.querySelector("#bsioImport").onclick = () => {
+      const res = this.importSelectionSnippetJson(area.value);
       if (res.ok) close();
     };
   }

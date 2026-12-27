@@ -15272,6 +15272,8 @@ export class SheetDesigner {
       { id: "balance_check_col", label: "选区一键生成「借贷 / 行列勾稽平衡核查」公式列", kbd: "", kw: "勾稽 平衡 对账 核查 借贷 校验 差额 balance check reconcile", run: () => this._openBalanceCheckModal() },
       { id: "pairwise_calc_col", label: "两列一键派生「乘积 / 商值 / 求和 / 差额」核算列与合计", kbd: "", kw: "乘积 金额 单价 数量 均价 四则 核算 合计 pairwise multiply divide", run: () => this._openPairwiseCalcModal() },
       { id: "histogram_bins", label: "选区数值一键生成「频率分布直方图分箱统计」新表", kbd: "", kw: "直方图 频率 分布 分箱 区间 统计 histogram bins distribution", run: () => this._openHistogramModal() },
+      { id: "correlation_matrix", label: "选区多列一键生成「皮尔逊相关性矩阵」热力新表", kbd: "", kw: "相关性 相关系数 矩阵 皮尔逊 热力 correlation pearson matrix", run: () => this._buildCorrelationMatrixSheet() },
+      { id: "prorata_alloc", label: "按选区权重列一键「目标总额按比例分摊」公式列", kbd: "", kw: "分摊 权重 预算 指标 分配 总额 prorata allocate budget", run: () => this._openProrataModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -19520,6 +19522,285 @@ export class SheetDesigner {
       const res = this._buildHistogramBinsSheet({
         binCount: Number(mask.querySelector("#shgBins").value || 5),
         decimals: Number(mask.querySelector("#shgDec").value ?? 2),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 数据分析工具库「相关系数 (Correlation Matrix)」：
+   * 对选区 ≥2 列数值样本计算两两皮尔逊相关系数 r ∈ [-1, 1]，生成带红绿热力底纹的独立「相关性矩阵」新表（单步撤销）
+   */
+  _buildCorrelationMatrixSheet() {
+    if (!this.sheet || !this.report?.config?.sheets) return { ok: false, colCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    // 探测首行是否为表头
+    let firstNumRow = r1;
+    let r1HasNum = false;
+    for (let c = c1; c <= c2; c++) {
+      if (parseN(cells[`${r1},${c}`]?.value) !== null) { r1HasNum = true; break; }
+    }
+    if (!r1HasNum && r2 > r1) firstNumRow = r1 + 1;
+
+    const colsInfo = [];
+    for (let c = c1; c <= c2; c++) {
+      let validCnt = 0;
+      const map = new Map();
+      for (let r = firstNumRow; r <= r2; r++) {
+        const n = parseN(cells[`${r},${c}`]?.value);
+        if (n !== null) { map.set(r, n); validCnt++; }
+      }
+      if (validCnt >= 2) {
+        const name = (!r1HasNum && String(cells[`${r1},${c}`]?.value || "").trim())
+          || (r1 > 0 && String(cells[`${r1 - 1},${c}`]?.value || "").trim())
+          || `${colToLetters(c)}列`;
+        colsInfo.push({ c, name, map });
+      }
+    }
+    if (colsInfo.length < 2) {
+      showToast("请先框选至少 2 列包含 2 行以上数值的数据区域再计算相关性矩阵", "info");
+      return { ok: false, colCount: colsInfo.length };
+    }
+
+    const pearson = (mA, mB) => {
+      const xs = [], ys = [];
+      mA.forEach((va, r) => {
+        if (mB.has(r)) { xs.push(va); ys.push(mB.get(r)); }
+      });
+      const n = xs.length;
+      if (n < 2) return 0;
+      const mx = xs.reduce((a, b) => a + b, 0) / n;
+      const my = ys.reduce((a, b) => a + b, 0) / n;
+      let num = 0, dx2 = 0, dy2 = 0;
+      for (let i = 0; i < n; i++) {
+        const dx = xs[i] - mx;
+        const dy = ys[i] - my;
+        num += dx * dy;
+        dx2 += dx * dx;
+        dy2 += dy * dy;
+      }
+      const den = Math.sqrt(dx2 * dy2);
+      return den > 0 ? Math.max(-1, Math.min(1, num / den)) : 0;
+    };
+
+    const outCells = {};
+    outCells["0,0"] = { value: "皮尔逊相关系数 (r)", style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" } };
+    colsInfo.forEach((ci, idx) => {
+      const hSt = { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" };
+      outCells[`0,${idx + 1}`] = { value: ci.name, style: { ...hSt } };
+      outCells[`${idx + 1},0`] = { value: ci.name, style: { ...hSt } };
+    });
+
+    const matrix = [];
+    for (let i = 0; i < colsInfo.length; i++) {
+      const rowArr = [];
+      for (let j = 0; j < colsInfo.length; j++) {
+        const rv = i === j ? 1 : Number(pearson(colsInfo[i].map, colsInfo[j].map).toFixed(4));
+        rowArr.push(rv);
+        const st = { align: "right", border: true, format: "number2" };
+        if (i === j) {
+          st.bg = "#F1F5F9";
+          st.color = "#475569";
+          st.bold = true;
+        } else if (rv >= 0.7) {
+          st.bg = "#BBF7D0";
+          st.color = "#14532D";
+          st.bold = true;
+        } else if (rv >= 0.3) {
+          st.bg = "#DCFCE7";
+          st.color = "#15803D";
+        } else if (rv <= -0.7) {
+          st.bg = "#FECACA";
+          st.color = "#7F1D1D";
+          st.bold = true;
+        } else if (rv <= -0.3) {
+          st.bg = "#FEE2E2";
+          st.color = "#B91C1C";
+        }
+        outCells[`${i + 1},${j + 1}`] = { value: rv, style: st };
+      }
+      matrix.push(rowArr);
+    }
+
+    const sheets = this.report.config.sheets;
+    const used = new Set(sheets.map((s) => s.name));
+    let sheetName = "相关性矩阵";
+    let seq = 2;
+    while (used.has(sheetName)) sheetName = `相关性矩阵_${seq++}`;
+
+    const colWidths = { "0": 148 };
+    colsInfo.forEach((_, idx) => { colWidths[String(idx + 1)] = 104; });
+
+    this.snapshot(`生成「${sheetName}」 (${colsInfo.length}×${colsInfo.length})`);
+    sheets.push({
+      name: sheetName,
+      rows: colsInfo.length + 3,
+      cols: colsInfo.length + 2,
+      colWidths,
+      cells: outCells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: colsInfo.length, c2: colsInfo.length };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成 ${colsInfo.length}×${colsInfo.length}「${sheetName}」热力新表`, "ok");
+    return { ok: true, sheetName, colCount: colsInfo.length, matrix };
+  }
+
+  /**
+   * 借鉴财务预算分解与电量指标下达：按选区基准权重列将指定目标总额按比例动态分摊到右侧公式列
+   * （=ROUND(总额*B2/SUM($B$2:$B$N), 小数位)，末行追加 =SUM(...) 合计校验行，单步撤销）
+   * @param {object} opts { targetTotal: number, decimals?: number, header?: string, format?: 'number2'|'currency'|'number0' }
+   */
+  _addProrataAllocationColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法生成总额分摊列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const total = Number(opts.targetTotal);
+    if (!Number.isFinite(total) || total === 0) {
+      showToast("请输入有效的非零分摊目标总额", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const dec = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const fmt = ["number2", "currency", "number0"].includes(opts.format) ? opts.format : "number2";
+    const header = String(opts.header || `分摊(${total})`).trim() || "分摊结果";
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      if (parseN(cells[`${r},${srcCol}`]?.value) !== null) rowsHit.push(r);
+    }
+    if (rowsHit.length < 2) {
+      showToast("请先框选至少 2 行基准权重数值再执行按比例分摊", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    const srcL = colToLetters(srcCol);
+    const dstL = colToLetters(dstCol);
+    const firstR = rowsHit[0] + 1;
+    const lastR = rowsHit[rowsHit.length - 1] + 1;
+    const sumRangeAbs = `$${srcL}$${firstR}:$${srcL}$${lastR}`;
+
+    this.snapshot(`目标总额 ${total} 按比例分摊 (${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+
+    const hdrRow = !rowsHit.includes(r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        style: { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    rowsHit.forEach((r) => {
+      const rn = r + 1;
+      cells[`${r},${dstCol}`] = {
+        value: `=ROUND(${total}*${srcL}${rn}/SUM(${sumRangeAbs}), ${dec})`,
+        style: { format: fmt, align: "right", border: true },
+      };
+    });
+
+    const totalRow = rowsHit[rowsHit.length - 1] + 1;
+    if (totalRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = totalRow + 1;
+    const lblCol = Math.max(0, srcCol - 1);
+    if (!cells[`${totalRow},${lblCol}`]?.value) {
+      cells[`${totalRow},${lblCol}`] = { value: "分摊合计", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+    }
+    cells[`${totalRow},${dstCol}`] = {
+      value: `=SUM(${dstL}${firstR}:${dstL}${lastR})`,
+      style: { format: fmt, align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" },
+    };
+
+    this.sel = { r1, c1: dstCol, r2: totalRow, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已按权重列派生「${header}」分摊公式列（共 ${rowsHit.length} 行 + 底部校验合计）`, "ok");
+    return { ok: true, dstCol, formulaCount: rowsHit.length, totalRow };
+  }
+
+  /** 打开「目标总额按比例分摊公式列」弹窗 */
+  _openProrataModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetProrataModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetProrataModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按选区权重比例分摊目标总额</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sprClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>待分摊目标总额</span>
+            <input id="sprTotal" type="number" step="any" class="input-sm mono" value="10000" />
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>舍入小数位</span>
+              <select id="sprDec" class="input-sm mono">
+                <option value="0">整数 (0 位)</option>
+                <option value="1">1 位小数</option>
+                <option value="2" selected>2 位小数</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>数字格式</span>
+              <select id="sprFmt" class="input-sm">
+                <option value="number2" selected>千分位 2 位小数</option>
+                <option value="currency">人民币金额 (¥)</option>
+                <option value="number0">千分位整数</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>新列标题</span>
+            <input id="sprHdr" class="input-sm" value="分摊金额" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sprCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sprRun">生成分摊公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sprClose").onclick = close;
+    mask.querySelector("#sprCancel").onclick = close;
+    mask.querySelector("#sprRun").onclick = () => {
+      const res = this._addProrataAllocationColumn({
+        targetTotal: Number(mask.querySelector("#sprTotal").value),
+        decimals: Number(mask.querySelector("#sprDec").value ?? 2),
+        format: mask.querySelector("#sprFmt").value,
+        header: mask.querySelector("#sprHdr").value,
       });
       if (res.ok) close();
     };

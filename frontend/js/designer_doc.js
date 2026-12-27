@@ -19468,6 +19468,8 @@ export class DocDesigner {
       { id: "insert_kpi_summary_tbl", label: "一键插入「核心指标摘要看板表 (KPI Grid)」", kbd: "", kw: "指标 摘要 看板 卡片 kpi summary metrics grid", run: () => this._openKpiSummaryModal() },
       { id: "insert_action_plan_tbl", label: "一键插入「任务整改 / 行动计划闭环跟踪表」", kbd: "", kw: "行动计划 整改 跟踪 责任人 闭环 里程碑 action plan raci", run: () => this._openActionPlanModal() },
       { id: "insert_meeting_minutes", label: "一键插入「标准会议纪要 / 评审会记录模块」", kbd: "", kw: "会议 纪要 评审会 例会 决议 参会人 meeting minutes", run: () => this._openMeetingMinutesModal() },
+      { id: "insert_swot_matrix", label: "一键插入「SWOT 四象限 / 现状差距对比矩阵表」", kbd: "", kw: "swot 四象限 优势 劣势 机会 威胁 对比 矩阵 matrix", run: () => this._openSwotMatrixModal() },
+      { id: "format_doc_numbers", label: "全文与表格大额数字千分位一键规范化 (保护年份/编码)", kbd: "", kw: "千分位 数字 格式 逗号 规范 财务 number thousand comma", run: () => this._openFormatDocNumbersModal() },
       { id: "tbl_highlight_extremes", label: "静态表格数值列极大 / 极小 / 负值异常一键高亮", kbd: "", kw: "表格 极值 最大 最小 负值 高亮 异常 highlight extremes", run: () => this._openTableExtremesModal() },
       { id: "batch_list_style", label: "章节 / 全文段落一键转为原生列表或还原正文 (• / 1.)", kbd: "", kw: "列表 项目符号 编号 转换 正文 还原 bullet numbered list", run: () => this._openBatchListStyleModal() },
       { id: "insert_exec_summary", label: "一键生成并插入「执行摘要 / 核心结论提示框」", kbd: "", kw: "执行摘要 核心结论 摘要 提示框 callout executive summary", run: () => this._insertExecutiveSummaryCallout() },
@@ -23256,6 +23258,249 @@ export class DocDesigner {
     mask.querySelector("#dmmCancel").onclick = close;
     mask.querySelector("#dmmRun").onclick = () => {
       const res = this._insertMeetingMinutesTemplate({ preset: mask.querySelector("#dmmPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴财务/工程年报排版审校：一键统一全文正文与静态表格中的大额数字千分位逗号（或剥离千分位），
+   * 智能保护 4 位年份 (1900~2099年)、日期、长编号/手机号/身份证与 #{...} 动态表达式，单步撤销
+   * @param {"add_commas"|"strip_commas"} mode
+   * @param {"all"|"body"|"tables"} scope
+   */
+  _formatDocumentNumbers(mode = "add_commas", scope = "all") {
+    if (!this.config) return { ok: false, changedCount: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法规范化文档数字千分位", "warn");
+      return { ok: false, changedCount: 0 };
+    }
+    const doStrip = mode === "strip_commas";
+    const sc = ["all", "body", "tables"].includes(scope) ? scope : "all";
+    let changedCount = 0;
+
+    const fmtPlain = (seg) => {
+      if (doStrip) {
+        return seg.replace(/(^|[^\dA-Za-z_.-])(\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?=$|[^\dA-Za-z_.-])/g, (m, pre, num) => {
+          changedCount++;
+          return `${pre}${num.replace(/,/g, "")}`;
+        });
+      }
+      return seg.replace(/(^|[^\dA-Za-z_.\-/:,#])(\d{4,10})(\.\d+)?(?=$|[^\dA-Za-z_.\-/:,])/g, (m, pre, intPart, decPart, offset, fullStr) => {
+        const dec = decPart || "";
+        const afterIdx = offset + m.length;
+        const nextChar = fullStr.slice(afterIdx, afterIdx + 1);
+        const intNum = Number(intPart);
+        // 保护前导零编码 (00123) 与 4 位年份 (1900~2099 + 年/届/期/号/室/栋/版)
+        if (intPart.startsWith("0")) return m;
+        if (intPart.length === 4 && !dec && intNum >= 1900 && intNum <= 2099 && /[年届期号室栋版]/.test(nextChar)) {
+          return m;
+        }
+        const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        if (withCommas === intPart) return m;
+        changedCount++;
+        return `${pre}${withCommas}${dec}`;
+      });
+    };
+
+    const fmtSafe = (raw) => {
+      if (typeof raw !== "string" || !raw) return raw;
+      return raw.split(/(#\{[^}]*\})/g).map((p) => (/^#\{[^}]*\}$/.test(p) ? p : fmtPlain(p))).join("");
+    };
+
+    const blks = this.config.blocks || [];
+    const staged = [];
+    blks.forEach((b) => {
+      if (!b) return;
+      if ((sc === "all" || sc === "body") && ["paragraph", "heading", "callout", "quote"].includes(b.type)) {
+        if (typeof b.text === "string" && b.text) {
+          const c0 = changedCount;
+          const nt = fmtSafe(b.text);
+          if (changedCount > c0) staged.push(() => { b.text = nt; });
+        }
+        if (typeof b.html === "string" && b.html) {
+          const c0 = changedCount;
+          const nh = b.html.split(/(<[^>]+>)/g).map((p) => (p.startsWith("<") ? p : fmtSafe(p))).join("");
+          if (changedCount > c0) staged.push(() => { b.html = nh; });
+        }
+      }
+      if ((sc === "all" || sc === "tables") && b.type === "table" && b.staticGrid?.cells) {
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell) return;
+          if (typeof cell.display === "string" && cell.display) {
+            const c0 = changedCount;
+            const nd = fmtSafe(cell.display);
+            if (changedCount > c0) staged.push(() => { cell.display = nd; });
+          }
+          if (typeof cell.value === "string" && cell.value && !cell.value.startsWith("=")) {
+            const c0 = changedCount;
+            const nv = fmtSafe(cell.value);
+            if (changedCount > c0) staged.push(() => { cell.value = nv; });
+          }
+        });
+      }
+    });
+
+    if (!staged.length) {
+      showToast(doStrip ? "未检测到含千分位逗号的数字" : "未检测到需要补齐千分位逗号的大额数字", "info");
+      return { ok: true, changedCount: 0 };
+    }
+
+    this._pushUndo?.(doStrip ? `去除文档数字千分位 (${changedCount} 处)` : `规范文档大额数字千分位 (${changedCount} 处)`);
+    staged.forEach((fn) => fn());
+    this.renderStage?.();
+    showToast(doStrip ? `已清除 ${changedCount} 处数字千分位逗号` : `已为 ${changedCount} 处大额数字补齐标准千分位逗号`, "ok");
+    return { ok: true, changedCount };
+  }
+
+  /** 打开「全文与表格大额数字千分位规范化」弹窗 */
+  _openFormatDocNumbersModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docFmtNumbersModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docFmtNumbersModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>大额数字千分位一键规范化</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dfnClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>处理方式</span>
+            <select id="dfnMode" class="input-sm">
+              <option value="add_commas" selected>补齐千分位逗号（如 1284500 → 1,284,500，保护年份/长码）</option>
+              <option value="strip_commas">去除千分位逗号还原纯数值（如 1,284,500 → 1284500）</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="dfnScope" class="input-sm">
+              <option value="all" selected>全文正文与全部静态表格</option>
+              <option value="body">仅正文段落、标题与提示框</option>
+              <option value="tables">仅静态表格单元格</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dfnCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dfnRun">立即规范化</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dfnClose").onclick = close;
+    mask.querySelector("#dfnCancel").onclick = close;
+    mask.querySelector("#dfnRun").onclick = () => {
+      const res = this._formatDocumentNumbers(mask.querySelector("#dfnMode").value, mask.querySelector("#dfnScope").value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴咨询/可研/年度总结高频视觉矩阵：一键插入「SWOT 战略四象限」或「现状 vs 目标差距对比」静态矩阵表（单步撤销）
+   * @param {object} opts { preset?: 'swot'|'gap' }
+   */
+  _insertSwotMatrixTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入分析矩阵表", "warn");
+      return { ok: false };
+    }
+    const preset = opts.preset === "gap" ? "gap" : "swot";
+    const isSwot = preset === "swot";
+    const title = isSwot ? "SWOT 综合态势四象限分析" : "现状与目标差距对比分析";
+
+    const cells = isSwot
+      ? {
+          "0,0": { display: "优势 (Strengths)", value: "优势 (Strengths)", style: { bold: true, bg: "#DCFCE7", color: "#14532D", align: "center", border: true } },
+          "0,1": { display: "劣势 (Weaknesses)", value: "劣势 (Weaknesses)", style: { bold: true, bg: "#FFEDD5", color: "#9A3412", align: "center", border: true } },
+          "1,0": { display: "1. 核心技术与平台自主可控程度高\n2. 运行维护经验与历史数据积淀扎实", value: "1. 核心技术与平台自主可控程度高\n2. 运行维护经验与历史数据积淀扎实", style: { align: "left", border: true, bg: "#F0FDF4" } },
+          "1,1": { display: "1. 跨专业系统数据协同仍有孤岛\n2. 高峰期备品备件与响应弹性待加强", value: "1. 跨专业系统数据协同仍有孤岛\n2. 高峰期备品备件与响应弹性待加强", style: { align: "left", border: true, bg: "#FFF7ED" } },
+          "2,0": { display: "机会 (Opportunities)", value: "机会 (Opportunities)", style: { bold: true, bg: "#DBEAFE", color: "#1E3A8A", align: "center", border: true } },
+          "2,1": { display: "威胁 (Threats)", value: "威胁 (Threats)", style: { bold: true, bg: "#F3E8FF", color: "#581C87", align: "center", border: true } },
+          "3,0": { display: "1. 新型能源数字化与智能化政策利好\n2. 预测性维护与 AI 诊断带来降本增效空间", value: "1. 新型能源数字化与智能化政策利好\n2. 预测性维护与 AI 诊断带来降本增效空间", style: { align: "left", border: true, bg: "#EFF6FF" } },
+          "3,1": { display: "1. 极端气候频发加大一次设备运行风险\n2. 上下游供应链周期波动影响技改排期", value: "1. 极端气候频发加大一次设备运行风险\n2. 上下游供应链周期波动影响技改排期", style: { align: "left", border: true, bg: "#FAF5FF" } },
+        }
+      : {
+          "0,0": { display: "当前现状 (As-Is)", value: "当前现状 (As-Is)", style: { bold: true, bg: "#F1F5F9", color: "#334155", align: "center", border: true } },
+          "0,1": { display: "目标状态 (To-Be)", value: "目标状态 (To-Be)", style: { bold: true, bg: "#DBEAFE", color: "#1E3A8A", align: "center", border: true } },
+          "1,0": { display: "人工汇总多源台账，月报编制耗时 2~3 天", value: "人工汇总多源台账，月报编制耗时 2~3 天", style: { align: "left", border: true } },
+          "1,1": { display: "数据自动汇聚并一键生成多端交付报告（<10 分钟）", value: "数据自动汇聚并一键生成多端交付报告（<10 分钟）", style: { align: "left", border: true, bg: "#EFF6FF" } },
+          "2,0": { display: "关键差距与瓶颈", value: "关键差距与瓶颈", style: { bold: true, bg: "#FEF3C7", color: "#92400E", align: "center", border: true } },
+          "2,1": { display: "演进路径与举措", value: "演进路径与举措", style: { bold: true, bg: "#DCFCE7", color: "#15803D", align: "center", border: true } },
+          "3,0": { display: "数据口径不统一、缺乏自动化质量体检与告警闭环", value: "数据口径不统一、缺乏自动化质量体检与告警闭环", style: { align: "left", border: true, bg: "#FFFBEB" } },
+          "3,1": { display: "建立统一指标字典、配置越限阈值联动与周度复盘机制", value: "建立统一指标字典、配置越限阈值联动与周度复盘机制", style: { align: "left", border: true, bg: "#F0FDF4" } },
+        };
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_swot_h_${ts}`, type: "heading", level: 2, text: title };
+    const tBlk = {
+      id: `b_swot_t_${ts}`,
+      type: "table",
+      title,
+      caption: title,
+      autoCaption: false,
+      repeatHeader: false,
+      columns: isSwot ? ["内部/外部正向", "内部/外部挑战"] : ["现状与差距", "目标与路径"],
+      maxRows: 4,
+      staticGrid: {
+        rows: 4,
+        cols: 2,
+        colWidths: { "0": 310, "1": 310 },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${title}」矩阵表`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${title}」分析矩阵表`, "ok");
+    return { ok: true, tableId: tBlk.id, preset };
+  }
+
+  /** 打开「一键插入 SWOT 四象限 / 差距对比矩阵表」弹窗 */
+  _openSwotMatrixModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docSwotMatrixModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docSwotMatrixModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入四象限 / 差距对比矩阵表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dswClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>矩阵模板</span>
+            <select id="dswPreset" class="input-sm">
+              <option value="swot" selected>SWOT 战略四象限分析（优势/劣势/机会/威胁）</option>
+              <option value="gap">现状 vs 目标差距对比分析（As-Is / To-Be）</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dswCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dswRun">插入矩阵表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dswClose").onclick = close;
+    mask.querySelector("#dswCancel").onclick = close;
+    mask.querySelector("#dswRun").onclick = () => {
+      const res = this._insertSwotMatrixTable({ preset: mask.querySelector("#dswPreset").value });
       if (res.ok) close();
     };
   }
