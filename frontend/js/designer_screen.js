@@ -5663,6 +5663,8 @@ export class ScreenDesigner {
       { id: "gen_control_panel", label: "一键生成工业组态「设备启停 / 模式切换操作面板」", kbd: "", kw: "启停 控制 面板 开关 模式 按钮 组态 control panel scada", run: () => this.openControlPanelModal() },
       { id: "manage_guides", label: "画布构图参考线管理器 (三分法/黄金分割/栅格/清空)", kbd: "", kw: "参考线 辅助线 三分法 黄金分割 栅格 安全边距 guides manager", run: () => this.openGuidesManagerModal() },
       { id: "gen_pagination_bar", label: "一键生成大屏「分页数据翻页器控件条」 (首页/上下页)", kbd: "", kw: "分页 翻页 页码 上一页 下一页 条数 pagination pager bar", run: () => this.openPaginationBarModal() },
+      { id: "canvas_backdrop_cfg", label: "大屏画布背景渐变与辅助网格一站式配置 (深空/商务/打印)", kbd: "", kw: "背景 渐变 底色 网格 底板 主题 canvas backdrop gradient grid", run: () => this.openCanvasBackdropModal() },
+      { id: "gen_setpoint_card", label: "一键生成工业组态「阈值设定 / 定值参数调节卡片」", kbd: "", kw: "定值 阈值 设定 调参 滑块 输入 按钮 setpoint control card", run: () => this.openSetpointCardModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -13617,6 +13619,284 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt / 专业指挥大屏主题底板：一站式配置画布背景色、渐变底板与辅助网格步距（设计态与预览态同步生效）
+   * @param {{preset?:"cmd_blue"|"basalt"|"aurora"|"clean_white"|"print_gray"|"custom", bgColor?:string, bgGradient?:string, showGrid?:boolean, gridSize?:number}} opts
+   */
+  configureCanvasBackdrop(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false };
+    cfg.canvas = cfg.canvas || { width: 1920, height: 1080 };
+    const preset = String(opts.preset || "cmd_blue");
+    const presets = {
+      cmd_blue: { bgColor: "#0B1220", bgGradient: "linear-gradient(135deg, #0B1220 0%, #0F2342 55%, #091529 100%)", theme: "dark" },
+      basalt: { bgColor: "#111827", bgGradient: "linear-gradient(180deg, #111827 0%, #1E293B 100%)", theme: "dark" },
+      aurora: { bgColor: "#071A1E", bgGradient: "linear-gradient(135deg, #071A1E 0%, #0D3238 55%, #0A192F 100%)", theme: "dark" },
+      clean_white: { bgColor: "#FFFFFF", bgGradient: "", theme: "light" },
+      print_gray: { bgColor: "#F8FAFC", bgGradient: "linear-gradient(180deg, #F8FAFC 0%, #F1F5F9 100%)", theme: "light" },
+    };
+    const chosen = presets[preset] || null;
+    const bgColor = chosen ? chosen.bgColor : String(opts.bgColor || cfg.canvas.bgColor || "#0B1220").trim();
+    const bgGradient = chosen ? chosen.bgGradient : String(opts.bgGradient || "").trim();
+    const gridSize = Math.max(4, Math.min(64, Math.round(Number(opts.gridSize ?? cfg.canvas.gridSize ?? 10))));
+    const showGrid = opts.showGrid !== undefined ? Boolean(opts.showGrid) : Boolean(cfg.canvas.showGrid !== false);
+
+    this.snapshot("配置大屏画布背景与辅助网格");
+    cfg.canvas.bgColor = bgColor;
+    cfg.canvas.bgGradient = bgGradient;
+    cfg.canvas.gridSize = gridSize;
+    cfg.canvas.showGrid = showGrid;
+    if (chosen?.theme) cfg.canvas.theme = chosen.theme;
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`画布底板已更新（${bgColor}${bgGradient ? " + 渐变" : ""}，网格 ${gridSize}px）`, "ok");
+    return { ok: true, bgColor, bgGradient, gridSize, showGrid };
+  }
+
+  /** 打开「大屏画布背景渐变与辅助网格一站式配置器」弹窗 */
+  openCanvasBackdropModal() {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return;
+    const c = cfg.canvas || {};
+    const old = document.getElementById("biBackdropModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biBackdropModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>画布背景渐变与网格底纹配置</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bbdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>底板风格预设</span>
+            <select id="bbdPreset" class="input-sm">
+              <option value="cmd_blue" selected>深空指挥蓝渐变 (#0B1220 → #0F2342)</option>
+              <option value="basalt">工业玄武岩深灰 (#111827 → #1E293B)</option>
+              <option value="aurora">暗夜极光青渐变 (#071A1E → #0D3238)</option>
+              <option value="clean_white">商务汇报纯白 (#FFFFFF)</option>
+              <option value="print_gray">打印级柔和浅灰 (#F8FAFC → #F1F5F9)</option>
+              <option value="custom">自定义纯色底板</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>自定义底色</span>
+              <input id="bbdColor" type="color" class="input-sm" value="${/^#[0-9a-fA-F]{6}$/.test(String(c.bgColor || "")) ? c.bgColor : "#0B1220"}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>吸附网格步距</span>
+              <select id="bbdGridSize" class="input-sm mono">
+                <option value="8" ${Number(c.gridSize) === 8 ? "selected" : ""}>8 px</option>
+                <option value="10" ${!c.gridSize || Number(c.gridSize) === 10 ? "selected" : ""}>10 px</option>
+                <option value="16" ${Number(c.gridSize) === 16 ? "selected" : ""}>16 px</option>
+                <option value="20" ${Number(c.gridSize) === 20 ? "selected" : ""}>20 px</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="bbdShowGrid" ${c.showGrid !== false ? "checked" : ""} /> 编辑态显示辅助对齐网格
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bbdCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bbdRun">应用底板</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bbdClose").onclick = close;
+    mask.querySelector("#bbdCancel").onclick = close;
+    mask.querySelector("#bbdRun").onclick = () => {
+      const res = this.configureCanvasBackdrop({
+        preset: mask.querySelector("#bbdPreset").value,
+        bgColor: mask.querySelector("#bbdColor").value,
+        gridSize: Number(mask.querySelector("#bbdGridSize").value),
+        showGrid: mask.querySelector("#bbdShowGrid").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 SCADA 远程定值调节：一键生成挂载于 ctrl_group_box 内的「阈值设定 / 定值参数调节卡片」并绑定内存变量
+   * @param {{paramLabel?:string, varName?:string, unit?:string, defaultVal?:number, ecoVal?:number, maxVal?:number, theme?:"dark"|"light"}} opts
+   */
+  generateSetpointControlCard(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const paramLabel = String(opts.paramLabel || "有功目标功率设定").trim() || "参数定值设定";
+    const varName = String(opts.varName || "setpoint_power").trim().replace(/[^\w]/g, "_") || "setpoint_val";
+    const unit = String(opts.unit || "MW").trim();
+    const defaultVal = Number.isFinite(Number(opts.defaultVal)) ? Number(opts.defaultVal) : 80;
+    const ecoVal = Number.isFinite(Number(opts.ecoVal)) ? Number(opts.ecoVal) : Math.round(defaultVal * 0.6);
+    const maxVal = Number.isFinite(Number(opts.maxVal)) ? Number(opts.maxVal) : Math.round(defaultVal * 1.25);
+    const isLight = opts.theme === "light";
+
+    const ts = Date.now().toString(36);
+    const grpId = `w_sp_grp_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+
+    this.snapshot(`生成「${paramLabel}」定值调节卡`);
+    cfg.vars = Array.isArray(cfg.vars) ? cfg.vars : [];
+    if (!cfg.vars.some((v) => v && v.name === varName)) {
+      cfg.vars.push({ name: varName, label: paramLabel, type: "number", defaultValue: defaultVal, scope: "global" });
+    }
+
+    const grpW = {
+      id: grpId,
+      type: "ctrl_group_box",
+      title: `${paramLabel}${unit ? ` (${unit})` : ""}`,
+      x: 420,
+      y: 120,
+      w: 340,
+      h: 152,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 8,
+        color: isLight ? "#0F172A" : "#E2E8F0",
+      },
+    };
+    const inpW = {
+      id: `w_sp_inp_${ts}`,
+      type: "ctrl_input",
+      title: `${paramLabel}输入`,
+      parentId: grpId,
+      x: 14,
+      y: 44,
+      w: 204,
+      h: 34,
+      zIndex: maxZ + 3,
+      props: { label: "定值", bindVar: varName, placeholder: `${defaultVal} ${unit}`, value: String(defaultVal) },
+      style: { fontSize: 13 },
+    };
+    const applyBtn = {
+      id: `w_sp_ok_${ts}`,
+      type: "ctrl_button",
+      title: "下发定值",
+      parentId: grpId,
+      x: 226,
+      y: 44,
+      w: 100,
+      h: 34,
+      zIndex: maxZ + 4,
+      props: { label: "✓ 下发定值", variant: "primary" },
+      events: [{ on: "click", action: "set_var", varName, value: `{{${varName}}}` }],
+      style: { borderRadius: 5, fontSize: 12, cardBg: "#2563EB", color: "#FFFFFF" },
+    };
+    const mkPresetBtn = (key, label, x, val) => ({
+      id: `w_sp_${key}_${ts}`,
+      type: "ctrl_button",
+      title: `定值预设-${label}`,
+      parentId: grpId,
+      x,
+      y: 94,
+      w: 98,
+      h: 32,
+      zIndex: maxZ + 4,
+      props: { label: `${label} ${val}`, variant: "secondary" },
+      events: [{ on: "click", action: "set_var", varName, value: val }],
+      style: { borderRadius: 4, fontSize: 11, color: isLight ? "#0F172A" : "#E2E8F0" },
+    });
+    const bEco = mkPresetBtn("eco", "经济", 14, ecoVal);
+    const bStd = mkPresetBtn("std", "标准", 121, defaultVal);
+    const bMax = mkPresetBtn("max", "满载", 228, maxVal);
+
+    const created = [grpW, inpW, applyBtn, bEco, bStd, bMax];
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    this.selectedId = grpId;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${paramLabel}」定值调节卡（绑定变量 ${varName}）`, "ok");
+    return { ok: true, groupId: grpId, widgetIds: created.map((w) => w.id), varName };
+  }
+
+  /** 打开「一键生成阈值设定 / 定值参数调节卡片」弹窗 */
+  openSetpointCardModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biSetpointModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biSetpointModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成阈值设定 / 定值参数调节卡片</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bspClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 120px;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>参数名称</span>
+              <input id="bspLabel" class="input-sm" value="有功目标功率设定" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>单位</span>
+              <input id="bspUnit" class="input-sm" value="MW" />
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>绑定变量名</span>
+              <input id="bspVar" class="input-sm mono" value="setpoint_power" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>面板风格</span>
+              <select id="bspTheme" class="input-sm">
+                <option value="dark" selected>工业深色面板</option>
+                <option value="light">浅色商务面板</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>经济预设值</span>
+              <input id="bspEco" type="number" step="any" class="input-sm mono" value="50" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>标准默认值</span>
+              <input id="bspDef" type="number" step="any" class="input-sm mono" value="80" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>满载预设值</span>
+              <input id="bspMax" type="number" step="any" class="input-sm mono" value="100" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bspCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bspRun">生成调参卡</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bspClose").onclick = close;
+    mask.querySelector("#bspCancel").onclick = close;
+    mask.querySelector("#bspRun").onclick = () => {
+      const res = this.generateSetpointControlCard({
+        paramLabel: mask.querySelector("#bspLabel").value,
+        unit: mask.querySelector("#bspUnit").value,
+        varName: mask.querySelector("#bspVar").value,
+        theme: mask.querySelector("#bspTheme").value,
+        ecoVal: Number(mask.querySelector("#bspEco").value),
+        defaultVal: Number(mask.querySelector("#bspDef").value),
+        maxVal: Number(mask.querySelector("#bspMax").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -14712,6 +14992,10 @@ export class ScreenDesigner {
       canvas.style.backgroundImage = `url("${c.bgImageUrl.replace(/"/g, '\\"')}")`;
       canvas.style.backgroundSize = "cover";
       canvas.style.backgroundPosition = "center";
+    } else if (c.bgGradient && /^(?:linear|radial)-gradient\([^;<>"{}]+\)$/i.test(String(c.bgGradient).trim())) {
+      canvas.style.backgroundImage = String(c.bgGradient).trim();
+      canvas.style.backgroundSize = "";
+      canvas.style.backgroundPosition = "";
     } else {
       canvas.style.backgroundImage = "";
     }

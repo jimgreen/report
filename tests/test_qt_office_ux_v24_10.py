@@ -12615,6 +12615,238 @@ console.log("ROUND56_NODE_PASS");
     assert "新能源场站设备日巡检点检记录表" in html_s and "列入跟踪复检" in html_s
 
 
+def test_round57_qt_backdrop_setpoint_sheet_workday_rowpct_and_doc_hf_raci_e2e():
+    """第 57 轮：Qt 画布渐变底板与定值调节卡 + Excel 工作日属性与行内100%占比矩阵 + Word 三栏页眉页脚与 RACI 矩阵端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    prev_src = (ROOT / "frontend" / "js" / "preview_ui.js").read_text(encoding="utf-8")
+    assert "safeBgGrad" in prev_src and "c.bgGradient" in prev_src
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 画布渐变底板配置 + 工业组态定值参数调节卡片
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 57,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    vars: [],
+    pages: [{ name: "仿真控制页", widgets: [] }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const bd = scr.configureCanvasBackdrop({ preset: "cmd_blue", gridSize: 16, showGrid: true });
+assert.equal(bd.ok, true);
+assert.equal(scr.dashboard.config.canvas.bgColor, "#0B1220");
+assert.ok(scr.dashboard.config.canvas.bgGradient.includes("linear-gradient"));
+assert.equal(scr.dashboard.config.canvas.gridSize, 16);
+
+const sp = scr.generateSetpointControlCard({ paramLabel: "无功目标值", varName: "setpoint_q", unit: "Mvar", defaultVal: 40, ecoVal: 20, maxVal: 60 });
+assert.equal(sp.ok, true);
+assert.equal(sp.widgetIds.length, 6); // 1 容器 + 输入框 + 下发按钮 + 3 快捷预设按钮
+assert.ok(scr.dashboard.config.vars.some((v) => v.name === "setpoint_q" && v.defaultValue === 40));
+const spKids = scr.widgets.filter((w) => w.parentId === sp.groupId);
+assert.equal(spKids.length, 5);
+const maxBtn = spKids.find((w) => w.title.includes("满载"));
+assert.ok(maxBtn && maxBtn.events[0].varName === "setpoint_q" && maxBtn.events[0].value === 60);
+
+// 2. Excel 日期工作日/周末属性标注 + 多列数值行内 100% 构成占比矩阵新表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 57,
+  config: {
+    sheets: [{
+      name: "运行日期",
+      rows: 8, cols: 6,
+      cells: {
+        "0,0": { value: "日期" },
+        "1,0": { value: "2026-07-03" }, // 周五
+        "2,0": { value: "2026-07-04" }, // 周六
+        "3,0": { value: "2026-07-05" }, // 周日
+      },
+    }, {
+      name: "能源构成",
+      rows: 6, cols: 6,
+      cells: {
+        "0,0": { value: "场站" }, "0,1": { value: "光伏" }, "0,2": { value: "风电" },
+        "1,0": { value: "A站" },  "1,1": { value: 30 },     "1,2": { value: 70 },
+        "2,0": { value: "B站" },  "2,1": { value: 60 },     "2,2": { value: 40 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 0 };
+const wd = rpt._addWorkdayFlagColumn({ withWeekday: true, highlightWeekend: true, appendSummary: true, header: "日类型" });
+assert.equal(wd.ok, true);
+assert.equal(wd.workdays, 1);
+assert.equal(wd.weekends, 2);
+assert.equal(rpt.sheet.cells["1,1"].value, "工作日 (周五)");
+assert.equal(rpt.sheet.cells["2,1"].value, "周末 (周六)");
+assert.equal(rpt.sheet.cells["2,1"].style.bg, "#FEF3C7");
+assert.equal(rpt.sheet.cells["4,1"].value, "工作日 1 天 / 周末 2 天");
+
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 0, c1: 0, r2: 2, c2: 2 };
+const rm = rpt._buildRowShareMatrixSheet({ decimals: 1, sheetName: "能源构成占比" });
+assert.equal(rm.ok, true);
+assert.equal(rm.sheetName, "能源构成占比");
+assert.equal(rm.sumCol, 3);
+assert.equal(rm.pctStartCol, 4);
+assert.equal(rpt.sheet.cells["1,3"].value, "=ROUND(SUM(B2:C2), 2)");
+assert.equal(rpt.sheet.cells["1,4"].value, "=ROUND(IF(D2=0, 0, B2/D2*100), 1)");
+assert.equal(rpt.sheet.cells["3,4"].value, "=ROUND(IF(D4=0, 0, B4/D4*100), 1)");
+
+// 3. Word 三栏页眉页脚规范预设 + 项目 RACI 职责分工矩阵表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.docMeta = { title: "储能电站可研报告" };
+doc.config = { page: { size: "A4", orientation: "portrait" }, blocks: [] };
+
+const hf = doc._applyHeaderFooterPreset({ preset: "confidential" });
+assert.equal(hf.ok, true);
+assert.equal(doc.config.page.headerLeft, "【商业秘密 · 严禁外传】");
+assert.equal(doc.config.page.headerCenter, "储能电站可研报告");
+assert.equal(doc.config.page.footerRight, "受控文档");
+assert.equal(doc.config.page.headerBorder, true);
+
+const ra = doc._insertRaciStakeholdersTable({ preset: "epc" });
+assert.equal(ra.ok, true);
+assert.equal(ra.rowCount, 4);
+const raTbl = doc.config.blocks.find((b) => b.id === ra.tableId);
+assert.equal(raTbl.staticGrid.rows, 5);
+assert.equal(raTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(raTbl.staticGrid.colWidths), false);
+assert.equal(raTbl.staticGrid.cells["1,1"].display, "A");
+assert.equal(raTbl.staticGrid.cells["1,1"].style.bg, "#FEE2E2");
+assert.equal(raTbl.staticGrid.cells["1,2"].display, "R");
+assert.equal(raTbl.staticGrid.cells["1,2"].style.bg, "#DBEAFE");
+
+// 4. 三端命令面板均收录第 57 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("canvas_backdrop_cfg") && scrIds.includes("gen_setpoint_card"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("date_workday_col") && shIds.includes("row_pct_matrix_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("header_footer_preset") && docIds.includes("insert_raci_table"));
+
+console.log("ROUND57_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-57 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND57_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：行内 100% 构成占比矩阵公式精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "能源构成占比",
+            "rows": 4, "cols": 6,
+            "cells": {
+                "0,0": {"value": "场站"}, "0,1": {"value": "光伏"}, "0,2": {"value": "风电"}, "0,3": {"value": "行合计"}, "0,4": {"value": "光伏占比(%)"}, "0,5": {"value": "风电占比(%)"},
+                "1,0": {"value": "A站"}, "1,1": {"value": 30}, "1,2": {"value": 70}, "1,3": {"value": "=ROUND(SUM(B2:C2), 2)"}, "1,4": {"value": "=ROUND(IF(D2=0, 0, B2/D2*100), 1)"}, "1,5": {"value": "=ROUND(IF(D2=0, 0, C2/D2*100), 1)"},
+                "2,0": {"value": "B站"}, "2,1": {"value": 60}, "2,2": {"value": 40}, "2,3": {"value": "=ROUND(SUM(B3:C3), 2)"}, "2,4": {"value": "=ROUND(IF(D3=0, 0, B3/D3*100), 1)"}, "2,5": {"value": "=ROUND(IF(D3=0, 0, C3/D3*100), 1)"},
+                "3,0": {"value": "总计"}, "3,1": {"value": "=ROUND(SUM(B2:B3), 2)"}, "3,2": {"value": "=ROUND(SUM(C2:C3), 2)"}, "3,3": {"value": "=ROUND(SUM(D2:D3), 2)"}, "3,4": {"value": "=ROUND(IF(D4=0, 0, B4/D4*100), 1)"}, "3,5": {"value": "=ROUND(IF(D4=0, 0, C4/D4*100), 1)"},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["D2"].value) - 100.0) < 1e-6
+    assert abs(float(ws["E2"].value) - 30.0) < 1e-6
+    assert abs(float(ws["F2"].value) - 70.0) < 1e-6
+    assert abs(float(ws["E3"].value) - 60.0) < 1e-6
+    assert abs(float(ws["E4"].value) - 45.0) < 1e-6
+    assert abs(float(ws["F4"].value) - 55.0) < 1e-6
+
+    # 6. Word 三栏页眉页脚 + RACI 职责分工矩阵表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {
+            "size": "A4", "orientation": "portrait",
+            "headerLeft": "【商业秘密 · 严禁外传】", "headerCenter": "储能电站可研报告", "headerRight": "密级：内部机密",
+            "footerLeft": "未经授权禁止复制分发", "footerCenter": "第 {page} 页 / 共 {pages} 页", "footerRight": "受控文档",
+            "headerBorder": True, "footerBorder": True,
+        },
+        "blocks": [{
+            "id": "t_raci", "type": "table", "title": "新能源工程 EPC 实施 RACI 职责矩阵表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 182, "1": 82, "2": 82, "3": 82, "4": 82, "5": 82},
+                "cells": {
+                    "0,0": {"display": "关键里程碑任务"}, "0,1": {"display": "总包经理"}, "0,2": {"display": "设计院"}, "0,3": {"display": "施工单位"}, "0,4": {"display": "安全监理"}, "0,5": {"display": "业主方"},
+                    "1,0": {"display": "施工图会审与设备选型"}, "1,1": {"display": "A", "style": {"bg": "#FEE2E2", "bold": True}}, "1,2": {"display": "R", "style": {"bg": "#DBEAFE", "bold": True}}, "1,3": {"display": "C"}, "1,4": {"display": "C"}, "1,5": {"display": "A"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round57_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        names = zf.namelist()
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+        hdr_xml = "".join(zf.read(n).decode("utf-8") for n in names if n.startswith("word/header"))
+        ftr_xml = "".join(zf.read(n).decode("utf-8") for n in names if n.startswith("word/footer"))
+    assert "表 1 · 新能源工程 EPC 实施 RACI 职责矩阵表" in xml_s and "DBEAFE" in xml_s and "FEE2E2" in xml_s
+    assert "商业秘密 · 严禁外传" in hdr_xml and "受控文档" in ftr_xml
+    html_s = export_document_to_html(d_out, title="round57_doc").decode("utf-8")
+    assert "新能源工程 EPC 实施 RACI 职责矩阵表" in html_s and "商业秘密 · 严禁外传" in html_s
+
+
+
 
 
 

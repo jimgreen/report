@@ -1797,11 +1797,13 @@ export class PreviewUI {
     const safeBgImg = /^(https?:\/\/|data:image\/(png|jpe?g|gif|webp);base64,|\/(?!\/))/i.test(rawBgImg)
       ? rawBgImg.replace(/['"()\\\s<>]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"))
       : "";
+    const rawBgGrad = String(c.bgGradient || "").trim();
+    const safeBgGrad = /^(?:linear|radial)-gradient\([^;<>"{}]+\)$/i.test(rawBgGrad) && !/url\s*\(/i.test(rawBgGrad) ? rawBgGrad : "";
     const bgCss = [
       safeBgColor ? `background-color:${safeBgColor}` : "",
       safeBgImg
         ? `background-image:url('${safeBgImg}');background-size:cover;background-position:center`
-        : (c.bgPattern ? "" : "background-image:none"),
+        : (safeBgGrad ? `background-image:${safeBgGrad}` : (c.bgPattern ? "" : "background-image:none")),
     ].filter(Boolean).join(";");
 
     const isResp = c.layoutMode === "responsive";

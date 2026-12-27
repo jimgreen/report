@@ -15300,6 +15300,8 @@ export class SheetDesigner {
       { id: "chunk_sheet_pages", label: "长表按固定条数一键拆分为「多张分页子表」 (Chunk)", kbd: "", kw: "分页 拆分 固定行数 分包 子表 chunk paginate split pages", run: () => this._openChunkSheetModal() },
       { id: "rag_status_col", label: "选区数值「红绿灯状态分级 / 预警标签 (RAG)」动态公式列", kbd: "", kw: "红绿灯 状态 分级 预警 告警 达标 标签 rag status if", run: () => this._openRagStatusModal() },
       { id: "format_sheet_table", label: "选区一键「套用表格格式 (Format as Table)」主题美化", kbd: "", kw: "套用表格格式 美化 斑马纹 三线表 主题 商务 format as table", run: () => this._openFormatSheetTableModal() },
+      { id: "date_workday_col", label: "日期列一键识别「工作日 / 周末属性」并高亮周末统计", kbd: "", kw: "工作日 周末 日期 星期 排班 休市 统计 workday weekend date", run: () => this._openWorkdayFlagModal() },
+      { id: "row_pct_matrix_sheet", label: "多列数值矩阵一键生成「行内 100% 构成占比矩阵新表」", kbd: "", kw: "行占比 构成 堆叠 百分比 矩阵 新表 100% row share matrix", run: () => this._openRowShareMatrixModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -23974,6 +23976,314 @@ export class SheetDesigner {
         hasHeader: mask.querySelector("#sftHdr").checked,
         hasTotalRow: mask.querySelector("#sftTot").checked,
         autoAlignNumbers: mask.querySelector("#sftAlign").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 日期与排班分析：解析选区首列日期并派生「工作日 / 周末属性」标注列、高亮周末与汇总天数
+   * @param {{withWeekday?:boolean, highlightWeekend?:boolean, appendSummary?:boolean, header?:string}} opts
+   */
+  _addWorkdayFlagColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, parsedCount: 0, workdays: 0, weekends: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const withWeekday = opts.withWeekday !== false;
+    const highlightWeekend = opts.highlightWeekend !== false;
+    const appendSummary = opts.appendSummary !== false;
+    const header = String(opts.header || "日类型").trim() || "日类型";
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseDateVal = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      const m = s.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/);
+      if (!m) return null;
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      const d = Number(m[3]);
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      const dt = new Date(Date.UTC(y, mo - 1, d));
+      if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+      return dt;
+    };
+
+    const hits = [];
+    for (let r = selR1; r <= selR2; r++) {
+      const dt = parseDateVal(cells[`${r},${srcCol}`]?.value);
+      if (dt) hits.push({ r, dow: dt.getUTCDay() });
+    }
+    if (!hits.length) {
+      showToast("选区首列未识别到标准日期 (如 2026-07-01)", "info");
+      return { ok: false, parsedCount: 0, workdays: 0, weekends: 0 };
+    }
+
+    const wkNames = ["日", "一", "二", "三", "四", "五", "六"];
+    this.snapshot(`派生工作日/周末属性列 (${hits.length} 天)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+
+    const hitSet = new Set(hits.map((h) => h.r));
+    const hdrRow = !hitSet.has(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${dstCol}`]?.value ? selR1 - 1 : -1);
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        style: { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    let workdays = 0;
+    let weekends = 0;
+    hits.forEach(({ r, dow }) => {
+      const isWknd = dow === 0 || dow === 6;
+      if (isWknd) weekends += 1;
+      else workdays += 1;
+      const lbl = (isWknd ? "周末" : "工作日") + (withWeekday ? ` (周${wkNames[dow]})` : "");
+      const style = {
+        align: "center",
+        border: true,
+        bold: isWknd,
+        bg: isWknd && highlightWeekend ? "#FEF3C7" : "#FFFFFF",
+        color: isWknd && highlightWeekend ? "#92400E" : "#0F172A",
+      };
+      cells[`${r},${dstCol}`] = { value: lbl, style };
+    });
+
+    let sumRow = -1;
+    if (appendSummary) {
+      sumRow = hits[hits.length - 1].r + 1;
+      if (sumRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = sumRow + 1;
+      cells[`${sumRow},${srcCol}`] = { value: "天数汇总", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+      cells[`${sumRow},${dstCol}`] = {
+        value: `工作日 ${workdays} 天 / 周末 ${weekends} 天`,
+        style: { bold: true, align: "center", border: true, bg: "#F1F5F9" },
+      };
+    }
+
+    this.sel = { r1: selR1, c1: dstCol, r2: sumRow >= 0 ? sumRow : selR2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已标注 ${hits.length} 天（工作日 ${workdays} / 周末 ${weekends}）`, "ok");
+    return { ok: true, dstCol, parsedCount: hits.length, workdays, weekends, sumRow };
+  }
+
+  /** 打开「日期列一键识别工作日/周末属性」弹窗 */
+  _openWorkdayFlagModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetWorkdayModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetWorkdayModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>日期工作日 / 周末属性识别</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="swdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>新列标题</span>
+            <input id="swdHdr" class="input-sm" value="日类型" />
+          </label>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="swdWk" checked /> 附带星期标注 (如 工作日 (周三))</label>
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="swdHl" checked /> 琥珀色标亮周末单元格</label>
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="swdSum" checked /> 末行追加工作日 / 周末天数汇总</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="swdCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="swdRun">立即标注</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#swdClose").onclick = close;
+    mask.querySelector("#swdCancel").onclick = close;
+    mask.querySelector("#swdRun").onclick = () => {
+      const res = this._addWorkdayFlagColumn({
+        header: mask.querySelector("#swdHdr").value,
+        withWeekday: mask.querySelector("#swdWk").checked,
+        highlightWeekend: mask.querySelector("#swdHl").checked,
+        appendSummary: mask.querySelector("#swdSum").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 堆叠构成分析：将选区多列数值表生成「行内 100% 构成占比矩阵新表」（同行动态 SUM + IF 占比公式）
+   * @param {{decimals?:number, sheetName?:string}} opts
+   */
+  _buildRowShareMatrixSheet(opts = {}) {
+    const sheets = this.report?.config?.sheets;
+    const src = this.sheet;
+    if (!Array.isArray(sheets) || !src) return { ok: false, rowCount: 0, numColCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 - r1 < 1 || c2 - c1 < 2) {
+      showToast("请选中包含「首列标签 + 至少 2 列数值 + 首行表头」的矩阵区域", "info");
+      return { ok: false, rowCount: 0, numColCount: 0 };
+    }
+    const decimals = Math.max(0, Math.min(2, Math.round(Number(opts.decimals ?? 1))));
+    const srcCells = src.cells || {};
+    const numCols = [];
+    for (let c = c1 + 1; c <= c2; c++) numCols.push(c);
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return 0;
+      const n = Number(String(v).trim().replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    const dataRows = [];
+    for (let r = r1 + 1; r <= r2; r++) {
+      const lbl = String(srcCells[`${r},${c1}`]?.value ?? "").trim();
+      const vals = numCols.map((c) => parseN(srcCells[`${r},${c}`]?.value));
+      if (!lbl && vals.every((x) => x === 0)) continue;
+      dataRows.push({ lbl: lbl || `行${r}`, vals });
+    }
+    if (!dataRows.length) {
+      showToast("选区表头下方未检测到有效明细行", "info");
+      return { ok: false, rowCount: 0, numColCount: numCols.length };
+    }
+
+    const rawName = String(opts.sheetName || `${src.name || "Sheet"}_行构成占比`).trim() || "行构成占比矩阵";
+    const existNames = new Set(sheets.map((s) => s.name));
+    let finalName = rawName;
+    let seq = 2;
+    while (existNames.has(finalName)) finalName = `${rawName}_${seq++}`;
+
+    // 新表布局：[0: 维度标签] | [1..K: 原数值列] | [K+1: 行合计] | [K+2..2K+1: 各列行占比(%)]
+    const k = numCols.length;
+    const sumCol = k + 1;
+    const pctStartCol = k + 2;
+    const totalCols = 2 * k + 2;
+    const outCells = {};
+    const hdrStyle = { bold: true, align: "center", border: true, bg: "#1E3A5F", color: "#FFFFFF" };
+    const pctHdrStyle = { bold: true, align: "center", border: true, bg: "#0F766E", color: "#FFFFFF" };
+    const numStyle = { format: "number2", align: "right", border: true };
+    const pctStyle = { format: decimals === 0 ? "number0" : "number2", align: "right", border: true, bg: "#F0FDFA" };
+
+    outCells["0,0"] = { value: String(srcCells[`${r1},${c1}`]?.value || "维度"), style: { ...hdrStyle } };
+    numCols.forEach((sc, idx) => {
+      const h = String(srcCells[`${r1},${sc}`]?.value || `项${idx + 1}`);
+      outCells[`0,${1 + idx}`] = { value: h, style: { ...hdrStyle } };
+      outCells[`0,${pctStartCol + idx}`] = { value: `${h}占比(%)`, style: { ...pctHdrStyle } };
+    });
+    outCells[`0,${sumCol}`] = { value: "行合计", style: { ...hdrStyle } };
+
+    const firstValL = colToLetters(1);
+    const lastValL = colToLetters(k);
+    const sumL = colToLetters(sumCol);
+
+    dataRows.forEach((dr, idx) => {
+      const r = idx + 1;
+      const xlR = r + 1;
+      outCells[`${r},0`] = { value: dr.lbl, style: { align: "left", border: true } };
+      dr.vals.forEach((v, j) => {
+        outCells[`${r},${1 + j}`] = { value: v, style: { ...numStyle } };
+        const vL = colToLetters(1 + j);
+        outCells[`${r},${pctStartCol + j}`] = {
+          value: `=ROUND(IF(${sumL}${xlR}=0, 0, ${vL}${xlR}/${sumL}${xlR}*100), ${decimals})`,
+          style: { ...pctStyle },
+        };
+      });
+      outCells[`${r},${sumCol}`] = {
+        value: `=ROUND(SUM(${firstValL}${xlR}:${lastValL}${xlR}), 2)`,
+        style: { ...numStyle, bold: true, bg: "#F8FAFC" },
+      };
+    });
+
+    // 末行总计与总结构占比
+    const totR = dataRows.length + 1;
+    const totXl = totR + 1;
+    const lastDataXl = dataRows.length + 1;
+    const totStyle = { format: "number2", align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" };
+    outCells[`${totR},0`] = { value: "总计 / 总结构", style: { bold: true, align: "center", border: true, bg: "#F1F5F9", borderBottom: "double" } };
+    for (let j = 0; j < k; j++) {
+      const vL = colToLetters(1 + j);
+      outCells[`${totR},${1 + j}`] = { value: `=ROUND(SUM(${vL}2:${vL}${lastDataXl}), 2)`, style: { ...totStyle } };
+      outCells[`${totR},${pctStartCol + j}`] = {
+        value: `=ROUND(IF(${sumL}${totXl}=0, 0, ${vL}${totXl}/${sumL}${totXl}*100), ${decimals})`,
+        style: { ...totStyle, bg: "#CCFBF1" },
+      };
+    }
+    outCells[`${totR},${sumCol}`] = { value: `=ROUND(SUM(${sumL}2:${sumL}${lastDataXl}), 2)`, style: { ...totStyle } };
+
+    this.snapshot(`生成行内 100% 构成占比矩阵「${finalName}」`);
+    const colWidths = {};
+    for (let c = 0; c < totalCols; c++) colWidths[String(c)] = c === 0 ? 116 : 98;
+    sheets.push({
+      name: finalName,
+      rows: Math.max(30, totR + 5),
+      cols: Math.max(10, totalCols + 2),
+      cells: outCells,
+      merges: [],
+      colWidths,
+      rowHeights: { "0": 28 },
+      freeze: { row: 1, col: 1 },
+      freezeRow: 1,
+      repeatHeaderRows: 1,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: totR, c2: totalCols - 1 };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${finalName}」（${dataRows.length} 行 × ${k} 维动态行占比）`, "ok");
+    return { ok: true, sheetName: finalName, rowCount: dataRows.length, numColCount: k, sumCol, pctStartCol, totalRow: totR };
+  }
+
+  /** 打开「多列数值矩阵一键生成行内 100% 构成占比矩阵新表」弹窗 */
+  _openRowShareMatrixModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetRowShareModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetRowShareModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成行内 100% 构成占比矩阵新表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="srsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 110px;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新表名称</span>
+              <input id="srsName" class="input-sm" value="${esc((this.sheet.name || "Sheet") + "_行构成占比")}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>占比小数位</span>
+              <select id="srsDec" class="input-sm mono">
+                <option value="0">0 位</option>
+                <option value="1" selected>1 位</option>
+                <option value="2">2 位</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="srsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="srsRun">生成占比矩阵</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#srsClose").onclick = close;
+    mask.querySelector("#srsCancel").onclick = close;
+    mask.querySelector("#srsRun").onclick = () => {
+      const res = this._buildRowShareMatrixSheet({
+        sheetName: mask.querySelector("#srsName").value,
+        decimals: Number(mask.querySelector("#srsDec").value),
       });
       if (res.ok) close();
     };

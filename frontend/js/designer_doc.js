@@ -19471,6 +19471,8 @@ export class DocDesigner {
       { id: "insert_change_req_tbl", label: "一键插入「工程 / 需求变更申请与影响评估记录表 (ECN/CR)」", kbd: "", kw: "变更 变更单 ecn cr 影响评估 审批 记录表 change request", run: () => this._openChangeRequestModal() },
       { id: "sort_doc_paragraphs", label: "当前章节 / 连续正文段落智能排序 (A→Z / 数值 / 长短)", kbd: "", kw: "段落 排序 字母 拼音 数字 长短 sort paragraphs az za", run: () => this._openSortParagraphsModal() },
       { id: "insert_inspection_tbl", label: "一键插入「设备运维巡检记录 / 隐患排查点检标准表」", kbd: "", kw: "巡检 点检 运维 隐患 排查 机房 场站 inspection checklist log", run: () => this._openInspectionLogModal() },
+      { id: "header_footer_preset", label: "文档三栏页眉 / 页脚与页码规范一站式预设 (公文/商密/工程)", kbd: "", kw: "页眉 页脚 页码 三栏 商密 公文 header footer page number", run: () => this._openHeaderFooterPresetModal() },
+      { id: "insert_raci_table", label: "一键插入「项目组织架构与 RACI 职责分工矩阵表」", kbd: "", kw: "raci 职责 分工 矩阵 干系人 组织架构 角色 stakeholders matrix", run: () => this._openRaciStakeholdersModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -27116,6 +27118,285 @@ export class DocDesigner {
     mask.querySelector("#dilCancel").onclick = close;
     mask.querySelector("#dilRun").onclick = () => {
       const res = this._insertInspectionLogTable({ preset: mask.querySelector("#dilPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 正式公文/商密/工程报告页眉页脚：一键写入原生三栏 headerLeft/Center/Right 与 footerLeft/Center/Right
+   * @param {{preset?:"biz"|"confidential"|"engineering"|"clear"|"custom", headerLeft?:string, headerCenter?:string, headerRight?:string, footerLeft?:string, footerCenter?:string, footerRight?:string, headerBorder?:boolean, footerBorder?:boolean}} opts
+   */
+  _applyHeaderFooterPreset(opts = {}) {
+    if (!this.config) return { ok: false };
+    this.config.page = this.config.page || { size: "A4", orientation: "portrait" };
+    const docTitle = String(this.docMeta?.title || this.config.title || "专题分析报告").trim();
+    const preset = String(opts.preset || "biz");
+    const presets = {
+      biz: {
+        headerLeft: docTitle,
+        headerCenter: "",
+        headerRight: "正式发布版",
+        footerLeft: "内部管理与决策参考",
+        footerCenter: "第 {page} 页 / 共 {pages} 页",
+        footerRight: "",
+        headerBorder: true,
+        footerBorder: true,
+      },
+      confidential: {
+        headerLeft: "【商业秘密 · 严禁外传】",
+        headerCenter: docTitle,
+        headerRight: "密级：内部机密",
+        footerLeft: "未经授权禁止复制分发",
+        footerCenter: "第 {page} 页 / 共 {pages} 页",
+        footerRight: "受控文档",
+        headerBorder: true,
+        footerBorder: true,
+      },
+      engineering: {
+        headerLeft: "工程技术交付报告",
+        headerCenter: docTitle,
+        headerRight: "版次：V1.0",
+        footerLeft: "编制单位：技术工程部",
+        footerCenter: "— {page} —",
+        footerRight: "归档受控",
+        headerBorder: true,
+        footerBorder: true,
+      },
+      clear: {
+        headerLeft: "",
+        headerCenter: "",
+        headerRight: "",
+        footerLeft: "",
+        footerCenter: "",
+        footerRight: "",
+        headerBorder: false,
+        footerBorder: false,
+      },
+    };
+    const base = presets[preset] || null;
+    const p = this.config.page;
+    this._pushUndo?.(`应用文档页眉页脚预设 (${preset})`);
+    p.headerLeft = base ? base.headerLeft : String(opts.headerLeft ?? "");
+    p.headerCenter = base ? base.headerCenter : String(opts.headerCenter ?? "");
+    p.headerRight = base ? base.headerRight : String(opts.headerRight ?? "");
+    p.footerLeft = base ? base.footerLeft : String(opts.footerLeft ?? "");
+    p.footerCenter = base ? base.footerCenter : String(opts.footerCenter ?? "");
+    p.footerRight = base ? base.footerRight : String(opts.footerRight ?? "");
+    p.headerBorder = base ? base.headerBorder : Boolean(opts.headerBorder);
+    p.footerBorder = base ? base.footerBorder : Boolean(opts.footerBorder);
+    this.renderStage?.();
+    showToast(preset === "clear" ? "已清空文档页眉与页脚" : "已更新文档三栏页眉与页脚", "ok");
+    return { ok: true, preset, page: p };
+  }
+
+  /** 打开「文档三栏页眉 / 页脚与页码规范一站式预设器」弹窗 */
+  _openHeaderFooterPresetModal() {
+    if (!this.config) return;
+    const p = this.config.page || {};
+    const old = document.getElementById("docHfPresetModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docHfPresetModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:490px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>文档三栏页眉 / 页脚与页码配置</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dhfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>经典样式预设</span>
+            <select id="dhfPreset" class="input-sm">
+              <option value="biz" selected>正式商务汇报 (标题+页码+底线)</option>
+              <option value="confidential">内部商密受控版 (商业秘密+密级+禁分发)</option>
+              <option value="engineering">工程技术报告版 (报告名+版次+居中页码)</option>
+              <option value="clear">清空全部页眉与页脚</option>
+              <option value="custom">自定义三栏内容</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>页眉左栏</span><input id="dhfHL" class="input-sm" value="${esc(p.headerLeft || "")}" /></label>
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>页眉中栏</span><input id="dhfHC" class="input-sm" value="${esc(p.headerCenter || "")}" /></label>
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>页眉右栏</span><input id="dhfHR" class="input-sm" value="${esc(p.headerRight || "")}" /></label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>页脚左栏</span><input id="dhfFL" class="input-sm" value="${esc(p.footerLeft || "")}" /></label>
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>页脚中栏</span><input id="dhfFC" class="input-sm" value="${esc(p.footerCenter || "第 {page} 页 / 共 {pages} 页")}" /></label>
+            <label style="display:flex;flex-direction:column;gap:3px;"><span>页脚右栏</span><input id="dhfFR" class="input-sm" value="${esc(p.footerRight || "")}" /></label>
+          </div>
+          <div style="display:flex;gap:14px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="dhfHBdr" ${p.headerBorder !== false ? "checked" : ""} /> 页眉下分隔线</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="dhfFBdr" ${p.footerBorder !== false ? "checked" : ""} /> 页脚上分隔线</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dhfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dhfRun">应用配置</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dhfClose").onclick = close;
+    mask.querySelector("#dhfCancel").onclick = close;
+    mask.querySelector("#dhfRun").onclick = () => {
+      const res = this._applyHeaderFooterPreset({
+        preset: mask.querySelector("#dhfPreset").value,
+        headerLeft: mask.querySelector("#dhfHL").value,
+        headerCenter: mask.querySelector("#dhfHC").value,
+        headerRight: mask.querySelector("#dhfHR").value,
+        footerLeft: mask.querySelector("#dhfFL").value,
+        footerCenter: mask.querySelector("#dhfFC").value,
+        footerRight: mask.querySelector("#dhfFR").value,
+        headerBorder: mask.querySelector("#dhfHBdr").checked,
+        footerBorder: mask.querySelector("#dhfFBdr").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 项目管理交付标准：一键插入「项目组织架构与 RACI 职责分工矩阵表」(R负责/A批准/C咨询/I知情四色徽标)
+   * @param {{preset?:"software"|"epc"|"ops_incident"}} opts
+   */
+  _insertRaciStakeholdersTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["software", "epc", "ops_incident"].includes(opts.preset) ? opts.preset : "software";
+
+    const presets = {
+      software: {
+        title: "数字化建设项目 RACI 职责分工矩阵表",
+        hdrs: ["关键交付活动", "项目经理", "架构师", "研发实施", "质量安全", "业务方"],
+        colWidths: { "0": 182, "1": 82, "2": 82, "3": 82, "4": 82, "5": 82 },
+        rows: [
+          ["需求基线与范围确认", "A", "C", "I", "C", "R"],
+          ["系统架构与接口评审", "I", "R", "C", "C", "A"],
+          ["核心开发与联调自测", "I", "C", "R", "C", "I"],
+          ["压测安全与验收签字", "A", "C", "C", "R", "A"],
+        ],
+      },
+      epc: {
+        title: "新能源工程 EPC 实施 RACI 职责矩阵表",
+        hdrs: ["关键里程碑任务", "总包经理", "设计院", "施工单位", "安全监理", "业主方"],
+        colWidths: { "0": 182, "1": 82, "2": 82, "3": 82, "4": 82, "5": 82 },
+        rows: [
+          ["施工图会审与设备选型", "A", "R", "C", "C", "A"],
+          ["主设备到货开箱验收", "R", "I", "C", "R", "A"],
+          ["现场土建与电气安装", "A", "C", "R", "C", "I"],
+          ["涉网试验与并网投运", "R", "C", "C", "C", "A"],
+        ],
+      },
+      ops_incident: {
+        title: "生产运维与应急响应 RACI 协同矩阵表",
+        hdrs: ["应急响应环节", "值班长", "一线巡检", "保护专责", "安全主管", "调度中心"],
+        colWidths: { "0": 182, "1": 82, "2": 82, "3": 82, "4": 82, "5": 82 },
+        rows: [
+          ["告警研判与故障隔离", "A", "R", "C", "I", "I"],
+          ["现场抢修与备件更换", "A", "R", "R", "C", "I"],
+          ["保护定值复核与送电", "R", "C", "R", "C", "A"],
+          ["事故复盘与整改归档", "R", "C", "C", "A", "I"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.software;
+    const raciStyle = (code) => {
+      if (code === "R") return { bg: "#DBEAFE", color: "#1E40AF", bold: true };
+      if (code === "A") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      if (code === "C") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      if (code === "I") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const rs = c >= 1 ? raciStyle(val) : null;
+        cells[`${r},${c}`] = {
+          display: val,
+          style: {
+            align: c === 0 ? "left" : "center",
+            bg: rs ? rs.bg : baseBg,
+            color: rs ? rs.color : "#0F172A",
+            bold: c === 0 || Boolean(rs?.bold),
+            border: true,
+          },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_raci_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_raci_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入项目组织架构与 RACI 职责分工矩阵表」弹窗 */
+  _openRaciStakeholdersModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docRaciModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docRaciModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入项目 RACI 职责分工矩阵表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="draClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>RACI 场景模板</span>
+            <select id="draPreset" class="input-sm">
+              <option value="software" selected>数字化建设项目 RACI 职责分工矩阵表</option>
+              <option value="epc">新能源工程 EPC 实施 RACI 职责矩阵表</option>
+              <option value="ops_incident">生产运维与应急响应 RACI 协同矩阵表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="draCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="draRun">插入 RACI 表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#draClose").onclick = close;
+    mask.querySelector("#draCancel").onclick = close;
+    mask.querySelector("#draRun").onclick = () => {
+      const res = this._insertRaciStakeholdersTable({ preset: mask.querySelector("#draPreset").value });
       if (res.ok) close();
     };
   }
