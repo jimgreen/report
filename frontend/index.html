@@ -735,6 +735,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="swapEdgeCols" title="一键互换选区首尾两列的整列内容与列宽">首尾列对调</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="removeDups" title="按选区全部列或首列删除重复数据行并保留首次出现记录">删重复行</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="compareSheets" title="逐格比对工作簿中任意两张工作表的值与公式差异并可导出报告表">表间比对</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
                   </div>
@@ -1069,6 +1073,7 @@
               <button type="button" class="btn btn-xs" id="btnBiWireView" title="在画布上以 SVG 连线直观显示所有信号-槽拓扑关系">⚡ 联动连线</button>
               <button type="button" class="btn btn-xs" id="btnBiWireConnect" title="F4 拖线连信号槽模式：从源控件拖动连线至目标控件快速配对">🔌 拖线(F4)</button>
               <button type="button" class="btn btn-xs" id="btnBiTabOrder" title="键盘 Tab 焦点序编排模式：按期望顺序依次点击输入控件">⌨ 焦点序</button>
+              <button type="button" class="btn btn-xs" id="btnBiAutoTabOrder" title="按从上到下、从左到右的视觉顺序一键重排本页全部输入控件 Tab 焦点序">⇅ 自动焦序</button>
               <button type="button" class="btn btn-xs" id="btnBiInteractiveTest" title="在设计器画布内直接试跑交互控件与信号-槽联动">▶ 交互试跑</button>
               <span class="tool-sep"></span>
               <button class="btn btn-xs" id="btnBiDup" data-i18n="bi.dup">复刻</button>
@@ -1669,6 +1674,10 @@
                   <button type="button" class="rib-big-btn" data-rib-cmd="docObjects" title="一键浏览并直达定位全文全部表格、图表、图片、代码块与公式对象">
                     <svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><path d="M13 17h8M17 13v8"/></svg>
                     <span>对象导航</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="mergeBrokenLines" title="智能合并 PDF/网页复制导致的段落硬断行（保留完整句末与标题列表）">
+                    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M16 12l4 0M18 10l2 2-2 2M4 18h16"/></svg>
+                    <span>合并断行</span>
                   </button>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>

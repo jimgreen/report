@@ -3291,6 +3291,7 @@ export class DocDesigner {
         hasMergeInSel ? item("unmerge", "⊞ 拆分单元格") : "",
         item("distRows", "⇕ 平均分布各行"),
         item("distCols", "⇄ 平均分布各列"),
+        item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3340,6 +3341,7 @@ export class DocDesigner {
         item("delTable", "✕ 删除表格", "Del", false, true),
         item("distRows", "⇕ 平均分布各行"),
         item("distCols", "⇄ 平均分布各列"),
+        item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3387,6 +3389,7 @@ export class DocDesigner {
           item("sortAsc", `第 ${sel.c1 + 1} 列升序 (保留首行)`),
           item("sortDesc", `第 ${sel.c1 + 1} 列降序 (保留首行)`),
         ].join("")),
+        item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4661,6 +4664,9 @@ export class DocDesigner {
       }
     } else if (act === "sortAsc" || act === "sortDesc") {
       const res = this._sortStaticTableByCol(bid, sel.c1, act === "sortAsc", true, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "transposeTable") {
+      const res = this._transposeStaticTable(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
@@ -8298,6 +8304,7 @@ export class DocDesigner {
         else if (cmd === "bodyIndent2") this._toggleAllBodyFirstLineIndent();
         else if (cmd === "smartPunct") this._smartPunctDocument();
         else if (cmd === "docObjects") this._openDocObjectsNavModal();
+        else if (cmd === "mergeBrokenLines") this._mergeBrokenParagraphLines();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -18225,6 +18232,114 @@ export class DocDesigner {
       showToast(`已按第 ${cIdx + 1} 列${asc ? "升序" : "降序"}排序 (${rowsData.length} 行)`, "ok");
     }
     return { ok: true, sortedRows: rowsData.length, colIdx: cIdx, asc: Boolean(asc) };
+  }
+
+  /**
+   * 借鉴 Word / Excel 表格重排：将无合并单元格的静态表格 R×C 原位行列转置为 C×R（保留内容与样式，单步可撤销）
+   */
+  _transposeStaticTable(bid, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法转置表格", "warn"); return { ok: false, reason: "locked" }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false, reason: "no_table" };
+    const oldRows = Number(g.rows || 0);
+    const oldCols = Number(g.cols || 0);
+    if (oldRows < 1 || oldCols < 1 || (oldRows === 1 && oldCols === 1)) {
+      showToast("表格尺寸不足，无需行列转置", "info");
+      return { ok: false, reason: "too_small" };
+    }
+    if (Array.isArray(g.merges) && g.merges.length > 0) {
+      showToast("表格包含合并单元格，请先拆分后再执行行列转置", "warn");
+      return { ok: false, reason: "has_merge" };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`表格行列转置 (${oldRows}×${oldCols} → ${oldCols}×${oldRows})`);
+
+    const nextCells = {};
+    for (let r = 0; r < oldRows; r++) {
+      for (let c = 0; c < oldCols; c++) {
+        const src = g.cells[`${r},${c}`];
+        if (src) nextCells[`${c},${r}`] = JSON.parse(JSON.stringify(src));
+      }
+    }
+    g.cells = nextCells;
+    g.rows = oldCols;
+    g.cols = oldRows;
+    delete g.colWidths;
+    delete g.rowHeights;
+    this._stblSel = null;
+    this._activeStblCell = null;
+    this._recalcStaticTableFormulas?.(blk);
+    blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
+    blk.maxRows = g.rows;
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已将表格转置为 ${g.rows} 行 × ${g.cols} 列`, "ok");
+    }
+    return { ok: true, rows: g.rows, cols: g.cols };
+  }
+
+  /**
+   * 借鉴 Word 粘贴文本整理：智能合并 PDF/网页复制导致的段落硬断行
+   * 规则：相邻普通正文段若前段未以句末终止标点结尾，则无缝合段（英文词间自动补单空格，单步撤销）
+   */
+  _mergeBrokenParagraphLines() {
+    if (this.locked) { showToast("当前文档已锁定，无法整理段落", "warn"); return { mergedCount: 0, removedBlocks: 0 }; }
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || blks.length < 2) {
+      showToast("当前文档暂无可合并的断行段落", "info");
+      return { mergedCount: 0, removedBlocks: 0 };
+    }
+    const isPlainBody = (b) => {
+      if (!b || b.type !== "paragraph" || b.listType) return false;
+      if (b.align === "center" || b.align === "right") return false;
+      const t = String(b.text || "").trim();
+      return t.length > 0;
+    };
+    const endPunctRe = /[。！？；：.!?;:”’）》】…」』\]\)]$/;
+    const joinText = (a, b) => {
+      const ta = String(a || "").trimEnd();
+      const tb = String(b || "").trimStart();
+      if (!ta) return tb;
+      if (!tb) return ta;
+      const needSpace = /[A-Za-z0-9]$/.test(ta) && /^[A-Za-z0-9]/.test(tb);
+      return needSpace ? `${ta} ${tb}` : `${ta}${tb}`;
+    };
+
+    // 先演练扫描确认是否存在可合并项，避免无变更时误写撤销栈
+    let previewMerges = 0;
+    for (let i = 0; i < blks.length - 1; i++) {
+      const cur = blks[i];
+      const nxt = blks[i + 1];
+      if (isPlainBody(cur) && isPlainBody(nxt) && !endPunctRe.test(String(cur.text || "").trimEnd())) {
+        previewMerges++;
+      }
+    }
+    if (!previewMerges) {
+      showToast("未发现需要合并的段落硬断行", "info");
+      return { mergedCount: 0, removedBlocks: 0 };
+    }
+
+    this._pushUndo?.(`智能合并硬断行 (${previewMerges} 处)`);
+    const nextBlocks = [];
+    let mergedCount = 0;
+    for (let i = 0; i < blks.length; i++) {
+      const cur = blks[i];
+      const prev = nextBlocks[nextBlocks.length - 1];
+      if (prev && isPlainBody(prev) && isPlainBody(cur) && !endPunctRe.test(String(prev.text || "").trimEnd())) {
+        prev.text = joinText(prev.text, cur.text);
+        delete prev.html;
+        if (!prev.bookmark && cur.bookmark) prev.bookmark = cur.bookmark;
+        mergedCount++;
+      } else {
+        nextBlocks.push(cur);
+      }
+    }
+    const removedBlocks = blks.length - nextBlocks.length;
+    this.config.blocks = nextBlocks;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已智能合并 ${mergedCount} 处段落硬断行`, "ok");
+    return { mergedCount, removedBlocks };
   }
 
   /**

@@ -2376,3 +2376,215 @@ console.log("ROUND14_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-14 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND14_ALL_PASS" in res.stdout
+
+
+def test_round15_qt_adjustsize_autotab_sheet_dedup_cmp_and_doc_transpose_merge_runtime():
+    """第 15 轮真运行态测试：Qt 容器自适应包裹(Ctrl+J)与自动排Tab焦序、Excel 删重复行与跨工作表差异比对、Word 静态表转置与智能合并硬断行"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'id="btnBiAutoTabOrder"' in html
+    assert 'data-rrib-cmd="removeDups"' in html and 'data-rrib-cmd="compareSheets"' in html
+    assert 'data-rib-cmd="mergeBrokenLines"' in html
+    assert '"Ctrl + J"' in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 容器自适应包裹子组件 (Ctrl+J) + 按视觉阅读顺序自动重排 Tab 焦点序
+const scr = new screenMod.ScreenDesigner({});
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 15,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    pages: [{
+      name: "表单页",
+      widgets: [
+        { id: "grp1", type: "ctrl_group_box", title: "参数分组", x: 100, y: 80, w: 600, h: 400, style: {} },
+        { id: "in_b", type: "ctrl_input", title: "右输入框", parentId: "grp1", x: 240, y: 60, w: 120, h: 32, style: {} },
+        { id: "in_a", type: "ctrl_input", title: "左输入框", parentId: "grp1", x: 60, y: 64, w: 120, h: 32, style: {} },
+        { id: "btn_ok", type: "ctrl_button", title: "提交", parentId: "grp1", x: 60, y: 120, w: 100, h: 36, style: {} },
+        { id: "top_btn", type: "ctrl_button", title: "顶栏按钮", x: 20, y: 16, w: 90, h: 32, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const adj = scr.adjustContainerSize("grp1", 12);
+assert.equal(adj.childCount, 3);
+const grp1 = scr.widgets.find((x) => x.id === "grp1");
+const inA = scr.widgets.find((x) => x.id === "in_a");
+const inB = scr.widgets.find((x) => x.id === "in_b");
+// 左上留白从 (60, 60) 收敛为 (12, 12)，子组件宽跨度 60..360 = 300 -> 容器宽 300+24=324，高跨度 60..156 = 96 -> 容器高 96+36+24=156
+assert.equal(inA.x, 12);
+assert.equal(inB.y, 12);
+assert.equal(grp1.w, 324);
+assert.equal(grp1.h, 156);
+
+// 自动重排 Tab 焦点序：top_btn(1) -> in_a(2) -> in_b(3) -> btn_ok(4)
+const tabCnt = scr.autoAssignTabOrder();
+assert.equal(tabCnt, 4);
+assert.equal(scr.widgets.find((x) => x.id === "top_btn").tabIndex, 1);
+assert.equal(scr.widgets.find((x) => x.id === "in_a").tabIndex, 2);
+assert.equal(scr.widgets.find((x) => x.id === "in_b").tabIndex, 3);
+assert.equal(scr.widgets.find((x) => x.id === "btn_ok").tabIndex, 4);
+
+// 2. Excel 删除重复行 + 跨工作表单元格差异比对 & 导出差异新表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 15,
+  config: {
+    sheets: [
+      {
+        name: "1月台账",
+        rows: 7,
+        cols: 4,
+        rowHeights: { 1: 30, 2: 32, 3: 34, 4: 36, 5: 38 },
+        merges: [],
+        cells: {
+          "0,0": { value: "编号" }, "0,1": { value: "名称" },
+          "1,0": { value: "E01" },  "1,1": { value: "主变" },
+          "2,0": { value: "E02" },  "2,1": { value: "开关" },
+          "3,0": { value: "e01" },  "3,1": { value: "主变" }, // 忽略大小写与第1行重复
+          "4,0": { value: "E02" },  "4,1": { value: "开关" }, // 与第2行重复
+          "5,0": { value: "E03" },  "5,1": { value: "母线" },
+        },
+      },
+      {
+        name: "2月台账",
+        rows: 7,
+        cols: 4,
+        merges: [],
+        cells: {
+          "0,0": { value: "编号" }, "0,1": { value: "名称" },
+          "1,0": { value: "E01" },  "1,1": { value: "1号主变" }, // modified
+          "2,0": { value: "E02" },  "2,1": { value: "开关" },
+          "3,0": { value: "E04" },  "3,1": { value: "电容器" }, // vs E03 母线 -> modified x2
+          "4,0": { value: "E05" },  "4,1": { value: "电抗器" }, // only_b x2
+        },
+      },
+    ],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 5, c2: 1 };
+const dd = rpt._removeDuplicateRowsInSelection({ hasHeader: true, keyMode: "all", caseSensitive: false });
+assert.equal(dd.ok, true);
+assert.equal(dd.removedCount, 2);
+assert.equal(dd.keptCount, 3);
+assert.equal(rpt.sheet.rows, 5);
+assert.equal(rpt.sheet.cells["3,0"].value, "E03");
+assert.equal(rpt.sheet.rowHeights[3], 38);
+
+// 跨工作表差异比对 + 导出差异新表
+const cmp = rpt._compareSheets(0, 1);
+assert.equal(cmp.summary.total, 5);
+assert.equal(cmp.summary.modified, 3);
+assert.equal(cmp.summary.onlyB, 2);
+const diffSheetName = rpt._exportCompareDiffSheet(cmp);
+assert.equal(diffSheetName, "差异比对");
+assert.equal(rpt.report.config.sheets.length, 3);
+assert.equal(rpt.sheet.cells["1,0"].value, "B2");
+
+// 3. Word 静态表格行列转置 + 智能合并段落硬断行
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.renderProps = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "设备概况" },
+    { id: "p1", type: "paragraph", text: "本季度新能源场站总发电量" },
+    { id: "p2", type: "paragraph", text: "达到预期目标，设备可用率" },
+    { id: "p3", type: "paragraph", text: "保持在99.2%。" },
+    { id: "p4", type: "paragraph", text: "OpenAI API" },
+    { id: "p5", type: "paragraph", text: "v2 specification." },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 2,
+        cols: 3,
+        merges: [],
+        cells: {
+          "0,0": { display: "指标" }, "0,1": { display: "1月" }, "0,2": { display: "2月" },
+          "1,0": { display: "电量" }, "1,1": { display: "100" }, "1,2": { display: "120" },
+        },
+      },
+    },
+  ],
+};
+
+// 智能合并硬断行：p1+p2+p3 合为 1 段，p4+p5 英文间自动补单空格合为 1 段
+const mb = doc._mergeBrokenParagraphLines();
+assert.equal(mb.mergedCount, 3);
+assert.equal(mb.removedBlocks, 3);
+assert.equal(doc.config.blocks[1].text, "本季度新能源场站总发电量达到预期目标，设备可用率保持在99.2%。");
+assert.equal(doc.config.blocks[2].text, "OpenAI API v2 specification.");
+
+// 静态表 2×3 转置为 3×2
+const tr = doc._transposeStaticTable("t1");
+assert.equal(tr.ok, true);
+assert.equal(tr.rows, 3);
+assert.equal(tr.cols, 2);
+const tg = doc.config.blocks.find((b) => b.id === "t1").staticGrid;
+assert.equal(tg.cells["0,1"].display, "电量");
+assert.equal(tg.cells["2,0"].display, "2月");
+assert.equal(tg.cells["2,1"].display, "120");
+
+// 含合并单元格时拦截转置
+tg.merges = [{ r1: 0, c1: 0, r2: 0, c2: 1 }];
+const trBlk = doc._transposeStaticTable("t1");
+assert.equal(trBlk.ok, false);
+assert.equal(trBlk.reason, "has_merge");
+
+console.log("ROUND15_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-15 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND15_ALL_PASS" in res.stdout

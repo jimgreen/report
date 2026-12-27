@@ -1071,6 +1071,11 @@ export class ScreenDesigner {
       this.renderCanvas();
       showToast(this.tabOrderMode ? "Tab 焦点序模式：请按期望焦点顺序依次点击画布输入控件" : "已退出 Tab 焦点序模式", "info");
     });
+    document.getElementById("btnBiAutoTabOrder")?.addEventListener("click", () => {
+      const cnt = this.autoAssignTabOrder();
+      if (cnt > 0) showToast(`已按视觉阅读顺序自动重排 ${cnt} 个输入控件的 Tab 焦点序`, "ok");
+      else showToast("当前页暂无可聚焦输入控件", "info");
+    });
     if (!this._v21F4Bound) {
       this._v21F4Bound = true;
       window.addEventListener("keydown", (ev) => {
@@ -1337,6 +1342,12 @@ export class ScreenDesigner {
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "h") {
         e.preventDefault();
         this.openScreenFindReplaceModal();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        const cur = this.selectedWidget;
+        const targetId = cur ? (CONTAINER_WIDGET_TYPES.has(cur.type) ? cur.id : cur.parentId) : null;
+        if (targetId) this.adjustContainerSize(targetId);
+        else showToast("请先选中一个容器组件（或其内部子组件）再按 Ctrl+J 自适应包裹", "info");
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
         e.preventDefault();
         if (e.shiftKey) this.ungroupSelected();
@@ -4056,6 +4067,109 @@ export class ScreenDesigner {
     });
     this.renderPagesBar?.();
     return { targetPages, createdCount };
+  }
+
+  /**
+   * 借鉴 Qt Designer Ctrl+J (Adjust Size)：根据容器全部可见直接子组件的外接矩形，
+   * 自动平移子组件贴齐内边距并紧凑适配容器宽高（单步可撤销）
+   */
+  adjustContainerSize(containerId = null, pad = 12) {
+    const cid = containerId || this.selectedId;
+    const w = (this.widgets || []).find((x) => x && x.id === cid);
+    if (!w || !CONTAINER_WIDGET_TYPES.has(w.type)) return null;
+    const kids = (this.widgets || []).filter((x) => x.parentId === w.id && x.visible !== false);
+    if (!kids.length) {
+      showToast("容器内暂无子组件，无法自适应尺寸", "info");
+      return null;
+    }
+    this.snapshot(`自适应包裹容器「${w.title || w.id}」`);
+    const headerH = w.type === "ctrl_layout_box" ? 16 : 36;
+    const p = Math.max(4, Number(pad || 12));
+    if (w.type === "ctrl_layout_box") {
+      const dir = w.style?.direction || "row";
+      const gap = Number(w.style?.gap ?? 8);
+      if (dir === "column") {
+        const maxW = Math.max(...kids.map((k) => Number(k.w || 180)));
+        const sumH = kids.reduce((acc, k) => acc + Number(k.h || 60), 0) + gap * Math.max(0, kids.length - 1);
+        w.w = Math.max(160, Math.round(maxW + p * 2));
+        w.h = Math.max(80, Math.round(sumH + headerH + p * 2));
+      } else if (dir === "grid") {
+        const cols = Math.max(1, Number(w.style?.columns || 2));
+        const rowsCnt = Math.ceil(kids.length / cols);
+        const maxW = Math.max(...kids.map((k) => Number(k.w || 180)));
+        const maxH = Math.max(...kids.map((k) => Number(k.h || 80)));
+        w.w = Math.max(220, Math.round(cols * maxW + gap * Math.max(0, cols - 1) + p * 2));
+        w.h = Math.max(120, Math.round(rowsCnt * maxH + gap * Math.max(0, rowsCnt - 1) + headerH + p * 2));
+      } else {
+        const sumW = kids.reduce((acc, k) => acc + Number(k.w || 160), 0) + gap * Math.max(0, kids.length - 1);
+        const maxH = Math.max(...kids.map((k) => Number(k.h || 80)));
+        w.w = Math.max(200, Math.round(sumW + p * 2));
+        w.h = Math.max(80, Math.round(maxH + headerH + p * 2));
+      }
+    } else {
+      const minX = Math.min(...kids.map((k) => Number(k.x || 0)));
+      const minY = Math.min(...kids.map((k) => Number(k.y || 0)));
+      const maxR = Math.max(...kids.map((k) => Number(k.x || 0) + Number(k.w || 120)));
+      const maxB = Math.max(...kids.map((k) => Number(k.y || 0) + Number(k.h || 60)));
+      const dx = minX - p;
+      const dy = minY - p;
+      kids.forEach((k) => {
+        k.x = Math.round(Number(k.x || 0) - dx);
+        k.y = Math.round(Number(k.y || 0) - dy);
+      });
+      if (!w.locked) {
+        w.x = Math.max(0, Math.round(Number(w.x || 0) + dx));
+        w.y = Math.max(0, Math.round(Number(w.y || 0) + dy));
+      }
+      w.w = Math.max(160, Math.round((maxR - minX) + p * 2));
+      w.h = Math.max(88, Math.round((maxB - minY) + headerH + p * 2));
+    }
+    this._patchWidgetGeomDom?.(w);
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已自适应包裹容器为 ${w.w}×${w.h}`, "ok");
+    return { w: w.w, h: w.h, childCount: kids.length };
+  }
+
+  /**
+   * 借鉴 Qt Designer Auto Tab Order：按画布视觉阅读顺序（自上而下 16px 行容差、同行自左向右）
+   * 一键为当前页全部可见可聚焦交互控件自动重编 tabIndex = 1, 2, 3...
+   */
+  autoAssignTabOrder() {
+    const all = this.widgets || [];
+    const byId = new Map(all.map((x) => [x.id, x]));
+    const getAbsPos = (item) => {
+      let ax = Number(item.x || 0);
+      let ay = Number(item.y || 0);
+      let cur = item;
+      const seen = new Set([cur.id]);
+      while (cur.parentId && byId.has(cur.parentId) && !seen.has(cur.parentId)) {
+        cur = byId.get(cur.parentId);
+        seen.add(cur.id);
+        ax += Number(cur.x || 0);
+        ay += Number(cur.y || 0) + (cur.type === "ctrl_layout_box" ? 16 : 36);
+      }
+      return { ax, ay };
+    };
+    const focusables = all.filter((w) => {
+      if (!w || w.visible === false) return false;
+      return (String(w.type || "").startsWith("ctrl_") && !CONTAINER_WIDGET_TYPES.has(w.type))
+        || w.type === "filter"
+        || w.type === "page_nav";
+    });
+    if (!focusables.length) return 0;
+
+    this.snapshot(`自动重排 Tab 焦点序 (${focusables.length} 项)`);
+    const ranked = focusables.map((w) => ({ w, ...getAbsPos(w) }));
+    ranked.sort((a, b) => {
+      if (Math.abs(a.ay - b.ay) > 16) return a.ay - b.ay;
+      return a.ax - b.ax;
+    });
+    ranked.forEach((it, idx) => { it.w.tabIndex = idx + 1; });
+    this._tabOrderCursor = ranked.length;
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    return ranked.length;
   }
 
   /**
@@ -6805,7 +6919,7 @@ export class ScreenDesigner {
       ...(isDataEditable ? [{ id: "config_wb", label: "✎ 配置数据修改与回写…" }] : []),
       { sep: true },
       ...(CONTAINER_WIDGET_TYPES.has(w.type) ? [
-        { id: "adjust_size", label: "⤢ 自适应紧凑尺寸 (Adjust Size)" },
+        { id: "adjust_size", label: "⤢ 自适应包裹子组件 (Adjust Size)", kbd: "Ctrl+J" },
         { id: "break_layout", label: "⬚ 拆解容器布局（保留子组件）" },
       ] : []),
       { id: "wrap_in:ctrl_layout_box:row", label: "⊞ 一键装入：水平弹性布局" },
@@ -6922,45 +7036,7 @@ export class ScreenDesigner {
         w.editConfig = { ...(w.editConfig || {}), enabled: true };
         this._openWidgetDataModal(w, "data");
       } else if (act === "adjust_size") {
-        const kids = this.widgets.filter((x) => x.parentId === w.id && x.visible !== false);
-        if (!kids.length) {
-          showToast("容器内暂无子组件，无法自适应尺寸", "info");
-          return;
-        }
-        this.snapshot("容器自适应尺寸");
-        const headerH = w.type === "ctrl_layout_box" ? 16 : 36;
-        const pad = 16;
-        if (w.type === "ctrl_layout_box") {
-          const dir = w.style?.direction || "row";
-          const gap = Number(w.style?.gap ?? 8);
-          if (dir === "column") {
-            const maxW = Math.max(...kids.map((k) => Number(k.w || 180)));
-            const sumH = kids.reduce((acc, k) => acc + Number(k.h || 60), 0) + gap * Math.max(0, kids.length - 1);
-            w.w = Math.max(160, Math.round(maxW + pad * 2));
-            w.h = Math.max(80, Math.round(sumH + headerH + pad * 2));
-          } else if (dir === "grid") {
-            const cols = Math.max(1, Number(w.style?.columns || 2));
-            const rowsCnt = Math.ceil(kids.length / cols);
-            const maxW = Math.max(...kids.map((k) => Number(k.w || 180)));
-            const maxH = Math.max(...kids.map((k) => Number(k.h || 80)));
-            w.w = Math.max(220, Math.round(cols * maxW + gap * Math.max(0, cols - 1) + pad * 2));
-            w.h = Math.max(120, Math.round(rowsCnt * maxH + gap * Math.max(0, rowsCnt - 1) + headerH + pad * 2));
-          } else {
-            const sumW = kids.reduce((acc, k) => acc + Number(k.w || 160), 0) + gap * Math.max(0, kids.length - 1);
-            const maxH = Math.max(...kids.map((k) => Number(k.h || 80)));
-            w.w = Math.max(200, Math.round(sumW + pad * 2));
-            w.h = Math.max(80, Math.round(maxH + headerH + pad * 2));
-          }
-        } else {
-          const maxR = Math.max(...kids.map((k) => Number(k.x || 0) + Number(k.w || 120)));
-          const maxB = Math.max(...kids.map((k) => Number(k.y || 0) + Number(k.h || 60)));
-          w.w = Math.max(180, Math.round(maxR + pad));
-          w.h = Math.max(100, Math.round(maxB + headerH + pad));
-        }
-        this._patchWidgetGeomDom(w);
-        this.renderCanvas();
-        this.renderInspector();
-        showToast(`容器已自适应为 ${w.w} × ${w.h}`, "ok");
+        this.adjustContainerSize(w.id);
       } else if (act === "break_layout") {
         const kids = this.widgets.filter((x) => x.parentId === w.id);
         this.snapshot("拆解容器布局");

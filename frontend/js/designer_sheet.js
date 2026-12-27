@@ -11222,6 +11222,10 @@ export class SheetDesigner {
           this._buildValueCountsSheet();
         } else if (cmd === "swapEdgeCols") {
           this._swapEdgeColsOrRows("col");
+        } else if (cmd === "removeDups") {
+          this._openRemoveDuplicatesModal();
+        } else if (cmd === "compareSheets") {
+          this._openCompareSheetsModal();
         }
       }
     });
@@ -13541,6 +13545,366 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(isCol ? `已互换 ${colToLetters(c1)} 列与 ${colToLetters(c2)} 列` : `已互换第 ${r1 + 1} 行与第 ${r2 + 1} 行`, "ok");
     return true;
+  }
+
+  /**
+   * 借鉴 Excel 数据→删除重复值 (Remove Duplicates)：
+   * 按选区全部列或首列识别重复行，保留首次出现行并紧凑上移下方全部行（单步撤销）
+   */
+  _removeDuplicateRowsInSelection(opts = {}) {
+    if (!this.sheet) return { ok: false, reason: "no_sheet", removedCount: 0, keptCount: 0 };
+    const hasHeader = opts.hasHeader !== false;
+    const keyMode = opts.keyMode === "first" ? "first" : "all";
+    const caseSensitive = Boolean(opts.caseSensitive);
+    const totalRows = Math.max(1, Number(this.sheet.rows || 14));
+    const totalCols = Math.max(1, Number(this.sheet.cols || 10));
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    let { r1, c1, r2, c2 } = this.normSel;
+    if (r1 === r2 && c1 === c2) {
+      // 单格选区时自动扩展至当前工作表全部非空数据范围
+      let maxR = 0; let maxC = 0;
+      Object.entries(cells).forEach(([k, v]) => {
+        if (v?.value === undefined || v?.value === null || String(v.value).trim() === "") return;
+        const [rr, cc] = k.split(",").map(Number);
+        if (rr > maxR) maxR = rr;
+        if (cc > maxC) maxC = cc;
+      });
+      r1 = 0; c1 = 0; r2 = maxR; c2 = maxC;
+    }
+    const startRow = hasHeader ? r1 + 1 : r1;
+    if (startRow > r2) {
+      showToast("数据行不足，无需删除重复项", "info");
+      return { ok: false, reason: "too_few_rows", removedCount: 0, keptCount: 0 };
+    }
+    const merges = Array.isArray(this.sheet.merges) ? this.sheet.merges : [];
+    const hasMergeConflict = merges.some((m) => Number(m.r1) <= r2 && Number(m.r2) >= startRow);
+    if (hasMergeConflict) {
+      showToast("选区行范围包含合并单元格，请先拆分后再执行去重", "warn");
+      return { ok: false, reason: "merge_conflict", removedCount: 0, keptCount: 0 };
+    }
+
+    const keyCols = keyMode === "first" ? [c1] : Array.from({ length: c2 - c1 + 1 }, (_, i) => c1 + i);
+    const seen = new Set();
+    const dupRowSet = new Set();
+    let keptCount = 0;
+    for (let r = startRow; r <= r2; r++) {
+      const parts = keyCols.map((c) => {
+        const raw = cells[`${r},${c}`]?.value;
+        const s = raw === undefined || raw === null ? "" : String(raw).trim();
+        return caseSensitive ? s : s.toLowerCase();
+      });
+      // 全空行不视为重复记录
+      if (parts.every((p) => p === "")) continue;
+      const sig = JSON.stringify(parts);
+      if (seen.has(sig)) dupRowSet.add(r);
+      else { seen.add(sig); keptCount++; }
+    }
+    if (!dupRowSet.size) {
+      showToast("未发现重复数据行", "info");
+      return { ok: true, removedCount: 0, keptCount };
+    }
+
+    this.snapshot(`删除重复行 (${dupRowSet.size} 行)`);
+    const rowShiftMap = new Map();
+    let nextR = 0;
+    for (let r = 0; r < totalRows; r++) {
+      if (dupRowSet.has(r)) continue;
+      rowShiftMap.set(r, nextR++);
+    }
+    const nextCells = {};
+    Object.entries(cells).forEach(([k, v]) => {
+      const [rr, cc] = k.split(",").map(Number);
+      if (!rowShiftMap.has(rr)) return;
+      nextCells[`${rowShiftMap.get(rr)},${cc}`] = v;
+    });
+    this.sheet.cells = nextCells;
+    if (this.sheet.rowHeights && typeof this.sheet.rowHeights === "object") {
+      const nextRh = {};
+      Object.entries(this.sheet.rowHeights).forEach(([rk, hv]) => {
+        const rn = Number(rk);
+        if (rowShiftMap.has(rn)) nextRh[rowShiftMap.get(rn)] = hv;
+      });
+      this.sheet.rowHeights = nextRh;
+    }
+    if (merges.length) {
+      this.sheet.merges = merges
+        .filter((m) => rowShiftMap.has(Number(m.r1)) && rowShiftMap.has(Number(m.r2)))
+        .map((m) => ({ ...m, r1: rowShiftMap.get(Number(m.r1)), r2: rowShiftMap.get(Number(m.r2)) }));
+    }
+    this.sheet.rows = Math.max(1, nextR);
+    this.sel = { r1, c1, r2: Math.max(r1, r2 - dupRowSet.size), c2 };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已删除 ${dupRowSet.size} 条重复行，保留 ${keptCount} 条唯一记录`, "ok");
+    return { ok: true, removedCount: dupRowSet.size, keptCount };
+  }
+
+  /** 打开 Excel 风格「删除重复行」紧凑确认弹窗 */
+  _openRemoveDuplicatesModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetRemoveDupsModal");
+    if (old) old.remove();
+    const { r1, c1, r2, c2 } = this.normSel;
+    const rangeTxt = r1 === r2 && c1 === c2
+      ? "整表数据区"
+      : `${colToLetters(c1)}${r1 + 1}:${colToLetters(c2)}${r2 + 1}`;
+    const mask = document.createElement("div");
+    mask.id = "sheetRemoveDupsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>删除重复行 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${rangeTxt})</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="srdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:74px;color:var(--text-secondary);">判定依据</label>
+            <select class="ctrl-select" id="srdKeyMode" style="flex:1;">
+              <option value="all">选区全部列完全相同</option>
+              <option value="first">仅按选区首列 (${colToLetters(c1)} 列) 去重</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:14px;padding-left:82px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="srdHasHdr" checked />跳过首行表头</label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="srdCase" />区分大小写</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="srdCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-danger" id="srdRun">确认删除重复行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#srdClose").onclick = close;
+    mask.querySelector("#srdCancel").onclick = close;
+    mask.querySelector("#srdCancel").focus();
+    mask.querySelector("#srdRun").onclick = () => {
+      this._removeDuplicateRowsInSelection({
+        hasHeader: mask.querySelector("#srdHasHdr").checked,
+        keyMode: mask.querySelector("#srdKeyMode").value,
+        caseSensitive: mask.querySelector("#srdCase").checked,
+      });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel Spreadsheet Compare：逐格比对两张工作表的单元格值/公式差异
+   */
+  _compareSheets(idxA = 0, idxB = 1) {
+    const sheets = this.report?.config?.sheets || [];
+    const sA = sheets[idxA];
+    const sB = sheets[idxB];
+    if (!sA || !sB || idxA === idxB) return null;
+    const cA = sA.cells || {};
+    const cB = sB.cells || {};
+    const keys = new Set([...Object.keys(cA), ...Object.keys(cB)]);
+    const coords = [...keys]
+      .map((k) => {
+        const [r, c] = k.split(",").map(Number);
+        return { k, r, c };
+      })
+      .filter((x) => Number.isFinite(x.r) && Number.isFinite(x.c))
+      .sort((a, b) => a.r - b.r || a.c - b.c);
+
+    const diffs = [];
+    let modified = 0; let onlyA = 0; let onlyB = 0;
+    const normVal = (cell) => {
+      if (!cell || cell.value === undefined || cell.value === null) return "";
+      return String(cell.value);
+    };
+    coords.forEach(({ k, r, c }) => {
+      const va = normVal(cA[k]);
+      const vb = normVal(cB[k]);
+      if (va === vb) return;
+      let kind = "modified";
+      if (va !== "" && vb === "") { kind = "only_a"; onlyA++; }
+      else if (va === "" && vb !== "") { kind = "only_b"; onlyB++; }
+      else { modified++; }
+      diffs.push({
+        r,
+        c,
+        addr: `${colToLetters(c)}${r + 1}`,
+        kind,
+        valA: va,
+        valB: vb,
+      });
+    });
+    return {
+      idxA,
+      idxB,
+      sheetA: sA.name || `Sheet${idxA + 1}`,
+      sheetB: sB.name || `Sheet${idxB + 1}`,
+      diffs,
+      summary: { total: diffs.length, modified, onlyA, onlyB },
+    };
+  }
+
+  /** 将跨表比对差异一键生成「差异比对」新工作表 */
+  _exportCompareDiffSheet(cmpRes) {
+    if (!cmpRes || !this.report?.config?.sheets) return null;
+    const sheets = this.report.config.sheets;
+    this.snapshot("导出跨表差异比对新表");
+    let name = "差异比对";
+    let seq = 2;
+    while (sheets.some((s) => s.name === name)) name = `差异比对${seq++}`;
+    const kindLbl = { modified: "值不同", only_a: `仅「${cmpRes.sheetA}」有`, only_b: `仅「${cmpRes.sheetB}」有` };
+    const outCells = {
+      "0,0": { value: "坐标", style: { bold: true, bg: "#EFF6FF", border: true, align: "center" } },
+      "0,1": { value: "差异类型", style: { bold: true, bg: "#EFF6FF", border: true, align: "center" } },
+      "0,2": { value: cmpRes.sheetA, style: { bold: true, bg: "#EFF6FF", border: true, align: "left" } },
+      "0,3": { value: cmpRes.sheetB, style: { bold: true, bg: "#EFF6FF", border: true, align: "left" } },
+    };
+    cmpRes.diffs.forEach((d, idx) => {
+      const r = idx + 1;
+      const bg = d.kind === "modified" ? "#FEF3C7" : (d.kind === "only_a" ? "#FEE2E2" : "#DCFCE7");
+      outCells[`${r},0`] = { value: d.addr, style: { border: true, align: "center", bold: true } };
+      outCells[`${r},1`] = { value: kindLbl[d.kind] || d.kind, style: { border: true, align: "center", bg } };
+      outCells[`${r},2`] = { value: d.valA, style: { border: true, align: "left" } };
+      outCells[`${r},3`] = { value: d.valB, style: { border: true, align: "left" } };
+    });
+    sheets.push({
+      name,
+      rows: Math.max(8, cmpRes.diffs.length + 3),
+      cols: 6,
+      colWidths: { 0: 84, 1: 130, 2: 180, 3: 180 },
+      rowHeights: {},
+      merges: [],
+      cells: outCells,
+      charts: [],
+      conditionalFormats: [],
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: cmpRes.diffs.length, c2: 3 };
+    this.renderAll?.();
+    showToast(`已生成「${name}」（共 ${cmpRes.diffs.length} 处差异）`, "ok");
+    return name;
+  }
+
+  /** 打开 Excel 风格「跨工作表单元格差异比对」弹窗 */
+  _openCompareSheetsModal() {
+    const sheets = this.report?.config?.sheets || [];
+    if (sheets.length < 2) {
+      showToast("当前工作簿少于 2 个工作表，无法执行表间比对", "info");
+      return;
+    }
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("sheetCompareModal");
+    if (old) old.remove();
+    const curA = this.activeSheetIdx || 0;
+    const curB = curA === 0 ? 1 : 0;
+    const optHtml = (selIdx) => sheets.map((s, i) => `<option value="${i}" ${i === selIdx ? "selected" : ""}>${escH(s.name || `Sheet${i + 1}`)}</option>`).join("");
+
+    const mask = document.createElement("div");
+    mask.id = "sheetCompareModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:660px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>跨工作表单元格差异比对</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">
+            <select class="ctrl-select" id="scmSheetA" style="width:150px;">${optHtml(curA)}</select>
+            <span style="color:var(--text-tertiary);font-weight:700;">VS</span>
+            <select class="ctrl-select" id="scmSheetB" style="width:150px;">${optHtml(curB)}</select>
+            <select class="ctrl-select" id="scmKindFilter" style="width:118px;">
+              <option value="">全部差异</option>
+              <option value="modified">仅值不同</option>
+              <option value="only_a">仅基准有</option>
+              <option value="only_b">仅对比有</option>
+            </select>
+            <span id="scmStat" class="mono" style="margin-left:auto;font-size:11.5px;color:var(--text-secondary);"></span>
+          </div>
+          <div id="scmTableWrap" style="max-height:340px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:4px;"></div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="scmExport">生成差异新表</button>
+          <button type="button" class="btn btn-xs" id="scmDone">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scmClose").onclick = close;
+    mask.querySelector("#scmDone").onclick = close;
+
+    const selA = mask.querySelector("#scmSheetA");
+    const selB = mask.querySelector("#scmSheetB");
+    const selKind = mask.querySelector("#scmKindFilter");
+    const statEl = mask.querySelector("#scmStat");
+    const wrap = mask.querySelector("#scmTableWrap");
+    let lastCmp = null;
+
+    const renderCmp = () => {
+      const iA = Number(selA.value);
+      const iB = Number(selB.value);
+      if (iA === iB) {
+        lastCmp = null;
+        statEl.textContent = "—";
+        wrap.innerHTML = `<div style="padding:18px;text-align:center;color:var(--text-tertiary);font-size:12px;">请选择两个不同的工作表</div>`;
+        return;
+      }
+      lastCmp = this._compareSheets(iA, iB);
+      const s = lastCmp.summary;
+      statEl.textContent = `差异 ${s.total} (改 ${s.modified} / 仅A ${s.onlyA} / 仅B ${s.onlyB})`;
+      const fk = selKind.value;
+      const rows = fk ? lastCmp.diffs.filter((d) => d.kind === fk) : lastCmp.diffs;
+      if (!rows.length) {
+        wrap.innerHTML = `<div style="padding:18px;text-align:center;color:var(--text-tertiary);font-size:12px;">两表完全一致</div>`;
+        return;
+      }
+      const badgeMap = { modified: "值不同", only_a: "仅基准", only_b: "仅对比" };
+      wrap.innerHTML = `
+        <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+          <thead>
+            <tr>
+              <th style="padding:4px 6px;width:58px;text-align:center;vertical-align:middle;">坐标</th>
+              <th style="padding:4px 6px;width:66px;text-align:center;vertical-align:middle;">类型</th>
+              <th style="padding:4px 6px;text-align:left;vertical-align:middle;">${escH(lastCmp.sheetA)}</th>
+              <th style="padding:4px 6px;text-align:left;vertical-align:middle;">${escH(lastCmp.sheetB)}</th>
+              <th style="padding:4px 6px;width:74px;text-align:center;vertical-align:middle;">定位</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.slice(0, 200).map((d) => `
+              <tr>
+                <td class="mono" style="padding:3px 6px;text-align:center;font-weight:700;vertical-align:middle;">${d.addr}</td>
+                <td style="padding:3px 6px;text-align:center;vertical-align:middle;"><span class="badge" style="font-size:10.5px;">${badgeMap[d.kind]}</span></td>
+                <td class="mono" style="padding:3px 6px;vertical-align:middle;">${escH(d.valA || "—")}</td>
+                <td class="mono" style="padding:3px 6px;vertical-align:middle;">${escH(d.valB || "—")}</td>
+                <td style="padding:3px 6px;text-align:center;vertical-align:middle;white-space:nowrap;">
+                  <button type="button" class="btn btn-xs" data-scm-jump="${iA}:${d.r}:${d.c}" title="跳到基准表">A</button>
+                  <button type="button" class="btn btn-xs" data-scm-jump="${iB}:${d.r}:${d.c}" title="跳到对比表">B</button>
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>`;
+      wrap.querySelectorAll("[data-scm-jump]").forEach((btn) => {
+        btn.onclick = () => {
+          const [si, rr, cc] = btn.dataset.scmJump.split(":").map(Number);
+          this.activeSheetIdx = si;
+          this.sel = { r1: rr, c1: cc, r2: rr, c2: cc };
+          this.renderAll?.();
+          close();
+        };
+      });
+    };
+
+    selA.onchange = renderCmp;
+    selB.onchange = renderCmp;
+    selKind.onchange = renderCmp;
+    mask.querySelector("#scmExport").onclick = () => {
+      if (!lastCmp || !lastCmp.diffs.length) { showToast("暂无可导出的差异项", "info"); return; }
+      this._exportCompareDiffSheet(lastCmp);
+      close();
+    };
+    renderCmp();
   }
 
   /**
