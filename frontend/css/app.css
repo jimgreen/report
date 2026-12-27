@@ -13314,3 +13314,121 @@ td.is-cell-editable:hover {
 .doc-outline-item.is-folded .doc-outline-txt {
   color: var(--accent);
 }
+
+/* ==================== 第 4 轮：Excel 公式监视窗口 / Qt Alt 测距标尺 / 隐藏组件胶囊 ==================== */
+.rpt-watch-drawer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-strong, var(--border-subtle));
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+}
+.rpt-watch-head {
+  height: 28px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.rpt-watch-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rpt-watch-body {
+  max-height: 136px;
+  overflow-y: auto;
+}
+.rpt-watch-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.rpt-watch-tbl th,
+.rpt-watch-tbl td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+  text-align: left;
+  height: 26px;
+}
+.rpt-watch-tbl th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-weight: 600;
+  z-index: 1;
+}
+.rpt-watch-row {
+  cursor: pointer;
+}
+.rpt-watch-row:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.rpt-watch-row td.is-err {
+  color: #EF4444;
+}
+.rpt-watch-raw {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.bi-hidden-pill {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.14);
+  color: #F59E0B;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.bi-hidden-pill:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+.bi-alt-measure-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 95;
+  overflow: visible;
+}
+.bi-alt-measure-svg {
+  position: absolute;
+  inset: 0;
+  stroke: #F43F5E;
+  stroke-width: 1.25;
+  stroke-dasharray: 3 2;
+  fill: none;
+}
+.bi-alt-measure-tgt {
+  position: absolute;
+  border: 1px solid #F43F5E;
+  background: rgba(244, 63, 94, 0.06);
+  box-sizing: border-box;
+}
+.bi-alt-measure-pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #F43F5E;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(244, 63, 94, 0.35);
+}

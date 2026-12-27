@@ -687,6 +687,7 @@
                   </div>
                   <div class="rib-stack">
                     <label class="rib-chk" title="在设计网格实时显示静态公式的计算结果（取消勾选可查看全部公式原文）"><input type="checkbox" id="chkRptEvalPreview" checked /> 显示计算值</label>
+                    <button type="button" class="rib-sm-btn" id="btnRptWatchWindow" data-rrib-cmd="watchWindow" title="打开/收起跨 Sheet 实时公式监视窗口">监视窗口</button>
                   </div>
                 </div>
               </div>
@@ -885,6 +886,7 @@
             </div>
 
             <div class="sheet-viewport" id="rptGridViewport" tabindex="0"></div>
+            <div class="rpt-watch-drawer" id="rptWatchDrawer" style="display:none;"></div>
             <div class="rpt-live-widgets-bar" id="rptLiveWidgetsBar" style="display:none;"></div>
             <div class="sheet-bottom-bar">
               <div class="sheet-tabs-bar" id="rptSheetTabs"></div>
@@ -1124,7 +1126,7 @@
                 </div>
               </details>
               <details class="doc-ds-acc" id="docSecOutline">
-                <summary><span style="display:inline-flex;align-items:center;gap:5px;"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#10B981;" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>文档大纲</span><span class="doc-out-head-acts"><button type="button" class="doc-out-act" id="btnDocFoldAll" title="折叠全部章节">▸</button><button type="button" class="doc-out-act" id="btnDocUnfoldAll" title="展开全部章节">▾</button></span></summary>
+                <summary><span style="display:inline-flex;align-items:center;gap:5px;"><svg class="wlib-grp-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#10B981;" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>文档大纲</span><span class="doc-out-head-acts"><button type="button" class="doc-out-act" id="btnDocBookmarks" title="书签导航与管理">🔖</button><button type="button" class="doc-out-act" id="btnDocFoldAll" title="折叠全部章节">▸</button><button type="button" class="doc-out-act" id="btnDocUnfoldAll" title="展开全部章节">▾</button></span></summary>
                 <div class="doc-outline-list" id="docOutlineList" style="padding:4px 2px;"></div>
               </details>
               <details class="doc-ds-acc" id="docSecComments">
@@ -1418,7 +1420,11 @@
                   </button>
                   <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rib-cmd="hyperlink" title="为选中文字或光标处插入超链接">超链接</button>
-                    <button type="button" class="rib-sm-btn" data-rib-cmd="insBookmark" title="在当前段落标记书签锚点">书签</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="insBookmark" title="在当前段落标记书签锚点">设书签</button>
+                  </div>
+                  <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="manageBookmarks" title="查看全文书签并一键跳转或删除">书签管理</button>
+                    <button type="button" class="rib-sm-btn" data-rib-cmd="textToTable" title="按分隔符将当前多行文本一键转换为可编辑表格">文本转表</button>
                   </div>
                   <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rib-cmd="insAttachment" title="插入本地文件附件（Base64 嵌入可下载）">附件</button>

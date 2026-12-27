@@ -496,3 +496,162 @@ console.log("ROUND3_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-3 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND3_ALL_PASS" in res.stdout
+
+
+def test_round4_watch_window_text_to_table_bookmarks_and_qt_measure_runtime():
+    """第 4 轮真运行态测试：Excel 跨 Sheet 监视窗口、Word 文本转表格与书签管理、Qt 同类型全选/隐藏恢复/Alt 像素测距"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'id="btnRptWatchWindow"' in html and 'id="rptWatchDrawer"' in html
+    assert 'id="btnDocBookmarks"' in html and 'data-rib-cmd="textToTable"' in html
+    assert 'data-rib-cmd="manageBookmarks"' in html
+    assert "Alt + 悬停" in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Excel 跨 Sheet 公式监视窗口（Watch Window）
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.report = {
+  config: {
+    sheets: [
+      { name: "数据源", rows: 10, cols: 5, cells: { "0,0": { value: 100 }, "1,0": { value: 250 } } },
+      { name: "汇总表", rows: 10, cols: 5, cells: { "0,0": { value: "=数据源!A1+数据源!A2" } } },
+    ],
+  },
+};
+rpt.activeSheetIdx = 0;
+assert.equal(rpt.addWatchCell(1, 0, 0), true);
+assert.equal(rpt.addWatchCell(1, 0, 0), false); // 去重
+let entries = rpt._computeWatchEntries();
+assert.equal(entries.length, 1);
+assert.equal(entries[0].sheetName, "汇总表");
+assert.equal(entries[0].addr, "A1");
+assert.equal(Number(entries[0].displayValue), 350);
+// 在 Sheet0 修改参数后，监视窗口跨 Sheet 实时刷新最新值
+rpt.report.config.sheets[0].cells["0,0"].value = 400;
+entries = rpt._computeWatchEntries();
+assert.equal(Number(entries[0].displayValue), 650);
+
+// 2. Word 文本转表格 + 书签导航采集
+const doc = new docMod.DocDesigner({});
+const tbl1 = doc._parseLinesToStaticTableBlock([
+  "指标名称 | 当前值 | 单位",
+  "有功出力 | 220.5 | MW",
+  "负载率 | 78.2 | %",
+], "auto", true);
+assert.ok(tbl1 && tbl1.type === "table");
+assert.equal(tbl1.staticGrid.rows, 3);
+assert.equal(tbl1.staticGrid.cols, 3);
+assert.equal(tbl1.staticGrid.cells["0,0"].style.bold, true);
+assert.equal(tbl1.staticGrid.cells["1,1"].display, "220.5");
+
+const tbl2 = doc._parseLinesToStaticTableBlock([
+  "电压等级：220kV",
+  "责任值长：张工",
+], "colon", false);
+assert.equal(tbl2.staticGrid.rows, 2);
+assert.equal(tbl2.staticGrid.cols, 2);
+assert.equal(tbl2.staticGrid.cells["0,1"].display, "220kV");
+
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "b1", type: "heading", level: 1, text: "运行概览", bookmark: "bm_overview" },
+    { id: "b2", type: "paragraph", text: "普通正文" },
+    { id: "b3", type: "paragraph", text: "关键结论段落", bookmark: "bm_conclusion" },
+  ],
+};
+const bms = doc._collectBookmarks();
+assert.equal(bms.length, 2);
+assert.equal(bms[0].name, "bm_overview");
+assert.equal(bms[1].blockId, "b3");
+
+// 3. Qt 同类型组件全选 + 隐藏恢复 + Alt 悬停像素测距纯算法
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderLayers = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 4,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    pages: [{
+      name: "监控页",
+      widgets: [
+        { id: "k1", type: "kpi", title: "KPI1", x: 100, y: 100, w: 200, h: 80, visible: true, style: {} },
+        { id: "k2", type: "kpi", title: "KPI2", x: 340, y: 100, w: 200, h: 80, visible: true, style: {} },
+        { id: "k3", type: "kpi", title: "KPI3隐藏", x: 580, y: 100, w: 200, h: 80, visible: false, style: {} },
+        { id: "b1", type: "ctrl_button", title: "按钮", x: 100, y: 240, w: 120, h: 36, visible: true, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+assert.equal(scr.selectSameTypeWidgets(scr.widgets[0]), 2);
+assert.equal(scr.multiSelected.has("k1") && scr.multiSelected.has("k2"), true);
+assert.equal(scr.multiSelected.has("k3"), false);
+
+assert.equal(scr.restoreAllHiddenWidgets(), 1);
+assert.equal(scr.widgets.find((x) => x.id === "k3").visible, true);
+
+// Alt 测距：k1(100..300) 与 k2(340..540) 水平净距 40px
+const gPair = scr._computeDistanceGuides(
+  { x: 100, y: 100, w: 200, h: 80 },
+  { x: 340, y: 100, w: 200, h: 80 }
+);
+assert.ok(gPair.some((g) => g.axis === "h" && g.dist === 40));
+// 与画布 1280x740 的四边距：左100 / 右980 / 上100 / 下560
+const gCanvas = scr._computeDistanceGuides(
+  { x: 100, y: 100, w: 200, h: 80 },
+  { x: 0, y: 0, w: 1280, h: 740, isCanvas: true }
+);
+assert.equal(gCanvas.length, 4);
+assert.ok(gCanvas.some((g) => g.axis === "h" && g.dist === 100));
+assert.ok(gCanvas.some((g) => g.axis === "h" && g.dist === 980));
+assert.ok(gCanvas.some((g) => g.axis === "v" && g.dist === 560));
+
+console.log("ROUND4_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-4 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND4_ALL_PASS" in res.stdout

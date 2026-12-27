@@ -867,8 +867,23 @@ export class ScreenDesigner {
     });
     window.addEventListener("keyup", (e) => {
       if (e.code === "Space") this._spaceDown = false;
+      if (e.key === "Alt") this._clearAltMeasureOverlay();
     });
-    window.addEventListener("blur", () => { this._spaceDown = false; });
+    window.addEventListener("blur", () => {
+      this._spaceDown = false;
+      this._clearAltMeasureOverlay();
+    });
+    const biCanvasEl = document.getElementById("biCanvas");
+    if (biCanvasEl) {
+      biCanvasEl.addEventListener("mousemove", (e) => {
+        if (!e.altKey || e.buttons !== 0 || this.interactiveTestMode || !this.selectedWidget) {
+          if (this._altMeasureActive) this._clearAltMeasureOverlay();
+          return;
+        }
+        this._updateAltHoverMeasure(e);
+      });
+      biCanvasEl.addEventListener("mouseleave", () => this._clearAltMeasureOverlay());
+    }
 
     document.getElementById("btnBiUndo").addEventListener("click", () => this.undo());
     document.getElementById("btnBiRedo").addEventListener("click", () => this.redo());
@@ -2657,9 +2672,11 @@ export class ScreenDesigner {
     const testVarMonHtml = this.interactiveTestMode
       ? `<span class="bi-dlg-bar-sep"></span><button type="button" class="bi-dlg-pill ${this._varMonitorOpen ? "active" : ""}" id="btnBiVarMonitor" title="查看与实时修改当前本屏/全局内存变量">📦 内存变量监视</button>`
       : "";
+    const hiddenCnt = (this.widgets || []).filter((w) => w.visible === false).length;
     const zoomPct = Math.round((this.zoom || 0.8) * 100);
     const statusZoomHtml = `
       <span class="bi-bottom-status">
+        <button type="button" class="bi-hidden-pill" id="btnBiShowHidden" style="${hiddenCnt > 0 ? "" : "display:none;"}" title="点击一键恢复显示本页全部已隐藏组件（可撤销）">👁 隐藏 ${hiddenCnt}</button>
         <span class="bi-bottom-geom mono" id="biBottomGeomHud">${this._formatBottomGeomText()}</span>
         <span class="bi-bottom-zoom">
           <button type="button" class="bi-bz-btn" id="btnBiZoomOut" title="缩小 (Ctrl+-)">−</button>
@@ -2674,6 +2691,7 @@ export class ScreenDesigner {
         .map((p, i) => `<button class="sheet-tab ${i === this.activePageIdx ? "active" : ""}" data-pidx="${i}">${_escTab(p.name)}</button>`)
         .join("") + `<button class="btn btn-xs" id="btnBiAddPage">${t("bi.addPage")}</button>${dlgBarHtml}${testVarMonHtml}${statusZoomHtml}`;
     document.getElementById("btnBiVarMonitor")?.addEventListener("click", () => this.toggleVarMonitorPanel());
+    document.getElementById("btnBiShowHidden")?.addEventListener("click", () => this.restoreAllHiddenWidgets());
     document.getElementById("btnBiZoomOut")?.addEventListener("click", () => {
       this.setZoom(Math.max(0.25, Number(((this.zoom || 0.8) - 0.1).toFixed(2))), { mode: "custom" });
     });
@@ -3136,16 +3154,170 @@ export class ScreenDesigner {
     return `画布 ${c.width || 1280}×${c.height || 740}`;
   }
 
-  /** 轻量同步大屏底栏坐标与缩放滑块数值（零重绘） */
+  /** 轻量同步大屏底栏坐标、隐藏组件计数胶囊与缩放滑块数值（零重绘） */
   _syncBottomStatusBar() {
     const hud = document.getElementById("biBottomGeomHud");
     if (hud) hud.textContent = this._formatBottomGeomText();
+    const hidBtn = document.getElementById("btnBiShowHidden");
+    if (hidBtn) {
+      const hiddenCnt = (this.widgets || []).filter((w) => w.visible === false).length;
+      hidBtn.style.display = hiddenCnt > 0 ? "" : "none";
+      if (hiddenCnt > 0) hidBtn.textContent = `👁 隐藏 ${hiddenCnt}`;
+    }
     const pct = Math.round((this.zoom || 0.8) * 100);
     const pctBtn = document.getElementById("btnBiZoomPct");
     if (pctBtn) pctBtn.textContent = `${pct}%`;
     const slider = document.getElementById("biZoomSlider");
     if (slider) slider.value = String(Math.max(25, Math.min(200, pct)));
     document.getElementById("btnBiZoomFit")?.classList.toggle("active", this.zoomMode === "fit");
+  }
+
+  /** 一键恢复显示当前页全部隐藏组件（带撤销快照） */
+  restoreAllHiddenWidgets() {
+    const hiddenWs = (this.widgets || []).filter((w) => w.visible === false);
+    if (!hiddenWs.length) return 0;
+    this.snapshot(`恢复 ${hiddenWs.length} 个隐藏组件`);
+    hiddenWs.forEach((w) => { w.visible = true; });
+    this.renderAll();
+    showToast(`已恢复显示 ${hiddenWs.length} 个隐藏组件`, "ok");
+    return hiddenWs.length;
+  }
+
+  /**
+   * 借鉴 Qt Designer 批量同类选择：选中当前页同类型全部可见组件（优先同父容器，若仅 1 个则扩展至整页）
+   * @param {object} baseWidget
+   */
+  selectSameTypeWidgets(baseWidget = null) {
+    const refW = baseWidget || this.selectedWidget;
+    if (!refW) return 0;
+    const visSame = (this.widgets || []).filter((x) => x.visible !== false && x.type === refW.type);
+    const sameParent = visSame.filter((x) => (x.parentId || null) === (refW.parentId || null));
+    const hits = sameParent.length >= 2 ? sameParent : visSame;
+    if (!hits.length) return 0;
+    this.selectedId = refW.id;
+    if (hits.length >= 2) {
+      this.multiSelected = new Set(hits.map((x) => x.id));
+    } else {
+      this.multiSelected.clear();
+    }
+    this._syncSelectionVisuals?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    this._syncGroupToolbarButtons?.();
+    showToast(`已选中 ${hits.length} 个同类型组件 (${refW.type})`, "ok");
+    return hits.length;
+  }
+
+  /**
+   * 借鉴 Figma / Qt Designer Alt 悬停测距：计算源矩形与目标矩形（或画布）之间的精确像素净距标尺线
+   * @param {{x:number,y:number,w:number,h:number}} src
+   * @param {{x:number,y:number,w:number,h:number,isCanvas?:boolean}} tgt
+   */
+  _computeDistanceGuides(src, tgt) {
+    if (!src || !tgt) return [];
+    const lines = [];
+    const sr = src.x + src.w;
+    const sb = src.y + src.h;
+    const tr = tgt.x + tgt.w;
+    const tb = tgt.y + tgt.h;
+    const smx = src.x + src.w / 2;
+    const smy = src.y + src.h / 2;
+
+    if (tgt.isCanvas) {
+      if (src.x > 0) lines.push({ axis: "h", x1: 0, y1: smy, x2: src.x, y2: smy, dist: Math.round(src.x) });
+      if (tr > sr) lines.push({ axis: "h", x1: sr, y1: smy, x2: tr, y2: smy, dist: Math.round(tr - sr) });
+      if (src.y > 0) lines.push({ axis: "v", x1: smx, y1: 0, x2: smx, y2: src.y, dist: Math.round(src.y) });
+      if (tb > sb) lines.push({ axis: "v", x1: smx, y1: sb, x2: smx, y2: tb, dist: Math.round(tb - sb) });
+      return lines;
+    }
+
+    const overlapYTop = Math.max(src.y, tgt.y);
+    const overlapYBot = Math.min(sb, tb);
+    const midY = overlapYBot > overlapYTop ? (overlapYTop + overlapYBot) / 2 : smy;
+
+    const overlapXLeft = Math.max(src.x, tgt.x);
+    const overlapXRight = Math.min(sr, tr);
+    const midX = overlapXRight > overlapXLeft ? (overlapXLeft + overlapXRight) / 2 : smx;
+
+    // 水平净距（分离或包含内边距）
+    if (tgt.x >= sr) {
+      lines.push({ axis: "h", x1: sr, y1: midY, x2: tgt.x, y2: midY, dist: Math.round(tgt.x - sr) });
+    } else if (src.x >= tr) {
+      lines.push({ axis: "h", x1: tr, y1: midY, x2: src.x, y2: midY, dist: Math.round(src.x - tr) });
+    } else {
+      const dLeft = Math.round(Math.abs(src.x - tgt.x));
+      const dRight = Math.round(Math.abs(sr - tr));
+      if (dLeft > 0) lines.push({ axis: "h", x1: Math.min(src.x, tgt.x), y1: midY, x2: Math.max(src.x, tgt.x), y2: midY, dist: dLeft });
+      if (dRight > 0) lines.push({ axis: "h", x1: Math.min(sr, tr), y1: midY, x2: Math.max(sr, tr), y2: midY, dist: dRight });
+    }
+
+    // 垂直净距（分离或包含内边距）
+    if (tgt.y >= sb) {
+      lines.push({ axis: "v", x1: midX, y1: sb, x2: midX, y2: tgt.y, dist: Math.round(tgt.y - sb) });
+    } else if (src.y >= tb) {
+      lines.push({ axis: "v", x1: midX, y1: tb, x2: midX, y2: src.y, dist: Math.round(src.y - tb) });
+    } else {
+      const dTop = Math.round(Math.abs(src.y - tgt.y));
+      const dBot = Math.round(Math.abs(sb - tb));
+      if (dTop > 0) lines.push({ axis: "v", x1: midX, y1: Math.min(src.y, tgt.y), x2: midX, y2: Math.max(src.y, tgt.y), dist: dTop });
+      if (dBot > 0) lines.push({ axis: "v", x1: midX, y1: Math.min(sb, tb), x2: midX, y2: Math.max(sb, tb), dist: dBot });
+    }
+    return lines.filter((l) => l.dist > 0);
+  }
+
+  _clearAltMeasureOverlay() {
+    this._altMeasureActive = false;
+    document.getElementById("biAltMeasureLayer")?.remove();
+  }
+
+  _updateAltHoverMeasure(e) {
+    const canvas = document.getElementById("biCanvas");
+    const selW = this.selectedWidget;
+    if (!canvas || !selW) { this._clearAltMeasureOverlay(); return; }
+    const selEl = canvas.querySelector(`.bi-widget[data-wid="${CSS.escape(selW.id)}"]`);
+    if (!selEl) { this._clearAltMeasureOverlay(); return; }
+    const z = this.zoom || 1;
+    const cRect = canvas.getBoundingClientRect();
+    const toLocal = (r) => ({
+      x: (r.left - cRect.left) / z,
+      y: (r.top - cRect.top) / z,
+      w: r.width / z,
+      h: r.height / z,
+    });
+    const srcRect = toLocal(selEl.getBoundingClientRect());
+    const hoverEl = e.target.closest?.(".bi-widget[data-wid]");
+    const tgtRect = hoverEl && hoverEl.dataset.wid !== selW.id
+      ? toLocal(hoverEl.getBoundingClientRect())
+      : { x: 0, y: 0, w: cRect.width / z, h: cRect.height / z, isCanvas: true };
+
+    const guides = this._computeDistanceGuides(srcRect, tgtRect);
+    if (!guides.length) { this._clearAltMeasureOverlay(); return; }
+
+    this._altMeasureActive = true;
+    let layer = document.getElementById("biAltMeasureLayer");
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.id = "biAltMeasureLayer";
+      layer.className = "bi-alt-measure-layer";
+      canvas.appendChild(layer);
+    }
+    const cw = Math.round(cRect.width / z);
+    const ch = Math.round(cRect.height / z);
+    const svgLines = guides.map((g) => {
+      const cap = g.axis === "h"
+        ? `<line x1="${g.x1}" y1="${g.y1 - 4}" x2="${g.x1}" y2="${g.y1 + 4}" /><line x1="${g.x2}" y1="${g.y2 - 4}" x2="${g.x2}" y2="${g.y2 + 4}" />`
+        : `<line x1="${g.x1 - 4}" y1="${g.y1}" x2="${g.x1 + 4}" y2="${g.y1}" /><line x1="${g.x2 - 4}" y1="${g.y2}" x2="${g.x2 + 4}" y2="${g.y2}" />`;
+      return `<line x1="${g.x1}" y1="${g.y1}" x2="${g.x2}" y2="${g.y2}" />${cap}`;
+    }).join("");
+    const badges = guides.map((g) => {
+      const lx = Math.round((g.x1 + g.x2) / 2);
+      const ly = Math.round((g.y1 + g.y2) / 2);
+      return `<span class="bi-alt-measure-pill mono" style="left:${lx}px;top:${ly}px;">${g.dist}px</span>`;
+    }).join("");
+    const tgtBox = !tgtRect.isCanvas
+      ? `<div class="bi-alt-measure-tgt" style="left:${tgtRect.x}px;top:${tgtRect.y}px;width:${tgtRect.w}px;height:${tgtRect.h}px;"></div>`
+      : "";
+    layer.innerHTML = `${tgtBox}<svg class="bi-alt-measure-svg" width="${cw}" height="${ch}" viewBox="0 0 ${cw} ${ch}">${svgLines}</svg>${badges}`;
   }
 
   /** 统一缩放入口（顶部下拉 / 滚轮 / 右下角 HUD 全部收口于此） */
@@ -4873,6 +5045,9 @@ export class ScreenDesigner {
       { id: "cut", label: hasMulti ? `剪切选中 (${selList.length})` : "剪切组件", kbd: "Ctrl+X" },
       { id: "paste", label: "粘贴组件", kbd: "Ctrl+V" },
       { id: "dup", label: "就地复刻", kbd: "Ctrl+D" },
+      ...((this.widgets || []).filter((x) => x.visible !== false && x.type === w.type).length >= 2
+        ? [{ id: "select_same_type", label: `⊞ 选中同类型组件 (${(this.widgets || []).filter((x) => x.visible !== false && x.type === w.type).length} 个)` }]
+        : []),
       ...((this.pages || []).length >= 2 ? [
         { id: "copy_to_page", label: "⧉ 复制到其他子页…" },
         { id: "move_to_page", label: "↗ 移动到其他子页…" },
@@ -5140,6 +5315,8 @@ export class ScreenDesigner {
         this.pasteFromClipboard(null);
       } else if (act === "dup") {
         this.duplicateSelected();
+      } else if (act === "select_same_type") {
+        this.selectSameTypeWidgets(w);
       } else if (act === "copy_to_page") {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         this.openTransferToPageModal("copy");

@@ -112,6 +112,8 @@ export class SheetDesigner {
     this._inlineFinishFn = null;
     this.undoStack = [];
     this.redoStack = [];
+    this._watchList = [];
+    this._watchWindowOpen = false;
     this._bound = false;
   }
 
@@ -1145,6 +1147,9 @@ export class SheetDesigner {
 
   async loadReport(id) {
     this._closePythonFormulaWin();
+    this._watchList = [];
+    this._watchWindowOpen = false;
+    this._renderWatchWindow();
     try {
       this.report = await api.getReport(id);
       if (!this.report.config || !Array.isArray(this.report.config.sheets) || !this.report.config.sheets.length) {
@@ -5661,6 +5666,7 @@ export class SheetDesigner {
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         ...(String(curCell?.value ?? "").trim().startsWith("=") ? [{ ico: "format", id: "evalFormula", label: "公式求值检查..." }] : []),
+        { ico: "format", id: "addWatch", label: "添加至监视窗口" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
@@ -5713,6 +5719,7 @@ export class SheetDesigner {
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         ...(String(curCell?.value ?? "").trim().startsWith("=") ? [{ ico: "format", id: "evalFormula", label: "公式求值检查..." }] : []),
+        { ico: "format", id: "addWatch", label: "添加至监视窗口" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
@@ -5826,6 +5833,7 @@ export class SheetDesigner {
         { ico: "brush", id: "formatPainter", label: "格式刷(O)" },
         { ico: "format", id: "openCellFormat", label: "设置单元格格式(F)...", kbd: "Ctrl+1" },
         ...(String(curCell?.value ?? "").trim().startsWith("=") ? [{ ico: "format", id: "evalFormula", label: "公式求值检查..." }] : []),
+        { ico: "format", id: "addWatch", label: "添加至监视窗口" },
         { ico: "format", id: "openRichText", label: "局部富文本编辑..." },
         { ico: "format", id: "openPyFormula", label: "Python 语句公式 (=PY)..." },
         { ico: "format", id: "openPyFormulaAi", label: "✦ AI 生成 Python 公式..." },
@@ -6138,6 +6146,7 @@ export class SheetDesigner {
           case "toggleAutoFilter": this._toggleAutoFilter(); break;
           case "openCellFormat": this._openCellFormatModal(); break;
           case "evalFormula": this._openEvaluateFormulaModal(); break;
+          case "addWatch": this.addWatchSelection(); break;
           case "openRichText": this._openCellRichTextModal(r1, c1); break;
           case "openPyFormula": this.openPythonFormulaModal(); break;
           case "openPyFormulaAi":
@@ -8637,6 +8646,7 @@ export class SheetDesigner {
     this._mountGridOverlayWidgets(vp);
     if (this.pageBreakPreviewMode) this._renderPageBreakWatermarks(vp, breakRow, breakCol);
     if (this._traceArrows) this._renderTraceArrowsSvg(vp);
+    if (this._watchWindowOpen) this._renderWatchWindow();
 
     // 绑定行折叠组 [-]/[+] 按钮与列头自动筛选按钮
     vp.querySelectorAll("[data-rg-toggle]").forEach((btn) => {
@@ -11122,6 +11132,8 @@ export class SheetDesigner {
           this._openFormulaErrorCheckModal();
         } else if (cmd === "evalFormula") {
           this._openEvaluateFormulaModal();
+        } else if (cmd === "watchWindow") {
+          this.toggleWatchWindow();
         } else if (cmd === "recalcSheet") {
           this.evalPreviewMode = true;
           const chk = $("chkRptEvalPreview");
@@ -13348,6 +13360,186 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel「监视窗口 (Watch Window)」：添加指定工作表的单元格到实时监视列表
+   * @param {number} sheetIdx
+   * @param {number} r
+   * @param {number} c
+   */
+  addWatchCell(sheetIdx, r, c) {
+    const sheets = this.report?.config?.sheets || [];
+    const sIdx = Math.max(0, Math.min(sheets.length - 1, Number(sheetIdx ?? this.activeSheetIdx ?? 0)));
+    const sh = sheets[sIdx];
+    if (!sh) return false;
+    const rr = Math.max(0, Number(r || 0));
+    const cc = Math.max(0, Number(c || 0));
+    const exists = this._watchList.some((it) => it.sheetIdx === sIdx && it.r === rr && it.c === cc);
+    if (exists) return false;
+    this._watchList.push({ sheetIdx: sIdx, sheetName: sh.name || `Sheet${sIdx + 1}`, r: rr, c: cc });
+    return true;
+  }
+
+  /** 将当前选区（最多 12 个单元格）批量添加至公式监视窗口并自动展开 */
+  addWatchSelection() {
+    if (!this.sheet) return 0;
+    const { r1, c1, r2, c2 } = this.normSel;
+    let added = 0;
+    const maxBatch = 12;
+    for (let rr = r1; rr <= r2 && added < maxBatch; rr++) {
+      for (let cc = c1; cc <= c2 && added < maxBatch; cc++) {
+        if (this.addWatchCell(this.activeSheetIdx, rr, cc)) added++;
+      }
+    }
+    this._watchWindowOpen = true;
+    this._renderWatchWindow();
+    if (added > 0) showToast(`已添加 ${added} 个单元格至监视窗口`, "ok");
+    else showToast("选中单元格已在监视窗口中", "info");
+    return added;
+  }
+
+  /** 切换跨 Sheet 公式监视窗口显示状态 */
+  toggleWatchWindow(forceOpen = null) {
+    this._watchWindowOpen = forceOpen === null ? !this._watchWindowOpen : Boolean(forceOpen);
+    if (this._watchWindowOpen && !this._watchList.length && this.sheet) {
+      const { r1, c1 } = this.normSel;
+      this.addWatchCell(this.activeSheetIdx, r1, c1);
+    }
+    this._renderWatchWindow();
+  }
+
+  /** 纯计算：跨 Sheet 实时求值所有受监视单元格的当前值与公式原文 */
+  _computeWatchEntries() {
+    const sheets = this.report?.config?.sheets || [];
+    const evalMemo = new Map();
+    return (this._watchList || []).map((item, idx) => {
+      let sIdx = item.sheetIdx;
+      let sh = sheets[sIdx];
+      if (!sh || (item.sheetName && sh.name !== item.sheetName)) {
+        const foundIdx = sheets.findIndex((s) => s.name === item.sheetName);
+        if (foundIdx >= 0) { sIdx = foundIdx; sh = sheets[foundIdx]; }
+      }
+      const addr = toA1(item.r, item.c);
+      if (!sh) {
+        return {
+          idx, sheetIdx: sIdx, sheetName: item.sheetName || "—", r: item.r, c: item.c, addr,
+          raw: "", displayValue: "#REF!", isFormula: false, status: "error",
+        };
+      }
+      const raw = (sh.cells || {})[`${item.r},${item.c}`]?.value ?? "";
+      const rawStr = String(raw);
+      const isFormula = rawStr.startsWith("=");
+      let displayValue = rawStr === "" ? "—" : rawStr;
+      let status = "ok";
+      if (isFormula) {
+        if (/^=(?:PY|PYTHON)\b/i.test(rawStr)) {
+          displayValue = "[Python 公式]";
+          status = "dynamic";
+        } else {
+          const ev = this._evalDesignStaticFormula(rawStr, 0, sh, evalMemo);
+          if (typeof ev === "string" && ev.startsWith("#")) {
+            displayValue = ev;
+            status = "error";
+          } else if (ev === null || ev === undefined) {
+            displayValue = rawStr.includes("#{") ? "[动态绑定]" : rawStr;
+            status = "dynamic";
+          } else {
+            displayValue = String(ev);
+          }
+        }
+      }
+      return {
+        idx,
+        sheetIdx: sIdx,
+        sheetName: sh.name || `Sheet${sIdx + 1}`,
+        r: item.r,
+        c: item.c,
+        addr,
+        raw: rawStr,
+        displayValue,
+        isFormula,
+        status,
+      };
+    });
+  }
+
+  /** 渲染网格底部紧凑可折叠「公式监视窗口」抽屉 */
+  _renderWatchWindow() {
+    const box = document.getElementById("rptWatchDrawer");
+    const btn = document.getElementById("btnRptWatchWindow");
+    if (btn) btn.classList.toggle("btn-active", Boolean(this._watchWindowOpen));
+    if (!box) return;
+    if (!this._watchWindowOpen || !this.report) {
+      box.style.display = "none";
+      return;
+    }
+    const entries = this._computeWatchEntries();
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    box.style.display = "";
+    box.innerHTML = `
+      <div class="rpt-watch-head">
+        <span class="rpt-watch-title">公式监视窗口 <span class="mono">(${entries.length})</span></span>
+        <div class="rpt-watch-acts">
+          <button type="button" class="btn btn-xs" id="btnRptWatchAdd">+ 监视当前格</button>
+          <button type="button" class="btn btn-xs" id="btnRptWatchClear" ${entries.length ? "" : "disabled"}>清空</button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btnRptWatchClose" title="收起监视窗口">✕</button>
+        </div>
+      </div>
+      <div class="rpt-watch-body">
+        ${entries.length ? `
+          <table class="rpt-watch-tbl">
+            <thead>
+              <tr>
+                <th style="width:110px;">工作表</th>
+                <th style="width:68px;">单元格</th>
+                <th style="width:140px;">实时计算值</th>
+                <th>公式 / 原文</th>
+                <th style="width:44px;text-align:center;">移除</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${entries.map((it) => `
+                <tr class="rpt-watch-row" data-watch-jump="${it.idx}" title="点击跳转至 ${escH(it.sheetName)}!${it.addr}">
+                  <td>${escH(it.sheetName)}</td>
+                  <td class="mono" style="font-weight:700;color:var(--accent);">${it.addr}</td>
+                  <td class="mono ${it.status === "error" ? "is-err" : ""}" style="font-weight:700;">${escH(it.displayValue)}</td>
+                  <td class="mono rpt-watch-raw">${escH(it.raw || "—")}</td>
+                  <td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-watch-del="${it.idx}" title="移出监视">✕</button></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        ` : `<div class="empty-tip" style="padding:8px;font-size:11.5px;">暂无监视单元格，点击「+ 监视当前格」添加</div>`}
+      </div>`;
+    box.querySelector("#btnRptWatchAdd")?.addEventListener("click", () => this.addWatchSelection());
+    box.querySelector("#btnRptWatchClear")?.addEventListener("click", () => {
+      this._watchList = [];
+      this._renderWatchWindow();
+    });
+    box.querySelector("#btnRptWatchClose")?.addEventListener("click", () => this.toggleWatchWindow(false));
+    box.querySelectorAll("[data-watch-del]").forEach((b) => {
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const i = Number(b.dataset.watchDel);
+        if (i >= 0 && i < this._watchList.length) {
+          this._watchList.splice(i, 1);
+          this._renderWatchWindow();
+        }
+      });
+    });
+    box.querySelectorAll("[data-watch-jump]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const ent = entries[Number(tr.dataset.watchJump)];
+        if (!ent || ent.sheetIdx < 0) return;
+        if (this.activeSheetIdx !== ent.sheetIdx) {
+          this.activeSheetIdx = ent.sheetIdx;
+          this.renderSheetTabs();
+        }
+        this.sel = { r1: ent.r, c1: ent.c, r2: ent.r, c2: ent.c };
+        this.renderGrid();
+        this.syncSelectionUI();
+      });
+    });
   }
 
   /**

@@ -5177,12 +5177,14 @@ export class DocDesigner {
         item("ins_hyperlink", "超链接..."),
         item("ins_footnote", "脚注..."),
         item("ins_bookmark", "书签..."),
+        item("manage_bookmarks", "书签管理与跳转..."),
         item("ins_pagebreak", "分页符"),
         item("ins_date", "当前日期 #{_today}"),
         item("ins_rmb", "人民币大写"),
       ].join("")),
       sub("审阅与转换", [
         item("add_comment", "添加审阅批注...", "", !blk),
+        item("text_to_table", "文本转表格...", "", !blk || !TEXT_FLOW_TYPES.has(blk.type)),
         item("to_trad", "简体 → 繁体"),
         item("to_simp", "繁体 → 简体"),
       ].join("")),
@@ -5328,6 +5330,8 @@ export class DocDesigner {
     else if (act === "ins_hyperlink") this._openHyperlinkModal();
     else if (act === "ins_footnote") this._insertNotePrompt("footnote");
     else if (act === "ins_bookmark") this._insertBookmarkPrompt();
+    else if (act === "manage_bookmarks") this._openBookmarkManagerModal();
+    else if (act === "text_to_table") this._openTextToTableModal();
     else if (act === "add_comment") this._openCommentModal(this.selectedBlockId);
     else if (act === "to_trad") this._convertDocScript(true);
     else if (act === "to_simp") this._convertDocScript(false);
@@ -7624,6 +7628,11 @@ export class DocDesigner {
       e.stopPropagation();
       this.collapseAllHeadings(false);
     });
+    $("btnDocBookmarks")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this._openBookmarkManagerModal();
+    });
     $("docSecComments")?.addEventListener("toggle", (e) => {
       if (e.currentTarget?.open) this._renderCommentsPanel();
     });
@@ -8151,6 +8160,8 @@ export class DocDesigner {
         } else if (cmd === "autoFormat") this._autoFormatDocument();
         else if (cmd === "insBlankPage") this._insertBlankPage();
         else if (cmd === "insBookmark") this._insertBookmarkPrompt();
+        else if (cmd === "manageBookmarks") this._openBookmarkManagerModal();
+        else if (cmd === "textToTable") this._openTextToTableModal();
         else if (cmd === "insAttachment") this._insertAttachmentFile();
         else if (cmd === "toggleDropCap") {
           if (this.selectedBlock?.type === "paragraph") {
@@ -16273,6 +16284,273 @@ export class DocDesigner {
     this._addBlock({ type: "pagebreak" });
     this._addBlock({ type: "paragraph" });
     showToast("已插入空白页", "ok");
+  }
+
+  /**
+   * 借鉴 Word「文本转表格 (Convert Text to Table)」：将多行分隔文本解析为标准 staticGrid 表格块
+   * @param {string[]} rawLines
+   * @param {"auto"|"tab"|"comma"|"pipe"|"colon"|"spaces"} delimiter
+   * @param {boolean} headerRow
+   */
+  _parseLinesToStaticTableBlock(rawLines, delimiter = "auto", headerRow = true) {
+    const lines = (Array.isArray(rawLines) ? rawLines : String(rawLines || "").split(/\r?\n/))
+      .map((s) => String(s ?? "").trim())
+      .filter(Boolean);
+    if (!lines.length) return null;
+
+    let mode = delimiter || "auto";
+    if (mode === "auto") {
+      const sample = lines.slice(0, 6);
+      if (sample.some((l) => l.includes("\t"))) mode = "tab";
+      else if (sample.some((l) => l.includes("|"))) mode = "pipe";
+      else if (sample.some((l) => /[,，]/.test(l))) mode = "comma";
+      else if (sample.some((l) => /[:：]/.test(l))) mode = "colon";
+      else mode = "spaces";
+    }
+    const splitLine = (line) => {
+      if (mode === "tab") return line.split("\t").map((s) => s.trim());
+      if (mode === "pipe") return line.replace(/^\||\|$/g, "").split("|").map((s) => s.trim());
+      if (mode === "comma") return line.split(/[,，]/).map((s) => s.trim());
+      if (mode === "colon") {
+        const idx = line.search(/[:：]/);
+        return idx >= 0 ? [line.slice(0, idx).trim(), line.slice(idx + 1).trim()] : [line];
+      }
+      return line.split(/\s{2,}|\s+/).map((s) => s.trim());
+    };
+
+    const matrix = lines.map(splitLine);
+    const maxCols = Math.max(1, ...matrix.map((r) => r.length));
+    const gCells = {};
+    const cols = [];
+    matrix.forEach((row, rIdx) => {
+      for (let cIdx = 0; cIdx < maxCols; cIdx++) {
+        const v = String(row[cIdx] ?? "");
+        const isHdr = Boolean(headerRow && rIdx === 0);
+        gCells[`${rIdx},${cIdx}`] = {
+          display: v,
+          value: v,
+          style: isHdr ? { border: true, bold: true, bg: "#F1F5F9" } : { border: true },
+        };
+        if (rIdx === 0) cols.push(v || `列${cIdx + 1}`);
+      }
+    });
+    return {
+      id: `b_tbl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      type: "table",
+      title: "",
+      datasetCode: "",
+      columns: cols,
+      staticGrid: { rows: matrix.length, cols: maxCols, cells: gCells, merges: [] },
+      maxRows: matrix.length,
+    };
+  }
+
+  /** 弹出 Word 风格「文本转表格」配置窗（全选择题下拉），将当前选中/连续文本段一键转为静态表格 */
+  _openTextToTableModal() {
+    if (this.locked) { showToast("当前文档已锁定，无法执行转换", "warn"); return; }
+    if (!this.config) return;
+    const blks = this.config.blocks || [];
+    const curIdx = blks.findIndex((b) => b.id === this.selectedBlockId);
+    if (curIdx < 0 || !TEXT_FLOW_TYPES.has(blks[curIdx]?.type)) {
+      showToast("请先将光标置于需要转换为表格的正文段落中", "info");
+      return;
+    }
+
+    // 优先收集浏览器选区跨及的连续文本段；若未跨段则自动向前后吸附连续非空正文段
+    let startIdx = curIdx;
+    let endIdx = curIdx;
+    const surface = this._getSurface();
+    const sel = window.getSelection();
+    if (surface && sel && sel.rangeCount && !sel.isCollapsed && surface.contains(sel.anchorNode)) {
+      const n1 = this._findFlowNode(sel.anchorNode, surface);
+      const n2 = this._findFlowNode(sel.focusNode, surface);
+      const i1 = n1 ? blks.findIndex((b) => b.id === n1.dataset.blkId) : -1;
+      const i2 = n2 ? blks.findIndex((b) => b.id === n2.dataset.blkId) : -1;
+      if (i1 >= 0 && i2 >= 0) {
+        startIdx = Math.min(i1, i2);
+        endIdx = Math.max(i1, i2);
+      }
+    }
+    if (startIdx === endIdx && !String(blks[curIdx].text || "").includes("\n")) {
+      while (startIdx > 0 && blks[startIdx - 1]?.type === "paragraph" && String(blks[startIdx - 1].text || "").trim()) startIdx--;
+      while (endIdx + 1 < blks.length && blks[endIdx + 1]?.type === "paragraph" && String(blks[endIdx + 1].text || "").trim()) endIdx++;
+    }
+
+    const sliceBlks = blks.slice(startIdx, endIdx + 1).filter((b) => TEXT_FLOW_TYPES.has(b.type));
+    const rawLines = sliceBlks.flatMap((b) => String(b.text || "").split(/\r?\n/)).map((s) => s.trim()).filter(Boolean);
+    if (!rawLines.length) {
+      showToast("选中段落为空，无法转换为表格", "info");
+      return;
+    }
+
+    openQuickFormModal({
+      title: `文本转表格（共 ${rawLines.length} 行）`,
+      okText: "生成表格",
+      fields: [
+        {
+          name: "delimiter",
+          label: "列分隔符",
+          type: "select",
+          value: "auto",
+          options: [
+            { value: "auto", label: "自动识别（制表符 / 竖线 / 逗号 / 冒号 / 空格）" },
+            { value: "tab", label: "制表符 (Tab)" },
+            { value: "comma", label: "逗号 (, / ，)" },
+            { value: "pipe", label: "竖线 (|)" },
+            { value: "colon", label: "冒号 (: / ：，拆分为键值 2 列)" },
+            { value: "spaces", label: "空白空格" },
+          ],
+        },
+        {
+          name: "headerRow",
+          label: "表头样式",
+          type: "select",
+          value: "yes",
+          options: [
+            { value: "yes", label: "首行加粗灰底作为表头" },
+            { value: "no", label: "全部作为普通数据行" },
+          ],
+        },
+      ],
+      onConfirm: (vals) => {
+        const tblBlk = this._parseLinesToStaticTableBlock(rawLines, vals.delimiter || "auto", vals.headerRow !== "no");
+        if (!tblBlk) return;
+        this._pushUndo("文本转表格");
+        blks.splice(startIdx, endIdx - startIdx + 1, tblBlk);
+        this.selectedBlockId = tblBlk.id;
+        this.renderStage();
+        this._renderOutline();
+        this.renderProps();
+        showToast(`已转换为 ${tblBlk.staticGrid.rows}×${tblBlk.staticGrid.cols} 可编辑表格`, "ok");
+      },
+    });
+  }
+
+  /** 采集全文已设置的书签列表（含段落摘要与实时页码） */
+  _collectBookmarks() {
+    const blks = this.config?.blocks || [];
+    const surface = this._getSurface();
+    const geom = this._getLayoutGeometry(this.config?.page);
+    const stride = geom?.stride || 1000;
+    const startNo = Math.max(1, Number(this.config?.page?.pageNumberStart || 1));
+    const list = [];
+    blks.forEach((b, idx) => {
+      const bm = String(b?.bookmark || "").trim();
+      if (!bm) return;
+      const el = surface?.querySelector(`[data-blk-id="${CSS.escape(b.id)}"]`);
+      const pageNo = el ? startNo + Math.floor((el.offsetTop || 0) / stride) : startNo;
+      list.push({
+        blockId: b.id,
+        blockIdx: idx,
+        name: bm,
+        type: b.type,
+        excerpt: String(b.text || "").trim().slice(0, 42) || "（空段落）",
+        pageNo,
+      });
+    });
+    return list;
+  }
+
+  /** 打开 Word 风格「书签导航与管理器」弹窗：支持一键跳转（自动展开折叠章）、重命名与删除 */
+  _openBookmarkManagerModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docBookmarkMgrModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docBookmarkMgrModal";
+    mask.className = "modal-backdrop open";
+
+    const renderBody = () => {
+      const list = this._collectBookmarks();
+      mask.innerHTML = `
+        <div class="modal-card" style="width:520px;max-width:94vw;">
+          <div class="modal-head">
+            <h3>书签导航管理 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${list.length})</span></h3>
+            <button type="button" class="btn btn-xs btn-ghost" id="bmMgrClose">✕</button>
+          </div>
+          <div class="modal-body" style="padding:10px 12px;max-height:340px;overflow-y:auto;">
+            ${list.length ? `
+              <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;padding:4px 6px;width:120px;">书签名称</th>
+                    <th style="text-align:left;padding:4px 6px;">锚点段落摘要</th>
+                    <th style="text-align:center;padding:4px 6px;width:48px;">页码</th>
+                    <th style="text-align:center;padding:4px 6px;width:110px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${list.map((it) => `
+                    <tr>
+                      <td class="mono" style="padding:4px 6px;font-weight:700;color:var(--accent);vertical-align:middle;">🔖 ${esc(it.name)}</td>
+                      <td style="padding:4px 6px;color:var(--text-secondary);vertical-align:middle;">${esc(it.excerpt)}</td>
+                      <td class="mono" style="padding:4px 6px;text-align:center;vertical-align:middle;">P${it.pageNo}</td>
+                      <td style="padding:4px 6px;text-align:center;vertical-align:middle;white-space:nowrap;">
+                        <button type="button" class="btn btn-xs" data-bm-jump="${esc(it.blockId)}">跳转</button>
+                        <button type="button" class="btn btn-xs btn-ghost" style="color:var(--danger);" data-bm-del="${esc(it.blockId)}">删</button>
+                      </td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            ` : `<div class="empty-tip" style="padding:18px 8px;">当前文档暂无书签</div>`}
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" class="btn btn-xs btn-primary" id="bmMgrAdd">+ 为当前段设书签</button>
+            <button type="button" class="btn btn-xs" id="bmMgrOk">关闭</button>
+          </div>
+        </div>`;
+
+      const close = () => mask.remove();
+      mask.querySelector("#bmMgrClose").onclick = close;
+      mask.querySelector("#bmMgrOk").onclick = close;
+      mask.querySelector("#bmMgrAdd").onclick = () => {
+        close();
+        this._insertBookmarkPrompt();
+      };
+      mask.querySelectorAll("[data-bm-jump]").forEach((btn) => {
+        btn.onclick = () => {
+          const bid = btn.dataset.bmJump;
+          const blks = this.config.blocks || [];
+          const tIdx = blks.findIndex((b) => b.id === bid);
+          if (tIdx >= 0 && this.collapsedHeadingIds?.size) {
+            let unfolded = false;
+            for (let i = 0; i < tIdx; i++) {
+              if (blks[i]?.type === "heading" && this.collapsedHeadingIds.has(blks[i].id)) {
+                const [, endIdx] = this._getOutlineSectionBounds(blks, i);
+                if (tIdx < endIdx) { this.collapsedHeadingIds.delete(blks[i].id); unfolded = true; }
+              }
+            }
+            if (unfolded) { this.renderStage(); this._renderOutline(); }
+          }
+          const el = this._getSurface()?.querySelector(`[data-blk-id="${CSS.escape(bid)}"]`);
+          if (el) {
+            this.selectedBlockId = bid;
+            this._placeCaretInFlowNode(el, false);
+            this._updateCurrentPageFromEl(el);
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            this.syncToolbarUI();
+            this.renderProps();
+          }
+          close();
+        };
+      });
+      mask.querySelectorAll("[data-bm-del]").forEach((btn) => {
+        btn.onclick = () => {
+          const bid = btn.dataset.bmDel;
+          const target = (this.config.blocks || []).find((b) => b.id === bid);
+          if (!target) return;
+          this._pushUndo(`删除书签：${target.bookmark}`);
+          delete target.bookmark;
+          this.renderStage();
+          renderBody();
+          showToast("已删除书签", "ok");
+        };
+      });
+    };
+
+    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+    document.body.appendChild(mask);
+    renderBody();
   }
 
   _insertBookmarkPrompt() {
