@@ -15275,7 +15275,7 @@ export class SheetDesigner {
       { id: "outliers", label: "IQR 四分位距离群异常值体检与标红", kbd: "", kw: "离群 异常值 iqr 体检 标红", run: () => this._highlightOutliersInSelection(1.5) },
       { id: "groupby", label: "按分组列聚合汇总新表 (GroupBy)", kbd: "", kw: "分组 聚合 汇总 groupby sum avg", run: () => this._openGroupByModal() },
       { id: "value_counts", label: "选区分类频次统计新表 (Value Counts)", kbd: "", kw: "频次 分类 统计 占比 counts", run: () => this._buildValueCountsSheet() },
-      { id: "desc_stats", label: "选区数值描述性统计分析", kbd: "", kw: "描述统计 均值 中位数 标准差 方差", run: () => this._openDescStatsModal() },
+      { id: "desc_stats", label: "选区数值描述性统计分析", kbd: "", kw: "描述统计 均值 中位数 标准差 方差", run: () => this._openDescriptiveStatsModal() },
       { id: "remove_dups", label: "选区删除重复行 (Remove Duplicates)", kbd: "", kw: "去重 删除重复行 duplicate", run: () => this._openRemoveDuplicatesModal() },
       { id: "del_blanks", label: "删除选区完全空白行", kbd: "", kw: "空白行 删除 空行", run: () => this._deleteBlankRowsInSelection() },
       { id: "impute_missing", label: "缺失值智能填补 (0 / 均值 / 中位数)", kbd: "", kw: "缺失 填补 空白 均值 中位数 impute", run: () => this._openImputeMissingModal() },

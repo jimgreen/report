@@ -7776,3 +7776,22 @@ console.log("AUDIT_CLOSURE_NODE_PASS");
     html_s = export_document_to_html(rendered, title="audit_closure_doc").decode("utf-8")
     assert "表 1 · 机组出力明细" in html_s
     assert "表 2 · 损耗汇总" in html_s
+
+    # 6. 三端命令面板全量方法引用完整性静态守护（杜绝任何悬空方法名回归）
+    import re
+    for fname, fn_name in [
+        ("designer_screen.js", "getScreenActionCatalog"),
+        ("designer_sheet.js", "getSheetActionCatalog"),
+        ("designer_doc.js", "getDocActionCatalog"),
+    ]:
+        src_txt = (ROOT / "frontend" / "js" / fname).read_text(encoding="utf-8")
+        s_idx = src_txt.index(f"{fn_name}()")
+        e_idx = src_txt.index("  ];", s_idx)
+        cat_blk = src_txt[s_idx:e_idx]
+        called = sorted(set(re.findall(r"this\.([A-Za-z0-9_]+)\s*\(", cat_blk)))
+        assert len(called) >= 40, f"{fname} 命令面板条目异常偏少: {len(called)}"
+        missing = [
+            m for m in called
+            if not re.search(rf"^\s*(?:async\s+)?{re.escape(m)}\s*\(", src_txt, re.M)
+        ]
+        assert not missing, f"{fname} 命令面板存在未定义方法引用: {missing}"
