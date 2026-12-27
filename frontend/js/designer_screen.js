@@ -927,11 +927,18 @@ export class ScreenDesigner {
         }
         else if (mAct.dataset.biMact === "center_canvas_h") this.centerSelectionOnCanvas("h");
         else if (mAct.dataset.biMact === "center_canvas_v") this.centerSelectionOnCanvas("v");
+        else if (mAct.dataset.biMact === "flip_h") this.flipSelectionLayout("h");
+        else if (mAct.dataset.biMact === "flip_v") this.flipSelectionLayout("v");
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
       }
     });
     document.getElementById("btnBiLocator")?.addEventListener("click", () => this.openWidgetLocatorModal());
+    document.getElementById("btnBiAutoObjName")?.addEventListener("click", () => {
+      const n = this.autoAssignObjectNames();
+      if (n > 0) showToast(`已为 ${n} 个组件自动规范分配 Qt 对象名`, "ok");
+      else showToast("当前页所有组件均已具备规范对象名", "info");
+    });
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -3827,6 +3834,116 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt Designer 工程命名规范：一键为当前页所有未命名 objectName 的组件按类型标准前缀自动编号分配合法对象名（绝不覆盖已有对象名）
+   */
+  autoAssignObjectNames() {
+    const pages = this.pages || [];
+    const curWs = this.widgets || [];
+    if (!curWs.length) return 0;
+    const PREFIX_MAP = {
+      ctrl_button: "btn",
+      ctrl_input: "inp",
+      ctrl_select: "sel",
+      ctrl_spinbox: "spin",
+      ctrl_slider: "slider",
+      ctrl_switch: "sw",
+      ctrl_checkbox: "chk",
+      ctrl_radio: "rad",
+      ctrl_date: "date",
+      ctrl_dialog: "dlg",
+      ctrl_groupbox: "grp",
+      ctrl_tab_container: "tab",
+      ctrl_stack_container: "stack",
+      ctrl_layout_box: "box",
+      ctrl_splitter: "split",
+      ctrl_log_console: "log",
+      ctrl_label: "lbl",
+      kpi: "kpi",
+      table: "tbl",
+      title: "title",
+      image: "img",
+      line: "chartLine",
+      bar: "chartBar",
+      pie: "chartPie",
+      gauge: "gauge",
+      radar: "chartRadar",
+    };
+    const used = new Set(pages.flatMap((p) => (p.widgets || []).map((w) => w.objectName).filter(Boolean)));
+    const pending = curWs.filter((w) => !String(w.objectName || "").trim());
+    if (!pending.length) return 0;
+
+    this.snapshot(`批量规范化 ${pending.length} 个组件对象名`);
+    pending.forEach((w) => {
+      const pfx = PREFIX_MAP[w.type] || (String(w.type || "").startsWith("ctrl_") ? "ctrl" : "wgt");
+      let seq = 1;
+      let cand = `${pfx}_${seq}`;
+      while (used.has(cand)) cand = `${pfx}_${++seq}`;
+      used.add(cand);
+      w.objectName = cand;
+    });
+    this.renderLayers?.();
+    this.renderInspector?.();
+    return pending.length;
+  }
+
+  /**
+   * 借鉴 Qt / 矢量排版「选区水平/垂直镜像翻转」：以整体包围盒中心轴对称互换多选各组件位置（尺寸不变）
+   * @param {"h"|"v"} axis
+   */
+  flipSelectionLayout(axis = "h") {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length < 2) return 0;
+    const isH = axis !== "v";
+    const minX = Math.min(...list.map((w) => Number(w.x || 0)));
+    const maxX = Math.max(...list.map((w) => Number(w.x || 0) + Number(w.w || 0)));
+    const minY = Math.min(...list.map((w) => Number(w.y || 0)));
+    const maxY = Math.max(...list.map((w) => Number(w.y || 0) + Number(w.h || 0)));
+    this.snapshot(isH ? "选区水平镜像翻转" : "选区垂直镜像翻转");
+    list.forEach((w) => {
+      if (isH) w.x = Math.max(0, Math.round(minX + maxX - (Number(w.x || 0) + Number(w.w || 0))));
+      else w.y = Math.max(0, Math.round(minY + maxY - (Number(w.y || 0) + Number(w.h || 0))));
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderInspector?.();
+    this._syncBottomStatusBar?.();
+    showToast(isH ? `已左右镜像翻转 ${list.length} 个组件` : `已上下镜像翻转 ${list.length} 个组件`, "ok");
+    return list.length;
+  }
+
+  /** 收集与指定组件通过信号-槽直连的上下游关联组件（支持跨子页查找） */
+  _findConnectedPeerWidgets(widgetId) {
+    const ixList = Array.isArray(this.dashboard?.config?.interactions) ? this.dashboard.config.interactions : [];
+    const pages = this.pages || [];
+    const locateInfo = (wid) => {
+      for (let pi = 0; pi < pages.length; pi++) {
+        const hit = (pages[pi].widgets || []).find((x) => x.id === wid);
+        if (hit) return { pageIdx: pi, widget: hit };
+      }
+      return null;
+    };
+    const seen = new Set();
+    const peers = [];
+    ixList.forEach((ix) => {
+      if (!ix) return;
+      if (ix.sourceId === widgetId && ix.targetId && ix.targetId !== widgetId && !seen.has(`out:${ix.targetId}`)) {
+        const info = locateInfo(ix.targetId);
+        if (info) {
+          seen.add(`out:${ix.targetId}`);
+          peers.push({ dir: "out", pageIdx: info.pageIdx, widget: info.widget });
+        }
+      } else if (ix.targetId === widgetId && ix.sourceId && ix.sourceId !== widgetId && !seen.has(`in:${ix.sourceId}`)) {
+        const info = locateInfo(ix.sourceId);
+        if (info) {
+          seen.add(`in:${ix.sourceId}`);
+          peers.push({ dir: "in", pageIdx: info.pageIdx, widget: info.widget });
+        }
+      }
+    });
+    return peers;
+  }
+
+  /**
    * 借鉴 Qt Designer 键盘 Tab/Shift+Tab 顺次切焦：按阅读序（先 Y 后 X）在当前页可见组件间循环切换选中
    * @param {number} step 1=下一个，-1=上一个
    */
@@ -5903,6 +6020,10 @@ export class ScreenDesigner {
       { id: "reset_size", label: "重置推荐尺寸" },
       { id: "brush", label: "复制外观样式刷" },
       { id: "style_presets", label: "🎨 外观样式预设库…" },
+      ...this._findConnectedPeerWidgets(w.id).slice(0, 4).map((p) => ({
+        id: `jump_peer:${p.pageIdx}:${p.widget.id}`,
+        label: `${p.dir === "out" ? "→ 跳至下游" : "← 跳至上游"}：${String(p.widget.title || p.widget.objectName || p.widget.id).slice(0, 14)}`,
+      })),
       { id: "save_snippet", label: "收藏为复用模块" },
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
       { id: "export_png", label: "导出此组件为 PNG" },
@@ -6188,6 +6309,13 @@ export class ScreenDesigner {
       } else if (act === "style_presets") {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         this.openStylePresetsModal();
+      } else if (act.startsWith("jump_peer:")) {
+        const parts = act.split(":");
+        const pIdx = Number(parts[1]);
+        const peerId = parts.slice(2).join(":");
+        if (this.locateWidgetAcrossPages(pIdx, peerId)) {
+          showToast("已沿信号-槽链跳转至关联组件", "info");
+        }
       } else if (act === "save_snippet") {
         if (!this.multiSelected.size) this.selectedId = w.id;
         this._saveSelectionAsSnippet();

@@ -11193,6 +11193,10 @@ export class SheetDesigner {
           this._openAllCommentsModal();
         } else if (cmd === "consolidate") {
           this._openConsolidateModal();
+        } else if (cmd === "fillBlanks") {
+          this._openFillBlanksModal();
+        } else if (cmd === "transformNums") {
+          this._openTransformNumbersModal();
         }
       }
     });
@@ -13377,6 +13381,153 @@ export class SheetDesigner {
       }
     }
     stage.appendChild(layer);
+  }
+
+  /**
+   * 借鉴 Excel 数据清洗「空白格一键补齐 (Fill Blanks)」：支持用上方/左侧最近非空值补齐，或统一填充 0 / —
+   * @param {"above"|"left"|"zero"|"dash"} mode
+   */
+  _fillBlankCells(mode = "above") {
+    if (!this.sheet) return 0;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const isBlank = (r, c) => {
+      const v = cells[`${r},${c}`]?.value;
+      return v === undefined || v === null || String(v).trim() === "";
+    };
+    const patches = [];
+    if (mode === "above") {
+      for (let c = c1; c <= c2; c++) {
+        let lastVal = null;
+        for (let r = r1; r <= r2; r++) {
+          if (!isBlank(r, c)) lastVal = cells[`${r},${c}`].value;
+          else if (lastVal !== null) patches.push({ r, c, val: lastVal });
+        }
+      }
+    } else if (mode === "left") {
+      for (let r = r1; r <= r2; r++) {
+        let lastVal = null;
+        for (let c = c1; c <= c2; c++) {
+          if (!isBlank(r, c)) lastVal = cells[`${r},${c}`].value;
+          else if (lastVal !== null) patches.push({ r, c, val: lastVal });
+        }
+      }
+    } else {
+      const fillVal = mode === "zero" ? 0 : "—";
+      for (let r = r1; r <= r2; r++) {
+        for (let c = c1; c <= c2; c++) {
+          if (isBlank(r, c)) patches.push({ r, c, val: fillVal });
+        }
+      }
+    }
+    if (!patches.length) return 0;
+    this.snapshot(`空白格补齐 (${patches.length} 格)`);
+    patches.forEach(({ r, c, val }) => {
+      const k = `${r},${c}`;
+      cells[k] = { ...(cells[k] || {}), value: val };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    return patches.length;
+  }
+
+  /** 弹出全选择题「空白格一键补齐」配置窗 */
+  _openFillBlanksModal() {
+    if (!this.sheet) return;
+    openQuickFormModal({
+      title: "选区空白格一键补齐",
+      okText: "立即填充",
+      fields: [
+        {
+          name: "mode",
+          label: "补齐方式",
+          type: "select",
+          value: "above",
+          options: [
+            { value: "above", label: "用上方最近非空值向下补齐（拆分合并格必备）" },
+            { value: "left", label: "用左侧最近非空值向右补齐" },
+            { value: "zero", label: "空白格统一填充 0" },
+            { value: "dash", label: "空白格统一填充 —" },
+          ],
+        },
+      ],
+      onConfirm: (vals) => {
+        const n = this._fillBlankCells(vals.mode || "above");
+        if (n > 0) showToast(`已补齐 ${n} 个空白单元格`, "ok");
+        else showToast("当前选区内没有可补齐的空白单元格", "info");
+      },
+    });
+  }
+
+  /**
+   * 借鉴 Excel 财务/工程高频单位换算「数值批量变换」：对选区内所有纯数值格执行缩放、取整或取绝对值（跳过公式与文本）
+   * @param {"div10000"|"mul0001"|"mul1000"|"mul10000"|"round0"|"round2"|"abs"|"negate"} op
+   */
+  _transformSelectedNumbers(op = "round2") {
+    if (!this.sheet) return 0;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    const targets = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const k = `${r},${c}`;
+        const raw = cells[k]?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) continue;
+        const n = typeof raw === "number" ? raw : Number(String(raw).replace(/[,¥$￥\s]/g, ""));
+        if (!Number.isFinite(n)) continue;
+        let next = n;
+        if (op === "div10000") next = Number((n / 10000).toFixed(6));
+        else if (op === "mul0001") next = Number((n * 0.001).toFixed(6));
+        else if (op === "mul1000") next = Number((n * 1000).toFixed(6));
+        else if (op === "mul10000") next = Number((n * 10000).toFixed(6));
+        else if (op === "round0") next = Math.round(n);
+        else if (op === "round2") next = Number(n.toFixed(2));
+        else if (op === "abs") next = Math.abs(n);
+        else if (op === "negate") next = Number((-n).toFixed(6));
+        targets.push({ k, next });
+      }
+    }
+    if (!targets.length) return 0;
+    this.snapshot(`数值批量变换 (${targets.length} 格)`);
+    targets.forEach(({ k, next }) => {
+      cells[k] = { ...(cells[k] || {}), value: next };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    return targets.length;
+  }
+
+  /** 弹出全选择题「数值批量单位换算与取整」配置窗 */
+  _openTransformNumbersModal() {
+    if (!this.sheet) return;
+    openQuickFormModal({
+      title: "选区数值批量换算 / 取整",
+      okText: "立即变换",
+      fields: [
+        {
+          name: "op",
+          label: "变换规则",
+          type: "select",
+          value: "div10000",
+          options: [
+            { value: "div10000", label: "÷ 10000（元 → 万元）" },
+            { value: "mul0001", label: "× 0.001（kW → MW / kg → t）" },
+            { value: "mul1000", label: "× 1000（MW → kW）" },
+            { value: "mul10000", label: "× 10000（万元 → 元）" },
+            { value: "round0", label: "四舍五入取整" },
+            { value: "round2", label: "四舍五入保留 2 位小数" },
+            { value: "abs", label: "取绝对值 |x|" },
+            { value: "negate", label: "正负号反转 (-x)" },
+          ],
+        },
+      ],
+      onConfirm: (vals) => {
+        const n = this._transformSelectedNumbers(vals.op || "round2");
+        if (n > 0) showToast(`已批量变换 ${n} 个数值单元格`, "ok");
+        else showToast("当前选区内没有可变换的纯数值单元格（公式与文本自动跳过）", "info");
+      },
+    });
   }
 
   /**

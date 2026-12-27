@@ -697,8 +697,10 @@ export class DocDesigner {
     this.showGridlines = false;
     this.showTblGuides = true;
     this.focusMode = false;
+    this.paraFocusMode = false;
     this.trackChanges = false;
     this.collapsedHeadingIds = new Set();
+    this._outlineFilterText = "";
     this.revView = "markup"; // markup | final | original
     this.locked = false;
     this.drawingShapeType = null;
@@ -5186,6 +5188,7 @@ export class DocDesigner {
       sub("审阅与转换", [
         item("add_comment", "添加审阅批注...", "", !blk),
         item("reveal_format", "样式检查器 (Shift+F1)...", "", !blk || !TEXT_FLOW_TYPES.has(blk.type)),
+        item("cjk_space", "中英数字自动加空格"),
         item("text_to_table", "文本转表格...", "", !blk || !TEXT_FLOW_TYPES.has(blk.type)),
         item("to_trad", "简体 → 繁体"),
         item("to_simp", "繁体 → 简体"),
@@ -5335,6 +5338,7 @@ export class DocDesigner {
     else if (act === "manage_bookmarks") this._openBookmarkManagerModal();
     else if (act === "quick_parts") this._openQuickPartsModal();
     else if (act === "reveal_format") this._openRevealFormattingModal();
+    else if (act === "cjk_space") this._autoSpaceDocumentCjk();
     else if (act === "text_to_table") this._openTextToTableModal();
     else if (act === "add_comment") this._openCommentModal(this.selectedBlockId);
     else if (act === "to_trad") this._convertDocScript(true);
@@ -7640,6 +7644,10 @@ export class DocDesigner {
       e.stopPropagation();
       this._openBookmarkManagerModal();
     });
+    $("docOutlineFilter")?.addEventListener("input", (e) => {
+      this._outlineFilterText = String(e.target.value || "").trim().toLowerCase();
+      this._renderOutline();
+    });
     $("docSecComments")?.addEventListener("toggle", (e) => {
       if (e.currentTarget?.open) this._renderCommentsPanel();
     });
@@ -8172,6 +8180,13 @@ export class DocDesigner {
         else if (cmd === "docInspect") this._openDocumentInspectorModal();
         else if (cmd === "updateFields") this.updateAllDocumentFields();
         else if (cmd === "markdownIo") this._openMarkdownIoModal();
+        else if (cmd === "cjkSpace") this._autoSpaceDocumentCjk();
+        else if (cmd === "toggleParaFocus") {
+          this.paraFocusMode = !this.paraFocusMode;
+          document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
+          this._syncParaFocusHighlight();
+          showToast(this.paraFocusMode ? "已开启段落聚焦写作模式" : "已关闭段落聚焦模式", "info");
+        }
         else if (cmd === "revealFormat") this._openRevealFormattingModal();
         else if (cmd === "textToTable") this._openTextToTableModal();
         else if (cmd === "insAttachment") this._insertAttachmentFile();
@@ -9864,9 +9879,15 @@ export class DocDesigner {
     const geom = this._getLayoutGeometry(this.config.page);
     const stride = geom.stride || (this._resolvePageMetrics(this.config.page).minHPx + 20);
     const startNo = Math.max(1, Number(this.config.page?.pageNumberStart || 1));
-    const heads = (this.config.blocks || []).filter((b) => b.type === "heading");
-    if (!heads.length) {
+    const headsAll = (this.config.blocks || []).filter((b) => b.type === "heading");
+    if (!headsAll.length) {
       box.innerHTML = `<div class="empty-tip" style="padding:16px 8px;">暂无标题</div>`;
+      return;
+    }
+    const qOut = (this._outlineFilterText || "").trim().toLowerCase();
+    const heads = qOut ? headsAll.filter((h) => String(h.text || "").toLowerCase().includes(qOut)) : headsAll;
+    if (!heads.length) {
+      box.innerHTML = `<div class="empty-tip" style="padding:12px 8px;">无匹配标题</div>`;
       return;
     }
     const foldState = this._getCollapsedHiddenBlockIds();
@@ -11011,6 +11032,7 @@ export class DocDesigner {
     stage.classList.toggle("show-gridlines", Boolean(this.showGridlines));
     stage.classList.toggle("hide-tbl-guides", !this.showTblGuides);
     stage.classList.toggle("doc-eye-care", Boolean(this.eyeCare));
+    stage.classList.toggle("doc-para-focus", Boolean(this.paraFocusMode));
     stage.classList.toggle("doc-grid-paper", Boolean(pg.gridPaper));
     stage.classList.toggle("doc-line-numbers", Boolean(pg.showLineNumbers));
     stage.classList.toggle("view-outline", this.viewMode === "outline");
@@ -16405,6 +16427,63 @@ export class DocDesigner {
     this._addBlock({ type: "pagebreak" });
     this._addBlock({ type: "paragraph" });
     showToast("已插入空白页", "ok");
+  }
+
+  /** 同步「段落聚焦模式」当前高亮段落类名（零重绘） */
+  _syncParaFocusHighlight() {
+    const stage = document.getElementById("docStageViewport");
+    if (!stage) return;
+    stage.classList.toggle("doc-para-focus", Boolean(this.paraFocusMode));
+    stage.querySelectorAll(".doc-flow-node.is-focus-para").forEach((n) => n.classList.remove("is-focus-para"));
+    if (this.paraFocusMode && this.selectedBlockId) {
+      stage.querySelector(`.doc-flow-node[data-blk-id="${CSS.escape(this.selectedBlockId)}"]`)?.classList.add("is-focus-para");
+    }
+  }
+
+  /**
+   * 借鉴中文技术文档排版规范（Pangu Auto-Spacing）：在中日韩汉字与英文/数字间自动补齐半角空格，
+   * 同时严格保护 #{...} 动态绑定表达式、URL 与以 = 开头的公式片段不被误改
+   * @param {string} rawText
+   */
+  _applyCjkAutoSpacing(rawText) {
+    const s = String(rawText ?? "");
+    if (!s || s.trim().startsWith("=")) return s;
+    const slots = [];
+    const masked = s.replace(/#\{[^}]+\}|https?:\/\/\S+/g, (m) => {
+      const token = `\uE000${slots.length}\uE001`;
+      slots.push(m);
+      return token;
+    });
+    const spaced = masked
+      .replace(/([\u4e00-\u9fff])([A-Za-z0-9])/g, "$1 $2")
+      .replace(/([A-Za-z0-9])([\u4e00-\u9fff])/g, "$1 $2");
+    return spaced.replace(/\uE000(\d+)\uE001/g, (_, idx) => slots[Number(idx)] ?? "");
+  }
+
+  /** 全文一键执行中英数字自动加空格排版优化（带撤销快照） */
+  _autoSpaceDocumentCjk() {
+    if (this.locked) { showToast("当前文档已锁定，无法排版修改", "warn"); return 0; }
+    if (!this.config) return 0;
+    const blks = this.config.blocks || [];
+    const changes = [];
+    blks.forEach((b) => {
+      if (!b || !TEXT_FLOW_TYPES.has(b.type) || !b.text) return;
+      const next = this._applyCjkAutoSpacing(b.text);
+      if (next !== b.text) changes.push({ blk: b, next });
+    });
+    if (!changes.length) {
+      showToast("全文中英数字间距已符合规范，无需调整", "info");
+      return 0;
+    }
+    this._pushUndo(`中英数字自动加空格 (${changes.length} 段)`);
+    changes.forEach(({ blk, next }) => {
+      blk.text = next;
+      delete blk.html;
+    });
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已规范 ${changes.length} 个段落的中英数字间距`, "ok");
+    return changes.length;
   }
 
   /**

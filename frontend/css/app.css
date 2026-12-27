@@ -13516,3 +13516,16 @@ td.is-cell-editable:hover {
   color: var(--accent);
   font-weight: 700;
 }
+
+/* 第 9 轮：Word 段落聚焦写作模式（Typewriter / Focus Paragraph） */
+#docStageViewport.doc-para-focus .doc-flow-node {
+  opacity: 0.34;
+  transition: opacity 0.16s ease;
+}
+#docStageViewport.doc-para-focus .doc-flow-node:hover {
+  opacity: 0.72;
+}
+#docStageViewport.doc-para-focus .doc-flow-node.is-focus-para,
+#docStageViewport.doc-para-focus .doc-flow-node:focus-within {
+  opacity: 1;
+}

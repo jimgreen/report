@@ -1345,3 +1345,154 @@ console.log("ROUND8_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-8 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND8_ALL_PASS" in res.stdout
+
+
+def test_round9_sheet_fill_transform_doc_cjk_and_qt_autoname_flip_runtime():
+    """第 9 轮真运行态测试：Excel 空白补齐与数值批量变换、Word 中英数字规范空格、Qt 批量规范 objectName 与选区镜像翻转"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'data-rrib-cmd="fillBlanks"' in html and 'data-rrib-cmd="transformNums"' in html
+    assert 'id="docOutlineFilter"' in html and 'data-rib-cmd="cjkSpace"' in html and 'data-rib-cmd="toggleParaFocus"' in html
+    assert 'id="btnBiAutoObjName"' in html and 'data-bi-mact="flip_h"' in html and 'data-bi-mact="flip_v"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Excel 空白格向下补齐 + 数值批量单位换算 (跳过公式与文本)
+const rpt = new sheetMod.SheetDesigner({ getDatasets: () => [], getScenes: () => [] });
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  config: {
+    sheets: [{
+      name: "Sheet1",
+      rows: 6,
+      cols: 4,
+      cells: {
+        "0,0": { value: "华东电网" },
+        "1,0": { value: "" },
+        "2,0": { value: "" },
+        "3,0": { value: "西南电网" },
+        "4,0": { value: "" },
+        "0,1": { value: 250000 },
+        "1,1": { value: 185000 },
+        "2,1": { value: "=SUM(B1:B2)" },
+        "3,1": { value: "备注文本" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 0 };
+assert.equal(rpt._fillBlankCells("above"), 3);
+assert.equal(rpt.sheet.cells["1,0"].value, "华东电网");
+assert.equal(rpt.sheet.cells["2,0"].value, "华东电网");
+assert.equal(rpt.sheet.cells["4,0"].value, "西南电网");
+
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 1 };
+assert.equal(rpt._transformSelectedNumbers("div10000"), 2);
+assert.equal(rpt.sheet.cells["0,1"].value, 25);
+assert.equal(rpt.sheet.cells["1,1"].value, 18.5);
+assert.equal(rpt.sheet.cells["2,1"].value, "=SUM(B1:B2)"); // 公式原样保护
+assert.equal(rpt.sheet.cells["3,1"].value, "备注文本");     // 文本原样保护
+
+// 2. Word 中英数字自动规范空格（严格保护 #{...} 动态表达式与 URL）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+assert.equal(
+  doc._applyCjkAutoSpacing("220kV变电站CPU负载78%详见https://example.com/a1数值#{unit.mw}完毕"),
+  "220kV 变电站 CPU 负载 78%详见https://example.com/a1数值#{unit.mw}完毕"
+);
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p1", type: "paragraph", text: "本次巡检共发现3台风机A1告警" },
+    { id: "p2", type: "paragraph", text: "已经规范的 100 MW 文案" },
+  ],
+};
+assert.equal(doc._autoSpaceDocumentCjk(), 1);
+assert.equal(doc.config.blocks[0].text, "本次巡检共发现 3 台风机 A1 告警");
+
+// 3. Qt 批量规范化 objectName + 选区水平镜像翻转 + 查找直连关联组件
+const scr = new screenMod.ScreenDesigner({});
+scr.renderLayers = () => {};
+scr.renderInspector = () => {};
+scr._syncBottomStatusBar = () => {};
+scr.dashboard = {
+  id: 9,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    interactions: [
+      { id: "ix1", sourceId: "w_btn", signal: "click", slot: "set_text", targetId: "w_kpi", params: {} },
+    ],
+    pages: [{
+      name: "主控页",
+      widgets: [
+        { id: "w_btn", type: "ctrl_button", title: "提交", x: 100, y: 50, w: 80, h: 36, style: {} },
+        { id: "w_btn2", type: "ctrl_button", title: "已命名", objectName: "btn_1", x: 200, y: 50, w: 80, h: 36, style: {} },
+        { id: "w_kpi", type: "kpi", title: "负荷", x: 320, y: 50, w: 120, h: 36, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+assert.equal(scr.autoAssignObjectNames(), 2); // 不覆盖已有 btn_1，自动避重分配 btn_2 与 kpi_1
+assert.equal(scr.widgets.find((w) => w.id === "w_btn").objectName, "btn_2");
+assert.equal(scr.widgets.find((w) => w.id === "w_btn2").objectName, "btn_1");
+assert.equal(scr.widgets.find((w) => w.id === "w_kpi").objectName, "kpi_1");
+
+// 水平镜像：w_btn(x=100,w=80) 与 w_kpi(x=320,w=120) 包围盒 [100..440] -> 互换后 w_kpi.x=100, w_btn.x=360
+scr.multiSelected = new Set(["w_btn", "w_kpi"]);
+assert.equal(scr.flipSelectionLayout("h"), 2);
+assert.equal(scr.widgets.find((w) => w.id === "w_kpi").x, 100);
+assert.equal(scr.widgets.find((w) => w.id === "w_btn").x, 360);
+
+const peers = scr._findConnectedPeerWidgets("w_btn");
+assert.equal(peers.length, 1);
+assert.equal(peers[0].dir, "out");
+assert.equal(peers[0].widget.id, "w_kpi");
+
+console.log("ROUND9_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-9 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND9_ALL_PASS" in res.stdout
