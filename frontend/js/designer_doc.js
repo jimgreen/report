@@ -3303,6 +3303,7 @@ export class DocDesigner {
         item("insertIndexCol", "🔢 最左侧插入序号列"),
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
+        item("addShareCol", "% 在当前列右侧派生占比列"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3364,6 +3365,7 @@ export class DocDesigner {
         item("insertIndexCol", "🔢 最左侧插入序号列"),
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
+        item("addShareCol", "% 在当前列右侧派生占比列"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3423,6 +3425,7 @@ export class DocDesigner {
         item("insertIndexCol", "🔢 最左侧插入序号列"),
         item("fmtColNums", "№ 统一当前列数值格式…"),
         item("insertGroupSubtotals", "∑ 按当前列分组插入小计行"),
+        item("addShareCol", "% 在当前列右侧派生占比列"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4733,6 +4736,9 @@ export class DocDesigner {
       return;
     } else if (act === "insertGroupSubtotals") {
       const res = this._insertStaticTableGroupSubtotals(bid, sel.c1, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "addShareCol") {
+      const res = this._addStaticTableShareCol(bid, sel.c1, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
@@ -19431,6 +19437,7 @@ export class DocDesigner {
       { id: "extract_acronyms", label: "自动提取英文缩略语并在文末生成术语表", kbd: "", kw: "缩略语 术语表 索引 词汇", run: () => this._insertAcronymsGlossaryTable() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
+      { id: "insert_ver_hist", label: "一键插入规范「文档版本修订记录表」", kbd: "", kw: "版本 修订 历史 记录表 履历 version history", run: () => this._insertVersionHistoryTable() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
       { id: "norm_mixed_brackets", label: "全文中文混用括号一键对称规范化 (保护英文单位)", kbd: "", kw: "括号 全角 半角 对称 规范 中文 标点 brackets", run: () => this._normalizeMixedBrackets() },
@@ -19439,6 +19446,7 @@ export class DocDesigner {
       { id: "tbl_insert_index_col", label: "当前静态表格最左侧一键插入递增序号列", kbd: "", kw: "表格 序号列 编号 插入列 index", run: () => this._runInsertIndexColOnActiveTable() },
       { id: "tbl_fmt_col_nums", label: "当前静态表格数值列一键统一千分位 / 小数位格式", kbd: "", kw: "表格 千分位 小数 百分比 货币 数值格式 number", run: () => this._openFormatTableNumModal() },
       { id: "tbl_group_subtotals", label: "当前静态表格按首列分组自动插入小计行", kbd: "", kw: "表格 分组 小计 汇总 求和 group subtotal", run: () => this._runGroupSubtotalsOnActiveTable() },
+      { id: "tbl_add_share_col", label: "当前静态表格数值列右侧一键派生「占比(%)」列", kbd: "", kw: "表格 占比 百分比 派生列 share percent", run: () => this._runAddShareColOnActiveTable() },
       { id: "comments_summary_tbl", label: "一键汇总全文批注生成文末「审阅意见跟踪表」", kbd: "", kw: "批注 审阅 意见 汇总 跟踪表 comment review", run: () => this._insertCommentsSummaryTable() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
@@ -20517,6 +20525,170 @@ export class DocDesigner {
     this._renderOutline?.();
     showToast(`已在文末生成审阅意见跟踪表（汇总 ${rowsData.length} 条批注）`, "ok");
     return { ok: true, count: rowsData.length, blockId: tblBlk.id };
+  }
+
+  /**
+   * 借鉴分析报告表格常用派生指标：在静态表格指定数值列右侧插入「占比(%)」列，
+   * 自动计算各明细行占明细总和的百分比（保留 1 位小数右对齐），表尾合计行自动填 100.0%，并按比例调整 colWidths（单步撤销）
+   */
+  _addStaticTableShareCol(bid, colIdx = 0, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法派生占比列", "warn"); return { ok: false }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    if (rows < 2 || cols < 1) return { ok: false };
+    const cIdx = Math.max(0, Math.min(cols - 1, Number(colIdx || 0)));
+    const insertAt = cIdx + 1;
+
+    const parseNum = (cell) => {
+      if (!cell) return null;
+      const s = String(cell.value ?? cell.display ?? "").trim().replace(/[,¥$￥%\s]/g, "");
+      if (!/^[+-]?\d+(\.\d+)?$/.test(s)) return null;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const detailVals = new Map();
+    let summaryRow = -1;
+    let total = 0;
+    for (let r = 1; r < rows; r++) {
+      const firstTxt = String(g.cells[`${r},0`]?.display ?? "").trim();
+      const cell = g.cells[`${r},${cIdx}`];
+      const isTailSum = r === rows - 1 && (Boolean(cell?.formula) || /^(合计|总计|汇总|total)$/i.test(firstTxt));
+      if (isTailSum) { summaryRow = r; continue; }
+      if (/小计$/.test(firstTxt)) continue;
+      const n = parseNum(cell);
+      if (n !== null) {
+        detailVals.set(r, n);
+        total += Math.abs(n);
+      }
+    }
+    if (!detailVals.size) {
+      showToast(`第 ${cIdx + 1} 列未找到可计算占比的有效数值`, "info");
+      return { ok: false };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`派生表格第 ${cIdx + 1} 列占比(%)列`);
+
+    const nextCells = {};
+    for (const [k, v] of Object.entries(g.cells)) {
+      const [r, c] = k.split(",").map(Number);
+      if (Number.isFinite(r) && Number.isFinite(c)) {
+        nextCells[`${r},${c >= insertAt ? c + 1 : c}`] = v;
+      }
+    }
+    if (Array.isArray(g.merges)) {
+      g.merges = g.merges.map((m) => ({
+        ...m,
+        c1: Number(m.c1 || 0) >= insertAt ? Number(m.c1) + 1 : Number(m.c1 || 0),
+        c2: Number(m.c2 || 0) >= insertAt ? Number(m.c2) + 1 : Number(m.c2 || 0),
+      }));
+    }
+    const oldWidths = Array.isArray(g.colWidths) && g.colWidths.length === cols
+      ? g.colWidths.map((w) => Math.max(36, Number(w || 100)))
+      : Array.from({ length: cols }, () => 120);
+    const totalW = oldWidths.reduce((a, b) => a + b, 0);
+    const shareW = Math.max(58, Math.min(78, Math.round(totalW * 0.14)));
+    const scale = totalW > shareW + cols * 28 ? (totalW - shareW) / totalW : 1;
+    const scaled = oldWidths.map((w) => Math.max(32, Math.round(w * scale)));
+    scaled.splice(insertAt, 0, shareW);
+    g.colWidths = scaled;
+    g.cols = cols + 1;
+
+    const hdrStyle = nextCells[`0,${cIdx}`]?.style || { border: true };
+    nextCells[`0,${insertAt}`] = {
+      display: "占比(%)",
+      value: "占比(%)",
+      style: { ...hdrStyle, bold: true, align: "center", border: hdrStyle.border !== false },
+    };
+    for (let r = 1; r < rows; r++) {
+      const refSt = nextCells[`${r},${cIdx}`]?.style || { border: true };
+      if (r === summaryRow) {
+        nextCells[`${r},${insertAt}`] = {
+          display: total > 0 ? "100.0%" : "0.0%",
+          value: total > 0 ? "100.0%" : "0.0%",
+          style: { border: refSt.border !== false, bg: refSt.bg || "", bold: true, align: "right" },
+        };
+      } else if (detailVals.has(r)) {
+        const pct = total > 0 ? ((detailVals.get(r) / total) * 100).toFixed(1) + "%" : "0.0%";
+        nextCells[`${r},${insertAt}`] = {
+          display: pct,
+          value: pct,
+          style: { border: refSt.border !== false, bg: refSt.bg || "", align: "right" },
+        };
+      } else {
+        nextCells[`${r},${insertAt}`] = {
+          display: "—",
+          value: "—",
+          style: { border: refSt.border !== false, bg: refSt.bg || "", align: "center" },
+        };
+      }
+    }
+    g.cells = nextCells;
+    blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已在第 ${cIdx + 1} 列右侧派生「占比(%)」列（基准总计 ${Number.isInteger(total) ? total : total.toFixed(2)}）`, "ok");
+    }
+    return { ok: true, shareCol: insertAt, total, rowCount: detailVals.size };
+  }
+
+  /** 从命令面板触发：对当前选中或首个静态表格的数值列派生「占比(%)」列 */
+  _runAddShareColOnActiveTable() {
+    const bid = this._stblSel?.bid || this.selectedBlockId || (this.config?.blocks || []).find((b) => b?.type === "table" && b.staticGrid)?.id;
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
+    if (!blk) { showToast("当前文档未找到可操作的静态表格", "info"); return { ok: false }; }
+    const cols = Number(blk.staticGrid.cols || 1);
+    const col = this._stblSel?.bid === blk.id ? Number(this._stblSel.c1 || 0) : Math.max(0, cols - 1);
+    return this._addStaticTableShareCol(blk.id, col);
+  }
+
+  /**
+   * 借鉴正式技术规范书与工程设计报告标准：在封面页之后（或文首）一键插入 5 列「文档版本修订记录表」（含当日 V1.0 初稿行，单步撤销）
+   */
+  _insertVersionHistoryTable() {
+    if (this.locked) { showToast("当前文档已锁定，无法插入修订记录表", "warn"); return { ok: false }; }
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const hdrs = ["版本号", "修订日期", "修订人", "修订内容摘要", "审批人"];
+    const cells = {};
+    hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = { display: h, value: h, style: { bold: true, bg: "#EFF6FF", align: "center", border: true } };
+    });
+    const initRow = ["V1.0", today, "编制人", "初始正式版本发布", "审核人"];
+    initRow.forEach((v, ci) => {
+      cells[`1,${ci}`] = { display: v, value: v, style: { align: ci === 3 ? "left" : "center", border: true } };
+    });
+    for (let ci = 0; ci < 5; ci++) {
+      cells[`2,${ci}`] = { display: "", value: "", style: { align: ci === 3 ? "left" : "center", border: true, bg: "#F8FAFC" } };
+    }
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_vh_h_${ts}`, type: "heading", level: 2, text: "文档修订记录" };
+    const tBlk = {
+      id: `b_vh_t_${ts}`,
+      type: "table",
+      title: "文档版本修订记录表",
+      caption: "文档版本修订记录表",
+      autoCaption: false,
+      columns: hdrs,
+      maxRows: 3,
+      staticGrid: {
+        rows: 3,
+        cols: 5,
+        colWidths: [68, 96, 82, 240, 82],
+        cells,
+      },
+    };
+    const coverPbIdx = blks.findIndex((b, idx) => idx < 12 && b && b.type === "pagebreak");
+    const insertIdx = coverPbIdx >= 0 ? coverPbIdx + 1 : 0;
+    this._pushUndo?.("插入文档版本修订记录表");
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast("已插入标准「文档版本修订记录表」", "ok");
+    return { ok: true, insertIndex: insertIdx, tableId: tBlk.id };
   }
 
   /**

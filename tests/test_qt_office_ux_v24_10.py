@@ -5933,3 +5933,267 @@ console.log("ROUND29_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "东区 小计" in xml_s and 'w:fill="F1F5F9"' in xml_s and "请补充同期同比增幅数据" in xml_s
+
+
+def test_round30_qt_center_pagetpl_sheet_unpivot_splitrows_and_doc_sharecol_verhist_e2e():
+    """第 30 轮全栈真运行态与真导出测试：Qt 组合整体居中与单子页模板导回无冲突重映射、Excel 宽表逆透视与拆单元格到多行真 .xlsx 反读、Word 表格派生占比列与版本修订记录表真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 组合整体居中到画布中心 + 单子页模块模板 JSON 导出与跨页无冲突 ID 导入重映射
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 30,
+  config: {
+    canvas: { width: 1000, height: 600 },
+    vars: { unit_sel: "1#", unused_v: 0 },
+    interactions: [
+      { id: "ix_1", sourceId: "btn_1", signal: "click", slot: "refresh", targetId: "kpi_1", params: { unit: "{{vars.unit_sel}}" } },
+    ],
+    pages: [{
+      name: "处置子页",
+      widgets: [
+        { id: "btn_1", type: "ctrl_button", title: "刷新", x: 10, y: 20, w: 100, h: 40, style: {} },
+        { id: "kpi_1", type: "kpi", title: "出力", x: 130, y: 20, w: 180, h: 100, style: { bindVar: "unit_sel" } },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["btn_1", "kpi_1"]);
+// 联合包围盒: x=[10..310] 宽300, y=[20..120] 高100 -> 居中应落在 x=[350..650], y=[250..350] => dx=+340, dy=+230
+const cg = scr.centerSelectionGroupOnCanvas("both");
+assert.equal(cg.ok, true);
+assert.equal(cg.dx, 340);
+assert.equal(cg.dy, 230);
+const b1 = scr.widgets.find((w) => w.id === "btn_1");
+const k1 = scr.widgets.find((w) => w.id === "kpi_1");
+assert.equal(b1.x, 350); assert.equal(b1.y, 250);
+assert.equal(k1.x, 470); assert.equal(k1.y, 250);
+// 相对间距 120px 零改变
+assert.equal(k1.x - b1.x, 120);
+
+const tpl = scr.exportActivePageTemplate();
+assert.equal(tpl.pageName, "处置子页");
+assert.equal(tpl.widgets.length, 2);
+assert.equal(tpl.interactions.length, 1);
+assert.equal(tpl.vars.unit_sel, "1#");
+assert.equal(tpl.vars.unused_v, undefined);
+
+const imp = scr.importPageTemplate(JSON.stringify(tpl));
+assert.equal(imp.ok, true);
+assert.equal(imp.pageName, "处置子页 (2)");
+assert.equal(scr.pages.length, 2);
+assert.equal(imp.widgetCount, 2);
+assert.equal(imp.ixCount, 1);
+const newBtnId = imp.idMap["btn_1"];
+const newKpiId = imp.idMap["kpi_1"];
+assert.notEqual(newBtnId, "btn_1");
+assert.notEqual(newKpiId, "kpi_1");
+const clonedIx = scr.dashboard.config.interactions[1];
+assert.equal(clonedIx.sourceId, newBtnId);
+assert.equal(clonedIx.targetId, newKpiId);
+
+// 2. Excel 宽表逆透视转标准长表 + 按分隔符拆单元格到多行
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 30,
+  config: {
+    sheets: [{
+      name: "月度宽表",
+      rows: 5,
+      cols: 4,
+      cells: {
+        "0,0": { value: "站点" }, "0,1": { value: "1月" }, "0,2": { value: "2月" },
+        "1,0": { value: "东区变" }, "1,1": { value: 120 }, "1,2": { value: 150 },
+        "2,0": { value: "西区变" }, "2,1": { value: 200 }, "2,2": { value: "" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 2, c2: 2 };
+const unp = rpt._unpivotSelectionToNewSheet({ idCols: 1, attrName: "月份", valName: "电量", skipEmpty: true });
+assert.equal(unp.ok, true);
+assert.equal(unp.sheetName, "逆透视长表");
+assert.equal(unp.outRows, 3); // 西区变2月为空已跳过
+assert.equal(rpt.sheet.cells["0,1"].value, "月份");
+assert.equal(rpt.sheet.cells["1,0"].value, "东区变");
+assert.equal(rpt.sheet.cells["1,1"].value, "1月");
+assert.strictEqual(rpt.sheet.cells["1,2"].value, 120);
+assert.equal(rpt.sheet.cells["3,0"].value, "西区变");
+
+// 切回测试按分隔符拆单元格到多行
+rpt.report.config.sheets.push({
+  name: "多值明细",
+  rows: 4,
+  cols: 3,
+  cells: {
+    "0,0": { value: "日期" }, "0,1": { value: "涉事设备" }, "0,2": { value: "班组" },
+    "1,0": { value: "2026-05-01" }, "1,1": { value: "1#主变、2#主变、3#主变" }, "1,2": { value: "运维一班" },
+    "2,0": { value: "2026-05-02" }, "2,1": { value: "母联开关" }, "2,2": { value: "运维二班" },
+  },
+});
+rpt.activeSheetIdx = rpt.report.config.sheets.length - 1;
+rpt.sel = { r1: 1, c1: 1, r2: 2, c2: 1 };
+const sr = rpt._splitSelectionCellToRows("、");
+assert.equal(sr.ok, true);
+assert.equal(sr.addedRows, 2);
+assert.equal(rpt.sheet.cells["1,1"].value, "1#主变");
+assert.equal(rpt.sheet.cells["2,1"].value, "2#主变");
+assert.equal(rpt.sheet.cells["2,0"].value, "2026-05-01"); // 继承同行日期
+assert.equal(rpt.sheet.cells["3,1"].value, "3#主变");
+assert.equal(rpt.sheet.cells["3,2"].value, "运维一班"); // 继承同行班组
+assert.equal(rpt.sheet.cells["4,1"].value, "母联开关"); // 后续行顺延
+
+// 3. Word 静态表格派生占比(%)列 + 插入规范文档版本修订记录表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "cov_h", type: "heading", level: 1, text: "封面标题" },
+    { id: "cov_pb", type: "pagebreak" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 4,
+        cols: 2,
+        colWidths: [180, 180],
+        cells: {
+          "0,0": { display: "片区" }, "0,1": { display: "电量" },
+          "1,0": { display: "东区" }, "1,1": { display: "250", value: "250" },
+          "2,0": { display: "西区" }, "2,1": { display: "750", value: "750" },
+          "3,0": { display: "合计" }, "3,1": { display: "1000", formula: "=SUM(ABOVE)" },
+        },
+      },
+    },
+  ],
+};
+const shc = doc._addStaticTableShareCol("t1", 1);
+assert.equal(shc.ok, true);
+assert.equal(shc.shareCol, 2);
+assert.equal(shc.total, 1000);
+const tg = doc.config.blocks.find((b) => b.id === "t1").staticGrid;
+assert.equal(tg.cols, 3);
+assert.equal(tg.cells["0,2"].display, "占比(%)");
+assert.equal(tg.cells["1,2"].display, "25.0%");
+assert.equal(tg.cells["2,2"].display, "75.0%");
+assert.equal(tg.cells["3,2"].display, "100.0%");
+
+const vh = doc._insertVersionHistoryTable();
+assert.equal(vh.ok, true);
+assert.equal(vh.insertIndex, 2); // 自动插在封面分页符之后
+assert.equal(doc.config.blocks[2].text, "文档修订记录");
+assert.equal(doc.config.blocks[3].staticGrid.cells["1,0"].display, "V1.0");
+
+// 命令面板三端均收录第 30 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("center_grp_both") && scrIds.includes("page_tpl_io"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("unpivot_sheet") && shIds.includes("split_cell_rows"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_add_share_col") && docIds.includes("insert_ver_hist"));
+
+console.log("ROUND30_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-30 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND30_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 逆透视长表真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "逆透视长表",
+            "rows": 4, "cols": 3,
+            "cells": {
+                "0,0": {"value": "站点"}, "0,1": {"value": "月份"}, "0,2": {"value": "电量"},
+                "1,0": {"value": "东区变"}, "1,1": {"value": "1月"}, "1,2": {"value": 120},
+                "2,0": {"value": "东区变"}, "2,1": {"value": "2月"}, "2,2": {"value": 150},
+                "3,0": {"value": "西区变"}, "3,1": {"value": "1月"}, "3,2": {"value": 200},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    assert wb.sheetnames == ["逆透视长表"]
+    assert wb["逆透视长表"]["C2"].value == 120 and wb["逆透视长表"]["C4"].value == 200
+
+    # 5. Word 占比(%)列与文档修订记录表真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "vh_h", "type": "heading", "level": 2, "text": "文档修订记录"},
+            {
+                "id": "vh_t", "type": "table", "title": "文档版本修订记录表",
+                "staticGrid": {
+                    "rows": 2, "cols": 3,
+                    "cells": {
+                        "0,0": {"display": "版本号"}, "0,1": {"display": "修订内容摘要"}, "0,2": {"display": "占比(%)"},
+                        "1,0": {"display": "V1.0"}, "1,1": {"display": "初始正式版本发布"}, "1,2": {"display": "25.0%"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round30_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "文档修订记录" in xml_s and "V1.0" in xml_s and "25.0%" in xml_s

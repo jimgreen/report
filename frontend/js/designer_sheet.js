@@ -15246,6 +15246,8 @@ export class SheetDesigner {
       { id: "split_num_unit", label: "选区智能拆分「数值+单位」为纯数值列与单位列", kbd: "", kw: "拆分 数值 单位 mw kwh 纯数字 求和 split unit", run: () => this._splitNumberAndUnitColumn() },
       { id: "extract_from_text", label: "选区混合文本智能提取 (纯数值 / 纯中文 / 括号内容)", kbd: "", kw: "提取 数字 中文 括号 清洗 extract regex", run: () => this._openExtractTextModal() },
       { id: "fill_series", label: "选区快速填充递增序列 (等差数值 / 按天 / 按月 / 季度)", kbd: "", kw: "填充 序列 等差 日期 月份 季度 fill series", run: () => this._openFillSeriesModal() },
+      { id: "unpivot_sheet", label: "宽表逆透视转标准长表新表 (Power Query Unpivot)", kbd: "", kw: "逆透视 宽表 长表 维度 展开 unpivot melt", run: () => this._openUnpivotModal() },
+      { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
       { id: "clear_comments", label: "一键清空选区全部批注", kbd: "", kw: "清除批注 删除批注 comment", run: () => this._clearSelectionComments() },
@@ -16506,6 +16508,253 @@ export class SheetDesigner {
         start: mask.querySelector("#sfsStart").value,
         step: Number(mask.querySelector("#sfsStep").value || 1),
       });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel Power Query「逆透视列 (Unpivot)」：将选区宽表（如 站点 | 1月 | 2月 | 3月）
+   * 转为标准三维长表新工作表（如 站点 | 维度 | 数值），便于透视聚合与图表绘图（单步撤销）
+   */
+  _unpivotSelectionToNewSheet(opts = {}) {
+    if (!this.sheet || !Array.isArray(this.report?.config?.sheets)) return { ok: false, outRows: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const totalCols = c2 - c1 + 1;
+    const idCols = Math.max(1, Math.min(totalCols - 1, Math.floor(Number(opts.idCols || 1))));
+    if (r2 <= r1 || totalCols < 2) {
+      showToast("请框选包含表头、标识列及至少 1 个数值列的宽表区域", "info");
+      return { ok: false, outRows: 0 };
+    }
+    const skipEmpty = opts.skipEmpty !== false;
+    const attrName = String(opts.attrName || "属性").trim() || "属性";
+    const valName = String(opts.valName || "数值").trim() || "数值";
+    const srcCells = this.sheet.cells || {};
+
+    const headers = [];
+    for (let i = 0; i < idCols; i++) {
+      headers.push(String(srcCells[`${r1},${c1 + i}`]?.value ?? `字段${i + 1}`).trim() || `字段${i + 1}`);
+    }
+    headers.push(attrName, valName);
+
+    const outRecords = [];
+    for (let r = r1 + 1; r <= r2; r++) {
+      const idVals = [];
+      for (let i = 0; i < idCols; i++) {
+        idVals.push(srcCells[`${r},${c1 + i}`]?.value ?? "");
+      }
+      for (let c = c1 + idCols; c <= c2; c++) {
+        const attrHdr = String(srcCells[`${r1},${c}`]?.value ?? `列${c + 1}`).trim() || `列${c + 1}`;
+        const rawCell = srcCells[`${r},${c}`];
+        const rawVal = rawCell?.value;
+        if (skipEmpty && (rawVal === undefined || rawVal === null || String(rawVal).trim() === "")) continue;
+        outRecords.push([...idVals, attrHdr, rawVal ?? ""]);
+      }
+    }
+    if (!outRecords.length) {
+      showToast("所选宽表区域没有可展开的数据记录", "info");
+      return { ok: false, outRows: 0 };
+    }
+
+    const sheets = this.report.config.sheets;
+    const exist = new Set(sheets.map((s) => s?.name));
+    let sheetName = "逆透视长表";
+    let seq = 2;
+    while (exist.has(sheetName)) sheetName = `逆透视长表_${seq++}`;
+
+    this.snapshot(`宽表逆透视生成「${sheetName}」`);
+    const cells = {};
+    const hdrStyle = { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true };
+    headers.forEach((h, ci) => { cells[`0,${ci}`] = { value: h, style: hdrStyle }; });
+    outRecords.forEach((rec, ri) => {
+      const rr = ri + 1;
+      rec.forEach((v, ci) => {
+        const isLast = ci === rec.length - 1;
+        const isNum = typeof v === "number" || (typeof v === "string" && /^[+-]?\d+(\.\d+)?$/.test(v.trim()));
+        cells[`${rr},${ci}`] = {
+          value: isLast && isNum ? Number(v) : v,
+          style: { align: isLast && isNum ? "right" : "left", border: true },
+        };
+      });
+    });
+
+    const newSheet = {
+      name: sheetName,
+      rows: Math.max(12, outRecords.length + 4),
+      cols: Math.max(6, headers.length + 1),
+      cells,
+    };
+    sheets.push(newSheet);
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: outRecords.length, c2: headers.length - 1 };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成宽表逆透视，生成「${sheetName}」（共 ${outRecords.length} 条记录）`, "ok");
+    return { ok: true, sheetName, outRows: outRecords.length, headers };
+  }
+
+  /** 打开「宽表逆透视转标准长表」弹窗 */
+  _openUnpivotModal() {
+    if (!this.sheet) return;
+    const { c1, c2 } = this.normSel;
+    const maxIdCols = Math.max(1, c2 - c1);
+    const old = document.getElementById("sheetUnpivotModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetUnpivotModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>宽表逆透视转标准长表 (Unpivot)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sunpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:86px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>固定标识列</label>
+          <select id="sunpIdCols" class="input-sm">
+            ${Array.from({ length: Math.min(5, maxIdCols) }, (_, i) => `<option value="${i + 1}">前 ${i + 1} 列作为标识维度</option>`).join("")}
+          </select>
+          <label>属性列名</label>
+          <input id="sunpAttr" type="text" class="input-sm" value="维度" />
+          <label>数值列名</label>
+          <input id="sunpVal" type="text" class="input-sm" value="数值" />
+          <label>空值处理</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="sunpSkip" checked /><span>跳过空白数值单元格</span></label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sunpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sunpRun">生成长表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sunpClose").onclick = close;
+    mask.querySelector("#sunpCancel").onclick = close;
+    mask.querySelector("#sunpRun").onclick = () => {
+      this._unpivotSelectionToNewSheet({
+        idCols: Number(mask.querySelector("#sunpIdCols").value || 1),
+        attrName: mask.querySelector("#sunpAttr").value,
+        valName: mask.querySelector("#sunpVal").value,
+        skipEmpty: mask.querySelector("#sunpSkip").checked,
+      });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Power Query「按分隔符拆分列到行 (Split to Rows)」：将选区指定列含分隔符的多值格向下展开为多条独立行，并完整继承同行其余列内容（单步撤销）
+   */
+  _splitSelectionCellToRows(delimiter = "、") {
+    if (!this.sheet) return { ok: false, addedRows: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法拆行展开", "warn");
+      return { ok: false, addedRows: 0 };
+    }
+    const { r1, c1, r2 } = this.normSel;
+    const sep = String(delimiter ?? "");
+    if (!sep) { showToast("请指定有效的分隔符", "info"); return { ok: false, addedRows: 0 }; }
+    const oldCells = this.sheet.cells || {};
+    const maxRow = Math.max(Number(this.sheet.rows || 10) - 1, r2, ...Object.keys(oldCells).map((k) => Number(k.split(",")[0]) || 0));
+    const maxCol = Math.max(Number(this.sheet.cols || 10) - 1, c1, ...Object.keys(oldCells).map((k) => Number(k.split(",")[1]) || 0));
+
+    // 先检查是否有需要拆分的单元格
+    let addedRows = 0;
+    const rowBuckets = new Map();
+    for (const [k, v] of Object.entries(oldCells)) {
+      const [r, c] = k.split(",").map(Number);
+      if (!rowBuckets.has(r)) rowBuckets.set(r, {});
+      rowBuckets.get(r)[c] = v;
+    }
+
+    const outRows = [];
+    for (let r = 0; r <= maxRow; r++) {
+      const rowObj = rowBuckets.get(r) || {};
+      if (r >= r1 && r <= r2 && rowObj[c1] && !String(rowObj[c1].value || "").startsWith("=")) {
+        const raw = String(rowObj[c1].value ?? "");
+        const parts = raw.split(sep).map((x) => x.trim()).filter(Boolean);
+        if (parts.length > 1) {
+          parts.forEach((part) => {
+            const clonedRow = JSON.parse(JSON.stringify(rowObj));
+            clonedRow[c1] = { ...(clonedRow[c1] || {}), value: part };
+            outRows.push(clonedRow);
+          });
+          addedRows += parts.length - 1;
+          continue;
+        }
+      }
+      outRows.push(rowObj);
+    }
+
+    if (!addedRows) {
+      showToast(`选区第 ${c1 + 1} 列未发现包含「${sep === "\n" ? "换行" : sep}」的多值单元格`, "info");
+      return { ok: false, addedRows: 0 };
+    }
+
+    this.snapshot(`按分隔符拆单元格到多行 (+${addedRows} 行)`);
+    const nextCells = {};
+    outRows.forEach((rowObj, nr) => {
+      Object.entries(rowObj).forEach(([c, cell]) => {
+        nextCells[`${nr},${c}`] = cell;
+      });
+    });
+    this.sheet.cells = nextCells;
+    this.sheet.rows = Math.max(Number(this.sheet.rows || 10) + addedRows, outRows.length + 2);
+    this.sel = { r1, c1, r2: r2 + addedRows, c2: Math.min(maxCol, this.normSel.c2) };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已将多值单元格展开拆分，新增 ${addedRows} 行明细`, "ok");
+    return { ok: true, addedRows, totalRows: outRows.length };
+  }
+
+  /** 打开「按分隔符拆分单元格到多行」弹窗 */
+  _openSplitToRowsModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetSplitRowsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetSplitRowsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按分隔符拆分单元格到多行</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ssrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>分隔符</label>
+          <select id="ssrSep" class="input-sm">
+            <option value="、" selected>中文顿号 (、)</option>
+            <option value=",">英文逗号 (,)</option>
+            <option value="，">中文逗号 (，)</option>
+            <option value=";">分号 (;)</option>
+            <option value="&#10;">单元格换行符</option>
+            <option value="custom">自定义分隔符…</option>
+          </select>
+          <label id="ssrCustLbl" style="display:none;">自定义</label>
+          <input id="ssrCust" type="text" class="input-sm" placeholder="输入自定义分隔符" style="display:none;" />
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ssrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ssrRun">展开多行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ssrClose").onclick = close;
+    mask.querySelector("#ssrCancel").onclick = close;
+    const selS = mask.querySelector("#ssrSep");
+    const cLbl = mask.querySelector("#ssrCustLbl");
+    const cInp = mask.querySelector("#ssrCust");
+    selS.onchange = () => {
+      const isC = selS.value === "custom";
+      cLbl.style.display = isC ? "" : "none";
+      cInp.style.display = isC ? "" : "none";
+    };
+    mask.querySelector("#ssrRun").onclick = () => {
+      const sep = selS.value === "custom" ? cInp.value : selS.value;
+      this._splitSelectionCellToRows(sep);
       close();
     };
   }

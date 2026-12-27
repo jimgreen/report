@@ -5655,6 +5655,9 @@ export class ScreenDesigner {
       { id: "fill_canvas_h", label: "多选顶层组件等高平分铺满画布高度", kbd: "", kw: "铺满 平分 等高 纵向 画布", run: () => this.stretchSelectionToCanvasHeight() },
       { id: "stack_tight_h", label: "多选组件水平零间距无缝紧贴排列", kbd: "", kw: "紧贴 零间距 拼接 水平 堆叠 stack", run: () => this.stackSelectionTightly("horizontal") },
       { id: "stack_tight_v", label: "多选组件垂直零间距无缝紧贴堆叠", kbd: "", kw: "紧贴 零间距 拼接 垂直 堆叠 stack", run: () => this.stackSelectionTightly("vertical") },
+      { id: "center_grp_both", label: "选中组件组合整体居中到画布正中心", kbd: "", kw: "居中 画布 组合 整体 center canvas", run: () => this.centerSelectionGroupOnCanvas("both") },
+      { id: "center_grp_h", label: "选中组件组合整体水平居中到画布", kbd: "", kw: "水平 居中 画布 组合 center", run: () => this.centerSelectionGroupOnCanvas("h") },
+      { id: "page_tpl_io", label: "当前子页模板 JSON 导出 / 导入为新子页 (含联动)", kbd: "", kw: "子页 模板 导出 导入 复用 page template json", run: () => this.openPageTemplateIoModal() },
       { id: "duplicate_array", label: "选中组件 N×M 等距阵列克隆 (批量生成监测卡)", kbd: "", kw: "阵列 克隆 批量 复制 网格 matrix array duplicate", run: () => this.openDuplicateArrayModal() },
       { id: "morph_widget", label: "组件原地无损转换类型 (保留位置/绑定/联动)", kbd: "", kw: "转换 类型 变形 切换 图表 控件 morph convert", run: () => this.openMorphWidgetModal() },
       { id: "texts_i18n_io", label: "全大屏可翻译文本批量导出 / 回填 JSON", kbd: "", kw: "翻译 文本 多语言 i18n 导出 回填 json linguist", run: () => this.openScreenTextsIoModal() },
@@ -7022,6 +7025,205 @@ export class ScreenDesigner {
         setW: mask.querySelector("#bbtSetW").value,
         setH: mask.querySelector("#bbtSetH").value,
       });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴专业排版工具「编组居中」理念：保持选中组件内部相对位置零改变，整体平移联合包围盒至画布水平/垂直/正中心（单步撤销）
+   * @param {"h"|"v"|"both"} mode
+   */
+  centerSelectionGroupOnCanvas(mode = "both") {
+    const idSet = new Set();
+    if (this.multiSelected && this.multiSelected.size) this.multiSelected.forEach((id) => idSet.add(id));
+    else if (this.selectedId) idSet.add(this.selectedId);
+    const list = (this.widgets || []).filter((w) => idSet.has(w.id) && !w.parentId && !w.locked);
+    if (!list.length) {
+      showToast("请先选中至少 1 个顶层未锁定组件再执行组合居中", "info");
+      return { ok: false, count: 0, dx: 0, dy: 0 };
+    }
+    const cfg = this.dashboard?.config || {};
+    const cw = Math.max(320, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(240, Number(cfg.canvas?.height || cfg.height || 720));
+    const minX = Math.min(...list.map((w) => Number(w.x || 0)));
+    const minY = Math.min(...list.map((w) => Number(w.y || 0)));
+    const maxX = Math.max(...list.map((w) => Number(w.x || 0) + Number(w.w || 0)));
+    const maxY = Math.max(...list.map((w) => Number(w.y || 0) + Number(w.h || 0)));
+    const grpW = maxX - minX;
+    const grpH = maxY - minY;
+    const dx = (mode === "h" || mode === "both") ? Math.round((cw - grpW) / 2 - minX) : 0;
+    const dy = (mode === "v" || mode === "both") ? Math.round((ch - grpH) / 2 - minY) : 0;
+    if (!dx && !dy) {
+      showToast("当前选中组合已处于画布居中位置", "info");
+      return { ok: true, count: list.length, dx: 0, dy: 0 };
+    }
+    this.snapshot(`组合整体画布居中 (${list.length} 项)`);
+    list.forEach((w) => {
+      w.x = Math.round(Number(w.x || 0) + dx);
+      w.y = Math.round(Number(w.y || 0) + dy);
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${list.length} 个组件整体居中至画布（平移 ${dx >= 0 ? "+" : ""}${dx}, ${dy >= 0 ? "+" : ""}${dy}px）`, "ok");
+    return { ok: true, count: list.length, dx, dy };
+  }
+
+  /**
+   * 借鉴 Qt Designer .ui 单页面模块化复用：导出当前活跃子页完整模板（含页面组件、页内 Signal-Slot 联动与关联内存变量）
+   */
+  exportActivePageTemplate() {
+    const pages = this.pages || [];
+    const pg = pages[this.activePageIdx] || pages[0];
+    if (!pg) return { version: 1, pageName: "子页", widgets: [], interactions: [], vars: {} };
+    const widgets = JSON.parse(JSON.stringify(pg.widgets || []));
+    const idSet = new Set(widgets.map((w) => w.id));
+    const allIx = Array.isArray(this.dashboard?.config?.interactions) ? this.dashboard.config.interactions : [];
+    const interactions = JSON.parse(JSON.stringify(
+      allIx.filter((ix) => ix && idSet.has(ix.sourceId) && (!ix.targetId || ix.targetId.startsWith("__") || idSet.has(ix.targetId)))
+    ));
+    const allVars = this.dashboard?.config?.vars || {};
+    const vars = {};
+    const jsonBlob = JSON.stringify({ widgets, interactions });
+    Object.entries(allVars).forEach(([k, v]) => {
+      if (jsonBlob.includes(k)) vars[k] = v;
+    });
+    return {
+      version: 1,
+      kind: "screen_page_template",
+      pageName: pg.name || `子页 ${(this.activePageIdx || 0) + 1}`,
+      widgets,
+      interactions,
+      vars,
+    };
+  }
+
+  /**
+   * 导入单子页 JSON 模板并追加为当前大屏的新子页：自动重生成全部组件与联动 ID、无损重映射 parentId 与页内信号-槽（单步撤销）
+   */
+  importPageTemplate(payload) {
+    if (!this.dashboard?.config) return { ok: false, widgetCount: 0, ixCount: 0 };
+    let data = payload;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch (err) {
+        showToast(`子页模板 JSON 解析失败：${err.message || err}`, "error");
+        return { ok: false, widgetCount: 0, ixCount: 0, error: "invalid_json" };
+      }
+    }
+    if (!data || !Array.isArray(data.widgets)) {
+      showToast("无效的子页模板格式（缺少 widgets 数组）", "warn");
+      return { ok: false, widgetCount: 0, ixCount: 0, error: "invalid_schema" };
+    }
+    const cfg = this.dashboard.config;
+    if (!Array.isArray(cfg.pages)) this._normalizePagesAndWidgets?.();
+    const pages = cfg.pages || this.pages;
+    const ts = Date.now().toString(36);
+    const idMap = new Map();
+    const grpMap = new Map();
+    data.widgets.forEach((w, idx) => {
+      if (!w?.id) return;
+      idMap.set(w.id, `w_pt_${ts}_${idx}_${Math.random().toString(36).slice(2, 4)}`);
+      if (w.groupId && !grpMap.has(w.groupId)) grpMap.set(w.groupId, `grp_pt_${ts}_${idx}`);
+    });
+    const newWidgets = data.widgets.map((w, idx) => {
+      const copy = JSON.parse(JSON.stringify(w));
+      copy.id = idMap.get(w.id) || `w_pt_${ts}_${idx}`;
+      if (copy.parentId && idMap.has(copy.parentId)) copy.parentId = idMap.get(copy.parentId);
+      if (copy.groupId && grpMap.has(copy.groupId)) copy.groupId = grpMap.get(copy.groupId);
+      return copy;
+    });
+    const newIx = (Array.isArray(data.interactions) ? data.interactions : []).map((ix, idx) => {
+      const copy = JSON.parse(JSON.stringify(ix));
+      copy.id = `ix_pt_${ts}_${idx}_${Math.random().toString(36).slice(2, 4)}`;
+      if (copy.sourceId && idMap.has(copy.sourceId)) copy.sourceId = idMap.get(copy.sourceId);
+      if (copy.targetId && idMap.has(copy.targetId)) copy.targetId = idMap.get(copy.targetId);
+      return copy;
+    });
+
+    const existNames = new Set(pages.map((p) => p?.name));
+    let pageName = String(data.pageName || "导入子页").trim() || "导入子页";
+    if (existNames.has(pageName)) {
+      let k = 2;
+      while (existNames.has(`${pageName} (${k})`)) k++;
+      pageName = `${pageName} (${k})`;
+    }
+
+    this.snapshot(`导入子页模板「${pageName}」`);
+    pages.push({ name: pageName, widgets: newWidgets });
+    if (newIx.length) {
+      cfg.interactions = Array.isArray(cfg.interactions) ? [...cfg.interactions, ...newIx] : [...newIx];
+    }
+    if (data.vars && typeof data.vars === "object") {
+      cfg.vars = { ...(data.vars || {}), ...(cfg.vars || {}) };
+    }
+    this.activePageIdx = pages.length - 1;
+    this.selectedId = null;
+    this.multiSelected = new Set();
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已导入子页「${pageName}」（${newWidgets.length} 个组件 / ${newIx.length} 条联动）`, "ok");
+    return { ok: true, pageIndex: this.activePageIdx, pageName, widgetCount: newWidgets.length, ixCount: newIx.length, idMap: Object.fromEntries(idMap) };
+  }
+
+  /** 打开「单子页模块模板 JSON 导出 / 导入」弹窗 */
+  openPageTemplateIoModal() {
+    if (!this.dashboard) return;
+    const tpl = this.exportActivePageTemplate();
+    const jsonStr = JSON.stringify(tpl, null, 2);
+    const old = document.getElementById("biPageTplIoModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biPageTplIoModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:620px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>单子页模板 JSON 导出 / 导入 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${tpl.widgets.length} 组件 / ${tpl.interactions.length} 联动)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bptClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-xs" id="bptCopy">复制当前页 JSON</button>
+            <button type="button" class="btn btn-xs" id="bptDown">下载 .json</button>
+            <label class="btn btn-xs" style="cursor:pointer;">加载本地 .json<input type="file" id="bptFile" accept=".json,application/json" style="display:none;" /></label>
+          </div>
+          <textarea id="bptArea" class="mono" spellcheck="false" style="width:100%;height:260px;font-size:12px;line-height:1.4;padding:8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-surface);color:var(--text-primary);resize:vertical;"></textarea>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bptCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bptImport">作为新子页导入</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const area = mask.querySelector("#bptArea");
+    area.value = jsonStr;
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bptClose").onclick = close;
+    mask.querySelector("#bptCancel").onclick = close;
+    mask.querySelector("#bptCopy").onclick = async () => {
+      try { await navigator.clipboard?.writeText(area.value); showToast("已复制子页模板 JSON", "ok"); }
+      catch { area.select(); document.execCommand?.("copy"); showToast("已复制子页模板 JSON", "ok"); }
+    };
+    mask.querySelector("#bptDown").onclick = () => {
+      const blob = new Blob([area.value], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `page_${tpl.pageName || "template"}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    mask.querySelector("#bptFile").onchange = (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      const fr = new FileReader();
+      fr.onload = () => { area.value = String(fr.result || ""); };
+      fr.readAsText(f, "utf-8");
+    };
+    mask.querySelector("#bptImport").onclick = () => {
+      const res = this.importPageTemplate(area.value);
       if (res.ok) close();
     };
   }
@@ -9851,6 +10053,7 @@ export class ScreenDesigner {
         { id: "fill_canvas_h", label: "↕ 等高平分铺满画布高度" },
         { id: "stack_tight_h", label: "⇥ 水平零间距无缝紧贴" },
         { id: "stack_tight_v", label: "⤓ 垂直零间距无缝紧贴" },
+        { id: "center_grp_both", label: "⌖ 组合整体居中至画布中心" },
         { id: "scale_group", label: "⤢ 等比缩放选中组合…" },
         { id: "batch_transform", label: "⌖ 批量像素微调与统一尺寸…" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
@@ -10146,6 +10349,8 @@ export class ScreenDesigner {
         this.stackSelectionTightly("horizontal");
       } else if (act === "stack_tight_v") {
         this.stackSelectionTightly("vertical");
+      } else if (act === "center_grp_both") {
+        this.centerSelectionGroupOnCanvas("both");
       } else if (act === "scale_group") {
         this.openScaleSelectionModal();
       } else if (act === "batch_transform") {
