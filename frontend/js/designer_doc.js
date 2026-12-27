@@ -19472,6 +19472,8 @@ export class DocDesigner {
       { id: "format_doc_numbers", label: "全文与表格大额数字千分位一键规范化 (保护年份/编码)", kbd: "", kw: "千分位 数字 格式 逗号 规范 财务 number thousand comma", run: () => this._openFormatDocNumbersModal() },
       { id: "tbl_highlight_extremes", label: "静态表格数值列极大 / 极小 / 负值异常一键高亮", kbd: "", kw: "表格 极值 最大 最小 负值 高亮 异常 highlight extremes", run: () => this._openTableExtremesModal() },
       { id: "batch_list_style", label: "章节 / 全文段落一键转为原生列表或还原正文 (• / 1.)", kbd: "", kw: "列表 项目符号 编号 转换 正文 还原 bullet numbered list", run: () => this._openBatchListStyleModal() },
+      { id: "bold_lead_ins", label: "咨询风「段首要点冒号导语一键加粗」 (核心结论：)", kbd: "", kw: "加粗 导语 段首 冒号 重点 咨询 bold lead in colon", run: () => this._openBoldLeadInsModal() },
+      { id: "insert_milestone_timeline", label: "一键插入「项目阶段里程碑甘特进度表 (Timeline)」", kbd: "", kw: "里程碑 进度 甘特 横道 路线图 计划 milestone timeline gantt", run: () => this._openMilestoneTimelineModal() },
       { id: "insert_exec_summary", label: "一键生成并插入「执行摘要 / 核心结论提示框」", kbd: "", kw: "执行摘要 核心结论 摘要 提示框 callout executive summary", run: () => this._insertExecutiveSummaryCallout() },
       { id: "insert_confidentiality", label: "一键插入「保密等级与分发范围声明框」 (内部/商密/机密)", kbd: "", kw: "保密 密级 机密 商密 分发 声明 提示框 confidentiality notice", run: () => this._openConfidentialityModal() },
       { id: "norm_tbl_align", label: "静态表格智能排版对齐一键规整 (表头居中/数值右齐/文本左齐)", kbd: "", kw: "表格 对齐 右对齐 居中 左对齐 数值 规范 align table", run: () => this._openNormalizeTableAlignModal() },
@@ -24468,6 +24470,246 @@ export class DocDesigner {
     mask.querySelector("#dntaCancel").onclick = close;
     mask.querySelector("#dntaRun").onclick = () => {
       const res = this._normalizeStaticTableAlignment(mask.querySelector("#dntaScope").value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴咨询报告/公文「段首要点导语加粗 (Lead-In Bold)」：自动识别正文/列表段首 2~18 字内的冒号导语（如 核心结论：）
+   * 并包裹 <strong> 写入富文本 b.html（自动保护 URL/时间/表达式，.docx/.html/.pdf 三线原生加粗渲染，单步撤销）
+   * @param {object} opts { mode?: 'apply'|'clear', maxLeadLen?: number }
+   */
+  _boldParagraphLeadIns(opts = {}) {
+    if (!this.config) return { ok: false, updatedCount: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法批量加粗段首导语", "warn");
+      return { ok: false, updatedCount: 0 };
+    }
+    const mode = opts.mode === "clear" ? "clear" : "apply";
+    const maxLen = Math.max(4, Math.min(32, Math.round(Number(opts.maxLeadLen || 18))));
+    const blks = this.config.blocks || [];
+    const escHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const actions = [];
+
+    blks.forEach((b) => {
+      if (!b || b.type !== "paragraph") return;
+      const txt = String(b.text || "");
+      if (!txt.trim()) return;
+      if (mode === "clear") {
+        if (typeof b.html === "string" && /^\s*<strong>[^<]+<\/strong>/i.test(b.html)) {
+          const nextHtml = b.html.replace(/^\s*<strong>([^<]+)<\/strong>/i, "$1");
+          actions.push(() => { b.html = nextHtml; });
+        }
+        return;
+      }
+      if (typeof b.html === "string" && /^\s*<(strong|b)\b/i.test(b.html)) return;
+      // 查找段首 2..maxLen 字内的中文冒号「：」或后接空格的英文冒号「: 」
+      const m = txt.match(/^(\s*[^\r\n：:]{2,32}?)(：|:\s)/);
+      if (!m) return;
+      const leadCore = m[1].trim();
+      if (leadCore.length < 2 || leadCore.length > maxLen) return;
+      if (/https?|ftp|#\{|\d{1,2}$/i.test(leadCore)) return;
+      const leadFull = m[1] + m[2];
+      const rest = txt.slice(leadFull.length);
+      if (!rest.trim()) return;
+      const nextHtml = `<strong>${escHtml(leadFull)}</strong>${escHtml(rest)}`;
+      actions.push(() => { b.html = nextHtml; });
+    });
+
+    if (!actions.length) {
+      showToast(mode === "clear" ? "未发现可清除的段首加粗导语" : "未检测到符合条件的段首冒号导语段落", "info");
+      return { ok: true, updatedCount: 0 };
+    }
+
+    this._pushUndo?.(mode === "clear" ? `清除段首导语加粗 (${actions.length} 段)` : `加粗段首要点导语 (${actions.length} 段)`);
+    actions.forEach((fn) => fn());
+    this.renderStage?.();
+    showToast(mode === "clear" ? `已清除 ${actions.length} 个段落的段首导语加粗` : `已为 ${actions.length} 个段落自动加粗段首要点导语`, "ok");
+    return { ok: true, updatedCount: actions.length, mode };
+  }
+
+  /** 打开「咨询风段首要点冒号导语一键加粗」弹窗 */
+  _openBoldLeadInsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docBoldLeadInsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docBoldLeadInsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>段首要点冒号导语一键加粗</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dbliClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>操作方式</span>
+            <select id="dbliMode" class="input-sm">
+              <option value="apply" selected>自动加粗段首冒号导语（如：核心结论：、风险提示：）</option>
+              <option value="clear">清除已应用的段首导语加粗</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>导语最大字数上限</span>
+            <select id="dbliMaxLen" class="input-sm mono">
+              <option value="12">12 字以内</option>
+              <option value="18" selected>18 字以内（推荐）</option>
+              <option value="26">26 字以内</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dbliCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dbliRun">立即执行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dbliClose").onclick = close;
+    mask.querySelector("#dbliCancel").onclick = close;
+    mask.querySelector("#dbliRun").onclick = () => {
+      const res = this._boldParagraphLeadIns({
+        mode: mask.querySelector("#dbliMode").value,
+        maxLeadLen: Number(mask.querySelector("#dbliMaxLen").value || 18),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴项目管理报告与可研实施计划：一键插入带纯文本甘特进度横道图的「阶段里程碑进度表 (Milestone Timeline)」（单步撤销）
+   * @param {object} opts { preset?: 'q4'|'m6' }
+   */
+  _insertMilestoneTimelineTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入里程碑进度表", "warn");
+      return { ok: false };
+    }
+    const preset = opts.preset === "m6" ? "m6" : "q4";
+    const tplMap = {
+      q4: {
+        title: "年度项目里程碑进度路线图 (Q1~Q4)",
+        rows: [
+          ["阶段一 · 需求调研与方案定型", "Q1（1~3月）", "架构师", 100, "已完成"],
+          ["阶段二 · 核心系统研发与联调", "Q2（4~6月）", "研发经理", 80, "进行中"],
+          ["阶段三 · 现场试点与性能压测", "Q3（7~9月）", "测试经理", 30, "进行中"],
+          ["阶段四 · 全网推广与竣工验收", "Q4（10~12月）", "项目经理", 0, "未开始"],
+        ],
+      },
+      m6: {
+        title: "半年冲刺实施里程碑计划 (M1~M6)",
+        rows: [
+          ["M1 · 架构评审与环境搭建", "第 1 月", "技术负责人", 100, "已完成"],
+          ["M2 · 数据底座与接口贯通", "第 2 月", "数据负责人", 100, "已完成"],
+          ["M3 · 核心业务看板与报表开发", "第 3 月", "前端负责人", 70, "进行中"],
+          ["M4 · UAT 验收与安全渗透测试", "第 4 月", "质量负责人", 20, "进行中"],
+          ["M5 · 生产灰度切换与培训宣贯", "第 5 月", "运维负责人", 0, "未开始"],
+          ["M6 · 试运行复盘与终验归档", "第 6 月", "项目经理", 0, "未开始"],
+        ],
+      },
+    };
+    const tpl = tplMap[preset];
+    const hdrs = ["阶段里程碑", "计划周期", "牵头人", "进度横道图", "状态"];
+    const cells = {};
+    hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = {
+        display: h,
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+
+    const mkBar = (pct) => {
+      const n = Math.max(0, Math.min(10, Math.round(pct / 10)));
+      return `${"▓".repeat(n)}${"░".repeat(10 - n)} ${pct}%`;
+    };
+    const statSt = (st) => (st === "已完成" ? { bg: "#DCFCE7", color: "#15803D", bold: true } : (st === "进行中" ? { bg: "#DBEAFE", color: "#1D4ED8", bold: true } : { bg: "#F1F5F9", color: "#475569" }));
+
+    tpl.rows.forEach(([name, period, owner, pct, status], idx) => {
+      const r = idx + 1;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      const barTxt = mkBar(pct);
+      const barColor = pct >= 100 ? "#15803D" : (pct > 0 ? "#1D4ED8" : "#64748B");
+      const vals = [name, period, owner, barTxt, status];
+      vals.forEach((v, ci) => {
+        const st = { align: (ci === 1 || ci === 2 || ci === 4) ? "center" : "left", border: true };
+        if (ci === 0) st.bold = true;
+        if (ci === 3) st.color = barColor;
+        if (ci === 4) Object.assign(st, statSt(status));
+        else if (zebra) st.bg = zebra;
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_ml_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_ml_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: 5,
+        colWidths: { "0": 176, "1": 100, "2": 82, "3": 176, "4": 86 },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, stageCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入项目阶段里程碑甘特进度表」弹窗 */
+  _openMilestoneTimelineModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docMilestoneModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docMilestoneModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入项目里程碑甘特进度表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dmtClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>时间轴模板</span>
+            <select id="dmtPreset" class="input-sm">
+              <option value="q4" selected>年度四季度路线图（Q1 ~ Q4 · 4 阶段）</option>
+              <option value="m6">半年冲刺实施计划（M1 ~ M6 · 6 阶段）</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dmtCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dmtRun">插入进度表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dmtClose").onclick = close;
+    mask.querySelector("#dmtCancel").onclick = close;
+    mask.querySelector("#dmtRun").onclick = () => {
+      const res = this._insertMilestoneTimelineTable({ preset: mask.querySelector("#dmtPreset").value });
       if (res.ok) close();
     };
   }

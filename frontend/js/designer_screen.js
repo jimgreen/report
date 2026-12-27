@@ -5643,6 +5643,8 @@ export class ScreenDesigner {
       { id: "unify_size", label: "多选组件一键统一宽高 (最大 / 最小 / 平均尺寸)", kbd: "", kw: "统一 尺寸 等宽 等高 最大 最小 平均 unify size", run: () => this.openUnifySizeModal() },
       { id: "batch_refresh", label: "全大屏 / 本页定时刷新周期一键批量调整", kbd: "", kw: "刷新 周期 轮询 定时 频率 refresh interval polling", run: () => this.openBatchRefreshModal() },
       { id: "layout_audit", label: "全大屏组件越界与重叠几何体检", kbd: "", kw: "越界 重叠 几何 体检 audit", run: () => this.openLayoutAuditModal() },
+      { id: "audit_placeholders", label: "全大屏上线前交付体检 (死按钮 / 未绑数据 / 占位词)", kbd: "", kw: "体检 死按钮 占位词 未绑定 上线 交付 检查 audit placeholder dead", run: () => this.openScreenPlaceholderAuditModal() },
+      { id: "gen_dashboard_skeleton", label: "一键生成经典指挥大屏「整页骨架蓝图」 (总览/四象限/三栏)", kbd: "", kw: "骨架 蓝图 模板 整页 指挥舱 总览 四象限 skeleton layout", run: () => this.openDashboardSkeletonModal() },
       { id: "bulk_table", label: "批量组件属性表格编辑器", kbd: "", kw: "批量 属性 表格 坐标 宽高", run: () => this.openBulkPropertyTableModal(false) },
       { id: "font_scale", label: "全大屏字号一键整体放大 / 缩小", kbd: "", kw: "字号 字体 放大 缩小 font", run: () => this.openGlobalFontScaleModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
@@ -10853,6 +10855,331 @@ export class ScreenDesigner {
     mask.querySelector("#bctpCancel").onclick = close;
     mask.querySelector("#bctpRun").onclick = () => {
       const res = this.clonePageWithThemeVariant(varSel.value, nameInp.value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴专业工程上线前交付质检：跨全大屏扫描 3 类高频上线隐患：
+   * 1) 零交互连线的死按钮 (ctrl_button)
+   * 2) 尚未绑定数据集的图表/表格
+   * 3) 标题或文本残留默认占位词 (TODO / TBD / 测试 / 待配置 / 未命名 / 新建组件)
+   */
+  auditScreenPlaceholders() {
+    if (!this.dashboard?.config) return { ok: true, issueCount: 0, issues: [] };
+    const pages = this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }];
+    const ixList = Array.isArray(this.dashboard.config.interactions) ? this.dashboard.config.interactions : [];
+    const wiredSources = new Set(ixList.map((ix) => ix?.sourceId).filter(Boolean));
+    const dataTypes = new Set(["line", "bar", "pie", "area", "scatter", "radar", "gauge", "table", "funnel", "heatmap", "treemap", "sankey"]);
+    const phRe = /(TODO|FIXME|TBD|待配置|待补充|未命名|新建组件|测试数据|示例文本)/i;
+    const issues = [];
+
+    pages.forEach((pg, pIdx) => {
+      const pgName = String(pg?.name || `子页 ${pIdx + 1}`);
+      (pg?.widgets || []).forEach((w) => {
+        if (!w) return;
+        const wName = String(w.title || w.objectName || w.id);
+        if (w.type === "ctrl_button") {
+          const hasEvt = wiredSources.has(w.id) || (w.events && Object.keys(w.events).length > 0);
+          if (!hasEvt) {
+            issues.push({
+              pageIdx: pIdx, pageName: pgName, widgetId: w.id, widgetName: wName,
+              severity: "error", kind: "死按钮", detail: "按钮未绑定任何交互连线或点击事件",
+            });
+          }
+        }
+        if (dataTypes.has(w.type)) {
+          const ds = String(w.dataset || w.datasetCode || w.dataConfig?.dataset || w.dataConfig?.datasetCode || "").trim();
+          const hasStatic = w.dataConfig?.staticValue !== undefined || (Array.isArray(w.dataConfig?.rows) && w.dataConfig.rows.length > 0);
+          if (!ds && !hasStatic) {
+            issues.push({
+              pageIdx: pIdx, pageName: pgName, widgetId: w.id, widgetName: wName,
+              severity: "warn", kind: "未绑数据源", detail: `${w.type} 组件未绑定数据集（运行态仅展示演示数据）`,
+            });
+          }
+        }
+        const checkStr = `${w.title || ""} ${w.text || ""} ${w.style?.label || ""}`;
+        const mPh = checkStr.match(phRe);
+        if (mPh) {
+          issues.push({
+            pageIdx: pIdx, pageName: pgName, widgetId: w.id, widgetName: wName,
+            severity: "warn", kind: "残留占位词", detail: `命中未完稿文案「${mPh[0]}」`,
+          });
+        }
+      });
+    });
+
+    return {
+      ok: true,
+      issueCount: issues.length,
+      deadButtons: issues.filter((x) => x.kind === "死按钮").length,
+      unboundData: issues.filter((x) => x.kind === "未绑数据源").length,
+      placeholders: issues.filter((x) => x.kind === "残留占位词").length,
+      issues,
+    };
+  }
+
+  /** 打开「全大屏上线前交付健康体检」弹窗（支持点击跨页直达定位） */
+  openScreenPlaceholderAuditModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biPlaceholderAuditModal");
+    if (old) old.remove();
+    const res = this.auditScreenPlaceholders();
+    const mask = document.createElement("div");
+    mask.id = "biPlaceholderAuditModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:620px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>大屏上线前交付体检 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${res.issueCount} 项：死按钮 ${res.deadButtons} · 未绑数 ${res.unboundData} · 占位词 ${res.placeholders})</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bpaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;">
+          <div style="max-height:320px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;border-collapse:collapse;font-size:12px;">
+              <thead>
+                <tr>
+                  <th style="width:88px;">子页</th>
+                  <th style="width:82px;text-align:center;">隐患类型</th>
+                  <th style="width:120px;">组件</th>
+                  <th>详情</th>
+                  <th style="width:56px;text-align:center;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="bpaBody">
+                ${res.issues.length ? res.issues.map((it, i) => `
+                  <tr>
+                    <td>${esc(it.pageName)}</td>
+                    <td style="text-align:center;color:${it.severity === "error" ? "#B91C1C" : "#B45309"};font-weight:600;">${esc(it.kind)}</td>
+                    <td>${esc(it.widgetName.slice(0, 14))}</td>
+                    <td>${esc(it.detail)}</td>
+                    <td style="text-align:center;"><button type="button" class="btn btn-xs btn-ghost" data-bpa-go="${i}">定位</button></td>
+                  </tr>`).join("") : `<tr><td colspan="5" style="text-align:center;color:#15803D;padding:14px;">✓ 全大屏无死按钮、无未绑定图表与残留占位词</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="bpaOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.querySelectorAll("[data-bpa-go]").forEach((btn) => {
+      btn.onclick = () => {
+        const it = res.issues[Number(btn.dataset.bpaGo)];
+        if (!it) return;
+        if (Number(this.activePageIdx || 0) !== it.pageIdx) {
+          this.activePageIdx = it.pageIdx;
+          this.renderPageTabs?.();
+        }
+        this.selectedId = it.widgetId;
+        this.multiSelected = new Set([it.widgetId]);
+        this.renderAll ? this.renderAll() : this.renderCanvas?.();
+        this.renderInspector?.();
+        close();
+      };
+    });
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bpaClose").onclick = close;
+    mask.querySelector("#bpaOk").onclick = close;
+  }
+
+  /**
+   * 借鉴 Grafana / Power BI / Qt 主窗体向导：一键按当前画布尺寸铺设零重叠经典指挥大屏整页骨架
+   * （executive 标准总览 / quad2x2 四象限 2×2 / cockpit3 三栏指挥舱，单步撤销）
+   * @param {object} opts { layout?: 'executive'|'quad2x2'|'cockpit3', theme?: 'light'|'dark', clearCurrent?: boolean }
+   */
+  generateDashboardSkeleton(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, createdCount: 0 };
+    const cfg = this.dashboard.config;
+    const cw = Math.max(800, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(540, Number(cfg.canvas?.height || cfg.height || 720));
+    const layout = ["executive", "quad2x2", "cockpit3"].includes(opts.layout) ? opts.layout : "executive";
+    const isDark = opts.theme === "dark";
+    const clearCurrent = Boolean(opts.clearCurrent);
+
+    const cardSt = isDark
+      ? { cardBg: "#0F172A", borderColor: "#1E3A8A", borderRadius: 8 }
+      : { cardBg: "#FFFFFF", borderColor: "#CBD5E1", borderRadius: 8 };
+    const hdrBg = isDark ? "#0F172A" : "#EFF6FF";
+    const hdrColor = isDark ? "#F8FAFC" : "#1E3A8A";
+    const pad = 16;
+    const gap = 12;
+    const hdrH = 56;
+    const bodyTop = hdrH + gap;
+    const bodyH = ch - bodyTop - pad;
+    const bodyW = cw - pad * 2;
+    const ts = Date.now().toString(36);
+
+    const built = [
+      {
+        id: `w_sk_hbg_${ts}`, type: "shape", title: "顶部主标题底座", objectName: `skHeaderBg_${ts.slice(-3)}`,
+        x: 0, y: 0, w: cw, h: hdrH, zIndex: 1,
+        style: { shapeType: "rect", bg: hdrBg, borderColor: cardSt.borderColor, borderWidth: 1, borderRadius: 0 },
+      },
+      {
+        id: `w_sk_ht_${ts}`, type: "text", title: "主标题", text: this.dashboard.name || "综合运行监控大屏", objectName: `skTitle_${ts.slice(-3)}`,
+        x: Math.round(cw * 0.2), y: 12, w: Math.round(cw * 0.6), h: 32, zIndex: 2,
+        style: { fontSize: 22, bold: true, color: hdrColor, align: "center", transparent: true },
+      },
+      {
+        id: `w_sk_clk_${ts}`, type: "clock", title: "时钟", objectName: `skClock_${ts.slice(-3)}`,
+        x: cw - 190, y: 15, w: 174, h: 26, zIndex: 2,
+        style: { fontSize: 13, format: "YYYY-MM-DD HH:mm:ss", color: hdrColor, align: "right", transparent: true },
+      },
+    ];
+
+    let z = 3;
+    if (layout === "executive") {
+      const kpiH = 92;
+      const kpiW = Math.floor((bodyW - gap * 3) / 4);
+      ["实时总负荷", "累计发电量", "设备可用率", "告警总数"].forEach((t, i) => {
+        const x = pad + i * (kpiW + gap);
+        built.push({
+          id: `w_sk_k${i}_${ts}`, type: "kpi", title: t, objectName: `skKpi_${i + 1}_${ts.slice(-3)}`,
+          x, y: bodyTop, w: i === 3 ? cw - pad - x : kpiW, h: kpiH, zIndex: z++,
+          style: { ...cardSt, unit: i === 0 ? "MW" : (i === 1 ? "MWh" : (i === 2 ? "%" : "条")) },
+        });
+      });
+      const midY = bodyTop + kpiH + gap;
+      const midH = Math.floor((bodyH - kpiH - gap * 2) * 0.56);
+      const halfW = Math.floor((bodyW - gap) / 2);
+      built.push({
+        id: `w_sk_c1_${ts}`, type: "line", title: "核心趋势监测", objectName: `skLine_${ts.slice(-3)}`,
+        x: pad, y: midY, w: halfW, h: midH, zIndex: z++, style: { ...cardSt, smooth: true },
+      });
+      built.push({
+        id: `w_sk_c2_${ts}`, type: "bar", title: "分项对比分析", objectName: `skBar_${ts.slice(-3)}`,
+        x: pad + halfW + gap, y: midY, w: cw - pad - (pad + halfW + gap), h: midH, zIndex: z++, style: { ...cardSt },
+      });
+      const botY = midY + midH + gap;
+      built.push({
+        id: `w_sk_tbl_${ts}`, type: "table", title: "实时运行明细台账", objectName: `skTable_${ts.slice(-3)}`,
+        x: pad, y: botY, w: bodyW, h: Math.max(120, ch - pad - botY), zIndex: z++, style: { ...cardSt },
+      });
+    } else if (layout === "quad2x2") {
+      const halfW = Math.floor((bodyW - gap) / 2);
+      const halfH = Math.floor((bodyH - gap) / 2);
+      const quads = [
+        { type: "line", title: "象限一 · 实时曲线", r: 0, c: 0 },
+        { type: "bar", title: "象限二 · 对比柱图", r: 0, c: 1 },
+        { type: "pie", title: "象限三 · 结构占比", r: 1, c: 0 },
+        { type: "table", title: "象限四 · 异常明细", r: 1, c: 1 },
+      ];
+      quads.forEach((q, i) => {
+        const x = pad + q.c * (halfW + gap);
+        const y = bodyTop + q.r * (halfH + gap);
+        built.push({
+          id: `w_sk_q${i}_${ts}`, type: q.type, title: q.title, objectName: `skQuad_${i + 1}_${ts.slice(-3)}`,
+          x, y,
+          w: q.c === 1 ? cw - pad - x : halfW,
+          h: q.r === 1 ? ch - pad - y : halfH,
+          zIndex: z++,
+          style: { ...cardSt },
+        });
+      });
+    } else {
+      // cockpit3 三栏指挥舱：左 24% 竖向 3 KPI + 中 48% 核心主图与辅图 + 右 28% 告警与明细
+      const leftW = Math.round(bodyW * 0.24);
+      const rightW = Math.round(bodyW * 0.28);
+      const midW = bodyW - leftW - rightW - gap * 2;
+      const kH = Math.floor((bodyH - gap * 2) / 3);
+      ["关键指标 A", "关键指标 B", "关键指标 C"].forEach((t, i) => {
+        const y = bodyTop + i * (kH + gap);
+        built.push({
+          id: `w_sk_lk${i}_${ts}`, type: "kpi", title: t, objectName: `skLeftKpi_${i + 1}_${ts.slice(-3)}`,
+          x: pad, y, w: leftW, h: i === 2 ? ch - pad - y : kH, zIndex: z++, style: { ...cardSt },
+        });
+      });
+      const midX = pad + leftW + gap;
+      const mainH = Math.floor((bodyH - gap) * 0.62);
+      built.push({
+        id: `w_sk_mc1_${ts}`, type: "line", title: "主监控态势曲线", objectName: `skMainChart_${ts.slice(-3)}`,
+        x: midX, y: bodyTop, w: midW, h: mainH, zIndex: z++, style: { ...cardSt, smooth: true },
+      });
+      built.push({
+        id: `w_sk_mc2_${ts}`, type: "bar", title: "分时段对比", objectName: `skSubChart_${ts.slice(-3)}`,
+        x: midX, y: bodyTop + mainH + gap, w: midW, h: ch - pad - (bodyTop + mainH + gap), zIndex: z++, style: { ...cardSt },
+      });
+      const rightX = midX + midW + gap;
+      built.push({
+        id: `w_sk_rt_${ts}`, type: "table", title: "实时告警与处置台账", objectName: `skRightTable_${ts.slice(-3)}`,
+        x: rightX, y: bodyTop, w: cw - pad - rightX, h: bodyH, zIndex: z++, style: { ...cardSt },
+      });
+    }
+
+    this.snapshot(`生成指挥大屏整页骨架 (${layout})`);
+    const curPg = (this.pages || [])[Number(this.activePageIdx || 0)];
+    if (clearCurrent && curPg) curPg.widgets = [];
+    built.forEach((w) => this.widgets.push(w));
+    const createdIds = built.map((w) => w.id);
+    this.selectedId = createdIds[0] || null;
+    this.multiSelected = new Set(createdIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已一键生成「${layout}」大屏整页骨架（共 ${built.length} 个组件）`, "ok");
+    return { ok: true, layout, createdCount: built.length, createdIds };
+  }
+
+  /** 打开「一键生成经典指挥大屏整页骨架」弹窗 */
+  openDashboardSkeletonModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biDashSkeletonModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biDashSkeletonModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>一键生成经典指挥大屏整页骨架</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bdskClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>经典布局骨架</span>
+            <select id="bdskLayout" class="input-sm">
+              <option value="executive" selected>标准总览骨架（顶标 + 4 KPI + 左折线右柱图 + 底台账）</option>
+              <option value="quad2x2">四象限 2×2 监测骨架（顶标 + 4 象限等分图表）</option>
+              <option value="cockpit3">三栏指挥舱骨架（左 3 KPI + 中主副图 + 右告警表）</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>配色风格</span>
+            <select id="bdskTheme" class="input-sm">
+              <option value="light" selected>浅色清晰报表风</option>
+              <option value="dark">深蓝暗夜指挥大屏风</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="bdskClear" /> 先清空本页已有组件再铺设骨架（可 Ctrl+Z 撤销）
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bdskCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bdskRun">生成骨架</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const clrChk = mask.querySelector("#bdskClear");
+    const runBtn = mask.querySelector("#bdskRun");
+    const cancelBtn = mask.querySelector("#bdskCancel");
+    clrChk.onchange = () => {
+      runBtn.textContent = clrChk.checked ? "确认清空并生成" : "生成骨架";
+      runBtn.className = clrChk.checked ? "btn btn-xs btn-danger" : "btn btn-xs btn-primary";
+      if (clrChk.checked) cancelBtn.focus();
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bdskClose").onclick = close;
+    cancelBtn.onclick = close;
+    runBtn.onclick = () => {
+      const res = this.generateDashboardSkeleton({
+        layout: mask.querySelector("#bdskLayout").value,
+        theme: mask.querySelector("#bdskTheme").value,
+        clearCurrent: clrChk.checked,
+      });
       if (res.ok) close();
     };
   }

@@ -15282,6 +15282,8 @@ export class SheetDesigner {
       { id: "text_len_audit", label: "选区文本「字符长度公式 (=LEN) 与超长截断风险校验」列", kbd: "", kw: "长度 字符 len 超长 截断 校验 字段 varchar audit", run: () => this._openTextLengthAuditModal() },
       { id: "date_diff_aging", label: "日期列一键派生「工期天数 / 应收账龄分档」分析列", kbd: "", kw: "日期差 天数 工期 账龄 超期 分档 date diff aging", run: () => this._openDateDiffAgingModal() },
       { id: "tag_freq_sheet", label: "多标签文本一键拆分生成「标签频次 Top 统计」新表", kbd: "", kw: "标签 词频 多选 拆分 频次 统计 tag split frequency", run: () => this._openTagFreqModal() },
+      { id: "mean_deviation_cols", label: "选区数值列派生「较均值偏差 (Δ) + 偏离度 (%)」对标列", kbd: "", kw: "均值 偏差 偏离 对标 标杆 质控 average deviation benchmark", run: () => this._openMeanDeviationModal() },
+      { id: "split_by_threshold", label: "按条件阈值一键拆分为「达标 / 待整改」两张独立子表", kbd: "", kw: "阈值 拆分 达标 异常 筛查 子表 split threshold pass fail", run: () => this._openSplitByThresholdModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -21063,6 +21065,313 @@ export class SheetDesigner {
       const res = this._buildTagFrequencySheet({
         sepMode: mask.querySelector("#stfSep").value,
         skipHeader: mask.querySelector("#stfSkipHdr").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 标杆对标与质控分析：为选区首列数值在右侧派生两列动态公式：
+   * 「较均值偏差 (=A2-AVERAGE($A$2:$A$N))」与「较均值偏离 (%) (=IFERROR((A2-AVERAGE(...))/ABS(AVERAGE(...)), 0))」（单步撤销）
+   * @param {object} opts { highIsGood?: boolean }
+   */
+  _addMeanDeviationColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生均值偏离列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstDevCol = c2 + 1;
+    const dstPctCol = dstDevCol + 1;
+    const highIsGood = opts.highIsGood !== false;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const n = parseN(cells[`${r},${srcCol}`]?.value);
+      if (n !== null) rowsHit.push({ r, n });
+    }
+    if (rowsHit.length < 2) {
+      showToast("请先框选至少 2 行有效数值再计算均值偏离度", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    const finiteVals = rowsHit.map((x) => x.n).filter(Number.isFinite);
+    const meanVal = finiteVals.length ? finiteVals.reduce((a, b) => a + b, 0) / finiteVals.length : NaN;
+    const srcL = colToLetters(srcCol);
+    const firstR = rowsHit[0].r + 1;
+    const lastR = rowsHit[rowsHit.length - 1].r + 1;
+    const avgRange = `$${srcL}$${firstR}:$${srcL}$${lastR}`;
+
+    this.snapshot(`派生较均值偏差与偏离度列 (${rowsHit.length} 行)`);
+    if (dstPctCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstPctCol + 1;
+
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstDevCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      const hSt = { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+      cells[`${hdrRow},${dstDevCol}`] = {
+        value: "较均值偏差(Δ)",
+        ...(Number.isFinite(meanVal) ? { comment: `样本均值 (${finiteVals.length} 项): ${meanVal.toFixed(2)}` } : {}),
+        style: { ...hSt },
+      };
+      cells[`${hdrRow},${dstPctCol}`] = { value: "较均值偏离(%)", style: { ...hSt } };
+    }
+
+    rowsHit.forEach(({ r, n }) => {
+      const rn = r + 1;
+      const diff = (Number.isFinite(n) && Number.isFinite(meanVal)) ? (n - meanVal) : NaN;
+      let clr = {};
+      if (Number.isFinite(diff) && diff !== 0) {
+        const isGood = highIsGood ? diff > 0 : diff < 0;
+        clr = isGood ? { bg: "#F0FDF4", color: "#15803D" } : { bg: "#FEF2F2", color: "#B91C1C" };
+      }
+      cells[`${r},${dstDevCol}`] = {
+        value: `=${srcL}${rn}-AVERAGE(${avgRange})`,
+        style: { format: "number2", align: "right", border: true, ...clr },
+      };
+      cells[`${r},${dstPctCol}`] = {
+        value: `=IFERROR((${srcL}${rn}-AVERAGE(${avgRange}))/ABS(AVERAGE(${avgRange})), 0)`,
+        style: { format: "percent_ratio", align: "right", border: true, ...clr },
+      };
+    });
+
+    this.sel = { r1, c1: dstDevCol, r2, c2: dstPctCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已派生「较均值偏差」与「偏离度 (%)」对标公式列（均值 ${Number.isFinite(meanVal) ? meanVal.toFixed(2) : "—"}）`, "ok");
+    return { ok: true, dstDevCol, dstPctCol, formulaCount: rowsHit.length, mean: meanVal };
+  }
+
+  /** 打开「较均值偏差与偏离度对标列」弹窗 */
+  _openMeanDeviationModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetMeanDevModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetMeanDevModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>派生较均值偏差与偏离度 (%) 对标列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="smdClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>指标优劣方向（控制绿/红标色）</span>
+            <select id="smdDir" class="input-sm">
+              <option value="high" selected>越高越优（如发电量/效率/营收：高于均值绿）</option>
+              <option value="low">越低越优（如煤耗/故障率/成本：低于均值绿）</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="smdCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="smdRun">生成对标公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#smdClose").onclick = close;
+    mask.querySelector("#smdCancel").onclick = close;
+    mask.querySelector("#smdRun").onclick = () => {
+      const res = this._addMeanDeviationColumns({ highIsGood: mask.querySelector("#smdDir").value !== "low" });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴考核筛查与质量抽检分流：按指定判定列与阈值条件，一键把当前工作表数据拆分为
+   * 「达标明细」与「待整改明细」两张独立工作表（保留表头、样式与列宽，单步撤销）
+   * @param {object} opts { col?: number, op?: 'gte'|'gt'|'lte'|'lt'|'eq'|'contains', threshold: string|number, passName?: string, failName?: string }
+   */
+  _splitSheetByThreshold(opts = {}) {
+    if (!this.sheet || !this.report?.config?.sheets) return { ok: false, passCount: 0, failCount: 0 };
+    const { c1 } = this.normSel;
+    const col = Number.isInteger(opts.col) ? opts.col : c1;
+    const op = ["gte", "gt", "lte", "lt", "eq", "contains"].includes(opts.op) ? opts.op : "gte";
+    const rawThr = opts.threshold;
+    const thrStr = String(rawThr ?? "").trim();
+    if (!thrStr) {
+      showToast("请输入有效的判定阈值或关键词", "warn");
+      return { ok: false, passCount: 0, failCount: 0 };
+    }
+    const thrNum = Number(thrStr.replace(/[,¥$￥%\s]/g, ""));
+    const needNum = ["gte", "gt", "lte", "lt"].includes(op);
+    if (needNum && !Number.isFinite(thrNum)) {
+      showToast("数值比较规则需要输入合法数字阈值", "warn");
+      return { ok: false, passCount: 0, failCount: 0 };
+    }
+
+    const srcCells = this.sheet.cells || {};
+    let maxRow = 0;
+    let maxCol = Math.max(Number(this.sheet.cols || 6) - 1, col);
+    Object.keys(srcCells).forEach((k) => {
+      const [rr, cc] = k.split(",").map(Number);
+      if (Number.isFinite(rr) && rr > maxRow) maxRow = rr;
+      if (Number.isFinite(cc) && cc > maxCol) maxCol = cc;
+    });
+
+    const passRows = [];
+    const failRows = [];
+    for (let r = 1; r <= maxRow; r++) {
+      let hasAny = false;
+      for (let c = 0; c <= maxCol; c++) {
+        const v = srcCells[`${r},${c}`]?.value;
+        if (v !== undefined && v !== null && String(v).trim() !== "") { hasAny = true; break; }
+      }
+      if (!hasAny) continue;
+      const cellV = srcCells[`${r},${col}`]?.value;
+      const cellS = String(cellV ?? "").trim();
+      const cellN = Number(cellS.replace(/[,¥$￥%\s]/g, ""));
+      let ok = false;
+      if (op === "gte") ok = Number.isFinite(cellN) && cellS !== "" && cellN >= thrNum;
+      else if (op === "gt") ok = Number.isFinite(cellN) && cellS !== "" && cellN > thrNum;
+      else if (op === "lte") ok = Number.isFinite(cellN) && cellS !== "" && cellN <= thrNum;
+      else if (op === "lt") ok = Number.isFinite(cellN) && cellS !== "" && cellN < thrNum;
+      else if (op === "eq") ok = cellS === thrStr || (Number.isFinite(thrNum) && Number.isFinite(cellN) && cellS !== "" && cellN === thrNum);
+      else if (op === "contains") ok = cellS.toLowerCase().includes(thrStr.toLowerCase());
+      if (ok) passRows.push(r);
+      else failRows.push(r);
+    }
+
+    if (!passRows.length && !failRows.length) {
+      showToast("当前工作表第 2 行起未检测到可拆分的数据行", "info");
+      return { ok: false, passCount: 0, failCount: 0 };
+    }
+
+    const sheets = this.report.config.sheets;
+    const used = new Set(sheets.map((s) => s.name));
+    const uniqueName = (base) => {
+      let cand = String(base || "分表").trim().slice(0, 26) || "分表";
+      let k = 2;
+      while (used.has(cand)) cand = `${base.slice(0, 22)}_${k++}`;
+      used.add(cand);
+      return cand;
+    };
+    const passSheetName = uniqueName(opts.passName || "达标明细");
+    const failSheetName = uniqueName(opts.failName || "待整改明细");
+
+    const buildSubSheet = (name, rowIndices) => {
+      const nextCells = {};
+      // 复制第 0 行表头
+      for (let c = 0; c <= maxCol; c++) {
+        if (srcCells[`0,${c}`]) nextCells[`0,${c}`] = JSON.parse(JSON.stringify(srcCells[`0,${c}`]));
+      }
+      rowIndices.forEach((oldR, idx) => {
+        const nr = idx + 1;
+        for (let c = 0; c <= maxCol; c++) {
+          if (srcCells[`${oldR},${c}`]) nextCells[`${nr},${c}`] = JSON.parse(JSON.stringify(srcCells[`${oldR},${c}`]));
+        }
+      });
+      return {
+        name,
+        rows: Math.max(rowIndices.length + 3, 6),
+        cols: maxCol + 1,
+        colWidths: this.sheet.colWidths ? JSON.parse(JSON.stringify(this.sheet.colWidths)) : {},
+        cells: nextCells,
+      };
+    };
+
+    this.snapshot(`按阈值拆分为「${passSheetName}」(${passRows.length}) 与「${failSheetName}」(${failRows.length})`);
+    sheets.push(buildSubSheet(passSheetName, passRows));
+    sheets.push(buildSubSheet(failSheetName, failRows));
+    this.activeSheetIdx = sheets.length - 2;
+    this.sel = { r1: 0, c1: 0, r2: Math.max(1, passRows.length), c2: maxCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已拆分为「${passSheetName}」(${passRows.length} 行) 与「${failSheetName}」(${failRows.length} 行)`, "ok");
+    return { ok: true, passSheetName, failSheetName, passCount: passRows.length, failCount: failRows.length };
+  }
+
+  /** 打开「按条件阈值拆分为达标/待整改两张独立子表」弹窗 */
+  _openSplitByThresholdModal() {
+    if (!this.sheet) return;
+    const { c1 } = this.normSel;
+    const maxCol = Math.min(Math.max(Number(this.sheet.cols || 8) - 1, c1), 30);
+    const cells = this.sheet.cells || {};
+    const colOpts = [];
+    for (let c = 0; c <= maxCol; c++) {
+      const h = String(cells[`0,${c}`]?.value || "").trim();
+      colOpts.push({ c, label: `${colToLetters(c)} 列${h ? ` · ${h.slice(0, 12)}` : ""}` });
+    }
+    const old = document.getElementById("sheetSplitThresholdModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetSplitThresholdModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按条件阈值拆分为两张独立子表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ssbtClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1.2fr 0.9fr 0.9fr;gap:6px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>判定列</span>
+              <select id="ssbtCol" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === c1 ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>达标条件</span>
+              <select id="ssbtOp" class="input-sm">
+                <option value="gte" selected>≥ 大于等于</option>
+                <option value="gt">&gt; 大于</option>
+                <option value="lte">≤ 小于等于</option>
+                <option value="lt">&lt; 小于</option>
+                <option value="eq">= 等于</option>
+                <option value="contains">包含文本</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>阈值</span>
+              <input id="ssbtThr" class="input-sm mono" value="80" />
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>满足条件表名</span>
+              <input id="ssbtPassName" class="input-sm" value="达标明细" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>不满足条件表名</span>
+              <input id="ssbtFailName" class="input-sm" value="待整改明细" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ssbtCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ssbtRun">拆分为两表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ssbtClose").onclick = close;
+    mask.querySelector("#ssbtCancel").onclick = close;
+    mask.querySelector("#ssbtRun").onclick = () => {
+      const res = this._splitSheetByThreshold({
+        col: Number(mask.querySelector("#ssbtCol").value),
+        op: mask.querySelector("#ssbtOp").value,
+        threshold: mask.querySelector("#ssbtThr").value,
+        passName: mask.querySelector("#ssbtPassName").value,
+        failName: mask.querySelector("#ssbtFailName").value,
       });
       if (res.ok) close();
     };

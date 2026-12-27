@@ -10496,6 +10496,220 @@ console.log("ROUND47_NODE_PASS");
     assert "商业秘密（CONFIDENTIAL）" in html_s and "text-align:right" in html_s.replace(" ", "")
 
 
+def test_round48_qt_audit_skel_sheet_meandev_split_and_doc_leadbold_timeline_e2e():
+    """第 48 轮：验证 Qt 上线前交付体检与经典骨架蓝图、Excel 较均值偏离公式与阈值拆表、Word 段首导语加粗与里程碑甘特表端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 上线前交付健康体检 + 经典指挥大屏整页骨架生成
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 48,
+  name: "全网监控驾驶舱",
+  config: {
+    canvas: { width: 1280, height: 720 },
+    interactions: [{ sourceId: "btn_ok", signal: "onClick", slot: "reset_vars" }],
+    pages: [{
+      name: "主页",
+      widgets: [
+        { id: "btn_ok", type: "ctrl_button", title: "正常按钮" },
+        { id: "btn_dead", type: "ctrl_button", title: "未接线按钮" },
+        { id: "ch_empty", type: "line", title: "TODO 曲线" },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const aud = scr.auditScreenPlaceholders();
+assert.equal(aud.ok, true);
+assert.equal(aud.deadButtons, 1);
+assert.equal(aud.unboundData, 1);
+assert.equal(aud.placeholders, 1);
+
+const sk = scr.generateDashboardSkeleton({ layout: "executive", theme: "dark", clearCurrent: true });
+assert.equal(sk.ok, true);
+assert.equal(sk.createdCount, 10); // 3 顶栏 + 4 KPI + 2 中图 + 1 底表
+assert.equal(scr.widgets.length, 10);
+assert.equal(scr.widgets.filter((w) => w.type === "kpi").length, 4);
+
+// 2. Excel 较均值偏差/偏离度公式列 + 按阈值拆分达标/待整改两表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 48,
+  config: {
+    sheets: [{
+      name: "机组指标",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "机组" }, "0,1": { value: "得分" },
+        "1,0": { value: "1#机" }, "1,1": { value: 100 },
+        "2,0": { value: "2#机" }, "2,1": { value: 60 },
+        "3,0": { value: "3#机" }, "3,1": { value: 80 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 1 };
+const md = rpt._addMeanDeviationColumns({ highIsGood: true });
+assert.equal(md.ok, true);
+assert.equal(md.formulaCount, 3);
+assert.equal(md.mean, 80);
+assert.equal(rpt.sheet.cells["1,2"].value, "=B2-AVERAGE($B$2:$B$4)");
+assert.equal(rpt.sheet.cells["1,3"].value, "=IFERROR((B2-AVERAGE($B$2:$B$4))/ABS(AVERAGE($B$2:$B$4)), 0)");
+assert.equal(rpt.sheet.cells["1,2"].style.color, "#15803D"); // 100 > 80 绿
+assert.equal(rpt.sheet.cells["2,2"].style.color, "#B91C1C"); // 60 < 80 红
+
+const sp = rpt._splitSheetByThreshold({ col: 1, op: "gte", threshold: 80, passName: "达标机组", failName: "待提升机组" });
+assert.equal(sp.ok, true);
+assert.equal(sp.passCount, 2); // 100, 80
+assert.equal(sp.failCount, 1); // 60
+assert.equal(rpt.report.config.sheets.length, 3);
+assert.equal(rpt.report.config.sheets[1].name, "达标机组");
+assert.equal(rpt.report.config.sheets[2].name, "待提升机组");
+
+// 3. Word 段首要点冒号导语加粗 + 项目里程碑甘特进度表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "p1", type: "paragraph", text: "核心结论：本期全网运行平稳，无越限停运事件。" },
+    { id: "p2", type: "paragraph", text: "参考链接 https://example.com 不应误加粗。" },
+    { id: "p3", type: "paragraph", text: "14:00 召开专题调度会。" },
+  ],
+};
+const bl = doc._boldParagraphLeadIns({ mode: "apply", maxLeadLen: 18 });
+assert.equal(bl.ok, true);
+assert.equal(bl.updatedCount, 1); // 仅 p1；跳过 URL 与时间 14:00
+assert.equal(doc.config.blocks[0].html, "<strong>核心结论：</strong>本期全网运行平稳，无越限停运事件。");
+assert.equal(doc.config.blocks[1].html, undefined);
+const blClr = doc._boldParagraphLeadIns({ mode: "clear" });
+assert.equal(blClr.ok, true);
+assert.equal(doc.config.blocks[0].html, "核心结论：本期全网运行平稳，无越限停运事件。");
+
+const mt = doc._insertMilestoneTimelineTable({ preset: "m6" });
+assert.equal(mt.ok, true);
+assert.equal(mt.stageCount, 6);
+const mtTbl = doc.config.blocks.find((b) => b.id === mt.tableId);
+assert.equal(mtTbl.staticGrid.rows, 7);
+assert.equal(mtTbl.staticGrid.cols, 5);
+assert.equal(Array.isArray(mtTbl.staticGrid.colWidths), false);
+assert.ok(mtTbl.staticGrid.cells["1,3"].display.includes("▓▓▓▓▓▓▓▓▓▓ 100%"));
+
+// 4. 三端命令面板均收录第 48 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("audit_placeholders") && scrIds.includes("gen_dashboard_skeleton"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("mean_deviation_cols") && shIds.includes("split_by_threshold"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("bold_lead_ins") && docIds.includes("insert_milestone_timeline"));
+
+console.log("ROUND48_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-48 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND48_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：较均值偏差与偏离度公式精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "均值对标",
+            "rows": 4, "cols": 4,
+            "cells": {
+                "0,0": {"value": "得分"}, "0,1": {"value": "较均值偏差"}, "0,2": {"value": "偏离度"},
+                "1,0": {"value": 100}, "1,1": {"value": "=A2-AVERAGE($A$2:$A$3)"}, "1,2": {"value": "=IFERROR((A2-AVERAGE($A$2:$A$3))/ABS(AVERAGE($A$2:$A$3)), 0)", "style": {"format": "percent_ratio"}},
+                "2,0": {"value": 60},  "2,1": {"value": "=A3-AVERAGE($A$2:$A$3)"}, "2,2": {"value": "=IFERROR((A3-AVERAGE($A$2:$A$3))/ABS(AVERAGE($A$2:$A$3)), 0)", "style": {"format": "percent_ratio"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["B2"].value) - 20.0) < 1e-6
+    assert abs(float(ws["C2"].value) - 0.25) < 1e-6
+    assert abs(float(ws["B3"].value) - (-20.0)) < 1e-6
+
+    # 6. Word 段首导语 <strong> 加粗 + 里程碑甘特表双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "核心结论：运行平稳。", "html": "<strong>核心结论：</strong>运行平稳。"},
+            {
+                "id": "t_ml", "type": "table", "title": "年度项目里程碑进度路线图", "autoCaption": True, "repeatHeader": True,
+                "staticGrid": {
+                    "rows": 2, "cols": 5, "colWidths": {"0": 176, "1": 100, "2": 82, "3": 176, "4": 86},
+                    "cells": {
+                        "0,0": {"display": "阶段里程碑"}, "0,1": {"display": "计划周期"}, "0,2": {"display": "牵头人"}, "0,3": {"display": "进度横道图"}, "0,4": {"display": "状态"},
+                        "1,0": {"display": "阶段一 · 需求定型"}, "1,1": {"display": "Q1"}, "1,2": {"display": "架构师"}, "1,3": {"display": "▓▓▓▓▓▓▓▓▓▓ 100%"}, "1,4": {"display": "已完成"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round48_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "<w:b" in xml_s and "核心结论：" in xml_s and "表 1 · 年度项目里程碑进度路线图" in xml_s and "▓▓▓▓▓▓▓▓▓▓ 100%" in xml_s
+    html_s = export_document_to_html(d_out, title="round48_doc").decode("utf-8")
+    assert "<strong>核心结论：</strong>" in html_s and "年度项目里程碑进度路线图" in html_s
+
+
+
 
 
 
