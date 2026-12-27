@@ -8037,3 +8037,225 @@ console.log("ROUND37_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "表 1 · 互换列测试" in xml_s and xml_s.index("站点名称") < xml_s.index("电量")
+
+
+def test_round38_qt_masterdetail_csv_sheet_delkw_achieve_and_doc_fillempty_outline_e2e():
+    """第 38 轮全栈真运行态与真导出测试：Qt 主从级联联动与资产台账 CSV、Excel 按关键字删行与达成率预警公式列真 .xlsx 反读、Word 表格空值填占位符与 Markdown 大纲提纲真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 一键生成主从级联联动 + 导出全大屏组件资产台账 CSV
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 38,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    interactions: [],
+    pages: [{
+      name: "主控台",
+      widgets: [
+        { id: "sel_area", type: "ctrl_select", title: "片区筛选", objectName: "selArea", x: 20, y: 20, w: 180, h: 36, style: { bindVar: "area" } },
+        { id: "ch_load", type: "line", title: "负荷趋势", objectName: "chLoad", dataset: "ds_load", xField: "ts", yField: "mw", refreshSec: 30, x: 20, y: 80, w: 400, h: 240, style: {} },
+        { id: "tbl_det", type: "table", title: "明细台账", objectName: "tblDet", dataset: "ds_load", x: 440, y: 80, w: 400, h: 240, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "sel_area";
+scr.multiSelected = new Set(["sel_area", "ch_load", "tbl_det"]);
+const md = scr.autoWireMasterDetail();
+assert.equal(md.ok, true);
+assert.equal(md.addedCount, 2);
+assert.equal(md.signal, "onChange");
+assert.equal(scr.dashboard.config.interactions.length, 2);
+// 重复调用自动去重
+const md2 = scr.autoWireMasterDetail();
+assert.equal(md2.ok, false);
+
+const inv = scr.buildWidgetsInventoryCsv();
+assert.equal(inv.rowCount, 3);
+assert.ok(inv.csv.startsWith("\uFEFF"));
+assert.ok(inv.csv.includes("主控台") && inv.csv.includes("ds_load") && inv.csv.includes("selArea"));
+
+// 2. Excel 按关键字批量删行 + 「计划+实际」两列派生达成率预警公式列
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 38,
+  config: {
+    sheets: [{
+      name: "考核",
+      rows: 6,
+      cols: 5,
+      cells: {
+        "0,0": { value: "状态" },   "0,1": { value: "计划" }, "0,2": { value: "实际" },
+        "1,0": { value: "有效" },   "1,1": { value: 100 },    "1,2": { value: 112 },
+        "2,0": { value: "已作废" }, "2,1": { value: 50 },     "2,2": { value: 0 },
+        "3,0": { value: "有效" },   "3,1": { value: 200 },    "3,2": { value: 140 },
+        "4,0": { value: "已作废" }, "4,1": { value: 10 },     "4,2": { value: 0 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 2 };
+const dr = rpt._deleteRowsByKeyword("已作废");
+assert.equal(dr.ok, true);
+assert.equal(dr.deletedRows, 2);
+assert.equal(rpt.sheet.cells["1,1"].value, 100);
+assert.equal(rpt.sheet.cells["2,1"].value, 200);
+assert.equal(rpt.sheet.cells["3,1"], undefined);
+
+// 选中剩余有效 2 行的计划+实际（B1:C3）派生达成率列
+rpt.sel = { r1: 0, c1: 1, r2: 2, c2: 2 };
+const ar = rpt._addAchievementRateColumn();
+assert.equal(ar.ok, true);
+assert.equal(ar.dstCol, 3);
+assert.equal(rpt.sheet.cells["0,3"].value, "达成率");
+assert.equal(rpt.sheet.cells["1,3"].value, "=IFERROR(C2/B2, 0)");
+assert.equal(rpt.sheet.cells["1,3"].style.bg, "#DCFCE7"); // 112% 达标绿
+assert.equal(rpt.sheet.cells["2,3"].style.bg, "#FEE2E2"); // 70% 滞后红
+assert.equal(rpt.sheet.cells["1,3"].style.format, "percent_ratio");
+
+// 3. Word 静态表空白格填「—」（跳过合并从格与表头）+ 导出 Markdown 文档大纲提纲
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.docMeta = { name: "电力运行月报" };
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、运行总览" },
+    { id: "h2", type: "heading", level: 2, text: "1.1 负荷特征" },
+    { id: "p1", type: "paragraph", text: "正文一段。" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 3,
+        cols: 3,
+        merges: [{ r1: 2, c1: 1, r2: 2, c2: 2 }],
+        cells: {
+          "0,0": { display: "站点" }, "0,1": { display: "有功" }, "0,2": { display: "备注" },
+          "1,0": { display: "东区" }, "1,1": { display: "120" },  "1,2": { display: "" },
+          "2,0": { display: "西区" }, "2,1": { display: "" },     "2,2": { display: "" }, // 2,2 是合并从格必须跳过
+        },
+      },
+    },
+  ],
+};
+const fe = doc._fillEmptyStaticTableCells("t1", "—");
+assert.equal(fe.ok, true);
+assert.equal(fe.filledCount, 2); // 1,2 与 2,1；2,2 合并从格跳过
+const tg = doc.config.blocks[3].staticGrid;
+assert.equal(tg.cells["1,2"].display, "—");
+assert.equal(tg.cells["2,1"].display, "—");
+assert.equal(tg.cells["2,2"].display, "");
+
+const om = doc._buildDocumentOutlineMarkdown();
+assert.equal(om.headingCount, 2);
+assert.equal(om.tblCount, 1);
+assert.ok(om.markdown.includes("- 一、运行总览") && om.markdown.includes("  - 1.1 负荷特征"));
+
+// 命令面板三端均收录第 38 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("wire_master_detail") && scrIds.includes("export_widgets_csv"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("del_rows_by_kw") && shIds.includes("achieve_rate_col"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("tbl_fill_empty") && docIds.includes("export_outline_md"));
+
+console.log("ROUND38_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-38 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND38_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 达成率公式动态求值与红绿预警真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "考核",
+            "rows": 3, "cols": 3,
+            "cells": {
+                "0,0": {"value": "计划"}, "0,1": {"value": "实际"}, "0,2": {"value": "达成率"},
+                "1,0": {"value": 100}, "1,1": {"value": 112}, "1,2": {"value": "=IFERROR(B2/A2, 0)", "style": {"format": "percent_ratio", "bg": "#DCFCE7", "color": "#15803D"}},
+                "2,0": {"value": 200}, "2,1": {"value": 140}, "2,2": {"value": "=IFERROR(B3/A3, 0)", "style": {"format": "percent_ratio", "bg": "#FEE2E2", "color": "#B91C1C"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 1.12) < 1e-6 and ws["C2"].fill.start_color.rgb.endswith("DCFCE7")
+    assert abs(float(ws["C3"].value) - 0.70) < 1e-6 and ws["C3"].fill.start_color.rgb.endswith("FEE2E2")
+
+    # 5. Word 空白格填充「—」后真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "规范占位表", "autoCaption": True,
+            "staticGrid": {
+                "rows": 2, "cols": 2,
+                "cells": {
+                    "0,0": {"display": "站点"}, "0,1": {"display": "备注"},
+                    "1,0": {"display": "东区"}, "1,1": {"display": "—", "style": {"align": "center"}},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round38_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 规范占位表" in xml_s and "—" in xml_s

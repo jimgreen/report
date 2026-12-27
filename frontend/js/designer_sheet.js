@@ -15263,6 +15263,8 @@ export class SheetDesigner {
       { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
       { id: "split_fixed_width", label: "选区按固定字符宽度分列 (如 8,2,3 拆编码保前导零)", kbd: "", kw: "分列 固定宽度 切片 编码 fixed width split", run: () => this._openFixedWidthSplitModal() },
       { id: "base_index_col", label: "选区数值列派生「定基指数 (基期=100)」动态公式列", kbd: "", kw: "定基 指数 基期 100 趋势 base index", run: () => this._addBaseIndexColumn() },
+      { id: "achieve_rate_col", label: "选区「计划+实际」两列派生「达成率 (%)」预警公式列", kbd: "", kw: "达成率 完成率 计划 实际 考核 achievement rate", run: () => this._addAchievementRateColumn() },
+      { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
       { id: "clear_comments", label: "一键清空选区全部批注", kbd: "", kw: "清除批注 删除批注 comment", run: () => this._clearSelectionComments() },
@@ -17964,6 +17966,196 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`已生成定基指数动态公式列（基期：${colL}${baseItem.r + 1}=100）`, "ok");
     return { ok: true, dstCol, baseRow: baseItem.r, formulaCount: dataRows.length };
+  }
+
+  /**
+   * 借鉴数据清洗高危操作：在选区聚焦列中按关键字批量删除匹配的整行记录（默认保留首行表头，顺移下方单元格与合并区，单步撤销）
+   */
+  _deleteRowsByKeyword(keyword, opts = {}) {
+    if (!this.sheet) return { ok: false, deletedRows: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法删除行", "warn");
+      return { ok: false, deletedRows: 0 };
+    }
+    const kw = String(keyword ?? "").trim();
+    if (!kw) {
+      showToast("请输入要匹配删除的关键字", "info");
+      return { ok: false, deletedRows: 0 };
+    }
+    const { r1, c1, r2 } = this.normSel;
+    const keepHeader = opts.keepHeader !== false;
+    const exact = Boolean(opts.exact);
+    const startR = keepHeader && r2 > r1 ? r1 + 1 : r1;
+    const oldCells = this.sheet.cells || {};
+
+    const delRows = new Set();
+    for (let r = startR; r <= r2; r++) {
+      const raw = oldCells[`${r},${c1}`]?.value;
+      if (raw === undefined || raw === null) continue;
+      const s = String(raw).trim();
+      const matched = exact ? (s === kw) : s.includes(kw);
+      if (matched) delRows.add(r);
+    }
+    if (!delRows.size) {
+      showToast(`选区第 ${c1 + 1} 列未匹配到包含「${kw}」的行`, "info");
+      return { ok: false, deletedRows: 0 };
+    }
+
+    this.snapshot(`按关键字「${kw}」删除匹配行 (${delRows.size} 行)`);
+    const maxR = Math.max(Number(this.sheet.rows || 10) - 1, r2, ...Object.keys(oldCells).map((k) => Number(k.split(",")[0]) || 0));
+    const rowMap = new Map();
+    let newR = 0;
+    for (let r = 0; r <= maxR; r++) {
+      if (!delRows.has(r)) rowMap.set(r, newR++);
+    }
+    const nextCells = {};
+    for (const [k, v] of Object.entries(oldCells)) {
+      const [r, c] = k.split(",").map(Number);
+      if (delRows.has(r)) continue;
+      const nr = rowMap.has(r) ? rowMap.get(r) : r;
+      nextCells[`${nr},${c}`] = v;
+    }
+    this.sheet.cells = nextCells;
+    if (Array.isArray(this.sheet.merges)) {
+      this.sheet.merges = this.sheet.merges
+        .filter((m) => {
+          for (let rr = m.r1; rr <= m.r2; rr++) {
+            if (delRows.has(rr)) return false;
+          }
+          return true;
+        })
+        .map((m) => ({
+          ...m,
+          r1: rowMap.get(m.r1) ?? m.r1,
+          r2: rowMap.get(m.r2) ?? m.r2,
+        }));
+    }
+    this.sheet.rows = Math.max(4, (this.sheet.rows || 10) - delRows.size);
+    this.sel = { r1, c1, r2: Math.max(r1, r2 - delRows.size), c2: this.normSel.c2 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已删除 ${delRows.size} 行包含「${kw}」的记录`, "ok");
+    return { ok: true, deletedRows: delRows.size };
+  }
+
+  /** 打开高危确认弹窗：「按关键字批量删除匹配行」（默认聚焦安全取消项） */
+  _openDeleteRowsByKwModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetDelRowsKwModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetDelRowsKwModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按关键字批量删除匹配整行</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sdrmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>匹配关键字</label>
+          <input id="sdrmKw" type="text" class="input-sm" placeholder="如 已作废 / 测试" />
+          <label>匹配选项</label>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="sdrmHdr" checked />保留首行表头</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="sdrmExact" />整格精确相等</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sdrmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-danger" id="sdrmRun">确认删除匹配行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sdrmClose").onclick = close;
+    mask.querySelector("#sdrmCancel").onclick = close;
+    mask.querySelector("#sdrmCancel").focus();
+    mask.querySelector("#sdrmRun").onclick = () => {
+      const res = this._deleteRowsByKeyword(mask.querySelector("#sdrmKw").value, {
+        keepHeader: mask.querySelector("#sdrmHdr").checked,
+        exact: mask.querySelector("#sdrmExact").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴经营/KPI 考核报表：以选区前两列（左列=计划/目标，右列=实际/完成）一键在右侧派生「达成率 (%)」动态公式列
+   * （=IFERROR(实际/计划, 0)，percent_ratio 格式，自动按 ≥100% 淡绿 / <80% 淡红预警着色，单步撤销）
+   */
+  _addAchievementRateColumn() {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生达成率列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (c2 < c1 + 1 || r2 < r1) {
+      showToast("请先框选至少 2 列（左列为目标/计划，右列为实际/完成）", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const planCol = c1;
+    const actCol = c1 + 1;
+    const dstCol = c2 + 1;
+    const planL = colToLetters(planCol);
+    const actL = colToLetters(actCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN; // 公式行允许参与公式派生
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const pn = parseN(cells[`${r},${planCol}`]?.value);
+      const an = parseN(cells[`${r},${actCol}`]?.value);
+      if (pn !== null && an !== null) rowsHit.push({ r, pn, an });
+    }
+    if (!rowsHit.length) {
+      showToast("选区前两列未检测到有效的「目标 + 实际」数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生达成率(%)预警公式列 (${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    if (!rowsHit.some((x) => x.r === r1) && (cells[`${r1},${planCol}`]?.value || cells[`${r1},${actCol}`]?.value)) {
+      cells[`${r1},${dstCol}`] = {
+        value: "达成率",
+        style: { ...(cells[`${r1},${planCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+    rowsHit.forEach(({ r, pn, an }) => {
+      const style = { format: "percent_ratio", align: "right", border: true };
+      if (Number.isFinite(pn) && Number.isFinite(an) && pn > 0) {
+        const ratio = an / pn;
+        if (ratio >= 1) {
+          style.bg = "#DCFCE7";
+          style.color = "#15803D";
+          style.bold = true;
+        } else if (ratio < 0.8) {
+          style.bg = "#FEE2E2";
+          style.color = "#B91C1C";
+          style.bold = true;
+        }
+      }
+      cells[`${r},${dstCol}`] = {
+        value: `=IFERROR(${actL}${r + 1}/${planL}${r + 1}, 0)`,
+        style,
+      };
+    });
+
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「达成率」动态公式列（共 ${rowsHit.length} 行，达标绿/滞后红预警）`, "ok");
+    return { ok: true, dstCol, formulaCount: rowsHit.length };
   }
 
   /**

@@ -3306,6 +3306,7 @@ export class DocDesigner {
         item("addShareCol", "% 在当前列右侧派生占比列"),
         item("addRankCol", "🏆 在当前列右侧派生排名列"),
         item("swapTblCols", "⇄ 互换任意两列位置…"),
+        item("fillEmptyCells", "— 空白数据格填占位符…"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
@@ -3371,6 +3372,7 @@ export class DocDesigner {
         item("addShareCol", "% 在当前列右侧派生占比列"),
         item("addRankCol", "🏆 在当前列右侧派生排名列"),
         item("swapTblCols", "⇄ 互换任意两列位置…"),
+        item("fillEmptyCells", "— 空白数据格填占位符…"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
@@ -3434,6 +3436,7 @@ export class DocDesigner {
         item("addShareCol", "% 在当前列右侧派生占比列"),
         item("addRankCol", "🏆 在当前列右侧派生排名列"),
         item("swapTblCols", "⇄ 互换任意两列位置…"),
+        item("fillEmptyCells", "— 空白数据格填占位符…"),
         item("reverseTblRows", "⇅ 反转表格明细行顺序"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
@@ -4754,6 +4757,9 @@ export class DocDesigner {
       if (!res?.ok) return;
     } else if (act === "swapTblCols") {
       this._openSwapTableColsModal(bid);
+      return;
+    } else if (act === "fillEmptyCells") {
+      this._openFillEmptyTableModal(bid);
       return;
     } else if (act === "reverseTblRows") {
       const res = this._reverseStaticTableRows(bid, { skipUndo: true, skipRender: true });
@@ -19478,6 +19484,7 @@ export class DocDesigner {
       { id: "tbl_add_share_col", label: "当前静态表格数值列右侧一键派生「占比(%)」列", kbd: "", kw: "表格 占比 百分比 派生列 share percent", run: () => this._runAddShareColOnActiveTable() },
       { id: "tbl_add_rank_col", label: "当前静态表格数值列右侧一键派生「排名」列 (降序)", kbd: "", kw: "表格 排名 排行 考核 rank", run: () => this._runAddRankColOnActiveTable() },
       { id: "tbl_swap_cols", label: "当前静态表格任意两列一键互换位置", kbd: "", kw: "表格 互换 列 对调 swap columns", run: () => this._openSwapTableColsModal() },
+      { id: "tbl_fill_empty", label: "静态表格空白数据格一键填规范占位符 (— / 0)", kbd: "", kw: "表格 空白 占位符 填充 短横线 fill empty", run: () => this._openFillEmptyTableModal() },
       { id: "tbl_reverse_rows", label: "当前静态表格明细行一键上下反转 (保留表头与合计行)", kbd: "", kw: "表格 反转 行序 倒序 正序 reverse rows", run: () => this._runReverseActiveTableRows() },
       { id: "comments_summary_tbl", label: "一键汇总全文批注生成文末「审阅意见跟踪表」", kbd: "", kw: "批注 审阅 意见 汇总 跟踪表 comment review", run: () => this._insertCommentsSummaryTable() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
@@ -19493,6 +19500,7 @@ export class DocDesigner {
       { id: "manage_bookmarks", label: "文档书签导航与管理器", kbd: "", kw: "书签 bookmark 导航", run: () => this._openBookmarkManagerModal() },
       { id: "quick_parts", label: "文档快速部件库 (复用标准段落与表格)", kbd: "", kw: "部件 复用 模板 quick parts", run: () => this._openQuickPartsModal() },
       { id: "markdown_io", label: "Markdown 双向导入 / 导出", kbd: "", kw: "markdown md 导入 导出", run: () => this._openMarkdownIoModal() },
+      { id: "export_outline_md", label: "一键导出文档大纲提纲 (Markdown 结构目录)", kbd: "", kw: "大纲 提纲 目录 导出 markdown outline", run: () => this._openOutlineExportModal() },
     ];
   }
 
@@ -21771,6 +21779,205 @@ export class DocDesigner {
     };
     mask.querySelector("#dlsThr").onchange = renderRows;
     renderRows();
+  }
+
+  /**
+   * 借鉴正式工程报告制表审校规范（表内无数据须填「—」不可留空）：一键为指定静态表（或全文全部静态表 "__all__"）
+   * 的空白明细单元格填入统一占位符（严格跳过首行表头与合并被占从格，单步撤销）
+   */
+  _fillEmptyStaticTableCells(bid = null, placeholder = "—", opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法填充表格空白格", "warn"); return { ok: false, filledCount: 0, tableCount: 0 }; }
+    const ph = String(placeholder ?? "—").trim() || "—";
+    const allBlks = this.config?.blocks || [];
+    const targetTables = bid === "__all__"
+      ? allBlks.filter((b) => b && b.type === "table" && b.staticGrid)
+      : (() => {
+        const id = bid || this._stblSel?.bid || this.selectedBlockId || allBlks.find((b) => b?.type === "table" && b.staticGrid)?.id;
+        const one = allBlks.find((b) => b && b.id === id && b.type === "table" && b.staticGrid);
+        return one ? [one] : [];
+      })();
+    if (!targetTables.length) {
+      showToast("未找到可填充的静态表格", "info");
+      return { ok: false, filledCount: 0, tableCount: 0 };
+    }
+
+    const ops = [];
+    let touchedTables = 0;
+    targetTables.forEach((blk) => {
+      const g = blk.staticGrid;
+      const rows = Number(g.rows || 0);
+      const cols = Number(g.cols || 0);
+      if (rows < 2 || cols < 1) return;
+      const covered = new Set();
+      (g.merges || []).forEach((m) => {
+        for (let r = Number(m.r1 || 0); r <= Number(m.r2 || 0); r++) {
+          for (let c = Number(m.c1 || 0); c <= Number(m.c2 || 0); c++) {
+            if (r !== Number(m.r1 || 0) || c !== Number(m.c1 || 0)) covered.add(`${r},${c}`);
+          }
+        }
+      });
+      let tblHit = 0;
+      g.cells = g.cells || {};
+      for (let r = 1; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const k = `${r},${c}`;
+          if (covered.has(k)) continue;
+          const cell = g.cells[k];
+          if (cell?.formula) continue;
+          const curTxt = String(cell?.display ?? cell?.value ?? "").trim();
+          if (curTxt === "") {
+            tblHit++;
+            ops.push(() => {
+              g.cells[k] = {
+                ...(cell || {}),
+                display: ph,
+                value: ph,
+                style: { ...(cell?.style || { border: true }), align: "center" },
+              };
+            });
+          }
+        }
+      }
+      if (tblHit > 0) touchedTables++;
+    });
+
+    if (!ops.length) {
+      showToast("目标静态表格无空白数据单元格", "info");
+      return { ok: false, filledCount: 0, tableCount: 0 };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`填充表格空白格为「${ph}」(${ops.length} 格)`);
+    ops.forEach((fn) => fn());
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已为 ${touchedTables} 张静态表共 ${ops.length} 个空白单元格填入「${ph}」`, "ok");
+    }
+    return { ok: true, filledCount: ops.length, tableCount: touchedTables, placeholder: ph };
+  }
+
+  /** 打开「静态表格空白数据格一键填规范占位符」弹窗 */
+  _openFillEmptyTableModal(bid = null) {
+    if (!this.config) return;
+    const activeBid = bid || this._stblSel?.bid || this.selectedBlockId || (this.config.blocks || []).find((b) => b?.type === "table" && b.staticGrid)?.id || "";
+    const old = document.getElementById("docFillEmptyTblModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docFillEmptyTblModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格空白单元格填充占位符</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dfetClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>占位符</label>
+          <select id="dfetPh" class="input-sm">
+            <option value="—" selected>— (工程规范短横线)</option>
+            <option value="0">0 (数值零)</option>
+            <option value="N/A">N/A (不适用)</option>
+            <option value="无">无</option>
+          </select>
+          <label>作用范围</label>
+          <select id="dfetScope" class="input-sm">
+            <option value="${activeBid}" ${activeBid ? "selected" : "disabled"}>仅当前静态表格</option>
+            <option value="__all__" ${!activeBid ? "selected" : ""}>全文全部静态表格</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dfetCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dfetRun">一键填充</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dfetClose").onclick = close;
+    mask.querySelector("#dfetCancel").onclick = close;
+    mask.querySelector("#dfetRun").onclick = () => {
+      this._fillEmptyStaticTableCells(mask.querySelector("#dfetScope").value, mask.querySelector("#dfetPh").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 大纲提纲导出：扫描全文 H1~H6 标题层级生成带缩进的 Markdown 大纲提纲及结构摘要统计
+   */
+  _buildDocumentOutlineMarkdown() {
+    const blks = this.config?.blocks || [];
+    const headings = blks.filter((b) => b && b.type === "heading" && String(b.text || "").trim());
+    const paraCount = blks.filter((b) => b && b.type === "paragraph" && String(b.text || "").trim()).length;
+    const tblCount = blks.filter((b) => b && b.type === "table").length;
+    const figCount = blks.filter((b) => b && (b.type === "chart" || b.type === "image")).length;
+    const title = String(this.docMeta?.name || headings[0]?.text || "文档大纲").trim();
+
+    const lines = [
+      `# ${title} — 文档结构大纲`,
+      "",
+      `> 结构概览：章节标题 ${headings.length} 处 · 正文段落 ${paraCount} 段 · 数据表 ${tblCount} 张 · 图表/图片 ${figCount} 幅`,
+      "",
+    ];
+    if (headings.length) {
+      headings.forEach((h) => {
+        const lv = Math.max(1, Math.min(6, Number(h.level || 1)));
+        const indent = "  ".repeat(lv - 1);
+        lines.push(`${indent}- ${String(h.text).trim()}`);
+      });
+    } else {
+      lines.push("- （当前文档暂无标题层级）");
+    }
+    return {
+      markdown: lines.join("\n"),
+      headingCount: headings.length,
+      paraCount,
+      tblCount,
+      figCount,
+    };
+  }
+
+  /** 打开「一键导出文档大纲提纲 (Markdown)」弹窗 */
+  _openOutlineExportModal() {
+    if (!this.config) return;
+    const built = this._buildDocumentOutlineMarkdown();
+    const old = document.getElementById("docOutlineExportModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docOutlineExportModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:580px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>文档大纲提纲导出 (Markdown) <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${built.headingCount} 标题)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="doeClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;">
+          <textarea id="doeArea" class="mono" readonly style="width:100%;height:280px;font-size:12px;line-height:1.5;padding:8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-surface);color:var(--text-primary);resize:vertical;"></textarea>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="doeCopy">复制大纲</button>
+          <button type="button" class="btn btn-xs" id="doeDown">下载 .md</button>
+          <button type="button" class="btn btn-xs btn-primary" id="doeOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const area = mask.querySelector("#doeArea");
+    area.value = built.markdown;
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#doeClose").onclick = close;
+    mask.querySelector("#doeOk").onclick = close;
+    mask.querySelector("#doeCopy").onclick = async () => {
+      try { await navigator.clipboard?.writeText(area.value); showToast("已复制文档大纲 Markdown", "ok"); }
+      catch { area.select(); document.execCommand?.("copy"); showToast("已复制文档大纲 Markdown", "ok"); }
+    };
+    mask.querySelector("#doeDown").onclick = () => {
+      const blob = new Blob([area.value], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "document_outline.md";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
   }
 
   /**

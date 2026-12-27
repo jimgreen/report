@@ -5658,6 +5658,8 @@ export class ScreenDesigner {
       { id: "rebind_field", label: "跨子页批量重绑定字段名 (数据集字段重构)", kbd: "", kw: "字段 重绑定 替换 数据集 xField yField rebind", run: () => this.openBatchRebindFieldModal() },
       { id: "export_spec", label: "生成大屏工程交付说明书 (Markdown)", kbd: "", kw: "说明书 文档 导出 markdown spec", run: () => this.openScreenSpecModal() },
       { id: "export_mermaid", label: "导出全大屏交互与内存变量 Mermaid 架构拓扑图", kbd: "", kw: "拓扑 架构图 流程图 mermaid 联动 变量", run: () => this.openScreenMermaidModal() },
+      { id: "export_widgets_csv", label: "导出全大屏组件资产与绑定台账 (CSV)", kbd: "", kw: "台账 资产 清单 导出 csv excel inventory", run: () => this.exportWidgetsInventoryCsv() },
+      { id: "wire_master_detail", label: "多选组件一键生成主从级联联动 (Master-Detail)", kbd: "", kw: "主从 级联 联动 筛选 自动连线 master detail wire", run: () => this.autoWireMasterDetail() },
       { id: "sync_data_binding", label: "以主选组件为母版同步数据绑定与刷新周期", kbd: "", kw: "同步 数据源 绑定 刷新周期 sync dataset binding", run: () => this.syncDataBindingFromPrimary() },
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
@@ -8239,6 +8241,109 @@ export class ScreenDesigner {
     this.renderAll ? this.renderAll() : this.renderCanvas?.();
     showToast(`已生成「${pgName}」操作指南弹窗与右上角「? 操作说明」触发按钮`, "ok");
     return { ok: true, dialogId: dlgId, buttonId: btnId, guideLineCount: guideLines.length };
+  }
+
+  /**
+   * 借鉴工业大屏主从筛选高频配置：以主选组件作为主控源，自动批量向其余全部选中组件建立 Signal-Slot 级联联动（自动去重已有连线，单步撤销）
+   */
+  autoWireMasterDetail() {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id));
+    if (list.length < 2) {
+      showToast("请先选中 1 个主控源组件及至少 1 个目标组件再执行级联联动", "info");
+      return { ok: false, addedCount: 0 };
+    }
+    const master = list.find((w) => w.id === this.selectedId) || list[0];
+    const details = list.filter((w) => w.id !== master.id);
+    const sigByType = (tp) => {
+      if (tp === "ctrl_button" || tp === "ctrl_led") return "onClick";
+      if (tp === "ctrl_switch" || tp === "ctrl_checkbox") return "onToggle";
+      if (tp === "ctrl_tabs" || tp === "ctrl_tab_container") return "onTabChange";
+      if (String(tp || "").startsWith("ctrl_")) return "onChange";
+      if (tp === "table") return "onRowClick";
+      return "onSeriesClick";
+    };
+    const sig = sigByType(master.type);
+    const cfg = this.dashboard.config;
+    const existing = Array.isArray(cfg.interactions) ? cfg.interactions : [];
+    const toAdd = [];
+    const ts = Date.now().toString(36);
+
+    details.forEach((tgt, idx) => {
+      const dup = existing.some((ix) => ix && ix.sourceId === master.id && ix.targetId === tgt.id && ix.signal === sig);
+      if (dup) return;
+      toAdd.push({
+        id: `ix_md_${ts}_${idx}_${Math.random().toString(36).slice(2, 4)}`,
+        sourceId: master.id,
+        signal: sig,
+        slot: "refresh",
+        targetId: tgt.id,
+        params: { filterValue: "{{event.value}}" },
+      });
+    });
+
+    if (!toAdd.length) {
+      showToast("主选与目标组件间已存在同类型级联联动，无需重复创建", "info");
+      return { ok: false, addedCount: 0 };
+    }
+    this.snapshot(`一键生成主从级联联动 (${toAdd.length} 条)`);
+    cfg.interactions = [...existing, ...toAdd];
+    this.renderInspector?.();
+    showToast(`已建立 ${toAdd.length} 条主从级联联动（${master.title || master.id} → ${toAdd.length} 个目标）`, "ok");
+    return { ok: true, addedCount: toAdd.length, masterId: master.id, signal: sig };
+  }
+
+  /**
+   * 借鉴工程交付资产盘点：生成全大屏所有子页组件的 RFC 4180 UTF-8 BOM CSV 资产与绑定台账
+   */
+  buildWidgetsInventoryCsv() {
+    const csvCell = (v) => {
+      const s = String(v ?? "");
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const headers = ["子页名称", "组件ID", "objectName", "组件类型", "标题", "X", "Y", "宽", "高", "数据源", "X字段", "Y字段", "绑定变量", "刷新周期(秒)"];
+    const lines = [headers.map(csvCell).join(",")];
+    let rowCount = 0;
+    (this.pages || []).forEach((pg, pIdx) => {
+      const pName = pg?.name || `子页 ${pIdx + 1}`;
+      (pg?.widgets || []).forEach((w) => {
+        if (!w) return;
+        const ds = w.dataset || w.datasetCode || w.dataConfig?.dataset || w.dataConfig?.datasetCode || "";
+        const xf = w.xField || w.dataConfig?.xField || "";
+        const yf = w.yField || w.dataConfig?.yField || (Array.isArray(w.yFields) ? w.yFields.join("|") : "");
+        const bv = w.style?.bindVar || w.bindVar || "";
+        const ref = w.refreshSec ?? w.dataConfig?.refreshSec ?? 0;
+        lines.push([
+          pName, w.id || "", w.objectName || "", w.type || "", w.title || "",
+          Math.round(Number(w.x || 0)), Math.round(Number(w.y || 0)),
+          Math.round(Number(w.w || 0)), Math.round(Number(w.h || 0)),
+          ds, xf, yf, bv, ref,
+        ].map(csvCell).join(","));
+        rowCount++;
+      });
+    });
+    return { csv: "\uFEFF" + lines.join("\r\n"), rowCount };
+  }
+
+  /** 下载全大屏组件资产与绑定台账 CSV 文件 */
+  exportWidgetsInventoryCsv() {
+    if (!this.dashboard) return { ok: false, rowCount: 0 };
+    const built = this.buildWidgetsInventoryCsv();
+    if (!built.rowCount) {
+      showToast("当前大屏暂无组件可导出台账", "info");
+      return { ok: false, rowCount: 0 };
+    }
+    if (typeof Blob !== "undefined" && typeof URL !== "undefined" && typeof document !== "undefined") {
+      const blob = new Blob([built.csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `screen_${this.dashboard?.id || "inventory"}_widgets.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    showToast(`已导出全大屏组件资产台账 CSV（共 ${built.rowCount} 个组件）`, "ok");
+    return { ok: true, rowCount: built.rowCount, csv: built.csv };
   }
 
   /**
@@ -11096,6 +11201,7 @@ export class ScreenDesigner {
         { id: "wrap_tabs", label: "🗂 封装为 QTabWidget 多页签容器" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
         { id: "sync_data_binding", label: "🔗 同步主选组件数据源绑定" },
+        { id: "wire_master_detail", label: "⚡ 一键生成主从级联联动" },
         { id: "card_chrome", label: "✨ 统一卡片外观皮肤预设…" },
       ] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
@@ -11412,6 +11518,8 @@ export class ScreenDesigner {
         this.syncStyleFromPrimary();
       } else if (act === "sync_data_binding") {
         this.syncDataBindingFromPrimary();
+      } else if (act === "wire_master_detail") {
+        this.autoWireMasterDetail();
       } else if (act === "card_chrome") {
         this.openCardChromeModal();
       } else if (act === "group") {
