@@ -13731,6 +13731,232 @@ console.log("ROUND61_NODE_PASS");
     assert "信创国产化软硬件适配资源清单表" in html_s and "银河麒麟 V10 SP3" in html_s
 
 
+def test_round62_qt_stretch_dualkpi_sheet_npv_grpconcat_and_doc_clearhl_seccomp_e2e():
+    """第 62 轮：Qt 单向拉伸齐边与双指标对比卡 + Excel 现金流 NPV 测算与分组文本聚合 + Word 清理临时高亮与安全合规表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 单向拉伸齐平对齐 (固定左沿拉齐右沿) + 主副双指标对比卡片
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 62,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    pages: [{
+      name: "主页",
+      widgets: [
+        { id: "w1", type: "bar", title: "左图", x: 100, y: 100, w: 220, h: 120 }, // 右沿 320
+        { id: "w2", type: "line", title: "下图", x: 140, y: 260, w: 360, h: 120 }, // 右沿 500
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected.add("w1");
+scr.multiSelected.add("w2");
+scr.selectedId = "w1";
+const st = scr.stretchSelectionToEdge({ edge: "right", anchor: "extreme" });
+assert.equal(st.ok, true);
+assert.equal(st.refVal, 500);
+assert.equal(scr.widgets[0].x, 100); // 左沿不动
+assert.equal(scr.widgets[0].w, 400); // 100 + 400 = 500 齐平右沿
+
+const dk = scr.generateDualMetricCard({ preset: "storage_eff", theme: "dark" });
+assert.equal(dk.ok, true);
+assert.equal(dk.widgetIds.length, 7); // 1 容器 + 6 子组件
+assert.equal(scr.widgets.filter((w) => w.parentId === dk.groupId).length, 6);
+
+// 2. Excel 分组文本聚合拼接 (Group Concat) + 现金流折现 NPV 测算表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 62,
+  config: {
+    sheets: [{
+      name: "区域场站",
+      rows: 8, cols: 4,
+      cells: {
+        "0,0": { value: "区域" }, "0,1": { value: "场站" },
+        "1,0": { value: "华东" }, "1,1": { value: "S01" },
+        "2,0": { value: "华东" }, "2,1": { value: "S02" },
+        "3,0": { value: "华东" }, "3,1": { value: "S01" }, // 重复应去重
+        "4,0": { value: "华北" }, "4,1": { value: "N01" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 1 };
+const gc = rpt._buildGroupConcatSheet({ sep: "、", dedup: true, withCount: true, sheetName: "区域站清单" });
+assert.equal(gc.ok, true);
+assert.equal(gc.groupCount, 2);
+assert.equal(gc.totalItems, 3);
+assert.equal(rpt.sheet.cells["1,1"].value, "S01、S02");
+assert.equal(rpt.sheet.cells["1,2"].value, 2);
+
+const npv = rpt._buildCashflowNpvSheet({ initInvest: 1000, annualCf: 600, growthPct: 0, discountPct: 10, years: 2, sheetName: "NPV测算" });
+assert.equal(npv.ok, true);
+assert.equal(npv.years, 2);
+assert.equal(rpt.sheet.name, "NPV测算");
+assert.equal(rpt.sheet.cells["4,3"].value, "=ROUND(1/POWER(1+D1, B5), 4)");
+assert.equal(rpt.sheet.cells["6,4"].value, "=ROUND(SUM(E4:E6), 2)");
+
+// 3. Word 终稿清理临时荧光高亮与底纹 (保护 callout 与表格表头) + 电力监控安全合规表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "p1", type: "paragraph", text: "核心结论待复核", html: '<mark style="background:#fef08a">核心结论</mark>待复核', style: { bg: "#FEF3C7" } },
+    { id: "c1", type: "callout", text: "重要提示框", style: { bg: "#EFF6FF" } },
+    {
+      id: "t1", type: "table", title: "测试表",
+      staticGrid: {
+        rows: 2, cols: 2, colWidths: { "0": 120, "1": 120 },
+        cells: {
+          "0,0": { display: "表头", style: { bg: "#1E3A5F" } }, "0,1": { display: "值", style: { bg: "#FEF3C7" } }, // 表头行应受保护
+          "1,0": { display: "行1", style: { bg: "#FEF3C7" } }, "1,1": { display: "100", style: { bg: "#FFFFFF" } },
+        },
+      },
+    },
+  ],
+};
+const ch = doc._clearAllDocumentHighlights({ includeTables: true });
+assert.equal(ch.ok, true);
+assert.equal(ch.clearedBlocks, 1);
+assert.equal(ch.clearedCells, 1);
+assert.equal(doc.config.blocks[0].style.bg, undefined);
+assert.equal(doc.config.blocks[0].html, "核心结论待复核");
+assert.equal(doc.config.blocks[1].style.bg, "#EFF6FF"); // callout 未被误清
+assert.equal(doc.config.blocks[2].staticGrid.cells["0,1"].style.bg, "#FEF3C7"); // 表头受保护
+assert.equal(doc.config.blocks[2].staticGrid.cells["1,0"].style.bg, "#FFFFFF");
+
+const sc = doc._insertSecurityComplianceTable({ preset: "power_sec" });
+assert.equal(sc.ok, true);
+assert.equal(sc.rowCount, 4);
+const scTbl = doc.config.blocks.find((b) => b.id === sc.tableId);
+assert.equal(scTbl.staticGrid.rows, 5);
+assert.equal(scTbl.staticGrid.cols, 5);
+assert.equal(Array.isArray(scTbl.staticGrid.colWidths), false);
+assert.equal(scTbl.staticGrid.cells["1,3"].display, "符合");
+assert.equal(scTbl.staticGrid.cells["1,3"].style.bg, "#DCFCE7");
+
+// 4. 三端命令面板均收录第 62 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("stretch_match_edge") && scrIds.includes("gen_dual_kpi_card"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("build_cashflow_npv_sheet") && shIds.includes("group_concat_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("clear_doc_highlights") && docIds.includes("insert_sec_comp_tbl"));
+
+console.log("ROUND62_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-62 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND62_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：现金流折现因子 1/POWER(1+r,t) + PV + NPV + ROI 精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "NPV测算",
+            "rows": 7, "cols": 7,
+            "cells": {
+                "0,0": {"value": "初期投资"}, "0,1": {"value": 1000}, "0,2": {"value": "折现率"}, "0,3": {"value": 0.1},
+                "3,1": {"value": 0}, "3,2": {"value": "=-B1"}, "3,3": {"value": 1}, "3,4": {"value": "=ROUND(C4*D4, 2)"}, "3,5": {"value": "=C4"}, "3,6": {"value": "=E4"},
+                "4,1": {"value": 1}, "4,2": {"value": 660}, "4,3": {"value": "=ROUND(1/POWER(1+D1, B5), 4)"}, "4,4": {"value": "=ROUND(C5*D5, 2)"}, "4,5": {"value": "=ROUND(F4+C5, 2)"}, "4,6": {"value": "=ROUND(G4+E5, 2)"},
+                "5,1": {"value": 2}, "5,2": {"value": 605}, "5,3": {"value": "=ROUND(1/POWER(1+D1, B6), 4)"}, "5,4": {"value": "=ROUND(C6*D6, 2)"}, "5,5": {"value": "=ROUND(F5+C6, 2)"}, "5,6": {"value": "=ROUND(G5+E6, 2)"},
+                "6,2": {"value": "=ROUND(SUM(C4:C6), 2)"}, "6,3": {"value": "=ROUND(IF(B1=0, 0, SUM(C4:C6)/B1*100), 1)"}, "6,4": {"value": "=ROUND(SUM(E4:E6), 2)"},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["D5"].value) - 0.9091) < 1e-4
+    assert abs(float(ws["D6"].value) - 0.8264) < 1e-4
+    assert abs(float(ws["C7"].value) - 265.0) < 1e-6
+    assert abs(float(ws["D7"].value) - 26.5) < 1e-6
+    assert abs(float(ws["E7"].value) - 99.98) < 0.05
+
+    # 6. Word 电力监控安全防护合规评估表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_sec", "type": "table", "title": "电力监控系统安全防护合规评估表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 5, "colWidths": {"0": 102, "1": 164, "2": 164, "3": 68, "4": 106},
+                "cells": {
+                    "0,0": {"display": "防护原则"}, "0,1": {"display": "十六字方针要求"}, "0,2": {"display": "场站实施情况"}, "0,3": {"display": "判定"}, "0,4": {"display": "整改节点"},
+                    "1,0": {"display": "安全分区"}, "1,1": {"display": "生产控制大区与管理信息大区隔离"}, "1,2": {"display": "I/II 区与 III/IV 区边界清晰"}, "1,3": {"display": "符合", "style": {"bg": "#DCFCE7", "bold": True}}, "1,4": {"display": "—"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round62_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 电力监控系统安全防护合规评估表" in xml_s and "安全分区" in xml_s and "DCFCE7" in xml_s
+    html_s = export_document_to_html(d_out, title="round62_doc").decode("utf-8")
+    assert "电力监控系统安全防护合规评估表" in html_s and "边界清晰" in html_s
+
+
+
 
 
 

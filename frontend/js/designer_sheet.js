@@ -15310,6 +15310,8 @@ export class SheetDesigner {
       { id: "trim_sheet_blanks", label: "工作表纯空白行 / 纯空白列与尾部冗余边界一键紧凑清理", kbd: "", kw: "空白行 空白列 瘦身 清理 紧缩 边界 空页 trim blanks bounds", run: () => this._openTrimSheetBlanksModal() },
       { id: "build_sensitivity_sheet", label: "一键生成双变量「价格 × 销量」盈亏敏感性分析矩阵表 (What-If)", kbd: "", kw: "敏感性 盈亏 模拟运算表 单价 销量 利润 矩阵 sensitivity what-if", run: () => this._openSensitivityModal() },
       { id: "percentile_quintile_col", label: "选区数值派生「相对中位比(%) + 五分位分层 (Top20%~末20%)」公式", kbd: "", kw: "分位数 五分位 百分位 中位数 对标 分层 quintile percentile rank", run: () => this._openPercentileQuintileModal() },
+      { id: "build_cashflow_npv_sheet", label: "一键生成「投资现金流折现 (NPV) 与回收期测算表」", kbd: "", kw: "现金流 折现 npv 回收期 roi 投资 可研 财务 cashflow payback", run: () => this._openCashflowNpvModal() },
+      { id: "group_concat_sheet", label: "选区按分组键「文本明细聚合拼接 (TEXTJOIN / GroupConcat)」新表", kbd: "", kw: "文本 聚合 拼接 分组 清单 textjoin group concat join", run: () => this._openGroupConcatModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -25498,6 +25500,303 @@ export class SheetDesigner {
     mask.querySelector("#sqtCancel").onclick = close;
     mask.querySelector("#sqtRun").onclick = () => {
       const res = this._addPercentileQuintileColumn({ labelStyle: mask.querySelector("#sqtStyle").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 可研经济性评估：一键生成含折现因子 1/(1+r)^t、现值 PV、累计现金流与净现值 NPV/ROI 动态公式新表
+   * @param {{initInvest?:number, annualCf?:number, growthPct?:number, discountPct?:number, years?:number, sheetName?:string}} opts
+   */
+  _buildCashflowNpvSheet(opts = {}) {
+    const sheets = this.report?.config?.sheets;
+    if (!Array.isArray(sheets)) return { ok: false };
+    const initInvest = Math.max(1, Number(opts.initInvest ?? 1000));
+    const annualCf = Math.max(1, Number(opts.annualCf ?? 320));
+    const growthPct = Math.max(-50, Math.min(100, Number(opts.growthPct ?? 0)));
+    const discountPct = Math.max(0, Math.min(50, Number(opts.discountPct ?? 8)));
+    const years = Math.max(2, Math.min(20, Math.round(Number(opts.years ?? 5))));
+    const rawName = String(opts.sheetName || "现金流NPV测算").trim() || "现金流NPV测算";
+
+    const existNames = new Set(sheets.map((s) => s.name));
+    let finalName = rawName;
+    let seq = 2;
+    while (existNames.has(finalName)) finalName = `${rawName}_${seq++}`;
+
+    const rDec = Number((discountPct / 100).toFixed(4));
+    const gMul = Number((1 + growthPct / 100).toFixed(4));
+    const cells = {};
+    const pHdr = { bold: true, align: "center", border: true, bg: "#1E3A5F", color: "#FFFFFF" };
+    const pVal = { format: "number2", align: "right", bold: true, border: true, bg: "#EFF6FF" };
+    const tblHdr = { bold: true, align: "center", border: true, bg: "#334155", color: "#FFFFFF" };
+    const numStyle = { format: "currency", align: "right", border: true };
+
+    cells["0,0"] = { value: "初期投资", style: { ...pHdr } };
+    cells["0,1"] = { value: initInvest, style: { ...pVal, format: "currency" } };
+    cells["0,2"] = { value: "折现率(WACC)", style: { ...pHdr } };
+    cells["0,3"] = { value: rDec, style: { ...pVal } };
+    cells["0,4"] = { value: "运营年限", style: { ...pHdr } };
+    cells["0,5"] = { value: years, style: { ...pVal, format: "number0" } };
+
+    const hdrs = ["期次", "年份 t", "净现金流(CF)", "折现因子", "折现现值(PV)", "累计净现金流", "累计折现现值"];
+    hdrs.forEach((h, c) => { cells[`2,${c}`] = { value: h, style: { ...tblHdr } }; });
+
+    // 第 0 期 (r=3, Excel 行 4)
+    cells["3,0"] = { value: "建设期 (T0)", style: { align: "center", border: true } };
+    cells["3,1"] = { value: 0, style: { align: "center", border: true } };
+    cells["3,2"] = { value: "=-B1", style: { ...numStyle, color: "#991B1B" } };
+    cells["3,3"] = { value: 1, style: { format: "number2", align: "right", border: true } };
+    cells["3,4"] = { value: "=ROUND(C4*D4, 2)", style: { ...numStyle, color: "#991B1B" } };
+    cells["3,5"] = { value: "=C4", style: { ...numStyle, bg: "#FEE2E2", color: "#991B1B" } };
+    cells["3,6"] = { value: "=E4", style: { ...numStyle, bg: "#FEE2E2", color: "#991B1B" } };
+
+    let cumCfEst = -initInvest;
+    let cumPvEst = -initInvest;
+    let cfCur = annualCf;
+    for (let t = 1; t <= years; t++) {
+      const r = 3 + t;
+      const xlR = r + 1;
+      if (t > 1) cfCur = cfCur * gMul;
+      const dfEst = 1 / Math.pow(1 + rDec, t);
+      const pvEst = cfCur * dfEst;
+      cumCfEst += cfCur;
+      cumPvEst += pvEst;
+
+      cells[`${r},0`] = { value: `第 ${t} 年`, style: { align: "center", border: true } };
+      cells[`${r},1`] = { value: t, style: { align: "center", border: true } };
+      cells[`${r},2`] = { value: t === 1 ? annualCf : `=ROUND(C${xlR - 1}*${gMul}, 2)`, style: { ...numStyle } };
+      cells[`${r},3`] = { value: `=ROUND(1/POWER(1+D1, B${xlR}), 4)`, style: { format: "number2", align: "right", border: true } };
+      cells[`${r},4`] = { value: `=ROUND(C${xlR}*D${xlR}, 2)`, style: { ...numStyle } };
+      cells[`${r},5`] = {
+        value: `=ROUND(F${xlR - 1}+C${xlR}, 2)`,
+        style: { ...numStyle, bg: cumCfEst >= 0 ? "#DCFCE7" : "#FEE2E2", color: cumCfEst >= 0 ? "#166534" : "#991B1B" },
+      };
+      cells[`${r},6`] = {
+        value: `=ROUND(G${xlR - 1}+E${xlR}, 2)`,
+        style: { ...numStyle, bg: cumPvEst >= 0 ? "#DCFCE7" : "#FEE2E2", color: cumPvEst >= 0 ? "#166534" : "#991B1B" },
+      };
+    }
+
+    const npvRow = 4 + years;
+    const lastXl = 4 + years;
+    const totStyle = { format: "currency", align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" };
+    cells[`${npvRow},0`] = { value: "评估汇总", style: { bold: true, align: "center", border: true, bg: "#F1F5F9", borderBottom: "double" } };
+    cells[`${npvRow},1`] = { value: "ROI(%)", style: { bold: true, align: "center", border: true, bg: "#F1F5F9", borderBottom: "double" } };
+    cells[`${npvRow},2`] = { value: `=ROUND(SUM(C4:C${lastXl}), 2)`, comment: "项目全周期静态净收益", style: { ...totStyle } };
+    cells[`${npvRow},3`] = { value: `=ROUND(IF(B1=0, 0, SUM(C4:C${lastXl})/B1*100), 1)`, comment: "全周期静态投资回报率 ROI (%)", style: { ...totStyle, format: "number2" } };
+    cells[`${npvRow},4`] = { value: `=ROUND(SUM(E4:E${lastXl}), 2)`, comment: "项目净现值 NPV", style: { ...totStyle, bg: "#DBEAFE", color: "#1E3A8A" } };
+    cells[`${npvRow},5`] = { value: `=F${lastXl}`, style: { ...totStyle } };
+    cells[`${npvRow},6`] = { value: `=G${lastXl}`, style: { ...totStyle } };
+
+    this.snapshot(`生成现金流 NPV 测算表「${finalName}」`);
+    sheets.push({
+      name: finalName,
+      rows: Math.max(24, npvRow + 6),
+      cols: 10,
+      cells,
+      merges: [],
+      colWidths: { "0": 106, "1": 74, "2": 116, "3": 92, "4": 118, "5": 118, "6": 118 },
+      rowHeights: { "0": 28, "2": 28 },
+      freeze: { row: 3, col: 1 },
+      freezeRow: 3,
+      repeatHeaderRows: 0,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 2, c1: 0, r2: npvRow, c2: 6 };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${finalName}」（${years} 年期，预计 NPV ${cumPvEst.toFixed(2)}）`, "ok");
+    return { ok: true, sheetName: finalName, years, npvRow, estNpv: Number(cumPvEst.toFixed(2)) };
+  }
+
+  /** 打开「投资现金流折现 (NPV) 与回收期测算表」弹窗 */
+  _openCashflowNpvModal() {
+    if (!this.report?.config?.sheets) return;
+    const old = document.getElementById("sheetNpvModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetNpvModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>投资现金流折现 (NPV) 与回收期测算</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="snpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>初期投资额</span><input id="snpInv" type="number" step="any" class="input-sm mono" value="1000" /></label>
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>首年净现金流</span><input id="snpCf" type="number" step="any" class="input-sm mono" value="320" /></label>
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>折现率 WACC (%)</span><input id="snpRate" type="number" step="any" class="input-sm mono" value="8" /></label>
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>年现金流增长 (%)</span><input id="snpGrow" type="number" step="any" class="input-sm mono" value="0" /></label>
+          </div>
+          <div style="display:grid;grid-template-columns:100px 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>运营年限</span><input id="snpYrs" type="number" min="2" max="20" class="input-sm mono" value="5" /></label>
+            <label style="display:flex;flex-direction:column;gap:4px;"><span>新表名称</span><input id="snpName" class="input-sm" value="现金流NPV测算" /></label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="snpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="snpRun">生成测算表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#snpClose").onclick = close;
+    mask.querySelector("#snpCancel").onclick = close;
+    mask.querySelector("#snpRun").onclick = () => {
+      const res = this._buildCashflowNpvSheet({
+        initInvest: Number(mask.querySelector("#snpInv").value),
+        annualCf: Number(mask.querySelector("#snpCf").value),
+        discountPct: Number(mask.querySelector("#snpRate").value),
+        growthPct: Number(mask.querySelector("#snpGrow").value),
+        years: Number(mask.querySelector("#snpYrs").value),
+        sheetName: mask.querySelector("#snpName").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel TEXTJOIN 分组汇总：按选区首列分组键将次列文本明细聚合拼接为一行清单并生成新表
+   * @param {{sep?:string, dedup?:boolean, withCount?:boolean, skipHeader?:boolean, sheetName?:string}} opts
+   */
+  _buildGroupConcatSheet(opts = {}) {
+    const sheets = this.report?.config?.sheets;
+    const src = this.sheet;
+    if (!Array.isArray(sheets) || !src) return { ok: false, groupCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (c2 - c1 < 1 || r2 - r1 < 1) {
+      showToast("请先选中至少 2 列 2 行区域（首列分组键 + 次列待聚合文本）", "info");
+      return { ok: false, groupCount: 0 };
+    }
+    const sep = opts.sep !== undefined ? String(opts.sep) : "、";
+    const dedup = opts.dedup !== false;
+    const withCount = opts.withCount !== false;
+    const skipHeader = opts.skipHeader !== false;
+    const srcCells = src.cells || {};
+    const startR = skipHeader ? r1 + 1 : r1;
+
+    const buckets = new Map();
+    let totalItems = 0;
+    for (let r = startR; r <= r2; r++) {
+      const k = String(srcCells[`${r},${c1}`]?.value ?? "").trim();
+      const v = String(srcCells[`${r},${c1 + 1}`]?.value ?? "").trim();
+      if (!k) continue;
+      if (!buckets.has(k)) buckets.set(k, []);
+      if (v) {
+        const arr = buckets.get(k);
+        if (!dedup || !arr.includes(v)) {
+          arr.push(v);
+          totalItems += 1;
+        }
+      }
+    }
+    if (!buckets.size) {
+      showToast("选区未检测到有效的分组数据", "info");
+      return { ok: false, groupCount: 0 };
+    }
+
+    const rawName = String(opts.sheetName || `${src.name || "Sheet"}_分组聚合`).trim() || "分组文本聚合";
+    const existNames = new Set(sheets.map((s) => s.name));
+    let finalName = rawName;
+    let seq = 2;
+    while (existNames.has(finalName)) finalName = `${rawName}_${seq++}`;
+
+    const keyHdr = skipHeader ? String(srcCells[`${r1},${c1}`]?.value || "分组键") : "分组键";
+    const valHdr = skipHeader ? String(srcCells[`${r1},${c1 + 1}`]?.value || "明细聚合清单") : "明细聚合清单";
+    const hdrStyle = { bold: true, align: "center", border: true, bg: "#1E3A5F", color: "#FFFFFF" };
+    const outCells = {
+      "0,0": { value: keyHdr, style: { ...hdrStyle } },
+      "0,1": { value: `${valHdr} (聚合)`, style: { ...hdrStyle } },
+    };
+    if (withCount) outCells["0,2"] = { value: "条目数", style: { ...hdrStyle } };
+
+    let rowIdx = 1;
+    buckets.forEach((arr, k) => {
+      const bg = rowIdx % 2 === 0 ? "#F8FAFC" : "#FFFFFF";
+      outCells[`${rowIdx},0`] = { value: k, style: { align: "left", bold: true, border: true, bg } };
+      outCells[`${rowIdx},1`] = { value: arr.join(sep) || "—", style: { align: "left", border: true, bg } };
+      if (withCount) outCells[`${rowIdx},2`] = { value: arr.length, style: { align: "center", border: true, bg } };
+      rowIdx += 1;
+    });
+
+    this.snapshot(`生成分组文本聚合新表「${finalName}」`);
+    sheets.push({
+      name: finalName,
+      rows: Math.max(24, rowIdx + 5),
+      cols: withCount ? 8 : 6,
+      cells: outCells,
+      merges: [],
+      colWidths: { "0": 124, "1": 340, "2": 82 },
+      rowHeights: { "0": 28 },
+      freeze: { row: 1, col: 0 },
+      freezeRow: 1,
+      repeatHeaderRows: 1,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: rowIdx - 1, c2: withCount ? 2 : 1 };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已按分组聚合 ${buckets.size} 组（共 ${totalItems} 项）至「${finalName}」`, "ok");
+    return { ok: true, sheetName: finalName, groupCount: buckets.size, totalItems };
+  }
+
+  /** 打开「选区按分组键文本明细聚合拼接」弹窗 */
+  _openGroupConcatModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetGrpConcatModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetGrpConcatModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>分组文本明细聚合拼接 (Group Concat)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sgcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>拼接分隔符</span>
+              <select id="sgcSep" class="input-sm">
+                <option value="、" selected>中文顿号 (、)</option>
+                <option value=", ">英文逗号 (, )</option>
+                <option value=" ; ">分号 ( ; )</option>
+                <option value=" | ">竖线 ( | )</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新表名称</span>
+              <input id="sgcName" class="input-sm" value="${esc((this.sheet.name || "Sheet") + "_分组聚合")}" />
+            </label>
+          </div>
+          <div style="display:flex;gap:14px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="sgcDedup" checked /> 组内自动去重</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="sgcCnt" checked /> 附加条目计数列</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sgcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sgcRun">生成聚合新表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sgcClose").onclick = close;
+    mask.querySelector("#sgcCancel").onclick = close;
+    mask.querySelector("#sgcRun").onclick = () => {
+      const res = this._buildGroupConcatSheet({
+        sep: mask.querySelector("#sgcSep").value,
+        sheetName: mask.querySelector("#sgcName").value,
+        dedup: mask.querySelector("#sgcDedup").checked,
+        withCount: mask.querySelector("#sgcCnt").checked,
+      });
       if (res.ok) close();
     };
   }

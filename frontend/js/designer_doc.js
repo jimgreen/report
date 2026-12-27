@@ -19481,6 +19481,8 @@ export class DocDesigner {
       { id: "insert_sla_table", label: "一键插入「系统 SLA 服务等级协议与可用性承诺矩阵表」", kbd: "", kw: "sla 服务等级 可用性 响应时限 mttr 承诺表 运维合同", run: () => this._openSlaMatrixModal() },
       { id: "extract_links_contacts", label: "全文外链 URL、电子邮箱与联系电话一键清点提取表", kbd: "", kw: "外链 网址 url 邮箱 电话 联系方式 清点 核查 links contacts", run: () => this._openLinksContactsModal() },
       { id: "insert_arch_bom_tbl", label: "一键插入「系统部署架构与软硬件资源配置清单表」", kbd: "", kw: "架构 服务器 硬件 配置 清单 部署 集群 信创 architecture bom", run: () => this._openArchHardwareBomModal() },
+      { id: "clear_doc_highlights", label: "终稿交付前一键清理全文临时荧光高亮与段落底纹", kbd: "", kw: "清理 高亮 荧光 底纹 终稿 还原 clear highlights mark bg", run: () => this._openClearHighlightsModal() },
+      { id: "insert_sec_comp_tbl", label: "一键插入「信息安全与数据合规自查评估表 (等保2.0)」", kbd: "", kw: "安全 合规 等保 自查 评估 隐私 电力监控 security compliance", run: () => this._openSecurityComplianceModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -28423,6 +28425,282 @@ export class DocDesigner {
     mask.querySelector("#dabCancel").onclick = close;
     mask.querySelector("#dabRun").onclick = () => {
       const res = this._insertArchHardwareBomTable({ preset: mask.querySelector("#dabPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 扫描全文非提示框正文块与静态表中的临时荧光高亮/底纹计数
+   */
+  _scanDocumentHighlights() {
+    const blks = this.config?.blocks || [];
+    const tempBgSet = new Set(["#FEF3C7", "#FEF9C3", "#FFFBEB", "#FEE2E2", "#FDE68A", "#FFFF00"]);
+    let paraHighlights = 0;
+    let tableHighlights = 0;
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "paragraph" || b.type === "heading") {
+        const hasBg = Boolean(b.style?.bg);
+        const hasMark = typeof b.html === "string" && (/<mark\b/i.test(b.html) || /background(?:-color)?\s*:/i.test(b.html));
+        if (hasBg || hasMark) paraHighlights += 1;
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        Object.keys(b.staticGrid.cells).forEach((k) => {
+          const [r] = k.split(",").map(Number);
+          if (r === 0) return;
+          const bg = String(b.staticGrid.cells[k]?.style?.bg || "").toUpperCase();
+          if (tempBgSet.has(bg)) tableHighlights += 1;
+        });
+      }
+    });
+    return { paraHighlights, tableHighlights };
+  }
+
+  /**
+   * 借鉴 Word 终稿净化：一键清除全文正文段落临时荧光高亮与底纹（保护 callout 提示框与表格表头，单步撤销）
+   * @param {{includeTables?:boolean}} opts
+   */
+  _clearAllDocumentHighlights(opts = {}) {
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || !blks.length) return { ok: false, clearedBlocks: 0, clearedCells: 0 };
+    const includeTables = Boolean(opts.includeTables);
+    const tempBgSet = new Set(["#FEF3C7", "#FEF9C3", "#FFFBEB", "#FEE2E2", "#FDE68A", "#FFFF00"]);
+
+    let clearedBlocks = 0;
+    let clearedCells = 0;
+    const ops = [];
+
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "paragraph" || b.type === "heading") {
+        const hasBg = Boolean(b.style?.bg);
+        const hasMark = typeof b.html === "string" && (/<mark\b/i.test(b.html) || /background(?:-color)?\s*:/i.test(b.html));
+        if (hasBg || hasMark) {
+          clearedBlocks += 1;
+          ops.push(() => {
+            if (b.style && b.style.bg) delete b.style.bg;
+            if (typeof b.html === "string" && b.html) {
+              b.html = b.html
+                .replace(/<\/?mark\b[^>]*>/gi, "")
+                .replace(/background(?:-color)?\s*:[^;"']+;?/gi, "");
+            }
+          });
+        }
+      } else if (includeTables && b.type === "table" && b.staticGrid?.cells) {
+        Object.keys(b.staticGrid.cells).forEach((k) => {
+          const [r] = k.split(",").map(Number);
+          if (r === 0) return;
+          const cell = b.staticGrid.cells[k];
+          const bg = String(cell?.style?.bg || "").toUpperCase();
+          if (tempBgSet.has(bg)) {
+            clearedCells += 1;
+            ops.push(() => { cell.style.bg = "#FFFFFF"; });
+          }
+        });
+      }
+    });
+
+    if (!clearedBlocks && !clearedCells) {
+      showToast("全文未检测到临时荧光高亮或底纹", "info");
+      return { ok: true, clearedBlocks: 0, clearedCells: 0 };
+    }
+
+    this._pushUndo?.(`清理全文临时高亮 (${clearedBlocks} 段 / ${clearedCells} 格)`);
+    ops.forEach((fn) => fn());
+    this.renderStage?.();
+    showToast(`已净化临时高亮：段落 ${clearedBlocks} 处${includeTables ? `，表格格 ${clearedCells} 处` : ""}`, "ok");
+    return { ok: true, clearedBlocks, clearedCells };
+  }
+
+  /** 打开「终稿交付前一键清理全文临时荧光高亮与底纹」弹窗（经二次显式确认，默认聚焦取消） */
+  _openClearHighlightsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docClearHlModal");
+    if (old) old.remove();
+    const st = this._scanDocumentHighlights();
+    const mask = document.createElement("div");
+    mask.id = "docClearHlModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>终稿清理临时荧光高亮与底纹</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dchClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;justify-content:space-between;padding:6px 8px;background:var(--bg-subtle);border-radius:4px;">
+            <span>检出高亮段落 / 表格临时底色</span>
+            <span class="mono" style="font-weight:600;">${st.paraHighlights} 段 / ${st.tableHighlights} 格</span>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dchTables" /> 同步清除静态表格数据格中的临时预警底色 (保护表头)
+          </label>
+          <div id="dchConfirm" style="display:none;padding:8px 10px;border:1px solid #FCA5A5;background:#FEF2F2;color:#991B1B;border-radius:4px;">
+            <div style="font-weight:600;margin-bottom:6px;">确认清除全文临时荧光高亮与底纹？</div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              <button type="button" class="btn btn-xs" id="dchCfmCancel">取消</button>
+              <button type="button" class="btn btn-xs btn-danger" id="dchCfmOk">确认清除</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot" id="dchFoot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dchCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dchRun">立即清理</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    const cfm = mask.querySelector("#dchConfirm");
+    const foot = mask.querySelector("#dchFoot");
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dchClose").onclick = close;
+    mask.querySelector("#dchCancel").onclick = close;
+    mask.querySelector("#dchCfmCancel").onclick = () => { cfm.style.display = "none"; foot.style.display = "flex"; };
+    mask.querySelector("#dchRun").onclick = () => {
+      cfm.style.display = "block";
+      foot.style.display = "none";
+      mask.querySelector("#dchCfmCancel")?.focus();
+    };
+    mask.querySelector("#dchCfmOk").onclick = () => {
+      const res = this._clearAllDocumentHighlights({ includeTables: mask.querySelector("#dchTables").checked });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 等保 2.0 与安全合规报告标准表：一键插入「信息安全与数据合规自查评估表」
+   * @param {{preset?:"mlps2"|"data_sec"|"power_sec"}} opts
+   */
+  _insertSecurityComplianceTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["mlps2", "data_sec", "power_sec"].includes(opts.preset) ? opts.preset : "mlps2";
+
+    const presets = {
+      mlps2: {
+        title: "网络安全等级保护 2.0 三级自查评估表",
+        hdrs: ["安全控制域", "核心合规要求", "当前落实现状", "判定", "整改计划"],
+        colWidths: { "0": 102, "1": 164, "2": 164, "3": 68, "4": 106 },
+        rows: [
+          ["身份鉴别", "管理用户采用双因素鉴别与登录失败锁定", "已启用口令复杂度与 5 次锁定策略", "符合", "—"],
+          ["安全审计", "全量操作日志留存 ≥ 180 天且防篡改", "已开启审计库归档，保留 365 天", "符合", "—"],
+          ["入侵防范", "最小化开放端口并定期漏洞扫描加固", "核心端口已收敛，待补齐月度自动化漏扫", "部分符合", "本月接入漏扫平台"],
+          ["数据备份恢复", "关键业务数据异地定时备份与恢复演练", "本地每日定时备份，尚未实施异地演练", "不符合", "下季度前完成演练"],
+        ],
+      },
+      data_sec: {
+        title: "数据安全与隐私合规核查评估表",
+        hdrs: ["合规维度", "监管与制度要求", "现状核查记录", "判定", "闭环措施"],
+        colWidths: { "0": 102, "1": 164, "2": 164, "3": 68, "4": 106 },
+        rows: [
+          ["分类分级管理", "建立核心/重要/一般数据资产目录", "已完成全库表敏感级别打标", "符合", "—"],
+          ["敏感数据脱敏", "导出报表与展示页面隐藏手机/身份证号", "支持一键脱敏与权限分级展示", "符合", "—"],
+          ["防泄密水印", "受控文档与大屏自动附加人员/密级水印", "文档与大屏均已支持水印配置", "符合", "—"],
+          ["接口最小授权", "外部调用接口严格按字段级白名单放行", "部分历史查询接口返回冗余列", "部分符合", "2 周内收口字段"],
+        ],
+      },
+      power_sec: {
+        title: "电力监控系统安全防护合规评估表",
+        hdrs: ["防护原则", "十六字方针要求", "场站实施情况", "判定", "整改节点"],
+        colWidths: { "0": 102, "1": 164, "2": 164, "3": 68, "4": 106 },
+        rows: [
+          ["安全分区", "生产控制大区与管理信息大区严格物理隔离", "I/II 区与 III/IV 区边界清晰", "符合", "—"],
+          ["网络专用", "调度数据网专用通道传输遥测遥控报文", "采用独立专网通信，无跨网直连", "符合", "—"],
+          ["横向隔离", "大区间部署经认证的正/反向物理隔离装置", "已部署正向隔离，反向签名待升级", "部分符合", "下月升级固件"],
+          ["纵向认证", "场站与调度主站间部署国密纵向加密装置", "双机热备纵向加密正常运行", "符合", "—"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.mlps2;
+    const judgeColor = (v) => {
+      if (v === "符合") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      if (v === "部分符合") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      if (v === "不符合") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const jc = c === 3 ? judgeColor(val) : null;
+        const align = c === 0 || c === 3 ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: jc ? jc.bg : baseBg, color: jc ? jc.color : "#0F172A", bold: c === 0 || Boolean(jc?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_sec_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_sec_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入信息安全与数据合规自查评估表」弹窗 */
+  _openSecurityComplianceModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docSecCompModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docSecCompModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入安全与数据合规自查评估表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dscClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>合规评估模板</span>
+            <select id="dscPreset" class="input-sm">
+              <option value="mlps2" selected>网络安全等级保护 2.0 三级自查评估表</option>
+              <option value="data_sec">数据安全与隐私合规核查评估表</option>
+              <option value="power_sec">电力监控系统安全防护合规评估表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dscCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dscRun">插入评估表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dscClose").onclick = close;
+    mask.querySelector("#dscCancel").onclick = close;
+    mask.querySelector("#dscRun").onclick = () => {
+      const res = this._insertSecurityComplianceTable({ preset: mask.querySelector("#dscPreset").value });
       if (res.ok) close();
     };
   }

@@ -5673,6 +5673,8 @@ export class ScreenDesigner {
       { id: "gen_action_toolbar", label: "一键生成大屏「快捷操作工具栏」 (刷新/重置/返回首页)", kbd: "", kw: "工具栏 刷新 重置 首页 按钮条 toolbar actions refresh reset", run: () => this.openActionToolbarModal() },
       { id: "sync_shared_chrome", label: "选中公共头尾 / 母版组件「一键增量同步至其余全部子页」", kbd: "", kw: "母版 公共 同步 头尾 导航 跨页 更新 sync chrome master pages", run: () => this.openSyncChromeModal() },
       { id: "gen_alarm_counters", label: "一键生成「四级告警统计摘要计数器横条」 (联动筛选)", kbd: "", kw: "告警 统计 计数 紧急 重要 一般 徽标 筛选 alarm counters strip", run: () => this.openAlarmCounterModal() },
+      { id: "stretch_match_edge", label: "多选组件「固定对边、单向拉伸齐平对齐」 (齐右/齐底/齐左/齐顶)", kbd: "", kw: "齐边 拉伸 齐平 右沿 底沿 对齐 宽 高 stretch match edge", run: () => this.openStretchMatchModal() },
+      { id: "gen_dual_kpi_card", label: "一键生成大屏「主副双指标对比卡片」 (发电/效率/在线率)", kbd: "", kw: "双指标 对比 卡片 kpi 主副 dual metric compare card", run: () => this.openDualMetricModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -15076,6 +15078,234 @@ export class ScreenDesigner {
       const res = this.generateAlarmCounterStrip({
         theme: mask.querySelector("#bacTheme").value,
         varName: mask.querySelector("#bacVar").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt / Visio 矩形齐边排版：固定对边不动，单向拉伸全部选中组件以齐平极值边或主选组件边缘（单步撤销）
+   * @param {{edge?:"right"|"bottom"|"left"|"top", anchor?:"extreme"|"primary"}} opts
+   */
+  stretchSelectionToEdge(opts = {}) {
+    const list = this.widgets || [];
+    const selIds = new Set(this.multiSelected && this.multiSelected.size ? [...this.multiSelected] : (this.selectedId ? [this.selectedId] : []));
+    const targets = list.filter((w) => selIds.has(w.id) && !w.locked);
+    if (targets.length < 2) {
+      showToast("请先多选至少 2 个未锁定组件以执行单向拉伸齐边", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    const edge = ["right", "bottom", "left", "top"].includes(opts.edge) ? opts.edge : "right";
+    const anchor = opts.anchor === "primary" ? "primary" : "extreme";
+    const primary = targets.find((w) => w.id === this.selectedId) || targets[0];
+
+    let refVal = 0;
+    if (edge === "right") {
+      refVal = anchor === "primary"
+        ? Number(primary.x || 0) + Number(primary.w || 120)
+        : Math.max(...targets.map((w) => Number(w.x || 0) + Number(w.w || 120)));
+    } else if (edge === "bottom") {
+      refVal = anchor === "primary"
+        ? Number(primary.y || 0) + Number(primary.h || 80)
+        : Math.max(...targets.map((w) => Number(w.y || 0) + Number(w.h || 80)));
+    } else if (edge === "left") {
+      refVal = anchor === "primary"
+        ? Number(primary.x || 0)
+        : Math.min(...targets.map((w) => Number(w.x || 0)));
+    } else {
+      refVal = anchor === "primary"
+        ? Number(primary.y || 0)
+        : Math.min(...targets.map((w) => Number(w.y || 0)));
+    }
+
+    const edgeLabels = { right: "右沿", bottom: "底沿", left: "左沿", top: "顶沿" };
+    this.snapshot(`单向拉伸齐平${edgeLabels[edge]} (${targets.length} 个组件)`);
+    let updatedCount = 0;
+    targets.forEach((w) => {
+      const x = Number(w.x || 0);
+      const y = Number(w.y || 0);
+      const ww = Math.max(24, Number(w.w || 120));
+      const hh = Math.max(18, Number(w.h || 80));
+      if (edge === "right") {
+        const nextW = Math.max(24, Math.round(refVal - x));
+        if (nextW !== ww) { w.w = nextW; updatedCount += 1; }
+      } else if (edge === "bottom") {
+        const nextH = Math.max(18, Math.round(refVal - y));
+        if (nextH !== hh) { w.h = nextH; updatedCount += 1; }
+      } else if (edge === "left") {
+        const rightEdge = x + ww;
+        const nextX = Math.round(Math.min(refVal, rightEdge - 24));
+        const nextW = Math.max(24, Math.round(rightEdge - nextX));
+        if (nextX !== x || nextW !== ww) { w.x = nextX; w.w = nextW; updatedCount += 1; }
+      } else {
+        const botEdge = y + hh;
+        const nextY = Math.round(Math.min(refVal, botEdge - 18));
+        const nextH = Math.max(18, Math.round(botEdge - nextY));
+        if (nextY !== y || nextH !== hh) { w.y = nextY; w.h = nextH; updatedCount += 1; }
+      }
+    });
+
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已单向拉伸齐平${edgeLabels[edge]}（调整 ${updatedCount} 个组件）`, "ok");
+    return { ok: true, edge, anchor, refVal, updatedCount };
+  }
+
+  /** 打开「多选组件固定对边单向拉伸齐平对齐」弹窗 */
+  openStretchMatchModal() {
+    const old = document.getElementById("biStretchEdgeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biStretchEdgeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>单向拉伸齐平对齐 (Match Edge)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bsmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>拉伸对齐边缘</span>
+            <select id="bsmEdge" class="input-sm">
+              <option value="right" selected>固定左沿，向右拉伸齐平右边界</option>
+              <option value="bottom">固定顶沿，向下拉伸齐平底边界</option>
+              <option value="left">固定右沿，向左拉伸齐平左边界</option>
+              <option value="top">固定底沿，向上拉伸齐平顶边界</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>对齐参考基准</span>
+            <select id="bsmAnchor" class="input-sm">
+              <option value="extreme" selected>选区最外侧极值边缘</option>
+              <option value="primary">以主选组件对应边缘为准</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bsmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bsmRun">立即拉齐</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bsmClose").onclick = close;
+    mask.querySelector("#bsmCancel").onclick = close;
+    mask.querySelector("#bsmRun").onclick = () => {
+      const res = this.stretchSelectionToEdge({
+        edge: mask.querySelector("#bsmEdge").value,
+        anchor: mask.querySelector("#bsmAnchor").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴指挥大屏双值对照卡片：一键生成挂载于 ctrl_group_box 内的「主副双指标对比卡片」
+   * @param {{preset?:"power_plan"|"storage_eff"|"ops_health", theme?:"dark"|"light"}} opts
+   */
+  generateDualMetricCard(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const preset = ["power_plan", "storage_eff", "ops_health"].includes(opts.preset) ? opts.preset : "power_plan";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      power_plan: { title: "当日发电量与计划对比", lLbl: "累计发电量 (MWh)", lVal: "1,284.6", lCol: "#38BDF8", rLbl: "计划完成率", rVal: "104.2%", rCol: "#22C55E", foot: "较昨日同期 +6.8% · 超额完成日计划" },
+      storage_eff: { title: "储能系统效率与价差收益", lLbl: "综合充放电效率", lVal: "88.6%", lCol: "#34D399", rLbl: "日均峰谷价差", rVal: "0.74 元", rCol: "#F59E0B", foot: "两充两放策略运行正常 · 循环 412 次" },
+      ops_health: { title: "全站设备在线率与告警概览", lLbl: "设备在线率", lVal: "99.4%", lCol: "#22C55E", rLbl: "待消缺告警", rVal: "3 条", rCol: "#EF4444", foot: "平均消缺时长 MTTR 26 分钟" },
+    };
+    const tpl = presets[preset];
+    const ts = Date.now().toString(36);
+    const grpId = `w_dkpi_grp_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+
+    this.snapshot(`生成「${tpl.title}」双指标对比卡`);
+    const grpW = {
+      id: grpId,
+      type: "ctrl_group_box",
+      title: tpl.title,
+      x: 40,
+      y: 120,
+      w: 380,
+      h: 152,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 8,
+        color: isLight ? "#0F172A" : "#E2E8F0",
+      },
+    };
+    const subFg = isLight ? "#64748B" : "#94A3B8";
+    const created = [
+      grpW,
+      { id: `w_dk_ll_${ts}`, type: "text", title: "主指标名", parentId: grpId, x: 16, y: 42, w: 164, h: 20, zIndex: maxZ + 3, text: tpl.lLbl, style: { transparent: true, fontSize: 12, color: subFg, align: "left" } },
+      { id: `w_dk_lv_${ts}`, type: "text", title: "主指标值", parentId: grpId, x: 16, y: 66, w: 164, h: 38, zIndex: maxZ + 3, text: tpl.lVal, style: { transparent: true, fontSize: 26, bold: true, color: tpl.lCol, align: "left" } },
+      { id: `w_dk_div_${ts}`, type: "shape", title: "中分割线", parentId: grpId, x: 190, y: 44, w: 2, h: 60, zIndex: maxZ + 2, style: { shape: "rect", cardBg: isLight ? "#E2E8F0" : "#334155", fill: isLight ? "#E2E8F0" : "#334155", borderWidth: 0 } },
+      { id: `w_dk_rl_${ts}`, type: "text", title: "副指标名", parentId: grpId, x: 206, y: 42, w: 158, h: 20, zIndex: maxZ + 3, text: tpl.rLbl, style: { transparent: true, fontSize: 12, color: subFg, align: "left" } },
+      { id: `w_dk_rv_${ts}`, type: "text", title: "副指标值", parentId: grpId, x: 206, y: 66, w: 158, h: 38, zIndex: maxZ + 3, text: tpl.rVal, style: { transparent: true, fontSize: 26, bold: true, color: tpl.rCol, align: "left" } },
+      { id: `w_dk_ft_${ts}`, type: "text", title: "对比摘要", parentId: grpId, x: 16, y: 116, w: 348, h: 22, zIndex: maxZ + 3, text: tpl.foot, style: { transparent: true, fontSize: 11, color: subFg, align: "left" } },
+    ];
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    this.selectedId = grpId;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」双指标对比卡`, "ok");
+    return { ok: true, groupId: grpId, widgetIds: created.map((w) => w.id) };
+  }
+
+  /** 打开「一键生成主副双指标对比卡片」弹窗 */
+  openDualMetricModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biDualKpiModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biDualKpiModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成主副双指标对比卡片</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bdkClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>行业指标预设</span>
+            <select id="bdkPreset" class="input-sm">
+              <option value="power_plan" selected>当日发电量 vs 计划完成率</option>
+              <option value="storage_eff">储能综合效率 vs 峰谷价差</option>
+              <option value="ops_health">设备在线率 vs 待消缺告警</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>面板风格</span>
+            <select id="bdkTheme" class="input-sm">
+              <option value="dark" selected>深色指挥</option>
+              <option value="light">浅色商务</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bdkCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bdkRun">生成对比卡</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bdkClose").onclick = close;
+    mask.querySelector("#bdkCancel").onclick = close;
+    mask.querySelector("#bdkRun").onclick = () => {
+      const res = this.generateDualMetricCard({
+        preset: mask.querySelector("#bdkPreset").value,
+        theme: mask.querySelector("#bdkTheme").value,
       });
       if (res.ok) close();
     };
