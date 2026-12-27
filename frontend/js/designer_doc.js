@@ -19463,6 +19463,8 @@ export class DocDesigner {
       { id: "insert_test_summary_tbl", label: "一键插入「系统测试验证与验收报告结论表」", kbd: "", kw: "测试 验收 回归 压测 安全 结论 报告 test summary acceptance", run: () => this._openTestSummaryModal() },
       { id: "chapter_organizer", label: "大纲章节「整节块组调序与章号统一整理器」 (H1/H2)", kbd: "", kw: "章节 调序 重排 大纲 移动 整理 编号 chapter outline reorder", run: () => this._openChapterOrganizerModal() },
       { id: "insert_budget_table", label: "一键插入「项目预算 / 成本分解与占比核算表」", kbd: "", kw: "预算 成本 概算 费用 报价 分解 占比 合计 budget cost bom", run: () => this._openBudgetBreakdownModal() },
+      { id: "term_consistency", label: "全文术语一致性与公文易错词批量统一校对器", kbd: "", kw: "术语 易错词 错别字 统一 替换 校对 规范 terminology consistency", run: () => this._openTermConsistencyModal() },
+      { id: "insert_interface_table", label: "一键插入「系统接口清单 / 工业通信测点协议规范表」", kbd: "", kw: "接口 api 测点 协议 通信 集成 规范表 interface scada signal", run: () => this._openInterfaceSpecModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -25923,6 +25925,323 @@ export class DocDesigner {
         preset: mask.querySelector("#dbdPreset").value,
         unit: mask.querySelector("#dbdUnit").value,
       });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 审阅术语一致性校对：按内置规范词包与自定义映射表，一键统一全文及表格中的异形词与易错词
+   * @param {{pack?:"official"|"engineering"|"custom", customRules?:string, includeTables?:boolean}} opts
+   */
+  _unifyDocumentTerminology(opts = {}) {
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || !blks.length) {
+      showToast("当前文档暂无正文内容可校对", "info");
+      return { ok: false, totalReplacements: 0, touchedBlocks: 0, details: [] };
+    }
+    const pack = ["official", "engineering", "custom"].includes(opts.pack) ? opts.pack : "official";
+    const includeTables = opts.includeTables !== false;
+    const packRules = {
+      official: [
+        ["登陆", "登录"],
+        ["帐号", "账号"],
+        ["其它", "其他"],
+        ["既使", "即使"],
+        ["截止目前", "截至目前"],
+        ["做为", "作为"],
+        ["必须的", "必需的"],
+      ],
+      engineering: [
+        ["千瓦时", "kWh"],
+        ["兆瓦时", "MWh"],
+        ["兆瓦", "MW"],
+        ["千瓦", "kW"],
+        ["千伏", "kV"],
+        ["赫兹", "Hz"],
+      ],
+      custom: [],
+    };
+
+    const pairs = [...(packRules[pack] || [])];
+    const customRaw = String(opts.customRules || "").trim();
+    if (customRaw) {
+      customRaw.split(/\r?\n/).forEach((line) => {
+        const s = line.trim();
+        if (!s) return;
+        const m = s.split(/\s*(?:=>|->|→|=)\s*/);
+        if (m.length >= 2 && m[0].trim() && m[0].trim() !== m[1].trim()) {
+          pairs.push([m[0].trim(), m[1].trim()]);
+        }
+      });
+    }
+    if (!pairs.length) {
+      showToast("未配置有效的术语替换规则", "info");
+      return { ok: false, totalReplacements: 0, touchedBlocks: 0, details: [] };
+    }
+    // 按旧词长度降序优先匹配长短语（避免「千瓦」先于「千瓦时」替换）
+    pairs.sort((a, b) => b[0].length - a[0].length);
+
+    const hitMap = new Map();
+    const applyStr = (str) => {
+      if (typeof str !== "string" || !str) return { out: str, count: 0 };
+      let out = str;
+      let count = 0;
+      for (const [from, to] of pairs) {
+        if (!out.includes(from)) continue;
+        const parts = out.split(from);
+        const c = parts.length - 1;
+        if (c > 0) {
+          out = parts.join(to);
+          count += c;
+          const k = `${from} → ${to}`;
+          hitMap.set(k, (hitMap.get(k) || 0) + c);
+        }
+      }
+      return { out, count };
+    };
+    const applyHtmlText = (html) => {
+      if (typeof html !== "string" || !html) return html;
+      return html.replace(/(^|>)([^<]+)(?=<|$)/g, (_, pre, txt) => pre + applyStr(txt).out);
+    };
+
+    let totalReplacements = 0;
+    let touchedBlocks = 0;
+    const plan = [];
+
+    blks.forEach((b) => {
+      if (!b) return;
+      let blkHits = 0;
+      if (typeof b.text === "string" && b.text) {
+        const r = applyStr(b.text);
+        if (r.count > 0) {
+          blkHits += r.count;
+          plan.push(() => {
+            b.text = r.out;
+            if (typeof b.html === "string" && b.html) b.html = applyHtmlText(b.html);
+          });
+        }
+      }
+      if (includeTables && b.type === "table" && b.staticGrid && b.staticGrid.cells) {
+        Object.keys(b.staticGrid.cells).forEach((ck) => {
+          const cell = b.staticGrid.cells[ck];
+          if (cell && typeof cell.display === "string" && cell.display) {
+            const r = applyStr(cell.display);
+            if (r.count > 0) {
+              blkHits += r.count;
+              plan.push(() => { cell.display = r.out; });
+            }
+          }
+        });
+      }
+      if (blkHits > 0) {
+        totalReplacements += blkHits;
+        touchedBlocks += 1;
+      }
+    });
+
+    if (!totalReplacements) {
+      showToast("全文未检测到需统一的异形词或易错词", "info");
+      return { ok: true, totalReplacements: 0, touchedBlocks: 0, details: [] };
+    }
+
+    this._pushUndo?.(`术语一致性统一 (${totalReplacements} 处)`);
+    plan.forEach((fn) => fn());
+    this.renderStage?.();
+    this._renderOutline?.();
+    const details = [...hitMap.entries()].map(([rule, count]) => ({ rule, count }));
+    showToast(`已统一 ${totalReplacements} 处术语（涉及 ${touchedBlocks} 个块）`, "ok");
+    return { ok: true, totalReplacements, touchedBlocks, details };
+  }
+
+  /** 打开「全文术语一致性与公文易错词批量统一校对器」弹窗 */
+  _openTermConsistencyModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docTermConsistModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docTermConsistModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:450px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>全文术语一致性与易错词统一</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dtcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>规范词包</span>
+            <select id="dtcPack" class="input-sm">
+              <option value="official" selected>公文高频易错词包 (登陆→登录 / 帐号→账号 / 其它→其他)</option>
+              <option value="engineering">工程能源单位术语包 (千瓦时→kWh / 兆瓦→MW / 千伏→kV)</option>
+              <option value="custom">仅使用下方自定义映射规则</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>附加自定义规则 (每行一条：旧词 => 标准词)</span>
+            <textarea id="dtcCustom" class="input-sm mono" rows="4" placeholder="光伏电站 => 光伏场站&#10;数据机房 => 数据中心"></textarea>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dtcTables" checked /> 同步校对静态表格单元格内容
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dtcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dtcRun">一键统一</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dtcClose").onclick = close;
+    mask.querySelector("#dtcCancel").onclick = close;
+    mask.querySelector("#dtcRun").onclick = () => {
+      const res = this._unifyDocumentTerminology({
+        pack: mask.querySelector("#dtcPack").value,
+        customRules: mask.querySelector("#dtcCustom").value,
+        includeTables: mask.querySelector("#dtcTables").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 软件设计与 SCADA 工程交付规范：一键插入「系统接口清单 / 工业通信测点协议表」
+   * @param {{preset?:"rest_api"|"scada_io"|"data_sync"}} opts
+   */
+  _insertInterfaceSpecTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["rest_api", "scada_io", "data_sync"].includes(opts.preset) ? opts.preset : "rest_api";
+
+    const presets = {
+      rest_api: {
+        title: "系统 REST API 核心接口规范清单",
+        hdrs: ["编号", "接口名称", "方法", "路径 / 端点", "鉴权方式", "SLA / 备注"],
+        colWidths: { "0": 54, "1": 124, "2": 60, "3": 168, "4": 88, "5": 116 },
+        rows: [
+          ["API-01", "指标实时查询", "GET", "/api/v1/metrics/live", "Bearer JWT", "P99 ≤ 150ms"],
+          ["API-02", "批量数据上报", "POST", "/api/v1/telemetry/batch", "API-Key", "单次 ≤ 500 条"],
+          ["API-03", "告警确认闭环", "PUT", "/api/v1/alarms/{id}/ack", "Bearer JWT", "幂等写库审计"],
+          ["API-04", "报表定时导出", "POST", "/api/v1/exports/jobs", "Bearer JWT", "异步轮询下载"],
+        ],
+      },
+      scada_io: {
+        title: "SCADA 工业通信测点与规约清单表",
+        hdrs: ["点号", "测点名称", "类型", "通信规约 / 地址", "量纲 / 范围", "采样周期"],
+        colWidths: { "0": 58, "1": 134, "2": 58, "3": 152, "4": 106, "5": 82 },
+        rows: [
+          ["YC-101", "并网点有功功率", "遥测", "IEC-104 / IOA 16385", "MW (0~200)", "1 s"],
+          ["YC-102", "储能堆平均 SOC", "遥测", "Modbus-TCP / 40012", "% (0~100)", "2 s"],
+          ["YX-201", "主变重瓦斯跳闸", "遥信", "IEC-104 / IOA 1001", "0正常 / 1动作", "SOE 突发"],
+          ["YK-301", "并网断路器分合", "遥控", "IEC-104 / IOA 24577", "双点返校执行", "人工触发"],
+        ],
+      },
+      data_sync: {
+        title: "上下游数据集成同步接口清单表",
+        hdrs: ["任务码", "源端系统", "目标表", "同步模式", "调度频次", "对账策略"],
+        colWidths: { "0": 62, "1": 110, "2": 138, "3": 76, "4": 86, "5": 128 },
+        rows: [
+          ["ETL-01", "生产 MES", "dwd_prod_daily", "增量 Upsert", "每 15 分钟", "按主键行数核对"],
+          ["ETL-02", "财务 ERP", "dwd_cost_ledger", "全量覆盖", "每日 01:30", "总金额双端勾稽"],
+          ["ETL-03", "设备台账", "dim_asset_master", "CDC 实时", "实时流式", "MD5 摘要抽检"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.rest_api;
+    const badgeColor = (val) => {
+      const v = String(val);
+      if (v === "GET" || v === "遥测" || v === "增量 Upsert") return { bg: "#DBEAFE", color: "#1E40AF", bold: true };
+      if (v === "POST" || v === "遥信" || v === "CDC 实时") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      if (v === "PUT" || v === "遥控" || v === "全量覆盖") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = {
+        display: h,
+        style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true },
+      };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const badge = (c === 2 || c === 3) ? badgeColor(val) : null;
+        const align = (c === 0 || c === 2 || (preset === "scada_io" && c === 5) || (preset === "data_sync" && (c === 3 || c === 4))) ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: badge ? badge.bg : baseBg, color: badge ? badge.color : "#0F172A", bold: Boolean(badge?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_ifc_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_ifc_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入系统接口清单 / 工业通信测点协议规范表」弹窗 */
+  _openInterfaceSpecModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docIfcSpecModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docIfcSpecModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入系统接口 / 工业测点规范表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="disClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>接口规范模板</span>
+            <select id="disPreset" class="input-sm">
+              <option value="rest_api" selected>系统 REST API 核心接口规范清单</option>
+              <option value="scada_io">SCADA 工业通信测点与规约清单表</option>
+              <option value="data_sync">上下游数据集成同步接口清单表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="disCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="disRun">插入规范表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#disClose").onclick = close;
+    mask.querySelector("#disCancel").onclick = close;
+    mask.querySelector("#disRun").onclick = () => {
+      const res = this._insertInterfaceSpecTable({ preset: mask.querySelector("#disPreset").value });
       if (res.ok) close();
     };
   }

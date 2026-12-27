@@ -15292,6 +15292,8 @@ export class SheetDesigner {
       { id: "sheet_organizer", label: "工作簿多工作表批量排序与重命名整理器 (A→Z / 调序)", kbd: "", kw: "工作表 排序 整理 重命名 顺序 目录 sheet organizer reorder", run: () => this._openSheetOrganizerModal() },
       { id: "append_sheets_union", label: "多工作表一键纵向追加合并汇总 (Append / Union Sheets)", kbd: "", kw: "多表 合并 汇总 纵向 追加 拼接 append union sheets merge", run: () => this._openAppendSheetsModal() },
       { id: "clamp_winsorize_col", label: "选区数值「上下限封顶封底 / 分位数缩尾」公式列 (Winsorize)", kbd: "", kw: "封顶 封底 上下限 缩尾 截尾 异常值 clamp winsorize clip", run: () => this._openClampWinsorizeModal() },
+      { id: "validate_col_audit", label: "选区数据合规性验证与圈释无效数据审计 (枚举/区间/格式)", kbd: "", kw: "数据验证 合规 圈释 无效 校验 枚举 区间 正则 validation audit", run: () => this._openColumnValidationModal() },
+      { id: "build_amort_sheet", label: "一键生成「分期摊还 / 固定资产直线折旧」动态公式计划表", kbd: "", kw: "等额本息 等额本金 还款 摊还 折旧 计划表 财务 amortization depreciation", run: () => this._openAmortizationModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -22704,6 +22706,399 @@ export class SheetDesigner {
         decimals: Number(mask.querySelector("#scwDec").value),
         highlightClamped: mask.querySelector("#scwHl").checked,
         appendAvg: mask.querySelector("#scwAvg").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel「圈释无效数据 (Circle Invalid Data)」：按枚举/区间/非空/正则校验选区首列并标红违规项
+   * @param {{ruleType?:"enum"|"range"|"non_empty"|"regex", allowedValues?:string, minVal?:number, maxVal?:number, regexPreset?:"phone"|"email"|"date_iso"|"code"|"custom", customRegex?:string, skipHeader?:boolean, appendStatusCol?:boolean}} opts
+   */
+  _auditColumnValidation(opts = {}) {
+    if (!this.sheet) return { ok: false, checkedCount: 0, invalidCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const srcCol = c1;
+    const ruleType = ["enum", "range", "non_empty", "regex"].includes(opts.ruleType) ? opts.ruleType : "enum";
+    const skipHeader = opts.skipHeader !== false && selR2 > selR1;
+    const appendStatusCol = opts.appendStatusCol !== false;
+    const startR = skipHeader ? selR1 + 1 : selR1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    let allowedSet = null;
+    if (ruleType === "enum") {
+      const items = String(opts.allowedValues || "正常,预警,告警,离线")
+        .split(/[,，、;；|\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!items.length) {
+        showToast("请填写至少一个合法枚举值", "warn");
+        return { ok: false, checkedCount: 0, invalidCount: 0 };
+      }
+      allowedSet = new Set(items);
+    }
+
+    const minV = Number(opts.minVal ?? 0);
+    const maxV = Number(opts.maxVal ?? 100);
+    if (ruleType === "range" && (!Number.isFinite(minV) || !Number.isFinite(maxV) || minV > maxV)) {
+      showToast("合法数值下限必须小于或等于上限", "warn");
+      return { ok: false, checkedCount: 0, invalidCount: 0 };
+    }
+
+    const regexMap = {
+      phone: { re: /^1[3-9]\d{9}$/, desc: "11位手机号" },
+      email: { re: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, desc: "邮箱格式" },
+      date_iso: { re: /^\d{4}-\d{2}-\d{2}$/, desc: "YYYY-MM-DD日期" },
+      code: { re: /^[A-Za-z0-9_-]{2,32}$/, desc: "字母数字编号" },
+    };
+    let rx = null;
+    let rxDesc = "指定格式";
+    if (ruleType === "regex") {
+      const preset = opts.regexPreset || "date_iso";
+      if (preset === "custom") {
+        try {
+          rx = new RegExp(String(opts.customRegex || "").trim());
+          rxDesc = "自定义正则";
+        } catch {
+          showToast("自定义正则表达式语法无效", "warn");
+          return { ok: false, checkedCount: 0, invalidCount: 0 };
+        }
+      } else {
+        const hit = regexMap[preset] || regexMap.date_iso;
+        rx = hit.re;
+        rxDesc = hit.desc;
+      }
+    }
+
+    this.snapshot("选区数据合规性审计");
+    const statusCol = appendStatusCol ? c2 + 1 : -1;
+    if (statusCol >= 0 && statusCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = statusCol + 1;
+    if (statusCol >= 0 && skipHeader) {
+      cells[`${selR1},${statusCol}`] = {
+        value: "校验结果",
+        style: { ...(cells[`${selR1},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    let checkedCount = 0;
+    let invalidCount = 0;
+    for (let r = startR; r <= selR2; r++) {
+      checkedCount += 1;
+      const key = `${r},${srcCol}`;
+      const cell = cells[key] || { value: "" };
+      const raw = cell.value === undefined || cell.value === null ? "" : String(cell.value).trim();
+      let err = "";
+
+      if (ruleType === "non_empty") {
+        if (!raw) err = "必填项为空";
+      } else if (ruleType === "enum") {
+        if (!raw) err = "缺失值（不在枚举清单内）";
+        else if (!allowedSet.has(raw)) err = `非法枚举「${raw}」`;
+      } else if (ruleType === "range") {
+        const n = Number(raw.replace(/[,¥$￥%\s]/g, ""));
+        if (!raw || !Number.isFinite(n)) err = "非有效数值";
+        else if (n < minV || n > maxV) err = `越界 (${n} 不在 [${minV}, ${maxV}])`;
+      } else if (ruleType === "regex") {
+        if (!raw || !rx.test(raw)) err = `不符合${rxDesc}`;
+      }
+
+      if (err) {
+        invalidCount += 1;
+        cells[key] = {
+          ...cell,
+          comment: `合规校验失败：${err}`,
+          style: { ...(cell.style || {}), bg: "#FEE2E2", color: "#991B1B", bold: true, border: true },
+        };
+        if (statusCol >= 0) {
+          cells[`${r},${statusCol}`] = {
+            value: `异常：${err}`,
+            style: { align: "left", bg: "#FEE2E2", color: "#991B1B", border: true },
+          };
+        }
+      } else if (statusCol >= 0) {
+        cells[`${r},${statusCol}`] = {
+          value: "合规",
+          style: { align: "center", bg: "#DCFCE7", color: "#166534", border: true },
+        };
+      }
+    }
+
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`合规校验完成：核查 ${checkedCount} 行，异常 ${invalidCount} 行`, invalidCount > 0 ? "warn" : "ok");
+    return { ok: true, checkedCount, invalidCount, validCount: checkedCount - invalidCount, statusCol };
+  }
+
+  /** 打开「选区数据合规性验证与圈释无效数据」弹窗 */
+  _openColumnValidationModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetColValidModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetColValidModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>数据合规性验证与圈释无效数据</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scvClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>校验规则</span>
+            <select id="scvType" class="input-sm">
+              <option value="enum" selected>枚举白名单 (如 正常,预警,告警,离线)</option>
+              <option value="range">数值合法区间 [Min, Max]</option>
+              <option value="non_empty">必填非空校验</option>
+              <option value="regex">标准格式校验 (日期/手机/邮箱/编号)</option>
+            </select>
+          </label>
+          <div id="scvEnumBox">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>合法值清单 (逗号分隔)</span>
+              <input id="scvAllowed" class="input-sm" value="正常,预警,告警,离线" />
+            </label>
+          </div>
+          <div id="scvRangeBox" style="display:none;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>下限 (Min)</span>
+              <input id="scvMin" type="number" step="any" class="input-sm mono" value="0" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>上限 (Max)</span>
+              <input id="scvMax" type="number" step="any" class="input-sm mono" value="100" />
+            </label>
+          </div>
+          <div id="scvRegexBox" style="display:none;flex-direction:column;gap:6px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>格式预设</span>
+              <select id="scvRxPreset" class="input-sm">
+                <option value="date_iso" selected>标准日期 (YYYY-MM-DD)</option>
+                <option value="phone">11 位手机号</option>
+                <option value="email">电子邮箱</option>
+                <option value="code">字母数字编号</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:flex;gap:14px;">
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="scvSkipHdr" checked /> 跳过选区首行表头</label>
+            <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" id="scvStatusCol" checked /> 右侧派生「校验结果」列</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="scvCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="scvRun">开始校验</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const tSel = mask.querySelector("#scvType");
+    const syncVis = () => {
+      const v = tSel.value;
+      mask.querySelector("#scvEnumBox").style.display = v === "enum" ? "" : "none";
+      mask.querySelector("#scvRangeBox").style.display = v === "range" ? "grid" : "none";
+      mask.querySelector("#scvRegexBox").style.display = v === "regex" ? "flex" : "none";
+    };
+    tSel.onchange = syncVis;
+    syncVis();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scvClose").onclick = close;
+    mask.querySelector("#scvCancel").onclick = close;
+    mask.querySelector("#scvRun").onclick = () => {
+      const res = this._auditColumnValidation({
+        ruleType: tSel.value,
+        allowedValues: mask.querySelector("#scvAllowed").value,
+        minVal: Number(mask.querySelector("#scvMin").value),
+        maxVal: Number(mask.querySelector("#scvMax").value),
+        regexPreset: mask.querySelector("#scvRxPreset").value,
+        skipHeader: mask.querySelector("#scvSkipHdr").checked,
+        appendStatusCol: mask.querySelector("#scvStatusCol").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 财务与固定资产测算：一键生成「等额本息 / 等额本金摊还计划表」或「直线折旧计划表」动态联动公式新表
+   * @param {{mode?:"equal_payment"|"equal_principal"|"straight_depr", principal?:number, ratePct?:number, periods?:number, sheetName?:string}} opts
+   */
+  _buildAmortizationScheduleSheet(opts = {}) {
+    const sheets = this.report?.config?.sheets;
+    if (!Array.isArray(sheets)) return { ok: false };
+    const mode = ["equal_payment", "equal_principal", "straight_depr"].includes(opts.mode) ? opts.mode : "equal_payment";
+    const principal = Math.max(1, Number(opts.principal ?? 120000));
+    const ratePct = Math.max(0, Math.min(100, Number(opts.ratePct ?? (mode === "straight_depr" ? 5 : 4.8))));
+    const periods = Math.max(1, Math.min(120, Math.round(Number(opts.periods ?? 12))));
+
+    const defaultNames = {
+      equal_payment: "等额本息还款计划",
+      equal_principal: "等额本金还款计划",
+      straight_depr: "固定资产折旧计划",
+    };
+    const rawName = String(opts.sheetName || defaultNames[mode]).trim() || defaultNames[mode];
+    const existNames = new Set(sheets.map((s) => s.name));
+    let finalName = rawName;
+    let seq = 2;
+    while (existNames.has(finalName)) finalName = `${rawName}_${seq++}`;
+
+    const cells = {};
+    const hdrStyle = { bold: true, align: "center", border: true, bg: "#1E3A5F", color: "#FFFFFF" };
+    const numStyle = { format: "currency", align: "right", border: true };
+    const totStyle = { format: "currency", align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" };
+
+    let totalCols = 6;
+    if (mode === "straight_depr") {
+      totalCols = 5;
+      const hdrs = ["期数", "期初净值", "本期折旧", "累计折旧", "期末净值"];
+      hdrs.forEach((h, c) => { cells[`0,${c}`] = { value: h, style: { ...hdrStyle } }; });
+      const salvage = Number((principal * (ratePct / 100)).toFixed(2));
+      const depPer = Number(((principal - salvage) / periods).toFixed(2));
+      for (let i = 1; i <= periods; i++) {
+        const r = i;
+        const xlR = r + 1;
+        cells[`${r},0`] = { value: `第 ${i} 期`, style: { align: "center", border: true } };
+        cells[`${r},1`] = { value: i === 1 ? principal : `=E${xlR - 1}`, style: { ...numStyle } };
+        cells[`${r},2`] = { value: i === periods ? `=ROUND(B${xlR}-${salvage}, 2)` : depPer, style: { ...numStyle } };
+        cells[`${r},3`] = { value: i === 1 ? `=C${xlR}` : `=ROUND(D${xlR - 1}+C${xlR}, 2)`, style: { ...numStyle } };
+        cells[`${r},4`] = { value: `=ROUND(B${xlR}-C${xlR}, 2)`, style: { ...numStyle } };
+      }
+      const totR = periods + 1;
+      const lastXl = periods + 1;
+      cells[`${totR},0`] = { value: "合计", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+      cells[`${totR},1`] = { value: "—", style: { align: "center", border: true, bg: "#F1F5F9" } };
+      cells[`${totR},2`] = { value: `=ROUND(SUM(C2:C${lastXl}), 2)`, style: { ...totStyle } };
+      cells[`${totR},3`] = { value: `=D${lastXl}`, style: { ...totStyle } };
+      cells[`${totR},4`] = { value: `=E${lastXl}`, style: { ...totStyle } };
+    } else {
+      const hdrs = ["期数", "期初余额", "本期还款", "本期利息", "归还本金", "期末余额"];
+      hdrs.forEach((h, c) => { cells[`0,${c}`] = { value: h, style: { ...hdrStyle } }; });
+      const rMonth = Number((ratePct / 100 / 12).toFixed(8));
+      const pmtFixed = rMonth > 0
+        ? Number(((principal * rMonth * Math.pow(1 + rMonth, periods)) / (Math.pow(1 + rMonth, periods) - 1)).toFixed(2))
+        : Number((principal / periods).toFixed(2));
+      const prinPer = Number((principal / periods).toFixed(2));
+
+      for (let i = 1; i <= periods; i++) {
+        const r = i;
+        const xlR = r + 1;
+        cells[`${r},0`] = { value: `第 ${i} 期`, style: { align: "center", border: true } };
+        cells[`${r},1`] = { value: i === 1 ? principal : `=F${xlR - 1}`, style: { ...numStyle } };
+        cells[`${r},3`] = { value: `=ROUND(B${xlR}*${rMonth}, 2)`, style: { ...numStyle } };
+        if (mode === "equal_payment") {
+          if (i === periods) {
+            cells[`${r},4`] = { value: `=B${xlR}`, style: { ...numStyle } };
+            cells[`${r},2`] = { value: `=ROUND(D${xlR}+E${xlR}, 2)`, style: { ...numStyle } };
+          } else {
+            cells[`${r},2`] = { value: pmtFixed, style: { ...numStyle } };
+            cells[`${r},4`] = { value: `=ROUND(C${xlR}-D${xlR}, 2)`, style: { ...numStyle } };
+          }
+        } else {
+          cells[`${r},4`] = { value: i === periods ? `=B${xlR}` : prinPer, style: { ...numStyle } };
+          cells[`${r},2`] = { value: `=ROUND(D${xlR}+E${xlR}, 2)`, style: { ...numStyle } };
+        }
+        cells[`${r},5`] = { value: `=ROUND(B${xlR}-E${xlR}, 2)`, style: { ...numStyle } };
+      }
+      const totR = periods + 1;
+      const lastXl = periods + 1;
+      cells[`${totR},0`] = { value: "合计", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+      cells[`${totR},1`] = { value: "—", style: { align: "center", border: true, bg: "#F1F5F9" } };
+      cells[`${totR},2`] = { value: `=ROUND(SUM(C2:C${lastXl}), 2)`, style: { ...totStyle } };
+      cells[`${totR},3`] = { value: `=ROUND(SUM(D2:D${lastXl}), 2)`, style: { ...totStyle } };
+      cells[`${totR},4`] = { value: `=ROUND(SUM(E2:E${lastXl}), 2)`, style: { ...totStyle } };
+      cells[`${totR},5`] = { value: `=F${lastXl}`, style: { ...totStyle } };
+    }
+
+    this.snapshot(`生成「${finalName}」(${periods} 期)`);
+    const colWidths = {};
+    for (let c = 0; c < totalCols; c++) colWidths[String(c)] = c === 0 ? 84 : 118;
+    sheets.push({
+      name: finalName,
+      rows: Math.max(30, periods + 6),
+      cols: Math.max(10, totalCols + 2),
+      cells,
+      merges: [],
+      colWidths,
+      rowHeights: { "0": 28 },
+      freezeRow: 1,
+      freezeCol: 0,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: periods + 1, c2: totalCols - 1 };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${finalName}」（${periods} 期动态联动公式）`, "ok");
+    return { ok: true, sheetName: finalName, mode, periods, totalRow: periods + 1 };
+  }
+
+  /** 打开「分期摊还 / 固定资产折旧动态公式计划表生成器」弹窗 */
+  _openAmortizationModal() {
+    if (!this.report?.config?.sheets) return;
+    const old = document.getElementById("sheetAmortModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetAmortModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>分期摊还 / 固定资产折旧计划表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="samClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>测算模型</span>
+            <select id="samMode" class="input-sm">
+              <option value="equal_payment" selected>等额本息还款计划表 (月供固定)</option>
+              <option value="equal_principal">等额本金还款计划表 (本金固定)</option>
+              <option value="straight_depr">固定资产直线折旧计划表</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span id="samPrinLbl">本金总额</span>
+              <input id="samPrin" type="number" step="any" class="input-sm mono" value="120000" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span id="samRateLbl">年利率 (%)</span>
+              <input id="samRate" type="number" step="any" class="input-sm mono" value="4.8" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>总期数</span>
+              <input id="samPeriods" type="number" min="1" max="120" class="input-sm mono" value="12" />
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>新工作表名称</span>
+            <input id="samName" class="input-sm" value="等额本息还款计划" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="samCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="samRun">生成计划表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const mSel = mask.querySelector("#samMode");
+    mSel.onchange = () => {
+      const v = mSel.value;
+      const isDepr = v === "straight_depr";
+      mask.querySelector("#samPrinLbl").textContent = isDepr ? "资产原值" : "本金总额";
+      mask.querySelector("#samRateLbl").textContent = isDepr ? "残值率 (%)" : "年利率 (%)";
+      mask.querySelector("#samRate").value = isDepr ? "5" : "4.8";
+      mask.querySelector("#samName").value = v === "equal_principal" ? "等额本金还款计划" : (isDepr ? "固定资产折旧计划" : "等额本息还款计划");
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#samClose").onclick = close;
+    mask.querySelector("#samCancel").onclick = close;
+    mask.querySelector("#samRun").onclick = () => {
+      const res = this._buildAmortizationScheduleSheet({
+        mode: mSel.value,
+        principal: Number(mask.querySelector("#samPrin").value),
+        ratePct: Number(mask.querySelector("#samRate").value),
+        periods: Number(mask.querySelector("#samPeriods").value),
+        sheetName: mask.querySelector("#samName").value,
       });
       if (res.ok) close();
     };

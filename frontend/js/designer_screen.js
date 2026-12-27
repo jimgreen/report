@@ -5655,6 +5655,8 @@ export class ScreenDesigner {
       { id: "reflow_container", label: "容器内子组件一键网格 / 行列自动重排并自适应高度", kbd: "", kw: "容器 重排 子组件 宫格 整理 自适应 reflow container layout", run: () => this.openReflowContainerModal() },
       { id: "z_tab_organizer", label: "图层堆叠序 (Z-Order) 与交互焦点序 (TabOrder) 整理器", kbd: "", kw: "图层 层级 堆叠 焦点 键盘 排序 zorder taborder focus", run: () => this.openZTabOrderModal() },
       { id: "rescale_canvas_layout", label: "大屏多分辨率等比缩放适配迁移 (FHD↔2K/4K/双联屏)", kbd: "", kw: "分辨率 缩放 适配 迁移 2k 4k 画布 尺寸 rescale dpi", run: () => this.openRescaleCanvasModal() },
+      { id: "batch_lock_vis", label: "组件锁定与可见性批量策略治理 (锁背景/显隐藏)", kbd: "", kw: "锁定 解锁 隐藏 显示 可见性 背景 防误拖 lock visible", run: () => this.openLockVisibilityModal() },
+      { id: "gen_alarm_ticker", label: "一键生成大屏「实时告警滚动播报横幅 / 公告条」", kbd: "", kw: "告警 公告 横幅 滚动 播报 消警 指示灯 alarm ticker banner", run: () => this.openAlarmTickerModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -12238,6 +12240,287 @@ export class ScreenDesigner {
         scaleFont: mask.querySelector("#brsFont").checked,
         scaleGuides: mask.querySelector("#brsGuides").checked,
         scaleRadius: mask.querySelector("#brsRadius").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt Designer 图层锁与显隐治理：按组件类别或选区一键批量锁定/解锁/隐藏/显示
+   * @param {{target?:"all_page"|"selected"|"unselected"|"deco_bg"|"charts"|"controls", action?:"lock"|"unlock"|"hide"|"show"|"toggle_lock"}} opts
+   */
+  batchSetLockVisibility(opts = {}) {
+    const list = this.widgets || [];
+    if (!list.length) {
+      showToast("当前子页暂无组件", "info");
+      return { ok: false, affected: 0 };
+    }
+    const target = ["all_page", "selected", "unselected", "deco_bg", "charts", "controls"].includes(opts.target) ? opts.target : "deco_bg";
+    const action = ["lock", "unlock", "hide", "show", "toggle_lock"].includes(opts.action) ? opts.action : "lock";
+    const selSet = new Set(this.multiSelected && this.multiSelected.size ? [...this.multiSelected] : (this.selectedId ? [this.selectedId] : []));
+
+    const match = (w) => {
+      const t = String(w?.type || "");
+      if (target === "all_page") return true;
+      if (target === "selected") return selSet.has(w.id);
+      if (target === "unselected") return !selSet.has(w.id);
+      if (target === "deco_bg") return ["decoration", "shape", "image", "iframe"].includes(t);
+      if (target === "controls") return t.startsWith("ctrl_");
+      if (target === "charts") return !t.startsWith("ctrl_") && !["decoration", "shape", "image", "iframe"].includes(t);
+      return false;
+    };
+
+    const hits = list.filter(match);
+    if (!hits.length) {
+      showToast("未匹配到符合条件的目标组件", "info");
+      return { ok: false, affected: 0, target, action };
+    }
+
+    const actionLabels = { lock: "批量锁定", unlock: "批量解锁", hide: "批量隐藏", show: "批量恢复显示", toggle_lock: "反转锁定状态" };
+    this.snapshot(`${actionLabels[action]} (${hits.length} 个组件)`);
+    hits.forEach((w) => {
+      if (action === "lock") w.locked = true;
+      else if (action === "unlock") w.locked = false;
+      else if (action === "toggle_lock") w.locked = !w.locked;
+      else if (action === "hide") w.visible = false;
+      else if (action === "show") w.visible = true;
+    });
+
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已对 ${hits.length} 个组件执行「${actionLabels[action]}」`, "ok");
+    return { ok: true, affected: hits.length, target, action };
+  }
+
+  /** 打开「组件锁定与可见性批量策略治理器」弹窗 */
+  openLockVisibilityModal() {
+    if (!this.widgets?.length) {
+      showToast("当前子页暂无组件", "info");
+      return;
+    }
+    const old = document.getElementById("biLockVisModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biLockVisModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>组件锁定与可见性批量治理</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="blvClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用目标</span>
+            <select id="blvTarget" class="input-sm">
+              <option value="deco_bg" selected>仅背景 / 装饰 / 图形组件</option>
+              <option value="all_page">当前子页全部组件</option>
+              <option value="selected">当前选中组件</option>
+              <option value="unselected">除选中外的其余组件</option>
+              <option value="charts">仅图表 / KPI / 表格 / 文本</option>
+              <option value="controls">仅 Qt 交互控件 (ctrl_*)</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>治理动作</span>
+            <select id="blvAction" class="input-sm">
+              <option value="lock" selected>全部锁定 (防误拖改)</option>
+              <option value="unlock">全部解锁</option>
+              <option value="toggle_lock">反转锁定状态</option>
+              <option value="hide">全部设为隐藏</option>
+              <option value="show">全部恢复显示</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="blvCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="blvRun">立即执行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#blvClose").onclick = close;
+    mask.querySelector("#blvCancel").onclick = close;
+    mask.querySelector("#blvRun").onclick = () => {
+      const res = this.batchSetLockVisibility({
+        target: mask.querySelector("#blvTarget").value,
+        action: mask.querySelector("#blvAction").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴工业 SCADA 监控指挥大屏：一键生成编组的实时告警滚动播报横幅 / 调度公告条（含状态灯与消警联动）
+   * @param {{level?:"critical"|"warning"|"info", position?:"top_below"|"bottom_above", message?:string, withAckBtn?:boolean}} opts
+   */
+  generateAlarmTickerBar(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const cw = Math.max(640, Number(cfg.canvas?.width) || 1920);
+    const ch = Math.max(400, Number(cfg.canvas?.height) || 1080);
+    const level = ["critical", "warning", "info"].includes(opts.level) ? opts.level : "critical";
+    const position = opts.position === "bottom_above" ? "bottom_above" : "top_below";
+    const withAckBtn = opts.withAckBtn !== false;
+
+    const themes = {
+      critical: { badge: "紧急告警", bg: "rgba(127, 29, 29, 0.92)", border: "#EF4444", led: "#EF4444", fg: "#FEE2E2", msg: "【实时告警】2#主变油温接近越限阈值，请调度值班员立即核查冷却风机状态。" },
+      warning: { badge: "运行预警", bg: "rgba(120, 53, 15, 0.92)", border: "#F59E0B", led: "#F59E0B", fg: "#FEF3C7", msg: "【运行预警】迎峰度夏时段负荷率超过 85%，建议提前投入储能削峰策略。" },
+      info: { badge: "调度公告", bg: "rgba(30, 58, 138, 0.90)", border: "#3B82F6", led: "#38BDF8", fg: "#E0F2FE", msg: "【调度通知】全网遥测与遥控通道运行平稳，计划于明日 02:00 进行例行巡检。" },
+    };
+    const th = themes[level];
+    const message = String(opts.message || th.msg).trim() || th.msg;
+    const barH = 40;
+    const marginX = 20;
+    const barW = cw - marginX * 2;
+    const y = position === "bottom_above" ? Math.max(12, ch - barH - 44) : 72;
+
+    const ts = Date.now().toString(36);
+    const gid = `grp_alarm_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+
+    this.snapshot(`生成${th.badge}播报横幅`);
+    cfg.vars = Array.isArray(cfg.vars) ? cfg.vars : [];
+    const varName = "alarm_status";
+    if (!cfg.vars.some((v) => v && v.name === varName)) {
+      cfg.vars.push({ name: varName, label: "告警确认状态", type: "string", defaultValue: th.badge, scope: "global" });
+    }
+
+    const bgW = {
+      id: `w_alm_bg_${ts}`,
+      type: "shape",
+      title: `${th.badge}横幅底框`,
+      groupId: gid,
+      x: marginX,
+      y,
+      w: barW,
+      h: barH,
+      zIndex: maxZ + 2,
+      style: { cardBg: th.bg, borderColor: th.border, borderWidth: 1, borderRadius: 6, shape: "rect", fill: th.bg, stroke: th.border },
+    };
+    const ledW = {
+      id: `w_alm_led_${ts}`,
+      type: "ctrl_led",
+      title: "告警指示灯",
+      groupId: gid,
+      x: marginX + 12,
+      y: y + 8,
+      w: 96,
+      h: 24,
+      zIndex: maxZ + 4,
+      props: { label: th.badge, color: th.led, onColor: th.led, state: true, pulse: level === "critical" },
+      style: { transparent: true, color: th.fg, fontSize: 12 },
+    };
+    const ackW = withAckBtn ? 92 : 0;
+    const txtW = {
+      id: `w_alm_txt_${ts}`,
+      type: "text",
+      title: "告警播报内容",
+      groupId: gid,
+      x: marginX + 116,
+      y: y + 6,
+      w: Math.max(200, barW - 132 - ackW),
+      h: 28,
+      zIndex: maxZ + 4,
+      text: message,
+      style: { transparent: true, color: th.fg, fontSize: 13, align: "left", bold: false },
+    };
+    const created = [bgW, ledW, txtW];
+    if (withAckBtn) {
+      created.push({
+        id: `w_alm_ack_${ts}`,
+        type: "ctrl_button",
+        title: "确认消警",
+        groupId: gid,
+        x: marginX + barW - 96,
+        y: y + 6,
+        w: 84,
+        h: 28,
+        zIndex: maxZ + 5,
+        props: { label: "确认消警", variant: level === "critical" ? "danger" : "primary" },
+        events: [{ on: "click", action: "set_var", varName, value: "已确认" }],
+        style: { borderRadius: 4, fontSize: 12 },
+      });
+    }
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    created.forEach((w) => this.multiSelected.add(w.id));
+    this.selectedId = txtW.id;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${th.badge}播报横幅」（共 ${created.length} 个编组组件）`, "ok");
+    return { ok: true, groupId: gid, widgetIds: created.map((w) => w.id), varName };
+  }
+
+  /** 打开「一键生成大屏告警滚动播报横幅」弹窗 */
+  openAlarmTickerModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biAlarmTickerModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biAlarmTickerModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成告警播报横幅 / 调度公告条</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="batClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>级别与配色</span>
+              <select id="batLevel" class="input-sm">
+                <option value="critical" selected>紧急告警 (红)</option>
+                <option value="warning">运行预警 (琥珀)</option>
+                <option value="info">调度公告 (蓝)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>停靠位置</span>
+              <select id="batPos" class="input-sm">
+                <option value="top_below" selected>顶部标题栏下方</option>
+                <option value="bottom_above">底部状态栏上方</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>播报文案</span>
+            <input id="batMsg" class="input-sm" value="【实时告警】2#主变油温接近越限阈值，请调度值班员立即核查冷却风机状态。" />
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="batAck" checked /> 右侧附带「确认消警」交互按钮 (联动 alarm_status 变量)
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="batCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="batRun">生成横幅</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const defaultMsgs = {
+      critical: "【实时告警】2#主变油温接近越限阈值，请调度值班员立即核查冷却风机状态。",
+      warning: "【运行预警】迎峰度夏时段负荷率超过 85%，建议提前投入储能削峰策略。",
+      info: "【调度通知】全网遥测与遥控通道运行平稳，计划于明日 02:00 进行例行巡检。",
+    };
+    const lvSel = mask.querySelector("#batLevel");
+    const msgInp = mask.querySelector("#batMsg");
+    lvSel.onchange = () => { msgInp.value = defaultMsgs[lvSel.value] || defaultMsgs.critical; };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#batClose").onclick = close;
+    mask.querySelector("#batCancel").onclick = close;
+    mask.querySelector("#batRun").onclick = () => {
+      const res = this.generateAlarmTickerBar({
+        level: lvSel.value,
+        position: mask.querySelector("#batPos").value,
+        message: msgInp.value,
+        withAckBtn: mask.querySelector("#batAck").checked,
       });
       if (res.ok) close();
     };

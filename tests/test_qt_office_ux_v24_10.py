@@ -11659,6 +11659,248 @@ console.log("ROUND52_NODE_PASS");
     assert "新能源场站工程设备投资概算表" in html_s and "项目总投资合计" in html_s
 
 
+def test_round53_qt_lock_alarm_sheet_valid_amort_and_doc_term_ifc_e2e():
+    """第 53 轮：Qt 锁隐批量治理与告警播报横幅 + Excel 合规性审计与分期摊还/折旧计划表 + Word 术语一致性校对与接口协议规范表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 组件锁定与可见性批量治理 + 一键生成告警播报横幅 (含变量与消警联动)
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 53,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    vars: [],
+    pages: [{
+      name: "集控大屏",
+      widgets: [
+        { id: "bg1", type: "shape", title: "背景板", x: 0, y: 0, w: 1920, h: 1080, locked: false, visible: true },
+        { id: "ch1", type: "line", title: "出力曲线", x: 40, y: 120, w: 600, h: 320, locked: false, visible: true },
+        { id: "btn1", type: "ctrl_button", title: "查询", x: 700, y: 120, w: 96, h: 32, locked: false, visible: true },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const lv1 = scr.batchSetLockVisibility({ target: "deco_bg", action: "lock" });
+assert.equal(lv1.ok, true);
+assert.equal(lv1.affected, 1);
+assert.equal(scr.widgets.find((w) => w.id === "bg1").locked, true);
+assert.equal(scr.widgets.find((w) => w.id === "ch1").locked, false);
+
+const lv2 = scr.batchSetLockVisibility({ target: "controls", action: "hide" });
+assert.equal(lv2.ok, true);
+assert.equal(scr.widgets.find((w) => w.id === "btn1").visible, false);
+scr.batchSetLockVisibility({ target: "all_page", action: "show" });
+assert.equal(scr.widgets.find((w) => w.id === "btn1").visible, true);
+
+const alm = scr.generateAlarmTickerBar({ level: "critical", position: "top_below", message: "2#主变越限告警", withAckBtn: true });
+assert.equal(alm.ok, true);
+assert.equal(alm.widgetIds.length, 4);
+assert.ok(scr.dashboard.config.vars.some((v) => v.name === "alarm_status"));
+const ackBtn = scr.widgets.find((w) => w.type === "ctrl_button" && w.groupId === alm.groupId);
+assert.ok(ackBtn && ackBtn.events[0].action === "set_var" && ackBtn.events[0].varName === "alarm_status");
+
+// 2. Excel 数据合规性审计 + 等额本金/直线折旧动态公式计划表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 53,
+  config: {
+    sheets: [{
+      name: "设备台账",
+      rows: 8, cols: 6,
+      cells: {
+        "0,0": { value: "状态" },
+        "1,0": { value: "正常" },
+        "2,0": { value: "故障中" },
+        "3,0": { value: "预警" },
+        "4,0": { value: "" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 0 };
+const va = rpt._auditColumnValidation({ ruleType: "enum", allowedValues: "正常,预警,告警,离线", skipHeader: true, appendStatusCol: true });
+assert.equal(va.ok, true);
+assert.equal(va.checkedCount, 4);
+assert.equal(va.invalidCount, 2); // 故障中 + 空值
+assert.equal(rpt.sheet.cells["2,0"].style.bg, "#FEE2E2");
+assert.equal(rpt.sheet.cells["1,1"].value, "合规");
+assert.ok(String(rpt.sheet.cells["2,1"].value).includes("非法枚举"));
+
+const am = rpt._buildAmortizationScheduleSheet({ mode: "equal_principal", principal: 30000, ratePct: 12, periods: 3, sheetName: "等额本金3期" });
+assert.equal(am.ok, true);
+assert.equal(am.periods, 3);
+assert.equal(am.totalRow, 4);
+assert.equal(rpt.sheet.name, "等额本金3期");
+assert.equal(rpt.sheet.cells["1,1"].value, 30000);
+assert.equal(rpt.sheet.cells["2,1"].value, "=F2");
+assert.equal(rpt.sheet.cells["3,4"].value, "=B4");
+assert.equal(rpt.sheet.cells["4,2"].value, "=ROUND(SUM(C2:C4), 2)");
+
+const dp = rpt._buildAmortizationScheduleSheet({ mode: "straight_depr", principal: 10000, ratePct: 10, periods: 4, sheetName: "直线折旧4期" });
+assert.equal(dp.ok, true);
+assert.equal(rpt.sheet.cells["1,2"].value, 2250);
+assert.equal(rpt.sheet.cells["4,2"].value, "=ROUND(B5-1000, 2)");
+
+// 3. Word 全文术语一致性校对 (含表格与富文本 HTML) + SCADA 接口测点规范表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "p1", type: "paragraph", text: "用户登陆系统后可查看帐号信息，其它光伏电站数据同步更新。", html: "<strong>用户登陆</strong>系统后可查看帐号信息，其它光伏电站数据同步更新。" },
+    {
+      id: "t1", type: "table", title: "测试表",
+      staticGrid: {
+        rows: 2, cols: 2, colWidths: { "0": 120, "1": 180 },
+        cells: {
+          "0,0": { display: "项目" }, "0,1": { display: "说明" },
+          "1,0": { display: "截止目前" }, "1,1": { display: "光伏电站运行稳定" },
+        },
+      },
+    },
+  ],
+};
+const tc = doc._unifyDocumentTerminology({ pack: "official", customRules: "光伏电站 => 光伏场站", includeTables: true });
+assert.equal(tc.ok, true);
+assert.equal(tc.touchedBlocks, 2);
+assert.ok(tc.totalReplacements >= 6);
+assert.equal(doc.config.blocks[0].text, "用户登录系统后可查看账号信息，其他光伏场站数据同步更新。");
+assert.equal(doc.config.blocks[0].html, "<strong>用户登录</strong>系统后可查看账号信息，其他光伏场站数据同步更新。");
+assert.equal(doc.config.blocks[1].staticGrid.cells["1,0"].display, "截至目前");
+assert.equal(doc.config.blocks[1].staticGrid.cells["1,1"].display, "光伏场站运行稳定");
+
+const ifc = doc._insertInterfaceSpecTable({ preset: "scada_io" });
+assert.equal(ifc.ok, true);
+assert.equal(ifc.rowCount, 4);
+const ifcTbl = doc.config.blocks.find((b) => b.id === ifc.tableId);
+assert.equal(ifcTbl.staticGrid.rows, 5);
+assert.equal(ifcTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(ifcTbl.staticGrid.colWidths), false);
+assert.equal(ifcTbl.staticGrid.cells["1,2"].display, "遥测");
+assert.equal(ifcTbl.staticGrid.cells["1,2"].style.bg, "#DBEAFE");
+
+// 4. 三端命令面板均收录第 53 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("batch_lock_vis") && scrIds.includes("gen_alarm_ticker"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("validate_col_audit") && shIds.includes("build_amort_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("term_consistency") && docIds.includes("insert_interface_table"));
+
+console.log("ROUND53_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-53 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND53_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：3 期等额本金逐期联动公式精确求值并收敛归零 (.xlsx 反读)
+    r_out = render_report({
+        "sheets": [{
+            "name": "等额本金3期",
+            "rows": 5, "cols": 6,
+            "cells": {
+                "0,0": {"value": "期数"}, "0,1": {"value": "期初余额"}, "0,2": {"value": "本期还款"}, "0,3": {"value": "本期利息"}, "0,4": {"value": "归还本金"}, "0,5": {"value": "期末余额"},
+                "1,0": {"value": "第 1 期"}, "1,1": {"value": 30000}, "1,2": {"value": "=ROUND(D2+E2, 2)"}, "1,3": {"value": "=ROUND(B2*0.01, 2)"}, "1,4": {"value": 10000}, "1,5": {"value": "=ROUND(B2-E2, 2)"},
+                "2,0": {"value": "第 2 期"}, "2,1": {"value": "=F2"}, "2,2": {"value": "=ROUND(D3+E3, 2)"}, "2,3": {"value": "=ROUND(B3*0.01, 2)"}, "2,4": {"value": 10000}, "2,5": {"value": "=ROUND(B3-E3, 2)"},
+                "3,0": {"value": "第 3 期"}, "3,1": {"value": "=F3"}, "3,2": {"value": "=ROUND(D4+E4, 2)"}, "3,3": {"value": "=ROUND(B4*0.01, 2)"}, "3,4": {"value": "=B4"}, "3,5": {"value": "=ROUND(B4-E4, 2)"},
+                "4,0": {"value": "合计"}, "4,1": {"value": "—"}, "4,2": {"value": "=ROUND(SUM(C2:C4), 2)"}, "4,3": {"value": "=ROUND(SUM(D2:D4), 2)"}, "4,4": {"value": "=ROUND(SUM(E2:E4), 2)"}, "4,5": {"value": "=F4"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 10300.0) < 1e-6
+    assert abs(float(ws["C3"].value) - 10200.0) < 1e-6
+    assert abs(float(ws["C4"].value) - 10100.0) < 1e-6
+    assert abs(float(ws["F4"].value) - 0.0) < 1e-6
+    assert abs(float(ws["C5"].value) - 30600.0) < 1e-6
+    assert abs(float(ws["D5"].value) - 600.0) < 1e-6
+    assert abs(float(ws["E5"].value) - 30000.0) < 1e-6
+
+    # 6. Word SCADA 接口测点规范表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_ifc", "type": "table", "title": "SCADA 工业通信测点与规约清单表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 58, "1": 134, "2": 58, "3": 152, "4": 106, "5": 82},
+                "cells": {
+                    "0,0": {"display": "点号"}, "0,1": {"display": "测点名称"}, "0,2": {"display": "类型"}, "0,3": {"display": "通信规约 / 地址"}, "0,4": {"display": "量纲 / 范围"}, "0,5": {"display": "采样周期"},
+                    "1,0": {"display": "YC-101"}, "1,1": {"display": "并网点有功功率"}, "1,2": {"display": "遥测", "style": {"bg": "#DBEAFE", "bold": True}}, "1,3": {"display": "IEC-104 / IOA 16385"}, "1,4": {"display": "MW (0~200)"}, "1,5": {"display": "1 s"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round53_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · SCADA 工业通信测点与规约清单表" in xml_s and "IEC-104 / IOA 16385" in xml_s and "DBEAFE" in xml_s
+    html_s = export_document_to_html(d_out, title="round53_doc").decode("utf-8")
+    assert "SCADA 工业通信测点与规约清单表" in html_s and "并网点有功功率" in html_s
+
+
+
 
 
 
